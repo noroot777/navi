@@ -9,11 +9,11 @@ import { taskInfoLookup } from "./RetroBits.tsx";
 import { RetroToolbar, type RetroViewKind } from "./RetroToolbar.tsx";
 import type { ProjectPick } from "./RetroProjectPicker.tsx";
 import {
-  axisDays, dayAnchor, decisionAnchor, decisionText, eventAnchor, groupByDay, hitsAll, insideText,
-  monthDay, opensForSearch, relativeDay, searchTerms, sortDecisions, surfaceText, toItems,
+  axisDays, dayAnchor, decisionAnchor, decisionText, eventAnchor, eventText, groupByDay, hitsAll,
+  monthDay, opensForSearch, relativeDay, searchTerms, sortDecisions, toItems,
 } from "./retroModel.ts";
 import { useRetroData } from "./useRetroData.ts";
-import { useRetroNavigation } from "./useRetroNavigation.ts";
+import { contentTop, useRetroNavigation } from "./useRetroNavigation.ts";
 import "./retro.css";
 
 // 工作回顾整页：把做过的活按「事」排成一条时间线（或者单看关键决策），整理是服务端在后台做的。
@@ -60,7 +60,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const afterRender = useRef<"top" | "firstMark" | null>(null);
   const deferredQuery = useDeferredValue(query);
   const terms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
-  const { active, jump, spy } = useRetroNavigation(page, glance);
+  const { active, jump, cancel: cancelJump, spy } = useRetroNavigation(page, glance);
 
   useEffect(() => {
     memory.view = view;
@@ -91,15 +91,11 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
 
   // —— 数据 ——
   const items = useMemo(() => toItems(data.events?.events ?? []), [data.events]);
-  const itemByKey = useMemo(() => new Map(items.map((item) => [item.key, item])), [items]);
   const decisions = useMemo(() => sortDecisions(data.decisions?.decisions ?? []), [data.decisions]);
   const refs = useMemo(() => ({ ...data.events?.tasks, ...data.decisions?.tasks }), [data.decisions, data.events]);
   const taskInfo = useMemo(() => taskInfoLookup(tasks, refs), [refs, tasks]);
-  // 搜索按卡片上实际摆出来的字找（任务名跟卡片同一个出处），判据见 retroModel 的 surfaceText / insideText。
-  const texts = useMemo(() => new Map(items.map((item) => [item.key, {
-    surface: surfaceText(item),
-    inside: insideText(item, (taskId) => taskInfo(taskId).title),
-  }])), [items, taskInfo]);
+  // 搜索按卡片上实际摆出来的字找（任务名跟卡片同一个出处），口径跟服务端同一份（retroModel 的 eventText）。
+  const texts = useMemo(() => new Map(items.map((item) => [item.key, eventText(item, taskInfo)])), [items, taskInfo]);
 
   const visibleItems = useMemo(() => items.filter((item) => {
     if (!picked.has(item.project)) return false;
@@ -112,8 +108,8 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   }).map((item) => item.key)), [terms, texts, visibleItems]);
   const isOpen = useCallback((key: string) => openKeys.has(key) || (autoOpen.has(key) && !shutKeys.has(key)), [autoOpen, openKeys, shutKeys]);
   const visibleDecisions = useMemo(() => decisions.filter((decision) => picked.has(decision.project)
-    && (!terms.length || hitsAll(decisionText(decision, itemByKey.get(decision.event)?.title ?? null), terms))),
-  [decisions, itemByKey, picked, terms]);
+    && (!terms.length || hitsAll(decisionText(decision), terms))),
+  [decisions, picked, terms]);
   const allOpen = visibleItems.length > 0 && visibleItems.every((item) => isOpen(item.key));
   const redoing = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -124,12 +120,12 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const glanceGroups = useMemo(() => groupByDay<GlanceEntry>(view === "decisions"
     ? visibleDecisions.map((decision) => ({ day: decision.day, value: {
       id: decision.id, anchor: decisionAnchor(decision.id), eventKey: null, day: decision.day, title: decision.decision,
-      sub: itemByKey.get(decision.event)?.title ?? "", tone: decision.who,
+      sub: decision.eventTitle ?? "", tone: decision.who,
     } }))
     : visibleItems.flatMap((item) => item.dayList.map((day) => ({ day, value: {
       id: `${item.key}:${day}`, anchor: dayAnchor(item.key, day), eventKey: item.key, day, title: item.title,
       sub: item.days[day]?.gist ?? "", tone: item.state,
-    } })))), [itemByKey, view, visibleDecisions, visibleItems]);
+    } })))), [view, visibleDecisions, visibleItems]);
 
   // —— 动作 ——
   // 卡片按 memo 跳过重画，所以开合的回调要稳定：判「现在开着没有」从 ref 取。
@@ -145,7 +141,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     }
   }, []);
   const foldAll = () => {
-    const top = (page.current?.getBoundingClientRect().top ?? 0) + 80;
+    const top = contentTop(page.current) + 24;
     const anchor = [...(page.current?.querySelectorAll<HTMLElement>(".retro-event") ?? [])].find((element) => element.getBoundingClientRect().bottom > top);
     const keys = visibleItems.map((item) => item.key);
     setOpenKeys((current) => {
@@ -179,23 +175,30 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const openAndJump = useCallback((key: string, day: string | null) => {
     setOpenKeys((current) => (current.has(key) ? current : new Set(current).add(key)));
     setShutKeys((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
-    jump(day ? dayAnchor(key, day) : eventAnchor(key));
+    jump(day ? dayAnchor(key, day) : eventAnchor(key), { fallback: eventAnchor(key) });
   }, [jump]);
   const jumpFromGlance = (entry: GlanceEntry) => {
     if (entry.eventKey) openAndJump(entry.eventKey, entry.day);
     else jump(entry.anchor);
     if (narrow()) setGlance(false);
   };
-  // 从决策回到它出自的那件事：那个项目没勾就勾上，搜索清掉，切回事视图，展开并跳到那天。
+  // 从决策回到它出自的那件事：搜索清掉，切回事视图，展开并跳到那天（那件事没有那一天就跳到整件事）。
+  // 决策只列勾中的项目，它出自的那件事也就在勾中的项目里；但列表可能截断，不在手上就按 key 取回来，
+  // 取回来之前跳转先排着，取不到就撤掉、说一声。
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const reveal = data.reveal;
   const gotoEvent = useCallback((key: string, day: string) => {
-    const item = itemByKey.get(key);
-    if (!item) return;
-    if (!picked.has(item.project)) setPickedRaw(new Set([...picked, item.project]));
     setQuery("");
     setShutKeys(new Set());
     setView("events");
-    openAndJump(key, item.days[day] ? day : null);
-  }, [itemByKey, openAndJump, picked]);
+    openAndJump(key, day);
+    if (itemsRef.current.some((item) => item.key === key)) return;
+    reveal(key).catch((error: unknown) => {
+      cancelJump();
+      notify(error instanceof Error ? `没找到出自的那件事：${error.message}` : "没找到出自的那件事");
+    });
+  }, [cancelJump, notify, openAndJump, reveal]);
   const askRedo = useCallback((projectId: string, day: string) => setRedoAsk({ projectId, day }), []);
   const confirmRedo = async () => {
     if (!redoAsk) return;
@@ -242,11 +245,15 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const events = view === "events";
   const listLength = events ? visibleItems.length : visibleDecisions.length;
   const axis = events ? axisDays(visibleItems, (item) => item.last) : axisDays(visibleDecisions, (decision) => decision.day);
+  // 截断着搜更早的：服务端那份还没回来、或者没搜成，都要说出来 —— 列表这时只是最近 2000 件里筛出来的。
+  const searchNote = !events ? null
+    : data.search === "pending" ? "正在搜更早的…"
+    : data.search === "failed" ? `更早的没搜成：${data.searchError}。眼下只在最近 2000 件里找了，会自己再试`
+    : null;
   const empty = !data.loaded
     ? data.error ? `工作回顾读取失败：${data.error}` : "正在读取…"
-    : data.searching && events ? "正在搜更早的…"
-    : terms.length ? "没找到"
-      : events ? `${multi ? "这几个项目" : "这个项目"}里还没有回顾` : `${multi ? "这几个项目" : "这个项目"}里还没有提炼出决策`;
+    : searchNote ?? (terms.length ? "没找到"
+      : events ? `${multi ? "这几个项目" : "这个项目"}里还没有回顾` : `${multi ? "这几个项目" : "这个项目"}里还没有提炼出决策`);
   const redoProject = redoAsk ? projectName.get(redoAsk.projectId) ?? "这个项目" : "";
 
   return (
@@ -265,7 +272,9 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
           allOpen={allOpen}
           onFoldAll={foldAll}
           status={data.status}
-          stale={data.loaded ? data.error : null}
+          stale={!data.loaded ? null
+            : data.error ? `刷新没成功：${data.error}`
+            : data.search === "stale" ? `重搜更早的事没成功：${data.searchError}` : null}
           onSettings={onSettings}
           picker={{ projects: projectRefs, currentId: currentProjectId, picked, followsCurrent, onPick: pick }}
         />
@@ -293,7 +302,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
                 <When day={axis[index] ?? null} />
                 <RetroDecisionCard
                   decision={decision}
-                  eventTitle={itemByKey.get(decision.event)?.title ?? null}
+                  eventTitle={decision.eventTitle}
                   terms={terms}
                   project={tagOf(decision.project)}
                   taskInfo={taskInfo}
@@ -302,7 +311,8 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
                 />
               </div>
             ))}
-          {events && data.loaded && data.truncated && (
+          {listLength > 0 && searchNote && <div className="retro-none">{searchNote}</div>}
+          {events && data.loaded && data.truncated && !searchNote && (
             <div className="retro-none">{terms.length ? "命中的太多，只列出了最近 2000 件，再加个词缩小范围" : "只列出了最近 2000 件事，更早的用搜索找"}</div>
           )}
         </article>

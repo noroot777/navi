@@ -1,9 +1,12 @@
 // 工作回顾的读端：按项目集合 + 日子范围 + 搜索词取事和关键决策，带上挂着的任务（标题、状态、项目）。
 //
 // 日子范围对事的意思是「这段时间里有经过的事」，返回的经过也只留范围里的那几天 —— 页面按天排，
-// 范围外那几天不该冒出来。搜索词按空白切开、每个词都要命中（不分大小写），命中范围是一件事的
-// 标题、来龙去脉、各天那句、步骤、悬着的、挂着的任务标题；决策是定了什么、为什么、没选的、所属事的标题。
+// 范围外那几天不该冒出来。搜索词怎么切、搜哪些字跟页面是同一份（shared/retro 的 retroTerms /
+// retroEventText / retroDecisionText）：截断时页面拿这里筛过的结果再筛一遍、再高亮，两边口径不同就会漏。
+//
+// 带 keys 时只取那几件，不截断也不按搜索词筛：决策「出自」的那件事可能在前 2000 件之外，页面按 key 取回。
 import { and, eq, inArray, isNull } from "drizzle-orm";
+import { retroDecisionText, retroEventText, retroHits, retroTerms } from "@navi/shared/retro";
 import type {
   RetroDay, RetroDecision, RetroDecisionsResult, RetroEvent, RetroEventsResult, RetroProjectRef, RetroState, RetroTaskRef,
 } from "@navi/shared/retro";
@@ -17,15 +20,12 @@ export type RetroQuery = {
   from?: string;
   to?: string;
   q?: string;
+  /** 只取这几件事（不截断、不筛搜索词）。 */
+  keys?: string[];
 };
 
 const MAX_EVENTS = 2000;
 
-const termsOf = (q: string | undefined) => (q ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean);
-const hits = (haystack: string, terms: string[]) => {
-  const text = haystack.toLowerCase();
-  return terms.every((term) => text.includes(term));
-};
 const inRange = (day: string, query: RetroQuery) => (!query.from || day >= query.from) && (!query.to || day <= query.to);
 
 async function projectRefs(ids: string[]): Promise<RetroProjectRef[]> {
@@ -43,8 +43,13 @@ async function taskRefs(ids: Iterable<string>): Promise<Record<string, RetroTask
 
 export async function readRetroEvents(query: RetroQuery): Promise<RetroEventsResult> {
   if (!query.projectIds.length) return { projects: [], events: [], tasks: {}, truncated: false };
+  if (query.keys && !query.keys.length) return { projects: await projectRefs(query.projectIds), events: [], tasks: {}, truncated: false };
   const rows = await db.select().from(retroEvents)
-    .where(and(inArray(retroEvents.projectId, query.projectIds), isNull(retroEvents.mergedInto)));
+    .where(and(
+      inArray(retroEvents.projectId, query.projectIds),
+      isNull(retroEvents.mergedInto),
+      query.keys ? inArray(retroEvents.key, query.keys) : undefined,
+    ));
   const candidates = rows.filter((row) => (!query.to || row.firstDay <= query.to) && (!query.from || row.lastDay >= query.from));
   const keys = candidates.map((row) => row.key);
   const [days, links] = keys.length
@@ -66,17 +71,16 @@ export async function readRetroEvents(query: RetroQuery): Promise<RetroEventsRes
     });
   }
   const refs = await taskRefs(events.flatMap((e) => e.tasks));
-  const terms = termsOf(query.q);
+  const terms = query.keys ? [] : retroTerms(query.q);
   const matched = terms.length
-    ? events.filter((e) => hits([
-        e.title, e.summary,
-        ...Object.values(e.days).flatMap((d) => [d.gist, d.open ?? "", ...d.steps.map((s) => s.text)]),
-        ...e.tasks.map((t) => refs[t]?.title ?? ""),
-      ].join("\n"), terms))
+    ? events.filter((e) => {
+        const text = retroEventText(e, (t) => refs[t]?.title ?? "");
+        return retroHits(`${text.surface}\n${text.inside}`, terms);
+      })
     : events;
   const lastDay = (e: RetroEvent) => Object.keys(e.days).at(-1) ?? "";
   matched.sort((a, b) => lastDay(b).localeCompare(lastDay(a)) || b.updatedAt.localeCompare(a.updatedAt));
-  const shown = matched.slice(0, MAX_EVENTS);
+  const shown = query.keys ? matched : matched.slice(0, MAX_EVENTS);
   const used = new Set(shown.flatMap((e) => e.tasks));
   return {
     projects: await projectRefs(query.projectIds),
@@ -96,13 +100,14 @@ export async function readRetroDecisions(query: RetroQuery): Promise<RetroDecisi
     ? (await db.select({ key: retroEvents.key, title: retroEvents.title }).from(retroEvents).where(inArray(retroEvents.key, eventKeys)))
       .map((row) => [row.key, row.title])
     : []);
-  const terms = termsOf(query.q);
+  const terms = retroTerms(query.q);
   const decisions: RetroDecision[] = rows
-    .filter((row) => !terms.length || hits([row.decision, row.why, row.instead ?? "", titles.get(row.eventKey) ?? ""].join("\n"), terms))
     .map((row): RetroDecision => ({
       id: row.id, project: row.projectId, event: row.eventKey, task: row.taskId, day: row.day, time: row.time,
       who: row.who === "agent" ? "agent" : "you", decision: row.decision, why: row.why, instead: row.instead,
+      eventTitle: titles.get(row.eventKey) ?? null,
     }))
+    .filter((decision) => !terms.length || retroHits(retroDecisionText(decision), terms))
     .sort((a, b) => b.day.localeCompare(a.day) || b.time.localeCompare(a.time));
   return {
     projects: await projectRefs(query.projectIds),

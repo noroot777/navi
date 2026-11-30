@@ -21,8 +21,8 @@
 
 /* —— 顶上一行 —— */
 .retro-bar { position: sticky; top: 0; z-index: 3; background: var(--canvas); }
-/* 不许给这一行加横向滚动：overflow-x 一开，纵向也跟着裁，项目菜单就只剩一条边（菜单挂在这一行里）。
-   窄了就折行。 */
+/* 窄了折行而不是横向滚动：项目菜单挂在这一行里，overflow-x 一开纵向也跟着裁，菜单会只剩一条边。
+   折行后这一行变高，跳转留白和速览跟随都按实测高度 --retro-bar-h 算（useRetroNavigation）。 */
 .retro-bar-in { max-width: 820px; margin: 0 auto; padding: 13px 40px; min-height: 56px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .retro-tool { flex: none; height: 30px; padding: 0 9px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px;
   font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
@@ -81,7 +81,7 @@
 .retro-proj .workspace-project-avatar { align-self: center; }
 
 /* 一件事 */
-.retro-event { padding: 20px 0 22px; scroll-margin-top: 60px; }
+.retro-event { padding: 20px 0 22px; scroll-margin-top: calc(var(--retro-bar-h, 56px) + 4px); }
 .retro-ev-head { display: flex; align-items: baseline; gap: 10px; }
 .retro-ev-head h2 { flex: 1; margin: 0; font-size: var(--t-lg); font-weight: var(--w-strong); letter-spacing: -0.005em; line-height: 1.45; }
 .retro .retro-ev-head h2 button { text-align: left; }
@@ -101,7 +101,7 @@
 
 /* 经过：一条竖线串起来，谁走的那一步写在左边 */
 .retro-flow { list-style: none; margin: 14px 0 0; padding: 0; }
-.retro-dayline { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 6px; font-size: var(--t-sm); line-height: 1.6; scroll-margin-top: 70px; border-radius: var(--r-sm); }
+.retro-dayline { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 6px; font-size: var(--t-sm); line-height: 1.6; scroll-margin-top: calc(var(--retro-bar-h, 56px) + 14px); border-radius: var(--r-sm); }
 .retro-dayline:first-child { margin-top: 0; }
 .retro-dayline b { flex: none; width: 104px; font-weight: var(--w-medium); white-space: nowrap; }
 .retro-dayline > span { flex: 1; min-width: 0; }
@@ -144,7 +144,7 @@
 @media (hover: none) { .retro .retro-redo { opacity: 1; } }
 
 /* 关键决策 */
-.retro-decision { padding: 18px 0 20px; scroll-margin-top: 60px; }
+.retro-decision { padding: 18px 0 20px; scroll-margin-top: calc(var(--retro-bar-h, 56px) + 4px); }
 .retro-decision h3 { margin: 0; font-size: var(--t-lg); font-weight: var(--w-strong); line-height: 1.5; letter-spacing: -0.005em; }
 .retro-dc-who { font-size: var(--t-xs); color: var(--faint); margin-bottom: 3px; }
 .retro-dc-who.is-you { color: var(--ink); font-weight: var(--w-medium); }

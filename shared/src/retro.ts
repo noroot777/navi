@@ -57,6 +57,11 @@ export interface RetroDecision {
   why: string;
   /** 没选的那条路；null = 没有明确的另一条。 */
   instead: string | null;
+  /**
+   * 出自的那件事的标题，跟着决策一起给：事的列表可能截断、可能被搜索词筛过，拿列表去查「出自哪件事」
+   * 会把「列表里没有」当成「没有出处」。null = 那件事已经不在了。
+   */
+  eventTitle: string | null;
 }
 
 export interface RetroTaskRef {
@@ -70,7 +75,10 @@ export interface RetroProjectRef {
   name: string;
 }
 
-/** GET /retro/events 的回执。 */
+/**
+ * GET /retro/events 的回执。带 `keys=a,b` 时只取这几件（不截断、不按搜索词筛）：决策「出自」的那件
+ * 可能早到被截在前 2000 件之外，页面按 key 把它取回来再跳过去。
+ */
 export interface RetroEventsResult {
   projects: RetroProjectRef[];
   /** 最近的在前；太多时只给前 2000 件，`truncated` = 后面还有（收窄日子范围或加搜索词再看）。 */
@@ -119,3 +127,49 @@ export function localTime(at: string | number | Date): string {
 /** 是不是一个真实存在的日子（2026-02-30 这种会被 Date 顺延到三月，按原样回读一遍才认）。 */
 export const isRetroDay = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && localDay(`${value}T00:00:00`) === value;
+
+// —— 搜索口径：服务端（server/src/retro/read.ts）筛、页面上筛和高亮都用这一份 ——
+//
+// 列表截断时页面拿服务端筛过的那份当结果、再在页面上筛一遍和高亮。两边口径一有出入，就会出现
+// 服务端按某段字留下、页面上又筛掉（或者反过来，服务端先截掉了页面上本该命中的那件），所以搜什么、
+// 词怎么切、搜索词最长多长都只在这里写一次。
+
+/** 搜索词最长几个字：再长的部分两边都不看（输入框也限在这么长）。 */
+export const RETRO_QUERY_MAX = 200;
+
+/** 按空白切开、不分大小写；每个词都要命中。 */
+export function retroTerms(q: string | null | undefined): string[] {
+  return (q ?? "").slice(0, RETRO_QUERY_MAX).trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+/** 没有词时不算命中（筛不筛由调用方先看词有没有）。 */
+export function retroHits(text: string, terms: string[]): boolean {
+  if (!terms.length) return false;
+  const lower = text.toLowerCase();
+  return terms.every((term) => lower.includes(term));
+}
+
+/**
+ * 一件事能被搜到的字，分两截：`surface` 折着也看得见（标题、来龙去脉），`inside` 展开才有（每天那一句、
+ * 每一步、最后一天还悬着的、挂着的任务标题）。页面上每一样都摆在卡片上、命中会高亮；早几天收尾时
+ * 悬着的那句卡片上不摆（多半后来解决了），所以也不算。`taskTitle` 给 "" = 那条任务已经不在了。
+ */
+export function retroEventText(event: RetroEvent, taskTitle: (taskId: string) => string): { surface: string; inside: string } {
+  const days = Object.keys(event.days).sort();
+  const last = days.at(-1);
+  return {
+    surface: [event.title, event.summary].join("\n"),
+    inside: [
+      ...days.flatMap((day) => {
+        const seg = event.days[day];
+        return seg ? [seg.gist, ...seg.steps.map((step) => step.text)] : [];
+      }),
+      (last && event.days[last]?.open) ?? "",
+      ...event.tasks.map(taskTitle),
+    ].join("\n"),
+  };
+}
+
+/** 一条决策能被搜到的字：定了什么、为什么、没选什么、出自的那件事。 */
+export const retroDecisionText = (decision: RetroDecision) =>
+  [decision.decision, decision.why, decision.instead ?? "", decision.eventTitle ?? ""].join("\n");

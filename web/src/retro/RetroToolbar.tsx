@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import type { RetroStatus } from "@navi/shared/retro";
+import { RETRO_QUERY_MAX, type RetroStatus } from "@navi/shared/retro";
 import { ArrowsInLineVertical, ArrowsOutLineVertical, CalendarDots, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { RetroProjectPicker } from "./RetroProjectPicker.tsx";
@@ -22,7 +22,7 @@ export function RetroToolbar({
   allOpen: boolean;
   onFoldAll: () => void;
   status: RetroStatus | null;
-  /** 读到过、但最近一次重读失败的原因；没失败是 null。 */
+  /** 读到过、但最近一次重读（或重搜）失败了：说的是哪一样、为什么；没失败是 null。 */
   stale: string | null;
   onSettings: () => void;
   picker: Parameters<typeof RetroProjectPicker>[0];
@@ -52,6 +52,7 @@ export function RetroToolbar({
             value={query}
             placeholder={view === "decisions" ? "找定过的事" : "找做过的事"}
             aria-label={view === "decisions" ? "搜索决策" : "搜索做过的事"}
+            maxLength={RETRO_QUERY_MAX}
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => onQuery(event.target.value)}
@@ -81,7 +82,7 @@ export function RetroToolbar({
 }
 
 // 整理进度，挤在这一行最右边、不占行，没事就什么都没有。四种情形各说各的，不拿一个顶替另一个：
-//   正在整理（working > 0）    会跳的点 +「正在整理 N 个回合」；
+//   正在整理（working > 0）    会跳的点 +「正在整理 N 个回合」，N 只数正在整理的那一批，排着的另说；
 //   上次没成（lastError）      「整理没成」+ 原因，点进去换整理用的执行器 —— 排着的回合再多也不能把它盖住，
 //                              失败时那些回合恰恰还排着；
 //   排着没开始（pending）       不跳：「N 个回合等着整理」（等任务空闲、或者失败后在退避）；
@@ -90,20 +91,21 @@ export function RetroToolbar({
 function RetroStatusHint({ status, stale, onSettings }: { status: RetroStatus | null; stale: string | null; onSettings: () => void }) {
   return (
     <>
-      {stale && <Hint tone="warn" label="没刷新上" tip={`刷新没成功：${stale}。眼下是上次读到的，会自己再试`} />}
+      {stale && <Hint tone="warn" label="没刷新上" tip={`${stale}。眼下是上次读到的，会自己再试`} />}
       {status && <StatusHint status={status} onSettings={onSettings} />}
     </>
   );
 }
 
 function StatusHint({ status, onSettings }: { status: RetroStatus; onSettings: () => void }) {
-  const waiting = Math.max(status.pending, status.working);
+  // pending 含正在整理的那一批（服务端口径），排着没开始的是差额。
+  const queued = Math.max(status.pending - status.working, 0);
   const more = [
-    waiting > status.working && status.working > 0 ? `之后还有 ${waiting - status.working} 个回合` : "",
+    queued > 0 ? `之后还有 ${queued} 个回合` : "",
     status.backlog > 0 ? `历史还剩 ${status.backlog} 个回合` : "",
   ].filter(Boolean).join("，");
   if (status.working > 0) {
-    return <Hint tone="busy" label={`正在整理 ${waiting} 个回合`} tip={more ? `${more}。整理在后台做，可以先看已经整理好的` : "整理在后台做，可以先看已经整理好的"} />;
+    return <Hint tone="busy" label={`正在整理 ${status.working} 个回合`} tip={more ? `${more}。整理在后台做，可以先看已经整理好的` : "整理在后台做，可以先看已经整理好的"} />;
   }
   if (status.lastError) {
     const queued = [status.pending > 0 ? `${status.pending} 个回合等着重试` : "", status.backlog > 0 ? `历史还剩 ${status.backlog} 个回合` : ""].filter(Boolean).join("，");

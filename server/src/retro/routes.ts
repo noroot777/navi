@@ -1,6 +1,7 @@
 // 工作回顾的接口（界面是下一步的事，这里只给数据）。
 //
 //   GET  /retro/events     ?projects=a,b（缺省或 all = 看得见的全部）&from=YYYY-MM-DD&to=YYYY-MM-DD&q=搜索词
+//                          &keys=k1,k2（只取这几件，不截断、不筛搜索词）
 //   GET  /retro/decisions  同上的筛选，只列每日收口挑出来的关键决策
 //   GET  /retro/status     整理做到哪了：排着几个、正在整理几个、历史还剩几个、上次每日收口（只数看得见的项目）
 //   POST /retro/flush      先把看得见的项目里还没整理的回合处理掉（不等任务空闲），回当前状态
@@ -28,7 +29,11 @@ async function queryOf(c: Context): Promise<RetroQuery | { error: string }> {
   const to = c.req.query("to") || undefined;
   if (from !== undefined && !isRetroDay(from)) return { error: "from 必须是 YYYY-MM-DD" };
   if (to !== undefined && !isRetroDay(to)) return { error: "to 必须是 YYYY-MM-DD" };
-  return { projectIds: [...new Set(projectIds)], from, to, q: c.req.query("q")?.slice(0, 200) };
+  const keys = c.req.query("keys");
+  return {
+    projectIds: [...new Set(projectIds)], from, to, q: c.req.query("q"),
+    keys: keys === undefined ? undefined : [...new Set(keys.split(",").map((s) => s.trim()).filter(Boolean))],
+  };
 }
 
 export function mountRetroRoutes(api: Hono): void {

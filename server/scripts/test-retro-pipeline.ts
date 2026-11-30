@@ -213,7 +213,14 @@ assert.ok(keys.length === 2);
   const dec = await call("/retro/decisions?q=短信");
   assert.equal(dec.body.decisions.length, 1, "收口挑出的决策能按词搜到");
   assert.equal(dec.body.decisions[0].instead, "扫码登录");
+  assert.equal(dec.body.decisions[0].eventTitle, "登录页", "决策自带出处的标题，页面不靠事的列表去查");
+  assert.equal((await call("/retro/decisions?q=登录页")).body.decisions.length, 1, "出处的标题也能搜到");
   assert.equal((await call("/retro/events?q=不存在的词")).body.events.length, 0);
+  const byKey = await call(`/retro/events?projects=p1&keys=${encodeURIComponent(ev.key)}&q=不存在的词`);
+  assert.deepEqual(byKey.body.events.map((e: { key: string }) => e.key), [ev.key], "按 key 取回，不按搜索词筛");
+  assert.equal((await call(`/retro/events?projects=p1&keys=`)).body.events.length, 0, "keys 给空就是一件都不要");
+  assert.equal((await call(`/retro/events?projects=p1&q=${encodeURIComponent(`${" ".repeat(199)}登不存在的词`)}`)).body.events.length, 1,
+    "搜索词只看前 200 个字（跟页面上同一份 retroTerms），超出的部分不参与筛");
 }
 // 「重启」：每日收口跑到哪天在库里，重新起来同一天不会再跑。
 assert.equal((await db.select().from(retroMeta)).find((m) => m.key === "daily_ran_on")!.value, D21);
@@ -231,6 +238,9 @@ assert.equal(await retroStep(), "daily", "错过的 11-21 补收");
 assert.equal(await retroStep(), "daily");
 assert.equal(prompts.length, 11);
 assert.equal((await retroStatus(null)).dailyRanAt, new Date(clockMs).toISOString());
+// 搜索跟页面同一份口径：早几天收尾时悬着的那句卡片上不摆，也就搜不到；那天是范围里最后一天时才算。
+assert.equal((await call("/retro/events?q=还没限频")).body.events.length, 0);
+assert.equal((await call(`/retro/events?q=还没限频&from=${D20}&to=${D20}`)).body.events.length, 1);
 
 // ── 8. 补历史：从新到旧，隔一阵一批，补过的不再补 ─────────────────────────────
 RETRO_TIMING.backfillGapMs = 90_000;

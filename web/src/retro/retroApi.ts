@@ -5,15 +5,19 @@
 import type { RetroDecisionsResult, RetroEventsResult, RetroStatus } from "@navi/shared/retro";
 import { json, request } from "../lib/apiClient.ts";
 
-const filter = (projectIds: readonly string[], q?: string) => {
+/** q：按搜索词筛（服务端在截断之前筛）；keys：只取这几件，不截断、不筛。 */
+export type RetroEventsFilter = { q?: string; keys?: readonly string[] };
+
+const filter = (projectIds: readonly string[], { q, keys }: RetroEventsFilter = {}) => {
   const params = new URLSearchParams({ projects: projectIds.join(",") });
   if (q) params.set("q", q);
+  if (keys) params.set("keys", keys.join(","));
   return params.toString();
 };
 
 export const retroApi = {
-  events: (projectIds: readonly string[], q: string | undefined, signal?: AbortSignal): Promise<RetroEventsResult> =>
-    request(`/retro/events?${filter(projectIds, q)}`, { signal }),
+  events: (projectIds: readonly string[], options: RetroEventsFilter, signal?: AbortSignal): Promise<RetroEventsResult> =>
+    request(`/retro/events?${filter(projectIds, options)}`, { signal }),
   decisions: (projectIds: readonly string[], signal?: AbortSignal): Promise<RetroDecisionsResult> =>
     request(`/retro/decisions?${filter(projectIds)}`, { signal }),
   status: (signal?: AbortSignal): Promise<RetroStatus> => request("/retro/status", { signal }),

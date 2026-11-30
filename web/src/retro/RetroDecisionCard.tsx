@@ -15,7 +15,7 @@ export const RetroDecisionCard = memo(function RetroDecisionCard({
   onOpenTask,
 }: {
   decision: RetroDecision;
-  /** 出自的那件事还在（没被合并掉、没被截掉）才有。 */
+  /** 出自的那件事的标题（服务端跟着决策给）；null = 那件事已经不在了，不画链接。 */
   eventTitle: string | null;
   terms: string[];
   project: { id: string; name: string } | null;

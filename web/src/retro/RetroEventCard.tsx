@@ -8,8 +8,8 @@ import { dayAnchor, daySpan, eventAnchor, monthDay, STATE_WORD, weekday, WHO_WOR
 // 点开才有按天的经过、还悬着的、挂着的任务。经过里每一步后面那个小编号就是底下第几条任务，
 // 指到哪一头两头一起亮，看得出这一步是在哪条任务里走的。
 //
-// 展开后每天都有一行「日期 + 那天走到哪一句」，只有一天的也有：那一句会被搜到（retroModel 的
-// insideText），得有个地方让它亮出来；速览、「出自」也都跳到这一行。「重新整理这天」也挂在这一行上。
+// 展开后每天都有一行「日期 + 那天走到哪一句」，只有一天的也有：那一句会被搜到（shared/retro 的
+// retroEventText），得有个地方让它亮出来；速览、「出自」也都跳到这一行。「重新整理这天」也挂在这一行上。
 export const RetroEventCard = memo(function RetroEventCard({
   item,
   open,
@@ -106,7 +106,7 @@ export const RetroEventCard = memo(function RetroEventCard({
                   >
                     <span className="retro-task-n">{index + 1}</span>
                     <TaskDot indicator={info.indicator} />
-                    <span className="retro-task-t"><Hl text={info.title} terms={terms} /></span>
+                    <span className="retro-task-t">{info.exists ? <Hl text={info.title} terms={terms} /> : info.title}</span>
                   </button>
                 </li>
               );
