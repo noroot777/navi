@@ -1,6 +1,7 @@
 // 工作回顾的后台整理：一条串行队列，一次只做一件事。每一步按这个先后挑活：
 //
-//   ① 排着的「重新整理某一天」（用户点的，最先；作业落库，见 redo.ts）；
+//   ① 排着的「重新整理某一天」（用户点的，最先；作业落库，见 redo.ts）。那天还有正文暂时读不到的回合时
+//      作业留着、过一阵再接着做，先去做别的；
 //   ② 现在的回合：任务空闲了约两分钟的（连发几句不被切碎），或者用户要求「先把没整理的处理掉」；
 //   ③ 每日收口：过了本地零点之后第一次空闲时，把标脏的前些天按项目收一遍；跑完把日子记进库；
 //   ④ 补历史：本功能上线之前的回合，从新到旧、隔一阵补一批，一直补到头。
@@ -67,6 +68,26 @@ let lastError: { projectId: string | null; message: string } | null = null;
 const flushes = new Map<string, string>();
 /** 这一轮每日收口里输出两次不合格的那几天，这一轮不再试（明天再试）。 */
 const dailyTried = new Set<string>();
+/** 重整作业那天还有正文暂时读不到的回合：等到这一刻再接着做（作业留在库里，不算做完）。 */
+const redoWaitUntil = new Map<string, number>();
+const jobId = (job: { projectId: string; day: string }) => `${job.projectId}:${job.day}`;
+
+/** 某个项目的整理没跑起来（执行器起不来、超时）：带上项目，看得见这个项目的人才看得到原因。 */
+class ProjectFailure extends Error {
+  constructor(readonly projectId: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
+/** 包一层：抛出来的不是「输出不合格」，就记上是哪个项目的。 */
+async function forProject<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof RetroOutputError || error instanceof ProjectFailure) throw error;
+    throw new ProjectFailure(projectId, error);
+  }
+}
 
 async function readMeta(key: string): Promise<string | null> {
   return (await db.select().from(retroMeta).where(eq(retroMeta.key, key))).at(0)?.value ?? null;
@@ -95,7 +116,7 @@ async function run(units: RetroUnit[], history: boolean): Promise<void> {
   working = { projectId: units[0]!.projectId, units: units.length };
   publishStatus();
   try {
-    const result = await processBatch(await currentModel(), units, history);
+    const result = await forProject(units[0]!.projectId, async () => processBatch(await currentModel(), units, history));
     lastError = result.failed ? { projectId: units[0]!.projectId, message: result.failed } : null;
   } finally {
     working = null;
@@ -108,7 +129,8 @@ function sameTask(units: readonly RetroUnit[], taskId: string): RetroUnit[] {
   return units.filter((unit) => unit.taskId === taskId).slice(0, RETRO_TIMING.batchUnits);
 }
 
-async function redo(job: RedoJob): Promise<void> {
+/** 做一个重整作业。那天还有正文暂时读不到的回合时返回 false：作业留着，过一阵再接着做。 */
+async function redo(job: RedoJob): Promise<boolean> {
   const today = localDay(clock());
   if (job.phase === "queued") {
     const touched = await db.transaction(async (tx) => {
@@ -124,8 +146,16 @@ async function redo(job: RedoJob): Promise<void> {
     if (!units.length) break;
     await run(sameTask(units, units[0]!.taskId), job.day < today);
   }
+  // 上面只拿得到不在冷却里的；冷却里的（正文暂时读不到）也是这天的，没重建完就不算做完、也先不收口。
+  if (await countPending({ projectId: job.projectId, from: range.from, to: range.to })) {
+    redoWaitUntil.set(jobId(job), clock() + RETRO_TIMING.unreadableRetryMs);
+    return false;
+  }
+  redoWaitUntil.delete(jobId(job));
+  // 收口输出不合格时那天的脏标记留着，每日收口会再收；作业本身到这里算做完。
   if (job.day < today) await consolidate(job.projectId, job.day);
   await finishRedo(job.projectId, job.day);
+  return true;
 }
 
 /** 收口一天。输出两次不合格返回 false（脏标记留着，明天再试）；执行器起不来照样抛。 */
@@ -133,7 +163,7 @@ async function consolidate(projectId: string, day: string): Promise<boolean> {
   working = { projectId, units: 0 };
   publishStatus();
   try {
-    const changed = await consolidateDay(await currentModel(), projectId, day);
+    const changed = await forProject(projectId, async () => consolidateDay(await currentModel(), projectId, day));
     if (changed.length) bus.publish({ type: "retro.updated", projectId });
     return true;
   } catch (error) {
@@ -156,7 +186,10 @@ export async function retroStep(): Promise<RetroStepKind> {
   try {
     return await step(nowMs);
   } catch (error) {
-    lastError = { projectId: null, message: error instanceof Error ? error.message : String(error) };
+    lastError = {
+      projectId: error instanceof ProjectFailure ? error.projectId : null,
+      message: error instanceof Error ? error.message : String(error),
+    };
     backoffUntil = nowMs + RETRO_TIMING.backoffMs;
     console.warn(`[navi] 工作回顾：整理模型没跑起来，${RETRO_TIMING.backoffMs / 60_000} 分钟后再试（${lastError.message}）`);
     publishStatus();
@@ -165,10 +198,9 @@ export async function retroStep(): Promise<RetroStepKind> {
 }
 
 async function step(nowMs: number): Promise<RetroStepKind> {
-  const job = (await redoJobs())[0];
-  if (job) {
-    await redo(job);
-    return "redo";
+  for (const job of await redoJobs()) {
+    if ((redoWaitUntil.get(jobId(job)) ?? 0) > nowMs) continue;
+    if (await redo(job)) return "redo";
   }
 
   const start = await since();
@@ -251,6 +283,7 @@ export function requestRetroFlush(scope: RetroScope): void {
 /** 排一次「重新整理某项目某一天」。同一天已经排着就不重复排。 */
 export async function requestRetroRedo(projectId: string, day: string): Promise<void> {
   await queueRedo(projectId, day);
+  redoWaitUntil.delete(jobId({ projectId, day }));
   backoffUntil = 0;
   publishStatus();
   kickRetro();

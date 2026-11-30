@@ -428,8 +428,10 @@ export function mountProjectRoutes(api: Hono): void {
       await deleteProjectInvites(pid);
       await db.delete(acceptMemory).where(eq(acceptMemory.projectId, pid));
       await db.delete(acceptCommitOrder).where(eq(acceptCommitOrder.projectId, pid));
-      await deleteProjectRetro(pid);
       await db.delete(projects).where(eq(projects.id, pid));
+      // 先删项目行再清回顾：在途的整理写之前都核对项目还在（retro/apply.ts、consolidate.ts），
+      // 删在前，清之后就不会再有迟到的写入；清之前漏进来的那一点也一并清掉。
+      await deleteProjectRetro(pid);
       deleted = true;
       return c.json({ deleted: true });
     } finally {

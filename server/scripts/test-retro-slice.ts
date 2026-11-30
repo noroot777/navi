@@ -96,6 +96,9 @@ const line = (obj: object) => `${RS}${JSON.stringify(obj)}\n`;
   bad({ items: [item, item] }, /两项/, "同一件事同一天只能一项");
   bad({ items: [] }, /skip/, "空 items 提示改用 skip");
   bad({ items: [item], decisions: [{ event: "E2", day, time: "10:00", who: "you", decision: "x", why: "y" }] }, /decisions\[0\]\.event/, "决策要指本次输出里的事");
+  assert.deepEqual(parseStepOutput({ lookup: ["发布脚本"] }, refs, days, true), { lookup: ["发布脚本"] }, "还能补查时认 lookup");
+  bad({ lookup: ["发布脚本"] }, /不能再 lookup/, "补查过一次就不能再查");
+  assert.throws(() => parseStepOutput({ lookup: [] }, refs, days, true), /1–5 个/, "lookup 不能是空的");
 }
 
 // ── 每日收口那一份的校验 ────────────────────────────────────────────────────
@@ -113,6 +116,14 @@ const line = (obj: object) => `${RS}${JSON.stringify(obj)}\n`;
   assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2", "E3"] }], events: [e("E1"), e("E1")] }, refs, tasks, "2026-11-20"), /不止一次/, "同一件给两份不收");
   assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }, { into: "E3", from: ["E2"] }], events: [] }, refs, tasks, "2026-11-20"), /不止一件/, "一件事不能并进两件");
   assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }, { into: "E2", from: ["E3"] }], events: [] }, refs, tasks, "2026-11-20"), RetroOutputError, "并走的事不能同时接收别的");
+
+  // 这天没动静的 P：只能当 into；收下了东西的要给出这天的经过，没收下的不许出现。
+  const earlier = new Set(["P1", "P2"]);
+  const intoP = parseConsolidateOutput({ merge: [{ into: "P1", from: ["E1", "E2"] }], events: [e("P1"), e("E3")] }, refs, tasks, "2026-11-20", earlier);
+  assert.deepEqual(intoP.events.map((x) => x.event), ["P1", "E3"]);
+  assert.throws(() => parseConsolidateOutput({ merge: [{ into: "P1", from: ["E1", "E2"] }], events: [e("E3")] }, refs, tasks, "2026-11-20", earlier), /漏了 P1/, "收下了东西的 P 要给出");
+  assert.throws(() => parseConsolidateOutput({ merge: [], events: [e("E1"), e("E2"), e("E3"), e("P2")] }, refs, tasks, "2026-11-20", earlier), /没有动静/, "没收下东西的 P 不出现");
+  assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["P1"] }], events: [e("E1"), e("E2"), e("E3")] }, refs, tasks, "2026-11-20", earlier), /from/, "P 不能被并走");
 }
 
 // ── 日子 ────────────────────────────────────────────────────────────────────

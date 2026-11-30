@@ -29,7 +29,7 @@
     "//test:task-reads": "任务「看过没有」(侧栏绿点)的后端:按人存、后看的算数、钟快不写到未来、坏请求体不 500、裁到上限、信号只推给本人。",
     "test:task-reads": "tsx scripts/test-task-reads.ts",
     "//test:retro": "工作回顾:按回合切正文、例行回合不送模型、归到已有事/新开事、输出不合格重试一次再放弃、执行器起不来退避不记账、每日收口不重跑不漏跑、补历史从新到旧不重复、接口筛选与重新整理某一天;读不出正文不当空、新旧按事实时刻认、重整作业落库续跑、状态与先处理掉按可见项目裁。假模型,不起智能体。",
-    "test:retro": "tsx scripts/test-retro-slice.ts && tsx scripts/test-retro-pipeline.ts && tsx scripts/test-retro-guards.ts",
+    "test:retro": "tsx scripts/test-retro-slice.ts && tsx scripts/test-retro-pipeline.ts && tsx scripts/test-retro-guards.ts && tsx scripts/test-retro-match.ts",
     "//test:project-order": "项目先后(个人设置):GET /projects 按它排、没排过的接在后面;PUT 只留存在的 id 去重;信号只推给本人。",
     "test:project-order": "tsx scripts/test-project-order.ts",
     "//test:accept-memory": "验收确认层上次怎么勾的:「运行」按人按项目记、随门禁状态带出去;「提交」写回项目设置、没管理权限不写;坏请求不收;只有门禁状态那条读。",

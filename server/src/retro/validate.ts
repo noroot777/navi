@@ -107,10 +107,21 @@ export type StepItem = {
   state: RetroState; summary: string; steps: ParsedStep[];
 };
 export type StepOutput = { skip: true } | { skip: false; items: StepItem[]; decisions: ParsedDecision[] };
+/** 模型要求先按词补查候选（列表里没有它要接的那件事）。 */
+export type StepLookup = { lookup: string[] };
 
-/** 记步骤那一份的输出。`refs` = 提示词里列过的事的编号；`days` = 这批回合所在的日子。 */
-export function parseStepOutput(raw: unknown, refs: ReadonlySet<string>, days: ReadonlySet<string>): StepOutput {
+/**
+ * 记步骤那一份的输出。`refs` = 提示词里列过的事的编号；`days` = 这批回合所在的日子；
+ * `allowLookup` = 这一轮还能要求补查（每批只给一次）。
+ */
+export function parseStepOutput(raw: unknown, refs: ReadonlySet<string>, days: ReadonlySet<string>, allowLookup = false): StepOutput | StepLookup {
   if (!isObj(raw)) throw new RetroOutputError("顶层必须是 JSON 对象");
+  if (raw.lookup !== undefined) {
+    if (!allowLookup) throw new RetroOutputError("这一轮已经补查过了，不能再 lookup：在列出的事里选，没有就另开 newN");
+    const terms = list(raw.lookup, "lookup").map((t, i) => text(t, `lookup[${i}]`, 30));
+    if (!terms.length || terms.length > 5) throw new RetroOutputError("lookup 要 1–5 个关键词");
+    return { lookup: terms };
+  }
   if (raw.skip === true) return { skip: true };
   const items = list(raw.items, "items").map((item, i): StepItem => {
     const at = `items[${i}]`;
@@ -155,15 +166,24 @@ export type ConsolidateOutput = {
   decisions: ParsedDecision[];
 };
 
-/** 每日收口那一份的输出。 */
-export function parseConsolidateOutput(raw: unknown, refs: ReadonlySet<string>, taskRefs: ReadonlySet<string>, day: string): ConsolidateOutput {
+/**
+ * 每日收口那一份的输出。`refs` = 这天有动静的事（E…）；`earlier` = 这天没动静、但可能是同一件的别的事（P…）。
+ * P 只能当合并的 into（这天的哪件其实是它的接续）；收下了别的事的 P 要在 events 里给出这天的经过。
+ */
+export function parseConsolidateOutput(
+  raw: unknown,
+  refs: ReadonlySet<string>,
+  taskRefs: ReadonlySet<string>,
+  day: string,
+  earlier: ReadonlySet<string> = new Set(),
+): ConsolidateOutput {
   if (!isObj(raw)) throw new RetroOutputError("顶层必须是 JSON 对象");
   const absorbed = new Set<string>();
   const merge = list(raw.merge, "merge", true).map((m, i) => {
     const at = `merge[${i}]`;
-    if (!isObj(m) || typeof m.into !== "string" || !refs.has(m.into)) throw new RetroOutputError(`${at}.into 必须是列过的事`);
+    if (!isObj(m) || typeof m.into !== "string" || !(refs.has(m.into) || earlier.has(m.into))) throw new RetroOutputError(`${at}.into 必须是列过的事`);
     const from = list(m.from, `${at}.from`).map((ref) => {
-      if (typeof ref !== "string" || !refs.has(ref) || ref === m.into) throw new RetroOutputError(`${at}.from 里只能是列过的、别的事`);
+      if (typeof ref !== "string" || !refs.has(ref) || ref === m.into) throw new RetroOutputError(`${at}.from 里只能是这天有动静的、别的事（E…）`);
       if (absorbed.has(ref)) throw new RetroOutputError(`${ref} 被并进了不止一件事`);
       absorbed.add(ref);
       return ref;
@@ -171,10 +191,13 @@ export function parseConsolidateOutput(raw: unknown, refs: ReadonlySet<string>, 
     return { into: m.into, from };
   });
   for (const m of merge) if (absorbed.has(m.into)) throw new RetroOutputError(`${m.into} 既被并走又在接收别的事`);
+  // 这一天要给出经过的：没被并走的 E，加上收下了别的事的 P。
+  const due = new Set([...[...refs].filter((ref) => !absorbed.has(ref)), ...merge.map((m) => m.into).filter((ref) => earlier.has(ref))]);
   const events = list(raw.events, "events").map((e, i): ConsolidatedEvent => {
     const at = `events[${i}]`;
-    if (!isObj(e) || typeof e.event !== "string" || !refs.has(e.event)) throw new RetroOutputError(`${at}.event 必须是列过的事`);
+    if (!isObj(e) || typeof e.event !== "string" || !(refs.has(e.event) || earlier.has(e.event))) throw new RetroOutputError(`${at}.event 必须是列过的事`);
     if (absorbed.has(e.event)) throw new RetroOutputError(`${at}：${e.event} 已经并进别的事了，不要再单列`);
+    if (!due.has(e.event)) throw new RetroOutputError(`${at}：${e.event} 这天没有动静，只有把这天的事并进它时才给出`);
     return {
       event: e.event,
       title: text(e.title, `${at}.title`, 60),
@@ -192,10 +215,10 @@ export function parseConsolidateOutput(raw: unknown, refs: ReadonlySet<string>, 
     if (listed.has(e.event)) throw new RetroOutputError(`events 里 ${e.event} 出现了不止一次`);
     listed.add(e.event);
   }
-  const missing = [...refs].filter((ref) => !absorbed.has(ref) && !listed.has(ref));
-  if (missing.length) throw new RetroOutputError(`events 漏了 ${missing.join("、")}：没被并走的事每件都要给出`);
+  const missing = [...due].filter((ref) => !listed.has(ref));
+  if (missing.length) throw new RetroOutputError(`events 漏了 ${missing.join("、")}：没被并走的事、收下了别的事的 P 每件都要给出`);
   // 决策指向并走的那件也认：落库时跟着并进留下的那件。
   const decisions = list(raw.decisions, "decisions", true)
-    .map((v, i) => decision(v, `decisions[${i}]`, refs, null, day, taskRefs));
+    .map((v, i) => decision(v, `decisions[${i}]`, new Set([...refs, ...due]), null, day, taskRefs));
   return { merge, events, decisions };
 }

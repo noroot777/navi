@@ -27,6 +27,8 @@ export type ContextEvent = {
   dayGists: Record<string, string>;
   /** 比这批回合更晚的那几天各一句（补历史、重整以前某天时才有）。 */
   later: { day: string; gist: string }[];
+  /** 按模型给的词补查到的。 */
+  found?: boolean;
 };
 
 const who = (content: UnitContent) => content.unit.kind === "review" ? "审查结论" : "回合";
@@ -49,6 +51,8 @@ export function stepPrompt(input: {
   day: (at: string) => string;
   /** 这批比相关的事的最近进展更早（在补历史）。 */
   history: boolean;
+  /** null = 还能补查；给了 = 已经按这几个词查过一次（这一轮不能再查）。 */
+  lookedUp: string[] | null;
 }): string {
   const days = [...new Set(input.contents.map((content) => input.day(content.unit.at)))];
   const events = input.events.length
@@ -57,6 +61,7 @@ export function stepPrompt(input: {
         lastDay: event.lastDay, lastGist: event.lastGist,
         ...(Object.keys(event.dayGists).length ? { sameDay: event.dayGists } : {}),
         ...(event.later.length ? { later: event.later } : {}),
+        ...(event.found ? { found: true } : {}),
       })), null, 1)
     : "（还没有）";
   return `你在给一个软件项目整理「工作回顾」：把做过的活按「事」归档，记下每件事每天的关键经过。
@@ -64,7 +69,7 @@ export function stepPrompt(input: {
 项目：「${input.projectName}」。下面是任务「${input.taskTitle}」里新收尾的几段对话（只有对话正文，工具调用已经剥掉）。
 
 ## 这个项目里可能接得上的事
-（这条任务以前归过的、还没了结的、这几天前后在做的。later = 这批对话之后那几天已经知道的进展。）
+（只是一部分，不是全部：跟这批对话字面最像的、还没了结的、这条任务以前归过的、这几天前后在做的。later = 这批对话之后那几天已经知道的进展。${input.lookedUp ? `found = 按你给的词（${input.lookedUp.join("、")}）查到的${input.events.some((e) => e.found) ? "" : "：一件也没查到"}。` : ""}）
 ${events}
 
 ## 新的对话
@@ -73,6 +78,7 @@ ${input.contents.map((content, index) => unitBlock(content, index, input.day)).j
 ## 要做的
 1. 先判断有没有值得记的进展。全是例行确认、没有新信息时，输出 {"skip": true}。
 2. 把值得记的步骤归到事上：属于上面某件就用它的 ref；是新的一件就用 "new1"、"new2"…，并给出 title（≤30 字，说清是什么事）。一段长对话里可能干了好几件不相干的事，要拆开；同一件事接着做的要接上，不要另开。
+${input.lookedUp ? "   已经补查过一次，这一轮不能再查：上面没有的就另开。" : `   上面没列出来不等于没有：对话明显是在接着做以前的某件事、上面又找不到它时，先别另开，只输出 {"lookup":["关键词",…]}（1–5 个那件事的标题或经过里会出现的词），会按这些词把整个项目查一遍、补进来再问你一次。`}
 3. 每项给出：day（只能是 ${days.join("、")} 之一）、这天这件事走到哪的 gist（一句）、还悬着的 open（没有就 null）、state（landed 落地了 / moving 还在推进 / stuck 卡住了 / dropped 放下了）、更新后的 summary（整件事从头到尾 2–4 句：保留原来的来龙去脉，再补上这次的）、steps（这几段里的关键步骤，time 用上面标的时刻）。
 4. 顺手标出疑似关键决策放进 decisions（候选，宁缺毋滥，没有就空数组）。
 ${input.history ? "\n注意：这批对话比上面那些事的最近进展更早（在补历史）。gist、open、steps 只写这批对话那时候的事，别把 later 里后来的结果写进来；summary 按到目前为止的完整经过写（含 later），state 按那件事现在的状态写，不要退回去。\n" : ""}
@@ -98,6 +104,17 @@ export type ConsolidateEvent = {
   tasks: { ref: string; title: string; status: string }[];
 };
 
+/** 这天没动静、但内容像是同一件的别的事（可能是白天被拆开的那件的早先部分）。 */
+export type EarlierEvent = {
+  ref: string;
+  title: string;
+  summary: string;
+  state: string;
+  firstDay: string;
+  lastDay: string;
+  lastGist: string;
+};
+
 export type ConsolidateCandidate = {
   event: string;
   time: string;
@@ -112,6 +129,7 @@ export function consolidatePrompt(input: {
   projectName: string;
   day: string;
   events: ConsolidateEvent[];
+  earlier: EarlierEvent[];
   candidates: ConsolidateCandidate[];
 }): string {
   return `你在给软件项目「${input.projectName}」做 ${input.day} 这一天的「工作回顾」收口。白天整理是一段段对话分开做的，难免把同一件事拆成好几件、步骤记得零碎。现在把这一天理顺。
@@ -119,13 +137,17 @@ export function consolidatePrompt(input: {
 ## 这天有动静的事
 ${JSON.stringify(input.events, null, 1)}
 
+## 这天没动静、但内容相近的别的事
+${input.earlier.length ? JSON.stringify(input.earlier, null, 1) : "（没有）"}
+
 ## 白天标出的决策候选
 ${input.candidates.length ? JSON.stringify(input.candidates, null, 1) : "（没有）"}
 
 ## 要做的
 1. 合并重复：其实是同一件事、被拆成了几件的，合到一件（merge：into 留下的那件，from 并进去的那几件）。不是同一件的别硬合。
+   这天的某件其实是上面「内容相近的别的事」（P…）的接续时，也并过去：into 写那件 P，from 写这天的 E；收下了别的事的 P 要在 events 里给出（写这天的经过）。没收下东西的 P 不要出现在 events 里。
 2. 每件留下的事重写：title（需要时改得更准）、summary（整件事从头到尾 2–4 句，before、这天、after 都算上）、state（这件事到目前为止的状态：landed / moving / stuck / dropped，after 里有后来的进展就以后来的为准）、这天的 gist（一句）、open（这天收尾时还悬着的，没有就 null）、steps（这天 2–6 步，按时间，合并重复、删掉琐碎；task 填步骤出自哪条任务的 ref）。gist、open、steps 只写这一天，别把 after 里的结果写进来。并进去的那几件，它们的步骤要并进留下的那件里。
-   每件没被并走的事都要在 events 里出现且只出现一次。
+   每件没被并走的 E、每件收下了别的事的 P，都要在 events 里出现且只出现一次。
 3. 从候选里挑出真正的关键决策（可以改写得更准；经过里有、候选漏了的也可以补；一条都不够格就给空数组）。每条 decision ≤40 字。
 
 ${RETRO_STYLE}

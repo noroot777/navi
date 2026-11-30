@@ -15,8 +15,10 @@
 //  · retro_meta —— 几个单值：本功能从什么时候开始记（之前的算历史）、每日收口上次跑在哪天哪一刻。
 //
 // 「新旧」按**事实发生的时刻**认，不按整理的先后：补历史、重新整理以前某天都是后整理旧事实。事的状态和
-// 每天那句（gist / open）各带一个 `fact_at` = 写下它的那批回合里最晚的收尾时刻，更早的事实不许覆盖更晚的
-// （apply.ts、consolidate.ts 共用这条判据）。
+// 每天那句（gist / open）各带一个 `fact_at` = 写下它的那批回合里最晚的收尾时刻，更早的事实不许覆盖更晚的。
+// 时刻和内容是一对，只能一起动：写入（apply.ts）只在事实更晚时连内容带时刻一起换；合并（merge.ts）内容
+// 跟着更晚的那份走；清掉撑着现状的那天时（merge.ts refreshSpan）时刻降下来，并标脏剩下的最后一天重写现状；
+// 收口（consolidate.ts）只在收的是那件事的最后一天时改写现状。
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 

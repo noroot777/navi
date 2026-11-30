@@ -2,12 +2,13 @@
 //
 // 一批一个事务：事、那天的经过、挂的任务、候选决策、记账表同生共死。中途出错整批回滚，
 // 这几个回合就还在「没整理」里，下次再来 —— 不会出现「账记了、事没写上」的半截。
-import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { localDay, type RetroStep } from "@navi/shared/retro";
 import { db } from "../db/index.js";
 import { projects, retroDays, retroDecisions, retroEventDays, retroEventTasks, retroEvents, retroUnits } from "../db/schema.js";
 import { id, now } from "../util.js";
 import { retroNowIso } from "./clock.js";
+import { interleave, projectIndex, similarEvents } from "./match.js";
 import type { ContextEvent } from "./prompts.js";
 import type { RetroUnit } from "./units.js";
 import type { StepItem, StepOutput } from "./validate.js";
@@ -43,55 +44,59 @@ export const shiftDay = (day: string, delta: number): string => {
   return localDay(d);
 };
 
-const OPEN_STATES = ["moving", "stuck"];
-const MAX_CONTEXT = 40;
+const OPEN_STATES = new Set(["moving", "stuck"]);
+export const MAX_CONTEXT = 40;
+/** 按词补查时至多补几件。 */
+export const MAX_FOUND = 15;
 
 /**
- * 给模型看的「这个项目里可能接得上的事」。三路候选，按这个先后去重、至多 40 件：
- *   ① 这条任务以前归过的事（同一条任务隔了多久接着做，都该接回原来那件）；
- *   ② 还没了结的事（moving / stuck，不论多久没动过 —— 搁置两周再捡起来也要接得上）；
- *   ③ 跟这批回合所在日子前后十天有交集的事（补历史时看到的就是「那时候」前后在做的事）。
- * 时间窗只是第三路，不是身份判据：模型只能从列出来的里挑，没列出来的它只能另开一件。
+ * 给模型看的「这个项目里可能接得上的事」。四路候选轮流各取一件、去重，至多 40 件（match.ts 的 interleave，
+ * 哪一路都不能把别的路挤光）：
+ *   ① 内容最像的（拿这批对话的字面跟项目里每一件事比，不论多久没动、挂在哪条任务上）；
+ *   ② 还没了结的事（moving / stuck）；
+ *   ③ 这条任务以前归过的事；
+ *   ④ 跟这批回合所在日子前后十天有交集的事。
+ * `found` = 模型按词补查到的那几件（batch.ts），排在最前、不占轮流的名额。
+ * 列出来的只是一部分：提示词明说，并给模型补查的口子（lookup），不让它把没列出来当成「没有」。
  *
  * 这批比某件事已知的最近一天还早时（补历史、重整以前某天），把那之后几天的那句也带上（`later`），
  * 模型写这几天的经过时知道后来怎样了。
  */
-export async function contextEvents(projectId: string, taskId: string, days: readonly string[]): Promise<{ events: ContextEvent[]; refs: Map<string, string> }> {
+export async function contextEvents(
+  projectId: string,
+  taskId: string,
+  days: readonly string[],
+  opts: { text: string; found?: readonly string[] },
+): Promise<{ events: ContextEvent[]; refs: Map<string, string> }> {
   const sorted = [...days].sort();
-  const live = and(eq(retroEvents.projectId, projectId), isNull(retroEvents.mergedInto));
-  const recent = sql`${retroEvents.lastDay} desc, ${retroEvents.updatedAt} desc`;
-  const linkedKeys = (await db.select({ key: retroEventTasks.eventKey }).from(retroEventTasks).where(eq(retroEventTasks.taskId, taskId)))
-    .map((row) => row.key);
-  const [linked, open, near] = await Promise.all([
-    linkedKeys.length ? db.select().from(retroEvents).where(and(live, inArray(retroEvents.key, linkedKeys))).orderBy(recent) : [],
-    db.select().from(retroEvents).where(and(live, inArray(retroEvents.state, OPEN_STATES))).orderBy(recent).limit(MAX_CONTEXT),
-    db.select().from(retroEvents).where(and(
-      live,
-      gte(retroEvents.lastDay, shiftDay(sorted[0]!, -10)),
-      lte(retroEvents.firstDay, shiftDay(sorted.at(-1)!, 10)),
-    )).orderBy(recent).limit(MAX_CONTEXT),
-  ]);
-  const seen = new Set<string>();
-  const rows = [...linked, ...open, ...near].filter((row) => !seen.has(row.key) && !!seen.add(row.key)).slice(0, MAX_CONTEXT);
-  const keys = rows.map((row) => row.key);
-  const dayRows = keys.length
-    ? await db.select({ eventKey: retroEventDays.eventKey, day: retroEventDays.day, gist: retroEventDays.gist })
-      .from(retroEventDays).where(inArray(retroEventDays.eventKey, keys))
-    : [];
+  const index = await projectIndex(projectId);
+  const linkedKeys = new Set((await db.select({ key: retroEventTasks.eventKey }).from(retroEventTasks).where(eq(retroEventTasks.taskId, taskId)))
+    .map((row) => row.key));
+  const recent = [...index].sort((a, b) => b.row.lastDay.localeCompare(a.row.lastDay) || b.row.updatedAt.localeCompare(a.row.updatedAt));
+  const lo = shiftDay(sorted[0]!, -10);
+  const hi = shiftDay(sorted.at(-1)!, 10);
+  const foundKeys = new Set(opts.found ?? []);
+  const found = recent.filter((e) => foundKeys.has(e.row.key)).slice(0, MAX_FOUND);
+  const rest = interleave([
+    similarEvents(index, opts.text, MAX_CONTEXT, foundKeys),
+    recent.filter((e) => OPEN_STATES.has(e.row.state)),
+    recent.filter((e) => linkedKeys.has(e.row.key)),
+    recent.filter((e) => e.row.lastDay >= lo && e.row.firstDay <= hi),
+  ].map((route) => route.filter((e) => !foundKeys.has(e.row.key))), MAX_CONTEXT - found.length);
   const refs = new Map<string, string>();
-  const events = rows.map((row, index): ContextEvent => {
-    const ref = `E${index + 1}`;
+  const events = [...found, ...rest].map(({ row, gists }, i): ContextEvent => {
+    const ref = `E${i + 1}`;
     refs.set(ref, row.key);
-    const mine = dayRows.filter((d) => d.eventKey === row.key).sort((x, y) => x.day.localeCompare(y.day));
     return {
       ref,
       title: row.title,
       summary: row.summary,
       state: row.state,
       lastDay: row.lastDay,
-      lastGist: mine.find((d) => d.day === row.lastDay)?.gist ?? "",
-      dayGists: Object.fromEntries(mine.filter((d) => days.includes(d.day)).map((d) => [d.day, d.gist])),
-      later: mine.filter((d) => d.day > sorted.at(-1)!).slice(0, 5).map((d) => ({ day: d.day, gist: d.gist })),
+      lastGist: gists.find((d) => d.day === row.lastDay)?.gist ?? "",
+      dayGists: Object.fromEntries(gists.filter((d) => days.includes(d.day)).map((d) => [d.day, d.gist])),
+      later: gists.filter((d) => d.day > sorted.at(-1)!).slice(0, 5),
+      ...(foundKeys.has(row.key) ? { found: true } : {}),
     };
   });
   return { events, refs };
@@ -105,6 +110,7 @@ export async function markDayDirty(writer: Writer, projectId: string, day: strin
 /**
  * 记账：这几个回合整理过了（结果是 status）。已经记过的不动（认第一次）—— 只有上次记成 unreadable 的
  * （正文没读出来，units.ts 过一阵再拿出来）这次照实改写。
+ * 项目已经删了的不记：整理在等模型的那一阵项目可能被删，删除链清过之后再写进来就是找不到主人的行。
  */
 export async function ledgerUnits(
   writer: Writer,
@@ -113,9 +119,14 @@ export async function ledgerUnits(
   day: (at: string) => string,
   opts: { note?: string | null; eventOf?: (unit: RetroUnit) => string | null } = {},
 ): Promise<void> {
-  if (!units.length) return;
+  const projectIds = [...new Set(units.map((unit) => unit.projectId))];
+  const alive = projectIds.length
+    ? new Set((await writer.select({ id: projects.id }).from(projects).where(inArray(projects.id, projectIds))).map((row) => row.id))
+    : new Set<string>();
+  const rows = units.filter((unit) => alive.has(unit.projectId));
+  if (!rows.length) return;
   const processedAt = retroNowIso();
-  await writer.insert(retroUnits).values(units.map((unit) => ({
+  await writer.insert(retroUnits).values(rows.map((unit) => ({
     key: unit.key, taskId: unit.taskId, projectId: unit.projectId, at: unit.at, day: day(unit.at),
     status, eventKey: opts.eventOf?.(unit) ?? null, note: opts.note ?? null, processedAt,
   }))).onConflictDoUpdate({

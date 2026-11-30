@@ -1,6 +1,8 @@
 // 每日收口：一个项目的一天。白天是一段段对话分开整理的，难免把同一件事拆成好几件、步骤记得零碎；
 // 收口把那天有动静的事一起给模型看：合并重复、重写来龙去脉、定状态、把那天的经过压到 2–6 步，
 // 再从白天标出的候选里挑出真正的关键决策。
+// 被拆开的同一件事，早先那部分不一定在这天有经过：按内容再捞几件「这天没动静、但相近」的事（P…）一起给，
+// 这天的哪件其实是它的接续就并过去（match.ts）。
 //
 // 只处理标脏的日子（retro_days.dirty），收完清掉；补历史晚到的步骤会把那天重新标脏。
 // 「什么时候跑」不归这里管（worker.ts：每天过了零点之后第一次空闲）。
@@ -12,8 +14,12 @@ import { id, now } from "../util.js";
 import { parseSteps } from "./apply.js";
 import { askJson, type RetroModel } from "./ask.js";
 import { mergeEventInto } from "./merge.js";
-import { consolidatePrompt, type ConsolidateCandidate, type ConsolidateEvent } from "./prompts.js";
+import { projectIndex, similarEvents } from "./match.js";
+import { consolidatePrompt, type ConsolidateCandidate, type ConsolidateEvent, type EarlierEvent } from "./prompts.js";
 import { parseConsolidateOutput } from "./validate.js";
+
+/** 收口时至多给几件「这天没动静、但内容相近」的事。 */
+const MAX_EARLIER = 10;
 
 /** 标脏、早于 `beforeDay` 的那些（项目, 天），老的在前。项目已经删了的不算（删项目时本该一起清掉，见 merge.ts 的 deleteProjectRetro）。 */
 export async function dirtyDays(beforeDay: string): Promise<{ projectId: string; day: string }[]> {
@@ -82,14 +88,35 @@ export async function consolidateDay(model: RetroModel, projectId: string, day: 
   }));
   const taskOf = new Map([...taskRef].map(([taskId, ref]) => [ref, taskId]));
 
-  const prompt = consolidatePrompt({ projectName: project.at(0)?.name ?? projectId, day, events, candidates: cands });
-  const output = await askJson(model, prompt, (raw) => parseConsolidateOutput(raw, new Set(keyOf.keys()), new Set(taskOf.keys()), day));
+  // 这天没动静、但内容相近的别的事（P1…）：白天被拆开的同一件事，早先那部分不一定在这天有经过，
+  // 只看这天有动静的那几件就永远并不回去（match.ts 头部）。
+  const probe = events.map((e) => [e.title, e.summary, e.gist, ...e.steps.map((step) => step.text)].join("\n")).join("\n");
+  const earlier: EarlierEvent[] = similarEvents(await projectIndex(projectId), probe, MAX_EARLIER, new Set(keys)).map((e, i) => {
+    const ref = `P${i + 1}`;
+    keyOf.set(ref, e.row.key);
+    return {
+      ref, title: e.row.title, summary: e.row.summary, state: e.row.state, firstDay: e.row.firstDay, lastDay: e.row.lastDay,
+      lastGist: e.gists.find((g) => g.day === e.row.lastDay)?.gist ?? "",
+    };
+  });
+  const earlierRefs = new Set(earlier.map((e) => e.ref));
+  const dayRefs = new Set([...refOf.values()]);
+
+  const prompt = consolidatePrompt({ projectName: project.at(0)?.name ?? projectId, day, events, earlier, candidates: cands });
+  const output = await askJson(model, prompt, (raw) => parseConsolidateOutput(raw, dayRefs, new Set(taskOf.keys()), day, earlierRefs));
 
   const stamp = now();
   const survivor = new Map<string, string>();
   for (const m of output.merge) for (const from of m.from) survivor.set(keyOf.get(from)!, keyOf.get(m.into)!);
   const resolve = (key: string) => survivor.get(key) ?? key;
-  await db.transaction(async (tx) => {
+  // P 这天原来没有步骤：「步骤出自哪条任务」的兜底认并进它的那几件的。
+  for (const [from, into] of survivor) {
+    if (!daySteps.has(into)) daySteps.set(into, []);
+    daySteps.get(into)!.push(...daySteps.get(from)!);
+  }
+  return db.transaction(async (tx) => {
+    // 等模型的这一阵项目被删了：什么都不写（删除链已经清过这个项目的回顾，写进去就是孤儿行）。
+    if (!(await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))).length) return [];
     for (const [from, into] of survivor) await mergeEventInto(tx, from, into, stamp);
     for (const e of output.events) {
       const key = keyOf.get(e.event)!;
@@ -115,6 +142,6 @@ export async function consolidateDay(model: RetroModel, projectId: string, day: 
     }
     await tx.update(retroDays).set({ dirty: false, consolidatedAt: stamp })
       .where(and(eq(retroDays.projectId, projectId), eq(retroDays.day, day)));
+    return [...new Set(keys.map(resolve))];
   });
-  return [...new Set(keys.map(resolve))];
 }

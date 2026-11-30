@@ -3,13 +3,15 @@
 // 送之前先筛：没内容的、例行的（「继续」「好的」，智能体也只应了一声）直接记 skipped，不花一次调用；
 // 正文没读出来的记 unreadable，过一阵再读（读不到不等于没内容）。
 // 剩下的按字数装批，装不下的留给下一批（不记账，下次照样还在「没整理」里）。
+// 列给模型的事只是一部分（match.ts）：它说要接的那件不在里面时，按它给的词查一遍、补进来再问一次。
 import { eq } from "drizzle-orm";
 import { localDay } from "@navi/shared/retro";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { projects, tasks } from "../db/schema.js";
-import { applyStepOutput, contextEvents, ledgerUnits } from "./apply.js";
+import { applyStepOutput, contextEvents, ledgerUnits, MAX_FOUND } from "./apply.js";
 import { askJson, type RetroModel } from "./ask.js";
+import { lookupEvents, projectIndex } from "./match.js";
 import { stepPrompt } from "./prompts.js";
 import { forgetTranscripts, isEmpty, isRoutine, readUnit, TranscriptReadError, type UnitContent } from "./transcript.js";
 import type { RetroUnit } from "./units.js";
@@ -61,17 +63,31 @@ export async function processBatch(model: RetroModel, units: readonly RetroUnit[
     db.select({ name: projects.name }).from(projects).where(eq(projects.id, projectId)),
   ]);
   const days = [...new Set(batch.map((unit) => localDay(unit.at)))];
-  const { events, refs } = await contextEvents(projectId, taskId, days);
-  const prompt = stepPrompt({
-    projectName: project.at(0)?.name ?? projectId,
-    taskTitle: task.at(0)?.title ?? taskId,
-    contents: picked,
-    events,
-    day: localDay,
-    history,
-  });
+  // 检索候选用的字面：这批说了什么（截一截，够比对就行）。
+  const probe = picked.map((c) => [...c.you, ...c.relayed, c.agent, c.review].join("\n")).join("\n").slice(0, 8_000);
+  const ask = async (lookedUp: string[] | null, found: readonly string[]) => {
+    const { events, refs } = await contextEvents(projectId, taskId, days, { text: probe, found });
+    const prompt = stepPrompt({
+      projectName: project.at(0)?.name ?? projectId,
+      taskTitle: task.at(0)?.title ?? taskId,
+      contents: picked,
+      events,
+      day: localDay,
+      history,
+      lookedUp,
+    });
+    const answer = await askJson(model, prompt, (raw) => parseStepOutput(raw, new Set(refs.keys()), new Set(days), !lookedUp));
+    return { answer, refs };
+  };
   try {
-    const output = await askJson(model, prompt, (raw) => parseStepOutput(raw, new Set(refs.keys()), new Set(days)));
+    let { answer, refs } = await ask(null, []);
+    if ("lookup" in answer) {
+      // 模型说它要接的那件不在列表里：按它给的词把整个项目查一遍，补进候选再问一次（只给这一次）。
+      const found = lookupEvents(await projectIndex(projectId), answer.lookup, MAX_FOUND).map((e) => e.row.key);
+      ({ answer, refs } = await ask(answer.lookup, found));
+    }
+    if ("lookup" in answer) throw new RetroOutputError("补查之后又要求补查");
+    const output = answer;
     const changed = await applyStepOutput({ projectId, taskId, units: batch, output, refs, day: localDay });
     if (changed.length) bus.publish({ type: "retro.updated", projectId });
     return { units: routine.length + unreadable.length + batch.length, called: true, failed: null };
