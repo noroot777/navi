@@ -6,14 +6,13 @@ import { ProjectAvatar } from "../workspace/ProjectAvatar.tsx";
 export type ProjectPick = ":current" | ":all" | string;
 
 // 看哪些项目：默认只看当前项目（跟着侧栏换），也能勾几个，或者一键全部。
-export function RetroProjectPicker({ projects, currentId, picked, followsCurrent, counts, unit, onPick }: {
+// 不写每个项目有几件：只取勾中的那几个项目的数据（useRetroData），没勾的项目数不出来。
+export function RetroProjectPicker({ projects, currentId, picked, followsCurrent, onPick }: {
   projects: { id: string; name: string }[];
   currentId: string | null;
   picked: ReadonlySet<string>;
   /** 「只看当前项目」那一档：侧栏换了项目，这里跟着换。 */
   followsCurrent: boolean;
-  counts: ReadonlyMap<string, number>;
-  unit: string;
   onPick: (value: ProjectPick) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -46,7 +45,6 @@ export function RetroProjectPicker({ projects, currentId, picked, followsCurrent
               <ProjectAvatar project={project} size="dot" />
               <span className="retro-menu-name">{project.name}</span>
               {project.id === currentId && <span className="retro-menu-aside">当前</span>}
-              <span className="retro-menu-n">{counts.get(project.id) ?? 0} {unit}</span>
             </>
           )))}
         </div>

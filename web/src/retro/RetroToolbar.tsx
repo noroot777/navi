@@ -6,9 +6,9 @@ import { RetroProjectPicker } from "./RetroProjectPicker.tsx";
 
 export type RetroViewKind = "events" | "decisions";
 
-// 顶上一行：速览、事 | 决策、看哪些项目、搜索、全部展开 / 折叠，最右边是整理进度（没在整理就什么都没有）。
+// 顶上一行：速览、事 | 决策、看哪些项目、搜索、全部展开 / 折叠，最右边是整理进度（没事就什么都没有）。
 export function RetroToolbar({
-  view, onView, glance, onGlance, query, onQuery, searchRef, count, allOpen, onFoldAll, status, onSettings, picker,
+  view, onView, glance, onGlance, query, onQuery, searchRef, count, allOpen, onFoldAll, status, stale, onSettings, picker,
 }: {
   view: RetroViewKind;
   onView: (view: RetroViewKind) => void;
@@ -22,6 +22,8 @@ export function RetroToolbar({
   allOpen: boolean;
   onFoldAll: () => void;
   status: RetroStatus | null;
+  /** 读到过、但最近一次重读失败的原因；没失败是 null。 */
+  stale: string | null;
   onSettings: () => void;
   picker: Parameters<typeof RetroProjectPicker>[0];
 }) {
@@ -72,38 +74,61 @@ export function RetroToolbar({
             <HoverTip at={foldTip.at}>{allOpen ? "全部折叠" : "全部展开"} <kbd>E</kbd></HoverTip>
           </>
         )}
-        <RetroStatusHint status={status} onSettings={onSettings} />
+        <RetroStatusHint status={status} stale={stale} onSettings={onSettings} />
       </div>
     </header>
   );
 }
 
-// 整理进度：有回合还没整理就写一句「正在整理 N 个回合」，整理完自己消失，不占一行。最近一次整理
-// 失败了（执行器起不来、输出不合格）且眼下没在整理，就留一颗提示，点进去换整理用的执行器。
-function RetroStatusHint({ status, onSettings }: { status: RetroStatus | null; onSettings: () => void }) {
-  const tip = useHoverTip();
-  if (!status) return null;
-  const busy = Math.max(status.pending, status.working);
-  if (busy > 0 || status.backlog > 0) {
-    return (
-      <>
-        <span className="retro-progress" role="status" {...tip.anchorProps}>
-          <i aria-hidden="true" />
-          {busy > 0 ? `正在整理 ${busy} 个回合` : `正在补历史 · 还剩 ${status.backlog} 个回合`}
-        </span>
-        <HoverTip at={tip.at}>
-          {busy > 0 && status.backlog > 0 ? `整理完这些，再接着补历史（还剩 ${status.backlog} 个回合）` : "整理在后台做，可以先看已经整理好的"}
-        </HoverTip>
-      </>
-    );
-  }
-  if (!status.lastError) return null;
+// 整理进度，挤在这一行最右边、不占行，没事就什么都没有。四种情形各说各的，不拿一个顶替另一个：
+//   正在整理（working > 0）    会跳的点 +「正在整理 N 个回合」；
+//   上次没成（lastError）      「整理没成」+ 原因，点进去换整理用的执行器 —— 排着的回合再多也不能把它盖住，
+//                              失败时那些回合恰恰还排着；
+//   排着没开始（pending）       不跳：「N 个回合等着整理」（等任务空闲、或者失败后在退避）；
+//   历史没补完（backlog）       不跳：「历史还剩 N 个回合」。
+// 另外，页面上的内容最近一次没刷新上（之前读到过），也在这里说一声：眼下看的是旧的。
+function RetroStatusHint({ status, stale, onSettings }: { status: RetroStatus | null; stale: string | null; onSettings: () => void }) {
   return (
     <>
-      <button type="button" className="retro-tool is-icon retro-failed" aria-label={`上次整理没成：${status.lastError}`} {...tip.anchorProps} onClick={() => { tip.hide(); onSettings(); }}>
-        <WarningCircle size={15} aria-hidden="true" />
-      </button>
-      <HoverTip at={tip.at}>上次整理没成：{status.lastError}。点这里换整理用的执行器</HoverTip>
+      {stale && <Hint tone="warn" label="没刷新上" tip={`刷新没成功：${stale}。眼下是上次读到的，会自己再试`} />}
+      {status && <StatusHint status={status} onSettings={onSettings} />}
+    </>
+  );
+}
+
+function StatusHint({ status, onSettings }: { status: RetroStatus; onSettings: () => void }) {
+  const waiting = Math.max(status.pending, status.working);
+  const more = [
+    waiting > status.working && status.working > 0 ? `之后还有 ${waiting - status.working} 个回合` : "",
+    status.backlog > 0 ? `历史还剩 ${status.backlog} 个回合` : "",
+  ].filter(Boolean).join("，");
+  if (status.working > 0) {
+    return <Hint tone="busy" label={`正在整理 ${waiting} 个回合`} tip={more ? `${more}。整理在后台做，可以先看已经整理好的` : "整理在后台做，可以先看已经整理好的"} />;
+  }
+  if (status.lastError) {
+    const queued = [status.pending > 0 ? `${status.pending} 个回合等着重试` : "", status.backlog > 0 ? `历史还剩 ${status.backlog} 个回合` : ""].filter(Boolean).join("，");
+    return <Hint tone="warn" label="整理没成" tip={`上次整理没成：${status.lastError}${queued ? `（${queued}）` : ""}。点这里换整理用的执行器`} onClick={onSettings} />;
+  }
+  if (status.pending > 0) return <Hint label={`${status.pending} 个回合等着整理`} tip={status.backlog > 0 ? `任务空闲一会儿就整理；历史还剩 ${status.backlog} 个回合` : "任务空闲一会儿就整理"} />;
+  if (status.backlog > 0) return <Hint label={`历史还剩 ${status.backlog} 个回合`} tip="以前的回合在后台慢慢补，补完就没有这一句" />;
+  return null;
+}
+
+function Hint({ tone, label, tip: text, onClick }: { tone?: "busy" | "warn"; label: string; tip: string; onClick?: () => void }) {
+  const tip = useHoverTip();
+  const body = (
+    <>
+      {tone === "busy" && <i aria-hidden="true" />}
+      {tone === "warn" && <WarningCircle size={14} aria-hidden="true" />}
+      {label}
+    </>
+  );
+  return (
+    <>
+      {onClick
+        ? <button type="button" className={`retro-progress is-${tone}`} aria-label={`${label}：${text}`} {...tip.anchorProps} onClick={() => { tip.hide(); onClick(); }}>{body}</button>
+        : <span className={`retro-progress${tone ? ` is-${tone}` : ""}`} role="status" aria-label={`${label}：${text}`} tabIndex={0} {...tip.anchorProps}>{body}</span>}
+      <HoverTip at={tip.at}>{text}</HoverTip>
     </>
   );
 }

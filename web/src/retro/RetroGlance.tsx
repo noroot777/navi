@@ -7,7 +7,9 @@ import { eventAnchor, monthDay, weekday } from "./retroModel.ts";
 export type GlanceEntry = {
   id: string;
   anchor: string;
+  /** 事那一行：属于哪件事、哪一天（跳过去之前先把那件事展开）。决策那一行是 null。 */
   eventKey: string | null;
+  day: string;
   title: string;
   sub: string;
   /** 圆点的颜色档：事按状态，决策按谁定的。 */

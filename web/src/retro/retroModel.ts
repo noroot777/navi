@@ -66,20 +66,27 @@ export function hitsAll(text: string, terms: string[]): boolean {
 
 export type TitleOf = (taskId: string) => string;
 
-/** 不展开也看得见的那几样：标题、来龙去脉、项目名。 */
-export const surfaceText = (item: RetroItem, projectName: string) => [item.title, item.summary, projectName].join("\n");
-/** 折起来才藏着的：每天那一句、每一步、还悬着的、挂着的任务名。 */
+// 搜索只认**页面上看得见、命中时会高亮**的那些字 —— 命中了却找不到那句话，比没命中更糟。所以这里
+// 列的每一样都必须在卡片上有个位置（RetroEventCard / RetroDecisionCard 里对应的 <Hl>），改一边
+// 就得改另一边：
+//   折着也看得见：标题、来龙去脉；
+//   展开才有：每天那一行的那一句、每一步、最后一天还悬着的、挂着的任务名（跟卡片上同一个出处）。
+// 项目名不在里面：卡片上的项目名牌不高亮，单看一个项目时根本不显示。
+// 早几天收尾时「还悬着」的那句也不在：卡片只摆最后一天的（之前悬着的多半后来解决了）。
+export const surfaceText = (item: RetroItem) => [item.title, item.summary].join("\n");
 export function insideText(item: RetroItem, titleOf: TitleOf): string {
   return [
     ...item.dayList.flatMap((day) => {
       const seg = item.days[day];
-      return seg ? [seg.gist, seg.open ?? "", ...seg.steps.map((step) => step.text)] : [];
+      return seg ? [seg.gist, ...seg.steps.map((step) => step.text)] : [];
     }),
+    item.days[item.last]?.open ?? "",
     ...item.tasks.map(titleOf),
   ].join("\n");
 }
-export const decisionText = (decision: RetroDecision, eventTitle: string, projectName: string) =>
-  [decision.decision, decision.why, decision.instead ?? "", eventTitle, projectName].join("\n");
+/** 决策：定了什么、为什么、没选什么，以及卡片上「出自」的那件事（找得到才有，找不到卡片上也不画）。 */
+export const decisionText = (decision: RetroDecision, eventTitle: string | null) =>
+  [decision.decision, decision.why, decision.instead ?? "", eventTitle ?? ""].join("\n");
 
 /**
  * 搜到的字藏在折起来的经过里时，那件事自动打开，不然看不见命中在哪。外面已经全中了就不必开 ——
@@ -98,12 +105,10 @@ export function splitHits(text: string, terms: string[]): string[] {
   return text.split(pattern);
 }
 
-// —— 锚点：时间线上每一块、跨天的事每天那一行，速览和「出自哪件事」都按它跳 ——
+// —— 锚点：时间线上每一块、展开后每天那一行，速览和「出自哪件事」都按它跳（跳之前先展开那件事）——
 export const eventAnchor = (key: string) => `ev:${key}`;
 export const dayAnchor = (key: string, day: string) => `dl:${key}:${day}`;
 export const decisionAnchor = (id: string) => `dc:${id}`;
-/** 一件事在速览里那一天该跳到哪：跨天的跳到那天那一行，只有一天的跳到这件事本身。 */
-export const glanceAnchor = (item: RetroItem, day: string) => (item.dayList.length > 1 ? dayAnchor(item.key, day) : eventAnchor(item.key));
 
 /** 时间线左边那条细轴：和上一条同一天就不写。 */
 export function axisDays<T>(rows: T[], dayOf: (row: T) => string): (string | null)[] {

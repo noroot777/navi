@@ -9,7 +9,7 @@ import { taskInfoLookup } from "./RetroBits.tsx";
 import { RetroToolbar, type RetroViewKind } from "./RetroToolbar.tsx";
 import type { ProjectPick } from "./RetroProjectPicker.tsx";
 import {
-  axisDays, dayAnchor, decisionAnchor, decisionText, eventAnchor, glanceAnchor, groupByDay, hitsAll, insideText,
+  axisDays, dayAnchor, decisionAnchor, decisionText, eventAnchor, groupByDay, hitsAll, insideText,
   monthDay, opensForSearch, relativeDay, searchTerms, sortDecisions, surfaceText, toItems,
 } from "./retroModel.ts";
 import { useRetroData } from "./useRetroData.ts";
@@ -45,7 +45,6 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   onSettings: () => void;
   notify: (message: string) => void;
 }) {
-  const data = useRetroData();
   const [view, setView] = useState(memory.view);
   const [query, setQuery] = useState(memory.query);
   const [pickedRaw, setPickedRaw] = useState<Set<string> | null>(() => memory.picked && new Set(memory.picked));
@@ -74,17 +73,19 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
 
   // —— 项目 ——
   const projectRefs = useMemo(() => projects.map((project) => ({ id: project.id, name: project.name })), [projects]);
-  const projectName = useMemo(() => {
-    const names = new Map(projectRefs.map((project) => [project.id, project.name]));
-    for (const ref of [...(data.events?.projects ?? []), ...(data.decisions?.projects ?? [])]) if (!names.has(ref.id)) names.set(ref.id, ref.name);
-    return names;
-  }, [data.decisions, data.events, projectRefs]);
   const followsCurrent = pickedRaw === null;
   const picked = useMemo<ReadonlySet<string>>(
     () => pickedRaw ?? new Set(currentProjectId ? [currentProjectId] : projectRefs.map((project) => project.id)),
     [currentProjectId, pickedRaw, projectRefs],
   );
   const multi = picked.size > 1;
+  const pickedIds = useMemo(() => [...picked], [picked]);
+  const data = useRetroData(pickedIds, deferredQuery);
+  const projectName = useMemo(() => {
+    const names = new Map(projectRefs.map((project) => [project.id, project.name]));
+    for (const ref of [...(data.events?.projects ?? []), ...(data.decisions?.projects ?? [])]) if (!names.has(ref.id)) names.set(ref.id, ref.name);
+    return names;
+  }, [data.decisions, data.events, projectRefs]);
   const tags = useMemo(() => new Map([...projectName].map(([id, name]) => [id, { id, name }])), [projectName]);
   const tagOf = (projectId: string) => (multi ? tags.get(projectId) ?? { id: projectId, name: "" } : null);
 
@@ -94,10 +95,11 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const decisions = useMemo(() => sortDecisions(data.decisions?.decisions ?? []), [data.decisions]);
   const refs = useMemo(() => ({ ...data.events?.tasks, ...data.decisions?.tasks }), [data.decisions, data.events]);
   const taskInfo = useMemo(() => taskInfoLookup(tasks, refs), [refs, tasks]);
+  // 搜索按卡片上实际摆出来的字找（任务名跟卡片同一个出处），判据见 retroModel 的 surfaceText / insideText。
   const texts = useMemo(() => new Map(items.map((item) => [item.key, {
-    surface: surfaceText(item, projectName.get(item.project) ?? ""),
-    inside: insideText(item, (taskId) => refs[taskId]?.title ?? ""),
-  }])), [items, projectName, refs]);
+    surface: surfaceText(item),
+    inside: insideText(item, (taskId) => taskInfo(taskId).title),
+  }])), [items, taskInfo]);
 
   const visibleItems = useMemo(() => items.filter((item) => {
     if (!picked.has(item.project)) return false;
@@ -110,29 +112,22 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   }).map((item) => item.key)), [terms, texts, visibleItems]);
   const isOpen = useCallback((key: string) => openKeys.has(key) || (autoOpen.has(key) && !shutKeys.has(key)), [autoOpen, openKeys, shutKeys]);
   const visibleDecisions = useMemo(() => decisions.filter((decision) => picked.has(decision.project)
-    && (!terms.length || hitsAll(decisionText(decision, itemByKey.get(decision.event)?.title ?? "", projectName.get(decision.project) ?? ""), terms))),
-  [decisions, itemByKey, picked, projectName, terms]);
+    && (!terms.length || hitsAll(decisionText(decision, itemByKey.get(decision.event)?.title ?? null), terms))),
+  [decisions, itemByKey, picked, terms]);
   const allOpen = visibleItems.length > 0 && visibleItems.every((item) => isOpen(item.key));
   const redoing = useMemo(() => {
     const map = new Map<string, Set<string>>();
     for (const job of data.status?.redo ?? []) map.set(job.projectId, (map.get(job.projectId) ?? new Set()).add(job.day));
     return map;
   }, [data.status]);
-  const counts = useMemo(() => {
-    const map = new Map<string, number>();
-    const add = (projectId: string) => map.set(projectId, (map.get(projectId) ?? 0) + 1);
-    if (view === "decisions") decisions.forEach((decision) => add(decision.project));
-    else items.forEach((item) => add(item.project));
-    return map;
-  }, [decisions, items, view]);
 
   const glanceGroups = useMemo(() => groupByDay<GlanceEntry>(view === "decisions"
     ? visibleDecisions.map((decision) => ({ day: decision.day, value: {
-      id: decision.id, anchor: decisionAnchor(decision.id), eventKey: null, title: decision.decision,
+      id: decision.id, anchor: decisionAnchor(decision.id), eventKey: null, day: decision.day, title: decision.decision,
       sub: itemByKey.get(decision.event)?.title ?? "", tone: decision.who,
     } }))
     : visibleItems.flatMap((item) => item.dayList.map((day) => ({ day, value: {
-      id: `${item.key}:${day}`, anchor: glanceAnchor(item, day), eventKey: item.key, title: item.title,
+      id: `${item.key}:${day}`, anchor: dayAnchor(item.key, day), eventKey: item.key, day, title: item.title,
       sub: item.days[day]?.gist ?? "", tone: item.state,
     } })))), [itemByKey, view, visibleDecisions, visibleItems]);
 
@@ -180,9 +175,15 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     setPickedRaw(next.size === 1 && currentProjectId && next.has(currentProjectId) ? null : next);
   };
   const narrow = () => (root.current?.clientWidth ?? NARROW) < NARROW;
+  // 跳到一件事的某一天：不管它跨几天，折着就先展开（那一天那一行展开了才有），再跳过去。
+  const openAndJump = useCallback((key: string, day: string | null) => {
+    setOpenKeys((current) => (current.has(key) ? current : new Set(current).add(key)));
+    setShutKeys((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
+    jump(day ? dayAnchor(key, day) : eventAnchor(key));
+  }, [jump]);
   const jumpFromGlance = (entry: GlanceEntry) => {
-    if (entry.eventKey && entry.anchor !== eventAnchor(entry.eventKey) && !isOpen(entry.eventKey)) toggle(entry.eventKey);
-    jump(entry.anchor);
+    if (entry.eventKey) openAndJump(entry.eventKey, entry.day);
+    else jump(entry.anchor);
     if (narrow()) setGlance(false);
   };
   // 从决策回到它出自的那件事：那个项目没勾就勾上，搜索清掉，切回事视图，展开并跳到那天。
@@ -193,10 +194,8 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     setQuery("");
     setShutKeys(new Set());
     setView("events");
-    const several = item.dayList.length > 1;
-    if (several) setOpenKeys((current) => new Set(current).add(key));
-    jump(several && item.days[day] ? dayAnchor(key, day) : eventAnchor(key));
-  }, [itemByKey, jump, picked]);
+    openAndJump(key, item.days[day] ? day : null);
+  }, [itemByKey, openAndJump, picked]);
   const askRedo = useCallback((projectId: string, day: string) => setRedoAsk({ projectId, day }), []);
   const confirmRedo = async () => {
     if (!redoAsk) return;
@@ -245,6 +244,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const axis = events ? axisDays(visibleItems, (item) => item.last) : axisDays(visibleDecisions, (decision) => decision.day);
   const empty = !data.loaded
     ? data.error ? `工作回顾读取失败：${data.error}` : "正在读取…"
+    : data.searching && events ? "正在搜更早的…"
     : terms.length ? "没找到"
       : events ? `${multi ? "这几个项目" : "这个项目"}里还没有回顾` : `${multi ? "这几个项目" : "这个项目"}里还没有提炼出决策`;
   const redoProject = redoAsk ? projectName.get(redoAsk.projectId) ?? "这个项目" : "";
@@ -265,8 +265,9 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
           allOpen={allOpen}
           onFoldAll={foldAll}
           status={data.status}
+          stale={data.loaded ? data.error : null}
           onSettings={onSettings}
-          picker={{ projects: projectRefs, currentId: currentProjectId, picked, followsCurrent, counts, unit: events ? "件" : "条", onPick: pick }}
+          picker={{ projects: projectRefs, currentId: currentProjectId, picked, followsCurrent, onPick: pick }}
         />
         <article className="retro-sheet">
           {listLength === 0 && <div className="retro-none">{empty}</div>}
@@ -301,7 +302,9 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
                 />
               </div>
             ))}
-          {events && data.events?.truncated && listLength > 0 && <div className="retro-none">只列出了最近 2000 件事</div>}
+          {events && data.loaded && data.truncated && (
+            <div className="retro-none">{terms.length ? "命中的太多，只列出了最近 2000 件，再加个词缩小范围" : "只列出了最近 2000 件事，更早的用搜索找"}</div>
+          )}
         </article>
       </div>
       {redoAsk && (

@@ -7,6 +7,9 @@ import { dayAnchor, daySpan, eventAnchor, monthDay, STATE_WORD, weekday, WHO_WOR
 // 时间线上的一件事。默认折着：只露出标题、状态、时间跨度、来龙去脉，底下一行「经过 · N 天 · N 步」；
 // 点开才有按天的经过、还悬着的、挂着的任务。经过里每一步后面那个小编号就是底下第几条任务，
 // 指到哪一头两头一起亮，看得出这一步是在哪条任务里走的。
+//
+// 展开后每天都有一行「日期 + 那天走到哪一句」，只有一天的也有：那一句会被搜到（retroModel 的
+// insideText），得有个地方让它亮出来；速览、「出自」也都跳到这一行。「重新整理这天」也挂在这一行上。
 export const RetroEventCard = memo(function RetroEventCard({
   item,
   open,
@@ -37,9 +40,6 @@ export const RetroEventCard = memo(function RetroEventCard({
     ? "收起经过"
     : `经过${several ? ` · ${item.dayList.length} 天` : ""} · ${item.stepCount} 步${pending ? " · 有还悬着的" : ""}`;
   const toggle = () => onToggle(item.key);
-  const redo = (day: string) => (
-    <RedoControl busy={redoing.has(day)} day={day} onRedo={() => onRedo(item.project, day)} />
-  );
   const hover = (taskId: string | null) => ({ onMouseEnter: () => setHot(taskId), onMouseLeave: () => setHot(null) });
 
   return (
@@ -64,13 +64,11 @@ export const RetroEventCard = memo(function RetroEventCard({
               if (!seg) return null;
               return (
                 <Fragment key={day}>
-                  {several && (
-                    <li className="retro-dayline" data-retro-anchor={dayAnchor(item.key, day)}>
-                      <b>{monthDay(day)} {weekday(day)}</b>
-                      <span><Hl text={seg.gist} terms={terms} /></span>
-                      {redo(day)}
-                    </li>
-                  )}
+                  <li className="retro-dayline" data-retro-anchor={dayAnchor(item.key, day)}>
+                    <b>{monthDay(day)} {weekday(day)}</b>
+                    <span><Hl text={seg.gist} terms={terms} /></span>
+                    <RedoControl busy={redoing.has(day)} day={day} onRedo={() => onRedo(item.project, day)} />
+                  </li>
                   {seg.steps.map((step, index) => (
                     <li key={`${day}:${index}`} className={`retro-step is-${step.who}`}>
                       <time>{step.time}</time>
@@ -113,7 +111,6 @@ export const RetroEventCard = memo(function RetroEventCard({
                 </li>
               );
             })}
-            {!several && <li className="retro-tasks-end">{redo(item.first)}</li>}
           </ul>
         </div>
       )}
@@ -149,7 +146,7 @@ function Cite({ n, info, hot, onOpen, onMouseEnter, onMouseLeave }: {
   );
 }
 
-// 「重新整理这天」只在指到那一天（或那件事）时才露出来；排着的时候一直写着，整理完就没了。
+// 「重新整理这天」只在指到那一天时才露出来；排着的时候一直写着，整理完就没了。
 function RedoControl({ busy, day, onRedo }: { busy: boolean; day: string; onRedo: () => void }) {
   if (busy) return <span className="retro-redo is-busy">正在重新整理</span>;
   return (
