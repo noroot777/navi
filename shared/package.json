@@ -22,6 +22,10 @@
       "types": "./src/task-reads.ts",
       "default": "./src/task-reads.ts"
     },
+    "./retro": {
+      "types": "./src/retro.ts",
+      "default": "./src/retro.ts"
+    },
     "./accept-workspace": {
       "types": "./src/accept-workspace.ts",
       "default": "./src/accept-workspace.ts"

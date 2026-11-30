@@ -57,6 +57,16 @@ export interface AppSettings {
    * 升上去会给每台老实例糊一屏欢迎页。
    */
   onboardedAt: string;
+  /**
+   * 「工作回顾」后台整理用哪个执行器（server/src/retro/model.ts）。三件套之一：界面用
+   * ExecutorPickerField 选，服务端按 resolveExecutorFor 解析。`""` = 没选，跟随 claude 的默认执行器；
+   * 选中的那条后来被删了也一样降级。实例面的键：整理是这台 navi 自己在后台做的，不属于哪个人。
+   */
+  retroExecutorId: string;
+  /** 覆盖那个执行器的模型；`""` = 跟随执行器。 */
+  retroModel: string;
+  /** 覆盖那个执行器的思考强度；`""` = 跟随执行器。 */
+  retroReasoningEffort: string;
 }
 
 export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
@@ -76,4 +86,7 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   rootDir: "",
   sharedHostCli: false,
   onboardedAt: "",
+  retroExecutorId: "",
+  retroModel: "",
+  retroReasoningEffort: "",
 });

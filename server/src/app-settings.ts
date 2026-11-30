@@ -94,6 +94,10 @@ const SETTING_SPECS = {
     ok: (v: unknown) => typeof v === "string" && v.length <= 40,
     hint: "必须是不超过 40 字符的字符串（ISO 时间串，空串 = 还没走完向导）",
   },
+  // 工作回顾整理用谁（retro/model.ts 解析）。只校验形状：选中的执行器后来没了，解析时降级到默认。
+  retroExecutorId: { ok: (v: unknown) => typeof v === "string" && v.length <= 64, hint: "必须是执行器 id（空串 = 跟随默认执行器）" },
+  retroModel: { ok: (v: unknown) => typeof v === "string" && v.length <= 160, hint: "必须是不超过 160 字符的模型名（空串 = 跟随执行器）" },
+  retroReasoningEffort: { ok: (v: unknown) => typeof v === "string" && v.length <= 32, hint: "必须是不超过 32 字符的思考强度（空串 = 跟随执行器）" },
 } satisfies { [K in keyof AppSettings]: { ok: (v: unknown) => boolean; hint: string } };
 
 // 上面两项对 PATCH 永远说不,但读取仍要认得住盘里的值 —— 所以读侧另有一份校验。

@@ -1,0 +1,63 @@
+// 工作回顾的接口（界面是下一步的事，这里只给数据）。
+//
+//   GET  /retro/events     ?projects=a,b（缺省或 all = 看得见的全部）&from=YYYY-MM-DD&to=YYYY-MM-DD&q=搜索词
+//   GET  /retro/decisions  同上的筛选，只列每日收口挑出来的关键决策
+//   GET  /retro/status     整理做到哪了：排着几个、正在整理几个、历史还剩几个、上次每日收口
+//   POST /retro/flush      先把还没整理的回合处理掉（不等任务空闲），回当前状态
+//   POST /retro/redo       { projectId, day } 重新整理某项目某一天
+//
+// 项目一律先按可见性裁（auth/visibility.ts），看不见的项目当作不存在。变化走事件总线：
+// retro.updated（按项目，event-filter 按项目可见性推）和 retro.status（只是计数）。
+import { isRetroDay } from "@navi/shared/retro";
+import type { Context, Hono } from "hono";
+import { actorOf } from "../auth/context.js";
+import { visibleProjectIds } from "../auth/visibility.js";
+import { db } from "../db/index.js";
+import { projects } from "../db/schema.js";
+import { readRetroDecisions, readRetroEvents, type RetroQuery } from "./read.js";
+import { requestRetroFlush, requestRetroRedo, retroStatus } from "./worker.js";
+
+async function queryOf(c: Context): Promise<RetroQuery | { error: string }> {
+  const visible = await visibleProjectIds(actorOf(c));
+  const all = (await db.select({ id: projects.id }).from(projects)).map((row) => row.id)
+    .filter((projectId) => visible === null || visible.has(projectId));
+  const raw = c.req.query("projects")?.trim();
+  const projectIds = !raw || raw === "all" ? all : raw.split(",").map((s) => s.trim()).filter((projectId) => all.includes(projectId));
+  const from = c.req.query("from") || undefined;
+  const to = c.req.query("to") || undefined;
+  if (from !== undefined && !isRetroDay(from)) return { error: "from 必须是 YYYY-MM-DD" };
+  if (to !== undefined && !isRetroDay(to)) return { error: "to 必须是 YYYY-MM-DD" };
+  return { projectIds: [...new Set(projectIds)], from, to, q: c.req.query("q")?.slice(0, 200) };
+}
+
+export function mountRetroRoutes(api: Hono): void {
+  api.get("/retro/events", async (c) => {
+    const query = await queryOf(c);
+    if ("error" in query) return c.json({ error: query.error }, 400);
+    return c.json(await readRetroEvents(query));
+  });
+
+  api.get("/retro/decisions", async (c) => {
+    const query = await queryOf(c);
+    if ("error" in query) return c.json({ error: query.error }, 400);
+    return c.json(await readRetroDecisions(query));
+  });
+
+  api.get("/retro/status", async (c) => c.json(await retroStatus()));
+
+  api.post("/retro/flush", async (c) => {
+    requestRetroFlush();
+    return c.json(await retroStatus());
+  });
+
+  api.post("/retro/redo", async (c) => {
+    const body = await c.req.json<{ projectId?: unknown; day?: unknown }>().catch(() => null);
+    const projectId = typeof body?.projectId === "string" ? body.projectId : "";
+    if (!isRetroDay(body?.day)) return c.json({ error: "day 必须是 YYYY-MM-DD" }, 400);
+    const visible = await visibleProjectIds(actorOf(c));
+    const exists = projectId && (await db.select({ id: projects.id }).from(projects)).some((row) => row.id === projectId);
+    if (!exists || (visible !== null && !visible.has(projectId))) return c.json({ error: "项目不存在" }, 404);
+    requestRetroRedo(projectId, body.day);
+    return c.json(await retroStatus());
+  });
+}

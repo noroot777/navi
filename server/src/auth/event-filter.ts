@@ -94,7 +94,9 @@ export function makeEventFilter(actor: Actor): {
       if (ev.type === "pair.requests") return !multiUser && actor.kind === "single";
       if (unrestricted) return true;
       // 挂在项目上、不挂在任务上的事件：直接按项目可见性判。
-      if (ev.type === "project.updated") return !!visible?.has(ev.projectId);
+      if (ev.type === "project.updated" || ev.type === "retro.updated") return !!visible?.has(ev.projectId);
+      // 整理进度：只是几个计数，不带任何项目的信息。
+      if (ev.type === "retro.status") return true;
       // 「开着的任务都重取一下动作」：不带任何任务的信息，谁都可以收。
       if (ev.type === "task.actions.stale.all") return true;
       // 「服务正在准备重启」：说的是整份服务，不带任何任务。

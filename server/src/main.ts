@@ -279,6 +279,9 @@ async function initializeServer() {
     // 快照的判据要看门禁行的最终状态。
     const { startRunDiskMaintenance } = await import("./run-disk-maintenance.js");
     startRunDiskMaintenance();
+    // 工作回顾的后台整理（retro/worker.ts）：回合收尾后按事归档、每天收口一次、慢慢补历史。
+    const { startRetroWorker } = await import("./retro/start.js");
+    startRetroWorker();
     // 自由审查对账要排在 reattach 之后：它以「有没有接回的 reviewer 会话」为判据，
     // 收拾死在投递链上的 reviewing run（详见 free-review-reconcile.ts）。
     const { reconcileFreeReviews } = await import("./free-review-reconcile.js");

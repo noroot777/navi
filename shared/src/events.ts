@@ -202,6 +202,10 @@ export type ServerEvent =
   // （toProject 的 role），广播一份给所有连接会把管理员才看得到的东西推给别人。开着的每个页面
   // 按它重拉项目列表 —— 门禁基准在验收台和项目设置两处都能改，另一个页面得跟上。
   | { type: "project.updated"; projectId: string }
+  // 工作回顾（server/src/retro/）里这个项目的事或决策变了。只发信号不带载荷：页面按它重拉。
+  | { type: "retro.updated"; projectId: string }
+  // 工作回顾的整理进度变了（排队数、正在整理、每日收口）。不带任何项目的东西，谁都可以收。
+  | { type: "retro.status" }
   // 某个人的「看过没有」记录变了（PUT /task-reads）。只发信号不带载荷：他开着的每个页面（另一台
   // 设备、飞书内置浏览器）按它重拉 `/task-reads`，侧栏那几颗绿点跟着熄。ownerUserId = 那个人
   // （自用模式 null），event-filter 只推给他本人。

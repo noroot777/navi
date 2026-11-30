@@ -50,6 +50,7 @@ import { mountTaskRoutes } from "./task-routes.js";
 import { mountTaskMemoRoutes } from "./task-memos.js";
 import { mountUserMessageRoutes } from "./user-messages.js";
 import { mountTaskReadRoutes } from "./task-reads.js";
+import { mountRetroRoutes } from "./retro/routes.js";
 import { mountAcceptMemoryRoutes } from "./accept-memory.js";
 import { mountGroupRoutes } from "./group-routes.js";
 import { mountTaskRunRoutes } from "./task-run-routes.js";
@@ -375,6 +376,7 @@ mountTaskMemoRoutes(api);
 mountUserMessageRoutes(api);
 // 看过哪些任务(侧栏绿点的已读记录,按人存,见 db/schema-task-reads.ts)。
 mountTaskReadRoutes(api);
+mountRetroRoutes(api);
 // 验收确认层上次怎么勾的(按人按项目,见 db/schema-accept-memory.ts)。
 mountAcceptMemoryRoutes(api);
 // 分组(批次容器)路由:列表/运行/暂停/批量建任务(从 task-routes.ts 拆出)。

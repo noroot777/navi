@@ -1,0 +1,71 @@
+// 整理一批：同一条任务的几个回合（加上它那几轮审查结论）一起送一次模型，归到事上。
+//
+// 送之前先筛：没内容的、例行的（「继续」「好的」，智能体也只回了几句）直接记 skipped，不花一次调用。
+// 剩下的按字数装批，装不下的留给下一批（不记账，下次照样还在「没整理」里）。
+import { eq } from "drizzle-orm";
+import { localDay } from "@navi/shared/retro";
+import { bus } from "../bus.js";
+import { db } from "../db/index.js";
+import { projects, tasks } from "../db/schema.js";
+import { applyStepOutput, contextEvents, ledgerUnits } from "./apply.js";
+import { askJson, type RetroModel } from "./ask.js";
+import { stepPrompt } from "./prompts.js";
+import { forgetTranscripts, isEmpty, isRoutine, readUnit, type UnitContent } from "./transcript.js";
+import type { RetroUnit } from "./units.js";
+import { parseStepOutput, RetroOutputError } from "./validate.js";
+
+export const BATCH_CHARS = 40_000;
+
+const sizeOf = (content: UnitContent) =>
+  content.you.join("").length + content.relayed.join("").length + content.agent.length + content.review.length;
+
+export type BatchResult = { units: number; called: boolean; failed: string | null };
+
+/**
+ * 整理同一条任务的这几个单元（按时间先后给）。`history`：这批比相关的事的最近进展早（补历史）。
+ * 模型没跑起来就原样抛（调用方退避，这批不记账）；输出两次不合格就记 failed、交回原因。
+ */
+export async function processBatch(model: RetroModel, units: readonly RetroUnit[], history: boolean): Promise<BatchResult> {
+  if (!units.length) return { units: 0, called: false, failed: null };
+  forgetTranscripts();
+  const contents = await Promise.all(units.map(readUnit));
+  const routine = contents.filter((c) => isEmpty(c) || isRoutine(c));
+  await ledgerUnits(db, routine.map((c) => c.unit), "skipped", localDay, { note: "例行回合，没送模型" });
+  const rest = contents.filter((c) => !routine.includes(c));
+  const picked: UnitContent[] = [];
+  let size = 0;
+  for (const content of rest) {
+    if (picked.length && size + sizeOf(content) > BATCH_CHARS) break;
+    picked.push(content);
+    size += sizeOf(content);
+  }
+  if (!picked.length) return { units: routine.length, called: false, failed: null };
+
+  const { taskId, projectId } = picked[0]!.unit;
+  const batch = picked.map((c) => c.unit);
+  const [task, project] = await Promise.all([
+    db.select({ title: tasks.title }).from(tasks).where(eq(tasks.id, taskId)),
+    db.select({ name: projects.name }).from(projects).where(eq(projects.id, projectId)),
+  ]);
+  const days = [...new Set(batch.map((unit) => localDay(unit.at)))];
+  const { events, refs } = await contextEvents(projectId, days);
+  const prompt = stepPrompt({
+    projectName: project.at(0)?.name ?? projectId,
+    taskTitle: task.at(0)?.title ?? taskId,
+    contents: picked,
+    events,
+    day: localDay,
+    history,
+  });
+  try {
+    const output = await askJson(model, prompt, (raw) => parseStepOutput(raw, new Set(refs.keys()), new Set(days)));
+    const changed = await applyStepOutput({ projectId, taskId, units: batch, output, refs, day: localDay });
+    if (changed.length) bus.publish({ type: "retro.updated", projectId });
+    return { units: routine.length + batch.length, called: true, failed: null };
+  } catch (error) {
+    if (!(error instanceof RetroOutputError)) throw error;
+    console.warn(`[navi] 工作回顾：任务 ${taskId} 的 ${batch.length} 个回合整理放弃（${error.message}）`);
+    await ledgerUnits(db, batch, "failed", localDay, { note: error.message.slice(0, 500) });
+    return { units: routine.length + batch.length, called: true, failed: error.message };
+  }
+}
