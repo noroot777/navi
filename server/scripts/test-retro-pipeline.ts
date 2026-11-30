@@ -101,7 +101,7 @@ await addTurn("tB", "sB", iso(20, 8, 0), iso(20, 8, 5), "早上那句：文案�
 // 本功能 11-20 09:00 上线：之前的都算历史。补历史先关掉，最后单独验。
 setClock(20, 9, 0);
 RETRO_TIMING.backfillGapMs = Number.POSITIVE_INFINITY;
-assert.equal((await retroStatus()).backlog, 3, "上线前的三个回合都算历史");
+assert.equal((await retroStatus(null)).backlog, 3, "上线前的三个回合都算历史");
 
 // ── 1. 等任务空闲；例行回合不送模型；归出一件新事 ─────────────────────────────
 await addTurn("tA", "sA", iso(20, 10, 0), iso(20, 10, 5), "做个登录页，要支持扫码", long("登录页做好了，扫码走的是第三方"));
@@ -110,7 +110,7 @@ setClock(20, 10, 8);
 assert.equal(await retroStep(), "daily", "任务刚收尾一分钟，不整理；今天的收口没有脏日子，直接记上已跑");
 assert.equal(await retroStep(), "idle");
 assert.equal(prompts.length, 0, "还没到空闲，不调模型");
-assert.equal((await retroStatus()).pending, 2, "两个回合排着");
+assert.equal((await retroStatus(null)).pending, 2, "两个回合排着");
 
 setClock(20, 10, 10);
 reply(stepJson([item("new1", D20, { title: "登录页" })], [{ event: "new1", day: D20, time: "10:02", who: "you", decision: "登录要能扫码", why: "你要求的", instead: null }]));
@@ -164,7 +164,7 @@ reply("这次就不输出 JSON 了", '{"items": [');
 assert.equal(await retroStep(), "live");
 assert.equal(prompts.length, 6);
 assert.equal((await ledger())[`turn:sB:${iso(20, 11, 40)}`], "failed", "放弃也记账，不会无限重来");
-assert.match((await retroStatus()).lastError ?? "", /两次都不合格/);
+assert.match((await retroStatus(null)).lastError ?? "", /两次都不合格/);
 
 // ── 5. 执行器起不来：退避、不记账，过了退避期再整理 ───────────────────────────
 await addTurn("tA", "sA", iso(20, 12, 0), iso(20, 12, 10), "加个记住登录", long("记住登录加好了"));
@@ -230,7 +230,7 @@ reply(JSON.stringify({ merge: [], events: [{ event: "E1", title: "登录页", su
 assert.equal(await retroStep(), "daily", "错过的 11-21 补收");
 assert.equal(await retroStep(), "daily");
 assert.equal(prompts.length, 11);
-assert.equal((await retroStatus()).dailyRanAt, new Date(clockMs).toISOString());
+assert.equal((await retroStatus(null)).dailyRanAt, new Date(clockMs).toISOString());
 
 // ── 8. 补历史：从新到旧，隔一阵一批，补过的不再补 ─────────────────────────────
 RETRO_TIMING.backfillGapMs = 90_000;
@@ -252,7 +252,7 @@ assert.equal(await retroStep(), "backfill");
 assert.match(prompts.at(-1)!, /每天跑/);
 clockMs += 91_000;
 assert.equal(await retroStep(), "idle", "补完了");
-assert.equal((await retroStatus()).backlog, 0);
+assert.equal((await retroStatus(null)).backlog, 0);
 assert.equal(prompts.length, 14, "每个历史回合只补一次");
 
 // ── 9. 先把没整理的处理掉：不等空闲 ───────────────────────────────────────────
@@ -263,7 +263,7 @@ reply(stepJson([item("E1", localDay(local(23, 12, 0)))]));
 const flushed = await post("/retro/flush", {});
 assert.equal(flushed.status, 200);
 await retroSettled();
-assert.equal((await retroStatus()).pending, 0, "点了就处理掉");
+assert.equal((await retroStatus(null)).pending, 0, "点了就处理掉");
 assert.equal(prompts.length, 15);
 
 // ── 10. 重新整理某一天 ────────────────────────────────────────────────────────

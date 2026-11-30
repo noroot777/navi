@@ -15,9 +15,10 @@ import { mergeEventInto } from "./merge.js";
 import { consolidatePrompt, type ConsolidateCandidate, type ConsolidateEvent } from "./prompts.js";
 import { parseConsolidateOutput } from "./validate.js";
 
-/** 标脏、早于 `beforeDay` 的那些（项目, 天），老的在前。 */
+/** 标脏、早于 `beforeDay` 的那些（项目, 天），老的在前。项目已经删了的不算（删项目时本该一起清掉，见 merge.ts 的 deleteProjectRetro）。 */
 export async function dirtyDays(beforeDay: string): Promise<{ projectId: string; day: string }[]> {
   const rows = await db.select({ projectId: retroDays.projectId, day: retroDays.day }).from(retroDays)
+    .innerJoin(projects, eq(projects.id, retroDays.projectId))
     .where(eq(retroDays.dirty, true));
   return rows.filter((row) => row.day < beforeDay).sort((a, b) => a.day.localeCompare(b.day) || a.projectId.localeCompare(b.projectId));
 }
@@ -27,7 +28,12 @@ async function markClean(projectId: string, day: string): Promise<void> {
     .where(and(eq(retroDays.projectId, projectId), eq(retroDays.day, day)));
 }
 
-/** 收口一个项目的一天。返回动过的事；那天没有经过就直接清掉脏标记。 */
+/**
+ * 收口一个项目的一天。返回动过的事；那天没有经过就直接清掉脏标记。
+ *
+ * 收的要是某件事以前的某一天（它后来还有经过），只理那天的经过；事的标题、来龙去脉、状态说的是「到现在为止」，
+ * 不拿以前某天的收口去改（同 apply.ts 的 fact_at 判据）。模型照样看得到之后几天（after），写那天时知道后来怎样了。
+ */
 export async function consolidateDay(model: RetroModel, projectId: string, day: string): Promise<string[]> {
   const rows = await db.select({ event: retroEvents, dayRow: retroEventDays })
     .from(retroEventDays)
@@ -63,7 +69,9 @@ export async function consolidateDay(model: RetroModel, projectId: string, day: 
     summary: event.summary,
     state: event.state,
     before: otherDays.filter((d) => d.eventKey === event.key && d.day < day).sort((a, b) => a.day.localeCompare(b.day))
-      .slice(-3).map((d) => ({ day: d.day, gist: d.gist })),
+      .slice(-10).map((d) => ({ day: d.day, gist: d.gist })),
+    after: otherDays.filter((d) => d.eventKey === event.key && d.day > day).sort((a, b) => a.day.localeCompare(b.day))
+      .slice(0, 5).map((d) => ({ day: d.day, gist: d.gist })),
     gist: dayRow.gist,
     open: dayRow.open,
     steps: daySteps.get(event.key)!.map((step) => ({ time: step.time, who: step.who, text: step.text, task: tref(step.task) })),
@@ -89,7 +97,10 @@ export async function consolidateDay(model: RetroModel, projectId: string, day: 
       const fallback = daySteps.get(key)?.find((step) => step.task)?.task ?? null;
       const steps: RetroStep[] = e.steps.map((step) => ({ time: step.time, who: step.who, text: step.text, task: (step.task && taskOf.get(step.task)) || fallback }))
         .sort((a, b) => a.time.localeCompare(b.time));
-      await tx.update(retroEvents).set({ title: e.title, summary: e.summary, state: e.state, updatedAt: stamp }).where(eq(retroEvents.key, key));
+      const current = (await tx.select({ lastDay: retroEvents.lastDay }).from(retroEvents).where(eq(retroEvents.key, key))).at(0);
+      if (current && day >= current.lastDay) {
+        await tx.update(retroEvents).set({ title: e.title, summary: e.summary, state: e.state, updatedAt: stamp }).where(eq(retroEvents.key, key));
+      }
       await tx.update(retroEventDays).set({ gist: e.gist, open: e.open, steps: JSON.stringify(steps), updatedAt: stamp })
         .where(and(eq(retroEventDays.eventKey, key), eq(retroEventDays.day, day)));
     }

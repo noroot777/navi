@@ -10,7 +10,13 @@
 //    读端只列 kept；候选一直留着，那天再被标脏、重新收口时还要拿来挑。
 //  · retro_days —— 哪个项目的哪一天**有新东西还没收口**（`dirty`）。每日收口只处理这些，收完清掉；
 //    补历史晚到的步骤会把那天重新标脏，下一次收口照样收得到。
+//  · retro_redo —— 排着的「重新整理某一天」。落库是因为它先清后建：清完那一刻起旧结果就没了，作业要是只在
+//    内存里，重启或中途失败就再也补不回来（`phase` = cleared 之后续跑不再清第二遍）。
 //  · retro_meta —— 几个单值：本功能从什么时候开始记（之前的算历史）、每日收口上次跑在哪天哪一刻。
+//
+// 「新旧」按**事实发生的时刻**认，不按整理的先后：补历史、重新整理以前某天都是后整理旧事实。事的状态和
+// 每天那句（gist / open）各带一个 `fact_at` = 写下它的那批回合里最晚的收尾时刻，更早的事实不许覆盖更晚的
+// （apply.ts、consolidate.ts 共用这条判据）。
 import { index, integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -21,7 +27,10 @@ export const retroUnits = sqliteTable("retro_units", {
   /** 这个回合 / 这轮审查收尾的时刻；日子按它切。 */
   at: text("at").notNull(),
   day: text("day").notNull(),
-  /** done = 归到了事上；skipped = 例行回合或模型说没东西可记；failed = 重试过还是拿不到合格输出。 */
+  /**
+   * done = 归到了事上；skipped = 例行回合或模型说没东西可记；failed = 重试过还是拿不到合格输出；
+   * unreadable = 正文这次没读出来（文件缺了、读盘出错）—— 不算整理过，过一阵再试（units.ts）。
+   */
   status: text("status").notNull(),
   eventKey: text("event_key"),
   note: text("note"),
@@ -37,6 +46,8 @@ export const retroEvents = sqliteTable("retro_events", {
   firstDay: text("first_day").notNull(),
   lastDay: text("last_day").notNull(),
   mergedInto: text("merged_into"),
+  /** 状态（和标题）出自多晚的事实；更早的事实不改它们。 */
+  factAt: text("fact_at").notNull(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (t) => [index("retro_events_project").on(t.projectId, t.lastDay)]);
@@ -48,6 +59,8 @@ export const retroEventDays = sqliteTable("retro_event_days", {
   open: text("open"),
   /** JSON：RetroStep[]，按时间排好。 */
   steps: text("steps").notNull(),
+  /** 这天那句（gist / open）出自多晚的事实。 */
+  factAt: text("fact_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.eventKey, t.day] })]);
 
@@ -78,6 +91,14 @@ export const retroDays = sqliteTable("retro_days", {
   consolidatedAt: text("consolidated_at"),
 }, (t) => [primaryKey({ columns: [t.projectId, t.day] })]);
 
+export const retroRedo = sqliteTable("retro_redo", {
+  projectId: text("project_id").notNull(),
+  day: text("day").notNull(),
+  /** queued = 还没清；cleared = 旧结果已清，正在按回合重建。 */
+  phase: text("phase").notNull(),
+  requestedAt: text("requested_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.projectId, t.day] })]);
+
 export const retroMeta = sqliteTable("retro_meta", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
@@ -93,12 +114,12 @@ export async function ensureRetroSchema(client: Client): Promise<void> {
     CREATE TABLE IF NOT EXISTS retro_events (
       key TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, summary TEXT NOT NULL,
       state TEXT NOT NULL, first_day TEXT NOT NULL, last_day TEXT NOT NULL, merged_into TEXT,
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+      fact_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS retro_events_project ON retro_events(project_id, last_day);
     CREATE TABLE IF NOT EXISTS retro_event_days (
       event_key TEXT NOT NULL, day TEXT NOT NULL, gist TEXT NOT NULL, open TEXT, steps TEXT NOT NULL,
-      updated_at TEXT NOT NULL, PRIMARY KEY(event_key, day)
+      fact_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(event_key, day)
     );
     CREATE TABLE IF NOT EXISTS retro_event_tasks (
       event_key TEXT NOT NULL, task_id TEXT NOT NULL, PRIMARY KEY(event_key, task_id)
@@ -111,6 +132,10 @@ export async function ensureRetroSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS retro_decisions_project_day ON retro_decisions(project_id, day);
     CREATE TABLE IF NOT EXISTS retro_days (
       project_id TEXT NOT NULL, day TEXT NOT NULL, dirty INTEGER NOT NULL, consolidated_at TEXT,
+      PRIMARY KEY(project_id, day)
+    );
+    CREATE TABLE IF NOT EXISTS retro_redo (
+      project_id TEXT NOT NULL, day TEXT NOT NULL, phase TEXT NOT NULL, requested_at TEXT NOT NULL,
       PRIMARY KEY(project_id, day)
     );
     CREATE TABLE IF NOT EXISTS retro_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

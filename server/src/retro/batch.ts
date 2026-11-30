@@ -1,6 +1,7 @@
 // 整理一批：同一条任务的几个回合（加上它那几轮审查结论）一起送一次模型，归到事上。
 //
-// 送之前先筛：没内容的、例行的（「继续」「好的」，智能体也只回了几句）直接记 skipped，不花一次调用。
+// 送之前先筛：没内容的、例行的（「继续」「好的」，智能体也只应了一声）直接记 skipped，不花一次调用；
+// 正文没读出来的记 unreadable，过一阵再读（读不到不等于没内容）。
 // 剩下的按字数装批，装不下的留给下一批（不记账，下次照样还在「没整理」里）。
 import { eq } from "drizzle-orm";
 import { localDay } from "@navi/shared/retro";
@@ -10,7 +11,7 @@ import { projects, tasks } from "../db/schema.js";
 import { applyStepOutput, contextEvents, ledgerUnits } from "./apply.js";
 import { askJson, type RetroModel } from "./ask.js";
 import { stepPrompt } from "./prompts.js";
-import { forgetTranscripts, isEmpty, isRoutine, readUnit, type UnitContent } from "./transcript.js";
+import { forgetTranscripts, isEmpty, isRoutine, readUnit, TranscriptReadError, type UnitContent } from "./transcript.js";
 import type { RetroUnit } from "./units.js";
 import { parseStepOutput, RetroOutputError } from "./validate.js";
 
@@ -28,7 +29,19 @@ export type BatchResult = { units: number; called: boolean; failed: string | nul
 export async function processBatch(model: RetroModel, units: readonly RetroUnit[], history: boolean): Promise<BatchResult> {
   if (!units.length) return { units: 0, called: false, failed: null };
   forgetTranscripts();
-  const contents = await Promise.all(units.map(readUnit));
+  const read = await Promise.all(units.map((unit) => readUnit(unit).then(
+    (content) => ({ unit, content, error: null }),
+    (error: unknown) => {
+      if (!(error instanceof TranscriptReadError)) throw error;
+      return { unit, content: null, error: error.message };
+    },
+  )));
+  const unreadable = read.filter((r) => r.error);
+  for (const r of unreadable) {
+    console.warn(`[navi] 工作回顾：${r.unit.key} ${r.error}，过一阵再读`);
+    await ledgerUnits(db, [r.unit], "unreadable", localDay, { note: r.error });
+  }
+  const contents = read.flatMap((r) => (r.content ? [r.content] : []));
   const routine = contents.filter((c) => isEmpty(c) || isRoutine(c));
   await ledgerUnits(db, routine.map((c) => c.unit), "skipped", localDay, { note: "例行回合，没送模型" });
   const rest = contents.filter((c) => !routine.includes(c));
@@ -39,7 +52,7 @@ export async function processBatch(model: RetroModel, units: readonly RetroUnit[
     picked.push(content);
     size += sizeOf(content);
   }
-  if (!picked.length) return { units: routine.length, called: false, failed: null };
+  if (!picked.length) return { units: routine.length + unreadable.length, called: false, failed: null };
 
   const { taskId, projectId } = picked[0]!.unit;
   const batch = picked.map((c) => c.unit);
@@ -48,7 +61,7 @@ export async function processBatch(model: RetroModel, units: readonly RetroUnit[
     db.select({ name: projects.name }).from(projects).where(eq(projects.id, projectId)),
   ]);
   const days = [...new Set(batch.map((unit) => localDay(unit.at)))];
-  const { events, refs } = await contextEvents(projectId, days);
+  const { events, refs } = await contextEvents(projectId, taskId, days);
   const prompt = stepPrompt({
     projectName: project.at(0)?.name ?? projectId,
     taskTitle: task.at(0)?.title ?? taskId,
@@ -61,11 +74,11 @@ export async function processBatch(model: RetroModel, units: readonly RetroUnit[
     const output = await askJson(model, prompt, (raw) => parseStepOutput(raw, new Set(refs.keys()), new Set(days)));
     const changed = await applyStepOutput({ projectId, taskId, units: batch, output, refs, day: localDay });
     if (changed.length) bus.publish({ type: "retro.updated", projectId });
-    return { units: routine.length + batch.length, called: true, failed: null };
+    return { units: routine.length + unreadable.length + batch.length, called: true, failed: null };
   } catch (error) {
     if (!(error instanceof RetroOutputError)) throw error;
     console.warn(`[navi] 工作回顾：任务 ${taskId} 的 ${batch.length} 个回合整理放弃（${error.message}）`);
     await ledgerUnits(db, batch, "failed", localDay, { note: error.message.slice(0, 500) });
-    return { units: routine.length + batch.length, called: true, failed: error.message };
+    return { units: routine.length + unreadable.length + batch.length, called: true, failed: error.message };
   }
 }

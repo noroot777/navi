@@ -60,13 +60,24 @@ export function clip(text: string, head: number, tail: number): string {
   return `${t.slice(0, head)}\n……（中间省略 ${t.length - head - tail} 字）……\n${t.slice(-tail)}`;
 }
 
+/**
+ * 正文这次没读出来（文件不在、没权限、读盘出错）。跟「读出来是空的」是两回事：空的是真没说话，
+ * 记 skipped；读不出来的不知道说了什么，调用方记 unreadable、过一阵再读（units.ts），不许当成空。
+ */
+export class TranscriptReadError extends Error {}
+
 const transcriptCache = new Map<string, ConvSeg[]>();
 
 async function sessionSegs(taskId: string, sessionId: string): Promise<ConvSeg[]> {
   const path = readableRunPath(sessionTranscriptPath(taskId, sessionId));
   const hit = transcriptCache.get(path);
   if (hit) return hit;
-  const raw = await readFile(path, "utf8").catch(() => "");
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (error) {
+    throw new TranscriptReadError(`会话正文读不出来：${(error as NodeJS.ErrnoException).code ?? String(error)}`);
+  }
   const segs = parseSessionOutput(raw);
   // 只缓存一批里会反复读的那几份；批与批之间清掉（会话还在往下写）。
   transcriptCache.set(path, segs);
@@ -100,19 +111,25 @@ export async function readUnit(unit: RetroUnit): Promise<UnitContent> {
   return { unit, you, relayed, agent: clip(agent.join("\n\n"), 1500, 4000), review: "" };
 }
 
-// 例行的一句：只是让它接着干、或者表示收到。
+// 用户那边的例行一句：只是让它接着干、或者表示收到。
 const ROUTINE = /^(继续(吧|干|做)?|接着(做|干)?|好的?|好滴|嗯+|行|可以|收到|谢谢|辛苦了?|是的?|对|ok(ay)?|go on|continue|yes|y|thanks?)[\s。.!！~～]*$/i;
-// 智能体那边只回了这么几句，就当没有新东西（「好的，继续」「已完成」这一类）。
-const ROUTINE_AGENT_CHARS = 300;
+// 智能体那边的例行一句：只是应声、说要接着做，没有任何结果。比的是去掉标点空白之后的整句。
+const ACK = /^(好的?|好滴|收到|明白了?|了解|嗯+|行|没问题|ok(ay)?|sure)?(我)?(这就|马上|现在)?(已经?|会)?(继续|接着(做|干)?)?(了|中)?$/i;
+const bare = (text: string) => text.replace(/[\s，,。.!！~～、;；:：]+/g, "");
 
 /**
- * 这一回合是不是例行的：用户那边只有「继续」「好的」这类话（或者根本没说话），智能体也只回了几句。
- * 这种直接记 skipped，不送模型。拿不准的都送 —— 模型自己也可以回 skip。
+ * 这一回合是不是例行的：用户只说了「继续」「好的」这类话（或者没说话），智能体也只是应了一声、
+ * 没交代任何结果，中间也没有系统转进来的消息。这种直接记 skipped，不送模型。
+ *
+ * 判据是「两边都是明确的套话」，不看字数：「继续」换来一句「查明是磁盘满了，已清理并恢复备份」
+ * 很短，却是实打实的进展。拿不准的一律送模型，它自己也可以回 skip。
  */
 export function isRoutine(content: UnitContent): boolean {
   if (content.unit.kind === "review") return !content.review.trim();
+  if (content.relayed.length) return false;
   if (!content.you.every((text) => ROUTINE.test(text.trim()))) return false;
-  return content.agent.trim().length < ROUTINE_AGENT_CHARS;
+  const agent = bare(content.agent);
+  return agent.length <= 24 && ACK.test(agent);
 }
 
 export const isEmpty = (content: UnitContent): boolean =>

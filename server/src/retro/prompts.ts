@@ -25,6 +25,8 @@ export type ContextEvent = {
   lastGist: string;
   /** 这批回合所在那几天，这件事已经记下的那句（没有就不出现）。 */
   dayGists: Record<string, string>;
+  /** 比这批回合更晚的那几天各一句（补历史、重整以前某天时才有）。 */
+  later: { day: string; gist: string }[];
 };
 
 const who = (content: UnitContent) => content.unit.kind === "review" ? "审查结论" : "回合";
@@ -54,13 +56,15 @@ export function stepPrompt(input: {
         ref: event.ref, title: event.title, state: event.state, summary: event.summary,
         lastDay: event.lastDay, lastGist: event.lastGist,
         ...(Object.keys(event.dayGists).length ? { sameDay: event.dayGists } : {}),
+        ...(event.later.length ? { later: event.later } : {}),
       })), null, 1)
     : "（还没有）";
   return `你在给一个软件项目整理「工作回顾」：把做过的活按「事」归档，记下每件事每天的关键经过。
 
 项目：「${input.projectName}」。下面是任务「${input.taskTitle}」里新收尾的几段对话（只有对话正文，工具调用已经剥掉）。
 
-## 这个项目近期的事
+## 这个项目里可能接得上的事
+（这条任务以前归过的、还没了结的、这几天前后在做的。later = 这批对话之后那几天已经知道的进展。）
 ${events}
 
 ## 新的对话
@@ -71,7 +75,7 @@ ${input.contents.map((content, index) => unitBlock(content, index, input.day)).j
 2. 把值得记的步骤归到事上：属于上面某件就用它的 ref；是新的一件就用 "new1"、"new2"…，并给出 title（≤30 字，说清是什么事）。一段长对话里可能干了好几件不相干的事，要拆开；同一件事接着做的要接上，不要另开。
 3. 每项给出：day（只能是 ${days.join("、")} 之一）、这天这件事走到哪的 gist（一句）、还悬着的 open（没有就 null）、state（landed 落地了 / moving 还在推进 / stuck 卡住了 / dropped 放下了）、更新后的 summary（整件事从头到尾 2–4 句：保留原来的来龙去脉，再补上这次的）、steps（这几段里的关键步骤，time 用上面标的时刻）。
 4. 顺手标出疑似关键决策放进 decisions（候选，宁缺毋滥，没有就空数组）。
-${input.history ? "\n注意：这批对话比上面那些事的最近进展更早（在补历史）。summary 要保留后来的进展，只把这段更早的经过补进去；state 按那件事现在的状态写，不要退回去。\n" : ""}
+${input.history ? "\n注意：这批对话比上面那些事的最近进展更早（在补历史）。gist、open、steps 只写这批对话那时候的事，别把 later 里后来的结果写进来；summary 按到目前为止的完整经过写（含 later），state 按那件事现在的状态写，不要退回去。\n" : ""}
 ${RETRO_STYLE}
 
 ## 输出
@@ -86,6 +90,8 @@ export type ConsolidateEvent = {
   state: string;
   /** 之前几天各一句，按日期排。 */
   before: { day: string; gist: string }[];
+  /** 之后几天各一句（收的是以前某天时才有）：这件事后来怎样了。 */
+  after: { day: string; gist: string }[];
   gist: string;
   open: string | null;
   steps: (Omit<RetroStep, "task"> & { task: string | null })[];
@@ -118,7 +124,8 @@ ${input.candidates.length ? JSON.stringify(input.candidates, null, 1) : "（没�
 
 ## 要做的
 1. 合并重复：其实是同一件事、被拆成了几件的，合到一件（merge：into 留下的那件，from 并进去的那几件）。不是同一件的别硬合。
-2. 每件留下的事重写：title（需要时改得更准）、summary（整件事从头到尾 2–4 句）、state（landed / moving / stuck / dropped）、这天的 gist（一句）、open（这天收尾时还悬着的，没有就 null）、steps（这天 2–6 步，按时间，合并重复、删掉琐碎；task 填步骤出自哪条任务的 ref）。并进去的那几件，它们的步骤要并进留下的那件里。
+2. 每件留下的事重写：title（需要时改得更准）、summary（整件事从头到尾 2–4 句，before、这天、after 都算上）、state（这件事到目前为止的状态：landed / moving / stuck / dropped，after 里有后来的进展就以后来的为准）、这天的 gist（一句）、open（这天收尾时还悬着的，没有就 null）、steps（这天 2–6 步，按时间，合并重复、删掉琐碎；task 填步骤出自哪条任务的 ref）。gist、open、steps 只写这一天，别把 after 里的结果写进来。并进去的那几件，它们的步骤要并进留下的那件里。
+   每件没被并走的事都要在 events 里出现且只出现一次。
 3. 从候选里挑出真正的关键决策（可以改写得更准；经过里有、候选漏了的也可以补；一条都不够格就给空数组）。每条 decision ≤40 字。
 
 ${RETRO_STYLE}

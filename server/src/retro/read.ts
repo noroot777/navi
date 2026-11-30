@@ -42,7 +42,7 @@ async function taskRefs(ids: Iterable<string>): Promise<Record<string, RetroTask
 }
 
 export async function readRetroEvents(query: RetroQuery): Promise<RetroEventsResult> {
-  if (!query.projectIds.length) return { projects: [], events: [], tasks: {} };
+  if (!query.projectIds.length) return { projects: [], events: [], tasks: {}, truncated: false };
   const rows = await db.select().from(retroEvents)
     .where(and(inArray(retroEvents.projectId, query.projectIds), isNull(retroEvents.mergedInto)));
   const candidates = rows.filter((row) => (!query.to || row.firstDay <= query.to) && (!query.from || row.lastDay >= query.from));
@@ -81,6 +81,7 @@ export async function readRetroEvents(query: RetroQuery): Promise<RetroEventsRes
   return {
     projects: await projectRefs(query.projectIds),
     events: shown,
+    truncated: matched.length > shown.length,
     tasks: Object.fromEntries(Object.entries(refs).filter(([taskId]) => used.has(taskId))),
   };
 }

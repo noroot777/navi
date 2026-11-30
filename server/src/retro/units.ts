@@ -8,6 +8,9 @@
 //
 // 「现在的」和「历史的」按 `retro_meta.since`（本功能第一次跑起来那一刻）切：之前收尾的算补历史，
 // 慢慢补、从新到旧；之后的按「任务空闲约两分钟」及时整理。
+//
+// 记成 unreadable 的（正文那次没读出来）不算整理过：数「还有几个没整理」时照样算它，过了
+// `retryBefore` 再拿出来重读一遍。读不到不等于没内容 —— 记成 skipped 就永远补不回来了。
 import { dbClient } from "../db/index.js";
 import type { InValue } from "../db/node-sqlite-client.js";
 
@@ -30,6 +33,10 @@ export const reviewUnitKey = (roundId: string) => `review:${roundId}`;
 export type UnitFilter = {
   taskId?: string;
   projectId?: string;
+  /** 只要这几个项目的（多人模式下按调用者看得见的项目裁）。 */
+  projectIds?: readonly string[];
+  /** 读不出正文的，上次试在这一刻之前的才再拿出来；不给 = 都算（只计数时用）。 */
+  retryBefore?: string;
   /** 收尾时刻 >= from（ISO）。 */
   from?: string;
   /** 收尾时刻 < to（ISO）。 */
@@ -51,24 +58,34 @@ function where(filter: UnitFilter, at: string, task: string): { sql: string; arg
   const args: Record<string, InValue> = {};
   if (filter.taskId) { parts.push(`${task} = :task`); args.task = filter.taskId; }
   if (filter.projectId) { parts.push("t.project_id = :project"); args.project = filter.projectId; }
+  if (filter.projectIds) {
+    const names = filter.projectIds.map((projectId, i) => {
+      args[`p${i}`] = projectId;
+      return `:p${i}`;
+    });
+    parts.push(names.length ? `t.project_id IN (${names.join(", ")})` : "0");
+  }
+  args.retry = filter.retryBefore ?? "9999";
   if (filter.from) { parts.push(`${at} >= :from`); args.from = filter.from; }
   if (filter.to) { parts.push(`${at} < :to`); args.to = filter.to; }
   return { sql: parts.map((part) => ` AND ${part}`).join(""), args };
 }
+
+const NOT_DONE = "(u.key IS NULL OR (u.status = 'unreadable' AND u.processed_at < :retry))";
 
 const TURN_FROM = `
   FROM session_turns st
   JOIN sessions s ON s.id = st.session_id
   JOIN tasks t ON t.id = st.task_id
   LEFT JOIN retro_units u ON u.key = 'turn:' || st.session_id || ':' || st.started_at
-  WHERE st.ended_at IS NOT NULL AND u.key IS NULL AND s.role <> 'reviewer'`;
+  WHERE st.ended_at IS NOT NULL AND s.role <> 'reviewer' AND ${NOT_DONE}`;
 
 const REVIEW_FROM = `
   FROM free_review_rounds r
   JOIN free_review_runs run ON run.id = r.run_id
   JOIN tasks t ON t.id = run.task_id
   LEFT JOIN retro_units u ON u.key = 'review:' || r.id
-  WHERE r.ended_at IS NOT NULL AND r.conclusion IS NOT NULL AND trim(r.conclusion) <> '' AND u.key IS NULL`;
+  WHERE r.ended_at IS NOT NULL AND r.conclusion IS NOT NULL AND trim(r.conclusion) <> '' AND ${NOT_DONE}`;
 
 /** 没整理过的回合与审查结论，按收尾时刻排。 */
 export async function pendingUnits(filter: UnitFilter): Promise<RetroUnit[]> {
@@ -110,6 +127,25 @@ export async function pendingUnits(filter: UnitFilter): Promise<RetroUnit[]> {
   ];
   units.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) * (order === "DESC" ? -1 : 1));
   return units.slice(0, limit);
+}
+
+/**
+ * 有没整理单元的任务，按各自最早那个的收尾时刻排（老的在前）。挑「哪条任务空闲了」从这里挑，
+ * 不从前几百个单元里挑：那几百个要是全属于还在跑的任务，后面早就空闲的任务就永远轮不到。
+ */
+export async function pendingTasks(filter: UnitFilter): Promise<{ taskId: string; projectId: string; first: string }[]> {
+  const turn = where(filter, "st.ended_at", "st.task_id");
+  const review = where(filter, "r.ended_at", "run.task_id");
+  const rows = (await dbClient.execute({
+    sql: `SELECT task, max(project) AS project, min(at) AS first FROM (
+        SELECT st.task_id AS task, t.project_id AS project, st.ended_at AS at ${TURN_FROM}${turn.sql}
+        UNION ALL
+        SELECT run.task_id AS task, t.project_id AS project, r.ended_at AS at ${REVIEW_FROM}${review.sql}
+      ) GROUP BY task ORDER BY first ASC`,
+    // 两段用的是同一份筛法，参数同名同值，合成一份。
+    args: { ...turn.args, ...review.args },
+  })).rows;
+  return rows.map((row) => ({ taskId: String(row.task), projectId: String(row.project), first: String(row.first) }));
 }
 
 /** 没整理过的有几个（不取正文，给状态接口用）。 */

@@ -1,15 +1,18 @@
 // 工作回顾的后台整理：一条串行队列，一次只做一件事。每一步按这个先后挑活：
 //
-//   ① 排着的「重新整理某一天」（用户点的，最先）；
+//   ① 排着的「重新整理某一天」（用户点的，最先；作业落库，见 redo.ts）；
 //   ② 现在的回合：任务空闲了约两分钟的（连发几句不被切碎），或者用户要求「先把没整理的处理掉」；
 //   ③ 每日收口：过了本地零点之后第一次空闲时，把标脏的前些天按项目收一遍；跑完把日子记进库；
-//   ④ 补历史：本功能上线之前的回合，从新到旧、隔一阵补一批。
+//   ④ 补历史：本功能上线之前的回合，从新到旧、隔一阵补一批，一直补到头。
 //
-// 队就是「回合减去记账表」（units.ts），这里只在内存里记几样无所谓丢的：正在整理几个、上一次补历史
-// 是什么时候、退避到什么时候、排着的重整、最近一次失败。每日收口跑到哪天落库（retro_meta），重启
-// 之后不重跑也不漏跑。
+// 队就是「回合减去记账表」（units.ts），这里只在内存里记几样无所谓丢的：正在整理哪个项目的几个、上一次
+// 补历史是什么时候、退避到什么时候、谁要求了先处理掉、最近一次失败。每日收口跑到哪天、重整作业走到哪
+// 一步都在库里，重启之后不重跑也不漏跑。
 //
 // 执行器起不来（不是输出不合格）就退避十分钟：这时候硬着头皮往下走，整个积压会被一口气标成失败。
+//
+// 状态和「先处理掉」都按调用者看得见的项目裁（scope = null 表示不设限）：多人模式下别人的项目排着几个、
+// 在重整哪天、因为什么失败，都不该让看不见那个项目的人知道，更不该让他催动那个项目的整理。
 import { eq } from "drizzle-orm";
 import { localDay, type RetroStatus } from "@navi/shared/retro";
 import { bus } from "../bus.js";
@@ -17,10 +20,12 @@ import { db } from "../db/index.js";
 import { retroMeta } from "../db/schema.js";
 import { now } from "../util.js";
 import type { RetroModel } from "./ask.js";
+import { retroNowMs, setRetroClock } from "./clock.js";
 import { processBatch } from "./batch.js";
 import { consolidateDay, dirtyDays } from "./consolidate.js";
 import { clearDay } from "./merge.js";
-import { countPending, dayRange, pendingUnits, taskIdle, type RetroUnit } from "./units.js";
+import { finishRedo, markRedoCleared, queueRedo, redoJobs, type RedoJob } from "./redo.js";
+import { countPending, dayRange, pendingTasks, pendingUnits, taskIdle, type RetroUnit } from "./units.js";
 import { RetroOutputError } from "./validate.js";
 
 export const RETRO_TIMING = {
@@ -28,21 +33,24 @@ export const RETRO_TIMING = {
   idleMs: 120_000,
   /** 补历史两批之间至少隔多久。 */
   backfillGapMs: 90_000,
-  /** 补历史往回补多少天（更早的不补，可以按天手动重新整理）。 */
-  backfillDays: 60,
   /** 一批至多几个回合。 */
   batchUnits: 8,
   /** 执行器起不来时退避多久。 */
   backoffMs: 10 * 60_000,
+  /** 正文没读出来的回合，隔多久再读一次。 */
+  unreadableRetryMs: 30 * 60_000,
 };
 
+/** 看得见哪些项目；null = 不设限。 */
+export type RetroScope = ReadonlySet<string> | null;
+
 let model: RetroModel | null = null;
-let clock: () => number = () => Date.now();
+const clock = retroNowMs;
 
 /** 换掉整理模型和时钟（测试用假的；不调就是 CLI 执行器 + 真时钟）。 */
 export function configureRetro(opts: { model?: RetroModel | null; now?: () => number }): void {
   if (opts.model !== undefined) model = opts.model;
-  if (opts.now) clock = opts.now;
+  if (opts.now) setRetroClock(opts.now);
 }
 
 async function currentModel(): Promise<RetroModel> {
@@ -50,14 +58,14 @@ async function currentModel(): Promise<RetroModel> {
   return (await import("./model.js")).cliRetroModel;
 }
 
-let working = 0;
+let working: { projectId: string; units: number } | null = null;
 let lastBackfillAt = 0;
 let backoffUntil = 0;
-let lastError: string | null = null;
-/** 「先把没整理的处理掉」：收尾早于这一刻的现在回合，不等空闲。 */
-let flushBefore: string | null = null;
-const redoQueue: { projectId: string; day: string }[] = [];
-/** 这一轮每日收口里已经试过（失败了）的，这一轮不再试。 */
+/** 最近一次失败；projectId = null 是执行器本身的问题，不属于哪个项目。 */
+let lastError: { projectId: string | null; message: string } | null = null;
+/** 「先把没整理的处理掉」：项目（或 * = 全部）→ 收尾早于这一刻的现在回合不再等空闲。 */
+const flushes = new Map<string, string>();
+/** 这一轮每日收口里输出两次不合格的那几天，这一轮不再试（明天再试）。 */
 const dailyTried = new Set<string>();
 
 async function readMeta(key: string): Promise<string | null> {
@@ -77,20 +85,20 @@ async function since(): Promise<string> {
   return (await readMeta("since")) ?? value;
 }
 
-const historyFrom = () => new Date(clock() - RETRO_TIMING.backfillDays * 86_400_000).toISOString();
+const retryBefore = () => new Date(clock() - RETRO_TIMING.unreadableRetryMs).toISOString();
 
 function publishStatus(): void {
   bus.publish({ type: "retro.status" });
 }
 
 async function run(units: RetroUnit[], history: boolean): Promise<void> {
-  working = units.length;
+  working = { projectId: units[0]!.projectId, units: units.length };
   publishStatus();
   try {
     const result = await processBatch(await currentModel(), units, history);
-    lastError = result.failed;
+    lastError = result.failed ? { projectId: units[0]!.projectId, message: result.failed } : null;
   } finally {
-    working = 0;
+    working = null;
     publishStatus();
   }
 }
@@ -100,32 +108,41 @@ function sameTask(units: readonly RetroUnit[], taskId: string): RetroUnit[] {
   return units.filter((unit) => unit.taskId === taskId).slice(0, RETRO_TIMING.batchUnits);
 }
 
-async function redo(job: { projectId: string; day: string }): Promise<void> {
+async function redo(job: RedoJob): Promise<void> {
   const today = localDay(clock());
-  const touched = await db.transaction((tx) => clearDay(tx, job.projectId, job.day, now()));
-  if (touched.length) bus.publish({ type: "retro.updated", projectId: job.projectId });
+  if (job.phase === "queued") {
+    const touched = await db.transaction(async (tx) => {
+      const keys = await clearDay(tx, job.projectId, job.day, now());
+      await markRedoCleared(tx, job.projectId, job.day);
+      return keys;
+    });
+    if (touched.length) bus.publish({ type: "retro.updated", projectId: job.projectId });
+  }
   const range = dayRange(job.day);
   for (;;) {
-    const units = await pendingUnits({ projectId: job.projectId, from: range.from, to: range.to, order: "asc" });
+    const units = await pendingUnits({ projectId: job.projectId, from: range.from, to: range.to, order: "asc", retryBefore: retryBefore() });
     if (!units.length) break;
     await run(sameTask(units, units[0]!.taskId), job.day < today);
   }
   if (job.day < today) await consolidate(job.projectId, job.day);
+  await finishRedo(job.projectId, job.day);
 }
 
-async function consolidate(projectId: string, day: string): Promise<void> {
-  working = 1;
+/** 收口一天。输出两次不合格返回 false（脏标记留着，明天再试）；执行器起不来照样抛。 */
+async function consolidate(projectId: string, day: string): Promise<boolean> {
+  working = { projectId, units: 0 };
   publishStatus();
   try {
     const changed = await consolidateDay(await currentModel(), projectId, day);
     if (changed.length) bus.publish({ type: "retro.updated", projectId });
+    return true;
   } catch (error) {
     if (!(error instanceof RetroOutputError)) throw error;
-    // 不清脏标记：明天的收口再试一次。
-    lastError = error.message;
+    lastError = { projectId, message: error.message };
     console.warn(`[navi] 工作回顾：${projectId} ${day} 的每日收口放弃（${error.message}）`);
+    return false;
   } finally {
-    working = 0;
+    working = null;
     publishStatus();
   }
 }
@@ -139,33 +156,34 @@ export async function retroStep(): Promise<RetroStepKind> {
   try {
     return await step(nowMs);
   } catch (error) {
-    lastError = error instanceof Error ? error.message : String(error);
+    lastError = { projectId: null, message: error instanceof Error ? error.message : String(error) };
     backoffUntil = nowMs + RETRO_TIMING.backoffMs;
-    console.warn(`[navi] 工作回顾：整理模型没跑起来，${RETRO_TIMING.backoffMs / 60_000} 分钟后再试（${lastError}）`);
+    console.warn(`[navi] 工作回顾：整理模型没跑起来，${RETRO_TIMING.backoffMs / 60_000} 分钟后再试（${lastError.message}）`);
     publishStatus();
     return "backoff";
   }
 }
 
 async function step(nowMs: number): Promise<RetroStepKind> {
-  if (redoQueue.length) {
-    await redo(redoQueue[0]!);
-    redoQueue.shift();
+  const job = (await redoJobs())[0];
+  if (job) {
+    await redo(job);
     return "redo";
   }
 
   const start = await since();
-  const live = await pendingUnits({ from: start, order: "asc" });
-  for (const taskId of new Set(live.map((unit) => unit.taskId))) {
-    const units = sameTask(live, taskId);
-    const flushing = !!flushBefore && units[0]!.at <= flushBefore;
-    if (flushing || await taskIdle(taskId, nowMs, RETRO_TIMING.idleMs)) {
-      await run(flushing ? units.filter((unit) => unit.at <= flushBefore!) : units, false);
-      return "live";
-    }
+  const retry = retryBefore();
+  for (const task of await pendingTasks({ from: start, retryBefore: retry })) {
+    const flushBefore = flushes.get("*") ?? flushes.get(task.projectId);
+    const flushing = !!flushBefore && task.first <= flushBefore;
+    if (!flushing && !await taskIdle(task.taskId, nowMs, RETRO_TIMING.idleMs)) continue;
+    const units = sameTask(await pendingUnits({ taskId: task.taskId, from: start, order: "asc", retryBefore: retry }), task.taskId);
+    if (!units.length) continue;
+    await run(flushing ? units.filter((unit) => unit.at <= flushBefore!) : units, false);
+    return "live";
   }
-  if (flushBefore) {
-    flushBefore = null;
+  if (flushes.size) {
+    flushes.clear();
     publishStatus();
   }
 
@@ -174,8 +192,8 @@ async function step(nowMs: number): Promise<RetroStepKind> {
   if (!ranOn || ranOn < today) {
     const next = (await dirtyDays(today)).find((d) => !dailyTried.has(`${d.projectId}:${d.day}`));
     if (next) {
-      dailyTried.add(`${next.projectId}:${next.day}`);
-      await consolidate(next.projectId, next.day);
+      // 只有输出不合格才算「这一轮试过了」；执行器起不来会抛出去退避，退避完接着收这一天。
+      if (!await consolidate(next.projectId, next.day)) dailyTried.add(`${next.projectId}:${next.day}`);
       return "daily";
     }
     dailyTried.clear();
@@ -186,7 +204,7 @@ async function step(nowMs: number): Promise<RetroStepKind> {
   }
 
   if (nowMs - lastBackfillAt >= RETRO_TIMING.backfillGapMs) {
-    const history = await pendingUnits({ from: historyFrom(), to: start, order: "desc", limit: 50 });
+    const history = await pendingUnits({ to: start, order: "desc", limit: 50, retryBefore: retry });
     const newest = history[0];
     if (newest) {
       lastBackfillAt = nowMs;
@@ -201,26 +219,38 @@ async function step(nowMs: number): Promise<RetroStepKind> {
   return "idle";
 }
 
-export async function retroStatus(): Promise<RetroStatus> {
+const inScope = (scope: RetroScope, projectId: string | null) => scope === null || (projectId !== null && scope.has(projectId));
+
+export async function retroStatus(scope: RetroScope): Promise<RetroStatus> {
   const start = await since();
-  const [pending, backlog, dailyRanAt] = await Promise.all([
-    countPending({ from: start }),
-    countPending({ from: historyFrom(), to: start }),
+  const projectIds = scope === null ? undefined : [...scope];
+  const [pending, backlog, dailyRanAt, jobs] = await Promise.all([
+    countPending({ from: start, projectIds }),
+    countPending({ to: start, projectIds }),
     readMeta("daily_ran_at"),
+    redoJobs(),
   ]);
-  return { pending, working, backlog, dailyRanAt, redo: [...redoQueue], lastError };
+  return {
+    pending,
+    working: working && inScope(scope, working.projectId) ? working.units : 0,
+    backlog,
+    dailyRanAt,
+    redo: jobs.filter((job) => inScope(scope, job.projectId)).map(({ projectId, day }) => ({ projectId, day })),
+    lastError: lastError && inScope(scope, lastError.projectId) ? lastError.message : null,
+  };
 }
 
-/** 「先把没整理的处理掉」：现在这一刻之前收尾的回合不再等空闲。也顺手解除退避（用户在等）。 */
-export function requestRetroFlush(): void {
-  flushBefore = new Date(clock()).toISOString();
+/** 「先把没整理的处理掉」：这几个项目（scope = null 是全部）此刻之前收尾的回合不再等空闲。也顺手解除退避（用户在等）。 */
+export function requestRetroFlush(scope: RetroScope): void {
+  const at = new Date(clock()).toISOString();
+  for (const key of scope === null ? ["*"] : scope) flushes.set(key, at);
   backoffUntil = 0;
   kickRetro();
 }
 
 /** 排一次「重新整理某项目某一天」。同一天已经排着就不重复排。 */
-export function requestRetroRedo(projectId: string, day: string): void {
-  if (!redoQueue.some((job) => job.projectId === projectId && job.day === day)) redoQueue.push({ projectId, day });
+export async function requestRetroRedo(projectId: string, day: string): Promise<void> {
+  await queueRedo(projectId, day);
   backoffUntil = 0;
   publishStatus();
   kickRetro();

@@ -73,7 +73,9 @@ export interface RetroProjectRef {
 /** GET /retro/events 的回执。 */
 export interface RetroEventsResult {
   projects: RetroProjectRef[];
+  /** 最近的在前；太多时只给前 2000 件，`truncated` = 后面还有（收窄日子范围或加搜索词再看）。 */
   events: RetroEvent[];
+  truncated: boolean;
   tasks: Record<string, RetroTaskRef>;
 }
 
@@ -96,7 +98,7 @@ export interface RetroStatus {
   dailyRanAt: string | null;
   /** 排着的「重新整理某一天」。 */
   redo: { projectId: string; day: string }[];
-  /** 最近一次整理失败的原因（模型输出不合格、执行器起不来…）；null = 最近没失败。 */
+  /** 最近一次整理失败的原因（模型输出不合格、执行器起不来…）；null = 最近没失败，或失败的不是你看得见的项目。 */
   lastError: string | null;
 }
 
@@ -114,5 +116,6 @@ export function localTime(at: string | number | Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** 是不是一个真实存在的日子（2026-02-30 这种会被 Date 顺延到三月，按原样回读一遍才认）。 */
 export const isRetroDay = (value: unknown): value is string =>
-  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00`));
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && localDay(`${value}T00:00:00`) === value;

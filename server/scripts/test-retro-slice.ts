@@ -1,6 +1,7 @@
 // 工作回顾的纯函数那一半（不碰库、不起智能体）：
 //  · 按回合切会话正文：新记录认 turnStartedAt，老记录按时刻粗切，没时刻的正文跟着前一段走；
-//  · 例行回合的判据：「继续」「好的」+ 智能体只回了几句才算，说了正事、或者回了一大段都不算；
+//  · 例行回合的判据：两边都是明确的套话才算 —— 「继续」换来一句很短的实质结论也要送模型；
+//  · 日子要真实存在（2026-02-30 不认）；
 //  · 模型输出：从围栏/前后废话里抠出 JSON，形状不对时报出能直接喂回给模型的原因。
 //
 // 跑：npx tsx server/scripts/test-retro-slice.ts
@@ -8,7 +9,7 @@ import "./isolated-data.js"; // 第一行：transcript.ts 静态 import 了库�
 import assert from "node:assert/strict";
 import type { ConvSeg } from "@navi/shared/session-output";
 import { parseSessionOutput } from "@navi/shared/session-output";
-import { localDay } from "@navi/shared/retro";
+import { isRetroDay, localDay } from "@navi/shared/retro";
 import { isRoutine, sliceTurn, type UnitContent } from "../src/retro/transcript.js";
 import { extractJson, parseConsolidateOutput, parseStepOutput, RetroOutputError } from "../src/retro/validate.js";
 import type { RetroUnit } from "../src/retro/units.js";
@@ -57,11 +58,15 @@ const line = (obj: object) => `${RS}${JSON.stringify(obj)}\n`;
 {
   const unit: RetroUnit = { key: "turn:s:x", kind: "turn", taskId: "t", projectId: "p", sessionId: "s", startedAt: at(10, 0), at: at(10, 1) };
   const content = (you: string[], agent: string): UnitContent => ({ unit, you, relayed: [], agent, review: "" });
-  assert.equal(isRoutine(content(["继续"], "好的，接着做。")), true, "「继续」+ 一句回复是例行");
+  assert.equal(isRoutine(content(["继续"], "好的，接着做。")), true, "「继续」+ 应一声是例行");
+  assert.equal(isRoutine(content(["继续"], "好的，已经继续。")), true);
   assert.equal(isRoutine(content(["好的！"], "")), true, "带标点的「好的」也是");
-  assert.equal(isRoutine(content([], "收到")), true, "没人说话、智能体也只回一句（系统续跑）是例行");
+  assert.equal(isRoutine(content([], "收到")), true, "没人说话、智能体也只应一声（系统续跑）是例行");
+  assert.equal(isRoutine(content(["继续"], "查明失败原因是磁盘已满，已清理旧缓存并恢复备份。")), false, "很短但有实质结论，要送");
+  assert.equal(isRoutine(content(["继续"], "已完成")), false, "说了「完成了」也是结果，要送");
   assert.equal(isRoutine(content(["继续"], "改".repeat(400))), false, "「继续」之后智能体交了一大段，要送");
   assert.equal(isRoutine(content(["继续，把扫码去掉"], "好")), false, "「继续」后面带了要求，要送");
+  assert.equal(isRoutine({ unit, you: [], relayed: ["构建失败：缺依赖"], agent: "收到", review: "" }), false, "系统转进来的消息不当套话");
 }
 
 // ── 抠 JSON ─────────────────────────────────────────────────────────────────
@@ -98,13 +103,21 @@ const line = (obj: object) => `${RS}${JSON.stringify(obj)}\n`;
   const refs = new Set(["E1", "E2", "E3"]);
   const tasks = new Set(["T1"]);
   const e = (event: string) => ({ event, title: "t", summary: "s", state: "moving", gist: "g", open: null, steps: [{ time: "09:00", who: "agent", text: "x", task: "T1" }] });
-  const ok = parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }], events: [e("E1")], decisions: [{ event: "E2", time: "09:00", who: "you", decision: "d", why: "w", instead: null, task: "T9" }] }, refs, tasks, "2026-11-20");
+  const ok = parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }], events: [e("E1"), e("E3")], decisions: [{ event: "E2", time: "09:00", who: "you", decision: "d", why: "w", instead: null, task: "T9" }] }, refs, tasks, "2026-11-20");
   assert.equal(ok.decisions[0]!.day, "2026-11-20", "收口的决策日子就是那天");
   assert.equal(ok.decisions[0]!.task, null, "没编过号的任务当没说");
   assert.equal(ok.events[0]!.steps[0]!.task, "T1");
   assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }], events: [e("E2")] }, refs, tasks, "2026-11-20"), /已经并进/, "并走的事不能再单列");
+  assert.throws(() => parseConsolidateOutput({ merge: [], events: [], decisions: [] }, refs, tasks, "2026-11-20"), /漏了 E1、E2、E3/, "空结果不能当收完了");
+  assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }], events: [e("E1")] }, refs, tasks, "2026-11-20"), /漏了 E3/, "没被并走的每件都要给");
+  assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2", "E3"] }], events: [e("E1"), e("E1")] }, refs, tasks, "2026-11-20"), /不止一次/, "同一件给两份不收");
   assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }, { into: "E3", from: ["E2"] }], events: [] }, refs, tasks, "2026-11-20"), /不止一件/, "一件事不能并进两件");
   assert.throws(() => parseConsolidateOutput({ merge: [{ into: "E1", from: ["E2"] }, { into: "E2", from: ["E3"] }], events: [] }, refs, tasks, "2026-11-20"), RetroOutputError, "并走的事不能同时接收别的");
 }
+
+// ── 日子 ────────────────────────────────────────────────────────────────────
+assert.equal(isRetroDay("2026-02-28"), true);
+assert.equal(isRetroDay("2026-02-30"), false, "不存在的日子不认（不能顺延成三月）");
+assert.equal(isRetroDay("2026/02/28"), false);
 
 console.log("✓ test-retro-slice 全部通过");

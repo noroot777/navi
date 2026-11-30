@@ -27,6 +27,7 @@ import { bus } from "./bus.js";
 import { findWorkflow } from "./workflows.js";
 import { ensureProjectDir } from "./project-dir.js";
 import { deleteProjectGitCredential } from "./git-credentials.js";
+import { deleteProjectRetro } from "./retro/merge.js";
 import { actorOf, authErrorResponse, ownerIdOf } from "./auth/context.js";
 import { ownedScope } from "./auth/owned.js";
 import { isMultiUser } from "./auth/mode.js";
@@ -427,6 +428,7 @@ export function mountProjectRoutes(api: Hono): void {
       await deleteProjectInvites(pid);
       await db.delete(acceptMemory).where(eq(acceptMemory.projectId, pid));
       await db.delete(acceptCommitOrder).where(eq(acceptCommitOrder.projectId, pid));
+      await deleteProjectRetro(pid);
       await db.delete(projects).where(eq(projects.id, pid));
       deleted = true;
       return c.json({ deleted: true });

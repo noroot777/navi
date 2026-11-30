@@ -2,11 +2,12 @@
 //
 //   GET  /retro/events     ?projects=a,b（缺省或 all = 看得见的全部）&from=YYYY-MM-DD&to=YYYY-MM-DD&q=搜索词
 //   GET  /retro/decisions  同上的筛选，只列每日收口挑出来的关键决策
-//   GET  /retro/status     整理做到哪了：排着几个、正在整理几个、历史还剩几个、上次每日收口
-//   POST /retro/flush      先把还没整理的回合处理掉（不等任务空闲），回当前状态
+//   GET  /retro/status     整理做到哪了：排着几个、正在整理几个、历史还剩几个、上次每日收口（只数看得见的项目）
+//   POST /retro/flush      先把看得见的项目里还没整理的回合处理掉（不等任务空闲），回当前状态
 //   POST /retro/redo       { projectId, day } 重新整理某项目某一天
 //
-// 项目一律先按可见性裁（auth/visibility.ts），看不见的项目当作不存在。变化走事件总线：
+// 项目一律先按可见性裁（auth/visibility.ts），看不见的项目当作不存在 —— 状态回执、「先处理掉」也一样，
+// 别人的项目排着几个、在重整哪天、因为什么失败都不回，也催不动。变化走事件总线：
 // retro.updated（按项目，event-filter 按项目可见性推）和 retro.status（只是计数）。
 import { isRetroDay } from "@navi/shared/retro";
 import type { Context, Hono } from "hono";
@@ -43,11 +44,12 @@ export function mountRetroRoutes(api: Hono): void {
     return c.json(await readRetroDecisions(query));
   });
 
-  api.get("/retro/status", async (c) => c.json(await retroStatus()));
+  api.get("/retro/status", async (c) => c.json(await retroStatus(await visibleProjectIds(actorOf(c)))));
 
   api.post("/retro/flush", async (c) => {
-    requestRetroFlush();
-    return c.json(await retroStatus());
+    const scope = await visibleProjectIds(actorOf(c));
+    requestRetroFlush(scope);
+    return c.json(await retroStatus(scope));
   });
 
   api.post("/retro/redo", async (c) => {
@@ -57,7 +59,7 @@ export function mountRetroRoutes(api: Hono): void {
     const visible = await visibleProjectIds(actorOf(c));
     const exists = projectId && (await db.select({ id: projects.id }).from(projects)).some((row) => row.id === projectId);
     if (!exists || (visible !== null && !visible.has(projectId))) return c.json({ error: "项目不存在" }, 404);
-    requestRetroRedo(projectId, body.day);
-    return c.json(await retroStatus());
+    await requestRetroRedo(projectId, body.day);
+    return c.json(await retroStatus(visible));
   });
 }

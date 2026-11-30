@@ -185,6 +185,15 @@ export function parseConsolidateOutput(raw: unknown, refs: ReadonlySet<string>, 
       steps: steps(e.steps, `${at}.steps`, taskRefs),
     };
   });
+  // 收口要把这一天整份理顺：没被并走的事每件都要出现、只出现一次。漏了的那件会一直停在零碎的旧步骤上，
+  // 却被当成收完了；重复的会被后一份静默覆盖。
+  const listed = new Set<string>();
+  for (const e of events) {
+    if (listed.has(e.event)) throw new RetroOutputError(`events 里 ${e.event} 出现了不止一次`);
+    listed.add(e.event);
+  }
+  const missing = [...refs].filter((ref) => !absorbed.has(ref) && !listed.has(ref));
+  if (missing.length) throw new RetroOutputError(`events 漏了 ${missing.join("、")}：没被并走的事每件都要给出`);
   // 决策指向并走的那件也认：落库时跟着并进留下的那件。
   const decisions = list(raw.decisions, "decisions", true)
     .map((v, i) => decision(v, `decisions[${i}]`, refs, null, day, taskRefs));

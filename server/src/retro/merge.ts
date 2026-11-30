@@ -1,23 +1,28 @@
-// 改结构的两件事：把一件事并进另一件（每日收口合并重复时用），把某个项目某一天整理出来的东西清掉
-// 重来（「重新整理某一天」）。两件都只在调用方给的事务里做，不自己开事务。
+// 改结构的几件事：把一件事并进另一件（每日收口合并重复时用），把某个项目某一天整理出来的东西清掉
+// 重来（「重新整理某一天」），删项目时整份收掉。前两件只在调用方给的事务里做，不自己开事务。
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { retroDecisions, retroEventDays, retroEventTasks, retroEvents, retroUnits } from "../db/schema.js";
+import { retroDays, retroDecisions, retroEventDays, retroEventTasks, retroEvents, retroRedo, retroUnits } from "../db/schema.js";
 import { markDayDirty, mergeSteps, parseSteps } from "./apply.js";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-/** 按剩下的经过重算一件事的起止日子；一天都不剩就整件删掉（连挂的任务、决策）。返回它还在不在。 */
+/**
+ * 按剩下的经过重算一件事的起止日子和事实时刻（剩下几天里最晚的那份）；一天都不剩就整件删掉（连挂的任务、
+ * 决策）。返回它还在不在。事实时刻要跟着降：清掉的那天要是最晚的，留着旧值就会挡住重建出来的同一批事实。
+ */
 async function refreshSpan(tx: Tx, key: string, stamp: string): Promise<boolean> {
-  const days = (await tx.select({ day: retroEventDays.day }).from(retroEventDays).where(eq(retroEventDays.eventKey, key)))
-    .map((row) => row.day).sort();
+  const rows = await tx.select({ day: retroEventDays.day, factAt: retroEventDays.factAt }).from(retroEventDays)
+    .where(eq(retroEventDays.eventKey, key));
+  const days = rows.map((row) => row.day).sort();
   if (!days.length) {
     await tx.delete(retroEventTasks).where(eq(retroEventTasks.eventKey, key));
     await tx.delete(retroDecisions).where(eq(retroDecisions.eventKey, key));
     await tx.delete(retroEvents).where(eq(retroEvents.key, key));
     return false;
   }
-  await tx.update(retroEvents).set({ firstDay: days[0]!, lastDay: days.at(-1)!, updatedAt: stamp }).where(eq(retroEvents.key, key));
+  const factAt = rows.map((row) => row.factAt).sort().at(-1)!;
+  await tx.update(retroEvents).set({ firstDay: days[0]!, lastDay: days.at(-1)!, factAt, updatedAt: stamp }).where(eq(retroEvents.key, key));
   return true;
 }
 
@@ -34,6 +39,7 @@ export async function mergeEventInto(tx: Tx, from: string, into: string, stamp: 
       const steps = mergeSteps(parseSteps(target.steps), parseSteps(row.steps));
       await tx.update(retroEventDays).set({
         steps: JSON.stringify(steps), open: target.open ?? row.open, updatedAt: stamp,
+        factAt: target.factAt > row.factAt ? target.factAt : row.factAt,
       }).where(and(eq(retroEventDays.eventKey, into), eq(retroEventDays.day, row.day)));
       await tx.delete(retroEventDays).where(and(eq(retroEventDays.eventKey, from), eq(retroEventDays.day, row.day)));
     } else {
@@ -75,4 +81,20 @@ export async function clearDay(tx: Tx, projectId: string, day: string, stamp: st
   }
   await markDayDirty(tx, projectId, day);
   return touched;
+}
+
+/** 删项目时把它的工作回顾一起收掉（project-routes.ts 的删除链调）：留着的脏日子会让每日收口拿孤儿内容去调模型。 */
+export async function deleteProjectRetro(projectId: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const keys = (await tx.select({ key: retroEvents.key }).from(retroEvents).where(eq(retroEvents.projectId, projectId))).map((row) => row.key);
+    if (keys.length) {
+      await tx.delete(retroEventDays).where(inArray(retroEventDays.eventKey, keys));
+      await tx.delete(retroEventTasks).where(inArray(retroEventTasks.eventKey, keys));
+    }
+    await tx.delete(retroEvents).where(eq(retroEvents.projectId, projectId));
+    await tx.delete(retroDecisions).where(eq(retroDecisions.projectId, projectId));
+    await tx.delete(retroUnits).where(eq(retroUnits.projectId, projectId));
+    await tx.delete(retroDays).where(eq(retroDays.projectId, projectId));
+    await tx.delete(retroRedo).where(eq(retroRedo.projectId, projectId));
+  });
 }
