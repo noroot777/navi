@@ -6,7 +6,7 @@
 //
 // 带 keys 时只取那几件，不截断也不按搜索词筛：决策「出自」的那件事可能在前 2000 件之外，页面按 key 取回。
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { retroDecisionText, retroEventText, retroHits, retroTerms } from "@navi/shared/retro";
+import { compareRetroEvents, retroDecisionText, retroEventText, retroHits, retroTerms } from "@navi/shared/retro";
 import type {
   RetroDay, RetroDecision, RetroDecisionsResult, RetroEvent, RetroEventsResult, RetroProjectRef, RetroState, RetroTaskRef,
 } from "@navi/shared/retro";
@@ -78,8 +78,8 @@ export async function readRetroEvents(query: RetroQuery): Promise<RetroEventsRes
         return retroHits(`${text.surface}\n${text.inside}`, terms);
       })
     : events;
-  const lastDay = (e: RetroEvent) => Object.keys(e.days).at(-1) ?? "";
-  matched.sort((a, b) => lastDay(b).localeCompare(lastDay(a)) || b.updatedAt.localeCompare(a.updatedAt));
+  // 先后跟页面同一份（最后一次动静），截断留下的就是页面眼里最近的那些。
+  matched.sort(compareRetroEvents);
   const shown = query.keys ? matched : matched.slice(0, MAX_EVENTS);
   const used = new Set(shown.flatMap((e) => e.tasks));
   return {

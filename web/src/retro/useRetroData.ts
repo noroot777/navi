@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { RetroDecisionsResult, RetroEventsResult, RetroStatus } from "@navi/shared/retro";
+import { retroEventText, retroHits, retroTerms, type RetroDecisionsResult, type RetroEventsResult, type RetroStatus } from "@navi/shared/retro";
 import { catchUpAbortKind } from "../lib/catchUp.ts";
 import { useServerEvents } from "../lib/events.ts";
 import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
@@ -19,14 +19,17 @@ import { retroApi } from "./retroApi.ts";
 //
 // **决策出自的那件事不靠列表查**：决策自己带着那件事的标题。要跳过去时（ensure），判「它在不在」认的是
 // 这组项目的基础列表 —— 跳过去要清掉搜索词，清掉之后页面用的就是它；搜索结果里有不算数。不在
-// （早到被截掉了）就按 key 单独取回来，取到了才记在这组项目上（pinned），之后每次重读都一起带上。
+// （早到被截掉了）就按 key 单独取回来。跳过去的那件（在手上的、取回来的都算）记在这组项目上（pinned）。
 // 取回有时限，跟着那一次跳转作废（调用方给的 signal），换了项目也作废。
 //
-// **重读和取回是并发的两个写入口，谁都不能抹掉对方确认过的东西**。重读回来提交时（commitRead）按
-// 提交那一刻的 pinned 算，不按发请求时抓的那份：重读在途时刚取回、刚跳过去的那件，这次重读没问到，
-// 就留着手上那份，只有这次重读明确问过、服务端说没有了（被并掉）才去掉。那几件没取成时，最近的事
-// 照样换新、它们留旧的，但如实记一笔「较早取回的几件没刷新上」并让追平层排重试，不当成整份读成了。
-// 合并时任务的标题和状态以新读到的为准，留旧的那几件只补它们自己用到、新的里没有的任务。
+// **正在看的事，刷新时不会凭空消失**（retainedOf / askMissing / settle，基础列表和搜索结果同一套）。
+// 「正在看的」= 展开着的（不管是手点、全部展开、速览、跳转还是搜索自动打开的）+ 跳转去过的（pinned）。
+// 新读到的那份没截断，它就是全集，不在里面就是真没了；截断了，不在里面只说明没排进前 2000 件，
+// 不能当成没了 —— 按 key 问一次服务端：问到的换新的（搜索结果还得仍然命中搜索词），问过说没有的
+// 才去掉，没问成的留手上旧的，并如实记一笔「之前看着的几件没刷新上」、让追平层排重试，不当成整份
+// 读成了。提交时按提交那一刻的「正在看的」算，不按发请求时抓的那份：请求在途时刚展开、刚取回的，
+// 这次没问到，也留着手上那份。合并时任务的标题和状态以新读到的为准，留旧的那几件只补它们自己用到、
+// 新的里没有的任务。
 //
 // 服务端说「某个项目的回顾变了」（retro.updated）而它在勾中的项目里，就重读；整理进度变了
 // （retro.status）只重读进度。读取都走追平层（lib/useCatchUp.ts）：整理时一批一发，连着来的几发
@@ -42,15 +45,20 @@ import { retroApi } from "./retroApi.ts";
 // 打开页面先「先处理掉」一次：还没整理的回合不等任务空闲、现在就整理。
 export type RetroSnapshot = { scope: string; events: RetroEventsResult; decisions: RetroDecisionsResult };
 type Found = { key: string; events: RetroEventsResult };
-type Failure = { key: string; message: string; /** 只是较早取回的那几件没刷新上，最近的已经换新。 */ partial?: boolean };
+type Failure = { key: string; message: string; /** 只是之前看着的那几件没刷新上，其余的已经换新。 */ partial?: boolean };
 /** 截断着在搜时，服务端那份搜索结果的状态：没在搜 / 还没回来 / 回来了 / 回来过但最近一次重搜失败 / 失败了、手上没有。 */
 export type RetroSearchState = "off" | "pending" | "done" | "stale" | "failed";
 
 // 上一次读到的留在模块里：从任务跳回来时页面重新挂上，先拿它画出来、滚回原处，再在背后重读。
 // 搜索结果也留：截断着搜到的旧事项正是滚到下面去看的那些，没有它们页面高度不够、滚不回原处。
 const last: { base: RetroSnapshot | null; found: Found | null; status: RetroStatus | null } = { base: null, found: null, status: null };
-// 按 key 取回来的事，按项目组记着。
+// 跳转去过的事，按项目组记着。
 const pinned = new Map<string, Set<string>>();
+const pinsOf = (scope: string) => {
+  let pins = pinned.get(scope);
+  if (!pins) pinned.set(scope, (pins = new Set()));
+  return pins;
+};
 const SEARCH_DEBOUNCE_MS = 300;
 const ENSURE_TIMEOUT_MS = 15_000;
 const EMPTY_EVENTS: RetroEventsResult = { projects: [], events: [], truncated: false, tasks: {} };
@@ -72,26 +80,56 @@ function withEvents(into: RetroEventsResult, extra: RetroEventsResult): RetroEve
   return { ...into, events: [...into.events, ...more], tasks };
 }
 
-/**
- * 重读的提交：最近的事（events）+ 这次取回的较早那几件（fetched，没取成是 null，attempted 是问了哪几件）。
- * 手上已有、提交这一刻还固定着、这次没读到的，只要这次没被证实已经没了，就留手上那份。
- */
-function commitRead(now: RetroSnapshot | null, scope: string, read: {
-  events: RetroEventsResult; decisions: RetroDecisionsResult; fetched: RetroEventsResult | null; attempted: string[];
-}): RetroSnapshot {
-  const pins = pinned.get(scope) ?? new Set<string>();
-  const fresh = read.fetched ? withEvents(read.events, read.fetched) : read.events;
-  const have = new Set(fresh.events.map((event) => event.key));
-  const back = new Set(read.fetched?.events.map((event) => event.key));
-  const gone = (key: string) => !!read.fetched && read.attempted.includes(key) && !back.has(key);
-  const keep = now?.scope === scope
-    ? now.events.events.filter((event) => pins.has(event.key) && !have.has(event.key) && !gone(event.key))
-    : [];
-  const events = keep.length ? withEvents(fresh, { ...EMPTY_EVENTS, events: keep, tasks: now!.events.tasks }) : fresh;
-  return { scope, events, decisions: read.decisions };
+/** 手上这份里「正在看的」：展开着的 + 这组项目跳转去过的。 */
+function retainedOf(now: RetroEventsResult | null, reading: ReadonlySet<string>, pins: ReadonlySet<string>): Set<string> {
+  const keys = new Set(pins);
+  for (const event of now?.events ?? []) if (reading.has(event.key)) keys.add(event.key);
+  return keys;
 }
 
-export function useRetroData(projectIds: readonly string[], query: string) {
+/** 一次刷新的结果：新读到的那份，加上为截断里找不着的「正在看的」按 key 问回来的（没问成是 null）。 */
+type Refresh = { fresh: RetroEventsResult; fetched: RetroEventsResult | null; attempted: string[]; failure: string | null };
+
+/** 新读到的那份截断了，就把里面没有的「正在看的」按 key 问一次。 */
+async function askMissing(ids: string[], fresh: RetroEventsResult, retained: ReadonlySet<string>, signal: AbortSignal): Promise<Refresh> {
+  const have = new Set(fresh.events.map((event) => event.key));
+  const attempted = fresh.truncated ? [...retained].filter((key) => !have.has(key)) : [];
+  if (!attempted.length) return { fresh, fetched: null, attempted, failure: null };
+  try {
+    return { fresh, fetched: await retroApi.events(ids, { keys: attempted }, signal), attempted, failure: null };
+  } catch (reason) {
+    if (catchUpAbortKind(signal, reason) === "stale") throw reason;
+    return { fresh, fetched: null, attempted, failure: messageOf(reason, "读取失败") };
+  }
+}
+
+/**
+ * 提交一次刷新：按提交这一刻手上的那份（now）和「正在看的」（retained）定留谁。matches：搜索结果
+ * 还要求问回来的仍然命中搜索词。返回新的列表和被证实已经没了的 key。
+ */
+function settle(now: RetroEventsResult | null, refresh: Refresh, retained: ReadonlySet<string>, matches?: (event: RetroEventsResult["events"][number], tasks: RetroEventsResult["tasks"]) => boolean) {
+  const { fresh, fetched, attempted } = refresh;
+  const confirmed = fetched ? { ...fetched, events: fetched.events.filter((event) => !matches || matches(event, fetched.tasks)) } : null;
+  const result = confirmed ? withEvents(fresh, confirmed) : fresh;
+  const back = new Set(confirmed?.events.map((event) => event.key));
+  const isGone = (key: string) => !fresh.truncated || (!!confirmed && attempted.includes(key) && !back.has(key));
+  const have = new Set(result.events.map((event) => event.key));
+  const gone = new Set([...retained].filter((key) => !have.has(key) && isGone(key)));
+  const keep = (now?.events ?? []).filter((event) => retained.has(event.key) && !have.has(event.key) && !gone.has(event.key));
+  return { events: keep.length ? withEvents(result, { ...EMPTY_EVENTS, events: keep, tasks: now!.tasks }) : result, gone };
+}
+
+/** 搜索结果里问回来的那件还命中这个词吗（跟服务端同一份口径）。 */
+const matchesTerm = (term: string) => {
+  const terms = retroTerms(term);
+  return (event: RetroEventsResult["events"][number], tasks: RetroEventsResult["tasks"]) => {
+    const text = retroEventText(event, (taskId) => tasks[taskId]?.title ?? "");
+    return retroHits(`${text.surface}\n${text.inside}`, terms);
+  };
+};
+
+/** reading：页面上正展开着的事（页面每次渲染时更新这个 ref）。 */
+export function useRetroData(projectIds: readonly string[], query: string, reading: { readonly current: ReadonlySet<string> }) {
   const scope = [...projectIds].sort().join(",");
   const [base, setBase] = useState(last.base);
   const [status, setStatus] = useState(last.status);
@@ -99,6 +137,8 @@ export function useRetroData(projectIds: readonly string[], query: string) {
   const [found, setFound] = useState(last.found);
   const [searchFailure, setSearchFailure] = useState<Failure | null>(null);
   const currentRef = useRef<RetroSnapshot | null>(null);
+  const foundRef = useRef<Found | null>(null);
+  foundRef.current = found;
   // 这组项目的寿命：换了项目（不管是页面上勾的还是侧栏换的），为上一组在途的取回一律掐断。
   const scopeLife = useRef(new AbortController());
   useLayoutEffect(() => {
@@ -115,26 +155,17 @@ export function useRetroData(projectIds: readonly string[], query: string) {
       const [events, decisions] = ids.length
         ? await Promise.all([retroApi.events(ids, {}, signal), retroApi.decisions(ids, signal)])
         : [EMPTY_EVENTS, EMPTY_DECISIONS];
-      const have = new Set(events.events.map((event) => event.key));
-      const attempted = [...(pinned.get(scope) ?? [])].filter((key) => !have.has(key));
-      let fetched: RetroEventsResult | null = null;
-      let pinnedFailure: string | null = null;
-      if (attempted.length) {
-        try {
-          fetched = await retroApi.events(ids, { keys: attempted }, signal);
-        } catch (reason) {
-          if (catchUpAbortKind(signal, reason) === "stale") throw reason;
-          pinnedFailure = messageOf(reason, "读取失败");
-        }
-      }
-      // 问过、服务端说没有了的（被并掉），不再固定。
-      if (fetched) {
-        const back = new Set(fetched.events.map((event) => event.key));
-        for (const key of attempted) if (!back.has(key)) pinned.get(scope)?.delete(key);
-      }
-      setBase((now) => commitRead(now, scope, { events, decisions, fetched, attempted }));
-      setReadFailure(pinnedFailure ? { key: scope, message: pinnedFailure, partial: true } : null);
-      return !pinnedFailure;
+      const pins = pinsOf(scope);
+      const mine = (snapshot: RetroSnapshot | null) => (snapshot?.scope === scope ? snapshot.events : null);
+      const refresh = await askMissing(ids, events, retainedOf(mine(currentRef.current), reading.current, pins), signal);
+      setBase((now) => {
+        const held = mine(now);
+        const { events: next, gone } = settle(held, refresh, retainedOf(held, reading.current, pins));
+        for (const key of gone) pins.delete(key);
+        return { scope, events: next, decisions };
+      });
+      setReadFailure(refresh.failure ? { key: scope, message: refresh.failure, partial: true } : null);
+      return !refresh.failure;
     } catch (reason) {
       if (catchUpAbortKind(signal, reason) === "stale") return false;
       setReadFailure({ key: scope, message: messageOf(reason, "工作回顾读取失败") });
@@ -156,12 +187,18 @@ export function useRetroData(projectIds: readonly string[], query: string) {
   const searchKey = truncated && settled ? `${scope}\n${settled}` : "";
   const search = useCallback(async (signal: AbortSignal): Promise<boolean> => {
     if (!searchKey) return true;
-    const [ids, term] = searchKey.split("\n");
+    const [idList, term = ""] = searchKey.split("\n");
+    const ids = idList!.split(",");
+    const mine = (value: Found | null) => (value?.key === searchKey ? value.events : null);
     try {
-      const events = await retroApi.events(ids!.split(","), { q: term }, signal);
-      setFound({ key: searchKey, events });
-      setSearchFailure(null);
-      return true;
+      const events = await retroApi.events(ids, { q: term }, signal);
+      const refresh = await askMissing(ids, events, retainedOf(mine(foundRef.current), reading.current, new Set()), signal);
+      setFound((now) => {
+        const held = mine(now);
+        return { key: searchKey, events: settle(held, refresh, retainedOf(held, reading.current, new Set()), matchesTerm(term)).events };
+      });
+      setSearchFailure(refresh.failure ? { key: searchKey, message: refresh.failure, partial: true } : null);
+      return !refresh.failure;
     } catch (reason) {
       if (catchUpAbortKind(signal, reason) === "stale") return false;
       setSearchFailure({ key: searchKey, message: messageOf(reason, "搜索失败") });
@@ -170,13 +207,17 @@ export function useRetroData(projectIds: readonly string[], query: string) {
   }, [searchKey]);
   const finder = useCatchUp(search, searchKey);
 
+  // 进度没读到时照旧画上一次的，但要说一声它是旧的（不然「正在整理」会一直挂着、失败也看不见）。
+  const [statusFailure, setStatusFailure] = useState<string | null>(null);
   const readStatus = useCallback(async (signal: AbortSignal): Promise<boolean> => {
     try {
       const next = await retroApi.status(signal);
       last.status = next;
       setStatus(next);
+      setStatusFailure(null);
       return true;
-    } catch {
+    } catch (reason) {
+      if (catchUpAbortKind(signal, reason) !== "stale") setStatusFailure(messageOf(reason, "整理进度读取失败"));
       return false;
     }
   }, []);
@@ -208,8 +249,12 @@ export function useRetroData(projectIds: readonly string[], query: string) {
   // 保证一件事在这组项目的基础列表里：在就直接回，不在就按 key 取回来并进去。取不到（已经不在了）、
   // 超时、失败都抛出去；signal 断了（那次跳转作废）就掐断请求。真要去取时先叫一声 onFetch。
   const ensure = useCallback(async (key: string, signal: AbortSignal, onFetch?: () => void) => {
-    if (currentRef.current?.events.events.some((event) => event.key === key)) return;
     if (!scope) throw new Error("没勾项目");
+    // 在手上也固定下来：跳过去之后它就是「正在看的」，哪怕之后被收起来也不该被一次截断的刷新带走。
+    if (currentRef.current?.events.events.some((event) => event.key === key)) {
+      pinsOf(scope).add(key);
+      return;
+    }
     const life = scopeLife.current.signal;
     if (signal.aborted || life.aborted) throw new DOMException("跳转已经作废", "AbortError");
     onFetch?.();
@@ -221,7 +266,7 @@ export function useRetroData(projectIds: readonly string[], query: string) {
     try {
       const extra = await retroApi.events(scope.split(","), { keys: [key] }, controller.signal);
       if (!extra.events.length) throw new Error("那件事已经不在了（可能被并进了别的事）");
-      pinned.set(scope, (pinned.get(scope) ?? new Set<string>()).add(key));
+      pinsOf(scope).add(key);
       setBase((now) => (now?.scope === scope ? { ...now, events: withEvents(now.events, extra) } : now));
     } catch (reason) {
       if (controller.signal.aborted && !signal.aborted && !life.aborted) throw new Error(`取了 ${ENSURE_TIMEOUT_MS / 1000} 秒还没取回来`);
@@ -242,17 +287,21 @@ export function useRetroData(projectIds: readonly string[], query: string) {
     events: searched ?? current?.events ?? null,
     decisions: current?.decisions ?? null,
     status,
+    /** 整理进度最近一次没读到的原因；读到了是 null。 */
+    statusError: statusFailure,
     /** 这组项目读到过：没读到过时页面写「正在读取」或读取失败的原因。 */
     loaded: !!current,
     /** 这组项目最近一次读取失败的原因（读到过就是「页面上的是旧的」，没读到过就是「读不出来」）。 */
     error: readFailure?.key === scope ? readFailure.message : null,
-    /** 那次失败只是较早取回的那几件没刷新上（最近的已经换新）。 */
+    /** 那次失败只是之前看着的那几件没刷新上（其余的已经换新）。 */
     errorPartial: readFailure?.key === scope && !!readFailure.partial,
     /** 列表是不是只列了一部分（服务端截断）。 */
     truncated: searched ? searched.truncated : truncated,
     search: searchState,
     /** 这个词最近一次服务端搜索失败的原因。 */
     searchError,
+    /** 那次搜索失败只是之前看着的几件没刷新上（命中的其余部分已经换新）。 */
+    searchErrorPartial: liveKey !== "" && searchFailure?.key === liveKey && !!searchFailure.partial,
     redo,
     ensure,
   };

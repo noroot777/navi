@@ -4,7 +4,7 @@
 //  · 模型输出不合格：重试一次（把原因喂回去），还不合格就记 failed 放弃；执行器起不来：退避、不记账；
 //  · 每日收口：过了零点第一次空闲跑一遍、合并重复、挑决策；同一天不重跑，停机错过的日子开机补上；
 //  · 补历史：从新到旧、隔一阵一批，补过的不再补；
-//  · 接口：取事 / 取决策 / 状态 / 先处理掉 / 重新整理某一天。
+//  · 接口：取事 / 取决策 / 状态 / 先处理掉 / 重新整理某一天；截断时按最后一次动静留最近的。
 //
 // 跑：npx tsx server/scripts/test-retro-pipeline.ts
 import assert from "node:assert/strict";
@@ -293,6 +293,28 @@ assert.equal(ev21[0].title, "登录限频");
 assert.equal(ev21[0].days[D21].gist, "重整过");
 assert.equal(replies.length, 0, "排好的回复都用掉了");
 assert.equal((await call("/retro/status")).body.redo.length, 0);
+
+// ── 11. 截断留哪 2000 件：按最后一次动静，跟页面排时间线同一份先后 ─────────────────
+// 同一天 2001 件：2000 件凌晨 01:00 动过、整理得晚；1 件深夜 23:59 才动、整理得早。
+// 按整理时间截会把深夜那件挤掉，页面眼里它却是当天最近的。
+{
+  const DAY = "2026-11-25";
+  await db.insert(projects).values({ id: "p9", name: "截断项目", repoPath: "/tmp/none9", createdAt: iso(1, 0, 0) });
+  const row = (key: string, time: string, updatedAt: string) => ({
+    event: { key, projectId: "p9", title: key, summary: "s", state: "moving", firstDay: DAY, lastDay: DAY, mergedInto: null, factAt: updatedAt, createdAt: updatedAt, updatedAt },
+    day: { eventKey: key, day: DAY, gist: "g", open: null, steps: JSON.stringify([{ time, who: "agent", text: "t", task: null }]), factAt: updatedAt, updatedAt },
+  });
+  const rows = [row("late", "23:59", "2026-11-26T00:00:00.000Z"), ...Array.from({ length: 2000 }, (_, i) => row(`early${i}`, "01:00", "2026-11-29T00:00:00.000Z"))];
+  for (let i = 0; i < rows.length; i += 400) {
+    const chunk = rows.slice(i, i + 400);
+    await db.insert(retroEvents).values(chunk.map((r) => r.event));
+    await db.insert(retroEventDays).values(chunk.map((r) => r.day));
+  }
+  const res = await call("/retro/events?projects=p9");
+  assert.equal(res.body.truncated, true);
+  assert.equal(res.body.events.length, 2000);
+  assert.equal(res.body.events[0].key, "late", "当天最后动过的那件排最前、留在截断的 2000 件里");
+}
 
 console.log("✓ test-retro-pipeline 全部通过");
 process.exit(0);

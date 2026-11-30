@@ -89,7 +89,9 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     return navJump(anchor, options);
   }, [navJump]);
   const [fetching, setFetching] = useState<{ id: number; title: string } | null>(null);
-  const data = useRetroData(pickedIds, deferredQuery);
+  // 正展开着的事：数据层刷新时据此留住正在看的（useRetroData 的 retainedOf），每次渲染更新。
+  const reading = useRef<ReadonlySet<string>>(new Set());
+  const data = useRetroData(pickedIds, deferredQuery, reading);
   const projectName = useMemo(() => {
     const names = new Map(projectRefs.map((project) => [project.id, project.name]));
     for (const ref of [...(data.events?.projects ?? []), ...(data.decisions?.projects ?? [])]) if (!names.has(ref.id)) names.set(ref.id, ref.name);
@@ -116,6 +118,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     return !!text && opensForSearch(text.surface, text.inside, terms);
   }).map((item) => item.key)), [terms, texts, visibleItems]);
   const isOpen = useCallback((key: string) => openKeys.has(key) || (autoOpen.has(key) && !shutKeys.has(key)), [autoOpen, openKeys, shutKeys]);
+  reading.current = new Set([...openKeys, ...[...autoOpen].filter((key) => !shutKeys.has(key))]);
   const visibleDecisions = useMemo(() => decisions.filter((decision) => picked.has(decision.project)
     && (!terms.length || hitsAll(decisionText(decision), terms))),
   [decisions, picked, terms]);
@@ -285,8 +288,9 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
           onFoldAll={foldAll}
           status={data.status}
           stale={!data.loaded ? null
-            : data.error ? `${data.errorPartial ? "之前取回的较早事项没刷新上" : "刷新没成功"}：${data.error}`
-            : data.search === "stale" ? `重搜更早的事没成功：${data.searchError}` : null}
+            : data.error ? `${data.errorPartial ? "之前看着的几件没刷新上" : "刷新没成功"}：${data.error}`
+            : data.search === "stale" ? `${data.searchErrorPartial ? "之前看着的几件没刷新上" : "重搜更早的事没成功"}：${data.searchError}`
+            : data.statusError && data.status ? `整理进度没刷新上：${data.statusError}` : null}
           fetching={fetching?.title ?? null}
           onSettings={onSettings}
           picker={{ projects: projectRefs, currentId: currentProjectId, picked, followsCurrent, onPick: pick }}

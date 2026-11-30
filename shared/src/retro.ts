@@ -128,6 +128,23 @@ export function localTime(at: string | number | Date): string {
 export const isRetroDay = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && localDay(`${value}T00:00:00`) === value;
 
+// —— 时间线的先后：服务端截断前 2000 件（server/src/retro/read.ts）和页面上排时间线都用这一份 ——
+// 截断选哪 2000 件和页面怎么排必须是同一个先后，不然服务端留下的「最近」和页面眼里的「最近」不是
+// 同一批（比如按整理时间截，补历史时整理得晚的凌晨那件就会把当天深夜才动过的那件挤出去）。
+
+/** 一件事最后一次动静：经过里最后一天 + 那天最后一步的时刻（步骤按时间排好；没有步骤按 00:00）。 */
+export function retroLastActivity(event: RetroEvent): string {
+  const last = Object.keys(event.days).sort().at(-1) ?? "";
+  return `${last} ${event.days[last]?.steps.at(-1)?.time ?? "00:00"}`;
+}
+
+/** 最后一次动静晚的在前；一样晚的，整理得晚的在前，再一样按 key，保证是全序。 */
+export function compareRetroEvents(a: RetroEvent, b: RetroEvent): number {
+  return retroLastActivity(b).localeCompare(retroLastActivity(a))
+    || b.updatedAt.localeCompare(a.updatedAt)
+    || a.key.localeCompare(b.key);
+}
+
 // —— 搜索口径：服务端（server/src/retro/read.ts）筛、页面上筛和高亮都用这一份 ——
 //
 // 列表截断时页面拿服务端筛过的那份当结果、再在页面上筛一遍和高亮。两边口径一有出入，就会出现

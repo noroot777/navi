@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type { AppSettings } from "@navi/shared";
 import { ExecutorPickerField } from "../composer/ExecutorPickerField.tsx";
 import { api } from "../lib/api.ts";
@@ -9,6 +10,10 @@ import "./retro-settings.css";
 //
 // 设置里只存执行器 id（retroExecutorId），所以胶囊上只点了智能体、没挑具体哪一个时，存这个智能体
 // 当前的默认执行器 —— 存一个「类型」进去服务端认不得，会悄悄降级成 claude。
+//
+// 三段胶囊连着点（智能体 → 模型 → 智能水平）会连发几次保存，一次一次排着发：并发发出去的话，
+// 后发的先回来、先发的旧回执后到，界面会被改回旧的选择，下一次保存还会带着旧选择写回去。
+// 排着发，回执也就按先后到，最后到的就是最新的。
 export function RetroExecutorCard({ settings, loading, readOnly, onSettings, notify }: {
   settings: AppSettings;
   loading: boolean;
@@ -19,12 +24,16 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
 }) {
   const catalog = useExecutorCatalog();
   const types = registeredAgentTypes(catalog.profiles);
-  const save = async (patch: Partial<AppSettings>) => {
-    try {
-      onSettings(await api.patchSettings(patch));
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "回顾执行器没存上");
-    }
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const save = (patch: Partial<AppSettings>) => {
+    queue.current = queue.current.then(async () => {
+      try {
+        onSettings(await api.patchSettings(patch));
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "回顾执行器没存上");
+      }
+    });
+    return queue.current;
   };
   const profileIdOf = (value: string) => {
     const selection = parseExecutorValue(value, catalog.profiles, { agentType: "claude", executorId: null });

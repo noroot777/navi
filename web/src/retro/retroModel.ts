@@ -1,7 +1,7 @@
 // 工作回顾页的纯逻辑：日子怎么写、一件事怎么排、搜索怎么命中、速览怎么分组。不碰 React，
 // 页面上的几块组件都从这里取同一份判据（折没折、命中没命中），免得各算各的对不上。
 import type { RetroDecision, RetroEvent, RetroState, RetroWho } from "@navi/shared/retro";
-import { localDay, retroDecisionText, retroEventText, retroHits, retroTerms } from "@navi/shared/retro";
+import { compareRetroEvents, localDay, retroDecisionText, retroEventText, retroHits, retroLastActivity, retroTerms } from "@navi/shared/retro";
 
 export const STATE_WORD: Record<RetroState, string> = { landed: "落地了", moving: "还在推进", stuck: "卡住了", dropped: "放下了" };
 export const WHO_WORD: Record<RetroWho, string> = { you: "你", agent: "智能体", review: "审查" };
@@ -22,17 +22,17 @@ export function toItems(events: RetroEvent[]): RetroItem[] {
     const first = dayList[0];
     const last = dayList.at(-1);
     if (!first || !last) return [];
-    const steps = event.days[last]?.steps ?? [];
     return [{
       ...event,
       dayList,
       first,
       last,
-      lastAt: `${last} ${steps.at(-1)?.time ?? "00:00"}`,
+      lastAt: retroLastActivity(event),
       stepCount: dayList.reduce((n, day) => n + (event.days[day]?.steps.length ?? 0), 0),
     }];
   });
-  return items.sort((a, b) => b.lastAt.localeCompare(a.lastAt) || b.updatedAt.localeCompare(a.updatedAt));
+  // 先后跟服务端截断时同一份（shared/retro）：截下来的那批正好是排在最前面的那批。
+  return items.sort(compareRetroEvents);
 }
 
 export function sortDecisions(decisions: RetroDecision[]): RetroDecision[] {
