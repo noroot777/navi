@@ -6,6 +6,7 @@ import { isSearchQueryReady, SEARCH_MAX_HITS } from "@navi/shared/search";
 import {
   Archive,
   ArrowCounterClockwise,
+  CalendarDots,
   FolderPlus,
   FolderSimple,
   GearSix,
@@ -40,7 +41,7 @@ import {
 } from "./CommandPaletteScope.tsx";
 import { filterSlashCommands, type SlashCommand, type SlashCommandId } from "./commandPaletteCommands.ts";
 import { SearchSortToggle, usePaletteActiveScroll, useSearchSort } from "./paletteView.tsx";
-import { SETTINGS_SHORTCUT_LABEL } from "../workspace/goChord.ts";
+import { RETRO_SHORTCUT_LABEL, SETTINGS_SHORTCUT_LABEL } from "../workspace/goChord.ts";
 import { TASK_MODE_LABEL, TASK_MODE_SHORTCUT_LABEL, TASK_MODE_SUMMARY } from "../workspace/taskScope.ts";
 import { keysSearchText, matchesKeysQuery } from "./paletteKeys.ts";
 import { workspaceModifierLabel } from "../workspace/useWorkspaceShortcuts.ts";
@@ -76,6 +77,8 @@ type CommandPaletteProps = {
   onNewProject: () => void;
   onDeleteTask: (task: TaskListItem) => void;
   onSettings: (section?: SettingsSection) => void;
+  /** 工作回顾（G H）。 */
+  onRetro: () => void;
   notify: (message: string) => void;
 };
 
@@ -101,6 +104,7 @@ export function CommandPalette({
   onNewProject,
   onDeleteTask,
   onSettings,
+  onRetro,
   notify,
 }: CommandPaletteProps) {
   const modifier = workspaceModifierLabel();
@@ -274,6 +278,7 @@ export function CommandPalette({
       { key: "new:group", group: "新建", label: "新建分组", icon: <Stack size={15} />, run: closeRun(onNewGroup) },
       { key: "new:project", group: "新建", label: "新建项目", icon: <FolderPlus size={15} />, run: closeRun(onNewProject) },
       { key: "manage:notes", group: "管理", label: "随手记列表", keys: "NL", icon: <NotePencil size={15} />, run: closeRun(() => onNote(currentProject?.id ?? null, null)) },
+      { key: "manage:retro", group: "管理", label: "工作回顾", detail: "做过的事和关键决策", keys: RETRO_SHORTCUT_LABEL, icon: <CalendarDots size={15} />, run: closeRun(onRetro) },
       // G S 开的是设置页首页，也就是这一条（项目下拉里那颗「设置」同一个落点）。
       { key: "manage:agents", group: "管理", label: "管理智能体执行器", keys: SETTINGS_SHORTCUT_LABEL, icon: <GearSix size={15} />, run: closeRun(() => onSettings("executors")) },
       { key: "manage:settings", group: "管理", label: "项目设置", icon: <GearSix size={15} />, run: closeRun(() => onSettings("project")) },
@@ -310,7 +315,7 @@ export function CommandPalette({
     return needle
       ? result.filter((item) => `${item.label} ${item.detail ?? ""} ${item.group} ${keysSearchText(item.keys)}`.toLocaleLowerCase().includes(needle))
       : result;
-  }, [confirmExecutorSwap, currentProject, groups, notify, onClose, onComposer, onDeleteTask, onNewGroup, onNewProject, onNote, onProject, onSettings, onTask, onTaskMode, onTaskUpdated, projects, query, selectedTask, slashMode, step, taskActions, tasks]);
+  }, [confirmExecutorSwap, currentProject, groups, notify, onClose, onComposer, onDeleteTask, onNewGroup, onNewProject, onNote, onProject, onRetro, onSettings, onTask, onTaskMode, onTaskUpdated, projects, query, selectedTask, slashMode, step, taskActions, tasks]);
 
   const normalTotal = items.length + hits.length;
 

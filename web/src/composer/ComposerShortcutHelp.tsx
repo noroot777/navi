@@ -28,7 +28,7 @@ function useGroups(): [string, Row[]][] {
     ]],
     ["任务", [["新建任务", "C"], ["运行", "R"], ["上一条 / 下一条", "K", "J"], ["任务列表", "F"]]],
     ["跳转", [["全局跳转", mod("K")], ["任务模式", ...go(GO_CHORD_KEYS.taskMode)], ["设置", ...go(GO_CHORD_KEYS.settings)],
-      ["常用命令", ...go(GO_CHORD_KEYS.commands)], ["终端", ...go(GO_CHORD_KEYS.terminal)]]],
+      ["常用命令", ...go(GO_CHORD_KEYS.commands)], ["终端", ...go(GO_CHORD_KEYS.terminal)], ["工作回顾", ...go(GO_CHORD_KEYS.retro)]]],
     ["面板", [["右侧面板", INSPECTOR_SHORTCUT_PREFIX.toUpperCase(), "字母"], ["会话输入导航", CONVERSATION_INPUTS_SHORTCUT.toUpperCase()],
       ["关闭", "Esc"], ["快捷键", mod("/")]]],
   ];

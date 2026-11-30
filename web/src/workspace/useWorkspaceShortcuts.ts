@@ -35,6 +35,8 @@ type ShortcutOptions = {
   onToggleTerminal: () => void;
   /** R：打开「我说过的话」（recall/RecallDialog.tsx）。 */
   onOpenRecall: () => void;
+  /** G H：工作回顾（retro/RetroView.tsx）。 */
+  onOpenRetro: () => void;
 };
 
 function isTextEntry(target: EventTarget | null): boolean {
@@ -89,6 +91,7 @@ export function useWorkspaceShortcuts({
   onToggleCommands,
   onToggleTerminal,
   onOpenRecall,
+  onOpenRetro,
 }: ShortcutOptions): void {
   const inspectorSequence = useRef(createInspectorShortcutSequence());
   const goSequence = useRef(createKeyChordSequence(GO_CHORD_PREFIX, isGoChordKey));
@@ -143,7 +146,7 @@ export function useWorkspaceShortcuts({
         inspectorSequence.current.reset();
       }
 
-      // `G …` 那一族（G T 切任务模式、G S 进项目设置、G C 常用命令弹层、G Z 终端抽屉）。
+      // `G …` 那一族（G T 切任务模式、G S 进项目设置、G C 常用命令弹层、G Z 终端抽屉、G H 工作回顾）。
       // 两条序列互相清对方的半截状态：
       // 不清的话 `g i f t` 会被串成一次切换 —— 中间整条 Inspector 序列本该把那个 g 作废掉。
       if (!event.repeat) {
@@ -162,6 +165,7 @@ export function useWorkspaceShortcuts({
           else if (goChord.key === GO_CHORD_KEYS.settings) onOpenSettings();
           else if (goChord.key === GO_CHORD_KEYS.commands) onToggleCommands();
           else if (goChord.key === GO_CHORD_KEYS.terminal) onToggleTerminal();
+          else if (goChord.key === GO_CHORD_KEYS.retro) onOpenRetro();
           return;
         }
       }
@@ -231,5 +235,5 @@ export function useWorkspaceShortcuts({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [composerOpen, enabled, onCloseSpread, onCreate, onNavigate, onOpenRecall, onOpenSettings, onToggleCommands, onToggleSpread, onToggleTaskMode, onTogglePalette, onToggleTerminal, paletteOpen, spreadOpen]);
+  }, [composerOpen, enabled, onCloseSpread, onCreate, onNavigate, onOpenRecall, onOpenRetro, onOpenSettings, onToggleCommands, onToggleSpread, onToggleTaskMode, onTogglePalette, onToggleTerminal, paletteOpen, spreadOpen]);
 }

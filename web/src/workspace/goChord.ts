@@ -4,6 +4,7 @@
 //   G S  项目设置
 //   G C  常用命令弹层（侧栏顶行那颗 ▶,开合）
 //   G Z  终端抽屉（开合;焦点在终端里打字时按不出来,属文本输入护栏的既定取舍）
+//   G H  工作回顾（回顾 huígù；R 已经是「我说过的话」）
 //
 // 用两键连打而不是单键，是因为这一族要在**任何界面**上都按得到，而单键预算留给了列表里
 // 高频的 j/k/f/c/r/q。前缀 g 同时是 Inspector `I G` 的第二键，两条序列因此必须互相让路，
@@ -19,6 +20,7 @@ export const GO_CHORD_KEYS = {
   settings: "s",
   commands: "c",
   terminal: "z",
+  retro: "h",
 } as const;
 
 export type GoChordKey = (typeof GO_CHORD_KEYS)[keyof typeof GO_CHORD_KEYS];
@@ -37,3 +39,4 @@ export const TASK_MODE_SHORTCUT_LABEL = goChordLabel(GO_CHORD_KEYS.taskMode);
 export const SETTINGS_SHORTCUT_LABEL = goChordLabel(GO_CHORD_KEYS.settings);
 export const COMMANDS_SHORTCUT_LABEL = goChordLabel(GO_CHORD_KEYS.commands);
 export const TERMINAL_SHORTCUT_LABEL = goChordLabel(GO_CHORD_KEYS.terminal);
+export const RETRO_SHORTCUT_LABEL = goChordLabel(GO_CHORD_KEYS.retro);

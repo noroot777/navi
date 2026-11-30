@@ -10,6 +10,7 @@ import { SystemNotifyCard } from "./SystemNotifyCard.tsx";
 import { HandoffSettings } from "./HandoffSettings.tsx";
 import { InstanceModeCard } from "./InstanceModeCard.tsx";
 import { RemoteAccessCard } from "./RemoteAccessCard.tsx";
+import { RetroExecutorCard } from "./RetroExecutorCard.tsx";
 import { SkillScanCard } from "./SkillScanCard.tsx";
 import { SettingsPathText } from "./SettingsPathText.tsx";
 import type { SettingsSection } from "./sections.ts";
@@ -87,6 +88,13 @@ export function DefaultsSettings({ notify, onOpen }: {
       <HandoffSettings
         settings={settings}
         loading={loading}
+        onSettings={setSettings}
+        notify={notify}
+      />
+      <RetroExecutorCard
+        settings={settings}
+        loading={loading}
+        readOnly={!canManageInstance}
         onSettings={setSettings}
         notify={notify}
       />

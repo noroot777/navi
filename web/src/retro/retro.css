@@ -1,0 +1,194 @@
+/* 工作回顾整页（retro/RetroView.tsx）。照样机 daily-recap v3 的版式：一条居中的时间线，左边细轴写日期，
+   顶上一行工具；速览从左边拉出来。颜色只取全局变量，深浅两套跟着翻面。 */
+.retro {
+  --retro-mark: color-mix(in oklab, #f5c400 34%, transparent);
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: var(--t-md);
+}
+:root[data-theme="dark"] .retro { --retro-mark: color-mix(in oklab, #f5c400 30%, transparent); }
+.retro button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+.retro button:disabled { cursor: default; }
+.retro mark { background: var(--retro-mark); color: inherit; border-radius: 2px; }
+.retro-page { flex: 1; min-width: 0; height: 100%; overflow-y: auto; transition: margin-left var(--dur-3) var(--ease-out); }
+
+/* —— 顶上一行 —— */
+.retro-bar { position: sticky; top: 0; z-index: 3; background: var(--canvas); }
+.retro-bar-in { max-width: 820px; margin: 0 auto; padding: 0 40px; height: 56px; display: flex; align-items: center; gap: 8px; }
+.retro-tool { flex: none; height: 30px; padding: 0 9px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px;
+  font-size: var(--t-sm); color: var(--muted); white-space: nowrap; }
+.retro .retro-tool:hover { background: var(--hover-bg); color: var(--ink); }
+.retro .retro-tool.is-on { background: var(--sel-bg); color: var(--ink); }
+.retro-tool.is-icon { width: 30px; padding: 0; justify-content: center; color: var(--faint); }
+.retro-caret { color: var(--faint); }
+.retro-pick-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+.retro-search { flex: 1; min-width: 120px; display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 30px;
+  border-radius: 7px; box-shadow: inset 0 0 0 1px var(--line); background: var(--panel); color: var(--faint); }
+.retro-search:focus-within { box-shadow: inset 0 0 0 1px var(--ink); }
+.retro-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: var(--t-sm); color: var(--ink); }
+.retro-search input::placeholder { color: var(--faint); }
+.retro-search input::-webkit-search-cancel-button { display: none; }
+.retro-search kbd { font: inherit; font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+.retro-count { flex: none; font-size: var(--t-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
+.retro-seg { flex: none; display: inline-flex; padding: 2px; border-radius: var(--r-md); background: var(--chrome); box-shadow: inset 0 0 0 1px var(--line); }
+.retro .retro-seg button { height: 26px; padding: 0 11px; border-radius: var(--r-sm); font-size: var(--t-sm); color: var(--muted); }
+.retro .retro-seg button:hover { color: var(--ink); }
+.retro .retro-seg button.is-on { background: var(--lifted); color: var(--ink); box-shadow: 0 0 0 1px var(--line), 0 1px 2px lch(0 0 0 / 0.06); }
+
+/* 整理进度：不占行，挤在这一行最右边；在整理就有一颗会跳的点 */
+.retro-progress { flex: none; display: inline-flex; align-items: center; gap: 7px; font-size: var(--t-xs); color: var(--faint); white-space: nowrap; }
+.retro-progress i { width: var(--status-dot-size); height: var(--status-dot-size); border-radius: 50%; background: var(--accent);
+  animation: task-status-dot-pulse 1.35s ease-in-out infinite; }
+.retro .retro-failed { color: var(--amber); }
+
+/* 项目菜单 */
+.retro-pick { position: relative; }
+.retro-menu { position: absolute; top: 36px; left: 0; z-index: 5; width: 260px; padding: 6px; background: var(--panel); border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--line), var(--shadow); max-height: min(420px, 70vh); overflow-y: auto; }
+.retro .retro-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 6px 8px; border-radius: var(--r-sm); text-align: left; font-size: var(--t-sm); }
+.retro .retro-menu button:hover { background: var(--hover-bg); }
+.retro-box { flex: none; width: 14px; height: 14px; border-radius: 4px; box-shadow: inset 0 0 0 1.25px var(--faint); display: grid; place-items: center; color: var(--panel); }
+.retro-menu .is-checked .retro-box { background: var(--ink); box-shadow: none; }
+.retro-menu .is-checked .retro-box::after { content: ""; width: 7px; height: 4px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: translate(0, -1px) rotate(-45deg); }
+.retro-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.retro-menu-aside { font-size: 11px; color: var(--faint); }
+.retro-menu-n { font-size: var(--t-xs); color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.retro-menu hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+/* 项目色块：借侧栏头像那几档颜色，画成小方块 */
+.retro .workspace-project-avatar--dot { width: 8px; height: 8px; flex-basis: 8px; border-radius: 2px; }
+
+/* —— 时间线 —— */
+.retro-sheet { max-width: 820px; margin: 0 auto; padding: 4px 40px 50vh; }
+.retro-none { padding: 40px 0; color: var(--faint); font-size: var(--t-sm); }
+.retro-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); }
+.retro-when { padding-top: 22px; font-size: var(--t-xs); color: var(--faint); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.retro-when b { display: block; font-weight: var(--w-medium); color: var(--muted); }
+.retro-row + .retro-row > .retro-event, .retro-row + .retro-row > .retro-decision { border-top: 1px solid var(--line); }
+.retro-meta, .retro-from { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: var(--t-xs); color: var(--faint); }
+.retro-meta { margin-top: 3px; }
+.retro-proj { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+.retro-proj .workspace-project-avatar { align-self: center; }
+
+/* 一件事 */
+.retro-event { padding: 20px 0 22px; scroll-margin-top: 60px; }
+.retro-ev-head { display: flex; align-items: baseline; gap: 10px; }
+.retro-ev-head h2 { flex: 1; margin: 0; font-size: var(--t-lg); font-weight: var(--w-strong); letter-spacing: -0.005em; line-height: 1.45; }
+.retro .retro-ev-head h2 button { text-align: left; }
+.retro .retro-ev-head h2 button:hover { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 4px; }
+.retro-state { flex: none; font-size: var(--t-xs); color: var(--faint); display: inline-flex; align-items: center; gap: 6px; }
+.retro-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--faint); opacity: .55; }
+.retro-state.is-landed::before, .retro-sw.is-landed { background: var(--green); opacity: 1; }
+.retro-state.is-moving::before, .retro-sw.is-moving { background: var(--accent); opacity: 1; }
+.retro-state.is-stuck::before, .retro-sw.is-stuck { background: var(--amber); opacity: 1; }
+.retro-state.is-dropped::before, .retro-sw.is-dropped { background: none; box-shadow: inset 0 0 0 1.25px var(--faint); opacity: 1; }
+.retro-sum { margin: 6px 0 0; line-height: 1.7; }
+.retro .retro-expand { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; font-size: var(--t-xs); color: var(--faint); }
+.retro .retro-expand:hover { color: var(--ink); }
+.retro-expand svg { transition: transform var(--dur-1); }
+.retro-event.is-open .retro-expand svg { transform: rotate(90deg); }
+.retro-more { margin-top: 6px; }
+
+/* 经过：一条竖线串起来，谁走的那一步写在左边 */
+.retro-flow { list-style: none; margin: 14px 0 0; padding: 0; }
+.retro-dayline { display: flex; align-items: baseline; gap: 10px; margin: 16px 0 6px; font-size: var(--t-sm); line-height: 1.6; scroll-margin-top: 70px; border-radius: var(--r-sm); }
+.retro-dayline:first-child { margin-top: 0; }
+.retro-dayline b { flex: none; width: 104px; font-weight: var(--w-medium); white-space: nowrap; }
+.retro-dayline > span { flex: 1; min-width: 0; }
+.retro-dayline.is-flash, .retro-ev-head.is-flash, .retro-decision h3.is-flash { animation: retro-flash 1.6s ease-out; border-radius: var(--r-sm); }
+@keyframes retro-flash { from { background: var(--hover-bg); box-shadow: 0 0 0 6px var(--hover-bg); } }
+.retro-step { display: grid; grid-template-columns: 40px 52px minmax(0, 1fr); column-gap: 12px; font-size: var(--t-sm); line-height: 1.65; }
+.retro-step time { color: var(--faint); font-variant-numeric: tabular-nums; padding: 3px 0; }
+.retro-who { position: relative; color: var(--faint); padding: 3px 0 3px 14px; white-space: nowrap; }
+.retro-who::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--line); }
+.retro-step:first-child .retro-who::before, .retro-dayline + .retro-step .retro-who::before { top: 12px; }
+.retro-step:last-child .retro-who::before, .retro-step:has(+ .retro-dayline) .retro-who::before { bottom: calc(100% - 12px); }
+.retro-who::after { content: ""; position: absolute; left: -3px; top: 9px; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--canvas); box-shadow: inset 0 0 0 1.25px var(--faint); }
+.retro-step.is-you .retro-who { color: var(--ink); }
+.retro-step.is-you .retro-who::after { background: var(--ink); box-shadow: none; }
+.retro-step.is-review .retro-who::after { box-shadow: inset 0 0 0 1.25px var(--amber); }
+.retro-step p { margin: 0; padding: 3px 0; color: var(--muted); }
+.retro-step.is-you p { color: var(--ink); }
+.retro .retro-cite { margin-left: 6px; font-size: 11px; color: var(--faint); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line);
+  font-variant-numeric: tabular-nums; vertical-align: 1px; line-height: 1.5; }
+.retro .retro-cite:hover, .retro .retro-cite.is-hot { color: var(--ink); box-shadow: inset 0 0 0 1px var(--faint); }
+.retro-open-q { margin: 12px 0 0; padding: 8px 12px; background: var(--raised); border-radius: var(--r-md); font-size: var(--t-sm); line-height: 1.6; color: var(--muted); }
+.retro-open-q b { font-weight: var(--w-medium); color: var(--ink); margin-right: 6px; }
+
+/* 挂在这件事上的任务 */
+.retro-tasks { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.retro-tasks li { max-width: 100%; }
+.retro .retro-tasks button { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; height: 26px; padding: 0 9px 0 7px;
+  border-radius: var(--r-sm); font-size: var(--t-xs); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+.retro .retro-tasks button:hover:not(:disabled), .retro .retro-tasks button.is-hot { color: var(--ink); background: var(--hover-bg); }
+.retro .retro-tasks button.is-off { opacity: .55; }
+.retro-task-n { color: var(--faint); font-variant-numeric: tabular-nums; }
+.retro-task-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 300px; }
+.retro-dot-idle { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1.25px var(--faint); }
+.retro-tasks .retro-tasks-end { margin-left: auto; }
+
+/* 重新整理这天：指到那一天（只有一天的就是指到这件事）才露出来；排着的时候一直写着 */
+.retro .retro-redo { flex: none; font-size: var(--t-xs); color: var(--faint); opacity: 0; transition: opacity var(--dur-1); white-space: nowrap; }
+.retro .retro-redo:hover { color: var(--ink); }
+.retro .retro-redo:focus-visible, .retro-dayline:hover .retro-redo, .retro-event:hover .retro-tasks-end .retro-redo, .retro .retro-redo.is-busy { opacity: 1; }
+@media (hover: none) { .retro .retro-redo { opacity: 1; } }
+
+/* 关键决策 */
+.retro-decision { padding: 18px 0 20px; scroll-margin-top: 60px; }
+.retro-decision h3 { margin: 0; font-size: var(--t-lg); font-weight: var(--w-strong); line-height: 1.5; letter-spacing: -0.005em; }
+.retro-dc-who { font-size: var(--t-xs); color: var(--faint); margin-bottom: 3px; }
+.retro-dc-who.is-you { color: var(--ink); font-weight: var(--w-medium); }
+.retro-why { margin: 6px 0 0; line-height: 1.7; }
+.retro-instead { margin: 6px 0 0; font-size: var(--t-sm); line-height: 1.65; color: var(--muted); }
+.retro-instead b { font-weight: var(--w-medium); color: var(--faint); margin-right: 8px; }
+.retro-from { margin-top: 10px; align-items: center; gap: 6px 10px; }
+.retro .retro-from button { color: var(--muted); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; text-align: left; }
+.retro .retro-from button:hover { color: var(--ink); text-decoration-color: var(--faint); }
+
+/* —— 按日期速览：从左边拉出来 —— */
+.retro-glance { position: absolute; inset: 0 auto 0 0; width: 300px; z-index: 4; background: var(--chrome); border-right: 1px solid var(--line);
+  display: flex; flex-direction: column; transform: translateX(-100%); visibility: hidden;
+  transition: transform var(--dur-3) var(--ease-out), visibility 0s linear var(--dur-3); }
+.retro.is-glance .retro-glance { transform: none; visibility: visible; transition: transform var(--dur-3) var(--ease-out); }
+.retro.is-glance .retro-page { margin-left: 300px; }
+.retro-glance-head { display: flex; align-items: center; height: 56px; padding: 0 10px 0 18px; font-size: var(--t-sm); }
+.retro-glance-head b { flex: 1; font-weight: var(--w-medium); }
+.retro-glance-list { flex: 1; overflow-y: auto; padding: 0 8px 24px; }
+.retro-glance-list .retro-none { padding: 12px 10px; }
+.retro-gday { display: flex; align-items: baseline; gap: 8px; padding: 10px 10px 4px; }
+.retro-gday b { font-weight: var(--w-medium); font-size: var(--t-sm); }
+.retro-gday span { font-size: var(--t-xs); color: var(--faint); }
+.retro-gev { list-style: none; margin: 0 0 4px; padding: 0; }
+.retro .retro-gev button { display: block; width: 100%; text-align: left; padding: 5px 10px; border-radius: 7px; }
+.retro .retro-gev button:hover { background: var(--hover-bg); }
+.retro .retro-gev button.is-on { background: var(--sel-bg); }
+.retro-gev-t { display: flex; align-items: center; gap: 7px; font-size: var(--t-xs); font-weight: var(--w-medium); }
+.retro-gev-t > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.retro-gev-g { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  margin: 1px 0 0 13px; font-size: var(--t-xs); line-height: 1.5; color: var(--muted); }
+.retro-sw { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
+.retro-sw.is-you { background: var(--ink); }
+.retro-sw.is-agent { background: none; box-shadow: inset 0 0 0 1.25px var(--faint); }
+
+/* 窄：细轴并进正文上面，速览盖在时间线上而不是把它挤开 */
+@container (max-width: 860px) {
+  .retro-bar-in, .retro-sheet { padding-left: 16px; padding-right: 16px; }
+  .retro-bar-in { overflow-x: auto; }
+  .retro-row { grid-template-columns: minmax(0, 1fr); }
+  .retro-when { padding-top: 18px; }
+  .retro-when:empty { display: none; }
+  .retro.is-glance .retro-page { margin-left: 0; }
+  .retro-glance { box-shadow: var(--shadow); }
+  .retro-step { grid-template-columns: 36px 58px minmax(0, 1fr); column-gap: 8px; }
+  .retro-dayline b { width: 92px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .retro-page, .retro-glance, .retro.is-glance .retro-glance { transition: none; }
+  .retro-progress i { animation: none; }
+}

@@ -3,6 +3,7 @@ import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import type { TerminalSessionInfo } from "../lib/api.ts";
 import type { OutboundBar } from "./OutboundStatusBar.tsx";
 import {
+  CalendarDots,
   ListBullets,
   ListChecks,
   MagnifyingGlass,
@@ -17,6 +18,7 @@ import { CommandsLauncher } from "./CommandsLauncher.tsx";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
 import { ProjectGitContext } from "./ProjectGitContext.tsx";
 import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
+import { RETRO_SHORTCUT_LABEL } from "./goChord.ts";
 import { SidebarIconButton } from "./SidebarIconButton.tsx";
 import { FilterMenuButton, FilterScopeLine, SpreadFilterControls } from "./SpreadFilterControls.tsx";
 import { TaskTree } from "./TaskTree.tsx";
@@ -53,6 +55,8 @@ export function WorkspaceSidebar({
   onSearch,
   onOpenRecall,
   onNotes,
+  onRetro,
+  retroOpen,
   onChat,
   chatOpen,
   onAssistant,
@@ -94,6 +98,8 @@ export function WorkspaceSidebar({
   onSearch: () => void;
   onOpenRecall: () => void;
   onNotes: () => void;
+  onRetro: () => void;
+  retroOpen: boolean;
   onChat?: () => void;
   chatOpen?: boolean;
   onAssistant?: () => void;
@@ -165,7 +171,7 @@ export function WorkspaceSidebar({
             notify={notify}
           />
         </div>
-        {/* 第二行工具条：左边按 F、R、⌘K、随手记排四颗图标，右端是「新建任务」。铺开时
+        {/* 第二行工具条：左边按 F、R、⌘K、随手记、工作回顾排五颗图标，右端是「新建任务」。铺开时
             状态筛选的胶囊夹在中间，不另起一行。手机上铺开没有意义，最左那一格换成筛选菜单 ——
             两种筛选入口在这里二选一，保证支持筛选的项目在哪种屏幕上都摸得到一个入口。 */}
         <div className="workspace-sidebar-tools" role="toolbar" aria-label="任务工具">
@@ -184,6 +190,9 @@ export function WorkspaceSidebar({
           </SidebarIconButton>
           <SidebarIconButton label="随手记" onClick={onNotes}>
             <NotePencil size={15} aria-hidden="true" />
+          </SidebarIconButton>
+          <SidebarIconButton label="工作回顾" keys={RETRO_SHORTCUT_LABEL} pressed={retroOpen} onClick={onRetro}>
+            <CalendarDots size={15} weight={retroOpen ? "fill" : "regular"} aria-hidden="true" />
           </SidebarIconButton>
           <SpreadFilterControls spread={spread} tasks={tasks} scope={scope} />
           <NewTaskButton onCreate={onCreate} />
