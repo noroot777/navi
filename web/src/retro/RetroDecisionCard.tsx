@@ -20,7 +20,7 @@ export const RetroDecisionCard = memo(function RetroDecisionCard({
   terms: string[];
   project: { id: string; name: string } | null;
   taskInfo: (taskId: string) => RetroTaskInfo;
-  onGoto: (eventKey: string, day: string) => void;
+  onGoto: (eventKey: string, day: string, eventTitle: string) => void;
   onOpenTask: (taskId: string) => void;
 }) {
   const you = decision.who === "you";
@@ -35,7 +35,7 @@ export const RetroDecisionCard = memo(function RetroDecisionCard({
         {project && <ProjectTag project={project} />}
         <span>{monthDay(decision.day)} {decision.time}</span>
         {eventTitle && (
-          <span>出自 <button type="button" onClick={() => onGoto(decision.event, decision.day)}><Hl text={eventTitle} terms={terms} /></button></span>
+          <span>出自 <button type="button" onClick={() => onGoto(decision.event, decision.day, eventTitle)}><Hl text={eventTitle} terms={terms} /></button></span>
         )}
         {task && decision.task && (
           task.exists

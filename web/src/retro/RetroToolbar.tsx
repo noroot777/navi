@@ -8,7 +8,7 @@ export type RetroViewKind = "events" | "decisions";
 
 // 顶上一行：速览、事 | 决策、看哪些项目、搜索、全部展开 / 折叠，最右边是整理进度（没事就什么都没有）。
 export function RetroToolbar({
-  view, onView, glance, onGlance, query, onQuery, searchRef, count, allOpen, onFoldAll, status, stale, onSettings, picker,
+  view, onView, glance, onGlance, query, onQuery, searchRef, count, allOpen, onFoldAll, status, stale, fetching, onSettings, picker,
 }: {
   view: RetroViewKind;
   onView: (view: RetroViewKind) => void;
@@ -24,6 +24,8 @@ export function RetroToolbar({
   status: RetroStatus | null;
   /** 读到过、但最近一次重读（或重搜）失败了：说的是哪一样、为什么；没失败是 null。 */
   stale: string | null;
+  /** 正从服务端取回要跳去的那件事（它的标题）；没在取是 null。 */
+  fetching: string | null;
   onSettings: () => void;
   picker: Parameters<typeof RetroProjectPicker>[0];
 }) {
@@ -75,6 +77,7 @@ export function RetroToolbar({
             <HoverTip at={foldTip.at}>{allOpen ? "全部折叠" : "全部展开"} <kbd>E</kbd></HoverTip>
           </>
         )}
+        {fetching && <Hint tone="busy" label="正在取出处" tip={`正在取「${fetching}」，取到就跳过去`} />}
         <RetroStatusHint status={status} stale={stale} onSettings={onSettings} />
       </div>
     </header>

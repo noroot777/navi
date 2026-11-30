@@ -13,7 +13,7 @@ import {
   monthDay, opensForSearch, relativeDay, searchTerms, sortDecisions, toItems,
 } from "./retroModel.ts";
 import { useRetroData } from "./useRetroData.ts";
-import { contentTop, useRetroNavigation } from "./useRetroNavigation.ts";
+import { contentTop, useRetroNavigation, type JumpOptions } from "./useRetroNavigation.ts";
 import "./retro.css";
 
 // 工作回顾整页：把做过的活按「事」排成一条时间线（或者单看关键决策），整理是服务端在后台做的。
@@ -60,7 +60,16 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const afterRender = useRef<"top" | "firstMark" | null>(null);
   const deferredQuery = useDeferredValue(query);
   const terms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
-  const { active, jump, cancel: cancelJump, spy } = useRetroNavigation(page, glance);
+  const nav = useRetroNavigation(page, glance, deferredQuery === query);
+  const { active, spy, cancel: cancelJump, invalidate } = nav;
+  // 页面上「定位到哪」只有一个说了算：跳到某一块（nav.jump）和「换了搜索词 / 视图 / 项目后回到顶上或
+  // 第一处命中」（afterRender）互相顶掉，后来的那个作数。
+  const navJump = nav.jump;
+  const jump = useCallback((anchor: string, options?: JumpOptions) => {
+    afterRender.current = null;
+    return navJump(anchor, options);
+  }, [navJump]);
+  const [fetching, setFetching] = useState<{ id: number; title: string } | null>(null);
 
   useEffect(() => {
     memory.view = view;
@@ -153,16 +162,19 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     if (anchor?.dataset.retroAnchor) jump(anchor.dataset.retroAnchor, { flash: false });
   };
   const changeQuery = (next: string) => {
+    invalidate();
     setQuery(next);
     setShutKeys(new Set());
     afterRender.current = "firstMark";
   };
   const changeView = (next: RetroViewKind) => {
     if (next === view) return;
+    invalidate();
     setView(next);
     afterRender.current = query ? "firstMark" : "top";
   };
   const pick = (value: ProjectPick) => {
+    invalidate();
     afterRender.current = "top";
     if (value === ":current") { setPickedRaw(null); return; }
     if (value === ":all") { setPickedRaw(new Set(projectRefs.map((project) => project.id))); return; }
@@ -175,7 +187,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const openAndJump = useCallback((key: string, day: string | null) => {
     setOpenKeys((current) => (current.has(key) ? current : new Set(current).add(key)));
     setShutKeys((current) => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
-    jump(day ? dayAnchor(key, day) : eventAnchor(key), { fallback: eventAnchor(key) });
+    return jump(day ? dayAnchor(key, day) : eventAnchor(key), { fallback: eventAnchor(key) });
   }, [jump]);
   const jumpFromGlance = (entry: GlanceEntry) => {
     if (entry.eventKey) openAndJump(entry.eventKey, entry.day);
@@ -183,22 +195,22 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
     if (narrow()) setGlance(false);
   };
   // 从决策回到它出自的那件事：搜索清掉，切回事视图，展开并跳到那天（那件事没有那一天就跳到整件事）。
-  // 决策只列勾中的项目，它出自的那件事也就在勾中的项目里；但列表可能截断，不在手上就按 key 取回来，
-  // 取回来之前跳转先排着，取不到就撤掉、说一声。
-  const itemsRef = useRef(items);
-  itemsRef.current = items;
-  const reveal = data.reveal;
-  const gotoEvent = useCallback((key: string, day: string) => {
+  // 决策只列勾中的项目，它出自的那件事也就在勾中的项目里；但列表可能截断，由数据层保证它进了
+  // 清掉搜索后的那份列表（ensure，不在就取回来）。取回的这段时间工具栏上写着在取什么；跳转在那之前
+  // 先排着。取不到时只有这次跳转还是当前那一次才撤掉、说一声 —— 被后来的跳转顶掉的就悄悄作罢。
+  const ensure = data.ensure;
+  const gotoEvent = useCallback((key: string, day: string, title: string) => {
     setQuery("");
     setShutKeys(new Set());
     setView("events");
-    openAndJump(key, day);
-    if (itemsRef.current.some((item) => item.key === key)) return;
-    reveal(key).catch((error: unknown) => {
-      cancelJump();
-      notify(error instanceof Error ? `没找到出自的那件事：${error.message}` : "没找到出自的那件事");
-    });
-  }, [cancelJump, notify, openAndJump, reveal]);
+    const ticket = openAndJump(key, day);
+    ensure(key, ticket.signal, () => setFetching({ id: ticket.id, title }))
+      .catch((error: unknown) => {
+        if (ticket.signal.aborted || !cancelJump(ticket.id)) return;
+        notify(error instanceof Error ? `没找到出自的那件事：${error.message}` : "没找到出自的那件事");
+      })
+      .finally(() => setFetching((now) => (now?.id === ticket.id ? null : now)));
+  }, [cancelJump, ensure, notify, openAndJump]);
   const askRedo = useCallback((projectId: string, day: string) => setRedoAsk({ projectId, day }), []);
   const confirmRedo = async () => {
     if (!redoAsk) return;
@@ -275,6 +287,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
           stale={!data.loaded ? null
             : data.error ? `刷新没成功：${data.error}`
             : data.search === "stale" ? `重搜更早的事没成功：${data.searchError}` : null}
+          fetching={fetching?.title ?? null}
           onSettings={onSettings}
           picker={{ projects: projectRefs, currentId: currentProjectId, picked, followsCurrent, onPick: pick }}
         />

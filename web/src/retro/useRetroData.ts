@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RetroDecisionsResult, RetroEventsResult, RetroStatus } from "@navi/shared/retro";
 import { catchUpAbortKind } from "../lib/catchUp.ts";
 import { useServerEvents } from "../lib/events.ts";
@@ -17,8 +17,11 @@ import { retroApi } from "./retroApi.ts";
 // （页面写「正在读取」或者读取失败的原因）；读取和搜索各自记着最近一次失败在哪组项目、哪个词上，
 // 有旧的就照旧画、同时说一声没刷新上，没有就把失败原因写出来 —— 不拿「还没结果」顶替「失败了」。
 //
-// **决策出自的那件事不靠列表查**：决策自己带着那件事的标题；要跳过去而那件事不在列表里（早到被截掉了），
-// 按 key 单独取回来（reveal），记在这组项目上，之后每次重读都一起带上。
+// **决策出自的那件事不靠列表查**：决策自己带着那件事的标题。要跳过去时（ensure），判「它在不在」认的是
+// 这组项目的基础列表 —— 跳过去要清掉搜索词，清掉之后页面用的就是它；搜索结果里有不算数。不在
+// （早到被截掉了）就按 key 单独取回来，取到了才记在这组项目上（pinned），之后每次重读都一起带上；
+// 重读时那几件没取成，就留着手上的旧样子，不让它们拖住整份重读。取回有时限，也跟着那一次跳转
+// 一起作废（调用方给的 signal）。
 //
 // 服务端说「某个项目的回顾变了」（retro.updated）而它在勾中的项目里，就重读；整理进度变了
 // （retro.status）只重读进度。读取都走追平层（lib/useCatchUp.ts）：整理时一批一发，连着来的几发
@@ -44,6 +47,7 @@ const last: { base: RetroSnapshot | null; found: Found | null; status: RetroStat
 // 按 key 取回来的事，按项目组记着。
 const pinned = new Map<string, Set<string>>();
 const SEARCH_DEBOUNCE_MS = 300;
+const ENSURE_TIMEOUT_MS = 15_000;
 const EMPTY_EVENTS: RetroEventsResult = { projects: [], events: [], truncated: false, tasks: {} };
 const EMPTY_DECISIONS: RetroDecisionsResult = { projects: [], decisions: [], tasks: {} };
 
@@ -61,6 +65,7 @@ export function useRetroData(projectIds: readonly string[], query: string) {
   const [readFailure, setReadFailure] = useState<Failure | null>(null);
   const [found, setFound] = useState(last.found);
   const [searchFailure, setSearchFailure] = useState<Failure | null>(null);
+  const currentRef = useRef<RetroSnapshot | null>(null);
   useEffect(() => { last.base = base; }, [base]);
   useEffect(() => { last.found = found; }, [found]);
 
@@ -72,8 +77,25 @@ export function useRetroData(projectIds: readonly string[], query: string) {
         : [EMPTY_EVENTS, EMPTY_DECISIONS];
       const have = new Set(events.events.map((event) => event.key));
       const extra = [...(pinned.get(scope) ?? [])].filter((key) => !have.has(key));
-      const all = extra.length ? withEvents(events, await retroApi.events(ids, { keys: extra }, signal)) : events;
-      setBase({ scope, events: all, decisions });
+      let fetched: RetroEventsResult | null = null;
+      if (extra.length) {
+        try {
+          fetched = await retroApi.events(ids, { keys: extra }, signal);
+        } catch (reason) {
+          if (catchUpAbortKind(signal, reason) === "stale") throw reason;
+        }
+      }
+      // 取回成功却没有的那几件已经不在了（被并掉），不再带；没取成的留手上的旧样子。
+      if (fetched) {
+        const back = new Set(fetched.events.map((event) => event.key));
+        for (const key of extra) if (!back.has(key)) pinned.get(scope)?.delete(key);
+      }
+      const withPinned = fetched ? withEvents(events, fetched) : events;
+      setBase((now) => {
+        const keep = !fetched && now?.scope === scope ? now.events.events.filter((event) => extra.includes(event.key)) : [];
+        const all = keep.length ? withEvents(withPinned, { ...EMPTY_EVENTS, events: keep, tasks: now!.events.tasks }) : withPinned;
+        return { scope, events: all, decisions };
+      });
       setReadFailure(null);
       return true;
     } catch (reason) {
@@ -92,6 +114,7 @@ export function useRetroData(projectIds: readonly string[], query: string) {
     return () => window.clearTimeout(timer);
   }, [q]);
   const current = base?.scope === scope ? base : null;
+  currentRef.current = current;
   const truncated = !!current?.events.truncated;
   const searchKey = truncated && settled ? `${scope}\n${settled}` : "";
   const search = useCallback(async (signal: AbortSignal): Promise<boolean> => {
@@ -145,18 +168,28 @@ export function useRetroData(projectIds: readonly string[], query: string) {
     }
   }, [progress]);
 
-  // 把一件事取回到列表里（它早到被截在前 2000 件之外时）。取不到（已经不在了）就抛出去。
-  const reveal = useCallback(async (key: string) => {
+  // 保证一件事在这组项目的基础列表里：在就直接回，不在就按 key 取回来并进去。取不到（已经不在了）、
+  // 超时、失败都抛出去；signal 断了（那次跳转作废）就掐断请求。真要去取时先叫一声 onFetch。
+  const ensure = useCallback(async (key: string, signal: AbortSignal, onFetch?: () => void) => {
+    if (currentRef.current?.events.events.some((event) => event.key === key)) return;
     if (!scope) throw new Error("没勾项目");
-    const keys = pinned.get(scope) ?? new Set<string>();
-    keys.add(key);
-    pinned.set(scope, keys);
-    const extra = await retroApi.events(scope.split(","), { keys: [key] });
-    if (!extra.events.length) {
-      keys.delete(key);
-      throw new Error("那件事已经不在了（可能被并进了别的事）");
+    onFetch?.();
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const timer = window.setTimeout(stop, ENSURE_TIMEOUT_MS);
+    signal.addEventListener("abort", stop);
+    try {
+      const extra = await retroApi.events(scope.split(","), { keys: [key] }, controller.signal);
+      if (!extra.events.length) throw new Error("那件事已经不在了（可能被并进了别的事）");
+      pinned.set(scope, (pinned.get(scope) ?? new Set<string>()).add(key));
+      setBase((now) => (now?.scope === scope ? { ...now, events: withEvents(now.events, extra) } : now));
+    } catch (reason) {
+      if (controller.signal.aborted && !signal.aborted) throw new Error(`取了 ${ENSURE_TIMEOUT_MS / 1000} 秒还没取回来`);
+      throw reason;
+    } finally {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
     }
-    setBase((now) => (now?.scope === scope ? { ...now, events: withEvents(now.events, extra) } : now));
   }, [scope]);
 
   // 截断着、又在搜：列表用服务端按搜索词筛过的那份；那份还没回来时先用到手的（页面上照样就地筛）。
@@ -178,6 +211,6 @@ export function useRetroData(projectIds: readonly string[], query: string) {
     /** 这个词最近一次服务端搜索失败的原因。 */
     searchError,
     redo,
-    reveal,
+    ensure,
   };
 }
