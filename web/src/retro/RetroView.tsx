@@ -60,16 +60,6 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   const afterRender = useRef<"top" | "firstMark" | null>(null);
   const deferredQuery = useDeferredValue(query);
   const terms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
-  const nav = useRetroNavigation(page, glance, deferredQuery === query);
-  const { active, spy, cancel: cancelJump, invalidate } = nav;
-  // 页面上「定位到哪」只有一个说了算：跳到某一块（nav.jump）和「换了搜索词 / 视图 / 项目后回到顶上或
-  // 第一处命中」（afterRender）互相顶掉，后来的那个作数。
-  const navJump = nav.jump;
-  const jump = useCallback((anchor: string, options?: JumpOptions) => {
-    afterRender.current = null;
-    return navJump(anchor, options);
-  }, [navJump]);
-  const [fetching, setFetching] = useState<{ id: number; title: string } | null>(null);
 
   useEffect(() => {
     memory.view = view;
@@ -89,6 +79,16 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
   );
   const multi = picked.size > 1;
   const pickedIds = useMemo(() => [...picked], [picked]);
+  const nav = useRetroNavigation(page, glance, deferredQuery === query, [...picked].sort().join(","));
+  const { active, spy, cancel: cancelJump, invalidate } = nav;
+  // 页面上「定位到哪」只有一个说了算：跳到某一块（nav.jump）和「换了搜索词 / 视图 / 项目后回到顶上或
+  // 第一处命中」（afterRender）互相顶掉，后来的那个作数。
+  const navJump = nav.jump;
+  const jump = useCallback((anchor: string, options?: JumpOptions) => {
+    afterRender.current = null;
+    return navJump(anchor, options);
+  }, [navJump]);
+  const [fetching, setFetching] = useState<{ id: number; title: string } | null>(null);
   const data = useRetroData(pickedIds, deferredQuery);
   const projectName = useMemo(() => {
     const names = new Map(projectRefs.map((project) => [project.id, project.name]));
@@ -285,7 +285,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
           onFoldAll={foldAll}
           status={data.status}
           stale={!data.loaded ? null
-            : data.error ? `刷新没成功：${data.error}`
+            : data.error ? `${data.errorPartial ? "之前取回的较早事项没刷新上" : "刷新没成功"}：${data.error}`
             : data.search === "stale" ? `重搜更早的事没成功：${data.searchError}` : null}
           fetching={fetching?.title ?? null}
           onSettings={onSettings}

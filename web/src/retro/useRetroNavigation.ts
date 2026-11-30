@@ -10,8 +10,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 // 搜索词后的头一两轮渲染里列表还是搜索结果，目标碰巧也在里面，这时跳了，下一轮列表一换就跳空了。
 // 所以页面说「还没追上」（settled = false）时只等着，不跳。
 //
-// 每次跳都是一次独立的「跳转」，有自己的编号和 AbortSignal：新的一次跳转、换视图 / 搜索词 / 项目
-// （invalidate）、离开页面，都让上一次作废 —— 它的 signal 断掉，为它在途的取回随之掐断，它的失败
+// 每次跳都是一次独立的「跳转」，有自己的编号和 AbortSignal：新的一次跳转、换视图 / 搜索词（invalidate）、
+// 这组项目变了（scope：页面上勾的、侧栏换项目带进来的都算）、离开页面，都让上一次作废 —— 它的 signal 断掉，为它在途的取回随之掐断，它的失败
 // 也不再能撤掉别人的跳转、弹别人的提示（cancel 要报上编号，不是当前这一次就什么都不做）。跳到了
 // 也算这一次结束。
 //
@@ -68,7 +68,7 @@ function anchorOf(element: HTMLElement): string | undefined {
 /** 一次跳转：编号用来认它还是不是当前这一次，signal 在它作废或跳到时断掉。 */
 export type JumpTicket = { id: number; signal: AbortSignal };
 
-export function useRetroNavigation(page: RefObject<HTMLDivElement | null>, glance: boolean, settled: boolean) {
+export function useRetroNavigation(page: RefObject<HTMLDivElement | null>, glance: boolean, settled: boolean, scope: string) {
   const [active, setActive] = useState<string | null>(null);
   const pending = useRef<{ id: number; anchor: string; options: JumpOptions; controller: AbortController } | null>(null);
   const seq = useRef(0);
@@ -95,7 +95,8 @@ export function useRetroNavigation(page: RefObject<HTMLDivElement | null>, glanc
     return true;
   }, [settle]);
 
-  useEffect(() => settle, [settle]);
+  // 换了项目组、离开页面：上一次跳转作废。用 layout 的清理，赶在新一组的这一轮去找目标之前。
+  useLayoutEffect(() => settle, [scope, settle]);
 
   // 每一轮渲染之后看一眼有没有排着的跳转：跳之前要先展开 / 切视图 / 取回的，到这一轮才在页面上。
   useLayoutEffect(() => {
