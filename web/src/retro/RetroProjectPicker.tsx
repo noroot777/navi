@@ -20,14 +20,26 @@ export function RetroProjectPicker({ projects, currentId, picked, followsCurrent
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useDismissable({ enabled: open, containerRef: box, restoreFocusRef: trigger, onClose: () => setOpen(false) });
-  // 菜单从按钮左边往右展开；回顾页窄、按钮又靠右时会伸出页面右边被裁掉，这时往左挪回页面里。
+  // 菜单从按钮左边往右展开；回顾页窄、按钮又靠右时会伸出页面被裁掉，这时挪回页面里，页面比菜单
+  // 还窄就收窄菜单。开着时页面变宽变窄、工具栏折行（按钮跟着挪位置）都重新摆一次。
   useLayoutEffect(() => {
     const element = menu.current;
     const page = element?.closest<HTMLElement>(".retro");
     if (!open || !element || !page) return;
-    element.style.left = "";
-    const over = element.getBoundingClientRect().right - (page.getBoundingClientRect().right - 8);
-    if (over > 0) element.style.left = `${-over}px`;
+    const place = () => {
+      const bounds = page.getBoundingClientRect();
+      const anchor = box.current?.getBoundingClientRect();
+      if (!anchor) return;
+      element.style.maxWidth = `${Math.max(bounds.width - 16, 0)}px`;
+      const width = element.getBoundingClientRect().width;
+      const left = Math.max(Math.min(anchor.left, bounds.right - 8 - width), bounds.left + 8);
+      element.style.left = `${left - anchor.left}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(page);
+    if (box.current) observer.observe(box.current);
+    return () => observer.disconnect();
   }, [open]);
   const all = projects.length > 0 && projects.every((project) => picked.has(project.id));
   const current = projects.find((project) => project.id === currentId) ?? null;

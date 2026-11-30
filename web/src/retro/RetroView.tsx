@@ -287,6 +287,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
           allOpen={allOpen}
           onFoldAll={foldAll}
           status={data.status}
+          statusError={data.statusError}
           stale={!data.loaded ? null
             : data.error ? `${data.errorPartial ? "之前看着的几件没刷新上" : "刷新没成功"}：${data.error}`
             : data.search === "stale" ? `${data.searchErrorPartial ? "之前看着的几件没刷新上" : "重搜更早的事没成功"}：${data.searchError}`

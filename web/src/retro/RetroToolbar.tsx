@@ -8,7 +8,7 @@ export type RetroViewKind = "events" | "decisions";
 
 // 顶上一行：速览、事 | 决策、看哪些项目、搜索、全部展开 / 折叠，最右边是整理进度（没事就什么都没有）。
 export function RetroToolbar({
-  view, onView, glance, onGlance, query, onQuery, searchRef, count, allOpen, onFoldAll, status, stale, fetching, onSettings, picker,
+  view, onView, glance, onGlance, query, onQuery, searchRef, count, allOpen, onFoldAll, status, statusError, stale, fetching, onSettings, picker,
 }: {
   view: RetroViewKind;
   onView: (view: RetroViewKind) => void;
@@ -22,6 +22,8 @@ export function RetroToolbar({
   allOpen: boolean;
   onFoldAll: () => void;
   status: RetroStatus | null;
+  /** 整理进度最近一次没读到的原因（一次都没读到过时 status 是 null，要靠它说出来）。 */
+  statusError: string | null;
   /** 读到过、但最近一次重读（或重搜）失败了：说的是哪一样、为什么；没失败是 null。 */
   stale: string | null;
   /** 正从服务端取回要跳去的那件事（它的标题）；没在取是 null。 */
@@ -78,7 +80,7 @@ export function RetroToolbar({
           </>
         )}
         {fetching && <Hint tone="busy" label="正在取出处" tip={`正在取「${fetching}」，取到就跳过去`} />}
-        <RetroStatusHint status={status} stale={stale} onSettings={onSettings} />
+        <RetroStatusHint status={status} statusError={statusError} stale={stale} onSettings={onSettings} />
       </div>
     </header>
   );
@@ -91,11 +93,19 @@ export function RetroToolbar({
 //   排着没开始（pending）       不跳：「N 个回合等着整理」（等任务空闲、或者失败后在退避）；
 //   历史没补完（backlog）       不跳：「历史还剩 N 个回合」。
 // 另外，页面上的内容最近一次没刷新上（之前读到过），也在这里说一声：眼下看的是旧的。
-function RetroStatusHint({ status, stale, onSettings }: { status: RetroStatus | null; stale: string | null; onSettings: () => void }) {
+// 整理进度一次都没读到过（status 是 null）而读取失败了，也要说：不然看着像「没在整理、也没出错」。
+function RetroStatusHint({ status, statusError, stale, onSettings }: {
+  status: RetroStatus | null;
+  statusError: string | null;
+  stale: string | null;
+  onSettings: () => void;
+}) {
   return (
     <>
       {stale && <Hint tone="warn" label="没刷新上" tip={`${stale}。眼下是上次读到的，会自己再试`} />}
-      {status && <StatusHint status={status} onSettings={onSettings} />}
+      {status
+        ? <StatusHint status={status} onSettings={onSettings} />
+        : statusError && <Hint tone="warn" label="进度没读到" tip={`整理进度读取失败：${statusError}。会自己再试`} />}
     </>
   );
 }

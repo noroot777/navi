@@ -87,20 +87,37 @@ function retainedOf(now: RetroEventsResult | null, reading: ReadonlySet<string>,
   return keys;
 }
 
-/** 一次刷新的结果：新读到的那份，加上为截断里找不着的「正在看的」按 key 问回来的（没问成是 null）。 */
+/**
+ * 一次刷新的结果：新读到的那份，加上为截断里找不着的「正在看的」按 key 问回来的（一批都没问成是 null）。
+ * attempted 只记问成了的那几批里的 key —— 没问成的不能拿来证明「没了」。
+ */
 type Refresh = { fresh: RetroEventsResult; fetched: RetroEventsResult | null; attempted: string[]; failure: string | null };
 
-/** 新读到的那份截断了，就把里面没有的「正在看的」按 key 问一次。 */
+// 按 key 问时一批最多这么多个：key 拼在 GET 的查询串里，全部展开后大批事项一起被挤出时，一次全问会
+// 撑爆请求头上限（Node 默认 16KB），之后每次重试都是同一个过长的请求，永远问不成。
+const KEYS_PER_REQUEST = 100;
+
+/** 新读到的那份截断了，就把里面没有的「正在看的」按 key 分批问一次；各批成败分开算。 */
 async function askMissing(ids: string[], fresh: RetroEventsResult, retained: ReadonlySet<string>, signal: AbortSignal): Promise<Refresh> {
   const have = new Set(fresh.events.map((event) => event.key));
-  const attempted = fresh.truncated ? [...retained].filter((key) => !have.has(key)) : [];
-  if (!attempted.length) return { fresh, fetched: null, attempted, failure: null };
-  try {
-    return { fresh, fetched: await retroApi.events(ids, { keys: attempted }, signal), attempted, failure: null };
-  } catch (reason) {
-    if (catchUpAbortKind(signal, reason) === "stale") throw reason;
-    return { fresh, fetched: null, attempted, failure: messageOf(reason, "读取失败") };
-  }
+  const missing = fresh.truncated ? [...retained].filter((key) => !have.has(key)) : [];
+  if (!missing.length) return { fresh, fetched: null, attempted: [], failure: null };
+  const batches: string[][] = [];
+  for (let i = 0; i < missing.length; i += KEYS_PER_REQUEST) batches.push(missing.slice(i, i + KEYS_PER_REQUEST));
+  const results = await Promise.allSettled(batches.map((keys) => retroApi.events(ids, { keys }, signal)));
+  let fetched: RetroEventsResult | null = null;
+  const attempted: string[] = [];
+  let failure: string | null = null;
+  results.forEach((result, index) => {
+    if (result.status === "fulfilled") {
+      fetched = fetched ? withEvents(fetched, result.value) : result.value;
+      attempted.push(...batches[index]!);
+    } else {
+      if (catchUpAbortKind(signal, result.reason) === "stale") throw result.reason;
+      failure ??= messageOf(result.reason, "读取失败");
+    }
+  });
+  return { fresh, fetched, attempted, failure };
 }
 
 /**
