@@ -98,10 +98,21 @@ try {
     return json(route, { reclaimed: true, role: "single", heldMs: 1, runnable: true, status: "done", nextStep: null, note: "已放开这个任务的回合占位，现在可以继续运行" });
   });
   // 页面重新取文档:只截根路径那一份(各段 goto 去的都是 fixture 地址,不会撞上)。
+  // `hang` 时一直不回 —— 模拟连接挂住(最后统一放掉)。
   let documentFetches = 0;
+  let documentMode = "fresh";
+  const hungDocuments = [];
   await page.route(`${origin}/`, (route) => {
     documentFetches += 1;
+    if (documentMode === "hang") return void hungDocuments.push(route);
     return route.fulfill({ status: 200, contentType: "text/html", body: `<!doctype html><meta name="navi-human-action-token" content="${FRESH}">` });
+  });
+  const hung = [];
+  await page.route("**/api/tasks/t-hang/notices", (route) => json(route, notices([])));
+  await page.route("**/api/tasks/t-after/notices", (route) => json(route, notices([])));
+  await page.route("**/api/tasks/t-hang/reclaim-turn", (route) => {
+    hung.push(route.request().headers()[HEADER]);
+    return json(route, REFUSED, 403);
   });
   // 凭据对不上:换了一份也还是对不上 —— 这才轮到用户去刷新。
   await page.route("**/api/tasks/t-denied/reclaim-turn", (route) => {
@@ -200,6 +211,26 @@ try {
   );
   if (process.env.SHOT_DENIED) await page.screenshot({ path: process.env.SHOT_DENIED, fullPage: true });
 
+  // ── ③c 换凭据那一下挂住:有界放弃,不许把整页排在后面的真人动作一起卡住 ──
+  // 换凭据跑在全页共用的那条队里;取文档不设时限的话,一次挂住的连接让这个开关一直「处理中」、
+  // 另一个任务的申请也发不出去,连「重新加载页面」都不出现(第 1 轮审查 F1 实测)。
+  await page.goto(`${fixture}?task=t-hang&second=t-after`);
+  const hang = page.locator('[data-stage="t-hang"] .task-turn-remedy');
+  const after = page.locator('[data-stage="t-after"] .task-turn-remedy');
+  await hang.waitFor();
+  await receiveApproval(hang);
+  documentMode = "hang";
+  const hangStarted = Date.now();
+  await hang.locator("button", { hasText: "放开回合占位" }).click();
+  await after.getByRole("button", { name: "申请人工授权", exact: true }).click();
+  await hang.locator(".task-turn-remedy__result").getByRole("button", { name: "重新加载页面", exact: true }).waitFor({ timeout: 15_000 });
+  assert.ok(Date.now() - hangStarted < 15_000, "换凭据必须有界放弃");
+  assert.ok(hungDocuments.length >= 1, "台子前提:取文档那一下确实挂住了");
+  assert.equal(hung.length, 1, "没换到新凭据就不重发");
+  await after.getByRole("textbox", { name: "人工授权申请", exact: true }).waitFor({ timeout: 5_000 });
+  assert.equal(approvals.at(-1), "approval-token-t-hang", "排在后面的那一下在放弃之后照常发出");
+  for (const route of hungDocuments) await route.abort().catch(() => {});
+
   await page.goto(`${fixture}?task=t-denied-approval`);
   const deniedApproval = page.locator('[data-stage="t-denied-approval"] .task-turn-remedy');
   await deniedApproval.waitFor();
@@ -208,7 +239,7 @@ try {
   assert.match(await deniedApproval.getByRole("status").innerText(), /页面凭据/);
   assert.equal(await deniedApproval.getByRole("textbox", { name: "人工授权申请", exact: true }).count(), 0);
 
-  console.log("turn remedy: 读不准的记录照实说、没恢复时开关与下一步都留着、凭据按响应头轮换(业务拒绝之后照样按得动)、凭据过期自己换一份重发、换了还被拒才给重新加载入口 ✔");
+  console.log("turn remedy: 读不准的记录照实说、没恢复时开关与下一步都留着、凭据按响应头轮换(业务拒绝之后照样按得动)、凭据过期自己换一份重发、换了还被拒才给重新加载入口、换凭据挂住有界放弃且不堵后面的动作 ✔");
 } finally {
   await browser?.close();
   await web.close();

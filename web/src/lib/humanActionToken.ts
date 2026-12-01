@@ -31,10 +31,21 @@ function fromDocument(doc: Document | undefined = typeof document === "undefined
   return meta?.getAttribute("content")?.trim() || null;
 }
 
+/**
+ * 换一份凭据最多等多久。它跑在全页共用的那条队里,挂住一次后面每个真人动作都跟着等 ——
+ * 所以必须有界:到点就放弃,把原来那条 403 交给页面(它带着「重新加载页面」入口)。
+ */
+const REFRESH_TIMEOUT_MS = 5_000;
+
 /** 重新取一份页面文档,换上它带的那份凭据。取不到就保持原样,让那条 403 原样交给页面。 */
 async function refreshFromServer(): Promise<boolean> {
+  // 时限盖住取文档和读正文两段:响应头到了、正文迟迟不完的连接同样会挂住队列。
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REFRESH_TIMEOUT_MS);
   try {
-    const response = await fetch(import.meta.env.BASE_URL, { cache: "no-store", headers: { accept: "text/html" } });
+    const response = await fetch(import.meta.env.BASE_URL, {
+      cache: "no-store", headers: { accept: "text/html" }, signal: abort.signal,
+    });
     if (!response.ok) return false;
     const token = fromDocument(new DOMParser().parseFromString(await response.text(), "text/html"));
     if (!token) return false;
@@ -42,6 +53,8 @@ async function refreshFromServer(): Promise<boolean> {
     return true;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
