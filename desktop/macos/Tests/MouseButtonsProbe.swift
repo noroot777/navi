@@ -37,8 +37,9 @@ func runMouseButtonsProbe(_ app: NSApplication, spin: (TimeInterval) -> Void) {
   }
   webView.loadHTMLString("""
     <style>body{margin:0}#row{position:absolute;inset:0}</style><div id="row"></div>
-    <script>window.seen=[];for(const type of ['pointerdown','pointermove','pointerup'])
-    document.addEventListener(type,event=>{const entry=type+':'+event.buttons;if(seen.at(-1)!==entry)seen.push(entry)});</script>
+    <script>window.seen=[];window.clicks=0;for(const type of ['pointerdown','pointermove','pointerup'])
+    document.addEventListener(type,event=>{const entry=type+':'+event.buttons;if(seen.at(-1)!==entry)seen.push(entry)});
+    for(const type of ['click','auxclick'])document.addEventListener(type,()=>clicks++);</script>
     """, baseURL: nil)
   let deadline = Date().addingTimeInterval(5)
   while js("document.readyState") != "complete" && Date() < deadline { spin(0.01) }
@@ -49,8 +50,10 @@ func runMouseButtonsProbe(_ app: NSApplication, spin: (TimeInterval) -> Void) {
       eventNumber: number, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)!
   }
 
-  func drag(_ round: Int) {
-    _ = js("seen=[]")
+  // 一次完整拖动：页面收到成对的 pointerdown / pointerup、一次点击。`released`：这次按下之前 WebKit
+  // 还记着别的键按着，先收到替它补的那次松开（pointerup:0），连同那个手势迟到的一次点击。
+  func drag(_ round: Int, released: Bool = false) {
+    _ = js("seen=[];clicks=0")
     leftHeld = true
     app.sendEvent(event(.leftMouseDown, y: 150, number: 100 + round))
     require(NSEvent.pressedMouseButtons == 1, "round \(round): only the button of this gesture counts: \(NSEvent.pressedMouseButtons)")
@@ -58,10 +61,11 @@ func runMouseButtonsProbe(_ app: NSApplication, spin: (TimeInterval) -> Void) {
     leftHeld = false
     app.sendEvent(event(.leftMouseUp, y: 120, number: 100 + round))
     require(NSEvent.pressedMouseButtons == 0, "round \(round): release clears the button")
-    let expected = "pointerdown:1,pointermove:1,pointerup:0"
+    let expected = (released ? "pointerup:0," : "") + "pointerdown:1,pointermove:1,pointerup:0"
     let deadline = Date().addingTimeInterval(5)
     while js("seen.join(',')") != expected && Date() < deadline { spin(0.01) }
     require(js("seen.join(',')") == expected, "round \(round): stuck system buttons stay out of pointer events: \(js("seen.join(',')"))")
+    require(js("clicks") == (released ? "2" : "1"), "round \(round): the drag's own click plus the late one: \(js("clicks"))")
   }
   // NSEvent.mouseEvent 造不出中键（buttonNumber 恒为 0），借 CGEvent 指定按键。
   func middle(_ type: CGEventType) -> NSEvent {
@@ -72,30 +76,29 @@ func runMouseButtonsProbe(_ app: NSApplication, spin: (TimeInterval) -> Void) {
   drag(0)
   drag(1)
 
-  // app 收到过中键按下，松开丢了，系统那边也跟着卡住：交集滤不掉，下一次指针移动作废这份记录。
+  // app 收到过中键按下，松开丢了，系统那边也跟着卡住；光标停着直接按下拖：这次按下就是新手势，旧记录作废。
   app.sendEvent(middle(.otherMouseDown))
   require(MouseButtons.observed == 4, "middle press is recorded: \(MouseButtons.observed)")
-  app.sendEvent(event(.mouseMoved, y: 160, number: 0))
-  require(MouseButtons.observed == 0, "a move with no button held voids the stale record")
   drag(2)
 
-  // 中键按下还进了 WebKit：它自己也记着「按着」，紧接着那一下按下只算 pointermove，但松手的 pointerup:0
-  // 让它复位（同浏览器丢一次松开），之后的手势照常成对 —— 不会一直坏下去。
+  // 中键按下还进了 WebKit，松开没到：它自己也记着「按着」。下一次按下前替它补上松开，这次拖动照样完整。
   app.sendEvent(middle(.otherMouseDown))
   webView.otherMouseDown(with: event(.otherMouseDown, y: 150, number: 300))
-  app.sendEvent(event(.mouseMoved, y: 160, number: 0))
-  _ = js("seen=[]")
-  leftHeld = true
-  app.sendEvent(event(.leftMouseDown, y: 150, number: 301))
-  leftHeld = false
-  app.sendEvent(event(.leftMouseUp, y: 150, number: 301))
-  let resync = Date().addingTimeInterval(5)
-  while !js("seen.join(',')").hasSuffix("pointerup:0") && Date() < resync { spin(0.01) }
-  require(js("seen.join(',')").hasSuffix("pointerup:0"), "WebKit resyncs on the next release: \(js("seen.join(',')"))")
-  drag(3)
+  drag(3, released: true)
   drag(4)
 
-  // 按下后松开被别的跟踪循环吞了：系统那边已经松开，这边的旧记录不再作数，下一次按下顺手清掉它。
+  // 左键的松开被别的跟踪循环吞了（比如拖窗口）：同样先补，再开始这次拖动。
+  leftHeld = true
+  webView.mouseDown(with: event(.leftMouseDown, y: 150, number: 310))
+  leftHeld = false
+  drag(5, released: true)
+
+  // 指针空移时一个键都没按着，悬停时页面看到的 buttons 也是 0。
+  app.sendEvent(middle(.otherMouseDown))
+  app.sendEvent(event(.mouseMoved, y: 160, number: 0))
+  require(MouseButtons.observed == 0, "a move with no button held voids the stale record")
+
+  // 按下后松开被别的跟踪循环吞了：系统那边已经松开，这边的旧记录不再作数，下一次按下作废它。
   leftHeld = true
   MouseButtons.note(event(.leftMouseDown, y: 150, number: 200))
   leftHeld = false

@@ -7,14 +7,18 @@ import ObjectiveC
 /// 认定指针一直按着，之后每一次按下都只发 pointermove。页面里所有靠 pointer 事件的交互
 /// （拖动排序、拖分隔条、点外面关浮层）在 app 里全部失灵，点击（click）却照常，看上去就是「拖不动」。
 ///
-/// 所以这里只让系统状态里**本 app 亲眼收到按下、还没收到松开**的键作数：卡住的键这边从没见过按下，滤掉；
-/// 本 app 漏收了某次松开（按下后被别的跟踪循环吞了），系统那边早已松开，交集同样滤掉。
-/// 漏收松开、系统那边又恰好跟着卡住（远程断线前按过中键）时交集滤不掉，靠 `mouseMoved` 收口：AppKit 只在
-/// 一个键都没按着时发它（按着就发 Dragged），所以它一来，这边记的按键全部作废，不会拖累之后的手势。
+/// 所以这里只让系统状态里**这次手势按下、还没松开**的键作数：卡住的键这边从没见过按下，滤掉；
+/// 本 app 漏收了某次松开（按下后被别的跟踪循环吞了、远程断线），也不拖累之后的手势：
+///  · 每一次按下都是一个新手势，之前记着的键一律作废。「上一个键的松开丢了」和「按着它又按下另一个键」
+///    在事件流里一模一样，分不出来；Navi 的界面不用组合按键，所以按前者处理。WebKit 那一侧由 NaviWebView
+///    在同一时刻替它补上松开。
+///  · 指针空移（`mouseMoved`，AppKit 只在一个键都没按着时发它）时同样作废，悬停时的 buttons 也就是 0。
 /// 系统报「没按着」的键这里也不会凭空加上，所以除了去掉幻影键，WebKit 和 AppKit 看到的与原来一致。
 enum MouseButtons {
   /// 本 app 收到过按下、还没收到松开的键，按位（左键 1、右键 2、中键 4……，同 `pressedMouseButtons`）。
   private(set) static var observed = 0
+  /// 正在替 WebKit 补松开（NaviWebView）：这期间一个键都不算按着，补的那次松开才是真正的 pointerup。
+  private static var releasingHeld = false
   /// 系统那份按键状态。探针里没有真鼠标，换成它自己的回答。
   static var system: () -> Int = { 0 }
   private static var monitor: Any?
@@ -27,7 +31,7 @@ enum MouseButtons {
     let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
     let selector = method_getName(method)
     system = { original(NSEvent.self, selector) }
-    let replacement: @convention(block) (AnyClass) -> Int = { _ in system() & observed }
+    let replacement: @convention(block) (AnyClass) -> Int = { _ in releasingHeld ? 0 : system() & observed }
     method_setImplementation(method, imp_implementationWithBlock(replacement))
 
     // 本地监视器在事件派发之前跑：WebKit 拿这次事件造页面事件时，按位已经更新好了。
@@ -45,12 +49,17 @@ enum MouseButtons {
     let bit = 1 << event.buttonNumber
     switch event.type {
     case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-      // 顺手清掉系统那边早已松开的旧记录：漏收的松开不该留到下回跟一个卡住的键凑成幻影。
-      observed = (observed & system()) | bit
+      observed = bit
     case .leftMouseUp, .rightMouseUp, .otherMouseUp:
       observed &= ~bit
     default:
       break
     }
+  }
+
+  static func releasing(_ body: () -> Void) {
+    releasingHeld = true
+    defer { releasingHeld = false }
+    body()
   }
 }
