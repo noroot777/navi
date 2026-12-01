@@ -4,6 +4,7 @@ import { catchUpAbortKind } from "../lib/catchUp.ts";
 import { useServerEvents } from "../lib/events.ts";
 import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
 import { retroApi } from "./retroApi.ts";
+import { noteRetroStatus } from "./retroModeStore.ts";
 
 // 工作回顾页的数据：勾中那几个项目的事和决策，外加整理进度。
 //
@@ -229,6 +230,7 @@ export function useRetroData(projectIds: readonly string[], query: string, readi
   const readStatus = useCallback(async (signal: AbortSignal): Promise<boolean> => {
     try {
       const next = await retroApi.status(signal);
+      noteRetroStatus(next);
       last.status = next;
       setStatus(next);
       setStatusFailure(null);

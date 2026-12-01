@@ -1,9 +1,11 @@
 import type { AppSettings } from "@navi/shared";
 import { COLOR_THEMES, COMPOSER_SEND_KEYS, DEFAULT_APP_SETTINGS } from "@navi/shared";
+import { RETRO_MODES } from "@navi/shared/retro";
 import { ACCEPT_CLEAN } from "@navi/shared/workflow";
+import { sql } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { MAX_BODY_MB } from "./handoff-body.js";
-import { appSettings } from "./db/schema.js";
+import { appSettings, retroMeta } from "./db/schema.js";
 
 // 加一个全局设置项**只改这一张表**：读取归一、PATCH 校验、报错文案全从这里派生。
 // `satisfies` 保证漏登记一个字段就编译不过 —— 以前三处逐字段 if 是三份得同时想起来改
@@ -98,6 +100,10 @@ const SETTING_SPECS = {
   retroExecutorId: { ok: (v: unknown) => typeof v === "string" && v.length <= 64, hint: "必须是执行器 id（空串 = 跟随默认执行器）" },
   retroModel: { ok: (v: unknown) => typeof v === "string" && v.length <= 160, hint: "必须是不超过 160 字符的模型名（空串 = 跟随执行器）" },
   retroReasoningEffort: { ok: (v: unknown) => typeof v === "string" && v.length <= 32, hint: "必须是不超过 32 字符的思考强度（空串 = 跟随执行器）" },
+  retroMode: {
+    ok: (v: unknown) => typeof v === "string" && (RETRO_MODES as readonly string[]).includes(v),
+    hint: `必须是 ${RETRO_MODES.join(" / ")} 之一（整理新的并补历史 / 只整理新的 / 暂停）`,
+  },
 } satisfies { [K in keyof AppSettings]: { ok: (v: unknown) => boolean; hint: string } };
 
 // 上面两项对 PATCH 永远说不,但读取仍要认得住盘里的值 —— 所以读侧另有一份校验。
@@ -193,10 +199,25 @@ export async function writeAppSettingsPatch(
       .values({ key, value: encoded })
       .onConflictDoUpdate({ target: appSettings.key, set: { value: encoded } });
   }
+  // 整理档位带修订号（见 shared/src/retro.ts 的 modeRevision）：跟档位落在同一个事务里，读的一侧也一起读，
+  // 读到的档位和修订号永远是同一刻的。调用方给的是事务时才成立，所以两条写路都包在事务里。
+  if (patch.retroMode !== undefined) {
+    await connection.insert(retroMeta).values({ key: "mode_revision", value: "1" })
+      .onConflictDoUpdate({ target: retroMeta.key, set: { value: sql`CAST(${retroMeta.value} AS INTEGER) + 1` } });
+  }
 }
 
 export async function patchAppSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-  await writeAppSettingsPatch(patch, db);
+  await db.transaction((tx) => writeAppSettingsPatch(patch, tx));
+  await afterAppSettingsWrite(patch);
+  return getAppSettings();
+}
+
+/**
+ * 实例面设置写进库之后跟着要做的事。patchAppSettings 走这里，自用模式下带着接力目标机的那一笔（要在事务里一起
+ * 收走对端 key，auth/personal-settings.ts）也在事务之后走这里：那一笔里顺带改的别的设置一样要生效。
+ */
+export async function afterAppSettingsWrite(patch: Partial<AppSettings>): Promise<void> {
   if (patch.claudeModelRefreshHours !== undefined || patch.claudeCustomModelIds !== undefined) {
     const { resetClaudeModelCatalogCache } = await import("./executors/model-probe.js");
     resetClaudeModelCatalogCache();
@@ -204,5 +225,6 @@ export async function patchAppSettings(patch: Partial<AppSettings>): Promise<App
   // 无条件失效,不按 key 挑:挑就得在这里再维护一份「哪些键进了那份缓存」的清单,
   // 而漏一个的表现是「改了不生效」——最难查的那一类。这条路每天走不了几次。
   if (Object.keys(patch).length) await invalidateInstanceCache();
-  return getAppSettings();
+  // 整理档位改完立即生效：每一步都现读设置，这里只负责叫醒（从暂停切回来）、让页面重读状态和档位。
+  if (patch.retroMode !== undefined) (await import("./retro/worker.js")).retroModeChanged();
 }
