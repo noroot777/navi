@@ -232,10 +232,12 @@ export function mountTaskMemoRoutes(api: Hono): void {
     if (fields.todo !== undefined) updated.todo = fields.todo;
     // 「改完至少剩一样内容」也得对着**写入那一刻**的行判,所以放进同一条 UPDATE 的 WHERE:
     // 给了非空的那一样就不用再看;给了空的,就要求没给的那一列在库里此刻非空。
+    // 正文、附件都没动(只勾待办)就**没有这道判据**:内容原样留着,行在就是有内容的 ——
+    // 否则落到最后那个 `ne(body, "")` 上,只贴了图的那条待办勾不掉、也改不回普通备忘。
     const bodyLeft = fields.body ?? null;
     const filesLeft = fields.attachments?.length ?? null;
     if (bodyLeft === "" && filesLeft === 0) return c.json({ error: EMPTY_MEMO }, 400);
-    const keepsContent = bodyLeft || filesLeft
+    const keepsContent = !contentChanged || bodyLeft || filesLeft
       ? undefined
       : bodyLeft === "" ? isNotNull(taskMemos.attachments) : ne(taskMemos.body, "");
     // 回执必须以**真的改到了那一行**为准,不能拿请求开始时读到的 `existing` 拼一个成功

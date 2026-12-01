@@ -310,6 +310,22 @@ for (const id of ["t1", "t2"]) {
   // 改正文时顺手不给 todo，待办那一列原样留着。
   assert.equal((await patch(`/tasks/t2/memos/${todo.body.id}`, { body: "改了字" })).body.todo, "done");
 
+  // 只贴了图（正文空）的那条待办：勾掉、勾回、改回普通备忘都只动 todo，不受「至少剩一样
+  // 内容」管 —— 那道判据只在这一改动了正文或附件时才有意义（独立审查第 1 轮第 1 条）。
+  const shot = join(UPLOADS_DIR, "AbCdEfGhIjKl-todo.png");
+  const imageTodo = await post("/tasks/t2/memos", { body: "", attachments: [shot], todo: "open" });
+  assert.equal(imageTodo.status, 201);
+  for (const next of ["done", "open", null, "open"]) {
+    const toggled = await patch(`/tasks/t2/memos/${imageTodo.body.id}`, { todo: next });
+    assert.equal(toggled.status, 200, `只贴图的待办改成 ${next}：${JSON.stringify(toggled.body)}`);
+    assert.equal(toggled.body.todo, next);
+    assert.deepEqual(toggled.body.attachments, [shot], "勾一下不碰附件");
+  }
+  assert.equal((await listOpen()).find((row) => row.memoId === imageTodo.body.id)?.text, "[图片]");
+  // 勾的时候这条已经被删了：照旧是 404，不是 200。
+  assert.equal((await call(`/tasks/t2/memos/${imageTodo.body.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await patch(`/tasks/t2/memos/${imageTodo.body.id}`, { todo: "done" })).status, 404);
+
   for (const id of [plain.body.id, todo.body.id]) {
     assert.equal((await call(`/tasks/t2/memos/${id}`, { method: "DELETE" })).status, 200);
   }
