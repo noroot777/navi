@@ -300,6 +300,7 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
             : data.statusError && data.status ? `整理进度没刷新上：${data.statusError}` : null}
           fetching={fetching?.title ?? null}
           onSettings={onSettings}
+          notify={notify}
           picker={{ projects: projectRefs, currentId: currentProjectId, picked, followsCurrent, onPick: pick }}
         />
         <article className="retro-sheet">

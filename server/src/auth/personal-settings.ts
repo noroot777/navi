@@ -13,8 +13,8 @@ import { and, eq } from "drizzle-orm";
 import type { AppSettings } from "@navi/shared";
 import {
   acceptsSettingValue,
+  afterAppSettingsWrite,
   getAppSettings,
-  invalidateInstanceCache,
   patchAppSettings,
   writeAppSettingsPatch,
 } from "../app-settings.js";
@@ -107,7 +107,7 @@ export async function patchSettingsFor(actor: Actor, patch: Partial<AppSettings>
       await forgetRemovedPeerKeys(before.handoffTargets, updated.handoffTargets, tx);
       return updated;
     });
-    await invalidateInstanceCache();
+    await afterAppSettingsWrite(patch);
     return next;
   }
   const owner = ownerIdOf(actor);

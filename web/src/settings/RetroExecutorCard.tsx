@@ -5,6 +5,7 @@ import { api } from "../lib/api.ts";
 import { confirmedSettings, settingsWithPending, settingsWritesPending, settingsWritesSettled } from "../lib/settingsSync.ts";
 import { executorProfileFor, parseExecutorValue, registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { useExecutorCatalog } from "../workflow/executorCatalog.ts";
+import { RetroModeRow } from "./RetroModeRow.tsx";
 import "./retro-settings.css";
 
 // 「工作回顾」后台整理用哪个执行器（服务端 retro/model.ts 解析）。选谁干活统一是那颗三段胶囊。
@@ -104,6 +105,7 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
             />
           </div>
         </div>
+        <RetroModeRow settings={settings} loading={loading} readOnly={readOnly} notify={notify} />
       </div>
     </section>
   );

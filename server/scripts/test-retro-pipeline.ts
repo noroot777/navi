@@ -316,5 +316,20 @@ assert.equal((await call("/retro/status")).body.redo.length, 0);
   assert.equal(res.body.events[0].key, "late", "当天最后动过的那件排最前、留在截断的 2000 件里");
 }
 
+// ── 12. 切整理档位：校验、回执带同一刻的修订号 ───────────────────────────────────
+{
+  const put = (body: unknown) => call("/retro/mode", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal((await put({ mode: "off" })).status, 400);
+  const before = (await call("/retro/status")).body;
+  const paused = await put({ mode: "paused" });
+  assert.equal(paused.status, 200);
+  assert.equal(paused.body.mode, "paused");
+  assert.equal(paused.body.modeRevision, before.modeRevision + 1, "回执里的修订号就是这一次改档");
+  const back = await put({ mode: "all" });
+  assert.equal(back.body.mode, "all");
+  assert.equal(back.body.modeRevision, before.modeRevision + 2);
+  await retroSettled();
+}
+
 console.log("✓ test-retro-pipeline 全部通过");
 process.exit(0);

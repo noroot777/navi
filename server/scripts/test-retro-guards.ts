@@ -8,13 +8,16 @@
 //  · 重整作业落库、分阶段：中途失败续跑不再清第二遍，前面建好的留着；
 //  · 补历史补到头，不截在两个月；
 //  · 前面排着的任务还在跑，后面空闲的任务照样轮得到；
-//  · 删项目连工作回顾一起收掉，孤儿脏日子不再拿去调模型。
+//  · 删项目连工作回顾一起收掉，孤儿脏日子不再拿去调模型；
+//  · 三档开关：只整理新的停补历史、暂停什么都不自动跑（连「先处理掉」也不认）、重整照做；切档立即生效，
+//    正在跑的那一批不强停、状态说得清做完就停；暂停期间结算的回合切回来照常整理；收口（零个回合）时状态也说得出
+//    在跑；带着接力目标机一起写的那一笔里切档也立即生效。
 //
 // 跑：npx tsx server/scripts/test-retro-guards.ts
 import assert from "node:assert/strict";
-import { localDay } from "@navi/shared/retro";
+import { localDay, type RetroMode, type RetroStatus } from "@navi/shared/retro";
 import {
-  addProject, addTask, addTurn, advance, consolidated, dayEvent, db, iso, item, ledger, local, long, prompts, reply, schema,
+  addProject, addTask, addTurn, advance, consolidated, dayEvent, db, iso, item, ledger, local, long, prompts, replies, reply, schema,
   setClock, stepJson, worker, writeTranscript,
 } from "./retro-fixture.js";
 
@@ -139,11 +142,11 @@ setClock(50, 10, 22);
 assert.equal((await retroStatus(new Set(["p1"]))).pending, 0, "别人项目排着的不数");
 assert.equal((await retroStatus(null)).pending, 1);
 const before = prompts.length;
-requestRetroFlush(new Set(["p1"]));
+await requestRetroFlush(new Set(["p1"]));
 await retroSettled();
 assert.equal(prompts.length, before, "催不动看不见的项目");
 reply("不是 JSON", "还不是");
-requestRetroFlush(new Set(["p2"]));
+await requestRetroFlush(new Set(["p2"]));
 await retroSettled();
 assert.equal((await ledger())[`turn:sb:${iso(50, 10, 20)}`], "failed");
 assert.equal((await retroStatus(new Set(["p1"]))).lastError, null, "别人项目的失败原因不回");
@@ -200,6 +203,109 @@ await deleteProjectRetro("p2");
 assert.equal((await db.select().from(retroUnits).where(eq(retroUnits.projectId, "p2"))).length, 0);
 await db.insert(retroDays).values({ projectId: "ghost", day: day(40), dirty: true, consolidatedAt: null });
 assert.equal((await dirtyDays(day(60))).some((d) => d.projectId === "ghost"), false, "项目不在了的脏日子不收");
+
+// ── 三档开关 ─────────────────────────────────────────────────────────────────
+const { patchAppSettings } = await import("../src/app-settings.js");
+const setMode = async (retroMode: RetroMode) => { await patchAppSettings({ retroMode }); await retroSettled(); };
+const meta = async (key: string) => (await db.select().from(retroMeta).where(eq(retroMeta.key, key))).at(0)?.value;
+const p1 = new Set(["p1"]);
+const skip = JSON.stringify({ skip: true });
+const july = (d: number, m: number) => new Date(2026, 6, d, 10, m).toISOString();
+replies.length = 0; // 前面几段排了、没轮到模型的回复（正文里没那个时段的回合不送模型）
+await db.delete(sessionTurns).where(eq(sessionTurns.taskId, "b1")); // 这一段只看 p1，别让 b1 那几个回合插队
+await db.update(retroDays).set({ dirty: false });
+await setMeta("daily_ran_on", "9999-12-31");
+RETRO_TIMING.backfillGapMs = 0;
+assert.equal((await retroStatus(p1)).mode, "all", "出厂是整理新的并补历史");
+assert.equal((await retroStatus(p1)).modeRevision, 0, "没改过档");
+await addTurn("a1", "s-old", july(2, 0), july(2, 5), "七月初的备份方案", long("先按天备份"));
+await addTurn("a1", "s-old", july(3, 0), july(3, 5), "备份改到夜里跑", long("改好了"));
+assert.equal((await retroStatus(p1)).backlog, 2);
+
+// 补历史补到一半切到「只整理新的」：这一批不强停，状态说得清做完就停；下一步不再补。
+let midway = null as RetroStatus | null;
+reply(async () => {
+  await patchAppSettings({ retroMode: "live" });
+  midway = await retroStatus(p1);
+  return skip;
+});
+assert.equal(await retroStep(), "backfill");
+await retroSettled();
+assert.equal(midway?.mode, "live");
+assert.equal(midway?.working, 1, "还在跑");
+assert.equal(midway?.activity, "backfill");
+assert.equal(midway?.stopping, true, "说得清这一批做完就停");
+let st = await retroStatus(p1);
+assert.equal(st.backlog, 1, "跑着的那一批照常做完");
+assert.equal(st.stopping, false);
+assert.equal(st.activity, null, "跑完就空闲");
+assert.equal(await retroStep(), "idle", "只整理新的：补历史停下");
+assert.equal((await retroStatus(p1)).backlog, 1);
+
+// 只整理新的：新回合、每日收口照做。
+await addTurn("a1", "s1", iso(53, 9, 0), iso(53, 9, 1), "备份改成每小时一次", long("改好了"));
+setClock(53, 9, 10);
+reply(skip);
+assert.equal(await retroStep(), "live", "新回合照常整理");
+await setMeta("daily_ran_on", day(52));
+assert.equal(await retroStep(), "daily", "每日收口照做");
+assert.equal(await meta("daily_ran_on"), day(53));
+assert.equal(await retroStep(), "idle");
+
+// 暂停：新回合、每日收口、补历史、打开页面时的「先处理掉」都不跑。
+const revBeforePause = (await retroStatus(p1)).modeRevision;
+await setMode("paused");
+assert.equal((await retroStatus(p1)).modeRevision, revBeforePause + 1, "改一次档修订号加一");
+await addTurn("a1", "s1", iso(53, 10, 0), iso(53, 10, 1), "暂停期间又说了一句", long("又改了"));
+setClock(54, 10, 10);
+await setMeta("daily_ran_on", day(53));
+const beforePause = prompts.length;
+assert.equal(await retroStep(), "idle", "暂停：什么都不自动跑");
+await requestRetroFlush(p1);
+await retroSettled();
+assert.equal(prompts.length, beforePause, "先处理掉也不认");
+st = await retroStatus(p1);
+assert.equal(st.mode, "paused");
+assert.equal(st.pending, 1, "暂停期间结算的回合照样记着没整理");
+assert.equal(st.backlog, 1);
+assert.equal(await meta("daily_ran_on"), day(53), "每日收口没跑");
+
+// 暂停时用户点「重新整理这一天」照做；收口那一步一个回合都不数，状态照样说得出在跑。
+let closing = null as RetroStatus | null;
+reply(stepJson([item("new1", day(52), { title: "重整七" })]));
+reply(async (prompt) => {
+  closing = await retroStatus(p1);
+  return consolidated((prompt.match(/"ref": "E\d+"/g) ?? []).map((ref) => dayEvent(ref.slice(8, -1))));
+});
+await requestRetroRedo("p1", day(52));
+await retroSettled();
+assert.equal((await db.select().from(retroRedo)).length, 0, "重整做完了");
+assert.equal((await ledger())[`turn:s1:${iso(52, 8, 5)}`], "done", "那天的回合重新整理过");
+assert.equal(prompts.length, beforePause + 2, "只做了重整和它的收口，别的没顺手跑");
+assert.equal(closing?.working, 0);
+assert.equal(closing?.activity, "redo", "收口时说得出在跑");
+assert.equal(closing?.stopping, false, "重整是用户点的，暂停也不算该停的活");
+assert.equal((await retroStatus(p1)).pending, 1);
+
+// 切回来立即叫醒，不等下一圈：暂停期间的回合照常整理，每日收口补上；只整理新的，所以历史还停着。
+// 走的是带着接力目标机的那一笔（自用模式下它在事务里自己写库），切档照样立即生效。
+const { patchSettingsFor } = await import("../src/auth/personal-settings.js");
+const { SINGLE_ACTOR } = await import("../src/auth/context.js");
+reply(skip);
+const revBeforeHandoff = (await retroStatus(p1)).modeRevision;
+await patchSettingsFor(SINGLE_ACTOR, { handoffTargets: [], retroMode: "live" });
+assert.equal((await retroStatus(p1)).modeRevision, revBeforeHandoff + 1, "事务里写的那一笔也加修订号");
+await retroSettled();
+assert.equal((await ledger())[`turn:s1:${iso(53, 10, 0)}`], "skipped", "暂停期间结算的回合恢复后照常整理");
+assert.equal(await meta("daily_ran_on"), day(54), "每日收口补上了");
+st = await retroStatus(p1);
+assert.equal(st.pending, 0);
+assert.equal(st.backlog, 1);
+reply(skip);
+await setMode("all");
+assert.equal((await retroStatus(p1)).backlog, 0, "切回补历史接着补");
+assert.equal(replies.length, 0, "排的回复都用掉了");
+RETRO_TIMING.backfillGapMs = Number.POSITIVE_INFINITY;
 
 console.log("✓ test-retro-guards 全部通过");
 process.exit(0);
