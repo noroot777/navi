@@ -18,6 +18,7 @@ export type SettingsSection =
   | "users"
   | "account"
   | "defaults"
+  | "shortcuts"
   | "feishu"
   | "runtime-log";
 
@@ -48,6 +49,7 @@ export const SYSTEM_NAV: readonly NavItem[] = [
   { id: "users", label: "用户", requires: "multiAdmin" },
   { id: "account", label: "我的账号", requires: "multi" },
   { id: "defaults", label: "默认规则" },
+  { id: "shortcuts", label: "快捷键" },
   { id: "runtime-log", label: "运行日志", requires: "admin" },
 ];
 

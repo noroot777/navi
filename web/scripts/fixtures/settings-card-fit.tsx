@@ -21,6 +21,7 @@ import "../../src/settings/executors-settings.css";
 import { AuthContext } from "../../src/auth/authContext.ts";
 import { ProjectSettingsPanel } from "../../src/settings/ProjectSettingsPanel.tsx";
 import { AgentProfilesSection } from "../../src/settings/AgentProfilesSection.tsx";
+import { ComposerSendKeyCard } from "../../src/settings/ComposerSendKeyCard.tsx";
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -69,6 +70,8 @@ window.fetch = async (input: RequestInfo | URL): Promise<Response> => {
   if (pathname === "/api/projects/check") return reply({ exists: true, isRepo: true, dirty: false, branch: "main" });
   if (pathname === "/api/workflows") return reply([]);
   if (pathname.endsWith("/git")) return reply(gitConfig);
+  // 发送键那张卡：下拉里得是最长的那一档选项名，才撑得出「下拉伸出卡片」那类毛病。
+  if (pathname === "/api/settings") return reply({ composerSendKey: "enter" });
   return reply({});
 };
 
@@ -122,6 +125,8 @@ function Fixture() {
     <AuthContext.Provider value={{ state: authState, refresh: async () => {} }}>
       {/* 卡片宽度跟着这个容器走：测试改视口宽度，卡片就跟着窄下去。 */}
       <main className="settings-main" style={{ width: "min(880px, calc(100% - 32px))", margin: "24px auto" }}>
+        {/* 行尾下拉 + 一大段说明：说明把行挤窄之后，下拉得自己省略，而不是伸出卡片被裁掉。 */}
+        <ComposerSendKeyCard loading={false} onChange={async () => {}} />
         <ProjectSettingsPanel project={current} onUpdated={setCurrent} onDeleted={() => {}} notify={notify} />
         <AgentProfilesSection
           profiles={profiles}

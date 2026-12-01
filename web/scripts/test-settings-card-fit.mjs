@@ -31,6 +31,23 @@ try {
   // ① 自定义脚本这一档：三段说明直接挂在卡片上，卡片自己不带内边距。
   await assertCardsFit(page, WIDTHS, "项目设置（自定义脚本）+ 执行器 Profile");
 
+  // ①' 行尾下拉不许伸出卡片：下拉的根是 div，曾被 `.settings-row > div` 设成 grid，触发器
+  // 收不窄，选项名多长它就多宽，越过卡片右边被裁掉（尖角和省略号一起看不见）。文字体检看
+  // 不出这一类 —— 字落在触发器自己那段 overflow 里，没被「裁」—— 所以直接量盒子。
+  await page.getByRole("button", { name: "输入框发送键" }).waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-settings-anchor="send-key"] .ui-select-trigger')?.textContent?.includes("回车直接发送"));
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 1000 });
+    await layoutSettled(page, width);
+    const overflow = await page.evaluate(() => [...document.querySelectorAll(".settings-row > .ui-dropdown")].map((dropdown) => {
+      const card = dropdown.closest(".settings-card").getBoundingClientRect();
+      const trigger = dropdown.querySelector(".ui-select-trigger").getBoundingClientRect();
+      const box = dropdown.getBoundingClientRect();
+      return { label: dropdown.querySelector(".ui-select-trigger").getAttribute("aria-label"), past: Math.round(trigger.right - card.right), spill: Math.round(trigger.width - box.width) };
+    }).filter((entry) => entry.past > -8 || entry.spill > 0));
+    assert.deepEqual(overflow, [], `${width}px 下行尾下拉伸出了卡片或自己的格子：${JSON.stringify(overflow)}`);
+  }
+
   // ② 换到「选择服务」：卡片里换成整块服务面板，说明段跟着换了一层容器。
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole("radio", { name: "选择服务", exact: true }).click();

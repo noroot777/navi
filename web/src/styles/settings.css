@@ -214,8 +214,12 @@
   font-size: var(--t-xs);
 }
 
-/* 行尾的下拉（components/Select.tsx 的表单档）：宽度跟着选中项走，太长时省略，不把左边的说明挤没。 */
+/* 行尾的下拉（components/Select.tsx 的表单档）：宽度跟着选中项走，太长时省略，不把左边的说明挤没。
+   display 要压回 block：下拉的根也是 div，会被上面 `.settings-row > div` 设成 grid —— grid 子项的
+   最小宽度默认取内容的 min-content，触发器里那段不换行的选项名就把它撑到原文那么宽，下拉越过
+   max-width 伸出卡片，被卡片的 overflow 裁掉右半截（尖角和省略号一起看不见）。 */
 .settings-row > .ui-dropdown {
+  display: block;
   flex: 0 1 auto;
   min-width: 140px;
   max-width: 320px;

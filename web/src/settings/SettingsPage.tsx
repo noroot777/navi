@@ -7,6 +7,7 @@ import {
   ArrowsLeftRight,
   ChatTeardropDots,
   FolderSimple,
+  Keyboard,
   PlugsConnected,
   Pulse,
   Robot,
@@ -33,6 +34,7 @@ import { UsersSettings } from "./UsersSettings.tsx";
 import { WorkflowsSettings } from "./WorkflowsSettings.tsx";
 import { ReviewerProfilesSettings } from "./ReviewerProfilesSettings.tsx";
 import { RuntimeLogSettings } from "./RuntimeLogSettings.tsx";
+import { ShortcutsSettings } from "./ShortcutsSettings.tsx";
 import { useAuth } from "../auth/authContext.ts";
 import {
   PROJECT_NAV,
@@ -65,6 +67,7 @@ const NAV_ICONS: Record<SettingsSection, ComponentType<{ size?: number; "aria-hi
   users: UsersThree,
   account: UserCircle,
   defaults: SlidersHorizontal,
+  shortcuts: Keyboard,
   feishu: ChatTeardropDots,
   "runtime-log": Pulse,
 };
@@ -208,6 +211,7 @@ export function SettingsPage({
           {section === "users" && <UsersSettings notify={notify} onAccount={() => onSection("account")} />}
           {section === "account" && <AccountSettings notify={notify} />}
           {section === "defaults" && <DefaultsSettings notify={notify} onOpen={onSection} />}
+          {section === "shortcuts" && <ShortcutsSettings />}
           {section === "feishu" && <FeishuSettings notify={notify} onOpen={onSection} />}
           {section === "runtime-log" && <RuntimeLogSettings notify={notify} />}
           {section === "project" && project && (

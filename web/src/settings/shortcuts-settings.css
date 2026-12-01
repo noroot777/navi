@@ -1,0 +1,41 @@
+/* 设置 → 快捷键（ShortcutsSettings.tsx）。一组一张卡，宽屏两列；行比 .settings-row 矮 ——
+   这里每行只有「做什么 + 按哪几颗」，没有说明文字要托。 */
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  align-items: start;
+  gap: 28px 24px;
+}
+
+.shortcuts-grid > .settings-section { margin-top: 0; }
+
+.shortcuts-card { margin: 0; }
+
+.shortcuts-card > div {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 16px;
+  font-size: var(--t-sm);
+}
+
+.shortcuts-card > div:last-child { border-bottom: 0; }
+
+.shortcuts-card dd {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin: 0 0 0 auto;
+}
+
+.shortcuts-card kbd {
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--overlay);
+  color: var(--muted);
+  font: var(--w-regular) var(--t-xs)/1.5 var(--font-mono);
+  text-align: center;
+}

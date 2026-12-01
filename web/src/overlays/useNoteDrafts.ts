@@ -291,14 +291,22 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    // 读列表要走一个网络往返，面板却一挂上就能写（按 N 打开时光标已经在正文里）。所以回包
+    // 只能**补全**，不能回滚这期间已经发生的事：草稿被写过就留着，这期间存出来的行也留着
+    // （否则刚建出来的那条从 rows 里消失，serverCopy 判它「已不在」，再也存不动）。
+    const draftBefore = draftRef.current;
+    const rowsBefore = new Set(rowsRef.current);
     void api.notes(projectId).then((notes) => {
       if (!alive) return;
-      const nextRows = ordered(notes);
+      const local = rowsRef.current.filter((note) => !rowsBefore.has(note));
+      const nextRows = ordered([...local, ...notes.filter((note) => !local.some((row) => row.id === note.id))]);
+      writeRows(() => nextRows);
+      // 用户已经动过草稿：开在哪一条、编辑还是预览、在途的保存，都由他刚才那几下说了算。
+      if (draftRef.current !== draftBefore) return;
       const startNew = initialNoteId === "__new__";
       const first = startNew
         ? null
         : (initialNoteId ? nextRows.find((note) => note.id === initialNoteId) : undefined) ?? nextRows[0] ?? null;
-      writeRows(() => nextRows);
       writeDraft(() => first ? draftOf(first) : emptyDraft());
       writePendingDelete(null);
       setSaving(null);

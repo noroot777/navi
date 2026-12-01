@@ -23,7 +23,8 @@ function Navi() {
       {open && (
         <NotesPanel
           project={project}
-          initialNoteId={null}
+          // `?note=__new__` 照着按 N 那条路开：一挂上就是空白新草稿（test-notes-load-race）。
+          initialNoteId={new URLSearchParams(location.search).get("note")}
           onClose={() => { setOpen(false); add("面板已关闭"); }}
           onTask={(taskId: string) => add(`打开任务 ${taskId}`)}
           onConvert={(draft: NoteTaskDraft) => add(`转任务：${draft.attachments.join(",")}`)}

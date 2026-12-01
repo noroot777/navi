@@ -1,43 +1,20 @@
 // 新建卡片上那颗「?」：快捷键帮助。原来面板底下那行小字（/ 调用技能 · @ 引用项目文件 · 回车创建）
-// 收进这里「输入」一组，其余是全应用现有的键位。键名从各自的单点取（发送键设置、G 一族、
-// Inspector 的 I 前缀、输入导航的 Q），改了那边这里跟着变，不会写着一个按不出来的键。
+// 收进这里「输入」一组，其余是全应用现有的键位。表本身在 workspace/shortcutCatalog.ts，
+// 「设置 → 快捷键」读的是同一份。
 // ⌘/（Ctrl+/）在卡片挂着时也能开合它。
 import { useEffect, useState } from "react";
 import { Question } from "@phosphor-icons/react";
-import { CONVERSATION_INPUTS_SHORTCUT } from "../components/conversationInputNav.ts";
-import { INSPECTOR_SHORTCUT_PREFIX } from "../inspector/shortcuts.ts";
 import { useComposerSendKey } from "../lib/useComposerSendKey.ts";
-import { GO_CHORD_KEYS, GO_CHORD_PREFIX } from "../workspace/goChord.ts";
-import { NEW_NOTE_SHORTCUT, workspaceModifierLabel } from "../workspace/useWorkspaceShortcuts.ts";
+import { shortcutGroups } from "../workspace/shortcutCatalog.ts";
+import { workspaceModifierLabel } from "../workspace/useWorkspaceShortcuts.ts";
 import { ComposerPopover } from "./ComposerPopover.tsx";
-
-type Row = [what: string, ...keys: string[]];
-
-function useGroups(): [string, Row[]][] {
-  const sendKey = useComposerSendKey();
-  const mac = workspaceModifierLabel() === "Cmd";
-  const mod = (key: string) => (mac ? `⌘${key}` : `Ctrl ${key}`);
-  const enter = sendKey === "enter";
-  const go = (key: string): string[] => [GO_CHORD_PREFIX.toUpperCase(), key.toUpperCase()];
-  return [
-    ["输入", [
-      ["调用技能", "/"],
-      ["叫人，或引用文件", "@"],
-      ["换行", enter ? "⇧↵" : "↵"],
-      ["创建并运行", enter ? "↵" : mod("↵")],
-    ]],
-    ["任务", [["新建任务", "C"], ["随手记", NEW_NOTE_SHORTCUT.toUpperCase()], ["运行", "⇧R"], ["上一条 / 下一条", "K", "J"], ["任务列表", "F"]]],
-    ["跳转", [["全局跳转", mod("K")], ["我说过的话", "R"], ["任务模式", ...go(GO_CHORD_KEYS.taskMode)], ["设置", ...go(GO_CHORD_KEYS.settings)],
-      ["常用命令", ...go(GO_CHORD_KEYS.commands)], ["终端", ...go(GO_CHORD_KEYS.terminal)], ["工作回顾", ...go(GO_CHORD_KEYS.retro)]]],
-    ["面板", [["右侧面板", INSPECTOR_SHORTCUT_PREFIX.toUpperCase(), "字母"], ["会话输入导航", CONVERSATION_INPUTS_SHORTCUT.toUpperCase()],
-      ["关闭", "Esc"], ["快捷键", mod("/")]]],
-  ];
-}
 
 export function ComposerShortcutHelp() {
   const [open, setOpen] = useState(false);
-  const groups = useGroups();
-  const shortcut = workspaceModifierLabel() === "Cmd" ? "⌘/" : "Ctrl /";
+  const sendKey = useComposerSendKey();
+  const mac = workspaceModifierLabel() === "Cmd";
+  const groups = shortcutGroups({ sendKey, mac, variant: "popover" });
+  const shortcut = mac ? "⌘/" : "Ctrl /";
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key !== "/" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;

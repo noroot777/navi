@@ -11,7 +11,26 @@ export type InspectorShortcutKey = "i" | "f" | "a" | "g" | "w" | "r" | "e" | "s"
 export const INSPECTOR_SHORTCUT_PREFIX = "i";
 export const INSPECTOR_SHORTCUT_TIMEOUT_MS = KEY_CHORD_TIMEOUT_MS;
 
-const SHORTCUT_KEYS = new Set<InspectorShortcutKey>(["i", "f", "a", "g", "w", "r", "e", "s", "c", "p", "t", "m", "b", "d"]);
+// 每一键对应哪一格面板，给「设置 → 快捷键」逐格列出来用（workspace/shortcutCatalog.ts）。
+// 用 Record 是要类型替我们点名：上面多一个键、这里没写名字，就编译不过。
+export const INSPECTOR_SHORTCUT_TITLES: Record<InspectorShortcutKey, string> = {
+  i: "信息",
+  f: "文件",
+  a: "生成物",
+  g: "改动",
+  s: "子智能体",
+  d: "子任务",
+  b: "备忘",
+  c: "侧聊",
+  w: "工作流",
+  r: "审议",
+  p: "预览指正",
+  m: "哨兵",
+  e: "执行者",
+  t: "时间轴",
+};
+
+const SHORTCUT_KEYS = new Set(Object.keys(INSPECTOR_SHORTCUT_TITLES) as InspectorShortcutKey[]);
 
 export function inspectorShortcutLabel(key: InspectorShortcutKey): string {
   return `${INSPECTOR_SHORTCUT_PREFIX.toUpperCase()} ${key.toUpperCase()}`;
