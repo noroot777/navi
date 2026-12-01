@@ -212,7 +212,9 @@ enum MainMenu {
     menu.addItem(item("隐藏其他", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
     menu.addItem(item("全部显示", #selector(NSApplication.unhideAllApplications(_:))))
     menu.addItem(.separator())
-    menu.addItem(item("退出 Navi", #selector(NSApplication.terminate(_:)), "q"))
+    let quit = item("退出 Navi", #selector(QuitGuard.quit(_:)), "q")
+    quit.target = QuitGuard.shared
+    menu.addItem(quit)
     return menu
   }
 
