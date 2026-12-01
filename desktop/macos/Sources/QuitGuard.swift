@@ -1,34 +1,46 @@
 import AppKit
 
-/// ⌘Q 两段式退出（同 Chrome 的「退出前提醒」）：第一下只在窗口中间亮一块「再按一次 ⌘Q 退出」，提示还亮着时
+/// ⌘Q 两段式退出（同 Chrome 的「退出前提醒」）：第一下只在窗口中间亮一块「再按一次 ⌘Q 退出」，提示还在屏幕上时
 /// 再按一下才真退出。按住不放带出来的自动重复不算第二下——误触多半就是按下去还没松手。
-/// 只拦键盘：点菜单里的「退出 Navi」、Dock 的「退出」、注销关机都不经过这里，照常直接退（之后照样过 UpdateGate）。
+/// 只拦 ⌘ 快捷键：点菜单里的「退出 Navi」、用方向键 + 回车选它、Dock 的「退出」、注销关机都不经过这里，照常直接退
+/// （之后照样过 UpdateGate）。
 final class QuitGuard: NSObject {
   static let shared = QuitGuard()
-  /// 第一下之后多久内再按算数，也是提示亮着的时长。
+  /// 提示亮多久。
   static let window: TimeInterval = 2.5
   static let prompt = "再按一次 ⌘Q 退出"
 
   enum Decision: Equatable { case quit, arm, ignore }
 
-  /// `now` 与 `armedUntil` 都是开机以来的秒数（NSEvent.timestamp 的口径）。
-  static func decide(keyboard: Bool, isRepeat: Bool, now: TimeInterval, armedUntil: TimeInterval) -> Decision {
-    guard keyboard else { return .quit }
+  /// 第二下算不算数只看提示此刻在不在屏幕上，没有另记的时限：提示被到点收掉、跟着窗口关掉 / 最小化、切走时收掉，
+  /// 无论哪条路让它看不见，下一下都是新的第一下；反过来只要还看得见（包括正在淡出），用户读到的就是「再按一次退出」。
+  static func decide(shortcut: Bool, isRepeat: Bool, promptOnScreen: Bool) -> Decision {
+    guard shortcut else { return .quit }
     if isRepeat { return .ignore }
-    return now < armedUntil ? .quit : .arm
+    return promptOnScreen ? .quit : .arm
   }
 
   /// 测试换成记一笔；正常就是 NSApp.terminate。
   var terminate: () -> Void = { NSApp.terminate(nil) }
-  private var armedUntil: TimeInterval = 0
   private var hud: NSPanel?
   private var hideWork: DispatchWorkItem?
+  /// 每亮一次提示加一：淡出动画的完成回调可能晚到，碰上的已经是后来重新亮起的那块提示，不能把它收掉。
+  private var generation = 0
 
   override init() {
     super.init()
+    let center = NotificationCenter.default
     // 切到别的 app 再回来，上一次的第一下不再算数。
-    NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
-                                           queue: .main) { [weak self] _ in self?.disarm() }
+    center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.hide(animated: false)
+    }
+    // 提示贴着的窗口关了 / 最小化了，提示跟着收掉：不留在关掉的窗口上，窗口从 Dock 回来时也不会把旧提示带回来。
+    for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+        guard let self, let parent = self.hud?.parent, note.object as? NSWindow === parent else { return }
+        self.hide(animated: false)
+      }
+    }
   }
 
   @objc func quit(_ sender: Any?) {
@@ -36,30 +48,29 @@ final class QuitGuard: NSObject {
   }
 
   func handle(_ event: NSEvent?) {
-    let keyboard = event?.type == .keyDown
-    let now = event?.timestamp ?? ProcessInfo.processInfo.systemUptime
-    switch Self.decide(keyboard: keyboard, isRepeat: keyboard && event?.isARepeat == true, now: now, armedUntil: armedUntil) {
+    let shortcut = event?.type == .keyDown && event?.modifierFlags.contains(.command) == true
+    switch Self.decide(shortcut: shortcut, isRepeat: shortcut && event?.isARepeat == true, promptOnScreen: isShowingPrompt) {
     case .quit:
-      disarm()
+      hide(animated: false)
       terminate()
     case .arm:
-      armedUntil = now + Self.window
       show()
     case .ignore:
       break
     }
   }
 
-  var isShowingPrompt: Bool { hud?.isVisible == true }
-
-  private func disarm() {
-    armedUntil = 0
-    hide(animated: false)
+  /// 子窗口跟着关掉 / 最小化的宿主一起看不见，宿主那头一并核对，不靠通知有没有先到。
+  var isShowingPrompt: Bool {
+    guard let hud, hud.isVisible else { return false }
+    guard let host = hud.parent else { return true }
+    return host.isVisible && !host.isMiniaturized
   }
 
   private func show() {
     let panel = hud ?? makePanel()
     hud = panel
+    generation += 1
     // 贴在手上那个窗口中间；app 没被激活（没有 key / main 窗口）时退到最前面那个看得见的窗口。
     let host = ([NSApp.keyWindow, NSApp.mainWindow].compactMap { $0 } + NSApp.orderedWindows)
       .first { $0.isVisible && $0 !== panel && $0.parent == nil }
@@ -72,7 +83,6 @@ final class QuitGuard: NSObject {
     }
     if !panel.isVisible { panel.alphaValue = 0 }
     if host == nil { panel.orderFrontRegardless() }
-    // 走 animator：正在淡出的那段动画被这一下接管，不会淡完把刚亮起来的提示又收掉。
     NSAnimationContext.runAnimationGroup { context in
       context.duration = 0.12
       panel.animator().alphaValue = 1
@@ -80,11 +90,7 @@ final class QuitGuard: NSObject {
     NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                          userInfo: [.announcement: Self.prompt, .priority: NSAccessibilityPriorityLevel.high.rawValue])
     hideWork?.cancel()
-    // 提示收掉就是这一轮作废：看不见提示时按下去，永远是新的第一下。
-    let work = DispatchWorkItem { [weak self] in
-      self?.armedUntil = 0
-      self?.hide(animated: true)
-    }
+    let work = DispatchWorkItem { [weak self] in self?.hide(animated: true) }
     hideWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.window, execute: work)
   }
@@ -92,9 +98,11 @@ final class QuitGuard: NSObject {
   private func hide(animated: Bool) {
     hideWork?.cancel()
     hideWork = nil
-    guard let panel = hud, panel.isVisible else { return }
-    let finish = { [weak panel] in
-      guard let panel, panel.alphaValue == 0 else { return }
+    // 宿主关掉 / 最小化后提示自己已经看不见，但还挂在宿主上：照样摘下来，不然宿主回来时把它一起带回来。
+    guard let panel = hud, panel.isVisible || panel.parent != nil else { return }
+    let shown = generation
+    let finish = { [weak self, weak panel] in
+      guard let self, let panel, shown == self.generation else { return }
       panel.parent?.removeChildWindow(panel)
       panel.orderOut(nil)
     }
