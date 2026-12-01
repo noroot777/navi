@@ -168,6 +168,31 @@ function publish(): void {
   syncColorTheme(shown.colorTheme);
 }
 
+/** 这几个字段还有没有排着队、没落地的写。 */
+export function settingsWritesPending(keys: readonly SettingKey[]): boolean {
+  return keys.some((key) => pending.has(key));
+}
+
+/**
+ * 给「编辑控件自己的草稿」起头用：确认过的那份叠上排着队的选择。离开设置页时还有选择在途，
+ * 回来新挂上的控件得从那几个在途值接着改，不然它显示的是旧值、用户据此再选一次就排进了错的先后。
+ * 它只是控件的起点，**不是**对外交出的快照（文件头那条不变）：在途的写失败了，控件自己按
+ * confirmedSettings() 退回。
+ */
+export function settingsWithPending(confirmed: AppSettings): AppSettings {
+  return shownFrom(confirmed);
+}
+
+/** 这几个字段眼下排着的写全部落地（成败不论）时兑现；之后再排的写不等。 */
+export function settingsWritesSettled(keys: readonly SettingKey[]): Promise<void> {
+  return Promise.all(keys.map((key) => tail.get(key)).filter((promise): promise is Promise<void> => !!promise)).then(() => {});
+}
+
+/** 服务端确认过的最新一份；还没读到过是 null。 */
+export function confirmedSettings(): AppSettings | null {
+  return latest;
+}
+
 function apply(settings: AppSettings): AppSettings {
   latest = settings;
   publish();

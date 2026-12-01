@@ -72,11 +72,17 @@ export function RetroView({ projects, currentProjectId, tasks, onOpenTask, onSet
 
   // —— 项目 ——
   const projectRefs = useMemo(() => projects.map((project) => ({ id: project.id, name: project.name })), [projects]);
-  const followsCurrent = pickedRaw === null;
-  const picked = useMemo<ReadonlySet<string>>(
-    () => pickedRaw ?? new Set(currentProjectId ? [currentProjectId] : projectRefs.map((project) => project.id)),
-    [currentProjectId, pickedRaw, projectRefs],
-  );
+  // 勾过的项目后来被删了、或者看不见了：从选择里去掉（标签上的数、取数的范围都跟着它）；一个都不剩
+  // 就回到「只看当前项目」。项目列表还没到手时（空的）不裁，免得开场一闪把选择清掉。
+  const picked = useMemo<ReadonlySet<string>>(() => {
+    const fallback = new Set(currentProjectId ? [currentProjectId] : projectRefs.map((project) => project.id));
+    if (!pickedRaw) return fallback;
+    if (!projectRefs.length) return pickedRaw;
+    const known = new Set(projectRefs.map((project) => project.id));
+    const kept = new Set([...pickedRaw].filter((id) => known.has(id)));
+    return kept.size ? kept : fallback;
+  }, [currentProjectId, pickedRaw, projectRefs]);
+  const followsCurrent = pickedRaw === null || (projectRefs.length > 0 && ![...pickedRaw].some((id) => projectRefs.some((project) => project.id === id)));
   const multi = picked.size > 1;
   const pickedIds = useMemo(() => [...picked], [picked]);
   const nav = useRetroNavigation(page, glance, deferredQuery === query, [...picked].sort().join(","));

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AppSettings } from "@navi/shared";
 import { ExecutorPickerField } from "../composer/ExecutorPickerField.tsx";
 import { api } from "../lib/api.ts";
+import { confirmedSettings, settingsWithPending, settingsWritesPending, settingsWritesSettled } from "../lib/settingsSync.ts";
 import { executorProfileFor, parseExecutorValue, registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { useExecutorCatalog } from "../workflow/executorCatalog.ts";
 import "./retro-settings.css";
@@ -11,11 +12,16 @@ import "./retro-settings.css";
 // 设置里只存执行器 id（retroExecutorId），所以胶囊上只点了智能体、没挑具体哪一个时，存这个智能体
 // 当前的默认执行器 —— 存一个「类型」进去服务端认不得，会悄悄降级成 claude。
 //
-// 三段胶囊连着点（智能体 → 模型 → 智能水平）会连发几次保存，胶囊显示和每次保存都按本地草稿
-// （draft）来，不按设置回执：改模型时要带上「当前的」智能水平，而刚点的那一下智能水平这时还没存回来，
-// 拿回执里的就是旧的，会把刚选的覆盖掉。草稿每点一下当场更新，每次保存都把草稿的三样整份发出去，
-// 一次一次排着发（回执按先后到）。全部存完后草稿对齐服务端确认过的那份：都成了就是最后一次的选择，
-// 中间有没存上的就退回最后一次存成的值，并提示没存上。没在存的时候，设置从别处变了，草稿跟着变。
+// 三段胶囊连着点（智能体 → 模型 → 智能水平）会连发几次保存，胶囊显示和每次保存都按草稿（draft）来，
+// 不按设置回执：改模型时要带上「当前的」智能水平，而刚点的那一下智能水平这时还没存回来，拿回执里的
+// 就是旧的，会把刚选的覆盖掉。每点一下：草稿当场更新，草稿的三样整份**当场**交给 settingsSync 去存 ——
+// 先后在那里按「点的先后」登记、同字段排着发，不在这张卡片里另排一条私有队列：卡片会随离开设置页
+// 卸掉，它没发出去的那笔会排到回来后新卡片的选择后面，把用户最后选的覆盖回去。回来新挂上的卡片从
+// 「确认过的 + 还在途的选择」起头（settingsWithPending），接着在途的那几下改。
+//
+// 这三样的写都落地了（包括上一张卡片留下的），草稿对齐服务端确认过的那份：都成了就是最后一次的选择；有没存上的，退回最后
+// 一次存成的值并提示没存上。没在存的时候，设置从别处变了，草稿跟着变。
+const RETRO_KEYS = ["retroExecutorId", "retroModel", "retroReasoningEffort"] as const;
 type RetroDraft = { executorId: string; model: string; effort: string };
 const draftOf = (settings: AppSettings): RetroDraft => ({
   executorId: settings.retroExecutorId,
@@ -33,38 +39,37 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
 }) {
   const catalog = useExecutorCatalog();
   const types = registeredAgentTypes(catalog.profiles);
-  const [draft, setDraft] = useState(() => draftOf(settings));
+  const [draft, setDraft] = useState(() => draftOf(settingsWithPending(settings)));
   const latest = useRef(draft);
-  const confirmed = useRef(draft);
-  const pending = useRef(0);
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  useEffect(() => {
-    if (pending.current > 0) return;
-    const next = draftOf(settings);
-    confirmed.current = next;
+  const show = (next: RetroDraft) => {
     latest.current = next;
     setDraft(next);
+  };
+  const alive = useRef(true);
+  // 设置层还没确认过任何一份时（没读到过），退回页面传进来的那份。
+  const given = useRef(settings);
+  given.current = settings;
+  // 等这三样眼下排着的写都落地，再对齐确认值；落地前又有新的写排进来，就等那一笔自己收尾时再对齐。
+  const settleWhenIdle = () => {
+    void settingsWritesSettled(RETRO_KEYS).then(() => {
+      if (alive.current && !settingsWritesPending(RETRO_KEYS)) show(draftOf(confirmedSettings() ?? given.current));
+    });
+  };
+  useEffect(() => {
+    alive.current = true;
+    settleWhenIdle();
+    return () => { alive.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!settingsWritesPending(RETRO_KEYS)) show(draftOf(settings));
   }, [settings]);
   const edit = (patch: Partial<RetroDraft>) => {
     const next = { ...latest.current, ...patch };
-    latest.current = next;
-    setDraft(next);
-    pending.current += 1;
-    queue.current = queue.current.then(async () => {
-      try {
-        const saved = await api.patchSettings({ retroExecutorId: next.executorId, retroModel: next.model, retroReasoningEffort: next.effort });
-        confirmed.current = draftOf(saved);
-        onSettings(saved);
-      } catch (error) {
-        notify(error instanceof Error ? `回顾执行器没存上：${error.message}` : "回顾执行器没存上");
-      } finally {
-        pending.current -= 1;
-        if (pending.current === 0) {
-          latest.current = confirmed.current;
-          setDraft(confirmed.current);
-        }
-      }
-    });
+    show(next);
+    api.patchSettings({ retroExecutorId: next.executorId, retroModel: next.model, retroReasoningEffort: next.effort })
+      .then(onSettings)
+      .catch((error: unknown) => notify(error instanceof Error ? `回顾执行器没存上：${error.message}` : "回顾执行器没存上"))
+      .finally(settleWhenIdle);
   };
   const profileIdOf = (value: string) => {
     const selection = parseExecutorValue(value, catalog.profiles, { agentType: "claude", executorId: null });
