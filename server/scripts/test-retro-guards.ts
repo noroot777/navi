@@ -217,6 +217,7 @@ await db.update(retroDays).set({ dirty: false });
 await setMeta("daily_ran_on", "9999-12-31");
 RETRO_TIMING.backfillGapMs = 0;
 assert.equal((await retroStatus(p1)).mode, "all", "出厂是整理新的并补历史");
+assert.equal((await retroStatus(p1)).modeRevision, 0, "没改过档");
 await addTurn("a1", "s-old", july(2, 0), july(2, 5), "七月初的备份方案", long("先按天备份"));
 await addTurn("a1", "s-old", july(3, 0), july(3, 5), "备份改到夜里跑", long("改好了"));
 assert.equal((await retroStatus(p1)).backlog, 2);
@@ -252,7 +253,9 @@ assert.equal(await meta("daily_ran_on"), day(53));
 assert.equal(await retroStep(), "idle");
 
 // 暂停：新回合、每日收口、补历史、打开页面时的「先处理掉」都不跑。
+const revBeforePause = (await retroStatus(p1)).modeRevision;
 await setMode("paused");
+assert.equal((await retroStatus(p1)).modeRevision, revBeforePause + 1, "改一次档修订号加一");
 await addTurn("a1", "s1", iso(53, 10, 0), iso(53, 10, 1), "暂停期间又说了一句", long("又改了"));
 setClock(54, 10, 10);
 await setMeta("daily_ran_on", day(53));
@@ -289,7 +292,9 @@ assert.equal((await retroStatus(p1)).pending, 1);
 const { patchSettingsFor } = await import("../src/auth/personal-settings.js");
 const { SINGLE_ACTOR } = await import("../src/auth/context.js");
 reply(skip);
+const revBeforeHandoff = (await retroStatus(p1)).modeRevision;
 await patchSettingsFor(SINGLE_ACTOR, { handoffTargets: [], retroMode: "live" });
+assert.equal((await retroStatus(p1)).modeRevision, revBeforeHandoff + 1, "事务里写的那一笔也加修订号");
 await retroSettled();
 assert.equal((await ledger())[`turn:s1:${iso(53, 10, 0)}`], "skipped", "暂停期间结算的回合恢复后照常整理");
 assert.equal(await meta("daily_ran_on"), day(54), "每日收口补上了");

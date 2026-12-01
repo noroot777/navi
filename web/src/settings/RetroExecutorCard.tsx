@@ -105,7 +105,7 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
             />
           </div>
         </div>
-        <RetroModeRow settings={settings} loading={loading} readOnly={readOnly} onSettings={onSettings} notify={notify} />
+        <RetroModeRow settings={settings} loading={loading} readOnly={readOnly} notify={notify} />
       </div>
     </section>
   );

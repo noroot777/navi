@@ -1,29 +1,27 @@
-// 整理档位给 React 用的那一面（单点在 lib/retroMode.ts）：读、写、跟着别处的切档追平。
+// 整理档位给 React 用的那一面（单点在 retroModeStore.ts）。
 //
-// 别的窗口、别的入口切了档，服务端会推一条 retro.status；收到就追平一次设置（settingsSync.refreshSettings：
-// 撤回的读不写回、旧读不盖新读、跨写作废的等写落地再读，真被采用才算追平），所以停在设置页的那个窗口也跟得上
-// 回顾页里点的暂停，不用离开再进来。追平失败时交出原因：眼下显示的是上次读到的那一档，得说一声。
+// read = true 时自己读整理状态来追档位：设置页用，进页面读一次，别的窗口、别的入口切了档（服务端推 retro.status）
+// 再读；读失败交出原因，眼下显示的是上次读到的那一档，得说一声。回顾页不用自己读：useRetroData 本来就跟着
+// retro.status 读整理状态，读到的都交给 store，没刷新上也由它说。
 import { useCallback, useEffect, useState } from "react";
-import type { AppSettings } from "@navi/shared";
 import type { RetroMode } from "@navi/shared/retro";
-import { api } from "../lib/api.ts";
 import { catchUpAbortKind } from "../lib/catchUp.ts";
 import { useServerEvents } from "../lib/events.ts";
-import { onRetroModeChange, retroMode } from "../lib/retroMode.ts";
-import { refreshSettings } from "../lib/settingsSync.ts";
 import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
+import { retroApi } from "./retroApi.ts";
+import { noteRetroStatus, onRetroModeChange, shownRetroMode } from "./retroModeStore.ts";
 
-/** mode：眼下该显示哪一档，还没读到过是 null；stale：最近一次追平没成的原因，成了是 null。 */
-export function useRetroMode(): { mode: RetroMode | null; stale: string | null } {
-  const [mode, setMode] = useState(retroMode);
+/** mode：眼下该显示哪一档，还没读到过是 null；stale：最近一次读档位没成的原因，成了（或不读）是 null。 */
+export function useRetroMode({ read }: { read: boolean }): { mode: RetroMode | null; stale: string | null } {
+  const [mode, setMode] = useState(shownRetroMode);
   useEffect(() => {
-    setMode(retroMode());
-    return onRetroModeChange(() => setMode(retroMode()));
+    setMode(shownRetroMode());
+    return onRetroModeChange(() => setMode(shownRetroMode()));
   }, []);
   const [stale, setStale] = useState<string | null>(null);
   const reread = useCallback(async (signal: AbortSignal) => {
     try {
-      await refreshSettings(signal);
+      noteRetroStatus(await retroApi.status(signal));
       setStale(null);
       return true;
     } catch (reason) {
@@ -32,25 +30,11 @@ export function useRetroMode(): { mode: RetroMode | null; stale: string | null }
       return false;
     }
   }, []);
-  const settings = useCatchUp(reread);
+  const status = useCatchUp(reread);
   const connected = useServerEvents((event) => {
-    if (event.type === "retro.status") void settings.run();
-  });
-  useCatchUpLink(settings, connected);
-  useEffect(() => { void settings.run(); }, [settings]);
-  return { mode, stale };
-}
-
-/**
- * 切到这一档。跟「眼下显示的那一档」比（含还在排队的选择），一样就不再排一笔；不一样就排进 settingsSync 的
- * 同字段队列，最后点的那一下最后落地。存成了交回设置回执，没存上提示一声、交回 null。
- */
-export async function chooseRetroMode(next: RetroMode, notify: (message: string) => void): Promise<AppSettings | null> {
-  if (next === retroMode()) return null;
-  try {
-    return await api.patchSettings({ retroMode: next });
-  } catch (error) {
-    notify(error instanceof Error ? `整理档位没存上：${error.message}` : "整理档位没存上");
-    return null;
-  }
+    if (event.type === "retro.status") void status.run();
+  }, read);
+  useCatchUpLink(status, connected);
+  useEffect(() => { if (read) void status.run(); }, [status, read]);
+  return { mode, stale: read ? stale : null };
 }

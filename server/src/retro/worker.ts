@@ -130,6 +130,15 @@ async function currentMode(): Promise<RetroMode> {
   return (await getAppSettings()).retroMode;
 }
 
+/** 档位和它的修订号，同一个事务里读（写的一侧也在一个事务里，app-settings.ts 的 writeAppSettingsPatch）。 */
+async function modeSnapshot(): Promise<{ mode: RetroMode; revision: number }> {
+  return db.transaction(async (tx) => {
+    const mode = (await getAppSettings(tx)).retroMode;
+    const row = (await tx.select().from(retroMeta).where(eq(retroMeta.key, "mode_revision"))).at(0);
+    return { mode, revision: Number(row?.value ?? 0) || 0 };
+  });
+}
+
 async function run(units: RetroUnit[], history: boolean, kind: WorkKind): Promise<void> {
   working = { projectId: units[0]!.projectId, units: units.length, kind };
   publishStatus();
@@ -284,12 +293,12 @@ const inScope = (scope: RetroScope, projectId: string | null) => scope === null 
 export async function retroStatus(scope: RetroScope): Promise<RetroStatus> {
   const start = await since();
   const projectIds = scope === null ? undefined : [...scope];
-  const [pending, backlog, dailyRanAt, jobs, mode] = await Promise.all([
+  const [pending, backlog, dailyRanAt, jobs, { mode, revision }] = await Promise.all([
     countPending({ from: start, projectIds }),
     countPending({ to: start, projectIds }),
     readMeta("daily_ran_at"),
     redoJobs(),
-    currentMode(),
+    modeSnapshot(),
   ]);
   const visible = working && inScope(scope, working.projectId) ? working : null;
   return {
@@ -301,6 +310,7 @@ export async function retroStatus(scope: RetroScope): Promise<RetroStatus> {
     redo: jobs.filter((job) => inScope(scope, job.projectId)).map(({ projectId, day }) => ({ projectId, day })),
     lastError: lastError && inScope(scope, lastError.projectId) ? lastError.message : null,
     mode,
+    modeRevision: revision,
     stopping: !!visible && !allowed(mode, visible.kind),
   };
 }

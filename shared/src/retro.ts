@@ -125,6 +125,11 @@ export interface RetroStatus {
   lastError: string | null;
   /** 眼下开在哪一档。 */
   mode: RetroMode;
+  /**
+   * 档位的修订号：每改一次档加一，跟 mode 在同一个事务里读出来。前端拿它判哪份更新，不看请求的先后 ——
+   * 请求发出的先后不等于服务端处理的先后，晚到的旧读不许把刚切的档盖回去。
+   */
+  modeRevision: number;
   /** 正在跑的那一批是这一档不再做的活（刚切了档）：不强停，做完这一批就停。 */
   stopping: boolean;
 }

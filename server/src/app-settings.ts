@@ -2,9 +2,10 @@ import type { AppSettings } from "@navi/shared";
 import { COLOR_THEMES, COMPOSER_SEND_KEYS, DEFAULT_APP_SETTINGS } from "@navi/shared";
 import { RETRO_MODES } from "@navi/shared/retro";
 import { ACCEPT_CLEAN } from "@navi/shared/workflow";
+import { sql } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { MAX_BODY_MB } from "./handoff-body.js";
-import { appSettings } from "./db/schema.js";
+import { appSettings, retroMeta } from "./db/schema.js";
 
 // 加一个全局设置项**只改这一张表**：读取归一、PATCH 校验、报错文案全从这里派生。
 // `satisfies` 保证漏登记一个字段就编译不过 —— 以前三处逐字段 if 是三份得同时想起来改
@@ -198,10 +199,16 @@ export async function writeAppSettingsPatch(
       .values({ key, value: encoded })
       .onConflictDoUpdate({ target: appSettings.key, set: { value: encoded } });
   }
+  // 整理档位带修订号（见 shared/src/retro.ts 的 modeRevision）：跟档位落在同一个事务里，读的一侧也一起读，
+  // 读到的档位和修订号永远是同一刻的。调用方给的是事务时才成立，所以两条写路都包在事务里。
+  if (patch.retroMode !== undefined) {
+    await connection.insert(retroMeta).values({ key: "mode_revision", value: "1" })
+      .onConflictDoUpdate({ target: retroMeta.key, set: { value: sql`CAST(${retroMeta.value} AS INTEGER) + 1` } });
+  }
 }
 
 export async function patchAppSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-  await writeAppSettingsPatch(patch, db);
+  await db.transaction((tx) => writeAppSettingsPatch(patch, tx));
   await afterAppSettingsWrite(patch);
   return getAppSettings();
 }

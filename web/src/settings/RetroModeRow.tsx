@@ -1,20 +1,19 @@
 import type { AppSettings } from "@navi/shared";
 import { Select } from "../components/Select.tsx";
+import { chooseRetroMode } from "../retro/retroModeStore.ts";
 import { RETRO_MODE_CHOICES } from "../retro/retroModes.ts";
-import { chooseRetroMode, useRetroMode } from "../retro/useRetroMode.ts";
+import { useRetroMode } from "../retro/useRetroMode.ts";
 
 // 「工作回顾」那一块的第二行：后台整理开到哪一档。跟回顾页右上角整理状态点开的那三档是同一份设置（retroMode），
-// 显示和保存都走同一个单点（lib/retroMode.ts、retro/useRetroMode.ts）：在途的选择两边都看得到，别的窗口切了档
-// 这里跟着变。
-export function RetroModeRow({ settings, loading, readOnly, onSettings, notify }: {
+// 显示和保存都走同一个单点（retro/retroModeStore.ts，按服务端修订号认新旧）：在途的选择两边都看得到，别的窗口
+// 切了档这里跟着变。设置还没读到档位时先用页面读到的那份设置。
+export function RetroModeRow({ settings, loading, readOnly, notify }: {
   settings: AppSettings;
   loading: boolean;
   readOnly: boolean;
-  onSettings: (next: AppSettings) => void;
   notify: (message: string) => void;
 }) {
-  const setting = useRetroMode();
-  const mode = setting.mode ?? settings.retroMode;
+  const setting = useRetroMode({ read: true });
   return (
     <div className="settings-row">
       <div>
@@ -25,11 +24,11 @@ export function RetroModeRow({ settings, loading, readOnly, onSettings, notify }
         </small>
       </div>
       <Select
-        value={mode}
+        value={setting.mode ?? settings.retroMode}
         disabled={loading || readOnly}
         label="后台整理"
         options={RETRO_MODE_CHOICES}
-        onChange={(next) => { void chooseRetroMode(next, notify).then((saved) => { if (saved) onSettings(saved); }); }}
+        onChange={(next) => { void chooseRetroMode(next, notify); }}
       />
     </div>
   );

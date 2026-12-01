@@ -6,13 +6,16 @@
 //   GET  /retro/status     整理做到哪了：排着几个、正在整理几个、历史还剩几个、上次每日收口（只数看得见的项目）、开在哪一档
 //   POST /retro/flush      先把看得见的项目里还没整理的回合处理掉（不等任务空闲；暂停时不认），回当前状态
 //   POST /retro/redo       { projectId, day } 重新整理某项目某一天
+//   PUT  /retro/mode       { mode } 切整理档位（存的是设置 retroMode，权限同改设置：多人模式下只有实例管理员），
+//                          回当前状态：带着跟档位同一刻读出来的修订号，界面靠它判新旧
 //
 // 项目一律先按可见性裁（auth/visibility.ts），看不见的项目当作不存在 —— 状态回执、「先处理掉」也一样，
 // 别人的项目排着几个、在重整哪天、因为什么失败都不回，也催不动。变化走事件总线：
 // retro.updated（按项目，event-filter 按项目可见性推）和 retro.status（只是计数）。
-import { isRetroDay } from "@navi/shared/retro";
+import { isRetroDay, RETRO_MODES, type RetroMode } from "@navi/shared/retro";
 import type { Context, Hono } from "hono";
-import { actorOf } from "../auth/context.js";
+import { actorOf, authErrorResponse } from "../auth/context.js";
+import { patchSettingsFor } from "../auth/personal-settings.js";
 import { visibleProjectIds } from "../auth/visibility.js";
 import { db } from "../db/index.js";
 import { projects } from "../db/schema.js";
@@ -55,6 +58,23 @@ export function mountRetroRoutes(api: Hono): void {
     const scope = await visibleProjectIds(actorOf(c));
     await requestRetroFlush(scope);
     return c.json(await retroStatus(scope));
+  });
+
+  api.put("/retro/mode", async (c) => {
+    const body = await c.req.json<{ mode?: unknown }>().catch(() => null);
+    const mode = body?.mode;
+    if (typeof mode !== "string" || !(RETRO_MODES as readonly string[]).includes(mode)) {
+      return c.json({ error: `mode 必须是 ${RETRO_MODES.join(" / ")} 之一` }, 400);
+    }
+    const actor = actorOf(c);
+    try {
+      await patchSettingsFor(actor, { retroMode: mode as RetroMode });
+    } catch (error) {
+      const denied = authErrorResponse(error);
+      if (denied) return c.json(denied.body, denied.status);
+      throw error;
+    }
+    return c.json(await retroStatus(await visibleProjectIds(actor)));
   });
 
   api.post("/retro/redo", async (c) => {

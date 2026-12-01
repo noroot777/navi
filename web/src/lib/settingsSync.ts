@@ -6,7 +6,7 @@
 // 而这份设置里有一项**按错了就不可撤销**——「输入框按哪一下算发送」:采纳一份旧应答
 // 的后果是用户下一个回车把没写完的任务发出去。
 //
-// 判据四条:
+// 判据三条:
 //  · **同字段的写排队发**。并发发出的两条 PATCH 到达服务端的顺序没人保证,旧那条后到
 //    就把用户最后选的那一档覆盖回去 —— 那是**服务端里存的东西错了**,前端挑哪份应答
 //    算数救不回来(第 3 轮审查问题 1)。不同字段互不排队。
@@ -15,16 +15,8 @@
 //    的保存(第 2 轮审查问题 2)。
 //  · **读必须全程不跨写**。读发出时就有写没落地、发出后又有写发起、回来时还有写没
 //    落地——三者任一成立,它读到的都可能是某次写之前的那一份,一律作废。
-//  · **读按发出先后算新旧,调用方不要了的读不算数**。更晚发出的读已经被采用,更早那条
-//    晚到就作废(服务端是按到达先后处理的,晚发的读看到的不会更旧);调用方已经撤回的读
-//    (卸载、断线、追平超时)回来时一个字都不发——不然别的窗口刚切的档位会被这条旧读
-//    改回去,而此时没有任何事件会再来纠正(工作回顾整理档位第 2 轮审查)。
 //
-// 「追平」另走 `refreshSettings`:它要的是「此刻服务端那份已经被采用」,所以跨写作废、
-// 读失败都不算完成 —— 跨写作废就等写全部落地再读一次,直到真被采用(或者被更晚的读
-// 采用)才返回。普通的 `readSettings` 照旧在作废时交回已确认的那一份。
-//
-// 前三条是前三轮踩出来的,每一条都有用例钉着(`web/scripts/test-send-key.mjs`;第四条在 `test-settings-reads.ts`):
+// 这三条都是前三轮踩出来的,每一条都有用例钉着(`web/scripts/test-send-key.mjs`):
 //  · 按「请求发出的先后」排序(第 1 轮那版)是错的——PATCH 先发、新挂载的输入框随后
 //    发一条 GET,GET 读到写之前的旧值却拿着更大的号,成功的写反被丢掉。
 //  · 只看「回来时有没有写在途」(第 2 轮那版)漏了整段跨过去的情形:PATCH 开始 → GET
@@ -51,7 +43,6 @@ import type { AppSettings } from "@navi/shared";
 import { DEFAULT_APP_SETTINGS } from "@navi/shared";
 import { json, request } from "./apiClient.ts";
 import { syncHostCliPolicy } from "./hostCliPolicy.ts";
-import { syncRetroMode } from "./retroMode.ts";
 import { syncComposerSendKey } from "./sendKey.ts";
 import { syncColorTheme } from "./theme.ts";
 
@@ -68,57 +59,21 @@ const writtenAt = new Map<SettingKey, number>();
 const pending = new Map<SettingKey, unknown>();
 /** 每个字段上最后一笔排队的写;同字段的下一笔必须等它真正落地才发。 */
 const tail = new Map<SettingKey, Promise<void>>();
-/** 还没落地的写本身(成败不论),给「等写全部落地」用;同字段队列只认字段,管不到空 patch。 */
-const inflight = new Set<Promise<unknown>>();
-let readSeq = 0;
-/** 最近一次被采用的读是第几条发出的。 */
-let adoptedRead = 0;
-
-type ReadOutcome = {
-  settings: AppSettings;
-  /** 此刻的权威快照里已经含了这条读看到的(它自己被采用,或者更晚发出的读已经被采用)。 */
-  current: boolean;
-};
-
-async function load(signal?: AbortSignal): Promise<ReadOutcome> {
-  const seq = (readSeq += 1);
-  const seenWrites = writeSeq;
-  const startedUnsettled = unsettledWrites > 0;
-  const fresh = await request<AppSettings>("/settings", signal ? { signal } : undefined);
-  // 调用方已经撤回了这条读:响应晚到也不许写回。
-  signal?.throwIfAborted();
-  const full = { ...DEFAULT_APP_SETTINGS, ...fresh };
-  if (startedUnsettled || seenWrites !== writeSeq || unsettledWrites > 0) return { settings: latest ?? full, current: false };
-  if (seq < adoptedRead) return { settings: latest ?? full, current: true };
-  adoptedRead = seq;
-  // 全程没跨写 ⇒ 此刻也没有写排着队 ⇒ 这份快照含了到目前为止的全部写,字段账可以清空
-  // (之后发起的写序号都比现在大,清空不会让它们误判成「已被更晚的写拍过」)。
-  writtenAt.clear();
-  return { settings: apply(full), current: true };
-}
-
-async function writesIdle(): Promise<void> {
-  while (inflight.size) await Promise.allSettled([...inflight]);
-}
 
 /**
  * 读一份设置。缺字段补出厂默认——老服务端不认识新设置项时,界面上会冒出
  * 「每 undefined 秒」。
  */
-export async function readSettings(signal?: AbortSignal): Promise<AppSettings> {
-  return (await load(signal)).settings;
-}
-
-/**
- * 追平:等到服务端此刻那一份真正被采用才兑现。跨写作废的那次不算,等写全部落地再读;
- * 读失败、被撤回照样抛出去,由调用方(追平层)决定重试和怎么说。
- */
-export async function refreshSettings(signal?: AbortSignal): Promise<void> {
-  for (;;) {
-    await writesIdle();
-    signal?.throwIfAborted();
-    if ((await load(signal)).current) return;
-  }
+export async function readSettings(): Promise<AppSettings> {
+  const seenWrites = writeSeq;
+  const startedUnsettled = unsettledWrites > 0;
+  const fresh = await request<AppSettings>("/settings");
+  const full = { ...DEFAULT_APP_SETTINGS, ...fresh };
+  if (startedUnsettled || seenWrites !== writeSeq || unsettledWrites > 0) return latest ?? full;
+  // 全程没跨写 ⇒ 此刻也没有写排着队 ⇒ 这份快照含了到目前为止的全部写,字段账可以清空
+  // (之后发起的写序号都比现在大,清空不会让它们误判成「已被更晚的写拍过」)。
+  writtenAt.clear();
+  return apply(full);
 }
 
 /**
@@ -157,8 +112,6 @@ export function writeSettings(patch: Partial<AppSettings>): Promise<AppSettings>
     }
   })();
   for (const key of keys) tail.set(key, guard);
-  inflight.add(settled);
-  void settled.catch(() => {}).finally(() => inflight.delete(settled));
   return settled;
 }
 
@@ -213,8 +166,6 @@ function publish(): void {
   syncComposerSendKey(shown.composerSendKey);
   // 配色同「发送键」:纯前端语义，在途的选择立刻生效，保存失败时随下一次 publish 退回。
   syncColorTheme(shown.colorTheme);
-  // 整理档位同上：在途的选择立刻显示，回顾页和设置页两个入口看到的是同一档（lib/retroMode.ts）。
-  syncRetroMode(shown.retroMode);
 }
 
 /** 这几个字段还有没有排着队、没落地的写。 */
