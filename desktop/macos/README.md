@@ -294,6 +294,7 @@ NAVI_URL=http://127.0.0.1:14977 NAVI_DATA_DIR=/tmp/navi-try HOME=/tmp/navi-home 
 | `scripts/bundle-users.sh` | 还有哪些进程在用某个 .app（按真实文件身份认） |
 | `Sources/NaviConfig.swift` | 连哪台、自带运行时在哪、数据和日志放哪 |
 | `Sources/NaviWebView.swift` | 后台首击；鼠标按键手势按序交给输入法与 WebKit |
+| `Sources/MouseButtons.swift` | 页面事件里「哪几个键按着」只认本 app 见过的按下，系统卡住的键不作数 |
 | `Sources/LegacyIdentity.swift` | 改名前的 Ash.app 怎么交班：设置、网页数据、登录项接过来，旧包让位 |
 | `Sources/NaviHealth.swift` | 「端口上是谁」的唯一判据（数据根、自带代码、app 标记、窗口专用端口） |
 | `Sources/ServerLauncher.swift` | 起自带的服务；端口被占时说清是谁 |

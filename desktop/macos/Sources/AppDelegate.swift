@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 点通知把 app 拉起来时，那一下在启动完成前后就会交给 delegate：先设上（SystemNotifications）。
     SystemNotifications.shared.open = { [weak self] url in self?.application(NSApp, open: [url]) }
     SystemNotifications.shared.install()
+    // 赶在第一个 WKWebView 之前：页面拿到的「哪几个键按着」只认本 app 见过的按下（MouseButtons）。
+    MouseButtons.install()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {

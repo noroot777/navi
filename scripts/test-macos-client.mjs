@@ -44,9 +44,9 @@ copyFileSync(join(root, "scripts/start-detached.mjs"), join(runtime, "scripts/st
 const build = spawnSync("swiftc", ["-swift-version", "5",
   ...["NaviConfig", "NaviHealth", "RuntimeLog", "DataImport", "DatabaseBackup", "DownloadTransaction", "ServerControl", "ServerStartLock", "ServerLauncher",
     "WindowChrome", "NaviWebView", "BrowserWindowController", "WebViewBridge", "SystemNotifications", "ComputerPreviewBridge", "ComputerPreviewStream", "LaunchFlow", "OfflineView", "FirstRunView", "NaviPalette", "HostMcpSetup", "UpdateGate", "RestartImpact",
-    "LegacyIdentity", "LoginService", "DeepLink", "BundleRuntimeUse", "RuntimeRecovery"]
+    "LegacyIdentity", "LoginService", "DeepLink", "BundleRuntimeUse", "RuntimeRecovery", "MouseButtons"]
     .map((name) => join(root, `desktop/macos/Sources/${name}.swift`)),
-  ...["main", "WindowChromeProbe", "MouseGestureProbe", "InstanceGuardProbe"].map((name) => join(root, `desktop/macos/Tests/${name}.swift`)),
+  ...["main", "WindowChromeProbe", "MouseGestureProbe", "MouseButtonsProbe", "InstanceGuardProbe"].map((name) => join(root, `desktop/macos/Tests/${name}.swift`)),
   "-o", binary], { encoding: "utf8" });
 assert.equal(build.status, 0, build.stderr);
 
@@ -227,7 +227,7 @@ try {
   // 探针窗口摆在屏幕外、不激活应用；页面是内联的，不碰任何服务。
   result = await launch(binary, ["chrome"], env).done;
   assert.equal(result.status, 0, result.output);
-  console.log("PASS: window chrome and background first clicks; deterministic reversed-completion mouse gesture contract (not foreground IME coverage)");
+  console.log("PASS: window chrome and background first clicks; deterministic reversed-completion mouse gesture contract (not foreground IME coverage); stuck system buttons stay out of pointer events");
 
   // ── 端口上是谁 ──
   mkdirSync(data, { recursive: true });
