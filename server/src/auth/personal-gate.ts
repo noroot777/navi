@@ -21,6 +21,7 @@
 // 「拿得到 key」。真正花掉 key 的动作(`POST /llm-providers/models`、`…/test`)是写方法,
 // 被这道闸挡在外面。
 import { headerNameGenerations, readHeader } from "@navi/shared/http-headers";
+import { HUMAN_ACTION_TOKEN_REFUSED_CODE } from "@navi/shared/human-action";
 import type { MiddlewareHandler } from "hono";
 import { actorOf, isAccountHolder } from "./context.js";
 import {
@@ -176,7 +177,7 @@ export function personalWriteGate(): MiddlewareHandler {
       //
       // 这几条 403 都**不发**下一份:凭据没被烧掉(或者这根本不是本人),页面手里那份还能用。
       if (!consumeHumanActionToken(readHeader((key) => c.req.header(key), HUMAN_ACTION_TOKEN_HEADER))) {
-        return rejectHumanRequest(c, HUMAN_ACTION_TOKEN_REFUSAL);
+        return rejectHumanRequest(c, HUMAN_ACTION_TOKEN_REFUSAL, HUMAN_ACTION_TOKEN_REFUSED_CODE);
       }
       // 核验过了盖个戳。路由拿它决定留痕的措辞 —— 别让路由自己去重读请求头推断
       // (那是第二份判据,而且推断不出「闸到底跑没跑」,见 humanActionOrigin)。

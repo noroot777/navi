@@ -11,15 +11,44 @@
 // 串废号,同一个页面的下一次点击必然 403「需要页面凭据」,而那句话读起来像是开关坏了。
 // 现在服务端改成由闸统一在响应头上发（不分状态码）,这边也相应改成**看每一个响应**:凡是带
 // 着那个头的就换上,不管请求成不成、也不管它是从哪条路发出去的 —— 漏一处的可能性没有了。
-import { HUMAN_ACTION_TOKEN_HEADER, HUMAN_ACTION_TOKEN_META, HUMAN_ACTION_TOKEN_NEXT_HEADER } from "@navi/shared";
-import { observeResponses, request } from "./apiClient.ts";
+//
+// ## 凭据对不上时自己换一份（不让用户去刷新页面）
+//
+// 凭据活 24 小时、服务重启整批作废,而桌面版的窗口一开就是好几天:页面早上还按得动,第二天
+// 再点同一个开关就 403 —— 用户什么都没做错（2026-11-29 实测:Mac 窗口开了 38 小时,删一段会话
+// 消息被拒）。服务端给的恢复路径本来就是「重新取一份页面文档」,所以这里替用户走这一步:取一份
+// 文档、读出上面那份新凭据、重发一次。这不放宽闸 —— 能取文档的本来就拿得到凭据（能力边界见
+// server/src/auth/human-action-token.ts）。只重发一次:新凭据还被拒就不是过期的事,原话交给页面。
+import {
+  HUMAN_ACTION_TOKEN_HEADER, HUMAN_ACTION_TOKEN_META, HUMAN_ACTION_TOKEN_NEXT_HEADER, HUMAN_ACTION_TOKEN_REFUSED_CODE,
+} from "@navi/shared";
+import { ApiError, observeResponses, request } from "./apiClient.ts";
 
 let current: string | null = null;
 
-function fromDocument(): string | null {
-  if (typeof document === "undefined") return null;
-  const meta = document.querySelector(`meta[name="${HUMAN_ACTION_TOKEN_META}"]`);
+function fromDocument(doc: Document | undefined = typeof document === "undefined" ? undefined : document): string | null {
+  const meta = doc?.querySelector(`meta[name="${HUMAN_ACTION_TOKEN_META}"]`);
   return meta?.getAttribute("content")?.trim() || null;
+}
+
+/** 重新取一份页面文档,换上它带的那份凭据。取不到就保持原样,让那条 403 原样交给页面。 */
+async function refreshFromServer(): Promise<boolean> {
+  try {
+    const response = await fetch(import.meta.env.BASE_URL, { cache: "no-store", headers: { accept: "text/html" } });
+    if (!response.ok) return false;
+    const token = fromDocument(new DOMParser().parseFromString(await response.text(), "text/html"));
+    if (!token) return false;
+    current = token;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function tokenRefused(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403
+    && typeof error.body === "object" && error.body !== null
+    && (error.body as { code?: unknown }).code === HUMAN_ACTION_TOKEN_REFUSED_CODE;
 }
 
 /** 这次页面加载拿到的那一份（第一次调用时从文档里读走）。 */
@@ -64,9 +93,14 @@ let queue: Promise<unknown> = Promise.resolve();
  * 这里**不**读响应体:续发是闸的事,不是各条路由的事。
  */
 export function humanAction<T>(path: string, init?: RequestInit): Promise<T> {
-  const send = () => request<T>(path, {
+  const attempt = () => request<T>(path, {
     ...init,
     headers: { ...(init?.headers as Record<string, string> | undefined), ...humanActionHeaders() },
+  });
+  // 重发也在队里:换来的那份同样是一次性的,不能让排在后面的动作抢先用掉。
+  const send = () => attempt().catch(async (error: unknown) => {
+    if (tokenRefused(error) && await refreshFromServer()) return attempt();
+    throw error;
   });
   const result = queue.then(send, send);
   // 队列自己不许带着错误往下传,否则一次失败会把后面每一个都变成 rejected。

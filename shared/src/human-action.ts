@@ -21,3 +21,9 @@ export const HUMAN_ACTION_TOKEN_META = "navi-human-action-token";
  * 记得做任何事。
  */
 export const HUMAN_ACTION_TOKEN_NEXT_HEADER = "x-navi-human-action-token-next";
+
+/**
+ * 「凭据对不上」那条 403 的 `code`。页面靠它区分「换一份凭据就能成」与别的拒绝（自称 agent、
+ * 跨站），后者换多少份都没用 —— 按措辞判的话，改一个字页面就不会自愈了。
+ */
+export const HUMAN_ACTION_TOKEN_REFUSED_CODE = "human-action-token-refused";
