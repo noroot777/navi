@@ -24,7 +24,7 @@ import { FilterMenuButton, FilterScopeLine, SpreadFilterControls } from "./Sprea
 import { TaskTree } from "./TaskTree.tsx";
 import { TASK_MODE_LABEL, type TaskScope } from "./taskScope.ts";
 import { type SidebarSpread } from "./useSidebarSpread.ts";
-import { workspaceModifierLabel } from "./useWorkspaceShortcuts.ts";
+import { NEW_NOTE_SHORTCUT, workspaceModifierLabel } from "./useWorkspaceShortcuts.ts";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle.tsx";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { useNarrowScreen } from "../lib/useNarrowScreen.ts";
@@ -188,7 +188,7 @@ export function WorkspaceSidebar({
           <SidebarIconButton label="搜索" keys={`${modifier} K`} haspopup="dialog" onClick={onSearch}>
             <MagnifyingGlass size={15} aria-hidden="true" />
           </SidebarIconButton>
-          <SidebarIconButton label="随手记" onClick={onNotes}>
+          <SidebarIconButton label="随手记" keys={NEW_NOTE_SHORTCUT.toUpperCase()} onClick={onNotes}>
             <NotePencil size={15} aria-hidden="true" />
           </SidebarIconButton>
           <SidebarIconButton label="工作回顾" keys={RETRO_SHORTCUT_LABEL} pressed={retroOpen} onClick={onRetro}>

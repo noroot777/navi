@@ -42,6 +42,7 @@ import {
 import { filterSlashCommands, type SlashCommand, type SlashCommandId } from "./commandPaletteCommands.ts";
 import { SearchSortToggle, usePaletteActiveScroll, useSearchSort } from "./paletteView.tsx";
 import { RETRO_SHORTCUT_LABEL, SETTINGS_SHORTCUT_LABEL } from "../workspace/goChord.ts";
+import { NEW_NOTE_SHORTCUT } from "../workspace/useWorkspaceShortcuts.ts";
 import { TASK_MODE_LABEL, TASK_MODE_SHORTCUT_LABEL, TASK_MODE_SUMMARY } from "../workspace/taskScope.ts";
 import { keysSearchText, matchesKeysQuery } from "./paletteKeys.ts";
 import { workspaceModifierLabel } from "../workspace/useWorkspaceShortcuts.ts";
@@ -274,7 +275,7 @@ export function CommandPalette({
     }
     result.push(
       { key: "new:task", group: "新建", label: "新建任务", keys: "C", icon: <Plus size={15} />, run: closeRun(() => onComposer()) },
-      { key: "new:note", group: "新建", label: "新建随手记", keys: "NI", icon: <NotePencil size={15} />, run: closeRun(() => onNote(currentProject?.id ?? null, "__new__")) },
+      { key: "new:note", group: "新建", label: "新建随手记", keys: NEW_NOTE_SHORTCUT.toUpperCase(), icon: <NotePencil size={15} />, run: closeRun(() => onNote(currentProject?.id ?? null, "__new__")) },
       { key: "new:group", group: "新建", label: "新建分组", icon: <Stack size={15} />, run: closeRun(onNewGroup) },
       { key: "new:project", group: "新建", label: "新建项目", icon: <FolderPlus size={15} />, run: closeRun(onNewProject) },
       { key: "manage:notes", group: "管理", label: "随手记列表", keys: "NL", icon: <NotePencil size={15} />, run: closeRun(() => onNote(currentProject?.id ?? null, null)) },

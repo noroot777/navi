@@ -80,6 +80,10 @@ try {
   await type(["Shift+R"]);
   assert.match(await log.textContent(), /recall run$/, "Shift+R 应按下主区的运行按钮，且不打开「我说过的话」");
 
+  // N 记一笔随手记。
+  await type(["n"]);
+  assert.match(await log.textContent(), /note$/, "N 应打开随手记");
+
   // S 摊开会话左侧的输入导航；眼下没有哪条会话挂着导航时，按键原样放过、不吞。
   const beforeOldShortcut = await log.textContent();
   await type(["q"]);
@@ -107,6 +111,9 @@ try {
   // R 跟 G 族一样不靠当前界面：点一句就跳进那个任务，聊天 / 助手 / 设置页里照样按得到。
   await type(["r"]);
   assert.match(await log.textContent(), /recall$/, "列表导航关掉后 R 仍应打开「我说过的话」");
+  // N 同理：想法在哪个界面冒出来就在哪儿记。
+  await type(["n"]);
+  assert.match(await log.textContent(), /note$/, "列表导航关掉后 N 仍应打开随手记");
 
   // 反过来，列表导航那几颗单键在那些界面上没有落点，一颗都不能响。
   const quiet = await log.textContent();
@@ -140,6 +147,10 @@ try {
   await entry.type("rR");
   assert.equal(await entry.inputValue(), "rR");
   assert.equal(await log.textContent(), beforeEntry, "输入框里的 r / R 不应打开「我说过的话」或按下运行");
+  await entry.fill("");
+  await entry.type("n");
+  assert.equal(await entry.inputValue(), "n");
+  assert.equal(await log.textContent(), beforeEntry, "输入框里的 n 不应打开随手记");
 
   console.log("workspace shortcut tests passed");
 

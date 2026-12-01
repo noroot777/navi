@@ -545,7 +545,7 @@ export function WorkspaceShell() {
 
   useWorkspaceShortcuts({
     // 这颗开关只管列表导航那几颗单键（j/k/f/c/Shift+R/q）：换了界面它们就没有落点。
-    // `G …` 一族和 R 不受它约束，在聊天 / 助手 / 设置页照样按得到（见 useWorkspaceShortcuts）。
+    // `G …` 一族、R 和 N 不受它约束，在聊天 / 助手 / 设置页照样按得到（见 useWorkspaceShortcuts）。
     enabled: !gitOpen && !settingsSection && !chatOpen && !assistantOpen && !retroOpen,
     paletteOpen,
     composerOpen: composer !== null,
@@ -563,6 +563,8 @@ export function WorkspaceShell() {
     onToggleTerminal: () => { if (canUseTerminal && currentProject) terminal.toggle(); },
     onOpenRecall: () => setRecallOpen(true),
     onOpenRetro: toContent(openRetro),
+    // 和命令面板里「新建随手记」同一条路：没选项目时由 openNotes 提示先选一个。
+    onNewNote: () => openNotes(currentProject?.id ?? null, "__new__"),
   });
 
   const dropSettingsAnchor = useCallback(() => setSettingsAnchor(null), []);

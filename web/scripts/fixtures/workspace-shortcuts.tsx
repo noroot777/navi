@@ -58,6 +58,8 @@ function Navi() {
     onToggleCommands: () => setLog((current) => [...current, "commands"]),
     onToggleTerminal: () => setLog((current) => [...current, "terminal"]),
     onOpenRecall: () => setLog((current) => [...current, "recall"]),
+    onOpenRetro: () => setLog((current) => [...current, "retro"]),
+    onNewNote: () => setLog((current) => [...current, "note"]),
   });
 
   return (
