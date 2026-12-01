@@ -57,6 +57,17 @@ export const sameAttachments = (left: NoteDraft, right: NoteDraft) => left.attac
 export const sameDraft = (left: NoteDraft, right: NoteDraft) => left.id === right.id
   && left.body === right.body
   && sameAttachments(left, right);
+/**
+ * rows 的不变量：**一个 id 只有一行**，同 id 的以排在前面的为准（写的人把权威那份放前面）。
+ * 由 writeRows 统一执行，不靠各条来路自己保证 —— 来路之间谁先到说不清：新建的那次 POST 已经
+ * 在服务端落地、回包还在路上时，列表读取完全可能先把这条带进 rows，这时新建回包再「插进」
+ * 一次就成了两行，勾一行等于勾两行，转任务时正文拼两遍。
+ */
+const uniqueById = (rows: Note[]): Note[] => {
+  const seen = new Set<string>();
+  const unique = rows.filter((note) => !seen.has(note.id) && seen.add(note.id));
+  return unique.length === rows.length ? rows : unique;
+};
 const draftOf = (note: Note): NoteDraft => ({ id: note.id, body: note.body, attachments: note.attachments });
 
 /**
@@ -133,7 +144,7 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
 
   const writeRows = useCallback((update: (current: Note[]) => Note[]) => {
     const before = rowsRef.current;
-    const next = update(before);
+    const next = uniqueById(update(before));
     const journal = pendingReadWritesRef.current;
     if (journal) {
       const kept = new Set(next.map((note) => note.id));
@@ -207,9 +218,10 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
           : { body: sent.body, attachments: sent.attachments })
       ).then(
         (saved): FlushResult => {
-          // 回包只做两件事，各自认 id：新建的那条**插进**列表，已有的那条**替换**列表里
-          // 同 id 的那行。「替换不到就不插」是硬规矩 —— 替换不到只能说明它在这次请求在途
-          // 期间被删了，插回去就成了「提示过已删除、它又自己冒出来」。
+          // 回包只做两件事，各自认 id：新建的那条放到列表最前（列表读取已经把它带进来了的话，
+          // writeRows 的 id 去重让这一份顶掉那一份），已有的那条**替换**列表里同 id 的那行。
+          // 「替换不到就不插」是硬规矩 —— 替换不到只能说明它在这次请求在途期间被删了，插回去
+          // 就成了「提示过已删除、它又自己冒出来」。
           writeRows((current) => sent.id === null
             ? ordered([saved, ...current])
             : current.some((note) => note.id === saved.id)

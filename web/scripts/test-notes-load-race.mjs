@@ -9,7 +9,11 @@ import { settlePage, waitUntil } from "./wait-until.mjs";
 // ② 读取期间自动保存已经建出来的那条，不许被迟到的列表（建之前的快照）冲掉 —— 冲掉了它在
 //    rows 里就「不在了」，之后再怎么改都存不动；
 // ③ 读取期间删掉的那条，不许被迟到的列表（建之后、删之前的快照）放回来（审查第 2 轮发现 1）。
-// 三条是同一件事：读取在途期间本地建、改、删过的行，一律以本地为准。
+// ④ 新建的 POST 已在服务端落地、回包还在路上时，列表读取先把这条带回来；随后新建回包到达，
+//    不许把同一条再插一次 —— 两行同 id，勾一行等于勾两行，转任务时正文拼两遍（审查第 3 轮
+//    发现 1）。
+// 前三条是同一件事：读取在途期间本地建、改、删过的行，一律以本地为准；第四条是 rows 的不变量
+// 「一个 id 只有一行」，由写入口统一执行。
 const AUTOSAVE_MS = 800;
 
 const web = await startWebServer();
@@ -30,11 +34,12 @@ try {
 
   // 起一页：GET /api/notes 扣在路上，直到 release() 才回；回的是**发起那一刻**的快照，
   // 或者 release(rows) 显式给的那一份（模拟服务端在别的写之后才处理这次读、回包却来得更晚）。
-  const open = async () => {
+  const open = async ({ holdPost = false } = {}) => {
     const page = await browser.newPage({ viewport: { width: 1180, height: 860 } });
     const rows = new Map([["note-a", note("note-a", "已有的一条", 1756000002000)]]);
     const writes = [];
     const gate = Promise.withResolvers();
+    const postGate = Promise.withResolvers();
     await page.route("**/api/**", async (route) => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
@@ -49,6 +54,7 @@ try {
         const created = note(`note-${writes.length + 1}-new`, body.body, 1756000009000 + writes.length);
         writes.push({ method: "POST", body: body.body });
         rows.set(created.id, created);
+        if (holdPost) await postGate.promise;
         await reply(created);
         return;
       }
@@ -73,7 +79,7 @@ try {
     const editor = page.locator(".note-editor textarea");
     await editor.waitFor();
     await page.getByText("读取中…").waitFor();
-    return { page, editor, rows, writes, release: (snapshot) => gate.resolve(snapshot) };
+    return { page, editor, rows, writes, release: (snapshot) => gate.resolve(snapshot), releasePost: () => postGate.resolve() };
   };
 
   // ① 写完立刻放回包：自动保存还没到点，草稿只活在页面里。
@@ -134,6 +140,24 @@ try {
     const titles = await page.locator(".note-row").allInnerTexts();
     assert.equal(titles.filter((text) => text.includes(TYPED)).length, 0, `删掉的那条不许被迟到的列表放回来：${JSON.stringify(titles)}`);
     assert.equal(titles.filter((text) => text.includes("已有的一条")).length, 1, `已有的那条要补出来：${JSON.stringify(titles)}`);
+    await page.close();
+  }
+
+  // ④ POST 已落地、回包扣着；列表先回（里面已有这条），然后才放 POST 回包。
+  {
+    const { page, editor, rows, writes, release, releasePost } = await open({ holdPost: true });
+    const TYPED = "只该有一行的那条";
+    await editor.pressSequentially(TYPED);
+    await waitUntil(() => writes.length === 1, { message: "自动保存的 POST 到达服务端", timeout: AUTOSAVE_MS * 10 });
+    release([...rows.values()]);
+    await page.getByText("读取中…").waitFor({ state: "detached" });
+    await page.locator(".note-row", { hasText: TYPED }).first().waitFor();
+    releasePost();
+    await page.locator(".note-row.is-selected", { hasText: TYPED }).waitFor();
+    await settlePage(page);
+    const titles = await page.locator(".note-row").allInnerTexts();
+    assert.equal(titles.filter((text) => text.includes(TYPED)).length, 1, `同一条只许有一行：${JSON.stringify(titles)}`);
+    assert.equal(titles.length, 2, `服务端两条，界面也该两条：${JSON.stringify(titles)}`);
     await page.close();
   }
 
