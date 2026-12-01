@@ -1,8 +1,8 @@
 // 全部任务上「我还没勾掉的待办」（备忘的 todo = "open"，语义见 shared/src/task-memo.ts）。
-// 侧栏行首的待办记号读它；任务头底下那一条读的是那个任务自己的备忘列表（taskMemoStore.ts）。
+// 侧栏行尾那枚「N 待办」标签读它；任务头底下那一条读的是那个任务自己的备忘列表（taskMemoStore.ts）。
 //
 // 两份数据、一个口径：开页面时整份拉一次（`GET /memo-todos`），此后本页对备忘的每一笔写
-// 都由 taskMemoStore 当场转进来 —— 不转的话，在任务头上勾掉一条，侧栏那颗记号要刷新才熄。
+// 都由 taskMemoStore 当场转进来 —— 不转的话，在任务头上勾掉一条，侧栏那枚标签要刷新才变。
 // 某个任务的备忘列表整份读到了，就拿它把这个任务的那几条整份换掉：那份更新、也更全。
 //
 // 不做 SSE，理由同 taskMemoStore 开头：备忘只有写它的人自己会动。
@@ -83,7 +83,7 @@ async function load(): Promise<void> {
     loadState = "loaded";
     publish(next);
   } catch {
-    // 读不到就先不画待办记号；下一个订阅者挂载时再试（侧栏一般挂着，换个页面就会再来一发）。
+    // 读不到就先不挂待办标签；下一个订阅者挂载时再试（侧栏一般挂着，换个页面就会再来一发）。
     loadState = "idle";
   } finally {
     if (touchedDuringLoad === touched) touchedDuringLoad = null;

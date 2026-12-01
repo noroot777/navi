@@ -127,7 +127,7 @@ export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, t
         {todoToggle && (
           <InspTool
             label="存成待办"
-            tip="存成待办 · 挂在任务标题底下，侧栏这一行换成待办记号，勾掉为止"
+            tip="存成待办 · 挂在任务标题底下，侧栏这一行标上「待办」，勾掉为止"
             aria-pressed={!!draft.todo}
             disabled={disabled}
             onClick={() => setMemoDraft(taskId, slot, { ...draft, todo: !draft.todo })}

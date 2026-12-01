@@ -24,7 +24,7 @@ export function MemoTodoStrip({ taskId, openTab, notify }: {
 }) {
   const { memos } = useTaskMemos(taskId);
   const { pendingOn } = useTaskMemoDrafts(taskId);
-  // 先写的在前，跟侧栏那颗记号指上去说的第一条是同一条。
+  // 先写的在前，跟侧栏那枚「N 待办」标签指上去念的顺序一样。
   const open = memos
     .filter((memo) => memo.todo === "open")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));

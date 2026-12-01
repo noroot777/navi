@@ -97,6 +97,19 @@ function RowWord({ look }: { look: TaskLook }) {
   );
 }
 
+// 行尾那枚「N 待办」标签：你在备忘里记下、还没勾掉的待办。只是让你认得出这一条还欠着事，
+// 点了跟点整行一样（进去之后任务头底下就列着）；指上去念前几条。行首圆点不归它管。
+function RowTodo({ look }: { look: TaskLook }) {
+  const tip = useHoverTip();
+  if (!look.todo) return null;
+  return (
+    <>
+      <span className="workspace-task-todo" {...tip.anchorProps}>{look.todo.count} 待办</span>
+      <HoverTip at={tip.at}>{look.todo.lines.map((line, at) => <div key={at}>{line}</div>)}</HoverTip>
+    </>
+  );
+}
+
 // 行尾一句短语：团队调度台说它自己（它不画圆点，箭头占着行首那一格）。琥珀 = 轮到你，红 = 出事了，
 // 其余淡灰。指上去说是谁、在等什么。名下收着派出任务的那一行不写短语，名下怎么样看行尾那颗图标。
 function RowPhrase({ phrase }: { phrase: TaskPhrase | null }) {
@@ -246,7 +259,7 @@ export function TaskRow({
   // 智能体开的、却查不到来源任务的（外部智能体自报、群聊委派）：没地方可去，就只画一颗看的
   // 机器人。查得到来源的那种由下面的 OriginTaskChip 画成能点的那一颗。
   const agentOnly = showOrigin && !hasOrigin && task.creationOrigin?.kind === "agent" ? taskCreationLabel(task.creationOrigin) : null;
-  const hasEnd = !!(parent ? look.phrase : look.word) || isTeam || pinned || !!agentOnly || queueRank != null || tally != null;
+  const hasEnd = !!(parent ? look.phrase : look.word) || look.todo !== null || isTeam || pinned || !!agentOnly || queueRank != null || tally != null;
   return (
     <div className={`workspace-task-row-wrap ui-selectable${selected ? " is-selected" : ""}${wrapperClassName ? ` ${wrapperClassName}` : ""}${spreadCells && look.bucket === "todo" ? " is-todo" : ""}${hasEnd ? " has-end" : ""}`}>
       <span className="workspace-task-leading">
@@ -265,6 +278,7 @@ export function TaskRow({
         {hasEnd && (
           <span className="workspace-task-end">
             {parent ? <RowPhrase phrase={look.phrase} /> : <RowWord look={look} />}
+            <RowTodo look={look} />
             {isTeam && <RowGlyph icon={UsersThree} label="团队任务" />}
             {agentOnly && <RowGlyph icon={Robot} label={agentOnly} />}
             {queueRank}

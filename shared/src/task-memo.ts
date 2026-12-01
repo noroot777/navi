@@ -15,7 +15,7 @@
 // 第 1 轮 N1：原需求没要求跨机迁移，所以不在这一轮扩张接力协议）。
 
 /**
- * 备忘可以是一条**待办**：写的时候勾上，任务头底下就一直挂着它，侧栏那一行的记号也换成待办，
+ * 备忘可以是一条**待办**：写的时候勾上，任务头底下就一直挂着它，侧栏那一行尾巴上多一枚「N 待办」，
  * 直到你把它勾掉。勾掉的留在面板里（划掉），不删 —— 那是「做过了」的记录。
  *
  * 它跟任务状态是两条轴：任务的 status 说的是 agent 那边干到哪了，待办说的是**你自己**还欠
@@ -41,7 +41,7 @@ export const isTaskMemoTodo = (value: unknown): value is TaskMemoTodo => value =
 
 /**
  * `GET /memo-todos`：我名下、看得见的任务上**还没勾掉**的待办，一条一行。
- * 侧栏要据此给行首换记号，而它关心的是全部任务，所以只运摘要（截断同 TaskMemoDigest）。
+ * 侧栏要据此挂「N 待办」标签，而它关心的是全部任务，所以只运摘要（截断同 TaskMemoDigest）。
  */
 export interface TaskMemoTodoItem {
   taskId: string;

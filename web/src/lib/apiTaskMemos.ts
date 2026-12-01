@@ -31,6 +31,6 @@ export const taskMemoApi = {
   /** 侧边栏铺开那一列：一批任务各自「最近更新的那条备忘 + 共几条」。没有的任务不在返回里。 */
   taskMemoDigests: (taskIds: string[]): Promise<TaskMemoDigest[]> =>
     request("/tasks/memos", json("POST", { taskIds })),
-  /** 我名下还没勾掉的待办，跨全部看得见的任务（侧栏行首的待办记号）。 */
+  /** 我名下还没勾掉的待办，跨全部看得见的任务（侧栏行尾的「N 待办」标签）。 */
   memoTodos: (): Promise<TaskMemoTodoItem[]> => request("/memo-todos"),
 };

@@ -110,7 +110,7 @@ function ScopedTaskTree({
     (task: TaskListItem) => {
       const look = lookForTask(task);
       // 记着待办的也留着：那是你自己说过「这件还没完」的。
-      return keepVisibleInPreview(task, look.indicator, workersFrom(workerIndex, task.id)) || look.below !== null || look.todos > 0;
+      return keepVisibleInPreview(task, look.indicator, workersFrom(workerIndex, task.id)) || look.below !== null || look.todo !== null;
     },
     [lookForTask, workerIndex],
   );
@@ -377,8 +377,8 @@ function useOtherProjectsOpen() {
 
 export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTaskId, selectedRemoteTaskId, spread, onTask, onRemoteTask, onHandoffFinished, onQueueChanged, outbound, notify }: TaskTreeProps) {
   const { lookForTask: lookOfTask } = useTaskReadState(tasks, selectedTaskId);
-  // 备忘里还没勾掉的待办（按人存、只有自己看得见）叠在行首记号上，只在侧栏这棵树上叠 ——
-  // 团队页、任务头那几颗点说的是任务自己，待办在任务头底下另有一排。
+  // 备忘里还没勾掉的待办（按人存、只有自己看得见）挂成行尾那枚「N 待办」标签，只在侧栏
+  // 这棵树上挂 —— 任务页里待办在任务头底下另有一排。
   const memoTodos = useMemoTodos();
   const lookForTask = useCallback<LookForTask>(
     (task) => withMemoTodos(lookOfTask(task), memoTodos.get(task.id)),
