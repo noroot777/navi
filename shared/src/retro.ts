@@ -10,6 +10,16 @@
 export const RETRO_STATES = ["landed", "moving", "stuck", "dropped"] as const;
 export type RetroState = (typeof RETRO_STATES)[number];
 
+/**
+ * 后台整理开到哪一档（设置项 retroMode，回顾页和设置页是同一份）：
+ *  · all    整理新的并补历史（出厂默认）；
+ *  · live   只整理新的：新回合、每日收口照做，补历史停下；
+ *  · paused 暂停：什么都不自动跑。用户自己点的「重新整理这一天」照做。
+ * 停下不丢活：没整理的回合是从库里算出来的（回合减去记账表），切回来照常补上。
+ */
+export const RETRO_MODES = ["all", "live", "paused"] as const;
+export type RetroMode = (typeof RETRO_MODES)[number];
+
 /** 一步是谁走的：你（用户）/ 智能体 / 审查。 */
 export const RETRO_WHO = ["you", "agent", "review"] as const;
 export type RetroWho = (typeof RETRO_WHO)[number];
@@ -108,6 +118,10 @@ export interface RetroStatus {
   redo: { projectId: string; day: string }[];
   /** 最近一次整理失败的原因（模型输出不合格、执行器起不来…）；null = 最近没失败，或失败的不是你看得见的项目。 */
   lastError: string | null;
+  /** 眼下开在哪一档。 */
+  mode: RetroMode;
+  /** 正在跑的那一批是这一档不再做的活（刚切了档）：不强停，做完这一批就停。 */
+  stopping: boolean;
 }
 
 /** 服务端本地日期 YYYY-MM-DD（不走 UTC：日子按这台机器的时区切）。 */

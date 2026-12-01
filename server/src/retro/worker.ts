@@ -10,12 +10,18 @@
 // 补历史是什么时候、退避到什么时候、谁要求了先处理掉、最近一次失败。每日收口跑到哪天、重整作业走到哪
 // 一步都在库里，重启之后不重跑也不漏跑。
 //
+// 开到哪一档（设置项 retroMode，shared/src/retro.ts 的 RETRO_MODES）每一步现读：只整理新的跳过④，暂停跳过
+// ②③④、连「先处理掉」也不认；①是用户自己点的，哪一档都照做。正在跑的那一批不强停 —— 切档那一刻它已经
+// 在执行器里了，杀掉只会白花这一次调用、把回合记成失败；它跑完，下一步按新档位挑活，状态里 stopping 说清
+// 「这一批做完就停」。停下不丢活：队是从库里算的，切回来照常补上。
+//
 // 执行器起不来（不是输出不合格）就退避十分钟：这时候硬着头皮往下走，整个积压会被一口气标成失败。
 //
 // 状态和「先处理掉」都按调用者看得见的项目裁（scope = null 表示不设限）：多人模式下别人的项目排着几个、
 // 在重整哪天、因为什么失败，都不该让看不见那个项目的人知道，更不该让他催动那个项目的整理。
 import { eq } from "drizzle-orm";
-import { localDay, type RetroStatus } from "@navi/shared/retro";
+import { localDay, type RetroMode, type RetroStatus } from "@navi/shared/retro";
+import { getAppSettings } from "../app-settings.js";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { retroMeta } from "../db/schema.js";
@@ -59,7 +65,8 @@ async function currentModel(): Promise<RetroModel> {
   return (await import("./model.js")).cliRetroModel;
 }
 
-let working: { projectId: string; units: number } | null = null;
+type WorkKind = "redo" | "live" | "daily" | "backfill";
+let working: { projectId: string; units: number; kind: WorkKind } | null = null;
 let lastBackfillAt = 0;
 let backoffUntil = 0;
 /** 最近一次失败；projectId = null 是执行器本身的问题，不属于哪个项目。 */
@@ -112,8 +119,19 @@ function publishStatus(): void {
   bus.publish({ type: "retro.status" });
 }
 
-async function run(units: RetroUnit[], history: boolean): Promise<void> {
-  working = { projectId: units[0]!.projectId, units: units.length };
+/** 这一档还做不做这种活。重整是用户点的，哪一档都做。 */
+function allowed(mode: RetroMode, kind: WorkKind): boolean {
+  if (kind === "redo") return true;
+  if (mode === "paused") return false;
+  return kind !== "backfill" || mode === "all";
+}
+
+async function currentMode(): Promise<RetroMode> {
+  return (await getAppSettings()).retroMode;
+}
+
+async function run(units: RetroUnit[], history: boolean, kind: WorkKind): Promise<void> {
+  working = { projectId: units[0]!.projectId, units: units.length, kind };
   publishStatus();
   try {
     const result = await forProject(units[0]!.projectId, async () => processBatch(await currentModel(), units, history));
@@ -144,7 +162,7 @@ async function redo(job: RedoJob): Promise<boolean> {
   for (;;) {
     const units = await pendingUnits({ projectId: job.projectId, from: range.from, to: range.to, order: "asc", retryBefore: retryBefore() });
     if (!units.length) break;
-    await run(sameTask(units, units[0]!.taskId), job.day < today);
+    await run(sameTask(units, units[0]!.taskId), job.day < today, "redo");
   }
   // 上面只拿得到不在冷却里的；冷却里的（正文暂时读不到）也是这天的，没重建完就不算做完、也先不收口。
   if (await countPending({ projectId: job.projectId, from: range.from, to: range.to })) {
@@ -153,14 +171,14 @@ async function redo(job: RedoJob): Promise<boolean> {
   }
   redoWaitUntil.delete(jobId(job));
   // 收口输出不合格时那天的脏标记留着，每日收口会再收；作业本身到这里算做完。
-  if (job.day < today) await consolidate(job.projectId, job.day);
+  if (job.day < today) await consolidate(job.projectId, job.day, "redo");
   await finishRedo(job.projectId, job.day);
   return true;
 }
 
 /** 收口一天。输出两次不合格返回 false（脏标记留着，明天再试）；执行器起不来照样抛。 */
-async function consolidate(projectId: string, day: string): Promise<boolean> {
-  working = { projectId, units: 0 };
+async function consolidate(projectId: string, day: string, kind: WorkKind): Promise<boolean> {
+  working = { projectId, units: 0, kind };
   publishStatus();
   try {
     const changed = await forProject(projectId, async () => consolidateDay(await currentModel(), projectId, day));
@@ -177,7 +195,7 @@ async function consolidate(projectId: string, day: string): Promise<boolean> {
   }
 }
 
-export type RetroStepKind = "redo" | "live" | "daily" | "backfill" | "idle" | "backoff";
+export type RetroStepKind = WorkKind | "idle" | "backoff";
 
 /** 做一件事就返回做的是哪一种；没有能做的返回 idle。测试一步步驱动它，线上由 `kickRetro` 连着调。 */
 export async function retroStep(): Promise<RetroStepKind> {
@@ -203,6 +221,16 @@ async function step(nowMs: number): Promise<RetroStepKind> {
     if (await redo(job)) return "redo";
   }
 
+  const mode = await currentMode();
+  if (mode === "paused") {
+    // 暂停时「先处理掉」不认，也别攒到恢复之后再一口气兑现。
+    if (flushes.size) {
+      flushes.clear();
+      publishStatus();
+    }
+    return "idle";
+  }
+
   const start = await since();
   const retry = retryBefore();
   for (const task of await pendingTasks({ from: start, retryBefore: retry })) {
@@ -211,7 +239,7 @@ async function step(nowMs: number): Promise<RetroStepKind> {
     if (!flushing && !await taskIdle(task.taskId, nowMs, RETRO_TIMING.idleMs)) continue;
     const units = sameTask(await pendingUnits({ taskId: task.taskId, from: start, order: "asc", retryBefore: retry }), task.taskId);
     if (!units.length) continue;
-    await run(flushing ? units.filter((unit) => unit.at <= flushBefore!) : units, false);
+    await run(flushing ? units.filter((unit) => unit.at <= flushBefore!) : units, false, "live");
     return "live";
   }
   if (flushes.size) {
@@ -225,7 +253,7 @@ async function step(nowMs: number): Promise<RetroStepKind> {
     const next = (await dirtyDays(today)).find((d) => !dailyTried.has(`${d.projectId}:${d.day}`));
     if (next) {
       // 只有输出不合格才算「这一轮试过了」；执行器起不来会抛出去退避，退避完接着收这一天。
-      if (!await consolidate(next.projectId, next.day)) dailyTried.add(`${next.projectId}:${next.day}`);
+      if (!await consolidate(next.projectId, next.day, "daily")) dailyTried.add(`${next.projectId}:${next.day}`);
       return "daily";
     }
     dailyTried.clear();
@@ -235,7 +263,7 @@ async function step(nowMs: number): Promise<RetroStepKind> {
     return "daily";
   }
 
-  if (nowMs - lastBackfillAt >= RETRO_TIMING.backfillGapMs) {
+  if (allowed(mode, "backfill") && nowMs - lastBackfillAt >= RETRO_TIMING.backfillGapMs) {
     const history = await pendingUnits({ to: start, order: "desc", limit: 50, retryBefore: retry });
     const newest = history[0];
     if (newest) {
@@ -244,7 +272,7 @@ async function step(nowMs: number): Promise<RetroStepKind> {
         .filter((unit) => unit.taskId === newest.taskId && localDay(unit.at) === localDay(newest.at))
         .slice(0, RETRO_TIMING.batchUnits)
         .reverse();
-      await run(batch, true);
+      await run(batch, true, "backfill");
       return "backfill";
     }
   }
@@ -256,24 +284,32 @@ const inScope = (scope: RetroScope, projectId: string | null) => scope === null 
 export async function retroStatus(scope: RetroScope): Promise<RetroStatus> {
   const start = await since();
   const projectIds = scope === null ? undefined : [...scope];
-  const [pending, backlog, dailyRanAt, jobs] = await Promise.all([
+  const [pending, backlog, dailyRanAt, jobs, mode] = await Promise.all([
     countPending({ from: start, projectIds }),
     countPending({ to: start, projectIds }),
     readMeta("daily_ran_at"),
     redoJobs(),
+    currentMode(),
   ]);
+  const visible = working && inScope(scope, working.projectId) ? working : null;
   return {
     pending,
-    working: working && inScope(scope, working.projectId) ? working.units : 0,
+    working: visible?.units ?? 0,
     backlog,
     dailyRanAt,
     redo: jobs.filter((job) => inScope(scope, job.projectId)).map(({ projectId, day }) => ({ projectId, day })),
     lastError: lastError && inScope(scope, lastError.projectId) ? lastError.message : null,
+    mode,
+    stopping: !!visible && !allowed(mode, visible.kind),
   };
 }
 
-/** 「先把没整理的处理掉」：这几个项目（scope = null 是全部）此刻之前收尾的回合不再等空闲。也顺手解除退避（用户在等）。 */
-export function requestRetroFlush(scope: RetroScope): void {
+/**
+ * 「先把没整理的处理掉」：这几个项目（scope = null 是全部）此刻之前收尾的回合不再等空闲。也顺手解除退避（用户在等）。
+ * 暂停时不认：那是打开页面时自动发的，不是用户要整理。
+ */
+export async function requestRetroFlush(scope: RetroScope): Promise<void> {
+  if (await currentMode() === "paused") return;
   const at = new Date(clock()).toISOString();
   for (const key of scope === null ? ["*"] : scope) flushes.set(key, at);
   backoffUntil = 0;
@@ -285,6 +321,12 @@ export async function requestRetroRedo(projectId: string, day: string): Promise<
   await queueRedo(projectId, day);
   redoWaitUntil.delete(jobId({ projectId, day }));
   backoffUntil = 0;
+  publishStatus();
+  kickRetro();
+}
+
+/** 设置里换了档：让页面重读状态；从暂停切回来要马上接着做，不等下一个 30 秒。 */
+export function retroModeChanged(): void {
   publishStatus();
   kickRetro();
 }

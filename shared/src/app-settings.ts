@@ -1,4 +1,5 @@
 import type { HandoffTarget } from "./handoff.ts";
+import type { RetroMode } from "./retro.ts";
 import type { AcceptClean } from "./workflow.ts";
 
 /**
@@ -67,6 +68,8 @@ export interface AppSettings {
   retroModel: string;
   /** 覆盖那个执行器的思考强度；`""` = 跟随执行器。 */
   retroReasoningEffort: string;
+  /** 后台整理开到哪一档（RETRO_MODES，见 retro.ts）。实例面的键，同 retroExecutorId。 */
+  retroMode: RetroMode;
 }
 
 export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
@@ -89,4 +92,5 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   retroExecutorId: "",
   retroModel: "",
   retroReasoningEffort: "",
+  retroMode: "all",
 });
