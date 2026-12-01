@@ -35,6 +35,10 @@ func runWindowChromeProbe() -> Never {
   let app = ProbeApplication.shared
   app.setActivationPolicy(.accessory)
   app.finishLaunching()
+  // 同正式启动（AppDelegate）：第一个 WKWebView 之前装上按键过滤，下面的鼠标探针都跑在过滤之后。
+  // 探针里没有真鼠标，系统那份按键状态就按送进来的事件算。
+  MouseButtons.install()
+  MouseButtons.system = { MouseButtons.observed }
 
   let window = ProbeWindow(
     contentRect: NSRect(x: 0, y: 0, width: 640, height: 320),

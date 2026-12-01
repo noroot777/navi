@@ -9,6 +9,8 @@ import ObjectiveC
 ///
 /// 所以这里只让系统状态里**本 app 亲眼收到按下、还没收到松开**的键作数：卡住的键这边从没见过按下，滤掉；
 /// 本 app 漏收了某次松开（按下后被别的跟踪循环吞了），系统那边早已松开，交集同样滤掉。
+/// 漏收松开、系统那边又恰好跟着卡住（远程断线前按过中键）时交集滤不掉，靠 `mouseMoved` 收口：AppKit 只在
+/// 一个键都没按着时发它（按着就发 Dragged），所以它一来，这边记的按键全部作废，不会拖累之后的手势。
 /// 系统报「没按着」的键这里也不会凭空加上，所以除了去掉幻影键，WebKit 和 AppKit 看到的与原来一致。
 enum MouseButtons {
   /// 本 app 收到过按下、还没收到松开的键，按位（左键 1、右键 2、中键 4……，同 `pressedMouseButtons`）。
@@ -30,7 +32,7 @@ enum MouseButtons {
 
     // 本地监视器在事件派发之前跑：WebKit 拿这次事件造页面事件时，按位已经更新好了。
     monitor = NSEvent.addLocalMonitorForEvents(matching: [
-      .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
+      .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .mouseMoved,
     ]) { event in
       note(event)
       return event
@@ -38,6 +40,7 @@ enum MouseButtons {
   }
 
   static func note(_ event: NSEvent) {
+    if event.type == .mouseMoved { return observed = 0 }
     guard (0..<Int.bitWidth).contains(event.buttonNumber) else { return }
     let bit = 1 << event.buttonNumber
     switch event.type {
