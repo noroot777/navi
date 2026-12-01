@@ -40,8 +40,11 @@ export type MemoSlot = string | null;
 
 const keyOf = (slot: MemoSlot) => (slot === null ? "new" : `memo:${slot}`);
 
-/** 一份草稿：正文 + 贴进来的附件路径。 */
-export type MemoDraft = { text: string; attachments: readonly string[] };
+/**
+ * 一份草稿：正文 + 贴进来的附件路径 + 存成待办不（只有新建那条用得上：已有的那条勾不勾
+ * 是读态上的一个开关，不进编辑）。
+ */
+export type MemoDraft = { text: string; attachments: readonly string[]; todo?: boolean };
 
 /**
  * 编辑中的那一份，带着**进编辑态那一刻**的内容（`base`）。保存时「改了哪一样」只对着它判：
@@ -133,7 +136,7 @@ export function setMemoDraft(taskId: string, slot: MemoSlot, draft: MemoDraft | 
   const before = slotOf(current, slot);
   const rev = (before?.rev ?? 0) + 1;
   const base = before?.base ?? { text: draft.text, attachments: draft.attachments };
-  set(taskId, withSlot(current, slot, { text: draft.text, attachments: draft.attachments, rev, base }));
+  set(taskId, withSlot(current, slot, { text: draft.text, attachments: draft.attachments, todo: draft.todo, rev, base }));
 }
 
 /** 只改这一格的附件（上传落地、摘掉一张）。这一格已经收起就什么都不做。 */
@@ -144,7 +147,7 @@ export function updateMemoAttachments(
 ): void {
   const draft = slotOf(snapshot(taskId), slot);
   if (!draft) return;
-  setMemoDraft(taskId, slot, { text: draft.text, attachments: update(draft.attachments) });
+  setMemoDraft(taskId, slot, { text: draft.text, attachments: update(draft.attachments), todo: draft.todo });
 }
 
 /** 这一格在途的上传。`useAttachments` 的 pending 受控于这里，所以面板卸载了也还在。 */
@@ -221,7 +224,7 @@ export type TaskMemoDrafts = {
   failuresOn: (slot: MemoSlot) => readonly MemoUploadFailure[];
 };
 
-const draftOf = ({ text, attachments }: DraftSlot): MemoDraft => ({ text, attachments });
+const draftOf = ({ text, attachments, todo }: DraftSlot): MemoDraft => ({ text, attachments, todo });
 const editOf = (slot: DraftSlot): MemoEditDraft => ({ ...draftOf(slot), base: slot.base });
 
 export function useTaskMemoDrafts(taskId: string): TaskMemoDrafts {

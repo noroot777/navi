@@ -5,19 +5,19 @@
 // 路由**，整个漏在多人模式的横切闸外面（定时消息、哨兵都栽过这一跤），所以客户端这边
 // 也一并要求调用方把 taskId 带上。
 import { id, json, request } from "./apiClient.ts";
-import type { TaskMemo, TaskMemoDigest } from "@navi/shared/task-memo";
+import type { TaskMemo, TaskMemoDigest, TaskMemoTodo, TaskMemoTodoItem } from "@navi/shared/task-memo";
 
 /**
- * 一条备忘写进去的内容：正文 + 附件路径（`POST /uploads` 回的 path）。改的时候没给的那一样
- * 服务端原样保留，所以编辑只发改了的字段。
+ * 一条备忘写进去的内容：正文 + 附件路径（`POST /uploads` 回的 path）+ 是不是待办。改的时候
+ * 没给的那一样服务端原样保留，所以编辑只发改了的字段；只发 `todo` 就是勾掉 / 勾回。
  */
-export type TaskMemoContent = { body?: string; attachments?: string[] };
+export type TaskMemoContent = { body?: string; attachments?: string[]; todo?: TaskMemoTodo | null };
 
 /**
  * 前端 build 落地即生效、服务端要等重启（两边不同时换代），这段时间里旧服务端回的备忘
- * 没有 `attachments` —— 补成空数组，别让读态在 `.length` 上崩掉。
+ * 没有 `attachments` / `todo` —— 补成空数组和 null，别让读态在 `.length` 上崩掉。
  */
-const withAttachments = (memo: TaskMemo): TaskMemo => ({ ...memo, attachments: memo.attachments ?? [] });
+const withAttachments = (memo: TaskMemo): TaskMemo => ({ ...memo, attachments: memo.attachments ?? [], todo: memo.todo ?? null });
 
 export const taskMemoApi = {
   taskMemos: async (taskId: string): Promise<TaskMemo[]> =>
@@ -31,4 +31,6 @@ export const taskMemoApi = {
   /** 侧边栏铺开那一列：一批任务各自「最近更新的那条备忘 + 共几条」。没有的任务不在返回里。 */
   taskMemoDigests: (taskIds: string[]): Promise<TaskMemoDigest[]> =>
     request("/tasks/memos", json("POST", { taskIds })),
+  /** 我名下还没勾掉的待办，跨全部看得见的任务（侧栏行尾的「N 待办」标签）。 */
+  memoTodos: (): Promise<TaskMemoTodoItem[]> => request("/memo-todos"),
 };

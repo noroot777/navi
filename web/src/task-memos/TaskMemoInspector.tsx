@@ -13,6 +13,7 @@ import type { Notify } from "../lib/notify.ts";
 import { MemoEditor } from "./MemoEditor.tsx";
 import { TaskMemoCard } from "./TaskMemoCard.tsx";
 import { addTaskMemo, clearTaskMemoHighlight, editTaskMemo, removeTaskMemo, useTaskMemos } from "./taskMemoStore.ts";
+import { setMemoTodo } from "./setMemoTodo.ts";
 import { beginMemoWrite, finishMemoWrite, setMemoDraft, useTaskMemoDrafts, type MemoSlot } from "./taskMemoDrafts.ts";
 
 const message = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
@@ -61,7 +62,8 @@ export function TaskMemoInspector({ taskId, notify }: { taskId: string; notify: 
     if (!composing) return;
     const body = composing.text.trim();
     if (!body && !composing.attachments.length) return;
-    void write(null, async () => { await addTaskMemo(taskId, { body, attachments: [...composing.attachments] }); });
+    const todo = composing.todo ? "open" as const : null;
+    void write(null, async () => { await addTaskMemo(taskId, { body, attachments: [...composing.attachments], todo }); });
   };
 
   return (
@@ -88,6 +90,7 @@ export function TaskMemoInspector({ taskId, notify }: { taskId: string; notify: 
           draft={composing}
           disabled={pendingOn(null)}
           rows={5}
+          todoToggle
           placeholder="这一轮为什么这么定、哪段输出要留着回头看、验收时记得查什么…"
           onSave={submit}
           onCancel={() => compose(false)}
@@ -107,6 +110,7 @@ export function TaskMemoInspector({ taskId, notify }: { taskId: string; notify: 
               onDraft={(next) => setMemoDraft(taskId, memo.id, next)}
               onSave={(content) => write(memo.id, async () => { await editTaskMemo(taskId, memo.id, content); })}
               onDelete={() => setDeleting(memo)}
+              onTodo={(todo) => void setMemoTodo(taskId, memo.id, todo, notify)}
             />
           ))}
         </div>

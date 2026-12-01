@@ -4,7 +4,7 @@
 // `useAttachments` 的状态在这里全接到 store 上，所以截图传到一半面板被切走，传完照样落回
 // 这份草稿；传失败了，切回来也还看得见、能重试或移除。
 import { useEffect, useRef, type SetStateAction } from "react";
-import { Paperclip } from "@phosphor-icons/react";
+import { CheckSquare, Paperclip } from "@phosphor-icons/react";
 import { TASK_MEMO_MAX_LEN } from "@navi/shared/task-memo";
 import { InspButton, InspTool } from "../inspector/parts.tsx";
 import { isModEnterEvent } from "../lib/sendKey.ts";
@@ -27,10 +27,12 @@ const asUpload = (path: string): UploadAttachment => {
   return { path, url: view.url, name: view.name, kind: view.image ? "image" : "file" };
 };
 
-export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, onSave, onCancel }: {
+export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, todoToggle = false, onSave, onCancel }: {
   taskId: string;
   slot: MemoSlot;
   draft: MemoDraft;
+  /** 给不给「存成待办」那颗开关。只有新建那条给：已有的那条在读态上勾。 */
+  todoToggle?: boolean;
   /** 这一格（或整个面板）有写在飞。 */
   disabled: boolean;
   rows: number;
@@ -86,7 +88,7 @@ export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, o
         placeholder={placeholder}
         aria-label="备忘内容"
         disabled={disabled}
-        onChange={(event) => setMemoDraft(taskId, slot, { text: event.target.value, attachments: draft.attachments })}
+        onChange={(event) => setMemoDraft(taskId, slot, { ...draft, text: event.target.value })}
         onPaste={uploads.onPaste}
         // Esc 撤销，⌘/Ctrl+回车保存。裸回车留给换行 —— 备忘天生是多行的东西。
         onKeyDown={(event) => {
@@ -122,6 +124,17 @@ export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, o
         >
           <Paperclip aria-hidden="true" />
         </InspTool>
+        {todoToggle && (
+          <InspTool
+            label="存成待办"
+            tip="存成待办 · 挂在任务标题底下，侧栏这一行标上「待办」，勾掉为止"
+            aria-pressed={!!draft.todo}
+            disabled={disabled}
+            onClick={() => setMemoDraft(taskId, slot, { ...draft, todo: !draft.todo })}
+          >
+            <CheckSquare weight={draft.todo ? "fill" : "regular"} aria-hidden="true" />
+          </InspTool>
+        )}
         <input
           ref={files}
           className="task-visually-hidden"
@@ -135,6 +148,7 @@ export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, o
             event.target.value = "";
           }}
         />
+        <span className="task-memo-editor__spacer" aria-hidden="true" />
         <InspButton variant="quiet" size="sm" disabled={disabled} onClick={onCancel}>取消</InspButton>
         <InspButton
           variant="pri"

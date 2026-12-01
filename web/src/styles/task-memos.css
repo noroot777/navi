@@ -32,9 +32,9 @@
 .task-memo-editor__failed > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .task-memo-editor__failed > button { flex: none; border: 0; background: transparent; padding: 0; color: var(--ink); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .task-memo-editor__failed > button:disabled { color: var(--faint); cursor: default; }
-/* 回形针靠左，取消/保存靠右：附图是旁支动作，不跟提交挤在一起。 */
+/* 回形针（新建时还有「存成待办」）靠左，取消/保存靠右：旁支动作不跟提交挤在一起。 */
 .task-memo-editor__actions { display: flex; align-items: center; gap: 6px; }
-.task-memo-editor__actions > .insp-tool { margin-right: auto; }
+.task-memo-editor__spacer { flex: 1 1 auto; }
 
 /* ── 一条备忘：正文，底下一行时间，编辑、删掉指到才出 ─────────────────────────── */
 
@@ -69,3 +69,63 @@ a.task-memo-card__file:hover { color: var(--ink); text-decoration: underline; te
 @media (hover: none) {
   .task-memo-card__actions { opacity: 1; }
 }
+
+/* ── 待办（备忘里勾了「存成待办」的那几条）────────────────────────────────────
+
+   勾选框：琥珀描边的小方框，跟侧栏行尾「N 待办」标签同一个琥珀。勾上了填实、换成灰 —— 做完的
+   事退到背景里。任务头底下那一排和面板里的卡片共用它。 */
+.memo-todo-check {
+  display: inline-grid;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  place-items: center;
+  border: 1.5px solid var(--amber);
+  border-radius: 3px;
+  background: transparent;
+  padding: 0;
+  color: var(--canvas);
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.memo-todo-check:hover:not(:disabled) { background: color-mix(in oklab, var(--amber) 14%, transparent); }
+.memo-todo-check[aria-checked="true"] { border-color: var(--muted); background: var(--muted); }
+.memo-todo-check:disabled { cursor: default; }
+.memo-todo-check > svg { width: 10px; height: 10px; }
+
+/* 面板里的待办卡：勾选框挂在正文左边，正文和图往右让出一格；勾掉的整张灰下去，但留着。 */
+.task-memo-card.is-todo { position: relative; padding-left: 36px; }
+.task-memo-card.is-todo > .memo-todo-check { position: absolute; top: 13px; left: 12px; }
+.task-memo-card.is-done .task-memo-card__body { color: var(--muted); }
+
+/* 任务头底下那一排：没勾掉的待办，一条一行，不加标题 —— 勾选框自己说明这是什么。
+   跟任务头同一块底色、同一条分隔线，读起来是头的一部分，不是又一张卡。 */
+.memo-todo-strip {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  margin: 0;
+  border-bottom: 0.5px solid var(--line);
+  background: var(--canvas);
+  padding: 6px 16px 7px;
+  list-style: none;
+}
+.memo-todo-strip > li { display: flex; min-width: 0; align-items: center; gap: 8px; min-height: 24px; }
+.memo-todo-strip__text,
+.memo-todo-strip__more {
+  min-width: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  padding: 2px 4px;
+  margin-left: -4px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.memo-todo-strip__text { flex: 1 1 auto; overflow: hidden; color: var(--ink); font-size: var(--t-sm); text-overflow: ellipsis; white-space: nowrap; }
+.memo-todo-strip__more { margin-left: 18px; color: var(--muted); font-size: var(--t-xs); }
+.memo-todo-strip__text:hover,
+.memo-todo-strip__more:hover { background: var(--hover-bg); }

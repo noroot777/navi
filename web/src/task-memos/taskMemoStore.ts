@@ -11,6 +11,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { TaskMemo } from "@navi/shared/task-memo";
 import { api } from "../lib/api.ts";
 import type { TaskMemoContent } from "../lib/apiTaskMemos.ts";
+import { dropMemoTodo, noteMemoTodo, replaceTaskTodos } from "./memoTodoStore.ts";
 
 export type TaskMemoState = {
   memos: readonly TaskMemo[];
@@ -131,6 +132,7 @@ export async function reloadTaskMemos(taskId: string): Promise<void> {
     if (reads.get(taskId) !== token) return;
     if ((writes.get(taskId) ?? 0) !== writtenAt) return void reloadTaskMemos(taskId);
     set(taskId, { memos: sorted(rows), loaded: true, loading: false, error: null });
+    replaceTaskTodos(taskId, rows);
   } catch (reason) {
     if (reads.get(taskId) !== token) return;
     // 只收 loading / error：读失败不该把本地已确认的那几条也一起清掉。
@@ -148,6 +150,7 @@ export async function reloadTaskMemos(taskId: string): Promise<void> {
 export async function addTaskMemo(taskId: string, content: TaskMemoContent): Promise<TaskMemo> {
   const memo = await api.createTaskMemo(taskId, content);
   confirmWrite(taskId);
+  noteMemoTodo(memo);
   const current = snapshot(taskId);
   // 新的那条排在最前：撞 id 时（读取快照已经含它）sorted 留的就是这份权威应答。
   set(taskId, { memos: sorted([memo, ...current.memos]), loaded: current.loaded, justAddedId: memo.id });
@@ -158,6 +161,7 @@ export async function editTaskMemo(taskId: string, memoId: string, content: Task
   const writtenAt = writes.get(taskId) ?? 0;
   const memo = await api.updateTaskMemo(taskId, memoId, content);
   confirmWrite(taskId);
+  noteMemoTodo(memo);
   if (!onlyMine(taskId, writtenAt)) {
     void reloadTaskMemos(taskId);
     return memo;
@@ -175,6 +179,7 @@ export async function removeTaskMemo(taskId: string, memoId: string): Promise<vo
   const writtenAt = writes.get(taskId) ?? 0;
   await api.deleteTaskMemo(taskId, memoId);
   confirmWrite(taskId);
+  dropMemoTodo(taskId, memoId);
   if (!onlyMine(taskId, writtenAt)) return void reloadTaskMemos(taskId);
   const current = snapshot(taskId);
   set(taskId, {
@@ -182,6 +187,11 @@ export async function removeTaskMemo(taskId: string, memoId: string): Promise<vo
     // 删掉的正好是刚高亮那条时把记号也撤掉，免得它指着一条已经没了的备忘。
     ...(current.justAddedId === memoId ? { justAddedId: null } : {}),
   });
+}
+
+/** 从别处（任务头底下的待办）点进面板时，指一下是哪条 —— 跟刚加进来那条同一种高亮。 */
+export function highlightTaskMemo(taskId: string, memoId: string): void {
+  set(taskId, { justAddedId: memoId });
 }
 
 /** 高亮是一次性的提示，不是状态：面板认完就撤，免得下次再打开这一格它还亮着。 */

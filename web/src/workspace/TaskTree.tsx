@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import { CaretRight } from "@phosphor-icons/react";
 import { useTaskReadState, type LookForTask } from "../lib/useTaskReadState.ts";
+import { withMemoTodos } from "../lib/taskLook.ts";
+import { useMemoTodos } from "../task-memos/memoTodoStore.ts";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
 import { RevealMore, useKeyedReveal, useReveal } from "./TaskReveal.tsx";
 import { SpreadPeekLayer, SpreadRowProvider, useSpreadPeek } from "./TaskSpread.tsx";
@@ -107,7 +109,8 @@ function ScopedTaskTree({
     // 名下还有事（在动、在问你）的也留着：圆点只说它自己，名下那一句写在行尾。
     (task: TaskListItem) => {
       const look = lookForTask(task);
-      return keepVisibleInPreview(task, look.indicator, workersFrom(workerIndex, task.id)) || look.below !== null;
+      // 记着待办的也留着：那是你自己说过「这件还没完」的。
+      return keepVisibleInPreview(task, look.indicator, workersFrom(workerIndex, task.id)) || look.below !== null || look.todo !== null;
     },
     [lookForTask, workerIndex],
   );
@@ -373,7 +376,14 @@ function useOtherProjectsOpen() {
 }
 
 export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTaskId, selectedRemoteTaskId, spread, onTask, onRemoteTask, onHandoffFinished, onQueueChanged, outbound, notify }: TaskTreeProps) {
-  const { lookForTask } = useTaskReadState(tasks, selectedTaskId);
+  const { lookForTask: lookOfTask } = useTaskReadState(tasks, selectedTaskId);
+  // 备忘里还没勾掉的待办（按人存、只有自己看得见）挂成行尾那枚「N 待办」标签，只在侧栏
+  // 这棵树上挂 —— 任务页里待办在任务头底下另有一排。
+  const memoTodos = useMemoTodos();
+  const lookForTask = useCallback<LookForTask>(
+    (task) => withMemoTodos(lookOfTask(task), memoTodos.get(task.id)),
+    [lookOfTask, memoTodos],
+  );
   // 行尾那个数和颜色：从全量任务算，筛选、置顶、作用域都改不了它（见 lib/dispatchTree 的 dispatchFacts）。
   const dispatchFactsValue = useMemo(() => dispatchFacts(tasks), [tasks]);
   const activeTasks = useMemo(() => tasks.filter((task) => !task.archived), [tasks]);

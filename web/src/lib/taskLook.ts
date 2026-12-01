@@ -1,4 +1,5 @@
 import type { TaskListItem } from "@navi/shared";
+import type { TaskMemoTodoItem } from "@navi/shared/task-memo";
 import { isTeamSettled, teamNeverStarted } from "@navi/shared/team";
 import { awaitsAcceptance, awaitsRuling, hasFailed, isAcceptedStage, spreadBucket, type SpreadBucket } from "./taskAttention.ts";
 
@@ -232,6 +233,8 @@ export type TaskLook = {
   phrase: TaskPhrase | null;
   /** 名下派出去的任务带上来的那一条（只给图标上色，不写字），见 dispatchedRollUp。 */
   below: BelowSignal | null;
+  /** 我在这个任务上还没勾掉的待办（备忘里记的，见 withMemoTodos）。null = 没有。 */
+  todo: TodoTag | null;
 };
 
 function questionOf(task: TaskListItem, workers: TaskListItem[]): string | null {
@@ -275,5 +278,29 @@ export function taskLook(
     detail,
     phrase,
     below: dispatched ? belowSignal(dispatched) : null,
+    todo: null,
   };
+}
+
+/** 行尾那枚「N 待办」标签：几条，指上去念哪几行。 */
+export type TodoTag = { count: number; lines: readonly string[] };
+
+const TODO_TIP_LINES = 3;
+const TODO_TIP_MAX = 40;
+
+/**
+ * 把备忘里还没勾掉的待办挂到这一行上：行尾一枚「N 待办」标签，指上去念前几条。
+ *
+ * 待办是**你自己**欠这个任务的事，跟 agent 干到哪了是两条轴，所以行首那颗记号、indicator、
+ * bucket 一样都不动（用户 2026-12-01：圆点不要动）：顶上的筛选、首页「等你处理」、往上带的
+ * 那一套照旧只看任务本身。
+ */
+export function withMemoTodos(look: TaskLook, todos: readonly TaskMemoTodoItem[] | undefined): TaskLook {
+  if (!todos?.length) return look;
+  const lines = todos.slice(0, TODO_TIP_LINES).map((item) => {
+    const line = item.text.replace(/\s+/g, " ").trim();
+    return line.length > TODO_TIP_MAX ? `${line.slice(0, TODO_TIP_MAX)}…` : line;
+  });
+  if (todos.length > TODO_TIP_LINES) lines.push(`还有 ${todos.length - TODO_TIP_LINES} 条`);
+  return { ...look, todo: { count: todos.length, lines } };
 }
