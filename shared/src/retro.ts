@@ -20,6 +20,9 @@ export type RetroState = (typeof RETRO_STATES)[number];
 export const RETRO_MODES = ["all", "live", "paused"] as const;
 export type RetroMode = (typeof RETRO_MODES)[number];
 
+/** 后台整理正在做哪种活：重整某天 / 现在的回合 / 每日收口 / 补历史。 */
+export type RetroActivity = "redo" | "live" | "daily" | "backfill";
+
 /** 一步是谁走的：你（用户）/ 智能体 / 审查。 */
 export const RETRO_WHO = ["you", "agent", "review"] as const;
 export type RetroWho = (typeof RETRO_WHO)[number];
@@ -108,8 +111,10 @@ export interface RetroDecisionsResult {
 export interface RetroStatus {
   /** 已经收尾、还没整理的回合（含正在等任务空闲的）；不含补历史那一批。 */
   pending: number;
-  /** 正在整理的那一批有几个回合；0 = 空闲。 */
+  /** 正在整理的那一批有几个回合。收口时是 0（收的是一天，不是回合），在不在跑看 activity。 */
   working: number;
+  /** 正在跑哪种活；null = 空闲。 */
+  activity: RetroActivity | null;
   /** 还没补完的历史回合。 */
   backlog: number;
   /** 上一次每日收口跑完的时刻（ISO）；null = 从没跑过。 */

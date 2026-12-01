@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { RetroMode, RetroStatus } from "@navi/shared/retro";
-import { WarningCircle } from "@phosphor-icons/react";
+import { CheckCircle, WarningCircle } from "@phosphor-icons/react";
 import { useIsInstanceAdmin, useIsMultiUser } from "../auth/authContext.ts";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
-import { api } from "../lib/api.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
 import { RETRO_MODE_CHOICES } from "./retroModes.ts";
+import { chooseRetroMode, useRetroMode } from "./useRetroMode.ts";
 
-// 整理进度，挤在工具栏最右边、不占行，没事就什么都没有。点它弹出整理档位（三档，见 retroModes.ts）和换执行器的入口。
+// 整理进度，挤在工具栏最右边、不占行。点它弹出整理档位（三档，见 retroModes.ts）和换执行器的入口，所以哪怕全都
+// 整理完了也留一颗：一个淡淡的勾，指上去才说「整理都跟上了」—— 想在新回合进来之前先暂停，得有地方点。
 // 几种情形各说各的，不拿一个顶替另一个：
 //   刚切了档、正在跑的这一批是新档位不做的活（stopping）  会跳的点 +「做完这一批就暂停」—— 不强停，跑完就停；
-//   正在整理（working > 0）    会跳的点 +「正在整理 N 个回合」，N 只数正在整理的那一批，排着的另说；
+//   正在跑（activity）         会跳的点 +「正在整理 N 个回合」，N 只数正在整理的那一批，排着的另说；收口一次收一天、
+//                              不数回合，写「正在收口」—— 暂停时用户自己点的重整也一样；
 //   暂停（mode = paused）      不跳的灰点 +「整理已暂停」，常驻：刷新之后也看得出是自己停的，不是坏了；
 //   上次没成（lastError）      「整理没成」+ 原因 —— 排着的回合再多也不能把它盖住，失败时那些回合恰恰还排着；
 //   排着没开始（pending）       不跳：「N 个回合等着整理」（等任务空闲、或者失败后在退避）；
@@ -45,9 +47,10 @@ function look(status: RetroStatus, mode: RetroMode): Look | null {
   if (status.stopping) {
     return { tone: "busy", label: mode === "paused" ? "做完这一批就暂停" : "补完这一批历史就停", tip: "正在跑的这一批不强停，做完就按新的档位来" };
   }
-  if (status.working > 0) {
+  if (status.activity) {
     const more = [queued > 0 ? `之后还有 ${queued} 个回合` : "", history].filter(Boolean).join("，");
-    return { tone: "busy", label: `正在整理 ${status.working} 个回合`, tip: `${more ? `${more}。` : ""}整理在后台做，可以先看已经整理好的` };
+    const label = status.working > 0 ? `正在整理 ${status.working} 个回合` : "正在收口";
+    return { tone: "busy", label, tip: `${more ? `${more}。` : ""}整理在后台做，可以先看已经整理好的` };
   }
   if (mode === "paused") {
     const waiting = [status.pending > 0 ? `${status.pending} 个回合等着整理` : "", history].filter(Boolean).join("，");
@@ -73,51 +76,37 @@ function ModeControl({ status, onSettings, notify }: { status: RetroStatus; onSe
   const isMulti = useIsMultiUser();
   const isAdmin = useIsInstanceAdmin();
   const readOnly = isMulti && !isAdmin;
-  // 点了之后先按点的画，等服务端回来的状态说到同一档（或者存成之后又读回一份）再交还给状态；没存上退回去。
-  const [chosen, setChosen] = useState<RetroMode | null>(null);
-  const ticket = useRef(0);
-  const saved = useRef<RetroStatus | null>(null);
-  const current = useRef(status);
-  current.current = status;
-  useEffect(() => {
-    if (chosen && (status.mode === chosen || (saved.current && saved.current !== status))) setChosen(null);
-  }, [status, chosen]);
-  const mode = chosen ?? status.mode;
+  // 档位以设置为准（含还在排队的选择，lib/retroMode.ts），设置还没读到时先用整理状态里带的那一档。
+  const mode = useRetroMode() ?? status.mode;
   const pick = (next: RetroMode) => {
     setOpen(false);
-    if (next === mode) return;
-    const mine = (ticket.current += 1);
-    saved.current = null;
-    setChosen(next);
-    api.patchSettings({ retroMode: next })
-      .then(() => { if (mine === ticket.current) saved.current = current.current; })
-      .catch((error: unknown) => {
-        notify(error instanceof Error ? `整理档位没存上：${error.message}` : "整理档位没存上");
-        if (mine === ticket.current) setChosen(null);
-      });
+    void chooseRetroMode(next, notify);
   };
   const view = look(status, mode);
-  // 没什么可说了（全整理完了）这颗就收起来，开着的浮层跟着关，别等它下次冒出来时自己弹开。
-  const shown = view !== null;
-  useEffect(() => { if (!shown) setOpen(false); }, [shown]);
-  if (!view) return null;
+  const tipText = view?.tip ?? "整理都跟上了";
   return (
     <div className="retro-progress-box" ref={box}>
       <button
         ref={trigger}
         type="button"
-        className={`retro-progress${view.tone ? ` is-${view.tone}` : ""}${open ? " is-open" : ""}`}
+        className={view
+          ? `retro-progress${view.tone ? ` is-${view.tone}` : ""}${open ? " is-open" : ""}`
+          : `retro-tool is-icon${open ? " is-on" : ""}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={`${view.label}：${view.tip}`}
+        aria-label={view ? `${view.label}：${view.tip}` : `${tipText}，点开切整理档位`}
         {...tip.anchorProps}
         onClick={() => { tip.hide(); setOpen((value) => !value); }}
       >
-        {(view.tone === "busy" || view.tone === "paused") && <i aria-hidden="true" />}
-        {view.tone === "warn" && <WarningCircle size={14} aria-hidden="true" />}
-        {view.label}
+        {view ? (
+          <>
+            {(view.tone === "busy" || view.tone === "paused") && <i aria-hidden="true" />}
+            {view.tone === "warn" && <WarningCircle size={14} aria-hidden="true" />}
+            {view.label}
+          </>
+        ) : <CheckCircle size={14} aria-hidden="true" />}
       </button>
-      {!open && <HoverTip at={tip.at}>{view.tip}</HoverTip>}
+      {!open && <HoverTip at={tip.at}>{tipText}</HoverTip>}
       {open && (
         <div className="retro-menu retro-mode-menu" role="menu" aria-label="后台整理">
           {RETRO_MODE_CHOICES.map(({ value, label }) => (

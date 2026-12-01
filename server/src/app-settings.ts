@@ -202,14 +202,22 @@ export async function writeAppSettingsPatch(
 
 export async function patchAppSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
   await writeAppSettingsPatch(patch, db);
+  await afterAppSettingsWrite(patch);
+  return getAppSettings();
+}
+
+/**
+ * 实例面设置写进库之后跟着要做的事。patchAppSettings 走这里，自用模式下带着接力目标机的那一笔（要在事务里一起
+ * 收走对端 key，auth/personal-settings.ts）也在事务之后走这里：那一笔里顺带改的别的设置一样要生效。
+ */
+export async function afterAppSettingsWrite(patch: Partial<AppSettings>): Promise<void> {
   if (patch.claudeModelRefreshHours !== undefined || patch.claudeCustomModelIds !== undefined) {
     const { resetClaudeModelCatalogCache } = await import("./executors/model-probe.js");
     resetClaudeModelCatalogCache();
   }
-  // 整理档位改完立即生效：每一步都现读设置，这里只负责叫醒（从暂停切回来）、让回顾页重读状态。
-  if (patch.retroMode !== undefined) (await import("./retro/worker.js")).retroModeChanged();
   // 无条件失效,不按 key 挑:挑就得在这里再维护一份「哪些键进了那份缓存」的清单,
   // 而漏一个的表现是「改了不生效」——最难查的那一类。这条路每天走不了几次。
   if (Object.keys(patch).length) await invalidateInstanceCache();
-  return getAppSettings();
+  // 整理档位改完立即生效：每一步都现读设置，这里只负责叫醒（从暂停切回来）、让页面重读状态和档位。
+  if (patch.retroMode !== undefined) (await import("./retro/worker.js")).retroModeChanged();
 }

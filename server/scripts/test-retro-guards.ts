@@ -10,7 +10,8 @@
 //  · 前面排着的任务还在跑，后面空闲的任务照样轮得到；
 //  · 删项目连工作回顾一起收掉，孤儿脏日子不再拿去调模型；
 //  · 三档开关：只整理新的停补历史、暂停什么都不自动跑（连「先处理掉」也不认）、重整照做；切档立即生效，
-//    正在跑的那一批不强停、状态说得清做完就停；暂停期间结算的回合切回来照常整理。
+//    正在跑的那一批不强停、状态说得清做完就停；暂停期间结算的回合切回来照常整理；收口（零个回合）时状态也说得出
+//    在跑；带着接力目标机一起写的那一笔里切档也立即生效。
 //
 // 跑：npx tsx server/scripts/test-retro-guards.ts
 import assert from "node:assert/strict";
@@ -231,10 +232,12 @@ assert.equal(await retroStep(), "backfill");
 await retroSettled();
 assert.equal(midway?.mode, "live");
 assert.equal(midway?.working, 1, "还在跑");
+assert.equal(midway?.activity, "backfill");
 assert.equal(midway?.stopping, true, "说得清这一批做完就停");
 let st = await retroStatus(p1);
 assert.equal(st.backlog, 1, "跑着的那一批照常做完");
 assert.equal(st.stopping, false);
+assert.equal(st.activity, null, "跑完就空闲");
 assert.equal(await retroStep(), "idle", "只整理新的：补历史停下");
 assert.equal((await retroStatus(p1)).backlog, 1);
 
@@ -264,18 +267,30 @@ assert.equal(st.pending, 1, "暂停期间结算的回合照样记着没整理");
 assert.equal(st.backlog, 1);
 assert.equal(await meta("daily_ran_on"), day(53), "每日收口没跑");
 
-// 暂停时用户点「重新整理这一天」照做。
-reply(skip);
+// 暂停时用户点「重新整理这一天」照做；收口那一步一个回合都不数，状态照样说得出在跑。
+let closing = null as RetroStatus | null;
+reply(stepJson([item("new1", day(52), { title: "重整七" })]));
+reply(async (prompt) => {
+  closing = await retroStatus(p1);
+  return consolidated((prompt.match(/"ref": "E\d+"/g) ?? []).map((ref) => dayEvent(ref.slice(8, -1))));
+});
 await requestRetroRedo("p1", day(52));
 await retroSettled();
 assert.equal((await db.select().from(retroRedo)).length, 0, "重整做完了");
-assert.equal((await ledger())[`turn:s1:${iso(52, 8, 5)}`], "skipped", "那天的回合重新整理过");
-assert.equal(prompts.length, beforePause + 1, "只做了重整，别的没顺手跑");
+assert.equal((await ledger())[`turn:s1:${iso(52, 8, 5)}`], "done", "那天的回合重新整理过");
+assert.equal(prompts.length, beforePause + 2, "只做了重整和它的收口，别的没顺手跑");
+assert.equal(closing?.working, 0);
+assert.equal(closing?.activity, "redo", "收口时说得出在跑");
+assert.equal(closing?.stopping, false, "重整是用户点的，暂停也不算该停的活");
 assert.equal((await retroStatus(p1)).pending, 1);
 
 // 切回来立即叫醒，不等下一圈：暂停期间的回合照常整理，每日收口补上；只整理新的，所以历史还停着。
+// 走的是带着接力目标机的那一笔（自用模式下它在事务里自己写库），切档照样立即生效。
+const { patchSettingsFor } = await import("../src/auth/personal-settings.js");
+const { SINGLE_ACTOR } = await import("../src/auth/context.js");
 reply(skip);
-await setMode("live");
+await patchSettingsFor(SINGLE_ACTOR, { handoffTargets: [], retroMode: "live" });
+await retroSettled();
 assert.equal((await ledger())[`turn:s1:${iso(53, 10, 0)}`], "skipped", "暂停期间结算的回合恢复后照常整理");
 assert.equal(await meta("daily_ran_on"), day(54), "每日收口补上了");
 st = await retroStatus(p1);

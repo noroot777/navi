@@ -20,7 +20,7 @@
 // 状态和「先处理掉」都按调用者看得见的项目裁（scope = null 表示不设限）：多人模式下别人的项目排着几个、
 // 在重整哪天、因为什么失败，都不该让看不见那个项目的人知道，更不该让他催动那个项目的整理。
 import { eq } from "drizzle-orm";
-import { localDay, type RetroMode, type RetroStatus } from "@navi/shared/retro";
+import { localDay, type RetroActivity, type RetroMode, type RetroStatus } from "@navi/shared/retro";
 import { getAppSettings } from "../app-settings.js";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
@@ -65,7 +65,7 @@ async function currentModel(): Promise<RetroModel> {
   return (await import("./model.js")).cliRetroModel;
 }
 
-type WorkKind = "redo" | "live" | "daily" | "backfill";
+type WorkKind = RetroActivity;
 let working: { projectId: string; units: number; kind: WorkKind } | null = null;
 let lastBackfillAt = 0;
 let backoffUntil = 0;
@@ -295,6 +295,7 @@ export async function retroStatus(scope: RetroScope): Promise<RetroStatus> {
   return {
     pending,
     working: visible?.units ?? 0,
+    activity: visible?.kind ?? null,
     backlog,
     dailyRanAt,
     redo: jobs.filter((job) => inScope(scope, job.projectId)).map(({ projectId, day }) => ({ projectId, day })),
