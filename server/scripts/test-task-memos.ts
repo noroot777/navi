@@ -280,6 +280,41 @@ for (const id of ["t1", "t2"]) {
   }
 }
 
+// ── 待办：存成待办、勾掉勾回、全部没勾掉的那一份 ──────────────────────────
+{
+  const plain = await post("/tasks/t2/memos", { body: "普通的一条" });
+  assert.equal(plain.body.todo, null, "不说就不是待办");
+  const todo = await post("/tasks/t2/memos", { body: "验收前把截图对一遍", todo: "open" });
+  assert.equal(todo.status, 201);
+  assert.equal(todo.body.todo, "open");
+  assert.equal((await post("/tasks/t2/memos", { body: "x", todo: "maybe" })).status, 400, "只认 open / done / null");
+
+  // 全部没勾掉的那一份：只有 open 的，带着摘要正文。
+  const listOpen = async () => (await call("/memo-todos")).body as Array<{ taskId: string; memoId: string; text: string }>;
+  assert.deepEqual((await listOpen()).map((row) => [row.taskId, row.memoId, row.text]), [["t2", todo.body.id, "验收前把截图对一遍"]]);
+
+  // 只勾一下：不算「内容」（不受至少剩一样管）、不动 updatedAt（卡片上不冒「已编辑」、列表不重排）。
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const done = await patch(`/tasks/t2/memos/${todo.body.id}`, { todo: "done" });
+  assert.equal(done.status, 200);
+  assert.equal(done.body.todo, "done");
+  assert.equal(done.body.body, "验收前把截图对一遍", "勾一下不碰正文");
+  assert.equal(done.body.updatedAt, todo.body.updatedAt, "勾一下不算改过");
+  assert.deepEqual(await listOpen(), [], "勾掉的不在没勾掉那一份里");
+
+  // 普通备忘改成待办、待办改回普通。
+  assert.equal((await patch(`/tasks/t2/memos/${plain.body.id}`, { todo: "open" })).body.todo, "open");
+  assert.equal((await listOpen()).length, 1);
+  assert.equal((await patch(`/tasks/t2/memos/${plain.body.id}`, { todo: null })).body.todo, null);
+  assert.equal((await patch(`/tasks/t2/memos/${plain.body.id}`, { todo: 1 })).status, 400);
+  // 改正文时顺手不给 todo，待办那一列原样留着。
+  assert.equal((await patch(`/tasks/t2/memos/${todo.body.id}`, { body: "改了字" })).body.todo, "done");
+
+  for (const id of [plain.body.id, todo.body.id]) {
+    assert.equal((await call(`/tasks/t2/memos/${id}`, { method: "DELETE" })).status, 200);
+  }
+}
+
 // ── 删 ──────────────────────────────────────────────────────────────────────
 {
   const rows = (await call("/tasks/t1/memos")).body;

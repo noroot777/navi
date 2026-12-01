@@ -6,9 +6,9 @@
 // （scrollHeight > clientHeight），按字数猜在不同字号/缩放下一定会错，猜短了就出现一颗
 // 点了什么都没发生的「展开」。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { File as FileIcon, PencilSimple, TrashSimple } from "@phosphor-icons/react";
+import { Check, CheckSquare, File as FileIcon, PencilSimple, TrashSimple } from "@phosphor-icons/react";
 import { InspTool } from "../inspector/parts.tsx";
-import type { TaskMemo } from "@navi/shared/task-memo";
+import type { TaskMemo, TaskMemoTodo } from "@navi/shared/task-memo";
 import { ImagePreviewGroup, PreviewableImage } from "../components/ImagePreview.tsx";
 import { attachmentView, formatInstant } from "../task-detail/utils.ts";
 import { MemoEditor } from "./MemoEditor.tsx";
@@ -18,7 +18,7 @@ import type { MemoDraft, MemoEditDraft } from "./taskMemoDrafts.ts";
 /** 折起来时露几行。再少就看不出这条在说什么，再多就等于没折。 */
 const CLAMP_LINES = 7;
 
-export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, onSave, onDelete }: {
+export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, onSave, onDelete, onTodo }: {
   taskId: string;
   memo: TaskMemo;
   busy: boolean;
@@ -37,6 +37,8 @@ export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, on
    */
   onSave: (content: TaskMemoContent) => Promise<void>;
   onDelete: () => void;
+  /** 改这条的待办一列：勾掉 / 勾回是 done / open，设成或不再是待办是 open / null。 */
+  onTodo: (todo: TaskMemoTodo | null) => void;
 }) {
   const editing = draft !== null;
   const [expanded, setExpanded] = useState(false);
@@ -81,9 +83,10 @@ export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, on
   };
 
   const edited = memo.updatedAt !== memo.createdAt;
+  const done = memo.todo === "done";
 
   return (
-    <article ref={card} className={`insp-card task-memo-card${highlight ? " is-new" : ""}`}>
+    <article ref={card} className={`insp-card task-memo-card${highlight ? " is-new" : ""}${memo.todo && !editing ? " is-todo" : ""}${done ? " is-done" : ""}`}>
       {draft ? (
         <MemoEditor
           taskId={taskId}
@@ -96,6 +99,20 @@ export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, on
         />
       ) : (
         <>
+          {/* 待办：正文前一颗勾选框。勾掉的留在这里（灰掉），不删 —— 那是「做过了」的记录。 */}
+          {memo.todo && (
+            <button
+              type="button"
+              className="memo-todo-check"
+              role="checkbox"
+              aria-checked={done}
+              aria-label={done ? "勾回这条待办" : "勾掉这条待办"}
+              disabled={busy}
+              onClick={() => onTodo(done ? "open" : "done")}
+            >
+              {done && <Check weight="bold" aria-hidden="true" />}
+            </button>
+          )}
           {memo.body && <p
             ref={body}
             className="task-memo-card__body"
@@ -116,6 +133,15 @@ export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, on
         <time dateTime={memo.updatedAt}>{formatInstant(memo.updatedAt)}{edited ? " · 已编辑" : ""}</time>
         {!editing && (
           <span className="task-memo-card__actions">
+            <InspTool
+              label={memo.todo ? "不再作为待办" : "设为待办"}
+              tip={memo.todo ? "不再作为待办 · 留着这条备忘，去掉勾选框" : "设为待办 · 挂在任务标题底下，勾掉为止"}
+              aria-pressed={memo.todo !== null}
+              disabled={busy}
+              onClick={() => onTodo(memo.todo ? null : "open")}
+            >
+              <CheckSquare aria-hidden="true" />
+            </InspTool>
             <InspTool label="编辑这条备忘" disabled={busy} onClick={() => onDraft({ text: memo.body, attachments: memo.attachments })}>
               <PencilSimple aria-hidden="true" />
             </InspTool>

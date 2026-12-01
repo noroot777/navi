@@ -1,4 +1,5 @@
 import type { TaskListItem } from "@navi/shared";
+import type { TaskMemoTodoItem } from "@navi/shared/task-memo";
 import { isTeamSettled, teamNeverStarted } from "@navi/shared/team";
 import { awaitsAcceptance, awaitsRuling, hasFailed, isAcceptedStage, spreadBucket, type SpreadBucket } from "./taskAttention.ts";
 
@@ -109,8 +110,11 @@ export function deriveTaskStatusIndicator(
   return unread && task.status === "done" ? "success" : null;
 }
 
-/** 侧栏行首那颗记号的画法（task-status-dot.css 的 .workspace-status-dot--*）。null = 槽空着、位置留着。 */
-export type TaskMark = "run" | "queue" | "wait" | "hold" | "stalled" | "open" | "new" | "bad";
+/**
+ * 侧栏行首那颗记号的画法（task-status-dot.css 的 .workspace-status-dot--*）。null = 槽空着、位置留着。
+ * "todo" 不来自任务本身，是你在备忘里记下、还没勾掉的待办（见 withMemoTodos）。
+ */
+export type TaskMark = "run" | "queue" | "wait" | "hold" | "stalled" | "open" | "new" | "bad" | "todo";
 
 // 那张表。say 是指着记号时那句话（也是读屏念的）；没有记号就没有话。
 // 待排期（pending）在侧栏上不画：它就是「还没动过」，归「排着 / 暂停」那一档已经说清了。
@@ -232,6 +236,8 @@ export type TaskLook = {
   phrase: TaskPhrase | null;
   /** 名下派出去的任务带上来的那一条（只给图标上色，不写字），见 dispatchedRollUp。 */
   below: BelowSignal | null;
+  /** 我在这个任务上还没勾掉的待办有几条（备忘里记的，见 withMemoTodos）。 */
+  todos: number;
 };
 
 function questionOf(task: TaskListItem, workers: TaskListItem[]): string | null {
@@ -275,5 +281,40 @@ export function taskLook(
     detail,
     phrase,
     below: dispatched ? belowSignal(dispatched) : null,
+    todos: 0,
+  };
+}
+
+/**
+ * 待办盖过的那几档：任务自己已经没什么要说的了 —— 没开始、做完了（看没看过、验收没验收）。
+ *
+ * 其余几档都比待办急，照旧画它们自己：在跑的点要会动；问你话、摔了、卡在上游，是系统此刻
+ * 就要你；排着、等前置的会自己起。做完没验收的也让给待办：备忘里的待办多半就是「验收前
+ * 记得查什么」，它在前头；盖章那件事归顶上「需要你处理」那一档照旧算着，不会丢。
+ */
+const QUIET_FOR_TODO: readonly (TaskStatusIndicator | null)[] = [null, "pending", "success", "unaccepted"];
+
+const TODO_SAY_MAX = 40;
+
+/**
+ * 把备忘里还没勾掉的待办叠到这一行上：任务自己没什么要说的时候，行首换成待办记号（琥珀色
+ * 的空心小方框 —— 琥珀 = 轮到你，方框 = 一个还没打的勾），指上去念第一条。
+ *
+ * 待办是**你自己**欠这个任务的事，跟 agent 干到哪了是两条轴，所以只换记号、不动
+ * indicator 和 bucket：顶上的筛选、首页「等你处理」、往上带的那一套照旧只看任务本身。
+ */
+export function withMemoTodos(look: TaskLook, todos: readonly TaskMemoTodoItem[] | undefined): TaskLook {
+  if (!todos?.length) return look;
+  const counted = { ...look, todos: todos.length };
+  if (!QUIET_FOR_TODO.includes(look.indicator)) return counted;
+  const first = todos[0].text.replace(/\s+/g, " ").trim();
+  const said = first.length > TODO_SAY_MAX ? `${first.slice(0, TODO_SAY_MAX)}…` : first;
+  const say = todos.length > 1 ? `${todos.length} 条待办：${said} …` : `待办：${said}`;
+  return {
+    ...counted,
+    mark: "todo",
+    say,
+    // 父任务行首是展开箭头、不画记号，靠行尾短语说它自己 —— 待办也写在那里。
+    phrase: { word: "待办", tone: "ask", tip: say },
   };
 }

@@ -10,8 +10,8 @@
 // 批量摘要 `POST /tasks/memos` 是**同级集合端点**(第二段是字面量不是 id),必须登记进
 // resource-gate.ts 的 NOT_AN_ID,否则 "memos" 会被当成 taskId 查库。它自己逐任务过一遍
 // 可见性 + 归属。
-import { TASK_MEMO_MAX_ATTACHMENTS, TASK_MEMO_MAX_COUNT, TASK_MEMO_MAX_LEN, taskMemoDigestText } from "@navi/shared/task-memo";
-import type { TaskMemo, TaskMemoDigest } from "@navi/shared/task-memo";
+import { TASK_MEMO_MAX_ATTACHMENTS, TASK_MEMO_MAX_COUNT, TASK_MEMO_MAX_LEN, isTaskMemoTodo, taskMemoDigestText } from "@navi/shared/task-memo";
+import type { TaskMemo, TaskMemoDigest, TaskMemoTodo, TaskMemoTodoItem } from "@navi/shared/task-memo";
 import { TASK_BATCH_LIMIT } from "@navi/shared";
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -25,7 +25,7 @@ import { visibleTaskIds } from "./auth/visibility.js";
 import { uploadNameOf } from "./uploads.js";
 import { UPLOADS_DIR } from "./paths.js";
 
-type MemoBody = { body?: unknown; attachments?: unknown };
+type MemoBody = { body?: unknown; attachments?: unknown; todo?: unknown };
 
 /**
  * 请求体,一律当成一个对象读。`.json().catch(() => ({}))` 只兜得住**解析失败** ——
@@ -52,13 +52,17 @@ function toMemo(row: typeof taskMemos.$inferSelect): TaskMemo {
     taskId: row.taskId,
     body: row.body,
     attachments: parseAttachments(row.attachments ?? null),
+    todo: isTaskMemoTodo(row.todo) ? row.todo : null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
 }
 
-/** 请求里**给了的**那几样内容;没给的字段是 undefined,不是「清空」。 */
-type MemoFields = { body?: string; attachments?: string[] };
+/**
+ * 请求里**给了的**那几样;没给的字段是 undefined,不是「清空」。`todo` 给 null = 不再是待办。
+ * `todo` 不算「内容」:只改它不受「至少剩一样内容」管,也不动 updatedAt(见 PATCH)。
+ */
+type MemoFields = { body?: string; attachments?: string[]; todo?: TaskMemoTodo | null };
 
 /**
  * 附件只收 `data/uploads` 直下的文件(就是 `POST /uploads` 刚回的那个路径):备忘的图由
@@ -100,6 +104,10 @@ function readFields(input: Partial<MemoBody>): MemoFields | { error: string } {
     const parsed = readAttachments(input.attachments);
     if ("error" in parsed) return parsed;
     fields.attachments = parsed.attachments;
+  }
+  if (input.todo !== undefined) {
+    if (input.todo !== null && !isTaskMemoTodo(input.todo)) return { error: "todo 只能是 open、done 或 null" };
+    fields.todo = input.todo;
   }
   return fields;
 }
@@ -155,6 +163,7 @@ export function mountTaskMemoRoutes(api: Hono): void {
       ...ownerStamp(actor),
       body: parsed.body,
       attachments: storedAttachments(parsed.attachments),
+      todo: fields.todo ?? null,
       createdAt: timestamp,
       updatedAt: timestamp,
     };
@@ -206,14 +215,21 @@ export function mountTaskMemoRoutes(api: Hono): void {
     // 不存在与不是我的回同一句话:否则挨个 id 试一遍就能问出「这条存在但不是我的」。
     if (!existing || !(await canUseOwned(existing, actor))) return c.json({ error: "备忘不存在" }, 404);
     const input = await bodyOf<MemoBody>(c);
-    // 两样都没给(包括 `null` / 数组这类非对象请求体)不是「什么都不改」,是请求形状错了。
-    if (input.body === undefined && input.attachments === undefined) return c.json({ error: EMPTY_MEMO }, 400);
+    // 三样都没给(包括 `null` / 数组这类非对象请求体)不是「什么都不改」,是请求形状错了。
+    if (input.body === undefined && input.attachments === undefined && input.todo === undefined) {
+      return c.json({ error: EMPTY_MEMO }, 400);
+    }
     const fields = readFields(input);
     if ("error" in fields) return c.json({ error: fields.error }, 400);
     // 只写请求给了的列,没给的那一列交给库里此刻的值(见 readFields)。
-    const updated: Partial<typeof taskMemos.$inferInsert> = { updatedAt: now() };
+    //
+    // 只勾掉/勾回待办**不算改了这条**:不动 updatedAt,否则卡片底下平白多一个「已编辑」,
+    // 列表也会把刚勾掉的那条顶到最上面 —— 勾一下是「做完了」,不是「改写了」。
+    const contentChanged = fields.body !== undefined || fields.attachments !== undefined;
+    const updated: Partial<typeof taskMemos.$inferInsert> = contentChanged ? { updatedAt: now() } : {};
     if (fields.body !== undefined) updated.body = fields.body;
     if (fields.attachments !== undefined) updated.attachments = storedAttachments(fields.attachments);
+    if (fields.todo !== undefined) updated.todo = fields.todo;
     // 「改完至少剩一样内容」也得对着**写入那一刻**的行判,所以放进同一条 UPDATE 的 WHERE:
     // 给了非空的那一样就不用再看;给了空的,就要求没给的那一列在库里此刻非空。
     const bodyLeft = fields.body ?? null;
@@ -253,6 +269,29 @@ export function mountTaskMemoRoutes(api: Hono): void {
     // 也该成立,而不是只对「一前一后两发」成立。
     if (!row) return c.json({ error: "备忘不存在" }, 404);
     return c.json({ deleted: true });
+  });
+
+  // 侧栏行首的待办记号:我名下**还没勾掉**的待办,跨全部看得见的任务。侧栏关心的是整棵
+  // 任务树,按批问会把「旧任务上新记的待办」漏在头一批之外(同下面那段的教训),而待办
+  // 天然只有一小撮 —— 整份一次给齐。
+  //
+  // 路径不挂在 `/tasks/` 下面:`GET /tasks/:id` 注册在前,会先把 "memo-todos" 当 taskId 接走。
+  api.get("/memo-todos", async (c) => {
+    const actor = actorOf(c);
+    const rows = await filterOwned(
+      await db.select().from(taskMemos).where(eq(taskMemos.todo, "open")).orderBy(taskMemos.createdAt, taskMemos.id),
+      actor,
+    );
+    if (!rows.length) return c.json([]);
+    // 可见性同下:路径上没有任务 id,横切闸不管这条。
+    const visible = new Set(await visibleTaskIds(actor, [...new Set(rows.map((row) => row.taskId))]));
+    const items: TaskMemoTodoItem[] = rows.filter((row) => visible.has(row.taskId)).map((row) => ({
+      taskId: row.taskId,
+      memoId: row.id,
+      text: taskMemoDigestText(row.body, parseAttachments(row.attachments ?? null)).text,
+      createdAt: row.createdAt,
+    }));
+    return c.json(items);
   });
 
   // 侧边栏铺开那一列:一批任务各自「最近更新的那一条备忘 + 一共几条」。

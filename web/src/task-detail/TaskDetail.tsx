@@ -53,6 +53,7 @@ import type { ComposerDraft } from "../composer/composerDraft.ts";
 import { forkReadBlock, snapshotConversationFork } from "./conversationFork.ts";
 import { useTaskDrawers } from "./useTaskDrawers.tsx";
 import { MemoSelectionScope } from "../task-memos/MemoSelectionScope.tsx";
+import { MemoTodoStrip } from "../task-memos/MemoTodoStrip.tsx";
 import { stageSideChatQuote } from "../side-chat/sideChatQuote.ts";
 import { useAddReplyQuote } from "./replyQuote.ts";
 import { useReuseInput } from "./ReuseInput.tsx";
@@ -396,6 +397,7 @@ export function TaskDetail({
                 }} />}
                 notify={notify}
               />
+              <MemoTodoStrip taskId={task.id} openTab={openTab} notify={notify} />
               {task.handoffAudit && <HandoffAuditBanner audit={task.handoffAudit} />}
               {task.handoff && (
                 <HandoffBanner

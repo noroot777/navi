@@ -14,6 +14,15 @@
 // 「调用人自己的那些怎么映射」，不能把一个项目里所有人的私产一起导出去（独立审查第 3 位
 // 第 1 轮 N1：原需求没要求跨机迁移，所以不在这一轮扩张接力协议）。
 
+/**
+ * 备忘可以是一条**待办**：写的时候勾上，任务头底下就一直挂着它，侧栏那一行的记号也换成待办，
+ * 直到你把它勾掉。勾掉的留在面板里（划掉），不删 —— 那是「做过了」的记录。
+ *
+ * 它跟任务状态是两条轴：任务的 status 说的是 agent 那边干到哪了，待办说的是**你自己**还欠
+ * 这个任务一件事。所以它不进任务表、不广播，跟备忘一样只有写它的人看得见。
+ */
+export type TaskMemoTodo = "open" | "done";
+
 /** 一条备忘。时间戳是 ISO 字符串，跟 tasks 一致（前端的 compactAge / formatInstant 直接吃）。 */
 export interface TaskMemo {
   id: string;
@@ -22,8 +31,24 @@ export interface TaskMemo {
   body: string;
   /** 贴进来的图片/文件：`POST /api/uploads` 回的绝对路径，跟随手记、回复框同一种形状。 */
   attachments: string[];
+  /** null = 普通备忘，不是待办。 */
+  todo: TaskMemoTodo | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export const isTaskMemoTodo = (value: unknown): value is TaskMemoTodo => value === "open" || value === "done";
+
+/**
+ * `GET /memo-todos`：我名下、看得见的任务上**还没勾掉**的待办，一条一行。
+ * 侧栏要据此给行首换记号，而它关心的是全部任务，所以只运摘要（截断同 TaskMemoDigest）。
+ */
+export interface TaskMemoTodoItem {
+  taskId: string;
+  memoId: string;
+  text: string;
+  /** 写下这条的时间：同一个任务的几条按它排，先写的在前。 */
+  createdAt: string;
 }
 
 /** 单条正文上限。超了直接报错，不静默截断 —— 悄悄吞掉用户写的字是最坏的一种「成功」。 */

@@ -28,6 +28,7 @@ import { conversationToMarkdown } from "../task-detail/conversationModel.ts";
 import { TeamFeed } from "./TeamFeed.tsx";
 import { TeamReplyBox } from "./TeamReplyBox.tsx";
 import { MemoSelectionScope } from "../task-memos/MemoSelectionScope.tsx";
+import { MemoTodoStrip } from "../task-memos/MemoTodoStrip.tsx";
 import { TeamAttentionBar } from "./TeamAttentionBar.tsx";
 import { TeamHeader } from "./TeamHeader.tsx";
 import { TEAM_FILE_TABS, TEAM_INSPECTORS, type TeamInspectorContext } from "./TeamInspector.tsx";
@@ -332,6 +333,7 @@ export function TeamView({
           inspectorToggle={toggleButton}
           notify={notify}
         />
+        <MemoTodoStrip taskId={task.id} openTab={openTab} notify={notify} />
         {reviewOpen ? (
           <TeamReviewWorkspace lead={task} workers={workers} onTaskUpdated={onTaskUpdate} indicatorForTask={indicatorForTask} onReadTask={markTaskRead} notify={notify}
             onReturned={(target) => {
