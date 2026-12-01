@@ -1,5 +1,5 @@
 /* 「回顾由谁整理」那一行：三段胶囊自带一行字段名，和左边那一栏重复了，藏起来（读屏照样念得到）。 */
-.retro-executor-field { flex: 0 1 auto; min-width: 0; }
+.retro-executor-field { position: relative; flex: 0 1 auto; min-width: 0; }
 .retro-executor-field > .composer-field > span:first-child {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }

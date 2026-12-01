@@ -282,6 +282,15 @@ html {
   overscroll-behavior-y: none;
 }
 
+/* 同一件事的另一头：外壳里的绝对定位元素没有带定位的祖先时（读屏专用的隐藏文字最常见），会逃出
+   它所在的滚动区、挂到文档上，按它在滚动内容里的位置把文档撑得比一屏还高 —— 文档于是能被焦点、
+   scrollIntoView 滚走。让 #root 接住并裁掉它们。用 clip 不用 hidden：hidden 会让 #root 自己变成
+   一个能被程序滚动的容器，同样的事换个地方再发生一次。 */
+#root {
+  position: relative;
+  overflow: clip;
+}
+
 body {
   margin: 0;
   background: var(--chrome);

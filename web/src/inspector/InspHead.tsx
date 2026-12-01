@@ -134,7 +134,7 @@ export function InspMore({ items, label = "更多" }: { items: InspMoreItem[]; l
         {label}
       </InspButton>
       {open && createPortal(
-        <div ref={menuRef} className="insp-more-menu" style={place ? { ...placementStyle(place), width: undefined } : { visibility: "hidden" }} onKeyDown={move}>
+        <div ref={menuRef} className="insp-more-menu" style={{ ...placementStyle(place), width: undefined }} onKeyDown={move}>
           <Menu>
             {items.map((item) => (
               <MenuItem

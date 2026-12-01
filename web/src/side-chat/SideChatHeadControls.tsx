@@ -69,7 +69,7 @@ export function SideChatHeadControls({ chat }: { chat: SideChatState }) {
     )}
     {chat.room && <InspTool label="新建侧聊" tip="新开一场" disabled={locked} onClick={() => chat.select(null)}><Plus aria-hidden="true" /></InspTool>}
     {open && createPortal(
-      <div ref={list} className="insp-more-menu side-chat-rooms" style={place ? { ...placementStyle(place), width: undefined } : { visibility: "hidden" }} onKeyDown={move}>
+      <div ref={list} className="insp-more-menu side-chat-rooms" style={{ ...placementStyle(place), width: undefined }} onKeyDown={move}>
         <div className="ui-menu" role="listbox" aria-label="切换侧聊">
           {chat.rooms.map((room) => (
             <button

@@ -102,11 +102,16 @@ export function usePanelPlacement(
 }
 
 /**
- * 直接铺给 style 用；还没量出来时返回 undefined（首帧先让它自然渲染再定位）。
- * 这里只给 maxHeight，不给 overflow：各家浮层滚的那一层不同（整块滚、只滚里面的列表，
- * 检查器「更多」那层还是个零高的外壳），限高之后内容怎么滚得到由浮层自己的样式定。
+ * 直接铺给 style 用。这里只给 maxHeight，不给 overflow：各家浮层滚的那一层不同（整块滚、
+ * 只滚里面的列表，检查器「更多」那层还是个零高的外壳），限高之后内容怎么滚得到由浮层自己的样式定。
+ *
+ * 还没量出来时（首帧）先钉在视口左上角、透明、不接指针，等量完那一下再挪过去（同一帧内，看不见）。
+ * 不能不给坐标让它「自然渲染」：fixed 不给 top/left 就落在它在 body 末尾的静态位置，也就是整屏外壳
+ * 的正下方、视口之外。各家浮层都在这一帧把焦点交进面板，WebKit 为了让焦点可见会去滚文档 ——
+ * 整页被提上去、底下露出一截窗口底色，而外壳不让滚，用户滚不回来。也不能用 visibility: hidden 藏：
+ * 藏起来的元素拿不到焦点，那一下 focus 就落空了。
  */
-export function placementStyle(place: PanelPlacement | null): CSSProperties | undefined {
+export function placementStyle(place: PanelPlacement | null): CSSProperties {
   return place
     ? {
         left: place.left,
@@ -115,5 +120,5 @@ export function placementStyle(place: PanelPlacement | null): CSSProperties | un
         maxHeight: place.maxHeight,
         zIndex: place.zIndex,
       }
-    : undefined;
+    : { left: 0, top: 0, opacity: 0, pointerEvents: "none" };
 }
