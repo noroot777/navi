@@ -7,7 +7,9 @@ import { settlePage, waitUntil } from "./wait-until.mjs";
 // **补全**、不能回滚：
 // ① 读取期间写下的字，回包落地后原样还在，列表也照样补出来；
 // ② 读取期间自动保存已经建出来的那条，不许被迟到的列表（建之前的快照）冲掉 —— 冲掉了它在
-//    rows 里就「不在了」，之后再怎么改都存不动。
+//    rows 里就「不在了」，之后再怎么改都存不动；
+// ③ 读取期间删掉的那条，不许被迟到的列表（建之后、删之前的快照）放回来（审查第 2 轮发现 1）。
+// 三条是同一件事：读取在途期间本地建、改、删过的行，一律以本地为准。
 const AUTOSAVE_MS = 800;
 
 const web = await startWebServer();
@@ -26,7 +28,8 @@ let browser;
 try {
   browser = await launchChrome();
 
-  // 起一页：GET /api/notes 扣在路上，直到 release() 才回；回的是**发起那一刻**的快照。
+  // 起一页：GET /api/notes 扣在路上，直到 release() 才回；回的是**发起那一刻**的快照，
+  // 或者 release(rows) 显式给的那一份（模拟服务端在别的写之后才处理这次读、回包却来得更晚）。
   const open = async () => {
     const page = await browser.newPage({ viewport: { width: 1180, height: 860 } });
     const rows = new Map([["note-a", note("note-a", "已有的一条", 1756000002000)]]);
@@ -38,8 +41,7 @@ try {
       const reply = (body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }).catch(() => {});
       if (path === "/api/notes" && request.method() === "GET") {
         const snapshot = [...rows.values()];
-        await gate.promise;
-        await reply(snapshot);
+        await reply((await gate.promise) ?? snapshot);
         return;
       }
       if (path === "/api/notes" && request.method() === "POST") {
@@ -59,13 +61,19 @@ try {
         await reply(saved);
         return;
       }
+      if (single && request.method() === "DELETE") {
+        writes.push({ method: "DELETE", id: single[1] });
+        rows.delete(single[1]);
+        await reply({ deleted: true });
+        return;
+      }
       await reply([]);
     });
     await page.goto(`${web.origin}/scripts/fixtures/notes-panel.html?note=__new__`);
     const editor = page.locator(".note-editor textarea");
     await editor.waitFor();
     await page.getByText("读取中…").waitFor();
-    return { page, editor, rows, writes, release: () => gate.resolve() };
+    return { page, editor, rows, writes, release: (snapshot) => gate.resolve(snapshot) };
   };
 
   // ① 写完立刻放回包：自动保存还没到点，草稿只活在页面里。
@@ -103,6 +111,29 @@ try {
     await editor.pressSequentially("，又补了一句");
     await waitUntil(() => writes.length === 2, { message: "接着写的内容存到刚建的那条上", timeout: AUTOSAVE_MS * 10 });
     assert.deepEqual(writes[1], { method: "PATCH", id: createdId, body: `${TYPED}，又补了一句` });
+    await page.close();
+  }
+
+  // ③ 读取期间建出一条、又删掉它；读的回包是删之前那一刻的快照，里面还有它。
+  {
+    const { page, editor, rows, writes, release } = await open();
+    const TYPED = "建了又删的那条";
+    await editor.pressSequentially(TYPED);
+    await waitUntil(() => writes.length === 1, { message: "读取期间自动保存先建出这一条", timeout: AUTOSAVE_MS * 10 });
+    await page.locator(".note-row.is-selected", { hasText: TYPED }).waitFor();
+    const beforeDelete = [...rows.values()];
+    await page.locator(".notes-footer-actions button", { hasText: "删除" }).click();
+    const dialog = page.locator(".task-confirm-dialog");
+    await dialog.waitFor();
+    await dialog.locator("footer button.is-danger").click();
+    await page.getByText("提示：随手记已删除").waitFor();
+    assert.equal(writes.at(-1).method, "DELETE");
+    release(beforeDelete);
+    await page.getByText("读取中…").waitFor({ state: "detached" });
+    await settlePage(page);
+    const titles = await page.locator(".note-row").allInnerTexts();
+    assert.equal(titles.filter((text) => text.includes(TYPED)).length, 0, `删掉的那条不许被迟到的列表放回来：${JSON.stringify(titles)}`);
+    assert.equal(titles.filter((text) => text.includes("已有的一条")).length, 1, `已有的那条要补出来：${JSON.stringify(titles)}`);
     await page.close();
   }
 

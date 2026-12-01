@@ -125,9 +125,23 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
   const pendingDeleteRef = useRef(pendingDelete);
   const savingRef = useRef<{ subject: Subject; done: Promise<FlushResult> } | null>(null);
 
+  // 列表读取在途期间的**本地写账**：按 id 记下这期间每一笔落到 rows 上的写，`Note` = 建了 /
+  // 改成了这样，`null` = 删掉了。读取的回包是发请求那一刻往后某个时点的快照，和这期间的本地写
+  // 谁先谁后说不清（请求处理与回包交付都会乱序），所以这些 id 一律以本地为准，快照只补它们
+  // 以外的行。记在 writeRows 这一个入口上：建、改、删以后再多一条来路，也躲不过这本账。
+  const pendingReadWritesRef = useRef<Map<string, Note | null> | null>(null);
+
   const writeRows = useCallback((update: (current: Note[]) => Note[]) => {
-    rowsRef.current = update(rowsRef.current);
-    setRows(rowsRef.current);
+    const before = rowsRef.current;
+    const next = update(before);
+    const journal = pendingReadWritesRef.current;
+    if (journal) {
+      const kept = new Set(next.map((note) => note.id));
+      for (const note of before) if (!kept.has(note.id)) journal.set(note.id, null);
+      for (const note of next) if (!before.includes(note)) journal.set(note.id, note);
+    }
+    rowsRef.current = next;
+    setRows(next);
   }, []);
   const writeDraft = useCallback((update: (current: NoteDraft) => NoteDraft) => {
     draftRef.current = update(draftRef.current);
@@ -292,14 +306,20 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
     let alive = true;
     setLoading(true);
     // 读列表要走一个网络往返，面板却一挂上就能写（按 N 打开时光标已经在正文里）。所以回包
-    // 只能**补全**，不能回滚这期间已经发生的事：草稿被写过就留着，这期间存出来的行也留着
-    // （否则刚建出来的那条从 rows 里消失，serverCopy 判它「已不在」，再也存不动）。
+    // 只能**补全**，不能回滚这期间已经发生的事：草稿被写过就留着；这期间建、改、删过的行
+    // 以本地为准（见 pendingReadWritesRef）—— 否则刚建的那条被冲掉后再也存不动，刚删的那条
+    // 又冒回列表。
     const draftBefore = draftRef.current;
-    const rowsBefore = new Set(rowsRef.current);
+    const journal = new Map<string, Note | null>();
+    pendingReadWritesRef.current = journal;
+    const closeJournal = () => {
+      if (pendingReadWritesRef.current === journal) pendingReadWritesRef.current = null;
+    };
     void api.notes(projectId).then((notes) => {
       if (!alive) return;
-      const local = rowsRef.current.filter((note) => !rowsBefore.has(note));
-      const nextRows = ordered([...local, ...notes.filter((note) => !local.some((row) => row.id === note.id))]);
+      closeJournal();
+      const local = [...journal.values()].filter((note): note is Note => note !== null);
+      const nextRows = ordered([...local, ...notes.filter((note) => !journal.has(note.id))]);
       writeRows(() => nextRows);
       // 用户已经动过草稿：开在哪一条、编辑还是预览、在途的保存，都由他刚才那几下说了算。
       if (draftRef.current !== draftBefore) return;
@@ -313,11 +333,12 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
       setFailed(null);
       settle(startNew || !first);
     }).catch((reason: unknown) => {
+      closeJournal();
       if (alive) say(reason instanceof Error ? reason.message : "随手记读取失败");
     }).finally(() => {
       if (alive) setLoading(false);
     });
-    return () => { alive = false; };
+    return () => { alive = false; closeJournal(); };
   }, [initialNoteId, projectId, say, settle, writeDraft, writePendingDelete, writeRows]);
 
   // 脏了就排一次自动保存。**判据只看「草稿和服务端那份不一样」**：正文空也照排 —— 正文

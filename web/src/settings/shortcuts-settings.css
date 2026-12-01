@@ -2,7 +2,7 @@
    这里每行只有「做什么 + 按哪几颗」，没有说明文字要托。 */
 .shortcuts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   align-items: start;
   gap: 28px 24px;
 }
