@@ -2,7 +2,7 @@
 //
 // 项目一律显式列出来。不能空着传 —— 服务端把「没给 projects」当成「看得见的全部」，那正是
 // 勾了零个项目时最不该拿到的东西，所以零个项目由调用方自己短路，不发请求。
-import type { RetroDecisionsResult, RetroEventsResult, RetroStatus } from "@navi/shared/retro";
+import type { RetroDecisionsResult, RetroEventsResult, RetroMode, RetroStatus } from "@navi/shared/retro";
 import { json, request } from "../lib/apiClient.ts";
 
 /** q：按搜索词筛（服务端在截断之前筛）；keys：只取这几件，不截断、不筛。 */
@@ -24,4 +24,6 @@ export const retroApi = {
   /** 还没整理的回合不等任务空闲、现在就整理。 */
   flush: (): Promise<RetroStatus> => request("/retro/flush", json("POST", {})),
   redo: (projectId: string, day: string): Promise<RetroStatus> => request("/retro/redo", json("POST", { projectId, day })),
+  /** 切整理档位；回执带着跟档位同一刻的修订号（retroModeStore.ts）。 */
+  setMode: (mode: RetroMode): Promise<RetroStatus> => request("/retro/mode", json("PUT", { mode })),
 };

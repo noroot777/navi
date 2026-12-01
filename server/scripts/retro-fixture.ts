@@ -14,7 +14,8 @@ await ensureSchema();
 export { db, schema, worker };
 
 // ── 假模型：按顺序吐预先排好的回复，记下每次收到的提示词 ─────────────────────
-export type Reply = string | Error | ((prompt: string) => string);
+/** 函数可以是异步的：要在「模型正在跑」的那一刻做点什么（比如切档）时用。 */
+export type Reply = string | Error | ((prompt: string) => string | Promise<string>);
 export const replies: Reply[] = [];
 export const prompts: string[] = [];
 worker.configureRetro({
