@@ -13,12 +13,16 @@ export function RetroModeRow({ settings, loading, readOnly, onSettings, notify }
   onSettings: (next: AppSettings) => void;
   notify: (message: string) => void;
 }) {
-  const mode = useRetroMode() ?? settings.retroMode;
+  const setting = useRetroMode();
+  const mode = setting.mode ?? settings.retroMode;
   return (
     <div className="settings-row">
       <div>
         <b>后台整理</b>
-        <small>暂停后新回合也先不整理，重新打开时照常补上；自己点的「重新整理这一天」照做。回顾页右上角的整理状态里也能切</small>
+        <small>
+          暂停后新回合也先不整理，重新打开时照常补上；自己点的「重新整理这一天」照做。回顾页右上角的整理状态里也能切
+          {setting.stale && <><br />没刷新上（{setting.stale}），眼下是上次读到的那一档，会自己再试。</>}
+        </small>
       </div>
       <Select
         value={mode}

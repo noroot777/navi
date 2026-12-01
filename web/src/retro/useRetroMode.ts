@@ -1,26 +1,34 @@
 // 整理档位给 React 用的那一面（单点在 lib/retroMode.ts）：读、写、跟着别处的切档追平。
 //
-// 别的窗口、别的入口切了档，服务端会推一条 retro.status；收到就重读一次设置（settingsSync 自己挡掉跨过写的
-// 旧读），所以停在设置页的那个窗口也跟得上回顾页里点的暂停，不用离开再进来。
+// 别的窗口、别的入口切了档，服务端会推一条 retro.status；收到就追平一次设置（settingsSync.refreshSettings：
+// 撤回的读不写回、旧读不盖新读、跨写作废的等写落地再读，真被采用才算追平），所以停在设置页的那个窗口也跟得上
+// 回顾页里点的暂停，不用离开再进来。追平失败时交出原因：眼下显示的是上次读到的那一档，得说一声。
 import { useCallback, useEffect, useState } from "react";
 import type { AppSettings } from "@navi/shared";
 import type { RetroMode } from "@navi/shared/retro";
 import { api } from "../lib/api.ts";
+import { catchUpAbortKind } from "../lib/catchUp.ts";
 import { useServerEvents } from "../lib/events.ts";
 import { onRetroModeChange, retroMode } from "../lib/retroMode.ts";
+import { refreshSettings } from "../lib/settingsSync.ts";
 import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
 
-export function useRetroMode(): RetroMode | null {
+/** mode：眼下该显示哪一档，还没读到过是 null；stale：最近一次追平没成的原因，成了是 null。 */
+export function useRetroMode(): { mode: RetroMode | null; stale: string | null } {
   const [mode, setMode] = useState(retroMode);
   useEffect(() => {
     setMode(retroMode());
     return onRetroModeChange(() => setMode(retroMode()));
   }, []);
-  const reread = useCallback(async () => {
+  const [stale, setStale] = useState<string | null>(null);
+  const reread = useCallback(async (signal: AbortSignal) => {
     try {
-      await api.settings();
+      await refreshSettings(signal);
+      setStale(null);
       return true;
-    } catch {
+    } catch (reason) {
+      const kind = catchUpAbortKind(signal, reason);
+      if (kind !== "stale") setStale(kind === "deadline" ? "读取超时" : reason instanceof Error && reason.message ? reason.message : "读取失败");
       return false;
     }
   }, []);
@@ -30,7 +38,7 @@ export function useRetroMode(): RetroMode | null {
   });
   useCatchUpLink(settings, connected);
   useEffect(() => { void settings.run(); }, [settings]);
-  return mode;
+  return { mode, stale };
 }
 
 /**

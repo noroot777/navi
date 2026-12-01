@@ -44,7 +44,8 @@ function look(status: RetroStatus, mode: RetroMode): Look | null {
   // pending 含正在整理的那一批（服务端口径），排着没开始的是差额。
   const queued = Math.max(status.pending - status.working, 0);
   const history = status.backlog > 0 ? `历史还剩 ${status.backlog} 个回合` : "";
-  if (status.stopping) {
+  // stopping 是服务端按它那一档算的：刚点了别的档、状态还没追上时不用它，免得说出跟刚点的相反的停法。
+  if (status.stopping && status.mode === mode) {
     return { tone: "busy", label: mode === "paused" ? "做完这一批就暂停" : "补完这一批历史就停", tip: "正在跑的这一批不强停，做完就按新的档位来" };
   }
   if (status.activity) {
@@ -77,7 +78,8 @@ function ModeControl({ status, onSettings, notify }: { status: RetroStatus; onSe
   const isAdmin = useIsInstanceAdmin();
   const readOnly = isMulti && !isAdmin;
   // 档位以设置为准（含还在排队的选择，lib/retroMode.ts），设置还没读到时先用整理状态里带的那一档。
-  const mode = useRetroMode() ?? status.mode;
+  const setting = useRetroMode();
+  const mode = setting.mode ?? status.mode;
   const pick = (next: RetroMode) => {
     setOpen(false);
     void chooseRetroMode(next, notify);
@@ -85,46 +87,49 @@ function ModeControl({ status, onSettings, notify }: { status: RetroStatus; onSe
   const view = look(status, mode);
   const tipText = view?.tip ?? "整理都跟上了";
   return (
-    <div className="retro-progress-box" ref={box}>
-      <button
-        ref={trigger}
-        type="button"
-        className={view
-          ? `retro-progress${view.tone ? ` is-${view.tone}` : ""}${open ? " is-open" : ""}`
-          : `retro-tool is-icon${open ? " is-on" : ""}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={view ? `${view.label}：${view.tip}` : `${tipText}，点开切整理档位`}
-        {...tip.anchorProps}
-        onClick={() => { tip.hide(); setOpen((value) => !value); }}
-      >
-        {view ? (
-          <>
-            {(view.tone === "busy" || view.tone === "paused") && <i aria-hidden="true" />}
-            {view.tone === "warn" && <WarningCircle size={14} aria-hidden="true" />}
-            {view.label}
-          </>
-        ) : <CheckCircle size={14} aria-hidden="true" />}
-      </button>
-      {!open && <HoverTip at={tip.at}>{tipText}</HoverTip>}
-      {open && (
-        <div className="retro-menu retro-mode-menu" role="menu" aria-label="后台整理">
-          {RETRO_MODE_CHOICES.map(({ value, label }) => (
-            <button key={value} type="button" role="menuitemradio" aria-checked={mode === value} className={mode === value ? "is-checked" : ""} disabled={readOnly} onClick={() => pick(value)}>
-              <span className="retro-radio" aria-hidden="true" />
-              <span className="retro-menu-name">{label}</span>
-              {value === "all" && status.backlog > 0 && <span className="retro-menu-n">还剩 {status.backlog.toLocaleString()} 个</span>}
+    <>
+      {setting.stale && <Hint tone="warn" label="档位没刷新上" tip={`整理档位读取失败：${setting.stale}。眼下是上次读到的，会自己再试`} />}
+      <div className="retro-progress-box" ref={box}>
+        <button
+          ref={trigger}
+          type="button"
+          className={view
+            ? `retro-progress${view.tone ? ` is-${view.tone}` : ""}${open ? " is-open" : ""}`
+            : `retro-tool is-icon${open ? " is-on" : ""}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={view ? `${view.label}：${view.tip}` : `${tipText}，点开切整理档位`}
+          {...tip.anchorProps}
+          onClick={() => { tip.hide(); setOpen((value) => !value); }}
+        >
+          {view ? (
+            <>
+              {(view.tone === "busy" || view.tone === "paused") && <i aria-hidden="true" />}
+              {view.tone === "warn" && <WarningCircle size={14} aria-hidden="true" />}
+              {view.label}
+            </>
+          ) : <CheckCircle size={14} aria-hidden="true" />}
+        </button>
+        {!open && <HoverTip at={tip.at}>{tipText}</HoverTip>}
+        {open && (
+          <div className="retro-menu retro-mode-menu" role="menu" aria-label="后台整理">
+            {RETRO_MODE_CHOICES.map(({ value, label }) => (
+              <button key={value} type="button" role="menuitemradio" aria-checked={mode === value} className={mode === value ? "is-checked" : ""} disabled={readOnly} onClick={() => pick(value)}>
+                <span className="retro-radio" aria-hidden="true" />
+                <span className="retro-menu-name">{label}</span>
+                {value === "all" && status.backlog > 0 && <span className="retro-menu-n">还剩 {status.backlog.toLocaleString()} 个</span>}
+              </button>
+            ))}
+            {readOnly && <p className="retro-menu-note">只有实例管理员能改</p>}
+            {status.lastError && <p className="retro-menu-note is-warn">上次没成：{status.lastError}</p>}
+            <hr />
+            <button type="button" role="menuitem" onClick={() => { setOpen(false); onSettings(); }}>
+              <span className="retro-menu-name">换整理用的执行器</span>
             </button>
-          ))}
-          {readOnly && <p className="retro-menu-note">只有实例管理员能改</p>}
-          {status.lastError && <p className="retro-menu-note is-warn">上次没成：{status.lastError}</p>}
-          <hr />
-          <button type="button" role="menuitem" onClick={() => { setOpen(false); onSettings(); }}>
-            <span className="retro-menu-name">换整理用的执行器</span>
-          </button>
-        </div>
-      )}
-    </div>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
