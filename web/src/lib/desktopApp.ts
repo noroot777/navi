@@ -50,14 +50,46 @@ export function inDesktopApp(): boolean {
   return bridge() !== null;
 }
 
+/** 装在哪个壳里：看入口是谁注入的，不用等壳回话。 */
+export function desktopPlatform(): DesktopAppState["platform"] | null {
+  const shell = window as ShellWindow;
+  if (shell.webkit?.messageHandlers?.naviApp) return "mac";
+  return typeof shell.__naviApp === "function" ? "windows" : null;
+}
+
 export function sendDesktopApp(action: DesktopAppAction): void {
   bridge()?.(action);
 }
 
-/** 订上壳推来的状态，顺手要一份当前的。返回退订。 */
-export function watchDesktopApp(listener: (state: DesktopAppState) => void): () => void {
-  listeners.add(listener);
+const ASK_EVERY_MS = 1_500;
+const ASK_TIMES = 4;
+
+/**
+ * 订上壳推来的状态，顺手要一份当前的。返回退订。
+ * 要了没回音（壳那边推送没落进页面、控制器正忙）就隔一阵再要，几次都没有就 onSilent：页面上要说出来、给个重试，
+ * 不能只剩一个标题让人干等。缓存里的旧值先画上，但照样再要一份新的。
+ */
+export function watchDesktopApp(listener: (state: DesktopAppState) => void, onSilent: () => void): () => void {
+  let answered = false;
+  let asked = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const receive = (state: DesktopAppState) => {
+    answered = true;
+    clearTimeout(timer);
+    listener(state);
+  };
+  const ask = () => {
+    if (answered) return;
+    if (asked === ASK_TIMES) return onSilent();
+    asked += 1;
+    sendDesktopApp("state");
+    timer = setTimeout(ask, ASK_EVERY_MS);
+  };
+  listeners.add(receive);
   if (latest) listener(latest);
-  sendDesktopApp("state");
-  return () => { listeners.delete(listener); };
+  ask();
+  return () => {
+    clearTimeout(timer);
+    listeners.delete(receive);
+  };
 }

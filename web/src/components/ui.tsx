@@ -130,17 +130,21 @@ export function Toggle({
   onChange,
   disabled = false,
   label,
+  name,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
   label: string;
+  /** 开关管的是什么。label 只写状态（「已开启」）时一页上几个开关读屏念出来一模一样，用它区分；状态由 aria-checked 报。 */
+  name?: string;
 }) {
   return (
     <button
       type="button"
       className="ui-choice ui-choice--switch"
       role="switch"
+      aria-label={name}
       aria-checked={checked}
       disabled={disabled}
       onClick={() => onChange(!checked)}

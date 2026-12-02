@@ -147,19 +147,25 @@ enum ServedInstance {
   /// `askedAt`：这一眼是什么时候发出去的。比已经记下的那一眼早（迟到的）就不盖它。
   static func observe(_ instance: NaviInstance, askedAt: Date) {
     lock.lock()
+    let before = latest?.localOnly
     if askedAt >= latestAskedAt {
       latest = instance
       latestAskedAt = askedAt
     }
+    let changed = latest?.localOnly != before
     lock.unlock()
+    // 「重启服务后生效」随它变：设置页那一节跟着改（菜单是打开时现读的）。
+    if changed { AppBridge.notifyChanged() }
   }
 
   /// 服务停了 / 换了：在看到新的那份之前不拿旧的说事。
   static func forget() {
     lock.lock()
+    let changed = latest?.localOnly != nil
     latest = nil
     latestAskedAt = Date()
     lock.unlock()
+    if changed { AppBridge.notifyChanged() }
   }
 
   static var current: NaviInstance? {

@@ -2,12 +2,14 @@
 // 代码（lib/desktopApp.ts），确认框、重启服务这些照旧由壳弹原生的；这里只照壳推来的状态画。
 import { useEffect, useState } from "react";
 import { Button, Toggle } from "../components/ui.tsx";
-import { inDesktopApp, sendDesktopApp, watchDesktopApp, type DesktopAppState } from "../lib/desktopApp.ts";
+import { desktopPlatform, inDesktopApp, sendDesktopApp, watchDesktopApp, type DesktopAppState } from "../lib/desktopApp.ts";
 
 export function DesktopAppSettings() {
   const [app, setApp] = useState<DesktopAppState | null>(null);
-  useEffect(() => watchDesktopApp(setApp), []);
-  const mac = app?.platform === "mac";
+  const [silent, setSilent] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => watchDesktopApp((state) => { setApp(state); setSilent(false); }, () => setSilent(true)), [attempt]);
+  const mac = desktopPlatform() === "mac";
   // 浏览器里拿着 `?settings=desktop-app` 的链接进来：导航里没有这一节，这里说清为什么是空的。
   if (!inDesktopApp()) return <div className="settings-empty">在 Navi 的 mac 或 Windows 应用里打开才有这一节。</div>;
 
@@ -19,6 +21,12 @@ export function DesktopAppSettings() {
           <p>{mac ? "和应用菜单「Navi」里的是同一份。" : "和托盘菜单里的是同一份。"}</p>
         </div>
       </header>
+      {silent && (
+        <div className="settings-empty">
+          <p>应用没有回应，拿不到这几项现在的状态。</p>
+          <Button variant="secondary" onClick={() => { setSilent(false); setAttempt((n) => n + 1); }}>重试</Button>
+        </div>
+      )}
       {app && (
         <section className="settings-section">
           <div className="settings-card">
@@ -36,6 +44,7 @@ export function DesktopAppSettings() {
                 <small>登录电脑后服务就在后台跑着，不用先打开窗口。</small>
               </div>
               <Toggle
+                name="登录时启动 Navi 服务"
                 label={app.login.checked ? "已开启" : "已关闭"}
                 checked={app.login.checked}
                 disabled={!app.login.enabled}
@@ -53,6 +62,7 @@ export function DesktopAppSettings() {
                   </small>
                 </div>
                 <Toggle
+                  name="允许其他设备访问"
                   label={app.remote.pending ? "重启后生效" : app.remote.checked ? "已开启" : "已关闭"}
                   checked={app.remote.checked}
                   disabled={!app.remote.enabled}

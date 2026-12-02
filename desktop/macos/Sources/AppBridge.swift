@@ -22,10 +22,13 @@ final class AppBridge: NSObject, WKScriptMessageHandler {
     super.init()
     webView.configuration.userContentController.add(WeakMessageHandler(self), name: Self.messageName)
     NotificationCenter.default.addObserver(self, selector: #selector(push), name: Self.changed, object: nil)
+    // 登录项这类状态在 app 外面也改得动（系统设置、launchctl）：回到 app 时现读一遍，同菜单每次打开都现读。
+    NotificationCenter.default.addObserver(self, selector: #selector(push), name: NSApplication.didBecomeActiveNotification, object: nil)
   }
 
+  /// 哪个线程都能调（ServedInstance 在探活线程上记）：推送落到主线程上做。
   static func notifyChanged() {
-    NotificationCenter.default.post(name: changed, object: nil)
+    DispatchQueue.main.async { NotificationCenter.default.post(name: changed, object: nil) }
   }
 
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

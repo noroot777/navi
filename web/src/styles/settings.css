@@ -35,9 +35,16 @@
   color: var(--ink);
 }
 
+/* 导航自己滚：条目数随模式变（多人模式多出好几项、桌面壳里多一项），窗口又能缩到 480 高；文档本身不滚
+   （styles/global.css），排不下的条目只能从这里滚到。「返回应用」留在上面不跟着滚。 */
 .settings-sidebar nav {
   display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  align-content: start;
   gap: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin-top: 18px;
 }
 
