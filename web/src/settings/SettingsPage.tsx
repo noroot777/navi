@@ -2,6 +2,7 @@ import type { Group, ProjectView, Task, TaskListItem } from "@navi/shared";
 import { useEffect } from "react";
 import type { ComponentType } from "react";
 import {
+  AppWindow,
   Archive,
   ArrowLeft,
   ArrowsLeftRight,
@@ -23,6 +24,7 @@ import { AccountSettings } from "./AccountSettings.tsx";
 import { ArchiveSettings } from "./ArchiveSettings.tsx";
 import { ConfigTransferSettings } from "./ConfigTransferSettings.tsx";
 import { DefaultsSettings } from "./DefaultsSettings.tsx";
+import { DesktopAppSettings } from "./DesktopAppSettings.tsx";
 import { FeishuSettings } from "./FeishuSettings.tsx";
 import { ExecutorsSettings } from "./ExecutorsSettings.tsx";
 import { GroupsSettings } from "./GroupsSettings.tsx";
@@ -36,6 +38,7 @@ import { ReviewerProfilesSettings } from "./ReviewerProfilesSettings.tsx";
 import { RuntimeLogSettings } from "./RuntimeLogSettings.tsx";
 import { ShortcutsSettings } from "./ShortcutsSettings.tsx";
 import { useAuth } from "../auth/authContext.ts";
+import { inDesktopApp } from "../lib/desktopApp.ts";
 import {
   PROJECT_NAV,
   PROJECT_SECTIONS,
@@ -68,6 +71,7 @@ const NAV_ICONS: Record<SettingsSection, ComponentType<{ size?: number; "aria-hi
   account: UserCircle,
   defaults: SlidersHorizontal,
   shortcuts: Keyboard,
+  "desktop-app": AppWindow,
   feishu: ChatTeardropDots,
   "runtime-log": Pulse,
 };
@@ -177,7 +181,8 @@ export function SettingsPage({
     items.filter((item) =>
       item.requires === "multiAdmin" ? isMulti && isInstanceAdmin
         : item.requires === "admin" ? !isMulti || isInstanceAdmin
-          : item.requires === "multi" ? isMulti : true,
+          : item.requires === "multi" ? isMulti
+            : item.requires === "desktop" ? inDesktopApp() : true,
     );
   useSettingsAnchor(anchor, section, onAnchorSettled ?? noop);
 
@@ -212,6 +217,7 @@ export function SettingsPage({
           {section === "account" && <AccountSettings notify={notify} />}
           {section === "defaults" && <DefaultsSettings notify={notify} onOpen={onSection} />}
           {section === "shortcuts" && <ShortcutsSettings />}
+          {section === "desktop-app" && <DesktopAppSettings />}
           {section === "feishu" && <FeishuSettings notify={notify} onOpen={onSection} />}
           {section === "runtime-log" && <RuntimeLogSettings notify={notify} />}
           {section === "project" && project && (

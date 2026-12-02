@@ -393,6 +393,33 @@ try {
     console.log("✓ 重启前冻结：冻不了不停，快照多出来的放开冻结重问，续不上不停，冻住且没多才停；老版本服务如实说堵不上");
   }
 
+  // ── 设置页「桌面应用」：页面经 page_report 点的就是托盘那几项，状态跟托盘一起推回页面 ─────────
+  {
+    const h = harness("settings-app");
+    h.controller.start();
+    await h.present();
+    h.receive({ type: "report", kind: "app:state" });
+    const shown = h.last("appState").state;
+    assert.equal(shown.platform, "windows");
+    assert.equal(shown.local, true);
+    assert.deepEqual(shown.remote, { checked: false, enabled: true, pending: false });
+    assert.deepEqual(shown.login, { checked: false, enabled: true });
+
+    h.receive({ type: "report", kind: "app:toggleRemote" });
+    assert.equal(h.last("appState").state.remote.enabled, false, "切换途中页面上也点不动");
+    const asked = await h.waitFor("确认框", () => h.last("dialog"));
+    h.receive({ type: "dialogResult", id: asked.id, index: 1 });
+    await h.waitFor("页面上的开关恢复", () => h.last("appState").state.remote.enabled === true);
+
+    h.receive({ type: "report", kind: "app:revealLogs" });
+    assert.equal(h.last("openPath").path, h.cfg.logsDir);
+    const before = h.sent.length;
+    for (const id of ["openInBrowser", "switchRuntime", "reload", "constructor", "__proto__"]) h.receive({ type: "report", kind: `app:${id}` });
+    assert.equal(h.sent.length, before, "托盘里别的项（开浏览器、换服务、重载）页面点不到");
+    h.controller.stop();
+    console.log("✓ 设置页「桌面应用」：页面点的是托盘同一组动作、只放那几样，状态随托盘一起推回页面");
+  }
+
   // ── 主端口好好的、窗口端口认不出：说清楚，隔一阵探一次，通了再载；不一圈圈地重起 ─────────
   {
     const h = harness("window-port", { window: { kind: "down" } });

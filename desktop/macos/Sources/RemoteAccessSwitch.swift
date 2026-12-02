@@ -20,7 +20,8 @@ import AppKit
 /// 剩下对不上的来路（手动改 defaults、上一版 app 起的服务）由 ServedInstance 看出来：菜单如实写「重启服务
 /// 后生效」，这时点它不是翻转设置，而是按现在的设置重启。只在主线程上用。
 enum RemoteAccessSwitch {
-  private(set) static var busy = false
+  /// 切换途中开关点不动：菜单靠 validateMenuItem 每次现读，设置页靠这一下推过去。
+  private(set) static var busy = false { didSet { AppBridge.notifyChanged() } }
 
   static func toggle(_ controller: BrowserWindowController?) {
     guard !busy else { return }

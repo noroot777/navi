@@ -35,6 +35,9 @@ const PAGE_SCRIPT: &str = r#"(() => {
   const post = (kind) => { try { window.__TAURI_INTERNALS__.invoke("page_report", { kind }); } catch {} };
   // 系统通知的入口（web/src/lib/systemNotify.ts 认它；mac 壳那边是 webkit.messageHandlers.naviNotify）。
   window.__naviNotify = (notice) => { try { window.__TAURI_INTERNALS__.invoke("page_notify", { notice }); } catch {} };
+  // 设置页「桌面应用」那一节（web/src/lib/desktopApp.ts）点的托盘菜单项，借 page_report 交给控制器；状态由控制器经
+  // app_state 推回 __naviAppState。
+  window.__naviApp = (action) => post("app:" + action);
   // WebView2 在文档刚建出来时就跑这段，那一刻 <html> 还没有（documentElement 是 null）：监听挂在 document 上、
   // 带 subtree，<html> 晚到也收得到；文档读完时再补报一次当前值，防它在监听生效之前就写好了。
   // 告诉页面它装在 Windows 的壳里（同 mac 壳写 "mac"）：首启的小窗里两栏卡片铺满整扇窗（web/src/styles/window-shell.css）。
@@ -219,6 +222,11 @@ fn ensure_page_capability(app: &AppHandle, shell: &Arc<Shell>, origin: &str) {
 pub fn route(app: &AppHandle, route: &str) {
   let Ok(literal) = serde_json::to_string(route) else { return };
   eval(app, &format!("history.pushState(null, '', {literal}); dispatchEvent(new PopStateEvent('popstate'))"));
+}
+
+/// 设置页「桌面应用」那一节的状态（控制器的 pushAppState）。载着的是本地那一屏时页面没有这个入口，空调用。
+pub fn app_state(app: &AppHandle, state: &Value) {
+  eval(app, &format!("window.__naviAppState && window.__naviAppState({state})"));
 }
 
 pub fn eval(app: &AppHandle, script: &str) {

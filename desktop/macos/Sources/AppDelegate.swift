@@ -115,10 +115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     RemoteAccessSwitch.toggle(windowController)
   }
 
-  /// 服务起不来时设置页打不开，日志目录从这里也找得到（发给别人分析时连目录一起打包即可）。
   @objc func revealRuntimeLog(_ sender: Any?) {
-    try? FileManager.default.createDirectory(at: RuntimeLog.directory, withIntermediateDirectories: true)
-    NSWorkspace.shared.activateFileViewerSelecting([RuntimeLog.directory])
+    RuntimeLog.reveal()
   }
 
   @objc func checkHostMcp(_ sender: Any?) {
@@ -131,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     } catch {
       NSAlert(error: error).runModal()
     }
+    AppBridge.notifyChanged()
   }
 }
 

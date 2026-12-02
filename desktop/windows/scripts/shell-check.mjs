@@ -120,6 +120,14 @@ async function inspectPage(devtools, windowPort) {
       chrome: document.querySelector("meta[name='navi-window-chrome']")?.content ?? null,
       size: document.documentElement.dataset.windowSize ?? null, shell: document.documentElement.dataset.windowShell ?? null, text: (document.body?.innerText ?? "").slice(0, 300),
       ipc: window.__TAURI_INTERNALS__ ? await window.__TAURI_INTERNALS__.invoke("page_report", { kind: "probe" }).then(() => "ok", (error) => "err:" + String(error)) : "none",
+      // 设置页「桌面应用」那一节的来回：页面经 __naviApp 要状态，控制器经壳推回 __naviAppState（web/src/lib/desktopApp.ts）。
+      app: typeof window.__naviApp === "function" ? await new Promise((resolve) => {
+        const before = window.__naviAppState;
+        const done = (state) => { window.__naviAppState = before; resolve(state); };
+        window.__naviAppState = (state) => { before?.(state); done(state); };
+        window.__naviApp("state");
+        setTimeout(() => done("timeout"), 5000);
+      }) : "none",
     }))()`;
     const answer = await new Promise((resolve) => {
       socket.onmessage = (event) => resolve(JSON.parse(event.data));
@@ -328,6 +336,8 @@ try {
     note(`页面上：${page.href}；报回的：${reported}`);
     check(page.href?.includes("project=checkp") && reported === page.href, "页面内换的地址报回了控制器，和页面上的一样");
     check(page.shell === "windows", "页面知道自己在 Windows 壳里", String(page.shell));
+    check(page.app?.platform === "windows" && page.app.local === true && typeof page.app.login?.checked === "boolean",
+      "设置页「桌面应用」：页面向壳要到了托盘那几项的状态", JSON.stringify(page.app));
   }
 
   // 8. 壳被强杀：服务不跟着走

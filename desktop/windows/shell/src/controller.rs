@@ -141,6 +141,7 @@ impl Shell {
       "openExternal" => window::open_external(&text("url")),
       "openPath" => window::open_path(&text("path")),
       "menu" => tray::update(app, self, &message),
+      "appState" => window::app_state(app, message.get("state").unwrap_or(&Value::Null)),
       "updateCheck" => update::check(app, self, message.get("id").cloned().unwrap_or(Value::Null)),
       "updateInstall" => update::install(self, message.get("id").cloned().unwrap_or(Value::Null), &text("version")),
       "updateCancel" => update::cancel(self, message.get("id").cloned().unwrap_or(Value::Null)),

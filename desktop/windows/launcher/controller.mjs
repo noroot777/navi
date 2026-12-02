@@ -8,9 +8,10 @@
 //   { type: "reload" } { type: "window", size } { type: "front" } { type: "openExternal", url } { type: "openPath", path }
 //   { type: "dialog", id, title, detail, buttons }  弹原生对话框，壳回 { type: "dialogResult", id, index }
 //   { type: "menu", remote, login, switch }    托盘菜单里两个勾此刻的样子，和「切换到新版服务…」在不在（handover.mjs）
+//   { type: "appState", state }                同一份状态交给页面（设置 → 桌面应用，web/src/lib/desktopApp.ts）
 //   { type: "updateCheck" | "updateInstall" | "updateCancel" }   查、装、取消更新（updates.mjs，壳回 updateResult / updateProgress / updateCancelResult）
 // 壳发来的：started（主框架开始载一份文档）、report（页面表态：size:<setup|work> / titlebar / broken:<地址>；
-//   url:<地址> 是页面内换了地址，不换文档）、
+//   url:<地址> 是页面内换了地址，不换文档；app:<动作> 是设置页「桌面应用」那一节点的，同托盘菜单那几项）、
 //   navigationBlocked（壳的导航前认人没过）、action（本地那一屏上的按钮）、menu（托盘菜单）、link（navi:// 链接）、dialogResult。
 import { mkdirSync } from "node:fs";
 import { runtimeId } from "./config.mjs";
@@ -55,8 +56,9 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
       ask: (...args) => ask(...args), alert: (...args) => alert(...args),
     },
   });
+  const updatesOn = updatesEnabled ?? process.env.NAVI_WIN_UPDATES === "1";
   const updates = createUpdates({
-    cfg, send, enabled: updatesEnabled, timing: t.updates,
+    cfg, send, enabled: updatesOn, timing: t.updates,
     busy: () => occupied(),
     ui: {
       log, ask: (...args) => ask(...args), alert: (...args) => alert(...args), done: () => loadHome(),
@@ -322,6 +324,7 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
   }
 
   function pageReport(kind) {
+    if (kind.startsWith("app:")) return void (Object.hasOwn(appActions, kind.slice(4)) && appActions[kind.slice(4)]());
     // 页面在用户眼前时它此刻的地址：浏览器入口、换实例号重载、断线接回都从这里取，不是最近一次整页载入的那个地址。
     if (kind.startsWith("url:")) {
       const url = kind.slice(4);
@@ -426,7 +429,33 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
       login: { checked: loginEnabled === true, enabled: Boolean(cfg.shellExe) && loginEnabled !== null },
       switch: handover.menu(),
     });
+    pushAppState();
   }
+
+  /** 设置页「桌面应用」那一节画的状态（形状对着 web/src/lib/desktopApp.ts 的 DesktopAppState）。页面不在时壳那边是空调用。 */
+  function pushAppState() {
+    send({
+      type: "appState",
+      state: {
+        platform: "windows",
+        version: cfg.version,
+        local: cfg.isLocal,
+        updates: updatesOn,
+        login: { checked: loginEnabled === true, enabled: Boolean(cfg.shellExe) && loginEnabled !== null },
+        remote: { checked: allowsOtherDevices(cfg), enabled: cfg.isLocal && !state.remoteBusy, pending: networkPending() },
+        mcp: false,
+      },
+    });
+  }
+
+  /** 设置页那一节点的：和托盘菜单同一组动作，只放这几样（页面不该借这条路换服务、开浏览器）。 */
+  const appActions = {
+    state: pushAppState,
+    toggleLogin: () => void toggleLogin(),
+    toggleRemote: () => void toggleRemote(),
+    checkUpdates: () => updates.checkNow(),
+    revealLogs: openLogs,
+  };
 
   function refreshLogin() {
     try { loginEnabled = loginItem.isEnabled(); } catch { loginEnabled = null; }

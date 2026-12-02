@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// 壳这一侧的运行日志：窗口什么时候、为什么撤下页面或重载页面，什么时候起过服务、结果如何。
 ///
@@ -15,6 +15,13 @@ enum RuntimeLog {
 
   static var directory: URL { NaviConfig.logURL.appendingPathComponent("diagnostics", isDirectory: true) }
   static var fileURL: URL { directory.appendingPathComponent("mac.jsonl") }
+
+  /// 菜单「显示运行日志」和设置页「桌面应用」那一颗：服务起不来时设置页的「运行日志」打不开，目录从这里也找得到
+  /// （发给别人分析时连目录一起打包即可）。
+  static func reveal() {
+    try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    NSWorkspace.shared.activateFileViewerSelecting([directory])
+  }
 
   private static let iso: ISO8601DateFormatter = {
     let formatter = ISO8601DateFormatter()
