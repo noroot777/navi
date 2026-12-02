@@ -43,10 +43,10 @@ copyFileSync(join(root, "scripts/start-detached.mjs"), join(runtime, "scripts/st
 
 const build = spawnSync("swiftc", ["-swift-version", "5",
   ...["NaviConfig", "NaviHealth", "RuntimeLog", "DataImport", "DatabaseBackup", "DownloadTransaction", "ServerControl", "ServerStartLock", "ServerLauncher",
-    "WindowChrome", "NaviWebView", "BrowserWindowController", "WebViewBridge", "SystemNotifications", "ComputerPreviewBridge", "ComputerPreviewStream", "LaunchFlow", "OfflineView", "FirstRunView", "NaviPalette", "HostMcpSetup", "UpdateGate", "RestartImpact",
+    "WindowChrome", "NaviWebView", "BrowserWindowController", "WebViewBridge", "SystemNotifications", "AppBridge", "ComputerPreviewBridge", "ComputerPreviewStream", "LaunchFlow", "OfflineView", "FirstRunView", "NaviPalette", "HostMcpSetup", "UpdateGate", "RestartImpact",
     "LegacyIdentity", "LoginService", "DeepLink", "BundleRuntimeUse", "RuntimeRecovery", "MouseButtons"]
     .map((name) => join(root, `desktop/macos/Sources/${name}.swift`)),
-  ...["main", "WindowChromeProbe", "MouseGestureProbe", "MouseButtonsProbe", "InstanceGuardProbe"].map((name) => join(root, `desktop/macos/Tests/${name}.swift`)),
+  ...["main", "WindowChromeProbe", "MouseGestureProbe", "MouseButtonsProbe", "InstanceGuardProbe", "AppBridgeProbe"].map((name) => join(root, `desktop/macos/Tests/${name}.swift`)),
   "-o", binary], { encoding: "utf8" });
 assert.equal(build.status, 0, build.stderr);
 
@@ -228,6 +228,12 @@ try {
   result = await launch(binary, ["chrome"], env).done;
   assert.equal(result.status, 0, result.output);
   console.log("PASS: window chrome and background first clicks; deterministic reversed-completion mouse gesture contract (not foreground IME coverage); stuck system buttons stay out of pointer events");
+
+  // 设置页「桌面应用」：页面点的动作交到 AppDelegate 装进来的那份，状态推回页面；别的来源点不动。perform 是假的。
+  result = await launch(binary, ["appbridge"], env).done;
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /APPBRIDGE OK/);
+  console.log("PASS: settings page desktop-app bridge: actions reach the app's handlers, state is pushed back (also on menu changes), other origins are refused");
 
   // ── 端口上是谁 ──
   mkdirSync(data, { recursive: true });

@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      "os": ProcessInfo.processInfo.operatingSystemVersionString])
     AppUpdater.shared.start()
     NSApp.mainMenu = MainMenu.build()
+    DesktopAppActions.install(self)
     registerTextInputDefaults()
     let controller = BrowserWindowController()
     windowController = controller
@@ -111,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     windowController?.showSettings()
   }
 
-  @objc func toggleOtherDevices(_ sender: NSMenuItem) {
+  @objc func toggleOtherDevices(_ sender: NSMenuItem?) {
     RemoteAccessSwitch.toggle(windowController)
   }
 
@@ -123,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     HostMcpSetup.check(window: windowController?.window)
   }
 
-  @objc func toggleLoginService(_ sender: NSMenuItem) {
+  @objc func toggleLoginService(_ sender: NSMenuItem?) {
     do {
       try LoginService.setEnabled(!LoginService.isEnabled)
     } catch {
