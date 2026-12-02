@@ -6,9 +6,14 @@ import { desktopPlatform, inDesktopApp, sendDesktopApp, watchDesktopApp, type De
 
 export function DesktopAppSettings() {
   const [app, setApp] = useState<DesktopAppState | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [silent, setSilent] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  useEffect(() => watchDesktopApp((state) => { setApp(state); setSilent(false); }, () => setSilent(true)), [attempt]);
+  useEffect(() => watchDesktopApp((state, answered) => {
+    setApp(state);
+    setFresh(answered);
+    if (answered) setSilent(false);
+  }, () => setSilent(true)), [attempt]);
   const mac = desktopPlatform() === "mac";
   // 浏览器里拿着 `?settings=desktop-app` 的链接进来：导航里没有这一节，这里说清为什么是空的。
   if (!inDesktopApp()) return <div className="settings-empty">在 Navi 的 mac 或 Windows 应用里打开才有这一节。</div>;
@@ -47,7 +52,7 @@ export function DesktopAppSettings() {
                 name="登录时启动 Navi 服务"
                 label={app.login.checked ? "已开启" : "已关闭"}
                 checked={app.login.checked}
-                disabled={!app.login.enabled}
+                disabled={!fresh || !app.login.enabled}
                 onChange={() => sendDesktopApp("toggleLogin")}
               />
             </div>
@@ -65,7 +70,7 @@ export function DesktopAppSettings() {
                   name="允许其他设备访问"
                   label={app.remote.pending ? "重启后生效" : app.remote.checked ? "已开启" : "已关闭"}
                   checked={app.remote.checked}
-                  disabled={!app.remote.enabled}
+                  disabled={!fresh || !app.remote.enabled}
                   onChange={() => sendDesktopApp("toggleRemote")}
                 />
               </div>

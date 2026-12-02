@@ -67,16 +67,17 @@ const ASK_TIMES = 4;
 /**
  * 订上壳推来的状态，顺手要一份当前的。返回退订。
  * 要了没回音（壳那边推送没落进页面、控制器正忙）就隔一阵再要，几次都没有就 onSilent：页面上要说出来、给个重试，
- * 不能只剩一个标题让人干等。缓存里的旧值先画上，但照样再要一份新的。
+ * 不能只剩一个标题让人干等。缓存里的旧值先画上（fresh=false），但照样再要一份新的；壳这一回答过话才是 fresh。
+ * 会改状态的控件要等 fresh：壳收的是「翻一下」而不是目标值，照着旧值点，翻过去的方向可能和画面上相反。
  */
-export function watchDesktopApp(listener: (state: DesktopAppState) => void, onSilent: () => void): () => void {
+export function watchDesktopApp(listener: (state: DesktopAppState, fresh: boolean) => void, onSilent: () => void): () => void {
   let answered = false;
   let asked = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const receive = (state: DesktopAppState) => {
     answered = true;
     clearTimeout(timer);
-    listener(state);
+    listener(state, true);
   };
   const ask = () => {
     if (answered) return;
@@ -86,7 +87,7 @@ export function watchDesktopApp(listener: (state: DesktopAppState) => void, onSi
     timer = setTimeout(ask, ASK_EVERY_MS);
   };
   listeners.add(receive);
-  if (latest) listener(latest);
+  if (latest) listener(latest, false);
   ask();
   return () => {
     clearTimeout(timer);

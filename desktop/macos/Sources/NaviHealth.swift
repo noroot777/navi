@@ -143,6 +143,10 @@ enum ServedInstance {
   private static let lock = NSLock()
   private static var latest: NaviInstance?
   private static var latestAskedAt = Date.distantPast
+  /// 在跑的服务听不听外网（`localOnly`）变了：「重启服务后生效」随它变，听的人自己订（设置页那一节的 AppBridge）。
+  /// 这一层只发不认谁在听 —— 健康探测被好几个不带窗口的程序编进去（scripts/test-macos-*.mjs 的源码清单）。
+  /// 哪个线程都可能发，听的人自己切到需要的线程。
+  static let changed = Notification.Name("NaviServedInstanceChanged")
 
   /// `askedAt`：这一眼是什么时候发出去的。比已经记下的那一眼早（迟到的）就不盖它。
   static func observe(_ instance: NaviInstance, askedAt: Date) {
@@ -154,8 +158,7 @@ enum ServedInstance {
     }
     let changed = latest?.localOnly != before
     lock.unlock()
-    // 「重启服务后生效」随它变：设置页那一节跟着改（菜单是打开时现读的）。
-    if changed { AppBridge.notifyChanged() }
+    if changed { NotificationCenter.default.post(name: Self.changed, object: nil) }
   }
 
   /// 服务停了 / 换了：在看到新的那份之前不拿旧的说事。
@@ -165,7 +168,7 @@ enum ServedInstance {
     latest = nil
     latestAskedAt = Date()
     lock.unlock()
-    if changed { AppBridge.notifyChanged() }
+    if changed { NotificationCenter.default.post(name: Self.changed, object: nil) }
   }
 
   static var current: NaviInstance? {
