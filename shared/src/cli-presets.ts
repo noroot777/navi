@@ -86,7 +86,7 @@ export interface CliModelCatalog {
  * 服务端返回的 `probeSupported`。与 server catalog 里填了 `models` 的
  * type 是否一致,由 `server/scripts/test-cli-models.ts` 断言,不靠自觉。
  */
-export const CLI_MODEL_PROBE_TYPES: ReadonlySet<AgentType> = new Set(["claude", "codex", "grok", "kimi", "opencode", "pi"]);
+export const CLI_MODEL_PROBE_TYPES: ReadonlySet<AgentType> = new Set(["claude", "codex", "grok", "kimi", "opencode", "pi", "antigravity"]);
 
 // CLI-native model aliases used when an executor is on its official account.
 // Provider-backed executors replace these with that provider's /v1/models list.
@@ -100,22 +100,30 @@ export const CLI_MODEL_PRESETS: Record<AgentType, readonly string[]> = {
   // 2026-09-30 用 `codex debug models`(0.153.4)核对:按 priority 排,gpt-5.4 已被 codex
   // 自己标成 hide,所以兜底里也去掉 —— 装了 CLI 的机器上这份根本用不到(会现问)。
   codex: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.2"],
-  // Antigravity(agy)的 model slug **自带 effort 后缀**:官方 docs/cli/headless 里
-  // 唯一的实例是 `--model gemini-3.5-flash-medium`,其余按 docs/models 模型选择器的
-  // 展示名(Gemini 3.6/3.5 Flash 各 Low/Medium/High、3.1 Pro 的 Low/High)照同一条
-  // 构词规则推出,2026-07-30 核对。权威清单是 `agy models`;headless 下 --model 认不出
-  // 的 slug 会**非 0 退出并列出可用模型**(刻意不静默降级),所以推错是响亮失败。
-  // 选择器里还有 Claude Sonnet/Opus 4.6 (Thinking) 与 GPT-OSS 120B (Medium),
-  // 但「(Thinking)」对应的 slug 拼法没有出处,不瞎填 —— 手填照样接受。
+  // Antigravity(agy)的 model slug **自带 effort 后缀**,权威清单是 `agy models`(navi 会现问,
+  // 见 server catalog/antigravity.ts 的 parseAgyModels)。下面是 2026-12-07 agy 1.5.25 登录态
+  // 的原样输出,只在探不到时兜底;Orchestrator 那几个不带档位后缀。
   antigravity: [
-    "gemini-3.6-flash-low",
-    "gemini-3.6-flash-medium",
-    "gemini-3.6-flash-high",
-    "gemini-3.5-flash-low",
-    "gemini-3.5-flash-medium",
-    "gemini-3.5-flash-high",
-    "gemini-3.1-pro-low",
-    "gemini-3.1-pro-high",
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-high",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-pro-orchestrator-neon",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "claude-opus-5-5-low",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-high",
+    "claude-sonnet-5-5-low",
+    "claude-sonnet-5-5-medium",
+    "claude-sonnet-5-5-high",
   ],
   // gemini 的 --model 别名(v0.53.0 docs/cli/cli-reference.md「Model aliases」):
   // 具体 id(gemini-3-pro-preview 之类)随版本换,别名才是稳定那层;手填照样接受。
@@ -184,9 +192,9 @@ export const REASONING_EFFORT_VALUES: Record<AgentType, readonly string[]> = {
   claude: ["low", "medium", "high", "xhigh", "max", "ultracode"],
   // ultra 排在 max 之后:codex 自己的目录就是这个序(max=最深推理,ultra=最深推理+自动委派)。
   codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
-  // 2026-07-30 核对 docs/cli/headless 与 changelog:`--effort` 在 CLI 1.1.5 加入,只有这三档。
-  // 注意 model slug 本身也带 effort 后缀(gemini-3.5-flash-medium),两边同时给的行为未实测。
-  antigravity: ["low", "medium", "high"],
+  // `--effort` 在 CLI 1.1.5 加入时只有前三档;2026-12-07 agy 1.5.25 的 --help 与参数校验
+  // 都是 low|medium|high|xhigh|max。多数 model slug 本身带 effort 后缀(见 MODEL_EFFORT_RULES)。
+  antigravity: ["low", "medium", "high", "xhigh", "max"],
   gemini: [], // 2026-07-30 核对 v0.53.0 的 yargs 定义:没有 effort 类 flag,思考预算只能写 settings.json 的 thinkingConfig
   // opencode 叫 variant(--variant),档位由 provider 决定:anthropic 只有 high/max、
   // google 只有 low/high、openai 大致 minimal→xhigh。这里是并集,不合法组合由上游拒。
@@ -283,6 +291,7 @@ export const MODEL_EFFORT_RULES: readonly ModelEffortRule[] = [
   { id: "antigravity:slug-low", types: ["antigravity"], match: { model: "-low", mode: "suffix" }, efforts: [] },
   { id: "antigravity:slug-medium", types: ["antigravity"], match: { model: "-medium", mode: "suffix" }, efforts: [] },
   { id: "antigravity:slug-high", types: ["antigravity"], match: { model: "-high", mode: "suffix" }, efforts: [] },
+  { id: "antigravity:slug-xhigh", types: ["antigravity"], match: { model: "-xhigh", mode: "suffix" }, efforts: [] },
 ];
 
 export interface ReasoningEffortResolution {

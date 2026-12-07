@@ -206,6 +206,20 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
   yield* ctx.events.drain();
 };
 
+// `agy models` 的 stdout(2026-12-07 本机 agy 1.5.25 实测):每行 `<slug>\t<展示名>`,
+// 如 `gemini-4-neon-medium\tGemini 4 Neon (Medium)`;「Fetching available models...」那行
+// 走 stderr。--model 认的是左列 slug(展示名里括号那档已经编进 slug 了),所以只取左列。
+// 只认带制表符、左列像 id 的行:格式一变就解析出空数组,由上层如实降级到快照。
+// 清单里没有「默认模型」这个信息,defaultModel 照实报 null。
+export function parseAgyModels(stdout: string): { models: string[]; defaultModel: null } {
+  const models: string[] = [];
+  for (const line of stripAnsi(stdout).split("\n")) {
+    const id = /^([A-Za-z0-9][\w.:/-]*)\t\S/.exec(line.trim())?.[1];
+    if (id && !models.includes(id)) models.push(id);
+  }
+  return { models, defaultModel: null };
+}
+
 // 检测字段原样来自旧 detect.ts 的 KNOWN_CLIS。执行部分按官方 docs/cli/headless
 // 与 changelog(CLI 1.1.8)核准,**本机没装 antigravity、未实测**,故保留 untested。
 export const antigravitySpec: CliSpec = {
@@ -223,6 +237,8 @@ export const antigravitySpec: CliSpec = {
   // install.ps1 确认是真的安装脚本;装完落在 %LOCALAPPDATA%\agy\bin)。
   installCommandWindows: "irm https://antigravity.google/cli/install.ps1 | iex",
   untested: true,
+  // `agy models` 要一次网络往返,本机实测 5.5s,默认 10s 太贴边。
+  models: { args: ["models"], timeoutMs: 20_000, parse: (stdout) => parseAgyModels(stdout) },
   notes:
     "按官方 docs/cli/headless + antigravity.google/changelog 核准于 2026-07-30(最新 CLI 1.1.8,2026-07-28 发版);" +
     "本机没装 antigravity,**没有实跑过**。已核准:" +
@@ -237,14 +253,13 @@ export const antigravitySpec: CliSpec = {
     "⑥会话 id 叫 conversation_id,由 CLI 生成,init 行顶层与每条 step_update 里都有,上面的 parser 把它作为" +
     "`{kind:\"session\"}` 回报,续跑走 README 的 (c) 档 `--conversation <id>`" +
     "(changelog 1.0.9 专门修过 `-p` + `--conversation` 的续跑);" +
-    "⑦`--effort` 取 low/medium/high(1.1.5 加入)。" +
-    "⑦`--effort` 取 low/medium/high(1.1.5 加入)。" +
+    "⑦`--effort` 1.1.5 加入时是 low/medium/high,1.5.25 的 --help 已扩到 low|medium|high|xhigh|max。" +
     "仍未确认(要装了 CLI 才能定):" +
     "㈠**非 TTY 下 stdout 被丢弃/挂死**是这个 CLI 的历史顽疾(issue #76 已关但无修复说明、#318 仍开)," +
     "changelog 只写了修 Windows 侧;Navi 一律用管道 spawn,这是最可能翻车的一条,parser 已针对" +
     "「exit 0 但零输出」给出指名道姓的提示;" +
     "㈡首次启动的 Workspace Trust 确认是交互式的,`--dangerously-skip-permissions` 是否连它一起跳过未知;" +
-    "㈢model slug 的确切拼写(见 shared 的 CLI_MODEL_PRESETS 注释),且 slug 自带 effort 后缀时再叠 `--effort` 的行为未知;" +
+    "㈢slug 自带 effort 后缀时再叠 `--effort` 的行为未知(清单本身已改为现问 `agy models`,见上面的 parseAgyModels);" +
     "㈣headless 依赖交互式登录过的缓存凭据,没登录会直接报 authentication required;" +
     "㈤未接 relay:CLI 侧没有任何 API key / base_url 通道(能设 base URL 的是 Python SDK,不是 agy)," +
     "硬塞环境变量只会打到一个必然失败的端点,所以刻意不写 relay。",

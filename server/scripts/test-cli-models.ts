@@ -39,6 +39,7 @@ const { CLI_SPEC_BY_KEY } = await import("../src/executors/catalog/index.js");
 const { parseGrokModels } = await import("../src/executors/catalog/grok.js");
 const { parseCodexModels } = await import("../src/executors/catalog/codex.js");
 const { parsePiModels } = await import("../src/executors/catalog/pi.js");
+const { parseAgyModels } = await import("../src/executors/catalog/antigravity.js");
 const { parseOpencodeModels } = await import("../src/executors/catalog/opencode.js");
 const { parseClaudeModelInfos } = await import("../src/executors/claude-model-probe.js");
 const { extractClaudeDocModels } = await import("../src/executors/claude-doc-models.js");
@@ -154,6 +155,34 @@ const CODEX_REAL = JSON.stringify({
   assert.ok(!parsed.models.some((m) => m.startsWith("provider/")), "pi:表头行不能被当成模型");
 }
 assert.deepEqual(parsePiModels("").models, [], "pi:空输出解析成空数组");
+
+{
+  // 2026-12-07 本机 `agy models`(1.5.25)stdout 的原样形状:`slug<TAB>展示名`。
+  // 「Fetching available models...」本来走 stderr,混进 stdout 也不能被当成模型。
+  const parsed = parseAgyModels(
+    [
+      "Fetching available models...",
+      "gemini-4-neon-high\tGemini 4 Neon (High)",
+      "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+      "\x1b[2mclaude-opus-5-5-medium\x1b[0m\tClaude Opus 5.5 (Medium)",
+      "gemini-4-neon-high\tGemini 4 Neon (High)",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    parsed.models,
+    ["gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-pro-orchestrator", "claude-opus-5-5-medium"],
+    "agy:只取左列 slug,去重、去色码,抬头不算模型",
+  );
+  assert.equal(parsed.defaultModel, null, "agy:清单里没有默认模型,不许拿第一条冒充");
+  // `--model bogus` 时它在 stderr 里印的是展示名列表,没有 slug —— 不能被解析成模型。
+  assert.deepEqual(
+    parseAgyModels("Available models:\n  Gemini 4 Neon (High)\n  Orchestrator (Neon)\n").models,
+    [],
+    "agy:只有展示名、没有 slug 的输出解析成空数组",
+  );
+}
 
 {
   const models = [

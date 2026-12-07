@@ -210,6 +210,15 @@ assert.deepEqual(
   "强度已编码进 model slug 时不能再叠一层 effort",
 );
 assert.deepEqual(
+  reasoningEffortsFor("antigravity", "gemini-4-neon-xhigh"),
+  [],
+  "xhigh 后缀的 slug 同样已编码强度",
+);
+assert.ok(
+  reasoningEffortsFor("antigravity", "gemini-pro-orchestrator").includes("xhigh"),
+  "不带档位后缀的 slug 退回 CLI 并集,agy 1.5.25 的并集含 xhigh",
+);
+assert.deepEqual(
   resolveReasoningEfforts("codex", "future-model").source,
   "cli-fallback",
   "未知模型要明确走 CLI 并集 fallback，不能伪装成已知能力",
