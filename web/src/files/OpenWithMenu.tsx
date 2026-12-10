@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppWindow, Star } from "@phosphor-icons/react";
-import { useFloatingMenu } from "../components/floatingMenu.ts";
+import { useFloatingMenu, useMenuKeys } from "../components/floatingMenu.ts";
 import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
 import { api, type AppOpener, type OpenerProbe } from "../lib/api.ts";
@@ -98,6 +98,7 @@ export function OpenWithMenu({
 
   const probe = state.status === "ready" ? state.probe : null;
   const place = useFloatingMenu(open, trigger, float, { align: "end", cap: MENU_CAP }, state);
+  const onMenuKeyDown = useMenuKeys({ open, ready: !!place, panelRef: float, anchorRef: trigger, onClose: () => setOpen(false), contentKey: state });
 
   return (
     <div className="file-openwith">
@@ -117,7 +118,7 @@ export function OpenWithMenu({
         <AppWindow size={14} aria-hidden="true" />
       </IconButton>
       {open && createPortal(
-        <div ref={float} className="file-openwith__float" style={place?.style ?? { position: "fixed", visibility: "hidden" }}>
+        <div ref={float} className="file-openwith__float" style={place?.style ?? { position: "fixed", visibility: "hidden" }} onKeyDown={onMenuKeyDown}>
           <Menu className="file-openwith__menu">
             <MenuItem onClick={() => void launch(null)}>系统默认方式</MenuItem>
             <MenuSeparator />

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { layerAbove } from "./selectPlacement.ts";
 
 /**
@@ -77,4 +77,72 @@ export function useFloatingMenu(
     };
   }, [align, anchorRef, cap, contentKey, open, panelRef, side]);
   return place;
+}
+
+const ITEMS = "[role=menuitem]:not(:disabled), [role=menuitemradio]:not(:disabled), [role=menuitemcheckbox]:not(:disabled)";
+
+/**
+ * 菜单的键盘那一半。菜单 portal 到 body 以后不再紧跟在键的后面，「按 Tab 就进到第一项」
+ * 这条自然顺序断了——Tab 会先走到页面上后面的按钮（窄面板里正是「关闭」）。所以照菜单键
+ * 的通行做法自己接管：
+ *  · 菜单一露面（位置量好之后，藏着的元素拿不到焦点）焦点进第一项；内容后到的菜单（探测
+ *    结果回来，前面多出几项）只要人还没挪过焦点，就跟着落到新的第一项；
+ *  · ↑ ↓ 在项之间绕圈，Home / End 到头尾；
+ *  · Tab 收起菜单、焦点回到键上（Esc 由 useDismissable 收、同样还焦点）。
+ * 返回的 onKeyDown 挂在菜单的外层上。
+ */
+export function useMenuKeys({
+  open,
+  ready,
+  panelRef,
+  anchorRef,
+  onClose,
+  contentKey = null,
+}: {
+  open: boolean;
+  /** 位置量好了、菜单看得见了。 */
+  ready: boolean;
+  /** 菜单内容变了（同 useFloatingMenu 那一个）。 */
+  contentKey?: unknown;
+  panelRef: RefObject<HTMLElement | null>;
+  anchorRef: RefObject<HTMLElement | null>;
+  onClose: () => void;
+}) {
+  // 我们自己放进去的那一下焦点落在哪；人一挪，就不再替他动。
+  const placed = useRef<Element | null>(null);
+  useEffect(() => {
+    if (!open || !ready) {
+      placed.current = null;
+      return;
+    }
+    const panel = panelRef.current;
+    if (!panel) return;
+    const active = document.activeElement;
+    if (panel.contains(active) && active !== placed.current) return;
+    const first = panel.querySelector<HTMLElement>(ITEMS);
+    if (!first || first === active) return;
+    first.focus();
+    placed.current = first;
+  }, [contentKey, open, panelRef, ready]);
+
+  return (event: ReactKeyboardEvent) => {
+    const items = [...(panelRef.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
+    if (event.key === "Tab") {
+      event.preventDefault();
+      onClose();
+      anchorRef.current?.focus();
+      return;
+    }
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const next = {
+      ArrowDown: items[(at + 1) % items.length],
+      ArrowUp: items[(at - 1 + items.length) % items.length],
+      Home: items[0],
+      End: items[items.length - 1],
+    }[event.key];
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  };
 }

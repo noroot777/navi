@@ -4,7 +4,7 @@ import { DotsThree } from "@phosphor-icons/react";
 import { useDismissable } from "../lib/useDismissable.ts";
 import { IconButton } from "./IconButton.tsx";
 import type { HoverTipPlacement } from "./HoverTip.tsx";
-import { useFloatingMenu } from "./floatingMenu.ts";
+import { useFloatingMenu, useMenuKeys } from "./floatingMenu.ts";
 
 export type IconMenuItem = {
   label: string;
@@ -43,6 +43,7 @@ export function IconMenu({ label = "更多", items, placement, size = "sm", alig
   // restoreFocusRef 里的点击 useDismissable 本来就不当成点外面，键自己的 onClick 负责开合。
   useDismissable({ enabled: open, containerRef: menu, onClose: () => setOpen(false), restoreFocusRef: button });
   const place = useFloatingMenu(open, button, menu, { align, side }, items.length);
+  const onMenuKeyDown = useMenuKeys({ open, ready: !!place, panelRef: menu, anchorRef: button, onClose: () => setOpen(false), contentKey: items.length });
   if (!items.length) return null;
   return (
     <span className={`ui-icon-menu-anchor${className ? ` ${className}` : ""}`}>
@@ -64,6 +65,7 @@ export function IconMenu({ label = "更多", items, placement, size = "sm", alig
           role="menu"
           aria-label={label}
           style={place?.style ?? { visibility: "hidden" }}
+          onKeyDown={onMenuKeyDown}
         >
           {items.map((item) => (
             <button

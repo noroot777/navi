@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowsClockwise, Code } from "@phosphor-icons/react";
-import { useFloatingMenu } from "../components/floatingMenu.ts";
+import { useFloatingMenu, useMenuKeys } from "../components/floatingMenu.ts";
 import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
 import { api, type IdeApp, type IdeProbe } from "../lib/api.ts";
@@ -124,6 +124,14 @@ export function OpenInIdeMenu({
   const ides = probe ? ordered(probe.ides, last) : [];
 
   const place = useFloatingMenu(open && variant === "bar", trigger, float, { align: "end", cap: 340 }, state);
+  const onMenuKeyDown = useMenuKeys({
+    open: open && variant === "bar",
+    ready: !!place,
+    panelRef: float,
+    anchorRef: trigger,
+    onClose: () => setOpen(false),
+    contentKey: state,
+  });
 
   const toggle = () => {
     const next = !open;
@@ -192,7 +200,7 @@ export function OpenInIdeMenu({
       )}
       {open && variant === "rail" && list}
       {open && variant === "bar" && createPortal(
-        <div ref={float} className="file-openwith__float" style={place?.style ?? { position: "fixed", visibility: "hidden" }}>
+        <div ref={float} className="file-openwith__float" style={place?.style ?? { position: "fixed", visibility: "hidden" }} onKeyDown={onMenuKeyDown}>
           {list}
         </div>,
         document.body,
