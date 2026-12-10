@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { FileText, GitDiff, Warning, X } from "@phosphor-icons/react";
+import { Columns, FileText, Warning } from "@phosphor-icons/react";
+import { IconButton } from "../components/IconButton.tsx";
+import { ViewerWindowKeys } from "../files/ViewerWindowKeys.tsx";
 import { api, type ScmChangeKind } from "../lib/api.ts";
-import { useZoomLayer, ZoomToggle } from "../lib/zoomLayer.tsx";
+import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { countDiffLines, parseDiffLines } from "../review/diffModel.ts";
-import { DiffBody, DiffLayoutToggle } from "../review/DiffBody.tsx";
+import { DiffBody } from "../review/DiffBody.tsx";
 import { useDiffLayout } from "../review/diffLayout.ts";
 import { branchDiffReason, type ScmDiffKind } from "./scmModel.ts";
 import { NaviLoader } from "../brand/NaviLoader.tsx";
@@ -108,24 +110,35 @@ export function ScmDiffViewer({
     <div className="file-viewer" aria-label={source === "branch" ? "已提交的改动" : "工作区改动"}>
       <header className="file-viewer__bar">
         <div className="file-viewer__title">
-          <b><GitDiff size={13} aria-hidden="true" /> {path.split("/").pop()}</b>
+          <b>{path.split("/").pop()}</b>
           <small>{origPath ? `${origPath} → ` : ""}{path} · {SOURCE_LABEL[source]}</small>
         </div>
         {diff && !diff.binary && !diff.unavailable && (
-          <span className="scm-diff__counts"><i>+{counts.additions}</i><em>−{counts.deletions}</em></span>
+          <span className="scm-diff__counts">
+            <i className={counts.additions ? undefined : "is-zero"}>+{counts.additions}</i>
+            <em className={counts.deletions ? undefined : "is-zero"}>−{counts.deletions}</em>
+          </span>
         )}
-        {diff && !empty && !diff.unavailable && <DiffLayoutToggle layout={layout} onChange={setLayout} />}
+        {/* 头带跟文件全文那一格一样只留一行图标。单栏 / 并排在这里是一颗开关而不是两段：
+            按下去就是并排，松开回单栏，名字在提示里。 */}
+        {diff && !empty && !diff.unavailable && (
+          <IconButton
+            size="sm"
+            label="并排对比"
+            tip={layout === "split" ? "回到单栏" : "并排对比"}
+            aria-pressed={layout === "split"}
+            onClick={() => setLayout(layout === "split" ? "unified" : "split")}
+          >
+            <Columns size={14} aria-hidden="true" />
+          </IconButton>
+        )}
         {/* 删掉的文件没有全文可看，这个入口就不给——给了只会点出一句「读不到」。 */}
         {onOpenFile && kind !== "deleted" && (
-          <button type="button" className="file-viewer__action" onClick={onOpenFile}>
-            <FileText size={13} aria-hidden="true" />
-            查看文件全文
-          </button>
+          <IconButton size="sm" label="查看文件全文" onClick={onOpenFile}>
+            <FileText size={14} aria-hidden="true" />
+          </IconButton>
         )}
-        {onToggleZoom && <ZoomToggle zoomed={zoomed} onToggle={onToggleZoom} className="file-viewer__action" />}
-        <button type="button" className="file-viewer__action" aria-label="关闭 diff 查看" onClick={onClose}>
-          <X size={13} aria-hidden="true" />
-        </button>
+        <ViewerWindowKeys zoomed={zoomed} onToggleZoom={onToggleZoom} closeLabel="关闭 diff 查看" onClose={onClose} />
       </header>
 
       {diff?.truncated && (

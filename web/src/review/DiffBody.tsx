@@ -47,12 +47,26 @@ function Cell({ cell, side }: { cell: DiffCell; side: "old" | "new" }) {
 }
 
 /**
+ * 单栏的行号栏留哪几列。整份 diff 只有一侧（新文件全是新增、删掉的文件全是删除）时，另一侧那
+ * 列从头到尾一个数都没有，摆出来就是贴着左边的一条空白；每行都是 `+`（或都是 `-`），一列行号
+ * 已经说清了。有任何一行两侧都有号就照常两列。并排不受影响：那边空着的一侧本身就是信息。
+ */
+type Gutters = "both" | "old" | "new";
+
+function gutterColumns(lines: readonly DiffLine[]): Gutters {
+  const hasOld = lines.some((line) => line.oldLine != null);
+  const hasNew = lines.some((line) => line.newLine != null);
+  if (hasOld === hasNew) return "both";
+  return hasOld ? "old" : "new";
+}
+
+/**
  * `@@` 段头。摆的是它的**意思**——「中间跳过了一段没改的代码」——而不是 `@@ -28,10
  * +28,12 @@` 这串区间：行号两侧都印在行号栏里了，区间是 patch 工具用的，读代码的人只
  * 需要知道这里断开了、断在哪个函数里。`@@` 后面那段上下文（git 的 `diff.context`，通常
  * 是所在函数的签名）留着，它正是编辑器里那条 sticky 的东西。
  */
-function HunkDivider({ head, span }: { head?: DiffHunkHead; span?: boolean }) {
+function HunkDivider({ head, span, gutters = "both" }: { head?: DiffHunkHead; span?: boolean; gutters?: Gutters }) {
   const context = head?.context ?? "";
   return (
     <div
@@ -62,8 +76,8 @@ function HunkDivider({ head, span }: { head?: DiffHunkHead; span?: boolean }) {
     >
       {!span && (
         <>
-          <span className="single-review-old" role="cell" aria-hidden="true">⋯</span>
-          <span className="single-review-new" role="cell" aria-hidden="true" />
+          {gutters !== "new" && <span className="single-review-old" role="cell" aria-hidden="true">⋯</span>}
+          {gutters !== "old" && <span className="single-review-new" role="cell" aria-hidden="true">{gutters === "new" ? "⋯" : ""}</span>}
         </>
       )}
       <code role="cell">{span ? `⋯ ${context}`.trimEnd() : context || " "}</code>
@@ -93,6 +107,7 @@ export function DiffBody({
 }) {
   const shown = useMemo(() => displayDiffLines(lines), [lines]);
   const rows = useMemo(() => layout === "split" ? toSideBySideRows(shown) : [], [layout, shown]);
+  const gutters = useMemo(() => gutterColumns(shown), [shown]);
   const total = layout === "split" ? rows.length : shown.length;
   const rest = Math.max(0, total - visible);
 
@@ -103,7 +118,11 @@ export function DiffBody({
   }
 
   return (
-    <div className={`single-review-code${layout === "split" ? " is-split" : ""}`} role="table" aria-label={label}>
+    <div
+      className={`single-review-code${layout === "split" ? " is-split" : gutters === "both" ? "" : " is-one-gutter"}`}
+      role="table"
+      aria-label={label}
+    >
       {layout === "split"
         ? (
           // 并排的列宽要由**整块 diff 一起**定，不能每行各算各的：行宽按内容撑开时，一行
@@ -129,11 +148,11 @@ export function DiffBody({
         )
         : shown.slice(0, visible).map((line, index) => (
           line.kind === "hunk" ? (
-            <HunkDivider key={index} head={line.head} />
+            <HunkDivider key={index} head={line.head} gutters={gutters} />
           ) : (
             <div className={`single-review-line is-${line.kind}`} role="row" key={index}>
-              <span className="single-review-old" role="cell">{line.oldLine ?? ""}</span>
-              <span className="single-review-new" role="cell">{line.newLine ?? ""}</span>
+              {gutters !== "new" && <span className="single-review-old" role="cell">{line.oldLine ?? ""}</span>}
+              {gutters !== "old" && <span className="single-review-new" role="cell">{line.newLine ?? ""}</span>}
               <code role="cell">{line.text || " "}</code>
             </div>
           )

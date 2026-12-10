@@ -143,6 +143,10 @@ try {
   const row = (name) => page.locator(".file-tree__row-wrap").filter({ has: page.locator(".file-tree__name", { hasText: name }) }).first();
   const dialog = page.getByRole("dialog");
   const confirmButton = () => dialog.locator("footer button").last();
+  const pickMore = async (scope, item) => {
+    await scope.locator(".file-viewer__bar").getByRole("button", { name: "更多", exact: true }).click();
+    await scope.getByRole("menuitem", { name: item, exact: true }).click();
+  };
 
   await page.getByText("feature/delete", { exact: true }).waitFor();
   await page.getByTestId("center-empty").waitFor();
@@ -170,7 +174,8 @@ try {
   await page.screenshot({ path: "/tmp/navi-file-delete-folder.png", fullPage: true });
 
   // ── ② 文件夹的确认框：摆后果、要求抄名字 ─────────────────────────────────
-  await folderView.getByRole("button", { name: "删除文件夹 src" }).click();
+  // 删除收在头带的「更多」里，不跟「关闭」挨着。
+  await pickMore(folderView, "删除文件夹");
   await dialog.waitFor();
   const dialogText = await dialog.innerText();
   assert.match(dialogText, /有任务正在这个工作目录里运行/, "有人在写这个目录，必须当面说");
@@ -214,7 +219,7 @@ try {
   // ── ③ 单个已跟踪文件：不折腾抄名字，但要说清 git 那条后悔药 ────────────────────
   await row("notes.md").locator(".file-tree__row").click();
   await center.locator("[aria-label='文件查看']").waitFor();
-  await center.getByRole("button", { name: "删除文件 notes.md" }).click();
+  await pickMore(center, "删除文件");
   await dialog.waitFor();
   assert.equal(await confirmButton().innerText(), "删除文件");
   assert.equal(await confirmButton().isDisabled(), false, "已跟踪的单个文件不该要求抄名字");
@@ -227,7 +232,8 @@ try {
   // ── ④ 这台机器没有废纸篓：默认就是永久删除，连单个文件也要抄名字；
   //      而且删到一半发现「任务刚起来」时，带 force 自己重试一次，用户不用重来 ──────────
   await row("scratch.log").locator(".file-tree__row").click();
-  await center.getByRole("button", { name: "删除文件 scratch.log" }).click();
+  await center.locator(".file-viewer__title b", { hasText: "scratch.log" }).waitFor();
+  await pickMore(center, "删除文件");
   await dialog.waitFor();
   const noTrashText = await dialog.innerText();
   assert.match(noTrashText, /永久删除，没有兜底/);

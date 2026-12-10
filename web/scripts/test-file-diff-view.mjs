@@ -8,6 +8,9 @@ import { launchChrome, startWebServer } from "./dom-stage.mjs";
 //
 // diff 本身还能在「单栏（统一视图）」和「并排（左右分栏）」之间切，选择记在 localStorage
 // 里跨刷新保留；并排时连续的删除和新增要按位置对齐，一侧没有对应行时补空格。
+//
+// 头带只有一行（关闭不会掉到第二行），diff 撑满这一格；整份都是新增的文件单栏里只留一列
+// 行号——另一列从头到尾没有数，摆出来就是贴着左边的一条空白。
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const web = await startWebServer();
@@ -82,6 +85,20 @@ const FLAG_DIFF = [
   "",
 ].join("\n");
 
+// 新文件：每行都是新增，旧行号那一侧一个数都没有。
+const ADDED_DIFF = [
+  "diff --git a/added.go b/added.go",
+  "new file mode 100644",
+  "index 0000000..9999999",
+  "--- /dev/null",
+  "+++ b/added.go",
+  "@@ -0,0 +1,3 @@",
+  "+package main",
+  "+",
+  "+func main() {}",
+  "",
+].join("\n");
+
 // 纯重命名：整段 diff 只有文件头，格式行摘掉之后一行内容都不剩——得摆一句话，不能留白。
 const RENAME_DIFF = [
   "diff --git a/old-name.ts b/renamed.ts",
@@ -105,7 +122,7 @@ const entry = (path, options = {}) => ({
 const listing = {
   root: { path: "/tmp/file-diff-view", branch: "feature/open-diff", gitRepo: true, source: "session" },
   path: "",
-  entries: [entry("changed.ts"), entry("nonl.ts"), entry("twohunks.ts"), entry("renamed.ts"), entry("flags.txt"), entry("clean.ts")],
+  entries: [entry("changed.ts"), entry("nonl.ts"), entry("twohunks.ts"), entry("renamed.ts"), entry("flags.txt"), entry("added.go"), entry("clean.ts")],
   truncated: false,
   git: {
     changes: [
@@ -114,6 +131,7 @@ const listing = {
       { path: "twohunks.ts", origPath: null, kind: "modified", source: "unstaged" },
       { path: "renamed.ts", origPath: "old-name.ts", kind: "renamed", source: "unstaged" },
       { path: "flags.txt", origPath: null, kind: "modified", source: "unstaged" },
+      { path: "added.go", origPath: null, kind: "added", source: "unstaged" },
     ],
     truncated: false,
     error: null,
@@ -141,7 +159,9 @@ try {
             ? TWO_HUNK_DIFF
             : url.searchParams.get("path") === "renamed.ts"
               ? RENAME_DIFF
-              : url.searchParams.get("path") === "flags.txt" ? FLAG_DIFF : DIFF_TEXT,
+              : url.searchParams.get("path") === "flags.txt"
+                ? FLAG_DIFF
+                : url.searchParams.get("path") === "added.go" ? ADDED_DIFF : DIFF_TEXT,
         truncated: false,
         limitBytes: 256 * 1024,
         binary: false,
@@ -194,13 +214,12 @@ try {
 
   // 单栏 ↔ 并排。默认单栏（统一视图），切过去左右各一栏。
   const code = center.locator(".single-review-code");
-  const toSplit = center.getByRole("button", { name: "并排对比（左右分栏）" });
-  const toUnified = center.getByRole("button", { name: "单栏对比（统一视图）" });
+  const layoutToggle = center.getByRole("button", { name: "并排对比", exact: true });
   assert.equal(await code.getAttribute("class").then((value) => value?.includes("is-split")), false, "默认应当是单栏");
-  assert.equal(await toUnified.getAttribute("aria-pressed"), "true");
-  await toSplit.click();
+  assert.equal(await layoutToggle.getAttribute("aria-pressed"), "false");
+  await layoutToggle.click();
   await center.locator(".single-review-code.is-split").waitFor();
-  assert.equal(await toSplit.getAttribute("aria-pressed"), "true");
+  assert.equal(await layoutToggle.getAttribute("aria-pressed"), "true");
 
   const pairs = center.locator(".single-review-line.is-pair");
   const sideText = async (index, side) => (await pairs.nth(index).locator(".single-review-side").nth(side).locator("code").innerText()).trim();
@@ -262,7 +281,7 @@ try {
   await page.reload();
   await row("changed.ts").click();
   await center.locator(".single-review-code.is-split").waitFor();
-  await toUnified.click();
+  await layoutToggle.click();
   await center.locator(".single-review-code.is-split").waitFor({ state: "detached" });
   await center.getByText("-export const gone = 3;", { exact: false }).waitFor();
   // 单栏里 `\ No newline` 仍旧是独立的一行——并排只是把它换了个挂法，不是把它吞掉。
@@ -297,6 +316,37 @@ try {
   await page.screenshot({ path: "/tmp/navi-file-diff-view-flags.png", fullPage: true });
   await row("changed.ts").click();
   await center.getByText("-export const gone = 3;", { exact: false }).waitFor();
+
+  // 新文件：单栏只留一列行号；diff 比这一格矮时也撑到底，不留一块空白、不套第二条滚动条。
+  await row("added.go").click();
+  await center.getByText("+func main() {}", { exact: false }).waitFor();
+  await center.locator(".single-review-code.is-one-gutter").waitFor();
+  const addedRows = center.locator(".single-review-line");
+  assert.equal(await addedRows.count(), 3);
+  for (let index = 0; index < 3; index += 1) {
+    assert.equal(await addedRows.nth(index).locator("span").count(), 1, "整份都是新增的文件还摆着一列空的旧行号");
+  }
+  assert.equal((await addedRows.nth(2).locator("span").innerText()).trim(), "3", "留下的那一列该是新文件的行号");
+  const fill = await page.evaluate(() => {
+    const body = document.querySelector("[data-testid=center] .file-viewer__body").getBoundingClientRect();
+    const box = document.querySelector("[data-testid=center] .single-review-code").getBoundingClientRect();
+    return { bodyBottom: body.bottom, codeBottom: box.bottom };
+  });
+  assert.ok(Math.abs(fill.bodyBottom - fill.codeBottom) <= 1, `diff 没撑满这一格：正文区底 ${fill.bodyBottom}，diff 底 ${fill.codeBottom}`);
+  await page.screenshot({ path: "/tmp/navi-file-diff-view-added.png", fullPage: true });
+  // 有增有删的 diff 照常两列。
+  await row("changed.ts").click();
+  await center.getByText("-export const gone = 3;", { exact: false }).waitFor();
+  assert.equal(await center.locator(".single-review-code.is-one-gutter").count(), 0, "两侧都有行号的 diff 不该收成一列");
+
+  // 头带只有一行：标题、按钮、关闭在同一条线上。
+  const bar = await page.evaluate(() => {
+    const header = document.querySelector("[data-testid=center] .file-viewer__bar");
+    const title = header.querySelector(".file-viewer__title").getBoundingClientRect();
+    const close = header.querySelector('[aria-label="关闭 diff 查看"]').getBoundingClientRect();
+    return { titleMid: title.top + title.height / 2, closeMid: close.top + close.height / 2 };
+  });
+  assert.ok(Math.abs(bar.titleMid - bar.closeMid) <= 2, `关闭键掉到了标题下一行：${JSON.stringify(bar)}`);
 
   // diff → 全文 → 再切回 diff。
   await showFullText.click();

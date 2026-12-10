@@ -226,7 +226,7 @@ export function FileTreeInspector({
         >
           <FolderOpen size={13} aria-hidden="true" />
         </button>
-        <OpenInIdeMenu taskId={taskId} path="" notify={notify} variant="icon" />
+        <OpenInIdeMenu taskId={taskId} path="" notify={notify} variant="rail" />
         <button
           type="button"
           className="file-tree__action"

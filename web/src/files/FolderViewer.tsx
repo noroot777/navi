@@ -7,14 +7,16 @@ import {
   FolderOpen,
   Trash,
   Warning,
-  X,
 } from "@phosphor-icons/react";
+import { IconButton } from "../components/IconButton.tsx";
+import { IconMenu } from "../components/IconMenu.tsx";
 import { api, type FileEntryOverview } from "../lib/api.ts";
 import { localeNumber } from "../lib/localeFormat.ts";
-import { useZoomLayer, ZoomToggle } from "../lib/zoomLayer.tsx";
+import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { formatSize, siblingReel } from "./fileModel.ts";
 import { useDeleteEntry } from "./useDeleteEntry.tsx";
 import { OpenInIdeMenu } from "./OpenInIdeMenu.tsx";
+import { ViewerWindowKeys } from "./ViewerWindowKeys.tsx";
 import { NaviLoader } from "../brand/NaviLoader.tsx";
 
 /**
@@ -82,6 +84,25 @@ export function FolderViewer({
   // 目录的下一张，不用回来再点一次。真正给出去的是 `siblingReel` 挑出的同类那几份。
   const files = entries.filter((entry) => entry.kind !== "dir").map((entry) => entry.path);
 
+  const reveal = async () => {
+    try {
+      await api.revealTaskFile(taskId, path);
+      notify("已在文件管理器中定位");
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const copyPath = async () => {
+    if (!overview) return;
+    try {
+      await navigator.clipboard.writeText(overview.target.absPath);
+      notify("已复制文件夹路径");
+    } catch {
+      notify("浏览器不允许写剪贴板");
+    }
+  };
+
   return zoom.render(
     <div className="file-viewer folder-viewer" aria-label="文件夹详情">
       <header className="file-viewer__bar">
@@ -92,67 +113,42 @@ export function FolderViewer({
             {stats ? ` · ${localeNumber(stats.files)} 个文件 · ${formatSize(stats.bytes)}${stats.truncated ? "（还没数完）" : ""}` : ""}
           </small>
         </div>
-        <button
-          type="button"
-          className="file-viewer__action"
-          aria-label="重新统计这个文件夹"
+        <IconButton
+          size="sm"
+          label="重新统计这个文件夹"
+          tip="重新统计"
           disabled={loading}
           onClick={() => setReloadToken((token) => token + 1)}
         >
-          <ArrowClockwise size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="file-viewer__action"
-          onClick={async () => {
-            try {
-              await api.revealTaskFile(taskId, path);
-              notify("已在文件管理器中定位");
-            } catch (reason) {
-              notify(reason instanceof Error ? reason.message : String(reason));
-            }
-          }}
-        >
-          <FolderOpen size={13} aria-hidden="true" />
-          在文件夹中查看
-        </button>
+          <ArrowClockwise size={14} aria-hidden="true" />
+        </IconButton>
         {/* 「在文件夹中查看」是在访达里**定位**它（父目录选中），这一颗是把它当工程目录
-            交给编辑器。两件事，所以两颗按钮。 */}
+            交给编辑器。两件事，所以分开放。 */}
         <OpenInIdeMenu taskId={taskId} path={path} notify={notify} />
-        <button
-          type="button"
-          className="file-viewer__action"
-          aria-label="复制文件夹的完整路径"
-          disabled={!overview}
-          onClick={async () => {
-            if (!overview) return;
-            try {
-              await navigator.clipboard.writeText(overview.target.absPath);
-              notify("已复制文件夹路径");
-            } catch {
-              notify("浏览器不允许写剪贴板");
-            }
-          }}
-        >
-          <Copy size={13} aria-hidden="true" />
-        </button>
-        {/* 删除单独成组：跟「关闭」之间隔一道竖线，避免顺手点到。 */}
-        <span className="file-viewer__danger-group">
-          <button
-            type="button"
-            className="file-viewer__action is-danger"
-            aria-label={`删除文件夹 ${path}`}
-            disabled={!overview || !!deletion.preparing || !!overview.readOnly}
-            onClick={() => void deletion.ask(path)}
-          >
-            <Trash size={13} aria-hidden="true" />
-            {deletion.preparing ? "准备中…" : "删除"}
-          </button>
-          {onToggleZoom && <ZoomToggle zoomed={zoomed} onToggle={onToggleZoom} className="file-viewer__action" />}
-          <button type="button" className="file-viewer__action" aria-label="关闭文件夹详情" onClick={onClose}>
-            <X size={13} aria-hidden="true" />
-          </button>
-        </span>
+        <IconMenu
+          align="end"
+          items={[
+            {
+              label: "在文件夹中查看",
+              icon: <FolderOpen size={15} aria-hidden="true" />,
+              onPick: () => void reveal(),
+            },
+            {
+              label: "复制完整路径",
+              icon: <Copy size={15} aria-hidden="true" />,
+              disabled: !overview,
+              onPick: () => void copyPath(),
+            },
+            {
+              label: deletion.preparing ? "准备中…" : "删除文件夹",
+              icon: <Trash size={15} aria-hidden="true" />,
+              danger: true,
+              disabled: !overview || !!deletion.preparing || !!overview.readOnly,
+              onPick: () => void deletion.ask(path),
+            },
+          ]}
+        />
+        <ViewerWindowKeys zoomed={zoomed} onToggleZoom={onToggleZoom} closeLabel="关闭文件夹详情" onClose={onClose} />
       </header>
 
       {overview?.readOnly && (

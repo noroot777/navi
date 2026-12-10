@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowSquareOut, CaretDown, Star } from "@phosphor-icons/react";
+import { AppWindow, Star } from "@phosphor-icons/react";
+import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
 import { api, type AppOpener, type OpenerProbe } from "../lib/api.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
@@ -92,10 +93,11 @@ export function OpenWithMenu({
 
   return (
     <div className="file-openwith" ref={root}>
-      <button
+      <IconButton
         ref={trigger}
-        type="button"
-        className="file-viewer__action"
+        size="sm"
+        label="打开方式"
+        tip="用本机的应用打开"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
@@ -104,10 +106,8 @@ export function OpenWithMenu({
           if (next) probeOnce();
         }}
       >
-        <ArrowSquareOut size={13} aria-hidden="true" />
-        打开方式
-        <CaretDown size={9} weight="bold" aria-hidden="true" />
-      </button>
+        <AppWindow size={14} aria-hidden="true" />
+      </IconButton>
       {open && (
         <Menu className="file-openwith__menu">
           <MenuItem onClick={() => void launch(null)}>系统默认方式</MenuItem>

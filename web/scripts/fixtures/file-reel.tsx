@@ -33,10 +33,12 @@ function Fixture() {
             <p data-testid="center-empty" style={{ margin: "auto", color: "var(--faint)" }}>会话</p>
           )}
         </div>
+        {/* 两块面板各占一条、竖着排：`.inspector-host` 是 row-reverse，多塞进去的东西会往左
+            溢出，盖住中间栏的头带。 */}
         <aside
           id="fixture-inspector"
           className="inspector-host"
-          style={{ "--inspector-width": "300px" } as CSSProperties}
+          style={{ "--inspector-width": "300px", flexDirection: "column" } as CSSProperties}
         >
           <ArtifactsInspector
             taskId={TASK_ID}
@@ -44,14 +46,16 @@ function Fixture() {
             onOpenFile={view.openFile}
             notify={() => undefined}
           />
+          {/* 侧栏里随便一个输入框：翻页键不能在人打字的时候把图翻走。 */}
+          <input id="fixture-input" aria-label="侧栏输入框" />
+        </aside>
+        <aside className="inspector-host" style={{ "--inspector-width": "300px" } as CSSProperties}>
           <FileTreeInspector
             notify={() => undefined}
             taskId={TASK_ID}
             activePath={view.activePath}
             onOpenFile={view.openFile}
           />
-          {/* 侧栏里随便一个输入框：翻页键不能在人打字的时候把图翻走。 */}
-          <input id="fixture-input" aria-label="侧栏输入框" />
         </aside>
       </div>
     </div>

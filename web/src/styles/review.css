@@ -55,6 +55,14 @@
 .single-review-line > span { position:sticky; z-index:1; left:0; border-right:1px solid var(--line); background:var(--raised); padding:0 7px; color:var(--faint); text-align:right; user-select:none; }
 .single-review-line > .single-review-new { left:46px; }
 .single-review-line > code { display:block; padding:0 10px; color:var(--muted); white-space:pre; }
+/* 整份 diff 只有一侧（新文件 / 删掉的文件）时只留一列行号，见 DiffBody 的 gutterColumns。 */
+.single-review-code.is-one-gutter .single-review-line { grid-template-columns:46px minmax(520px,1fr); }
+.single-review-code.is-one-gutter .single-review-line > span { left:0; }
+/* 行号栏一直画到底：diff 比框矮时（撑满「查看」那一格的单文件 diff），最后一行下面不会
+   只剩正文的底色、行号栏突然断掉。画在滚动框自己的背景上，跟 sticky 的行号栏一样不随
+   横向滚动走；每行自己的底色盖在上面。并排的行号不在左边，不画。 */
+.single-review-code:not(.is-split) { background:linear-gradient(to right, var(--raised) 45px, var(--line) 45px 46px, var(--raised) 46px 91px, var(--line) 91px 92px, var(--canvas) 92px); }
+.single-review-code.is-one-gutter { background:linear-gradient(to right, var(--raised) 45px, var(--line) 45px 46px, var(--canvas) 46px); }
 .single-review-line.is-add { background:var(--green-bg); }
 .single-review-line.is-add > code { color:color-mix(in oklab,var(--green) 72%,var(--ink)); }
 .single-review-line.is-delete { background:var(--red-bg); }

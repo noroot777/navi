@@ -116,7 +116,7 @@ try {
   const row = (name) => page.locator(".file-tree__row").filter({ has: page.locator(".file-tree__name", { hasText: name }) }).first();
   const zoomLayer = page.locator(".zoom-layer");
   const zoomButton = page.getByRole("button", { name: "放大", exact: true });
-  const exitButton = page.getByRole("button", { name: "退出放大 · Esc" });
+  const exitButton = page.getByRole("button", { name: "退出放大", exact: true });
   const inspector = page.locator(".inspector-host");
   const diffView = inspector.locator("[aria-label='工作区改动']");
   const fileView = inspector.locator("[aria-label='文件查看']");

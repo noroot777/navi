@@ -1,26 +1,28 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowSquareOut,
   CaretLeft,
   CaretRight,
   Code,
   Copy,
   FolderOpen,
   GitDiff,
+  Globe,
   Trash,
   Warning,
-  X,
 } from "@phosphor-icons/react";
+import { IconButton } from "../components/IconButton.tsx";
+import { IconMenu } from "../components/IconMenu.tsx";
 import { ImageZoomControls } from "../components/ImageZoomControls.tsx";
 import { useImageZoom } from "../components/useImageZoom.ts";
 import { api, type FileContent } from "../lib/api.ts";
-import { useZoomLayer, ZoomToggle } from "../lib/zoomLayer.tsx";
+import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
 import { formatSize, isImageName } from "./fileModel.ts";
 import { MARKDOWN_PATTERN, MarkdownFileBody } from "./MarkdownFileBody.tsx";
 import { OpenWithMenu } from "./OpenWithMenu.tsx";
 import { useDeleteEntry } from "./useDeleteEntry.tsx";
 import type { FileAnchor } from "./useFileView.ts";
+import { ViewerWindowKeys } from "./ViewerWindowKeys.tsx";
 import { NaviLoader } from "../brand/NaviLoader.tsx";
 
 function TextBody({ file }: { file: FileContent }) {
@@ -162,23 +164,13 @@ function ReelControl({
 }) {
   return (
     <span className="file-viewer__reel">
-      <button
-        type="button"
-        className="file-viewer__action"
-        aria-label={`上一${unit}`}
-        onClick={() => onStep(-1)}
-      >
+      <IconButton size="sm" label={`上一${unit}`} onClick={() => onStep(-1)}>
         <CaretLeft size={13} weight="bold" aria-hidden="true" />
-      </button>
+      </IconButton>
       <small aria-label={`这一组里的第 ${index + 1} 个，共 ${total} 个`}>{index + 1} / {total}</small>
-      <button
-        type="button"
-        className="file-viewer__action"
-        aria-label={`下一${unit}`}
-        onClick={() => onStep(1)}
-      >
+      <IconButton size="sm" label={`下一${unit}`} onClick={() => onStep(1)}>
         <CaretRight size={13} weight="bold" aria-hidden="true" />
-      </button>
+      </IconButton>
     </span>
   );
 }
@@ -311,6 +303,16 @@ export function FileViewer({
     }
   };
 
+  const copyPath = async () => {
+    if (!file) return;
+    try {
+      await navigator.clipboard.writeText(file.absPath);
+      notify("已复制文件路径");
+    } catch {
+      notify("浏览器不允许写剪贴板");
+    }
+  };
+
   return zoom.render(
     <div className="file-viewer" aria-label="文件查看">
       <header className="file-viewer__bar">
@@ -326,80 +328,58 @@ export function FileViewer({
             onStep={step}
           />
         )}
+        {/* 头带只留一行图标：右侧面板不宽，带字的按钮一多就折成两三行。名字都在提示里；
+            不常用的（定位、复制路径、删除）收进「更多」，删除也就不再挨着关闭。 */}
         {(pageUrl || markdown) && (
-          <button
-            type="button"
-            className="file-viewer__action"
+          <IconButton
+            size="sm"
+            label="看源码"
+            tip={showSource ? (markdown ? "回到排版" : "回到页面") : "看源码"}
             aria-pressed={showSource}
             onClick={() => setShowSource((current) => !current)}
           >
-            <Code size={13} aria-hidden="true" />
-            {showSource ? (markdown ? "看排版" : "看页面") : "看源码"}
-          </button>
+            <Code size={14} aria-hidden="true" />
+          </IconButton>
         )}
         {/* 沙箱预览做不到完全保真（打包后的 JS 里 fetch("/api/…") 改不动），所以网页多给一颗
             直达按钮，而不是让用户到「打开方式」菜单里翻。 */}
         {pageUrl && (
-          <button
-            type="button"
-            className="file-viewer__action"
-            disabled={openingExternally}
-            onClick={() => void openExternally()}
-          >
-            <ArrowSquareOut size={13} aria-hidden="true" />
-            在浏览器中打开
-          </button>
+          <IconButton size="sm" label="在浏览器中打开" disabled={openingExternally} onClick={() => void openExternally()}>
+            <Globe size={14} aria-hidden="true" />
+          </IconButton>
         )}
         {onOpenDiff && (
-          <button type="button" className="file-viewer__action" onClick={onOpenDiff}>
-            <GitDiff size={13} aria-hidden="true" />
-            查看改动
-          </button>
+          <IconButton size="sm" label="查看改动" onClick={onOpenDiff}>
+            <GitDiff size={14} aria-hidden="true" />
+          </IconButton>
         )}
-        <button
-          type="button"
-          className="file-viewer__action"
-          disabled={revealing}
-          onClick={() => void reveal()}
-        >
-          <FolderOpen size={13} aria-hidden="true" />
-          在文件夹中查看
-        </button>
         <OpenWithMenu taskId={taskId} path={path} notify={notify} />
-        <button
-          type="button"
-          className="file-viewer__action"
-          aria-label="复制文件的完整路径"
-          disabled={!file}
-          onClick={async () => {
-            if (!file) return;
-            try {
-              await navigator.clipboard.writeText(file.absPath);
-              notify("已复制文件路径");
-            } catch {
-              notify("浏览器不允许写剪贴板");
-            }
-          }}
-        >
-          <Copy size={13} aria-hidden="true" />
-        </button>
-        {/* 删除单独成组：跟「关闭」之间隔一道竖线，避免顺手点到。真正的防线是那个确认框。 */}
-        <span className="file-viewer__danger-group">
-          <button
-            type="button"
-            className="file-viewer__action is-danger"
-            aria-label={`删除文件 ${path}`}
-            disabled={!!deletion.preparing}
-            onClick={() => void deletion.ask(path)}
-          >
-            <Trash size={13} aria-hidden="true" />
-            {deletion.preparing ? "准备中…" : "删除"}
-          </button>
-          {onToggleZoom && <ZoomToggle zoomed={zoomed} onToggle={onToggleZoom} className="file-viewer__action" />}
-          <button type="button" className="file-viewer__action" aria-label="关闭文件查看" onClick={onClose}>
-            <X size={13} aria-hidden="true" />
-          </button>
-        </span>
+        <IconMenu
+          align="end"
+          items={[
+            {
+              label: "在文件夹中查看",
+              icon: <FolderOpen size={15} aria-hidden="true" />,
+              disabled: revealing,
+              onPick: () => void reveal(),
+            },
+            {
+              label: "复制完整路径",
+              icon: <Copy size={15} aria-hidden="true" />,
+              disabled: !file,
+              onPick: () => void copyPath(),
+            },
+            // 真正的防线是删除确认框；收进菜单里本身也让它离「关闭」远了。
+            {
+              label: deletion.preparing ? "准备中…" : "删除文件",
+              icon: <Trash size={15} aria-hidden="true" />,
+              danger: true,
+              disabled: !!deletion.preparing,
+              onPick: () => void deletion.ask(path),
+            },
+          ]}
+        />
+        <ViewerWindowKeys zoomed={zoomed} onToggleZoom={onToggleZoom} closeLabel="关闭文件查看" onClose={onClose} />
       </header>
 
       {file?.truncated && (

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { CornersIn, CornersOut } from "@phosphor-icons/react";
+import { IconButton } from "../components/IconButton.tsx";
 import { useDismissable } from "./useDismissable.ts";
 
 // 「把这块内容铺开来看」的放大层，几处共用：审查里的分支 diff（中间那一栏），文件全文、单文件
@@ -176,7 +177,10 @@ export function useZoomLayer({
   return { render };
 }
 
-/** 放大 / 退出放大的那颗按钮。样式跟着所在标题栏走，文案和图标三处保持一致。 */
+/**
+ * 放大 / 退出放大的那颗按钮。文案和图标几处保持一致；`className` 给带字的那一种（审查 diff
+ * 的标题栏），不给就是只画图标的一颗（右侧面板「查看」那一格的头带，名字在提示里）。
+ */
 export function ZoomToggle({
   zoomed,
   onToggle,
@@ -184,8 +188,16 @@ export function ZoomToggle({
 }: {
   zoomed: boolean;
   onToggle: () => void;
-  className: string;
+  className?: string;
 }) {
+  const icon = zoomed ? <CornersIn size={14} aria-hidden="true" /> : <CornersOut size={14} aria-hidden="true" />;
+  if (!className) {
+    return (
+      <IconButton size="sm" label={zoomed ? "退出放大" : "放大"} tip={zoomed ? "退出放大 · Esc" : "放大"} onClick={onToggle}>
+        {icon}
+      </IconButton>
+    );
+  }
   return (
     <button type="button" className={className} aria-pressed={zoomed} onClick={onToggle}>
       {zoomed

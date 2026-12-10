@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { ArrowsClockwise, CaretDown, Code } from "@phosphor-icons/react";
+import { ArrowsClockwise, Code } from "@phosphor-icons/react";
+import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
 import { api, type IdeApp, type IdeProbe } from "../lib/api.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
@@ -46,14 +47,14 @@ export function OpenInIdeMenu({
   taskId,
   path,
   notify,
-  variant = "label",
+  variant = "bar",
 }: {
   taskId: string;
   /** 工作区内的相对路径；空字符串就是工作目录本身。 */
   path: string;
   notify: (message: string) => void;
-  /** `icon` 给文件树头部那排 24px 方钮，`label` 给中间栏带文字的工具条。 */
-  variant?: "icon" | "label";
+  /** `rail` 给文件树头部那排方钮（菜单以整条头部为锚），`bar` 给「查看」那一格的头带。 */
+  variant?: "rail" | "bar";
 }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<ProbeState>({ status: "idle" });
@@ -117,30 +118,39 @@ export function OpenInIdeMenu({
   const probe = state.status === "ready" ? state.probe : null;
   const ides = probe ? ordered(probe.ides, last) : [];
 
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next) probeOnce();
+  };
+
   return (
     // `is-rail` 让菜单改以整条头部为锚（窄面板里定宽右对齐会被削边，见 files.css）。
-    <div className={`file-ide${variant === "icon" ? " is-rail" : ""}`} ref={root}>
-      <button
-        ref={trigger}
-        type="button"
-        className={variant === "icon" ? "file-tree__action" : "file-viewer__action"}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={variant === "icon" ? "用编程 IDE 打开这个文件夹" : undefined}
-        onClick={() => {
-          const next = !open;
-          setOpen(next);
-          if (next) probeOnce();
-        }}
-      >
-        <Code size={13} aria-hidden="true" />
-        {variant === "label" && (
-          <>
-            用 IDE 打开
-            <CaretDown size={9} weight="bold" aria-hidden="true" />
-          </>
-        )}
-      </button>
+    <div className={`file-ide${variant === "rail" ? " is-rail" : ""}`} ref={root}>
+      {variant === "rail" ? (
+        <button
+          ref={trigger}
+          type="button"
+          className="file-tree__action"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="用编程 IDE 打开这个文件夹"
+          onClick={toggle}
+        >
+          <Code size={13} aria-hidden="true" />
+        </button>
+      ) : (
+        <IconButton
+          ref={trigger}
+          size="sm"
+          label="用 IDE 打开"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={toggle}
+        >
+          <Code size={14} aria-hidden="true" />
+        </IconButton>
+      )}
       {open && (
         <Menu className="file-openwith__menu">
           {state.status === "loading" && <p className="file-openwith__hint">正在看本机装了哪些 IDE…</p>}
