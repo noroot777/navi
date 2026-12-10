@@ -48,18 +48,20 @@
 .file-tree__peek:hover { background:var(--raised); color:var(--ink); }
 
 .file-viewer { display:flex; min-width:0; min-height:0; flex:1; flex-direction:column; background:var(--canvas); }
-/* 头带永远一行：名字占剩下的宽度、放不下就省略，后面一排 24px 的图标键（名字在提示里，
-   不常用的收进「更多」）。以前是带字的描边按钮，右侧面板一窄就折成两三行，关闭键单独掉到
-   第二行。图标键最多七八颗，这一格再窄也排得下。 */
+/* 头带永远一行：名字占剩下的宽度、放不下就省略，后面一排 24px 的图标键（名字在提示里）。
+   面板窄到放不下时哪几颗收进「更多」由 files/ViewerBar.tsx 量着算——那里的间距常量
+   跟这里的 gap / margin 是同一组数，改一边要改另一边。 */
 .file-viewer__bar { display:flex; min-height:52px; flex:0 0 auto; align-items:center; gap:2px; border-bottom:.5px solid var(--line); background:var(--panel); padding:8px 12px 8px 16px; }
 .file-viewer__title { min-width:0; flex:1; margin-right:8px; }
 .file-viewer__title b { display:block; overflow:hidden; color:var(--ink); font-size:12.5px; text-overflow:ellipsis; white-space:nowrap; }
+.file-viewer__title small > .scm-diff__counts { margin-right:8px; }
 .file-viewer__title small { display:block; overflow:hidden; color:var(--muted); font-size:var(--t-xs); text-overflow:ellipsis; white-space:nowrap; }
 .file-viewer__bar .ui-icon-button[aria-pressed="true"] { background:var(--sel-bg); color:var(--ink); }
-.file-viewer__bar > .scm-diff__counts { margin-right:6px; }
 /* 「‹ 3 / 13 ›」：数字夹在两颗键中间，整组读成一件东西。 */
 .file-viewer__reel { display:flex; flex:0 0 auto; align-items:center; margin-right:6px; }
 .file-viewer__reel small { min-width:40px; color:var(--muted); font-size:var(--t-xs); font-variant-numeric:tabular-nums; text-align:center; }
+.file-viewer__pinned { display:flex; flex:0 0 auto; align-items:center; gap:2px; }
+.file-viewer__pinned:empty { display:none; }
 /* 放大、关闭管的是这一格本身，跟前面那排文件动作隔开一点。 */
 .file-viewer__window { display:flex; flex:0 0 auto; align-items:center; gap:2px; margin-left:8px; }
 .file-viewer__notice { display:flex; align-items:center; gap:5px; margin:0; border-bottom:.5px solid var(--line); background:color-mix(in oklab,var(--amber) 8%,var(--panel)); padding:6px 16px; color:var(--muted); font-size:var(--t-xs); }

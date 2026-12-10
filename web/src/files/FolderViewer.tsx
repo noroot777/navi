@@ -8,15 +8,13 @@ import {
   Trash,
   Warning,
 } from "@phosphor-icons/react";
-import { IconButton } from "../components/IconButton.tsx";
-import { IconMenu } from "../components/IconMenu.tsx";
 import { api, type FileEntryOverview } from "../lib/api.ts";
 import { localeNumber } from "../lib/localeFormat.ts";
 import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { formatSize, siblingReel } from "./fileModel.ts";
 import { useDeleteEntry } from "./useDeleteEntry.tsx";
 import { OpenInIdeMenu } from "./OpenInIdeMenu.tsx";
-import { ViewerWindowKeys } from "./ViewerWindowKeys.tsx";
+import { ViewerBar } from "./ViewerBar.tsx";
 import { NaviLoader } from "../brand/NaviLoader.tsx";
 
 /**
@@ -105,51 +103,52 @@ export function FolderViewer({
 
   return zoom.render(
     <div className="file-viewer folder-viewer" aria-label="文件夹详情">
-      <header className="file-viewer__bar">
-        <div className="file-viewer__title">
-          <b>{overview?.target.name ?? path.split("/").pop()}</b>
-          <small>
-            {path}/
-            {stats ? ` · ${localeNumber(stats.files)} 个文件 · ${formatSize(stats.bytes)}${stats.truncated ? "（还没数完）" : ""}` : ""}
-          </small>
-        </div>
-        <IconButton
-          size="sm"
-          label="重新统计这个文件夹"
-          tip="重新统计"
-          disabled={loading}
-          onClick={() => setReloadToken((token) => token + 1)}
-        >
-          <ArrowClockwise size={14} aria-hidden="true" />
-        </IconButton>
-        {/* 「在文件夹中查看」是在访达里**定位**它（父目录选中），这一颗是把它当工程目录
-            交给编辑器。两件事，所以分开放。 */}
-        <OpenInIdeMenu taskId={taskId} path={path} notify={notify} />
-        <IconMenu
-          align="end"
-          items={[
-            {
-              label: "在文件夹中查看",
-              icon: <FolderOpen size={15} aria-hidden="true" />,
-              onPick: () => void reveal(),
-            },
-            {
-              label: "复制完整路径",
-              icon: <Copy size={15} aria-hidden="true" />,
-              disabled: !overview,
-              onPick: () => void copyPath(),
-            },
-            {
-              label: deletion.preparing ? "准备中…" : "删除文件夹",
-              icon: <Trash size={15} aria-hidden="true" />,
-              danger: true,
-              disabled: !overview || !!deletion.preparing || !!overview.readOnly,
-              onPick: () => void deletion.ask(path),
-            },
-          ]}
-        />
-        <ViewerWindowKeys zoomed={zoomed} onToggleZoom={onToggleZoom} closeLabel="关闭文件夹详情" onClose={onClose} />
-      </header>
+      <ViewerBar
+        title={(
+          <div className="file-viewer__title">
+            <b>{overview?.target.name ?? path.split("/").pop()}</b>
+            <small>
+              {path}/
+              {stats ? ` · ${localeNumber(stats.files)} 个文件 · ${formatSize(stats.bytes)}${stats.truncated ? "（还没数完）" : ""}` : ""}
+            </small>
+          </div>
+        )}
+        actions={[{
+          key: "reload",
+          label: "重新统计这个文件夹",
+          tip: "重新统计",
+          icon: <ArrowClockwise size={14} aria-hidden="true" />,
+          disabled: loading,
+          onClick: () => setReloadToken((token) => token + 1),
+        }]}
+        // 「在文件夹中查看」是在访达里**定位**它（父目录选中），这一颗是把它当工程目录
+        // 交给编辑器。两件事，所以分开放。
+        fixed={<OpenInIdeMenu taskId={taskId} path={path} notify={notify} />}
+        menu={[
+          {
+            label: "在文件夹中查看",
+            icon: <FolderOpen size={15} aria-hidden="true" />,
+            onPick: () => void reveal(),
+          },
+          {
+            label: "复制完整路径",
+            icon: <Copy size={15} aria-hidden="true" />,
+            disabled: !overview,
+            onPick: () => void copyPath(),
+          },
+          {
+            label: deletion.preparing ? "准备中…" : "删除文件夹",
+            icon: <Trash size={15} aria-hidden="true" />,
+            danger: true,
+            disabled: !overview || !!deletion.preparing || !!overview.readOnly,
+            onPick: () => void deletion.ask(path),
+          },
+        ]}
+        zoomed={zoomed}
+        onToggleZoom={onToggleZoom}
+        closeLabel="关闭文件夹详情"
+        onClose={onClose}
+      />
 
       {overview?.readOnly && (
         <p className="file-viewer__notice">
