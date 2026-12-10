@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AppWindow, Star } from "@phosphor-icons/react";
+import { useFloatingMenu } from "../components/floatingMenu.ts";
 import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
 import { api, type AppOpener, type OpenerProbe } from "../lib/api.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
+
+/** 菜单最高这么高，再多就滚（跟 files.css 里 .file-openwith__menu 的 max-height 同一个数）。 */
+const MENU_CAP = 340;
 
 const MATCH_LABEL: Record<AppOpener["match"], string> = {
   extension: "支持这种扩展名",
@@ -41,16 +46,18 @@ export function OpenWithMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<ProbeState>({ status: "idle" });
-  const root = useRef<HTMLDivElement>(null);
+  const float = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   // 换文件时自增，在途响应带着旧号回来就丢掉。
   const generation = useRef(0);
   // 已经发过一次就别再发；关掉菜单不作废在途请求，所以重开也不会卡住。
   const requested = useRef(false);
 
+  // 菜单 portal 到 body（右侧面板窄、查看区矮时就地定位会被削掉，见 floatingMenu.ts），
+  // 所以「里面」是那层浮层，键本身走 restoreFocusRef 不算点外面。
   useDismissable({
     enabled: open,
-    containerRef: root,
+    containerRef: float,
     onClose: () => setOpen(false),
     restoreFocusRef: trigger,
   });
@@ -90,9 +97,10 @@ export function OpenWithMenu({
   };
 
   const probe = state.status === "ready" ? state.probe : null;
+  const place = useFloatingMenu(open, trigger, float, { align: "end", cap: MENU_CAP }, state);
 
   return (
-    <div className="file-openwith" ref={root}>
+    <div className="file-openwith">
       <IconButton
         ref={trigger}
         size="sm"
@@ -108,28 +116,31 @@ export function OpenWithMenu({
       >
         <AppWindow size={14} aria-hidden="true" />
       </IconButton>
-      {open && (
-        <Menu className="file-openwith__menu">
-          <MenuItem onClick={() => void launch(null)}>系统默认方式</MenuItem>
-          <MenuSeparator />
-          {state.status === "loading" && <p className="file-openwith__hint">正在查本机装了哪些应用…</p>}
-          {state.status === "error" && <p className="file-openwith__hint is-error">{state.message}</p>}
-          {probe?.note && <p className="file-openwith__hint">{probe.note}</p>}
-          {probe && !probe.note && probe.apps.length === 0 && (
-            <p className="file-openwith__hint">没找到声明支持这种文件的应用</p>
-          )}
-          {probe?.apps.map((app) => (
-            <MenuItem key={app.id} onClick={() => void launch(app)}>
-              <span className="file-openwith__app">
-                <b>
-                  {app.name}
-                  {app.isDefault && <Star size={9} weight="fill" aria-label="系统默认" />}
-                </b>
-                <small>{MATCH_LABEL[app.match]}</small>
-              </span>
-            </MenuItem>
-          ))}
-        </Menu>
+      {open && createPortal(
+        <div ref={float} className="file-openwith__float" style={place?.style ?? { position: "fixed", visibility: "hidden" }}>
+          <Menu className="file-openwith__menu">
+            <MenuItem onClick={() => void launch(null)}>系统默认方式</MenuItem>
+            <MenuSeparator />
+            {state.status === "loading" && <p className="file-openwith__hint">正在查本机装了哪些应用…</p>}
+            {state.status === "error" && <p className="file-openwith__hint is-error">{state.message}</p>}
+            {probe?.note && <p className="file-openwith__hint">{probe.note}</p>}
+            {probe && !probe.note && probe.apps.length === 0 && (
+              <p className="file-openwith__hint">没找到声明支持这种文件的应用</p>
+            )}
+            {probe?.apps.map((app) => (
+              <MenuItem key={app.id} onClick={() => void launch(app)}>
+                <span className="file-openwith__app">
+                  <b>
+                    {app.name}
+                    {app.isDefault && <Star size={9} weight="fill" aria-label="系统默认" />}
+                  </b>
+                  <small>{MATCH_LABEL[app.match]}</small>
+                </span>
+              </MenuItem>
+            ))}
+          </Menu>
+        </div>,
+        document.body,
       )}
     </div>
   );

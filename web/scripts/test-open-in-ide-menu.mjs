@@ -91,8 +91,9 @@ try {
   // 成功那一次之后才有「上次选的」——而且它说的就是「选」，不是「打开成功了」。
   await trigger.click();
   await page.getByRole("menuitem", { name: /Cursor/ }).waitFor();
-  assert.equal(await menu.getByText("上次选的").count(), 1, "成功过的那个要被标出来");
-  assert.equal(await menu.getByText("上次用的").count(), 0, "措辞不许回到「上次用的」");
+  // 菜单 portal 到 body（查看器头带窄、矮时就地定位会被削掉），所以在页面上找，不在查看器里找。
+  assert.equal(await page.getByRole("menu").getByText("上次选的").count(), 1, "成功过的那个要被标出来");
+  assert.equal(await page.getByRole("menu").getByText("上次用的").count(), 0, "措辞不许回到「上次用的」");
 
   // ── ② 没确认的那一档：绝不能说「已打开」────────────────────────────────
   launchStatus = "launching";

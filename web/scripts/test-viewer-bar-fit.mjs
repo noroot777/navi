@@ -6,6 +6,10 @@ import { launchChrome, startWebServer } from "./dom-stage.mjs";
 //
 // 两百来像素是右侧面板拖到最窄时内容区真实剩下的宽度（1024 宽窗口 × 30%，减去竖轨）。
 // 文件那块用最挤的组合：一份网页（看源码 + 在浏览器中打开）、在一组里能翻、能切去看改动。
+//
+// 收进去的东西要够得着：「更多」菜单 portal 到 body、按视口定位——查看区很矮、面板很窄时
+// 它不被容器削掉，装不下就限高自己滚，最底下的「删除」照样点得到。拖宽面板时收纳结果只往
+// 一个方向变，不在两种结果之间来回跳。
 
 const web = await startWebServer();
 
@@ -112,7 +116,7 @@ try {
       // 放大排在收纳顺序的最前：不在外面就得在「更多」里。
       if (!labels.includes("放大")) {
         await page.getByTestId(id).getByRole("button", { name: "更多", exact: true }).click();
-        await page.getByTestId(id).getByRole("menuitem", { name: "放大" }).waitFor();
+        await page.getByRole("menuitem", { name: "放大" }).waitFor();
         await page.keyboard.press("Escape");
       }
       if (width === 420) assert.ok(labels.includes("放大"), `${where}：宽度够时放大该摆在外面`);
@@ -129,7 +133,7 @@ try {
     }
     if (!reelInline) {
       await file.getByRole("button", { name: "更多", exact: true }).click();
-      await file.getByRole("menuitem", { name: "下一个" }).click();
+      await page.getByRole("menuitem", { name: "下一个" }).click();
       await file.locator(".file-viewer__title b", { hasText: "c.html" }).waitFor();
     }
 
@@ -138,7 +142,58 @@ try {
     await page.getByTestId("diff").locator(".file-viewer").waitFor({ state: "detached" });
   }
 
-  console.log("viewer bar fit: 200/260/420px 下名字认得出、放大关闭点得到、放不下的进「更多」");
+  // 菜单的每一项都够得着：窄（200px 的框，左边就是视口边）且矮（视口只剩 300px 高）。
+  const reachable = async (where) => {
+    const menu = page.getByRole("menu", { name: "更多" });
+    await menu.waitFor();
+    const box = await menu.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, vw: innerWidth, vh: innerHeight };
+    });
+    assert.ok(box.left >= 0 && box.right <= box.vw && box.top >= 0 && box.bottom <= box.vh, `${where}：菜单伸出了视口 ${JSON.stringify(box)}`);
+    const items = menu.getByRole("menuitem");
+    const count = await items.count();
+    for (let index = 0; index < count; index += 1) {
+      const item = items.nth(index);
+      await item.scrollIntoViewIfNeeded();
+      const hit = await item.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const at = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return !!at && element.contains(at);
+      });
+      assert.ok(hit, `${where}：「${await item.innerText()}」点不到`);
+    }
+    return count;
+  };
+  await page.setViewportSize({ width: 1024, height: 300 });
+  await page.goto(`${web.origin}/scripts/fixtures/viewer-bar-fit.html?width=200`);
+  const file = page.getByTestId("file");
+  await file.locator(".file-viewer__title b", { hasText: "index.html" }).waitFor();
+  await file.getByRole("button", { name: "更多", exact: true }).click();
+  const total = await reachable("矮视口里的文件菜单");
+  assert.ok(total >= 7, `收进去的动作没进菜单：只有 ${total} 项`);
+  const scrolls = await page.getByRole("menu", { name: "更多" }).evaluate((element) => element.scrollHeight > element.clientHeight);
+  assert.ok(scrolls, "这么矮的视口里菜单该限高、自己滚");
+  await page.screenshot({ path: "/tmp/navi-viewer-bar-fit-short-menu.png" });
+  // 最底下那一项真能用：点「删除文件」开出确认框。
+  await page.getByRole("menuitem", { name: "删除文件" }).click();
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+
+  // 拖宽面板：放大一旦摆出来就不再收回去，不随每一像素来回跳。
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const zoomShown = [];
+  for (let width = 200; width <= 300; width += 1) {
+    await file.evaluate((element, next) => { element.style.width = `${next}px`; }, width);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    zoomShown.push(await file.locator(".file-viewer__bar").getByRole("button", { name: "放大", exact: true }).count() > 0);
+  }
+  const flips = zoomShown.filter((shown, index) => index > 0 && shown !== zoomShown[index - 1]).length;
+  assert.ok(flips <= 1, `拖宽 200→300px 时放大键进进出出了 ${flips} 次：${zoomShown.map(Number).join("")}`);
+  assert.equal(zoomShown.at(-1), true, "300px 时放大该摆在外面");
+
+  console.log("viewer bar fit: 200/260/420px 下名字认得出、放大关闭点得到、放不下的进「更多」；菜单在矮窄处每项都够得着；拖宽不抖");
 } finally {
   await browser?.close();
   await web.close();

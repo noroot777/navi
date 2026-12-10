@@ -1,8 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { DotsThree } from "@phosphor-icons/react";
 import { useDismissable } from "../lib/useDismissable.ts";
 import { IconButton } from "./IconButton.tsx";
 import type { HoverTipPlacement } from "./HoverTip.tsx";
+import { useFloatingMenu } from "./floatingMenu.ts";
 
 export type IconMenuItem = {
   label: string;
@@ -14,8 +16,10 @@ export type IconMenuItem = {
 };
 
 /**
- * 一颗「更多」图标键加它弹出来的那张菜单。回合尾、气泡这些地方的「更多」都是它：
+ * 一颗「更多」图标键加它弹出来的那张菜单。回合尾、气泡、「查看」那一格头带的「更多」都是它：
  * 平时只画三个点，名字在提示里，菜单的关法（点外面、Esc、焦点回到键上）走 useDismissable。
+ *
+ * 菜单 portal 到 body、按视口 fixed 定位，每一项都够得着（见 floatingMenu.ts）。
  */
 export function IconMenu({ label = "更多", items, placement, size = "sm", align = "start", side = "below", buttonRef, className }: {
   label?: string;
@@ -32,40 +36,16 @@ export function IconMenu({ label = "更多", items, placement, size = "sm", alig
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
-  const root = useRef<HTMLSpanElement>(null);
   const ownButton = useRef<HTMLButtonElement>(null);
   const button = buttonRef ?? ownButton;
   const menu = useRef<HTMLDivElement>(null);
-  const [flipped, setFlipped] = useState(false);
-  useDismissable({ enabled: open, containerRef: root, onClose: () => setOpen(false), restoreFocusRef: button });
-  // 开着的时候一直量：下面露不全、上面放得下才开在上面，两头都不够就照旧开在下面（滚一下能看全）。
-  // 打开后会话还会滚、窗口还会变，方向跟着重算，两个方向都能换回来。
-  useLayoutEffect(() => {
-    if (!open) {
-      setFlipped(false);
-      return;
-    }
-    if (side !== "below") return;
-    const place = () => {
-      const anchor = root.current;
-      const panel = menu.current;
-      if (!anchor || !panel) return;
-      const height = panel.offsetHeight + 4;
-      const visible = visibleRange(anchor);
-      const at = anchor.getBoundingClientRect();
-      setFlipped(visible.bottom - at.bottom < height && at.top - visible.top >= height);
-    };
-    place();
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
-    return () => {
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open, side]);
+  // 菜单不在键的 DOM 里了：点菜单本身算「里面」（containerRef），点键算「回到键上」——
+  // restoreFocusRef 里的点击 useDismissable 本来就不当成点外面，键自己的 onClick 负责开合。
+  useDismissable({ enabled: open, containerRef: menu, onClose: () => setOpen(false), restoreFocusRef: button });
+  const place = useFloatingMenu(open, button, menu, { align, side }, items.length);
   if (!items.length) return null;
   return (
-    <span className={`ui-icon-menu-anchor${className ? ` ${className}` : ""}`} ref={root}>
+    <span className={`ui-icon-menu-anchor${className ? ` ${className}` : ""}`}>
       <IconButton
         ref={button}
         label={label}
@@ -77,8 +57,14 @@ export function IconMenu({ label = "更多", items, placement, size = "sm", alig
       >
         <DotsThree size={size === "sm" ? 15 : 17} weight="bold" aria-hidden="true" />
       </IconButton>
-      {open && (
-        <div ref={menu} className={`ui-icon-menu${align === "end" ? " is-end" : ""}${side === "above" || flipped ? " is-above" : ""}`} role="menu">
+      {open && createPortal(
+        <div
+          ref={menu}
+          className={`ui-icon-menu is-floating${align === "end" ? " is-end" : ""}${place?.up ? " is-above" : ""}`}
+          role="menu"
+          aria-label={label}
+          style={place?.style ?? { visibility: "hidden" }}
+        >
           {items.map((item) => (
             <button
               key={item.label}
@@ -92,21 +78,9 @@ export function IconMenu({ label = "更多", items, placement, size = "sm", alig
               {item.icon}{item.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body,
       )}
     </span>
   );
-}
-
-/** 菜单能露出来的那一截：视口，再按一层层会裁掉它的容器收窄。 */
-function visibleRange(element: HTMLElement): { top: number; bottom: number } {
-  let top = 0;
-  let bottom = window.innerHeight;
-  for (let node = element.parentElement; node; node = node.parentElement) {
-    if (getComputedStyle(node).overflowY === "visible") continue;
-    const rect = node.getBoundingClientRect();
-    top = Math.max(top, rect.top);
-    bottom = Math.min(bottom, rect.bottom);
-  }
-  return { top, bottom };
 }

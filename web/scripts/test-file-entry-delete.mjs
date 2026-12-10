@@ -145,7 +145,7 @@ try {
   const confirmButton = () => dialog.locator("footer button").last();
   const pickMore = async (scope, item) => {
     await scope.locator(".file-viewer__bar").getByRole("button", { name: "更多", exact: true }).click();
-    await scope.getByRole("menuitem", { name: item, exact: true }).click();
+    await page.getByRole("menuitem", { name: item, exact: true }).click();
   };
 
   await page.getByText("feature/delete", { exact: true }).waitFor();

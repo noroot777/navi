@@ -64,7 +64,7 @@ export function ViewerBar({
 }) {
   const bar = useRef<HTMLElement>(null);
   const fixedBox = useRef<HTMLSpanElement>(null);
-  const windowBox = useRef<HTMLSpanElement>(null);
+  const closeKey = useRef<HTMLButtonElement>(null);
   const [room, setRoom] = useState(Number.POSITIVE_INFINITY);
 
   useLayoutEffect(() => {
@@ -73,7 +73,10 @@ export function ViewerBar({
     const measure = () => {
       const style = getComputedStyle(element);
       const inner = element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      const pinned = (fixedBox.current?.offsetWidth ?? 0) + (windowBox.current?.offsetWidth ?? 0) + BAR_GAPS;
+      // 只量真正常驻的那几颗。放大虽然也摆在最右那一段，但它会被收进「更多」，宽度记在
+      // 下面的 slots 里——连它一起量的话，它在外面时被扣两遍、收进去后只扣一遍，拖动面板时
+      // 就在两种结果之间来回跳。
+      const pinned = (fixedBox.current?.offsetWidth ?? 0) + (closeKey.current?.offsetWidth ?? 0) + BAR_GAPS;
       setRoom(inner - pinned - TITLE_MIN);
     };
     measure();
@@ -136,9 +139,9 @@ export function ViewerBar({
       <span className="file-viewer__pinned" ref={fixedBox}>{fixed}</span>
       {moreItems.length > 0 && <IconMenu align="end" items={moreItems} />}
       {/* 放大、关闭管的是这一格本身，不是里面那份文件，位置永远不变。 */}
-      <span className="file-viewer__window" ref={windowBox}>
+      <span className="file-viewer__window">
         {zoom && zoomInline && <ActionButton action={zoom} />}
-        <IconButton size="sm" label={closeLabel} tip="关闭" onClick={onClose}>
+        <IconButton ref={closeKey} size="sm" label={closeLabel} tip="关闭" onClick={onClose}>
           <X size={14} aria-hidden="true" />
         </IconButton>
       </span>

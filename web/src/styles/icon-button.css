@@ -37,6 +37,9 @@
 .ui-icon-menu.is-end { right: 0; left: auto; transform-origin: top right; }
 .ui-icon-menu.is-above { top: auto; bottom: calc(100% + 4px); transform-origin: bottom left; }
 .ui-icon-menu.is-above.is-end { transform-origin: bottom right; }
+/* IconMenu 自己的菜单 portal 到 body、fixed 定位，四边和限高都由 placeMenu 写在 style 上；
+   装不下时菜单自己滚。（上面那几条 absolute 的给借用这副长相的手机筛选菜单。） */
+.ui-icon-menu.is-floating { position: fixed; overflow-y: auto; overscroll-behavior: contain; }
 .ui-icon-menu button {
   display: flex;
   width: 100%;

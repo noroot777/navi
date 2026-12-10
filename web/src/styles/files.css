@@ -159,6 +159,10 @@
 .file-ide.is-rail { position:static; }
 .file-ide.is-rail .file-openwith__menu { right:9px; left:9px; width:auto; }
 .file-openwith__menu { position:absolute; z-index:40; top:calc(100% + 5px); right:0; width:250px; max-height:340px; overflow-y:auto; }
+/* 「查看」那一格头带上的这两颗把菜单 portal 到 body（components/floatingMenu.ts）：外层定位、
+   限高，里面的菜单不再自己定位，高度跟着外层，装不下就滚。 */
+.file-openwith__float { display:flex; }
+.file-openwith__float > .file-openwith__menu { position:static; max-height:inherit; }
 .file-openwith__hint { margin:0; padding:8px 10px; color:var(--muted); font-size:var(--t-xs); }
 .file-openwith__hint.is-error { color:var(--red); }
 .file-openwith__app { display:flex; min-width:0; flex-direction:column; gap:1px; }

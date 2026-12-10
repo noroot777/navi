@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowsClockwise, Code } from "@phosphor-icons/react";
+import { useFloatingMenu } from "../components/floatingMenu.ts";
 import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
 import { api, type IdeApp, type IdeProbe } from "../lib/api.ts";
@@ -61,13 +63,16 @@ export function OpenInIdeMenu({
   // 两份菜单（文件树头部、文件夹详情）共享同一个偏好，谁那边选过了另一份也跟着变。
   const last = useLastIde();
   const root = useRef<HTMLDivElement>(null);
+  const float = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   // 此刻在飞的那一次。关掉菜单不作废它（重开能直接拿到结果），但「重新探测」可以。
   const pending = useRef<AbortController | null>(null);
 
+  // `bar` 那一档的菜单 portal 到 body（「查看」那一格窄、矮时就地定位会被削掉，见
+  // floatingMenu.ts），「里面」就是那层浮层；文件树头部那档照旧挂在头部里。
   useDismissable({
     enabled: open,
-    containerRef: root,
+    containerRef: variant === "rail" ? root : float,
     onClose: () => setOpen(false),
     restoreFocusRef: trigger,
   });
@@ -118,11 +123,45 @@ export function OpenInIdeMenu({
   const probe = state.status === "ready" ? state.probe : null;
   const ides = probe ? ordered(probe.ides, last) : [];
 
+  const place = useFloatingMenu(open && variant === "bar", trigger, float, { align: "end", cap: 340 }, state);
+
   const toggle = () => {
     const next = !open;
     setOpen(next);
     if (next) probeOnce();
   };
+
+  const list = (
+    <Menu className="file-openwith__menu">
+      {state.status === "loading" && <p className="file-openwith__hint">正在看本机装了哪些 IDE…</p>}
+      {state.status === "error" && <p className="file-openwith__hint is-error">{state.message}</p>}
+      {probe?.note && <p className="file-openwith__hint">{probe.note}</p>}
+      {ides.map((ide) => (
+        <MenuItem key={ide.id} onClick={() => void launch(ide)}>
+          <span className="file-openwith__app">
+            <b>{ide.name}{ide.id === last && <em>上次选的</em>}</b>
+            <small>{ide.detail}</small>
+          </span>
+        </MenuItem>
+      ))}
+      {/* 三档都需要这颗按钮，各有各的理由：出错了要能重来（服务恢复了总得有个地方
+          点）；**加载中**也要能点，否则一次卡住的请求就把菜单锁死了，它会作废在途
+          那次再起一次；探到了的人刚装上新 IDE，由 refresh 作废服务端那半分钟缓存。 */}
+      {state.status !== "idle" && (
+        <>
+          <MenuSeparator />
+          <MenuItem onClick={() => probeOnce(true)}>
+            <span className="file-openwith__app">
+              <b>
+                <ArrowsClockwise size={11} aria-hidden="true" />
+                {state.status === "error" ? "重试" : state.status === "loading" ? "重新探测" : "重新探测本机 IDE"}
+              </b>
+            </span>
+          </MenuItem>
+        </>
+      )}
+    </Menu>
+  );
 
   return (
     // `is-rail` 让菜单改以整条头部为锚（窄面板里定宽右对齐会被削边，见 files.css）。
@@ -151,36 +190,12 @@ export function OpenInIdeMenu({
           <Code size={14} aria-hidden="true" />
         </IconButton>
       )}
-      {open && (
-        <Menu className="file-openwith__menu">
-          {state.status === "loading" && <p className="file-openwith__hint">正在看本机装了哪些 IDE…</p>}
-          {state.status === "error" && <p className="file-openwith__hint is-error">{state.message}</p>}
-          {probe?.note && <p className="file-openwith__hint">{probe.note}</p>}
-          {ides.map((ide) => (
-            <MenuItem key={ide.id} onClick={() => void launch(ide)}>
-              <span className="file-openwith__app">
-                <b>{ide.name}{ide.id === last && <em>上次选的</em>}</b>
-                <small>{ide.detail}</small>
-              </span>
-            </MenuItem>
-          ))}
-          {/* 三档都需要这颗按钮，各有各的理由：出错了要能重来（服务恢复了总得有个地方
-              点）；**加载中**也要能点，否则一次卡住的请求就把菜单锁死了，它会作废在途
-              那次再起一次；探到了的人刚装上新 IDE，由 refresh 作废服务端那半分钟缓存。 */}
-          {state.status !== "idle" && (
-            <>
-              <MenuSeparator />
-              <MenuItem onClick={() => probeOnce(true)}>
-                <span className="file-openwith__app">
-                  <b>
-                    <ArrowsClockwise size={11} aria-hidden="true" />
-                    {state.status === "error" ? "重试" : state.status === "loading" ? "重新探测" : "重新探测本机 IDE"}
-                  </b>
-                </span>
-              </MenuItem>
-            </>
-          )}
-        </Menu>
+      {open && variant === "rail" && list}
+      {open && variant === "bar" && createPortal(
+        <div ref={float} className="file-openwith__float" style={place?.style ?? { position: "fixed", visibility: "hidden" }}>
+          {list}
+        </div>,
+        document.body,
       )}
     </div>
   );
