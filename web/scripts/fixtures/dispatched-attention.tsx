@@ -1,11 +1,13 @@
 // 服务端那一半是这里的一份「库」（存在 localStorage 里，刷新后还在），接口走真实的 api.ts → fetch：
 //   · POST /tasks/:id/answer            —— 记下请求，按服务端的做法撤下那一问；
-//   · POST /tasks/:id/reply             —— 记下请求。
+//   · POST /tasks/:id/reply             —— 记下请求；
+//   · GET  /memo-todos、/tasks/:id/memos —— 备忘里没勾掉的待办（`__server.todos` 换一份，刷新后读到）。
 // window.__server 让回归像服务端那样改「库」：失败了（服务端那边除了任务状态什么都不记）、改一条、
 // 再派一层。
 import { StrictMode, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { ProjectView, Task, TaskListItem } from "@navi/shared";
+import type { TaskMemoTodoItem } from "@navi/shared/task-memo";
 import { api } from "../../src/lib/api.ts";
 import { DraftProvider } from "../../src/lib/DraftStore.tsx";
 import { InspectorHost } from "../../src/inspector/index.ts";
@@ -40,7 +42,7 @@ function task(id: string, title: string, extra: Partial<Task> = {}): Task {
   } as Task;
 }
 
-type Db = { tasks: Task[]; requests: { url: string; body: Record<string, unknown> | null }[] };
+type Db = { tasks: Task[]; requests: { url: string; body: Record<string, unknown> | null }[]; memoTodos?: TaskMemoTodoItem[] };
 const initial = (): Db => ({
   tasks: [
     task("lead", "拆活的分析任务"),
@@ -87,6 +89,12 @@ window.fetch = async (input, init) => {
   }
   // 侧栏的接力那一块按「没有这条接口」处理（同 dispatch-tree 夹具）；其余读取一律空表，各格自己画空态。
   if (path.startsWith("/handoff")) return new Response("not found", { status: 404 });
+  if (path === "/memo-todos") return Response.json(db.memoTodos ?? []);
+  // 打开的那条任务会整份读它自己的备忘，再拿这份换掉侧栏缓存里它的那几条 —— 两边得是同一份库。
+  const memosOf = path.match(/^\/tasks\/([^/]+)\/memos$/)?.[1];
+  if (memosOf) return Response.json((db.memoTodos ?? []).filter((row) => row.taskId === memosOf).map((row) => ({
+    id: row.memoId, taskId: row.taskId, body: row.text, attachments: [], todo: "open", createdAt: row.createdAt, updatedAt: row.createdAt,
+  })));
   return Response.json([]);
 };
 
@@ -97,6 +105,7 @@ declare global {
       patch: (id: string, patch: Partial<Task>) => void;
       add: (row: Partial<Task> & { id: string; title: string }) => void;
       requests: () => Db["requests"];
+      todos: (rows: { taskId: string; text: string }[]) => void;
       reset: () => void;
     };
   }
@@ -106,6 +115,7 @@ window.__server = {
   patch: (id, patch) => commit({ ...db, tasks: db.tasks.map((row) => row.id === id ? { ...row, ...patch } : row) }),
   add: (row) => commit({ ...db, tasks: [...db.tasks, task(row.id, row.title, { createdAt: at(30), updatedAt: at(30), ...row })] }),
   requests: () => db.requests,
+  todos: (rows) => commit({ ...db, memoTodos: rows.map((row, index) => ({ ...row, memoId: `memo-${index}`, createdAt: at(index) })) }),
   reset: () => { localStorage.removeItem(KEY); db = initial(); },
 };
 

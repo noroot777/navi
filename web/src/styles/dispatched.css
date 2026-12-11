@@ -54,6 +54,8 @@
 .dispatched-row__title:focus-visible { outline: 0; }
 .dispatched-row__title:focus-visible::after { outline: 2px solid var(--ink); outline-offset: -1px; }
 .dispatched-row.is-settled .dispatched-row__title { color: var(--muted); }
+/* 标题后面那枚「N 待办」：压在整行那层点击面上面，指上去才念得出是哪几条；点它跟点标题一样 */
+.dispatched-row__top > .workspace-task-todo { position: relative; z-index: 1; flex: none; cursor: pointer; }
 .dispatched-row > small { min-width: 0; grid-column: 2 / -1; overflow: hidden; color: var(--faint); font-size: var(--t-xs); }
 .dispatched-row__ask { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .dispatched-row__run { display: flex; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -83,6 +85,7 @@
 .dispatched-fold[aria-expanded="false"] .dispatched-fold__caret { transform: rotate(-90deg); }
 .dispatched-accepted { display: grid; width: 100%; min-height: 34px; grid-template-columns: 23px minmax(0, 1fr); align-items: center; justify-items: start; border: 0; border-radius: var(--r-md); background: transparent; padding: 0 9px 0 0; color: var(--faint); font-size: var(--t-xs); text-align: left; }
 .dispatched-accepted > svg { justify-self: center; }
+.dispatched-accepted__label { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
 .dispatched-accepted:hover { background: var(--hover-bg); color: var(--ink); }
 .dispatched-accepted[aria-expanded="true"] svg { transform: rotate(90deg); }
 .dispatched-pips { display: flex; flex-wrap: wrap; padding: 0 8px 4px; }
