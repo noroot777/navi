@@ -82,7 +82,10 @@ try {
   const running = agentRow("运行中的资料搜集");
   await running.locator(".native-work__row").press("Enter");
   assert.equal(await running.locator(".native-work__row").getAttribute("aria-expanded"), "true");
-  assert.match(await running.locator(".native-work__result").innerText(), /还没带回来话/);
+  // 它自己记的待办跟在它那一行里；在跑、手上有清单时不再占一句「还没带回来话」。
+  assert.equal(await running.locator(".native-work__result").count(), 0);
+  assert.deepEqual(await running.locator(".native-work__todo-list li").evaluateAll((items) => items.map((item) => [item.dataset.status, item.innerText.trim()])),
+    [["pending", "核对浏览器状态"]]);
   const facts = await running.locator(".native-work__facts").innerText();
   assert.match(facts, /gpt-5\.6-sol（调用指定）\s*·\s*智能水平 xhigh\s*·\s*09\/08 08:00 派出/, "模型和智能水平实跑值优先，只有退回到派活时点的那个才标调用指定");
   assert.equal(facts.match(/调用指定/g).length, 1, "已上报实跑智能水平的那一项不该再标调用指定");
@@ -100,13 +103,8 @@ try {
   assert.match(await stopped.locator(".native-work__input").innerText(), /未记录主会话给它的输入[\s\S]*加密/, "没有派活正文时照实说为什么空着");
   await stopped.locator(".native-work__row").click();
 
-  // 待办收成最底下一行：有子智能体时默认收着，点开一项一行，带上它属于哪个子智能体。
-  const todoRow = page.locator(".native-work__todo-row");
-  assert.match(await todoRow.innerText(), /待办[\s\S]*0 \/ 1/);
-  assert.equal(await todoRow.getAttribute("aria-expanded"), "false");
-  await todoRow.click();
-  assert.match(await page.locator(".native-work__todo-list li").innerText(), /核对浏览器状态\s*·\s*运行中的资料搜集/);
-  await todoRow.click();
+  // 子智能体记的待办只在它那一行里，不再并进最底下那一行（那一行只装主会话自己记的）。
+  assert.equal(await page.locator(".native-work__todo-row").count(), 0);
 
   const overflow = await page.locator(".native-work").evaluate((el) => ({ width: el.clientWidth, scroll: el.scrollWidth }));
   assert.ok(overflow.scroll <= overflow.width + 1, `narrow Inspector overflowed: ${JSON.stringify(overflow)}`);
@@ -192,7 +190,9 @@ try {
   await page.getByRole("button", { name: "完成运行项" }).click();
   await page.locator('.native-work__agent[data-status="completed"]').filter({ hasText: "运行中的资料搜集" }).waitFor();
   assert.equal(await page.locator('.native-work__agent[data-status="completed"]').count(), 2);
-  assert.match(await page.locator(".native-work__todo-row").innerText(), /1 \/ 1/, "它名下那条待办跟着做完了");
+  // 前面按 Enter 点开过的那一行在换位置后仍开着（展开状态跟着行走）。
+  assert.equal(await agentRow("运行中的资料搜集").locator(".native-work__row").getAttribute("aria-expanded"), "true");
+  assert.equal(await agentRow("运行中的资料搜集").locator('.native-work__todo-list li[data-status="completed"]').count(), 1, "它名下那条待办跟着做完了");
 
   await page.reload();
   await page.getByRole("tab", { name: "子智能体" }).waitFor();
@@ -201,6 +201,7 @@ try {
   assert.equal(await page.locator(".native-work__doing").count(), 0, "没有在跑的就没有「此刻在做什么」");
   await agentRow("运行中的资料搜集").locator(".native-work__row").click();
   assert.match(await agentRow("运行中的资料搜集").locator(".native-work__result").innerText(), /刷新后仍应保留的完成结果/, "点开先是它带回来的话");
+  assert.equal(await agentRow("运行中的资料搜集").locator(".native-work__result + .native-work__todo-list").count(), 1, "跑完了，待办跟在带回来的话后面");
   await viewRun("运行中的资料搜集");
   await conversation.getByText("刷新后仍应保留的完成结果", { exact: false }).waitFor();
   assert.match(await headline.innerText(), /09\/08 08:00 → 08:08\s*·\s*8分 0秒/, "收工后抬头给出完整区间和跨度");
