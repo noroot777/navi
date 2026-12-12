@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { appendExecutionEvent, hasMoreThanSummary, shortenPath, traceSummary } from "../src/lib/executionTrace.ts";
 import { describeTool, joinVerb } from "../src/lib/toolPhrase.ts";
+import { pastSummary } from "../src/lib/executionWords.ts";
 
 const tool = (label, detail) => ({ kind: "tool", label, detail });
 
@@ -113,5 +114,20 @@ const legacyMcp = tool("call_mcp_tool", JSON.stringify({ Arguments: { taskId: "t
 assert.deepEqual([describeTool(legacyMcp).verb, describeTool(legacyMcp).object], ["确认完成", ""]);
 const legacyKb = tool("call_mcp_tool", JSON.stringify({ Arguments: { query: "book-to-skill" }, ServerName: "kb", ToolName: "kb_search" }));
 assert.deepEqual([describeTool(legacyKb).object, describeTool(legacyKb).tail], ["kb_search", "kb · book-to-skill"]);
+
+// 被截断、连一对字段都没捞到的半截 JSON(旧版 agy 300 字上限存下的老记录):不能把
+// `{"Content":"xxx…` 当成文件名去展示,也不能把几个认不出的文件并成一个来数(审查第 1 轮 R1)。
+const brokenWrite = tool("write_file", `{"Content":"${"x".repeat(290)}…`);
+const brokenEdit = tool("edit_file", `{"OldString":"${"z".repeat(290)}…`);
+assert.deepEqual([describeTool(brokenWrite).object, describeTool(brokenWrite).files, describeTool(brokenWrite).tail], ["", [], "参数被截断"]);
+assert.deepEqual([describeTool(brokenEdit).object, describeTool(brokenEdit).files], ["", []]);
+assert.ok(describeTool(brokenEdit).raw?.startsWith(`{"OldString"`), "原文仍可点开看");
+assert.equal(
+  pastSummary([brokenWrite, brokenEdit, tool("edit_file", JSON.stringify({ Path: "/repo/a.ts" })), tool("edit_file", JSON.stringify({ Path: "/repo/a.ts" }))]),
+  "改了 3 个文件",
+  "认得出的同一文件去重,认不出的每步各算一个",
+);
+// shell 的 `{ …; }` 不是 JSON,照旧当命令。
+assert.equal(describeTool(tool("exec", "{ ls; pwd; }")).object, "{ ls; pwd; }");
 
 console.log("tool-summary ok");

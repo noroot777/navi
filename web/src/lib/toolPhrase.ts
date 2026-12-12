@@ -152,7 +152,8 @@ export const joinVerb = (verb: string, object: string) => (!object ? verb : obje
 
 const toolKey = paramKey;
 
-type Parsed = { input?: Record<string, unknown>; list?: unknown[]; text?: string; raw?: string };
+/** truncated:detail 是半截 JSON,没捞到的字段可能本来有、只是被截掉了。 */
+type Parsed = { input?: Record<string, unknown>; list?: unknown[]; text?: string; raw?: string; truncated?: boolean };
 
 /** detail 拆回结构:完整 JSON、被截断的半截 JSON(按 "key": 值 一对对捞)、或纯文本。 */
 function parseDetail(event: ExecutionEvent): Parsed {
@@ -171,8 +172,10 @@ function parseDetail(event: ExecutionEvent): Parsed {
         for (const match of detail.matchAll(/"([\w$.-]+)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false)/g)) {
           try { input[match[1]!] ??= JSON.parse(match[2]!); } catch { input[match[1]!] ??= match[2]; }
         }
-        // 截断的原文照原样给:pretty 一份半截 JSON 没有意义,也骗人。
-        if (Object.keys(input).length) return { input, raw: detail };
+        // 截断的原文照原样给:pretty 一份半截 JSON 没有意义,也骗人。一对都没捞到也不能退成
+        // 纯文本 —— 那样 `{"Content":"xxx…` 会被当成文件名、命令去展示和计数。
+        // (`{ ls; }` 这种 shell 命令不以 `{"` 开头,仍走下面的纯文本。)
+        if (Object.keys(input).length || /^\{\s*"/.test(detail)) return { input, raw: detail, truncated: true };
       }
     }
   }
@@ -293,7 +296,8 @@ function phrase(
     object,
     short: clip(parts.short ?? object, 48),
     mono: parts.mono ?? false,
-    tail: parts.tail || undefined,
+    // 参数被截断、对象没取到:说清楚是没传全,别让人以为它什么都没碰。
+    tail: parts.tail || (!object && parsed.truncated ? "参数被截断" : undefined),
     files: parts.files ?? [],
     fields: saidInline ? [] : fields,
     raw: sameAsField ? undefined : parsed.raw,

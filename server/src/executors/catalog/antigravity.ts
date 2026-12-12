@@ -51,14 +51,28 @@ interface AgyStreamLine {
 const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-Z\\-_]/g;
 const stripAnsi = (s: string) => s.replace(ANSI, "");
 
-// 跟 claude 的 shortJson 同一个上限:前端按参数挑「读了哪个文件、跑了哪条命令」,
-// 截得太短会把字段截没(MCP 调用的参数尤其长)。
+// 跟 claude 的 shortJson 同一个上限:前端按参数挑「读了哪个文件、跑了哪条命令」。
+//
+// 超长时**不能**把整串 JSON 从尾巴上截:写文件的 `Content`、改文件的 `OldString` 常常
+// 排在 `Path` 前面,一刀下去路径没了,剩下的半截 JSON 也解析不回来 —— 执行过程里就只剩
+// 「改」,或者干脆把一截代码当成文件名。所以先收短最长的那几个字符串值,路径、命令、
+// 工具名这类短字段原样留着,JSON 始终完整;收到底还放不下(成百上千项的数组)才整串截。
 const MAX_DETAIL = 1500;
+const MIN_VALUE = 40;
+const clipStrings = (value: unknown, cap: number): unknown => {
+  if (typeof value === "string") return value.length > cap ? `${value.slice(0, cap)}…` : value;
+  if (Array.isArray(value)) return value.map((item) => clipStrings(item, cap));
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clipStrings(item, cap)]));
+  return value;
+};
 const detailOf = (params: unknown): string | undefined => {
   if (params === undefined || params === null) return undefined;
   let s: string;
   try {
     s = JSON.stringify(params) ?? "";
+    for (let cap = MAX_DETAIL; s.length > MAX_DETAIL && cap >= MIN_VALUE; cap = Math.floor(cap / 2))
+      s = JSON.stringify(clipStrings(params, cap)) ?? "";
   } catch {
     return undefined;
   }

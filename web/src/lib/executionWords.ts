@@ -119,7 +119,10 @@ export function pastSummary(events: ExecutionEvent[]): string {
     const parts = ORDER.map((group) => {
       // 写新文件和改旧文件在摘要里是一回事:「改了 2 个文件」。
       const mine = done.filter((step) => step.kind === group.kind || (group.kind === "edit" && step.kind === "write"));
-      const n = group.byFile ? new Set(mine.flatMap((step) => step.files.length ? step.files : [step.object])).size : mine.length;
+      // 按文件数:认得出路径的去重;认不出的(参数被截断)每步各算一个,不能凭空并成一个。
+      const n = group.byFile
+        ? new Set(mine.flatMap((step) => step.files)).size + mine.filter((step) => !step.files.length).length
+        : mine.length;
       return { ...group, n };
     }).filter((group) => group.n);
     const said = parts.slice(0, 3);
