@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { Group, Task, TaskListItem } from "@navi/shared";
@@ -555,7 +556,7 @@ export function TaskDetail({
                       onStandingExecutorChange={async (next, label) => {
                         const updated = await api.patchTask(task.id, next);
                         onTaskUpdate(updated);
-                        const run = [label, updated.model, updated.reasoningEffort]
+                        const run = [label, updated.model, reasoningEffortLabel(updated.reasoningEffort ?? "")]
                           .filter(Boolean).join(" · ");
                         // 已经在跑的那一轮换不了人（进程都起来了），说清楚从哪一句开始算数。
                         notify(task.status === "running" || task.status === "queued"

@@ -4,6 +4,7 @@ import type { AgentType } from "@navi/shared";
 import {
   isReasoningEffortSupported,
   REASONING_EFFORT_DETAIL,
+  reasoningEffortLabel,
   reasoningEffortsFor,
   resolveReasoningEfforts,
 } from "@navi/shared/cli-presets";
@@ -75,6 +76,7 @@ export function EffortPicker({
     return !type && value && !base.includes(value) ? [...base, value] : base;
   }, [model, probed, type, value]);
   const supported = !type || isReasoningEffortSupported(type, model, value, probed);
+  const selectedLabel = reasoningEffortLabel(value);
   const unknown = type === "kimi" && resolveReasoningEfforts(type, model, probed).source === "cli-fallback";
 
   // 这个模型没有档位可选：胶囊只作说明用（选过的值仍要显示，否则用户看不见要清什么）。
@@ -97,7 +99,7 @@ export function EffortPicker({
   const hint = unknown
     ? "尚未确认实际模型的智能水平；请先明确选择模型并刷新模型列表，或跟随执行器"
     : !supported
-      ? `${model || "当前模型"} 不支持 ${value}`
+      ? `${model || "当前模型"} 不支持 ${selectedLabel}`
       : empty
         ? "该模型没有可调档位"
         : null;
@@ -115,7 +117,7 @@ export function EffortPicker({
 
   const rows = [{ value: "", label: followLabel, detail: "不指定，由上游决定" }, ...efforts.map((effort) => ({
     value: effort,
-    label: effort,
+    label: reasoningEffortLabel(effort),
     detail: REASONING_EFFORT_DETAIL[effort] ?? "",
   }))];
 
@@ -155,7 +157,7 @@ export function EffortPicker({
           className="is-unsupported"
           onClick={() => { onChange(""); changeOpen(false); triggerRef.current?.focus(); }}
         >
-          <b>{value}</b>
+          <b>{selectedLabel}</b>
           <span>当前设置 · 点此清除</span>
         </button>
       )}
@@ -171,11 +173,11 @@ export function EffortPicker({
         disabled={!pickable}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`${label}：${value || followLabel}${unknown ? "（模型能力未知）" : supported ? "" : "（当前模型不支持）"}；点击更改`}
+        aria-label={`${label}：${selectedLabel || followLabel}${unknown ? "（模型能力未知）" : supported ? "" : "（当前模型不支持）"}；点击更改`}
         onClick={() => changeOpen(!open)}
       >
         {!supported && <Warning size={11} weight="fill" aria-hidden="true" />}
-        <em>{value || (unknown ? "跟随" : empty ? "无档位" : "跟随")}</em>
+        <em>{selectedLabel || (unknown ? "跟随" : empty ? "无档位" : "跟随")}</em>
         {pickable && <CaretDown size={9} weight="bold" aria-hidden="true" />}
       </button>
       {/* chip 与 segment 都挤在一排里，多一行字会把工具条/胶囊撑变形：那里靠红色警告态

@@ -31,6 +31,7 @@ import type { CliModelCatalog, ModelEffortMap } from "@navi/shared/cli-presets";
 import { CLI_MODEL_PRESETS } from "@navi/shared/cli-presets";
 import { probeBins } from "./bin-probe.js";
 import { CLI_SPEC_BY_KEY } from "./catalog/index.js";
+import { supplementCodexPersistent } from "./catalog/codex.js";
 import { execFileText as exec } from "../exec.js";
 import { isHostCliIsolated } from "../auth/mode.js";
 import { isHostCliIsolatedSync } from "../auth/multi-flag.js";
@@ -171,6 +172,14 @@ async function probe(type: AgentType, settings?: AppSettings): Promise<CliModelC
       maxBuffer: 4 * 1024 * 1024,
     });
     const parsed = spec.models.parse(stdout, stderr);
+    if (type === "codex") {
+      await supplementCodexPersistent(parsed.modelEfforts, async () => {
+        const bundled = await exec(found.path, ["debug", "models", "--bundled"], {
+          timeout: 2_000, maxBuffer: 4 * 1024 * 1024,
+        });
+        return bundled.stdout;
+      });
+    }
     const models = normalizeModelList(parsed.models, parsed.defaultModel ?? null);
     // 命令跑通但一个都没解析出来 = 没登录或输出格式变了。降级到快照并说清楚,
     // 因为空下拉框会被当成「这个 CLI 没有模型」,那是最难查的一种假象。

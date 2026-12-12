@@ -1,3 +1,5 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
+
 export function AgentRunMeta({
   run,
 }: {
@@ -5,7 +7,7 @@ export function AgentRunMeta({
 }) {
   if (!run) return null;
   const model = run.model || "CLI 默认";
-  const effort = run.reasoningEffort || "默认";
+  const effort = reasoningEffortLabel(run.reasoningEffort || "默认");
   return (
     <small className="agent-run-meta" aria-label={`模型：${model}；智能水平：${effort}`}>
       <code>{model}</code>

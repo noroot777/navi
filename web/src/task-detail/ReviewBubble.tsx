@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import { useId, useState, type ReactNode } from "react";
 import { FileText, ListBullets } from "@phosphor-icons/react";
 import { useLeftDrawer } from "../components/LeftDrawer.tsx";
@@ -141,7 +142,7 @@ function useLaneReport(taskId: string | undefined, lane: ConversationReviewLane)
 /** 进行中那一轮浮出的那一行：谁在审、模型、智能水平、第几轮、什么时候开始的；带附言的看得出来。 */
 function pendingTail(lane: ConversationReviewLane): string {
   const model = lane.reviewerModel && !lane.reviewerLabel?.includes(lane.reviewerModel) ? lane.reviewerModel : null;
-  return [lane.reviewerLabel, model, lane.reviewerEffort, lane.title, formatInstant(lane.startedAt), lane.note ? "含附言" : null]
+  return [lane.reviewerLabel, model, reasoningEffortLabel(lane.reviewerEffort ?? ""), lane.title, formatInstant(lane.startedAt), lane.note ? "含附言" : null]
     .filter(Boolean)
     .join(" · ");
 }

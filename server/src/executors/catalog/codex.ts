@@ -1,12 +1,12 @@
 import { CodexExecutor } from "../codex.js";
 import { resumeInner } from "../spawn.js";
 import { codexRelay } from "../codex-provider.js";
-import { modelEffortKey } from "@navi/shared/cli-presets";
+import { CODEX_ASTRA_63, modelEffortKey } from "@navi/shared/cli-presets";
 import type { CliSpec } from "./types.js";
 
 // `codex debug models` 的输出(0.153.4 实测):一整个 JSON,`{"models":[{slug,display_name,
-// visibility,priority,supported_reasoning_levels,…}]}`。它是**本机 CLI 内置的目录**,
-// 读盘即得(实测 15ms,没有网络往返),所以比 grok 那条清单命令还便宜。
+// visibility,priority,supported_reasoning_levels,…}]}`。新版默认会刷新账号目录，
+// 带 --bundled 才只读本机内置目录。
 //
 // 只取 `visibility !== "hide"` 的:hide 那批(gpt-daybreak-*、codex-auto-review、退役的
 // gpt-5.4-mini)codex 自己的模型选择器也不列,把它们端上来等于让用户在一堆内部代号里挑。
@@ -95,6 +95,23 @@ function parseCodexEfforts(raw: unknown): readonly string[] | null {
   return raw.length && !efforts.length ? null : efforts;
 }
 
+// 0.177.3 的账号目录有时只列到 ultra，同一个 CLI 的内置目录和实际回合却支持
+// persistent。只补这项本机能力，保留账号可见模型、顺序、其它档位和显式空集。
+export async function supplementCodexPersistent(
+  efforts: Record<string, readonly string[]> | undefined, readBundled: () => Promise<string>,
+): Promise<void> {
+  const levels = efforts?.[CODEX_ASTRA_63];
+  if (!efforts || !levels?.length || levels.includes("persistent")) return;
+  try {
+    const stdout = await readBundled();
+    if (parseCodexModels(stdout).modelEfforts?.[CODEX_ASTRA_63]?.includes("persistent")) {
+      efforts[CODEX_ASTRA_63] = [...levels, "persistent"];
+    }
+  } catch {
+    // 旧 CLI 没有 --bundled，仍可使用刚拿到的实时档位。
+  }
+}
+
 // 检测字段原样来自旧 detect.ts 的 KNOWN_CLIS。执行部分由 CodexExecutor 接管(它还带
 // 每回合的失败证据链 diagnostics),下面的 exec 是同一套参数的声明式副本。
 export const codexSpec: CliSpec = {
@@ -105,7 +122,7 @@ export const codexSpec: CliSpec = {
   docsUrl: "https://developers.openai.com/codex/cli/",
   installCommand: "npm install -g @openai/codex",
   factory: (opts) => new CodexExecutor(opts),
-  // `codex debug models` 是纯本地只读(读 CLI 内置目录,不联网、不起会话、不烧 token)。
+  // `codex debug models` 只查目录，不起会话。
   // 超时给默认的 10s 绰绰有余;输出含每个模型的 prompt 模板,整份 500KB 上下,由
   // model-probe 的 4MB maxBuffer 兜住。
   models: { args: ["debug", "models"], parse: (stdout) => parseCodexModels(stdout) },

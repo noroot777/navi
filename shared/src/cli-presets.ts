@@ -88,6 +88,8 @@ export interface CliModelCatalog {
  */
 export const CLI_MODEL_PROBE_TYPES: ReadonlySet<AgentType> = new Set(["claude", "codex", "grok", "kimi", "opencode", "pi", "antigravity"]);
 
+export const CODEX_ASTRA_63 = "gpt-6.3-astra";
+
 // CLI-native model aliases used when an executor is on its official account.
 // Provider-backed executors replace these with that provider's /v1/models list.
 // 全键 Record 是刻意的:新类型不填就编译不过,免得漏登记后下拉框静默空着。
@@ -97,9 +99,7 @@ export const CLI_MODEL_PROBE_TYPES: ReadonlySet<AgentType> = new Set(["claude", 
 // 会现问 CLI 并缓存,前端也给了「刷新」入口;探不到才退回这里。
 export const CLI_MODEL_PRESETS: Record<AgentType, readonly string[]> = {
   claude: ["opus", "sonnet", "haiku", "fable"],
-  // 2026-09-30 用 `codex debug models`(0.153.4)核对:按 priority 排,gpt-5.4 已被 codex
-  // 自己标成 hide,所以兜底里也去掉 —— 装了 CLI 的机器上这份根本用不到(会现问)。
-  codex: ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.2"],
+  codex: [CODEX_ASTRA_63, "gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.2"],
   // Antigravity(agy)的 model slug **自带 effort 后缀**,权威清单是 `agy models`(navi 会现问,
   // 见 server catalog/antigravity.ts 的 parseAgyModels)。下面是 2026-12-07 agy 1.5.25 登录态
   // 的原样输出,只在探不到时兜底;Orchestrator 那几个不带档位后缀。
@@ -183,6 +183,8 @@ export const CLI_MODEL_PRESETS: Record<AgentType, readonly string[]> = {
   ],
 };
 
+const CODEX_FIXED_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+
 // CLI-specific reasoning levels. Unsupported model/effort combinations are
 // rejected by the CLI/API at run time (for example gpt-5.5 tops out at xhigh).
 // 同样是全键 Record;空数组 = 该 CLI 没有(或还没实测出)思考强度档位。
@@ -190,8 +192,8 @@ export const REASONING_EFFORT_VALUES: Record<AgentType, readonly string[]> = {
   // ultracode 排最后,跟桌面版智能水平滑条同序。它不是更深的推理:CLI 把 `--effort ultracode`
   // 记成 xhigh 再打开整段会话的工作流编排开关(2.1.283 bundle `J={ultracode:"xhigh"}`)。
   claude: ["low", "medium", "high", "xhigh", "max", "ultracode"],
-  // ultra 排在 max 之后:codex 自己的目录就是这个序(max=最深推理,ultra=最深推理+自动委派)。
-  codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
+  // persistent 是特定模型的长时模式，未知模型不提供这个选项。
+  codex: [...CODEX_FIXED_EFFORTS, "persistent"],
   // `--effort` 在 CLI 1.1.5 加入时只有前三档;2026-12-07 agy 1.5.25 的 --help 与参数校验
   // 都是 low|medium|high|xhigh|max。多数 model slug 本身带 effort 后缀(见 MODEL_EFFORT_RULES)。
   antigravity: ["low", "medium", "high", "xhigh", "max"],
@@ -220,7 +222,12 @@ export const REASONING_EFFORT_DETAIL: Record<string, string> = {
   xhigh: "超高推理",
   ultracode: "xhigh + 多智能体工作流编排",
   ultra: "仅部分模型支持",
+  persistent: "最长 24 小时",
 };
+
+export function reasoningEffortLabel(value: string): string {
+  return value === "persistent" ? "∞ 持续" : value;
+}
 
 /**
  * 模型级思考强度能力。上面的 REASONING_EFFORT_VALUES 只是每个 CLI 的**并集**；
@@ -252,9 +259,6 @@ export interface ModelEffortRule {
 }
 
 const CODEX_CLASSIC_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-// 2026-09-30 用 `codex debug models`(0.153.4)的 supported_reasoning_levels 逐个核对。
-// 顺序照它报的来:`max` 是「最深推理」,`ultra` 是「最深推理 + 自动任务委派」,后者更高。
-const CODEX_TOP_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 // luna 是同代里唯一没有 ultra 的 —— 之前一条 `gpt-5.6` 前缀规则给三个模型发同一套,
 // 于是 luna 多出一个会被 API 拒掉的档,sol/terra 又少了实际支持的 max。
 const CODEX_56_LUNA_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -268,9 +272,10 @@ export const MODEL_EFFORT_RULES: readonly ModelEffortRule[] = [
   { id: "kimi:kimi-for-coding-highspeed", types: ["kimi"], match: { provider: "kimi-code", model: "kimi-for-coding-highspeed" }, efforts: [] },
   // Codex：每个模型家族写完整集合。命中按特异度打分(见 ruleScore),所以 luna 这条
   // 更长的前缀会赢过下面那条 gpt-5.6 通条,声明顺序不影响结果。
-  { id: "codex:gpt-6", types: ["codex"], match: { model: "gpt-6", mode: "prefix" }, efforts: CODEX_TOP_EFFORTS },
+  { id: "codex:gpt-6.3-astra", types: ["codex"], match: { model: CODEX_ASTRA_63 }, efforts: REASONING_EFFORT_VALUES.codex },
+  { id: "codex:gpt-6", types: ["codex"], match: { model: "gpt-6", mode: "prefix" }, efforts: CODEX_FIXED_EFFORTS },
   { id: "codex:gpt-5.6-luna", types: ["codex"], match: { model: "gpt-5.6-luna", mode: "prefix" }, efforts: CODEX_56_LUNA_EFFORTS },
-  { id: "codex:gpt-5.6", types: ["codex"], match: { model: "gpt-5.6", mode: "prefix" }, efforts: CODEX_TOP_EFFORTS },
+  { id: "codex:gpt-5.6", types: ["codex"], match: { model: "gpt-5.6", mode: "prefix" }, efforts: CODEX_FIXED_EFFORTS },
   { id: "codex:gpt-5.5", types: ["codex"], match: { model: "gpt-5.5", mode: "prefix" }, efforts: CODEX_CLASSIC_EFFORTS },
   { id: "codex:gpt-5.4", types: ["codex"], match: { model: "gpt-5.4", mode: "prefix" }, efforts: CODEX_CLASSIC_EFFORTS },
   { id: "codex:gpt-5.3", types: ["codex"], match: { model: "gpt-5.3", mode: "prefix" }, efforts: CODEX_CLASSIC_EFFORTS },
@@ -366,14 +371,14 @@ function ruleScore(rule: ModelEffortRule): number {
  * 解析某个 CLI + 模型的思考强度能力，并保留来源供 UI / 校验层判断是否命中已知规则。
  *
  * 不传 model（或该模型没登记）是 unknown fallback：Kimi 不提供显式档位，
- * 其它 CLI 保留并集降级。
+ * Codex 只给固定档位，其它 CLI 保留并集降级。
  */
 export function resolveReasoningEfforts(
   type: AgentType,
   model?: string | null,
   probed?: ModelEffortMap | null,
 ): ReasoningEffortResolution {
-  const fallback = type === "kimi" ? [] : REASONING_EFFORT_VALUES[type] ?? [];
+  const fallback = type === "kimi" ? [] : type === "codex" ? CODEX_FIXED_EFFORTS : REASONING_EFFORT_VALUES[type] ?? [];
   if (!model?.trim()) return { efforts: fallback, source: "cli-fallback", ruleId: null };
   const ref = modelRef(model);
   // probe 优先:CLI 自己报的档位胜过任何内置规则。拿不到(没装 / 没登录 / 这家没来源)

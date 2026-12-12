@@ -4,6 +4,7 @@ import type { AgentExecutorProfile, AgentType, LlmProvider } from "@navi/shared"
 import {
   CLI_MODEL_PRESETS,
   REASONING_EFFORT_DETAIL,
+  reasoningEffortLabel,
   isReasoningEffortSupported,
   reasoningEffortsFor,
 } from "@navi/shared/cli-presets";
@@ -85,6 +86,7 @@ export function ExecutionConfig({
   // 共享缓存里的那一份,就地 unshift 会把这个任务的自定义模型渗进后面每一个选择器。
   const modelChoices = model && !modelValues.includes(model) ? [model, ...modelValues] : modelValues;
   const modelOptions = followOptions(
+    "model",
     modelChoices,
     modelDetail(selection, profile),
   );
@@ -94,10 +96,13 @@ export function ExecutionConfig({
   // 留下的旧覆盖得有地方看见和清掉。
   // 挂了供应商那一档不读 CLI 的档位表:那时跑的是供应商的模型,CLI 报的 per-model
   // 能力说的是另一回事(它只认自己账号里那些)。
-  const effortValues = reasoningEffortsFor(selection.agentType, model, provider ? undefined : cached?.efforts);
+  const effortModel = model || profile?.model;
+  const probedEfforts = provider ? undefined : cached?.efforts;
+  const effortValues = reasoningEffortsFor(selection.agentType, effortModel, probedEfforts);
 
   const effortPickable = effortValues.length > 0 || !!reasoningEffort;
   const effortOptions = followOptions(
+    "effort",
     // 已选档位不在允许集合里时它不在候选中，得补一条，否则想清掉都点不着。
     reasoningEffort && !effortValues.includes(reasoningEffort)
       ? [reasoningEffort, ...effortValues]
@@ -106,13 +111,12 @@ export function ExecutionConfig({
   );
   // 模型和强度是两件独立的事：换模型不静默改强度，对不上就在下面写清楚，让用户
   // 自己决定改哪一边。静默清空会让人以为自己没点中。
-  const probedEfforts = provider ? undefined : cached?.efforts;
-  const effortSupported = isReasoningEffortSupported(selection.agentType, model, reasoningEffort, probedEfforts);
+  const effortSupported = isReasoningEffortSupported(selection.agentType, effortModel, reasoningEffort, probedEfforts);
   const commitModel = (next: string) => {
     onModelChange(next);
     // 判据必须跟 effortValues 用同一份依据,否则会出现「选完模型弹开档位 sheet,里面
     // 只有一条『跟随执行器』」这种自相矛盾的交互。
-    const canContinue = reasoningEffortsFor(selection.agentType, next, probedEfforts).length > 0
+    const canContinue = reasoningEffortsFor(selection.agentType, next || profile?.model, probedEfforts).length > 0
       || !!reasoningEffort;
     setPicker(canContinue ? "effort" : null);
   };
@@ -231,7 +235,7 @@ export function ExecutionConfig({
         {effortPickable ? (
           <ConfigTrigger
             label="智能水平"
-            value={reasoningEffort || "跟随执行器"}
+            value={reasoningEffortLabel(reasoningEffort) || "跟随执行器"}
             tone={effortSupported ? "normal" : "error"}
             grow={0.9}
             divider
@@ -241,7 +245,7 @@ export function ExecutionConfig({
       </View>
       {effortSupported ? null : (
         <Text style={{ color: theme.danger, fontSize: 10.5 }}>
-          {model || "当前模型"} 不支持 {reasoningEffort}，请改选档位或换一个模型
+          {effortModel || "当前模型"} 不支持 {reasoningEffortLabel(reasoningEffort)}，请改选档位或换一个模型
         </Text>
       )}
 
@@ -361,10 +365,12 @@ function ConfigTrigger({
   );
 }
 
-function followOptions(values: readonly string[], detail: string): SelectSheetOption[] {
+function followOptions(kind: "model" | "effort", values: readonly string[], detail: string): SelectSheetOption[] {
   return [
     { value: "", label: "跟随执行器", detail },
-    ...values.map((value) => ({ value, label: value, detail: REASONING_EFFORT_DETAIL[value] })),
+    ...values.map((value) => kind === "effort"
+      ? { value, label: reasoningEffortLabel(value), detail: REASONING_EFFORT_DETAIL[value] }
+      : { value, label: value }),
   ];
 }
 
@@ -384,7 +390,7 @@ function modelDetail(selection: ExecutorSelection, profile?: AgentExecutorProfil
 function effortDetail(selection: ExecutorSelection, profile?: AgentExecutorProfile): string {
   const name = profile?.name ?? `默认 ${selection.agentType}`;
   return profile?.reasoningEffort
-    ? `使用「${name}」的 ${profile.reasoningEffort}`
+    ? `使用「${name}」的 ${reasoningEffortLabel(profile.reasoningEffort)}`
     : `使用「${name}」的默认智能水平`;
 }
 

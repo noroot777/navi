@@ -1,5 +1,6 @@
 // 任务页回复框那颗发送键真正做的事：先过换执行器的确认闸，发出去，再按**结果**说一句话。
 // 单独成文件是为了守住 TaskDetail 的 700 行。
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import type { ComponentProps } from "react";
 import type { Task, TaskListItem } from "@navi/shared";
 import { isPlanImplementation, parseCliCommand, PLAN_IMPLEMENT_LABEL } from "@navi/shared/cli-commands";
@@ -47,7 +48,7 @@ export function replySend({ task, allTasks, conversation, confirmExecutorSwap, n
     const shown = isPlanImplementation(parseCliCommand(options.agent ?? task.agentType ?? "claude", text)) ? PLAN_IMPLEMENT_LABEL : text;
     conversation.addUser(shown, attachments, { clientKey });
     notify(options.agent
-      ? `已召唤 @${options.agent}${options.model ? ` · ${options.model}` : ""}${options.reasoningEffort ? ` · ${options.reasoningEffort}` : ""} 继续任务`
+      ? `已召唤 @${options.agent}${options.model ? ` · ${options.model}` : ""}${options.reasoningEffort ? ` · ${reasoningEffortLabel(options.reasoningEffort)}` : ""} 继续任务`
       : "回复已发送");
     return result;
   };

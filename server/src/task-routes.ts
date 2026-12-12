@@ -505,20 +505,27 @@ api.patch("/tasks/:id", async (c) => {
   });
   const executorChanged = !sameExecutor(beforeExecutor, afterExecutor);
   const finalType = afterExecutor.agentType;
+  // 胶囊可以直接给执行器自带的 Astra 选「持续」。校验用实际模型，存储仍保留跟随关系。
+  const inheritedModel = () => {
+    const profiles = scope.rows.filter((row) => row.type === finalType);
+    return (profiles.find((row) => row.id === afterExecutor.executorId)
+      ?? profiles.find((row) => row.isDefault) ?? profiles[0])?.model;
+  };
+  const effortModel = patchedOverrides.model ?? (finalType === "codex" ? inheritedModel() : null);
   // 同 routes.ts:用已探到的 CLI 原话,没有就按内置规则判。
   const finalEfforts = finalType ? cachedModelEfforts(finalType) : undefined;
   const normalizedEffort = finalType
-    ? normalizeReasoningEffort(finalType, patchedOverrides.model, patchedOverrides.reasoningEffort, finalEfforts)
+    ? normalizeReasoningEffort(finalType, effortModel, patchedOverrides.reasoningEffort, finalEfforts)
     : patchedOverrides.reasoningEffort;
   if (
     finalType
     && b.reasoningEffort !== undefined
     && b.reasoningEffort
-    && !isReasoningEffortSupported(finalType, patchedOverrides.model, b.reasoningEffort, finalEfforts)
+    && !isReasoningEffortSupported(finalType, effortModel, b.reasoningEffort, finalEfforts)
   ) {
-    const allowed = reasoningEffortsFor(finalType, patchedOverrides.model, finalEfforts);
+    const allowed = reasoningEffortsFor(finalType, effortModel, finalEfforts);
     return c.json({
-      error: `${finalType} 模型 ${patchedOverrides.model ?? "（跟随执行器）"} 不支持思考强度 ${b.reasoningEffort}`,
+      error: `${finalType} 模型 ${effortModel ?? "（跟随执行器）"} 不支持智能水平 ${b.reasoningEffort}`,
       allowedReasoningEfforts: allowed,
     }, 400);
   }

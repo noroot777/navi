@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import { Fragment, memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { File, ShieldCheck } from "@phosphor-icons/react";
 import type { Session, TaskListItem } from "@navi/shared";
@@ -128,7 +129,7 @@ function AgentMessageView({
   // 指到这一回合才出现。审查者气泡上已经说过时间的那条（lead）不再说。
   const meta = [
     showIdentity && item.run ? item.run.model || "CLI 默认" : null,
-    showIdentity && item.run ? item.run.reasoningEffort || "默认" : null,
+    showIdentity && item.run ? reasoningEffortLabel(item.run.reasoningEffort || "默认") : null,
     !hideTime && item.at && laneRole !== "lead" ? formatInstant(item.at) : null,
     duration && laneRole !== "lead" ? `${duration} 用时` : null,
   ].filter(Boolean).join(" · ");

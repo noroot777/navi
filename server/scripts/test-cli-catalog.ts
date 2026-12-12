@@ -32,6 +32,7 @@ import {
   resolveReasoningEfforts,
 } from "@navi/shared/cli-presets";
 import { CLI_SPECS, CLI_SPEC_BY_KEY } from "../src/executors/catalog/index.js";
+import { supplementCodexPersistent } from "../src/executors/catalog/codex.js";
 import { eventQueue } from "../src/executors/event-queue.js";
 import { GenericCliExecutor, hasTrustedSessionId, interactiveResumeInner } from "../src/executors/generic.js";
 import { execBinFor, probeBins } from "../src/executors/bin-probe.js";
@@ -223,11 +224,28 @@ assert.deepEqual(
   "cli-fallback",
   "未知模型要明确走 CLI 并集 fallback，不能伪装成已知能力",
 );
-assert.deepEqual(
-  reasoningEffortsFor("codex", null),
-  REASONING_EFFORT_VALUES.codex,
-  "不知道模型时退回该 CLI 的并集",
-);
+{
+  const astra = "gpt-6.3-astra";
+  const fixed = ["low", "medium", "high", "xhigh", "max", "ultra"];
+  assert.ok(CLI_MODEL_PRESETS.codex.includes(astra));
+  assert.deepEqual(reasoningEffortsFor("codex", astra), [...fixed, "persistent"]);
+  for (const model of [null, "future-model", "gpt-6.2-astra", astra + "-mini"]) {
+    assert.deepEqual(reasoningEffortsFor("codex", model), fixed, `${model} 不推断支持持续模式`);
+  }
+  const live = { [astra]: ["high", "ultra"], other: ["low"] };
+  const bundled = async () => JSON.stringify({ models: [
+    { slug: astra, supported_reasoning_levels: [{ effort: "max" }, { effort: "persistent" }] },
+  ] });
+  await supplementCodexPersistent(live, async () => { throw new Error("旧版 CLI"); });
+  assert.equal(normalizeReasoningEffort("codex", astra, "persistent", live), null);
+  await supplementCodexPersistent(live, bundled);
+  await supplementCodexPersistent(live, bundled);
+  assert.deepEqual(live, { [astra]: ["high", "ultra", "persistent"], other: ["low"] });
+  assert.equal(normalizeReasoningEffort("codex", astra, "persistent", live), "persistent");
+  const empty = { [astra]: [] };
+  await supplementCodexPersistent(empty, bundled);
+  assert.deepEqual(reasoningEffortsFor("codex", astra, empty), []);
+}
 assert.equal(
   normalizeReasoningEffort("codex", "gpt-5.5", "ultra"),
   null,

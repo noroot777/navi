@@ -1,5 +1,6 @@
 // 自由审查各轮的叫法：右侧「审议」「工作流」两格和它们点开的正文共用这一份，免得同一轮
 // 在两处各说各的。
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import type { FreeReviewRound, FreeReviewRun } from "@navi/shared";
 import type { ReviewNoVerdict } from "@navi/shared/timeline-notice";
 
@@ -51,7 +52,8 @@ export function reviewModelText(run: FreeReviewRun, round: FreeReviewRound): str
 }
 
 export function reviewEffortText(run: FreeReviewRun, round: FreeReviewRound): string | null {
-  return round.ranOn ? round.ranOn.reasoningEffort : run.reasoningEffort;
+  const effort = round.ranOn ? round.ranOn.reasoningEffort : run.reasoningEffort;
+  return effort ? reasoningEffortLabel(effort) : null;
 }
 
 export function reviewKey(runId: string, round: number): string {

@@ -61,7 +61,7 @@ export type KeptExecutorId<T extends string | null | undefined> = T extends unde
 
 export interface ExecutorScope {
   /** 这个人看得见的 profile。 */
-  readonly rows: ExecutorProfileRow[];
+  readonly rows: (ExecutorProfileRow & { model: string | null })[];
   /** 看得见的 id → 类型;看不见的不在表里(与「不存在」同一个结果)。 */
   typeOf(executorId: string | null | undefined): AgentType | undefined;
   /**
@@ -71,11 +71,12 @@ export interface ExecutorScope {
   keep<T extends string | null | undefined>(executorId: T): KeptExecutorId<T>;
 }
 
-async function allProfiles(): Promise<ExecutorProfileRow[]> {
+async function allProfiles(): Promise<ExecutorScope["rows"]> {
   return db
     .select({
       id: agents.id,
       name: agents.name,
+      model: agents.model,
       type: agents.type,
       isDefault: agents.isDefault,
       ownerUserId: agents.ownerUserId,
@@ -83,7 +84,7 @@ async function allProfiles(): Promise<ExecutorProfileRow[]> {
     .from(agents);
 }
 
-function buildScope(rows: ExecutorProfileRow[], limited: boolean): ExecutorScope {
+function buildScope(rows: ExecutorScope["rows"], limited: boolean): ExecutorScope {
   const byId = new Map(rows.map((row) => [row.id, row] as const));
   // 条件返回类型没法在实现里推出来,所以实现写最宽的签名、只在装配处强转一次。
   const keep = (executorId: string | null | undefined): string | null | undefined => {
