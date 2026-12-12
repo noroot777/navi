@@ -285,8 +285,26 @@ export function taskLook(
 /** 行尾那枚「N 待办」标签：几条，指上去念哪几行。 */
 export type TodoTag = { count: number; lines: readonly string[] };
 
+/** 挂到一行上的一条待办。`from` = 记在名下哪条子任务上（记在这一行自己身上的没有）。 */
+export type MemoTodoLine = TaskMemoTodoItem & { from?: string };
+
 const TODO_TIP_LINES = 3;
 const TODO_TIP_MAX = 40;
+const TODO_FROM_MAX = 16;
+
+const clip = (text: string, max: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+};
+
+/** 几条待办 → 那枚标签；一条都没有就是 null。记在子任务上的，念的时候先说是哪条。 */
+export function memoTodoTag(todos: readonly MemoTodoLine[]): TodoTag | null {
+  if (!todos.length) return null;
+  const lines = todos.slice(0, TODO_TIP_LINES).map((item) =>
+    `${item.from ? `「${clip(item.from, TODO_FROM_MAX)}」` : ""}${clip(item.text, TODO_TIP_MAX)}`);
+  if (todos.length > TODO_TIP_LINES) lines.push(`还有 ${todos.length - TODO_TIP_LINES} 条`);
+  return { count: todos.length, lines };
+}
 
 /**
  * 把备忘里还没勾掉的待办挂到这一行上：行尾一枚「N 待办」标签，指上去念前几条。
@@ -295,12 +313,7 @@ const TODO_TIP_MAX = 40;
  * bucket 一样都不动（用户 2026-12-01：圆点不要动）：顶上的筛选、首页「等你处理」、往上带的
  * 那一套照旧只看任务本身。
  */
-export function withMemoTodos(look: TaskLook, todos: readonly TaskMemoTodoItem[] | undefined): TaskLook {
-  if (!todos?.length) return look;
-  const lines = todos.slice(0, TODO_TIP_LINES).map((item) => {
-    const line = item.text.replace(/\s+/g, " ").trim();
-    return line.length > TODO_TIP_MAX ? `${line.slice(0, TODO_TIP_MAX)}…` : line;
-  });
-  if (todos.length > TODO_TIP_LINES) lines.push(`还有 ${todos.length - TODO_TIP_LINES} 条`);
-  return { ...look, todo: { count: todos.length, lines } };
+export function withMemoTodos(look: TaskLook, todos: readonly MemoTodoLine[] | undefined): TaskLook {
+  const todo = memoTodoTag(todos ?? []);
+  return todo ? { ...look, todo } : look;
 }

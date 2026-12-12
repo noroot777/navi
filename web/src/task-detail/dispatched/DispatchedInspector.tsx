@@ -3,7 +3,10 @@ import type { Task, TaskListItem } from "@navi/shared";
 import { CaretDown, CaretRight } from "@phosphor-icons/react";
 import { dispatchBranch, dispatchBranchAccepted, dispatchLevel, createDispatchView } from "../../lib/dispatchFamily.ts";
 import { dispatchHolderOf, dispatchHoldPhrase, dispatchedLive } from "../../lib/dispatchHold.ts";
-import { dispatchedOf, dispatchFacts, dispatchTally } from "../../lib/dispatchTree.ts";
+import { dispatchedOf, dispatchFacts, dispatchTally, memoTodosBelow } from "../../lib/dispatchTree.ts";
+import { memoTodoTag, type MemoTodoLine } from "../../lib/taskLook.ts";
+import { MemoTodoTag } from "../../task-memos/MemoTodoTag.tsx";
+import { useMemoTodos } from "../../task-memos/memoTodoStore.ts";
 import { DispatchGlyph, dispatchGlyphSaid } from "../../components/DispatchGlyph.tsx";
 import { InspectorHeadActions } from "../../inspector/index.ts";
 import type { Notify } from "../../lib/notify.ts";
@@ -40,6 +43,11 @@ function SubtaskTable({ task, allTasks, onOpenTask, onTaskUpdated, notify, branc
   const facts = useMemo(() => dispatchFacts(allTasks), [allTasks]);
   const dispatchView = useMemo(() => createDispatchView(allTasks), [allTasks]);
   const holder = dispatchHolderOf(task.id, new Map(allTasks.map((item) => [item.id, item])));
+  // 每一行挂它自己记着的「N 待办」；一处收起来（名下那一层、「N 条已验收」）时，收进去的那几条
+  // 记的待办挂到收起它们的那一行 / 那颗键上 —— 收起来不等于不欠了。
+  const memoTodos = useMemoTodos();
+  const below = (item: TaskListItem): MemoTodoLine[] => memoTodosBelow(children, memoTodos, item.id);
+  const own = (item: TaskListItem): readonly MemoTodoLine[] => memoTodos.get(item.id) ?? [];
   const mark = (item: TaskListItem) => {
     const look = dispatchView.look(item);
     return look.mark ? <i className={`workspace-status-dot workspace-status-dot--${look.mark}`} aria-hidden="true" /> : null;
@@ -49,16 +57,18 @@ function SubtaskTable({ task, allTasks, onOpenTask, onTaskUpdated, notify, branc
     const level = dispatchLevel(children, item.id, task.id);
     const open = (hint && dispatchLevel(children, item.id, hint).containsSelection) || (folds.get(item.id) ?? level.branchOpen);
     const count = dispatchTally(facts, item.id);
-    const below = dispatchView.look(item).below;
+    const signal = dispatchView.look(item).below;
     const { word, tone } = dispatchedWord(item);
     const meta = !accepted ? dispatchedMeta(item, now) : null;
     const branch = open && (children.get(item.id)?.length ?? 0) > 0;
+    const todo = memoTodoTag(branch ? own(item) : [...own(item), ...below(item)]);
     return <li key={item.id}>
       <div data-subtask-id={item.id} className={`dispatched-row${hint === item.id ? " is-hinted" : ""}${accepted ? " is-settled" : ""}${branch ? " has-branch" : ""}`}>
         <span className="dispatched-row__mark">{mark(item) ?? <i className="dispatched-pip--quiet" />}</span>
         <span className="dispatched-row__top">
           <button type="button" className="dispatched-row__title" onClick={() => onOpenTask(item.id)}>{item.title || "未命名任务"}</button>
-          {count != null && <button type="button" className="dispatched-fold" aria-label={dispatchGlyphSaid(count, below)} aria-expanded={open} onClick={() => toggle(item.id, open)}><DispatchGlyph below={below} />{count}<CaretDown size={10} className="dispatched-fold__caret" aria-hidden="true" /></button>}
+          <MemoTodoTag tag={todo} onClick={() => onOpenTask(item.id)} />
+          {count != null && <button type="button" className="dispatched-fold" aria-label={dispatchGlyphSaid(count, signal)} aria-expanded={open} onClick={() => toggle(item.id, open)}><DispatchGlyph below={signal} />{count}<CaretDown size={10} className="dispatched-fold__caret" aria-hidden="true" /></button>}
         </span>
         {!accepted && <em className={tone ? `is-${tone}` : undefined}>{word}</em>}
         {meta && <MetaLine meta={meta} />}
@@ -74,8 +84,11 @@ function SubtaskTable({ task, allTasks, onOpenTask, onTaskUpdated, notify, branc
     //（这一层显不显示归父行的折叠键管），不再多一个不是任务的节点。
     const grouped = level.accepted.length > 0 && level.rest.length > 0;
     const open = !grouped || (hint && dispatchLevel(children, parentId, hint).selectedInAccepted) || (folds.get(`accepted:${parentId}`) ?? level.acceptedOpen);
+    const hidden = open ? null : memoTodoTag(level.accepted.flatMap((item) => [
+      ...own(item).map((line) => ({ ...line, from: item.title || "未命名任务" })), ...below(item),
+    ]));
     return <ul className="dispatched-list">
-      {grouped && <li><button type="button" className="dispatched-accepted" aria-expanded={open} onClick={() => toggle(`accepted:${parentId}`, open)}><CaretRight size={10} aria-hidden="true" />{level.accepted.length} 条已验收</button></li>}
+      {grouped && <li><button type="button" className="dispatched-accepted" aria-expanded={open} onClick={() => toggle(`accepted:${parentId}`, open)}><CaretRight size={10} aria-hidden="true" /><span className="dispatched-accepted__label">{level.accepted.length} 条已验收<MemoTodoTag tag={hidden} /></span></button></li>}
       {open && level.accepted.map((item) => row(item, next))}
       {level.rest.map((item) => row(item, next))}
     </ul>;

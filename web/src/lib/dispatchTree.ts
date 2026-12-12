@@ -1,4 +1,6 @@
 import type { TaskListItem } from "@navi/shared";
+import type { TaskMemoTodoItem } from "@navi/shared/task-memo";
+import type { MemoTodoLine } from "./taskLook.ts";
 import { awaitsRuling, hasFailed } from "./taskAttention.ts";
 
 // 「派它的那条任务」（Task.dispatchedBy）在前端的几样读法：谁名下有谁、整棵往下算有没有要你
@@ -24,6 +26,20 @@ export function dispatchSubtree<T extends { id: string }>(children: ReadonlyMap<
     stack.push(...(children.get(next.id) ?? []));
   }
   return result;
+}
+
+/**
+ * 名下整棵往下（没归档的）各条上还没勾掉的待办，带上记在哪条上。派出去的任务在侧栏不单独成行、
+ * 在「子任务」格里收起来就看不见，那几条待办就跟着往上挂到看得见的那一行。
+ */
+export function memoTodosBelow(
+  children: ReadonlyMap<string, readonly TaskListItem[]>,
+  memoTodos: ReadonlyMap<string, readonly TaskMemoTodoItem[]>,
+  taskId: string,
+): MemoTodoLine[] {
+  return dispatchSubtree(children, taskId)
+    .filter((task) => !task.archived)
+    .flatMap((task) => (memoTodos.get(task.id) ?? []).map((item) => ({ ...item, from: task.title || "未命名任务" })));
 }
 
 /** 需要你处理的那几种：在等答复、等你裁定、失败（含验证没过）。只有它们在「子任务」里带颜色。 */

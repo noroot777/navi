@@ -45,7 +45,10 @@
 .native-work__input { max-height: 280px; overflow: auto; margin: 4px 0 0; border-left: 2px solid var(--line2); padding: 2px 0 2px 10px; color: var(--ink); font-size: var(--t-xs); line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
 .native-work__input.is-empty { color: var(--muted); }
 
-/* 最底下那一行待办 */
+/* 子智能体自己记的待办：点开那一行里，跟在带回来的话后面 */
+.native-work__more > .native-work__result + .native-work__todo-list { margin-top: 6px; }
+
+/* 最底下那一行待办（主会话自己记的） */
 .native-work__todos { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 6px; }
 .native-work__agents:empty + .native-work__todos,
 .native-work > .native-work__todos:first-child { margin-top: 0; border-top: 0; padding-top: 0; }

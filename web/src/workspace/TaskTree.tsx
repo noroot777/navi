@@ -26,7 +26,7 @@ import {
 import { buildTaskTree, groupTaskModeProjects, keepVisibleInPreview, orderedTopLevelTasks, previewProjectTasks, revealToIndex, TASK_PREVIEW_MAX_AGE_MS } from "./taskTreeModel.ts";
 import { buildDispatchForest, forestRoot, keepForestVisible, sortRootsByLatest } from "./dispatchForest.ts";
 import { DispatchAwareRow, DispatchFactsProvider, useDispatchFacts } from "./DispatchTreeRows.tsx";
-import { dispatchFacts } from "../lib/dispatchTree.ts";
+import { dispatchEdges, dispatchFacts, memoTodosBelow } from "../lib/dispatchTree.ts";
 import { createDispatchView, dispatchPath } from "../lib/dispatchFamily.ts";
 import { OutboundStatusBar, type OutboundBar } from "./OutboundStatusBar.tsx";
 import { HandoffMachines } from "./HandoffMachines.tsx";
@@ -377,12 +377,14 @@ function useOtherProjectsOpen() {
 
 export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTaskId, selectedRemoteTaskId, spread, onTask, onRemoteTask, onHandoffFinished, onQueueChanged, outbound, notify }: TaskTreeProps) {
   const { lookForTask: lookOfTask } = useTaskReadState(tasks, selectedTaskId);
-  // 备忘里还没勾掉的待办（按人存、只有自己看得见）挂成行尾那枚「N 待办」标签，只在侧栏
-  // 这棵树上挂 —— 任务页里待办在任务头底下另有一排。
+  // 备忘里还没勾掉的待办（按人存、只有自己看得见）挂成行尾那枚「N 待办」标签 —— 任务页里待办
+  // 在任务头底下另有一排。派出去的任务在侧栏不单独成行，名下整棵记的待办就一起挂到最外层这一行
+  // 上（按全量关系算，同行尾那个数），指上去念的时候说是哪条子任务的。
   const memoTodos = useMemoTodos();
+  const dispatchChildren = useMemo(() => dispatchEdges(tasks), [tasks]);
   const lookForTask = useCallback<LookForTask>(
-    (task) => withMemoTodos(lookOfTask(task), memoTodos.get(task.id)),
-    [lookOfTask, memoTodos],
+    (task) => withMemoTodos(lookOfTask(task), [...(memoTodos.get(task.id) ?? []), ...memoTodosBelow(dispatchChildren, memoTodos, task.id)]),
+    [dispatchChildren, lookOfTask, memoTodos],
   );
   // 行尾那个数和颜色：从全量任务算，筛选、置顶、作用域都改不了它（见 lib/dispatchTree 的 dispatchFacts）。
   const dispatchFactsValue = useMemo(() => dispatchFacts(tasks), [tasks]);

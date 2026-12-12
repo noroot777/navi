@@ -131,18 +131,6 @@
   white-space: nowrap;
 }
 
-/* 行尾「N 待办」标签（TaskTreeRows 的 RowTodo）：备忘里没勾掉的待办。琥珀 = 轮到你，垫一层浅底
-   做成标签，跟旁边那几样淡灰的字分开；不抢标题，所以字只用小号。 */
-.workspace-task-todo {
-  border-radius: var(--r-full);
-  background: color-mix(in oklab, var(--amber) 16%, transparent);
-  padding: 0 6px;
-  color: color-mix(in oklab, var(--amber) 62%, var(--ink));
-  font-size: var(--t-xs);
-  line-height: 18px;
-  white-space: nowrap;
-}
-
 /* 父任务行尾那句短语（TaskTreeRows 的 RowPhrase）：跟圆点同一个读法，琥珀轮到你、红出事了，
    其余（运行中、排队中、待验收……）淡灰，不抢标题。 */
 .workspace-task-phrase { color: var(--faint); }

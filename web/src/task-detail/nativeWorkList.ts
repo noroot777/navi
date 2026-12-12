@@ -88,6 +88,26 @@ export function agentProvenance(
   ].filter((piece): piece is string => !!piece);
 }
 
+/**
+ * 待办按谁记的分开：列表里有那个子智能体的，归到它那一行底下；其余（主会话自己记的、
+ * 记它的那个子智能体没进列表的）留给最底下那一行。混成一份的话，「做完几项 / 一共几项」
+ * 是几份互不相干的清单加在一起，数不出任何人的进度。
+ */
+export function todosByOwner(
+  rows: readonly NativeWorkItem[],
+  agents: readonly AgentListRow[],
+): { owned: Map<string, NativeWorkItem[]>; rest: NativeWorkItem[] } {
+  const listed = new Set(agents.map(({ row }) => row.id));
+  const owned = new Map<string, NativeWorkItem[]>();
+  const rest: NativeWorkItem[] = [];
+  for (const row of rows) {
+    if (row.kind !== "task") continue;
+    if (row.parentId && listed.has(row.parentId)) owned.set(row.parentId, [...(owned.get(row.parentId) ?? []), row]);
+    else rest.push(row);
+  }
+  return { owned, rest };
+}
+
 /** 待办那一行右边的数：做完几项 / 一共几项。 */
 export function todoCount(rows: readonly NativeWorkItem[]): { done: number; total: number } {
   const tasks = rows.filter((row) => row.kind === "task");

@@ -5,6 +5,7 @@ import { CaretRight, ChatsCircle, PaperPlaneTilt, PushPin, Robot, UsersThree, ty
 import { OriginTaskChip, taskParentLink } from "../components/TaskOrigin.tsx";
 import { taskCreationLabel } from "@navi/shared/task-origin";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
+import { MemoTodoTag } from "../task-memos/MemoTodoTag.tsx";
 import type { TaskLook, TaskPhrase } from "../lib/taskLook.ts";
 import { type LookForTask } from "../lib/useTaskReadState.ts";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
@@ -93,19 +94,6 @@ function RowWord({ look }: { look: TaskLook }) {
     <>
       <span className="workspace-task-word" {...(look.detail ? tip.anchorProps : {})}>{look.word}</span>
       {look.detail && <HoverTip at={tip.at}>{look.detail}</HoverTip>}
-    </>
-  );
-}
-
-// 行尾那枚「N 待办」标签：你在备忘里记下、还没勾掉的待办。只是让你认得出这一条还欠着事，
-// 点了跟点整行一样（进去之后任务头底下就列着）；指上去念前几条。行首圆点不归它管。
-function RowTodo({ look }: { look: TaskLook }) {
-  const tip = useHoverTip();
-  if (!look.todo) return null;
-  return (
-    <>
-      <span className="workspace-task-todo" {...tip.anchorProps}>{look.todo.count} 待办</span>
-      <HoverTip at={tip.at}>{look.todo.lines.map((line, at) => <div key={at}>{line}</div>)}</HoverTip>
     </>
   );
 }
@@ -278,7 +266,7 @@ export function TaskRow({
         {hasEnd && (
           <span className="workspace-task-end">
             {parent ? <RowPhrase phrase={look.phrase} /> : <RowWord look={look} />}
-            <RowTodo look={look} />
+            <MemoTodoTag tag={look.todo} />
             {isTeam && <RowGlyph icon={UsersThree} label="团队任务" />}
             {agentOnly && <RowGlyph icon={Robot} label={agentOnly} />}
             {queueRank}

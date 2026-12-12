@@ -1,0 +1,11 @@
+/* 「N 待办」标签（task-memos/MemoTodoTag.tsx）：备忘里没勾掉的待办，侧栏行尾和「子任务」格共用。琥珀 = 轮到你，垫一层浅底
+   做成标签，跟旁边那几样淡灰的字分开；不抢标题，所以字只用小号。 */
+.workspace-task-todo {
+  border-radius: var(--r-full);
+  background: color-mix(in oklab, var(--amber) 16%, transparent);
+  padding: 0 6px;
+  color: color-mix(in oklab, var(--amber) 62%, var(--ink));
+  font-size: var(--t-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
