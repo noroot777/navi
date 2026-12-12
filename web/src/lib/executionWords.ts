@@ -116,18 +116,17 @@ export function pastSummary(events: ExecutionEvent[]): string {
     const [step] = done as [StepPhrase];
     head = [joinVerb(step.past, step.short)];
   } else if (done.length) {
+    // 按文件数的那几类只数认得出路径的步骤、按路径去重;路径认不出(参数被截断)的步骤说不准
+    // 碰的是不是同一个文件,不去猜个数,并进「另有 N 步」。
+    const counts = (group: (typeof ORDER)[number], step: StepPhrase) =>
+      (step.kind === group.kind || (group.kind === "edit" && step.kind === "write")) && (!group.byFile || step.files.length > 0);
     const parts = ORDER.map((group) => {
       // 写新文件和改旧文件在摘要里是一回事:「改了 2 个文件」。
-      const mine = done.filter((step) => step.kind === group.kind || (group.kind === "edit" && step.kind === "write"));
-      // 按文件数:认得出路径的去重;认不出的(参数被截断)每步各算一个,不能凭空并成一个。
-      const n = group.byFile
-        ? new Set(mine.flatMap((step) => step.files)).size + mine.filter((step) => !step.files.length).length
-        : mine.length;
-      return { ...group, n };
+      const mine = done.filter((step) => counts(group, step));
+      return { ...group, n: group.byFile ? new Set(mine.flatMap((step) => step.files)).size : mine.length };
     }).filter((group) => group.n);
     const said = parts.slice(0, 3);
-    const counted = said.reduce((sum, group) => sum + done.filter((step) =>
-      step.kind === group.kind || (group.kind === "edit" && step.kind === "write")).length, 0);
+    const counted = said.reduce((sum, group) => sum + done.filter((step) => counts(group, step)).length, 0);
     head = said.map((group, index) =>
       `${group.past} ${group.n} ${group.unit}${index && said[index - 1]!.noun === group.noun ? "" : group.noun}`);
     const rest = done.length - counted;

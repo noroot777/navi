@@ -230,6 +230,12 @@ function fieldsOf(parsed: Parsed, kind: StepKind, textLabel: string): [string, s
   return parsed.text ? [[textLabel, clip(parsed.text, MAX_FIELD)]] : [];
 }
 
+/**
+ * 能拿来当文件身份(去重、计数)的路径:非空、没被收短过。收短的值以「…」收尾(执行器裁正文的
+ * 记号),两个不同文件裁成同一截前缀就会被数成一个 —— 宁可认不出,不能认错。
+ */
+const isWholePath = (path: string) => !!path && !path.endsWith("…");
+
 /** 改文件那一类:路径可能在 file_path 里、在 codex 的 changes 数组里、在 apply_patch 的补丁正文里。 */
 function editedFiles(parsed: Parsed): { files: string[]; adds: boolean } {
   const files: string[] = [];
@@ -259,7 +265,8 @@ function editedFiles(parsed: Parsed): { files: string[]; adds: boolean } {
     if (parsed.text.includes("*** ")) fromPatch(parsed.text);
     else { files.push(collapse(parsed.text)); adds = false; }
   }
-  return { files: [...new Set(files)], adds: adds && files.length > 0 };
+  const whole = [...new Set(files.filter(isWholePath))];
+  return { files: whole, adds: adds && whole.length > 0 };
 }
 
 function lineRange(input: Record<string, unknown> | undefined): string {
@@ -335,7 +342,7 @@ export function describeTool(raw: ExecutionEvent): StepPhrase {
     const many = Array.isArray(paths) && paths.length > 1 ? `等 ${paths.length} 个文件` : "";
     return phrase(kind, FORMS.read, {
       object: shortenPath(path), short: baseName(path), mono: true,
-      tail: many || lineRange(input), files: path ? [path] : [],
+      tail: many || lineRange(input), files: isWholePath(path) ? [path] : [],
     }, parsed, "文件");
   }
   if (kind === "search") {

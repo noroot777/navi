@@ -53,17 +53,27 @@ const stripAnsi = (s: string) => s.replace(ANSI, "");
 
 // 跟 claude 的 shortJson 同一个上限:前端按参数挑「读了哪个文件、跑了哪条命令」。
 //
-// 超长时**不能**把整串 JSON 从尾巴上截:写文件的 `Content`、改文件的 `OldString` 常常
-// 排在 `Path` 前面,一刀下去路径没了,剩下的半截 JSON 也解析不回来 —— 执行过程里就只剩
-// 「改」,或者干脆把一截代码当成文件名。所以先收短最长的那几个字符串值,路径、命令、
-// 工具名这类短字段原样留着,JSON 始终完整;收到底还放不下(成百上千项的数组)才整串截。
+// 超长时收短的只能是正文,**文件身份(路径)一个字都不能动**:前端拿路径说「改了哪个文件」、
+// 按路径数「改了几个文件」,路径被裁成同一截前缀,两个文件就被当成一个(审查第 2 轮:深目录 +
+// 满是换行的正文,路径和正文按同一个长度一起被裁)。所以:
+//   · 路径类字段(键名以 path / file / dir / uri / url / cwd 结尾,任意层级)原样保留;
+//   · 其余字符串逐级收短,量的是转义后的长度(满是换行的正文转义后翻倍);
+//   · 收到底还放不下(成百上千项的数组)才整串截 —— 截出来的半截 JSON 前端只认引号闭合的
+//     完整字段,路径要么完整、要么认不出,不会是一截前缀。
 const MAX_DETAIL = 1500;
-const MIN_VALUE = 40;
-const clipStrings = (value: unknown, cap: number): unknown => {
-  if (typeof value === "string") return value.length > cap ? `${value.slice(0, cap)}…` : value;
-  if (Array.isArray(value)) return value.map((item) => clipStrings(item, cap));
+const MIN_VALUE = 16;
+const isIdentityKey = (key: string) => /(path|file|dir|directory|uri|url|cwd)s?$/.test(key.toLowerCase().replace(/[^a-z]/g, ""));
+const clipBodies = (value: unknown, cap: number, key = ""): unknown => {
+  if (typeof value === "string") {
+    if (isIdentityKey(key) || JSON.stringify(value).length <= cap) return value;
+    let end = cap;
+    while (end > 0 && JSON.stringify(value.slice(0, end)).length > cap) end = Math.floor(end / 2);
+    return `${value.slice(0, end)}…`;
+  }
+  // 数组里的元素归属于数组那个键:`Paths: [...]` 里的每一项都是路径。
+  if (Array.isArray(value)) return value.map((item) => clipBodies(item, cap, key));
   if (value && typeof value === "object")
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clipStrings(item, cap)]));
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clipBodies(item, cap, name)]));
   return value;
 };
 const detailOf = (params: unknown): string | undefined => {
@@ -72,7 +82,7 @@ const detailOf = (params: unknown): string | undefined => {
   try {
     s = JSON.stringify(params) ?? "";
     for (let cap = MAX_DETAIL; s.length > MAX_DETAIL && cap >= MIN_VALUE; cap = Math.floor(cap / 2))
-      s = JSON.stringify(clipStrings(params, cap)) ?? "";
+      s = JSON.stringify(clipBodies(params, cap)) ?? "";
   } catch {
     return undefined;
   }

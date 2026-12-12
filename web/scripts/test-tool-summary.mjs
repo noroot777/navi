@@ -122,11 +122,17 @@ const brokenEdit = tool("edit_file", `{"OldString":"${"z".repeat(290)}…`);
 assert.deepEqual([describeTool(brokenWrite).object, describeTool(brokenWrite).files, describeTool(brokenWrite).tail], ["", [], "参数被截断"]);
 assert.deepEqual([describeTool(brokenEdit).object, describeTool(brokenEdit).files], ["", []]);
 assert.ok(describeTool(brokenEdit).raw?.startsWith(`{"OldString"`), "原文仍可点开看");
+// 计数只数认得出的路径;认不出的说不准是不是同一个文件,不猜个数,并进「另有 N 步」(审查第 2 轮)。
 assert.equal(
   pastSummary([brokenWrite, brokenEdit, tool("edit_file", JSON.stringify({ Path: "/repo/a.ts" })), tool("edit_file", JSON.stringify({ Path: "/repo/a.ts" }))]),
-  "改了 3 个文件",
-  "认得出的同一文件去重,认不出的每步各算一个",
+  "改了 1 个文件，另有 2 步",
+  "认得出的同一文件去重,认不出的不算进文件数",
 );
+assert.equal(pastSummary([brokenWrite, brokenEdit]), "做了 2 步");
+// 被收短过的路径(以「…」收尾)不能当文件身份:两个不同文件裁成同一截前缀会被数成一个。
+const clippedA = tool("edit_file", JSON.stringify({ Path: "/repo/nested/nested/al…" }));
+assert.deepEqual(describeTool(clippedA).files, []);
+assert.equal(pastSummary([clippedA, clippedA, tool("edit_file", JSON.stringify({ Path: "/repo/b.ts" }))]), "改了 1 个文件，另有 2 步");
 // shell 的 `{ …; }` 不是 JSON,照旧当命令。
 assert.equal(describeTool(tool("exec", "{ ls; pwd; }")).object, "{ ls; pwd; }");
 
