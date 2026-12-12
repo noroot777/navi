@@ -19,15 +19,21 @@ try {
     { id: "profile-codex", name: "codex@local", type: "codex", isDefault: true },
     { id: "profile-claude", name: "claude@local", type: "claude", isDefault: true },
   ];
-  const fixture = async (query = "") => {
+  const fixture = async (query = "", codex = {}, providers = []) => {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     await page.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
+      // 让 dom-stage 的事件流保持连接。返回 JSON 会触发断线，取消验证面板的 actions 首读。
+      if (path === "/api/events") return route.continue();
       return route.fulfill({
         status: 200,
         contentType: "application/json",
         // `@` 同时会搜文件：答成兜底的 `[]` 页面那边会抛错、菜单重画，跟点选项那一下赌先后。
-        body: path.endsWith("/agents") ? JSON.stringify(PROFILES) : path.endsWith("/file-search") ? '{"hits":[],"more":false}' : "[]",
+        body: path.endsWith("/agents") ? JSON.stringify([{ ...PROFILES[0], ...codex }, PROFILES[1]])
+          : path.endsWith("/llm-providers") ? JSON.stringify(providers)
+          : path.endsWith("/actions") ? JSON.stringify({ taskId: "task-standing", boot: "test", seq: 1, verify: { ok: true } })
+          : path.endsWith("/review") ? '{"reviewRequested":false,"rounds":[]}'
+          : path.endsWith("/file-search") ? '{"hits":[],"more":false}' : "[]",
       });
     });
     await page.goto(`${web.origin}/scripts/fixtures/reply-standing-executor.html${query}`);
@@ -159,6 +165,45 @@ try {
     // 胶囊退回任务真实字段，不拿一份没写成的乐观值糊着；正文原样留着可以重发。
     assert.match(await agentTrigger.getAttribute("aria-label") ?? "", /智能体：codex/);
     assert.equal(await page.getByRole("textbox", { name: "回复任务" }).inputValue(), "失败后不该发");
+    await page.close();
+  }
+
+  const astra = "gpt-6.3-astra";
+  for (const relay of [false, true]) {
+    const page = relay
+      ? await fixture("?review", { providerId: "relay" }, [{
+          id: "relay", name: "relay", protocol: "openai", model: astra,
+          modelListMode: "pinned", pinnedModels: ["gpt-6-astra"],
+        }])
+      : await fixture("?review", { model: astra });
+    await page.getByRole("button", { name: /^模型：gpt-6\.3-astra/ }).waitFor();
+    await page.getByRole("button", { name: /^智能水平：/ }).click();
+    await page.getByRole("option", { name: /∞ 持续/ }).click();
+    await page.getByText("task:codex|model=-|effort=persistent", { exact: true }).waitFor();
+    const review = page.getByRole("button", { name: "验一轮", exact: true });
+    await review.click();
+    const picker = page.getByRole("group", { name: "验证执行器与模型" });
+    await picker.getByRole("button", { name: /^模型：gpt-6\.3-astra/ }).waitFor();
+    await picker.getByRole("button", { name: /^智能水平：∞ 持续；/ }).click();
+    assert.ok(await page.getByRole("option", { name: /∞ 持续/, selected: true }).isVisible());
+    await page.keyboard.press("Escape");
+    await review.click();
+    await page.getByRole("button", { name: /^模型：/ }).click();
+    await page.getByRole("option", { name: /^gpt-6-astra/ }).click();
+    await page.getByText("task:codex|model=gpt-6-astra|effort=-", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("option", { name: /∞ 持续/ }).count(), 0);
+    await page.close();
+  }
+  {
+    const page = await fixture("", { model: astra, reasoningEffort: "persistent" });
+    await page.getByRole("button", { name: /^模型：gpt-6\.3-astra/ }).click();
+    await page.getByRole("option", { name: /^gpt-6-astra/ }).click();
+    await page.getByText(/不支持执行器默认的 ∞ 持续/).waitFor();
+    assert.equal(await page.getByText(/点此清除/).count(), 0);
+    assert.ok(await page.getByRole("option", { name: /^跟随执行器/ }).isDisabled());
+    await page.getByRole("option", { name: "high", exact: true }).click();
+    await page.getByText("task:codex|model=gpt-6-astra|effort=high", { exact: true }).waitFor();
+    assert.equal(await page.locator(".effort-picker-trigger.is-error").count(), 0);
     await page.close();
   }
 

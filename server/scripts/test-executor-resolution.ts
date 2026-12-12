@@ -62,7 +62,7 @@ if (omitted.label !== "codex@default" || omitted.type !== "codex") {
 
 await assert.rejects(
   () => resolveExecutorFor({ type: "codex", model: "gpt-5.5", reasoningEffort: "ultra" }),
-  /gpt-5\.5 不支持思考强度 ultra.*low、medium、high、xhigh/,
+  /gpt-5\.5 不支持智能水平 ultra.*low、medium、high、xhigh/,
   "所有执行入口最终都要在 spawn 前拦住已知非法的模型/强度组合",
 );
 const validModelEffort = await resolveExecutorFor({ type: "codex", model: "gpt-5.6-sol", reasoningEffort: "ultra" });
@@ -226,6 +226,55 @@ assert.equal(await profileDrift("codex-fp", null), null, "没记指纹的老会�
   assert.equal(batched.agentType, "codex", "类型跟着继承来的 profile 走");
   assert.equal(batched.model, "gpt-5.6-sol", "同一个执行器 → defaults.model 要继承下来");
   assert.equal(batched.reasoningEffort, "xhigh", "同一个执行器 → defaults.reasoningEffort 要继承下来");
+}
+
+// 供应商默认模型只参与解析；保存档位不能把任务和执行器的「跟随」固化成模型覆盖。
+{
+  const { Hono } = await import("hono");
+  const { mountAgentRoutes } = await import("../src/agent-routes.js");
+  const { mountTaskRoutes } = await import("../src/task-routes.js");
+  const { llmProviders, tasks } = await import("../src/db/schema.js");
+  const api = new Hono();
+  mountAgentRoutes(api);
+  mountTaskRoutes(api);
+  const write = async (url: string, body: object, status = 200) => {
+    const response = await api.request(url, {
+      method: url === "/agents" ? "POST" : "PATCH",
+      headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    const result = await response.json() as { id: string; model?: string | null; reasoningEffort?: string | null };
+    assert.equal(response.status, status, JSON.stringify(result));
+    return result;
+  };
+  const at = new Date().toISOString();
+  const astra = "gpt-6.3-astra";
+  const persistent = { reasoningEffort: "persistent" };
+  await db.insert(llmProviders).values({
+    id: "relay", name: "relay", baseUrl: "http://127.0.0.1:1", apiKey: "fixture", model: astra, createdAt: at,
+  });
+  const profile = await write("/agents", {
+    name: "codex@relay", type: "codex", providerId: "relay", model: "", ...persistent,
+  }, 201);
+  assert.equal(profile.model, undefined);
+  assert.equal(profile.reasoningEffort, "persistent");
+  const url = "/agents/" + profile.id;
+  assert.equal((await write(url, { model: "gpt-6-astra" })).reasoningEffort, undefined);
+  await write(url, persistent, 400);
+  assert.equal((await write(url, { model: null, ...persistent })).reasoningEffort, "persistent");
+  const executor = await resolveExecutorFor({ executorId: profile.id });
+  assert.equal(executor.model, astra);
+  assert.equal(executor.reasoningEffort, "persistent");
+  await write(url, { reasoningEffort: null });
+  await db.insert(tasks).values({
+    id: "relay-task", projectId: "p-team", title: "relay", agentType: "codex", executorId: profile.id,
+    createdAt: at, updatedAt: at,
+  });
+  const task = await write("/tasks/relay-task", persistent);
+  assert.equal(task.model, null);
+  assert.equal(task.reasoningEffort, "persistent");
+  assert.equal((await write("/tasks/relay-task", { model: "gpt-6-astra" })).reasoningEffort, null);
+  await write("/tasks/relay-task", persistent, 400);
+  assert.equal((await write("/tasks/relay-task", { model: null, ...persistent })).reasoningEffort, "persistent");
 }
 
 console.log("executor resolution tests passed");

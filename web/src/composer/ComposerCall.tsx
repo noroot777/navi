@@ -6,7 +6,7 @@
 // 拿它删人就把安排删了（新建框第 2、3 轮审查）。
 import type { AgentExecutorProfile, AgentType } from "@navi/shared";
 import type { DraftHandle } from "../lib/DraftStore.tsx";
-import { executorRunSummary, registeredAgentTypes } from "../lib/agentAvailability.ts";
+import { registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { RunTargetPicker } from "../components/RunTargetPicker.tsx";
 import { CallCancelKey, ReplyCallDock } from "../task-detail/ReplyCallDock.tsx";
 import { DiscussCapsule } from "../task-detail/ReplyDiscussSegments.tsx";
@@ -45,17 +45,15 @@ export function ComposerCallCapsule({ calling, host, profiles, disabled, onCance
   const { call, callable } = calling;
   if (!call) return null;
   const { target } = call;
-  const summary = executorRunSummary({ agentType: target.agent, executorId: target.executorId }, profiles,
-    { model: target.model, effort: target.reasoningEffort });
   const types = callable.length ? callable : [target.agent];
   return <>
     {call.verb === "discuss"
       ? <DiscussCapsule call={call} types={types} profiles={profiles} ownAgent={host} disabled={disabled}
-        model={summary.model} effort={summary.effort ?? ""} onToggle={calling.togglePerson} onRounds={calling.setRounds}
+        model={target.model} effort={target.reasoningEffort ?? ""} onToggle={calling.togglePerson} onRounds={calling.setRounds}
         onCommit={calling.commitTarget} onEffortChange={calling.commitEffort} />
       : <RunTargetPicker label={`叫来的智能体：${target.agent}`} types={types} profiles={profiles}
-        selection={{ agentType: target.agent, executorId: target.executorId }} model={summary.model}
-        effort={summary.effort ?? ""} variant="chip" highlight disabled={disabled}
+        selection={{ agentType: target.agent, executorId: target.executorId }} model={target.model}
+        effort={target.reasoningEffort ?? ""} variant="chip" highlight disabled={disabled}
         onCommit={calling.commitTarget} onEffortChange={calling.commitEffort} />}
     <CallCancelKey agent={target.agent} onCancel={onCancel} />
   </>;

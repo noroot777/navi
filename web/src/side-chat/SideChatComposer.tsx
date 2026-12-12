@@ -8,7 +8,7 @@ import { RunTargetPicker } from "../components/RunTargetPicker.tsx";
 import { InspButton, InspNote, InspTool } from "../inspector/parts.tsx";
 import { ChatContextNotice } from "../chat/ChatContextNotice.tsx";
 import { AttachmentPicker, UploadAttachmentList, useAttachments } from "../task-detail/Attachments.tsx";
-import { executorRunSummary, isExecutorPickable, registeredAgentTypes } from "../lib/agentAvailability.ts";
+import { isExecutorPickable, registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
 import { useSendKeyLabels } from "../lib/useComposerSendKey.ts";
 import { useSideChatMember } from "./useSideChatMember.ts";
@@ -26,7 +26,6 @@ export function SideChatComposer({ task, chat }: { task: Task; chat: SideChatSta
   const types = registeredAgentTypes(connection.profiles);
   const member = chat.room?.members[0] ?? connection.member;
   const valid = !!member && connection.ready && !connection.error && isExecutorPickable(member, types, connection.profiles);
-  const run = member ? executorRunSummary(member, connection.profiles, { model: member.model, effort: member.reasoningEffort }) : null;
   const changeMember = (next: ChatMember) => {
     if (chat.room) void chat.saveMember(next);
     else connection.choose(next);
@@ -69,7 +68,7 @@ export function SideChatComposer({ task, chat }: { task: Task; chat: SideChatSta
         {/* 「谁来答」那颗三段胶囊就放在输入框里：它是每次发送前都可能要看一眼的东西，
             单开一条横栏在侧栏这点宽度里太贵。 */}
         <RunTargetPicker label="侧聊执行器" variant="chip" types={types} profiles={connection.profiles} knownProfiles={connection.profiles} selection={member ?? null}
-          fallbackType={task.agentType} model={run?.model ?? null} effort={member?.reasoningEffort ?? ""}
+          fallbackType={task.agentType} model={member?.model ?? null} effort={member?.reasoningEffort ?? ""}
           disabled={!connection.ready || !chat.loaded || chat.busy || chat.sending || (!!chat.room && !chat.snapshot)} emptyText={connection.ready ? "暂无可用执行器" : "正在读取执行器…"}
           onCommit={(next) => {
             if (!member) return;

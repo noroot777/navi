@@ -5,7 +5,6 @@
 import type { AgentExecutorProfile, AgentType, Task } from "@navi/shared";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
 import { RunTargetPicker } from "../components/RunTargetPicker.tsx";
-import { executorRunSummary } from "../lib/agentAvailability.ts";
 import { useOrderedSave } from "./useOrderedSave.ts";
 
 const sameTarget = (a: DispatchRunTarget | null, b: DispatchRunTarget | null) =>
@@ -46,8 +45,6 @@ export function DispatchDefaultRow({ value, here, types, profiles, disabled, onC
   const shown = value ?? here;
   const executorId = shown.executorId
     ?? profiles.find((profile) => profile.type === shown.agentType && profile.isDefault)?.id ?? null;
-  const summary = executorRunSummary({ agentType: shown.agentType, executorId }, profiles,
-    { model: shown.model, effort: shown.reasoningEffort });
   return (
     <div className="dispatch-default-row" role="group" aria-label="派出去的活交给谁">
       <span aria-hidden="true">派出去的活</span>
@@ -58,8 +55,8 @@ export function DispatchDefaultRow({ value, here, types, profiles, disabled, onC
         types={types}
         profiles={profiles}
         selection={{ agentType: shown.agentType, executorId }}
-        model={summary.model ?? null}
-        effort={summary.effort ?? ""}
+        model={shown.model ?? null}
+        effort={shown.reasoningEffort ?? ""}
         variant="chip"
         highlight={!!value}
         disabled={disabled}

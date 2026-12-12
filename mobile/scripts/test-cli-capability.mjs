@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { fetchCliCapability, peekCliCapability, resetCliCapabilityCache } from "../src/lib/cliCapability.ts";
 import { isReasoningEffortSupported, reasoningEffortsFor } from "@navi/shared/cli-presets";
+import { effectiveModel, selectedExecutorProfile } from "@navi/shared/executors";
 
 const MODEL = "anthropic/claude-opus-4-8";
 // server 那边真实返回过的形状(CLI 原话经 `cachedModelEfforts` 端出来)。
@@ -49,6 +50,23 @@ async function mount(api, { type, provider = false }) {
   if (provider) return undefined;
   const cap = await fetchCliCapability(type, api.fetch);
   return cap?.efforts;
+}
+
+{
+  resetCliCapabilityCache();
+  const astra = "gpt-6.3-astra";
+  const api = tracker({ codex: async () => [{ ...CATALOG.codex[0], modelEffortsIncomplete: true }] });
+  await mount(api, { type: "codex" });
+  assert.equal(peekCliCapability("codex"), undefined, "补查失败的目录不应一直留在手机上");
+  const selection = { agentType: "codex", executorId: null };
+  const profile = selectedExecutorProfile(selection, [
+    { id: "first", type: "codex", providerId: "relay", model: "", isDefault: false },
+    { id: "second", type: "codex", model: "gpt-6-astra", isDefault: false },
+  ]);
+  assert.equal(profile.id, "first");
+  const efforts = await mount(api, { type: "codex", provider: !!profile.providerId });
+  assert.ok(isReasoningEffortSupported("codex", effectiveModel("", profile.model, astra), "persistent", efforts));
+  assert.equal(isReasoningEffortSupported("codex", effectiveModel("gpt-6-astra", profile.model, astra), "persistent", efforts), false);
 }
 
 // ── ① 挂载即取:不碰任何模型选择器 ─────────────────────────────────────────

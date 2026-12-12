@@ -15,7 +15,9 @@ import {
   SINGLE_REPLY_PIN,
   useReplyHeight,
 } from "./ReplyResizeHandle.tsx";
-import { executorRunSummary, registeredAgentTypes } from "../lib/agentAvailability.ts";
+import { normalizeReasoningEffort } from "@navi/shared/cli-presets";
+import { useCliModelCatalog } from "../lib/cliModelCatalog.ts";
+import { executorProfileFor, registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { useReplyLayout } from "./useReplyLayout.ts";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
 import { AttachmentPicker, UploadAttachmentList, uploadingLabel, useAttachments } from "./Attachments.tsx";
@@ -251,19 +253,12 @@ export function ReplyBox({
   // 没召唤就是任务自己的常设配置（executorId 为空时按类型默认执行器降级，与服务端
   // resolveExecutorFor 同一条口径）。
   const activeAgent = (target?.agent ?? standing.config.agentType) as AgentType;
-  const activeExecutorId = (target ? target.executorId : standing.config.executorId)
-    ?? profiles.find((profile) => profile.type === activeAgent && profile.isDefault)?.id
-    ?? null;
-  const summary = executorRunSummary(
-    { agentType: activeAgent, executorId: activeExecutorId },
-    profiles,
-    {
-      model: target ? target.model : standing.config.model,
-      effort: target ? target.reasoningEffort : standing.config.reasoningEffort,
-    },
-  );
-  const activeModel = summary.model;
-  const activeEffort = summary.effort;
+  const active = target ?? standing.config;
+  const profile = executorProfileFor({ agentType: activeAgent, executorId: active.executorId }, profiles);
+  const activeExecutorId = active.executorId ?? profile?.id ?? null;
+  const activeModel = active.model;
+  const activeEffort = active.reasoningEffort;
+  const { catalog } = useCliModelCatalog(activeAgent === "codex" && !profile?.providerId ? activeAgent : null);
   // 胶囊上写着谁,这一回合就该由谁跑——横幅在会话行落库前先照抄这个名字,
   // 免得它去报任务的常设执行器(@grok 干活时报 codex 就是这么来的)。
   const activeExecutorLabel = profiles.find((profile) => profile.id === activeExecutorId)?.name
@@ -321,11 +316,16 @@ export function ReplyBox({
       { agentType: next.agent, executorId: next.executorId },
       { agentType: activeAgent, executorId: activeExecutorId },
     );
+    // 常设配置整份乐观写回。换模型时先按新模型校验旧覆盖，避免把失效档位当作用户刚选的值。
+    const previous = standing.config.reasoningEffort;
+    const kept = next.agent === "codex" && next.model && next.model !== standing.config.model
+      ? normalizeReasoningEffort(next.agent, next.model, previous, profile?.providerId ? undefined : catalog?.modelEfforts)
+      : previous;
     standing.commit({
       agentType: next.agent,
       executorId: next.executorId,
       model: next.model,
-      reasoningEffort: changed ? null : standing.config.reasoningEffort,
+      reasoningEffort: changed ? null : kept,
     });
     textareaRef.current?.focus();
   };

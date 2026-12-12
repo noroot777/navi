@@ -2,8 +2,8 @@ import type { AgentType, Task, TaskStatus } from "@navi/shared";
 import { AGENT_TYPES, isUserSettableStatus } from "@navi/shared";
 import { CliCommandValidationError } from "@navi/shared/cli-commands";
 import { legacyModeRefusal } from "@navi/shared/legacy-modes";
-import { isReasoningEffortSupported, normalizeReasoningEffort, reasoningEffortsFor } from "@navi/shared/cli-presets";
-import { inheritExecutorOverrides, sameExecutor } from "@navi/shared/executors";
+import { isReasoningEffortSupported, normalizeReasoningEffort, reasoningEffortLabel, reasoningEffortsFor } from "@navi/shared/cli-presets";
+import { effectiveModel, inheritExecutorOverrides, sameExecutor, selectedExecutorProfile } from "@navi/shared/executors";
 import { normalizeWorkflowDef } from "@navi/shared/workflow";
 import { PRESET_CONVERSION_CLOSED, TASK_MODES, createWorkflowMode, workflowModeMisfit } from "@navi/shared/free-workflow";
 import { and, asc, eq, sql, type SQL } from "drizzle-orm";
@@ -506,14 +506,10 @@ api.patch("/tasks/:id", async (c) => {
   const executorChanged = !sameExecutor(beforeExecutor, afterExecutor);
   const finalType = afterExecutor.agentType;
   // 胶囊可以直接给执行器自带的 Astra 选「持续」。校验用实际模型，存储仍保留跟随关系。
-  const inheritedModel = () => {
-    const profiles = scope.rows.filter((row) => row.type === finalType);
-    return (profiles.find((row) => row.id === afterExecutor.executorId)
-      ?? profiles.find((row) => row.isDefault) ?? profiles[0])?.model;
-  };
-  const effortModel = patchedOverrides.model ?? (finalType === "codex" ? inheritedModel() : null);
+  const profile = selectedExecutorProfile(afterExecutor, scope.rows);
+  const effortModel = effectiveModel(patchedOverrides.model, profile?.model, profile?.providerModel);
   // 同 routes.ts:用已探到的 CLI 原话,没有就按内置规则判。
-  const finalEfforts = finalType ? cachedModelEfforts(finalType) : undefined;
+  const finalEfforts = finalType ? cachedModelEfforts(finalType, profile?.providerId) : undefined;
   const normalizedEffort = finalType
     ? normalizeReasoningEffort(finalType, effortModel, patchedOverrides.reasoningEffort, finalEfforts)
     : patchedOverrides.reasoningEffort;
@@ -525,7 +521,7 @@ api.patch("/tasks/:id", async (c) => {
   ) {
     const allowed = reasoningEffortsFor(finalType, effortModel, finalEfforts);
     return c.json({
-      error: `${finalType} 模型 ${effortModel ?? "（跟随执行器）"} 不支持智能水平 ${b.reasoningEffort}`,
+      error: `${finalType} 模型 ${effortModel ?? "（跟随执行器）"} 不支持智能水平 ${reasoningEffortLabel(b.reasoningEffort)}`,
       allowedReasoningEfforts: allowed,
     }, 400);
   }

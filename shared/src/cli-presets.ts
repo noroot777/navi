@@ -77,6 +77,8 @@ export interface CliModelCatalog {
    * 整个字段缺省 = 这家 CLI 没有可问的档位来源(grok / gemini 等),一切照旧。
    */
   modelEfforts?: ModelEffortMap;
+  /** 实时清单可用，补查本机能力暂时失败。 */
+  modelEffortsIncomplete?: boolean;
 }
 
 /**

@@ -61,7 +61,7 @@ onHostCliPolicyChange(() => {
 
 function degraded(catalog: CliModelCatalog): boolean {
   // 没有清单命令的 CLI 本来就只有快照,那不是失败,别去重试。
-  return catalog.source === "preset" && catalog.probeSupported;
+  return !!catalog.modelEffortsIncomplete || (catalog.source === "preset" && catalog.probeSupported);
 }
 
 function shouldFetch(type: AgentType): boolean {

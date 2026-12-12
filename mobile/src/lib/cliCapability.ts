@@ -60,7 +60,7 @@ export function fetchCliCapability(
         models: [...entry.models],
         ...(entry.modelEfforts ? { efforts: entry.modelEfforts } : {}),
       };
-      cache.set(type, next);
+      if (!entry.modelEffortsIncomplete) cache.set(type, next);
       return next;
     })
     .catch(() => null)

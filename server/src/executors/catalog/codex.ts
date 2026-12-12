@@ -1,7 +1,7 @@
 import { CodexExecutor } from "../codex.js";
 import { resumeInner } from "../spawn.js";
 import { codexRelay } from "../codex-provider.js";
-import { CODEX_ASTRA_63, modelEffortKey } from "@navi/shared/cli-presets";
+import { modelEffortKey } from "@navi/shared/cli-presets";
 import type { CliSpec } from "./types.js";
 
 // `codex debug models` 的输出(0.153.4 实测):一整个 JSON,`{"models":[{slug,display_name,
@@ -99,16 +99,20 @@ function parseCodexEfforts(raw: unknown): readonly string[] | null {
 // persistent。只补这项本机能力，保留账号可见模型、顺序、其它档位和显式空集。
 export async function supplementCodexPersistent(
   efforts: Record<string, readonly string[]> | undefined, readBundled: () => Promise<string>,
-): Promise<void> {
-  const levels = efforts?.[CODEX_ASTRA_63];
-  if (!efforts || !levels?.length || levels.includes("persistent")) return;
+): Promise<boolean> {
+  if (!efforts || !Object.values(efforts).some((levels) => levels.length && !levels.includes("persistent"))) return true;
   try {
-    const stdout = await readBundled();
-    if (parseCodexModels(stdout).modelEfforts?.[CODEX_ASTRA_63]?.includes("persistent")) {
-      efforts[CODEX_ASTRA_63] = [...levels, "persistent"];
+    const bundled = parseCodexModels(await readBundled()).modelEfforts;
+    if (!bundled) return false;
+    for (const [model, levels] of Object.entries(efforts)) {
+      if (levels.length && !levels.includes("persistent") && bundled[model]?.includes("persistent")) {
+        efforts[model] = [...levels, "persistent"];
+      }
     }
-  } catch {
-    // 旧 CLI 没有 --bundled，仍可使用刚拿到的实时档位。
+    return true;
+  } catch (error) {
+    // 旧版不认识 --bundled，重复探测无益。瞬时失败则让这份清单提前过期。
+    return /(?:unknown|unexpected|unrecognized) (?:argument|option|flag).*--bundled/i.test(String(error));
   }
 }
 

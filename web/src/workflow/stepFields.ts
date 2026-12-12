@@ -4,6 +4,7 @@
 //
 // executor / model / effort 三种类型交给组件用现成控件渲染（复用 composer 那套
 // 执行器选择），其余都是纯枚举/文本，规格表自己就描述完了。
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import type { StepKind, WorkflowStep } from "@navi/shared/workflow";
 import {
   ACCEPT_CLEAN, ACCEPT_CLEAN_LABELS, ACCEPT_STRATEGY, ACCEPT_STRATEGY_LABELS,
@@ -128,7 +129,7 @@ export function fieldChip(
   }
   // model / effort：只有显式指定了才值得占一颗 chip
   const text = typeof value === "string" ? value.trim() : "";
-  return text ? { key: spec.key, text, warn: false } : null;
+  return text ? { key: spec.key, text: spec.type === "effort" ? reasoningEffortLabel(text) : text, warn: false } : null;
 }
 
 export function stepChips(

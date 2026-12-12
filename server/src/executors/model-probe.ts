@@ -172,14 +172,12 @@ async function probe(type: AgentType, settings?: AppSettings): Promise<CliModelC
       maxBuffer: 4 * 1024 * 1024,
     });
     const parsed = spec.models.parse(stdout, stderr);
-    if (type === "codex") {
-      await supplementCodexPersistent(parsed.modelEfforts, async () => {
-        const bundled = await exec(found.path, ["debug", "models", "--bundled"], {
-          timeout: 2_000, maxBuffer: 4 * 1024 * 1024,
-        });
-        return bundled.stdout;
+    const complete = type !== "codex" || await supplementCodexPersistent(parsed.modelEfforts, async () => {
+      const bundled = await exec(found.path, ["debug", "models", "--bundled"], {
+        timeout: DEFAULT_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024,
       });
-    }
+      return bundled.stdout;
+    });
     const models = normalizeModelList(parsed.models, parsed.defaultModel ?? null);
     // 命令跑通但一个都没解析出来 = 没登录或输出格式变了。降级到快照并说清楚,
     // 因为空下拉框会被当成「这个 CLI 没有模型」,那是最难查的一种假象。
@@ -195,6 +193,7 @@ async function probe(type: AgentType, settings?: AppSettings): Promise<CliModelC
       models,
       defaultModel: parsed.defaultModel?.trim() || null,
       source: "probe",
+      ...(!complete ? { modelEffortsIncomplete: true } : {}),
       probedAt: new Date().toISOString(),
       error: null,
       skipped: null,
@@ -219,6 +218,7 @@ const modelProbeOffForTests = (): boolean => readEnv(process.env, "NAVI_TEST_NO_
  * 没有清单命令的 CLI 除外:它永远只有快照,重探不会有新结果,没必要反复问。
  */
 export function catalogTtlMs(catalog: CliModelCatalog, refreshHours = 6): number {
+  if (catalog.modelEffortsIncomplete) return DEGRADED_TTL_MS;
   if (!catalog.probeSupported) return TTL_MS;
   if (catalog.source === "docs") return refreshHours * 60 * 60 * 1000;
   return catalog.source === "probe" ? TTL_MS : DEGRADED_TTL_MS;
@@ -316,7 +316,8 @@ export function modelCatalogs(types?: AgentType[], force = false): Promise<CliMo
  * 路径。镜像在设置写入时被立刻回填(`invalidateInstanceCache`),而且只用在降级方向 ——
  * 万一落后一拍,后果是多退回一次规则表,不会反过来把隔离状态弄丢。
  */
-export function cachedModelEfforts(type: AgentType): ModelEffortMap | undefined {
+export function cachedModelEfforts(type: AgentType, providerId?: string | null): ModelEffortMap | undefined {
+  if (type === "codex" && providerId) return undefined;
   if (isHostCliIsolatedSync()) return undefined;
   return cache.get(type)?.catalog.modelEfforts;
 }

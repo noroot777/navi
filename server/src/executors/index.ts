@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { AgentType } from "@navi/shared";
-import { isReasoningEffortSupported, resolveReasoningEfforts } from "@navi/shared/cli-presets";
+import { isReasoningEffortSupported, reasoningEffortLabel, resolveReasoningEfforts } from "@navi/shared/cli-presets";
+import { effectiveModel } from "@navi/shared/executors";
 import { readCliConfigOverrides } from "@navi/shared/cli-overrides";
 import { db } from "../db/index.js";
 import { agents, llmProviders } from "../db/schema.js";
@@ -154,12 +155,12 @@ async function build(
   overrides: ExecutorOverrides = {},
 ): Promise<AgentExecutor> {
   const relay = profile ? await loadRelay(profile.providerId) : undefined;
-  const model = overrides.model || profile?.model || relay?.defaultModel || undefined;
+  const model = effectiveModel(overrides.model, profile?.model, relay?.defaultModel) ?? undefined;
   const reasoningEffort = overrides.reasoningEffort || profile?.reasoningEffort || undefined;
   // 档位能力优先用**已探到的** CLI 原话(见 cachedModelEfforts:不触发探测,拿不到就
   // 退回规则表)。报错文案带上来源,因为「谁说这个组合不行」直接决定用户下一步怎么办:
   // 是改配置,还是去查 navi 的规则表写错了。
-  const probed = cachedModelEfforts(type);
+  const probed = cachedModelEfforts(type, profile?.providerId);
   if (!isReasoningEffortSupported(type, model, reasoningEffort, probed)) {
     const resolution = resolveReasoningEfforts(type, model, probed);
     if (type === "kimi" && resolution.source === "cli-fallback") {
@@ -171,8 +172,8 @@ async function build(
         ? `Navi 内置规则 ${resolution.ruleId}`
         : `${type} 的档位并集`;
     throw new Error(
-      `${type} 模型 ${model ?? "（跟随 CLI）"} 不支持思考强度 ${reasoningEffort}`
-      + (resolution.efforts.length ? `；可选：${resolution.efforts.join("、")}` : "；该模型没有独立思考强度档位")
+      `${type} 模型 ${model ?? "（跟随 CLI）"} 不支持${type === "codex" ? "智能水平" : "思考强度"} ${reasoningEffortLabel(reasoningEffort ?? "")}`
+      + (resolution.efforts.length ? `；可选：${resolution.efforts.map(reasoningEffortLabel).join("、")}` : "；该模型没有独立智能水平档位")
       + `（依据：${source}）`,
     );
   }

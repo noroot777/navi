@@ -15,6 +15,18 @@ export type ExecutorRef = {
   agentType?: AgentType | null;
 };
 
+export function effectiveModel(override?: string | null, profile?: string | null, provider?: string | null) {
+  return override?.trim() || profile?.trim() || provider?.trim() || null;
+}
+
+export function selectedExecutorProfile<T extends { id: string; type: string; isDefault: boolean }>(
+  selection: ExecutorRef, profiles: readonly T[],
+): T | undefined {
+  return profiles.find((row) => row.id === selection.executorId)
+    ?? profiles.find((row) => row.type === selection.agentType && row.isDefault)
+    ?? profiles.find((row) => row.type === selection.agentType);
+}
+
 // 两个选择是不是「同一个执行器」。粒度：解析后的 executorId 相同；两边都没有具体
 // profile 时才退回比 agentType（都为空 = 都跟随该类型的当前默认执行器，算同一个）。
 // 注意粒度不能放宽成「只比 agentType」：claude@官方 换成 claude@公司自建 是同类型

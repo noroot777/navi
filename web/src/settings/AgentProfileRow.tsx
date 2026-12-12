@@ -4,6 +4,7 @@ import { hasCliConfigOverrides, cliSpeedOverrideConflict } from "@navi/shared/cl
 import { Star } from "@phosphor-icons/react";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { Select, type SelectOption } from "../components/Select.tsx";
+import { effectiveModel } from "@navi/shared/executors";
 import { EffortPicker } from "../components/EffortPicker.tsx";
 import { api } from "../lib/api.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
@@ -190,7 +191,8 @@ export function AgentProfileRow({
         <div className="agent-profile-cell" role="cell">
           <EffortPicker
             type={profile.type}
-            model={profile.model ?? null}
+            model={effectiveModel(null, profile.model, provider?.model)}
+            providerId={provider?.id}
             value={profile.reasoningEffort ?? ""}
             disabled={busy}
             label={`${profile.name} 的智能水平`}

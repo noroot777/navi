@@ -4,6 +4,7 @@
 //   · 处理完那一下留在问答记录里的两段：用户答的那一句（`launchBubble`）和交给智能体的清单（`launchReply`）。
 // 处理完是哪一笔、怎么跟建任务同一笔提交，在 dispatch-suggestion-resolve.ts；done 欠下的那一下收尾怎么还，在
 // dispatch-suggestion-settle.ts。
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import { dispatchDefaultTarget, parseDispatchTarget, sameDispatchTarget, type DispatchRunTarget } from "@navi/shared/dispatch-target";
 import {
   DISPATCH_LAUNCH_REPLY_LEAD, DISPATCH_ORDER_LABEL, type DispatchOrder, type StoredSuggestion,
@@ -28,7 +29,7 @@ export async function targetLabeler(): Promise<TargetLabel> {
     const name = profiles.find((profile) => profile.id === target.executorId)?.name
       ?? profiles.find((profile) => profile.type === target.agentType && profile.isDefault)?.name
       ?? target.agentType;
-    return [name, target.model, target.reasoningEffort].filter(Boolean).join(" · ");
+    return [name, target.model, reasoningEffortLabel(target.reasoningEffort ?? "")].filter(Boolean).join(" · ");
   };
 }
 

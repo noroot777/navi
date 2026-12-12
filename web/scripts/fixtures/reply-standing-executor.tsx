@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Task } from "@navi/shared";
 import { ReplyBox } from "../../src/task-detail/ReplyBox.tsx";
+import { TaskReviewInspector } from "../../src/task-detail/TaskReviewInspector.tsx";
 import { DraftProvider } from "../../src/lib/DraftStore.tsx";
 import "../../src/styles/global.css";
 
@@ -58,7 +59,7 @@ function Navi() {
 
   return (
     // 上方留白是给浮层的：@ 选择器锚在输入框上沿往上弹，贴着视口顶会被裁掉。
-    <main style={{ width: 760, margin: "360px auto 40px" }}>
+    <main style={{ width: 760, margin: "0 auto", padding: "360px 0 40px" }}>
       <ReplyBox
         task={task}
         hasConversation
@@ -86,6 +87,10 @@ function Navi() {
         {log.map((line, index) => <li key={`${line}-${index}`}>{line}</li>)}
       </ul>
       <p id="task-config">{`task:${task.agentType}|model=${task.model ?? "-"}|effort=${task.reasoningEffort ?? "-"}`}</p>
+      {params.has("review") && (
+        <TaskReviewInspector task={task} allTasks={[]} onOpenTask={() => {}} onOpenReview={() => {}}
+          onTaskUpdated={setTask} notify={() => {}} />
+      )}
     </main>
   );
 }

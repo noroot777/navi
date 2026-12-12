@@ -236,7 +236,8 @@ assert.deepEqual(
   const bundled = async () => JSON.stringify({ models: [
     { slug: astra, supported_reasoning_levels: [{ effort: "max" }, { effort: "persistent" }] },
   ] });
-  await supplementCodexPersistent(live, async () => { throw new Error("旧版 CLI"); });
+  assert.equal(await supplementCodexPersistent(live, async () => { throw new Error("timeout"); }), false);
+  assert.equal(await supplementCodexPersistent(live, async () => { throw new Error("unexpected argument '--bundled'"); }), true);
   assert.equal(normalizeReasoningEffort("codex", astra, "persistent", live), null);
   await supplementCodexPersistent(live, bundled);
   await supplementCodexPersistent(live, bundled);
@@ -245,6 +246,9 @@ assert.deepEqual(
   const empty = { [astra]: [] };
   await supplementCodexPersistent(empty, bundled);
   assert.deepEqual(reasoningEffortsFor("codex", astra, empty), []);
+  const future = { next: ["low"] };
+  await supplementCodexPersistent(future, async () => (await bundled()).replace(astra, "next"));
+  assert.deepEqual(future.next, ["low", "persistent"]);
 }
 assert.equal(
   normalizeReasoningEffort("codex", "gpt-5.5", "ultra"),

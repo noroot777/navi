@@ -3,7 +3,6 @@ import { sameExecutor } from "@navi/shared/executors";
 import { WarningCircle } from "@phosphor-icons/react";
 import { RunTargetPicker } from "../components/RunTargetPicker.tsx";
 import {
-  executorRunSummary,
   executorValue,
   isExecutorPickable,
   parseExecutorValue,
@@ -75,11 +74,6 @@ export function ExecutorPickerField({
   const profile = selection?.executorId
     ? knownProfiles.find((candidate) => candidate.id === selection.executorId)
     : undefined;
-  const run = executorRunSummary(
-    selection ?? { agentType: fallbackType, executorId: null },
-    knownProfiles,
-    override,
-  );
   const empty = types.length + profiles.length === 0;
   const unavailable = !empty && !!selection && !isExecutorPickable(selection, types, profiles);
 
@@ -94,7 +88,7 @@ export function ExecutorPickerField({
           knownProfiles={knownProfiles}
           selection={selection}
           fallbackType={fallbackType}
-          model={run.model}
+          model={override?.model ?? null}
           effort={override?.effort ?? ""}
           disabled={disabled}
           unsetText={unsetText}

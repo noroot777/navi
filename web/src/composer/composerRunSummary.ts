@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import type { AgentExecutorProfile, LlmProvider } from "@navi/shared";
 import { executorProfileFor, executorRunSummary, type ExecutorSelection } from "../lib/agentAvailability.ts";
 
@@ -18,11 +19,11 @@ export function composerRunSummary(
   const provider = profile?.providerId
     ? providers.find((candidate) => candidate.id === profile.providerId)
     : null;
-  const run = executorRunSummary(target, profiles, { model: target.model, effort: target.reasoningEffort });
+  const run = executorRunSummary(target, profiles, { model: target.model, effort: target.reasoningEffort }, providers);
   return {
     executor: profile?.name || target.agentType,
     provider: profile?.providerId ? provider?.name || profile.providerId : "CLI 官方账号",
-    model: run.model || provider?.model.trim() || defaultModel || "CLI 默认模型",
-    effort: run.effort || "CLI 默认档位",
+    model: run.model || defaultModel || "CLI 默认模型",
+    effort: reasoningEffortLabel(run.effort || "CLI 默认档位"),
   };
 }

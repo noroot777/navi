@@ -1,5 +1,6 @@
 // 自由工作流派审/预约的**输入校验**（从 free-workflow.ts 拆出，纯行数拆分）：
 // 检查类型、复审轮数、附言，以及「这一次换个人/换个模型跑」的执行器覆盖。
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import type { AgentType, FreeReviewCheckMode, FreeReviewExecutorOverride } from "@navi/shared";
 import { AGENT_TYPES } from "@navi/shared";
 import { FREE_REVIEW_CHECK_MODES, MAX_FREE_REVIEW_RETRIES } from "@navi/shared/free-workflow";
@@ -125,7 +126,7 @@ export function reviewRunConfig(
 /** 覆盖的人话形态：「codex · gpt-5.6-sol · high」，跟着有值的段走。 */
 export function overrideLabel(override: FreeReviewExecutorOverride): string {
   return `${override.agentType}${override.model ? ` · ${override.model}` : ""}` +
-    `${override.reasoningEffort ? ` · ${override.reasoningEffort}` : ""}`;
+    `${override.reasoningEffort ? ` · ${reasoningEffortLabel(override.reasoningEffort)}` : ""}`;
 }
 
 /** 时间线里点明「这次跟审查者存的配置不一样」，否则用户只看到审查者名字，读不出跑的是谁。 */

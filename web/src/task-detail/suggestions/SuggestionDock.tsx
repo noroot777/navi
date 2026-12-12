@@ -16,7 +16,6 @@ import { ArrowBendUpRight, CaretDown, X } from "@phosphor-icons/react";
 import { RunTargetPicker } from "../../components/RunTargetPicker.tsx";
 import { ReviewerChip } from "../../free-workflow/ReviewerChip.tsx";
 import type { ReviewerList } from "../../free-workflow/useReviewerList.ts";
-import { executorRunSummary } from "../../lib/agentAvailability.ts";
 
 export type SuggestionRow = {
   id: string;
@@ -72,7 +71,6 @@ function Row({ row, at, props }: { row: SuggestionRow; at: number | null; props:
   const armed = armedId === row.id;
   const target = row.target;
   const executorId = target.executorId ?? profiles.find((profile) => profile.type === target.agentType && profile.isDefault)?.id ?? null;
-  const summary = executorRunSummary({ agentType: target.agentType, executorId }, profiles, { model: target.model, effort: target.reasoningEffort });
   const who = profiles.find((profile) => profile.id === executorId)?.name ?? target.agentType;
   const title = row.title || "没写标题";
   return (
@@ -91,8 +89,8 @@ function Row({ row, at, props }: { row: SuggestionRow; at: number | null; props:
           types={types.length ? types : [target.agentType]}
           profiles={profiles}
           selection={{ agentType: target.agentType, executorId }}
-          model={summary.model ?? null}
-          effort={summary.effort ?? ""}
+          model={target.model ?? null}
+          effort={target.reasoningEffort ?? ""}
           variant="chip"
           disabled={busy}
           // 换了执行器（同类型的另一个 profile 也算）智能水平回到跟随：旧档位在新配置上未必有（同 useReplyCall.ts）。

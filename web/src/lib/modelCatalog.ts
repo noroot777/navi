@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AgentExecutorProfile, AgentType, LlmProvider } from "@navi/shared";
 import { api } from "./api.ts";
+import { effectiveModel } from "@navi/shared/executors";
 import { cliCatalogNote, useCliModelCatalog } from "./cliModelCatalog.ts";
 
 /**
@@ -178,7 +179,7 @@ function groupSeeds(
       providerName: provider ? provider.name : "CLI 官方账号",
       executorId: profile.id,
       executorName: profile.name,
-      profileModel: profile.model?.trim() || null,
+      profileModel: effectiveModel(null, profile.model, provider?.model),
       provider,
     });
   }

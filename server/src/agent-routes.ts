@@ -5,7 +5,8 @@
 import type { Context, Hono } from "hono";
 import { and, eq, exists, sql } from "drizzle-orm";
 import type { AgentType, ExecutorNaviMcp } from "@navi/shared";
-import { isReasoningEffortSupported, normalizeReasoningEffort, reasoningEffortsFor } from "@navi/shared/cli-presets";
+import { isReasoningEffortSupported, normalizeReasoningEffort, reasoningEffortLabel, reasoningEffortsFor } from "@navi/shared/cli-presets";
+import { effectiveModel } from "@navi/shared/executors";
 import { normalizeCliConfigOverrides, cliConfigOverrideErrors, readCliConfigOverrides } from "@navi/shared/cli-overrides";
 import { db } from "./db/index.js";
 import { agents, llmProviders } from "./db/schema.js";
@@ -83,13 +84,14 @@ function naviMcpProbe(): NaviMcpProbe {
  * **别人的** providerId,派发闸只看它非空就放行,真正起跑时 `loadRelay(providerId)`
  * 按 id 全局读库,烧的是别人的 key(第 1 轮审查 P1)。
  *
- * 返回拒绝体或 null。不存在与不是我的**回同一句话**(auth/owned.ts notYours 的理由)。
+ * 校验通过后取供应商默认模型。不存在与不是我的**回同一句话**(auth/owned.ts notYours 的理由)。
  */
-async function providerRejection(c: Context, providerId: unknown): Promise<{ error: string } | null> {
-  if (!providerId) return null;
+async function checkedProvider(c: Context, providerId: unknown): Promise<{ error: string } | { model: string | null }> {
+  if (!providerId) return { model: null };
   if (typeof providerId !== "string") return { error: "providerId 必须是字符串" };
-  const row = (await db.select().from(llmProviders).where(eq(llmProviders.id, providerId))).at(0);
-  return (await canUseOwned(row, actorOf(c))) ? null : notYours("供应商");
+  const [row] = await db.select({ model: llmProviders.model, ownerUserId: llmProviders.ownerUserId })
+    .from(llmProviders).where(eq(llmProviders.id, providerId));
+  return row && await canUseOwned(row, actorOf(c)) ? { model: row.model } : notYours("供应商");
 }
 
 export function mountAgentRoutes(api: Hono): void {
@@ -120,15 +122,15 @@ export function mountAgentRoutes(api: Hono): void {
     const type = b.type as AgentType;
     const blocked = await registrationBlockReason(type);
     if (blocked) return c.json({ error: blocked }, 409);
-    const badProvider = await providerRejection(c, b.providerId);
-    if (badProvider) return c.json(badProvider, 404);
-    const model = b.model?.trim() || null;
+    const provider = await checkedProvider(c, b.providerId);
+    if ("error" in provider) return c.json(provider, 404);
+    const model = effectiveModel(null, b.model, provider.model);
     // 档位能力以**已探到的** CLI 原话为准,拿不到就按内置规则判(cachedModelEfforts 不
     // 触发探测,所以这条路不会因为冷缓存而变慢)。
-    const efforts = cachedModelEfforts(type);
+    const efforts = cachedModelEfforts(type, b.providerId);
     if (b.reasoningEffort && !isReasoningEffortSupported(type, model, b.reasoningEffort, efforts)) {
       return c.json({
-        error: `${type} 模型 ${model ?? "（跟随 CLI）"} 不支持思考强度 ${b.reasoningEffort}`,
+        error: `${type} 模型 ${model ?? "（跟随 CLI）"} 不支持智能水平 ${reasoningEffortLabel(b.reasoningEffort)}`,
         allowedReasoningEfforts: reasoningEffortsFor(type, model, efforts),
       }, 400);
     }
@@ -142,7 +144,7 @@ export function mountAgentRoutes(api: Hono): void {
       name: b.name,
       type,
       ...ownerStamp(actorOf(c)),
-      model,
+      model: b.model?.trim() || null,
       extraArgs: JSON.stringify(b.extraArgs ?? []),
       reasoningEffort: normalizeReasoningEffort(type, model, b.reasoningEffort, efforts),
       // 只落 "fast";"standard"/空 归一成 null(标准=不传参,单一表示)
@@ -178,26 +180,26 @@ export function mountAgentRoutes(api: Hono): void {
     const patch: Record<string, unknown> = {};
     if (b.name !== undefined) patch.name = b.name;
     const type = existing.type as AgentType;
-    const nextModel = b.model !== undefined ? b.model?.trim() || null : existing.model;
+    const providerId = b.providerId !== undefined ? b.providerId || null : existing.providerId;
+    const provider = await checkedProvider(c, providerId);
+    if ("error" in provider && b.providerId !== undefined) return c.json(provider, 404);
+    const storedModel = b.model !== undefined ? b.model?.trim() || null : existing.model;
+    const nextModel = effectiveModel(null, storedModel, "model" in provider ? provider.model : null);
     const requestedEffort = b.reasoningEffort !== undefined ? b.reasoningEffort : existing.reasoningEffort;
-    const efforts = cachedModelEfforts(type);
+    const efforts = cachedModelEfforts(type, providerId);
     if (b.reasoningEffort && !isReasoningEffortSupported(type, nextModel, b.reasoningEffort, efforts)) {
       return c.json({
-        error: `${type} 模型 ${nextModel ?? "（跟随 CLI）"} 不支持思考强度 ${b.reasoningEffort}`,
+        error: `${type} 模型 ${nextModel ?? "（跟随 CLI）"} 不支持智能水平 ${reasoningEffortLabel(b.reasoningEffort)}`,
         allowedReasoningEfforts: reasoningEffortsFor(type, nextModel, efforts),
       }, 400);
     }
-    if (b.model !== undefined) patch.model = nextModel;
+    if (b.model !== undefined) patch.model = storedModel;
     if (b.extraArgs !== undefined) patch.extraArgs = JSON.stringify(b.extraArgs);
-    if (b.reasoningEffort !== undefined || b.model !== undefined) {
+    if (b.reasoningEffort !== undefined || b.model !== undefined || b.providerId !== undefined) {
       patch.reasoningEffort = normalizeReasoningEffort(type, nextModel, requestedEffort, efforts);
     }
     if (b.speed !== undefined) patch.speed = b.speed === "fast" ? "fast" : null;
-    if (b.providerId !== undefined) {
-      const badProvider = await providerRejection(c, b.providerId);
-      if (badProvider) return c.json(badProvider, 404);
-      patch.providerId = b.providerId || null;
-    }
+    if (b.providerId !== undefined) patch.providerId = providerId;
     if (b.configOverrides !== undefined) {
       const configOverrides = normalizeCliConfigOverrides(type, b.configOverrides);
       const overrideErrors = cliConfigOverrideErrors(type, configOverrides);

@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import { useId } from "react";
 import type { AgentExecutorProfile, AgentType, ReviewerProfile } from "@navi/shared";
 import { executorProfileFor, executorRunSummary, executorValue, parseExecutorValue } from "../lib/agentAvailability.ts";
@@ -54,7 +55,7 @@ export function reviewerRunParts(reviewer: ReviewerProfile, profiles: AgentExecu
   return {
     executor: reviewer.executorLabel ?? inheritedProfile?.name ?? reviewer.agentType,
     model: run.model ?? "跟随 CLI",
-    effort: run.effort ?? "跟随 CLI",
+    effort: reasoningEffortLabel(run.effort ?? "跟随 CLI"),
   };
 }
 

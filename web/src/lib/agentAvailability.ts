@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { AgentExecutorProfile, AgentType } from "@navi/shared";
+import type { AgentExecutorProfile, AgentType, LlmProvider } from "@navi/shared";
+import { effectiveModel, selectedExecutorProfile } from "@navi/shared/executors";
 import { AGENT_TYPES } from "@navi/shared";
 import { api } from "./api.ts";
 
@@ -116,28 +117,26 @@ export function executorProfileFor(
   selection: ExecutorSelection,
   profiles: AgentExecutorProfile[],
 ): AgentExecutorProfile | undefined {
-  const selected = selection.executorId
-    ? profiles.find((candidate) => candidate.id === selection.executorId)
-    : undefined;
-  return selected
-    ?? profiles.find((candidate) => candidate.type === selection.agentType && candidate.isDefault)
-    ?? profiles.find((candidate) => candidate.type === selection.agentType);
+  return selectedExecutorProfile(selection, profiles);
 }
 
 export function executorRunSummary(
   selection: ExecutorSelection,
   profiles: AgentExecutorProfile[],
   override?: { model?: string | null; effort?: string | null },
+  providers: LlmProvider[] = [],
 ): { model: string | null; effort: string | null; overridden: boolean } {
   const profile = executorProfileFor(selection, profiles);
   const overrideModel = override?.model?.trim() || null;
   const overrideEffort = override?.effort?.trim() || null;
-  const model = overrideModel ?? profile?.model ?? null;
+  const provider = providers.find((row) => row.id === profile?.providerId);
+  const inheritedModel = effectiveModel(null, profile?.model, provider?.model);
+  const model = overrideModel ?? inheritedModel;
   const effort = overrideEffort ?? profile?.reasoningEffort ?? null;
   return {
     model,
     effort,
-    overridden: (!!overrideModel && overrideModel !== (profile?.model ?? null))
+    overridden: (!!overrideModel && overrideModel !== inheritedModel)
       || (!!overrideEffort && overrideEffort !== (profile?.reasoningEffort ?? null)),
   };
 }

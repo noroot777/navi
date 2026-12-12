@@ -243,7 +243,8 @@
   padding: 6px 8px;
   text-align: left;
 }
-.effort-picker-panel > button:hover { background: var(--sel-bg); }
+.effort-picker-panel > button:disabled { opacity: 0.55; cursor: not-allowed; }
+.effort-picker-panel > button:hover:not(:disabled) { background: var(--sel-bg); }
 .effort-picker-panel > button > b { color: var(--ink); font-size: 12px; font-weight: var(--w-medium); }
 .effort-picker-panel > button > span {
   min-width: 0;

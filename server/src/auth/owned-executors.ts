@@ -26,7 +26,8 @@
 //     就是 `ownerStamp(actor)` 盖的,归属人**就是**操作人,两条路同一个答案。
 import type { AgentType } from "@navi/shared";
 import { db } from "../db/index.js";
-import { agents } from "../db/schema.js";
+import { agents, llmProviders } from "../db/schema.js";
+import { eq } from "drizzle-orm";
 import type { Actor } from "./context.js";
 import { isMultiUser } from "./mode.js";
 import { filterOwned, ownedScope, type Owned } from "./owned.js";
@@ -61,7 +62,7 @@ export type KeptExecutorId<T extends string | null | undefined> = T extends unde
 
 export interface ExecutorScope {
   /** 这个人看得见的 profile。 */
-  readonly rows: (ExecutorProfileRow & { model: string | null })[];
+  readonly rows: (ExecutorProfileRow & { model: string | null; providerId: string | null; providerModel: string | null })[];
   /** 看得见的 id → 类型;看不见的不在表里(与「不存在」同一个结果)。 */
   typeOf(executorId: string | null | undefined): AgentType | undefined;
   /**
@@ -77,11 +78,14 @@ async function allProfiles(): Promise<ExecutorScope["rows"]> {
       id: agents.id,
       name: agents.name,
       model: agents.model,
+      providerId: agents.providerId,
+      providerModel: llmProviders.model,
       type: agents.type,
       isDefault: agents.isDefault,
       ownerUserId: agents.ownerUserId,
     })
-    .from(agents);
+    .from(agents)
+    .leftJoin(llmProviders, eq(agents.providerId, llmProviders.id));
 }
 
 function buildScope(rows: ExecutorScope["rows"], limited: boolean): ExecutorScope {

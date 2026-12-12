@@ -38,6 +38,8 @@ export function EffortPicker({
   type,
   model,
   value,
+  inheritedValue = "",
+  providerId,
   disabled = false,
   variant = "field",
   label = "智能水平",
@@ -51,6 +53,8 @@ export function EffortPicker({
   /** 当前选中的模型；空 = 跟随执行器，此时按 CLI 并集给候选。 */
   model: string | null | undefined;
   value: string;
+  inheritedValue?: string;
+  providerId?: string | null;
   disabled?: boolean;
   /**
    * segment = 三段胶囊里的第三段（RunTargetPicker，外壳由胶囊画）；
@@ -68,20 +72,24 @@ export function EffortPicker({
   const [localOpen, setLocalOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const probed = useCliModelCatalog(type).catalog?.modelEfforts;
+  const relay = type === "codex" && !!providerId;
+  const { catalog } = useCliModelCatalog(relay ? null : type);
+  const probed = !relay && catalog?.type === type ? catalog?.modelEfforts : undefined;
+  const current = value || inheritedValue;
+  const canFollow = !type || isReasoningEffortSupported(type, model, inheritedValue, probed);
   const efforts = useMemo(() => {
     const base = reasoningEffortsFor(type, model, probed);
     // CLI 未定时已经选过的值不能凭空从候选里消失：那多半是别处设的，这里没有依据
     // 判它不合法，至少得让用户看得见、点得回来。
     return !type && value && !base.includes(value) ? [...base, value] : base;
   }, [model, probed, type, value]);
-  const supported = !type || isReasoningEffortSupported(type, model, value, probed);
-  const selectedLabel = reasoningEffortLabel(value);
+  const supported = !type || isReasoningEffortSupported(type, model, current, probed);
+  const selectedLabel = reasoningEffortLabel(current);
   const unknown = type === "kimi" && resolveReasoningEfforts(type, model, probed).source === "cli-fallback";
 
   // 这个模型没有档位可选：胶囊只作说明用（选过的值仍要显示，否则用户看不见要清什么）。
   const empty = efforts.length === 0;
-  const pickable = !disabled && (!empty || !!value || unknown);
+  const pickable = !disabled && (!empty || !!current || unknown);
   const open = (controlledOpen ?? localOpen) && pickable;
   // enabled 必须跟着 open 走：这颗胶囊常常挂载在还没布局好的容器里（对话框、内嵌
   // 面板），挂载那一刻量触发器会拿到一个全 0 的 rect，面板就被钉死在视口左上角，
@@ -99,7 +107,7 @@ export function EffortPicker({
   const hint = unknown
     ? "尚未确认实际模型的智能水平；请先明确选择模型并刷新模型列表，或跟随执行器"
     : !supported
-      ? `${model || "当前模型"} 不支持 ${selectedLabel}`
+      ? `${model || "当前模型"} 不支持${value ? "" : "执行器默认的"} ${selectedLabel}`
       : empty
         ? "该模型没有可调档位"
         : null;
@@ -115,7 +123,7 @@ export function EffortPicker({
     if (open) panelRef.current?.focus();
   }, [open]);
 
-  const rows = [{ value: "", label: followLabel, detail: "不指定，由上游决定" }, ...efforts.map((effort) => ({
+  const rows = [{ value: "", label: followLabel, detail: inheritedValue ? reasoningEffortLabel(inheritedValue) : "不指定，由上游决定" }, ...efforts.map((effort) => ({
     value: effort,
     label: reasoningEffortLabel(effort),
     detail: REASONING_EFFORT_DETAIL[effort] ?? "",
@@ -141,6 +149,7 @@ export function EffortPicker({
           type="button"
           role="option"
           aria-selected={row.value === value}
+          disabled={!row.value && !canFollow}
           key={row.value || "follow"}
           onClick={() => { onChange(row.value); changeOpen(false); triggerRef.current?.focus(); }}
         >
@@ -149,7 +158,7 @@ export function EffortPicker({
         </button>
       ))}
       {/* 已选值不在允许集合里时它不在候选中，得单独给一行，否则想清掉都点不着。 */}
-      {!supported && !!value && (
+      {!supported && !!value && canFollow && (
         <button
           type="button"
           role="option"

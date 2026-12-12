@@ -6,6 +6,7 @@ import { reasoningEffortsFor } from "@navi/shared/cli-presets";
 import { AgentModelPicker } from "../task-detail/AgentModelPicker.tsx";
 import { EffortPicker } from "./EffortPicker.tsx";
 import { useProviders } from "../lib/modelCatalog.ts";
+import { executorProfileFor, executorRunSummary } from "../lib/agentAvailability.ts";
 import type { AgentModelSelection } from "../task-detail/mentionPicker.ts";
 
 /**
@@ -100,11 +101,10 @@ export function RunTargetPicker({
   const providers = useProviders();
 
   const pool = knownProfiles ?? profiles;
-  const profile = selection?.executorId
-    ? pool.find((candidate) => candidate.id === selection.executorId)
-    : undefined;
+  const profile = selection ? executorProfileFor(selection, pool) : undefined;
+  const resolvedModel = selection ? executorRunSummary(selection, pool, { model }, providers).model : model;
   const empty = types.length + profiles.length === 0;
-  const modelText = model?.trim() || "跟随执行器";
+  const modelText = resolvedModel?.trim() || "跟随执行器";
   const openAt = selection?.agentType ?? fallbackType ?? types[0] ?? profiles[0]?.type ?? "claude";
   const shell = `run-target-picker is-${variant}${highlight ? " is-highlight" : ""}${compact ? ` is-compact${open ? " is-open" : ""}` : ""}`;
 
@@ -161,7 +161,9 @@ export function RunTargetPicker({
       {onEffortChange && (
         <EffortPicker
           type={selection?.agentType ?? null}
-          model={model}
+          model={resolvedModel}
+          providerId={profile?.providerId}
+          inheritedValue={profile?.reasoningEffort}
           value={effort}
           disabled={disabled}
           variant="segment"

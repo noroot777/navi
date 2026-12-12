@@ -1,3 +1,4 @@
+import { reasoningEffortLabel } from "@navi/shared/cli-presets";
 import type { Session, Task, TaskListItem } from "@navi/shared";
 import { agentMix } from "@navi/shared/team";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
@@ -21,7 +22,7 @@ function RoleRow({ role, executor, model, effort, off = false }: {
   off?: boolean;
 }) {
   const tip = useHoverTip();
-  const extras = [model !== INHERITED ? model : "", effort !== INHERITED ? `智能水平 ${effort}` : ""].filter(Boolean);
+  const extras = [model !== INHERITED ? model : "", effort !== INHERITED ? `智能水平 ${reasoningEffortLabel(effort)}` : ""].filter(Boolean);
   if (off) {
     return <InspRow label={role}><span className="insp-faint">已关闭</span></InspRow>;
   }
@@ -31,7 +32,7 @@ function RoleRow({ role, executor, model, effort, off = false }: {
         {executor}
         {extras.length > 0 && <span className="insp-faint"> · {extras.join(" · ")}</span>}
       </span>
-      <HoverTip at={tip.at}>{`${executor} · 模型 ${model} · 智能水平 ${effort}`}</HoverTip>
+      <HoverTip at={tip.at}>{`${executor} · 模型 ${model} · 智能水平 ${reasoningEffortLabel(effort)}`}</HoverTip>
     </InspRow>
   );
 }

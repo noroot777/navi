@@ -3,6 +3,7 @@ import type { AgentType, LlmProvider } from "@navi/shared";
 import { CLI_MODEL_PRESETS } from "@navi/shared/cli-presets";
 import { ArrowsClockwise } from "@phosphor-icons/react";
 import { Dropdown, type DropdownOption } from "../components/Dropdown.tsx";
+import { effectiveModel } from "@navi/shared/executors";
 import { EffortPicker } from "../components/EffortPicker.tsx";
 import { cliCatalogNote, useCliModelCatalog } from "../lib/cliModelCatalog.ts";
 import {
@@ -235,7 +236,8 @@ export function ProviderModelInput({
         {effort && (
           <EffortPicker
             type={type}
-            model={value || provider?.model || null}
+            model={effectiveModel(null, value, provider?.model)}
+            providerId={provider?.id}
             value={effort.value}
             disabled={disabled}
             open={effortOpen}
