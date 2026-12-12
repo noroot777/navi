@@ -49,11 +49,43 @@ const KEYS_BY_TOOL: Record<string, string[]> = {
 };
 
 const GENERIC_KEYS = [
-  "command", "cmd", "pattern", "query", "url", "file_path", "filePath", "notebook_path",
+  "command", "cmd", "command_line", "pattern", "query", "url", "file_path", "notebook_path",
   "path", "description", "question", "prompt", "text", "message", "content", "skill", "name",
 ];
 
-const PATH_KEYS = new Set(["file_path", "filePath", "notebook_path", "path", "target_file"]);
+/**
+ * 参数键归一:小写、去掉 _ - 空格。同一个字段各家写法不一 —— claude `file_path`、opencode
+ * `filePath`、agy `Path` / `CommandLine` / `StartLine` —— 按原样查只认得其中一种,其余的
+ * 行内就只剩一个动词。
+ */
+export const paramKey = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/** 按归一后的键取参数值;同名的原样键优先。 */
+export function paramOf(input: Record<string, unknown>, key: string): unknown {
+  if (key in input) return input[key];
+  const want = paramKey(key);
+  for (const [name, value] of Object.entries(input)) if (paramKey(name) === want) return value;
+  return undefined;
+}
+
+const PATH_KEYS = new Set(["filepath", "notebookpath", "path", "targetfile"]);
+
+/**
+ * agy 调 MCP 工具报的是外壳 `call_mcp_tool {ServerName, ToolName, Arguments}`。新记录在服务端
+ * 已经拆成 `mcp__<服务>__<工具>`(executors/catalog/antigravity.ts),这里拆的是那之前存下的老记录。
+ * 拆不开(参数被截断、字段缺失)就原样返回。
+ */
+export function unwrapToolCall(event: ExecutionEvent): ExecutionEvent {
+  if (event.kind !== "tool" || paramKey(event.label) !== "callmcptool" || !event.detail?.trim().startsWith("{")) return event;
+  let input: unknown;
+  try { input = JSON.parse(event.detail); } catch { return event; }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return event;
+  const server = paramOf(input as Record<string, unknown>, "server_name");
+  const tool = paramOf(input as Record<string, unknown>, "tool_name");
+  if (typeof server !== "string" || typeof tool !== "string" || !server || !tool) return event;
+  const args = paramOf(input as Record<string, unknown>, "arguments");
+  return { ...event, label: `mcp__${server}__${tool}`, detail: args === undefined ? undefined : JSON.stringify(args) };
+}
 
 const MAX = 220;
 
@@ -83,23 +115,23 @@ export function shortenPath(value: string): string {
 }
 
 function stringify(value: unknown, key: string): string {
-  if (typeof value === "string") return PATH_KEYS.has(key) ? shortenPath(value) : collapse(value);
+  if (typeof value === "string") return PATH_KEYS.has(paramKey(key)) ? shortenPath(value) : collapse(value);
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value)) return collapse(value.map((item) => (typeof item === "string" ? item : JSON.stringify(item))).join(" "));
   return "";
 }
 
 function pickFromObject(input: Record<string, unknown>, tool: string): string {
-  // TodoWrite 之流:清单本身没有一句「在干什么」,取正在做的那条。
-  const todos = input.todos;
+  // TodoWrite 之流:清单本身没有一句「在干什么」,取正在做的那条。agy 的 update_steps 是
+  // `steps: [{title, status}]`,同一回事。
+  const todos = paramOf(input, "todos") ?? (paramKey(tool) === "updatesteps" ? paramOf(input, "steps") : undefined);
   if (Array.isArray(todos) && todos.length) {
     const active = todos.find((todo: any) => todo?.status === "in_progress") ?? todos[0];
-    const text = typeof active?.activeForm === "string" ? active.activeForm : typeof active?.content === "string" ? active.content : "";
+    const text = [active?.activeForm, active?.content, active?.title].find((value) => typeof value === "string") ?? "";
     return clip(text ? `${collapse(text)}（共 ${todos.length} 项）` : `${todos.length} 项`);
   }
   for (const key of [...(KEYS_BY_TOOL[tool] ?? []), ...GENERIC_KEYS]) {
-    if (!(key in input)) continue;
-    const text = stringify(input[key], key);
+    const text = stringify(paramOf(input, key), key);
     if (text) return clip(text);
   }
   for (const [key, value] of Object.entries(input)) {
@@ -112,7 +144,8 @@ function pickFromObject(input: Record<string, unknown>, tool: string): string {
 /** 半截 JSON(detail 被执行器截断过)也要能取到值:正则扫 "key": "value"。 */
 function pickFromBrokenJson(raw: string, tool: string): string {
   for (const key of [...(KEYS_BY_TOOL[tool] ?? []), ...GENERIC_KEYS]) {
-    const match = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`).exec(raw);
+    // 键名同样不分大小写、不分 _:agy 的 `"CommandLine"` 要对得上 `command_line`。
+    const match = new RegExp(`"${key.replace(/_/g, "_?")}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`, "i").exec(raw);
     if (!match) continue;
     let value: string;
     try {
@@ -127,7 +160,8 @@ function pickFromBrokenJson(raw: string, tool: string): string {
 }
 
 /** 一行执行事件的行内摘要;拿不出更好的就返回空串(此时只显示工具名)。 */
-export function traceSummary(event: ExecutionEvent): string {
+export function traceSummary(raw: ExecutionEvent): string {
+  const event = unwrapToolCall(raw);
   const detail = event.detail?.trim();
   if (!detail) return "";
   if (event.kind !== "tool") return clip(collapse(detail));

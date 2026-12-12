@@ -51,7 +51,9 @@ interface AgyStreamLine {
 const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-Z\\-_]/g;
 const stripAnsi = (s: string) => s.replace(ANSI, "");
 
-const MAX_DETAIL = 300;
+// 跟 claude 的 shortJson 同一个上限:前端按参数挑「读了哪个文件、跑了哪条命令」,
+// 截得太短会把字段截没(MCP 调用的参数尤其长)。
+const MAX_DETAIL = 1500;
 const detailOf = (params: unknown): string | undefined => {
   if (params === undefined || params === null) return undefined;
   let s: string;
@@ -62,6 +64,19 @@ const detailOf = (params: unknown): string | undefined => {
   }
   if (!s || s === "{}") return undefined;
   return s.length > MAX_DETAIL ? `${s.slice(0, MAX_DETAIL)}…` : s;
+};
+
+/**
+ * agy 调 MCP 工具时报的是一个外壳:`call_mcp_tool {ServerName, ToolName, Arguments}`。
+ * 拆成 claude 那套 `mcp__<服务>__<工具>` + 参数本身,下游(navi 自家工具的说法、
+ * 「调用 kb_search」的行内摘要)才认得出这是哪个工具;原样往下传,整条只剩
+ * 「调用 call_mcp_tool」加一截被截断的 JSON。
+ */
+const toolCallOf = (name: string, params: unknown): { name: string; params: unknown } => {
+  if (name !== "call_mcp_tool" || typeof params !== "object" || params === null) return { name, params };
+  const { ServerName, ToolName, Arguments } = params as Record<string, unknown>;
+  if (typeof ServerName !== "string" || typeof ToolName !== "string" || !ServerName || !ToolName) return { name, params };
+  return { name: `mcp__${ServerName}__${ToolName}`, params: Arguments };
 };
 
 // 惰性 async generator:所有 child.on(...) 都在函数体里注册,第一次迭代才跑。
@@ -99,7 +114,8 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     }
     const info = su.tool_info;
     if (su.step_type !== "tool" && !info) return;
-    const name = info?.name || su.tool_name || "tool";
+    const call = toolCallOf(info?.name || su.tool_name || "tool", info?.parameters);
+    const name = call.name;
     // 同一次调用会先 ACTIVE 后 DONE 各来一条,按 step_index 去重;拿不到序号
     // (老版本 / 字段缺失)就宁可重复记,也别整段丢掉。
     const idx = typeof su.step_index === "number" ? su.step_index : null;
@@ -107,7 +123,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     if (idx !== null) toolSeen.add(idx);
     // 第一眼就带 error(只收到 DONE、没收到 ACTIVE)时不再单独打一行「调用了它」,
     // 下面那条失败行已经带了同一个工具名 —— 两行说同一件事只是噪声。
-    if (firstSight && !info?.error) push({ kind: "tool", name, detail: detailOf(info?.parameters) });
+    if (firstSight && !info?.error) push({ kind: "tool", name, detail: detailOf(call.params) });
     if (info?.error && (idx === null || !toolFailed.has(idx))) {
       if (idx !== null) toolFailed.add(idx);
       const why = info.error.message ?? info.error.type ?? "(CLI 未给出原因)";

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { appendExecutionEvent, hasMoreThanSummary, shortenPath, traceSummary } from "../src/lib/executionTrace.ts";
+import { describeTool, joinVerb } from "../src/lib/toolPhrase.ts";
 
 const tool = (label, detail) => ({ kind: "tool", label, detail });
 
@@ -85,5 +86,32 @@ assert.deepEqual(acrossHidden.map((event) => event.detail), ["主会话在想接
 const before = [think("A")];
 assert.notEqual(appendExecutionEvent(before, think("B")), before);
 assert.deepEqual(before, [think("A")]);
+
+// agy(Antigravity CLI):参数键是 PascalCase。按原样查 `path` / `command` 取不到,执行过程
+// 曾经整列只剩「读」「跑」「改」,摘要还把所有文件数成「1 个」(都算成同一个空路径)。
+const line = (label, input) => {
+  const step = describeTool(tool(label, JSON.stringify(input)));
+  return [joinVerb(step.verb, step.object), step.tail ?? "", step.kind];
+};
+const agyRead = { EndLine: 275, Path: "/Users/example/code/app/src/main.rs", StartLine: 255 };
+assert.deepEqual(line("read_file", agyRead), ["读 /Users/example/code/app/src/main.rs", "第 255–275 行", "read"]);
+assert.deepEqual(describeTool(tool("read_file", JSON.stringify(agyRead))).files, ["/Users/example/code/app/src/main.rs"], "按文件计数要拿到真路径");
+assert.deepEqual(line("read_file", { EndLine: 110, Path: "a.go" }), ["读 a.go", "前 110 行", "read"]);
+assert.deepEqual(line("run_command", { CommandLine: "git status" }), ["跑 git status", "", "run"]);
+assert.deepEqual(line("edit_file", { Path: "src/db.rs" }), ["改 src/db.rs", "", "edit"]);
+assert.deepEqual(line("write_file", { Path: "scratch/x.py" }), ["写 scratch/x.py", "", "write"]);
+assert.deepEqual(line("search_web", { query: "agy cli" }), ["搜「agy cli」", "网页", "search"]);
+assert.deepEqual(
+  line("update_steps", { steps: [{ status: "done", title: "加类型" }, { status: "in_progress", title: "接鉴权" }] }),
+  ["记待办 接鉴权（共 2 项）", "", "other"],
+);
+assert.deepEqual(describeTool(tool("read_file", JSON.stringify(agyRead))).fields.map(([label]) => label), ["结束行", "文件", "起始行"]);
+assert.equal(traceSummary(tool("run_command", JSON.stringify({ CommandLine: "npm test" }))), "npm test");
+assert.equal(traceSummary(tool("run_command", `{"CommandLine":"npm test","Cwd":"/Users/exa`)), "npm test", "截断的半截 JSON 也认 PascalCase 键");
+// 服务端拆外壳之前存下的老记录:`call_mcp_tool {ServerName, ToolName, Arguments}` 也要认成那个工具。
+const legacyMcp = tool("call_mcp_tool", JSON.stringify({ Arguments: { taskId: "t1", directionToken: "d" }, ServerName: "navi", ToolName: "complete_task" }));
+assert.deepEqual([describeTool(legacyMcp).verb, describeTool(legacyMcp).object], ["确认完成", ""]);
+const legacyKb = tool("call_mcp_tool", JSON.stringify({ Arguments: { query: "book-to-skill" }, ServerName: "kb", ToolName: "kb_search" }));
+assert.deepEqual([describeTool(legacyKb).object, describeTool(legacyKb).tail], ["kb_search", "kb · book-to-skill"]);
 
 console.log("tool-summary ok");

@@ -5,14 +5,15 @@
 // 也供折叠条用:在跑时说「正在读 ReplyBox.tsx」,做完说「读了 2 个文件」(executionWords.ts)。
 //
 // 输入的形状随执行器而异(见 server/src/executors):
-//   claude / qwen / qoder / gemini / antigravity → detail 是 JSON.stringify(input),超 1500 字被截成半截
+//   claude / qwen / qoder / gemini / antigravity → detail 是 JSON.stringify(input),超 1500 字被截成半截;
+//                                                  agy 的键是 PascalCase(`Path`、`CommandLine`),取值一律按 paramOf 归一
 //   codex(exec / app-server)                   → exec 给命令原文;edit 给路径,或 changes 数组的 JSON
 //   opencode / kilo / pi / cursor / kimi        → 多半是已经挑好的一个值(命令、路径、标题)
 //   原生子智能体调用                             → nativeWork.input 里有结构化参数
 //   catalog 那几家在工具报错时会再补一条同名事件,detail 以「失败：」开头
 // 认不出的工具一律「调用 <工具名>」,后面跟上能挑出来的那个值 —— 宁可说得笨,不能把它弄丢。
 import { isNaviMcpServerName } from "@navi/shared/mcp";
-import { shortenPath, traceSummary, type ExecutionEvent } from "./executionTrace.ts";
+import { paramKey, paramOf, shortenPath, traceSummary, unwrapToolCall, type ExecutionEvent } from "./executionTrace.ts";
 
 /** 摘要里分得开的那几类;其余的(调用 MCP、记待办、看目录……)都算 other,摘要里并成「另有 N 步」。 */
 export type StepKind = "read" | "search" | "edit" | "write" | "run" | "web" | "dispatch" | "wait" | "other";
@@ -70,12 +71,13 @@ const other = (keys: string, verb: string, now: string, past: string, pick: stri
   for (const key of keys.split(" ")) OTHER[key] = [verb, now, past, pick];
 };
 other("ls listdirectory list listdir listfiles", "看目录", "正在看目录", "看了目录", ["path", "dir_path", "directory", "target_directory"]);
-other("todowrite updateplan taskcreate taskupdate tasklist taskget settodolist todoread", "记待办", "正在记待办", "记了待办", ["subject", "taskId", "explanation"]);
+other("todowrite updateplan updatesteps taskcreate taskupdate tasklist taskget settodolist todoread", "记待办", "正在记待办", "记了待办", ["subject", "taskId", "explanation"]);
 other("askuserquestion askquestion askfollowupquestion", "提问", "正在提问", "问了", ["question"]);
 other("skill", "用技能", "正在用技能", "用了技能", ["skill", "command", "name"]);
 other("imagegen generateimage", "生成图片", "正在生成图片", "生成了图片", ["prompt", "description"]);
 other("writestdin", "往命令里输入", "正在往命令里输入", "往命令里输入了", ["chars", "input"]);
 other("bashoutput taskoutput", "看后台输出", "正在看后台输出", "看了后台输出", ["bash_id", "shell_id", "task_id", "id"]);
+other("managetask", "管后台命令", "正在管后台命令", "管了后台命令", ["action", "task_id"]);
 other("killshell killbash taskstop", "停后台命令", "正在停后台命令", "停了后台命令", ["shell_id", "bash_id", "task_id", "id"]);
 other("wait waitagent", "等子智能体", "正在等子智能体", "等了子智能体", ["id", "ids"]);
 other("sendinput sendmessage followuptask", "给子智能体补话", "正在给子智能体补话", "给子智能体补了话", ["message", "prompt", "input"]);
@@ -99,16 +101,18 @@ const NAVI_TOOLS: Record<string, [string, string, string, string[]]> = {
 };
 
 const FIELD_LABEL: Record<string, string> = {
-  file_path: "文件", filePath: "文件", notebook_path: "文件", absolute_path: "文件", target_file: "文件", file: "文件",
-  paths: "文件", command: "命令", cmd: "命令", description: "说明", timeout: "时限", timeout_ms: "时限",
+  file_path: "文件", notebook_path: "文件", absolute_path: "文件", target_file: "文件", file: "文件",
+  paths: "文件", command: "命令", cmd: "命令", command_line: "命令", description: "说明", timeout: "时限", timeout_ms: "时限",
   pattern: "查找", query: "查找", regex: "查找", glob: "文件筛选", include: "文件筛选", type: "类型",
-  url: "网址", offset: "起始行", limit: "行数", line_offset: "起始行", n_lines: "行数",
+  url: "网址", offset: "起始行", limit: "行数", line_offset: "起始行", n_lines: "行数", start_line: "起始行", end_line: "结束行", byte_offset: "起始字节",
   old_string: "原文", new_string: "改成", replace_all: "全部替换", content: "内容", edits: "改动",
   cwd: "目录", workdir: "目录", dir_path: "目录", directory: "目录", output_mode: "输出",
   subagent_type: "类型", agent_type: "类型", run_in_background: "后台运行", todos: "待办",
   skill: "技能", question: "问题", options: "选项", subject: "事项", message: "内容", input: "输入",
-  model: "模型", reasoning_effort: "智能水平", effort: "智能水平",
+  model: "模型", reasoning_effort: "智能水平", effort: "智能水平", steps: "步骤", action: "动作", task_id: "任务",
 };
+// 按归一后的键查:`Path`、`filePath`、`file_path` 落到同一个说法上。
+const LABEL_BY_KEY = new Map(Object.entries(FIELD_LABEL).map(([key, label]) => [paramKey(key), label]));
 
 const MAX_OBJECT = 160;
 const MAX_FIELD = 600;
@@ -128,7 +132,7 @@ function asText(value: unknown): string {
 
 function firstOf(input: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {
-    const text = asText(input[key]).trim();
+    const text = asText(paramOf(input, key)).trim();
     if (text) return text;
   }
   return "";
@@ -146,7 +150,7 @@ export function splitToolName(label: string): { server?: string; tool: string } 
 /** 动词接对象:「读 a.ts」;引号打头的不空格 —— 「搜「slash-menu」」。 */
 export const joinVerb = (verb: string, object: string) => (!object ? verb : object.startsWith("「") ? `${verb}${object}` : `${verb} ${object}`);
 
-const toolKey = (tool: string) => tool.toLowerCase().replace(/[^a-z0-9]/g, "");
+const toolKey = paramKey;
 
 type Parsed = { input?: Record<string, unknown>; list?: unknown[]; text?: string; raw?: string };
 
@@ -208,9 +212,10 @@ function fieldsOf(parsed: Parsed, kind: StepKind, textLabel: string): [string, s
   if (parsed.input) {
     return Object.entries(parsed.input)
       .map(([key, value]): [string, string] => {
-        const label = key === "path" ? (kind === "search" ? "范围" : kind === "run" ? "目录" : "文件")
-          : key === "prompt" ? (kind === "dispatch" ? "任务" : "提示词")
-          : FIELD_LABEL[key] ?? key;
+        const name = paramKey(key);
+        const label = name === "path" ? (kind === "search" ? "范围" : kind === "run" ? "目录" : "文件")
+          : name === "prompt" ? (kind === "dispatch" ? "任务" : "提示词")
+          : LABEL_BY_KEY.get(name) ?? key;
         return [label, formatValue(key, value, kind)];
       })
       .filter(([, value]) => value !== "");
@@ -233,10 +238,10 @@ function editedFiles(parsed: Parsed): { files: string[]; adds: boolean } {
     }
   };
   if (parsed.input) {
-    const one = firstOf(parsed.input, ["file_path", "filePath", "notebook_path", "target_file", "absolute_path", "path", "file"]);
+    const one = firstOf(parsed.input, ["file_path", "notebook_path", "target_file", "absolute_path", "path", "file"]);
     if (one) { files.push(one); adds = false; }
     for (const key of ["patch", "input", "content"]) {
-      const value = parsed.input[key];
+      const value = paramOf(parsed.input, key);
       if (!files.length && typeof value === "string" && value.includes("*** ")) fromPatch(value);
     }
   } else if (parsed.list) {
@@ -256,13 +261,15 @@ function editedFiles(parsed: Parsed): { files: string[]; adds: boolean } {
 
 function lineRange(input: Record<string, unknown> | undefined): string {
   if (!input) return "";
-  const start = Number(input.offset ?? input.line_offset);
-  const count = Number(input.limit ?? input.n_lines);
+  const start = Number(paramOf(input, "offset") ?? paramOf(input, "line_offset") ?? paramOf(input, "start_line"));
+  // 有的给「读几行」(claude 的 limit),有的给「读到第几行」(agy 的 EndLine,含这一行)。
+  const count = Number(paramOf(input, "limit") ?? paramOf(input, "n_lines"));
+  const end = Number(paramOf(input, "end_line"));
   const hasStart = Number.isFinite(start) && start > 0;
-  const hasCount = Number.isFinite(count) && count > 0;
-  if (hasStart && hasCount) return `第 ${start}–${start + count - 1} 行`;
+  const last = Number.isFinite(count) && count > 0 ? (hasStart ? start : 1) + count - 1 : Number.isFinite(end) && end > 0 ? end : 0;
+  if (hasStart && last >= start) return `第 ${start}–${last} 行`;
   if (hasStart) return `从第 ${start} 行起`;
-  return hasCount ? `前 ${count} 行` : "";
+  return last ? `前 ${last} 行` : "";
 }
 
 function phrase(
@@ -295,7 +302,8 @@ function phrase(
 }
 
 /** 一条工具事件的人话。只认 kind:"tool";别的种类由 executionWords 处理。 */
-export function describeTool(event: ExecutionEvent): StepPhrase {
+export function describeTool(raw: ExecutionEvent): StepPhrase {
+  const event = unwrapToolCall(raw);
   const label = event.label.trim() || "工具";
   const { server, tool } = splitToolName(label);
   const key = toolKey(tool);
@@ -317,9 +325,10 @@ export function describeTool(event: ExecutionEvent): StepPhrase {
   const kind: StepKind = isNavi ? "other" : KIND_BY_KEY[key] ?? "other";
 
   if (kind === "read") {
-    const path = (input && (firstOf(input, ["file_path", "filePath", "notebook_path", "absolute_path", "path", "file", "target_file", "uri"])
-      || asText(Array.isArray(input.paths) ? input.paths[0] : ""))) || collapse(parsed.text ?? "");
-    const many = input && Array.isArray(input.paths) && input.paths.length > 1 ? `等 ${input.paths.length} 个文件` : "";
+    const paths = input && paramOf(input, "paths");
+    const path = (input && (firstOf(input, ["file_path", "notebook_path", "absolute_path", "path", "file", "target_file", "uri"])
+      || asText(Array.isArray(paths) ? paths[0] : ""))) || collapse(parsed.text ?? "");
+    const many = Array.isArray(paths) && paths.length > 1 ? `等 ${paths.length} 个文件` : "";
     return phrase(kind, FORMS.read, {
       object: shortenPath(path), short: baseName(path), mono: true,
       tail: many || lineRange(input), files: path ? [path] : [],
@@ -349,9 +358,9 @@ export function describeTool(event: ExecutionEvent): StepPhrase {
     }, parsed, "文件");
   }
   if (kind === "run") {
-    const argv = input && [input.command, input.cmd].find(Array.isArray);
-    const raw = argv ? argv.map(String) : input ? firstOf(input, ["command", "cmd", "commandLine", "script"]) : parsed.text ?? "";
-    const command = unwrapShell(raw);
+    const argv = input && [paramOf(input, "command"), paramOf(input, "cmd")].find(Array.isArray);
+    const given = argv ? argv.map(String) : input ? firstOf(input, ["command", "cmd", "command_line", "script"]) : parsed.text ?? "";
+    const command = unwrapShell(given);
     const lines = command.split("\n").map((line) => line.trim()).filter(Boolean);
     const firstLine = lines[0] ?? "";
     const description = input ? firstOf(input, ["description"]) : "";
@@ -389,8 +398,8 @@ export function describeTool(event: ExecutionEvent): StepPhrase {
   if (known) {
     const [verb, now, past, pick] = known;
     let object = input ? firstOf(input, pick) : collapse(parsed.text ?? "");
-    const todos = input?.todos;
-    if (!object && Array.isArray(todos) && todos.length) object = traceSummary({ ...event, kind: "tool", label: "todowrite" });
+    const todos = input && (paramOf(input, "todos") ?? paramOf(input, "steps"));
+    if (!object && Array.isArray(todos) && todos.length) object = traceSummary({ ...event, kind: "tool", label: key === "updatesteps" ? key : "todowrite" });
     object = collapse(object);
     const isPath = pick.some((name) => /path|directory/.test(name)) && !!object;
     return phrase("other", [verb, now, past], {
