@@ -50,6 +50,7 @@ export function WorkspaceRail({
   tasks,
   subject,
   footer,
+  alone = false,
   onTaskMode,
   onBot,
   onNewBot,
@@ -64,6 +65,8 @@ export function WorkspaceRail({
   subject: RailSubject;
   /** 侧栏收起时原来那一列里的几样（展开、常用命令…）沉到窄栏底下，设置之上。 */
   footer?: ReactNode;
+  /** 侧栏收起、只剩这一条：要撑到红绿灯同宽（window-shell.css）。 */
+  alone?: boolean;
   onTaskMode: () => void;
   onBot: (botId: string) => void;
   onNewBot: () => void;
@@ -84,7 +87,7 @@ export function WorkspaceRail({
   }, [projects, reorder.order]);
 
   return (
-    <nav className="workspace-rail" aria-label="任务模式、Bot 与项目">
+    <nav className={`workspace-rail${alone ? " is-alone" : ""}`} aria-label="任务模式、Bot 与项目">
       <div className="workspace-rail-scroll" ref={scroller}>
         <RailButton label={TASK_MODE_LABEL} keys={TASK_MODE_SHORTCUT_LABEL} on={subject.kind === "tasks"} onClick={onTaskMode}>
           <span className="workspace-rail-mode"><ListChecks size={18} weight="bold" aria-hidden="true" /></span>

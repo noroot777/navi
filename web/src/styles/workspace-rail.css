@@ -1,20 +1,39 @@
 /* 最左那条窄栏（workspace/WorkspaceRail.tsx）：任务模式 / Bot / 项目，回答「在看谁」。样机 docs/demos/bot-sidebar/v3。
    上半截能滚（项目多了往下翻），底下那几颗不跟着滚 —— 常用命令的弹层要从那里往外探，不能被滚动容器裁掉。 */
 
+/* 宽度挂在外壳上而不是窄栏上：侧栏铺开时要按它让出左边那一条（sidebar-spread.css）。--rail-w 是这一条
+   实际画多宽，只剩它时（.is-alone）会撑到红绿灯同宽（window-shell.css）。 */
+.workspace-shell { --workspace-rail-width: 56px; }
+
 .workspace-rail {
+  --rail-w: var(--workspace-rail-width, 56px);
   --rail-bg: color-mix(in oklab, var(--chrome) 96%, black);
   --rail-hover: color-mix(in oklab, var(--chrome) 90%, var(--ink));
   position: relative;
   display: flex;
-  width: var(--workspace-rail-width, 60px);
-  min-width: var(--workspace-rail-width, 60px);
+  width: var(--rail-w);
+  min-width: var(--rail-w);
   flex-direction: column;
   align-items: center;
   /* 外壳上下各有 8px 内边距，这一条要从窗口顶铺到窗口底。 */
   margin: -8px 0;
-  border-right: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
-  background: var(--rail-bg);
+  /* 原生窗口里顶上红绿灯那一截（--window-inset-top，浏览器里是 0）画成侧栏底色，跟侧栏顶上连成一片。 */
+  background:
+    linear-gradient(var(--chrome), var(--chrome)) top / 100% var(--window-inset-top, 0px) no-repeat,
+    var(--rail-bg);
   padding-bottom: 10px;
+}
+
+/* 右边那道竖线单画，好让它从红绿灯那一截下面起。 */
+.workspace-rail::after {
+  content: "";
+  position: absolute;
+  top: var(--window-inset-top, 0px);
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in oklab, var(--line) 70%, transparent);
+  pointer-events: none;
 }
 
 .workspace-rail-scroll {
@@ -91,7 +110,7 @@
   content: "";
   position: absolute;
   top: 50%;
-  left: calc((42px - var(--workspace-rail-width, 60px)) / 2);
+  left: calc((42px - var(--rail-w)) / 2);
   width: 4px;
   height: 0;
   border-radius: 0 4px 4px 0;

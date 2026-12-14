@@ -285,7 +285,7 @@ export function SingleSidebarList({
 // 单栏收起：没有窄栏可留，只剩一条同宽的竖条放原来最底下那几样（展开、常用命令、助手）和设置。
 export function SingleSidebarStub({ footer, onSettings }: { footer: ReactNode; onSettings: () => void }) {
   return (
-    <nav className="workspace-rail workspace-rail--stub" aria-label="侧边栏">
+    <nav className="workspace-rail workspace-rail--stub is-alone" aria-label="侧边栏">
       <div className="workspace-rail-scroll" />
       <div className="workspace-rail-foot">
         {footer}

@@ -28,11 +28,10 @@
   padding-top: max(16px, var(--window-inset-top, 0px));
 }
 
-/* 窄栏比红绿灯窄时撑到同宽：侧栏收起后只剩它，红绿灯不能骑在主区卡片的边上。
-   挂在外壳上而不是窄栏上：侧栏铺开时要按它让出左边那一条（sidebar-spread.css）。 */
-.workspace-shell {
-  --workspace-rail-width: max(60px, var(--window-inset-left, 0px));
-}
+/* 红绿灯比窄栏宽。侧栏开着时它跨在窄栏和侧栏顶上那条空白里，不用窄栏让；那条空白画成一整片
+   （窄栏顶上一截换成侧栏底色、竖线从下面起，见 workspace-rail.css），红绿灯不压在分界线上。侧栏收起后只剩窄栏，
+   这时它撑到红绿灯同宽，红绿灯不骑在主区卡片的边上。 */
+.workspace-rail.is-alone { --rail-w: max(var(--workspace-rail-width), var(--window-inset-left, 0px)); }
 
 .settings-sidebar {
   padding-top: max(18px, var(--window-inset-top, 0px));

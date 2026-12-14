@@ -114,6 +114,7 @@ export function WorkspaceSidebar({
   const bot = !single && subject.kind === "bot" ? bots.find((item) => item.id === subject.botId) ?? null : null;
   const rail = (footer?: React.ReactNode) => (
     <WorkspaceRail
+      alone={footer !== undefined}
       projects={projects}
       bots={bots}
       tasks={tasks}
