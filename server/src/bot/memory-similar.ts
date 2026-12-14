@@ -2,8 +2,8 @@
 //  · 词面（memory-rules.ts `similarMemories`）：同一件事换个语序、少几个字，当场就能认出来，不花模型；
 //  · 近义（这里）：「偏好中文回复」和「所有答复请用汉语」一个字都不重合，词面认不出来 —— 拿整本记忆和新的那句
 //    问一次 Bot 自己的执行器（一次性、不带工具，memory-model.ts），让它点出说的是同一件事、会冲突、该合成一条的。
-// 两路的结果并起来退回给 Bot。近义那一路跑不成（执行器挂了、超时、答非所问）就是「没查过」，不是「没有相近的」：
-// 这次不记，告诉 Bot 原因、让它过一会儿再记 —— 只靠词面放行，换个说法的同一件事就又记了一遍。
+// 两路的结果并起来退回给 Bot。近义那一路跑不成（执行器挂了、超时、答非所问、编号列表里有认不出的）就是「没查过」，
+// 不是「没有相近的」：这次不记，告诉 Bot 原因、让它过一会儿再记 —— 只靠词面放行，换个说法的同一件事就又记了一遍。
 //
 // 同一句话、同一本记忆只问一次：Bot 被退回、声明无关之后带着同一句话再来时，用上次的结论（否则两次回答不一样，
 // 它就得一直声明下去）。
@@ -37,13 +37,26 @@ async function semanticNos(bot: BotRow, text: string, active: MemoryRow[]): Prom
   } catch (error) {
     throw unchecked(error instanceof Error ? error.message : String(error));
   }
-  const raw = jsonObjectIn(said)?.nos;
-  if (!Array.isArray(raw)) throw unchecked("模型没有按要求只给一个 {\"nos\": [...]}");
-  const known = new Set(book.map((row) => row.no));
-  const nos = [...new Set(raw.filter((no): no is number => Number.isInteger(no) && known.has(no as number)))].slice(0, NEAR_MAX);
+  const nos = parseNos(jsonObjectIn(said)?.nos, new Set(book.map((row) => row.no)));
+  if (!nos) throw unchecked("模型给的不是本子里的编号列表");
   if (asked.size >= CACHE_MAX) asked.delete(asked.keys().next().value!);
   asked.set(key, nos);
   return nos;
+}
+
+/**
+ * 模型给的编号列表，整份都认得才算数：`3`、`"3"`、`"#3"` 都认成 #3；有一项认不出来（不是编号、本子里没有这一号），
+ * 整份就不可信 —— 丢掉认不出的那几项，剩下的空列表会被当成「没有相近的」。
+ */
+export function parseNos(raw: unknown, known: Set<number>): number[] | null {
+  if (!Array.isArray(raw)) return null;
+  const nos: number[] = [];
+  for (const item of raw) {
+    const no = typeof item === "number" ? item : typeof item === "string" && /^\s*#?\d+\s*$/.test(item) ? Number(item.replace(/[#\s]/g, "")) : NaN;
+    if (!Number.isInteger(no) || !known.has(no)) return null;
+    if (!nos.includes(no)) nos.push(no);
+  }
+  return nos.slice(0, NEAR_MAX);
 }
 
 function unchecked(why: string): BotMemoryError {

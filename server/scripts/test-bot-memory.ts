@@ -13,6 +13,8 @@
 //   ⑤ 用户手动增、改、删（不过工作状态那道闸，用户说了算）；
 //   ⑥ 整理：只收合并 / 删除，逐条核对（编号、重复、字数、工作状态、一次最多四分之一），删的进归档；快满时自动跑；
 //   ⑦ 注入：整本每轮都在 Bot 的消息开头（续上的会话也带），规矩只在新上下文讲；
+//   ⑩ 升级：head 出现之前的老数据，加列时按历史重建版本关系（重建出来跟新数据原样一致）；老规矩留下的分叉
+//      重建不了，那几条越过它的撤销明确拒，不会覆盖后来的改动；
 //   ⑧ 删 Bot 连记忆和历史一起删；删之前进来、还在等模型的「记住」落库时拒，不留孤儿行；
 //   ⑨ 不带工具的一次性调用（整理、近义核对）：claude / codex 在起跑层关进沙箱、不注入 navi MCP，别的执行器拒跑。
 //
@@ -29,7 +31,8 @@ process.env.NAVI_DB ||= join(stage, "bot-memory.db");
 process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-bot-memory");
 
-const { db, ensureSchema } = await import("../src/db/index.js");
+const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
+const { addMemoryHeads, LEGACY_BROKEN } = await import("../src/db/bot-memory-heads.js");
 const { botMemories, botMemoryChanges, projects, sessions, tasks } = await import("../src/db/schema.js");
 const { eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
@@ -63,6 +66,7 @@ for (const [text, multi] of [
   ["Likes tea. Avoid coffee.", true], ["喜欢茶。”也喜欢猫。", true], ["Use Node 22. Not 20", true], ["好!再见", true],
   ["Really?! ok", true], ["Likes tea.", false], ["Use v1.2 of the API", false], ["e.g. tea is fine", false],
   ["文件叫 a.b.c 就行", false], ["说“好的”就行", false],
+  ["一句话！！", false], ["真的吗？！", false], ["好！！再见", true], ["Wait!! ok", true],
   ["喜欢茶。 也喜欢猫。", true], ["喜欢茶！  也喜欢猫", true], ["他说「好。」 然后走了", true], ["他说「好。 」", false], ["喜欢茶。」）", false],
 ] as const) assert.equal(shared.hasSentenceBreak(text), multi, `句界：${text}`);
 for (const [text, kind] of [
@@ -300,12 +304,12 @@ console.log("PASS ④ 历史、撤销、撤销的撤销（直链，本子 / 历�
 
 // ── ② 续：近义 ──────────────────────────────────────────────────────────────
 // 词面一个字不重合，近义那一路（问 Bot 的执行器）认出来；同一句话、同一本只问一次；那一路跑不成时词面照拦。
-similarModel = async (prompt) => prompt.includes("新的一句：答复越短越好") ? '好的\n```json\n{"nos":[1, 99]}\n```' : '{"nos":[]}';
+similarModel = async (prompt) => prompt.includes("新的一句：答复越短越好") ? '好的\n```json\n{"nos":["#1", 1]}\n```' : '{"nos":[]}';
 assert.deepEqual(rules.similarMemories("答复越短越好", [{ text: "用户喜欢简短的回答" }]), [], "这一对词面认不出来");
 const asked = similarPrompts.length;
 const semantic = await remember({ action: "add", text: "答复越短越好" });
 assert.equal(semantic.status, 409, semantic.text);
-assert.deepEqual(semantic.body.similar, [{ no: 1, text: "用户喜欢简短的回答" }], "近义认出 #1，不存在的编号丢掉");
+assert.deepEqual(semantic.body.similar, [{ no: 1, text: "用户喜欢简短的回答" }], "近义认出 #1（写成字符串的编号也认）");
 assert.match(similarPrompts.at(-1)!, /新的一句：答复越短越好[\s\S]*#1 用户喜欢简短的回答\n#2 用户偏好先说结论\n\n/, "问的是整本在用的");
 const declaredSemantic = await remember({ action: "add", text: "答复越短越好", unrelatedTo: [1] });
 assert.equal(declaredSemantic.status, 200, declaredSemantic.text);
@@ -314,7 +318,9 @@ assert.equal((await call(`/api/bots/${botId}/memory/${declaredSemantic.body.chan
 // 近义那一路跑不成 = 没查过：不放行（词面认不出的那种重复就是这么漏进来的）。
 const bookNow = async () => (await call(`/api/bots/${botId}/memory`)).body.items.map((item: any) => item.text).sort();
 const unchecked = await bookNow();
-for (const broken of [async () => { throw new Error("执行器挂了"); }, async () => "我觉得没有"] as const) {
+// 编号列表里有一项认不出（不是编号、本子里没有这一号），整份都不可信：丢掉那几项剩个空列表，就成了「没有相近的」。
+const brokenReplies = ['{"nos":[1, 99]}', '{"nos":["一"]}', '{"nos":[null]}', '{"nos":[{"no":1}]}', '{"nos":[1.5]}', "我觉得没有"];
+for (const broken of [async () => { throw new Error("执行器挂了"); }, ...brokenReplies.map((said) => async () => said)]) {
   similarModel = broken;
   const refused = await remember({ action: "add", text: "回复请用中文" });
   assert.equal(refused.status, 503, refused.text);
@@ -454,6 +460,75 @@ assert.match(String((await call(`/api/bots/${botId}/memory`)).body.lastTidy?.err
 // 给模型看的提示：只给合并 / 删除两种，带上限。
 assert.match(tidy.tidyPrompt(bot, [], 3), /只能提两种操作[\s\S]*最多动 3 条[\s\S]*不能新增/);
 console.log("PASS ⑥ 整理：只合并 / 删除、逐条核对、最多四分之一、删的进归档、可单独撤销");
+
+// ── ⑩ 升级：head 出现之前的老数据 ───────────────────────────────────────────
+const old = await call("/api/bots", "POST", {}, { name: "老本子", executor: { agentType: "claude" } });
+assert.equal(old.status, 201, old.text);
+const oldBot = String(old.body.id);
+const oldMemory = (path: string, method = "GET", body?: unknown) => call(`/api/bots/${oldBot}/memory${path}`, method, {}, body);
+const undoOld = (changeId: string) => oldMemory(`/changes/${changeId}/undo`, "POST");
+// 一：新增后改写。二：A 新增、B 改写、U 撤销 B、C 再改写。三：A 新增、U 撤销、V 撤销 U，再对 A 开第二条撤销 W ——
+// 老规矩只比正文，放过了这种分叉；新规矩不收，只能直接写库造出来。
+const dog = await oldMemory("", "POST", { text: "用户的狗叫旺财" });
+const dogId = dog.body.change.entries[0].memoryId;
+const dogEdit = await oldMemory(`/${dogId}`, "PATCH", { text: "用户的狗叫来福" });
+const tea = await oldMemory("", "POST", { text: "用户只喝茶" });
+const teaId = tea.body.change.entries[0].memoryId;
+const teaB = await oldMemory(`/${teaId}`, "PATCH", { text: "用户也喝咖啡" });
+const teaU = await undoOld(teaB.body.change.id);
+const teaC = await oldMemory(`/${teaId}`, "PATCH", { text: "用户只喝牛奶" });
+const city = await oldMemory("", "POST", { text: "用户住在杭州" });
+const cityId = city.body.change.entries[0].memoryId;
+const cityU = await undoOld(city.body.change.id);
+const cityV = await undoOld(cityU.body.change.id);
+for (const reply of [dogEdit, teaB, teaU, teaC, cityU, cityV]) assert.equal(reply.status, 200, reply.text);
+const cityAfter = cityV.body.change.entries[0].after;
+await db.insert(botMemoryChanges).values({
+  id: "legacy-fork-w", botId: oldBot, op: "undo", actor: "user", at, sourceSessionId: null, sourceTurnStartedAt: null, sourceSeq: null, sourceQuote: null,
+  reason: null, entries: [{ memoryId: cityId, no: 3, before: cityAfter, after: null }], undoOf: city.body.change.id, undoneBy: null,
+});
+await db.update(botMemoryChanges).set({ undoneBy: "legacy-fork-w" }).where(eq(botMemoryChanges.id, city.body.change.id));
+await db.update(botMemories).set({ status: "retracted" }).where(eq(botMemories.id, cityId));
+
+const headsNow = async () => Object.fromEntries((await db.select().from(botMemories)).map((row) => [row.id, row.head]));
+const prevsNow = async () => Object.fromEntries((await db.select().from(botMemoryChanges)).map((row) => [row.id, row.entries.map((entry) => entry.prev)]));
+const heads = await headsNow();
+const prevs = await prevsNow();
+// 退回老格式：没有 head 列，entries 里没有 prev。然后照启动时那样升级。
+await dbClient.execute("ALTER TABLE bot_memories DROP COLUMN head");
+for (const row of await db.select().from(botMemoryChanges)) {
+  await db.update(botMemoryChanges).set({ entries: row.entries.map(({ prev: _prev, ...entry }) => entry) }).where(eq(botMemoryChanges.id, row.id));
+}
+await addMemoryHeads(dbClient);
+const rebuilt = await headsNow();
+assert.ok(rebuilt[cityId]?.startsWith(LEGACY_BROKEN), "分叉那条重建不了，记成断了");
+delete heads[cityId];
+delete rebuilt[cityId];
+assert.deepEqual(rebuilt, heads, "其余每条的 head 重建得跟原来一模一样（两个 Bot 的全部历史）");
+const rebuiltPrevs = await prevsNow();
+for (const changeId of [cityU.body.change.id, cityV.body.change.id, "legacy-fork-w"]) { delete prevs[changeId]; delete rebuiltPrevs[changeId]; }
+assert.deepEqual(rebuiltPrevs, prevs, "历史里每条的 prev 也一样");
+await addMemoryHeads(dbClient);
+assert.equal((await headsNow())[dogId], rebuilt[dogId], "列已经在了就不再动");
+
+const dogUndo = await undoOld(dogEdit.body.change.id);
+assert.equal(dogUndo.status, 200, `升级前的最后一次改写照样能撤：${dogUndo.text}`);
+assert.equal(dogUndo.body.book.items.find((item: any) => item.id === dogId).text, "用户的狗叫旺财");
+const teaRestore = await undoOld(teaU.body.change.id);
+assert.equal(teaRestore.status, 409, "撤销 U 要越过后来的 C：拒");
+assert.equal((await oldMemory("")).body.items.find((item: any) => item.id === teaId).text, "用户只喝牛奶", "C 写好的没被覆盖");
+assert.equal((await undoOld(teaC.body.change.id)).status, 200, "先撤 C");
+const teaRedo = await undoOld(teaU.body.change.id);
+assert.equal(teaRedo.status, 200, teaRedo.text);
+assert.equal(teaRedo.body.book.items.find((item: any) => item.id === teaId).text, "用户也喝咖啡", "再撤 U = 做回 B");
+for (const changeId of [cityV.body.change.id, "legacy-fork-w", cityU.body.change.id]) {
+  const refused = await undoOld(changeId);
+  assert.equal(refused.status, 409, refused.text);
+}
+assert.match(String((await undoOld(cityV.body.change.id)).body.error), /对不上了，这一次不能撤销/, "断了的那条明说为什么");
+assert.equal((await db.select().from(botMemories).where(eq(botMemories.id, cityId)))[0]!.status, "retracted", "断了的那条原样不动");
+assert.equal((await call(`/api/bots/${oldBot}`, "DELETE")).status, 200);
+console.log("PASS ⑩ 升级：老数据按历史重建版本关系，重建不了的撤销明确拒");
 
 // ── ⑧ 删 Bot ───────────────────────────────────────────────────────────────
 // 一句「记住」已经进来、正在等近义模型，这时回合停了、Bot 被删：它落库时要被拒，不能在删完以后插回来。

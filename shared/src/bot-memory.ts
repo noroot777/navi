@@ -108,10 +108,11 @@ export function memoryTextLength(value: string): number {
 //  · 中文句号、问号、叹号：后面还有任何字都算，隔不隔空白都一样（「喜欢茶。”也喜欢猫」「喜欢茶。 也喜欢猫」）；
 //  · 英文句点、问号、叹号：后面隔空白还有字才算 —— 版本号、网址、文件名里的点不是句界；常见缩写（e.g. / Mr.）放过；
 //  · 英文问号、叹号直接接中文（「好!再见」）也算。
-//  闭引号、闭括号前后夹着空白也还是同一句的结尾（「他说「好。 」」），所以「下一句」要从一个不是闭合符号的字算起。
+//  闭引号、闭括号前后夹着空白、连着几个句末标点（「真的吗？！」）也还是同一句的结尾，所以「下一句」要从一个
+//  既不是闭合符号、也不是句末标点的字算起。
 const CLOSER_CHARS = `"'”’」』）)\\]`;
 const CLOSERS = `(?:\\s*[${CLOSER_CHARS}])*`;
-const NEXT = `[^\\s${CLOSER_CHARS}]`;
+const NEXT = `[^\\s${CLOSER_CHARS}。！？.!?]`;
 const SENTENCE_BREAKS = [
   new RegExp(`[。！？]+${CLOSERS}\\s*${NEXT}`),
   new RegExp(`(?<!\\b(?:e\\.g|i\\.e|etc|vs|Mr|Mrs|Ms|Dr|St|Inc|No))[.!?]+${CLOSERS}\\s+${NEXT}`, "i"),

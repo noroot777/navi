@@ -9,6 +9,7 @@
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { BotMemoryActor, BotMemoryOp, BotMemoryState, BotMemoryStatus } from "@navi/shared/bot-memory";
 import type { Client } from "./node-sqlite-client.js";
+import { addMemoryHeads } from "./bot-memory-heads.js";
 
 export const botMemories = sqliteTable("bot_memories", {
   id: text("id").primaryKey(),
@@ -59,9 +60,6 @@ export async function ensureBotMemorySchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS bot_memory_changes_bot ON bot_memory_changes(bot_id, at);
   `);
-  try {
-    await client.execute("ALTER TABLE bot_memories ADD COLUMN head TEXT");
-  } catch {
-    /* column already exists */
-  }
+  // head 出现之前建的表：加列并按历史重建版本关系（bot-memory-heads.ts），同一笔事务。
+  await addMemoryHeads(client);
 }

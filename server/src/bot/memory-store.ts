@@ -19,6 +19,7 @@ import {
 } from "@navi/shared/bot-memory";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
+import { LEGACY_BROKEN } from "../db/bot-memory-heads.js";
 import { botMemories, botMemoryChanges, bots, tasks, type BotMemoryEntry } from "../db/schema.js";
 import { id, now } from "../util.js";
 import type { BotRow } from "./registry.js";
@@ -364,7 +365,11 @@ export async function undoMemoryChange(bot: BotRow, changeId: string): Promise<B
     const byId = new Map(rows.map((row) => [row.id, row] as const));
     return root.entries.map((entry) => {
       const row = byId.get(entry.memoryId);
-      const prev = entry.prev ?? null;
+      // 版本关系在升级时没能重建（bot-memory-heads.ts）：不知道之后有没有人动过，不能越过去倒回。
+      if (entry.prev === undefined || (row?.head?.startsWith(LEGACY_BROKEN) && row.head !== entry.prev)) {
+        throw new BotMemoryError(`#${entry.no} 的改动记录在版本记录出现之前就对不上了，这一次不能撤销`, 409);
+      }
+      const prev = entry.prev;
       if (!row || row.head !== (retract ? root.id : prev)) {
         throw new BotMemoryError(`#${entry.no} 在这次之后又改过：先撤销后面那次`, 409);
       }
