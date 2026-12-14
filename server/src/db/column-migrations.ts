@@ -130,6 +130,8 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE scheduled_messages ADD COLUMN turn_returned_at TEXT",
   "ALTER TABLE scheduled_messages ADD COLUMN merge_hold_until TEXT",
   "ALTER TABLE scheduled_messages ADD COLUMN turn_handoff TEXT",
+  // 发话的一方给这一句的凭据（见 schema-schedules.ts）。存量行 NULL = 没给。
+  "ALTER TABLE scheduled_messages ADD COLUMN client_key TEXT",
   "ALTER TABLE handoff_local_peer_keys ADD COLUMN peer_fp TEXT",
   "ALTER TABLE user_handoff_targets ADD COLUMN peer_key_fp TEXT",
   "ALTER TABLE tasks ADD COLUMN started_at TEXT",

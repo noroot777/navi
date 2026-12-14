@@ -1,16 +1,18 @@
 // 飞书单聊 = 和一个 Bot 说话（docs/bots.md §9；理由见 server/src/im/bot-relay.ts、dm-bot.ts、scope.ts 的文件头）。
 //
 // 钉住的几件事：
-// ① replyIn：发出之后、正文对得上的那句用户发言才算这一句；系统代写的唤醒不算；回复是它到下一句发言之前 Bot 说的
-//    每一段（连起来）；下一句开始了才算说完（closed）；只发了附件（正文空）认发出之后的第一句；
+// ① replyIn：按凭据认发言（当场投递记在 clientKey、从待发送合进一轮的记在 clientKeys）—— 正文一样、只发了图、
+//    网页上恰好说了相近的话都不会认错；系统代写的唤醒不算；回复是它到下一句发言之前 Bot 说的每一段（连起来）；
+//    下一句开始了才算说完（closed）；
 // ② 交给哪个 Bot：一个都没有 = null；没选过 = 第一个建的；选了就是选的那个；选的删了退回第一个；
 //    设置接口只收自己名下的 Bot（别人的、不存在的 400），飞书身份改不了这一项；多人模式下 Bot 私有；
-// ③ post：没有 Bot 回一句先去建、记成失败；有就以他的身份 POST /api/tasks/<对话>/reply（正文 + 附件），
-//    记下 sent、发出那一刻、正文和 Bot 的授权；Bot 在忙进了待发送 → 记下那一条；接口明确拒了 → 说一声、记失败；
-//    5xx 结局不明 → 说一声、照常等；
+// ③ post：没有 Bot 回一句先去建、记成失败；有就以他的身份 POST /api/tasks/<对话>/reply（正文 + 凭据 + 附件），
+//    记下 sent、发出那一刻、凭据和 Bot 的授权；还排在待发送里的排多久都等；被撤回了说一声；接口明确拒了 → 说一声、
+//    记失败；5xx 结局不明 → 说一声、照常等；
 // ④ poll：对话停下来了就从会话记录里认回复、发回飞书（回在他那条消息下面，带 Bot 的授权，同一句只发一次）；
 //    对话还在跑、这一句的回复还没说完就等；下一句已经开始了不用等对话停；还没轮到（找不到发言）就等；
-//    排着的那条被撤回了 → 说一声；太长的截断、附上 Bot 的链接；几句被一轮答掉只发一次；一行坏了不挡后面的；
+//    两句一模一样的各回各的；引导进在跑回合的也认得到；几句被一轮答掉只发一次；太长的截断、附上 Bot 的链接；
+//    一直没被收下的到点说一声（排队的从送出算）；一行坏了不挡后面的；
 // ⑤ 出口：Bot 回复（scope bot）只在 Bot 还在、他还看得见时放行；旧版本积压的群消息（chat_id）一律不放行。
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -37,7 +39,7 @@ try {
   const { invalidateBotIndex } = await import("../src/bot/registry.js");
   const { bindingOf, ownerKeyOf } = await import("../src/im/binding.js");
   const { dmBotOf, setDmBot } = await import("../src/im/dm-bot.js");
-  const { BotRelay, NO_BOT, replyIn } = await import("../src/im/bot-relay.js");
+  const { BotRelay, NO_BOT, botClientKey, replyIn } = await import("../src/im/bot-relay.js");
   const { patchOptions } = await import("../src/im/meta.js");
   const { admit, originOf } = await import("../src/im/scope.js");
   const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, textOf, makeBot, dropBot, writeBotTurn } = await import("./im-fixture.js");
@@ -59,40 +61,46 @@ try {
     .map((send) => textOf(contentOf(send)));
   const rowOf = async (messageId: string) => (await db.select().from(imInbound).where(eq(imInbound.id, `msg:${messageId}`))).at(0)!;
 
-  // ── ① replyIn ────────────────────────────────────────────────────────────
+  // ── ① replyIn：按凭据认发言 ─────────────────────────────────────────────
   {
-    const wait = { at: later(1000), message: null, text: "今天的任务有哪些" };
-    const user = (text: string, ms: number, bySystem = false) => ({ kind: "user" as const, text, at: later(ms), ...(bySystem ? { bySystem: true as const } : {}) });
+    const key = botClientKey("msg:om_unit");
+    const user = (text: string, ms: number, extra: { key?: string; keys?: string[]; bySystem?: true } = {}) => ({
+      kind: "user" as const, text, at: later(ms),
+      ...(extra.bySystem ? { bySystem: true as const } : {}), ...(extra.key ? { clientKey: extra.key } : {}), ...(extra.keys ? { clientKeys: extra.keys } : {}),
+    });
     const agent = (text: string) => ({ kind: "agent" as const, text });
 
-    assert.equal(replyIn([user("今天的任务有哪些", 500), agent("早先那一句的回复")], wait), null, "发出之前的发言不算");
-    assert.equal(replyIn([user("今天的任务有哪些", 2000, true), agent("唤醒那一轮")], wait), null, "系统代写的唤醒不算这一句");
-    assert.equal(replyIn([user("别的话", 2000), agent("x")], wait), null, "正文对不上不算");
+    assert.equal(key, "feishu:msg:om_unit");
+    assert.equal(replyIn([user("今天的任务有哪些", 2000), agent("网页上问的")], key), null, "正文一样、没带这把凭据：不算（网页上恰好问了同一句）");
+    assert.equal(replyIn([user("今天的任务有哪些", 2000, { bySystem: true }), agent("唤醒那一轮")], key), null, "系统代写的唤醒不算");
+    assert.equal(replyIn([user("附件：/tmp/web.png", 2000), agent("网页上那张图")], key), null, "只发了图：不会认到网页上发言后面的第一句");
+    assert.equal(replyIn([user("x", 2000, { key: botClientKey("msg:om_other") }), agent("x")], key), null, "别的凭据不算");
 
     const found = replyIn([
-      user("今天的任务有哪些", 2000, true), agent("唤醒说的"),
-      user("前面还有一句\n\n今天的任务有哪些", 3000), agent("  第一段  "), { kind: "system" as const, text: "旁注", at: later(3100) }, agent(""), agent("第二段"),
-    ], wait)!;
-    assert.deepEqual(found, { subject: later(3000), text: "第一段\n\n第二段", closed: false }, "几段连起来；对话没说完就是没说完");
+      user("今天的任务有哪些", 1000, { key: botClientKey("msg:om_before") }), agent("上一次同样那句的回复"),
+      user("今天的任务有哪些", 3000, { key }), agent("  第一段  "), { kind: "system" as const, text: "旁注", at: later(3100) }, agent(""), agent("第二段"),
+    ], key)!;
+    assert.deepEqual(found, { subject: later(3000), text: "第一段\n\n第二段", closed: false }, "两句一模一样：各认各的；几段连起来；没说完就是没说完");
 
-    const closed = replyIn([user("今天的任务有哪些", 2000), agent("答了"), user("下一句", 4000), agent("下一句的回复")], wait)!;
+    const closed = replyIn([user("今天的任务有哪些", 2000, { key }), agent("答了"), user("下一句", 4000), agent("下一句的回复")], key)!;
     assert.deepEqual(closed, { subject: later(2000), text: "答了", closed: true }, "下一句开始了：这一句说完了，后面的不算");
-    const wokenAfter = replyIn([user("今天的任务有哪些", 2000), agent("答了"), user("哨兵醒了", 4000, true), agent("醒来说的")], wait)!;
+    const wokenAfter = replyIn([user("今天的任务有哪些", 2000, { key }), agent("答了"), user("哨兵醒了", 4000, { bySystem: true }), agent("醒来说的")], key)!;
     assert.deepEqual([wokenAfter.text, wokenAfter.closed], ["答了", true], "系统唤醒也算下一句发言");
-    assert.deepEqual(replyIn([user("今天的任务有哪些", 2000)], wait), { subject: later(2000), text: "", closed: false }, "认到了、还没回复");
+    assert.deepEqual(replyIn([user("今天的任务有哪些", 2000, { key })], key), { subject: later(2000), text: "", closed: false }, "认到了、还没回复");
 
-    const attachmentsOnly = { at: later(1000), message: null, text: "" };
-    assert.equal(replyIn([user("附件：/tmp/a.png", 2000), agent("看到图了")], attachmentsOnly)!.text, "看到图了", "只发附件：认发出之后的第一句");
-
-    const long = "很长".repeat(150);
-    assert.ok(replyIn([user(`${long}后面的字`, 2000), agent("ok")], { at: later(1000), message: null, text: `${long}后面的字` }), "只按头 200 个字认");
+    const merged = [user("第一件\n\n第二件", 2000, { keys: [botClientKey("msg:om_a"), key] }), agent("一起答了")];
+    assert.deepEqual(replyIn(merged, key), { subject: later(2000), text: "一起答了", closed: false }, "排着队合进一轮：clientKeys 里有就算");
+    assert.equal(replyIn(merged, botClientKey("msg:om_a"))!.subject, replyIn(merged, key)!.subject, "合进同一轮的几句认到同一个 subject（只发一次）");
 
     // 照会话记录的格式走一遍解析（写的是 im-fixture writeBotTurn 那种）。
     const raw = [
-      `\x1e${JSON.stringify({ t: "user", agent: "claude", text: "今天的任务有哪些", at: later(2000) })}`,
+      `\x1e${JSON.stringify({ t: "user", agent: "claude", text: "今天的任务有哪些", at: later(2000), clientKey: key })}`,
       "解析出来的回复", `\x1e${JSON.stringify({ t: "agentEnd", at: later(2500) })}`,
+      `\x1e${JSON.stringify({ t: "user", agent: "claude", text: "合并的", at: later(3000), clientKeys: ["feishu:msg:om_m1", "feishu:msg:om_m2"] })}`,
+      "合并的回复",
     ].join("\n");
-    assert.equal(replyIn(parseSessionOutput(raw), wait)!.text, "解析出来的回复");
+    assert.equal(replyIn(parseSessionOutput(raw), key)!.text, "解析出来的回复");
+    assert.equal(replyIn(parseSessionOutput(raw), "feishu:msg:om_m2")!.text, "合并的回复", "clientKeys 经解析保留下来");
   }
 
   // ── ② 交给哪个 Bot ───────────────────────────────────────────────────────
@@ -146,7 +154,14 @@ try {
     const ok = await via.post({ messageId, principal, binding, dest, origin: originOf(dest, binding), card: null }, `msg:${messageId}`, text, paths);
     return { messageId, ok };
   };
-  const waitOf = async (messageId: string) => JSON.parse((await rowOf(messageId)).detail!) as { at: string; message: string | null; text: string };
+  const waitOf = async (messageId: string) => JSON.parse((await rowOf(messageId)).detail!) as { at: string; key: string };
+  /** 这一句随发出去的凭据（会话记录里那条用户发言上记的就是它）。 */
+  const keyOf = (messageId: string) => botClientKey(`msg:${messageId}`);
+  /** 把这一句的发出时刻往前拨（测「等了多久」）。 */
+  const age = async (messageId: string, ms: number) => {
+    const wait = await waitOf(messageId);
+    await db.update(imInbound).set({ detail: JSON.stringify({ ...wait, at: new Date(Date.now() - ms).toISOString() }) }).where(eq(imInbound.id, `msg:${messageId}`));
+  };
   const chosen = second;
   {
     const hello = await send("  你好，看下日志  ", ["/tmp/uploads/a.png"]);
@@ -154,29 +169,33 @@ try {
     assert.equal(posts.length, 1);
     assert.equal(posts[0]!.path, `/api/tasks/${chosen.taskId}/reply`, "发进选中的那个 Bot 的对话");
     assert.deepEqual(posts[0]!.who, principal, "以他的飞书身份");
-    assert.deepEqual(posts[0]!.body, { text: "  你好，看下日志  ", attachments: ["/tmp/uploads/a.png"] }, "正文 + 附件");
+    assert.deepEqual(posts[0]!.body, { text: "  你好，看下日志  ", clientKey: keyOf(hello.messageId), attachments: ["/tmp/uploads/a.png"] }, "正文 + 凭据 + 附件");
     const row = await rowOf(hello.messageId);
     assert.deepEqual([row.kind, row.state, row.taskId], ["bot", "sent", chosen.taskId]);
     const wait = await waitOf(hello.messageId);
-    assert.deepEqual([wait.message, wait.text], [null, "你好，看下日志"], "记下发出去的正文（认发言用）");
+    assert.deepEqual(Object.keys(wait).sort(), ["at", "key"]);
+    assert.equal(wait.key, keyOf(hello.messageId), "记下凭据（认发言用），不记正文");
     assert.ok(Date.parse(wait.at) <= Date.now());
     const scope = JSON.parse(row.scope!);
     assert.deepEqual([scope.kind, scope.botId, scope.request, scope.bound], ["bot", chosen.id, true, (await bindingOf(APP, OWNER))!.boundAt], "按进来那一刻盖下 Bot 的授权");
 
     const plain = await send("没附件");
-    assert.deepEqual(posts.at(-1)!.body, { text: "没附件" }, "没附件就不带 attachments");
+    assert.deepEqual(posts.at(-1)!.body, { text: "没附件", clientKey: keyOf(plain.messageId) }, "没附件就不带 attachments");
     await relay.poll();
     assert.equal((await rowOf(plain.messageId)).state, "sent", "还没有会话：接着等");
 
-    // Bot 在忙：进了待发送，记下那一条。
+    // Bot 在忙：进了待发送（回复接口把凭据随消息存下，scheduled_messages.client_key）。
     answer = () => ({ ok: true, status: 200, data: { scheduled: true, message: { id: "sm-1" } } });
     const queued = await send("排着的一句");
-    assert.equal((await waitOf(queued.messageId)).message, "sm-1");
-    await db.insert(scheduledMessages).values({ id: "sm-1", taskId: chosen.taskId, text: "排着的一句", sendAt: at, status: "pending", createdAt: at } as never);
+    await db.insert(scheduledMessages).values({
+      id: "sm-1", taskId: chosen.taskId, text: "排着的一句", sendAt: at, status: "pending", createdAt: at, clientKey: keyOf(queued.messageId),
+    } as never);
+    await age(queued.messageId, 60 * 60_000);
     fake.reset();
     await relay.poll();
     await im.settle();
-    assert.equal((await rowOf(queued.messageId)).state, "sent", "还排着：接着等");
+    assert.equal((await rowOf(queued.messageId)).state, "sent", "还排着：接着等，排了一小时也不算超时");
+    assert.equal(fake.sends().length, 0);
     await db.update(scheduledMessages).set({ status: "canceled" }).where(eq(scheduledMessages.id, "sm-1"));
     await relay.poll();
     await im.settle();
@@ -210,7 +229,7 @@ try {
   {
     const asked = await send("帮我看看构建为什么挂了");
     const turn = new Date(Date.now() + 5).toISOString();
-    await writeBotTurn(chosen.taskId, "s-1", turn, [{ user: "帮我看看构建为什么挂了", at: turn }, { agent: "看了一半" }]);
+    await writeBotTurn(chosen.taskId, "s-1", turn, [{ user: "帮我看看构建为什么挂了", at: turn, key: keyOf(asked.messageId) }, { agent: "看了一半" }]);
 
     // 对话还在跑、这一句还没说完：等。
     await setStatus("running");
@@ -221,7 +240,7 @@ try {
     assert.equal(fake.sends().length, 0);
 
     // 对话停下来了：整轮的回复发回来。
-    await writeBotTurn(chosen.taskId, "s-1", turn, [{ user: "帮我看看构建为什么挂了", at: turn }, { agent: "看了一半" }, { agent: "是依赖版本不对" }, { end: turn }]);
+    await writeBotTurn(chosen.taskId, "s-1", turn, [{ user: "帮我看看构建为什么挂了", at: turn, key: keyOf(asked.messageId) }, { agent: "看了一半" }, { agent: "是依赖版本不对" }, { end: turn }]);
     await setStatus("done");
     await relay.poll();
     await im.settle();
@@ -238,7 +257,7 @@ try {
     const early = await send("先问一句");
     const turn2 = new Date(Date.now() + 5).toISOString();
     await writeBotTurn(chosen.taskId, "s-2", turn2, [
-      { user: "先问一句", at: turn2 }, { agent: "先答一句" }, { end: turn2 }, { user: "又来一句", at: new Date(Date.parse(turn2) + 10).toISOString() }, { agent: "正在答" },
+      { user: "先问一句", at: turn2, key: keyOf(early.messageId) }, { agent: "先答一句" }, { end: turn2 }, { user: "又来一句", at: new Date(Date.parse(turn2) + 10).toISOString() }, { agent: "正在答" },
     ]);
     await setStatus("running");
     fake.reset();
@@ -251,7 +270,7 @@ try {
     const one = await send("第一件事");
     const two = await send("第二件事");
     const turn3 = new Date(Date.now() + 5).toISOString();
-    await writeBotTurn(chosen.taskId, "s-3", turn3, [{ user: "第一件事\n\n第二件事", at: turn3 }, { agent: "两件一起答了" }, { end: turn3 }]);
+    await writeBotTurn(chosen.taskId, "s-3", turn3, [{ user: "第一件事\n\n第二件事", at: turn3, keys: [keyOf(one.messageId), keyOf(two.messageId)] }, { agent: "两件一起答了" }, { end: turn3 }]);
     fake.reset();
     await relay.poll();
     await im.settle();
@@ -262,7 +281,7 @@ try {
     await patchOptions({ publicBaseUrl: "http://mac.tailnet:4317" });
     const big = await send("写一份长报告");
     const turn4 = new Date(Date.now() + 5).toISOString();
-    await writeBotTurn(chosen.taskId, "s-4", turn4, [{ user: "写一份长报告", at: turn4 }, { agent: "字".repeat(3500) }, { end: turn4 }]);
+    await writeBotTurn(chosen.taskId, "s-4", turn4, [{ user: "写一份长报告", at: turn4, key: keyOf(big.messageId) }, { agent: "字".repeat(3500) }, { end: turn4 }]);
     fake.reset();
     await relay.poll();
     await im.settle();
@@ -273,11 +292,81 @@ try {
     // 认到了发言、Bot 一个字没说：照实说没有回复正文。
     const silent = await send("你在吗");
     const turn5 = new Date(Date.now() + 5).toISOString();
-    await writeBotTurn(chosen.taskId, "s-5", turn5, [{ user: "你在吗", at: turn5 }, { end: turn5 }]);
+    await writeBotTurn(chosen.taskId, "s-5", turn5, [{ user: "你在吗", at: turn5, key: keyOf(silent.messageId) }, { end: turn5 }]);
     fake.reset();
     await relay.poll();
     await im.settle();
     assert.deepEqual(repliesTo(silent.messageId), ["（这一轮没有回复正文）"]);
+
+    // 两句一模一样的话、分两轮答：各回各的（按凭据认，不按正文）。
+    const dupA = await send("同一句");
+    const dupB = await send("同一句");
+    const turnDup = new Date(Date.now() + 5).toISOString();
+    const turnDupB = new Date(Date.parse(turnDup) + 10).toISOString();
+    await writeBotTurn(chosen.taskId, "s-dup", turnDup, [
+      { user: "同一句", at: turnDup, key: keyOf(dupA.messageId) }, { agent: "第一次的回复" }, { end: turnDup },
+      { user: "同一句", at: turnDupB, key: keyOf(dupB.messageId) }, { agent: "第二次的回复" }, { end: turnDupB },
+    ]);
+    fake.reset();
+    await relay.poll();
+    await im.settle();
+    assert.deepEqual([repliesTo(dupA.messageId), repliesTo(dupB.messageId)], [["第一次的回复"], ["第二次的回复"]], "一模一样的两句各回各的");
+
+    // 网页上恰好说了同一句、Bot 先答了网页那句：不认；飞书这句真被收下了才发它自己的回复。
+    const echo = await send("看看日志");
+    const turnWeb = new Date(Date.now() + 5).toISOString();
+    const turnEcho = new Date(Date.parse(turnWeb) + 10).toISOString();
+    const webPart = [{ user: "看看日志", at: turnWeb }, { agent: "网页那句的回复" }, { end: turnWeb }];
+    await writeBotTurn(chosen.taskId, "s-web", turnWeb, webPart);
+    fake.reset();
+    await relay.poll();
+    await im.settle();
+    assert.equal((await rowOf(echo.messageId)).state, "sent", "网页上同样的话不算这一句");
+    assert.equal(fake.sends().length, 0);
+    await writeBotTurn(chosen.taskId, "s-web", turnWeb, [...webPart, { user: "看看日志", at: turnEcho, key: keyOf(echo.messageId) }, { agent: "飞书这句的回复" }, { end: turnEcho }]);
+    await relay.poll();
+    await im.settle();
+    assert.deepEqual(repliesTo(echo.messageId), ["飞书这句的回复"]);
+
+    // 引导进一个早就开始了的回合（task-steer.ts）：那条会话的回合起点早于发出时刻，照样认得到。
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const turnSteer = new Date().toISOString();
+    await writeBotTurn(chosen.taskId, "s-steer", turnSteer, [{ user: "一个长活", at: turnSteer }, { agent: "干着" }]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const steered = await send("顺便看下这个");
+    assert.ok((await waitOf(steered.messageId)).at > turnSteer);
+    const steerAt = new Date(Date.now() + 5).toISOString();
+    await writeBotTurn(chosen.taskId, "s-steer", turnSteer, [
+      { user: "一个长活", at: turnSteer }, { agent: "干着" }, { user: "顺便看下这个", at: steerAt, key: keyOf(steered.messageId) }, { agent: "顺手看了" }, { end: steerAt },
+    ]);
+    fake.reset();
+    await relay.poll();
+    await im.settle();
+    assert.deepEqual(repliesTo(steered.messageId), ["顺手看了"], "引导进在跑回合的那句也认得到");
+
+    // 时限只管「一直没被收下」：当场投递的从发出算，从待发送送出去的从送出那一刻算。
+    const lost = await send("其实没进去的一句");
+    const slow = await send("还没轮到的一句");
+    answer = () => ({ ok: true, status: 200, data: { scheduled: true, message: { id: "sm-2" } } });
+    const drained = await send("排了很久才送出的一句");
+    answer = () => ({ ok: true, status: 200, data: {} });
+    await db.insert(scheduledMessages).values({
+      id: "sm-2", taskId: chosen.taskId, text: "排了很久才送出的一句", sendAt: at, status: "sent", sentAt: new Date().toISOString(),
+      createdAt: at, clientKey: keyOf(drained.messageId),
+    } as never);
+    await age(lost.messageId, 21 * 60_000);
+    await age(slow.messageId, 10 * 60_000);
+    await age(drained.messageId, 60 * 60_000);
+    fake.reset();
+    await relay.poll();
+    await im.settle();
+    assert.match(repliesTo(lost.messageId).join("\n"), /这句好像没发进 Navi/, "发出 20 分钟还没被收下：说一声");
+    assert.deepEqual([(await rowOf(slow.messageId)).state, (await rowOf(drained.messageId)).state], ["sent", "sent"], "没到点的、刚从待发送送出去的：接着等");
+    await db.update(scheduledMessages).set({ sentAt: new Date(Date.now() - 21 * 60_000).toISOString() }).where(eq(scheduledMessages.id, "sm-2"));
+    await relay.poll();
+    await im.settle();
+    assert.match(repliesTo(drained.messageId).join("\n"), /这句好像没发进 Navi/, "送出 20 分钟还没被收下：说一声");
+    await db.update(imInbound).set({ state: "done" }).where(eq(imInbound.id, `msg:${slow.messageId}`));
 
     // 一行坏了（detail 读不懂）只跳过它自己。
     await db.insert(imInbound).values({
@@ -286,7 +375,7 @@ try {
     } as never);
     const after = await send("坏行后面的一句");
     const turn6 = new Date(Date.now() + 5).toISOString();
-    await writeBotTurn(chosen.taskId, "s-6", turn6, [{ user: "坏行后面的一句", at: turn6 }, { agent: "照常答" }, { end: turn6 }]);
+    await writeBotTurn(chosen.taskId, "s-6", turn6, [{ user: "坏行后面的一句", at: turn6, key: keyOf(after.messageId) }, { agent: "照常答" }, { end: turn6 }]);
     fake.reset();
     await relay.poll();
     await im.settle();
@@ -299,7 +388,7 @@ try {
   {
     const asked = await send("Bot 删之前的一句");
     const turn = new Date(Date.now() + 5).toISOString();
-    await writeBotTurn(chosen.taskId, "s-7", turn, [{ user: "Bot 删之前的一句", at: turn }, { agent: "PRIVATE-BOT-ANSWER" }, { end: turn }]);
+    await writeBotTurn(chosen.taskId, "s-7", turn, [{ user: "Bot 删之前的一句", at: turn, key: keyOf(asked.messageId) }, { agent: "PRIVATE-BOT-ANSWER" }, { end: turn }]);
     im.sender.stop();
     await relay.poll();
     const row = (await db.select().from(imOutbox).where(and(eq(imOutbox.replyTo, asked.messageId), eq(imOutbox.kind, "reply")))).at(0)!;

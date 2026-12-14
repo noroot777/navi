@@ -27,9 +27,13 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
   answerIds?: readonly string[];
   /** 页面发这一句时给的凭据（ContinueTaskOptions.clientKey）：页面先画出来的那份凭它认回这一条。 */
   clientKey?: string;
+  /** 合进这一句的待发送消息各自带的凭据（ContinueTaskOptions.clientKeys）：发话的一方凭它认回自己那一句。 */
+  clientKeys?: readonly string[];
 }): void {
   const answerIds = input.answerIds?.length ? { answerIds: [...input.answerIds] } : {};
   const clientKey = input.clientKey ? { clientKey: input.clientKey } : {};
+  // 只落盘、不随事件出门：页面认回自己那一句用的是 clientKey，这一位是给发话的另一方（飞书）事后认的。
+  const clientKeys = input.clientKeys?.length ? { clientKeys: [...input.clientKeys] } : {};
   const identity = writeTurn(input.out, {
     t: "user",
     agent: input.agentType,
@@ -38,6 +42,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
     ...(input.eventKey ? { eventKey: input.eventKey } : {}),
     ...answerIds,
     ...clientKey,
+    ...clientKeys,
     ...(isMonitorWakeTurn(input) ? { monitorWake: input.monitorWake } : {}),
   }, input.at);
   bus.publish({

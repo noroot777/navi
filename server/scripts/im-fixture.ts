@@ -155,8 +155,11 @@ export async function dropBot(app: Hono, botId: string, headers: Record<string, 
   if (res.status !== 200) throw new Error(`删 Bot 失败：${res.status} ${await res.text()}`);
 }
 
-/** 会话记录里的一段：用户发言（bySystem = 系统代写的唤醒）、Bot 说的话、回合收口。 */
-export type TurnPart = { user: string; at: string; bySystem?: boolean } | { agent: string } | { end: string };
+/**
+ * 会话记录里的一段：用户发言（bySystem = 系统代写的唤醒；key/keys = 当场投递 / 从待发送里送达时记下的凭据，
+ * 见 conversation-turn.ts）、Bot 说的话、回合收口。
+ */
+export type TurnPart = { user: string; at: string; bySystem?: boolean; key?: string; keys?: string[] } | { agent: string } | { end: string };
 
 /**
  * 给 Bot 的对话铺一条会话：sessions 一行（turnStartedAt）+ 会话记录文件（transcript.ts sessionTranscriptPath，
@@ -169,7 +172,8 @@ export async function writeBotTurn(taskId: string, sessionId: string, turnStarte
   const { sessions } = await import("../src/db/schema.js");
   const { sessionTranscriptPath } = await import("../src/transcript.js");
   const lines = parts.map((part) => "user" in part
-    ? `\x1e${JSON.stringify({ t: "user", agent: "claude", text: part.user, at: part.at, ...(part.bySystem ? { by: "system" } : {}) })}`
+    ? `\x1e${JSON.stringify({ t: "user", agent: "claude", text: part.user, at: part.at,
+      ...(part.bySystem ? { by: "system" } : {}), ...(part.key ? { clientKey: part.key } : {}), ...(part.keys ? { clientKeys: part.keys } : {}) })}`
     : "agent" in part ? part.agent : `\x1e${JSON.stringify({ t: "agentEnd", at: part.end })}`);
   const path = sessionTranscriptPath(taskId, sessionId);
   mkdirSync(dirname(path), { recursive: true });

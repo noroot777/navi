@@ -162,6 +162,8 @@ interface Viewer { actor: Actor }
 
 /** 这一行此刻还能不能发到它的收件人、要不要换成只推标题的那一版。 */
 export async function admit(appId: string, row: OutboxRow, titleOnly: readonly string[], nested = false): Promise<Admission> {
+  // 群一律不发，连不含 navi 数据的静态句也不发（升级前积压的群绑定提示、用法回执）：先于来源判，system 也拦得住。
+  if (row.receiveType !== "open_id") return deny("群消息已不发送");
   const scope = scopeOfRow(row);
   if (!scope) return deny("没有授权来源（旧版本入队）");
   if (scope.kind === "system") return pass();
@@ -205,7 +207,6 @@ export async function admit(appId: string, row: OutboxRow, titleOnly: readonly s
 }
 
 async function viewerOf(appId: string, row: OutboxRow, scope: Exclude<OutboxScope, { kind: "system" }>): Promise<Viewer | { ok: false; why: string }> {
-  if (row.receiveType !== "open_id") return { ok: false, why: "群消息已不发送" };
   // 给此刻订阅者的任务通知不认实例（见顶部）；回给一次请求的、替某一个人做的都认那一次。
   const instance = scope.kind === "task" && !scope.request ? null : scope.bound;
   const binding = await bindingOf(appId, row.receiveId);

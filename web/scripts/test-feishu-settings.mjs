@@ -9,7 +9,8 @@
 //      已绑定的卡上没有「当前项目」（飞书里在建任务表单、/tasks 卡上选项目）。
 //   ④ 刷新后拿不回明文：显示「有一个未用的码」并能重新生成。
 //   ⑤ 清除凭证必须经过确认框：点「清除」只开框、不发请求；取消不发；确认才发 DELETE。
-//   ⑥ 单聊交给哪个 Bot：在绑定那一块里，没绑也能选；默认是服务端给的第一个建的，改了 PUT 过去；
+//   ⑥ 单聊交给哪个 Bot：在绑定那一块里，没绑也能选；默认是服务端给的第一个建的，改了 PUT 过去；保存在路上时锁住，
+//      失败退回服务端确认过的那一个；
 //      一个 Bot 都没有时只有一句去窄栏新建的话，不出下拉。
 //   ⑦ 服务端说存着的深链地址打不开（只听本机）：就写在地址框下面；改了还没存就不再拿它说新地址。
 //   真人专属动作每一下都带页面凭据，且用的是上一个响应轮换下来的那一份。
@@ -167,6 +168,20 @@ try {
     const [put] = await calls(page, "PUT", "/api/im/feishu/dm-bot");
     assert.deepEqual(put.body, { botId: "bot-2" });
     assert.equal(await selectedValue(trigger), "bot-2");
+
+    // 保存在路上时锁住：两次保存同时在路上，后发的可能先落库，页面和服务端就不是同一个了。
+    await page.evaluate(() => { window.__feishu.dmBotDelay = 800; });
+    await chooseOption(trigger, "bot-1");
+    assert.equal(await trigger.isDisabled(), true, "保存在路上时不能再选");
+    await page.waitForFunction(() => !document.querySelector('[data-settings-anchor="feishu-binding"] [aria-haspopup="listbox"]')?.hasAttribute("disabled"));
+    assert.equal(await selectedValue(trigger), "bot-1");
+    assert.equal((await calls(page, "PUT", "/api/im/feishu/dm-bot")).length, 2);
+
+    // 保存失败：退回服务端确认过的那一个（bot-1），不是页面上刚点的。
+    await page.evaluate(() => { window.__feishu.dmBotDelay = 0; window.__feishu.dmBotFail = true; });
+    await chooseOption(trigger, "bot-2");
+    await page.getByLabel("操作反馈").getByText("保存失败了").waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-settings-anchor="feishu-binding"] [aria-haspopup="listbox"]')?.getAttribute("data-value") === "bot-1");
     await page.close();
 
     const empty = await open("scenario=connected&bots=none");

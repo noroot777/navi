@@ -51,7 +51,7 @@ type NativeSteerTarget = {
   agentType: AgentType;
   prepare(text: string): string | Promise<string>;
   beforeDeliver?(at: string): void | Promise<void>;
-  record(text: string, at: string): void;
+  record(text: string, at: string, clientKeys?: readonly string[]): void;
   plan: boolean;
 };
 const nativeSteerTargets = new Map<string, NativeSteerTarget>();
@@ -171,7 +171,7 @@ export function bindNativeSteer(
     agentType: AgentType;
     prepare?(text: string): string | Promise<string>;
     beforeDeliver?(at: string): void | Promise<void>;
-    record(text: string, at: string): void;
+    record(text: string, at: string, clientKeys?: readonly string[]): void;
     /** 这一轮是计划模式回合（见 `planSteerTarget`）。 */
     plan?: boolean;
   },
@@ -217,6 +217,8 @@ export type NativeSteerReservation = {
   deliver(text: string, at: string, opts?: {
     beforeSend?: () => void | Promise<void>;
     promptText?: string;
+    /** 这一句待发送消息带的凭据（scheduled_messages.client_key），原样落进那条用户回合。 */
+    clientKeys?: readonly string[];
   }): Promise<void>;
   cancel(): void;
 } | { kind: "busy" } | { kind: "unsupported" };
@@ -252,7 +254,7 @@ export function reserveNativeSteerTask(taskId: string): NativeSteerReservation {
         await target.handle.steer(() => target.prepare(opts?.promptText ?? text), opts?.beforeSend);
         // provider 已确认收到以后，消息就已经是真实投递；实时广播失败不能把它退回队列
         // 再投一次，否则同一句会进入模型两遍。
-        try { target.record(text, at); } catch (error) {
+        try { target.record(text, at, opts?.clientKeys); } catch (error) {
           console.warn(`[navi] 原生引导已送达，但会话记录失败 ${taskId}:`, error);
         }
       } finally {

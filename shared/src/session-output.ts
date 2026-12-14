@@ -55,6 +55,8 @@ export function textAnchorOf(value: unknown): TextAnchor | null | undefined {
 // `raw` 是盘上这段正文原样（没裁空白，`text` 是裁过的）：同一颗气泡被旁注劈开的几段按原样接回去，
 // 一个字不差；实时那一路的增量按它的字数认「哪些字盘上已经有了」。
 // clientKey：真人从页面发的那一句，页面先画出来的那份（乐观回显）凭它认回自己。
+// clientKeys：排着队、投递时合进这一句的几条待发送消息各自带的凭据（scheduled_messages.client_key）。
+// 发话的一方凭它认「我那句是哪一轮收下的」（飞书单聊转给 Bot，im/bot-relay.ts），不比原文和时刻。
 type Identity = Partial<RecordIdentity>;
 
 export type ConvSeg =
@@ -64,7 +66,7 @@ export type ConvSeg =
   // answerIds：这一句承载的是哪几条问答答复（任务问答历史里那条记录的 id，task-answer.ts 在
   // 发出答复时写下）。删除与问答卡都按它认记录，不按答复原文猜 —— 两次答「可以」原文一模一样。
   // 删掉之后它仍留在墓碑行上（它不是正文，是身份）。
-  | Identity & { kind: "user"; text: string; at?: string; bySystem?: true; monitorWake?: MonitorWakeData; answerIds?: string[]; clientKey?: string; deleted?: true }
+  | Identity & { kind: "user"; text: string; at?: string; bySystem?: true; monitorWake?: MonitorWakeData; answerIds?: string[]; clientKey?: string; clientKeys?: string[]; deleted?: true }
   // level:"notice" = 结算说明（「这一轮为什么落成这个状态」），由 server 结算时写下。
   // 展示端据此上「提示」的语气，而不是让关键词表去猜——说明里天然带着「未完成」这种词。
   // aside:true = 任务时间线旁注（appendTaskTimeline 写的那些：预约审查、验收阶段更新、
@@ -80,7 +82,7 @@ export type SessionSegmentSpan = { seg: ConvSeg; first: number; last: number };
 type Sentinel = {
   t?: string; text?: string; at?: string; by?: string; level?: string; aside?: boolean; notice?: unknown;
   monitorWake?: MonitorWakeData; answerIds?: unknown; resume?: unknown; deleted?: boolean;
-  seq?: unknown; turnStartedAt?: unknown; clientKey?: unknown;
+  seq?: unknown; turnStartedAt?: unknown; clientKey?: unknown; clientKeys?: unknown;
 };
 
 /** sentinel 上的身份（形状不对就当没有：老记录、手改过的行）。 */
@@ -111,9 +113,17 @@ const resumeOf = (value: unknown): { resume?: SystemResume } => {
   return resume ? { resume } : {};
 };
 
+const stringsOf = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && !!id) : [];
+
 const answerIdsOf = (value: unknown): { answerIds?: string[] } => {
-  const ids = Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && !!id) : [];
+  const ids = stringsOf(value);
   return ids.length ? { answerIds: ids } : {};
+};
+
+const clientKeysOf = (value: unknown): { clientKeys?: string[] } => {
+  const keys = stringsOf(value);
+  return keys.length ? { clientKeys: keys } : {};
 };
 
 /**
@@ -268,6 +278,7 @@ export function parseSessionTranscript(out: string): { spans: SessionSegmentSpan
                 ...(j.by === "system" ? { bySystem: true as const, ...(j.monitorWake ? { monitorWake: j.monitorWake } : {}) } : {}),
                 ...answerIdsOf(j.answerIds),
                 ...(typeof j.clientKey === "string" && j.clientKey ? { clientKey: j.clientKey } : {}),
+                ...clientKeysOf(j.clientKeys),
                 ...identityFields(identity),
                 ...deleted,
               },

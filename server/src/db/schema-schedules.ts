@@ -108,6 +108,9 @@ export const scheduledMessages = sqliteTable("scheduled_messages", {
   // 这条消息是哪一条问答的答复（tasks.question_history 里那条记录的 id）。投递时原样落进会话
   // 那条用户回合（answerIds），删除消息按它清问答历史。null = 不是答复。
   answerId: text("answer_id"),
+  // 发话的一方给这一句的凭据（回复接口的 clientKey）。投递时原样落进会话那条用户回合（clientKeys），
+  // 发话的一方凭它认「我那句是哪一轮收下的」（飞书单聊转给 Bot，im/bot-relay.ts）。null = 没给。
+  clientKey: text("client_key"),
   // 这张凭证**是在哪一代投递协议下开出来的**(delivery-crossing.ts 的 CROSSING_PROTOCOL)。
   //
   // 为什么非得落库:恢复侧用「越线记号不在」当否证,而那个否证只有在写记号是**硬前置**

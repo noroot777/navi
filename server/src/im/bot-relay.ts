@@ -3,14 +3,21 @@
 // 交给哪个 Bot 见 dm-bot.ts；一个 Bot 都没有就回一句先去建。
 //
 // 对话任务没有「这一句答完了」的事件，只能轮询：每 2 秒看一眼还在等回复的那几句（没有在等的就不看）。发出去那一刻
-// 记在 im_inbound.detail（BotWait），重启后照样接着等。认回复按会话记录：发出之后、正文对得上的那一句用户发言，
-// 到下一句发言（用户的或系统唤醒的）之前 Bot 说的话就是这一句的回复；对话停下来或下一句已经开始了才算说完。
-// 几句话排在一起被一轮答掉时，它们认到的是同一句发言，回复按那一句只发一次（同一个 subject）。
+// 记在 im_inbound.detail（BotWait），重启后照样接着等。
+//
+// 认回复按**身份**，不按正文和时刻：发的时候带一把凭据（回复接口的 clientKey，= 这条飞书消息的 id），哪条路送达
+// 都落在会话里那条用户发言上 —— 当场投递记在 clientKey，排进待发送的随消息存下（scheduled_messages.client_key）、
+// 投递时记在 clientKeys（task-reply.ts）。两句一模一样的话、只发了图、网页上恰好说了相近的话，都认不错。
+// 从那条发言到下一句发言（用户的或系统唤醒的）之前 Bot 说的话就是这一句的回复；对话停下来或下一句已经开始了
+// 才算说完。几句排着队被合进同一轮时它们认到的是同一条发言，回复按那一条只发一次（同一个 subject）。
+//
+// 时限只管「发出去了却一直没被收下」（发送那一下结局不明、其实没进去）：还排在待发送里的、已经在答的都接着等，
+// 排队再久、答得再久，答完照样发回来。
 //
 // 回复带着 navi 里的东西：按这句话进来那一刻的来源盖下 Bot 的授权（scope.ts bot、requestScope），出口按它现核
 // （还是那一次绑定、Bot 还在、还归他）。发不进去、等不到、被撤回这几句说明按他这次操作的结局（reply）发。
 import { readFile } from "node:fs/promises";
-import { and, desc, eq, gte } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { parseSessionOutput, type ConvSeg } from "@navi/shared/session-output";
 import { db } from "../db/index.js";
 import { imInbound } from "../db/schema-im.js";
@@ -28,13 +35,17 @@ import { originOfScope, SYSTEM_SCOPE, type OutboxScope } from "./scope.js";
 import { scrubText } from "./scrub.js";
 
 const POLL_MS = 2_000;
-const REPLY_TIMEOUT_MS = 20 * 60_000;
+/** 发出去（或从待发送里送出去）这么久还没被任何一轮收下：当它没进去。 */
+const LANDING_TIMEOUT_MS = 20 * 60_000;
 /** 发回飞书的回复最多这么长，再长的看 Navi。 */
 const REPLY_MAX = 3_000;
 export const NO_BOT = "先在 Navi 里建一个 Bot，单聊里的话会交给它。";
 
-/** 发出去那一刻（im_inbound.detail）。message = Bot 在忙、进了待发送的那一条；text = 发出去的正文，认发言用。 */
-export interface BotWait { at: string; message: string | null; text: string }
+/** 发出去那一刻（im_inbound.detail）。key = 随这一句发出去的凭据（回复接口的 clientKey）。 */
+export interface BotWait { at: string; key: string }
+
+/** 随这一句发给 Bot 的凭据：飞书消息 id 本身就唯一，重办同一条消息也是同一把。 */
+export const botClientKey = (inboundId: string) => `feishu:${inboundId}`;
 
 /** Bot 对这一句的回复。closed = 下一句发言已经开始了（这一句的回复不会再长）。 */
 interface BotReply { subject: string; text: string; closed: boolean }
@@ -71,20 +82,21 @@ export class BotRelay {
     const scope = this.deps.commands.scoped(ctx, { kind: "bot", botId: bot.id });
     const at = now();
     await this.mark(inboundId, { kind: "bot", taskId: bot.taskId, state: "dispatching", scope: JSON.stringify(scope) });
-    const sent = await this.deps.navi.post<{ scheduled?: boolean; message?: { id?: string } }>(ctx.principal, taskPath(bot.taskId, "/reply"), {
-      text, ...(paths.length ? { attachments: paths } : {}),
+    const key = botClientKey(inboundId);
+    const sent = await this.deps.navi.post(ctx.principal, taskPath(bot.taskId, "/reply"), {
+      text, clientKey: key, ...(paths.length ? { attachments: paths } : {}),
     });
     if (!sent.ok && failureOf(sent) !== "transient") {
       await this.deps.commands.say(ctx, `没能发给 Bot：${scrubText(sent.error, 300)}`, await this.deps.commands.answered(ctx, { projectId: bot.projectId }));
       await this.mark(inboundId, { state: "failed", detail: sent.error });
       return false;
     }
-    // 5xx、没调通：可能已经发进去了。照常等，等到了就发回来，等不到到点说一声。
+    // 5xx、没调通：可能已经发进去了。照常等，凭据认得出它就发回来；一直认不出（其实没进去）到点说一声。
     if (!sent.ok) {
       await this.deps.commands.say(ctx, `不确定这句发进 Navi 没有（${scrubText(sent.error, 120)}）：有回复会照常发回来，一直没动静就去 Navi 里看一眼。`,
         await this.deps.commands.answered(ctx, { projectId: bot.projectId }));
     }
-    const wait: BotWait = { at, message: sent.ok && sent.data.scheduled ? sent.data.message?.id ?? null : null, text: text.trim() };
+    const wait: BotWait = { at, key };
     await this.mark(inboundId, { state: "sent", detail: JSON.stringify(wait) });
     return true;
   }
@@ -127,18 +139,26 @@ export class BotRelay {
       await this.mark(row.id, { state: "replied" });
     };
     if (!bot) return notice("这个 Bot 已经删掉了，这句没有回复。");
-    const timedOut = Date.parse(wait.at) + REPLY_TIMEOUT_MS < Date.now();
-    if (wait.message) {
-      const pending = (await db.select({ status: scheduledMessages.status }).from(scheduledMessages).where(eq(scheduledMessages.id, wait.message))).at(0);
-      if (!pending || pending.status === "canceled") return notice("这句在 Navi 里被撤回了，没有发给 Bot。");
-      if (pending.status !== "sent" && !timedOut) return;
-    }
-    const task = (await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, bot.taskId))).at(0);
-    const busy = task?.status === "running" || task?.status === "queued";
-    // 对话在跑也要读：在跑的可能已经是下一句了，这一句的回复早说完了（closed），不用等整段对话停下来。
+    if (!wait.key) return notice("认不出这句是 Bot 的哪一轮收下的，去 Navi 里看吧。");
+    // 排进了待发送：撤回了就说一声，还排着就接着等（排多久都等，轮到了照常答）。
+    const queued = (await db.select({ status: scheduledMessages.status, sentAt: scheduledMessages.sentAt }).from(scheduledMessages)
+      .where(and(eq(scheduledMessages.taskId, bot.taskId), eq(scheduledMessages.clientKey, wait.key)))
+      .orderBy(desc(scheduledMessages.createdAt)).limit(1)).at(0);
+    if (queued?.status === "canceled") return notice("这句在 Navi 里被撤回了，没有发给 Bot。");
+    if (queued?.status === "pending") return;
     const reply = await replyTo(bot.taskId, wait);
-    if (!reply) return timedOut ? notice("等了 20 分钟没等到 Bot 回复，去 Navi 里看看吧。") : undefined;
-    if (busy && !reply.closed && !timedOut) return;
+    if (!reply) {
+      // 从排队里送出去的，从送出那一刻算；当场投递的从发出那一刻算。
+      const since = Date.parse(queued?.sentAt ?? wait.at);
+      return since + LANDING_TIMEOUT_MS < Date.now()
+        ? notice("这句好像没发进 Navi（等了 20 分钟都没被 Bot 收下），去 Navi 里看看吧。")
+        : undefined;
+    }
+    // 对话在跑也要读：在跑的可能已经是下一句了，这一句的回复早说完了（closed），不用等整段对话停下来。
+    if (!reply.closed) {
+      const task = (await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, bot.taskId))).at(0);
+      if (task?.status === "running" || task?.status === "queued") return;
+    }
     const base = (await readOptions()).publicBaseUrl;
     const link = botLink(base, bot);
     const full = reply.text.trim() || "（这一轮没有回复正文）";
@@ -150,14 +170,14 @@ export class BotRelay {
 }
 
 /**
- * 在 Bot 的对话记录里找这一句和它引出的回复；还没找到（还排着、回合还没起来）返回 null。只读发出之后还有回合开过的
- * 会话（换过执行器的对话有好几条会话）。
+ * 在 Bot 的对话记录里找收下这一句的那条发言和它引出的回复；还没找到（回合还没起来）返回 null。只读最近那条会话和
+ * 发出之后还有回合开过的会话（换过执行器的对话有好几条会话）。
  */
 async function replyTo(taskId: string, wait: BotWait): Promise<BotReply | null> {
-  const rows = await db.select({ id: sessions.id }).from(sessions)
-    .where(and(eq(sessions.taskId, taskId), gte(sessions.turnStartedAt, wait.at)))
-    .orderBy(desc(sessions.turnStartedAt));
-  for (const session of rows) {
+  const rows = await db.select({ id: sessions.id, turnStartedAt: sessions.turnStartedAt }).from(sessions)
+    .where(eq(sessions.taskId, taskId)).orderBy(desc(sessions.turnStartedAt));
+  // 最近那条会话无论如何都读：这一句可能是引导进一个早就开始了的回合里的（task-steer.ts），那一轮的起点早于发出时刻。
+  for (const session of rows.filter((row, index) => index === 0 || (row.turnStartedAt ?? "") >= wait.at)) {
     let raw: string;
     try {
       raw = await readFile(readableRunPath(sessionTranscriptPath(taskId, session.id)), "utf8");
@@ -165,17 +185,15 @@ async function replyTo(taskId: string, wait: BotWait): Promise<BotReply | null> 
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const found = replyIn(parseSessionOutput(raw), wait);
+    const found = replyIn(parseSessionOutput(raw), wait.key);
     if (found) return { ...found, subject: `bot:${session.id}:${found.subject}` };
   }
   return null;
 }
 
-/** 一条会话里：发出之后、正文对得上的那句用户发言，和它到下一句发言之前 Bot 说的话。 */
-export function replyIn(segs: ConvSeg[], wait: BotWait): BotReply | null {
-  const head = wait.text.slice(0, 200);
-  const start = segs.findIndex((seg) => seg.kind === "user" && !seg.bySystem && !!seg.at && seg.at >= wait.at
-    && (!head || seg.text.includes(head)));
+/** 一条会话里：带着这把凭据的那条用户发言，和它到下一句发言之前 Bot 说的话。 */
+export function replyIn(segs: ConvSeg[], key: string): BotReply | null {
+  const start = segs.findIndex((seg) => seg.kind === "user" && !!seg.at && (seg.clientKey === key || !!seg.clientKeys?.includes(key)));
   if (start < 0) return null;
   const said: string[] = [];
   let closed = false;

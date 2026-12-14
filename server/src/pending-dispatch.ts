@@ -74,6 +74,8 @@ export async function dispatchPendingMessage(
       pendingMessageIds: claimed.map((current) => current.id),
       // 合并成一回合的几条里有几条答复，就记几条（删这一回合时一并清掉它们的问答记录）。
       answerIds: claimed.flatMap((current) => current.answerId ? [current.answerId] : []),
+      // 同上：合进来的几条各自的凭据都记下，发话的一方按它认回自己那一句。
+      clientKeys: claimed.flatMap((current) => current.clientKey ? [current.clientKey] : []),
       monitorWake: batchMonitorWake(claimed, checkpoints.map((checkpoint) => checkpoint.checkpoint)),
       ...(guards.some(({ guard }) => guard) ? {
         wakeGuard: async () => {

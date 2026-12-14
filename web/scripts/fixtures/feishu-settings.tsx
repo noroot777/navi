@@ -60,6 +60,9 @@ const server = {
   ]) as unknown as BotView[],
   /** 用户选过的那个；null = 没选过，按服务端的规矩回第一个建的。 */
   dmBotChoice: null as string | null,
+  /** 「单聊交给」的保存晚回多久、这一次是否失败（测保存期间锁住、失败退回确认过的那一个）。 */
+  dmBotDelay: 0,
+  dmBotFail: false,
   calls: [] as Call[],
   /** 保存凭证后多久「连上」：保存时先落 connecting，过了这个时刻的下一次 GET 才回 connected。 */
   connectAt: 0,
@@ -157,6 +160,8 @@ async function handle(method: string, path: string, body: Record<string, unknown
   if (path === "/api/bots") return reply(server.bots);
   if (path === "/api/im/feishu/dm-bot") {
     if (method === "PUT") {
+      if (server.dmBotDelay) await sleep(server.dmBotDelay);
+      if (server.dmBotFail) return reply({ error: "保存失败了" }, 500);
       if (!server.bots.some((bot) => bot.id === body.botId)) return reply({ error: "没有这个 Bot" }, 404);
       server.dmBotChoice = String(body.botId);
     }

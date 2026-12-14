@@ -160,6 +160,7 @@ async function deliverNativeSteer(
     previous = await clearPreviousDirectionState(message.taskId, false);
     await reservation.deliver(turnText, now(), {
       promptText: turnText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
+      ...(message.clientKey ? { clientKeys: [message.clientKey] } : {}),
       beforeSend: reservation.agentType === "claude"
         ? () => discardLateDirectionState(
             message.taskId,

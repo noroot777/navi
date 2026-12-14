@@ -221,10 +221,10 @@ try {
     /** Bot 对第 n 句已经答完（会话记录里一问一答），在等回复的那一行按 scope 盖（null = 没记来源）。 */
     const answered = async (n: number, scope: string | null) => {
       const turn = new Date(Date.now() - 30_000 + n * 100).toISOString();
-      await writeBotTurn(bot.taskId, `s-bot-${n}`, turn, [{ user: `问 ${n} 号`, at: turn }, { agent: `BOT-ANSWER-${n}` }, { end: turn }]);
+      await writeBotTurn(bot.taskId, `s-bot-${n}`, turn, [{ user: `问 ${n} 号`, at: turn, key: `feishu:msg:om_bot${n}` }, { agent: `BOT-ANSWER-${n}` }, { end: turn }]);
       await db.insert(imInbound).values({
         id: `msg:om_bot${n}`, channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "bot",
-        taskId: bot.taskId, state: "sent", detail: JSON.stringify({ at: since, message: null, text: `问 ${n} 号` }),
+        taskId: bot.taskId, state: "sent", detail: JSON.stringify({ at: since, key: `feishu:msg:om_bot${n}` }),
         scope, createdAt: since, updatedAt: since,
       } as never);
     };
@@ -315,8 +315,18 @@ try {
       kind: "reply", subject: "r:om_legacy_bare", msgType: "text", content: JSON.stringify({ text: "没答上：PRIVATE-LEGACY-NOSCOPE" }),
       replyTo: "om_legacy_bare", state: "pending", createdAt: at, updatedAt: at,
     } as never);
+    // 飞书群已经不接了：旧版本积压的群消息，回执、系统通知都不发 —— 连「结果不在飞书里显示」那句固定说明也不往群里发。
+    const groupRow = (replyTo: string | null, scope: unknown) => db.insert(imOutbox).values({
+      id: nanoid(20), channel: "feishu", appId: APP, receiveType: "chat_id", receiveId: "oc_old_group", recipientOpenId: null, taskId: null,
+      kind: replyTo ? "reply" : "notice", subject: `group:${replyTo ?? "notice"}`, msgType: "text", content: JSON.stringify({ text: "PRIVATE-GROUP" }),
+      replyTo, scope: JSON.stringify(scope), state: "pending", createdAt: at, updatedAt: at,
+    } as never);
+    await groupRow("om_group_req", requestScope(origin, { kind: "reply", projectId: "pq" }));
+    await groupRow(null, { kind: "system" });
     im.sender.start();
     await im.settle();
+    assert.equal(repliesTo("om_group_req"), "", "群里的回执：固定说明也不发");
+    assert.equal(fake.sends().filter((call) => call.path.includes("receive_id_type=chat_id")).length, 0, "群里一条都不发");
     assert.doesNotMatch(sentText(), /PRIVATE-/, "旧版本落库的发件行：原文一条都不发");
     for (const [messageId, why] of [
       ["om_legacy_room", "旧版本入队，没记下是哪一次请求"],

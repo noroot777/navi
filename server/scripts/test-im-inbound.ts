@@ -35,7 +35,7 @@ requireTmpDb("test-im-inbound");
 let failure: unknown = null;
 try {
   const { db, ensureSchema } = await import("../src/db/index.js");
-  const { projects, tasks, uploads: uploadRows } = await import("../src/db/schema.js");
+  const { projects, scheduledMessages, tasks, uploads: uploadRows } = await import("../src/db/schema.js");
   const { imActions, imBindings, imInbound, imOutbox } = await import("../src/db/schema-im.js");
   const { and, eq } = await import("drizzle-orm");
   const { bindingView, createBindCode, rejectCode } = await import("../src/im/binding.js");
@@ -437,8 +437,8 @@ try {
     assert.equal(helloRow.kind, "bot");
     assert.equal(helloRow.taskId, bot.taskId, "记下发进了哪个 Bot 的对话");
     assert.equal(helloRow.state, "sent", `发进去了：${helloRow.detail}`);
-    const wait = JSON.parse(helloRow.detail!) as { at: string; message: string | null; text: string };
-    assert.equal(wait.text, "帮我看看今天的任务");
+    const wait = JSON.parse(helloRow.detail!) as { at: string; key: string };
+    assert.equal(wait.key, `feishu:msg:${hello}`, "记下随这句发出去的凭据");
     const scope = JSON.parse(helloRow.scope!);
     assert.deepEqual([scope.kind, scope.botId, scope.request], ["bot", bot.id, true], "按这句话进来那一刻盖下 Bot 的授权");
     assert.equal(fake.reactions().length, 1, "收到了点个表情");
@@ -462,6 +462,13 @@ try {
 
     // 执行器在测试里起不来（NAVI_RUNS_DIR 拦下 spawn）：等 Bot 的对话停下来再往下。
     await waitIdle(() => statusOf(bot.taskId), undefined, 10_000);
+    // Bot 在忙：这句进待发送，凭据随消息存下（投递时进会话里那条发言的 clientKeys，bot-relay.ts 凭它认回复）。
+    await db.update(tasks).set({ status: "running" }).where(eq(tasks.id, bot.taskId));
+    const busy = await im.say({ text: "忙的时候说的一句" });
+    const queued = await db.select().from(scheduledMessages).where(eq(scheduledMessages.clientKey, `feishu:msg:${busy}`));
+    assert.deepEqual(queued.map((row) => [row.taskId, row.status, row.text]), [[bot.taskId, "pending", "忙的时候说的一句"]], "排进待发送、带着凭据");
+    await db.update(scheduledMessages).set({ status: "canceled" }).where(eq(scheduledMessages.clientKey, `feishu:msg:${busy}`));
+    await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, bot.taskId));
   }
 
   // ── ⑦ 项目多到一张卡放不下 ───────────────────────────────────────────────

@@ -130,7 +130,7 @@ try {
     const posted = async () => requestScope(originOf(dest, (await bindingOf(APP, OWNER))!), { kind: "bot", botId: bot.id });
     const waiting = async (id: string, since: string) => db.insert(imInbound).values({
       id: `msg:${id}`, channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "bot",
-      taskId: bot.taskId, state: "sent", detail: JSON.stringify({ at: since, message: null, text: "你好" }),
+      taskId: bot.taskId, state: "sent", detail: JSON.stringify({ at: since, key: `feishu:msg:${id}` }),
       scope: JSON.stringify(await posted()), createdAt: since, updatedAt: since,
     } as never);
     const stateOf = async (id: string) => (await db.select().from(imInbound).where(eq(imInbound.id, `msg:${id}`))).at(0)!.state;
@@ -164,7 +164,7 @@ try {
     fake.reset();
     await im.relay.poll();
     await im.settle();
-    assert.match(repliesTo("om_bot_slow"), /等了 20 分钟没等到 Bot 回复/, "绑定没变：等不到回复的说明照发");
+    assert.match(repliesTo("om_bot_slow"), /这句好像没发进 Navi（等了 20 分钟都没被 Bot 收下）/, "绑定没变：一直没被收下的说明照发");
 
     // 发出去了、回复还没来，Bot 被删了：说一声，不当成还在等。
     await waiting("om_bot_deleted", new Date().toISOString());

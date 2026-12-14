@@ -145,6 +145,8 @@ export type ContinueTaskOptions = {
    * 随实时事件出门：页面先画出来的那份（乐观回显）凭它认回服务端落下的那一条，不比原文和时刻。
    */
   clientKey?: string;
+  /** 合进这一轮的几条待发送消息各自带的凭据（scheduled_messages.client_key），原样落进那条用户回合。 */
+  clientKeys?: readonly string[];
   pendingMessageIds?: readonly string[];
   /**
    * 这几条输入的**越线记号是必要凭据**,不是尽力而为的记账。
