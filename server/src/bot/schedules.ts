@@ -104,38 +104,48 @@ export async function createBotSchedule(bot: BotRow, input: BotScheduleInput): P
 /**
  * 改一条。给了 kind / at / cron = 改时间：照新的重新排上（跑过的一次性也一样），没说 enabled 就当恢复。
  * 只给 enabled = 暂停 / 恢复：跑过的一次性恢复不了（先改时间），时间已经过了的一次性也不行（恢复了会当场送）。
+ *
+ * **只有配置真变了才算改**：在同一笔事务里拿此刻那一行跟改完的样子逐列比，一列都没变（重复启用、原样再存一遍指令或
+ * 时间）就什么都不写 —— 不加代次、不撤回已经落下等着送的那一次、不清跑过的记录。代次是「这一次的配置还是不是那一份」
+ * 的身份，相同的配置换一个身份，等于把已经消费掉的那一班作废，又不会重新落下，那一次提醒就丢了。
  */
 export async function updateBotSchedule(bot: BotRow, scheduleId: string, patch: BotSchedulePatch): Promise<BotSchedule> {
   if (!patch || typeof patch !== "object") throw new BotScheduleError("请求体要是 JSON 对象");
   if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw new BotScheduleError("enabled 只能是 true 或 false");
-  const row = await rowOf(bot, scheduleId);
-  const set: Partial<Row> = {};
-  if (patch.message !== undefined) set.message = messageOf(patch.message);
-  const retimed = patch.kind !== undefined || patch.at !== undefined || patch.cron !== undefined;
-  if (retimed) {
+  const { row, withdrawn, reason } = await db.transaction(async (tx) => {
+    const row = (await tx.select().from(schedules).where(and(ofBot(bot), eq(schedules.id, scheduleId)))).at(0);
+    if (!row) throw new BotScheduleError("没有这条定时", 404);
+    const set = changesOf(row, patch);
+    if (!Object.keys(set).length) return { row, withdrawn: [], reason: null };
+    // 代次在库里加，不按上面读到的那一份算：两次修改撞在一起也各加一次。
+    const [updated] = await tx.update(schedules).set({ ...set, revision: sql`${schedules.revision} + 1` })
+      .where(eq(schedules.id, row.id)).returning();
+    const reason = set.enabled === false ? "定时已暂停" : "kind" in set || "at" in set || "cron" in set ? "定时改了时间" : "定时改了";
+    return { row: updated ?? row, withdrawn: await withdrawFired(tx, bot, row.id), reason };
+  });
+  if (reason) await noteWithdrawn(withdrawn, reason);
+  return botScheduleView(bot, row);
+}
+
+/** 这次修改落到这一行上真正变了的那几列（没变的不出现；一列都没变给空对象）。 */
+function changesOf(row: Row, patch: BotSchedulePatch): Partial<Row> {
+  const next: Partial<Row> = {};
+  if (patch.message !== undefined) next.message = messageOf(patch.message);
+  if (patch.kind !== undefined || patch.at !== undefined || patch.cron !== undefined) {
     const kind = patch.kind ?? row.kind;
-    Object.assign(set, timingOf({ kind, at: patch.at ?? (kind === row.kind ? row.at : undefined), cron: patch.cron ?? (kind === row.kind ? row.cron : undefined) }));
-    set.lastRunAt = null;
-    set.enabled = patch.enabled ?? true;
+    const timing = timingOf({ kind, at: patch.at ?? (kind === row.kind ? row.at : undefined), cron: patch.cron ?? (kind === row.kind ? row.cron : undefined) });
+    // 时间真换了才重新排上（清跑过的记录）；原样再存一遍，这一分钟已经跑过的那一班不能再跑一次。
+    if (timing.kind !== row.kind || timing.at !== row.at || timing.cron !== row.cron) Object.assign(next, timing, { lastRunAt: null });
+    next.enabled = patch.enabled ?? true;
   } else if (patch.enabled !== undefined) {
     if (patch.enabled && !row.enabled && row.kind === "once") {
       if (row.lastRunAt) throw new BotScheduleError("这条一次性定时已经跑过了，要再跑就改一个新时间", 409);
       const wrong = botScheduleTimingError(row, Date.now());
       if (wrong) throw new BotScheduleError(wrong, 409);
     }
-    set.enabled = patch.enabled;
+    next.enabled = patch.enabled;
   }
-  if (!Object.keys(set).length) return botScheduleView(bot, row);
-  const reason = set.enabled === false ? "定时已暂停" : retimed ? "定时改了时间" : "定时改了";
-  const { updated, withdrawn } = await db.transaction(async (tx) => {
-    // 代次在库里加，不按上面读到的那一份算：两次修改撞在一起也各加一次。
-    const [updated] = await tx.update(schedules).set({ ...set, revision: sql`${schedules.revision} + 1` })
-      .where(eq(schedules.id, row.id)).returning();
-    return { updated, withdrawn: await withdrawFired(tx, bot, row.id) };
-  });
-  await noteWithdrawn(withdrawn, reason);
-  if (!updated) throw new BotScheduleError("没有这条定时", 404);
-  return botScheduleView(bot, updated);
+  return Object.fromEntries(Object.entries(next).filter(([key, value]) => row[key as keyof Row] !== value)) as Partial<Row>;
 }
 
 export async function deleteBotSchedule(bot: BotRow, scheduleId: string): Promise<void> {

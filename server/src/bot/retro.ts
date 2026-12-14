@@ -2,14 +2,14 @@
 // （retro/read.ts），范围是 Bot 这一轮看得见的项目（跨项目），按日子范围、项目、关键词筛。
 //
 // **没整理完的日子不给半截的回顾**，退回那天的任务列表并说明。「整理完」要有正面的证据，不拿「没查到待办」当完成：
-// 那天在这几个项目里有过动静（`activityOf` 的四种来源），就得同时满足 ——
+// 那天在这几个项目里有过动静（`activityOf`：回合、审查轮按区间跟那天重叠，加上任务建出来那一刻），就得同时满足 ——
 //   · 每日收口已经跑过那一天（retro_meta.daily_ran_on 晚于它；收口在过了零点之后才跑，所以今天有动静就一定没整理完，
 //     刚建的任务、还在跑的回合都算动静）；
 //   · 那天收尾的回合 / 审查结论都整理过了（retro/units.ts `pendingUnitDays`，在库里按天聚合，不截断）；
 //   · 那天没有新东西等着收口（retro_days.dirty），也不在重新整理（retro_redo）。
 // 那天什么动静都没有就算整理完（回顾本来就是空的）。整理暂停着，有动静的日子就一直算没整理完 —— 说的是实情。
 //
-// 退回的任务列表跟「有动静」是同一份来源：回合开始 / 收尾、任务建出来、审查结论收尾。
+// 退回的任务列表跟「有动静」是同一份集合：跨零点还在跑的回合，今天既判成没整理完、也列在今天的退回列表里。
 //
 // 事和决策按**整理完的那几段连续日子**分段去读（retro/read.ts 本身就只留范围里那几天的经过）：关键词只在这几天的经过
 // 里找、截断也只截这几天的，不会因为没整理完那天的经过命中了关键词、或者占满了条数，把整理完的那几天带偏。
@@ -43,39 +43,64 @@ export function retroDaysBetween(since: string, until: string): string[] | { err
 
 type Activity = Map<string, BotRetroFallbackTask[]>;
 
-/** 这段日子里每天在这几个项目里有动静的任务（最近有动静的在前）。来源见文件头。 */
+/**
+ * 这段日子里每天在这几个项目里有动静的任务（最近有动静的在前）。来源见文件头。
+ *
+ * 回合和审查轮是**一段时间**，按区间跟每一天的重叠算，不压成开始 / 结束两个点：昨晚开始、今天还在跑的回合，今天也算动静；
+ * 跨了一整天的长回合，中间那天也算。还没收尾的那一段只在它真在进行时（任务 running、审查轮 reviewing）延到此刻；
+ * 收尾那一下没写成的老行（ended_at 留空、任务早不跑了）只算开始那一刻，不让它把之后每一天都染成「有动静」。
+ */
 async function activityOf(projectIds: string[], days: string[]): Promise<Activity> {
   const out: Activity = new Map();
   if (!projectIds.length || !days.length) return out;
-  const args: Record<string, InValue> = { from: dayRange(days[0]!).from, to: dayRange(days.at(-1)!).to };
+  const ranges = days.map((day) => ({ day, ...dayRange(day) }));
+  const args: Record<string, InValue> = { from: ranges[0]!.from, to: ranges.at(-1)!.to, now: new Date().toISOString() };
   const names = projectIds.map((projectId, i) => {
     args[`p${i}`] = projectId;
     return `:p${i}`;
   });
   const rows = (await dbClient.execute({
     sql: `SELECT t.id AS id, t.title AS title, t.status AS status, t.project_id AS project, p.name AS projectName,
-        date(x.at, 'localtime') AS day, max(x.at) AS last
+        x.since AS since, x.until AS until
       FROM (
-        SELECT task_id AS task, started_at AS at FROM session_turns WHERE started_at >= :from AND started_at < :to
-        UNION ALL SELECT task_id, ended_at FROM session_turns WHERE ended_at >= :from AND ended_at < :to
-        UNION ALL SELECT id, created_at FROM tasks WHERE created_at >= :from AND created_at < :to
-        UNION ALL SELECT run.task_id, r.ended_at FROM free_review_rounds r JOIN free_review_runs run ON run.id = r.run_id
-          WHERE r.ended_at >= :from AND r.ended_at < :to
+        SELECT st.task_id AS task, st.started_at AS since,
+            coalesce(st.ended_at, CASE WHEN tt.status = 'running' THEN :now ELSE st.started_at END) AS until
+          FROM session_turns st JOIN tasks tt ON tt.id = st.task_id
+          WHERE st.started_at < :to AND (st.ended_at IS NULL OR st.ended_at >= :from)
+        UNION ALL SELECT id, created_at, created_at FROM tasks WHERE created_at >= :from AND created_at < :to
+        UNION ALL SELECT run.task_id, r.started_at, coalesce(r.ended_at, CASE WHEN r.status = 'reviewing' THEN :now ELSE r.started_at END)
+          FROM free_review_rounds r JOIN free_review_runs run ON run.id = r.run_id
+          WHERE r.started_at < :to AND (r.ended_at IS NULL OR r.ended_at >= :from)
       ) AS x
       JOIN tasks t ON t.id = x.task
       JOIN projects p ON p.id = t.project_id
-      WHERE t.project_id IN (${names.join(", ")})
-      GROUP BY t.id, day ORDER BY last DESC`,
+      WHERE t.project_id IN (${names.join(", ")}) AND x.since < :to AND x.until >= :from`,
     args,
   })).rows;
+  const seen = new Map<string, BotRetroFallbackTask>();
   for (const row of rows) {
-    const day = String(row.day);
-    if (!out.has(day)) out.set(day, []);
-    out.get(day)!.push({
-      id: String(row.id), title: String(row.title ?? ""), status: String(row.status), projectId: String(row.project),
-      projectName: String(row.projectName ?? ""), lastActiveAt: String(row.last),
-    });
+    const since = String(row.since);
+    const until = String(row.until);
+    for (const range of ranges) {
+      if (since >= range.to || until < range.from) continue;
+      // 那天里最后有动静的那一刻：区间延过了那天就记到那天的末尾。
+      const last = until < range.to ? until : new Date(Date.parse(range.to) - 1).toISOString();
+      const key = `${range.day}\u0000${row.id}`;
+      const known = seen.get(key);
+      if (known) {
+        if (last > known.lastActiveAt) known.lastActiveAt = last;
+        continue;
+      }
+      const task: BotRetroFallbackTask = {
+        id: String(row.id), title: String(row.title ?? ""), status: String(row.status), projectId: String(row.project),
+        projectName: String(row.projectName ?? ""), lastActiveAt: last,
+      };
+      seen.set(key, task);
+      if (!out.has(range.day)) out.set(range.day, []);
+      out.get(range.day)!.push(task);
+    }
   }
+  for (const tasks of out.values()) tasks.sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt));
   return out;
 }
 
