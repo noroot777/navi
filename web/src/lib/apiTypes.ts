@@ -14,6 +14,7 @@ import type {
 } from "@navi/shared";
 import type { ScmChange, ScmDiffSource } from "./apiTypes.scm.ts";
 import type { AcceptanceAutoCommitOutcome } from "@navi/shared/accept-workspace";
+import type { BotContextCommandResult } from "@navi/shared/bot";
 
 export type ChildWorkspaceLeftover = TaskWorkspaceLeftover & { taskId: string; title?: string };
 
@@ -514,4 +515,6 @@ export type {
 export type ReplyTaskResult =
   | { started: true }
   | { started: false; command: true; text: string; recorded: boolean }
+  // Bot 对话里的 /compact、/clear：Navi 本地做的，没有话发给模型（shared/src/bot.ts）。
+  | BotContextCommandResult
   | { scheduled: true; message: ScheduledMessage };
