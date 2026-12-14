@@ -64,6 +64,8 @@ export type CodexAppServerOpts = {
   cwd: string;
   /** 只读沙箱（RunOpts.confine）：线程与回合都换成 workspace-write、可写根只有它。 */
   confine?: WriteConfinement;
+  /** 没注入 navi MCP（RunOpts.withoutNaviMcp）：不核对它连没连上。 */
+  withoutNaviMcp?: boolean;
   prompt: string;
   cliCommand?: CliCommand;
   cliState?: CliSessionState;

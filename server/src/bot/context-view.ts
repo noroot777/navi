@@ -5,6 +5,7 @@
 //
 // ④ 里的工具只剩一句「这一轮用过什么」：Navi 只记了调用，没记返回的内容（trace 的口径），重建出来的上下文
 // 天然就是瘦身过的样子 —— 「工具返回的大段结果几轮后只留一句」靠的就是这个，不改任何落盘的东西。
+import { MEMORY_RULES } from "./memory-prompt.js";
 import type { BotRow } from "./registry.js";
 import type { CutRow } from "./context-store.js";
 import { clipTokens, estimateTokens, localMinute, renderEntry, type ConversationEntry } from "./context-record.js";
@@ -26,6 +27,7 @@ export function botStanding(bot: BotRow, memory: string): string {
     "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
     "- 需要改代码或文件时，说清楚该在哪个项目做什么，由用户去派任务。",
+    MEMORY_RULES,
     "【上下文】你和用户的完整聊天记录 Navi 一直留着。你看到的是：上面这些设定、记忆、较早对话的压缩摘要、最近一段原话。"
       + "摘要里没有的细节（原话、编号、当时的结论）用 search_conversation 找回，别凭印象补。",
     ...(memory.trim() ? [`【记忆】\n${memory.trim()}`] : []),

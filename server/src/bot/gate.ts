@@ -2,7 +2,7 @@
 //
 // 文件系统那一层由执行器沙箱管（executors/write-confine.ts），这里管的是另一条路：Bot 的回合凭证经 Navi MCP
 // 打 HTTP。读一律放行（能读到什么由可见性裁，auth/visibility.ts）；写只认**它自己那条对话**上、回合本身要用的
-// 几件事（交卷、留检查点、提问、撤自己的定时消息），外加 CLI 钩子的回调。别的任务、项目、分组、队列一律 403 ——
+// 几件事（交卷、留检查点、提问、「记住」、撤自己的定时消息），外加 CLI 钩子的回调。别的任务、项目、分组、队列一律 403 ——
 // 它要改东西得派任务（派活工具由后续任务按同一道闸放开）。
 // 哨兵和托管服务不在名单里：那是 Navi 代跑的进程，不在沙箱里（创建层另有一道，bot/registry.ts BOT_SPAWN_REFUSAL）。
 //
@@ -14,7 +14,7 @@ import { resourceProjectOf } from "../auth/resource-gate.js";
 import { botOfActor } from "./registry.js";
 
 /** 自己那条对话上允许的写（`/api/tasks/<自己>/<这一段>…`）。 */
-const OWN_TASK_ACTIONS = new Set(["complete", "pause", "ask"]);
+const OWN_TASK_ACTIONS = new Set(["complete", "pause", "ask", "bot-memory"]);
 /** 挂在任务下面、按自己项目认的全局 id 集合：自己托盘里的消息。 */
 const OWN_RESOURCE_KINDS = new Set(["scheduled-messages"]);
 

@@ -206,6 +206,9 @@ export type ServerEvent =
   | { type: "retro.updated"; projectId: string }
   // 工作回顾的整理进度变了（排队数、正在整理、每日收口）。不带任何项目的东西，谁都可以收。
   | { type: "retro.status" }
+  // Bot 的记忆变了（server/src/bot/memory-store.ts）。taskId = 它的对话任务（按 Bot 私有过滤）；
+  // turn = 引起这次改动的那个回合（Bot 自己记的才有），页面按它重拉那一轮的「记住了 N 条」和记忆面板。
+  | { type: "bot.memory"; taskId: string; botId: string; turn: { sessionId: string; turnStartedAt: string } | null }
   // 某个人的「看过没有」记录变了（PUT /task-reads）。只发信号不带载荷：他开着的每个页面（另一台
   // 设备、飞书内置浏览器）按它重拉 `/task-reads`，侧栏那几颗绿点跟着熄。ownerUserId = 那个人
   // （自用模式 null），event-filter 只推给他本人。
