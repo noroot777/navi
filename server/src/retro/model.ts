@@ -27,6 +27,8 @@ export async function cliRetroModel(prompt: string): Promise<string> {
     return await runToolless({
       executor, prompt, cwd, env, kind: "retro", label: `工作回顾整理 ${executor.label}`, name: "整理回合",
       timeoutMs: TIMEOUT_MS, maxChars: MAX_CHARS,
+      // 沿用整理一直以来的口径：退出不干净但有输出也先收下，残缺的由解析 JSON 那一步拒掉（retro/validate.ts）。
+      acceptUncleanExit: true,
     });
   } finally {
     await rm(cwd, { recursive: true, force: true });

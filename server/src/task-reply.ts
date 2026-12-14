@@ -89,7 +89,7 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
     }
   }
   // Bot 对话里的 /compact、/clear 由 Navi 自己的上下文管理接下（bot/context-routes.ts）。
-  const botCommand = await botContextCommand(taskId, b.text, !!(b.sendAt || b.afterTaskId));
+  const botCommand = await botContextCommand(taskId, { text: b.text, attachments: b.attachments, deferred: !!(b.sendAt || b.afterTaskId) });
   if (botCommand) return c.json(botCommand.body, botCommand.status);
   try {
     const command = await taskCliCommand(c, r, b);

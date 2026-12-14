@@ -93,12 +93,27 @@ export interface BotContextView {
   failure: { at: string; trigger: BotContextTrigger; error: string } | null;
 }
 
+/**
+ * 压缩 / 清空上下文的结果（`POST /bots/:id/context/*`，以及在 Bot 对话框里打 `/compact`、`/clear`、`/new` 时
+ * `POST /tasks/:id/reply` 的返回）。这是一个本地操作，**没有任何话发给模型**：页面照 `text` 提示一句，不把命令画成
+ * 一条用户消息。压缩在后台做（`pending`），做完对话里出一条细线；清空当场做完。
+ */
+export interface BotContextCommandResult {
+  started: false;
+  contextCommand: BotContextCutKind;
+  pending: boolean;
+  text: string;
+}
+
 /** 搜聊天记录（`GET /bots/:id/history?q=`，Bot 自己用 MCP 的 search_conversation）命中的一段。 */
 export interface BotHistoryHit {
   at: string | null;
   speaker: "user" | "bot" | "system";
   /** 命中处前后的片段。 */
   snippet: string;
-  /** 这段在不在模型眼下（false = 已折进摘要或被清空，只在完整记录里）。 */
+  /**
+   * 还没被折进摘要、也没被清空（false = 只剩完整记录里有）。不保证此刻原样摆在模型眼前：新起上下文时原话按预算
+   * 只带最近一段，更早的要靠搜。
+   */
   inContext: boolean;
 }

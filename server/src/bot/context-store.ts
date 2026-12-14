@@ -53,13 +53,16 @@ export async function seedOf(sessionId: string): Promise<SeedRow | null> {
 }
 
 /**
- * 这一轮的输入确认送达之后记下：`fresh` = 这一轮起了一条新 CLI 会话（种下的时刻跟着更新）；否则只是续上的
- * 会话里补了一份新版设定，种下的时刻不动。
+ * 这一轮的输入确认送达之后记下：现在是哪一版设定、对话交到了此刻（回合锁占着，别的会话行这期间说不了话）。
+ * `fresh` = 这一轮起了一条新 CLI 会话，种下的时刻跟着更新；续上的只更新指纹和进度。
  */
 export async function recordSeed(botId: string, sessionId: string, hash: string, fresh: boolean): Promise<void> {
   const at = now();
-  await db.insert(botContextSeeds).values({ sessionId, botId, standingHash: hash, seededAt: at })
-    .onConflictDoUpdate({ target: botContextSeeds.sessionId, set: fresh ? { standingHash: hash, seededAt: at } : { standingHash: hash } });
+  await db.insert(botContextSeeds).values({ sessionId, botId, standingHash: hash, seededAt: at, coveredAt: at })
+    .onConflictDoUpdate({
+      target: botContextSeeds.sessionId,
+      set: fresh ? { standingHash: hash, seededAt: at, coveredAt: at } : { standingHash: hash, coveredAt: at },
+    });
 }
 
 /** 这条会话行从种下以来收口了几轮。 */

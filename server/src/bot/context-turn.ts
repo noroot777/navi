@@ -4,6 +4,7 @@
 //     同一把回合锁，期间用户的话进待发送托盘，压完自动送出；要是托盘里的话抢先起了下一轮，就由②补。
 //  ② 回合起跑前（orchestrator，已占着回合锁，必须排在挑会话之前）：
 //     · 补压缩：①没赶上的（服务在那一下之前重启了）在这里补，同一个水位只试一次；
+//     · 补对话进度：要续的那条 CLI 会话缺了别的执行器期间说的话（切回用过的执行器），改成重建；
 //     · 瘦身：续上的 CLI 会话里，几轮之前工具返回的大段内容还原样躺着（CLI 不让改它的历史）。满足下面三条就让这一轮换
 //       一条新 CLI 会话、按 Navi 自己的视图重建 —— 视图里工具只剩一句「用过什么」（bot/context-view.ts），这些
 //       大段结果就从模型眼前消失了，落盘的东西一样没动：
@@ -89,9 +90,24 @@ export async function prepareBotTurn(bot: BotRow, agent: AgentType): Promise<voi
   // 设置可能刚改过（人设、可见项目）：按库里的最新一份。
   const current = (await botById(bot.id)) ?? bot;
   await autoCompact(current, true);
-  const row = (await botSessionRows(current.taskId))
-    .find((session) => session.agentType === agent && session.role === "single" && !isDiagnosticSession(session));
-  if (row && await slimDue(current, row)) await markRebuild(row.id);
+  const rows = (await botSessionRows(current.taskId)).filter((session) => !isDiagnosticSession(session));
+  // 这位智能体名下可能被续上的每一条都过一遍（挑哪一条由 turn-session-pick.ts 定，这里不猜）。
+  for (const row of rows.filter((session) => session.agentType === agent && session.role === "single")) {
+    if (await behind(row, rows) || await slimDue(current, row)) await markRebuild(row.id);
+  }
+}
+
+/**
+ * 续上这条 CLI 会话会不会缺一段对话：别的会话行（换过执行器）在它最近一次收下输入之后又跑过回合。CLI 能续、
+ * 设定指纹一样都证明不了它有最新的对话 —— 缺了就重建，用四层上下文把那段交给它（宁可多重建一次，也不让它按
+ * 过时的决定回答）。没有种子的老会话行说不清交到了哪，有别人说过话就一律重建。
+ */
+async function behind(row: SessionRow, rows: readonly SessionRow[]): Promise<boolean> {
+  if (!row.cliSessionId || row.contextRebuildAt) return false;
+  const others = rows.filter((other) => other.id !== row.id && other.turnStartedAt);
+  if (!others.length) return false;
+  const covered = (await seedOf(row.id))?.coveredAt ?? "";
+  return others.some((other) => other.turnStartedAt! > covered);
 }
 
 async function slimDue(bot: BotRow, row: SessionRow): Promise<boolean> {

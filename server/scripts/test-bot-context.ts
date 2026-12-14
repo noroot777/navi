@@ -7,7 +7,10 @@
 //      对话里一条 `context.cut` 细线；完整记录一个字不改；不合格的摘要退回重写一次，再不行算失败，失败什么都不改；
 //   ④ 自动：回合收口后水位过 85% 自动压一次，同一个水位只试一次，压过之后不再重复；起跑前补压；
 //   ⑤ 瘦身：种下后跑够几轮、水位比视图多出一大截、缓存凉了（或水位已高）才让这一轮重建；
-//   ⑥ 清空、手动压缩的接口和对话框里的 /compact /clear；正在回答时 409；
+//   ⑥ 清空、手动压缩的接口和对话框里的 /compact /clear（回的是「上下文命令」，不是一条发出去的话；带附件 400；
+//      没东西可清不落刀）；正在回答时 409；
+//   ⑨ 切回用过的执行器：它的 CLI 会话缺了另一位期间的对话，改成重建；
+//   ⑩ 不带工具的模型调用没以 0 退出：吐出来的字不算数（除非调用方明说下游认得出残缺）；
 //   ⑦ 搜聊天记录：主人按 id、Bot 用自己的回合凭证（MCP search_conversation），折进摘要的也搜得到；
 //   ⑧ 删 Bot 时切口、种子一起删。
 //
@@ -39,7 +42,9 @@ const { claimOwnTurn, releaseTurn } = await import("../src/turn-lock.js");
 const { sessionTranscriptPath, sessionTracePath } = await import("../src/transcript.js");
 const { botById } = await import("../src/bot/registry.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
-const { readConversation } = await import("../src/bot/context-record.js");
+const { estimateTokens, readConversation } = await import("../src/bot/context-record.js");
+const { conversationLayers } = await import("../src/bot/context-view.js");
+const { runToolless } = await import("../src/toolless-run.js");
 const { compactingOf, recordSeed } = await import("../src/bot/context-store.js");
 const { parseSummary, setBotSummarizerForTest, splitFold } = await import("../src/bot/context-compact.js");
 const { autoCompactDue, prepareBotTurn, startBotContextWatch } = await import("../src/bot/context-turn.js");
@@ -174,6 +179,32 @@ const bot = (await botById(botId))!;
   assert.ok(parsed.startsWith("## 目标\n- 「青鸟」") && parsed.includes("## 未交代完的事\n（无）"), parsed);
   assert.throws(() => parseSummary("## 目标\n x\n## 进行中\n"), /缺了这几栏/);
   assert.throws(() => parseSummary("## 目标\n## 进行中\n## 未交代完的事\n## 已定决定\n## 关键编号\n"), /顺序/);
+  // 最新一段自己就超了预算（贴了一大段日志）：掐到预算以内，整份上下文仍有上限。
+  const huge = { ...entries.at(-1)!, text: `开头${"日志行 error at line 42\n".repeat(20_000)}结尾` };
+  const layers = conversationLayers(null, [huge], 5_000);
+  assert.ok(estimateTokens(layers) < 5_500, `掐完 ${estimateTokens(layers)}`);
+  assert.ok(layers.includes("开头") && layers.includes("结尾") && layers.includes("中间省略"), "掐头留尾、说明省略了");
+}
+
+// ── ⑩ 不带工具的模型调用：没正常退出，吐出来的字不算数 ─────────────────────────
+{
+  const exiting = (exitStatus: number) => ({
+    type: "codex",
+    run: () => ({
+      events: (async function* () {
+        yield { kind: "text", text: "## 目标\n写到一半" };
+        yield { kind: "done", exitStatus };
+      })(),
+      kill() {},
+    }),
+  }) as never;
+  const run = (exitStatus: number, acceptUncleanExit?: boolean) => runToolless({
+    executor: exiting(exitStatus), prompt: "p", cwd: stage, env: {}, kind: "test", label: "测试", name: "替身",
+    timeoutMs: 10_000, maxChars: 10_000, acceptUncleanExit,
+  });
+  await assert.rejects(run(1), /没正常结束（1）/, "缺省：非零退出整份作废");
+  assert.equal(await run(0), "## 目标\n写到一半");
+  assert.equal(await run(1, true), "## 目标\n写到一半", "调用方明说下游认得出残缺才放宽");
 }
 
 // ── 摘要替身 ────────────────────────────────────────────────────────────────
@@ -219,6 +250,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   script = [];
   const reply = await call(`/api/bots/${botId}/context/compact`, "POST", {}, { focus: "青鸟的进度" });
   assert.equal(reply.status, 202, reply.text);
+  assert.deepEqual([reply.body.started, reply.body.contextCommand, reply.body.pending], [false, "compact", true], "回的是上下文命令");
   await settle(botId);
   const cuts = await db.select().from(botContextCuts);
   assert.equal(cuts.length, 1, JSON.stringify((await call(`/api/bots/${botId}/context`, "GET")).body));
@@ -322,7 +354,8 @@ setBotSummarizerForTest(() => async (prompt) => {
   const rebuilt = async () => !!(await db.select().from(sessions).where(eq(sessions.id, "s-claude")))[0]!.contextRebuildAt;
   const seeded = new Date(Date.now() - 3600_000).toISOString();
   await recordSeed(botId, "s-claude", "whatever", true);
-  await db.update(botContextSeeds).set({ seededAt: seeded }).where(eq(botContextSeeds.sessionId, "s-claude"));
+  // 对话进度交到了 codex 最近一轮之后（⑨ 单独钉「没交到」的情况）。
+  await db.update(botContextSeeds).set({ seededAt: seeded, coveredAt: iso(400) }).where(eq(botContextSeeds.sessionId, "s-claude"));
   const coldEnd = new Date(Date.now() - 10 * 60_000).toISOString();
 
   await reset({ contextUsed: 120_000, endedAt: coldEnd });
@@ -351,12 +384,41 @@ setBotSummarizerForTest(() => async (prompt) => {
   assert.equal(await rebuilt(), false, "水位跟视图差不多，没什么可瘦的");
 }
 
+// ── ⑨ 切回用过的执行器：缺了另一位期间的对话就重建 ───────────────────────────────
+{
+  const rebuilt = async () => !!(await db.select().from(sessions).where(eq(sessions.id, "s-claude")))[0]!.contextRebuildAt;
+  // claude 的 CLI 会话交到 codex 最近一轮之前（claude → codex → 切回 claude）；缓存热、水位低，不会因瘦身重建。
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  await db.update(sessions).set({ turnStartedAt: ago(1) }).where(eq(sessions.id, "s-codex"));
+  await db.update(botContextSeeds).set({ coveredAt: ago(2) }).where(eq(botContextSeeds.sessionId, "s-claude"));
+  await db.update(sessions).set({ contextRebuildAt: null, contextUsed: 30_000, endedAt: new Date().toISOString() }).where(eq(sessions.id, "s-claude"));
+  await prepareBotTurn((await botById(botId))!, "claude");
+  assert.equal(await rebuilt(), true, "codex 期间说的话 claude 的会话里没有：这一轮重建");
+  const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
+  assert.ok(frame.history.includes("再后来第29答"), "重建出来的上下文带上 codex 那几轮");
+  await frame.accepted("s-claude");
+  const seed = (await db.select().from(botContextSeeds).where(eq(botContextSeeds.sessionId, "s-claude")))[0]!;
+  assert.ok(seed.coveredAt > ago(1), "收下输入后对话进度往前挪");
+  await db.update(sessions).set({ contextRebuildAt: null }).where(eq(sessions.id, "s-claude"));
+  await prepareBotTurn((await botById(botId))!, "claude");
+  assert.equal(await rebuilt(), false, "交到最新了，接着续");
+  // 续上的会话收下输入也挪进度（没有这一步，下一次又会被判成缺了对话）。
+  await db.update(botContextSeeds).set({ coveredAt: ago(2) }).where(eq(botContextSeeds.sessionId, "s-claude"));
+  await (await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" })).accepted("s-claude");
+  await prepareBotTurn((await botById(botId))!, "claude");
+  assert.equal(await rebuilt(), false, "续上的那一轮也算交到了");
+}
+
 // ── ⑥ 清空、对话框里的命令 ─────────────────────────────────────────────────
 {
   const deferred = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/clear", sendAt: new Date(Date.now() + 60_000).toISOString() });
   assert.equal(deferred.status, 400, deferred.text);
+  const attached = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/compact", attachments: ["a.png"] });
+  assert.equal(attached.status, 400, "命令不发给模型，附件没处去：拒掉，不静默丢");
   const cleared = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/clear" });
   assert.equal(cleared.status, 200, cleared.text);
+  assert.deepEqual([cleared.body.started, cleared.body.contextCommand, cleared.body.pending, cleared.body.text], [false, "clear", false, "上下文已清空"],
+    "回的是上下文命令，页面不把它画成一条发出去的话");
   const cut = (await db.select().from(botContextCuts)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1)!;
   assert.equal(cut.kind, "clear");
   assert.equal(cut.summary, null);
@@ -366,6 +428,13 @@ setBotSummarizerForTest(() => async (prompt) => {
   assert.ok(frame.brief.includes("【你是谁】"), "人设照带");
   const marker = parseSessionOutput(readFileSync(sessionTranscriptPath(taskId, "s-codex"), "utf8")).at(-1)!;
   assert.deepEqual(marker.kind === "system" && marker.notice, { kind: "context.cut", cut: "clear", trigger: "manual" });
+  const cutsBefore = (await db.select().from(botContextCuts)).length;
+  const linesBefore = readFileSync(sessionTranscriptPath(taskId, "s-codex"), "utf8");
+  const again = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/new" });
+  assert.equal(again.status, 200, again.text);
+  assert.match(String(again.body.text), /本来就没有/);
+  assert.equal((await db.select().from(botContextCuts)).length, cutsBefore, "没东西可清：不落刀，也不多一条细线");
+  assert.equal(readFileSync(sessionTranscriptPath(taskId, "s-codex"), "utf8"), linesBefore);
   // 清空之后说的话照常进最近原话。
   const later = new Date(Date.now() + 1000).toISOString();
   writeFileSync(sessionTranscriptPath(taskId, "s-claude"),

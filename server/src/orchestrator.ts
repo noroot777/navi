@@ -428,7 +428,7 @@ export async function continueTask(
     const freeze = takeFreeze(taskId, frozen);
     if (freeze) await abortFrozen(taskId, freeze, { restorable: !!followUpFrom });
     const sessId = resuming ? prev!.id : id();
-    if (botFrame?.accepted) inputSettlement.whenAccepted(() => botFrame.accepted!(sessId));
+    if (botFrame) inputSettlement.whenAccepted(() => botFrame.accepted(sessId));
     // 起点从身份层分配（同 task-run）。续聊复用同一行会话,所以这一轮的起点必须严格晚于那条
     // 会话上已经见过的全部起点 —— 撞上就会被当成同一个回合身份,既不插行也不加数。
     const turnStart = nextTurnStart(sessId);

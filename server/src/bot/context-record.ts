@@ -111,6 +111,13 @@ export function estimateTokens(text: string): number {
   return Math.ceil(ascii / 3 + (Buffer.byteLength(text, "utf8") - ascii) / 2);
 }
 
+/** 超过 `maxTokens` 就掐头留尾、中间换一句省略说明（按每字最多 2 token 算，掐完一定不超）。原文在聊天记录里。 */
+export function clipTokens(text: string, maxTokens: number): string {
+  if (estimateTokens(text) <= maxTokens) return text;
+  const chars = Math.max(1, Math.floor((maxTokens - 40) / 2 / 2));
+  return `${text.slice(0, chars)}\n……（中间省略，原文在聊天记录里，可用 search_conversation 找回）……\n${text.slice(-chars)}`;
+}
+
 /** 本机时区的「年-月-日 时:分」。 */
 export function localMinute(iso: string): string {
   const date = new Date(iso);

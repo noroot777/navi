@@ -29,6 +29,12 @@ export interface ToollessRun {
   name: string;
   timeoutMs: number;
   maxChars: number;
+  /**
+   * 进程没以 0 退出（或压根没报退出状态）时，已经吐出来的字算不算数。缺省不算：输出写到一半断掉的，
+   * 前面几段照样可能长得像样，靠格式检查证明不了它写完了（Bot 的摘要就是这样）。只有下游另有办法
+   * 认出残缺的调用方才放宽（工作回顾：整段要解析成 JSON，截断的解析不过）。
+   */
+  acceptUncleanExit?: boolean;
   signal?: AbortSignal;
 }
 
@@ -71,7 +77,7 @@ export async function runToolless(run: ToollessRun): Promise<string> {
     }
     if (run.signal?.aborted) throw run.signal.reason instanceof Error ? run.signal.reason : new Error(`${name}已停止`);
     if (timedOut) throw new Error(`${name}超过 ${Math.round(run.timeoutMs / 60_000)} 分钟没结束，已中止`);
-    if (exitStatus !== 0 && !text.trim()) throw new Error(`${name}没正常结束（${exitStatus ?? "无退出状态"}）`);
+    if (exitStatus !== 0 && (!run.acceptUncleanExit || !text.trim())) throw new Error(`${name}没正常结束（${exitStatus ?? "无退出状态"}）`);
     return text;
   } finally {
     clearTimeout(timer);

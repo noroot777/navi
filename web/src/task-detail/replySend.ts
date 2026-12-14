@@ -40,6 +40,11 @@ export function replySend({ task, allTasks, conversation, confirmExecutorSwap, n
           : `已安排 ${localeDateTime(result.message.sendAt)} 发送`);
       return result;
     }
+    // Bot 的压缩 / 清空：本地操作，不画成一条用户消息（没有话发给模型，刷新也不会有这一句）。
+    if ("contextCommand" in result) {
+      notify(result.text);
+      return result;
+    }
     if ("command" in result) {
       notify(result.recorded ? "原生命令已执行，结果见会话记录" : result.text);
       return result;

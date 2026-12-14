@@ -12,7 +12,7 @@
 // 只有主人（账号本人）能看、能动；Bot 的回合凭证只能搜它自己的记录。
 import type { Context, Hono } from "hono";
 import { eq } from "drizzle-orm";
-import { BOT_COMPACT_FOCUS_MAX, type BotContextView, type BotHistoryHit } from "@navi/shared/bot";
+import { BOT_COMPACT_FOCUS_MAX, type BotContextCommandResult, type BotContextView, type BotHistoryHit } from "@navi/shared/bot";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { actorOf } from "../auth/context.js";
@@ -84,31 +84,38 @@ function focusOf(value: unknown): string | null | { error: string } {
   return focus || null;
 }
 
-type Outcome = { body: Record<string, unknown>; status: 200 | 202 | 400 | 409 };
+type Outcome = { body: BotContextCommandResult | { error: string }; status: 200 | 202 | 400 | 409 };
+
+const done = (contextCommand: BotContextCommandResult["contextCommand"], pending: boolean, text: string, status: 200 | 202): Outcome =>
+  ({ body: { started: false, contextCommand, pending, text }, status });
 
 async function compact(bot: BotRow, rawFocus: unknown): Promise<Outcome> {
   const focus = focusOf(rawFocus);
   if (focus && typeof focus === "object") return { body: focus, status: 400 };
   if (!(await idle(bot)) || startManualCompaction(bot, focus) === "busy") return { body: { error: BUSY }, status: 409 };
-  return { body: { started: true }, status: 202 };
+  return done("compact", true, "正在压缩较早的对话，压完对话里会出一条分隔线", 202);
 }
 
 async function clear(bot: BotRow): Promise<Outcome> {
   if (!(await idle(bot))) return { body: { error: BUSY }, status: 409 };
   const result = await clearBotContext(bot);
-  return result.status === "busy" ? { body: { error: BUSY }, status: 409 } : { body: { cleared: result.cleared }, status: 200 };
+  if (result.status === "busy") return { body: { error: BUSY }, status: 409 };
+  if (result.status === "empty") return done("clear", false, "上下文里本来就没有对话，不用清空", 200);
+  return done("clear", false, result.marked ? "上下文已清空" : "上下文已清空，但对话里的分隔线没写上", 200);
 }
 
 /**
  * 对话框里打的 `/compact [重点]`、`/clear`（`/new` 同 `/clear`）：是 Bot 的对话就由 Navi 接下，给出要回的响应；
  * 不是 Bot、不是这几条命令就返回 null，照常往下走。
  */
-export async function botContextCommand(taskId: string, text: string | undefined, deferred: boolean): Promise<Outcome | null> {
-  const match = /^\/(compact|clear|new)(?:\s+([\s\S]*))?$/.exec((text ?? "").trim());
+export async function botContextCommand(taskId: string, request: { text?: string; attachments?: readonly string[]; deferred: boolean }): Promise<Outcome | null> {
+  const match = /^\/(compact|clear|new)(?:\s+([\s\S]*))?$/.exec((request.text ?? "").trim());
   if (!match) return null;
   const bot = await botOfTask(taskId);
   if (!bot) return null;
-  if (deferred) return { body: { error: "压缩、清空上下文不能定时或排在别的任务后面，请直接发送" }, status: 400 };
+  if (request.deferred) return { body: { error: "压缩、清空上下文不能定时或排在别的任务后面，请直接发送" }, status: 400 };
+  // 这几条命令不发给模型，附件没处去：明说，不静默丢掉。
+  if (request.attachments?.length) return { body: { error: "压缩、清空上下文不能带附件，请把附件单独发" }, status: 400 };
   return match[1] === "compact" ? compact(bot, match[2]?.trim() || null) : clear(bot);
 }
 

@@ -33,7 +33,7 @@ import { runToolless } from "../toolless-run.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, type BotRow } from "./registry.js";
 import { botConfinement } from "./confine.js";
 import { flushBotMemory } from "./memory-slot.js";
-import { estimateTokens, readConversation, renderEntry, type ConversationEntry } from "./context-record.js";
+import { clipTokens, estimateTokens, readConversation, renderEntry, type ConversationEntry } from "./context-record.js";
 import { afterCut, clearFailure, compactingOf, insertCut, latestCut, noteFailure, trackCompacting } from "./context-store.js";
 
 /** 回合锁上这一位的名字（不是回合，是压缩 / 清空占的位）。 */
@@ -90,19 +90,13 @@ export function splitFold(visible: readonly ConversationEntry[], keepTokens = RE
   return { fold: visible.slice(0, start), keep: visible.slice(start) };
 }
 
-function clip(text: string): string {
-  if (estimateTokens(text) <= ENTRY_CLIP_TOKENS) return text;
-  const chars = Math.floor(ENTRY_CLIP_TOKENS * 1.5 / 2);
-  return `${text.slice(0, chars)}\n……（中间省略，原文在聊天记录里）……\n${text.slice(-chars)}`;
-}
-
 /** 按预算把要折的对话分批（每批渲染好的文本）。 */
 function batches(fold: readonly ConversationEntry[]): string[] {
   const out: string[] = [];
   let current: string[] = [];
   let size = 0;
   for (const entry of fold) {
-    const block = clip(renderEntry(entry));
+    const block = clipTokens(renderEntry(entry), ENTRY_CLIP_TOKENS);
     const tokens = estimateTokens(block);
     if (current.length && size + tokens > BATCH_TOKENS) {
       out.push(current.join("\n\n"));
@@ -277,7 +271,7 @@ async function compactHeld(bot: BotRow, request: CompactRequest, signal: AbortSi
  * 清空上下文：从这里起从零开始（记忆、账本、派过的任务都还在）。正在压缩就先把它停掉 —— 反正要清空。
  * 正在回答返回 busy。
  */
-export async function clearBotContext(bot: BotRow): Promise<{ status: "cleared"; cleared: number } | { status: "busy" }> {
+export async function clearBotContext(bot: BotRow): Promise<{ status: "cleared"; cleared: number; marked: boolean } | { status: "empty" } | { status: "busy" }> {
   const job = compactingOf(bot.id);
   if (job) {
     job.abort.abort();
@@ -289,14 +283,17 @@ export async function clearBotContext(bot: BotRow): Promise<{ status: "cleared";
   try {
     const [entries, cut] = await Promise.all([readConversation(bot.taskId), latestCut(bot.id)]);
     const visible = afterCut(entries, cut);
+    // 模型眼下本来就什么都没有（没说过话，或刚清空过）：不落一刀，也就不会有一条没处画的细线。
+    if (!visible.length && cut?.kind !== "compact") return { status: "empty" };
     const at = now();
     // 切在「此刻」：记录里此前的一切都不再算数（时刻统一取 ISO，跟记录里的 at 同一种写法）。
     const through = visible.reduce((latest, entry) => entry.at > latest ? entry.at : latest, at);
     await insertCut({ id: id(), botId: bot.id, kind: "clear", trigger: "manual", focus: null, summary: null, throughAt: through, folded: visible.length, createdAt: at }, bot.taskId);
     clearFailure(bot.id);
-    await appendTaskTimeline(bot.taskId, noticeLine({ kind: "context.cut", cut: "clear", trigger: "manual" },
+    // 细线写不上（磁盘、权限）不撤回清空本身：如实交回去，由调用方告诉用户。
+    const marked = await appendTaskTimeline(bot.taskId, noticeLine({ kind: "context.cut", cut: "clear", trigger: "manual" },
       `上下文已清空：从这里起从零开始，之前的 ${visible.length} 段对话不再带给模型。记忆和派过的任务都还在，完整记录照旧都在。`));
-    return { status: "cleared", cleared: visible.length };
+    return { status: "cleared", cleared: visible.length, marked };
   } finally {
     release();
   }

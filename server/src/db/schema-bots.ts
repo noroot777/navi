@@ -48,14 +48,17 @@ export const botContextCuts = sqliteTable("bot_context_cuts", {
 });
 
 /**
- * 每条会话行的 CLI 上下文里放着哪一版「人设 + 记忆」（standingHash），从什么时候起是一条新 CLI 会话（seededAt）。
- * 续上旧会话时比一下指纹：变了就把新版附在这一轮消息前面；seededAt 之后跑了几轮是瘦身的判据（bot/context-turn.ts）。
+ * 每条会话行的 CLI 上下文里有什么：哪一版「人设 + 记忆」（standingHash）、从什么时候起是一条新 CLI 会话（seededAt）、
+ * 对话交到了哪一刻（coveredAt）。续上旧会话时：指纹变了就把新版附在这一轮消息前面；别的会话行（换过执行器）在
+ * coveredAt 之后说过话，这条会话就缺了那一段，改成重建；seededAt 之后跑了几轮是瘦身的判据（bot/context-turn.ts）。
  */
 export const botContextSeeds = sqliteTable("bot_context_seeds", {
   sessionId: text("session_id").primaryKey(),
   botId: text("bot_id").notNull(),
   standingHash: text("standing_hash").notNull(),
   seededAt: text("seeded_at").notNull(),
+  /** 这条 CLI 会话最近一次收下输入的时刻：在那之前、整条对话里说过的话它都有了。 */
+  coveredAt: text("covered_at").notNull(),
 });
 
 export async function ensureBotsSchema(client: Client): Promise<void> {
@@ -75,7 +78,8 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS bot_context_cuts_bot ON bot_context_cuts(bot_id, created_at);
     CREATE TABLE IF NOT EXISTS bot_context_seeds (
-      session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL
+      session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL,
+      covered_at TEXT NOT NULL
     );
   `);
 }

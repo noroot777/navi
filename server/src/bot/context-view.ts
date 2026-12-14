@@ -7,7 +7,7 @@
 // 天然就是瘦身过的样子 —— 「工具返回的大段结果几轮后只留一句」靠的就是这个，不改任何落盘的东西。
 import type { BotRow } from "./registry.js";
 import type { CutRow } from "./context-store.js";
-import { estimateTokens, localMinute, renderEntry, type ConversationEntry } from "./context-record.js";
+import { clipTokens, estimateTokens, localMinute, renderEntry, type ConversationEntry } from "./context-record.js";
 
 /**
  * 新起上下文时④最多带多少（估算 token）。没压缩过的长对话、刚换了窗口更小的执行器时会碰到：带末尾这一段，
@@ -48,8 +48,10 @@ export function conversationLayers(cut: CutRow | null, visible: readonly Convers
   for (const block of [...blocks].reverse()) {
     const tokens = estimateTokens(block);
     if (kept.length && size + tokens > budget) break;
-    kept.unshift(block);
-    size += tokens;
+    // 最新这一段自己就超了预算（贴了一大段日志）：掐到预算以内再带，不能因为它让整份上下文没有上限。
+    const fitted = kept.length ? block : clipTokens(block, budget);
+    kept.unshift(fitted);
+    size += estimateTokens(fitted);
   }
   const omitted = blocks.length - kept.length;
   const cleared = cut?.kind === "clear"

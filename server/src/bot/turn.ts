@@ -3,8 +3,9 @@
 //  ① **每一轮都是续聊**：对话一直停在 done，不管这一轮是用户说话、系统唤醒还是哨兵叫醒，都按续聊结算 ——
 //     回合结束回到 done，不需要 complete_task，没交卷也不会被判失败（follow-up-held.ts `turnFollowUpFrom`）。
 //  ② **上下文由 Navi 管**：不发「你被叫来协作这个任务」和完成协议。新起的上下文（头一轮、换了执行器、压缩 / 清空 /
-//     瘦身之后重建、旧会话接不上）带全四层：人设 → 记忆 → 压缩摘要 → 最近原话（bot/context-view.ts）；续上的会话里
-//     这些本来就有，只在人设或记忆变了时补一份新版。起跑前的补压缩和瘦身判断在 bot/context-turn.ts。
+//     瘦身之后重建、旧会话接不上、切回的执行器缺了另一位期间的对话）带全四层：人设 → 记忆 → 压缩摘要 → 最近原话
+//     （bot/context-view.ts）；续上的会话里这些本来就有，只在人设或记忆变了时补一份新版。起跑前的补压缩、补对话进度、
+//     瘦身判断在 bot/context-turn.ts。
 //  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑，
 //     不能因为用户在对话里 @ 了别的智能体就绕开只读。
 import type { AgentType } from "@navi/shared";
@@ -25,8 +26,8 @@ export interface BotTurnFrame {
   history: string;
   /** 每轮消息尾部那一句，替换普通任务的完成协议提醒。 */
   completion: string;
-  /** 这一轮的输入确认送达之后调：记下这条会话行的 CLI 上下文里现在是哪一版设定。没什么要记的就没有。 */
-  accepted?: (sessionId: string) => Promise<void>;
+  /** 这一轮的输入确认送达之后调：记下这条会话行的 CLI 上下文里现在是哪一版设定、对话交到了哪一刻。 */
+  accepted: (sessionId: string) => Promise<void>;
 }
 
 /** 这条任务是 Bot 的对话就给那个 Bot；不是返回 null。只查不抛：续聊身份要在任何可能抛错的解析之前落库。 */
@@ -51,10 +52,10 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
       accepted: (sessionId) => recordSeed(current.id, sessionId, hash, true),
     };
   }
+  // 续上的会话：对话进度由起跑前那一道保证（别的会话行说过话就已经改成重建，bot/context-turn.ts），这里只看设定。
   const seed = turn.sessionId ? await seedOf(turn.sessionId) : null;
-  if (seed?.standingHash === hash) return { ...base, brief: "", history: "" };
   return {
-    ...base, brief: standingRefresh(standing), history: "",
+    ...base, brief: seed?.standingHash === hash ? "" : standingRefresh(standing), history: "",
     accepted: (sessionId) => recordSeed(current.id, sessionId, hash, false),
   };
 }
