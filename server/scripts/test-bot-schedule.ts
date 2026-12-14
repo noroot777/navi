@@ -8,11 +8,12 @@
 //      同一笔；同一分钟不落第二条、一次性只落一次；Bot 暂停不触发也不消费，恢复后照送；投递时等 Bot 恢复、排在用户的话后面，
 //      会话里记下是哪条定时（前端画时钟）；停掉 / 改时间 / 改指令 / 删掉的定时，到点落下还没送的那条撤回；
 //      tick 读到的旧行在接口改完配置之后才去触发：不落旧指令、不消费新配置的班次；躲过撤回的那条（正在送、或者撤回没
-//      做成）在投递判定和真起回合之前那道闸按代次拦下；配置没变的修改（重复启用、原样再存）不加代次、不撤回、不重跑这一班；
+//      做成）在投递判定和真起回合之前那道闸按代次拦下；配置没变的修改（重复启用、原样再存，包括早就过了的一次性原时间）不加代次、不撤回、不重跑这一班、不按新排期校验；
 //   ④ 账本：定时消息送进对话记一笔「定时：<这一条里的指令>」，之后再改定时也不变；用户自己在对话上排的定时消息不算；
 //   ⑤ 查工作回顾：整理完的日子给事和关键决策（跟 /retro/events、/retro/decisions 同一份），没整理完的日子退回那天的
-//      任务列表并写明 —— 「整理完」要每日收口跑过那天，今天只建了任务、回合还在跑（昨晚开始的也算）也算没整理完；回合按
-//      区间跟每天重叠，收尾没写成的老回合不算之后的动静；只有审查结论收尾的任务
+//      任务列表并写明 —— 「整理完」要每日收口跑过那天，今天只建了任务、回合还在跑也算没整理完；回合按实际占的那段时间
+//      跟每天重叠，「有动静」和「没整理完」同一份区间（跨零点、跨整天的回合整理之前占到的每天都没整理完），收尾没写成的
+//      老回合只算开始那一刻、任务换会话重跑也不替它补；只有审查结论收尾的任务
 //      也在退回的列表里；关键词只在整理完那几天里找；只看 Bot 看得见的项目；点名项目、日子范围、日历上没有的日子 400；
 //   ⑥ 删 Bot 定时一起删。
 // 对话一直停在「回合里」（带回合凭证、status running）：落下的消息只会排着，测试不起任何执行器。
@@ -226,6 +227,13 @@ let cronId = "";
   const view = (await call("/api/bot-turn/schedules", "GET", AS_BOT)).list.find((item) => item.id === onceId)!;
   assert.equal(view.nextRunAt, null);
   assert.equal((await call(`/api/bot-turn/schedules/${onceId}`, "PATCH", AS_BOT, { enabled: true })).status, 409, "跑过的一次性要改时间才能再开");
+  // 原样再给一遍原来的时间（早就过了）不算改时间：不按新排期校验、不重新排上、不撤回落下的那条。
+  for (const body of [{ kind: "once", at: planned, message: "提醒用户看 CI", enabled: false }, { at: planned }]) {
+    const same = await call(`/api/bot-turn/schedules/${onceId}`, "PATCH", AS_BOT, body);
+    assert.equal(same.status, 200, same.text);
+    assert.equal(same.body.enabled, false, "没有顺带恢复");
+  }
+  assert.equal((await firedOf(onceId))[0]!.status, "pending");
 
   // 投递：系统代写、记下是哪条定时；Bot 暂停时等着；排在用户的话后面。
   assert.equal(botAutoWake(message), true);
@@ -426,30 +434,53 @@ let cronId = "";
   assert.equal(((await retro(`?since=${ready}&until=${pending}&q=${encodeURIComponent("半截")}`)).body.events as unknown[]).length, 0);
   // 今天：只建了一条任务（还没有收尾的回合）、另一条的回合还在跑 —— 都算动静，今天还没收口，没整理完。
   assert.deepEqual((await retro("")).body.pendingDays, [], "今天没动静：空的就是整理完");
-  // 回合按区间算：昨晚开始、今天还在跑的那条，今天也算动静（没整理完、退回列表里有它）；收尾那一下没写成的老回合（任务早不跑了）
-  // 只算开始那一刻，不把之后每一天都染成有动静；跨了一整天的长回合，中间那天也算它。
+  // 回合按实际占的那段时间算，「有动静」和「没整理完」用同一份区间：
+  //   · 昨晚开始、今天还在跑的那条：今天、昨天都算动静，整理之前两天都没整理完；收尾了、还没整理照样没整理完；
+  //   · 跨了一整天的长回合，中间那天也算它，而且没整理之前那天不算整理完（不靠别的标记）；
+  //   · 收尾那一下没写成的老回合：只算开始那一刻；任务后来换了一条会话重跑，也不替它把区间补到此刻。
   const night = new Date(`${pending}T23:30:00`).toISOString();
+  const old = dayStart(shift(-10), 10);
   await db.insert(tasks).values([
     { id: "r-7", projectId: "p-a", title: "跨零点在跑的", body: "", status: "running", createdAt: dayStart(shift(-10), 9), updatedAt: at },
     { id: "r-8", projectId: "p-a", title: "收尾没写成的老回合", body: "", status: "done", createdAt: dayStart(shift(-10), 9), updatedAt: at },
     { id: "r-9", projectId: "p-a", title: "跑了一整天", body: "", status: "done", createdAt: dayStart(shift(-10), 9), updatedAt: at },
   ] as never);
   await db.insert(sessions).values([
-    { id: "ss-7", taskId: "r-7", role: "single", agentType: "claude", executor: "claude", startedAt: night },
-    { id: "ss-8", taskId: "r-8", role: "single", agentType: "claude", executor: "claude", startedAt: dayStart(shift(-10), 10) },
+    { id: "ss-7", taskId: "r-7", role: "single", agentType: "claude", executor: "claude", startedAt: night, turnStartedAt: night },
+    { id: "ss-8", taskId: "r-8", role: "single", agentType: "claude", executor: "claude", startedAt: old, turnStartedAt: old },
     { id: "ss-9", taskId: "r-9", role: "single", agentType: "claude", executor: "claude", startedAt: dayStart(shift(-9), 22) },
   ] as never);
   await db.insert(sessionTurns).values([
     { id: "st-7", sessionId: "ss-7", taskId: "r-7", startedAt: night, endedAt: null },
-    { id: "st-8", sessionId: "ss-8", taskId: "r-8", startedAt: dayStart(shift(-10), 10), endedAt: null },
+    { id: "st-8", sessionId: "ss-8", taskId: "r-8", startedAt: old, endedAt: null },
     { id: "st-9", sessionId: "ss-9", taskId: "r-9", startedAt: dayStart(shift(-9), 22), endedAt: dayStart(shift(-7), 2) },
   ] as never);
+  const fallbackIds = (reply: Reply) => (reply.body.fallback as { tasks: { id: string }[] }[]).map((entry) => entry.tasks.map((task) => task.id));
   const overnight = await retro("");
   assert.deepEqual(overnight.body.pendingDays, [today], "跨零点在跑：今天没整理完");
-  assert.deepEqual((overnight.body.fallback as { tasks: { id: string }[] }[])[0]!.tasks.map((task) => task.id), ["r-7"], "老回合不算今天的动静");
-  await db.insert(retroDays).values({ projectId: "p-a", day: shift(-8), dirty: true, consolidatedAt: at });
+  assert.deepEqual(fallbackIds(overnight), [["r-7"]], "老回合不算今天的动静");
+  // 昨天：别的都整理过了（r-2 那一轮记了账），只剩跨零点那一轮。
+  const doneUnit = (key: string, taskId: string, day: string) => ({
+    key, taskId, projectId: "p-a", at, day, status: "done", eventKey: null, note: null, processedAt: at,
+  });
+  await db.insert(retroUnits).values(doneUnit(`turn:ss-2:${dayStart(pending, 10)}`, "r-2", pending));
+  const yesterday = async () => (await retro(`?day=${pending}`)).body.pendingDays;
+  assert.deepEqual(await yesterday(), [pending], "跨零点还在跑：昨天也没整理完");
+  await db.update(sessionTurns).set({ endedAt: at }).where(eq(sessionTurns.id, "st-7"));
+  assert.deepEqual(await yesterday(), [pending], "今天收尾了、还没整理：昨天照样没整理完");
+  await db.insert(retroUnits).values(doneUnit(`turn:ss-7:${night}`, "r-7", today));
+  assert.deepEqual(await yesterday(), [], "整理过了才算");
+  await db.delete(retroUnits).where(eq(retroUnits.key, `turn:ss-2:${dayStart(pending, 10)}`));
+  await db.update(sessionTurns).set({ endedAt: null }).where(eq(sessionTurns.id, "st-7"));
+  // 长回合的中间那天：没整理就没整理完，退回的列表里有它；老回合（开始在更早）不在。
   const middle = await retro(`?day=${shift(-8)}`);
-  assert.deepEqual((middle.body.fallback as { tasks: { id: string }[] }[])[0]!.tasks.map((task) => task.id), ["r-9"], "长回合的中间那天");
+  assert.deepEqual(middle.body.pendingDays, [shift(-8)], "长回合没整理，中间那天也没整理完");
+  assert.deepEqual(fallbackIds(middle), [["r-9"]]);
+  // 老回合的任务换一条会话重跑：旧会话没收尾、旧行还开着，也不算它一路跑到了现在。
+  await db.update(tasks).set({ status: "running" }).where(eq(tasks.id, "r-8"));
+  await db.insert(sessions).values({ id: "ss-8b", taskId: "r-8", role: "single", agentType: "claude", executor: "claude", startedAt: at, turnStartedAt: at } as never);
+  await db.insert(sessionTurns).values({ id: "st-8b", sessionId: "ss-8b", taskId: "r-8", startedAt: at, endedAt: null } as never);
+  assert.deepEqual(fallbackIds(await retro(`?day=${shift(-8)}`)), [["r-9"]], "重跑不替旧回合补区间");
   await db.insert(tasks).values([
     { id: "r-4", projectId: "p-a", title: "今天刚建的", body: "", status: "backlog", createdAt: at, updatedAt: at },
     { id: "r-6", projectId: "p-a", title: "今天在跑的", body: "", status: "running", createdAt: dayStart(ready, 8), updatedAt: at },
@@ -458,7 +489,7 @@ let cronId = "";
   await db.insert(sessionTurns).values({ id: "st-6", sessionId: "ss-6", taskId: "r-6", startedAt: at, endedAt: null } as never);
   const now = await retro("");
   assert.deepEqual(now.body.pendingDays, [today], "不给日期就是今天");
-  assert.deepEqual((now.body.fallback as { tasks: { id: string }[] }[])[0]!.tasks.map((task) => task.id).sort(), ["r-4", "r-6", "r-7"]);
+  assert.deepEqual((now.body.fallback as { tasks: { id: string }[] }[])[0]!.tasks.map((task) => task.id).sort(), ["r-4", "r-6", "r-7", "r-8"]);
   // 那天只有审查结论收尾的老任务：判成没整理完，退回的列表里也有它。
   const older = shift(-5);
   const reviewDay = shift(-3);

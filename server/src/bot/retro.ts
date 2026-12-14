@@ -5,7 +5,8 @@
 // 那天在这几个项目里有过动静（`activityOf`：回合、审查轮按区间跟那天重叠，加上任务建出来那一刻），就得同时满足 ——
 //   · 每日收口已经跑过那一天（retro_meta.daily_ran_on 晚于它；收口在过了零点之后才跑，所以今天有动静就一定没整理完，
 //     刚建的任务、还在跑的回合都算动静）；
-//   · 那天收尾的回合 / 审查结论都整理过了（retro/units.ts `pendingUnitDays`，在库里按天聚合，不截断）；
+//   · 占到那天的回合 / 审查结论都整理过了、也没有还在跑的（retro/units.ts `pendingUnitDays`：按实际占的那段时间覆盖到的
+//     每一天算，跟 `activityOf` 用同一份区间口径；在库里聚合，不截断）；
 //   · 那天没有新东西等着收口（retro_days.dirty），也不在重新整理（retro_redo）。
 // 那天什么动静都没有就算整理完（回顾本来就是空的）。整理暂停着，有动静的日子就一直算没整理完 —— 说的是实情。
 //
@@ -21,7 +22,7 @@ import { retroDays, retroMeta } from "../db/schema.js";
 import type { InValue } from "../db/node-sqlite-client.js";
 import { readRetroDecisions, readRetroEvents } from "../retro/read.js";
 import { redoJobs } from "../retro/redo.js";
-import { dayRange, pendingUnitDays } from "../retro/units.js";
+import { dayRange, pendingUnitDays, REVIEW_LIVE, TURN_LIVE } from "../retro/units.js";
 
 /** 一次最多查几天：再长回顾就太大了，让 Bot 分段查。 */
 export const BOT_RETRO_MAX_DAYS = 31;
@@ -47,8 +48,9 @@ type Activity = Map<string, BotRetroFallbackTask[]>;
  * 这段日子里每天在这几个项目里有动静的任务（最近有动静的在前）。来源见文件头。
  *
  * 回合和审查轮是**一段时间**，按区间跟每一天的重叠算，不压成开始 / 结束两个点：昨晚开始、今天还在跑的回合，今天也算动静；
- * 跨了一整天的长回合，中间那天也算。还没收尾的那一段只在它真在进行时（任务 running、审查轮 reviewing）延到此刻；
- * 收尾那一下没写成的老行（ended_at 留空、任务早不跑了）只算开始那一刻，不让它把之后每一天都染成「有动静」。
+ * 跨了一整天的长回合，中间那天也算。还没收尾的那一段只在它真在进行时延到此刻（retro/units.ts `TURN_LIVE` /
+ * `REVIEW_LIVE`，判「没整理完」用的是同一份）；收尾那一下没写成的老行只算开始那一刻 —— 任务后来又跑起来也不替它补区间，
+ * 不让它把之后每一天都染成「有动静」。
  */
 async function activityOf(projectIds: string[], days: string[]): Promise<Activity> {
   const out: Activity = new Map();
@@ -64,11 +66,11 @@ async function activityOf(projectIds: string[], days: string[]): Promise<Activit
         x.since AS since, x.until AS until
       FROM (
         SELECT st.task_id AS task, st.started_at AS since,
-            coalesce(st.ended_at, CASE WHEN tt.status = 'running' THEN :now ELSE st.started_at END) AS until
-          FROM session_turns st JOIN tasks tt ON tt.id = st.task_id
+            coalesce(st.ended_at, CASE WHEN ${TURN_LIVE} THEN :now ELSE st.started_at END) AS until
+          FROM session_turns st JOIN sessions s ON s.id = st.session_id JOIN tasks t ON t.id = st.task_id
           WHERE st.started_at < :to AND (st.ended_at IS NULL OR st.ended_at >= :from)
         UNION ALL SELECT id, created_at, created_at FROM tasks WHERE created_at >= :from AND created_at < :to
-        UNION ALL SELECT run.task_id, r.started_at, coalesce(r.ended_at, CASE WHEN r.status = 'reviewing' THEN :now ELSE r.started_at END)
+        UNION ALL SELECT run.task_id, r.started_at, coalesce(r.ended_at, CASE WHEN ${REVIEW_LIVE} THEN :now ELSE r.started_at END)
           FROM free_review_rounds r JOIN free_review_runs run ON run.id = r.run_id
           WHERE r.started_at < :to AND (r.ended_at IS NULL OR r.ended_at >= :from)
       ) AS x

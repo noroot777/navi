@@ -102,7 +102,7 @@ export async function createBotSchedule(bot: BotRow, input: BotScheduleInput): P
 }
 
 /**
- * 改一条。给了 kind / at / cron = 改时间：照新的重新排上（跑过的一次性也一样），没说 enabled 就当恢复。
+ * 改一条。给了 kind / at / cron 而且跟现在的不一样 = 改时间：照新的重新排上（跑过的一次性也一样），没说 enabled 就当恢复。
  * 只给 enabled = 暂停 / 恢复：跑过的一次性恢复不了（先改时间），时间已经过了的一次性也不行（恢复了会当场送）。
  *
  * **只有配置真变了才算改**：在同一笔事务里拿此刻那一行跟改完的样子逐列比，一列都没变（重复启用、原样再存一遍指令或
@@ -127,17 +127,30 @@ export async function updateBotSchedule(bot: BotRow, scheduleId: string, patch: 
   return botScheduleView(bot, row);
 }
 
+/** 给的时间跟这一行现在的是不是同一个（一次性比时刻，周期比归一后的写法）。 */
+function sameTiming(row: Row, timing: { kind: unknown; at: unknown; cron: unknown }): boolean {
+  if (timing.kind !== row.kind) return false;
+  if (row.kind === "once") return typeof timing.at === "string" && !!row.at && Date.parse(timing.at) === Date.parse(row.at);
+  return typeof timing.cron === "string" && timing.cron.trim().split(/\s+/).join(" ") === row.cron;
+}
+
 /** 这次修改落到这一行上真正变了的那几列（没变的不出现；一列都没变给空对象）。 */
 function changesOf(row: Row, patch: BotSchedulePatch): Partial<Row> {
   const next: Partial<Row> = {};
   if (patch.message !== undefined) next.message = messageOf(patch.message);
+  let retimed = false;
   if (patch.kind !== undefined || patch.at !== undefined || patch.cron !== undefined) {
     const kind = patch.kind ?? row.kind;
-    const timing = timingOf({ kind, at: patch.at ?? (kind === row.kind ? row.at : undefined), cron: patch.cron ?? (kind === row.kind ? row.cron : undefined) });
-    // 时间真换了才重新排上（清跑过的记录）；原样再存一遍，这一分钟已经跑过的那一班不能再跑一次。
-    if (timing.kind !== row.kind || timing.at !== row.at || timing.cron !== row.cron) Object.assign(next, timing, { lastRunAt: null });
-    next.enabled = patch.enabled ?? true;
-  } else if (patch.enabled !== undefined) {
+    const timing = { kind, at: patch.at ?? (kind === row.kind ? row.at : undefined), cron: patch.cron ?? (kind === row.kind ? row.cron : undefined) };
+    // 原样再给一遍现在的时间不算改时间：不按新排期校验（跑过的一次性，原时间早就过了）、不清跑过的记录（这一分钟已经跑过的
+    // 那一班不能再跑一次）、也不顺带恢复。时间真换了才重新排上。
+    if (!sameTiming(row, timing)) {
+      Object.assign(next, timingOf(timing), { lastRunAt: null });
+      next.enabled = patch.enabled ?? true;
+      retimed = true;
+    }
+  }
+  if (!retimed && patch.enabled !== undefined) {
     if (patch.enabled && !row.enabled && row.kind === "once") {
       if (row.lastRunAt) throw new BotScheduleError("这条一次性定时已经跑过了，要再跑就改一个新时间", 409);
       const wrong = botScheduleTimingError(row, Date.now());
