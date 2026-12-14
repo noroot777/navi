@@ -23,8 +23,8 @@
 //
 // 只推给任务主人（多人模式，auth/event-filter.ts）。没有客户端连着就没人收，不补发：错过的事侧栏照样标着。
 //
-// Bot 派出去的任务，完成（等验收）、失败、提问这三件同时叫醒派它的 Bot：跟这本账同一个事务排上回报（bot/wake.ts）。
-// 这一处不看有没有客户端连着 —— Bot 不是客户端。
+// Bot 派出去的任务，完成（等验收）、验证没过、失败、提问、审查结论这几件同时叫醒派它的 Bot：跟这本账同一个事务、
+// 按同一个身份排上回报（bot/wake.ts）。这一处不看有没有客户端连着 —— Bot 不是客户端。
 import { and, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { ServerEvent, TaskNotifyKind } from "@navi/shared";
 import { bus } from "./bus.js";
@@ -39,7 +39,7 @@ import { readMeta, writeMeta } from "./im/meta.js";
 import { reviewOutcomesSince, staleOutcomeTasks } from "./im/outcomes.js";
 import { scrubTitle } from "./im/scrub.js";
 import { entriesOf, factsOf, type Entry } from "./system-notify-facts.js";
-import { botWakeTarget, flushBotWakes, stageBotWake, type BotWakeTarget } from "./bot/wake.js";
+import { BOT_WAKE_KINDS, botWakeTarget, flushBotWakes, stageBotWake, type BotWakeTarget } from "./bot/wake.js";
 
 export const SINK = "navi:system-notify";
 const BASELINED = "system-notify-baselined";
@@ -54,8 +54,6 @@ const BATCH = 20;
 /** 读现状的那一会儿库被写了，一个任务最多重读几次；再不行交给下一次对账。 */
 const ATTEMPTS = 3;
 const FULL_SWEEP_MS = 10 * 60_000;
-/** 要叫醒派它的 Bot 的那几件（docs/bots.md §4）。 */
-const BOT_WAKE_KINDS = new Set<TaskNotifyKind>(["accept", "failed", "question"]);
 
 type Notice = Extract<ServerEvent, { type: "task.notify" }>;
 type AccountTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -249,7 +247,7 @@ export class SystemNotifier {
       const fact = facts.get(taskId);
       plans.set(taskId, !views.has(taskId) ? undefined : !view || !fact ? "gone" : {
         view, entries: await entriesOf(view, fact),
-        bot: view.task.dispatchedBy && view.turn && BOT_WAKE_KINDS.has(view.turn.kind) ? await botWakeTarget(view) : null,
+        bot: view.task.dispatchedBy ? await botWakeTarget(view) : null,
       });
     }
     return db.transaction(async (tx) => {
@@ -304,7 +302,7 @@ export class SystemNotifier {
       if (history || silent || !entry.said) continue;
       out.push(noticeOf(view, entry.said.kind, `${entry.kind}:${entry.value}`, entry.said.body));
       if (bot && BOT_WAKE_KINDS.has(entry.said.kind)) {
-        const conversation = await stageBotWake(tx, view, bot);
+        const conversation = await stageBotWake(tx, view, entry.said, bot);
         if (conversation) this.botWakes.add(conversation);
       }
     }

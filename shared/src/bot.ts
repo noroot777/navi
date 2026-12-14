@@ -73,13 +73,19 @@ export function parseBotAvatar(value: unknown): BotAvatar | null {
 export const BOT_WAKE_ORIGIN = "bot-wake";
 
 /**
+ * 那条消息在托盘里存的正文：只有这一句，不带任何项目的内容。真正的回报一件一行另存，送进对话的那一刻才按 Bot
+ * 这一轮看得见的项目展开（server/src/bot/wake.ts）—— 托盘列表、取消时抄进时间线的原文、别的读正文的地方都只读得到这句。
+ */
+export const BOT_WAKE_PLACEHOLDER = "【派出的任务有了结果】送进对话时按 Bot 这一轮看得见的项目展开。";
+
+/**
  * Bot 的账本（docs/bots.md §6）：Navi 按事件自动记，不靠模型写。
- *  dispatched 派了一条任务 · done / failed / question 派出的任务完成、失败、提问 ·
+ *  dispatched 派了一条任务 · done / failed / question 派出的任务完成、失败、提问 · reviewed 派出的任务的审查给了最终结论 ·
  *  answered 替那条任务答了提问（代答，或转达用户在 Bot 对话里给的答复）· retried 把失败的任务重派了一次 ·
  *  memory_added / memory_updated / memory_deleted 记忆增改删 · schedule_ran 定时到点送进了对话
  */
 export const BOT_LEDGER_KINDS = [
-  "dispatched", "done", "failed", "question", "answered", "retried",
+  "dispatched", "done", "failed", "question", "reviewed", "answered", "retried",
   "memory_added", "memory_updated", "memory_deleted", "schedule_ran",
 ] as const;
 export type BotLedgerKind = typeof BOT_LEDGER_KINDS[number];

@@ -4,9 +4,11 @@
 //   ① 派活：只能派进看得见的项目；建出来是普通任务（来源 = Bot 的对话、主人的活、挂了开工请求、带审查预约）；
 //      交给谁 = 这句话里 @ 的 > Bot 的派活默认 > 项目默认（行上留空）；@ 不换 Bot 自己；系统唤醒的回合没有 @；
 //   ② 来源显示：任务带「Bot · 名字」；前端按天列它派过的任务；
-//   ③ 回报（走系统通知的对账）：停到等验收上（审查没结论时不说）、失败（不管怎么落下来的）、提问（审查者问的也算）各叫一次、
-//      各记一笔账，进对话的待发送托盘；并发回来的并成一条，正在送的不碰，存量多条只往最早那条加；不是 Bot 派的不叫；
-//      Bot 看不见的项目上的事不叫不记，排着的到送的时候按当时的可见项目重拼、全看不见就取消；用户的话排在前面；暂停时等着；
+//   ③ 回报（走系统通知的对账）：停到等验收上（审查没结论时不说）、失败（不管怎么落下来的）、提问（审查者问的也算）、
+//      暂停任务上的审查结论各叫一次，进对话的待发送托盘；并发回来的并成一条，正在送的不碰，存量多条只往最早那条加；
+//      不是 Bot 派的不叫；用户先验收了不叫。账本在事情落库时由库自己记（不等叫醒、用户手快也照记、不记第二遍）。
+//      消息正文只有占位，托盘读接口读不到项目内容；送的时候按这一轮的可见项目展开、全看不见就取消；看不见的项目上
+//      的事不叫；旧写法的回报不送不加、开机作废；用户的话排在前面；暂停时等着；
 //   ④ 写闸：Bot 只能对自己派的任务答提问、把失败的重派一次（成功才记账，没成功撤掉「重派过」），验收 / 改任务一律 403；
 //      代答的账先写答了什么；
 //   ⑤ 账本：Bot 自己查、主人按天查，形状不对 400；定时消息送进对话记一笔；删 Bot 账本一起删。
@@ -25,7 +27,7 @@ process.env.NAVI_DB ||= join(stage, "bots.db");
 process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-bot-dispatch");
 
-const { db, ensureSchema } = await import("../src/db/index.js");
+const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
 const { botLedger, botWakeItems, projects, scheduledMessages, taskPrerequisiteLaunches, tasks } = await import("../src/db/schema.js");
 const { and, eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
@@ -38,10 +40,11 @@ const { botById } = await import("../src/bot/registry.js");
 const { splitBotMention, noteBotTurnTarget } = await import("../src/bot/turn.js");
 const { botWakeDeliveryText } = await import("../src/bot/wake.js");
 const { SystemNotifier } = await import("../src/system-notify.js");
-const { freeWorkflowStates } = await import("../src/db/schema-free-workflow.js");
+const { freeReviewRuns, freeWorkflowStates } = await import("../src/db/schema-free-workflow.js");
 const { reserveRetry } = await import("../src/bot/ledger.js");
 const { noteBotScheduleRuns } = await import("../src/bot/ledger-hooks.js");
-const { BOT_WAKE_ORIGIN } = await import("@navi/shared/bot");
+const { BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER } = await import("@navi/shared/bot");
+const { ensureBotsSchema } = await import("../src/db/schema-bots.js");
 const { localDay } = await import("@navi/shared/retro");
 const { botAutoWake } = await import("../src/pending-verdict.js");
 const { deliveryVerdictOf } = await import("../src/pending-delivery-facts.js");
@@ -174,9 +177,14 @@ const [loginTask] = dispatched.filter((row) => row.title === "修登录页");
   assert.equal((await call(`/api/bots/${bot.id}/dispatched`, "GET", AS_BOT)).status, 404, "这是给主人的，不是给 Bot 回合的");
 }
 
-// ── ③ 回报：挂在系统通知的对账上 ─────────────────────────────────────────
+// ── ③ 回报：挂在系统通知的对账上；账本由库在事情落库时自己记 ───────────────
 const wakes = () => db.select().from(scheduledMessages)
   .where(and(eq(scheduledMessages.taskId, bot.taskId), eq(scheduledMessages.origin, BOT_WAKE_ORIGIN)));
+const items = () => db.select().from(botWakeItems).where(eq(botWakeItems.botId, bot.id));
+const shown = async (row: { id: string; taskId: string; origin: string | null }, visible = new Set(["p-a"])) =>
+  (await botWakeDeliveryText(row, visible))!;
+const ledgerOf = async (taskId: string) => (await db.select().from(botLedger)
+  .where(and(eq(botLedger.botId, bot.id), eq(botLedger.taskId, taskId)))).map((row) => row.kind);
 const notices: string[] = [];
 const notifier = new SystemNotifier((notice) => notices.push(`${notice.taskId}:${notice.kind}`));
 await notifier.baseline();
@@ -191,9 +199,10 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.ok(notices.includes("t-x:failed"), notices.join());
   assert.equal((await wakes()).length, 0, "不是 Bot 派的不叫");
 
-  // 完成了、预约的审查还没给结论：不说。审查那一步落定了（这里撤掉预约），停到等验收上才说。
+  // 完成了、预约的审查还没给结论：不说，但账在完成落库的那一笔里已经记上了。审查那一步落定了（这里撤掉预约），停到等验收上才说。
   await db.insert(freeWorkflowStates).values({ taskId: loginTask!.id, reviewArmed: true, updatedAt: at } as never);
   await db.update(tasks).set({ status: "done", doneSeq: 1, endedAt: at }).where(eq(tasks.id, loginTask!.id));
+  assert.deepEqual(await ledgerOf(loginTask!.id), ["dispatched", "done"], "完成一落库就记账，不等叫醒");
   await settle(loginTask!.id);
   assert.equal((await wakes()).length, 0, "审查还没结论时不提醒验收");
   await db.update(freeWorkflowStates).set({ reviewArmed: false }).where(eq(freeWorkflowStates.taskId, loginTask!.id));
@@ -202,20 +211,32 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.ok(wake, "停到等验收上叫醒 Bot");
   assert.equal(wake.mode, "queued");
   assert.equal(wake.status, "pending");
-  assert.match(wake.text, /完成：「修登录页」（项目 alpha，任务 .*等你验收/);
-  assert.match(wake.text, /提醒他去验收/);
-  assert.match(wake.text, /不是用户说的话/, "标明缘由");
+  assert.equal(wake.text, BOT_WAKE_PLACEHOLDER, "消息正文里没有回报的内容");
+  const text = await shown(wake);
+  assert.match(text, /完成：「修登录页」（项目 alpha，任务 .*等你验收/);
+  assert.match(text, /提醒他去验收/);
+  assert.match(text, /不是用户说的话/, "标明缘由");
   await settle(loginTask!.id);
-  assert.equal((await wakes())[0]!.text, wake.text, "同一件事不说第二遍");
+  assert.equal((await items()).length, 1, "同一件事不说第二遍");
+  assert.deepEqual(await ledgerOf(loginTask!.id), ["dispatched", "done"], "账也不记第二遍");
+
+  // 用户手快：完成之后对账之前就验收了。不叫 Bot，账照记。
+  const quick = await dispatch({ projectId: "p-a", title: "快手", body: "改个错字。" });
+  await db.update(tasks).set({ status: "done", doneSeq: 1, endedAt: at, stage: "accepted" }).where(eq(tasks.id, String(quick.body.id)));
+  await settle(String(quick.body.id));
+  assert.equal((await items()).length, 1, "已经验收了就不提醒");
+  assert.deepEqual(await ledgerOf(String(quick.body.id)), ["dispatched", "done"]);
 
   // 几件同时回来（并发对账）：并进同一条。失败怎么落下来的都一样（这里直接落 failed，同起跑失败 / 重启收拾）。
   await db.update(tasks).set({ status: "paused", question: "用哪个端口？", questionOptions: JSON.stringify(["8080", "3000"]) }).where(eq(tasks.id, asking.id));
   await db.update(tasks).set({ status: "failed", endedAt: at }).where(eq(tasks.id, broken.id));
   await Promise.all([settle(asking.id), settle(broken.id)]);
   const merged = await wakes();
-  assert.equal(merged.length, 1, `还没送出去的并成一条：${merged.map((row) => row.text).join("\n----\n")}`);
-  assert.match(merged[0]!.text, /完成：「修登录页」[\s\S]*(提问：「跑一下测试」[\s\S]*用哪个端口？（候选：8080 \/ 3000）|失败：「a」)[\s\S]*怎么处理/, merged[0]!.text);
-  assert.match(merged[0]!.text, /失败：「a」/);
+  assert.equal(merged.length, 1, "还没送出去的并成一条");
+  const mergedText = await shown(merged[0]!);
+  assert.match(mergedText, /完成：「修登录页」[\s\S]*(提问：「跑一下测试」[\s\S]*用哪个端口？（候选：8080 \/ 3000）|失败：「a」)[\s\S]*怎么处理/, mergedText);
+  assert.match(mergedText, /失败：「a」/);
+  assert.match(mergedText, /用哪个端口？（候选：8080 \/ 3000）/);
 
   // 审查者在旁路回合里提的问（任务原状态 done 放回去、问题挂着）也叫 Bot；正在送的那条不碰，另起一条。
   await db.update(scheduledMessages).set({ deliveringSince: at }).where(eq(scheduledMessages.id, merged[0]!.id));
@@ -224,27 +245,63 @@ let fresh: typeof scheduledMessages.$inferSelect;
   const after = await wakes();
   assert.equal(after.length, 2);
   fresh = after.find((row) => row.id !== merged[0]!.id)!;
-  assert.match(fresh.text, /提问：「修登录页」[\s\S]*要不要兼容旧版浏览器/);
-  assert.doesNotMatch(fresh.text, /失败：「a」/);
+  assert.match(await shown(fresh), /提问：「修登录页」[\s\S]*要不要兼容旧版浏览器/);
+  assert.doesNotMatch(await shown(fresh), /失败：「a」/);
   await db.update(scheduledMessages).set({ deliveringSince: null }).where(eq(scheduledMessages.id, merged[0]!.id));
+  assert.deepEqual(await ledgerOf(loginTask!.id), ["dispatched", "done", "question"]);
+  assert.deepEqual(await ledgerOf(broken.id), ["dispatched", "failed"]);
 
-  assert.deepEqual(await ledgerKinds(), ["dispatched", "dispatched", "dispatched", "dispatched", "done", "failed", "question", "question"]);
-
-  // 收回可见项目：之后的事不叫、不记账；排着的那几件送的时候也不送（全看不见就取消）。
-  await call(`/api/bots/${bot.id}`, "PATCH", {}, { visibleProjectIds: [] });
-  await db.update(tasks).set({ question: "PRIVATE 新问题" }).where(eq(tasks.id, broken.id));
-  await db.update(tasks).set({ status: "paused" }).where(eq(tasks.id, broken.id));
+  // 暂停着的任务上派的审落下结论：也说（不要求任务停在等验收上），账记一笔「审查」。
+  await db.update(tasks).set({ status: "paused", resumePrompt: "继续" }).where(eq(tasks.id, broken.id));
   await settle(broken.id);
-  assert.ok((await wakes()).every((row) => !row.text.includes("PRIVATE")), "看不见的项目上的新提问不进对话");
-  assert.equal((await ledgerKinds()).length, 8, "也不进账本");
+  await db.insert(freeReviewRuns).values({
+    id: "rv-1", taskId: broken.id, reviewerName: "审查者", agentType: "codex", checkMode: "review", status: "running", createdAt: at, updatedAt: at,
+  } as never);
+  await db.update(freeReviewRuns).set({ status: "failed", finishedAt: new Date().toISOString() }).where(eq(freeReviewRuns.id, "rv-1"));
+  await settle(broken.id);
+  assert.ok(notices.includes(`${broken.id}:review_failed`), notices.join());
+  const reviewed = (await items()).filter((row) => row.taskId === broken.id && row.kind === "review_failed");
+  assert.equal(reviewed.length, 1, "审查结论叫醒 Bot");
+  assert.match(reviewed[0]!.line, /审查结论：「a」.*审查没能给出结论/);
+  assert.deepEqual(await ledgerOf(broken.id), ["dispatched", "failed", "reviewed"]);
+  await settle(broken.id);
+  assert.equal((await items()).filter((row) => row.taskId === broken.id && row.kind === "review_failed").length, 1, "同一个结论不说第二遍");
+
+  // 收回可见项目：之后的事不叫；账照记，但读不到（⑤）；排着的那几件送的时候也不送（全看不见就取消）；
+  // 托盘的读接口一个字的项目内容都读不到。
+  await call(`/api/bots/${bot.id}`, "PATCH", {}, { visibleProjectIds: [] });
+  const beforeHide = (await items()).length;
+  await db.update(tasks).set({ question: "PRIVATE 新问题" }).where(eq(tasks.id, broken.id));
+  await settle(broken.id);
+  assert.equal((await items()).length, beforeHide, "看不见的项目上的新提问不进对话");
+  const tray = await call(`/api/tasks/${bot.taskId}/scheduled-messages`, "GET", AS_BOT);
+  assert.equal(tray.status, 200, tray.text);
+  assert.ok(tray.list.length >= 2 && tray.list.every((row) => row.text === BOT_WAKE_PLACEHOLDER), tray.text);
+  assert.doesNotMatch(await shown(merged[0]!, new Set()), /修登录页|跑一下测试|「a」/, "按这一轮的可见项目展开：一件都不剩");
   await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
   const hidden = await deliveryVerdictOf(merged[0]!, await taskRow(bot.taskId), new Date());
   assert.equal(hidden.verdict.action, "cancel", "排着的回报，项目都看不见了就不送");
   assert.equal((await call("/api/bot-turn/ledger", "GET", AS_BOT)).status, 403, "对话不在回合里");
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { visibleProjectIds: ["p-a"] });
-  assert.equal((await deliveryVerdictOf(merged[0]!, await taskRow(bot.taskId), new Date())).verdict.action, "deliver");
-  assert.match((await botWakeDeliveryText(merged[0]!))!, /完成：「修登录页」/);
+  const idle = await taskRow(bot.taskId);
+  assert.equal((await deliveryVerdictOf(merged[0]!, idle, new Date())).verdict.action, "deliver");
+  // 对话回到回合里：下面再对账时唤醒只排着，不真送。
+  await db.update(tasks).set({ status: "running", activeTurnToken: TOKEN }).where(eq(tasks.id, bot.taskId));
   await db.update(tasks).set({ status: "paused", question: null }).where(eq(tasks.id, broken.id));
+
+  // 早先写法留下的回报（原文在正文里、没有逐件的行）：不送、不往里加，开机把正文换成占位并作废。
+  const legacy = { ...pendingMessageRow({ taskId: bot.taskId, text: "PRIVATE_LEGACY 原文", origin: BOT_WAKE_ORIGIN, mode: "queued" }), createdAt: "2000-01-01T00:00:00.000Z" };
+  await db.insert(scheduledMessages).values(legacy);
+  assert.equal((await deliveryVerdictOf(legacy, idle, new Date())).verdict.action, "cancel", "拼不出只含看得见项目的正文就不送");
+  await db.update(tasks).set({ question: "又一个问题" }).where(eq(tasks.id, broken.id));
+  await settle(broken.id);
+  assert.ok((await items()).every((row) => row.messageId !== legacy.id), "不往旧消息里加");
+  await db.update(tasks).set({ question: null }).where(eq(tasks.id, broken.id));
+  await ensureBotsSchema(dbClient);
+  const migrated = (await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, legacy.id)))[0]!;
+  assert.equal(migrated.status, "canceled");
+  assert.equal(migrated.text, BOT_WAKE_PLACEHOLDER);
+  assert.equal((await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, fresh.id)))[0]!.status, "pending", "新写法的照旧");
 
   // 用户的话排在系统唤醒前面（哪怕晚到）；别的任务照旧按时间。
   const user = pendingMessageRow({ taskId: bot.taskId, text: "顺便看下日志", sendAt: new Date(Date.now() + 60_000) });
@@ -255,6 +312,7 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.equal(botAutoWake({ mode: "queued", origin: null }), false);
 
   // 暂停时唤醒等着（恢复后照送），用户的话照常。
+  await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: true });
   const conversation = await taskRow(bot.taskId);
   const pausedWake = await deliveryVerdictOf(fresh, conversation, new Date());
@@ -297,9 +355,11 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.equal(twice.body.error, BOT_RETRY_ONCE);
   // 失败的回报里写明已经重派过；存量多条时只往最早那一条里加。
   await settle(failing.id);
-  const withC = (await wakes()).filter((row) => row.text.includes("「c」"));
+  const withC = (await items()).filter((row) => row.taskId === failing.id);
   assert.equal(withC.length, 1, "只加进一条");
-  assert.match(withC[0]!.text, /失败：「c」.*已经重派过一次，不能再重派/);
+  assert.match(withC[0]!.line, /失败：「c」.*已经重派过一次，不能再重派/);
+  const open = (await wakes()).filter((row) => row.status === "pending" && !row.deliveringSince).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  assert.equal(withC[0]!.messageId, open[0]!.id, "加进最早那一条");
 
   // 答自己派的任务的提问：照常走 /answer，成功了记一笔「答复」（答了什么排在前面）。
   const answered = await call(`/api/tasks/${asking.id}/answer`, "POST", AS_BOT, { answer: "8080" });
@@ -319,7 +379,7 @@ let fresh: typeof scheduledMessages.$inferSelect;
   const own = await call(`/api/bot-turn/ledger?day=${today}`, "GET", AS_BOT);
   assert.equal(own.status, 200, own.text);
   const kinds = own.list.map((row) => row.kind);
-  for (const kind of ["dispatched", "done", "failed", "question", "answered", "retried", "schedule_ran"]) assert.ok(kinds.includes(kind), `账本里有 ${kind}：${kinds}`);
+  for (const kind of ["dispatched", "done", "failed", "question", "reviewed", "answered", "retried", "schedule_ran"]) assert.ok(kinds.includes(kind), `账本里有 ${kind}：${kinds}`);
   assert.equal(kinds.filter((kind) => kind === "schedule_ran").length, 1, "只有定时那条算定时运行");
   assert.ok(own.list.every((row) => row.day === today && row.botId === bot.id));
   assert.deepEqual((await call(`/api/bot-turn/ledger`, "GET", AS_BOT)).list.length, own.list.length, "不给日期就是今天");

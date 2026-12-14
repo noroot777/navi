@@ -5,7 +5,7 @@
 // 任务自己的列（tasks.agent_type / executor_id / model / reasoning_effort / dispatch_target）——
 // 会话、回合、续跑认的就是那几列，这里再存一份就成了两个真源，切执行器时总有一边落后。
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { BotAvatar, BotLedgerKind } from "@navi/shared/bot";
+import { BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER, type BotAvatar, type BotLedgerKind } from "@navi/shared/bot";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -45,8 +45,8 @@ export const botLedger = sqliteTable("bot_ledger", {
   summary: text("summary").notNull(),
 });
 
-// 叫醒 Bot 的回报，一件一行（bot/wake.ts）。同一批还没送出去的挂在同一条待发送消息上（message_id）：送的那一刻按 Bot
-// 当时还看得见哪些项目重新拼正文，看不见了的那几件不送（收回可见项目之前排下的也一样）。
+// 叫醒 Bot 的回报，一件一行（bot/wake.ts）。同一批还没送出去的挂在同一条待发送消息上（message_id），那条消息自己的
+// 正文只是一句占位（BOT_WAKE_PLACEHOLDER）：送的那一刻按 Bot 这一轮看得见的项目展开，看不见了的那几件不送。
 export const botWakeItems = sqliteTable("bot_wake_items", {
   id: text("id").primaryKey(),
   messageId: text("message_id").notNull(),
@@ -82,8 +82,56 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS bot_wake_items_message ON bot_wake_items(message_id, created_at);
   `);
+  await client.executeMultiple(LEDGER_TRIGGERS);
+  // 早先的写法把回报原文直接存在消息正文里、也没有逐件的行：正文一律换成占位，还没送的那几条作废（拼不出
+  // 「只含看得见的项目」的正文，宁可不送）。送过的不动 —— 那是已经进了对话的话。
+  await client.execute({
+    sql: "UPDATE scheduled_messages SET text = ? WHERE origin = ? AND status <> 'sent' AND text <> ?",
+    args: [BOT_WAKE_PLACEHOLDER, BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER],
+  });
+  await client.execute({
+    sql: `UPDATE scheduled_messages SET status = 'canceled', delivering_since = NULL
+      WHERE origin = ? AND status = 'pending' AND id NOT IN (SELECT message_id FROM bot_wake_items)`,
+    args: [BOT_WAKE_ORIGIN],
+  });
   // 这一列晚于 bots 表本身（同一分支的早先提交建的库里没有它）。
   await client.execute("ALTER TABLE bots ADD COLUMN turn_dispatch_target TEXT").catch((error: unknown) => {
     if (!/duplicate column/i.test(String(error))) throw error;
   });
 }
+
+// 派出的任务完成、失败、提问、审查落定：**事情落库的那一笔里**由库自己记账（docs/bots.md §6）。不挂在叫醒 Bot 的那条
+// 路上 —— 那条路只在「此刻还要人管」时才说话，用户先一步验收、归档、重跑了，提醒可以省，账不能省；也不挂在某一个
+// 写状态的函数上：写 tasks.status / question 的地方不止一处，触发器一处都漏不掉。时刻、日期都取落库那一刻。
+//   done      done_seq 加一（只有真完成才加，status.ts）
+//   failed    落成 failed；续聊之后放回原来那次失败（follow_up_from = failed）不是新的失败
+//   question  挂上一个新的提问（自己问的、审查者问的、工作流问的都是同一列）
+//   reviewed  工作区审查链落下最终结论（同 free-review-outcome.ts reviewChainVerdict）
+// 可见项目不在这里判：账照记，读的时候按此刻看得见的项目筛（bot/turn-routes.ts、bot/routes.ts）。
+const LEDGER_ROW = "lower(hex(randomblob(10))), b.id, e.kind, date('now', 'localtime'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+const LEDGER_TRIGGERS = `
+  CREATE TRIGGER IF NOT EXISTS bot_ledger_task_outcome AFTER UPDATE OF status, done_seq, question ON tasks
+  WHEN NEW.dispatched_by IS NOT NULL BEGIN
+    INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
+      SELECT ${LEDGER_ROW}, NEW.id, NEW.project_id, '「' || COALESCE(NULLIF(NEW.title, ''), NEW.id) || '」' || e.what
+      FROM bots AS b, (
+        SELECT 'done' AS kind, '完成' AS what WHERE NEW.done_seq > OLD.done_seq
+        UNION ALL SELECT 'failed', '失败'
+          WHERE NEW.status = 'failed' AND OLD.status <> 'failed' AND OLD.follow_up_from IS NOT 'failed'
+        UNION ALL SELECT 'question', '提问：' || substr(NEW.question, 1, 300)
+          WHERE NEW.question IS NOT NULL AND NEW.question IS NOT OLD.question
+      ) AS e
+      WHERE b.task_id = NEW.dispatched_by;
+  END;
+  CREATE TRIGGER IF NOT EXISTS bot_ledger_review_verdict AFTER UPDATE OF status, current_round ON free_review_runs
+  WHEN NEW.target_kind = 'workspace'
+    AND (NEW.status IN ('passed', 'failed') OR (NEW.status = 'stopped' AND NEW.current_round > NEW.retry_limit))
+    AND NOT (OLD.status = NEW.status AND (NEW.status <> 'stopped' OR OLD.current_round > OLD.retry_limit)) BEGIN
+    INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
+      SELECT ${LEDGER_ROW}, t.id, t.project_id, '「' || COALESCE(NULLIF(t.title, ''), t.id) || '」' || e.what
+      FROM tasks AS t JOIN bots AS b ON b.task_id = t.dispatched_by, (
+        SELECT 'reviewed' AS kind, CASE NEW.status WHEN 'passed' THEN '审查通过' WHEN 'failed' THEN '审查没能给出结论' ELSE '审查没通过' END AS what
+      ) AS e
+      WHERE t.id = NEW.task_id;
+  END;
+`;

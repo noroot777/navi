@@ -52,10 +52,13 @@ export async function noteBotTurnTarget(bot: BotRow, mention: DispatchRunTarget 
   await invalidateBotIndex();
 }
 
-/** 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话。执行器不是 claude / codex 直接抛（按起跑失败收口）。 */
-export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean): Promise<BotTurnFrame> {
+/**
+ * 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话；`visible` = 送进来的回报按哪份可见项目展开的（读范围用同一份，
+ * 见 ContinueTaskOptions.botVisible）。执行器不是 claude / codex 直接抛（按起跑失败收口）。
+ */
+export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean, visible?: ReadonlySet<string>): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
-  return { bot, confine: await botConfinement(bot), brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
+  return { bot, confine: await botConfinement(bot, visible), brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";

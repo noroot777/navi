@@ -368,7 +368,7 @@ export async function continueTask(
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
     const history = reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
-    const botFrame = bot && await botTurnFrame(bot, agent, !cliResume);
+    const botFrame = bot && await botTurnFrame(bot, agent, !cliResume, opts.botVisible);
     const prompt = nativeCommand
       ? promptedUserTurnText
       : planning ? PLANNING_TURN(craft, history + promptedUserTurnText, agent)

@@ -4,10 +4,13 @@
 //
 // 记账的位置（每一种只有一处）：
 //   dispatched   bot/dispatch.ts（任务那一笔提交之后）
-//   done / failed / question   bot/wake.ts（系统通知对账判出这一回，跟叫醒 Bot 同一个事务；done = 停到了等验收上）
+//   done / failed / question / reviewed   db/schema-bots.ts 的触发器（事情落库的那一笔里由库自己记，跟叫不叫醒 Bot 无关：
+//                用户先一步验收、归档、重跑了，提醒可以省，账不能省）
 //   answered / retried   bot/gate.ts（Bot 经 HTTP 答复、重跑它派的任务，接口回了成功才算）
 //   schedule_ran  pending-dispatch.ts（定时消息真送进了 Bot 的对话）
 //   memory_*      记忆那一侧（还没做；接口在这里，按同一句 recordBotLedger 记）
+//
+// 可见项目不在记账时判：账照记，读的时候按此刻看得见的项目筛（bot/turn-routes.ts、bot/routes.ts）。
 //
 // 记账失败只记日志，不影响事件本身 —— 账本是事后可查的记录，不是事件的前提。重派那一行例外：它同时是
 // 「同一任务最多一次」的锁（唯一索引 bot_ledger_retry_once），先占后放，见 reserveRetry。
