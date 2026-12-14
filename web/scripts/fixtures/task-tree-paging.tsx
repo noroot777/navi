@@ -76,7 +76,9 @@ function Navi() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const spread = useMemo(() => idleSpread, []);
   return (
-    <main style={{ width: 320, minHeight: 480, background: "var(--canvas, #f4f4f5)" }}>
+    // 跟真侧栏一样定高、让任务树自己滚：文档本身永远不滚（global.css），只给 minHeight 的话列表撑出视口后
+    // 底下那几颗「展开」就再也滚不到。
+    <main style={{ width: 320, height: "100vh", display: "flex", flexDirection: "column", background: "var(--canvas, #f4f4f5)" }}>
       <TaskTree
         projects={[project]}
         currentProjectId={project.id}
