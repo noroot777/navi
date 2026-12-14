@@ -314,10 +314,14 @@ server.registerTool(
     title: "起跑/续跑一个任务",
     description:
       "启动一个任务,或让一个停下来的任务从**它自己的 CLI 会话**续跑(比新建任务便宜:上下文都还在)。失败的执行者查明原因后用这个重试;backlog 的任务用这个开工。已经在跑的任务调用无副作用。前置没站稳的回 waiting:true,站稳后自动起跑。",
-    inputSchema: { taskId: z.string().describe("要起跑/续跑的任务 id") },
+    inputSchema: {
+      taskId: z.string().describe("要起跑/续跑的任务 id"),
+      expectedFailure: z.string().optional()
+        .describe("重跑的是哪一次失败：原样传回报里给的那一串。任务在那之后又跑过（这一次不是你看过的那一次）就不起、回 409。Bot 重派必带，别的调用方可省"),
+    },
   },
-  async ({ taskId }) => {
-    try { return ok(await call("POST", `/tasks/${taskId}/run`, {})); }
+  async ({ taskId, expectedFailure }) => {
+    try { return ok(await call("POST", `/tasks/${taskId}/run`, expectedFailure ? { expectedFailure } : {})); }
     catch (e) { return fail(e); }
   },
 );

@@ -39,7 +39,7 @@ import { readMeta, writeMeta } from "./im/meta.js";
 import { reviewOutcomesSince, staleOutcomeTasks } from "./im/outcomes.js";
 import { scrubTitle } from "./im/scrub.js";
 import { entriesOf, factsOf, type Entry } from "./system-notify-facts.js";
-import { BOT_WAKE_KINDS, botWakeTarget, flushBotWakes, stageBotWake, type BotWakeTarget } from "./bot/wake.js";
+import { BOT_WAKE_KINDS, botWakeTarget, flushBotWakes, owedBotWake, stageBotWake, type BotWakeTarget } from "./bot/wake.js";
 
 export const SINK = "navi:system-notify";
 const BASELINED = "system-notify-baselined";
@@ -293,7 +293,13 @@ export class SystemNotifier {
       .where(and(eq(imOutcomes.appId, SINK), eq(imOutcomes.taskId, task.id)))).map((row) => [row.kind, row.value]));
     const out: Notice[] = [];
     for (const entry of entries) {
-      if (known.get(entry.kind) === entry.value) continue;
+      if (known.get(entry.kind) === entry.value) {
+        // 早说过、此刻又该说了：Bot 那边要是还有一件暂缓着（当时被遮住）没送的，催一把（bot/wake.ts 文件头）。
+        const owed = mode === "live" && entry.said && BOT_WAKE_KINDS.has(entry.said.kind)
+          ? await owedBotWake(tx, bot, `${entry.kind}:${entry.value}`) : null;
+        if (owed) this.botWakes.add(owed);
+        continue;
+      }
       const history = mode === "quiet" || (mode === "catchup" && !(entry.at && entry.at > since));
       if (!history && entry.later) continue;
       if (!history && entry.whenSaid && !entry.said && known.has(entry.kind)) continue;

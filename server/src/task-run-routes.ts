@@ -51,7 +51,7 @@ import { occupyResumePrompt } from "./task-resume-prompt.js";
 import { handMonitorResultsOnPause, pauseHandedNote } from "./monitor-turn-handoff.js";
 import { receiptHands } from "./monitor-turn-ack.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
-import { failureVersionOf } from "./task-result-version.js";
+import { readExpectedFailure, STALE_FAILURE, staleHeldFailure } from "./task-failure-identity.js";
 import { agentRunHold, fromAgent } from "./dispatch-hold-routes.js";
 import { NAVI_HEADERS, requestHeader } from "./request-headers.js";
 
@@ -107,6 +107,8 @@ api.post("/tasks/:id/run", async (c) => {
   const taskId = c.req.param("id");
   const r = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!r) return c.json({ error: "not found" }, 404);
+  // 凭哪一次失败重跑（Bot 重派必带，bot/gate.ts）：占住回合后核，见 task-failure-identity.ts。
+  const expectedFailure = await readExpectedFailure(c);
   // 归档、接力出去（本机这份是历史存档，启动就是双机并跑）、状态不可运行、验证轮 / 提问挂着、
   // 队列挡路：判据见 task-action-verdicts.ts 的 runVerdict，界面上那颗「运行 / 继续」读同一份。
   const verdict = runVerdict(await readActionFacts(r));
@@ -133,6 +135,8 @@ api.post("/tasks/:id/run", async (c) => {
       releaseTurn(taskId, turn);
       return c.json(await noted(taskId, "运行", { error: "任务正在验收（含发布尾段），结束后再运行", status: r.status }), 409);
     }
+    const stale = await staleHeldFailure(taskId, turn, expectedFailure);
+    if (stale) return c.json(await noted(taskId, "运行", { error: STALE_FAILURE, stale: true, status: stale.status ?? r.status }), 409);
     void resumeOrRunTask(taskId, { origin: "user", reason: "run", turnHeld: turn, actingUserId: ownerIdOf(actorOf(c)) });
     return c.json({ started: true }, 202);
   }
@@ -152,6 +156,8 @@ api.post("/tasks/:id/run", async (c) => {
     releaseTurn(taskId, turn);
     return c.json(await noted(taskId, "运行", { error: "任务正在验收（含发布尾段），结束后再运行", status: r.status }), 409);
   }
+  const stale = await staleHeldFailure(taskId, turn, expectedFailure);
+  if (stale) return c.json(await noted(taskId, "运行", { error: STALE_FAILURE, stale: true, status: stale.status ?? r.status }), 409);
   // 起跑占位 + 启动:认领队列执行占位后才真正拉起(见 seatThenStart 顶注)。
   const acting = ownerIdOf(actorOf(c));
   const started = await seatThenStart(taskId, turn, () =>
@@ -574,9 +580,8 @@ api.post("/scheduled-messages/:mid/send-now", async (c) => {
 // instead of re-running the whole duet. Single tasks just re-run.
 api.post("/tasks/:id/retry", async (c) => {
   const taskId = c.req.param("id");
-  // 调用方要重试的是哪一次失败（飞书失败卡的代次，task-result-version.ts）；不传 = 眼前这一次。
-  const expectedFailure = await c.req.json<{ expectedFailure?: unknown }>()
-    .then((body) => (typeof body?.expectedFailure === "string" ? body.expectedFailure : undefined), () => undefined);
+  // 调用方要重试的是哪一次失败（飞书失败卡的代次，task-failure-identity.ts）；不传 = 眼前这一次。
+  const expectedFailure = await readExpectedFailure(c);
   const r = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!r) return c.json({ error: "not found" }, 404);
   // 判据见 retryVerdict（界面上那颗「重试」读同一份）。
@@ -595,19 +600,8 @@ api.post("/tasks/:id/retry", async (c) => {
     return c.json(await noted(taskId, "重试", { error: "任务正在验收（含发布尾段），结束后再重试", status: r.status }), 409);
   }
   // 占着回合再核是哪一次失败：占位之前读的那一行可能已经过时（别处刚重试过、又失败了一次）。
-  if (expectedFailure !== undefined) {
-    // 占着锁读库:抛错就得在这里还,否则它一直占着、之后 /run 一律 409(异常本身冒成 500)。
-    const held = await db.select().from(tasks).where(eq(tasks.id, taskId)).then((rows) => rows.at(0), (error) => {
-      releaseTurn(taskId, turn);
-      throw error;
-    });
-    if (!held || held.status !== "failed" || failureVersionOf(held) !== expectedFailure) {
-      releaseTurn(taskId, turn);
-      return c.json(await noted(taskId, "重试", {
-        error: "要重试的那次失败之后任务又跑过了：请看最新的状态再重试", stale: true, status: held?.status ?? r.status,
-      }), 409);
-    }
-  }
+  const stale = await staleHeldFailure(taskId, turn, expectedFailure);
+  if (stale) return c.json(await noted(taskId, "重试", { error: STALE_FAILURE, stale: true, status: stale.status ?? r.status }), 409);
   // 「这一次是谁点的」四个人工入口(run / fire / retry / 闸口重放)一个都不能漏:漏掉
   // 就退回任务归属人,于是共享项目里 B 点「重试」烧的是 A 的 key、提交署 A 的名
   // (第 5 轮审查 P1)。

@@ -5,8 +5,11 @@
 // 队列一律 403：
 //   · 它自己那条对话上、回合本身要用的（交卷、留检查点、提问、撤自己的定时消息），外加 CLI 钩子的回调；
 //   · Bot 专用的接口（/api/bot-turn/…：派活、查账本，bot/turn-routes.ts 自己认身份）；
-//   · 它**自己派出去的**任务上的两件（§4）：答提问（代答、或转达用户的答复，必须带上回报里那一问的 questionOccurrence，
-//     答复提交时核对 —— 排队期间旧问题被答掉、又问了新的，旧答案答不中新问题），把失败的重派一次。
+//   · 它**自己派出去的**任务上的两件（§4），都要带上回报里那件事的身份，提交时核对 —— 凭的是读到的那一回，排队期间
+//     它已经换成了新的一回，动作就落不到新的那一回上：
+//       答提问（代答、或转达用户的答复）带那一问的 questionOccurrence（task-question-record.ts 核）；
+//       把失败的重派一次带那一次失败的 expectedFailure（/run 占住回合后核，task-failure-identity.ts）—— 用户先重跑、
+//       又因为别的事失败了，Bot 凭上一次失败的判断起不了这一次，也不占掉那唯一一次重派。
 // 这一道只管放不放行，不产生业务后果：每一次 HTTP 都穿过它，带同一个请求号的重试也穿过它（请求号回放在它后面，
 // request-receipts.ts），在这里记账、占「重派过」会把一次回放算成又一次。所以：
 //   · 代答的账在答复认领的那一笔事务里记（task-answer.ts → bot/ledger.ts `botAnswerLedger`）；
@@ -23,6 +26,7 @@ import { resourceProjectOf } from "../auth/resource-gate.js";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { botOfActor, type BotRow } from "./registry.js";
+import { failureVersionOf } from "../task-result-version.js";
 import { releaseRetry, reserveRetry } from "./ledger.js";
 
 /** 自己那条对话上允许的写（`/api/tasks/<自己>/<这一段>…`）。 */
@@ -35,6 +39,9 @@ export const BOT_TURN_PREFIX = "/api/bot-turn/";
 export const BOT_READ_ONLY = "Bot 对项目只读：只能读可见项目的任务与会话，不能改任务、验收、合并或推送。要改东西请用 dispatch_task 在目标项目里派一条任务。";
 export const BOT_RETRY_ONCE = "这条任务已经重派过一次，不能再重派了：把失败原因告诉用户，由用户决定怎么办。";
 export const BOT_RETRY_FAILED_ONLY = "只能重派失败了的任务。";
+export const BOT_RETRY_NEEDS_FAILURE = "重派要带上回报里那一次失败的 expectedFailure（原样传入）：用户可能已经重跑过、又因为别的事失败了，"
+  + "不核对就会凭上一次失败的判断起跑这一次。手上没有就先别重派，等 Navi 送来这一次失败的回报。";
+export const BOT_RETRY_STALE = "回报里那一次失败之后任务又跑过了（这一次不是你看过的那一次）：先别重派，等新的回报。";
 
 export const BOT_ANSWER_NEEDS_OCCURRENCE = "代答要带上回报里那一问的 questionOccurrence（原样传入）：排队期间那一问可能已经答掉、又问了新的，"
   + "不核对就会把旧答案答到新问题上。手上没有就先别答，等 Navi 送来这一问的回报。";
@@ -76,15 +83,16 @@ async function botWrite(c: Context, bot: BotRow): Promise<Decision> {
   if (resource.ident === bot.taskId) return action && OWN_TASK_ACTIONS.has(action) ? { allow: true } : DENY;
   const own = await ownDispatched(c, bot);
   if (!own) return DENY;
-  if (own.action === "run") return { allow: true };
-  const body = await c.req.json<{ questionOccurrence?: unknown }>().catch(() => null);
-  return typeof body?.questionOccurrence === "string" && body.questionOccurrence
-    ? { allow: true } : { allow: false, status: 409, error: BOT_ANSWER_NEEDS_OCCURRENCE };
+  const body = await c.req.json<{ questionOccurrence?: unknown; expectedFailure?: unknown }>().catch(() => null);
+  const [identity, missing] = own.action === "run"
+    ? [body?.expectedFailure, BOT_RETRY_NEEDS_FAILURE] : [body?.questionOccurrence, BOT_ANSWER_NEEDS_OCCURRENCE];
+  return typeof identity === "string" && identity ? { allow: true } : { allow: false, status: 409, error: missing };
 }
 
 /**
- * 「同一条最多重派一次」：挂在请求号回放之后（main.ts），只有头一次执行走得到这里。先占「重派过一次」那一行（同一条
- * 只占得到一次，并发的两次只有一次占得到），接口没成功就撤掉。
+ * 「同一条最多重派一次」：挂在请求号回放之后（main.ts），只有头一次执行走得到这里。不是回报里那一次失败的先挡回（不占）；
+ * 再占「重派过一次」那一行（同一条只占得到一次，并发的两次只有一次占得到），接口没成功就撤掉 —— /run 占住回合后
+ * 发现失败又换了一次（这里读过之后才换的）回 409，占的也一并撤掉。
  */
 export function botActionEffects(): MiddlewareHandler {
   return async (c, next) => {
@@ -93,6 +101,8 @@ export function botActionEffects(): MiddlewareHandler {
     const own = bot && await ownDispatched(c, bot);
     if (!bot || !own || own.action !== "run") return next();
     if (own.task.status !== "failed") return c.json({ error: BOT_RETRY_FAILED_ONLY }, 409);
+    const expected = (await c.req.json<{ expectedFailure?: unknown }>().catch(() => null))?.expectedFailure;
+    if (expected !== failureVersionOf(own.task)) return c.json({ error: BOT_RETRY_STALE, stale: true }, 409);
     const reserved = await reserveRetry({
       botId: bot.id, taskId: own.task.id, projectId: own.task.projectId, summary: `重派了失败的「${own.task.title || own.task.id}」`,
     });
