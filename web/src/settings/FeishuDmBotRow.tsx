@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Select } from "../components/Select.tsx";
 import { useBots } from "../bot/useBots.ts";
 import { api } from "../lib/api.ts";
@@ -8,42 +8,59 @@ import { api } from "../lib/api.ts";
 // 不在前端自己猜默认值。
 //
 // 保存期间下拉锁住：两次保存同时在路上，后发的可能先落库，页面显示的和服务端存下的就不是同一个（审查实测）。
-// 只认号挡得住迟到的回包，挡不住迟到的写入。失败退回的是服务端**确认过**的那一个，不是上一次还没存成的选择。
+//
+// 读和写共用一个号（version）：每发一次读或写都领一个新号，回包只有号还是最新的才采用 —— 写一开始就作废
+// 之前发出、还在路上的读（它可能早于这次写入，晚回来会把刚存下的选择盖回去，审查实测）。保存期间 Bot 清单
+// 变了不当场读（那一读也可能早于写入落库），等保存落定再读一次。失败退回的是服务端**确认过**的那一个
+// （confirmed 只认号最新的回包），不是上一次还没存成的选择，也不是一份过期的读。
 export function FeishuDmBotRow({ notify }: { notify: (message: string) => void }) {
   const { bots, ready } = useBots();
   // undefined = 还没读到；null = 服务端说一个 Bot 都没有。
   const [botId, setBotId] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  // 服务端最后确认过的那一个（读到的、或保存成功回来的）。
+  // busy 画锁住的下拉；saving 是同一件事的同步判据（回调里读 state 会读到旧值）。
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  // 服务端最后确认过的那一个（号最新的读、或保存成功回来的）。
   const confirmed = useRef<string | null | undefined>(undefined);
-  // 一次保存在路上：这期间读回来的可能早于这次写入，不采用（保存回来的那一份更新）。
-  const pending = useRef(false);
-  const seq = useRef(0);
+  const version = useRef(0);
+  // 保存在路上时清单变了：落定之后补读一次。
+  const rereadAfterSave = useRef(false);
   const botKeys = bots.map((bot) => bot.id).join(",");
 
-  useEffect(() => {
-    const mine = ++seq.current;
+  const read = useCallback(() => {
+    if (saving.current) { rereadAfterSave.current = true; return; }
+    const mine = ++version.current;
     api.feishuDmBot()
       .then((next) => {
-        if (mine !== seq.current || pending.current) return;
+        if (mine !== version.current) return;
         confirmed.current = next.botId; setBotId(next.botId); setError(null);
       })
-      .catch((reason) => { if (mine === seq.current) setError(reason instanceof Error ? reason.message : "读取失败"); });
-  }, [botKeys]);
+      .catch((reason) => { if (mine === version.current) setError(reason instanceof Error ? reason.message : "读取失败"); });
+  }, []);
+
+  useEffect(read, [botKeys, read]);
 
   const choose = (next: string) => {
-    if (pending.current) return;
-    pending.current = true;
+    if (saving.current) return;
+    saving.current = true;
+    const mine = ++version.current;
     setBotId(next);
-    setSaving(true);
+    setBusy(true);
     api.setFeishuDmBot(next)
-      .then((saved) => { confirmed.current = saved.botId; setBotId(saved.botId); setError(null); })
+      .then((saved) => {
+        if (mine !== version.current) return;
+        confirmed.current = saved.botId; setBotId(saved.botId); setError(null);
+      })
       .catch((reason) => {
-        setBotId(confirmed.current);
+        if (mine === version.current) setBotId(confirmed.current);
         notify(reason instanceof Error ? reason.message : "保存失败");
       })
-      .finally(() => { pending.current = false; setSaving(false); });
+      .finally(() => {
+        saving.current = false;
+        setBusy(false);
+        if (rereadAfterSave.current) { rereadAfterSave.current = false; read(); }
+      });
   };
 
   // 读失败也放开下拉：选一个就是写一次，写成功了自然知道现在交给谁。
@@ -61,7 +78,7 @@ export function FeishuDmBotRow({ notify }: { notify: (message: string) => void }
           value={botId ?? ""}
           label="单聊交给"
           placeholder={loading ? "读取中…" : "选一个 Bot"}
-          disabled={loading || saving}
+          disabled={loading || busy}
           options={bots.map((bot) => ({ value: bot.id, label: bot.name }))}
           onChange={choose}
         />

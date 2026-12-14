@@ -11,7 +11,8 @@
 //    记失败；5xx 结局不明 → 说一声、照常等；
 // ④ poll：对话停下来了就从会话记录里认回复、发回飞书（回在他那条消息下面，带 Bot 的授权，同一句只发一次）；
 //    对话还在跑、这一句的回复还没说完就等；下一句已经开始了不用等对话停；还没轮到（找不到发言）就等；
-//    两句一模一样的各回各的；引导进在跑回合的也认得到；几句被一轮答掉只发一次；太长的截断、附上 Bot 的链接；
+//    两句一模一样的各回各的；引导进在跑回合的也认得到、随后换了执行器（收下它的会话不再最新）照样认得到；
+//    按发言身份（会话 + 记录号）去重，同一毫秒的两条发言各发各的；几句被一轮答掉只发一次；太长的截断、附上 Bot 的链接；
 //    一直没被收下的到点说一声（排队的从送出算）；一行坏了不挡后面的；
 // ⑤ 出口：Bot 回复（scope bot）只在 Bot 还在、他还看得见时放行；旧版本积压的群消息（chat_id）一律不放行。
 import assert from "node:assert/strict";
@@ -64,8 +65,8 @@ try {
   // ── ① replyIn：按凭据认发言 ─────────────────────────────────────────────
   {
     const key = botClientKey("msg:om_unit");
-    const user = (text: string, ms: number, extra: { key?: string; keys?: string[]; bySystem?: true } = {}) => ({
-      kind: "user" as const, text, at: later(ms),
+    const user = (text: string, ms: number, extra: { key?: string; keys?: string[]; bySystem?: true; seq?: number } = {}) => ({
+      kind: "user" as const, text, at: later(ms), ...(extra.seq !== undefined ? { seq: extra.seq } : {}),
       ...(extra.bySystem ? { bySystem: true as const } : {}), ...(extra.key ? { clientKey: extra.key } : {}), ...(extra.keys ? { clientKeys: extra.keys } : {}),
     });
     const agent = (text: string) => ({ kind: "agent" as const, text });
@@ -80,17 +81,23 @@ try {
       user("今天的任务有哪些", 1000, { key: botClientKey("msg:om_before") }), agent("上一次同样那句的回复"),
       user("今天的任务有哪些", 3000, { key }), agent("  第一段  "), { kind: "system" as const, text: "旁注", at: later(3100) }, agent(""), agent("第二段"),
     ], key)!;
-    assert.deepEqual(found, { subject: later(3000), text: "第一段\n\n第二段", closed: false }, "两句一模一样：各认各的；几段连起来；没说完就是没说完");
+    assert.deepEqual(found, { subject: key, text: "第一段\n\n第二段", closed: false }, "两句一模一样：各认各的；几段连起来；没说完就是没说完");
 
     const closed = replyIn([user("今天的任务有哪些", 2000, { key }), agent("答了"), user("下一句", 4000), agent("下一句的回复")], key)!;
-    assert.deepEqual(closed, { subject: later(2000), text: "答了", closed: true }, "下一句开始了：这一句说完了，后面的不算");
+    assert.deepEqual(closed, { subject: key, text: "答了", closed: true }, "下一句开始了：这一句说完了，后面的不算");
     const wokenAfter = replyIn([user("今天的任务有哪些", 2000, { key }), agent("答了"), user("哨兵醒了", 4000, { bySystem: true }), agent("醒来说的")], key)!;
     assert.deepEqual([wokenAfter.text, wokenAfter.closed], ["答了", true], "系统唤醒也算下一句发言");
-    assert.deepEqual(replyIn([user("今天的任务有哪些", 2000, { key })], key), { subject: later(2000), text: "", closed: false }, "认到了、还没回复");
+    assert.deepEqual(replyIn([user("今天的任务有哪些", 2000, { key })], key), { subject: key, text: "", closed: false }, "认到了、还没回复");
 
     const merged = [user("第一件\n\n第二件", 2000, { keys: [botClientKey("msg:om_a"), key] }), agent("一起答了")];
-    assert.deepEqual(replyIn(merged, key), { subject: later(2000), text: "一起答了", closed: false }, "排着队合进一轮：clientKeys 里有就算");
+    assert.deepEqual(replyIn(merged, key), { subject: `${botClientKey("msg:om_a")},${key}`, text: "一起答了", closed: false }, "排着队合进一轮：clientKeys 里有就算");
     assert.equal(replyIn(merged, botClientKey("msg:om_a"))!.subject, replyIn(merged, key)!.subject, "合进同一轮的几句认到同一个 subject（只发一次）");
+
+    // subject 是发言的身份（记录号），不是发言时刻：同一毫秒的两条发言是两条，各发各的。
+    const other = botClientKey("msg:om_same_ms");
+    const sameMs = [user("一", 2000, { key, seq: 7 }), agent("答一"), user("二", 2000, { key: other, seq: 9 }), agent("答二")];
+    assert.deepEqual([replyIn(sameMs, key)!.subject, replyIn(sameMs, other)!.subject], ["#7", "#9"], "同一毫秒：身份照样不同");
+    assert.equal(replyIn([{ kind: "user" as const, text: "没记时刻", clientKey: key, seq: 3 }, agent("照认")], key)!.text, "照认", "不靠发言时刻认");
 
     // 照会话记录的格式走一遍解析（写的是 im-fixture writeBotTurn 那种）。
     const raw = [
@@ -247,7 +254,7 @@ try {
     assert.deepEqual(repliesTo(asked.messageId), ["看了一半\n是依赖版本不对"], "回在他那条消息下面（接着写的正文是同一段）");
     assert.equal((await rowOf(asked.messageId)).state, "replied");
     const out = (await db.select().from(imOutbox).where(eq(imOutbox.replyTo, asked.messageId))).at(0)!;
-    assert.equal(out.subject, `bot:s-1:${turn}`);
+    assert.equal(out.subject, "bot:s-1:#1", "按发言的身份（会话 + 记录号）去重");
     assert.deepEqual([JSON.parse(out.scope!).kind, JSON.parse(out.scope!).botId], ["bot", chosen.id], "带着 Bot 的授权");
     await relay.poll();
     await im.settle();
@@ -343,6 +350,24 @@ try {
     await relay.poll();
     await im.settle();
     assert.deepEqual(repliesTo(steered.messageId), ["顺手看了"], "引导进在跑回合的那句也认得到");
+
+    // 引导进旧会话、答完之后、轮询看到之前换了执行器（开了一条更新的会话）：收下这句的那条会话既不是最新的、
+    // 起点也早于发出时刻，照样找得到（去哪条会话找不按时间挑）。
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const turnOld = new Date().toISOString();
+    await writeBotTurn(chosen.taskId, "s-old", turnOld, [{ user: "又一个长活", at: turnOld }, { agent: "干着" }]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const switched = await send("插一句再换执行器");
+    const switchAt = new Date(Date.now() + 5).toISOString();
+    await writeBotTurn(chosen.taskId, "s-old", turnOld, [
+      { user: "又一个长活", at: turnOld }, { agent: "干着" }, { user: "插一句再换执行器", at: switchAt, key: keyOf(switched.messageId) }, { agent: "换之前答完的" }, { end: switchAt },
+    ]);
+    const turnNew = new Date(Date.parse(switchAt) + 10).toISOString();
+    await writeBotTurn(chosen.taskId, "s-new", turnNew, [{ user: "换了执行器之后的话", at: turnNew }, { agent: "新执行器说的" }, { end: turnNew }]);
+    fake.reset();
+    await relay.poll();
+    await im.settle();
+    assert.deepEqual(repliesTo(switched.messageId), ["换之前答完的"], "换执行器之后：旧会话里已经答完的照样发回来");
 
     // 时限只管「一直没被收下」：当场投递的从发出算，从待发送送出去的从送出那一刻算。
     const lost = await send("其实没进去的一句");

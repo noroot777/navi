@@ -5,7 +5,8 @@
 // （缺省是两个，单聊交给哪个按服务端的规矩默认第一个建的）。
 //
 // 假服务端的状态挂在 window.__feishu 上，测试脚本用它模拟「飞书那头有人发来了码」（claim），
-// 并且能让绑定状态的 GET 故意晚回（bindingDelay），用来钉住「写操作之前发出的轮询不许把界面拽回去」。
+// 并且能让绑定状态的 GET 故意晚回（bindingDelay），用来钉住「写操作之前发出的轮询不许把界面拽回去」；
+// 「单聊交给」的读也能晚回（dmBotGetDelay），再用 emit 推一条服务端事件（bots.changed）让页面发出那一读。
 import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { FeishuBinding, FeishuDmBot, FeishuStatus, ProjectView } from "@navi/shared";
@@ -63,6 +64,12 @@ const server = {
   /** 「单聊交给」的保存晚回多久、这一次是否失败（测保存期间锁住、失败退回确认过的那一个）。 */
   dmBotDelay: 0,
   dmBotFail: false,
+  /** 「单聊交给」的 GET 晚回多久（内容仍是发出那一刻的）。 */
+  dmBotGetDelay: 0,
+  /** 往页面的事件流里推一条服务端事件。 */
+  emit(event: unknown) {
+    for (const source of eventSources) source.onmessage?.(new MessageEvent("message", { data: JSON.stringify(event) }));
+  },
   calls: [] as Call[],
   /** 保存凭证后多久「连上」：保存时先落 connecting，过了这个时刻的下一次 GET 才回 connected。 */
   connectAt: 0,
@@ -77,6 +84,18 @@ const server = {
   },
 };
 (window as unknown as { __feishu: typeof server }).__feishu = server;
+
+const eventSources: FakeEventSource[] = [];
+class FakeEventSource {
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  constructor() { eventSources.push(this); setTimeout(() => this.onopen?.(), 0); }
+  addEventListener() {}
+  removeEventListener() {}
+  close() { eventSources.splice(eventSources.indexOf(this), 1); }
+}
+window.EventSource = FakeEventSource as unknown as typeof EventSource;
 
 const projects = [
   { id: "p-navi", name: "navi" },
@@ -165,8 +184,11 @@ async function handle(method: string, path: string, body: Record<string, unknown
       if (!server.bots.some((bot) => bot.id === body.botId)) return reply({ error: "没有这个 Bot" }, 404);
       server.dmBotChoice = String(body.botId);
     }
+    // 取快照的时刻 = 服务端处理请求的时刻；晚回只是网络慢。
     const chosen = server.bots.find((bot) => bot.id === server.dmBotChoice) ?? server.bots[0];
-    return reply({ botId: chosen?.id ?? null } satisfies FeishuDmBot);
+    const snapshot = { botId: chosen?.id ?? null } satisfies FeishuDmBot;
+    if (method === "GET" && server.dmBotGetDelay) await sleep(server.dmBotGetDelay);
+    return reply(snapshot);
   }
   if (path === "/api/im/feishu/test") return reply({ ok: true });
   return reply({ error: `fixture 没有这个端点：${method} ${path}` }, 404);

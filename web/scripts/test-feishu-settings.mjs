@@ -9,7 +9,8 @@
 //      已绑定的卡上没有「当前项目」（飞书里在建任务表单、/tasks 卡上选项目）。
 //   ④ 刷新后拿不回明文：显示「有一个未用的码」并能重新生成。
 //   ⑤ 清除凭证必须经过确认框：点「清除」只开框、不发请求；取消不发；确认才发 DELETE。
-//   ⑥ 单聊交给哪个 Bot：在绑定那一块里，没绑也能选；默认是服务端给的第一个建的，改了 PUT 过去；保存在路上时锁住，
+//   ⑥ 单聊交给哪个 Bot：在绑定那一块里，没绑也能选；默认是服务端给的第一个建的，改了 PUT 过去；保存之前发出的读
+//      晚回来不采用、保存期间清单变了等落定再补读；保存在路上时锁住，
 //      失败退回服务端确认过的那一个；
 //      一个 Bot 都没有时只有一句去窄栏新建的话，不出下拉。
 //   ⑦ 服务端说存着的深链地址打不开（只听本机）：就写在地址框下面；改了还没存就不再拿它说新地址。
@@ -176,6 +177,38 @@ try {
     await page.waitForFunction(() => !document.querySelector('[data-settings-anchor="feishu-binding"] [aria-haspopup="listbox"]')?.hasAttribute("disabled"));
     assert.equal(await selectedValue(trigger), "bot-1");
     assert.equal((await calls(page, "PUT", "/api/im/feishu/dm-bot")).length, 2);
+
+    // 保存之前发出的读晚回来（Bot 清单变了触发的那一读）：不许把刚存下的选择盖回去（审查实测）。
+    const reads = async () => (await calls(page, "GET", "/api/im/feishu/dm-bot")).length;
+    const readsBefore = await reads();
+    await page.evaluate(() => {
+      window.__feishu.dmBotDelay = 0;
+      window.__feishu.dmBotGetDelay = 1500;
+      window.__feishu.bots.push({ id: "bot-3", name: "周报员", createdAt: new Date().toISOString() });
+      window.__feishu.emit({ type: "bots.changed" });
+    });
+    await page.waitForFunction((n) => window.__feishu.calls.filter((call) => call.method === "GET" && call.path === "/api/im/feishu/dm-bot").length > n, readsBefore);
+    await chooseOption(trigger, "bot-2");
+    await page.waitForFunction(() => !document.querySelector('[data-settings-anchor="feishu-binding"] [aria-haspopup="listbox"]')?.hasAttribute("disabled"));
+    await page.waitForTimeout(1700);
+    assert.equal(await selectedValue(trigger), "bot-2", "保存之前发出的旧读晚回来：不采用");
+
+    // 保存在路上时清单又变了：不当场读（那一读也可能早于写入），保存落定之后补读一次，读到的是存下的那个。
+    await page.evaluate(() => {
+      window.__feishu.dmBotGetDelay = 0;
+      window.__feishu.dmBotDelay = 800;
+    });
+    const readsBeforeSave = await reads();
+    await chooseOption(trigger, "bot-1");
+    await page.evaluate(() => {
+      window.__feishu.bots.push({ id: "bot-4", name: "月报员", createdAt: new Date().toISOString() });
+      window.__feishu.emit({ type: "bots.changed" });
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await reads(), readsBeforeSave, "保存在路上：清单变了也不当场读");
+    await page.waitForFunction((n) => window.__feishu.calls.filter((call) => call.method === "GET" && call.path === "/api/im/feishu/dm-bot").length > n, readsBeforeSave);
+    await page.waitForFunction(() => !document.querySelector('[data-settings-anchor="feishu-binding"] [aria-haspopup="listbox"]')?.hasAttribute("disabled"));
+    assert.equal(await selectedValue(trigger), "bot-1", "补读读到的就是存下的那个");
 
     // 保存失败：退回服务端确认过的那一个（bot-1），不是页面上刚点的。
     await page.evaluate(() => { window.__feishu.dmBotDelay = 0; window.__feishu.dmBotFail = true; });

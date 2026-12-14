@@ -11,12 +11,17 @@
 // 从那条发言到下一句发言（用户的或系统唤醒的）之前 Bot 说的话就是这一句的回复；对话停下来或下一句已经开始了
 // 才算说完。几句排着队被合进同一轮时它们认到的是同一条发言，回复按那一条只发一次（同一个 subject）。
 //
+// 去哪条会话里找也只按凭据，不按时间挑：Bot 的对话所有会话都找（引导进一个早就开始的回合、随后又换了执行器，
+// 收下这句的那条会话既不是最新的、起点也早于发出时刻）。每份会话记录按大小和修改时刻记下里面有哪些凭据
+// （KeyIndex），没变过的不重读。发回去的那条按发言的身份去重（会话 + 这条记录的号），不按发言时刻 ——
+// 同一毫秒的两条发言照样是两条。
+//
 // 时限只管「发出去了却一直没被收下」（发送那一下结局不明、其实没进去）：还排在待发送里的、已经在答的都接着等，
 // 排队再久、答得再久，答完照样发回来。
 //
 // 回复带着 navi 里的东西：按这句话进来那一刻的来源盖下 Bot 的授权（scope.ts bot、requestScope），出口按它现核
 // （还是那一次绑定、Bot 还在、还归他）。发不进去、等不到、被撤回这几句说明按他这次操作的结局（reply）发。
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { and, desc, eq } from "drizzle-orm";
 import { parseSessionOutput, type ConvSeg } from "@navi/shared/session-output";
 import { db } from "../db/index.js";
@@ -50,11 +55,15 @@ export const botClientKey = (inboundId: string) => `feishu:${inboundId}`;
 /** Bot 对这一句的回复。closed = 下一句发言已经开始了（这一句的回复不会再长）。 */
 interface BotReply { subject: string; text: string; closed: boolean }
 
+/** 一份会话记录里出现过的凭据，按读它那一刻的大小和修改时刻记；文件变了就重读。 */
+type KeyIndex = Map<string, { size: number; mtimeMs: number; keys: Set<string> }>;
+
 export const botLink = (base: string | null, bot: Pick<BotRow, "id">) => base ? `${base}/?bot=${encodeURIComponent(bot.id)}` : null;
 
 export class BotRelay {
   private timer: ReturnType<typeof setInterval> | null = null;
   private polling = false;
+  private readonly seen: KeyIndex = new Map();
 
   constructor(private readonly deps: { appId: string; navi: NaviClient; commands: CommandRunner }) {}
 
@@ -146,7 +155,7 @@ export class BotRelay {
       .orderBy(desc(scheduledMessages.createdAt)).limit(1)).at(0);
     if (queued?.status === "canceled") return notice("这句在 Navi 里被撤回了，没有发给 Bot。");
     if (queued?.status === "pending") return;
-    const reply = await replyTo(bot.taskId, wait);
+    const reply = await replyTo(bot.taskId, wait.key, this.seen);
     if (!reply) {
       // 从排队里送出去的，从送出那一刻算；当场投递的从发出那一刻算。
       const since = Date.parse(queued?.sentAt ?? wait.at);
@@ -170,30 +179,41 @@ export class BotRelay {
 }
 
 /**
- * 在 Bot 的对话记录里找收下这一句的那条发言和它引出的回复；还没找到（回合还没起来）返回 null。只读最近那条会话和
- * 发出之后还有回合开过的会话（换过执行器的对话有好几条会话）。
+ * 在 Bot 的对话记录里找收下这一句的那条发言和它引出的回复；还没找到（还没送进去）返回 null。所有会话都找，
+ * 新的先找；记得某份记录里没有这把凭据、而它之后没变过，就不再读它。
  */
-async function replyTo(taskId: string, wait: BotWait): Promise<BotReply | null> {
-  const rows = await db.select({ id: sessions.id, turnStartedAt: sessions.turnStartedAt }).from(sessions)
+async function replyTo(taskId: string, key: string, seen: KeyIndex): Promise<BotReply | null> {
+  const rows = await db.select({ id: sessions.id }).from(sessions)
     .where(eq(sessions.taskId, taskId)).orderBy(desc(sessions.turnStartedAt));
-  // 最近那条会话无论如何都读：这一句可能是引导进一个早就开始了的回合里的（task-steer.ts），那一轮的起点早于发出时刻。
-  for (const session of rows.filter((row, index) => index === 0 || (row.turnStartedAt ?? "") >= wait.at)) {
-    let raw: string;
+  for (const session of rows) {
+    const path = readableRunPath(sessionTranscriptPath(taskId, session.id));
     try {
-      raw = await readFile(readableRunPath(sessionTranscriptPath(taskId, session.id)), "utf8");
+      const file = await stat(path);
+      const known = seen.get(path);
+      if (known && known.size === file.size && known.mtimeMs === file.mtimeMs && !known.keys.has(key)) continue;
+      const segs = parseSessionOutput(await readFile(path, "utf8"));
+      seen.set(path, { size: file.size, mtimeMs: file.mtimeMs, keys: new Set(segs.flatMap(keysOf)) });
+      const found = replyIn(segs, key);
+      if (found) return { ...found, subject: `bot:${session.id}:${found.subject}` };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const found = replyIn(parseSessionOutput(raw), wait.key);
-    if (found) return { ...found, subject: `bot:${session.id}:${found.subject}` };
   }
   return null;
 }
 
-/** 一条会话里：带着这把凭据的那条用户发言，和它到下一句发言之前 Bot 说的话。 */
+/** 一条用户发言带着的凭据：当场投递的那一把 + 从待发送合进来的那几把。 */
+function keysOf(seg: ConvSeg): string[] {
+  return seg.kind === "user" ? [...(seg.clientKey ? [seg.clientKey] : []), ...(seg.clientKeys ?? [])] : [];
+}
+
+/**
+ * 一条会话里：带着这把凭据的那条用户发言，和它到下一句发言之前 Bot 说的话。subject 是这条发言的身份
+ * （记录号；升级前没号的记录用它带的全部凭据）：合进同一条发言的几句共用它，别的发言一定不同。
+ */
 export function replyIn(segs: ConvSeg[], key: string): BotReply | null {
-  const start = segs.findIndex((seg) => seg.kind === "user" && !!seg.at && (seg.clientKey === key || !!seg.clientKeys?.includes(key)));
+  const start = segs.findIndex((seg) => keysOf(seg).includes(key));
   if (start < 0) return null;
   const said: string[] = [];
   let closed = false;
@@ -201,5 +221,6 @@ export function replyIn(segs: ConvSeg[], key: string): BotReply | null {
     if (seg.kind === "user") { closed = true; break; }
     if (seg.kind === "agent" && seg.text.trim()) said.push(seg.text.trim());
   }
-  return { subject: segs[start]!.at!, text: said.join("\n\n"), closed };
+  const turn = segs[start]!;
+  return { subject: turn.seq !== undefined ? `#${turn.seq}` : keysOf(turn).join(","), text: said.join("\n\n"), closed };
 }

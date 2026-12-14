@@ -171,8 +171,9 @@ export async function writeBotTurn(taskId: string, sessionId: string, turnStarte
   const { db } = await import("../src/db/index.js");
   const { sessions } = await import("../src/db/schema.js");
   const { sessionTranscriptPath } = await import("../src/transcript.js");
-  const lines = parts.map((part) => "user" in part
-    ? `\x1e${JSON.stringify({ t: "user", agent: "claude", text: part.user, at: part.at,
+  // 用户发言带记录号（transcript-identity.ts：绑定了的会话每条记录都带），号 = 它在这份记录里的位置。
+  const lines = parts.map((part, index) => "user" in part
+    ? `\x1e${JSON.stringify({ t: "user", agent: "claude", text: part.user, at: part.at, seq: index + 1,
       ...(part.bySystem ? { by: "system" } : {}), ...(part.key ? { clientKey: part.key } : {}), ...(part.keys ? { clientKeys: part.keys } : {}) })}`
     : "agent" in part ? part.agent : `\x1e${JSON.stringify({ t: "agentEnd", at: part.end })}`);
   const path = sessionTranscriptPath(taskId, sessionId);
