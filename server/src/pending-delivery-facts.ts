@@ -83,9 +83,9 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
   // 讨论只挡「送」：取消（任务没了、来源失效）照旧当场取消。托盘的等待说明也要它（任务在跑时同样在等讨论）。
   const discussing = t?.mode === "single" && await discussionHolds(m.taskId);
   const waited: DeliveryVerdict = (prerequisiteWait || discussing) && judged.action === "deliver" ? { action: "wait" } : judged;
-  // Bot 的回报里那几件的项目，Bot 此刻一个都看不见了：不送（bot/wake.ts 文件头）。
+  // Bot 的回报里那几件，一件此刻还算数的都没有了（都过去了、或项目 Bot 看不见了）：不送（bot/wake.ts 文件头）。
   const verdict: DeliveryVerdict = waited.action !== "cancel" && await botWakeAllHidden(m)
-    ? { action: "cancel", reason: "回报里的任务所在项目 Bot 已经看不见了" } : waited;
+    ? { action: "cancel", reason: "回报里的事都已经过去了（处理掉了或又有了新的一回），或所在项目 Bot 已经看不见了" } : waited;
   return { verdict, facts: { checkpointFollowUp, needQueueCheck, queueBlocked, queueBlocking, groupPaused, dispatchHold, prerequisiteWait, discussing, botPaused } };
 }
 

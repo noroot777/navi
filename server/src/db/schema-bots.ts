@@ -59,6 +59,8 @@ export const botWakeItems = sqliteTable("bot_wake_items", {
   taskId: text("task_id").notNull(),
   projectId: text("project_id").notNull(),
   kind: text("kind").notNull(),
+  /** 这件事自己的身份（系统通知账上那一样的 `种类:值`）：送的那一刻据此判它还是不是当前这件事（bot/wake.ts）。 */
+  identity: text("identity").notNull().default(""),
   line: text("line").notNull(),
   createdAt: text("created_at").notNull(),
 });
@@ -87,10 +89,14 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS bot_turn_targets_bot ON bot_turn_targets(bot_id, created_at);
     CREATE TABLE IF NOT EXISTS bot_wake_items (
       id TEXT PRIMARY KEY, message_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
-      project_id TEXT NOT NULL, kind TEXT NOT NULL, line TEXT NOT NULL, created_at TEXT NOT NULL
+      project_id TEXT NOT NULL, kind TEXT NOT NULL, identity TEXT NOT NULL DEFAULT '', line TEXT NOT NULL, created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS bot_wake_items_message ON bot_wake_items(message_id, created_at);
   `);
+  // identity 晚于这张表本身（同一分支早先建的库里没有）；没有身份的老条目送的时候按过期处理。
+  await client.execute("ALTER TABLE bot_wake_items ADD COLUMN identity TEXT NOT NULL DEFAULT ''").catch((error: unknown) => {
+    if (!/duplicate column/i.test(String(error))) throw error;
+  });
   await client.executeMultiple(LEDGER_TRIGGERS);
   // 早先的写法把回报原文直接存在消息正文里、也没有逐件的行：正文一律换成占位，还没送的那几条作废（拼不出
   // 「只含看得见的项目」的正文，宁可不送）。送过的不动 —— 那是已经进了对话的话。

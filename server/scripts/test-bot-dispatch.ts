@@ -8,10 +8,12 @@
 //   ③ 回报（走系统通知的对账）：停到等验收上（审查没结论时不说）、失败（不管怎么落下来的）、提问（审查者问的也算）、
 //      暂停任务上的审查结论各叫一次，进对话的待发送托盘；并发回来的并成一条，正在送的不碰，存量多条只往最早那条加；
 //      不是 Bot 派的不叫；用户先验收了不叫。账本在事情落库时由库自己记（不等叫醒、用户手快也照记、不记第二遍）。
+//      送的时候按每件事的身份核一遍：已经不是那一回的（旧问题被答掉又问了新的、不再等验收）不送；
 //      消息正文只有占位，托盘读接口读不到项目内容；送的时候按这一轮的可见项目展开、全看不见就取消；看不见的项目上
 //      的事不叫；旧写法的回报不送不加、开机作废；用户的话排在前面；暂停时等着；
-//   ④ 写闸：Bot 只能对自己派的任务答提问、把失败的重派一次（成功才记账，没成功撤掉「重派过」），验收 / 改任务一律 403；
-//      代答的账先写答了什么；
+//   ④ 写闸：Bot 只能对自己派的任务答提问（必须带上回报里那一问的身份，旧答案答不到新问题上）、把失败的重派一次
+//      （成功才记账，没成功撤掉「重派过」），验收 / 改任务一律 403；带同一个请求号重试回放上一次的答复，不重记账、
+//      不重判重派；代答的账先写答了什么；
 //   ⑤ 账本：Bot 自己查、主人按天查，形状不对 400；定时消息写成 sent 的那一笔记一次；多题 / 候选变了算新的一问；
 //      删 Bot 账本一起删。
 // 真的开跑被派活人「全部停下」按住（dispatch_hold_at），测试里不起任何执行器。
@@ -38,11 +40,12 @@ const { Hono } = await import("hono");
 const { authGate } = await import("../src/auth/middleware.js");
 const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { personalWriteGate } = await import("../src/auth/personal-gate.js");
-const { botWriteGate, BOT_READ_ONLY, BOT_RETRY_FAILED_ONLY, BOT_RETRY_ONCE } = await import("../src/bot/gate.js");
+const { botActionEffects, botWriteGate, BOT_ANSWER_NEEDS_OCCURRENCE, BOT_READ_ONLY, BOT_RETRY_FAILED_ONLY, BOT_RETRY_ONCE } = await import("../src/bot/gate.js");
+const { requestReceipts } = await import("../src/request-receipts.js");
 const { botById } = await import("../src/bot/registry.js");
 const { splitBotMention } = await import("../src/bot/turn.js");
 const { noteBotInputTarget } = await import("../src/bot/turn-target.js");
-const { botWakeDeliveryText } = await import("../src/bot/wake.js");
+const { botWakeAllHidden, botWakeDeliveryText } = await import("../src/bot/wake.js");
 const { SystemNotifier } = await import("../src/system-notify.js");
 const { freeReviewRuns, freeWorkflowStates } = await import("../src/db/schema-free-workflow.js");
 const { reserveRetry } = await import("../src/bot/ledger.js");
@@ -75,6 +78,8 @@ app.use("*", authGate());
 app.use("/api/*", resourceGate());
 app.use("/api/*", botWriteGate());
 app.use("/api/*", personalWriteGate());
+app.use("/api/*", requestReceipts());
+app.use("/api/*", botActionEffects());
 app.route("/api", api);
 
 type Reply = { status: number; body: Record<string, unknown>; list: Record<string, unknown>[]; text: string };
@@ -240,6 +245,8 @@ const settle = (...ids: string[]) => notifier.reconcile(ids);
 const asking = dispatched.find((row) => row.title === "跑一下测试")!;
 const broken = dispatched.find((row) => row.title === "a")!;
 let fresh: typeof scheduledMessages.$inferSelect;
+let staleOccurrence = "";
+const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![1]!;
 {
   // 不是 Bot 派的：系统通知照常，不叫 Bot。
   await db.insert(tasks).values({ id: "t-x", projectId: "p-a", title: "别人的", body: "", status: "failed", createdAt: at, updatedAt: at, endedAt: at } as never);
@@ -299,6 +306,14 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.deepEqual(await ledgerOf(loginTask!.id), ["dispatched", "done", "question"]);
   assert.deepEqual(await ledgerOf(broken.id), ["dispatched", "failed"]);
 
+  // 排队期间事情变了：审查者那一问被答掉、又问了新的。送的时候旧的那一问不送；「修登录页」也不再是等验收，那句提醒也不送。
+  staleOccurrence = occurrenceIn((await items()).find((row) => row.taskId === loginTask!.id && row.kind === "question")!.line);
+  await db.update(tasks).set({ question: "另一个问题：要不要今天上线？" }).where(eq(tasks.id, loginTask!.id));
+  assert.doesNotMatch(await shown(fresh), /兼容旧版浏览器/, "旧的那一问过期了不送");
+  assert.equal(await botWakeAllHidden(fresh), true, "这条里一件当前的都没有：整条取消");
+  assert.doesNotMatch(await shown(merged[0]!), /完成：「修登录页」/, "已经不在等验收，不再提醒验收");
+  assert.match(await shown(merged[0]!), /用哪个端口？/, "别的照送");
+
   // 暂停着的任务上派的审落下结论：也说（不要求任务停在等验收上），账记一笔「审查」。
   await db.update(tasks).set({ status: "paused", resumePrompt: "继续" }).where(eq(tasks.id, broken.id));
   await settle(broken.id);
@@ -324,7 +339,7 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.equal((await items()).length, beforeHide, "看不见的项目上的新提问不进对话");
   const tray = await call(`/api/tasks/${bot.taskId}/scheduled-messages`, "GET", AS_BOT);
   assert.equal(tray.status, 200, tray.text);
-  assert.ok(tray.list.length >= 2 && tray.list.every((row) => row.text === BOT_WAKE_PLACEHOLDER), tray.text);
+  assert.ok(tray.list.length >= 1 && tray.list.every((row) => row.text === BOT_WAKE_PLACEHOLDER), tray.text);
   assert.doesNotMatch(await shown(merged[0]!, new Set()), /修登录页|跑一下测试|「a」/, "按这一轮的可见项目展开：一件都不剩");
   await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
   const hidden = await deliveryVerdictOf(merged[0]!, await taskRow(bot.taskId), new Date());
@@ -349,7 +364,7 @@ let fresh: typeof scheduledMessages.$inferSelect;
   const migrated = (await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, legacy.id)))[0]!;
   assert.equal(migrated.status, "canceled");
   assert.equal(migrated.text, BOT_WAKE_PLACEHOLDER);
-  assert.equal((await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, fresh.id)))[0]!.status, "pending", "新写法的照旧");
+  assert.equal((await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, merged[0]!.id)))[0]!.status, "pending", "新写法的照旧");
 
   // 用户的话排在系统唤醒前面（哪怕晚到）；别的任务照旧按时间。
   const user = pendingMessageRow({ taskId: bot.taskId, text: "顺便看下日志", sendAt: new Date(Date.now() + 60_000) });
@@ -363,7 +378,7 @@ let fresh: typeof scheduledMessages.$inferSelect;
   await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: true });
   const conversation = await taskRow(bot.taskId);
-  const pausedWake = await deliveryVerdictOf(fresh, conversation, new Date());
+  const pausedWake = await deliveryVerdictOf(merged[0]!, conversation, new Date());
   assert.equal(pausedWake.verdict.action, "wait");
   assert.equal(pausedWake.facts.botPaused, true);
   assert.equal((await deliveryVerdictOf(user, conversation, new Date())).verdict.action, "deliver");
@@ -392,9 +407,17 @@ let fresh: typeof scheduledMessages.$inferSelect;
   assert.equal(notFailed.status, 409, notFailed.text);
   assert.equal(notFailed.body.error, BOT_RETRY_FAILED_ONLY);
   await db.update(tasks).set({ status: "failed" }).where(eq(tasks.id, failing.id));
-  const held = await call(`/api/tasks/${failing.id}/run`, "POST", AS_BOT, {});
+  const RUN_RETRY = { ...AS_BOT, "x-navi-request-id": "bot-run-0001" };
+  const held = await call(`/api/tasks/${failing.id}/run`, "POST", RUN_RETRY, {});
   assert.notEqual(held.status, 202, `被按住时不起：${held.text}`);
   assert.equal((await ledgerKinds()).includes("retried"), false, "没成功就不算重派过");
+  // 同一次调用重试：回放上一次的答复，不按此刻的状态重判、不再占「重派过」（这里任务已经不是失败了）。
+  await db.update(tasks).set({ status: "queued" }).where(eq(tasks.id, failing.id));
+  const replayedRun = await call(`/api/tasks/${failing.id}/run`, "POST", RUN_RETRY, {});
+  assert.equal(replayedRun.status, held.status, replayedRun.text);
+  assert.equal(replayedRun.text, held.text, "回放的是上一次的答复");
+  assert.equal((await ledgerKinds()).includes("retried"), false);
+  await db.update(tasks).set({ status: "failed" }).where(eq(tasks.id, failing.id));
   const reserved = await reserveRetry({ botId: bot.id, taskId: failing.id, projectId: "p-a", summary: "重派" });
   assert.ok(reserved);
   assert.equal(await reserveRetry({ botId: bot.id, taskId: failing.id, projectId: "p-a", summary: "重派" }), null, "同一条只占得到一次");
@@ -409,15 +432,28 @@ let fresh: typeof scheduledMessages.$inferSelect;
   const open = (await wakes()).filter((row) => row.status === "pending" && !row.deliveringSince).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
   assert.equal(withC[0]!.messageId, open[0]!.id, "加进最早那一条");
 
-  // 答自己派的任务的提问：照常走 /answer，成功了记一笔「答复」（答了什么排在前面）。
-  const answered = await call(`/api/tasks/${asking.id}/answer`, "POST", AS_BOT, { answer: "8080" });
+  // 答自己派的任务的提问：照常走 /answer，必须带上回报里那一问的身份；成功了在认领那一笔里记「答复」（答了什么排在前面）。
+  const occurrence = occurrenceIn((await items()).find((row) => row.taskId === asking.id && row.kind === "question")!.line);
+  const bare = await call(`/api/tasks/${asking.id}/answer`, "POST", AS_BOT, { answer: "8080" });
+  assert.equal(bare.status, 409, bare.text);
+  assert.equal(bare.body.error, BOT_ANSWER_NEEDS_OCCURRENCE);
+  const stale = await call(`/api/tasks/${loginTask!.id}/answer`, "POST", AS_BOT, { answer: "兼容", questionOccurrence: staleOccurrence });
+  assert.equal(stale.status, 409, `旧的那一问答不到新问题上：${stale.text}`);
+  assert.equal((await taskRow(loginTask!.id)).question, "另一个问题：要不要今天上线？");
+  // 同一次调用（同一个请求号）连接断了重试：回放上一次的答复，账不记第二遍。
+  const RETRY = { ...AS_BOT, "x-navi-request-id": "bot-answer-0001" };
+  const answered = await call(`/api/tasks/${asking.id}/answer`, "POST", RETRY, { answer: "8080", questionOccurrence: occurrence });
   assert.equal(answered.status, 200, answered.text);
-  const answerEntry = (await db.select().from(botLedger).where(and(eq(botLedger.botId, bot.id), eq(botLedger.kind, "answered"))))[0];
-  assert.ok(answerEntry, "代答记一笔");
-  assert.match(answerEntry.summary, /^答复「跑一下测试」：8080（问题：用哪个端口？）$/);
-  const again = await call(`/api/tasks/${asking.id}/answer`, "POST", AS_BOT, { answer: "3000" });
+  const replayed = await call(`/api/tasks/${asking.id}/answer`, "POST", RETRY, { answer: "8080", questionOccurrence: occurrence });
+  assert.equal(replayed.status, 200, replayed.text);
+  assert.deepEqual(replayed.body.record, answered.body.record, "回放的是同一份答复");
+  const answerEntries = await db.select().from(botLedger).where(and(eq(botLedger.botId, bot.id), eq(botLedger.kind, "answered")));
+  assert.equal(answerEntries.length, 1, "代答记一笔，回放不记第二遍");
+  assert.match(answerEntries[0]!.summary, /^答复「跑一下测试」：8080（问题：用哪个端口？）$/);
+  const again = await call(`/api/tasks/${asking.id}/answer`, "POST", AS_BOT, { answer: "3000", questionOccurrence: occurrence });
   assert.equal(again.status, 409, "问题已经答过");
   assert.equal((await db.select().from(botLedger).where(eq(botLedger.kind, "answered"))).length, 1, "没成功的不记");
+  await db.update(tasks).set({ question: null }).where(eq(tasks.id, loginTask!.id));
 }
 
 // ── ⑤ 账本 ───────────────────────────────────────────────────────────────

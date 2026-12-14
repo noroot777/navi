@@ -14,6 +14,12 @@
 // 一件回报一行（bot_wake_items），同一批还没送出去的挂在同一条消息上，一次唤醒看完；挑「那一条」和追加在同一个事务里，
 // 几件同时回来也只有一条。
 //
+// **送的那一刻再核一遍每件事还是不是当前这件**：排队期间用户可能已经验收了、答掉了那一问又问了新的、任务重跑了。
+// 每件回报记着它在系统通知账上的身份（`种类:值`），送之前按同一套判据（system-notify-facts.ts）重算一遍：完成、失败、
+// 提问、验证没过这几件此刻不再是那一回就不送；审查结论是已经落下的事，只要还是那条结论就照送。提问那一件还带着
+// 发问那一次的身份（questionOccurrence），Bot 代答必须原样带上，答复提交时核对（bot/gate.ts、task-question-record.ts）
+// —— 送进对话之后、Bot 答之前又问了新的，旧答案也答不中新问题。
+//
 // **消息正文里没有回报的内容**，只有一句占位（BOT_WAKE_PLACEHOLDER）：读托盘的、取消时抄原文的、别的读正文的地方
 // 都读不到项目里的东西。内容只在送进对话的那一刻展开，按的是 Bot **这一轮**看得见的项目 —— 跟这一轮的读范围是同一份
 // （pending-dispatch.ts 算一次，两边共用），收回之前排下的那几件不送，全都看不见了这条消息就取消。没有逐件行的旧消息
@@ -55,7 +61,7 @@ const FOOTER = [
   "- 完成的：用一两句话告诉用户结果，提醒他去验收。验收、合并、推送都是用户的，你做不了。",
   "- 审查有了结论、验证没过的：一两句告诉用户结论，没通过的提醒他去任务里看报告决定怎么办。",
   "- 失败的：先用 get_task / read_task_transcript 看原因。明显可修的（环境没起来、网络抖动一类）用 run_task 重派一次，同一条任务最多一次；修不了就告诉用户原因。",
-  "- 提问的：答案在你的记忆或这段对话里写得很清楚，就用 answer_question 代答，并在回复里说一声答了什么；拿不准就把问题转给用户，等用户在这里答复后再用 answer_question 送回那条任务。",
+  "- 提问的：答案在你的记忆或这段对话里写得很清楚，就用 answer_question 代答（原样带上那一问的 questionOccurrence），并在回复里说一声答了什么；拿不准就把问题转给用户，等用户在这里答复后再用 answer_question 送回那条任务。答复被拒说问题已经变了，就别再答，等新的回报。",
   "- 没有值得告诉用户的就不发言。",
 ].join("\n");
 const NOTHING_VISIBLE = "· 这批回报涉及的项目你这一轮已经看不见了，不用处理。";
@@ -72,7 +78,7 @@ function lineOf(view: TaskView, said: Said, target: BotWakeTarget): string {
     case "question": return turn?.kind === "question" ? `· 提问：${ref}\n${turn.items.map((item, at) => {
       const options = item.options?.length ? `（候选：${item.options.join(" / ")}）` : "";
       return `  ${turn.items.length > 1 ? `${at + 1}. ` : "问："}${item.question}${options}`;
-    }).join("\n")}` : `· 提问：${ref}\n  ${said.body}`;
+    }).join("\n")}\n  代答时原样带上 questionOccurrence: ${turn.generation}` : `· 提问：${ref}\n  ${said.body}`;
     default: return `· 审查结论：${ref}，${said.body}。`;
   }
 }
@@ -81,7 +87,7 @@ function lineOf(view: TaskView, said: Said, target: BotWakeTarget): string {
  * 这一件要叫醒 Bot：在对账的事务里排上回报。返回 Bot 对话的任务 id（提交之后由调用方 `flushBotWakes` 催送），
  * 这一件不归 Bot 管就是 null。
  */
-export async function stageBotWake(tx: Tx, view: TaskView, said: Said, target: BotWakeTarget | null): Promise<string | null> {
+export async function stageBotWake(tx: Tx, view: TaskView, said: Said, identity: string, target: BotWakeTarget | null): Promise<string | null> {
   if (!target || !BOT_WAKE_KINDS.has(said.kind)) return null;
   const { bot } = target;
   // 挑「还没送出去的那一条」：最早的那条（并发留下的存量多条也只往一条里加），正在送的不碰，没有逐件行的旧消息不碰。
@@ -92,7 +98,7 @@ export async function stageBotWake(tx: Tx, view: TaskView, said: Said, target: B
   )).orderBy(asc(scheduledMessages.createdAt), asc(scheduledMessages.id)).limit(1)).at(0);
   const messageId = open?.id ?? id();
   await tx.insert(botWakeItems).values({
-    id: id(), messageId, botId: bot.id, taskId: view.task.id, projectId: view.task.projectId, kind: said.kind,
+    id: id(), messageId, botId: bot.id, taskId: view.task.id, projectId: view.task.projectId, kind: said.kind, identity,
     line: lineOf(view, said, target), createdAt: now(),
   });
   if (!open) {
@@ -126,9 +132,40 @@ export async function botWakeScope(messages: WakeMessage[]): Promise<Set<string>
 }
 
 async function visibleLines(message: WakeMessage, visible: ReadonlySet<string>): Promise<string[]> {
-  const items = await db.select().from(botWakeItems)
-    .where(eq(botWakeItems.messageId, message.id)).orderBy(asc(botWakeItems.createdAt), asc(botWakeItems.id));
-  return items.filter((item) => visible.has(item.projectId)).map((item) => item.line);
+  const items = (await db.select().from(botWakeItems)
+    .where(eq(botWakeItems.messageId, message.id)).orderBy(asc(botWakeItems.createdAt), asc(botWakeItems.id)))
+    .filter((item) => visible.has(item.projectId));
+  const live = await liveIdentities([...new Set(items.map((item) => item.taskId))]);
+  return items.filter((item) => stillCurrent(item, live.get(item.taskId))).map((item) => item.line);
+}
+
+const HISTORY_KINDS = new Set<TaskNotifyKind>(["review_passed", "review_failed"]);
+
+/**
+ * 这件事此刻还是不是那一回。看不清现状（读不出视图）的照送 —— 能动手的那一件（代答）提交时还会再核一遍。
+ * 没有身份的老条目、任务删了 / 归档了 / 接力出去了的一律不送。
+ */
+function stillCurrent(item: { kind: string; identity: string }, live: Map<string, TaskNotifyKind | null> | null | undefined): boolean {
+  if (live === undefined) return true;
+  if (!item.identity || live === null || !live.has(item.identity)) return false;
+  return HISTORY_KINDS.has(item.kind as TaskNotifyKind) || live.get(item.identity) === item.kind;
+}
+
+/** 按系统通知那一套判据重算：每个任务此刻账上的每一样（`种类:值` → 此刻要说的那种话）。null = 不该再说了，undefined = 看不清。 */
+async function liveIdentities(taskIds: string[]): Promise<Map<string, Map<string, TaskNotifyKind | null> | null | undefined>> {
+  const out = new Map<string, Map<string, TaskNotifyKind | null> | null | undefined>();
+  if (!taskIds.length) return out;
+  // 动态引入：那两份在 import 链上回头引着投递判定（pending-delivery-facts.ts → 这里）。
+  const [{ viewsOf }, { entriesOf, factsOf }] = await Promise.all([import("../im/attention.js"), import("../system-notify-facts.js")]);
+  const [views, facts] = await Promise.all([viewsOf(taskIds), factsOf(taskIds)]);
+  for (const taskId of taskIds) {
+    const view = views.get(taskId);
+    const fact = facts.get(taskId);
+    if (view === undefined) { out.set(taskId, undefined); continue; }
+    if (!view || !fact || view.task.archived || view.task.handoff?.direction === "out") { out.set(taskId, null); continue; }
+    out.set(taskId, new Map((await entriesOf(view, fact)).map((entry) => [`${entry.kind}:${entry.value}`, entry.said?.kind ?? null])));
+  }
+  return out;
 }
 
 /** 投递用的正文：按给定的可见项目展开。不是回报消息给 null（照原文送）。 */

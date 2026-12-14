@@ -302,7 +302,7 @@ export class SystemNotifier {
       if (history || silent || !entry.said) continue;
       out.push(noticeOf(view, entry.said.kind, `${entry.kind}:${entry.value}`, entry.said.body));
       if (bot && BOT_WAKE_KINDS.has(entry.said.kind)) {
-        const conversation = await stageBotWake(tx, view, entry.said, bot);
+        const conversation = await stageBotWake(tx, view, entry.said, `${entry.kind}:${entry.value}`, bot);
         if (conversation) this.botWakes.add(conversation);
       }
     }

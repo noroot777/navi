@@ -6,7 +6,8 @@
 //   dispatched   bot/dispatch.ts（任务那一笔提交之后）
 //   done / failed / question / reviewed   db/schema-bots.ts 的触发器（事情落库的那一笔里由库自己记，跟叫不叫醒 Bot 无关：
 //                用户先一步验收、归档、重跑了，提醒可以省，账不能省）
-//   answered / retried   bot/gate.ts（Bot 经 HTTP 答复、重跑它派的任务，接口回了成功才算）
+//   answered   task-answer.ts（Bot 答它派的任务的提问：跟认领那一问同一笔事务，`botAnswerLedger`）
+//   retried    bot/gate.ts `botActionEffects`（Bot 重跑它派的失败任务：请求号回放之后，只有头一次执行算）
 //   schedule_ran  db/schema-bots.ts 的触发器（定时消息写成 sent 的那一笔，哪个投递入口送的都一样）
 //   memory_*      记忆那一侧（还没做；接口在这里，按同一句 recordBotLedger 记）
 //
@@ -19,7 +20,10 @@ import { localDay } from "@navi/shared/retro";
 import type { BotLedgerEntry, BotLedgerKind } from "@navi/shared/bot";
 import { db } from "../db/index.js";
 import { botLedger } from "../db/schema.js";
+import type { QuestionRecord } from "@navi/shared/questions";
+import type { Actor } from "../auth/context.js";
 import { id, now } from "../util.js";
+import { botOfActor } from "./registry.js";
 
 type Writer = Pick<typeof db, "insert">;
 
@@ -89,6 +93,25 @@ export async function readBotLedger(botId: string, range: LedgerRange = {}): Pro
     .orderBy(asc(botLedger.at), asc(botLedger.id));
   return rows as BotLedgerEntry[];
 }
+
+/**
+ * 答复的人是不是派这条任务的 Bot：是就给一个在认领那一问的事务里记「代答」的函数，不是给 null。认领没命中（问题已经
+ * 变了）就不会调它；带同一个请求号的重试回放上一次的答复、不再认领，也不会记第二遍。
+ */
+export async function botAnswerLedger(actor: Actor, task: { id: string; projectId: string; title: string; dispatchedBy: string | null }):
+  Promise<((writer: Writer, record: QuestionRecord) => Promise<void>) | null> {
+  const bot = await botOfActor(actor);
+  if (!bot || task.dispatchedBy !== bot.taskId) return null;
+  return async (writer, record) => {
+    // 答复放在前面、问题截短：账本摘要有长度上限，长问题不能把答了什么挤掉。
+    await recordBotLedger({
+      botId: bot.id, kind: "answered", taskId: task.id, projectId: task.projectId, at: record.answeredAt,
+      summary: `答复「${task.title || task.id}」：${record.answer}（问题：${clip(record.question ?? "", 80)}）`,
+    }, writer);
+  };
+}
+
+const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 export async function deleteBotLedger(botId: string): Promise<void> {
   await db.delete(botLedger).where(eq(botLedger.botId, botId));
