@@ -8,7 +8,7 @@ import { projects, tasks } from "./db/schema.js";
 import { detectTaskWorkspace } from "./workspace-cleanup.js";
 import { allFollowUpsOf, followUpsFor } from "./task-follow-up.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
-import { canSeeProject, visibleProjectIds, visibleTaskIds } from "./auth/visibility.js";
+import { canSeeProject, projectSieve, visibleTaskIds } from "./auth/visibility.js";
 import { executorDowngradePreflight } from "./auth/dispatch-gate.js";
 import { recentRejectionNotices } from "./user-action-rejection.js";
 import { suspectTurns } from "./turn-lock-reclaim.js";
@@ -54,12 +54,12 @@ api.post("/tasks/bodies", async (c) => {
   if (!ids.length) return c.json([]);
   const over = overBatchLimit(ids);
   if (over) return c.json(over, 400);
-  const visible = await visibleProjectIds(actorOf(c));
+  const sees = await projectSieve(actorOf(c));
   const rows = (await db
     .select({ taskId: tasks.id, body: tasks.body, projectId: tasks.projectId })
     .from(tasks)
     .where(inArray(tasks.id, ids)))
-    .filter((row) => visible === null || visible.has(row.projectId));
+    .filter((row) => sees(row.projectId));
   return c.json(rows.map((row) => ({ taskId: row.taskId, body: row.body ?? "" })));
 });
 

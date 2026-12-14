@@ -6,7 +6,7 @@
 // 但 DevTools 的 Network 面板里一条不落。
 //
 // 判据只有一条:**事件所属任务的项目,这个人看不看得见**。与列表页共用
-// visibility.ts 的同一份 visibleProjectIds,不另写一套。
+// visibility.ts 的同一份 visibleProjectIds,不另写一套;Bot 私有那一半也用 visibility.ts 的判据。
 //
 // 两处缓存,都是为了让「每条事件一次 DB 查询」不成立:
 //  ① taskId → projectId:任务不会换项目,所以这条缓存只增不改。
@@ -18,7 +18,8 @@ import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { ownerIdOf, type Actor } from "./context.js";
 import { isMultiUser } from "./mode.js";
-import { visibleProjectIds } from "./visibility.js";
+import { botProjectClosedTo, botTaskClosedTo, visibleProjectIds } from "./visibility.js";
+import { botProjectIds } from "../bot/registry.js";
 
 const projectOfTask = new Map<string, string>();
 
@@ -70,13 +71,17 @@ export function makeEventFilter(actor: Actor): {
   const refresh = async () => {
     if (stopped) return;
     multiUser = await isMultiUser();
-    if (!multiUser) {
-      unrestricted = true;
-      visible = null;
-      return;
-    }
-    visible = await visibleProjectIds(actor);
+    // 自用模式也要问一句：Bot 的回合凭证在自用模式下照样只看得见它勾的项目（visibility.ts）。
+    // botProjectIds 这一问顺带让 Bot 名单的同步快照就绪（下面 allow 里同步判 Bot 私有要用）。
+    [visible] = await Promise.all([visibleProjectIds(actor), botProjectIds()]);
     unrestricted = visible === null;
+  };
+
+  /** 事件挂在别人的 Bot 对话（或它的隐藏项目）上。按 Bot 名单的同步快照判，不走归属缓存：缓存没命中时放过去就是泄漏。 */
+  const closedBot = (ev: ServerEvent): boolean => {
+    if ((ev.type === "project.updated" || ev.type === "retro.updated" || ev.type === "task.notify") && botProjectClosedTo(actor, ev.projectId, multiUser)) return true;
+    const taskId = taskIdOf(ev);
+    return !!taskId && botTaskClosedTo(actor, taskId, multiUser);
   };
 
   const timer = setInterval(() => void refresh().catch(() => {}), VISIBLE_TTL_MS);
@@ -92,6 +97,8 @@ export function makeEventFilter(actor: Actor): {
       if (ev.type === "task.notify" && multiUser && ev.ownerUserId !== ownerIdOf(actor)) return false;
       // 设备申请：放谁进来归机主本人（remote-access-routes.ts ownerRefusal 同一个判据），回合凭证不收。多人模式没有配对。
       if (ev.type === "pair.requests") return !multiUser && actor.kind === "single";
+      // Bot 私有（§8）排在 unrestricted 之前：「不设限」说的是普通项目，别人 Bot 的对话实例管理员也收不到。
+      if (closedBot(ev)) return false;
       if (unrestricted) return true;
       // 挂在项目上、不挂在任务上的事件：直接按项目可见性判。
       if (ev.type === "project.updated" || ev.type === "retro.updated") return !!visible?.has(ev.projectId);

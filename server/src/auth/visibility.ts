@@ -15,7 +15,7 @@ import { groups, projectMembers, projects, queueItems, tasks, users } from "../d
 import { now } from "../util.js";
 import type { Actor } from "./context.js";
 import { forbidden, isAdminActor, ownerIdOf } from "./context.js";
-import { botOfActor, botOfProject, botProjectIds, botsOwnedBy, type BotRow } from "../bot/registry.js";
+import { botOfActor, botOfProject, botOfProjectNow, botOfTaskNow, botProjectIds, botsOwnedBy, type BotRow } from "../bot/registry.js";
 import { botAgentScope } from "../bot/scope.js";
 import { isMultiUser } from "./mode.js";
 
@@ -35,7 +35,7 @@ async function agentScope(actor: Actor): Promise<Set<string>> {
   return new Set(projectId ? [projectId] : []);
 }
 
-/** null = 不设限(自用模式或实例管理员);Set = 只这些。 */
+/** null = 不设限(自用模式或实例管理员);Set = 只这些。逐行筛数据别直接用它,用 `projectSieve`(Bot 私有)。 */
 export async function visibleProjectIds(actor: Actor): Promise<Set<string> | null> {
   // Bot 的回合凭证排在最前、**自用模式也算**:它能看哪些项目是 Bot 自己的设置(勾掉的既看不到也派不进去),
   // 不是「这台机器的主人能看什么」。集合在 bot/scope.ts。
@@ -68,10 +68,41 @@ export async function canSeeProject(actor: Actor, projectId: string): Promise<bo
  * 转多人之前建的、没有主人的那些归实例管理员)。别的任务的回合凭证、别的 Bot 一律看不见。
  */
 async function botProjectOpenTo(actor: Actor, bot: BotRow): Promise<boolean> {
+  return botOpenTo(actor, bot, await isMultiUser());
+}
+
+function botOpenTo(actor: Actor, bot: BotRow, multiUser: boolean): boolean {
   if (actor.kind === "agent") return actor.taskId === bot.taskId;
   if (actor.kind === "anonymous") return false;
-  if (!(await isMultiUser())) return true;
+  if (!multiUser) return true;
   return bot.ownerUserId === null ? isAdminActor(actor) : ownerIdOf(actor) === bot.ownerUserId;
+}
+
+/**
+ * 逐行数据(批量接口、事件流)的判据:「这个人看不看得见这个项目里的东西」。
+ *
+ * **可见集是 null 不等于什么都放行**:null 说的是「普通项目不设限」,别人的 Bot 仍然私有(§8)。
+ * 拿 `visible === null || visible.has(…)` 直接筛逐行数据,会把别人 Bot 的对话漏给实例管理员 ——
+ * 逐行筛一律用这一份。
+ */
+export async function projectSieve(actor: Actor): Promise<(projectId: string) => boolean> {
+  const [visible, multiUser] = await Promise.all([visibleProjectIds(actor), isMultiUser(), botProjectIds()]);
+  return (projectId) => {
+    const bot = botOfProjectNow(projectId);
+    if (bot && !botOpenTo(actor, bot, multiUser)) return false;
+    return visible === null || visible.has(projectId);
+  };
+}
+
+/** 同步版的 Bot 私有判据(SSE 过滤里用,auth/event-filter.ts):这条任务是别人的 Bot 对话就 true。 */
+export function botTaskClosedTo(actor: Actor, taskId: string, multiUser: boolean): boolean {
+  const bot = botOfTaskNow(taskId);
+  return !!bot && !botOpenTo(actor, bot, multiUser);
+}
+
+export function botProjectClosedTo(actor: Actor, projectId: string, multiUser: boolean): boolean {
+  const bot = botOfProjectNow(projectId);
+  return !!bot && !botOpenTo(actor, bot, multiUser);
 }
 
 /** 这个人看得见的项目行。接力的对端项目清单用它,与本机所有过滤面同一份判据。Bot 的隐藏项目不在其列。 */
@@ -128,13 +159,12 @@ export async function requireProjectAdmin(actor: Actor, projectId: string): Prom
 /** 批量端点的过滤:把一串 taskId 收窄成「这个人看得见的那些」。 */
 export async function visibleTaskIds(actor: Actor, ids: string[]): Promise<string[]> {
   if (!ids.length) return [];
-  const visible = await visibleProjectIds(actor);
-  if (visible === null) return ids;
+  const sees = await projectSieve(actor);
   const rows = await db
     .select({ id: tasks.id, projectId: tasks.projectId })
     .from(tasks)
     .where(inArray(tasks.id, ids));
-  const ok = new Set(rows.filter((r) => visible.has(r.projectId)).map((r) => r.id));
+  const ok = new Set(rows.filter((r) => sees(r.projectId)).map((r) => r.id));
   return ids.filter((taskId) => ok.has(taskId));
 }
 

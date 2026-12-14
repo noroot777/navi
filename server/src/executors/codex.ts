@@ -99,7 +99,7 @@ export class CodexExecutor implements AgentExecutor {
     sessionId: string,
   ): string[] {
     const model = opts.model ?? this.model;
-    const sandbox = opts.confine ? codexConfinedExecArgs() : ["--dangerously-bypass-approvals-and-sandbox"];
+    const sandbox = opts.confine ? codexConfinedExecArgs(opts.confine) : ["--dangerously-bypass-approvals-and-sandbox"];
     const common = ["--json", "--skip-git-repo-check", "-C", opts.cwd, ...sandbox];
     if (model) common.push("-m", model);
     // 结构化档位(-c 值按 TOML 解析,须带引号成字符串)。放在 extraArgs 之前,

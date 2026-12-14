@@ -70,6 +70,7 @@ import { holdCompletionForNewMonitor, terminalLandingInFlight } from "./task-com
 import { appendTaskTimeline, noticeLine } from "./task-timeline.js";
 import { id } from "./util.js";
 import { prepareRegressionCommand } from "./regression-checks.js";
+import { BOT_SPAWN_REFUSAL, botOfTask } from "./bot/registry.js";
 
 export type StartMonitorInput = {
   taskId: string;
@@ -152,6 +153,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
   // 也没有到期定时器，谁都停不掉（第 1 轮审查复现：HTTP 500 + 一个无主的 shell 还活着）。
   const command = text(input.command);
   if (!command) return { ok: false, status: 400, error: "command 不能为空" };
+  if (await botOfTask(input.taskId)) return { ok: false, status: 409, error: BOT_SPAWN_REFUSAL };
   if (input.regression !== undefined && typeof input.regression !== "boolean")
     return { ok: false, status: 400, error: "regression 必须是 true/false" };
   if (input.regression && (input.stopWhen || input.untilExpiry))

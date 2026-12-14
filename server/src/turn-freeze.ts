@@ -20,7 +20,7 @@ import { db } from "./db/index.js";
 import { tasks } from "./db/schema.js";
 import { markStopped, takeStartFreezeDetail } from "./runs.js";
 import { appendTaskTimeline, alertLine } from "./task-timeline.js";
-import { dispatchHoldOf, dispatchHoldText, taskHoldOf } from "./task-hold.js";
+import { BOT_PAUSED_TEXT, dispatchHoldOf, dispatchHoldText, taskHoldOf } from "./task-hold.js";
 import { oweHeldStart } from "./dispatch-hold-owed.js";
 
 export type TurnFreeze = { reason: string } & (
@@ -28,6 +28,8 @@ export type TurnFreeze = { reason: string } & (
   | { source: "group-pause"; settle: "paused"; overrideRestorable: false }
   // 上面派活的那条按了「全部停下」(task-hold.ts):手法同分组暂停,另记一笔欠账等「接着跑」兑现。
   | { source: "dispatch-hold"; settle: "paused"; overrideRestorable: false; byTaskId: string }
+  // Bot 暂停(task-hold.ts):对话一直是续聊、总有原终态可回,撤回后照旧停在 done。
+  | { source: "bot-pause"; settle: "paused"; overrideRestorable: false }
   | { source: "archive" | "delete"; settle: "canceled"; overrideRestorable: false }
 );
 
@@ -84,6 +86,7 @@ export async function freezeFacts(taskId: string, checkFacts: FreezeGuard = fals
   if (task.archived) return { reason: "任务已归档", source: "archive", settle: "canceled", overrideRestorable: false };
   const hold = await taskHoldOf({ id: taskId, groupId: task.groupId });
   if (hold?.kind === "group") return { reason: "所在分组已暂停", source: "group-pause", settle: "paused", overrideRestorable: false };
+  if (hold?.kind === "bot") return { reason: BOT_PAUSED_TEXT, source: "bot-pause", settle: "paused", overrideRestorable: false };
   if (hold?.kind === "dispatch") {
     return { reason: dispatchHoldText(hold), source: "dispatch-hold", settle: "paused", overrideRestorable: false, byTaskId: hold.byTaskId };
   }

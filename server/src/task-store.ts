@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { normalizeDuetConfig } from "@navi/shared/duet";
 import type { AgentType, QuestionItem, Task, TaskListItem, TaskStage, TaskStatus } from "@navi/shared";
 import { db } from "./db/index.js";
-import { botOfProject } from "./bot/registry.js";
+import { BOT_PROJECT_TASK_REFUSAL, botOfProject } from "./bot/registry.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { acceptGateRuns, agents, freeReviewRounds, freeReviewRuns, freeWorkflowStates, monitors, projects, queueItems, sessions, taskBackgroundRevisions, tasks } from "./db/schema.js";
 import { startDisputeOpenSync } from "./dispute-open-sync.js";
@@ -355,6 +355,10 @@ export async function createTasks(
   },
 ): Promise<Task[]> {
   if (rows.length === 0) return [];
+  for (const row of rows) {
+    const bot = await botOfProject(row.projectId);
+    if (bot && row.id !== bot.taskId) throw new Error(BOT_PROJECT_TASK_REFUSAL);
+  }
   for (const row of rows) {
     const agentType = row.agentType ?? "claude";
     const command = validateCliCommand(agentType, row.body ?? "");

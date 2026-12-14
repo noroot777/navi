@@ -4,11 +4,13 @@
 //   ① 增删改查：建出家目录 + 隐藏项目 + 一条停在 done 的对话任务；名字 / 人设 / 执行器校验；删掉三样一起走、
 //      派出去的任务留着；
 //   ② 隐藏：项目列表、任务列表、搜索、分组都看不见它；对话任务删不掉、归档不了，隐藏项目改不了删不了；
-//   ③ Bot 的回合凭证：只看得见它勾的项目（自用模式下也收窄），写一律 403，只有自己对话上的回合动作放行；
-//   ④ 多人模式：Bot 私有（别人当不存在），可见项目以主人的成员表为上限；
-//   ⑤ 回合：每一轮都按续聊结算；只读沙箱的参数与设置；换执行器下一轮生效；非 claude / codex 拒；
-//   ⑥ Bot 派的活不跟 Bot 自己的执行器走。
-// 沙箱本身（真 CLI 里写不出家目录）靠的是 claude / codex 自己，这里只钉我们交给它们的参数。
+//   ③ Bot 的回合凭证：只看得见它勾的项目（自用模式下也收窄，事件流同样），写一律 403，只有自己对话上的
+//      回合动作放行；服务端代跑（哨兵、托管服务）在创建层就拒；隐藏项目里不能另建任务；
+//   ④ 多人模式：Bot 私有（别人当不存在，实例管理员也一样 —— 单条、批量、事件流同一份判据），可见项目以
+//      主人的成员表为上限；转多人时存量 Bot 跟着认领；
+//   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（看不见的项目拒读）；换执行器下一轮生效；非 claude / codex 拒；
+//   ⑥ Bot 派的活不跟 Bot 自己的执行器走；暂停按住自动唤醒，用户自己说话照常。
+// 沙箱本身（真 CLI 里写不出家目录、读不到看不见的项目）靠的是 claude / codex 自己，这里只钉我们交给它们的参数。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bots
@@ -35,11 +37,21 @@ const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { personalWriteGate } = await import("../src/auth/personal-gate.js");
 const { botWriteGate, BOT_READ_ONLY } = await import("../src/bot/gate.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
-const { botById, BOT_AGENT_REFUSAL } = await import("../src/bot/registry.js");
+const { botById, BOT_AGENT_REFUSAL, BOT_PROJECT_TASK_REFUSAL, BOT_SPAWN_REFUSAL } = await import("../src/bot/registry.js");
+const { makeEventFilter } = await import("../src/auth/event-filter.js");
+const { claimExistingDataFor } = await import("../src/auth/conversion.js");
+const { createTasks } = await import("../src/task-store.js");
+const { startMonitor } = await import("../src/monitor-create.js");
+const { startDevelopmentService } = await import("../src/task-runtime-service.js");
+const { taskHoldOf } = await import("../src/task-hold.js");
+const { freezeFacts } = await import("../src/turn-freeze.js");
+const { botAutoWake } = await import("../src/pending-verdict.js");
+const { deliveryVerdictOf } = await import("../src/pending-delivery-facts.js");
+const { pendingMessageRow } = await import("../src/pending-messages.js");
 const { turnFollowUpFrom } = await import("../src/follow-up-held.js");
 const { withDispatchDefaults } = await import("../src/task-dispatch.js");
 const confine = await import("../src/executors/write-confine.js");
-const { BOTS_DIR } = await import("../src/paths.js");
+const { BOTS_DIR, RUNS_DIR, UPLOADS_DIR } = await import("../src/paths.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -94,6 +106,18 @@ const asBot = async (taskId: string, token: string) => {
 };
 const endTurn = (taskId: string) => db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, taskId));
 const ids = (reply: Reply) => reply.list.map((row) => String(row.id));
+type FilterActor = Parameters<typeof makeEventFilter>[0];
+/** 这个身份的事件流收不收得到这条任务上的事件。 */
+const streams = async (actor: FilterActor, taskId: string) => {
+  const filter = makeEventFilter(actor);
+  await filter.refresh();
+  // 归属缓存头一次没命中时先不推、后台补齐（event-filter.ts）：先问一次、等它补上再问。
+  filter.allow({ type: "task.actions.stale", taskId });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const allowed = filter.allow({ type: "task.actions.stale", taskId });
+  filter.stop();
+  return allowed;
+};
 
 // ── ① 新建：三样一起落下 ─────────────────────────────────────────────────
 for (const [input, why] of [
@@ -164,6 +188,14 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal((await call(`/api/projects/${botRow.projectId}`, "DELETE")).status, 409);
   assert.equal((await call(`/api/projects/${botRow.projectId}`, "PATCH", {}, { name: "x" })).status, 409);
   assert.equal((await call(`/api/tasks/${bot.taskId}`, "PATCH", {}, { agentType: "gemini" })).status, 400, "对话任务不能改成别的执行器");
+  assert.equal((await call(`/api/tasks/${bot.taskId}`, "PATCH", {}, { status: "backlog" })).status, 409, "对话的状态由 Navi 管");
+
+  // 隐藏项目里只有对话这一条：接口早拒，共同写入层再守一道（别的建任务入口漏了也建不进去）。
+  const extra = await call("/api/tasks", "POST", {}, { projectId: botRow.projectId, title: "多一条", autoRun: false });
+  assert.equal(extra.status, 409, `隐藏项目里不能另建任务：${extra.text}`);
+  await assert.rejects(createTasks([{ ...task({ id: "t-sneak", projectId: botRow.projectId }), mode: "single" } as never]),
+    new RegExp(BOT_PROJECT_TASK_REFUSAL.slice(0, 12)));
+  assert.equal((await db.select().from(tasks).where(eq(tasks.projectId, botRow.projectId))).length, 1);
 }
 
 // ── ③ Bot 的回合凭证：自用模式下也只看得见勾的项目，只读 ─────────────────
@@ -179,6 +211,10 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   const search = await call("/api/search?q=zebra&type=tasks", "GET", AS_BOT);
   assert.deepEqual(search.list.map((hit) => hit.id), ["t-a"], `搜索只搜勾的项目：${search.text}`);
   assert.equal((await call(`/api/tasks/${bot.taskId}`, "GET", AS_BOT)).status, 200, "看得见自己的对话");
+  // 事件流同一份判据（自用模式下也收窄）。
+  const botActor: FilterActor = { kind: "agent", userId: null, role: "member", taskId: bot.taskId, name: "bot" };
+  assert.equal(await streams(botActor, "t-a"), true);
+  assert.equal(await streams(botActor, "t-b"), false, "没勾的项目的事件不推给 Bot");
 
   for (const [path, method, body] of [
     ["/api/tasks/t-a", "PATCH", { title: "改掉" }],
@@ -188,6 +224,9 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     ["/api/projects", "POST", { name: "x", repoPath: repoB }],
     [`/api/tasks/${bot.taskId}`, "PATCH", { title: "改自己" }],
     [`/api/bots/${bot.id}`, "PATCH", { name: "改自己" }],
+    // 服务端代跑的进程不在 Bot 的沙箱里：自己对话上的哨兵、托管服务也不行。
+    [`/api/tasks/${bot.taskId}/monitors`, "POST", { command: "touch x" }],
+    [`/api/tasks/${bot.taskId}/runtime/service`, "POST", { command: "touch x" }],
   ] as const) {
     const reply = await call(path, method, AS_BOT, body);
     assert.equal(reply.status, 403, `${method} ${path} 必须 403：${reply.text}`);
@@ -201,6 +240,11 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.notEqual(ownPause.body.error, BOT_READ_ONLY, `自己的检查点不该被只读闸拦：${ownPause.text}`);
   assert.notEqual((await call(`/api/bots/${bot.id}`, "GET", AS_BOT)).status, 200, "回合凭证不是主人本人");
   await endTurn(bot.taskId);
+
+  // 代跑的创建层自己也拒（CLI 钩子改道、以后新加的入口都走这里），在起进程之前。
+  const monitor = await startMonitor({ taskId: bot.taskId, command: "touch x" } as never);
+  assert.deepEqual(monitor, { ok: false, status: 409, error: BOT_SPAWN_REFUSAL });
+  await assert.rejects(startDevelopmentService(bot.taskId, { command: "touch x" }, async () => {}), new RegExp(BOT_SPAWN_REFUSAL.slice(0, 12)));
 }
 
 // ── ⑤ 回合：续聊结算、框架、沙箱参数 ──────────────────────────────────────
@@ -217,40 +261,53 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
 
   const fresh = await botTurnFrame((await botById(bot.id))!, "claude", true);
   assert.equal(fresh.confine.writeRoot, bot.homeDir);
-  assert.deepEqual(fresh.confine.protectedPaths.sort(), [repoA, repoB].sort(), "所有普通项目都拒写，不含家目录");
+  assert.deepEqual(fresh.confine.protectedPaths, [repoA], "看得见的项目拒写");
+  for (const path of [repoB, RUNS_DIR, UPLOADS_DIR]) {
+    assert.ok(fresh.confine.hiddenPaths.includes(path), `看不见的项目、运行记录、上传都拒读：${path}`);
+  }
+  assert.equal(fresh.confine.hiddenPaths.includes(bot.homeDir), false);
   assert.ok(fresh.brief.includes("小助手") && fresh.brief.includes("说话简短。") && fresh.brief.includes(bot.homeDir), fresh.brief);
   assert.ok(fresh.completion.includes("不需要调用 complete_task"));
   assert.equal((await botTurnFrame((await botById(bot.id))!, "codex", false)).brief, "", "续上的会话不再重发开场");
   await assert.rejects(botTurnFrame((await botById(bot.id))!, "gemini", true), new RegExp(BOT_AGENT_REFUSAL.slice(0, 10)));
 
-  const box = { writeRoot: "/home/me/.navi/bots/b1", protectedPaths: ["/repo/a/", "/home/me", "/home/me/.navi/bots/b1/inner", "~/x"] };
+  const box = {
+    writeRoot: "/home/me/.navi/bots/b1",
+    protectedPaths: ["/repo/a/", "/home/me/.navi/bots/b1/inner"],
+    hiddenPaths: ["/repo/b", "/home/me", "/repo/a/sub", "/data/runs"],
+  };
   const settings = confine.claudeConfinedSettings(box) as { permissions: { deny: string[]; defaultMode: string }; sandbox: Record<string, unknown> };
+  const deny = settings.permissions.deny;
   assert.equal(settings.permissions.defaultMode, "acceptEdits");
   assert.equal(settings.sandbox.enabled, true);
   assert.equal(settings.sandbox.allowUnsandboxedCommands, false, "不许出沙箱重跑");
-  assert.ok(settings.permissions.deny.includes("Edit(//repo/a/**)"), settings.permissions.deny.join());
-  assert.equal(settings.permissions.deny.some((rule) => rule.includes("/home/me/**") || rule.includes("inner")), false,
-    "包含家目录或在家目录里的路径不进拒写名单（否则家目录也写不成）");
+  for (const rule of ["Edit(//repo/a/**)", "Edit(//repo/b/**)", "Read(//repo/b/**)", "Read(//repo/a/sub/**)", "Read(//data/runs/**)"]) {
+    assert.ok(deny.includes(rule), `${rule}：${deny.join()}`);
+  }
+  assert.equal(deny.some((rule) => rule.includes("/home/me/**") || rule.includes("inner") || rule === "Read(//repo/a/**)"), false,
+    "家目录、看得见的项目和它们的上级都不进拒读 / 拒写（否则它们自己也读写不成了）");
   assert.deepEqual(confine.CLAUDE_CONFINED_ARGS, ["--permission-mode", "acceptEdits"]);
   assert.deepEqual(confine.claudeConfinedExtraArgs([
     "--dangerously-skip-permissions", "--settings", "{}", "--add-dir=/", "--setting-sources", "user", "--verbose",
   ]), ["--verbose"], "能把沙箱改回去的 profile 参数全摘掉");
-  const exec = confine.codexConfinedExecArgs();
-  for (const flag of ["workspace-write", 'approval_policy="never"', "sandbox_workspace_write.network_access=false",
-    "sandbox_workspace_write.exclude_slash_tmp=true", "sandbox_workspace_write.exclude_tmpdir_env_var=true"]) {
-    assert.ok(exec.includes(flag), `codex exec 要带 ${flag}`);
-  }
+
+  const table = { ":minimal": "read", "/": "read", "/repo/b": "none", "/repo/a/sub": "none", "/data/runs": "none", [box.writeRoot]: "write" };
+  assert.deepEqual(confine.codexBotFilesystem(box), table, "codex 配置档：根只读、家目录可写、看不见的 none");
+  const exec = confine.codexConfinedExecArgs(box);
+  assert.ok(exec.includes('approval_policy="never"') && exec.includes('default_permissions="navi_bot"'), exec.join(" "));
+  assert.ok(exec.some((arg) => arg.startsWith("permissions.navi_bot.filesystem={") && arg.includes('"/repo/b"="none"')), exec.join(" "));
+  assert.equal(exec.some((arg) => arg.includes("sandbox")), false, "不再传 --sandbox：会盖掉配置档");
   assert.deepEqual(confine.codexConfinedExtraArgs([
     "--yolo", "-s", "danger-full-access", "--sandbox=danger-full-access", "-a", "on-request", "--add-dir", "/",
     "-c", 'sandbox_mode="danger-full-access"', "--config=approval_policy=\"on-request\"",
     "-c", "sandbox_workspace_write.writable_roots=[\"/\"]", "-c", "profiles.x.sandbox_mode=\"danger-full-access\"",
-    "-p", "x", "--profile=x", "-c", "profile=x", "-c", "default_permissions=x", "-c", 'model="o3"', "--json",
+    "-p", "x", "--profile=x", "-c", "profile=x", "-c", "default_permissions=x", "-c", "permissions.x.filesystem={}",
+    "-c", 'model="o3"', "--json",
   ]), ["-c", 'model="o3"', "--json"], "codex 能放宽沙箱的参数与配置覆盖全摘掉，别的留着");
-  assert.equal(confine.codexThreadSandbox(box), "workspace-write");
-  assert.equal(confine.codexThreadSandbox(), "danger-full-access", "普通任务不变");
-  assert.deepEqual(confine.codexTurnSandboxPolicy(box), {
-    type: "workspaceWrite", writableRoots: [box.writeRoot], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true,
-  });
+  assert.deepEqual(confine.codexThreadSandbox(box), { config: { default_permissions: "navi_bot", permissions: { navi_bot: { filesystem: table } } } });
+  assert.deepEqual(confine.codexThreadSandbox(), { sandbox: "danger-full-access" }, "普通任务不变");
+  assert.deepEqual(confine.codexTurnSandboxPolicy(box), {}, "回合不传 sandboxPolicy，免得盖掉线程的配置档");
+  assert.deepEqual(confine.codexTurnSandboxPolicy(), { sandboxPolicy: { type: "dangerFullAccess" } });
 }
 
 // ── 改设置：换执行器下一轮生效；派活默认 ─────────────────────────────────
@@ -269,6 +326,24 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(patched.body.visibleProjectIds, null);
   assert.equal((await call(`/api/bots/${bot.id}`, "PATCH", {}, { executor: { agentType: "gemini" } })).status, 400);
   assert.equal((await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: "yes" })).status, 400);
+  assert.notEqual(patched.body.updatedAt, created.body.updatedAt);
+
+  // 暂停：自动唤醒按住（定时、等别的任务、哨兵结果、起跑前冻结闸），用户自己排着的那句照常送。
+  assert.deepEqual(await taskHoldOf({ id: bot.taskId }), { kind: "bot", botId: bot.id });
+  assert.equal((await freezeFacts(bot.taskId, true))?.source, "bot-pause");
+  assert.equal(botAutoWake({ mode: "queued" }), false);
+  assert.equal(botAutoWake({ mode: "scheduled" }), true);
+  assert.equal(botAutoWake({ mode: "after" }), true);
+  const conversationRow = (await db.select().from(tasks).where(eq(tasks.id, bot.taskId)))[0]!;
+  const verdictOf = async (mode: "queued" | "scheduled") => (await deliveryVerdictOf({
+    ...pendingMessageRow({ taskId: bot.taskId, text: "hi", mode, sendAt: new Date(Date.now() - 1000) }),
+    afterDone: false, afterEndedAt: null, afterWaitReason: null,
+  }, conversationRow, new Date())).verdict.action;
+  assert.equal(await verdictOf("scheduled"), "wait", "暂停时定时消息等着");
+  assert.equal(await verdictOf("queued"), "deliver", "用户自己排着的那句照常送");
+  await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: false });
+  assert.equal(await taskHoldOf({ id: bot.taskId }), null);
+  assert.equal(await verdictOf("scheduled"), "deliver", "恢复后照常送");
 
   const AS_BOT = await asBot(bot.taskId, "turn-bot-2");
   assert.deepEqual(ids(await call("/api/projects", "GET", AS_BOT)).sort(), ["p-a", "p-b"], "可见项目改成全部后当场生效");
@@ -302,8 +377,10 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal((await call(`/api/bots/${bot.id}`, "GET")).status, 404);
 }
 
-// ── ④ 多人模式：私有，可见项目以主人权限为上限 ────────────────────────────
+// ── ④ 多人模式：私有，可见项目以主人权限为上限；存量 Bot 跟着认领 ──────────
 {
+  const legacy = (await call("/api/bots", "POST", {}, { name: "转多人之前建的" })).body as { id: string; taskId: string };
+  assert.ok(legacy.id);
   const root = join(stage, "root");
   mkdirSync(join(root, "alice"), { recursive: true });
   mkdirSync(join(root, "bob"), { recursive: true });
@@ -314,6 +391,14 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   const AS_BOB = { authorization: `Bearer ${await store.resetUserKey(bob.id)}` };
   await visibility.addProjectMember({ projectId: "p-a", userId: alice.id, role: "member", addedBy: alice.id });
   await visibility.addProjectMember({ projectId: "p-b", userId: bob.id, role: "member", addedBy: bob.id });
+  const boss = await store.createUser({ name: "boss", role: "admin", dirName: "boss", gitName: "C", gitEmail: "c@x", createdBy: null });
+  const AS_BOSS = { authorization: `Bearer ${await store.resetUserKey(boss.id)}` };
+  await claimExistingDataFor(boss.id);
+  assert.deepEqual(ids(await call("/api/bots", "GET", AS_BOSS)), [legacy.id], "转多人时存量 Bot 归初始管理员");
+  assert.equal((await call(`/api/bots/${legacy.id}`, "GET", AS_BOSS)).status, 200);
+  const LEGACY = await asBot(legacy.taskId, "turn-legacy");
+  assert.deepEqual(ids(await call("/api/projects", "GET", LEGACY)).sort(), ["p-a", "p-b"], "主人是管理员：可见项目不设限");
+  await endTurn(legacy.taskId);
 
   // 勾了 alice 看不见的 p-b 也没用：上限是主人的权限。
   const made = await call("/api/bots", "POST", AS_ALICE, { name: "alice 的 Bot", visibleProjectIds: null });
@@ -338,6 +423,17 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     assert.equal(reply.status, 404, `${method} ${path} 对别人当不存在：${reply.text}`);
   }
   assert.ok(ids(await call("/api/tasks", "GET", AS_BOB)).every((id) => id !== mine.taskId));
+
+  // 实例管理员看得见一切普通项目，别人的 Bot 仍然私有：单条、批量、事件流同一份判据。
+  assert.equal((await call(`/api/tasks/${mine.taskId}`, "GET", AS_BOSS)).status, 404);
+  assert.deepEqual(await visibility.visibleTaskIds(
+    { kind: "user", userId: boss.id, role: "admin", name: "boss" }, [mine.taskId, "t-a"]), ["t-a"]);
+  const bodies = await call("/api/tasks/bodies", "POST", AS_BOSS, { taskIds: [mine.taskId, "t-a"] });
+  assert.deepEqual(bodies.list.map((row) => row.taskId), ["t-a"], bodies.text);
+  assert.equal((await call("/api/tasks/bodies", "POST", AS_ALICE, { taskIds: [mine.taskId] })).list.length, 1);
+  assert.equal(await streams({ kind: "user", userId: boss.id, role: "admin", name: "boss" }, mine.taskId), false, "别人 Bot 的事件不推给管理员");
+  assert.equal(await streams({ kind: "user", userId: boss.id, role: "admin", name: "boss" }, "t-a"), true);
+  assert.equal(await streams({ kind: "user", userId: alice.id, role: "member", name: "alice" }, mine.taskId), true, "主人收得到");
 }
 
 console.log("bots ok");

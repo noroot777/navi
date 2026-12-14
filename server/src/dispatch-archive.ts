@@ -19,7 +19,7 @@
 // team-admission.ts、task-archive-routes.ts）。
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Actor } from "./auth/context.js";
-import { visibleProjectIds } from "./auth/visibility.js";
+import { projectSieve } from "./auth/visibility.js";
 import { db } from "./db/index.js";
 import { tasks } from "./db/schema.js";
 import { dispatchTree } from "./dispatch-hold.js";
@@ -35,8 +35,9 @@ export function isDispatcher(row: { mode: string | null; parentId: string | null
 
 /** `actor` 看不见的项目（不给 actor = 服务端自己读，全看得见）。 */
 async function hiddenProject(actor: Actor | undefined): Promise<(projectId: string) => boolean> {
-  const visible = actor ? await visibleProjectIds(actor) : null;
-  return (projectId) => visible !== null && !visible.has(projectId);
+  if (!actor) return () => false;
+  const sees = await projectSieve(actor);
+  return (projectId) => !sees(projectId);
 }
 
 /**

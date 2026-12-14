@@ -91,7 +91,7 @@ export function mountBotRoutes(api: Hono): void {
       return c.json({ ...result.body, error }, result.status);
     }
     await db.delete(bots).where(eq(bots.id, row.id));
-    invalidateBotIndex();
+    await invalidateBotIndex();
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
     if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });
     return c.json({ deleted: true });

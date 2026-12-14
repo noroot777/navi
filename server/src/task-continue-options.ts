@@ -183,6 +183,8 @@ export type ContinueTaskOptions = {
    * 那不是被冻结的启动（说明见 turn-freeze.ts）。
    */
   freezeGuard?: FreezeGuard;
+  /** 这一轮是自动唤醒(pending-verdict.ts `botAutoWake`):落在 Bot 对话上时起跑前按冻结事实再认一次暂停。 */
+  autoWake?: boolean;
   /**
    * 「这一轮的输入**到底有没有进 agent 手里**」的回执回调 —— 在原话作为一个真人回合写进会话、
    * 并且问过协议层之后立刻调,不等这一轮跑完（`continueTask` 要等整轮结束才 resolve,那时早过了）。

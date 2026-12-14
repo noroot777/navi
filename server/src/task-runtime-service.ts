@@ -9,6 +9,7 @@ import { beginPreviewStart, endPreviewStart, startPreview, stopPreview, isPrevie
 import { alive, lastPreview, readAnyPreview } from "./preview-store.js";
 import { previewState } from "./preview-public.js";
 import { canConnect } from "./preview-probe.js";
+import { BOT_SPAWN_REFUSAL, botOfTask } from "./bot/registry.js";
 
 export function developmentService(taskId: string) {
   const record = readAnyPreview(taskId) ?? lastPreview(taskId);
@@ -36,6 +37,7 @@ export async function startDevelopmentService(
     throw new Error("请提供有效的服务启动命令（优先使用 $PORT 或项目支持的动态端口）");
   }
   if (input.name !== undefined && (typeof input.name !== "string" || input.name.length > 80)) throw new Error("服务名称不能超过 80 字");
+  if (await botOfTask(taskId)) throw new Error(BOT_SPAWN_REFUSAL);
   await beforeStart();
   const command = input.command.trim();
   const existing = readAnyPreview(taskId);

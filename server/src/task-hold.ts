@@ -1,11 +1,13 @@
 // 「这条任务现在被按住了吗」—— 自动起跑、续跑、投递之前都问这一句，答案只有这一份。
 //
-// 两种按住，哪个成立都算：
+// 三种按住，哪个成立都算：
 //   · 分组暂停（groups.paused）：整组停，团队的「停止全组」也是它；
 //   · 名下全部停下：上面某一条派活的任务（顺着 dispatched_by 往上，整条链）在「派出的任务」格头
 //     按了「全部停下」（tasks.dispatch_hold_at）。分组是好几条任务共用的，所以这一种不能借分组暂停
-//     来表达 —— 它只按住那一条名下的，同组里别处来的任务照常跑。
-// 两样互不相干：哪个都没按住，任务才跑。
+//     来表达 —— 它只按住那一条名下的，同组里别处来的任务照常跑；
+//   · Bot 暂停（bots.paused，docs/bots.md §7）：停的是定时和自动唤醒，用户自己在对话里说话照常
+//     （那条路不问这里；待发送消息里哪些算自动唤醒见 pending-verdict.ts `botAutoWake`）。
+// 三样互不相干：哪个都没按住，任务才跑。
 //
 // 认这个判定的入口（任何会让一条任务**自己**起跑或续跑的地方）：
 //   · 队列推进挑人、推进请求落库与重放（scheduler.ts advanceQueueAttempt、queue-advance-retry.ts）；
@@ -18,13 +20,15 @@
 // 用户自己点「运行 / 重试」不认（分组暂停一直如此：那是用户显式要它跑）。
 import { eq } from "drizzle-orm";
 import { db } from "./db/index.js";
-import { groups, tasks } from "./db/schema.js";
+import { bots, groups, tasks } from "./db/schema.js";
 
 /** 读得动 `select` 的都行：事务里与事务外同一份判定。 */
 export type HoldReader = Pick<typeof db, "select">;
 
 export type DispatchHold = { byTaskId: string; byTitle: string };
-export type TaskHold = { kind: "group"; groupId: string } | ({ kind: "dispatch" } & DispatchHold);
+export type TaskHold = { kind: "group"; groupId: string } | ({ kind: "dispatch" } & DispatchHold) | { kind: "bot"; botId: string };
+
+export const BOT_PAUSED_TEXT = "Bot 已暂停";
 
 /**
  * 顺着 dispatched_by 往上，第一条按了「全部停下」的（不含自己）。一直走到头，不设层数上限 —— 前端
@@ -51,6 +55,8 @@ export async function taskHoldOf(task: { id: string; groupId?: string | null }, 
     const group = (await reader.select({ paused: groups.paused }).from(groups).where(eq(groups.id, task.groupId))).at(0);
     if (group?.paused) return { kind: "group", groupId: task.groupId };
   }
+  const bot = (await reader.select({ id: bots.id, paused: bots.paused }).from(bots).where(eq(bots.taskId, task.id))).at(0);
+  if (bot?.paused) return { kind: "bot", botId: bot.id };
   const dispatch = await dispatchHoldOf(task.id, reader);
   return dispatch ? { kind: "dispatch", ...dispatch } : null;
 }
@@ -60,5 +66,5 @@ export function dispatchHoldText(hold: DispatchHold): string {
 }
 
 export function holdText(hold: TaskHold): string {
-  return hold.kind === "group" ? "所在分组已暂停" : dispatchHoldText(hold);
+  return hold.kind === "group" ? "所在分组已暂停" : hold.kind === "bot" ? BOT_PAUSED_TEXT : dispatchHoldText(hold);
 }

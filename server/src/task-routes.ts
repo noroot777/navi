@@ -9,7 +9,7 @@ import { PRESET_CONVERSION_CLOSED, TASK_MODES, createWorkflowMode, workflowModeM
 import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import type { Hono } from "hono";
 import { db } from "./db/index.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, withoutBotProjects } from "./bot/registry.js";
+import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, BOT_PROJECT_TASK_REFUSAL, botOfProject, botOfTask, withoutBotProjects } from "./bot/registry.js";
 import { queueItems, tasks } from "./db/schema.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { QueueJoinRefused, groupMoveRefusal, joinQueueOnCreate } from "./queue-membership-guard.js";
@@ -107,6 +107,8 @@ api.post("/tasks", async (c) => {
   if (!b.projectId || !(await canSeeProject(actorOf(c), b.projectId))) {
     return c.json({ error: "project not found", projectId: b.projectId }, 404);
   }
+  // 主人看得见自己 Bot 的隐藏项目，但那里只有对话这一条（共同写入层 createTasks 另有一道，这里早点给个 409）。
+  if (await botOfProject(b.projectId)) return c.json({ error: BOT_PROJECT_TASK_REFUSAL }, 409);
   // groupId 同样在请求体里,横切闸同样看不见它。只查了 projectId 是不够的:猜中一个
   // 别人项目的 groupId,就能把任务挂进那个分组,而 `runGroup` 只按 groupId 找任务
   // (第 2 轮审查 P1)。判据见 auth/visibility.ts「请求体里带来的资源 id」。
@@ -443,6 +445,10 @@ api.patch("/tasks/:id", async (c) => {
   if (b.status !== undefined) {
     const handedOff = handoffBlockReason(existing.handoff);
     if (handedOff) return c.json({ error: handedOff, handoff: true }, 409);
+  }
+  // Bot 的对话一直停在 done、每轮按续聊结算（bot/turn.ts）；手动改成 backlog / failed 会把下一轮变成一次要交卷的执行。
+  if ((b.status !== undefined || b.mode !== undefined) && await botOfTask(existing.id)) {
+    return c.json({ error: "这是 Bot 的对话，状态和模式由 Navi 管" }, 409);
   }
   if (
     b.pinnedAt !== undefined &&

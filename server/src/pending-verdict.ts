@@ -53,6 +53,8 @@ export type DeliveryTaskView = {
    * - `none` = 执行者自己挂的哨兵,照任务状态老规矩。
    */
   monitorSource?: MonitorSourceState;
+  /** 这条是自动唤醒(`botAutoWake`)、而任务是一个已暂停 Bot 的对话(bots.paused,持久事实)。 */
+  botPaused?: boolean;
 };
 export type DeliveryMessageView = {
   mode: string;
@@ -77,6 +79,14 @@ export type DeliveryVerdict =
 // 各写一份迟早漂移——真漂了的后果是一条定在明天的消息把预约审查挡一整天。
 // 排队消息唯一的例外是哨兵输出那一批的合并窗口:**放在这里**,每个领取入口(扫描、批次领取、
 // 投递判定)问的都是这一句,哪个触发源先到都绕不过它。
+/**
+ * 这条消息投递出去算不算「自动唤醒」(Bot 暂停要停的那种,docs/bots.md §7):定时的、等别的任务完成的、哨兵结果。
+ * 用户忙时排着的那句(queued)是他自己在对话里说话,照常送。
+ */
+export function botAutoWake(message: { mode: string; origin?: string | null }): boolean {
+  return message.mode !== "queued" || monitorIdFromOrigin(message.origin) !== null;
+}
+
 export function isDueForDelivery(message: DeliveryMessageView, at: Date): boolean {
   if (message.mode === "queued") return !message.mergeHoldUntil || new Date(message.mergeHoldUntil) <= at;
   if (message.mode === "after") return message.afterDone === true;
@@ -114,6 +124,8 @@ export function deliveryVerdict(
         : { action: "cancel", reason: "任务已经结束，这条哨兵事件不再唤醒它" };
   }
   if (!isDueForDelivery(message, at)) return { action: "wait" };
+  // Bot 暂停:自动唤醒等它恢复(不取消:恢复后照常送)。调用方只在 botAutoWake 的消息上填这一项。
+  if (task.botPaused) return { action: "wait" };
   // 常驻调度台(team)正在说话时也接得住,所以只有单任务需要等它闲下来。
   if (task.mode === "single" && (task.status === "running" || task.status === "queued"))
     return { action: "wait" };
@@ -173,6 +185,8 @@ export function deliveryOptions(m: Row) {
     // 失败后经扫描重投却按终态续聊启动,绕过整队守卫)。freezeGuard 让 spawn 前再核一次
     // 分组暂停/删除归档的持久事实 —— 自动投递离 spawn 很远,中途用户可能刚按下暂停。
     ...(m.execution ? { executionTurn: true, freezeGuard: true } : {}),
+    // 自动唤醒到起跑之间同样隔着一段 await:落在 Bot 对话上时起跑前再认一次暂停(orchestrator.ts)。
+    ...(botAutoWake(m) ? { autoWake: true } : {}),
     // 带来源的消息不是真人打的字(眼下只有哨兵事件)。标 byBackend 之后它在会话里显示
     // 成「系统代写的一回合」,而不是冒充用户说过这句话 —— 读端据此分开(见 orchestrator
     // 的 byBackend 注释)。它仍然占一个真实回合,因为 agent 确实要为它跑一轮。

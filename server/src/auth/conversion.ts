@@ -14,6 +14,7 @@ import { db } from "../db/index.js";
 import {
   acceptMemory,
   agents,
+  bots,
   llmProviders,
   notes,
   projects,
@@ -28,6 +29,7 @@ import {
   workflows,
 } from "../db/schema.js";
 import { claimExistingUploads } from "../uploads.js";
+import { invalidateBotIndex } from "../bot/registry.js";
 import { addProjectMember } from "./visibility.js";
 
 /** 转换前的盘点结果:向导要把这些逐条摆给用户看。 */
@@ -97,6 +99,10 @@ export async function claimExistingDataFor(userId: string): Promise<Record<strin
     db.update(projects).set({ ownerUserId: userId }).where(isNull(projects.ownerUserId)));
   await take("tasks", () =>
     db.update(tasks).set({ ownerUserId: userId }).where(isNull(tasks.ownerUserId)));
+  // Bot 跟它的隐藏项目、对话任务同一个主人（bot/routes.ts 按主人精确匹配，bot/scope.ts 按主人裁可见项目）。
+  await take("bots", () =>
+    db.update(bots).set({ ownerUserId: userId }).where(isNull(bots.ownerUserId)));
+  await invalidateBotIndex();
   await take("notes", () =>
     db.update(notes).set({ ownerUserId: userId }).where(isNull(notes.ownerUserId)));
   // 任务备忘跟随手记同一条轴:它是私有的个人批注,存量那几条也归初始管理员。
@@ -153,7 +159,8 @@ export async function unownedRowCount(): Promise<number> {
       (SELECT COUNT(*) FROM projects WHERE owner_user_id IS NULL)
       + (SELECT COUNT(*) FROM tasks WHERE owner_user_id IS NULL)
       + (SELECT COUNT(*) FROM notes WHERE owner_user_id IS NULL)
-      + (SELECT COUNT(*) FROM task_memos WHERE owner_user_id IS NULL) AS n
+      + (SELECT COUNT(*) FROM task_memos WHERE owner_user_id IS NULL)
+      + (SELECT COUNT(*) FROM bots WHERE owner_user_id IS NULL) AS n
   `);
   return rows.at(0)?.n ?? 0;
 }

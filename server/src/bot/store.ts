@@ -87,7 +87,7 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
       id: botId, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false,
       projectId, taskId, homeDir, createdAt: at, updatedAt: at,
     });
-    invalidateBotIndex();
+    await invalidateBotIndex();
     await createTasks([{
       id: taskId, projectId, title: name, body: "", mode: "single", workflowMode: "free",
       // 对话一直停在 done：每一轮都是续聊（bot/turn.ts）。
@@ -99,9 +99,11 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
       createdAt: at, updatedAt: at, endedAt: at,
     }]);
   } catch (error) {
+    // createTasks 落库之后的读回、广播也可能抛：那时任务已经在了，一起撤掉（缓存里还留着 Bot，按 projectId 级联不到它）。
+    await db.delete(tasks).where(eq(tasks.id, taskId));
     await db.delete(bots).where(eq(bots.id, botId));
     await db.delete(projects).where(eq(projects.id, projectId));
-    invalidateBotIndex();
+    await invalidateBotIndex();
     rmSync(homeDir, { recursive: true, force: true });
     throw error;
   }
@@ -136,13 +138,14 @@ export async function updateBot(actor: Actor, row: BotRow, input: BotPatchInput)
     }
   }
   const at = now();
-  if (Object.keys(patch).length) {
+  // 执行器、派活默认住在对话任务上，改了也算改了这个 Bot：更新时间一起动。
+  if (Object.keys(patch).length || Object.keys(taskPatch).length) {
     await db.update(bots).set({ ...patch, updatedAt: at }).where(eq(bots.id, row.id));
     if (patch.name) await db.update(projects).set({ name: patch.name }).where(eq(projects.id, row.projectId));
   }
   if (patch.name) taskPatch.title = patch.name;
   if (Object.keys(taskPatch).length) await db.update(tasks).set({ ...taskPatch, updatedAt: at }).where(eq(tasks.id, row.taskId));
-  invalidateBotIndex();
+  await invalidateBotIndex();
   if (Object.keys(taskPatch).length) await publishTaskUpdated(row.taskId);
   return (await db.select().from(bots).where(eq(bots.id, row.id)))[0]!;
 }

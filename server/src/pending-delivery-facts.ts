@@ -10,7 +10,8 @@ import { groups, scheduledMessages, taskPrerequisiteLaunches, taskPrerequisites,
 import { monitorIdFromOrigin } from "@navi/shared/monitor";
 import { monitorEventSourceState } from "./monitor-session.js";
 import { withAfterGates, type AfterGate } from "./pending-after.js";
-import { deliveryVerdict, pendingExecutionIntent, type DeliveryVerdict } from "./pending-verdict.js";
+import { botAutoWake, deliveryVerdict, pendingExecutionIntent, type DeliveryVerdict } from "./pending-verdict.js";
+import { botOfTask } from "./bot/registry.js";
 import { queueBlockerDetails, type QueueBlocker } from "./queues.js";
 import { reviewDeliveryBlocked, reviewDeliveryFrom } from "./review-ownership.js";
 import { dispatchHoldOf, type DispatchHold } from "./task-hold.js";
@@ -72,8 +73,9 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
     ? await monitorEventSourceState(m.origin)
     : undefined;
   const reviewBlocked = await reviewDeliveryBlocked(reviewDeliveryFrom(m), m.taskId);
+  const botPaused = t != null && botAutoWake(m) && !!(await botOfTask(t.id))?.paused;
   const prerequisiteWait = needQueueCheck ? await awaitingPrerequisites(m.taskId) : false;
-  const judged = deliveryVerdict(m, t ? { ...t, queueBlocked, groupPaused, dispatchHeld: !!dispatchHold, monitorSource, reviewBlocked,
+  const judged = deliveryVerdict(m, t ? { ...t, queueBlocked, groupPaused, dispatchHeld: !!dispatchHold, monitorSource, reviewBlocked, botPaused,
     reviewUncertain: t.waitOwnership?.start?.phase === "uncertain" } : null, at);
   // 讨论只挡「送」：取消（任务没了、来源失效）照旧当场取消。托盘的等待说明也要它（任务在跑时同样在等讨论）。
   const discussing = t?.mode === "single" && await discussionHolds(m.taskId);

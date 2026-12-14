@@ -13,23 +13,49 @@ export type BotRow = typeof bots.$inferSelect;
 export const BOT_AGENT_TYPES: readonly AgentType[] = ["claude", "codex"];
 export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude 或 codex：只读沙箱只在这两个执行器上接好了。";
 
-let index: Promise<{ byProject: Map<string, BotRow>; byTask: Map<string, BotRow>; byId: Map<string, BotRow> }> | null = null;
+/**
+ * 服务端代跑（哨兵、托管服务）不在执行器沙箱里，Bot 的只读管不到那些进程：在创建层一律拒掉。
+ * 哨兵由 monitor-create.ts `startMonitor`、托管服务由 task-runtime-service.ts `startDevelopmentService` 判。
+ */
+export const BOT_SPAWN_REFUSAL = "Bot 不能让 Navi 代跑命令（哨兵、托管服务）：那些进程不在 Bot 的只读沙箱里。要跑命令就在自己的回合里跑，或者派一条任务。";
+
+/** Bot 的隐藏项目里只有对话那一条任务（bot/store.ts）。task-store.ts `createTasks` 在共同写入层守着。 */
+export const BOT_PROJECT_TASK_REFUSAL = "这是 Bot 的隐藏项目，里面只有它的对话，不能另建任务。";
+
+type BotIndex = { byProject: Map<string, BotRow>; byTask: Map<string, BotRow>; byId: Map<string, BotRow> };
+
+let index: Promise<BotIndex> | null = null;
+/** 最近一次读到的那份，给只能同步判的地方用（SSE 过滤，auth/event-filter.ts）。 */
+let snapshot: BotIndex | null = null;
 
 function load() {
-  index ??= db.select().from(bots).then((rows) => ({
-    byProject: new Map(rows.map((row) => [row.projectId, row] as const)),
-    byTask: new Map(rows.map((row) => [row.taskId, row] as const)),
-    byId: new Map(rows.map((row) => [row.id, row] as const)),
-  })).catch((error) => {
+  index ??= db.select().from(bots).then((rows) => {
+    snapshot = {
+      byProject: new Map(rows.map((row) => [row.projectId, row] as const)),
+      byTask: new Map(rows.map((row) => [row.taskId, row] as const)),
+      byId: new Map(rows.map((row) => [row.id, row] as const)),
+    };
+    return snapshot;
+  }).catch((error) => {
     index = null;
     throw error;
   });
   return index;
 }
 
-/** Bot 行有增删改之后调。 */
-export function invalidateBotIndex(): void {
+/** Bot 行有增删改之后调。当场重读：同步快照得在这个 Bot 的头一条事件广播之前就认得它，写的一方 await 它。 */
+export async function invalidateBotIndex(): Promise<void> {
   index = null;
+  await load();
+}
+
+/** 同步版：快照里有就给。调用方先 await 过任何一个异步查询（快照就绪）再用。 */
+export function botOfTaskNow(taskId: string): BotRow | null {
+  return snapshot?.byTask.get(taskId) ?? null;
+}
+
+export function botOfProjectNow(projectId: string): BotRow | null {
+  return snapshot?.byProject.get(projectId) ?? null;
 }
 
 export async function botById(id: string): Promise<BotRow | null> {
