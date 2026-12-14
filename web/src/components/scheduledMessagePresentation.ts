@@ -75,6 +75,8 @@ export function scheduledMessageNeedsAttention(message: ScheduledMessage): boole
  * 的东西、旧服务端没带)就空着,不拿「等待当前一轮结束」顶上。
  */
 export function scheduledMessageWhen(message: ScheduledMessage, tasks?: TaskListItem[]): { text: string | null; stuck: boolean } {
+  // Bot 暂停时定时 / 等前置的那几条到点了也不发：写时刻或前置会让人以为它该发了却没发。
+  if (message.wait?.kind === "botPaused") return { text: scheduledWaitText(message.wait), stuck: false };
   if (message.mode === "timed") return { text: `${formatInstant(message.sendAt)} 发`, stuck: false };
   if (message.mode === "after") {
     const after = sendAfterState(tasks ? tasks.find((task) => task.id === message.afterTaskId)

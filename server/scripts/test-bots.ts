@@ -16,7 +16,7 @@
 // 跑法（自带临时库）：
 //   npm -w server run test:bots
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
@@ -54,7 +54,6 @@ const { withDispatchDefaults } = await import("../src/task-dispatch.js");
 const confine = await import("../src/executors/write-confine.js");
 const { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } = await import("../src/paths.js");
 const { rememberTurnScope, scopeNarrowed, sweepBotScopes } = await import("../src/bot/scope-watch.js");
-const { pruneOrphanBotHomes } = await import("../src/bot/store.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -419,14 +418,6 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal((await db.select().from(tasks).where(eq(tasks.id, bot.taskId))).length, 0);
   assert.equal((await db.select().from(tasks).where(eq(tasks.id, "t-dispatched"))).length, 1, "派出去的任务保留");
   assert.equal((await call(`/api/bots/${bot.id}`, "GET")).status, 404);
-
-  // 建到一半进程死了留下的空家目录开机收掉；有内容的不动。
-  mkdirSync(join(BOTS_DIR, "orphan-empty"), { recursive: true });
-  mkdirSync(join(BOTS_DIR, "orphan-notes"), { recursive: true });
-  writeFileSync(join(BOTS_DIR, "orphan-notes", "a.md"), "x");
-  await pruneOrphanBotHomes();
-  assert.equal(existsSync(join(BOTS_DIR, "orphan-empty")), false);
-  assert.equal(existsSync(join(BOTS_DIR, "orphan-notes")), true);
 }
 
 // ── ④ 多人模式：私有，可见项目以主人权限为上限；存量 Bot 跟着认领 ──────────

@@ -17,6 +17,7 @@ export function registerProjectTools(server: McpServer): void {
     "list_projects",
     {
       title: "列出项目",
+      annotations: { readOnlyHint: true },
       description: "列出你看得见的项目：id、名字、仓库路径（可直接读里面的文件）。Bot 看见的是它设置里允许的那些项目。",
       inputSchema: {},
     },
@@ -35,6 +36,7 @@ export function registerProjectTools(server: McpServer): void {
     "search_tasks",
     {
       title: "搜索任务",
+      annotations: { readOnlyHint: true },
       description: "按关键词在你看得见的项目里搜任务（标题、正文、会话记录都搜）。空格分隔 = 同时包含，| = 任一，\"…\" = 短语。"
         + "返回 taskId、标题、状态、所在项目和命中片段；要看全文用 get_task / read_task_transcript。",
       inputSchema: {

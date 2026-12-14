@@ -174,6 +174,7 @@ server.registerTool(
   "read_task_transcript",
   {
     title: "读某条任务的对话",
+    annotations: { readOnlyHint: true },
     description:
       "读**另一条任务**(或自己)已经说过的话:用户的指令、agent 的回复、系统的结算说明,按时间顺序拼成一份可读的对话,跟界面上看到的是同一份语料。" +
       "拿到一个任务 id、想知道「它当时得出了什么结论/做过什么」时用这个——别去翻 ~/.claude/projects 或 codex 的 rollout 文件,那条路只对单一执行器成立。" +

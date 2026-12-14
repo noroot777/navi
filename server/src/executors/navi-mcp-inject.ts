@@ -124,6 +124,10 @@ export function claudeNaviMcpInjection(
  * 只写名字，令牌值不进 argv。回合指纹写进 `env`，用户登记里同名的写死值压不过它。TOML 基本
  * 字符串与 JSON 字符串的转义规则在这里用得到的部分一致（`\\`、`\"`、`\uXXXX`），Windows 路径里
  * 的反斜杠因此成对。
+ *
+ * `default_tools_approval_mode="approve"`：回合一律 approval_policy=never，没人能点审批。不受限的回合
+ * codex 自己放行，只读沙箱（Bot）下它要审批、被 never 直接拒成「requires approval」，连 list_projects、
+ * complete_task 都调不了。navi 的工具在服务端按回合身份把关（Bot 只放行读和收尾那几个），这里不再二审。
  */
 export function codexNaviMcpArgs(env: SpawnEnv, entry: NaviMcpEntry = naviMcpEntry()): string[] {
   const str = (s: string) => JSON.stringify(s);
@@ -138,6 +142,7 @@ export function codexNaviMcpArgs(env: SpawnEnv, entry: NaviMcpEntry = naviMcpEnt
     `args=[${entry.args.map(str).join(",")}]`,
     `env={${vars}}`,
     "enabled=true",
+    'default_tools_approval_mode="approve"',
     ...(passVars.length ? [`env_vars=[${passVars.map(str).join(",")}]`] : []),
   ];
   return ["-c", `mcp_servers.${NAVI_MCP_SERVER_NAME}={${fields.join(",")}}`];

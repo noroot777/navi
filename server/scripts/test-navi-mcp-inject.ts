@@ -197,7 +197,7 @@ process.stdin.on("end", () => process.exit(0));
     assert.equal(value, `mcp_servers.${NAME}={command="C:\\\\Program Files\\\\nodejs\\\\node.exe",`
       + 'args=["D:\\\\ai_workspace\\\\ash\\\\mcp\\\\dist\\\\index.js"],'
       + `env={NAVI_URL="http://127.0.0.1:4317",${NAVI_TURN_FINGERPRINT_ENV}="${fingerprint}"},`
-      + `enabled=true,env_vars=["${NAVI_TURN_IDENTITY_ENV.taskId}","${NAVI_TURN_IDENTITY_ENV.turnToken}"]}`);
+      + `enabled=true,default_tools_approval_mode="approve",env_vars=["${NAVI_TURN_IDENTITY_ENV.taskId}","${NAVI_TURN_IDENTITY_ENV.turnToken}"]}`);
     assert.ok(!value!.includes("turn-1"), "令牌值不进 argv,进的只是它的单向摘要");
     assert.ok(!codexNaviMcpArgs({}, winEntry)[1]!.includes("env_vars"), "没有回合身份(非任务回合)就不写 env_vars");
     process.env.NAVI_LEGACY_TEAM_AND_DUET = "1";

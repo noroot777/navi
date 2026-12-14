@@ -175,6 +175,7 @@ server.registerTool(
   "get_task",
   {
     title: "查看任务",
+    annotations: { readOnlyHint: true },
     description: "按 id 取单个任务的完整信息(含 status、queueId、queuePosition、prerequisites)。",
     inputSchema: { taskId: z.string() },
   },
