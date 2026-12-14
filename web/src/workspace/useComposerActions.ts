@@ -12,7 +12,7 @@ type Tasks = ReturnType<typeof useTasks>;
 
 // 新建面板交回来的那几件事：建好了（插进列表、选中、随手记回链）、入队波及的成员快照、带进来的种子用完摘掉、
 // 面板里新建分组。从 WorkspaceShell 拆出来，只是因为它们是一组、而壳已经很长了。
-export function useComposerActions({ setTasks, confirmedDeleteIds, setComposer, setTaskId, setRemoteSelection, scopeKind, currentProject, setGroups, notify }: {
+export function useComposerActions({ setTasks, confirmedDeleteIds, setComposer, setTaskId, setRemoteSelection, scopeKind, currentProject, writeGroups, notify }: {
   setTasks: Tasks["setTasks"];
   confirmedDeleteIds: Tasks["confirmedDeleteIds"];
   setComposer: Dispatch<SetStateAction<ComposerState | null>>;
@@ -20,7 +20,8 @@ export function useComposerActions({ setTasks, confirmedDeleteIds, setComposer, 
   setRemoteSelection: (selection: { task: TaskListItem; target: HandoffTarget } | null) => void;
   scopeKind: TaskScopeKind;
   currentProject: ProjectView | null;
-  setGroups: Dispatch<SetStateAction<Group[]>>;
+  /** 写分组快照（useProjectGroups）：不是当前项目的写入会被扔掉。 */
+  writeGroups: (projectId: string, update: (rows: Group[]) => Group[]) => void;
   notify: (message: string) => void;
 }) {
   // 入队响应带回的全体成员快照走同一条合并路径:每份都按 updatedAt 与本地行裁决,
@@ -61,11 +62,13 @@ export function useComposerActions({ setTasks, confirmedDeleteIds, setComposer, 
   );
   const createComposerGroup = async (name: string, mode: GroupMode): Promise<Group> => {
     if (!currentProject) throw new Error("先选择一个项目");
-    const created = await api.createGroup({ projectId: currentProject.id, name, mode });
+    const projectId = currentProject.id;
+    const created = await api.createGroup({ projectId, name, mode });
     try {
-      setGroups(await api.groups(currentProject.id));
+      const rows = await api.groups(projectId);
+      writeGroups(projectId, () => rows);
     } catch {
-      setGroups((current) => current.some((group) => group.id === created.id) ? current : [...current, created]);
+      writeGroups(projectId, (current) => current.some((group) => group.id === created.id) ? current : [...current, created]);
       notify("分组已创建，但分组列表刷新失败");
     }
     return created;

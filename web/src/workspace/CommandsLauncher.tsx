@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { ArrowsClockwise, CircleNotch, HandPalm, Play, Scroll, Square } from "@phosphor-icons/react";
 import type { ProjectView } from "@navi/shared";
 import { parseCommandPlaceholders, SERVICE_COMMAND_ID } from "@navi/shared/project-commands";
 import { api, type TerminalSessionInfo } from "../lib/api.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
+import { claimAction, type ActionToken } from "../lib/latestInteraction.ts";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
 import { CommandArgsDialog } from "./CommandArgsDialog.tsx";
 import { LaunchAbandonDialog } from "./LaunchAbandonDialog.tsx";
@@ -41,6 +43,8 @@ import {
 // (canUseTerminal),后端 403 兜底。
 
 const POLL_MS = 15_000;
+
+const portalIf = (portal: boolean, node: ReactNode) => portal ? createPortal(node, document.body) : node;
 
 /** 会话事实自带「这是哪个项目的」,读的那一侧才认得出晚到的旧事实(见 refresh)。 */
 type SessionFact = { projectId: string | null; sessions: TerminalSessionInfo[] };
@@ -102,8 +106,13 @@ export function CommandsLauncher({
   /** 递增序号,变一次 = 快捷键 G C 按了一下:开合常用命令弹层。0 = 还没按过。 */
   openSignal?: number;
   /** 打开终端抽屉并聚焦这条命令会话的 tab。 */
-  onOpenCommandLog: (session: TerminalSessionInfo) => void;
-  onManageCommands: () => void;
+  /**
+   * 打开终端抽屉并聚焦这条命令会话的 tab。会话自带项目，intent 是用户点下去那一刻领的号：单栏里弹层
+   * 可以是别的项目的，工作区据此判断「这是用户刚要看的」（换过去再开）还是「迟到的回执」（不许改当前项目）。
+   */
+  onOpenCommandLog: (session: TerminalSessionInfo, intent: ActionToken) => void;
+  /** 「管理常用命令…」：去的是这个弹层所说的项目的设置，不是工作区的当前项目。 */
+  onManageCommands: (projectId: string) => void;
   notify: (message: string) => void;
 }) {
   const [fact, setFact] = useState<SessionFact>(NO_FACT);
@@ -123,7 +132,8 @@ export function CommandsLauncher({
   const trigger = useRef<HTMLButtonElement>(null);
   // 挂载时把当前信号记成基准:只有**挂载之后**再按的 G C 才算数。
   const seenSignal = useRef(openSignal ?? 0);
-  useDismissable({ enabled: open, containerRef: root, onClose: () => setOpen(false), restoreFocusRef: trigger });
+  // 脱离文档流时弹层 portal 到 body（fixed 逃不出祖先的 isolation 层叠，会被主区盖住），点在弹层里才不算点外面。
+  useDismissable({ enabled: open, containerRef: (floating ? pop : root) as RefObject<HTMLElement | null>, onClose: () => setOpen(false), restoreFocusRef: trigger });
 
   // 只问当前项目,拿回来再按项目和「是不是常用命令」筛一道:交互 shell(commandId 为 null)
   // 不是常用命令,别让它点亮这颗 ▶;projectId 那道是口径的兜底 —— 这颗按钮只说本项目的事。
@@ -213,6 +223,7 @@ export function CommandsLauncher({
 
   const act = (target: CommandTarget, action: "start" | "stop" | "restart", values: Record<string, string> = {}) => {
     const key = `${target.projectId}:${target.commandId}`;
+    const intent = claimAction();
     setBusy(key);
     const call: Promise<{ session?: TerminalSessionInfo; stopped?: boolean; notice?: string }> = action === "start"
       ? api.startProjectCommand(target.projectId, target.commandId, values)
@@ -230,7 +241,7 @@ export function CommandsLauncher({
         // stop 没有新现场,留在弹层。
         if (action !== "stop" && result.session) {
           setOpen(false);
-          onOpenCommandLog(result.session);
+          onOpenCommandLog(result.session, intent);
         }
       })
       .catch((error) => notify(error instanceof Error ? error.message : `${target.name} 操作失败`))
@@ -267,7 +278,7 @@ export function CommandsLauncher({
         <Play size={13} weight="fill" aria-hidden="true" />
         {crashed && <span className="cmd-launcher__crash" role="img" aria-label="有命令异常退出" />}
       </button>
-      {open && (
+      {open && portalIf(floating, (
         <div className="cmd-pop" role="dialog" aria-label="常用命令" ref={pop} style={floating ? placed ?? { position: "fixed", visibility: "hidden" } : undefined}>
           {currentProject && (
             <header className="cmd-pop__head">
@@ -284,7 +295,7 @@ export function CommandsLauncher({
                         type="button"
                         className="cmd-pop__svc-btn"
                         aria-label={serviceOpen ? "查看启动日志" : "查看上次启动的日志"}
-                        onClick={() => { setOpen(false); onOpenCommandLog(serviceSession); }}
+                        onClick={() => { setOpen(false); onOpenCommandLog(serviceSession, claimAction()); }}
                       ><Scroll size={14} /></button>
                     )}
                     {serviceOpen ? (
@@ -347,7 +358,7 @@ export function CommandsLauncher({
                       <div className="cmd-pop__row-actions">
                         {busy === key ? <CircleNotch size={13} className="is-spinning" aria-label="执行中" /> : running ? (
                           <>
-                            <button type="button" onClick={() => { setOpen(false); onOpenCommandLog(running); }} aria-label={`查看 ${row.name} 日志`}><Scroll size={13} />日志</button>
+                            <button type="button" onClick={() => { setOpen(false); onOpenCommandLog(running, claimAction()); }} aria-label={`查看 ${row.name} 日志`}><Scroll size={13} />日志</button>
                             <button type="button" onClick={() => requestRun(row, "restart", row.command)} aria-label={`重启 ${row.name}`}><ArrowsClockwise size={13} />重启</button>
                             <button type="button" className="is-danger" onClick={() => act(row, "stop")} aria-label={`停止 ${row.name}`}><Square size={12} weight="fill" />停止</button>
                             {needsHandoff(running) && (
@@ -356,7 +367,7 @@ export function CommandsLauncher({
                           </>
                         ) : (
                           <>
-                            {row.session && <button type="button" onClick={() => { setOpen(false); onOpenCommandLog(row.session!); }} aria-label={`查看 ${row.name} 退出日志`}><Scroll size={13} />日志</button>}
+                            {row.session && <button type="button" onClick={() => { setOpen(false); onOpenCommandLog(row.session!, claimAction()); }} aria-label={`查看 ${row.name} 退出日志`}><Scroll size={13} />日志</button>}
                             <button type="button" className="is-primary" onClick={() => requestRun(row, "start", row.command)} aria-label={`执行 ${row.name}`}><Play size={12} weight="fill" />执行</button>
                             {row.session && needsHandoff(row.session) && (
                               <button type="button" onClick={() => setHandoff(row)} aria-label={`${row.name} 上次停止没能确认停净：我自己处理`}><HandPalm size={13} />我自己处理…</button>
@@ -372,14 +383,14 @@ export function CommandsLauncher({
           </div>
           {currentProject && currentProject.myRole === "admin" && (
             <div className="cmd-pop__foot">
-              <button type="button" className="cmd-pop__manage" onClick={() => { setOpen(false); onManageCommands(); }}>
+              <button type="button" className="cmd-pop__manage" onClick={() => { setOpen(false); onManageCommands(currentProject.id); }}>
                 管理常用命令…
               </button>
               <kbd aria-label={`快捷键 ${COMMANDS_SHORTCUT_LABEL}`}>{COMMANDS_SHORTCUT_LABEL}</kbd>
             </div>
           )}
         </div>
-      )}
+      ))}
 
       {handoff && (
         <LaunchAbandonDialog

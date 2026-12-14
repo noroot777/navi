@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import { CaretRight, GearSix, Play, Plus } from "@phosphor-icons/react";
 import { BotAvatar } from "../bot/BotAvatar.tsx";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import type { TerminalSessionInfo } from "../lib/api.ts";
+import type { ActionToken } from "../lib/latestInteraction.ts";
 import { CommandsLauncher } from "./CommandsLauncher.tsx";
 import { SETTINGS_SHORTCUT_LABEL } from "./goChord.ts";
 import type { OutboundBar } from "./OutboundStatusBar.tsx";
@@ -24,8 +25,9 @@ export type SidebarCommands = {
   canUseTerminal: boolean;
   /** 递增序号，变一次 = 快捷键 G C 按了一下。 */
   openSignal: number;
-  onOpenCommandLog: (session: TerminalSessionInfo) => void;
-  onManageCommands: () => void;
+  /** 会话和「管理」都带着它是哪个项目的（单栏里弹层可以不是当前项目的，见 useCommandsWiring）。 */
+  onOpenCommandLog: (session: TerminalSessionInfo, intent: ActionToken) => void;
+  onManageCommands: (projectId: string) => void;
 };
 
 const FOLDS_STORAGE_KEY = "navi:sidebar-single:folded";
@@ -50,13 +52,19 @@ function useSectionFolds() {
       // 存不下就只在这一次里记得。
     }
   }, [folded]);
+  const unfold = useCallback((section: Section) => setFolded((current) => {
+    if (!current.has(section)) return current;
+    const next = new Set(current);
+    next.delete(section);
+    return next;
+  }), []);
   const toggle = (section: Section) => setFolded((current) => {
     const next = new Set(current);
     if (next.has(section)) next.delete(section);
     else next.add(section);
     return next;
   });
-  return { folded, toggle };
+  return { folded, toggle, unfold };
 }
 
 // 一节的头：名字 + 折叠箭头，右端那颗 + 指到这一行才出。收起时里面有 Bot 在干活，名字后面留一颗会动的点。
@@ -106,7 +114,8 @@ function BotCell({ bot, on, busy, onClick }: { bot: BotView; on: boolean; busy: 
 // 常用命令 ▶ 挂在项目那一行上。真正的启动器（会按项目轮询会话）同一时刻只挂一个：默认是当前项目的
 // （它在跑时那颗 ▶ 常亮，G C 开合的也是它）；点了别的项目那颗才把那个项目的挂上来、当场打开。
 // 「一挂上就开着」只给挂上的那一下：挂好之后就摘掉，免得之后收起再展开「项目」那一节、重新挂上时又自己弹出来。
-function useRowLauncher(currentProjectId: string | null, openSignal: number) {
+// 「项目」整节收着时项目行都不在，G C 就把那一节展开、挂上当前项目的并开着 —— 按下去不能没反应。
+function useRowLauncher(currentProjectId: string | null, openSignal: number, projectsFolded: boolean, unfoldProjects: () => void) {
   const [picked, setPicked] = useState<string | null>(null);
   const [openFor, setOpenFor] = useState<string | null>(null);
   useEffect(() => { if (openFor) setOpenFor(null); }, [openFor]);
@@ -116,8 +125,9 @@ function useRowLauncher(currentProjectId: string | null, openSignal: number) {
     if (openSignal === seen.current) return;
     seen.current = openSignal;
     // G C 说的是当前项目：挂着的是别的项目时换回来，并且一挂上就开着。
-    if (picked && picked !== currentProjectId) { setPicked(null); setOpenFor(currentProjectId); }
-  }, [currentProjectId, openSignal, picked]);
+    if (projectsFolded) unfoldProjects();
+    if (projectsFolded || (picked && picked !== currentProjectId)) { setPicked(null); setOpenFor(currentProjectId); }
+  }, [currentProjectId, openSignal, picked, projectsFolded, unfoldProjects]);
   return {
     mountedFor: picked ?? currentProjectId,
     openFor,
@@ -190,7 +200,8 @@ export function SingleSidebarList({
   onCreateIn: (projectId: string) => void;
   commands: SidebarCommands;
 }) {
-  const { folded, toggle } = useSectionFolds();
+  const { folded, toggle, unfold } = useSectionFolds();
+  const unfoldProjects = useCallback(() => unfold("projects"), [unfold]);
   const busy = useMemo(() => busyBots(bots, tasks), [bots, tasks]);
   // 项目组头按住上下拖调先后，跟窄栏上拖项目方块写的是同一份个人顺序。
   const scroller = useRef<HTMLElement | null>(null);
@@ -201,7 +212,7 @@ export function SingleSidebarList({
     return reorder.order.flatMap((id) => byId.get(id) ?? []);
   }, [projects, reorder.order]);
   const currentProjectId = currentProject?.id ?? null;
-  const launcher = useRowLauncher(currentProjectId, commands.openSignal);
+  const launcher = useRowLauncher(currentProjectId, commands.openSignal, folded.has("projects"), unfoldProjects);
 
   const projectHead: ProjectHead = ({ project, collapsed, onToggle }) => (
     <ProjectGroupHead
