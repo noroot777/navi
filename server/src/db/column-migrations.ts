@@ -444,4 +444,6 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE tasks ADD COLUMN failed_at TEXT",
   // 这个项目是哪个 Bot 的隐藏项目(见 db/schema.ts 同名列)。存量行 NULL = 普通项目。
   "ALTER TABLE projects ADD COLUMN bot_id TEXT",
+  // 到点送进会话的那句话(见 db/schema-schedules.ts 同名列)。存量行 NULL = 到点重跑任务。
+  "ALTER TABLE schedules ADD COLUMN message TEXT",
 ];

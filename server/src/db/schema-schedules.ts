@@ -17,6 +17,9 @@ export const schedules = sqliteTable("schedules", {
   // 建这条日程的人。到点派出去的任务按它继承 ownerUserId(§八 三条继承规则之二),
   // 停用该用户时他建的日程一并暂停(§五)。
   ownerUserId: text("owner_user_id"),
+  // 非空 = 到点不重跑任务，而是把这句话作为一条待发送消息送进任务原来的会话。眼下只有 Bot 的定时是这种
+  // （bot/schedules.ts，一个 Bot 可以有多条）；「一个任务一条重跑」那套接口只认这一列为空的行。
+  message: text("message"),
   createdAt: text("created_at").notNull(),
 });
 

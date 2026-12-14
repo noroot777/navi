@@ -38,8 +38,10 @@ export const NAVI_MCP_TOOLS = [
   "complete_task",
   "create_group",
   "create_queue",
+  "create_schedule",
   "create_task_chain",
   "debate_reply",
+  "delete_schedule",
   "dispatch",
   "dispatch_task",
   "dispute_review",
@@ -48,6 +50,7 @@ export const NAVI_MCP_TOOLS = [
   "list_groups",
   "list_monitors",
   "list_projects",
+  "list_schedules",
   "list_tasks",
   "move_to_worktree",
   "patch_task",
@@ -57,6 +60,7 @@ export const NAVI_MCP_TOOLS = [
   "queue_reorder",
   "read_bot_ledger",
   "read_task_transcript",
+  "read_work_retro",
   "report_stage",
   "requeue_task",
   "resolve_group",
@@ -70,6 +74,7 @@ export const NAVI_MCP_TOOLS = [
   "stop_monitor",
   "stop_task",
   "suggest_dispatch",
+  "update_schedule",
 ] as const;
 
 /**

@@ -1,6 +1,7 @@
 // Bot 的形状与上限（docs/bots.md）。服务端实现在 server/src/bot/。
 import type { AgentType } from "./index.ts";
 import type { DispatchRunTarget } from "./dispatch-target.ts";
+import type { RetroDecision, RetroEvent, RetroProjectRef, RetroTaskRef } from "./retro.ts";
 
 export const BOT_NAME_MAX = 40;
 export const BOT_PERSONA_MAX = 800;
@@ -124,4 +125,60 @@ export interface BotDispatchedDay<T> {
 /** YYYY-MM-DD 的形状校验。 */
 export function isLedgerDay(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/**
+ * Bot 回答里提到一条任务的写法（docs/bots.md §6「回答里提到的任务都是可点的任务卡片」）：`[[task:<任务 id>]]`。
+ * 前端按 `splitBotTaskRefs` 切开，任务那一段画成卡片（标题、状态、所在项目现读），其余照 markdown 渲染。
+ */
+export const botTaskRef = (taskId: string) => `[[task:${taskId}]]`;
+
+const TASK_REF = /\[\[task:([A-Za-z0-9_-]{1,64})\]\]/g;
+
+export type BotTextPart = { kind: "text"; text: string } | { kind: "task"; taskId: string };
+
+export function splitBotTaskRefs(text: string): BotTextPart[] {
+  const parts: BotTextPart[] = [];
+  let last = 0;
+  for (const match of text.matchAll(TASK_REF)) {
+    if (match.index > last) parts.push({ kind: "text", text: text.slice(last, match.index) });
+    parts.push({ kind: "task", taskId: match[1]! });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) parts.push({ kind: "text", text: text.slice(last) });
+  return parts;
+}
+
+/** 回顾还没整理完的那一天退回来的任务（GET /bot-turn/retro 的 `fallback`）。 */
+export interface BotRetroFallbackTask {
+  id: string;
+  title: string;
+  status: string;
+  projectId: string;
+  projectName: string;
+  /** 那天这条任务最后一次有动静（回合收尾或建出来）的时刻。 */
+  lastActiveAt: string;
+}
+
+/**
+ * Bot 查工作回顾（GET /bot-turn/retro）：跟 /retro/events、/retro/decisions 同一份数据，范围是 Bot 这一轮看得见的项目。
+ * 整理完了的日子给事和关键决策；还没整理完的日子（`pendingDays`）不给半截的回顾，退回那天的任务列表（`fallback`），
+ * `note` 写明这一点。
+ */
+export interface BotRetroResult {
+  since: string;
+  until: string;
+  /** 整理完了、下面的事和决策覆盖到的日子。 */
+  readyDays: string[];
+  /** 还没整理完的日子（有回合没整理、当天还没收口、正在重新整理）。 */
+  pendingDays: string[];
+  note: string | null;
+  events: RetroEvent[];
+  decisions: RetroDecision[];
+  /** 事和决策里挂着的任务。 */
+  tasks: Record<string, RetroTaskRef>;
+  projects: RetroProjectRef[];
+  /** 事太多只给了最近的一批。 */
+  truncated: boolean;
+  fallback: { day: string; tasks: BotRetroFallbackTask[]; truncated: boolean }[];
 }

@@ -57,6 +57,7 @@ const { steerQueuedMessage } = await import("../src/task-steer.js");
 const runs = await import("../src/runs.js");
 const { setTaskQuestion } = await import("../src/task-question.js");
 const { BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER } = await import("@navi/shared/bot");
+const { botScheduleOrigin } = await import("@navi/shared/bot-schedule");
 const { ensureBotsSchema } = await import("../src/db/schema-bots.js");
 const { localDay } = await import("@navi/shared/retro");
 const { botAutoWake } = await import("../src/pending-verdict.js");
@@ -584,8 +585,12 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
 
 // ── ⑤ 账本 ───────────────────────────────────────────────────────────────
 {
-  // 定时消息写成 sent 的那一笔里记（哪个投递入口送的都一样）；排队的用户消息不算；重复 markSent 不记第二遍。
-  const timed = { ...pendingMessageRow({ taskId: bot.taskId, text: "每天 9 点看一眼 CI", mode: "timed", sendAt: new Date() }), deliveringSince: at };
+  // Bot 的定时消息写成 sent 的那一笔里记（哪个投递入口送的都一样；定时行不在了按正文记）；排队的用户消息不算；
+  // 重复 markSent 不记第二遍。定时本身的建、触发、摘要取指令见 test-bot-schedule.ts。
+  const timed = {
+    ...pendingMessageRow({ taskId: bot.taskId, text: "每天 9 点看一眼 CI", mode: "timed", sendAt: new Date(), origin: botScheduleOrigin("s-gone") }),
+    deliveringSince: at,
+  };
   const queued = { ...pendingMessageRow({ taskId: bot.taskId, text: "用户的话", mode: "queued" }), deliveringSince: at };
   await db.insert(scheduledMessages).values([timed, queued]);
   await markSent([timed, queued]);

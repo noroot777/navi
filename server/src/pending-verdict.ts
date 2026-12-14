@@ -8,6 +8,7 @@ import type { AgentType } from "@navi/shared";
 import { isGoalExecution, isGoalRecovery, parseCliCommand } from "@navi/shared/cli-commands";
 import { monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
 import { BOT_WAKE_ORIGIN } from "@navi/shared/bot";
+import { botScheduleIdOf } from "@navi/shared/bot-schedule";
 import { monitorEventSource, monitorWakeGate, type MonitorSourceState } from "./monitor-session.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -193,7 +194,14 @@ export function deliveryOptions(m: Row) {
     // 成「系统代写的一回合」,而不是冒充用户说过这句话 —— 读端据此分开(见 orchestrator
     // 的 byBackend 注释)。它仍然占一个真实回合,因为 agent 确实要为它跑一轮。
     ...(m.origin && !m.origin.startsWith("review-answer:") ? { byBackend: true } : {}),
+    // Bot 的定时送来的：会话里记下是哪条、原定哪一刻（前端画时钟标记，bot/schedules.ts）。
+    ...botScheduleTrigger(m),
   };
+}
+
+function botScheduleTrigger(m: Row) {
+  const scheduleId = botScheduleIdOf(m.origin);
+  return scheduleId ? { botSchedule: { scheduleId, at: m.sendAt } } : {};
 }
 
 /**

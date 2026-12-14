@@ -23,6 +23,7 @@ import { win32 } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { projects, queueItems, scheduledMessages, schedules, sessions, tasks } from "./db/schema.js";
+import { taskRerunSchedule } from "./task-schedule-routes.js";
 import { claimOwnTurnWhenReady as claimOwnTurn, isTurnClaimed, releaseTurn, stopTask } from "./runs.js";
 import { setTaskStatus } from "./status.js";
 import { expandHome, worktreePathFor } from "./git.js";
@@ -276,7 +277,7 @@ export async function preflightHandoff(
   // tasks.scheduleId——路由与调度器都以 taskId 为准,scheduleId 只是反向缓存。
   const pendingMsgs = await db.select().from(scheduledMessages)
     .where(and(eq(scheduledMessages.taskId, taskId), eq(scheduledMessages.status, "pending")));
-  const scheduleRow = (await db.select().from(schedules).where(eq(schedules.taskId, taskId))).at(0);
+  const scheduleRow = (await db.select().from(schedules).where(taskRerunSchedule(taskId))).at(0);
   // 上传附件盘点:挂在这条任务名下的一律带走(权威名单),文本只用来找出**别的**任务/
   // 随手记的附件被粘了路径进来的那些 —— 正文/续跑提示/提问/待发送消息 + run 产物文本
   // 就够了;会话 JSONL 留给真正导出时全量扫。
@@ -437,7 +438,7 @@ export async function exportHandoff(
       const pendingMsgs = (await db.select().from(scheduledMessages)
         .where(and(eq(scheduledMessages.taskId, taskId), eq(scheduledMessages.status, "pending"))))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      const scheduleRow = (await db.select().from(schedules).where(eq(schedules.taskId, taskId))).at(0);
+      const scheduleRow = (await db.select().from(schedules).where(taskRerunSchedule(taskId))).at(0);
       const sourceWorkspace = rows.at(-1)?.cwd
         ?? (task.useWorktree ? worktreePathFor(project.repoPath, taskId) : expandHome(project.repoPath));
 

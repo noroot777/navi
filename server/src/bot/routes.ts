@@ -8,6 +8,7 @@
 //   DELETE /bots/:id                删除：对话、家目录、账本及之后挂上来的记忆 / 定时一起删，派过的任务保留
 //   GET    /bots/:id/ledger         账本（§6），?day= 或 ?since=&until=（YYYY-MM-DD，缺省今天），按时间先后
 //   GET    /bots/:id/dispatched     它派过的任务按天分组（§7 Bot 侧栏），?since=&until= 同上、缺省不限；新的在前，归档的不列
+//   /bots/:id/schedules…             定时（§5），见 bot/schedule-routes.ts
 //
 // 对话本身就是 `taskId` 那条任务：发消息、待发送、停止、读会话都走任务那套接口。
 // Bot 私有（§8）：只有主人看得见、改得了；别人一律当不存在（404）。只认账号本人 —— 回合凭证、飞书转述都不行。
@@ -34,7 +35,7 @@ import { botById, invalidateBotIndex, type BotRow } from "./registry.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
 
-async function ownBot(actor: Actor, botId: string): Promise<BotRow | null> {
+export async function ownBot(actor: Actor, botId: string): Promise<BotRow | null> {
   const row = await botById(botId);
   return row && isAccountHolder(actor) && row.ownerUserId === ownerIdOf(actor) ? row : null;
 }

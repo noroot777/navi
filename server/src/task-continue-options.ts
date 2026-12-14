@@ -121,6 +121,8 @@ export type ContinueTaskOptions = {
    * 能把它跟我自己打的字分开。默认 false = 真人发的。
    */
   byBackend?: boolean;
+  /** 这一轮是 Bot 的哪条定时送来的（bot/schedules.ts）：落进会话，前端画时钟标记。只跟 byBackend 一起出现。 */
+  botSchedule?: import("@navi/shared/bot-schedule").BotScheduleTrigger;
   /**
    * 这一句是「重试这一回合」在续聊上代发的「接着做」（task-retry-turn.ts）。会话里记成一条系统续跑
    * 记录（`turnResumeTrace`），不画成我说的话；回合语义仍照 `byBackend` 的真人回合走 —— 它是那次续聊
