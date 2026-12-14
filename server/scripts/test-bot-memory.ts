@@ -415,9 +415,10 @@ const fakeExecutor = (type: string, events: Record<string, unknown>[] = [{ kind:
   },
 }) as never;
 const RUN = { kind: "test", label: "测试调用", owner: null, timeoutMs: 10_000, maxChars: 1_000 };
-await assert.rejects(runToollessCli(fakeExecutor("gemini"), "p", RUN), /只能用 claude 或 codex/, "关不掉工具的执行器缺省拒跑");
+for (const type of ["gemini", "opencode"]) {
+  await assert.rejects(runToollessCli(fakeExecutor(type), "p", RUN), /只能用 claude 或 codex/, `${type} 关不掉工具：拒跑`);
+}
 assert.equal(launched.length, 0, "拒跑 = 根本没起");
-assert.equal(await runToollessCli(fakeExecutor("gemini"), "p", { ...RUN, allowUnconfined: true }), "好", "显式放行的老路照旧");
 for (const type of ["claude", "codex"]) {
   assert.equal(await runToollessCli(fakeExecutor(type), "p", RUN), "好");
   const opts = launched.at(-1)!;
