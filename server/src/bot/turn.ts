@@ -4,18 +4,20 @@
 //     回合结束回到 done，不需要 complete_task，没交卷也不会被判失败（follow-up-held.ts `turnFollowUpFrom`）。
 //  ② **框架换掉**：不发「你被叫来协作这个任务」和完成协议，换成「你是谁、能做什么」；新上下文（头一轮、
 //     换了执行器、旧会话接不上）才带人设和能力说明，续上的会话里已经有了。
-//     （每轮都重放人设、记忆、压缩摘要属于上下文管理，由后续任务接手。）
+//     **记忆整本每轮都带**（docs/bots.md §3）：它随时会被用户、整理、撤销改掉，会话里早先那份可能已经过时。
+//     （每轮都重放人设、压缩摘要属于上下文管理，由后续任务接手。）
 //  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑，
 //     不能因为用户在对话里 @ 了别的智能体就绕开只读。
 import type { AgentType } from "@navi/shared";
 import type { WriteConfinement } from "../executors/write-confine.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, type BotRow } from "./registry.js";
 import { botConfinement } from "./confine.js";
+import { MEMORY_RULES, memoryBlock } from "./memory-prompt.js";
 
 export interface BotTurnFrame {
   bot: BotRow;
   confine: WriteConfinement;
-  /** 新上下文时的开场（人设 + 能力）；续上的会话里为空。 */
+  /** 新上下文时的开场（人设 + 能力），加上每轮都带的整本记忆。 */
   brief: string;
   /** 每轮消息尾部那一句，替换普通任务的完成协议提醒。 */
   completion: string;
@@ -29,7 +31,11 @@ export async function botConversation(taskId: string): Promise<BotRow | null> {
 /** 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话。执行器不是 claude / codex 直接抛（按起跑失败收口）。 */
 export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
-  return { bot, confine: await botConfinement(bot), brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
+  return {
+    bot, confine: await botConfinement(bot),
+    brief: (freshContext ? botBrief(bot) : "") + await memoryBlock(bot.id),
+    completion: BOT_TURN_NOTE,
+  };
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";
@@ -45,6 +51,7 @@ function botBrief(bot: BotRow): string {
     "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录。",
     "- 需要改代码或文件时，说清楚该在哪个项目做什么，由用户去派任务。",
+    MEMORY_RULES,
     "",
     "",
   ].join("\n");

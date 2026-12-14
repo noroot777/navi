@@ -1,0 +1,345 @@
+// Bot 的记忆（docs/bots.md §3）。
+//
+// 钉的是这几件事，HTTP 一律走真 Request 打进 `authGate → resourceGate → botWriteGate → personalWriteGate → 路由`：
+//   ① 内容闸（纯函数）：60 字、单句；工作状态（提交号、任务 id、进度、临时安排）拦、真偏好放过；意思相近按词面
+//      重合认出来，常见词不让两条不相干的话撞上；
+//   ② 「记住」工具：只有 Bot 自己的对话有（普通任务 404，MCP 据此不注册）；新增 / 改写 / 删除；超长、工作状态
+//      直接拒；意思相近退回那几条，声明无关后才记；满 40 条拒，提示先合并或删除；
+//   ③ 溯源：每次改动记下引起它的会话、回合、那条记录的号和原话；每个回合「记住 / 改了 N 条」；改动发 bot.memory 事件；
+//   ④ 历史与撤销：每次改动一条历史；撤销按历史倒回去，之后又改过就拒；撤销还能再撤回来；新增被撤销不进归档；
+//      Bot 的凭证改不了历史、动不了用户那套接口；
+//   ⑤ 用户手动增、改、删（不过工作状态那道闸，用户说了算）；
+//   ⑥ 整理：只收合并 / 删除，逐条核对（编号、重复、字数、工作状态、一次最多四分之一），删的进归档；快满时自动跑；
+//   ⑦ 注入：整本每轮都在 Bot 的消息开头（续上的会话也带），规矩只在新上下文讲；
+//   ⑧ 删 Bot 连记忆和历史一起删。
+//
+// 跑法（自带临时库）：
+//   npm -w server run test:bot-memory
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { requireTmpDb } from "./tmp-db.js";
+
+const stage = mkdtempSync(join(tmpdir(), "navi-bot-memory-"));
+process.env.NAVI_DB ||= join(stage, "bot-memory.db");
+process.env.NAVI_BOTS_DIR = join(stage, "bots");
+requireTmpDb("test-bot-memory");
+
+const { db, ensureSchema } = await import("../src/db/index.js");
+const { botMemories, botMemoryChanges, projects, sessions, tasks } = await import("../src/db/schema.js");
+const { eq } = await import("drizzle-orm");
+const mode = await import("../src/auth/mode.js");
+const { Hono } = await import("hono");
+const { authGate } = await import("../src/auth/middleware.js");
+const { resourceGate } = await import("../src/auth/resource-gate.js");
+const { personalWriteGate } = await import("../src/auth/personal-gate.js");
+const { botWriteGate } = await import("../src/bot/gate.js");
+const { botTurnFrame } = await import("../src/bot/turn.js");
+const { botById } = await import("../src/bot/registry.js");
+const { bus } = await import("../src/bus.js");
+const { RUNS_DIR } = await import("../src/paths.js");
+const rules = await import("../src/bot/memory-rules.js");
+const shared = await import("@navi/shared/bot-memory");
+const tidy = await import("../src/bot/memory-tidy.js");
+const { checkedMemoryText } = await import("../src/bot/memory-store.js");
+const { api } = await import("../src/routes.js");
+
+await ensureSchema();
+await mode.setInstanceMode("single", stage);
+
+// ── ① 内容闸 ──────────────────────────────────────────────────────────────
+assert.equal(shared.memoryTextProblem("x".repeat(60)), null, "60 字整好可以");
+assert.match(shared.memoryTextProblem("x".repeat(61))!, /最多 60 字/);
+assert.match(shared.memoryTextProblem("用户喜欢简短。代码要带测试")!, /一句话/);
+assert.match(shared.memoryTextProblem("第一行\n第二行")!, /一句话/);
+assert.equal(shared.memoryTextProblem("用户喜欢简短的回答。"), null, "句末的句号不算两句");
+for (const [text, kind] of [
+  ["提交 0f9953c6f 修好了登录", "提交号"],
+  ["任务 6PxP8yDBHPgG 还在跑", "任务 id"],
+  ["分支 navi/6PxP8yDB 等合并", "任务分支"],
+  ["记忆功能做到第 3 轮审查", "进度"],
+  ["今天先别发版", "这一次的临时安排"],
+] as const) assert.equal(rules.workStateKind(text), kind, text);
+for (const text of ["用户喜欢简短的回答", "部署分支是 release", "派活给 codex 时用 gpt-5.6-sol 模型", "用户希望任务完成后再通知"]) {
+  assert.equal(rules.workStateKind(text), null, `长期事实不该被当成工作状态：${text}`);
+}
+const book = [
+  { text: "用户喜欢简短的回答" },
+  { text: "用户在 navi 项目里用 npm workspaces" },
+  { text: "用户偏好中文回复，代码和提交信息保持英文" },
+  { text: "派活给 codex 时用 gpt-5.6-sol 模型" },
+  { text: "用户不喜欢界面上出现多余的说明文字" },
+  { text: "navi 的前端在 web 目录，用 vite" },
+];
+const near = (text: string) => rules.similarMemories(text, book).map((hit) => hit.memory.text);
+assert.ok(near("用户偏好回答简短").includes("用户喜欢简短的回答"), "换个说法也认得出");
+assert.ok(near("派给 codex 的活用 gpt-5.6-sol").includes("派活给 codex 时用 gpt-5.6-sol 模型"));
+assert.ok(near("用户讨厌界面里堆说明文字").includes("用户不喜欢界面上出现多余的说明文字"));
+assert.deepEqual(near("用户住在上海"), [], "只共用「用户」这种常见词不算相近");
+assert.deepEqual(near("用户的猫叫咪咪"), []);
+console.log("PASS ① 字数、单句、工作状态、意思相近");
+
+// ── 准备：一个 Bot、一个普通项目、Bot 正在跑的一轮 ─────────────────────────
+const at = new Date().toISOString();
+const repo = join(stage, "repo");
+mkdirSync(repo, { recursive: true });
+await db.insert(projects).values({ id: "p-a", name: "alpha", repoPath: repo, apiKeys: null, workflowId: null, createdAt: at } as never);
+await db.insert(tasks).values({ id: "t-a", projectId: "p-a", title: "普通任务", body: "", status: "running", activeTurnToken: "tok-a", createdAt: at, updatedAt: at } as never);
+
+const app = new Hono();
+app.use("*", authGate());
+app.use("/api/*", resourceGate());
+app.use("/api/*", botWriteGate());
+app.use("/api/*", personalWriteGate());
+app.route("/api", api);
+
+type Reply = { status: number; body: Record<string, any>; list: Record<string, any>[]; text: string };
+const call = async (path: string, method = "GET", headers: Record<string, string> = {}, body?: unknown): Promise<Reply> => {
+  const res = await app.fetch(new Request(`http://127.0.0.1:4317${path}`, {
+    method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+  const text = await res.text();
+  let parsed: unknown = {};
+  try { parsed = JSON.parse(text); } catch { /* 看 text */ }
+  return { status: res.status, body: Array.isArray(parsed) ? {} : parsed as Record<string, any>, list: Array.isArray(parsed) ? parsed as Record<string, any>[] : [], text };
+};
+
+const created = await call("/api/bots", "POST", {}, { name: "小记", persona: "说话简短。", executor: { agentType: "claude" } });
+assert.equal(created.status, 201, created.text);
+const botId = String(created.body.id);
+const botTask = String(created.body.taskId);
+const bot = (await botById(botId))!;
+const asBot = { "x-navi-source-task-id": botTask, "x-navi-turn-token": "tok-bot" };
+const asTaskA = { "x-navi-source-task-id": "t-a", "x-navi-turn-token": "tok-a" };
+await db.update(tasks).set({ status: "running", activeTurnToken: "tok-bot" }).where(eq(tasks.id, botTask));
+
+/** Bot 的对话开一轮：一条在跑的会话 + 转录里这一轮开头那句话（带记录身份）。 */
+const openTurn = (sessionId: string, turnStartedAt: string, said: string, seq: number) => {
+  const dir = join(RUNS_DIR, botTask);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${sessionId}.md`), [
+    `\x1e${JSON.stringify({ t: "user", agent: "claude", text: "更早的一句", at, seq: 1, turnStartedAt: "2026-01-01T00:00:00.000Z" })}`,
+    "之前的回答",
+    `\x1e${JSON.stringify({ t: "user", agent: "claude", text: said, at: turnStartedAt, seq, turnStartedAt })}`,
+    "",
+  ].join("\n"));
+  return db.insert(sessions).values({
+    id: sessionId, taskId: botTask, role: "single", agentType: "claude", executor: "claude", cwd: bot.homeDir,
+    startedAt: turnStartedAt, turnStartedAt,
+  } as never).onConflictDoUpdate({ target: sessions.id, set: { turnStartedAt, endedAt: null } });
+};
+const T1 = "2026-12-14T08:00:00.000Z";
+await openTurn("s-1", T1, "以后回答都简短一点，我不爱看长篇", 7);
+
+const events: Record<string, any>[] = [];
+const unsubscribe = bus.subscribe((event) => { if (event.type === "bot.memory") events.push(event); });
+const remember = (body: unknown) => call(`/api/tasks/${botTask}/bot-memory`, "POST", asBot, body);
+
+// ── ② 「记住」工具 ─────────────────────────────────────────────────────────
+assert.equal((await call(`/api/tasks/${botTask}/bot-memory`, "GET", asBot)).status, 200, "Bot 自己的对话有记忆（MCP 据此注册工具）");
+assert.equal((await call("/api/tasks/t-a/bot-memory", "GET", asTaskA)).status, 404, "普通任务没有");
+assert.equal((await call("/api/tasks/t-a/bot-memory", "POST", asTaskA, { action: "add", text: "x" })).status, 404);
+assert.equal((await call(`/api/tasks/${botTask}/bot-memory`, "GET")).status, 404, "用户不走这条，用 /bots/:id/memory");
+
+const first = await remember({ action: "add", text: "用户喜欢简短的回答" });
+assert.equal(first.status, 200, first.text);
+assert.match(String(first.body.message), /#1.*1\/40/);
+const tooLong = await remember({ action: "add", text: "长".repeat(61) });
+assert.equal(tooLong.status, 400, "超长直接拒收");
+assert.match(String(tooLong.body.error), /最多 60 字/);
+const workState = await remember({ action: "add", text: "提交 0f9953c6f 修好了登录" });
+assert.equal(workState.status, 400);
+assert.match(String(workState.body.error), /工作状态（提交号）/);
+assert.equal(await checkedMemoryText("相关的框架叫 BotMemoryAbc"), "相关的框架叫 BotMemoryAbc", "不带数字、库里也没有这个任务的词放过");
+await db.insert(tasks).values({ id: "LoginFixTask", projectId: "p-a", title: "x", body: "", status: "done", createdAt: at, updatedAt: at } as never);
+const realTaskId = await remember({ action: "add", text: "登录的事看 LoginFixTask 那条" });
+assert.equal(realTaskId.status, 400, "库里真有这个任务 id 就拦");
+assert.match(String(realTaskId.body.error), /任务 id/);
+const dup = await remember({ action: "add", text: "用户喜欢简短的回答" });
+assert.equal(dup.status, 409);
+assert.match(String(dup.body.error), /已经记着这一句了（#1）/);
+
+const similar = await remember({ action: "add", text: "用户偏好回答简短" });
+assert.equal(similar.status, 409, "意思相近的先退回");
+assert.deepEqual(similar.body.similar, [{ no: 1, text: "用户喜欢简短的回答" }]);
+assert.match(String(similar.body.error), /edit 改写其中一条.*unrelatedTo: \[1\]/);
+const declared = await remember({ action: "add", text: "用户偏好回答简短", unrelatedTo: [1] });
+assert.equal(declared.status, 200, "声明与 #1 无关之后允许新增");
+const edited = await remember({ action: "edit", no: 2, text: "用户偏好先给结论再展开" });
+assert.equal(edited.status, 200, edited.text);
+assert.equal((await remember({ action: "add", text: "用户在 navi 项目里用 npm workspaces" })).status, 200);
+const deleted = await remember({ action: "delete", no: 3, reason: "不是长期事实" });
+assert.equal(deleted.status, 200, deleted.text);
+assert.equal((await remember({ action: "edit", no: 3, text: "改不了" })).status, 404, "删掉的不能再改");
+assert.equal((await remember({ action: "forget", no: 1 })).status, 400);
+
+let memory = await call(`/api/bots/${botId}/memory`);
+assert.equal(memory.status, 200);
+assert.equal(memory.body.count, 2);
+assert.equal(memory.body.limit, 40);
+assert.deepEqual(memory.body.items.map((item: any) => item.text).sort(), ["用户喜欢简短的回答", "用户偏好先给结论再展开"].sort());
+console.log("PASS ② 记住：新增 / 改写 / 删除、超长与工作状态拒收、相近先退回");
+
+// ── ③ 溯源 ─────────────────────────────────────────────────────────────────
+const one = memory.body.items.find((item: any) => item.no === 1);
+assert.deepEqual(one.source, { sessionId: "s-1", turnStartedAt: T1, seq: 7, quote: "以后回答都简短一点，我不爱看长篇" }, "可点回是哪句话让它记下的");
+const T2 = "2026-12-14T09:00:00.000Z";
+await openTurn("s-1", T2, "其实我讨厌界面上堆说明文字", 12);
+assert.equal((await remember({ action: "add", text: "用户不喜欢界面上出现多余的说明文字" })).status, 200);
+let turns = await call(`/api/bots/${botId}/memory/turns?sessionId=s-1`);
+const byTurn = Object.fromEntries(turns.list.map((turn) => [turn.turnStartedAt, turn]));
+assert.deepEqual(byTurn[T1], { sessionId: "s-1", turnStartedAt: T1, seq: 7, added: 3, changed: 2 }, "第一轮记住 3 条、改了 2 条（改写、删除）");
+assert.deepEqual(byTurn[T2], { sessionId: "s-1", turnStartedAt: T2, seq: 12, added: 1, changed: 0 });
+assert.ok(events.some((event) => event.taskId === botTask && event.botId === botId && event.turn?.turnStartedAt === T2), "改动发 bot.memory 事件、带回合");
+console.log("PASS ③ 每条可溯源到那句话，每个回合记住 / 改了几条");
+
+// ── ④ 历史与撤销 ───────────────────────────────────────────────────────────
+let history = await call(`/api/bots/${botId}/memory/history`);
+assert.deepEqual(history.list.map((change) => change.op), ["add", "delete", "add", "edit", "add", "add"], "每次改动一条，最近的在前");
+const deleteChange = history.list.find((change) => change.op === "delete")!;
+assert.equal(deleteChange.actor, "bot");
+assert.equal(deleteChange.reason, "不是长期事实");
+assert.equal(deleteChange.source.quote, "以后回答都简短一点，我不爱看长篇");
+assert.deepEqual(deleteChange.entries[0].after, { text: "用户在 navi 项目里用 npm workspaces", status: "archived" });
+const archive = await call(`/api/bots/${botId}/memory/archive`);
+assert.deepEqual(archive.list.map((item) => item.no), [3], "删掉的进归档");
+
+// Bot 的凭证碰不到历史，也动不了用户那套接口。
+for (const [path, method] of [
+  [`/api/bots/${botId}/memory/changes/${deleteChange.id}/undo`, "POST"],
+  [`/api/bots/${botId}/memory`, "POST"],
+  [`/api/bots/${botId}/memory/${one.id}`, "DELETE"],
+  [`/api/bots/${botId}/memory/tidy`, "POST"],
+] as const) assert.equal((await call(path, method, asBot, { text: "x" })).status, 403, `Bot 不能 ${method} ${path}`);
+assert.equal((await call(`/api/bots/${botId}/memory/history`, "GET", asBot)).status, 404, "Bot 读不到自己的历史接口（只有主人）");
+
+const undone = await call(`/api/bots/${botId}/memory/changes/${deleteChange.id}/undo`, "POST");
+assert.equal(undone.status, 200, undone.text);
+assert.equal(undone.body.book.count, 4, "撤销删除 = 从归档回来");
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${deleteChange.id}/undo`, "POST")).status, 409, "撤销过的不能再撤");
+const redo = await call(`/api/bots/${botId}/memory/changes/${undone.body.change.id}/undo`, "POST");
+assert.equal(redo.status, 200, "撤销本身也能撤回来");
+assert.equal(redo.body.book.count, 3);
+
+const editChange = history.list.find((change) => change.op === "edit")!;
+assert.equal((await remember({ action: "edit", no: 2, text: "用户偏好先说结论" })).status, 200);
+const stale = await call(`/api/bots/${botId}/memory/changes/${editChange.id}/undo`, "POST");
+assert.equal(stale.status, 409, "之后又改过就不能直接撤");
+assert.match(String(stale.body.error), /#2 在这次之后又改过/);
+
+const addChange = (await call(`/api/bots/${botId}/memory/history`)).list.find((change) => change.op === "add" && change.entries[0].no === 4)!;
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${addChange.id}/undo`, "POST")).status, 200);
+assert.ok(!(await call(`/api/bots/${botId}/memory/archive`)).list.some((item) => item.no === 4), "撤销新增不进归档");
+turns = await call(`/api/bots/${botId}/memory/turns?sessionId=s-1`);
+assert.equal(turns.list.find((turn) => turn.turnStartedAt === T2)?.added ?? 0, 0, "撤销了的不算进那一轮的「记住了 N 条」");
+console.log("PASS ④ 历史、撤销、撤销的撤销；Bot 改不到历史");
+
+// ── ⑤ 用户手动 ─────────────────────────────────────────────────────────────
+const userAdd = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "今天起发版走 release 分支" });
+assert.equal(userAdd.status, 201, "用户写的不过工作状态那道闸");
+assert.equal(userAdd.body.change.actor, "user");
+assert.equal(userAdd.body.change.source, null);
+const userMemory = userAdd.body.change.entries[0].memoryId;
+assert.equal((await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "长".repeat(61) })).status, 400, "字数照样限");
+assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "PATCH", {}, { text: "发版走 release 分支" })).status, 200);
+assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 200);
+assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 404, "删过的再删 404");
+assert.equal((await call(`/api/bots/${botId}/memory/nope`, "PATCH", {}, { text: "x" })).status, 404);
+console.log("PASS ⑤ 用户手动增、改、删");
+
+// ── ⑦ 注入（放在填满之前，看得清） ───────────────────────────────────────
+const fresh = await botTurnFrame(bot, "claude", true);
+const resumed = await botTurnFrame(bot, "claude", false);
+assert.match(fresh.brief, /【能做什么】[\s\S]*remember 工具[\s\S]*不记工作状态/, "新上下文讲规矩");
+for (const frame of [fresh, resumed]) {
+  assert.match(frame.brief, /【记忆】2\/40 条[^\n]*\n#1 用户喜欢简短的回答\n#2 用户偏好先说结论\n/, "整本每轮都带，按编号排");
+}
+assert.ok(!resumed.brief.includes("【能做什么】"), "续上的会话不重讲规矩");
+assert.ok(fresh.brief.indexOf("【人设】") >= 0 && fresh.brief.indexOf("【人设】") < fresh.brief.indexOf("【记忆】"), "人设在记忆前面");
+console.log("PASS ⑦ 整本每轮注入");
+
+// ── ② 续：满了拒 ───────────────────────────────────────────────────────────
+// 自动整理先换成「什么都不做」，免得填的过程中它把本子收掉。
+const prompts: string[] = [];
+tidy.configureMemoryTidy({ model: async (prompt) => { prompts.push(prompt); return '{"ops":[]}'; } });
+const filler = (index: number) => `第${"甲乙丙丁戊己庚辛壬癸"[index % 10]}${"子丑寅卯辰巳午未申酉戌亥"[Math.floor(index / 10)]}号规矩`;
+for (let index = 0; (await call(`/api/bots/${botId}/memory`)).body.count < 40; index += 1) {
+  const added = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: `${filler(index)}：${"天地玄黄宇宙洪荒日月盈昃辰宿列张"[index % 16]}${index}` });
+  assert.equal(added.status, 201, added.text);
+}
+const full = await remember({ action: "add", text: "用户养了一只猫" });
+assert.equal(full.status, 409, "满 40 条拒");
+assert.match(String(full.body.error), /记忆已满（40 条）：先合并或删除/);
+assert.equal((await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "用户养了一只猫" })).status, 409, "用户手动加也一样");
+const restoreBlocked = (await call(`/api/bots/${botId}/memory/history`, "GET", {}, undefined)).list
+  .find((change) => change.op === "delete" && change.actor === "user")!;
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${restoreBlocked.id}/undo`, "POST")).status, 409, "满了从归档撤回来也不行");
+assert.ok(prompts.length >= 1, "到快满的线自动整理过");
+console.log("PASS ② 满了拒，提示先合并或删除；快满时自动整理");
+
+// ── ⑥ 整理 ─────────────────────────────────────────────────────────────────
+const before = (await call(`/api/bots/${botId}/memory`)).body.items as { no: number; text: string }[];
+const nos = before.map((item) => item.no).sort((a, b) => a - b);
+tidy.configureMemoryTidy({
+  model: async () => "好的：\n```json\n" + JSON.stringify({ ops: [
+    { op: "merge", nos: [1, 2], text: "用户要简短、先给结论的回答" },
+    { op: "delete", no: nos[5], reason: "重复" },
+    { op: "delete", no: nos[5], reason: "又删一次" },
+    { op: "merge", nos: [nos[6], nos[6]], text: "同一条" },
+    { op: "delete", no: 999 },
+    { op: "merge", nos: [nos[7], nos[8]], text: "x".repeat(61) },
+    { op: "merge", nos: [nos[9], nos[10]], text: "提交 0f9953c6f 之后的规矩" },
+    { op: "edit", no: nos[11], text: "改写一条" },
+    { op: "delete", no: nos[12] }, { op: "delete", no: nos[13] }, { op: "delete", no: nos[14] },
+    { op: "delete", no: nos[15] }, { op: "delete", no: nos[16] }, { op: "delete", no: nos[17] },
+    { op: "delete", no: nos[18] }, { op: "delete", no: nos[19] },
+  ] }) + "\n```",
+});
+// 填的时候自动触发的那次整理在后台：等它收完，免得手动这一次接上的是它。
+await new Promise((resolve) => setTimeout(resolve, 100));
+const tidied = await call(`/api/bots/${botId}/memory/tidy`, "POST");
+assert.equal(tidied.status, 200, tidied.text);
+const budget = tidy.tidyBudget(40);
+assert.equal(budget, 10, "一次最多动四分之一");
+const touched = tidied.body.applied.reduce((sum: number, change: any) => sum + change.entries.length, 0);
+assert.ok(touched <= budget, `动了 ${touched} 条，超过上限`);
+assert.equal(touched, budget, "上限以内的合格操作都做了");
+const why = tidied.body.rejected.map((item: any) => item.why).join(" | ");
+for (const expected of ["同一条不能出现在两个操作里", "合并至少要两条不同的", "编号不在记忆里", "最多 60 字", "工作状态（提交号）", "只能是 merge", "超出一次能动的上限"]) {
+  assert.ok(why.includes(expected), `该拒「${expected}」：${why}`);
+}
+const merged = tidied.body.applied[0];
+assert.equal(merged.op, "merge");
+assert.equal(merged.actor, "tidy");
+assert.deepEqual(merged.entries.map((entry: any) => entry.after), [{ text: "用户要简短、先给结论的回答", status: "active" }, { text: "用户偏好先说结论", status: "archived" }]);
+assert.equal(tidied.body.book.count, 40 - budget + 1, "合并留一条，其余进归档");
+const archivedNow = (await call(`/api/bots/${botId}/memory/archive`)).list.map((item) => item.no);
+assert.ok(archivedNow.includes(2) && archivedNow.includes(nos[5]!), "合并掉的、删掉的都在归档");
+// 整理的每个操作都能单独撤销。
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${merged.id}/undo`, "POST")).status, 200);
+const afterUndo = (await call(`/api/bots/${botId}/memory`)).body.items as { no: number; text: string }[];
+assert.equal(afterUndo.find((item) => item.no === 1)?.text, "用户喜欢简短的回答", "撤销合并：原样回来");
+assert.ok(afterUndo.some((item) => item.no === 2));
+// 模型胡说时整笔不做。
+tidy.configureMemoryTidy({ model: async () => "我觉得都挺好的" });
+const nonsense = await call(`/api/bots/${botId}/memory/tidy`, "POST");
+assert.match(String(nonsense.body.error), /JSON/);
+assert.equal(nonsense.body.applied.length, 0);
+// 给模型看的提示：只给合并 / 删除两种，带上限。
+assert.match(tidy.tidyPrompt(bot, [], 3), /只能提两种操作[\s\S]*最多动 3 条[\s\S]*不能新增/);
+console.log("PASS ⑥ 整理：只合并 / 删除、逐条核对、最多四分之一、删的进归档、可单独撤销");
+
+// ── ⑧ 删 Bot ───────────────────────────────────────────────────────────────
+await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, botTask));
+await db.update(sessions).set({ endedAt: at }).where(eq(sessions.taskId, botTask));
+const gone = await call(`/api/bots/${botId}`, "DELETE");
+assert.equal(gone.status, 200, gone.text);
+assert.equal((await db.select().from(botMemories).where(eq(botMemories.botId, botId))).length, 0);
+assert.equal((await db.select().from(botMemoryChanges).where(eq(botMemoryChanges.botId, botId))).length, 0);
+assert.equal((await call(`/api/bots/${botId}/memory`)).status, 404);
+console.log("PASS ⑧ 删 Bot 连记忆和历史一起删");
+
+unsubscribe();
+console.log("test-bot-memory: all passed");
+process.exit(0);
