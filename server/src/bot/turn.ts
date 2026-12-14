@@ -11,7 +11,6 @@ import type { AgentType } from "@navi/shared";
 import type { WriteConfinement } from "../executors/write-confine.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, type BotRow } from "./registry.js";
 import { botConfinement } from "./confine.js";
-import { rememberTurnScope } from "./scope-watch.js";
 
 export interface BotTurnFrame {
   bot: BotRow;
@@ -30,10 +29,7 @@ export async function botConversation(taskId: string): Promise<BotRow | null> {
 /** 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话。执行器不是 claude / codex 直接抛（按起跑失败收口）。 */
 export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
-  const confine = await botConfinement(bot);
-  // 这一轮的范围记下来：轮内范围变窄时 scope-watch 拿它比，当场停掉这一轮。
-  rememberTurnScope(bot.taskId, confine);
-  return { bot, confine, brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
+  return { bot, confine: await botConfinement(bot), brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";

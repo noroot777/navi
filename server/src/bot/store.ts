@@ -27,7 +27,6 @@ import { normalizeTarget } from "../dispatch-suggestion-input.js";
 import { createTasks, publishTaskUpdated } from "../task-store.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, invalidateBotIndex, noteBotCreated, type BotRow } from "./registry.js";
 import { republishWaitsOf } from "../pending-wait.js";
-import { sweepBotScopes } from "./scope-watch.js";
 
 export class BotInputError extends Error {
   readonly status: 400 | 404 | 409;
@@ -159,8 +158,6 @@ export async function updateBot(actor: Actor, row: BotRow, input: BotPatchInput)
   }
   await invalidateBotIndex();
   if (Object.keys(taskPatch).length) await publishTaskUpdated(row.taskId);
-  // 可见项目改了：在跑的那一轮按起跑时的范围在读，变窄了当场停（不等 15 秒那一轮复核）。
-  if (patch.visibleProjectIds !== undefined) await sweepBotScopes();
   // 暂停 / 恢复改的是待发送消息的等待原因：已经打开的托盘重拉。
   if (patch.paused !== undefined) await republishWaitsOf([row.taskId]);
   return (await db.select().from(bots).where(eq(bots.id, row.id)))[0]!;

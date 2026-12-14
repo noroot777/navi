@@ -20,7 +20,7 @@
 // 两边都把执行器 profile 里能把沙箱改回去的参数摘掉（同计划回合的 planSafeExtraArgs）。
 //
 // 规则在回合起跑时定下，整轮不变 —— CLI 不支持中途换。读的范围在这一轮里变窄（取消勾选、主人失去权限、项目改路径），
-// 由 bot/scope-watch.ts 当场停掉这一轮，下一轮按新的范围起。
+// 正在跑的这一轮照旧读完，下一轮按新的范围起；要立刻生效由用户自己停掉这一轮（用户 2026-12-14 拍板）。
 //
 // Navi 自己的 MCP 服务不在沙箱里（由 CLI 直接拉起），它走回合凭证，项目可见性由服务端按同一份设置裁
 // （auth/visibility.ts）。服务端代跑的进程（哨兵、托管服务）也不在沙箱里，所以 Bot 一律不许起（bot/registry.ts）。
@@ -166,7 +166,7 @@ function dropOptions(args: readonly string[], options: readonly string[], switch
 }
 
 /** `path` 是 `root` 本身或在它里面（两边都按同一套规整：展开 ~、统一斜杠、去尾斜杠）。 */
-export function isWithin(root: string, path: string): boolean {
+function isWithin(root: string, path: string): boolean {
   const a = norm(root);
   const b = norm(path);
   return b === a || b.startsWith(`${a}/`);

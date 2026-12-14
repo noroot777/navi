@@ -615,10 +615,6 @@ activeServer = serve({ fetch: app.fetch, port, ...(LOCAL_ONLY ? { hostname: LOCA
   recordListeningPort(info.port);
   try { await startRuntimeGateway(info.port); }
   catch (error) { exitAfterStartupFailure("agent channel gateway failed", error); }
-  // Bot 回合的读写范围在回合里变窄就停下（bot/scope-watch.ts）。预览实例里同样有人在跟 Bot 说话，照跑。
-  void import("./bot/scope-watch.js")
-    .then(({ startBotScopeWatch }) => startBotScopeWatch())
-    .catch((error) => console.error("[navi] Bot 回合范围复核启动失败:", error));
   // 预览实例**不跑调度器**：它连的是主库的快照，一条 cron 到点就会拿真项目目录去派活。
   // 快照压根没搬 schedules / scheduled_messages，这里是同一件事的第二道保险（成本一行）。
   if (IS_PREVIEW_INSTANCE) {

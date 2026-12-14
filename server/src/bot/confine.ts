@@ -9,7 +9,7 @@
 //     再点一次名，是为了它们落在开口里（项目建在 ~ 上、数据目录在可见的 navi 仓库里）时照样拒。
 //  开口：看得见的项目（只读）、家目录（可写）、git 的全局配置（只读）。
 //
-// 可见集跟回合凭证同一份（bot/scope.ts）。每一轮起跑现算；这一轮里范围变窄由 bot/scope-watch.ts 停掉这一轮。
+// 可见集跟回合凭证同一份（bot/scope.ts）。每一轮起跑现算，收回从下一轮起生效（executors/write-confine.ts 头部）。
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { db } from "../db/index.js";

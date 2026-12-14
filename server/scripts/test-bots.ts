@@ -8,7 +8,7 @@
 //      回合动作放行；服务端代跑（哨兵、托管服务）在创建层就拒；隐藏项目里不能另建任务；
 //   ④ 多人模式：Bot 私有（别人当不存在，实例管理员也一样 —— 单条、批量、事件流同一份判据），可见项目以
 //      主人的成员表为上限；转多人时存量 Bot 跟着认领；
-//   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（读是白名单，目录重叠按更具体的说了算；轮内变窄就停）；
+//   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（读是白名单，目录重叠按更具体的说了算；收回下一轮生效）；
 //      换执行器下一轮生效；非 claude / codex 拒；
 //   ⑥ Bot 派的活不跟 Bot 自己的执行器走；暂停按住自动唤醒，用户自己说话照常。
 // 沙箱本身（真 CLI 里写不出家目录、读不到看不见的项目）靠的是 claude / codex 自己，这里只钉我们交给它们的参数。
@@ -53,7 +53,6 @@ const { turnFollowUpFrom } = await import("../src/follow-up-held.js");
 const { withDispatchDefaults } = await import("../src/task-dispatch.js");
 const confine = await import("../src/executors/write-confine.js");
 const { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } = await import("../src/paths.js");
-const { rememberTurnScope, scopeNarrowed, sweepBotScopes } = await import("../src/bot/scope-watch.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -337,15 +336,6 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.deepEqual(confine.codexTurnSandboxPolicy(box), {}, "回合不传 sandboxPolicy，免得盖掉线程的配置档");
   assert.deepEqual(confine.codexTurnSandboxPolicy(), { sandboxPolicy: { type: "dangerFullAccess" } });
 
-  // 回合里范围变窄就停：少了开口，或开口里新多一处拒读；变宽、拒读区外多一处不打断。
-  assert.equal(scopeNarrowed(box, box), false);
-  assert.equal(scopeNarrowed(box, { ...box, protectedPaths: ["/srv/parent/visible-child"] }), true, "取消勾选");
-  assert.equal(scopeNarrowed(box, { ...box, hiddenPaths: [...box.hiddenPaths, "/srv/parent/visible-child/new"] }), true, "开口里新建了看不见的项目");
-  assert.equal(scopeNarrowed(box, { ...box, hiddenPaths: [...box.hiddenPaths, "/opt/elsewhere"] }), false);
-  assert.equal(scopeNarrowed(box, { ...box, protectedPaths: [...box.protectedPaths, "/srv/more"] }), false, "变宽下一轮自然带上");
-  // 没在跑的那一轮停不到：复核不出错，记下的范围留着（下次起跑覆盖）。
-  rememberTurnScope(bot.taskId, { ...fresh.confine, protectedPaths: [...fresh.confine.protectedPaths, repoB] });
-  await sweepBotScopes();
 }
 
 // ── 改设置：换执行器下一轮生效；派活默认 ─────────────────────────────────
