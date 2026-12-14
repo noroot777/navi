@@ -4,14 +4,16 @@
 //   ① 内容闸（纯函数）：60 字、单句；工作状态（提交号、任务 id、进度、临时安排）拦、真偏好放过；意思相近按词面
 //      重合认出来，常见词不让两条不相干的话撞上；
 //   ② 「记住」工具：只有 Bot 自己的对话有（普通任务 404，MCP 据此不注册）；新增 / 改写 / 删除；超长、工作状态
-//      直接拒；意思相近（词面 + 近义两路）退回那几条，声明无关后才记；满 40 条拒，提示先合并或删除；
+//      直接拒；意思相近（词面 + 近义两路）退回那几条，声明无关后才记（声明只对看过的那句话算数）；核对期间本子
+//      被改了就按新的一版重查；近义核对没跑成不放行；满 40 条拒，提示先合并或删除；
 //   ③ 溯源：每次改动记下引起它的会话、回合、那条记录的号和原话；每个回合「记住 / 改了 N 条」；改动发 bot.memory 事件；
-//   ④ 历史与撤销：每次改动一条历史；撤销按历史倒回去（正文、状态、来源一起），之后又改过就拒；撤销还能再撤回来，
-//      那一轮的计数跟着整条撤销链走；新增被撤销不进归档；Bot 的凭证改不了历史、动不了用户那套接口；
+//   ④ 历史与撤销：每次改动一条历史；撤销按历史倒回去（正文、状态、来源一起），之后又改过就拒（改走又改回同一句
+//      也算改过）；撤销还能再撤回来，但每次改动只能撤一次、要再变回去撤最后那次，库里的正文、历史的「算不算数」、
+//      那一轮的计数三者一致；新增被撤销不进归档；Bot 的凭证改不了历史、动不了用户那套接口；
 //   ⑤ 用户手动增、改、删（不过工作状态那道闸，用户说了算）；
 //   ⑥ 整理：只收合并 / 删除，逐条核对（编号、重复、字数、工作状态、一次最多四分之一），删的进归档；快满时自动跑；
 //   ⑦ 注入：整本每轮都在 Bot 的消息开头（续上的会话也带），规矩只在新上下文讲；
-//   ⑧ 删 Bot 连记忆和历史一起删；
+//   ⑧ 删 Bot 连记忆和历史一起删；删之前进来、还在等模型的「记住」落库时拒，不留孤儿行；
 //   ⑨ 不带工具的一次性调用（整理、近义核对）：claude / codex 在起跑层关进沙箱、不注入 navi MCP，别的执行器拒跑。
 //
 // 跑法（自带临时库）：
@@ -61,6 +63,7 @@ for (const [text, multi] of [
   ["Likes tea. Avoid coffee.", true], ["喜欢茶。”也喜欢猫。", true], ["Use Node 22. Not 20", true], ["好!再见", true],
   ["Really?! ok", true], ["Likes tea.", false], ["Use v1.2 of the API", false], ["e.g. tea is fine", false],
   ["文件叫 a.b.c 就行", false], ["说“好的”就行", false],
+  ["喜欢茶。 也喜欢猫。", true], ["喜欢茶！  也喜欢猫", true], ["他说「好。」 然后走了", true], ["他说「好。 」", false], ["喜欢茶。」）", false],
 ] as const) assert.equal(shared.hasSentenceBreak(text), multi, `句界：${text}`);
 for (const [text, kind] of [
   ["提交 0f9953c6f 修好了登录", "提交号"],
@@ -75,7 +78,7 @@ for (const text of ["用户喜欢简短的回答", "部署分支是 release", "�
 const book = [
   { text: "用户喜欢简短的回答" },
   { text: "用户在 navi 项目里用 npm workspaces" },
-  { text: "用户偏好中文回复，代码和提交信息保持英文" },
+  { text: "交流时只说中文，代码和提交信息保持英文" },
   { text: "派活给 codex 时用 gpt-5.6-sol 模型" },
   { text: "用户不喜欢界面上出现多余的说明文字" },
   { text: "navi 的前端在 web 目录，用 vite" },
@@ -262,14 +265,38 @@ assert.deepEqual(redoAdd.body.book.items.find((item: any) => item.no === 4).sour
   { sessionId: "s-1", turnStartedAt: T2, seq: 12, quote: "其实我讨厌界面上堆说明文字" }, "恢复回来的新增带着原来的来源");
 const effective = Object.fromEntries((await call(`/api/bots/${botId}/memory/history`)).list.map((change) => [change.id, change.effective]));
 assert.deepEqual([effective[addChange.id], effective[undoAdd.body.change.id], effective[redoAdd.body.change.id]], [true, false, true], "按整条撤销链算算不算数");
-assert.equal((await call(`/api/bots/${botId}/memory/changes/${addChange.id}/undo`, "POST")).status, 200, "又算数了，就能再撤一次");
-assert.equal(await addedIn(T2), 0);
+// 每次改动只能撤一次：A 撤了（U）又撤回来（V），要再撤掉得撤 V，不能对 A 再开一条撤销（否则撤销关系分叉，
+// 旧的那条分支还能接着改正文，本子、历史、那一轮的计数就各说各的）。
+const undoAgain = await call(`/api/bots/${botId}/memory/changes/${addChange.id}/undo`, "POST");
+assert.equal(undoAgain.status, 409, "撤过的不能再开一条撤销");
+assert.match(String(undoAgain.body.error), /撤销最后那一次撤销/);
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${undoAdd.body.change.id}/undo`, "POST")).status, 409, "U 已经被 V 撤了");
+const undoRedo = await call(`/api/bots/${botId}/memory/changes/${redoAdd.body.change.id}/undo`, "POST");
+assert.equal(undoRedo.status, 200, undoRedo.text);
+assert.ok(!undoRedo.body.book.items.some((item: any) => item.no === 4), "撤掉 V：#4 不在本子里");
+assert.equal(await addedIn(T2), 0, "那一轮的计数跟本子一致");
+const chain = Object.fromEntries((await call(`/api/bots/${botId}/memory/history`)).list.map((change) => [change.id, change.effective]));
+assert.deepEqual([chain[addChange.id], chain[undoAdd.body.change.id], chain[redoAdd.body.change.id], chain[undoRedo.body.change.id]],
+  [false, true, false, true], "历史里的「算不算数」跟本子一致");
+// 改走又改回同一句：正文跟那次改完一样，但中间有过别的改动，不能越过它们去撤。
+const zAdd = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "用户的猫叫团子" });
+const zId = zAdd.body.change.entries[0].memoryId;
+const zAway = await call(`/api/bots/${botId}/memory/${zId}`, "PATCH", {}, { text: "用户的猫叫豆包" });
+const zBack = await call(`/api/bots/${botId}/memory/${zId}`, "PATCH", {}, { text: "用户的猫叫团子" });
+assert.equal(zBack.status, 200, zBack.text);
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${zAdd.body.change.id}/undo`, "POST")).status, 409, "正文一样也不能越过后面的改动撤");
+const zUndoBack = await call(`/api/bots/${botId}/memory/changes/${zBack.body.change.id}/undo`, "POST");
+assert.equal(zUndoBack.status, 200, "从最后那次往回撤可以");
+assert.equal((await call(`/api/bots/${botId}/memory/${zId}`, "PATCH", {}, { text: "用户的猫叫年糕" })).status, 200);
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${zUndoBack.body.change.id}/undo`, "POST")).status, 409, "撤回来之前又改过：不能再做回");
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${zAway.body.change.id}/undo`, "POST")).status, 409);
+assert.equal((await call(`/api/bots/${botId}/memory/${zId}`, "DELETE")).status, 200);
 const ofOne = await call(`/api/bots/${botId}/memory/history?memoryId=${one.id}&limit=5`);
 assert.deepEqual(ofOne.list.map((change) => change.op), ["add"], "单条历史在查询层按记忆筛");
 await assert.rejects(
   commit(bot, { op: "merge", actor: "tidy", source: null }, () => [{ memoryId: one.id, text: "甲", status: "active" }, { memoryId: one.id, text: "乙", status: "archived" }]),
   /只能出现一次/, "同一条在一次改动里写两次：共同写入口拒");
-console.log("PASS ④ 历史、撤销、撤销的撤销；Bot 改不到历史");
+console.log("PASS ④ 历史、撤销、撤销的撤销（直链，本子 / 历史 / 计数一致）；Bot 改不到历史");
 
 // ── ② 续：近义 ──────────────────────────────────────────────────────────────
 // 词面一个字不重合，近义那一路（问 Bot 的执行器）认出来；同一句话、同一本只问一次；那一路跑不成时词面照拦。
@@ -284,12 +311,44 @@ const declaredSemantic = await remember({ action: "add", text: "答复越短越�
 assert.equal(declaredSemantic.status, 200, declaredSemantic.text);
 assert.equal(similarPrompts.length, asked + 1, "同一句话、同一本只问一次");
 assert.equal((await call(`/api/bots/${botId}/memory/${declaredSemantic.body.change.entries[0].memoryId}`, "DELETE")).status, 200);
-similarModel = async () => { throw new Error("执行器挂了"); };
-const lexicalOnly = await remember({ action: "add", text: "用户偏好回答简短" });
-assert.equal(lexicalOnly.status, 409, "近义那一路跑不成，词面照样拦");
-assert.ok((lexicalOnly.body.similar as { no: number }[]).some((item) => item.no === 1));
+// 近义那一路跑不成 = 没查过：不放行（词面认不出的那种重复就是这么漏进来的）。
+const bookNow = async () => (await call(`/api/bots/${botId}/memory`)).body.items.map((item: any) => item.text).sort();
+const unchecked = await bookNow();
+for (const broken of [async () => { throw new Error("执行器挂了"); }, async () => "我觉得没有"] as const) {
+  similarModel = broken;
+  const refused = await remember({ action: "add", text: "回复请用中文" });
+  assert.equal(refused.status, 503, refused.text);
+  assert.match(String(refused.body.error), /没能核对/);
+}
+assert.deepEqual(await bookNow(), unchecked, "没核对成的一句没进本子");
+// 核对要对落库那一刻的本子成立：模型在想的时候用户加了一句同义的，按新的一版重查。
+let concurrentNo = 0;
+similarModel = async (prompt) => {
+  if (!prompt.includes("新的一句：交流时只说中文")) return '{"nos":[]}';
+  if (!concurrentNo) {
+    const userSaid = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "所有答复请用汉语" });
+    assert.equal(userSaid.status, 201, userSaid.text);
+    concurrentNo = userSaid.body.change.entries[0].no;
+    return '{"nos":[]}';
+  }
+  return JSON.stringify({ nos: [concurrentNo] });
+};
+const raced = await remember({ action: "add", text: "交流时只说中文" });
+assert.equal(raced.status, 409, `核对期间加进来的那句也要查到：${raced.text}`);
+assert.deepEqual(raced.body.similar, [{ no: concurrentNo, text: "所有答复请用汉语" }]);
+// 声明无关只对看过的那句话算数：编号没变、话被改了，要重新表态。
+const concurrentId = (await call(`/api/bots/${botId}/memory`)).body.items.find((item: any) => item.no === concurrentNo).id;
+assert.equal((await call(`/api/bots/${botId}/memory/${concurrentId}`, "PATCH", {}, { text: "所有答复请用简体中文" })).status, 200);
+const restated = await remember({ action: "add", text: "交流时只说中文", unrelatedTo: [concurrentNo] });
+assert.equal(restated.status, 409, "看过的是旧话，声明不算数");
+assert.deepEqual(restated.body.similar, [{ no: concurrentNo, text: "所有答复请用简体中文" }]);
+const declaredNew = await remember({ action: "add", text: "交流时只说中文", unrelatedTo: [concurrentNo] });
+assert.equal(declaredNew.status, 200, declaredNew.text);
+for (const memoryId of [concurrentId, declaredNew.body.change.entries[0].memoryId]) {
+  assert.equal((await call(`/api/bots/${botId}/memory/${memoryId}`, "DELETE")).status, 200);
+}
 similarModel = async () => '{"nos":[]}';
-console.log("PASS ② 近义：词面认不出的由模型认出，结论按句子和本子缓存，跑不成退回词面");
+console.log("PASS ② 近义：词面认不出的由模型认出，结论按句子和本子缓存；跑不成不放行；核对期间本子变了重查");
 
 // ── ⑤ 用户手动 ─────────────────────────────────────────────────────────────
 const userAdd = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "今天起发版走 release 分支" });
@@ -298,6 +357,7 @@ assert.equal(userAdd.body.change.actor, "user");
 assert.equal(userAdd.body.change.source, null);
 const userMemory = userAdd.body.change.entries[0].memoryId;
 assert.equal((await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "长".repeat(61) })).status, 400, "字数照样限");
+assert.equal((await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "喜欢茶。 也喜欢猫。" })).status, 400, "单句照样限（句号后隔着空格也是两句）");
 assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "PATCH", {}, { text: "发版走 release 分支" })).status, 200);
 assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 200);
 assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 404, "删过的再删 404");
@@ -390,15 +450,27 @@ tidyModel = async () => "我觉得都挺好的";
 const nonsense = await call(`/api/bots/${botId}/memory/tidy`, "POST");
 assert.match(String(nonsense.body.error), /JSON/);
 assert.equal(nonsense.body.applied.length, 0);
+assert.match(String((await call(`/api/bots/${botId}/memory`)).body.lastTidy?.error), /JSON/, "整理没跑成的原因留在整本里（自动跑的没人等结果）");
 // 给模型看的提示：只给合并 / 删除两种，带上限。
 assert.match(tidy.tidyPrompt(bot, [], 3), /只能提两种操作[\s\S]*最多动 3 条[\s\S]*不能新增/);
 console.log("PASS ⑥ 整理：只合并 / 删除、逐条核对、最多四分之一、删的进归档、可单独撤销");
 
 // ── ⑧ 删 Bot ───────────────────────────────────────────────────────────────
+// 一句「记住」已经进来、正在等近义模型，这时回合停了、Bot 被删：它落库时要被拒，不能在删完以后插回来。
+let release!: () => void;
+const gate = new Promise<void>((resolve) => { release = resolve; });
+const waiting = similarPrompts.length;
+similarModel = async () => { await gate; return '{"nos":[]}'; };
+const inFlight = remember({ action: "add", text: "用户周末喜欢爬山" });
+while (similarPrompts.length === waiting) await new Promise((resolve) => setTimeout(resolve, 5));
 await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, botTask));
 await db.update(sessions).set({ endedAt: at }).where(eq(sessions.taskId, botTask));
 const gone = await call(`/api/bots/${botId}`, "DELETE");
 assert.equal(gone.status, 200, gone.text);
+release();
+const late = await inFlight;
+assert.equal(late.status, 404, late.text);
+assert.match(String(late.body.error), /已经删了/);
 assert.equal((await db.select().from(botMemories).where(eq(botMemories.botId, botId))).length, 0);
 assert.equal((await db.select().from(botMemoryChanges).where(eq(botMemoryChanges.botId, botId))).length, 0);
 assert.equal((await call(`/api/bots/${botId}/memory`)).status, 404);

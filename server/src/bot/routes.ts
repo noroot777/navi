@@ -12,7 +12,6 @@
 // Bot 私有（§8）：只有主人看得见、改得了；别人一律当不存在（404）。只认账号本人 —— 回合凭证、飞书转述都不行。
 import { rmSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { botAvatarSeeds, type BotCreateInput, type BotPatchInput } from "@navi/shared/bot";
 import { db } from "../db/index.js";
@@ -23,7 +22,7 @@ import { BOTS_DIR } from "../paths.js";
 import { BotInputError, botView, createBot, updateBot } from "./store.js";
 import { botById, invalidateBotIndex, type BotRow } from "./registry.js";
 import { mountBotMemoryRoutes } from "./memory-routes.js";
-import { deleteBotMemory } from "./memory-store.js";
+import { deleteBotWithMemory } from "./memory-store.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
 
@@ -93,8 +92,8 @@ export function mountBotRoutes(api: Hono): void {
       const error = result.status === 409 ? "Bot 正在回答，先停下再删" : result.body.error;
       return c.json({ ...result.body, error }, result.status);
     }
-    await deleteBotMemory(row.id);
-    await db.delete(bots).where(eq(bots.id, row.id));
+    // Bot 这一行和它的记忆同一笔删：还在等模型的「记住」落库时看到 Bot 不在了就拒（memory-store.ts）。
+    await deleteBotWithMemory(row.id);
     await invalidateBotIndex();
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
     if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });

@@ -3,12 +3,17 @@
 // 新增要过三道：字数和单句（超长直接拒收）、工作状态（memory-rules.ts）、意思相近 —— Navi 先在已有记忆里
 // 找意思相近的（词面 + 近义两路，memory-similar.ts），找到就把那几条退回去，要 Bot 要么改写其中一条把新内容并进去，要么在 `unrelatedTo` 里
 // 逐条声明与它们无关，之后才允许新增。满了直接拒，提示先合并或删除。
+// 「查过了」要对落库那一刻的本子成立：近义那一路要等模型，等的时候用户、整理、撤销都可能改了本子。所以核对时记下
+// 本子的版本，落库时版本变了就按新的一版重查（commit 的 `basedOn`）；近义核对没跑成也不当作「没有相近的」，这次不记。
+// `unrelatedTo` 只对退回去给它看过的那句话算数：编号还是那个、话已经被改成别的，就得重新表态。
 // 每次改动都记下引起它的那句对话（memory-source.ts），回复下面那行「记住了 N 条」按它算。
 import { BOT_MEMORY_LIMIT, type BotMemoryChangeView } from "@navi/shared/bot-memory";
 import type { BotRow } from "./registry.js";
 import { currentTurnSource } from "./memory-source.js";
 import { similarForAdd } from "./memory-similar.js";
-import { activeMemories, BotMemoryError, checkedMemoryText, commit, MEMORY_FULL, type MemoryRow } from "./memory-store.js";
+import {
+  activeMemories, bookSnapshot, BookMovedError, BotMemoryError, checkedMemoryText, commit, MEMORY_FULL, type MemoryRow,
+} from "./memory-store.js";
 import { maybeTidyMemory } from "./memory-tidy.js";
 
 export interface RememberResult {
@@ -30,12 +35,51 @@ const liveByNo = (rows: MemoryRow[], no: number): MemoryRow => {
   return row;
 };
 
+/** 本子一直在变时最多重查几遍。 */
+const ADD_ATTEMPTS = 3;
+const SHOWN_MAX = 200;
+/** 退回给 Bot 看过的相近记忆：(Bot, 新的那句) → 编号 → 当时那句话。 */
+const shown = new Map<string, Map<number, string>>();
+const shownKey = (bot: BotRow, text: string) => `${bot.id}\u0000${text}`;
+
+function remember409(bot: BotRow, text: string, similar: MemoryRow[]): never {
+  const key = shownKey(bot, text);
+  const seen = shown.get(key) ?? new Map<number, string>();
+  for (const row of similar) seen.set(row.no, row.text);
+  shown.delete(key);
+  if (shown.size >= SHOWN_MAX) shown.delete(shown.keys().next().value!);
+  shown.set(key, seen);
+  throw new BotMemoryError(
+    `没记下：已有记忆里这几条跟它意思相近 —— ${quoted(similar)}。`
+    + `说的是同一件事就用 edit 改写其中一条，把新内容并进去；确实是另一件事，就再 add 一次并带上 unrelatedTo: [${similar.map((row) => row.no).join(", ")}]。`,
+    409, similar.map((row) => ({ no: row.no, text: row.text })),
+  );
+}
+
 const quoted = (rows: { no: number; text: string }[]) => rows.map((row) => `#${row.no}「${row.text}」`).join("、");
 
 function refuseSameOrFull(active: MemoryRow[], text: string): void {
   const same = active.find((row) => row.text === text);
   if (same) throw new BotMemoryError(`已经记着这一句了（#${same.no}），不用再记。`, 409);
   if (active.length >= BOT_MEMORY_LIMIT) throw new BotMemoryError(MEMORY_FULL, 409);
+}
+
+/** 对着哪一版本子查的近义，就只许落在那一版上；落库时本子变了，按新的一版从头再查。 */
+async function addChecked(bot: BotRow, text: string, unrelated: Set<number>, source: Awaited<ReturnType<typeof currentTurnSource>>): Promise<BotMemoryChangeView> {
+  for (let attempt = 0; attempt < ADD_ATTEMPTS; attempt += 1) {
+    const { rows: snapshot, revision } = await bookSnapshot(bot.id);
+    refuseSameOrFull(snapshot, text);
+    const seen = shown.get(shownKey(bot, text));
+    const similar = (await similarForAdd(bot, text, snapshot))
+      .filter((row) => !(unrelated.has(row.no) && seen?.get(row.no) === row.text));
+    if (similar.length) remember409(bot, text, similar);
+    try {
+      return await commit(bot, { op: "add", actor: "bot", source, basedOn: revision }, () => [{ text, status: "active" }]);
+    } catch (error) {
+      if (!(error instanceof BookMovedError)) throw error;
+    }
+  }
+  throw new BotMemoryError("没记下：记忆本这会儿一直在被改，核对跟不上。稍后再 add 一次。", 409);
 }
 
 export async function remember(bot: BotRow, input: unknown): Promise<RememberResult> {
@@ -46,24 +90,7 @@ export async function remember(bot: BotRow, input: unknown): Promise<RememberRes
   if (body.action === "add") {
     const text = await checkedMemoryText(body.text);
     const unrelated = new Set(Array.isArray(body.unrelatedTo) ? body.unrelatedTo.filter((no) => Number.isInteger(no)) as number[] : []);
-    const snapshot = await activeMemories(bot.id);
-    refuseSameOrFull(snapshot, text);
-    // 近义那一路要等模型，放在事务外面算；落库时只认那几条现在还在、还是那句话。
-    const near = await similarForAdd(bot, text, snapshot);
-    change = await commit(bot, { op: "add", actor: "bot", source }, (rows) => {
-      const active = rows.filter((row) => row.status === "active");
-      refuseSameOrFull(active, text);
-      const current = new Map(active.map((row) => [row.id, row.text] as const));
-      const similar = near.filter((row) => current.get(row.id) === row.text && !unrelated.has(row.no));
-      if (similar.length) {
-        throw new BotMemoryError(
-          `没记下：已有记忆里这几条跟它意思相近 —— ${quoted(similar)}。`
-          + `说的是同一件事就用 edit 改写其中一条，把新内容并进去；确实是另一件事，就再 add 一次并带上 unrelatedTo: [${similar.map((row) => row.no).join(", ")}]。`,
-          409, similar.map((row) => ({ no: row.no, text: row.text })),
-        );
-      }
-      return [{ text, status: "active" }];
-    });
+    change = await addChecked(bot, text, unrelated, source);
     message = `记下了 #${change.entries[0]!.no}。`;
   } else if (body.action === "edit") {
     const no = noOf(body.no);

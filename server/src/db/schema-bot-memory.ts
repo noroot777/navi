@@ -3,8 +3,9 @@
 //
 //  · bot_memories：一条一行。删掉不删行，改成 archived（归档，可撤销回来）；新增被撤销改成 retracted。
 //    `no` 是本 Bot 内的短编号，Bot 的工具和注入上下文都按 #no 指代，不让它抄 12 位的 id。
+//    `head` = 这条现在的样子是哪次改动写成的（撤销会把它倒回上一次）；撤销靠它认「之后有没有人动过」。
 //  · bot_memory_changes：每次改动一行（新增 / 改写 / 删除 / 合并 / 撤销），entries 记每条记忆改动前后的
-//    样子，撤销就是按它倒回去。来源四列 = 引起这次改动的那句对话（会话、回合、那条记录的号、原话摘录）。
+//    样子和改之前的 head（`prev`），撤销就是按它倒回去。来源四列 = 引起这次改动的那句对话（会话、回合、那条记录的号、原话摘录）。
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { BotMemoryActor, BotMemoryOp, BotMemoryState, BotMemoryStatus } from "@navi/shared/bot-memory";
 import type { Client } from "./node-sqlite-client.js";
@@ -19,11 +20,13 @@ export const botMemories = sqliteTable("bot_memories", {
   sourceTurnStartedAt: text("source_turn_started_at"),
   sourceSeq: integer("source_seq"),
   sourceQuote: text("source_quote"),
+  head: text("head"),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });
 
-export type BotMemoryEntry = { memoryId: string; no: number; before: BotMemoryState; after: BotMemoryState };
+/** `prev` = 这次改之前那条的 head；撤销这次就把 head 倒回它。 */
+export type BotMemoryEntry = { memoryId: string; no: number; before: BotMemoryState; after: BotMemoryState; prev?: string | null };
 
 export const botMemoryChanges = sqliteTable("bot_memory_changes", {
   id: text("id").primaryKey(),
@@ -45,7 +48,7 @@ export async function ensureBotMemorySchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS bot_memories (
       id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, no INTEGER NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL,
-      source_session_id TEXT, source_turn_started_at TEXT, source_seq INTEGER, source_quote TEXT,
+      source_session_id TEXT, source_turn_started_at TEXT, source_seq INTEGER, source_quote TEXT, head TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS bot_memories_no ON bot_memories(bot_id, no);
@@ -56,4 +59,9 @@ export async function ensureBotMemorySchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS bot_memory_changes_bot ON bot_memory_changes(bot_id, at);
   `);
+  try {
+    await client.execute("ALTER TABLE bot_memories ADD COLUMN head TEXT");
+  } catch {
+    /* column already exists */
+  }
 }

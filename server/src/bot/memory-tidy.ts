@@ -9,10 +9,13 @@
 // 什么时候跑：在用的条数到 BOT_MEMORY_TIDY_AT 以后每次新增都问一遍（`maybeTidyMemory`），同一个 Bot
 // 同时只跑一次；跑过一次没减下来（模型说没什么可整理、或者失败了），要再多两条或过一小时才再试，
 // 不然每记一条就白跑一次模型。用户也可以手动叫一次（POST /bots/:id/memory/tidy）。
+// 每次的结果（做了几个、拒了几个、没跑成的原因）都记下来，整本里带着（`lastTidy`）：自动跑的没人等结果，
+// 不记就只剩「怎么没整理」。
 import { BOT_MEMORY_LIMIT, BOT_MEMORY_TIDY_AT, BOT_MEMORY_TEXT_MAX, type BotMemoryChangeView } from "@navi/shared/bot-memory";
 import type { BotRow } from "./registry.js";
 import { jsonObjectIn, runMemoryModel } from "./memory-model.js";
-import { activeMemories, BotMemoryError, checkedMemoryText, commit, type MemoryRow } from "./memory-store.js";
+import { now } from "../util.js";
+import { activeMemories, BotMemoryError, checkedMemoryText, commit, recordTidy, type MemoryRow } from "./memory-store.js";
 
 export type TidyOp =
   | { op: "merge"; nos: number[]; text: string }
@@ -37,14 +40,23 @@ export function maybeTidyMemory(bot: BotRow, count: number): void {
   if (count < BOT_MEMORY_TIDY_AT || running.has(bot.id)) return;
   const last = lastTry.get(bot.id);
   if (last && count < last.count + 2 && Date.now() - last.at < RETRY_AFTER_MS) return;
-  void tidyMemory(bot).catch((error) => console.error(`[bot-memory] 整理 ${bot.id} 失败：`, error));
+  void tidyMemory(bot).then(
+    (outcome) => { if (outcome.error) console.warn(`[bot-memory] 自动整理 ${bot.id} 没跑成：${outcome.error}`); },
+    (error) => console.error(`[bot-memory] 自动整理 ${bot.id} 失败：`, error),
+  );
 }
 
 /** 整理一次；同一个 Bot 已经在整理就等那一次的结果。 */
 export function tidyMemory(bot: BotRow): Promise<TidyOutcome> {
   const existing = running.get(bot.id);
   if (existing) return existing;
-  const job = runTidy(bot).finally(() => running.delete(bot.id));
+  const job = runTidy(bot)
+    .catch((error): TidyOutcome => ({ applied: [], rejected: [], error: error instanceof Error ? error.message : String(error) }))
+    .then((outcome) => {
+      recordTidy(bot.id, { at: now(), applied: outcome.applied.length, rejected: outcome.rejected.length, error: outcome.error ?? null });
+      return outcome;
+    })
+    .finally(() => running.delete(bot.id));
   running.set(bot.id, job);
   return job;
 }
@@ -90,11 +102,11 @@ export async function applyTidyOps(bot: BotRow, book: MemoryRow[], ops: unknown[
       const change = await commit(bot, {
         op: op.op, actor: "tidy", source: null, reason: op.op === "delete" ? op.reason ?? null : null,
       }, (rows) => {
-        // 模型想的这段时间里用户或 Bot 可能动过：落库前按当下再认一遍，变了就不做。
+        // 模型想的这段时间里用户或 Bot 可能动过：落库前按当下再认一遍（认 head，不认正文：改走又改回来也算动过）。
         const current = new Map(rows.map((row) => [row.id, row] as const));
         for (const target of targets) {
-          const now = current.get(target.id);
-          if (!now || now.status !== "active" || now.text !== target.text) throw new BotMemoryError(`#${target.no} 在整理期间改过了`, 409);
+          const live = current.get(target.id);
+          if (!live || live.status !== "active" || live.head !== target.head) throw new BotMemoryError(`#${target.no} 在整理期间改过了`, 409);
         }
         return op.op === "merge"
           ? [{ memoryId: targets[0]!.id, text, status: "active" as const }, ...targets.slice(1).map((row) => ({ memoryId: row.id, text: row.text, status: "archived" as const }))]

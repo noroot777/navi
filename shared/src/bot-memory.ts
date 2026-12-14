@@ -65,6 +65,16 @@ export interface BotMemoryBook {
   items: BotMemoryView[];
   count: number;
   limit: number;
+  /** 最近一次整理（自动或手动）的结果；这次启动以来还没整理过为 null。 */
+  lastTidy: BotMemoryTidyResult | null;
+}
+
+/** 一次整理的结果：做了几个操作、拒了几个，模型没跑成时 `error` 是原因。 */
+export interface BotMemoryTidyResult {
+  at: string;
+  applied: number;
+  rejected: number;
+  error: string | null;
 }
 
 /** 一个回合里记忆动了几条（回复下面那行淡字「记住了 N 条」）。已撤销的改动不算。 */
@@ -95,13 +105,16 @@ export function memoryTextLength(value: string): number {
 }
 
 // 句界：句末标点（可以跟着闭引号、闭括号）后面还有字，就是不止一句。
-//  · 中文句号、问号、叹号：后面紧跟任何字都算（「喜欢茶。”也喜欢猫」）；
+//  · 中文句号、问号、叹号：后面还有任何字都算，隔不隔空白都一样（「喜欢茶。”也喜欢猫」「喜欢茶。 也喜欢猫」）；
 //  · 英文句点、问号、叹号：后面隔空白还有字才算 —— 版本号、网址、文件名里的点不是句界；常见缩写（e.g. / Mr.）放过；
 //  · 英文问号、叹号直接接中文（「好!再见」）也算。
-const CLOSERS = `["'”’」』）)\\]]*`;
+//  闭引号、闭括号前后夹着空白也还是同一句的结尾（「他说「好。 」」），所以「下一句」要从一个不是闭合符号的字算起。
+const CLOSER_CHARS = `"'”’」』）)\\]`;
+const CLOSERS = `(?:\\s*[${CLOSER_CHARS}])*`;
+const NEXT = `[^\\s${CLOSER_CHARS}]`;
 const SENTENCE_BREAKS = [
-  new RegExp(`[。！？]+${CLOSERS}(?=\\S)`),
-  new RegExp(`(?<!\\b(?:e\\.g|i\\.e|etc|vs|Mr|Mrs|Ms|Dr|St|Inc|No))[.!?]+${CLOSERS}\\s+\\S`, "i"),
+  new RegExp(`[。！？]+${CLOSERS}\\s*${NEXT}`),
+  new RegExp(`(?<!\\b(?:e\\.g|i\\.e|etc|vs|Mr|Mrs|Ms|Dr|St|Inc|No))[.!?]+${CLOSERS}\\s+${NEXT}`, "i"),
   new RegExp(`[!?]+${CLOSERS}(?=[\\u3400-\\u9fff])`),
 ];
 
