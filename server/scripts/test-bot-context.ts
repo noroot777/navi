@@ -9,7 +9,9 @@
 //   ⑤ 瘦身：种下后跑够几轮、水位比视图多出一大截、缓存凉了（或水位已高）才让这一轮重建；
 //   ⑥ 清空、手动压缩的接口和对话框里的 /compact /clear（回的是「上下文命令」，不是一条发出去的话；带附件 400；
 //      没东西可清不落刀）；正在回答时 409；
-//   ⑨ 切回用过的执行器：它的 CLI 会话缺了另一位期间的对话，改成重建；
+//   ⑨ 切回用过的执行器：它的 CLI 会话缺了另一位期间的对话，改成重建；对话进度按拼输入时定下的游标记，回执迟到、
+//      乱序都不会把之后别人说的话算成已交到；
+//   ⑪ 旧库升级：种子表头一版没有游标列，启动时补上（可重复），老种子当作说不清交到了哪；
 //   ⑩ 不带工具的模型调用没以 0 退出：吐出来的字不算数（除非调用方明说下游认得出残缺）；
 //   ⑦ 搜聊天记录：主人按 id、Bot 用自己的回合凭证（MCP search_conversation），折进摘要的也搜得到；
 //   ⑧ 删 Bot 时切口、种子一起删。
@@ -17,7 +19,7 @@
 // 跑法（自带临时库）：
 //   npm -w server run test:bot-context
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { removeTmpStage, requireTmpDb } from "./tmp-db.js";
@@ -46,6 +48,8 @@ const { estimateTokens, readConversation } = await import("../src/bot/context-re
 const { conversationLayers } = await import("../src/bot/context-view.js");
 const { runToolless } = await import("../src/toolless-run.js");
 const { compactingOf, recordSeed } = await import("../src/bot/context-store.js");
+const { createClient } = await import("../src/db/node-sqlite-client.js");
+const { ensureBotsSchema } = await import("../src/db/schema-bots.js");
 const { parseSummary, setBotSummarizerForTest, splitFold } = await import("../src/bot/context-compact.js");
 const { autoCompactDue, prepareBotTurn, startBotContextWatch } = await import("../src/bot/context-turn.js");
 const { NAVI_MCP_TOOLS } = await import("@navi/shared/mcp");
@@ -335,8 +339,17 @@ setBotSummarizerForTest(() => async (prompt) => {
   // 报了新水位（又跑了一轮）才再试，这次在起跑前补上。
   await db.update(sessions).set(after(301)).where(eq(sessions.id, "s-codex"));
   script = [];
-  await prepareBotTurn((await botById(botId))!, "codex");
+  // 这一次对话里的分隔线写不上（会话记录只读）：压缩照样落库，但照实记成这一次的问题。
+  const codexMd = sessionTranscriptPath(taskId, "s-codex");
+  chmodSync(codexMd, 0o444);
+  try {
+    await prepareBotTurn((await botById(botId))!, "codex");
+  } finally {
+    chmodSync(codexMd, 0o644);
+  }
   assert.equal((await db.select().from(botContextCuts)).length, 3, "新水位在起跑前补压");
+  const view = await call(`/api/bots/${botId}/context`, "GET");
+  assert.match(String((view.body.failure as { error: string } | null)?.error), /分隔线没写上/, "分隔线写失败不当作完全成功");
 }
 
 // ── ⑤ 瘦身 ────────────────────────────────────────────────────────────────
@@ -353,7 +366,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   };
   const rebuilt = async () => !!(await db.select().from(sessions).where(eq(sessions.id, "s-claude")))[0]!.contextRebuildAt;
   const seeded = new Date(Date.now() - 3600_000).toISOString();
-  await recordSeed(botId, "s-claude", "whatever", true);
+  await recordSeed(botId, "s-claude", { hash: "whatever", cursor: "", frameAt: new Date().toISOString() }, true);
   // 对话进度交到了 codex 最近一轮之后（⑨ 单独钉「没交到」的情况）。
   await db.update(botContextSeeds).set({ seededAt: seeded, coveredAt: iso(400) }).where(eq(botContextSeeds.sessionId, "s-claude"));
   const coldEnd = new Date(Date.now() - 10 * 60_000).toISOString();
@@ -387,26 +400,67 @@ setBotSummarizerForTest(() => async (prompt) => {
 // ── ⑨ 切回用过的执行器：缺了另一位期间的对话就重建 ───────────────────────────────
 {
   const rebuilt = async () => !!(await db.select().from(sessions).where(eq(sessions.id, "s-claude")))[0]!.contextRebuildAt;
+  const seedNow = async () => (await db.select().from(botContextSeeds).where(eq(botContextSeeds.sessionId, "s-claude")))[0]!;
+  const codexSpeaks = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const at = new Date().toISOString();
+    await db.update(sessions).set({ turnStartedAt: at }).where(eq(sessions.id, "s-codex"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return at;
+  };
+  const resetClaude = () => db.update(sessions).set({ contextRebuildAt: null, contextUsed: 30_000, endedAt: new Date().toISOString() }).where(eq(sessions.id, "s-claude"));
   // claude 的 CLI 会话交到 codex 最近一轮之前（claude → codex → 切回 claude）；缓存热、水位低，不会因瘦身重建。
-  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-  await db.update(sessions).set({ turnStartedAt: ago(1) }).where(eq(sessions.id, "s-codex"));
-  await db.update(botContextSeeds).set({ coveredAt: ago(2) }).where(eq(botContextSeeds.sessionId, "s-claude"));
-  await db.update(sessions).set({ contextRebuildAt: null, contextUsed: 30_000, endedAt: new Date().toISOString() }).where(eq(sessions.id, "s-claude"));
+  const codexStart = await codexSpeaks();
+  await db.update(botContextSeeds).set({ coveredAt: new Date(Date.parse(codexStart) - 60_000).toISOString() }).where(eq(botContextSeeds.sessionId, "s-claude"));
+  await resetClaude();
   await prepareBotTurn((await botById(botId))!, "claude");
   assert.equal(await rebuilt(), true, "codex 期间说的话 claude 的会话里没有：这一轮重建");
   const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
   assert.ok(frame.history.includes("再后来第29答"), "重建出来的上下文带上 codex 那几轮");
   await frame.accepted("s-claude");
-  const seed = (await db.select().from(botContextSeeds).where(eq(botContextSeeds.sessionId, "s-claude")))[0]!;
-  assert.ok(seed.coveredAt > ago(1), "收下输入后对话进度往前挪");
-  await db.update(sessions).set({ contextRebuildAt: null }).where(eq(sessions.id, "s-claude"));
+  assert.equal((await seedNow()).coveredAt, codexStart, "游标是拼输入时整条对话最晚一个回合的起点");
+  await resetClaude();
   await prepareBotTurn((await botById(botId))!, "claude");
   assert.equal(await rebuilt(), false, "交到最新了，接着续");
-  // 续上的会话收下输入也挪进度（没有这一步，下一次又会被判成缺了对话）。
-  await db.update(botContextSeeds).set({ coveredAt: ago(2) }).where(eq(botContextSeeds.sessionId, "s-claude"));
-  await (await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" })).accepted("s-claude");
+
+  // 回执迟到：拼好输入之后、回执落定之前，codex 又说了话（周一改周五）。迟到的回执只确认它那份输入，
+  // 不能把 codex 这一轮算成已交到。
+  const late = await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" });
+  const friday = await codexSpeaks();
+  await late.accepted("s-claude");
+  assert.equal((await seedNow()).coveredAt, codexStart, "迟到的回执照拼装时的游标记");
   await prepareBotTurn((await botById(botId))!, "claude");
-  assert.equal(await rebuilt(), false, "续上的那一轮也算交到了");
+  assert.equal(await rebuilt(), true, "回执之前 codex 说的话没交到：切回 claude 照样重建");
+
+  // 乱序：更新的一份（重建那一轮）先落定，更早拼装的那份回执后到，不能把种子盖回旧的。
+  const older = await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const newer = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
+  assert.ok(newer.history.length > 0);
+  await newer.accepted("s-claude");
+  const kept = await seedNow();
+  await older.accepted("s-claude");
+  assert.deepEqual(await seedNow(), kept, "更早拼装的回执后到：作废");
+  assert.equal(kept.coveredAt, friday);
+  await resetClaude();
+  await prepareBotTurn((await botById(botId))!, "claude");
+  assert.equal(await rebuilt(), false, "续上的那一轮交到了最新，接着续");
+}
+
+// ── ⑪ 旧库升级：种子表头一版没有游标列 ─────────────────────────────────────────
+{
+  const old = createClient({ url: join(stage, "old-seeds.db") });
+  await old.executeMultiple(`
+    CREATE TABLE bot_context_seeds (session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL);
+    INSERT INTO bot_context_seeds VALUES ('s-old', 'b-old', 'h', '2026-12-01T00:00:00.000Z');
+  `);
+  await ensureBotsSchema(old);
+  await ensureBotsSchema(old);
+  const columns = (await old.execute("PRAGMA table_info(bot_context_seeds);")).rows.map((row) => String((row as Record<string, unknown>).name));
+  assert.deepEqual(columns, ["session_id", "bot_id", "standing_hash", "seeded_at", "covered_at", "frame_at"], "补上两列，跑两遍也不出错");
+  const row = (await old.execute("SELECT covered_at, frame_at FROM bot_context_seeds WHERE session_id = 's-old';")).rows[0] as Record<string, unknown>;
+  assert.deepEqual([row.covered_at, row.frame_at], ["", ""], "老种子说不清交到了哪：空游标，有别人说过话就重建");
+  old.close();
 }
 
 // ── ⑥ 清空、对话框里的命令 ─────────────────────────────────────────────────

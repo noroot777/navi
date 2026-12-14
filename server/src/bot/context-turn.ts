@@ -98,9 +98,9 @@ export async function prepareBotTurn(bot: BotRow, agent: AgentType): Promise<voi
 }
 
 /**
- * 续上这条 CLI 会话会不会缺一段对话：别的会话行（换过执行器）在它最近一次收下输入之后又跑过回合。CLI 能续、
+ * 续上这条 CLI 会话会不会缺一段对话：别的会话行（换过执行器）有回合起在它收下的那份输入的对话游标之后。CLI 能续、
  * 设定指纹一样都证明不了它有最新的对话 —— 缺了就重建，用四层上下文把那段交给它（宁可多重建一次，也不让它按
- * 过时的决定回答）。没有种子的老会话行说不清交到了哪，有别人说过话就一律重建。
+ * 过时的决定回答）。没有种子、游标是空串的老会话行说不清交到了哪，有别人说过话就一律重建。
  */
 async function behind(row: SessionRow, rows: readonly SessionRow[]): Promise<boolean> {
   if (!row.cliSessionId || row.contextRebuildAt) return false;

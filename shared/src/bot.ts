@@ -89,7 +89,10 @@ export interface BotContextView {
   lastCut: { kind: BotContextCutKind; trigger: BotContextTrigger; at: string; focus: string | null } | null;
   /** 最近一轮报上来的上下文水位；没采到为 null。ratio 到 0.85 自动压缩。 */
   usage: { used: number; window: number | null; ratio: number | null } | null;
-  /** 最近一次压缩没成功（之后成功一次就清掉）。历史没被改动。 */
+  /**
+   * 最近一次压缩出的问题（之后完整成功一次就清掉）：多半是没压成，历史没被改动；也可能是压成了、但对话里的分隔线
+   * 没写上（`error` 里写明），这时 `lastCut` 就是那一刀。
+   */
   failure: { at: string; trigger: BotContextTrigger; error: string } | null;
 }
 

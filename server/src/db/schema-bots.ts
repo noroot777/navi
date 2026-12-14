@@ -49,16 +49,22 @@ export const botContextCuts = sqliteTable("bot_context_cuts", {
 
 /**
  * 每条会话行的 CLI 上下文里有什么：哪一版「人设 + 记忆」（standingHash）、从什么时候起是一条新 CLI 会话（seededAt）、
- * 对话交到了哪一刻（coveredAt）。续上旧会话时：指纹变了就把新版附在这一轮消息前面；别的会话行（换过执行器）在
- * coveredAt 之后说过话，这条会话就缺了那一段，改成重建；seededAt 之后跑了几轮是瘦身的判据（bot/context-turn.ts）。
+ * 对话交到了哪（coveredAt）。续上旧会话时：指纹变了就把新版附在这一轮消息前面；别的会话行（换过执行器）有回合
+ * 起在 coveredAt 之后，这条会话就缺了那一段，改成重建；seededAt 之后跑了几轮是瘦身的判据（bot/context-turn.ts）。
+ * 这几样都是拼输入那一刻定下的、随输入确认送达才落库（bot/turn.ts）；回执可能迟到、乱序，按 frameAt 只认更新的那一份。
  */
 export const botContextSeeds = sqliteTable("bot_context_seeds", {
   sessionId: text("session_id").primaryKey(),
   botId: text("bot_id").notNull(),
   standingHash: text("standing_hash").notNull(),
   seededAt: text("seeded_at").notNull(),
-  /** 这条 CLI 会话最近一次收下输入的时刻：在那之前、整条对话里说过的话它都有了。 */
-  coveredAt: text("covered_at").notNull(),
+  /**
+   * 对话游标：它最近收下的那份输入拼装时，整条对话（各条会话行）最晚一个回合的起点。不晚于它的回合说过的话它都有了。
+   * 空串 = 说不清（升级前的老种子），有别人说过话就一律重建。
+   */
+  coveredAt: text("covered_at").notNull().default(""),
+  /** 落库的这份种子来自哪一刻拼装的输入：迟到的旧回执不能盖掉更新的一份。 */
+  frameAt: text("frame_at").notNull().default(""),
 });
 
 export async function ensureBotsSchema(client: Client): Promise<void> {
@@ -79,7 +85,13 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS bot_context_cuts_bot ON bot_context_cuts(bot_id, created_at);
     CREATE TABLE IF NOT EXISTS bot_context_seeds (
       session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL,
-      covered_at TEXT NOT NULL
+      covered_at TEXT NOT NULL DEFAULT '', frame_at TEXT NOT NULL DEFAULT ''
     );
   `);
+  // 种子表头一版只有前四列：先问再补（可重复执行）。老种子补成空串 —— 证明不了交到了哪，宁可下一轮重建一次。
+  const columns = (await client.execute("PRAGMA table_info(bot_context_seeds);")).rows
+    .map((row) => String((row as Record<string, unknown>).name));
+  for (const column of ["covered_at", "frame_at"]) {
+    if (!columns.includes(column)) await client.executeMultiple(`ALTER TABLE bot_context_seeds ADD COLUMN ${column} TEXT NOT NULL DEFAULT '';`);
+  }
 }

@@ -246,14 +246,20 @@ async function compactHeld(bot: BotRow, request: CompactRequest, signal: AbortSi
       id: id(), botId: bot.id, kind: "compact", trigger: request.trigger, focus, summary,
       throughAt: fold.at(-1)!.at, folded: fold.length, createdAt: at,
     }, bot.taskId);
-    clearFailure(bot.id);
     const how = request.trigger === "auto"
       ? `上下文到了${request.ratio ? `约 ${Math.round(request.ratio * 100)}%` : "上限附近"}，自动压缩`
       : `手动压缩${focus ? `，重点：${focus}` : ""}`;
-    await appendTaskTimeline(bot.taskId, noticeLine(
+    const marked = await appendTaskTimeline(bot.taskId, noticeLine(
       { kind: "context.cut", cut: "compact", trigger: request.trigger, ...(focus ? { focus } : {}) },
       `较早的 ${fold.length} 段对话已折进摘要（${how}），最近的 ${keep.length} 段原话保留。完整记录照旧都在。\n\n${summary}`,
     ));
+    // 压缩本身已经落库（切口在、下一轮按它重建），只是对话里那条细线没写上（磁盘、权限）：不撤回压缩，
+    // 记成这一次的问题，上下文接口照实报（细线写不上，同一处的提醒多半也写不上）。
+    if (marked) clearFailure(bot.id);
+    else {
+      console.error(`[navi] Bot ${bot.id} 压缩已完成，但对话里的分隔线没写上`);
+      noteFailure(bot.id, request.trigger, "压缩已完成，但对话里的分隔线没写上（多半是磁盘或权限问题），刷新后看不到这一刀的位置");
+    }
     return { status: "compacted", folded: fold.length };
   } catch (error) {
     // 被清空叫停的：清空自己会留一条细线，这里不再多说一句。

@@ -15,7 +15,8 @@ import { botConfinement } from "./confine.js";
 import { botMemoryBlock } from "./memory-slot.js";
 import { readConversation } from "./context-record.js";
 import { botStanding, conversationLayers, standingRefresh } from "./context-view.js";
-import { afterCut, latestCut, recordSeed, seedOf, standingHash } from "./context-store.js";
+import { now } from "../util.js";
+import { afterCut, conversationCursor, latestCut, recordSeed, seedOf, standingHash, type SeedFacts } from "./context-store.js";
 
 export interface BotTurnFrame {
   bot: BotRow;
@@ -26,7 +27,10 @@ export interface BotTurnFrame {
   history: string;
   /** 每轮消息尾部那一句，替换普通任务的完成协议提醒。 */
   completion: string;
-  /** 这一轮的输入确认送达之后调：记下这条会话行的 CLI 上下文里现在是哪一版设定、对话交到了哪一刻。 */
+  /**
+   * 这一轮的输入确认送达之后调：记下这条会话行的 CLI 上下文里现在是哪一版设定、对话交到了哪。记的是拼这份输入时
+   * 定下的事实，回执迟到也不会把之后别人说的话算进去（bot/context-store.ts `recordSeed`）。
+   */
   accepted: (sessionId: string) => Promise<void>;
 }
 
@@ -43,20 +47,20 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
   const current = (await botById(bot.id)) ?? bot;
   const standing = botStanding(current, await botMemoryBlock(current));
-  const hash = standingHash(standing);
+  const facts: SeedFacts = { hash: standingHash(standing), cursor: await conversationCursor(current.taskId), frameAt: now() };
   const base = { bot: current, confine: await botConfinement(current), completion: BOT_TURN_NOTE };
   if (turn.fresh) {
     const [entries, cut] = await Promise.all([readConversation(current.taskId), latestCut(current.id)]);
     return {
       ...base, brief: standing, history: conversationLayers(cut, afterCut(entries, cut)),
-      accepted: (sessionId) => recordSeed(current.id, sessionId, hash, true),
+      accepted: (sessionId) => recordSeed(current.id, sessionId, facts, true),
     };
   }
   // 续上的会话：对话进度由起跑前那一道保证（别的会话行说过话就已经改成重建，bot/context-turn.ts），这里只看设定。
   const seed = turn.sessionId ? await seedOf(turn.sessionId) : null;
   return {
-    ...base, brief: seed?.standingHash === hash ? "" : standingRefresh(standing), history: "",
-    accepted: (sessionId) => recordSeed(current.id, sessionId, hash, false),
+    ...base, brief: seed?.standingHash === facts.hash ? "" : standingRefresh(standing), history: "",
+    accepted: (sessionId) => recordSeed(current.id, sessionId, facts, false),
   };
 }
 

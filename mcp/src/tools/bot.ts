@@ -11,7 +11,8 @@ export function registerBotTools(server: McpServer): void {
       title: "搜聊天记录",
       annotations: { readOnlyHint: true },
       description: "（仅 Bot）按关键词搜你和用户的完整聊天记录，包括已经压缩成摘要、被清空的那些。空格分隔 = 同时包含。"
-        + "返回时刻、谁说的、命中片段，以及这段此刻还在不在你的上下文里（inContext）。",
+        + "返回时刻、谁说的、命中片段，以及 inContext：false = 已压缩进摘要或被清空，只能靠搜；"
+        + "true = 还没被压缩或清空，但不保证原话就在你眼前（新起的上下文只按预算带最近一段原话），拿不准就以搜到的原话为准。",
       inputSchema: {
         query: z.string().min(1),
         limit: z.number().int().min(1).max(50).optional().describe("最多返回几条，缺省 20，新的在前"),

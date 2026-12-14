@@ -1,11 +1,12 @@
 // Bot 对话上下文的持久状态：切口（压缩 / 清空）、每条会话行的「种子」，以及只活在内存里的压缩进度与失败记录。
 // 读写口径见 bot/context-compact.ts（切口怎么来）和 bot/context-turn.ts（每一轮怎么用）。
 import { createHash } from "node:crypto";
-import { and, desc, eq, gt, inArray } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
 import type { BotContextTrigger } from "@navi/shared/bot";
 import { db } from "../db/index.js";
 import { botContextCuts, botContextSeeds, sessions, sessionTurns } from "../db/schema.js";
 import { now } from "../util.js";
+import { isDiagnosticSession } from "../turn-failure.js";
 import type { ConversationEntry } from "./context-record.js";
 
 export type CutRow = typeof botContextCuts.$inferSelect;
@@ -53,15 +54,34 @@ export async function seedOf(sessionId: string): Promise<SeedRow | null> {
 }
 
 /**
- * 这一轮的输入确认送达之后记下：现在是哪一版设定、对话交到了此刻（回合锁占着，别的会话行这期间说不了话）。
+ * 对话游标：此刻整条对话（各条会话行）最晚一个回合的起点。拼输入时取（回合锁占着，那之前的回合都已收口、说过的话
+ * 都在记录里），跟着这份输入走；之后别的会话行再起回合，起点一定比它晚（bot/context-turn.ts 的 `behind`）。
+ */
+export async function conversationCursor(taskId: string): Promise<string> {
+  return (await botSessionRows(taskId)).filter((row) => !isDiagnosticSession(row))
+    .reduce((latest, row) => row.turnStartedAt && row.turnStartedAt > latest ? row.turnStartedAt : latest, "");
+}
+
+/** 一份输入拼装时定下的种子事实（bot/turn.ts）。 */
+export interface SeedFacts {
+  hash: string;
+  cursor: string;
+  frameAt: string;
+}
+
+/**
+ * 这一轮的输入确认送达之后记下这份输入带进去的东西。回执可能迟到（回合结束、锁放开、别的会话行又说过话之后），
+ * 所以游标和指纹都用拼装那一刻定下的，不看回执到达的时刻；同一条会话行上，比已落库那份更早拼装的回执直接作废。
  * `fresh` = 这一轮起了一条新 CLI 会话，种下的时刻跟着更新；续上的只更新指纹和进度。
  */
-export async function recordSeed(botId: string, sessionId: string, hash: string, fresh: boolean): Promise<void> {
-  const at = now();
-  await db.insert(botContextSeeds).values({ sessionId, botId, standingHash: hash, seededAt: at, coveredAt: at })
+export async function recordSeed(botId: string, sessionId: string, facts: SeedFacts, fresh: boolean): Promise<void> {
+  const seededAt = now();
+  const known = { standingHash: facts.hash, coveredAt: facts.cursor, frameAt: facts.frameAt };
+  await db.insert(botContextSeeds).values({ sessionId, botId, seededAt, ...known })
     .onConflictDoUpdate({
       target: botContextSeeds.sessionId,
-      set: fresh ? { standingHash: hash, seededAt: at, coveredAt: at } : { standingHash: hash, coveredAt: at },
+      set: fresh ? { ...known, seededAt } : known,
+      setWhere: lte(botContextSeeds.frameAt, facts.frameAt),
     });
 }
 
