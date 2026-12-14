@@ -3,6 +3,7 @@
 // 钉的是这几件事，接口一律走真 Request 打进 `authGate → resourceGate → botWriteGate → personalWriteGate → 路由`：
 //   ① 派活：只能派进看得见的项目；建出来是普通任务（来源 = Bot 的对话、主人的活、挂了开工请求、带审查预约）；
 //      交给谁 = 这句话里 @ 的 > Bot 的派活默认 > 项目默认（行上留空）；@ 不换 Bot 自己；系统唤醒的回合没有 @；
+//      原生引导插进去的那一句也算「这句话」（没送进去就放回上一句的）；暂停不拦人工派活；
 //   ② 来源显示：任务带「Bot · 名字」；前端按天列它派过的任务；
 //   ③ 回报（走系统通知的对账）：停到等验收上（审查没结论时不说）、失败（不管怎么落下来的）、提问（审查者问的也算）、
 //      暂停任务上的审查结论各叫一次，进对话的待发送托盘；并发回来的并成一条，正在送的不碰，存量多条只往最早那条加；
@@ -11,7 +12,8 @@
 //      的事不叫；旧写法的回报不送不加、开机作废；用户的话排在前面；暂停时等着；
 //   ④ 写闸：Bot 只能对自己派的任务答提问、把失败的重派一次（成功才记账，没成功撤掉「重派过」），验收 / 改任务一律 403；
 //      代答的账先写答了什么；
-//   ⑤ 账本：Bot 自己查、主人按天查，形状不对 400；定时消息送进对话记一笔；删 Bot 账本一起删。
+//   ⑤ 账本：Bot 自己查、主人按天查，形状不对 400；定时消息写成 sent 的那一笔记一次；多题 / 候选变了算新的一问；
+//      删 Bot 账本一起删。
 // 真的开跑被派活人「全部停下」按住（dispatch_hold_at），测试里不起任何执行器。
 //
 // 跑法（自带临时库）：
@@ -42,14 +44,16 @@ const { botWakeDeliveryText } = await import("../src/bot/wake.js");
 const { SystemNotifier } = await import("../src/system-notify.js");
 const { freeReviewRuns, freeWorkflowStates } = await import("../src/db/schema-free-workflow.js");
 const { reserveRetry } = await import("../src/bot/ledger.js");
-const { noteBotScheduleRuns } = await import("../src/bot/ledger-hooks.js");
+const { steerQueuedMessage } = await import("../src/task-steer.js");
+const runs = await import("../src/runs.js");
+const { setTaskQuestion } = await import("../src/task-question.js");
 const { BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER } = await import("@navi/shared/bot");
 const { ensureBotsSchema } = await import("../src/db/schema-bots.js");
 const { localDay } = await import("@navi/shared/retro");
 const { botAutoWake } = await import("../src/pending-verdict.js");
 const { deliveryVerdictOf } = await import("../src/pending-delivery-facts.js");
 const { pendingMessageOrder } = await import("../src/pending-monitor-batch.js");
-const { pendingMessageRow } = await import("../src/pending-messages.js");
+const { markSent, pendingMessageRow } = await import("../src/pending-messages.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -142,20 +146,40 @@ const ledgerKinds = async () => (await db.select().from(botLedger).where(eq(botL
   assert.equal(mentionedRow.agentType, "claude", "这句话 @ 了谁就交给谁");
   assert.equal(mentionedRow.model, "opus");
 
-  await noteBotTurnTarget((await botById(bot.id))!, null);
+  // 下一句没 @、点「引导」原样插进正在跑的那一轮（不经 continueTask）：派活也回到默认；没插进去就放回上一句的。
+  const handle = { kill: () => {}, steer: async (_text: unknown) => {} };
+  const steerOnce = async (text: string, fail: boolean) => {
+    const message = pendingMessageRow({ taskId: bot.taskId, text, mode: "queued" });
+    await db.insert(scheduledMessages).values(message);
+    handle.steer = async () => { if (fail) throw new Error("provider 不收"); };
+    runs.trackRun(bot.taskId, handle as never);
+    runs.bindNativeSteer(bot.taskId, handle as never, { agentType: "claude", record: () => {} } as never);
+    try {
+      return await steerQueuedMessage(message.id);
+    } finally {
+      runs.untrackRun(bot.taskId, handle as never);
+      await db.update(scheduledMessages).set({ status: "canceled", deliveringSince: null }).where(eq(scheduledMessages.id, message.id));
+    }
+  };
+  const refused = await steerOnce("这句没送进去", true);
+  assert.equal(refused.ok, false, JSON.stringify(refused));
+  assert.deepEqual((await botById(bot.id))!.turnDispatchTarget, split.mention, "没送进去：还是上一句的");
+  const steered = await steerOnce("再派一件，没 @", false);
+  assert.equal(steered.ok, true, JSON.stringify(steered));
+  assert.equal((await botById(bot.id))!.turnDispatchTarget, null, "引导送进去的这一句没 @");
   assert.equal((await taskRow(String((await dispatch({ projectId: "p-a", title: "a", body: "b" })).body.id))).agentType, "codex", "下一句没 @ 就回到派活默认");
   assert.equal((await call(`/api/bots/${bot.id}`, "PATCH", {}, { dispatchTarget: null })).status, 200);
   const bare = await taskRow(String((await dispatch({ projectId: "p-a", title: "c", body: "d" })).body.id));
   assert.equal(bare.agentType, null, "都没有就留空，交给项目自己的默认");
 
-  // 暂停的 Bot 不派活。
+  // 暂停只停定时和自动唤醒：用户自己在对话里要它派的照派。
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: true });
-  assert.equal((await dispatch({ projectId: "p-a", title: "e", body: "f" })).status, 409);
+  assert.equal((await dispatch({ projectId: "p-a", title: "e", body: "f" })).status, 201, "暂停不拦人工派活");
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: false });
 }
 
 const dispatched = (await db.select().from(tasks).where(eq(tasks.dispatchedBy, bot.taskId)));
-assert.equal(dispatched.length, 4);
+assert.equal(dispatched.length, 5);
 const [loginTask] = dispatched.filter((row) => row.title === "修登录页");
 
 // ── ② 来源显示 ───────────────────────────────────────────────────────────
@@ -171,7 +195,7 @@ const [loginTask] = dispatched.filter((row) => row.title === "修登录页");
   assert.equal(days.status, 200, days.text);
   assert.equal(days.list.length, 1);
   assert.equal(days.list[0]!.day, today);
-  assert.equal((days.list[0]!.tasks as unknown[]).length, 4, "按天列出它派过的任务");
+  assert.equal((days.list[0]!.tasks as unknown[]).length, 5, "按天列出它派过的任务");
   assert.equal((await call(`/api/bots/${bot.id}/dispatched?since=2000-01-01&until=2000-01-02`, "GET")).list.length, 0);
   assert.equal((await call(`/api/bots/${bot.id}/dispatched?since=yesterday`, "GET")).status, 400);
   assert.equal((await call(`/api/bots/${bot.id}/dispatched`, "GET", AS_BOT)).status, 404, "这是给主人的，不是给 Bot 回合的");
@@ -374,8 +398,23 @@ let fresh: typeof scheduledMessages.$inferSelect;
 
 // ── ⑤ 账本 ───────────────────────────────────────────────────────────────
 {
-  noteBotScheduleRuns([{ taskId: bot.taskId, mode: "timed", text: "每天 9 点看一眼 CI" }, { taskId: bot.taskId, mode: "queued", text: "用户的话" }]);
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  // 定时消息写成 sent 的那一笔里记（哪个投递入口送的都一样）；排队的用户消息不算；重复 markSent 不记第二遍。
+  const timed = { ...pendingMessageRow({ taskId: bot.taskId, text: "每天 9 点看一眼 CI", mode: "timed", sendAt: new Date() }), deliveringSince: at };
+  const queued = { ...pendingMessageRow({ taskId: bot.taskId, text: "用户的话", mode: "queued" }), deliveringSince: at };
+  await db.insert(scheduledMessages).values([timed, queued]);
+  await markSent([timed, queued]);
+  await markSent(timed);
+  const ran = (await db.select().from(botLedger).where(and(eq(botLedger.botId, bot.id), eq(botLedger.kind, "schedule_ran"))));
+  assert.equal(ran.length, 1, JSON.stringify(ran));
+  assert.equal(ran[0]!.summary, "定时：每天 9 点看一眼 CI");
+
+  // 多题提问只改了第二题或候选：也是新的一问。
+  const multi = dispatched.find((row) => row.title === "e")!;
+  await setTaskQuestion({ taskId: multi.id, question: "部署到哪？", options: ["A"], items: [{ question: "部署到哪？", options: ["A"] }, { question: "第二题" }] });
+  await setTaskQuestion({ taskId: multi.id, question: "部署到哪？", options: ["A"], items: [{ question: "部署到哪？", options: ["A"] }, { question: "新的第二题" }] });
+  await setTaskQuestion({ taskId: multi.id, question: "部署到哪？", options: ["B"], items: [{ question: "部署到哪？", options: ["B"] }, { question: "新的第二题" }] });
+  await setTaskQuestion({ taskId: multi.id, question: "部署到哪？", options: ["B"], items: [{ question: "部署到哪？", options: ["B"] }, { question: "新的第二题" }] });
+  assert.deepEqual(await ledgerOf(multi.id), ["dispatched", "question", "question", "question"], "内容没变的那一次不记");
   const own = await call(`/api/bot-turn/ledger?day=${today}`, "GET", AS_BOT);
   assert.equal(own.status, 200, own.text);
   const kinds = own.list.map((row) => row.kind);

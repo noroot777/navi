@@ -7,7 +7,7 @@
 //   done / failed / question / reviewed   db/schema-bots.ts 的触发器（事情落库的那一笔里由库自己记，跟叫不叫醒 Bot 无关：
 //                用户先一步验收、归档、重跑了，提醒可以省，账不能省）
 //   answered / retried   bot/gate.ts（Bot 经 HTTP 答复、重跑它派的任务，接口回了成功才算）
-//   schedule_ran  pending-dispatch.ts（定时消息真送进了 Bot 的对话）
+//   schedule_ran  db/schema-bots.ts 的触发器（定时消息写成 sent 的那一笔，哪个投递入口送的都一样）
 //   memory_*      记忆那一侧（还没做；接口在这里，按同一句 recordBotLedger 记）
 //
 // 可见项目不在记账时判：账照记，读的时候按此刻看得见的项目筛（bot/turn-routes.ts、bot/routes.ts）。

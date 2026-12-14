@@ -1,9 +1,12 @@
 // Bot 派活（docs/bots.md §4）：在它看得见的项目里建一条普通任务 —— 工作区按项目默认、带默认审查者的预约、照常验收，
 // 跟用户从回复框派出去的一样，只是来源记成这个 Bot（dispatched_by = Bot 的对话，创建来源 = 那条对话的回合）。
 //
-// 交给谁只有三档，按顺序取第一个有的（§2「执行器」）：用户这句话里 @ 的执行器（bots.turn_dispatch_target，每轮起跑时
-// 由 orchestrator 写下）> Bot 的派活默认执行器（对话任务的 dispatch_target）> 项目自己的默认（行上留空，起跑时解析）。
+// 交给谁只有三档，按顺序取第一个有的（§2「执行器」）：用户这句话里 @ 的执行器（bots.turn_dispatch_target，用户的话
+// 送进对话时写下：起回合的由 orchestrator，插进正在跑的回合的由 task-steer.ts）> Bot 的派活默认执行器（对话任务的 dispatch_target）> 项目自己的默认（行上留空，起跑时解析）。
 // Bot 自己不挑执行器：工具上没有这几个参数，这一处也不收 —— 不然「@ 了谁就交给谁」就成了模型说了算。
+//
+// 暂停不拦派活：暂停只停定时和自动唤醒（那一层在待发送的投递判定里，pending-delivery-facts.ts），用户自己在对话里
+// 要它派的照派（§7「对话照常」）。
 //
 // 任务正文只写那件事需要的信息（工具说明里这样要求它）：正文原样落库，Navi 不往里拼 Bot 的记忆或对话。
 import { parseDispatchTarget, type DispatchRunTarget } from "@navi/shared/dispatch-target";
@@ -29,7 +32,7 @@ export interface BotDispatchInput {
 
 export type BotDispatchOutcome =
   | { ok: true; task: { id: string; title: string; projectId: string; projectName: string; target: DispatchRunTarget | null } }
-  | { ok: false; status: 400 | 404 | 409; error: string };
+  | { ok: false; status: 400 | 404; error: string };
 
 /** 这一轮派出去的活交给谁（文件头三档里的前两档；都没有 = null，交给项目默认）。 */
 export async function botDispatchTarget(bot: BotRow): Promise<DispatchRunTarget | null> {
@@ -40,7 +43,6 @@ export async function botDispatchTarget(bot: BotRow): Promise<DispatchRunTarget 
 }
 
 export async function dispatchFromBot(bot: BotRow, input: BotDispatchInput): Promise<BotDispatchOutcome> {
-  if (bot.paused) return { ok: false, status: 409, error: "Bot 已暂停，不能派活" };
   const projectId = typeof input.projectId === "string" ? input.projectId : "";
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const body = typeof input.body === "string" ? input.body.trim() : "";

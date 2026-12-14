@@ -15,7 +15,7 @@ import { db } from "../db/index.js";
 import { bots } from "../db/schema.js";
 import type { WriteConfinement } from "../executors/write-confine.js";
 import type { ContinueTaskOptions } from "../task-continue-options.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, invalidateBotIndex, type BotRow } from "./registry.js";
+import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botById, botOfTask, invalidateBotIndex, type BotRow } from "./registry.js";
 import { botConfinement } from "./confine.js";
 
 export interface BotTurnFrame {
@@ -45,7 +45,22 @@ export async function splitBotMention(taskId: string, opts: ContinueTaskOptions)
   return { opts: rest, mention };
 }
 
-/** 回合起来了：记下这一轮派活交给谁（没 @ 就清掉上一句的）。 */
+/**
+ * 用户的话插进了正在跑的那一轮（原生引导，task-steer.ts，不经 continueTask）：插得进去的都没有 @（换执行器的走不了
+ * 原生引导），所以派活回到默认。在送之前写，返回撤销 —— 没送成时放回上一句的。不是 Bot 的对话给 null。
+ */
+export async function noteBotSteerTarget(taskId: string): Promise<(() => Promise<void>) | null> {
+  const bot = await botOfTask(taskId);
+  if (!bot) return null;
+  const before = bot.turnDispatchTarget ?? null;
+  await noteBotTurnTarget(bot, null);
+  return async () => {
+    const current = await botById(bot.id);
+    if (current) await noteBotTurnTarget(current, before);
+  };
+}
+
+/** 用户的话起了一轮：记下这一句派活交给谁（没 @ 就清掉上一句的）。 */
 export async function noteBotTurnTarget(bot: BotRow, mention: DispatchRunTarget | null): Promise<void> {
   if (JSON.stringify(bot.turnDispatchTarget ?? null) === JSON.stringify(mention)) return;
   await db.update(bots).set({ turnDispatchTarget: mention }).where(eq(bots.id, bot.id));

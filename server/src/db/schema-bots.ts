@@ -105,12 +105,18 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
 // 写状态的函数上：写 tasks.status / question 的地方不止一处，触发器一处都漏不掉。时刻、日期都取落库那一刻。
 //   done      done_seq 加一（只有真完成才加，status.ts）
 //   failed    落成 failed；续聊之后放回原来那次失败（follow_up_from = failed）不是新的失败
-//   question  挂上一个新的提问（自己问的、审查者问的、工作流问的都是同一列）
+//   question  挂上一个新的提问（自己问的、审查者问的、工作流问的都是同一列）；多题、候选变了也算新的一问
 //   reviewed  工作区审查链落下最终结论（同 free-review-outcome.ts reviewChainVerdict）
+//   schedule_ran  定时消息送进了 Bot 的对话：写 sent 的那一笔（扫描投递、让位交接、引导，哪个入口送的都一样；
+//             变成 sent 只发生一次，重试、补记不会记两遍）
 // 可见项目不在这里判：账照记，读的时候按此刻看得见的项目筛（bot/turn-routes.ts、bot/routes.ts）。
 const LEDGER_ROW = "lower(hex(randomblob(10))), b.id, e.kind, date('now', 'localtime'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+// 先删再建：触发器的写法改了，旧库里那一份也得跟着换（IF NOT EXISTS 会留着旧的）。
 const LEDGER_TRIGGERS = `
-  CREATE TRIGGER IF NOT EXISTS bot_ledger_task_outcome AFTER UPDATE OF status, done_seq, question ON tasks
+  DROP TRIGGER IF EXISTS bot_ledger_task_outcome;
+  DROP TRIGGER IF EXISTS bot_ledger_review_verdict;
+  DROP TRIGGER IF EXISTS bot_ledger_schedule_ran;
+  CREATE TRIGGER bot_ledger_task_outcome AFTER UPDATE OF status, done_seq, question, question_options, question_items ON tasks
   WHEN NEW.dispatched_by IS NOT NULL BEGIN
     INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
       SELECT ${LEDGER_ROW}, NEW.id, NEW.project_id, '「' || COALESCE(NULLIF(NEW.title, ''), NEW.id) || '」' || e.what
@@ -119,11 +125,12 @@ const LEDGER_TRIGGERS = `
         UNION ALL SELECT 'failed', '失败'
           WHERE NEW.status = 'failed' AND OLD.status <> 'failed' AND OLD.follow_up_from IS NOT 'failed'
         UNION ALL SELECT 'question', '提问：' || substr(NEW.question, 1, 300)
-          WHERE NEW.question IS NOT NULL AND NEW.question IS NOT OLD.question
+          WHERE NEW.question IS NOT NULL AND (NEW.question IS NOT OLD.question
+            OR NEW.question_options IS NOT OLD.question_options OR NEW.question_items IS NOT OLD.question_items)
       ) AS e
       WHERE b.task_id = NEW.dispatched_by;
   END;
-  CREATE TRIGGER IF NOT EXISTS bot_ledger_review_verdict AFTER UPDATE OF status, current_round ON free_review_runs
+  CREATE TRIGGER bot_ledger_review_verdict AFTER UPDATE OF status, current_round ON free_review_runs
   WHEN NEW.target_kind = 'workspace'
     AND (NEW.status IN ('passed', 'failed') OR (NEW.status = 'stopped' AND NEW.current_round > NEW.retry_limit))
     AND NOT (OLD.status = NEW.status AND (NEW.status <> 'stopped' OR OLD.current_round > OLD.retry_limit)) BEGIN
@@ -133,5 +140,12 @@ const LEDGER_TRIGGERS = `
         SELECT 'reviewed' AS kind, CASE NEW.status WHEN 'passed' THEN '审查通过' WHEN 'failed' THEN '审查没能给出结论' ELSE '审查没通过' END AS what
       ) AS e
       WHERE t.id = NEW.task_id;
+  END;
+  CREATE TRIGGER bot_ledger_schedule_ran AFTER UPDATE OF status ON scheduled_messages
+  WHEN NEW.status = 'sent' AND OLD.status IS NOT 'sent' AND NEW.mode = 'timed' BEGIN
+    INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
+      SELECT ${LEDGER_ROW}, NULL, NULL, '定时：' || substr(NEW.text, 1, 300)
+      FROM bots AS b, (SELECT 'schedule_ran' AS kind) AS e
+      WHERE b.task_id = NEW.task_id;
   END;
 `;
