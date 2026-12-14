@@ -9,6 +9,7 @@ import { actorOf } from "../auth/context.js";
 import { botOfActor } from "./registry.js";
 import { dispatchFromBot, type BotDispatchInput } from "./dispatch.js";
 import { readBotLedger, type LedgerRange } from "./ledger.js";
+import { botVisibleProjectIds } from "./scope.js";
 
 const NOT_A_BOT = { error: "只有 Bot 能用这个接口" };
 
@@ -38,6 +39,8 @@ export function mountBotTurnRoutes(api: Hono): void {
     if (!bot) return c.json(NOT_A_BOT, 403);
     const range = ledgerRange(c);
     if ("error" in range) return c.json(range, 400);
-    return c.json(await readBotLedger(bot.id, range));
+    // 只给它此刻还看得见的项目上的那几笔（收回可见项目从下一轮起生效，账本也一样）；记忆、定时不挂项目，照给。
+    const visible = await botVisibleProjectIds(bot);
+    return c.json((await readBotLedger(bot.id, range)).filter((entry) => !entry.projectId || visible.has(entry.projectId)));
   });
 }

@@ -78,11 +78,14 @@ async function answerDecision(c: Context, bot: BotRow, task: typeof tasks.$infer
       if (!ok) return;
       noteBotLedger({
         botId: bot.id, kind: "answered", taskId: task.id, projectId: task.projectId,
-        summary: `答复「${task.title || task.id}」的提问「${task.question ?? ""}」：${answer}`,
+        // 答复放在前面、问题截短：账本摘要有长度上限，长问题不能把答了什么挤掉。
+        summary: `答复「${task.title || task.id}」：${answer}（问题：${clip(task.question ?? "", 80)}）`,
       });
     },
   };
 }
+
+const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 /** 重派失败了的任务：先占「重派过一次」那一行（同一条只占得到一次），接口没成功就撤掉。 */
 async function retryDecision(bot: BotRow, task: typeof tasks.$inferSelect): Promise<Decision> {

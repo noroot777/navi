@@ -16,7 +16,6 @@ import { setTaskStatus } from "./status.js";
 import { isTurnClaimed, type StopSettle } from "./runs.js";
 import { drainConfirmed } from "./task-confirmation.js";
 import { notifyTeamLead } from "./team/inbox.js";
-import { notifyDispatchingBot } from "./bot/wake.js";
 import { FOLLOW_UP_LABEL } from "./labels.js";
 import { followUpQuestionNote, pausedQuestionNote } from "./question-settle-notes.js";
 import { announceResumePrompt, resumePromptVoidPatch } from "./task-resume-prompt.js";
@@ -291,16 +290,11 @@ export async function settleTaskStatus(
   // 执行者结算 → 按需唤醒团队调度者(§Team)。只有提问、失败、以及 reportBack 的
   // done 会投递;普通 done 静默(UI 自己会更新,不花一轮模型调用)。非团队任务
   // (parentId 空)里 notifyTeamLead 直接返回。
-  // 同一个点叫醒派它的 Bot(docs/bots.md §4,bot/wake.ts):完成也叫(Bot 要提醒用户去验收);续聊回合不叫。
   const notify = (kind: Parameters<typeof notifyTeamLead>[1], q?: string, extra?: string) => {
     if (!t) return;
     void notifyTeamLead(t, kind, q, extra).catch((err) =>
       console.error(`[navi] notifyTeamLead(${taskId}) failed:`, err),
     );
-    if (t.dispatchedBy && !t.followUpFrom) {
-      void notifyDispatchingBot(t, kind, q, extra).catch((err) =>
-        console.error(`[navi] notifyDispatchingBot(${taskId}) failed:`, err));
-    }
   };
   // 续聊(follow-up)回合:任务早就是终态,这一轮是终态之后的对话,不是任务的执行。
   // 规则一句话:**续聊只能把任务变成 done(本回合亲口确认),不会让它变差** ——

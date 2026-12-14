@@ -38,8 +38,7 @@ export async function notifyTeamLead(
 
 // 执行者提问时把多问题和候选答案完整列出来，调度者才能一次把相关决策都答完。
 // 候选只是建议，调度者仍可自由组合；脏 JSON 不该拖垮通知，解析失败就退回纯问题。
-// Bot 收派出任务的提问用的是同一份（bot/wake.ts）。
-export function withOptions(worker: typeof tasks.$inferSelect, question?: string | null): string {
+function withOptions(worker: typeof tasks.$inferSelect, question?: string | null): string {
   const q = (question ?? worker.question ?? "").trim() || "(执行者没写清问题,去它的会话里看)";
   let items: { question: string; options?: string[] }[] = [];
   try {

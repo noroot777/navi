@@ -11,6 +11,7 @@ import { noteDeliveryTiming } from "./pending-delivery-timing.js";
 import type { scheduledMessages } from "./db/schema.js";
 import type { QueueSeat } from "./queue-seat.js";
 import { noteBotScheduleRuns } from "./bot/ledger-hooks.js";
+import { botWakeDeliveryText } from "./bot/wake.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
 type Checkpoint = NonNullable<Awaited<ReturnType<typeof monitorWakeCheckpoint>>>;
@@ -64,7 +65,8 @@ export async function dispatchPendingMessage(
       for (const current of claimed) {
         const checkpoint = await monitorWakeCheckpoint(current);
         if (checkpoint) checkpoints.push(checkpoint);
-        texts.push(checkpoint?.text ?? current.text);
+        // Bot 的回报按送的这一刻 Bot 还看得见的项目重拼（bot/wake.ts）。
+        texts.push(checkpoint?.text ?? await botWakeDeliveryText(current) ?? current.text);
       }
     } catch (error) {
       await retry(`读取续跑交代失败，原文退回待发送：${error instanceof Error ? error.message : String(error)}`);

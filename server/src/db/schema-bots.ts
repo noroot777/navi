@@ -45,6 +45,19 @@ export const botLedger = sqliteTable("bot_ledger", {
   summary: text("summary").notNull(),
 });
 
+// 叫醒 Bot 的回报，一件一行（bot/wake.ts）。同一批还没送出去的挂在同一条待发送消息上（message_id）：送的那一刻按 Bot
+// 当时还看得见哪些项目重新拼正文，看不见了的那几件不送（收回可见项目之前排下的也一样）。
+export const botWakeItems = sqliteTable("bot_wake_items", {
+  id: text("id").primaryKey(),
+  messageId: text("message_id").notNull(),
+  botId: text("bot_id").notNull(),
+  taskId: text("task_id").notNull(),
+  projectId: text("project_id").notNull(),
+  kind: text("kind").notNull(),
+  line: text("line").notNull(),
+  createdAt: text("created_at").notNull(),
+});
+
 export async function ensureBotsSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS bots (
@@ -63,6 +76,11 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS bot_ledger_day ON bot_ledger(bot_id, day, at);
     -- 失败重派同一任务最多一次（bot/gate.ts 先占这一行再放行）：靠唯一索引，并发的两次只有一次占得到。
     CREATE UNIQUE INDEX IF NOT EXISTS bot_ledger_retry_once ON bot_ledger(task_id) WHERE kind = 'retried';
+    CREATE TABLE IF NOT EXISTS bot_wake_items (
+      id TEXT PRIMARY KEY, message_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
+      project_id TEXT NOT NULL, kind TEXT NOT NULL, line TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS bot_wake_items_message ON bot_wake_items(message_id, created_at);
   `);
   // 这一列晚于 bots 表本身（同一分支的早先提交建的库里没有它）。
   await client.execute("ALTER TABLE bots ADD COLUMN turn_dispatch_target TEXT").catch((error: unknown) => {

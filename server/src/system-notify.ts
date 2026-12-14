@@ -22,6 +22,9 @@
 // 不提前推（重启后页面要先连回来，推了没人收）。
 //
 // 只推给任务主人（多人模式，auth/event-filter.ts）。没有客户端连着就没人收，不补发：错过的事侧栏照样标着。
+//
+// Bot 派出去的任务，完成（等验收）、失败、提问这三件同时叫醒派它的 Bot：跟这本账同一个事务排上回报（bot/wake.ts）。
+// 这一处不看有没有客户端连着 —— Bot 不是客户端。
 import { and, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { ServerEvent, TaskNotifyKind } from "@navi/shared";
 import { bus } from "./bus.js";
@@ -36,6 +39,7 @@ import { readMeta, writeMeta } from "./im/meta.js";
 import { reviewOutcomesSince, staleOutcomeTasks } from "./im/outcomes.js";
 import { scrubTitle } from "./im/scrub.js";
 import { entriesOf, factsOf, type Entry } from "./system-notify-facts.js";
+import { botWakeTarget, flushBotWakes, stageBotWake, type BotWakeTarget } from "./bot/wake.js";
 
 export const SINK = "navi:system-notify";
 const BASELINED = "system-notify-baselined";
@@ -50,6 +54,8 @@ const BATCH = 20;
 /** 读现状的那一会儿库被写了，一个任务最多重读几次；再不行交给下一次对账。 */
 const ATTEMPTS = 3;
 const FULL_SWEEP_MS = 10 * 60_000;
+/** 要叫醒派它的 Bot 的那几件（docs/bots.md §4）。 */
+const BOT_WAKE_KINDS = new Set<TaskNotifyKind>(["accept", "failed", "question"]);
 
 type Notice = Extract<ServerEvent, { type: "task.notify" }>;
 type AccountTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -66,6 +72,8 @@ export class SystemNotifier {
   /** 记底的时刻和还没补记的任务（baseline 之后才有）。 */
   private baselinedAt: string | null = null;
   private unbaselined = new Set<string>();
+  /** 这一次对账排上了回报的 Bot 对话：提交之后催送。 */
+  private botWakes = new Set<string>();
 
   constructor(private readonly publish: (notice: Notice) => void = (notice) => bus.publish(notice)) {}
 
@@ -211,6 +219,9 @@ export class SystemNotifier {
         }
         if (!quiet && this.unbaselined.has(taskId)) caughtUp.push(taskId);
       }
+      const woken = [...this.botWakes];
+      this.botWakes.clear();
+      if (woken.length) await flushBotWakes(woken).catch((error) => console.error("[navi] 催送 Bot 回报出错:", error));
       if (caughtUp.length) {
         const left = [...this.unbaselined].filter((id) => !caughtUp.includes(id));
         // 存不进去就还当它没补记：下一次再补一遍，账已经一样，只是白看一眼
@@ -232,11 +243,14 @@ export class SystemNotifier {
   private async attempt(batch: string[], quiet: boolean): Promise<Map<string, Notice[] | undefined> | null> {
     const before = await db.transaction((tx) => generationOf(tx));
     const [views, facts] = await Promise.all([viewsOf(batch), factsOf(batch)]);
-    const plans = new Map<string, { view: TaskView; entries: Entry[] } | "gone" | undefined>();
+    const plans = new Map<string, { view: TaskView; entries: Entry[]; bot: BotWakeTarget | null } | "gone" | undefined>();
     for (const taskId of batch) {
       const view = views.get(taskId);
       const fact = facts.get(taskId);
-      plans.set(taskId, !views.has(taskId) ? undefined : !view || !fact ? "gone" : { view, entries: await entriesOf(view, fact) });
+      plans.set(taskId, !views.has(taskId) ? undefined : !view || !fact ? "gone" : {
+        view, entries: await entriesOf(view, fact),
+        bot: view.task.dispatchedBy && view.turn && BOT_WAKE_KINDS.has(view.turn.kind) ? await botWakeTarget(view) : null,
+      });
     }
     return db.transaction(async (tx) => {
       if (await generationOf(tx) !== before) return null;
@@ -249,7 +263,7 @@ export class SystemNotifier {
         }
         const mode = quiet ? "quiet" : this.unbaselined.has(taskId) ? "catchup" : "live";
         out.set(taskId, mode === "live" && this.stillSettling(taskId, plan.view, plan.entries) ? []
-          : await this.advance(tx, plan.view, plan.entries, mode));
+          : await this.advance(tx, plan.view, plan.entries, mode, plan.bot));
       }
       return out;
     }, { behavior: "immediate" });
@@ -273,7 +287,7 @@ export class SystemNotifier {
    * 把账改成此刻的样子，返回该弹的那几条。quiet = 记底，只记账；catchup = 记底时没读清的任务头一回补记：带着发生时刻、
    * 发生在记底之后的照常比、照常说，其余只记账（分不清是记底前还是记底后的，按历史算）。
    */
-  private async advance(tx: AccountTx, view: TaskView, entries: Entry[], mode: "quiet" | "catchup" | "live"): Promise<Notice[]> {
+  private async advance(tx: AccountTx, view: TaskView, entries: Entry[], mode: "quiet" | "catchup" | "live", bot: BotWakeTarget | null = null): Promise<Notice[]> {
     const task = view.task;
     const silent = view.teamWorker || !!task.archived || task.handoff?.direction === "out";
     const since = this.baselinedAt ?? "";
@@ -289,6 +303,10 @@ export class SystemNotifier {
         .onConflictDoUpdate({ target: [imOutcomes.appId, imOutcomes.taskId, imOutcomes.kind], set: { value: entry.value, updatedAt: now() } });
       if (history || silent || !entry.said) continue;
       out.push(noticeOf(view, entry.said.kind, `${entry.kind}:${entry.value}`, entry.said.body));
+      if (bot && BOT_WAKE_KINDS.has(entry.said.kind)) {
+        const conversation = await stageBotWake(tx, view, bot);
+        if (conversation) this.botWakes.add(conversation);
+      }
     }
     return out;
   }

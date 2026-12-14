@@ -4,7 +4,7 @@
 //
 // 记账的位置（每一种只有一处）：
 //   dispatched   bot/dispatch.ts（任务那一笔提交之后）
-//   done / failed / question   bot/wake.ts（派出的任务结算时，跟叫醒 Bot 同一处）
+//   done / failed / question   bot/wake.ts（系统通知对账判出这一回，跟叫醒 Bot 同一个事务；done = 停到了等验收上）
 //   answered / retried   bot/gate.ts（Bot 经 HTTP 答复、重跑它派的任务，接口回了成功才算）
 //   schedule_ran  pending-dispatch.ts（定时消息真送进了 Bot 的对话）
 //   memory_*      记忆那一侧（还没做；接口在这里，按同一句 recordBotLedger 记）
