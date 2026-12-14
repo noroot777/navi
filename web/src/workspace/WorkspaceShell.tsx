@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { CaretLeft } from "@phosphor-icons/react";
 import { useIsInstanceAdmin, useIsMultiUser } from "../auth/authContext.ts";
-import type { Group, GroupMode, HandoffTarget, ProjectView, Task, TaskListItem } from "@navi/shared";
+import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import { outboundHolder } from "@navi/shared/handoff";
 import { api } from "../lib/api.ts";
 import { leavesOnArchive, type ArchivedOnOpen } from "../lib/archivedSelection.ts";
@@ -13,7 +13,11 @@ import { TaskDetail } from "../task-detail/TaskDetail.tsx";
 import { TeamView } from "../team/TeamView.tsx";
 import { DuetView } from "../duet/DuetView.tsx";
 import { StatusBar } from "./StatusBar.tsx";
-import { mergeCreatedTask, mergeTaskSnapshot } from "./createdTaskMerge.ts";
+import { useComposerActions } from "./useComposerActions.ts";
+import { useProjectGroups } from "./useProjectGroups.ts";
+import { useCommandsWiring } from "./useCommandsWiring.ts";
+import { lastCreateProject, writeLastCreateProject } from "./lastCreateProject.ts";
+import { useSidebarLayout } from "../lib/sidebarLayout.ts";
 import { useTerminalDock } from "./useTerminalDock.ts";
 import { TaskPlaceholder } from "./TaskPlaceholder.tsx";
 import { useTaskBody } from "../lib/useTaskBody.ts";
@@ -74,8 +78,13 @@ export function WorkspaceShell() {
   const [gitOpen, setGitOpen] = useState(initial.view === "git");
   const [gitLocation, setGitLocation] = useState(readGitLocation);
   const [projectId, setProjectId] = useState<string | null>(initial.projectId);
+  // 侧栏布局（docs/bots.md §7）：窄栏还是单栏。单栏没有「当前项目」可选，没选任务时上下文项目落在上次新建用的那个。
+  const sidebarLayout = useSidebarLayout();
+  const single = sidebarLayout === "single";
+  const singleRef = useRef(single);
+  singleRef.current = single;
   const { projects, ready: projectsReady, error: projectsError, lagging: projectsLagging, apply: setProjects, saveOrder: saveProjectOrder, setLocal: setProjectsLocal } =
-    useProjects((rows) => setProjectId((current) => current && rows.some((project) => project.id === current) ? current : rows[0]?.id ?? null));
+    useProjects((rows) => setProjectId((current) => current && rows.some((project) => project.id === current) ? current : (singleRef.current ? lastCreateProject(rows)?.id : null) ?? rows[0]?.id ?? null));
   const currentProject = projects.find((project) => project.id === projectId) ?? null;
   const hasCurrentProject = currentProject !== null;
   const [taskId, setTaskId] = useState<string | null>(initial.taskId);
@@ -88,7 +97,6 @@ export function WorkspaceShell() {
   // 这一次进设置是冲着某张卡去的（报错文案里那条「设置 → 项目设置 → 预览」被点了），
   // 到位滚过去之后就摘掉，免得之后每次切回这一节都再滚一遍。
   const [settingsAnchor, setSettingsAnchor] = useState<string | null>(null);
-  const [groups, setGroups] = useState<Group[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(initial.view === "palette");
   const [recallOpen, setRecallOpen] = useState(false);
   const [retroOpen, setRetroOpen] = useState(initial.view === "retro");
@@ -132,10 +140,12 @@ export function WorkspaceShell() {
   // 它只影响**列表**；下面的 currentProject 仍是「新建任务 / 终端 / git 落在哪」的上下文，
   // 跟着选中的任务走。
   const [scopeKind, setScopeKind] = useState<TaskScopeKind>(() => resolveScopeKind(window.location.search, readStoredScopeKind()));
+  // 单栏布局的列表是全部项目（taskScope 的 `projects`）；窄栏那一档（scopeKind）照旧记着，切回窄栏时还是它。
   const scope = useMemo<TaskScope>(
-    () => scopeKind === "tasks" ? { kind: "tasks" } : { kind: "project", projectId },
-    [projectId, scopeKind],
+    () => single ? { kind: "projects" } : scopeKind === "tasks" ? { kind: "tasks" } : { kind: "project", projectId },
+    [projectId, scopeKind, single],
   );
+  const taskMode = scope.kind === "tasks";
   useEffect(() => { writeStoredScopeKind(scopeKind); }, [scopeKind]);
   const spread = useSidebarSpread(tasks, scope, settlementVersion);
 
@@ -156,11 +166,7 @@ export function WorkspaceShell() {
   // 卸载，操作跑一半切走，结果就没人认领了。
   useProjectGitAnnouncer(notify, () => setGitVersion((value) => value + 1));
 
-  const refreshGroups = useCallback(() => {
-    if (!projectId) { setGroups([]); return; }
-    api.groups(projectId).then(setGroups).catch((error) => notify(error instanceof Error ? error.message : "分组列表读取失败"));
-  }, [notify, projectId]);
-  useEffect(() => { refreshGroups(); }, [refreshGroups]);
+  const { groups, refresh: refreshGroups, write: writeGroups } = useProjectGroups(projectId, notify);
 
   // 开着的这一条归档了要不要退出（lib/archivedSelection.ts）：打开时就已归档的照常开着。
   const archivedOnOpen = useRef<ArchivedOnOpen>(null);
@@ -307,6 +313,8 @@ export function WorkspaceShell() {
   // 设置页要让路：它是**整页替换**，侧栏根本不在屏幕上，只切口径等于按下去什么都没发生。
   // 工作回顾页不用让路 —— 侧栏还在旁边，列表换没换一眼就看得见，把人踢出那一页反而更糟。
   const toggleTaskMode = () => {
+    // 单栏布局没有任务模式这一档（列表一直是全部项目）。
+    if (single) return;
     setGitOpen(false);
     setSettingsSection(null);
     // 停在 Bot 上时没有「来回」可言：G T 就是进任务模式。
@@ -425,13 +433,32 @@ export function WorkspaceShell() {
     window.addEventListener("navi:open-settings", open);
     return () => window.removeEventListener("navi:open-settings", open);
   }, []);
-  const openComposer = (draft?: ComposerDraft) => {
-    if (!requireProject("新建任务")) return;
+  // targetProjectId：单栏布局里「新建…」（上次用的项目）和项目那一行的「在此项目新建」点名要建到哪。换了项目就
+  // 不再开着原来那条任务 —— 上下文项目跟着选中的任务走（见上面那段同步），两样不能各指一个项目。
+  const openComposer = (draft?: ComposerDraft, targetProjectId?: string) => {
+    const target = targetProjectId ? projects.find((project) => project.id === targetProjectId) ?? null : null;
+    if (!target && !requireProject("新建任务")) return;
+    if (target && target.id !== projectId) { setProjectId(target.id); setTaskId(null); }
     setRemoteSelection(null);
     setGitOpen(false); setRetroOpen(false);
     setSettingsSection(null);
     setNotes(null);
     setComposer((current) => draft ? { draft } : current ?? { draft: null });
+  };
+  // 换上下文项目（单栏里常用命令弹层说的是别的项目，在里面点了「管理」「看日志」）：选中的任务跟着项目走，
+  // 换了项目它就不再开着。
+  const enterProject = (nextProjectId: string) => { setProjectId(nextProjectId); setTaskId(null); setRemoteSelection(null); };
+  const openComposerIn = (targetProjectId: string) => { writeLastCreateProject(targetProjectId); openComposer(undefined, targetProjectId); };
+  // 「新建…」/ C：窄栏布局建到当前项目；单栏布局建到上次用的那个（没有就当前项目），打开后在标题行上还能换。
+  const openNewTask = () => openComposer(undefined, single ? lastCreateProject(projects)?.id : undefined);
+  // 新建框标题行上换了项目（单栏布局）：写了一半的东西由面板交过来（carry），并进新项目的草稿。首页卡片上
+  // 没写东西时换项目只换项目、留在首页；写了东西就展开成新建面板接着写，免得种子没地方落。
+  const switchComposerProject = (nextProjectId: string, carry: ComposerDraft | null) => {
+    writeLastCreateProject(nextProjectId);
+    setProjectId(nextProjectId);
+    setTaskId(null);
+    setRemoteSelection(null);
+    if (carry) setComposer({ draft: carry });
   };
   // 工作回顾是主区里的一整页：侧栏还在，换项目它跟着换；点开任务就走开。
   const openRetro = () => {
@@ -440,55 +467,12 @@ export function WorkspaceShell() {
     setRetroOpen(true);
     spread.close();
   };
-  // 入队响应带回的全体成员快照走同一条合并路径:每份都按 updatedAt 与本地行裁决,
-  // 在途的更晚 SSE 更新不会被旧响应盖掉;**缺行不插入**(本页已删除的成员不被旧快照
-  // 复活,见 createdTaskMerge.ts;新任务的首次插入由 createTask 负责)。两个排队入口
-  // (新建面板、任务详情检查器)共用,不依赖「成功后再 GET」确认入队。
-  const applyTaskSnapshots = useCallback((snapshots: Task[]) => {
-    setTasks((current) => snapshots.reduce(mergeTaskSnapshot, current));
-  }, [setTasks]);
-  const createTask = (task: Task, noteIds: string[] = [], ownsComposer = true) => {
-    // 迟到的创建完成回写:任务已被确认删除(本页删的,或另一页面删、本页经权威列表
-    // 刷新确认的)时跳过回插——不回插、不自动选中、不做随手记回链。「创建并排队」等
-    // 慢网络在途提交完成时,刚建的任务可能已经被删掉;mergeCreatedTask 的缺行占位是
-    // 给「事件没送到的真正首次插入」用的,分不出这种缺行,只能靠失效记录裁决
-    // (第 7、8 轮审查;记录的构成见 useTasks.confirmedDeleteIds 注释)。
-    // 收面板只在 ownsComposer(发起提交的面板还挂着)时做:面板还开着等提交,不收会
-    // 困在 busy 态;但用户已切走又新开的面板不归这次提交管,收掉等于把人正在写的
-    // 新任务关了(第 9 轮审查)。
-    if (confirmedDeleteIds.current.has(task.id)) {
-      if (ownsComposer) setComposer(null);
-      return;
-    }
-    // 合并策略(为什么已存在就不覆盖)见 createdTaskMerge.ts 顶部注释。
-    setTasks((current) => mergeCreatedTask(current, task));
-    pushTaskHistoryEntry(task, window, scopeKind);
-    setTaskId(task.id);
-    setRemoteSelection(null);
-    if (ownsComposer) setComposer(null);
-    for (const noteId of noteIds) api.patchNote(noteId, { taskId: task.id }).catch(() => notify("任务已创建，但随手记回链写入失败"));
-  };
-  // 带进来的那份内容（随手记转任务）并进草稿之后就摘掉：它是一次性投递，留在状态里
-  // 的话面板下次重挂会把同一段再拼一遍。
-  const dropComposerSeed = useCallback(
-    () => setComposer((current) => current?.draft ? { ...current, draft: null } : current),
-    [],
-  );
-  const createComposerGroup = async (name: string, mode: GroupMode): Promise<Group> => {
-    if (!currentProject) throw new Error("先选择一个项目");
-    const created = await api.createGroup({ projectId: currentProject.id, name, mode });
-    try {
-      setGroups(await api.groups(currentProject.id));
-    } catch {
-      setGroups((current) => current.some((group) => group.id === created.id) ? current : [...current, created]);
-      notify("分组已创建，但分组列表刷新失败");
-    }
-    return created;
-  };
-
+  const { applyTaskSnapshots, createTask, dropComposerSeed, createComposerGroup } = useComposerActions({
+    setTasks, confirmedDeleteIds, setComposer, setTaskId, setRemoteSelection, scopeKind, currentProject, writeGroups, notify,
+  });
   // 新建面板和首页是同一个组件、同一个 key：从首页点「全部选项」展开、或从面板 Esc 退回首页，
   // React 认作同一个实例，写到一半的东西和选好的执行器、工作目录都不丢（见 ComposerHome）。
-  const composerPanel = (project: ProjectView, home?: ComposerHome) => <TaskComposerPanel key={`composer:${project.id}`} project={project} groups={groups} tasks={tasks} initialDraft={home ? null : composer?.draft} onDraftSeeded={dropComposerSeed} onCancel={() => setComposer(null)} onCreated={createTask} onTasksSynced={applyTaskSnapshots} onCreateGroup={createComposerGroup} onProjectUpdated={applyProjectUpdate} notify={notify} home={home} />;
+  const composerPanel = (project: ProjectView, home?: ComposerHome) => <TaskComposerPanel key={`composer:${project.id}`} project={project} groups={groups} tasks={tasks} initialDraft={home ? null : composer?.draft} onDraftSeeded={dropComposerSeed} onCancel={() => setComposer(null)} onCreated={createTask} onTasksSynced={applyTaskSnapshots} onCreateGroup={createComposerGroup} onProjectUpdated={applyProjectUpdate} notify={notify} home={home} projectChoice={single ? { projects, onChange: switchComposerProject } : undefined} />;
 
   // J/K 挪一格：顺序只认屏幕上那份列表（见 sidebarNavigation），所以展开/收起团队执行者、
   // 折叠项目分组、年龄闸那几档都自动跟着走，不必在这里重算一份。
@@ -510,7 +494,7 @@ export function WorkspaceShell() {
     spreadOpen: spread.open,
     onNavigate: navigateSidebar,
     onTogglePalette: () => setPaletteOpen((value) => !value),
-    onCreate: () => openComposer(),
+    onCreate: openNewTask,
     onToggleSpread: () => { if (collapsed) setCollapsed(false); spread.toggle(); },
     onCloseSpread: spread.close,
     onToggleTaskMode: toggleTaskMode,
@@ -538,20 +522,21 @@ export function WorkspaceShell() {
   const statusBar = (
     <StatusBar
       currentProject={currentProject}
-      taskMode={scopeKind === "tasks"}
+      taskMode={taskMode}
       canUseTerminal={canUseTerminal}
       connected={connected}
       terminal={terminal}
     />
   );
-  // 常用命令那颗 ▶ 住在侧栏顶行(WorkspaceSidebar → CommandsLauncher),这里只把它要的线接好。
-  const commandsWiring = {
+  // 常用命令那颗 ▶ 住在侧栏(WorkspaceSidebar → CommandsLauncher),这里只把它要的线接好。
+  const commandsWiring = useCommandsWiring({
     canUseTerminal,
     openSignal: commandsPopSignal,
-    // 启动/看日志:会话对象直接交给账本挂成 tab 并展开抽屉(不必再回服务端问一次它是谁)。
-    onOpenCommandLog: terminal.openSession,
-    onManageCommands: () => openSettings("project", "commands"),
-  };
+    projectId,
+    terminal,
+    enterProject,
+    onManage: () => openSettings("project", "commands"),
+  });
   const handoffAlert = (
     <div className="handoff-approval-slot">
       <DevicePairingAlert notify={notify} />
@@ -565,13 +550,13 @@ export function WorkspaceShell() {
     ? <ErrorBoundary key={currentProject.id} fallback={() => <LoadFailure what="终端" onClose={terminal.hide} />}><Suspense fallback={null}><ProjectTerminal key={currentProject.id} project={currentProject} dock={terminal} notify={notify} /></Suspense></ErrorBoundary>
     : null;
   const overlays = <>
-    <CommandPalette open={paletteOpen} projects={projects} currentProject={currentProject} tasks={tasks} selectedTask={selectedTask} groups={groups} onClose={() => setPaletteOpen(false)} onProject={selectProject} onTaskMode={() => { selectTaskMode(); setPaletteOpen(false); }} onTask={selectTask} onTaskUpdated={updateTask} onNote={openNotes} onComposer={() => openComposer()} onNewGroup={() => { if (requireProject("新建分组")) setCreateDialog({ kind: "group" }); }} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onDeleteTask={setDeleteTarget} onSettings={openSettings} onRetro={toContent(openRetro)} notify={notify} />
+    <CommandPalette open={paletteOpen} projects={projects} currentProject={currentProject} tasks={tasks} selectedTask={selectedTask} groups={groups} onClose={() => setPaletteOpen(false)} onProject={selectProject} onTaskMode={single ? undefined : () => { selectTaskMode(); setPaletteOpen(false); }} onTask={selectTask} onTaskUpdated={updateTask} onNote={openNotes} onComposer={openNewTask} onNewGroup={() => { if (requireProject("新建分组")) setCreateDialog({ kind: "group" }); }} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onDeleteTask={setDeleteTarget} onSettings={openSettings} onRetro={toContent(openRetro)} notify={notify} />
     <RecallDialog open={recallOpen} fallbackOrder={sidebarFallbackOrder} tasks={tasks} projects={projects} currentTaskId={taskId} onClose={() => setRecallOpen(false)} onTask={selectTask} notify={notify} />
-    {notes && notesProject && <NotesPanel key={`${notes.projectId}:${notes.noteId ?? "list"}`} project={notesProject} initialNoteId={notes.noteId} onClose={() => setNotes(null)} onTask={(nextTaskId) => { const task = tasks.find((row) => row.id === nextTaskId); if (task) selectTask(task); else api.task(nextTaskId).then(selectTask).catch(() => notify("关联任务读取失败")); setNotes(null); }} onConvert={(draft) => openComposer(draft)} notify={notify} />}
+    {notes && notesProject && <NotesPanel key={`${notes.projectId}:${notes.noteId ?? "list"}:${sidebarLayout}`} project={notesProject} projects={single ? projects : undefined} initialNoteId={notes.noteId} onClose={() => setNotes(null)} onTask={(nextTaskId) => { const task = tasks.find((row) => row.id === nextTaskId); if (task) selectTask(task); else api.task(nextTaskId).then(selectTask).catch(() => notify("关联任务读取失败")); setNotes(null); }} onConvert={(draft, noteProjectId) => openComposer(draft, noteProjectId)} notify={notify} />}
     {deleteTarget && <DeleteTaskDialog task={deleteTarget} onClose={() => setDeleteTarget(null)} onDeleted={(ids) => { ids.forEach(deleteTask); setDeleteTarget(null); }} notify={notify} />}
     {handoffTarget && <HandoffDialog task={handoffTarget} onClose={() => setHandoffTarget(null)} onTaskUpdate={updateTask} onOpenRemote={selectRemoteTask} notify={notify} />}
     {createDialog?.kind === "project" && <CreateProjectDialog projects={projects} reason={createDialog.reason} notify={notify} onClose={() => setCreateDialog(null)} onCreated={(created) => { const existing = projects.some(project => project.id === created.id); setProjects((current) => current.some(project => project.id === created.id) ? current : [...current, created]); setBotId(null); setScopeKind("project"); setProjectId(created.id); setTaskId(null); setSettingsSection(null); setCreateDialog(null); notify(existing ? "已打开项目" : "项目已创建"); }} />}
-    {createDialog?.kind === "group" && currentProject && <CreateGroupDialog onClose={() => setCreateDialog(null)} onCreate={async (name, mode) => { try { const created = await api.createGroup({ projectId: currentProject.id, name, mode }); setGroups((current) => [...current, created]); setCreateDialog(null); notify("分组已创建"); } catch (error) { notify(error instanceof Error ? error.message : "分组创建失败"); } }} />}
+    {createDialog?.kind === "group" && currentProject && <CreateGroupDialog onClose={() => setCreateDialog(null)} onCreate={async (name, mode) => { try { const created = await api.createGroup({ projectId: currentProject.id, name, mode }); writeGroups(currentProject.id, (current) => [...current, created]); setCreateDialog(null); notify("分组已创建"); } catch (error) { notify(error instanceof Error ? error.message : "分组创建失败"); } }} />}
     {createBotOpen && <CreateBotDialog notify={notify} onClose={() => setCreateBotOpen(false)} onCreated={(bot) => { upsertBot(bot); setCreateBotOpen(false); selectBot(bot.id); }} />}
     <WorkspaceToast toasts={toasts} onDismiss={dismissToast} onOpenSettings={openSettings} />
   </>;
@@ -594,12 +579,12 @@ export function WorkspaceShell() {
   />{terminalDock}{statusBar}</div>{overlays}</>;
 
   return (
-    <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${spread.laidOut ? " is-spread" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-      <WorkspaceSidebar projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
+    <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${single && !(collapsed && !narrowPane.narrow) ? " is-single" : ""}${spread.laidOut ? " is-spread" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
+      <WorkspaceSidebar layout={sidebarLayout} projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} selectedBotId={botId} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onCreate={toContent(openNewTask)} onCreateIn={toContent(openComposerIn)} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
       <TaskContentShown.Provider value={narrowPane.pane !== "list"}><main className="workspace-main">
         {narrowPane.pane === "content" && <button type="button" className="workspace-narrow-back" onClick={narrowPane.showList}><CaretLeft size={14} weight="bold" aria-hidden="true" />列表</button>}
         {loadError && <div className="workspace-load-error">{loadError.message}</div>}
-        {retroOpen ? <Suspense fallback={null}><RetroView projects={projects} currentProjectId={projectId} tasks={tasks} onOpenTask={selectTaskById} onSettings={() => openSettings("defaults", "retro")} notify={notify} /></Suspense> : composer && currentProject ? composerPanel(currentProject) : remoteSelection ? (
+        {retroOpen ? <Suspense fallback={null}><RetroView projects={projects} currentProjectId={single ? null : projectId} tasks={tasks} onOpenTask={selectTaskById} onSettings={() => openSettings("defaults", "retro")} notify={notify} /></Suspense> : composer && currentProject ? composerPanel(currentProject) : remoteSelection ? (
           <RemoteTaskDetail
             archive={remoteSelection.task}
             target={remoteSelection.target}
@@ -614,12 +599,13 @@ export function WorkspaceShell() {
         ) : selectedFullTask ? (
           <TaskDetail task={selectedFullTask} allTasks={tasks} tasksReady={tasksReady} onTaskUpdate={updateTask} onTasksSynced={applyTaskSnapshots} onDeleted={deleteTask} onOpenTask={selectTaskById} onHandoff={setHandoffTarget} onForkTask={(draft) => openComposer(draft)} initialReviewOpen={reviewTaskId === selectedFullTask.id} onReviewOpenChange={(open) => setReviewTaskId(open ? selectedFullTask.id : null)} notify={notify} />
         ) : botId && !selectedTask ? <BotHome bot={bots.find((bot) => bot.id === botId) ?? null} /> : currentProject && !selectedTask ? composerPanel(currentProject, {
-          title: scopeKind === "tasks" ? TASK_MODE_LABEL : currentProject.name,
-          detail: scopeKind === "tasks" ? `新建到 ${currentProject.name}` : undefined,
-          count: `${activeTaskCount} 项${scopeKind === "tasks" ? "还没落地" : "任务"}`,
+          title: taskMode ? TASK_MODE_LABEL : currentProject.name,
+          detail: taskMode ? `新建到 ${currentProject.name}` : undefined,
+          // 单栏的列表是全部项目，标题行上是项目选择，那个数说不清是谁的，不写。
+          count: single ? undefined : `${activeTaskCount} 项${taskMode ? "还没落地" : "任务"}`,
           onExpand: () => openComposer(),
           below: <HomeTodo rows={homeRows} all={tasks} onOpen={(task) => toContent(selectTask)(task)} />,
-        }) : <><header className="workspace-app-bar"><span className="workspace-app-title">{scopeKind === "tasks" ? TASK_MODE_LABEL : currentProject?.name ?? "Navi"}</span></header><div className="workspace-columns"><section className="workspace-primary" aria-label="主工作区"><TaskPlaceholder project={currentProject} task={selectedTask} onCreateProject={() => setCreateDialog({ kind: "project", reason: null })} /></section></div></>}
+        }) : <><header className="workspace-app-bar"><span className="workspace-app-title">{taskMode ? TASK_MODE_LABEL : currentProject?.name ?? "Navi"}</span></header><div className="workspace-columns"><section className="workspace-primary" aria-label="主工作区"><TaskPlaceholder project={currentProject} task={selectedTask} onCreateProject={() => setCreateDialog({ kind: "project", reason: null })} /></section></div></>}
       </main></TaskContentShown.Provider>
     </div>{terminalDock}{statusBar}</div>{overlays}</>
   );

@@ -210,6 +210,9 @@ function typedView(notice: TimelineNotice, raw: string): NoticeView {
     // 讨论这几句平时折进讨论气泡里，原文就是它的话；中止那一句要你知道。
     case "discussion":
       return notice.phase === "aborted" ? generic("alert", "warn", raw) : generic("receipt", "neutral", raw);
+    // Bot 对话的上下文切口：常显一行（Bot 对话里画成细线）；摘要、重点点开看原文。
+    case "context.cut":
+      return view("milestone", "neutral", "other", "info", notice.cut === "clear" ? "上下文已清空" : "较早的对话已压缩", raw);
     case "receipt":
       return generic("receipt", "neutral", raw);
     case "alert":

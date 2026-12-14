@@ -35,6 +35,11 @@ export interface RunOpts {
   cwd: string;
   /** 非空 = 这一回合只许写这一个目录（Bot 的对话，executors/write-confine.ts）。不给 = 照旧不设限。 */
   confine?: WriteConfinement;
+  /**
+   * 不注入 navi 自己的 MCP（一次性、不带工具的调用，toolless-cli.ts）。不是任务回合时 navi MCP 没有回合身份，
+   * 它的调用落到服务端就是本机请求，不该交给一次只该写字的调用。
+   */
+  withoutNaviMcp?: boolean;
   sessionId?: string; // resume an existing CLI session
   model?: string;
   extraArgs?: string[];

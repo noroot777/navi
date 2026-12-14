@@ -110,8 +110,11 @@ function useStable<A extends unknown[]>(fn: (...args: A) => void) {
   return useCallback((...args: A) => ref.current(...args), []);
 }
 
-export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
+export function useNoteDrafts({ projectId, listAll = false, initialNoteId, notify, onLoaded }: {
+  /** 新建的随手记记在哪个项目；listAll 为 false 时列表也只列它的。 */
   projectId: string;
+  /** 列表列全部可见项目的随手记（单栏布局：随手记在跨项目的工具条上）。 */
+  listAll?: boolean;
   initialNoteId: string | null;
   notify: (message: string) => void;
   /** 读完一次之后告诉调用方「开在空白新建上没有」，由它决定正文是编辑态还是预览态。 */
@@ -327,7 +330,7 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
     const closeJournal = () => {
       if (pendingReadWritesRef.current === journal) pendingReadWritesRef.current = null;
     };
-    void api.notes(projectId).then((notes) => {
+    void api.notes(listAll ? undefined : projectId).then((notes) => {
       if (!alive) return;
       closeJournal();
       const local = [...journal.values()].filter((note): note is Note => note !== null);
@@ -351,7 +354,7 @@ export function useNoteDrafts({ projectId, initialNoteId, notify, onLoaded }: {
       if (alive) setLoading(false);
     });
     return () => { alive = false; closeJournal(); };
-  }, [initialNoteId, projectId, say, settle, writeDraft, writePendingDelete, writeRows]);
+  }, [initialNoteId, listAll, projectId, say, settle, writeDraft, writePendingDelete, writeRows]);
 
   // 脏了就排一次自动保存。**判据只看「草稿和服务端那份不一样」**：正文空也照排 —— 正文
   // 存不上，但附件那半边要存。能不能写、该不该写（正在删的那条就不该）全归 flush 自己判，

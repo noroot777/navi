@@ -500,8 +500,8 @@ export class ClaudeExecutor implements AgentExecutor {
     const extraArgs = opts.confine ? claudeConfinedExtraArgs(extra) : plan ? planSafeExtraArgs(extra) : extra;
     args.push(...extraArgs);
     // navi 自己的 MCP 起跑时注入:同名以最后一个 `--mcp-config` 为准,所以排在全部参数之后(navi-mcp-inject.ts)。
-    const navi = claudeNaviMcpInjection(opts.env);
-    args.push(...navi.args);
+    const navi = opts.withoutNaviMcp ? undefined : claudeNaviMcpInjection(opts.env);
+    args.push(...(navi?.args ?? []));
     return { args, navi, extraArgs };
   }
 }
