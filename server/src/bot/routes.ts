@@ -5,7 +5,8 @@
 //   GET    /bots/avatar-seeds       一批生成头像的种子（「换一批」= 再要一批）
 //   GET    /bots/:id                单个
 //   PATCH  /bots/:id                改设置（含暂停）
-//   DELETE /bots/:id                删除：对话、家目录及之后挂上来的记忆 / 账本 / 定时一起删，派过的任务保留
+//   DELETE /bots/:id                删除：对话、家目录、上下文切口及之后挂上来的记忆 / 账本 / 定时一起删，派过的任务保留
+//   上下文与聊天记录（压缩、清空、搜索）见 bot/context-routes.ts
 //
 // 对话本身就是 `taskId` 那条任务：发消息、待发送、停止、读会话都走任务那套接口。
 // Bot 私有（§8）：只有主人看得见、改得了；别人一律当不存在（404）。只认账号本人 —— 回合凭证、飞书转述都不行。
@@ -16,22 +17,22 @@ import type { Hono } from "hono";
 import { botAvatarSeeds, type BotCreateInput, type BotPatchInput } from "@navi/shared/bot";
 import { db } from "../db/index.js";
 import { bots } from "../db/schema.js";
-import { actorOf, isAccountHolder, ownerIdOf, type Actor } from "../auth/context.js";
+import { actorOf, isAccountHolder, ownerIdOf } from "../auth/context.js";
 import { deleteProjectCascade } from "../project-delete.js";
 import { BOTS_DIR } from "../paths.js";
 import { BotInputError, botView, createBot, updateBot } from "./store.js";
-import { botById, invalidateBotIndex, type BotRow } from "./registry.js";
+import { invalidateBotIndex, ownBot } from "./registry.js";
+import { mountBotContextRoutes } from "./context-routes.js";
+import { deleteBotContext } from "./context-store.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
-
-async function ownBot(actor: Actor, botId: string): Promise<BotRow | null> {
-  const row = await botById(botId);
-  return row && isAccountHolder(actor) && row.ownerUserId === ownerIdOf(actor) ? row : null;
-}
 
 const inputError = (error: unknown) => error instanceof BotInputError ? { body: { error: error.message }, status: error.status } : null;
 
 export function mountBotRoutes(api: Hono): void {
+  // 上下文与聊天记录那几条先挂：`/bots/self/…` 得排在 `/bots/:id/…` 前面。
+  mountBotContextRoutes(api);
+
   api.get("/bots", async (c) => {
     const actor = actorOf(c);
     if (!isAccountHolder(actor)) return c.json([]);
@@ -91,6 +92,7 @@ export function mountBotRoutes(api: Hono): void {
       return c.json({ ...result.body, error }, result.status);
     }
     await db.delete(bots).where(eq(bots.id, row.id));
+    await deleteBotContext(row.id);
     await invalidateBotIndex();
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
     if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });

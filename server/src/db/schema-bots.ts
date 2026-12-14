@@ -5,7 +5,7 @@
 // 任务自己的列（tasks.agent_type / executor_id / model / reasoning_effort / dispatch_target）——
 // 会话、回合、续跑认的就是那几列，这里再存一份就成了两个真源，切执行器时总有一边落后。
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import type { BotAvatar } from "@navi/shared/bot";
+import type { BotAvatar, BotContextCutKind, BotContextTrigger } from "@navi/shared/bot";
 import type { Client } from "./node-sqlite-client.js";
 
 export const bots = sqliteTable("bots", {
@@ -26,6 +26,38 @@ export const bots = sqliteTable("bots", {
   updatedAt: text("updated_at").notNull(),
 });
 
+/**
+ * 对话上下文的切口（bot/context-*.ts）：压缩 = 较早对话折进摘要，清空 = 从零开始。只有**成功**的才落一行，
+ * 失败不改任何东西。完整记录（会话 .md）一个字都不动，切口只决定模型之后看到什么：最新那一行之后的原话 +
+ * 它带的摘要（清空那种没有摘要）。
+ */
+export const botContextCuts = sqliteTable("bot_context_cuts", {
+  id: text("id").primaryKey(),
+  botId: text("bot_id").notNull(),
+  kind: text("kind").$type<BotContextCutKind>().notNull(),
+  trigger: text("trigger").$type<BotContextTrigger>().notNull(),
+  /** 手动压缩附的那句重点。 */
+  focus: text("focus"),
+  /** 压缩后的摘要（固定栏目）；清空恒 null。 */
+  summary: text("summary"),
+  /** 记录里到这一刻（含）为止的话都已折进摘要 / 清掉；之后的是「最近原话」。 */
+  throughAt: text("through_at").notNull(),
+  /** 这一刀折进摘要的记录段数（清空 = 清掉的段数）。 */
+  folded: integer("folded").notNull().default(0),
+  createdAt: text("created_at").notNull(),
+});
+
+/**
+ * 每条会话行的 CLI 上下文里放着哪一版「人设 + 记忆」（standingHash），从什么时候起是一条新 CLI 会话（seededAt）。
+ * 续上旧会话时比一下指纹：变了就把新版附在这一轮消息前面；seededAt 之后跑了几轮是瘦身的判据（bot/context-turn.ts）。
+ */
+export const botContextSeeds = sqliteTable("bot_context_seeds", {
+  sessionId: text("session_id").primaryKey(),
+  botId: text("bot_id").notNull(),
+  standingHash: text("standing_hash").notNull(),
+  seededAt: text("seeded_at").notNull(),
+});
+
 export async function ensureBotsSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS bots (
@@ -37,5 +69,13 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS bots_owner ON bots(owner_user_id);
     CREATE UNIQUE INDEX IF NOT EXISTS bots_project ON bots(project_id);
     CREATE UNIQUE INDEX IF NOT EXISTS bots_task ON bots(task_id);
+    CREATE TABLE IF NOT EXISTS bot_context_cuts (
+      id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL, trigger TEXT NOT NULL, focus TEXT,
+      summary TEXT, through_at TEXT NOT NULL, folded INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS bot_context_cuts_bot ON bot_context_cuts(bot_id, created_at);
+    CREATE TABLE IF NOT EXISTS bot_context_seeds (
+      session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL
+    );
   `);
 }

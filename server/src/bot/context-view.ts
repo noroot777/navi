@@ -1,0 +1,73 @@
+// Bot 每一轮给模型的上下文（docs/bots.md §2）：四层，顺序固定 ——
+//   ① 人设（你是谁、能做什么）→ ② 记忆（整本，插口在 bot/memory-slot.ts）→ ③ 压缩摘要 → ④ 最近一段原话。
+// ①② 合称「常驻层」：每次新起上下文都带，续上旧会话时变了才补一份新版。③④ 只在新起上下文时带：续上的
+// CLI 会话里本来就有它们（外加这几轮工具的完整返回）。
+//
+// ④ 里的工具只剩一句「这一轮用过什么」：Navi 只记了调用，没记返回的内容（trace 的口径），重建出来的上下文
+// 天然就是瘦身过的样子 —— 「工具返回的大段结果几轮后只留一句」靠的就是这个，不改任何落盘的东西。
+import type { BotRow } from "./registry.js";
+import type { CutRow } from "./context-store.js";
+import { estimateTokens, localMinute, renderEntry, type ConversationEntry } from "./context-record.js";
+
+/**
+ * 新起上下文时④最多带多少（估算 token）。没压缩过的长对话、刚换了窗口更小的执行器时会碰到：带末尾这一段，
+ * 更早的指给它搜聊天记录的工具。正常情况下 85% 就压缩了，压缩后原话只剩 `RECENT_KEEP_TOKENS` 上下。
+ */
+export const REBUILD_RAW_BUDGET = 100_000;
+
+export function botStanding(bot: BotRow, memory: string): string {
+  const persona = bot.persona.trim();
+  return [
+    `【你是谁】你是 Navi 里的 Bot「${bot.name}」，在这条对话里和用户长期交流，不属于任何项目，可以跨项目回答问题。`,
+    ...(persona ? [`【人设】\n${persona}`] : []),
+    "【能做什么】",
+    `- 你的工作目录 ${bot.homeDir} 是你自己的家目录，只有这里能写，笔记、草稿、临时文件都放这里。`,
+    "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
+    "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
+    "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
+    "- 需要改代码或文件时，说清楚该在哪个项目做什么，由用户去派任务。",
+    "【上下文】你和用户的完整聊天记录 Navi 一直留着。你看到的是：上面这些设定、记忆、较早对话的压缩摘要、最近一段原话。"
+      + "摘要里没有的细节（原话、编号、当时的结论）用 search_conversation 找回，别凭印象补。",
+    ...(memory.trim() ? [`【记忆】\n${memory.trim()}`] : []),
+    "",
+    "",
+  ].join("\n");
+}
+
+/** 续上的会话里设定变了：新版整份附在这一轮前面，以它为准。 */
+export function standingRefresh(standing: string): string {
+  return `【你的设定或记忆有更新，以下为最新版本，以此为准】\n${standing}`;
+}
+
+/** ③④：新起上下文时接在常驻层后面、这一轮消息前面。什么都没有就是空串。 */
+export function conversationLayers(cut: CutRow | null, visible: readonly ConversationEntry[], budget = REBUILD_RAW_BUDGET): string {
+  const summary = cut?.kind === "compact" ? cut.summary?.trim() ?? "" : "";
+  const blocks = visible.map(renderEntry);
+  const kept: string[] = [];
+  let size = 0;
+  for (const block of [...blocks].reverse()) {
+    const tokens = estimateTokens(block);
+    if (kept.length && size + tokens > budget) break;
+    kept.unshift(block);
+    size += tokens;
+  }
+  const omitted = blocks.length - kept.length;
+  const cleared = cut?.kind === "clear"
+    ? `【上下文已清空】用户在 ${localMinute(cut.createdAt)} 清空了上下文：之前聊的内容从这里起不再算数，重新开始（记忆和派过的任务都还在；以前的聊天记录仍可用 search_conversation 搜到）。\n\n`
+    : "";
+  if (!summary && !kept.length) return cleared;
+  return [
+    cleared + "【对话上下文】",
+    ...(summary ? ["<conversation-summary>", "（更早的对话压缩成了下面这份摘要；原话可用 search_conversation 找回。）", summary, "</conversation-summary>", ""] : []),
+    ...(kept.length ? [
+      "<recent-conversation>",
+      ...(omitted ? [`（再往前还有 ${omitted} 段没放进来，需要时用 search_conversation 搜。）`, ""] : []),
+      kept.join("\n\n"),
+      "</recent-conversation>",
+      "",
+    ] : []),
+    "以下是这一轮的新消息：",
+    "",
+    "",
+  ].join("\n");
+}

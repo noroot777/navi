@@ -56,6 +56,7 @@ import { prepareContinuationEntry } from "./task-continuation-entry.js";
 import { taskStartStatus } from "./task-start-status.js";
 import { invitedTaskBrief } from "./invited-task-brief.js";
 import { botConversation, botTurnFrame } from "./bot/turn.js";
+import { prepareBotTurn } from "./bot/context-turn.js";
 import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
@@ -290,6 +291,8 @@ export async function continueTask(
 
     // 这一轮续哪一条会话行(同一位智能体可能有好几条;接不接得上还要看 CLI 配置目录与
     // codex 版本守卫)——判据与两处持久说明都在 turn-session-pick.ts。
+    // Bot：起跑前补压缩、判瘦身（标了重建，下面挑会话时就换新 CLI 会话），见 bot/context-turn.ts。
+    if (bot) await prepareBotTurn(bot, agent);
     const { all, prev, resuming, reseed } = await pickTurnSession({
       taskId, task, agent, sessionRole, profileId, runOwner, slash,
       freshSession: opts.freshSession, resumeSessionId: opts.resumeSessionId, contextFallback: opts.contextFallback,
@@ -350,7 +353,8 @@ export async function continueTask(
     // agent 第一轮走 runTask 直接起跑、从没被「召唤」过，于是后来 @ 进来的同伴它
     // 一次都不会知道（正是 2026-08-04 那个「claude 自己考古 codex 会话」的现场）。
     // prev 必须是**更新 session 行之前**的快照：锚点取的 endedAt 会在 resume 时被清空。
-    const peerNotice = opts.withholdPeerNotice ? "" : peerNoticeFor({ taskId, self: agent, all, prev });
+    // Bot 换了执行器不提「还有别人」：前一位说过的话已经在它的四层上下文里（bot/turn.ts）。
+    const peerNotice = opts.withholdPeerNotice || bot ? "" : peerNoticeFor({ taskId, self: agent, all, prev });
     // 一次性前言：「你被搬过机器了」和「没叫醒你时替你办完的事」（undelivered-replies.ts）。
     // 只投给任务自己的正式回合：审查/验证/就地旁路回合吃掉它，任务本人就再也收不到了。
     const notices = sideTurn || verifying ? NO_ONE_SHOT_NOTICES : oneShotNotices(task);
@@ -363,8 +367,9 @@ export async function continueTask(
     // @ 进来、旧会话接不上、/clear 之后新开)都是没有旧上下文的首条消息。原生命令那一支拿不到
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
-    const history = reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
-    const botFrame = bot && await botTurnFrame(bot, agent, !cliResume);
+    // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts）。
+    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: prev?.id });
+    const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
     const prompt = nativeCommand
       ? promptedUserTurnText
       : planning ? PLANNING_TURN(craft, history + promptedUserTurnText, agent)
@@ -423,6 +428,7 @@ export async function continueTask(
     const freeze = takeFreeze(taskId, frozen);
     if (freeze) await abortFrozen(taskId, freeze, { restorable: !!followUpFrom });
     const sessId = resuming ? prev!.id : id();
+    if (botFrame?.accepted) inputSettlement.whenAccepted(() => botFrame.accepted!(sessId));
     // 起点从身份层分配（同 task-run）。续聊复用同一行会话,所以这一轮的起点必须严格晚于那条
     // 会话上已经见过的全部起点 —— 撞上就会被当成同一个回合身份,既不插行也不加数。
     const turnStart = nextTurnStart(sessId);

@@ -5,13 +5,14 @@
 // override with NAVI_URL). The Hono server stays the single source of truth.
 //
 // 这份文件只负责**接线**：起 server、挂上各组工具、连上 stdio。工具本体按作用对象分在
-// tools/ 下（orchestrate = 安排活，projects = 跨项目找项目和任务，read-transcript = 旁观别的任务说过的话，task-turn =
+// tools/ 下（orchestrate = 安排活，projects = 跨项目找项目和任务，bot = Bot 搜自己的聊天记录，read-transcript = 旁观别的任务说过的话，task-turn =
 // 一条任务在自己回合里说的话，monitor = 挂一条长跑命令让它来叫我），传输层在
 // runtime.ts，共用入参形状在 schemas.ts。
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { NAVI_MCP_SERVER_NAME } from "@navi/shared/mcp";
 import { BASE, IDENTITY_REFUSAL } from "./runtime.js";
+import { registerBotTools } from "./tools/bot.js";
 import { registerMonitorTools } from "./tools/monitor.js";
 import { registerOrchestrationTools } from "./tools/orchestrate.js";
 import { registerProjectTools } from "./tools/projects.js";
@@ -33,6 +34,7 @@ registerReadTranscriptTools(server);
 registerTaskTurnTools(server);
 registerMonitorTools(server);
 registerTaskRuntimeTools(server);
+registerBotTools(server);
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
