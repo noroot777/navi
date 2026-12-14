@@ -40,13 +40,15 @@ function registerRemember(server: McpServer, path: string): void {
       description: "增、改、删你的长期记忆（整本每轮都附在消息开头，按 #编号指代）。"
         + "一条只写一句话、不超过 60 字；只记用户的偏好、约定、项目里的固定事实，不记进度、提交号、任务 id、这一次的临时要求。"
         + "add 时如果已有意思相近的，会被退回并列出那几条：同一件事就 edit 改写其中一条，另一件事就带上 unrelatedTo 再 add。"
-        + "满了（40 条）要先合并或删除。",
+        + "满了（40 条）要先合并或删除。"
+        + "edit / delete 的那条要是在你看到之后被用户或整理改过，会被退回并给出它现在的样子：看过还要改 / 删，就带上 was 再调一次。",
       inputSchema: {
         action: z.enum(["add", "edit", "delete"]),
         text: z.string().optional().describe("add / edit：这条记忆的完整一句话"),
         no: z.number().int().positive().optional().describe("edit / delete：要改的那条的编号（#后面的数）"),
         unrelatedTo: z.array(z.number().int().positive()).optional().describe("add 被退回后：确认与这些编号的记忆说的不是同一件事"),
         reason: z.string().optional().describe("delete：为什么删"),
+        was: z.string().optional().describe("edit / delete 被退回后：那条现在的那句话（确认你是看着它改 / 删的）"),
       },
     },
     async (input) => {

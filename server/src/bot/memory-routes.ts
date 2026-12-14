@@ -3,8 +3,8 @@
 // 用户（只有主人，同 bot/routes.ts 的 ownBot）：
 //   GET    /bots/:id/memory                       整本（在用的，最近改过的在前）+ 18/40
 //   POST   /bots/:id/memory                       手动加一条 {text}
-//   PATCH  /bots/:id/memory/:memoryId             改 {text}
-//   DELETE /bots/:id/memory/:memoryId             删（进归档）
+//   PATCH  /bots/:id/memory/:memoryId             改 {text, version}（version = 看到的那一版，之后被改过就 409 带回最新的）
+//   DELETE /bots/:id/memory/:memoryId?version=    删（进归档；version 同上）
 //   GET    /bots/:id/memory/archive               归档
 //   GET    /bots/:id/memory/history               改动历史（?limit=&before=<上一页最后那次的 id>&memoryId=）
 //   POST   /bots/:id/memory/changes/:changeId/undo  撤销一次改动
@@ -32,7 +32,7 @@ type OwnBot = (actor: Actor, botId: string) => Promise<BotRow | null>;
 
 async function failed(c: Context, error: unknown) {
   if (!(error instanceof BotMemoryError)) throw error;
-  return c.json({ error: error.message, ...(error.similar ? { similar: error.similar } : {}) }, error.status);
+  return c.json({ error: error.message, ...(error.similar ? { similar: error.similar } : {}), ...(error.current ? { current: error.current } : {}) }, error.status);
 }
 
 const bodyOf = (c: Context) => c.req.json<Record<string, unknown>>().catch(() => null);
@@ -57,19 +57,20 @@ export function mountBotMemoryRoutes(api: Hono, ownBot: OwnBot): void {
   }));
 
   api.patch("/bots/:id/memory/:memoryId", withBot(async (c, bot) => {
-    const change = await userEditMemory(bot, c.req.param("memoryId")!, (await bodyOf(c))?.text);
+    const body = await bodyOf(c);
+    const change = await userEditMemory(bot, c.req.param("memoryId")!, body?.text, body?.version);
     return c.json({ change, book: await memoryBook(bot.id) });
   }));
 
   api.delete("/bots/:id/memory/:memoryId", withBot(async (c, bot) => {
-    const change = await userDeleteMemory(bot, c.req.param("memoryId")!);
+    const change = await userDeleteMemory(bot, c.req.param("memoryId")!, c.req.query("version"));
     return c.json({ change, book: await memoryBook(bot.id) });
   }));
 
   api.get("/bots/:id/memory/archive", withBot(async (c, bot) => c.json(await archivedMemories(bot.id))));
 
   api.get("/bots/:id/memory/history", withBot(async (c, bot) => {
-    const limit = Math.min(Math.max(Number(c.req.query("limit")) || 50, 1), 200);
+    const limit = Math.min(Math.max(Math.trunc(Number(c.req.query("limit"))) || 50, 1), 200);
     return c.json(await memoryHistory(bot.id, { limit, before: c.req.query("before") ?? null, memoryId: c.req.query("memoryId") ?? null }));
   }));
 

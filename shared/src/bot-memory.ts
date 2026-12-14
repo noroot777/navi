@@ -34,6 +34,8 @@ export interface BotMemoryView {
   status: BotMemoryStatus;
   /** 让它变成现在这句话的那一次改动的来源；用户手动写的、整理合并的为 null。 */
   source: BotMemorySource | null;
+  /** 这条现在是哪一版。手动改、删要带上看到的那一版，之后被别人改过就拒（409，带回最新的）。 */
+  version: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -91,8 +93,8 @@ export interface BotMemoryTurnSummary {
 /** Bot 的「记住」工具（POST /tasks/<对话>/memory）。 */
 export type BotRememberInput =
   | { action: "add"; text: string; unrelatedTo?: number[] }
-  | { action: "edit"; no: number; text: string }
-  | { action: "delete"; no: number; reason?: string };
+  | { action: "edit"; no: number; text: string; was?: string }
+  | { action: "delete"; no: number; reason?: string; was?: string };
 
 /** 规整一句记忆：去首尾空白、连续空白并成一个。 */
 export function normalizeMemoryText(value: string): string {

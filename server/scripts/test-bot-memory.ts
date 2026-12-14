@@ -50,6 +50,7 @@ const shared = await import("@navi/shared/bot-memory");
 const tidy = await import("../src/bot/memory-tidy.js");
 const { configureMemoryModel } = await import("../src/bot/memory-model.js");
 const { checkedMemoryText, commit } = await import("../src/bot/memory-store.js");
+const { currentTurnSource } = await import("../src/bot/memory-source.js");
 const { runToollessCli } = await import("../src/toolless-cli.js");
 const { api } = await import("../src/routes.js");
 
@@ -120,6 +121,15 @@ const call = async (path: string, method = "GET", headers: Record<string, string
   return { status: res.status, body: Array.isArray(parsed) ? {} : parsed as Record<string, any>, list: Array.isArray(parsed) ? parsed as Record<string, any>[] : [], text };
 };
 
+/** 用户在页面上改 / 删：带上页面读到的那一版（在用的或归档里的）。 */
+const versionOf = async (owner: string, memoryId: string) =>
+  [...((await call(`/api/bots/${owner}/memory`)).body.items ?? []), ...(await call(`/api/bots/${owner}/memory/archive`)).list]
+    .find((item: any) => item.id === memoryId)?.version ?? "";
+const userPatch = async (owner: string, memoryId: string, text: string) =>
+  call(`/api/bots/${owner}/memory/${memoryId}`, "PATCH", {}, { text, version: await versionOf(owner, memoryId) });
+const userDelete = async (owner: string, memoryId: string) =>
+  call(`/api/bots/${owner}/memory/${memoryId}?version=${encodeURIComponent(await versionOf(owner, memoryId))}`, "DELETE");
+
 // 模型一律换成假的（近义核对、整理），不花真模型。各段按需改这两个函数。
 let tidyModel: (prompt: string) => Promise<string> = async () => '{"ops":[]}';
 let similarModel: (prompt: string) => Promise<string> = async () => '{"nos":[]}';
@@ -138,20 +148,22 @@ const asBot = { "x-navi-source-task-id": botTask, "x-navi-turn-token": "tok-bot"
 const asTaskA = { "x-navi-source-task-id": "t-a", "x-navi-turn-token": "tok-a" };
 await db.update(tasks).set({ status: "running", activeTurnToken: "tok-bot" }).where(eq(tasks.id, botTask));
 
-/** Bot 的对话开一轮：一条在跑的会话 + 转录里这一轮开头那句话（带记录身份）。 */
-const openTurn = (sessionId: string, turnStartedAt: string, said: string, seq: number) => {
+/** Bot 的对话开一轮：一条在跑的会话 + 转录里这一轮开头那句话（带记录身份）+ 这一轮里后来写下的 `later`；整本照常注入。 */
+const openTurn = async (sessionId: string, turnStartedAt: string, said: string, seq: number, later: string[] = []) => {
   const dir = join(RUNS_DIR, botTask);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${sessionId}.md`), [
     `\x1e${JSON.stringify({ t: "user", agent: "claude", text: "更早的一句", at, seq: 1, turnStartedAt: "2026-01-01T00:00:00.000Z" })}`,
     "之前的回答",
     `\x1e${JSON.stringify({ t: "user", agent: "claude", text: said, at: turnStartedAt, seq, turnStartedAt })}`,
+    ...later,
     "",
   ].join("\n"));
-  return db.insert(sessions).values({
+  await db.insert(sessions).values({
     id: sessionId, taskId: botTask, role: "single", agentType: "claude", executor: "claude", cwd: bot.homeDir,
     startedAt: turnStartedAt, turnStartedAt,
   } as never).onConflictDoUpdate({ target: sessions.id, set: { turnStartedAt, endedAt: null } });
+  await botTurnFrame(bot, "claude", false);
 };
 const T1 = "2026-12-14T08:00:00.000Z";
 await openTurn("s-1", T1, "以后回答都简短一点，我不爱看长篇", 7);
@@ -216,7 +228,18 @@ const byTurn = Object.fromEntries(turns.list.map((turn) => [turn.turnStartedAt, 
 assert.deepEqual(byTurn[T1], { sessionId: "s-1", turnStartedAt: T1, seq: 7, added: 3, changed: 2 }, "第一轮记住 3 条、改了 2 条（改写、删除）");
 assert.deepEqual(byTurn[T2], { sessionId: "s-1", turnStartedAt: T2, seq: 12, added: 1, changed: 0 });
 assert.ok(events.some((event) => event.taskId === botTask && event.botId === botId && event.turn?.turnStartedAt === T2), "改动发 bot.memory 事件、带回合");
-console.log("PASS ③ 每条可溯源到那句话，每个回合记住 / 改了几条");
+// 回合很长、中途还插了时间线旁注和一句追问：来源是这一轮开头那句话，不是尾部读到的第一条。
+const T3 = "2026-12-14T09:30:00.000Z";
+const record = (fields: Record<string, unknown>) => `\x1e${JSON.stringify({ agent: "claude", at: T3, turnStartedAt: T3, ...fields })}`;
+await openTurn("s-1", T3, "请记住我住在杭州", 20, [
+  ...Array.from({ length: 12 }, () => "长长的工具输出".repeat(8000)),
+  record({ t: "system", text: "上下文已压缩", aside: true, seq: 22 }),
+  record({ t: "user", text: "顺便说一句，别太啰嗦", seq: 23 }),
+  "好的",
+]);
+assert.deepEqual(await currentTurnSource(botTask), { sessionId: "s-1", turnStartedAt: T3, seq: 20, quote: "请记住我住在杭州" }, "长回合：来源是开头那句");
+await openTurn("s-1", T2, "其实我讨厌界面上堆说明文字", 12);
+console.log("PASS ③ 每条可溯源到那句话（长回合也是开头那句），每个回合记住 / 改了几条");
 
 // ── ④ 历史与撤销 ───────────────────────────────────────────────────────────
 let history = await call(`/api/bots/${botId}/memory/history`);
@@ -285,16 +308,17 @@ assert.deepEqual([chain[addChange.id], chain[undoAdd.body.change.id], chain[redo
 // 改走又改回同一句：正文跟那次改完一样，但中间有过别的改动，不能越过它们去撤。
 const zAdd = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "用户的猫叫团子" });
 const zId = zAdd.body.change.entries[0].memoryId;
-const zAway = await call(`/api/bots/${botId}/memory/${zId}`, "PATCH", {}, { text: "用户的猫叫豆包" });
-const zBack = await call(`/api/bots/${botId}/memory/${zId}`, "PATCH", {}, { text: "用户的猫叫团子" });
+const zAway = await userPatch(botId, zId, "用户的猫叫豆包");
+const zBack = await userPatch(botId, zId, "用户的猫叫团子");
 assert.equal(zBack.status, 200, zBack.text);
 assert.equal((await call(`/api/bots/${botId}/memory/changes/${zAdd.body.change.id}/undo`, "POST")).status, 409, "正文一样也不能越过后面的改动撤");
 const zUndoBack = await call(`/api/bots/${botId}/memory/changes/${zBack.body.change.id}/undo`, "POST");
 assert.equal(zUndoBack.status, 200, "从最后那次往回撤可以");
-assert.equal((await call(`/api/bots/${botId}/memory/${zId}`, "PATCH", {}, { text: "用户的猫叫年糕" })).status, 200);
+assert.equal((await userPatch(botId, zId, "用户的猫叫年糕")).status, 200);
 assert.equal((await call(`/api/bots/${botId}/memory/changes/${zUndoBack.body.change.id}/undo`, "POST")).status, 409, "撤回来之前又改过：不能再做回");
 assert.equal((await call(`/api/bots/${botId}/memory/changes/${zAway.body.change.id}/undo`, "POST")).status, 409);
-assert.equal((await call(`/api/bots/${botId}/memory/${zId}`, "DELETE")).status, 200);
+assert.equal((await userDelete(botId, zId)).status, 200);
+assert.equal((await call(`/api/bots/${botId}/memory/history?limit=1.5`)).status, 200, "条数是小数也不 500");
 const ofOne = await call(`/api/bots/${botId}/memory/history?memoryId=${one.id}&limit=5`);
 assert.deepEqual(ofOne.list.map((change) => change.op), ["add"], "单条历史在查询层按记忆筛");
 await assert.rejects(
@@ -314,7 +338,7 @@ assert.match(similarPrompts.at(-1)!, /新的一句：答复越短越好[\s\S]*#1
 const declaredSemantic = await remember({ action: "add", text: "答复越短越好", unrelatedTo: [1] });
 assert.equal(declaredSemantic.status, 200, declaredSemantic.text);
 assert.equal(similarPrompts.length, asked + 1, "同一句话、同一本只问一次");
-assert.equal((await call(`/api/bots/${botId}/memory/${declaredSemantic.body.change.entries[0].memoryId}`, "DELETE")).status, 200);
+assert.equal((await userDelete(botId, declaredSemantic.body.change.entries[0].memoryId)).status, 200);
 // 近义那一路跑不成 = 没查过：不放行（词面认不出的那种重复就是这么漏进来的）。
 const bookNow = async () => (await call(`/api/bots/${botId}/memory`)).body.items.map((item: any) => item.text).sort();
 const unchecked = await bookNow();
@@ -344,14 +368,14 @@ assert.equal(raced.status, 409, `核对期间加进来的那句也要查到：${
 assert.deepEqual(raced.body.similar, [{ no: concurrentNo, text: "所有答复请用汉语" }]);
 // 声明无关只对看过的那句话算数：编号没变、话被改了，要重新表态。
 const concurrentId = (await call(`/api/bots/${botId}/memory`)).body.items.find((item: any) => item.no === concurrentNo).id;
-assert.equal((await call(`/api/bots/${botId}/memory/${concurrentId}`, "PATCH", {}, { text: "所有答复请用简体中文" })).status, 200);
+assert.equal((await userPatch(botId, concurrentId, "所有答复请用简体中文")).status, 200);
 const restated = await remember({ action: "add", text: "交流时只说中文", unrelatedTo: [concurrentNo] });
 assert.equal(restated.status, 409, "看过的是旧话，声明不算数");
 assert.deepEqual(restated.body.similar, [{ no: concurrentNo, text: "所有答复请用简体中文" }]);
 const declaredNew = await remember({ action: "add", text: "交流时只说中文", unrelatedTo: [concurrentNo] });
 assert.equal(declaredNew.status, 200, declaredNew.text);
 for (const memoryId of [concurrentId, declaredNew.body.change.entries[0].memoryId]) {
-  assert.equal((await call(`/api/bots/${botId}/memory/${memoryId}`, "DELETE")).status, 200);
+  assert.equal((await userDelete(botId, memoryId)).status, 200);
 }
 similarModel = async () => '{"nos":[]}';
 console.log("PASS ② 近义：词面认不出的由模型认出，结论按句子和本子缓存；跑不成不放行；核对期间本子变了重查");
@@ -364,16 +388,46 @@ assert.equal(userAdd.body.change.source, null);
 const userMemory = userAdd.body.change.entries[0].memoryId;
 assert.equal((await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "长".repeat(61) })).status, 400, "字数照样限");
 assert.equal((await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "喜欢茶。 也喜欢猫。" })).status, 400, "单句照样限（句号后隔着空格也是两句）");
-assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "PATCH", {}, { text: "发版走 release 分支" })).status, 200);
-assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 200);
-assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 404, "删过的再删 404");
-assert.equal((await call(`/api/bots/${botId}/memory/nope`, "PATCH", {}, { text: "x" })).status, 404);
-const userEdit = await call(`/api/bots/${botId}/memory/${one.id}`, "PATCH", {}, { text: "用户喜欢很短的回答" });
+assert.equal((await userPatch(botId, userMemory, "发版走 release 分支")).status, 200);
+assert.equal((await userDelete(botId, userMemory)).status, 200);
+assert.equal((await userDelete(botId, userMemory)).status, 404, "删过的再删 404");
+assert.equal((await call(`/api/bots/${botId}/memory/nope`, "PATCH", {}, { text: "x", version: "v" })).status, 404);
+const userEdit = await userPatch(botId, one.id, "用户喜欢很短的回答");
 assert.equal(userEdit.status, 200, userEdit.text);
 assert.equal(userEdit.body.book.items.find((item: any) => item.no === 1).source, null, "用户改写后，来源是用户自己");
 const editBack = await call(`/api/bots/${botId}/memory/changes/${userEdit.body.change.id}/undo`, "POST");
 assert.deepEqual(editBack.body.book.items.find((item: any) => item.no === 1).source, one.source, "撤销改写：来源跟着回来");
-console.log("PASS ⑤ 用户手动增、改、删");
+// 手动改、删带的是页面读到的那一版：没带拒，之后被改过拒并带回最新的。
+const stamp = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "用户的咖啡不加糖" });
+const stampId = stamp.body.change.entries[0].memoryId;
+const stampSeen = await versionOf(botId, stampId);
+assert.equal((await call(`/api/bots/${botId}/memory/${stampId}`, "PATCH", {}, { text: "用户的咖啡加奶" })).status, 400, "没带版本拒");
+assert.equal((await userPatch(botId, stampId, "用户的咖啡加奶")).status, 200, "另一个页面先改了");
+const stalePatch = await call(`/api/bots/${botId}/memory/${stampId}`, "PATCH", {}, { text: "用户的咖啡加糖", version: stampSeen });
+assert.equal(stalePatch.status, 409, "拿旧版本改：拒");
+assert.equal(stalePatch.body.current.text, "用户的咖啡加奶", "带回最新的");
+assert.equal((await call(`/api/bots/${botId}/memory/${stampId}?version=${stampSeen}`, "DELETE")).status, 409, "拿旧版本删：拒");
+assert.equal((await userDelete(botId, stampId)).status, 200);
+
+// Bot 按它看到的那一版改、删：开回合时看到「住在杭州」，回答期间用户改成北京，它再按旧的删 / 改就退回最新的。
+const moved = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "用户住在杭州" });
+const cityRow = moved.body.change.entries[0];
+await openTurn("s-1", "2026-12-14T09:40:00.000Z", "我搬家了", 30);
+assert.equal((await userPatch(botId, cityRow.memoryId, "用户已搬到北京")).status, 200);
+for (const stale of [{ action: "delete", no: cityRow.no }, { action: "edit", no: cityRow.no, text: "用户住在上海" }, { action: "delete", no: cityRow.no, was: "用户住在杭州" }]) {
+  const refused = await remember(stale);
+  assert.equal(refused.status, 409, `${JSON.stringify(stale)}：${refused.text}`);
+  assert.equal(refused.body.current.text, "用户已搬到北京", "退回现在的样子");
+  assert.match(String(refused.body.error), /was: "用户已搬到北京"/);
+}
+assert.equal((await call(`/api/bots/${botId}/memory`)).body.items.find((item: any) => item.id === cityRow.memoryId).text, "用户已搬到北京", "北京那句没被动");
+const ownEdit = await remember({ action: "add", text: "用户爱吃辣" });
+assert.equal((await remember({ action: "edit", no: ownEdit.body.change.entries[0].no, text: "用户很能吃辣" })).status, 200, "这一轮自己改过的不算别人动过");
+const acked = await remember({ action: "delete", no: cityRow.no, was: "用户已搬到北京" });
+assert.equal(acked.status, 200, `看过最新的再删：${acked.text}`);
+assert.equal((await userDelete(botId, ownEdit.body.change.entries[0].memoryId)).status, 200);
+await openTurn("s-1", T2, "其实我讨厌界面上堆说明文字", 12);
+console.log("PASS ⑤ 用户手动增、改、删（带版本）；Bot 改、删按它看到的那一版");
 
 // ── ⑦ 注入（放在填满之前，看得清） ───────────────────────────────────────
 const fresh = await botTurnFrame(bot, "claude", true);
@@ -471,12 +525,12 @@ const undoOld = (changeId: string) => oldMemory(`/changes/${changeId}/undo`, "PO
 // 老规矩只比正文，放过了这种分叉；新规矩不收，只能直接写库造出来。
 const dog = await oldMemory("", "POST", { text: "用户的狗叫旺财" });
 const dogId = dog.body.change.entries[0].memoryId;
-const dogEdit = await oldMemory(`/${dogId}`, "PATCH", { text: "用户的狗叫来福" });
+const dogEdit = await userPatch(oldBot, dogId, "用户的狗叫来福");
 const tea = await oldMemory("", "POST", { text: "用户只喝茶" });
 const teaId = tea.body.change.entries[0].memoryId;
-const teaB = await oldMemory(`/${teaId}`, "PATCH", { text: "用户也喝咖啡" });
+const teaB = await userPatch(oldBot, teaId, "用户也喝咖啡");
 const teaU = await undoOld(teaB.body.change.id);
-const teaC = await oldMemory(`/${teaId}`, "PATCH", { text: "用户只喝牛奶" });
+const teaC = await userPatch(oldBot, teaId, "用户只喝牛奶");
 const city = await oldMemory("", "POST", { text: "用户住在杭州" });
 const cityId = city.body.change.entries[0].memoryId;
 const cityU = await undoOld(city.body.change.id);

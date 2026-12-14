@@ -2,10 +2,12 @@
 //
 // Bot 调工具时带的是回合凭证：凭证认的是对话任务，回合本身 = 这条任务此刻在跑的那条会话 + 它的回合起点
 // （sessions.turn_started_at，跟转录里每条记录的 `turnStartedAt` 同一个值）。引起这一轮的那句话就是
-// 这个回合里的第一条真人 / 系统记录：从转录尾部往前读，认 `turnStartedAt` 对得上的那条，取它的号和原话。
+// 这个回合里的第一条真人 / 系统记录（时间线旁注不算：它是回合中途插进来的，不是谁让它记的），取它的号和原话。
 // 号给页面滚到那句话；原话摘一段存下来，会话删了、转录挪了也还看得出当时说的是什么。
 //
-// 从尾部往前读，读不到就加倍再读（一轮里工具输出很长时，开头那句话可能在几兆之前），直到读完整份。
+// 从尾部往前读：读到的这一段里，这个回合最早的那条前面还得看见上一个回合的记录，才证明回合的开头确实在这段里
+// —— 否则开头可能还在更前面（一轮里工具输出很长时，开头那句话在几兆之前），这一段里「第一条」只是半路插的话。
+// 证不出就加倍再读，直到读完整份。
 // 拿不到（老会话没有记录身份）就只留会话和回合：回合本身已经能对上回复下面那行淡字。
 import { open } from "node:fs/promises";
 import { and, desc, eq, isNull } from "drizzle-orm";
@@ -39,13 +41,17 @@ async function turnOpening(path: string, turnStartedAt: string): Promise<{ seq: 
       let text = buffer.toString("utf8");
       // 从中间截开的第一行不完整，丢掉。
       if (length < size) text = text.slice(text.indexOf("\n") + 1);
-      const opening = parseSessionOutput(text)
-        .find((seg) => seg.kind !== "agent" && seg.turnStartedAt === turnStartedAt);
-      if (opening) {
-        const said = opening.text.replace(/\s+/g, " ").trim();
-        return { seq: opening.seq ?? null, quote: said.length > QUOTE_MAX ? `${said.slice(0, QUOTE_MAX)}…` : said };
-      }
-      if (length >= size) return null;
+      const segs = parseSessionOutput(text);
+      const first = segs.findIndex((seg) => seg.turnStartedAt === turnStartedAt);
+      const bounded = length >= size
+        || (first > 0 && segs.slice(0, first).some((seg) => typeof seg.turnStartedAt === "string" && seg.turnStartedAt !== turnStartedAt));
+      if (!bounded) continue;
+      if (first < 0) return null;
+      const opening = segs.slice(first)
+        .find((seg) => seg.kind !== "agent" && seg.turnStartedAt === turnStartedAt && !(seg.kind === "system" && seg.aside));
+      if (!opening) return null;
+      const said = opening.text.replace(/\s+/g, " ").trim();
+      return { seq: opening.seq ?? null, quote: said.length > QUOTE_MAX ? `${said.slice(0, QUOTE_MAX)}…` : said };
     }
     return null;
   } finally {

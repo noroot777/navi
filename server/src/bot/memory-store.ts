@@ -20,25 +20,34 @@ import {
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { LEGACY_BROKEN } from "../db/bot-memory-heads.js";
-import { botMemories, botMemoryChanges, bots, tasks, type BotMemoryEntry } from "../db/schema.js";
+import { botMemories, botMemoryChanges, botMemorySeen, bots, tasks, type BotMemoryEntry } from "../db/schema.js";
 import { id, now } from "../util.js";
 import type { BotRow } from "./registry.js";
 import { idLikeTokens, WORK_STATE_REFUSAL, workStateKind } from "./memory-rules.js";
 
 export type MemoryRow = typeof botMemories.$inferSelect;
 type ChangeRow = typeof botMemoryChanges.$inferSelect;
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export class BotMemoryError extends Error {
   readonly status: 400 | 404 | 409 | 503;
   /** 意思相近、要 Bot 先表态的那几条。 */
   readonly similar?: { no: number; text: string }[];
+  /** 改、删的那条在调用方看到之后被改过：它现在的样子。 */
+  current?: BotMemoryView;
   constructor(message: string, status: 400 | 404 | 409 | 503 = 400, similar?: { no: number; text: string }[]) {
     super(message);
     this.name = "BotMemoryError";
     this.status = status;
     if (similar) this.similar = similar;
   }
+}
+
+/** 调用方看到的不是这条现在的样子：拒，带回最新的让它重新决定。 */
+export function movedOn(row: MemoryRow, message: string): BotMemoryError {
+  const error = new BotMemoryError(message, 409);
+  error.current = memoryView(row);
+  return error;
 }
 
 export const MEMORY_FULL = `记忆已满（${BOT_MEMORY_LIMIT} 条）：先合并或删除几条，再记新的。`;
@@ -164,6 +173,29 @@ export async function bookSnapshot(botId: string): Promise<{ rows: MemoryRow[]; 
   }), { behavior: "deferred" });
 }
 
+/** 整本注入给 Bot 的那一刻：记下它看到的是哪一版（memory-prompt.ts 调，同一笔读出本子和版本）。 */
+export async function markSeen(botId: string, revision: number): Promise<void> {
+  await db.insert(botMemorySeen).values({ botId, revision })
+    .onConflictDoUpdate({ target: botMemorySeen.botId, set: { revision } });
+}
+
+/**
+ * Bot 看到整本之后，这一条有没有被别人动过：Bot 自己这一轮做的不算（它知道），用户、整理、撤销、Bot 别的回合
+ * 做的都算。没有注入记录（不知道它看到的是哪一版）就当动过。
+ */
+export async function changedSinceSeen(reader: Transaction, botId: string, memoryId: string, turn: BotMemorySource | null): Promise<boolean> {
+  const [seen] = await reader.select({ revision: botMemorySeen.revision }).from(botMemorySeen).where(eq(botMemorySeen.botId, botId));
+  const [other] = await reader.select({ id: botMemoryChanges.id }).from(botMemoryChanges).where(and(
+    eq(botMemoryChanges.botId, botId),
+    seen ? sql`rowid > ${seen.revision}` : undefined,
+    sql`EXISTS (SELECT 1 FROM json_each(${botMemoryChanges.entries}) WHERE json_extract(json_each.value, '$.memoryId') = ${memoryId})`,
+    turn
+      ? sql`NOT (${botMemoryChanges.actor} = 'bot' AND ${botMemoryChanges.sourceSessionId} IS ${turn.sessionId} AND ${botMemoryChanges.sourceTurnStartedAt} IS ${turn.turnStartedAt})`
+      : undefined,
+  )).limit(1);
+  return !!other;
+}
+
 const turnOf = (source: BotMemorySource | null) => source ? { sessionId: source.sessionId, turnStartedAt: source.turnStartedAt } : null;
 
 function sourceColumns(source: BotMemorySource | null) {
@@ -182,7 +214,10 @@ function sourceOf(row: Pick<MemoryRow, "sourceSessionId" | "sourceTurnStartedAt"
 }
 
 export function memoryView(row: MemoryRow): BotMemoryView {
-  return { id: row.id, no: row.no, text: row.text, status: row.status, source: sourceOf(row), createdAt: row.createdAt, updatedAt: row.updatedAt };
+  return {
+    id: row.id, no: row.no, text: row.text, status: row.status, source: sourceOf(row), version: row.head,
+    createdAt: row.createdAt, updatedAt: row.updatedAt,
+  };
 }
 
 function changeView(row: ChangeRow, effective: boolean): BotMemoryChangeView {
@@ -332,18 +367,26 @@ export async function userAddMemory(bot: BotRow, value: unknown): Promise<BotMem
   });
 }
 
-export async function userEditMemory(bot: BotRow, memoryId: string, value: unknown): Promise<BotMemoryChangeView> {
+/** 手动改、删带的「我看到的是哪一版」：没带就拒，跟现在不是同一版就拒并带回最新的。 */
+function seenVersion(row: MemoryRow, version: unknown): void {
+  if (typeof version !== "string" || !version) throw new BotMemoryError("要带上看到的那一版（version）");
+  if (row.head !== version) throw movedOn(row, `这条在你看到之后被改过，现在是「${row.text}」`);
+}
+
+export async function userEditMemory(bot: BotRow, memoryId: string, value: unknown, version: unknown): Promise<BotMemoryChangeView> {
   const text = checkedText(value);
   return commit(bot, { op: "edit", actor: "user", source: null }, (rows) => {
     const row = liveRow(rows, (candidate) => candidate.id === memoryId, "这条");
+    seenVersion(row, version);
     if (row.text === text) throw new BotMemoryError("跟原来一样，没有要改的");
     return [{ memoryId: row.id, text, status: "active" }];
   });
 }
 
-export async function userDeleteMemory(bot: BotRow, memoryId: string): Promise<BotMemoryChangeView> {
+export async function userDeleteMemory(bot: BotRow, memoryId: string, version: unknown): Promise<BotMemoryChangeView> {
   return commit(bot, { op: "delete", actor: "user", source: null }, (rows) => {
     const row = liveRow(rows, (candidate) => candidate.id === memoryId, "这条");
+    seenVersion(row, version);
     return [{ memoryId: row.id, text: row.text, status: "archived" }];
   });
 }
@@ -413,6 +456,7 @@ export async function deleteBotWithMemory(botId: string): Promise<void> {
   await db.transaction(async (transaction) => {
     await transaction.delete(botMemories).where(eq(botMemories.botId, botId));
     await transaction.delete(botMemoryChanges).where(eq(botMemoryChanges.botId, botId));
+    await transaction.delete(botMemorySeen).where(eq(botMemorySeen.botId, botId));
     await transaction.delete(bots).where(eq(bots.id, botId));
   }, { behavior: "immediate" });
   forgetTidy(botId);
