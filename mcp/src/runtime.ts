@@ -208,6 +208,24 @@ async function request(method: string, path: string, body: unknown, directionTok
   return text;
 }
 
+/**
+ * 起动时问一句、问不到就算了的那种读（如「这一回合是不是 Bot」，tools/bot-memory.ts）：带回合身份，
+ * 不重试、限时。CLI 等 MCP 起来是有时限的，不能像工具调用那样陪服务重启等上一分半。
+ * 返回状态码；连不上、超时给 null。
+ */
+export async function probe(path: string, timeoutMs: number): Promise<number | null> {
+  const headers = baseHeaders(randomUUID());
+  if (SOURCE_TASK_ID) headers[NAVI_HEADERS.sourceTaskId] = SOURCE_TASK_ID;
+  if (TURN_TOKEN) headers[NAVI_HEADERS.turnToken] = TURN_TOKEN;
+  try {
+    const res = await fetch(`${BASE}/api${path}`, { headers, signal: AbortSignal.timeout(timeoutMs) });
+    await res.body?.cancel();
+    return res.status;
+  } catch {
+    return null;
+  }
+}
+
 /** JSON 端点。解析不出来就把原文给回去 —— 兼容早年几个返回裸文本的端点。 */
 export async function call(method: string, path: string, body?: unknown, directionToken = DIRECTION_TOKEN): Promise<unknown> {
   const text = await request(method, path, body, directionToken);

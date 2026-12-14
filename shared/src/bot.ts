@@ -1,5 +1,5 @@
 // Bot 的形状与上限（docs/bots.md）。服务端实现在 server/src/bot/。
-import type { AgentType } from "./index.ts";
+import type { AgentType, TaskStatus } from "./index.ts";
 import type { DispatchRunTarget } from "./dispatch-target.ts";
 
 export const BOT_NAME_MAX = 40;
@@ -29,6 +29,8 @@ export interface BotView {
   ownerUserId: string | null;
   /** 对话就是这条任务：会话、回合、待发送消息、停止都走任务那一套接口。 */
   taskId: string;
+  /** 对话那条任务此刻的状态。列表接口不给这条任务，窄栏的「在干活」从这里起头，之后跟 SSE 的 task.status 走。 */
+  conversationStatus: TaskStatus;
   homeDir: string;
   createdAt: string;
   updatedAt: string;

@@ -373,7 +373,7 @@ export async function continueTask(
     const craft = { freshContext: !cliResume, verifying };
     const sessId = resuming ? prev!.id : id();
     // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts），同时给这条会话行记下回合序号。
-    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, visible: opts.botVisible });
+    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible });
     const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
     const prompt = nativeCommand
       ? promptedUserTurnText

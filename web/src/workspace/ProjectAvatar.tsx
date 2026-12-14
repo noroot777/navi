@@ -13,7 +13,8 @@ export function ProjectAvatar({
   project: Pick<ProjectView, "id" | "name">;
   // dot = 只留一颗项目色的小圆点，不写首字母。给「说一句就够、不能抢戏」的地方用
   //（任务模式里的项目分组头）—— 带字母的方块在那种一行高的弱化标题上太重了。
-  size?: "dot" | "small" | "medium" | "large";
+  // rail = 最左窄栏里的那枚方块。
+  size?: "dot" | "small" | "medium" | "large" | "rail";
 }) {
   return (
     <span

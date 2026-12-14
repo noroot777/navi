@@ -101,20 +101,10 @@ try {
   assert.deepEqual(screen, ["pin", "a1", "a2", "team", "old1", "old2", "gone"], "展开出来的旧行接在本机任务后面");
   assert.deepEqual(await walk(7), screen, "年龄闸放出来的行必须跟着进序列");
 
-  // —— 四、「其他项目」那一叠：折成一行（右边写有几个），点开是一个项目一行，再点开项目
-  // 它的行才在屏幕上，也必须进序列。
-  await reset();
-  await page.getByRole("button", { name: /^展开其他项目，1 个$/ }).click();
-  await page.getByRole("button", { name: "隔壁项目" }).click();
-  await page.locator('.workspace-task-tree [data-task-id="b1"]').waitFor();
-  screen = await screenOrder();
-  assert.deepEqual(
-    await walk(screen.length),
-    screen,
-    "「其他项目」展开后的行必须跟着进序列",
-  );
+  // 单项目态的侧栏只列这个项目：换项目在最左那条窄栏上，别家的行不在这一栏里，J 也走不到。
+  assert.ok(!(await screenOrder()).includes("b1"), "单项目态不列别家项目的任务");
 
-  // —— 五、任务模式：「任务」那一节按项目再分一层，屏幕顺序与模型顺序**本来就不同**。
+  // —— 四、任务模式：「任务」那一节按项目再分一层，屏幕顺序与模型顺序**本来就不同**。
   // 这是「按 J 跳过几行」的来源，所以先断言两份顺序确实对不上，再断言 J 跟的是屏幕那份。
   await page.getByTestId("toggle-mode").click();
   await page.locator(".workspace-task-project-head").first().waitFor();

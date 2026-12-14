@@ -206,6 +206,9 @@ export type ServerEvent =
   | { type: "retro.updated"; projectId: string }
   // 工作回顾的整理进度变了（排队数、正在整理、每日收口）。不带任何项目的东西，谁都可以收。
   | { type: "retro.status" }
+  // Bot 的记忆变了（server/src/bot/memory-store.ts）。taskId = 它的对话任务（按 Bot 私有过滤）；
+  // turn = 引起这次改动的那个回合（Bot 自己记的才有），页面按它重拉那一轮的「记住了 N 条」和记忆面板。
+  | { type: "bot.memory"; taskId: string; botId: string; turn: { sessionId: string; turnStartedAt: string } | null }
   // 某个人的「看过没有」记录变了（PUT /task-reads）。只发信号不带载荷：他开着的每个页面（另一台
   // 设备、飞书内置浏览器）按它重拉 `/task-reads`，侧栏那几颗绿点跟着熄。ownerUserId = 那个人
   // （自用模式 null），event-filter 只推给他本人。
@@ -213,6 +216,9 @@ export type ServerEvent =
   // 某个人拖动调了项目的先后（PUT /project-order）。顺序是个人面的，只推给他本人（同 task.reads），
   // 他开着的每个页面按它重拉项目列表。
   | { type: "projects.reordered"; ownerUserId: string | null }
+  // 某个人名下的 Bot 建了、改了（名字、头像、设置）或删了（server/src/bot/）。Bot 私有，只推给主人本人
+  // （同 task.reads）；他开着的每个页面按它重拉 `/bots`。只发信号不带载荷。
+  | { type: "bots.changed"; ownerUserId: string | null }
   // 该弹一条系统通知了（server/src/system-notify.ts 判、措辞也在那里定）：客户端照着弹，不再自己判。
   // ownerUserId = 任务主人，多人模式下 event-filter 只推给他（还要他看得见这个任务）。
   // key 是这件事的身份：同一件事几个页面各收到一份时，系统按它只留一条。

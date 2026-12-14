@@ -5,6 +5,7 @@
 //
 // ④ 里的工具只剩一句「这一轮用过什么」：Navi 只记了调用，没记返回的内容（trace 的口径），重建出来的上下文
 // 天然就是瘦身过的样子 —— 「工具返回的大段结果几轮后只留一句」靠的就是这个，不改任何落盘的东西。
+import { MEMORY_RULES } from "./memory-prompt.js";
 import type { BotRow } from "./registry.js";
 import type { CutRow } from "./context-store.js";
 import { clipTokens, estimateTokens, localMinute, renderEntry, type ConversationEntry } from "./context-record.js";
@@ -27,6 +28,7 @@ export function botStanding(bot: BotRow, memory: string): string {
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录；read_bot_ledger 查你自己的账本（哪天派了什么、哪条完成 / 失败、代答了什么）。",
     "- 要改代码或文件，就用 dispatch_task 在目标项目里派一条任务：正文只写那件事需要的信息（要做什么、在哪、验收标准），不要带你的记忆和别的项目的内容。交给哪个执行器由 Navi 定（用户这句话里 @ 的 > 你的派活默认 > 项目默认），你不用选；调用时原样带上引出它的那句话附带的 directionToken，Navi 按那句话定交给谁。",
     "- 你派出去的任务完成、失败、提问时，Navi 会在这条对话里送来一条消息叫醒你，里面写了怎么处理。你能对自己派的任务做的只有两件：answer_question 答它的提问、run_task 把失败的重派一次（同一条最多一次）。",
+    MEMORY_RULES,
     "【上下文】你和用户的完整聊天记录 Navi 一直留着。你看到的是：上面这些设定、记忆、较早对话的压缩摘要、最近一段原话。"
       + "摘要里没有的细节（原话、编号、当时的结论）用 search_conversation 找回，别凭印象补。",
     ...(memory.trim() ? [`【记忆】\n${memory.trim()}`] : []),

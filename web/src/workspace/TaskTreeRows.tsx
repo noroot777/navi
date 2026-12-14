@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ProjectView, TaskListItem } from "@navi/shared";
+import type { BotView } from "@navi/shared/bot";
+import { BotOriginChip } from "../bot/BotOriginChip.tsx";
 import { statusCounts, workersOf } from "@navi/shared/team";
 import { CaretRight, ChatsCircle, PaperPlaneTilt, PushPin, Robot, UsersThree, type Icon } from "@phosphor-icons/react";
 import { OriginTaskChip, taskParentLink } from "../components/TaskOrigin.tsx";
@@ -25,6 +27,9 @@ type TaskTreeActions = {
   projectBadges: Map<string, ProjectView> | null;
   // 行尾队列徽标点开队列抽屉;抽屉挂在 TaskTree 顶层,入口用 context 递下来。
   onOpenQueue: (queueId: string) => void;
+  // Bot 派的任务行尾画它的头像（对话任务 id → Bot），点了去那个 Bot。
+  botsByTask: Map<string, BotView>;
+  onBot: (botId: string) => void;
 };
 
 const TaskTreeActionsContext = createContext<TaskTreeActions | null>(null);
@@ -224,6 +229,8 @@ export function TaskRow({
   const open = () => { onExpand?.(); onTask(task); };
   const look = lookForTask(task);
   const hasOrigin = showOrigin && taskParentLink(task, allTasks) !== null;
+  const actions = useContext(TaskTreeActionsContext);
+  const dispatcherBot = hasOrigin && task.dispatchedBy ? actions?.botsByTask.get(task.dispatchedBy) : undefined;
   // 当前就在本机运行的任务（含接力转入、已经移回）按普通任务展示；接力只在真正
   // 离开本机但尚未确认的存档行上留图标。确认转出的任务本来就只出现在“其他机器”。
   const showHandoffMeta = task.handoff?.direction === "out";
@@ -231,7 +238,6 @@ export function TaskRow({
   const spreadRow = useSpreadRow();
   const spreadCells = spreadRow?.spread.laidOut ? spreadRow : null;
   // 执行者行不挂徽标：它缩进在团队行底下，跟着上面那行走，同一个项目再标一次只是噪音。
-  const actions = useContext(TaskTreeActionsContext);
   // 执行者行不挂队列名次 —— 它们的队列由调度者管理，抽屉也只读。名次是服务端给的（连续，
   // 0 起）；总数从列表就地数，同队成员同属一个项目，列表里一定都在。
   const openQueue = actions?.onOpenQueue;
@@ -293,7 +299,8 @@ export function TaskRow({
         )}
       </button>
       {spreadCells && <SpreadRowCells task={task} ctx={spreadCells} onOpen={open} />}
-      {hasOrigin && (
+      {dispatcherBot && actions && <BotOriginChip bot={dispatcherBot} onOpen={actions.onBot} />}
+      {hasOrigin && !dispatcherBot && (
         <OriginTaskChip
           task={task}
           allTasks={allTasks}

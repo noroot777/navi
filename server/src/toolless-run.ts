@@ -1,7 +1,8 @@
 // 一次性、不带工具的模型调用：把提示词交给一个 CLI 执行器，收回它说的话。不是任务回合，不落会话。
 //
 // Navi 不直连大模型（llm.ts 头注释），所有推理都走 CLI 执行器。工作回顾的整理（retro/model.ts）和
-// Bot 对话的压缩（bot/context-compact.ts）都走这里，差别只在用哪个执行器、在哪个目录、要不要沙箱。
+// Bot 对话的压缩（bot/context-compact.ts）都走这里，差别只在用哪个执行器、在哪个目录、要不要沙箱（封死的那一种
+// 在 toolless-cli.ts：工作回顾、Bot 记忆的近义核对和整理）。
 //
 // 跑法照 chat/execution.ts 的 summary 那一路：env 摘掉回合身份（它不是任务回合，借来的身份能调
 // complete_task）、claude 直接关掉全部工具；别的执行器碰到工具调用当场作废这一次 —— 这类调用只需要
@@ -22,6 +23,8 @@ export interface ToollessRun {
   env: Record<string, string | undefined>;
   /** 给了就在这个只读沙箱里跑（Bot：提示词里是对话原文，万一它跑偏去调工具，也出不了家目录）。 */
   confine?: WriteConfinement;
+  /** 不注入 navi 自己的 MCP（封死的那一种，见 toolless-cli.ts）。 */
+  withoutNaviMcp?: boolean;
   /** 关机清单里的那一类（`retro`、`bot-context`）和它的说法。 */
   kind: string;
   label: string;
@@ -48,6 +51,7 @@ export async function runToolless(run: ToollessRun): Promise<string> {
     extraArgs: executor.type === "claude" ? NO_TOOLS : undefined,
     env: withoutTurnIdentity({ ...run.env }),
     ...(run.confine ? { confine: run.confine } : {}),
+    ...(run.withoutNaviMcp ? { withoutNaviMcp: true } : {}),
   });
   let timedOut = false;
   const timer = setTimeout(() => {

@@ -62,6 +62,10 @@
       "types": "./src/bot.ts",
       "default": "./src/bot.ts"
     },
+    "./bot-memory": {
+      "types": "./src/bot-memory.ts",
+      "default": "./src/bot-memory.ts"
+    },
     "./dispatch-target": {
       "types": "./src/dispatch-target.ts",
       "default": "./src/dispatch-target.ts"

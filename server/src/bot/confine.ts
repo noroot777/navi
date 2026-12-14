@@ -35,26 +35,42 @@ function hostCliDirs(): string[] {
   ];
 }
 
+/** 不管是谁都拒读的那几片：用户数据区、Navi 自己的数据、宿主 CLI 的配置与会话。 */
+async function baseHiddenPaths(): Promise<string[]> {
+  const dbFile = resolveNaviDbFile();
+  return [
+    ...(USER_DATA_ROOTS[process.platform] ?? []), homedir(), ...(await isMultiUser() ? [await rootDirOf()] : []),
+    DATA_DIR, BOTS_DIR, RUNS_DIR, UPLOADS_DIR, dbFile, `${dbFile}-wal`, `${dbFile}-shm`,
+    ...hostCliDirs(),
+  ];
+}
+
 /** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。 */
 export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>): Promise<WriteConfinement> {
-  const [rows, visible, multiUser] = await Promise.all([
+  const [rows, visible, base] = await Promise.all([
     db.select({ id: projects.id, repoPath: projects.repoPath, botId: projects.botId }).from(projects),
     given ?? botVisibleProjectIds(bot),
-    isMultiUser(),
+    baseHiddenPaths(),
   ]);
   const ordinary = rows.filter((row) => !row.botId);
-  const dbFile = resolveNaviDbFile();
   const home = homedir();
   return {
     writeRoot: bot.homeDir,
     protectedPaths: ordinary.filter((row) => visible.has(row.id)).map((row) => row.repoPath),
     hiddenPaths: [
-      ...(USER_DATA_ROOTS[process.platform] ?? []), home, ...(multiUser ? [await rootDirOf()] : []),
-      DATA_DIR, BOTS_DIR, RUNS_DIR, UPLOADS_DIR, dbFile, `${dbFile}-wal`, `${dbFile}-shm`,
+      ...base,
       ...rows.filter((row) => row.botId && row.botId !== bot.id).map((row) => row.repoPath),
       ...ordinary.filter((row) => !visible.has(row.id)).map((row) => row.repoPath),
-      ...hostCliDirs(),
     ],
     readFiles: [join(home, ".gitconfig"), join(home, ".config", "git")],
   };
+}
+
+/**
+ * 一个什么都看不见的范围：只能写 `writeRoot`（一次性调用自己的临时目录），没有开口，项目、用户数据、Navi 的数据
+ * 一概读不到。给不该碰任何东西的一次性模型调用用（toolless-cli.ts）。
+ */
+export async function sealedConfinement(writeRoot: string): Promise<WriteConfinement> {
+  const [rows, base] = await Promise.all([db.select({ repoPath: projects.repoPath }).from(projects), baseHiddenPaths()]);
+  return { writeRoot, protectedPaths: [], hiddenPaths: [...base, ...rows.map((row) => row.repoPath)] };
 }

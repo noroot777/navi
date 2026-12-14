@@ -49,6 +49,7 @@ import { llmApi } from "./apiLlm.ts";
 import { monitorApi } from "./apiMonitors.ts";
 import { prerequisiteApi } from "./apiPrerequisites.ts";
 import { taskMemoApi } from "./apiTaskMemos.ts";
+import { botApi } from "./apiBots.ts";
 import { worktreeAdoptApi } from "./apiWorktreeAdopt.ts";
 import { userMessageApi } from "./apiUserMessages.ts";
 import { previewAssistApi } from "./apiPreviewAssist.ts";
@@ -667,6 +668,7 @@ export const api = {
   ...userMessageApi,
   // 飞书通道那一组住在 feishuApi.ts（守 700 行）。
   ...feishuApi,
+  ...botApi,
 
   queue: (queueId: string): Promise<{
     queueId: string;

@@ -5,9 +5,10 @@
 //   GET    /bots/avatar-seeds       一批生成头像的种子（「换一批」= 再要一批）
 //   GET    /bots/:id                单个
 //   PATCH  /bots/:id                改设置（含暂停）
-//   DELETE /bots/:id                删除：对话、家目录、上下文切口、账本及之后挂上来的记忆 / 定时一起删，派过的任务保留
+//   DELETE /bots/:id                删除：对话、家目录、记忆、上下文切口、账本及之后挂上来的定时一起删，派过的任务保留
 //   GET    /bots/:id/ledger         账本（§6），?day= 或 ?since=&until=（YYYY-MM-DD，缺省今天），按时间先后
 //   GET    /bots/:id/dispatched     它派过的任务按天分组（§7 Bot 侧栏），?since=&until= 同上、缺省不限；新的在前，归档的不列
+//   /bots/:id/memory…               记忆（bot/memory-routes.ts）
 //   上下文与聊天记录（压缩、清空、搜索）见 bot/context-routes.ts
 //
 // 对话本身就是 `taskId` 那条任务：发消息、待发送、停止、读会话都走任务那套接口。
@@ -30,10 +31,12 @@ import { deleteBotInputTargets } from "./turn-target.js";
 import { ledgerRange } from "./turn-routes.js";
 import { deleteProjectCascade } from "../project-delete.js";
 import { BOTS_DIR } from "../paths.js";
-import { BotInputError, botView, createBot, updateBot } from "./store.js";
+import { BotInputError, botView, createBot, publishBotsChanged, updateBot } from "./store.js";
 import { invalidateBotIndex, ownBot } from "./registry.js";
 import { mountBotContextRoutes } from "./context-routes.js";
 import { deleteBotContext } from "./context-store.js";
+import { mountBotMemoryRoutes } from "./memory-routes.js";
+import { deleteBotWithMemory } from "./memory-store.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
 
@@ -101,12 +104,14 @@ export function mountBotRoutes(api: Hono): void {
       const error = result.status === 409 ? "Bot 正在回答，先停下再删" : result.body.error;
       return c.json({ ...result.body, error }, result.status);
     }
-    await db.delete(bots).where(eq(bots.id, row.id));
+    // Bot 这一行和它的记忆同一笔删：还在等模型的「记住」落库时看到 Bot 不在了就拒（memory-store.ts）。
+    await deleteBotWithMemory(row.id);
     await deleteBotLedger(row.id);
     await deleteBotWakes(row.id);
     await deleteBotInputTargets(row.id);
     await deleteBotContext(row.id);
     await invalidateBotIndex();
+    publishBotsChanged(row);
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
     if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });
     return c.json({ deleted: true });
@@ -149,4 +154,6 @@ export function mountBotRoutes(api: Hono): void {
     }
     return c.json(days);
   });
+
+  mountBotMemoryRoutes(api);
 }

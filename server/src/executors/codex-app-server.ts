@@ -80,7 +80,7 @@ export function openCodexAppServer(opts: CodexAppServerOpts): RunHandle {
   const childEvents = new CodexChildActivity(opts.cwd);
   // navi 的工具连没连上以 codex 自己推的启动状态为准(navi-mcp-inject.ts)。接管来的进程看不到
   // 接管之前那几条通知,不在那里下「没加载」的结论。
-  const naviMcp = opts.reattach ? null : new CodexNaviMcpStatus();
+  const naviMcp = opts.reattach || opts.withoutNaviMcp ? null : new CodexNaviMcpStatus();
   const childImages = new Map<string, ImageStore>();
   const childModelReads = new Set<string>();
   const childModelVersions = new Map<string, number>();

@@ -150,7 +150,7 @@ assert.deepEqual(entries[3]!.tools, ["Read /repo/secret-result.ts"], "工具挂�
 // ── ② 新起上下文四层；续上的会话只在设定变了时补 ─────────────────────────────────
 const bot = (await botById(botId))!;
 {
-  const frame = await botTurnFrame(bot, "claude", { fresh: true, sessionId: "s-claude" });
+  const frame = await botTurnFrame(bot, "claude", { fresh: true, sessionId: "s-claude", turnToken: "tok-context" });
   const prompt = frame.brief + frame.history;
   const order = ["【你是谁】", "【人设】", "说话简短", "【上下文】", "【对话上下文】", "<recent-conversation>", "记住：项目代号", "最后一个问题", "以下是这一轮的新消息"];
   const positions = order.map((needle) => prompt.indexOf(needle));
@@ -161,10 +161,10 @@ const bot = (await botById(botId))!;
   assert.ok(prompt.includes("search_conversation"), "告诉它能搜聊天记录");
   assert.ok(frame.accepted, "新上下文要记种子");
   await frame.accepted!("s-claude");
-  const resumed = await botTurnFrame(bot, "claude", { fresh: false, sessionId: "s-claude" });
+  const resumed = await botTurnFrame(bot, "claude", { fresh: false, sessionId: "s-claude", turnToken: "tok-context" });
   assert.equal(resumed.brief + resumed.history, "", "设定没变，续上的会话什么都不补");
   assert.equal((await call(`/api/bots/${botId}`, "PATCH", {}, { persona: "说话更简短。" })).status, 200);
-  const changed = await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" });
+  const changed = await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude", turnToken: "tok-context" });
   assert.ok(changed.brief.startsWith("【你的设定或记忆有更新"), "人设改了，续上的会话补一份新版");
   assert.ok(changed.brief.includes("说话更简短。") && !changed.history, changed.brief);
   await changed.accepted!("s-claude");
@@ -272,7 +272,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   assert.ok(marker.kind === "system" && marker.aside && marker.notice?.kind === "context.cut", JSON.stringify(marker));
   assert.deepEqual(marker.notice, { kind: "context.cut", cut: "compact", trigger: "manual", focus: "青鸟的进度" });
   // 重建出来的上下文：摘要 + 最近原话，折掉的那些不在了；换了执行器（codex 头一回）也一样接得上。
-  const frame = await botTurnFrame((await botById(botId))!, "codex", { fresh: true, sessionId: "s-codex" });
+  const frame = await botTurnFrame((await botById(botId))!, "codex", { fresh: true, sessionId: "s-codex", turnToken: "tok-context" });
   assert.ok(frame.history.includes("<conversation-summary>") && frame.history.includes("用户在做「青鸟」"));
   assert.ok(frame.history.indexOf("</conversation-summary>") < frame.history.indexOf("<recent-conversation>"), "摘要在最近原话前面");
   assert.ok(!frame.history.includes("记住：项目代号") && frame.history.includes("最后一个问题"), "折掉的不在，最近的在");
@@ -415,7 +415,7 @@ setBotSummarizerForTest(() => async (prompt) => {
     return rebuilt();
   };
   const frameOf = async (agent: "claude" | "codex", fresh: boolean) =>
-    botTurnFrame((await botById(botId))!, agent, { fresh, sessionId: agent === "claude" ? "s-claude" : "s-codex" });
+    botTurnFrame((await botById(botId))!, agent, { fresh, sessionId: agent === "claude" ? "s-claude" : "s-codex", turnToken: "tok-context" });
   // 升级前留下的会话行：没有种子、没有回合序号。说不清 claude 交到了哪，codex 有过回合 → 重建（缓存热、水位低，
   // 不会因瘦身重建）。
   await db.delete(botContextSeeds);
@@ -499,7 +499,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   const cut = (await db.select().from(botContextCuts)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1)!;
   assert.equal(cut.kind, "clear");
   assert.equal(cut.summary, null);
-  const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
+  const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude", turnToken: "tok-context" });
   assert.ok(frame.history.startsWith("【上下文已清空】"), frame.history.slice(0, 80));
   assert.ok(!frame.history.includes("<conversation-summary>") && !frame.history.includes("<recent-conversation>"), "清空之后摘要、原话都不带");
   assert.ok(frame.brief.includes("【你是谁】"), "人设照带");
@@ -516,7 +516,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   const later = new Date(Date.now() + 1000).toISOString();
   writeFileSync(sessionTranscriptPath(taskId, "s-claude"),
     `${readFileSync(sessionTranscriptPath(taskId, "s-claude"), "utf8")}\x1e${JSON.stringify({ t: "user", agent: "claude", text: "清空之后的新话题", at: later })}\n`);
-  const after = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
+  const after = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude", turnToken: "tok-context" });
   assert.ok(after.history.includes("清空之后的新话题") && !after.history.includes("最后一个问题"), after.history);
   const empty = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/compact" });
   assert.equal(empty.status, 202, empty.text);
