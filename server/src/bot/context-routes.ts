@@ -21,7 +21,7 @@ import { contextRatio } from "@navi/shared/usage";
 import { sessionContext } from "../usage.js";
 import { botOfActor, botOfTask, ownBot, type BotRow } from "./registry.js";
 import { readConversation, type ConversationEntry } from "./context-record.js";
-import { botSessionRows, compactingOf, failureOf, latestCut, type CutRow } from "./context-store.js";
+import { botSessionRows, compactingOf, failureOf, latestCut, pendingMarkers, type CutRow } from "./context-store.js";
 import { clearBotContext, startManualCompaction } from "./context-compact.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
@@ -57,7 +57,7 @@ async function history(c: Context, bot: BotRow) {
 }
 
 export async function botContextView(bot: BotRow): Promise<BotContextView> {
-  const [cut, rows] = await Promise.all([latestCut(bot.id), botSessionRows(bot.taskId)]);
+  const [cut, rows, unmarked] = await Promise.all([latestCut(bot.id), botSessionRows(bot.taskId), pendingMarkers(bot.id)]);
   const latest = rows.filter((row) => !isDiagnosticSession(row) && row.endedAt)
     .sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? ""))[0];
   // 标了重建的那个水位属于马上要换掉的 CLI 会话，不报。
@@ -67,7 +67,10 @@ export async function botContextView(bot: BotRow): Promise<BotContextView> {
     summary: cut?.kind === "compact" && cut.summary ? { text: cut.summary, at: cut.createdAt, trigger: cut.trigger } : null,
     lastCut: cut ? { kind: cut.kind, trigger: cut.trigger, at: cut.createdAt, focus: cut.focus } : null,
     usage: context ? { used: context.used, window: context.window, ratio: contextRatio(context) } : null,
-    failure: failureOf(bot.id),
+    failure: failureOf(bot.id) ?? (unmarked.length ? {
+      at: unmarked.at(-1)!.createdAt, trigger: unmarked.at(-1)!.trigger,
+      error: `${unmarked.at(-1)!.kind === "clear" ? "上下文已清空" : "压缩已完成"}，但对话里的分隔线没写上（多半是磁盘或权限问题），下一轮开始前会补写`,
+    } : null),
   };
 }
 

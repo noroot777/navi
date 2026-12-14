@@ -260,7 +260,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(turnFollowUpFrom({ status: "done" }, { ...turn, execution: true }), null, "普通任务不受影响");
   assert.equal(turnFollowUpFrom({ status: "paused", conversation: true }, turn), null, "检查点上的不算");
 
-  const fresh = await botTurnFrame((await botById(bot.id))!, "claude", { fresh: true });
+  const fresh = await botTurnFrame((await botById(bot.id))!, "claude", { fresh: true, sessionId: "s-frame" });
   assert.equal(fresh.confine.writeRoot, bot.homeDir);
   assert.deepEqual(fresh.confine.protectedPaths, [repoA], "看得见的项目拒写");
   for (const path of [repoB, DATA_DIR, RUNS_DIR, UPLOADS_DIR, BOTS_DIR, homedir(), join(homedir(), ".claude"), join(homedir(), ".codex")]) {
@@ -273,7 +273,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   // 续上的会话：这一版设定已经种进去了就不再重发开场（设定变了才补，见 test-bot-context.ts）。
   await fresh.accepted!("s-frame");
   assert.equal((await botTurnFrame((await botById(bot.id))!, "codex", { fresh: false, sessionId: "s-frame" })).brief, "", "续上的会话不再重发开场");
-  await assert.rejects(botTurnFrame((await botById(bot.id))!, "gemini", { fresh: true }), new RegExp(BOT_AGENT_REFUSAL.slice(0, 10)));
+  await assert.rejects(botTurnFrame((await botById(bot.id))!, "gemini", { fresh: true, sessionId: "s-frame" }), new RegExp(BOT_AGENT_REFUSAL.slice(0, 10)));
 
   // 读是白名单：拒读区里开口，开口里再拒；更具体的说了算，同一路径既拒又开按开。重叠的几种都在这里。
   const box = {

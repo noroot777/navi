@@ -20,11 +20,11 @@ import { bus } from "../bus.js";
 import { claimNonTurn, whenTurnIdle } from "../runs.js";
 import { isDiagnosticSession } from "../turn-failure.js";
 import { botById, botOfTaskNow, type BotRow } from "./registry.js";
-import { AUTO_COMPACT_RATIO, BOT_CONTEXT_ROLE, compactBotContext } from "./context-compact.js";
+import { AUTO_COMPACT_RATIO, BOT_CONTEXT_ROLE, compactBotContext, replayPendingMarkers } from "./context-compact.js";
 import { botMemoryBlock } from "./memory-slot.js";
 import { estimateTokens, readConversation } from "./context-record.js";
 import { botStanding, conversationLayers } from "./context-view.js";
-import { afterCut, botSessionRows, firstAttempt, latestCut, markRebuild, seedOf, turnsSince } from "./context-store.js";
+import { afterCut, botSessionRows, firstAttempt, latestCut, markRebuild, missesConversation, seedOf, turnsSince } from "./context-store.js";
 
 export const SLIM_AFTER_TURNS = 3;
 export const SLIM_MIN_BULK = 20_000;
@@ -90,24 +90,22 @@ export async function prepareBotTurn(bot: BotRow, agent: AgentType): Promise<voi
   // 设置可能刚改过（人设、可见项目）：按库里的最新一份。
   const current = (await botById(bot.id)) ?? bot;
   await autoCompact(current, true);
+  await replayPendingMarkers(current);
   const rows = (await botSessionRows(current.taskId)).filter((session) => !isDiagnosticSession(session));
   // 这位智能体名下可能被续上的每一条都过一遍（挑哪一条由 turn-session-pick.ts 定，这里不猜）。
   for (const row of rows.filter((session) => session.agentType === agent && session.role === "single")) {
-    if (await behind(row, rows) || await slimDue(current, row)) await markRebuild(row.id);
+    if (await behind(current, row) || await slimDue(current, row)) await markRebuild(row.id);
   }
 }
 
 /**
- * 续上这条 CLI 会话会不会缺一段对话：别的会话行（换过执行器）有回合起在它收下的那份输入的对话游标之后。CLI 能续、
- * 设定指纹一样都证明不了它有最新的对话 —— 缺了就重建，用四层上下文把那段交给它（宁可多重建一次，也不让它按
- * 过时的决定回答）。没有种子、游标是空串的老会话行说不清交到了哪，有别人说过话就一律重建。
+ * 续上这条 CLI 会话会不会缺一段对话（切回用过的执行器）。CLI 能续、设定指纹一样都证明不了它有最新的对话 ——
+ * 缺了就重建，用四层上下文把那段交给它（宁可多重建一次，也不让它按过时的决定回答）。判据按回合序号
+ * （bot/context-store.ts `missesConversation`），没有种子的说不清交到了哪，别人有过回合就重建。
  */
-async function behind(row: SessionRow, rows: readonly SessionRow[]): Promise<boolean> {
+async function behind(bot: BotRow, row: SessionRow): Promise<boolean> {
   if (!row.cliSessionId || row.contextRebuildAt) return false;
-  const others = rows.filter((other) => other.id !== row.id && other.turnStartedAt);
-  if (!others.length) return false;
-  const covered = (await seedOf(row.id))?.coveredAt ?? "";
-  return others.some((other) => other.turnStartedAt! > covered);
+  return missesConversation(bot, row.id, (await seedOf(row.id))?.coveredSeq ?? 0);
 }
 
 async function slimDue(bot: BotRow, row: SessionRow): Promise<boolean> {

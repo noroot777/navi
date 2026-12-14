@@ -19,7 +19,7 @@
 // 摘要用 Bot 自己的执行器、在它的家目录里、带它的只读沙箱跑一次不带工具的调用（toolless-run.ts）：提示词里是对话
 // 原文，万一模型照着里面的话去调工具，也出不了家目录，而且这一次会当场作废。
 import { eq } from "drizzle-orm";
-import { BOT_SUMMARY_SECTIONS, type BotContextTrigger } from "@navi/shared/bot";
+import { BOT_SUMMARY_SECTIONS, type BotContextCutKind, type BotContextTrigger } from "@navi/shared/bot";
 import type { AgentType } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
@@ -33,8 +33,8 @@ import { runToolless } from "../toolless-run.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, type BotRow } from "./registry.js";
 import { botConfinement } from "./confine.js";
 import { flushBotMemory } from "./memory-slot.js";
-import { clipTokens, estimateTokens, readConversation, renderEntry, type ConversationEntry } from "./context-record.js";
-import { afterCut, clearFailure, compactingOf, insertCut, latestCut, noteFailure, trackCompacting } from "./context-store.js";
+import { clipTokens, estimateTokens, localMinute, readConversation, renderEntry, type ConversationEntry } from "./context-record.js";
+import { afterCut, clearFailure, compactingOf, insertCut, latestCut, noteFailure, pendingMarkers, setMarkerPending, trackCompacting } from "./context-store.js";
 
 /** 回合锁上这一位的名字（不是回合，是压缩 / 清空占的位）。 */
 export const BOT_CONTEXT_ROLE = "bot-context";
@@ -242,24 +242,17 @@ async function compactHeld(bot: BotRow, request: CompactRequest, signal: AbortSi
     });
     signal.throwIfAborted();
     const at = now();
+    const cutId = id();
     await insertCut({
-      id: id(), botId: bot.id, kind: "compact", trigger: request.trigger, focus, summary,
+      id: cutId, botId: bot.id, kind: "compact", trigger: request.trigger, focus, summary,
       throughAt: fold.at(-1)!.at, folded: fold.length, createdAt: at,
     }, bot.taskId);
+    clearFailure(bot.id);
     const how = request.trigger === "auto"
       ? `上下文到了${request.ratio ? `约 ${Math.round(request.ratio * 100)}%` : "上限附近"}，自动压缩`
       : `手动压缩${focus ? `，重点：${focus}` : ""}`;
-    const marked = await appendTaskTimeline(bot.taskId, noticeLine(
-      { kind: "context.cut", cut: "compact", trigger: request.trigger, ...(focus ? { focus } : {}) },
-      `较早的 ${fold.length} 段对话已折进摘要（${how}），最近的 ${keep.length} 段原话保留。完整记录照旧都在。\n\n${summary}`,
-    ));
-    // 压缩本身已经落库（切口在、下一轮按它重建），只是对话里那条细线没写上（磁盘、权限）：不撤回压缩，
-    // 记成这一次的问题，上下文接口照实报（细线写不上，同一处的提醒多半也写不上）。
-    if (marked) clearFailure(bot.id);
-    else {
-      console.error(`[navi] Bot ${bot.id} 压缩已完成，但对话里的分隔线没写上`);
-      noteFailure(bot.id, request.trigger, "压缩已完成，但对话里的分隔线没写上（多半是磁盘或权限问题），刷新后看不到这一刀的位置");
-    }
+    await writeMarker(bot, cutId, cutNotice("compact", request.trigger, focus),
+      `较早的 ${fold.length} 段对话已折进摘要（${how}），最近的 ${keep.length} 段原话保留。完整记录照旧都在。\n\n${summary}`);
     return { status: "compacted", folded: fold.length };
   } catch (error) {
     // 被清空叫停的：清空自己会留一条细线，这里不再多说一句。
@@ -270,6 +263,34 @@ async function compactHeld(bot: BotRow, request: CompactRequest, signal: AbortSi
       `上下文${request.trigger === "auto" ? "自动" : ""}压缩没成功：${message}。对话记录和上下文都没动${request.trigger === "auto" ? "，下一轮结束后再看" : ""}。`,
     ));
     return { status: "failed", error: message };
+  }
+}
+
+const cutNotice = (cut: BotContextCutKind, trigger: BotContextTrigger, focus: string | null) =>
+  ({ kind: "context.cut" as const, cut, trigger, ...(focus ? { focus } : {}) });
+
+/**
+ * 切口落库之后在对话里写那条分隔线。写不上（磁盘、权限）不撤回切口本身：记在切口上（`markerPending`），上下文
+ * 接口照实报，下一轮起跑前补写（`replayPendingMarkers`）—— 重启也不丢。
+ */
+async function writeMarker(bot: BotRow, cutId: string, notice: ReturnType<typeof cutNotice>, text: string): Promise<boolean> {
+  const marked = await appendTaskTimeline(bot.taskId, noticeLine(notice, text));
+  if (!marked) {
+    console.error(`[navi] Bot ${bot.id} 上下文${notice.cut === "clear" ? "已清空" : "已压缩"}，但对话里的分隔线没写上`);
+    await setMarkerPending(cutId, true);
+  }
+  return marked;
+}
+
+/** 补写之前没写上的分隔线（标明是补记、当时是几点切的）。 */
+export async function replayPendingMarkers(bot: BotRow): Promise<void> {
+  for (const cut of await pendingMarkers(bot.id)) {
+    const what = cut.kind === "clear"
+      ? `上下文已清空（之前的 ${cut.folded} 段对话不再带给模型）`
+      : `较早的 ${cut.folded} 段对话已折进摘要\n\n${cut.summary ?? ""}`;
+    const marked = await appendTaskTimeline(bot.taskId, noticeLine(cutNotice(cut.kind, cut.trigger, cut.focus),
+      `（补记：这一刀切在 ${localMinute(cut.createdAt)}，当时分隔线没写上）${what}`));
+    if (marked) await setMarkerPending(cut.id, false);
   }
 }
 
@@ -294,11 +315,11 @@ export async function clearBotContext(bot: BotRow): Promise<{ status: "cleared";
     const at = now();
     // 切在「此刻」：记录里此前的一切都不再算数（时刻统一取 ISO，跟记录里的 at 同一种写法）。
     const through = visible.reduce((latest, entry) => entry.at > latest ? entry.at : latest, at);
-    await insertCut({ id: id(), botId: bot.id, kind: "clear", trigger: "manual", focus: null, summary: null, throughAt: through, folded: visible.length, createdAt: at }, bot.taskId);
+    const cutId = id();
+    await insertCut({ id: cutId, botId: bot.id, kind: "clear", trigger: "manual", focus: null, summary: null, throughAt: through, folded: visible.length, createdAt: at }, bot.taskId);
     clearFailure(bot.id);
-    // 细线写不上（磁盘、权限）不撤回清空本身：如实交回去，由调用方告诉用户。
-    const marked = await appendTaskTimeline(bot.taskId, noticeLine({ kind: "context.cut", cut: "clear", trigger: "manual" },
-      `上下文已清空：从这里起从零开始，之前的 ${visible.length} 段对话不再带给模型。记忆和派过的任务都还在，完整记录照旧都在。`));
+    const marked = await writeMarker(bot, cutId, cutNotice("clear", "manual", null),
+      `上下文已清空：从这里起从零开始，之前的 ${visible.length} 段对话不再带给模型。记忆和派过的任务都还在，完整记录照旧都在。`);
     return { status: "cleared", cleared: visible.length, marked };
   } finally {
     release();

@@ -367,8 +367,9 @@ export async function continueTask(
     // @ 进来、旧会话接不上、/clear 之后新开)都是没有旧上下文的首条消息。原生命令那一支拿不到
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
-    // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts）。
-    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: prev?.id });
+    const sessId = resuming ? prev!.id : id();
+    // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts），同时给这条会话行记下回合序号。
+    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId });
     const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
     const prompt = nativeCommand
       ? promptedUserTurnText
@@ -427,7 +428,6 @@ export async function continueTask(
     // takeFreeze 被消费、要么之后才到 —— 那时已有 handle 可杀。
     const freeze = takeFreeze(taskId, frozen);
     if (freeze) await abortFrozen(taskId, freeze, { restorable: !!followUpFrom });
-    const sessId = resuming ? prev!.id : id();
     if (botFrame) inputSettlement.whenAccepted(() => botFrame.accepted(sessId));
     // 起点从身份层分配（同 task-run）。续聊复用同一行会话,所以这一轮的起点必须严格晚于那条
     // 会话上已经见过的全部起点 —— 撞上就会被当成同一个回合身份,既不插行也不加数。

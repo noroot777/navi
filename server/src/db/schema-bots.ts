@@ -45,29 +45,46 @@ export const botContextCuts = sqliteTable("bot_context_cuts", {
   /** 这一刀折进摘要的记录段数（清空 = 清掉的段数）。 */
   folded: integer("folded").notNull().default(0),
   createdAt: text("created_at").notNull(),
+  /** 对话里那条分隔线还没写上（磁盘、权限）：上下文接口照实报，下一轮起跑前补写（bot/context-compact.ts）。 */
+  markerPending: integer("marker_pending", { mode: "boolean" }).notNull().default(false),
 });
 
 /**
  * 每条会话行的 CLI 上下文里有什么：哪一版「人设 + 记忆」（standingHash）、从什么时候起是一条新 CLI 会话（seededAt）、
- * 对话交到了哪（coveredAt）。续上旧会话时：指纹变了就把新版附在这一轮消息前面；别的会话行（换过执行器）有回合
- * 起在 coveredAt 之后，这条会话就缺了那一段，改成重建；seededAt 之后跑了几轮是瘦身的判据（bot/context-turn.ts）。
- * 这几样都是拼输入那一刻定下的、随输入确认送达才落库（bot/turn.ts）；回执可能迟到、乱序，按 frameAt 只认更新的那一份。
+ * 对话交到了哪（coveredSeq）。续上旧会话时：指纹变了就把新版附在这一轮消息前面；别的会话行有回合序号大过
+ * coveredSeq，这条会话就缺了那一段，改成重建（bot/context-turn.ts）；seededAt 之后跑了几轮是瘦身的判据。
+ *
+ * 进度和代次一律用回合序号（`bot_context_turns`），不用时刻：回执可能迟到、乱序，墙钟会回拨，跨会话行的时刻
+ * 也不保证单调。这几样都在拼输入那一刻定下，随输入确认送达才落库（bot/turn.ts）。
  */
 export const botContextSeeds = sqliteTable("bot_context_seeds", {
   sessionId: text("session_id").primaryKey(),
   botId: text("bot_id").notNull(),
   standingHash: text("standing_hash").notNull(),
   seededAt: text("seeded_at").notNull(),
-  /**
-   * 对话游标：它最近收下的那份输入拼装时，整条对话（各条会话行）最晚一个回合的起点。不晚于它的回合说过的话它都有了。
-   * 空串 = 说不清（升级前的老种子），有别人说过话就一律重建。
-   */
-  coveredAt: text("covered_at").notNull().default(""),
-  /** 落库的这份种子来自哪一刻拼装的输入：迟到的旧回执不能盖掉更新的一份。 */
-  frameAt: text("frame_at").notNull().default(""),
+  /** 这条 CLI 会话收下的对话截至哪个回合序号：不大于它的回合说过的话它都有了。 */
+  coveredSeq: integer("covered_seq").notNull(),
+  /** 落库的这份来自哪个回合序号拼的输入：更早拼装的回执后到直接作废。 */
+  frameSeq: integer("frame_seq").notNull(),
+});
+
+/**
+ * 每条会话行最近一次被交了输入的回合序号（同一个 Bot 内严格递增，拼输入时分配，回合锁占着所以不会撞）。
+ * 分配在送出之前：送没送到都算它说过话 —— 多算只会让别的会话行多重建一次，少算会让它按过时的对话回答。
+ * 升级前就有回合、这里没有记录的会话行按序号 0 算（它们都早于升级后的任何一轮）。
+ */
+export const botContextTurns = sqliteTable("bot_context_turns", {
+  sessionId: text("session_id").primaryKey(),
+  botId: text("bot_id").notNull(),
+  seq: integer("seq").notNull(),
 });
 
 export async function ensureBotsSchema(client: Client): Promise<void> {
+  // 种子表的前几版拿时刻记进度（回执到达的时刻、拼装的时刻），证明不了交到了哪：整表作废重建。种子只是派生的
+  // 缓存，没了的会话行下一轮有别人说过话就重建、设定补一份新版，不丢任何对话。可重复执行。
+  const seedColumns = (await client.execute("PRAGMA table_info(bot_context_seeds);")).rows
+    .map((row) => String((row as Record<string, unknown>).name));
+  if (seedColumns.length && !seedColumns.includes("frame_seq")) await client.executeMultiple("DROP TABLE bot_context_seeds;");
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS bots (
       id TEXT PRIMARY KEY, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
@@ -80,18 +97,21 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS bots_task ON bots(task_id);
     CREATE TABLE IF NOT EXISTS bot_context_cuts (
       id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL, trigger TEXT NOT NULL, focus TEXT,
-      summary TEXT, through_at TEXT NOT NULL, folded INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+      summary TEXT, through_at TEXT NOT NULL, folded INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+      marker_pending INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS bot_context_cuts_bot ON bot_context_cuts(bot_id, created_at);
     CREATE TABLE IF NOT EXISTS bot_context_seeds (
       session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL,
-      covered_at TEXT NOT NULL DEFAULT '', frame_at TEXT NOT NULL DEFAULT ''
+      covered_seq INTEGER NOT NULL, frame_seq INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS bot_context_turns (session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, seq INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS bot_context_turns_bot ON bot_context_turns(bot_id);
   `);
-  // 种子表头一版只有前四列：先问再补（可重复执行）。老种子补成空串 —— 证明不了交到了哪，宁可下一轮重建一次。
-  const columns = (await client.execute("PRAGMA table_info(bot_context_seeds);")).rows
+  // 切口表头一版没有 marker_pending：补上，老切口当作分隔线已写上。
+  const cutColumns = (await client.execute("PRAGMA table_info(bot_context_cuts);")).rows
     .map((row) => String((row as Record<string, unknown>).name));
-  for (const column of ["covered_at", "frame_at"]) {
-    if (!columns.includes(column)) await client.executeMultiple(`ALTER TABLE bot_context_seeds ADD COLUMN ${column} TEXT NOT NULL DEFAULT '';`);
+  if (!cutColumns.includes("marker_pending")) {
+    await client.executeMultiple("ALTER TABLE bot_context_cuts ADD COLUMN marker_pending INTEGER NOT NULL DEFAULT 0;");
   }
 }

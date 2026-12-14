@@ -15,8 +15,7 @@ import { botConfinement } from "./confine.js";
 import { botMemoryBlock } from "./memory-slot.js";
 import { readConversation } from "./context-record.js";
 import { botStanding, conversationLayers, standingRefresh } from "./context-view.js";
-import { now } from "../util.js";
-import { afterCut, conversationCursor, latestCut, recordSeed, seedOf, standingHash, type SeedFacts } from "./context-store.js";
+import { afterCut, claimTurnSeq, latestCut, missesConversation, recordSeed, seedOf, standingHash } from "./context-store.js";
 
 export interface BotTurnFrame {
   bot: BotRow;
@@ -40,27 +39,33 @@ export async function botConversation(taskId: string): Promise<BotRow | null> {
 }
 
 /**
- * 这一轮的框架。`fresh` = 这一轮没有续上旧的 CLI 会话；`sessionId` = 续的是哪一条会话行（比设定指纹用）。
+ * 这一轮的框架。`fresh` = 这一轮没有续上旧的 CLI 会话；`sessionId` = 这一轮落在哪一条会话行（续的那条，或新开的那条）。
+ * 拼的同时给这条会话行分配回合序号（bot/context-store.ts `claimTurnSeq`），所以只能在回合锁里、真要起跑时调。
  * 执行器不是 claude / codex 直接抛（按起跑失败收口）。
  */
-export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId?: string }): Promise<BotTurnFrame> {
+export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string }): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
   const current = (await botById(bot.id)) ?? bot;
   const standing = botStanding(current, await botMemoryBlock(current));
-  const facts: SeedFacts = { hash: standingHash(standing), cursor: await conversationCursor(current.taskId), frameAt: now() };
+  const hash = standingHash(standing);
+  const seq = await claimTurnSeq(current.id, turn.sessionId);
   const base = { bot: current, confine: await botConfinement(current), completion: BOT_TURN_NOTE };
   if (turn.fresh) {
     const [entries, cut] = await Promise.all([readConversation(current.taskId), latestCut(current.id)]);
     return {
       ...base, brief: standing, history: conversationLayers(cut, afterCut(entries, cut)),
-      accepted: (sessionId) => recordSeed(current.id, sessionId, facts, true),
+      // 记录里的话整份交过去了：进度就是这一轮自己。
+      accepted: (sessionId) => recordSeed(current.id, sessionId, { hash, covered: seq, seq }, true),
     };
   }
-  // 续上的会话：对话进度由起跑前那一道保证（别的会话行说过话就已经改成重建，bot/context-turn.ts），这里只看设定。
-  const seed = turn.sessionId ? await seedOf(turn.sessionId) : null;
+  // 续上的会话：缺的对话由起跑前那一道改成重建（bot/context-turn.ts），这里只补设定。进度只在它本来就不缺的时候
+  // 往前挪 —— 缺着的（起跑前那一道没拦下来）原样留着，不因为又收下了一份不带那段对话的输入就被当成补上了。
+  const seed = await seedOf(turn.sessionId);
+  const prior = seed?.coveredSeq ?? 0;
+  const covered = await missesConversation(current, turn.sessionId, prior) ? prior : seq;
   return {
-    ...base, brief: seed?.standingHash === facts.hash ? "" : standingRefresh(standing), history: "",
-    accepted: (sessionId) => recordSeed(current.id, sessionId, facts, false),
+    ...base, brief: seed?.standingHash === hash ? "" : standingRefresh(standing), history: "",
+    accepted: (sessionId) => recordSeed(current.id, sessionId, { hash, covered, seq }, false),
   };
 }
 

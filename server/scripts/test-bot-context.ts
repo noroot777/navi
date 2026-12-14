@@ -9,9 +9,9 @@
 //   ⑤ 瘦身：种下后跑够几轮、水位比视图多出一大截、缓存凉了（或水位已高）才让这一轮重建；
 //   ⑥ 清空、手动压缩的接口和对话框里的 /compact /clear（回的是「上下文命令」，不是一条发出去的话；带附件 400；
 //      没东西可清不落刀）；正在回答时 409；
-//   ⑨ 切回用过的执行器：它的 CLI 会话缺了另一位期间的对话，改成重建；对话进度按拼输入时定下的游标记，回执迟到、
-//      乱序都不会把之后别人说的话算成已交到；
-//   ⑪ 旧库升级：种子表头一版没有游标列，启动时补上（可重复），老种子当作说不清交到了哪；
+//   ⑨ 切回用过的执行器：它的 CLI 会话缺了另一位期间的对话，改成重建；进度和代次按回合序号、不按时刻，回执迟到、
+//      乱序、缺着对话又续上一轮、墙钟回拨都不会把别人说的话算成已交到；升级前的会话行说不清就重建；
+//   ⑪ 旧库升级：种子表前几版（拿时刻记进度）整表作废，可重复执行；切口表补「分隔线待补写」；
 //   ⑩ 不带工具的模型调用没以 0 退出：吐出来的字不算数（除非调用方明说下游认得出残缺）；
 //   ⑦ 搜聊天记录：主人按 id、Bot 用自己的回合凭证（MCP search_conversation），折进摘要的也搜得到；
 //   ⑧ 删 Bot 时切口、种子一起删。
@@ -30,7 +30,7 @@ process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-bot-context");
 
 const { db, ensureSchema } = await import("../src/db/index.js");
-const { botContextCuts, botContextSeeds, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
+const { botContextCuts, botContextSeeds, botContextTurns, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
 const { eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
 const { Hono } = await import("hono");
@@ -150,7 +150,7 @@ assert.deepEqual(entries[3]!.tools, ["Read /repo/secret-result.ts"], "工具挂�
 // ── ② 新起上下文四层；续上的会话只在设定变了时补 ─────────────────────────────────
 const bot = (await botById(botId))!;
 {
-  const frame = await botTurnFrame(bot, "claude", { fresh: true });
+  const frame = await botTurnFrame(bot, "claude", { fresh: true, sessionId: "s-claude" });
   const prompt = frame.brief + frame.history;
   const order = ["【你是谁】", "【人设】", "说话简短", "【上下文】", "【对话上下文】", "<recent-conversation>", "记住：项目代号", "最后一个问题", "以下是这一轮的新消息"];
   const positions = order.map((needle) => prompt.indexOf(needle));
@@ -272,7 +272,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   assert.ok(marker.kind === "system" && marker.aside && marker.notice?.kind === "context.cut", JSON.stringify(marker));
   assert.deepEqual(marker.notice, { kind: "context.cut", cut: "compact", trigger: "manual", focus: "青鸟的进度" });
   // 重建出来的上下文：摘要 + 最近原话，折掉的那些不在了；换了执行器（codex 头一回）也一样接得上。
-  const frame = await botTurnFrame((await botById(botId))!, "codex", { fresh: true });
+  const frame = await botTurnFrame((await botById(botId))!, "codex", { fresh: true, sessionId: "s-codex" });
   assert.ok(frame.history.includes("<conversation-summary>") && frame.history.includes("用户在做「青鸟」"));
   assert.ok(frame.history.indexOf("</conversation-summary>") < frame.history.indexOf("<recent-conversation>"), "摘要在最近原话前面");
   assert.ok(!frame.history.includes("记住：项目代号") && frame.history.includes("最后一个问题"), "折掉的不在，最近的在");
@@ -350,6 +350,14 @@ setBotSummarizerForTest(() => async (prompt) => {
   assert.equal((await db.select().from(botContextCuts)).length, 3, "新水位在起跑前补压");
   const view = await call(`/api/bots/${botId}/context`, "GET");
   assert.match(String((view.body.failure as { error: string } | null)?.error), /分隔线没写上/, "分隔线写失败不当作完全成功");
+  const unmarked = (await db.select().from(botContextCuts)).filter((cut) => cut.markerPending);
+  assert.equal(unmarked.length, 1, "记在切口上（不是内存里），重启也不丢");
+  // 下一轮起跑前补写，标明是补记。
+  await prepareBotTurn((await botById(botId))!, "codex");
+  const replayed = parseSessionOutput(readFileSync(codexMd, "utf8")).at(-1)!;
+  assert.ok(replayed.kind === "system" && replayed.notice?.kind === "context.cut" && replayed.text.startsWith("（补记"), JSON.stringify(replayed));
+  assert.equal((await db.select().from(botContextCuts)).filter((cut) => cut.markerPending).length, 0);
+  assert.equal((await call(`/api/bots/${botId}/context`, "GET")).body.failure, null, "补写上了就不再报");
 }
 
 // ── ⑤ 瘦身 ────────────────────────────────────────────────────────────────
@@ -366,9 +374,9 @@ setBotSummarizerForTest(() => async (prompt) => {
   };
   const rebuilt = async () => !!(await db.select().from(sessions).where(eq(sessions.id, "s-claude")))[0]!.contextRebuildAt;
   const seeded = new Date(Date.now() - 3600_000).toISOString();
-  await recordSeed(botId, "s-claude", { hash: "whatever", cursor: "", frameAt: new Date().toISOString() }, true);
+  await recordSeed(botId, "s-claude", { hash: "whatever", covered: 1_000_000, seq: 1_000_000 }, true);
   // 对话进度交到了 codex 最近一轮之后（⑨ 单独钉「没交到」的情况）。
-  await db.update(botContextSeeds).set({ seededAt: seeded, coveredAt: iso(400) }).where(eq(botContextSeeds.sessionId, "s-claude"));
+  await db.update(botContextSeeds).set({ seededAt: seeded }).where(eq(botContextSeeds.sessionId, "s-claude"));
   const coldEnd = new Date(Date.now() - 10 * 60_000).toISOString();
 
   await reset({ contextUsed: 120_000, endedAt: coldEnd });
@@ -400,67 +408,82 @@ setBotSummarizerForTest(() => async (prompt) => {
 // ── ⑨ 切回用过的执行器：缺了另一位期间的对话就重建 ───────────────────────────────
 {
   const rebuilt = async () => !!(await db.select().from(sessions).where(eq(sessions.id, "s-claude")))[0]!.contextRebuildAt;
-  const seedNow = async () => (await db.select().from(botContextSeeds).where(eq(botContextSeeds.sessionId, "s-claude")))[0]!;
-  const codexSpeaks = async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    const at = new Date().toISOString();
-    await db.update(sessions).set({ turnStartedAt: at }).where(eq(sessions.id, "s-codex"));
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    return at;
+  const seedNow = async () => (await db.select().from(botContextSeeds).where(eq(botContextSeeds.sessionId, "s-claude"))).at(0);
+  const check = async () => {
+    await db.update(sessions).set({ contextRebuildAt: null, contextUsed: 30_000, endedAt: new Date().toISOString() }).where(eq(sessions.id, "s-claude"));
+    await prepareBotTurn((await botById(botId))!, "claude");
+    return rebuilt();
   };
-  const resetClaude = () => db.update(sessions).set({ contextRebuildAt: null, contextUsed: 30_000, endedAt: new Date().toISOString() }).where(eq(sessions.id, "s-claude"));
-  // claude 的 CLI 会话交到 codex 最近一轮之前（claude → codex → 切回 claude）；缓存热、水位低，不会因瘦身重建。
-  const codexStart = await codexSpeaks();
-  await db.update(botContextSeeds).set({ coveredAt: new Date(Date.parse(codexStart) - 60_000).toISOString() }).where(eq(botContextSeeds.sessionId, "s-claude"));
-  await resetClaude();
-  await prepareBotTurn((await botById(botId))!, "claude");
-  assert.equal(await rebuilt(), true, "codex 期间说的话 claude 的会话里没有：这一轮重建");
-  const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
-  assert.ok(frame.history.includes("再后来第29答"), "重建出来的上下文带上 codex 那几轮");
-  await frame.accepted("s-claude");
-  assert.equal((await seedNow()).coveredAt, codexStart, "游标是拼输入时整条对话最晚一个回合的起点");
-  await resetClaude();
-  await prepareBotTurn((await botById(botId))!, "claude");
-  assert.equal(await rebuilt(), false, "交到最新了，接着续");
+  const frameOf = async (agent: "claude" | "codex", fresh: boolean) =>
+    botTurnFrame((await botById(botId))!, agent, { fresh, sessionId: agent === "claude" ? "s-claude" : "s-codex" });
+  // 升级前留下的会话行：没有种子、没有回合序号。说不清 claude 交到了哪，codex 有过回合 → 重建（缓存热、水位低，
+  // 不会因瘦身重建）。
+  await db.delete(botContextSeeds);
+  await db.delete(botContextTurns);
+  assert.equal(await check(), true, "说不清交到了哪：别人有过回合就重建");
+  const fresh = await frameOf("claude", true);
+  assert.ok(fresh.history.includes("再后来第29答"), "重建出来的上下文带上 codex 那几轮");
+  await fresh.accepted("s-claude");
+  assert.equal(await check(), false, "整份交过去了：升级前的回合都早于它，接着续");
 
-  // 回执迟到：拼好输入之后、回执落定之前，codex 又说了话（周一改周五）。迟到的回执只确认它那份输入，
-  // 不能把 codex 这一轮算成已交到。
-  const late = await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" });
-  const friday = await codexSpeaks();
+  // claude → codex → 切回 claude：codex 拿到输入（分配了更大的序号）就算说过话。
+  await frameOf("codex", false);
+  assert.equal(await check(), true, "codex 期间说的话 claude 的会话里没有：这一轮重建");
+  await (await frameOf("claude", true)).accepted("s-claude");
+  assert.equal(await check(), false);
+
+  // 回执迟到：拼好输入之后、回执落定之前，codex 又说了话（周一改周五）。迟到的回执只确认它那份输入。
+  const late = await frameOf("claude", false);
+  await frameOf("codex", false);
   await late.accepted("s-claude");
-  assert.equal((await seedNow()).coveredAt, codexStart, "迟到的回执照拼装时的游标记");
-  await prepareBotTurn((await botById(botId))!, "claude");
-  assert.equal(await rebuilt(), true, "回执之前 codex 说的话没交到：切回 claude 照样重建");
+  assert.equal(await check(), true, "回执之前 codex 说的话没交到：切回 claude 照样重建");
+
+  // 缺着对话时又续上了一轮（起跑前那一道没拦下来）：收下的输入不带那段对话，进度不能往前挪。
+  const gap = (await seedNow())!.coveredSeq;
+  await (await frameOf("claude", false)).accepted("s-claude");
+  assert.equal((await seedNow())!.coveredSeq, gap, "续上一份不带缺口的输入，不算补上了");
+  assert.equal(await check(), true, "缺口还在：下一轮照样重建");
 
   // 乱序：更新的一份（重建那一轮）先落定，更早拼装的那份回执后到，不能把种子盖回旧的。
-  const older = await botTurnFrame((await botById(botId))!, "claude", { fresh: false, sessionId: "s-claude" });
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  const newer = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
-  assert.ok(newer.history.length > 0);
+  const older = await frameOf("claude", false);
+  const newer = await frameOf("claude", true);
   await newer.accepted("s-claude");
   const kept = await seedNow();
   await older.accepted("s-claude");
   assert.deepEqual(await seedNow(), kept, "更早拼装的回执后到：作废");
-  assert.equal(kept.coveredAt, friday);
-  await resetClaude();
-  await prepareBotTurn((await botById(botId))!, "claude");
-  assert.equal(await rebuilt(), false, "续上的那一轮交到了最新，接着续");
+  assert.equal(await check(), false, "交到了最新，接着续");
+  // 跟墙钟无关：会话行上的时刻往回拨，判据不变。
+  await db.update(sessions).set({ turnStartedAt: iso(-1000) }).where(eq(sessions.id, "s-codex"));
+  await frameOf("codex", false);
+  assert.equal(await check(), true, "codex 的时刻比 claude 早，回合序号照样更大：重建");
 }
 
-// ── ⑪ 旧库升级：种子表头一版没有游标列 ─────────────────────────────────────────
+// ── ⑪ 旧库升级：种子表前几版拿时刻记进度，整表作废；切口表补分隔线待补写的列 ──────────────
 {
-  const old = createClient({ url: join(stage, "old-seeds.db") });
-  await old.executeMultiple(`
-    CREATE TABLE bot_context_seeds (session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL);
-    INSERT INTO bot_context_seeds VALUES ('s-old', 'b-old', 'h', '2026-12-01T00:00:00.000Z');
-  `);
-  await ensureBotsSchema(old);
-  await ensureBotsSchema(old);
-  const columns = (await old.execute("PRAGMA table_info(bot_context_seeds);")).rows.map((row) => String((row as Record<string, unknown>).name));
-  assert.deepEqual(columns, ["session_id", "bot_id", "standing_hash", "seeded_at", "covered_at", "frame_at"], "补上两列，跑两遍也不出错");
-  const row = (await old.execute("SELECT covered_at, frame_at FROM bot_context_seeds WHERE session_id = 's-old';")).rows[0] as Record<string, unknown>;
-  assert.deepEqual([row.covered_at, row.frame_at], ["", ""], "老种子说不清交到了哪：空游标，有别人说过话就重建");
-  old.close();
+  for (const [name, columns] of [
+    ["seeds-4", "session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL"],
+    ["seeds-5", "session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL, covered_at TEXT NOT NULL"],
+    ["seeds-6", "session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, standing_hash TEXT NOT NULL, seeded_at TEXT NOT NULL, covered_at TEXT NOT NULL DEFAULT '', frame_at TEXT NOT NULL DEFAULT ''"],
+  ] as const) {
+    const old = createClient({ url: join(stage, `${name}.db`) });
+    const values = columns.split(",").length === 4 ? "'s-old', 'b-old', 'h', 't'" : columns.split(",").length === 5 ? "'s-old', 'b-old', 'h', 't', 't'" : "'s-old', 'b-old', 'h', 't', 't', ''";
+    await old.executeMultiple(`
+      CREATE TABLE bot_context_seeds (${columns});
+      INSERT INTO bot_context_seeds VALUES (${values});
+      CREATE TABLE bot_context_cuts (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL, trigger TEXT NOT NULL, focus TEXT,
+        summary TEXT, through_at TEXT NOT NULL, folded INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+      INSERT INTO bot_context_cuts VALUES ('c-old', 'b-old', 'clear', 'manual', NULL, NULL, 't', 1, 't');
+    `);
+    await ensureBotsSchema(old);
+    await ensureBotsSchema(old);
+    const names = async (table: string) => (await old.execute(`PRAGMA table_info(${table});`)).rows.map((row) => String((row as Record<string, unknown>).name));
+    assert.deepEqual(await names("bot_context_seeds"), ["session_id", "bot_id", "standing_hash", "seeded_at", "covered_seq", "frame_seq"], name);
+    assert.equal((await old.execute("SELECT count(*) AS n FROM bot_context_seeds;")).rows[0]!.n, 0, `${name}：老种子证明不了交到了哪，作废`);
+    assert.ok((await names("bot_context_turns")).includes("seq"));
+    const cut = (await old.execute("SELECT marker_pending FROM bot_context_cuts WHERE id = 'c-old';")).rows[0] as Record<string, unknown>;
+    assert.equal(cut.marker_pending, 0, "老切口当作分隔线已写上");
+    old.close();
+  }
 }
 
 // ── ⑥ 清空、对话框里的命令 ─────────────────────────────────────────────────
@@ -476,7 +499,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   const cut = (await db.select().from(botContextCuts)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1)!;
   assert.equal(cut.kind, "clear");
   assert.equal(cut.summary, null);
-  const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true });
+  const frame = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
   assert.ok(frame.history.startsWith("【上下文已清空】"), frame.history.slice(0, 80));
   assert.ok(!frame.history.includes("<conversation-summary>") && !frame.history.includes("<recent-conversation>"), "清空之后摘要、原话都不带");
   assert.ok(frame.brief.includes("【你是谁】"), "人设照带");
@@ -493,7 +516,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   const later = new Date(Date.now() + 1000).toISOString();
   writeFileSync(sessionTranscriptPath(taskId, "s-claude"),
     `${readFileSync(sessionTranscriptPath(taskId, "s-claude"), "utf8")}\x1e${JSON.stringify({ t: "user", agent: "claude", text: "清空之后的新话题", at: later })}\n`);
-  const after = await botTurnFrame((await botById(botId))!, "claude", { fresh: true });
+  const after = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude" });
   assert.ok(after.history.includes("清空之后的新话题") && !after.history.includes("最后一个问题"), after.history);
   const empty = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/compact" });
   assert.equal(empty.status, 202, empty.text);
