@@ -74,14 +74,9 @@ const IM_ROUTES: ReadonlyArray<readonly [ImCall["method"], RegExp]> = [
   ["POST", /^\/api\/tasks\/[^/]+\/(?:answer|accept|retry)$/],
   ["POST", /^\/api\/tasks\/[^/]+\/free-workflow\/review\/dispute\/resolution$/],
   ["POST", /^\/api\/tasks\/[^/]+\/gate$/],
-  // 回复卡片 = 回复任务；/new 建任务并开跑；/stop 停任务
+  // 回复卡片 = 回复任务；单聊说话 = 回复 Bot 的对话任务（im/bot-relay.ts）；/new 建任务并开跑；/stop 停任务
   ["POST", /^\/api\/tasks\/[^/]+\/(?:reply|run|stop)$/],
   ["POST", /^\/api\/tasks$/],
-  // 单聊进助手房间、群进项目群聊房间
-  ["GET", /^\/api\/chats$/],
-  ["POST", /^\/api\/chats$/],
-  ["GET", /^\/api\/chats\/[^/]+$/],
-  ["POST", /^\/api\/chats\/[^/]+\/(?:messages|stop)$/],
   // 飞书里发来的图片/文件转存
   ["POST", /^\/api\/uploads$/],
   // 配对卡上的「允许 / 拒绝」(im/pairing.ts)。设备名册、出码、请设备出去、访问密钥都不在名单里

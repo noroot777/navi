@@ -6,22 +6,19 @@ import { parseSettingsSection, type SettingsSection } from "../settings/sections
 import type { TaskScopeKind } from "./taskScope.ts";
 
 // `review` 是审查（验收台的那一格），工作回顾因此叫 `retro`。
-type ContextView = "git" | "review" | "settings" | "palette" | "notes" | "create" | "chat" | "assistant" | "retro";
-const CONTEXT_VIEWS: readonly ContextView[] = ["git", "review", "settings", "palette", "notes", "create", "chat", "assistant", "retro"];
+// 老链接里的 `view=chat` / `view=assistant`（群聊和助手已由 Bot 取代）认不出来，按没有 view 处理。
+type ContextView = "git" | "review" | "settings" | "palette" | "notes" | "create" | "retro";
+const CONTEXT_VIEWS: readonly ContextView[] = ["git", "review", "settings", "palette", "notes", "create", "retro"];
 // 新建任务不再分模式：老链接里的 `mode=team` / `mode=duet` 一律打开普通的新建框（正文在草稿库里，一个字不丢）。
 export type ComposerState = { draft?: ComposerDraft | null };
-export type AssistantOrigin = "chat" | "workspace" | { kind: "composer"; composer: ComposerState };
 
 export function readUrlSelection() {
   const params = new URLSearchParams(window.location.search);
   const settings = parseSettingsSection(params.get("settings"));
   const rawView = params.get("view");
   const view = CONTEXT_VIEWS.find((candidate) => candidate === rawView) ?? null;
-  const assistantOrigin: AssistantOrigin | null = view !== "assistant" ? null
-    : params.get("from") === "chat" ? "chat"
-    : params.get("from") === "composer" ? { kind: "composer", composer: {} } : "workspace";
   // `bot` = 窄栏上选中的那个 Bot（侧栏和主区都是它的）。跟 project 并存：project 仍是新建任务、终端落在哪的上下文。
-  return { projectId: params.get("project"), botId: params.get("bot"), taskId: params.get("task"), settings, view, noteId: params.get("note"), assistantOrigin };
+  return { projectId: params.get("project"), botId: params.get("bot"), taskId: params.get("task"), settings, view, noteId: params.get("note") };
 }
 
 export type UrlSelection = {
@@ -32,10 +29,8 @@ export type UrlSelection = {
   settingsSection: SettingsSection | null;
   git: ReturnType<typeof readGitLocation> | null;
   notes: { noteId: string | null } | null;
-  assistantOrigin: AssistantOrigin | null;
   retroOpen: boolean;
-  /** 聊天、新建面板要有项目落脚；项目读完了却没有当前项目时不写它们。 */
-  chatOpen: boolean;
+  /** 新建面板要有项目落脚；项目读完了却没有当前项目时不写它。 */
   composerOpen: boolean;
   paletteOpen: boolean;
   reviewOpen: boolean;
@@ -56,13 +51,7 @@ export function writeUrlSelection(state: UrlSelection) {
     if (state.git.ref) params.set("gitRef", state.git.ref);
   }
   else if (state.notes) { params.set("view", "notes"); if (state.notes.noteId) params.set("note", state.notes.noteId); }
-  else if (state.assistantOrigin) {
-    params.set("view", "assistant");
-    if (state.assistantOrigin === "chat") params.set("from", "chat");
-    else if (typeof state.assistantOrigin === "object") params.set("from", "composer");
-  }
   else if (state.retroOpen) params.set("view", "retro");
-  else if (state.chatOpen) params.set("view", "chat");
   else if (state.composerOpen) params.set("view", "create");
   else if (state.paletteOpen) params.set("view", "palette");
   else if (state.reviewOpen) params.set("view", "review");

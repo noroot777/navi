@@ -76,9 +76,6 @@
 - server/scripts/test-branch-plan-scale.ts:13  process.env.NAVI_DB = join(root, "ash.db");
 - server/scripts/test-branch-worktree-state.ts:12  process.env.NAVI_DB = join(root, "ash.db");
 - server/scripts/test-carved-out-home.ts:24  process.env.NAVI_DB = join(root, "ash.db");
-- server/scripts/test-chat-large-workspace.ts:108  process.env.NAVI_DB = join(repoPath, "data", "ash.db");
-- server/scripts/test-chat-navi-data.ts:15  process.env.NAVI_DB = join(data, "ash.db");
-- server/scripts/test-chat-navi-data.ts:53  join(data, "server.log"), join(data, "ash.db.ash.lock"), join(data, "skill-calibrations.json"),
 - server/scripts/test-claude-goal-live.ts:10  process.env.NAVI_DB = join(root, "ash.db");
 - server/scripts/test-claude-monitor-legacy-lifetime.ts:19  process.env.NAVI_DB = join(root, "ash.db");
 - server/scripts/test-claude-monitor-origin.ts:25  process.env.NAVI_DB = join(root, "ash.db");
@@ -1058,7 +1055,6 @@
 - scripts/test-macos-client.mjs:522  for (const skipped of ["deps", "tmp", "downloads", `${OLD_DB}.ash.lock`, `${OLD_DB}.ash-online.123.json`, ".mac-maintenance.json", OLD_DB, `${OLD_DB}-wal`, `${O
 - scripts/test-macos-client.mjs:522  for (const skipped of ["deps", "tmp", "downloads", `${OLD_DB}.ash.lock`, `${OLD_DB}.ash-online.123.json`, ".mac-maintenance.json", OLD_DB, `${OLD_DB}-wal`, `${O
 - scripts/test-restart-lock-owner.mjs:70  if (lock) writeFileSync(join(dir, "ash.db.ash.lock"), JSON.stringify({ version: 1, port, cwd: TMP, token: "t", ...lock }));
-- server/scripts/test-chat-navi-data.ts:53  join(data, "server.log"), join(data, "ash.db.ash.lock"), join(data, "skill-calibrations.json"),
 - server/scripts/test-db-file.ts:125  const suffix = m[1] ? constants[m[1]] ?? (m[1] === "LEGACY_SINGLETON_LOCK_SUFFIX" ? ".ash.lock" : undefined) : m[2];
 - server/scripts/test-db-file.ts:166  writeFileSync(join(data, `${LEGACY_DB_FILE}.ash.lock`), JSON.stringify({ pid: Number(deadPid) }));
 - server/scripts/test-db-file.ts:168  for (const lock of [`${LEGACY_DB_FILE}.ash.lock`, "navi.db.navi.lock"]) {

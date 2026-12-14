@@ -1,10 +1,8 @@
-// 崩溃恢复回归，两个场景都用两个真实 Node 进程共享同一个 SQLite——单进程测试盖不住：
-// reply() 闭包里的 notice 在同进程内总能靠 preserveNotice 补写。
-// ① 审查第 4 轮 P1：running 消息在 task.created 时点被 SIGKILL，新进程 recover() 必须把
-//    附注拼回「服务重启」文案，任务回链保留。
-// ② 新审查第 1 轮 P1：stop() 先落了不带附注的停止正文，notice UPDATE 提交后进程立即崩溃
-//    （preserveNotice 没来得及跑）。recover() 不碰 stopped 行，可见性只能靠那条 UPDATE 本身
-//    原子补正文——断言停止正文里附注恰好出现一次。
+// 侧聊崩溃恢复回归，两个场景都用两个真实 Node 进程共享同一个 SQLite——单进程测试盖不住：
+// reply() 闭包里的降级附注（消息太长、本轮没带主会话快照原文）在同进程内总能靠 preserveNotice 补写。
+// ① running 消息在附注落列之后、执行器还在跑时被 SIGKILL，新进程 recover() 必须把附注拼回「服务重启」文案。
+// ② stop() 先落了不带附注的停止正文，notice UPDATE 提交后进程立即崩溃（preserveNotice 没来得及跑）。
+//    recover() 不碰 stopped 行，可见性只能靠那条 UPDATE 本身原子补正文——断言停止正文里附注恰好出现一次。
 import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -14,21 +12,24 @@ import { fileURLToPath } from "node:url";
 import { IS_WINDOWS } from "../src/platform.js";
 
 const script = fileURLToPath(import.meta.url);
-const marker = "MUST-SURVIVE-REAL-RECOVERY";
-const stopMarker = "STOP-BEFORE-NOTICE-CRASH";
+// 附注是 context.ts prepare 的固定文案；下面的小预算让任何一条消息都触发「历史给消息让路」。
+const marker = "本轮没有带上主会话快照原文";
+const degradePolicy = { inputTokens: 600, backgroundTokens: 500, recentTokens: 100, summaryTokens: 300, batchTokens: 500 };
 const member = { id: "codex", name: "codex", agentType: "codex" as const, executorId: null, model: null, reasoningEffort: null };
 
 async function seedEnvironment(stage: string) {
   process.env.NAVI_DB = join(stage, "test.db");
   process.env.NAVI_RUNS_DIR = join(stage, "runs");
   const { db, ensureSchema } = await import("../src/db/index.js");
-  const { projects, chatRooms, chatMessages } = await import("../src/db/schema.js");
+  const { projects, tasks, chatRooms, chatMessages } = await import("../src/db/schema.js");
   const { setInstanceMode } = await import("../src/auth/mode.js");
   const { ChatService } = await import("../src/chat/service.js");
   await ensureSchema();
   await setInstanceMode("single", stage);
-  await db.insert(projects).values({ id: "project", name: "崩溃恢复", repoPath: join(stage, "project"), createdAt: new Date().toISOString() });
-  const room = { id: "room", projectId: "project", name: "崩溃恢复", members: JSON.stringify([member]), ownerUserId: null, createdAt: new Date().toISOString() };
+  const createdAt = new Date().toISOString();
+  await db.insert(projects).values({ id: "project", name: "崩溃恢复", repoPath: join(stage, "project"), createdAt });
+  await db.insert(tasks).values({ id: "parent", projectId: "project", title: "主任务", body: "", mode: "single", createdAt, updatedAt: createdAt });
+  const room = { id: "room", projectId: "project", parentTaskId: "parent", name: "侧聊", members: JSON.stringify([member]), ownerUserId: null, createdAt };
   await db.insert(chatRooms).values(room);
   return { db, chatMessages, ChatService, room };
 }
@@ -47,22 +48,21 @@ async function reportSurvival(db: Awaited<ReturnType<typeof seedEnvironment>>["d
 }
 
 if (process.argv[2] === "seed") {
-  // 场景 ① 子进程：种下带附注的委派回合，在任务创建事件上自杀（SIGKILL 不给任何清理机会）。
+  // 场景 ① 子进程：附注落列之后、执行器跑到一半时自杀（SIGKILL 不给任何清理机会）。
   const { db, chatMessages, ChatService, room } = await seedEnvironment(process.env.CHAT_RECOVERY_STAGE!);
-  const { bus } = await import("../src/bus.js");
-  const service = new ChatService(async () => ({
-    text: '{"reply":"已整理为任务。","task":{"title":"崩溃窗口","body":"验证恢复后附注仍在。"}}',
-    notice: `⚠️ 崩溃恢复附注（${marker}）`,
-  }), async () => {});
-  bus.subscribe((event) => { if (event.type === "task.created") process.kill(process.pid, "SIGKILL"); });
-  await service.send(room, "@codex 建个任务", "crash-message", "tester");
+  const service = new ChatService(async (_member, _owner, _prompt, _signal, _project, options) => {
+    if (options.purpose === "side") process.kill(process.pid, "SIGKILL");
+    return { text: '{"reply":"不该走到这里","forward":null}' };
+  }, degradePolicy);
+  await service.send(room, "分析一下", "crash-message", "tester");
   await reportSurvival(db, chatMessages, (row) => !["queued", "running"].includes(row.status ?? ""));
 }
 
 if (process.argv[2] === "seed-stop") {
-  // 场景 ② 子进程：invoke 内部先 stop()（停止正文落库、notice 列还是 NULL），随后返回附注；
-  // 拦下「notice 落列」那条 UPDATE，在它提交成功的同一时点 SIGKILL——preserveNotice 永远没机会跑。
+  // 场景 ② 子进程：拦下「notice 落列」那条 UPDATE——执行它之前先 stop()（停止正文落库、notice 列还是 NULL），
+  // 在它提交成功的同一时点 SIGKILL——preserveNotice 永远没机会跑。
   const { db, chatMessages, ChatService, room } = await seedEnvironment(process.env.CHAT_RECOVERY_STAGE!);
+  let service: InstanceType<typeof ChatService> | undefined;
   const originalUpdate = db.update.bind(db);
   (db as { update: unknown }).update = (table: Parameters<typeof originalUpdate>[0]) => {
     const builder = originalUpdate(table);
@@ -74,20 +74,17 @@ if (process.argv[2] === "seed-stop") {
       (afterSet as { where: unknown }).where = (condition: Parameters<typeof originalWhere>[0]) => {
         const query = originalWhere(condition);
         const originalThen = query.then.bind(query);
-        (query as { then: unknown }).then = (onFulfilled: unknown, onRejected: (reason: unknown) => void) =>
-          originalThen(() => { process.kill(process.pid, "SIGKILL"); }, onRejected);
+        (query as { then: unknown }).then = (_onFulfilled: unknown, onRejected: (reason: unknown) => void) =>
+          service!.stop(room.id).then(() => originalThen(() => { process.kill(process.pid, "SIGKILL"); }, onRejected));
         return query;
       };
       return afterSet;
     };
     return builder;
   };
-  const service: InstanceType<typeof ChatService> = new ChatService(async () => {
-    await service.stop(room.id);
-    return { text: '{"reply":"停止后才返回。"}', notice: `⚠️ 停止后崩溃附注（${stopMarker}）` };
-  }, async () => {});
-  await service.send(room, "@codex 咨询", "stop-crash-message", "tester");
-  await reportSurvival(db, chatMessages, (row) => (row.body ?? "").includes(stopMarker));
+  service = new ChatService(async () => ({ text: '{"reply":"停止后才返回。","forward":null}' }), degradePolicy);
+  await service.send(room, "咨询", "stop-crash-message", "tester");
+  await reportSurvival(db, chatMessages, (row) => (row.body ?? "").includes(marker));
 }
 
 if (process.argv[2] === "check-stop") {
@@ -100,14 +97,14 @@ if (process.argv[2] === "check-stop") {
   const { chatMessages } = await import("../src/db/schema.js");
   const { ChatService } = await import("../src/chat/service.js");
   await ensureSchema();
-  const service = new ChatService(async () => { throw new Error("恢复不应触发 invoke"); }, async () => { throw new Error("恢复不应启动任务"); });
+  const service = new ChatService(async () => { throw new Error("恢复不应触发 invoke"); });
   await service.recover();
   const row = (await db.select().from(chatMessages)).find((message) => message.role === "agent");
   assert.ok(row, "崩溃前的 agent 消息应已持久化");
   assert.equal(row!.status, "stopped");
-  assert.match(row!.body, /你已停止这次回复/);
-  assert.equal(row!.body.split(stopMarker).length, 2, `停止正文必须恰好带一次崩溃前已落列的附注：\n${row!.body}`);
-  assert.equal(row!.notice, `⚠️ 停止后崩溃附注（${stopMarker}）`, "notice 持久列应在崩溃前已提交");
+  assert.match(row!.body, /你已停止侧聊回复/);
+  assert.equal(row!.body.split(marker).length, 2, `停止正文必须恰好带一次崩溃前已落列的附注：\n${row!.body}`);
+  assert.ok(row!.notice?.includes(marker), "notice 持久列应在崩溃前已提交");
   dbClient.close();
   console.log("CHECK-STOP-OK");
   process.exit(0);
@@ -127,7 +124,7 @@ function assertHardKilled(result: SpawnSyncReturns<string>, when: string) {
 }
 
 // —— 场景 ②：stop 终态在先、notice 落列在后的崩溃（子进程种下 + 子进程校验，互不共享连接）——
-const stopStage = mkdtempSync(join(tmpdir(), "navi-chat-stop-crash-"));
+const stopStage = mkdtempSync(join(tmpdir(), "navi-side-chat-stop-crash-"));
 mkdirSync(join(stopStage, "project"), { recursive: true });
 try {
   const stopEnv = { ...process.env, CHAT_RECOVERY_STAGE: stopStage };
@@ -135,35 +132,33 @@ try {
   const check = spawnSync(process.execPath, ["--import", "tsx/esm", script, "check-stop"], { env: stopEnv, timeout: 60000, encoding: "utf8" });
   assert.equal(check.status, 0, `stopped 行的附注可见性校验失败：\nstdout: ${check.stdout}\nstderr: ${check.stderr}`);
   assert.ok((check.stdout ?? "").includes("CHECK-STOP-OK"));
-  console.log("chat recovery: stop 终态在先时，notice 落列的同一条 UPDATE 原子补回正文，崩溃后仍可见且不重复");
+  console.log("side chat recovery: stop 终态在先时，notice 落列的同一条 UPDATE 原子补回正文，崩溃后仍可见且不重复");
 } finally {
   rmSync(stopStage, { recursive: true, force: true });
 }
 
-// —— 场景 ①：running 消息在任务创建时点崩溃，新进程 recover() 拼回附注 ——
-const stage = mkdtempSync(join(tmpdir(), "navi-chat-recovery-"));
+// —— 场景 ①：running 消息在执行器跑到一半时崩溃，新进程 recover() 拼回附注 ——
+const stage = mkdtempSync(join(tmpdir(), "navi-side-chat-recovery-"));
 process.env.NAVI_DB = join(stage, "test.db");
 process.env.NAVI_RUNS_DIR = join(stage, "runs");
 process.env.CHAT_RECOVERY_STAGE = stage;
 mkdirSync(join(stage, "project"), { recursive: true });
-assertHardKilled(spawnSync(process.execPath, ["--import", "tsx/esm", script, "seed"], { env: process.env, timeout: 60000, encoding: "utf8" }), "task.created 时点");
+assertHardKilled(spawnSync(process.execPath, ["--import", "tsx/esm", script, "seed"], { env: process.env, timeout: 60000, encoding: "utf8" }), "执行器运行时点");
 
 const { db, ensureSchema, dbClient } = await import("../src/db/index.js");
-const { chatMessages, tasks } = await import("../src/db/schema.js");
+const { chatMessages } = await import("../src/db/schema.js");
 const { ChatService } = await import("../src/chat/service.js");
 try {
   await ensureSchema();
-  const service = new ChatService(async () => { throw new Error("恢复不应触发 invoke"); }, async () => { throw new Error("恢复不应启动任务"); });
+  const service = new ChatService(async () => { throw new Error("恢复不应触发 invoke"); });
   await service.recover();
   const row = (await db.select().from(chatMessages)).find((message) => message.role === "agent");
   assert.ok(row, "崩溃前的 agent 消息应已持久化");
   assert.equal(row!.status, "stopped");
   assert.match(row!.body, /服务重启，回复已中断/);
-  assert.ok(row!.body.includes(marker), "重启恢复后目录附注必须还在正文里");
-  assert.equal(row!.notice, `⚠️ 崩溃恢复附注（${marker}）`, "notice 持久列应在 invoke 返回后即落库");
-  assert.ok(row!.taskId, "任务回链保留");
-  assert.equal((await db.select().from(tasks)).length, 1, "崩溃前创建的任务应存在");
-  console.log("chat recovery: 崩溃后新进程 recover() 从持久列拼回目录附注；服务重启文案、任务回链齐全");
+  assert.equal(row!.body.split(marker).length, 2, `重启恢复后附注必须恰好一次出现在正文里：\n${row!.body}`);
+  assert.ok(row!.notice?.includes(marker), "notice 持久列应在执行器启动前即落库");
+  console.log("side chat recovery: 崩溃后新进程 recover() 从持久列拼回降级附注；服务重启文案齐全");
 } finally {
   dbClient.close();
   rmSync(stage, { recursive: true, force: true });

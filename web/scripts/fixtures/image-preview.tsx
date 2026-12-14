@@ -34,7 +34,7 @@ const links = [
   "[站外图](https://example.com/remote.png)",
 ].join("\n");
 
-// 没有左侧抽屉的地方（随手记、助手）：报告 .md 不接管，照普通链接另开标签页。
+// 没有左侧抽屉的地方（随手记）：报告 .md 不接管，照普通链接另开标签页。
 const orphan = "[孤立报告](/Users/example/code/navi/data/runs/tsk1234/review/round-1/report.md)";
 
 // 前两块照 TaskDetail 的做法挂在左侧抽屉的宿主里：正文里点到报告 .md 从左边推出读全文那一屉。

@@ -103,32 +103,7 @@ export interface ImBindCode {
   expiresAt: string;
 }
 
-export interface FeishuGroup {
-  chatId: string;
-  name: string | null;
-  projectId: string;
-  boundAt: string;
-  /** 本项目任务的卡片改发到这个群（话题里回复 = 回复任务），而不是发到个人单聊。 */
-  pushCards: boolean;
-  /** 卡片此刻真的发到这个群：同一个项目好几个群都开着推送时，只有最近绑的那个收。 */
-  receiving: boolean;
-  /** 谁绑的（显示名）。 */
-  boundBy: string | null;
-  /** 看的人能不能改、解绑这个群（绑它的人本人或实例管理员）。 */
-  canEdit: boolean;
-}
-
-export interface FeishuGroupClaim {
-  codeId: string;
-  projectId: string;
-  /** 群里有人 @ 机器人发来了这串码之后才有。 */
-  chatId: string | null;
-  name: string | null;
-  claimedAt: string | null;
-  expiresAt: string;
-}
-
-export interface FeishuGroups {
-  groups: FeishuGroup[];
-  claims: FeishuGroupClaim[];
+/** 飞书单聊交给哪个 Bot（docs/bots.md §9）。没选过、或选的那个删了，就是第一个建的；一个 Bot 都没有是 null。 */
+export interface FeishuDmBot {
+  botId: string | null;
 }

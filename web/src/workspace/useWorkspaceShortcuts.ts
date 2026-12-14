@@ -12,7 +12,7 @@ import { GO_CHORD_KEYS, GO_CHORD_PREFIX, isGoChordKey } from "./goChord.ts";
 // enabled 只关**列表导航那几颗单键**（j/k/f/c/Shift+R/s 和铺开态的 Esc/Enter）：它们要么改选中行、
 // 要么按在主工作区的按钮上，换了界面就没有落点。`G …` 一族、R 和 N 相反 —— 它们的落点不靠当前界面
 // （`G …` 见 goChord.ts；R 打开「我说过的话」，点一句就跳进那个任务；N 弹出随手记），所以排在 enabled 之前，
-// 聊天 / 助手 / 设置页照样认。护栏仍然有：在输入框里打字、命令面板开着、模态层盖着、带修饰键，一律不算数。
+// 工作回顾 / Bot / 设置页照样认。护栏仍然有：在输入框里打字、命令面板开着、模态层盖着、带修饰键，一律不算数。
 type ShortcutOptions = {
   enabled: boolean;
   paletteOpen: boolean;
@@ -192,7 +192,7 @@ export function useWorkspaceShortcuts({
         return;
       }
 
-      // 到这儿为止都是全局键。下面几颗单键只在主工作区认 —— 聊天 / 助手 / 设置页里
+      // 到这儿为止都是全局键。下面几颗单键只在主工作区认 —— 工作回顾 / Bot / 设置页里
       // 它们没有落点（既没有那份列表，也没有主区那颗运行按钮）。
       if (!enabled) return;
 

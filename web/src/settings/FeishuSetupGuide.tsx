@@ -12,7 +12,6 @@ import { CopyButton } from "../components/CopyButton.tsx";
 const PERMISSIONS: readonly { scope: string; why: string; optional?: string }[] = [
   { scope: "im:message.p2p_msg:readonly", why: "收你发给机器人的单聊消息" },
   { scope: "im:message:send_as_bot", why: "以机器人身份发消息、发卡片、改卡片" },
-  { scope: "im:message.group_at_msg:readonly", why: "收群里 @ 机器人的消息", optional: "要用群功能才开" },
   { scope: "im:resource", why: "收你发来的图片和文件", optional: "可选" },
 ];
 

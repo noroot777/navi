@@ -1,4 +1,3 @@
-import { AssistantIcon } from "../assistant/AssistantIcon.tsx";
 import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import type { TerminalSessionInfo } from "../lib/api.ts";
@@ -11,7 +10,6 @@ import {
   NotePencil,
   Plus,
   SidebarSimple,
-  ChatCircleDots,
   ClockCounterClockwise,
 } from "@phosphor-icons/react";
 import { ColorThemeMenu } from "../components/ColorThemeChoice.tsx";
@@ -64,10 +62,6 @@ export function WorkspaceSidebar({
   onNotes,
   onRetro,
   retroOpen,
-  onChat,
-  chatOpen,
-  onAssistant,
-  assistantOpen,
   onCreate,
   onNewProject,
   onReorderProjects,
@@ -112,10 +106,6 @@ export function WorkspaceSidebar({
   onNotes: () => void;
   onRetro: () => void;
   retroOpen: boolean;
-  onChat?: () => void;
-  chatOpen?: boolean;
-  onAssistant?: () => void;
-  assistantOpen?: boolean;
   onCreate: () => void;
   onNewProject: () => void;
   onReorderProjects: (projectIds: string[]) => void;
@@ -142,7 +132,7 @@ export function WorkspaceSidebar({
     />
   );
   // 收起 = 只剩窄栏。原来收起那一列上的几样沉到窄栏底下：展开键、常用命令（不然侧栏一收，▶ 和快捷键
-  // G C 就一起没了去处）、助手。
+  // G C 就一起没了去处）。
   if (collapsed) {
     return rail(
       <>
@@ -155,11 +145,6 @@ export function WorkspaceSidebar({
           onManageCommands={commands.onManageCommands}
           notify={notify}
         />
-        {onAssistant && (
-          <SidebarIconButton className="workspace-assistant-entry" label="Navi 助手" placement="right" pressed={!!assistantOpen} onClick={onAssistant}>
-            <AssistantIcon size={18} filled={assistantOpen} />
-          </SidebarIconButton>
-        )}
         <SidebarIconButton label="展开侧边栏" placement="right" onClick={onToggleCollapsed}>
           <SidebarSimple size={17} weight="bold" aria-hidden="true" />
         </SidebarIconButton>
@@ -240,9 +225,8 @@ export function WorkspaceSidebar({
       />
       </>}
 
-      {/* 最底下一行：左边主仓的分支（点开「项目 Git」从这一行上沿弹出来），右边四颗图标——
-          聊天、助手（去别处），配色（画着现在那一档），收起。名字都在提示里。连接好不好不在
-          这儿点灯了，看状态栏右端。 */}
+      {/* 最底下一行：左边主仓的分支（点开「项目 Git」从这一行上沿弹出来），右边两颗图标——
+          配色（画着现在那一档），收起。名字都在提示里。连接好不好不在这儿点灯了，看状态栏右端。 */}
       <div className="workspace-sidebar-bottom">
         {currentProject && !bot
           ? (
@@ -259,16 +243,6 @@ export function WorkspaceSidebar({
           <span className="workspace-spread-hint">
             <kbd>J</kbd><kbd>K</kbd> 选 · <kbd>Enter</kbd> 打开 · 指住右边两列看全文 · <kbd>F</kbd>/<kbd>Esc</kbd> 收起
           </span>
-        )}
-        {onChat && (
-          <SidebarIconButton label="聊天" placement="above" pressed={!!chatOpen} onClick={onChat}>
-            <ChatCircleDots size={15} weight={chatOpen ? "fill" : "regular"} aria-hidden="true" />
-          </SidebarIconButton>
-        )}
-        {onAssistant && (
-          <SidebarIconButton className="workspace-assistant-entry" label="Navi 助手" placement="above" pressed={!!assistantOpen} onClick={onAssistant}>
-            <AssistantIcon size={15} filled={assistantOpen} />
-          </SidebarIconButton>
         )}
         <ColorThemeMenu notify={notify} buttonClassName="workspace-side-icon" />
         <SidebarIconButton className="workspace-sidebar-collapse" label="收起侧边栏" placement="above" onClick={onToggleCollapsed}>

@@ -2,7 +2,7 @@
 // 两类 DOM 变化。跑法:npm -w web run test:stick-to-bottom
 //
 // 夹具刻意**不**渲染真实的会话组件:要钉的是 useStickToBottom 认不认得出这两类变化,
-// 混进真实气泡只会把失败原因摊到一堆不相干的渲染里。消息形状照搬群聊那一种(id/body/
+// 混进真实气泡只会把失败原因摊到一堆不相干的渲染里。消息形状照搬侧聊那一种(id/body/
 // status),指纹也走产品自己的 chatTailKey —— 测的是产品算的那个数,不是测里另写一份。
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";

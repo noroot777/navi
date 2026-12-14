@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { runServerFixture } from "./run-server-fixture.mjs";
 import { animationsSettled } from "./wait-until.mjs";
 
-await runServerFixture("assistant-browser-fixture", async (page, fixtureUrl) => {
+await runServerFixture("workspace-browser-fixture", async (page, fixtureUrl) => {
   await page.setViewportSize({ width: 1200, height: 820 });
   let projectKind = "non-git";
   await page.route("**/api/projects", async route => {

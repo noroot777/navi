@@ -32,7 +32,6 @@ export function testCleanupViolations(source, filename) {
 export const REAL_AGENT_SCRIPTS = [
   "server/scripts/e2e-opencode-navi-mcp.ts",
   "server/scripts/test-agent-spawn-guard.ts", // 钉的是这道闸本身
-  "server/scripts/test-chat-cli.ts",
   "server/scripts/test-claude-goal-live.ts",
   "server/scripts/test-goal-native-live.ts",
   "server/scripts/test-kimi-live.ts",

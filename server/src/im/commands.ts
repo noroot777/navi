@@ -3,13 +3,11 @@
 // 会改东西、而且改了收不回来的先要他再点一下 —— 手机上误触、输入法联想补全都很常见：/stop 回一张确认卡（10 分钟
 // 有效），/new 回一张建任务表单（选项目、填好再点提交，提交本身就是确认）。
 //
-// 飞书里没有「当前项目」：建任务时在表单上选，看任务时 /tasks 先选项目，助手派活由它按你说的话挑项目
-// （chat/assistant.ts）。都只在他此刻看得见的项目里挑。
+// 飞书里没有「当前项目」：建任务时在表单上选，看任务时 /tasks 先选项目，都只在他此刻看得见的项目里挑。
 //
 // 每一句回执都要说清凭什么能发给这个人（scope.ts）：不含 navi 数据的静态句是 system，他自己这次操作的
 // 结局（接口报错）是 reply，带着任务、项目的按各自来源记、列着的项目逐个记，出口照此现核；都按消息进来
-// 那一刻的绑定实例盖（scope.ts requestScope），不按办完时的现状。个人的东西（能看哪些项目）不进群；
-// 群里看任务、建任务都只落在这个群绑定的项目上。
+// 那一刻的绑定实例盖（scope.ts requestScope），不按办完时的现状。
 import type { Project } from "@navi/shared";
 import { provisionalTitle } from "@navi/shared/provisional-title";
 import { and, eq, inArray } from "drizzle-orm";
@@ -23,7 +21,6 @@ import { confirmCard, newTaskCard, taskLink, todoText } from "./cards.js";
 import { createEnvelope, ENVELOPE_TTL_MS } from "./envelopes.js";
 import { summaryItems } from "./exits.js";
 import { renderCard, type CardModel } from "./feishu/cards.js";
-import { groupOf } from "./groups.js";
 import { readOptions } from "./meta.js";
 import { formAttachments } from "./new-form.js";
 import { cardHeaderOf, type Destination, type OutboxRow } from "./outbox.js";
@@ -35,11 +32,9 @@ import { scrubText, scrubTitle } from "./scrub.js";
 
 export interface InboundContext {
   messageId: string;
-  chatId: string;
-  chatType: "p2p" | "group";
   principal: ImPrincipal;
   binding: BindingRow;
-  /** 回给这个人的去处：单聊按 open_id，群按 chat_id。 */
+  /** 回给这个人的去处（单聊，按 open_id）。 */
   dest: Destination;
   /** 这条消息进来那一刻的绑定实例（scope.ts originOf）：回给他这次操作结局的那一句按它核，不按办完时的现状。 */
   origin: Origin;
@@ -56,7 +51,6 @@ const FORM_TTL_MS = 24 * 3600_000;
 const FORM_LIMIT = 100;
 /** 飞书输入框的上限（feishu/cards.ts INPUT_MAX）：更长的要求不放进框里，随信封带着。 */
 const INPUT_MAX = 1000;
-const NO_GROUP_PROJECT = "这个群还没绑定 Navi 项目：先在 Navi 网页 设置 → 飞书 → 群 里绑定，或者在单聊里用。";
 
 /** 按名字认项目：先认一模一样的，再认包含这几个字的（不分大小写）。 */
 function projectNamed(list: Project[], name: string): Project | undefined {
@@ -67,7 +61,7 @@ function projectNamed(list: Project[], name: string): Project | undefined {
 
 export const HELP = [
   "直接回复提问卡 = 答复它（附图片、文件也行）；回复别的任务卡要以 /reply 开头，才会发给那个任务。",
-  "单聊里直接说话 = 跟 Navi 助手聊（它能帮你查任务、建任务）。",
+  "直接说话 = 跟你的 Bot 聊（在 Navi 设置 → 飞书 里选交给哪个 Bot），它的回复会发回这里。",
   "/todo —— 还有哪些事等你；积压的卡逐张推过来",
   "/tasks —— 看某个项目的任务：先选项目，点任务直接打开；/tasks 项目名 直接看",
   "/new —— 弹出建任务卡片：选项目、写要做什么，提交就开跑（标题由智能体起）；/new 后面直接跟一段话会替你先填好；要带图片、文件就和 /new 一起发，或者回复那张卡发过来",
@@ -210,20 +204,14 @@ export class CommandRunner {
   }
 
   /**
-   * /tasks（旧名 /project）：群里直接列这个群绑定的项目；单聊带项目名就直接列它，不带就先给一张项目选单（只有一个项目时
-   * 直接列）。个人能看哪些项目只在单聊里说。卡上此后的翻页、建任务都在原地换（browse.ts）。
+   * /tasks（旧名 /project）：带项目名就直接列它，不带就先给一张项目选单（只有一个项目时直接列）。
+   * 卡上此后的翻页、建任务都在原地换（browse.ts）。
    */
   private async tasks(ctx: InboundContext, rest: string): Promise<void> {
-    const inGroup = ctx.chatType !== "p2p";
-    const fixed = inGroup ? (await groupOf(this.deps.appId, ctx.chatId))?.projectId ?? null : null;
-    if (inGroup && !fixed) return this.say(ctx, NO_GROUP_PROJECT, SYSTEM_SCOPE);
     const list = await this.projects(ctx);
     if (!list) return;
     let project: Project | undefined;
-    if (inGroup) {
-      project = list.find((item) => item.id === fixed);
-      if (!project) return this.say(ctx, "你看不到这个群绑定的项目。", SYSTEM_SCOPE);
-    } else if (rest) {
+    if (rest) {
       project = projectNamed(list, rest);
       // 只回显他自己刚打的字。
       if (!project) return this.say(ctx, `没找到「${scrubTitle(rest, 30)}」。发 /tasks 看看有哪些项目。`, SYSTEM_SCOPE);
@@ -245,24 +233,21 @@ export class CommandRunner {
   }
 
   /**
-   * /new 回一张建任务表单：单聊列出他能看的项目（不替他选，只有一个时才选好），群里只有群绑定的那一个。
+   * /new 回一张建任务表单：列出他能看的项目（不替他选，只有一个时才选好）。
    * /new 后面那段话先填进表单；比输入框长就不放进框里，随信封带着、提交时一并带上。那条消息里带的附件同样随信封带着，
    * 之后回复这张表单发来的也挂上去（new-form.ts）。
    */
   private async newForm(ctx: InboundContext, rest: string, attachments: string[]): Promise<void> {
-    const inGroup = ctx.chatType !== "p2p";
-    const fixed = inGroup ? (await groupOf(this.deps.appId, ctx.chatId))?.projectId ?? null : null;
-    if (inGroup && !fixed) return this.say(ctx, NO_GROUP_PROJECT, SYSTEM_SCOPE);
     const list = await this.projects(ctx);
     if (!list) return;
-    const shown = inGroup ? list.filter((project) => project.id === fixed) : list.slice(0, FORM_LIMIT);
-    if (!shown.length) return this.say(ctx, inGroup ? "你看不到这个群绑定的项目，建不了任务。" : "你还看不到任何项目。", SYSTEM_SCOPE);
+    const shown = list.slice(0, FORM_LIMIT);
+    if (!shown.length) return this.say(ctx, "你还看不到任何项目。", SYSTEM_SCOPE);
     const body = rest.trim().slice(0, 20_000);
     const held = body.length > INPUT_MAX;
     const scope = shown.length === 1
       ? this.scoped(ctx, { kind: "project", projectId: shown[0]!.id })
       : this.scoped(ctx, { kind: "projects", projectIds: shown.map((project) => project.id) });
-    return this.buttons(ctx, (envelope) => newTaskCard(shown.map((project) => project.name), inGroup ? 0 : list.length - shown.length, envelope,
+    return this.buttons(ctx, (envelope) => newTaskCard(shown.map((project) => project.name), list.length - shown.length, envelope,
       { body: held ? "" : body, heldBody: held ? body.length : 0, attachments: attachments.length }),
     { command: "newform", projectIds: shown.map((project) => project.id), ...(held ? { body } : {}), ...(attachments.length ? { attachments } : {}) },
     scope, FORM_TTL_MS);

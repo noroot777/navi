@@ -17,7 +17,7 @@ import type { Task } from "@navi/shared";
 import type { ComposerExecutorConfig } from "../composer/executorOverrides.ts";
 
 // 「还没发出去的那份东西」统一放这里：对话框的回复草稿、主工作区新建任务框里的草稿，
-// 都是同一件事 —— 组件卸载（切任务、去设置、开聊天）不该把用户敲的字和粘的图弄丢。
+// 都是同一件事 —— 组件卸载（切任务、去设置、开工作回顾）不该把用户敲的字和粘的图弄丢。
 // 存活范围是**这一次会话**（provider 挂在 App 上），刷新页面即清空，跟对话框一致。
 // Draft 对象是**不可变**的:updateDraft 对任何实际变化都返回新对象、没变化保留原
 // 对象引用(见下方判等)。对象引用因此可以当「这份草稿的版本标识」用——异步收尾

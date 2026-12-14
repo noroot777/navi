@@ -6,7 +6,7 @@ import type { ComposerDraft } from "../../src/composer/composerDraft.ts";
 import { DraftProvider } from "../../src/lib/DraftStore.tsx";
 import "../../src/styles/global.css";
 
-// 真实工作区里「去别的页面」就是把这块面板整个卸载（点侧栏任务、开聊天、进设置都一样）。
+// 真实工作区里「去别的页面」就是把这块面板整个卸载（点侧栏任务、开工作回顾、进设置都一样）。
 // 这里用一个开关复现那一下 —— 草稿必须活在面板外面，回来时原样还在。
 const project: ProjectView = {
   id: "p1",

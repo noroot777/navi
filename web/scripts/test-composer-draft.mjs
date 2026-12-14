@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { launchChrome, startWebServer } from "./dom-stage.mjs";
 import { settlePage, waitUntil } from "./wait-until.mjs";
 
-// 新建任务框是主工作区的一个内嵌状态：点一下侧栏的任务、开聊天、进设置，它就整个卸载。
+// 新建任务框是主工作区的一个内嵌状态：点一下侧栏的任务、开工作回顾、进设置，它就整个卸载。
 // 这条钉住「写到一半去看一眼别的」不等于清空——正文、传好的图、还在传的图都得留着，
 // 而且只在**创建成功**或用户自己按「清空草稿」时才丢。
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";

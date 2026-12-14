@@ -12,7 +12,6 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { createClient } from "../src/db/node-sqlite-client.js";
@@ -44,12 +43,10 @@ await legacy.executeMultiple(`
 legacy.close();
 
 const { db, ensureSchema } = await import("../src/db/index.js");
-const { projects, tasks, sessions, groups, chatRooms, chatMessages } = await import("../src/db/schema.js");
+const { projects, tasks, groups } = await import("../src/db/schema.js");
 const { mountTaskRoutes } = await import("../src/task-routes.js");
 const { mountGroupRoutes } = await import("../src/group-routes.js");
 const { mountProjectRoutes } = await import("../src/project-routes.js");
-const { dispatchWorkers } = await import("../src/team/dispatch.js");
-const { ChatService } = await import("../src/chat/service.js");
 await ensureSchema();
 const api = new Hono();
 mountTaskRoutes(api);
@@ -132,45 +129,13 @@ try {
   assert.ok(batchOff.tasks.length === 2 && batchOff.tasks.every((t: { useWorktree: boolean }) => !t.useWorktree),
     "批量创建也得跟着项目开关关掉");
 
-  // ⑥ 群聊委派：走真实的 ChatService 结算路径。这条路曾经写死 useWorktree: true，
-  //    表现是「项目里关了，唯独群聊派的任务还在开 worktree」。
-  const member = { id: "chat-claude", name: "聊天 Claude", agentType: "claude" as const, executorId: null, model: null, reasoningEffort: null };
-  const [room] = await db.insert(chatRooms).values({
-    id: "room", projectId: "repo", name: "群聊", members: JSON.stringify([member]), createdAt: at,
-  }).returning();
-  const service = new ChatService(
-    async () => ({ text: JSON.stringify({ reply: "已委派", task: { title: "群聊委派的任务", body: "去做" } }) }),
-    async () => {},
-  );
-  await service.send(room, "@聊天 Claude 请实现功能", "chat-request", "用户");
-  let chatTaskId: string | null = null;
-  for (let attempt = 0; attempt < 200 && !chatTaskId; attempt++) {
-    const reply = (await db.select().from(chatMessages).where(eq(chatMessages.roomId, room.id)))
-      .find((message) => message.role === "agent");
-    assert.notEqual(reply?.status, "failed", reply?.body);
-    if (reply?.status === "done") chatTaskId = reply.taskId;
-    else await delay(20);
-  }
-  assert.ok(chatTaskId, "群聊委派必须真的结算出一张任务");
-  assert.equal((await (await api.request(`/tasks/${chatTaskId}`)).json()).useWorktree, false,
-    "群聊委派出来的普通任务必须跟着项目开关，不能写死开 worktree");
-
-  // ⑦ 团队执行者刻意不跟随：false 在它身上的意思是「继承调度台的共享目录」，
-  //    不是「用户关掉了 worktree」。项目开着也不许把它顶成 true。
-  await setDefault("repo", true);
-  const lead = await createOne("repo", { title: "调度台", mode: "team" });
-  await db.update(tasks).set({ mode: "team", status: "idle" }).where(eq(tasks.id, lead.id));
-  await db.insert(sessions).values({ id: "lead-session", taskId: lead.id, role: "lead", agentType: "claude", executor: "claude", startedAt: at });
-  const workers = await dispatchWorkers(lead.id, [{ title: "执行者", body: "干活" }], { run: false });
-  assert.equal(workers.tasks[0].useWorktree, false, "团队执行者默认继承调度台目录，与项目开关无关");
-
   // ⑧ 全局那颗开关必须已经不存在：留着它就会有两个都像"默认"的地方，用户改了不生效的那个
   //    也没有任何反馈。（2026-09-14 从系统级搬到项目级。）
   const { getAppSettings } = await import("../src/app-settings.js");
   assert.ok(!("worktreeDefault" in (await getAppSettings() as Record<string, unknown>)),
     "worktreeDefault 已搬进项目行，AppSettings 里不该再有它");
 
-  console.log("✓ 项目级 worktree 开关贯穿 HTTP 单建 / 批量 / 群聊委派，项目之间互不影响；显式选择、非 git 项目、团队执行者语义不受影响");
+  console.log("✓ 项目级 worktree 开关贯穿 HTTP 单建 / 批量，项目之间互不影响；显式选择、非 git 项目不受影响");
 } finally {
   await releaseTmpDb();
   rmSync(root, { recursive: true, force: true });

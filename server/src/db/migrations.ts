@@ -214,6 +214,16 @@ const RETIRED_COLUMNS: { table: string; column: string; why: string }[] = [
   { table: "accept_gate_runs", column: "miss_attribution", why: "门禁事后归因已删除" },
   { table: "accept_gate_runs", column: "diagnosis_generation", why: "门禁事后归因已删除" },
   { table: "tasks", column: "starred_at", why: "星标已移除" },
+  // 项目群聊和 Navi 助手由 Bot 取代（docs/bots.md §9），聊天引擎只服务侧聊；那两样的房间在 ensureChatSchema 里先删掉
+  { table: "chat_rooms", column: "kind", why: "群聊与助手已移除，房间只剩侧聊" },
+  { table: "chat_messages", column: "mentions", why: "群聊点名已移除" },
+  { table: "chat_messages", column: "task_id", why: "群聊派任务已移除" },
+  { table: "chat_messages", column: "assistant", why: "助手已移除" },
+  // 飞书单聊改成和 Bot 说话（im/bot-relay.ts），不再有助手房间
+  { table: "im_bindings", column: "assistant_room_id", why: "飞书单聊改交给 Bot" },
+  { table: "im_inbound", column: "room_id", why: "飞书单聊改交给 Bot" },
+  { table: "im_bind_codes", column: "project_id", why: "飞书群绑定已移除" },
+  { table: "im_bind_codes", column: "claimed_name", why: "飞书群绑定已移除" },
 ];
 
 // 退役整表与退役列遵循同一原则：新库不创建，老库启动时幂等清理，失败只告警。
@@ -226,6 +236,10 @@ const RETIRED_TABLES: { table: string; why: string }[] = [
   { table: "monitor_pending_calls", why: "内置 Monitor 历史扫描已移除" },
   { table: "monitor_scan_cursors", why: "内置 Monitor 历史扫描已移除" },
   { table: "monitor_pending_calls_rekey", why: "内置 Monitor 历史扫描已移除(换键中断留下的搬运表)" },
+  { table: "chat_context_resets", why: "群聊与助手已移除，侧聊不清空上下文" },
+  // 飞书群 @ 机器人和群绑定项目一起去掉（docs/bots.md §9）
+  { table: "im_group_rooms", why: "飞书群聊已移除" },
+  { table: "im_groups", why: "飞书群绑定已移除" },
 ];
 
 // 派出的任务来问 / 失败时记在派它的那条任务名下、画成它会话里一颗气泡的那一套（用户 2026-11-15 定的：

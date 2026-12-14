@@ -20,7 +20,7 @@ import { useTaskBody } from "../lib/useTaskBody.ts";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.tsx";
 import { useToast, WorkspaceToast } from "./WorkspaceToast.tsx";
 import { projectSectionLabel, SettingsPage, type SettingsSection } from "../settings/SettingsPage.tsx";
-import { readUrlSelection, writeUrlSelection, type AssistantOrigin, type ComposerState } from "./workspaceUrl.ts";
+import { readUrlSelection, writeUrlSelection, type ComposerState } from "./workspaceUrl.ts";
 import { useBots } from "../bot/useBots.ts";
 import { BotHome } from "../bot/BotPlaceholder.tsx";
 import { CreateBotDialog } from "../bot/CreateBotDialog.tsx";
@@ -58,8 +58,6 @@ import { HandoffDialog } from "../task-detail/HandoffDialog.tsx";
 import { RemoteTaskDetail } from "../remote-task/RemoteTaskDetail.tsx";
 import { useRemoteReturns } from "../remote-task/useRemoteReturns.ts";
 import { useProjectGitAnnouncer } from "./useProjectGitAnnouncer.ts";
-import { ChatView } from "../chat/ChatView.tsx";
-import { AssistantView } from "../assistant/AssistantView.tsx";
 import { readGitLocation } from "../git-workbench/navigation.ts";
 import { useProjects } from "./useProjects.ts";
 import { useNarrowPane } from "./useNarrowPane.ts";
@@ -93,14 +91,11 @@ export function WorkspaceShell() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(initial.view === "palette");
   const [recallOpen, setRecallOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(initial.view === "chat");
   const [retroOpen, setRetroOpen] = useState(initial.view === "retro");
-  const [assistantOrigin, setAssistantOrigin] = useState<AssistantOrigin | null>(initial.assistantOrigin);
-  const assistantOpen = assistantOrigin !== null;
   const [notes, setNotes] = useState<{ projectId: string; noteId: string | null } | null>(initial.view === "notes" && initial.projectId ? { projectId: initial.projectId, noteId: initial.noteId } : null);
   // composer.draft 只承载「从别处带进来的一份内容」（随手记转任务）。用户自己敲的正文
   // 和附件不走这里 —— 它们存在全局草稿库里按项目留着（见 composer/composerDraft.ts），
-  // 所以去聊天/看别的任务再回来，框里原样还在，不需要谁把它抬来抬去。
+  // 所以去看别的任务再回来，框里原样还在，不需要谁把它抬来抬去。
   const [composer, setComposer] = useState<ComposerState | null>(initial.view === "create" ? {} : null);
   const [reviewTaskId, setReviewTaskId] = useState<string | null>(initial.view === "review" ? initial.taskId : null);
   const [deleteTarget, setDeleteTarget] = useState<TaskListItem | null>(null);
@@ -205,13 +200,13 @@ export function WorkspaceShell() {
 
   useEffect(() => {
     const projectAvailable = !projectsReady || hasCurrentProject;
-    writeUrlSelection({ scopeKind, projectId, botId, taskId, settingsSection, git: gitOpen ? gitLocation : null, notes, assistantOrigin, retroOpen, chatOpen: chatOpen && projectAvailable, composerOpen: !!composer && projectAvailable, paletteOpen, reviewOpen: !!reviewTaskId && reviewTaskId === taskId });
-  }, [assistantOrigin, botId, chatOpen, composer, gitOpen, gitLocation, hasCurrentProject, notes, paletteOpen, projectId, projectsReady, retroOpen, reviewTaskId, scopeKind, settingsSection, taskId]);
+    writeUrlSelection({ scopeKind, projectId, botId, taskId, settingsSection, git: gitOpen ? gitLocation : null, notes, retroOpen, composerOpen: !!composer && projectAvailable, paletteOpen, reviewOpen: !!reviewTaskId && reviewTaskId === taskId });
+  }, [botId, composer, gitOpen, gitLocation, hasCurrentProject, notes, paletteOpen, projectId, projectsReady, retroOpen, reviewTaskId, scopeKind, settingsSection, taskId]);
   // 链接里的 Bot 不是我的（或者已经删了）：退回项目那一档，别停在一个画不出来的占位上。
   useEffect(() => { if (botsReady && botId && !bots.some((bot) => bot.id === botId)) setBotId(null); }, [botId, bots, botsReady]);
   // 不变量：主区摆着项目里的东西（任务、接力出去的任务、新建面板、随手记）时，窄栏选中的就不是 Bot ——
   // 窄栏、侧栏、快捷键、窄屏都按主体认「在看谁」，主区却已经是某个项目的了。打开这些东西的入口散在各处
-  // （搜索、回顾、助手、聊天、接力回本机、链接……），收在这一处而不是逐个入口去记。布局阶段改，不闪那一帧。
+  // （搜索、回顾、接力回本机、链接……），收在这一处而不是逐个入口去记。布局阶段改，不闪那一帧。
   useLayoutEffect(() => {
     if (botId && (taskId || remoteSelection || composer || notes)) setBotId(null);
   }, [botId, composer, notes, remoteSelection, taskId]);
@@ -228,9 +223,7 @@ export function WorkspaceShell() {
       setTaskId(next.taskId);
       setSettingsSection(next.settings);
       setPaletteOpen(next.view === "palette");
-      setChatOpen(next.view === "chat");
       setRetroOpen(next.view === "retro");
-      setAssistantOrigin(next.view === "assistant" ? "workspace" : null);
       setNotes(next.view === "notes" && next.projectId ? { projectId: next.projectId, noteId: next.noteId } : null);
       setComposer(next.view === "create" ? {} : null);
       setReviewTaskId(next.view === "review" ? next.taskId : null);
@@ -243,7 +236,7 @@ export function WorkspaceShell() {
   useEffect(() => { window.localStorage.setItem(WORKSPACE_SIDEBAR_STORAGE_KEY, String(sidebarWidth)); }, [sidebarWidth]);
 
   useEffect(() => {
-    if (projectsReady && !hasCurrentProject) { setChatOpen(false); setComposer(null); }
+    if (projectsReady && !hasCurrentProject) setComposer(null);
   }, [hasCurrentProject, projectsReady]);
   useEffect(() => {
     if (!projectId || !currentProject) return;
@@ -260,7 +253,7 @@ export function WorkspaceShell() {
   // 补到之前 selectedFullTask 是 null，主区先用占位卡显示这个任务的身份（标题、状态），
   // 不是空白：正文只是详情面的一小块，没到手不该让整个任务看起来还没打开。
   const selectedFullTask = useTaskBody(selectedTask);
-  const narrowPane = useNarrowPane(assistantOpen ? "assistant" : retroOpen ? "retro" : chatOpen && currentProject ? "chat" : composer && currentProject ? "composer"
+  const narrowPane = useNarrowPane(retroOpen ? "retro" : composer && currentProject ? "composer"
     : remoteSelection ? `remote:${remoteSelection.task.id}` : taskId ? `task:${taskId}` : botId ? `bot:${botId}` : null);
   const { toContent } = narrowPane;
   const loadError = projectsError ?? tasksError;
@@ -278,7 +271,7 @@ export function WorkspaceShell() {
   );
   const updateTask = useCallback((updated: TaskListItem) => setTasks(current => upsertTask(current, updated)), [setTasks]);
   const openLocalOwnership = useCallback((task: TaskListItem) => {
-    setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setRetroOpen(false);
+    setGitOpen(false); setRetroOpen(false);
     updateTask(task);
     pushTaskHistoryEntry(task, window, scopeKind);
     setRemoteSelection(null);
@@ -299,20 +292,20 @@ export function WorkspaceShell() {
     setTaskId((current) => current === deletedId ? null : current);
   }, [confirmedDeleteIds, setTasks]);
   // 选具体项目 = 退回单项目态：在下拉里点了某个项目，还继续按任务模式的口径列表的话，那次点击就白点了。
-  const selectProject = (nextProjectId: string) => { setBotId(null); setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setScopeKind("project"); setProjectId(nextProjectId); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); };
+  const selectProject = (nextProjectId: string) => { setBotId(null); setGitOpen(false); setScopeKind("project"); setProjectId(nextProjectId); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); };
   // 切到「任务模式」只换列表的口径，不动选中的任务和上下文项目 —— 你正看着的那条还在，
   // 只是周围换成了所有项目里在跑 / 待验收的行（它自己若不在这两档里，列表上不出现，但仍开着）。
   const selectTaskMode = () => { setBotId(null); setGitOpen(false); setScopeKind("tasks"); setSettingsSection(null); };
-  // 选 Bot 跟选项目一样是换「在看谁」：主区回到它那一页（对话由 Bot 页面接上），开着的任务、新建、聊天都收掉。
+  // 选 Bot 跟选项目一样是换「在看谁」：主区回到它那一页（对话由 Bot 页面接上），开着的任务、新建都收掉。
   // 侧栏收着时在窄栏上点一下 = 换个人看并把侧栏拉开（收起只是不想看列表，点了就是想看了）。
   const fromRail = <A extends unknown[]>(select: (...args: A) => void) => (...args: A) => { setCollapsed(false); select(...args); };
-  const selectBot = (nextBotId: string) => { setBotId(nextBotId); setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setRetroOpen(false); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); spread.close(); };
+  const selectBot = (nextBotId: string) => { setBotId(nextBotId); setGitOpen(false); setRetroOpen(false); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); spread.close(); };
   // G T 是**来回**切而不是单向进入：一个按两下就能进的档位，得能用同样两下退出去，否则
   // 第二次按下去没反应，只会被读成「快捷键坏了」。退回单项目态时同样不动选中的任务 ——
   // 上下文项目一直跟着它走，所以退出去看到的就是它所在的那个项目。
   //
   // 设置页要让路：它是**整页替换**，侧栏根本不在屏幕上，只切口径等于按下去什么都没发生。
-  // 聊天 / 助手页不用让路 —— 侧栏还在旁边，列表换没换一眼就看得见，把人踢出对话反而更糟。
+  // 工作回顾页不用让路 —— 侧栏还在旁边，列表换没换一眼就看得见，把人踢出那一页反而更糟。
   const toggleTaskMode = () => {
     setGitOpen(false);
     setSettingsSection(null);
@@ -345,7 +338,7 @@ export function WorkspaceShell() {
   // keepSpread：J/K 在铺开态里只是挪选中行，右边那两列还得接着看；点行或按 Enter 才算「选定了」，
   // 那时候铺开自己收起来把主区还回去。
   const selectTask = (task: TaskListItem, options?: { keepSpread?: boolean }) => {
-    setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setRetroOpen(false);
+    setGitOpen(false); setRetroOpen(false);
     if (!visibleOnThisMachine(task)) {
       void openOutboundTask(task, options);
       return;
@@ -363,7 +356,7 @@ export function WorkspaceShell() {
   // keepSpread 跟本机任务一个意思（见 selectTask）：J/K 在铺开态里挪到「其他机器」那一节
   // 的行上，也只是挪选中行 —— 铺开不该因为下一行恰好在别的机器上就自己收了。
   const selectRemoteTask = (task: TaskListItem, target: HandoffTarget, options?: { keepSpread?: boolean }) => {
-    setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setRetroOpen(false);
+    setGitOpen(false); setRetroOpen(false);
     setProjectId(task.projectId);
     setTaskId(null);
     setRemoteSelection({ task, target });
@@ -435,51 +428,17 @@ export function WorkspaceShell() {
   const openComposer = (draft?: ComposerDraft) => {
     if (!requireProject("新建任务")) return;
     setRemoteSelection(null);
-    setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setRetroOpen(false);
+    setGitOpen(false); setRetroOpen(false);
     setSettingsSection(null);
     setNotes(null);
     setComposer((current) => draft ? { draft } : current ?? { draft: null });
   };
-  const openChat = () => {
-    setGitOpen(false);
-    if (!requireProject("打开聊天")) return;
-    setTaskId(null);
-    setRemoteSelection(null);
-    setSettingsSection(null);
-    setNotes(null);
-    setComposer(null);
-    setAssistantOrigin(null);
-    setRetroOpen(false);
-    setChatOpen(true);
-    spread.close();
-  };
-  // 工作回顾是主区里的一整页（同聊天）：侧栏还在，换项目它跟着换；点开任务就走开。
+  // 工作回顾是主区里的一整页：侧栏还在，换项目它跟着换；点开任务就走开。
   const openRetro = () => {
-    setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setComposer(null); setNotes(null);
+    setGitOpen(false); setComposer(null); setNotes(null);
     setTaskId(null); setRemoteSelection(null); setSettingsSection(null); setPaletteOpen(false);
     setRetroOpen(true);
     spread.close();
-  };
-  const openAssistant = () => {
-    setGitOpen(false);
-    setAssistantOrigin((current) => current ?? (composer && hasCurrentProject
-      ? { kind: "composer", composer } : chatOpen && hasCurrentProject ? "chat" : "workspace"));
-    setChatOpen(false);
-    setRetroOpen(false);
-    setTaskId(null);
-    setRemoteSelection(null);
-    setSettingsSection(null);
-    setNotes(null);
-    setComposer(null);
-    spread.close();
-  };
-  const closeAssistant = () => {
-    const canReturnToProject = !projectsReady || hasCurrentProject;
-    setAssistantOrigin(null);
-    setChatOpen(assistantOrigin === "chat" && canReturnToProject);
-    if (assistantOrigin && typeof assistantOrigin === "object" && canReturnToProject) {
-      setComposer((current) => current ?? assistantOrigin.composer);
-    }
   };
   // 入队响应带回的全体成员快照走同一条合并路径:每份都按 updatedAt 与本地行裁决,
   // 在途的更晚 SSE 更新不会被旧响应盖掉;**缺行不插入**(本页已删除的成员不被旧快照
@@ -544,8 +503,8 @@ export function WorkspaceShell() {
 
   useWorkspaceShortcuts({
     // 这颗开关只管列表导航那几颗单键（j/k/f/c/Shift+R/q）：换了界面它们就没有落点。
-    // `G …` 一族、R 和 N 不受它约束，在聊天 / 助手 / 设置页照样按得到（见 useWorkspaceShortcuts）。
-    enabled: !gitOpen && !settingsSection && !chatOpen && !assistantOpen && !retroOpen && !botId,
+    // `G …` 一族、R 和 N 不受它约束，在回顾 / 设置页照样按得到（见 useWorkspaceShortcuts）。
+    enabled: !gitOpen && !settingsSection && !retroOpen && !botId,
     paletteOpen,
     composerOpen: composer !== null,
     spreadOpen: spread.open,
@@ -635,12 +594,12 @@ export function WorkspaceShell() {
   />{terminalDock}{statusBar}</div>{overlays}</>;
 
   return (
-    <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${spread.laidOut ? " is-spread" : ""}${chatOpen ? " is-chat" : ""}${assistantOpen ? " is-assistant" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-      <WorkspaceSidebar projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
+    <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${spread.laidOut ? " is-spread" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
+      <WorkspaceSidebar projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
       <TaskContentShown.Provider value={narrowPane.pane !== "list"}><main className="workspace-main">
         {narrowPane.pane === "content" && <button type="button" className="workspace-narrow-back" onClick={narrowPane.showList}><CaretLeft size={14} weight="bold" aria-hidden="true" />列表</button>}
         {loadError && <div className="workspace-load-error">{loadError.message}</div>}
-        {retroOpen ? <Suspense fallback={null}><RetroView projects={projects} currentProjectId={projectId} tasks={tasks} onOpenTask={selectTaskById} onSettings={() => openSettings("defaults", "retro")} notify={notify} /></Suspense> : assistantOpen ? <AssistantView project={currentProject} projects={projects} onTask={(task) => { updateTask(task); selectTask(task); }} onSettings={openSettings} onExit={closeAssistant} /> : chatOpen && currentProject ? <ChatView key={currentProject.id} project={currentProject} onTask={selectTask} onExit={() => setChatOpen(false)} /> : composer && currentProject ? composerPanel(currentProject) : remoteSelection ? (
+        {retroOpen ? <Suspense fallback={null}><RetroView projects={projects} currentProjectId={projectId} tasks={tasks} onOpenTask={selectTaskById} onSettings={() => openSettings("defaults", "retro")} notify={notify} /></Suspense> : composer && currentProject ? composerPanel(currentProject) : remoteSelection ? (
           <RemoteTaskDetail
             archive={remoteSelection.task}
             target={remoteSelection.target}

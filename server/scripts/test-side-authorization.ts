@@ -3,7 +3,7 @@ import { authorizationIsFromSource, sideAuthorizationPrompt, verifySideChatReply
 import type { SideChatReply } from "../src/chat/side-prompt.js";
 
 const source = "把结论告诉主任务，回头再发";
-const result: SideChatReply = { reply: "完整的侧聊回答", task: null, forward: { text: "仅回传正文中的标记", authorization: "把结论告诉主任务" } };
+const result: SideChatReply = { reply: "完整的侧聊回答", forward: { text: "仅回传正文中的标记", authorization: "把结论告诉主任务" } };
 const signal = new AbortController().signal;
 const verdict = (decision: string) => ({ text: JSON.stringify({ decision, reason: "独立核验的结果" }) });
 assert.equal(authorizationIsFromSource(source, "把结论告诉主任务"), true);

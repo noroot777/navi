@@ -34,7 +34,7 @@ export function ConversationScrollControls({
   inputs?: readonly ConversationInput[];
   /**
    * 给了就表示这是一个任务的会话（resetKey 即任务 id），接 ⌘K「打开命中、落到命中处」和 R 键「落到那一句」的待办；
-   * 值是正文读完了没有，见 useSearchReveal。群聊、侧聊这类不是任务会话的表面不给。
+   * 值是正文读完了没有，见 useSearchReveal。侧聊这类不是任务会话的表面不给。
    */
   revealReady?: boolean;
   /** 滚动容器之外、同样属于这个任务正文的区域（duet 顶上的议题）：⌘K 落点在这些里面一起找。 */

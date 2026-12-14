@@ -95,8 +95,8 @@ try {
   assert.match(await log.textContent(), /s-passed-through$/, "没有输入导航时 S 不应被吞掉");
   await clickAndBlur("toggle-inputs");
 
-  // 聊天 / 助手 / 设置页把列表导航键关掉（enabled=false）。`G …` 一族的整个存在理由就是
-  // 「在任何界面都按得到」，所以它必须穿过这道开关 —— 否则在聊天页按 G T 什么都不会发生。
+  // 工作回顾 / Bot / 设置页把列表导航键关掉（enabled=false）。`G …` 一族的整个存在理由就是
+  // 「在任何界面都按得到」，所以它必须穿过这道开关 —— 否则在回顾页按 G T 什么都不会发生。
   await toggleListNavigation("off");
   await type(["g", "t"]);
   await assertScope("tasks", "列表导航关掉后 G T 仍应切进任务模式");
@@ -108,7 +108,7 @@ try {
   assert.match(await log.textContent(), /commands$/, "列表导航关掉后 G C 仍应可用");
   await type(["g", "z"]);
   assert.match(await log.textContent(), /terminal$/, "列表导航关掉后 G Z 仍应可用");
-  // R 跟 G 族一样不靠当前界面：点一句就跳进那个任务，聊天 / 助手 / 设置页里照样按得到。
+  // R 跟 G 族一样不靠当前界面：点一句就跳进那个任务，工作回顾 / Bot / 设置页里照样按得到。
   await type(["r"]);
   assert.match(await log.textContent(), /recall$/, "列表导航关掉后 R 仍应打开「我说过的话」");
   // N 同理：想法在哪个界面冒出来就在哪儿记。
@@ -118,7 +118,7 @@ try {
   // 反过来，列表导航那几颗单键在那些界面上没有落点，一颗都不能响。
   const quiet = await log.textContent();
   await type(["c", "f", "j", "k", "Shift+R", "s", "Escape", "Enter"]);
-  assert.equal(await log.textContent(), quiet, "列表导航键在聊天 / 助手 / 设置页不应触发");
+  assert.equal(await log.textContent(), quiet, "列表导航键在工作回顾 / Bot / 设置页不应触发");
   // Inspector 的 `I …` 同理：那些界面上根本没有那块面板。
   await type(["i", "g"]);
   assert.equal(await log.textContent(), quiet, "列表导航关掉后 Inspector 快捷键不应触发");

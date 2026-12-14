@@ -1,14 +1,14 @@
-// 回给发话人的那一句（scope.ts reply）：他自己这次操作的结局 —— 接口报错、拒绝的原因、投不进房间、
-// 拿不到回复。报错原文常带着项目里的字，所以出口照样核：还是请求进来那一刻的那个人（绑定实例在那一刻
-// 记下，办完之后不按现状重新盖）、他此刻还看得见那个项目、群还绑着它。核不过不发原文，换成一句不含 navi
-// 数据的固定说明 —— 「看不到了 / 解绑了」常常正是报错要说的事，一声不吭他只会以为没收到。
+// 回给发话人的那一句（scope.ts reply）：他自己这次操作的结局 —— 接口报错、拒绝的原因、Bot 没了、
+// 等不到 Bot 回复。报错原文常带着项目里的字，所以出口照样核：还是请求进来那一刻的那个人（绑定实例在那一刻
+// 记下，办完之后不按现状重新盖）、他此刻还看得见那个项目。核不过不发原文，换成一句不含 navi 数据的固定说明 ——
+// 「看不到了 / 解绑了」常常正是报错要说的事，一声不吭他只会以为没收到。
 //
 // 钉住的几件事：
 // ① 任务删了：回它的失败卡发 /retry、回它的卡发 /stop，点它确认卡上的「确定」没办成 —— 原因都发得出去；
-// ② 助手房间没了：投不进房间、拿回复时房间不在 —— 说明都发得出去；
+// ② Bot 删了：等回复时说一句「删掉了」照发；等回复的这段时间里解绑 / 换绑：等满时限的说明只发固定说明；
 // ⑥ 办着的时候解绑 / 换绑（命令、卡片按钮慢路径和快路径）：报错原文一个字不发，只发固定说明；什么都没变照发原文；
-// ③ 多人模式的群：看不到群绑定项目的成员 @ 机器人、回任务卡 /reply、/retry、/stop —— 只发固定说明；
-//    看得到的照发；群换了项目、发起的人办着的时候解绑了，同样只发固定说明；
+// ③ 多人模式：被移出项目的人回自己任务的卡发 /reply、/retry、/stop —— 只发固定说明；看得到的照发；
+//    办着的时候任务删了、他也被移出了项目，同样只发固定说明；旧版本积压的群消息、没记请求的旧行都不放行；
 // ④ 只推标题：报错换成短句；
 // ⑤ 时间线补记：时间线和系统提示两边都没记上，待记就留着，下次 recover() 补上。
 import assert from "node:assert/strict";
@@ -20,6 +20,7 @@ import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
 const stage = mkdtempSync(join(tmpdir(), "navi-im-replies-"));
 process.env.NAVI_DB = join(stage, "ash.db");
 process.env.NAVI_RUNS_DIR = join(stage, "runs");
+process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-im-replies");
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -27,9 +28,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let failure: unknown = null;
 try {
   const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
-  const { chatRooms, projects, tasks } = await import("../src/db/schema.js");
+  const { projects, tasks } = await import("../src/db/schema.js");
   const { taskNotices } = await import("../src/db/schema-task-notice.js");
-  const { imActions, imBindings, imGroups, imOutbox } = await import("../src/db/schema-im.js");
+  const { imActions, imBindings, imInbound, imOutbox } = await import("../src/db/schema-im.js");
   const { and, eq, inArray } = await import("drizzle-orm");
   const mode = await import("../src/auth/mode.js");
   const store = await import("../src/auth/store.js");
@@ -38,7 +39,7 @@ try {
   const { createEnvelope } = await import("../src/im/envelopes.js");
   const { patchOptions } = await import("../src/im/meta.js");
   const { originOf, requestScope } = await import("../src/im/scope.js");
-  const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, buttonsOf } = await import("./im-fixture.js");
+  const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, buttonsOf, makeBot, dropBot } = await import("./im-fixture.js");
 
   await ensureSchema();
   const app = buildApp();
@@ -122,66 +123,61 @@ try {
     im.commands.confirmed = confirmed;
   }
 
-  // ── ② 助手房间没了 ───────────────────────────────────────────────────────
+  // ── ② Bot 没了；等回复的这段时间里解绑 / 换绑 ───────────────────────────
   {
-    const binding = (await bindingOf(APP, OWNER))!;
-    const ctx = {
-      messageId: "om_relay_post", chatId: "oc_p2p", chatType: "p2p" as const,
-      principal: { channel: "feishu" as const, appId: APP, openId: OWNER }, binding, dest, card: null,
-      origin: await originOf(APP, dest, binding),
-    };
-    fake.reset();
-    assert.equal(await im.relay.post(ctx, "msg:om_relay_post", "room-gone", "你好", [], null, null), false);
-    await im.settle();
-    assert.match(repliesTo("om_relay_post"), /没能送进 Navi：/, "房间没了，投不进去的说明照发");
-
-    // 投进去了、回复还没来，房间被删了。
-    const member = { agentType: "claude", name: "Claude" };
-    await db.insert(chatRooms).values({ id: "room-del", projectId: "", ownerUserId: null, name: "飞书", members: JSON.stringify([member]), kind: "assistant", createdAt: at } as never);
-    const { imInbound } = await import("../src/db/schema-im.js");
-    /** 投进房间时盖下的那份底子（relay.ts post）：按此刻这一次绑定。 */
-    const posted = async () => requestScope(await originOf(APP, dest, (await bindingOf(APP, OWNER))!), { kind: "room", roomId: "room-del", projectId: null });
-    await db.insert(imInbound).values({
-      id: "msg:om_relay_poll", channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "assistant",
-      roomId: "room-del", state: "sent", detail: "im-chat-message", createdAt: at, updatedAt: at,
-      scope: JSON.stringify(await posted()),
+    const bot = await makeBot(app, "回复测试");
+    /** 发给 Bot 时盖下的那份底子（bot-relay.ts post）：按此刻这一次绑定。 */
+    const posted = async () => requestScope(originOf(dest, (await bindingOf(APP, OWNER))!), { kind: "bot", botId: bot.id });
+    const waiting = async (id: string, since: string) => db.insert(imInbound).values({
+      id: `msg:${id}`, channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "bot",
+      taskId: bot.taskId, state: "sent", detail: JSON.stringify({ at: since, message: null, text: "你好" }),
+      scope: JSON.stringify(await posted()), createdAt: since, updatedAt: since,
     } as never);
-    await db.delete(chatRooms).where(eq(chatRooms.id, "room-del"));
-    fake.reset();
-    await im.relay.poll();
-    await im.settle();
-    assert.match(repliesTo("om_relay_poll"), /没拿到回复：/, "房间没了，拿不到回复的说明照发");
+    const stateOf = async (id: string) => (await db.select().from(imInbound).where(eq(imInbound.id, `msg:${id}`))).at(0)!.state;
 
-    // 等回复的这段时间里解绑了（以他的身份读不了房间，等满时限才说）：说明句按投进房间那一刻的绑定核，不发原文。
+    // 等回复的这段时间里解绑了（等满 20 分钟才说）：说明句按发给 Bot 那一刻的绑定核，不发原文。
     const long = new Date(Date.now() - 21 * 60_000).toISOString();
-    await db.insert(imInbound).values({
-      id: "msg:om_relay_gone", channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "assistant",
-      roomId: "room-del", state: "sent", detail: "im-chat-message-2", createdAt: long, updatedAt: long,
-      scope: JSON.stringify(await posted()),
-    } as never);
+    await waiting("om_bot_gone", long);
     await unbindOwner("");
     fake.reset();
     await im.relay.poll();
     await im.settle();
-    assert.doesNotMatch(repliesTo("om_relay_gone"), /没拿到回复：/, "解绑了：拿不到回复的说明原文不发");
-    assert.match(repliesTo("om_relay_gone"), /不在飞书里显示了（收件人已解绑或换了绑定）/);
+    assert.equal(await stateOf("om_bot_gone"), "replied", "等满了：这一句了结");
+    assert.doesNotMatch(repliesTo("om_bot_gone"), /等了 20 分钟/, "解绑了：等不到回复的说明原文不发");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot_gone"))?.[1], "收件人已解绑或换了绑定");
     await db.insert(imBindings).values({ channel: "feishu", appId: APP, openId: OWNER, userId: null, boundAt: at });
 
-    // 换绑了（新的绑定读得到房间、房间没了）：同样按投进去那一刻的那一次绑定核。
-    await db.insert(imInbound).values({
-      id: "msg:om_relay_rebound", channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "assistant",
-      roomId: "room-del", state: "sent", detail: "im-chat-message-3", createdAt: at, updatedAt: at,
-      scope: JSON.stringify(await posted()),
-    } as never);
+    // 换绑了：同样按发出去那一刻的那一次绑定核。
+    await waiting("om_bot_rebound", long);
     await unbindOwner("");
     await db.insert(imBindings).values({ channel: "feishu", appId: APP, openId: OWNER, userId: null, boundAt: new Date(Date.now() + 500).toISOString() });
     fake.reset();
     await im.relay.poll();
     await im.settle();
-    assert.doesNotMatch(repliesTo("om_relay_rebound"), /没拿到回复：/, "换绑了：说明原文不发");
-    assert.match(repliesTo("om_relay_rebound"), /不在飞书里显示了（收件人已解绑或换了绑定）/);
+    assert.doesNotMatch(repliesTo("om_bot_rebound"), /等了 20 分钟/, "换绑了：说明原文不发");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot_rebound"))?.[1], "收件人已解绑或换了绑定");
     await unbindOwner("");
     await db.insert(imBindings).values({ channel: "feishu", appId: APP, openId: OWNER, userId: null, boundAt: at });
+
+    // 什么都没变：等满时限的说明照发。
+    await waiting("om_bot_slow", long);
+    fake.reset();
+    await im.relay.poll();
+    await im.settle();
+    assert.match(repliesTo("om_bot_slow"), /等了 20 分钟没等到 Bot 回复/, "绑定没变：等不到回复的说明照发");
+
+    // 发出去了、回复还没来，Bot 被删了：说一声，不当成还在等。
+    await waiting("om_bot_deleted", new Date().toISOString());
+    await dropBot(app, bot.id);
+    fake.reset();
+    await im.relay.poll();
+    await im.settle();
+    assert.match(repliesTo("om_bot_deleted"), /这个 Bot 已经删掉了/, "Bot 删了：说明照发");
+    assert.equal(await stateOf("om_bot_deleted"), "replied");
+    fake.reset();
+    await im.relay.poll();
+    await im.settle();
+    assert.equal(repliesTo("om_bot_deleted"), "", "了结过的不再说第二遍");
   }
 
   // ── ⑥ 办着的时候解绑 / 换绑 ─────────────────────────────────────────────
@@ -280,7 +276,8 @@ try {
     assert.equal((await db.select().from(taskNotices).where(eq(taskNotices.taskId, "tz"))).length, 1, "记成了一条系统提示");
   }
 
-  // ── ③ 多人模式的群 ───────────────────────────────────────────────────────
+  // ── ③ 多人模式：被移出项目的人 ───────────────────────────────────────────
+  // 卡只推给任务的主人（recipients.ts）：bob 的任务建在 alice 的项目里，bob 是成员。
   const root = join(stage, "root");
   for (const dir of ["alice", "bob"]) mkdirSync(join(root, dir), { recursive: true });
   await mode.setInstanceMode("multi", root);
@@ -290,96 +287,80 @@ try {
   mkdirSync(join(root, "alice", "pa"), { recursive: true });
   await db.insert(projects).values({ id: "pa", name: "pa", repoPath: join(root, "alice", "pa"), apiKeys: null, createdAt: at, ownerUserId: alice.id } as never);
   await visibility.addProjectMember({ projectId: "pa", userId: alice.id, role: "member", addedBy: alice.id });
-  await db.insert(tasks).values({ id: "tg", projectId: "pa", title: "群里的任务", body: "", status: "failed", createdAt: at, updatedAt: at, endedAt: at, ownerUserId: alice.id } as never);
+  await visibility.addProjectMember({ projectId: "pa", userId: bob.id, role: "member", addedBy: alice.id });
   await db.insert(imBindings).values({ channel: "feishu", appId: APP, openId: "ou_bob", userId: bob.id, boundAt: at });
-  await db.insert(imGroups).values({ channel: "feishu", appId: APP, chatId: "oc_pa", projectId: "pa", name: "a 群", boundBy: alice.id, pushCards: 1, boundAt: at });
-  await im.reconciler.run(() => im.reconciler.reconcile(["tg"]));
-  await im.settle();
-  const groupCard = (await db.select().from(imOutbox).where(and(eq(imOutbox.taskId, "tg"), eq(imOutbox.receiveId, "oc_pa")))).at(0)!;
-  assert.ok(groupCard.messageId, `群里的失败卡发出去了：${groupCard.state} ${groupCard.resolution}`);
-  assert.equal(groupCard.kind, "failed");
-  const asBob = (text: string, parentId?: string) => im.say({ openId: "ou_bob", chatType: "group", chatId: "oc_pa", text, mentionBot: true, parentId });
-  {
-    fake.reset();
-    const talk = await asBob("帮我看看");
-    const reply = await asBob("/reply 换个思路", groupCard.messageId!);
-    const retry = await asBob("/retry", groupCard.messageId!);
-    const stop = await asBob("/stop", groupCard.messageId!);
+  const bobDest = { receiveType: "open_id" as const, receiveId: "ou_bob", recipientOpenId: "ou_bob" };
+  const bobFailedCard = async (id: string) => {
+    await db.insert(tasks).values({ id, projectId: "pa", title: `bob 的 ${id}`, body: "", status: "failed", createdAt: at, updatedAt: at, endedAt: at, ownerUserId: bob.id } as never);
+    await im.reconciler.run(() => im.reconciler.reconcile([id]));
     await im.settle();
-    // 他看不到这个群绑的项目：报错里可能就带着那个项目的字，只发固定说明（群里的人都看得到这一句）。
-    for (const [said, what] of [[talk, "建不了群聊房间"], [reply, "/reply"], [retry, "/retry"], [stop, "/stop"]] as const) {
+    const row = (await db.select().from(imOutbox).where(and(eq(imOutbox.taskId, id), eq(imOutbox.receiveId, "ou_bob")))).at(0)!;
+    assert.ok(row?.messageId, `${id} 的失败卡发到 bob 的单聊了：${row?.state} ${row?.resolution}`);
+    assert.equal(row.kind, "failed");
+    return row;
+  };
+  const bobCard = await bobFailedCard("tg");
+  const asBob = (text: string, parentId?: string) => im.say({ openId: "ou_bob", text, parentId });
+  {
+    await visibility.removeProjectMember("pa", bob.id);
+    fake.reset();
+    const reply = await asBob("/reply 换个思路", bobCard.messageId!);
+    const retry = await asBob("/retry", bobCard.messageId!);
+    const stop = await asBob("/stop", bobCard.messageId!);
+    await im.settle();
+    // 他看不到这个项目了：报错里可能就带着那个项目的字，只发固定说明。
+    for (const [said, what] of [[reply, "/reply"], [retry, "/retry"], [stop, "/stop"]] as const) {
       assert.equal(WITHHELD.exec(repliesTo(said))?.[1], "看不到这个项目了", `看不到项目的成员 ${what}：只发固定说明`);
     }
     assert.doesNotMatch(repliesTo(reply) + repliesTo(retry) + repliesTo(stop), /没发进任务：|没能重试：|停不了：/);
 
-    // 看得到的成员：原因照发到群里。
+    // 看得到的成员：原因照发。
     await visibility.addProjectMember({ projectId: "pa", userId: bob.id, role: "member", addedBy: alice.id });
     fakeRetry = true;
     fake.reset();
-    const seen = await asBob("/retry", groupCard.messageId!);
+    const seen = await asBob("/retry", bobCard.messageId!);
     await im.settle();
-    assert.match(repliesTo(seen), /没能重试：部署项目「内部客户甲」/, "看得到项目的成员：原因发到群里");
+    assert.match(repliesTo(seen), /没能重试：部署项目「内部客户甲」/, "看得到项目的成员：原因照发");
   }
 
   // ── ④ 只推标题 ───────────────────────────────────────────────────────────
   {
     await patchOptions({ titleOnlyProjectIds: ["pa"] });
     fake.reset();
-    const retry = await asBob("/retry", groupCard.messageId!);
+    const retry = await asBob("/retry", bobCard.messageId!);
     await im.settle();
     assert.match(repliesTo(retry), /没能重试，原因见 Navi。/, "只推标题：换成短句");
     assert.doesNotMatch(repliesTo(retry), /没能重试：/);
     await patchOptions({ titleOnlyProjectIds: [] });
   }
 
-  // ── ③ 续：发起的人办着的时候解绑了 ───────────────────────────────────────
-  {
-    fake.reset();
-    const retry = await during(() => asBob("/retry", groupCard.messageId!), () => db.delete(imBindings).where(eq(imBindings.openId, "ou_bob")));
-    await im.settle();
-    assert.doesNotMatch(repliesTo(retry), /内部客户甲/, "发起的人解绑了：群里不发报错原文");
-    assert.equal(WITHHELD.exec(repliesTo(retry))?.[1], "发起的人已解绑或换了绑定");
-    await db.insert(imBindings).values({ channel: "feishu", appId: APP, openId: "ou_bob", userId: bob.id, boundAt: at });
-  }
-
-  // ── ③ 续：群换了项目 ─────────────────────────────────────────────────────
+  // ── ③ 续：旧版本积压的行 ─────────────────────────────────────────────────
   {
     im.sender.stop();
-    const retry = await asBob("/retry", groupCard.messageId!);
-    await db.update(imGroups).set({ projectId: "p1" }).where(eq(imGroups.chatId, "oc_pa"));
-    fake.reset();
+    const retry = await asBob("/retry", bobCard.messageId!);
+    const sample = (await db.select().from(imOutbox).where(eq(imOutbox.replyTo, retry))).at(0)!;
     im.sender.start();
     await im.settle();
-    assert.doesNotMatch(repliesTo(retry), /没能重试：|内部客户甲/, "群换了项目：原项目的报错不发");
-    assert.equal(WITHHELD.exec(repliesTo(retry))?.[1], "群绑的已不是这个项目", "只发固定说明");
-
-    // 群里没记发起人的：认不出是谁发起的，不发原文；旧版本入队的（没有 request，办完才盖的）同样认不出。
-    const group = (await db.select().from(imGroups).where(eq(imGroups.chatId, "oc_pa"))).at(0)!;
-    const sample = (await db.select().from(imOutbox).where(eq(imOutbox.replyTo, retry))).at(0)!;
-    const unsigned = { ...sample, receiveType: "chat_id", receiveId: "oc_pa", scope: JSON.stringify({ kind: "reply", projectId: null, bound: group.boundAt, request: true }) };
-    assert.deepEqual(await im.reconciler.exits.admission(unsigned as never), { ok: false, why: "没记下是谁发起的" });
-    const legacy = { ...sample, receiveType: "chat_id", receiveId: "oc_pa", scope: JSON.stringify({ kind: "reply", projectId: null, bound: group.boundAt }) };
+    const bound = (await bindingOf(APP, "ou_bob"))!.boundAt;
+    const signed = JSON.stringify(requestScope(originOf(bobDest, (await bindingOf(APP, "ou_bob"))!), { kind: "reply", projectId: "pa" }));
+    // 飞书群已经不接了：旧版本积压的群消息，来源再全也不放行。
+    const toGroup = { ...sample, receiveType: "chat_id", receiveId: "oc_pa", recipientOpenId: null, scope: signed };
+    assert.deepEqual(await im.reconciler.exits.admission(toGroup as never), { ok: false, why: "群消息已不发送" });
+    // 旧版本入队的（没有 request，办完才盖的）认不出是哪一次请求。
+    const legacy = { ...sample, scope: JSON.stringify({ kind: "reply", projectId: null, bound }) };
     assert.deepEqual(await im.reconciler.exits.admission(legacy as never), { ok: false, why: "旧版本入队，没记下是哪一次请求" });
+    assert.deepEqual(await im.reconciler.exits.admission({ ...sample, scope: signed } as never), { ok: true, titleOnly: false }, "同一行单聊照发");
   }
 
   // ── ③ 续：办着的时候任务删了，他也被移出了项目 ─────────────────────────
   // 项目按请求进来那一刻定（scope.ts replyScope）：办完再按任务查就查不到项目，核不了他还看不看得见。
   {
-    await db.update(imGroups).set({ projectId: "pa" }).where(eq(imGroups.chatId, "oc_pa"));
-    const groupFailedCard = async (id: string) => {
-      await db.insert(tasks).values({ id, projectId: "pa", title: `群里的 ${id}`, body: "", status: "failed", createdAt: at, updatedAt: at, endedAt: at, ownerUserId: alice.id } as never);
-      await im.reconciler.run(() => im.reconciler.reconcile([id]));
-      await im.settle();
-      const row = (await db.select().from(imOutbox).where(and(eq(imOutbox.taskId, id), eq(imOutbox.receiveId, "oc_pa")))).at(0)!;
-      assert.ok(row.messageId, `${id} 的失败卡发到群里了`);
-      return row;
-    };
     const dropBob = (id: string) => async () => {
       await visibility.removeProjectMember("pa", bob.id);
       await db.delete(tasks).where(eq(tasks.id, id));
     };
 
-    const said = await groupFailedCard("tgd");
+    const said = await bobFailedCard("tgd");
     fake.reset();
     const retry = await during(() => asBob("/retry", said.messageId!), dropBob("tgd"));
     await im.settle();
@@ -388,7 +369,7 @@ try {
 
     // 回复任务卡（/reply）：报错那一句同样按办之前的项目核。
     await visibility.addProjectMember({ projectId: "pa", userId: bob.id, role: "member", addedBy: alice.id });
-    const replied = await groupFailedCard("tgr");
+    const replied = await bobFailedCard("tgr");
     const realReply = im.navi.post;
     im.navi.post = (async (who: never, path: `/api/${string}`, body?: unknown) => {
       if (!path.endsWith("/reply")) return realReply(who, path, body);
@@ -403,7 +384,7 @@ try {
     assert.equal(WITHHELD.exec(repliesTo(reply))?.[1], "看不到这个项目了");
 
     await visibility.addProjectMember({ projectId: "pa", userId: bob.id, role: "member", addedBy: alice.id });
-    const pressed = await groupFailedCard("tgb");
+    const pressed = await bobFailedCard("tgb");
     const value = buttonsOf(JSON.parse(pressed.content)).find((button) => button.value?.op === "retry")!.value!;
     fake.reset();
     const toast = await during(() => im.click("ou_bob", value), dropBob("tgb"));

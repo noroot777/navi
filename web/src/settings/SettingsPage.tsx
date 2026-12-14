@@ -218,7 +218,7 @@ export function SettingsPage({
           {section === "defaults" && <DefaultsSettings notify={notify} onOpen={onSection} />}
           {section === "shortcuts" && <ShortcutsSettings />}
           {section === "desktop-app" && <DesktopAppSettings />}
-          {section === "feishu" && <FeishuSettings notify={notify} onOpen={onSection} />}
+          {section === "feishu" && <FeishuSettings notify={notify} />}
           {section === "runtime-log" && <RuntimeLogSettings notify={notify} />}
           {section === "project" && project && (
             <ProjectSettingsPanel

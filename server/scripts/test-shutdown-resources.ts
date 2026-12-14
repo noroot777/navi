@@ -147,8 +147,8 @@ while True:
   let chat: ReturnType<typeof invokeChat> | undefined;
   try {
     chat = invokeChat({ id: "chat-member", name: "fixture", agentType: "claude", executorId: null, model: null, reasoningEffort: null },
-      null, "fixture", new AbortController().signal, "chat-project", { purpose: "assistant" });
-    await waitFor(async () => (await impact()).some((item) => item.kind === "chat" && item.id === "chat-member"), "chat missing from census");
+      null, "fixture", new AbortController().signal, "chat-project", { purpose: "summary" });
+    await waitFor(async () => (await impact()).some((item) => item.kind === "chat"), "chat missing from census");
     finishChat();
     await chat;
     assert.equal(killed, true);

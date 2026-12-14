@@ -71,7 +71,7 @@ export function mountSideChatRoutes(api: Hono) {
     const task = await parentFor(c);
     if (!task) return c.json({ error: "任务不存在或不支持侧聊" }, 404);
     const rows = await filterOwned(await db.select().from(chatRooms)
-      .where(and(eq(chatRooms.parentTaskId, task.id), eq(chatRooms.projectId, task.projectId), eq(chatRooms.kind, "side")))
+      .where(and(eq(chatRooms.parentTaskId, task.id), eq(chatRooms.projectId, task.projectId)))
       .orderBy(desc(chatRooms.createdAt), desc(chatRooms.id)), actorOf(c));
     // 一场侧聊拿它的第一句话当名字（房间名一律是「侧聊」，分不出谁是谁）。
     const firsts = new Map<string, string>();
@@ -91,12 +91,12 @@ export function mountSideChatRoutes(api: Hono) {
       if (typeof body.id !== "string" || !/^[\w-]{8,80}$/u.test(body.id)) throw new Error("侧聊编号无效");
       const existing = (await filterOwned(await db.select().from(chatRooms).where(eq(chatRooms.id, body.id)), actorOf(c))).at(0);
       if (existing) {
-        if (existing.kind !== "side" || existing.parentTaskId !== task.id) throw new Error("侧聊编号冲突");
+        if (existing.parentTaskId !== task.id) throw new Error("侧聊编号冲突");
         return c.json(toRoom(existing));
       }
       const members = await parseMembers([body.member], c);
       const history = await sideChatHistory(task);
-      const row = { id: body.id as string, kind: "side", parentTaskId: task.id, projectId: task.projectId,
+      const row = { id: body.id as string, parentTaskId: task.id, projectId: task.projectId,
         name: "侧聊", members: JSON.stringify(members), ownerUserId: ownerIdOf(actorOf(c)), createdAt: now() };
       await db.transaction(async (tx) => {
         if (!(await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, task.id))).length) throw new Error("主任务已删除。");

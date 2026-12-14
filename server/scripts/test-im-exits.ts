@@ -2,7 +2,7 @@
 //
 // 钉住的几件事（理由见 server/src/im/scope.ts、exits.ts、outbox.ts、actions.ts 的文件头）：
 // ① 删了任务：挂着它的通知不发；
-// ② 解绑：助手回复、/tasks 任务列表、/new 表单、/todo 清单、决策卡的原文一条都不发（回给请求的换成一句固定说明），
+// ② 解绑：Bot 回复、/tasks 任务列表、/new 表单、/todo 清单、决策卡的原文一条都不发（回给请求的换成一句固定说明），
 //    不含 navi 数据的静态句照发；
 // ③ 解绑重绑（同一个飞书账号、新的一次绑定）：替旧那一次做的个人回执不发；任务的决策卡按此刻的资格照发；
 // ④ 改卡也过出口：排着的结果回写，项目改成只推标题 → 改上去的是短的那一版；收件人没资格了 → 改成
@@ -76,7 +76,7 @@ try {
     await db.insert(tasks).values(task({ id: "tq", title: "排队时解绑的提问", status: "paused", question: "PRIVATE-QUESTION 要删吗？" }) as never);
     im.sender.stop();
     await im.reconciler.reconcile(["tq"]);
-    await im.commands.say({ messageId: "om_assist", dest }, "PRIVATE-ASSISTANT-REPLY", requestScope(await originOf(APP, dest, (await bindingOf(APP, OWNER))!), { kind: "room", roomId: "room-x", projectId: null, taskIds: [] }));
+    await im.commands.say({ messageId: "om_assist", dest }, "PRIVATE-BOT-REPLY", requestScope(originOf(dest, (await bindingOf(APP, OWNER))!), { kind: "bot", botId: "bot-x" }));
     await im.commands.say({ messageId: "om_static", dest }, "STATIC-HINT", SYSTEM_SCOPE);
     await im.say({ text: "/tasks" });
     await im.say({ text: "/new PRIVATE-NEW-TITLE\nPRIVATE-NEW-BODY" });
@@ -89,7 +89,7 @@ try {
     await im.settle();
     const sent = sentText();
     assert.match(sent, /STATIC-HINT/, "不含 navi 数据的静态句照发");
-    for (const secret of ["PRIVATE-ASSISTANT-REPLY", "PRIVATE-QUESTION", "PRIVATE-NEW", "飞书项目", "排队时解绑的提问"]) {
+    for (const secret of ["PRIVATE-BOT-REPLY", "PRIVATE-QUESTION", "PRIVATE-NEW", "飞书项目", "排队时解绑的提问"]) {
       assert.equal(sent.includes(secret), false, `解绑后不发：${secret}`);
     }
     assert.equal((await db.select().from(imOutbox).where(eq(imOutbox.state, "pending"))).length, 0, "没资格的都作废了，不留着重试");
@@ -101,14 +101,16 @@ try {
     await db.insert(tasks).values(task({ id: "tr", title: "重绑前排的提问", status: "paused", question: "选哪个？", questionOptions: JSON.stringify(["甲", "乙"]) }) as never);
     im.sender.stop();
     await im.reconciler.reconcile(["tr"]);
-    const old = await originOf(APP, dest, (await bindingOf(APP, OWNER))!);
+    const old = originOf(dest, (await bindingOf(APP, OWNER))!);
     await im.commands.say({ messageId: "om_old", dest }, "PRIVATE-OLD-INSTANCE", requestScope(old, { kind: "projects", projectIds: ["p1"] }));
     await unbind();
     await bind(new Date(Date.now() + 1000).toISOString());
+    await im.commands.say({ messageId: "om_new", dest }, "PRIVATE-FRESH-INSTANCE", requestScope(originOf(dest, (await bindingOf(APP, OWNER))!), { kind: "projects", projectIds: ["p1"] }));
     fake.reset();
     im.sender.start();
     await im.settle();
     assert.equal(sentText().includes("PRIVATE-OLD-INSTANCE"), false, "替上一次绑定做的个人回执不发");
+    assert.equal(sentText().includes("PRIVATE-FRESH-INSTANCE"), true, "替这一次绑定做的照发（对照）");
     assert.ok((await rowsOf("tr")).some((row) => row.state === "sent"), "任务的决策卡按此刻的资格照发");
   }
 

@@ -137,7 +137,7 @@ try {
     im.sender.stop();
     await db.insert(tasks).values(task({ id: "tr", title: "排队时解绑", status: "failed", endedAt: at }) as never);
     await im.reconciler.reconcile(["tr"]);
-    const nobody = { receiveType: "chat_id" as const, receiveId: "oc_nobody", recipientOpenId: null };
+    const nobody = { receiveType: "open_id" as const, receiveId: "ou_nobody", recipientOpenId: "ou_nobody" };
     await im.reconciler.insert({
       dest: nobody, taskId: "tp", kind: "notice", subject: "n:1", msgType: "text", content: JSON.stringify({ text: "通知" }),
       scope: await scopeFor(APP, nobody, { kind: "task", taskId: "tp" }),

@@ -6,8 +6,8 @@
 //    这台机器」，自用模式下本机 agent 裸 curl 拿到的也是机主身份，所以服务端只认带页面凭据的
 //    真人请求（方案 §6.2 / §6.5）。走它还顺带排队串行，凭据是一次性的。
 //  · `request` —— 其余的读和改。拒绝、解绑这类只会让绑定**变少**的动作不需要真人凭据。
-import type { FeishuBinding, FeishuGroups, FeishuStatus, ImBindCode, ImDomain, ImOptions } from "@navi/shared";
-import { id, json, request } from "./apiClient.ts";
+import type { FeishuBinding, FeishuDmBot, FeishuStatus, ImBindCode, ImDomain, ImOptions } from "@navi/shared";
+import { json, request } from "./apiClient.ts";
 import { humanAction } from "./humanActionToken.ts";
 
 export interface FeishuCredentialsInput {
@@ -15,11 +15,6 @@ export interface FeishuCredentialsInput {
   /** 不带 = 沿用已存的那一把。 */
   appSecret?: string;
   domain: ImDomain;
-}
-
-export interface FeishuGroupPatch {
-  projectId?: string;
-  pushCards?: boolean;
 }
 
 export const feishuApi = {
@@ -45,15 +40,8 @@ export const feishuApi = {
   unbindFeishu: (): Promise<FeishuBinding> =>
     request("/im/feishu/binding", { method: "DELETE" }),
 
-  feishuGroups: (): Promise<FeishuGroups> => request("/im/feishu/groups"),
-  createFeishuGroupCode: (projectId: string): Promise<ImBindCode> =>
-    humanAction("/im/feishu/groups/code", json("POST", { projectId })),
-  acceptFeishuGroup: (codeId: string): Promise<FeishuGroups> =>
-    humanAction("/im/feishu/groups/confirm", json("POST", { codeId })),
-  rejectFeishuGroup: (codeId: string): Promise<FeishuGroups> =>
-    request("/im/feishu/groups/reject", json("POST", { codeId })),
-  patchFeishuGroup: (chatId: string, patch: FeishuGroupPatch): Promise<FeishuGroups> =>
-    request(`/im/feishu/groups/${id(chatId)}`, json("PATCH", patch)),
-  unbindFeishuGroup: (chatId: string): Promise<FeishuGroups> =>
-    request(`/im/feishu/groups/${id(chatId)}`, { method: "DELETE" }),
+  // 飞书单聊交给哪个 Bot：没选过或选的删了，服务端回的就是第一个建的。
+  feishuDmBot: (): Promise<FeishuDmBot> => request("/im/feishu/dm-bot"),
+  setFeishuDmBot: (botId: string): Promise<FeishuDmBot> =>
+    request("/im/feishu/dm-bot", json("PUT", { botId })),
 };

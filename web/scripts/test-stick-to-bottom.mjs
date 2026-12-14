@@ -40,7 +40,7 @@ assert.equal(stick({ tailAppended: true, distance: 240 }), true);
 assert.equal(stick({ stuck: false, tailAppended: true, distance: 900 }), false);
 // 已经贴着底了就别再发一次 scrollTo:那会把浏览器正在跑的平滑滚动掐断。
 assert.equal(stick({ tailAppended: true, distance: 0 }), false);
-// 群聊/侧聊/助手只留最近 500 条:追加一条的同时最老那条被删掉,总高**纹丝不动**甚至
+// 侧聊只留最近 500 条:追加一条的同时最老那条被删掉,总高**纹丝不动**甚至
 // 变短。这一帧恰恰最该跟过去,只看总高会把新回复整个漏在屏幕下面(审查 F1)。
 assert.equal(stick({ tailAppended: true, distance: 79 }), true);
 assert.equal(stick({ tailAppended: true, distance: 56 }), true);

@@ -30,7 +30,7 @@ import type { OutboxSender } from "./outbox.js";
 import { PairingCards } from "./pairing.js";
 import { QuotaMeter } from "./quota.js";
 import { Reconciler } from "./reconcile.js";
-import { RoomRelay } from "./relay.js";
+import { BotRelay } from "./bot-relay.js";
 import { relinkStoredCards } from "./relink.js";
 import { SYSTEM_SCOPE } from "./scope.js";
 
@@ -48,7 +48,7 @@ export interface FeishuRuntime {
 }
 
 interface Running extends FeishuRuntime {
-  relay: RoomRelay;
+  relay: BotRelay;
   inbound: InboundRouter;
   actions: CardActions;
   pairing: PairingCards;
@@ -187,10 +187,10 @@ function assemble(credentials: FeishuCredentials, fetch: AppFetch): Running {
   const sender = reconciler.sender;
   const commands = new CommandRunner({ appId, navi, reconciler });
   const actions = new CardActions({ appId, navi, reconciler, sender, commands });
-  const relay = new RoomRelay({ appId, navi, commands });
+  const relay = new BotRelay({ appId, navi, commands });
   const pairing = new PairingCards({ appId, reconciler });
   let runtime: Running | null = null;
-  const inbound = new InboundRouter({ appId, api, navi, commands, relay, reconciler, botOpenId: () => runtime?.bot?.openId ?? null });
+  const inbound = new InboundRouter({ appId, api, navi, commands, relay, reconciler });
   const ws = new FeishuWsClient({
     appId, appSecret: credentials.appSecret, domain: domainUrl(credentials.domain),
     onEvent: (envelope) => dispatch(envelope, inbound, actions),

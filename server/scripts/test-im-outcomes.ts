@@ -1,6 +1,6 @@
-// 飞书卡片发出去之后任务又变了、完成与门禁通知、同时到的几句话建房间（自由审查第 1 轮的三条）。
+// 飞书卡片发出去之后任务又变了、完成与门禁通知、库里读出来的东西坏了（自由审查第 1 轮）。
 //
-// 钉住的几件事（理由见 server/src/task-result-version.ts、im/outcomes.ts、im/relay.ts 的文件头）：
+// 钉住的几件事（理由见 server/src/task-result-version.ts、im/outcomes.ts 的文件头）：
 // ① 验收：按钮按下去、真正验收之前任务又跑出了新结果 → 不验收，卡上说明；门禁跑着的时候任务又跑出新结果
 //    → 门禁过了也不验收（延期的那次验收带着同一版身份）；团队调度台自己又跑一轮也算新结果；
 // ② 重试：按钮按下去之后任务又失败了一次 → 不重试；/retry 只认回复在失败卡上；
@@ -8,10 +8,7 @@
 //    摘牌挂回、再跑一轮不重发（对账手里的视图过期了也不配出假身份），就地任务真的再验收一次照样推；agent 自报
 //    的 merged 之后真去验收合并另领身份；老对端移回来的任务不丢本机的身份；第一次看到的任务不补推；「完成也推」关着只记账，再打开也不补推；事件丢了由
 //    全量对账补上；
-// ④ 房间：同一个人在群里 / 单聊里同时发两句，只留一间、两句都进那一间（多建的删掉）；群这期间换了绑定 →
-//    不落映射；群列表照实标出哪个群在收卡、看的人能不能改；
-//    读房间只是这一下没读到（500）→ 不换房间、映射原样，这句不投、叫他再发；等回复时读不到 → 下一圈再看，
-//    房间真没了（404）才说没拿到回复；库里的按钮记录坏了 → 拒掉、不按空的去验收；飞书传来的正文解析不了 →
+// ④ 库里的按钮记录坏了 → 拒掉、不按空的去验收；飞书传来的正文解析不了 →
 //    叫他重发；发件队列里一行坏的 → 标成放弃、后面的照发；门禁之后接着验收、当初的选择读不出来 → 不验收；
 //    存着的选项坏了 → 先核对「只推标题」才让改别的；两个页面同时保存不同的项 → 各自都留下；卡片补充内容这一下
 //    没读到 → 卡上说明、下一次对账重读；
@@ -46,9 +43,9 @@ function gate() {
 let failure: unknown = null;
 try {
   const { db, ensureSchema } = await import("../src/db/index.js");
-  const { acceptGateRuns, chatRooms, projects, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
-  const { imActions, imBindings, imGroups, imInbound, imOutbox, imOutcomes } = await import("../src/db/schema-im.js");
-  const { and, desc, eq, like } = await import("drizzle-orm");
+  const { acceptGateRuns, projects, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
+  const { imActions, imBindings, imInbound, imOutbox, imOutcomes } = await import("../src/db/schema-im.js");
+  const { and, desc, eq } = await import("drizzle-orm");
   const { api } = await import("../src/routes.js");
   const { mountTaskAcceptanceRoutes } = await import("../src/task-accept-routes.js");
   const { whenAcceptGateSettled } = await import("../src/accept-gate.js");
@@ -57,9 +54,6 @@ try {
   const { parseChoices } = await import("../src/accept-gate-handoff.js");
   const { extrasFor } = await import("../src/im/extras.js");
   const { CardActions } = await import("../src/im/actions.js");
-  const { RoomRelay } = await import("../src/im/relay.js");
-  const { bindingOf } = await import("../src/im/binding.js");
-  const { deleteGroup, groupOf, groupRoomOf, groupsView } = await import("../src/im/groups.js");
   const { parseMessage } = await import("../src/im/feishu/message.js");
   const { sessionTranscriptPath } = await import("../src/transcript.js");
   const { resultVersionOf } = await import("../src/task-result-version.js");
@@ -73,7 +67,7 @@ try {
   const { acceptanceGuard } = await import("../src/task-accept-guard.js");
   const { claimWorkspaceWrite, ACCEPTING_REFUSAL } = await import("../src/workspace-write-gate.js");
   const { deliverToLead } = await import("../src/team/session.js");
-  const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, textOf, buttonsOf } = await import("./im-fixture.js");
+  const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, buttonsOf } = await import("./im-fixture.js");
 
   await ensureSchema();
   mountTaskAcceptanceRoutes(api);
@@ -224,7 +218,8 @@ try {
     assert.match(JSON.stringify(await busyAnswer.json()), /所属团队正在验收/);
     const addWorker = await app.request("/api/tasks", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: "p1", parentId: "tlead", title: "后加的", body: "x" }) });
     assert.equal(addWorker.status, 409, "验收期间加不了执行者：新来的不在占位里");
-    assert.match(JSON.stringify(await addWorker.json()), /所属团队正在验收/);
+    // 团队执行者整个停用了（shared/src/legacy-modes.ts）：先撞上的是那道闸，占位那道闸在它后面。
+    assert.match(JSON.stringify(await addWorker.json()), /所属团队正在验收|团队执行者已经停用/);
     const peers = [{ id: "tlead", status: "idle" }, { id: "tworker", status: "done" }] as never;
     const context = { task: await taskRow("tlead"), root: { path: stage, source: "worktree" }, peers, busy: null } as never;
     await assert.rejects(claimWorkspaceWrite({
@@ -438,122 +433,7 @@ try {
     assert.doesNotMatch(await noticeText("tgrace"), /已验收/);
   }
 
-  // ── ④ 同时到的几句话建房间 ───────────────────────────────────────────────
-  {
-    const member = { id: "assistant", name: "bot", agentType: "codex" };
-    await db.insert(chatRooms).values({ id: "tmpl", kind: "assistant", name: "助手", projectId: "", ownerUserId: null, members: JSON.stringify([member]), createdAt: at, updatedAt: at } as never);
-    let serial = 0;
-    let onCreate: (() => Promise<void>) | null = null;
-    /** 模板列表等两个请求都到了才回：两句话一定都看到「还没有房间」。 */
-    const rendezvous = () => {
-      let arrivals = 0;
-      let both!: () => void;
-      const ready = new Promise<void>((resolve) => { both = resolve; });
-      return async () => { if (++arrivals === 2) both(); await ready; };
-    };
-    let meet = rendezvous();
-    /** 读单间房间时回 500（库忙、chat 那边抛了），模拟「这一下没读到」。 */
-    let flaky = false;
-    const relay = new RoomRelay({
-      appId: APP, commands: im.commands,
-      navi: {
-        get: async (who: typeof principal, path: string) => {
-          if (path.startsWith("/api/chats?")) { await meet(); return im.navi.get(who, path as `/api/${string}`); }
-          if (flaky) return { ok: false, status: 500, error: "database is locked", data: {} };
-          const id = decodeURIComponent(path.split("/").pop()!);
-          const room = (await db.select().from(chatRooms).where(eq(chatRooms.id, id))).at(0);
-          return room ? { ok: true, status: 200, data: { room: { projectId: room.projectId, members: JSON.parse(room.members) } } } : { ok: false, status: 404, error: "chat not found", data: {} };
-        },
-        post: async (_who: typeof principal, _path: string, body: { kind: string; projectId: string; members: unknown[] }) => {
-          const id = `race-room-${++serial}`;
-          await db.insert(chatRooms).values({ id, kind: body.kind, name: "飞书", projectId: body.projectId, ownerUserId: null, members: JSON.stringify(body.members), createdAt: at, updatedAt: at } as never);
-          await onCreate?.();
-          return { ok: true, status: 200, data: { id } };
-        },
-      } as never,
-    });
-    const roomExists = async (id: string) => (await db.select().from(chatRooms).where(eq(chatRooms.id, id))).length > 0;
-
-    await db.insert(imGroups).values({ channel: "feishu", appId: APP, chatId: "oc_race", projectId: "p1", name: "竞速群", boundBy: null, pushCards: 0, boundAt: at });
-    const group = (await groupOf(APP, "oc_race"))!;
-    const binding = (await bindingOf(APP, OWNER))!;
-    const dest = { receiveType: "chat_id" as const, receiveId: "oc_race", recipientOpenId: null };
-    const ctx = { principal, binding, dest, chatType: "group" as const, chatId: "oc_race", messageId: "om_race", card: null };
-    const both = await Promise.all([relay.groupRoom(ctx, group), relay.groupRoom(ctx, group)]);
-    const ids = both.map((room) => ("roomId" in room ? room.roomId : room.error));
-    assert.equal(ids[0], ids[1], `两句话进同一间：${ids.join(" / ")}`);
-    assert.equal(await groupRoomOf(APP, "oc_race", ""), ids[0], "映射记的就是那一间");
-    await sleep(100);
-    assert.deepEqual(await Promise.all(["race-room-1", "race-room-2"].map(roomExists)).then((alive) => alive.filter(Boolean).length), 1, "多建的那间删掉了");
-
-    // 建房间的时候群换了一次绑定：这间不落进新绑定的映射。
-    assert.equal(await deleteGroup(group), true);
-    await db.insert(imGroups).values({ channel: "feishu", appId: APP, chatId: "oc_race", projectId: "p1", name: "竞速群", boundBy: null, pushCards: 0, boundAt: later(40) });
-    onCreate = async () => { await db.update(imGroups).set({ boundAt: later(50) }).where(eq(imGroups.chatId, "oc_race")); };
-    meet = async () => {};
-    const stale = await relay.groupRoom(ctx, (await groupOf(APP, "oc_race"))!);
-    onCreate = null;
-    assert.ok("error" in stale, "绑定换过：这一句不投，叫他再发一次");
-    assert.equal(await groupRoomOf(APP, "oc_race", ""), null, "旧绑定下建的房间不落进新绑定的映射");
-    await sleep(100);
-    assert.equal(await roomExists(`race-room-${serial}`), false, "没领到的那间删掉了");
-
-    // 单聊助手房间同理。
-    meet = rendezvous();
-    const p2p = { ...ctx, binding: (await bindingOf(APP, OWNER))!, chatType: "p2p" as const, chatId: "oc_p2p", dest: { receiveType: "open_id" as const, receiveId: OWNER, recipientOpenId: OWNER } };
-    const rooms = await Promise.all([relay.assistantRoom(p2p), relay.assistantRoom({ ...p2p, binding: { ...p2p.binding } })]);
-    assert.equal(typeof rooms[0], "string");
-    assert.equal(rooms[0], rooms[1], `单聊两句进同一间助手房间：${JSON.stringify(rooms)}`);
-    assert.equal((await bindingOf(APP, OWNER))!.assistantRoomId, rooms[0]);
-    await sleep(100);
-    const assistants = await db.select().from(chatRooms).where(and(eq(chatRooms.kind, "assistant"), like(chatRooms.id, "race-room-%")));
-    assert.equal(assistants.length, 1, "多建的助手房间删掉了");
-
-    // 读房间只是这一下没读到：不换房间。换了的话旧房间里还在路上的回复，出口就不认了（只认映射上那一间）。
-    flaky = true;
-    const created = serial;
-    const blip = await relay.assistantRoom({ ...p2p, binding: (await bindingOf(APP, OWNER))! });
-    assert.match(typeof blip === "string" ? blip : blip.error, /这一下没读到你的助手房间/, "读不到：这句不投，叫他再发");
-    assert.equal((await bindingOf(APP, OWNER))!.assistantRoomId, rooms[0], "映射原样");
-    await relay.groupRoom(ctx, (await groupOf(APP, "oc_race"))!);
-    flaky = false;
-    const groupRoom = await groupRoomOf(APP, "oc_race", "");
-    assert.ok(groupRoom, "群里先建一间");
-    flaky = true;
-    const groupBlip = await relay.groupRoom(ctx, (await groupOf(APP, "oc_race"))!);
-    assert.match("error" in groupBlip ? groupBlip.error : "", /这一下没读到你在这个群的房间/);
-    assert.equal(await groupRoomOf(APP, "oc_race", ""), groupRoom, "群里的映射也原样");
-    assert.equal(serial, created + 1, "读不到的那两次都没另建房间");
-
-    // 等回复时读不到房间：下一圈再看；房间真没了才说没拿到回复（来源照投进房间那一刻盖：没有来源的旧行出口不放行）。
-    await db.insert(imInbound).values({
-      id: "msg:om_wait", channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "assistant",
-      roomId: "gone-room", detail: "im-x", state: "sent", createdAt: at, updatedAt: new Date().toISOString(),
-      scope: JSON.stringify({ kind: "room", roomId: "gone-room", projectId: null, bound: (await bindingOf(APP, OWNER))!.boundAt, request: true }),
-    } as never);
-    fake.reset();
-    await relay.poll();
-    assert.equal((await db.select().from(imInbound).where(eq(imInbound.id, "msg:om_wait"))).at(0)!.state, "sent", "这一下没读到：不算结局");
-    flaky = false;
-    await relay.poll();
-    await im.settle();
-    assert.equal((await db.select().from(imInbound).where(eq(imInbound.id, "msg:om_wait"))).at(0)!.state, "failed", "房间没了：这才算没拿到回复");
-    assert.match(JSON.stringify(fake.sends().map(contentOf)), /没拿到回复/);
-  }
-
-  // ── ④ 续：群列表照实说「哪个群在收卡」「你能不能改」──────────────────────
-  {
-    await db.insert(imGroups).values([
-      { channel: "feishu", appId: APP, chatId: "oc_old", projectId: "p1", name: "老群", boundBy: "u_me", pushCards: 1, boundAt: later(60) },
-      { channel: "feishu", appId: APP, chatId: "oc_new", projectId: "p1", name: "新群", boundBy: "u_other", pushCards: 1, boundAt: later(70) },
-    ]);
-    const view = new Map((await groupsView("u_me", false, APP, null)).groups.map((item) => [item.chatId, item]));
-    assert.deepEqual([view.get("oc_old")!.receiving, view.get("oc_new")!.receiving], [false, true], "同一项目两个群都开着推送：只有最近绑的那个在收");
-    assert.deepEqual([view.get("oc_old")!.canEdit, view.get("oc_new")!.canEdit], [true, false], "别人绑的群：看得见、改不了");
-    assert.equal((await groupsView("u_me", true, APP, null)).groups.find((item) => item.chatId === "oc_new")!.canEdit, true, "管理员改得了");
-  }
-
-  // ── ④ 续：库里读出来的东西坏了，不当成空的往下办 ────────────────────────────
+  // ── ④ 库里读出来的东西坏了，不当成空的往下办 ────────────────────────────
   {
     // 按钮记录坏了：不能按空的办（空着就是不带版本去验收最新那一版），拒掉并说清。
     await db.insert(tasks).values({ id: "tbad", projectId: "p1", title: "按钮坏了", body: "", status: "done", useWorktree: false, workflowMode: "free", endedAt: at, createdAt: at, updatedAt: at } as never);

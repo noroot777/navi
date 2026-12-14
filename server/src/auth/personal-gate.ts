@@ -126,7 +126,7 @@ const HUMAN_ONLY_PATHS = [
   // 本人（从此它点卡片就是本人在操作）。agent 在本机裸 curl 拿到的就是机主身份，它若能自己
   // 申请绑定码、再自己点确认，就能把攻击者的飞书账号绑成机主 —— 所以只认页面凭据。
   /^\/api\/im\/feishu\/credentials$/,
-  /^\/api\/im\/feishu\/(?:binding|groups)\/(?:code|confirm)$/,
+  /^\/api\/im\/feishu\/binding\/(?:code|confirm)$/,
 ];
 
 /** 导出给回归测试直接钉住:哪几条只有真人按得动。 */

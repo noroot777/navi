@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { ChatMember, ChatRoom, ChatSnapshot } from "@navi/shared/chat";
-import { chatApi } from "../chat/chatApi.ts";
 import { api } from "../lib/api.ts";
 import { createClientId } from "../lib/clientId.ts";
 import type { UploadAttachment, UploadingFile } from "../task-detail/Attachments.tsx";
 import { attachmentsFromPaths, clearSentDraft, dropSentAttachments, reuseDraft, sentSelections, type ReuseMark, type SentSelection } from "../task-detail/withdrawDraft.ts";
 import { clearSideChatQuote, moveNewSideChatQuote, sideChatMessageBody, stageSideChatQuote, useSideChatQuote } from "./sideChatQuote.ts";
+import { sideChatApi } from "./sideChatApi.ts";
 import { newSideChatScope, readSideStorage as read, sideAttachmentsKey as filesKey, sideDraftKey as draftKey, sideDraftVersionKey as versionKey, sideRequestKey as requestKey, writeSideStorage as write } from "./sideChatStorage.ts";
 
 const finished = (status: string) => ["done", "failed", "stopped"].includes(status);
@@ -149,14 +149,14 @@ export function useSideChat(taskId: string) {
   const reload = useCallback(async () => {
     const revision = memberRevision.current;
     try {
-      const rows = await chatApi.sideChats(taskId);
+      const rows = await sideChatApi.sideChats(taskId);
       if (!alive.current || memberRevision.current !== revision) return;
       setRooms(rows); setError(""); setLoaded(true);
       if (!initialized.current) {
         const saved = read(selectionKey);
         chooseRoom(saved === "new" ? null : (rows.find((room) => room.id === saved) ?? rows[0])?.id ?? null);
       } else if (selected.current) {
-        const current = await chatApi.snapshot(selected.current);
+        const current = await sideChatApi.snapshot(selected.current);
         if (!alive.current || memberRevision.current !== revision) return;
         confirmedMembers.current.delete(current.room.id);
         apply(current);
@@ -170,7 +170,7 @@ export function useSideChat(taskId: string) {
     if (!roomId) return;
     let active = true;
     let streamed = false;
-    chatApi.snapshot(roomId).then((value) => { if (active && !streamed) apply(value); }).catch((reason) => { if (active && !streamed) setError(String(reason)); });
+    sideChatApi.snapshot(roomId).then((value) => { if (active && !streamed) apply(value); }).catch((reason) => { if (active && !streamed) setError(String(reason)); });
     const source = new EventSource(`/api/chats/${encodeURIComponent(roomId)}/events`);
     source.addEventListener("snapshot", (event) => {
       if (!active) return;
@@ -219,7 +219,7 @@ export function useSideChat(taskId: string) {
     const revision = ++memberRevision.current;
     memberPending.current = true;
     setProposedMember({ roomId, member }); setSavingMember(true); setMemberError(""); setSendError(""); setMemberUncertain(true);
-    const operation = memberQueue.current.then(() => chatApi.update(roomId, { members: [member] }));
+    const operation = memberQueue.current.then(() => sideChatApi.update(roomId, [member]));
     memberQueue.current = operation.then(() => undefined, () => undefined);
     try {
       const updated = await operation;
@@ -258,7 +258,7 @@ export function useSideChat(taskId: string) {
         const key = `navi:side-chat:create:${taskId}`;
         const id = read(key) || createClientId();
         write(key, id);
-        const created = await chatApi.createSideChat(taskId, member, id);
+        const created = await sideChatApi.createSideChat(taskId, member, id);
         targetId = created.id;
         write(requestKey(targetId), JSON.stringify(request));
         saveDraft(targetId, read(draftKey(newScope)) ?? request.draft!, draftVersionOf(newScope) ?? request.draftVersion);
@@ -276,12 +276,12 @@ export function useSideChat(taskId: string) {
         // A retry can recover a room created with the user's earlier model choice.
         if (created.members[0] && !sameMember(created.members[0], member)) {
           if (alive.current) setMemberUncertain(true);
-          const updated = await chatApi.update(targetId, { members: [{ ...member, id: created.members[0].id }] });
+          const updated = await sideChatApi.update(targetId, [{ ...member, id: created.members[0].id }]);
           updateRoom(updated);
           if (alive.current) setMemberUncertain(false);
         }
       }
-      apply(await chatApi.send(targetId, body, request.id, undefined, paths));
+      apply(await sideChatApi.send(targetId, body, request.id, paths));
     } catch (reason) {
       if (alive.current && (!targetId || selected.current === targetId)
         && read(requestKey(targetId ?? scope)) !== "null") setSendError(String(reason));
@@ -289,7 +289,7 @@ export function useSideChat(taskId: string) {
   };
   const stop = async () => {
     if (!roomId || locked.current) return;
-    try { apply(await chatApi.stop(roomId)); }
+    try { apply(await sideChatApi.stop(roomId)); }
     catch (reason) { if (alive.current && selected.current === roomId) setError(String(reason)); }
   };
   // 传到一半不换房间：在途那张传完会落进「切换之后」的草稿，等于把图挂到别人名下。
@@ -316,7 +316,7 @@ export function useSideChat(taskId: string) {
   // 「发给主任务」：把一条答完的回答原文交给主任务（主任务在跑就排着）；回执跟着快照回来。
   const forward = async (messageId: string) => {
     if (!roomId) return;
-    try { apply(await chatApi.forward(roomId, messageId)); }
+    try { apply(await sideChatApi.forward(roomId, messageId)); }
     catch (reason) { if (alive.current && selected.current === roomId) setError(String(reason)); }
   };
   // 撤回还排着的那条：走主任务待发送消息的取消，回执随下一份快照变成「已撤回」。
@@ -324,7 +324,7 @@ export function useSideChat(taskId: string) {
     const current = roomId;
     try {
       await api.cancelScheduledMessage(forwardId);
-      if (current) apply(await chatApi.snapshot(current));
+      if (current) apply(await sideChatApi.snapshot(current));
     } catch (reason) { if (alive.current && selected.current === current) setError(String(reason)); }
   };
   return { rooms, room, snapshot, ready, loaded, connected, error: sendError || error, memberError, memberUncertain, draft, attachments, pending, quote, removeQuote, reuse, reused, sending, savingMember, busy, canSend, select, setDraft, setAttachments, setPending, saveMember, send, stop, reload, forward, revoke };

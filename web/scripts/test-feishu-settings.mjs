@@ -9,13 +9,13 @@
 //      已绑定的卡上没有「当前项目」（飞书里在建任务表单、/tasks 卡上选项目）。
 //   ④ 刷新后拿不回明文：显示「有一个未用的码」并能重新生成。
 //   ⑤ 清除凭证必须经过确认框：点「清除」只开框、不发请求；取消不发；确认才发 DELETE。
-//   ⑥ 群：已绑的群列出来；被群认领的码显示群名和目标项目，确认走真人凭据后进列表；
-//      新生成的群码显示明文；解绑同样先过确认框。
+//   ⑥ 单聊交给哪个 Bot：在绑定那一块里，没绑也能选；默认是服务端给的第一个建的，改了 PUT 过去；
+//      一个 Bot 都没有时只有一句去窄栏新建的话，不出下拉。
 //   ⑦ 服务端说存着的深链地址打不开（只听本机）：就写在地址框下面；改了还没存就不再拿它说新地址。
 //   真人专属动作每一下都带页面凭据，且用的是上一个响应轮换下来的那一份。
 import assert from "node:assert/strict";
 import { launchChrome, startWebServer } from "./dom-stage.mjs";
-import { chooseOption, selectedValue, selectTrigger } from "./select-helpers.mjs";
+import { chooseOption, optionLabels, selectedValue, selectTrigger } from "./select-helpers.mjs";
 
 const web = await startWebServer();
 let browser;
@@ -153,39 +153,27 @@ try {
     await page.close();
   }
 
-  // ⑥ 群绑定
+  // ⑥ 单聊交给哪个 Bot
   {
-    const page = await open("scenario=connected&groups=demo");
-    const groups = page.locator('[data-settings-anchor="feishu-groups"]');
-    await groups.getByText("navi 开发群", { exact: true }).waitFor();
-    assert.equal(await selectedValue(selectTrigger(groups, "navi 开发群 绑定的项目")), "p-navi");
-    await groups.getByText(/群「日报群」在 .+ 发来了绑定码，要把它绑到项目「daily-report」吗？/).waitFor();
-    await groups.getByRole("button", { name: "确认绑定群", exact: true }).click();
-    await groups.getByText("日报群", { exact: true }).waitFor();
-    const [accept] = await calls(page, "POST", "/api/im/feishu/groups/confirm");
-    assert.deepEqual(accept.body, { codeId: "gcode-1" });
-    assert.equal(accept.token, "tok-0", "确认绑定群要带页面凭据");
-
-    await chooseOption(selectTrigger(groups, "要绑群的项目"), "p-daily");
-    await groups.getByRole("button", { name: "生成群绑定码", exact: true }).click();
-    await groups.getByLabel("群绑定码", { exact: true }).waitFor();
-    const [code] = await calls(page, "POST", "/api/im/feishu/groups/code");
-    assert.deepEqual(code.body, { projectId: "p-daily" });
-    assert.equal(code.token, "tok-1");
-
-    await groups.getByRole("switch", { name: "卡片发单聊" }).first().click();
-    await groups.getByRole("switch", { name: "卡片发到群里" }).first().waitFor();
-    const [patch] = await calls(page, "PATCH", "/api/im/feishu/groups/oc_team");
-    assert.deepEqual(patch.body, { pushCards: true });
-
-    await groups.getByRole("button", { name: "解绑", exact: true }).first().click();
-    const dialog = page.getByRole("dialog", { name: "解绑飞书群" });
-    await dialog.waitFor();
-    assert.equal((await calls(page, "DELETE", "/api/im/feishu/groups/oc_team")).length, 0);
-    await dialog.getByRole("button", { name: "解绑", exact: true }).click();
-    await dialog.waitFor({ state: "detached" });
-    await groups.getByText("navi 开发群", { exact: true }).waitFor({ state: "detached" });
+    const page = await open("scenario=connected");
+    const binding = page.locator('[data-settings-anchor="feishu-binding"]');
+    await binding.getByText("还没绑定飞书", { exact: true }).waitFor();
+    const trigger = selectTrigger(binding, "单聊交给");
+    await page.waitForFunction(() => document.querySelector('[data-settings-anchor="feishu-binding"] [aria-haspopup="listbox"]')?.getAttribute("data-value") === "bot-1");
+    assert.deepEqual(await optionLabels(trigger), ["小航", "日报员"]);
+    assert.equal((await calls(page, "PUT", "/api/im/feishu/dm-bot")).length, 0, "只是打开看看不该写");
+    await chooseOption(trigger, "bot-2");
+    await page.waitForFunction(() => window.__feishu.calls.some((call) => call.method === "PUT" && call.path === "/api/im/feishu/dm-bot"));
+    const [put] = await calls(page, "PUT", "/api/im/feishu/dm-bot");
+    assert.deepEqual(put.body, { botId: "bot-2" });
+    assert.equal(await selectedValue(trigger), "bot-2");
     await page.close();
+
+    const empty = await open("scenario=connected&bots=none");
+    const emptyBinding = empty.locator('[data-settings-anchor="feishu-binding"]');
+    await emptyBinding.getByText("还没有 Bot，先在左侧窄栏新建一个", { exact: true }).waitFor();
+    assert.equal(await emptyBinding.locator('[aria-haspopup="listbox"]').count(), 0, "没有 Bot 时不出下拉");
+    await empty.close();
   }
 
   // ⑦ 深链地址打不开的说明
@@ -201,7 +189,7 @@ try {
   }
 
   assert.deepEqual(errors, []);
-  console.log("feishu settings: unconfigured → save → connected, quota levels, binding none→code→pending→bound (stale poll dropped), refresh-lost code, clear via confirm dialog, group claim/confirm/code/unbind, unreachable deep-link note verified");
+  console.log("feishu settings: unconfigured → save → connected, quota levels, binding none→code→pending→bound (stale poll dropped), refresh-lost code, clear via confirm dialog, dm bot default/choose/none, unreachable deep-link note verified");
 } finally {
   await browser?.close();
   await web.close();

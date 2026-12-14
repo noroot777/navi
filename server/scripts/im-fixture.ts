@@ -1,5 +1,5 @@
 // 飞书通道端到端测试的公共台子：假飞书开放平台 + 真路由栈 + 通道各部件（不起长连接）。
-// test-im-cards.ts / test-im-inbound.ts 共用。调用方先设好 NAVI_DB / NAVI_RUNS_DIR 再 import 这里。
+// test-im-*.ts 共用。调用方先设好 NAVI_DB / NAVI_RUNS_DIR（建 Bot 的还要 NAVI_BOTS_DIR）再 import 这里。
 import { Hono } from "hono";
 import { authGate } from "../src/auth/middleware.js";
 import { resourceGate } from "../src/auth/resource-gate.js";
@@ -12,7 +12,7 @@ import { FeishuApi } from "../src/im/feishu/api.js";
 import { InboundRouter, type MessageEvent } from "../src/im/inbound.js";
 import { QuotaMeter } from "../src/im/quota.js";
 import { Reconciler } from "../src/im/reconcile.js";
-import { RoomRelay } from "../src/im/relay.js";
+import { BotRelay } from "../src/im/bot-relay.js";
 
 export const APP = "cli_app0000000";
 export const OWNER = "ou_owner";
@@ -134,6 +134,51 @@ export function buildApp() {
   return app;
 }
 
+/**
+ * 经网页接口建一个 Bot（隐藏项目 + 对话任务，bot/store.ts）。headers 不给 = 自用模式的机主本人。
+ * 调用方先设好 NAVI_BOTS_DIR（家目录落在临时目录里）。
+ */
+export async function makeBot(app: Hono, name: string, headers: Record<string, string> = {}): Promise<{ id: string; taskId: string; projectId: string }> {
+  const res = await app.fetch(new Request("http://127.0.0.1:4317/api/bots", {
+    method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ name }),
+  }));
+  const body = await res.text();
+  if (res.status !== 201) throw new Error(`建 Bot 失败：${res.status} ${body}`);
+  const view = JSON.parse(body) as { id: string; taskId: string };
+  const { botById } = await import("../src/bot/registry.js");
+  return { id: view.id, taskId: view.taskId, projectId: (await botById(view.id))!.projectId };
+}
+
+/** 经网页接口删一个 Bot（连同隐藏项目和对话）。 */
+export async function dropBot(app: Hono, botId: string, headers: Record<string, string> = {}): Promise<void> {
+  const res = await app.fetch(new Request(`http://127.0.0.1:4317/api/bots/${botId}`, { method: "DELETE", headers }));
+  if (res.status !== 200) throw new Error(`删 Bot 失败：${res.status} ${await res.text()}`);
+}
+
+/** 会话记录里的一段：用户发言（bySystem = 系统代写的唤醒）、Bot 说的话、回合收口。 */
+export type TurnPart = { user: string; at: string; bySystem?: boolean } | { agent: string } | { end: string };
+
+/**
+ * 给 Bot 的对话铺一条会话：sessions 一行（turnStartedAt）+ 会话记录文件（transcript.ts sessionTranscriptPath，
+ * 格式同 shared/src/session-output.ts 读的那样：\x1e 开头的记录行 + 裸正文）。同一条会话再铺一次 = 整份重写。
+ */
+export async function writeBotTurn(taskId: string, sessionId: string, turnStartedAt: string, parts: TurnPart[]): Promise<void> {
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const { db } = await import("../src/db/index.js");
+  const { sessions } = await import("../src/db/schema.js");
+  const { sessionTranscriptPath } = await import("../src/transcript.js");
+  const lines = parts.map((part) => "user" in part
+    ? `\x1e${JSON.stringify({ t: "user", agent: "claude", text: part.user, at: part.at, ...(part.bySystem ? { by: "system" } : {}) })}`
+    : "agent" in part ? part.agent : `\x1e${JSON.stringify({ t: "agentEnd", at: part.end })}`);
+  const path = sessionTranscriptPath(taskId, sessionId);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${lines.join("\n")}\n`);
+  await db.insert(sessions).values({
+    id: sessionId, taskId, role: "single", agentType: "claude", executor: "claude", startedAt: turnStartedAt, turnStartedAt,
+  } as never).onConflictDoUpdate({ target: sessions.id, set: { turnStartedAt } });
+}
+
 export async function assemble(app: Hono, fake: FakeFeishu) {
   const meter = new QuotaMeter();
   await meter.load();
@@ -144,8 +189,8 @@ export async function assemble(app: Hono, fake: FakeFeishu) {
   const sender = reconciler.sender;
   const commands = new CommandRunner({ appId: APP, navi, reconciler });
   const actions = new CardActions({ appId: APP, navi, reconciler, sender, commands });
-  const relay = new RoomRelay({ appId: APP, navi, commands });
-  const inbound = new InboundRouter({ appId: APP, api, navi, commands, relay, reconciler, botOpenId: () => "ou_bot" });
+  const relay = new BotRelay({ appId: APP, navi, commands });
+  const inbound = new InboundRouter({ appId: APP, api, navi, commands, relay, reconciler });
   let events = 0;
   /** 等防抖的对账跑完、发件队列排空。 */
   const settle = async () => {
@@ -161,6 +206,7 @@ export async function assemble(app: Hono, fake: FakeFeishu) {
     messageType?: string; content?: unknown; mentionBot?: boolean;
   }) => {
     const messageId = `om_in_${++messages}`;
+    // 群消息不收（inbound.ts accept）：chatType/mentionBot 只留给「群里发来的照样不理」那几条。
     const mentions = input.mentionBot ? [{ key: "@_user_1", id: { open_id: "ou_bot" } }] : [];
     const event: MessageEvent = {
       sender: { sender_id: { open_id: input.openId ?? OWNER }, sender_type: "user" },

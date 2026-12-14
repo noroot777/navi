@@ -1,8 +1,8 @@
-// 飞书里发来的消息：绑定码、没绑定的人、群里 @、回复任务卡、斜杠命令、附件、助手房间与群聊房间的来回。
+// 飞书里发来的消息：绑定码、没绑定的人、群消息、回复任务卡、斜杠命令、附件、单聊交给 Bot。
 //
-// 钉住的几件事（理由见 server/src/im/inbound.ts、commands.ts、relay.ts 的文件头）：
-// ① 绑定码：单聊里发个人码 → 认领、回一句「回网页确认」；没绑定的人单聊只提示一次，群里不出声；
-//    群里没 @ 机器人的话一律不理；
+// 钉住的几件事（理由见 server/src/im/inbound.ts、commands.ts、bot-relay.ts 的文件头）：
+// ① 绑定码：单聊里发个人码 → 认领、回一句「回网页确认」；没绑定的人单聊只提示一次；
+//    群消息一概不收（@ 不 @ 机器人、绑没绑定都一样）：不落库、不出声；升级前收下还没办的群消息收尾成 ignored；
 // ② 回复任务卡：此刻在等答复就是答复（多题按题号拆）；直接回复不是提问的卡不发给任务、告诉他用 /reply，
 //    以 /reply 开头的才发给任务；收到点个表情；
 //    答复只认那张卡自己问的那一次：回旧提问卡、回别的卡都不答到眼下这道题上（带附件也一样）；
@@ -14,12 +14,9 @@
 //    /new（表单卡：选项目、写要做什么，提交就建任务并开跑，首行当临时标题、首轮由智能体起标题；/new 后面那段话
 //    替他先填好，太长的随信封带着；和 /new 一起发的图片、回复表单发来的图片文件挂到表单上，提交时随正文建进任务，交过的表单不再收；什么都没写不建、表单还能再提交，提交过的不能再交；升级前发出的带标题的表单照用那个标题）/stop（先确认，取消就不停）/todo；
 //    不认识的消息类型回一句说明；
-// ④ 助手房间：单聊里直接说话 → 照最近一间助手房间的配置建一间「飞书」，投进去；回复按 reply_to
-//    对上、发回飞书（回在用户那条消息下面）；同一条飞书消息重复推送只投一次；
-// ⑤ 附件：图片下载 → 转存进上传目录 → 路径随消息投进房间；
-// ⑥ 群：在群里 @ 机器人发群码 → 认领（带群名）→ 确认 → 群里 @ 机器人说话进项目群聊房间，
-//    自动补上 @成员名（群聊房间里不点名没人答）；
-//    群里 /tasks、/new 只落在群绑定的那个项目上；
+// ④ 单聊里直接说话 → 交给他的 Bot：一个 Bot 都没有回一句先去建；有就以他的身份发进 Bot 的对话（记下 sent、
+//    盖 Bot 的授权），同一条飞书消息重复推送只发一次；
+// ⑤ 附件：图片下载 → 转存进上传目录 → 路径随这句话发给 Bot；
 // ⑦ 项目多到一张卡放不下：/tasks 选单、/new 表单卡上说出还有几个没列出、怎么找到；点选单上的项目就列它的任务，
 //    「换个项目」回到选单。
 import assert from "node:assert/strict";
@@ -32,21 +29,20 @@ const stage = mkdtempSync(join(tmpdir(), "navi-im-inbound-"));
 process.env.NAVI_DB = join(stage, "ash.db");
 process.env.NAVI_RUNS_DIR = join(stage, "runs");
 process.env.NAVI_UPLOADS_DIR = join(stage, "uploads");
+process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-im-inbound");
 
 let failure: unknown = null;
 try {
   const { db, ensureSchema } = await import("../src/db/index.js");
   const { projects, tasks, uploads: uploadRows } = await import("../src/db/schema.js");
-  const { chatMessages, chatRooms } = await import("../src/db/schema-chat.js");
   const { imActions, imBindings, imInbound, imOutbox } = await import("../src/db/schema-im.js");
-  const { and, eq, inArray } = await import("drizzle-orm");
-  const { bindingOf, bindingView, createBindCode, rejectCode } = await import("../src/im/binding.js");
-  const { confirmGroupCode, groupOf } = await import("../src/im/groups.js");
-  const { chatMessageIdOf } = await import("../src/im/relay.js");
+  const { and, eq } = await import("drizzle-orm");
+  const { bindingView, createBindCode, rejectCode } = await import("../src/im/binding.js");
+  const { NO_BOT } = await import("../src/im/bot-relay.js");
   const { NaviClient } = await import("../src/im/navi-client.js");
   const { InboundRouter } = await import("../src/im/inbound.js");
-  const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, textOf, buttonsOf, linksOf, waitIdle } = await import("./im-fixture.js");
+  const { APP, OWNER, FakeFeishu, buildApp, assemble, contentOf, textOf, buttonsOf, linksOf, makeBot, waitIdle } = await import("./im-fixture.js");
   const { patchOptions } = await import("../src/im/meta.js");
   const { TASK_STATUS_LABELS } = await import("@navi/shared");
 
@@ -75,15 +71,15 @@ try {
   await im.settle();
   const cardOf = async (taskId: string) => (await db.select().from(imOutbox).where(and(eq(imOutbox.taskId, taskId), eq(imOutbox.state, "sent")))).at(0)!;
 
-  // ── ① 绑定码、没绑定的人、群里没 @ ───────────────────────────────────────
+  // ── ① 绑定码、没绑定的人、群消息 ─────────────────────────────────────────
   {
-    const code = await createBindCode("", "user", null);
+    const code = await createBindCode("");
     const message = await im.say({ openId: "ou_fresh", text: `我的码 ${code.code.toLowerCase()}` });
     await im.settle();
     assert.match(textOf(contentOf(repliesTo(message)[0]!)), /收到绑定码/);
     const pending = await bindingView("", APP);
     assert.equal(pending.state, "pending", "认领了，等网页确认");
-    await rejectCode("", "user", code.codeId);
+    await rejectCode("", code.codeId);
 
     const first = await im.say({ openId: "ou_nobody", text: "你好" });
     const second = await im.say({ openId: "ou_nobody", text: "在吗" });
@@ -91,13 +87,34 @@ try {
     assert.match(textOf(contentOf(repliesTo(first)[0]!)), /还没绑定/);
     assert.equal(repliesTo(second).length, 0, "一天只提示一次");
 
-    const unmentioned = await im.say({ chatType: "group", chatId: "oc_g", text: "随便聊聊" });
-    const strangerInGroup = await im.say({ openId: "ou_nobody", chatType: "group", chatId: "oc_g", text: "你好", mentionBot: true });
-    const unboundGroup = await im.say({ chatType: "group", chatId: "oc_g", text: "大家好", mentionBot: true });
+    // 群消息不收：@ 不 @ 机器人、绑没绑定、带不带绑定码，都不落库、不出声。
+    fake.reset();
+    const groupCode = await createBindCode("");
+    const inGroup = [
+      await im.say({ chatType: "group", chatId: "oc_g", text: "随便聊聊" }),
+      await im.say({ openId: "ou_nobody", chatType: "group", chatId: "oc_g", text: "你好", mentionBot: true }),
+      await im.say({ chatType: "group", chatId: "oc_g", text: "/tasks", mentionBot: true }),
+      await im.say({ chatType: "group", chatId: "oc_g", text: groupCode.code, mentionBot: true }),
+    ];
     await im.settle();
-    assert.equal((await inboundOf(unmentioned)).kind, "ignored", "群里没 @ 机器人不理");
-    assert.equal(repliesTo(strangerInGroup).length, 0, "群里没绑定的人不出声");
-    assert.match(textOf(contentOf(repliesTo(unboundGroup)[0]!)), /还没绑定 Navi 项目/);
+    for (const id of inGroup) assert.equal((await db.select().from(imInbound).where(eq(imInbound.id, `msg:${id}`))).length, 0, "群消息不落库");
+    assert.equal(fake.sends().length, 0, "群里一句都不回");
+    assert.equal((await bindingView("", APP)).state, "code", "群里发的绑定码不认领：还是没人认领的那张码");
+    await rejectCode("", groupCode.codeId);
+    const groupEvent = { sender: { sender_id: { open_id: OWNER }, sender_type: "user" }, message: { message_id: "om_group_x", chat_id: "oc_g", chat_type: "group", message_type: "text", content: JSON.stringify({ text: "x" }) } };
+    assert.equal(await im.inbound.accept(groupEvent), null, "accept 对群消息返回 null（长连接照常回执）");
+
+    // 升级前收下、还没办的群消息：收尾成 ignored，不办、不出声。
+    const stale = new Date().toISOString();
+    await db.insert(imInbound).values({
+      id: "msg:om_old_group", channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_g", chatType: "group", kind: "received", state: "received",
+      payload: JSON.stringify({ ...groupEvent.message, message_id: "om_old_group" }), createdAt: stale, updatedAt: stale,
+    } as never);
+    await im.inbound.recover();
+    await im.settle();
+    const oldGroup = await inboundOf("om_old_group");
+    assert.deepEqual([oldGroup.kind, oldGroup.state], ["ignored", "done"]);
+    assert.equal(fake.sends().length, 0);
   }
 
   // ── ② 回复任务卡 ─────────────────────────────────────────────────────────
@@ -216,7 +233,7 @@ try {
       return app.fetch(request);
     });
     const racer = new InboundRouter({
-      appId: APP, api: im.api, navi: reasked, commands: im.commands, relay: im.relay, reconciler: im.reconciler, botOpenId: () => "ou_bot",
+      appId: APP, api: im.api, navi: reasked, commands: im.commands, relay: im.relay, reconciler: im.reconciler,
     });
     await racer.handle({
       sender: { sender_id: { open_id: OWNER }, sender_type: "user" },
@@ -404,25 +421,34 @@ try {
     assert.match(textOf(contentOf(repliesTo(sticker)[0]!)), /只认文字、图片和文件/);
   }
 
-  // ── ④ ⑤ 助手房间 + 附件 ─────────────────────────────────────────────────
+  // ── ④ ⑤ 单聊交给 Bot + 附件 ────────────────────────────────────────────
   {
-    const member = { id: "m-helper", name: "助手", agentType: "claude", executorId: null, model: null, reasoningEffort: null };
-    await db.insert(chatRooms).values({ id: "room-web", projectId: "", ownerUserId: null, name: "网页助手", members: JSON.stringify([member]), kind: "assistant", createdAt: at });
+    // 一个 Bot 都没有：回一句先去建，这句记成没发出去。
+    fake.reset();
+    const lonely = await im.say({ text: "在吗" });
+    await im.settle();
+    assert.equal(textOf(contentOf(repliesTo(lonely)[0]!)), NO_BOT);
+    assert.deepEqual([(await inboundOf(lonely)).kind, (await inboundOf(lonely)).state, (await inboundOf(lonely)).detail], ["bot", "failed", "no_bot"]);
+
+    // 有了 Bot：以他的身份发进 Bot 的对话（真走一遍路由栈：飞书身份要能回复自己 Bot 的对话）。
+    const bot = await makeBot(app, "飞书 Bot");
     const hello = await im.say({ text: "帮我看看今天的任务" });
-    const binding = (await bindingOf(APP, OWNER))!;
-    assert.ok(binding.assistantRoomId && binding.assistantRoomId !== "room-web", "照模板建了一间新的助手房间");
-    const room = (await db.select().from(chatRooms).where(eq(chatRooms.id, binding.assistantRoomId!))).at(0)!;
-    assert.equal(room.name, "飞书");
-    assert.equal(room.kind, "assistant");
-    const posted = (await db.select().from(chatMessages).where(eq(chatMessages.id, chatMessageIdOf(`msg:${hello}`)))).at(0);
-    assert.ok(posted, "消息按飞书消息 id 派生的编号投进房间");
-    assert.equal(posted!.body, "帮我看看今天的任务");
-    // 同一条飞书消息再推一次（长连接重推）：只投一次。
+    const helloRow = await inboundOf(hello);
+    assert.equal(helloRow.kind, "bot");
+    assert.equal(helloRow.taskId, bot.taskId, "记下发进了哪个 Bot 的对话");
+    assert.equal(helloRow.state, "sent", `发进去了：${helloRow.detail}`);
+    const wait = JSON.parse(helloRow.detail!) as { at: string; message: string | null; text: string };
+    assert.equal(wait.text, "帮我看看今天的任务");
+    const scope = JSON.parse(helloRow.scope!);
+    assert.deepEqual([scope.kind, scope.botId, scope.request], ["bot", bot.id, true], "按这句话进来那一刻盖下 Bot 的授权");
+    assert.equal(fake.reactions().length, 1, "收到了点个表情");
+    // 同一条飞书消息再推一次（长连接重推）：只发一次。
+    const before = await db.select().from(imInbound).where(eq(imInbound.kind, "bot"));
     await im.inbound.handle({
       sender: { sender_id: { open_id: OWNER }, sender_type: "user" },
       message: { message_id: hello, chat_id: "oc_p2p", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "帮我看看今天的任务" }) },
     });
-    assert.equal((await db.select().from(chatMessages).where(and(eq(chatMessages.roomId, room.id), eq(chatMessages.role, "user")))).length, 1);
+    assert.equal((await db.select().from(imInbound).where(eq(imInbound.kind, "bot"))).length, before.length, "重推不再发一次");
 
     const uploadsBefore = uploads();
     const photo = await im.say({ messageType: "image", content: { image_key: "img_v3_key" } });
@@ -431,45 +457,14 @@ try {
     assert.equal(paths.length, 1, `图片转存了：${photoRow.detail}`);
     assert.ok(paths[0]!.startsWith(join(stage, "uploads")), "落在上传目录里");
     assert.equal(uploads(), uploadsBefore + 1);
-    const photoMessage = (await db.select().from(chatMessages).where(eq(chatMessages.id, chatMessageIdOf(`msg:${photo}`)))).at(0)!;
-    assert.ok(photoMessage.body.includes(paths[0]!), "附件路径随消息进了房间");
+    assert.equal(photoRow.kind, "bot", "只发了图片也交给 Bot");
+    assert.notEqual(photoRow.state, "failed", `图片发进去了：${photoRow.detail}`);
 
-    // 执行器在测试里起不来（NAVI_RUNS_DIR 拦下 spawn），回复以失败收尾 —— 照样要发回飞书。
-    const until = Date.now() + 10_000;
-    while (Date.now() < until) {
-      await im.relay.poll();
-      const rows = await db.select().from(imInbound).where(inArray(imInbound.id, [`msg:${hello}`, `msg:${photo}`]));
-      if (rows.every((row) => row.state === "replied")) break;
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    await im.settle();
-    assert.equal((await inboundOf(hello)).state, "replied");
-    assert.equal(repliesTo(hello).length, 1, "回复回在用户那条消息下面");
-    const agentRows = await db.select().from(chatMessages).where(and(eq(chatMessages.roomId, room.id), eq(chatMessages.role, "agent")));
-    assert.ok(agentRows.every((row) => row.replyTo), "智能体回复都记着回应的是哪一条");
+    // 执行器在测试里起不来（NAVI_RUNS_DIR 拦下 spawn）：等 Bot 的对话停下来再往下。
+    await waitIdle(() => statusOf(bot.taskId), undefined, 10_000);
   }
 
-  // ── ⑥ 群 ────────────────────────────────────────────────────────────────
-  {
-    const groupCode = await createBindCode("", "group", "p1");
-    const claim = await im.say({ chatType: "group", chatId: "oc_team", text: groupCode.code, mentionBot: true });
-    await im.settle();
-    assert.match(textOf(contentOf(repliesTo(claim)[0]!)), /收到群绑定码/);
-    const confirmed = await confirmGroupCode("", groupCode.codeId, APP, { canSeeProject: async () => true, admin: false });
-    assert.equal(confirmed.ok, true);
-    assert.equal((await groupOf(APP, "oc_team"))!.name, "研发群", "认领时查到的群名");
-    const talk = await im.say({ chatType: "group", chatId: "oc_team", text: "今天谁在改登录页？", mentionBot: true });
-    const talkRow = await inboundOf(talk);
-    assert.equal(talkRow.kind, "group");
-    const groupRoom = (await db.select().from(chatRooms).where(eq(chatRooms.id, talkRow.roomId!))).at(0)!;
-    assert.equal(groupRoom.kind, "chat");
-    assert.equal(groupRoom.projectId, "p1");
-    const groupMessage = (await db.select().from(chatMessages).where(eq(chatMessages.id, chatMessageIdOf(`msg:${talk}`)))).at(0)!;
-    assert.equal(groupMessage.body, "@助手 今天谁在改登录页？", "群聊房间里自动点名");
-    assert.equal(JSON.parse(groupMessage.mentions).length, 1, "点到了成员");
-  }
-
-  // ── ⑦ 项目多到一张卡放不下；群里只落在群绑定的项目上 ─────────────────────
+  // ── ⑦ 项目多到一张卡放不下 ───────────────────────────────────────────────
   {
     const many = Array.from({ length: 105 }, (_, index) => {
       const id = `pm${String(index).padStart(3, "0")}`;
@@ -503,25 +498,9 @@ try {
     assert.doesNotMatch(JSON.stringify(card), /"initial_option"/, "不替他选项目");
     assert.match(textOf(card), /还有 6 个项目没列出：发 \/tasks 项目名 找到它，在那张卡上点「在这里建任务」/);
 
-    const groupList = await im.say({ chatType: "group", chatId: "oc_team", text: "/tasks 批量项目 pm104", mentionBot: true });
-    const groupForm = await im.say({ chatType: "group", chatId: "oc_team", text: "/new", mentionBot: true });
-    await im.settle();
-    const inGroup = contentOf(repliesTo(groupList)[0]!);
-    assert.match(textOf(inGroup), /飞书项目/, "群里只看这个群绑定的项目");
-    assert.doesNotMatch(textOf(inGroup), /批量项目/, "个人能看哪些项目不进群");
-    assert.ok(linksOf(inGroup).length >= 5);
-    const groupCard = contentOf(repliesTo(groupForm)[0]!);
-    const groupOptions = JSON.parse(JSON.stringify(groupCard).match(/"options":(\[.*?\])/)![1]!) as { text: { content: string } }[];
-    assert.deepEqual(groupOptions.map((entry) => entry.text.content), ["飞书项目"], "群里建任务只落在群绑定的项目上");
   }
 
-  // 收尾：等聊天回复都落定，停掉部件再关库。
-  const until = Date.now() + 10_000;
-  while (Date.now() < until) {
-    const busy = await db.select({ id: chatMessages.id }).from(chatMessages).where(inArray(chatMessages.status, ["queued", "running"]));
-    if (!busy.length) break;
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  }
+  // 收尾：停掉部件再关库。
   im.relay.stop();
   im.reconciler.stop();
   im.sender.stop();

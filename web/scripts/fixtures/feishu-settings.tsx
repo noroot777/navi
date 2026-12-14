@@ -1,14 +1,15 @@
 // 飞书设置分区的 DOM 台子：把 window.fetch 换成一个记账的假服务端，断言在 test-feishu-settings.mjs。
 //
 // 场景由查询串选：?scenario=unconfigured（刚装好、什么都没配）/ connected（已连上、额度用了 74%）；
-// &binding=code 表示「刷新前已经生成过一个码」——页面这时拿不到明文；&groups=demo 预置一个已绑的群
-// 和一条已被群认领、等确认的群绑定码。
+// &binding=code 表示「刷新前已经生成过一个码」——页面这时拿不到明文；&bots=none 表示一个 Bot 都没建
+// （缺省是两个，单聊交给哪个按服务端的规矩默认第一个建的）。
 //
 // 假服务端的状态挂在 window.__feishu 上，测试脚本用它模拟「飞书那头有人发来了码」（claim），
 // 并且能让绑定状态的 GET 故意晚回（bindingDelay），用来钉住「写操作之前发出的轮询不许把界面拽回去」。
 import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { FeishuBinding, FeishuGroups, FeishuStatus, ProjectView } from "@navi/shared";
+import type { FeishuBinding, FeishuDmBot, FeishuStatus, ProjectView } from "@navi/shared";
+import type { BotView } from "@navi/shared/bot";
 import { HUMAN_ACTION_TOKEN_HEADER, HUMAN_ACTION_TOKEN_NEXT_HEADER } from "@navi/shared/human-action";
 import "../../src/styles/global.css";
 import { FeishuSettings } from "../../src/settings/FeishuSettings.tsx";
@@ -53,12 +54,12 @@ const server = {
   binding: (params.get("binding") === "code"
     ? { state: "code", codeId: "code-before-refresh", expiresAt: at(7) }
     : { state: "none" }) as FeishuBinding,
-  groups: (params.get("groups") === "demo"
-    ? {
-      groups: [{ chatId: "oc_team", name: "navi 开发群", projectId: "p-navi", boundAt: at(-600), pushCards: false, receiving: false, boundBy: "fjh", canEdit: true }],
-      claims: [{ codeId: "gcode-1", projectId: "p-daily", chatId: "oc_daily", name: "日报群", claimedAt: at(-1), expiresAt: at(8) }],
-    }
-    : { groups: [], claims: [] }) as FeishuGroups,
+  bots: (params.get("bots") === "none" ? [] : [
+    { id: "bot-1", name: "小航", createdAt: at(-600) },
+    { id: "bot-2", name: "日报员", createdAt: at(-300) },
+  ]) as unknown as BotView[],
+  /** 用户选过的那个；null = 没选过，按服务端的规矩回第一个建的。 */
+  dmBotChoice: null as string | null,
   calls: [] as Call[],
   /** 保存凭证后多久「连上」：保存时先落 connecting，过了这个时刻的下一次 GET 才回 connected。 */
   connectAt: 0,
@@ -94,8 +95,6 @@ const HUMAN = new Set([
   "DELETE /api/im/feishu/credentials",
   "POST /api/im/feishu/binding/code",
   "POST /api/im/feishu/binding/confirm",
-  "POST /api/im/feishu/groups/code",
-  "POST /api/im/feishu/groups/confirm",
 ]);
 
 async function handle(method: string, path: string, body: Record<string, unknown>): Promise<Response> {
@@ -155,28 +154,14 @@ async function handle(method: string, path: string, body: Record<string, unknown
     server.binding = { state: "none" };
     return reply(server.binding);
   }
-  if (path === "/api/im/feishu/groups") return reply(server.groups);
-  if (path === "/api/im/feishu/groups/code") {
-    const codeId = `gcode-${++server.issued + 100}`;
-    const expiresAt = at(10);
-    server.groups.claims.push({ codeId, projectId: String(body.projectId), chatId: null, name: null, claimedAt: null, expiresAt });
-    return reply({ codeId, code: `G-${codeId}`, expiresAt }, 200, human);
-  }
-  if (path === "/api/im/feishu/groups/confirm" || path === "/api/im/feishu/groups/reject") {
-    const claim = server.groups.claims.find((item) => item.codeId === body.codeId);
-    if (!claim) return reply({ error: "没有这条认领" }, 404, human);
-    server.groups.claims = server.groups.claims.filter((item) => item !== claim);
-    if (path.endsWith("/confirm") && claim.chatId) {
-      server.groups.groups.push({ chatId: claim.chatId, name: claim.name, projectId: claim.projectId, boundAt: at(0), pushCards: false, receiving: false, boundBy: "fjh", canEdit: true });
+  if (path === "/api/bots") return reply(server.bots);
+  if (path === "/api/im/feishu/dm-bot") {
+    if (method === "PUT") {
+      if (!server.bots.some((bot) => bot.id === body.botId)) return reply({ error: "没有这个 Bot" }, 404);
+      server.dmBotChoice = String(body.botId);
     }
-    return reply(server.groups, 200, human);
-  }
-  const group = path.match(/^\/api\/im\/feishu\/groups\/([^/]+)$/);
-  if (group) {
-    const chatId = decodeURIComponent(group[1]);
-    if (method === "DELETE") server.groups.groups = server.groups.groups.filter((item) => item.chatId !== chatId);
-    else server.groups.groups = server.groups.groups.map((item) => item.chatId === chatId ? { ...item, ...body, receiving: typeof body.pushCards === "boolean" ? body.pushCards : item.receiving } : item);
-    return reply(server.groups);
+    const chosen = server.bots.find((bot) => bot.id === server.dmBotChoice) ?? server.bots[0];
+    return reply({ botId: chosen?.id ?? null } satisfies FeishuDmBot);
   }
   if (path === "/api/im/feishu/test") return reply({ ok: true });
   return reply({ error: `fixture 没有这个端点：${method} ${path}` }, 404);
@@ -198,8 +183,9 @@ function Fixture() {
   const [notice, setNotice] = useState("");
   const notify = useCallback((message: string) => setNotice(message), []);
   return (
-    <main className="settings-main" style={{ width: "min(100%, 1000px)", height: "auto", margin: "auto", padding: 20 }}>
-      <FeishuSettings notify={notify} onOpen={() => {}} />
+    // 文档本身不滚（global.css 的 html/body），滚的得是这一块自己：定成一屏高，.settings-main 自带纵向滚动。
+    <main className="settings-main" style={{ width: "min(100%, 1000px)", height: "100vh", boxSizing: "border-box", margin: "0 auto", padding: 20 }}>
+      <FeishuSettings notify={notify} />
       <output aria-label="操作反馈">{notice}</output>
     </main>
   );
