@@ -78,8 +78,9 @@ export function WorkspaceRail({
   const busy = useMemo(() => busyBots(bots, tasks), [bots, tasks]);
   // 项目方块按住上下拖调先后（同原来的项目下拉，写的是同一份个人顺序）。
   const list = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const projectIds = useMemo(() => projects.map((project) => project.id), [projects]);
-  const reorder = useProjectReorder({ ids: projectIds, enabled: projects.length > 1, listRef: list, onCommit: onReorderProjects });
+  const reorder = useProjectReorder({ ids: projectIds, enabled: projects.length > 1, listRef: list, scrollRef: scroller, onCommit: onReorderProjects });
   const ordered = useMemo(() => {
     const byId = new Map(projects.map((project) => [project.id, project]));
     return reorder.order.flatMap((id) => byId.get(id) ?? []);
@@ -87,7 +88,7 @@ export function WorkspaceRail({
 
   return (
     <nav className="workspace-rail" aria-label="任务模式、Bot 与项目">
-      <div className="workspace-rail-scroll">
+      <div className="workspace-rail-scroll" ref={scroller}>
         <RailButton label={TASK_MODE_LABEL} keys={TASK_MODE_SHORTCUT_LABEL} on={subject.kind === "tasks"} badge={total} onClick={onTaskMode}>
           <span className="workspace-rail-mode"><ListChecks size={18} weight="bold" aria-hidden="true" /></span>
         </RailButton>

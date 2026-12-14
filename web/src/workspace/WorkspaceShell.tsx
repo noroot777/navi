@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { CaretLeft } from "@phosphor-icons/react";
 import { useIsInstanceAdmin, useIsMultiUser } from "../auth/authContext.ts";
 import type { Group, GroupMode, HandoffTarget, ProjectView, Task, TaskListItem } from "@navi/shared";
@@ -209,6 +209,12 @@ export function WorkspaceShell() {
   }, [assistantOrigin, botId, chatOpen, composer, gitOpen, gitLocation, hasCurrentProject, notes, paletteOpen, projectId, projectsReady, retroOpen, reviewTaskId, scopeKind, settingsSection, taskId]);
   // 链接里的 Bot 不是我的（或者已经删了）：退回项目那一档，别停在一个画不出来的占位上。
   useEffect(() => { if (botsReady && botId && !bots.some((bot) => bot.id === botId)) setBotId(null); }, [botId, bots, botsReady]);
+  // 不变量：主区摆着项目里的东西（任务、接力出去的任务、新建面板、随手记）时，窄栏选中的就不是 Bot ——
+  // 窄栏、侧栏、快捷键、窄屏都按主体认「在看谁」，主区却已经是某个项目的了。打开这些东西的入口散在各处
+  // （搜索、回顾、助手、聊天、接力回本机、链接……），收在这一处而不是逐个入口去记。布局阶段改，不闪那一帧。
+  useLayoutEffect(() => {
+    if (botId && (taskId || remoteSelection || composer || notes)) setBotId(null);
+  }, [botId, composer, notes, remoteSelection, taskId]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -255,7 +261,7 @@ export function WorkspaceShell() {
   // 不是空白：正文只是详情面的一小块，没到手不该让整个任务看起来还没打开。
   const selectedFullTask = useTaskBody(selectedTask);
   const narrowPane = useNarrowPane(assistantOpen ? "assistant" : retroOpen ? "retro" : chatOpen && currentProject ? "chat" : composer && currentProject ? "composer"
-    : remoteSelection ? `remote:${remoteSelection.task.id}` : taskId ? `task:${taskId}` : null);
+    : remoteSelection ? `remote:${remoteSelection.task.id}` : taskId ? `task:${taskId}` : botId ? `bot:${botId}` : null);
   const { toContent } = narrowPane;
   const loadError = projectsError ?? tasksError;
   const homeRows = useMemo(
@@ -605,7 +611,7 @@ export function WorkspaceShell() {
     {notes && notesProject && <NotesPanel key={`${notes.projectId}:${notes.noteId ?? "list"}`} project={notesProject} initialNoteId={notes.noteId} onClose={() => setNotes(null)} onTask={(nextTaskId) => { const task = tasks.find((row) => row.id === nextTaskId); if (task) selectTask(task); else api.task(nextTaskId).then(selectTask).catch(() => notify("关联任务读取失败")); setNotes(null); }} onConvert={(draft) => openComposer(draft)} notify={notify} />}
     {deleteTarget && <DeleteTaskDialog task={deleteTarget} onClose={() => setDeleteTarget(null)} onDeleted={(ids) => { ids.forEach(deleteTask); setDeleteTarget(null); }} notify={notify} />}
     {handoffTarget && <HandoffDialog task={handoffTarget} onClose={() => setHandoffTarget(null)} onTaskUpdate={updateTask} onOpenRemote={selectRemoteTask} notify={notify} />}
-    {createDialog?.kind === "project" && <CreateProjectDialog projects={projects} reason={createDialog.reason} notify={notify} onClose={() => setCreateDialog(null)} onCreated={(created) => { const existing = projects.some(project => project.id === created.id); setProjects((current) => current.some(project => project.id === created.id) ? current : [...current, created]); setProjectId(created.id); setTaskId(null); setSettingsSection(null); setCreateDialog(null); notify(existing ? "已打开项目" : "项目已创建"); }} />}
+    {createDialog?.kind === "project" && <CreateProjectDialog projects={projects} reason={createDialog.reason} notify={notify} onClose={() => setCreateDialog(null)} onCreated={(created) => { const existing = projects.some(project => project.id === created.id); setProjects((current) => current.some(project => project.id === created.id) ? current : [...current, created]); setBotId(null); setScopeKind("project"); setProjectId(created.id); setTaskId(null); setSettingsSection(null); setCreateDialog(null); notify(existing ? "已打开项目" : "项目已创建"); }} />}
     {createDialog?.kind === "group" && currentProject && <CreateGroupDialog onClose={() => setCreateDialog(null)} onCreate={async (name, mode) => { try { const created = await api.createGroup({ projectId: currentProject.id, name, mode }); setGroups((current) => [...current, created]); setCreateDialog(null); notify("分组已创建"); } catch (error) { notify(error instanceof Error ? error.message : "分组创建失败"); } }} />}
     {createBotOpen && <CreateBotDialog notify={notify} onClose={() => setCreateBotOpen(false)} onCreated={(bot) => { upsertBot(bot); setCreateBotOpen(false); selectBot(bot.id); }} />}
     <WorkspaceToast toasts={toasts} onDismiss={dismissToast} onOpenSettings={openSettings} />
@@ -630,7 +636,7 @@ export function WorkspaceShell() {
 
   return (
     <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${spread.laidOut ? " is-spread" : ""}${chatOpen ? " is-chat" : ""}${assistantOpen ? " is-assistant" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-      <WorkspaceSidebar projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={fromRail(selectBot)} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
+      <WorkspaceSidebar projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
       <TaskContentShown.Provider value={narrowPane.pane !== "list"}><main className="workspace-main">
         {narrowPane.pane === "content" && <button type="button" className="workspace-narrow-back" onClick={narrowPane.showList}><CaretLeft size={14} weight="bold" aria-hidden="true" />列表</button>}
         {loadError && <div className="workspace-load-error">{loadError.message}</div>}

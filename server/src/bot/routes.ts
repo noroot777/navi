@@ -19,7 +19,7 @@ import { bots } from "../db/schema.js";
 import { actorOf, isAccountHolder, ownerIdOf, type Actor } from "../auth/context.js";
 import { deleteProjectCascade } from "../project-delete.js";
 import { BOTS_DIR } from "../paths.js";
-import { BotInputError, botView, createBot, updateBot } from "./store.js";
+import { BotInputError, botView, createBot, publishBotsChanged, updateBot } from "./store.js";
 import { botById, invalidateBotIndex, type BotRow } from "./registry.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
@@ -92,6 +92,7 @@ export function mountBotRoutes(api: Hono): void {
     }
     await db.delete(bots).where(eq(bots.id, row.id));
     await invalidateBotIndex();
+    publishBotsChanged(row);
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
     if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });
     return c.json({ deleted: true });
