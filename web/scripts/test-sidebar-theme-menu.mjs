@@ -5,13 +5,16 @@ import { animationsSettled } from "./wait-until.mjs";
 await runServerFixture("workspace-browser-fixture", async (page, fixtureUrl) => {
   await page.setViewportSize({ width: 1200, height: 820 });
   let projectKind = "non-git";
+  const asKind = health => ({ ...health, isRepo: projectKind === "git", branch: projectKind === "git" ? "main" : null });
   await page.route("**/api/projects", async route => {
     const response = await route.fetch();
     const projects = await response.json();
-    await route.fulfill({ response, json: projectKind === "empty" ? [] : projects.map(project => ({
-      ...project,
-      health: { ...project.health, isRepo: projectKind === "git", branch: projectKind === "git" ? "main" : null },
-    })) });
+    await route.fulfill({ response, json: projectKind === "empty" ? [] : projects.map(project => ({ ...project, health: asKind(project.health) })) });
+  });
+  // 清单到了之后页面还会单独读一次项目体检，按夹具里真实的（非 git）目录回来：不跟着改，git 那一档会被它盖掉。
+  await page.route("**/api/projects/*/health", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: asKind(await response.json()) });
   });
 
   const footer = page.locator(".workspace-sidebar-bottom");
@@ -44,7 +47,10 @@ await runServerFixture("workspace-browser-fixture", async (page, fixtureUrl) => 
     await page.goto(fixtureUrl);
     if (kind === "empty") await page.getByRole("heading", { name: "还没有可用项目" }).waitFor();
     else await page.locator(".task-composer-panel.is-home").waitFor();
-    assert.equal(await footer.locator(".workspace-git-context").count(), kind === "git" ? 1 : 0);
+    // 首页面板先于项目清单画出来：分支那一格要等清单到了才有，先等它再数。
+    const gitContext = footer.locator(".workspace-git-context");
+    if (kind === "git") await gitContext.waitFor();
+    assert.equal(await gitContext.count(), kind === "git" ? 1 : 0);
     for (const width of [220, 260, 320, 560]) {
       const separator = page.getByRole("separator", { name: "调整任务树宽度" });
       await separator.press("Home");
