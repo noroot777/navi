@@ -146,6 +146,8 @@ export function mountProjectRoutes(api: Hono): void {
       acceptGateBaseline: "branch",
       // 新项目一律不授权浏览器登录态 —— 授权必须是用户明确开的那一下。
       browserCdpDomains: [],
+      // 头像留空 = 默认（仓库图标，找不到画衬线首字母）。
+      avatar: null,
       createdAt: now(),
       ownerUserId: ownerIdOf(actor),
       botId: null,
@@ -226,6 +228,8 @@ export function mountProjectRoutes(api: Hono): void {
       acceptGateBaseline: "branch",
       // 新项目一律不授权浏览器登录态 —— 授权必须是用户明确开的那一下。
       browserCdpDomains: [],
+      // 头像留空 = 默认（仓库图标，找不到画衬线首字母）。
+      avatar: null,
       createdAt: now(),
       ownerUserId: ownerIdOf(actor),
       botId: null,
