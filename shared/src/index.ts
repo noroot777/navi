@@ -187,6 +187,7 @@ export type {
 // summarizeArchiveCleanup 是运行时函数,**不能**从这里转发(见 server/CLAUDE.md):
 // 两端都走子路径 `@navi/shared/project` 拿它。
 export type { ProjectCommandConfig, ProjectCommandsConfig, ProjectServiceConfig } from "./project-commands.ts";
+export type { ProjectAvatar, ProjectRepoIcon } from "./project-avatar.ts";
 
 export interface NoteTaskLink {
   taskId: string;

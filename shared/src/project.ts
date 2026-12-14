@@ -8,6 +8,7 @@ import type { AcceptClean } from "./workflow.ts";
 import type { ProjectPreviewConfig } from "./preview.ts";
 import type { ProjectCommandsConfig } from "./project-commands.ts";
 import type { AcceptGateBaseline } from "./accept-gate.ts";
+import type { ProjectAvatar, ProjectRepoIcon } from "./project-avatar.ts";
 
 export interface Project {
   id: string;
@@ -78,6 +79,10 @@ export interface ProjectHealth {
 export interface ProjectView extends Project {
   health: ProjectHealth;
   myRole: ProjectRole;
+  /** 头像（列里 null / 认不出的读成默认「仓库图标」，见 project-avatar.ts）。 */
+  avatar: ProjectAvatar;
+  /** 仓库里找到的图标；没找到、目录不在是 null。现找的，不落库。 */
+  repoIcon: ProjectRepoIcon | null;
 }
 
 // ── 任务留在磁盘上的工作区(worktree 目录 + navi/<id8> 分支) ──────────────

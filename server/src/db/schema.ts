@@ -1,6 +1,7 @@
 import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { ProjectPreviewConfig } from "@navi/shared/preview";
 import type { ProjectCommandsConfig } from "@navi/shared/project-commands";
+import type { ProjectAvatar } from "@navi/shared/project-avatar";
 import type { TaskWaitOwnership } from "./schema-task-wait.js";
 
 // JSON columns are stored as text and parsed in the repository layer.
@@ -46,6 +47,9 @@ export const projects = sqliteTable("projects", {
   // 建这个项目的人(多人模式)。null = 自用模式建的、或转换前的存量项目。
   // 创建者自动是项目管理员,但成员关系的真源是 project_members —— 这一列只记出身。
   ownerUserId: text("owner_user_id"),
+  // 头像（JSON）。null = 默认「仓库图标，找不到画衬线首字母」。读侧一律过 normalizeProjectAvatar：
+  // 列能被手改，认不出的值退回默认，不让一条坏值把项目列表画不出来（shared/src/project-avatar.ts）。
+  avatar: text("avatar", { mode: "json" }).$type<ProjectAvatar>(),
   // 非空 = 这是某个 Bot 背后的隐藏项目（server/src/bot/），不进任何项目列表、任务模式、搜索、回顾。
   botId: text("bot_id"),
   createdAt: text("created_at").notNull(),

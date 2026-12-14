@@ -14,6 +14,8 @@ import type { Actor } from "./auth/context.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
 import { projectPathRejection } from "./auth/path-scope.js";
 import { seedProjectOwner } from "./auth/visibility.js";
+import { findRepoIcon } from "./project-avatar.js";
+import { normalizeProjectAvatar } from "@navi/shared/project-avatar";
 
 // 「从 Git 检出一个新项目」。项目那侧只有两条路会替用户动磁盘：这一条，和 POST /projects
 // 显式带 `createDir` 时那一条（它只是 mkdir，见 project-dir.ts）。剩下的入口
@@ -194,7 +196,7 @@ export async function cloneProject(input: CloneProjectInput, actor?: Actor): Pro
     catch { /* 项目照常返回；设置页里还能再配 */ }
   }
   // 克隆的人就是建的人,`seedProjectOwner` 刚把他登记成项目管理员。
-  return { ...row, browserCdpDomains: [], health: projectHealthLight(row.repoPath), myRole: "admin" };
+  return { ...row, browserCdpDomains: [], avatar: normalizeProjectAvatar(null), repoIcon: findRepoIcon(row.repoPath), health: projectHealthLight(row.repoPath), myRole: "admin" };
 }
 
 export function mountProjectCloneRoutes(api: Hono): void {

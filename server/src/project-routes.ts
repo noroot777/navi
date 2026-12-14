@@ -40,12 +40,15 @@ import {
 } from "./auth/visibility.js";
 import { settingsForActor } from "./auth/personal-settings.js";
 import { orderProjects } from "./project-order.js";
+import { findRepoIcon, mountProjectAvatarRoutes, ProjectAvatarError, projectAvatarInput } from "./project-avatar.js";
+import { normalizeProjectAvatar } from "@navi/shared/project-avatar";
 
 // 项目这张表自己的 CRUD 与体检端点。从 routes.ts 搬出来:那份文件是各模块 mount 的总表
 // 加上零散端点,项目这一段已经长到能自成一块了(建项目、按路径找回、删项目的级联、路径
 // 体检、分支列表)。「从 Git 检出」那条更重的路另住 project-clone.ts。
 
 export function mountProjectRoutes(api: Hono): void {
+  mountProjectAvatarRoutes(api);
   api.get("/projects/:id/preview/detect", async (c) => {
     const pid = c.req.param("id");
     try {
@@ -84,6 +87,8 @@ export function mountProjectRoutes(api: Hono): void {
     // 宁可少放行一个站点,也不让一条坏数据把别的站点带成「已授权」。
     browserCdpDomains: normalizeBrowserCdpDomains(r.browserCdpDomains),
     acceptGateBaseline: normalizeAcceptGateBaseline(r.acceptGateBaseline),
+    avatar: normalizeProjectAvatar(r.avatar),
+    repoIcon: findRepoIcon(r.repoPath),
     health: projectHealthLight(r.repoPath),
     myRole,
   });
@@ -358,6 +363,14 @@ export function mountProjectRoutes(api: Hono): void {
         return c.json({ error: "browserCdpDomains 必须是字符串数组、逗号分隔的字符串或 null" }, 400);
       }
       patch.browserCdpDomains = normalizeBrowserCdpDomains(b.browserCdpDomains);
+    }
+    // 头像：null = 回到默认（仓库图标）。上传的图要真在、是这个人读得到的那一张（project-avatar.ts）。
+    if ((b as { avatar?: unknown }).avatar !== undefined) {
+      try { patch.avatar = await projectAvatarInput(actor, (b as { avatar?: unknown }).avatar); }
+      catch (error) {
+        if (error instanceof ProjectAvatarError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
     }
     if (Object.keys(patch).length) await db.update(projects).set(patch).where(eq(projects.id, pid));
     // 比这一下晚到的确认已经写过了就不写：回给设置页的是库里实际的值。

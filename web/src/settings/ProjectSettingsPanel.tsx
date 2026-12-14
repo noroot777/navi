@@ -9,6 +9,7 @@ import { ProjectGitSettings } from "./ProjectGitSettings.tsx";
 import { ProjectPreviewSettings } from "./ProjectPreviewSettings.tsx";
 import { ProjectCommandsSettings } from "./ProjectCommandsSettings.tsx";
 import { ProjectBrowserAccessSettings } from "./ProjectBrowserAccessSettings.tsx";
+import { ProjectAvatarSettings } from "./ProjectAvatarSettings.tsx";
 import { AcceptGateBaselineChoice } from "../review/AcceptGateBaselineChoice.tsx";
 import { ACCEPT_GATE_BASELINE_LABELS, acceptGateBaselineEffect, normalizeAcceptGateBaseline,
   type AcceptGateBaseline } from "@navi/shared/accept-gate";
@@ -133,6 +134,7 @@ export function ProjectSettingsPanel({ project, onUpdated, stale = false, onDele
           </div></div>
         </div></section>
       )}
+      <ProjectAvatarSettings key={`avatar-${project.id}`} project={project} onUpdated={onUpdated} notify={notify} canManage={canManage} />
       <section className="settings-section"><h2>基本信息</h2><div className="settings-card">
         <label className="settings-field"><span>项目名称</span><input value={name} readOnly={!canManage} onChange={(event) => setName(event.target.value)} /></label>
         <label className="settings-field"><span>工作目录</span><span className="path-field"><input className="mono" value={repoPath} readOnly={!canManage} onChange={(event) => setRepoPath(event.target.value)} />{canManage && <DirectoryPickerButton startIn={repoPath} onPick={setRepoPath} disabled={busy} notify={notify} />}</span></label>

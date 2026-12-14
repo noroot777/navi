@@ -1,0 +1,138 @@
+/* 项目设置「头像」一节（ProjectAvatarSettings.tsx）。 */
+
+.project-avatar-settings {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.project-avatar-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.project-avatar-kinds > button {
+  display: flex;
+  width: 76px;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  padding: 8px 0 6px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+
+.project-avatar-kinds > button:hover { background: var(--raised); }
+.project-avatar-kinds > button.is-on { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+
+.project-avatar-upload-glyph {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1.25px color-mix(in oklab, var(--ink) 18%, transparent);
+}
+
+.project-avatar-body {
+  display: flex;
+  min-height: 60px;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.project-avatar-row,
+.project-avatar-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.project-avatar-label {
+  width: 44px;
+  color: var(--faint);
+  font-size: var(--t-xs);
+}
+
+.project-avatar-option {
+  display: grid;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  padding: 3px;
+}
+
+.project-avatar-option:hover { background: var(--raised); }
+.project-avatar-option.is-on { box-shadow: inset 0 0 0 1.5px var(--ink); }
+
+.project-avatar-swatch {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tone);
+  padding: 0;
+}
+
+.project-avatar-swatch.is-on { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px var(--ink); }
+
+.project-avatar-input {
+  width: 72px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--raised);
+  padding: 0 10px;
+  color: var(--ink);
+  font: inherit;
+}
+
+.project-avatar-input--wide { width: 280px; }
+
+.project-avatar-chip {
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--raised);
+  padding: 0 10px;
+  color: var(--muted);
+}
+
+.project-avatar-chip:hover { color: var(--ink); }
+
+.project-avatar-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.project-avatar-drop {
+  display: flex;
+  height: 104px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1.5px dashed color-mix(in oklab, var(--ink) 22%, transparent);
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.project-avatar-drop small { color: var(--faint); font-size: var(--t-xs); }
+.project-avatar-drop:hover:not(:disabled) { color: var(--ink); }
+
+.project-avatar-settings:disabled .project-avatar-kinds > button,
+.project-avatar-settings:disabled .project-avatar-option { cursor: default; }

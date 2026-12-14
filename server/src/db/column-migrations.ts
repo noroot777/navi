@@ -450,4 +450,6 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE schedules ADD COLUMN message TEXT",
   // 配置代次(见 db/schema-schedules.ts 同名列)。存量行 0。
   "ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
+  // 项目头像(见 db/schema.ts 同名列)。存量行 NULL = 默认「仓库图标，找不到画衬线首字母」。
+  "ALTER TABLE projects ADD COLUMN avatar TEXT",
 ];

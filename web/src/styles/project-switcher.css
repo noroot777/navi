@@ -1,12 +1,15 @@
-/* 项目头像：项目色的圆角方块，写项目名首字母。原来住在侧栏顶上那颗项目切换下拉里（下拉已经让位给最左的窄栏），
-   尺寸 / 色调这几个 class 一起留在这里：窄栏、侧栏顶行、任务模式的项目分组头、项目空态引用的都是同一份画法。
-   带字的方块是浅色底 + 同色字：饱和色块配白字，十几个摞在一起整片都是色块，太满。只有不写字的小圆点用实色。 */
+/* 项目头像（workspace/ProjectAvatar.tsx，样式备选见样机 docs/demos/bot-sidebar/v5）：圆角方块里画字、图标、emoji、
+   图案或图片。原来住在侧栏顶上那颗项目切换下拉里（下拉已经让位给最左的窄栏），尺寸 / 色调 / 样子几组 class 都留在这里：
+   窄栏、侧栏顶行、任务模式的项目分组头、项目空态引用的都是同一份画法。
+   带颜色的那几样是浅底 + 同色字：饱和色块配白字，十几个摞在一起整片都是色块，太满。只有不写字的小圆点用实色。 */
 
 .workspace-project-avatar {
   --tone: var(--accent);
   --tone-bg: color-mix(in oklab, var(--tone) 14%, var(--panel));
   --tone-ink: var(--tone);
+  --ring: color-mix(in oklab, var(--tone) 16%, transparent);
   display: grid;
+  overflow: hidden;
   width: 18px;
   height: 18px;
   flex: 0 0 18px;
@@ -16,12 +19,23 @@
   color: var(--tone-ink);
   font-size: var(--t-xs);
   font-weight: var(--w-medium);
+  line-height: 1;
 }
 
 :root[data-theme="dark"] .workspace-project-avatar {
   --tone-bg: color-mix(in oklab, var(--tone) 22%, var(--panel));
   --tone-ink: color-mix(in oklab, var(--tone) 60%, white);
 }
+
+.workspace-project-avatar--tone-0 { --tone: var(--accent); }
+.workspace-project-avatar--tone-1 { --tone: #168466; }
+.workspace-project-avatar--tone-2 { --tone: #b16b28; }
+.workspace-project-avatar--tone-3 { --tone: #8250b6; }
+.workspace-project-avatar--tone-4 { --tone: #3078a8; }
+.workspace-project-avatar--tone-5 { --tone: #a84b68; }
+.workspace-project-avatar--tone-6 { --tone: #6b6f76; }
+
+/* ── 尺寸 ── */
 
 /* 一颗项目色的小圆点，不写首字母。给「说一句就够、不能抢戏」的地方用（任务模式里的
    项目分组头）—— 那种一行高的弱化标题上，带字母的方块太重。 */
@@ -33,13 +47,19 @@
   background: var(--tone);
 }
 
-/* 窄栏文件夹里叠着的小方块：只留项目色，认个大概。 */
+/* 窄栏文件夹里叠着的小方块：字和图标只留项目色，图片、图案、emoji 照画，认个大概。 */
 .workspace-project-avatar--mini {
   width: 12px;
   height: 12px;
   flex-basis: 12px;
   border-radius: 4px;
+  font-size: 8px;
+}
+
+.workspace-project-avatar--mini:is(.workspace-project-avatar--tint, .workspace-project-avatar--outline,
+  .workspace-project-avatar--serif, .workspace-project-avatar--mono) {
   background: color-mix(in oklab, var(--tone) 34%, var(--panel));
+  box-shadow: none;
 }
 
 .workspace-project-avatar--small {
@@ -58,11 +78,78 @@
   font-size: 12px;
 }
 
-.workspace-project-avatar--tone-1 { --tone: #168466; }
-.workspace-project-avatar--tone-2 { --tone: #b16b28; }
-.workspace-project-avatar--tone-3 { --tone: #8250b6; }
-.workspace-project-avatar--tone-4 { --tone: #3078a8; }
-.workspace-project-avatar--tone-5 { --tone: #a84b68; }
+/* 窄栏里的项目：跟 Bot 头像同大，不加高光和投影。 */
+.workspace-project-avatar--rail {
+  width: 34px;
+  height: 34px;
+  flex-basis: 34px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.workspace-project-avatar.is-two { font-size: 8.5px; letter-spacing: -0.02em; }
+.workspace-project-avatar--large.is-two { font-size: 11px; }
+.workspace-project-avatar--rail.is-two { font-size: 12.5px; }
+
+/* ── 样子 ── */
+
+/* 浅底同色：一圈很淡的同色描边收住边缘（小号不要，描边会吃掉一半底色）。 */
+.workspace-project-avatar--rail.workspace-project-avatar--tint,
+.workspace-project-avatar--large.workspace-project-avatar--tint { box-shadow: inset 0 0 0 1px var(--ring); }
+
+/* 线框：不铺底色，只有一圈细边和墨色字。 */
+.workspace-project-avatar--outline {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.25px color-mix(in oklab, var(--ink) 28%, transparent);
+}
+
+/* 衬线：白底墨色斜体，像杂志的花押字。也是仓库里找不到图标时的默认。 */
+.workspace-project-avatar--serif {
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-family: "New York", "Iowan Old Style", "Songti SC", Georgia, serif;
+  font-size: 12px;
+  font-style: italic;
+  letter-spacing: 0;
+}
+
+.workspace-project-avatar--serif.workspace-project-avatar--large { font-size: 18px; }
+.workspace-project-avatar--serif.workspace-project-avatar--rail { font-size: 20px; }
+.workspace-project-avatar--serif.is-two { font-size: 9px; }
+.workspace-project-avatar--serif.is-two.workspace-project-avatar--large { font-size: 13px; }
+.workspace-project-avatar--serif.is-two.workspace-project-avatar--rail { font-size: 15px; }
+
+/* 单色图标：白底灰图标，最安静的一种。 */
+.workspace-project-avatar--mono {
+  background: var(--panel);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.workspace-project-avatar--emoji {
+  background: color-mix(in oklab, var(--panel) 60%, var(--chrome));
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 11px;
+}
+
+.workspace-project-avatar--emoji.workspace-project-avatar--large { font-size: 18px; }
+.workspace-project-avatar--emoji.workspace-project-avatar--rail { font-size: 20px; }
+
+/* 图案铺满整格；像素那一种是项目色画在浅底上（currentColor）。 */
+.workspace-project-avatar--pattern { box-shadow: none; }
+
+.workspace-project-avatar--pattern > svg,
+.workspace-project-avatar--image > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 图片：透明底的图标落在白底上，满幅的图盖住它。 */
+.workspace-project-avatar--image { background: var(--panel); }
+.workspace-project-avatar--image > img { object-fit: cover; }
 
 /* 「任务模式」不是某个项目，所以不给它分配某个项目色——用中性底色 + 清单图标，
    一眼就和下面那排彩色首字母区分开。 */
@@ -70,15 +157,4 @@
   background: var(--raised);
   color: var(--muted);
   box-shadow: inset 0 0 0 1px var(--line);
-}
-
-/* 窄栏里的项目：跟 Bot 头像同大，一圈很淡的同色描边收住边缘，不加高光和投影。 */
-.workspace-project-avatar--rail {
-  width: 34px;
-  height: 34px;
-  flex-basis: 34px;
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 16%, transparent);
-  font-size: 14px;
-  font-weight: var(--w-medium);
 }
