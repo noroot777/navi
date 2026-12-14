@@ -45,11 +45,13 @@ export const botMemoryChanges = sqliteTable("bot_memory_changes", {
   undoneBy: text("undone_by"),
 });
 
-// Bot 最近一次被注入整本时，本子是哪一版（bot_memory_changes 的 rowid）。Bot 改、删时据此认「它看到之后有没有
-// 别人动过这条」（bot/memory-remember.ts）。每个 Bot 一行，每轮注入时覆盖。
+// Bot 最近一次被注入整本时，本子是哪一版（bot_memory_changes 的 rowid），以及是哪一轮（回合凭证）看到的。Bot 改、删时
+// 据此认「它看到之后有没有别人动过这条」（bot/memory-remember.ts）；凭证对不上 = 不是这一轮看到的，不能借来用。
+// 每个 Bot 一行，每轮注入时覆盖。
 export const botMemorySeen = sqliteTable("bot_memory_seen", {
   botId: text("bot_id").primaryKey(),
   revision: integer("revision").notNull(),
+  turnToken: text("turn_token"),
 });
 
 export async function ensureBotMemorySchema(client: Client): Promise<void> {
@@ -66,8 +68,13 @@ export async function ensureBotMemorySchema(client: Client): Promise<void> {
       reason TEXT, entries TEXT NOT NULL, undo_of TEXT, undone_by TEXT
     );
     CREATE INDEX IF NOT EXISTS bot_memory_changes_bot ON bot_memory_changes(bot_id, at);
-    CREATE TABLE IF NOT EXISTS bot_memory_seen (bot_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS bot_memory_seen (bot_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, turn_token TEXT);
   `);
+  try {
+    await client.execute("ALTER TABLE bot_memory_seen ADD COLUMN turn_token TEXT");
+  } catch {
+    /* column already exists */
+  }
   // head 出现之前建的表：加列并按历史重建版本关系（bot-memory-heads.ts），同一笔事务。
   await addMemoryHeads(client);
 }

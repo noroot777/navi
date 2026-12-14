@@ -17,6 +17,7 @@
 // 别人的凭证、普通任务一律当不存在（404）。
 import type { Context, Hono } from "hono";
 import { actorOf, type Actor } from "../auth/context.js";
+import { NAVI_HEADERS, requestHeader } from "../request-headers.js";
 import type { BotRow } from "./registry.js";
 import { botOfActor } from "./registry.js";
 import { remember } from "./memory-remember.js";
@@ -101,7 +102,7 @@ export function mountBotMemoryRoutes(api: Hono, ownBot: OwnBot): void {
     const bot = await asOwnBot(c);
     if (!bot) return c.json({ error: "只有 Bot 自己的对话有记忆" }, 404);
     try {
-      return c.json(await remember(bot, await bodyOf(c)));
+      return c.json(await remember(bot, await bodyOf(c), requestHeader(c, NAVI_HEADERS.turnToken)?.trim() || null));
     } catch (error) {
       return failed(c, error);
     }

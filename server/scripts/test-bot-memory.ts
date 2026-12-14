@@ -51,6 +51,8 @@ const tidy = await import("../src/bot/memory-tidy.js");
 const { configureMemoryModel } = await import("../src/bot/memory-model.js");
 const { checkedMemoryText, commit } = await import("../src/bot/memory-store.js");
 const { currentTurnSource } = await import("../src/bot/memory-source.js");
+const { remember: rememberIn } = await import("../src/bot/memory-remember.js");
+const { markSeen } = await import("../src/bot/memory-store.js");
 const { runToollessCli } = await import("../src/toolless-cli.js");
 const { api } = await import("../src/routes.js");
 
@@ -144,12 +146,16 @@ assert.equal(created.status, 201, created.text);
 const botId = String(created.body.id);
 const botTask = String(created.body.taskId);
 const bot = (await botById(botId))!;
-const asBot = { "x-navi-source-task-id": botTask, "x-navi-turn-token": "tok-bot" };
+// Bot 每一轮一个回合凭证（openTurn 换）：请求带的是发请求那一轮的。
+const asBot: Record<string, string> = { "x-navi-source-task-id": botTask, "x-navi-turn-token": "tok-bot" };
 const asTaskA = { "x-navi-source-task-id": "t-a", "x-navi-turn-token": "tok-a" };
 await db.update(tasks).set({ status: "running", activeTurnToken: "tok-bot" }).where(eq(tasks.id, botTask));
 
-/** Bot 的对话开一轮：一条在跑的会话 + 转录里这一轮开头那句话（带记录身份）+ 这一轮里后来写下的 `later`；整本照常注入。 */
+/** Bot 的对话开一轮：新的回合凭证、一条在跑的会话 + 转录里这一轮开头那句话（带记录身份）+ 这一轮里后来写下的 `later`；整本照常注入。 */
+let turns_ = 0;
 const openTurn = async (sessionId: string, turnStartedAt: string, said: string, seq: number, later: string[] = []) => {
+  asBot["x-navi-turn-token"] = `tok-bot-${++turns_}`;
+  await db.update(tasks).set({ status: "running", activeTurnToken: asBot["x-navi-turn-token"] }).where(eq(tasks.id, botTask));
   const dir = join(RUNS_DIR, botTask);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${sessionId}.md`), [
@@ -163,7 +169,7 @@ const openTurn = async (sessionId: string, turnStartedAt: string, said: string, 
     id: sessionId, taskId: botTask, role: "single", agentType: "claude", executor: "claude", cwd: bot.homeDir,
     startedAt: turnStartedAt, turnStartedAt,
   } as never).onConflictDoUpdate({ target: sessions.id, set: { turnStartedAt, endedAt: null } });
-  await botTurnFrame(bot, "claude", false);
+  await botTurnFrame(bot, "claude", false, asBot["x-navi-turn-token"]!);
 };
 const T1 = "2026-12-14T08:00:00.000Z";
 await openTurn("s-1", T1, "以后回答都简短一点，我不爱看长篇", 7);
@@ -426,12 +432,47 @@ assert.equal((await remember({ action: "edit", no: ownEdit.body.change.entries[0
 const acked = await remember({ action: "delete", no: cityRow.no, was: "用户已搬到北京" });
 assert.equal(acked.status, 200, `看过最新的再删：${acked.text}`);
 assert.equal((await userDelete(botId, ownEdit.body.change.entries[0].memoryId)).status, 200);
+
+// 跨回合：上一轮已经进来、还没落库的改 / 删 / 增，回合停了又开了新一轮之后再落库 —— 一律不做，新一轮看到的那一版
+// 也不能借给它用（带上 was 也不行：那是旧一轮的判断）。
+const moved2 = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "用户住在深圳" });
+const shenzhen = moved2.body.change.entries[0];
+await openTurn("s-1", "2026-12-14T09:50:00.000Z", "我又搬家了", 40);
+const oldToken = asBot["x-navi-turn-token"]!;
+assert.equal((await userPatch(botId, shenzhen.memoryId, "用户住在广州")).status, 200);
+await openTurn("s-1", "2026-12-14T09:55:00.000Z", "新的一轮", 44);
+for (const late of [{ action: "delete", no: shenzhen.no }, { action: "edit", no: shenzhen.no, text: "用户住在上海" }, { action: "delete", no: shenzhen.no, was: "用户住在广州" }]) {
+  const refused = await rememberIn(bot, late, oldToken).then(() => null, (error: Error) => error);
+  assert.match(String(refused?.message), /那一轮已经结束/, `旧一轮的 ${JSON.stringify(late)} 不能落库`);
+}
+assert.equal((await call(`/api/bots/${botId}/memory`)).body.items.find((item: any) => item.id === shenzhen.memoryId).text, "用户住在广州", "新内容没被旧请求动");
+// 已读记录也认回合：这一轮注入之后用户又改了，那一行被别的回合覆盖，这一轮不能拿别人的「看过」当自己的。
+assert.equal((await userPatch(botId, shenzhen.memoryId, "用户住在成都")).status, 200);
+await markSeen(botId, "tok-someone-else", Number.MAX_SAFE_INTEGER);
+const borrowed = await remember({ action: "delete", no: shenzhen.no });
+assert.equal(borrowed.status, 409, `别的回合的已读记录不算数：${borrowed.text}`);
+assert.equal(borrowed.body.current.text, "用户住在成都");
+// 还在等模型的新增，回合换了以后也不落库。
+let releaseAdd!: () => void;
+const addGate = new Promise<void>((resolve) => { releaseAdd = resolve; });
+const askedBefore = similarPrompts.length;
+similarModel = async () => { await addGate; return '{"nos":[]}'; };
+const lateAdd = remember({ action: "add", text: "用户周末去游泳" });
+while (similarPrompts.length === askedBefore) await new Promise((resolve) => setTimeout(resolve, 5));
+await openTurn("s-1", "2026-12-14T09:58:00.000Z", "再开一轮", 48);
+releaseAdd();
+const lateAdded = await lateAdd;
+assert.equal(lateAdded.status, 409, lateAdded.text);
+assert.match(String(lateAdded.body.error), /那一轮已经结束/);
+similarModel = async () => '{"nos":[]}';
+assert.ok(!(await call(`/api/bots/${botId}/memory`)).body.items.some((item: any) => item.text === "用户周末去游泳"));
+assert.equal((await userDelete(botId, shenzhen.memoryId)).status, 200);
 await openTurn("s-1", T2, "其实我讨厌界面上堆说明文字", 12);
-console.log("PASS ⑤ 用户手动增、改、删（带版本）；Bot 改、删按它看到的那一版");
+console.log("PASS ⑤ 用户手动增、改、删（带版本）；Bot 改、删按它这一轮看到的那一版，回合换了旧请求不落库");
 
 // ── ⑦ 注入（放在填满之前，看得清） ───────────────────────────────────────
-const fresh = await botTurnFrame(bot, "claude", true);
-const resumed = await botTurnFrame(bot, "claude", false);
+const fresh = await botTurnFrame(bot, "claude", true, asBot["x-navi-turn-token"]!);
+const resumed = await botTurnFrame(bot, "claude", false, asBot["x-navi-turn-token"]!);
 assert.match(fresh.brief, /【能做什么】[\s\S]*remember 工具[\s\S]*不记工作状态/, "新上下文讲规矩");
 for (const frame of [fresh, resumed]) {
   assert.match(frame.brief, /【记忆】2\/40 条[^\n]*\n#1 用户喜欢简短的回答\n#2 用户偏好先说结论\n/, "整本每轮都带，按编号排");

@@ -260,7 +260,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(turnFollowUpFrom({ status: "done" }, { ...turn, execution: true }), null, "普通任务不受影响");
   assert.equal(turnFollowUpFrom({ status: "paused", conversation: true }, turn), null, "检查点上的不算");
 
-  const fresh = await botTurnFrame((await botById(bot.id))!, "claude", true);
+  const fresh = await botTurnFrame((await botById(bot.id))!, "claude", true, "tok-frame");
   assert.equal(fresh.confine.writeRoot, bot.homeDir);
   assert.deepEqual(fresh.confine.protectedPaths, [repoA], "看得见的项目拒写");
   for (const path of [repoB, DATA_DIR, RUNS_DIR, UPLOADS_DIR, BOTS_DIR, homedir(), join(homedir(), ".claude"), join(homedir(), ".codex")]) {
@@ -270,8 +270,9 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(fresh.confine.hiddenPaths.includes(bot.homeDir), false);
   assert.ok(fresh.brief.includes("小助手") && fresh.brief.includes("说话简短。") && fresh.brief.includes(bot.homeDir), fresh.brief);
   assert.ok(fresh.completion.includes("不需要调用 complete_task"));
-  assert.equal((await botTurnFrame((await botById(bot.id))!, "codex", false)).brief, "", "续上的会话不再重发开场");
-  await assert.rejects(botTurnFrame((await botById(bot.id))!, "gemini", true), new RegExp(BOT_AGENT_REFUSAL.slice(0, 10)));
+  const resumedBrief = (await botTurnFrame((await botById(bot.id))!, "codex", false, "tok-frame")).brief;
+  assert.ok(resumedBrief.startsWith("【记忆】") && !resumedBrief.includes("说话简短。"), `续上的会话不再重发开场，只带整本记忆：${resumedBrief}`);
+  await assert.rejects(botTurnFrame((await botById(bot.id))!, "gemini", true, "tok-frame"), new RegExp(BOT_AGENT_REFUSAL.slice(0, 10)));
 
   // 读是白名单：拒读区里开口，开口里再拒；更具体的说了算，同一路径既拒又开按开。重叠的几种都在这里。
   const box = {

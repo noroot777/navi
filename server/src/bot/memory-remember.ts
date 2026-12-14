@@ -6,8 +6,9 @@
 // 「查过了」要对落库那一刻的本子成立：近义那一路要等模型，等的时候用户、整理、撤销都可能改了本子。所以核对时记下
 // 本子的版本，落库时版本变了就按新的一版重查（commit 的 `basedOn`）；近义核对没跑成也不当作「没有相近的」，这次不记。
 // `unrelatedTo` 只对退回去给它看过的那句话算数：编号还是那个、话已经被改成别的，就得重新表态。
-// 改写、删除同理：编号只说明是同一条，不说明还是它看到的那句话。它看到整本（memory-prompt.ts 注入时记下版本）之后
-// 被别人动过的那条，退回现在的样子；它看过、还要改 / 删，就带上 `was`（现在那句话）再来，对得上才做。
+// 改写、删除同理：编号只说明是同一条，不说明还是它看到的那句话。它这一轮看到整本（memory-prompt.ts 注入时按回合凭证
+// 记下版本）之后被别人动过的那条，退回现在的样子；它看过、还要改 / 删，就带上 `was`（现在那句话）再来，对得上才做。
+// 三种写都带着请求那一轮的凭证落库：回合停了、换了，旧请求一律不做（memory-store.ts commit）。
 // 每次改动都记下引起它的那句对话（memory-source.ts），回复下面那行「记住了 N 条」按它算。
 import { BOT_MEMORY_LIMIT, normalizeMemoryText, type BotMemoryChangeView, type BotMemorySource } from "@navi/shared/bot-memory";
 import type { BotRow } from "./registry.js";
@@ -68,7 +69,7 @@ function refuseSameOrFull(active: MemoryRow[], text: string): void {
 }
 
 /** 对着哪一版本子查的近义，就只许落在那一版上；落库时本子变了，按新的一版从头再查。 */
-async function addChecked(bot: BotRow, text: string, unrelated: Set<number>, source: Awaited<ReturnType<typeof currentTurnSource>>): Promise<BotMemoryChangeView> {
+async function addChecked(bot: BotRow, text: string, unrelated: Set<number>, turn: BotTurn): Promise<BotMemoryChangeView> {
   for (let attempt = 0; attempt < ADD_ATTEMPTS; attempt += 1) {
     const { rows: snapshot, revision } = await bookSnapshot(bot.id);
     refuseSameOrFull(snapshot, text);
@@ -77,7 +78,7 @@ async function addChecked(bot: BotRow, text: string, unrelated: Set<number>, sou
       .filter((row) => !(unrelated.has(row.no) && seen?.get(row.no) === row.text));
     if (similar.length) remember409(bot, text, similar);
     try {
-      return await commit(bot, { op: "add", actor: "bot", source, basedOn: revision }, () => [{ text, status: "active" }]);
+      return await commit(bot, { op: "add", actor: "bot", ...turn, basedOn: revision }, () => [{ text, status: "active" }]);
     } catch (error) {
       if (!(error instanceof BookMovedError)) throw error;
     }
@@ -86,42 +87,47 @@ async function addChecked(bot: BotRow, text: string, unrelated: Set<number>, sou
 }
 
 /** Bot 要改、删的这条，还是不是它看到的那句话（见文件头）。 */
-async function stillAsSeen(bot: BotRow, row: MemoryRow, was: unknown, source: BotMemorySource | null, transaction: Transaction): Promise<void> {
+async function stillAsSeen(bot: BotRow, row: MemoryRow, was: unknown, turn: BotTurn, transaction: Transaction): Promise<void> {
   const again = `看过之后还要改 / 删，就带上 was: ${JSON.stringify(row.text)} 再调一次。`;
   if (was !== undefined && was !== null) {
     if (typeof was !== "string" || normalizeMemoryText(was) !== row.text) throw movedOn(row, `没做：#${row.no} 现在是「${row.text}」，不是 was 里那句。${again}`);
     return;
   }
-  if (await changedSinceSeen(transaction, bot.id, row.id, source)) {
+  if (await changedSinceSeen(transaction, bot.id, row.id, turn.source, turn.turnToken)) {
     throw movedOn(row, `没做：#${row.no} 在你看到之后被改过，现在是「${row.text}」。${again}`);
   }
 }
 
-export async function remember(bot: BotRow, input: unknown): Promise<RememberResult> {
+/** 发这次「记住」的那一轮：回合凭证（落库时核对它还是正在跑的那一轮）和引起它的那句对话。 */
+type BotTurn = { source: BotMemorySource | null; turnToken: string | null };
+
+/** `turnToken` = 请求带来的回合凭证（入口鉴权认过的那一个）。 */
+export async function remember(bot: BotRow, input: unknown, turnToken: string | null): Promise<RememberResult> {
   const body = (input ?? {}) as Record<string, unknown>;
-  const source = await currentTurnSource(bot.taskId);
+  const turn: BotTurn = { source: await currentTurnSource(bot.taskId), turnToken };
   let change: BotMemoryChangeView;
   let message: string;
   if (body.action === "add") {
     const text = await checkedMemoryText(body.text);
     const unrelated = new Set(Array.isArray(body.unrelatedTo) ? body.unrelatedTo.filter((no) => Number.isInteger(no)) as number[] : []);
-    change = await addChecked(bot, text, unrelated, source);
+    change = await addChecked(bot, text, unrelated, turn);
     message = `记下了 #${change.entries[0]!.no}。`;
   } else if (body.action === "edit") {
     const no = noOf(body.no);
     const text = await checkedMemoryText(body.text);
-    change = await commit(bot, { op: "edit", actor: "bot", source }, async (rows, transaction) => {
+    change = await commit(bot, { op: "edit", actor: "bot", ...turn }, async (rows, transaction) => {
       const row = liveByNo(rows, no);
-      await stillAsSeen(bot, row, body.was, source, transaction);
+      await stillAsSeen(bot, row, body.was, turn, transaction);
       if (row.text === text) throw new BotMemoryError(`#${no} 已经是这句话了。`);
       return [{ memoryId: row.id, text, status: "active" }];
     });
     message = `改好了 #${no}。`;
   } else if (body.action === "delete") {
     const no = noOf(body.no);
-    change = await commit(bot, { op: "delete", actor: "bot", source, reason: typeof body.reason === "string" ? body.reason.slice(0, 200) : null }, async (rows, transaction) => {
+    const reason = typeof body.reason === "string" ? body.reason.slice(0, 200) : null;
+    change = await commit(bot, { op: "delete", actor: "bot", ...turn, reason }, async (rows, transaction) => {
       const row = liveByNo(rows, no);
-      await stillAsSeen(bot, row, body.was, source, transaction);
+      await stillAsSeen(bot, row, body.was, turn, transaction);
       return [{ memoryId: row.id, text: row.text, status: "archived" }];
     });
     message = `删掉了 #${no}（进了归档，用户可以找回）。`;

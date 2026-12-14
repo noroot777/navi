@@ -28,12 +28,15 @@ export async function botConversation(taskId: string): Promise<BotRow | null> {
   return botOfTask(taskId);
 }
 
-/** 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话。执行器不是 claude / codex 直接抛（按起跑失败收口）。 */
-export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean): Promise<BotTurnFrame> {
+/**
+ * 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话；`turnToken` = 这一轮的回合凭证（记下这一轮看到的是哪一版
+ * 记忆）。执行器不是 claude / codex 直接抛（按起跑失败收口）。
+ */
+export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean, turnToken: string): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
   return {
     bot, confine: await botConfinement(bot),
-    brief: (freshContext ? botBrief(bot) : "") + await memoryBlock(bot.id),
+    brief: (freshContext ? botBrief(bot) : "") + await memoryBlock(bot.id, turnToken),
     completion: BOT_TURN_NOTE,
   };
 }

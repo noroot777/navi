@@ -77,6 +77,8 @@ export interface ChangeSpec {
   turn?: { sessionId: string; turnStartedAt: string } | null;
   /** 这次改动是照哪一版本子（`bookSnapshot` 的 revision）算出来的；落库时本子已经不是那一版就抛 BookMovedError。 */
   basedOn?: number;
+  /** Bot 写的：发请求那一轮的回合凭证。落库时这一轮必须还是对话任务正在跑的那一轮（见 commit）。 */
+  turnToken?: string | null;
 }
 
 const stateOf = (row: { text: string; status: BotMemoryStatus; source: BotMemorySource | null } | undefined): BotMemoryState =>
@@ -96,6 +98,12 @@ export async function commit(
   const change = await db.transaction(async (transaction) => {
     const [alive] = await transaction.select({ id: bots.id }).from(bots).where(eq(bots.id, bot.id));
     if (!alive) throw new BotMemoryError("这个 Bot 已经删了", 404);
+    // Bot 的写入凭的是请求进来时那一轮的身份：等模型、排队的这段时间里回合可能已经停了、换了，它当时看到的、
+    // 当时的判断都不再算数。跟入口那道鉴权同一个判据（tasks.active_turn_token），只是在落库这一刻再核一遍。
+    if (spec.actor === "bot") {
+      const [task] = await transaction.select({ turn: tasks.activeTurnToken }).from(tasks).where(eq(tasks.id, bot.taskId));
+      if (!spec.turnToken || task?.turn !== spec.turnToken) throw new BotMemoryError("没做：发这次改动的那一轮已经结束了", 409);
+    }
     if (spec.basedOn !== undefined && await revisionOf(transaction, bot.id) !== spec.basedOn) throw new BookMovedError();
     const rows = await transaction.select().from(botMemories).where(eq(botMemories.botId, bot.id));
     const writes = await decide(rows, transaction);
@@ -173,18 +181,21 @@ export async function bookSnapshot(botId: string): Promise<{ rows: MemoryRow[]; 
   }), { behavior: "deferred" });
 }
 
-/** 整本注入给 Bot 的那一刻：记下它看到的是哪一版（memory-prompt.ts 调，同一笔读出本子和版本）。 */
-export async function markSeen(botId: string, revision: number): Promise<void> {
-  await db.insert(botMemorySeen).values({ botId, revision })
-    .onConflictDoUpdate({ target: botMemorySeen.botId, set: { revision } });
+/** 整本注入给 Bot 的那一刻：记下哪一轮（回合凭证）看到的是哪一版（memory-prompt.ts 调，同一笔读出本子和版本）。 */
+export async function markSeen(botId: string, turnToken: string, revision: number): Promise<void> {
+  await db.insert(botMemorySeen).values({ botId, revision, turnToken })
+    .onConflictDoUpdate({ target: botMemorySeen.botId, set: { revision, turnToken } });
 }
 
 /**
- * Bot 看到整本之后，这一条有没有被别人动过：Bot 自己这一轮做的不算（它知道），用户、整理、撤销、Bot 别的回合
- * 做的都算。没有注入记录（不知道它看到的是哪一版）就当动过。
+ * Bot 这一轮看到整本之后，这一条有没有被别人动过：Bot 自己这一轮做的不算（它知道），用户、整理、撤销、Bot 别的回合
+ * 做的都算。没有这一轮（`turnToken`）的注入记录（不知道它看到的是哪一版）就当动过。
  */
-export async function changedSinceSeen(reader: Transaction, botId: string, memoryId: string, turn: BotMemorySource | null): Promise<boolean> {
-  const [seen] = await reader.select({ revision: botMemorySeen.revision }).from(botMemorySeen).where(eq(botMemorySeen.botId, botId));
+export async function changedSinceSeen(
+  reader: Transaction, botId: string, memoryId: string, turn: BotMemorySource | null, turnToken: string | null,
+): Promise<boolean> {
+  const [row] = await reader.select().from(botMemorySeen).where(eq(botMemorySeen.botId, botId));
+  const seen = row && turnToken && row.turnToken === turnToken ? row : null;
   const [other] = await reader.select({ id: botMemoryChanges.id }).from(botMemoryChanges).where(and(
     eq(botMemoryChanges.botId, botId),
     seen ? sql`rowid > ${seen.revision}` : undefined,

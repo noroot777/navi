@@ -3,7 +3,7 @@
 // 整本每轮都带（bot/turn.ts）：条数上限 40、每条 60 字，整本最多两千来字，换来的是 Bot 永远看到的是
 // 现在这一版 —— 用户在面板里改的、整理合并的、撤销回来的，下一轮就生效，不靠它记得会话里哪一份最新。
 // 怎么用记忆的规矩只在新上下文开场讲一次（MEMORY_RULES 进 botBrief），每轮那一段只留一句提醒。
-// 注入时记下这是哪一版（markSeen）：它这一轮改、删时，Navi 据此认出「你看到之后被别人改过」的那几条。
+// 注入时记下这一轮（回合凭证）看到的是哪一版（markSeen）：它这一轮改、删时，Navi 据此认出「你看到之后被别人改过」的那几条。
 import { BOT_MEMORY_LIMIT, BOT_MEMORY_TEXT_MAX } from "@navi/shared/bot-memory";
 import { bookSnapshot, markSeen } from "./memory-store.js";
 
@@ -17,9 +17,9 @@ export const MEMORY_RULES = [
 ].join("\n");
 
 /** 每轮附在消息开头的那一段：整本记忆，按编号排。 */
-export async function memoryBlock(botId: string): Promise<string> {
+export async function memoryBlock(botId: string, turnToken: string): Promise<string> {
   const snapshot = await bookSnapshot(botId);
-  await markSeen(botId, snapshot.revision);
+  await markSeen(botId, turnToken, snapshot.revision);
   const rows = [...snapshot.rows].sort((a, b) => a.no - b.no);
   const head = `【记忆】${rows.length}/${BOT_MEMORY_LIMIT} 条（整本，每轮都附在这里；增、改、删用 remember 工具，按 #编号指代）`;
   if (!rows.length) return `${head}\n（还没有）\n\n`;
