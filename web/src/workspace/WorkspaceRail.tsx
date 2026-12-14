@@ -6,31 +6,31 @@ import { BotAvatar } from "../bot/BotAvatar.tsx";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { SETTINGS_SHORTCUT_LABEL } from "./goChord.ts";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
-import { attentionByProject, badgeText, busyBots, type RailSubject } from "./railModel.ts";
+import { busyBots, type RailSubject } from "./railModel.ts";
 import { TASK_MODE_LABEL, TASK_MODE_SHORTCUT_LABEL } from "./taskScope.ts";
 import { useProjectReorder } from "./useProjectReorder.ts";
 
 type RowProps = ReturnType<ReturnType<typeof useProjectReorder>["rowProps"]>;
 
 // 窄栏上的一格：只有图标，名字指上去才出（往右弹，左边就是窗口边）。选中的那一格左缘一道竖条 + 一块浅色托盘。
-export function RailButton({ label, keys, on = false, badge = 0, variant, reorder, onClick, children }: {
+// 不挂待处理数的角标：十几个项目各顶一颗红数字，整条栏全是红点，数字又多半是攒着没验收的，读不出急不急；
+// 要处理的事去任务模式里看。
+export function RailButton({ label, keys, on = false, variant, reorder, onClick, children }: {
   label: string;
   keys?: string;
   on?: boolean;
-  badge?: number;
   variant?: "add" | "foot";
   reorder?: RowProps;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   children: ReactNode;
 }) {
   const tip = useHoverTip({ placement: "right" });
-  const name = badge ? `${label}，${badge} 项待处理` : label;
   return (
     <>
       <button
         className={`workspace-rail-item${variant ? ` workspace-rail-item--${variant}` : ""}${on ? " is-on" : ""}`}
         type="button"
-        aria-label={name}
+        aria-label={label}
         aria-current={on || undefined}
         {...reorder}
         {...tip.anchorProps}
@@ -38,7 +38,6 @@ export function RailButton({ label, keys, on = false, badge = 0, variant, reorde
         onClick={(event) => { tip.hide(); onClick(event); }}
       >
         {children}
-        {badge > 0 && <span className="workspace-rail-badge" aria-hidden="true">{badgeText(badge)}</span>}
       </button>
       <HoverTip at={tip.at}>{label}{keys && <> <kbd>{keys}</kbd></>}</HoverTip>
     </>
@@ -73,8 +72,6 @@ export function WorkspaceRail({
   onReorderProjects: (projectIds: string[]) => void;
   onSettings: () => void;
 }) {
-  const attention = useMemo(() => attentionByProject(tasks), [tasks]);
-  const total = useMemo(() => projects.reduce((sum, project) => sum + (attention.get(project.id) ?? 0), 0), [attention, projects]);
   const busy = useMemo(() => busyBots(bots, tasks), [bots, tasks]);
   // 项目方块按住上下拖调先后（同原来的项目下拉，写的是同一份个人顺序）。
   const list = useRef<HTMLDivElement>(null);
@@ -89,7 +86,7 @@ export function WorkspaceRail({
   return (
     <nav className="workspace-rail" aria-label="任务模式、Bot 与项目">
       <div className="workspace-rail-scroll" ref={scroller}>
-        <RailButton label={TASK_MODE_LABEL} keys={TASK_MODE_SHORTCUT_LABEL} on={subject.kind === "tasks"} badge={total} onClick={onTaskMode}>
+        <RailButton label={TASK_MODE_LABEL} keys={TASK_MODE_SHORTCUT_LABEL} on={subject.kind === "tasks"} onClick={onTaskMode}>
           <span className="workspace-rail-mode"><ListChecks size={18} weight="bold" aria-hidden="true" /></span>
         </RailButton>
         <i className="workspace-rail-sep" />
@@ -106,7 +103,6 @@ export function WorkspaceRail({
               key={project.id}
               label={project.name}
               on={subject.kind === "project" && subject.projectId === project.id}
-              badge={attention.get(project.id) ?? 0}
               reorder={reorder.rowProps(project.id)}
               onClick={(event) => { if (!reorder.shouldSwallowClick(event)) onProject(project.id); }}
             >

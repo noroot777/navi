@@ -137,26 +137,6 @@
   box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px lch(0% 0 0 / 0.05);
 }
 
-.workspace-rail-badge {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  min-width: 16px;
-  height: 16px;
-  border-radius: 8px;
-  background: var(--red);
-  padding: 0 4px;
-  color: white;
-  font-size: 10px;
-  font-weight: var(--w-strong);
-  font-variant-numeric: tabular-nums;
-  line-height: 16px;
-  text-align: center;
-  box-shadow: 0 0 0 2px var(--rail-bg);
-}
-
-.workspace-rail-item.is-on .workspace-rail-badge { box-shadow: 0 0 0 2px var(--chrome); }
-
 /* 拖着调先后时，别的格子不再跟着指针亮，被拖那一格浮起来。 */
 .workspace-rail-projects.is-reordering .workspace-rail-item:hover:not(.is-on) { background: transparent; }
 .workspace-rail-projects.is-reordering .workspace-rail-item:hover::before { height: 0; }
