@@ -1,5 +1,5 @@
 import type { AppSettings } from "@navi/shared";
-import { COLOR_THEMES, COMPOSER_SEND_KEYS, DEFAULT_APP_SETTINGS } from "@navi/shared";
+import { COLOR_THEMES, COMPOSER_SEND_KEYS, DEFAULT_APP_SETTINGS, SIDEBAR_LAYOUTS } from "@navi/shared";
 import { RETRO_MODES } from "@navi/shared/retro";
 import { ACCEPT_CLEAN } from "@navi/shared/workflow";
 import { sql } from "drizzle-orm";
@@ -59,6 +59,11 @@ const SETTING_SPECS = {
   colorTheme: {
     ok: (v: unknown) => typeof v === "string" && (COLOR_THEMES as readonly string[]).includes(v),
     hint: `必须是 ${COLOR_THEMES.join(" / ")} 之一（跟随系统 / 浅色 / 深色）`,
+  },
+  // 侧栏布局。个人面的键：同一台机器上两个人各摆各的。
+  sidebarLayout: {
+    ok: (v: unknown) => typeof v === "string" && (SIDEBAR_LAYOUTS as readonly string[]).includes(v),
+    hint: `必须是 ${SIDEBAR_LAYOUTS.join(" / ")} 之一（窄栏 / 单栏）`,
   },
   // 项目切换下拉里的先后。个人面的键。上限远高于实际项目数，只防一条请求塞爆一行。
   projectOrder: {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 
-// 项目切换下拉里拖动调先后。行本身就是拖柄：按住挪过几像素才算拖，没挪就是一次普通的点选。
+// 窄栏里的项目方块拖动调先后。行本身就是拖柄：按住挪过几像素才算拖，没挪就是一次普通的点选。
 // 拖动中其余行实时让位，松手才写一次整份顺序（onCommit）；Esc、开始搜索、切走窗口、在窗口外松手都作废。
 // 键盘走 ⌥↑ / ⌥↓，一下挪一格、当场写下。
 //
@@ -22,11 +22,15 @@ export function useProjectReorder({
   ids,
   enabled,
   listRef,
+  scrollRef = listRef,
   onCommit,
 }: {
   ids: string[];
   enabled: boolean;
+  /** 行（`data-project-id`）都在它里面。 */
   listRef: RefObject<HTMLElement | null>;
+  /** 拖到边缘时滚的那一层；行列表自己不滚、外面套着滚动容器时分开给。 */
+  scrollRef?: RefObject<HTMLElement | null>;
   onCommit: (ids: string[]) => void;
 }) {
   const [draft, setDraft] = useState<string[] | null>(null);
@@ -131,7 +135,7 @@ export function useProjectReorder({
     if (!dragging) return;
     let frame = 0;
     const tick = () => {
-      const list = listRef.current;
+      const list = scrollRef.current;
       if (list) {
         const rect = list.getBoundingClientRect();
         const y = pointerY.current;
@@ -145,7 +149,7 @@ export function useProjectReorder({
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [dragging, listRef, placeAt]);
+  }, [dragging, placeAt, scrollRef]);
 
   useEffect(() => {
     if (!dragging) return;

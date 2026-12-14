@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { BOT_NAME_MAX, BOT_PERSONA_MAX, botAvatarSeeds, parseBotAvatar, type BotAvatar, type BotCreateInput, type BotPatchInput, type BotView } from "@navi/shared/bot";
 import { parseDispatchTarget, type DispatchRunTarget } from "@navi/shared/dispatch-target";
-import type { AgentType } from "@navi/shared";
+import type { AgentType, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { bots, projects, tasks } from "../db/schema.js";
 import { BOTS_DIR, UPLOADS_DIR } from "../paths.js";
@@ -27,6 +27,12 @@ import { normalizeTarget } from "../dispatch-suggestion-input.js";
 import { createTasks, publishTaskUpdated } from "../task-store.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, invalidateBotIndex, noteBotCreated, type BotRow } from "./registry.js";
 import { republishWaitsOf } from "../pending-wait.js";
+import { bus } from "../bus.js";
+
+/** 主人开着的每个页面重拉 Bot 列表（另一个页面建 / 改 / 删的，这边的窄栏也得跟上）。 */
+export function publishBotsChanged(row: Pick<BotRow, "ownerUserId">): void {
+  bus.publish({ type: "bots.changed", ownerUserId: row.ownerUserId });
+}
 
 export class BotInputError extends Error {
   readonly status: 400 | 404 | 409;
@@ -55,6 +61,7 @@ export async function botView(row: BotRow): Promise<BotView> {
     paused: row.paused,
     ownerUserId: row.ownerUserId,
     taskId: row.taskId,
+    conversationStatus: (task?.status as TaskStatus | undefined) ?? "done",
     homeDir: row.homeDir,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -116,6 +123,7 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
     rmSync(homeDir, { recursive: true, force: true });
     throw error;
   }
+  publishBotsChanged(row);
   return row;
 }
 
@@ -160,6 +168,7 @@ export async function updateBot(actor: Actor, row: BotRow, input: BotPatchInput)
   if (Object.keys(taskPatch).length) await publishTaskUpdated(row.taskId);
   // 暂停 / 恢复改的是待发送消息的等待原因：已经打开的托盘重拉。
   if (patch.paused !== undefined) await republishWaitsOf([row.taskId]);
+  publishBotsChanged(row);
   return (await db.select().from(bots).where(eq(bots.id, row.id)))[0]!;
 }
 

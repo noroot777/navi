@@ -304,6 +304,8 @@ async function initializeServer() {
     // 的那几条要先占上锁。排在审查对账之后：前置站没站稳要看审查链收拾完的现场。
     const { startPrerequisiteLaunches } = await import("./prerequisite-launch.js");
     await startPrerequisiteLaunches().catch((err) => console.error("[navi] 等齐就起补办失败（不影响启动）:", err));
+    // Bot 的回合一收口就看要不要自动压缩上下文（bot/context-turn.ts）。开机时错过的那一下由下一轮起跑前补。
+    (await import("./bot/context-turn.js")).startBotContextWatch();
     // 派出去就算完成还欠着的收尾（dispatch-suggestion-settle.ts）：排在接回之后，在跑的回合先占上锁。
     const { startLaunchDebtSweeps } = await import("./dispatch-suggestion-settle.js");
     await startLaunchDebtSweeps().catch((err) => console.error("[navi] 派出去之后的收尾补办失败（不影响启动，每分钟再扫）:", err));

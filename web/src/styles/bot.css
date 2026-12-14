@@ -1,0 +1,113 @@
+/* Bot 的头像与占位（bot/）。Bot 一律是圆的，项目是圆角方块。 */
+
+.bot-avatar {
+  position: relative;
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+
+.bot-avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px lch(0% 0 0 / 0.07);
+}
+
+.bot-avatar--xs { width: 16px; height: 16px; }
+.bot-avatar--head { width: 24px; height: 24px; }
+.bot-avatar--rail { width: 34px; height: 34px; }
+.bot-avatar--rail > img { box-shadow: 0 0 0 1px lch(0% 0 0 / 0.07), 0 1px 2px lch(0% 0 0 / 0.08); }
+.bot-avatar--hero { width: 88px; height: 88px; }
+
+/* 在干活：右下角一颗会呼吸的绿点，外圈是它底下那块底色。 */
+.bot-avatar.is-busy::after {
+  content: "";
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--bot-ring, var(--chrome));
+  animation: bot-busy-breathe 1.6s ease-in-out infinite;
+}
+
+.bot-avatar--rail.is-busy::after {
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 2.5px var(--rail-bg, var(--chrome));
+}
+
+.workspace-rail-item.is-on .bot-avatar--rail.is-busy::after { box-shadow: 0 0 0 2.5px var(--chrome); }
+
+@keyframes bot-busy-breathe {
+  50% { opacity: 0.35; }
+}
+
+:root[data-motion="reduce"] .bot-avatar.is-busy::after { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .bot-avatar.is-busy::after { animation: none; }
+}
+
+/* 任务行尾那颗「哪个 Bot 派的」：站在来源图标那一格。 */
+.task-origin-chip--bot > button:hover,
+.task-origin-chip--bot > button:focus-visible { background: var(--hover-bg); }
+
+/* ── 选中 Bot 时的占位（对话页由 Bot 页面接上） ── */
+.bot-panel {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.bot-panel-head {
+  display: flex;
+  height: 36px;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+}
+
+.bot-panel-head > b {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-md);
+  font-weight: var(--w-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-home {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-bottom: 12vh;
+  --bot-ring: var(--canvas);
+}
+
+.bot-home > b {
+  font-size: var(--t-lg);
+  font-weight: var(--w-strong);
+}
+
+.quick-create-fields textarea.bot-persona-input {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: var(--canvas);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}

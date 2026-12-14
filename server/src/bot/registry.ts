@@ -3,7 +3,7 @@
 // 读得很频繁（每次列项目、列任务、每条 SSE、每个 agent 请求），写只发生在建 / 删 Bot（bot/store.ts），
 // 而且都在本进程里，所以整张表缓存在内存里，写完当场作废。
 import type { AgentType } from "@navi/shared";
-import type { Actor } from "../auth/context.js";
+import { isAccountHolder, ownerIdOf, type Actor } from "../auth/context.js";
 import { db } from "../db/index.js";
 import { bots } from "../db/schema.js";
 
@@ -89,6 +89,12 @@ export async function botOfTask(taskId: string | null | undefined): Promise<BotR
 /** 全部 Bot 的隐藏项目。 */
 export async function botProjectIds(): Promise<Set<string>> {
   return new Set((await load()).byProject.keys());
+}
+
+/** 账号本人名下的这个 Bot（docs/bots.md §8：私有，别人一律当不存在；回合凭证、飞书转述都不算本人）。 */
+export async function ownBot(actor: Actor, botId: string): Promise<BotRow | null> {
+  const row = await botById(botId);
+  return row && isAccountHolder(actor) && row.ownerUserId === ownerIdOf(actor) ? row : null;
 }
 
 /** 这一次请求是不是某个 Bot 的回合凭证；是就给那个 Bot。 */

@@ -95,7 +95,7 @@ export class CodexExecutor implements AgentExecutor {
   // [PROMPT] —— 所以 exec 选项必须排在 `resume` **前面**(否则 "unexpected
   // argument '-C'")。
   private execArgs(
-    opts: Pick<RunOpts, "cwd" | "model" | "extraArgs" | "env" | "confine">,
+    opts: Pick<RunOpts, "cwd" | "model" | "extraArgs" | "env" | "confine" | "withoutNaviMcp">,
     sessionId: string,
   ): string[] {
     const model = opts.model ?? this.model;
@@ -113,7 +113,7 @@ export class CodexExecutor implements AgentExecutor {
     common.push(...(opts.confine ? codexConfinedExtraArgs(extra) : extra));
     // navi 自己的 MCP 起跑时注入(navi-mcp-inject.ts),连同按**变量名**透传的回合身份(codex 默认
     // 过滤 MCP 子进程环境;argv 里没有 token 值)。放在用户 extraArgs 之后,同 key 时以注入为准。
-    common.push(...codexNaviMcpArgs(opts.env));
+    if (!opts.withoutNaviMcp) common.push(...codexNaviMcpArgs(opts.env));
     return sessionId ? ["exec", ...common, "resume", sessionId, "-"] : ["exec", ...common, "-"];
   }
 
@@ -173,6 +173,7 @@ export class CodexExecutor implements AgentExecutor {
       cliState: opts.cliState,
       sessionId: opts.sessionId,
       confine: opts.confine,
+      withoutNaviMcp: opts.withoutNaviMcp,
       model: opts.model ?? this.model,
       images: opts.images,
       reasoningEffort: this.reasoningEffort,
@@ -183,14 +184,14 @@ export class CodexExecutor implements AgentExecutor {
     });
   }
 
-  private appServerArgs(opts: Pick<RunOpts, "extraArgs" | "env" | "confine">): { args: string[]; ignored: string[] } {
+  private appServerArgs(opts: Pick<RunOpts, "extraArgs" | "env" | "confine" | "withoutNaviMcp">): { args: string[]; ignored: string[] } {
     const args = ["app-server", "--stdio", ...this.relayArgs()];
     const confined = (list: string[]) => opts.confine ? codexConfinedExtraArgs(list) : list;
     const profile = appServerCompatibleArgs(confined(this.extraArgs));
     const turn = appServerCompatibleArgs(confined(opts.extraArgs ?? []));
     args.push(...profile.args, ...turn.args);
     // App Server 同样由它自己拉起 MCP 子进程:注入与身份透传同 exec(见 execArgs)。
-    args.push(...codexNaviMcpArgs(opts.env));
+    if (!opts.withoutNaviMcp) args.push(...codexNaviMcpArgs(opts.env));
     return { args, ignored: [...new Set([...profile.ignored, ...turn.ignored])] };
   }
 

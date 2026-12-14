@@ -15,7 +15,6 @@
    所以浮层开着时把它所在的那一行抬到 100：压过主区所有面板级浮层，又低于视口级遮罩
    （`.overlay-scrim` 110）和 toast（120）。关着时不动，免得这几段拖不了宽。 */
 .workspace-sidebar-top:has(.cmd-pop),
-.workspace-sidebar-top:has(.workspace-project-menu),
 .workspace-sidebar-bottom:has(.project-git-panel, .color-theme-menu) { z-index:100; }
 
 /* ── 分支键：占掉右边四颗图标剩下的宽度，领先落后紧跟在名字后面 ── */

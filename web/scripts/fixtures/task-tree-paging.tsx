@@ -8,8 +8,7 @@ import "../../src/styles/workspace.css";
 import "../../src/styles/task-tree.css";
 
 // 攒了一大堆旧任务的侧栏：45 条落在 24 小时年龄闸外面，用来钉住「一次展开一页」。
-// 另外两处也一起摆上：团队行底下 30 个执行者、隔壁项目 40 条任务 —— 侧栏的三处
-// 「显示另外 N 条」共用同一套分页，测试也就一次把三处都过一遍。
+// 团队行底下也摆上 30 个执行者 —— 侧栏两处「显示另外 N 条」共用同一套分页，测试也就一次把两处都过一遍。
 const now = Date.now();
 const recent = new Date(now - 60 * 60 * 1000).toISOString();
 
@@ -17,16 +16,6 @@ const project: ProjectView = {
   id: "p1",
   name: "navi",
   repoPath: "/tmp/navi",
-  workflowId: null,
-  useWorktreeDefault: false,
-  createdAt: recent,
-  health: { exists: true, isRepo: true },
-};
-
-const other: ProjectView = {
-  id: "p2",
-  name: "隔壁项目",
-  repoPath: "/tmp/other",
   workflowId: null,
   useWorktreeDefault: false,
   createdAt: recent,
@@ -56,7 +45,6 @@ function task(id: string, title: string, updatedAt: string, extra: Partial<Task>
 
 const OLD_COUNT = 45;
 const WORKER_COUNT = 30;
-const OTHER_COUNT = 40;
 const tasks: Task[] = [
   task("recent", "今天刚改过", recent),
   ...Array.from({ length: OLD_COUNT }, (_, index) =>
@@ -69,11 +57,6 @@ const tasks: Task[] = [
       parentId: "team",
       // 执行者按 createdAt 排（见 shared 的 workersOf），编号要跟着顺序走。
       createdAt: new Date(now - (WORKER_COUNT - index) * 60 * 1000).toISOString(),
-    }),
-  ),
-  ...Array.from({ length: OTHER_COUNT }, (_, index) =>
-    task(`other-${index + 1}`, `隔壁任务 ${index + 1}`, new Date(now - index * 60 * 1000).toISOString(), {
-      projectId: other.id,
     }),
   ),
 ];
@@ -93,9 +76,11 @@ function Navi() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const spread = useMemo(() => idleSpread, []);
   return (
-    <main style={{ width: 320, minHeight: 480, background: "var(--canvas, #f4f4f5)" }}>
+    // 跟真侧栏一样定高、让任务树自己滚：文档本身永远不滚（global.css），只给 minHeight 的话列表撑出视口后
+    // 底下那几颗「展开」就再也滚不到。
+    <main style={{ width: 320, height: "100vh", display: "flex", flexDirection: "column", background: "var(--canvas, #f4f4f5)" }}>
       <TaskTree
-        projects={[project, other]}
+        projects={[project]}
         currentProjectId={project.id}
         scope={{ kind: "project", projectId: project.id }}
         tasks={tasks}

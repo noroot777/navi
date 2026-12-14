@@ -9,12 +9,12 @@
 //   GET    /bots/:id/schedules        全部定时（含暂停的、跑过的一次性）
 //   PATCH  /bots/:id/schedules/:sid   同上
 //   DELETE /bots/:id/schedules/:sid   同上
-// 写闸对 /bot-turn/ 前缀放行（bot/gate.ts），这里认身份；/bots/ 下的只认账号本人（bot/routes.ts `ownBot`）。
+// 写闸对 /bot-turn/ 前缀放行（bot/gate.ts），这里认身份；/bots/ 下的只认账号本人（bot/registry.ts `ownBot`）。
 import type { Context, Hono } from "hono";
 import type { BotScheduleInput, BotSchedulePatch } from "@navi/shared/bot-schedule";
 import { actorOf } from "../auth/context.js";
 import { botOfActor, type BotRow } from "./registry.js";
-import { ownBot } from "./routes.js";
+import { ownBot } from "./registry.js";
 import { BotScheduleError, createBotSchedule, deleteBotSchedule, listBotSchedules, updateBotSchedule } from "./schedules.js";
 
 const NOT_A_BOT = { error: "只有 Bot 能用这个接口" };

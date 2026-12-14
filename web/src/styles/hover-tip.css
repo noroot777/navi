@@ -19,8 +19,9 @@
   animation: ui-hover-tip-in var(--dur-1) var(--ease-out);
 }
 
-/* 挂在锚点左侧、垂直居中：给窗口右缘的竖排图标条用。 */
-.ui-hover-tip.is-left {
+/* 挂在锚点左 / 右侧、垂直居中：给贴着窗口两侧的竖排图标条用。 */
+.ui-hover-tip.is-left,
+.ui-hover-tip.is-right {
   display: flex;
   align-items: center;
   gap: 7px;

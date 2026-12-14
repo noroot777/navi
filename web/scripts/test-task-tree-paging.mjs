@@ -1,6 +1,6 @@
-// 侧栏三处「展开(20/N)」都是**分页**的：一次放 20 条，不够再点一下，不是一把梭全展开。
-// 主列表的年龄闸 / 团队行底下的执行者 / 「其他项目」那一叠 —— 三处共用 TaskReveal，
-// 所以一个用例把三处都走一遍，免得改一处漏两处。
+// 侧栏两处「展开(20/N)」都是**分页**的：一次放 20 条，不够再点一下，不是一把梭全展开。
+// 主列表的年龄闸 / 团队行底下的执行者 —— 两处共用 TaskReveal，
+// 所以一个用例把两处都走一遍，免得改一处漏一处。
 // 跑：npm -w web run test:task-tree-paging
 import assert from "node:assert/strict";
 import { launchChrome, startWebServer } from "./dom-stage.mjs";
@@ -63,22 +63,7 @@ try {
   await workerMore.getByRole("button", { name: "收起", exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll('.workspace-worker-list .workspace-task-row').length === 12);
 
-  // —— 三、「其他项目」那一叠：40 条，同样一次一页。它先折成一行，点开才是一个项目一行。
-  await page.getByRole("button", { name: /^展开其他项目，/ }).click();
-  await page.getByRole("button", { name: "隔壁项目" }).click();
-  const otherList = page.locator(".workspace-other-project-tasks");
-  const otherRows = otherList.locator(".workspace-task-row");
-  await otherList.waitFor();
-  assert.equal(await otherRows.count(), 12, "别家项目也先只摆一屏");
-  const otherMore = otherList.locator(".workspace-task-more-row");
-  await otherMore.getByRole("button", { name: "展开(20/28)" }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.workspace-other-project-tasks .workspace-task-row').length === 32);
-  await otherMore.getByRole("button", { name: "展开(8/8)" }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.workspace-other-project-tasks .workspace-task-row').length === 40);
-  await otherMore.getByRole("button", { name: "收起", exact: true }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.workspace-other-project-tasks .workspace-task-row').length === 12);
-
-  console.log("✓ 任务树分页展开：主列表 / 执行者 / 其他项目都是一次 20 条，收起随时可用");
+  console.log("✓ 任务树分页展开：主列表 / 执行者都是一次 20 条，收起随时可用");
 } finally {
   await browser?.close();
   await web.close();

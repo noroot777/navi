@@ -18,6 +18,7 @@ import { nativeCliCommand } from "./skills.js";
 import { leadTypeOf } from "./team/session.js";
 import { replyWithAnnotationBatch } from "./page-annotation-routes.js";
 import { taskCliCommand } from "./task-cli-command.js";
+import { botContextCommand } from "./bot/context-routes.js";
 import { appendTaskTimeline, alertLine } from "./task-timeline.js";
 
 export type TaskReplyBody = {
@@ -87,6 +88,9 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
       return c.json({ error: "定时时间必须是将来的有效时间" }, 400);
     }
   }
+  // Bot 对话里的 /compact、/clear 由 Navi 自己的上下文管理接下（bot/context-routes.ts）。
+  const botCommand = await botContextCommand(taskId, { text: b.text, attachments: b.attachments, deferred: !!(b.sendAt || b.afterTaskId) });
+  if (botCommand) return c.json(botCommand.body, botCommand.status);
   try {
     const command = await taskCliCommand(c, r, b);
     if (command) return command;

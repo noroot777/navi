@@ -1,18 +1,5 @@
-/* 侧栏里任务树以外的那几行：顶上「在哪儿 / 新建 / 找」三行、最底下一行、收起后的那一列。
+/* 侧栏里任务树以外的那几行：顶上「这是谁的 / 新建 / 找」两行、最底下一行。左边那条窄栏在 workspace-rail.css。
    从 workspace.css 拆出来，是因为这几行改版时整块重排了，跟主区那些规则不是一回事。 */
-
-.workspace-sidebar--collapsed .workspace-project-avatar {
-  margin-top: 1px;
-}
-
-/* 收起后的那一列：展开键和助手沉到最底下 */
-.workspace-sidebar-rail-foot {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  margin-top: auto;
-}
 
 /* ── 顶上三行：一行只管一件事 ──────────────────────────── */
 .workspace-sidebar-top {
@@ -23,13 +10,31 @@
   flex-direction: column;
 }
 
-/* 第一行「在哪儿」：项目、（分支）、常用命令 */
+/* 第一行「这一栏是谁的」：项目（或任务模式）的头像和名字，右端常用命令 */
 .workspace-sidebar-selectors {
   display: flex;
   height: 36px;
   min-width: 0;
   align-items: center;
   gap: 3px;
+}
+
+.workspace-sidebar-subject {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+}
+
+.workspace-sidebar-subject > b {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-md);
+  font-weight: var(--w-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 第二行工具条：左边四颗图标（任务列表 F、我说过的话 R、搜索 ⌘K、随手记），右端「新建任务」带字。

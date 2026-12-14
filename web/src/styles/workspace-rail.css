@@ -1,0 +1,170 @@
+/* 最左那条窄栏（workspace/WorkspaceRail.tsx）：任务模式 / Bot / 项目，回答「在看谁」。样机 docs/demos/bot-sidebar/v3。
+   上半截能滚（项目多了往下翻），底下那几颗不跟着滚 —— 常用命令的弹层要从那里往外探，不能被滚动容器裁掉。 */
+
+.workspace-rail {
+  --rail-bg: color-mix(in oklab, var(--chrome) 96%, black);
+  --rail-hover: color-mix(in oklab, var(--chrome) 90%, var(--ink));
+  position: relative;
+  display: flex;
+  width: var(--workspace-rail-width, 60px);
+  min-width: var(--workspace-rail-width, 60px);
+  flex-direction: column;
+  align-items: center;
+  /* 外壳上下各有 8px 内边距，这一条要从窗口顶铺到窗口底。 */
+  margin: -8px 0;
+  border-right: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
+  background: var(--rail-bg);
+  padding-bottom: 10px;
+}
+
+.workspace-rail-scroll {
+  display: flex;
+  min-height: 0;
+  width: 100%;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.workspace-rail-scroll::-webkit-scrollbar { display: none; }
+
+.workspace-rail-projects {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.workspace-rail-foot {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+/* 侧栏收起后，常用命令的弹层从窄栏右边往主区铺，底边贴着按钮。 */
+.workspace-rail .workspace-rail-foot .cmd-launcher-host .cmd-pop {
+  top: auto;
+  bottom: 0;
+  left: calc(100% + 10px);
+}
+
+.workspace-rail-sep {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 1px;
+  margin: 6px 0;
+  background: color-mix(in oklab, var(--line) 90%, var(--ink));
+}
+
+/* ── 一格 ── */
+.workspace-rail-item {
+  position: relative;
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  padding: 0;
+  color: var(--faint);
+  transition: background-color var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+
+.workspace-rail-item:hover { background: var(--rail-hover); }
+.workspace-rail-item:active { transform: scale(0.94); }
+
+/* 选中：左缘一道竖条 + 底下一块浅色托盘。竖条贴着窗口边，指上去先冒一小截。 */
+.workspace-rail-item.is-on {
+  background: var(--chrome);
+  box-shadow: 0 1px 2px lch(0% 0 0 / 0.06);
+}
+
+.workspace-rail-item::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: calc((42px - var(--workspace-rail-width, 60px)) / 2);
+  width: 4px;
+  height: 0;
+  border-radius: 0 4px 4px 0;
+  background: var(--ink);
+  transform: translateY(-50%);
+  transition: height var(--dur-2) var(--ease-out);
+}
+
+.workspace-rail-item:hover::before { height: 10px; }
+.workspace-rail-item.is-on::before { height: 22px; }
+
+.workspace-rail-item--add,
+.workspace-rail-item--foot { color: var(--muted); }
+.workspace-rail-item--add::before,
+.workspace-rail-item--foot::before { display: none; }
+
+.workspace-rail-item--add {
+  width: 32px;
+  height: 32px;
+  margin: 3px 0;
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--line) 80%, var(--ink));
+}
+
+.workspace-rail-item--add:hover,
+.workspace-rail-item--foot:hover { color: var(--ink); }
+
+.workspace-rail-item--foot {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+/* 任务模式那一格：中性底色 + 清单图标，跟下面那排彩色方块一眼分开。 */
+.workspace-rail-mode {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 2px lch(0% 0 0 / 0.05);
+}
+
+.workspace-rail-badge {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--red);
+  padding: 0 4px;
+  color: white;
+  font-size: 10px;
+  font-weight: var(--w-strong);
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--rail-bg);
+}
+
+.workspace-rail-item.is-on .workspace-rail-badge { box-shadow: 0 0 0 2px var(--chrome); }
+
+/* 拖着调先后时，别的格子不再跟着指针亮，被拖那一格浮起来。 */
+.workspace-rail-projects.is-reordering .workspace-rail-item:hover:not(.is-on) { background: transparent; }
+.workspace-rail-projects.is-reordering .workspace-rail-item:hover::before { height: 0; }
+
+/* 收起态底下那几颗图标键：跟侧栏里的同一颗，只是底色要压在窄栏上看得出来。 */
+.workspace-rail-foot .workspace-side-icon:hover,
+.workspace-rail-foot .cmd-launcher:hover { background: var(--rail-hover); }
+
+@media (max-width: 720px) {
+  .workspace-rail { margin: 0; }
+}

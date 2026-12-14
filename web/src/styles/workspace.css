@@ -19,14 +19,6 @@
   transition: width 180ms ease, min-width 180ms ease;
 }
 
-.workspace-sidebar--collapsed {
-  width: 54px;
-  min-width: 54px;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 8px 6px;
-}
-
 .workspace-main {
   display: flex;
   min-width: 0;
@@ -352,11 +344,6 @@
     padding-left: 9px;
   }
 
-  .workspace-sidebar--collapsed {
-    width: 54px;
-    min-width: 54px;
-  }
-
   .workspace-inspector-slot {
     width: 280px;
     flex-basis: 280px;
@@ -400,7 +387,8 @@
   }
 
   .workspace-shell.is-narrow-list > .workspace-main,
-  .workspace-shell.is-narrow-content > .workspace-sidebar {
+  .workspace-shell.is-narrow-content > .workspace-sidebar,
+  .workspace-shell.is-narrow-content > .workspace-rail {
     display: none;
   }
 

@@ -21,6 +21,7 @@ import { ensureTaskNoticeSchema } from "./schema-task-notice.js";
 import { ensureTaskReadsSchema } from "./schema-task-reads.js";
 import { ensureRetroSchema } from "./schema-retro.js";
 import { ensureBotsSchema } from "./schema-bots.js";
+import { ensureBotMemorySchema } from "./schema-bot-memory.js";
 import { ensureProjectOrderRevisionsSchema } from "./schema-project-order-revisions.js";
 import { ensureAcceptMemorySchema } from "./schema-accept-memory.js";
 import { ensureTaskWritesSchema } from "./schema-task-writes.js";
@@ -422,6 +423,7 @@ export async function ensureSchema() {
   // 先于 Bot 的账本触发器：存量失败行补身份那一笔不能被记成一次新的失败。
   await ensureTaskFailureSchema(client);
   await ensureBotsSchema(client);
+  await ensureBotMemorySchema(client);
   // DDL 到此为止。剩下那一半(一次性数据搬运 + 退役字段/表清理)在 `migrations.ts`。
   await runDataMigrations(client);
   // 表和列都齐了才装：「任务能做什么」依赖的事实一落库就记脏（task-action-triggers.ts）。
