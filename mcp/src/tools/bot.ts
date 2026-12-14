@@ -18,10 +18,11 @@ export function registerBotTools(server: McpServer): void {
         projectId: z.string().min(1).describe("目标项目 id（list_projects 里的）"),
         title: z.string().min(1).max(120),
         body: z.string().min(1).describe("交给执行者的完整说明"),
+        directionToken: z.string().min(1).describe("引出这次派活的那句用户方向附带的 directionToken，原样传入（交给谁按那句话算）"),
       },
     },
-    async ({ projectId, title, body }) => {
-      try { return ok(await call("POST", "/bot-turn/dispatch", { projectId, title, body })); }
+    async ({ projectId, title, body, directionToken }) => {
+      try { return ok(await call("POST", "/bot-turn/dispatch", { projectId, title, body, directionToken })); }
       catch (e) { return fail(e); }
     },
   );

@@ -20,11 +20,6 @@ export const bots = sqliteTable("bots", {
   visibleProjectIds: text("visible_project_ids", { mode: "json" }).$type<string[] | null>(),
   /** 暂停：停定时和自动唤醒，对话照常。 */
   paused: integer("paused", { mode: "boolean" }).notNull().default(false),
-  /**
-   * 这一轮派出去的活交给谁：用户这句话里 @ 的执行器（docs/bots.md §2）。每一轮起跑时由 orchestrator 写下
-   * （用户的话带 @ 就是它，没带、或这一轮是系统唤醒就是 null），派活时按「它 > 派活默认 > 项目默认」取（bot/dispatch.ts）。
-   */
-  turnDispatchTarget: text("turn_dispatch_target", { mode: "json" }).$type<DispatchRunTarget | null>(),
   projectId: text("project_id").notNull(),
   taskId: text("task_id").notNull(),
   homeDir: text("home_dir").notNull(),
@@ -45,6 +40,16 @@ export const botLedger = sqliteTable("bot_ledger", {
   summary: text("summary").notNull(),
 });
 
+// 用户的每一句话派出去的活交给谁（docs/bots.md §2）：按那句话的方向身份（directionToken，Bot 每收到一句话就换一个）
+// 各记一行，不是 Bot 上的一个全局值 —— 新的一句正插进正在跑的那一轮时，上一句引出的工具调用还可能在路上，它得取
+// 上一句的；新的一句没送进去，撤掉的也只是它自己那一行（bot/turn-target.ts）。target = 这句话里 @ 的执行器，没 @ = null。
+export const botTurnTargets = sqliteTable("bot_turn_targets", {
+  directionToken: text("direction_token").primaryKey(),
+  botId: text("bot_id").notNull(),
+  target: text("target", { mode: "json" }).$type<DispatchRunTarget | null>(),
+  createdAt: text("created_at").notNull(),
+});
+
 // 叫醒 Bot 的回报，一件一行（bot/wake.ts）。同一批还没送出去的挂在同一条待发送消息上（message_id），那条消息自己的
 // 正文只是一句占位（BOT_WAKE_PLACEHOLDER）：送的那一刻按 Bot 这一轮看得见的项目展开，看不见了的那几件不送。
 export const botWakeItems = sqliteTable("bot_wake_items", {
@@ -63,7 +68,7 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE TABLE IF NOT EXISTS bots (
       id TEXT PRIMARY KEY, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
       persona TEXT NOT NULL DEFAULT '', visible_project_ids TEXT,
-      paused INTEGER NOT NULL DEFAULT 0, turn_dispatch_target TEXT, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+      paused INTEGER NOT NULL DEFAULT 0, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
       home_dir TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS bots_owner ON bots(owner_user_id);
@@ -76,6 +81,10 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS bot_ledger_day ON bot_ledger(bot_id, day, at);
     -- 失败重派同一任务最多一次（bot/gate.ts 先占这一行再放行）：靠唯一索引，并发的两次只有一次占得到。
     CREATE UNIQUE INDEX IF NOT EXISTS bot_ledger_retry_once ON bot_ledger(task_id) WHERE kind = 'retried';
+    CREATE TABLE IF NOT EXISTS bot_turn_targets (
+      direction_token TEXT PRIMARY KEY, bot_id TEXT NOT NULL, target TEXT, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS bot_turn_targets_bot ON bot_turn_targets(bot_id, created_at);
     CREATE TABLE IF NOT EXISTS bot_wake_items (
       id TEXT PRIMARY KEY, message_id TEXT NOT NULL, bot_id TEXT NOT NULL, task_id TEXT NOT NULL,
       project_id TEXT NOT NULL, kind TEXT NOT NULL, line TEXT NOT NULL, created_at TEXT NOT NULL
@@ -93,10 +102,6 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     sql: `UPDATE scheduled_messages SET status = 'canceled', delivering_since = NULL
       WHERE origin = ? AND status = 'pending' AND id NOT IN (SELECT message_id FROM bot_wake_items)`,
     args: [BOT_WAKE_ORIGIN],
-  });
-  // 这一列晚于 bots 表本身（同一分支的早先提交建的库里没有它）。
-  await client.execute("ALTER TABLE bots ADD COLUMN turn_dispatch_target TEXT").catch((error: unknown) => {
-    if (!/duplicate column/i.test(String(error))) throw error;
   });
 }
 

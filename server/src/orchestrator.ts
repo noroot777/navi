@@ -55,7 +55,8 @@ import { resolvePlanTurn } from "./plan-turn.js";
 import { prepareContinuationEntry } from "./task-continuation-entry.js";
 import { taskStartStatus } from "./task-start-status.js";
 import { invitedTaskBrief } from "./invited-task-brief.js";
-import { botConversation, botTurnFrame, noteBotTurnTarget, splitBotMention } from "./bot/turn.js";
+import { botConversation, botTurnFrame, splitBotMention } from "./bot/turn.js";
+import { noteBotInputTarget } from "./bot/turn-target.js";
 import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
@@ -197,7 +198,6 @@ export async function continueTask(
 
     const agent = opts.agent ?? (task.agentType as AgentType) ?? "claude";
     const bot = await botConversation(task.id);
-    if (bot) await noteBotTurnTarget(bot, botMention.mention);
     // 对话框里 @ 出来的那一步是**显式选择**（智能体 + 执行器 + 模型 + 思考强度），这一回合
     // 整套按它跑；没 @ 就沿用任务自己的常设配置。三个字段必须同进同出：思考强度的档位表
     // 是跟着 CLI 走的，只要换了智能体，任务自带的强度就属于另一张表，不能漏过来。
@@ -243,6 +243,8 @@ export async function continueTask(
     // reattach 接着消费同一条流),内存标记会丢,而丢了就等于「压缩被算成一轮验证跑完」。
     const turnToken = id();
     const directionToken = id();
+    // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（bot/turn-target.ts），在它被送出去之前。
+    if (bot) await noteBotInputTarget(bot, directionToken, botMention.mention);
     reviewStart = await db.transaction(async (transaction) => {
       const reviewStart = await beginReviewContinuation(transaction, task, opts.turnSource ?? { role: "single" }, turnToken, directionToken, opts.reviewDelivery);
       await transaction.update(tasks)

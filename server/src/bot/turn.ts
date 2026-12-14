@@ -7,15 +7,13 @@
 //     （每轮都重放人设、记忆、压缩摘要属于上下文管理，由后续任务接手。）
 //  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑。
 //  ④ **@ 不换 Bot 自己**：用户这句话里 @ 的执行器是给这句话引出的任务的（docs/bots.md §2），Bot 照旧用自己的执行器回答。
-//     起跑前从这一轮的参数里摘出来（`splitBotMention`），回合真起来了再记到 Bot 上（`noteBotTurnTarget`），派活时取（bot/dispatch.ts）。
-import { eq } from "drizzle-orm";
+//     起跑前从这一轮的参数里摘出来（`splitBotMention`），按这一句的方向身份记下（bot/turn-target.ts），派活时凭身份取（bot/dispatch.ts）。
 import type { AgentType } from "@navi/shared";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
-import { db } from "../db/index.js";
-import { bots } from "../db/schema.js";
 import type { WriteConfinement } from "../executors/write-confine.js";
 import type { ContinueTaskOptions } from "../task-continue-options.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botById, botOfTask, invalidateBotIndex, type BotRow } from "./registry.js";
+import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, type BotRow } from "./registry.js";
+import { dropBotInputTarget, noteBotInputTarget } from "./turn-target.js";
 import { botConfinement } from "./confine.js";
 
 export interface BotTurnFrame {
@@ -46,25 +44,15 @@ export async function splitBotMention(taskId: string, opts: ContinueTaskOptions)
 }
 
 /**
- * 用户的话插进了正在跑的那一轮（原生引导，task-steer.ts，不经 continueTask）：插得进去的都没有 @（换执行器的走不了
- * 原生引导），所以派活回到默认。在送之前写，返回撤销 —— 没送成时放回上一句的。不是 Bot 的对话给 null。
+ * 用户的话插进了正在跑的那一轮（原生引导，task-steer.ts，不经 continueTask）：送之前按这一句的方向身份记下它派活交给谁
+ * —— 插得进去的都没有 @（换执行器的走不了原生引导），所以是 null。返回撤销：没送进去时只撤这一句自己那一行。
+ * 不是 Bot 的对话给 null。
  */
-export async function noteBotSteerTarget(taskId: string): Promise<(() => Promise<void>) | null> {
+export async function noteBotSteerTarget(taskId: string, directionToken: string): Promise<(() => Promise<void>) | null> {
   const bot = await botOfTask(taskId);
   if (!bot) return null;
-  const before = bot.turnDispatchTarget ?? null;
-  await noteBotTurnTarget(bot, null);
-  return async () => {
-    const current = await botById(bot.id);
-    if (current) await noteBotTurnTarget(current, before);
-  };
-}
-
-/** 用户的话起了一轮：记下这一句派活交给谁（没 @ 就清掉上一句的）。 */
-export async function noteBotTurnTarget(bot: BotRow, mention: DispatchRunTarget | null): Promise<void> {
-  if (JSON.stringify(bot.turnDispatchTarget ?? null) === JSON.stringify(mention)) return;
-  await db.update(bots).set({ turnDispatchTarget: mention }).where(eq(bots.id, bot.id));
-  await invalidateBotIndex();
+  await noteBotInputTarget(bot, directionToken, null);
+  return () => dropBotInputTarget(directionToken);
 }
 
 /**
@@ -88,7 +76,7 @@ function botBrief(bot: BotRow): string {
     "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
     "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；read_bot_ledger 查你自己的账本（哪天派了什么、哪条完成 / 失败、代答了什么）。",
-    "- 要改代码或文件，就用 dispatch_task 在目标项目里派一条任务：正文只写那件事需要的信息（要做什么、在哪、验收标准），不要带你的记忆和别的项目的内容。交给哪个执行器由 Navi 定（用户这句话里 @ 的 > 你的派活默认 > 项目默认），你不用选。",
+    "- 要改代码或文件，就用 dispatch_task 在目标项目里派一条任务：正文只写那件事需要的信息（要做什么、在哪、验收标准），不要带你的记忆和别的项目的内容。交给哪个执行器由 Navi 定（用户这句话里 @ 的 > 你的派活默认 > 项目默认），你不用选；调用时原样带上引出它的那句话附带的 directionToken，Navi 按那句话定交给谁。",
     "- 你派出去的任务完成、失败、提问时，Navi 会在这条对话里送来一条消息叫醒你，里面写了怎么处理。你能对自己派的任务做的只有两件：answer_question 答它的提问、run_task 把失败的重派一次（同一条最多一次）。",
     "",
     "",

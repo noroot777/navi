@@ -30,6 +30,7 @@ process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-bot-dispatch");
 
 const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
+const { botTurnTargets } = await import("../src/db/schema-bots.js");
 const { botLedger, botWakeItems, projects, scheduledMessages, taskPrerequisiteLaunches, tasks } = await import("../src/db/schema.js");
 const { and, eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
@@ -39,7 +40,8 @@ const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { personalWriteGate } = await import("../src/auth/personal-gate.js");
 const { botWriteGate, BOT_READ_ONLY, BOT_RETRY_FAILED_ONLY, BOT_RETRY_ONCE } = await import("../src/bot/gate.js");
 const { botById } = await import("../src/bot/registry.js");
-const { splitBotMention, noteBotTurnTarget } = await import("../src/bot/turn.js");
+const { splitBotMention } = await import("../src/bot/turn.js");
+const { noteBotInputTarget } = await import("../src/bot/turn-target.js");
 const { botWakeDeliveryText } = await import("../src/bot/wake.js");
 const { SystemNotifier } = await import("../src/system-notify.js");
 const { freeReviewRuns, freeWorkflowStates } = await import("../src/db/schema-free-workflow.js");
@@ -103,7 +105,11 @@ await db.update(tasks).set({ dispatchHoldAt: at }).where(eq(tasks.id, bot.taskId
 const TOKEN = "turn-1";
 await db.update(tasks).set({ status: "running", activeTurnToken: TOKEN }).where(eq(tasks.id, bot.taskId));
 const AS_BOT = { "x-navi-source-task-id": bot.taskId, "x-navi-turn-token": TOKEN };
-const dispatch = (body: unknown, headers = AS_BOT) => call("/api/bot-turn/dispatch", "POST", headers, body);
+// 派活带着引出它的那句话的方向身份；这一句（DIR）没 @。
+const DIR = "dir-1";
+await noteBotInputTarget(bot, DIR, null);
+const dispatch = (body: Record<string, unknown>, headers = AS_BOT) =>
+  call("/api/bot-turn/dispatch", "POST", headers, { directionToken: DIR, ...body });
 const taskRow = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id)))[0]!;
 const ledgerKinds = async () => (await db.select().from(botLedger).where(eq(botLedger.botId, bot.id))).map((row) => row.kind).sort();
 
@@ -140,18 +146,30 @@ const ledgerKinds = async () => (await db.select().from(botLedger).where(eq(botL
   assert.equal((await splitBotMention(bot.taskId, { agent: "claude", byBackend: true })).mention, null, "系统代写的回合没有「这句话」");
   assert.equal((await splitBotMention("t-a", { agent: "claude" })).opts.agent, "claude", "普通任务的 @ 照旧");
 
-  await noteBotTurnTarget((await botById(bot.id))!, split.mention);
-  const mentioned = await dispatch({ projectId: "p-a", title: "跑一下测试", body: "跑 npm test。" });
+  // 交给谁按引出这次派活的那句话算：派活带上它的方向身份；不带、不认得的不派。
+  assert.equal((await dispatch({ projectId: "p-a", title: "x", body: "y", directionToken: undefined })).status, 409, "不带身份不派");
+  assert.equal((await dispatch({ projectId: "p-a", title: "x", body: "y", directionToken: "nobody" })).status, 409, "不认得的身份不派");
+  await noteBotInputTarget(bot, "dir-2", split.mention);
+  const mentioned = await dispatch({ projectId: "p-a", title: "跑一下测试", body: "跑 npm test。", directionToken: "dir-2" });
   const mentionedRow = await taskRow(String(mentioned.body.id));
   assert.equal(mentionedRow.agentType, "claude", "这句话 @ 了谁就交给谁");
   assert.equal(mentionedRow.model, "opus");
 
-  // 下一句没 @、点「引导」原样插进正在跑的那一轮（不经 continueTask）：派活也回到默认；没插进去就放回上一句的。
+  // 下一句没 @、点「引导」原样插进正在跑的那一轮（不经 continueTask）。CLI 收下它之前，上一句引出的派活还在路上：
+  // 取的是上一句的；新的一句没送进去只撤它自己那一行；送进去了，凭它的身份派的回到默认。
+  const targetRows = () => db.select().from(botTurnTargets).where(eq(botTurnTargets.botId, bot.id));
+  const newest = async () => (await targetRows()).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]!;
+  const inFlight: string[] = [];
   const handle = { kill: () => {}, steer: async (_text: unknown) => {} };
   const steerOnce = async (text: string, fail: boolean) => {
     const message = pendingMessageRow({ taskId: bot.taskId, text, mode: "queued" });
     await db.insert(scheduledMessages).values(message);
-    handle.steer = async () => { if (fail) throw new Error("provider 不收"); };
+    handle.steer = async () => {
+      // 新的一句已经记下、CLI 还没收下：上一句引出的派活这时候到了。
+      const late = await dispatch({ projectId: "p-a", title: `在路上-${inFlight.length}`, body: "上一句要的。", directionToken: "dir-2" });
+      inFlight.push(String((await taskRow(String(late.body.id))).agentType));
+      if (fail) throw new Error("provider 不收");
+    };
     runs.trackRun(bot.taskId, handle as never);
     runs.bindNativeSteer(bot.taskId, handle as never, { agentType: "claude", record: () => {} } as never);
     try {
@@ -161,13 +179,19 @@ const ledgerKinds = async () => (await db.select().from(botLedger).where(eq(botL
       await db.update(scheduledMessages).set({ status: "canceled", deliveringSince: null }).where(eq(scheduledMessages.id, message.id));
     }
   };
+  const rowsBefore = (await targetRows()).length;
   const refused = await steerOnce("这句没送进去", true);
   assert.equal(refused.ok, false, JSON.stringify(refused));
-  assert.deepEqual((await botById(bot.id))!.turnDispatchTarget, split.mention, "没送进去：还是上一句的");
+  assert.equal((await targetRows()).length, rowsBefore, "没送进去：只撤它自己那一行");
+  assert.equal((await newest()).directionToken, "dir-2");
   const steered = await steerOnce("再派一件，没 @", false);
   assert.equal(steered.ok, true, JSON.stringify(steered));
-  assert.equal((await botById(bot.id))!.turnDispatchTarget, null, "引导送进去的这一句没 @");
-  assert.equal((await taskRow(String((await dispatch({ projectId: "p-a", title: "a", body: "b" })).body.id))).agentType, "codex", "下一句没 @ 就回到派活默认");
+  assert.deepEqual(inFlight, ["claude", "claude"], "上一句引出的派活，新的一句插进来时也照上一句交给谁");
+  const steeredToken = (await newest()).directionToken;
+  assert.notEqual(steeredToken, "dir-2");
+  assert.equal((await newest()).target, null, "引导送进去的这一句没 @");
+  assert.equal((await taskRow(String((await dispatch({ projectId: "p-a", title: "a", body: "b", directionToken: steeredToken })).body.id))).agentType, "codex", "凭这一句的身份派：回到派活默认");
+  assert.equal((await taskRow(String((await dispatch({ projectId: "p-a", title: "迟到", body: "b", directionToken: "dir-2" })).body.id))).agentType, "claude", "上一句的迟到派活还是上一句的");
   assert.equal((await call(`/api/bots/${bot.id}`, "PATCH", {}, { dispatchTarget: null })).status, 200);
   const bare = await taskRow(String((await dispatch({ projectId: "p-a", title: "c", body: "d" })).body.id));
   assert.equal(bare.agentType, null, "都没有就留空，交给项目自己的默认");
@@ -179,7 +203,7 @@ const ledgerKinds = async () => (await db.select().from(botLedger).where(eq(botL
 }
 
 const dispatched = (await db.select().from(tasks).where(eq(tasks.dispatchedBy, bot.taskId)));
-assert.equal(dispatched.length, 5);
+assert.equal(dispatched.length, 8);
 const [loginTask] = dispatched.filter((row) => row.title === "修登录页");
 
 // ── ② 来源显示 ───────────────────────────────────────────────────────────
@@ -195,7 +219,7 @@ const [loginTask] = dispatched.filter((row) => row.title === "修登录页");
   assert.equal(days.status, 200, days.text);
   assert.equal(days.list.length, 1);
   assert.equal(days.list[0]!.day, today);
-  assert.equal((days.list[0]!.tasks as unknown[]).length, 5, "按天列出它派过的任务");
+  assert.equal((days.list[0]!.tasks as unknown[]).length, 8, "按天列出它派过的任务");
   assert.equal((await call(`/api/bots/${bot.id}/dispatched?since=2000-01-01&until=2000-01-02`, "GET")).list.length, 0);
   assert.equal((await call(`/api/bots/${bot.id}/dispatched?since=yesterday`, "GET")).status, 400);
   assert.equal((await call(`/api/bots/${bot.id}/dispatched`, "GET", AS_BOT)).status, 404, "这是给主人的，不是给 Bot 回合的");

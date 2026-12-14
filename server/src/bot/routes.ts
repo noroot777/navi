@@ -25,6 +25,7 @@ import { canSeeProject } from "../auth/visibility.js";
 import { enrichTasks, toTaskListItem } from "../task-store.js";
 import { deleteBotLedger, readBotLedger } from "./ledger.js";
 import { deleteBotWakes } from "./wake.js";
+import { deleteBotInputTargets } from "./turn-target.js";
 import { ledgerRange } from "./turn-routes.js";
 import { deleteProjectCascade } from "../project-delete.js";
 import { BOTS_DIR } from "../paths.js";
@@ -102,6 +103,7 @@ export function mountBotRoutes(api: Hono): void {
     await db.delete(bots).where(eq(bots.id, row.id));
     await deleteBotLedger(row.id);
     await deleteBotWakes(row.id);
+    await deleteBotInputTargets(row.id);
     await invalidateBotIndex();
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
     if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });

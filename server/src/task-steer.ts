@@ -160,8 +160,8 @@ async function deliverNativeSteer(
     // 否则会话里看到的原话跟 agent 实际收到的对不上。
     const turnText = message.text + attachmentsPrompt(attachments);
     previous = await clearPreviousDirectionState(message.taskId, false);
-    // Bot 的对话：这句话之后派的活交给谁按这一句算（普通投递在 continueTask 里记，这里绕过了它）。
-    undoBotTarget = await noteBotSteerTarget(message.taskId);
+    // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（普通投递在 continueTask 里记，这里绕过了它）。
+    undoBotTarget = await noteBotSteerTarget(message.taskId, previous.clearedDirectionToken);
     await reservation.deliver(turnText, now(), {
       promptText: turnText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
       beforeSend: reservation.agentType === "claude"

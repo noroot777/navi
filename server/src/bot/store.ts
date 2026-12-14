@@ -80,7 +80,7 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
   mkdirSync(homeDir, { recursive: true });
   const at = now();
   const row: BotRow = {
-    id: botId, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false, turnDispatchTarget: null,
+    id: botId, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false,
     projectId, taskId, homeDir, createdAt: at, updatedAt: at,
   };
   try {
