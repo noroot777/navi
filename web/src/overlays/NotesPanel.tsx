@@ -161,12 +161,16 @@ export type NoteTaskDraft = {
   noteIds: string[];
 };
 
-export function NotesPanel({ project, initialNoteId, onClose, onTask, onConvert, notify }: {
+export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, onConvert, notify }: {
+  /** 新建的随手记记在这个项目。 */
   project: ProjectView;
+  /** 给了 = 列全部项目的随手记（单栏布局），每条写上是哪个项目的；不给 = 只列 project 的。 */
+  projects?: ProjectView[];
   initialNoteId: string | null;
   onClose: () => void;
   onTask: (taskId: string) => void;
-  onConvert: (draft: NoteTaskDraft) => void;
+  /** 转成的任务建到哪个项目：随手记的项目（回链要求任务和随手记同一个项目）。 */
+  onConvert: (draft: NoteTaskDraft, projectId: string) => void;
   notify: (message: string) => void;
 }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -183,6 +187,7 @@ export function NotesPanel({ project, initialNoteId, onClose, onTask, onConvert,
     edit, flush, leave, latest, openNote, openNew, askDelete, cancelDelete, confirmDelete,
   } = useNoteDrafts({
     projectId: project.id,
+    listAll: !!projects,
     initialNoteId,
     notify,
     onLoaded: (blank) => { setEditing(blank); setPicked(new Set()); uploads.clear(); },
@@ -224,6 +229,7 @@ export function NotesPanel({ project, initialNoteId, onClose, onTask, onConvert,
   }, [deferred, notify, uploads.error, uploadsSettled]);
 
   const newDraft = draft.id === null;
+  const projectName = (projectId: string) => projects?.find((item) => item.id === projectId)?.name ?? "";
   const filtered = useMemo(
     () => filterNotes(rows, query, conversionFilter, draft),
     [conversionFilter, draft, query, rows],
@@ -308,11 +314,17 @@ export function NotesPanel({ project, initialNoteId, onClose, onTask, onConvert,
     const editingNote = snapshot.rows.find((note) => note.id === snapshot.draft.id) ?? null;
     const chosen = selected.length ? selected : editingNote ? [editingNote] : [];
     if (!chosen.length) return;
+    // 跨项目列着的时候可能勾了不同项目的：任务只能建在一个项目里，随手记也只能回链到同项目的任务。
+    const noteProjects = new Set(chosen.map((note) => note.projectId));
+    if (noteProjects.size > 1) {
+      notify("勾选的随手记不在同一个项目里，按项目分开转");
+      return;
+    }
     onConvert({
       body: chosen.map((note) => note.body).join("\n\n---\n\n"),
       attachments: uniquePaths(chosen.flatMap((note) => note.attachments)),
       noteIds: chosen.map((note) => note.id),
-    });
+    }, chosen[0]!.projectId);
   });
   return (
     <div className="overlay-scrim notes-scrim" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
@@ -326,7 +338,7 @@ export function NotesPanel({ project, initialNoteId, onClose, onTask, onConvert,
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className={movable.isFullscreen ? "is-fullscreen" : "is-draggable"} onPointerDown={movable.onPointerDown}>
-          <div><NotePencil size={17} /><b>随手记</b><span>{project.name} · {rows.length} 条</span></div>
+          <div><NotePencil size={17} /><b>随手记</b><span>{projects ? "全部项目" : project.name} · {rows.length} 条</span></div>
           <div className="notes-header-actions">
             <button type="button" aria-pressed={movable.isFullscreen} onClick={movable.toggleFullscreen} aria-label={movable.isFullscreen ? "还原窗口" : "全屏显示"} title={movable.isFullscreen ? "还原窗口" : "全屏显示"}>
               {movable.isFullscreen ? <CornersIn size={17} /> : <CornersOut size={17} />}
@@ -339,14 +351,14 @@ export function NotesPanel({ project, initialNoteId, onClose, onTask, onConvert,
             {!loading && newDraft && <div className="note-row ui-selectable is-selected" role="listitem"><span className="note-pick-placeholder" /><button className="note-row-main" type="button" onClick={() => setEditing(true)}><b>{titleOf(draft.body)}</b><small>{draft.body.trim() ? saveStatus : "尚未保存"}</small></button></div>}
             {filtered.map((note) => <div className={`note-row ui-selectable${note.taskLinks.length ? " is-converted" : ""}${note.id === draft.id ? " is-selected" : ""}`} key={note.id} role="listitem">
               <button className="note-pick" type="button" role="checkbox" aria-checked={picked.has(note.id)} aria-label={`选择 ${titleOf(note.body)}`} onClick={() => togglePicked(note.id)}><span className={`ui-checkbox${picked.has(note.id) ? " is-checked" : ""}`} aria-hidden="true" /></button>
-              <button className="note-row-main" type="button" onClick={() => select(note)}><b>{titleOf(note.id === draft.id ? draft.body : note.body)}</b><small>{noteTime(note.updatedAt)}</small></button>
+              <button className="note-row-main" type="button" onClick={() => select(note)}><b>{titleOf(note.id === draft.id ? draft.body : note.body)}</b><small>{projects ? `${projectName(note.projectId)} · ` : ""}{noteTime(note.updatedAt)}</small></button>
               {note.taskLinks.length > 0 && <button className="note-task-badge" type="button" title="打开最近关联任务" onClick={() => openTask(note.taskLinks[0].taskId)}><CheckCircle size={12} weight="duotone" aria-hidden="true" /><span>已转 {note.taskLinks.length} 个</span><ArrowSquareOut className="note-task-arrow" size={11} aria-hidden="true" /></button>}
             </div>)}
             {loading && <p>读取中…</p>}{!loading && !filtered.length && !newDraft && <p>{emptyListText}</p>}
           </div></aside>
           <main className="note-editor">
             <div className="note-meta">
-              <span>{newDraft ? "新随手记" : active ? `创建于 ${localeDateTime(active.createdAt, "zh-CN")} · ${saveStatus}` : "新随手记"}</span>
+              <span>{newDraft ? (projects ? `新随手记 · 记在 ${project.name}` : "新随手记") : active ? `创建于 ${localeDateTime(active.createdAt, "zh-CN")} · ${saveStatus}` : "新随手记"}</span>
               {active?.taskLinks.length ? (
                 <section className="note-task-links" aria-label={`已转任务，共 ${active.taskLinks.length} 个`}>
                   <b>已转任务（{active.taskLinks.length}）</b>

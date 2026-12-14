@@ -16,11 +16,15 @@ import { dispatchEdges, dispatchSubtree } from "../lib/dispatchTree.ts";
 // git 胶囊仍旧绑在它身上，而它会跟着你选中的任务走（选了别的项目的任务，上下文项目
 // 就换成那个），所以在任务模式里点开一行再新建任务，落点不会跑偏。
 
+//
+// 第三档 `projects` 是单栏布局（docs/bots.md §7）的列表：全部项目、每个项目一组、什么都不筛 ——
+// 它不是窄栏上能选的一档，由设置里的「侧栏布局」决定，所以不进地址栏、也不落盘（TaskScopeKind 只有前两档）。
 export type TaskScope =
   | { kind: "project"; projectId: string | null }
-  | { kind: "tasks" };
+  | { kind: "tasks" }
+  | { kind: "projects" };
 
-export type TaskScopeKind = TaskScope["kind"];
+export type TaskScopeKind = Exclude<TaskScope["kind"], "projects">;
 
 export const SCOPE_STORAGE_KEY = "navi:task-scope";
 // 注意别跟 Task["mode"]（单飞 / 团队 / 讨论）搞混：那个字段内部也叫 mode，但从不对用户
@@ -35,6 +39,7 @@ export { TASK_MODE_SHORTCUT_LABEL } from "./goChord.ts";
 // 作用域筛过的那一份列表。任务模式下**执行者跟着自己的调度台走**：团队行要靠执行者
 // 算摘要、展开子行，按顶层判据把它们一起筛掉的话，展开箭头会变成灰的、摘要空一片。
 export function scopeTasks<T extends TaskListItem>(tasks: T[], scope: TaskScope): T[] {
+  if (scope.kind === "projects") return tasks;
   if (scope.kind === "project") return tasks.filter((task) => task.projectId === scope.projectId);
   const workers = indexWorkers(tasks);
   const edges = dispatchEdges(tasks);
@@ -48,9 +53,10 @@ export function scopeTasks<T extends TaskListItem>(tasks: T[], scope: TaskScope)
 
 // 「这一行本机看得见吗」。单项目态里接力出去的任务不进主列表 —— 它们在下方「其他机器」
 // 那一节里按持有机分开列。任务模式反过来：它问的是「此刻还没落地的活」，活在哪台机器上
-// 不是它关心的维度，所以出站行照收，状态由 useOutboundState 从持有机实时问回来。
+// 不是它关心的维度，所以出站行照收，状态由 useOutboundState 从持有机实时问回来。全部项目那一档
+// 同样照收：它没有「其他机器」那一节（那一节按单个项目列），出站行就留在各自项目的组里。
 export function visibleInScope(task: TaskListItem, scope: TaskScope): boolean {
-  return scope.kind === "tasks" || visibleOnThisMachine(task);
+  return scope.kind !== "project" || visibleOnThisMachine(task);
 }
 
 // 这一档有没有状态筛选。
@@ -65,8 +71,9 @@ export function visibleInScope(task: TaskListItem, scope: TaskScope): boolean {
 //
 // 反过来这也是硬约束：**画不出控件的作用域，筛选一律不生效**（useSidebarSpread 按这条
 // 归一），否则在单项目态挑了「在跑」再切进任务模式，就是一份被悄悄筛过、还没有开关的列表。
+// 全部项目那一档跟单项目态一样是没筛过的全量，照样画。
 export function scopeHasFilters(scope: TaskScope): boolean {
-  return scope.kind === "project" && scope.projectId !== null;
+  return scope.kind === "projects" || (scope.kind === "project" && scope.projectId !== null);
 }
 
 // `all` 是这一档的旧名（那会儿它真的叫「全部项目」）。旧链接和旧落盘都还带着它，

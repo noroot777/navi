@@ -22,6 +22,13 @@ export type ComposerSendKey = (typeof COMPOSER_SEND_KEYS)[number];
 export const COLOR_THEMES = ["system", "light", "dark"] as const;
 export type ColorTheme = (typeof COLOR_THEMES)[number];
 
+/**
+ * 侧栏怎么摆(docs/bots.md §7)。`rail` = 最左一条窄栏选「在看谁」、右边侧栏只属于它(出厂默认);
+ * `single` = 一整栏：上面 Bot、下面全部项目各一组。前端的单点实现在 `web/src/lib/sidebarLayout.ts`。
+ */
+export const SIDEBAR_LAYOUTS = ["rail", "single"] as const;
+export type SidebarLayout = (typeof SIDEBAR_LAYOUTS)[number];
+
 export interface AppSettings {
   defaultWorkflowId: string;
   skillRefreshSeconds: number;
@@ -38,6 +45,7 @@ export interface AppSettings {
   archiveClean: AcceptClean;
   composerSendKey: ComposerSendKey;
   colorTheme: ColorTheme;
+  sidebarLayout: SidebarLayout;
   /**
    * 项目切换下拉里的先后（拖动排出来的），项目 id 按顺序排。个人面的键：每个人按自己的习惯排，
    * 互不影响。没出现在这里的项目（新建的、排序之后才看得见的）接在后面，保持创建先后。
@@ -84,6 +92,7 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   archiveClean: "all",
   composerSendKey: "enter",
   colorTheme: "system",
+  sidebarLayout: "rail",
   projectOrder: [],
   instanceMode: "",
   rootDir: "",

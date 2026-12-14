@@ -46,6 +46,7 @@ import { ComposerExpand } from "./ComposerExpand.tsx";
 import { ComposerShortcutHelp } from "./ComposerShortcutHelp.tsx";
 import { forkBodyProblem } from "../task-detail/conversationFork.ts";
 import { useComposerBranches } from "./useComposerBranches.ts";
+import { ComposerProjectPicker } from "./ComposerProjectPicker.tsx";
 export type { ComposerDraft };
 
 /**
@@ -77,6 +78,7 @@ export function TaskComposerPanel({
   onProjectUpdated,
   notify,
   home,
+  projectChoice,
 }: {
   project: ProjectView;
   groups: Group[];
@@ -99,6 +101,11 @@ export function TaskComposerPanel({
   onProjectUpdated: (project: ProjectView) => void;
   notify: (message: string) => void;
   home?: ComposerHome;
+  /**
+   * 给了就在标题行上能换项目（单栏布局）。换走时写了一半的正文、附件、随手记回链随身带过去
+   * （carry），这边的清掉；跟这个项目绑着的那些（前置、叫的人、待重发的那条）不带。
+   */
+  projectChoice?: { projects: ProjectView[]; onChange: (projectId: string, carry: ComposerDraft | null) => void };
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // 提交是异步的,完成时这份面板可能早已卸载(用户点了别的任务/删了刚建的任务再新开
@@ -334,6 +341,19 @@ export function TaskComposerPanel({
     if (kept) draft.setExecutor(kept);
     textareaRef.current?.focus();
   };
+  // 换项目：正文、附件、随手记回链跟着走（草稿库按项目存，不搬就留在原项目里，看着像丢了）。已建好待重发的、
+  // 派生的、还在传图的不让换 —— 前两样绑死在这个项目上，在途的图传完才有路径可带。
+  const switchProject = (projectId: string) => {
+    const carry = body.trim() || draft.attachments.length || draft.noteIds.length
+      ? { body, attachments: draft.attachments.map((item) => item.path), noteIds: draft.noteIds }
+      : null;
+    if (carry) clearDraft();
+    projectChoice?.onChange(projectId, carry);
+  };
+  const projectLocked = busy || !!fork || !!draft.created || uploads.uploading;
+  const projectPicker = projectChoice && !fork
+    ? <ComposerProjectPicker project={project} projects={projectChoice.projects} disabled={projectLocked} onChange={switchProject} />
+    : null;
   // 已建好、待重发的那条：工作目录、分组、标签都以它为准（锁着，见 ComposerFields 的 locked），不显示下一条的编辑值。
   const shown = draft.created?.task ?? null;
   const submit = async () => {
@@ -387,13 +407,13 @@ export function TaskComposerPanel({
   return (
     <main className={`task-composer-panel is-studio${home ? " is-home" : ""}`}>
       {home ? <header className="composer-header">
-        <b>{home.title}</b>
+        {projectPicker ?? <b>{home.title}</b>}
         {home.detail && <span>{home.detail}</span>}
         <span className="composer-header-grow" aria-hidden="true" />
         {home.count && <span className="composer-header-count">{home.count}</span>}
       </header> : <header className="composer-header">
         <b>{fork ? "派生新任务" : "新建任务"}</b>
-        <span>{project.name}</span>
+        {projectPicker ?? <span>{project.name}</span>}
         <span className="composer-header-grow" aria-hidden="true" />
         {/* 草稿是「关掉也留着」的，所以必须有一个明写的丢弃口 —— 否则上一次没写完的
             东西会一直顶在新建框里，用户只能自己全选删。 */}

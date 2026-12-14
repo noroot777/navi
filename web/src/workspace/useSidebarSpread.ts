@@ -76,7 +76,7 @@ export function spreadVisibleTasks(tasks: TaskListItem[], scope: TaskScope, filt
   const dispatchView = createDispatchView(tasks);
   const rows = orderedTopLevelTasks(
     scopeTasks(tasks.filter((task) => !task.archived), scope),
-    { unifiedPinned: true, includeElsewhere: scope.kind === "tasks" },
+    { unifiedPinned: true, includeElsewhere: scope.kind !== "project" },
   ).filter((task) => dispatchView.matchesFilter(task, filter));
   const forest = buildDispatchForest(rows, tasks);
   return rows.filter((task) => !forest.nested.has(task.id));
