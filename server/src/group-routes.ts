@@ -7,6 +7,7 @@ import { parseCreateReviewChoice, type CreateReviewChoice } from "@navi/shared/r
 import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { db } from "./db/index.js";
+import { withoutBotProjects } from "./bot/registry.js";
 import { groups, projects, tasks } from "./db/schema.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { joinQueueOnCreate } from "./queue-membership-guard.js";
@@ -41,14 +42,15 @@ api.get("/groups", async (c) => {
   // includeInternal=1 给调试/排查用。
   const includeInternal = c.req.query("includeInternal") === "1";
   const visible = await visibleProjectIds(actorOf(c));
-  let rows = (await db.select().from(groups)).filter((g) => visible === null || visible.has(g.projectId));
+  let rows = (await withoutBotProjects(await db.select().from(groups), (g) => g.projectId))
+    .filter((g) => visible === null || visible.has(g.projectId));
   if (ownerTaskId) rows = rows.filter((g) => g.ownerTaskId === ownerTaskId);
   else if (!includeInternal) rows = rows.filter((g) => !g.ownerTaskId);
   if (pid) rows = rows.filter((g) => g.projectId === pid);
   if (repo) {
     const key = repoKey(repo);
     const projIds = new Set(
-      (await db.select().from(projects)).filter((p) => repoKey(p.repoPath) === key).map((p) => p.id),
+      (await db.select().from(projects)).filter((p) => !p.botId && repoKey(p.repoPath) === key).map((p) => p.id),
     );
     rows = rows.filter((g) => projIds.has(g.projectId));
   }

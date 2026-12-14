@@ -6,7 +6,8 @@ import { mergeTaskSnapshotFields } from "./taskSnapshot.ts";
 import { useCatchUp, useCatchUpLink } from "./useCatchUp.ts";
 
 export function upsertTask(tasks: TaskListItem[], task: TaskListItem, projectId?: string): TaskListItem[] {
-  if (projectId && task.projectId !== projectId) {
+  // Bot 的对话不是项目里的任务：跨项目的列表（任务模式）不收它，列表接口本来就不给（server bot/registry.ts）。
+  if ((projectId && task.projectId !== projectId) || (!projectId && task.botId)) {
     return tasks.filter((item) => item.id !== task.id);
   }
   return tasks.some((item) => item.id === task.id)

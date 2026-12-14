@@ -34,6 +34,7 @@ import { isGoalExecution } from "@navi/shared/cli-commands";
 import { codexTurnError } from "./model-failure.js";
 import { CodexNaviMcpStatus } from "./navi-mcp-confirm.js";
 import { CodexPlanStream } from "./codex-plan.js";
+import { codexThreadSandbox, codexTurnSandboxPolicy } from "./write-confine.js";
 /** 一个 app-server 进程承载一个单飞回合，收尾归档后关闭；配置仍来自用户本机。 */
 export function openCodexAppServer(opts: CodexAppServerOpts): RunHandle {
   const child = opts.startProcess?.()
@@ -577,7 +578,7 @@ export function openCodexAppServer(opts: CodexAppServerOpts): RunHandle {
       input: textInput(opts.prompt),
       cwd: opts.cwd,
       approvalPolicy: "never",
-      sandboxPolicy: { type: "dangerFullAccess" },
+      sandboxPolicy: codexTurnSandboxPolicy(opts.confine),
       ...(opts.model ? { model: opts.model } : {}),
       ...(opts.reasoningEffort ? { effort: opts.reasoningEffort } : {}),
       collaborationMode: native.collaborationMode(opts.cliState?.plan ? "plan" : "default"),
@@ -684,7 +685,7 @@ function threadParams(opts: CodexAppServerOpts, base: Record<string, unknown> = 
     ...base,
     cwd: opts.cwd,
     approvalPolicy: "never",
-    sandbox: "danger-full-access",
+    sandbox: codexThreadSandbox(opts.confine),
     ...(opts.model ? { model: opts.model } : {}),
     ...(opts.cliState?.serviceTier || opts.serviceTier ? { serviceTier: opts.cliState?.serviceTier ?? opts.serviceTier } : {}),
     ...(opts.cliState?.personality || opts.reasoningEffort ? { config: {

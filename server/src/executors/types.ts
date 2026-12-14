@@ -21,6 +21,7 @@ import type { SteerText } from "./steer-text.js";
 export type { SteerText };
 
 import type { MarkdownImageAccounting } from "./markdown-image-stream.js";
+import type { WriteConfinement } from "./write-confine.js";
 
 export interface RunOpts {
   prompt: string;
@@ -32,6 +33,8 @@ export interface RunOpts {
    */
   planMode?: boolean;
   cwd: string;
+  /** 非空 = 这一回合只许写这一个目录（Bot 的对话，executors/write-confine.ts）。不给 = 照旧不设限。 */
+  confine?: WriteConfinement;
   sessionId?: string; // resume an existing CLI session
   model?: string;
   extraArgs?: string[];

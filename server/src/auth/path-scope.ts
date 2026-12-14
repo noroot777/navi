@@ -14,6 +14,10 @@
 // 于是一个 `ownerUserId` 为空的存量任务 —— `agentActor` 明确写着「不给管理员权限」——
 // 反而拿到了**不受钳制**的路径能力:根目录之外建项目、克隆、建目录全通(第 1 轮审查
 // P1)。身份算不出来时唯一安全的答案是拒绝,不是放行。
+//
+// 另有一条不分人:Bot 的家目录们(BOTS_DIR)不能登记成项目 —— 家目录是那个 Bot 唯一能写的地方,
+// 一旦成了普通项目,它就进了所有人的项目列表,也进了每个 Bot 的拒写名单(bot/turn.ts)。
+import { resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
@@ -21,6 +25,7 @@ import { expandHome } from "../git.js";
 import type { Actor } from "./context.js";
 import { isAdminActor } from "./context.js";
 import { isMultiUser, realPathClampError, userHomeDir } from "./mode.js";
+import { BOTS_DIR } from "../paths.js";
 
 /** 这个 actor 的路径钳制范围。**三态**,理由见文件头。 */
 export type PathScope =
@@ -58,6 +63,8 @@ export async function pathScopeOf(actor: Actor): Promise<PathScope> {
 export async function projectPathRejection(actor: Actor, repoPath: string): Promise<string | null> {
   const raw = (repoPath ?? "").trim();
   if (!raw) return null;
+  const full = resolve(expandHome(raw));
+  if (full === resolve(BOTS_DIR) || full.startsWith(resolve(BOTS_DIR) + sep)) return "这是 Bot 的家目录，不能登记成项目";
   const scope = await pathScopeOf(actor);
   if (scope.clamp === "none") return null;
   if (scope.clamp === "deny") return scope.reason;

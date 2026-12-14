@@ -26,6 +26,7 @@ import { groups, monitors, scheduledMessages, sessions, tasks } from "../db/sche
 import { actorOf } from "./context.js";
 import { isMultiUser } from "./mode.js";
 import { canSeeProject, projectOfQueue } from "./visibility.js";
+import { botOfActor } from "../bot/registry.js";
 
 /** `/api/tasks/abc/reply` → `["tasks", "abc", "reply"]` */
 function segmentsOf(pathname: string): string[] {
@@ -117,8 +118,9 @@ export const GATED_KINDS = new Set(Object.keys(PROJECT_OF));
 export function resourceGate(): MiddlewareHandler {
   return async (c, next) => {
     if (!c.req.path.startsWith("/api/")) return next();
-    if (!(await isMultiUser())) return next();
     const actor = actorOf(c);
+    // 自用模式一切可见,只有 Bot 的回合凭证照样过闸:它能看哪些项目是 Bot 自己的设置(auth/visibility.ts)。
+    if (!(await isMultiUser()) && !(await botOfActor(actor))) return next();
     // agent 回合的身份已经被 middleware.ts 绑到具体任务上了,但它照样要过这一关:
     // 一个 agent 拿自己的 turn token 去打别人任务的端点,同样是越权。
     const [kind, ident] = segmentsOf(c.req.path);
@@ -134,4 +136,15 @@ export function resourceGate(): MiddlewareHandler {
     // 不存在与没权限回同一句话:否则挨个 id 试就成了一台存在性探测器。
     return c.json({ error: "not found" }, 404);
   };
+}
+
+/**
+ * 这条路径落在哪个项目的资源上。undefined = 不是这道闸管的形状(集合端点、别的前缀);null = 资源不存在。
+ * Bot 的写闸(bot/gate.ts)要按同一张表认「这是不是我自己的东西」,别再抄一份。
+ */
+export async function resourceProjectOf(path: string): Promise<{ kind: string; ident: string; projectId: string | null } | undefined> {
+  const [kind, ident] = segmentsOf(path);
+  const resolve = PROJECT_OF[kind];
+  if (!ident || NOT_AN_ID.has(ident) || !resolve) return undefined;
+  return { kind, ident, projectId: await resolve(ident) };
 }

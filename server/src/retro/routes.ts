@@ -24,7 +24,9 @@ import { requestRetroFlush, requestRetroRedo, retroStatus } from "./worker.js";
 
 async function queryOf(c: Context): Promise<RetroQuery | { error: string }> {
   const visible = await visibleProjectIds(actorOf(c));
-  const all = (await db.select({ id: projects.id }).from(projects)).map((row) => row.id)
+  // Bot 的对话不整理进工作回顾(它不是任何项目里的活)。
+  const all = (await db.select({ id: projects.id, botId: projects.botId }).from(projects))
+    .filter((row) => !row.botId).map((row) => row.id)
     .filter((projectId) => visible === null || visible.has(projectId));
   const raw = c.req.query("projects")?.trim();
   const projectIds = !raw || raw === "all" ? all : raw.split(",").map((s) => s.trim()).filter((projectId) => all.includes(projectId));
@@ -82,7 +84,8 @@ export function mountRetroRoutes(api: Hono): void {
     const projectId = typeof body?.projectId === "string" ? body.projectId : "";
     if (!isRetroDay(body?.day)) return c.json({ error: "day 必须是 YYYY-MM-DD" }, 400);
     const visible = await visibleProjectIds(actorOf(c));
-    const exists = projectId && (await db.select({ id: projects.id }).from(projects)).some((row) => row.id === projectId);
+    const exists = projectId && (await db.select({ id: projects.id, botId: projects.botId }).from(projects))
+      .some((row) => row.id === projectId && !row.botId);
     if (!exists || (visible !== null && !visible.has(projectId))) return c.json({ error: "项目不存在" }, 404);
     await requestRetroRedo(projectId, body.day);
     return c.json(await retroStatus(visible));

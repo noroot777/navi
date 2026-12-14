@@ -1,0 +1,41 @@
+// Bot（docs/bots.md）。一个 Bot = 这一行 + 一个隐藏项目（projects.bot_id 指回来，仓库路径 = 家目录，
+// 非 git、不开 worktree）+ 那个项目里唯一一条长期任务（它的对话）。
+//
+// 哪些设置**不**存在这一行上：Bot 自身用哪个执行器 / 模型 / 智能水平、派活默认交给谁，都是那条对话
+// 任务自己的列（tasks.agent_type / executor_id / model / reasoning_effort / dispatch_target）——
+// 会话、回合、续跑认的就是那几列，这里再存一份就成了两个真源，切执行器时总有一边落后。
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import type { BotAvatar } from "@navi/shared/bot";
+import type { Client } from "./node-sqlite-client.js";
+
+export const bots = sqliteTable("bots", {
+  id: text("id").primaryKey(),
+  /** 主人。自用模式恒 null（同 projects.owner_user_id 的口径）。多人模式下 Bot 私有，只有主人看得见。 */
+  ownerUserId: text("owner_user_id"),
+  name: text("name").notNull(),
+  avatar: text("avatar", { mode: "json" }).$type<BotAvatar>().notNull(),
+  persona: text("persona").notNull().default(""),
+  /** 可见项目：null = 全部可见项目（默认，之后新建的也算）；数组 = 只这些。都以主人的可见集为上限。 */
+  visibleProjectIds: text("visible_project_ids", { mode: "json" }).$type<string[] | null>(),
+  /** 暂停：停定时和自动唤醒，对话照常。 */
+  paused: integer("paused", { mode: "boolean" }).notNull().default(false),
+  projectId: text("project_id").notNull(),
+  taskId: text("task_id").notNull(),
+  homeDir: text("home_dir").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export async function ensureBotsSchema(client: Client): Promise<void> {
+  await client.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS bots (
+      id TEXT PRIMARY KEY, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
+      persona TEXT NOT NULL DEFAULT '', visible_project_ids TEXT,
+      paused INTEGER NOT NULL DEFAULT 0, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+      home_dir TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS bots_owner ON bots(owner_user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS bots_project ON bots(project_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS bots_task ON bots(task_id);
+  `);
+}

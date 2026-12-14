@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { clearEnv, readEnv, readStorageEnv, type NaviEnvName } from "@navi/shared/env-names";
 import { CODE_DIR, dataRootFor } from "./data-root.js";
 
@@ -39,3 +40,9 @@ export const UPLOADS_DIR = dirOverride("NAVI_UPLOADS_DIR", "uploads");
 // 依赖装在这儿，任务工作区只挂一条软链，用户的检出一个字节都不会被写。
 // NAVI_DEPS_DIR 只给测试用。
 export const DEPS_DIR = dirOverride("NAVI_DEPS_DIR", "deps");
+// Bot 的家目录们（docs/bots.md §1：每个 Bot 一个独立目录，**不在任何项目里**）。不放在数据根底下：开发时
+// 数据根就在 navi 自己的仓库里（`<代码根>/data`），而那个仓库多半也是一个项目。NAVI_BOTS_DIR 只给测试用。
+export const BOTS_DIR = (() => {
+  const explicit = readStorageEnv(process.env, "NAVI_BOTS_DIR");
+  return explicit ? resolve(explicit) : join(homedir(), ".navi", "bots");
+})();

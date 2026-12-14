@@ -447,6 +447,8 @@ export interface Task {
    * 读成「做完了，等验收」——可驳回不裁，验收就是没看审查意见就合并。
    */
   disputeOpen?: boolean;
+  /** 这条任务是某个 Bot 的对话（docs/bots.md）。项目列表、任务模式不列它。 */
+  botId?: string;
   /**
    * 前置（这条任务建在哪几条上面）与谁建在它上面；没有前置也没人建在它上面时省略。
    * 后台事实：前置那边一变它就跟着变，随 `backgroundRevision` 一起刷新（server/src/prerequisite-view.ts）。

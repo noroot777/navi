@@ -11,6 +11,7 @@ import type { CliCommand, CliGoal, CliSessionState } from "@navi/shared/cli-comm
 import type { MarkdownImageAccounting } from "./markdown-image-stream.js";
 import type { RunTracePaths } from "./diagnostics.js";
 import type { DetachedPaths } from "./detached.js";
+import type { WriteConfinement } from "./write-confine.js";
 
 /**
  * `turn/start` 的**应答期限**。它只是「收下了,这一轮叫这个 id」,正常几百毫秒就回来;一分钟
@@ -61,6 +62,8 @@ export type CodexAppServerOpts = {
   bin: string;
   args: string[];
   cwd: string;
+  /** 只读沙箱（RunOpts.confine）：线程与回合都换成 workspace-write、可写根只有它。 */
+  confine?: WriteConfinement;
   prompt: string;
   cliCommand?: CliCommand;
   cliState?: CliSessionState;

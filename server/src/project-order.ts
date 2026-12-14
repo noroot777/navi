@@ -38,7 +38,8 @@ async function bumpRevision(tx: OrderTx, owner: string): Promise<number> {
  */
 export async function saveProjectOrder(actor: Actor, projectIds: unknown[], base: number | null) {
   const visible = await visibleProjectIds(actor);
-  const known = new Set((await db.select({ id: projects.id }).from(projects)).map((row) => row.id));
+  const known = new Set((await db.select({ id: projects.id, botId: projects.botId }).from(projects))
+    .filter((row) => !row.botId).map((row) => row.id));
   const projectOrder = [...new Set(projectIds.filter((value): value is string =>
     typeof value === "string" && known.has(value) && (visible === null || visible.has(value))))];
   const patch = parseAppSettingsPatch({ projectOrder });

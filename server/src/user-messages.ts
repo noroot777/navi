@@ -18,6 +18,7 @@ import { asc, eq } from "drizzle-orm";
 import { parseTaskCreationOrigin } from "@navi/shared/task-origin";
 import { DUET_TIMELINE_SESSION, USER_MESSAGE_PAGE, USER_MESSAGES_OF_PAGE, type UserMessage, type UserMessageHits, type UserMessagesOf, type UserMessageContext, type UserMessagePage, type UserMessageTask } from "@navi/shared/user-messages";
 import { db } from "./db/index.js";
+import { botProjectIds } from "./bot/registry.js";
 import { sessions, tasks } from "./db/schema.js";
 import { actorOf, type Actor } from "./auth/context.js";
 import { isMultiUser } from "./auth/mode.js";
@@ -165,7 +166,9 @@ async function currentSnapshot(): Promise<Snapshot> {
 async function scopeOf(actor: Actor): Promise<(task: TaskRow) => boolean> {
   const visible = await visibleProjectIds(actor);
   const multi = await isMultiUser();
-  return (task) => (visible === null || visible.has(task.projectId)) && (!multi || task.ownerUserId === actor.userId);
+  // 跟 Bot 说的话不算「我在任务里说过的话」：Bot 的对话不是任何项目里的任务（bot/registry.ts）。
+  const hidden = await botProjectIds();
+  return (task) => !hidden.has(task.projectId) && (visible === null || visible.has(task.projectId)) && (!multi || task.ownerUserId === actor.userId);
 }
 
 const strip = ({ full: _full, ...message }: IndexedMessage): UserMessage => message;

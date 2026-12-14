@@ -74,6 +74,7 @@ import { mountLocalOpenRoutes } from "./local-open-routes.js";
 import { directoryPickerSupport, mountDirectoryPickerRoutes } from "./dir-picker.js";
 import { mountProjectCloneRoutes } from "./project-clone.js";
 import { mountProjectRoutes } from "./project-routes.js";
+import { mountBotRoutes } from "./bot/routes.js";
 import { mountProjectOrderRoutes, saveProjectOrder } from "./project-order.js";
 import { mountFsBrowseRoutes } from "./fs-browse.js";
 import { mountUploadRoutes } from "./upload-routes.js";
@@ -103,6 +104,7 @@ mountLocalOpenRoutes(api);
 mountDirectoryPickerRoutes(api);
 mountFsBrowseRoutes(api);
 mountProjectRoutes(api);
+mountBotRoutes(api);
 mountProjectOrderRoutes(api);
 mountProjectCloneRoutes(api);
 mountUploadRoutes(api);
@@ -297,7 +299,8 @@ async function locateProject(
   // 建分组也是往别人项目里写东西:看不见的项目在这里必须**等于不存在**(§十二),
   // 否则「project not found / 201」这两种应答就是一台现成的 projectId 探测器。
   const visible = await visibleProjectIds(actor);
-  const seen = (p: typeof projects.$inferSelect) => visible === null || visible.has(p.id);
+  // Bot 的隐藏项目不是建分组的地方(按 id 还是按路径都一样)。
+  const seen = (p: typeof projects.$inferSelect) => !p.botId && (visible === null || visible.has(p.id));
   if (b.projectId) {
     const p = (await db.select().from(projects).where(eq(projects.id, b.projectId))).at(0);
     return p && seen(p) ? { project: p } : { status: 404, body: { error: "project not found", projectId: b.projectId } };

@@ -31,6 +31,7 @@ import { now } from "./util.js";
 import { dispatchTree } from "./dispatch-hold.js";
 import { alertLine, appendTaskTimeline } from "./task-timeline.js";
 import { detectTaskWorkspace, discardTaskWorkspace } from "./workspace-cleanup.js";
+import { botOfTask } from "./bot/registry.js";
 
 // 删一个任务:关联状态 + 任务行本身,**一个出口、一个原子批**。自由审查链(run/round)、预约槽、
 // 事件、排队/定时消息、随手记回链都要一起收。没有 FK cascade,只删任务行会留下孤儿——审查实测:
@@ -191,6 +192,8 @@ export function mountTaskDeleteRoutes(api: Hono): void {
 api.delete("/tasks/:id", async (c) => {
   const tid = c.req.param("id");
   const existing = (await db.select().from(tasks).where(eq(tasks.id, tid))).at(0);
+  // Bot 的对话单删会留下一个没有对话的 Bot(bot/routes.ts 删 Bot 时连它一起删)。
+  if (await botOfTask(tid)) return c.json({ error: "这是 Bot 的对话，跟着 Bot 一起删（DELETE /bots/:id）" }, 409);
   const deletionProject = existing ? (await db.select().from(projects).where(eq(projects.id, existing.projectId))).at(0) : undefined;
   return withRepoLock(deletionProject?.repoPath, async () => {
   // 正在跑 / 占着 turn / 在验收 / 有 child 在飞的任务都不能整行删掉,判据与理由见

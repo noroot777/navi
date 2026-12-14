@@ -39,7 +39,6 @@ import { writeSystemNote } from "./turn-system-note.js";
 import { isMonitorWakeTurn, recordSystemResumeTurn, recordUserConversationTurn } from "./conversation-turn.js";
 import { workerPreambleFor } from "./team/dispatch.js";
 import { clearAcceptedSnapshot, peekAcceptedStage } from "./task-stage.js";
-import { reviewReminderFor, verifyReminderFor } from "./review-prompts.js";
 import { peerNoticeFor } from "./peer-context.js";
 import { reseedHistory } from "./history-reseed.js";
 import { clearOnAcceptance, NO_ONE_SHOT_NOTICES, oneShotNotices } from "./undelivered-replies.js";
@@ -47,8 +46,8 @@ import { recordTurnBaseline } from "./turn-baseline.js";
 import { recordTurnStart } from "./turn-output.js";
 import { abortFrozen, freezeFacts, takeFreeze, FrozenTurn } from "./turn-freeze.js";
 import { recoverFailedTurnStart } from "./turn-start-failure.js";
-import { freeReviewReminder } from "./free-workflow.js";
-import { NO_REMINDER, assembleTurnPrompt } from "./turn-prompt.js";
+import { assembleTurnPrompt } from "./turn-prompt.js";
+import { turnReviewReminder } from "./turn-review-reminder.js";
 import { withSkillInvocation } from "./skills.js";
 import { nativeSteerBinding } from "./native-steer-binding.js";
 import { prepareCliInvocation, readCliState } from "./task-cli-state.js";
@@ -56,6 +55,7 @@ import { resolvePlanTurn } from "./plan-turn.js";
 import { prepareContinuationEntry } from "./task-continuation-entry.js";
 import { taskStartStatus } from "./task-start-status.js";
 import { invitedTaskBrief } from "./invited-task-brief.js";
+import { botConversation, botTurnFrame } from "./bot/turn.js";
 import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
@@ -193,6 +193,7 @@ export async function continueTask(
     goalStartFrom = goalExecution && !["running", "queued"].includes(startStatus) ? startStatus : null;
 
     const agent = opts.agent ?? (task.agentType as AgentType) ?? "claude";
+    const bot = await botConversation(task.id);
     // 对话框里 @ 出来的那一步是**显式选择**（智能体 + 执行器 + 模型 + 思考强度），这一回合
     // 整套按它跑；没 @ 就沿用任务自己的常设配置。三个字段必须同进同出：思考强度的档位表
     // 是跟着 CLI 走的，只要换了智能体，任务自带的强度就属于另一张表，不能漏过来。
@@ -229,7 +230,7 @@ export async function continueTask(
     const checkpointFollowUp = !execution && !opts.byBackend
       && task.status === "paused" && !!task.resumePrompt;
     // 被哨兵隔开的那次续聊还没收口时,非旁路回合一律是它的后半段(follow-up-held.ts)。
-    const followUpFrom = turnFollowUpFrom(task, {
+    const followUpFrom = turnFollowUpFrom(bot ? { ...task, conversation: true } : task, {
       goalExecution, goalPriorStatus: startStatus, inputExecution, system: !!opts.system, sideTurn, execution, checkpointFollowUp,
     });
     const heldTaken = heldFollowUpTaken(task, followUpFrom);
@@ -342,19 +343,8 @@ export async function continueTask(
     const reviewTask = !!task.reviewOf;
     const verifying = reviewTask || !!task.verifyRound || freeReviewTurn;
     const freeWorkflow = task.workflowMode === "free";
-    // 每回合都重贴一遍「你现在在干什么」：验证轮可能中途提问、被打断再续跑，
-    // 那些回合都不带最初那段协议，只有从任务状态派生的提醒能跟到底。
-    // 照常算（这三条提醒顺带刷新本轮的回归证据清单，少刷一次就是清单停在上一轮）；
-    // 正文已经逐字讲过的那几段**静态契约**由 `assembleTurnPrompt` 摘掉，本轮的证据状态、
-    // 清单入口和正文没覆盖到的读法一律留着。去重放在拼装那一层，不放在这里：放这里就成了
-    // 每个投递点各判一次，漏判一次就是一条双份消息（或者少一条本轮才有的警告）。
-    const reviewReminder = reviewTask
-      ? await reviewReminderFor(task)
-      : task.verifyRound
-        ? await verifyReminderFor(task.id, task.verifyRound)
-        : freeReviewTurn
-          ? await freeReviewReminder(task.id)
-          : NO_REMINDER;
+    // 每回合都重贴一遍「你现在在干什么」（turn-review-reminder.ts）。
+    const reviewReminder = await turnReviewReminder(task, freeReviewTurn);
     // 「本任务里还有别人」的告知。触发条件是**有新面孔**（上一轮跑完之后才进来的
     // 同伴），不是 invited —— 挂在 invited 上恰好漏掉最需要它的那个：任务的原生
     // agent 第一轮走 runTask 直接起跑、从没被「召唤」过，于是后来 @ 进来的同伴它
@@ -374,12 +364,13 @@ export async function continueTask(
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
     const history = reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
+    const botFrame = bot && await botTurnFrame(bot, agent, !cliResume);
     const prompt = nativeCommand
       ? promptedUserTurnText
       : planning ? PLANNING_TURN(craft, history + promptedUserTurnText, agent)
       : assembleTurnPrompt({
-        invite: invited ? COLLAB_INVITE : "",
-        brief: invitedTaskBrief(task.body, invited, verifying),
+        invite: invited && !botFrame ? COLLAB_INVITE : "",
+        brief: botFrame ? botFrame.brief : invitedTaskBrief(task.body, invited, verifying),
         handoffNotice: notices.handoff,
         carried: notices.carried,
         peerNotice,
@@ -387,7 +378,7 @@ export async function continueTask(
         history,
         userText: promptedUserTurnText,
         workspaceReset: (workspaceReset ? WORKSPACE_RESET(cwd) : "") + workspaceMoved,
-        completion: (followUpFrom
+        completion: botFrame ? botFrame.completion : (followUpFrom
           ? FOLLOW_UP_REMINDER(taskId, followUpFrom, sharedTeamWorker, verifying, railNote, freeWorkflow)
           : COMPLETION_REMINDER(taskId, sharedTeamWorker, verifying, freeWorkflow))
           + (superseded ? questionSupersededNote(superseded) : ""),
@@ -451,7 +442,7 @@ export async function continueTask(
     handle = run({
       prompt,
       ...cli, planMode: planning,
-      cwd,
+      cwd, confine: botFrame?.confine,
       sessionId: cliResume || slash?.name === "fork" ? prev?.cliSessionId ?? undefined : undefined,
       trace: runTracePaths(runDir, sessId, turnStart),
       // 正文图片的持久账本:交代关系不再跟这条 for-await 消费者同生共死(agent-image-journal.ts)。

@@ -24,6 +24,7 @@ import { archiveVerdict } from "./task-action-verdicts.js";
 import { detectTaskWorkspace } from "./workspace-cleanup.js";
 import { haltTeam } from "./team/session.js";
 import { now } from "./util.js";
+import { botOfTask } from "./bot/registry.js";
 
 export function mountTaskArchiveRoutes(api: Hono): void {
   // Archiving is orthogonal to status (a separate `archived` flag, not an 8th
@@ -34,6 +35,8 @@ export function mountTaskArchiveRoutes(api: Hono): void {
   api.post("/tasks/:id/archive", async (c) => {
     const r = (await db.select().from(tasks).where(eq(tasks.id, c.req.param("id")))).at(0);
     if (!r) return c.json({ error: "not found" }, 404);
+    // Bot 的对话不归档:它不是项目里的活,也不该从 Bot 身上消失。
+    if (await botOfTask(r.id)) return c.json({ error: "这是 Bot 的对话，不能归档" }, 409);
     // idempotent：已经归档了就什么都不做（清理也不重跑——它在第一次归档时就做过了）
     if (r.archived) return c.json({ task: (await enrichTasks([r]))[0], cleanup: null });
     // 存在执行活动、团队执行者（跟着团队一起归档）、就地验证轮没结束、自由审查正在进行：

@@ -22,6 +22,7 @@ import { acceptanceMessage } from "@navi/shared/accept-message";
 import { isFinalHumanGate } from "@navi/shared/workflow-policy";
 import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { db } from "../db/index.js";
+import { withoutBotProjects } from "../bot/registry.js";
 import { projects, scheduledMessages, tasks } from "../db/schema.js";
 import { freeReviewRuns, freeWorkflowStates } from "../db/schema-free-workflow.js";
 import { regressionEvidence } from "../db/schema-regression-evidence.js";
@@ -171,7 +172,8 @@ async function repairsBeingQueued(taskIds: string[]): Promise<Set<string>> {
 export async function viewsOf(taskIds: string[]): Promise<Map<string, TaskView | null>> {
   const out = new Map<string, TaskView | null>(taskIds.map((taskId) => [taskId, null]));
   if (!taskIds.length) return out;
-  const rows = await db.select().from(tasks).where(inArray(tasks.id, taskIds));
+  // Bot 的对话不出飞书卡片、不弹系统通知：按「任务没了」处理（null），名下要是有过卡也一并收掉。
+  const rows = await withoutBotProjects(await db.select().from(tasks).where(inArray(tasks.id, taskIds)), (row) => row.projectId);
   if (!rows.length) return out;
   const leads = rows.filter((row) => row.mode === "team" && !row.parentId).map((row) => row.id);
   const workerRows = leads.length ? await db.select().from(tasks).where(inArray(tasks.parentId, leads)) : [];

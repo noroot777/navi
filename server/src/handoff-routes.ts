@@ -308,7 +308,7 @@ export function mountHandoffRoutes(api: Hono): void {
       ? []
       : multi
         ? await visibleProjectsFor(peerActor(peerUser!))
-        : await db.select().from(projects);
+        : (await db.select().from(projects)).filter((p) => !p.botId);
     return c.json(pingPayload(nonce, stance, rows.map((p) => ({
         id: p.id,
         name: p.name,

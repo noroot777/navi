@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { normalizeDuetConfig } from "@navi/shared/duet";
 import type { AgentType, QuestionItem, Task, TaskListItem, TaskStage, TaskStatus } from "@navi/shared";
 import { db } from "./db/index.js";
+import { botOfProject } from "./bot/registry.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { acceptGateRuns, agents, freeReviewRounds, freeReviewRuns, freeWorkflowStates, monitors, projects, queueItems, sessions, taskBackgroundRevisions, tasks } from "./db/schema.js";
 import { startDisputeOpenSync } from "./dispute-open-sync.js";
@@ -244,6 +245,7 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
     .where(inArray(tasks.id, rows.map(row => row.id)))).map(row => [row.taskId, row]));
   const { prerequisiteViews } = await import("./prerequisite-view.js");
   const prerequisites = await prerequisiteViews(rows);
+  const botOf = new Map(await Promise.all(rows.map(async (r) => [r.id, (await botOfProject(r.projectId))?.id] as const)));
   return rows.map((r) => {
     const q = byQueueTask.get(r.id);
     const view = prerequisites.get(r.id);
@@ -258,6 +260,7 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
       upstreamStalled: background.get(r.id)?.upstreamStalled ?? false,
       disputeOpen: background.get(r.id)?.disputeOpen ?? false,
       ...(view ? { prerequisites: view } : {}),
+      ...(botOf.get(r.id) ? { botId: botOf.get(r.id) } : {}),
     };
   });
 }

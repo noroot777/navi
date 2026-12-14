@@ -22,7 +22,8 @@ const TERMINAL = ["done", "failed", "canceled"];
 
 /** 这一回合起跑时的续聊身份(`tasks.follow_up_from`),由 orchestrator 的 continueTask 落库。 */
 export function turnFollowUpFrom(
-  task: { status: string; followUpHeldFrom?: string | null },
+  /** conversation = Bot 的对话(bot/turn.ts ①):不管谁叫起来的,都是续聊。 */
+  task: { status: string; followUpHeldFrom?: string | null; conversation?: boolean },
   turn: {
     /** 执行 `/goal` 一类持续目标:有自己的一套。 */
     goalExecution: boolean;
@@ -42,6 +43,7 @@ export function turnFollowUpFrom(
   if (turn.sideTurn) return task.status === "running" || task.status === "queued" ? null : task.status;
   // 被哨兵隔开的那次续聊还没收口:不管这一回合是谁叫起来的,它都是那次续聊的后半段。
   if (task.followUpHeldFrom) return task.followUpHeldFrom;
+  if (task.conversation && TERMINAL.includes(task.status)) return task.status;
   return !turn.execution && (TERMINAL.includes(task.status) || turn.checkpointFollowUp) ? task.status : null;
 }
 

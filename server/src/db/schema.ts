@@ -46,6 +46,8 @@ export const projects = sqliteTable("projects", {
   // 建这个项目的人(多人模式)。null = 自用模式建的、或转换前的存量项目。
   // 创建者自动是项目管理员,但成员关系的真源是 project_members —— 这一列只记出身。
   ownerUserId: text("owner_user_id"),
+  // 非空 = 这是某个 Bot 背后的隐藏项目（server/src/bot/），不进任何项目列表、任务模式、搜索、回顾。
+  botId: text("bot_id"),
   createdAt: text("created_at").notNull(),
 });
 
@@ -493,6 +495,8 @@ export * from "./schema-task-notice.js";
 export * from "./schema-task-reads.js";
 // 工作回顾（按事整理的经过与关键决策），表定义 + 建表在 `schema-retro.ts`。
 export * from "./schema-retro.js";
+// Bot（隐藏项目 + 一条长期对话任务），表定义 + 建表在 `schema-bots.ts`。
+export * from "./schema-bots.js";
 
 // 项目先后每人一个顺序版本号(project_order_revisions),表定义 + 建表在 `schema-project-order-revisions.ts`。
 export * from "./schema-project-order-revisions.js";

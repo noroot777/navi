@@ -78,7 +78,8 @@ export async function resolveOpenableLocalPath(raw: string): Promise<string | nu
 }
 
 export async function registeredProjectRoots(): Promise<string[]> {
-  const rows = await db.select({ repoPath: projects.repoPath }).from(projects);
+  // Bot 的家目录不算项目根:它可能就挂在用户目录底下,算进来等于把整片目录开放给「本机打开」。
+  const rows = (await db.select({ repoPath: projects.repoPath, botId: projects.botId }).from(projects)).filter((row) => !row.botId);
   return rows
     .map(({ repoPath }) => expandHome(repoPath).trim())
     .filter(Boolean)

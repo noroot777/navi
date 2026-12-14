@@ -9,6 +9,7 @@ import { PRESET_CONVERSION_CLOSED, TASK_MODES, createWorkflowMode, workflowModeM
 import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import type { Hono } from "hono";
 import { db } from "./db/index.js";
+import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, withoutBotProjects } from "./bot/registry.js";
 import { queueItems, tasks } from "./db/schema.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { QueueJoinRefused, groupMoveRefusal, joinQueueOnCreate } from "./queue-membership-guard.js";
@@ -72,7 +73,8 @@ export function mountTaskRoutes(api: Hono): void {
 // 任务的可见性**跟项目走**(§八):看得见项目就看得见项目里的全部任务,不论是谁的活。
 api.get("/tasks", async (c) => {
   const visible = await visibleProjectIds(actorOf(c));
-  const all = await db.select().from(tasks);
+  // Bot 的对话不是任何项目里的任务:不进列表(任务模式、飞书 /tasks、MCP list_tasks 都读这一份)。
+  const all = await withoutBotProjects(await db.select().from(tasks), (t) => t.projectId);
   const rows = visible === null ? all : all.filter((t) => visible.has(t.projectId));
   return c.json((await enrichTasks(rows)).map(toTaskListItem));
 });
@@ -505,6 +507,8 @@ api.patch("/tasks/:id", async (c) => {
   });
   const executorChanged = !sameExecutor(beforeExecutor, afterExecutor);
   const finalType = afterExecutor.agentType;
+  // Bot 的对话只能用接好了只读沙箱的执行器(bot/turn.ts)。
+  if (executorChanged && finalType && !BOT_AGENT_TYPES.includes(finalType) && await botOfTask(existing.id)) return c.json({ error: BOT_AGENT_REFUSAL }, 400);
   // 胶囊可以直接给执行器自带的 Astra 选「持续」。校验用实际模型，存储仍保留跟随关系。
   const profile = selectedExecutorProfile(afterExecutor, scope.rows);
   const effortModel = effectiveModel(patchedOverrides.model, profile?.model, profile?.providerModel);

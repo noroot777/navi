@@ -1,0 +1,66 @@
+// 「哪些项目 / 任务是 Bot 的」——隐藏项目要从所有列表里摘掉、Bot 的回合凭证要换一套可见性，判据都在这。
+//
+// 读得很频繁（每次列项目、列任务、每条 SSE、每个 agent 请求），写只发生在建 / 删 Bot（bot/store.ts），
+// 而且都在本进程里，所以整张表缓存在内存里，写完当场作废。
+import type { AgentType } from "@navi/shared";
+import type { Actor } from "../auth/context.js";
+import { db } from "../db/index.js";
+import { bots } from "../db/schema.js";
+
+export type BotRow = typeof bots.$inferSelect;
+
+/** Bot 自己能用的执行器：只读沙箱只在这两个上接好了（executors/write-confine.ts）。 */
+export const BOT_AGENT_TYPES: readonly AgentType[] = ["claude", "codex"];
+export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude 或 codex：只读沙箱只在这两个执行器上接好了。";
+
+let index: Promise<{ byProject: Map<string, BotRow>; byTask: Map<string, BotRow>; byId: Map<string, BotRow> }> | null = null;
+
+function load() {
+  index ??= db.select().from(bots).then((rows) => ({
+    byProject: new Map(rows.map((row) => [row.projectId, row] as const)),
+    byTask: new Map(rows.map((row) => [row.taskId, row] as const)),
+    byId: new Map(rows.map((row) => [row.id, row] as const)),
+  })).catch((error) => {
+    index = null;
+    throw error;
+  });
+  return index;
+}
+
+/** Bot 行有增删改之后调。 */
+export function invalidateBotIndex(): void {
+  index = null;
+}
+
+export async function botById(id: string): Promise<BotRow | null> {
+  return (await load()).byId.get(id) ?? null;
+}
+
+export async function botOfProject(projectId: string): Promise<BotRow | null> {
+  return (await load()).byProject.get(projectId) ?? null;
+}
+
+export async function botOfTask(taskId: string | null | undefined): Promise<BotRow | null> {
+  return taskId ? (await load()).byTask.get(taskId) ?? null : null;
+}
+
+/** 全部 Bot 的隐藏项目。 */
+export async function botProjectIds(): Promise<Set<string>> {
+  return new Set((await load()).byProject.keys());
+}
+
+/** 这一次请求是不是某个 Bot 的回合凭证；是就给那个 Bot。 */
+export async function botOfActor(actor: Actor): Promise<BotRow | null> {
+  return actor.kind === "agent" ? botOfTask(actor.taskId) : null;
+}
+
+/** 列表面统一用它摘掉隐藏项目（以及挂在隐藏项目上的行）。 */
+export async function withoutBotProjects<T>(rows: T[], projectIdOf: (row: T) => string): Promise<T[]> {
+  const hidden = await botProjectIds();
+  return hidden.size ? rows.filter((row) => !hidden.has(projectIdOf(row))) : rows;
+}
+
+/** 这个人名下的 Bot（多人模式下 Bot 私有，只有主人看得见）。 */
+export async function botsOwnedBy(ownerUserId: string | null): Promise<BotRow[]> {
+  return [...(await load()).byId.values()].filter((row) => row.ownerUserId === ownerUserId);
+}

@@ -72,20 +72,22 @@ function where(filter: UnitFilter, at: string, task: string): { sql: string; arg
 }
 
 const NOT_DONE = "(u.key IS NULL OR (u.status = 'unreadable' AND u.processed_at < :retry))";
+// Bot 的对话不整理（它不是任何项目里的活，见 bot/registry.ts）。
+const NOT_BOT = "t.project_id NOT IN (SELECT id FROM projects WHERE bot_id IS NOT NULL)";
 
 const TURN_FROM = `
   FROM session_turns st
   JOIN sessions s ON s.id = st.session_id
   JOIN tasks t ON t.id = st.task_id
   LEFT JOIN retro_units u ON u.key = 'turn:' || st.session_id || ':' || st.started_at
-  WHERE st.ended_at IS NOT NULL AND s.role <> 'reviewer' AND ${NOT_DONE}`;
+  WHERE st.ended_at IS NOT NULL AND s.role <> 'reviewer' AND ${NOT_DONE} AND ${NOT_BOT}`;
 
 const REVIEW_FROM = `
   FROM free_review_rounds r
   JOIN free_review_runs run ON run.id = r.run_id
   JOIN tasks t ON t.id = run.task_id
   LEFT JOIN retro_units u ON u.key = 'review:' || r.id
-  WHERE r.ended_at IS NOT NULL AND r.conclusion IS NOT NULL AND trim(r.conclusion) <> '' AND ${NOT_DONE}`;
+  WHERE r.ended_at IS NOT NULL AND r.conclusion IS NOT NULL AND trim(r.conclusion) <> '' AND ${NOT_DONE} AND ${NOT_BOT}`;
 
 /** 没整理过的回合与审查结论，按收尾时刻排。 */
 export async function pendingUnits(filter: UnitFilter): Promise<RetroUnit[]> {

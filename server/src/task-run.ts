@@ -55,6 +55,7 @@ import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
 import { launchFields } from "./usage.js";
 import { withHeldTurn } from "./turn-entry-guard.js";
+import { botOfTask } from "./bot/registry.js";
 
 // 单任务的 **fresh run**:从任务描述起一条全新会话。续聊/召唤那一路(resume 已有会话、
 // 把用户原话送进去)在 orchestrator.ts 的 continueTask —— 两条路的前置条件、prompt 拼法
@@ -112,6 +113,13 @@ async function runHeldTask(
   // 等程序化路径全都汇到这里,必须在 spawn 之前收口,否则就是双机并跑。
   if (handoffBlockReason(head?.handoff)) {
     if (opts.turnHeld) releaseTurn(taskId, opts.turnHeld);
+    return;
+  }
+  // Bot 的对话没有「从任务描述起一条新会话」这一说:每一轮都是续聊,只走 continueTask(bot/turn.ts)。
+  // 程序化路径(重试、手点运行、队列推进)汇到这里也不起,免得绕开续聊结算和只读沙箱。
+  if (await botOfTask(taskId)) {
+    if (opts.turnHeld) releaseTurn(taskId, opts.turnHeld);
+    console.warn(`[navi] 任务 ${taskId} 是 Bot 的对话,不按任务起跑`);
     return;
   }
   // 有前置、还没开过工的：/fire、定时到点、重试这些程序化路径也汇到这里，前置没站齐就不起（请求已记下，

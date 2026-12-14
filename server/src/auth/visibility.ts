@@ -14,7 +14,9 @@ import { db } from "../db/index.js";
 import { groups, projectMembers, projects, queueItems, tasks, users } from "../db/schema.js";
 import { now } from "../util.js";
 import type { Actor } from "./context.js";
-import { forbidden, isAdminActor } from "./context.js";
+import { forbidden, isAdminActor, ownerIdOf } from "./context.js";
+import { botOfActor, botOfProject, botProjectIds, botsOwnedBy, type BotRow } from "../bot/registry.js";
+import { botAgentScope } from "../bot/scope.js";
 import { isMultiUser } from "./mode.js";
 
 /**
@@ -35,6 +37,10 @@ async function agentScope(actor: Actor): Promise<Set<string>> {
 
 /** null = 不设限(自用模式或实例管理员);Set = 只这些。 */
 export async function visibleProjectIds(actor: Actor): Promise<Set<string> | null> {
+  // Bot 的回合凭证排在最前、**自用模式也算**:它能看哪些项目是 Bot 自己的设置(勾掉的既看不到也派不进去),
+  // 不是「这台机器的主人能看什么」。集合在 bot/scope.ts。
+  const bot = await botOfActor(actor);
+  if (bot) return botAgentScope(bot);
   if (!(await isMultiUser())) return null;
   // agent 排在管理员判据**前面**:回合凭证目前恒为 member,但哪天 agentActor 改成继承
   // owner 的实例角色,顺序写反就是「一条任务的凭证变成万能钥匙」。
@@ -45,19 +51,35 @@ export async function visibleProjectIds(actor: Actor): Promise<Set<string> | nul
     .select({ projectId: projectMembers.projectId })
     .from(projectMembers)
     .where(eq(projectMembers.userId, actor.userId));
-  return new Set(rows.map((r) => r.projectId));
+  // 自己名下 Bot 的隐藏项目:不是成员表里的项目,但它的对话是他的(列表面另由 bot/registry.ts 摘掉)。
+  const ownBots = await botsOwnedBy(actor.userId);
+  return new Set([...rows.map((r) => r.projectId), ...ownBots.map((bot) => bot.projectId)]);
 }
 
 export async function canSeeProject(actor: Actor, projectId: string): Promise<boolean> {
+  const bot = await botOfProject(projectId);
+  if (bot) return botProjectOpenTo(actor, bot);
   const visible = await visibleProjectIds(actor);
   return visible === null || visible.has(projectId);
 }
 
-/** 这个人看得见的项目行。接力的对端项目清单用它,与本机所有过滤面同一份判据。 */
+/**
+ * Bot 的隐藏项目对谁开着:它自己的回合凭证,和它的主人(多人模式下 Bot 私有,实例管理员也不例外;
+ * 转多人之前建的、没有主人的那些归实例管理员)。别的任务的回合凭证、别的 Bot 一律看不见。
+ */
+async function botProjectOpenTo(actor: Actor, bot: BotRow): Promise<boolean> {
+  if (actor.kind === "agent") return actor.taskId === bot.taskId;
+  if (actor.kind === "anonymous") return false;
+  if (!(await isMultiUser())) return true;
+  return bot.ownerUserId === null ? isAdminActor(actor) : ownerIdOf(actor) === bot.ownerUserId;
+}
+
+/** 这个人看得见的项目行。接力的对端项目清单用它,与本机所有过滤面同一份判据。Bot 的隐藏项目不在其列。 */
 export async function visibleProjectsFor(actor: Actor): Promise<(typeof projects.$inferSelect)[]> {
   const rows = await db.select().from(projects);
   const visible = await visibleProjectIds(actor);
-  return visible === null ? rows : rows.filter((p) => visible.has(p.id));
+  const hidden = await botProjectIds();
+  return rows.filter((p) => !hidden.has(p.id) && (visible === null || visible.has(p.id)));
 }
 
 /**
@@ -174,7 +196,8 @@ export async function projectOfQueue(queueId: string): Promise<string | null> {
 
 /** 任务可见性跟项目走(§八):看得见项目就看得见任务。 */
 export async function requireTaskAccess(actor: Actor, taskId: string): Promise<void> {
-  if (!(await isMultiUser())) return;
+  // 自用模式不设限,Bot 的回合凭证除外(见 visibleProjectIds 顶上那段)。
+  if (!(await isMultiUser()) && !(await botOfActor(actor))) return;
   const row = (await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId))).at(0);
   // 任务不存在时不在这里报 404 —— 让业务路由自己去报,它的文案更准。
   if (!row) return;

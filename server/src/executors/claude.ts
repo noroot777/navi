@@ -24,6 +24,7 @@ import { claudeNaviMcpInjection, type ClaudeNaviMcpInjection } from "./navi-mcp-
 import { claudeGoalInvocation, cleanupClaudeGoalContext } from "./claude-goal.js";
 import { singleRunFromResident } from "./claude-single-run.js";
 import { CLAUDE_PLAN_ARGS, ClaudePlanGate, claudePlansDir, planFilesMarker, planSafeExtraArgs, plansDirOfCommandLine } from "./claude-plan-gate.js";
+import { CLAUDE_CONFINED_ARGS, claudeConfinedExtraArgs, claudeConfinedSettings, type WriteConfinement } from "./write-confine.js";
 export { parseClaudeStream } from "./claude-stream.js";
 export { singleRunFromResident } from "./claude-single-run.js";
 export { claudeEffortUnsupportedMessage, claudeRootBypassMessage, normalizeClaudeCliError, claudeContextUsed, claudeContextWindow, claudeUsage } from "./claude-metadata.js";
@@ -195,8 +196,10 @@ export class ClaudeExecutor implements AgentExecutor {
     return env;
   }
 
-  private runtimeSettings(cwd: string, host: CliHostEnv, model?: string, crossTurn = false): RuntimeSettings {
-    const settings = this.settingsPayload(cwd, model, this.relay?.apiKey, crossTurn, host);
+  private runtimeSettings(cwd: string, host: CliHostEnv, model?: string, crossTurn = false, confine?: WriteConfinement): RuntimeSettings {
+    const base = this.settingsPayload(cwd, model, this.relay?.apiKey, crossTurn, host);
+    // 只读沙箱压在最后：同名键以它为准（用户覆盖项里的 permissions / sandbox 开不了口子）。
+    const settings = confine ? { ...base, ...claudeConfinedSettings(confine) } : base;
     if (!settings) return { arg: null, cleanup: () => {} };
     if (!this.relay) return { arg: JSON.stringify(settings), cleanup: () => {} };
     const path = join(tmpdir(), `${RUNTIME_SETTINGS_PREFIX}${process.pid}-${randomUUID()}.json`);
@@ -235,7 +238,7 @@ export class ClaudeExecutor implements AgentExecutor {
     const { facts, host } = this.launchFacts(opts);
     const settings = this.startupError
       ? { arg: null, cleanup: () => {} }
-      : this.runtimeSettings(opts.cwd, host, model, false);
+      : this.runtimeSettings(opts.cwd, host, model, false, opts.confine);
     const { args, navi } = this.buildArgs(opts, sessionId, false, model, settings.arg);
     const goal = claudeGoalInvocation(opts);
     args.push(...goal.args);
@@ -277,7 +280,7 @@ export class ClaudeExecutor implements AgentExecutor {
     const { facts, host } = this.launchFacts(opts);
     const settings = this.startupError
       ? { arg: null, cleanup: () => {} }
-      : this.runtimeSettings(opts.cwd, host, model, false);
+      : this.runtimeSettings(opts.cwd, host, model, false, opts.confine);
     const { args, navi, extraArgs } = this.buildArgs(opts, sessionId, true, model, settings.arg);
     // 计划回合：计划文件目录按这次起跑的配置解一次，闸用它、commandLine 也记下它（接管认回同一个目录）。
     const plansDir = opts.planMode ? claudePlansDir(opts.cwd, opts.env, extraArgs) : undefined;
@@ -345,7 +348,7 @@ export class ClaudeExecutor implements AgentExecutor {
     const { facts, host } = this.launchFacts(opts);
     const settings = this.startupError
       ? { arg: null, cleanup: () => {} }
-      : this.runtimeSettings(opts.cwd, host, model, true);
+      : this.runtimeSettings(opts.cwd, host, model, true, opts.confine);
     const { args, navi } = this.buildArgs(opts, sessionId, true, model, settings.arg);
     const commandLine = redactSecrets(`${this.bin} ${args.join(" ")} <messages via stdin>`);
     const child = this.startupError || settings.error
@@ -476,7 +479,8 @@ export class ClaudeExecutor implements AgentExecutor {
     // 计划模式回合换掉 `--dangerously-skip-permissions`(两者同传它会赢),权限请求走 stdin/stdout,
     // 所以只有 stdin 一直开着的 resident 形态能跑(claude-plan-gate.ts)。
     const plan = resident && !!opts.planMode;
-    const args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...(plan ? CLAUDE_PLAN_ARGS : ["--dangerously-skip-permissions"])];
+    const permission = plan ? CLAUDE_PLAN_ARGS : opts.confine ? CLAUDE_CONFINED_ARGS : ["--dangerously-skip-permissions"];
+    const args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", ...permission];
     // stdin 从「一次性 prompt」变成「一行行 JSON 消息」(CLI help 原文:realtime
     // streaming input),于是同一进程能连吃多个回合。
     if (resident) args.push("--input-format", "stream-json");
@@ -492,7 +496,8 @@ export class ClaudeExecutor implements AgentExecutor {
     // 注册表配置的固定参数在前,单次调用的 opts.extraArgs 在后(后者可覆盖前者)。计划回合摘掉其中改权限
     // 模式的那几个:它们排在计划参数后面,CLI 认后来的。
     const extra = [...this.extraArgs, ...(opts.extraArgs ?? [])];
-    const extraArgs = plan ? planSafeExtraArgs(extra) : extra;
+    // 只读回合同理，再加上换掉整份 --settings、多给工作目录的那几个（write-confine.ts）。
+    const extraArgs = opts.confine ? claudeConfinedExtraArgs(extra) : plan ? planSafeExtraArgs(extra) : extra;
     args.push(...extraArgs);
     // navi 自己的 MCP 起跑时注入:同名以最后一个 `--mcp-config` 为准,所以排在全部参数之后(navi-mcp-inject.ts)。
     const navi = claudeNaviMcpInjection(opts.env);

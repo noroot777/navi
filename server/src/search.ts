@@ -297,8 +297,10 @@ export async function searchAll(query: string, actor: Actor, options: SearchOpti
     db.select({ noteId: noteTasks.noteId, taskId: noteTasks.taskId }).from(noteTasks).innerJoin(tasks, eq(noteTasks.taskId, tasks.id)),
     visibleProjectIds(actor),
   ]);
+  // Bot 的对话不进搜索(它们不是任何项目里的任务)。
+  const hidden = new Set(projRows.filter((project) => project.botId).map((project) => project.id));
   const projectMatches = (projectId: string) =>
-    (!options.projectId || projectId === options.projectId) && (visible === null || visible.has(projectId));
+    !hidden.has(projectId) && (!options.projectId || projectId === options.projectId) && (visible === null || visible.has(projectId));
   const taskRows = options.type === "notes" ? [] : allTaskRows.filter((task) => projectMatches(task.projectId) && visibleLocalSearchTask(task.handoff));
   const noteRows = options.type === "tasks" ? [] : (await filterOwned(allNoteRows, actor)).filter((note) => projectMatches(note.projectId));
   const projName = new Map(projRows.map((project) => [project.id, project.name] as const));

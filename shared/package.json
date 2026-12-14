@@ -58,6 +58,10 @@
       "types": "./src/questions.ts",
       "default": "./src/questions.ts"
     },
+    "./bot": {
+      "types": "./src/bot.ts",
+      "default": "./src/bot.ts"
+    },
     "./dispatch-target": {
       "types": "./src/dispatch-target.ts",
       "default": "./src/dispatch-target.ts"

@@ -88,7 +88,7 @@ function portConflictMessage(conflictingPort: number) {
 }
 
 
-const { startScheduler, api, authGate, resourceGate, personalWriteGate, withHandoffActor, actorOf, ownerIdOf } = await initializeServer().catch((e) =>
+const { startScheduler, api, authGate, resourceGate, botWriteGate, personalWriteGate, withHandoffActor, actorOf, ownerIdOf } = await initializeServer().catch((e) =>
   exitAfterStartupFailure("server initialization failed", e),
 );
 
@@ -114,11 +114,12 @@ async function initializeServer() {
   await chatService.recover();
   // 实例模式(自用 / 多人)要在任何路由被打之前读出来:同步派进程那条路只认
   // auth/multi-flag.ts 里的缓存镜像,而那个镜像由 instanceConfig() 负责刷新。
-  const [modeModule, { authGate }, { resourceGate }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }] =
+  const [modeModule, { authGate }, { resourceGate }, { botWriteGate }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }] =
     await Promise.all([
       import("./auth/mode.js"),
       import("./auth/middleware.js"),
       import("./auth/resource-gate.js"),
+      import("./bot/gate.js"),
       import("./auth/personal-gate.js"),
       import("./auth/handoff-outbound.js"),
       import("./auth/context.js"),
@@ -403,6 +404,7 @@ async function initializeServer() {
     api: routesModule.api,
     authGate,
     resourceGate,
+    botWriteGate,
     personalWriteGate,
     withHandoffActor,
     actorOf,
@@ -437,6 +439,8 @@ app.use("*", guardMonitorHook(authGate()));
 // 认了身份之后紧接着认资源:`/api/tasks/:id/…` 这类路径一律先过可见性。逐条路由自己
 // 查是漏不完的(那条轴上的端点分散在十几个文件里且还在长),所以做成横切的一道。
 app.use("/api/*", resourceGate());
+// Bot 的回合凭证只读:写只认它自己那条对话上的几件事(bot/gate.ts)。
+app.use("/api/*", botWriteGate());
 // 第三道:个人面资源的写侧。项目轴放行了不代表账号面也放行 —— agent 回合凭证在自己
 // 项目里干活是合法的,但它不该拿 owner 的身份去改执行器/供应商/审查者这些**后续任务
 // 会继承的配置**(auth/personal-gate.ts 顶部)。

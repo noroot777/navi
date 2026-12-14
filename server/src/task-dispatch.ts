@@ -30,6 +30,7 @@ import { canSeeProject } from "./auth/visibility.js";
 import { executorScopeForOwner } from "./auth/owned-executors.js";
 import { dispatchDefaultTarget, parseDispatchTarget } from "@navi/shared/dispatch-target";
 import type { AgentType } from "@navi/shared";
+import { botOfTask } from "./bot/registry.js";
 
 type DispatchCandidate = {
   id: string;
@@ -146,11 +147,15 @@ export async function withDispatchDefaults<T extends {
     id: tasks.id, agentType: tasks.agentType, executorId: tasks.executorId, model: tasks.model,
     reasoningEffort: tasks.reasoningEffort, dispatchTarget: tasks.dispatchTarget,
   }).from(tasks).where(inArray(tasks.id, sourceIds));
-  const defaults = new Map(sources.map((source) => [source.id, dispatchDefaultTarget({
-    ...source,
-    agentType: source.agentType as AgentType | null,
-    dispatchTarget: parseDispatchTarget(source.dispatchTarget),
-  })] as const));
+  // Bot 派的活(docs/bots.md §2):没设「派活默认执行器」就交给目标项目自己的默认,不跟 Bot 自己的执行器走 ——
+  // Bot 自己用什么是它的事,跟派出去的活交给谁无关。
+  const defaults = new Map(await Promise.all(sources.map(async (source) => [source.id, await botOfTask(source.id)
+    ? parseDispatchTarget(source.dispatchTarget)
+    : dispatchDefaultTarget({
+      ...source,
+      agentType: source.agentType as AgentType | null,
+      dispatchTarget: parseDispatchTarget(source.dispatchTarget),
+    })] as const)));
   const scopes = new Map<string | null, Awaited<ReturnType<typeof executorScopeForOwner>>>();
   const scopeOf = async (owner: string | null) => {
     if (!scopes.has(owner)) scopes.set(owner, await executorScopeForOwner(owner));

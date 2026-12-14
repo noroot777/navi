@@ -29,6 +29,7 @@ import { openCodexAppServer } from "./codex-app-server.js";
 import { readCodexAppServerState } from "./codex-app-server-state.js";
 import { codexTurnError } from "./model-failure.js";
 import { codexChangeWrites, codexCommandCwd } from "./tool-writes.js";
+import { codexConfinedExecArgs, codexConfinedExtraArgs } from "./write-confine.js";
 
 // Drives the real `codex` CLI in non-interactive JSON mode (prompt via stdin, `-`).
 //   first:  codex exec --json --skip-git-repo-check -C <cwd>
@@ -94,11 +95,12 @@ export class CodexExecutor implements AgentExecutor {
   // [PROMPT] —— 所以 exec 选项必须排在 `resume` **前面**(否则 "unexpected
   // argument '-C'")。
   private execArgs(
-    opts: Pick<RunOpts, "cwd" | "model" | "extraArgs" | "env">,
+    opts: Pick<RunOpts, "cwd" | "model" | "extraArgs" | "env" | "confine">,
     sessionId: string,
   ): string[] {
     const model = opts.model ?? this.model;
-    const common = ["--json", "--skip-git-repo-check", "-C", opts.cwd, "--dangerously-bypass-approvals-and-sandbox"];
+    const sandbox = opts.confine ? codexConfinedExecArgs() : ["--dangerously-bypass-approvals-and-sandbox"];
+    const common = ["--json", "--skip-git-repo-check", "-C", opts.cwd, ...sandbox];
     if (model) common.push("-m", model);
     // 结构化档位(-c 值按 TOML 解析,须带引号成字符串)。放在 extraArgs 之前,
     // 同 key 时用户参数在后覆盖。
@@ -106,8 +108,9 @@ export class CodexExecutor implements AgentExecutor {
     if (this.speed === "fast") common.push("-c", 'service_tier="priority"');
     common.push(...this.relayArgs());
     // 注册表配置的固定参数在前,单次调用的 opts.extraArgs 在后(后者可覆盖前者)。
-    if (this.extraArgs.length) common.push(...this.extraArgs);
-    if (opts.extraArgs?.length) common.push(...opts.extraArgs);
+    // 只读回合把能改回沙箱的那几个摘掉（write-confine.ts）。
+    const extra = [...this.extraArgs, ...(opts.extraArgs ?? [])];
+    common.push(...(opts.confine ? codexConfinedExtraArgs(extra) : extra));
     // navi 自己的 MCP 起跑时注入(navi-mcp-inject.ts),连同按**变量名**透传的回合身份(codex 默认
     // 过滤 MCP 子进程环境;argv 里没有 token 值)。放在用户 extraArgs 之后,同 key 时以注入为准。
     common.push(...codexNaviMcpArgs(opts.env));
@@ -169,6 +172,7 @@ export class CodexExecutor implements AgentExecutor {
       cliCommand: opts.cliCommand,
       cliState: opts.cliState,
       sessionId: opts.sessionId,
+      confine: opts.confine,
       model: opts.model ?? this.model,
       images: opts.images,
       reasoningEffort: this.reasoningEffort,
@@ -179,10 +183,11 @@ export class CodexExecutor implements AgentExecutor {
     });
   }
 
-  private appServerArgs(opts: Pick<RunOpts, "extraArgs" | "env">): { args: string[]; ignored: string[] } {
+  private appServerArgs(opts: Pick<RunOpts, "extraArgs" | "env" | "confine">): { args: string[]; ignored: string[] } {
     const args = ["app-server", "--stdio", ...this.relayArgs()];
-    const profile = appServerCompatibleArgs(this.extraArgs);
-    const turn = appServerCompatibleArgs(opts.extraArgs ?? []);
+    const confined = (list: string[]) => opts.confine ? codexConfinedExtraArgs(list) : list;
+    const profile = appServerCompatibleArgs(confined(this.extraArgs));
+    const turn = appServerCompatibleArgs(confined(opts.extraArgs ?? []));
     args.push(...profile.args, ...turn.args);
     // App Server 同样由它自己拉起 MCP 子进程:注入与身份透传同 exec(见 execArgs)。
     args.push(...codexNaviMcpArgs(opts.env));
