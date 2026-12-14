@@ -22,7 +22,7 @@ import { retroDays, retroMeta } from "../db/schema.js";
 import type { InValue } from "../db/node-sqlite-client.js";
 import { readRetroDecisions, readRetroEvents } from "../retro/read.js";
 import { redoJobs } from "../retro/redo.js";
-import { dayRange, pendingUnitDays, REVIEW_LIVE, TURN_LIVE } from "../retro/units.js";
+import { dayRange, pendingUnitDays, REVIEW_LIVE, turnLive } from "../retro/units.js";
 
 /** 一次最多查几天：再长回顾就太大了，让 Bot 分段查。 */
 export const BOT_RETRO_MAX_DAYS = 31;
@@ -48,8 +48,8 @@ type Activity = Map<string, BotRetroFallbackTask[]>;
  * 这段日子里每天在这几个项目里有动静的任务（最近有动静的在前）。来源见文件头。
  *
  * 回合和审查轮是**一段时间**，按区间跟每一天的重叠算，不压成开始 / 结束两个点：昨晚开始、今天还在跑的回合，今天也算动静；
- * 跨了一整天的长回合，中间那天也算。还没收尾的那一段只在它真在进行时延到此刻（retro/units.ts `TURN_LIVE` /
- * `REVIEW_LIVE`，判「没整理完」用的是同一份）；收尾那一下没写成的老行只算开始那一刻 —— 任务后来又跑起来也不替它补区间，
+ * 跨了一整天的长回合，中间那天也算。还没收尾的那一段只在它真在进行时延到此刻（retro/units.ts `turnLive` / `REVIEW_LIVE`，
+ * 判「没整理完」用的是同一份；回合认写端的活动登记）；不在册的未收口老行只算开始那一刻 —— 任务后来又跑起来也不替它补区间，
  * 不让它把之后每一天都染成「有动静」。
  */
 async function activityOf(projectIds: string[], days: string[]): Promise<Activity> {
@@ -61,13 +61,14 @@ async function activityOf(projectIds: string[], days: string[]): Promise<Activit
     args[`p${i}`] = projectId;
     return `:p${i}`;
   });
+  const live = turnLive(args);
   const rows = (await dbClient.execute({
     sql: `SELECT t.id AS id, t.title AS title, t.status AS status, t.project_id AS project, p.name AS projectName,
         x.since AS since, x.until AS until
       FROM (
         SELECT st.task_id AS task, st.started_at AS since,
-            coalesce(st.ended_at, CASE WHEN ${TURN_LIVE} THEN :now ELSE st.started_at END) AS until
-          FROM session_turns st JOIN sessions s ON s.id = st.session_id JOIN tasks t ON t.id = st.task_id
+            coalesce(st.ended_at, CASE WHEN ${live} THEN :now ELSE st.started_at END) AS until
+          FROM session_turns st
           WHERE st.started_at < :to AND (st.ended_at IS NULL OR st.ended_at >= :from)
         UNION ALL SELECT id, created_at, created_at FROM tasks WHERE created_at >= :from AND created_at < :to
         UNION ALL SELECT run.task_id, r.started_at, coalesce(r.ended_at, CASE WHEN ${REVIEW_LIVE} THEN :now ELSE r.started_at END)

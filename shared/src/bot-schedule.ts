@@ -59,10 +59,16 @@ export interface BotScheduleInput {
 /** 改一条：给了 kind / at / cron 就是改时间（跑过的一次性也就重新排上）；enabled 是暂停 / 恢复。 */
 export type BotSchedulePatch = Partial<BotScheduleInput> & { enabled?: boolean };
 
+/** ISO 时刻末尾写明了时区（Z 或 ±hh:mm）。 */
+const ZONED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
+
 /** 时间这一半的校验（kind + at / cron），对了给 null。一次性的时间要在将来（`now` 由调用方给，测试可以钉死）。 */
 export function botScheduleTimingError(input: { kind?: unknown; at?: unknown; cron?: unknown }, now: number): string | null {
   if (input.kind === "once") {
-    if (typeof input.at !== "string" || Number.isNaN(Date.parse(input.at))) return "一次性定时要给 at：ISO 时刻（带时区，例如 2026-12-15T09:00:00+08:00）";
+    // 时区必须写明：不写的话按服务器所在时区解释，跟用户说的「九点」可能差好几个钟头。
+    if (typeof input.at !== "string" || Number.isNaN(Date.parse(input.at)) || !ZONED.test(input.at.trim())) {
+      return "一次性定时要给 at：带时区的 ISO 时刻（例如 2026-12-15T09:00:00+08:00 或 2026-12-15T01:00:00Z）";
+    }
     if (Date.parse(input.at) <= now) return "一次性定时的时间已经过了，换一个将来的时刻";
     return null;
   }

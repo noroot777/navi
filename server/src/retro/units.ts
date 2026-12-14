@@ -13,6 +13,7 @@
 // `retryBefore` 再拿出来重读一遍。读不到不等于没内容 —— 记成 skipped 就永远补不回来了。
 import { localDay } from "@navi/shared/retro";
 import { dbClient } from "../db/index.js";
+import { activeTurnIdentities } from "../session-turn-registry.js";
 import type { InValue } from "../db/node-sqlite-client.js";
 
 export type RetroUnit = {
@@ -152,16 +153,26 @@ export async function pendingTasks(filter: UnitFilter): Promise<{ taskId: string
 }
 
 /**
- * 没收尾的这一回合（`st` = session_turns，`s` = 它的会话行，`t` = 它的任务）此刻是不是真还在跑。判据跟任务卡片的
- * 「卡在上游」同一份（task-store.ts `upstreamStalled`）：会话没收尾、任务在 running、同一个角色上没有更新的会话取代它，
- * 再加上它就是这条会话此刻的那一轮（会话行跨回合复用，`turn_started_at` 记着当前那一轮）。
- * 任务后来又跑起来不算：旧回合所在的会话收尾了、被同角色的新会话取代了、或者那条会话已经开了新的一轮，都不是它在跑。
- * 都不满足的 —— 收尾那一下没写成的老行 —— 不知道它跑到了哪儿，读端只认它开始的那一刻。
+ * 没收尾的这一回合（`st` = session_turns）此刻是不是真还在跑，给一段 SQL 条件（要用的参数写进 `args`）。
+ *
+ * **只问写端的活动登记**（session-turn-registry.ts：开跑的那一刻登记、每个出口注销、进程重启即清空），不从库里推：
+ * 「开始了没收口」下面压着正在写和当初崩了没收口两种情况，任务状态、会话行上的当前回合起点、会话先后都分不出来 ——
+ * 团队调度台排在队首那一轮还在跑时，补的一句话已经把会话行的 `turn_started_at` 改成了排在后面的那一轮；任务后来又跑起来，
+ * `running` 对崩过的老行也成立。登记里两轮都在，崩过的老行不在，所以这一刻谁在写只问它（同 task-artifact-windows.ts）。
+ * 不在册的未收口老行：不知道它跑到了哪儿，读端只认它开始的那一刻。
  */
-export const TURN_LIVE = `(st.ended_at IS NULL AND s.ended_at IS NULL AND t.status = 'running' AND s.turn_started_at = st.started_at
-  AND NOT EXISTS (SELECT 1 FROM sessions newer WHERE newer.task_id = t.id AND newer.role = s.role
-    AND coalesce(newer.turn_started_at, newer.started_at) > s.turn_started_at))`;
-/** 没收尾的这一审查轮（`r` = free_review_rounds）此刻是不是还在审：它自己的状态说了算。 */
+export function turnLive(args: Record<string, InValue>): string {
+  const live = activeTurnIdentities().map(({ sessionId, startedAt }, i) => {
+    args[`ls${i}`] = sessionId;
+    args[`lt${i}`] = startedAt;
+    return `(st.session_id = :ls${i} AND st.started_at = :lt${i})`;
+  });
+  return live.length ? `(st.ended_at IS NULL AND (${live.join(" OR ")}))` : "0";
+}
+/**
+ * 没收尾的这一审查轮（`r` = free_review_rounds）此刻是不是还在审：它自己的状态说了算 —— 那一列由审查的状态机写、落结论时
+ * 收（free-review-round.ts），说的就是这一轮本身，不是从别的行推出来的。
+ */
 export const REVIEW_LIVE = "(r.ended_at IS NULL AND r.status = 'reviewing')";
 
 /**
@@ -171,13 +182,14 @@ export const REVIEW_LIVE = "(r.ended_at IS NULL AND r.status = 'reviewing')";
  */
 export async function pendingUnitDays(filter: { projectIds: readonly string[]; from: string; to: string }): Promise<Set<string>> {
   const scope = where({ projectIds: filter.projectIds }, "", "");
-  const args = { ...scope.args, from: filter.from, to: filter.to, now: new Date().toISOString() };
+  const args: Record<string, InValue> = { ...scope.args, from: filter.from, to: filter.to, now: new Date().toISOString() };
+  const live = turnLive(args);
   const rows = (await dbClient.execute({
     sql: `SELECT DISTINCT date(since, 'localtime') AS first, date(until, 'localtime') AS last FROM (
         SELECT st.started_at AS since, st.ended_at AS until ${TURN_FROM}${scope.sql}
         UNION ALL
         SELECT st.started_at, :now FROM session_turns st JOIN sessions s ON s.id = st.session_id JOIN tasks t ON t.id = st.task_id
-          WHERE ${TURN_LIVE} AND s.role <> 'reviewer' AND ${NOT_BOT}${scope.sql}
+          WHERE ${live} AND s.role <> 'reviewer' AND ${NOT_BOT}${scope.sql}
         UNION ALL
         SELECT r.started_at, r.ended_at ${REVIEW_FROM}${scope.sql}
         UNION ALL
