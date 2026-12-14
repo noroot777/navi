@@ -165,8 +165,8 @@
 .workspace-filter-scope--done { --scope-dot: var(--green); }
 .workspace-filter-scope--accepted { --scope-dot: var(--cyan); }
 
-/* 侧栏里的纯图标键：28 见方，平时次级色，指上去墨色。按下去的（聊天、助手开着、任务列表
-   铺开着）也是墨色，不再染主色 —— 主色只留给状态。 */
+/* 侧栏里的纯图标键：28 见方，平时次级色，指上去墨色。按下去的（任务列表铺开着、菜单开着）
+   也是墨色，不再染主色 —— 主色只留给状态。 */
 .workspace-side-icon {
   display: grid;
   width: 28px;
@@ -193,7 +193,7 @@
   color: var(--ink);
 }
 
-/* ── 最底下一行：左边分支，右边聊天、助手、配色、收起 ──────── */
+/* ── 最底下一行：左边分支，右边配色、收起 ──────── */
 /* 「项目 Git」和配色那一列都从这一行的上沿弹出来，所以这一行立定位参照、不裁边。 */
 .workspace-sidebar-bottom {
   position: relative;
@@ -220,10 +220,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-/* 开着聊天、助手时那一颗是墨色、图标填实 */
-.workspace-sidebar-bottom .workspace-side-icon[aria-pressed="true"] { background: transparent; }
-.workspace-sidebar-bottom .workspace-side-icon[aria-pressed="true"]:hover { background: var(--hover-bg); }
 
 /* ── 配色：一颗图标，点开往上弹一列三选一，右边对齐 ── */
 .color-theme-menu-host {

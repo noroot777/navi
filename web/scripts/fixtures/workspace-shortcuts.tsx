@@ -10,7 +10,7 @@ import { useWorkspaceShortcuts } from "../../src/workspace/useWorkspaceShortcuts
 function Navi() {
   const [log, setLog] = useState<string[]>([]);
   const [scope, setScope] = useState<"project" | "tasks">("project");
-  // 聊天 / 助手 / 设置页把列表导航键关掉（enabled=false），但 `G …` 一族在那儿照样按得到。
+  // 工作回顾 / Bot / 设置页把列表导航键关掉（enabled=false），但 `G …` 一族在那儿照样按得到。
   const [enabled, setEnabled] = useState(true);
 
   useEffect(() => registerInspectorShortcutTarget((key) => {

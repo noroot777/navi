@@ -29,9 +29,10 @@ import type { ImPurpose } from "./quota.js";
 export type OutboxRow = typeof imOutbox.$inferSelect;
 
 export interface Destination {
+  /** chat_id 只剩升级前积压的群消息：出口一律不放行（scope.ts）。 */
   receiveType: "open_id" | "chat_id";
   receiveId: string;
-  /** 单聊收件人；群为 null。 */
+  /** 单聊收件人；旧群消息为 null。 */
   recipientOpenId: string | null;
 }
 

@@ -56,7 +56,7 @@
 }
 
 /* 点不了的时候实心键还是黑的，只有上面的字和图标淡下去（a11y-6）。 */
-:is(.ui-button--primary, .task-send-button, .chat-send, .duet-gate-submit, .review-dispatch-control form footer > button, button.is-primary):is(:disabled, .is-disabled) {
+:is(.ui-button--primary, .task-send-button, .duet-gate-submit, .review-dispatch-control form footer > button, button.is-primary):is(:disabled, .is-disabled) {
   opacity: 1;
   color: var(--on-action-dim);
 }

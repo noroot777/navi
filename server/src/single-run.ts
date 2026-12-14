@@ -89,7 +89,7 @@ export type SingleRunArgs = {
   turn?: TurnOwner | null;
   nativeSteer?: {
     prepare?(text: string): string | Promise<string>;
-    record(text: string, at: string): void;
+    record(text: string, at: string, clientKeys?: readonly string[]): void;
     /** 计划模式回合：允许原生引导（runs.ts `planSteerTarget`）。 */
     plan?: boolean;
   };

@@ -33,12 +33,15 @@ export type TaskReplyBody = {
   afterTaskId?: string;
   annotationBatchId?: string;
   annotationRevision?: number;
-  /** 页面给这一句的凭据（见 ContinueTaskOptions.clientKey）。只在当场投递时用得上。 */
+  /**
+   * 发话的一方给这一句的凭据（见 ContinueTaskOptions.clientKey）。当场投递落在那条用户回合上；排进待发送的随消息存下
+   * （scheduled_messages.client_key），投递时落进那条用户回合的 clientKeys —— 哪条路送达都认得回这一句。
+   */
   clientKey?: string;
 };
 
-// 页面先画出来的那一句凭它认回服务端落下的那条（ContinueTaskOptions.clientKey）。只认短字符串：
-// 它原样进 .md 和实时事件。
+// 页面先画出来的那一句凭它认回服务端落下的那条（ContinueTaskOptions.clientKey），飞书转给 Bot 的那一句凭它认回
+// 收下它的那一轮（im/bot-relay.ts）。只认短字符串：它原样进 .md 和实时事件。
 const clientKeyOf = (body: TaskReplyBody): { clientKey?: string } =>
   typeof body.clientKey === "string" && body.clientKey && body.clientKey.length <= 128 ? { clientKey: body.clientKey } : {};
 
@@ -140,6 +143,7 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
         // 与定时/等前置任务的提醒不是——它们落地是续聊/到点提醒,照旧旁路。
         execution: goalRecovery || (queueWhileWaiting && !b.sendAt && !b.afterTaskId),
         sendAt: when,
+        ...clientKeyOf(b),
       });
     } catch (error) {
       // 上面核过之后、落库之前前置被删了:依赖跟插入同一个 batch 求(pending-messages.ts),这里如实拒收。
@@ -180,7 +184,7 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
   if (executionReply) {
     const stash = () => enqueueMessage({
       taskId, text, ...route, agent: b.agent ?? null,
-      ownerUserId: route.actingUserId, execution: true,
+      ownerUserId: route.actingUserId, execution: true, ...clientKeyOf(b),
     });
     // 有前置、还没开过工：前置没站齐就把这句话暂存成执行型待发送，等齐由放行那一路连同它一起起（prerequisite-gate.ts）。
     if (await holdForPrerequisites({ id: taskId }, { source: "run", actingUserId: route.actingUserId })) {
@@ -209,7 +213,7 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
   }
   void continueTask(taskId, text, { ...route, ...clientKeyOf(b) }).then(async (started) => {
     if (started) return;
-    await enqueueMessage({ taskId, text, ...route, agent: b.agent ?? null, ownerUserId: route.actingUserId });
+    await enqueueMessage({ taskId, text, ...route, agent: b.agent ?? null, ownerUserId: route.actingUserId, ...clientKeyOf(b) });
     flushPendingWhenTurnIdle(taskId);
   }).catch((error) => {
     void appendTaskTimeline(taskId, alertLine(`续聊未能启动：${error instanceof Error ? error.message : String(error)}`)).catch((failure) => console.error("[navi] 续聊失败说明写入失败:", failure));

@@ -1,4 +1,3 @@
-import { AssistantIcon } from "../assistant/AssistantIcon.tsx";
 import type { HandoffTarget, ProjectView, SidebarLayout, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import type { OutboundBar } from "./OutboundStatusBar.tsx";
@@ -52,10 +51,6 @@ export function WorkspaceSidebar({
   onNotes,
   onRetro,
   retroOpen,
-  onChat,
-  chatOpen,
-  onAssistant,
-  assistantOpen,
   onCreate,
   onCreateIn,
   onNewProject,
@@ -99,10 +94,6 @@ export function WorkspaceSidebar({
   onNotes: () => void;
   onRetro: () => void;
   retroOpen: boolean;
-  onChat?: () => void;
-  chatOpen?: boolean;
-  onAssistant?: () => void;
-  assistantOpen?: boolean;
   onCreate: () => void;
   /** 单栏布局里项目那一行的「在此项目新建」。 */
   onCreateIn: (projectId: string) => void;
@@ -138,7 +129,7 @@ export function WorkspaceSidebar({
     />
   );
   // 收起：窄栏布局只剩窄栏，单栏布局只剩一条同宽的竖条。原来收起那一列上的几样沉到它底下：展开键、
-  // 常用命令（不然侧栏一收，▶ 和快捷键 G C 就一起没了去处）、助手。
+  // 常用命令（不然侧栏一收，▶ 和快捷键 G C 就一起没了去处）。
   if (collapsed) {
     const footer = (
       <>
@@ -151,11 +142,6 @@ export function WorkspaceSidebar({
           onManageCommands={commands.onManageCommands}
           notify={notify}
         />
-        {onAssistant && (
-          <SidebarIconButton className="workspace-assistant-entry" label="Navi 助手" placement="right" pressed={!!assistantOpen} onClick={onAssistant}>
-            <AssistantIcon size={18} filled={assistantOpen} />
-          </SidebarIconButton>
-        )}
         <SidebarIconButton label="展开侧边栏" placement="right" onClick={onToggleCollapsed}>
           <SidebarSimple size={17} weight="bold" aria-hidden="true" />
         </SidebarIconButton>
@@ -220,10 +206,6 @@ export function WorkspaceSidebar({
         namedProject={single || taskMode}
         onOpenTerminal={onOpenTerminal}
         spreadOpen={spread.open}
-        onChat={onChat}
-        chatOpen={chatOpen}
-        onAssistant={onAssistant}
-        assistantOpen={assistantOpen}
         onSettings={single ? onSettings : undefined}
         onToggleCollapsed={onToggleCollapsed}
         notify={notify}

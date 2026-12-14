@@ -51,7 +51,8 @@ export class OutboxExits implements OutboxGuard {
       if (fresh?.state !== "pending") return null;
       const verdict = await this.admission(fresh);
       if (!verdict.ok) {
-        if (answersRequest(fresh)) return withhold(fresh, verdict.why);
+        // 换成固定说明照发也是往群里发（scope.ts admit 顶上那一条）：群消息只结掉，不改写。
+        if (answersRequest(fresh) && fresh.receiveType === "open_id") return withhold(fresh, verdict.why);
         await db.update(imOutbox).set({ state: "resolved", resolution: `不发了：${verdict.why}`, resolvedAt: now(), updatedAt: now() })
           .where(and(eq(imOutbox.id, fresh.id), eq(imOutbox.state, "pending")));
         return null;

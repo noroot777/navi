@@ -75,7 +75,7 @@ export const API_KIND_LABELS: Record<ImApiKind, string> = {
   patch: "改卡片",
   reaction: "加表情回执",
   download: "下载图片 / 文件",
-  info: "查询机器人与群信息",
+  info: "查询机器人信息",
 };
 
 export const formatTime = (iso: string): string => localeDateTime(iso, "zh-CN");

@@ -1,6 +1,5 @@
 import type { ProjectView, TaskListItem } from "@navi/shared";
-import { CalendarDots, ChatCircleDots, ClockCounterClockwise, GearSix, ListBullets, MagnifyingGlass, NotePencil, Plus, SidebarSimple } from "@phosphor-icons/react";
-import { AssistantIcon } from "../assistant/AssistantIcon.tsx";
+import { CalendarDots, ClockCounterClockwise, GearSix, ListBullets, MagnifyingGlass, NotePencil, Plus, SidebarSimple } from "@phosphor-icons/react";
 import { ColorThemeMenu } from "../components/ColorThemeChoice.tsx";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { useNarrowScreen } from "../lib/useNarrowScreen.ts";
@@ -76,19 +75,15 @@ function NewTaskButton({ label, onCreate }: { label: string; onCreate: () => voi
   );
 }
 
-// 最底下一行：左边主仓的分支（点开「项目 Git」从这一行上沿弹出来），右边几颗图标——聊天、助手（去别处），
+// 最底下一行：左边主仓的分支（点开「项目 Git」从这一行上沿弹出来），右边几颗图标——
 // 配色（画着现在那一档），设置（单栏没有窄栏，设置落在这里），收起。名字都在提示里。
-export function SidebarBottom({ gitProject, namedProject, onOpenTerminal, spreadOpen, onChat, chatOpen, onAssistant, assistantOpen, onSettings, onToggleCollapsed, notify }: {
+export function SidebarBottom({ gitProject, namedProject, onOpenTerminal, spreadOpen, onSettings, onToggleCollapsed, notify }: {
   /** 分支胶囊说的是哪个项目；null = 这一栏不在说项目（窄栏选中的是 Bot）。 */
   gitProject: ProjectView | null;
   /** 胶囊上要不要连项目名一起写：这一栏不止一个项目时得说清是谁的分支。 */
   namedProject: boolean;
   onOpenTerminal: (() => void) | null;
   spreadOpen: boolean;
-  onChat?: () => void;
-  chatOpen?: boolean;
-  onAssistant?: () => void;
-  assistantOpen?: boolean;
   onSettings?: () => void;
   onToggleCollapsed: () => void;
   notify: (message: string) => void;
@@ -110,16 +105,6 @@ export function SidebarBottom({ gitProject, namedProject, onOpenTerminal, spread
         <span className="workspace-spread-hint">
           <kbd>J</kbd><kbd>K</kbd> 选 · <kbd>Enter</kbd> 打开 · 指住右边两列看全文 · <kbd>F</kbd>/<kbd>Esc</kbd> 收起
         </span>
-      )}
-      {onChat && (
-        <SidebarIconButton label="聊天" placement="above" pressed={!!chatOpen} onClick={onChat}>
-          <ChatCircleDots size={15} weight={chatOpen ? "fill" : "regular"} aria-hidden="true" />
-        </SidebarIconButton>
-      )}
-      {onAssistant && (
-        <SidebarIconButton className="workspace-assistant-entry" label="Navi 助手" placement="above" pressed={!!assistantOpen} onClick={onAssistant}>
-          <AssistantIcon size={15} filled={assistantOpen} />
-        </SidebarIconButton>
       )}
       <ColorThemeMenu notify={notify} buttonClassName="workspace-side-icon" />
       {onSettings && (

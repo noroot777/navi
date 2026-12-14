@@ -1,17 +1,17 @@
-// 飞书发来的一条消息该去哪：
-//   ① 带绑定码 → 认领（binding.ts / groups.ts），回一句「回网页确认」；
-//   ② 发消息的人没绑定 → 单聊回一句怎么绑（一天最多一次），群里不理；
+// 飞书单聊发来的一条消息该去哪：
+//   ① 带绑定码 → 认领（binding.ts），回一句「回网页确认」；
+//   ② 发消息的人没绑定 → 回一句怎么绑（一天最多一次）；
 //   ③ 斜杠命令 → commands.ts（/new 那条消息里带的附件挂到表单上）；回复建任务表单的图片、文件也挂上去（new-form.ts）；
 //   ④ 回复了某张任务卡 → 这张卡是眼下这道提问就答复；以 /reply 开头的才当成给任务发消息；
-//   ⑤ 其余：单聊进助手房间、群里 @ 进项目群聊房间（relay.ts）。
-// 群消息只处理 @ 了机器人的（开放平台只推这类，这里再判一次）。
+//   ⑤ 其余：发给他单聊交给的那个 Bot（bot-relay.ts）。
+// 群消息一概不收（docs/bots.md §9：群里 @ 机器人已经去掉）：应用还开着收群消息的权限时，开放平台照样会推过来。
 //
 // 收和办分两步：accept 先把消息原文落库（长连接等它落库才回执），process 再去办。一行的进度：
-//   received    收下了、还没碰任何收不回来的事 —— 重启后照原文重办一遍（绑定认领、命令回执、投进
-//               聊天房间都按消息 id 幂等；附件转存过的沿用记下的路径）；
-//   dispatching 正要答复 / 给任务发消息 / 重试 —— 这几下不幂等，重启后不重办，照实告诉用户「不确定
+//   received    收下了、还没碰任何收不回来的事 —— 重启后照原文重办一遍（绑定认领、命令回执都按消息 id 幂等；
+//               附件转存过的沿用记下的路径）；
+//   dispatching 正要答复 / 给任务或 Bot 发消息 / 重试 —— 这几下不幂等，重启后不重办，照实告诉用户「不确定
 //               送到没有」；
-//   done / failed，聊天房间另有 sent → replied（relay.ts）。
+//   done / failed，发给 Bot 的另有 sent → replied（bot-relay.ts）。
 //
 // 回复卡片答复提问，只认那张卡自己问的那一次（卡片代次 = 那一次提问的身份，task-wait-ownership.ts
 // questionOccurrenceOf；外加发卡时记下的 questionKey），带不带附件都走答复接口，由它在写入那一刻核：
@@ -34,10 +34,9 @@ import { bindingOf, CHANNEL, claimCode, extractCode, updateBinding } from "./bin
 import { parseCommand, type CommandRunner, type InboundContext } from "./commands.js";
 import type { FeishuApi } from "./feishu/api.js";
 import { parseMessage, type FeishuMention, type ParsedMessage } from "./feishu/message.js";
-import { groupOf } from "./groups.js";
+import type { BotRelay } from "./bot-relay.js";
 import type { Destination, OutboxRow } from "./outbox.js";
 import { TURN_KINDS, type Reconciler } from "./reconcile.js";
-import type { RoomRelay } from "./relay.js";
 import { attachToForm, FORM_ATTACHMENTS_MAX, formReplyOf, type FormReply } from "./new-form.js";
 import { originOf, SYSTEM_SCOPE } from "./scope.js";
 import { scrubText } from "./scrub.js";
@@ -84,9 +83,8 @@ export class InboundRouter {
     api: FeishuApi;
     navi: NaviClient;
     commands: CommandRunner;
-    relay: RoomRelay;
+    relay: BotRelay;
     reconciler: Reconciler;
-    botOpenId: () => string | null;
   }) {}
 
   private async record(id: string, patch: Partial<typeof imInbound.$inferInsert>): Promise<void> {
@@ -99,15 +97,16 @@ export class InboundRouter {
     if (inboundId) await this.process(inboundId);
   }
 
-  /** 收下一条消息：连原文一起落库。返回 null = 重复投递，或者不是要处理的消息。 */
+  /** 收下一条消息：连原文一起落库。返回 null = 重复投递，或者不是要处理的消息（群消息、机器人发的）。 */
   async accept(event: MessageEvent): Promise<string | null> {
     const message = event.message;
     const openId = event.sender?.sender_id?.open_id;
     if (event.sender?.sender_type !== "user" || !message?.message_id || !message.chat_id || !openId) return null;
+    if (message.chat_type !== "p2p") return null;
     const inboundId = `msg:${message.message_id}`;
     const fresh = await db.insert(imInbound).values({
       id: inboundId, channel: CHANNEL, appId: this.deps.appId, openId, chatId: message.chat_id,
-      chatType: message.chat_type === "p2p" ? "p2p" : "group",
+      chatType: "p2p",
       kind: "received", state: "received", payload: JSON.stringify(message), createdAt: now(), updatedAt: now(),
     }).onConflictDoNothing().returning({ id: imInbound.id });
     return fresh.length ? inboundId : null;
@@ -120,7 +119,9 @@ export class InboundRouter {
     try {
       const row = (await db.select().from(imInbound).where(eq(imInbound.id, inboundId))).at(0);
       if (!row || row.state !== "received" || !row.payload || !row.openId) return;
-      await this.route(row, JSON.parse(row.payload) as Message, row.openId, row.chatType === "p2p" ? "p2p" : "group");
+      // 升级前收下、还没办的群消息：不再办。
+      if (row.chatType !== "p2p") return await this.finish(inboundId, { kind: "ignored", state: "done" });
+      await this.route(row, JSON.parse(row.payload) as Message, row.openId);
       // 一路上没记结局的（命令、认领、提示）到这里才算办完；回执在这之前已经入队了。
       await this.finish(inboundId, { state: "done" });
     } catch (error) {
@@ -132,7 +133,7 @@ export class InboundRouter {
     }
   }
 
-  /** 只收尾还没有结局的那一行（聊天房间的 sent / replied 不动）。 */
+  /** 只收尾还没有结局的那一行（发给 Bot 的 sent / replied 不动）。 */
   private async finish(inboundId: string, patch: Partial<typeof imInbound.$inferInsert>): Promise<void> {
     await db.update(imInbound).set({ ...patch, updatedAt: now() })
       .where(and(eq(imInbound.id, inboundId), inArray(imInbound.state, ["received", "dispatching"])));
@@ -163,10 +164,8 @@ export class InboundRouter {
    */
   private async explain(inboundId: string, why: "recover" | "error"): Promise<void> {
     const row = (await db.select().from(imInbound).where(eq(imInbound.id, inboundId))).at(0);
-    if (!row?.openId || !row.chatId || !["received", "dispatching"].includes(row.state)) return;
-    const dest: Destination = row.chatType === "p2p"
-      ? { receiveType: "open_id", receiveId: row.openId, recipientOpenId: row.openId }
-      : { receiveType: "chat_id", receiveId: row.chatId, recipientOpenId: null };
+    if (!row?.openId || row.chatType !== "p2p" || !["received", "dispatching"].includes(row.state)) return;
+    const dest: Destination = { receiveType: "open_id", receiveId: row.openId, recipientOpenId: row.openId };
     const text = row.state === "dispatching"
       ? `处理这条消息时${why === "recover" ? " Navi 正好重启" : "出了错"}，不确定送到没有：请在 Navi 里看一眼，没到的话再发一次。`
       : why === "recover" ? "Navi 停机期间没来得及处理这条消息，请再发一次。" : "处理这条消息时出了错：请在 Navi 里看一眼，没办成的话再发一次。";
@@ -174,36 +173,24 @@ export class InboundRouter {
     await this.deps.commands.say({ messageId, dest }, text, SYSTEM_SCOPE, { subject: `r:${messageId}:${why}`, taskId: row.taskId });
   }
 
-  private async route(row: InboundRow, message: Message, openId: string, chatType: "p2p" | "group"): Promise<void> {
+  private async route(row: InboundRow, message: Message, openId: string): Promise<void> {
     const inboundId = row.id;
     const mentions: FeishuMention[] = (message.mentions ?? []).map((m) => ({ key: m.key ?? "", openId: m.id?.open_id ?? null }));
-    if (chatType === "group") {
-      const bot = this.deps.botOpenId();
-      const mentioned = bot ? mentions.some((m) => m.openId === bot) : mentions.length > 0;
-      if (!mentioned) return this.record(inboundId, { kind: "ignored", state: "done" });
-    }
     const parsed = parseMessage(message.message_type ?? "", message.content ?? "", mentions);
-    const dest: Destination = chatType === "p2p"
-      ? { receiveType: "open_id", receiveId: openId, recipientOpenId: openId }
-      : { receiveType: "chat_id", receiveId: message.chat_id, recipientOpenId: null };
-    // 这一段里的回话都是静态提示（不含 navi 数据）；带着房间、项目内容的由各自的地方另记来源。
+    const dest: Destination = { receiveType: "open_id", receiveId: openId, recipientOpenId: openId };
+    // 这一段里的回话都是静态提示（不含 navi 数据）；带着 Bot、项目内容的由各自的地方另记来源。
     const say = (text: string) => this.deps.commands.say({ messageId: message.message_id, dest }, text, SYSTEM_SCOPE);
     const principal: ImPrincipal = { channel: CHANNEL, appId: this.deps.appId, openId };
 
     const code = extractCode(parsed.text);
     if (code) {
-      const name = chatType === "group" ? await this.deps.api.chatInfo(message.chat_id).then((r) => (r.ok ? r.data.name : null)) : null;
-      const claimed = await claimCode(code, { appId: this.deps.appId, openId, chatId: message.chat_id, chatType, name });
+      const claimed = await claimCode(code, { appId: this.deps.appId, openId, chatId: message.chat_id });
       await this.record(inboundId, { kind: "bind", detail: claimed.kind });
       return say({
-        claimed: claimed.kind === "claimed" && claimed.purpose === "group"
-          ? "收到群绑定码。回到 Navi 网页 设置 → 飞书 → 群，点「确认」就绑好了。"
-          : "收到绑定码。回到 Navi 网页 设置 → 飞书，核对后点「确认」就绑好了。",
+        claimed: "收到绑定码。回到 Navi 网页 设置 → 飞书，核对后点「确认」就绑好了。",
         unknown: "这串绑定码不对，或已经用过/作废了：在 Navi 网页上重新生成一个。",
         expired: "这串绑定码已过期（10 分钟有效）：在 Navi 网页上重新生成一个。",
-        wrong_place: chatType === "group" ? "这是个人绑定码，请在和我的单聊里发。" : "这是群绑定码，请在要绑定的群里 @ 我发出来。",
         taken: "这串绑定码已经被别人认领了：在 Navi 网页上拒绝那次认领，再重新生成。",
-        not_owner: "群绑定码要由生成它的那个人自己在群里发（先在单聊里绑好你自己的飞书）。",
       }[claimed.kind]);
     }
 
@@ -211,7 +198,6 @@ export class InboundRouter {
     const actor = binding ? await imActorFor(principal) : null;
     if (!binding || !actor) {
       await this.record(inboundId, { kind: "denied" });
-      if (chatType !== "p2p") return;
       const recent = await db.select({ id: imInbound.id }).from(imInbound).where(and(
         eq(imInbound.openId, openId), eq(imInbound.kind, "denied"),
         gt(imInbound.createdAt, new Date(Date.now() - HINT_EVERY_MS).toISOString()),
@@ -221,7 +207,7 @@ export class InboundRouter {
         ? "你的 Navi 账号已停用或绑定已失效：请在 Navi 网页 设置 → 飞书 里重新绑定。"
         : "你还没绑定 Navi：在 Navi 网页 设置 → 飞书 → 绑定 里生成绑定码，把它发给我。");
     }
-    if (chatType === "p2p" && binding.chatId !== message.chat_id) await updateBinding(principal, { chatId: message.chat_id });
+    if (binding.chatId !== message.chat_id) await updateBinding(principal, { chatId: message.chat_id });
     if (!parsed.supported) {
       await this.record(inboundId, { kind: "ignored" });
       return say("我只认文字、图片和文件。");
@@ -233,8 +219,7 @@ export class InboundRouter {
     }
 
     const ctx: InboundContext = {
-      messageId: message.message_id, chatId: message.chat_id, chatType, principal, binding, dest,
-      origin: await originOf(this.deps.appId, dest, binding),
+      messageId: message.message_id, principal, binding, dest, origin: originOf(dest, binding),
       card: await this.cardOf(message), commit: (taskId) => this.record(inboundId, { taskId, state: "dispatching" }),
     };
 
@@ -263,28 +248,8 @@ export class InboundRouter {
     if (!text.trim() && !paths.length) return this.record(inboundId, { kind: "ignored" });
 
     if (ctx.card?.taskId) return this.toTask(inboundId, ctx, ctx.card, command?.name ?? null, text, paths);
-    if (chatType === "p2p") {
-      const room = await this.deps.relay.assistantRoom(ctx);
-      if (typeof room !== "string") {
-        await this.deps.commands.say(ctx, room.error, await this.deps.commands.answered(ctx, {}));
-        return this.record(inboundId, { kind: "assistant", state: "failed", detail: room.error });
-      }
-      await this.record(inboundId, { kind: "assistant" });
-      if (await this.deps.relay.post(ctx, inboundId, room, text, paths, null, null)) void this.react(message.message_id);
-      return;
-    }
-    const group = await groupOf(this.deps.appId, message.chat_id);
-    if (!group) {
-      await this.record(inboundId, { kind: "group", detail: "unbound" });
-      return say("这个群还没绑定 Navi 项目：在 Navi 网页 设置 → 飞书 → 群 里绑定。回复任务卡片不受影响。");
-    }
-    const room = await this.deps.relay.groupRoom(ctx, group);
-    if ("error" in room) {
-      await this.deps.commands.say(ctx, room.error, await this.deps.commands.answered(ctx, { projectId: group.projectId }));
-      return this.record(inboundId, { kind: "group", state: "failed", detail: room.error });
-    }
-    await this.record(inboundId, { kind: "group" });
-    if (await this.deps.relay.post(ctx, inboundId, room.roomId, text, paths, room.mention, group.projectId)) void this.react(message.message_id);
+    await this.record(inboundId, { kind: "bot" });
+    if (await this.deps.relay.post(ctx, inboundId, text, paths)) void this.react(message.message_id);
   }
 
   /**

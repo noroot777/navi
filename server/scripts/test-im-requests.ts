@@ -1,5 +1,5 @@
-// 回给一次请求的业务内容（scope.ts requestScope）：命令回执、确认卡、/todo 清单、房间回复都按消息进来那一刻的
-// 绑定实例盖，不按办完时的现状；正文列着的资源（/tasks 的项目、房间回复下面的任务）出口逐个现核。核不过
+// 回给一次请求的业务内容（scope.ts requestScope）：命令回执、确认卡、/todo 清单、Bot 回复都按消息进来那一刻的
+// 绑定实例盖，不按办完时的现状；正文列着的资源（/tasks 的项目）出口逐个现核。核不过
 // 不发原文，换成一句固定说明（卡片也换成文字）。
 //
 // 钉住的几件事（多人模式，同一个飞书账号先绑 alice、办着的时候换绑给 bob）：
@@ -8,10 +8,10 @@
 // ③ /tasks 名字：取完列表之后换绑 —— 任务列表不发；没换绑照常列；
 //    选单：发卡之后换绑再点 —— 不翻，让他重发；发卡之后被移出了那个项目再点 —— 翻不出来；
 // ④ /new 表单、/stop 确认卡、/todo 清单：办着的时候换绑 —— 原文不发，只发固定说明（bob 也看得见那个项目）；
-// ⑤ 房间回复：下面列着的任务发出去之前看不到了 —— 回复不发；看得到照发、一个任务都没列也照发；旧版本投进房间的
-//    （没记来源、或来源是办完才盖的）不按此刻的绑定补，回复和说明句都只发固定说明；
-// ⑥ 旧版本落库、升级后还排着的发件行：没记列出的任务 / 项目 / 卡、没记是哪一次请求（确认卡、挂着任务的回执）——
-//    缺了什么就当认不出什么，原文不发、只发固定说明，不当成「没有」放行。
+// ⑤ Bot 回复：Bot 还在、他还看得见它照发；发出去之前换绑 / 盖的是看不见这个 Bot 的人 / Bot 删了 —— 回复不发；
+//    没记来源、来源是旧版本那种（没有 request）的不按此刻的绑定补，只发固定说明；
+// ⑥ 旧版本落库、升级后还排着的发件行：没记列出的项目 / 卡、没记是哪一次请求（确认卡、挂着任务的回执）、
+//    已经去掉的助手房间回复 —— 缺了什么就当认不出什么，原文不发、只发固定说明，不当成「没有」放行。
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,12 +21,13 @@ import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
 const stage = mkdtempSync(join(tmpdir(), "navi-im-requests-"));
 process.env.NAVI_DB = join(stage, "ash.db");
 process.env.NAVI_RUNS_DIR = join(stage, "runs");
+process.env.NAVI_BOTS_DIR = join(stage, "bots");
 requireTmpDb("test-im-requests");
 
 let failure: unknown = null;
 try {
   const { db, ensureSchema } = await import("../src/db/index.js");
-  const { chatMessages, chatRooms, projects, tasks } = await import("../src/db/schema.js");
+  const { projects, tasks } = await import("../src/db/schema.js");
   const { imBindings, imInbound, imOutbox } = await import("../src/db/schema-im.js");
   const { nanoid } = await import("nanoid");
   const { eq } = await import("drizzle-orm");
@@ -35,7 +36,7 @@ try {
   const visibility = await import("../src/auth/visibility.js");
   const { bindingOf, unbindOwner } = await import("../src/im/binding.js");
   const { originOf, requestScope } = await import("../src/im/scope.js");
-  const { APP, OWNER, FakeFeishu, buildApp, assemble, buttonsOf, contentOf, textOf } = await import("./im-fixture.js");
+  const { APP, OWNER, FakeFeishu, buildApp, assemble, buttonsOf, contentOf, textOf, makeBot, dropBot, writeBotTurn } = await import("./im-fixture.js");
 
   await ensureSchema();
   const at = new Date().toISOString();
@@ -200,8 +201,8 @@ try {
     await bindTo(alice.id);
     const binding = (await bindingOf(APP, OWNER))!;
     const ctx = {
-      messageId: "om_todo", chatId: "oc_p2p", chatType: "p2p" as const, principal: { channel: "feishu" as const, appId: APP, openId: OWNER },
-      binding, dest, card: null, origin: await originOf(APP, dest, binding),
+      messageId: "om_todo", principal: { channel: "feishu" as const, appId: APP, openId: OWNER },
+      binding, dest, card: null, origin: originOf(dest, binding),
     };
     await bindTo(bob.id);
     fake.reset();
@@ -211,72 +212,78 @@ try {
     assert.equal(WITHHELD.exec(repliesTo("om_todo"))?.[1], "收件人已解绑或换了绑定");
   }
 
-  // ── ⑤ 房间回复下面列着的任务 ─────────────────────────────────────────────
+  // ── ⑤ Bot 的回复 ─────────────────────────────────────────────────────────
   {
     await bindTo(alice.id);
-    const binding = (await bindingOf(APP, OWNER))!;
-    const origin = await originOf(APP, dest, binding);
-    const member = { id: "m1", name: "助手", agentType: "claude", executorId: null, model: null, reasoningEffort: null };
-    await db.insert(chatRooms).values({ id: "room-a", projectId: "", ownerUserId: alice.id, name: "飞书", members: JSON.stringify([member]), kind: "assistant", createdAt: at });
-    /**
-     * 房间里一问一答（linked：回复挂着 tq），在等回复的那一行投进来时按 scope 盖（null = 旧版本投的，没记）。
-     * roomId 是不在的房间时只投那一行（等回复时读不到房间）。
-     */
-    const answered = async (n: number, scope: string | null, linked = true, roomId = "room-a") => {
-      if (roomId === "room-a") {
-        await db.insert(chatMessages).values([
-          { id: `im-u${n}`, roomId, role: "user", author: "alice", body: `问 ${n}`, createdAt: new Date(Date.now() + n * 10).toISOString() },
-          { id: `im-a${n}`, roomId, role: "agent", memberId: "m1", author: "助手", body: `ROOM-ANSWER-${n}`, taskId: linked ? "tq" : null, replyTo: `im-u${n}`, createdAt: new Date(Date.now() + n * 10 + 5).toISOString() },
-        ]);
-      }
+    const aliceKey = await store.resetUserKey(alice.id);
+    const bot = await makeBot(app, "alice 的 Bot", { authorization: `Bearer ${aliceKey}` });
+    const since = new Date(Date.now() - 60_000).toISOString();
+    /** Bot 对第 n 句已经答完（会话记录里一问一答），在等回复的那一行按 scope 盖（null = 没记来源）。 */
+    const answered = async (n: number, scope: string | null) => {
+      const turn = new Date(Date.now() - 30_000 + n * 100).toISOString();
+      await writeBotTurn(bot.taskId, `s-bot-${n}`, turn, [{ user: `问 ${n} 号`, at: turn, key: `feishu:msg:om_bot${n}` }, { agent: `BOT-ANSWER-${n}` }, { end: turn }]);
       await db.insert(imInbound).values({
-        id: `msg:om_room${n}`, channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "assistant",
-        roomId, detail: `im-u${n}`, state: "sent", scope, createdAt: at, updatedAt: new Date().toISOString(),
+        id: `msg:om_bot${n}`, channel: "feishu", appId: APP, openId: OWNER, chatId: "oc_p2p", chatType: "p2p", kind: "bot",
+        taskId: bot.taskId, state: "sent", detail: JSON.stringify({ at: since, key: `feishu:msg:om_bot${n}` }),
+        scope, createdAt: since, updatedAt: since,
       } as never);
     };
-    const roomScope = JSON.stringify(requestScope(origin, { kind: "room", roomId: "room-a", projectId: null }));
-    /** 旧版本投进房间时盖的（办完才按此刻的绑定盖、没有 request）：实例碰巧还对得上。 */
-    const legacyScope = (roomId: string) => JSON.stringify({ kind: "room", roomId, projectId: null, bound: binding.boundAt });
+    const botScope = async () => JSON.stringify(requestScope(originOf(dest, (await bindingOf(APP, OWNER))!), { kind: "bot", botId: bot.id }));
 
-    await answered(1, roomScope);
+    await answered(1, await botScope());
     fake.reset();
     await im.relay.poll();
     await im.settle();
-    assert.match(repliesTo("om_room1"), /ROOM-ANSWER-1/, "看得到：回复照发");
-    assert.match(repliesTo("om_room1"), /共享任务 Q/, "下面列着那个任务");
+    assert.match(repliesTo("om_bot1"), /BOT-ANSWER-1/, "还是那次绑定、看得见自己的 Bot：回复照发");
 
-    await answered(2, roomScope);
+    // 回复入队之后、发出去之前换绑给了 bob：不发。
+    await answered(2, await botScope());
     im.sender.stop();
     await im.relay.poll();
-    await visibility.removeProjectMember("pq", alice.id);
+    await bindTo(bob.id);
     fake.reset();
     im.sender.start();
     await im.settle();
-    assert.doesNotMatch(sentText(), /ROOM-ANSWER-2|共享任务 Q/, "列着的任务看不到了：回复不发");
-    assert.equal(WITHHELD.exec(repliesTo("om_room2"))?.[1], "列出的某个任务已看不到了");
-    await join_("pq", alice.id);
+    assert.doesNotMatch(sentText(), /BOT-ANSWER-2/, "换绑了：alice 的 Bot 回复不发给 bob");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot2"))?.[1], "收件人已解绑或换了绑定");
 
-    await answered(3, null);
-    await answered(4, roomScope, false);
-    await answered(5, legacyScope("room-a"));
-    await answered(6, legacyScope("room-legacy-gone"), true, "room-legacy-gone");
+    // 盖的就是 bob 这一次绑定，Bot 却是 alice 的（Bot 私有）：看不见就不发。
+    await answered(3, await botScope());
     fake.reset();
     await im.relay.poll();
     await im.settle();
-    assert.match(repliesTo("om_room4"), /ROOM-ANSWER-4/, "一个任务都没列：照发（空清单照记）");
-    assert.doesNotMatch(sentText(), /ROOM-ANSWER-3/, "旧版本投的、没记来源：不按此刻的绑定补一份照发");
-    assert.equal(WITHHELD.exec(repliesTo("om_room3"))?.[1], "旧版本入队，没记下是哪一次请求");
-    assert.doesNotMatch(sentText(), /ROOM-ANSWER-5/, "旧版本投的、办完才盖的来源：回复不发");
-    assert.equal(WITHHELD.exec(repliesTo("om_room5"))?.[1], "旧版本入队，没记下是哪一次请求");
-    assert.doesNotMatch(repliesTo("om_room6"), /没拿到回复：/, "旧版本投的：说明句也不拿它当请求进来那一刻");
-    assert.equal(WITHHELD.exec(repliesTo("om_room6"))?.[1], "收件人已解绑或换了绑定");
+    assert.doesNotMatch(sentText(), /BOT-ANSWER-3/, "看不见这个 Bot 的人：回复不发");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot3"))?.[1], "看不到这个 Bot 了");
+
+    // 没记来源 / 旧版本那种来源（办完才盖、没有 request）：不按此刻的绑定补一份照发。
+    await bindTo(alice.id);
+    const bound = (await bindingOf(APP, OWNER))!.boundAt;
+    await answered(4, null);
+    await answered(5, JSON.stringify({ kind: "bot", botId: bot.id, bound }));
+    fake.reset();
+    await im.relay.poll();
+    await im.settle();
+    assert.doesNotMatch(sentText(), /BOT-ANSWER-4|BOT-ANSWER-5/, "认不出是哪一次请求：回复不发");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot4"))?.[1], "旧版本入队，没记下是哪一次请求");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot5"))?.[1], "旧版本入队，没记下是哪一次请求");
+
+    // 回复入队之后、发出去之前 Bot 删了：不发。
+    await answered(6, await botScope());
+    im.sender.stop();
+    await im.relay.poll();
+    await dropBot(app, bot.id, { authorization: `Bearer ${aliceKey}` });
+    fake.reset();
+    im.sender.start();
+    await im.settle();
+    assert.doesNotMatch(sentText(), /BOT-ANSWER-6/, "Bot 删了：回复不发");
+    assert.equal(WITHHELD.exec(repliesTo("om_bot6"))?.[1], "Bot 已删除");
   }
 
   // ── ⑥ 旧版本落库、升级后还排着的发件行 ─────────────────────────────────
   {
     await bindTo(alice.id);
     const binding = (await bindingOf(APP, OWNER))!;
-    const origin = await originOf(APP, dest, binding);
+    const origin = originOf(dest, binding);
     const bound = binding.boundAt;
     const by = origin.by;
     fake.reset();
@@ -284,10 +291,10 @@ try {
     /** 照旧版本的样子排一句回执。 */
     const queue = (messageId: string, text: string, scope: unknown) =>
       im.commands.say({ messageId, dest }, text, scope as never);
-    // 审查第 3 轮的复现：升级前积压的助手回复，房间还在、还归他，正文列着任务标题，来源里没有任务清单。
+    // 升级前积压的助手房间回复（房间已经去掉了）：旧版本办完才盖的、新一点的版本按请求盖的，都认不出。
     await queue("om_legacy_room", "之前查询的结果\n· PRIVATE-LEGACY-ROOM", { kind: "room", roomId: "room-a", projectId: null, bound });
-    // 新版本的样子、只是清单没记（投进房间时的那份底子原样发出去）。
-    await queue("om_bare_room", "PRIVATE-BARE-ROOM", { kind: "room", roomId: "room-a", projectId: null, bound, by, request: true });
+    await queue("om_bare_room", "PRIVATE-BARE-ROOM", { kind: "room", roomId: "room-a", projectId: null, taskIds: [], bound, by, request: true });
+    await queue("om_legacy_bot", "PRIVATE-LEGACY-BOT", { kind: "bot", botId: "bot-x", bound });
     await queue("om_bare_projects", "PRIVATE-BARE-PROJECTS", { kind: "projects", bound, by, request: true });
     await queue("om_bare_digest", "PRIVATE-BARE-DIGEST", { kind: "digest", bound, by, request: true });
     await queue("om_bare_reply", "PRIVATE-BARE-REPLY", { kind: "reply", bound, by, request: true });
@@ -308,12 +315,23 @@ try {
       kind: "reply", subject: "r:om_legacy_bare", msgType: "text", content: JSON.stringify({ text: "没答上：PRIVATE-LEGACY-NOSCOPE" }),
       replyTo: "om_legacy_bare", state: "pending", createdAt: at, updatedAt: at,
     } as never);
+    // 飞书群已经不接了：旧版本积压的群消息，回执、系统通知都不发 —— 连「结果不在飞书里显示」那句固定说明也不往群里发。
+    const groupRow = (replyTo: string | null, scope: unknown) => db.insert(imOutbox).values({
+      id: nanoid(20), channel: "feishu", appId: APP, receiveType: "chat_id", receiveId: "oc_old_group", recipientOpenId: null, taskId: null,
+      kind: replyTo ? "reply" : "notice", subject: `group:${replyTo ?? "notice"}`, msgType: "text", content: JSON.stringify({ text: "PRIVATE-GROUP" }),
+      replyTo, scope: JSON.stringify(scope), state: "pending", createdAt: at, updatedAt: at,
+    } as never);
+    await groupRow("om_group_req", requestScope(origin, { kind: "reply", projectId: "pq" }));
+    await groupRow(null, { kind: "system" });
     im.sender.start();
     await im.settle();
+    assert.equal(repliesTo("om_group_req"), "", "群里的回执：固定说明也不发");
+    assert.equal(fake.sends().filter((call) => call.path.includes("receive_id_type=chat_id")).length, 0, "群里一条都不发");
     assert.doesNotMatch(sentText(), /PRIVATE-/, "旧版本落库的发件行：原文一条都不发");
     for (const [messageId, why] of [
       ["om_legacy_room", "旧版本入队，没记下是哪一次请求"],
-      ["om_bare_room", "没记下列出的任务"],
+      ["om_bare_room", "认不出的授权来源"],
+      ["om_legacy_bot", "旧版本入队，没记下是哪一次请求"],
       ["om_bare_projects", "没记下列出的项目"],
       ["om_bare_digest", "没记下列出的卡"],
       ["om_bare_reply", "没记下是哪个项目"],

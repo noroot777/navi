@@ -52,7 +52,7 @@
 
 /* 主区顶栏就是这扇窗的标题栏：整条空白处都能拖窗口（顶上那一条本来就能拖，这里把下半截补齐）。
    栏里的按钮、输入框不受影响，壳只认空白处。 */
-.workspace-main :is(.workspace-app-bar, .task-detail-header, .team-header, .duet-header, .chat-header, .composer-header) {
+.workspace-main :is(.workspace-app-bar, .task-detail-header, .team-header, .duet-header, .composer-header) {
   --window-drag: drag;
 }
 

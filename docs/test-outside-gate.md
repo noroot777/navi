@@ -9,8 +9,8 @@
 | 分组 | 条数 | 为什么在外面 |
 |---|---|---|
 | 这一轮看过、没并进来 | 2 | 一条要整包构建产物，一条要编译、可能联网，还会往检出里写东西 |
-| 较慢 | 51 | 单条 15–60 秒，全并进来门禁用时大约翻倍。这一轮没动、没跑 |
-| 留在链外 | 27 | 真模型 / 真 CLI（手动跑）、并发下闪红、依赖整包构建或 mobile 导出、太慢、Windows 专属。这一轮没动、没跑 |
+| 较慢 | 50 | 单条 15–60 秒，全并进来门禁用时大约翻倍。这一轮没动、没跑 |
+| 留在链外 | 24 | 真模型 / 真 CLI（手动跑）、并发下闪红、依赖整包构建或 mobile 导出、太慢、Windows 专属。这一轮没动、没跑 |
 | 合 main 时才发现、还没看过 | 3 | 两条是并之前就在、但当时那份清单里没有的；一条是之后 main 新带进来的。都没普查、没跑，留给下一次挑着并 |
 | 被别的测试引用的模块 | 17 | 不是独立的测试，名字以 `test-` 开头而已，跟着引用它的那条走 |
 
@@ -39,7 +39,7 @@
 - 修完之后把 `test:terminal` 整条链并行 8 份跑过一次：`test-project-commands`（restart 回 500）、`test-service-ports`（回 500）、`test-service-ports-script`（`'unresolved' !== 'verified'`，单跑偶尔也红）、`test-launch-abandon-races`（等守护进程的启动器退出超时）还会红，不再是被信号打死。
 - `server/scripts/test-scheduled-messages.ts`：跑完不再留假 claude 进程了（收尾会等它们退干净，不退的收掉）；并行 3 份时见过一次「拒收必须持久可见」红，没查。
 
-## 较慢（51）
+## 较慢（50）
 
 | 文件 | 保什么 | 11-13 普查 | 备注 |
 |---|---|---|---|
@@ -52,7 +52,6 @@
 | `server/scripts/test-base-update-recovery.ts` | （文件头没有说明；跑完打印）✓ missing parent record: suggested retargeting is executable and leads to successful acceptance | 绿 39s |  |
 | `server/scripts/test-branch-acceptance.ts` | （文件头没有说明；跑完打印）✓ partial family result reports accepted parent and blocked child separately | 绿 51s |  |
 | `server/scripts/test-branch-worktree-state.ts` | （文件头没有说明；跑完打印）✓ unregistered orphan: acceptance and ordinary deletion preserve files and report unreadable state | 绿 21s |  |
-| `server/scripts/test-chat-large-workspace.ts` | （文件头没有说明；跑完打印）chat large workspace: 目录观察零枚举、体量不影响咨询；依赖与项目文件的变更如实附注且不作废回复；其他工作树的并发写不附注；当前工作树自身仍观察 | 绿 16s |  |
 | `server/scripts/test-cli-goal-queue.ts` | （文件头没有说明；跑完打印）${agentType}: timed/legacy execution intent and 15 atomic recovery/manual-start queue races: passed | 绿 20s |  |
 | `server/scripts/test-codex-session-archive.ts` | （文件头没有说明；跑完打印）✓ 兼容归档日期子目录；配置、skills 和其他用户会话逐字节未变 | 绿（已修） 39s | (b) readCodexAppServerState 搬到 codex-app-server-state |
 | `server/scripts/test-git-workbench-maintenance.ts` | （文件头没有说明；跑完打印）ok · active or inaccessible sibling worktree prevents cleanup; explicit cleanup removes only abandoned helper dirs | 绿 19s |  |
@@ -61,10 +60,10 @@
 | `server/scripts/test-git-workbench.ts` | （文件头没有说明；跑完打印）Git workbench: ${checks} scenarios passed | 绿 34s |  |
 | `server/scripts/test-holder-scan.ts` | **半截查询不许当查全** —— 第 5 轮审查 F1 的机制本身。 | 绿 19s |  |
 | `server/scripts/test-im-exits.ts` | 飞书发件的出口：每一行都按入队时记下的授权来源（scope）在发出、改卡那一刻现核，结局与待改卡一起落库。 | 绿 26s |  |
-| `server/scripts/test-im-inbound.ts` | 飞书里发来的消息：绑定码、没绑定的人、群里 @、回复任务卡、斜杠命令、附件、助手房间与群聊房间的来回。 | 绿 23s |  |
-| `server/scripts/test-im-outcomes.ts` | 飞书卡片发出去之后任务又变了、完成与门禁通知、同时到的几句话建房间（自由审查第 1 轮的三条）。 | 绿 17s |  |
+| `server/scripts/test-im-inbound.ts` | 飞书里发来的消息：绑定码、没绑定的人、群消息不收、回复任务卡、斜杠命令、附件、单聊交给 Bot。 | 绿 23s |  |
+| `server/scripts/test-im-outcomes.ts` | 飞书卡片发出去之后任务又变了、完成与门禁通知。 | 绿 17s |  |
 | `server/scripts/test-im-recovery.ts` | 飞书通道的「收不回来」那几处：唯一键、发件边界、重启接管、慢的确认卡。 | 绿 26s |  |
-| `server/scripts/test-im-replies.ts` | 回给发话人的那一句（scope.ts reply）：他自己这次操作的结局 —— 接口报错、拒绝的原因、投不进房间、 拿不到回复。 | 绿 21s |  |
+| `server/scripts/test-im-replies.ts` | 回给发话人的那一句（scope.ts reply）：他自己这次操作的结局 —— 接口报错、拒绝的原因、发不进 Bot、Bot 没了。 | 绿 21s |  |
 | `server/scripts/test-monitor-block-eligibility.ts` | 哨兵**硬拦资格**的回归:一条命令凭什么被当成「它自己永远不会结束」、在起进程之前就 409。 | 绿 30s |  |
 | `server/scripts/test-monitor-delivery-batch.ts` | （文件头没有说明；跑完打印）monitor delivery batch: all targeted cases passed | 绿（已修） 59s | (b) abortDelivery/markSent 只认领取时的行（ac19a7d7） |
 | `server/scripts/test-monitor-end-owed.ts` | 「还欠着一声结束的哨兵,名下的行谁都领不走」(monitor-end-owed.ts,第 5 轮审查 1)。 | 绿 18s |  |
@@ -95,7 +94,7 @@
 | `web/scripts/verify-git-workbench-header-resize.mjs` | （文件头没有说明；跑完打印）Git workbench header and resize verification passed\nScreenshots: ${output} | 绿 19s |  |
 | `web/scripts/verify-git-workbench-refresh-paths.mjs` | （文件头没有说明；跑完打印）Git workbench refresh/path verification passed\nEvidence: ${output} | 绿 44s |  |
 
-## 留在链外（27）
+## 留在链外（24）
 
 | 文件 | 保什么 | 11-13 普查 | 备注 |
 |---|---|---|---|
@@ -104,8 +103,6 @@
 | `mobile/scripts/test-reply-command-ui.mjs` | （文件头没有说明；跑完打印）screenshots: ${shots} | 绿（已修） 17s | (b) 缺 mobile/dist 时直说先 build:mobile |
 | `mobile/scripts/test-web-smoke.mjs` | SDK 升级后的渲染冒烟：把 worktree 自己的 `mobile/dist`（expo export -p web 的产物） 挂在临时端口上，用 headless Chromium 逐条路由打开，断言「React 真的挂载出了内容」且 控制台没有报错。 | 绿（已修） 17s | (b) 改用系统 Chrome + 自带假后端（原来依赖 playwright 下载的浏览器、反代 live :4317）；需先 build:mobile |
 | `scripts/test-process-ownership.mjs` | （文件头没有说明；跑完打印）process ownership regressions ok | 绿（并发下闪红） 42s | 单并发绿；并行时 setsid 后代先没了 |
-| `server/scripts/test-assistant-live.ts` | （文件头没有说明；跑完打印）assistant live passed: ${cases.length} 个真实 Claude 回合，无工具事件或工具重试 | 有意不跑 | 设计上就要调用真实 Claude 模型（需 NAVI_ALLOW_REAL_AGENT=1） |
-| `server/scripts/test-chat-cli.ts` | （文件头没有说明；跑完打印）${agentType} real CLI chat passed: ${answer.reply} | 有意不跑 | 设计上调用真实 CLI 跑模型回合（需 NAVI_CHAT_SMOKE=1） |
 | `server/scripts/test-claude-goal-live.ts` | （文件头没有说明；跑完打印）real Claude /goal stayed connected through ${working.length} locally mocked working turns; private context cleaned | 绿 | 真 claude + 本地假上游（禁外网档跑） |
 | `server/scripts/test-claude-relay-settings-live.ts` | 用真 Claude CLI 打本地假上游，验证 Navi 供应商配置不会被用户级 settings / CC Switch 覆盖。 | 绿（已修） | 真 claude + 本地假上游；假上游没放行 CLI 的 HEAD /api/hello 探测，崩了还留下真 claude 进程 |
 | `server/scripts/test-claude-settings-live.ts` | 拿**真 claude** 对一遍 `claude-settings.ts` 里那套分层假设。 | 绿 | 真 claude，钩子在会话初始化就杀，不调模型（禁外网档跑） |
@@ -122,7 +119,6 @@
 | `server/scripts/test-side-authorization-cli.ts` | （文件头没有说明；跑完打印）✓ 真实 Codex CLI 独立语义核验 ${records.length} 条通过；未调用投递层。 | 有意不跑 | 同上，真实 CLI + 真实模型（需 NAVI_CHAT_SMOKE=1） |
 | `server/scripts/test-user-cli-smoke.ts` | 个人 CLI 环境的**零交互冒烟测试**(计划 §九 探针③ / 审查修订 D12 的硬前置)。 | 有意不跑 1s | 真起一次带 key 的 claude headless 首跑，要真模型出活 |
 | `server/scripts/test-user-shell-powershell.ts` | （文件头没有说明；跑完打印）PowerShell file semantics passed (${shell}): instrumentation-fails-closed | 有意不跑 1s | Windows 专属：非 Windows 只打印 `skipped: requires Windows` 就退出，全部用例在 else 里，Mac 上一条没执行；退出码 0 不算绿 |
-| `web/scripts/test-chat-browser.mjs` | （文件头没有说明；跑完打印）chat review browser passed: running 停止文案精确校验、短群无虚构整理状态、三成员前台整理时停止和 /clear 刷新后均无内部英文异常。 | 绿 76s |  |
 | `web/scripts/test-git-workbench-conflict-errors.mjs` | （文件头没有说明；跑完打印）Git workbench conflict error browser test passed | 绿（并发下闪红） 9s | 终轮 6 路并行红，单并发复跑绿 |
 | `web/scripts/test-git-workbench-review.mjs` | （文件头没有说明；跑完打印）Git workbench review browser test passed | 绿（并发下闪红） 22s | 终轮 6 路并行红，单并发复跑绿 |
 | `web/scripts/verify-git-workbench-discard-menu.mjs` | （文件头没有说明；跑完打印）Git workbench discard/menu verification passed\nEvidence: ${output} | 绿（并发下闪红） 10s | 终轮 6 路并行红，单并发复跑绿 |

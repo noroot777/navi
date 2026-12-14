@@ -2,39 +2,28 @@ import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { AGENT_TYPES } from "@navi/shared";
 import type { ChatMember } from "@navi/shared/chat";
-import { isAllMention } from "@navi/shared/chat";
 import { db } from "../db/index.js";
 import { agents, chatRooms, projects, tasks } from "../db/schema.js";
-import { actorOf, isHumanPrincipal, type Actor } from "../auth/context.js";
+import { actorOf, isHumanPrincipal } from "../auth/context.js";
 import { canSeeProject } from "../auth/visibility.js";
 import { canUseOwned, filterOwned } from "../auth/owned.js";
 import { id } from "../util.js";
 import type { RoomRow } from "./service.js";
 import { NAVI_HEADERS, requestHeader } from "../request-headers.js";
 
+/** 这场侧聊此刻归不归他看：侧聊是他建的、主任务还在原来的项目里、他还看得见那个项目。 */
 export async function visibleRoom(c: Context): Promise<RoomRow | undefined> {
   const actor = actorOf(c);
-  // 经飞书转述的本人（im 身份）也算：它的归属与可见性就是绑定的那个账号的（ownerIdOf）。
   if (!isHumanPrincipal(actor)) return;
   const row = (await db.select().from(chatRooms).where(eq(chatRooms.id, c.req.param("roomId")!))).at(0);
-  if (row && await roomVisibleTo(row, actor)) return row;
-}
-
-/** 房间可见性的唯一判据（不依赖请求上下文：飞书发件出口也用它核「这条回复还能不能发给他」）。 */
-export async function roomVisibleTo(row: RoomRow, actor: Actor): Promise<boolean> {
-  if (row.kind === "side") {
-    const parent = row.parentTaskId ? (await db.select().from(tasks).where(eq(tasks.id, row.parentTaskId))).at(0) : undefined;
-    if (!parent || parent.projectId !== row.projectId) return false;
-  }
-  return await canUseOwned(row, actor) && ((row.kind === "assistant" && !row.projectId) || await projectVisibleTo(actor, row.projectId));
+  if (!row) return;
+  const parent = (await db.select().from(tasks).where(eq(tasks.id, row.parentTaskId))).at(0);
+  if (!parent || parent.projectId !== row.projectId) return;
+  if (await canUseOwned(row, actor) && await visibleProject(c, row.projectId)) return row;
 }
 
 export async function visibleProject(c: Context, projectId: string) {
-  return projectVisibleTo(actorOf(c), projectId);
-}
-
-async function projectVisibleTo(actor: Actor, projectId: string) {
-  return await canSeeProject(actor, projectId) && (await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))).length > 0;
+  return await canSeeProject(actorOf(c), projectId) && (await db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId))).length > 0;
 }
 
 export function isHumanRequest(c: Context) {
@@ -45,10 +34,9 @@ export function isHumanRequest(c: Context) {
 const executorKey = (memberId: string, agentType: unknown, executorId: string) => JSON.stringify([memberId, agentType, executorId]);
 
 /**
- * 校验一份成员配置。`existing` 是这个群当前已经存下来的成员：**已经存在的那一条不再重新
- * 体检执行器**——profile 被删之后，用户只想改个群名也会连带提交这份陈旧成员，严格校验会
- * 把改名一起 400 掉。新填进来的执行器仍然照常校验，运行时也仍有 `invokeChat` 那道闸
- * （执行器没了会明说「请在群成员配置中重新选择」），所以放行存量不会让活跑到别人的
+ * 校验一份成员配置（侧聊只有一位：答它的智能体）。`existing` 是这场侧聊当前已经存下来的那位：**已经存在的那一条
+ * 不再重新体检执行器**——profile 被删之后，页面原样回传这份陈旧配置也不该被 400 掉。新填进来的执行器仍然照常校验，
+ * 运行时也仍有 `invokeChat` 那道闸（执行器没了会明说「请在侧聊里重新选择」），所以放行存量不会让活跑到别人的
  * profile 上。
  */
 export async function parseMembers(value: unknown, c: Context, existing: ChatMember[] = []): Promise<ChatMember[]> {
@@ -61,7 +49,6 @@ export async function parseMembers(value: unknown, c: Context, existing: ChatMem
     if (!entry || typeof entry !== "object") throw new Error("成员配置无效。");
     const raw = entry as Record<string, unknown>;
     if (typeof raw.name !== "string" || !/^[\p{L}\p{N}_·.-]{1,32}$/u.test(raw.name) || names.has(raw.name)) throw new Error("成员名须唯一，限 32 字，不含空格或 @。");
-    if (isAllMention(raw.name)) throw new Error("「all / 所有人」是召唤全体成员的保留名，请换一个成员名。");
     if (!AGENT_TYPES.includes(raw.agentType as ChatMember["agentType"])) throw new Error("请选择有效的智能体。");
     const executorId = typeof raw.executorId === "string" && raw.executorId ? raw.executorId : null;
     const memberId = typeof raw.id === "string" && /^[\w-]{1,80}$/u.test(raw.id) ? raw.id : id();

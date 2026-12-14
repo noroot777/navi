@@ -10,7 +10,7 @@ export type SettingsSection =
   | "archive"
   | "providers"
   | "executors"
-  // 起手式库：已停止新建起手式任务，导航里不再有它；只剩助手草案卡的「查看起手式库」还开得到。
+  // 起手式库：已停止新建起手式任务，导航里不再有它，只剩老链接（?settings=workflows）还开得到。
   | "workflows"
   | "reviewers"
   | "cli-env"
@@ -91,5 +91,5 @@ export const SECTION_ANCHORS: Partial<Record<SettingsSection, Record<string, str
   project: { 预览: "preview", 预览命令: "preview", 工作目录: "worktree", 常用命令: "commands" },
   defaults: { 输入框: "send-key", 发送键: "send-key", 外观: "appearance", 深浅色: "appearance", 通知: "system-notify", 系统通知: "system-notify", 远程访问: "remote-access", 工作回顾: "retro", 回顾: "retro" },
   // 服务端报错里写「设置 → 飞书 → 绑定」这类路径时，点一下就停在那张卡上。
-  feishu: { 连接: "feishu-connection", 绑定: "feishu-binding", 推送: "feishu-push", 群: "feishu-groups" },
+  feishu: { 连接: "feishu-connection", 绑定: "feishu-binding", 推送: "feishu-push" },
 };

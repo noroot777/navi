@@ -12,8 +12,7 @@
  *
  * 候选由 `accept` 挑，不是无脑取最后一个：尾随说明里再出现一个对象示例（「备注：格式形如
  * {"foo":"bar"}」）时，最后一个对象是那个示例，真正的最终回复排在它前面。不按目标形状筛
- * 就会拿示例覆盖回复——群聊照样报「未返回有效回复」，侧聊更糟：明明有合法 JSON 却降级成
- * 展示原文，连本轮的 forward 回传能力一起丢掉。所以调用方传入自己那份形状判据，取**最后
+ * 就会拿示例覆盖回复——侧聊明明有合法 JSON 却降级成展示原文，连本轮的 forward 回传能力一起丢掉。所以调用方传入自己那份形状判据，取**最后
  * 一个满足判据**的顶层对象；不传则保持「最后一个对象」的旧行为。
  */
 export function parseLastJsonObject(
@@ -62,15 +61,4 @@ function objectEnd(text: string, start: number): number | undefined {
     else if (char === "}" && --depth === 0) return index;
   }
   return undefined;
-}
-
-/**
- * 解析失败时附在错误正文后的原始输出摘要。这一轮往往是工具跑了十几次之后才倒在终点上，
- * 而原始输出既不落库也不落 runs 目录，不随错误带出来，事后就只能靠反推。
- */
-export function rawOutputExcerpt(text: string, limit = 600): string {
-  const trimmed = text.trim();
-  if (!trimmed) return "\n\n（智能体没有输出任何正文。）";
-  const shown = trimmed.length > limit ? `${trimmed.slice(0, limit)}…（原文共 ${trimmed.length} 字）` : trimmed;
-  return `\n\n【智能体原始输出，供排查】\n${shown}`;
 }

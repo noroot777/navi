@@ -628,7 +628,7 @@ export function reviewReportFileEntry(target: ReviewFileTarget): LeftDrawerEntry
 
 /**
  * 正文里点到证据目录下的 `.md`：从左边推出读全文那一屉，跟会话里审查气泡的报告键、审议格里的报告
- * 同一个位置——会话和回复框留着，右侧面板照样点得着。这一处没有左侧抽屉（随手记、助手这类没有主区
+ * 同一个位置——会话和回复框留着，右侧面板照样点得着。这一处没有左侧抽屉（随手记这类没有主区
  * 容器的地方）就不接管，照普通链接在新标签页打开。
  */
 function useReviewReportOpener(): ReviewReportOpener {

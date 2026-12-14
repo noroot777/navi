@@ -2,8 +2,7 @@
 //
 // 依次四关，任一不过就拒（拒绝时卡片保持原样或改成「已过时」，不执行任何动作）：
 //   ① 有这个信封、没过期（14 天：飞书只允许改 14 天内的消息，再旧的卡也没法回写结果）；
-//   ② 点的人对：单聊卡只认收件人本人；群卡片（收件人为空）认任何**绑定过**的人，执行时用
-//      他自己的身份，权限照他本人的算；
+//   ② 点的人对：只认收件人本人（群卡片已经去掉，收件人为空的旧群卡一律不认）；
 //   ③ 没被用过（并发两下只有一下抢得到，CAS 在 claim 里）；
 //   ④ 事情还是那件事：发卡时记下的代次与此刻现算的一致（attention.ts），否则是旧卡。
 //
@@ -67,7 +66,7 @@ export async function checkEnvelope(envelopeId: string, operatorOpenId: string, 
   const envelope = await loadEnvelope(envelopeId);
   if (!envelope) return { ok: false, reason: "missing" };
   if (Date.parse(envelope.expiresAt) <= at) return { ok: false, reason: "expired", envelope };
-  if (envelope.recipientOpenId && envelope.recipientOpenId !== operatorOpenId) return { ok: false, reason: "not_yours", envelope };
+  if (envelope.recipientOpenId !== operatorOpenId) return { ok: false, reason: "not_yours", envelope };
   if (envelope.usedAt) return { ok: false, reason: "used", envelope };
   // 读不出来不能按空的往下办：payload 里带着这张卡认的是哪一版（version / questionKey / runId），
   // 空着进核心接口就成了「不核版本、办最新的那一版」。

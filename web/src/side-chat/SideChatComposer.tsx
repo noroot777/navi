@@ -6,11 +6,11 @@ import { ArrowUp, Quotes, Stop, X } from "@phosphor-icons/react";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { RunTargetPicker } from "../components/RunTargetPicker.tsx";
 import { InspButton, InspNote, InspTool } from "../inspector/parts.tsx";
-import { ChatContextNotice } from "../chat/ChatContextNotice.tsx";
 import { AttachmentPicker, UploadAttachmentList, useAttachments } from "../task-detail/Attachments.tsx";
 import { isExecutorPickable, registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
 import { useSendKeyLabels } from "../lib/useComposerSendKey.ts";
+import { SideChatContextNotice } from "./SideChatContextNotice.tsx";
 import { useSideChatMember } from "./useSideChatMember.ts";
 import type { useSideChat } from "./useSideChat.ts";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
@@ -48,7 +48,7 @@ export function SideChatComposer({ task, chat }: { task: Task; chat: SideChatSta
     )}
     {/* 只剩还没连上这一种「机制」值得说一句：在回答、在发送、在存模型都由发送键自己的样子说。 */}
     {chat.room && !chat.connected && !error && <p className="insp-hint side-chat-status" role="status">连接中，状态可能延迟</p>}
-    <ChatContextNotice context={chat.snapshot?.context} />
+    <SideChatContextNotice context={chat.snapshot?.context} />
     {/* 从主会话带一段过来问：那一段是输入框上面的一行引用，全文指上去看。 */}
     {chat.quote && (
       <section className="side-chat-quote" aria-label="主会话引用">

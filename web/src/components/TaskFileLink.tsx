@@ -17,7 +17,7 @@ import { isDocumentRelative, isLocalOpenHref, openLocalPath } from "./markdownPo
 //
 // 走 context 而不是一路传 props：正文渲染点散在会话、团队调度流、子代理会话、审查报告弹窗
 // 里，而「点开文件」只有任务页（单飞 / 团队）知道往哪摊。没有外层 `TaskFileLinks` 的地方
-// （随手记、助手、问答卡片）正文照旧是普通代码和链接。
+// （随手记、问答卡片）正文照旧是普通代码和链接。
 
 type FileLinks = {
   taskId: string;

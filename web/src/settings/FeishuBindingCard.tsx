@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 import type { FeishuBinding, ImBindCode } from "@navi/shared";
 import { Button } from "../components/ui.tsx";
 import { CopyButton } from "../components/CopyButton.tsx";
@@ -16,12 +17,14 @@ import { useNow } from "./useFeishuPoll.ts";
 // 状态以服务端为准（none → code → pending → bound），刷新后照样看得出走到了哪一步。唯一拿
 // 不回来的是码的明文：库里只存哈希，它只在生成那一刻回给页面一次，所以只记在这个组件里。
 
-export function FeishuBindingCard({ binding, online, onBinding, notify }: {
+export function FeishuBindingCard({ binding, online, onBinding, notify, children }: {
   binding: FeishuBinding;
   /** 机器人此刻在不在线；不在线时码发过去没人收，要提前说。 */
   online: { ok: boolean; label: string };
   onBinding: (next: FeishuBinding) => void;
   notify: (message: string) => void;
+  /** 跟着绑定走、但不看绑定状态的那几行（单聊交给哪个 Bot），排在绑定那几行后面。 */
+  children?: ReactNode;
 }) {
   const [fresh, setFresh] = useState<ImBindCode | null>(null);
   const [busy, setBusy] = useState(false);
@@ -160,6 +163,7 @@ export function FeishuBindingCard({ binding, online, onBinding, notify }: {
       <h2>绑定</h2>
       <div className="settings-card">
         {body}
+        {children}
         <div className="settings-card-foot">
           <span>绑定只能从网页发起、在网页确认：码在这里生成，在飞书里发给机器人，再回到这里点确认。</span>
         </div>

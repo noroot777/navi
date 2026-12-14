@@ -1,30 +1,27 @@
-import type { FeishuBinding, FeishuGroups, FeishuStatus } from "@navi/shared";
+import type { FeishuBinding, FeishuStatus } from "@navi/shared";
 import { api } from "../lib/api.ts";
 import { FeishuBindingCard } from "./FeishuBindingCard.tsx";
 import { FeishuConnectionCard } from "./FeishuConnectionCard.tsx";
 import { FeishuCredentialsCard } from "./FeishuCredentialsCard.tsx";
-import { FeishuGroupsCard } from "./FeishuGroupsCard.tsx";
+import { FeishuDmBotRow } from "./FeishuDmBotRow.tsx";
 import { FeishuPushCard } from "./FeishuPushCard.tsx";
 import { TRANSIENT_STATES, connectionView } from "./feishuText.ts";
-import type { SettingsSection } from "./sections.ts";
 import { FAST_POLL_MS, SLOW_POLL_MS, useFeishuPoll } from "./useFeishuPoll.ts";
 import "./feishu-settings.css";
 
 // 设置 → 飞书。方案见 docs/feishu-integration.md，契约见 shared/src/im.ts。
 //
-// 三份服务端状态各拉各的：连接状态（实例级）、我的绑定、群绑定。分开拉是因为它们的节奏不同
+// 两份服务端状态各拉各的：连接状态（实例级）、我的绑定。分开拉是因为它们的节奏不同
 // ——有一个码在等认领时，绑定那份要两秒拉一次，而连接状态没理由跟着一起勤。
 //
 // 谁能改什么由服务端在状态里回的 canManage 决定（自用模式恒为真；多人模式只有管理员）：
-// 凭证和推送是整台实例共用的，绑定和群是每个人自己的。前端收起改不动的控件只是为了别让人
+// 凭证和推送是整台实例共用的，绑定和单聊交给哪个 Bot 是每个人自己的。前端收起改不动的控件只是为了别让人
 // 白填一遍，真正的闸在后端。
 
 const statusInterval = (status: FeishuStatus | null) =>
   status && TRANSIENT_STATES.includes(status.connection.state) ? FAST_POLL_MS : SLOW_POLL_MS;
 const bindingInterval = (binding: FeishuBinding | null) =>
   binding && (binding.state === "code" || binding.state === "pending") ? FAST_POLL_MS : SLOW_POLL_MS;
-const groupsInterval = (groups: FeishuGroups | null) =>
-  groups && groups.claims.length > 0 ? FAST_POLL_MS : SLOW_POLL_MS;
 
 function Pending({ title, error, text }: { title: string; error: string | null; text: string }) {
   return (
@@ -35,15 +32,11 @@ function Pending({ title, error, text }: { title: string; error: string | null; 
   );
 }
 
-export function FeishuSettings({ notify, onOpen }: {
-  notify: (message: string) => void;
-  onOpen: (section: SettingsSection, anchor?: string | null) => void;
-}) {
+export function FeishuSettings({ notify }: { notify: (message: string) => void }) {
   const status = useFeishuPoll(api.feishuStatus, statusInterval, "读取飞书状态失败");
   const binding = useFeishuPoll(api.feishuBinding, bindingInterval, "读取飞书绑定失败");
-  const groups = useFeishuPoll(api.feishuGroups, groupsInterval, "读取群绑定失败");
-  // 项目清单只用来填下拉和勾选框，读不到不拦整页 —— 但也不当成「没有项目」：那样推送卡说「还没有项目」、每个群都
-  // 标成「已看不到的项目」，像是权限丢了。null = 还没读到，各卡照实说，定时重读。
+  // 项目清单只用来填推送卡的勾选框，读不到不拦整页 —— 但也不当成「没有项目」：那样推送卡说「还没有项目」，
+  // 像是权限丢了。null = 还没读到，推送卡照实说，定时重读。
   const projects = useFeishuPoll(api.projects, () => SLOW_POLL_MS, "读取项目清单失败").data;
 
   const current = status.data;
@@ -72,21 +65,11 @@ export function FeishuSettings({ notify, onOpen }: {
         <Pending title="连接" error={status.error} text="读取飞书状态…" />
       )}
       {binding.data ? (
-        <FeishuBindingCard binding={binding.data} online={online} onBinding={binding.apply} notify={notify} />
+        <FeishuBindingCard binding={binding.data} online={online} onBinding={binding.apply} notify={notify}>
+          <FeishuDmBotRow notify={notify} />
+        </FeishuBindingCard>
       ) : (
         <Pending title="绑定" error={binding.error} text="读取绑定状态…" />
-      )}
-      {groups.data ? (
-        <FeishuGroupsCard
-          groups={groups.data}
-          projects={projects}
-          bound={binding.data?.state === "bound" && !binding.data.stale}
-          onGroups={groups.apply}
-          onOpen={onOpen}
-          notify={notify}
-        />
-      ) : (
-        <Pending title="群" error={groups.error} text="读取群绑定…" />
       )}
     </div>
   );

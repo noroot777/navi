@@ -12,10 +12,8 @@
 //                  卡片当前的样子只能自己记。行 id 兼作发消息的 uuid，崩溃后重发不会推两条。
 //   im_actions     按钮信封。按钮 value 里只放信封 id；收件人、代次、过期、是否用过都在库里，
 //                  重启后也不能重放。
-//   im_inbound     入站消息与回调的去重键 + 处理进度（助手房间的回复要等它跑完再发回去）。
-//   im_groups      群 ↔ 项目的绑定（群里的 @ 进项目群聊房间；卡片要不要改推到群里）。
-//   im_group_rooms 群里每个说话人各自的那间项目群聊房间（多人模式下群聊房间是创建者私有的，
-//                  所以一人一间；自用模式只有机主一人，user_key 为空串）。
+//   im_inbound     入站消息与回调的去重键 + 处理进度（单聊发给 Bot 的话要等它答完再把回复发回去）。
+//   im_dm_bots     单聊交给哪个 Bot（每个 navi 账号一行；没有就是他第一个建的 Bot，im/dm-bot.ts）。
 //   im_outcomes    每个任务上次对账时看到的结局（验收合并了哪一版、门禁最近一次的结果）。通知按它的
 //                  变化发（im/outcomes.ts），不看决策卡收没收起。
 //   im_meta        水位线、本月调用计数、机器人自己的 open_id 等零散键值。
@@ -31,8 +29,6 @@ export const imBindings = sqliteTable("im_bindings", {
   userId: text("user_id"),
   /** 单聊会话 id：首次收到这个人的单聊消息时记下，发消息仍按 open_id 发。 */
   chatId: text("chat_id"),
-  /** 这个人在飞书里说话落进的助手房间（kind=assistant）。房间被网页删掉后会重建。 */
-  assistantRoomId: text("assistant_room_id"),
   boundAt: text("bound_at").notNull(),
 }, (t) => [
   primaryKey({ columns: [t.channel, t.appId, t.openId] }),
@@ -43,18 +39,14 @@ export const imBindCodes = sqliteTable("im_bind_codes", {
   id: text("id").primaryKey(),
   /** 发起绑定的 navi 账号；自用模式为空串（主键/唯一索引里 NULL 不相等，所以不用 NULL）。 */
   owner: text("owner").notNull(),
-  /** user = 绑定本人的飞书账号（在单聊里发码）；group = 把一个群绑到项目（在群里 @ 机器人发码）。 */
+  /** 只有 user（绑定本人的飞书账号，在单聊里发码）。早先还有把群绑到项目的 group 码，已随群功能删掉。 */
   purpose: text("purpose").notNull(),
-  /** purpose=group：要绑到哪个项目。 */
-  projectId: text("project_id"),
   codeHash: text("code_hash").notNull(),
   /** open → claimed（飞书里有人发来了这串码）→ confirmed / rejected；过期按 expires_at 判。 */
   state: text("state").notNull(),
   claimedAppId: text("claimed_app_id"),
   claimedOpenId: text("claimed_open_id"),
   claimedChatId: text("claimed_chat_id"),
-  /** purpose=group：认领时查到的群名。 */
-  claimedName: text("claimed_name"),
   claimedAt: text("claimed_at"),
   createdAt: text("created_at").notNull(),
   expiresAt: text("expires_at").notNull(),
@@ -66,14 +58,14 @@ export const imOutbox = sqliteTable("im_outbox", {
   appId: text("app_id").notNull(),
   receiveType: text("receive_type").notNull(),
   receiveId: text("receive_id").notNull(),
-  /** 收件人（单聊的 open_id）。群消息为空 —— 群卡片上的按钮按点击人的绑定校验。 */
+  /** 收件人（单聊的 open_id）。早先发到群里的为空，那些卡上的按钮已经点不动了（envelopes.ts）。 */
   recipientOpenId: text("recipient_open_id"),
   taskId: text("task_id"),
   /** question / accept / failed / dispute / duet_gate / done / gate / summary / reply / notice / confirm / online */
   kind: text("kind").notNull(),
   /** 这张卡代表的那一「代」事项，如某一轮提问的代次。同一收件人、同一任务、同一 kind 下唯一。 */
   subject: text("subject").notNull(),
-  /** 回复哪条飞书消息（助手回复、话题里的回帖）。 */
+  /** 回复哪条飞书消息（命令回执、Bot 的回复、话题里的回帖）。 */
   replyTo: text("reply_to"),
   replyInThread: integer("reply_in_thread").notNull().default(0),
   msgType: text("msg_type").notNull(),
@@ -148,20 +140,20 @@ export const imInbound = sqliteTable("im_inbound", {
   openId: text("open_id"),
   chatId: text("chat_id"),
   chatType: text("chat_type"),
-  /** bind / answer / reply / command / assistant / group / callback / denied / ignored */
+  /** bind / answer / reply / command / bot / group / callback / denied / ignored */
   kind: text("kind").notNull(),
+  /** 回复任务卡、答复：那个任务；发给 Bot：Bot 的对话任务。 */
   taskId: text("task_id"),
-  roomId: text("room_id"),
-  /** 实际送进 navi 的正文（附件转存后的路径也定在这里，重试时用同一份，chat 的幂等要求逐字节相同）。 */
+  /** 实际送进 navi 的正文（附件转存后的路径也定在这里，重办时用同一份，不再下载、不再转存）。 */
   body: text("body"),
   attachments: text("attachments"),
-  /** 聊天房间的回复发回飞书时凭的授权来源（JSON，im/scope.ts）：投进房间那一刻盖下。 */
+  /** Bot 的回复发回飞书时凭的授权来源（JSON，im/scope.ts）：发给 Bot 那一刻盖下。 */
   scope: text("scope"),
   /** 消息事件原文（JSON）：重启时还没处理完的，照它重新处理一遍。 */
   payload: text("payload"),
   /**
    * received（已落库、还没办）→ dispatching（正要做一件重做不安全的事：给任务发消息、答复、重试）
-   * → done / failed；助手房间：sent（已投进房间）→ replied（回复已发回飞书）。
+   * → done / failed；发给 Bot 的：sent（已发进对话，detail 记着发出那一刻，bot-relay.ts）→ replied（回复已发回飞书）。
    */
   state: text("state").notNull(),
   detail: text("detail"),
@@ -169,27 +161,12 @@ export const imInbound = sqliteTable("im_inbound", {
   updatedAt: text("updated_at").notNull(),
 }, (t) => [index("im_inbound_state").on(t.state)]);
 
-export const imGroups = sqliteTable("im_groups", {
-  channel: text("channel").notNull(),
-  appId: text("app_id").notNull(),
-  chatId: text("chat_id").notNull(),
-  projectId: text("project_id").notNull(),
-  name: text("name"),
-  /** 谁把这个群绑上的（navi 账号；自用模式为空）。群里的 @ 用这个人的身份执行。 */
-  boundBy: text("bound_by"),
-  /** 1 = 本项目任务的卡片改发到这个群（而不是各自的单聊）。 */
-  pushCards: integer("push_cards").notNull().default(0),
-  boundAt: text("bound_at").notNull(),
-}, (t) => [primaryKey({ columns: [t.channel, t.appId, t.chatId] })]);
-
-export const imGroupRooms = sqliteTable("im_group_rooms", {
-  channel: text("channel").notNull(),
-  appId: text("app_id").notNull(),
-  chatId: text("chat_id").notNull(),
-  /** 说话人的 navi 账号；自用模式为空串。 */
-  userKey: text("user_key").notNull(),
-  roomId: text("room_id").notNull(),
-}, (t) => [primaryKey({ columns: [t.channel, t.appId, t.chatId, t.userKey] })]);
+export const imDmBots = sqliteTable("im_dm_bots", {
+  /** navi 账号；自用模式为空串（同 im_bind_codes.owner）。 */
+  owner: text("owner").primaryKey(),
+  botId: text("bot_id").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
 
 export const imOutcomes = sqliteTable("im_outcomes", {
   appId: text("app_id").notNull(),
@@ -211,14 +188,14 @@ export async function ensureImSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS im_bindings (
       channel TEXT NOT NULL, app_id TEXT NOT NULL, open_id TEXT NOT NULL, user_id TEXT,
-      chat_id TEXT, assistant_room_id TEXT, bound_at TEXT NOT NULL,
+      chat_id TEXT, bound_at TEXT NOT NULL,
       PRIMARY KEY (channel, app_id, open_id)
     );
     CREATE INDEX IF NOT EXISTS im_bindings_user ON im_bindings(user_id);
     CREATE TABLE IF NOT EXISTS im_bind_codes (
-      id TEXT PRIMARY KEY, owner TEXT NOT NULL, purpose TEXT NOT NULL, project_id TEXT,
+      id TEXT PRIMARY KEY, owner TEXT NOT NULL, purpose TEXT NOT NULL,
       code_hash TEXT NOT NULL, state TEXT NOT NULL,
-      claimed_app_id TEXT, claimed_open_id TEXT, claimed_chat_id TEXT, claimed_name TEXT, claimed_at TEXT,
+      claimed_app_id TEXT, claimed_open_id TEXT, claimed_chat_id TEXT, claimed_at TEXT,
       created_at TEXT NOT NULL, expires_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS im_bind_codes_owner ON im_bind_codes(owner);
@@ -245,19 +222,11 @@ export async function ensureImSchema(client: Client): Promise<void> {
     CREATE TABLE IF NOT EXISTS im_inbound (
       id TEXT PRIMARY KEY, channel TEXT NOT NULL, app_id TEXT NOT NULL,
       open_id TEXT, chat_id TEXT, chat_type TEXT, kind TEXT NOT NULL,
-      task_id TEXT, room_id TEXT, body TEXT, attachments TEXT, scope TEXT, payload TEXT,
+      task_id TEXT, body TEXT, attachments TEXT, scope TEXT, payload TEXT,
       state TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS im_inbound_state ON im_inbound(state);
-    CREATE TABLE IF NOT EXISTS im_groups (
-      channel TEXT NOT NULL, app_id TEXT NOT NULL, chat_id TEXT NOT NULL, project_id TEXT NOT NULL,
-      name TEXT, bound_by TEXT, push_cards INTEGER NOT NULL DEFAULT 0, bound_at TEXT NOT NULL,
-      PRIMARY KEY (channel, app_id, chat_id)
-    );
-    CREATE TABLE IF NOT EXISTS im_group_rooms (
-      channel TEXT NOT NULL, app_id TEXT NOT NULL, chat_id TEXT NOT NULL, user_key TEXT NOT NULL, room_id TEXT NOT NULL,
-      PRIMARY KEY (channel, app_id, chat_id, user_key)
-    );
+    CREATE TABLE IF NOT EXISTS im_dm_bots (owner TEXT PRIMARY KEY, bot_id TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS im_outcomes (
       app_id TEXT NOT NULL, task_id TEXT NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL,
       PRIMARY KEY (app_id, task_id, kind)
@@ -289,4 +258,10 @@ export async function ensureImSchema(client: Client): Promise<void> {
       "CREATE UNIQUE INDEX im_outbox_dedupe ON im_outbox(app_id, receive_id, coalesce(task_id, ''), kind, subject)",
     );
   }
+  // 群 @ 机器人、群绑定项目、单聊进助手房间都已去掉（docs/bots.md §9）：没确认的群码作废，还在等助手 / 群聊房间回复的
+  // 那几句不再有人去取（表和列在 db/migrations.ts 退役）。
+  await client.executeMultiple(`
+    DELETE FROM im_bind_codes WHERE purpose <> 'user';
+    UPDATE im_inbound SET state = 'replied' WHERE kind IN ('assistant', 'group') AND state = 'sent';
+  `);
 }

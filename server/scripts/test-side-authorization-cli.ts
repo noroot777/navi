@@ -33,7 +33,7 @@ try {
       const sample = selected[index++]!;
       let response = "";
       const start = Date.now();
-      const result = await verifySideChatReply({ reply: "不投递的核验样本", task: null, forward: { text: "测试不会调用投递层", authorization: sample.source } }, sample.source,
+      const result = await verifySideChatReply({ reply: "不投递的核验样本", forward: { text: "测试不会调用投递层", authorization: sample.source } }, sample.source,
         async (prompt, signal) => {
           assert.equal(prompt, sideAuthorizationPrompt(sample.source));
           const answer = await invokeChat(member, null, prompt, signal, "judge", { purpose: "side-authorization" });

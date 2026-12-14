@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
 import { parseTaskCreationOrigin, taskCreationLabel } from "@navi/shared/task-origin";
@@ -12,11 +11,9 @@ const root = mkdtempSync(join(tmpdir(), "navi-task-origin-"));
 process.env.NAVI_DB = join(root, "ash.db");
 process.env.NAVI_RUNS_DIR = join(root, "runs");
 const { db, ensureSchema } = await import("../src/db/index.js");
-const { projects, tasks, sessions, groups, chatRooms, chatMessages } = await import("../src/db/schema.js");
+const { projects, tasks, sessions, groups } = await import("../src/db/schema.js");
 const { mountTaskRoutes } = await import("../src/task-routes.js");
 const { mountGroupRoutes } = await import("../src/group-routes.js");
-const { dispatchWorkers } = await import("../src/team/dispatch.js");
-const { ChatService } = await import("../src/chat/service.js");
 await ensureSchema();
 const api = new Hono();
 mountTaskRoutes(api);
@@ -55,26 +52,13 @@ try {
   assert.equal(taskCreationLabel(derived.creationOrigin), "Codex 派生");
   assert.equal(taskCreationLabel(parseTaskCreationOrigin(null)), "来源未记录");
   assert.equal(taskCreationLabel(parseTaskCreationOrigin("broken")), "来源未记录");
-  const member = { id: "chat-codex", name: "聊天 Codex", agentType: "codex" as const, executorId: null, model: null, reasoningEffort: null };
-  const [room] = await db.insert(chatRooms).values({ id: "origin-chat", projectId: "project", name: "来源群聊",
-    members: JSON.stringify([member]), createdAt: at }).returning();
-  const service = new ChatService(async () => ({ text: JSON.stringify({ reply: "已委派", task: { title: "群聊委派的任务", body: "实现用户要求" } }) }), async () => {});
-  await service.send(room, "@聊天 Codex 请实现功能", "chat-request", "用户");
-  let chatTaskId: string | null = null;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const reply = (await db.select().from(chatMessages).where(eq(chatMessages.roomId, room.id))).find(message => message.role === "agent");
-    assert.notEqual(reply?.status, "failed", reply?.body);
-    if (reply?.status === "done") { chatTaskId = reply.taskId; break; }
-    await delay(20);
-  }
-  assert.ok(chatTaskId, "real chat delegation must settle and create a task");
-  const chatOrigin = (await (await api.request(`/tasks/${chatTaskId}`)).json()).creationOrigin;
-  assert.deepEqual(chatOrigin, { kind: "agent", agentType: "codex", executorLabel: member.name,
-    chatRoomId: room.id, chatMemberId: member.id });
-  assert.equal(taskCreationLabel(chatOrigin), "Codex 群聊委派");
-  await db.update(chatRooms).set({ name: "群聊已改名", members: "[]" }).where(eq(chatRooms.id, room.id));
-  assert.deepEqual((await (await api.request(`/tasks/${chatTaskId}`)).json()).creationOrigin, chatOrigin, "chat provenance survives member removal and room rename");
-  console.log("✓ server-known chat delegation persists room/member origin; forged chat provenance remains self-reported");
+  // 群聊已由 Bot 取代，不再产生新的群聊委派；老任务上存着的群聊来源照旧读得出来、显示成「群聊委派」。
+  const chatOrigin = { kind: "agent", agentType: "codex", executorLabel: "聊天 Codex", chatRoomId: "origin-chat", chatMemberId: "chat-codex" };
+  await db.insert(tasks).values({ id: "legacy-chat-task", projectId: "project", title: "群聊委派的任务", body: "实现用户要求",
+    creationOrigin: JSON.stringify(chatOrigin), createdAt: at, updatedAt: at });
+  assert.deepEqual((await (await api.request("/tasks/legacy-chat-task")).json()).creationOrigin, chatOrigin);
+  assert.equal(taskCreationLabel(chatOrigin as Parameters<typeof taskCreationLabel>[0]), "Codex 群聊委派");
+  console.log("✓ legacy chat delegation origin still labeled; forged chat provenance remains self-reported");
   await db.insert(groups).values({ id: "origin-batch", projectId: "project", name: "batch", mode: "parallel", createdAt: at });
   const batch = await (await api.request("/groups/origin-batch/tasks/batch", {
     method: "POST", headers: { ...headers, "content-type": "application/json" },
@@ -82,10 +66,8 @@ try {
   })).json();
   assert.equal(batch.tasks.length, 2);
   assert.ok(batch.tasks.every((t: typeof derived) => t.creationOrigin.agentType === "codex"));
+  // 老的团队调度台（团队执行者已停用，派不出新的了）：子任务上的父链接照旧写「来自团队」，网页那条检查认它。
   await db.update(tasks).set({ mode: "team", status: "idle" }).where(eq(tasks.id, source));
-  await db.update(sessions).set({ role: "lead" }).where(eq(sessions.id, "source-session"));
-  const workers = await dispatchWorkers(source, [{ title: "团队执行者", body: "test" }], { run: false });
-  assert.deepEqual(workers.tasks[0].creationOrigin, derived.creationOrigin);
   await db.update(tasks).set({ title: "父任务已改名", agentType: "claude" }).where(eq(tasks.id, source));
   await db.update(sessions).set({ executor: "另一执行器" }).where(eq(sessions.id, "source-session"));
   const reloaded = await (await api.request(`/tasks/${derived.id}`)).json();
@@ -95,7 +77,7 @@ try {
   const legacy = await (await api.request(`/tasks/${source}`)).json();
   assert.equal(legacy.creationOrigin, null, "legacy task is not silently labeled user-created");
   await db.insert(tasks).values({ id: "legacy-linked", projectId: "project", title: "旧任务保留父链接", body: "", originTaskId: source, createdAt: at, updatedAt: at });
-  console.log("✓ user vs agent, user derivation, actual source session vs worker, stale identity, external MCP, batch, team dispatch, immutable provenance, legacy unknown");
+  console.log("✓ user vs agent, user derivation, actual source session vs worker, stale identity, external MCP, batch, immutable provenance, legacy unknown");
   if (process.argv.includes("--serve")) {
     const { serve } = await import("@hono/node-server");
     const server = serve({ fetch: new Hono().route("/api", api).fetch, hostname: "127.0.0.1", port: 0 });

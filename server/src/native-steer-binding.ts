@@ -19,7 +19,7 @@ export function nativeSteerBinding(input: {
   const { taskId, sessionId, role, agentType, cwd, userId, out } = input;
   return {
     prepare: (text) => withSkillInvocation({ agentType, cwd, text, userId }),
-    record: (text, at) => recordUserConversationTurn({ taskId, sessionId, role, agentType, out, text, at }),
+    record: (text, at, clientKeys) => recordUserConversationTurn({ taskId, sessionId, role, agentType, out, text, at, clientKeys }),
     plan: input.plan,
   };
 }

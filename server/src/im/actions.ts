@@ -139,7 +139,7 @@ export class CardActions {
     const row = (await db.select().from(imOutbox).where(eq(imOutbox.id, check.envelope.outboxId))).at(0);
     if (!row) return toast("error", REJECT_TEXT.missing!);
     const source = scopeOfRow(row);
-    const origin = await originOf(this.deps.appId, destOf(row), binding);
+    const origin = originOf(destOf(row), binding);
     // /tasks 的卡：只读，不占信封，点一下原地换卡（browse.ts）。
     if (check.envelope.action === "browse") {
       const shown = await this.deps.commands.browser.click(row, check.envelope, check.payload, op, event.value, principal, origin);
@@ -209,7 +209,7 @@ export class CardActions {
   }
 
   /**
-   * 任务决策卡：先核点的人还看不看得见这个任务（群里的卡谁都能点），再核第④关，旧卡顺手收起来。
+   * 任务决策卡：先核点的人还看不看得见这个任务（发卡之后可能被移出项目），再核第④关，旧卡顺手收起来。
    * 返回回应 = 这一下不执行。
    */
   private async turnJob(

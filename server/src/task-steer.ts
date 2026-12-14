@@ -164,6 +164,7 @@ async function deliverNativeSteer(
     undoBotTarget = await noteBotSteerTarget(message.taskId, previous.clearedDirectionToken);
     await reservation.deliver(turnText, now(), {
       promptText: turnText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
+      ...(message.clientKey ? { clientKeys: [message.clientKey] } : {}),
       beforeSend: reservation.agentType === "claude"
         ? () => discardLateDirectionState(
             message.taskId,

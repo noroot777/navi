@@ -3,7 +3,7 @@
 // 谁能做什么：
 //   · 凭证与实例级选项（总开关、深链、额度、只推标题）只有「实例管理员本人」能改 —— 自用模式下
 //     就是机主本人；agent 回合凭证即使在自用模式也改不了（它改深链就能把卡片上的链接指到别处）。
-//   · 绑定、群绑定各管各的：按发起人（owner key）隔开，多人模式下群列表按项目可见性裁。
+//   · 绑定、单聊交给哪个 Bot 各人管各人的：按账号（owner key）隔开。
 //   · 换凭证、生成绑定码、确认绑定另有一道「只认页面凭据」的闸（auth/personal-gate.ts）。
 //   · 其余写操作也只放账号本人：这几下改的都是「飞书那头的人能指挥什么」。
 // im 身份本身进不来：/im/* 不在 IM 通道的路由白名单里（auth/im-actor.ts）。
@@ -11,7 +11,6 @@ import type { FeishuStatus } from "@navi/shared";
 import type { Context, Hono } from "hono";
 import { actorOf, isAccountHolder, isAdminActor, ownerIdOf, type Actor } from "../auth/context.js";
 import { isMultiUser } from "../auth/mode.js";
-import { canSeeProject, visibleProjectIds } from "../auth/visibility.js";
 import {
   bindingOfOwner, bindingView, confirmUserCode, createBindCode, ownerKeyOf, rejectCode, unbindOwner,
 } from "./binding.js";
@@ -22,7 +21,7 @@ import { clearCredentials, domainUrl, isValidAppId, readCredentials, writeCreden
 import { FeishuApi } from "./feishu/api.js";
 import { deepLinkWarning } from "./app-link.js";
 import { renderCard } from "./feishu/cards.js";
-import { confirmGroupCode, deleteGroup, editRefusal, GROUP_CHANGED, groupOf, groupsView, patchGroup } from "./groups.js";
+import { dmBotOf, setDmBot } from "./dm-bot.js";
 import { optionsError, patchOptions, readOptions } from "./meta.js";
 import { outboxCounts } from "./outbox.js";
 import { SYSTEM_SCOPE } from "./scope.js";
@@ -32,8 +31,8 @@ const ownerOf = (c: Context) => ownerKeyOf(ownerIdOf(actorOf(c)));
 
 /**
  * 此刻配着的飞书应用（null = 没配）。凭证文件读不了（坏了、读到写了一半的、没权限）不等于没配、也不等于换了应用：
- * 先拿正在跑的那条通道的应用兜底，也没有就是不知道（ok: false）—— 绑定和群的接口这时直接回 503（mountImRoutes）。
- * 当成没配的话，网页会把每个绑定都标成「应用换了、要重新绑」，确认绑定被说成换了应用，群列表变空、改群报没有这个群。
+ * 先拿正在跑的那条通道的应用兜底，也没有就是不知道（ok: false）—— 绑定的接口这时直接回 503（mountImRoutes）。
+ * 当成没配的话，网页会把每个绑定都标成「应用换了、要重新绑」，确认绑定被说成换了应用。
  */
 function appIdRead(): { ok: true; appId: string | null } | { ok: false; error: string } {
   const read = readCredentials();
@@ -71,7 +70,7 @@ async function statusOf(actor: Actor): Promise<FeishuStatus> {
   };
 }
 
-/** 绑定/群绑定变了：卡片该推给谁跟着变，整体对一遍。 */
+/** 绑定变了：卡片该推给谁跟着变，整体对一遍。 */
 function refreshPushes(): void {
   void feishuRuntime()?.reconciler.full().catch((error) => console.error("[navi] 飞书对账出错:", error));
 }
@@ -115,7 +114,7 @@ export function mountImRoutes(api: Hono): void {
     if (!read.ok) return c.json({ error: `飞书凭证文件这会儿读不了（${read.error}）：修好之前看不了、也改不了绑定。` }, 503);
     await next();
   };
-  for (const path of ["/im/feishu/binding", "/im/feishu/binding/*", "/im/feishu/groups", "/im/feishu/groups/*"]) api.use(path, appKnown);
+  for (const path of ["/im/feishu/binding", "/im/feishu/binding/*"]) api.use(path, appKnown);
 
   api.get("/im/feishu/status", async (c) => c.json(await statusOf(actorOf(c))));
 
@@ -191,7 +190,7 @@ export function mountImRoutes(api: Hono): void {
 
   api.post("/im/feishu/binding/code", async (c) => {
     if (!feishuRuntime()) return c.json({ error: "飞书还没连上：先配好应用凭证、等连接变成「已连接」" }, 409);
-    return c.json(await createBindCode(ownerOf(c), "user", null));
+    return c.json(await createBindCode(ownerOf(c)));
   });
 
   api.post("/im/feishu/binding/confirm", async (c) => {
@@ -206,7 +205,7 @@ export function mountImRoutes(api: Hono): void {
   api.post("/im/feishu/binding/reject", async (c) => {
     const body = await bodyOf(c);
     if (typeof body.codeId !== "string") return c.json({ error: "缺少 codeId" }, 400);
-    await rejectCode(ownerOf(c), "user", body.codeId);
+    await rejectCode(ownerOf(c), body.codeId);
     return c.json(await bindingView(ownerOf(c), currentAppId()));
   });
 
@@ -216,79 +215,13 @@ export function mountImRoutes(api: Hono): void {
     return c.json(await bindingView(ownerOf(c), currentAppId()));
   });
 
-  // ── 群绑定 ────────────────────────────────────────────────────────────────
-  const groupsFor = async (c: Context) => groupsView(ownerOf(c), isAdminActor(actorOf(c)), currentAppId(), await visibleProjectIds(actorOf(c)));
+  // ── 单聊交给哪个 Bot（dm-bot.ts）──────────────────────────────────────────────
+  // 不看绑定、也不看飞书连没连上：先选好，绑上之后单聊里的话就交给它。
+  api.get("/im/feishu/dm-bot", async (c) => c.json({ botId: (await dmBotOf(ownerOf(c)))?.id ?? null }));
 
-  api.get("/im/feishu/groups", async (c) => c.json(await groupsFor(c)));
-
-  api.post("/im/feishu/groups/code", async (c) => {
+  api.put("/im/feishu/dm-bot", async (c) => {
     const body = await bodyOf(c);
-    const projectId = typeof body.projectId === "string" ? body.projectId : "";
-    if (!projectId || !(await canSeeProject(actorOf(c), projectId))) return c.json({ error: "看不到这个项目" }, 403);
-    const runtime = feishuRuntime();
-    if (!runtime) return c.json({ error: "飞书还没连上" }, 409);
-    const binding = await bindingOfOwner(ownerOf(c));
-    // 群码要由本人的飞书账号在群里发出来才认，所以先得有本人绑定。
-    if (!binding || binding.appId !== runtime.appId) return c.json({ error: "先在上面绑定你自己的飞书账号，再绑群" }, 409);
-    return c.json(await createBindCode(ownerOf(c), "group", projectId));
-  });
-
-  api.post("/im/feishu/groups/confirm", async (c) => {
-    const body = await bodyOf(c);
-    if (typeof body.codeId !== "string") return c.json({ error: "缺少 codeId" }, 400);
-    const actor = actorOf(c);
-    const result = await confirmGroupCode(ownerOf(c), body.codeId, currentAppId(), {
-      canSeeProject: (projectId) => canSeeProject(actor, projectId),
-      admin: isAdminActor(actor),
-    });
-    if (!result.ok) return c.json({ error: result.error }, result.status ?? 409);
-    refreshPushes();
-    return c.json(await groupsFor(c));
-  });
-
-  api.post("/im/feishu/groups/reject", async (c) => {
-    const body = await bodyOf(c);
-    if (typeof body.codeId !== "string") return c.json({ error: "缺少 codeId" }, 400);
-    await rejectCode(ownerOf(c), "group", body.codeId);
-    return c.json(await groupsFor(c));
-  });
-
-  /** 改/解绑群：绑它的人本人，或实例管理员。判过资格的这一份交给写入口，写之前在事务里再核一次没换过。 */
-  const editableGroup = async (c: Context) => {
-    const appId = currentAppId();
-    const group = appId ? await groupOf(appId, c.req.param("chatId") ?? "") : null;
-    const actor = actorOf(c);
-    const refusal = group
-      ? await editRefusal(group, { owner: ownerOf(c), admin: isAdminActor(actor), canSeeProject: (projectId) => canSeeProject(actor, projectId) })
-      : "hidden";
-    if (!group || refusal === "hidden") return { error: c.json({ error: "没有这个群" }, 404) };
-    if (refusal === "not_binder") return { error: c.json({ error: "这个群是别人绑的，只有他本人或实例管理员能改" }, 403) };
-    return { group };
-  };
-
-  api.patch("/im/feishu/groups/:chatId", async (c) => {
-    const found = await editableGroup(c);
-    if ("error" in found) return found.error;
-    const body = await bodyOf(c);
-    const patch: { projectId?: string; pushCards?: boolean } = {};
-    if ("projectId" in body) {
-      if (typeof body.projectId !== "string" || !(await canSeeProject(actorOf(c), body.projectId))) return c.json({ error: "看不到这个项目" }, 403);
-      patch.projectId = body.projectId;
-    }
-    if ("pushCards" in body) {
-      if (typeof body.pushCards !== "boolean") return c.json({ error: "pushCards 必须是布尔值" }, 400);
-      patch.pushCards = body.pushCards;
-    }
-    if (!await patchGroup(found.group, patch)) return c.json({ error: GROUP_CHANGED }, 409);
-    refreshPushes();
-    return c.json(await groupsFor(c));
-  });
-
-  api.delete("/im/feishu/groups/:chatId", async (c) => {
-    const found = await editableGroup(c);
-    if ("error" in found) return found.error;
-    if (!await deleteGroup(found.group)) return c.json({ error: GROUP_CHANGED }, 409);
-    refreshPushes();
-    return c.json(await groupsFor(c));
+    if (typeof body.botId !== "string" || !await setDmBot(ownerOf(c), body.botId)) return c.json({ error: "没有这个 Bot" }, 400);
+    return c.json({ botId: body.botId });
   });
 }

@@ -122,6 +122,8 @@ export function pendingMessageRow(input: {
   handoffToken?: string | null;
   /** 这条是哪一条问答的答复（见 schema 的 `answer_id`）；普通消息不填。 */
   answerId?: string | null;
+  /** 发话的一方给这一句的凭据（见 schema 的 `client_key`）。 */
+  clientKey?: string | null;
   /** 哨兵输出那一批:这一刻之前不投递(见 schema 的 `merge_hold_until`)。 */
   mergeHoldUntil?: string | null;
 }): Row {
@@ -155,6 +157,7 @@ export function pendingMessageRow(input: {
     checkpointTaken: null,
     handoffToken: input.handoffToken ?? null,
     answerId: input.answerId ?? null,
+    clientKey: input.clientKey ?? null,
     // 普通消息不承载续跑交代,所以凭证两列一起空着(账本在 monitor-session.ts 里才写)。
     checkpointAuto: null,
     checkpointGeneration: null,

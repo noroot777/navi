@@ -62,7 +62,7 @@ const service = new ChatService(async (_member, _owner, prompt, signal, _project
   const source = JSON.parse(prompt.split("【当前用户消息】\n").at(-1)!) as string;
   await delay(5);
   return { text: JSON.stringify({ reply: fakeReply, forward: source.includes("告诉主任务") || invalidForward ? { text: "按方案 B 继续，先补验证。", authorization: authorizeWholeMessage ? source : invalidForward ? "把结论告诉主任务" : source } : null }) };
-}, async () => { throw new Error("侧聊不应创建任务"); });
+});
 const app = new Hono();
 app.use("*", async (c, next) => {
   const who = c.req.header("x-user");
@@ -253,7 +253,7 @@ try {
   await send("停止后继续", "user-after-stop");
   const room = (await db.select().from(chatRooms).where(eq(chatRooms.id, "side-room")))[0]!;
   await db.insert(chatMessages).values({ id: "race-stopped", roomId: room.id, role: "agent", author: "侧聊", status: "stopped", body: "已停止", createdAt: timestamp });
-  assert.equal(await settleSideChat(room, "race-stopped", await verifySideChatReply({ reply: "ok", task: null, forward: { text: "不能发", authorization: "把结论告诉主任务" } }, "把结论告诉主任务", async () => ({ text: '{"decision":"send_now","reason":"fixture"}' }), new AbortController().signal), undefined, new AbortController().signal), undefined);
+  assert.equal(await settleSideChat(room, "race-stopped", await verifySideChatReply({ reply: "ok", forward: { text: "不能发", authorization: "把结论告诉主任务" } }, "把结论告诉主任务", async () => ({ text: '{"decision":"send_now","reason":"fixture"}' }), new AbortController().signal), undefined, new AbortController().signal), undefined);
   assert.equal((await db.select().from(scheduledMessages)).length, count);
   await db.insert(chatMessages).values({ id: "recover-running", roomId: room.id, role: "agent", author: "侧聊", status: "running", body: "", createdAt: timestamp });
   await new ChatService().recover();
