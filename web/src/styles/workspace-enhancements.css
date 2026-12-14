@@ -1,13 +1,3 @@
-.workspace-project-trigger {
-  height: 36px;
-}
-
-.workspace-project-menu {
-  top: 44px;
-}
-
-/* 项目与分支两个下拉并排在顶行，分支按钮和浮层样式在 project-git.css。 */
-
 .workspace-sidebar-resize-handle {
   position: absolute;
   z-index: 20;

@@ -44,7 +44,8 @@
   z-index: 5;
   top: 8px;
   bottom: 8px;
-  left: 0;
+  /* 最左那条窄栏留在原处（它还在文档流里），铺开的侧栏从它右边起。 */
+  left: var(--workspace-rail-width, 0px);
   overflow: hidden;
   border-radius: 12px;
   background: var(--chrome);
@@ -55,11 +56,11 @@
     box-shadow 260ms cubic-bezier(0.32, 0.72, 0, 1);
   /* 22 状态列 + 300 标题列：左边缘钉住不动，只把标题的截断点右移。 */
   --spread-title-w: 300px;
-  --spread-row-w: calc(100cqw - 36px);
+  --spread-row-w: calc(100cqw - var(--workspace-rail-width, 0px) - 36px);
 }
 
 .workspace-sidebar.is-spread-open {
-  width: calc(100% - 8px);
+  width: calc(100% - var(--workspace-rail-width, 0px) - 8px);
   min-width: 0;
   background: var(--panel);
   box-shadow: var(--shadow);
@@ -77,8 +78,7 @@
 }
 
 /* 缩进的子列表各自把缩进量还回去，右边几列就跟顶层行对齐了。 */
-.workspace-sidebar.is-spread .workspace-worker-list { --spread-row-w: calc(100cqw - 50px); }
-.workspace-sidebar.is-spread .workspace-other-project-tasks { --spread-row-w: calc(100cqw - 43px); }
+.workspace-sidebar.is-spread .workspace-worker-list { --spread-row-w: calc(100cqw - var(--workspace-rail-width, 0px) - 50px); }
 
 /* 来源徽标本来贴着行的右端，铺开后行右端在 76px 时间列那边 —— 把它拉回标题列末尾。 */
 .workspace-sidebar.is-spread .workspace-task-row-wrap > .task-origin-chip {

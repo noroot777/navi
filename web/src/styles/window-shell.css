@@ -23,10 +23,15 @@
   padding-top: max(8px, calc(var(--window-inset-top, 0px) - 8px));
 }
 
-/* 收起后的那一列比红绿灯窄，撑到同宽，不让红绿灯骑在主区卡片的边上。 */
-.workspace-sidebar--collapsed {
-  width: max(54px, var(--window-inset-left, 0px));
-  min-width: max(54px, var(--window-inset-left, 0px));
+/* 窄栏自己顶到窗口顶（底色要铺满整条），红绿灯那一条整个让出来。 */
+.workspace-rail {
+  padding-top: max(16px, var(--window-inset-top, 0px));
+}
+
+/* 窄栏比红绿灯窄时撑到同宽：侧栏收起后只剩它，红绿灯不能骑在主区卡片的边上。
+   挂在外壳上而不是窄栏上：侧栏铺开时要按它让出左边那一条（sidebar-spread.css）。 */
+.workspace-shell {
+  --workspace-rail-width: max(60px, var(--window-inset-left, 0px));
 }
 
 .settings-sidebar {
@@ -35,7 +40,8 @@
 
 /* 窄屏：外壳没有内边距了，一次只有一栏，哪一栏在顶上哪一栏让。 */
 @media (max-width: 720px) {
-  .workspace-sidebar {
+  .workspace-sidebar,
+  .workspace-rail {
     padding-top: max(8px, var(--window-inset-top, 0px));
   }
 

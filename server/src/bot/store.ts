@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { BOT_NAME_MAX, BOT_PERSONA_MAX, botAvatarSeeds, parseBotAvatar, type BotAvatar, type BotCreateInput, type BotPatchInput, type BotView } from "@navi/shared/bot";
 import { parseDispatchTarget, type DispatchRunTarget } from "@navi/shared/dispatch-target";
-import type { AgentType } from "@navi/shared";
+import type { AgentType, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { bots, projects, tasks } from "../db/schema.js";
 import { BOTS_DIR, UPLOADS_DIR } from "../paths.js";
@@ -55,6 +55,7 @@ export async function botView(row: BotRow): Promise<BotView> {
     paused: row.paused,
     ownerUserId: row.ownerUserId,
     taskId: row.taskId,
+    conversationStatus: (task?.status as TaskStatus | undefined) ?? "done",
     homeDir: row.homeDir,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

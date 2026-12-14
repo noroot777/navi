@@ -14,8 +14,9 @@ import { createPortal } from "react-dom";
 /**
  * `below` 是默认：气泡挂在锚点正下方、水平居中。
  * `left` 给贴着窗口右缘的竖排图标条用——那里正下方也还是窗口边缘，只有往左让才有地方站。
+ * `right` 是它的镜像，给贴着窗口左缘的窄栏用。
  */
-export type HoverTipPlacement = "below" | "left" | "above";
+export type HoverTipPlacement = "below" | "left" | "right" | "above";
 
 export type HoverTipAnchor = { x: number; y: number; placement: HoverTipPlacement };
 
@@ -30,6 +31,7 @@ let showing = 0;
 function measure(element: Element, placement: HoverTipPlacement): HoverTipAnchor {
   const rect = element.getBoundingClientRect();
   if (placement === "left") return { x: rect.left - 7, y: rect.top + rect.height / 2, placement };
+  if (placement === "right") return { x: rect.right + 7, y: rect.top + rect.height / 2, placement };
   return {
     x: rect.left + rect.width / 2,
     y: placement === "above" ? rect.top - 6 : rect.bottom + 6,
@@ -102,8 +104,9 @@ function PositionedHoverTip({ at, children }: { at: HoverTipAnchor; children: Re
     const place = () => {
       const rect = ref.current?.getBoundingClientRect();
       if (!rect) return;
-      const left = at.x - (at.placement === "left" ? rect.width : rect.width / 2);
-      const top = at.y - (at.placement === "above" ? rect.height : at.placement === "left" ? rect.height / 2 : 0);
+      const left = at.x - (at.placement === "left" ? rect.width : at.placement === "right" ? 0 : rect.width / 2);
+      const sideways = at.placement === "left" || at.placement === "right";
+      const top = at.y - (at.placement === "above" ? rect.height : sideways ? rect.height / 2 : 0);
       setPosition({
         left: Math.max(8, Math.min(left, window.innerWidth - rect.width - 8)),
         top: Math.max(8, Math.min(top, window.innerHeight - rect.height - 8)),

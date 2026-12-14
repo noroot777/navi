@@ -1,5 +1,6 @@
 import { AssistantIcon } from "../assistant/AssistantIcon.tsx";
 import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
+import type { BotView } from "@navi/shared/bot";
 import type { TerminalSessionInfo } from "../lib/api.ts";
 import type { OutboundBar } from "./OutboundStatusBar.tsx";
 import {
@@ -17,11 +18,13 @@ import { ColorThemeMenu } from "../components/ColorThemeChoice.tsx";
 import { CommandsLauncher } from "./CommandsLauncher.tsx";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
 import { ProjectGitContext } from "./ProjectGitContext.tsx";
-import { ProjectSwitcher } from "./ProjectSwitcher.tsx";
 import { RETRO_SHORTCUT_LABEL } from "./goChord.ts";
 import { SidebarIconButton } from "./SidebarIconButton.tsx";
 import { FilterMenuButton, FilterScopeLine, SpreadFilterControls } from "./SpreadFilterControls.tsx";
 import { TaskTree } from "./TaskTree.tsx";
+import { BotSidebarPanel } from "../bot/BotPlaceholder.tsx";
+import type { RailSubject } from "./railModel.ts";
+import { WorkspaceRail } from "./WorkspaceRail.tsx";
 import { TASK_MODE_LABEL, type TaskScope } from "./taskScope.ts";
 import { type SidebarSpread } from "./useSidebarSpread.ts";
 import { NEW_NOTE_SHORTCUT, workspaceModifierLabel } from "./useWorkspaceShortcuts.ts";
@@ -32,6 +35,8 @@ import { useNarrowScreen } from "../lib/useNarrowScreen.ts";
 
 export function WorkspaceSidebar({
   projects,
+  bots,
+  subject,
   currentProject,
   scope,
   tasks,
@@ -43,6 +48,8 @@ export function WorkspaceSidebar({
   onWidthChange,
   onProject,
   onTaskMode,
+  onBot,
+  onNewBot,
   onTask,
   onRemoteTask,
   onHandoffFinished,
@@ -67,6 +74,9 @@ export function WorkspaceSidebar({
   onSettings,
 }: {
   projects: ProjectView[];
+  bots: BotView[];
+  /** 最左窄栏选中的那一个；右边这一栏只属于它。 */
+  subject: RailSubject;
   currentProject: ProjectView | null;
   /** 任务列表看哪些行：当前项目一家，还是「任务模式」——所有项目里在跑和待验收的那些。 */
   scope: TaskScope;
@@ -79,6 +89,8 @@ export function WorkspaceSidebar({
   onWidthChange: (width: number) => void;
   onProject: (projectId: string) => void;
   onTaskMode: () => void;
+  onBot: (botId: string) => void;
+  onNewBot: () => void;
   onTask: (task: TaskListItem) => void;
   onRemoteTask: (task: TaskListItem, target: HandoffTarget) => void;
   onHandoffFinished: () => Promise<void> | void;
@@ -112,15 +124,28 @@ export function WorkspaceSidebar({
   const modifier = workspaceModifierLabel();
   const narrowScreen = useNarrowScreen();
   const taskMode = scope.kind === "tasks";
+  const bot = subject.kind === "bot" ? bots.find((item) => item.id === subject.botId) ?? null : null;
+  const rail = (footer?: React.ReactNode) => (
+    <WorkspaceRail
+      projects={projects}
+      bots={bots}
+      tasks={tasks}
+      subject={subject}
+      footer={footer}
+      onTaskMode={onTaskMode}
+      onBot={onBot}
+      onNewBot={onNewBot}
+      onProject={onProject}
+      onNewProject={onNewProject}
+      onReorderProjects={onReorderProjects}
+      onSettings={onSettings}
+    />
+  );
+  // 收起 = 只剩窄栏。原来收起那一列上的几样沉到窄栏底下：展开键、常用命令（不然侧栏一收，▶ 和快捷键
+  // G C 就一起没了去处）、助手。
   if (collapsed) {
-    return (
-      <aside className="workspace-sidebar workspace-sidebar--collapsed" aria-label="已收起的侧边栏">
-        {/* 收起后这颗方块是「列表在看谁」剩下的唯一说明。任务模式下摆项目头像会说反话 ——
-            那时候列表根本不是这个项目的，所以换成和下拉里同一枚清单图标。 */}
-        {taskMode
-          ? <span className="workspace-project-avatar workspace-project-avatar--task-mode is-large" aria-label={TASK_MODE_LABEL}><ListChecks size={17} weight="bold" /></span>
-          : currentProject && <ProjectAvatar project={currentProject} size="large" />}
-        {/* 收起后常用命令也得有落点:不然侧栏一收,▶ 和快捷键 G C 就一起没了去处。 */}
+    return rail(
+      <>
         <CommandsLauncher
           currentProject={currentProject}
           canUseTerminal={commands.canUseTerminal}
@@ -130,37 +155,33 @@ export function WorkspaceSidebar({
           onManageCommands={commands.onManageCommands}
           notify={notify}
         />
-        {/* 连接好不好看最底下那条状态栏，这一列不再另点一盏灯。 */}
-        <div className="workspace-sidebar-rail-foot">
-          <button className="workspace-side-icon" type="button" onClick={onToggleCollapsed} aria-label="展开侧边栏">
-            <SidebarSimple size={17} weight="bold" aria-hidden="true" />
-          </button>
-          {onAssistant && (
-            <SidebarIconButton className="workspace-assistant-entry" label="Navi 助手" placement="above" pressed={!!assistantOpen} onClick={onAssistant}>
-              <AssistantIcon size={18} filled={assistantOpen} />
-            </SidebarIconButton>
-          )}
-        </div>
-      </aside>
+        {onAssistant && (
+          <SidebarIconButton className="workspace-assistant-entry" label="Navi 助手" placement="right" pressed={!!assistantOpen} onClick={onAssistant}>
+            <AssistantIcon size={18} filled={assistantOpen} />
+          </SidebarIconButton>
+        )}
+        <SidebarIconButton label="展开侧边栏" placement="right" onClick={onToggleCollapsed}>
+          <SidebarSimple size={17} weight="bold" aria-hidden="true" />
+        </SidebarIconButton>
+      </>,
     );
   }
 
   return (
-    <aside className={`workspace-sidebar${spread.laidOut ? " is-spread" : ""}${spread.open ? " is-spread-open" : ""}`} aria-label="项目和任务导航">
-      {/* 顶上两行：「在哪儿」（项目、常用命令），再是一行工具（列表、我说过的话、搜索、随手记、新建）。
-          分组管理不在这几行里：它在项目菜单的「设置」和 ⌘K 里。主仓在哪个分支挪到了最底下那一行。 */}
+    <>
+    {rail()}
+    <aside className={`workspace-sidebar${spread.laidOut ? " is-spread" : ""}${spread.open ? " is-spread-open" : ""}`} aria-label={bot ? bot.name : taskMode ? TASK_MODE_LABEL : currentProject?.name ?? "项目"}>
+      {subject.kind === "bot" ? <BotSidebarPanel bot={bot} /> : <>
+      {/* 顶上两行：这一栏是谁的（名字、常用命令），再是一行工具（列表、我说过的话、搜索、随手记、新建）。
+          换项目 / 进任务模式在左边窄栏上，这里不再有切换下拉。主仓在哪个分支挪到了最底下那一行。 */}
       <div className="workspace-sidebar-top">
         <div className="workspace-sidebar-selectors">
-          <ProjectSwitcher
-            projects={projects}
-            current={currentProject}
-            taskMode={taskMode}
-            onProject={onProject}
-            onTaskMode={onTaskMode}
-            onCreate={onNewProject}
-            onReorder={onReorderProjects}
-            onSettings={onSettings}
-          />
+          <span className="workspace-sidebar-subject">
+            {taskMode
+              ? <span className="workspace-project-avatar workspace-project-avatar--task-mode" aria-hidden="true"><ListChecks size={13} weight="bold" /></span>
+              : currentProject && <ProjectAvatar project={currentProject} />}
+            <b>{taskMode ? TASK_MODE_LABEL : currentProject?.name ?? "选择项目"}</b>
+          </span>
           {/* 顶行最右:常用命令的启动入口。 */}
           <CommandsLauncher
             currentProject={currentProject}
@@ -214,13 +235,16 @@ export function WorkspaceSidebar({
         onQueueChanged={onQueueChanged}
         outbound={outbound}
         notify={notify}
+        bots={bots}
+        onBot={onBot}
       />
+      </>}
 
       {/* 最底下一行：左边主仓的分支（点开「项目 Git」从这一行上沿弹出来），右边四颗图标——
           聊天、助手（去别处），配色（画着现在那一档），收起。名字都在提示里。连接好不好不在
           这儿点灯了，看状态栏右端。 */}
       <div className="workspace-sidebar-bottom">
-        {currentProject
+        {currentProject && !bot
           ? (
             <ProjectGitContext
               projectId={currentProject.id}
@@ -253,6 +277,7 @@ export function WorkspaceSidebar({
       </div>
       <WorkspaceResizeHandle width={width} onChange={onWidthChange} />
     </aside>
+    </>
   );
 }
 

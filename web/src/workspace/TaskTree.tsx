@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
+import type { BotView } from "@navi/shared/bot";
 import { CaretRight } from "@phosphor-icons/react";
 import { useTaskReadState, type LookForTask } from "../lib/useTaskReadState.ts";
 import { withMemoTodos } from "../lib/taskLook.ts";
 import { useMemoTodos } from "../task-memos/memoTodoStore.ts";
-import { ProjectAvatar } from "./ProjectAvatar.tsx";
-import { RevealMore, useKeyedReveal, useReveal } from "./TaskReveal.tsx";
+import { RevealMore, useKeyedReveal } from "./TaskReveal.tsx";
 import { SpreadPeekLayer, SpreadRowProvider, useSpreadPeek } from "./TaskSpread.tsx";
 import {
-  TASK_PREVIEW_LIMIT,
   TaskTreeActionsProvider,
   TeamRow,
   useCollapsedSections,
@@ -48,7 +47,13 @@ type TaskTreeProps = {
   onQueueChanged: () => void;
   outbound: OutboundBar;
   notify: (message: string) => void;
+  /** 行尾画「哪个 Bot 派的」要的表（对话任务 id → Bot），点那颗头像去 Bot。 */
+  bots?: BotView[];
+  onBot?: (botId: string) => void;
 };
+
+const NO_BOTS: BotView[] = [];
+const ignoreBot = () => {};
 
 // 主列表：作用域里的顶层任务，按 taskTreeModel 的第一原则（更新时间倒序，置顶除外）分节。
 // 「当前项目」和「任务模式」共用它 —— 两态的区别只有喂进来的是哪一批任务，以及「任务」那
@@ -302,80 +307,7 @@ function ScopedTaskTree({
   );
 }
 
-// 单项目态下方那一叠折叠起来的别家项目。任务模式不画它 —— 那时候别家的行已经按
-// 「在跑 / 待验收」混在上面同一份列表里了，再摆一遍等于同一条任务在侧栏出现两次，
-// 而且这一叠是不筛状态的全集，跟模式本身的口径也对不上。
-function OtherProject({
-  project,
-  tasks,
-  allTasks,
-  selectedTaskId,
-  onTask,
-  lookForTask,
-}: {
-  project: ProjectView;
-  tasks: TaskListItem[];
-  allTasks: TaskListItem[];
-  selectedTaskId: string | null;
-  onTask: (task: TaskListItem) => void;
-  lookForTask: LookForTask;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const all = useMemo(() => orderedTopLevelTasks(tasks), [tasks]);
-  const forest = useMemo(() => buildDispatchForest(all, allTasks), [all, allTasks]);
-  const ordered = useMemo(() => all.filter((task) => !forest.nested.has(task.id)), [all, forest]);
-  const overflow = Math.max(0, ordered.length - TASK_PREVIEW_LIMIT);
-  const { revealed, more, collapse } = useReveal(overflow);
-  const visible = ordered.slice(0, TASK_PREVIEW_LIMIT + revealed);
-  return (
-    <div className="workspace-other-project">
-      <button
-        className="workspace-other-project-head ui-selectable"
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <CaretRight size={10} weight="bold" className={expanded ? "is-open" : ""} aria-hidden="true" />
-        <ProjectAvatar project={project} size="small" />
-        <span>{project.name}</span>
-      </button>
-      {expanded && (
-        <div className="workspace-other-project-tasks">
-          {visible.map((task) => (
-            <DispatchAwareRow key={task.id} task={task} forest={forest} allTasks={allTasks} selectedTaskId={selectedTaskId} onTask={onTask} lookForTask={lookForTask} />
-          ))}
-          {ordered.length > TASK_PREVIEW_LIMIT && (
-            <RevealMore revealed={revealed} total={overflow} onMore={more} onCollapse={collapse} />
-          )}
-          {!ordered.length && <p>没有任务</p>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// 「其他项目」那一行开没开，记在本机：点开过的人多半还想下次一进来就看得见。没存过 = 折着。
-const OTHER_PROJECTS_OPEN_KEY = "navi:other-projects:open";
-
-function useOtherProjectsOpen() {
-  const [open, setOpen] = useState(() => {
-    try {
-      return window.localStorage.getItem(OTHER_PROJECTS_OPEN_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(OTHER_PROJECTS_OPEN_KEY, open ? "1" : "0");
-    } catch {
-      // 存不下就只在这一次会话里生效。
-    }
-  }, [open]);
-  return [open, setOpen] as const;
-}
-
-export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTaskId, selectedRemoteTaskId, spread, onTask, onRemoteTask, onHandoffFinished, onQueueChanged, outbound, notify }: TaskTreeProps) {
+export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTaskId, selectedRemoteTaskId, spread, onTask, onRemoteTask, onHandoffFinished, onQueueChanged, outbound, notify, bots = NO_BOTS, onBot = ignoreBot }: TaskTreeProps) {
   const { lookForTask: lookOfTask } = useTaskReadState(tasks, selectedTaskId);
   // 备忘里还没勾掉的待办（按人存、只有自己看得见）挂成行尾那枚「N 待办」标签 —— 任务页里待办
   // 在任务头底下另有一排。派出去的任务在侧栏不单独成行，名下整棵记的待办就一起挂到最外层这一行
@@ -392,9 +324,7 @@ export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTas
   // 主列表看哪些行只由作用域决定（scopeTasks 是唯一判据，跟计数、筛选、铺开取数同源）。
   const scopedTasks = useMemo(() => scopeTasks(activeTasks, scope), [activeTasks, scope]);
   const taskMode = scope.kind === "tasks";
-  const otherProjects = taskMode ? [] : projects.filter((project) => project.id !== currentProjectId);
   const currentProject = projects.find((project) => project.id === currentProjectId) ?? null;
-  const [othersOpen, setOthersOpen] = useOtherProjectsOpen();
   // 行尾队列徽标点开的抽屉(查看/重排/移出),挂在树顶层,一次只开一条队列。
   const [openQueueId, setOpenQueueId] = useState<string | null>(null);
   // 徽标表只在任务模式给：单项目态下每行都是同一个项目，标了纯属占地方。
@@ -409,9 +339,14 @@ export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTas
   // 一行的位置变了（比如有了新动静排到最上面）就从原处滑过去，新出现的淡入（run-6）。
   const treeRef = useRef<HTMLElement>(null);
   useLayoutMotion(treeRef, ".workspace-task-row-wrap");
+  const botsByTask = useMemo(() => new Map(bots.map((bot) => [bot.taskId, bot] as const)), [bots]);
+  // 上面每次渲染都给一个新的 onBot；context 值跟着它变会让整棵树的行都重渲一遍，所以经 ref 转一手。
+  const onBotRef = useRef(onBot);
+  onBotRef.current = onBot;
+  const openBot = useCallback((botId: string) => onBotRef.current(botId), []);
   const treeActions = useMemo(
-    () => ({ projectBadges, onOpenQueue: setOpenQueueId }),
-    [projectBadges],
+    () => ({ projectBadges, onOpenQueue: setOpenQueueId, botsByTask, onBot: openBot }),
+    [botsByTask, openBot, projectBadges],
   );
   return (
     <TaskTreeActionsProvider value={treeActions}>
@@ -433,33 +368,6 @@ export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTas
           outbound={taskMode ? outbound : { ...outbound, outboundCount: 0 }}
           machineSection={taskMode ? null : <HandoffMachines project={currentProject} tasks={tasks} selectedRemoteTaskId={selectedRemoteTaskId} onRemoteTask={onRemoteTask} notify={notify} onFinished={onHandoffFinished} />}
         />
-        {otherProjects.length > 0 && (
-          <section className="workspace-other-projects" aria-labelledby="workspace-other-projects-title">
-            {/* 跟「其他机器」一样折成一行、右边写有几个；点开是一个项目一行，再点开是它的任务。 */}
-            <button
-              className="workspace-fold"
-              type="button"
-              aria-expanded={othersOpen}
-              aria-label={`${othersOpen ? "折叠" : "展开"}其他项目，${otherProjects.length} 个`}
-              onClick={() => setOthersOpen((value) => !value)}
-            >
-              <span id="workspace-other-projects-title">其他项目</span>
-              <CaretRight size={12} weight="bold" aria-hidden="true" />
-              <b>{otherProjects.length}</b>
-            </button>
-            {othersOpen && otherProjects.map((project) => (
-              <OtherProject
-                key={project.id}
-                project={project}
-                tasks={activeTasks.filter((task) => task.projectId === project.id)}
-                allTasks={tasks}
-                selectedTaskId={selectedTaskId}
-                onTask={onTask}
-                lookForTask={lookForTask}
-              />
-            ))}
-          </section>
-        )}
       </nav>
       <SpreadPeekLayer peek={peek} spread={spread} onHold={hold} onLeave={peekOut} onDismiss={hide} />
       {openQueueId && (

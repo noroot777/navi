@@ -20,7 +20,11 @@ import { useTaskBody } from "../lib/useTaskBody.ts";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.tsx";
 import { useToast, WorkspaceToast } from "./WorkspaceToast.tsx";
 import { projectSectionLabel, SettingsPage, type SettingsSection } from "../settings/SettingsPage.tsx";
-import { readUrlSelection, type AssistantOrigin, type ComposerState } from "./workspaceUrl.ts";
+import { readUrlSelection, writeUrlSelection, type AssistantOrigin, type ComposerState } from "./workspaceUrl.ts";
+import { useBots } from "../bot/useBots.ts";
+import { BotHome } from "../bot/BotPlaceholder.tsx";
+import { CreateBotDialog } from "../bot/CreateBotDialog.tsx";
+import { railSubject } from "./railModel.ts";
 import { CommandPalette } from "../overlays/CommandPalette.tsx";
 import { RecallDialog } from "../recall/RecallDialog.tsx";
 import { NotesPanel } from "../overlays/NotesPanel.tsx";
@@ -77,6 +81,10 @@ export function WorkspaceShell() {
   const currentProject = projects.find((project) => project.id === projectId) ?? null;
   const hasCurrentProject = currentProject !== null;
   const [taskId, setTaskId] = useState<string | null>(initial.taskId);
+  // 窄栏上选中的 Bot：非空时侧栏和主区都是它的（railModel.ts）。项目上下文照旧留着。
+  const [botId, setBotId] = useState<string | null>(initial.botId);
+  const { bots, ready: botsReady, upsert: upsertBot } = useBots();
+  const [createBotOpen, setCreateBotOpen] = useState(false);
   const [remoteSelection, setRemoteSelection] = useState<{ task: TaskListItem; target: HandoffTarget } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(initial.settings);
   // 这一次进设置是冲着某张卡去的（报错文案里那条「设置 → 项目设置 → 预览」被点了），
@@ -196,33 +204,11 @@ export function WorkspaceShell() {
   }, [projectId, projectsReady, setTasks, settingsSection, taskId, tasks, tasksLoading]);
 
   useEffect(() => {
-    const params = new URLSearchParams();
-    if (scopeKind === "tasks") params.set("scope", "tasks");
-    if (projectId) params.set("project", projectId);
-    if (taskId && !settingsSection) params.set("task", taskId);
-    if (settingsSection) { params.set("view", "settings"); params.set("settings", settingsSection); }
-    else if (gitOpen) {
-      params.set("view", "git"); params.set("gitView", gitLocation.view || "changes");
-      if (gitLocation.root) params.set("gitRoot", gitLocation.root);
-      if (gitLocation.taskId) params.set("gitTask", gitLocation.taskId);
-      if (gitLocation.ref) params.set("gitRef", gitLocation.ref);
-    }
-    else if (notes) { params.set("view", "notes"); if (notes.noteId) params.set("note", notes.noteId); }
-    else if (assistantOrigin) {
-      params.set("view", "assistant");
-      if (assistantOrigin === "chat") params.set("from", "chat");
-      else if (typeof assistantOrigin === "object") {
-        params.set("from", "composer");
-      }
-    }
-    else if (retroOpen) params.set("view", "retro");
-    else if (chatOpen && (!projectsReady || hasCurrentProject)) params.set("view", "chat");
-    else if (composer && (!projectsReady || hasCurrentProject)) params.set("view", "create");
-    else if (paletteOpen) params.set("view", "palette");
-    else if (reviewTaskId && reviewTaskId === taskId) params.set("view", "review");
-    const query = params.toString();
-    window.history.replaceState(null, "", query ? `${window.location.pathname}?${query}` : window.location.pathname);
-  }, [assistantOrigin, chatOpen, composer, gitOpen, gitLocation, hasCurrentProject, notes, paletteOpen, projectId, projectsReady, retroOpen, reviewTaskId, scopeKind, settingsSection, taskId]);
+    const projectAvailable = !projectsReady || hasCurrentProject;
+    writeUrlSelection({ scopeKind, projectId, botId, taskId, settingsSection, git: gitOpen ? gitLocation : null, notes, assistantOrigin, retroOpen, chatOpen: chatOpen && projectAvailable, composerOpen: !!composer && projectAvailable, paletteOpen, reviewOpen: !!reviewTaskId && reviewTaskId === taskId });
+  }, [assistantOrigin, botId, chatOpen, composer, gitOpen, gitLocation, hasCurrentProject, notes, paletteOpen, projectId, projectsReady, retroOpen, reviewTaskId, scopeKind, settingsSection, taskId]);
+  // 链接里的 Bot 不是我的（或者已经删了）：退回项目那一档，别停在一个画不出来的占位上。
+  useEffect(() => { if (botsReady && botId && !bots.some((bot) => bot.id === botId)) setBotId(null); }, [botId, bots, botsReady]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -232,6 +218,7 @@ export function WorkspaceShell() {
       // 拿它覆盖会让后退退回一个用户没去过的作用域。
       setScopeKind(resolveScopeKind(window.location.search, null));
       setProjectId(next.projectId);
+      setBotId(next.botId);
       setTaskId(next.taskId);
       setSettingsSection(next.settings);
       setPaletteOpen(next.view === "palette");
@@ -306,10 +293,14 @@ export function WorkspaceShell() {
     setTaskId((current) => current === deletedId ? null : current);
   }, [confirmedDeleteIds, setTasks]);
   // 选具体项目 = 退回单项目态：在下拉里点了某个项目，还继续按任务模式的口径列表的话，那次点击就白点了。
-  const selectProject = (nextProjectId: string) => { setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setScopeKind("project"); setProjectId(nextProjectId); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); };
+  const selectProject = (nextProjectId: string) => { setBotId(null); setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setScopeKind("project"); setProjectId(nextProjectId); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); };
   // 切到「任务模式」只换列表的口径，不动选中的任务和上下文项目 —— 你正看着的那条还在，
   // 只是周围换成了所有项目里在跑 / 待验收的行（它自己若不在这两档里，列表上不出现，但仍开着）。
-  const selectTaskMode = () => { setGitOpen(false); setScopeKind("tasks"); setSettingsSection(null); };
+  const selectTaskMode = () => { setBotId(null); setGitOpen(false); setScopeKind("tasks"); setSettingsSection(null); };
+  // 选 Bot 跟选项目一样是换「在看谁」：主区回到它那一页（对话由 Bot 页面接上），开着的任务、新建、聊天都收掉。
+  // 侧栏收着时在窄栏上点一下 = 换个人看并把侧栏拉开（收起只是不想看列表，点了就是想看了）。
+  const fromRail = <A extends unknown[]>(select: (...args: A) => void) => (...args: A) => { setCollapsed(false); select(...args); };
+  const selectBot = (nextBotId: string) => { setBotId(nextBotId); setGitOpen(false); setChatOpen(false); setAssistantOrigin(null); setRetroOpen(false); setTaskId(null); setRemoteSelection(null); setComposer(null); setNotes(null); setReviewTaskId(null); setSettingsSection(null); spread.close(); };
   // G T 是**来回**切而不是单向进入：一个按两下就能进的档位，得能用同样两下退出去，否则
   // 第二次按下去没反应，只会被读成「快捷键坏了」。退回单项目态时同样不动选中的任务 ——
   // 上下文项目一直跟着它走，所以退出去看到的就是它所在的那个项目。
@@ -319,6 +310,8 @@ export function WorkspaceShell() {
   const toggleTaskMode = () => {
     setGitOpen(false);
     setSettingsSection(null);
+    // 停在 Bot 上时没有「来回」可言：G T 就是进任务模式。
+    if (botId) { setBotId(null); setScopeKind("tasks"); return; }
     setScopeKind((kind) => kind === "tasks" ? "project" : "tasks");
   };
   // 任务模式里出站行就摆在列表里，点开当然得能进去 —— 进的是持有机上那份实时会话
@@ -546,7 +539,7 @@ export function WorkspaceShell() {
   useWorkspaceShortcuts({
     // 这颗开关只管列表导航那几颗单键（j/k/f/c/Shift+R/q）：换了界面它们就没有落点。
     // `G …` 一族、R 和 N 不受它约束，在聊天 / 助手 / 设置页照样按得到（见 useWorkspaceShortcuts）。
-    enabled: !gitOpen && !settingsSection && !chatOpen && !assistantOpen && !retroOpen,
+    enabled: !gitOpen && !settingsSection && !chatOpen && !assistantOpen && !retroOpen && !botId,
     paletteOpen,
     composerOpen: composer !== null,
     spreadOpen: spread.open,
@@ -614,6 +607,7 @@ export function WorkspaceShell() {
     {handoffTarget && <HandoffDialog task={handoffTarget} onClose={() => setHandoffTarget(null)} onTaskUpdate={updateTask} onOpenRemote={selectRemoteTask} notify={notify} />}
     {createDialog?.kind === "project" && <CreateProjectDialog projects={projects} reason={createDialog.reason} notify={notify} onClose={() => setCreateDialog(null)} onCreated={(created) => { const existing = projects.some(project => project.id === created.id); setProjects((current) => current.some(project => project.id === created.id) ? current : [...current, created]); setProjectId(created.id); setTaskId(null); setSettingsSection(null); setCreateDialog(null); notify(existing ? "已打开项目" : "项目已创建"); }} />}
     {createDialog?.kind === "group" && currentProject && <CreateGroupDialog onClose={() => setCreateDialog(null)} onCreate={async (name, mode) => { try { const created = await api.createGroup({ projectId: currentProject.id, name, mode }); setGroups((current) => [...current, created]); setCreateDialog(null); notify("分组已创建"); } catch (error) { notify(error instanceof Error ? error.message : "分组创建失败"); } }} />}
+    {createBotOpen && <CreateBotDialog notify={notify} onClose={() => setCreateBotOpen(false)} onCreated={(bot) => { upsertBot(bot); setCreateBotOpen(false); selectBot(bot.id); }} />}
     <WorkspaceToast toasts={toasts} onDismiss={dismissToast} onOpenSettings={openSettings} />
   </>;
   if (gitOpen && !settingsSection) return <><div className="workspace-system-layout"><div>{handoffAlert}</div><div className="workspace-git-page">{currentProject ? <ErrorBoundary fallback={() => <LoadFailure what="Git 工作台" onClose={() => setGitOpen(false)} />}><Suspense fallback={<div className="workspace-load-error">正在打开 Git 工作台…</div>}><GitWorkbench key={`${currentProject.id}:${gitLocation.root || ""}:${gitLocation.taskId || ""}`} projectId={currentProject.id} projectName={currentProject.name} projects={projects} root={gitLocation.root} taskId={gitLocation.taskId} view={gitLocation.view} initialRef={gitLocation.ref} initialCommit={gitLocation.commit} onAssist={(body) => openComposer({ body, attachments: [] })} notify={notify} onExit={() => { setGitOpen(false); if (gitLocation.taskId) void selectTaskById(gitLocation.taskId); }} openTask={(id) => { setGitOpen(false); void selectTaskById(id); }} /></Suspense></ErrorBoundary> : <div className="workspace-load-error">{loadError?.message || (projectsReady ? "项目不存在或不可访问" : "正在读取项目…")}<button onClick={() => setGitOpen(false)}>返回 Navi</button></div>}</div>{terminalDock}{statusBar}</div>{overlays}</>;
@@ -636,7 +630,7 @@ export function WorkspaceShell() {
 
   return (
     <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${spread.laidOut ? " is-spread" : ""}${chatOpen ? " is-chat" : ""}${assistantOpen ? " is-assistant" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-      <WorkspaceSidebar projects={projects} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={selectProject} onTaskMode={selectTaskMode} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
+      <WorkspaceSidebar projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={fromRail(selectBot)} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(() => openComposer())} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
       <TaskContentShown.Provider value={narrowPane.pane !== "list"}><main className="workspace-main">
         {narrowPane.pane === "content" && <button type="button" className="workspace-narrow-back" onClick={narrowPane.showList}><CaretLeft size={14} weight="bold" aria-hidden="true" />列表</button>}
         {loadError && <div className="workspace-load-error">{loadError.message}</div>}
@@ -654,7 +648,7 @@ export function WorkspaceShell() {
           <DuetView task={selectedFullTask} allTasks={tasks} onTaskUpdated={updateTask} onTaskCreated={updateTask} onTaskDeleted={deleteTask} onSelectTask={selectTask} notify={notify} />
         ) : selectedFullTask ? (
           <TaskDetail task={selectedFullTask} allTasks={tasks} tasksReady={tasksReady} onTaskUpdate={updateTask} onTasksSynced={applyTaskSnapshots} onDeleted={deleteTask} onOpenTask={selectTaskById} onHandoff={setHandoffTarget} onForkTask={(draft) => openComposer(draft)} initialReviewOpen={reviewTaskId === selectedFullTask.id} onReviewOpenChange={(open) => setReviewTaskId(open ? selectedFullTask.id : null)} notify={notify} />
-        ) : currentProject && !selectedTask ? composerPanel(currentProject, {
+        ) : botId && !selectedTask ? <BotHome bot={bots.find((bot) => bot.id === botId) ?? null} /> : currentProject && !selectedTask ? composerPanel(currentProject, {
           title: scopeKind === "tasks" ? TASK_MODE_LABEL : currentProject.name,
           detail: scopeKind === "tasks" ? `新建到 ${currentProject.name}` : undefined,
           count: `${activeTaskCount} 项${scopeKind === "tasks" ? "还没落地" : "任务"}`,
