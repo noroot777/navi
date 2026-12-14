@@ -108,7 +108,7 @@ const created = await call("/api/bots", "POST", {}, {
   visibleProjectIds: ["p-a"],
 });
 assert.equal(created.status, 201, created.text);
-const bot = created.body as { id: string; taskId: string };
+const bot = created.body as { id: string; taskId: string; name: string };
 // 派出去的任务一律被派活人按住（「全部停下」）：测试里不真起执行器。
 await db.update(tasks).set({ dispatchHoldAt: at }).where(eq(tasks.id, bot.taskId));
 // Bot 正在一个回合里（拿着回合凭证）。对话在跑，唤醒消息只会排着，不会被送出去起执行器。
@@ -635,7 +635,12 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
   assert.equal((await db.select().from(botLedger).where(eq(botLedger.botId, bot.id))).length, 0, "删 Bot 账本一起删");
   assert.equal((await db.select().from(botWakeItems).where(eq(botWakeItems.botId, bot.id))).length, 0, "回报条目一起删");
   assert.equal((await taskRow(loginTask!.id)).dispatchedBy, bot.taskId, "派过的任务保留");
-  assert.equal((await call(`/api/tasks/${loginTask!.id}`, "GET")).body.dispatchedByBot, undefined, "Bot 删了来源就没有，界面灰显");
+  // Bot 删了，来源还在（删时留下的名字和头像），带 deleted，界面据此灰显、不再进得去。
+  const gone = (await call(`/api/tasks/${loginTask!.id}`, "GET")).body.dispatchedByBot as Record<string, unknown>;
+  assert.equal(gone?.deleted, true, JSON.stringify(gone));
+  assert.equal(gone.botId, bot.id);
+  assert.equal(gone.name, bot.name);
+  assert.equal((await call("/api/tasks/t-a", "GET")).body.dispatchedByBot, undefined, "不是 Bot 派的照旧没有");
 }
 
 console.log("bot dispatch ok");

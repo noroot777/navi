@@ -197,7 +197,7 @@ export function ConversationInputRail({
     onReaderScroll(true);
     const reducedMotion = motionReduced();
     container.scrollTo({ top: target, behavior: reducedMotion ? "auto" : "smooth" });
-    if (bubble) flash(bubble);
+    if (bubble) flashJumpTarget(bubble);
   };
 
   // 刻度带和卡片盖在会话区上，却不在滚动容器里头：滚轮落在它们身上，浏览器顺着祖先找可滚的，
@@ -424,7 +424,7 @@ function reveal(menu: HTMLElement, item: HTMLElement) {
  * 跳到之后闪一下那颗气泡：一屏里常常不止一颗我的气泡，不标出来分不清落在了哪一颗。
  * 走 class 不走 inline style：动画结束自己摘掉，不跟 React 管的属性打架。
  */
-function flash(bubble: HTMLElement) {
+export function flashJumpTarget(bubble: HTMLElement) {
   bubble.classList.remove("is-jump-target");
   void bubble.offsetWidth;
   bubble.classList.add("is-jump-target");

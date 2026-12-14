@@ -13,7 +13,7 @@ import { CALL_COPY, type ReplyCall } from "./replyCall.ts";
  */
 export function ReplySendKey({
   overrideSend, call, callHeld, later, text, attachments, uploading, queueing, sending, blocked,
-  override, onSend, onStop, stopTip, stopBlocked, stopping, configDisabled, tasks, projectId, taskId,
+  override, onSend, onStop, stopTip, stopBlocked, stopping, configDisabled, tasks, projectId, taskId, askSend = CALL_COPY.ask.send,
 }: {
   /** 裁定那一行选了一档时顶替发送键的那颗。 */
   overrideSend: ReactNode | null;
@@ -40,6 +40,8 @@ export function ReplySendKey({
   tasks: TaskListItem[];
   projectId: string;
   taskId: string;
+  /** 叫了人问一句时键上那几个字（ReplyBoxProps 的 askCopy）。 */
+  askSend?: (who: string) => string;
 }) {
   if (overrideSend) return <>{overrideSend}</>;
   // 敲着命令时这一按是补全 / 打开配置，不是派出去：交给下面那颗，它会照实写。
@@ -56,7 +58,7 @@ export function ReplySendKey({
     <LaterSendKey
       later={later}
       action="发送回复"
-      label={call ? CALL_COPY.ask.send(call.target.agent) : null}
+      label={call ? askSend(call.target.agent) : null}
       empty={!text.trim() && !attachments && !uploading}
       queueing={queueing}
       uploading={uploading}

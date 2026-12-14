@@ -80,6 +80,8 @@ export function ReplyBox({
   onDispatchTargetChange,
   onDiscuss,
   discussHeld = null,
+  askCopy,
+  standingTypes,
 }: ReplyBoxProps) {
   const draft = useTaskReplyDraft(task.id);
   const shellRef = useReplyLayout();
@@ -175,7 +177,7 @@ export function ReplyBox({
   // 占位只有「回复…」，水印透出来（reply-1）。快捷键在发送键的提示里，「可以粘贴」在附件键的
   // 提示里，「引导会话」在待发送那一条的键上；发不出去的原因指到发送键上才说。只有没有会话可说话
   // （不是单任务、已归档、还没跑过）时，原因才写在占位里——空框那时没有别处可说。
-  const placeholder = gate.notice ?? (call ? CALL_COPY[call.verb].placeholder(call.target.agent) : "回复…");
+  const placeholder = gate.notice ?? (call ? (call.verb === "ask" && askCopy ? askCopy : CALL_COPY[call.verb]).placeholder(call.target.agent) : "回复…");
 
   const resetComposerState = () => {
     slash.reset();
@@ -591,8 +593,8 @@ export function ReplyBox({
               ownAgent={standing.config.agentType} disabled={configDisabled} model={activeModel ?? null} effort={activeEffort ?? ""}
               onToggle={calling.togglePerson} onRounds={calling.setRounds} onCommit={calling.commitTarget} onEffortChange={calling.commitEffort} />
           ) : <RunTargetPicker
-            label={target ? `叫来的智能体：${target.agent}` : "这个任务以后由谁来跑"}
-            types={registeredTypes.length ? registeredTypes : [activeAgent]}
+            label={target ? askCopy?.label(target.agent) ?? `叫来的智能体：${target.agent}` : "这个任务以后由谁来跑"}
+            types={(registeredTypes.length ? registeredTypes : [activeAgent]).filter((type) => target || !standingTypes || standingTypes.includes(type))}
             profiles={profiles}
             selection={{ agentType: activeAgent, executorId: activeExecutorId }}
             model={activeModel ?? null}
@@ -641,6 +643,7 @@ export function ReplyBox({
             tasks={tasks}
             projectId={task.projectId}
             taskId={task.id}
+            askSend={askCopy?.send}
           />
         </div>
       </div>}

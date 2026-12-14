@@ -240,6 +240,7 @@ export function appendPersistedSession(
         // 但「后续追问」不收它 —— 判据统一在 shared 的 isUserFollowUp。
         bySystem: segment.bySystem,
         monitorWake: segment.monitorWake,
+        botSchedule: segment.botSchedule,
         answerIds: segment.answerIds,
         ...origin(index),
       });

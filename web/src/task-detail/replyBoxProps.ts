@@ -88,4 +88,13 @@ export type ReplyBoxProps = {
   onDiscuss?: (input: { topic: string; attachments: string[]; rounds: DiscussionRounds; people: MentionTarget[] }) => Promise<void>;
   /** 此刻开不了讨论的原因（任务正在跑…），指到「开始讨论」上说；null = 能开。 */
   discussHeld?: string | null;
+  /**
+   * `@` 了人、只剩「问一句」时的说法（键上的字、占位、胶囊的读屏名）。不给 = 「问 某某」。Bot 的对话里 `@` 的是
+   * 这句话派出去的任务交给谁，Bot 照旧自己回答（bot/BotConversation.tsx）。
+   */
+  askCopy?: AskCopy;
+  /** 没叫人时胶囊里能挑的智能体（Bot 自己只能用其中几种）；不给 = 已注册的全部。`@` 的候选不受它限。 */
+  standingTypes?: readonly AgentType[];
 };
+
+export type AskCopy = { send: (who: string) => string; placeholder: (who: string) => string; label: (who: string) => string };

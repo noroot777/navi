@@ -26,7 +26,8 @@ import { useToast, WorkspaceToast } from "./WorkspaceToast.tsx";
 import { projectSectionLabel, SettingsPage, type SettingsSection } from "../settings/SettingsPage.tsx";
 import { readUrlSelection, writeUrlSelection, type AssistantOrigin, type ComposerState } from "./workspaceUrl.ts";
 import { useBots } from "../bot/useBots.ts";
-import { BotHome } from "../bot/BotPlaceholder.tsx";
+import { OpenBotContext } from "../bot/BotSourceChip.tsx";
+import { useBotWorkspace } from "../bot/useBotWorkspace.tsx";
 import { CreateBotDialog } from "../bot/CreateBotDialog.tsx";
 import { railSubject } from "./railModel.ts";
 import { CommandPalette } from "../overlays/CommandPalette.tsx";
@@ -92,7 +93,7 @@ export function WorkspaceShell() {
   const [taskId, setTaskId] = useState<string | null>(initial.taskId);
   // 窄栏上选中的 Bot：非空时侧栏和主区都是它的（railModel.ts）。项目上下文照旧留着。
   const [botId, setBotId] = useState<string | null>(initial.botId);
-  const { bots, ready: botsReady, upsert: upsertBot } = useBots();
+  const { bots, ready: botsReady, upsert: upsertBot, remove: removeBot } = useBots();
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [remoteSelection, setRemoteSelection] = useState<{ task: TaskListItem; target: HandoffTarget } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(initial.settings);
@@ -218,9 +219,12 @@ export function WorkspaceShell() {
   // 不变量：主区摆着项目里的东西（任务、接力出去的任务、新建面板、随手记）时，窄栏选中的就不是 Bot ——
   // 窄栏、侧栏、快捷键、窄屏都按主体认「在看谁」，主区却已经是某个项目的了。打开这些东西的入口散在各处
   // （搜索、回顾、助手、聊天、接力回本机、链接……），收在这一处而不是逐个入口去记。布局阶段改，不闪那一帧。
+  // 例外是它自己派的任务（docs/bots.md §7）：从它那一栏点开的任务页，左边仍是它。列表里还没有这条时先不判，读回来再说。
+  const openedTask = taskId ? tasks.find((task) => task.id === taskId) : undefined;
+  const botOwnsTask = !!taskId && (!openedTask || openedTask.dispatchedByBot?.botId === botId);
   useLayoutEffect(() => {
-    if (botId && (taskId || remoteSelection || composer || notes)) setBotId(null);
-  }, [botId, composer, notes, remoteSelection, taskId]);
+    if (botId && ((taskId && !botOwnsTask) || remoteSelection || composer || notes)) setBotId(null);
+  }, [botId, botOwnsTask, composer, notes, remoteSelection, taskId]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -487,6 +491,8 @@ export function WorkspaceShell() {
     setRetroOpen(true);
     spread.close();
   };
+  const botWorkspace = useBotWorkspace({ botId, bots, taskId, retroOpen, single, projects, allTasks: tasks, selectBot: toContent(selectBot),
+    selectTask: toContent(selectTask), openRetro: toContent(openRetro), upsertBot, removeBot, notify });
   const openAssistant = () => {
     setGitOpen(false);
     setAssistantOrigin((current) => current ?? (composer && hasCurrentProject
@@ -598,6 +604,7 @@ export function WorkspaceShell() {
     {handoffTarget && <HandoffDialog task={handoffTarget} onClose={() => setHandoffTarget(null)} onTaskUpdate={updateTask} onOpenRemote={selectRemoteTask} notify={notify} />}
     {createDialog?.kind === "project" && <CreateProjectDialog projects={projects} reason={createDialog.reason} notify={notify} onClose={() => setCreateDialog(null)} onCreated={(created) => { const existing = projects.some(project => project.id === created.id); setProjects((current) => current.some(project => project.id === created.id) ? current : [...current, created]); setBotId(null); setScopeKind("project"); setProjectId(created.id); setTaskId(null); setSettingsSection(null); setCreateDialog(null); notify(existing ? "已打开项目" : "项目已创建"); }} />}
     {createDialog?.kind === "group" && currentProject && <CreateGroupDialog onClose={() => setCreateDialog(null)} onCreate={async (name, mode) => { try { const created = await api.createGroup({ projectId: currentProject.id, name, mode }); writeGroups(currentProject.id, (current) => [...current, created]); setCreateDialog(null); notify("分组已创建"); } catch (error) { notify(error instanceof Error ? error.message : "分组创建失败"); } }} />}
+    {botWorkspace.overlays}
     {createBotOpen && <CreateBotDialog notify={notify} onClose={() => setCreateBotOpen(false)} onCreated={(bot) => { upsertBot(bot); setCreateBotOpen(false); selectBot(bot.id); }} />}
     <WorkspaceToast toasts={toasts} onDismiss={dismissToast} onOpenSettings={openSettings} />
   </>;
@@ -621,11 +628,11 @@ export function WorkspaceShell() {
 
   return (
     <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${single && !(collapsed && !narrowPane.narrow) ? " is-single" : ""}${spread.laidOut ? " is-spread" : ""}${chatOpen ? " is-chat" : ""}${assistantOpen ? " is-assistant" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-      <WorkspaceSidebar layout={sidebarLayout} projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} selectedBotId={botId} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(openNewTask)} onCreateIn={toContent(openComposerIn)} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} />
-      <TaskContentShown.Provider value={narrowPane.pane !== "list"}><main className="workspace-main">
+      <WorkspaceSidebar layout={sidebarLayout} projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} selectedBotId={botId} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onChat={toContent(openChat)} chatOpen={chatOpen} onAssistant={toContent(openAssistant)} assistantOpen={assistantOpen} onCreate={toContent(openNewTask)} onCreateIn={toContent(openComposerIn)} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} botSidebar={botWorkspace.sidebar} />
+      <TaskContentShown.Provider value={narrowPane.pane !== "list"}><OpenBotContext.Provider value={toContent(fromRail(selectBot))}><main className="workspace-main">
         {narrowPane.pane === "content" && <button type="button" className="workspace-narrow-back" onClick={narrowPane.showList}><CaretLeft size={14} weight="bold" aria-hidden="true" />列表</button>}
         {loadError && <div className="workspace-load-error">{loadError.message}</div>}
-        {retroOpen ? <Suspense fallback={null}><RetroView projects={projects} currentProjectId={single ? null : projectId} tasks={tasks} onOpenTask={selectTaskById} onSettings={() => openSettings("defaults", "retro")} notify={notify} /></Suspense> : assistantOpen ? <AssistantView project={currentProject} projects={projects} onTask={(task) => { updateTask(task); selectTask(task); }} onSettings={openSettings} onExit={closeAssistant} /> : chatOpen && currentProject ? <ChatView key={currentProject.id} project={currentProject} onTask={selectTask} onExit={() => setChatOpen(false)} /> : composer && currentProject ? composerPanel(currentProject) : remoteSelection ? (
+        {retroOpen ? <Suspense fallback={null}><RetroView projects={projects} currentProjectId={single || botId ? null : projectId} tasks={tasks} onOpenTask={selectTaskById} onSettings={() => openSettings("defaults", "retro")} notify={notify} /></Suspense> : assistantOpen ? <AssistantView project={currentProject} projects={projects} onTask={(task) => { updateTask(task); selectTask(task); }} onSettings={openSettings} onExit={closeAssistant} /> : chatOpen && currentProject ? <ChatView key={currentProject.id} project={currentProject} onTask={selectTask} onExit={() => setChatOpen(false)} /> : composer && currentProject ? composerPanel(currentProject) : remoteSelection ? (
           <RemoteTaskDetail
             archive={remoteSelection.task}
             target={remoteSelection.target}
@@ -639,7 +646,7 @@ export function WorkspaceShell() {
           <DuetView task={selectedFullTask} allTasks={tasks} onTaskUpdated={updateTask} onTaskCreated={updateTask} onTaskDeleted={deleteTask} onSelectTask={selectTask} notify={notify} />
         ) : selectedFullTask ? (
           <TaskDetail task={selectedFullTask} allTasks={tasks} tasksReady={tasksReady} onTaskUpdate={updateTask} onTasksSynced={applyTaskSnapshots} onDeleted={deleteTask} onOpenTask={selectTaskById} onHandoff={setHandoffTarget} onForkTask={(draft) => openComposer(draft)} initialReviewOpen={reviewTaskId === selectedFullTask.id} onReviewOpenChange={(open) => setReviewTaskId(open ? selectedFullTask.id : null)} notify={notify} />
-        ) : botId && !selectedTask ? <BotHome bot={bots.find((bot) => bot.id === botId) ?? null} /> : currentProject && !selectedTask ? composerPanel(currentProject, {
+        ) : botId && !selectedTask ? botWorkspace.main : currentProject && !selectedTask ? composerPanel(currentProject, {
           title: taskMode ? TASK_MODE_LABEL : currentProject.name,
           detail: taskMode ? `新建到 ${currentProject.name}` : undefined,
           // 单栏的列表是全部项目，标题行上是项目选择，那个数说不清是谁的，不写。
@@ -647,7 +654,7 @@ export function WorkspaceShell() {
           onExpand: () => openComposer(),
           below: <HomeTodo rows={homeRows} all={tasks} onOpen={(task) => toContent(selectTask)(task)} />,
         }) : <><header className="workspace-app-bar"><span className="workspace-app-title">{taskMode ? TASK_MODE_LABEL : currentProject?.name ?? "Navi"}</span></header><div className="workspace-columns"><section className="workspace-primary" aria-label="主工作区"><TaskPlaceholder project={currentProject} task={selectedTask} onCreateProject={() => setCreateDialog({ kind: "project", reason: null })} /></section></div></>}
-      </main></TaskContentShown.Provider>
+      </main></OpenBotContext.Provider></TaskContentShown.Provider>
     </div>{terminalDock}{statusBar}</div>{overlays}</>
   );
 }

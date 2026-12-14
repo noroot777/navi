@@ -8,6 +8,7 @@ import { rehypeFreshText } from "./freshText.ts";
 import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./ImagePreview.tsx";
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
+import { remarkTaskRefs, taskRefOf, TaskRefNode } from "./markdownTaskRefs.tsx";
 import { anchorScopeProps, followInDocumentAnchor, inDocumentAnchor, rehypeAnchors } from "./markdownAnchors.ts";
 import { destinationFilePath } from "@navi/shared/markdown-images";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
@@ -131,7 +132,9 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     // 指着工作区里文件的链接(`[方案](docs/plan.md)`)摊在中间栏,见 TaskFileLink。
     // 证据目录里的报告除外:它不在工作区里,从左边推出读全文那一屉(见 useReviewReportOpener)。
     const evidence = reviewFileTarget(href);
-    const fileLink = useTaskFileHref(evidence ? undefined : href);
+    // 正文里提到的一条任务（`[[task:<id>]]`，见 markdownTaskRefs）：由宿主画成卡片。
+    const taskRef = taskRefOf(href);
+    const fileLink = useTaskFileHref(evidence || taskRef ? undefined : href);
     const reviewFile = evidence ?? resolveFile(href ?? "") ?? null;
     const reportFile = reviewFile !== null && /\.md$/i.test(reviewFile.name);
     const reviewMarkdown = reportFile && latest.current.onReviewReport !== null;
@@ -142,6 +145,7 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     // 由 PreviewableImageLink 自己让路。
     const image = imagePreviewTarget(href, resolveFile);
     const expired = useExpiredEvidence(image?.url);
+    if (taskRef) return <TaskRefNode taskId={taskRef} />;
     // 文内锚点（目录、脚注角标与回跳）：在这一份文档里跳过去，不交给浏览器——那条兜底是
     // 新开一页（mac 壳里是原地整页重载），文档就没了。见 markdownAnchors。
     const anchor = inDocumentAnchor(href);
@@ -301,7 +305,7 @@ function MarkdownDocument({ text, resolveFile, layout, onReviewReport, onActionE
   return (
     <div className="task-markdown" {...anchorScopeProps(scope)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkSoftBreaks]}
+        remarkPlugins={[remarkGfm, remarkSoftBreaks, remarkTaskRefs]}
         rehypePlugins={rehypePlugins}
         components={components}
         // 图片地址**原样交给我们自己判**:react-markdown 默认会把它不认的协议整个清空,
@@ -310,7 +314,7 @@ function MarkdownDocument({ text, resolveFile, layout, onReviewReport, onActionE
         // 不会被当成可执行地址,分类与越界判定全在 markdownPolicy + 服务端那道门禁;链接
         // (href)仍走默认清理,那条才是 `javascript:` 的入口。
         // 链接里的本机文件地址(`file://`、盘符)同样原样留着,见 fileLinkTarget 的 isLocalFileHref。
-        urlTransform={(url, key) => (key === "src" || isLocalFileHref(url) ? url : defaultUrlTransform(url))}
+        urlTransform={(url, key) => (key === "src" || isLocalFileHref(url) || taskRefOf(url) ? url : defaultUrlTransform(url))}
       >
         {text}
       </ReactMarkdown>

@@ -93,6 +93,18 @@ export async function readSessionEntries(taskId: string, sessionId: string): Pro
   return entries;
 }
 
+/** 对话里最后说的一句（用户或 Bot，系统送来的不算）：从最近的会话行往前找，只读到找着为止。 */
+export async function lastConversationLine(taskId: string): Promise<{ speaker: "user" | "bot"; text: string; at: string } | null> {
+  const rows = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))
+    .filter((row) => !isDiagnosticSession(row))
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  for (const row of rows) {
+    const entry = (await readSessionEntries(taskId, row.id)).findLast((item) => item.speaker !== "system" && item.text.trim());
+    if (entry) return { speaker: entry.speaker === "user" ? "user" : "bot", text: entry.text, at: entry.at };
+  }
+  return null;
+}
+
 /** 整条对话（全部会话行）按时间排好。 */
 export async function readConversation(taskId: string): Promise<ConversationEntry[]> {
   const rows = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))

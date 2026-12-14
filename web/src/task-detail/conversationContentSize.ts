@@ -142,6 +142,8 @@ const USER_SIZE: SizeTable<UserItem> = {
   // 身份，不是内容（同 sessionId）。
   answerIds: () => 0,
   monitorWake: (value) => value ? JSON.stringify(value).length : 0,
+  // 身份，不是内容。
+  botSchedule: () => 0,
   text: (value) => value.length,
   attachments: (value) => value.length,
 };

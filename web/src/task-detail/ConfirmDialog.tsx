@@ -106,7 +106,7 @@ export function ConfirmDialog({
           </div>
           <button type="button" aria-label={`关闭${title}`} disabled={!canClose} onClick={onClose}><X size={17} /></button>
         </header>
-        <p className="task-confirm-message">{message}</p>
+        {message && <p className="task-confirm-message">{message}</p>}
         {children}
         <footer>
           <button type="button" disabled={busy && !allowCloseWhenBusy} onClick={onClose}>{cancelLabel}</button>

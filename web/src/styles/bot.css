@@ -18,6 +18,7 @@
 }
 
 .bot-avatar--xs { width: 16px; height: 16px; }
+.bot-avatar--msg { width: 20px; height: 20px; }
 .bot-avatar--head { width: 24px; height: 24px; }
 .bot-avatar--rail { width: 34px; height: 34px; }
 .bot-avatar--rail > img { box-shadow: 0 0 0 1px lch(0% 0 0 / 0.07), 0 1px 2px lch(0% 0 0 / 0.08); }
@@ -58,7 +59,7 @@
 .task-origin-chip--bot > button:hover,
 .task-origin-chip--bot > button:focus-visible { background: var(--hover-bg); }
 
-/* ── 选中 Bot 时的占位（对话页由 Bot 页面接上） ── */
+/* ── 窄栏选中 Bot 时右边那一栏（BotSidebarPanel） ── */
 .bot-panel {
   display: flex;
   min-height: 0;
@@ -72,11 +73,12 @@
   min-width: 0;
   align-items: center;
   gap: 8px;
-  padding: 0 6px;
+  padding: 0 2px 0 6px;
 }
 
 .bot-panel-head > b {
   min-width: 0;
+  flex: 1;
   overflow: hidden;
   font-size: var(--t-md);
   font-weight: var(--w-strong);
@@ -84,21 +86,83 @@
   white-space: nowrap;
 }
 
-.bot-home {
-  display: flex;
+.bot-panel-list {
+  min-height: 0;
   flex: 1;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding-bottom: 12vh;
-  --bot-ring: var(--canvas);
+  overflow-y: auto;
+  padding: 8px 6px 8px 8px;
 }
 
-.bot-home > b {
-  font-size: var(--t-lg);
-  font-weight: var(--w-strong);
+.bot-convo-row,
+.bot-task-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  align-items: center;
+  gap: 9px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  padding: 0 8px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
 }
+
+.bot-convo-row { height: 36px; margin-bottom: 4px; color: var(--muted); }
+.bot-convo-row > svg { flex: none; color: var(--faint); }
+.bot-convo-row > span,
+.bot-task-row-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-convo-row:hover,
+.bot-task-row:hover { background: var(--hover-bg); }
+.bot-convo-row.is-on,
+.bot-task-row.is-on { background: var(--sel-bg); color: var(--ink); }
+.bot-convo-row:focus-visible,
+.bot-task-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+.bot-panel-day {
+  margin: 0;
+  padding: 12px 8px 4px;
+  color: var(--faint);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
+}
+
+.bot-task-dot-empty { flex: none; width: 6px; height: 6px; }
+.bot-task-card-noproject { flex: none; width: 14px; height: 14px; border-radius: 4px; background: var(--overlay); }
+
+/* 任务页右上角「哪个 Bot 派的」：头像 + 名字；Bot 删了灰着、点不进去。 */
+.bot-source-chip { display: inline-flex; flex: none; }
+.bot-source-chip > button,
+.bot-source-chip > span {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  padding: 0 8px;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--t-xs);
+}
+
+.bot-source-chip > button { cursor: pointer; }
+.bot-source-chip > button:hover { background: var(--hover-bg); color: var(--ink); }
+.bot-source-chip > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.bot-source-chip.is-deleted { opacity: .5; }
+.bot-source-chip.is-deleted .bot-avatar > img { filter: grayscale(1); }
 
 .quick-create-fields textarea.bot-persona-input {
   width: 100%;

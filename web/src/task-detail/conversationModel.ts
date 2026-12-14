@@ -1,5 +1,6 @@
 import type { ContextUsage, Session, SessionRole, TokenUsage, TurnInterruption, TurnOutcome } from "@navi/shared";
 import type { MonitorWakeData } from "@navi/shared/monitor-wake";
+import type { BotScheduleTrigger } from "@navi/shared/bot-schedule";
 import { addUsage, usageTotal } from "@navi/shared/usage";
 import type { SessionTraceEntry } from "../lib/api.ts";
 import type { ConversationEventTone, ConversationEventVariant } from "./conversationNotes.ts";
@@ -22,7 +23,7 @@ export type { LiveAgentEvent } from "./conversationTurnParts.ts";
 // seq / turnStartedAt：服务端播出的那一句在盘上的身份（老服务端没有）；clientKey：页面发这一句时起的凭据，
 // 先画出来的那份和服务端播回来、落盘的那份凭它认成同一句（见 useConversation 的 mergeUserTimeline）。
 export type TimelineEntry =
-  | { kind: "user"; id: string; text: string; attachments: string[]; at: string; isAnswer?: boolean; bySystem?: boolean; monitorWake?: MonitorWakeData; answerIds?: string[]; sessionId?: string; sessionRole?: string; source?: "optimistic" | "server"; seq?: number; turnStartedAt?: string | null; clientKey?: string }
+  | { kind: "user"; id: string; text: string; attachments: string[]; at: string; isAnswer?: boolean; bySystem?: boolean; monitorWake?: MonitorWakeData; botSchedule?: BotScheduleTrigger; answerIds?: string[]; sessionId?: string; sessionRole?: string; source?: "optimistic" | "server"; seq?: number; turnStartedAt?: string | null; clientKey?: string }
   | { kind: "server"; id: string; event: LiveAgentEvent };
 
 /** 落盘气泡出自哪条会话的哪几段 / 哪段执行过程（删除消息拿它指名，见 server/src/conversation-redact.ts）。 */
@@ -126,6 +127,8 @@ export type ConversationItem =
       isAnswer?: boolean;
       bySystem?: boolean;
       monitorWake?: MonitorWakeData;
+      /** Bot 的定时送来的这一句（同 shared/session-output.ts 的 ConvSeg）：Bot 对话里画时钟标记。 */
+      botSchedule?: BotScheduleTrigger;
       /** 这句承载的问答答复（记录 id，见 shared/session-output.ts 的 ConvSeg）。 */
       answerIds?: string[];
       /**

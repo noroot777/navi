@@ -273,6 +273,7 @@ export function appendLiveEntry(
       isAnswer: entry.isAnswer,
       bySystem: entry.bySystem,
       monitorWake: entry.monitorWake,
+      botSchedule: entry.botSchedule,
       answerIds: entry.answerIds,
       sessionId: entry.sessionId,
       sessionRole: entry.sessionRole ?? sessions.find((session) => session.id === entry.sessionId)?.role,

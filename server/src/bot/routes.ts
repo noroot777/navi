@@ -5,8 +5,9 @@
 //   GET    /bots/avatar-seeds       一批生成头像的种子（「换一批」= 再要一批）
 //   GET    /bots/:id                单个
 //   PATCH  /bots/:id                改设置（含暂停）
-//   DELETE /bots/:id                删除：对话、家目录、记忆、上下文切口、账本及之后挂上来的定时一起删，派过的任务保留
+//   DELETE /bots/:id                删除：对话、家目录、记忆、上下文切口、账本及之后挂上来的定时一起删，派过的任务保留（来源灰显）
 //   GET    /bots/:id/ledger         账本（§6），?day= 或 ?since=&until=（YYYY-MM-DD，缺省今天），按时间先后
+//   GET    /bots/:id/last-line      对话里最后说的一句（侧栏对话入口那一行）
 //   GET    /bots/:id/dispatched     它派过的任务按天分组（§7 Bot 侧栏），?since=&until= 同上、缺省不限；新的在前，归档的不列
 //   /bots/:id/schedules…             定时（§5），见 bot/schedule-routes.ts
 //   /bots/:id/memory…               记忆（bot/memory-routes.ts）
@@ -22,7 +23,7 @@ import { botAvatarSeeds, type BotCreateInput, type BotDispatchedDay, type BotPat
 import type { TaskListItem } from "@navi/shared";
 import { localDay } from "@navi/shared/retro";
 import { db } from "../db/index.js";
-import { bots, tasks } from "../db/schema.js";
+import { bots, botTombstones, tasks } from "../db/schema.js";
 import { actorOf, isAccountHolder, ownerIdOf } from "../auth/context.js";
 import { canSeeProject } from "../auth/visibility.js";
 import { enrichTasks, toTaskListItem } from "../task-store.js";
@@ -35,6 +36,7 @@ import { BOTS_DIR } from "../paths.js";
 import { BotInputError, botView, createBot, publishBotsChanged, updateBot } from "./store.js";
 import { invalidateBotIndex, ownBot } from "./registry.js";
 import { mountBotContextRoutes } from "./context-routes.js";
+import { lastConversationLine } from "./context-record.js";
 import { deleteBotContext } from "./context-store.js";
 import { mountBotMemoryRoutes } from "./memory-routes.js";
 import { deleteBotWithMemory } from "./memory-store.js";
@@ -105,6 +107,10 @@ export function mountBotRoutes(api: Hono): void {
       const error = result.status === 409 ? "Bot 正在回答，先停下再删" : result.body.error;
       return c.json({ ...result.body, error }, result.status);
     }
+    // 派过的任务还指着那条对话：留下名字和头像，来源据此灰显（bot/source.ts）。
+    await db.insert(botTombstones).values({
+      taskId: row.taskId, botId: row.id, ownerUserId: row.ownerUserId, name: row.name, avatar: row.avatar, deletedAt: new Date().toISOString(),
+    }).onConflictDoNothing();
     // Bot 这一行和它的记忆同一笔删：还在等模型的「记住」落库时看到 Bot 不在了就拒（memory-store.ts）。
     await deleteBotWithMemory(row.id);
     await deleteBotLedger(row.id);
@@ -130,6 +136,12 @@ export function mountBotRoutes(api: Hono): void {
       visible.set(projectId, await canSeeProject(actorOf(c), projectId));
     }
     return c.json(entries.filter((entry) => !entry.projectId || visible.get(entry.projectId)));
+  });
+
+  api.get("/bots/:id/last-line", async (c) => {
+    const row = await ownBot(actorOf(c), c.req.param("id"));
+    if (!row) return c.json(NOT_FOUND, 404);
+    return c.json(await lastConversationLine(row.taskId));
   });
 
   api.get("/bots/:id/dispatched", async (c) => {

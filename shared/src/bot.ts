@@ -4,6 +4,9 @@ import type { DispatchRunTarget } from "./dispatch-target.ts";
 import type { RetroDecision, RetroEvent, RetroProjectRef, RetroTaskRef } from "./retro.ts";
 
 export const BOT_NAME_MAX = 40;
+
+/** Bot 自己能用的执行器：只读沙箱只在这两个上接好了（server/src/executors/write-confine.ts）。派出去的任务不受此限。 */
+export const BOT_AGENT_TYPES: readonly AgentType[] = ["claude", "codex"];
 export const BOT_PERSONA_MAX = 800;
 
 /**
@@ -107,7 +110,7 @@ export interface BotLedgerEntry {
   summary: string;
 }
 
-/** 任务是哪个 Bot 派的（tasks.dispatched_by 指向 Bot 的对话）。Bot 删了就没有这一项，界面据此灰显来源。 */
+/** 任务是哪个 Bot 派的（tasks.dispatched_by 指向 Bot 的对话）。Bot 删了照样有，带 deleted（server bot/source.ts 读墓碑）。 */
 export interface BotSource {
   botId: string;
   name: string;
@@ -116,6 +119,15 @@ export interface BotSource {
   ownerName: string | null;
   /** 「某某的 Bot · 名字」（多人）/「Bot · 名字」（自用）。 */
   label: string;
+  /** 这个 Bot 已经删了：名字、头像是删时留下的，界面灰显、不再进得去。 */
+  deleted?: true;
+}
+
+/** 对话里最后说的一句（GET /bots/:id/last-line，Bot 侧栏对话入口那一行）；还没说过话为 null。 */
+export interface BotLastLine {
+  speaker: "user" | "bot";
+  text: string;
+  at: string;
 }
 
 /** 前端按天列 Bot 派过的任务（GET /bots/:id/dispatched）。 */

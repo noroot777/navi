@@ -119,6 +119,20 @@ export const botContextTurns = sqliteTable("bot_context_turns", {
   seq: integer("seq").notNull(),
 });
 
+/**
+ * 删掉的 Bot 留下的来源（docs/bots.md §7「派过的任务保留，来源灰显」）：派过的任务 dispatched_by 还指着那条已经删了的
+ * 对话任务，单凭它分不出「派它的是个删了的 Bot」还是「派它的普通任务删了」。删 Bot 时按对话任务 id 记一行名字和头像，
+ * 来源只读它来灰显（bot/source.ts），不再进 Bot。
+ */
+export const botTombstones = sqliteTable("bot_tombstones", {
+  taskId: text("task_id").primaryKey(),
+  botId: text("bot_id").notNull(),
+  ownerUserId: text("owner_user_id"),
+  name: text("name").notNull(),
+  avatar: text("avatar", { mode: "json" }).$type<BotAvatar>().notNull(),
+  deletedAt: text("deleted_at").notNull(),
+});
+
 export async function ensureBotsSchema(client: Client): Promise<void> {
   // 种子表的前几版拿时刻记进度（回执到达的时刻、拼装的时刻），证明不了交到了哪：整表作废重建。种子只是派生的
   // 缓存，没了的会话行下一轮有别人说过话就重建、设定补一份新版，不丢任何对话。可重复执行。
@@ -163,6 +177,10 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
     );
     CREATE TABLE IF NOT EXISTS bot_context_turns (session_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, seq INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS bot_context_turns_bot ON bot_context_turns(bot_id);
+    CREATE TABLE IF NOT EXISTS bot_tombstones (
+      task_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
+      deleted_at TEXT NOT NULL
+    );
   `);
   // 切口表头一版没有 marker_pending：补上，老切口当作分隔线已写上。
   const cutColumns = (await client.execute("PRAGMA table_info(bot_context_cuts);")).rows

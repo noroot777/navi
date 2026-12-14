@@ -33,6 +33,7 @@ import { TaskPinButton } from "./TaskPinButton.tsx";
 import { sealState } from "./taskHeadSteps.ts";
 import { formatInstant, safeDownloadName } from "./utils.ts";
 import { ConversationFindSlot } from "../components/ConversationFind.tsx";
+import { BotSourceChip } from "../bot/BotSourceChip.tsx";
 
 export type PrimaryAction = "run" | "retry" | "stop" | "accept" | "unarchive";
 
@@ -173,7 +174,7 @@ export function TaskHeader({
       <div className="task-head-name">
         {task.archived
           ? <ArchivedGlyph task={task} onUnarchive={task.parentId === null ? onArchive : undefined} />
-          : task.dispatchedBy && !task.parentId
+          : task.dispatchedBy && !task.parentId && !task.dispatchedByBot
             ? <span className="task-head-glyph" role="img" aria-label="子任务"><TreeView size={14} aria-hidden="true" /></span>
             : <TaskKindGlyph mode={task.mode} />}
         <TaskAncestry task={task} tasks={allTasks} onOpen={onOpenTask} />
@@ -206,6 +207,7 @@ export function TaskHeader({
       </div>
       <span className="task-head-grow" />
       <ConversationFindSlot />
+      {task.dispatchedByBot && <BotSourceChip source={task.dispatchedByBot} />}
       <span className="task-head-acts" ref={acts}>
         {/* 回合级的重来（上一回合崩了、任务却停在已完成）不在头上：它挂在会话里说这件事的那句话后面
             （「重试这一回合」/「继续本轮审查」，见 turnRetry.ts）。 */}

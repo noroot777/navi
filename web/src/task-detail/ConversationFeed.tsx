@@ -1,5 +1,5 @@
 import { reasoningEffortLabel } from "@navi/shared/cli-presets";
-import { Fragment, memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { File, ShieldCheck } from "@phosphor-icons/react";
 import type { Session, TaskListItem } from "@navi/shared";
 import type { FreeReviewRun, TaskDiscussion } from "@navi/shared";
@@ -69,6 +69,8 @@ import { DeleteMessageButton, MessageDeleteProvider, type DeletableItem } from "
 import { TurnActions } from "./TurnActions.tsx";
 import { ReuseInputButton, type ReusableInput } from "./ReuseInput.tsx";
 import { conversationInputAnchor, conversationInputs, REQUIREMENT_INPUT_ID, requirementAuthor } from "./conversationInputs.ts";
+import { BotFeedContext } from "../bot/botFeedContext.ts";
+import { BotAvatar } from "../bot/BotAvatar.tsx";
 
 // 审查者的身份标：这一回合不是在做需求，是在验收刚才的产物。就地验证跑在被验任务
 // 自己的会话里（常常还是同一个执行器），不标出来的话它跟上一条实现回合长得一模一样。
@@ -119,6 +121,8 @@ function AgentMessageView({
   drafting?: DraftingEvent | null;
 }) {
   const log = useTurnReceipts();
+  // Bot 的对话里说话的是 Bot：画它的头像和名字（bot/botFeedContext.ts）。
+  const botFeed = useContext(BotFeedContext);
   const duration = durationBetween(item.at, item.endedAt);
   const reviewer = item.reviewer;
   const showIdentity = !item.continuation && !laneRole;
@@ -144,7 +148,8 @@ function AgentMessageView({
       className={`task-message task-message--agent${item.continuation ? " is-continuation" : ""}${reviewer ? " is-reviewer" : ""}${laneRole ? " is-lane-owned" : ""}${live ? " is-live" : ""}${justEnded ? " is-just-ended" : ""}`}
     >
       {/* 摊开的那一轮就挂在审查者气泡下面：每条发言再挂一颗盾，只是把同一个身份画两遍。 */}
-      {!laneRole && (
+      {!laneRole && botFeed && <span className="task-message-avatar is-branded" aria-hidden="true">{!item.continuation && <BotAvatar bot={botFeed.bot} size="msg" />}</span>}
+      {!laneRole && !botFeed && (
         <span className={`task-message-avatar${branded ? " is-branded" : ""}`} aria-hidden="true">
           {item.continuation ? "" : reviewer ? <ShieldCheck size={13} weight="fill" /> : branded ? <AgentIcon agent={item.agentType} size={16} /> : item.label.slice(0, 1).toUpperCase()}
         </span>
@@ -152,7 +157,7 @@ function AgentMessageView({
       <div className="task-message-content">
         {head && (
           <header className="turn-head">
-            {showIdentity && <b>{item.label}</b>}
+            {showIdentity && <b>{botFeed?.bot.name ?? item.label}</b>}
             {showIdentity && cause && <span className="turn-cause">{cause}</span>}
             {showBadge && <ReviewerBadge round={reviewer.round} />}
             {meta && <span className="turn-meta">{meta}</span>}
@@ -163,6 +168,7 @@ function AgentMessageView({
         {wakeReply && <MonitorWakeReply />}
         <AgentTurnBody segments={item.segments} running={!item.endedAt} taskId={taskId} since={live ? item.at : undefined} drafting={live ? drafting : null} />
         {footnote?.node}
+        {!live && botFeed?.afterTurn(item)}
         {/* 跑着的这一回合还没说完，尾上的操作等它收口再出（run-5）。「N 条记录」是那一排里的一颗，
             摊开的流水在它下面。 */}
         {!live && <TurnActions item={item} removeInMenu={!head} markdown={item.markdown} usage={item.usage} onFork={onFork} onAskSideChat={onAskSideChat}
@@ -184,6 +190,8 @@ function UserMessage({
   preserveSystemStyle?: boolean;
   onReuse?: (input: ReusableInput) => void;
 }) {
+  const custom = useContext(BotFeedContext)?.input(item);
+  if (custom) return custom;
   if (item.isAnswer || isQuestionAnswer(item.text)) return <AnsweredQuestionMessage text={item.text} id={item.id} at={item.at} deletable={item} attachments={item.attachments} />;
   const bySystem = !!item.bySystem;
   const reviewPrompt = isReviewSystemPrompt(item.text);

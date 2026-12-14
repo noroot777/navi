@@ -9,7 +9,7 @@ import { SidebarIconButton } from "./SidebarIconButton.tsx";
 import { SidebarBottom, SidebarTools } from "./SidebarParts.tsx";
 import { SingleSidebarList, SingleSidebarStub, type SidebarCommands } from "./SingleSidebar.tsx";
 import { TaskTree } from "./TaskTree.tsx";
-import { BotSidebarPanel } from "../bot/BotPlaceholder.tsx";
+import { BotSidebarPanel, type BotPanelKind } from "../bot/BotSidebarPanel.tsx";
 import type { RailSubject } from "./railModel.ts";
 import { WorkspaceRail } from "./WorkspaceRail.tsx";
 import { TASK_MODE_LABEL, type TaskScope } from "./taskScope.ts";
@@ -61,6 +61,7 @@ export function WorkspaceSidebar({
   onNewProject,
   onReorderProjects,
   onSettings,
+  botSidebar,
 }: {
   layout: SidebarLayout;
   projects: ProjectView[];
@@ -108,6 +109,14 @@ export function WorkspaceSidebar({
   onNewProject: () => void;
   onReorderProjects: (projectIds: string[]) => void;
   onSettings: () => void;
+  /** 窄栏选中 Bot 时右边那一栏的接线：对话那一行、工具条上的面板、「…」设置、点开它派的任务。 */
+  botSidebar: {
+    panel: BotPanelKind | null;
+    onConversation: () => void;
+    onPanel: (panel: BotPanelKind) => void;
+    onSettings: () => void;
+    onTask: (task: TaskListItem) => void;
+  };
 }) {
   const single = layout === "single";
   const taskMode = scope.kind === "tasks";
@@ -173,7 +182,9 @@ export function WorkspaceSidebar({
           onNewProject={onNewProject} onReorderProjects={onReorderProjects} onCreateIn={onCreateIn} commands={commands} />
       </>
     )
-    : subject.kind === "bot" ? <BotSidebarPanel bot={bot} /> : (
+    : subject.kind === "bot" ? bot && (
+      <BotSidebarPanel bot={bot} projects={projects} tasks={tasks} selectedTaskId={selectedTaskId} retroOpen={retroOpen} onRetro={onRetro} {...botSidebar} />
+    ) : (
       <>
         <div className="workspace-sidebar-top">
           <div className="workspace-sidebar-selectors">

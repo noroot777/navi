@@ -72,6 +72,7 @@ function persistedInput(session: Session, index: number, seg: Extract<ConvSeg, {
     sessionRole: session.role,
     bySystem: seg.bySystem,
     monitorWake: seg.monitorWake,
+    botSchedule: seg.botSchedule,
     answerIds: seg.answerIds,
     ...sourceOf(session.id, index, seg),
   };
@@ -169,6 +170,7 @@ export function liveInput(entry: Extract<TimelineEntry, { kind: "user" }>, sessi
       isAnswer: entry.isAnswer,
       bySystem: entry.bySystem,
       monitorWake: entry.monitorWake,
+      botSchedule: entry.botSchedule,
       answerIds: entry.answerIds,
       sessionId: entry.sessionId,
       sessionRole: entry.sessionRole ?? sessions.find((session) => session.id === entry.sessionId)?.role,
