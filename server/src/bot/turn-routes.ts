@@ -1,0 +1,43 @@
+// Bot 在自己回合里用的接口（Navi MCP 的 dispatch_task / read_bot_ledger 打到这里）。只认 Bot 的回合凭证：
+// 别的身份一律 403，写闸（bot/gate.ts）对这个前缀放行、由这里认身份。
+//
+//   POST /bot-turn/dispatch   在看得见的项目里派一条任务（bot/dispatch.ts）
+//   GET  /bot-turn/ledger     查自己的账本，?day= 或 ?since=&until=（YYYY-MM-DD，缺省今天）
+import type { Context, Hono } from "hono";
+import { isLedgerDay } from "@navi/shared/bot";
+import { actorOf } from "../auth/context.js";
+import { botOfActor } from "./registry.js";
+import { dispatchFromBot, type BotDispatchInput } from "./dispatch.js";
+import { readBotLedger, type LedgerRange } from "./ledger.js";
+
+const NOT_A_BOT = { error: "只有 Bot 能用这个接口" };
+
+/** ?day= / ?since= / ?until= 读成查询范围；形状不对给错误句。账本和「派过的任务」共用。 */
+export function ledgerRange(c: Context): LedgerRange | { error: string } {
+  const day = c.req.query("day");
+  const since = c.req.query("since") ?? day;
+  const until = c.req.query("until") ?? day;
+  for (const value of [since, until]) {
+    if (value !== undefined && !isLedgerDay(value)) return { error: "日期要写成 YYYY-MM-DD" };
+  }
+  return { since, until };
+}
+
+export function mountBotTurnRoutes(api: Hono): void {
+  api.post("/bot-turn/dispatch", async (c) => {
+    const bot = await botOfActor(actorOf(c));
+    if (!bot) return c.json(NOT_A_BOT, 403);
+    const body = await c.req.json<BotDispatchInput>().catch(() => null);
+    if (!body || typeof body !== "object") return c.json({ error: "请求体要是 JSON 对象" }, 400);
+    const outcome = await dispatchFromBot(bot, body);
+    return outcome.ok ? c.json(outcome.task, 201) : c.json({ error: outcome.error }, outcome.status);
+  });
+
+  api.get("/bot-turn/ledger", async (c) => {
+    const bot = await botOfActor(actorOf(c));
+    if (!bot) return c.json(NOT_A_BOT, 403);
+    const range = ledgerRange(c);
+    if ("error" in range) return c.json(range, 400);
+    return c.json(await readBotLedger(bot.id, range));
+  });
+}

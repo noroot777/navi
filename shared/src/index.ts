@@ -396,6 +396,8 @@ export interface Task {
   // 派它的那条任务（普通任务里派出去的独立任务收在谁名下）。不是 parentId：那是团队执行者。
   // 随列表下发；建任务时可显式指定（用户从回复框派出去），不给就按创建来源认（server/src/task-dispatch.ts）。
   dispatchedBy?: string | null;
+  // 派它的是一个 Bot（dispatchedBy 指向 Bot 的对话）时，来源怎么显示（docs/bots.md §8）。
+  dispatchedByBot?: import("./bot.ts").BotSource;
   // 这一条名下全部停着（「派出的任务」格头按了「全部停下」的时刻）；null = 没停。名下的任务被谁按住，
   // 前端顺着 dispatchedBy 往上找第一条带它的（web/src/lib/dispatchHold.ts）。
   dispatchHoldAt?: string | null;

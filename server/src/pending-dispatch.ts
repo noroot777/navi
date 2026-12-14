@@ -10,6 +10,7 @@ import { monitorWakeCheckpoint } from "./monitor-session.js";
 import { noteDeliveryTiming } from "./pending-delivery-timing.js";
 import type { scheduledMessages } from "./db/schema.js";
 import type { QueueSeat } from "./queue-seat.js";
+import { noteBotScheduleRuns } from "./bot/ledger-hooks.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
 type Checkpoint = NonNullable<Awaited<ReturnType<typeof monitorWakeCheckpoint>>>;
@@ -49,6 +50,7 @@ export async function dispatchPendingMessage(
     label: `任务 ${message.taskId} 的待发送消息`,
     onAccepted: async () => {
       await markSent(claimed);
+      noteBotScheduleRuns(claimed);
       noteDeliveryTiming(message.taskId, { ...context.spans, idleAt, at: Date.now() });
     },
     onReturn: async (why) => { await retry(why); },

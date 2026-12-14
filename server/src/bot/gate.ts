@@ -1,43 +1,95 @@
 // Bot 的写闸（docs/bots.md §1：对项目只读；验收、合并、推送永远是用户的）。
 //
 // 文件系统那一层由执行器沙箱管（executors/write-confine.ts），这里管的是另一条路：Bot 的回合凭证经 Navi MCP
-// 打 HTTP。读一律放行（能读到什么由可见性裁，auth/visibility.ts）；写只认**它自己那条对话**上、回合本身要用的
-// 几件事（交卷、留检查点、提问、撤自己的定时消息），外加 CLI 钩子的回调。别的任务、项目、分组、队列一律 403 ——
-// 它要改东西得派任务（派活工具由后续任务按同一道闸放开）。
+// 打 HTTP。读一律放行（能读到什么由可见性裁，auth/visibility.ts）；写只认下面这几件，别的任务、项目、分组、
+// 队列一律 403：
+//   · 它自己那条对话上、回合本身要用的（交卷、留检查点、提问、撤自己的定时消息），外加 CLI 钩子的回调；
+//   · Bot 专用的接口（/api/bot-turn/…：派活、查账本，bot/turn-routes.ts 自己认身份）；
+//   · 它**自己派出去的**任务上的两件（§4）：答提问（代答、或转达用户的答复），把失败的重派一次（同一条最多一次）。
+//     这两件成功了顺手记账（bot/ledger.ts）—— 记在这里而不是路由里，是因为只有这一处知道「这是 Bot 替用户做的」。
 // 哨兵和托管服务不在名单里：那是 Navi 代跑的进程，不在沙箱里（创建层另有一道，bot/registry.ts BOT_SPAWN_REFUSAL）。
 //
 // 用白名单而不是黑名单：普通任务的 MCP 工具（验收、改派、动队列、改任务）对 Bot 全都是越权，
 // 黑名单会在下一个新工具上漏掉。
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
+import { eq } from "drizzle-orm";
 import { actorOf } from "../auth/context.js";
 import { resourceProjectOf } from "../auth/resource-gate.js";
-import { botOfActor } from "./registry.js";
+import { db } from "../db/index.js";
+import { tasks } from "../db/schema.js";
+import { botOfActor, type BotRow } from "./registry.js";
+import { noteBotLedger, releaseRetry, reserveRetry } from "./ledger.js";
 
 /** 自己那条对话上允许的写（`/api/tasks/<自己>/<这一段>…`）。 */
 const OWN_TASK_ACTIONS = new Set(["complete", "pause", "ask"]);
 /** 挂在任务下面、按自己项目认的全局 id 集合：自己托盘里的消息。 */
 const OWN_RESOURCE_KINDS = new Set(["scheduled-messages"]);
+/** Bot 专用接口的前缀（bot/turn-routes.ts）。 */
+export const BOT_TURN_PREFIX = "/api/bot-turn/";
 
-export const BOT_READ_ONLY = "Bot 对项目只读：只能读可见项目的任务与会话，不能改任务、验收、合并或推送。要改东西请在目标项目里派一条任务。";
+export const BOT_READ_ONLY = "Bot 对项目只读：只能读可见项目的任务与会话，不能改任务、验收、合并或推送。要改东西请用 dispatch_task 在目标项目里派一条任务。";
+export const BOT_RETRY_ONCE = "这条任务已经重派过一次，不能再重派了：把失败原因告诉用户，由用户决定怎么办。";
+export const BOT_RETRY_FAILED_ONLY = "只能重派失败了的任务。";
+
+type Decision =
+  | { allow: true; after?: (ok: boolean) => Promise<void> | void }
+  | { allow: false; status: 403 | 409; error: string };
+
+const DENY: Decision = { allow: false, status: 403, error: BOT_READ_ONLY };
 
 export function botWriteGate(): MiddlewareHandler {
   return async (c, next) => {
     if (c.req.method === "GET" || c.req.method === "HEAD" || c.req.method === "OPTIONS") return next();
     const bot = await botOfActor(actorOf(c));
     if (!bot) return next();
-    if (await botMayWrite(c.req.path, bot)) return next();
-    return c.json({ error: BOT_READ_ONLY }, 403);
+    const decision = await botWrite(c, bot);
+    if (!decision.allow) return c.json({ error: decision.error }, decision.status);
+    try {
+      await next();
+    } finally {
+      await decision.after?.(c.res.status < 300);
+    }
   };
 }
 
-async function botMayWrite(path: string, bot: { taskId: string; projectId: string }): Promise<boolean> {
+async function botWrite(c: Context, bot: BotRow): Promise<Decision> {
+  const path = c.req.path;
   // CLI 钩子（内置 Monitor 改道）带着回合凭证回调，属于回合本身。
-  if (path.startsWith("/api/hooks/")) return true;
+  if (path.startsWith("/api/hooks/")) return { allow: true };
+  if (path.startsWith(BOT_TURN_PREFIX)) return { allow: true };
   const resource = await resourceProjectOf(path);
-  if (!resource) return false;
-  if (resource.kind === "tasks") {
-    const action = path.replace(/^\/api\/?/, "").split("/").filter(Boolean)[2];
-    return resource.ident === bot.taskId && !!action && OWN_TASK_ACTIONS.has(action);
-  }
-  return OWN_RESOURCE_KINDS.has(resource.kind) && resource.projectId === bot.projectId;
+  if (!resource) return DENY;
+  if (resource.kind !== "tasks") return OWN_RESOURCE_KINDS.has(resource.kind) && resource.projectId === bot.projectId ? { allow: true } : DENY;
+  const action = path.replace(/^\/api\/?/, "").split("/").filter(Boolean)[2];
+  if (resource.ident === bot.taskId) return action && OWN_TASK_ACTIONS.has(action) ? { allow: true } : DENY;
+  if (action !== "answer" && action !== "run") return DENY;
+  const task = (await db.select().from(tasks).where(eq(tasks.id, resource.ident))).at(0);
+  if (!task || task.dispatchedBy !== bot.taskId) return DENY;
+  return action === "answer" ? answerDecision(c, bot, task) : retryDecision(bot, task);
+}
+
+/** 答自己派的任务的提问：照常走 /answer（状态、身份、提问是否还在都由它判），成功了记一笔。 */
+async function answerDecision(c: Context, bot: BotRow, task: typeof tasks.$inferSelect): Promise<Decision> {
+  const body = await c.req.json<{ answer?: unknown; answers?: unknown }>().catch(() => null);
+  const answer = typeof body?.answer === "string" ? body.answer : JSON.stringify(body?.answers ?? "");
+  return {
+    allow: true,
+    after: (ok) => {
+      if (!ok) return;
+      noteBotLedger({
+        botId: bot.id, kind: "answered", taskId: task.id, projectId: task.projectId,
+        summary: `答复「${task.title || task.id}」的提问「${task.question ?? ""}」：${answer}`,
+      });
+    },
+  };
+}
+
+/** 重派失败了的任务：先占「重派过一次」那一行（同一条只占得到一次），接口没成功就撤掉。 */
+async function retryDecision(bot: BotRow, task: typeof tasks.$inferSelect): Promise<Decision> {
+  if (task.status !== "failed") return { allow: false, status: 409, error: BOT_RETRY_FAILED_ONLY };
+  const reserved = await reserveRetry({
+    botId: bot.id, taskId: task.id, projectId: task.projectId, summary: `重派了失败的「${task.title || task.id}」`,
+  });
+  if (!reserved) return { allow: false, status: 409, error: BOT_RETRY_ONCE };
+  return { allow: true, after: async (ok) => { if (!ok) await releaseRetry(reserved); } };
 }

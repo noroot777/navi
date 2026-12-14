@@ -75,6 +75,7 @@ import { directoryPickerSupport, mountDirectoryPickerRoutes } from "./dir-picker
 import { mountProjectCloneRoutes } from "./project-clone.js";
 import { mountProjectRoutes } from "./project-routes.js";
 import { mountBotRoutes } from "./bot/routes.js";
+import { mountBotTurnRoutes } from "./bot/turn-routes.js";
 import { mountProjectOrderRoutes, saveProjectOrder } from "./project-order.js";
 import { mountFsBrowseRoutes } from "./fs-browse.js";
 import { mountUploadRoutes } from "./upload-routes.js";
@@ -105,6 +106,7 @@ mountDirectoryPickerRoutes(api);
 mountFsBrowseRoutes(api);
 mountProjectRoutes(api);
 mountBotRoutes(api);
+mountBotTurnRoutes(api);
 mountProjectOrderRoutes(api);
 mountProjectCloneRoutes(api);
 mountUploadRoutes(api);

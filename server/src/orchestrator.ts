@@ -55,7 +55,7 @@ import { resolvePlanTurn } from "./plan-turn.js";
 import { prepareContinuationEntry } from "./task-continuation-entry.js";
 import { taskStartStatus } from "./task-start-status.js";
 import { invitedTaskBrief } from "./invited-task-brief.js";
-import { botConversation, botTurnFrame } from "./bot/turn.js";
+import { botConversation, botTurnFrame, noteBotTurnTarget, splitBotMention } from "./bot/turn.js";
 import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
@@ -124,6 +124,9 @@ export async function continueTask(
     }
     return false;
   };
+  // Bot 的对话上 @ 的执行器给派出去的活，不换 Bot 自己（bot/turn.ts ④）。
+  const botMention = await splitBotMention(taskId, opts);
+  opts = botMention.opts;
   const { head, nativeCommand, slash, goalExecution, inputExecution, options, retired } = await withTurnPreflight(taskId, opts.turnHeld, async () => {
     const prepared = await prepareContinuationEntry(taskId, userText, opts);
     // **原生命令不退休任何审查轮**。退休要拦的是「新方向来了,旧轮次不许回来把它改回去」
@@ -194,6 +197,7 @@ export async function continueTask(
 
     const agent = opts.agent ?? (task.agentType as AgentType) ?? "claude";
     const bot = await botConversation(task.id);
+    if (bot) await noteBotTurnTarget(bot, botMention.mention);
     // 对话框里 @ 出来的那一步是**显式选择**（智能体 + 执行器 + 模型 + 思考强度），这一回合
     // 整套按它跑；没 @ 就沿用任务自己的常设配置。三个字段必须同进同出：思考强度的档位表
     // 是跟着 CLI 走的，只要换了智能体，任务自带的强度就属于另一张表，不能漏过来。

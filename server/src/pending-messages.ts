@@ -53,6 +53,7 @@ import { appendTaskTimeline, alertLine } from "./task-timeline.js";
 import { bindUploadsToTask } from "./uploads.js";
 import { dispatchPendingMessage } from "./pending-dispatch.js";
 import { pendingMessageOrder } from "./pending-monitor-batch.js";
+import { loadBotIndex } from "./bot/registry.js";
 import { hasPendingDeliveryRecovery } from "./pending-delivery-recovery.js";
 import { insertAfterMessage, withAfterGates, type AfterGate } from "./pending-after.js";
 import { forgetDeliveryCrossing } from "./delivery-crossing.js";
@@ -397,6 +398,7 @@ async function scanPendingMessages(taskId?: string): Promise<void> {
     .select()
     .from(scheduledMessages)
     .where(and(eq(scheduledMessages.status, "pending"), isNull(scheduledMessages.deliveringSince)));
+  await loadBotIndex(); // 排序要同步认 Bot 的对话（用户的话排在系统唤醒前面）
   const pending = (await withAfterGates(taskId ? all.filter((m) => m.taskId === taskId) : all))
     .sort(pendingMessageOrder);
   const owed = await endOwedOrigins(taskId);

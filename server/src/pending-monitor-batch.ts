@@ -7,16 +7,26 @@ import { beginDelivery } from "./pending-messages.js";
 import { hasPendingDeliveryRecovery } from "./pending-delivery-recovery.js";
 import { preparePendingCheckpointStart } from "./pending-checkpoint-recovery.js";
 import { retryBlocked } from "./pending-redelivery.js";
-import { isDueForDelivery } from "./pending-verdict.js";
+import { botAutoWake, isDueForDelivery } from "./pending-verdict.js";
+import { botOfTaskNow } from "./bot/registry.js";
 import { mintLeaseStamp } from "./delivery-fence.js";
 import { endNotOwed, endOwedOrigins, finishingNow } from "./monitor-end-owed.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
 
+/**
+ * 送的先后。Bot 的对话上用户自己说的话排在系统唤醒（任务回报、定时）前面（docs/bots.md §2）：一个回合只送一条，
+ * 先送谁就是谁先被回答。别的任务照旧按时间。
+ */
 export function pendingMessageOrder(first: Row, second: Row): number {
-  return first.sendAt.localeCompare(second.sendAt)
+  return wakeRank(first) - wakeRank(second)
+    || first.sendAt.localeCompare(second.sendAt)
     || first.createdAt.localeCompare(second.createdAt)
     || first.id.localeCompare(second.id);
+}
+
+function wakeRank(message: Row): number {
+  return botAutoWake(message) && botOfTaskNow(message.taskId) ? 1 : 0;
 }
 
 function batchTarget(message: Row): string | null {

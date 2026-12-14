@@ -65,3 +65,57 @@ export function parseBotAvatar(value: unknown): BotAvatar | null {
   }
   return null;
 }
+
+/**
+ * 派出的任务回来叫醒 Bot 的那条待发送消息的来源标记（docs/bots.md §4）。它是系统唤醒：Bot 暂停时等着，
+ * 用户自己说的话排在它前面（server/src/pending-verdict.ts `botAutoWake`、pending-monitor-batch.ts 的排序）。
+ */
+export const BOT_WAKE_ORIGIN = "bot-wake";
+
+/**
+ * Bot 的账本（docs/bots.md §6）：Navi 按事件自动记，不靠模型写。
+ *  dispatched 派了一条任务 · done / failed / question 派出的任务完成、失败、提问 ·
+ *  answered 替那条任务答了提问（代答，或转达用户在 Bot 对话里给的答复）· retried 把失败的任务重派了一次 ·
+ *  memory_added / memory_updated / memory_deleted 记忆增改删 · schedule_ran 定时到点送进了对话
+ */
+export const BOT_LEDGER_KINDS = [
+  "dispatched", "done", "failed", "question", "answered", "retried",
+  "memory_added", "memory_updated", "memory_deleted", "schedule_ran",
+] as const;
+export type BotLedgerKind = typeof BOT_LEDGER_KINDS[number];
+
+export interface BotLedgerEntry {
+  id: string;
+  botId: string;
+  kind: BotLedgerKind;
+  /** 本机时区的日期 YYYY-MM-DD，「按天查」认的就是它。 */
+  day: string;
+  at: string;
+  /** 关于哪条任务（派出去的那条）；记忆、定时没有。 */
+  taskId: string | null;
+  projectId: string | null;
+  /** 一句话：派的是什么、答了什么、记了什么。 */
+  summary: string;
+}
+
+/** 任务是哪个 Bot 派的（tasks.dispatched_by 指向 Bot 的对话）。Bot 删了就没有这一项，界面据此灰显来源。 */
+export interface BotSource {
+  botId: string;
+  name: string;
+  avatar: BotAvatar;
+  /** 多人模式下主人的名字；自用模式 null。 */
+  ownerName: string | null;
+  /** 「某某的 Bot · 名字」（多人）/「Bot · 名字」（自用）。 */
+  label: string;
+}
+
+/** 前端按天列 Bot 派过的任务（GET /bots/:id/dispatched）。 */
+export interface BotDispatchedDay<T> {
+  day: string;
+  tasks: T[];
+}
+
+/** YYYY-MM-DD 的形状校验。 */
+export function isLedgerDay(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+}

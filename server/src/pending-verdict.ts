@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import type { AgentType } from "@navi/shared";
 import { isGoalExecution, isGoalRecovery, parseCliCommand } from "@navi/shared/cli-commands";
 import { monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
+import { BOT_WAKE_ORIGIN } from "@navi/shared/bot";
 import { monitorEventSource, monitorWakeGate, type MonitorSourceState } from "./monitor-session.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -80,11 +81,12 @@ export type DeliveryVerdict =
 // 排队消息唯一的例外是哨兵输出那一批的合并窗口:**放在这里**,每个领取入口(扫描、批次领取、
 // 投递判定)问的都是这一句,哪个触发源先到都绕不过它。
 /**
- * 这条消息投递出去算不算「自动唤醒」(Bot 暂停要停的那种,docs/bots.md §7):定时的、等别的任务完成的、哨兵结果。
- * 用户忙时排着的那句(queued)是他自己在对话里说话,照常送。
+ * 这条消息投递出去算不算「自动唤醒」(Bot 暂停要停的那种,docs/bots.md §7):定时的、等别的任务完成的、哨兵结果、
+ * 派出的任务回报(bot/wake.ts)。用户忙时排着的那句(queued)是他自己在对话里说话,照常送,而且排在自动唤醒前面
+ * (pending-monitor-batch.ts `pendingMessageOrder`)。
  */
 export function botAutoWake(message: { mode: string; origin?: string | null }): boolean {
-  return message.mode !== "queued" || monitorIdFromOrigin(message.origin) !== null;
+  return message.mode !== "queued" || monitorIdFromOrigin(message.origin) !== null || message.origin === BOT_WAKE_ORIGIN;
 }
 
 export function isDueForDelivery(message: DeliveryMessageView, at: Date): boolean {
