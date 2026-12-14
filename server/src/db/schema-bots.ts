@@ -115,7 +115,8 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
 // 路上 —— 那条路只在「此刻还要人管」时才说话，用户先一步验收、归档、重跑了，提醒可以省，账不能省；也不挂在某一个
 // 写状态的函数上：写 tasks.status / question 的地方不止一处，触发器一处都漏不掉。时刻、日期都取落库那一刻。
 //   done      done_seq 加一（只有真完成才加，status.ts）
-//   failed    落成 failed；续聊之后放回原来那次失败（follow_up_from = failed）不是新的失败
+//   failed    有了新的一次失败（tasks.failed_at 记下新身份，db/schema-task-failure.ts）；续聊、旁路回合之后放回原来那次
+//             失败不是新的失败 —— 跟系统通知、重派核对认同一个身份
 //   question  挂上一个新的提问（自己问的、审查者问的、工作流问的都是同一列）；多题、候选变了也算新的一问
 //   reviewed  工作区审查链落下最终结论（同 free-review-outcome.ts reviewChainVerdict）
 //   schedule_ran  定时消息送进了 Bot 的对话：写 sent 的那一笔（扫描投递、让位交接、引导，哪个入口送的都一样；
@@ -127,18 +128,24 @@ const LEDGER_TRIGGERS = `
   DROP TRIGGER IF EXISTS bot_ledger_task_outcome;
   DROP TRIGGER IF EXISTS bot_ledger_review_verdict;
   DROP TRIGGER IF EXISTS bot_ledger_schedule_ran;
+  DROP TRIGGER IF EXISTS bot_ledger_task_failed;
   CREATE TRIGGER bot_ledger_task_outcome AFTER UPDATE OF status, done_seq, question, question_options, question_items ON tasks
   WHEN NEW.dispatched_by IS NOT NULL BEGIN
     INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
       SELECT ${LEDGER_ROW}, NEW.id, NEW.project_id, '「' || COALESCE(NULLIF(NEW.title, ''), NEW.id) || '」' || e.what
       FROM bots AS b, (
         SELECT 'done' AS kind, '完成' AS what WHERE NEW.done_seq > OLD.done_seq
-        UNION ALL SELECT 'failed', '失败'
-          WHERE NEW.status = 'failed' AND OLD.status <> 'failed' AND OLD.follow_up_from IS NOT 'failed'
         UNION ALL SELECT 'question', '提问：' || substr(NEW.question, 1, 300)
           WHERE NEW.question IS NOT NULL AND (NEW.question IS NOT OLD.question
             OR NEW.question_options IS NOT OLD.question_options OR NEW.question_items IS NOT OLD.question_items)
       ) AS e
+      WHERE b.task_id = NEW.dispatched_by;
+  END;
+  CREATE TRIGGER bot_ledger_task_failed AFTER UPDATE OF failed_at ON tasks
+  WHEN NEW.dispatched_by IS NOT NULL AND NEW.status = 'failed' AND NEW.failed_at IS NOT NULL AND OLD.failed_at IS NULL BEGIN
+    INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
+      SELECT ${LEDGER_ROW}, NEW.id, NEW.project_id, '「' || COALESCE(NULLIF(NEW.title, ''), NEW.id) || '」失败'
+      FROM bots AS b, (SELECT 'failed' AS kind) AS e
       WHERE b.task_id = NEW.dispatched_by;
   END;
   CREATE TRIGGER bot_ledger_review_verdict AFTER UPDATE OF status, current_round ON free_review_runs

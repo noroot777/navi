@@ -17,10 +17,10 @@
 // **送的那一刻再核一遍每件事**：每件回报记着它在系统通知账上的身份（`种类:值`），按同一套判据（system-notify-facts.ts）
 // 重算，分三种（`fateOf`）：
 //   可送    此刻正该说这件事（审查结论是已经落下的事，只要还是那条结论就照送）；
-//   暂缓    还是那一回，只是此刻不该说 —— 已完成的任务上续聊在跑、托盘里有话要先送进去，遮住了那一问 / 那次失败 /
-//           那版成果；遮的东西过去了它又是那一回。不送也不作废，留着等（对账见到它又该说时催一把，`owedBotWake`）；
+//   暂缓    还是那一回，只是此刻不该说 —— 已完成 / 失败的任务上续聊或旁路回合在跑、托盘里有话要先送进去，遮住了
+//           那一问 / 那次失败 / 那版成果；遮的东西过去了它又是那一回。不送也不作废，留着等（对账见到它又该说时催一把，`owedBotWake`）；
 //   作废    明确过去了：答掉了 / 换了一问、重跑了、有了新的一版或新一轮验证、验收了、删了 / 归档了 / 接力出去了、
-//           项目 Bot 看不见了。判据都是一去不回的身份（问的代次、失败的结束时刻、完成次数、审查链 id），读到一次
+//           项目 Bot 看不见了。判据都是一去不回的身份（问的代次、失败的身份 failed_at、完成次数、审查链 id），读到一次
 //           「不是那一回」就永远不是，所以一次读就能作废，不用跟视图对齐代次。
 // 一批里有可送的就送那几件，暂缓的挪到下一条还没送的回报消息上（`carryDeferred`），不跟着这一条一起 sent 掉；一件可送
 // 的都没有：有暂缓的就等（pending-delivery-facts.ts），全作废了才取消。
@@ -83,7 +83,7 @@ function lineOf(view: TaskView, said: Said, target: BotWakeTarget): string {
     case "accept": return `· 完成：${ref}，${said.body}。`;
     case "verify_failed": return `· 完成了但验证没过：${ref}。`;
     case "failed": return `· 失败：${ref}。${target.retried ? "这条已经重派过一次，不能再重派。"
-      : `重派时原样带上 expectedFailure: ${failureVersionOf(view.task)}`}`;
+      : turn?.kind === "failed" ? `重派时原样带上 expectedFailure: ${turn.generation.replace(/^f:/, "")}` : ""}`;
     case "question": return turn?.kind === "question" ? `· 提问：${ref}\n${turn.items.map((item, at) => {
       const options = item.options?.length ? `（候选：${item.options.join(" / ")}）` : "";
       return `  ${turn.items.length > 1 ? `${at + 1}. ` : "问："}${item.question}${options}`;
@@ -187,7 +187,9 @@ function fateOf(item: Item, live: Live | undefined): Fate {
   if (!live || !row || !item.identity || live.view === null || row.archived || live.view?.task.handoff?.direction === "out") return "expired";
   // 一去不回的身份先核：不是那一回就作废，不看视图（问题被托盘里要先送的话遮住时视图里没有它，但它还是那一问）。
   if (item.kind === "question" && (!row.question || item.identity !== `turn:question:${live.occurrence}`)) return "expired";
-  if (item.kind === "failed" && (row.status !== "failed" || item.identity !== `turn:failed:f:${failureVersionOf(row)}`)) return "expired";
+  // 失败：身份换了（重跑掉了、又失败了一次）作废；还是那一次、此刻在上面续聊 / 跑旁路回合（放回的还是它）算被遮住。
+  if (item.kind === "failed" && (item.identity !== `turn:failed:f:${failureVersionOf(row)}`
+    || (row.status !== "failed" && row.followUpFrom !== "failed" && row.followUpHeldFrom !== "failed"))) return "expired";
   if ((item.kind === "accept" || item.kind === "verify_failed") && isAcceptedStage(row.stage as TaskStage | null)) return "expired";
   // 看不清现状的照送 —— 能动手的那两件提交时还会再核一遍。
   if (live.view === undefined) return "deliver";

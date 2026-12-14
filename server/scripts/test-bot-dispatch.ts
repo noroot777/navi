@@ -9,7 +9,7 @@
 //      暂停任务上的审查结论各叫一次，进对话的待发送托盘；并发回来的并成一条，正在送的不碰，存量多条只往最早那条加；
 //      不是 Bot 派的不叫；用户先验收了不叫。账本在事情落库时由库自己记（不等叫醒、用户手快也照记、不记第二遍）。
 //      送的时候按每件事的身份核一遍：已经不是那一回的（旧问题被答掉又问了新的、验收了）作废不送；还是那一回、此刻
-//      被遮住的（已完成的任务上续聊在跑）暂缓 —— 不取消，恢复了照送（对账催一把）；一批里有可送的照送，暂缓的
+//      被遮住的（已完成 / 失败的任务上续聊在跑；失败的身份不随续聊刷新的结束时刻变）暂缓 —— 不取消，恢复了照送（对账催一把）；一批里有可送的照送，暂缓的
 //      挪到下一条，不跟着 sent 掉；失败那一件写明重派要带的失败身份；
 //      消息正文只有占位，托盘读接口读不到项目内容；送的时候按这一轮的可见项目展开、全看不见就取消；看不见的项目上
 //      的事不叫；旧写法的回报不送不加、开机作废；用户的话排在前面；暂停时等着；
@@ -436,6 +436,43 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
   assert.equal((await wakes()).some((row) => row.id === carried.messageId && row.status === "pending"), true);
   assert.equal((await db.select().from(botWakeItems).where(eq(botWakeItems.messageId, own.id))).length, 0);
   assert.doesNotMatch(await shown((await wakes()).find((row) => row.id === carried.messageId)!), /完成：「续聊」/, "验收了就作废");
+
+  // 失败任务上续聊、再停掉放回原来那次失败：失败的身份不随续聊变（结束时刻刷新了也不变），回报暂缓、放回后照送，
+  // 不重排、账不记第二遍；真重跑掉才作废，再失败是新的一次。
+  const sick = String((await dispatch({ projectId: "p-a", title: "失败续聊", body: "修个脚本。" })).body.id);
+  const T1 = "2026-02-01T00:00:01.000Z";
+  const openNow = (await wakes()).filter((row) => row.status === "pending").map((row) => row.id);
+  await db.update(scheduledMessages).set({ deliveringSince: at }).where(inArray(scheduledMessages.id, openNow));
+  await db.update(tasks).set({ status: "failed", endedAt: T1 }).where(eq(tasks.id, sick));
+  await settle(sick);
+  await db.update(scheduledMessages).set({ deliveringSince: null }).where(inArray(scheduledMessages.id, openNow));
+  const failItem = (await items()).find((row) => row.taskId === sick)!;
+  assert.equal(failItem.identity, `turn:failed:f:${T1}`);
+  const failWake = (await wakes()).find((row) => row.id === failItem.messageId)!;
+  await db.update(tasks).set({ status: "running", followUpFrom: "failed", endedAt: null }).where(eq(tasks.id, sick));
+  assert.equal((await taskRow(sick)).failedAt, T1, "续聊开跑不换失败的身份");
+  assert.equal(await botWakeFate(failWake), "defer", "续聊期间暂缓");
+  await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
+  assert.equal((await deliveryVerdictOf(failWake, await taskRow(bot.taskId), new Date())).verdict.action, "wait", "不取消");
+  await db.update(tasks).set({ status: "running", activeTurnToken: TOKEN }).where(eq(tasks.id, bot.taskId));
+  await settle(sick);
+  // 停掉续聊：放回 failed，结束时刻是新的。
+  await db.update(tasks).set({ status: "failed", followUpFrom: null, endedAt: "2026-02-01T00:00:09.000Z" }).where(eq(tasks.id, sick));
+  assert.equal((await taskRow(sick)).failedAt, T1, "放回的还是原来那次失败");
+  await settle(sick);
+  assert.equal((await items()).filter((row) => row.taskId === sick).length, 1, "不重排");
+  assert.equal(await botWakeFate(failWake), "deliver", "放回原来的失败：照送");
+  assert.match(await shown(failWake), new RegExp(`失败：「失败续聊」.*expectedFailure: ${T1}`));
+  assert.deepEqual(await ledgerOf(sick), ["dispatched", "failed"], "账不记第二遍");
+  // 真重跑：原来那次失败作废；再失败是新的一次（新身份、新回报、新的一笔账）。
+  await db.update(tasks).set({ status: "running", endedAt: null }).where(eq(tasks.id, sick));
+  assert.equal((await taskRow(sick)).failedAt, null, "重跑掉了");
+  assert.equal(await botWakeFate(failWake), "expired");
+  const T3 = "2026-02-01T00:00:20.000Z";
+  await db.update(tasks).set({ status: "failed", endedAt: T3 }).where(eq(tasks.id, sick));
+  await settle(sick);
+  assert.ok((await items()).some((row) => row.taskId === sick && row.identity === `turn:failed:f:${T3}`), "新的一次失败照报");
+  assert.deepEqual(await ledgerOf(sick), ["dispatched", "failed", "failed"]);
 }
 
 // ── ④ 写闸 ───────────────────────────────────────────────────────────────
@@ -465,7 +502,8 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
   assert.equal(bareRun.status, 409, bareRun.text);
   assert.equal(bareRun.body.error, BOT_RETRY_NEEDS_FAILURE, "重派要带失败身份");
   // 用户先重跑、又因为别的事失败了一次：凭上一次失败的重派起不了，也不占「重派过」。
-  await db.update(tasks).set({ endedAt: F2 }).where(eq(tasks.id, failing.id));
+  await db.update(tasks).set({ status: "running", endedAt: null }).where(eq(tasks.id, failing.id));
+  await db.update(tasks).set({ status: "failed", endedAt: F2 }).where(eq(tasks.id, failing.id));
   const staleRun = await call(`/api/tasks/${failing.id}/run`, "POST", AS_BOT, { expectedFailure: F1 });
   assert.equal(staleRun.status, 409, staleRun.text);
   assert.equal(staleRun.body.error, BOT_RETRY_STALE);

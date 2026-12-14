@@ -361,6 +361,9 @@ export const tasks = sqliteTable("tasks", {
   // 团队调度台：名下共享执行者落过几次真完成（成员的 done_seq 加一的同一笔里跟着加一，status.ts）。只增不减：
   // 成员删掉、新加、换工作区都不动它 —— 团队「这一版成果」的代次靠它，不靠此刻的成员名单（系统通知）。
   teamDoneSeq: integer("team_done_seq").notNull().default(0),
+  // 这一次失败的身份：真跑失败了的那一刻（结束时刻）。续聊、旁路回合放回原来那次失败时不变（db/schema-task-failure.ts
+  // 的触发器维护，写法和理由在那里）。读它走 task-result-version.ts `failureVersionOf`。
+  failedAt: text("failed_at"),
   // 这一轮是 CLI 原生命令（`/compact`）：整条消息由 CLI 本地执行，不进模型 —— 既不是
   // 任务的执行，也不是一轮验证。结算钩子（派验证 / 收验证轮 / 推工作流）必须整段跳过，
   // 否则「压一下上下文」会被记成一轮验证跑完，还白吃一轮配额。开跑时写，结算后清空；
