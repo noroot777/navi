@@ -60,6 +60,11 @@ export function noteBotCreated(row: BotRow): void {
   snapshot?.byId.set(row.id, row);
 }
 
+/** 让同步快照就绪（只会读一次库）。按同步判据排序之前先等它（pending-monitor-batch.ts `pendingMessageOrder`）。 */
+export async function loadBotIndex(): Promise<void> {
+  await load();
+}
+
 /** 同步版：快照里有就给。调用方先 await 过任何一个异步查询（快照就绪）再用。 */
 export function botOfTaskNow(taskId: string): BotRow | null {
   return snapshot?.byTask.get(taskId) ?? null;

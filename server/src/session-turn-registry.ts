@@ -300,3 +300,8 @@ export function activeTurnStarts(sessionId: string): ReadonlySet<string> {
 }
 
 const EMPTY_STARTS: ReadonlySet<string> = new Set<string>();
+
+/** 此刻在跑的全部回合身份（会话 + 起点）：给按身份认「还在写」、又不是从某一条会话出发的读端（retro/units.ts）。 */
+export function activeTurnIdentities(): { sessionId: string; startedAt: string }[] {
+  return [...activeTurns].flatMap(([sessionId, { starts }]) => [...starts].map((startedAt) => ({ sessionId, startedAt })));
+}

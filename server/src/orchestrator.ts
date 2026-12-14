@@ -51,11 +51,11 @@ import { turnReviewReminder } from "./turn-review-reminder.js";
 import { withSkillInvocation } from "./skills.js";
 import { nativeSteerBinding } from "./native-steer-binding.js";
 import { prepareCliInvocation, readCliState } from "./task-cli-state.js";
-import { resolvePlanTurn } from "./plan-turn.js";
+import { resolvePlanTurn, restorePlanningStart } from "./plan-turn.js";
 import { prepareContinuationEntry } from "./task-continuation-entry.js";
 import { taskStartStatus } from "./task-start-status.js";
 import { invitedTaskBrief } from "./invited-task-brief.js";
-import { botConversation, botTurnFrame } from "./bot/turn.js";
+import { botConversation, botTurnFrame, splitBotMention } from "./bot/turn.js";
 import { prepareBotTurn } from "./bot/context-turn.js";
 import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
@@ -71,6 +71,7 @@ import {
 // 「登记的基线被换掉了」这句话：说不说、怎么说、失败那条路怎么补，全在这一份里。
 import { baseFallbackNote } from "./base-fallback-notice.js";
 import { launchFields } from "./usage.js";
+import { failureAttemptStart } from "./task-result-version.js";
 
 // 这一回合的**调用契约**(连 ResumeReason 一起)住在 task-continue-options.ts；这里原样
 // 再导出，调用方（task-resume、runs 那几处）不用跟着改导入路径。
@@ -125,6 +126,9 @@ export async function continueTask(
     }
     return false;
   };
+  // Bot 的对话上 @ 的执行器给派出去的活，不换 Bot 自己（bot/turn.ts ④）。
+  const botMention = await splitBotMention(taskId, opts);
+  opts = botMention.opts;
   const { head, nativeCommand, slash, goalExecution, inputExecution, options, retired } = await withTurnPreflight(taskId, opts.turnHeld, async () => {
     const prepared = await prepareContinuationEntry(taskId, userText, opts);
     // **原生命令不退休任何审查轮**。退休要拦的是「新方向来了,旧轮次不许回来把它改回去」
@@ -240,11 +244,13 @@ export async function continueTask(
     // reattach 接着消费同一条流),内存标记会丢,而丢了就等于「压缩被算成一轮验证跑完」。
     const turnToken = id();
     const directionToken = id();
+    // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（bot/turn-target.ts），在它被送出去之前。
+    await botMention.note(directionToken);
     reviewStart = await db.transaction(async (transaction) => {
       const reviewStart = await beginReviewContinuation(transaction, task, opts.turnSource ?? { role: "single" }, turnToken, directionToken, opts.reviewDelivery);
       await transaction.update(tasks)
         // 方向身份那几列同 task-run.ts:走 `turnDirectionStart`,世代跟着这一次起跑一起前进。
-        .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), updatedAt: now() })
+        .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), ...failureAttemptStart(followUpFrom), updatedAt: now() })
         .where(eq(tasks.id, taskId));
       return reviewStart;
     }, { behavior: "immediate" });
@@ -279,9 +285,7 @@ export async function continueTask(
     if (planning) {
       sideTurn = true;
       if (sessionRole === "single") reclaimTurn(taskId, turn, "side");
-      // 改成旁路回合:起跑那一笔接走的续聊原状态还回去,这次续聊没在这一轮收口。
-      await db.update(tasks).set({ nativeTurn: true, followUpFrom: ["running", "queued"].includes(task.status) ? null : task.status,
-        ...(heldTaken ? { followUpHeldFrom: task.followUpHeldFrom } : {}) }).where(eq(tasks.id, taskId));
+      await restorePlanningStart(task, heldTaken);
     }
     // 真人消息会撤下上一轮没答的提问(task-question-supersede.ts),要等计划模式定完旁路身份再判;
     // 撤只在输入**确认送达**之后(拒收、结果不明都留着那道题),任何出口都由回执那一层兑现。
@@ -369,7 +373,7 @@ export async function continueTask(
     const craft = { freshContext: !cliResume, verifying };
     const sessId = resuming ? prev!.id : id();
     // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts），同时给这条会话行记下回合序号。
-    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken });
+    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible });
     const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
     const prompt = nativeCommand
       ? promptedUserTurnText
@@ -569,7 +573,7 @@ export async function continueTask(
     } else {
       // 你→@agent reply, persisted as a structured turn so a reloaded thread shows
       // the human/backend turn as its own bubble; the matching event keeps every client live.
-      recordUserConversationTurn({ taskId, sessionId: sessId, role: sessionRole, agentType: agent, out, text: shownTurnText, at: turnStart, bySystem: opts.byBackend, monitorWake: opts.monitorWake, eventKey: opts.deliveryKey, answerIds: opts.answerIds, clientKey: opts.clientKey, clientKeys: opts.clientKeys });
+      recordUserConversationTurn({ taskId, sessionId: sessId, role: sessionRole, agentType: agent, out, text: shownTurnText, at: turnStart, bySystem: opts.byBackend, monitorWake: opts.monitorWake, botSchedule: opts.botSchedule, eventKey: opts.deliveryKey, answerIds: opts.answerIds, clientKey: opts.clientKey, clientKeys: opts.clientKeys });
     }
     // 上一回合尚未结算就收到回复时，消息会先排队，真正送达时任务已不再 paused；这条
     // 路径要在落盘后消费旧检查点，避免它继续挡完成与预约派审。若起点本来就是 paused，

@@ -297,10 +297,11 @@ server.registerTool(
     inputSchema: {
       taskId: z.string().describe("提问任务的 id(通知里有)"),
       answer: z.string().min(1).describe("答复内容:直接给结论和理由,它会原样喂给对方续跑"),
+      questionOccurrence: z.string().min(1).optional().describe("答的是哪一次提问:Navi 送来的提问回报里写着就原样带上(Bot 代答必带),那一问已经答掉或又问了新的时答复会被拒,旧答案不会落到新问题上"),
     },
   },
-  async ({ taskId, answer }) => {
-    try { return ok(await call("POST", `/tasks/${taskId}/answer`, { answer })); }
+  async ({ taskId, answer, questionOccurrence }) => {
+    try { return ok(await call("POST", `/tasks/${taskId}/answer`, { answer, ...(questionOccurrence ? { questionOccurrence } : {}) })); }
     catch (e) { return fail(e); }
   },
 );

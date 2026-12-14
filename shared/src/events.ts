@@ -12,6 +12,7 @@ import type { ContextUsage, TokenUsage, UsageAccountingMark } from "./usage.ts";
 import type { ContextBreakdown } from "./context-breakdown.ts";
 import type { NativeWorkEvent } from "./native-work.ts";
 import type { MonitorWakeData } from "./monitor-wake.ts";
+import type { BotScheduleTrigger } from "./bot-schedule.ts";
 import type { TimelineNotice } from "./timeline-notice.ts";
 import type { PairRequestView } from "./multiuser.ts";
 import type { SystemResume } from "./system-resume.ts";
@@ -315,6 +316,8 @@ export type ServerEvent =
       at: string;
       bySystem?: true;
       monitorWake?: MonitorWakeData;
+      /** Bot 的定时送来的一句（同 session-output.ts 的 ConvSeg）。 */
+      botSchedule?: BotScheduleTrigger;
       /** 这一句承载的问答答复（记录 id，同 session-output.ts 的 ConvSeg）。 */
       answerIds?: string[];
       /** 盘上那一行的身份（同 agent.event 的 seq / turnStartedAt）。缺省 = 老服务端。 */

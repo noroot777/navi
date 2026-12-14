@@ -62,6 +62,14 @@
       "types": "./src/bot.ts",
       "default": "./src/bot.ts"
     },
+    "./bot-schedule": {
+      "types": "./src/bot-schedule.ts",
+      "default": "./src/bot-schedule.ts"
+    },
+    "./cron": {
+      "types": "./src/cron.ts",
+      "default": "./src/cron.ts"
+    },
     "./bot-memory": {
       "types": "./src/bot-memory.ts",
       "default": "./src/bot-memory.ts"

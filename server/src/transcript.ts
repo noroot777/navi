@@ -327,7 +327,7 @@ export function writeTurn(
   // （从中断处）」那类真回合起点在盘上长得一模一样，而两者的读法正相反——旁注砸在回合
   // 中间纯属偶然，拿它当回合边界就会把一条回复劈成两半（见 shared/src/events.ts）。
   // clientKey / clientKeys:页面发这一句时给的凭据、合进这一句的待发送消息各自的凭据(见 shared/src/session-output.ts 的 ConvSeg)。
-  turn: { t: "user" | "system"; agent: AgentType; text: string; by?: "system"; level?: "notice"; aside?: true; notice?: import("@navi/shared/timeline-notice").TimelineNotice; eventKey?: string; answerIds?: string[]; monitorWake?: import("@navi/shared/monitor-wake").MonitorWakeData; resume?: import("@navi/shared/system-resume").SystemResume; clientKey?: string; clientKeys?: string[] },
+  turn: { t: "user" | "system"; agent: AgentType; text: string; by?: "system"; level?: "notice"; aside?: true; notice?: import("@navi/shared/timeline-notice").TimelineNotice; eventKey?: string; answerIds?: string[]; monitorWake?: import("@navi/shared/monitor-wake").MonitorWakeData; resume?: import("@navi/shared/system-resume").SystemResume; clientKey?: string; clientKeys?: string[]; botSchedule?: import("@navi/shared/bot-schedule").BotScheduleTrigger },
   at: string,
   // 先领过号的那种(会话轮换旁注,见 transcript-identity.ts 的 reserveRecord)把号带进来;缺省就现领。
   // 返回这一行的身份,实时事件带上同一份。流没绑定(团队调度台、duet)时不带身份、返回 null。

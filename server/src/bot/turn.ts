@@ -8,9 +8,14 @@
 //     瘦身判断在 bot/context-turn.ts。
 //  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑，
 //     不能因为用户在对话里 @ 了别的智能体就绕开只读。
+//  ④ **@ 不换 Bot 自己**：用户这句话里 @ 的执行器是给这句话引出的任务的（docs/bots.md §2），Bot 照旧用自己的执行器回答。
+//     起跑前从这一轮的参数里摘出来（`splitBotMention`），按这一句的方向身份记下（bot/turn-target.ts），派活时凭身份取（bot/dispatch.ts）。
 import type { AgentType } from "@navi/shared";
+import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { WriteConfinement } from "../executors/write-confine.js";
+import type { ContinueTaskOptions } from "../task-continue-options.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botById, botOfTask, type BotRow } from "./registry.js";
+import { dropBotInputTarget, noteBotInputTarget } from "./turn-target.js";
 import { botConfinement } from "./confine.js";
 import { memoryText } from "./memory-prompt.js";
 import { markSeen } from "./memory-store.js";
@@ -40,13 +45,43 @@ export async function botConversation(taskId: string): Promise<BotRow | null> {
 }
 
 /**
+ * Bot 的对话上：把 @ 的执行器从这一轮的参数里摘出来，Bot 用自己的执行器跑。不是 Bot 的对话原样返回。
+ * 系统代写的回合（任务回报、定时）没有「这句话」，派活交给谁回到默认，所以 mention 是 null。
+ * `note`：这一句的方向身份定下来、送出去之前调，按它记下派活交给谁（不是 Bot 的对话什么都不做）。
+ */
+export async function splitBotMention(taskId: string, opts: ContinueTaskOptions): Promise<{
+  opts: ContinueTaskOptions; mention: DispatchRunTarget | null; note: (directionToken: string) => Promise<void>;
+}> {
+  const bot = await botOfTask(taskId);
+  if (!bot) return { opts, mention: null, note: async () => {} };
+  const { agent, executorId, model, reasoningEffort, ...rest } = opts;
+  const mention = agent && !opts.byBackend
+    ? { agentType: agent, executorId: executorId ?? null, model: model ?? null, reasoningEffort: reasoningEffort ?? null }
+    : null;
+  return { opts: rest, mention, note: (directionToken) => noteBotInputTarget(bot, directionToken, mention) };
+}
+
+/**
+ * 用户的话插进了正在跑的那一轮（原生引导，task-steer.ts，不经 continueTask）：送之前按这一句的方向身份记下它派活交给谁
+ * —— 插得进去的都没有 @（换执行器的走不了原生引导），所以是 null。返回撤销：没送进去时只撤这一句自己那一行。
+ * 不是 Bot 的对话给 null。
+ */
+export async function noteBotSteerTarget(taskId: string, directionToken: string): Promise<(() => Promise<void>) | null> {
+  const bot = await botOfTask(taskId);
+  if (!bot) return null;
+  await noteBotInputTarget(bot, directionToken, null);
+  return () => dropBotInputTarget(directionToken);
+}
+
+/**
  * 这一轮的框架。`fresh` = 这一轮没有续上旧的 CLI 会话；`sessionId` = 这一轮落在哪一条会话行（续的那条，或新开的那条）；
  * `turnToken` = 这一轮的回合凭证：记下这一轮的 Bot 知道的是哪一版记忆（memory-store.ts `markSeen`）—— 新起的上下文
  * 整本带着；续上的会话里要么补了新版、要么指纹没变（它手里那份跟现在一字不差），两种都是现在这一版。
+ * `visible` = 送进来的回报按哪份可见项目展开的（读范围用同一份，见 ContinueTaskOptions.botVisible）。
  * 拼的同时给这条会话行分配回合序号（bot/context-store.ts `claimTurnSeq`），所以只能在回合锁里、真要起跑时调。
  * 执行器不是 claude / codex 直接抛（按起跑失败收口）。
  */
-export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string; turnToken: string }): Promise<BotTurnFrame> {
+export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string; turnToken: string; visible?: ReadonlySet<string> }): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
   const current = (await botById(bot.id)) ?? bot;
   const memory = await memoryText(current.id);
@@ -54,7 +89,7 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   const standing = botStanding(current, memory.text);
   const hash = standingHash(standing);
   const seq = await claimTurnSeq(current.id, turn.sessionId);
-  const base = { bot: current, confine: await botConfinement(current), completion: BOT_TURN_NOTE };
+  const base = { bot: current, confine: await botConfinement(current, turn.visible), completion: BOT_TURN_NOTE };
   if (turn.fresh) {
     const [entries, cut] = await Promise.all([readConversation(current.taskId), latestCut(current.id)]);
     return {

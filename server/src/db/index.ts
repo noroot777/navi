@@ -11,6 +11,7 @@ import { ensureHandoffTokenUnique } from "./handoff-token-index.js";
 import { ensureFreeWorkflowSchema } from "./schema-free-workflow.js";
 import { ensureAcceptGateSchema } from "./schema-accept-gate.js";
 import { ensureTaskBackgroundSchema } from "./schema-task-background.js";
+import { ensureTaskFailureSchema } from "./schema-task-failure.js";
 import { ensurePrerequisiteSchema } from "./schema-prerequisites.js";
 import { ensureRegressionChecksSchema } from "./schema-regression-checks.js";
 import { ensureRegressionEvidenceSchema } from "./schema-regression-evidence.js";
@@ -419,6 +420,8 @@ export async function ensureSchema() {
   await ensurePrerequisiteSchema(client);
   await ensureRequestReceiptsSchema(client);
   await ensureRetroSchema(client);
+  // 先于 Bot 的账本触发器：存量失败行补身份那一笔不能被记成一次新的失败。
+  await ensureTaskFailureSchema(client);
   await ensureBotsSchema(client);
   await ensureBotMemorySchema(client);
   // DDL 到此为止。剩下那一半(一次性数据搬运 + 退役字段/表清理)在 `migrations.ts`。

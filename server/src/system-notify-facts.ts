@@ -14,8 +14,8 @@
 //                  也不能只在等验收时才记：先看到的是续聊在跑，之后放回原 done，那不是新的完成（第 2 轮审查 1.1.1 复发）。
 //   verify         验证没过那一版：完成过几次 + 跑完过几轮验证。同一版重新验证又没过也是新的一回。记账时机同 accept。
 //   turn:<种类>    其余几种「下一步」（提问、失败、待裁定、讨论闸口）上次见到的是哪一回，代次同 im/attention.ts。
-//   interrupt      最近一个回合（单飞会话、团队调度台）挂了、任务却没落失败（续聊挂了，原来的结果还在；调度台挂了回到待命）：
-//                  那一回合。落了失败的由 turn:failed 说。
+//   interrupt      最近一个回合（单飞会话、团队调度台）挂了、任务却没落一次新的失败（续聊挂了，原来的结果还在、原来那次失败
+//                  还在；调度台挂了回到待命）：那一回合。落了新失败的由 turn:failed 说。
 //   goal           持续目标这一轮正常退出却没交卷、停下来等人续跑的那一次（tasks.goal_stopped_at，结算那一笔记下）。
 //                  检查点暂停、等哨兵、提问都不是它：那几种有人或者系统会把它叫起来，提问由 turn:question 说。
 //   stop           被停下的那一次：认那个被停的回合自己（session_turns.outcome = stopped；续聊被停、原来的状态放回去，分组暂停，
@@ -56,7 +56,9 @@ export interface Facts {
   /** 最近一条（工作区）审查链落下的最终结论；链还没完 = null。at = 落下的时刻。 */
   review: { identity: string; verdict: "passed" | "failed" | "exhausted"; at: string } | null;
   /** 最近一个回合（单飞会话、团队调度台）。 */
-  lastTurn: { id: string; outcome: string | null; endedAt: string | null } | null;
+  lastTurn: { id: string; outcome: string | null; startedAt: string; endedAt: string | null } | null;
+  /** 这一次失败的身份（tasks.failed_at，db/schema-task-failure.ts）：真跑失败那一刻。 */
+  failedAt: string | null;
   /** 真完成过几次（见文件头 accept）。 */
   completions: string;
   /** 持续目标停住等续跑的那一刻（见文件头 goal）。 */
@@ -71,11 +73,11 @@ export async function factsOf(taskIds: string[]): Promise<Map<string, Facts>> {
   if (!taskIds.length) return out;
   const rows = await db.select({
     id: tasks.id, mode: tasks.mode, parentId: tasks.parentId, doneSeq: tasks.doneSeq, teamDoneSeq: tasks.teamDoneSeq,
-    verifyRounds: tasks.verifyRounds, humanGateId: tasks.humanGateId, goalStoppedAt: tasks.goalStoppedAt,
+    verifyRounds: tasks.verifyRounds, humanGateId: tasks.humanGateId, goalStoppedAt: tasks.goalStoppedAt, failedAt: tasks.failedAt,
   }).from(tasks).where(inArray(tasks.id, taskIds));
   for (const row of rows) {
     const [turn, review, completions] = await Promise.all([
-      db.select({ id: sessionTurns.id, outcome: sessionTurns.outcome, endedAt: sessionTurns.endedAt }).from(sessionTurns)
+      db.select({ id: sessionTurns.id, outcome: sessionTurns.outcome, startedAt: sessionTurns.startedAt, endedAt: sessionTurns.endedAt }).from(sessionTurns)
         .innerJoin(sessions, and(eq(sessions.id, sessionTurns.sessionId), inArray(sessions.role, OWN_ROLES)))
         .where(eq(sessionTurns.taskId, row.id)).orderBy(desc(sessionTurns.startedAt)).limit(1),
       db.select({
@@ -96,6 +98,7 @@ export async function factsOf(taskIds: string[]): Promise<Map<string, Facts>> {
       lastTurn: turn.at(0) ?? null,
       completions,
       goalStoppedAt: row.goalStoppedAt,
+      failedAt: row.failedAt,
     });
   }
   return out;
@@ -136,17 +139,18 @@ export async function entriesOf(view: TaskView, facts: Facts): Promise<Entry[]> 
   // 还在跑（或刚收口、还没结算）的不看：结局还没定。
   const settled = task.status !== "running" && task.status !== "queued";
   const last = settled ? facts.lastTurn : null;
-  if (turn && turn.kind !== "accept" && turn.kind !== "verify_failed") {
-    // 失败任务上的续聊被停了：放回去的是原来那次失败（结束时刻刷新了，代次跟着变），这一下是「停了」，下面 stop 说
-    const restored = turn.kind === "failed" && last?.outcome === "stopped";
-    entries.push({ kind: `turn:${turn.kind}`, value: turn.generation, said: restored ? null : turnWords(view, turn) });
-  }
+  // 失败任务上的续聊、旁路回合结束（停了、挂了、正常收口），放回去的是原来那次失败：代次不变，账上早记过，不再说
+  // （停了由下面 stop 说，挂了由 interrupt 说）。
+  if (turn && turn.kind !== "accept" && turn.kind !== "verify_failed") entries.push({ kind: `turn:${turn.kind}`, value: turn.generation, said: turnWords(view, turn) });
   const at = last?.endedAt ?? undefined;
   if (last?.outcome === "failed") {
-    const settledAsFailure = task.status === "failed" || task.status === "canceled";
+    // 这一回合落下的就是此刻这次失败（不是续聊挂了、放回了它开跑之前的那次）
+    const newFailure = task.status === "failed" && !!facts.failedAt && facts.failedAt >= last.startedAt;
+    const settledAsFailure = newFailure || task.status === "canceled";
     entries.push({
       kind: "interrupt", value: last.id, at,
-      said: settledAsFailure ? null : { kind: "interrupted", body: task.status === "done" ? "这一轮中断了，结果还是上一版" : "这一轮中断了" },
+      said: settledAsFailure ? null : { kind: "interrupted", body: task.status === "done" ? "这一轮中断了，结果还是上一版"
+        : task.status === "failed" ? "这一轮中断了，任务还是原来那次失败" : "这一轮中断了" },
     });
   }
   const stopped = { kind: "stopped" as const, body: task.status === "paused" ? "已暂停" : "已停止" };

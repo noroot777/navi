@@ -1,6 +1,9 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isPlanImplementation, isPlanToggle, PLAN_IMPLEMENT_LABEL, type CliCommand } from "@navi/shared/cli-commands";
+import { eq } from "drizzle-orm";
+import { db } from "./db/index.js";
+import { tasks } from "./db/schema.js";
 import { RUNS_DIR } from "./paths.js";
 import { assertPlanReady } from "./task-plan.js";
 
@@ -81,4 +84,18 @@ export async function resolvePlanTurn(taskId: string, agent: string, slash: CliC
     return undefined;
   }) : undefined;
   return planTurnInput(agent, slash, userText, card ? { text: card.text, snapshot } : undefined);
+}
+
+/**
+ * 这一轮改成计划模式的旁路回合（orchestrator.ts）：起跑那一笔接走的续聊原状态还回去，这次续聊没在这一轮收口；
+ * 起跑那一笔让位掉的失败身份也还回去 —— 旁路回合放回的还是原来那次失败（task-result-version.ts `failureAttemptStart`）。
+ */
+export async function restorePlanningStart(
+  task: { id: string; status: string; followUpHeldFrom: string | null; failedAt: string | null },
+  heldTaken: boolean,
+): Promise<void> {
+  await db.update(tasks).set({
+    nativeTurn: true, followUpFrom: ["running", "queued"].includes(task.status) ? null : task.status,
+    ...(heldTaken ? { followUpHeldFrom: task.followUpHeldFrom } : {}), failedAt: task.failedAt,
+  }).where(eq(tasks.id, task.id));
 }

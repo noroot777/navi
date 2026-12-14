@@ -88,7 +88,7 @@ function portConflictMessage(conflictingPort: number) {
 }
 
 
-const { startScheduler, api, authGate, resourceGate, botWriteGate, personalWriteGate, withHandoffActor, actorOf, ownerIdOf } = await initializeServer().catch((e) =>
+const { startScheduler, api, authGate, resourceGate, botWriteGate, botActionEffects, personalWriteGate, withHandoffActor, actorOf, ownerIdOf } = await initializeServer().catch((e) =>
   exitAfterStartupFailure("server initialization failed", e),
 );
 
@@ -114,7 +114,7 @@ async function initializeServer() {
   await chatService.recover();
   // 实例模式(自用 / 多人)要在任何路由被打之前读出来:同步派进程那条路只认
   // auth/multi-flag.ts 里的缓存镜像,而那个镜像由 instanceConfig() 负责刷新。
-  const [modeModule, { authGate }, { resourceGate }, { botWriteGate }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }] =
+  const [modeModule, { authGate }, { resourceGate }, { botWriteGate, botActionEffects }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }] =
     await Promise.all([
       import("./auth/mode.js"),
       import("./auth/middleware.js"),
@@ -407,6 +407,7 @@ async function initializeServer() {
     authGate,
     resourceGate,
     botWriteGate,
+    botActionEffects,
     personalWriteGate,
     withHandoffActor,
     actorOf,
@@ -453,6 +454,8 @@ app.use("/api/*", personalWriteGate());
 app.use("/api/*", async (c, next) => withHandoffActor(ownerIdOf(actorOf(c)), () => next()));
 // 按请求号只执行一次（request-receipts.ts）：排在各道闸之后，被它们拒掉的请求不占请求号。
 app.use("/api/*", requestReceipts());
+// Bot 动作的后果（「同一条最多重派一次」）排在回放之后：重试回放上一次的答复，不再算一次（bot/gate.ts）。
+app.use("/api/*", botActionEffects());
 app.route("/api", api);
 
 // 没被上面任何一条 api 路由认领的 `/api/*`,到这里就停,不许落到下方的 SPA 兜底。

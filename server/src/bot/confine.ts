@@ -45,10 +45,11 @@ async function baseHiddenPaths(): Promise<string[]> {
   ];
 }
 
-export async function botConfinement(bot: BotRow): Promise<WriteConfinement> {
+/** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。 */
+export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>): Promise<WriteConfinement> {
   const [rows, visible, base] = await Promise.all([
     db.select({ id: projects.id, repoPath: projects.repoPath, botId: projects.botId }).from(projects),
-    botVisibleProjectIds(bot),
+    given ?? botVisibleProjectIds(bot),
     baseHiddenPaths(),
   ]);
   const ordinary = rows.filter((row) => !row.botId);

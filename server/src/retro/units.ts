@@ -11,7 +11,9 @@
 //
 // 记成 unreadable 的（正文那次没读出来）不算整理过：数「还有几个没整理」时照样算它，过了
 // `retryBefore` 再拿出来重读一遍。读不到不等于没内容 —— 记成 skipped 就永远补不回来了。
+import { localDay } from "@navi/shared/retro";
 import { dbClient } from "../db/index.js";
+import { activeTurnIdentities } from "../session-turn-registry.js";
 import type { InValue } from "../db/node-sqlite-client.js";
 
 export type RetroUnit = {
@@ -148,6 +150,63 @@ export async function pendingTasks(filter: UnitFilter): Promise<{ taskId: string
     args: { ...turn.args, ...review.args },
   })).rows;
   return rows.map((row) => ({ taskId: String(row.task), projectId: String(row.project), first: String(row.first) }));
+}
+
+/**
+ * 没收尾的这一回合（`st` = session_turns）此刻是不是真还在跑，给一段 SQL 条件（要用的参数写进 `args`）。
+ *
+ * **只问写端的活动登记**（session-turn-registry.ts：开跑的那一刻登记、每个出口注销、进程重启即清空），不从库里推：
+ * 「开始了没收口」下面压着正在写和当初崩了没收口两种情况，任务状态、会话行上的当前回合起点、会话先后都分不出来 ——
+ * 团队调度台排在队首那一轮还在跑时，补的一句话已经把会话行的 `turn_started_at` 改成了排在后面的那一轮；任务后来又跑起来，
+ * `running` 对崩过的老行也成立。登记里两轮都在，崩过的老行不在，所以这一刻谁在写只问它（同 task-artifact-windows.ts）。
+ * 不在册的未收口老行：不知道它跑到了哪儿，读端只认它开始的那一刻。
+ */
+export function turnLive(args: Record<string, InValue>): string {
+  const live = activeTurnIdentities().map(({ sessionId, startedAt }, i) => {
+    args[`ls${i}`] = sessionId;
+    args[`lt${i}`] = startedAt;
+    return `(st.session_id = :ls${i} AND st.started_at = :lt${i})`;
+  });
+  return live.length ? `(st.ended_at IS NULL AND (${live.join(" OR ")}))` : "0";
+}
+/**
+ * 没收尾的这一审查轮（`r` = free_review_rounds）此刻是不是还在审：它自己的状态说了算 —— 那一列由审查的状态机写、落结论时
+ * 收（free-review-round.ts），说的就是这一轮本身，不是从别的行推出来的。
+ */
+export const REVIEW_LIVE = "(r.ended_at IS NULL AND r.status = 'reviewing')";
+
+/**
+ * 这段时间 [from, to) 里回顾还没整理完的日子（本机日期）：没整理过的回合 / 审查结论，以及此刻还在跑的回合 / 还在审的轮，
+ * **按它实际占的那段时间**覆盖到的每一天都算 —— 不只是收尾那天：昨晚开始、今天才收尾（或者还没收尾）的回合，整理之前
+ * 昨天也不算整理完。在库里按（起、止）日子对去重，不截断（Bot 按天判「回顾整理完没有」用，bot/retro.ts）。
+ */
+export async function pendingUnitDays(filter: { projectIds: readonly string[]; from: string; to: string }): Promise<Set<string>> {
+  const scope = where({ projectIds: filter.projectIds }, "", "");
+  const args: Record<string, InValue> = { ...scope.args, from: filter.from, to: filter.to, now: new Date().toISOString() };
+  const live = turnLive(args);
+  const rows = (await dbClient.execute({
+    sql: `SELECT DISTINCT date(since, 'localtime') AS first, date(until, 'localtime') AS last FROM (
+        SELECT st.started_at AS since, st.ended_at AS until ${TURN_FROM}${scope.sql}
+        UNION ALL
+        SELECT st.started_at, :now FROM session_turns st JOIN sessions s ON s.id = st.session_id JOIN tasks t ON t.id = st.task_id
+          WHERE ${live} AND s.role <> 'reviewer' AND ${NOT_BOT}${scope.sql}
+        UNION ALL
+        SELECT r.started_at, r.ended_at ${REVIEW_FROM}${scope.sql}
+        UNION ALL
+        SELECT r.started_at, :now FROM free_review_rounds r JOIN free_review_runs run ON run.id = r.run_id JOIN tasks t ON t.id = run.task_id
+          WHERE ${REVIEW_LIVE} AND ${NOT_BOT}${scope.sql}
+      ) WHERE since < :to AND until >= :from`,
+    args,
+  })).rows;
+  const lo = localDay(new Date(filter.from));
+  const hi = localDay(new Date(Date.parse(filter.to) - 1));
+  const days = new Set<string>();
+  for (const row of rows) {
+    const first = String(row.first) > lo ? String(row.first) : lo;
+    const last = String(row.last) < hi ? String(row.last) : hi;
+    for (const d = new Date(`${first}T12:00:00`); localDay(d) <= last; d.setDate(d.getDate() + 1)) days.add(localDay(d));
+  }
+  return days;
 }
 
 /** 没整理过的有几个（不取正文，给状态接口用）。 */

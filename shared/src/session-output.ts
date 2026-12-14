@@ -22,6 +22,7 @@
 // 断号，见 server/src/transcript-identity.ts 文件头），没号的那条就是老样子写的 —— 读端逐条按这个分路，
 // 不从别的记录、会话的历史去推。
 import type { MonitorWakeData } from "./monitor-wake.ts";
+import type { BotScheduleTrigger } from "./bot-schedule.ts";
 import { timelineNoticeOf, type TimelineNotice } from "./timeline-notice.ts";
 import { LEGACY_SYS_MARKER } from "./index.ts";
 import { systemResumeOf, type SystemResume } from "./system-resume.ts";
@@ -66,7 +67,8 @@ export type ConvSeg =
   // answerIds：这一句承载的是哪几条问答答复（任务问答历史里那条记录的 id，task-answer.ts 在
   // 发出答复时写下）。删除与问答卡都按它认记录，不按答复原文猜 —— 两次答「可以」原文一模一样。
   // 删掉之后它仍留在墓碑行上（它不是正文，是身份）。
-  | Identity & { kind: "user"; text: string; at?: string; bySystem?: true; monitorWake?: MonitorWakeData; answerIds?: string[]; clientKey?: string; clientKeys?: string[]; deleted?: true }
+  // botSchedule：Bot 的定时送来的那一回合（只跟 bySystem 一起出现），前端画时钟标记。
+  | Identity & { kind: "user"; text: string; at?: string; bySystem?: true; monitorWake?: MonitorWakeData; botSchedule?: BotScheduleTrigger; answerIds?: string[]; clientKey?: string; clientKeys?: string[]; deleted?: true }
   // level:"notice" = 结算说明（「这一轮为什么落成这个状态」），由 server 结算时写下。
   // 展示端据此上「提示」的语气，而不是让关键词表去猜——说明里天然带着「未完成」这种词。
   // aside:true = 任务时间线旁注（appendTaskTimeline 写的那些：预约审查、验收阶段更新、
@@ -81,7 +83,7 @@ export type SessionSegmentSpan = { seg: ConvSeg; first: number; last: number };
 
 type Sentinel = {
   t?: string; text?: string; at?: string; by?: string; level?: string; aside?: boolean; notice?: unknown;
-  monitorWake?: MonitorWakeData; answerIds?: unknown; resume?: unknown; deleted?: boolean;
+  monitorWake?: MonitorWakeData; botSchedule?: unknown; answerIds?: unknown; resume?: unknown; deleted?: boolean;
   seq?: unknown; turnStartedAt?: unknown; clientKey?: unknown; clientKeys?: unknown;
 };
 
@@ -115,6 +117,12 @@ const resumeOf = (value: unknown): { resume?: SystemResume } => {
 
 const stringsOf = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && !!id) : [];
+
+const botScheduleOf = (value: unknown): { botSchedule?: BotScheduleTrigger } => {
+  const raw = value as Partial<BotScheduleTrigger> | null;
+  return raw && typeof raw === "object" && typeof raw.scheduleId === "string" && raw.scheduleId && typeof raw.at === "string"
+    ? { botSchedule: { scheduleId: raw.scheduleId, at: raw.at } } : {};
+};
 
 const answerIdsOf = (value: unknown): { answerIds?: string[] } => {
   const ids = stringsOf(value);
@@ -275,7 +283,7 @@ export function parseSessionTranscript(out: string): { spans: SessionSegmentSpan
                 kind: "user",
                 text: j.text ?? "",
                 at: j.at,
-                ...(j.by === "system" ? { bySystem: true as const, ...(j.monitorWake ? { monitorWake: j.monitorWake } : {}) } : {}),
+                ...(j.by === "system" ? { bySystem: true as const, ...(j.monitorWake ? { monitorWake: j.monitorWake } : {}), ...botScheduleOf(j.botSchedule) } : {}),
                 ...answerIdsOf(j.answerIds),
                 ...(typeof j.clientKey === "string" && j.clientKey ? { clientKey: j.clientKey } : {}),
                 ...clientKeysOf(j.clientKeys),

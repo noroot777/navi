@@ -86,6 +86,11 @@ export type ContinueTaskOptions = {
   /** 旁路回合结束后恢复进入旁路前的任务状态。 */
   sideTurn?: boolean;
   /**
+   * Bot 这一轮看得见的项目：送进来的回报就是按它展开的（bot/wake.ts），这一轮的读范围也用它，不在起跑时再现算一次
+   * —— 两次之间收回了可见项目的话，正文和读范围会各说各的。缺省 = 起跑时现算。
+   */
+  botVisible?: ReadonlySet<string>;
+  /**
    * 这一回合不告诉它「本任务还有谁、实时对话记录在哪」（peer-context.ts）。给讨论第一轮用：那几份实时
    * 记录里会有本场别人刚写的第一段，讨论之前的背景另有一份发起时截下的副本（discussion-background.ts）。
    */
@@ -116,6 +121,8 @@ export type ContinueTaskOptions = {
    * 能把它跟我自己打的字分开。默认 false = 真人发的。
    */
   byBackend?: boolean;
+  /** 这一轮是 Bot 的哪条定时送来的（bot/schedules.ts）：落进会话，前端画时钟标记。只跟 byBackend 一起出现。 */
+  botSchedule?: import("@navi/shared/bot-schedule").BotScheduleTrigger;
   /**
    * 这一句是「重试这一回合」在续聊上代发的「接着做」（task-retry-turn.ts）。会话里记成一条系统续跑
    * 记录（`turnResumeTrace`），不画成我说的话；回合语义仍照 `byBackend` 的真人回合走 —— 它是那次续聊

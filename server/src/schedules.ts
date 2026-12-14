@@ -17,47 +17,12 @@ import { sweepReleasedQueueMembers } from "./queue-monitor-hold.js";
 import { sweepOwedStarts, sweepPendingHolds } from "./dispatch-hold.js";
 import { markShiftAdmission } from "./dispatch-hold-owed.js";
 import { turnFreezeReason } from "./turn-freeze.js";
+import { cronMatches } from "@navi/shared/cron";
+import { fireBotSchedule } from "./bot/schedules.js";
 import { reportStuckWindDowns, reportSuspectTurns } from "./turn-lock-reclaim.js";
 
-// ── Minimal 5-field cron matcher (minute hour dom month dow), local time ──────
-// Supports *, n, a-b, */n, and comma lists. No seconds, no names.
-function fieldMatches(field: string, value: number, min: number, max: number): boolean {
-  return field.split(",").some((part) => {
-    let step = 1;
-    let range = part;
-    const slash = part.indexOf("/");
-    if (slash !== -1) {
-      step = Number(part.slice(slash + 1)) || 1;
-      range = part.slice(0, slash);
-    }
-    let lo = min;
-    let hi = max;
-    if (range !== "*") {
-      const dash = range.indexOf("-");
-      if (dash !== -1) {
-        lo = Number(range.slice(0, dash));
-        hi = Number(range.slice(dash + 1));
-      } else {
-        lo = hi = Number(range);
-      }
-    }
-    if (value < lo || value > hi) return false;
-    return (value - lo) % step === 0;
-  });
-}
-
-export function cronMatches(expr: string, d: Date): boolean {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) return false;
-  const [mi, ho, dom, mo, dow] = parts;
-  return (
-    fieldMatches(mi, d.getMinutes(), 0, 59) &&
-    fieldMatches(ho, d.getHours(), 0, 23) &&
-    fieldMatches(dom, d.getDate(), 1, 31) &&
-    fieldMatches(mo, d.getMonth() + 1, 1, 12) &&
-    fieldMatches(dow, d.getDay(), 0, 6)
-  );
-}
+// 五段 cron 的匹配在 shared（Bot 的定时也认同一份）；这里转出去，老的 import 不用改。
+export { cronMatches } from "@navi/shared/cron";
 
 const sameMinute = (a: string, b: Date) => {
   const da = new Date(a);
@@ -137,6 +102,11 @@ export async function tick() {
   const rows = await db.select().from(schedules).where(eq(schedules.enabled, true));
   for (const s of rows) {
     try {
+      // 到点往会话里送一句的（Bot 的定时）：不重跑任务，落一条待发送消息（bot/schedules.ts）。
+      if (s.message !== null) {
+        await fireBotSchedule(s, now);
+        continue;
+      }
       // 先问 fire 能不能跑、真跑了才记账:fire 决定与写 lastRunAt 之间没有 await 间隙,
       // 同一分钟 double-fire 的旧防线不受影响;被跳过的班次不消费,下个 tick 重试。
       if (s.kind === "once") {

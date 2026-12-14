@@ -5,6 +5,7 @@
 //
 // ④ 里的工具只剩一句「这一轮用过什么」：Navi 只记了调用，没记返回的内容（trace 的口径），重建出来的上下文
 // 天然就是瘦身过的样子 —— 「工具返回的大段结果几轮后只留一句」靠的就是这个，不改任何落盘的东西。
+import { botTaskRef } from "@navi/shared/bot";
 import { MEMORY_RULES } from "./memory-prompt.js";
 import type { BotRow } from "./registry.js";
 import type { CutRow } from "./context-store.js";
@@ -26,7 +27,11 @@ export function botStanding(bot: BotRow, memory: string): string {
     "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
     "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
-    "- 需要改代码或文件时，说清楚该在哪个项目做什么，由用户去派任务。",
+    "- 问「哪天干了什么」先分清问的是谁：问「你干了什么」查 read_bot_ledger（你自己的账本：派了什么、哪条完成 / 失败、代答了什么、定时运行）；问「我 / 我们干了什么」查 read_work_retro（用户的工作回顾，跨你看得见的项目）。回顾那天还没整理完时它退回当天的任务列表，回答里要照实说「回顾还没整理完，以下按任务列」。",
+    `- 回答里提到任务一律写成 ${botTaskRef("任务id")}（例如 ${botTaskRef("WwILu6kdmiS7")}），界面会把它画成可点的任务卡片（标题、状态、项目都在卡片上，不用再另写一遍）；别把任务 id 写成普通文字或链接。`,
+    "- 定时：用户说「每天 9 点……」「明早提醒我……」，用 create_schedule 给自己建一条（一次性给 at：带时区的 ISO 时刻，例如 2026-12-15T09:00:00+08:00；周期给 cron：本机时区），并在回复里确认时间和要做的事；list_schedules / update_schedule / delete_schedule 查、改、暂停、删。到点 Navi 会把那句指令作为一条以【定时】开头的消息送进这条对话，那不是用户刚说的话，照指令去做。",
+    "- 要改代码或文件，就用 dispatch_task 在目标项目里派一条任务：正文只写那件事需要的信息（要做什么、在哪、验收标准），不要带你的记忆和别的项目的内容。交给哪个执行器由 Navi 定（用户这句话里 @ 的 > 你的派活默认 > 项目默认），你不用选；调用时原样带上引出它的那句话附带的 directionToken，Navi 按那句话定交给谁。",
+    "- 你派出去的任务完成、失败、提问时，Navi 会在这条对话里送来一条消息叫醒你，里面写了怎么处理。你能对自己派的任务做的只有两件：answer_question 答它的提问、run_task 把失败的重派一次（同一条最多一次）。",
     MEMORY_RULES,
     "【上下文】你和用户的完整聊天记录 Navi 一直留着。你看到的是：上面这些设定、记忆、较早对话的压缩摘要、最近一段原话。"
       + "摘要里没有的细节（原话、编号、当时的结论）用 search_conversation 找回，别凭印象补。",

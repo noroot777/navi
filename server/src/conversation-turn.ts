@@ -1,17 +1,21 @@
 import type { AgentType, SessionRole } from "@navi/shared";
 import type { MonitorWakeData } from "@navi/shared/monitor-wake";
+import type { BotScheduleTrigger } from "@navi/shared/bot-schedule";
 import type { SystemResume } from "@navi/shared/system-resume";
 import { bus } from "./bus.js";
 import { SYS_MARKER } from "./run-prompts.js";
 import { writeTurn } from "./transcript.js";
 
-export type UserTurnOrigin = { bySystem?: boolean; monitorWake?: MonitorWakeData };
+export type UserTurnOrigin = { bySystem?: boolean; monitorWake?: MonitorWakeData; botSchedule?: BotScheduleTrigger };
 
 /**
  * 这一句是不是**哨兵唤醒**。跟下面落转录的条件是同一份:回合记录上那一位
  * (`session_turns.monitor_wake`)和历史回填都按转录里的这一位认,两边口径不许漂。
  */
 export const isMonitorWakeTurn = (origin: UserTurnOrigin): boolean => !!(origin.bySystem && origin.monitorWake);
+
+/** Bot 的定时送来的一句（bot/schedules.ts）：只认系统代写的回合，真人打的字不会带它。 */
+const botScheduleTurn = (origin: UserTurnOrigin): boolean => !!(origin.bySystem && origin.botSchedule);
 
 export function recordUserConversationTurn(input: UserTurnOrigin & {
   taskId: string;
@@ -44,6 +48,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
     ...clientKey,
     ...clientKeys,
     ...(isMonitorWakeTurn(input) ? { monitorWake: input.monitorWake } : {}),
+    ...(botScheduleTurn(input) ? { botSchedule: input.botSchedule } : {}),
   }, input.at);
   bus.publish({
     type: "conversation.turn",
@@ -55,6 +60,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
     at: input.at,
     ...(input.bySystem ? { bySystem: true as const } : {}),
     ...(isMonitorWakeTurn(input) ? { monitorWake: input.monitorWake } : {}),
+    ...(botScheduleTurn(input) ? { botSchedule: input.botSchedule } : {}),
     ...answerIds,
     ...clientKey,
     ...identity,

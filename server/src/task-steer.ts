@@ -30,6 +30,7 @@ import { bindUploadsToTask } from "./uploads.js";
 import { isUserAuthoredMessage } from "@navi/shared/scheduled-message-author";
 import { nativeMessageCanSteer, steerAttachments, steerRefusal } from "./task-steer-gate.js";
 import { DIRECTION_PROTOCOL } from "./run-prompts.js";
+import { noteBotSteerTarget } from "./bot/turn.js";
 import {
   clearPreviousDirectionState, discardLateDirectionState, restorePreviousCompletionState,
   restorePreviousDirectionState, type PreviousDirectionState,
@@ -142,6 +143,7 @@ async function deliverNativeSteer(
 ): Promise<SteerQueuedMessageResult> {
   let previous: PreviousDirectionState | null = null;
   let delivered = false;
+  let undoBotTarget: (() => Promise<void>) | null = null;
   try {
     const leased = await beginDelivery(message.id);
     if (!leased) {
@@ -158,6 +160,8 @@ async function deliverNativeSteer(
     // 否则会话里看到的原话跟 agent 实际收到的对不上。
     const turnText = message.text + attachmentsPrompt(attachments);
     previous = await clearPreviousDirectionState(message.taskId, false);
+    // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（普通投递在 continueTask 里记，这里绕过了它）。
+    undoBotTarget = await noteBotSteerTarget(message.taskId, previous.clearedDirectionToken);
     await reservation.deliver(turnText, now(), {
       promptText: turnText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
       ...(message.clientKey ? { clientKeys: [message.clientKey] } : {}),
@@ -177,6 +181,7 @@ async function deliverNativeSteer(
     const restarted = (error as { nativeSteerRestart?: boolean })?.nativeSteerRestart === true;
     if (!delivered) {
       if (previous) await restorePreviousDirectionState(message.taskId, previous, restarted).catch(() => undefined);
+      await undoBotTarget?.().catch(() => undefined);
       await abortDelivery(message).catch(() => undefined);
       if (restarted) {
         await appendTaskTimeline(

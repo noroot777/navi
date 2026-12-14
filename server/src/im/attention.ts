@@ -219,7 +219,7 @@ export async function viewsOf(taskIds: string[]): Promise<Map<string, TaskView |
         turn = { kind, generation: questionOccurrenceOf(row), questionKey: questionKey(task), items: questionItems(task) };
         break;
       case "failed":
-        turn = { kind, generation: `f:${failureVersionOf(task)}` };
+        turn = { kind, generation: `f:${failureVersionOf(row)}` };
         break;
       case "dispute": {
         // 好几条同时等裁定时一张卡只管一条：最近的那条。裁掉它，下一条再成一张新卡。

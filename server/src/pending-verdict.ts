@@ -7,6 +7,9 @@ import { eq } from "drizzle-orm";
 import type { AgentType } from "@navi/shared";
 import { isGoalExecution, isGoalRecovery, parseCliCommand } from "@navi/shared/cli-commands";
 import { monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
+import { BOT_WAKE_ORIGIN } from "@navi/shared/bot";
+import { botScheduleOriginOf } from "@navi/shared/bot-schedule";
+import { botScheduleStale } from "./bot/schedules.js";
 import { monitorEventSource, monitorWakeGate, type MonitorSourceState } from "./monitor-session.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -80,11 +83,12 @@ export type DeliveryVerdict =
 // 排队消息唯一的例外是哨兵输出那一批的合并窗口:**放在这里**,每个领取入口(扫描、批次领取、
 // 投递判定)问的都是这一句,哪个触发源先到都绕不过它。
 /**
- * 这条消息投递出去算不算「自动唤醒」(Bot 暂停要停的那种,docs/bots.md §7):定时的、等别的任务完成的、哨兵结果。
- * 用户忙时排着的那句(queued)是他自己在对话里说话,照常送。
+ * 这条消息投递出去算不算「自动唤醒」(Bot 暂停要停的那种,docs/bots.md §7):定时的、等别的任务完成的、哨兵结果、
+ * 派出的任务回报(bot/wake.ts)。用户忙时排着的那句(queued)是他自己在对话里说话,照常送,而且排在自动唤醒前面
+ * (pending-monitor-batch.ts `pendingMessageOrder`)。
  */
 export function botAutoWake(message: { mode: string; origin?: string | null }): boolean {
-  return message.mode !== "queued" || monitorIdFromOrigin(message.origin) !== null;
+  return message.mode !== "queued" || monitorIdFromOrigin(message.origin) !== null || message.origin === BOT_WAKE_ORIGIN;
 }
 
 export function isDueForDelivery(message: DeliveryMessageView, at: Date): boolean {
@@ -192,7 +196,14 @@ export function deliveryOptions(m: Row) {
     // 成「系统代写的一回合」,而不是冒充用户说过这句话 —— 读端据此分开(见 orchestrator
     // 的 byBackend 注释)。它仍然占一个真实回合,因为 agent 确实要为它跑一轮。
     ...(m.origin && !m.origin.startsWith("review-answer:") ? { byBackend: true } : {}),
+    // Bot 的定时送来的：会话里记下是哪条、原定哪一刻（前端画时钟标记，bot/schedules.ts）。
+    ...botScheduleTrigger(m),
   };
+}
+
+function botScheduleTrigger(m: Row) {
+  const origin = botScheduleOriginOf(m.origin);
+  return origin ? { botSchedule: { scheduleId: origin.scheduleId, at: m.sendAt } } : {};
 }
 
 /**
@@ -212,6 +223,8 @@ export function deliveryOptions(m: Row) {
  * 生产的 `continueTask`，跟 `deliverWhenIdle` 的装法逐字一致。投递逻辑之外不要调它。
  */
 export function monitorWakeGuard(message: Row): (() => Promise<string | null>) | undefined {
+  // Bot 定时落下的那条：真起这一轮之前再核一次那条定时还是不是落下它时的配置（bot/schedules.ts `botScheduleStale`）。
+  if (botScheduleOriginOf(message.origin)) return () => botScheduleStale(message.origin);
   const review = reviewDeliveryFrom(message);
   if (review) return () => reviewDeliveryBlocked(review, message.taskId);
   if (monitorIdFromOrigin(message.origin) === null) return undefined;

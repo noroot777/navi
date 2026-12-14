@@ -1,7 +1,7 @@
 // 定时班次（§9，一个任务至多一条）与 worktree 分支上的提交列表（从 task-run-routes.ts
 // 拆出，纯行数拆分）。两块都只读写自己的表，不碰回合所有权。
 import { existsSync } from "node:fs";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Hono } from "hono";
 import { db } from "./db/index.js";
 import { projects, schedules, sessions, tasks } from "./db/schema.js";
@@ -11,10 +11,16 @@ import { handoffBlockReason } from "./handoff-guard.js";
 import { id, now } from "./util.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
 
+/**
+ * 任务自己那一条「到点重跑」。同一张表里 `message` 非空的是到点往会话里送一句话的（Bot 的定时，一个 Bot 可以有好几条，
+ * bot/schedules.ts）：这里的读、改、删和接力盘点都不碰它们。
+ */
+export const taskRerunSchedule = (taskId: string) => and(eq(schedules.taskId, taskId), isNull(schedules.message));
+
 export function mountTaskScheduleRoutes(api: Hono): void {
 // ── schedules (§9) — one schedule per task ──────────────────────────────────
 api.get("/tasks/:id/schedule", async (c) => {
-  const row = (await db.select().from(schedules).where(eq(schedules.taskId, c.req.param("id")))).at(0);
+  const row = (await db.select().from(schedules).where(taskRerunSchedule(c.req.param("id")))).at(0);
   return c.json(row ?? null);
 });
 
@@ -31,7 +37,7 @@ api.put("/tasks/:id/schedule", async (c) => {
   const handedOff = handoffBlockReason(t.handoff);
   if (handedOff) return c.json({ error: handedOff, handoff: true }, 409);
   const b = await c.req.json<{ kind: "once" | "cron"; at?: string | null; cron?: string | null; enabled?: boolean }>();
-  const existing = (await db.select().from(schedules).where(eq(schedules.taskId, taskId))).at(0);
+  const existing = (await db.select().from(schedules).where(taskRerunSchedule(taskId))).at(0);
   const row = {
     id: existing?.id ?? id(),
     taskId,
@@ -40,6 +46,7 @@ api.put("/tasks/:id/schedule", async (c) => {
     cron: b.cron ?? null,
     enabled: b.enabled ?? true,
     lastRunAt: null,
+    message: null,
     // 日程归**建它的人**(§五 停用时按这一列暂停他的日程,§八 日程触发的任务继承
     // 日程创建者)。改一条已有日程不换归属。
     ownerUserId: existing?.ownerUserId ?? ownerIdOf(actorOf(c)),
@@ -52,7 +59,7 @@ api.put("/tasks/:id/schedule", async (c) => {
 });
 
 api.delete("/tasks/:id/schedule", async (c) => {
-  await db.delete(schedules).where(eq(schedules.taskId, c.req.param("id")));
+  await db.delete(schedules).where(taskRerunSchedule(c.req.param("id")));
   await db.update(tasks).set({ scheduleId: null, updatedAt: now() }).where(eq(tasks.id, c.req.param("id")));
   return c.json({ deleted: true });
 });

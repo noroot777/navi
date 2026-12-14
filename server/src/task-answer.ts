@@ -18,6 +18,7 @@ import { ReviewSuperseded } from "./review-ownership.js";
 import { questionWaitOrigin } from "./task-wait-ownership.js";
 import type { QuestionRecord } from "@navi/shared/questions";
 import type { TaskRow } from "./task-store.js";
+import { botAnswerLedger } from "./bot/ledger.js";
 
 export type TaskAnswerBody = QuestionAnswerInput & { answer?: string; attachments?: string[] };
 
@@ -84,9 +85,12 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   // 答复也是真人回合:共享项目里给别人的任务答疑,烧的是**我**的 key(§八)。
   const acting = ownerIdOf(actorOf(c));
   let reviewQueued = false;
+  // 派这条任务的 Bot 来答的：「代答」这笔账跟认领同一笔提交（bot/ledger.ts），没认领上不记、请求重试回放也不记第二遍。
+  const botLedger = await botAnswerLedger(actorOf(c), task);
   const onClaim = async (transaction: ConclusionTransaction) => {
     reviewQueued = await queueReviewAnswer(transaction, task,
       pendingMessageRow({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id }));
+    await botLedger?.(transaction, record);
   };
   try {
     if (!await claimQuestionAnswer(task, record, onClaim)) {

@@ -10,6 +10,7 @@ import { monitorWakeCheckpoint } from "./monitor-session.js";
 import { noteDeliveryTiming } from "./pending-delivery-timing.js";
 import type { scheduledMessages } from "./db/schema.js";
 import type { QueueSeat } from "./queue-seat.js";
+import { botWakeDeliveryText, botWakeScope } from "./bot/wake.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
 type Checkpoint = NonNullable<Awaited<ReturnType<typeof monitorWakeCheckpoint>>>;
@@ -58,11 +59,14 @@ export async function dispatchPendingMessage(
     if (!claimed.length) return;
     context.onClaim?.();
     const texts: string[] = [];
+    let botVisible: Set<string> | null = null;
     try {
+      // Bot 的回报按这一刻 Bot 看得见的项目展开，这一轮的读范围用同一份（bot/wake.ts）。
+      botVisible = await botWakeScope(claimed);
       for (const current of claimed) {
         const checkpoint = await monitorWakeCheckpoint(current);
         if (checkpoint) checkpoints.push(checkpoint);
-        texts.push(checkpoint?.text ?? current.text);
+        texts.push(checkpoint?.text ?? (botVisible && await botWakeDeliveryText(current, botVisible)) ?? current.text);
       }
     } catch (error) {
       await retry(`读取续跑交代失败，原文退回待发送：${error instanceof Error ? error.message : String(error)}`);
@@ -71,6 +75,7 @@ export async function dispatchPendingMessage(
     const guards = claimed.map((current) => ({ current, guard: monitorWakeGuard(current) }));
     const started = await continueTask(message.taskId, texts.join("\n\n"), {
       ...deliveryOptions(claimed[0]!),
+      ...(botVisible ? { botVisible } : {}),
       pendingMessageIds: claimed.map((current) => current.id),
       // 合并成一回合的几条里有几条答复，就记几条（删这一回合时一并清掉它们的问答记录）。
       answerIds: claimed.flatMap((current) => current.answerId ? [current.answerId] : []),
