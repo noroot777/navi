@@ -1,5 +1,7 @@
-// Bot 在自己回合里用的两件（docs/bots.md §4、§6）：派活、查自己的账本。别的身份调会被服务端拒（server/src/bot/turn-routes.ts）。
+// Bot 在自己回合里用的工具（docs/bots.md §2、§4、§6）：派活、查自己的账本、搜它和用户的完整聊天记录。别的身份调会被
+// 服务端拒（server/src/bot/turn-routes.ts；搜聊天记录按回合凭证认是哪个 Bot）。
 // 答派出任务的提问、重派失败的任务，用的是现成的 answer_question / run_task（服务端只对 Bot 自己派的任务放行，bot/gate.ts）。
+// 搜聊天记录：压缩只改变模型看得到什么，完整记录一直都在，摘要里丢了的原话、编号、当时的结论用它找回。
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { call, fail, ok } from "../runtime.js";
@@ -47,6 +49,28 @@ export function registerBotTools(server: McpServer): void {
         if (since) params.set("since", since);
         if (until) params.set("until", until);
         return ok(await call("GET", `/bot-turn/ledger${params.size ? `?${params}` : ""}`));
+      } catch (e) { return fail(e); }
+    },
+  );
+
+  server.registerTool(
+    "search_conversation",
+    {
+      title: "搜聊天记录",
+      annotations: { readOnlyHint: true },
+      description: "（仅 Bot）按关键词搜你和用户的完整聊天记录，包括已经压缩成摘要、被清空的那些。空格分隔 = 同时包含。"
+        + "返回时刻、谁说的、命中片段，以及 inContext：false = 已压缩进摘要或被清空，只能靠搜；"
+        + "true = 还没被压缩或清空，但不保证原话就在你眼前（新起的上下文只按预算带最近一段原话），拿不准就以搜到的原话为准。",
+      inputSchema: {
+        query: z.string().min(1),
+        limit: z.number().int().min(1).max(50).optional().describe("最多返回几条，缺省 20，新的在前"),
+      },
+    },
+    async ({ query, limit }) => {
+      try {
+        const params = new URLSearchParams({ q: query });
+        if (limit) params.set("limit", String(limit));
+        return ok(await call("GET", `/bots/self/history?${params}`));
       } catch (e) { return fail(e); }
     },
   );

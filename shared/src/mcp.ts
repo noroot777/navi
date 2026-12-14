@@ -63,6 +63,7 @@ export const NAVI_MCP_TOOLS = [
   "resolve_project",
   "run_group",
   "run_task",
+  "search_conversation",
   "search_tasks",
   "start_dev_service",
   "start_monitor",
