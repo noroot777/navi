@@ -1,8 +1,8 @@
 // 记忆快满时的整理（docs/bots.md §3「快满时整理」）。
 //
-// 一次**不带工具**的模型调用（toolless-cli.ts），用 Bot 自己的执行器。模型只能提两种操作：把几条合成
+// 一次**不带工具**的模型调用（memory-model.ts → toolless-cli.ts），用 Bot 自己的执行器。模型只能提两种操作：把几条合成
 // 一句、删掉一条；不能新增、不能单独改写。它给的是建议，Navi 逐条核对后才执行：编号得是在用的、
-// 同一条不能出现在两个操作里、合并后的那句照样过字数和工作状态两道闸、一次最多动四分之一（合并里
+// 一个操作里编号不能重复、同一条不能出现在两个操作里、合并后的那句照样过字数和工作状态两道闸、一次最多动四分之一（合并里
 // 每一条都算），超出的、不合格的整条不做并记下原因。删掉、合并掉的进归档，每个操作各记一条历史，
 // 用户可以单独撤销。
 //
@@ -10,13 +10,8 @@
 // 同时只跑一次；跑过一次没减下来（模型说没什么可整理、或者失败了），要再多两条或过一小时才再试，
 // 不然每记一条就白跑一次模型。用户也可以手动叫一次（POST /bots/:id/memory/tidy）。
 import { BOT_MEMORY_LIMIT, BOT_MEMORY_TIDY_AT, BOT_MEMORY_TEXT_MAX, type BotMemoryChangeView } from "@navi/shared/bot-memory";
-import type { AgentType } from "@navi/shared";
-import { eq } from "drizzle-orm";
-import { db } from "../db/index.js";
-import { tasks } from "../db/schema.js";
-import { resolveExecutorFor } from "../executors/index.js";
-import { runToollessCli } from "../toolless-cli.js";
 import type { BotRow } from "./registry.js";
+import { jsonObjectIn, runMemoryModel } from "./memory-model.js";
 import { activeMemories, BotMemoryError, checkedMemoryText, commit, type MemoryRow } from "./memory-store.js";
 
 export type TidyOp =
@@ -28,14 +23,6 @@ export interface TidyOutcome {
   rejected: { op: unknown; why: string }[];
   /** 模型没跑成、或者说的不是那份 JSON。 */
   error?: string;
-}
-
-export type TidyModel = (prompt: string, bot: BotRow) => Promise<string>;
-
-let model: TidyModel | null = null;
-/** 换掉整理模型（测试用假的；不调就是 Bot 自己的 CLI 执行器）。 */
-export function configureMemoryTidy(opts: { model?: TidyModel | null }): void {
-  if (opts.model !== undefined) model = opts.model;
 }
 
 const RETRY_AFTER_MS = 60 * 60_000;
@@ -69,7 +56,7 @@ async function runTidy(bot: BotRow): Promise<TidyOutcome> {
   if (!budget) return { applied: [], rejected: [] };
   let said: string;
   try {
-    said = await (model ?? cliTidyModel)(tidyPrompt(bot, book, budget), bot);
+    said = await runMemoryModel(tidyPrompt(bot, book, budget), bot, "tidy");
   } catch (error) {
     return { applied: [], rejected: [], error: error instanceof Error ? error.message : String(error) };
   }
@@ -89,7 +76,8 @@ export async function applyTidyOps(bot: BotRow, book: MemoryRow[], ops: unknown[
     const op = tidyOpOf(raw);
     if (!op) { reject("只能是 merge（nos + text）或 delete（no）"); continue; }
     const nos = op.op === "merge" ? op.nos : [op.no];
-    if (op.op === "merge" && new Set(nos).size < 2) { reject("合并至少要两条不同的"); continue; }
+    if (new Set(nos).size !== nos.length) { reject("一个操作里编号不能重复"); continue; }
+    if (op.op === "merge" && nos.length < 2) { reject("合并至少要两条不同的"); continue; }
     if (nos.some((no) => !byNo.has(no))) { reject("编号不在记忆里"); continue; }
     if (nos.some((no) => used.has(no))) { reject("同一条不能出现在两个操作里"); continue; }
     if (touched + nos.length > budget) { reject(`超出一次能动的上限（${budget} 条）`); continue; }
@@ -135,17 +123,10 @@ function tidyOpOf(raw: unknown): TidyOp | null {
   return null;
 }
 
-/** 从模型的话里取出 `{"ops": [...]}`：容忍代码围栏和前后的零星文字。 */
+/** 从模型的话里取出 `{"ops": [...]}`。 */
 export function parseTidyOps(said: string): unknown[] | null {
-  const start = said.indexOf("{");
-  const end = said.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(said.slice(start, end + 1)) as { ops?: unknown };
-    return Array.isArray(parsed.ops) ? parsed.ops : null;
-  } catch {
-    return null;
-  }
+  const ops = jsonObjectIn(said)?.ops;
+  return Array.isArray(ops) ? ops : null;
 }
 
 export function tidyPrompt(bot: BotRow, book: MemoryRow[], budget: number): string {
@@ -168,16 +149,4 @@ export function tidyPrompt(bot: BotRow, book: MemoryRow[], budget: number): stri
     "记忆（#编号 · 最近改动 · 内容）：",
     ...lines,
   ].join("\n");
-}
-
-async function cliTidyModel(prompt: string, bot: BotRow): Promise<string> {
-  const [task] = await db.select().from(tasks).where(eq(tasks.id, bot.taskId));
-  const executor = await resolveExecutorFor({
-    executorId: task?.executorId ?? null,
-    type: (task?.agentType as AgentType | null) ?? "claude",
-    model: task?.model ?? null,
-    reasoningEffort: task?.reasoningEffort ?? null,
-    owner: bot.ownerUserId,
-  });
-  return runToollessCli(executor, prompt, { kind: "bot-memory-tidy", label: "记忆整理", owner: bot.ownerUserId, timeoutMs: 4 * 60_000, maxChars: 20_000 });
 }

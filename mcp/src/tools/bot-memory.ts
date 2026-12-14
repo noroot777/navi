@@ -1,8 +1,9 @@
 // Bot 的「记住」工具（docs/bots.md §3）：新增 / 改写 / 删除一条记忆，只此一个。
 //
 // 只有 Bot 的回合才有：普通任务看见一个用不了的工具只会去试。MCP 起来时带着回合身份问一次服务端
-// （GET /tasks/<自己>/bot-memory），答 200 才注册；问不到（服务在重启）这一轮就没有这个工具 ——
-// 宁可少一个工具，也不让普通任务多一个。
+// （GET /tasks/<自己>/bot-memory），答 200 才注册，答别的（不是 Bot）就不注册。问不到（服务在重启）不能
+// 让这一整轮都没有它：先照常连上，后台每隔几秒再问，问到 200 再注册（SDK 随即发 tools/list_changed，
+// CLI 重拉工具清单），最多等 RETRY_WINDOW_MS。
 //
 // 规矩全在服务端（server/src/bot/memory-remember.ts）：字数、工作状态、意思相近、上限。被退回来的时候
 // 服务端那句话就是给 Bot 看的下一步，原样交回去。
@@ -11,11 +12,27 @@ import { z } from "zod";
 import { call, ok, probe, SOURCE_TASK_ID } from "../runtime.js";
 
 const PROBE_TIMEOUT_MS = 3_000;
+const RETRY_EVERY_MS = 3_000;
+const RETRY_WINDOW_MS = 90_000;
 
 export async function registerBotMemoryTools(server: McpServer): Promise<void> {
   if (!SOURCE_TASK_ID) return;
   const path = `/tasks/${encodeURIComponent(SOURCE_TASK_ID)}/bot-memory`;
-  if ((await probe(path, PROBE_TIMEOUT_MS)) !== 200) return;
+  const first = await probe(path, PROBE_TIMEOUT_MS);
+  if (first === 200) return registerRemember(server, path);
+  // 服务答了话（404 = 不是 Bot、401 = 凭证不对）就是定论；只有连不上才再问。
+  if (first !== null && first < 500) return;
+  const deadline = Date.now() + RETRY_WINDOW_MS;
+  const retry = async (): Promise<void> => {
+    const status = await probe(path, PROBE_TIMEOUT_MS);
+    if (status === 200) return registerRemember(server, path);
+    if (status !== null && status < 500) return;
+    if (Date.now() < deadline) setTimeout(() => void retry(), RETRY_EVERY_MS).unref();
+  };
+  setTimeout(() => void retry(), RETRY_EVERY_MS).unref();
+}
+
+function registerRemember(server: McpServer, path: string): void {
   server.registerTool(
     "remember",
     {

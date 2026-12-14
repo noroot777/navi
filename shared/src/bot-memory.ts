@@ -38,8 +38,11 @@ export interface BotMemoryView {
   updatedAt: string;
 }
 
-/** 一条记忆在一次改动前后的样子；null = 那时还不存在（或新增已被撤销）。 */
-export type BotMemoryState = { text: string; status: Exclude<BotMemoryStatus, "retracted"> } | null;
+/**
+ * 一条记忆在一次改动前后的样子；null = 那时还不存在（或新增已被撤销）。来源跟着快照走：撤销把内容倒回去时
+ * 来源一起倒回去，不然恢复出来的那条就点不回原来那句话了。
+ */
+export type BotMemoryState = { text: string; status: Exclude<BotMemoryStatus, "retracted">; source: BotMemorySource | null } | null;
 
 export interface BotMemoryChangeView {
   id: string;
@@ -54,6 +57,8 @@ export interface BotMemoryChangeView {
   undoOf: string | null;
   /** 这一次已经被哪一次撤销了。 */
   undoneBy: string | null;
+  /** 这一次现在还算不算数：没被撤销，或者撤销它的那一次又被撤销了（按整条撤销链算）。 */
+  effective: boolean;
 }
 
 export interface BotMemoryBook {
@@ -89,12 +94,30 @@ export function memoryTextLength(value: string): number {
   return [...value].length;
 }
 
-/** 文字本身合不合格：空、超长、不止一句。返回拒绝原因，合格返回 null。 */
+// 句界：句末标点（可以跟着闭引号、闭括号）后面还有字，就是不止一句。
+//  · 中文句号、问号、叹号：后面紧跟任何字都算（「喜欢茶。”也喜欢猫」）；
+//  · 英文句点、问号、叹号：后面隔空白还有字才算 —— 版本号、网址、文件名里的点不是句界；常见缩写（e.g. / Mr.）放过；
+//  · 英文问号、叹号直接接中文（「好!再见」）也算。
+const CLOSERS = `["'”’」』）)\\]]*`;
+const SENTENCE_BREAKS = [
+  new RegExp(`[。！？]+${CLOSERS}(?=\\S)`),
+  new RegExp(`(?<!\\b(?:e\\.g|i\\.e|etc|vs|Mr|Mrs|Ms|Dr|St|Inc|No))[.!?]+${CLOSERS}\\s+\\S`, "i"),
+  new RegExp(`[!?]+${CLOSERS}(?=[\\u3400-\\u9fff])`),
+];
+
+/** 是不是不止一句（换行也算）。 */
+export function hasSentenceBreak(value: string): boolean {
+  if (/\n/.test(value.trim())) return true;
+  const text = normalizeMemoryText(value);
+  return SENTENCE_BREAKS.some((pattern) => pattern.test(text));
+}
+
+/** 文字本身合不合格：空、超长、不止一句。返回拒绝原因，合格返回 null。所有写入路径（Bot、用户、整理）共用。 */
 export function memoryTextProblem(value: string): string | null {
   const text = normalizeMemoryText(value);
   if (!text) return "记忆不能是空的";
   const length = memoryTextLength(text);
   if (length > BOT_MEMORY_TEXT_MAX) return `一条记忆最多 ${BOT_MEMORY_TEXT_MAX} 字，这句 ${length} 字：拆开或写得更短`;
-  if (/\n/.test(value.trim()) || /[。！？][^。！？」』）)"']/.test(text)) return "一条记忆只写一句话：多件事分成几条";
+  if (hasSentenceBreak(value)) return "一条记忆只写一句话：多件事分成几条";
   return null;
 }

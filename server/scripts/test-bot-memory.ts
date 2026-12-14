@@ -4,20 +4,21 @@
 //   ① 内容闸（纯函数）：60 字、单句；工作状态（提交号、任务 id、进度、临时安排）拦、真偏好放过；意思相近按词面
 //      重合认出来，常见词不让两条不相干的话撞上；
 //   ② 「记住」工具：只有 Bot 自己的对话有（普通任务 404，MCP 据此不注册）；新增 / 改写 / 删除；超长、工作状态
-//      直接拒；意思相近退回那几条，声明无关后才记；满 40 条拒，提示先合并或删除；
+//      直接拒；意思相近（词面 + 近义两路）退回那几条，声明无关后才记；满 40 条拒，提示先合并或删除；
 //   ③ 溯源：每次改动记下引起它的会话、回合、那条记录的号和原话；每个回合「记住 / 改了 N 条」；改动发 bot.memory 事件；
-//   ④ 历史与撤销：每次改动一条历史；撤销按历史倒回去，之后又改过就拒；撤销还能再撤回来；新增被撤销不进归档；
-//      Bot 的凭证改不了历史、动不了用户那套接口；
+//   ④ 历史与撤销：每次改动一条历史；撤销按历史倒回去（正文、状态、来源一起），之后又改过就拒；撤销还能再撤回来，
+//      那一轮的计数跟着整条撤销链走；新增被撤销不进归档；Bot 的凭证改不了历史、动不了用户那套接口；
 //   ⑤ 用户手动增、改、删（不过工作状态那道闸，用户说了算）；
 //   ⑥ 整理：只收合并 / 删除，逐条核对（编号、重复、字数、工作状态、一次最多四分之一），删的进归档；快满时自动跑；
 //   ⑦ 注入：整本每轮都在 Bot 的消息开头（续上的会话也带），规矩只在新上下文讲；
-//   ⑧ 删 Bot 连记忆和历史一起删。
+//   ⑧ 删 Bot 连记忆和历史一起删；
+//   ⑨ 不带工具的一次性调用（整理、近义核对）：claude / codex 在起跑层关进沙箱、不注入 navi MCP，别的执行器拒跑。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bot-memory
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { requireTmpDb } from "./tmp-db.js";
 
@@ -42,7 +43,9 @@ const { RUNS_DIR } = await import("../src/paths.js");
 const rules = await import("../src/bot/memory-rules.js");
 const shared = await import("@navi/shared/bot-memory");
 const tidy = await import("../src/bot/memory-tidy.js");
-const { checkedMemoryText } = await import("../src/bot/memory-store.js");
+const { configureMemoryModel } = await import("../src/bot/memory-model.js");
+const { checkedMemoryText, commit } = await import("../src/bot/memory-store.js");
+const { runToollessCli } = await import("../src/toolless-cli.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -54,6 +57,11 @@ assert.match(shared.memoryTextProblem("x".repeat(61))!, /最多 60 字/);
 assert.match(shared.memoryTextProblem("用户喜欢简短。代码要带测试")!, /一句话/);
 assert.match(shared.memoryTextProblem("第一行\n第二行")!, /一句话/);
 assert.equal(shared.memoryTextProblem("用户喜欢简短的回答。"), null, "句末的句号不算两句");
+for (const [text, multi] of [
+  ["Likes tea. Avoid coffee.", true], ["喜欢茶。”也喜欢猫。", true], ["Use Node 22. Not 20", true], ["好!再见", true],
+  ["Really?! ok", true], ["Likes tea.", false], ["Use v1.2 of the API", false], ["e.g. tea is fine", false],
+  ["文件叫 a.b.c 就行", false], ["说“好的”就行", false],
+] as const) assert.equal(shared.hasSentenceBreak(text), multi, `句界：${text}`);
 for (const [text, kind] of [
   ["提交 0f9953c6f 修好了登录", "提交号"],
   ["任务 6PxP8yDBHPgG 还在跑", "任务 id"],
@@ -104,6 +112,15 @@ const call = async (path: string, method = "GET", headers: Record<string, string
   try { parsed = JSON.parse(text); } catch { /* 看 text */ }
   return { status: res.status, body: Array.isArray(parsed) ? {} : parsed as Record<string, any>, list: Array.isArray(parsed) ? parsed as Record<string, any>[] : [], text };
 };
+
+// 模型一律换成假的（近义核对、整理），不花真模型。各段按需改这两个函数。
+let tidyModel: (prompt: string) => Promise<string> = async () => '{"ops":[]}';
+let similarModel: (prompt: string) => Promise<string> = async () => '{"nos":[]}';
+const similarPrompts: string[] = [];
+configureMemoryModel(async (prompt, _bot, job) => {
+  if (job === "similar") { similarPrompts.push(prompt); return similarModel(prompt); }
+  return tidyModel(prompt);
+});
 
 const created = await call("/api/bots", "POST", {}, { name: "小记", persona: "说话简短。", executor: { agentType: "claude" } });
 assert.equal(created.status, 201, created.text);
@@ -201,7 +218,7 @@ const deleteChange = history.list.find((change) => change.op === "delete")!;
 assert.equal(deleteChange.actor, "bot");
 assert.equal(deleteChange.reason, "不是长期事实");
 assert.equal(deleteChange.source.quote, "以后回答都简短一点，我不爱看长篇");
-assert.deepEqual(deleteChange.entries[0].after, { text: "用户在 navi 项目里用 npm workspaces", status: "archived" });
+assert.deepEqual(deleteChange.entries[0].after, { text: "用户在 navi 项目里用 npm workspaces", status: "archived", source: deleteChange.source }, "快照带着来源");
 const archive = await call(`/api/bots/${botId}/memory/archive`);
 assert.deepEqual(archive.list.map((item) => item.no), [3], "删掉的进归档");
 
@@ -217,6 +234,7 @@ assert.equal((await call(`/api/bots/${botId}/memory/history`, "GET", asBot)).sta
 const undone = await call(`/api/bots/${botId}/memory/changes/${deleteChange.id}/undo`, "POST");
 assert.equal(undone.status, 200, undone.text);
 assert.equal(undone.body.book.count, 4, "撤销删除 = 从归档回来");
+assert.equal(undone.body.book.items.find((item: any) => item.no === 3).source?.turnStartedAt, T1, "撤销删除：来源跟着回来");
 assert.equal((await call(`/api/bots/${botId}/memory/changes/${deleteChange.id}/undo`, "POST")).status, 409, "撤销过的不能再撤");
 const redo = await call(`/api/bots/${botId}/memory/changes/${undone.body.change.id}/undo`, "POST");
 assert.equal(redo.status, 200, "撤销本身也能撤回来");
@@ -229,11 +247,49 @@ assert.equal(stale.status, 409, "之后又改过就不能直接撤");
 assert.match(String(stale.body.error), /#2 在这次之后又改过/);
 
 const addChange = (await call(`/api/bots/${botId}/memory/history`)).list.find((change) => change.op === "add" && change.entries[0].no === 4)!;
-assert.equal((await call(`/api/bots/${botId}/memory/changes/${addChange.id}/undo`, "POST")).status, 200);
+const undoAdd = await call(`/api/bots/${botId}/memory/changes/${addChange.id}/undo`, "POST");
+assert.equal(undoAdd.status, 200);
 assert.ok(!(await call(`/api/bots/${botId}/memory/archive`)).list.some((item) => item.no === 4), "撤销新增不进归档");
-turns = await call(`/api/bots/${botId}/memory/turns?sessionId=s-1`);
-assert.equal(turns.list.find((turn) => turn.turnStartedAt === T2)?.added ?? 0, 0, "撤销了的不算进那一轮的「记住了 N 条」");
+const addedIn = async (turnStartedAt: string) =>
+  (await call(`/api/bots/${botId}/memory/turns?sessionId=s-1`)).list.find((turn) => turn.turnStartedAt === turnStartedAt)?.added ?? 0;
+assert.equal(await addedIn(T2), 0, "撤销了的不算进那一轮的「记住了 N 条」");
+events.length = 0;
+const redoAdd = await call(`/api/bots/${botId}/memory/changes/${undoAdd.body.change.id}/undo`, "POST");
+assert.equal(redoAdd.status, 200, redoAdd.text);
+assert.equal(await addedIn(T2), 1, "撤销的撤销：那一轮又算回来");
+assert.ok(events.some((event) => event.turn?.turnStartedAt === T2), "撤销也通知原来那一轮");
+assert.deepEqual(redoAdd.body.book.items.find((item: any) => item.no === 4).source,
+  { sessionId: "s-1", turnStartedAt: T2, seq: 12, quote: "其实我讨厌界面上堆说明文字" }, "恢复回来的新增带着原来的来源");
+const effective = Object.fromEntries((await call(`/api/bots/${botId}/memory/history`)).list.map((change) => [change.id, change.effective]));
+assert.deepEqual([effective[addChange.id], effective[undoAdd.body.change.id], effective[redoAdd.body.change.id]], [true, false, true], "按整条撤销链算算不算数");
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${addChange.id}/undo`, "POST")).status, 200, "又算数了，就能再撤一次");
+assert.equal(await addedIn(T2), 0);
+const ofOne = await call(`/api/bots/${botId}/memory/history?memoryId=${one.id}&limit=5`);
+assert.deepEqual(ofOne.list.map((change) => change.op), ["add"], "单条历史在查询层按记忆筛");
+await assert.rejects(
+  commit(bot, { op: "merge", actor: "tidy", source: null }, () => [{ memoryId: one.id, text: "甲", status: "active" }, { memoryId: one.id, text: "乙", status: "archived" }]),
+  /只能出现一次/, "同一条在一次改动里写两次：共同写入口拒");
 console.log("PASS ④ 历史、撤销、撤销的撤销；Bot 改不到历史");
+
+// ── ② 续：近义 ──────────────────────────────────────────────────────────────
+// 词面一个字不重合，近义那一路（问 Bot 的执行器）认出来；同一句话、同一本只问一次；那一路跑不成时词面照拦。
+similarModel = async (prompt) => prompt.includes("新的一句：答复越短越好") ? '好的\n```json\n{"nos":[1, 99]}\n```' : '{"nos":[]}';
+assert.deepEqual(rules.similarMemories("答复越短越好", [{ text: "用户喜欢简短的回答" }]), [], "这一对词面认不出来");
+const asked = similarPrompts.length;
+const semantic = await remember({ action: "add", text: "答复越短越好" });
+assert.equal(semantic.status, 409, semantic.text);
+assert.deepEqual(semantic.body.similar, [{ no: 1, text: "用户喜欢简短的回答" }], "近义认出 #1，不存在的编号丢掉");
+assert.match(similarPrompts.at(-1)!, /新的一句：答复越短越好[\s\S]*#1 用户喜欢简短的回答\n#2 用户偏好先说结论\n\n/, "问的是整本在用的");
+const declaredSemantic = await remember({ action: "add", text: "答复越短越好", unrelatedTo: [1] });
+assert.equal(declaredSemantic.status, 200, declaredSemantic.text);
+assert.equal(similarPrompts.length, asked + 1, "同一句话、同一本只问一次");
+assert.equal((await call(`/api/bots/${botId}/memory/${declaredSemantic.body.change.entries[0].memoryId}`, "DELETE")).status, 200);
+similarModel = async () => { throw new Error("执行器挂了"); };
+const lexicalOnly = await remember({ action: "add", text: "用户偏好回答简短" });
+assert.equal(lexicalOnly.status, 409, "近义那一路跑不成，词面照样拦");
+assert.ok((lexicalOnly.body.similar as { no: number }[]).some((item) => item.no === 1));
+similarModel = async () => '{"nos":[]}';
+console.log("PASS ② 近义：词面认不出的由模型认出，结论按句子和本子缓存，跑不成退回词面");
 
 // ── ⑤ 用户手动 ─────────────────────────────────────────────────────────────
 const userAdd = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: "今天起发版走 release 分支" });
@@ -246,6 +302,11 @@ assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "PATCH", {},
 assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 200);
 assert.equal((await call(`/api/bots/${botId}/memory/${userMemory}`, "DELETE")).status, 404, "删过的再删 404");
 assert.equal((await call(`/api/bots/${botId}/memory/nope`, "PATCH", {}, { text: "x" })).status, 404);
+const userEdit = await call(`/api/bots/${botId}/memory/${one.id}`, "PATCH", {}, { text: "用户喜欢很短的回答" });
+assert.equal(userEdit.status, 200, userEdit.text);
+assert.equal(userEdit.body.book.items.find((item: any) => item.no === 1).source, null, "用户改写后，来源是用户自己");
+const editBack = await call(`/api/bots/${botId}/memory/changes/${userEdit.body.change.id}/undo`, "POST");
+assert.deepEqual(editBack.body.book.items.find((item: any) => item.no === 1).source, one.source, "撤销改写：来源跟着回来");
 console.log("PASS ⑤ 用户手动增、改、删");
 
 // ── ⑦ 注入（放在填满之前，看得清） ───────────────────────────────────────
@@ -262,7 +323,7 @@ console.log("PASS ⑦ 整本每轮注入");
 // ── ② 续：满了拒 ───────────────────────────────────────────────────────────
 // 自动整理先换成「什么都不做」，免得填的过程中它把本子收掉。
 const prompts: string[] = [];
-tidy.configureMemoryTidy({ model: async (prompt) => { prompts.push(prompt); return '{"ops":[]}'; } });
+tidyModel = async (prompt) => { prompts.push(prompt); return '{"ops":[]}'; };
 const filler = (index: number) => `第${"甲乙丙丁戊己庚辛壬癸"[index % 10]}${"子丑寅卯辰巳午未申酉戌亥"[Math.floor(index / 10)]}号规矩`;
 for (let index = 0; (await call(`/api/bots/${botId}/memory`)).body.count < 40; index += 1) {
   const added = await call(`/api/bots/${botId}/memory`, "POST", {}, { text: `${filler(index)}：${"天地玄黄宇宙洪荒日月盈昃辰宿列张"[index % 16]}${index}` });
@@ -281,12 +342,13 @@ console.log("PASS ② 满了拒，提示先合并或删除；快满时自动整�
 // ── ⑥ 整理 ─────────────────────────────────────────────────────────────────
 const before = (await call(`/api/bots/${botId}/memory`)).body.items as { no: number; text: string }[];
 const nos = before.map((item) => item.no).sort((a, b) => a - b);
-tidy.configureMemoryTidy({
-  model: async () => "好的：\n```json\n" + JSON.stringify({ ops: [
+tidyModel = async () => "好的：\n```json\n" + JSON.stringify({ ops: [
     { op: "merge", nos: [1, 2], text: "用户要简短、先给结论的回答" },
     { op: "delete", no: nos[5], reason: "重复" },
     { op: "delete", no: nos[5], reason: "又删一次" },
     { op: "merge", nos: [nos[6], nos[6]], text: "同一条" },
+    { op: "merge", nos: [nos[20], nos[21], nos[20]], text: "部分重复" },
+    { op: "merge", nos: [nos[22]], text: "只有一条" },
     { op: "delete", no: 999 },
     { op: "merge", nos: [nos[7], nos[8]], text: "x".repeat(61) },
     { op: "merge", nos: [nos[9], nos[10]], text: "提交 0f9953c6f 之后的规矩" },
@@ -294,8 +356,7 @@ tidy.configureMemoryTidy({
     { op: "delete", no: nos[12] }, { op: "delete", no: nos[13] }, { op: "delete", no: nos[14] },
     { op: "delete", no: nos[15] }, { op: "delete", no: nos[16] }, { op: "delete", no: nos[17] },
     { op: "delete", no: nos[18] }, { op: "delete", no: nos[19] },
-  ] }) + "\n```",
-});
+  ] }) + "\n```";
 // 填的时候自动触发的那次整理在后台：等它收完，免得手动这一次接上的是它。
 await new Promise((resolve) => setTimeout(resolve, 100));
 const tidied = await call(`/api/bots/${botId}/memory/tidy`, "POST");
@@ -306,13 +367,16 @@ const touched = tidied.body.applied.reduce((sum: number, change: any) => sum + c
 assert.ok(touched <= budget, `动了 ${touched} 条，超过上限`);
 assert.equal(touched, budget, "上限以内的合格操作都做了");
 const why = tidied.body.rejected.map((item: any) => item.why).join(" | ");
+assert.equal(tidied.body.rejected.filter((item: any) => item.why === "一个操作里编号不能重复").length, 2, "整条重复、部分重复都拒");
 for (const expected of ["同一条不能出现在两个操作里", "合并至少要两条不同的", "编号不在记忆里", "最多 60 字", "工作状态（提交号）", "只能是 merge", "超出一次能动的上限"]) {
   assert.ok(why.includes(expected), `该拒「${expected}」：${why}`);
 }
 const merged = tidied.body.applied[0];
 assert.equal(merged.op, "merge");
 assert.equal(merged.actor, "tidy");
-assert.deepEqual(merged.entries.map((entry: any) => entry.after), [{ text: "用户要简短、先给结论的回答", status: "active" }, { text: "用户偏好先说结论", status: "archived" }]);
+assert.deepEqual(merged.entries.map((entry: any) => ({ text: entry.after.text, status: entry.after.status })),
+  [{ text: "用户要简短、先给结论的回答", status: "active" }, { text: "用户偏好先说结论", status: "archived" }]);
+assert.ok((await call(`/api/bots/${botId}/memory`)).body.items.some((item: any) => item.text === "用户要简短、先给结论的回答"), "合并结果留在本子里");
 assert.equal(tidied.body.book.count, 40 - budget + 1, "合并留一条，其余进归档");
 const archivedNow = (await call(`/api/bots/${botId}/memory/archive`)).list.map((item) => item.no);
 assert.ok(archivedNow.includes(2) && archivedNow.includes(nos[5]!), "合并掉的、删掉的都在归档");
@@ -322,7 +386,7 @@ const afterUndo = (await call(`/api/bots/${botId}/memory`)).body.items as { no: 
 assert.equal(afterUndo.find((item) => item.no === 1)?.text, "用户喜欢简短的回答", "撤销合并：原样回来");
 assert.ok(afterUndo.some((item) => item.no === 2));
 // 模型胡说时整笔不做。
-tidy.configureMemoryTidy({ model: async () => "我觉得都挺好的" });
+tidyModel = async () => "我觉得都挺好的";
 const nonsense = await call(`/api/bots/${botId}/memory/tidy`, "POST");
 assert.match(String(nonsense.body.error), /JSON/);
 assert.equal(nonsense.body.applied.length, 0);
@@ -339,6 +403,32 @@ assert.equal((await db.select().from(botMemories).where(eq(botMemories.botId, bo
 assert.equal((await db.select().from(botMemoryChanges).where(eq(botMemoryChanges.botId, botId))).length, 0);
 assert.equal((await call(`/api/bots/${botId}/memory`)).status, 404);
 console.log("PASS ⑧ 删 Bot 连记忆和历史一起删");
+
+// ── ⑨ 不带工具的一次性调用 ─────────────────────────────────────────────────
+type RunOpts = { cwd: string; extraArgs?: string[]; confine?: { writeRoot: string; protectedPaths: string[]; hiddenPaths: string[] }; withoutNaviMcp?: boolean };
+const launched: RunOpts[] = [];
+const fakeExecutor = (type: string, events: Record<string, unknown>[] = [{ kind: "text", text: "好" }, { kind: "done", exitStatus: 0 }]) => ({
+  type, label: `假${type}`,
+  run: (opts: RunOpts) => {
+    launched.push(opts);
+    return { events: (async function* () { yield* events; })(), kill() {} };
+  },
+}) as never;
+const RUN = { kind: "test", label: "测试调用", owner: null, timeoutMs: 10_000, maxChars: 1_000 };
+await assert.rejects(runToollessCli(fakeExecutor("gemini"), "p", RUN), /只能用 claude 或 codex/, "关不掉工具的执行器缺省拒跑");
+assert.equal(launched.length, 0, "拒跑 = 根本没起");
+assert.equal(await runToollessCli(fakeExecutor("gemini"), "p", { ...RUN, allowUnconfined: true }), "好", "显式放行的老路照旧");
+for (const type of ["claude", "codex"]) {
+  assert.equal(await runToollessCli(fakeExecutor(type), "p", RUN), "好");
+  const opts = launched.at(-1)!;
+  assert.equal(opts.withoutNaviMcp, true, `${type}：不注入 navi MCP`);
+  assert.equal(opts.confine?.writeRoot, opts.cwd, `${type}：只能写自己的临时目录`);
+  assert.deepEqual(opts.confine?.protectedPaths, [], `${type}：没有任何开口`);
+  for (const hidden of [homedir(), repo]) assert.ok(opts.confine?.hiddenPaths.includes(hidden), `${type}：读不到 ${hidden}`);
+  assert.equal(opts.extraArgs?.includes("--tools") ?? false, type === "claude", `${type}：claude 另外关掉全部工具`);
+}
+await assert.rejects(runToollessCli(fakeExecutor("codex", [{ kind: "tool", name: "Bash" }]), "p", RUN), /调用了工具/, "碰到工具事件照样作废");
+console.log("PASS ⑨ 一次性调用在起跑层关进沙箱，别的执行器拒跑");
 
 unsubscribe();
 console.log("test-bot-memory: all passed");

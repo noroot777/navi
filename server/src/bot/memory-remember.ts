@@ -1,13 +1,13 @@
 // Bot 的「记住」工具在服务端的那一半（docs/bots.md §3）：新增 / 改写 / 删除，三件事一个入口。
 //
 // 新增要过三道：字数和单句（超长直接拒收）、工作状态（memory-rules.ts）、意思相近 —— Navi 先在已有记忆里
-// 找意思相近的，找到就把那几条退回去，要 Bot 要么改写其中一条把新内容并进去，要么在 `unrelatedTo` 里
+// 找意思相近的（词面 + 近义两路，memory-similar.ts），找到就把那几条退回去，要 Bot 要么改写其中一条把新内容并进去，要么在 `unrelatedTo` 里
 // 逐条声明与它们无关，之后才允许新增。满了直接拒，提示先合并或删除。
 // 每次改动都记下引起它的那句对话（memory-source.ts），回复下面那行「记住了 N 条」按它算。
 import { BOT_MEMORY_LIMIT, type BotMemoryChangeView } from "@navi/shared/bot-memory";
 import type { BotRow } from "./registry.js";
 import { currentTurnSource } from "./memory-source.js";
-import { similarMemories } from "./memory-rules.js";
+import { similarForAdd } from "./memory-similar.js";
 import { activeMemories, BotMemoryError, checkedMemoryText, commit, MEMORY_FULL, type MemoryRow } from "./memory-store.js";
 import { maybeTidyMemory } from "./memory-tidy.js";
 
@@ -32,6 +32,12 @@ const liveByNo = (rows: MemoryRow[], no: number): MemoryRow => {
 
 const quoted = (rows: { no: number; text: string }[]) => rows.map((row) => `#${row.no}「${row.text}」`).join("、");
 
+function refuseSameOrFull(active: MemoryRow[], text: string): void {
+  const same = active.find((row) => row.text === text);
+  if (same) throw new BotMemoryError(`已经记着这一句了（#${same.no}），不用再记。`, 409);
+  if (active.length >= BOT_MEMORY_LIMIT) throw new BotMemoryError(MEMORY_FULL, 409);
+}
+
 export async function remember(bot: BotRow, input: unknown): Promise<RememberResult> {
   const body = (input ?? {}) as Record<string, unknown>;
   const source = await currentTurnSource(bot.taskId);
@@ -40,12 +46,15 @@ export async function remember(bot: BotRow, input: unknown): Promise<RememberRes
   if (body.action === "add") {
     const text = await checkedMemoryText(body.text);
     const unrelated = new Set(Array.isArray(body.unrelatedTo) ? body.unrelatedTo.filter((no) => Number.isInteger(no)) as number[] : []);
+    const snapshot = await activeMemories(bot.id);
+    refuseSameOrFull(snapshot, text);
+    // 近义那一路要等模型，放在事务外面算；落库时只认那几条现在还在、还是那句话。
+    const near = await similarForAdd(bot, text, snapshot);
     change = await commit(bot, { op: "add", actor: "bot", source }, (rows) => {
       const active = rows.filter((row) => row.status === "active");
-      const same = active.find((row) => row.text === text);
-      if (same) throw new BotMemoryError(`已经记着这一句了（#${same.no}），不用再记。`, 409);
-      if (active.length >= BOT_MEMORY_LIMIT) throw new BotMemoryError(MEMORY_FULL, 409);
-      const similar = similarMemories(text, active).map((hit) => hit.memory).filter((row) => !unrelated.has(row.no));
+      refuseSameOrFull(active, text);
+      const current = new Map(active.map((row) => [row.id, row.text] as const));
+      const similar = near.filter((row) => current.get(row.id) === row.text && !unrelated.has(row.no));
       if (similar.length) {
         throw new BotMemoryError(
           `没记下：已有记忆里这几条跟它意思相近 —— ${quoted(similar)}。`

@@ -2,9 +2,10 @@
 // 核对上限、落行、记一条历史。上限、历史、事件因此只有一份实现，Bot 的工具、用户的手动增删改、快满时的
 // 整理、撤销四条路不会各写各的。
 //
-// 撤销按历史倒回去：每条记忆改动前后的样子都在 entries 里，撤销要求它**现在还是那次改完的样子**——
-// 之后又被改过就拒（先撤后面那次），不去猜怎么合并两次改动。撤销本身也记一条历史，所以还能再撤回来。
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+// 撤销按历史倒回去：每条记忆改动前后的样子（正文、状态、来源）都在 entries 里，撤销要求它**现在还是那次改完的
+// 样子**——之后又被改过就拒（先撤后面那次），不去猜怎么合并两次改动。撤销本身也记一条历史，所以还能再撤回来；
+// 一次改动现在算不算数要顺着整条撤销链看（`effectiveChanges`），不能只看它自己有没有被撤过。
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import {
   BOT_MEMORY_LIMIT, memoryTextProblem, normalizeMemoryText,
   type BotMemoryActor, type BotMemoryBook, type BotMemoryChangeView, type BotMemoryOp, type BotMemorySource,
@@ -35,8 +36,11 @@ export class BotMemoryError extends Error {
 
 export const MEMORY_FULL = `记忆已满（${BOT_MEMORY_LIMIT} 条）：先合并或删除几条，再记新的。`;
 
-/** 一次改动里要写成的样子。没有 `memoryId` = 新增一条。 */
-export type MemoryWrite = { memoryId?: string; text: string; status: BotMemoryStatus };
+/**
+ * 一次改动里要写成的样子。没有 `memoryId` = 新增一条。`source` 不给 = 内容变了就记成这次改动的来源、没变就留着原来的；
+ * 给了就照它写（撤销把来源倒回去）。
+ */
+export type MemoryWrite = { memoryId?: string; text: string; status: BotMemoryStatus; source?: BotMemorySource | null };
 
 export interface ChangeSpec {
   op: BotMemoryOp;
@@ -44,10 +48,12 @@ export interface ChangeSpec {
   source: BotMemorySource | null;
   reason?: string | null;
   undoOf?: string | null;
+  /** 事件里报给哪个回合；不给就是这次改动自己的来源。撤销报的是被撤那次改动的原回合（它那行「记住了 N 条」变了）。 */
+  turn?: { sessionId: string; turnStartedAt: string } | null;
 }
 
-const stateOf = (row: { text: string; status: BotMemoryStatus } | undefined): BotMemoryState =>
-  !row || row.status === "retracted" ? null : { text: row.text, status: row.status };
+const stateOf = (row: { text: string; status: BotMemoryStatus; source: BotMemorySource | null } | undefined): BotMemoryState =>
+  !row || row.status === "retracted" ? null : { text: row.text, status: row.status, source: row.source };
 
 const sameState = (a: BotMemoryState, b: BotMemoryState) =>
   a === null || b === null ? a === b : a.text === b.text && a.status === b.status;
@@ -66,6 +72,9 @@ export async function commit(
     const rows = await transaction.select().from(botMemories).where(eq(botMemories.botId, bot.id));
     const writes = await decide(rows, transaction);
     if (!writes.length) throw new BotMemoryError("没有要改的", 400);
+    // 同一条在一次改动里只能写一次：写两次，后一次会盖掉前一次（合并结果被自己归档），历史也对不上。
+    const targets = writes.flatMap((write) => write.memoryId ? [write.memoryId] : []);
+    if (new Set(targets).size !== targets.length) throw new BotMemoryError("同一条记忆在一次改动里只能出现一次");
     const byId = new Map(rows.map((row) => [row.id, row] as const));
     const activeBefore = rows.filter((row) => row.status === "active").length;
     const statusAfter = new Map(rows.map((row) => [row.id, row.status] as const));
@@ -78,7 +87,6 @@ export async function commit(
     if (activeAfter > BOT_MEMORY_LIMIT && activeAfter > activeBefore) throw new BotMemoryError(MEMORY_FULL, 409);
 
     let nextNo = rows.reduce((max, row) => Math.max(max, row.no), 0) + 1;
-    const source = sourceColumns(spec.source);
     const entries: BotMemoryEntry[] = [];
     for (const write of writes) {
       const text = normalizeMemoryText(write.text);
@@ -86,19 +94,20 @@ export async function commit(
       if (write.memoryId && !prior) throw new BotMemoryError("这条记忆不存在", 404);
       // 内容变了才换来源：删除、归档不改「是哪句话让它记下的」。
       const reworded = !prior || prior.text !== text || (prior.status !== "active" && write.status === "active");
+      const source = write.source !== undefined ? write.source : reworded ? spec.source : sourceOf(prior!);
       if (prior) {
         await transaction.update(botMemories)
-          .set({ text, status: write.status, updatedAt: at, ...(reworded ? source : {}) })
+          .set({ text, status: write.status, updatedAt: at, ...sourceColumns(source) })
           .where(eq(botMemories.id, prior.id));
-        entries.push({ memoryId: prior.id, no: prior.no, before: stateOf(prior), after: stateOf({ text, status: write.status }) });
+        entries.push({ memoryId: prior.id, no: prior.no, before: stateOf(memoryView(prior)), after: stateOf({ text, status: write.status, source }) });
       } else {
-        const row = { id: id(), botId: bot.id, no: nextNo++, text, status: write.status, ...source, createdAt: at, updatedAt: at };
+        const row = { id: id(), botId: bot.id, no: nextNo++, text, status: write.status, ...sourceColumns(source), createdAt: at, updatedAt: at };
         await transaction.insert(botMemories).values(row);
-        entries.push({ memoryId: row.id, no: row.no, before: null, after: stateOf(row) });
+        entries.push({ memoryId: row.id, no: row.no, before: null, after: stateOf({ text, status: write.status, source }) });
       }
     }
     const row: ChangeRow = {
-      id: id(), botId: bot.id, op: spec.op, actor: spec.actor, at, ...source,
+      id: id(), botId: bot.id, op: spec.op, actor: spec.actor, at, ...sourceColumns(spec.source),
       reason: spec.reason?.trim() || null, entries, undoOf: spec.undoOf ?? null, undoneBy: null,
     };
     await transaction.insert(botMemoryChanges).values(row);
@@ -107,10 +116,12 @@ export async function commit(
   }, { behavior: "immediate" });
   bus.publish({
     type: "bot.memory", taskId: bot.taskId, botId: bot.id,
-    turn: spec.source ? { sessionId: spec.source.sessionId, turnStartedAt: spec.source.turnStartedAt } : null,
+    turn: spec.turn !== undefined ? spec.turn : turnOf(spec.source),
   });
-  return changeView(change);
+  return changeView(change, true);
 }
+
+const turnOf = (source: BotMemorySource | null) => source ? { sessionId: source.sessionId, turnStartedAt: source.turnStartedAt } : null;
 
 function sourceColumns(source: BotMemorySource | null) {
   return {
@@ -131,11 +142,40 @@ export function memoryView(row: MemoryRow): BotMemoryView {
   return { id: row.id, no: row.no, text: row.text, status: row.status, source: sourceOf(row), createdAt: row.createdAt, updatedAt: row.updatedAt };
 }
 
-function changeView(row: ChangeRow): BotMemoryChangeView {
+function changeView(row: ChangeRow, effective: boolean): BotMemoryChangeView {
   return {
     id: row.id, op: row.op, actor: row.actor, at: row.at, source: sourceOf(row), reason: row.reason,
-    entries: row.entries, undoOf: row.undoOf, undoneBy: row.undoneBy,
+    entries: row.entries, undoOf: row.undoOf, undoneBy: row.undoneBy, effective,
   };
+}
+
+/**
+ * 这个 Bot 的每次改动现在算不算数：没被撤销，或者撤销它的那一次自己又不算数了（被再撤回来）。
+ * 撤销的撤销只给中间那次记 undoneBy，最早那次的 undoneBy 一直留着 —— 只看自己那一位会把恢复回来的改动永远漏掉。
+ */
+async function effectiveChanges(botId: string, reader: Transaction | typeof db = db): Promise<(changeId: string) => boolean> {
+  const undoneBy = new Map((await reader.select({ id: botMemoryChanges.id, undoneBy: botMemoryChanges.undoneBy })
+    .from(botMemoryChanges).where(eq(botMemoryChanges.botId, botId))).map((row) => [row.id, row.undoneBy] as const));
+  const memo = new Map<string, boolean>();
+  const effective = (changeId: string): boolean => {
+    const known = memo.get(changeId);
+    if (known !== undefined) return known;
+    // 撤销链按时间往后长，不会成环；从链尾往回算。
+    const chain: string[] = [];
+    let cursor: string | null | undefined = changeId;
+    while (cursor && !memo.has(cursor)) {
+      chain.push(cursor);
+      cursor = undoneBy.get(cursor) ?? null;
+    }
+    let next = cursor ? memo.get(cursor)! : null;
+    for (const id of chain.reverse()) {
+      const value: boolean = next === null ? true : !next;
+      memo.set(id, value);
+      next = value;
+    }
+    return memo.get(changeId)!;
+  };
+  return effective;
 }
 
 // ── 读 ───────────────────────────────────────────────────────────────────────
@@ -168,26 +208,29 @@ export async function memoryHistory(botId: string, opts: { limit: number; before
     .where(and(
       eq(botMemoryChanges.botId, botId),
       opts.before ? sql`rowid < (SELECT rowid FROM bot_memory_changes WHERE id = ${opts.before})` : undefined,
+      opts.memoryId
+        ? sql`EXISTS (SELECT 1 FROM json_each(${botMemoryChanges.entries}) WHERE json_extract(json_each.value, '$.memoryId') = ${opts.memoryId})`
+        : undefined,
     ))
     .orderBy(sql`rowid DESC`)
-    .limit(opts.memoryId ? 2000 : opts.limit);
-  const picked = opts.memoryId ? rows.filter((row) => row.entries.some((entry) => entry.memoryId === opts.memoryId)).slice(0, opts.limit) : rows;
-  return picked.map(changeView);
+    .limit(opts.limit);
+  const effective = await effectiveChanges(botId);
+  return rows.map((row) => changeView(row, effective(row.id)));
 }
 
 /**
- * 每个回合记住 / 改了几条（回复下面那行淡字）。只算 Bot 自己在回合里做的、还没被撤销的；
+ * 每个回合记住 / 改了几条（回复下面那行淡字）。只算 Bot 自己在回合里做的、现在还算数的（按整条撤销链）；
  * `sessionId` 给了就只看这条会话。
  */
 export async function memoryTurnSummaries(botId: string, sessionId?: string | null): Promise<BotMemoryTurnSummary[]> {
   const rows = await db.select().from(botMemoryChanges).where(and(
     eq(botMemoryChanges.botId, botId),
     isNotNull(botMemoryChanges.sourceTurnStartedAt),
-    isNull(botMemoryChanges.undoneBy),
     sessionId ? eq(botMemoryChanges.sourceSessionId, sessionId) : isNotNull(botMemoryChanges.sourceSessionId),
   )).orderBy(sql`rowid`);
+  const effective = await effectiveChanges(botId);
   const turns = new Map<string, BotMemoryTurnSummary>();
-  for (const row of rows) {
+  for (const row of rows.filter((candidate) => effective(candidate.id))) {
     const key = `${row.sourceSessionId}\u0000${row.sourceTurnStartedAt}`;
     const turn = turns.get(key) ?? {
       sessionId: row.sourceSessionId!, turnStartedAt: row.sourceTurnStartedAt!, seq: row.sourceSeq, added: 0, changed: 0,
@@ -255,24 +298,37 @@ export async function userDeleteMemory(bot: BotRow, memoryId: string): Promise<B
   });
 }
 
-/** 撤销一次改动：每条记忆都还得是那次改完的样子，才能倒回改之前。 */
+/** 撤销一次改动：每条记忆都还得是那次改完的样子，才能倒回改之前（正文、状态、来源一起）。 */
 export async function undoMemoryChange(bot: BotRow, changeId: string): Promise<BotMemoryChangeView> {
-  return commit(bot, { op: "undo", actor: "user", source: null, undoOf: changeId }, async (rows, transaction) => {
+  return commit(bot, { op: "undo", actor: "user", source: null, undoOf: changeId, turn: await rootTurnOf(bot.id, changeId) }, async (rows, transaction) => {
     const [target] = await transaction.select().from(botMemoryChanges)
       .where(and(eq(botMemoryChanges.id, changeId), eq(botMemoryChanges.botId, bot.id)));
     if (!target) throw new BotMemoryError("没有这次改动", 404);
-    if (target.undoneBy) throw new BotMemoryError("这次改动已经撤销过了", 409);
+    // 判「已经撤过」看整条链：撤了又被撤回来的那次又算数了，可以再撤一次。
+    if (!(await effectiveChanges(bot.id, transaction))(target.id)) throw new BotMemoryError("这次改动已经撤销过了", 409);
     const byId = new Map(rows.map((row) => [row.id, row] as const));
     return target.entries.map((entry) => {
       const row = byId.get(entry.memoryId);
-      if (!row || !sameState(stateOf(row), entry.after)) {
+      if (!row || !sameState(stateOf(memoryView(row)), entry.after)) {
         throw new BotMemoryError(`#${entry.no} 在这次之后又改过：先撤销后面那次`, 409);
       }
       return entry.before
-        ? { memoryId: row.id, text: entry.before.text, status: entry.before.status }
+        ? { memoryId: row.id, text: entry.before.text, status: entry.before.status, source: entry.before.source ?? null }
         : { memoryId: row.id, text: row.text, status: "retracted" as const };
     });
   });
+}
+
+/** 顺着撤销链找到最早那次真改动，它的来源回合就是这次撤销影响到的那一行「记住了 N 条」。 */
+async function rootTurnOf(botId: string, changeId: string): Promise<{ sessionId: string; turnStartedAt: string } | null> {
+  let cursor: string | null = changeId;
+  for (let hops = 0; cursor && hops < 1000; hops += 1) {
+    const [row] = await db.select().from(botMemoryChanges).where(and(eq(botMemoryChanges.id, cursor), eq(botMemoryChanges.botId, botId)));
+    if (!row) return null;
+    if (row.op !== "undo") return turnOf(sourceOf(row));
+    cursor = row.undoOf;
+  }
+  return null;
 }
 
 /** 删 Bot 时连记忆和历史一起删。 */
