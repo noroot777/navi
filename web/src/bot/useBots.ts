@@ -1,27 +1,36 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ServerEvent } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import { api } from "../lib/api.ts";
 import { useServerEvents } from "../lib/events.ts";
 import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
-import { createBotLedger, dropBot, mergeBotSnapshot, touchBot } from "./botSnapshot.ts";
+import {
+  applySnapshot, createBotLedger, noteConversationStatus, noteEntityChange, snapshotIsCurrent, upsertRow, withConversationStatus,
+  type BotRow,
+} from "./botSnapshot.ts";
 
-// 我名下的 Bot。列表跟着三样走：
-//  · `bots.changed`（别的页面建 / 改 / 删了 Bot）→ 重拉；
-//  · 对话那条任务的状态（窄栏的「在干活」）→ 就地改，任务列表不收这条任务（lib/useTasks.ts），只能在这里接；
-//  · 本页的写入（upsert / remove）→ 就地改。
-// 所有读取（首读、重连、事件触发的重拉）都走同一个追平实例；快照怎么跟后两样并（不许旧快照回滚新状态）见 botSnapshot.ts。
+// 我名下的 Bot：资料与存在跟 GET /bots 和本页写入走，对话状态（窄栏的「在干活」）跟对话任务的事件走 ——
+// 任务列表不收那条任务（lib/useTasks.ts），只能在这里接。两样怎么各认各的来源见 botSnapshot.ts。
+// 所有读取（首读、重连、`bots.changed`、本页写入之后）都走同一个追平实例。
 export function useBots() {
-  const [bots, setBots] = useState<BotView[]>([]);
+  const [rows, setRows] = useState<BotRow[]>([]);
   const [ready, setReady] = useState(false);
+  // 状态事件记在 ledger 里；只有落在已入列的 Bot 上时才需要重画，这个数就是为此。
+  const [statusVersion, setStatusVersion] = useState(0);
   const ledger = useRef(createBotLedger());
+  const knownTasks = useRef(new Set<string>());
+  useEffect(() => { knownTasks.current = new Set(rows.map((row) => row.bot.taskId)); }, [rows]);
 
   const refetch = useCallback(async (signal: AbortSignal): Promise<boolean> => {
     const startedAt = ledger.current.seq;
     try {
-      const rows = await api.bots(signal);
+      const fetched = await api.bots(signal);
       if (signal.aborted) return false;
-      setBots((current) => mergeBotSnapshot(current, rows, startedAt, ledger.current));
+      // 出门之后 Bot 本身变过：这份不算数，也不算失败 —— 那一下已经让追平记了欠账，下一趟紧跟着出门。
+      if (!snapshotIsCurrent(ledger.current, startedAt)) return true;
+      const next = applySnapshot(ledger.current, fetched, startedAt);
+      knownTasks.current = new Set(next.map((row) => row.bot.taskId));
+      setRows(next);
       // ready 只在读成功后落：读失败时还当没读到（追平会接着重试），别据此把链接里选中的 Bot 当成「不存在」清掉。
       setReady(true);
       return true;
@@ -32,33 +41,40 @@ export function useBots() {
   const catchUp = useCatchUp(refetch);
   useEffect(() => { void catchUp.run(); }, [catchUp]);
 
-  const setConversationStatus = useCallback((matches: (bot: BotView) => boolean, status: BotView["conversationStatus"]) => {
-    setBots((current) => {
-      const bot = current.find(matches);
-      if (!bot) return current;
-      touchBot(ledger.current, bot.id);
-      return current.map((item) => item.id === bot.id ? { ...item, conversationStatus: status } : item);
-    });
+  const noteStatus = useCallback((taskId: string, status: BotView["conversationStatus"]) => {
+    noteConversationStatus(ledger.current, taskId, status);
+    if (knownTasks.current.has(taskId)) setStatusVersion((value) => value + 1);
   }, []);
 
   const connected = useServerEvents(useCallback((event: ServerEvent) => {
-    if (event.type === "bots.changed") void catchUp.run();
-    else if (event.type === "task.status") setConversationStatus((bot) => bot.taskId === event.taskId, event.status);
-    else if ((event.type === "task.created" || event.type === "task.updated") && event.task.botId) {
-      const { botId, status } = event.task;
-      setConversationStatus((bot) => bot.id === botId, status);
+    if (event.type === "bots.changed") {
+      noteEntityChange(ledger.current);
+      void catchUp.run();
+    } else if (event.type === "task.status") {
+      // 不知道它是不是 Bot 的对话（事件不带 botId）：照记，入列时用得上；不是的话下一份快照就清掉。
+      noteStatus(event.taskId, event.status);
+    } else if ((event.type === "task.created" || event.type === "task.updated") && event.task.botId) {
+      noteStatus(event.task.id, event.task.status);
+      if (!knownTasks.current.has(event.task.id)) void catchUp.run();
     }
-  }, [catchUp, setConversationStatus]));
+  }, [catchUp, noteStatus]));
   useCatchUpLink(catchUp, connected);
 
+  // 本页写入：返回值本身就是服务端那一刻的资料，先摆上；同时作废在途的旧快照、再读一趟对齐。
   const upsert = useCallback((bot: BotView) => {
-    touchBot(ledger.current, bot.id);
-    setBots((current) => current.some((item) => item.id === bot.id) ? current.map((item) => item.id === bot.id ? bot : item) : [...current, bot]);
-  }, []);
+    const asOf = noteEntityChange(ledger.current);
+    knownTasks.current.add(bot.taskId);
+    setRows((current) => upsertRow(current, bot, asOf));
+    void catchUp.run();
+  }, [catchUp]);
   const remove = useCallback((botId: string) => {
-    dropBot(ledger.current, botId);
-    setBots((current) => current.filter((bot) => bot.id !== botId));
-  }, []);
+    noteEntityChange(ledger.current);
+    setRows((current) => current.filter((row) => row.bot.id !== botId));
+    void catchUp.run();
+  }, [catchUp]);
 
+  // statusVersion 只是让状态事件落到已入列的 Bot 上时重算一次。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const bots = useMemo(() => withConversationStatus(rows, ledger.current), [rows, statusVersion]);
   return { bots, ready, upsert, remove };
 }
