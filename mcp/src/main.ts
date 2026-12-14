@@ -36,7 +36,6 @@ registerReadTranscriptTools(server);
 registerTaskTurnTools(server);
 registerMonitorTools(server);
 registerTaskRuntimeTools(server);
-registerBotTools(server);
 // 只有 Bot 的回合才有，要先问服务端一句：连上之前问完，CLI 拿到的工具清单一次就是全的。
 await registerBotMemoryTools(server);
 
