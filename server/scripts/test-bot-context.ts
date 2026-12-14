@@ -288,6 +288,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   assert.equal(hits.list.length, 1);
   assert.equal(hits.list[0]!.inContext, false, "折进摘要的原话照样搜得到，并标明不在上下文里");
   assert.equal(hits.list[0]!.speaker, "user");
+  assert.deepEqual(hits.list[0]!.record, { sessionId: "s-claude", seq: 0, turnStartedAt: iso(0) }, "主人搜到的带出处：页面按它落回那一句");
   const recent = await call(`/api/bots/${botId}/history?q=${encodeURIComponent("最后一个问题")}`, "GET");
   assert.equal(recent.list[0]!.inContext, true);
   await db.update(tasks).set({ status: "running", activeTurnToken: "tok" }).where(eq(tasks.id, taskId));
@@ -295,6 +296,7 @@ setBotSummarizerForTest(() => async (prompt) => {
   const self = await call(`/api/bots/self/history?q=${encodeURIComponent("T-9527")}`, "GET", asBot);
   assert.equal(self.status, 200, self.text);
   assert.equal(self.list.length, 1, "Bot 用自己的回合凭证搜得到");
+  assert.equal(self.list[0]!.record, undefined, "Bot 自己搜的不带出处");
   assert.equal((await call(`/api/bots/${botId}/history?q=x`, "GET", asBot)).status, 404, "按 id 的那条只给主人");
   assert.equal((await call(`/api/bots/${botId}/context/clear`, "POST", asBot, {})).status, 403, "回合凭证不能清空");
   await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, taskId));
@@ -467,7 +469,12 @@ setBotSummarizerForTest(() => async (prompt) => {
   ] as const) {
     const old = createClient({ url: join(stage, `${name}.db`) });
     const values = columns.split(",").length === 4 ? "'s-old', 'b-old', 'h', 't'" : columns.split(",").length === 5 ? "'s-old', 'b-old', 'h', 't', 't'" : "'s-old', 'b-old', 'h', 't', 't', ''";
+    // 账本触发器挂在主库的这几张表上（schema-bots.ts LEDGER_TRIGGERS），老库里本来就有：只建出它们的壳。
     await old.executeMultiple(`
+      CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT, title TEXT, status TEXT, done_seq INTEGER, failed_at TEXT, dispatched_by TEXT,
+        question TEXT, question_options TEXT, question_items TEXT);
+      CREATE TABLE free_review_runs (id TEXT PRIMARY KEY, task_id TEXT, status TEXT, current_round INTEGER, retry_limit INTEGER, target_kind TEXT);
+      CREATE TABLE scheduled_messages (id TEXT PRIMARY KEY, task_id TEXT, text TEXT, origin TEXT, status TEXT, delivering_since TEXT);
       CREATE TABLE bot_context_seeds (${columns});
       INSERT INTO bot_context_seeds VALUES (${values});
       CREATE TABLE bot_context_cuts (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, kind TEXT NOT NULL, trigger TEXT NOT NULL, focus TEXT,
@@ -518,6 +525,11 @@ setBotSummarizerForTest(() => async (prompt) => {
     `${readFileSync(sessionTranscriptPath(taskId, "s-claude"), "utf8")}\x1e${JSON.stringify({ t: "user", agent: "claude", text: "清空之后的新话题", at: later })}\n`);
   const after = await botTurnFrame((await botById(botId))!, "claude", { fresh: true, sessionId: "s-claude", turnToken: "tok-context" });
   assert.ok(after.history.includes("清空之后的新话题") && !after.history.includes("最后一个问题"), after.history);
+  // 先开的那条会话行（claude）里说了最新的一句：最后一句按说话时刻跨会话比，不按会话行的先后。
+  const lastLine = await call(`/api/bots/${botId}/last-line`, "GET");
+  assert.equal(lastLine.status, 200, lastLine.text);
+  assert.equal(lastLine.body.text, "清空之后的新话题", lastLine.text);
+  assert.equal(lastLine.body.speaker, "user");
   const empty = await call(`/api/tasks/${taskId}/reply`, "POST", {}, { text: "/compact" });
   assert.equal(empty.status, 202, empty.text);
   await settle(botId);

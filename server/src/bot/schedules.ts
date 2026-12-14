@@ -29,6 +29,7 @@ import {
 } from "@navi/shared/bot-schedule";
 import { db } from "../db/index.js";
 import { bots, scheduledMessages, schedules } from "../db/schema.js";
+import { bus } from "../bus.js";
 import { id, now } from "../util.js";
 import type { BotRow } from "./registry.js";
 
@@ -55,6 +56,11 @@ function nextRunOf(row: Row, at: Date): string | null {
   if (!row.enabled) return null;
   if (row.kind === "once") return row.lastRunAt ? null : row.at;
   return row.cron ? nextCronRun(row.cron, at)?.toISOString() ?? null : null;
+}
+
+/** 定时变了：开着的定时面板按它重拉（只发信号，taskId 让它按 Bot 私有过滤）。 */
+function publishSchedules(bot: Pick<BotRow, "id" | "taskId">): void {
+  bus.publish({ type: "bot.schedules", taskId: bot.taskId, botId: bot.id });
 }
 
 export async function listBotSchedules(bot: Pick<BotRow, "id" | "taskId">): Promise<BotSchedule[]> {
@@ -98,6 +104,7 @@ export async function createBotSchedule(bot: BotRow, input: BotScheduleInput): P
     if (Number(count) >= BOT_SCHEDULE_MAX) throw new BotScheduleError(`定时最多 ${BOT_SCHEDULE_MAX} 条，先删掉用不着的`, 409);
     await tx.insert(schedules).values(row);
   });
+  publishSchedules(bot);
   return botScheduleView(bot, row);
 }
 
@@ -123,7 +130,10 @@ export async function updateBotSchedule(bot: BotRow, scheduleId: string, patch: 
     const reason = set.enabled === false ? "定时已暂停" : "kind" in set || "at" in set || "cron" in set ? "定时改了时间" : "定时改了";
     return { row: updated ?? row, withdrawn: await withdrawFired(tx, bot, row.id), reason };
   });
-  if (reason) await noteWithdrawn(withdrawn, reason);
+  if (reason) {
+    publishSchedules(bot);
+    await noteWithdrawn(withdrawn, reason);
+  }
   return botScheduleView(bot, row);
 }
 
@@ -167,6 +177,7 @@ export async function deleteBotSchedule(bot: BotRow, scheduleId: string): Promis
     await tx.delete(schedules).where(eq(schedules.id, row.id));
     return withdrawFired(tx, bot, row.id);
   });
+  publishSchedules(bot);
   await noteWithdrawn(withdrawn, "定时已删除");
 }
 
@@ -244,11 +255,13 @@ export async function fireBotSchedule(seen: Row, at: Date): Promise<void> {
       taskId: bot.taskId, text: scheduledTurnText(row, plannedAt), origin: botScheduleOrigin(row.id, row.revision),
       mode: "timed", sendAt: new Date(plannedAt), ownerUserId: row.ownerUserId ?? bot.ownerUserId,
     }));
-    return bot.taskId;
+    return { id: bot.id, taskId: bot.taskId };
   });
   if (!conversation) return;
-  publishPendingMessages(conversation);
-  flushPendingWhenTurnIdle(conversation);
+  // 跑掉一班：上次 / 下次、一次性的「已跑过」都变了。
+  publishSchedules(conversation);
+  publishPendingMessages(conversation.taskId);
+  flushPendingWhenTurnIdle(conversation.taskId);
 }
 
 const pad = (value: number) => String(value).padStart(2, "0");

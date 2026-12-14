@@ -48,6 +48,10 @@ const { personalWriteGate } = await import("../src/auth/personal-gate.js");
 const { botActionEffects, botWriteGate } = await import("../src/bot/gate.js");
 const { requestReceipts } = await import("../src/request-receipts.js");
 const { fireBotSchedule } = await import("../src/bot/schedules.js");
+const { bus } = await import("../src/bus.js");
+// 定时面板靠 bot.schedules 追平（建、改、删、到点跑掉一班都发）：记下每一次，各处数一数。
+let scheduleSignals = 0;
+bus.subscribe((event) => { if (event.type === "bot.schedules") scheduleSignals += 1; });
 const { deliveryOptions, botAutoWake } = await import("../src/pending-verdict.js");
 const { deliveryVerdictOf } = await import("../src/pending-delivery-facts.js");
 const { pendingMessageOrder } = await import("../src/pending-monitor-batch.js");
@@ -156,8 +160,10 @@ let cronId = "";
   assert.equal((await create({ kind: "cron", cron: "0 9 * * *", message: "x".repeat(501) })).status, 400);
   assert.equal((await create({ kind: "weekly", message: "x" })).status, 400);
 
+  const signalsBefore = scheduleSignals;
   const once = await create({ kind: "once", at: later(60), message: "提醒用户看 CI" });
   assert.equal(once.status, 201, once.text);
+  assert.equal(scheduleSignals, signalsBefore + 1, "建了就发 bot.schedules");
   onceId = String(once.body.id);
   assert.equal(once.body.enabled, true);
   assert.equal(once.body.nextRunAt, (await scheduleRow(onceId)).at);
@@ -186,7 +192,11 @@ let cronId = "";
   // 改：指令、暂停 / 恢复、改时间。
   const patch = (id: string, body: unknown, headers: Record<string, string> = AS_BOT) =>
     call(`/api/bot-turn/schedules/${id}`, "PATCH", headers, body);
+  const beforePatch = scheduleSignals;
   assert.equal((await patch(cronId, { message: "总结昨天的任务" })).body.message, "总结昨天的任务");
+  assert.equal(scheduleSignals, beforePatch + 1, "改了就发");
+  await patch(cronId, { message: "总结昨天的任务" });
+  assert.equal(scheduleSignals, beforePatch + 1, "原样再存一遍什么都没变，不发");
   const paused = await patch(cronId, { enabled: false });
   assert.equal(paused.body.enabled, false);
   assert.equal(paused.body.nextRunAt, null, "暂停了没有下一次");
@@ -205,7 +215,9 @@ let cronId = "";
   const extra: string[] = [];
   for (let i = 2; i < BOT_SCHEDULE_MAX; i++) extra.push(String((await create({ kind: "cron", cron: `${i} 3 * * *`, message: `第 ${i} 条` })).body.id));
   assert.equal((await create({ kind: "cron", cron: "0 4 * * *", message: "多一条" })).status, 409, `最多 ${BOT_SCHEDULE_MAX} 条`);
+  const beforeDelete = scheduleSignals;
   for (const id of extra) assert.equal((await call(`/api/bot-turn/schedules/${id}`, "DELETE", AS_BOT)).status, 200);
+  assert.equal(scheduleSignals, beforeDelete + extra.length, "删一条发一次");
   assert.equal((await call(`/api/bot-turn/schedules/${extra[0]}`, "DELETE", AS_BOT)).status, 404);
 }
 
@@ -215,10 +227,12 @@ let cronId = "";
   const planned = new Date(Date.now() - 30_000).toISOString();
   await db.update(schedules).set({ at: planned }).where(eq(schedules.id, onceId));
   const now = new Date();
+  const beforeFire = scheduleSignals;
   await fireBotSchedule(await scheduleRow(onceId), now);
   await fireBotSchedule(await scheduleRow(onceId), now);
   const fired = await firedOf(onceId);
   assert.equal(fired.length, 1, "一次性只落一条");
+  assert.equal(scheduleSignals, beforeFire + 1, "跑掉一班发一次（第二下没消费到，不发）");
   const message = fired[0]!;
   assert.equal(message.taskId, bot.taskId);
   assert.equal(message.mode, "timed");

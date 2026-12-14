@@ -253,4 +253,9 @@ export interface BotHistoryHit {
    * 只带最近一段，更早的要靠搜。
    */
   inContext: boolean;
+  /**
+   * 这一段的出处：哪条会话、第几条记录（老记录没有号）、哪一回合。页面按它落回那一句，不按时刻猜（挨得近的两句
+   * 分不开）。只有主人那条接口带；Bot 自己搜（search_conversation）用不上，不带。
+   */
+  record?: { sessionId: string; seq: number | null; turnStartedAt: string | null };
 }

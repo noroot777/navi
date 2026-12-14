@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { botAvatarSeeds, type BotAvatar } from "@navi/shared/bot";
 import { ArrowsClockwise, UploadSimple } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
@@ -6,6 +6,9 @@ import { botAvatarUrl } from "./botAvatar.ts";
 
 // 挑头像（docs/bots.md §7「新建与设置」）：一组生成的脸里挑一张，可换一批，也可传一张自己的图。
 // 生成的是 seed，前端按它画（botAvatar.ts）；上传的先进附件目录，记文件名。
+//
+// 上传在路上时表单不许提交（onPendingChange 告诉它），不然存下去的还是旧头像、传完的那张落到一个已经关掉的框里。
+// 只认最后一次选择：传着的时候又点了别的、或者又传了一张，先前那次回来也不算数。
 
 const BATCH = 8;
 const sameAvatar = (a: BotAvatar, b: BotAvatar) => a.kind === b.kind && (a.kind === "seed" ? a.seed === (b as typeof a).seed : a.file === (b as typeof a).file);
@@ -19,27 +22,44 @@ function readDataUrl(file: File): Promise<string> {
   });
 }
 
-export function BotAvatarPicker({ value, onChange, notify }: {
+export function BotAvatarPicker({ value, onChange, onPendingChange, notify }: {
   value: BotAvatar;
   onChange: (avatar: BotAvatar) => void;
+  /** 有一次上传还在路上（表单据此先别提交）。 */
+  onPendingChange: (pending: boolean) => void;
   notify: (message: string) => void;
 }) {
   const [seeds, setSeeds] = useState(() => botAvatarSeeds(BATCH));
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  /** 第几次选择：每选一次加一，上传回来时对不上就作废。 */
+  const choice = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const settle = () => {
+    setUploading(false);
+    onPendingChange(false);
+  };
+  const pick = (avatar: BotAvatar) => {
+    choice.current += 1;
+    if (uploading) settle();
+    onChange(avatar);
+  };
   // 当前这张（之前挑的、传的）排在最前面，换一批也不会把它换没了。
   const choices: BotAvatar[] = [value, ...seeds.map((seed): BotAvatar => ({ kind: "seed", seed })).filter((avatar) => !sameAvatar(avatar, value))];
   const upload = async (file: File | undefined) => {
     if (!file) return;
     if (!file.type.startsWith("image/")) return notify("头像只收图片");
+    const mine = ++choice.current;
     setUploading(true);
+    onPendingChange(true);
     try {
       const result = await api.uploadFile(await readDataUrl(file), file.name);
-      onChange({ kind: "upload", file: result.id });
+      if (alive.current && mine === choice.current) onChange({ kind: "upload", file: result.id });
     } catch (reason) {
-      notify(reason instanceof Error ? reason.message : String(reason));
+      if (alive.current && mine === choice.current) notify(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setUploading(false);
+      if (alive.current && mine === choice.current) settle();
       if (fileInput.current) fileInput.current.value = "";
     }
   };
@@ -49,7 +69,7 @@ export function BotAvatarPicker({ value, onChange, notify }: {
         const on = sameAvatar(avatar, value);
         return (
           <button key={avatar.kind === "seed" ? `s:${avatar.seed}` : `u:${avatar.file}`} type="button" role="radio" aria-checked={on}
-            aria-label={on ? "当前头像" : "用这张"} className={`bot-avatar-choice${on ? " is-on" : ""}`} onClick={() => onChange(avatar)}>
+            aria-label={on ? "当前头像" : "用这张"} className={`bot-avatar-choice${on ? " is-on" : ""}`} onClick={() => pick(avatar)}>
             <img src={botAvatarUrl(avatar)} alt="" draggable={false} />
           </button>
         );

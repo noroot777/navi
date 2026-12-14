@@ -30,7 +30,7 @@ const SNIPPET_RADIUS = 80;
 const HISTORY_LIMIT_MAX = 50;
 
 /** 关键词全都出现（不分大小写）的段，新的在前。 */
-export function searchEntries(entries: readonly ConversationEntry[], cut: Pick<CutRow, "throughAt"> | null, query: string, limit = 20): BotHistoryHit[] {
+export function searchEntries(entries: readonly ConversationEntry[], cut: Pick<CutRow, "throughAt"> | null, query: string, limit = 20, withRecord = false): BotHistoryHit[] {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return [];
   const hits: BotHistoryHit[] = [];
@@ -42,18 +42,21 @@ export function searchEntries(entries: readonly ConversationEntry[], cut: Pick<C
     const from = Math.max(0, at - SNIPPET_RADIUS);
     const to = Math.min(haystack.length, at + terms[0]!.length + SNIPPET_RADIUS);
     const snippet = `${from > 0 ? "…" : ""}${haystack.slice(from, to).replace(/\s+/g, " ").trim()}${to < haystack.length ? "…" : ""}`;
-    hits.push({ at: entry.at || null, speaker: entry.speaker, snippet, inContext: !cut || entry.at > cut.throughAt });
+    hits.push({
+      at: entry.at || null, speaker: entry.speaker, snippet, inContext: !cut || entry.at > cut.throughAt,
+      ...(withRecord ? { record: { sessionId: entry.sessionId, seq: entry.seq, turnStartedAt: entry.turnStartedAt } } : {}),
+    });
     if (hits.length >= limit) break;
   }
   return hits;
 }
 
-async function history(c: Context, bot: BotRow) {
+async function history(c: Context, bot: BotRow, withRecord: boolean) {
   const query = (c.req.query("q") ?? "").trim();
   if (!query) return c.json({ error: "要给关键词 q" }, 400);
   const limit = Math.min(Math.max(Number(c.req.query("limit")) || 20, 1), HISTORY_LIMIT_MAX);
   const [entries, cut] = await Promise.all([readConversation(bot.taskId), latestCut(bot.id)]);
-  return c.json(searchEntries(entries, cut, query, limit));
+  return c.json(searchEntries(entries, cut, query, limit, withRecord));
 }
 
 export async function botContextView(bot: BotRow): Promise<BotContextView> {
@@ -125,12 +128,12 @@ export async function botContextCommand(taskId: string, request: { text?: string
 export function mountBotContextRoutes(api: Hono): void {
   api.get("/bots/self/history", async (c) => {
     const bot = await botOfActor(actorOf(c));
-    return bot ? history(c, bot) : c.json({ error: "只有 Bot 自己的回合能搜它的聊天记录" }, 404);
+    return bot ? history(c, bot, false) : c.json({ error: "只有 Bot 自己的回合能搜它的聊天记录" }, 404);
   });
 
   api.get("/bots/:id/history", async (c) => {
     const bot = await ownBot(actorOf(c), c.req.param("id"));
-    return bot ? history(c, bot) : c.json(NOT_FOUND, 404);
+    return bot ? history(c, bot, true) : c.json(NOT_FOUND, 404);
   });
 
   api.get("/bots/:id/context", async (c) => {

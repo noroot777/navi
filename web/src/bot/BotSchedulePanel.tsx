@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import type { BotView } from "@navi/shared/bot";
 import { BOT_SCHEDULE_MESSAGE_MAX, type BotSchedule } from "@navi/shared/bot-schedule";
 import { Pause, PencilSimple, Play, Trash } from "@phosphor-icons/react";
@@ -6,8 +6,10 @@ import { api } from "../lib/api.ts";
 import { localeDateTime } from "../lib/localeFormat.ts";
 import type { Notify } from "../lib/notify.ts";
 import { DEFAULT_CRON, ScheduleFields, scheduleValidationError, toLocalDateTime, type ScheduleKind } from "../components/ScheduleControl.tsx";
+import { useBotSnapshot } from "./useBotSnapshot.ts";
 
 // 定时面板（docs/bots.md §5）：Bot 用工具给自己建的定时全列在这里，能暂停、改、删。新建靠在对话里跟它说。
+// 列表走 useBotSnapshot：Bot 建了、另一页改了、到点跑掉一班（服务端都发 bot.schedules），断线回来，都重读。
 
 const WEEKDAY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const pad = (value: string) => value.padStart(2, "0");
@@ -32,20 +34,32 @@ function whenText(schedule: BotSchedule): string {
 }
 
 export function BotSchedulePanel({ bot, notify }: { bot: BotView; notify: Notify }) {
-  const [rows, setRows] = useState<BotSchedule[] | null>(null);
+  const schedules = useBotSnapshot<BotSchedule[]>(bot.id, () => api.botSchedules(bot.id), (event) =>
+    event.type === "bot.schedules" && event.botId === bot.id ? "reread" : null);
+  const rows = schedules.value;
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const reload = useCallback(async () => {
-    try { setRows(await api.botSchedules(bot.id)); }
-    catch (reason) { notify(reason instanceof Error ? reason.message : String(reason)); }
-  }, [bot.id, notify]);
-  useEffect(() => { void reload(); }, [reload]);
 
-  const act = async (run: () => Promise<unknown>) => {
-    try { await run(); }
-    catch (reason) { notify(reason instanceof Error ? reason.message : String(reason)); }
-    await reload();
+  // 回执先摆上（改的那一条换成回来的样子、删的那一条拿掉），再读一趟对齐；没成就照说原因、重读。
+  const act = async (run: () => Promise<(current: BotSchedule[]) => BotSchedule[]>) => {
+    try {
+      const update = await run();
+      if (rows) schedules.commit(update(rows));
+      return true;
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : String(reason));
+      void schedules.reread();
+      return false;
+    }
   };
+  const patch = (scheduleId: string, body: Parameters<typeof api.patchBotSchedule>[2]) => act(async () => {
+    const saved = await api.patchBotSchedule(bot.id, scheduleId, body);
+    return (current) => current.map((row) => row.id === saved.id ? saved : row);
+  });
+  const remove = (scheduleId: string) => act(async () => {
+    await api.deleteBotSchedule(bot.id, scheduleId);
+    return (current) => current.filter((row) => row.id !== scheduleId);
+  });
 
   return (
     <div className="bot-side-body">
@@ -54,7 +68,7 @@ export function BotSchedulePanel({ bot, notify }: { bot: BotView; notify: Notify
         {rows?.map((schedule) => editing === schedule.id ? (
           <li key={schedule.id} className="bot-schedule is-editing">
             <ScheduleEditor schedule={schedule} onCancel={() => setEditing(null)}
-              onSave={(patch) => act(async () => { await api.patchBotSchedule(bot.id, schedule.id, patch); setEditing(null); })} />
+              onSave={async (body) => { if (await patch(schedule.id, body)) setEditing(null); }} />
           </li>
         ) : (
           <li key={schedule.id} className={`bot-schedule${schedule.enabled ? "" : " is-paused"}`}>
@@ -64,13 +78,13 @@ export function BotSchedulePanel({ bot, notify }: { bot: BotView; notify: Notify
             {deleting === schedule.id ? (
               <span className="bot-schedule-confirm">
                 删掉这条定时？
-                <button type="button" className="bot-text-button is-danger" onClick={() => void act(() => api.deleteBotSchedule(bot.id, schedule.id))}>删除</button>
+                <button type="button" className="bot-text-button is-danger" onClick={() => void remove(schedule.id)}>删除</button>
                 <button type="button" className="bot-text-button" onClick={() => setDeleting(null)}>取消</button>
               </span>
             ) : (
               <span className="bot-memory-actions">
                 <button type="button" className="bot-icon-button" aria-label={schedule.enabled ? "暂停" : "恢复"}
-                  onClick={() => void act(() => api.patchBotSchedule(bot.id, schedule.id, { enabled: !schedule.enabled }))}>
+                  onClick={() => void patch(schedule.id, { enabled: !schedule.enabled })}>
                   {schedule.enabled ? <Pause size={13} /> : <Play size={13} />}
                 </button>
                 <button type="button" className="bot-icon-button" aria-label="改" onClick={() => setEditing(schedule.id)}><PencilSimple size={13} /></button>

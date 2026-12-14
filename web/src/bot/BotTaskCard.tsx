@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
-import type { ProjectView, TaskListItem } from "@navi/shared";
+import { useCallback, useEffect, useState } from "react";
+import type { ProjectView, ServerEvent, TaskListItem } from "@navi/shared";
 import { api } from "../lib/api.ts";
+import { ApiError } from "../lib/apiClient.ts";
+import { CATCH_UP_RETRY_MS } from "../lib/catchUp.ts";
+import { useServerEvents } from "../lib/events.ts";
 import { deriveTaskStatusIndicator } from "../lib/taskLook.ts";
 import { TaskStatusDot } from "../components/TaskStatusDot.tsx";
 import { ProjectAvatar } from "../workspace/ProjectAvatar.tsx";
@@ -49,20 +52,41 @@ export function dayLabel(day: string, now = new Date()): string {
 }
 
 /**
- * 正文里提到的任务现读：先看手上已有的（任务列表、派过的那几条），没有的再单独取一次。取不到（删了、看不到）
- * 记成 null，不反复去问。
+ * 正文里提到的任务现读：先看手上已有的（任务列表、派过的那几条），没有的再单独取一次。只有服务端明说「没有 / 看不到」
+ * （404、403）才记成 null 不再问；断网、5xx 这类只是这一次没读到，隔一会儿再取。单独取来的那几条跟着它们自己的事件更新。
  */
 export function useTaskLookup(known: readonly TaskListItem[], wanted: readonly string[]) {
   const [fetched, setFetched] = useState<ReadonlyMap<string, TaskListItem | null>>(new Map());
+  const [attempt, setAttempt] = useState(0);
   const missing = wanted.filter((id) => !known.some((task) => task.id === id) && !fetched.has(id));
   const missingKey = [...new Set(missing)].sort().join(",");
   useEffect(() => {
     if (!missingKey) return;
     let alive = true;
-    void Promise.all(missingKey.split(",").map(async (id) => [id, await api.task(id).catch(() => null)] as const)).then((rows) => {
-      if (alive) setFetched((current) => new Map([...current, ...rows]));
+    let timer = 0;
+    void Promise.all(missingKey.split(",").map(async (id): Promise<[string, TaskListItem | null | undefined]> => {
+      try {
+        return [id, await api.task(id)];
+      } catch (reason) {
+        return [id, reason instanceof ApiError && (reason.status === 404 || reason.status === 403) ? null : undefined];
+      }
+    })).then((rows) => {
+      if (!alive) return;
+      const settled = rows.filter((row): row is [string, TaskListItem | null] => row[1] !== undefined);
+      if (settled.length) setFetched((current) => new Map([...current, ...settled]));
+      if (settled.length < rows.length) timer = window.setTimeout(() => setAttempt((value) => value + 1), CATCH_UP_RETRY_MS);
     });
-    return () => { alive = false; };
-  }, [missingKey]);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [missingKey, attempt]);
+  useServerEvents(useCallback((event: ServerEvent) => {
+    if (event.type === "task.created" || event.type === "task.updated") {
+      setFetched((current) => current.has(event.task.id) ? new Map(current).set(event.task.id, event.task) : current);
+    } else if (event.type === "task.status") {
+      setFetched((current) => {
+        const task = current.get(event.taskId);
+        return task ? new Map(current).set(event.taskId, { ...task, status: event.status }) : current;
+      });
+    }
+  }, []));
   return (id: string): TaskListItem | null | undefined => known.find((task) => task.id === id) ?? fetched.get(id);
 }

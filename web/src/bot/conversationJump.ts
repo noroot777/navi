@@ -1,24 +1,35 @@
 import type { ConversationItem } from "../task-detail/conversationModel.ts";
 import { recordId } from "../task-detail/conversationIdentity.ts";
-import { flashJumpTarget } from "../components/ConversationInputRail.tsx";
+import { requestMessageReveal } from "../search/messageReveal.ts";
 
-// 从记忆、搜索结果点回对话里那一句：先按记录号找那颗气泡，找不到（老记录没有号、搜索只给时刻）就找那一刻
-// 之前最近的一句输入 —— Bot 那段回答就紧跟在它下面。
+// 从记忆、搜索结果点回对话里那一句。只按身份认，不按时刻猜（挨得近的两句分不开）：
+//   ① 有记录号：就是那一颗气泡；
+//   ② 只知道是哪一回合（老记录没有号、点的是 Bot 的回复）：那一回合回复之前、同一条会话里最近的那句输入 —— 中间
+//      隔着别的回合的回复就不算，宁可说找不到也不落错。
+// 落地走会话的「落到那一句」通道（search/messageReveal.ts）：它会让贴底逻辑别再跟随，跳过去读着读着不会被新回复拽回底部。
 
-export type ConversationSpot = { sessionId?: string; seq?: number | null; at?: string | null };
+export type ConversationSpot = { sessionId: string; seq: number | null; turnStartedAt: string | null };
 
-const anchor = (id: string) => document.querySelector<HTMLElement>(`[data-conversation-input="${CSS.escape(id)}"]`);
-
-export function jumpToConversation(spot: ConversationSpot, items: readonly ConversationItem[]): boolean {
-  let target = spot.sessionId && spot.seq != null ? anchor(recordId(spot.sessionId, spot.seq)) : null;
-  if (!target && spot.at) {
-    // 一回合的起点比那一句的落盘时刻早一点点，放宽两秒。
-    const until = Date.parse(spot.at) + 2000;
-    const input = items.filter((item) => item.kind === "user" && item.at && Date.parse(item.at) <= until).at(-1);
-    target = input ? anchor(input.id) : null;
+export function conversationJumpTarget(spot: ConversationSpot, items: readonly ConversationItem[]): string | null {
+  if (spot.seq !== null) {
+    const id = recordId(spot.sessionId, spot.seq);
+    if (items.some((item) => item.id === id)) return id;
   }
-  if (!target) return false;
-  target.scrollIntoView({ block: "center", behavior: "smooth" });
-  flashJumpTarget(target);
+  if (!spot.turnStartedAt) return null;
+  const reply = items.findIndex((item) => item.kind === "agent" && item.sessionId === spot.sessionId && item.turnStartedAt === spot.turnStartedAt);
+  if (reply < 0) return null;
+  for (let index = reply - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    if (item.kind === "user" && item.sessionId === spot.sessionId) return item.id;
+    if (item.kind === "agent" && item.sessionId === spot.sessionId && item.turnStartedAt !== spot.turnStartedAt) return null;
+  }
+  return null;
+}
+
+/** 认得出就挂一张「落到那一句」的待办，返回 true；认不出返回 false（调用方照实说）。 */
+export function jumpToConversation(taskId: string, spot: ConversationSpot, items: readonly ConversationItem[]): boolean {
+  const inputId = conversationJumpTarget(spot, items);
+  if (!inputId) return false;
+  requestMessageReveal({ taskId, inputId, sessionId: spot.sessionId, index: null, at: "", text: "", truncated: false });
   return true;
 }

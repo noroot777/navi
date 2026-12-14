@@ -115,7 +115,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
     input: (item) => botInputRow(item, (taskId) => <TaskRefNode taskId={taskId} />),
   }), [bot.name, avatarKey, placedKey]);
 
-  const jump = (spot: ConversationSpot) => { if (!jumpToConversation(spot, conversation.items)) notify("那句话已经不在对话里了"); };
+  const jump = (spot: ConversationSpot) => { if (!jumpToConversation(task.id, spot, conversation.items)) notify("那句话已经不在对话里了"); };
   const busy = task.status === "running" || task.status === "queued";
 
   const runContext = async (kind: "compact" | "clear", focus: string | null) => {

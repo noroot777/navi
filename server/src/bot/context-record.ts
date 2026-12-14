@@ -28,6 +28,8 @@ export interface ConversationEntry {
   tools: string[];
   sessionId: string;
   turnStartedAt: string | null;
+  /** 这一段在会话里的记录号（页面上那颗气泡的身份，见 shared session-output RecordIdentity）；老记录没有。 */
+  seq: number | null;
 }
 
 /** 一段 Bot 回复最多列几个工具：再多的只报个数。 */
@@ -74,7 +76,7 @@ export async function readSessionEntries(taskId: string, sessionId: string): Pro
       previous.text = `${previous.text}\n\n${text}`;
       continue;
     }
-    entries.push({ at, ...who, text, tools: [], sessionId, turnStartedAt });
+    entries.push({ at, ...who, text, tools: [], sessionId, turnStartedAt, seq: typeof seg.seq === "number" ? seg.seq : null });
   }
   const tools = new Map<string, string[]>();
   for (const entry of parseSessionTrace(trace)) {
@@ -88,21 +90,22 @@ export async function readSessionEntries(taskId: string, sessionId: string): Pro
     const owner = entries.findLast((entry) => entry.speaker === "bot" && entry.turnStartedAt === turnStartedAt);
     if (owner) owner.tools = shown;
     // 只调了工具、一个字没说的回合（被停、出错）：照样留一段，模型才知道那一轮看过什么。
-    else entries.push({ at: turnStartedAt, speaker: "bot", label: "你", text: "", tools: shown, sessionId, turnStartedAt });
+    else entries.push({ at: turnStartedAt, speaker: "bot", label: "你", text: "", tools: shown, sessionId, turnStartedAt, seq: null });
   }
   return entries;
 }
 
-/** 对话里最后说的一句（用户或 Bot，系统送来的不算）：从最近的会话行往前找，只读到找着为止。 */
+/**
+ * 对话里最后说的一句（用户或 Bot，系统送来的不算）。按说话时刻跨会话行比，不按会话行的先后：换过执行器再换回来时，
+ * 接着说话的是先开的那一行（turn-session-pick.ts 会续回旧会话），按开始时刻挑就会拿到另一位更早的话。
+ */
 export async function lastConversationLine(taskId: string): Promise<{ speaker: "user" | "bot"; text: string; at: string } | null> {
   const rows = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))
-    .filter((row) => !isDiagnosticSession(row))
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-  for (const row of rows) {
-    const entry = (await readSessionEntries(taskId, row.id)).findLast((item) => item.speaker !== "system" && item.text.trim());
-    if (entry) return { speaker: entry.speaker === "user" ? "user" : "bot", text: entry.text, at: entry.at };
-  }
-  return null;
+    .filter((row) => !isDiagnosticSession(row));
+  const lasts = await Promise.all(rows.map(async (row) =>
+    (await readSessionEntries(taskId, row.id)).findLast((item) => item.speaker !== "system" && item.text.trim())));
+  const entry = lasts.reduce<ConversationEntry | undefined>((best, item) => item && (!best || item.at > best.at) ? item : best, undefined);
+  return entry ? { speaker: entry.speaker === "user" ? "user" : "bot", text: entry.text, at: entry.at } : null;
 }
 
 /** 整条对话（全部会话行）按时间排好。 */

@@ -210,6 +210,8 @@ export type ServerEvent =
   // Bot 的记忆变了（server/src/bot/memory-store.ts）。taskId = 它的对话任务（按 Bot 私有过滤）；
   // turn = 引起这次改动的那个回合（Bot 自己记的才有），页面按它重拉那一轮的「记住了 N 条」和记忆面板。
   | { type: "bot.memory"; taskId: string; botId: string; turn: { sessionId: string; turnStartedAt: string } | null }
+  // Bot 的定时变了（server/src/bot/schedules.ts：建、改、删、到点跑掉一班）。只发信号不带载荷：定时面板按它重拉。
+  | { type: "bot.schedules"; taskId: string; botId: string }
   // 某个人的「看过没有」记录变了（PUT /task-reads）。只发信号不带载荷：他开着的每个页面（另一台
   // 设备、飞书内置浏览器）按它重拉 `/task-reads`，侧栏那几颗绿点跟着熄。ownerUserId = 那个人
   // （自用模式 null），event-filter 只推给他本人。

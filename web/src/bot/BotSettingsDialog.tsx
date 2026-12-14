@@ -31,6 +31,10 @@ export function BotSettingsDialog({ bot, projects, onClose, onSaved, onDeleted, 
   notify: (message: string) => void;
 }) {
   const { profiles } = useExecutorCatalog();
+  // 草稿起头的那一份就是比对的基线：只发人动过的字段。拿持续更新的 props 比的话，另一页刚改的执行器、可见项目一到，
+  // 这边没碰过的旧草稿就成了「改动」，只改个名字也会把它们改回去。
+  const [base] = useState(bot);
+  const [uploading, setUploading] = useState(false);
   const [name, setName] = useState(bot.name);
   const [avatar, setAvatar] = useState<BotAvatar>(bot.avatar);
   const [persona, setPersona] = useState(bot.persona);
@@ -52,17 +56,17 @@ export function BotSettingsDialog({ bot, projects, onClose, onSaved, onDeleted, 
   };
   const patch = (): BotPatchInput => {
     const next: BotPatchInput = {};
-    if (name.trim() !== bot.name) next.name = name.trim();
-    if (JSON.stringify(avatar) !== JSON.stringify(bot.avatar)) next.avatar = avatar;
-    if (persona.trim() !== bot.persona) next.persona = persona.trim();
-    if (!sameRun(own, runOf(bot.executor))) next.executor = targetOf(own) ?? { agentType: null, executorId: null, model: null, reasoningEffort: null };
-    if (!sameRun(dispatch, runOf(bot.dispatchTarget))) next.dispatchTarget = targetOf(dispatch);
-    if (!sameIds(visible, bot.visibleProjectIds)) next.visibleProjectIds = visible;
-    if (paused !== bot.paused) next.paused = paused;
+    if (name.trim() !== base.name) next.name = name.trim();
+    if (JSON.stringify(avatar) !== JSON.stringify(base.avatar)) next.avatar = avatar;
+    if (persona.trim() !== base.persona) next.persona = persona.trim();
+    if (!sameRun(own, runOf(base.executor))) next.executor = targetOf(own) ?? { agentType: null, executorId: null, model: null, reasoningEffort: null };
+    if (!sameRun(dispatch, runOf(base.dispatchTarget))) next.dispatchTarget = targetOf(dispatch);
+    if (!sameIds(visible, base.visibleProjectIds)) next.visibleProjectIds = visible;
+    if (paused !== base.paused) next.paused = paused;
     return next;
   };
   const save = async () => {
-    if (!name.trim() || busy) return;
+    if (!name.trim() || busy || uploading) return;
     const changes = patch();
     if (!Object.keys(changes).length) return onClose();
     setBusy(true);
@@ -94,9 +98,9 @@ export function BotSettingsDialog({ bot, projects, onClose, onSaved, onDeleted, 
   return (
     <>
       <ConfirmDialog title={`${bot.name} 的设置`} message="" className="bot-dialog bot-settings" icon={<GearSix size={19} weight="duotone" />}
-        confirmLabel="保存" confirmDisabled={!name.trim()} busy={busy} onClose={onClose} onConfirm={() => void save()}>
+        confirmLabel="保存" confirmDisabled={!name.trim() || uploading} busy={busy} onClose={onClose} onConfirm={() => void save()}>
         <div className="quick-create-fields bot-form">
-          <BotAvatarPicker value={avatar} onChange={setAvatar} notify={notify} />
+          <BotAvatarPicker value={avatar} onChange={setAvatar} onPendingChange={setUploading} notify={notify} />
           <label><span>名字</span><input maxLength={BOT_NAME_MAX} value={name} onChange={(event) => setName(event.target.value)} /></label>
           <label>
             <span>人设<em className="bot-form-count">{persona.length}/{BOT_PERSONA_MAX}</em></span>
@@ -127,7 +131,7 @@ export function BotSettingsDialog({ bot, projects, onClose, onSaved, onDeleted, 
           </fieldset>
           <label className="bot-check">
             <input type="checkbox" checked={paused} onChange={(event) => setPaused(event.target.checked)} />
-            暂停<small>发给它的话先排着，定时到点不跑</small>
+            暂停<small>定时到点不跑，派出的任务有了结果也先不叫醒它；你说的话照常回</small>
           </label>
           <button type="button" className="bot-text-button is-danger bot-delete" disabled={busy} onClick={() => setConfirmDelete(true)}>
             <Trash size={13} aria-hidden="true" />删除这个 Bot

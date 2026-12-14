@@ -12,6 +12,11 @@ import { REQUIREMENT_INPUT_ID } from "../task-detail/conversationInputs.ts";
  */
 export type MessageRevealRequest = {
   taskId: string;
+  /**
+   * 认得出确切是哪一颗气泡时直接给它的条目 id（Bot 对话里从记忆、搜索点回去的那一句）。给了就只认它：系统送来的
+   * 那几句（定时、任务回报）不在「我说过的话」里，也照样落得到。
+   */
+  inputId?: string;
   /** null = 原始需求那颗气泡。 */
   sessionId: string | null;
   index: number | null;
@@ -55,13 +60,14 @@ export function subscribeMessageReveal(listener: () => void): () => void {
 }
 
 /**
- * 会话里哪一颗是它。依次认：
+ * 会话里哪一颗是它。给了 inputId 就只认它；不然依次认：
  *   1. 原始需求；
  *   2. 落盘出处（会话 + 段号）—— 绝大多数走这一条；
  *   3. 同一条会话（或说不清是哪条会话）里同一时刻说的 —— 实时到达、还没有出处的那几句，duet 的插话；
  *   4. 正文一字不差（截过的就比开头）—— 老会话没写时刻，服务端那边的时刻是会话开始时刻，对不上。
  */
 export function pickRevealInput(inputs: readonly ConversationInput[], request: MessageRevealRequest): ConversationInput | null {
+  if (request.inputId) return inputs.find((input) => input.id === request.inputId) ?? { id: request.inputId, text: "", attachments: [] };
   if (request.sessionId === null) return inputs.find((input) => input.id === REQUIREMENT_INPUT_ID) ?? null;
   const sourced = inputs.find((input) => input.source?.sessionId === request.sessionId && input.source.index === request.index);
   if (sourced) return sourced;

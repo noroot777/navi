@@ -65,7 +65,7 @@ function BotSearch({ bot, onJump }: { bot: BotView; onJump: (spot: ConversationS
       <ul className="bot-side-list">
         {hits?.map((hit, index) => (
           <li key={`${hit.at}:${index}`}>
-            <button type="button" className="bot-search-hit" disabled={!hit.at} onClick={() => onJump({ at: hit.at })}>
+            <button type="button" className="bot-search-hit" disabled={!hit.record} onClick={() => { if (hit.record) onJump(hit.record); }}>
               <span className="bot-search-meta">
                 {(SPEAKER[hit.speaker] || bot.name)}{hit.at ? ` · ${formatInstant(hit.at)}` : ""}
                 {!hit.inContext && <span className="bot-search-folded">已不在上下文里</span>}
