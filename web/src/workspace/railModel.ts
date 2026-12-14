@@ -1,4 +1,4 @@
-import type { TaskListItem } from "@navi/shared";
+import type { ProjectView, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import { indexWorkers, isTaskLive, workersFrom } from "../lib/taskAttention.ts";
 import type { TaskScopeKind } from "./taskScope.ts";
@@ -26,4 +26,26 @@ export function busyBots(bots: BotView[], tasks: TaskListItem[]): Set<string> {
     if (botId && !task.archived && isTaskLive(task, workersFrom(workers, task.id))) busy.add(botId);
   }
   return busy;
+}
+
+// 窄栏只摆最近有动静的项目，其余叠进最底下那个文件夹。「动静」= 这个项目里任何一条任务（含执行者、已归档的）
+// 最后一次更新，没有任务的看项目建了多久 —— 新建的项目先摆着。一有新任务它就自己回到外面。
+export const QUIET_AFTER_DAYS = 14;
+
+export function quietProjects(projects: Pick<ProjectView, "id" | "createdAt">[], tasks: Pick<TaskListItem, "projectId" | "updatedAt">[], now: number): Set<string> {
+  const latest = new Map(projects.map((project) => [project.id, Date.parse(project.createdAt) || 0]));
+  for (const task of tasks) {
+    const seen = latest.get(task.projectId);
+    const at = Date.parse(task.updatedAt);
+    if (seen !== undefined && at > seen) latest.set(task.projectId, at);
+  }
+  const cutoff = now - QUIET_AFTER_DAYS * 86_400_000;
+  return new Set([...latest].filter(([, at]) => at < cutoff).map(([id]) => id));
+}
+
+// 只拖得动外面那一串；拖完把它们按新顺序填回整份个人顺序里原来属于它们的那几个位置，文件夹里的不挪。
+export function mergeLooseOrder(full: string[], loose: string[]): string[] {
+  const movable = new Set(loose);
+  const next = loose[Symbol.iterator]();
+  return full.map((id) => (movable.has(id) ? next.next().value ?? id : id));
 }

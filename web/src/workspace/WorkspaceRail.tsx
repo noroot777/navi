@@ -1,16 +1,18 @@
-import { useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ProjectView, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
-import { GearSix, ListChecks, Plus } from "@phosphor-icons/react";
+import { CaretUp, GearSix, ListChecks, Plus } from "@phosphor-icons/react";
 import { BotAvatar } from "../bot/BotAvatar.tsx";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { SETTINGS_SHORTCUT_LABEL } from "./goChord.ts";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
-import { busyBots, type RailSubject } from "./railModel.ts";
+import { busyBots, mergeLooseOrder, QUIET_AFTER_DAYS, quietProjects, type RailSubject } from "./railModel.ts";
 import { TASK_MODE_LABEL, TASK_MODE_SHORTCUT_LABEL } from "./taskScope.ts";
 import { useProjectReorder } from "./useProjectReorder.ts";
 
 type RowProps = ReturnType<ReturnType<typeof useProjectReorder>["rowProps"]>;
+
+const FOLDER_KEY = "navi:rail-folder-open";
 
 // 窄栏上的一格：只有图标，名字指上去才出（往右弹，左边就是窗口边）。选中的那一格左缘一道竖条 + 一块浅色托盘。
 // 不挂待处理数的角标：十几个项目各顶一颗红数字，整条栏全是红点，数字又多半是攒着没验收的，读不出急不急；
@@ -76,15 +78,37 @@ export function WorkspaceRail({
   onSettings: () => void;
 }) {
   const busy = useMemo(() => busyBots(bots, tasks), [bots, tasks]);
-  // 项目方块按住上下拖调先后（同原来的项目下拉，写的是同一份个人顺序）。
+  // 好些天没动静的项目叠进最底下的文件夹（railModel.ts），外面只摆常用的。文件夹开着还是合着记在本机。
+  const quiet = useMemo(() => quietProjects(projects, tasks, Date.now()), [projects, tasks]);
+  const [folderOpen, setFolderOpen] = useState(() => window.localStorage.getItem(FOLDER_KEY) === "1");
+  useEffect(() => { window.localStorage.setItem(FOLDER_KEY, folderOpen ? "1" : "0"); }, [folderOpen]);
+  // 外面那一串按住上下拖调先后（同原来的项目下拉，写的是同一份个人顺序）。
   const list = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const projectIds = useMemo(() => projects.map((project) => project.id), [projects]);
-  const reorder = useProjectReorder({ ids: projectIds, enabled: projects.length > 1, listRef: list, scrollRef: scroller, onCommit: onReorderProjects });
-  const ordered = useMemo(() => {
-    const byId = new Map(projects.map((project) => [project.id, project]));
-    return reorder.order.flatMap((id) => byId.get(id) ?? []);
-  }, [projects, reorder.order]);
+  const looseIds = useMemo(() => projectIds.filter((id) => !quiet.has(id)), [projectIds, quiet]);
+  const reorder = useProjectReorder({
+    ids: looseIds,
+    enabled: looseIds.length > 1,
+    listRef: list,
+    scrollRef: scroller,
+    onCommit: (ids) => onReorderProjects(mergeLooseOrder(projectIds, ids)),
+  });
+  const byId = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
+  const ordered = reorder.order.flatMap((id) => byId.get(id) ?? []);
+  const folded = projects.filter((project) => quiet.has(project.id));
+  const isOn = (project: ProjectView) => subject.kind === "project" && subject.projectId === project.id;
+  const projectButton = (project: ProjectView, reorderProps?: RowProps) => (
+    <RailButton
+      key={project.id}
+      label={project.name}
+      on={isOn(project)}
+      reorder={reorderProps}
+      onClick={(event) => { if (!reorder.shouldSwallowClick(event)) onProject(project.id); }}
+    >
+      <ProjectAvatar project={project} size="rail" />
+    </RailButton>
+  );
 
   return (
     <nav className={`workspace-rail${alone ? " is-alone" : ""}`} aria-label="任务模式、Bot 与项目">
@@ -101,18 +125,22 @@ export function WorkspaceRail({
         <RailButton label="新建 Bot" variant="add" onClick={onNewBot}><Plus size={14} aria-hidden="true" /></RailButton>
         <i className="workspace-rail-sep" />
         <div className={`workspace-rail-projects${reorder.dragging ? " is-reordering" : ""}`} ref={list}>
-          {ordered.map((project) => (
-            <RailButton
-              key={project.id}
-              label={project.name}
-              on={subject.kind === "project" && subject.projectId === project.id}
-              reorder={reorder.rowProps(project.id)}
-              onClick={(event) => { if (!reorder.shouldSwallowClick(event)) onProject(project.id); }}
-            >
-              <ProjectAvatar project={project} size="rail" />
-            </RailButton>
-          ))}
+          {ordered.map((project) => projectButton(project, reorder.rowProps(project.id)))}
         </div>
+        {folded.length > 0 && (folderOpen ? (
+          <div className="workspace-rail-folder-open">
+            <RailButton label="收起" onClick={() => setFolderOpen(false)}>
+              <span className="workspace-rail-folder-close"><CaretUp size={14} weight="bold" aria-hidden="true" /></span>
+            </RailButton>
+            {folded.map((project) => projectButton(project))}
+          </div>
+        ) : (
+          <RailButton label={`${QUIET_AFTER_DAYS} 天没动静的项目 · ${folded.length}`} on={folded.some(isOn)} onClick={() => setFolderOpen(true)}>
+            <span className="workspace-rail-folder">
+              {folded.slice(0, 4).map((project) => <ProjectAvatar key={project.id} project={project} size="mini" />)}
+            </span>
+          </RailButton>
+        ))}
         <RailButton label="新建项目" variant="add" onClick={onNewProject}><Plus size={14} aria-hidden="true" /></RailButton>
       </div>
       <div className="workspace-rail-foot">

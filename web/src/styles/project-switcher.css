@@ -33,6 +33,15 @@
   background: var(--tone);
 }
 
+/* 窄栏文件夹里叠着的小方块：只留项目色，认个大概。 */
+.workspace-project-avatar--mini {
+  width: 12px;
+  height: 12px;
+  flex-basis: 12px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--tone) 34%, var(--panel));
+}
+
 .workspace-project-avatar--small {
   width: 17px;
   height: 17px;
