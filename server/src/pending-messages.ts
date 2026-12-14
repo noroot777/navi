@@ -362,10 +362,10 @@ export function deliverPendingMessages(taskId?: string): Promise<void> {
 // 一轮跑二十分钟时每条排队消息都报一句「还没发出去：任务正在运行」,是把正常排队说成了故障。
 function waitReason(
   task: { status: string; mode: string | null } | null,
-  blockers: { queueBlocked: boolean; groupPaused: boolean; dispatchHold: DispatchHold | null; prerequisiteWait?: false | "prerequisites" | "launch"; discussing?: boolean },
+  blockers: { queueBlocked: boolean; groupPaused: boolean; dispatchHold: DispatchHold | null; prerequisiteWait?: false | "prerequisites" | "launch"; discussing?: boolean; botPaused?: boolean },
 ): string | null {
   if (!task) return "读不到任务当前状态";
-  if (blockers.groupPaused || blockers.dispatchHold || blockers.discussing || blockers.prerequisiteWait) return null;
+  if (blockers.groupPaused || blockers.dispatchHold || blockers.discussing || blockers.prerequisiteWait || blockers.botPaused) return null;
   if (task.status === "running") return null;
   // queued 单独说:它既可能是正常排队,也可能是一具没人回滚的占位遗留 —— 后者正是
   // 2026-10-26 那次卡死的形态,所以措辞里要给出下一步该看哪里。
@@ -418,7 +418,7 @@ async function scanPendingMessages(taskId?: string): Promise<void> {
         m.execution = execution;
       }
       // 判定要的那几样持久事实（队列占位、分组暂停、哨兵来源、审查归属）读齐了交给纯判定；飞书推卡按同一份判（pending-delivery-facts.ts）。
-      const { verdict, facts: { needQueueCheck, queueBlocked, groupPaused, dispatchHold, prerequisiteWait, discussing } } = await deliveryVerdictOf(m, t, at);
+      const { verdict, facts: { needQueueCheck, queueBlocked, groupPaused, dispatchHold, prerequisiteWait, discussing, botPaused } } = await deliveryVerdictOf(m, t, at);
       if (verdict.action === "wait") {
         // 还没到期(钟点未到、前置任务未完成)的等待是它自己的语义,不是滞留。
         if (!isDueForDelivery(m, at)) continue;
@@ -428,7 +428,7 @@ async function scanPendingMessages(taskId?: string): Promise<void> {
         // 「等」是正常的,**等一件界面上看不出来的事**不是:那种久久发不出去要出声并留痕,
         // 否则它和「根本没这条消息」长得一模一样(见 noteStalledPending)。判定本身不带 reason,
         // 在这里按刚查到的那几样组装一句人话;等的是看得见的事(任务在跑、前面还排着)就不出声。
-        const why = waitReason(t, { queueBlocked, groupPaused, dispatchHold, prerequisiteWait, discussing });
+        const why = waitReason(t, { queueBlocked, groupPaused, dispatchHold, prerequisiteWait, discussing, botPaused });
         // 等它写完再往下扫:一次扫描的结局(写没写滞留诊断)在扫描返回时就定了,不留在后台。
         if (why) await noteStalledPending(stallView(m, at), why, at.getTime());
         continue;

@@ -38,6 +38,8 @@ export interface DeliveryFacts {
   prerequisiteWait: false | "prerequisites" | "launch";
   /** 这条任务上正在讨论（连同写合稿）：讨论期间用户发的话一律排着，说完再发（discussion.ts）。 */
   discussing: boolean;
+  /** 这条是自动唤醒、而它要叫醒的 Bot 已暂停（pending-verdict.ts `botAutoWake`）：用户自己按的，等多久都不算滞留。 */
+  botPaused: boolean;
 }
 
 /** m.execution 由调用方按 pendingExecutionIntent 定好再传进来（扫描会把它写回库，这里不写）。 */
@@ -80,7 +82,7 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
   // 讨论只挡「送」：取消（任务没了、来源失效）照旧当场取消。托盘的等待说明也要它（任务在跑时同样在等讨论）。
   const discussing = t?.mode === "single" && await discussionHolds(m.taskId);
   const verdict: DeliveryVerdict = (prerequisiteWait || discussing) && judged.action === "deliver" ? { action: "wait" } : judged;
-  return { verdict, facts: { checkpointFollowUp, needQueueCheck, queueBlocked, queueBlocking, groupPaused, dispatchHold, prerequisiteWait, discussing } };
+  return { verdict, facts: { checkpointFollowUp, needQueueCheck, queueBlocked, queueBlocking, groupPaused, dispatchHold, prerequisiteWait, discussing, botPaused } };
 }
 
 /** 挂着开工请求、起点还没定下：起跑要等放行那一路（见 launch-request.ts）。 */

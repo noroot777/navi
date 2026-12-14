@@ -10,7 +10,7 @@
 // 为什么借任务而不是另起一张「对话」表：会话续跑、忙时排队 / 引导 / 撤回、停止、哨兵唤醒、
 // dispatchedBy 派单链、团队调度者的唤醒，任务这条链上都已经有了、也都被回归测试钉着；另起一套
 // 等于把这些再写一遍。代价是「这条任务不是项目里的活」要在列表面一处处摘掉，判据收在 registry.ts。
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { BOT_NAME_MAX, BOT_PERSONA_MAX, botAvatarSeeds, parseBotAvatar, type BotAvatar, type BotCreateInput, type BotPatchInput, type BotView } from "@navi/shared/bot";
@@ -25,7 +25,8 @@ import { executorScopeForOwner } from "../auth/owned-executors.js";
 import { canReadUpload } from "../uploads.js";
 import { normalizeTarget } from "../dispatch-suggestion-input.js";
 import { createTasks, publishTaskUpdated } from "../task-store.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, invalidateBotIndex, type BotRow } from "./registry.js";
+import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, invalidateBotIndex, noteBotCreated, type BotRow } from "./registry.js";
+import { sweepBotScopes } from "./scope-watch.js";
 
 export class BotInputError extends Error {
   readonly status: 400 | 404 | 409;
@@ -74,20 +75,15 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
   const projectId = id();
   const taskId = id();
   const homeDir = join(BOTS_DIR, botId);
+  // 家目录先建：它在库外，进不了事务。进程死在落库之前留下的空目录由 pruneOrphanBotHomes 开机收掉。
   mkdirSync(homeDir, { recursive: true });
   const at = now();
+  const row: BotRow = {
+    id: botId, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false,
+    projectId, taskId, homeDir, createdAt: at, updatedAt: at,
+  };
   try {
-    await db.insert(projects).values({
-      id: projectId, name, repoPath: homeDir, apiKeys: null, workflowId: null,
-      useWorktreeDefault: false, previewCommand: null, previewConfig: null, commandsConfig: null,
-      acceptCommit: true, acceptAutoCommit: false, acceptGateCommand: null, acceptGatePrepare: null,
-      acceptGateBaseline: "branch", browserCdpDomains: [], ownerUserId: owner, botId, createdAt: at,
-    });
-    await db.insert(bots).values({
-      id: botId, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false,
-      projectId, taskId, homeDir, createdAt: at, updatedAt: at,
-    });
-    await invalidateBotIndex();
+    // 隐藏项目、Bot、对话任务同一笔事务落库：要么三样都在，要么一样都没有（进程死在中间也一样）。
     await createTasks([{
       id: taskId, projectId, title: name, body: "", mode: "single", workflowMode: "free",
       // 对话一直停在 done：每一轮都是续聊（bot/turn.ts）。
@@ -97,9 +93,21 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
       dispatchTarget: dispatchTarget ? JSON.stringify(dispatchTarget) : null,
       ownerUserId: owner, creationOrigin: JSON.stringify({ kind: "user" }),
       createdAt: at, updatedAt: at, endedAt: at,
-    }]);
+    }], undefined, undefined, [], [], {
+      before: async (transaction) => {
+        await transaction.insert(projects).values({
+          id: projectId, name, repoPath: homeDir, apiKeys: null, workflowId: null,
+          useWorktreeDefault: false, previewCommand: null, previewConfig: null, commandsConfig: null,
+          acceptCommit: true, acceptAutoCommit: false, acceptGateCommand: null, acceptGatePrepare: null,
+          acceptGateBaseline: "branch", browserCdpDomains: [], ownerUserId: owner, botId, createdAt: at,
+        });
+        await transaction.insert(bots).values(row);
+      },
+      // 提交的那一刻同步认下这个 Bot：紧接着广播的 task.created 要按 Bot 私有过滤（auth/event-filter.ts）。
+      onCommitted: () => noteBotCreated(row),
+    });
   } catch (error) {
-    // createTasks 落库之后的读回、广播也可能抛：那时任务已经在了，一起撤掉（缓存里还留着 Bot，按 projectId 级联不到它）。
+    // 提交之后的读回、广播也可能抛：那时三行已经在了，一起撤掉。
     await db.delete(tasks).where(eq(tasks.id, taskId));
     await db.delete(bots).where(eq(bots.id, botId));
     await db.delete(projects).where(eq(projects.id, projectId));
@@ -107,7 +115,17 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
     rmSync(homeDir, { recursive: true, force: true });
     throw error;
   }
-  return (await db.select().from(bots).where(eq(bots.id, botId)))[0]!;
+  return row;
+}
+
+/** 开机时收掉没有 Bot 行的家目录（建到一半进程死了留下的）。只收空目录：有内容的宁可留着让人看。 */
+export async function pruneOrphanBotHomes(): Promise<void> {
+  if (!existsSync(BOTS_DIR)) return;
+  const known = new Set((await db.select({ id: bots.id }).from(bots)).map((bot) => bot.id));
+  for (const name of readdirSync(BOTS_DIR)) {
+    if (known.has(name)) continue;
+    try { rmdirSync(join(BOTS_DIR, name)); } catch { /* 不空或不是目录：留着 */ }
+  }
 }
 
 export async function updateBot(actor: Actor, row: BotRow, input: BotPatchInput): Promise<BotRow> {
@@ -138,15 +156,19 @@ export async function updateBot(actor: Actor, row: BotRow, input: BotPatchInput)
     }
   }
   const at = now();
-  // 执行器、派活默认住在对话任务上，改了也算改了这个 Bot：更新时间一起动。
-  if (Object.keys(patch).length || Object.keys(taskPatch).length) {
-    await db.update(bots).set({ ...patch, updatedAt: at }).where(eq(bots.id, row.id));
-    if (patch.name) await db.update(projects).set({ name: patch.name }).where(eq(projects.id, row.projectId));
-  }
+  // 执行器、派活默认住在对话任务上，改了也算改了这个 Bot：更新时间一起动。三张表同一笔事务。
   if (patch.name) taskPatch.title = patch.name;
-  if (Object.keys(taskPatch).length) await db.update(tasks).set({ ...taskPatch, updatedAt: at }).where(eq(tasks.id, row.taskId));
+  if (Object.keys(patch).length || Object.keys(taskPatch).length) {
+    await db.transaction(async (transaction) => {
+      await transaction.update(bots).set({ ...patch, updatedAt: at }).where(eq(bots.id, row.id));
+      if (patch.name) await transaction.update(projects).set({ name: patch.name }).where(eq(projects.id, row.projectId));
+      if (Object.keys(taskPatch).length) await transaction.update(tasks).set({ ...taskPatch, updatedAt: at }).where(eq(tasks.id, row.taskId));
+    }, { behavior: "immediate" });
+  }
   await invalidateBotIndex();
   if (Object.keys(taskPatch).length) await publishTaskUpdated(row.taskId);
+  // 可见项目改了：在跑的那一轮按起跑时的范围在读，变窄了当场停（不等 15 秒那一轮复核）。
+  if (patch.visibleProjectIds !== undefined) await sweepBotScopes();
   return (await db.select().from(bots).where(eq(bots.id, row.id)))[0]!;
 }
 

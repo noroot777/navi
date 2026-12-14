@@ -49,6 +49,17 @@ export async function invalidateBotIndex(): Promise<void> {
   await load();
 }
 
+/**
+ * 建 Bot 那一笔事务提交的同一刻调（bot/store.ts）：同步把它记进快照，紧接着广播的那几条事件就已经按 Bot 私有过滤。
+ * 下一次异步读照常从库里重读。
+ */
+export function noteBotCreated(row: BotRow): void {
+  index = null;
+  snapshot?.byProject.set(row.projectId, row);
+  snapshot?.byTask.set(row.taskId, row);
+  snapshot?.byId.set(row.id, row);
+}
+
 /** 同步版：快照里有就给。调用方先 await 过任何一个异步查询（快照就绪）再用。 */
 export function botOfTaskNow(taskId: string): BotRow | null {
   return snapshot?.byTask.get(taskId) ?? null;

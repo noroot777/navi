@@ -5,16 +5,13 @@
 //  ② **框架换掉**：不发「你被叫来协作这个任务」和完成协议，换成「你是谁、能做什么」；新上下文（头一轮、
 //     换了执行器、旧会话接不上）才带人设和能力说明，续上的会话里已经有了。
 //     （每轮都重放人设、记忆、压缩摘要属于上下文管理，由后续任务接手。）
-//  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑，
+//  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑，
 //     不能因为用户在对话里 @ 了别的智能体就绕开只读。
 import type { AgentType } from "@navi/shared";
-import { db } from "../db/index.js";
-import { projects } from "../db/schema.js";
 import type { WriteConfinement } from "../executors/write-confine.js";
-import { resolveNaviDbFile } from "../db/path.js";
-import { RUNS_DIR, UPLOADS_DIR } from "../paths.js";
 import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botOfTask, type BotRow } from "./registry.js";
-import { botVisibleProjectIds } from "./scope.js";
+import { botConfinement } from "./confine.js";
+import { rememberTurnScope } from "./scope-watch.js";
 
 export interface BotTurnFrame {
   bot: BotRow;
@@ -33,31 +30,10 @@ export async function botConversation(taskId: string): Promise<BotRow | null> {
 /** 这一轮的框架。`freshContext` = 这一轮没有续上旧的 CLI 会话。执行器不是 claude / codex 直接抛（按起跑失败收口）。 */
 export async function botTurnFrame(bot: BotRow, agent: AgentType, freshContext: boolean): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
-  return { bot, confine: await botConfinement(bot), brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
-}
-
-/**
- * 只读沙箱：可写根 = 家目录；看得见的项目拒写；看不见的项目、别的 Bot 的家目录，以及 Navi 自己的运行记录、
- * 上传、数据库拒读 —— 后面三样装着所有任务的会话和正文，读得到它们，项目可见性就形同虚设。
- * 可见集跟回合凭证同一份（bot/scope.ts），每一轮起跑现算，撤掉的项目下一轮就读不到了。
- */
-export async function botConfinement(bot: BotRow): Promise<WriteConfinement> {
-  const [rows, visible] = await Promise.all([
-    db.select({ id: projects.id, repoPath: projects.repoPath, botId: projects.botId }).from(projects),
-    botVisibleProjectIds(bot),
-  ]);
-  const others = rows.filter((row) => row.botId && row.botId !== bot.id);
-  const ordinary = rows.filter((row) => !row.botId);
-  const db_ = resolveNaviDbFile();
-  return {
-    writeRoot: bot.homeDir,
-    protectedPaths: ordinary.filter((row) => visible.has(row.id)).map((row) => row.repoPath),
-    hiddenPaths: [
-      ...ordinary.filter((row) => !visible.has(row.id)).map((row) => row.repoPath),
-      ...others.map((row) => row.repoPath),
-      RUNS_DIR, UPLOADS_DIR, db_, `${db_}-wal`, `${db_}-shm`,
-    ],
-  };
+  const confine = await botConfinement(bot);
+  // 这一轮的范围记下来：轮内范围变窄时 scope-watch 拿它比，当场停掉这一轮。
+  rememberTurnScope(bot.taskId, confine);
+  return { bot, confine, brief: freshContext ? botBrief(bot) : "", completion: BOT_TURN_NOTE };
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";

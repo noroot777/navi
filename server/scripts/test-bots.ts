@@ -8,15 +8,16 @@
 //      回合动作放行；服务端代跑（哨兵、托管服务）在创建层就拒；隐藏项目里不能另建任务；
 //   ④ 多人模式：Bot 私有（别人当不存在，实例管理员也一样 —— 单条、批量、事件流同一份判据），可见项目以
 //      主人的成员表为上限；转多人时存量 Bot 跟着认领；
-//   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（看不见的项目拒读）；换执行器下一轮生效；非 claude / codex 拒；
+//   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（读是白名单，目录重叠按更具体的说了算；轮内变窄就停）；
+//      换执行器下一轮生效；非 claude / codex 拒；
 //   ⑥ Bot 派的活不跟 Bot 自己的执行器走；暂停按住自动唤醒，用户自己说话照常。
 // 沙箱本身（真 CLI 里写不出家目录、读不到看不见的项目）靠的是 claude / codex 自己，这里只钉我们交给它们的参数。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bots
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
 
@@ -51,7 +52,9 @@ const { pendingMessageRow } = await import("../src/pending-messages.js");
 const { turnFollowUpFrom } = await import("../src/follow-up-held.js");
 const { withDispatchDefaults } = await import("../src/task-dispatch.js");
 const confine = await import("../src/executors/write-confine.js");
-const { BOTS_DIR, RUNS_DIR, UPLOADS_DIR } = await import("../src/paths.js");
+const { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } = await import("../src/paths.js");
+const { rememberTurnScope, scopeNarrowed, sweepBotScopes } = await import("../src/bot/scope-watch.js");
+const { pruneOrphanBotHomes } = await import("../src/bot/store.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -262,40 +265,66 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   const fresh = await botTurnFrame((await botById(bot.id))!, "claude", true);
   assert.equal(fresh.confine.writeRoot, bot.homeDir);
   assert.deepEqual(fresh.confine.protectedPaths, [repoA], "看得见的项目拒写");
-  for (const path of [repoB, RUNS_DIR, UPLOADS_DIR]) {
-    assert.ok(fresh.confine.hiddenPaths.includes(path), `看不见的项目、运行记录、上传都拒读：${path}`);
+  for (const path of [repoB, DATA_DIR, RUNS_DIR, UPLOADS_DIR, BOTS_DIR, homedir(), join(homedir(), ".claude"), join(homedir(), ".codex")]) {
+    assert.ok(fresh.confine.hiddenPaths.includes(path), `用户数据区、Navi 数据、看不见的项目、CLI 会话都拒读：${path}`);
   }
+  assert.ok(fresh.confine.readFiles?.includes(join(homedir(), ".gitconfig")), "git 的全局配置单独开口（没有它 git 直接退出）");
   assert.equal(fresh.confine.hiddenPaths.includes(bot.homeDir), false);
   assert.ok(fresh.brief.includes("小助手") && fresh.brief.includes("说话简短。") && fresh.brief.includes(bot.homeDir), fresh.brief);
   assert.ok(fresh.completion.includes("不需要调用 complete_task"));
   assert.equal((await botTurnFrame((await botById(bot.id))!, "codex", false)).brief, "", "续上的会话不再重发开场");
   await assert.rejects(botTurnFrame((await botById(bot.id))!, "gemini", true), new RegExp(BOT_AGENT_REFUSAL.slice(0, 10)));
 
+  // 读是白名单：拒读区里开口，开口里再拒；更具体的说了算，同一路径既拒又开按开。重叠的几种都在这里。
   const box = {
-    writeRoot: "/home/me/.navi/bots/b1",
-    protectedPaths: ["/repo/a/", "/home/me/.navi/bots/b1/inner"],
-    hiddenPaths: ["/repo/b", "/home/me", "/repo/a/sub", "/data/runs"],
+    writeRoot: "/Users/me/.navi/bots/b1",
+    protectedPaths: ["/srv/parent/visible-child", "/Users/me/code/navi/"],
+    hiddenPaths: ["/Users", "/Users/me", "/srv/parent", "/Users/me/code/navi/data", "/Users/me/code/navi", "/Users/me/.navi/bots", "~/x"],
+    readFiles: ["/Users/me/.gitconfig"],
   };
-  const settings = confine.claudeConfinedSettings(box) as { permissions: { deny: string[]; defaultMode: string }; sandbox: Record<string, unknown> };
-  const deny = settings.permissions.deny;
+  const scope = confine.readScope(box);
+  assert.equal(scope.denied.includes("/Users/me/code/navi"), false, "同一路径既拒又开：那就是看得见的那个项目本身");
+  assert.ok(scope.denied.includes("/srv/parent") && scope.denied.includes("/Users"), "看不见的父项目整片拒读，不因为里面有可见子项目而放弃");
+  const settings = confine.claudeConfinedSettings(box) as {
+    permissions: { allow: string[]; deny: string[]; defaultMode: string };
+    sandbox: { enabled: boolean; allowUnsandboxedCommands: boolean; filesystem: { denyRead: string[]; allowRead: string[] } };
+  };
+  const { allow, deny } = settings.permissions;
   assert.equal(settings.permissions.defaultMode, "acceptEdits");
   assert.equal(settings.sandbox.enabled, true);
   assert.equal(settings.sandbox.allowUnsandboxedCommands, false, "不许出沙箱重跑");
-  for (const rule of ["Edit(//repo/a/**)", "Edit(//repo/b/**)", "Read(//repo/b/**)", "Read(//repo/a/sub/**)", "Read(//data/runs/**)"]) {
+  for (const rule of ["Read(//srv/parent/visible-child/**)", "Read(//Users/me/code/navi/**)", "Read(//Users/me/.navi/bots/b1/**)", "Read(//Users/me/.gitconfig)"]) {
+    assert.ok(allow.includes(rule), `读工具只按开口放行：${rule}：${allow.join()}`);
+  }
+  assert.equal(allow.some((rule) => rule === "Read" || rule === "Glob" || rule === "Grep"), false, "不再整片放行读工具");
+  for (const rule of ["Read(//Users/me/code/navi/data/**)", "Edit(//Users/me/code/navi/data/**)", "Edit(//Users/me/code/navi/**)", "Edit(//srv/parent/visible-child/**)"]) {
     assert.ok(deny.includes(rule), `${rule}：${deny.join()}`);
   }
-  assert.equal(deny.some((rule) => rule.includes("/home/me/**") || rule.includes("inner") || rule === "Read(//repo/a/**)"), false,
-    "家目录、看得见的项目和它们的上级都不进拒读 / 拒写（否则它们自己也读写不成了）");
+  assert.equal(deny.some((rule) => rule === "Read(//Users/**)" || rule === "Read(//srv/parent/**)" || rule.includes("bots/b1")), false,
+    "整片的拒读区不进读工具的 deny（会把开口一起压死），家目录不拒写");
+  assert.deepEqual(settings.sandbox.filesystem.allowRead.sort(),
+    ["/Users/me/.gitconfig", "/Users/me/.navi/bots/b1", "/Users/me/code/navi", "/srv/parent/visible-child"]);
+  for (const path of ["/Users", "/srv/parent", "/Users/me/code/navi/data", "/Users/me/.navi/bots"]) {
+    assert.ok(settings.sandbox.filesystem.denyRead.includes(path), `沙箱拒读 ${path}`);
+  }
   assert.deepEqual(confine.CLAUDE_CONFINED_ARGS, ["--permission-mode", "acceptEdits"]);
   assert.deepEqual(confine.claudeConfinedExtraArgs([
     "--dangerously-skip-permissions", "--settings", "{}", "--add-dir=/", "--setting-sources", "user", "--verbose",
   ]), ["--verbose"], "能把沙箱改回去的 profile 参数全摘掉");
 
-  const table = { ":minimal": "read", "/": "read", "/repo/b": "none", "/repo/a/sub": "none", "/data/runs": "none", [box.writeRoot]: "write" };
-  assert.deepEqual(confine.codexBotFilesystem(box), table, "codex 配置档：根只读、家目录可写、看不见的 none");
+  const table = confine.codexBotFilesystem(box);
+  assert.equal(table["/"], "read");
+  assert.equal(table["/Users"], "none");
+  assert.equal(table["/srv/parent"], "none");
+  assert.equal(table["/srv/parent/visible-child"], "read", "看不见的父项目里，看得见的子项目单独开口");
+  assert.equal(table["/Users/me/code/navi"], "read");
+  assert.equal(table["/Users/me/code/navi/data"], "none", "开口里再拒");
+  assert.equal(table["/Users/me/.navi/bots"], "none");
+  assert.equal(table[box.writeRoot], "write");
+  assert.equal(table["/Users/me/.gitconfig"], "read");
   const exec = confine.codexConfinedExecArgs(box);
   assert.ok(exec.includes('approval_policy="never"') && exec.includes('default_permissions="navi_bot"'), exec.join(" "));
-  assert.ok(exec.some((arg) => arg.startsWith("permissions.navi_bot.filesystem={") && arg.includes('"/repo/b"="none"')), exec.join(" "));
+  assert.ok(exec.some((arg) => arg.startsWith("permissions.navi_bot.filesystem={") && arg.includes('"/srv/parent"="none"')), exec.join(" "));
   assert.equal(exec.some((arg) => arg.includes("sandbox")), false, "不再传 --sandbox：会盖掉配置档");
   assert.deepEqual(confine.codexConfinedExtraArgs([
     "--yolo", "-s", "danger-full-access", "--sandbox=danger-full-access", "-a", "on-request", "--add-dir", "/",
@@ -308,6 +337,16 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.deepEqual(confine.codexThreadSandbox(), { sandbox: "danger-full-access" }, "普通任务不变");
   assert.deepEqual(confine.codexTurnSandboxPolicy(box), {}, "回合不传 sandboxPolicy，免得盖掉线程的配置档");
   assert.deepEqual(confine.codexTurnSandboxPolicy(), { sandboxPolicy: { type: "dangerFullAccess" } });
+
+  // 回合里范围变窄就停：少了开口，或开口里新多一处拒读；变宽、拒读区外多一处不打断。
+  assert.equal(scopeNarrowed(box, box), false);
+  assert.equal(scopeNarrowed(box, { ...box, protectedPaths: ["/srv/parent/visible-child"] }), true, "取消勾选");
+  assert.equal(scopeNarrowed(box, { ...box, hiddenPaths: [...box.hiddenPaths, "/srv/parent/visible-child/new"] }), true, "开口里新建了看不见的项目");
+  assert.equal(scopeNarrowed(box, { ...box, hiddenPaths: [...box.hiddenPaths, "/opt/elsewhere"] }), false);
+  assert.equal(scopeNarrowed(box, { ...box, protectedPaths: [...box.protectedPaths, "/srv/more"] }), false, "变宽下一轮自然带上");
+  // 没在跑的那一轮停不到：复核不出错，记下的范围留着（下次起跑覆盖）。
+  rememberTurnScope(bot.taskId, { ...fresh.confine, protectedPaths: [...fresh.confine.protectedPaths, repoB] });
+  await sweepBotScopes();
 }
 
 // ── 改设置：换执行器下一轮生效；派活默认 ─────────────────────────────────
@@ -340,6 +379,11 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     afterDone: false, afterEndedAt: null, afterWaitReason: null,
   }, conversationRow, new Date())).verdict.action;
   assert.equal(await verdictOf("scheduled"), "wait", "暂停时定时消息等着");
+  const facts = (await deliveryVerdictOf({
+    ...pendingMessageRow({ taskId: bot.taskId, text: "hi", mode: "scheduled", sendAt: new Date(Date.now() - 1000) }),
+    afterDone: false, afterEndedAt: null, afterWaitReason: null,
+  }, conversationRow, new Date())).facts;
+  assert.equal(facts.botPaused, true, "等的理由传到底：托盘说「Bot 已暂停」，滞留告警不出声");
   assert.equal(await verdictOf("queued"), "deliver", "用户自己排着的那句照常送");
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { paused: false });
   assert.equal(await taskHoldOf({ id: bot.taskId }), null);
@@ -375,6 +419,14 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal((await db.select().from(tasks).where(eq(tasks.id, bot.taskId))).length, 0);
   assert.equal((await db.select().from(tasks).where(eq(tasks.id, "t-dispatched"))).length, 1, "派出去的任务保留");
   assert.equal((await call(`/api/bots/${bot.id}`, "GET")).status, 404);
+
+  // 建到一半进程死了留下的空家目录开机收掉；有内容的不动。
+  mkdirSync(join(BOTS_DIR, "orphan-empty"), { recursive: true });
+  mkdirSync(join(BOTS_DIR, "orphan-notes"), { recursive: true });
+  writeFileSync(join(BOTS_DIR, "orphan-notes", "a.md"), "x");
+  await pruneOrphanBotHomes();
+  assert.equal(existsSync(join(BOTS_DIR, "orphan-empty")), false);
+  assert.equal(existsSync(join(BOTS_DIR, "orphan-notes")), true);
 }
 
 // ── ④ 多人模式：私有，可见项目以主人权限为上限；存量 Bot 跟着认领 ──────────

@@ -1,16 +1,26 @@
 // 「这一回合只许写一个目录、只许读看得见的」：Bot 的对话回合（docs/bots.md §1：对项目只读，只能写自己的家目录；
 // §7、§8：勾掉的项目看不到，以主人的权限为上限）。
 //
-// 读写边界都由**执行器自己的沙箱**强制，不靠提示词：
-//  · claude：权限模式从 bypass 换成 acceptEdits（只自动放行工作目录里的编辑，别处的编辑在 -p 下没人批 = 拒），
-//    Bash 进 Claude Code 自带的沙箱（写只限工作目录、网络默认不通），关掉「出沙箱重跑」那个口子；看得见的项目
-//    再显式拒写一遍、看不见的拒读（Read / Edit 规则同时约束对应工具和沙箱里的 Bash）—— deny 压过用户自己配的
-//    allow，用户 settings 里一条宽泛的放行也开不了口子。沙箱起不来的平台上 Bash 不在自动放行之列，同样拒（失败即关闭）。
-//  · codex：权限配置档（`default_permissions` + `[permissions.<档>.filesystem]`，codex 0.177 实测）：根目录只读、
-//    家目录可写、看不见的那些 none（连列目录都不行）；`/tmp`、`$TMPDIR` 不在可写之列；网络不通；审批策略 never =
-//    沙箱拒了就是拒了，不会升级成越权重跑。exec 走 `-c`，app-server 走线程参数的 `config`（线程和回合不再单传
-//    sandbox，免得盖掉配置档）。
+// **读是白名单，不是黑名单**。「默认全盘可读、再拒掉几处」守不住：拒读项一碰上目录重叠（看不见的父项目里有个看得见
+// 的子项目）就只能整项放弃，没列到的地方（CLI 自己存的会话）也就漏了。所以分三层，更具体的路径说了算：
+//   ① 拒读：整片的用户数据区（`/Users`、`/Volumes` …）、Navi 自己的数据、看不见的项目、CLI 的配置与会话（hiddenPaths）；
+//   ② 开口：看得见的项目（只读）、家目录（可写）、几份只读文件（git 的全局配置）；
+//   ③ 开口里再拒：落在开口里的拒读项照拒（看不见的子项目、建在可见项目里的数据目录）。
+// 同一路径既拒又开时按开 —— 那就是看得见的那个项目本身。系统目录（/usr、/System、/tmp …）不在用户数据区里，照常可读，
+// 工具链才跑得起来；它们里面如果有 Navi 认得的东西（建在 /opt 下的看不见的项目），照样在①里点名拒。
+//
+// 边界由**执行器自己的沙箱**强制，不靠提示词（claude 2.1.283、codex 0.177.3 用预置脚本实测过，见提交说明）：
+//  · claude：权限模式从 bypass 换成 acceptEdits（只自动放行工作目录里的编辑，别处的编辑在 -p 下没人批 = 拒）；读工具只放行
+//    开口（Read 规则；开口外要问 = 拒），开口里的拒读项再 deny；Bash 进 Claude Code 自带的沙箱：写只限工作目录、网络默认不通、
+//    读按 `sandbox.filesystem.denyRead / allowRead`（allowRead 在拒读区里开口，开口里更具体的 denyRead 照拒），关掉「出沙箱
+//    重跑」。deny 压过用户自己配的 allow。沙箱起不来的平台上 Bash 不在自动放行之列，同样拒（失败即关闭）。
+//  · codex：权限配置档（`default_permissions` + `[permissions.<档>.filesystem]`）：根只读、①none、②read / 家目录 write、
+//    ③none，最具体的那条生效；`/tmp`、`$TMPDIR` 不可写；网络不通；审批策略 never = 沙箱拒了就是拒了。exec 走 `-c`，
+//    app-server 走线程参数的 `config`（线程和回合不再单传 sandbox，免得盖掉配置档）。
 // 两边都把执行器 profile 里能把沙箱改回去的参数摘掉（同计划回合的 planSafeExtraArgs）。
+//
+// 规则在回合起跑时定下，整轮不变 —— CLI 不支持中途换。读的范围在这一轮里变窄（取消勾选、主人失去权限、项目改路径），
+// 由 bot/scope-watch.ts 当场停掉这一轮，下一轮按新的范围起。
 //
 // Navi 自己的 MCP 服务不在沙箱里（由 CLI 直接拉起），它走回合凭证，项目可见性由服务端按同一份设置裁
 // （auth/visibility.ts）。服务端代跑的进程（哨兵、托管服务）也不在沙箱里，所以 Bot 一律不许起（bot/registry.ts）。
@@ -20,48 +30,62 @@ import { planSafeExtraArgs } from "./claude-plan-gate.js";
 export interface WriteConfinement {
   /** 唯一可写的目录（Bot 的家目录，也是这一回合的 cwd）。 */
   writeRoot: string;
-  /** 读得到、但再显式拒写一遍的目录（Bot 看得见的项目）。 */
+  /** 开口：读得到、但再显式拒写一遍的目录（Bot 看得见的项目）。 */
   protectedPaths: string[];
-  /** 连读都不许读的路径（看不见的项目、别的 Bot 的家目录、Navi 自己的运行记录 / 上传 / 数据库）。 */
+  /** 拒读：用户数据区、Navi 自己的数据、看不见的项目、CLI 的配置与会话。落在开口里的照拒。 */
   hiddenPaths: string[];
+  /** 开口：拒读区里单独放行、只读的文件（git 的全局配置，没有它 git 直接报错退出）。 */
+  readFiles?: string[];
 }
 
 const norm = (value: string) => expandHome(value).replace(/\\/g, "/").replace(/\/+$/, "");
+const uniq = (paths: readonly string[]) => [...new Set(paths.map(norm).filter(Boolean))];
 
-/**
- * 真正拒读的那些。是家目录或某个看得见的项目的**上级**的跳过：拒读压过一切，列进去它们也读不成了
- * （项目建在 ~ 这种大目录上时，那个大目录本身就藏不住，只能靠它底下看不见的项目各自拒读）。
- */
-function hiddenOf(confine: WriteConfinement): string[] {
-  const keep = [confine.writeRoot, ...confine.protectedPaths].map(norm);
-  return [...new Set(confine.hiddenPaths.map(norm).filter(Boolean))]
-    .filter((path) => !keep.some((kept) => isWithin(path, kept)));
+/** 这一回合读得到的范围：开口（目录、文件）和拒读（已去掉跟开口完全相同的那几项）。 */
+export function readScope(confine: WriteConfinement): { root: string; dirs: string[]; files: string[]; denied: string[] } {
+  const root = norm(confine.writeRoot);
+  const dirs = uniq(confine.protectedPaths).filter((path) => path !== root);
+  const files = uniq(confine.readFiles ?? []);
+  const open = new Set([root, ...dirs, ...files]);
+  return { root, dirs, files, denied: uniq(confine.hiddenPaths).filter((path) => !open.has(path)) };
+}
+
+/** 拒读项里落在某个开口之内的（③）：读工具的 deny 规则只列这些 —— 整片的拒读区列进去会把开口一起压死。 */
+function carveOuts(scope: ReturnType<typeof readScope>): string[] {
+  const opens = [scope.root, ...scope.dirs];
+  return scope.denied.filter((path) => opens.some((open) => isWithin(open, path)));
 }
 
 /** claude：替换 `--dangerously-skip-permissions`。 */
 export const CLAUDE_CONFINED_ARGS = ["--permission-mode", "acceptEdits"] as const;
 
-// acceptEdits 下仍要问一句的工具里，只读、不写本机文件的这些放行（-p 下没人回答，不放行就等于不能用）。
-// `mcp__navi` = Navi 自己的全部工具（服务端按回合凭证再裁一遍）。
-const CLAUDE_ALLOWED = ["mcp__navi", "Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch", "TodoWrite", "Task"];
+// acceptEdits 下仍要问一句的工具里，不碰本机文件的这些放行（-p 下没人回答，不放行就等于不能用）。读文件的工具
+// 不在这里：只按开口放行（claudeConfinedSettings）。`mcp__navi` = Navi 自己的全部工具（服务端按回合凭证再裁一遍）。
+const CLAUDE_ALLOWED = ["mcp__navi", "WebFetch", "WebSearch", "TodoWrite", "Task"];
 
 const claudeRule = (tool: "Edit" | "Read", path: string) => `${tool}(/${path}/**)`;
 
 /** claude 的 `--settings` 片段。调用方把它压在别的设置**之后**合并（同名键以这里为准）。 */
 export function claudeConfinedSettings(confine: WriteConfinement): Record<string, unknown> {
-  // 跟家目录有包含关系的（项目建在家目录里、或者项目就是 ~ 这种大目录）不进拒写名单：deny 压过一切，
-  // 列进去家目录也写不成了。那几个仍由 acceptEdits 那一层挡着。
-  const root = norm(confine.writeRoot);
-  const hidden = hiddenOf(confine);
-  const noEdit = [...new Set([...confine.protectedPaths.map(norm).filter(Boolean), ...hidden])]
-    .filter((path) => !isWithin(root, path) && !isWithin(path, root));
+  const scope = readScope(confine);
+  const carved = carveOuts(scope);
+  // 跟家目录有包含关系的不进拒写名单：deny 压过一切，列进去家目录也写不成了。那几个仍由 acceptEdits 那一层挡着。
+  const noEdit = [...new Set([...scope.dirs, ...carved])]
+    .filter((path) => !isWithin(scope.root, path) && !isWithin(path, scope.root));
   return {
     permissions: {
       defaultMode: "acceptEdits",
-      allow: CLAUDE_ALLOWED,
-      deny: [...noEdit.map((path) => claudeRule("Edit", path)), ...hidden.map((path) => claudeRule("Read", path))],
+      allow: [
+        ...CLAUDE_ALLOWED,
+        ...[scope.root, ...scope.dirs].map((path) => claudeRule("Read", path)),
+        ...scope.files.map((path) => `Read(/${path})`),
+      ],
+      deny: [...noEdit.map((path) => claudeRule("Edit", path)), ...carved.map((path) => claudeRule("Read", path))],
     },
-    sandbox: { enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false },
+    sandbox: {
+      enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      filesystem: { denyRead: scope.denied, allowRead: [scope.root, ...scope.dirs, ...scope.files] },
+    },
   };
 }
 
@@ -83,11 +107,13 @@ const codexWideningKey = (key: string) => /sandbox|approval|permission/i.test(ke
 /** Navi 给 Bot 回合起的那个权限配置档的名字。 */
 export const CODEX_BOT_PERMISSIONS = "navi_bot";
 
-/** codex 权限配置档里的文件系统表：根只读，家目录可写，看不见的 none（更具体的路径优先）。 */
+/** codex 权限配置档里的文件系统表：根只读、拒读的 none、开口 read、家目录 write（最具体的路径优先）。 */
 export function codexBotFilesystem(confine: WriteConfinement): Record<string, "read" | "write" | "none"> {
+  const scope = readScope(confine);
   const table: Record<string, "read" | "write" | "none"> = { ":minimal": "read", "/": "read" };
-  for (const path of hiddenOf(confine)) table[path] = "none";
-  table[norm(confine.writeRoot)] = "write";
+  for (const path of scope.denied) table[path] = "none";
+  for (const path of [...scope.dirs, ...scope.files]) table[path] = "read";
+  table[scope.root] = "write";
   return table;
 }
 
@@ -139,7 +165,8 @@ function dropOptions(args: readonly string[], options: readonly string[], switch
   return kept;
 }
 
-function isWithin(root: string, path: string): boolean {
+/** `path` 是 `root` 本身或在它里面（两边都按同一套规整：展开 ~、统一斜杠、去尾斜杠）。 */
+export function isWithin(root: string, path: string): boolean {
   const a = norm(root);
   const b = norm(path);
   return b === a || b.startsWith(`${a}/`);
