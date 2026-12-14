@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ArrowsClockwise, CircleNotch, HandPalm, Play, Scroll, Square } from "@phosphor-icons/react";
 import type { ProjectView } from "@navi/shared";
 import { parseCommandPlaceholders, SERVICE_COMMAND_ID } from "@navi/shared/project-commands";
@@ -81,6 +81,8 @@ export function CommandsLauncher({
   currentProject,
   canUseTerminal,
   collapsed = false,
+  floating = false,
+  openOnMount = false,
   openSignal,
   onOpenCommandLog,
   onManageCommands,
@@ -90,6 +92,13 @@ export function CommandsLauncher({
   canUseTerminal: boolean;
   /** 侧栏收起时这颗按钮塌成纯图标(和其它 workspace-side-icon 一列)。 */
   collapsed?: boolean;
+  /**
+   * 弹层脱离文档流、按按钮在屏幕上的位置摆（单栏布局：▶ 挂在项目那一行上，那一行在滚动的列表里，
+   * 弹层跟着它绝对定位会被列表裁掉）。
+   */
+  floating?: boolean;
+  /** 一挂上就开着（单栏里点了别的项目那颗 ▶，那一刻才把它的常用命令挂上来）。 */
+  openOnMount?: boolean;
   /** 递增序号,变一次 = 快捷键 G C 按了一下:开合常用命令弹层。0 = 还没按过。 */
   openSignal?: number;
   /** 打开终端抽屉并聚焦这条命令会话的 tab。 */
@@ -98,7 +107,9 @@ export function CommandsLauncher({
   notify: (message: string) => void;
 }) {
   const [fact, setFact] = useState<SessionFact>(NO_FACT);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openOnMount);
+  const pop = useRef<HTMLDivElement>(null);
+  const [placed, setPlaced] = useState<CSSProperties | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
   /** 带占位符的命令:点了执行但还没填完值的那一次。 */
   const [pendingRun, setPendingRun] = useState<{
@@ -139,6 +150,27 @@ export function CommandsLauncher({
     return () => window.clearInterval(timer);
   }, [canUseTerminal, refresh]);
   useEffect(() => { if (open) refresh(); }, [open, refresh]);
+  // 脱离文档流时：贴着按钮左缘往右铺，下面放不下就翻到按钮上面；列表滚动、窗口变化时跟着挪。
+  useLayoutEffect(() => {
+    if (!floating || !open) return;
+    const place = () => {
+      const anchor = trigger.current?.getBoundingClientRect();
+      const height = pop.current?.offsetHeight ?? 0;
+      const width = pop.current?.offsetWidth ?? 0;
+      if (!anchor) return;
+      const below = anchor.bottom + 5;
+      const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 5);
+      const left = Math.max(8, Math.min(anchor.left - 4, window.innerWidth - width - 8));
+      setPlaced({ position: "fixed", top, left });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [floating, open]);
   // G C:每按一下序号加一,这里开合一次。和挂载基准比,别在重新挂载时误触发。
   useEffect(() => {
     const signal = openSignal ?? 0;
@@ -236,7 +268,7 @@ export function CommandsLauncher({
         {crashed && <span className="cmd-launcher__crash" role="img" aria-label="有命令异常退出" />}
       </button>
       {open && (
-        <div className="cmd-pop" role="dialog" aria-label="常用命令">
+        <div className="cmd-pop" role="dialog" aria-label="常用命令" ref={pop} style={floating ? placed ?? { position: "fixed", visibility: "hidden" } : undefined}>
           {currentProject && (
             <header className="cmd-pop__head">
               <ProjectAvatar project={currentProject} size="dot" />

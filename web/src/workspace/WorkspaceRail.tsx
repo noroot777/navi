@@ -13,7 +13,7 @@ import { useProjectReorder } from "./useProjectReorder.ts";
 type RowProps = ReturnType<ReturnType<typeof useProjectReorder>["rowProps"]>;
 
 // 窄栏上的一格：只有图标，名字指上去才出（往右弹，左边就是窗口边）。选中的那一格左缘一道竖条 + 一块浅色托盘。
-function RailButton({ label, keys, on = false, badge = 0, variant, reorder, onClick, children }: {
+export function RailButton({ label, keys, on = false, badge = 0, variant, reorder, onClick, children }: {
   label: string;
   keys?: string;
   on?: boolean;

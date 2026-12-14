@@ -68,7 +68,8 @@ type CommandPaletteProps = {
   groups: Group[];
   onClose: () => void;
   onProject: (projectId: string) => void;
-  onTaskMode: () => void;
+  /** 不给 = 没有任务模式这一档（单栏布局），面板里也不列。 */
+  onTaskMode?: () => void;
   onTask: (task: TaskListItem) => void;
   onTaskUpdated: (task: TaskListItem) => void;
   /** projectId 为 null = 当前没有可用项目：由上层决定提示什么、要不要引导去建项目，这里不静默吞掉。 */
@@ -287,7 +288,7 @@ export function CommandPalette({
     );
     // 「任务模式」和具体项目并排放在同一组里：它回答的是同一个问题（列表在看谁），
     // 排在最前是因为它是唯一一条不挑项目的。
-    result.push({
+    if (onTaskMode) result.push({
       key: "scope:tasks",
       group: "切换项目",
       label: TASK_MODE_LABEL,

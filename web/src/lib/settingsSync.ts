@@ -45,6 +45,7 @@ import { json, request } from "./apiClient.ts";
 import { syncHostCliPolicy } from "./hostCliPolicy.ts";
 import { syncComposerSendKey } from "./sendKey.ts";
 import { syncColorTheme } from "./theme.ts";
+import { syncSidebarLayout } from "./sidebarLayout.ts";
 
 type SettingKey = keyof AppSettings;
 
@@ -166,6 +167,7 @@ function publish(): void {
   syncComposerSendKey(shown.composerSendKey);
   // 配色同「发送键」:纯前端语义，在途的选择立刻生效，保存失败时随下一次 publish 退回。
   syncColorTheme(shown.colorTheme);
+  syncSidebarLayout(shown.sidebarLayout);
 }
 
 /** 这几个字段还有没有排着队、没落地的写。 */
