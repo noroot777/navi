@@ -84,7 +84,7 @@ export function registerBotTools(server: McpServer): void {
   const timing = {
     kind: z.enum(["once", "cron"]).describe("once = 到 at 那一刻跑一次；cron = 按 cron 周期跑"),
     at: z.string().optional().describe("once 用：ISO 时刻，带时区，例如 2026-12-15T09:00:00+08:00"),
-    cron: z.string().optional().describe("cron 用：五段式 分 时 日 月 周（本机时区），例如 0 9 * * 1-5 = 工作日 9 点；最密每 15 分钟一次"),
+    cron: z.string().optional().describe("cron 用：五段式 分 时 日 月 周（本机时区），例如 0 9 * * 1-5 = 工作日 9 点；相邻两次至少隔 15 分钟"),
   };
   const message = z.string().min(1).max(500).describe("到点送进这条对话的那句指令，写成到时候你自己看得懂、能直接照做的一句话");
 

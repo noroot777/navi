@@ -446,4 +446,6 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE projects ADD COLUMN bot_id TEXT",
   // 到点送进会话的那句话(见 db/schema-schedules.ts 同名列)。存量行 NULL = 到点重跑任务。
   "ALTER TABLE schedules ADD COLUMN message TEXT",
+  // 配置代次(见 db/schema-schedules.ts 同名列)。存量行 0。
+  "ALTER TABLE schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
 ];

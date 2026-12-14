@@ -150,6 +150,24 @@ export async function pendingTasks(filter: UnitFilter): Promise<{ taskId: string
   return rows.map((row) => ({ taskId: String(row.task), projectId: String(row.project), first: String(row.first) }));
 }
 
+/**
+ * 有没整理单元的日子（本机日期，按收尾时刻切，跟 retro_units.day 同一个口径）。不截断：在库里按天聚合，单元再多也
+ * 不会漏掉哪一天（Bot 按天判「回顾整理完没有」用，bot/retro.ts）。
+ */
+export async function pendingUnitDays(filter: UnitFilter): Promise<Set<string>> {
+  const turn = where(filter, "st.ended_at", "st.task_id");
+  const review = where(filter, "r.ended_at", "run.task_id");
+  const rows = (await dbClient.execute({
+    sql: `SELECT DISTINCT date(at, 'localtime') AS day FROM (
+        SELECT st.ended_at AS at ${TURN_FROM}${turn.sql}
+        UNION ALL
+        SELECT r.ended_at AS at ${REVIEW_FROM}${review.sql}
+      )`,
+    args: { ...turn.args, ...review.args },
+  })).rows;
+  return new Set(rows.map((row) => String(row.day)));
+}
+
 /** 没整理过的有几个（不取正文，给状态接口用）。 */
 export async function countPending(filter: UnitFilter): Promise<number> {
   const turn = where(filter, "st.ended_at", "st.task_id");

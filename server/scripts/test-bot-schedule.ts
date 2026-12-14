@@ -4,12 +4,15 @@
 //   ① cron 写法校验、下一次运行、一天几次；任务卡片的写法能切开；
 //   ② Bot 建 / 列 / 改 / 暂停 / 删自己的定时：时间、指令、密度、上限都校验；别的身份 403；主人走 /bots/:id/schedules；
 //      任务自己那一条「到点重跑」的接口看不见、改不着 Bot 的定时；
-//   ③ 到点：往对话托盘落一条系统代写的定时消息（来源 bot-schedule:<id>、原定时刻、正文开头【定时】），跟消费这一班同一笔；
-//      同一分钟不落第二条、一次性只落一次；Bot 暂停不触发也不消费，恢复后照送；投递时等 Bot 恢复、排在用户的话后面，
-//      会话里记下是哪条定时（前端画时钟）；停掉 / 改时间 / 删掉的定时，到点落下还没送的那条撤回；
-//   ④ 账本：定时消息送进对话记一笔「定时：<指令>」；用户自己在对话上排的定时消息不算；
+//   ③ 到点：往对话托盘落一条系统代写的定时消息（来源 bot-schedule:<id>:<代次>、原定时刻、正文开头【定时】），跟消费这一班
+//      同一笔；同一分钟不落第二条、一次性只落一次；Bot 暂停不触发也不消费，恢复后照送；投递时等 Bot 恢复、排在用户的话后面，
+//      会话里记下是哪条定时（前端画时钟）；停掉 / 改时间 / 改指令 / 删掉的定时，到点落下还没送的那条撤回；
+//      tick 读到的旧行在接口改完配置之后才去触发：不落旧指令、不消费新配置的班次；躲过撤回的那条（正在送、或者撤回没
+//      做成）在投递判定和真起回合之前那道闸按代次拦下；
+//   ④ 账本：定时消息送进对话记一笔「定时：<这一条里的指令>」，之后再改定时也不变；用户自己在对话上排的定时消息不算；
 //   ⑤ 查工作回顾：整理完的日子给事和关键决策（跟 /retro/events、/retro/decisions 同一份），没整理完的日子退回那天的
-//      任务列表并写明；只看 Bot 看得见的项目；关键词、点名项目、日子范围；
+//      任务列表并写明 —— 「整理完」要每日收口跑过那天，今天只建了任务、回合还在跑也算没整理完；只有审查结论收尾的任务
+//      也在退回的列表里；关键词只在整理完那几天里找；只看 Bot 看得见的项目；点名项目、日子范围、日历上没有的日子 400；
 //   ⑥ 删 Bot 定时一起删。
 // 对话一直停在「回合里」（带回合凭证、status running）：落下的消息只会排着，测试不起任何执行器。
 //
@@ -47,8 +50,11 @@ const { pendingMessageOrder } = await import("../src/pending-monitor-batch.js");
 const { markSent, pendingMessageRow } = await import("../src/pending-messages.js");
 const { recordUserConversationTurn } = await import("../src/conversation-turn.js");
 const { parseSessionOutput } = await import("@navi/shared/session-output");
-const { cronError, cronRunsPerDay, nextCronRun } = await import("@navi/shared/cron");
-const { botScheduleIdOf, botScheduleOrigin, BOT_SCHEDULE_MAX } = await import("@navi/shared/bot-schedule");
+const { cronError, cronMinGapMinutes, nextCronRun } = await import("@navi/shared/cron");
+const { botScheduleOriginOf, botScheduleOrigin, BOT_SCHEDULE_MAX } = await import("@navi/shared/bot-schedule");
+const { monitorWakeGuard } = await import("../src/pending-verdict.js");
+const { freeReviewRounds, freeReviewRuns } = await import("../src/db/schema-free-workflow.js");
+const { retroMeta } = await import("../src/db/schema.js");
 const { botTaskRef, splitBotTaskRefs } = await import("@navi/shared/bot");
 const { localDay } = await import("@navi/shared/retro");
 const { api } = await import("../src/routes.js");
@@ -64,15 +70,19 @@ await mode.setInstanceMode("single", stage);
   assert.match(cronError("60 9 * * *") ?? "", /0–59/);
   assert.match(cronError("0 9 * * mon") ?? "", /不认得/);
   assert.match(cronError("0 18-9 * * *") ?? "", /前大后小/);
-  assert.equal(cronRunsPerDay("0 9 * * *"), 1);
-  assert.equal(cronRunsPerDay("*/15 * * * *"), 96);
+  assert.equal(cronMinGapMinutes("0 9 * * *"), 1440);
+  assert.equal(cronMinGapMinutes("*/15 * * * *"), 15);
+  assert.equal(cronMinGapMinutes("* 9 * * *"), 1, "一天总共 60 次，但挨着跑");
+  assert.equal(cronMinGapMinutes("0,1 9 * * *"), 1);
+  assert.equal(cronMinGapMinutes("55 23,0 * * *"), 60, "跨零点那一段也算");
   const from = new Date(2026, 11, 14, 9, 0, 30); // 周一 09:00:30
   assert.deepEqual(nextCronRun("0 9 * * 1-5", from), new Date(2026, 11, 15, 9, 0), "当分钟不算，下一次是明天");
   assert.deepEqual(nextCronRun("30 9 * * *", from), new Date(2026, 11, 14, 9, 30));
   assert.deepEqual(nextCronRun("0 10 * * 6", from), new Date(2026, 11, 19, 10, 0), "周六");
   assert.equal(nextCronRun("0 9 30 2 *", from), null, "2 月没有 30 日");
-  assert.equal(botScheduleIdOf(botScheduleOrigin("s1")), "s1");
-  assert.equal(botScheduleIdOf("monitor:x"), null);
+  assert.deepEqual(botScheduleOriginOf(botScheduleOrigin("s_1", 3)), { scheduleId: "s_1", revision: 3 });
+  assert.equal(botScheduleOriginOf("bot-schedule:s1"), null, "没有代次的不认");
+  assert.equal(botScheduleOriginOf("monitor:x"), null);
   assert.deepEqual(splitBotTaskRefs(`看 ${botTaskRef("Ab_c-1")} 和 ${botTaskRef("t2")}。`), [
     { kind: "text", text: "看 " }, { kind: "task", taskId: "Ab_c-1" }, { kind: "text", text: " 和 " }, { kind: "task", taskId: "t2" },
     { kind: "text", text: "。" },
@@ -121,7 +131,8 @@ await db.update(tasks).set({ status: "running", activeTurnToken: TOKEN }).where(
 const AS_BOT = { "x-navi-source-task-id": bot.taskId, "x-navi-turn-token": TOKEN };
 const later = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
 const scheduleRow = async (id: string) => (await db.select().from(schedules).where(eq(schedules.id, id)))[0]!;
-const firedOf = async (id: string) => db.select().from(scheduledMessages).where(eq(scheduledMessages.origin, botScheduleOrigin(id)));
+const firedOf = async (id: string) => (await db.select().from(scheduledMessages))
+  .filter((row) => botScheduleOriginOf(row.origin)?.scheduleId === id);
 
 // ── ② 建、列、改、删 ───────────────────────────────────────────────────────
 let onceId = "";
@@ -133,6 +144,7 @@ let cronId = "";
   assert.equal((await create({ kind: "once", at: "明天", message: "x" })).status, 400);
   assert.equal((await create({ kind: "cron", cron: "0 25 * * *", message: "x" })).status, 400);
   assert.match((await create({ kind: "cron", cron: "*/5 * * * *", message: "x" })).text, /15 分钟/, "太密的拒收");
+  assert.match((await create({ kind: "cron", cron: "* 9 * * *", message: "x" })).text, /15 分钟/, "一天次数不多、但挨着跑的也拒收");
   assert.equal((await create({ kind: "cron", cron: "0 9 * * *", message: "  " })).status, 400, "指令必填");
   assert.equal((await create({ kind: "cron", cron: "0 9 * * *", message: "x".repeat(501) })).status, 400);
   assert.equal((await create({ kind: "weekly", message: "x" })).status, 400);
@@ -152,8 +164,9 @@ let cronId = "";
   assert.equal(row.message, "总结昨天派出去的任务");
 
   const listed = await call("/api/bot-turn/schedules", "GET", AS_BOT);
-  assert.deepEqual(listed.list.map((item) => item.id), [onceId, cronId]);
-  assert.deepEqual((await call(`/api/bots/${bot.id}/schedules`, "GET")).list.map((item) => item.id), [onceId, cronId], "主人看得到同一份");
+  // 按建的先后列；同一毫秒建的两条再按 id，所以这里只比集合。
+  assert.deepEqual(listed.list.map((item) => item.id).sort(), [onceId, cronId].sort());
+  assert.deepEqual((await call(`/api/bots/${bot.id}/schedules`, "GET")).list.map((item) => item.id), listed.list.map((item) => item.id), "主人看得到同一份");
   assert.equal((await call("/api/bot-turn/schedules", "GET")).status, 403);
 
   // 任务自己那一条「到点重跑」看不见、删不掉 Bot 的定时。
@@ -265,6 +278,50 @@ let cronId = "";
   const ran = await db.select().from(botLedger).where(and(eq(botLedger.botId, bot.id), eq(botLedger.kind, "schedule_ran")));
   assert.deepEqual(ran.map((row) => row.summary), ["定时：提醒用户看 CI"]);
 
+  // 配置代次：tick 先读了行、接口抢先改了配置（推迟一小时并改指令），旧那一行既不落旧指令，也不消费新配置的班次。
+  const raced = await call("/api/bot-turn/schedules", "POST", AS_BOT, { kind: "once", at: later(1), message: "旧指令" });
+  const racedId = String(raced.body.id);
+  await db.update(schedules).set({ at: new Date(Date.now() - 5_000).toISOString() }).where(eq(schedules.id, racedId));
+  const seen = await scheduleRow(racedId);
+  assert.equal((await call(`/api/bot-turn/schedules/${racedId}`, "PATCH", AS_BOT, { at: later(60), message: "新指令" })).status, 200);
+  await fireBotSchedule(seen, new Date());
+  assert.equal((await firedOf(racedId)).length, 0, "旧行落不下");
+  const kept = await scheduleRow(racedId);
+  assert.deepEqual([kept.enabled, kept.lastRunAt, kept.message, kept.revision], [true, null, "新指令", seen.revision + 1], "新配置的班次还在");
+
+  // 到点落下之后只改了指令：还没送的那条撤回（送出去的永远是此刻这份配置的那一句）。
+  const fireNow = async () => {
+    await db.update(schedules).set({ at: new Date(Date.now() - 5_000).toISOString() }).where(eq(schedules.id, racedId));
+    await fireBotSchedule(await scheduleRow(racedId), new Date());
+    return (await firedOf(racedId)).find((row) => row.status === "pending")!;
+  };
+  const first = await fireNow();
+  assert.match(first.text, /要做的事：新指令$/, "指令在正文最后");
+  await call(`/api/bot-turn/schedules/${racedId}`, "PATCH", AS_BOT, { message: "再改一次" });
+  assert.equal((await firedOf(racedId)).find((row) => row.id === first.id)!.status, "canceled");
+
+  // 正在送（带着租约）的那条躲过了撤回：投递判定取消它，真起回合之前那道闸也拦下。
+  await call(`/api/bot-turn/schedules/${racedId}`, "PATCH", AS_BOT, { at: later(30) });
+  const leased = { ...(await fireNow()), deliveringSince: at };
+  await db.update(scheduledMessages).set({ deliveringSince: at }).where(eq(scheduledMessages.id, leased.id));
+  assert.equal((await deliveryVerdictOf(leased, idle, new Date())).verdict.action, "deliver", "配置没变照送");
+  assert.equal(await monitorWakeGuard(leased)!(), null);
+  await call(`/api/bot-turn/schedules/${racedId}`, "PATCH", AS_BOT, { message: "第三版" });
+  assert.equal((await firedOf(racedId)).find((row) => row.id === leased.id)!.status, "pending", "在送的不撤");
+  const stale = await deliveryVerdictOf(leased, idle, new Date());
+  assert.equal(stale.verdict.action, "cancel");
+  assert.match(await monitorWakeGuard(leased)!() ?? "", /改过/, "起回合之前拦下");
+  // 改配置和撤回之间进程没了（只加了代次、没撤）：投递判定照样拦下。
+  await db.update(scheduledMessages).set({ deliveringSince: null }).where(eq(scheduledMessages.id, leased.id));
+  await db.update(schedules).set({ revision: kept.revision + 9 }).where(eq(schedules.id, racedId));
+  assert.equal((await deliveryVerdictOf({ ...leased, deliveringSince: null }, idle, new Date())).verdict.action, "cancel");
+  // 账本记的是这一条里送的那句（「再改一次」那版落下的），不是定时此刻的「第三版」。
+  await db.update(scheduledMessages).set({ deliveringSince: at }).where(eq(scheduledMessages.id, leased.id));
+  await markSent(leased);
+  const logged = await db.select().from(botLedger).where(and(eq(botLedger.botId, bot.id), eq(botLedger.kind, "schedule_ran")));
+  assert.equal(logged.at(-1)!.summary, "定时：再改一次");
+  await call(`/api/bot-turn/schedules/${racedId}`, "DELETE", AS_BOT);
+
   // 删：还没送的那条撤回。
   const again = new Date(Date.now() - 10_000).toISOString();
   assert.equal((await call(`/api/bot-turn/schedules/${onceId}`, "PATCH", AS_BOT, { at: later(30) })).body.enabled, true);
@@ -323,6 +380,11 @@ let cronId = "";
   assert.equal((await retro(`?day=${ready}`, {})).status, 403, "只有 Bot 能用");
   assert.equal((await retro("?since=2026-01-01&until=2026-03-01")).status, 400, "一次至多 31 天");
   assert.equal((await retro(`?since=${pending}&until=${ready}`)).status, 400, "倒着给");
+  assert.equal((await retro("?day=2026-02-30")).status, 400, "日历上没有的日子");
+  assert.equal((await retro("?since=2026-13-01")).status, 400);
+  // 每日收口还没跑过那天：整理完的证据不够，照样算没整理完。
+  assert.deepEqual((await retro(`?day=${ready}`)).body.pendingDays, [ready], "收口没跑过不算整理完");
+  await db.insert(retroMeta).values({ key: "daily_ran_on", value: today });
 
   const both = await retro(`?since=${ready}&until=${pending}`);
   assert.equal(both.status, 200, both.text);
@@ -346,9 +408,32 @@ let cronId = "";
   assert.equal(((await retro(`?day=${ready}&q=${encodeURIComponent("不相干")}`)).body.events as unknown[]).length, 0, "关键词筛");
   assert.equal(((await retro(`?day=${pending}&q=${encodeURIComponent("登录")}`)).body.fallback as { tasks: unknown[] }[])[0]!.tasks.length, 0, "退回的任务也按关键词筛");
   assert.equal(((await retro(`?day=${ready}&projects=p-b`)).body.events as unknown[]).length, 0, "点名看不见的项目当不存在");
-  // 收口之后那天算整理完；今天只要有动静、还没过零点收口就算没整理完。
-  await db.insert(retroDays).values({ projectId: "p-a", day: today, dirty: true, consolidatedAt: null });
-  assert.deepEqual((await retro("")).body.pendingDays, [today], "不给日期就是今天");
+  // 关键词只在整理完的那几天里找：只有没整理完那天的经过里有「半截」，整理完的那天不该因此冒出来。
+  assert.equal(((await retro(`?since=${ready}&until=${pending}&q=${encodeURIComponent("半截")}`)).body.events as unknown[]).length, 0);
+  // 今天：只建了一条任务（还没有收尾的回合）、另一条的回合还在跑 —— 都算动静，今天还没收口，没整理完。
+  assert.deepEqual((await retro("")).body.pendingDays, [], "今天没动静：空的就是整理完");
+  await db.insert(tasks).values([
+    { id: "r-4", projectId: "p-a", title: "今天刚建的", body: "", status: "backlog", createdAt: at, updatedAt: at },
+    { id: "r-6", projectId: "p-a", title: "今天在跑的", body: "", status: "running", createdAt: dayStart(ready, 8), updatedAt: at },
+  ] as never);
+  await db.insert(sessions).values({ id: "ss-6", taskId: "r-6", role: "single", agentType: "claude", executor: "claude", startedAt: at } as never);
+  await db.insert(sessionTurns).values({ id: "st-6", sessionId: "ss-6", taskId: "r-6", startedAt: at, endedAt: null } as never);
+  const now = await retro("");
+  assert.deepEqual(now.body.pendingDays, [today], "不给日期就是今天");
+  assert.deepEqual((now.body.fallback as { tasks: { id: string }[] }[])[0]!.tasks.map((task) => task.id).sort(), ["r-4", "r-6"]);
+  // 那天只有审查结论收尾的老任务：判成没整理完，退回的列表里也有它。
+  const older = shift(-5);
+  const reviewDay = shift(-3);
+  await db.insert(tasks).values({ id: "r-5", projectId: "p-a", title: "老任务的审查", body: "", status: "done", createdAt: dayStart(older, 9), updatedAt: at } as never);
+  await db.insert(freeReviewRuns).values({
+    id: "run-5", taskId: "r-5", reviewerName: "r", agentType: "claude", checkMode: "free", status: "passed", createdAt: at, updatedAt: at,
+  } as never);
+  await db.insert(freeReviewRounds).values({
+    id: "round-5", runId: "run-5", round: 1, status: "passed", conclusion: "通过", startedAt: dayStart(reviewDay, 9), endedAt: dayStart(reviewDay, 10),
+  } as never);
+  const reviewed = await retro(`?day=${reviewDay}`);
+  assert.deepEqual(reviewed.body.pendingDays, [reviewDay]);
+  assert.deepEqual((reviewed.body.fallback as { tasks: { id: string }[] }[])[0]!.tasks.map((task) => task.id), ["r-5"]);
   // 放开看得见的项目：那个项目的活也列出来。
   await call(`/api/bots/${bot.id}`, "PATCH", {}, { visibleProjectIds: null });
   const wide = await retro(`?day=${pending}`);

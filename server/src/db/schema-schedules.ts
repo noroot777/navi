@@ -20,6 +20,9 @@ export const schedules = sqliteTable("schedules", {
   // 非空 = 到点不重跑任务，而是把这句话作为一条待发送消息送进任务原来的会话。眼下只有 Bot 的定时是这种
   // （bot/schedules.ts，一个 Bot 可以有多条）；「一个任务一条重跑」那套接口只认这一列为空的行。
   message: text("message"),
+  // 配置代次：改时间、改指令、暂停 / 恢复各加一（到点触发不算改配置）。到点落下的那条消息带着它（origin），触发和送进
+  // 对话之前都按它核 —— last_run_at 证不了「配置没变」：第一次跑之前的修改、只改指令都不动它（bot/schedules.ts）。
+  revision: integer("revision").notNull().default(0),
   createdAt: text("created_at").notNull(),
 });
 

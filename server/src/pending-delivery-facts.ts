@@ -13,6 +13,7 @@ import { withAfterGates, type AfterGate } from "./pending-after.js";
 import { botAutoWake, deliveryVerdict, pendingExecutionIntent, type DeliveryVerdict } from "./pending-verdict.js";
 import { botOfTask } from "./bot/registry.js";
 import { botWakeFate } from "./bot/wake.js";
+import { botScheduleStale } from "./bot/schedules.js";
 import { queueBlockerDetails, type QueueBlocker } from "./queues.js";
 import { reviewDeliveryBlocked, reviewDeliveryFrom } from "./review-ownership.js";
 import { dispatchHoldOf, type DispatchHold } from "./task-hold.js";
@@ -87,8 +88,11 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
   const waited: DeliveryVerdict = (prerequisiteWait || discussing) && judged.action === "deliver" ? { action: "wait" } : judged;
   // Bot 的回报：一件可送的都没有 —— 有暂缓的（还是那一回、此刻被遮住）就等，全作废了才取消（bot/wake.ts 文件头）。
   const wake = waited.action !== "cancel" ? await botWakeFate(m) : null;
+  // Bot 定时落下的那条：那条定时删了、或者配置改过了（改时间、改指令、暂停），这一次就不送（bot/schedules.ts）。
+  const staleSchedule = waited.action !== "cancel" ? await botScheduleStale(m.origin) : null;
   const verdict: DeliveryVerdict = wake === "expired"
     ? { action: "cancel", reason: "回报里的事都已经过去了（处理掉了或又有了新的一回），或所在项目 Bot 已经看不见了" }
+    : staleSchedule ? { action: "cancel", reason: staleSchedule }
     : wake === "defer" && waited.action === "deliver" ? { action: "wait" } : waited;
   return { verdict, facts: { checkpointFollowUp, needQueueCheck, queueBlocked, queueBlocking, groupPaused, dispatchHold, prerequisiteWait, discussing, botPaused, botWakeDeferred: wake === "defer" } };
 }

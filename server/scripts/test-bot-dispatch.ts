@@ -588,7 +588,7 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
   // Bot 的定时消息写成 sent 的那一笔里记（哪个投递入口送的都一样；定时行不在了按正文记）；排队的用户消息不算；
   // 重复 markSent 不记第二遍。定时本身的建、触发、摘要取指令见 test-bot-schedule.ts。
   const timed = {
-    ...pendingMessageRow({ taskId: bot.taskId, text: "每天 9 点看一眼 CI", mode: "timed", sendAt: new Date(), origin: botScheduleOrigin("s-gone") }),
+    ...pendingMessageRow({ taskId: bot.taskId, text: "每天 9 点看一眼 CI", mode: "timed", sendAt: new Date(), origin: botScheduleOrigin("s-gone", 0) }),
     deliveringSince: at,
   };
   const queued = { ...pendingMessageRow({ taskId: bot.taskId, text: "用户的话", mode: "queued" }), deliveringSince: at };

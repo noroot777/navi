@@ -90,13 +90,20 @@ export function nextCronRun(expr: string, from: Date): Date | null {
   return null;
 }
 
-/** 一天里最多命中几次（看时、分两段；日、月、周只决定哪天跑）。 */
-export function cronRunsPerDay(expr: string): number {
-  if (cronError(expr)) return 0;
+/**
+ * 相邻两次之间最短隔几分钟（看时、分两段；跨零点那一段也算，按连着两天都跑的最坏情形）。一天只命中一次给 1440，
+ * 一次都不中给 Infinity。日、月、周只决定哪天跑，不会让两次挨得更近。
+ */
+export function cronMinGapMinutes(expr: string): number {
+  if (cronError(expr)) return Infinity;
   const [mi, ho] = expr.trim().split(/\s+/) as [string, string];
-  let minutes = 0;
-  for (let minute = 0; minute < 60; minute++) if (fieldMatches(mi, minute, 0, 59)) minutes++;
-  let hours = 0;
-  for (let hour = 0; hour < 24; hour++) if (fieldMatches(ho, hour, 0, 23)) hours++;
-  return minutes * hours;
+  const hits: number[] = [];
+  for (let hour = 0; hour < 24; hour++) {
+    if (!fieldMatches(ho, hour, 0, 23)) continue;
+    for (let minute = 0; minute < 60; minute++) if (fieldMatches(mi, minute, 0, 59)) hits.push(hour * 60 + minute);
+  }
+  if (!hits.length) return Infinity;
+  let gap = hits[0]! + 1440 - hits.at(-1)!;
+  for (let i = 1; i < hits.length; i++) gap = Math.min(gap, hits[i]! - hits[i - 1]!);
+  return gap;
 }

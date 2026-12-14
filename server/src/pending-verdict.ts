@@ -8,7 +8,8 @@ import type { AgentType } from "@navi/shared";
 import { isGoalExecution, isGoalRecovery, parseCliCommand } from "@navi/shared/cli-commands";
 import { monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
 import { BOT_WAKE_ORIGIN } from "@navi/shared/bot";
-import { botScheduleIdOf } from "@navi/shared/bot-schedule";
+import { botScheduleOriginOf } from "@navi/shared/bot-schedule";
+import { botScheduleStale } from "./bot/schedules.js";
 import { monitorEventSource, monitorWakeGate, type MonitorSourceState } from "./monitor-session.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -200,8 +201,8 @@ export function deliveryOptions(m: Row) {
 }
 
 function botScheduleTrigger(m: Row) {
-  const scheduleId = botScheduleIdOf(m.origin);
-  return scheduleId ? { botSchedule: { scheduleId, at: m.sendAt } } : {};
+  const origin = botScheduleOriginOf(m.origin);
+  return origin ? { botSchedule: { scheduleId: origin.scheduleId, at: m.sendAt } } : {};
 }
 
 /**
@@ -221,6 +222,8 @@ function botScheduleTrigger(m: Row) {
  * 生产的 `continueTask`，跟 `deliverWhenIdle` 的装法逐字一致。投递逻辑之外不要调它。
  */
 export function monitorWakeGuard(message: Row): (() => Promise<string | null>) | undefined {
+  // Bot 定时落下的那条：真起这一轮之前再核一次那条定时还是不是落下它时的配置（bot/schedules.ts `botScheduleStale`）。
+  if (botScheduleOriginOf(message.origin)) return () => botScheduleStale(message.origin);
   const review = reviewDeliveryFrom(message);
   if (review) return () => reviewDeliveryBlocked(review, message.taskId);
   if (monitorIdFromOrigin(message.origin) === null) return undefined;

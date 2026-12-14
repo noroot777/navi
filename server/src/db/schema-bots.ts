@@ -6,6 +6,7 @@
 // 会话、回合、续跑认的就是那几列，这里再存一份就成了两个真源，切执行器时总有一边落后。
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER, type BotAvatar, type BotLedgerKind } from "@navi/shared/bot";
+import { BOT_SCHEDULE_TASK_LABEL } from "@navi/shared/bot-schedule";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -119,8 +120,9 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
 //             失败不是新的失败 —— 跟系统通知、重派核对认同一个身份
 //   question  挂上一个新的提问（自己问的、审查者问的、工作流问的都是同一列）；多题、候选变了也算新的一问
 //   reviewed  工作区审查链落下最终结论（同 free-review-outcome.ts reviewChainVerdict）
-//   schedule_ran  Bot 的定时（bot/schedules.ts，来源 bot-schedule:<id>）送进了对话：写 sent 的那一笔（扫描投递、让位交接、
-//             引导，哪个入口送的都一样；变成 sent 只发生一次，重试、补记不会记两遍）。摘要是那条定时的指令，不是送进去的整段；
+//   schedule_ran  Bot 的定时（bot/schedules.ts，来源 bot-schedule:<id>:<代次>）送进了对话：写 sent 的那一笔（扫描投递、让位交接、
+//             引导，哪个入口送的都一样；变成 sent 只发生一次，重试、补记不会记两遍）。摘要取**这一条消息正文里**的指令
+//             （BOT_SCHEDULE_TASK_LABEL 之后那一段）：送的是哪句就记哪句，不反查之后可能改过的定时。
 //             用户自己在对话上排的定时消息是他说的话，不算。
 // 可见项目不在这里判：账照记，读的时候按此刻看得见的项目筛（bot/turn-routes.ts、bot/routes.ts）。
 const LEDGER_ROW = "lower(hex(randomblob(10))), b.id, e.kind, date('now', 'localtime'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
@@ -164,7 +166,8 @@ const LEDGER_TRIGGERS = `
   WHEN NEW.status = 'sent' AND OLD.status IS NOT 'sent' AND NEW.origin LIKE 'bot-schedule:%' BEGIN
     INSERT INTO bot_ledger (id, bot_id, kind, day, at, task_id, project_id, summary)
       SELECT ${LEDGER_ROW}, NULL, NULL,
-        '定时：' || substr(COALESCE((SELECT message FROM schedules WHERE id = substr(NEW.origin, 14)), NEW.text), 1, 300)
+        '定时：' || substr(CASE WHEN instr(NEW.text, '${BOT_SCHEDULE_TASK_LABEL}') > 0
+          THEN substr(NEW.text, instr(NEW.text, '${BOT_SCHEDULE_TASK_LABEL}') + ${BOT_SCHEDULE_TASK_LABEL.length}) ELSE NEW.text END, 1, 300)
       FROM bots AS b, (SELECT 'schedule_ran' AS kind) AS e
       WHERE b.task_id = NEW.task_id;
   END;

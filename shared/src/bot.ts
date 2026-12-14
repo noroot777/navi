@@ -122,9 +122,12 @@ export interface BotDispatchedDay<T> {
   tasks: T[];
 }
 
-/** YYYY-MM-DD 的形状校验。 */
+/** YYYY-MM-DD，而且是日历上真有的那一天（2 月 30 日、13 月不算）。 */
 export function isLedgerDay(value: unknown): value is string {
-  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number) as [number, number, number];
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
 }
 
 /**
