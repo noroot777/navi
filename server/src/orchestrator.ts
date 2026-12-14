@@ -71,6 +71,7 @@ import {
 // 「登记的基线被换掉了」这句话：说不说、怎么说、失败那条路怎么补，全在这一份里。
 import { baseFallbackNote } from "./base-fallback-notice.js";
 import { launchFields } from "./usage.js";
+import { failureAttemptStart } from "./task-result-version.js";
 
 // 这一回合的**调用契约**(连 ResumeReason 一起)住在 task-continue-options.ts；这里原样
 // 再导出，调用方（task-resume、runs 那几处）不用跟着改导入路径。
@@ -249,7 +250,7 @@ export async function continueTask(
       const reviewStart = await beginReviewContinuation(transaction, task, opts.turnSource ?? { role: "single" }, turnToken, directionToken, opts.reviewDelivery);
       await transaction.update(tasks)
         // 方向身份那几列同 task-run.ts:走 `turnDirectionStart`,世代跟着这一次起跑一起前进。
-        .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), updatedAt: now() })
+        .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), ...failureAttemptStart(followUpFrom), updatedAt: now() })
         .where(eq(tasks.id, taskId));
       return reviewStart;
     }, { behavior: "immediate" });
@@ -286,7 +287,7 @@ export async function continueTask(
       if (sessionRole === "single") reclaimTurn(taskId, turn, "side");
       // 改成旁路回合:起跑那一笔接走的续聊原状态还回去,这次续聊没在这一轮收口。
       await db.update(tasks).set({ nativeTurn: true, followUpFrom: ["running", "queued"].includes(task.status) ? null : task.status,
-        ...(heldTaken ? { followUpHeldFrom: task.followUpHeldFrom } : {}) }).where(eq(tasks.id, taskId));
+        ...(heldTaken ? { followUpHeldFrom: task.followUpHeldFrom } : {}), failedAt: task.failedAt }).where(eq(tasks.id, taskId));
     }
     // 真人消息会撤下上一轮没答的提问(task-question-supersede.ts),要等计划模式定完旁路身份再判;
     // 撤只在输入**确认送达**之后(拒收、结果不明都留着那道题),任何出口都由回执那一层兑现。

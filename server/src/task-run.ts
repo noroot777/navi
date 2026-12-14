@@ -56,6 +56,7 @@ import { turnIdentityEnv } from "./turn-identity.js";
 import { launchFields } from "./usage.js";
 import { withHeldTurn } from "./turn-entry-guard.js";
 import { botOfTask } from "./bot/registry.js";
+import { failureAttemptStart } from "./task-result-version.js";
 
 // 单任务的 **fresh run**:从任务描述起一条全新会话。续聊/召唤那一路(resume 已有会话、
 // 把用户原话送进去)在 orchestrator.ts 的 continueTask —— 两条路的前置条件、prompt 拼法
@@ -170,7 +171,7 @@ async function runHeldTask(
       // 方向身份那几列连同永不归零的世代一起走 `turnDirectionStart`:**新回合开跑也是一次新方
       // 向**,世代漏推的话,一轮完整跑完的回合在迟到回滚眼里什么都没发生过(见 task-direction-epoch.ts)。
       // 被哨兵隔开的续聊(follow-up-held.ts)也到此为止:fresh run 是任务的执行,不是它的后半段。
-      .set({ followUpFrom: null, followUpHeldFrom: null, nativeTurn: false, goalTurn: false, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), updatedAt: now() })
+      .set({ followUpFrom: null, followUpHeldFrom: null, nativeTurn: false, goalTurn: false, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), ...failureAttemptStart(null), updatedAt: now() })
       .where(eq(tasks.id, taskId));
     }, { behavior: "immediate" });
     // 跟 orchestrator 起一轮同一条规矩:令牌落库处顺手绑到内存里这一轮的身份上。

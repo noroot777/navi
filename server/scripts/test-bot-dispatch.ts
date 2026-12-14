@@ -9,7 +9,8 @@
 //      暂停任务上的审查结论各叫一次，进对话的待发送托盘；并发回来的并成一条，正在送的不碰，存量多条只往最早那条加；
 //      不是 Bot 派的不叫；用户先验收了不叫。账本在事情落库时由库自己记（不等叫醒、用户手快也照记、不记第二遍）。
 //      送的时候按每件事的身份核一遍：已经不是那一回的（旧问题被答掉又问了新的、验收了）作废不送；还是那一回、此刻
-//      被遮住的（已完成 / 失败的任务上续聊在跑；失败的身份不随续聊刷新的结束时刻变）暂缓 —— 不取消，恢复了照送（对账催一把）；一批里有可送的照送，暂缓的
+//      被遮住的（已完成 / 失败的任务上续聊在跑；失败的身份不随续聊刷新的结束时刻变，重试倒在启动检查上则是新的
+//      一次）暂缓 —— 不取消，恢复了照送（对账催一把）；一批里有可送的照送，暂缓的
 //      挪到下一条，不跟着 sent 掉；失败那一件写明重派要带的失败身份；
 //      消息正文只有占位，托盘读接口读不到项目内容；送的时候按这一轮的可见项目展开、全看不见就取消；看不见的项目上
 //      的事不叫；旧写法的回报不送不加、开机作废；用户的话排在前面；暂停时等着；
@@ -36,7 +37,7 @@ requireTmpDb("test-bot-dispatch");
 
 const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
 const { botTurnTargets } = await import("../src/db/schema-bots.js");
-const { botLedger, botWakeItems, projects, scheduledMessages, taskPrerequisiteLaunches, tasks } = await import("../src/db/schema.js");
+const { botLedger, botWakeItems, projects, scheduledMessages, sessions, taskPrerequisiteLaunches, tasks } = await import("../src/db/schema.js");
 const { and, eq, inArray } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
 const { Hono } = await import("hono");
@@ -473,6 +474,23 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
   await settle(sick);
   assert.ok((await items()).some((row) => row.taskId === sick && row.identity === `turn:failed:f:${T3}`), "新的一次失败照报");
   assert.deepEqual(await ledgerOf(sick), ["dispatched", "failed", "failed"]);
+  // 用户重试（真走 /run → 续跑），倒在写 running 之前的启动检查上（这里是执行器配置不合法）：也是新的一次失败 ——
+  // 新身份、新回报、新的一笔账；Bot 凭上一次失败的重派被判过期，不再起。
+  await db.insert(sessions).values({ id: "s-sick", taskId: sick, role: "single", agentType: "claude", executor: "claude", startedAt: at, endedAt: at, cliSessionId: "cli-sick" } as never);
+  await db.update(tasks).set({ model: "haiku", reasoningEffort: "high" }).where(eq(tasks.id, sick));
+  await db.update(taskPrerequisiteLaunches).set({ launchedAt: at }).where(eq(taskPrerequisiteLaunches.taskId, sick));
+  const retried = await call(`/api/tasks/${sick}/run`, "POST", {}, {});
+  assert.equal(retried.status, 409, `启动检查没过：${retried.text}`);
+  const afterRetry = await taskRow(sick);
+  assert.equal(afterRetry.status, "failed");
+  assert.ok(afterRetry.failedAt && afterRetry.failedAt !== T3, `新的一次失败：${afterRetry.failedAt}`);
+  await settle(sick);
+  assert.ok((await items()).some((row) => row.taskId === sick && row.identity === `turn:failed:f:${afterRetry.failedAt}`), "启动检查没过也照报");
+  assert.deepEqual(await ledgerOf(sick), ["dispatched", "failed", "failed", "failed"]);
+  const oldRetry = await call(`/api/tasks/${sick}/run`, "POST", AS_BOT, { expectedFailure: T3 });
+  assert.equal(oldRetry.status, 409, oldRetry.text);
+  assert.equal(oldRetry.body.error, BOT_RETRY_STALE);
+  assert.equal((await taskRow(sick)).directionEpoch, afterRetry.directionEpoch, "旧的重派没再起一次");
 }
 
 // ── ④ 写闸 ───────────────────────────────────────────────────────────────
