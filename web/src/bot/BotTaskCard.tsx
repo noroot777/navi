@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProjectView, ServerEvent, TaskListItem } from "@navi/shared";
 import { api } from "../lib/api.ts";
 import { ApiError } from "../lib/apiClient.ts";
-import { CATCH_UP_RETRY_MS } from "../lib/catchUp.ts";
+import { CATCH_UP_DEADLINE_MS, CATCH_UP_RETRY_MS } from "../lib/catchUp.ts";
 import { useServerEvents } from "../lib/events.ts";
 import { deriveTaskStatusIndicator } from "../lib/taskLook.ts";
 import { TaskStatusDot } from "../components/TaskStatusDot.tsx";
@@ -52,41 +52,83 @@ export function dayLabel(day: string, now = new Date()): string {
 }
 
 /**
- * 正文里提到的任务现读：先看手上已有的（任务列表、派过的那几条），没有的再单独取一次。只有服务端明说「没有 / 看不到」
- * （404、403）才记成 null 不再问；断网、5xx 这类只是这一次没读到，隔一会儿再取。单独取来的那几条跟着它们自己的事件更新。
+ * 正文里提到的任务现读：先看手上已有的（任务列表、派过的那几条），没有的再单独取。只有服务端明说「没有 / 看不到」
+ * （404、403）才记成 null 不再问；断网、5xx、超时只是这一次没读到，隔一会儿再取。
+ *
+ * 单独取来的那几条守 useBotSnapshot 那条不变量：每一次作废都跟着一趟读。它们的事件（整份的、只带状态 / 阶段 / 标题 /
+ * 提问的）先把带来的改上去，再作废、重读那一条 —— 局部事件不带的字段只有读得回来；重连时全部重读，断线那段的变化
+ * 事件补不回来。每条各读各的、各自限时：一条挂住不耽误别的显示。
  */
 export function useTaskLookup(known: readonly TaskListItem[], wanted: readonly string[]) {
   const [fetched, setFetched] = useState<ReadonlyMap<string, TaskListItem | null>>(new Map());
-  const [attempt, setAttempt] = useState(0);
-  const missing = wanted.filter((id) => !known.some((task) => task.id === id) && !fetched.has(id));
-  const missingKey = [...new Set(missing)].sort().join(",");
+  // 读到过、之后又被作废的；还在 fetched 里照常显示，等重读落地换掉。
+  const [stale, setStale] = useState<ReadonlySet<string>>(new Set());
+  // 作废和失败都要「再看一遍该读哪些」，due 的字面不一定变，靠它推一下。
+  const [round, setRound] = useState(0);
+  const inflight = useRef(new Map<string, AbortController>());
+  const retry = useRef(0);
+  const fetchedRef = useRef(fetched);
+  fetchedRef.current = fetched;
+  const due = [...new Set(wanted)].filter((id) => !known.some((task) => task.id === id) && (!fetched.has(id) || stale.has(id))).sort().join(",");
+
   useEffect(() => {
-    if (!missingKey) return;
-    let alive = true;
-    let timer = 0;
-    void Promise.all(missingKey.split(",").map(async (id): Promise<[string, TaskListItem | null | undefined]> => {
-      try {
-        return [id, await api.task(id)];
-      } catch (reason) {
-        return [id, reason instanceof ApiError && (reason.status === 404 || reason.status === 403) ? null : undefined];
-      }
-    })).then((rows) => {
-      if (!alive) return;
-      const settled = rows.filter((row): row is [string, TaskListItem | null] => row[1] !== undefined);
-      if (settled.length) setFetched((current) => new Map([...current, ...settled]));
-      if (settled.length < rows.length) timer = window.setTimeout(() => setAttempt((value) => value + 1), CATCH_UP_RETRY_MS);
-    });
-    return () => { alive = false; window.clearTimeout(timer); };
-  }, [missingKey, attempt]);
-  useServerEvents(useCallback((event: ServerEvent) => {
-    if (event.type === "task.created" || event.type === "task.updated") {
-      setFetched((current) => current.has(event.task.id) ? new Map(current).set(event.task.id, event.task) : current);
-    } else if (event.type === "task.status") {
-      setFetched((current) => {
-        const task = current.get(event.taskId);
-        return task ? new Map(current).set(event.taskId, { ...task, status: event.status }) : current;
+    if (!due) return;
+    for (const id of due.split(",")) {
+      if (inflight.current.has(id)) continue;
+      const controller = new AbortController();
+      inflight.current.set(id, controller);
+      const deadline = window.setTimeout(() => controller.abort(), CATCH_UP_DEADLINE_MS);
+      void api.task(id, controller.signal).then(
+        (task): TaskListItem | null | undefined => task,
+        (reason) => reason instanceof ApiError && (reason.status === 404 || reason.status === 403) ? null : undefined,
+      ).then((result) => {
+        window.clearTimeout(deadline);
+        // 读的路上被作废（事件、重连、卸载）：那边已经撤掉这一趟、安排了下一趟。
+        if (inflight.current.get(id) !== controller) return;
+        inflight.current.delete(id);
+        if (result === undefined) {
+          window.clearTimeout(retry.current);
+          retry.current = window.setTimeout(() => setRound((value) => value + 1), CATCH_UP_RETRY_MS);
+          return;
+        }
+        setFetched((current) => new Map(current).set(id, result));
+        setStale((current) => current.has(id) ? new Set([...current].filter((other) => other !== id)) : current);
       });
     }
-  }, []));
+  }, [due, round]);
+  useEffect(() => () => {
+    window.clearTimeout(retry.current);
+    for (const controller of inflight.current.values()) controller.abort();
+    inflight.current.clear();
+  }, []);
+
+  const invalidate = useCallback((ids: readonly string[]) => {
+    if (!ids.length) return;
+    for (const id of ids) {
+      inflight.current.get(id)?.abort();
+      inflight.current.delete(id);
+    }
+    setStale((current) => new Set([...current, ...ids]));
+    setRound((value) => value + 1);
+  }, []);
+  const connected = useServerEvents(useCallback((event: ServerEvent) => {
+    const id = event.type === "task.created" || event.type === "task.updated" ? event.task.id
+      : event.type === "task.status" || event.type === "task.stage" || event.type === "task.title" || event.type === "task.question" ? event.taskId
+        : null;
+    if (!id || !fetchedRef.current.has(id)) return;
+    const patch = (key: string, change: (task: TaskListItem) => TaskListItem) =>
+      setFetched((current) => {
+        const task = current.get(key);
+        return task ? new Map(current).set(key, change(task)) : current;
+      });
+    if (event.type === "task.created" || event.type === "task.updated") patch(id, () => event.task);
+    else if (event.type === "task.status") patch(id, (task) => ({ ...task, status: event.status, updatedAt: event.updatedAt }));
+    else if (event.type === "task.stage") patch(id, (task) => ({ ...task, stage: event.stage, updatedAt: event.updatedAt }));
+    else if (event.type === "task.title") patch(id, (task) => ({ ...task, title: event.title, updatedAt: event.updatedAt }));
+    invalidate([id]);
+  }, [invalidate]));
+  useEffect(() => {
+    if (connected) invalidate([...fetchedRef.current.keys()]);
+  }, [connected, invalidate]);
   return (id: string): TaskListItem | null | undefined => known.find((task) => task.id === id) ?? fetched.get(id);
 }

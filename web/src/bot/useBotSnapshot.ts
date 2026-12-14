@@ -12,8 +12,12 @@ import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
 //
 // 写入的回执同样只是「那一刻」的样子：先摆上（人刚点完就该看到），再读一趟对齐 —— 两个写撞在一起、或者回执和事件
 // 先后颠倒时，最后落下的总是之后读到的那一份。
+//
+// 不变量只有一条：**每一次作废都跟着一趟读**，没有例外。事件自带的载荷哪怕能直接改到手上那一份上（先摆上，人看得
+// 快），也照样再读一趟 —— 被它作废的那趟读里可能装着它没带的东西（task.status 只带状态和时刻：断线期间改过的
+// 执行器、模型就只在重连那趟读里），只摆载荷不补读，那些就永远补不回来了。哪类事件「够完整、可以免读」不在这里判。
 
-/** 一条事件对这份数据意味着什么：要重读；能直接改到手上那一份上（事件自带载荷）；跟它无关。 */
+/** 一条事件对这份数据意味着什么：要重读；先把事件自带的载荷改到手上那一份上、再重读；跟它无关。 */
 export type SnapshotEffect<T> = "reread" | ((current: T) => T) | null;
 
 export interface BotSnapshot<T> {
@@ -62,15 +66,10 @@ export function useBotSnapshot<T>(
   const connected = useServerEvents(useCallback((event: ServerEvent) => {
     const effect = live.current.onEvent(event);
     if (!effect) return;
-    if (effect === "reread") {
-      changes.current += 1;
-      void catchUp.run();
-      return;
-    }
-    apply(effect);
-    // 手上还没有那一份可改：变动照记（在途那趟作废），改由读来补上。
-    if (!loaded) void catchUp.run();
-  }, [apply, catchUp, loaded]));
+    if (effect === "reread") changes.current += 1;
+    else apply(effect);
+    void catchUp.run();
+  }, [apply, catchUp]));
   useCatchUpLink(catchUp, connected);
 
   const commit = useCallback((value: T) => {

@@ -34,8 +34,13 @@ export function BotAvatarPicker({ value, onChange, onPendingChange, notify }: {
   const fileInput = useRef<HTMLInputElement>(null);
   /** 第几次选择：每选一次加一，上传回来时对不上就作废。 */
   const choice = useRef(0);
-  const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  // 每次挂上都重新置 true：开发期 StrictMode 会挂 → 卸 → 再挂，只在卸时置 false 的话，第二次挂上之后它一直是
+  // false，传完的那张永远落不下来、表单一直等着。
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const settle = () => {
     setUploading(false);
     onPendingChange(false);
