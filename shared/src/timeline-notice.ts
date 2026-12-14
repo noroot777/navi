@@ -120,6 +120,12 @@ export type TimelineNotice =
    * 哪一场：会话里那颗讨论气泡按它配落盘记录，配不上就把原文原样摆出来，不拿另一场顶替。
    */
   | { kind: "discussion"; discussionId: string; phase: "start" | "segment" | "end" | "aborted" }
+  // ── Bot 对话 ──
+  /**
+   * Bot 对话的上下文在这里切了一刀（server/src/bot/context-compact.ts）：compact = 较早的对话折进了摘要，
+   * clear = 从这里起从零开始。展示端画成一条细线；完整记录照旧可以往上翻。`focus` = 手动压缩附的重点。
+   */
+  | { kind: "context.cut"; cut: "compact" | "clear"; trigger: "auto" | "manual"; focus?: string }
   // ── 通用两档：原文就是它的话 ──
   | { kind: "receipt" }
   /** `discussionId`：这句提醒是哪一场讨论的（合稿没写完那一句），删掉整场时按它认（server/src/discussion-delete.ts）。 */
@@ -131,7 +137,7 @@ const KINDS: ReadonlySet<string> = new Set<TimelineNoticeKind>([
   "review.verdict", "review.no_verdict", "accept.done", "review.dispute", "review.start", "review.repair", "stage",
   "review.reserved", "review.unreserved", "review.launch",
   "monitor.started", "monitor.finished", "monitor.released", "monitor.handed", "complete.held", "review.waiting",
-  "command.output", "discussion", "receipt", "alert",
+  "command.output", "discussion", "context.cut", "receipt", "alert",
 ]);
 
 /**

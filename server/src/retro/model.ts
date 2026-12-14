@@ -16,5 +16,9 @@ export async function cliRetroModel(prompt: string): Promise<string> {
     model: settings.retroModel || null,
     reasoningEffort: settings.retroReasoningEffort || null,
   });
-  return runToollessCli(executor, prompt, { kind: "retro", label: "工作回顾整理", owner: null, timeoutMs: 6 * 60_000, maxChars: 120_000 });
+  return runToollessCli(executor, prompt, {
+    kind: "retro", label: "工作回顾整理", owner: null, timeoutMs: 6 * 60_000, maxChars: 120_000,
+    // 沿用整理一直以来的口径：退出不干净但有输出也先收下，残缺的由解析 JSON 那一步拒掉（retro/validate.ts）。
+    acceptUncleanExit: true,
+  });
 }

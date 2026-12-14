@@ -1,6 +1,6 @@
 // Bot 记忆的 HTTP 接口（docs/bots.md §3）。
 //
-// 用户（只有主人，同 bot/routes.ts 的 ownBot）：
+// 用户（只有主人，bot/registry.ts 的 ownBot）：
 //   GET    /bots/:id/memory                       整本（在用的，最近改过的在前）+ 18/40
 //   POST   /bots/:id/memory                       手动加一条 {text}
 //   PATCH  /bots/:id/memory/:memoryId             改 {text, version}（version = 看到的那一版，之后被改过就 409 带回最新的）
@@ -16,10 +16,10 @@
 //   POST   /tasks/:taskId/bot-memory              「记住」：{action:add|edit|delete, …}
 // 别人的凭证、普通任务一律当不存在（404）。
 import type { Context, Hono } from "hono";
-import { actorOf, type Actor } from "../auth/context.js";
+import { actorOf } from "../auth/context.js";
 import { NAVI_HEADERS, requestHeader } from "../request-headers.js";
 import type { BotRow } from "./registry.js";
-import { botOfActor } from "./registry.js";
+import { botOfActor, ownBot } from "./registry.js";
 import { remember } from "./memory-remember.js";
 import {
   activeMemories, archivedMemories, BotMemoryError, memoryBook, memoryHistory, memoryTurnSummaries,
@@ -29,8 +29,6 @@ import { maybeTidyMemory, tidyMemory } from "./memory-tidy.js";
 
 const NOT_FOUND = { error: "Bot 不存在" };
 
-type OwnBot = (actor: Actor, botId: string) => Promise<BotRow | null>;
-
 async function failed(c: Context, error: unknown) {
   if (!(error instanceof BotMemoryError)) throw error;
   return c.json({ error: error.message, ...(error.similar ? { similar: error.similar } : {}), ...(error.current ? { current: error.current } : {}) }, error.status);
@@ -38,7 +36,7 @@ async function failed(c: Context, error: unknown) {
 
 const bodyOf = (c: Context) => c.req.json<Record<string, unknown>>().catch(() => null);
 
-export function mountBotMemoryRoutes(api: Hono, ownBot: OwnBot): void {
+export function mountBotMemoryRoutes(api: Hono): void {
   const withBot = (handler: (c: Context, bot: BotRow) => Promise<Response>) => async (c: Context) => {
     const bot = await ownBot(actorOf(c), c.req.param("id")!);
     if (!bot) return c.json(NOT_FOUND, 404);

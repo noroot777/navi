@@ -169,7 +169,7 @@ const openTurn = async (sessionId: string, turnStartedAt: string, said: string, 
     id: sessionId, taskId: botTask, role: "single", agentType: "claude", executor: "claude", cwd: bot.homeDir,
     startedAt: turnStartedAt, turnStartedAt,
   } as never).onConflictDoUpdate({ target: sessions.id, set: { turnStartedAt, endedAt: null } });
-  await botTurnFrame(bot, "claude", false, asBot["x-navi-turn-token"]!);
+  await botTurnFrame(bot, "claude", { fresh: false, sessionId, turnToken: asBot["x-navi-turn-token"]! });
 };
 const T1 = "2026-12-14T08:00:00.000Z";
 await openTurn("s-1", T1, "以后回答都简短一点，我不爱看长篇", 7);
@@ -471,15 +471,19 @@ await openTurn("s-1", T2, "其实我讨厌界面上堆说明文字", 12);
 console.log("PASS ⑤ 用户手动增、改、删（带版本）；Bot 改、删按它这一轮看到的那一版，回合换了旧请求不落库");
 
 // ── ⑦ 注入（放在填满之前，看得清） ───────────────────────────────────────
-const fresh = await botTurnFrame(bot, "claude", true, asBot["x-navi-turn-token"]!);
-const resumed = await botTurnFrame(bot, "claude", false, asBot["x-navi-turn-token"]!);
+// 记忆是常驻层的一段（bot/context-view.ts）：新起的上下文整份带；续上的会话里没变就不重发，一变就补新版。
+const injectToken = asBot["x-navi-turn-token"]!;
+const fresh = await botTurnFrame(bot, "claude", { fresh: true, sessionId: "s-inject", turnToken: injectToken });
 assert.match(fresh.brief, /【能做什么】[\s\S]*remember 工具[\s\S]*不记工作状态/, "新上下文讲规矩");
-for (const frame of [fresh, resumed]) {
-  assert.match(frame.brief, /【记忆】2\/40 条[^\n]*\n#1 用户喜欢简短的回答\n#2 用户偏好先说结论\n/, "整本每轮都带，按编号排");
-}
-assert.ok(!resumed.brief.includes("【能做什么】"), "续上的会话不重讲规矩");
+assert.match(fresh.brief, /【记忆】\n2\/40 条[^\n]*\n#1 用户喜欢简短的回答\n#2 用户偏好先说结论\n/, "整本带着，按编号排");
 assert.ok(fresh.brief.indexOf("【人设】") >= 0 && fresh.brief.indexOf("【人设】") < fresh.brief.indexOf("【记忆】"), "人设在记忆前面");
-console.log("PASS ⑦ 整本每轮注入");
+await fresh.accepted("s-inject");
+assert.equal((await botTurnFrame(bot, "claude", { fresh: false, sessionId: "s-inject", turnToken: injectToken })).brief, "", "续上的会话、记忆没变：不重发");
+const tweak = await userPatch(botId, one.id, "用户喜欢很短的回答");
+const refreshed = await botTurnFrame(bot, "claude", { fresh: false, sessionId: "s-inject", turnToken: injectToken });
+assert.match(refreshed.brief, /^【你的设定或记忆有更新[\s\S]*#1 用户喜欢很短的回答/, "记忆变了：续上的会话补新版");
+assert.equal((await call(`/api/bots/${botId}/memory/changes/${tweak.body.change.id}/undo`, "POST")).status, 200);
+console.log("PASS ⑦ 整本在常驻层：新上下文整份带，续上的会话变了才补新版");
 
 // ── ② 续：满了拒 ───────────────────────────────────────────────────────────
 // 自动整理先换成「什么都不做」，免得填的过程中它把本子收掉。
