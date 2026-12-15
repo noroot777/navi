@@ -136,11 +136,6 @@ $SPARKLE_KEYS
 </plist>
 PLIST
 
-# 输入法兼容试装包沿用原来的应用身份，开关只存在于这次构建的包内。
-if [[ "${NAVI_MAC_IME_COMPAT:-}" == "1" ]]; then
-  /usr/libexec/PlistBuddy -c "Add :NaviMouseInputDuringCompositionOnly bool true" "$APP/Contents/Info.plist"
-fi
-
 # node 保留 nodejs.org 的官方签名；node-pty 是本机现编的（链接器已给 ad-hoc 签名），再按 ad-hoc
 # 签一遍，最后封整个 app。
 find "$APP/Contents/Resources/app/node_modules/node-pty/build/Release" -type f \( -name '*.node' -o -name spawn-helper \) \
