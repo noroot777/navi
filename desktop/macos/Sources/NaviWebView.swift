@@ -5,6 +5,9 @@ class NaviWebView: WKWebView {
   private var forwardingMouseGesture = false
   /// 交给 WebKit 按下、还没交给它松开的键（按位，同 `pressedMouseButtons`）。
   private var heldInWebKit = 0
+  let compositionOnly = Bundle.main.object(forInfoDictionaryKey: "NaviMouseInputDuringCompositionOnly") as? Bool == true
+  var composing = false
+  private var consultInputMethod = true
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -13,7 +16,16 @@ class NaviWebView: WKWebView {
   }
 
   private func routeMouseGesture(_ event: NSEvent, forward: () -> Void) {
-    if inputContext?.handleEvent(event) == true { return }
+    // 兼容包：输入框仅有焦点时，不让同步输入法调用阻塞或吞掉点击。按下时决定整次手势的
+    // 路径，避免按下引起焦点切换或结束组字后，拖动和松开被分给不同的接收方。
+    if compositionOnly {
+      switch event.type {
+      case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+        consultInputMethod = composing
+      default: break
+      }
+    }
+    if consultInputMethod && inputContext?.handleEvent(event) == true { return }
     let wasForwarding = forwardingMouseGesture
     forwardingMouseGesture = true
     defer { forwardingMouseGesture = wasForwarding }

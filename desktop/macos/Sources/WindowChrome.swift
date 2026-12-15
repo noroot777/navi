@@ -105,6 +105,10 @@ final class WindowChrome: NSObject, WKScriptMessageHandler {
     let apply = "window.__naviWindowChrome && window.__naviWindowChrome(\(titlebar), \(controls));"
     let controller = webView.configuration.userContentController
     controller.removeAllUserScripts()
+    if (webView as? NaviWebView)?.compositionOnly == true {
+      controller.addUserScript(WKUserScript(
+        source: Self.compositionScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
     controller.addUserScript(WKUserScript(
       source: Self.pageScript + apply, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     webView.evaluateJavaScript(apply)
@@ -117,6 +121,8 @@ final class WindowChrome: NSObject, WKScriptMessageHandler {
     if kind.hasPrefix("size:") { return onWindowSize?(String(kind.dropFirst(5))) ?? () }
     if kind.hasPrefix("broken:") { return onPageBroken?(String(kind.dropFirst(7))) ?? () }
     switch kind {
+    case "composing", "idle":
+      (webView as? NaviWebView)?.composing = kind == "composing"
     case "overlay", "titlebar":
       if kind == "titlebar" { onWindowSize?("work") }
       guard overlay != (kind == "overlay") else { return }
@@ -138,6 +144,18 @@ final class WindowChrome: NSObject, WKScriptMessageHandler {
       break
     }
   }
+
+  // WKWebView 在页面已经开始组字时仍可能报告 hasMarkedText == false。这里只回传状态，不读取输入内容。
+  private static let compositionScript = #"""
+  (() => {
+    const post = active => window.webkit.messageHandlers.naviWindowChrome.postMessage(active ? "composing" : "idle");
+    post(false);
+    window.addEventListener("compositionstart", () => post(true), true);
+    for (const type of ["compositionend", "focusout", "pagehide"]) {
+      window.addEventListener(type, () => post(false), true);
+    }
+  })();
+  """#
 
   /// 文档一开始就跑：立下 `__naviWindowChrome(titlebar, controls)` 这个入口，替页面表态，并接管「拖窗口」的手势。
   private static let pageScript = #"""
