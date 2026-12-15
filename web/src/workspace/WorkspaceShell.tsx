@@ -91,7 +91,7 @@ export function WorkspaceShell() {
   const [taskId, setTaskId] = useState<string | null>(initial.taskId);
   // 窄栏上选中的 Bot：非空时侧栏和主区都是它的（railModel.ts）。项目上下文照旧留着。
   const [botId, setBotId] = useState<string | null>(initial.botId);
-  const { bots, ready: botsReady, upsert: upsertBot, remove: removeBot, refresh: refreshBots } = useBots();
+  const { bots, ready: botsReady, upsert: upsertBot, remove: removeBot, creation } = useBots();
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [remoteSelection, setRemoteSelection] = useState<{ task: TaskListItem; target: HandoffTarget } | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(initial.settings);
@@ -564,7 +564,7 @@ export function WorkspaceShell() {
     {createDialog?.kind === "project" && <CreateProjectDialog projects={projects} reason={createDialog.reason} notify={notify} onClose={() => setCreateDialog(null)} onCreated={(created) => { const existing = projects.some(project => project.id === created.id); setProjects((current) => current.some(project => project.id === created.id) ? current : [...current, created]); setBotId(null); setScopeKind("project"); setProjectId(created.id); setTaskId(null); setSettingsSection(null); setCreateDialog(null); notify(existing ? "已打开项目" : "项目已创建"); }} />}
     {createDialog?.kind === "group" && currentProject && <CreateGroupDialog onClose={() => setCreateDialog(null)} onCreate={async (name, mode) => { try { const created = await api.createGroup({ projectId: currentProject.id, name, mode }); writeGroups(currentProject.id, (current) => [...current, created]); setCreateDialog(null); notify("分组已创建"); } catch (error) { notify(error instanceof Error ? error.message : "分组创建失败"); } }} />}
     {botWorkspace.overlays}
-    {createBotOpen && <CreateBotDialog notify={notify} refreshBots={refreshBots} onClose={() => setCreateBotOpen(false)} onCreated={(bot) => { upsertBot(bot); setCreateBotOpen(false); selectBot(bot.id); }} />}
+    {createBotOpen && <CreateBotDialog notify={notify} creation={creation} onClose={() => setCreateBotOpen(false)} onCreated={(bot) => { upsertBot(bot); setCreateBotOpen(false); selectBot(bot.id); }} />}
     <WorkspaceToast toasts={toasts} onDismiss={dismissToast} onOpenSettings={openSettings} />
   </>;
   if (gitOpen && !settingsSection) return <><div className="workspace-system-layout"><div>{handoffAlert}</div><div className="workspace-git-page">{currentProject ? <ErrorBoundary fallback={() => <LoadFailure what="Git 工作台" onClose={() => setGitOpen(false)} />}><Suspense fallback={<div className="workspace-load-error">正在打开 Git 工作台…</div>}><GitWorkbench key={`${currentProject.id}:${gitLocation.root || ""}:${gitLocation.taskId || ""}`} projectId={currentProject.id} projectName={currentProject.name} projects={projects} root={gitLocation.root} taskId={gitLocation.taskId} view={gitLocation.view} initialRef={gitLocation.ref} initialCommit={gitLocation.commit} onAssist={(body) => openComposer({ body, attachments: [] })} notify={notify} onExit={() => { setGitOpen(false); if (gitLocation.taskId) void selectTaskById(gitLocation.taskId); }} openTask={(id) => { setGitOpen(false); void selectTaskById(id); }} /></Suspense></ErrorBoundary> : <div className="workspace-load-error">{loadError?.message || (projectsReady ? "项目不存在或不可访问" : "正在读取项目…")}<button onClick={() => setGitOpen(false)}>返回 Navi</button></div>}</div>{terminalDock}{statusBar}</div>{overlays}</>;

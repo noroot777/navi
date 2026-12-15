@@ -12,6 +12,7 @@ import type { Client } from "./node-sqlite-client.js";
 
 export const bots = sqliteTable("bots", {
   id: text("id").primaryKey(),
+  creationRequestId: text("creation_request_id"),
   /** 主人。自用模式恒 null（同 projects.owner_user_id 的口径）。多人模式下 Bot 私有，只有主人看得见。 */
   ownerUserId: text("owner_user_id"),
   name: text("name").notNull(),
@@ -141,7 +142,7 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
   if (seedColumns.length && !seedColumns.includes("frame_seq")) await client.executeMultiple("DROP TABLE bot_context_seeds;");
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS bots (
-      id TEXT PRIMARY KEY, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
+      id TEXT PRIMARY KEY, creation_request_id TEXT, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
       persona TEXT NOT NULL DEFAULT '', visible_project_ids TEXT,
       paused INTEGER NOT NULL DEFAULT 0, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
       home_dir TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -182,6 +183,10 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
       deleted_at TEXT NOT NULL
     );
   `);
+  const botColumns = (await client.execute("PRAGMA table_info(bots);")).rows;
+  if (!botColumns.some((row) => row.name === "creation_request_id")) {
+    await client.execute("ALTER TABLE bots ADD COLUMN creation_request_id TEXT");
+  }
   // 切口表头一版没有 marker_pending：补上，老切口当作分隔线已写上。
   const cutColumns = (await client.execute("PRAGMA table_info(bot_context_cuts);")).rows
     .map((row) => String((row as Record<string, unknown>).name));

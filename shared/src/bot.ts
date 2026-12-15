@@ -20,6 +20,8 @@ export type BotRunTarget = DispatchRunTarget;
 
 export interface BotView {
   id: string;
+  /** 创建请求号。响应丢失后由主人从列表核对，同名 Bot 也能区分。 */
+  creationRequestId?: string;
   name: string;
   avatar: BotAvatar;
   persona: string;

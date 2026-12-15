@@ -23,6 +23,7 @@ import { botAvatarSeeds, type BotCreateInput, type BotDispatchedDay, type BotPat
 import type { TaskListItem } from "@navi/shared";
 import { localDay } from "@navi/shared/retro";
 import { db } from "../db/index.js";
+import { NAVI_HEADERS, requestHeader } from "../request-headers.js";
 import { bots, botTombstones, tasks } from "../db/schema.js";
 import { actorOf, isAccountHolder, ownerIdOf } from "../auth/context.js";
 import { canSeeProject } from "../auth/visibility.js";
@@ -64,7 +65,9 @@ export function mountBotRoutes(api: Hono): void {
     const body = await c.req.json<BotCreateInput>().catch(() => null);
     if (!body || typeof body !== "object") return c.json({ error: "请求体要是 JSON 对象" }, 400);
     try {
-      return c.json(await botView(await createBot(actor, body)), 201);
+      // requestReceipts 已按请求号串行、去重；同一个号随 Bot 落库，供列表核对。
+      const requestId = requestHeader(c, NAVI_HEADERS.requestId);
+      return c.json(await botView(await createBot(actor, body, requestId)), 201);
     } catch (error) {
       const mapped = inputError(error);
       if (mapped) return c.json(mapped.body, mapped.status);

@@ -86,6 +86,8 @@ export function useDismissable<
       const target = event.target;
       if (
         !(target instanceof Node)
+        // 收起后台提示或选取报错文字，保留正在编辑的弹层。
+        || (target instanceof Element && target.closest(".workspace-toasts"))
         || containerRef.current?.contains(target)
         || restoreFocusRef?.current?.contains(target)
         || insideInnerLayer(target)

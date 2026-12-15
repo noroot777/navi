@@ -47,6 +47,7 @@ export async function botView(row: BotRow): Promise<BotView> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0);
   return {
     id: row.id,
+    creationRequestId: row.creationRequestId ?? undefined,
     name: row.name,
     avatar: row.avatar,
     persona: row.persona,
@@ -68,7 +69,7 @@ export async function botView(row: BotRow): Promise<BotView> {
   };
 }
 
-export async function createBot(actor: Actor, input: BotCreateInput): Promise<BotRow> {
+export async function createBot(actor: Actor, input: BotCreateInput, creationRequestId?: string): Promise<BotRow> {
   const owner = ownerIdOf(actor);
   const name = botName(input.name);
   const persona = botPersona(input.persona ?? "");
@@ -87,7 +88,7 @@ export async function createBot(actor: Actor, input: BotCreateInput): Promise<Bo
   mkdirSync(homeDir, { recursive: true });
   const at = now();
   const row: BotRow = {
-    id: botId, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false,
+    id: botId, creationRequestId: creationRequestId ?? null, ownerUserId: owner, name, avatar, persona, visibleProjectIds, paused: false,
     projectId, taskId, homeDir, createdAt: at, updatedAt: at,
   };
   try {
