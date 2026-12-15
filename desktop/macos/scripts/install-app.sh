@@ -21,6 +21,21 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 DEST="$DEST_DIR/Navi.app"
 CODE_LOCK="Contents/Resources/app/.in-use"
 
+# 在退出旧版、停服务和替换文件之前判定。Rosetta 下进程架构和机器架构可能不同。
+ARCH="$(/usr/bin/plutil -extract NaviArchitecture raw -o - "$APP/Contents/Info.plist" 2>/dev/null || true)"
+HOST_ARCH=x64
+if [[ "$(/usr/sbin/sysctl -in hw.optional.arm64)" == 1 ]]; then HOST_ARCH=arm64; fi
+if [[ ( "$ARCH" == x64 || "$ARCH" == arm64 ) && "$ARCH" != "$HOST_ARCH" ]]; then
+  if [[ "$HOST_ARCH" == arm64 ]]; then
+    echo "✕ 没有安装：这台 Mac 需要 Apple 芯片版 Navi。请重新下载文件名不含「-intel」的 dmg。" >&2
+  else
+    echo "✕ 没有安装：这台 Mac 需要 Intel 版 Navi。请重新下载文件名以「-intel.dmg」结尾的安装包。" >&2
+  fi
+  echo "  https://github.com/noroot777/navi/releases/latest" >&2
+  exit 1
+fi
+if [[ "${3:-}" == --check-architecture ]]; then exit 0; fi
+
 refuse_if_in_use() {
   local users
   users="$(/bin/bash "$HERE/bundle-users.sh" "$1")"

@@ -30,4 +30,8 @@ timed dmg.stage-copy bash "$HERE/copy-app.sh" "$APP" "$STAGE/Navi.app"
 ln -s /Applications "$STAGE/Applications"
 cp "$HERE/../dmg/DS_Store" "$STAGE/.DS_Store"
 rm -f "$OUT"
-timed dmg.image-create hdiutil create -quiet -volname Navi -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT"
+VOLUME="Navi"
+if [[ "$(/usr/bin/plutil -extract NaviArchitecture raw -o - "$APP/Contents/Info.plist" 2>/dev/null || true)" == x64 ]]; then
+  VOLUME="Navi（仅适用于 Intel Mac）"
+fi
+timed dmg.image-create hdiutil create -quiet -volname "$VOLUME" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$OUT"

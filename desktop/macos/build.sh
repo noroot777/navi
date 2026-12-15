@@ -155,6 +155,7 @@ case "${1:-}" in
   --install)
     DEST_DIR="/Applications"
     [[ -w "$DEST_DIR" ]] || DEST_DIR="$HOME/Applications"
+    bash "$HERE/scripts/install-app.sh" "$APP" "$DEST_DIR" --check-architecture
     osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
     # 窗口退出要一会儿；install-app.sh 会停掉空闲服务，仍有任务或 MCP 在用旧包就不装。
     # 认的是可执行文件的真实路径（lsof 报解析后的路径），装在别名目录下、路径带特殊字符都认得出。

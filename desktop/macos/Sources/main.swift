@@ -1,5 +1,7 @@
 import AppKit
 
+MacArchitecture.checkAtLaunch()
+
 // 入口。没有 storyboard / nib：菜单和窗口都在代码里建，整个 app 由 build.sh 一条 swiftc 编出来。
 //
 // `--start-server` 是无窗口的一档：确保服务在跑就退出，给登录时的 LaunchAgent 用（见 LoginService）。
