@@ -76,5 +76,5 @@ export function useBots() {
   // statusVersion 只是让状态事件落到已入列的 Bot 上时重算一次。
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const bots = useMemo(() => withConversationStatus(rows, ledger.current), [rows, statusVersion]);
-  return { bots, ready, upsert, remove };
+  return { bots, ready, upsert, remove, refresh: catchUp.runNow };
 }

@@ -14,7 +14,7 @@ const memory = (botId: string, rest = "") => `/bots/${id(botId)}/memory${rest}`;
 export const botApi = {
   bots: (signal?: AbortSignal): Promise<BotView[]> => request("/bots", { signal }),
   bot: (botId: string): Promise<BotView> => request(`/bots/${id(botId)}`),
-  createBot: (input: BotCreateInput): Promise<BotView> => request("/bots", json("POST", input)),
+  createBot: (input: BotCreateInput, signal?: AbortSignal): Promise<BotView> => request("/bots", { ...json("POST", input), signal }),
   patchBot: (botId: string, patch: BotPatchInput): Promise<BotView> => request(`/bots/${id(botId)}`, json("PATCH", patch)),
   deleteBot: (botId: string): Promise<{ deleted: true }> => request(`/bots/${id(botId)}`, { method: "DELETE" }),
   botAvatarSeeds: (count = 8): Promise<{ seeds: string[] }> => request(`/bots/avatar-seeds?count=${count}`),
