@@ -75,7 +75,6 @@ export function ConfirmDialog({
       if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.altKey) return;
       if (!isTopLayer(scrim)) return;
       const target = event.target;
-      if (target instanceof Element && target.closest(".workspace-toasts")) return;
       // 焦点漂在对话框外面时直接确认——模态开着，那一下回车不该落回背后的页面。
       if (target instanceof HTMLElement && dialog.current?.contains(target)) {
         // 多行输入里按哪一下算确认，跟全站输入框同一档（设置 → 默认规则 → 输入框）：

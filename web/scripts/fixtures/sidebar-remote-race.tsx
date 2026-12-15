@@ -146,9 +146,7 @@ class QuietEvents extends EventTarget {
 window.EventSource = QuietEvents as unknown as typeof EventSource;
 
 window.localStorage.clear();
-const root = createRoot(document.getElementById("root")!);
-Object.assign(window, { __unmountWorkspace: () => root.unmount() });
-root.render(
+createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <DraftProvider>
       <ExecutorGateProvider>

@@ -362,8 +362,6 @@ button.bot-memory-text:hover { text-decoration: underline; text-decoration-color
 .bot-avatar-choice--tool:disabled { opacity: .5; cursor: default; }
 
 .bot-form { gap: 14px; }
-.bot-form[inert] { opacity: .55; }
-.bot-dialog > .bot-create-error { color: var(--red); overflow-wrap: anywhere; }
 .bot-form .composer-field > span { color: var(--muted); font-size: var(--t-xs); }
 .bot-form-count { float: right; color: var(--faint); font-style: normal; font-variant-numeric: tabular-nums; }
 

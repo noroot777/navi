@@ -36,7 +36,6 @@ const { Hono } = await import("hono");
 const { authGate } = await import("../src/auth/middleware.js");
 const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { personalWriteGate } = await import("../src/auth/personal-gate.js");
-const { requestReceipts } = await import("../src/request-receipts.js");
 const { botWriteGate, BOT_READ_ONLY } = await import("../src/bot/gate.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
 const { botById, BOT_AGENT_REFUSAL, BOT_PROJECT_TASK_REFUSAL, BOT_SPAWN_REFUSAL } = await import("../src/bot/registry.js");
@@ -82,7 +81,6 @@ app.use("*", authGate());
 app.use("/api/*", resourceGate());
 app.use("/api/*", botWriteGate());
 app.use("/api/*", personalWriteGate());
-app.use("/api/*", requestReceipts());
 app.route("/api", api);
 
 type Reply = { status: number; body: Record<string, unknown>; list: Record<string, unknown>[]; text: string };
@@ -136,18 +134,11 @@ for (const [input, why] of [
 assert.equal((await db.select().from(bots)).length, 0, "校验不过不该留下半个 Bot");
 assert.equal(existsSync(BOTS_DIR) ? (await import("node:fs")).readdirSync(BOTS_DIR).length : 0, 0, "校验不过不该留下家目录");
 
-const createRequest = "create-bot-once";
-const submit = () => call("/api/bots", "POST", { "x-navi-request-id": createRequest }, {
+const created = await call("/api/bots", "POST", {}, {
   name: "小助手", persona: "说话简短。", executor: { agentType: "claude", model: "haiku" },
   visibleProjectIds: ["p-a", "p-ghost"],
 });
-const [created, concurrent] = await Promise.all([submit(), submit()]);
 assert.equal(created.status, 201, created.text);
-assert.equal(created.body.creationRequestId, createRequest);
-assert.deepEqual(concurrent.body, created.body, "同一请求号并发创建只执行一次");
-assert.deepEqual((await submit()).body, created.body, "回包丢失后重发仍拿到同一个 Bot");
-assert.equal((await call("/api/bots", "GET")).list[0]?.creationRequestId, createRequest, "列表能按请求号核对");
-assert.equal((await call("/api/bots", "POST", { "x-navi-request-id": createRequest }, { name: "其他" })).status, 409);
 const bot = created.body as { id: string; taskId: string; homeDir: string; avatar: { kind: string; seed?: string } };
 const botRow = (await botById(bot.id))!;
 assert.ok(existsSync(bot.homeDir) && bot.homeDir.startsWith(BOTS_DIR), `家目录要建在 BOTS_DIR 下：${bot.homeDir}`);

@@ -258,8 +258,7 @@
 /* 两句提示上下摞着：常驻那句在上，普通那句贴着角。空槽位不渲染，所以这里不留占位。 */
 .workspace-toasts {
   position: fixed;
-  /* 提示来自弹窗内或后台请求，放在确认框遮罩和接力浮层之上。 */
-  z-index: 270;
+  z-index: 120;
   right: 20px;
   bottom: 20px;
   display: flex;

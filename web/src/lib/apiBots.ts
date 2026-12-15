@@ -1,7 +1,6 @@
 // Bot 的端点（server/src/bot/routes.ts 及同目录的 memory / schedule / context 路由）。单独一份同 apiTaskMemos.ts：
 // api.ts 已经顶到 700 行。对话本身是 `taskId` 那条任务，发消息、读会话照旧走任务那套接口。
 import { id, json, request } from "./apiClient.ts";
-import { NAVI_HEADERS } from "@navi/shared/http-headers";
 import type { TaskListItem } from "@navi/shared";
 import type {
   BotContextCommandResult, BotContextView, BotCreateInput, BotDispatchedDay, BotHistoryHit, BotLastLine, BotPatchInput, BotView,
@@ -15,12 +14,7 @@ const memory = (botId: string, rest = "") => `/bots/${id(botId)}/memory${rest}`;
 export const botApi = {
   bots: (signal?: AbortSignal): Promise<BotView[]> => request("/bots", { signal }),
   bot: (botId: string): Promise<BotView> => request(`/bots/${id(botId)}`),
-  createBot: (input: BotCreateInput, requestId: string, signal: AbortSignal): Promise<BotView> => {
-    const init = json("POST", input);
-    const headers = new Headers(init.headers);
-    headers.set(NAVI_HEADERS.requestId, requestId);
-    return request("/bots", { ...init, headers, signal });
-  },
+  createBot: (input: BotCreateInput): Promise<BotView> => request("/bots", json("POST", input)),
   patchBot: (botId: string, patch: BotPatchInput): Promise<BotView> => request(`/bots/${id(botId)}`, json("PATCH", patch)),
   deleteBot: (botId: string): Promise<{ deleted: true }> => request(`/bots/${id(botId)}`, { method: "DELETE" }),
   botAvatarSeeds: (count = 8): Promise<{ seeds: string[] }> => request(`/bots/avatar-seeds?count=${count}`),
