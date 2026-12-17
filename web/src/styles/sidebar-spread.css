@@ -42,7 +42,10 @@
 .workspace-sidebar.is-spread {
   position: absolute;
   z-index: 5;
-  top: 8px;
+  /* 原生窗口里从红绿灯那一条下面起（浏览器里 --window-inset-top 是 0，仍是 8px）：铺开后侧栏成了一张浮起来的卡，
+     不让开的话红绿灯就压在卡的左上角。内边距扣掉同样的量，行的纵向位置和收起时逐像素相同（收起时的内边距见 window-shell.css）。 */
+  top: max(8px, var(--window-inset-top, 0px));
+  padding-top: calc(max(16px, var(--window-inset-top, 0px)) - max(8px, var(--window-inset-top, 0px)));
   bottom: 8px;
   /* 最左那条窄栏留在原处（它还在文档流里），铺开的侧栏从它右边起。 */
   left: var(--workspace-rail-width, 0px);
