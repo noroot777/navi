@@ -147,7 +147,8 @@ function subscribeCovers(onChange: () => void): () => void {
 export function useContentSeen(): boolean {
   const shown = useContext(TaskContentShown);
   const uncovered = useSyncExternalStore(subscribeCovers, () => pageCovers === 0, () => true);
-  return shown && uncovered && usePageForeground();
+  const front = usePageForeground();
+  return shown && uncovered && front;
 }
 
 /** 这台设备上有没有哪个页面此刻在前台（本页或别的页），不管它在看什么。别的页是它最近一次报的，可能已经过时。 */
