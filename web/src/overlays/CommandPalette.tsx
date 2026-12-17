@@ -41,7 +41,7 @@ import {
 } from "./CommandPaletteScope.tsx";
 import { filterSlashCommands, type SlashCommand, type SlashCommandId } from "./commandPaletteCommands.ts";
 import { SearchSortToggle, usePaletteActiveScroll, useSearchSort } from "./paletteView.tsx";
-import { RETRO_SHORTCUT_LABEL, SETTINGS_SHORTCUT_LABEL } from "../workspace/goChord.ts";
+import { RETRO_SHORTCUT_LABEL } from "../workspace/goChord.ts";
 import { NEW_NOTE_SHORTCUT } from "../workspace/useWorkspaceShortcuts.ts";
 import { TASK_MODE_LABEL, TASK_MODE_SHORTCUT_LABEL, TASK_MODE_SUMMARY } from "../workspace/taskScope.ts";
 import { keysSearchText, matchesKeysQuery } from "./paletteKeys.ts";
@@ -78,7 +78,7 @@ type CommandPaletteProps = {
   onNewGroup: () => void;
   onNewProject: () => void;
   onDeleteTask: (task: TaskListItem) => void;
-  onSettings: (section?: SettingsSection) => void;
+  onSettings: (section: SettingsSection) => void;
   /** 工作回顾（G H）。 */
   onRetro: () => void;
   notify: (message: string) => void;
@@ -282,7 +282,7 @@ export function CommandPalette({
       { key: "manage:notes", group: "管理", label: "随手记列表", keys: "NL", icon: <NotePencil size={15} />, run: closeRun(() => onNote(currentProject?.id ?? null, null)) },
       { key: "manage:retro", group: "管理", label: "工作回顾", detail: "做过的事和关键决策", keys: RETRO_SHORTCUT_LABEL, icon: <CalendarDots size={15} />, run: closeRun(onRetro) },
       // G S 开的是设置页首页，也就是这一条（项目下拉里那颗「设置」同一个落点）。
-      { key: "manage:agents", group: "管理", label: "管理智能体执行器", keys: SETTINGS_SHORTCUT_LABEL, icon: <GearSix size={15} />, run: closeRun(() => onSettings("executors")) },
+      { key: "manage:agents", group: "管理", label: "管理智能体执行器", icon: <GearSix size={15} />, run: closeRun(() => onSettings("executors")) },
       { key: "manage:settings", group: "管理", label: "项目设置", icon: <GearSix size={15} />, run: closeRun(() => onSettings("project")) },
       { key: "manage:groups", group: "管理", label: "分组管理", icon: <Stack size={15} />, run: closeRun(() => onSettings("groups")) },
     );

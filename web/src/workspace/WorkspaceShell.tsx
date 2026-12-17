@@ -24,6 +24,7 @@ import { useTaskBody } from "../lib/useTaskBody.ts";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.tsx";
 import { useToast, WorkspaceToast } from "./WorkspaceToast.tsx";
 import { projectSectionLabel, SettingsPage, type SettingsSection } from "../settings/SettingsPage.tsx";
+import { settingsHome } from "../settings/sections.ts";
 import { readUrlSelection, writeUrlSelection, type ComposerState } from "./workspaceUrl.ts";
 import { useBots } from "../bot/useBots.ts";
 import { OpenBotContext } from "../bot/BotSourceChip.tsx";
@@ -415,7 +416,7 @@ export function WorkspaceShell() {
     setProjects((current) => current.map((project) => project.id === updated.id ? updated : project));
   // 不经过上面那条回调的改动（验收台上就地改门禁基准、别的页面、别的人）由 useProjects 按服务端
   // 事件重读对上。
-  const openSettings = (section: SettingsSection = "executors", anchor: string | null = null) => {
+  const openSettings = (section: SettingsSection, anchor: string | null = null) => {
     setGitOpen(false);
     const scopedLabel = projectSectionLabel(section);
     if (scopedLabel && !requireProject(`打开「${scopedLabel}」`)) return;
@@ -427,8 +428,9 @@ export function WorkspaceShell() {
     setPaletteOpen(false);
   };
   // 设置页的正门：项目下拉里那颗「设置」、快捷键 G S 和桌面版菜单的「设置…」共用它。分开写迟早漂成两个落点，
-  // 而按钮上标着的键位一旦和按钮本身各去各的地方，那行 kbd 就成了句假话。
-  const openSettingsHome = () => openSettings();
+  // 而按钮上标着的键位一旦和按钮本身各去各的地方，那行 kbd 就成了句假话。落点看人在哪：项目里是项目设置，
+  // Bot 和任务模式里是系统设置的第一节（sections.ts settingsHome）。
+  const openSettingsHome = () => openSettings(settingsHome(botId ? "bot" : scope.kind !== "tasks" && currentProject ? "project" : "tasks"));
   // macOS 桌面版菜单里的「设置…」（⌘,）递来的一声（desktop/macos BrowserWindowController.showSettings）。
   const openSettingsHomeRef = useRef(openSettingsHome);
   openSettingsHomeRef.current = openSettingsHome;
@@ -471,7 +473,7 @@ export function WorkspaceShell() {
     setRetroOpen(true);
     spread.close();
   };
-  const botWorkspace = useBotWorkspace({ botId, bots, taskId, retroOpen, single, projects, allTasks: tasks, selectBot: toContent(selectBot),
+  const botWorkspace = useBotWorkspace({ botId, bots, taskId, retroOpen, covered: !!settingsSection || gitOpen, single, projects, allTasks: tasks, selectBot: toContent(selectBot),
     selectTask: toContent(selectTask), openRetro: toContent(openRetro), upsertBot, removeBot, notify });
   const { applyTaskSnapshots, createTask, dropComposerSeed, createComposerGroup } = useComposerActions({
     setTasks, confirmedDeleteIds, setComposer, setTaskId, setRemoteSelection, scopeKind, currentProject, writeGroups, notify,
@@ -573,6 +575,7 @@ export function WorkspaceShell() {
     anchor={settingsAnchor}
     onAnchorSettled={dropSettingsAnchor}
     project={currentProject}
+    systemOnly={!!botId && !projectSectionLabel(settingsSection)}
     tasks={tasks}
     groups={groups}
     onSection={(section, anchor) => { setSettingsSection(section); setSettingsAnchor(anchor ?? null); }}
@@ -587,7 +590,7 @@ export function WorkspaceShell() {
 
   return (
     <><div className="workspace-system-layout">{handoffAlert}<div className={`workspace-shell${single && !(collapsed && !narrowPane.narrow) ? " is-single" : ""}${spread.laidOut ? " is-spread" : ""}${narrowPane.pane === "both" ? "" : ` is-narrow-${narrowPane.pane}`}`} style={{ "--workspace-sidebar-width": `${sidebarWidth}px` } as CSSProperties}>
-      <WorkspaceSidebar layout={sidebarLayout} projects={projects} bots={bots} subject={railSubject(scopeKind, projectId, botId)} selectedBotId={botId} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onCreate={toContent(openNewTask)} onCreateIn={toContent(openComposerIn)} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} botSidebar={botWorkspace.sidebar} />
+      <WorkspaceSidebar layout={sidebarLayout} projects={projects} bots={bots} unreadBots={botWorkspace.unread} subject={railSubject(scopeKind, projectId, botId)} selectedBotId={botId} currentProject={currentProject} scope={scope} tasks={tasks} selectedTaskId={taskId} selectedRemoteTaskId={remoteSelection?.task.id ?? null} collapsed={collapsed && !narrowPane.narrow} spread={spread} width={sidebarWidth} onWidthChange={setSidebarWidth} onProject={fromRail(selectProject)} onTaskMode={fromRail(selectTaskMode)} onBot={toContent(fromRail(selectBot))} onNewBot={() => setCreateBotOpen(true)} onTask={toContent(selectTask)} onRemoteTask={toContent(selectRemoteTask)} onHandoffFinished={() => refetchTasks({ silent: true }).then(() => {})} onQueueChanged={() => refetchTasks({ silent: true }).then(() => {})} outbound={outboundBar} onOpenTerminal={currentProject && canUseTerminal ? terminal.reveal : null} commands={commandsWiring} notify={notify} onToggleCollapsed={() => { spread.close(); setCollapsed((value) => !value); }} onSearch={() => setPaletteOpen(true)} onOpenRecall={() => setRecallOpen(true)} onNotes={() => openNotes()} onRetro={toContent(openRetro)} retroOpen={retroOpen} onCreate={toContent(openNewTask)} onCreateIn={toContent(openComposerIn)} onNewProject={() => setCreateDialog({ kind: "project", reason: null })} onReorderProjects={reorderProjects} onSettings={openSettingsHome} botSidebar={botWorkspace.sidebar} />
       <TaskContentShown.Provider value={narrowPane.pane !== "list"}><OpenBotContext.Provider value={{ open: toContent(fromRail(selectBot)), owns: (id) => bots.some((bot) => bot.id === id) }}><main className="workspace-main">
         {narrowPane.pane === "content" && <button type="button" className="workspace-narrow-back" onClick={narrowPane.showList}><CaretLeft size={14} weight="bold" aria-hidden="true" />列表</button>}
         {loadError && <div className="workspace-load-error">{loadError.message}</div>}

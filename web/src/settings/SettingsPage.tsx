@@ -145,6 +145,7 @@ export function SettingsPage({
   anchor,
   onAnchorSettled,
   project,
+  systemOnly = false,
   tasks,
   groups,
   onSection,
@@ -162,6 +163,8 @@ export function SettingsPage({
   /** 落点处理完了：调用方摘掉它，免得之后每次切回这一节都再滚一次。 */
   onAnchorSettled?: () => void;
   project: ProjectView | null;
+  /** 从 Bot 那里进来：Bot 不在哪个项目里，导航只留系统设置。 */
+  systemOnly?: boolean;
   tasks: TaskListItem[];
   groups: Group[];
   onSection: (section: SettingsSection, anchor?: string | null) => void;
@@ -194,10 +197,12 @@ export function SettingsPage({
           返回应用
         </button>
         <nav aria-label="设置导航">
-          <div className="settings-nav-group">
-            <span className="settings-nav-label" title={project?.name}>{project?.name ?? "当前项目"}</span>
-            <SettingsNavItems items={visible(PROJECT_NAV)} section={section} onSection={onSection} />
-          </div>
+          {!systemOnly && (
+            <div className="settings-nav-group">
+              <span className="settings-nav-label" title={project?.name}>{project?.name ?? "当前项目"}</span>
+              <SettingsNavItems items={visible(PROJECT_NAV)} section={section} onSection={onSection} />
+            </div>
+          )}
           <div className="settings-nav-group">
             <span className="settings-nav-label">系统设置</span>
             <SettingsNavItems items={visible(SYSTEM_NAV)} section={section} onSection={onSection} />

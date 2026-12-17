@@ -39,7 +39,9 @@ export const PROJECT_NAV: readonly NavItem[] = [
   { id: "archive", label: "已归档" },
 ];
 
+// 默认规则排第一：不在某个项目里点进设置（Bot、任务模式）时落在它上面（SYSTEM_HOME）。
 export const SYSTEM_NAV: readonly NavItem[] = [
+  { id: "defaults", label: "默认规则" },
   { id: "providers", label: "供应商" },
   { id: "executors", label: "执行器" },
   { id: "reviewers", label: "审查者" },
@@ -50,7 +52,6 @@ export const SYSTEM_NAV: readonly NavItem[] = [
   { id: "config", label: "配置搬家" },
   { id: "users", label: "用户", requires: "multiAdmin" },
   { id: "account", label: "我的账号", requires: "multi" },
-  { id: "defaults", label: "默认规则" },
   { id: "shortcuts", label: "快捷键" },
   { id: "desktop-app", label: "桌面应用", requires: "desktop" },
   { id: "runtime-log", label: "运行日志", requires: "admin" },
@@ -61,6 +62,12 @@ export const SYSTEM_NAV: readonly NavItem[] = [
 // —— 那样看着就像「链接坏了」。
 export const PROJECT_SECTIONS: SettingsSection[] = PROJECT_NAV.map((item) => item.id);
 export const SYSTEM_SECTIONS: SettingsSection[] = SYSTEM_NAV.map((item) => item.id);
+
+/** 设置页的正门落在哪：在项目里点进来是项目设置，在 Bot 里（没有项目可言）或任务模式里是系统设置的第一节。 */
+export const SYSTEM_HOME: SettingsSection = SYSTEM_NAV[0]!.id;
+export function settingsHome(from: "project" | "bot" | "tasks"): SettingsSection {
+  return from === "project" ? "project" : SYSTEM_HOME;
+}
 
 /** 这一节要不要先有项目？要就返回它在导航里的名字（给拦下它的地方当提示词），不要就返回 null。 */
 export function projectSectionLabel(section: SettingsSection): string | null {
