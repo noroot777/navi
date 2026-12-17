@@ -1,4 +1,6 @@
-/* 项目设置「头像」一节（ProjectAvatarSettings.tsx）。 */
+/* 项目设置「头像」一节（ProjectAvatarSettings.tsx）。.settings-card 自己不带内边距（一向由里面的 .settings-row 给），
+   这一节没有那种行，上下两块各自补：类别那排的选中框不贴卡片边，下面的选项不贴边、最后一排不被卡片底边裁掉；
+   中间那道分隔线照旧通栏，跟同页其它卡片的行线一样。 */
 
 .project-avatar-settings {
   display: flex;
@@ -14,6 +16,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  padding: 10px 12px 0;
 }
 
 .project-avatar-kinds > button {
@@ -49,7 +52,7 @@
   flex-direction: column;
   gap: 10px;
   border-top: 1px solid var(--line);
-  padding-top: 12px;
+  padding: 12px 16px 16px;
 }
 
 .project-avatar-row,
