@@ -10,6 +10,7 @@ import {
 import { parseAttachmentText } from "../task-detail/utils.ts";
 import { createClientId } from "./clientId.ts";
 import { mergeSessions } from "./sessionMerge.ts";
+import { transcriptWatermark } from "./transcriptWatermark.ts";
 
 const settledStatuses = new Set(["done", "failed", "canceled", "idle"]);
 // 只给老记录：先画出来的那句跟服务端播回来的那句都没带凭据（clientKey）时，按原文 + 这个时间窗认同一句。
@@ -74,6 +75,9 @@ export function useConversation(
   // 只有这时候才算得准：sessions 请求挂了、或者某条会话的正文没读下来，正文里就必然
   // 认不出那几条答复，补渲染会把整段历史当成「没出现过」铺满屏幕——正是这次要消除的形态。
   const [transcriptTaskId, setTranscriptTaskId] = useState<string | null>(null);
+  // 整份读下来的那一版正文摆到了哪一轮（transcriptWatermark.ts）。跟正文同一次 load 落下：只认那一发自己读的会话快照，
+  // 不认直播那一路顺手补的会话行 —— 那份会比正文新，拿它会把还没读到的回合说成已经摆出来了。正文没读全、读失败就是 null。
+  const [shown, setShown] = useState<{ taskId: string; through: string | null } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [forkBlockedReason, setForkBlockedReason] = useState<string | null>(null);
@@ -206,6 +210,7 @@ export function useConversation(
       // 正文缺了一块就不算读全。trace 读失败不影响：那是执行过程，不是会话正文。
       if (outputFailures) setTranscriptTaskId((current) => current === taskId ? null : current);
       else setTranscriptTaskId(taskId);
+      setShown(outputFailures ? null : { taskId, through: transcriptWatermark(nextSessions) });
       if (preserveArrivals) {
         const current = timelineRef.current;
         replaceTimeline(current.slice(Math.min(cutoff, current.length)));
@@ -217,6 +222,7 @@ export function useConversation(
       // 去重算不了，transcriptTaskId 保持不动。
       setLoadedTaskId(taskId);
       setTranscriptTaskId((current) => current === taskId ? null : current);
+      setShown(null);
     } finally {
       if (token === loadToken.current) setRefreshing(false);
     }
@@ -250,6 +256,7 @@ export function useConversation(
     setPersisted([]);
     setLoadedTaskId(null);
     setTranscriptTaskId(null);
+    setShown(null);
     replaceTimeline([]);
     setDrafting(new Map());
     void load(false);
@@ -328,6 +335,15 @@ export function useConversation(
     }, [appendTimeline, appendUserTurn, load, refreshSessions, taskId]),
   );
 
+  // 断线期间的事件（回合收口、task.status）都丢了，正文也就停在断线那一刻：重连上来整份重读一次追平。
+  // 头一次连上不算重连（挂载时那次 load 已经在读了）。
+  const link = useRef({ was: connected, ever: connected });
+  useEffect(() => {
+    const reconnected = connected && !link.current.was && link.current.ever;
+    link.current = { was: connected, ever: link.current.ever || connected };
+    if (reconnected) void load(true);
+  }, [connected, load]);
+
   const addUser = useCallback((
     text: string,
     attachments: string[] = [],
@@ -366,6 +382,7 @@ export function useConversation(
     refreshing: refreshing || !ready,
     ready,
     transcriptReady,
+    shownThrough: ready && shown?.taskId === taskId ? shown.through : null,
     error: ready ? error : null,
     traceError: ready ? traceError : null,
     forkBlockedReason: ready ? forkBlockedReason : null,

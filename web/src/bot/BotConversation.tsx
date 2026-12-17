@@ -70,8 +70,8 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
   notify: Notify;
 }) {
   const conversation = useConversation(task.id);
-  // 正文整份读下来、没报错、实时连着，才算这一版摆出来了（布局收没收起、页面在不在前台由 hook 自己看）。
-  useMarkBotRead(bot, conversation.transcriptReady && !conversation.error && conversation.connected);
+  // 看到了第几轮认正文自己摆到的那一轮（布局收没收起、页面在不在前台由 hook 自己看）。
+  useMarkBotRead(task.id, conversation.shownThrough);
   const actions = useTaskActions(task.id);
   const memoryTurns = useBotMemoryTurns(bot.id);
   const skills = useSkills({ agentType: task.agentType, projectId: task.projectId, enabled: true });

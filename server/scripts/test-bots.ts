@@ -401,21 +401,27 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(await replyOf(), null, "新建、改名、换执行器都不算 Bot 说了话");
 
   const stamp = (minute: number) => `2030-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
-  await db.insert(sessions).values([
-    { id: "s-talk", taskId: bot.taskId, role: "single", agentType: "codex", executor: "codex", startedAt: stamp(0) },
-    { id: "s-side", taskId: bot.taskId, role: "single", agentType: "codex", executor: "codex", startedAt: stamp(0), sideTurn: true },
-  ] as never);
-  const turn = (id: string, sessionId: string, start: number, end: number | null, outcome: string | null) =>
-    ({ id, sessionId, taskId: bot.taskId, startedAt: stamp(start), endedAt: end === null ? null : stamp(end), outcome });
-  await db.insert(sessionTurns).values(turn("st-1", "s-talk", 1, 2, "completed") as never);
+  await db.insert(sessions).values(
+    { id: "s-talk", taskId: bot.taskId, role: "single", agentType: "codex", executor: "codex", startedAt: stamp(0) } as never,
+  );
+  const turn = (id: string, start: number, end: number | null, outcome: string | null) =>
+    ({ id, sessionId: "s-talk", taskId: bot.taskId, startedAt: stamp(start), endedAt: end === null ? null : stamp(end), outcome });
+  await db.insert(sessionTurns).values(turn("st-1", 1, 2, "completed") as never);
   assert.equal(await replyOf(), stamp(2), "说完一轮：回合收口的那一刻");
-  await db.insert(sessionTurns).values([
-    turn("st-side", "s-side", 3, 4, "completed"),
-    turn("st-stop", "s-talk", 5, 6, "stopped"),
-    turn("st-open", "s-talk", 7, null, null),
-  ] as never);
-  assert.equal(await replyOf(), stamp(2), "旁路回合、被停下的、还没收口的都不算说完");
-  await db.insert(sessionTurns).values(turn("st-fail", "s-talk", 8, 9, "failed") as never);
+  await db.insert(sessionTurns).values([turn("st-stop", 3, 4, "stopped"), turn("st-open", 5, null, null)] as never);
+  assert.equal(await replyOf(), stamp(2), "被停下的、还没收口的都不算说完");
+
+  // 同一条会话行跨回合复用：它上面的 side_turn 是最近那一轮的。后一轮（计划模式）把它改成 true、再改回 false，
+  // 都不许改写前面回合的归类 —— 计划模式那一轮在对话里留了回复，同样算说完。
+  await db.update(sessions).set({ sideTurn: true }).where(eq(sessions.id, "s-talk"));
+  assert.equal(await replyOf(), stamp(2), "会话行被后一轮标成旁路，前面说完的那一轮照样算");
+  await db.insert(sessionTurns).values(turn("st-plan", 6, 7, "completed") as never);
+  assert.equal(await replyOf(), stamp(7), "计划模式那一轮也是 Bot 说完了");
+  await db.update(sessions).set({ sideTurn: false }).where(eq(sessions.id, "s-talk"));
+  await db.insert(sessionTurns).values(turn("st-next", 8, null, null) as never);
+  assert.equal(await replyOf(), stamp(7), "下一轮还没说完，不提前冒出来");
+
+  await db.update(sessionTurns).set({ endedAt: stamp(9), outcome: "failed" }).where(eq(sessionTurns.id, "st-next"));
   assert.equal(await replyOf(), stamp(9), "出错收场也是这一轮说完了（要人回来看）");
   assert.equal((await call(`/api/bots/${bot.id}`, "PATCH", {}, { name: "又改名" })).status, 200);
   assert.equal(await replyOf(), stamp(9), "改名不推动它");

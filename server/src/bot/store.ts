@@ -12,12 +12,12 @@
 // 等于把这些再写一遍。代价是「这条任务不是项目里的活」要在列表面一处处摘掉，判据收在 registry.ts。
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, isNotNull, max, ne, or, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, max, ne, or } from "drizzle-orm";
 import { BOT_NAME_MAX, BOT_PERSONA_MAX, botAvatarSeeds, parseBotAvatar, type BotAvatar, type BotCreateInput, type BotPatchInput, type BotView } from "@navi/shared/bot";
 import { parseDispatchTarget, type DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { AgentType, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
-import { bots, projects, sessions, sessionTurns, tasks } from "../db/schema.js";
+import { bots, projects, sessionTurns, tasks } from "../db/schema.js";
 import { BOTS_DIR, UPLOADS_DIR } from "../paths.js";
 import { id, now } from "../util.js";
 import { type Actor, ownerIdOf } from "../auth/context.js";
@@ -45,18 +45,20 @@ export class BotInputError extends Error {
 
 /**
  * Bot 最后一次说完一轮的时刻（窄栏头像的「还没看」，web/src/bot/botUnread.ts）。认回合账（session_turns）收口的那一刻：
- * 改名、换执行器、改派活默认这些写任务行的动作都推不动它，新建的空对话没有回合就是 null。旁路回合（压缩之类）
- * 和被停下 / 被新消息截断的回合不算 —— 前者不是对话，后者是人自己打断的，不是 Bot 说完了。
+ * 改名、换执行器、改派活默认这些写任务行的动作都推不动它，新建的空对话没有回合就是 null。被停下 / 被新消息截断的
+ * 回合不算 —— 是人自己打断的，不是 Bot 说完了。
+ *
+ * 只认**每一回合自己**的事实（收没收口、结局），不 JOIN 会话行：会话行跨回合复用，上面的 side_turn 等属性是最近
+ * 那一轮的，拿它筛历史会让后一轮改写前面回合的归类。Bot 对话上也没有「不算说话」的旁路回合：压缩、清空由 Navi
+ * 自己做、不开回合（bot/context-routes.ts）；剩下的计划模式、CLI 原生命令都在对话里留下了要人看的回复。
  */
 async function lastReplyAt(taskId: string): Promise<string | null> {
   const row = (await db
     .select({ at: max(sessionTurns.endedAt) })
     .from(sessionTurns)
-    .innerJoin(sessions, eq(sessions.id, sessionTurns.sessionId))
     .where(and(
       eq(sessionTurns.taskId, taskId),
       isNotNull(sessionTurns.endedAt),
-      eq(sessions.sideTurn, false),
       or(isNull(sessionTurns.outcome), ne(sessionTurns.outcome, "stopped")),
     ))).at(0);
   return row?.at ?? null;
