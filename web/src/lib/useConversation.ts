@@ -335,13 +335,15 @@ export function useConversation(
     }, [appendTimeline, appendUserTurn, load, refreshSessions, taskId]),
   );
 
-  // 断线期间的事件（回合收口、task.status）都丢了，正文也就停在断线那一刻：重连上来整份重读一次追平。
-  // 头一次连上不算重连（挂载时那次 load 已经在读了）。
-  const link = useRef({ was: connected, ever: connected });
+  // 事件流不回放：没连着的那段时间里（断线，也包括挂载时那次读取出门之后、头一次连上之前）发生的事
+  // （回合收口、task.status）都收不到，正文就停在那一刻。所以**每一次**连上都整份重读一次追平，头一次也算。
+  // 挂载时已经连着就没有这段空档：读取和订阅在同一次提交里先后排上，中间收不到事件。
+  // 重读之间的先后由 load 自己的代号管：后出门的那一发说了算。
+  const wasConnected = useRef(connected);
   useEffect(() => {
-    const reconnected = connected && !link.current.was && link.current.ever;
-    link.current = { was: connected, ever: link.current.ever || connected };
-    if (reconnected) void load(true);
+    const connectedNow = connected && !wasConnected.current;
+    wasConnected.current = connected;
+    if (connectedNow) void load(true);
   }, [connected, load]);
 
   const addUser = useCallback((

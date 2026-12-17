@@ -2,8 +2,10 @@
 //
 // 「看着」= 那个任务的会话视图此刻摆在页面上（TaskDetail / TeamView / DuetView 登记），且这个页面在前台（可见、有焦点）。
 // 认视图，不认地址栏：切到 Git 工作台、工作回顾、Bot 时地址栏里的 task 还留着，人已经不在看它了。
-// 视图挂着不等于摆出来：布局把整块内容收起来、组件却留着的（窄屏切回列表，workspace.css is-narrow-list），由布局经
-// TaskContentShown 告诉里面的视图「此刻没摆出来」。浮在上面的随手记、抽屉不算收起：任务还摆在旁边。
+// 视图挂着不等于摆出来：布局把整块内容收起来、组件却留着的（窄屏切回列表，workspace.css is-narrow-list；侧栏铺开成
+// 全览，不透明的卡整块盖住主区，sidebar-spread.css），由布局经 TaskContentShown 告诉里面的视图「此刻没摆出来」。
+// 浮在上面的随手记、抽屉、对话框不算收起：任务还摆在旁边。整页盖住的（看大图的灯箱）不归布局管，各自经
+// useCoversPage 登记，「人此刻看得见内容吗」由 useContentSeen 一处合起来。
 //
 // 几个页面（几个标签、几个窗口）各收到同一条通知，后台那几个也得知道前台那个正看着：各页面经 BroadcastChannel
 // 互相报一声自己此刻在不在前台、在前台看着哪几个任务。页面崩掉来不及说「不看了」的，那一声过了 STALE_MS 不再算数，
@@ -111,9 +113,41 @@ function subscribeForeground(onChange: () => void): () => void {
   };
 }
 
-/** 同 frontHere，但跟着变：切走、切回来时重画（「看过了」要等人真回到这一页才记，bot/useBotUnread.ts）。 */
+/** 同 frontHere，但跟着变：切走、切回来时重画。 */
 export function usePageForeground(): boolean {
   return useSyncExternalStore(subscribeForeground, foreground, () => false);
+}
+
+// 此刻有几层整页盖住的东西开着（看大图的灯箱）。
+let pageCovers = 0;
+const coverListeners = new Set<() => void>();
+const notifyCovers = () => coverListeners.forEach((listener) => listener());
+
+/** 整页盖住内容的层挂着期间调：它开着时谁都看不见下面的内容。 */
+export function useCoversPage(): void {
+  useEffect(() => {
+    pageCovers += 1;
+    notifyCovers();
+    return () => {
+      pageCovers -= 1;
+      notifyCovers();
+    };
+  }, []);
+}
+
+function subscribeCovers(onChange: () => void): () => void {
+  coverListeners.add(onChange);
+  return () => coverListeners.delete(onChange);
+}
+
+/**
+ * 人此刻看得见这块内容吗：布局把它摆出来了（TaskContentShown）、没有整页的层盖着（useCoversPage）、页面在前台
+ * （可见且有焦点）。「看过了」要等这三样都成立才记（bot/useBotUnread.ts），不成立的那段时间里到的东西不算看过。
+ */
+export function useContentSeen(): boolean {
+  const shown = useContext(TaskContentShown);
+  const uncovered = useSyncExternalStore(subscribeCovers, () => pageCovers === 0, () => true);
+  return shown && uncovered && usePageForeground();
 }
 
 /** 这台设备上有没有哪个页面此刻在前台（本页或别的页），不管它在看什么。别的页是它最近一次报的，可能已经过时。 */

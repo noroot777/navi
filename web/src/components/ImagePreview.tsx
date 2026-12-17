@@ -15,6 +15,7 @@ import {
 import { createPortal } from "react-dom";
 import { CaretLeft, CaretRight, X } from "@phosphor-icons/react";
 import { useDismissable } from "../lib/useDismissable.ts";
+import { useCoversPage } from "../lib/taskViewing.ts";
 import { ImageZoomControls } from "./ImageZoomControls.tsx";
 import { useImageZoom } from "./useImageZoom.ts";
 import { refreshExpiredEvidence, useExpiredEvidence } from "../free-workflow/expiredEvidence.ts";
@@ -86,6 +87,8 @@ function ImageLightbox({
   // 不在它们内部了——不登记进这一摞层，点这张大图/关闭按钮会被外层读成「点了外面」，
   // 连人带浮层一起关掉；Esc 也会被外层抢先吃掉。登记之后两条都按打开顺序自己处理。
   useDismissable({ enabled: true, containerRef: box, onClose });
+  // 整页盖住：开着的时候下面的会话不算被人看着（lib/taskViewing.ts useContentSeen）。
+  useCoversPage();
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
