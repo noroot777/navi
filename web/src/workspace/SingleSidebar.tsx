@@ -67,11 +67,13 @@ function useSectionFolds() {
   return { folded, toggle, unfold };
 }
 
-// 一节的头：名字 + 折叠箭头，右端那颗 + 指到这一行才出。收起时里面有 Bot 在干活，名字后面留一颗会动的点。
-function SectionHead({ label, open, busy = false, addLabel, onToggle, onAdd }: {
+// 一节的头：名字 + 折叠箭头，右端那颗 + 指到这一行才出。收起时里面有 Bot 在干活，名字后面留一颗会动的点；
+// 有 Bot 说完了还没看，留一颗实心点（头像上那颗收起来就看不见了）。
+function SectionHead({ label, open, busy = false, unread = false, addLabel, onToggle, onAdd }: {
   label: string;
   open: boolean;
   busy?: boolean;
+  unread?: boolean;
   addLabel: string;
   onToggle: () => void;
   onAdd: () => void;
@@ -82,6 +84,7 @@ function SectionHead({ label, open, busy = false, addLabel, onToggle, onAdd }: {
       <button type="button" className="workspace-single-section-toggle" aria-expanded={open} onClick={onToggle}>
         <span>{label}</span>
         {!open && busy && <i className="workspace-single-busy" role="img" aria-label="有 Bot 在干活" />}
+        {!open && unread && <i className="workspace-single-unread" role="img" aria-label="有 Bot 说完了还没看" />}
         <CaretRight size={10} weight="bold" aria-hidden="true" />
       </button>
       <button type="button" className="workspace-single-add" aria-label={addLabel} {...tip.anchorProps} onClick={() => { tip.hide(); onAdd(); }}>
@@ -92,7 +95,7 @@ function SectionHead({ label, open, busy = false, addLabel, onToggle, onAdd }: {
   );
 }
 
-function BotCell({ bot, on, busy, onClick }: { bot: BotView; on: boolean; busy: boolean; onClick: () => void }) {
+function BotCell({ bot, on, busy, unread, onClick }: { bot: BotView; on: boolean; busy: boolean; unread: boolean; onClick: () => void }) {
   const tip = useHoverTip();
   return (
     <>
@@ -104,7 +107,7 @@ function BotCell({ bot, on, busy, onClick }: { bot: BotView; on: boolean; busy: 
         {...tip.anchorProps}
         onClick={() => { tip.hide(); onClick(); }}
       >
-        <BotAvatar bot={bot} size="rail" busy={busy} />
+        <BotAvatar bot={bot} size="rail" busy={busy} unread={unread} />
       </button>
       <HoverTip at={tip.at}>{bot.name}</HoverTip>
     </>
@@ -174,12 +177,13 @@ function RowIconButton({ label, onClick, children }: { label: string; onClick: (
 }
 
 export function SingleSidebarList({
-  projects, bots, tasks, scope, currentProject, selectedBotId, selectedTaskId, selectedRemoteTaskId, spread,
+  projects, bots, unreadBots, tasks, scope, currentProject, selectedBotId, selectedTaskId, selectedRemoteTaskId, spread,
   onTask, onRemoteTask, onHandoffFinished, onQueueChanged, outbound, notify,
   onBot, onNewBot, onNewProject, onReorderProjects, onCreateIn, commands,
 }: {
   projects: ProjectView[];
   bots: BotView[];
+  unreadBots: Set<string>;
   tasks: TaskListItem[];
   scope: TaskScope;
   currentProject: ProjectView | null;
@@ -245,10 +249,10 @@ export function SingleSidebarList({
 
   const head = (
     <>
-      <SectionHead label="Bot" open={!folded.has("bots")} busy={bots.some((bot) => busy.has(bot.id))} addLabel="新建 Bot" onToggle={() => toggle("bots")} onAdd={onNewBot} />
+      <SectionHead label="Bot" open={!folded.has("bots")} busy={bots.some((bot) => busy.has(bot.id))} unread={unreadBots.size > 0} addLabel="新建 Bot" onToggle={() => toggle("bots")} onAdd={onNewBot} />
       {!folded.has("bots") && bots.length > 0 && (
         <div className="workspace-single-bots">
-          {bots.map((bot) => <BotCell key={bot.id} bot={bot} on={bot.id === selectedBotId} busy={busy.has(bot.id)} onClick={() => onBot(bot.id)} />)}
+          {bots.map((bot) => <BotCell key={bot.id} bot={bot} on={bot.id === selectedBotId} busy={busy.has(bot.id)} unread={unreadBots.has(bot.id)} onClick={() => onBot(bot.id)} />)}
         </div>
       )}
       <SectionHead label="项目" open={!folded.has("projects")} addLabel="新建项目" onToggle={() => toggle("projects")} onAdd={onNewProject} />

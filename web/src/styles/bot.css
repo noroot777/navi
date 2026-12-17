@@ -46,6 +46,28 @@
 
 .workspace-rail-item.is-on .bot-avatar--rail.is-busy::after { box-shadow: 0 0 0 2.5px var(--chrome); }
 
+/* 说完了还没看：右上角一颗实心点，跟右下角「在干活」那颗分开站。 */
+.bot-avatar.is-unread::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bot-ring, var(--chrome));
+}
+
+.bot-avatar--rail.is-unread::before {
+  width: 10px;
+  height: 10px;
+  box-shadow: 0 0 0 2.5px var(--rail-bg, var(--chrome));
+}
+
+.workspace-rail-item.is-on .bot-avatar--rail.is-unread::before { box-shadow: 0 0 0 2.5px var(--chrome); }
+
 @keyframes bot-busy-breathe {
   50% { opacity: 0.35; }
 }

@@ -49,6 +49,7 @@ export function RailButton({ label, keys, on = false, variant, reorder, onClick,
 export function WorkspaceRail({
   projects,
   bots,
+  unreadBots,
   tasks,
   subject,
   footer,
@@ -63,6 +64,7 @@ export function WorkspaceRail({
 }: {
   projects: ProjectView[];
   bots: BotView[];
+  unreadBots: Set<string>;
   tasks: TaskListItem[];
   subject: RailSubject;
   /** 侧栏收起时原来那一列里的几样（展开、常用命令…）沉到窄栏底下，设置之上。 */
@@ -119,7 +121,7 @@ export function WorkspaceRail({
         <i className="workspace-rail-sep" />
         {bots.map((bot) => (
           <RailButton key={bot.id} label={bot.name} on={subject.kind === "bot" && subject.botId === bot.id} onClick={() => onBot(bot.id)}>
-            <BotAvatar bot={bot} size="rail" busy={busy.has(bot.id)} />
+            <BotAvatar bot={bot} size="rail" busy={busy.has(bot.id)} unread={unreadBots.has(bot.id)} />
           </RailButton>
         ))}
         <RailButton label="新建 Bot" variant="add" onClick={onNewBot}><Plus size={14} aria-hidden="true" /></RailButton>

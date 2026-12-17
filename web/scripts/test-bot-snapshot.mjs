@@ -92,4 +92,22 @@ const find = (bots, id) => bots.find((row) => row.id === id);
   assert.deepEqual(view(rows, ledger).map((row) => row.id), ["a"]);
 }
 
+// 八、对话说完一轮：事件带来的 updatedAt / endedAt 跟着状态一起盖过快照（窄栏的「还没看」要比它们）。
+//     没带时刻的老事件只换状态，时刻沿用快照里的。
+{
+  const ledger = createBotLedger();
+  const base = { conversationUpdatedAt: "2026-12-01T00:00:00.000Z", conversationEndedAt: "2026-12-01T00:00:00.000Z" };
+  let rows = applySnapshot(ledger, [bot("a", base), bot("b", base)], ledger.seq);
+  noteConversationStatus(ledger, "t-a", "done", { updatedAt: "2026-12-02T00:00:00.000Z", endedAt: "2026-12-02T00:00:00.000Z" });
+  noteConversationStatus(ledger, "t-b", "running");
+  const a = find(view(rows, ledger), "a");
+  assert.equal(a.conversationUpdatedAt, "2026-12-02T00:00:00.000Z", "状态没变、时刻往前走了也要盖");
+  assert.equal(a.conversationEndedAt, "2026-12-02T00:00:00.000Z");
+  const b = find(view(rows, ledger), "b");
+  assert.equal(b.conversationStatus, "running");
+  assert.equal(b.conversationUpdatedAt, base.conversationUpdatedAt, "没带时刻的事件不动时刻");
+  noteConversationStatus(ledger, "t-b", "done", { updatedAt: "2026-12-03T00:00:00.000Z" });
+  assert.equal(find(view(rows, ledger), "b").conversationEndedAt, base.conversationEndedAt, "事件没带 endedAt 就沿用快照的");
+}
+
 console.log("✓ Bot 数据：资料与存在照服务端、旧快照作废不回滚；对话状态单独记、未入列也不丢");

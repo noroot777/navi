@@ -62,6 +62,8 @@ export async function botView(row: BotRow): Promise<BotView> {
     ownerUserId: row.ownerUserId,
     taskId: row.taskId,
     conversationStatus: (task?.status as TaskStatus | undefined) ?? "done",
+    conversationUpdatedAt: task?.updatedAt ?? row.updatedAt,
+    conversationEndedAt: task?.endedAt ?? null,
     homeDir: row.homeDir,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

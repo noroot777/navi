@@ -22,6 +22,7 @@ export function WorkspaceSidebar({
   layout,
   projects,
   bots,
+  unreadBots,
   subject,
   selectedBotId,
   currentProject,
@@ -61,6 +62,8 @@ export function WorkspaceSidebar({
   layout: SidebarLayout;
   projects: ProjectView[];
   bots: BotView[];
+  /** 说完了还没被看过的那几个 Bot（bot/botUnread.ts）。 */
+  unreadBots: Set<string>;
   /** 窄栏布局：最左窄栏选中的那一个，右边这一栏只属于它。 */
   subject: RailSubject;
   /** 单栏布局：Bot 那一节里哪个头像是选中的。 */
@@ -117,6 +120,7 @@ export function WorkspaceSidebar({
       alone={footer !== undefined}
       projects={projects}
       bots={bots}
+      unreadBots={unreadBots}
       tasks={tasks}
       subject={subject}
       footer={footer}
@@ -165,7 +169,7 @@ export function WorkspaceSidebar({
     ? (
       <>
         <div className="workspace-sidebar-top">{tools("新建…")}</div>
-        <SingleSidebarList {...treeProps} currentProject={currentProject} selectedBotId={selectedBotId} onNewBot={onNewBot}
+        <SingleSidebarList {...treeProps} currentProject={currentProject} selectedBotId={selectedBotId} unreadBots={unreadBots} onNewBot={onNewBot}
           onNewProject={onNewProject} onReorderProjects={onReorderProjects} onCreateIn={onCreateIn} commands={commands} />
       </>
     )
