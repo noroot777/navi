@@ -12,12 +12,12 @@
 // 等于把这些再写一遍。代价是「这条任务不是项目里的活」要在列表面一处处摘掉，判据收在 registry.ts。
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { and, eq, isNotNull, max, ne, or, isNull } from "drizzle-orm";
 import { BOT_NAME_MAX, BOT_PERSONA_MAX, botAvatarSeeds, parseBotAvatar, type BotAvatar, type BotCreateInput, type BotPatchInput, type BotView } from "@navi/shared/bot";
 import { parseDispatchTarget, type DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { AgentType, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
-import { bots, projects, tasks } from "../db/schema.js";
+import { bots, projects, sessions, sessionTurns, tasks } from "../db/schema.js";
 import { BOTS_DIR, UPLOADS_DIR } from "../paths.js";
 import { id, now } from "../util.js";
 import { type Actor, ownerIdOf } from "../auth/context.js";
@@ -43,6 +43,25 @@ export class BotInputError extends Error {
   }
 }
 
+/**
+ * Bot 最后一次说完一轮的时刻（窄栏头像的「还没看」，web/src/bot/botUnread.ts）。认回合账（session_turns）收口的那一刻：
+ * 改名、换执行器、改派活默认这些写任务行的动作都推不动它，新建的空对话没有回合就是 null。旁路回合（压缩之类）
+ * 和被停下 / 被新消息截断的回合不算 —— 前者不是对话，后者是人自己打断的，不是 Bot 说完了。
+ */
+async function lastReplyAt(taskId: string): Promise<string | null> {
+  const row = (await db
+    .select({ at: max(sessionTurns.endedAt) })
+    .from(sessionTurns)
+    .innerJoin(sessions, eq(sessions.id, sessionTurns.sessionId))
+    .where(and(
+      eq(sessionTurns.taskId, taskId),
+      isNotNull(sessionTurns.endedAt),
+      eq(sessions.sideTurn, false),
+      or(isNull(sessionTurns.outcome), ne(sessionTurns.outcome, "stopped")),
+    ))).at(0);
+  return row?.at ?? null;
+}
+
 export async function botView(row: BotRow): Promise<BotView> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0);
   return {
@@ -62,8 +81,7 @@ export async function botView(row: BotRow): Promise<BotView> {
     ownerUserId: row.ownerUserId,
     taskId: row.taskId,
     conversationStatus: (task?.status as TaskStatus | undefined) ?? "done",
-    conversationUpdatedAt: task?.updatedAt ?? row.updatedAt,
-    conversationEndedAt: task?.endedAt ?? null,
+    lastReplyAt: await lastReplyAt(row.taskId),
     homeDir: row.homeDir,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

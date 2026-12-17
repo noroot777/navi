@@ -393,6 +393,34 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.notEqual(bare.agentType, "codex", "没设派活默认时交给目标项目自己的默认，不是 Bot 自己的执行器");
 }
 
+// ── 说完的时刻：窄栏「还没看」比的是回合账，不是任务行的 updatedAt ────────────────
+{
+  const { sessions, sessionTurns } = await import("../src/db/schema.js");
+  const replyOf = async () => (await call("/api/bots", "GET")).list.find((row) => row.id === bot.id)?.lastReplyAt;
+  // 上面那段已经改过名、换过执行器、改过派活默认（都推动了对话任务的 updatedAt），一轮都没说过：仍是 null。
+  assert.equal(await replyOf(), null, "新建、改名、换执行器都不算 Bot 说了话");
+
+  const stamp = (minute: number) => `2030-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  await db.insert(sessions).values([
+    { id: "s-talk", taskId: bot.taskId, role: "single", agentType: "codex", executor: "codex", startedAt: stamp(0) },
+    { id: "s-side", taskId: bot.taskId, role: "single", agentType: "codex", executor: "codex", startedAt: stamp(0), sideTurn: true },
+  ] as never);
+  const turn = (id: string, sessionId: string, start: number, end: number | null, outcome: string | null) =>
+    ({ id, sessionId, taskId: bot.taskId, startedAt: stamp(start), endedAt: end === null ? null : stamp(end), outcome });
+  await db.insert(sessionTurns).values(turn("st-1", "s-talk", 1, 2, "completed") as never);
+  assert.equal(await replyOf(), stamp(2), "说完一轮：回合收口的那一刻");
+  await db.insert(sessionTurns).values([
+    turn("st-side", "s-side", 3, 4, "completed"),
+    turn("st-stop", "s-talk", 5, 6, "stopped"),
+    turn("st-open", "s-talk", 7, null, null),
+  ] as never);
+  assert.equal(await replyOf(), stamp(2), "旁路回合、被停下的、还没收口的都不算说完");
+  await db.insert(sessionTurns).values(turn("st-fail", "s-talk", 8, 9, "failed") as never);
+  assert.equal(await replyOf(), stamp(9), "出错收场也是这一轮说完了（要人回来看）");
+  assert.equal((await call(`/api/bots/${bot.id}`, "PATCH", {}, { name: "又改名" })).status, 200);
+  assert.equal(await replyOf(), stamp(9), "改名不推动它");
+}
+
 // ── ① 删除：对话、隐藏项目、家目录一起走，派出去的任务留着 ────────────────
 {
   await db.insert(tasks).values(task({ id: "t-dispatched", projectId: "p-a", title: "Bot 派的活", originTaskId: bot.taskId }) as never);

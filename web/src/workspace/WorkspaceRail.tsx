@@ -3,6 +3,7 @@ import type { ProjectView, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import { CaretUp, GearSix, ListChecks, Plus } from "@phosphor-icons/react";
 import { BotAvatar } from "../bot/BotAvatar.tsx";
+import { BOT_UNREAD_LABEL } from "../bot/botUnread.ts";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { SETTINGS_SHORTCUT_LABEL } from "./goChord.ts";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
@@ -17,8 +18,10 @@ const FOLDER_KEY = "navi:rail-folder-open";
 // 窄栏上的一格：只有图标，名字指上去才出（往右弹，左边就是窗口边）。选中的那一格左缘一道竖条 + 一块浅色托盘。
 // 不挂待处理数的角标：十几个项目各顶一颗红数字，整条栏全是红点，数字又多半是攒着没验收的，读不出急不急；
 // 要处理的事去任务模式里看。
-export function RailButton({ label, keys, on = false, variant, reorder, onClick, children }: {
+export function RailButton({ label, status, keys, on = false, variant, reorder, onClick, children }: {
   label: string;
+  /** 只念给读屏听的状态（头像上那颗点的意思）；悬停提示仍只写名字。 */
+  status?: string;
   keys?: string;
   on?: boolean;
   variant?: "add" | "foot";
@@ -32,7 +35,7 @@ export function RailButton({ label, keys, on = false, variant, reorder, onClick,
       <button
         className={`workspace-rail-item${variant ? ` workspace-rail-item--${variant}` : ""}${on ? " is-on" : ""}`}
         type="button"
-        aria-label={label}
+        aria-label={status ? `${label}，${status}` : label}
         aria-current={on || undefined}
         {...reorder}
         {...tip.anchorProps}
@@ -120,7 +123,7 @@ export function WorkspaceRail({
         </RailButton>
         <i className="workspace-rail-sep" />
         {bots.map((bot) => (
-          <RailButton key={bot.id} label={bot.name} on={subject.kind === "bot" && subject.botId === bot.id} onClick={() => onBot(bot.id)}>
+          <RailButton key={bot.id} label={bot.name} status={unreadBots.has(bot.id) ? BOT_UNREAD_LABEL : undefined} on={subject.kind === "bot" && subject.botId === bot.id} onClick={() => onBot(bot.id)}>
             <BotAvatar bot={bot} size="rail" busy={busy.has(bot.id)} unread={unreadBots.has(bot.id)} />
           </RailButton>
         ))}

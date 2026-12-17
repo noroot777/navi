@@ -8,7 +8,7 @@
 // 几个页面（几个标签、几个窗口）各收到同一条通知，后台那几个也得知道前台那个正看着：各页面经 BroadcastChannel
 // 互相报一声自己此刻在不在前台、在前台看着哪几个任务。页面崩掉来不及说「不看了」的，那一声过了 STALE_MS 不再算数，
 // 在前台的页面每 BEAT_MS 重报一次。
-import { createContext, useContext, useEffect } from "react";
+import { createContext, useContext, useEffect, useSyncExternalStore } from "react";
 
 /** 这块内容此刻摆没摆出来（布局给，默认摆着）。 */
 export const TaskContentShown = createContext(true);
@@ -98,6 +98,22 @@ export function viewedSomewhere(taskId: string): boolean {
 /** 本页此刻在前台（可见、有焦点）。 */
 export function frontHere(): boolean {
   return foreground();
+}
+
+function subscribeForeground(onChange: () => void): () => void {
+  window.addEventListener("focus", onChange);
+  window.addEventListener("blur", onChange);
+  document.addEventListener("visibilitychange", onChange);
+  return () => {
+    window.removeEventListener("focus", onChange);
+    window.removeEventListener("blur", onChange);
+    document.removeEventListener("visibilitychange", onChange);
+  };
+}
+
+/** 同 frontHere，但跟着变：切走、切回来时重画（「看过了」要等人真回到这一页才记，bot/useBotUnread.ts）。 */
+export function usePageForeground(): boolean {
+  return useSyncExternalStore(subscribeForeground, foreground, () => false);
 }
 
 /** 这台设备上有没有哪个页面此刻在前台（本页或别的页），不管它在看什么。别的页是它最近一次报的，可能已经过时。 */

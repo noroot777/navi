@@ -3,6 +3,7 @@ import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import type { BotView } from "@navi/shared/bot";
 import { CaretRight, GearSix, Play, Plus } from "@phosphor-icons/react";
 import { BotAvatar } from "../bot/BotAvatar.tsx";
+import { BOT_UNREAD_LABEL } from "../bot/botUnread.ts";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import type { TerminalSessionInfo } from "../lib/api.ts";
 import type { ActionToken } from "../lib/latestInteraction.ts";
@@ -84,7 +85,7 @@ function SectionHead({ label, open, busy = false, unread = false, addLabel, onTo
       <button type="button" className="workspace-single-section-toggle" aria-expanded={open} onClick={onToggle}>
         <span>{label}</span>
         {!open && busy && <i className="workspace-single-busy" role="img" aria-label="有 Bot 在干活" />}
-        {!open && unread && <i className="workspace-single-unread" role="img" aria-label="有 Bot 说完了还没看" />}
+        {!open && unread && <i className="workspace-single-unread" role="img" aria-label={`有 Bot ${BOT_UNREAD_LABEL}`} />}
         <CaretRight size={10} weight="bold" aria-hidden="true" />
       </button>
       <button type="button" className="workspace-single-add" aria-label={addLabel} {...tip.anchorProps} onClick={() => { tip.hide(); onAdd(); }}>
@@ -102,7 +103,7 @@ function BotCell({ bot, on, busy, unread, onClick }: { bot: BotView; on: boolean
       <button
         type="button"
         className={`workspace-single-bot${on ? " is-on" : ""}`}
-        aria-label={bot.name}
+        aria-label={unread ? `${bot.name}，${BOT_UNREAD_LABEL}` : bot.name}
         aria-current={on || undefined}
         {...tip.anchorProps}
         onClick={() => { tip.hide(); onClick(); }}

@@ -35,9 +35,11 @@ export interface BotView {
   taskId: string;
   /** 对话那条任务此刻的状态。列表接口不给这条任务，窄栏的「在干活」从这里起头，之后跟 SSE 的 task.status 走。 */
   conversationStatus: TaskStatus;
-  /** 对话那条任务的 updatedAt / endedAt：Bot 每说完一轮都往前走，窄栏头像的「还没看」拿它跟已读记录比（web/src/bot/botUnread.ts）。 */
-  conversationUpdatedAt: string;
-  conversationEndedAt: string | null;
+  /**
+   * Bot 最后一次说完一轮的时刻（回合账收口那一刻，server/src/bot/store.ts）；还没说过话是 null。窄栏头像的「还没看」
+   * 拿它跟已读记录比（web/src/bot/botUnread.ts）。不用对话任务的 updatedAt：改名、换执行器也会推动它。
+   */
+  lastReplyAt: string | null;
   homeDir: string;
   createdAt: string;
   updatedAt: string;

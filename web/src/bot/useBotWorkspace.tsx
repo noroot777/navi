@@ -11,13 +11,11 @@ import { useBotUnread } from "./useBotUnread.ts";
 // 选中谁、开着哪条任务仍归 WorkspaceShell 管；这里只管 Bot 自己的面板和设置。
 //
 // 面板（搜索 / 记忆 / 定时）开在对话旁边：人在它派的任务页或工作回顾里点了工具条，先回到对话再打开。
-export function useBotWorkspace({ botId, bots, taskId, retroOpen, covered, single, projects, allTasks, selectBot, selectTask, openRetro, upsertBot, removeBot, notify }: {
+export function useBotWorkspace({ botId, bots, taskId, retroOpen, single, projects, allTasks, selectBot, selectTask, openRetro, upsertBot, removeBot, notify }: {
   botId: string | null;
   bots: BotView[];
   taskId: string | null;
   retroOpen: boolean;
-  /** 设置页、Git 工作台整页盖在上面：对话页没露出来，Bot 说完了不算看过。 */
-  covered: boolean;
   /** 单栏布局：没有 Bot 那一栏，顶行和工具条摆到对话页顶上。 */
   single: boolean;
   projects: ProjectView[];
@@ -34,7 +32,7 @@ export function useBotWorkspace({ botId, bots, taskId, retroOpen, covered, singl
   const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => { setPanel(null); setSettingsOpen(false); }, [botId]);
   const onConversationPage = !!bot && !taskId && !retroOpen;
-  const unread = useBotUnread(bots, onConversationPage && !covered ? botId : null);
+  const unread = useBotUnread(bots);
 
   const onPanel = (kind: BotPanelKind) => {
     if (!botId) return;

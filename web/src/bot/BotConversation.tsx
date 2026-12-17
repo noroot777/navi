@@ -23,6 +23,7 @@ import type { BotPanelKind } from "./BotSidebarPanel.tsx";
 import { BotTaskCard, useTaskLookup } from "./BotTaskCard.tsx";
 import { jumpToConversation, type ConversationSpot } from "./conversationJump.ts";
 import { memoryTurnKey, useBotMemoryTurns, useBotTask } from "./useBotData.ts";
+import { useMarkBotRead } from "./useBotUnread.ts";
 
 // Bot 的对话页（docs/bots.md §2、§7）：会话流、回复框都是任务页那一套（对话本身就是一条任务），换上 Bot 的样子 ——
 // 派出的任务画成卡片、压缩 / 清空处一条细线、定时和任务回报引起的回合写明缘由、记住了几条记忆留一行淡字；
@@ -69,6 +70,8 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
   notify: Notify;
 }) {
   const conversation = useConversation(task.id);
+  // 正文整份读下来、没报错、实时连着，才算这一版摆出来了（布局收没收起、页面在不在前台由 hook 自己看）。
+  useMarkBotRead(bot, conversation.transcriptReady && !conversation.error && conversation.connected);
   const actions = useTaskActions(task.id);
   const memoryTurns = useBotMemoryTurns(bot.id);
   const skills = useSkills({ agentType: task.agentType, projectId: task.projectId, enabled: true });

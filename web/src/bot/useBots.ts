@@ -6,7 +6,7 @@ import { useServerEvents } from "../lib/events.ts";
 import { useCatchUp, useCatchUpLink } from "../lib/useCatchUp.ts";
 import {
   applySnapshot, createBotLedger, noteConversationStatus, noteEntityChange, snapshotIsCurrent, upsertRow, withConversationStatus,
-  type BotRow, type ConversationTimes,
+  type BotRow,
 } from "./botSnapshot.ts";
 
 // 我名下的 Bot：资料与存在跟 GET /bots 和本页写入走，对话状态（窄栏的「在干活」）跟对话任务的事件走 ——
@@ -41,10 +41,14 @@ export function useBots() {
   const catchUp = useCatchUp(refetch);
   useEffect(() => { void catchUp.run(); }, [catchUp]);
 
-  const noteStatus = useCallback((taskId: string, status: BotView["conversationStatus"], times: ConversationTimes) => {
-    noteConversationStatus(ledger.current, taskId, status, times);
-    if (knownTasks.current.has(taskId)) setStatusVersion((value) => value + 1);
-  }, []);
+  // 对话停回来 = 可能刚说完一轮：「说完的时刻」（lastReplyAt，窄栏的「还没看」比的就是它）只在服务端的回合账上，
+  // 事件不带，重读一趟列表拿。回合账在任务结算之前就收口了，这一趟读得到。
+  const noteStatus = useCallback((taskId: string, status: BotView["conversationStatus"]) => {
+    noteConversationStatus(ledger.current, taskId, status);
+    if (!knownTasks.current.has(taskId)) return;
+    setStatusVersion((value) => value + 1);
+    if (status === "done" || status === "failed" || status === "canceled") void catchUp.run();
+  }, [catchUp]);
 
   const connected = useServerEvents(useCallback((event: ServerEvent) => {
     if (event.type === "bots.changed") {
@@ -52,9 +56,9 @@ export function useBots() {
       void catchUp.run();
     } else if (event.type === "task.status") {
       // 不知道它是不是 Bot 的对话（事件不带 botId）：照记，入列时用得上；不是的话下一份快照就清掉。
-      noteStatus(event.taskId, event.status, { updatedAt: event.updatedAt, endedAt: event.endedAt });
+      noteStatus(event.taskId, event.status);
     } else if ((event.type === "task.created" || event.type === "task.updated") && event.task.botId) {
-      noteStatus(event.task.id, event.task.status, { updatedAt: event.task.updatedAt, endedAt: event.task.endedAt ?? null });
+      noteStatus(event.task.id, event.task.status);
       if (!knownTasks.current.has(event.task.id)) void catchUp.run();
     }
   }, [catchUp, noteStatus]));

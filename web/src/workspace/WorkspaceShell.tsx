@@ -473,7 +473,7 @@ export function WorkspaceShell() {
     setRetroOpen(true);
     spread.close();
   };
-  const botWorkspace = useBotWorkspace({ botId, bots, taskId, retroOpen, covered: !!settingsSection || gitOpen, single, projects, allTasks: tasks, selectBot: toContent(selectBot),
+  const botWorkspace = useBotWorkspace({ botId, bots, taskId, retroOpen, single, projects, allTasks: tasks, selectBot: toContent(selectBot),
     selectTask: toContent(selectTask), openRetro: toContent(openRetro), upsertBot, removeBot, notify });
   const { applyTaskSnapshots, createTask, dropComposerSeed, createComposerGroup } = useComposerActions({
     setTasks, confirmedDeleteIds, setComposer, setTaskId, setRemoteSelection, scopeKind, currentProject, writeGroups, notify,
