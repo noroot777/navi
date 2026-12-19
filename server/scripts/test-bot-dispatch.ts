@@ -1,7 +1,8 @@
 // Bot 派活、回报与账本（docs/bots.md §4、§6「账本」）。
 //
 // 钉的是这几件事，接口一律走真 Request 打进 `authGate → resourceGate → botWriteGate → personalWriteGate → 路由`：
-//   ① 派活：只能派进看得见的项目；建出来是普通任务（来源 = Bot 的对话、主人的活、挂了开工请求、带审查预约）；
+//   ① 派活：只能派进看得见的项目；建出来是普通任务（来源 = Bot 的对话、主人的活、挂了开工请求）；
+//      审查缺省带默认审查者的预约，Bot 可以说不审（"none"）或指定一位，指错了整条不建；
 //      交给谁 = 这句话里 @ 的 > Bot 的派活默认 > 项目默认（行上留空）；@ 不换 Bot 自己；系统唤醒的回合没有 @；
 //      原生引导插进去的那一句也算「这句话」（没送进去就放回上一句的）；暂停不拦人工派活；
 //   ② 来源显示：任务带「Bot · 名字」；前端按天列它派过的任务；
@@ -37,7 +38,7 @@ requireTmpDb("test-bot-dispatch");
 
 const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
 const { botTurnTargets } = await import("../src/db/schema-bots.js");
-const { botLedger, botWakeItems, projects, scheduledMessages, sessions, taskPrerequisiteLaunches, tasks } = await import("../src/db/schema.js");
+const { botLedger, botWakeItems, projects, reviewerProfiles, scheduledMessages, sessions, taskPrerequisiteLaunches, tasks } = await import("../src/db/schema.js");
 const { and, eq, inArray } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
 const { Hono } = await import("hono");
@@ -641,6 +642,35 @@ const occurrenceIn = (line: string) => line.match(/questionOccurrence: (\S+)/)![
   assert.equal(gone.botId, bot.id);
   assert.equal(gone.name, bot.name);
   assert.equal((await call("/api/tasks/t-a", "GET")).body.dispatchedByBot, undefined, "不是 Bot 派的照旧没有");
+}
+
+// ── ①b 审查：用户对 Bot 说「以后不用审」，它能照办（另开一个 Bot，不动上面那个的计数） ─────────────
+{
+  const second = await call("/api/bots", "POST", {}, { name: "审查口径", executor: { agentType: "claude" }, visibleProjectIds: ["p-a"] });
+  assert.equal(second.status, 201, second.text);
+  const reviewBot = second.body as { id: string; taskId: string };
+  await db.update(tasks).set({ dispatchHoldAt: at, status: "running", activeTurnToken: "turn-r" }).where(eq(tasks.id, reviewBot.taskId));
+  await noteBotInputTarget((await botById(reviewBot.id))!, "dir-r", null);
+  const asReviewBot = { "x-navi-source-task-id": reviewBot.taskId, "x-navi-turn-token": "turn-r" };
+  const send = (body: Record<string, unknown>) =>
+    call("/api/bot-turn/dispatch", "POST", asReviewBot, { projectId: "p-a", title: "改文案", body: "改个错字。", directionToken: "dir-r", ...body });
+  await db.insert(reviewerProfiles).values([
+    { id: "rv-default", name: "常审", agentType: "codex", isDefault: true, createdAt: at, updatedAt: at },
+    { id: "rv-strict", name: "严审", agentType: "claude", createdAt: at, updatedAt: at },
+  ]);
+  const reservation = async (reply: Reply) => {
+    assert.equal(reply.status, 201, reply.text);
+    const [state] = await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, String(reply.body.id)));
+    return state?.reviewArmed ? state.selectedReviewerId : null;
+  };
+  assert.equal(await reservation(await send({})), "rv-default", "不说就带默认审查者的预约");
+  assert.equal(await reservation(await send({ review: "none" })), null, "说了不审就不带预约");
+  assert.equal(await reservation(await send({ review: { reviewer: "严审" } })), "rv-strict", "指定一位按名字认");
+  const before = (await db.select().from(tasks).where(eq(tasks.dispatchedBy, reviewBot.taskId))).length;
+  assert.equal((await send({ review: { reviewer: "没这个人" } })).status, 400, "指错了审查者退回去");
+  assert.equal((await send({ review: "maybe" })).status, 400, "读不懂的写法退回去");
+  assert.equal((await db.select().from(tasks).where(eq(tasks.dispatchedBy, reviewBot.taskId))).length, before, "退回的都没建出任务");
+  await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, reviewBot.taskId));
 }
 
 console.log("bot dispatch ok");

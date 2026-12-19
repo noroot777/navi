@@ -5,6 +5,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { call, fail, ok } from "../runtime.js";
+import { REVIEWER, reviewChoiceOf } from "../schemas.js";
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
 
@@ -21,10 +22,11 @@ export function registerBotTools(server: McpServer): void {
         title: z.string().min(1).max(120),
         body: z.string().min(1).describe("交给执行者的完整说明"),
         directionToken: z.string().min(1).describe("引出这次派活的那句用户方向附带的 directionToken，原样传入（交给谁按那句话算）"),
+        reviewer: REVIEWER,
       },
     },
-    async ({ projectId, title, body, directionToken }) => {
-      try { return ok(await call("POST", "/bot-turn/dispatch", { projectId, title, body, directionToken })); }
+    async ({ projectId, title, body, directionToken, reviewer }) => {
+      try { return ok(await call("POST", "/bot-turn/dispatch", { projectId, title, body, directionToken, review: reviewChoiceOf(reviewer) })); }
       catch (e) { return fail(e); }
     },
   );
