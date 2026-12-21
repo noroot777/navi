@@ -29,6 +29,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readEnv } from "../../../scripts/env.mjs";
+import { linuxServerName } from "../../shared/release-assets.mjs";
 import { NODE_VERSION, REPO, buildProducts, cachedDependencies, copyProducts, dependencyKey, fetchNode, run, say, sha256Of, unpackOnce } from "../../shared/runtime-bundle.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -48,7 +49,7 @@ export const LIBATOMIC = {
   arm64: { deb: "libatomic1_12.2.0-14+deb12u1_arm64.deb", sha256: "1693aa13ce2b30d061a519fc28b77b9bab8c8e45804ced5969d99821e1bc2159", sha1: "8305bb913b3f823413cb7b2bb350271a6e994d82", triplet: "aarch64-linux-gnu" },
 };
 
-export { linuxServerName as serverPackageName } from "../../shared/release-assets.mjs";
+export const serverPackageName = linuxServerName;
 export const serverPackageRoot = (version) => `navi-${version}`;
 
 /** 包里非有不可的东西（verify 和冒烟都按它查）；`ABSENT` 是一样都不许有的。 */
