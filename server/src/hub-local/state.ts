@@ -9,7 +9,10 @@
 //    本机发起的撤回只撤那个号（Hub `POST /_hub/unbind`），已经不在了就什么也不删 —— 迟到的撤回删不到之后新绑的那条。
 //  · **待撤回**（`cleanups`）：出发去绑之前先记一笔「这个号要是没记成绑定，就去 Hub 撤回」，记成绑定的那一下同一个
 //    事务里划掉；解绑时把旧的号记进来。答复丢了、Hub 联系不上、绑定作废，这一笔都留着，cleanup.ts 隔一阵自己重试，
-//    撤成了（或 Hub 说那个号已经不在）才划掉。所以网络结果不确定也总能收敛，而且按号撤，重试不会误伤。
+//    Hub 答了撤成才划掉。Hub 撤回时给这个号留墓碑，之后迟到的、带这个号的创建一律拒，所以撤回和创建谁先到 Hub，
+//    结局都是「这个号没有绑定」；网络结果不确定也总能收敛，而且按号撤，重试不会误伤。
+//    每一笔同一时刻只有一个主人（`holdCleanup`）：在途的绑定、正在解绑的那一下占着自己那一笔，cleanup.ts 只接手
+//    没人占着的（进程重启后一笔都没人占，全归它）—— 不然它会把一次还在正常进行的绑定撤掉。
 //  · **绑定代号**（`lifecycle`，只在进程里）：换上一条新绑定、解绑（包括取消一次在途的绑定）都加一。跨网络的
 //    本机回写出发时记下代号，回来写时带上（`at`），代号变了就不写：绑定作废、旧会话的账号信息不落到新绑定上、
 //    飞书那一问不答到换过的绑定上。
@@ -126,6 +129,15 @@ export function claimHubBind(): HubBindClaim | null {
 
 export function hubBindInFlight(): HubBindClaim | null {
   return inFlight;
+}
+
+const held = new Set<string>();
+
+/** 占住一笔待撤回（按号）：在途的绑定、解绑、cleanup.ts 接手时都先占。已经有主人回 null；拿到的结束时调一下放开。 */
+export function holdCleanup(bindingId: string): (() => void) | null {
+  if (held.has(bindingId)) return null;
+  held.add(bindingId);
+  return () => { held.delete(bindingId); };
 }
 
 /** `change` 回它表示「这一次不写」。 */

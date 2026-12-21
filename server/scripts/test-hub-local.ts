@@ -2,7 +2,8 @@
 // Navi（work 装配、NAVI_LOCAL_ONLY、夹具前端），浏览器那一头用 Hub 账号的个人密钥经 Hub 访问。
 //
 //   · 绑定：先预览（告知里写着 Hub 地址和管理员）、地址填错当场说该填哪个、没确认告知不收、绑上后隧道自己连上；
-//     Hub 侧这两条接口收到不是对象的 JSON 答 400；Hub 按本机给的号记绑定，本机发起的撤回只删号对得上的那一条；
+//     Hub 侧这两条接口收到不是对象的 JSON 答 400；Hub 按本机给的号记绑定，本机发起的撤回只删号对得上的那一条、并留墓碑
+//     （撤回先到、创建后到也被拒）；
 //     /api/health 的 hub 段报状态；飞书深链没填过的改成 Hub 的地址。
 //   · 经 Hub 的请求：照常转给本机，但不算本机直连（health 不带 instance 段）；事件流收得到推送；终端默认关、打开才放；浏览目录关了就拒；
 //     写操作和被拒的请求留账，标 Hub 账号名。
@@ -87,7 +88,7 @@ try {
     }
   });
 
-  await check("Hub 按本机给的号记绑定，本机发起的撤回只删号对得上的那一条", async () => {
+  await check("Hub 按本机给的号记绑定，本机发起的撤回只删号对得上的那一条；撤过的号再来绑一律拒", async () => {
     const machine = newMachine("id-check");
     const key = createPrivateKey(machine.privateKeyPem);
     const host = new URL(hub.url).host;
@@ -110,11 +111,18 @@ try {
     const second = await bindAs("second-binding-id-002");
     assert.equal(second.status, 200, second.text);
     const stale = await unbindAs("first-binding-id-0001");
-    assert.equal(stale.status, 404, `旧号的撤回对不上：${stale.text}`);
+    assert.equal(stale.status, 200, stale.text);
+    assert.deepEqual(stale.json(), { ok: true, removed: false }, "旧号的撤回对不上，什么也没删");
     const mine = () => (http(hub.port, "GET", "/api/hub/bindings", { headers: bearer(hub.adminKey) })).then((r) => (r.json() as any[]).filter((b) => b.fingerprint === fingerprintOf(machine.publicKey)));
     assert.equal((await mine()).length, 1, "新绑的那条还在");
-    assert.equal((await unbindAs("second-binding-id-002")).status, 200);
+    assert.deepEqual((await unbindAs("second-binding-id-002")).json(), { ok: true, removed: true });
     assert.equal((await mine()).length, 0);
+    // 撤回先到（这一号 Hub 上从没有过）、创建后到：创建被拒，码不作废。
+    assert.deepEqual((await unbindAs("never-created-id-0003")).json(), { ok: true, removed: false });
+    const late = await bindAs("never-created-id-0003");
+    assert.equal(late.status, 409, late.text);
+    assert.equal((await mine()).length, 0, "迟到的创建没留下绑定");
+    assert.equal((await bindAs("second-binding-id-002")).status, 409, "撤过的号也不能再用");
     assert.equal((await bindAs("bad id!")).status, 400, "号的形状不对不收");
   });
 

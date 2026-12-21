@@ -27,7 +27,7 @@ import { adoptHubFeishuLink, answerFeishuLink, feishuLinkView } from "./feishu-l
 import { bindMachine, HubCallError, newBindingId, previewBind, uploadWebBundle } from "./hub-client.js";
 import { hubPrincipalOf } from "./principal.js";
 import {
-  claimHubBind, hubBinding, hubBindInFlight, hubLifecycle, hubLocalState, normalizeHubUrl, UNCHANGED, updateHubBinding, updateHubState, withCleanup, withoutCleanup,
+  claimHubBind, holdCleanup, hubBinding, hubBindInFlight, hubLifecycle, hubLocalState, normalizeHubUrl, UNCHANGED, updateHubBinding, updateHubState, withCleanup, withoutCleanup,
   type HubLocalBinding,
 } from "./state.js";
 import { exportNameOf, importCommandOf, packLocalWeb, WebPackError } from "./web-pack.js";
@@ -136,9 +136,10 @@ export function mountHubLocalRoutes(api: Hono): void {
 
   // 绑定。用户看过告知、勾了确认才收（acknowledged）。换一台 Hub 要先解绑现在这台。同一时刻只许一次在途。
   //
-  // 出发前先记一笔「这个号没记成绑定就去 Hub 撤回」（state.ts），记成绑定时同一个事务里划掉。Hub 明确拒了（4xx）
-  // 就是没绑上，直接划掉；连不上、超时、答复读不懂就是不知道，当场按号撤一次，没撤成留给 cleanup.ts 重试。
-  // 回来时这台电脑已经断开并解绑（代号变了）、或者转成了多人，这次绑定作废，同样按号撤回。
+  // 出发前先记一笔「这个号没记成绑定就去 Hub 撤回」（state.ts），记成绑定时同一个事务里划掉。这一笔从记下到这次
+  // 请求结束都归这里（holdCleanup），cleanup.ts 不来撤一次还在进行的绑定。去 Hub 绑没拿到能用的答复，不管回的
+  // 是什么状态码（4xx 也可能是中间一层代理回的）都按「不知道」：当场按号撤一次（Hub 留墓碑，迟到的创建也会被拒），
+  // 没撤成留给 cleanup.ts 重试。回来时这台电脑已经断开并解绑（代号变了）、或者转成了多人，这次绑定作废，同样撤回。
   api.post("/hub/connection", async (c) => {
     const refused = await ownerRefusal(c, { localDirect: true });
     if (refused) return refused;
@@ -150,9 +151,10 @@ export function mountHubLocalRoutes(api: Hono): void {
     if (body.acknowledged !== true) return c.json({ error: "绑定前要先看过并确认那段告知（acknowledged: true）" }, 400);
     const claim = claimHubBind();
     if (!claim) return c.json({ error: "另一处正在绑定 Hub：等它完成再试" }, 409);
+    const bindingId = newBindingId();
+    const releaseCleanup = holdCleanup(bindingId);
     try {
       const at = hubLifecycle();
-      const bindingId = newBindingId();
       const journaled = await updateHubState((state) => {
         if (state.binding && state.binding.hubUrl !== hubUrl) return UNCHANGED;
         return { ...state, cleanups: withCleanup(state.cleanups, { hubUrl, bindingId, why: "bind" }) };
@@ -183,11 +185,7 @@ export function mountHubLocalRoutes(api: Hono): void {
       try {
         result = await bindMachine(hubUrl, code, bindingId);
       } catch (error) {
-        if (error instanceof HubCallError && error.definite) {
-          await forget();
-          return failed(c, error);
-        }
-        return retract(`不知道 Hub 那边绑上没有（${(error as Error).message}）：这次绑定作废，重新拿一个码再绑`, 502, { hubStatus: error instanceof HubCallError ? error.status : 0 });
+        return retract(`没绑成（${(error as Error).message}）：这次绑定作废，重新拿一个码再绑`, 502, { hubStatus: error instanceof HubCallError ? error.status : 0 });
       }
 
       let refusal = "绑定期间这台电脑断开并解绑了 Hub：这次绑定作废";
@@ -232,6 +230,7 @@ export function mountHubLocalRoutes(api: Hono): void {
       }, { at: write.lifecycle });
       return c.json(await hubConnectionView());
     } finally {
+      releaseCleanup?.();
       claim.release();
     }
   });
@@ -275,16 +274,17 @@ export function mountHubLocalRoutes(api: Hono): void {
 
   // 断开并解绑（6.1 第一条路）：本机先断开、清掉自己这一头（同一个事务里把这条的号记进待撤回），再按号去 Hub 上撤。
   // Hub 联系不上也照样解绑本机，留给 cleanup.ts 重试。有一次绑定在途就把它取消（代号加一，它回来时作废并撤回）。
-  // 本机什么都没绑、只有待撤回的时候，当场再试一遍。
+  // 本机什么都没绑、只有待撤回的时候，当场再试一遍。记进待撤回的那一笔归这一下撤（holdCleanup），撤完放开。
   api.delete("/hub/connection", async (c) => {
     const refused = await ownerRefusal(c, { localDirect: false, revoke: true });
     if (refused) return refused;
     const cancelling = !!hubBindInFlight();
-    const removed: { binding: HubLocalBinding | null } = { binding: null };
+    const removed: { binding: HubLocalBinding | null; release: (() => void) | null } = { binding: null, release: null };
     const write = await updateHubState((state) => {
       removed.binding = state.binding;
       if (!state.binding && !cancelling) return UNCHANGED;
       const { binding } = state;
+      if (binding?.bindingId) removed.release = holdCleanup(binding.bindingId);
       return {
         binding: null,
         cleanups: binding?.bindingId ? withCleanup(state.cleanups, { hubUrl: binding.hubUrl, bindingId: binding.bindingId, why: "unbind" }) : state.cleanups,
@@ -301,11 +301,16 @@ export function mountHubLocalRoutes(api: Hono): void {
       };
       return c.json(outcome);
     }
-    await hubConnector.sync();
     let hubUnbound = true;
     let warning: string | null = cancelling ? "正在进行的那次绑定已取消；Hub 上要是已经绑上了，会随即撤回" : null;
+    try {
+      await hubConnector.sync();
+    } catch (error) {
+      removed.release?.();
+      throw error;
+    }
     if (binding?.bindingId) {
-      const outcome = await retractHubBinding({ hubUrl: binding.hubUrl, bindingId: binding.bindingId });
+      const outcome = await retractHubBinding({ hubUrl: binding.hubUrl, bindingId: binding.bindingId }).finally(() => removed.release?.());
       if (!outcome.done) {
         hubUnbound = false;
         warning = `Hub 那边暂时没解成（${outcome.error}）。这台电脑已经不会再连它，本机会在连得上时自动重试；也可以在 Hub 的「我的账号」里解绑`;

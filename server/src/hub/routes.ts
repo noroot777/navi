@@ -12,7 +12,7 @@ import type { Context, Hono } from "hono";
 import { createPublicKey } from "node:crypto";
 import {
   HUB_BINDING_ID_PATTERN, HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
-  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest,
+  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult,
 } from "@navi/shared/hub";
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
@@ -83,8 +83,8 @@ export function mountHubMachineRoutes(app: Hono): void {
   });
 
   // 本机设置里点「断开并解绑」（6.1 的第一条路），或者本机撤回一次没记下的绑定：用这台机器的公钥验签，只撤
-  // `bindingId` 那一条，在线的隧道当场断开（unbindInstance 发撤销通知）。那一条已经不在（解过、被新绑的顶掉）答
-  // 404、什么也不删：本机据此把要撤回的那一笔划掉，迟到的撤回也删不到之后新绑的那条。
+  // `bindingId` 那一条并记下墓碑，在线的隧道当场断开（unbindInstance 发撤销通知）。那一条在不在都答 200：墓碑
+  // 保证这一号之后也不会再生效，本机据此才把要撤回的那一笔划掉。`removed` 说这一次有没有删掉一条。
   app.post("/_hub/unbind", async (c) => {
     const raw: unknown = await c.req.json().catch(() => null);
     const body = (isObject(raw) ? raw : {}) as Partial<HubUnbindRequest>;
@@ -100,8 +100,10 @@ export function mountHubMachineRoutes(app: Hono): void {
     const canonical = hubUnbindCanonical({ hubHost: new URL(hubPublicUrl).host, ts, nonce, fingerprint, bindingId });
     if (!verifyWithPeerKey(publicKey, canonical, signature)) return c.json({ error: "签名验不过（签的 Hub 地址对不上，或者不是这把私钥签的）" }, 401);
     // 指纹由公钥算出，签名验过就证明来的是这台机器。按号删，不看账号是否停用：解绑不该因为账号被停用就做不了。
-    if (!(await unbindInstance(fingerprint, bindingId))) return c.json({ error: "这条绑定已经不在了（解过，或者被新绑的顶掉了）" }, 404);
-    return c.json({ ok: true });
+    if (!HUB_BINDING_ID_PATTERN.test(bindingId)) return c.json({ error: "bindingId 的形状不对" }, 400);
+    const removed = await unbindInstance(fingerprint, bindingId);
+    const result: HubUnbindResult = { ok: true, removed: !!removed };
+    return c.json(result);
   });
 
   app.post("/_hub/bind", async (c) => {

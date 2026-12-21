@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import {
   hubBindCanonical, hubUnbindCanonical,
-  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubWebImportResult,
+  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult, type HubWebImportResult,
 } from "@navi/shared/hub";
 import { localIdentity, newNonce, signWithLocalKey } from "../handoff-identity.js";
 
@@ -14,15 +14,13 @@ const TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 /**
- * 没从 Hub 拿到能用的答复。`status`：Hub 的状态码，连不上是 0。`definite`：Hub 明确拒了（4xx），这件事肯定没发生；
- * 连不上、超时、5xx、正文读不完或读不懂都不算 —— 请求可能已经在 Hub 那边办成了，只是答复没回到本机（绑定要据此
- * 决定「撤回」还是「当它没发生」，routes.ts）。
+ * 没从 Hub 拿到能用的答复。`status`：回来的状态码，连不上、正文读不完或读不懂是 0。状态码不说明 Hub 办没办成：
+ * 4xx 也可能是中间一层代理回的，请求照样可能已经到了 Hub。所以凡是要改 Hub 上状态的请求（绑定），失败一律按
+ * 「不知道」处理、去撤回（routes.ts）；状态码和 Hub 的原话只用来告诉用户出了什么事。
  */
 export class HubCallError extends Error {
-  readonly definite: boolean;
   constructor(message: string, readonly status: number) {
     super(message);
-    this.definite = status >= 400 && status < 500;
   }
 }
 
@@ -83,7 +81,10 @@ export function bindMachine(hubUrl: string, code: string, bindingId: string): Pr
     body.bindingId === bindingId && isObject(body.user) && typeof body.user.id === "string" && typeof body.user.name === "string");
 }
 
-/** 只撤 `bindingId` 那一条。Hub 答 404 = 那一条已经不在了（解过、被新绑的顶掉），调用方按「撤成了」算。 */
+/**
+ * 撤回 `bindingId` 那一条。只有 Hub 答了 `{ ok: true }` 才算撤成（Hub 在那一刻记下了墓碑，这一号之后不会再生效，
+ * shared/src/hub.ts `HubUnbindRequest`）；别的一律抛错，调用方留着这一笔重试。
+ */
 export async function unbindMachine(hubUrl: string, bindingId: string): Promise<void> {
   const ts = Date.now();
   const nonce = newNonce();
@@ -92,7 +93,7 @@ export async function unbindMachine(hubUrl: string, bindingId: string): Promise<
     publicKey, bindingId, ts, nonce,
     signature: signWithLocalKey(hubUnbindCanonical({ hubHost: new URL(hubUrl).host, ts, nonce, fingerprint, bindingId })),
   };
-  await postJson<unknown>(`${hubUrl}/_hub/unbind`, request, () => true);
+  await postJson<HubUnbindResult>(`${hubUrl}/_hub/unbind`, request, (body) => body.ok === true);
 }
 
 /** 密钥只在这一次请求里用：不存、不写日志（5.5）。 */

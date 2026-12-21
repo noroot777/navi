@@ -80,8 +80,9 @@ export interface HubBindPreview {
 
 /**
  * 本机交给 `POST /_hub/unbind`：本机设置里点「断开并解绑」，或者撤回一次没记下的绑定。签名证明是这台机器自己
- * 要解。只撤 `bindingId` 那一条：它已经不在（解过、被新绑的顶掉）就答 404、什么也不删，迟到的撤回不会删掉之后
- * 新绑的那条。
+ * 要解。只撤 `bindingId` 那一条：它已经不在（解过、被新绑的顶掉）就什么也不删，迟到的撤回不会删掉之后新绑的那条。
+ * 不论删没删到，Hub 都记下「这一号撤回了」，之后迟到的、带这一号的绑定请求一律被拒（答 409）：撤回和创建谁先到
+ * Hub，结局都是这一号没有绑定。
  */
 export interface HubUnbindRequest {
   publicKey: string;
@@ -89,6 +90,12 @@ export interface HubUnbindRequest {
   ts: number;
   nonce: string;
   signature: string;
+}
+
+/** `POST /_hub/unbind` 的应答。`ok` 恒为 true（本机只认它）；`removed`：这一次有没有删掉一条。 */
+export interface HubUnbindResult {
+  ok: true;
+  removed: boolean;
 }
 
 /** 解绑签名覆盖的内容。同绑定，带 Hub 的主机名；时间戳 Hub 只收前后 2 分钟。 */

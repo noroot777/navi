@@ -1,47 +1,66 @@
 // Hub 上可能还留着、本机要撤回的绑定（state.ts 的 `cleanups`）：绑定的答复丢了、绑定作废了、解绑时 Hub 没联系上。
-// 逐条按号去撤（hub-client.ts `unbindMachine`，Hub 只删那个号），撤成了、或者 Hub 说那个号已经不在了，才划掉。
+// 逐条按号去撤（hub-client.ts `unbindMachine`）：Hub 只删那个号、并给它留墓碑（之后迟到的创建被拒），答了撤成才划掉。
 // 按号撤，所以重试多少次、迟到多久都不会删到之后新绑的那条。
 //
-// 谁来撤：出事的那一下当场撤一次（routes.ts）；没撤成的，启动时和之后每分钟再试（`startHubCleanups`，只有拨隧道
-// 的那份进程跑，同 connector.ts）；用户在设置页点「断开并解绑」时也当场再试一次。
-import { HubCallError, unbindMachine } from "./hub-client.js";
-import { hubLocalState, updateHubState, withoutCleanup, type HubCleanup } from "./state.js";
+// 谁来撤：出事的那一下当场撤一次（routes.ts，那一笔归它）；没撤成、或者进程重启前没来得及撤的，启动时和之后每分钟
+// 再试（`startHubCleanups`，只有拨隧道的那份进程跑，同 connector.ts）—— 只接手没人占着的（state.ts `holdCleanup`），
+// 不碰一次还在进行的绑定。用户在设置页点「断开并解绑」时也当场再试一遍。
+import { clearEnv, readEnv } from "@navi/shared/env-names";
+import { unbindMachine } from "./hub-client.js";
+import { hubLocalState, holdCleanup, UNCHANGED, updateHubState, withoutCleanup, type HubCleanup } from "./state.js";
 
-const RETRY_MS = 60_000;
+// 测试把间隔调短，好在几秒内看到后台重试（test-hub-local-gate.ts）。读完就清掉，不往子进程里漏。
+const RETRY_MS = Number(readEnv(process.env, "NAVI_TEST_HUB_CLEANUP_MS")) || 60_000;
+clearEnv(process.env, "NAVI_TEST_HUB_CLEANUP_MS");
 
 export type CleanupOutcome = { done: boolean; error: string | null };
 
 let running: Promise<void> | null = null;
 
-/** 撤这一条，记下结果。Hub 签名验不过（401）就是这台 Hub 再也认不出这个请求了：照实留着原因，不再试。 */
+/**
+ * 撤这一条，记下结果。调用方要占着这一笔（`holdCleanup`）。只有 Hub 答了撤成才划掉；别的（连不上、5xx、签名验不过、
+ * 答复读不懂）都留着，原因写进 `lastError`、设置页照实显示，之后接着重试。
+ */
 export async function retractHubBinding(entry: Pick<HubCleanup, "hubUrl" | "bindingId">): Promise<CleanupOutcome> {
   let outcome: CleanupOutcome;
-  let drop = false;
   try {
     await unbindMachine(entry.hubUrl, entry.bindingId);
     outcome = { done: true, error: null };
   } catch (error) {
-    const status = error instanceof HubCallError ? error.status : 0;
-    outcome = status === 404 ? { done: true, error: null } : { done: false, error: (error as Error).message };
-    drop = status === 401;
-    if (drop) console.warn(`[navi] Hub ${entry.hubUrl} 不认这台机器撤回绑定的签名（${outcome.error}），不再重试：去 Hub 的「我的账号」里解绑`);
+    outcome = { done: false, error: (error as Error).message };
   }
   await updateHubState((state) => {
-    if (!state.cleanups.some((item) => item.bindingId === entry.bindingId)) return state;
-    return outcome.done || drop
+    if (!state.cleanups.some((item) => item.bindingId === entry.bindingId)) return UNCHANGED;
+    return outcome.done
       ? { ...state, cleanups: withoutCleanup(state.cleanups, entry.bindingId) }
       : { ...state, cleanups: state.cleanups.map((item) => item.bindingId === entry.bindingId ? { ...item, lastError: outcome.error } : item) };
   });
   return outcome;
 }
 
-/** 把待撤回的都试一遍。同一时刻只跑一遍。 */
+/** 接手一笔：和写状态排在同一队里核对「它还在、没人占着」，核对完当场占住。 */
+async function takeOver(bindingId: string): Promise<(() => void) | null> {
+  const taken: { release: (() => void) | null } = { release: null };
+  await updateHubState((state) => {
+    if (state.cleanups.some((item) => item.bindingId === bindingId)) taken.release = holdCleanup(bindingId);
+    return UNCHANGED;
+  });
+  return taken.release;
+}
+
+/** 把没人占着的待撤回都试一遍。同一时刻只跑一遍。 */
 export function runHubCleanups(): Promise<void> {
   running ??= (async () => {
     try {
       for (const entry of (await hubLocalState()).cleanups) {
-        const outcome = await retractHubBinding(entry);
-        if (outcome.done) console.log(`[navi] 撤回了 Hub ${entry.hubUrl} 上没记下的那条绑定`);
+        const release = await takeOver(entry.bindingId);
+        if (!release) continue;
+        try {
+          const outcome = await retractHubBinding(entry);
+          if (outcome.done) console.log(`[navi] 撤回了 Hub ${entry.hubUrl} 上没记下的那条绑定`);
+        } finally {
+          release();
+        }
       }
     } catch (error) {
       console.warn(`[navi] 撤回 Hub 上的绑定出错：${(error as Error).message}`);

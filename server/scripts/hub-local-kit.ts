@@ -40,7 +40,7 @@ export type LocalNavi = {
 const running = new Set<ChildProcess>();
 process.on("exit", () => { for (const child of running) child.kill("SIGKILL"); });
 
-export async function startLocalNavi(label: string, webRoot: string, { localOnly = true }: { localOnly?: boolean } = {}): Promise<LocalNavi> {
+export async function startLocalNavi(label: string, webRoot: string, { localOnly = true, env = {} }: { localOnly?: boolean; env?: Record<string, string> } = {}): Promise<LocalNavi> {
   const data = join(scratch, `${label}-data`);
   const home = join(scratch, `${label}-home`);
   mkdirSync(data, { recursive: true });
@@ -51,7 +51,7 @@ export async function startLocalNavi(label: string, webRoot: string, { localOnly
     cwd: serverRoot,
     env: {
       HOME: home, PATH: "/usr/bin:/bin", PORT: String(port), ...(localOnly ? { NAVI_LOCAL_ONLY: "1" } : {}), NAVI_DATA_DIR: data, NAVI_DB: join(data, "navi.db"),
-      NAVI_TEST_NO_MODEL_PROBE: "1", NAVI_TEST_WEB_ROOT: webRoot,
+      NAVI_TEST_NO_MODEL_PROBE: "1", NAVI_TEST_WEB_ROOT: webRoot, ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
