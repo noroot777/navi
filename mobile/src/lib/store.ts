@@ -1,20 +1,25 @@
 // Global app state (zustand): the projects/tasks that the polling layer keeps
 // fresh. The mobile client pulls over plain REST on a timer — no SSE — so this
 // store is just the shared cache those polls write into, plus an `online` flag
-// (did the last sync reach the backend?) for the drawer's connection dot.
+// (did the last sync reach the backend?) for the drawer's connection dot, and
+// `hubOffline` (reached the Hub, but the user's own Navi isn't connected to it).
 // Conversation content is NOT here: the task screen owns it locally, polled from
 // the session .md (see app/task/[id].tsx).
 import { create } from "zustand";
 import type { ProjectView, TaskListItem, Group } from "@navi/shared";
+import type { HubOfflineBody } from "@navi/shared/hub";
 
 interface State {
   online: boolean;
+  /** 经 Hub 时 Hub 最近一次回的「你的 Navi 不在线」；连回来（下一轮拉取成功）就清掉。 */
+  hubOffline: HubOfflineBody | null;
   projects: ProjectView[];
   projectId: string | null;
   tasks: TaskListItem[];
   groups: Group[];
 
   setOnline: (b: boolean) => void;
+  setHubOffline: (body: HubOfflineBody | null) => void;
   setProjects: (p: ProjectView[]) => void;
   upsertProject: (p: ProjectView) => void;
   setProjectId: (id: string | null) => void;
@@ -28,12 +33,14 @@ interface State {
 
 export const useStore = create<State>((set) => ({
   online: false,
+  hubOffline: null,
   projects: [],
   projectId: null,
   tasks: [],
   groups: [],
 
   setOnline: (online) => set({ online }),
+  setHubOffline: (hubOffline) => set({ hubOffline }),
   setProjects: (projects) => set({ projects }),
   upsertProject: (p) =>
     set((s) => ({

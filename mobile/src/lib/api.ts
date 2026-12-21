@@ -31,6 +31,8 @@ import type { ProjectBranches } from "@navi/shared/task-branch";
 import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
+import { hubOfflineOf, HubOfflineError } from "./connection";
+import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
 // 了但 git 拒绝),`cleanup` 是本次清理的逐项结果(没勾选时为 null)。
@@ -114,8 +116,26 @@ function base(): string {
   return b;
 }
 
+/** 后端回了非 2xx。消息优先取服务端写好的那句 `error`，弹窗里直接给人看；`body` 留着给调用点认标记。 */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, message: string, body: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
 const j = async (r: Response) => {
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) {
+    const text = await r.text();
+    let body: unknown = null;
+    try { body = JSON.parse(text); } catch { /* 不是 JSON：原文照给 */ }
+    const said = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+    throw new ApiError(r.status, typeof said === "string" && said ? said : `${r.status} ${text}`, body);
+  }
   return r.json();
 };
 
@@ -132,11 +152,23 @@ const authHeader = (): Record<string, string> => {
   return key ? { authorization: `Bearer ${key}` } : {};
 };
 
-const req = (path: string, init?: RequestInit) =>
-  fetch(`${base()}/api${path}`, {
+// 经 Hub 时本机不在线，Hub 对每一条转发的请求都回 503 `{ hubOffline }`。在这一处认出来：顶上那一句（store）
+// 由最先撞上的那个请求点亮，调用点拿到的是一句能直接给人看的错，而不是把那段 JSON 当正文用（会话输出就是
+// 直接读 text 的）。
+const req = async (path: string, init?: RequestInit): Promise<Response> => {
+  const r = await fetch(`${base()}/api${path}`, {
     ...init,
     headers: { "content-type": "application/json", ...authHeader(), ...(init?.headers ?? {}) },
   });
+  if (r.status === 503) {
+    const offline = hubOfflineOf(r.status, await r.clone().json().catch(() => null));
+    if (offline) {
+      useStore.getState().setHubOffline(offline);
+      throw new HubOfflineError(offline);
+    }
+  }
+  return r;
+};
 
 export const api = {
   settings: (): Promise<AppSettings> => req("/settings").then(j),
@@ -285,7 +317,9 @@ export const api = {
       .then((r: { monitor: TaskMonitor | null }) => ({ monitor: r.monitor ? normalizeMonitorDto(r.monitor) : null })),
 
   sessions: (taskId: string): Promise<Session[]> => req(`/tasks/${taskId}/sessions`).then(j),
-  sessionOutput: (id: string): Promise<string> => req(`/sessions/${id}/output`).then((r) => r.text()),
+  // 读的是正文，非 2xx 的那段报错不能当成会话内容贴出来。
+  sessionOutput: (id: string): Promise<string> =>
+    req(`/sessions/${id}/output`).then((r) => (r.ok ? r.text() : j(r))),
   // 过程提示(上游在重试、还在等回话)。它们的正本在 trace 里,手机端读不动整份 trace,
   // 所以走这个窄出口 —— 理由见 shared 的 SessionNotice。
   sessionNotices: (id: string): Promise<SessionNotice[]> => req(`/sessions/${id}/notices`).then(j),

@@ -28,6 +28,7 @@ import { TaskDetailHeader } from "@/components/TaskDetailHeader";
 import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
 import { ReplyComposer } from "@/components/ReplyComposer";
+import { HubOfflineBanner } from "@/components/HubOfflineBanner";
 import { canArchive } from "@navi/shared";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
 import type { Session, ScheduledMessage, Task } from "@navi/shared";
@@ -39,7 +40,18 @@ const CONV_POLL_MS = 3000;
 // 待发送消息（定时发送）刷新节奏 —— 比会话慢，且与任务是否运行无关。
 const PENDING_POLL_MS = 8000;
 
-export default function TaskDetail() {
+// 三种任务页共用顶上那一句「你的 Navi 不在线」。
+export default function TaskDetailScreen() {
+  const theme = useTheme();
+  return (
+    <View style={{ flex: 1, backgroundColor: theme.bg }}>
+      <HubOfflineBanner />
+      <TaskDetail />
+    </View>
+  );
+}
+
+function TaskDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();

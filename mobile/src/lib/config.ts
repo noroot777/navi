@@ -4,6 +4,7 @@
 import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { readStoredKey, STORED_KEYS } from "./storedKeys";
+import { isConnectionKind, type ConnectionKind } from "./connection";
 
 const KEY = STORED_KEYS.baseURL.current;
 const TOKEN_KEY = STORED_KEYS.apiKey.current;
@@ -12,6 +13,9 @@ let cached: string | null = null;
 // 那条路 —— 它也不该有:cookie 会跟着 WebView 到处跑,而这把 key 只归这个 app。
 // 与 baseURL 同样在 boot 时读一次进内存,好让 api 层同步取用。
 let cachedKey: string | null = null;
+// 直连本机还是经 Hub。请求本身不看它（两种发出去一样）：经 Hub 的差别都由 Hub 的应答自己带出来（connection.ts），
+// 这里只记住上次选的是哪种，给设置页用。
+let cachedConnection: ConnectionKind = "direct";
 
 const normalize = (url: string) => url.trim().replace(/\/+$/, "");
 
@@ -22,6 +26,21 @@ export function getBaseURL(): string | null {
 /** 自用模式的 navi 不需要它,留空即可 —— 服务端那边根本不看这个头。 */
 export function getApiKey(): string | null {
   return cachedKey;
+}
+
+export function getConnection(): ConnectionKind {
+  return cachedConnection;
+}
+
+export async function loadConnection(): Promise<ConnectionKind> {
+  const stored = await readStoredKey(AsyncStorage, STORED_KEYS.connection);
+  cachedConnection = isConnectionKind(stored) ? stored : "direct";
+  return cachedConnection;
+}
+
+export async function setConnection(kind: ConnectionKind): Promise<void> {
+  cachedConnection = kind;
+  await AsyncStorage.setItem(STORED_KEYS.connection.current, kind);
 }
 
 export async function loadBaseURL(): Promise<string | null> {
