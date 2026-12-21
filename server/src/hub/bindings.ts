@@ -44,7 +44,7 @@ export async function mintBindCode(userId: string): Promise<HubBindCode> {
 
 export type BindOutcome =
   | { ok: true; binding: BindingRow; user: { id: string; name: string }; revoked: string[] }
-  | { ok: false; status: 400 | 403; error: string };
+  | { ok: false; status: 400 | 403 | 409; error: string };
 
 /**
  * 拿绑定码换一条绑定。调用方已经验过本机签名（hub/routes.ts）。码当场作废，同一事务里：
@@ -52,7 +52,11 @@ export type BindOutcome =
  *  · 这台机器原先挂在别的账号下的那条也拿掉（指纹唯一）。
  * 被拿掉的指纹回在 `revoked` 里，调用方据此断开它们的隧道。
  */
-export async function redeemBindCode(input: { code: string; publicKey: string; machineName: string }): Promise<BindOutcome> {
+/**
+ * `bindingId`：这条绑定的号（主键），本机自己定的（shared/src/hub.ts `HubBindRequest.bindingId`），不给就生成。
+ * 号已经被别的机器的绑定占着就拒：同一台机器重发同一个号，旧的那条先被顶掉，不算占用。
+ */
+export async function redeemBindCode(input: { code: string; publicKey: string; machineName: string; bindingId?: string }): Promise<BindOutcome> {
   const digest = tokenDigest(normalizeBindCode(input.code));
   const fingerprint = fingerprintOf(input.publicKey);
   return db.transaction(async (tx): Promise<BindOutcome> => {
@@ -62,12 +66,15 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
     }
     const user = (await tx.select().from(users).where(eq(users.id, code.userId))).at(0);
     if (!user || user.status === "suspended") return { ok: false, status: 403, error: "这个绑定码对应的账号已被停用或删除" };
+    const rows = await tx.select().from(hubBindings);
+    const displaced = rows.filter((row) => row.userId === user.id || row.fingerprint === fingerprint);
+    if (input.bindingId && rows.some((row) => row.id === input.bindingId && !displaced.includes(row))) {
+      return { ok: false, status: 409, error: "这个绑定号已经被占用了：重新绑定一次" };
+    }
     await tx.update(hubBindCodes).set({ usedAt: now() }).where(eq(hubBindCodes.id, code.id));
-    const displaced = (await tx.select().from(hubBindings))
-      .filter((row) => row.userId === user.id || row.fingerprint === fingerprint);
     for (const row of displaced) await tx.delete(hubBindings).where(eq(hubBindings.id, row.id));
     const binding: BindingRow = {
-      id: id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
+      id: input.bindingId ?? id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
       boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null,
     };
     await tx.insert(hubBindings).values(binding);
@@ -131,6 +138,18 @@ export async function listBindings(filter: { userId?: string } = {}): Promise<Hu
 export async function unbindMachine(fingerprint: string, userId: string): Promise<BindingRow | null> {
   const row = (await db.delete(hubBindings)
     .where(and(eq(hubBindings.fingerprint, fingerprint), eq(hubBindings.userId, userId)))
+    .returning()).at(0) ?? null;
+  if (row) notifyRevoked([row.fingerprint]);
+  return row;
+}
+
+/**
+ * 只撤这台机器的 `bindingId` 那一条（本机发起的解绑和撤回，`POST /_hub/unbind`）。它已经不在了（解过、被新绑的
+ * 顶掉）回 null、什么也不删：迟到的撤回不能删掉之后新绑的那条。指纹和号一起作删除条件，一条语句。
+ */
+export async function unbindInstance(fingerprint: string, bindingId: string): Promise<BindingRow | null> {
+  const row = (await db.delete(hubBindings)
+    .where(and(eq(hubBindings.fingerprint, fingerprint), eq(hubBindings.id, bindingId)))
     .returning()).at(0) ?? null;
   if (row) notifyRevoked([row.fingerprint]);
   return row;

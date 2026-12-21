@@ -11,14 +11,14 @@
 import type { Context, Hono } from "hono";
 import { createPublicKey } from "node:crypto";
 import {
-  HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
+  HUB_BINDING_ID_PATTERN, HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
   type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest,
 } from "@navi/shared/hub";
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
 import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
 import { canSignIn, listUsers } from "../auth/store.js";
-import { listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindMachine } from "./bindings.js";
+import { listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindInstance, unbindMachine } from "./bindings.js";
 import { now } from "../util.js";
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -82,27 +82,25 @@ export function mountHubMachineRoutes(app: Hono): void {
     return c.json(preview);
   });
 
-  // 本机设置里点「断开并解绑」（6.1 的第一条路）：用这台机器已绑的那把公钥验签，验过就解，在线的隧道当场断开
-  // （unbindMachine 发撤销通知）。没有这条绑定答 404：本机据此照样把自己这一头清掉。
+  // 本机设置里点「断开并解绑」（6.1 的第一条路），或者本机撤回一次没记下的绑定：用这台机器的公钥验签，只撤
+  // `bindingId` 那一条，在线的隧道当场断开（unbindInstance 发撤销通知）。那一条已经不在（解过、被新绑的顶掉）答
+  // 404、什么也不删：本机据此把要撤回的那一笔划掉，迟到的撤回也删不到之后新绑的那条。
   app.post("/_hub/unbind", async (c) => {
     const raw: unknown = await c.req.json().catch(() => null);
     const body = (isObject(raw) ? raw : {}) as Partial<HubUnbindRequest>;
-    const { publicKey, nonce, signature } = body;
+    const { publicKey, bindingId, nonce, signature } = body;
     const ts = Number(body.ts);
-    if (typeof publicKey !== "string" || typeof nonce !== "string" || typeof signature !== "string" || !Number.isFinite(ts)) {
-      return c.json({ error: "解绑请求缺字段：要 publicKey、ts、nonce、signature" }, 400);
+    if (typeof publicKey !== "string" || typeof bindingId !== "string" || typeof nonce !== "string" || typeof signature !== "string" || !Number.isFinite(ts)) {
+      return c.json({ error: "解绑请求缺字段：要 publicKey、bindingId、ts、nonce、signature" }, 400);
     }
     if (Math.abs(Date.now() - ts) > BIND_TS_WINDOW_MS) return c.json({ error: "时间戳超出窗口：两台机器的时钟差太多了" }, 400);
     const { hubPublicUrl } = await instanceConfig();
     if (!hubPublicUrl) return c.json({ error: "这台 Hub 的库里没有公网地址（hubPublicUrl），解绑签名没法核对" }, 503);
     const fingerprint = fingerprintOf(publicKey);
-    const canonical = hubUnbindCanonical({ hubHost: new URL(hubPublicUrl).host, ts, nonce, fingerprint });
+    const canonical = hubUnbindCanonical({ hubHost: new URL(hubPublicUrl).host, ts, nonce, fingerprint, bindingId });
     if (!verifyWithPeerKey(publicKey, canonical, signature)) return c.json({ error: "签名验不过（签的 Hub 地址对不上，或者不是这把私钥签的）" }, 401);
-    // 指纹由公钥算出，签名验过就证明来的是这台机器。停用账号名下的绑定 activeBindingOf 查不到，按 listBindings
-    // 找：解绑不该因为账号被停用就做不了。
-    const row = (await listBindings()).find((b) => b.fingerprint === fingerprint);
-    if (!row) return c.json({ error: "这台机器在 Hub 上没有绑定" }, 404);
-    if (!(await unbindMachine(fingerprint, row.userId))) return c.json({ error: "这条绑定刚刚变了（解绑或换绑了）" }, 409);
+    // 指纹由公钥算出，签名验过就证明来的是这台机器。按号删，不看账号是否停用：解绑不该因为账号被停用就做不了。
+    if (!(await unbindInstance(fingerprint, bindingId))) return c.json({ error: "这条绑定已经不在了（解过，或者被新绑的顶掉了）" }, 404);
     return c.json({ ok: true });
   });
 
@@ -120,9 +118,12 @@ export function mountHubMachineRoutes(app: Hono): void {
     if (!hubPublicUrl) return c.json({ error: "这台 Hub 的库里没有公网地址（hubPublicUrl），绑定签名没法核对" }, 503);
     const canonical = hubBindCanonical({ hubHost: new URL(hubPublicUrl).host, ts, nonce, code });
     if (!verifyWithPeerKey(publicKey, canonical, signature)) return c.json({ error: "签名验不过（签的 Hub 地址对不上，或者不是这把私钥签的）" }, 401);
-    const outcome = await redeemBindCode({ code, publicKey, machineName: typeof body.machineName === "string" ? body.machineName : "" });
+    if (body.bindingId !== undefined && (typeof body.bindingId !== "string" || !HUB_BINDING_ID_PATTERN.test(body.bindingId))) {
+      return c.json({ error: "bindingId 的形状不对（16–64 位字母、数字、- 或 _）" }, 400);
+    }
+    const outcome = await redeemBindCode({ code, publicKey, machineName: typeof body.machineName === "string" ? body.machineName : "", bindingId: body.bindingId });
     if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
-    const result: HubBindResult = { user: outcome.user, fingerprint: outcome.binding.fingerprint };
+    const result: HubBindResult = { user: outcome.user, fingerprint: outcome.binding.fingerprint, bindingId: outcome.binding.id };
     return c.json(result);
   });
 }

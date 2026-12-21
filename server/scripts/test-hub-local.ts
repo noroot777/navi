@@ -2,7 +2,7 @@
 // Navi（work 装配、NAVI_LOCAL_ONLY、夹具前端），浏览器那一头用 Hub 账号的个人密钥经 Hub 访问。
 //
 //   · 绑定：先预览（告知里写着 Hub 地址和管理员）、地址填错当场说该填哪个、没确认告知不收、绑上后隧道自己连上；
-//     Hub 侧这两条接口收到不是对象的 JSON 答 400；
+//     Hub 侧这两条接口收到不是对象的 JSON 答 400；Hub 按本机给的号记绑定，本机发起的撤回只删号对得上的那一条；
 //     /api/health 的 hub 段报状态；飞书深链没填过的改成 Hub 的地址。
 //   · 经 Hub 的请求：照常转给本机，但不算本机直连（health 不带 instance 段）；事件流收得到推送；终端默认关、打开才放；浏览目录关了就拒；
 //     写操作和被拒的请求留账，标 Hub 账号名。
@@ -13,7 +13,10 @@
 //     重新绑定时飞书深链填过别的地址要先问。
 import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
-import { bearer, cleanup, http, scratch, sleep, sse, startHub } from "./hub-test-kit.js";
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
+import { hubBindCanonical, hubUnbindCanonical } from "@navi/shared/hub";
+import { fingerprintOf } from "../src/handoff-identity.js";
+import { bearer, cleanup, http, newMachine, scratch, sleep, sse, startHub } from "./hub-test-kit.js";
 import { bindLocal, startLocalNavi, writeWebRoot } from "./hub-local-kit.js";
 
 let failures = 0;
@@ -82,6 +85,37 @@ try {
         assert.equal(reply.status, 400, `${path} ${body} → ${reply.status} ${reply.text}`);
       }
     }
+  });
+
+  await check("Hub 按本机给的号记绑定，本机发起的撤回只删号对得上的那一条", async () => {
+    const machine = newMachine("id-check");
+    const key = createPrivateKey(machine.privateKeyPem);
+    const host = new URL(hub.url).host;
+    const signed = (canonical: string) => sign(null, Buffer.from(canonical), key).toString("base64");
+    const bindAs = async (bindingId: string) => {
+      const code = await bindCode(hub.adminKey);
+      const ts = Date.now();
+      const nonce = randomBytes(16).toString("hex");
+      return http(hub.port, "POST", "/_hub/bind", { body: { code, publicKey: machine.publicKey, ts, nonce, bindingId, signature: signed(hubBindCanonical({ hubHost: host, ts, nonce, code })) } });
+    };
+    const unbindAs = (bindingId: string) => {
+      const ts = Date.now();
+      const nonce = randomBytes(16).toString("hex");
+      const fingerprint = fingerprintOf(machine.publicKey);
+      return http(hub.port, "POST", "/_hub/unbind", { body: { publicKey: machine.publicKey, bindingId, ts, nonce, signature: signed(hubUnbindCanonical({ hubHost: host, ts, nonce, fingerprint, bindingId })) } });
+    };
+    const first = await bindAs("first-binding-id-0001");
+    assert.equal(first.status, 200, first.text);
+    assert.equal(first.json().bindingId, "first-binding-id-0001");
+    const second = await bindAs("second-binding-id-002");
+    assert.equal(second.status, 200, second.text);
+    const stale = await unbindAs("first-binding-id-0001");
+    assert.equal(stale.status, 404, `旧号的撤回对不上：${stale.text}`);
+    const mine = () => (http(hub.port, "GET", "/api/hub/bindings", { headers: bearer(hub.adminKey) })).then((r) => (r.json() as any[]).filter((b) => b.fingerprint === fingerprintOf(machine.publicKey)));
+    assert.equal((await mine()).length, 1, "新绑的那条还在");
+    assert.equal((await unbindAs("second-binding-id-002")).status, 200);
+    assert.equal((await mine()).length, 0);
+    assert.equal((await bindAs("bad id!")).status, 400, "号的形状不对不收");
   });
 
   await check("绑上后隧道自己连上，health 报地址、状态、通道", async () => {

@@ -8,14 +8,19 @@
 //   · 关掉「允许经 Hub 访问」：在途的 SSE 当场断，Hub 收到连接关闭；打开后自己再拨上来。
 //   · 收紧某一项开关：已经放进来的长流当场断、换一条新会话，新会话上照新开关核对；放宽不断。
 //   · 本机解绑：用机器私钥签了 `/_hub/unbind`，会话当场断。
-//   · 绑定在途（Hub 的绑定应答压着不回）：另一处再绑当场 409；这时断开并解绑，迟到的绑定作废、Hub 上刚换到的那条
-//     被解掉；这时关掉经 Hub 访问，迟到的绑定不把它重新打开。
+//   · 绑定号（假 Hub 和真 Hub 一样，只撤号对得上的那一条）：
+//     - 绑定在途（Hub 的绑定应答压着不回）：另一处再绑当场 409；这时断开并解绑（首次绑定、重新绑定都算），迟到的
+//       绑定作废、Hub 上刚换到的那条按号撤回；这时关掉经 Hub 访问，绑成了也是关着的，Hub 上那条不撤；
+//     - 解绑的撤回压着时重新绑上：放行后旧的撤回对不上号，新绑定留着；
+//     - 绑定的应答丢了、当场撤回也撤不成：记下待撤回，设置页看得到；Hub 回来后点「断开并解绑」按号撤掉；
+//     - Hub 回了 HTML 200 / 读不懂的答复：502 说清，不是 500。
 //   · 设置 → Hub 的接口收到不是对象的 JSON（null、数组）答 400。
 //   · Hub 回 401：本机落「被拒」写着 Hub 给的原因；Hub 回 426：本机退到 WebSocket 再拨，之后一直用它。
-//   · 绑着 Hub、正在绑 Hub 都不让转多人；解绑后转了多人，绑定不收，看状态照样能看（不锁死）。
+//   · 绑着 Hub、正在绑 Hub 都不让转多人（被拒时一个目录都不建）；解绑后转了多人，绑定不收，看状态照样能看（不锁死）。
 //
 // 本机不带 NAVI_LOCAL_ONLY（要测转多人；NAVI_LOCAL_ONLY 下照样能连由 test:hub-local 钉住）。
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import http2, { type ClientHttp2Session } from "node:http2";
 import type { Duplex } from "node:stream";
@@ -46,10 +51,21 @@ const fake = {
   dials: [] as Array<{ path: string; status: number }>,
   session: null as ClientHttp2Session | null,
   sessions: 0,
-  unbinds: [] as Array<{ fingerprint: string; verified: boolean }>,
+  unbinds: [] as Array<{ fingerprint: string; bindingId: string; verified: boolean; matched: boolean }>,
+  /** Hub 上这台机器此刻那一条绑定的号（真 Hub 按指纹唯一，这里只有一台本机）。 */
+  current: null as string | null,
   /** 为真时下一次 `/_hub/bind` 的应答压着不回，`release` 放行。 */
   holdBind: false,
   release: null as (() => void) | null,
+  /** 为真时下一次 `/_hub/unbind` 压着不回，`releaseUnbind` 放行（放行时才按号核对、删除）。 */
+  holdUnbind: false,
+  releaseUnbind: null as (() => void) | null,
+  /** 绑定照办，但答复不回（连接当场断掉）。 */
+  dropBindReply: false,
+  /** `/_hub/unbind` 连不上（连接当场断掉，什么也不办）。 */
+  unbindDown: false,
+  /** 预览回一页 HTML 200（中间代理的错误页）。 */
+  previewHtml: false,
 };
 const json = (res: http.ServerResponse, status: number, body: unknown) => {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -60,22 +76,42 @@ const readBody = (req: http.IncomingMessage) => new Promise<any>((resolve) => {
   req.on("end", () => resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}")));
 });
 const server = http.createServer(async (req, res) => {
-  if (req.method === "POST" && req.url === "/_hub/bind/preview") return json(res, 200, { publicUrl: hubUrl, account: { name: account.name }, admins: account.admins });
+  if (req.method === "POST" && req.url === "/_hub/bind/preview") {
+    if (fake.previewHtml) return res.writeHead(200, { "content-type": "text/html" }).end("<html><body>502 Bad Gateway</body></html>");
+    return json(res, 200, { publicUrl: hubUrl, account: { name: account.name }, admins: account.admins });
+  }
   if (req.method === "POST" && req.url === "/_hub/bind") {
     const body = await readBody(req);
-    const reply = () => json(res, 200, { user: { id: account.userId, name: account.name }, fingerprint: fingerprintOf(body.publicKey) });
+    // 绑定在 Hub 上当场办成（同真 Hub：新的一条顶掉这台机器原来那条）。
+    fake.current = body.bindingId;
+    fake.session?.destroy();
+    if (fake.dropBindReply) {
+      fake.dropBindReply = false;
+      return req.socket.destroy();
+    }
+    const reply = () => json(res, 200, { user: { id: account.userId, name: account.name }, fingerprint: fingerprintOf(body.publicKey), bindingId: body.bindingId });
     if (!fake.holdBind) return reply();
     fake.holdBind = false;
     fake.release = () => { fake.release = null; reply(); };
     return;
   }
   if (req.method === "POST" && req.url === "/_hub/unbind") {
+    if (fake.unbindDown) return req.socket.destroy();
     const body = await readBody(req);
-    const fingerprint = fingerprintOf(body.publicKey);
-    const canonical = hubUnbindCanonical({ hubHost: new URL(hubUrl).host, ts: body.ts, nonce: body.nonce, fingerprint });
-    fake.unbinds.push({ fingerprint, verified: verifyWithPeerKey(body.publicKey, canonical, body.signature) });
-    fake.session?.destroy();
-    return json(res, 200, { ok: true });
+    const handle = () => {
+      const fingerprint = fingerprintOf(body.publicKey);
+      const canonical = hubUnbindCanonical({ hubHost: new URL(hubUrl).host, ts: body.ts, nonce: body.nonce, fingerprint, bindingId: body.bindingId });
+      const matched = body.bindingId === fake.current;
+      fake.unbinds.push({ fingerprint, bindingId: body.bindingId, verified: verifyWithPeerKey(body.publicKey, canonical, body.signature), matched });
+      if (!matched) return json(res, 404, { error: "这条绑定已经不在了" });
+      fake.current = null;
+      fake.session?.destroy();
+      json(res, 200, { ok: true });
+    };
+    if (!fake.holdUnbind) return handle();
+    fake.holdUnbind = false;
+    fake.releaseUnbind = () => { fake.releaseUnbind = null; handle(); };
+    return;
   }
   json(res, 404, { error: "没有这个接口" });
 });
@@ -298,53 +334,130 @@ try {
     assert.equal(unbound.status, 200, unbound.text);
     assert.equal(unbound.json().hubUnbound, true);
     const fingerprint = (await local.call("GET", "/api/hub/connection")).json().fingerprint;
-    assert.deepEqual(fake.unbinds.at(-1), { fingerprint, verified: true });
+    const last = fake.unbinds.at(-1)!;
+    assert.deepEqual({ fingerprint: last.fingerprint, verified: last.verified, matched: last.matched }, { fingerprint, verified: true, matched: true });
+    assert.equal(fake.current, null, "Hub 上那条按号撤掉了");
     await waitFor("会话关掉", () => session.destroyed || session.closed, 3_000);
     await sleep(1_500);
     assert.equal(fake.sessions, sessionsBefore);
     assert.equal(await local.hubHealth(), null);
   });
 
-  await check("绑定在途时另一处再绑：当场 409；这时断开并解绑：迟到的绑定作废，Hub 上刚换到的那条被解掉", async () => {
+  await check("重新绑定在途时另一处再绑：当场 409；这时断开并解绑：迟到的绑定作废，Hub 上刚换到的那条按号撤回", async () => {
     await bindLocal(local, hubUrl, "CODE-2222");
     await local.waitHub((h) => h?.state === "connected", "隧道连上");
     const { pending } = await bindHeld("CODE-3333");
     const second = await local.call("POST", "/api/hub/connection", { hubUrl, code: "CODE-4444", acknowledged: true });
     assert.equal(second.status, 409, second.text);
     assert.match(second.json().error, /正在绑定/);
-    const unbindsBefore = fake.unbinds.length;
     const unbound = await local.call("DELETE", "/api/hub/connection");
     assert.equal(unbound.status, 200, unbound.text);
+    assert.match(unbound.json().warning, /取消/);
+    const newId = fake.current;
     fake.release!();
     const late = await pending;
     assert.equal(late.status, 409, late.text);
     assert.match(late.json().error, /作废/);
     assert.equal(late.json().hubUnbound, true);
-    assert.equal(fake.unbinds.length, unbindsBefore + 2, "解绑那一次 + 作废后把 Hub 上那条解掉");
+    assert.equal(fake.unbinds.at(-1)!.bindingId, newId, "撤回的是刚换到的那一条");
+    assert.equal(fake.current, null);
     const view = (await local.call("GET", "/api/hub/connection")).json();
     assert.equal(view.bound, false, JSON.stringify(view));
+    assert.equal(view.cleanup.pending, 0);
     const sessionsNow = fake.sessions;
     await sleep(1_500);
     assert.equal(fake.sessions, sessionsNow, "作废的绑定没再拨");
   });
 
-  await check("绑定在途时关掉经 Hub 访问：迟到的绑定不把它重新打开，Hub 上那条留着（本机还绑着它）", async () => {
-    await bindLocal(local, hubUrl, "CODE-5555");
-    await local.waitHub((h) => h?.state === "connected", "隧道连上");
-    const { pending } = await bindHeld("CODE-6666");
-    assert.equal((await local.call("PATCH", "/api/hub/connection", { enabled: false })).status, 200);
-    const unbindsBefore = fake.unbinds.length;
+  await check("首次绑定在途时断开并解绑：取消它，迟到的绑定作废并按号撤回", async () => {
+    const { pending } = await bindHeld("CODE-3434");
+    const cancelled = await local.call("DELETE", "/api/hub/connection");
+    assert.equal(cancelled.status, 200, cancelled.text);
+    assert.match(cancelled.json().warning, /取消/);
     fake.release!();
     const late = await pending;
     assert.equal(late.status, 409, late.text);
-    assert.equal(fake.unbinds.length, unbindsBefore, "本机还绑着这台 Hub，不去解");
+    assert.equal(late.json().hubUnbound, true);
+    assert.equal(fake.current, null, "Hub 上那条撤掉了");
+    assert.equal((await local.call("GET", "/api/hub/connection")).json().bound, false);
+  });
+
+  await check("绑定在途时关掉经 Hub 访问（首次、重新绑定都算）：绑成了也是关着的，Hub 上那条不撤", async () => {
+    for (const rebind of [false, true]) {
+      if (rebind) {
+        await bindLocal(local, hubUrl, "CODE-5555");
+        await local.waitHub((h) => h?.state === "connected", "隧道连上");
+      }
+      const { pending } = await bindHeld(rebind ? "CODE-6666" : "CODE-5656");
+      const off = await local.call("PATCH", "/api/hub/connection", { enabled: false });
+      assert.equal(off.status, 200, off.text);
+      const unbindsBefore = fake.unbinds.length;
+      fake.release!();
+      const late = await pending;
+      assert.equal(late.status, 200, late.text);
+      assert.equal(fake.unbinds.length, unbindsBefore, "不撤 Hub 上那条");
+      const view = (await local.call("GET", "/api/hub/connection")).json();
+      assert.equal(view.bound, true);
+      assert.equal(view.enabled, false, "还是关着");
+      assert.equal(view.tunnel.state, "off");
+      await local.call("PATCH", "/api/hub/connection", { enabled: true });
+      await local.waitHub((h) => h?.state === "connected", "打开后连上");
+      assert.equal((await local.call("DELETE", "/api/hub/connection")).status, 200);
+      assert.equal(fake.current, null);
+    }
+  });
+
+  await check("解绑的撤回压着时重新绑上：放行后旧的撤回对不上号，新绑定留着、照常连着", async () => {
+    await bindLocal(local, hubUrl, "CODE-1111");
+    await local.waitHub((h) => h?.state === "connected", "隧道连上");
+    fake.holdUnbind = true;
+    const unbinding = local.call("DELETE", "/api/hub/connection");
+    await waitFor("撤回被压住", () => fake.releaseUnbind !== null, 5_000);
+    assert.equal((await local.call("GET", "/api/hub/connection")).json().bound, false, "本机这一头先清掉了");
+    await bindLocal(local, hubUrl, "CODE-1212");
+    const newId = fake.current;
+    await local.waitHub((h) => h?.state === "connected", "新绑定连上");
+    fake.releaseUnbind!();
+    const unbound = await unbinding;
+    assert.equal(unbound.status, 200, unbound.text);
+    assert.equal(unbound.json().hubUnbound, true, "那个号已经不在了，算撤成");
+    assert.equal(fake.unbinds.at(-1)!.matched, false, "旧的撤回对不上号，什么也没删");
+    assert.equal(fake.current, newId, "新绑定还在 Hub 上");
     const view = (await local.call("GET", "/api/hub/connection")).json();
     assert.equal(view.bound, true);
-    assert.equal(view.enabled, false, "还是关着");
-    assert.equal(view.tunnel.state, "off");
-    await local.call("PATCH", "/api/hub/connection", { enabled: true });
-    await local.waitHub((h) => h?.state === "connected", "打开后连上");
+    assert.equal(view.cleanup.pending, 0);
+    await local.waitHub((h) => h?.state === "connected", "照常连着");
     assert.equal((await local.call("DELETE", "/api/hub/connection")).status, 200);
+  });
+
+  await check("绑定的答复丢了、当场撤回也撤不成：记下待撤回；Hub 回来后点「断开并解绑」按号撤掉", async () => {
+    fake.dropBindReply = true;
+    fake.unbindDown = true;
+    await local.call("POST", "/api/hub/connection/preview", { hubUrl, code: "CODE-9090" });
+    const lost = await local.call("POST", "/api/hub/connection", { hubUrl, code: "CODE-9090", acknowledged: true });
+    assert.equal(lost.status, 502, lost.text);
+    assert.equal(lost.json().hubUnbound, false);
+    assert.match(lost.json().error, /不知道 Hub 那边绑上没有/);
+    assert.ok(fake.current, "Hub 上那条其实绑上了");
+    const view = (await local.call("GET", "/api/hub/connection")).json();
+    assert.equal(view.bound, false);
+    assert.equal(view.cleanup.pending, 1, JSON.stringify(view.cleanup));
+    assert.ok(view.cleanup.lastError);
+    fake.unbindDown = false;
+    const cleaned = await local.call("DELETE", "/api/hub/connection");
+    assert.equal(cleaned.status, 200, cleaned.text);
+    assert.equal(cleaned.json().hubUnbound, true);
+    assert.equal(fake.current, null, "按号撤掉了");
+    assert.equal(cleaned.json().view.cleanup.pending, 0);
+    assert.equal((await local.call("DELETE", "/api/hub/connection")).status, 409, "什么都没有了");
+  });
+
+  await check("Hub 回了 HTML 200（读不懂的答复）：502 说清，不是 500", async () => {
+    fake.previewHtml = true;
+    const reply = await local.call("POST", "/api/hub/connection/preview", { hubUrl, code: "CODE-0000" });
+    fake.previewHtml = false;
+    assert.equal(reply.status, 502, reply.text);
+    assert.match(reply.json().error, /读不懂/);
   });
 
   await check("Hub 回 401：本机落「被拒」，写着 Hub 给的原因", async () => {
@@ -373,6 +486,7 @@ try {
     const bound = await convertToMulti();
     assert.equal(bound.status, 409, bound.text);
     assert.match(bound.json().error, /绑着 Hub/);
+    assert.ok(!existsSync(`${scratch}/gate-users`), "被拒的转换没建目录");
     assert.equal((await local.call("DELETE", "/api/hub/connection")).status, 200);
     const { pending } = await bindHeld("CODE-7777");
     const binding = await convertToMulti();

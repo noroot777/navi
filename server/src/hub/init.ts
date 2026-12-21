@@ -14,7 +14,7 @@ import { db } from "../db/index.js";
 import { projects } from "../db/schema.js";
 import { SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "../local-only.js";
 import { DATA_DIR } from "../paths.js";
-import { ensureHomeDirUnder, instanceConfig, invalidateInstanceConfig, prepareRootDir, setInstanceMode } from "../auth/mode.js";
+import { ensureHomeDirUnder, hubBlocksMultiUser, instanceConfig, invalidateInstanceConfig, prepareRootDir, setInstanceMode } from "../auth/mode.js";
 import { createUser, issueInvite, listUsers, loginableAdminCount, type UserRow } from "../auth/store.js";
 import { workplaceTransitionRefusal } from "../auth/workplace.js";
 
@@ -73,6 +73,11 @@ export async function initInstance(options: HubInitOptions): Promise<HubInitResu
     singleOnlyRefusal: SINGLE_ONLY ? SINGLE_ONLY_REFUSAL : null,
   }, options.workplace);
   if (refusal) throw new HubInitError(refusal);
+  // 绑着 Hub（或正在绑）的这台不能转多人（auth/mode.ts）。改成 Hub 那一条不走 setInstanceMode，这里先拦，也赶在建目录之前。
+  if (current.mode !== "multi") {
+    const hubBlocker = await hubBlocksMultiUser();
+    if (hubBlocker) throw new HubInitError(hubBlocker);
+  }
   const kind: HubInitResult["kind"] = current.mode === "" ? "fresh" : current.workplace !== options.workplace ? "from-multi" : "resume";
 
   const publicUrl = options.publicUrl ? normalizePublicUrl(options.publicUrl) : current.hubPublicUrl;

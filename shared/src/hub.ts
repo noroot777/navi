@@ -40,12 +40,22 @@ export interface HubBindRequest {
   nonce: string;
   signature: string;
   machineName?: string;
+  /**
+   * 这一条绑定的号（Hub 拿它当这条绑定的主键），由本机出发前自己定。应答丢了、本机不知道 Hub 那边绑上没有时，
+   * 本机照样知道「要撤回的是哪一条」，撤回只删这一条，不会误伤之后新绑的。不进签名：它只给这条绑定起名，
+   * 被改了的后果是撤回对不上号、什么也不删。不给由 Hub 生成（命令行、旧客户端）。
+   */
+  bindingId?: string;
 }
+
+/** 绑定的号的形状。 */
+export const HUB_BINDING_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** `POST /_hub/bind` 的应答。 */
 export interface HubBindResult {
   user: { id: string; name: string };
   fingerprint: string;
+  bindingId: string;
 }
 
 /**
@@ -68,17 +78,22 @@ export interface HubBindPreview {
   admins: string[];
 }
 
-/** 本机交给 `POST /_hub/unbind`：本机设置里点「断开并解绑」。签名证明是这台机器自己要解。 */
+/**
+ * 本机交给 `POST /_hub/unbind`：本机设置里点「断开并解绑」，或者撤回一次没记下的绑定。签名证明是这台机器自己
+ * 要解。只撤 `bindingId` 那一条：它已经不在（解过、被新绑的顶掉）就答 404、什么也不删，迟到的撤回不会删掉之后
+ * 新绑的那条。
+ */
 export interface HubUnbindRequest {
   publicKey: string;
+  bindingId: string;
   ts: number;
   nonce: string;
   signature: string;
 }
 
 /** 解绑签名覆盖的内容。同绑定，带 Hub 的主机名；时间戳 Hub 只收前后 2 分钟。 */
-export function hubUnbindCanonical(input: { hubHost: string; ts: number; nonce: string; fingerprint: string }): string {
-  return ["navi-hub-unbind-v1", input.hubHost, String(input.ts), input.nonce, input.fingerprint].join("\n");
+export function hubUnbindCanonical(input: { hubHost: string; ts: number; nonce: string; fingerprint: string; bindingId: string }): string {
+  return ["navi-hub-unbind-v2", input.hubHost, String(input.ts), input.nonce, input.fingerprint, input.bindingId].join("\n");
 }
 
 // ── 隧道（docs/hub.md 4.1）────────────────────────────────────────────────────
@@ -325,6 +340,11 @@ export interface HubConnectionView {
    * 先问再改（`POST /api/hub/connection/feishu-link`）。没绑定时是 null。
    */
   feishuLink: { current: string | null; hub: string; pending: boolean } | null;
+  /**
+   * Hub 上可能还留着、本机要撤回的绑定（解绑时 Hub 没联系上、绑定的应答丢了、绑定作废了）。本机隔一阵自己重试，
+   * 只撤那一条。`lastError` 是最近一次没撤成的原因。
+   */
+  cleanup: { pending: number; lastError: string | null };
 }
 
 /** `POST /api/hub/connection/preview` 的应答：绑定前给用户看的东西。 */

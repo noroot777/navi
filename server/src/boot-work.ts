@@ -357,10 +357,14 @@ export async function bootWork(): Promise<AssembledServer> {
             .catch((error) => console.error("[navi] 飞书通道启动失败:", error));
           // 绑了 Hub 就拨出隧道（hub-local/connector.ts）。Hub 发来的请求进的也是 app.fetch，走完整的身份闸和
           // 可见性中间件。同一个库起了多个实例时不连：同一把机器身份只能有一条隧道，新的会把旧的顶掉。
+          // Hub 上没记下、要撤回的绑定（hub-local/cleanup.ts）也由这一份进程重试。
           if (singletonLock !== null) {
             void import("./hub-local/connector.js")
               .then(({ hubConnector }) => hubConnector.start(fetch))
               .catch((error) => console.error("[navi] Hub 连接器启动失败:", error));
+            void import("./hub-local/cleanup.js")
+              .then(({ startHubCleanups }) => startHubCleanups())
+              .catch((error) => console.error("[navi] 撤回 Hub 绑定的重试启动失败:", error));
           }
         } catch (e) {
           fail("scheduler failed to start", e);

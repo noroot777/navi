@@ -117,6 +117,16 @@ export async function rootDirOf(): Promise<string> {
 }
 
 /**
+ * 绑着 Hub（或正在绑）的自用实例不能转多人，回拒绝的原话；能转回 null。转换入口要在建目录之前先问它（拒绝就
+ * 一个字都不落盘），`setInstanceMode` 自己再拦一道。
+ */
+export async function hubBlocksMultiUser(): Promise<string | null> {
+  const hub = await hubBinding();
+  if (!hub && !hubBindInFlight()) return null;
+  return `这台 Navi ${hub ? `绑着 Hub ${hub.hubUrl}` : "正在绑定 Hub"}：先在设置 → Hub 里断开并解绑，再转多人`;
+}
+
+/**
  * 写定模式。**只允许 `"" → single`、`"" → multi`、`single → multi`,外加
  * `multi → multi` 的幂等补做**;多人转回自用永不提供(多人数据无法合并回单人,§二)。
  * 本机自用开关(local-only.ts)打开时,一切 `→ multi` 都拒绝。绑着 Hub(或正在绑)的自用实例也拒绝:经 Hub 来的
@@ -138,10 +148,8 @@ export async function setInstanceMode(
   const current = await instanceConfig();
   if (current.mode === "multi" && mode !== "multi") throw new Error("多人模式不能转回自用模式");
   if (mode === "multi" && current.mode !== "multi") {
-    const hub = await hubBinding();
-    if (hub || hubBindInFlight()) {
-      throw Object.assign(new Error(`这台 Navi ${hub ? `绑着 Hub ${hub.hubUrl}` : "正在绑定 Hub"}：先在设置 → Hub 里断开并解绑，再转多人`), { status: 409 });
-    }
+    const blocker = await hubBlocksMultiUser();
+    if (blocker) throw Object.assign(new Error(blocker), { status: 409 });
   }
   if (mode === "multi") {
     if (current.rootDir && current.rootDir !== rootDir) {
