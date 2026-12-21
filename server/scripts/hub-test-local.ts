@@ -2,7 +2,7 @@
 // 连上 Hub，在隧道上当 HTTP/2 服务端，只回测试用得到的几条接口。断了自己重连（不做退避，测试要快）。
 //
 // 环境变量：HUB_URL、LOCAL_SIGN_HOST（经中间层拨号时签 Hub 的公网主机名）、LOCAL_KEY_FILE（ed25519 私钥 PEM）、LOCAL_STATE（JSON：{version, webHash}，每次现读，
-// 改它就是「重新构建、不重启」；可选的 token 字段原样当页面凭据，测 Hub 怎么对待不合形状的凭据）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
+// 改它就是「重新构建、不重启」；可选的 token 字段原样当页面凭据，测 Hub 盖进去时转不转义）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
 // stdout 每行一条 JSON 事件：connected / dial-failed / disconnected / status（Hub 发来的 POST /api/hub/status）。
 import http2, { type Http2ServerRequest, type Http2ServerResponse } from "node:http2";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";

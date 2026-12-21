@@ -2,7 +2,7 @@
 // （dev-missing、dev-present、upgrade-fetch、fetch-fails、custom-same-version）改成针对正式实现：真 Hub + 假本机。
 //
 //   · 按版本发页面：发的是本机此刻报的那一份；no-cache + ETag/304；CSP 只放 index.html 里那几段内联脚本的
-//     hash；凭据从本机页面文档上抬下来盖进去、每次一份，不合形状的不盖；本机文档里的脚本一个字不到浏览器；
+//     hash；凭据从本机页面文档上抬下来盖进去、每次一份，按属性转义；本机文档里的脚本一个字不到浏览器；
 //   · 导入：`navi hub import-web` 收签名包、拒未签名（除非 --allow-unsigned）和被改过的；`/api/hub/web-builds`
 //     只认管理员个人密钥，成员 403、只带 cookie 401，被拒的一个字节都不落盘；
 //   · 开发版缺页面：管理员和成员看到的话不一样；传上去之后本机被告知「Hub 上有你这份前端了」，页面换成它；
@@ -116,10 +116,11 @@ try {
     const tokens = [page, again].map((r) => /navi-human-action-token" content="([^"]+)"/.exec(r.text)![1]);
     assert.notEqual(tokens[0], tokens[1], "每次一份凭据");
 
-    localA.setState({ version: "0.4.0", webHash: v040.manifest.webHash, token: 'x"><script>alert(1)</script>' });
+    localA.setState({ version: "0.4.0", webHash: v040.manifest.webHash, token: "tok-a.1<img src=x onerror=alert(1)&" });
     const odd = await http(port, "GET", "/", { headers: admin });
     assert.equal(odd.status, 200);
-    assert.ok(!/navi-human-action-token/.test(odd.text) && !odd.text.includes("alert(1)"), "不合形状的凭据不盖");
+    assert.ok(odd.text.includes('<meta name="navi-human-action-token" content="tok-a.1&lt;img src=x onerror=alert(1)&amp;">'), "凭据按属性转义后盖进去，插进去的只是数据");
+    assert.ok(!odd.text.includes("<img"), "本机给的内容成不了标签");
     localA.setState({ version: "0.4.0", webHash: v040.manifest.webHash });
 
     const asset = await http(port, "GET", "/assets/index-040.js", { headers: admin });
@@ -257,7 +258,7 @@ try {
     await localB.stop();
   }
 
-  console.log("✓ hub-web-pages：按版本发页面、ETag/304、CSP、凭据只盖合形状的、导入与上传的闸、开发版缺页面、升级下载、下载失败与 fetch-web、同版本号自编译、心跳同步、list-web 与下载地址设置");
+  console.log("✓ hub-web-pages：按版本发页面、ETag/304、CSP、凭据转义后盖进去、导入与上传的闸、开发版缺页面、升级下载、下载失败与 fetch-web、同版本号自编译、心跳同步、list-web 与下载地址设置");
 } finally {
   for (const server of servers) server.close();
   await hub?.stop();

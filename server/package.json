@@ -304,7 +304,7 @@
     "test:hub-tunnel": "tsx scripts/test-hub-tunnel.ts",
     "//test:hub-web-store": "Hub 的前端产物仓库（docs/hub.md 5.2、5.3、5.5）：包打包解包往返；签名验不过、没签名、被改过、多文件、越界路径、链接成员一律拒；8 个进程并发导入、摆着残留目录，发布后一次都没读不到；先当开发版后验签的来源合并；自编译沿用官方版本号下载一次判 mismatch、失败一分钟不重试、发布地址放错包按失败算；自编译 30 天清理；随 Hub 安装的前端对不上身份不收。",
     "test:hub-web-store": "tsx scripts/test-hub-web-store.ts",
-    "//test:hub-web-pages": "Hub 发页面与前端版本对齐（docs/hub.md 3.4、5.2–5.5）：真 Hub + 假本机。按本机报的版本发、no-cache+ETag/304、CSP 只放内联脚本 hash、凭据从本机文档抬下来且只盖合形状的、本机脚本不到浏览器；import-web 收签名拒未签名和被改过的、/api/hub/web-builds 只认管理员个人密钥；开发版缺页面管理员与成员各看各的话；升级下载先准备后发只下一次；下载失败给离线命令、fetch-web 补上；同版本号自编译判出不同、另一进程导入后心跳告诉本机；list-web、下载地址设置。",
+    "//test:hub-web-pages": "Hub 发页面与前端版本对齐（docs/hub.md 3.4、5.2–5.5）：真 Hub + 假本机。按本机报的版本发、no-cache+ETag/304、CSP 只放内联脚本 hash、凭据从本机文档抬下来、转义后盖进去、本机脚本不到浏览器；import-web 收签名拒未签名和被改过的、/api/hub/web-builds 只认管理员个人密钥；开发版缺页面管理员与成员各看各的话；升级下载先准备后发只下一次；下载失败给离线命令、fetch-web 补上；同版本号自编译判出不同、另一进程导入后心跳告诉本机；list-web、下载地址设置。",
     "test:hub-web-pages": "tsx scripts/test-hub-web-pages.ts",
     "//test:web-build-identity": "前端产物的身份（docs/hub.md 5.1）：同样的产物同一个指纹、改任意一个文件指纹就变、与原型 webHashOf 同算法；本机读 web/build-manifest.json、盖 index.html 的 meta、每个接口响应头带指纹；真服务 /api/health 的 instance 段带 version、webHash。",
     "test:web-build-identity": "tsx scripts/test-web-build-identity.ts",
