@@ -12,11 +12,14 @@ import { CODE_DIR } from "../data-root.js";
 import { releasePublicKey } from "./release-key.js";
 import type { WebStore } from "./web-store.js";
 
-/** 收 Hub 自己那份前端，回它的指纹。没有（源码检出没构建过）、对不上（正在重新构建）都回 null，并说一声。 */
-export async function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "web")): Promise<string | null> {
+/**
+ * 收 Hub 自己那份前端，回它的指纹。没有（源码检出没构建过）、对不上（正在重新构建）、仓库锁一直被占着都回
+ * null，并说一声（`quiet`：后台重试时不再每次都说）。
+ */
+export async function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "web"), options: { quiet?: boolean } = {}): Promise<string | null> {
   const manifestFile = join(webRoot, WEB_BUILD_MANIFEST_FILE);
   if (!existsSync(manifestFile) || !existsSync(join(webRoot, "dist", "index.html"))) {
-    console.warn("[navi] Hub：安装目录里没有构建好的前端（web/dist + web/build-manifest.json），没登录的人会看到一页说明");
+    if (!options.quiet) console.warn("[navi] Hub：安装目录里没有构建好的前端（web/dist + web/build-manifest.json），没登录的人会看到一页说明");
     return null;
   }
   try {
@@ -26,7 +29,7 @@ export async function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "
     if (!outcome.already) console.log(`[navi] Hub：收进了自带的前端 ${manifest.version}（${manifest.webHash.slice(0, 12)}）`);
     return outcome.build.webHash;
   } catch (error) {
-    console.warn(`[navi] Hub：自带的前端没收进来：${(error as Error).message}`);
+    if (!options.quiet) console.warn(`[navi] Hub：自带的前端没收进来：${(error as Error).message}`);
     return null;
   }
 }

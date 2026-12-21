@@ -38,6 +38,8 @@ const PING_TIMEOUT_MS = 10_000;
 const SUSPECT_AFTER_MS = 5_000;
 const PROBE_TIMEOUT_MS = 3_000;
 const REVALIDATE_MS = 2_000;
+/** 状态通知的「号 → 内容」最多留这么多条（最近的）。查不到的号只当「知道号、不知道内容」，照样重发。 */
+const STATUS_SENT_KEPT = 16;
 
 export type TunnelEntry = TunnelTarget & {
   id: string;
@@ -49,8 +51,8 @@ export type TunnelEntry = TunnelTarget & {
   connectedAt: number;
   lastAck: number;
   /**
-   * 「Hub 上有没有你这份前端」的通知进度（syncWebStatus）。`sent`：发出过、本机还没报过采用了更新的那几条
-   * （号 → 内容）；`acked`：本机报来的、它此刻采用的那一条的内容和号。
+   * 「Hub 上有没有你这份前端」的通知进度（syncWebStatus）。`sent`：最近发出过的几条（号 → 内容）；`acked` /
+   * `ackedSeq`：本机报来的、它采用的最新一条的号和内容（内容查不到时是 null）。
    */
   status: { seq: number; sent: Map<number, string>; inflight: Set<number>; acked: string | null; ackedSeq: number };
   /** 身份问答的先后（refreshIdentity）：发出时取号，只认比已采用的更新的应答。 */
@@ -327,22 +329,25 @@ export class TunnelRegistry {
 
   /**
    * 把「Hub 上有没有你这份前端」连同它说的是哪一份（版本、指纹）告诉本机（5.5），本机设置页那一行据此改字。
-   * 去重按**本机报来的、它此刻采用的状态**：换了一份前端、有没有却没变（两份 Hub 都有）也要说。
+   * 换了一份前端、有没有却没变（两份 Hub 都有）也要说。
    *
    * 顺序由本机守（协议见 shared/src/hub.ts HubWebStatus）：每条带这条会话里的发出序号，本机只采用更大的，
-   * 并在应答里报它此刻采用的是第几号。Hub 不拿「哪一次请求回了 2xx」当对方的状态 —— 本机处理完成的先后
-   * 可以和发出先后不同，Hub 超时放弃的一条本机也可能照样处理完。本机报的号只增不减，所以取见过的最大值
-   * 就是对方此刻的状态；对不上（没报、失败、报的还是旧的）就在心跳时再发一条更新的。
+   * 并在应答里报它此刻采用的是第几号。Hub 这一头据此只认一件事 —— **本机采用了第 `ackedSeq` 号**。这句话
+   * 只在 Hub 之后没再发过更大的号时才等于「本机此刻停在那一条上」：发过而没等到下文（失败、超时、回执丢了）
+   * 的那几条，本机可能已经采用了，Hub 说不准。所以只有「最后发出的就是本机报回已采用的那一号、内容也正是现在
+   * 要说的」才不发；别的情况都用一个新号把现在的状态重申一遍，直到本机报回采用了它。
    */
   async syncWebStatus(entry: TunnelEntry): Promise<void> {
     const progress = entry.status;
     const webOnHub = this.options.hasWeb(entry.webHash);
     const key = JSON.stringify([webOnHub, entry.version, entry.webHash]);
-    if (progress.acked === key) return;
-    // 最近发出的那一条就是这个状态、还在路上：等它的应答，不重复发。
+    if (progress.ackedSeq === progress.seq && progress.acked === key) return;
+    // 最后发出的那一条就是这个状态、还在路上：等它的下文，不重复发。
     if (progress.inflight.has(progress.seq) && progress.sent.get(progress.seq) === key) return;
     const seq = ++progress.seq;
     progress.sent.set(seq, key);
+    // Map 按插入先后排，也就是按号排：挤掉最旧的。
+    if (progress.sent.size > STATUS_SENT_KEPT) progress.sent.delete(progress.sent.keys().next().value!);
     progress.inflight.add(seq);
     const status: HubWebStatus = { seq, webOnHub, version: entry.version, webHash: entry.webHash, account: entry.account };
     try {
@@ -351,9 +356,10 @@ export class TunnelRegistry {
       });
       if (reply.status < 200 || reply.status >= 300) return;
       const { appliedSeq } = JSON.parse(reply.body.toString("utf8")) as Partial<HubWebStatusAck>;
-      if (!Number.isInteger(appliedSeq) || appliedSeq! <= progress.ackedSeq || !progress.sent.has(appliedSeq!)) return;
-      progress.acked = progress.sent.get(appliedSeq!)!;
+      // 本机报的号只增不减，取见过的最大值；比 Hub 发过的还大是对端乱报，不认。
+      if (!Number.isInteger(appliedSeq) || appliedSeq! <= progress.ackedSeq || appliedSeq! > progress.seq) return;
       progress.ackedSeq = appliedSeq!;
+      progress.acked = progress.sent.get(appliedSeq!) ?? null;
       for (const old of progress.sent.keys()) if (old < appliedSeq!) progress.sent.delete(old);
     } catch {
       // 心跳时再比。

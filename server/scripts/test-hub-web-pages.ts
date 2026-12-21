@@ -10,7 +10,8 @@
 //   · 下载失败：如实说，给出离线导入的命令；`navi hub fetch-web --from` 补上之后，服务不重启就发；
 //   · 自编译却沿用官方版本号：判出内容不一样；命令行（另一个进程）导入后，心跳把「Hub 上有了」告诉本机；
 //   · 状态通知按本机收下的完整状态记：换了一份、「有没有」没变也要说，本机回 500 就心跳重试；几条同时在路上、
-//     本机处理完成的先后和发出先后不同时，本机按序号只采用更新的，停在最新的那条上；
+//     本机处理完成的先后和发出先后不同时，本机按序号只采用更新的，停在最新的那条上；本机采用了、回执丢了，
+//     之后状态回到 Hub 上次确认过的那条，Hub 也用新号重申；
 //   · `/constructor` 这类对象继承来的名字不当成产物里的文件；
 //   · `navi hub list-web`、`navi hub set web-download-base`、`/api/hub/settings`。
 //
@@ -66,6 +67,7 @@ try {
   const dev = fixture("dev", "0.5.0-dev+abc", "dev");
   const custom = fixture("custom", "0.4.1", "custom-041");
   const dev2 = fixture("dev2", "0.5.0-dev+def", "dev2");
+  const dev3 = fixture("dev3", "0.5.0-dev+ghi", "dev3");
 
   // ── 匿名：Hub 自带的那份（源码检出没构建过就是一页说明），不碰任何本机 ─────────────────────
   {
@@ -190,6 +192,24 @@ try {
     localB.setState({ version: dev2.manifest.version, webHash: dev2.manifest.webHash });
     assert.equal((await http(port, "GET", "/api/health", { headers: member })).json().hubStatus.webOnHub, true, "本机停在「有了」");
     assert.match((await http(port, "GET", "/", { headers: member })).text, /<title>Navi dev2<\/title>/);
+  }
+
+  // ── 回执丢了：本机采用了更新的一条、Hub 不知道；状态回到 Hub 上次确认过的那条也要重申 ─────────────
+  {
+    // 李四先确认停在「Hub 上有 dev2」。换成 dev3（Hub 没有）：本机采用「没有」，回执丢了。马上换回 dev2：
+    // 现在要说的和 Hub 上次确认过的一样，可本机此刻停在「没有 dev3」上 —— Hub 得用新号再说一遍。
+    const mark = localB.events.length;
+    const fresh = (e: any) => localB.events.indexOf(e) >= mark;
+    localB.setState({ version: dev3.manifest.version, webHash: dev3.manifest.webHash, statusDropAck: true });
+    const dropped = await localB.waitFor((e) => fresh(e) && e.ev === "status-ack-dropped" && e.body.webHash === dev3.manifest.webHash,
+      25_000, "「Hub 上没有 dev3」那条本机采用了、回执丢了");
+    assert.equal(dropped.body.webOnHub, false);
+    assert.equal(dropped.appliedSeq, dropped.body.seq, "本机确实采用了它");
+    localB.setState({ version: dev2.manifest.version, webHash: dev2.manifest.webHash });
+    const reaffirmed = await localB.waitFor((e) => fresh(e) && e.ev === "status" && e.body.webHash === dev2.manifest.webHash && e.body.seq > dropped.body.seq,
+      25_000, "状态回到 Hub 上次确认过的那条：Hub 用新号重申");
+    assert.equal(reaffirmed.body.webOnHub, true);
+    assert.equal((await http(port, "GET", "/api/health", { headers: member })).json().hubStatus.webHash, dev2.manifest.webHash, "本机停在「有 dev2」");
   }
 
   // ── Hub 设置：下载地址 ──────────────────────────────────────────────────────────

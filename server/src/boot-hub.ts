@@ -21,6 +21,8 @@ import { mountHubSpa } from "./hub/web-pages.js";
 import { mountHubWebRoutes } from "./hub/web-routes.js";
 import { WebStore, hubWebStoreDir } from "./hub/web-store.js";
 
+/** 自带前端没收进来时多久再试一次。 */
+const BUNDLED_RETRY_MS = 30_000;
 /** 自编译产物多久清一次（判据本身在 web-store.ts prune）。 */
 const PRUNE_EVERY_MS = 6 * 60 * 60_000;
 
@@ -29,7 +31,18 @@ export async function bootHub(): Promise<AssembledServer> {
   // init 必定写了它（hub/init.ts）。没有就验不了任何一次握手签名，起来也没用。
   if (!hubPublicUrl) throw new Error("这台 Hub 的库里没有公网地址（hubPublicUrl）：重跑 navi hub init --public-url https://<域名>");
   const store = new WebStore(hubWebStoreDir());
-  const bundledHash = await seedBundledWeb(store);
+  let bundledHash = await seedBundledWeb(store);
+  // 没收进来不固定成「没有」：仓库锁一直被占着、正在重新构建、还没构建，过一会儿都可能好了。收到就用，
+  // 没登录的人那一页随之换成登录页，不用重启。
+  if (!bundledHash) {
+    const retry = setInterval(() => void seedBundledWeb(store, undefined, { quiet: true }).then((hash) => {
+      if (!hash || bundledHash) return;
+      bundledHash = hash;
+      clearInterval(retry);
+      console.log(`[navi] Hub：自带的前端收进来了（${hash.slice(0, 12)}）`);
+    }), BUNDLED_RETRY_MS);
+    retry.unref();
+  }
   const registry = new TunnelRegistry({
     publicHost: new URL(hubPublicUrl).host,
     hasWeb: (webHash) => store.has(webHash),
