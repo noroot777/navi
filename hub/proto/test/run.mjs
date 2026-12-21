@@ -18,7 +18,9 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB_DIR = join(HERE, "..", "..");
-const IMAGE = "navi-hub-proto";
+// 本轮用的镜像按 docker build 返回的 image id 引用,不按公共 tag:两轮并行时,别的检出后构建的
+// 镜像会抢走 tag,按 tag 起容器就可能混用两份源码。
+let IMAGE = "";
 const RUN = randomBytes(3).toString("hex");
 const LABEL = `navi-hub-proto.run=${RUN}`;
 const N = (role) => `nhp-${RUN}-${role}`;
@@ -141,8 +143,13 @@ async function disruption(label, { start, end, holdMs = 0 }) {
 async function main() {
   say(`# Hub 原型 Linux 验证 ${new Date().toISOString()}(本轮编号 ${RUN})`);
   say(`docker 服务端:${sh("docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'")}`);
-  sh(`docker build -q --build-arg APT_MIRROR=${process.env.APT_MIRROR ?? ""} -f ${join(HERE, "Dockerfile")} -t ${IMAGE} ${HUB_DIR}`, { timeout: 600_000 });
+  IMAGE = sh(`docker build -q --build-arg APT_MIRROR=${process.env.APT_MIRROR ?? ""} -f ${join(HERE, "Dockerfile")} -t navi-hub-proto ${HUB_DIR}`, { timeout: 600_000 }).split("\n").at(-1);
+  if (!/^sha256:[0-9a-f]{64}$/.test(IMAGE)) throw new Error(`docker build 没给出 image id:${IMAGE}`);
   say(`镜像:${sh(`docker run --rm ${IMAGE} sh -c 'node -v; nginx -v 2>&1; . /etc/os-release; echo $PRETTY_NAME; uname -m'`).split("\n").join(" · ")}`);
+  say("\n## 产物仓库(单机,Linux 上):缓存、并发导入、来源合并");
+  const store = spawnSync("docker", ["run", "--rm", "--label", LABEL, IMAGE, "node", "test/store-check.mjs"], { encoding: "utf8" });
+  for (const l of store.stdout.trim().split("\n")) if (!l.startsWith("结果")) say(l.replace(/^## /, "  · "));
+  if (store.status !== 0) fail(`产物仓库检查不过(退出码 ${store.status})${store.stderr ? `:${store.stderr.trim()}` : ""}`);
   createNetwork();
   sh(`docker run -d --label ${LABEL} --name ${N("release")} --network ${NET} --ip ${ip(5)} --network-alias release ${IMAGE} node test/static.mjs /fixtures/release 8080`);
   sh(`docker run -d --label ${LABEL} --name ${N("hub")} --network ${NET} --ip ${ip(2)} --network-alias hub.test ` +

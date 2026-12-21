@@ -87,7 +87,7 @@ if (cmd === "add-user") {
 }
 if (cmd === "import-web") {
   const meta = web.importBundle(args[0], { allowUnsigned: args.includes("--allow-unsigned") });
-  console.log(JSON.stringify({ imported: meta.version, webHash: meta.webHash, signed: meta.signed, already: !!meta.already }));
+  console.log(JSON.stringify({ imported: meta.claim.version, webHash: meta.webHash, signed: meta.claim.signed, already: !!meta.already, claims: meta.claims.length }));
   process.exit(0);
 }
 if (cmd === "list-web") {
@@ -242,13 +242,13 @@ async function route(req, res) {
   t?.suspect();
   if (path.startsWith("/assets/")) {
     const rel = path.slice(1);
-    if (web.sendAsset(res, t?.webHash ?? "", rel)) return;
+    if (web.sendAsset(req, res, t?.webHash ?? "", rel)) return;
     return json(res, 404, { error: "no such asset" });
   }
   if (!user) return html(res, 200, loginPage());
   if (!t) return html(res, 503, messagePage("你的 Navi 不在线", `${esc(lastSeenText(user.id))}。在自己电脑上打开 Navi,它会自动连回来。`, { refresh: 10 }));
   const build = web.resolve(t);
-  if (build) return web.send(res, build.webHash, "index.html");
+  if (build) return web.send(req, res, build.webHash, "index.html");
   return missingBuild(res, t);
 }
 

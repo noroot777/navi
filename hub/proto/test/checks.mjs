@@ -43,7 +43,10 @@ const steps = {
     report("页面按本机版本发(0.3.11)", page.status === 200 && title(html) === "Navi 0.3.11", { status: page.status, title: title(html), hdr: page.headers.get("x-navi-web-version") });
     const asset = /src="([^"]+)"/.exec(html)?.[1];
     const a = await get(cookie, asset);
-    report("页面引用的脚本由 Hub 发", a.status === 200 && a.headers.get("cache-control")?.includes("immutable"), { asset, status: a.status });
+    const etag = a.headers.get("etag");
+    report("页面引用的脚本由 Hub 发,不永久缓存、带内容 ETag", a.status === 200 && a.headers.get("cache-control") === "no-cache" && /^"[0-9a-f]{64}"$/.test(etag ?? ""), { asset, status: a.status, cache: a.headers.get("cache-control") });
+    const again = await get(cookie, asset, { headers: { "if-none-match": etag } });
+    report("内容没变时浏览器核对一次拿 304", again.status === 304, again.status);
 
     const body = randomBytes(20 * 1024 * 1024);
     const t = now();
