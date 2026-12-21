@@ -10,19 +10,21 @@
 //  · 睡眠：每 2 秒看一次墙钟，一次跳过 10 秒以上就是刚睡醒，立刻用 3 秒超时探一次。要用墙钟：Linux 和 macOS 的
 //    单调时钟在挂起期间都不走，靠定时器迟到判断不出来。
 //  · Upgrade 被中间层吃掉（Hub 回 426 或别的非 401）就退到 WebSocket，之后在这个进程里对这台 Hub 一直用它。
+//  · 代理和证书（第 9 节 Windows 那一项）：每次拨号前现问该不该走代理、走哪个，信系统证书库，见 hub/outbound.ts。
 //
 // 收回：解绑、关掉开关、换绑时 `sync()` 把当前会话关掉并从 live 里拿掉，身份闸随即拒掉在途和新到的请求。
 // 收紧某一项开关也一样（`sync({ revoke })`）：身份闸只在请求进来那一刻核对开关，已经放进来的长流（事件流、
 // 终端输出）不会因为开关变了自己停，所以收紧就换一条新会话，旧会话上所有在途的请求随它结束，重连后照新开关核对。
 // 只有自用的 Navi 能经 Hub 访问（routes.ts）：实例是多人模式时一律不连。
 import http2, { type Http2Server, type Http2ServerRequest, type Http2Session } from "node:http2";
-import { networkInterfaces } from "node:os";
 import { getRequestListener } from "@hono/node-server";
-import { isHubReportedVersion, type HubLocalHealth, type HubTunnelAccount, type HubTunnelState, type HubWebStatus } from "@navi/shared/hub";
+import { isHubReportedVersion, type HubLocalHealth, type HubNetFailureKind, type HubTunnelAccount, type HubTunnelState, type HubWebStatus } from "@navi/shared/hub";
 import { isWebHash } from "@navi/shared/web-identity";
 import { isMultiUser } from "../auth/mode.js";
 import { localIdentity, signWithLocalKey } from "../handoff-identity.js";
+import { describeHubNetError, hubNetFailure } from "../hub/outbound.js";
 import { dialHubTunnel, serveTunnel, TunnelDialError, type TunnelTransport } from "../hub/tunnel-dial.js";
+import { networkSignature } from "../network-signature.js";
 import { currentWebBuild } from "../web-build.js";
 import { bindHubPrincipal, markSessionLive, retireSession } from "./principal.js";
 import { hubBinding, hubBindingCached, hubLifecycle, UNCHANGED, updateHubBinding, type HubLocalBinding } from "./state.js";
@@ -44,6 +46,7 @@ export type TunnelStatus = {
   transport: TunnelTransport | null;
   since: string | null;
   lastError: string | null;
+  errorKind: HubNetFailureKind | null;
   attempt: number;
   nextRetryAt: string | null;
   lastDisconnect: { at: string; why: string } | null;
@@ -58,23 +61,9 @@ export function reportedWebIdentity(): { version: string; webHash: string } {
   };
 }
 
-const networkSignature = (): string => JSON.stringify(Object.values(networkInterfaces()).flat()
-  .filter((nic) => nic && !nic.internal).map((nic) => nic!.address).sort());
-
-/** 证书问题和连不上分开说（9 节单列的 Windows 那一项：会解密 TLS 的公司代理，要写清是「证书不受信」）。 */
-const CERT_CODES = new Set([
-  "SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-  "UNABLE_TO_GET_ISSUER_CERT", "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "CERT_UNTRUSTED", "ERR_TLS_CERT_ALTNAME_INVALID", "CERT_SIGNATURE_FAILURE",
-]);
-
 function describeDialError(error: unknown): string {
-  const code = error instanceof TunnelDialError ? error.code : (error as NodeJS.ErrnoException)?.code;
-  const message = (error as Error)?.message ?? String(error);
-  if (code && CERT_CODES.has(code)) return `证书不受信（${code}）：${message}`;
-  if (code === "ECONNREFUSED") return `连不上 Hub（对方拒绝连接）：${message}`;
-  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return `Hub 的域名解析不出来：${message}`;
-  if (error instanceof TunnelDialError && error.refused) return `Hub 拒绝了这台机器：${message}`;
-  return message;
+  if (error instanceof TunnelDialError && error.refused) return `Hub 拒绝了这台机器：${error.message}`;
+  return describeHubNetError(error);
 }
 
 /**
@@ -103,7 +92,7 @@ class HubConnector {
   private wake: (() => void) | null = null;
   /** 中间层不放行 Upgrade 的 Hub：这个进程里对它一直用 WebSocket。 */
   private readonly preferWs = new Set<string>();
-  private status: TunnelStatus = { state: "off", transport: null, since: null, lastError: null, attempt: 0, nextRetryAt: null, lastDisconnect: null };
+  private status: TunnelStatus = { state: "off", transport: null, since: null, lastError: null, errorKind: null, attempt: 0, nextRetryAt: null, lastDisconnect: null };
   /** 「Hub 上有没有你这份前端」：本机只采用当前会话上序号更大的那一条（shared/src/hub.ts HubWebStatus）。 */
   private web: { session: Http2Session; seq: number; status: HubWebStatus | null; lifecycle: number } | null = null;
 
@@ -186,7 +175,7 @@ class HubConnector {
         }
         refused = dial?.refused ?? false;
         const message = describeDialError(error);
-        this.status = { ...this.status, state: refused ? "refused" : "error", since: null, lastError: message };
+        this.status = { ...this.status, state: refused ? "refused" : "error", since: null, lastError: message, errorKind: refused ? "network" : hubNetFailure(error) };
         if (attempt === 0) console.warn(`[navi] Hub 隧道连不上：${message}`);
         attempt++;
       }
@@ -239,7 +228,7 @@ class HubConnector {
     this.current = session;
     this.web = { session, seq: 0, status: null, lifecycle };
     if (tunnel.account) void this.noteAccount(tunnel.account, lifecycle);
-    this.status = { ...this.status, state: "connected", transport, since: new Date().toISOString(), lastError: null, attempt: 0, nextRetryAt: null };
+    this.status = { ...this.status, state: "connected", transport, since: new Date().toISOString(), lastError: null, errorKind: null, attempt: 0, nextRetryAt: null };
     console.log(`[navi] Hub 隧道连上了（${transport}，Hub 账号 ${account.name}）`);
 
     return new Promise<string>((resolve) => {
@@ -335,8 +324,8 @@ class HubConnector {
 
   health(binding: HubLocalBinding | null = hubBindingCached()): HubLocalHealth | null {
     if (!binding) return null;
-    const { state, transport, since, lastError } = this.status;
-    return { url: binding.hubUrl, state, transport, since, lastError, webOnHub: this.webOnHub() };
+    const { state, transport, since, lastError, errorKind } = this.status;
+    return { url: binding.hubUrl, state, transport, since, lastError, errorKind, webOnHub: this.webOnHub() };
   }
 }
 

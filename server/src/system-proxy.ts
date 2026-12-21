@@ -41,6 +41,11 @@ export type SystemProxySettings = {
   /** 读到了但 navi 不支持、因而没有生效的设置 */
   unsupported: string[];
   /**
+   * Windows 开着 PAC 或「自动检测设置」：转发路径上判不了，但给得出具体地址的调用方（Hub 连接器）可以逐个地址问系统
+   * （windowsProxyForUrl），见 proxy-route.ts `proxyRouteFor`。
+   */
+  autoConfig?: true;
+  /**
    * 整份配置没读到（第一次读就失败）：不知道系统要走哪个代理，也不知道绕过列表，
    * 远端请求一律拒绝而不是直连 —— 系统代理可能正开着，直连就是绕过它。
    */
@@ -198,13 +203,39 @@ export function parseWindowsProxy(values: WindowsInternetSettings): SystemProxyS
   if (pac) settings.unsupported.push(`PAC 自动配置（${describeUrl(pac)}）`);
   const flags = Buffer.from(text(values.DefaultConnectionSettings), "base64")[8];
   if (flags !== undefined && (flags & 0x08) !== 0) settings.unsupported.push("自动检测设置（WPAD）");
+  if (pac || (flags !== undefined && (flags & 0x08) !== 0)) settings.autoConfig = true;
   return settings;
+}
+
+const windowsPowerShell = () => (process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe");
+
+// .NET Framework 的 GetSystemWebProxy 和 WinINET 是同一套判法：先自动检测（WPAD）、再 PAC 脚本、最后手动代理和绕过列表。
+// 直连时 GetProxy 回地址本身。输出同上包一层 base64，空串 = 直连。
+const windowsProxyForUrlScript = (url: string) => [
+  "$ErrorActionPreference = 'Stop'",
+  `$u = [Uri]'${url.replace(/'/g, "''")}'`,
+  "$p = [System.Net.WebRequest]::GetSystemWebProxy()",
+  "$r = if ($p.IsBypassed($u)) { $null } else { $p.GetProxy($u) }",
+  "$out = if ($r -and $r.AbsoluteUri -ne $u.AbsoluteUri) { $r.GetLeftPart([UriPartial]::Authority) } else { '' }",
+  "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out))",
+].join("\n");
+
+/**
+ * Windows 上这一个地址该走哪个代理（PAC、自动检测、手动代理一并算），回 `http://主机:端口`，直连回 null。只有开着
+ * 自动配置（`autoConfig`）时才值得问：每问一次起一个 PowerShell，调用方自己缓存。
+ */
+export async function windowsProxyForUrl(url: string): Promise<string | null> {
+  const { stdout } = await execFileText(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(windowsProxyForUrlScript(url))],
+    { timeout: WINDOWS_READ_TIMEOUT_MS });
+  const proxy = Buffer.from(stdout.trim(), "base64").toString("utf8").trim();
+  if (!proxy) return null;
+  if (!/^https?:\/\/[^/]+$/i.test(proxy)) throw Object.assign(new Error("bad output"), { code: `系统给的代理地址看不懂（${proxy.slice(0, 80)}）` });
+  return proxy;
 }
 
 /** 读 WinINET 代理设置。key 只给 Windows 上的回归测试换成临时键用 */
 export async function readWindowsProxy(key = WINDOWS_PROXY_KEY): Promise<SystemProxySettings> {
-  const exe = process.env.SystemRoot ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
-  const { stdout } = await execFileText(exe, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(windowsProxyScript(key))],
+  const { stdout } = await execFileText(windowsPowerShell(), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(windowsProxyScript(key))],
     { timeout: readTimeoutMs() });
   return parseWindowsProxy(decodeWindowsProxyOutput(stdout));
 }

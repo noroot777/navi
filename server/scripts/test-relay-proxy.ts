@@ -181,6 +181,8 @@ try {
     DefaultConnectionSettings: Buffer.from("460000000A0000000D000000", "hex").toString("base64") });
   assert.equal(winDisabled.http, null, "ProxyEnable=0 时 ProxyServer 只是残留");
   assert.deepEqual(winDisabled.unsupported, ["PAC 自动配置（http://pac.corp/a.pac）", "自动检测设置（WPAD）"]);
+  assert.equal(winDisabled.autoConfig, true, "开着 PAC / 自动检测：给得出具体地址的调用方（Hub 连接器）交给系统算");
+  assert.equal(win.autoConfig, undefined, "只有手动代理时不问系统");
   assert.deepEqual(parseWindowsProxy({ ProxyEnable: 1, ProxyServer: "socks=s:1080" }).unsupported, ["SOCKS 代理"]);
   assert.equal(parseWindowsProxy({ ProxyEnable: "1", ProxyServer: "p:1" }).http, "http://p:1", "ProxyEnable 存成 REG_SZ 也认");
   // 读取脚本的输出：JSON 包一层 UTF-8 base64，非 ASCII 值原样到达匹配器

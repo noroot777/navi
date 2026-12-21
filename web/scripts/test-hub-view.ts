@@ -77,7 +77,7 @@ assert.equal(imageSrcAllowed("file:///Users/a/shot.png", { viaHub: false, base }
 const now = Date.parse("2026-12-22T10:00:00Z");
 const view = (patch: { enabled?: boolean; tunnel?: Partial<HubConnectionView["tunnel"]>; web?: Partial<HubConnectionView["web"]> }) => ({
   enabled: patch.enabled ?? true,
-  tunnel: { state: "connected", transport: "upgrade", since: "2026-12-22T09:57:00Z", lastError: null, attempt: 0, nextRetryAt: null, lastDisconnect: null, ...patch.tunnel },
+  tunnel: { state: "connected", transport: "upgrade", since: "2026-12-22T09:57:00Z", lastError: null, errorKind: null, attempt: 0, nextRetryAt: null, lastDisconnect: null, ...patch.tunnel },
   web: { version: "dev+abc1234", webHash: "f".repeat(64), webOnHub: true, exportName: null, importCommand: null, ...patch.web },
 }) as Pick<HubConnectionView, "enabled" | "tunnel" | "web">;
 
@@ -93,8 +93,14 @@ summary = tunnelSummary(view({ tunnel: { state: "connecting", attempt: 0, lastDi
 assert.deepEqual([summary.text, summary.detail], ["正在连接", ["上次断开：心跳超时"]]);
 summary = tunnelSummary(view({ tunnel: { state: "refused", lastError: "这台机器没有绑定到任何启用中的账号" } }), now);
 assert.deepEqual([summary.tone, summary.text, summary.detail], ["red", "被 Hub 拒绝", ["这台机器没有绑定到任何启用中的账号"]]);
-summary = tunnelSummary(view({ tunnel: { state: "error", lastError: "证书不受信（SELF_SIGNED_CERT_IN_CHAIN）" } }), now);
-assert.deepEqual([summary.text, summary.detail], ["连不上", ["证书不受信（SELF_SIGNED_CERT_IN_CHAIN）"]]);
+summary = tunnelSummary(view({ tunnel: { state: "error", lastError: "证书不受信（SELF_SIGNED_CERT_IN_CHAIN）", errorKind: "cert" } }), now);
+assert.deepEqual([summary.tone, summary.text, summary.detail], ["red", "证书不受信", ["证书不受信（SELF_SIGNED_CERT_IN_CHAIN）"]], "证书问题标题就说证书不受信，不笼统说连不上");
+summary = tunnelSummary(view({ tunnel: { state: "error", lastError: "代理 http://proxy.corp:8080 要求认证", errorKind: "proxy" } }), now);
+assert.equal(summary.text, "代理不通");
+summary = tunnelSummary(view({ tunnel: { state: "error", lastError: "连不上 Hub（对方拒绝连接）", errorKind: "network" } }), now);
+assert.equal(summary.text, "连不上");
+summary = tunnelSummary(view({ tunnel: { state: "connecting", attempt: 4, nextRetryAt: null, lastError: "证书不受信（UNABLE_TO_GET_ISSUER_CERT_LOCALLY）", errorKind: "cert" } }), now);
+assert.deepEqual([summary.tone, summary.text], ["red", "证书不受信（正在重试，第 4 次）"], "重拨的那几秒里标题也不退回「正在连接」");
 summary = tunnelSummary(view({ enabled: false, tunnel: { state: "off" } }), now);
 assert.deepEqual([summary.text, summary.detail], ["已断开", []], "关掉了：开关那一行已经说了，这里不再重复");
 summary = tunnelSummary(view({ tunnel: { transport: "ws", since: "2026-12-20T09:00:00Z" } }), now);

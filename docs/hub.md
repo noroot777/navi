@@ -626,8 +626,15 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 ### 本机客户端的 Windows 行为（单列，第一期必须过）
 
 - 桌面版默认 `NAVI_LOCAL_ONLY` 下能绑定、能连上。
-- **系统代理**：Node 不读 Windows 的系统代理。桌面壳（Tauri）读出系统代理（WinINET 设置或 PAC 的结果）后用环境变量传进去，连接器支持 HTTP CONNECT 代理。走 CONNECT 后，升级请求在 TLS 里面，代理看不到。
+- **系统代理**：Node 不读 Windows 的系统代理，所以要有人替它读。连接器支持 HTTP CONNECT 代理。走 CONNECT 后，升级请求在 TLS 里面，代理看不到。
+  - **实现时改了谁来读（第 14 节第 10 条）**：原定由桌面壳读出系统代理、用环境变量传进 server。这条有漏洞：环境变量在 server 起来的那一刻就定死了，而 server 和壳解绑、一跑好几天（关窗、退壳都不停它），笔记本从公司（走代理）带回家（直连）后，它还拿着公司的代理去拨，要等重启才好；环境变量又是整体优先（`proxy-route.ts`），一旦传进去，server 自己的系统代理读取也被它盖掉。所以改成 **server 自己读、每次拨号前现问**：
+    - 判据和 LLM 转发同一套（`proxy-route.ts`）：用户自己设的 `HTTPS_PROXY` / `NO_PROXY` 优先，其次系统代理（`system-proxy.ts`，Windows 读 WinINET 的 `Internet Settings`，15 秒缓存），本机地址一律直连。壳不往 server 的环境里写代理。
+    - **PAC / 自动检测**：开着时交给系统算 Hub 这一个地址（`windowsProxyForUrl`：.NET 的 `GetSystemWebProxy`，和 WinINET 同一套判法——先自动检测、再 PAC 脚本、最后手动代理和绕过列表），结果按「地址 + 配置 + 网卡」缓存一分钟，换了网就重问。问不出来不直连，设置页说清。LLM 转发每一跳地址都不同、不能每次等子进程，仍只认手动代理那一档。
+    - 代理只会基本认证（凭据写在代理地址里）。NTLM、Kerberos 这类集成认证不支持，407 时设置页照这句说。
+    - 出站连接只有一份（`server/src/hub/outbound.ts`）：拨隧道和绑定、解绑、上传前端都从这里拿连接，不会出现「绑得上、隧道连不上」的半通。
 - **会解密 TLS 的公司代理**：要信任系统证书库。Node 有 `--use-system-ca`（22.15+、23.8+）；连接失败时，设置页要写清是「证书不受信」，不能笼统说「连不上」。
+  - 实现：连 Hub 的那几条连接认 Node 自带的根证书（含 `NODE_EXTRA_CA_CERTS`）加系统证书库（`tls.getCACertificates("system")`，效果同 `--use-system-ca`，五分钟重读一次，公司新下发的根证书不用重启），只作用于 Hub，不改 server 别的出站连接的信任范围。
+  - 失败分三类（`HubNetFailureKind`）：`cert` 证书不受信、`proxy` 坏在代理那一跳（连不上代理、要认证、不放行、PAC 问不出来）、`network` 其余。设置页那一行的标题照它写「证书不受信」「代理不通」「连不上」，重拨的那几秒也不退回「正在连接」；小字写经的哪个代理（凭据打码）和怎么办。回归 `test:hub-proxy`。
 - 睡眠唤醒（Modern Standby 下网卡可能一直在线）、换网、休眠后重连，都要在 Windows 真机（192.168.1.187）上实测。网卡变化检测用 `os.networkInterfaces()` 轮询，在 Windows 上也成立。
 - 只有出站连接，不用加防火墙规则。这一点比局域网访问省事。
 
@@ -913,7 +920,7 @@ node local.mjs run
 7. **（已实现，回归 `web` 的 `test:hub-view`、`test:hub-web-pages`）前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
 8. **发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
 9. **手机 app**：「连接到 Hub」。
-10. **Windows 本机行为**：系统代理、系统证书、真机实测（9 节单列那一项）。
+10. **（已实现，回归 `test:hub-proxy`）Windows 本机行为**：系统代理（改成 server 自己读，见第 9 节）、系统证书、真机实测（9 节单列那一项）。
 
 ## 15. 拍板记录（用户 2026-12-21）
 

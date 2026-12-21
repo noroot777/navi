@@ -14,6 +14,9 @@ export function spanLabel(fromIso: string | null, now: number): string | null {
 
 export type TunnelTone = "green" | "amber" | "red" | "neutral";
 
+/** 证书和代理的问题自己好不了，标题直接说是哪一种（docs/hub.md 第 9 节）；别的失败多半是一时的，照常说连不上 / 正在连接。 */
+const FAILURE_HEADLINE: Partial<Record<NonNullable<HubConnectionView["tunnel"]["errorKind"]>, string>> = { cert: "证书不受信", proxy: "代理不通" };
+
 /**
  * 隧道此刻的状态：`text` 是那一行的主句（Hub 上没有这份前端时就写在「已连接」后面，只写这一处），`detail` 是
  * 小字：通道和连了多久、第几次重试、出错原文、上次为什么断。
@@ -39,6 +42,8 @@ export function tunnelSummary(view: Pick<HubConnectionView, "enabled" | "tunnel"
       const attempt = tunnel.attempt > 0 ? `第 ${tunnel.attempt} 次` : "";
       const wait = retry !== null && Number.isFinite(retry) && retry > 0 ? `${retry} 秒后重试` : "";
       const note = [attempt, wait].filter(Boolean).join("，");
+      const failure = tunnel.lastError && tunnel.errorKind ? FAILURE_HEADLINE[tunnel.errorKind] : undefined;
+      if (failure) return { tone: "red", text: `${failure}（正在重试${note ? `，${note}` : ""}）`, detail };
       return { tone: "amber", text: `正在连接${note ? `（${note}）` : ""}`, detail };
     }
     case "refused":
@@ -46,7 +51,7 @@ export function tunnelSummary(view: Pick<HubConnectionView, "enabled" | "tunnel"
       return { tone: "red", text: "被 Hub 拒绝", detail };
     case "error":
       if (tunnel.lastError) detail.push(tunnel.lastError);
-      return { tone: "red", text: "连不上", detail };
+      return { tone: "red", text: (tunnel.errorKind && FAILURE_HEADLINE[tunnel.errorKind]) ?? "连不上", detail };
     default:
       if (lastDrop) detail.push(lastDrop);
       return { tone: "neutral", text: "未连接", detail };

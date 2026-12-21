@@ -134,11 +134,14 @@ async function serveHub(label: string, data: string, port: number, output: strin
   return child;
 }
 
-/** 真 Hub：init → serve → 管理员「张三」和成员「李四」各领一把密钥。 */
-export async function startHub(label: string): Promise<Hub> {
+/**
+ * 真 Hub：init → serve → 管理员「张三」和成员「李四」各领一把密钥。`publicUrl`：Hub 自己配置的公网地址，缺省是它监听的
+ * `http://127.0.0.1:<端口>`；测代理时要一个不是本机地址的（本机地址一律直连、不走代理），由测试里的代理接到这个端口上。
+ */
+export async function startHub(label: string, { publicUrl }: { publicUrl?: string } = {}): Promise<Hub> {
   const data = join(scratch, label);
   const port = await freePort();
-  const url = `http://127.0.0.1:${port}`;
+  const url = publicUrl ?? `http://127.0.0.1:${port}`;
   const init = navi(data, ["hub", "init", "--admin", "张三", "--public-url", url]);
   assert.equal(init.status, 0, init.out);
   const claim = /\/claim\/(\S+)/.exec(init.out)![1]!;
