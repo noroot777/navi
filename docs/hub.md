@@ -176,6 +176,14 @@
   - 这是 Hub 自己在服务端发起的内部请求，不是把本机的页面转给浏览器。浏览器对本机非 `/api` 路径的请求，Hub 一律不转发。
 - **Hub 页面的 CSP。** `web/index.html` 里有 3 段内联脚本。Hub 导入产物时算出它们的 sha256，发页面时把这几个 hash 写进 `script-src`。完整一条是：`default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。
 
+**已实现（第 14 节第 5 条）**：两道闸在 `server/src/hub/forward.ts`（`forwardableRequestHeaders`、`guardResponseHeaders`），分流在 `hub/route-split.ts`，发页面、CSP 和凭据在 `hub/web-pages.ts`，读 meta 的那段在 `shared/src/page-meta.ts`（vite 插件和 Hub 共用）。回归 `test:hub-tunnel`、`test:hub-web-pages`。实现时补定的几处：
+
+- 「转不转」按**这个账号有没有绑本机**判：没绑的 `/api/*` 回 503 `{ hubOffline: true, bound: false }`，说清去哪绑；Hub 自己的接口（`/api/hub/*`、账号）路由没认领的回 404，不转；hub-routes.md 里「经 Hub 不提供」的回 403 并写明原因。
+- 请求那道闸除了上面那几样，还去掉 hop-by-hop 头和本机内部用的几种凭证头（回合凭证、来源任务、方向令牌、宿主令牌、实例和设置令牌，新旧两代名字都去）。真人动作凭据头照转，本机拿它核对。
+- 没登录、或者登录了还没绑本机的人，看到的是 **Hub 自带的那份前端**（随 Hub 安装的 `web/dist`，启动时收进产物仓库、来源记为「随 Hub 安装」），登录页和「绑定本机」在里面。源码检出没构建过前端时，是一页说明怎么构建。
+- PDF 照「一律」加了 `sandbox`。有的浏览器在 sandbox 文档里不渲染内置的 PDF 查看器，那时只能下载；第 7 条前端在真浏览器里核一遍，真不行再定是不是给 PDF 开例外。
+- 借来的凭据不另卡格式，照上面那条按属性转义后盖进去（回归钉了一个带 `<`、`&` 的值）。读 meta 遇到值里有 `>` 会读不出来，那就当没取到，不盖。
+
 ## 4. 隧道
 
 ### 4.1 协议
@@ -210,6 +218,12 @@
 - **退避加网卡变化（本机侧）**：重连间隔从 0.5 秒起翻倍，最长 10 秒，加 ±20% 抖动，免得 Hub 重启后所有本机同一刻涌上来。等待期间网卡地址一变就提前醒来重拨。实测网络切换后的恢复时间从 8.2 秒降到 0.3 秒。正式实现里，桌面版可以换成系统的网络变化通知。
 - **睡眠检测（本机侧）**：每 2 秒看一次墙钟，一次跳过 10 秒以上就判断机器刚睡醒，立刻用 3 秒超时探一次。要用墙钟（`Date.now()`）：Linux 和 macOS 的单调时钟在挂起期间都不走，靠定时器迟到判断不出来。
 - **新的顶掉旧的**：同一个账号新连上来，Hub 关掉旧会话。旧会话多半是网络切换后半死的那条。
+
+**Hub 一侧已实现（第 14 节第 5 条）**：接入、心跳、用前探活、撤销在 `server/src/hub/tunnel-registry.ts`，WebSocket 分帧和 `plainDuplex` 在 `hub/ws-frames.ts`，两个坑照抄了。拨号那一下（签名、升级、交给 HTTP/2 server）在 `hub/tunnel-dial.ts`，给本机连接器（第 6 条）用；重连、退避、网卡和睡眠检测归第 6 条。原型的隧道检查改成了回归 `test:hub-tunnel`（真 Hub + 用正式拨号原语的假本机）。实现时补定的几处：
+
+- 握手成功的 101 应答里带 `x-navi-hub-account`（base64url 的 JSON：`{ userId, name, admin, admins }`），5.5 说的「握手时 Hub 回给本机绑的是哪个账号、是不是管理员、管理员是谁」就是它。
+- 拨号时可以另给签名里写的 Hub 主机名（`hubHost`）。只有拨的地址和公网地址不是同一个时才要，比如经一层透明的中间层；Hub 照旧只认它自己配置的公网主机名。
+- 撤销：网页解绑、命令行解绑（另一个进程）、停用账号、换绑，回归里都钉了「已连着的隧道当场失效、再拨被拒」。同一进程里的撤销直接断，别的进程的靠每 2 秒那次复核。
 
 ### 4.3 原型实测（Linux 容器：Debian 12、nginx 1.22.1、Node 22.24.0、arm64）
 
@@ -385,6 +399,18 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - `/api/health` 的 `hub` 段加 `webOnHub: true | false`，诊断能读到。
 - 官方版本不走这个按钮：Hub 自己去发布地址拉；拉不到时提示页照 5.3 给命令。
 
+**Hub 一侧已实现（第 14 节第 5 条）**：产物包格式在 `server/src/hub/web-bundle.ts`（tar.gz 自己写的，`hub/tar.ts`，不收链接成员），仓库在 `hub/web-store.ts`（数据目录下的 `hub-web/`），下载在 `hub/web-fetch.ts`，上传接口和 Hub 设置在 `hub/web-routes.ts`，命令在 `hub/cli-web-commands.ts`。回归 `test:hub-web-store`（原型 `store-check.mjs`）、`test:hub-web-pages`（原型 `checks.mjs` 里版本对齐那几组）。实现时补定和发现的几处：
+
+- **发布签名的公钥**编在 `hub/release-key.ts`。对应的私钥已经生成，放在开发机仓库之外（`~/.config/navi/hub-web-release-signing.pem`），第 8 条「发布」要把它放进发布流水线的 secret，绝不进仓库。环境变量 `NAVI_HUB_RELEASE_PUBKEY` 可以换掉公钥，给回归测试和自己 fork 发布的人用。
+- **下载地址**是 Hub 设置 `hubWebDownloadBase`，空串就是缺省的 GitHub 发布地址。网页上 `GET/PATCH /api/hub/settings`（管理员），命令行 `navi hub set web-download-base <地址|default>`，写的是同一个键，服务跑着也立刻生效。`navi hub fetch-web <版本> --from <地址>` 只这一次从别处拉。
+- **来源记录**带 `source`（发布地址下载 / 命令行导入 / 本机设置上传 / 随 Hub 安装）和 `by`（上传的管理员名字，或者执行命令的系统用户）。`navi hub list-web` 和 `GET /api/hub/web-builds` 都列出来。
+- **留存**：启动时清一次，之后每 6 小时一次。验签过的官方产物和随 Hub 安装的那份永远不清。
+- **上传**：包体上限 64MB（和 nginx 模板一致）；不带 `Authorization: Bearer` 回 401，带了但不是启用中的管理员回 403，都在读包体之前。
+- **提示页**：「正在准备」3 秒刷新，刚好下载完的那一下 1 秒；下载失败的那一页 60 秒刷新，和不重试的间隔一致；自己构建的那一页 10 秒刷新，管理员传完它自己就换成新页面。
+- **发现并修了一处竞态**：本机重新构建、不重启时，发页面那一刻从页面文档上先认到新指纹，版本号却要等下一句身份问答。拿「新指纹 + 旧版本号」去挑提示页，会把官方新版说成「自己构建、沿用了官方版本号」。现在发页面先等这一句问答补齐版本号再挑。
+- **本机那两条路由**（`GET /api/hub/identity`、`POST /api/hub/status`）是第 6 条的。本机还没有它们时，Hub 沿用握手时报的身份，状态发不出去也不重试，等下一次心跳再比。
+- **5.4 的版本差横幅**：Hub 在 `/api/auth/state` 的 `hub` 段报自己的版本（`hubVersion`）和本机报的版本，提示本身归第 7 条前端。
+
 ## 6. 身份
 
 ### 6.1 绑定
@@ -484,6 +510,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - 隧道状态：已连接，或者正在连接（第几次、下次重试在几秒后）、被拒（绑定已失效，原因原文）、出错（原因原文，比如证书不受信、代理拒绝）；
   - 通道（Upgrade 或 WebSocket）、连上多久了、最近一次断开的原因。
 - **`/api/health`**：`instance` 段加 `hub: { url, state, transport, since, lastError, webOnHub }`，照现有口径只对本机直连回答。桌面壳和 `npm run diagnose` 都能读到。
+- **Hub 一侧已实现（第 14 节第 5 条）**：离线页在 `server/src/hub/web-pages.ts`，`/api/*` 的 503 在 `hub/forward-routes.ts`，回归 `test:hub-tunnel`。离线时已经开着的页面要懒加载的资源照发（按文件名在全部版本里找）。`/api/auth/state` 加了 `hub` 段（`bound`、`online`、`version`、`webHash`、`lastSeen`、`transport`、`since`、`webOnHub`、`hubVersion`），前端的离线横幅和版本提示读它。
 - **本机掉线时通知本人：第一期不做。** 走飞书就要 Hub 持有应用，和上一节的决定冲突。只记一个不占飞书应用额度的办法进待办（第 16 节）。
 
 ## 9. 分期与验收标准
@@ -805,7 +832,7 @@ node local.mjs run
 2. **构建版本身份**：构建完成后算出 `web/build-manifest.json`（放在 `web/dist` 外面）、`/api/health` 报版本和指纹、发页面的一方给 `index.html` 盖指纹 meta（前端不编进指纹，见 5.1）、本机升级后的「刷新」提示。
 3. **server 装配拆分**：node-pty 改成懒加载；`main.ts` 按 workplace 装配；`NAVI_LISTEN_HOST`；`navi` 命令行入口（`server/dist/cli.js`，`navi hub …` 子命令挂在它下面）。
 4. **Hub 账号层**：`workplace` 字段、模式转换规则（2.4）、`navi hub init`（含 `--workplace server` 的缺件检查）、设置令牌、管理命令、`/api/hub/*`。
-5. **Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入（已发布的不改不删、来源只增，5.2）、管理员上传接口 `/api/hub/web-builds`（5.5，只认管理员的个人密钥）、自编译产物的留存（按 30 天没人请求清理）。
+5. **（已实现，回归 `test:hub-tunnel`、`test:hub-web-store`、`test:hub-web-pages`）Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入（已发布的不改不删、来源只增，5.2）、管理员上传接口 `/api/hub/web-builds`（5.5，只认管理员的个人密钥）、自编译产物的留存（按 30 天没人请求清理）。
 6. **本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段、前端变了就重报指纹、打包上传和导出前端包（5.5）、绑定后改飞书深链地址（第 7 节）。
 7. **前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
 8. **发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
