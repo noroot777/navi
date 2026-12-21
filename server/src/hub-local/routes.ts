@@ -6,12 +6,17 @@
 //    连接状态、绑定前预览、绑定、解绑、权限开关、飞书深链那一问、留账；上传和导出前端包只认本机直连。
 //
 // 第一期只有**自用**的 Navi 能绑 Hub：经 Hub 来的请求以机主身份往下走（gate.ts），多人实例里「机主」是谁说不清。
+// 绑着的不让转多人（auth/mode.ts）；万一转了（比如和一次在途的绑定撞上），连接器和身份闸都按多人模式不放行，
+// 这里看状态、收紧、解绑照样能做（实例管理员），不至于锁死在一条关不掉的绑定上。
+//
+// 绑定要跨一次到 Hub 的网络往返，回来时这台电脑可能已经解绑、关掉了经 Hub 访问：带着出发时的绑定代号写
+// （state.ts），代号变了就作废，并把 Hub 上刚换到的那条绑定解掉。
 import type { Context, Hono } from "hono";
 import {
   DEFAULT_HUB_LOCAL_PERMISSIONS, hubBindNotice,
   type HubBindPreviewView, type HubConnectionView, type HubLocalPermissions, type HubUnbindOutcome, type HubWebStatus, type HubWebStatusAck,
 } from "@navi/shared/hub";
-import { actorOf, isAccountHolder } from "../auth/context.js";
+import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { isMultiUser } from "../auth/mode.js";
 import { isLocalDirect } from "../auth/remote-access.js";
 import { localIdentity, shortFingerprint } from "../handoff-identity.js";
@@ -20,7 +25,7 @@ import { hubConnector, reportedWebIdentity } from "./connector.js";
 import { adoptHubFeishuLink, answerFeishuLink, feishuLinkView } from "./feishu-link.js";
 import { bindMachine, HubCallError, previewBind, unbindMachine, uploadWebBundle } from "./hub-client.js";
 import { hubPrincipalOf } from "./principal.js";
-import { hubBinding, normalizeHubUrl, updateHubBinding } from "./state.js";
+import { claimHubBind, hubBinding, hubLifecycle, normalizeHubUrl, UNCHANGED, updateHubBinding, type HubLocalBinding } from "./state.js";
 import { exportNameOf, importCommandOf, packLocalWeb, WebPackError } from "./web-pack.js";
 
 const PERMISSION_KEYS = Object.keys(DEFAULT_HUB_LOCAL_PERMISSIONS) as (keyof HubLocalPermissions)[];
@@ -58,17 +63,42 @@ const failed = (c: Context, error: unknown): Response => {
   throw error;
 };
 
-/** 机主本人在本机设置里操作。经 Hub 来的到不了这里（路由分类拦在前面），这里再拒一道。 */
-async function ownerRefusal(c: Context, { localDirect }: { localDirect: boolean }): Promise<Response | null> {
+/**
+ * 机主本人在本机设置里操作。经 Hub 来的到不了这里（路由分类拦在前面），这里再拒一道。`revoke`：看状态、收紧、
+ * 解绑这几样，多人模式下也让实例管理员做。
+ */
+async function ownerRefusal(c: Context, { localDirect, revoke = false }: { localDirect: boolean; revoke?: boolean }): Promise<Response | null> {
   if (hubPrincipalOf(c.req.raw)) return c.json({ error: "经 Hub 来的请求不能改本机的 Hub 设置" }, 403);
-  if (!isAccountHolder(actorOf(c))) return c.json({ error: "Hub 设置只能由机主本人在 Navi 页面上改" }, 403);
-  if (await isMultiUser()) return c.json({ error: "第一期只有自用的 Navi 能绑定 Hub（多人实例里经 Hub 来的请求认不出是哪个人）" }, 409);
+  const actor = actorOf(c);
+  if (!isAccountHolder(actor)) return c.json({ error: "Hub 设置只能由机主本人在 Navi 页面上改" }, 403);
+  if (await isMultiUser()) {
+    if (!revoke) return c.json({ error: "第一期只有自用的 Navi 能绑定 Hub（多人实例里经 Hub 来的请求认不出是哪个人）" }, 409);
+    if (!isAdminActor(actor)) return c.json({ error: "多人实例里只有管理员能收回 Hub 的访问" }, 403);
+  }
   if (localDirect && !isLocalDirect(c)) return c.json({ error: "这一项只能在这台电脑上打开的 Navi 里做" }, 403);
   return null;
 }
 
-const bodyOf = async (c: Context): Promise<Record<string, unknown>> =>
-  (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** 请求体必须是一个 JSON 对象；空的、读不懂的、`null`、数组都回 null，调用方答 400。 */
+const bodyOf = async (c: Context): Promise<Record<string, unknown> | null> => {
+  const body = await c.req.json().catch(() => undefined);
+  return isObject(body) ? body : null;
+};
+const NOT_OBJECT = { error: "请求体要是一个 JSON 对象" };
+
+/** 绑定没成（作废、写库失败）时把 Hub 上刚换到的那条解掉：这台电脑没记下它，留着就是一条谁都管不着的绑定。 */
+async function undoRemoteBind(hubUrl: string): Promise<boolean> {
+  const now = await hubBinding();
+  if (now?.hubUrl === hubUrl) return true; // 本机还绑着这台 Hub（比如重绑期间关掉了经 Hub 访问）：Hub 上那条照旧归它。
+  try {
+    await unbindMachine(hubUrl);
+    return true;
+  } catch (error) {
+    return error instanceof HubCallError && error.status === 404;
+  }
+}
 
 export function mountHubLocalRoutes(api: Hono): void {
   // ── 只认 Hub 来源 ───────────────────────────────────────────────────────────
@@ -87,13 +117,14 @@ export function mountHubLocalRoutes(api: Hono): void {
   });
 
   // ── 本机设置 → Hub ─────────────────────────────────────────────────────────
-  api.get("/hub/connection", async (c) => (await ownerRefusal(c, { localDirect: false })) ?? c.json(await hubConnectionView()));
+  api.get("/hub/connection", async (c) => (await ownerRefusal(c, { localDirect: false, revoke: true })) ?? c.json(await hubConnectionView()));
 
   // 绑定前先问 Hub：这个码会绑到谁、管理员是谁，拿来写告知（6.6）。码不作废。
   api.post("/hub/connection/preview", async (c) => {
     const refused = await ownerRefusal(c, { localDirect: true });
     if (refused) return refused;
     const body = await bodyOf(c);
+    if (!body) return c.json(NOT_OBJECT, 400);
     const hubUrl = normalizeHubUrl(body.hubUrl);
     if (!hubUrl) return c.json({ error: "Hub 地址要是 https:// 开头的完整地址，如 https://navi.example.com" }, 400);
     if (typeof body.code !== "string" || !body.code.trim()) return c.json({ error: "要填 Hub 上拿到的绑定码" }, 400);
@@ -110,71 +141,121 @@ export function mountHubLocalRoutes(api: Hono): void {
     }
   });
 
-  // 绑定。用户看过告知、勾了确认才收（acknowledged）。换一台 Hub 要先解绑现在这台。
+  // 绑定。用户看过告知、勾了确认才收（acknowledged）。换一台 Hub 要先解绑现在这台。同一时刻只许一次在途。
   api.post("/hub/connection", async (c) => {
     const refused = await ownerRefusal(c, { localDirect: true });
     if (refused) return refused;
     const body = await bodyOf(c);
+    if (!body) return c.json(NOT_OBJECT, 400);
     const hubUrl = normalizeHubUrl(body.hubUrl);
     const code = typeof body.code === "string" ? body.code.trim() : "";
     if (!hubUrl || !code) return c.json({ error: "要给 Hub 地址和绑定码" }, 400);
     if (body.acknowledged !== true) return c.json({ error: "绑定前要先看过并确认那段告知（acknowledged: true）" }, 400);
-    const existing = await hubBinding();
-    if (existing && existing.hubUrl !== hubUrl) return c.json({ error: `这台电脑已经绑在 ${existing.hubUrl} 上：先断开并解绑，再绑新的` }, 409);
+    const release = claimHubBind();
+    if (!release) return c.json({ error: "另一处正在绑定 Hub：等它完成再试" }, 409);
     try {
-      const preview = await previewBind(hubUrl, code);
-      if (normalizeHubUrl(preview.publicUrl) !== hubUrl) return c.json({ error: `这台 Hub 的公网地址是 ${preview.publicUrl}：请填这个地址再绑定` }, 409);
-      const result = await bindMachine(hubUrl, code);
-      const feishuLinkPending = await adoptHubFeishuLink(hubUrl);
-      await updateHubBinding((current) => ({
-        hubUrl,
-        // 是不是管理员握手时 Hub 会再说一遍（101 应答头），这里先按预览里的管理员名单填。
-        account: { userId: result.user.id, name: result.user.name, admin: preview.admins.includes(result.user.name), admins: preview.admins },
-        boundAt: new Date().toISOString(),
-        enabled: true,
-        // 同一台 Hub 重新绑（比如在 Hub 上被解过）留着原来的开关。
-        permissions: current?.hubUrl === hubUrl ? current.permissions : { ...DEFAULT_HUB_LOCAL_PERMISSIONS },
-        feishuLinkPending,
-      }));
+      const existing = await hubBinding();
+      if (existing && existing.hubUrl !== hubUrl) return c.json({ error: `这台电脑已经绑在 ${existing.hubUrl} 上：先断开并解绑，再绑新的` }, 409);
+      const at = hubLifecycle();
+      let result: Awaited<ReturnType<typeof bindMachine>>;
+      let preview: Awaited<ReturnType<typeof previewBind>>;
+      try {
+        preview = await previewBind(hubUrl, code);
+        if (normalizeHubUrl(preview.publicUrl) !== hubUrl) return c.json({ error: `这台 Hub 的公网地址是 ${preview.publicUrl}：请填这个地址再绑定` }, 409);
+        result = await bindMachine(hubUrl, code);
+      } catch (error) {
+        return failed(c, error);
+      }
+      let refusal = "绑定期间这台电脑断开并解绑了 Hub，或者关掉了「允许经 Hub 访问」：这次绑定作废";
+      let write;
+      try {
+        write = await updateHubBinding(async (current) => {
+          if (await isMultiUser()) {
+            refusal = "绑定期间这台 Navi 转成了多人实例：第一期只有自用的 Navi 能绑定 Hub，这次绑定作废";
+            return UNCHANGED;
+          }
+          return {
+            hubUrl,
+            // 是不是管理员握手时 Hub 会再说一遍（101 应答头），这里先按预览里的管理员名单填。
+            account: { userId: result.user.id, name: result.user.name, admin: preview.admins.includes(result.user.name), admins: preview.admins },
+            boundAt: new Date().toISOString(),
+            enabled: true,
+            // 同一台 Hub 重新绑（比如在 Hub 上被解过）留着原来的开关。
+            permissions: current?.hubUrl === hubUrl ? current.permissions : { ...DEFAULT_HUB_LOCAL_PERMISSIONS },
+            feishuLinkPending: false,
+          };
+        }, { at, bump: true });
+      } catch (error) {
+        const undone = await undoRemoteBind(hubUrl);
+        console.warn(`[navi] 绑定 Hub ${hubUrl} 时记不下绑定（${(error as Error).message}）${undone ? "，已把 Hub 上那条解掉" : "，Hub 上那条没解成"}`);
+        throw error;
+      }
+      if (!write.applied) {
+        const hubUnbound = await undoRemoteBind(hubUrl);
+        return c.json({
+          error: hubUnbound ? refusal : `${refusal}。Hub 上刚换到的那条没解成，去 Hub 的「我的账号」里解绑`,
+          hubUnbound,
+        }, 409);
+      }
       console.log(`[navi] 绑定了 Hub ${hubUrl}（账号 ${result.user.name}）`);
       await hubConnector.sync();
+      // 飞书深链在记下绑定之后才动：绑定作废时不该已经把深链改掉。
+      if (hubLifecycle() === write.lifecycle) {
+        const feishuLinkPending = await adoptHubFeishuLink(hubUrl);
+        if (feishuLinkPending) await updateHubBinding((current) => current && { ...current, feishuLinkPending }, { at: write.lifecycle });
+      }
       return c.json(await hubConnectionView());
-    } catch (error) {
-      return failed(c, error);
+    } finally {
+      release();
     }
   });
 
   // 允许经 Hub 访问（关 = 断开隧道、不解绑）和四个权限开关（6.4）。
+  //
+  // 收紧当场生效到已经放进来的请求上：关掉「允许经 Hub 访问」算收回（绑定代号加一，在途的绑定作废）；关掉某一项
+  // 开关换一条新隧道会话（connector.ts），已经开着的终端输出、事件流随旧会话结束，重连后照新开关核对。
   api.patch("/hub/connection", async (c) => {
-    const refused = await ownerRefusal(c, { localDirect: false });
-    if (refused) return refused;
     const body = await bodyOf(c);
+    if (!body) return c.json(NOT_OBJECT, 400);
     if ("enabled" in body && typeof body.enabled !== "boolean") return c.json({ error: "enabled 必须是布尔值" }, 400);
-    const patch = (body.permissions ?? {}) as Record<string, unknown>;
-    if (typeof patch !== "object" || Object.entries(patch).some(([key, value]) => !PERMISSION_KEYS.includes(key as keyof HubLocalPermissions) || typeof value !== "boolean")) {
+    const patch = body.permissions ?? {};
+    if (!isObject(patch) || Object.entries(patch).some(([key, value]) => !PERMISSION_KEYS.includes(key as keyof HubLocalPermissions) || typeof value !== "boolean")) {
       return c.json({ error: `permissions 只认 ${PERMISSION_KEYS.join("、")} 这几项，值是布尔` }, 400);
     }
     // 放宽要在这台电脑上做：经配对设备打开的页面只能收紧，打开终端这种事不该在别的设备上点一下就成。
     const loosening = body.enabled === true || Object.values(patch).some((value) => value === true);
+    const refused = await ownerRefusal(c, { localDirect: false, revoke: !loosening });
+    if (refused) return refused;
     if (loosening && !isLocalDirect(c)) return c.json({ error: "放开经 Hub 的权限只能在这台电脑上打开的 Navi 里做（收紧在哪都行）" }, 403);
-    const next = await updateHubBinding((current) => current && {
-      ...current,
-      enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled,
-      permissions: { ...current.permissions, ...(patch as Partial<HubLocalPermissions>) },
-    });
-    if (!next) return c.json({ error: "还没绑定 Hub" }, 409);
-    await hubConnector.sync();
+    let disabled = false;
+    let tightened = false;
+    const write = await updateHubBinding((current) => {
+      if (!current) return UNCHANGED;
+      disabled = current.enabled && body.enabled === false;
+      tightened = Object.entries(patch).some(([key, value]) => value === false && current.permissions[key as keyof HubLocalPermissions]);
+      return {
+        ...current,
+        enabled: typeof body.enabled === "boolean" ? body.enabled : current.enabled,
+        permissions: { ...current.permissions, ...(patch as Partial<HubLocalPermissions>) },
+      };
+    }, { bump: body.enabled === false });
+    if (!write.value) return c.json({ error: "还没绑定 Hub" }, 409);
+    await hubConnector.sync(tightened && !disabled ? { revoke: "收紧了经 Hub 的权限，换一条会话" } : {});
     return c.json(await hubConnectionView());
   });
 
   // 断开并解绑（6.1 第一条路）：本机先断开、清掉自己这一头，再去 Hub 上解。Hub 联系不上也照样解绑本机，说清 Hub
   // 上那条还在、去哪解。
   api.delete("/hub/connection", async (c) => {
-    const refused = await ownerRefusal(c, { localDirect: false });
+    const refused = await ownerRefusal(c, { localDirect: false, revoke: true });
     if (refused) return refused;
-    const binding = await hubBinding();
+    const removed: { binding: HubLocalBinding | null } = { binding: null };
+    await updateHubBinding((current) => {
+      removed.binding = current;
+      return current ? null : UNCHANGED;
+    }, { bump: true });
+    const binding = removed.binding;
     if (!binding) return c.json({ error: "还没绑定 Hub" }, 409);
-    await updateHubBinding(() => null);
     await hubConnector.sync();
     let hubUnbound = true;
     let warning: string | null = null;
@@ -193,20 +274,26 @@ export function mountHubLocalRoutes(api: Hono): void {
   });
 
   // 飞书深链那一问（第 7 节）：用户自己填过别的地址时，改不改成 Hub 的。
+  // 答的是哪一条绑定的那一问：带着读绑定时的代号写，中途解绑或换了绑定就不把新一轮的询问清掉。
   api.post("/hub/connection/feishu-link", async (c) => {
     const refused = await ownerRefusal(c, { localDirect: false });
     if (refused) return refused;
     const body = await bodyOf(c);
+    if (!body) return c.json(NOT_OBJECT, 400);
     if (body.use !== "hub" && body.use !== "keep") return c.json({ error: "use 要是 hub 或 keep" }, 400);
+    const at = hubLifecycle();
     const binding = await hubBinding();
     if (!binding) return c.json({ error: "还没绑定 Hub" }, 409);
+    const stale = () => c.json({ error: "Hub 的绑定刚刚变了（解绑或重新绑定了）：刷新设置页再答" }, 409);
+    if (hubLifecycle() !== at) return stale();
     const result = await answerFeishuLink(binding.hubUrl, body.use);
     if (result) return c.json(result, 400);
-    await updateHubBinding((current) => current && { ...current, feishuLinkPending: false });
+    const write = await updateHubBinding((current) => current && { ...current, feishuLinkPending: false }, { at });
+    if (!write.applied) return stale();
     return c.json(await hubConnectionView());
   });
 
-  api.get("/hub/audit", async (c) => (await ownerRefusal(c, { localDirect: false }))
+  api.get("/hub/audit", async (c) => (await ownerRefusal(c, { localDirect: false, revoke: true }))
     ?? c.json(await listHubAudit(Number(c.req.query("limit") ?? 200) || 200)));
 
   // 把这份前端传到 Hub（5.5）：Hub 管理员本人每次现输自己的个人密钥。密钥只在这一次请求里用：不存、不写日志、
@@ -217,6 +304,7 @@ export function mountHubLocalRoutes(api: Hono): void {
     const binding = await hubBinding();
     if (!binding) return c.json({ error: "还没绑定 Hub" }, 409);
     const body = await bodyOf(c);
+    if (!body) return c.json(NOT_OBJECT, 400);
     const adminKey = typeof body.adminKey === "string" ? body.adminKey.trim() : "";
     if (!adminKey) return c.json({ error: "要填 Hub 管理员的个人密钥" }, 400);
     try {

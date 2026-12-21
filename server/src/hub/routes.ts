@@ -21,6 +21,8 @@ import { canSignIn, listUsers } from "../auth/store.js";
 import { listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindMachine } from "./bindings.js";
 import { now } from "../util.js";
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** 本机签名里的时间戳只收前后这么久（同原型）。码只能用一次，重放这份签名换不到第二条绑定。 */
 const BIND_TS_WINDOW_MS = 2 * 60_000;
 
@@ -68,8 +70,8 @@ export function mountHubMachineRoutes(app: Hono): void {
 
   // 绑定前问一句：这个码会绑到哪个账号、管理员是谁（本机绑定前的告知要写出管理员，6.6）。不作废码。
   app.post("/_hub/bind/preview", async (c) => {
-    const body = await c.req.json<{ code?: unknown }>().catch(() => ({} as { code?: unknown }));
-    if (typeof body.code !== "string") return c.json({ error: "要给 code" }, 400);
+    const body: unknown = await c.req.json().catch(() => null);
+    if (!isObject(body) || typeof body.code !== "string") return c.json({ error: "要给 code" }, 400);
     const outcome = await previewBindCode(body.code);
     if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
     const { hubPublicUrl } = await instanceConfig();
@@ -83,7 +85,8 @@ export function mountHubMachineRoutes(app: Hono): void {
   // 本机设置里点「断开并解绑」（6.1 的第一条路）：用这台机器已绑的那把公钥验签，验过就解，在线的隧道当场断开
   // （unbindMachine 发撤销通知）。没有这条绑定答 404：本机据此照样把自己这一头清掉。
   app.post("/_hub/unbind", async (c) => {
-    const body = await c.req.json<Partial<HubUnbindRequest>>().catch(() => ({} as Partial<HubUnbindRequest>));
+    const raw: unknown = await c.req.json().catch(() => null);
+    const body = (isObject(raw) ? raw : {}) as Partial<HubUnbindRequest>;
     const { publicKey, nonce, signature } = body;
     const ts = Number(body.ts);
     if (typeof publicKey !== "string" || typeof nonce !== "string" || typeof signature !== "string" || !Number.isFinite(ts)) {

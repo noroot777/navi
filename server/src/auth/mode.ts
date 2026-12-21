@@ -9,6 +9,7 @@ import type { InstanceMode, Workplace } from "@navi/shared";
 import { userDirNameError } from "@navi/shared/multiuser";
 import { getAppSettings, writeSystemSetting } from "../app-settings.js";
 import { db } from "../db/index.js";
+import { hubBinding, hubBindInFlight } from "../hub-local/state.js";
 import { users } from "../db/schema.js";
 import { expandHome } from "../git.js";
 import { SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "../local-only.js";
@@ -118,7 +119,8 @@ export async function rootDirOf(): Promise<string> {
 /**
  * 写定模式。**只允许 `"" → single`、`"" → multi`、`single → multi`,外加
  * `multi → multi` 的幂等补做**;多人转回自用永不提供(多人数据无法合并回单人,§二)。
- * 本机自用开关(local-only.ts)打开时,一切 `→ multi` 都拒绝。
+ * 本机自用开关(local-only.ts)打开时,一切 `→ multi` 都拒绝。绑着 Hub(或正在绑)的自用实例也拒绝:经 Hub 来的
+ * 请求按机主管理员往下走(hub-local/gate.ts),转了多人它就成了账号名册之外的管理员入口,要先解绑。
  *
  * 之所以要放行 multi→multi:转换中途崩掉的实例(模式已落、管理员没建出来)只能靠
  * 重走一遍向导救回来,而那一遍必然会再写一次同样的模式。根目录仍然锁死,所以这条
@@ -135,6 +137,12 @@ export async function setInstanceMode(
   if (SINGLE_ONLY && mode === "multi") throw Object.assign(new Error(SINGLE_ONLY_REFUSAL), { status: 403 });
   const current = await instanceConfig();
   if (current.mode === "multi" && mode !== "multi") throw new Error("多人模式不能转回自用模式");
+  if (mode === "multi" && current.mode !== "multi") {
+    const hub = await hubBinding();
+    if (hub || hubBindInFlight()) {
+      throw Object.assign(new Error(`这台 Navi ${hub ? `绑着 Hub ${hub.hubUrl}` : "正在绑定 Hub"}：先在设置 → Hub 里断开并解绑，再转多人`), { status: 409 });
+    }
+  }
   if (mode === "multi") {
     if (current.rootDir && current.rootDir !== rootDir) {
       throw new Error("根目录设定后锁死，不能修改（一改所有已建项目路径失效）");

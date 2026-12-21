@@ -1,5 +1,5 @@
-// test:hub-local、test:hub-local-gate 共用：起一份真的本机 Navi（work 装配、桌面版默认的 NAVI_LOCAL_ONLY、临时数据根、
-// 随机端口），给它一份夹具前端（NAVI_TEST_WEB_ROOT），以及在本机设置 → Hub 里绑定 / 等状态的几个小动作。
+// test:hub-local、test:hub-local-gate 共用：起一份真的本机 Navi（work 装配、缺省带桌面版默认的 NAVI_LOCAL_ONLY——要测转多人
+// 的传 localOnly: false、临时数据根、随机端口），给它一份夹具前端（NAVI_TEST_WEB_ROOT），以及在本机设置 → Hub 里绑定 / 等状态的几个小动作。
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +40,7 @@ export type LocalNavi = {
 const running = new Set<ChildProcess>();
 process.on("exit", () => { for (const child of running) child.kill("SIGKILL"); });
 
-export async function startLocalNavi(label: string, webRoot: string): Promise<LocalNavi> {
+export async function startLocalNavi(label: string, webRoot: string, { localOnly = true }: { localOnly?: boolean } = {}): Promise<LocalNavi> {
   const data = join(scratch, `${label}-data`);
   const home = join(scratch, `${label}-home`);
   mkdirSync(data, { recursive: true });
@@ -50,7 +50,7 @@ export async function startLocalNavi(label: string, webRoot: string): Promise<Lo
   const child = spawn(process.execPath, ["--import", tsx, "src/index.ts"], {
     cwd: serverRoot,
     env: {
-      HOME: home, PATH: "/usr/bin:/bin", PORT: String(port), NAVI_LOCAL_ONLY: "1", NAVI_DATA_DIR: data, NAVI_DB: join(data, "navi.db"),
+      HOME: home, PATH: "/usr/bin:/bin", PORT: String(port), ...(localOnly ? { NAVI_LOCAL_ONLY: "1" } : {}), NAVI_DATA_DIR: data, NAVI_DB: join(data, "navi.db"),
       NAVI_TEST_NO_MODEL_PROBE: "1", NAVI_TEST_WEB_ROOT: webRoot,
     },
     stdio: ["ignore", "pipe", "pipe"],

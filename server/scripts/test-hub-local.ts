@@ -2,6 +2,7 @@
 // Navi（work 装配、NAVI_LOCAL_ONLY、夹具前端），浏览器那一头用 Hub 账号的个人密钥经 Hub 访问。
 //
 //   · 绑定：先预览（告知里写着 Hub 地址和管理员）、地址填错当场说该填哪个、没确认告知不收、绑上后隧道自己连上；
+//     Hub 侧这两条接口收到不是对象的 JSON 答 400；
 //     /api/health 的 hub 段报状态；飞书深链没填过的改成 Hub 的地址。
 //   · 经 Hub 的请求：照常转给本机，但不算本机直连（health 不带 instance 段）；事件流收得到推送；终端默认关、打开才放；浏览目录关了就拒；
 //     写操作和被拒的请求留账，标 Hub 账号名。
@@ -32,6 +33,17 @@ const hub = await startHub("hub");
 const local = await startLocalNavi("local", webRoot);
 const viaHub = (method: string, path: string, body?: unknown) =>
   http(hub.port, method, path, { headers: bearer(hub.memberKey), ...(body === undefined ? {} : { body }) });
+/** 收紧开关会换一条隧道会话（在途的长流随旧会话结束）：等本机重新连上、Hub 那头也认到新会话，再发。 */
+async function viaHubAfterReconnect(method: string, path: string) {
+  await local.waitHub((h) => h?.state === "connected", "收紧后重新连上");
+  const began = Date.now();
+  for (;;) {
+    const reply = await viaHub(method, path);
+    if (reply.status !== 503) return reply;
+    assert.ok(Date.now() - began < 5_000, `收紧后 5 秒内 Hub 还没认到新会话：${reply.text}`);
+    await sleep(100);
+  }
+}
 const bindCode = async (key = hub.memberKey) => (await http(hub.port, "POST", "/api/hub/bind-code", { headers: bearer(key) })).json().code as string;
 
 try {
@@ -61,6 +73,15 @@ try {
     assert.equal(bound.status, 200, bound.text);
     assert.equal(bound.json().account.name, "李四");
     assert.deepEqual(bound.json().permissions, { terminal: false, fsBrowse: true, executors: true, accept: true });
+  });
+
+  await check("Hub 侧的绑定预览和本机自解绑收到不是对象的 JSON（null、数组）答 400", async () => {
+    for (const path of ["/_hub/bind/preview", "/_hub/unbind"]) {
+      for (const body of ["null", "[]"]) {
+        const reply = await http(hub.port, "POST", path, { body, headers: { "content-type": "application/json" } });
+        assert.equal(reply.status, 400, `${path} ${body} → ${reply.status} ${reply.text}`);
+      }
+    }
   });
 
   await check("绑上后隧道自己连上，health 报地址、状态、通道", async () => {
@@ -112,11 +133,11 @@ try {
     const open = await viaHub("GET", "/api/terminal-commands");
     assert.equal(open.status, 200, open.text);
     await local.call("PATCH", "/api/hub/connection", { permissions: { terminal: false } });
-    assert.equal((await viaHub("GET", "/api/terminal-commands")).status, 403, "关回去当场生效");
+    assert.equal((await viaHubAfterReconnect("GET", "/api/terminal-commands")).status, 403, "关回去当场生效");
 
     assert.equal((await viaHub("GET", "/api/fs/browse/root")).status, 200);
     await local.call("PATCH", "/api/hub/connection", { permissions: { fsBrowse: false } });
-    const fs = await viaHub("GET", "/api/fs/browse/root");
+    const fs = await viaHubAfterReconnect("GET", "/api/fs/browse/root");
     assert.equal(fs.status, 403, fs.text);
     await local.call("PATCH", "/api/hub/connection", { permissions: { fsBrowse: true } });
   });

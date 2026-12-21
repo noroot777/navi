@@ -12,16 +12,20 @@
 //  · Upgrade 被中间层吃掉（Hub 回 426 或别的非 401）就退到 WebSocket，之后在这个进程里对这台 Hub 一直用它。
 //
 // 收回：解绑、关掉开关、换绑时 `sync()` 把当前会话关掉并从 live 里拿掉，身份闸随即拒掉在途和新到的请求。
+// 收紧某一项开关也一样（`sync({ revoke })`）：身份闸只在请求进来那一刻核对开关，已经放进来的长流（事件流、
+// 终端输出）不会因为开关变了自己停，所以收紧就换一条新会话，旧会话上所有在途的请求随它结束，重连后照新开关核对。
+// 只有自用的 Navi 能经 Hub 访问（routes.ts）：实例是多人模式时一律不连。
 import http2, { type Http2Server, type Http2ServerRequest, type Http2Session } from "node:http2";
 import { networkInterfaces } from "node:os";
 import { getRequestListener } from "@hono/node-server";
 import { isHubReportedVersion, type HubLocalHealth, type HubTunnelAccount, type HubTunnelState, type HubWebStatus } from "@navi/shared/hub";
 import { isWebHash } from "@navi/shared/web-identity";
+import { isMultiUser } from "../auth/mode.js";
 import { localIdentity, signWithLocalKey } from "../handoff-identity.js";
 import { dialHubTunnel, serveTunnel, TunnelDialError, type TunnelTransport } from "../hub/tunnel-dial.js";
 import { currentWebBuild } from "../web-build.js";
 import { bindHubPrincipal, markSessionLive, retireSession } from "./principal.js";
-import { hubBinding, hubBindingCached, updateHubBinding, type HubLocalBinding } from "./state.js";
+import { hubBinding, hubBindingCached, hubLifecycle, UNCHANGED, updateHubBinding, type HubLocalBinding } from "./state.js";
 
 const PING_INTERVAL_MS = 15_000;
 const PING_TIMEOUT_MS = 10_000;
@@ -93,14 +97,15 @@ class HubConnector {
   private readonly accounts = new WeakMap<Http2Session, HubTunnelAccount>();
   /** 这一代循环的号：sync() 要停掉或换掉正在跑的那一圈就加一，旧的那一圈看到号变了自己收手。 */
   private generation = 0;
-  private running: { generation: number; hubUrl: string } | null = null;
+  /** `lifecycle`：这一圈跟的是哪一条绑定（state.ts 的绑定代号）。换了一条就重连，旧会话的回写也不再写进新绑定。 */
+  private running: { generation: number; hubUrl: string; lifecycle: number } | null = null;
   private current: Http2Session | null = null;
   private wake: (() => void) | null = null;
   /** 中间层不放行 Upgrade 的 Hub：这个进程里对它一直用 WebSocket。 */
   private readonly preferWs = new Set<string>();
   private status: TunnelStatus = { state: "off", transport: null, since: null, lastError: null, attempt: 0, nextRetryAt: null, lastDisconnect: null };
   /** 「Hub 上有没有你这份前端」：本机只采用当前会话上序号更大的那一条（shared/src/hub.ts HubWebStatus）。 */
-  private web: { session: Http2Session; seq: number; status: HubWebStatus | null } | null = null;
+  private web: { session: Http2Session; seq: number; status: HubWebStatus | null; lifecycle: number } | null = null;
 
   constructor() {
     const listener = getRequestListener((request, env) => {
@@ -120,20 +125,24 @@ class HubConnector {
     await this.sync();
   }
 
-  /** 绑定、开关变了：该连就连上，不该连就当场断开。 */
-  async sync(): Promise<void> {
+  /**
+   * 绑定、开关、实例模式变了：该连就连上，不该连就当场断开。`revoke`：收紧了开关，照连但换一条新会话（写断开的原因）。
+   */
+  async sync(options: { revoke?: string } = {}): Promise<void> {
     const binding = await hubBinding();
-    const want = binding && binding.enabled && this.fetch ? binding.hubUrl : null;
-    if (this.running && this.running.hubUrl === want) return;
-    this.stopLoop(want ? "换了一台 Hub" : binding ? "关掉了「允许经 Hub 访问」" : "解绑了");
+    const lifecycle = hubLifecycle();
+    const multi = await isMultiUser();
+    const want = binding && binding.enabled && this.fetch && !multi ? binding.hubUrl : null;
+    if (this.running && this.running.hubUrl === want && this.running.lifecycle === lifecycle && !options.revoke) return;
+    this.stopLoop(options.revoke ?? (multi ? "实例转成了多人模式" : !binding ? "解绑了" : !binding.enabled ? "关掉了「允许经 Hub 访问」" : "换了一条绑定"));
     if (!want) {
       this.status = { ...this.status, state: "off", transport: null, since: null, attempt: 0, nextRetryAt: null };
       return;
     }
     const generation = ++this.generation;
-    this.running = { generation, hubUrl: want };
+    this.running = { generation, hubUrl: want, lifecycle };
     this.web = null;
-    void this.loop(generation, want);
+    void this.loop(generation, want, lifecycle);
   }
 
   private stopLoop(why: string): void {
@@ -154,14 +163,14 @@ class HubConnector {
     return this.generation === generation;
   }
 
-  private async loop(generation: number, hubUrl: string): Promise<void> {
+  private async loop(generation: number, hubUrl: string, lifecycle: number): Promise<void> {
     let attempt = 0;
     let refused = false;
     while (this.live(generation)) {
       const transport: TunnelTransport = this.preferWs.has(hubUrl) ? "ws" : "upgrade";
       this.status = { ...this.status, state: "connecting", transport, attempt: attempt + 1, nextRetryAt: null };
       try {
-        const why = await this.connectOnce(generation, hubUrl, transport);
+        const why = await this.connectOnce(generation, hubUrl, transport, lifecycle);
         if (!this.live(generation)) return;
         this.status = { ...this.status, state: "connecting", since: null, lastDisconnect: { at: new Date().toISOString(), why } };
         console.log(`[navi] Hub 隧道断了（${why}），马上重连`);
@@ -210,7 +219,7 @@ class HubConnector {
   }
 
   /** 连上一次，一直用到断。回断开的原因（给人看的）。 */
-  private async connectOnce(generation: number, hubUrl: string, transport: TunnelTransport): Promise<string> {
+  private async connectOnce(generation: number, hubUrl: string, transport: TunnelTransport, lifecycle: number): Promise<string> {
     const { version, webHash } = reportedWebIdentity();
     const identity = localIdentity();
     const tunnel = await dialHubTunnel({ hubUrl, transport, publicKey: identity.publicKey, sign: signWithLocalKey, version, webHash });
@@ -228,8 +237,8 @@ class HubConnector {
     this.accounts.set(session, account);
     markSessionLive(session);
     this.current = session;
-    this.web = { session, seq: 0, status: null };
-    if (tunnel.account) void this.noteAccount(tunnel.account);
+    this.web = { session, seq: 0, status: null, lifecycle };
+    if (tunnel.account) void this.noteAccount(tunnel.account, lifecycle);
     this.status = { ...this.status, state: "connected", transport, since: new Date().toISOString(), lastError: null, attempt: 0, nextRetryAt: null };
     console.log(`[navi] Hub 隧道连上了（${transport}，Hub 账号 ${account.name}）`);
 
@@ -288,10 +297,13 @@ class HubConnector {
     });
   }
 
-  /** Hub 告诉本机的账号信息（名字改了、成了管理员、管理员换了）记下来，设置页照它说。 */
-  private async noteAccount(account: HubTunnelAccount): Promise<void> {
+  /**
+   * Hub 告诉本机的账号信息（名字改了、成了管理员、管理员换了）记下来，设置页照它说。只写进这条会话连的那一条
+   * 绑定：排着队的时候换了绑定，旧会话的账号就不该落到新绑定上。
+   */
+  private async noteAccount(account: HubTunnelAccount, lifecycle: number): Promise<void> {
     if (typeof account?.name !== "string" || !Array.isArray(account.admins)) return;
-    await updateHubBinding((current) => current && JSON.stringify(current.account) !== JSON.stringify(account) ? { ...current, account } : current)
+    await updateHubBinding((current) => current && JSON.stringify(current.account) !== JSON.stringify(account) ? { ...current, account } : UNCHANGED, { at: lifecycle })
       .catch((error) => console.warn(`[navi] 记 Hub 账号信息失败：${(error as Error).message}`));
   }
 
@@ -305,7 +317,7 @@ class HubConnector {
     if (Number.isInteger(status.seq) && status.seq > web.seq && typeof status.webOnHub === "boolean" && isWebHash(status.webHash)) {
       web.seq = status.seq;
       web.status = status;
-      if (status.account) void this.noteAccount(status.account);
+      if (status.account) void this.noteAccount(status.account, web.lifecycle);
     }
     return web.seq;
   }
