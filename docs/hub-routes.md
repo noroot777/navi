@@ -47,6 +47,7 @@
 | `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
 | `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
 | 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | — | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发） |
+| 新增 `POST /hub/web-builds`（本机设置上传自编译前端，hub.md 5.5） | — | **Hub**。只认 `Authorization: Bearer <管理员个人密钥>`，不认 cookie 会话、不认机器签名；先验密钥再收包体 |
 | 真人动作凭据 | — | 不新开接口。Hub 发页面前，自己经隧道取本机的页面文档 `GET /`，只读出凭据那个 `<meta>`（hub.md 3.4）。这是 Hub 发起的内部请求，浏览器对本机非 `/api` 路径的请求仍一律不转发 |
 
 ### 项目与任务数据（全部转发）
@@ -58,7 +59,7 @@
 | 其余数据 | `group-routes.ts` 和 `routes.ts` 里的 `/groups*`、`queues.ts`、`workflows.ts`、`team-presets.ts`、`reviewer-profiles.ts`、`agent-routes.ts`、`model-routes.ts`、`skill-routes.ts`、`/llm-providers*` 的增删改查（`routes.ts:449-560`）、`provider-test.ts`、`notes.ts`、`upload-routes.ts`、`chat/routes.ts`、`chat/side-routes.ts`、`bot/*`、`retro/routes.ts`、`/search`、`/search/stream`、`cleanup-debt-routes.ts`、`accept-memory.ts`、`monitor-routes.ts`（除 `/hooks/claude-monitor`） |
 | 浏览本机目录（加项目用） | `fs-browse.ts:65,82,111` `/fs/browse{,/root,/mkdir}`。本机可以对 Hub 来源关掉（hub.md 6.4） |
 | 事件流 | `/events`（`routes.ts:588`，SSE） |
-| 飞书设置 | `im/routes.ts` `/im/feishu/*`（第一期每人用自己的应用） |
+| 飞书设置 | `im/routes.ts` `/im/feishu/*`（每人用自己的企业自建应用，Hub 不碰飞书，hub.md 第 7 节） |
 | 诊断 | `runtime-log/routes.ts`（导出是 attachment） |
 | 健康 | `/health`（`routes.ts:132`）。经 Hub 时登录后转发给本机；Hub 自己的健康检查是 `/hub/health` |
 
@@ -90,10 +91,17 @@
 | 路径 | 分流 |
 |---|---|
 | `/`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
-| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 第一期不提供；第二期放独立域名（hub.md 13 节） |
+| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 第一期不提供；第二期放固定的 `preview.<域名>`（hub.md 13 节） |
 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
 | `/review/*` | 不提供 |
 | `/_hub/tunnel`、`/_hub/tunnel-ws` | **Hub**，本机拨入的隧道 |
+
+### 本机新增的 Hub 相关路由（hub.md 5.5）
+
+| 路由 | 谁能调 |
+|---|---|
+| `GET /hub/identity`、`POST /hub/status` | **只认 Hub 来源**：Hub 经隧道取本机当前的版本和指纹、告诉本机「Hub 上有没有这份前端」 |
+| `POST /hub/upload-web`、`GET /hub/export-web` | **只认本机直连**，Hub 来源永不可用：本机设置里的上传（带管理员密钥）和导出前端包 |
 
 ## 3. 返回 HTML、JS、SVG 或任意内容的路由
 
