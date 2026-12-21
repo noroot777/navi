@@ -282,12 +282,15 @@ export class TunnelRegistry {
     await this.syncWebStatus(entry);
   }
 
-  /** 发页面前取到的本机页面文档上盖着另一份指纹：本机刚换了前端。先认它，版本号等下一句身份问答补上。 */
-  adoptPageHash(entry: TunnelEntry, webHash: string): void {
+  /**
+   * 发页面前取到的本机页面文档上盖着另一份指纹：本机刚换了前端。认它，再问一次身份把版本号补上。调用方要等
+   * 这一步：拿新指纹配旧版本号去挑提示页会挑错（官方新版会被说成「自己构建、沿用了官方版本号」）。
+   */
+  async adoptPageHash(entry: TunnelEntry, webHash: string): Promise<void> {
     if (!isWebHash(webHash) || webHash === entry.webHash) return;
     entry.webHash = webHash;
-    void this.refreshIdentity(entry);
-    void this.syncWebStatus(entry);
+    await this.refreshIdentity(entry);
+    await this.syncWebStatus(entry);
   }
 
   /**

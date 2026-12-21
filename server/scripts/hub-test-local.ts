@@ -2,7 +2,7 @@
 // 连上 Hub，在隧道上当 HTTP/2 服务端，只回测试用得到的几条接口。断了自己重连（不做退避，测试要快）。
 //
 // 环境变量：HUB_URL、LOCAL_SIGN_HOST（经中间层拨号时签 Hub 的公网主机名）、LOCAL_KEY_FILE（ed25519 私钥 PEM）、LOCAL_STATE（JSON：{version, webHash}，每次现读，
-// 改它就是「重新构建、不重启」）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
+// 改它就是「重新构建、不重启」；可选的 token 字段原样当页面凭据，测 Hub 怎么对待不合形状的凭据）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
 // stdout 每行一条 JSON 事件：connected / dial-failed / disconnected / status（Hub 发来的 POST /api/hub/status）。
 import http2, { type Http2ServerRequest, type Http2ServerResponse } from "node:http2";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
@@ -14,7 +14,7 @@ const privateKey = createPrivateKey(readFileSync(env.LOCAL_KEY_FILE!, "utf8"));
 const publicKey = createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("base64");
 const name = env.LOCAL_NAME ?? "local";
 const mode = (env.TRANSPORT ?? "auto") as TunnelTransport | "auto";
-const state = (): { version: string; webHash: string } => JSON.parse(readFileSync(env.LOCAL_STATE!, "utf8"));
+const state = (): { version: string; webHash: string; token?: string } => JSON.parse(readFileSync(env.LOCAL_STATE!, "utf8"));
 const emit = (event: Record<string, unknown>): void => { process.stdout.write(`${JSON.stringify({ t: Date.now(), ...event })}\n`); };
 
 let openSse = 0;
@@ -32,7 +32,7 @@ function app(req: Http2ServerRequest, res: Http2ServerResponse): void {
     case "GET /":
       // 本机的页面文档：Hub 只该从这里抬下凭据和指纹那两个 meta，文档里的脚本一个字都不能到浏览器。
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><html><head><meta name="navi-human-action-token" content="tok.${name}.${++tokens}&quot;x">` +
+      res.end(`<!doctype html><html><head><meta name="navi-human-action-token" content="${state().token ?? `tok-${name}.${++tokens}`}">` +
         `<meta name="navi-web-hash" content="${state().webHash}"></head><body><script>window.LOCAL_CODE_RAN=1</script></body></html>`);
       return;
     case "GET /api/health":

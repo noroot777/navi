@@ -52,6 +52,9 @@ const MIME: Record<string, string> = {
 /** 取本机页面文档的超时：页面等不起 —— 取不到就不盖凭据（用户按那几个真人专属开关时会如实 403）。 */
 const BORROW_TIMEOUT_MS = 2_000;
 
+/** 凭据的形状（auth/human-action-token.ts 发的是 `<纪元>.<随机>`，都是 base64url）。别的样子一律不盖。 */
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{1,128}\.[A-Za-z0-9_-]{1,128}$/;
+
 export type HubSpaDeps = {
   store: WebStore;
   registry: TunnelRegistry;
@@ -132,13 +135,17 @@ function sendBuild(c: Context, store: WebStore, build: StoredBuild, rel: string,
   return sendIndex(store, build, token);
 }
 
-/** 经隧道向本机取一份页面文档，只读出凭据和指纹那两个 meta。是 Hub 自己发起的内部请求，不是把本机的页面转给浏览器。 */
+/**
+ * 经隧道向本机取一份页面文档，只读出凭据和指纹那两个 meta。是 Hub 自己发起的内部请求，不是把本机的页面转给
+ * 浏览器。凭据不合形状就当没取到：它是本机给的数据，盖进 Hub 的页面之前先卡死它能是什么样。
+ */
 async function borrowDocument(entry: TunnelEntry): Promise<{ token: string | null; webHash: string | null }> {
   try {
     const reply = await tunnelExchange(entry, { method: "GET", path: "/", headers: { accept: "text/html" }, timeoutMs: BORROW_TIMEOUT_MS });
     if (reply.status !== 200) return { token: null, webHash: null };
     const html = reply.body.toString("utf8");
-    return { token: readPageMeta(html, HUMAN_ACTION_TOKEN_META) || null, webHash: readPageMeta(html, WEB_HASH_META) || null };
+    const token = readPageMeta(html, HUMAN_ACTION_TOKEN_META);
+    return { token: token && TOKEN_SHAPE.test(token) ? token : null, webHash: readPageMeta(html, WEB_HASH_META) || null };
   } catch {
     return { token: null, webHash: null };
   }
@@ -220,7 +227,7 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
     const current = deps.store.resolve(entry.webHash);
     if (current && rel && rel !== "index.html" && current.files[rel]) return sendFile(c, deps.store, current, rel);
     const doc = await borrowDocument(entry);
-    if (doc.webHash) deps.registry.adoptPageHash(entry, doc.webHash);
+    if (doc.webHash) await deps.registry.adoptPageHash(entry, doc.webHash);
     const build = deps.store.resolve(entry.webHash);
     if (build) return sendIndex(deps.store, build, doc.token);
     return missingPage(deps, entry, me.admin);

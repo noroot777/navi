@@ -52,6 +52,18 @@ export function navi(data: string, args: string[], extra: Record<string, string>
   return { status: result.status, out: `${result.stdout}${result.stderr}` };
 }
 
+/** 同上，但不堵事件循环：命令要连本进程里起的服务（假发布地址）时用它。 */
+export function naviAsync(data: string, args: string[], extra: Record<string, string> = {}): Promise<{ status: number | null; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--import", tsx, "src/cli.ts", ...args], { cwd: serverRoot, env: envFor(data, extra), stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout!.on("data", (d) => { out += d; });
+    child.stderr!.on("data", (d) => { out += d; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
+    child.on("exit", (status) => { clearTimeout(timer); resolve({ status, out }); });
+  });
+}
+
 const direct = new Agent({ keepAlive: true, maxSockets: 256 });
 
 export type Reply = { status: number; headers: Record<string, string | string[] | undefined>; body: Buffer; text: string; json: () => any };
@@ -163,7 +175,7 @@ export async function bind(hub: Hub, key: string, machine: Machine): Promise<str
 
 export type Local = {
   events: any[];
-  setState(next: { version: string; webHash: string }): void;
+  setState(next: { version: string; webHash: string; token?: string }): void;
   waitFor(predicate: (event: any) => boolean, timeoutMs?: number, label?: string): Promise<any>;
   pause(): void;
   resume(): void;
@@ -172,7 +184,7 @@ export type Local = {
 
 export function startLocal(input: { hubUrl: string; signHost?: string; machine: Machine; name: string; version: string; webHash: string; transport?: "upgrade" | "ws" | "auto" }): Local {
   const stateFile = join(scratch, `${input.name}-state.json`);
-  const setState = (next: { version: string; webHash: string }) => writeFileSync(stateFile, JSON.stringify(next));
+  const setState = (next: { version: string; webHash: string; token?: string }) => writeFileSync(stateFile, JSON.stringify(next));
   setState({ version: input.version, webHash: input.webHash });
   const child = spawn(process.execPath, ["--import", tsx, localScript], {
     cwd: serverRoot,
