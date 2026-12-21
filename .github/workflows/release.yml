@@ -96,6 +96,8 @@ jobs:
           name: web-release-${{ github.run_id }}
           path: ${{ runner.temp }}/navi-web-release/payload
           if-no-files-found: error
+          # 前端产物里有点开头的文件（.entry-assets.json）：upload-artifact 缺省不收隐藏文件，少一个指纹就对不上。
+          include-hidden-files: true
           retention-days: 1
           compression-level: 0
   # Navi 的 Linux 服务器版（无界面，docs/hub.md 10.1）：两种多人用法共用一个包；在干净的容器里装一遍冒烟。

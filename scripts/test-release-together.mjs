@@ -311,7 +311,10 @@ try {
     assert.match(linuxJob, /architecture: x64\n            runner: ubuntu-24\.04\n/);
     assert.match(linuxJob, /architecture: arm64\n            runner: ubuntu-24\.04-arm\n/);
     assert.ok(linuxJob.indexOf("smoke-server.mjs") > linuxJob.indexOf("cloud-workflow.mjs build") && linuxJob.indexOf("upload-artifact") > linuxJob.indexOf("smoke-server.mjs"), "Linux 包构建后先在容器里冒烟，过了才存原包");
-    console.log("✓ 工作流 build-linux：ubuntu-24.04 与 ubuntu-24.04-arm 两个架构，容器冒烟过了才存原包");
+    const webJob = yml.slice(yml.indexOf("\n  build-web:\n"), yml.indexOf("\n  build-linux:\n"));
+    assert.match(webJob, /name: web-release-\$\{\{ github\.run_id \}\}\n(?:\s+.*\n)*?\s+include-hidden-files: true\n/, "前端里有点开头的文件，存原包时不能丢");
+    for (const job of ["build-linux", "build-mac", "build-win"]) assert.match(yml, new RegExp(`\n  ${job}:\n    if: [^\n]+\n    needs: build-web\n`), `${job} 等 build-web`);
+    console.log("✓ 工作流 build-linux：ubuntu-24.04 与 ubuntu-24.04-arm 两个架构，容器冒烟过了才存原包；build-web 存原包不丢隐藏文件，三类构建都等它");
     assert.match(yml, /group: navi-release\n\s+cancel-in-progress: false/, "两次发版不并行");
     console.log("✓ 工作流：一条 release.yml，手动触发、action 钉 sha；publish 等所有构建都过、在 macOS 上、按 id 取每份原包，Secret 只给发布那一步、用完删");
   }
