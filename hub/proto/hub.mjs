@@ -34,7 +34,12 @@ const STATE_FILE = join(DATA, "hub.json");
 let state = { users: {}, sessions: {}, bindings: {}, seen: {} };
 let loadedMtime = 0;
 const bindCodes = new Map();
-/** 服务跑着时管理命令(add-user / unbind)也会写这份文件:按 mtime 重读。正式实现是同一个 SQLite 库,没有这个问题。 */
+/**
+ * 服务跑着时管理命令(add-user / unbind)也会写这份文件:按 mtime 重读。
+ * 原型的边界:读改写之间没有跨进程锁,服务与管理命令**同一时刻**都在写时后写的会盖掉先写的
+ * (丢一个刚建的账号或一次登录)。临时文件按进程分开,至少不会互相 rename 掉。正式实现是同一个
+ * SQLite 库,写入由事务串行,没有这个问题。
+ */
 function fresh() {
   if (!existsSync(STATE_FILE)) return;
   const m = statSync(STATE_FILE).mtimeMs;
@@ -43,8 +48,9 @@ function fresh() {
   loadedMtime = m;
 }
 function save() {
-  writeFileSync(`${STATE_FILE}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
-  renameSync(`${STATE_FILE}.tmp`, STATE_FILE);
+  const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
+  renameSync(tmp, STATE_FILE);
   loadedMtime = statSync(STATE_FILE).mtimeMs;
 }
 fresh();
@@ -56,6 +62,7 @@ const store = {
     return b && state.users[b.userId]?.status === "active" ? b : null;
   },
   noteSeen: (userId, info) => {
+    fresh();
     state.seen[userId] = { at: new Date().toISOString(), version: info.version, webHash: info.webHash, online: info.online };
     save();
   },
@@ -191,6 +198,8 @@ async function route(req, res) {
     state.bindings[fp] = { userId: pending.userId, publicKey, boundAt: new Date().toISOString() };
     save();
     log({ ev: "bound", userId: pending.userId, fp: fp.slice(0, 16) });
+    // 换绑:旧电脑还连着的那条、以及这台机器原先挂在别的账号下的那条,当场断开。
+    tunnels.revalidate();
     return json(res, 200, { ok: true, user: state.users[pending.userId].name, fingerprint: fp });
   }
 
@@ -207,6 +216,8 @@ async function route(req, res) {
   if (path === "/_hub/state") {
     if (!user) return json(res, 401, { error: "请先登录" });
     const t = tunnels.online(user.id);
+    // 有人在看状态,就别让它对着一条半死的隧道说「在线」:有阵子没回话就立刻探一次。
+    t?.suspect();
     return json(res, 200, {
       user: user.name,
       online: !!t,
@@ -228,6 +239,7 @@ async function route(req, res) {
 
   // 下面都是页面代码:只从 Hub 自己的产物仓库出。
   const t = user ? tunnels.online(user.id) : null;
+  t?.suspect();
   if (path.startsWith("/assets/")) {
     const rel = path.slice(1);
     if (web.sendAsset(res, t?.webHash ?? "", rel)) return;
@@ -240,20 +252,25 @@ async function route(req, res) {
   return missingBuild(res, t);
 }
 
-/** 本机报来的版本 Hub 手里没有。官方版本去发布地址拉;开发版只能等管理员导入。 */
+/**
+ * 本机报来的那份页面 Hub 手里没有。官方版本号去发布地址拉;拉到的内容和本机的指纹不一致
+ * (自己构建却沿用了官方版本号),就和开发版一样只能等管理员导入,不再反复下载。
+ */
 function missingBuild(res, t) {
   const version = esc(t.version || "未知");
   const short = esc((t.webHash || "").slice(0, 12));
-  const fetching = web.ensureOfficial(t.version);
+  const fetching = web.ensureOfficial(t);
   if (fetching?.state === "pending") {
     return html(res, 503, messagePage(`正在准备 ${version} 的页面`, "这台 Hub 第一次见到这个版本,正在从发布地址下载对应的页面,几秒后自动刷新。", { refresh: 3 }));
   }
-  const dev = !OFFICIAL_VERSION.test(t.version);
-  const why = fetching?.state === "failed" ? `从发布地址下载失败:${esc(fetching.error)}。` : "";
+  const custom = !OFFICIAL_VERSION.test(t.version) || fetching?.state === "mismatch";
+  const why = fetching?.state === "failed"
+    ? `从发布地址下载失败:${esc(fetching.error)}。`
+    : fetching?.state === "mismatch" ? `它和官方 ${version} 版的页面内容不一样(多半是自己构建、沿用了官方版本号)。` : "";
   return html(res, 503, messagePage(
-    dev ? "你的 Navi 是自己构建的版本" : `这台 Hub 还没有 ${version} 的页面`,
-    `本机版本 ${version}(页面指纹 ${short})。Hub 只发它自己保存的页面代码,不从你的电脑取。${why}` +
-      `请管理员把对应的前端产物包导入:<code>navi hub import-web navi-web-${version}.tar.gz${dev ? " --allow-unsigned" : ""}</code>`,
+    custom ? "你的 Navi 是自己构建的版本" : `这台 Hub 还没有 ${version} 的页面`,
+    `本机版本 ${version}(页面指纹 ${short})。${why}Hub 只发它自己保存的页面代码,不从你的电脑取。` +
+      `请管理员把这台电脑上那份前端产物打包后导入:<code>navi hub import-web navi-web-${version}.tar.gz${custom ? " --allow-unsigned" : ""}</code>`,
   ));
 }
 

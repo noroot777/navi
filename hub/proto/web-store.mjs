@@ -69,14 +69,34 @@ export class WebStore {
   reindex() {
     this.scannedMtime = statSync(join(this.dir, "builds")).mtimeMs;
     this.builds = new Map(); // webHash → meta
-    this.assets = new Map(); // assets/<file> → webHash(文件名带内容 hash,跨版本不会撞)
+    this.assets = new Map(); // assets/<file> → { owner: webHash, shas: Set<内容 sha256> }
     for (const hash of readdirSync(join(this.dir, "builds"))) {
+      // meta.json 是「这一份已完整发布」的标记;没有它的目录是老的半成品,不认。
       const metaFile = join(this.dir, "builds", hash, "meta.json");
       if (!existsSync(metaFile)) continue;
       const meta = JSON.parse(readFileSync(metaFile, "utf8"));
       this.builds.set(hash, meta);
-      for (const rel of Object.keys(meta.files)) if (rel.startsWith("assets/")) this.assets.set(rel, hash);
+      for (const [rel, sha] of Object.entries(meta.files)) {
+        if (!rel.startsWith("assets/")) continue;
+        const a = this.assets.get(rel) ?? { owner: hash, shas: new Set() };
+        a.shas.add(sha);
+        this.assets.set(rel, a);
+      }
     }
+  }
+
+  /**
+   * 同一个资源路径在仓库里只有一种内容吗。vite 的 chunk 文件名带内容 hash,正常总是;但管理员
+   * 导入的自编译产物可能有 `assets/main.js` 这种不带 hash 的名字、各版本内容不同 —— 那种路径
+   * 不能永久缓存,也不能跨版本兜底,否则浏览器会拿着旧内容跑新页面。
+   */
+  assetUnambiguous(rel) {
+    return (this.assets.get(rel)?.shas.size ?? 0) === 1;
+  }
+
+  /** 已在仓库里的这个版本号的官方(带签名)产物。 */
+  officialBuildOf(version) {
+    return [...this.builds.values()].find((b) => b.signed && b.version === version) ?? null;
   }
 
   list() {
@@ -131,12 +151,27 @@ export class WebStore {
       if (manifest.webHash !== webHash) throw new Error("manifest 的 webHash 与逐文件算出来的不一致");
       if (!manifest.files["index.html"]) throw new Error("包里没有 index.html");
       const target = join(this.dir, "builds", webHash);
-      if (existsSync(target)) return { ...this.builds.get(webHash), already: true };
+      const already = () => {
+        this.reindex();
+        return { ...this.builds.get(webHash), already: true };
+      };
+      // 「已导入」只认完整性标记:目录在而 meta.json 不在 = 上次中途失败留下的半成品,清掉重来。
+      if (existsSync(join(target, "meta.json"))) return already();
+      rmSync(target, { recursive: true, force: true });
+      // 整份在临时目录里备齐,最后一次 rename 发布:读的一方(另一个进程里的 Hub)要么看不见它,
+      // 要么看见完整的一份;rename 同时改了 builds 目录的 mtime,读的一方据此重扫。
       const meta = { version: manifest.version, webHash, files: manifest.files, signed, importedAt: new Date().toISOString() };
-      writeFileSync(join(filesDir, "..", "meta.json"), JSON.stringify(meta));
-      mkdirSync(target);
-      renameSync(filesDir, join(target, "files"));
-      renameSync(join(tmp, "meta.json"), join(target, "meta.json"));
+      const stage = join(tmp, "publish");
+      mkdirSync(stage);
+      renameSync(filesDir, join(stage, "files"));
+      writeFileSync(join(stage, "meta.json"), JSON.stringify(meta));
+      try {
+        renameSync(stage, target);
+      } catch (e) {
+        // 同一份被另一个导入抢先发布了:那就是成功。
+        if (existsSync(join(target, "meta.json"))) return already();
+        throw e;
+      }
       this.reindex();
       return meta;
     } finally {
@@ -147,10 +182,16 @@ export class WebStore {
   /**
    * 官方版本缺产物时从发布地址拉(只拉形如 x.y.z 的版本,且必须带签名)。同一版本同时只拉一次;
    * 失败后一分钟内不重试,提示页如实说下载失败、给出离线导入的命令(国内服务器连 GitHub 不稳)。
+   *
+   * 完成的判据是**内容**,不是「这个版本号的包下载成功了」:官方这一版已经在仓库里、而本机要的
+   * 指纹不是它,说明本机那份不是官方产物(自己构建却沿用了官方版本号),再下载多少次也一样 ——
+   * 回 mismatch,由提示页让管理员导入那份自编译产物。
    * 返回 null = 这个版本不归它管(开发版 / 没配下载地址)。
    */
-  ensureOfficial(version) {
+  ensureOfficial({ version, webHash }) {
     if (!this.fetchBase || !OFFICIAL_VERSION.test(version)) return null;
+    const official = this.officialBuildOf(version);
+    if (official) return official.webHash === webHash ? null : { state: "mismatch" };
     if (this.inflight.has(version)) return { state: "pending" };
     const failed = this.failed.get(version);
     if (failed && Date.now() - failed.at < 60_000) return { state: "failed", error: failed.error };
@@ -161,7 +202,10 @@ export class WebStore {
       const tmpFile = join(this.dir, `.download-${version}-${Date.now()}.tar.gz`);
       writeFileSync(tmpFile, Buffer.from(await res.arrayBuffer()));
       try {
-        return this.importBundle(tmpFile, { allowUnsigned: false });
+        const meta = this.importBundle(tmpFile, { allowUnsigned: false });
+        // 发布地址上放错了包:不当成这一版,否则 officialBuildOf 永远找不到它、页面永远在「正在准备」。
+        if (meta.version !== version) throw new Error(`发布地址上 ${version} 的包里写的是 ${meta.version}`);
+        return meta;
       } finally {
         rmSync(tmpFile, { force: true });
       }
@@ -174,14 +218,16 @@ export class WebStore {
     return { state: "pending" };
   }
 
-  /** 发一个文件。index.html 不缓存;assets 带内容 hash,永久缓存。 */
+  /** 发一个文件。index.html 不缓存;内容唯一的 assets 永久缓存,有歧义的每次核对。 */
   send(res, webHash, rel) {
     const meta = this.builds.get(webHash);
     if (!meta || !meta.files[rel]) return false;
     const file = join(this.dir, "builds", webHash, "files", rel);
+    const immutable = rel.startsWith("assets/") && this.assetUnambiguous(rel);
     res.writeHead(200, {
       "content-type": MIME[extname(rel)] ?? "application/octet-stream",
-      "cache-control": rel.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+      "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
+      etag: `"${meta.files[rel]}"`,
       "x-content-type-options": "nosniff",
       "x-navi-web-hash": webHash,
       "x-navi-web-version": meta.version,
@@ -192,11 +238,12 @@ export class WebStore {
 
   /**
    * /assets/* 先在这个人当前那一版里找,找不到再按文件名在全部版本里找:本机升级后,
-   * 还开着的旧页面懒加载旧 chunk 不至于 404。文件名带内容 hash,不会拿错。
+   * 还开着的旧页面懒加载旧 chunk 不至于 404。只在这个路径全仓库只有一种内容时才跨版本兜底,
+   * 有歧义就不猜。
    */
   sendAsset(res, webHash, rel) {
     if (this.send(res, webHash, rel)) return true;
-    const owner = this.assets.get(rel);
-    return owner ? this.send(res, owner, rel) : false;
+    const a = this.assets.get(rel);
+    return a && this.assetUnambiguous(rel) ? this.send(res, a.owner, rel) : false;
   }
 }

@@ -46,7 +46,8 @@
 | `/auth/project-invite/:token`、`/projects/:id/members*`、`/projects/:id/invite*` | `auth/user-routes.ts:309-468` | **不提供**（跨用户共享） |
 | `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
 | `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
-| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查、`page-token`（只用于隧道内） | — | **Hub** |
+| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | — | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发） |
+| 真人动作凭据 | — | 不新开接口。Hub 发页面前，自己经隧道取本机的页面文档 `GET /`，只读出凭据那个 `<meta>`（hub.md 3.4）。这是 Hub 发起的内部请求，浏览器对本机非 `/api` 路径的请求仍一律不转发 |
 
 ### 项目与任务数据（全部转发）
 

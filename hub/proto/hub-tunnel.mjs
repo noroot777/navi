@@ -59,10 +59,36 @@ export class TunnelRegistry {
     this.opts = opts;
     this.byUser = new Map();
     this.nonces = new Map();
+    setInterval(() => this.revalidate(), 2_000).unref();
   }
 
+  /**
+   * 一条活动隧道能用的前提:它那台机器的指纹**此刻**仍绑在这个账号上、账号仍启用。只在握手时
+   * 查一次不够 —— 解绑、换绑(换电脑,或同一台机器改绑到别的账号)、停用账号都发生在连接建立
+   * 之后。所以每次取用都复核,不成立就当场断开;不靠哪条撤销路径记得顺手关连接。
+   */
   online(userId) {
-    return this.byUser.get(userId) ?? null;
+    const entry = this.byUser.get(userId);
+    if (!entry) return null;
+    if (this.store.bindingOf(entry.fingerprint)?.userId !== userId) {
+      this.revoke(entry, "binding-revoked");
+      return null;
+    }
+    return entry;
+  }
+
+  /** 全部复核一遍。定时跑:管理命令在另一个进程里解绑时,没人来访问也要及时断开、更新在线状态。 */
+  revalidate() {
+    for (const userId of [...this.byUser.keys()]) this.online(userId);
+  }
+
+  revoke(entry, why) {
+    if (this.byUser.get(entry.userId) === entry) {
+      this.byUser.delete(entry.userId);
+      this.store.noteSeen(entry.userId, { version: entry.version, webHash: entry.webHash, online: false });
+      this.opts.log({ ev: "tunnel-revoked", userId: entry.userId, id: entry.id, why });
+    }
+    entry.session.destroy();
   }
 
   count() {

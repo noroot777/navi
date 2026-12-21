@@ -12,7 +12,8 @@
   - 普通请求、20MB 上传、SSE 长流（逐条到达，延迟 2ms）、100 个并发请求都能过；
   - 中间层只放行 WebSocket 时，自动退到 WebSocket；
   - 掉线后能自动恢复：nginx 或 Hub 重启约 2 秒，网络切换和睡眠唤醒都在 0.5 秒内；
-  - 本机掉线后 Hub 约 6 秒标出「不在线」；
+  - 本机掉线后，有人在用时 Hub 约 6 秒标出「不在线」，没人在用时最长 25 秒；
+  - 解绑后，已经连着的隧道当场失效；
   - 空闲近 2 分钟没有断。
 - **按版本发前端可行。** 本机在握手时报出自己那份前端的内容指纹，Hub 只从自己的产物仓库里取同一份发给浏览器，从不向本机取代码。实测覆盖了这几种情况：
   - 本机升级到新的官方版本，Hub 自动从发布地址下载，约 0.3 秒后改发新版本；
@@ -159,7 +160,13 @@
 
 ### 3.4 两处要配合「页面不由本机出」的现有机制
 
-- **真人动作凭据**（`human-action-token`）现在是本机把它盖进 `index.html` 的 `<meta>`。经 Hub 时页面由 Hub 出，提议：Hub 发 `index.html` 前经隧道向本机要一份凭据（`GET /api/hub/page-token`，只对 Hub 来源开放），核对形状（`^[A-Za-z0-9_-]{16,128}$`）后作为属性值插进 `<meta>`。插进去的是数据，不是代码，前端一行不用改。
+- **真人动作凭据**（`human-action-token`）现在是本机在交出页面文档那一刻，把它盖进 `index.html` 的 `<meta>`（`server/src/auth/human-action-token.ts` 的 `stampHumanActionToken`）。那个文件刻意**不开「领凭据」的 JSON 接口**：开了就等于省掉「先拿到页面文档」这一步。所以经 Hub 时不新开接口，照 vite 开发服务器已有的做法（`web/vite/page-token.ts`）把凭据「搬过来」：
+  - Hub 发 `index.html` 前，经隧道以 Hub 来源向本机取一份**页面文档**（`GET /`，本机的 `serveSpa` 照常盖一份新凭据）；
+  - 只读出那个 `<meta name="navi-human-action-token">` 的 `content`，文档里其余内容一律丢掉——那是本机的代码，Hub 不用；
+  - 按 HTML 属性转义后，盖进 Hub 自己那份 `index.html`。插进去的是数据，不是代码，前端一行不用改。
+  - **不在 Hub 里另写一份凭据格式的正则。** 现在的凭据形如 `<启动前缀>.<base64url>`，带点号，自己写一份迟早和发凭据的那一处对不上。读 meta 的那段逻辑从 `web/vite/page-token.ts` 挪进 `shared`，vite 插件和 Hub 共用一份；只要能读出来就照转，格式对不对由本机消费凭据时判定。
+  - 取不到就什么都不盖，照 vite 插件的口径：用户按那几个真人专属开关时会如实 403，而不是拿一份编出来的凭据。
+  - 这是 Hub 自己在服务端发起的内部请求，不是把本机的页面转给浏览器。浏览器对本机非 `/api` 路径的请求，Hub 一律不转发。
 - **Hub 页面的 CSP。** `web/index.html` 里有 3 段内联脚本。Hub 导入产物时算出它们的 sha256，发页面时把这几个 hash 写进 `script-src`。完整一条是：`default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。
 
 ## 4. 隧道
@@ -189,7 +196,10 @@
 ### 4.2 存活、重连与恢复
 
 - **心跳**：两头各自每 15 秒发一次 HTTP/2 PING，10 秒没回就判断连接已死。TCP keepalive 是分钟级，有的中间盒也穿不过，所以不靠它。
-- **用的时候先探一下（Hub 侧）**：有请求要走这条隧道、而它已经 5 秒没回过话时，立刻用 3 秒超时探一次。本机睡着或换了网时，浏览器不用对着半死的连接干等一整轮心跳（最长 25 秒）。实测 Hub 标出离线的时间从 23.7 秒降到约 6 秒。
+- **用的时候先探一下（Hub 侧）**：有请求要走这条隧道（转发 `/api`、看在线状态、打开页面）、而它已经 5 秒没回过话时，立刻用 3 秒超时探一次。本机睡着或换了网时，浏览器不用对着半死的连接干等一整轮心跳。
+  - **有人在用时**：实测 Hub 标出离线的时间从 23.7 秒降到约 6 秒。
+  - **没人在用时**：只靠心跳，最长 25 秒（间隔 15 + 超时 10）。没人看就没人等，这个上限够用。
+- **撤销作用到活着的连接（Hub 侧）**：绑定只在握手时查一次是不够的——解绑、换绑（换电脑，或同一台机器改绑到别的账号）、停用账号都发生在连接建立之后。Hub 每次取用隧道都复核「这台机器的指纹此刻仍绑在这个账号上、账号仍启用」，不成立就当场断开；另外每 2 秒整体复核一次，管理命令在另一个进程里解绑时，没人访问也会及时断开。这条不变量放在取用隧道那一层，不靠每条撤销路径记得顺手关连接。
 - **退避加网卡变化（本机侧）**：重连间隔从 0.5 秒起翻倍，最长 10 秒，加 ±20% 抖动，免得 Hub 重启后所有本机同一刻涌上来。等待期间网卡地址一变就提前醒来重拨。实测网络切换后的恢复时间从 8.2 秒降到 0.3 秒。正式实现里，桌面版可以换成系统的网络变化通知。
 - **睡眠检测（本机侧）**：每 2 秒看一次墙钟，一次跳过 10 秒以上就判断机器刚睡醒，立刻用 3 秒超时探一次。要用墙钟（`Date.now()`）：Linux 和 macOS 的单调时钟在挂起期间都不走，靠定时器迟到判断不出来。
 - **新的顶掉旧的**：同一个账号新连上来，Hub 关掉旧会话。旧会话多半是网络切换后半死的那条。
@@ -199,11 +209,11 @@
 命令：`APT_MIRROR=mirrors.ustc.edu.cn node hub/proto/test/run.mjs`。它会起这些容器：
 
 - **hub**：nginx（按 `hub/templates/nginx-navi-hub.conf` 生成配置）+ Hub。Hub 只听 `127.0.0.1:4317`，实测监听表里没有别的地址。
-- **local-a、local-b、local-c**：三台本机。local-c 走一层「只放行 WebSocket」的代理。
+- **local-a 到 local-d**：四台本机。local-b 是自己构建的开发版；local-c 走一层「只放行 WebSocket」的代理；local-d 自己构建了前端，却沿用官方版本号。
 - **release**：假的发布地址。
 - **client**：探针，每 200ms 经 nginx 问一次 `/api/health`，同时开着一条 SSE。
 
-完整输出在 `hub/proto/test/last-run.txt`，摘要：
+这一轮建的容器、网络、卷都带本轮编号的标签和名字前缀，清理只按这个标签找，不碰机器上别的 Docker 资源。任何一项不过，驱动都以非零退出。完整输出在 `hub/proto/test/last-run.txt`，摘要：
 
 | 项 | 结果 |
 |---|---|
@@ -218,25 +228,27 @@
 | 浏览器带 cookie、authorization、伪造头 | 都没到本机 |
 | 两个账号 | 各自只到自己的本机 |
 | 只放行 WebSocket 的代理 | 先收到 426，再退到 WebSocket，前后 4ms；WebSocket 上 5MB 上传和 SSE 都正常 |
+| 管理员在服务器上解绑一台正连着的本机 | 读和写都当场 503（4ms 内），Hub 状态显示不在线，那台本机再拨号被拒（401） |
 
 故障恢复（心跳 15 秒、超时 10 秒）：
 
 | 故障 | 页面请求 | SSE | Hub 判定离线 |
 |---|---|---|---|
 | nginx reload | 一次也没失败，隧道没断 | 没断 | — |
-| nginx stop 后 2 秒再 start | 故障结束后 1.7s 恢复 | 故障结束后 3.0s 重连 | 3.1s |
-| Hub 进程被杀，1 秒后拉起 | 被杀后 2.0s 恢复 | 3.0s 重连 | 1.8s |
-| 本机断网 40s，回来时换了 IP | 网络恢复后 0.3s | 1.8s 重连 | 6.6s |
-| 本机闪断 5s，IP 不变 | 1.2s | 2.1s | 5.7s |
-| 本机睡眠 60s（冻结进程，期间断网，对端的 FIN 收不到） | 唤醒后 0.4s | 2.0s | 6.3s |
+| nginx stop 后 2 秒再 start | 故障结束后 1.9s 恢复 | 故障结束后 3.0s 重连 | 3.1s |
+| Hub 进程被杀，1 秒后拉起 | 被杀后 1.9s 恢复 | 3.0s 重连 | 1.8s |
+| 本机断网 40s，回来时换了 IP | 网络恢复后 0.4s | 1.9s 重连 | 6.6s |
+| 本机闪断 5s，IP 不变 | 1.2s | 2.3s | 5.5s |
+| 本机睡眠 60s（冻结进程，期间断网，对端的 FIN 收不到） | 唤醒后 0.3s | 1.6s 重连 | 5.9s |
 | 空闲 115s（只有心跳） | 没有重连 | — | — |
+| 没人在用时本机掉线（只靠心跳，没有请求触发探测） | — | — | 12.7s（上限 25s） |
 
-SSE 的重连时间里含探针模仿 EventSource 的 1 秒重试间隔。
+上面几行的「Hub 判定离线」都是在探针持续访问（相当于有人开着页面）时量的；最后一行是没人访问的情况。SSE 的重连时间里含探针模仿 EventSource 的 1 秒重试间隔。
 
 **原型没覆盖、正式实现要补测的**：
 
 - 真机睡眠：容器的 pause 冻结了进程，但内核没有挂起；
-- Windows 和企业代理（第 12 节）；
+- Windows 和企业代理（第 9 节单列的那一项）；
 - 跨公网的高延迟和丢包；
 - 本机直接进程内派发到 Hono app（原型的本机是个假 Navi）。
 
@@ -267,28 +279,31 @@ SSE 的重连时间里含探针模仿 EventSource 的 1 秒重试间隔。
 
 提议：
 
-1. **构建时写出 `web/build-manifest.json`**，内容是 `{ version, commit, webHash, files: {路径: sha256} }`。
-   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。原型里的算法是 `hub/proto/web-store.mjs` 的 `webHashOf`。
-   - 正式发布构建时，`version` 取 release.yml 的 `inputs.version`；源码构建时为 `dev+<commit>`。
+产物身份和运行时元数据要分开：**指纹只描述 `web/dist` 里的文件，不进 `web/dist`**，否则编进去就改了内容、指纹又对不上，是个循环。
+
+1. **构建完成之后**再算身份，写到 `web/dist` **外面**的 `web/build-manifest.json`：`{ version, commit, webHash, files: {路径: sha256} }`。
+   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。算的范围就是 `web/dist` 里的全部文件，没有排除项。原型里的算法是 `hub/proto/web-store.mjs` 的 `webHashOf`。
+   - 前端打包时**不编进**任何指纹。`version` 可以照常编进去（它是构建输入，不是构建结果，不循环），正式发布构建取 release.yml 的 `inputs.version`；源码构建为 `dev+<commit>`。
 2. 本机在隧道握手时报 `version` 和 `webHash`。`/api/health` 的 `instance` 段也加上这两项（只对本机直连回答，照现有口径）。
-3. 前端也编进自己的 `webHash`。Hub 转发的每个响应带 `x-navi-local-web-hash`，前端发现和自己的不一致（本机升级了、页面还开着），就提示「刷新以载入新版本」。
+3. 页面在**运行时**才知道自己是哪一份：发页面的一方（Hub，或本机自己的 `serveSpa`）在交出 `index.html` 时盖一个 `<meta name="navi-web-hash">`，和盖真人动作凭据是同一个时机、同一种「数据不是代码」的做法（见 3.4）。Hub 转发的每个响应带 `x-navi-local-web-hash`，前端发现两者不一致（本机升级了、页面还开着），就提示「刷新以载入新版本」。
 
 ### 5.2 Hub 的产物仓库
 
 - **一份产物** = `web/dist` 全部文件 + `manifest.json` + `manifest.sig`（发布签名）。打包成 `navi-web-<版本>.tar.gz`，见 `hub/proto/pack-web.mjs`。
 - **按 `webHash` 存。** 同一个版本号底下内容不同（本机改过，或是自己构建的），hash 就对不上，按「没有」处理。**版本号只是给人看的标签和下载地址的一部分，真正的判据是内容 hash。**
-- **导入时逐项核对，全部通过才原子地挪进仓库：**
+- **导入时逐项核对，全部通过才发布：**
   - 签名，验不过就拒收；
   - 每个文件的 hash；
   - 不许多文件、少文件，不许路径越界；
   - 整体 `webHash`。
 
   实测被改过的官方包会被拒（「文件内容与 manifest 不符：index.html」），未签名的包不加 `--allow-unsigned` 也会被拒。
+- **发布是原子的，「已导入」只认完整性标记。** 整份产物连同 `meta.json` 先在临时目录里备齐，最后一次 rename 进仓库；`meta.json` 就是「这一份已完整发布」的标记。所以读的一方（服务进程）要么看不见它，要么看见完整的一份；目录在而标记不在的，是上次中途失败留下的半成品，下次导入清掉重来，不当成「已经导入过」。实测在仓库里先摆一个半成品，导入照样成功、页面照样能发。
 - **发布签名**用一把专门的 ed25519 密钥：私钥放在发布流水线的 secret 里，公钥编进 Hub。它不能复用 Sparkle 或 Windows 的签名密钥，用途不同，泄露的后果也不同。
 - **发页面的规则：**
   - `index.html` 不缓存；
-  - `/assets/*` 先在这个人当前的版本里找，找不到再按文件名到全部版本里找。vite 产物的文件名带内容 hash，不会拿错。这样本机升级后，还开着的旧页面懒加载旧 chunk 不会 404（实测确认）。
-  - `/assets/*` 永久缓存。
+  - `/assets/*` 先在这个人当前的版本里找，找不到再按文件名到全部版本里找。这样本机升级后，还开着的旧页面懒加载旧 chunk 不会 404（实测确认）。
+  - vite 的 chunk 文件名带内容 hash，同名必同内容，这类资源永久缓存。但管理员导入的自编译产物可能有 `assets/main.js` 这种不带 hash 的名字、各版本内容不同。所以 Hub 按「这个路径在全仓库里只有一种内容」来判断：是，才永久缓存、才允许跨版本兜底；不是，就每次核对（`no-cache` 加 ETag）、只从这个人自己那一份里发。
 
 ### 5.3 缺产物时
 
@@ -297,6 +312,7 @@ SSE 的重连时间里含探针模仿 EventSource 的 1 秒重试间隔。
 | 官方版本（`x.y.z`），发布地址可达 | 后台下载并验签，页面显示「正在准备 x.y.z 的页面」，3 秒后自动刷新 | 0.27s 后改发新版本 |
 | 官方版本，下载失败（国内服务器连 GitHub 不稳） | 一分钟内不重试。提示页写明下载失败的原因，并给出 `navi hub import-web navi-web-x.y.z.tar.gz` | 离线导入后立即改发 |
 | 自己构建的开发版 | 提示页写明「你的 Navi 是自己构建的版本（版本号、指纹前 12 位）」，给出带 `--allow-unsigned` 的导入命令。Hub 绝不从本机取代码 | 导入后立即改发 |
+| 自己构建、却沿用了官方版本号 | 完成的判据是**内容**：官方这一版已经在仓库里（或刚下载下来）、指纹却不是本机要的，就和开发版一样给导入提示，不再反复下载。下载到的包里写的版本号和请求的不一致，按下载失败处理 | 提示页第一次就给出导入命令，发布地址没有再被请求 |
 
 - 下载地址：`https://github.com/noroot777/navi/releases/download/v<ver>/navi-web-<ver>.tar.gz`。Hub 设置里可以改成镜像地址。
 - Hub 自己的发布包里预置最近 5 个版本的产物。
@@ -414,7 +430,7 @@ SSE 的重连时间里含探针模仿 EventSource 的 1 秒重试间隔。
 **安全与恢复：**
 
 5. 本机返回的 HTML 和 SVG 经 Hub 只能下载，Hub 的回归测试覆盖。3.3 的第 1 条已单独修复。
-6. 断线恢复：nginx 重启、Hub 重启、换网、睡眠唤醒后，30 秒内自动恢复，不用刷新页面。Hub 在 10 秒内标出离线。
+6. 断线恢复：nginx 重启、Hub 重启、换网、睡眠唤醒后，30 秒内自动恢复，不用刷新页面。本机掉线后，有人在看时 Hub 在 10 秒内标出离线，没人在看时不超过 25 秒。解绑、换绑、停用账号后，已连着的隧道当场失效。
 7. 版本对齐：本机升级后，Hub 自动拉取并改发新版本；下载失败时提示页给出离线导入命令；开发版有提示页。原型里这几条的测试要保留成正式回归。
 
 **手机：**
@@ -596,17 +612,21 @@ navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断�
 ```
 cd hub/proto
 node pack-web.mjs --gen-key /tmp/rel.pem /tmp/rel.pub
-HUB_DATA=/tmp/h HUB_PUBLIC_HOST=localhost HUB_PORT=18080 HUB_RELEASE_PUBKEY_FILE=/tmp/rel.pub node hub.mjs serve
+# Hub 的服务和管理命令必须用同一个数据目录，所以先 export
+export HUB_DATA=/tmp/h HUB_PUBLIC_HOST=localhost HUB_PORT=18080 HUB_RELEASE_PUBKEY_FILE=/tmp/rel.pub
+node hub.mjs serve &
 node hub.mjs add-user alice    # 打印密钥；登录后 POST /_hub/bind-code 拿码
-HUB_URL=http://127.0.0.1:18080 HUB_PUBLIC_HOST=localhost LOCAL_DATA=/tmp/l node local.mjs bind <码>
-HUB_URL=http://127.0.0.1:18080 HUB_PUBLIC_HOST=localhost LOCAL_DATA=/tmp/l node local.mjs run
+# 本机那一侧用另一个终端
+export HUB_URL=http://127.0.0.1:18080 HUB_PUBLIC_HOST=localhost LOCAL_DATA=/tmp/l
+node local.mjs bind <码>
+node local.mjs run
 ```
 
 原型是验证用的，**不是正式实现的骨架**，有几处和正式实现不一样：
 
 - Hub 自己的接口在原型里挂在 `/_hub/*`（`/_hub/login`、`/_hub/bind-code`、`/_hub/state`、`/_hub/healthz`），正式实现放进 `/api/hub/*`、并复用 `/api/auth/*`。隧道仍是 `/_hub/tunnel*`，nginx 模板按它写；
 
-- 账号用的是一个 JSON 文件，正式实现复用多人模式的库；
+- 账号用的是一个 JSON 文件，正式实现复用多人模式的库。这份文件读改写之间没有跨进程锁：服务和管理命令同一时刻都在写时，后写的会盖掉先写的（丢一个刚建的账号或一次登录）。原型只保证临时文件按进程分开、不会互相 rename 掉，并在写之前先重读；正式实现由 SQLite 事务串行，没有这个问题；
 - 本机侧是假 Navi，正式实现是进程内派发到 Hono；
 - 原型没做路由分类、真人动作凭据和页面 CSP 的 hash。
 

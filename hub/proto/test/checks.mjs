@@ -142,6 +142,38 @@ const steps = {
     report(`发布地址没有 ${version} 时,提示页如实说下载失败并给出离线导入命令`, seen.at(-1)?.failedMsg && seen.at(-1)?.importCmd, seen);
   },
 
+  // 自己构建、沿用官方版本号:Hub 已有官方那一份,内容对不上 —— 要给出导入提示,不能一直「正在准备」。
+  async "custom-same-version"([key]) {
+    const cookie = await login(key);
+    const seen = [];
+    for (let i = 0; i < 24; i++) {
+      const r = await get(cookie, "/");
+      const html = await r.text();
+      if (seen.at(-1)?.title !== title(html)) seen.push({ status: r.status, title: title(html), importCmd: html.includes("--allow-unsigned") });
+      if (html.includes("--allow-unsigned")) break;
+      await sleep(250);
+    }
+    report("同版本号、内容不同:提示是自己构建的版本并给出导入命令", seen.at(-1)?.title === "你的 Navi 是自己构建的版本" && seen.at(-1)?.importCmd, seen);
+  },
+
+  // 管理员解绑后,已经连着的那条隧道也必须立刻不能用。
+  async revoked([key]) {
+    const cookie = await login(key);
+    const t0 = now();
+    let last;
+    for (let i = 0; i < 40; i++) {
+      const r = await get(cookie, "/api/health");
+      last = { status: r.status, body: await r.json() };
+      if (r.status === 503 && last.body.hubOffline) break;
+      await sleep(250);
+    }
+    report("解绑后已连着的隧道当场失效(读不到本机)", last.status === 503 && last.body.hubOffline === true, { status: last.status, ms: now() - t0 });
+    const w = await get(cookie, "/api/echo", { method: "POST", body: "after-unbind" });
+    report("解绑后也写不进本机", w.status === 503, w.status);
+    const st = await (await get(cookie, "/_hub/state")).json();
+    report("Hub 状态显示不在线", st.online === false, st.online);
+  },
+
   async "page-is"([key, expectTitle]) {
     const cookie = await login(key);
     const r = await get(cookie, "/");

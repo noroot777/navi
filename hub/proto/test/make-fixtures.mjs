@@ -19,6 +19,8 @@ function dist(name, version, marker = version) {
   return d;
 }
 for (const v of ["0.3.11", "0.3.12", "0.3.13"]) dist(v, v);
+// 自己构建、却沿用官方版本号 0.3.12:内容不同,指纹自然不同。
+dist("0.3.12-custom", "0.3.12", "0.3.12-custom");
 dist("dev", "0.3.12-dev.7f3a", "0.3.12-dev.7f3a");
 
 const key = ["--key", join(out, "rel.pem")];
