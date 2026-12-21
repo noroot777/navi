@@ -19,6 +19,8 @@ import { reportPageReload } from "../lib/runtimeLog.ts";
 export function AccountSettings({ notify }: { notify: (message: string) => void }) {
   const { state, refresh } = useAuth();
   const user = state.user;
+  // Hub:这台上没有你的目录，也不替你提交(docs/hub.md 2.1)。目录和 Git 署名归你自己那台 Navi。
+  const hub = state.workplace === "local";
   const [name, setName] = useState(user?.name ?? "");
   const [gitName, setGitName] = useState(user?.gitName ?? "");
   const [gitEmail, setGitEmail] = useState(user?.gitEmail ?? "");
@@ -89,6 +91,14 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
               onBlur={() => { if (name.trim() && name.trim() !== user.name) void save({ name: name.trim() }); }}
             />
           </div>
+          {hub ? (
+            <div className="settings-row">
+              <div>
+                <b>角色</b>
+                <small>{user.role === "admin" ? "你是实例管理员。" : "普通成员。"}角色要找实例管理员改。</small>
+              </div>
+            </div>
+          ) : (
           <div className="settings-row">
             <div>
               <b>目录 / 角色</b>
@@ -99,9 +109,11 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
               </small>
             </div>
           </div>
+          )}
         </div>
       </section>
 
+      {hub ? null : (
       <section className="settings-section">
         <h2>Git 署名</h2>
         <div className="settings-card">
@@ -136,6 +148,7 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
           </div>
         </div>
       </section>
+      )}
 
       <section className="settings-section">
         <h2>我的 key</h2>

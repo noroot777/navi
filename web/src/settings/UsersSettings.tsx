@@ -107,8 +107,10 @@ export function UsersSettings({
     if (!dirTouched) setDirName(name.trim() ? suggestDirName(name) : "");
   }, [name, dirTouched]);
 
+  // Hub:这台上没有每人目录、不替谁提交,账号只有姓名和角色(docs/hub.md 2.1)。
+  const hub = state.workplace === "local";
   // 姓名推不出目录名(中文名必然如此)时当场说清,别等提交后才回一句「目录名必填」。
-  const dirError = dirName
+  const dirError = hub ? null : dirName
     ? userDirNameError(dirName)
     : name.trim() ? "自己填一个英文目录名（中文名推不出来），比如 zhangsan" : null;
 
@@ -125,7 +127,7 @@ export function UsersSettings({
   const create = useCallback(async () => {
     setBusy(true);
     try {
-      const result = await userApi.create({
+      const result = await userApi.create(hub ? { name: name.trim(), role } : {
         name: name.trim(),
         role,
         dirName: dirName.trim(),
@@ -140,7 +142,7 @@ export function UsersSettings({
     } finally {
       setBusy(false);
     }
-  }, [name, role, dirName, gitName, gitEmail, load, notify]);
+  }, [hub, name, role, dirName, gitName, gitEmail, load, notify]);
 
   const act = useCallback(
     async (label: string, run: () => Promise<unknown>) => {
@@ -203,7 +205,7 @@ export function UsersSettings({
       <header className="settings-heading">
         <div>
           <h1>用户</h1>
-          <p>每建一个用户，就在根目录 <code>{state.rootDir ?? "—"}</code> 下面开一个属于他的目录。</p>
+          {hub ? null : <p>每建一个用户，就在根目录 <code>{state.rootDir ?? "—"}</code> 下面开一个属于他的目录。</p>}
         </div>
         {!adding ? <Button variant="primary" onClick={() => setAdding(true)}>添加用户</Button> : null}
       </header>
@@ -222,6 +224,7 @@ export function UsersSettings({
             <span>姓名</span>
             <TextInput autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="李四" />
           </label>
+          {hub ? null : <>
           <label className="users-field">
             <span>目录名</span>
             <TextInput
@@ -248,6 +251,7 @@ export function UsersSettings({
               placeholder={name ? suggestGitEmail(name, dirName) : "lisi@ash.local"}
             />
           </label>
+          </>}
           <label className="users-field">
             <span>实例角色</span>
             <Select
@@ -255,14 +259,14 @@ export function UsersSettings({
               value={role}
               options={[
                 { value: "member", label: ROLE_LABEL.member },
-                { value: "admin", label: ROLE_LABEL.admin, detail: "能管用户、能碰任意路径、能开终端" },
+                { value: "admin", label: ROLE_LABEL.admin, detail: hub ? "能管用户和本机绑定" : "能管用户、能碰任意路径、能开终端" },
               ]}
               onChange={(next) => setRole(asRole(next))}
             />
           </label>
           <div className="users-form-actions">
             <Button variant="ghost" onClick={resetForm}>取消</Button>
-            <Button variant="primary" type="submit" disabled={busy || !name.trim() || !dirName.trim() || !!dirError}>
+            <Button variant="primary" type="submit" disabled={busy || !name.trim() || (!hub && (!dirName.trim() || !!dirError))}>
               {busy ? "正在创建…" : "创建并生成邀请链接"}
             </Button>
           </div>
@@ -278,6 +282,7 @@ export function UsersSettings({
               key={user.id}
               user={user}
               self={state.user?.id === user.id}
+              hub={hub}
               onAct={act}
               onAccount={onAccount}
             />
@@ -297,11 +302,13 @@ const STATUS_LABEL: Record<string, string> = {
 function UserRow({
   user,
   self,
+  hub,
   onAct,
   onAccount,
 }: {
   user: UserView;
   self: boolean;
+  hub: boolean;
   onAct: (label: string, run: () => Promise<unknown>) => Promise<void>;
   onAccount: () => void;
 }) {
@@ -337,9 +344,9 @@ function UserRow({
           {user.hasPendingInvite ? <span className="users-tag users-tag--muted">邀请链接有效中</span> : null}
         </div>
         <div className="users-row-meta">
-          目录 <code>{user.dirName}</code>
-          {user.gitEmail ? <> · git {user.gitName || user.name} &lt;{user.gitEmail}&gt;</> : null}
-          {user.lastActiveAt ? <> · 最近活跃 {localeDateTime(user.lastActiveAt)}</> : null}
+          {hub ? null : <>目录 <code>{user.dirName}</code></>}
+          {!hub && user.gitEmail ? <> · git {user.gitName || user.name} &lt;{user.gitEmail}&gt;</> : null}
+          {user.lastActiveAt ? <>{hub ? "" : " · "}最近活跃 {localeDateTime(user.lastActiveAt)}</> : null}
         </div>
       </div>
 

@@ -4,15 +4,19 @@
 // 口径同 `/auth/recovery-hint` 和 scripts/navi-admin.mjs：直接操作数据目录里的库，能碰到这个文件的人本来
 // 就拥有一切，给他一条正门不削弱任何东西。账号、邀请、绑定每次请求都现读，服务跑着也能执行。
 import { ensureSchema } from "../db/index.js";
+import { resolveNaviDbFile } from "../db/path.js";
+import { acquireMaintenanceLocks, MaintenanceLockError, NaviOnlineError, type MaintenanceLock } from "../maintenance-lock.js";
+import { RUNS_DIR } from "../paths.js";
+import { resourceKeysFor } from "../resource-claim.js";
+import { liveNaviHolderForDb } from "../singleton.js";
 import type { Workplace } from "@navi/shared";
 import { instanceConfig, invalidateInstanceConfig } from "../auth/mode.js";
 import { issueInvite, listUsers, pendingInviteUserIds, revokeUserKey, updateUser, type UserRow } from "../auth/store.js";
 import { INVITE_DAYS } from "../auth/store.js";
-import { listBindings, unbindFingerprint } from "./bindings.js";
+import { listBindings, unbindMachine } from "./bindings.js";
 import { HubInitError, initInstance, linkBase } from "./init.js";
 import { serverWorkplaceGaps } from "./server-workplace-check.js";
 
-const RESTART_HINT = "服务已经在跑的话，重启后才生效：sudo systemctl restart navi";
 
 class UsageError extends Error {}
 
@@ -33,9 +37,34 @@ function parseArgs(args: string[], known: string[]): { flags: Map<string, string
   return { flags, rest };
 }
 
-/** 跑一条命令：先补齐表，用法错退出码 2，其余可预期的失败退出码 1。 */
-async function command(body: () => Promise<number>): Promise<number> {
+/**
+ * 改实例模式要独占这份数据：服务里缓存着模式、按启动时的模式装配，跑着的时候改库，它照旧按旧模式收写入
+ * （空的多人实例改成 Hub 之后还能建出项目，重启后再也打不开）。所以 init 拿的是离线维护那把锁
+ * （maintenance-lock.ts）：服务在线就拒；拿着锁的时候服务起不来、另一个 init 也进不来，判据和写入都在锁里。
+ */
+function exclusiveDataLock(): MaintenanceLock {
+  const dbFile = resolveNaviDbFile();
   try {
+    return acquireMaintenanceLocks(resourceKeysFor(dbFile, RUNS_DIR), "navi hub init", {
+      onlineProbe: () => {
+        const holder = liveNaviHolderForDb(dbFile);
+        return holder ? `PID ${holder.pid}（${holder.command ?? "navi"}）` : null;
+      },
+    });
+  } catch (error) {
+    if (error instanceof NaviOnlineError) {
+      throw new RefusalError(`Navi 服务正在用这份数据（${error.detail}）。改模式要先停服务：sudo systemctl stop navi，改完再 sudo systemctl start navi`);
+    }
+    if (error instanceof MaintenanceLockError) throw new RefusalError(`另一个维护命令正在改这份数据，等它结束再来：\n${error.message}`);
+    throw error;
+  }
+}
+
+/** 跑一条命令：先补齐表，用法错退出码 2，其余可预期的失败退出码 1。`exclusive` 见 exclusiveDataLock。 */
+async function command(body: () => Promise<number>, options: { exclusive?: boolean } = {}): Promise<number> {
+  let lock: MaintenanceLock | null = null;
+  try {
+    if (options.exclusive) lock = exclusiveDataLock();
     await ensureSchema();
     invalidateInstanceConfig();
     return await body();
@@ -43,6 +72,8 @@ async function command(body: () => Promise<number>): Promise<number> {
     if (error instanceof UsageError) { console.error(error.message); return 2; }
     if (error instanceof HubInitError || error instanceof RefusalError) { console.error(error.message); return 1; }
     throw error;
+  } finally {
+    lock?.release();
   }
 }
 
@@ -64,12 +95,28 @@ const printLink = (who: string, url: string): void => {
   console.log(`\n「${who}」在自己电脑的浏览器里打开这条链接领取密钥（${INVITE_DAYS} 天内有效）：\n\n  ${url}\n`);
 };
 
-export const init = (args: string[]) => command(async () => {
+function parseInitArgs(args: string[]): { flags: Map<string, string>; workplace: Workplace } {
   const { flags, rest } = parseArgs(args, ["admin", "public-url", "workplace", "root-dir", "dir-name"]);
   if (rest.length) throw new UsageError(`navi hub init 不收位置参数：${rest.join(" ")}`);
   const workplace = (flags.get("workplace") ?? "local") as Workplace;
   if (workplace !== "local" && workplace !== "server") throw new UsageError("--workplace 只能是 local（Hub，缺省）或 server（在这台服务器上干活）");
   if (!flags.get("admin")) throw new UsageError("用法：navi hub init --admin <名字> --public-url https://<域名> [--workplace local|server]");
+  return { flags, workplace };
+}
+
+export const init = async (args: string[]): Promise<number> => {
+  // 用法错在取锁之前报：服务跑着时敲错一个参数，该看到的是「参数不对」，不是「先停服务」。
+  let parsed: ReturnType<typeof parseInitArgs>;
+  try {
+    parsed = parseInitArgs(args);
+  } catch (error) {
+    if (error instanceof UsageError) { console.error(error.message); return 2; }
+    throw error;
+  }
+  return command(() => runInit(parsed), { exclusive: true });
+};
+
+async function runInit({ flags, workplace }: ReturnType<typeof parseInitArgs>): Promise<number> {
   const result = await initInstance({
     admin: flags.get("admin")!, workplace, publicUrl: flags.get("public-url"),
     rootDir: flags.get("root-dir"), dirName: flags.get("dir-name"),
@@ -89,9 +136,9 @@ export const init = (args: string[]) => command(async () => {
       console.log("agent CLI、git、终端组件都在。");
     }
   }
-  console.log(RESTART_HINT);
+  console.log("启动服务：sudo systemctl start navi");
   return 0;
-});
+}
 
 async function userByName(name: string): Promise<UserRow> {
   const rows = await listUsers();
@@ -190,7 +237,10 @@ export const unbind = (args: string[]) => command(async () => {
   if (!matched.length) throw new RefusalError(`没有对得上「${target}」的绑定。用 navi hub bindings 看现有的`);
   if (!byName.length && matched.length > 1) throw new RefusalError(`「${target}」对得上 ${matched.length} 条绑定，多写几位指纹`);
   for (const row of matched) {
-    await unbindFingerprint(row.fingerprint);
+    if (!(await unbindMachine(row.fingerprint, row.userId))) {
+      console.log(`${row.userName} ↔ ${row.shortFingerprint} 这条刚刚变了（已解绑或换绑到别的账号），没动它。用 navi hub bindings 再看一眼`);
+      continue;
+    }
     console.log(`已解绑：${row.userName} ↔ ${row.shortFingerprint}${row.machineName ? `（${row.machineName}）` : ""}。这台本机之后再连会被拒。`);
   }
   return 0;

@@ -2,7 +2,8 @@
 //
 //   · 模式转换判据：每一种「从哪到哪」都钉一遍（纯函数），再挑几种经 `navi hub init` 在真库上走一遍；
 //   · 还没设置的 Linux 服务器版：外网卡来的、本机直连没带令牌的、经「nginx 缺省配置」（改写 Host、不带
-//     X-Forwarded-For）进来的，一律拒，抢不到管理员；令牌只能用一次；
+//     X-Forwarded-For）进来的，一律拒，抢不到管理员；设置过之后机主自用转多人不再要令牌；
+//   · 服务跑着时 `navi hub init` 一律拒（跑着的服务按旧模式收写入）；停用的管理员不能被补做沿用；
 //   · init 之后：Hub 的首启向导不开（领链接之前公网的人不能「补做」把管理员密钥领走），「在服务器上干活」
 //     的实例补做那一档要令牌；
 //   · Hub 上建账号不要目录名、/api/hub/* 的绑定码 → /_hub/bind → 绑定列表 → 解绑；
@@ -215,13 +216,28 @@ try {
 
     const done = await local("POST", "/api/auth/setup", { headers: { cookie }, body: { mode: "single" } });
     assert.equal(done.status, 200, `带令牌的本机直连做得了首次设置：${done.text}`);
-    const again = await local("POST", "/api/auth/setup", { headers: { "x-navi-setup-token": token }, body: grab });
-    assert.equal(again.status, 403, "令牌用过一次就作废");
+    // 服务跑着时不许改模式：跑着的服务按启动时的模式装配、缓存着模式，改了库它照旧按旧的收写入。
+    const busy = navi(fresh, ["hub", "init", "--admin", "张三", "--workplace", "server"]);
+    assert.equal(busy.status, 1, busy.out);
+    assert.match(busy.out, /服务正在用这份数据.*先停服务/);
+    // 自用 → 多人是已经认出来的机主在转，不是首次设置：令牌早用掉了，照常能盘点、能转。
+    const preflight = await local("GET", "/api/auth/setup/preflight");
+    assert.equal(preflight.status, 200, `自用转多人之前的盘点不要令牌：${preflight.text}`);
+    const toMulti = await local("POST", "/api/auth/setup", { body: { mode: "multi", adminName: "Owner", dirName: "owner", rootDir: join(root, "owner-users") } });
+    assert.equal(toMulti.status, 200, `自用转多人不要令牌：${toMulti.text}`);
+    assert.ok(toMulti.json().key, "转完拿到管理员密钥");
     nginx.close();
     await server.stop();
+  }
 
-    // 自用实例不能改成 Hub。
-    const single = navi(fresh, ["hub", "init", "--admin", "张三", "--public-url", PUBLIC]);
+  // 自用实例不能改成 Hub（真库：先建表，再把模式写成自用）。
+  {
+    const singleData = join(root, "single");
+    assert.equal(navi(singleData, ["hub", "users"]).status, 1, "还没设置的库没有账号可列");
+    const sqlite = new DatabaseSync(join(singleData, "navi.db"));
+    sqlite.prepare("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('instanceMode', ?)").run(JSON.stringify("single"));
+    sqlite.close();
+    const single = navi(singleData, ["hub", "init", "--admin", "张三", "--public-url", PUBLIC]);
     assert.equal(single.status, 1, single.out);
     assert.match(single.out, /自用实例，不能改成 Hub/);
   }
@@ -232,7 +248,7 @@ try {
   assert.equal(init.status, 0, init.out);
   assert.match(init.out, /已设成：Hub/);
   assert.ok(init.out.includes(`${PUBLIC}/claim/`), `领取链接用的是公网地址：\n${init.out}`);
-  assert.match(init.out, /systemctl restart navi/, "说了已经在跑的服务要重启");
+  assert.match(init.out, /systemctl start navi/, "说了接下来起服务");
   const adminClaim = claimTokenIn(init.out);
   const resumedInit = navi(hubData, ["hub", "init", "--admin", "张三"]);
   assert.equal(resumedInit.status, 0, `管理员还没领密钥时可以补做：\n${resumedInit.out}`);
@@ -254,7 +270,8 @@ try {
     assert.equal(state.needsSetup, false, "管理员还没领密钥，向导也不出");
     for (const attempt of [() => viaNginx(nginx, "POST", "/api/auth/setup", grab), () => api("POST", "/api/auth/setup", undefined, grab)]) {
       const response = await attempt();
-      assert.equal(response.status, 403, `Hub 的补做向导对谁都不开：${response.text}`);
+      assert.equal(response.status, 409, `Hub 的补做向导对谁都不开：${response.text}`);
+      assert.match(response.json().error, /navi hub reset-admin/);
     }
     assert.equal((await api("GET", `/api/auth/claim/${adminClaim}`)).json().invalid, "这条邀请链接已被管理员作废", "补做那一遍顶掉了第一条链接");
     const info = (await api("GET", `/api/auth/claim/${adminClaim2}`)).json();
@@ -338,12 +355,9 @@ try {
     assert.equal(listed.status, 0, listed.out);
     assert.ok(listed.out.includes(fingerprint) && listed.out.includes("张三的 MacBook"), listed.out);
 
-    const reinit = navi(hubData, ["hub", "init", "--admin", "王五", "--public-url", PUBLIC]);
-    assert.equal(reinit.status, 1, "已经有能登录的管理员时不能再 init");
-    assert.match(reinit.out, /已经是 Hub 了.*reset-admin/);
-    const back = navi(hubData, ["hub", "init", "--admin", "张三", "--workplace", "server"]);
-    assert.equal(back.status, 1);
-    assert.match(back.out, /不能改回/);
+    const running = navi(hubData, ["hub", "init", "--admin", "王五", "--public-url", PUBLIC]);
+    assert.equal(running.status, 1, "服务跑着时 init 一律拒");
+    assert.match(running.out, /先停服务/);
 
     const invite = navi(hubData, ["hub", "invite", "李四"]);
     assert.equal(invite.status, 0, invite.out);
@@ -369,6 +383,14 @@ try {
     assert.equal(navi(hubData, ["hub", "init", "--admin", "x", "--bogus", "1"]).status, 2, "不认识的参数退出码 2");
   }
   await hub.stop();
+  {
+    const reinit = navi(hubData, ["hub", "init", "--admin", "王五", "--public-url", PUBLIC]);
+    assert.equal(reinit.status, 1, "已经有能登录的管理员时不能再 init");
+    assert.match(reinit.out, /已经是 Hub 了.*reset-admin/);
+    const back = navi(hubData, ["hub", "init", "--admin", "张三", "--workplace", "server"]);
+    assert.equal(back.status, 1);
+    assert.match(back.out, /不能改回/);
+  }
 
   // ── 6. 「在服务器上干活」：缺件检查、补做要令牌、空库才能改成 Hub ──────────────────
   const work = join(root, "work");
@@ -403,6 +425,10 @@ try {
     const stolen = await viaNginx(proxy, "POST", "/api/auth/setup", { ...grab, adminName: "Carol", dirName: "carol", rootDir: join(work, "users") });
     assert.equal(stolen.status, 403, `补做那一档经缺省 nginx 进来也抢不走管理员：${stolen.text}`);
     assert.equal((await http("127.0.0.1", server.port, "GET", `/api/auth/claim/${claimTokenIn(resumed.out)}`)).json().invalid, undefined, "链接还是好的");
+    // 空的多人实例在跑着时改成 Hub：拒。不拒的话这份服务照旧按多人装配收项目，重启成 Hub 后那些项目再也打不开。
+    const live = navi(work, ["hub", "init", "--admin", "Carol", "--public-url", PUBLIC]);
+    assert.equal(live.status, 1, live.out);
+    assert.match(live.out, /服务正在用这份数据.*先停服务/);
     proxy.close();
     await server.stop();
     assert.notEqual(carolClaim, claimTokenIn(resumed.out));
@@ -427,6 +453,14 @@ try {
     assert.equal(settings.hubPublicUrl, PUBLIC);
     sqlite.close();
     assert.match(navi(work, ["hub", "users"]).out, /Carol\t管理员/);
+
+    // 唯一的管理员被停用：判据当它是「没人能登录」放行补做，但不能沿用一个登录不进来的账号报成功。
+    const db = new DatabaseSync(join(work, "navi.db"));
+    db.prepare("UPDATE users SET status = 'suspended' WHERE name = 'Carol'").run();
+    db.close();
+    const suspended = navi(work, ["hub", "init", "--admin", "Carol"]);
+    assert.equal(suspended.status, 1, suspended.out);
+    assert.match(suspended.out, /已被停用.*navi hub reset-admin Carol/);
   }
 
   // ── 7. 桌面版 / 本机自用开关：一律不能 init ────────────────────────────────────
@@ -440,7 +474,7 @@ try {
     assert.equal(navi(join(root, "bad-url"), ["hub", "init", "--admin", "x", "--public-url", "https://a.com/x?y"]).status, 1, "公网地址只写到域名");
   }
 
-  console.log("✓ hub-accounts：转换判据、init 前一律拒（含缺省 nginx）、令牌一次性、Hub 不开补做、绑定码与绑定、管理命令");
+  console.log("✓ hub-accounts：转换判据、init 前一律拒（含缺省 nginx）、自用转多人不要令牌、服务在跑不许 init、Hub 不开补做、绑定码与绑定、管理命令");
 } finally {
   for (const child of running) child.kill("SIGKILL");
   rmSync(root, { recursive: true, force: true });

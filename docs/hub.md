@@ -105,7 +105,9 @@
 
 - 「多人、在服务器上」改成 Hub 时，账号原样留下；`--admin` 写的是已有管理员就沿用他，手上的密钥照旧能用，不另发链接。写的是已有的普通成员就拒绝，不顺手提权。
 - 已经是 Hub、且有能登录的管理员时，再跑 `init` 一律拒绝，指路 `invite` / `reset-admin`。只有「init 崩在半路、管理员还没领密钥」时允许重跑补完（同首启向导的补做）。
-- **网页向导不能建 Hub**。装配在启动时按库里的 `workplace` 定（`assembly.ts`）。在跑着的服务里把实例改成 Hub，会留下一个 work 装配在服务 Hub 的库。所以 Hub 只经命令行建，改完要重启服务。10.3 的 ssh -L 网页向导只用来建原有的两种模式。
+- **网页向导不能建 Hub**。装配在启动时按库里的 `workplace` 定（`assembly.ts`）。在跑着的服务里把实例改成 Hub，会留下一个 work 装配在服务 Hub 的库。所以 Hub 只经命令行建。10.3 的 ssh -L 网页向导只用来建原有的两种模式。
+- **`init` 要求服务停着**。跑着的服务缓存着模式、按启动时的模式装配：一个空的多人实例在跑着时改成 Hub，旧服务照旧收「建项目」，重启成 Hub 后这些项目再也打不开（第 1 轮审查实测）。所以 `init` 拿离线维护那把锁（`server/src/maintenance-lock.ts`，服务启动也认它）：服务在线就拒，并指路 `systemctl stop navi`；拿着锁时服务起不来，两个 `init` 也不会同时进来。判据和写入都在锁里。
+- 同名管理员已被停用时，`init` 不沿用他（有密钥不等于登录得进来），拒绝并指路 `navi hub reset-admin <名字>`。
 
 ## 3. 核心规则：浏览器里只跑 Hub 提供的代码，本机 Navi 只回数据
 
@@ -633,7 +635,7 @@ sudo -u navi /opt/navi/bin/navi hub init --admin 张三 --public-url https://nav
 - 令牌设置成功一次就作废，要再用得重启拿新的。日志里只在还用得上时才打：模式没定，或者多人实例还没有能登录的管理员。
 - **原设计漏了一个同类的洞，已一并堵上**：`init` 之后、管理员领链接之前，库里「一个能登录的人都没有」。现有首启向导把这种状态当成「转换崩在半路」，对匿名开放「补做」那一档（`auth/routes.ts` 的 `resuming`），还会把那个管理员的密钥重新发给来人。经 nginx 缺省配置进来的公网请求在这里也认作本机直连，所以 init 之后照样抢得到管理员。堵法：
   - Hub 没有网页向导：`needsSetup` 恒为 false，`/auth/setup` 一律回 409，丢了密钥走 `navi hub reset-admin`；
-  - Linux 服务器版上，`/auth/setup` 和 `/auth/setup/preflight` 在模式定了以后也要令牌。这一条管的是 `--workplace server` 的实例。
+  - Linux 服务器版上，「补做」那一档同样要令牌（`/auth/setup/preflight` 同理）。这一条管的是 `--workplace server` 的实例。模式定了之后的正常转换（已认出的机主把自用转多人）不要令牌，照常要管理员身份。
 
 ### 10.4 常驻运行
 
@@ -667,13 +669,13 @@ navi hub bindings               # 列出 账号 ↔ 本机指纹 ↔ 上次在�
 navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断开
 ```
 
-服务跑着的时候也能直接执行，不用先停服务（和 `navi-admin.mjs` 一样，每次请求都现读库）。
+除了 `init`，服务跑着的时候也能直接执行，不用先停服务（和 `navi-admin.mjs` 一样，每次请求都现读库）。`init` 改的是实例模式，要先停服务，见 2.4。
 
 **已实现（第 14 节第 4 条）**：`init`、`invite`、`reset-admin`、`users`、`bindings`、`unbind`，本体在 `server/src/hub/cli-commands.ts`。实现时补定的几处：
 
 - `invite` 只给已有账号发链接，不建新账号（建账号在网页上）。停用的账号拒绝，先在网页上恢复。
 - `reset-admin [名字]` 不写名字时挑最早建的、没停用的管理员。所有管理员都被停用时，把最早的那个顺带恢复，并且明说（同 `navi-admin.mjs`）。
-- `unbind` 认账号名、完整指纹或至少 8 位的指纹前缀；短指纹的连字符照抄也认。
+- `unbind` 认账号名、完整指纹或至少 8 位的指纹前缀；短指纹的连字符照抄也认。删的时候按「这台机器在这个账号名下」一起作条件：列出来到删之间这台机器被换绑给了别人，就不动它、照实说（网页上解绑同理）。
 - `/auth/recovery-hint` 在 Linux 服务器版和 Hub 上答 `navi hub reset-admin`：包里没有 `scripts/navi-admin.mjs`。
 - **「在线的隧道当场断开」跨进程时要隧道那一层配合**：命令行是另一个进程，通知不到服务。所以第 5 条的隧道每次握手、每次心跳都要拿 `activeBindingOf` 再核一遍，查不到就断。同进程里的解绑（网页上解绑、换绑顶掉旧的、停用账号）另有即时通知 `onBindingsRevoked`。见 `server/src/hub/bindings.ts` 顶部。
 

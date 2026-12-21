@@ -4,8 +4,8 @@
 // 再建人」，同首启向导（auth/routes.ts `/auth/setup`）：模式是提交点 —— 崩在它之前，库还是原来的模式，重跑
 // 即可；崩在它之后，管理员还没能登录，判据把这一档当「补做」放行，重跑一遍把人补出来。
 //
-// 它直接写这份数据目录里的库。服务跑着也能执行，但实例模式和 workplace 在服务进程里有缓存、装配也是启动时
-// 定的，所以改完要重启服务才生效（调用方打印那句话）；账号和邀请每次请求都现读，不用重启。
+// 它直接写这份数据目录里的库，**服务必须停着**：实例模式和 workplace 在服务进程里有缓存、装配也是启动时
+// 定的，跑着的服务会照旧按旧模式收写入。调用方（hub/cli-commands.ts）拿着离线维护锁调这里，判据和写入都在锁里。
 import { join } from "node:path";
 import type { Workplace } from "@navi/shared";
 import { dirNameFromNameHint, suggestDirName, suggestGitEmail, userDirNameError } from "@navi/shared/multiuser";
@@ -82,6 +82,8 @@ export async function initInstance(options: HubInitOptions): Promise<HubInitResu
 
   const existing = (await listUsers()).find((user) => user.name === adminName) ?? null;
   if (existing && existing.role !== "admin") throw new HubInitError(`已经有一个叫「${adminName}」的成员了，他不是管理员。换个名字，或者先在网页上把他设成管理员`);
+  // 停用的管理员不沿用：有 key 不等于登录得进来（store.ts `canSignIn`），沿用了就是报成功、却没人进得来。
+  if (existing?.status === "suspended") throw new HubInitError(`管理员「${adminName}」已被停用。要把他放回来用 navi hub reset-admin ${adminName}`);
 
   if (options.workplace === "local") {
     if (publicUrl !== current.hubPublicUrl) await writeSystemSetting("hubPublicUrl", publicUrl);

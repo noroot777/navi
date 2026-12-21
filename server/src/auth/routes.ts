@@ -195,9 +195,6 @@ export function mountAuthRoutes(api: Hono): void {
       host: c.req.header("host"),
     });
     if (rejection) return c.json({ error: rejection }, 403);
-    // Linux 服务器版:凭启动日志里的设置令牌,且本机直连(setup-token.ts)。模式定了以后也要 ——
-    // 下面「补做」那一档对匿名开着,经 nginx 缺省配置进来的公网请求在这里和本机直连长得一样。
-    if (!setupProof(c)) return c.json({ error: SETUP_TOKEN_REFUSAL, needsSetupToken: true }, 403);
     const config = await instanceConfig();
     // Hub 没有网页向导(mode.ts `needsSetup`):管理员由 navi hub init 建,丢了密钥走宿主机命令。
     if (config.workplace === "local") {
@@ -207,6 +204,10 @@ export function mountAuthRoutes(api: Hono): void {
     // 后者必须也走这条路 —— 否则实例锁死在一个谁也进不去的多人模式里,只能手改库。
     const resuming = config.mode === "multi" && (await needsSetup());
     const first = config.mode === "" || resuming;
+    // Linux 服务器版:首次设置和补做凭启动日志里的设置令牌,且本机直连(setup-token.ts)。补做那一档
+    // 对匿名开着,经 nginx 缺省配置进来的公网请求在这里和本机直连长得一样。模式定了之后的转换(自用 →
+    // 多人)不在此列:那是已经认出来的机主/管理员,下面照常要管理员身份。
+    if (first && !setupProof(c)) return c.json({ error: SETUP_TOKEN_REFUSAL, needsSetupToken: true }, 403);
     // 还没人认领的实例,谁先到谁就是管理员 —— 所以「先到」得是机主:本机直连,或者拿得出
     // 访问密钥(密钥文件只有读得到 navi 数据目录的人拿得到)。否则局域网里任何一台机器都
     // 能抢在机主前面把它设成自己的多人实例。补做(resuming)那一档不在此列:多人模式的
@@ -318,7 +319,8 @@ export function mountAuthRoutes(api: Hono): void {
   // 其他人的执行器名字与总数(第 1 轮审查 P2)。首启/补做向导跑在 multi 之前,不受影响。
   api.get("/auth/setup/preflight", async (c) => {
     if (SINGLE_ONLY) return c.json({ error: SINGLE_ONLY_REFUSAL }, 403);
-    if (!setupProof(c)) return c.json({ error: SETUP_TOKEN_REFUSAL, needsSetupToken: true }, 403);
+    // 只有首次设置 / 补做要令牌,同 `/auth/setup`;已经认出来的机主转多人之前照常能盘点。
+    if ((await needsSetup()) && !setupProof(c)) return c.json({ error: SETUP_TOKEN_REFUSAL, needsSetupToken: true }, 403);
     if (await isMultiUser()) {
       return c.json({ error: "这台 Navi 已经是多人模式了，转换前的盘点只在转换那一刻有意义" }, 409);
     }

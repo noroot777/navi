@@ -106,12 +106,18 @@ export async function listBindings(filter: { userId?: string } = {}): Promise<Hu
     }));
 }
 
-/** 按完整指纹解绑。回被拿掉的那条（没有就是 null）。 */
-export async function unbindFingerprint(fingerprint: string): Promise<BindingRow | null> {
-  const row = (await db.select().from(hubBindings).where(eq(hubBindings.fingerprint, fingerprint))).at(0);
-  if (!row) return null;
-  await db.delete(hubBindings).where(eq(hubBindings.id, row.id));
-  notifyRevoked([row.fingerprint]);
+/**
+ * 解绑「这台机器在这个账号名下」的那一条。回被拿掉的那条；对不上（没有，或者这台机器此刻已经换绑到
+ * 别的账号名下）就是 null。
+ *
+ * 账号和指纹一起作删除条件，而且是一条语句：调用方是先列出来、看过归属才决定删的（命令行按账号名选、
+ * 网页先查归属），列和删之间这台机器可能被服务换绑给了别人 —— 只按指纹删，删掉的就是别人刚绑上的那条。
+ */
+export async function unbindMachine(fingerprint: string, userId: string): Promise<BindingRow | null> {
+  const row = (await db.delete(hubBindings)
+    .where(and(eq(hubBindings.fingerprint, fingerprint), eq(hubBindings.userId, userId)))
+    .returning()).at(0) ?? null;
+  if (row) notifyRevoked([row.fingerprint]);
   return row;
 }
 

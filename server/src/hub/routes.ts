@@ -10,7 +10,7 @@ import { hubBindCanonical, type HubBindRequest, type HubBindResult } from "@navi
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
 import { verifyWithPeerKey } from "../handoff-identity.js";
-import { listBindings, mintBindCode, redeemBindCode, unbindFingerprint } from "./bindings.js";
+import { listBindings, mintBindCode, redeemBindCode, unbindMachine } from "./bindings.js";
 import { now } from "../util.js";
 
 /** 本机签名里的时间戳只收前后这么久（同原型）。码只能用一次，重放这份签名换不到第二条绑定。 */
@@ -46,7 +46,7 @@ export function mountHubRoutes(api: Hono): void {
     const row = (await listBindings()).find((b) => b.fingerprint === fingerprint);
     // 别人的绑定对非管理员当作不存在：不确认「这个指纹绑在别人名下」。
     if (!row || (!me.admin && row.userId !== me.userId)) return c.json({ error: "没有这条绑定" }, 404);
-    await unbindFingerprint(fingerprint);
+    if (!(await unbindMachine(fingerprint, row.userId))) return c.json({ error: "这条绑定刚刚变了（解绑或换绑了），刷新再看" }, 409);
     return c.json({ ok: true });
   });
 }

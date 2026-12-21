@@ -38,7 +38,7 @@
 |---|---|---|
 | `/auth/state` | `auth/routes.ts` | **Hub**。回 multi 和 Hub 标记、账号，以及 `hub: {online, version, lastSeen}` |
 | `/auth/login`、`/auth/logout`、`/auth/rotate-key` | `auth/routes.ts` | **Hub** |
-| `/auth/setup`、`/auth/setup/preflight` | `auth/routes.ts` | **Hub**：Hub 上一律 409（没有网页向导，hub.md 10.3）。Linux 服务器版上只认本机直连并带设置令牌，模式定了以后也是 |
+| `/auth/setup`、`/auth/setup/preflight` | `auth/routes.ts` | **Hub**：Hub 上一律 409（没有网页向导，hub.md 10.3）。Linux 服务器版上首次设置和「补做」只认本机直连并带设置令牌 |
 | `/auth/claim/:token[/confirm]` | `auth/routes.ts:301-337` | **Hub** |
 | `/auth/recovery-hint` | `auth/routes.ts:354` | **Hub**，命令改成 `navi hub reset-admin` |
 | `/users*`（CRUD、停用、恢复、邀请、重置密钥） | `auth/user-routes.ts`、`auth/routes.ts:364` | **Hub**。建账号时不填目录名和 git 信息 |
