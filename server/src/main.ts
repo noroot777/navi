@@ -178,8 +178,7 @@ activeServer = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {})
       kind: residual.observedIntent?.kind, signal: residual.observedIntent?.signal },
   });
   startRuntimeWatch();
-  const shownHost = !hostname ? "localhost" : hostname.includes(":") ? `[${hostname}]` : hostname;
-  console.log(`[navi] server on http://${shownHost}:${info.port}${LOCAL_ONLY ? "（本机自用模式）" : ""}${assembly === "hub" ? "（Hub）" : ""}`);
+  console.log(`[navi] server on http://${hostname ?? "localhost"}:${info.port}${LOCAL_ONLY ? "（本机自用模式）" : ""}${assembly === "hub" ? "（Hub）" : ""}`);
 });
 
 assembled.upgrades(activeServer as import("node:http").Server);

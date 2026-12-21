@@ -74,6 +74,7 @@ import { mountProjectOrderRoutes, saveProjectOrder } from "./project-order.js";
 import { mountFsBrowseRoutes } from "./fs-browse.js";
 import { mountUploadRoutes } from "./upload-routes.js";
 import { mountCoreRoutes } from "./routes-core.js";
+import { mountProjectMemberRoutes } from "./auth/project-member-routes.js";
 import { mountPersonalCliRoutes } from "./auth/personal-routes.js";
 import type { Actor } from "./auth/context.js";
 import { actorOf, isAdminActor } from "./auth/context.js";
@@ -88,6 +89,8 @@ export const api = new Hono();
 mountImSweeps(api);
 // 认证 / 首启向导 / 用户与项目成员 / health：两种装配共用的那一份（routes-core.ts）。
 mountCoreRoutes(api, { feishu: feishuHealthPublic, freeze: serviceFreezePublic });
+// 项目成员与项目邀请：项目层，只有 work 装配有（Hub 上没有项目）。
+mountProjectMemberRoutes(api);
 mountPersonalCliRoutes(api);
 mountNoteRoutes(api);
 mountChatRoutes(api);

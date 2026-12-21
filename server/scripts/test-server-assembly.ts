@@ -2,11 +2,12 @@
 //
 // 起几份真服务（临时 HOME / 数据根、随机端口），挂上 server-assembly-hook.mjs 记下每份加载过哪些模块：
 //   · 没有 node-pty：服务照常起来，开终端回 503 并说清是缺终端组件；
-//   · NAVI_LISTEN_HOST=127.0.0.1：本机连得上，从外网卡的地址连不上；不设时外网卡连得上；写成不是
-//     IP 的东西拒绝启动；
+//   · NAVI_LISTEN_HOST=127.0.0.1：本机连得上，从外网卡的地址连不上；不设时外网卡连得上；写成盖不住
+//     127.0.0.1 的地址（::1、localhost、主机名）拒绝启动 —— Navi 回连自己一律走 127.0.0.1；
 //   · 自用、多人默认都是 work 装配（恢复、调度器、项目和任务路由都在）；
 //   · Hub 装配（多人 + workplace=local）：boot-work 那一整套和项目、任务、终端路由的模块一个都没加载
-//     —— 没加载就一定没启动；health 照答；node-pty 碰都没碰；
+//     —— 没加载就一定没启动；health 照答；node-pty 碰都没碰；/api 路由表里只有账号那一层（项目成员、
+//     项目邀请这类混在账号模块里的项目能力也不在），管理员拿着密钥去打项目接口一律 404；
 //   · `navi` 命令行入口：serve 起的就是同一个服务，hub 子命令组在、不认识的命令退出码 2。
 //
 // 跑法：npm -w server run test:server-assembly
@@ -17,7 +18,6 @@ import { connect, createServer } from "node:net";
 import { createRequire } from "node:module";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href;
@@ -56,6 +56,24 @@ const monitorHook = (port: number) => fetch(`http://127.0.0.1:${port}/api/hooks/
   method: "POST", headers: { "content-type": "application/json" },
   body: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Monitor", cwd: project, tool_input: { command: "true" } }),
 });
+
+// Hub 的 /api 只该有账号那一层：登录与会话、首启向导、账号管理、本实例的远程访问（多人模式下它自己拒）、
+// health。按路由表查而不是按模块名查：项目能力也可能混在账号模块里注册（项目成员、项目邀请就曾经是）。
+const HUB_API_PREFIXES = ["/auth/", "/users", "/remote-access", "/health"];
+const hubApiRoutes = (): { method: string; path: string }[] => {
+  const result = spawnSync(process.execPath, ["--import", tsx, "--input-type=module", "-e", `
+    const { Hono } = await import("hono");
+    const { mountCoreRoutes } = await import(${JSON.stringify(pathToFileURL(join(serverRoot, "src/routes-core.ts")).href)});
+    const api = new Hono();
+    mountCoreRoutes(api);
+    console.log(JSON.stringify(api.routes.map(({ method, path }) => ({ method, path }))));
+  `], {
+    cwd: serverRoot, encoding: "utf8", timeout: 60_000,
+    env: { HOME: home, PATH: "/usr/bin:/bin", NAVI_DATA_DIR: join(root, "routes-data"), NAVI_DB: join(root, "routes-data", "navi.db") },
+  });
+  assert.equal(result.status, 0, `列 Hub 路由表失败：\n${result.stderr}`);
+  return JSON.parse(result.stdout.trim().split("\n").at(-1)!);
+};
 
 type Booted = { port: number; child: ChildProcess; output: string[]; modules: () => Set<string>; stop: () => Promise<void> };
 const running = new Set<ChildProcess>();
@@ -119,6 +137,20 @@ const WORK_ONLY = [
   "preview-proxy.ts",
 ];
 
+let projectId = "";
+let adminKey = "";
+const asAdmin = (port: number, path: string, method = "GET") => fetch(`http://127.0.0.1:${port}${path}`, {
+  method, headers: { authorization: `Bearer ${adminKey}`, "content-type": "application/json" }, ...(method === "GET" ? {} : { body: "{}" }),
+});
+// 项目和任务这一层的代表：项目、任务，以及混在账号模块里注册过的项目成员、项目邀请。
+const projectPaths = (id: string): [string, string][] => [
+  ["GET", "/api/projects"], ["GET", "/api/tasks"],
+  ["GET", `/api/projects/${id}/members`], ["POST", `/api/projects/${id}/members`],
+  ["PATCH", `/api/projects/${id}/members/u`], ["DELETE", `/api/projects/${id}/members/u`],
+  ["GET", `/api/projects/${id}/invite`], ["POST", `/api/projects/${id}/invite`], ["DELETE", `/api/projects/${id}/invite`],
+  ["GET", "/api/auth/project-invite/x"], ["POST", "/api/auth/project-invite/x"],
+];
+
 try {
   // ── work 装配：没有 node-pty、只听本机 ───────────────────────────────────────
   const local = await boot("work-local", { NAVI_LISTEN_HOST: "127.0.0.1", NAVI_ASSEMBLY_HIDE_NODE_PTY: "1" });
@@ -147,25 +179,31 @@ try {
     const modules = local.modules();
     for (const name of WORK_ONLY) assert.ok(modules.has(name), `work 装配加载了 ${name}`);
     assert.ok(/scheduler started/.test(local.output.join("")), "work 装配起了调度器");
+    projectId = id;
+
+    // 转成多人（本机直连走首启向导），后面几份都用这个管理员的密钥。
+    const setup = await fetch(`${base}/api/auth/setup`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mode: "multi", adminName: "Admin", dirName: "admin", rootDir: join(root, "users") }),
+    });
+    assert.ok(setup.status < 300, `转多人：${setup.status} ${await setup.clone().text()}`);
+    adminKey = (await setup.json() as { key: string }).key;
+    assert.ok(adminKey, "转多人拿到管理员密钥");
   }
   await local.stop();
 
-  // ── 写错的监听地址：拒绝启动 ───────────────────────────────────────────────────
-  {
+  // ── 盖不住 127.0.0.1 的监听地址：拒绝启动 ──────────────────────────────────────
+  for (const host of ["::1", "localhost", "navi.example.com"]) {
     const result = spawnSync(process.execPath, ["--import", tsx, "src/index.ts"], {
       cwd: serverRoot, encoding: "utf8", timeout: 60_000,
       env: { HOME: home, PATH: "/usr/bin:/bin", PORT: String(await freePort()), NAVI_DATA_DIR: data, NAVI_DB: dbFile,
-        NAVI_TEST_NO_MODEL_PROBE: "1", NAVI_LISTEN_HOST: "navi.example.com" },
+        NAVI_TEST_NO_MODEL_PROBE: "1", NAVI_LISTEN_HOST: host },
     });
-    assert.equal(result.status, 1, `监听地址不是 IP 时拒绝启动：\n${result.stdout}${result.stderr}`);
-    assert.match(result.stderr, /NAVI_LISTEN_HOST=navi\.example\.com 不是 IP 地址/);
+    assert.equal(result.status, 1, `NAVI_LISTEN_HOST=${host} 时拒绝启动：\n${result.stdout}${result.stderr}`);
+    assert.ok(result.stderr.includes(`NAVI_LISTEN_HOST=${host} 不支持`), `说清哪个值不行：\n${result.stderr}`);
   }
 
   // ── 多人（在服务器上干活）：默认仍是 work 装配 ─────────────────────────────────
-  // workplace 字段由账号层任务加；这里直接把库落成多人模式，跟转换向导写的是同一个键。
-  const db = new DatabaseSync(dbFile);
-  db.prepare("INSERT OR REPLACE INTO app_settings(key, value) VALUES (?, ?)").run("instanceMode", JSON.stringify("multi"));
-  db.close();
   const multi = await boot("work-multi", {});
   {
     assert.ok(/多人模式/.test(multi.output.join("")), "库是多人模式");
@@ -177,6 +215,7 @@ try {
     const decision = await hooked.json() as { hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string } };
     assert.equal(decision.hookSpecificOutput?.permissionDecision, "deny");
     assert.match(decision.hookSpecificOutput?.permissionDecisionReason ?? "", /HTTP 401/, "是身份闸拒的、被外面那层收口的");
+    assert.equal((await asAdmin(multi.port, `/api/projects/${projectId}/members`)).status, 200, "work 装配有项目成员接口");
   }
   await multi.stop();
 
@@ -192,12 +231,27 @@ try {
     assert.equal(state.status, 200, "登录那一层在");
     assert.notEqual((await monitorHook(hub.port)).status, 200, "Hub 不跑 agent，身份闸外面不套改道那一层");
 
+    assert.equal((await asAdmin(hub.port, "/api/users")).status, 200, "管理员密钥在 Hub 上照样能用，账号接口在");
+    for (const [method, path] of projectPaths(projectId)) {
+      const response = await asAdmin(hub.port, path, method);
+      assert.equal(response.status, 404, `Hub 上没有 ${method} ${path}（回了 ${response.status}）`);
+      assert.match(((await response.json()) as { error?: string }).error ?? "", /不存在/);
+    }
+
     const modules = hub.modules();
     for (const name of WORK_ONLY) assert.ok(!modules.has(name), `Hub 装配不该加载 ${name}`);
     assert.ok(![...modules].some((url) => url.includes("node-pty")), "Hub 碰都没碰 node-pty");
     assert.ok(!/scheduler started/.test(log), "Hub 没起调度器");
   }
   await hub.stop();
+
+  // ── Hub 的 /api 路由表 ───────────────────────────────────────────────────────
+  {
+    const routes = hubApiRoutes();
+    assert.ok(routes.some((r) => r.path === "/auth/login"), "路由表列得出来");
+    const stray = routes.filter((r) => !HUB_API_PREFIXES.some((prefix) => r.path.startsWith(prefix)) || /project/i.test(r.path));
+    assert.deepEqual(stray, [], "Hub 的 /api 只有账号那一层");
+  }
 
   // ── navi 命令行的其余几条 ─────────────────────────────────────────────────────
   const cli = (...args: string[]) => spawnSync(process.execPath, ["--import", tsx, "src/cli.ts", ...args], {
@@ -212,6 +266,9 @@ try {
   assert.equal(unknown.status, 2, "不认识的命令退出码 2");
   assert.match(unknown.stderr, /不认识的命令：bogus/);
   assert.equal(cli("hub", "bogus").status, 2, "hub 下不认识的命令退出码 2");
+  for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty"]) {
+    assert.equal(cli("hub", name).status, 2, `原型上的键 ${name} 不是命令`);
+  }
 
   console.log("✓ server-assembly：缺 node-pty 照常起、只听本机、work/Hub 两种装配、navi 命令行入口");
 } finally {

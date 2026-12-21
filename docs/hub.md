@@ -556,7 +556,8 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - `boot-work.ts` 是原来 `main.ts` 里的那一整套，顺序不变；`boot-hub.ts` 只挂登录、账号和 health（`routes-core.ts`）。
   - node-pty 改由 `terminal-pty-module.ts` 在第一次开终端时 `require`。缺了它服务照常起，开终端回 503，并说清是缺终端组件。
   - `workplace` 字段还没进 `app_settings`，由第 4 条加。在那之前只有回归测试能经 `NAVI_TEST_WORKPLACE=local` 切到 Hub 装配（`test:server-assembly`）；字段落地后改读 `instanceConfig`，这个开关随之删掉。
-  - **第 4 条要处理的一处耦合**：Hub 装配虽然不启动任务机制，但账号路由 `auth/user-routes.ts` 在停用账号时要停他的任务（`stopTask`、`setTaskStatus`），会把整套任务模块间接加载进来。它们只加载、不启动，Hub 库里也没有任务，所以不出错。第 4 条改账号层时，可以把「停用时停任务」拆出来，只在 work 装配挂。
+  - 项目成员和项目邀请的路由（`auth/project-member-routes.ts`）从账号路由里拆了出来，只有 work 装配挂。
+- **第 4 条要处理的一处耦合**：Hub 装配虽然不启动任务机制，但账号路由 `auth/user-routes.ts` 在停用账号时要停他的任务（`stopTask`、`setTaskStatus`），会把整套任务模块间接加载进来。它们只加载、不启动，Hub 库里也没有任务，所以不出错。第 4 条改账号层时，可以把「停用时停任务」拆出来，只在 work 装配挂。
   - Hub 的 `/api/health` 不报 `feishu` 和 `freeze` 两段：Hub 不连飞书，也不走重启冻结。
 - 数据库仍用 `node:sqlite`（内置），没有原生模块。
 
@@ -566,7 +567,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 
 - systemd 单元里设 `NAVI_LISTEN_HOST=127.0.0.1`。
 - 实现在 `server/src/listen-host.ts`：`hostname = LOCAL_ONLY ? "127.0.0.1" : (NAVI_LISTEN_HOST || 默认)`。读完照例从 env 清掉，同 `local-only.ts`。
-- 只收 IP 字面量和 `localhost`。写成别的拒绝启动，不悄悄退回监听全部网卡。两个都设时以 `NAVI_LOCAL_ONLY` 为准，并打一行警告。
+- 只收 `127.0.0.1` 和 `0.0.0.0`，写成别的拒绝启动，不悄悄退回监听全部网卡。原因：Navi 自己回连自己（给 CLI 的模型中继、MCP 登记、agent 通道、预览的宿主 API）一律走 `127.0.0.1`，监听 `::1` 或某张网卡的地址时这些全连不上。两个都设时以 `NAVI_LOCAL_ONLY` 为准，并打一行警告。
 
 ### 10.3 首次设置不靠网页向导
 

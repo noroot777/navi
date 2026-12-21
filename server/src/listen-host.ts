@@ -5,13 +5,19 @@
 // `NAVI_LOCAL_ONLY`（local-only.ts）是另一回事：它是「只给坐在这台机器前的人用」，听本机之外
 // 还关掉远程配对和多人。两个都设时以 LOCAL_ONLY 为准，它本来就只听 127.0.0.1。
 // 都没设就照旧听全部网卡。
-import { isIP } from "node:net";
 import { clearEnv, readEnv } from "@navi/shared/env-names";
 import { LOCAL_ONLY, LOCAL_ONLY_HOSTNAME } from "./local-only.js";
 
 const raw = readEnv(process.env, "NAVI_LISTEN_HOST")?.trim() || "";
 // 读完就从本进程环境里拿掉，理由同 local-only.ts：agent 起的验证用 server 不该悄悄继承它。
 clearEnv(process.env, "NAVI_LISTEN_HOST");
+
+// 只收这两个。Navi 自己回连自己的地址一律写死 127.0.0.1：给 CLI 子进程的模型中继
+// （openai-converter/common.ts、anthropic-context-1m.ts）、MCP 登记（mcp-registry/）、agent 通道
+// 回连（runtime-channel-daemon.ts）、交给预览服务的宿主 API（preview-start.ts）。监听 ::1、某张
+// 网卡的地址或者解析结果看 DNS 的 localhost 时，这些全都连不上 —— 服务看着起来了，智能体一干活就断。
+// 所以「只能是盖住 127.0.0.1 的地址」在这一处收死，回连那一侧不用各自再判断。
+const LISTEN_HOSTS = ["127.0.0.1", "0.0.0.0"];
 
 /**
  * 交给 serve() 的 hostname；undefined = 全部网卡（Node 的缺省）。写错了就抛，由启动流程拒绝启动：
@@ -25,7 +31,7 @@ export function listenHostname(): string | undefined {
     return LOCAL_ONLY_HOSTNAME;
   }
   if (!raw) return undefined;
-  // 只收 IP 字面量和 localhost：写成别的主机名时，它解析到哪张网卡要看 DNS，跟「只决定听哪」对不上。
-  if (raw === "localhost" || isIP(raw)) return raw;
-  throw new Error(`NAVI_LISTEN_HOST=${raw} 不是 IP 地址：写成 127.0.0.1、::1、0.0.0.0 或某张网卡的地址`);
+  if (LISTEN_HOSTS.includes(raw)) return raw;
+  throw new Error(`NAVI_LISTEN_HOST=${raw} 不支持：只能是 ${LISTEN_HOSTS.join(" 或 ")}`
+    + "（Navi 自己回连自己一律走 127.0.0.1，监听地址必须盖住它）");
 }

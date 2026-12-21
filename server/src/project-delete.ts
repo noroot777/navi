@@ -10,7 +10,7 @@ import { terminalSessions } from "./terminal.js";
 import { deleteProjectGitCredential } from "./git-credentials.js";
 import { deleteProjectRetro } from "./retro/merge.js";
 import { deleteProjectMembers } from "./auth/visibility.js";
-import { deleteProjectInvites } from "./auth/user-routes.js";
+import { deleteProjectInvites } from "./auth/project-member-routes.js";
 
 export type ProjectDeleteResult =
   | { ok: true }
