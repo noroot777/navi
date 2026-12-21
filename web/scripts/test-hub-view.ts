@@ -5,7 +5,9 @@
 //     经 Hub 时 http 不放；
 //   · 设置 → Hub 那一行状态：已连接（Hub 上没有这份前端时只写在这一句里）、正在连接（第几次、几秒后重试）、被拒、
 //     连不上、关掉了；
-//   · 身份判据：经 Hub 打开时工作台按自用答，`/hub` 不被工作台的地址规整改掉。
+//   · 身份判据：经 Hub 打开时工作台按自用答，`/hub` 不被工作台的地址规整改掉；
+//   · 在线状态、终端开关、绑定记录那几处轮询的读（coalescedReader）：比刷新间隔慢的读照样采用，不被下一次刷新作废；
+//     只有 invalidate 作废在路上的那次、读完再读；超时按失败算，不拖住排着的那次。
 //
 // 跑法：npm -w web run test:hub-view
 import assert from "node:assert/strict";
@@ -13,6 +15,7 @@ import type { AuthState } from "@navi/shared";
 import type { HubConnectionView, HubPresence } from "@navi/shared/hub";
 import { isViaHub } from "../src/auth/authContext.ts";
 import { hubOfflineLine, hubVersionGap, presenceAfterOffline, shortWhen } from "../src/hub/hubVersion.ts";
+import { coalescedReader } from "../src/lib/coalescedReader.ts";
 import { httpUrlOnly, imageSrcAllowed } from "../src/lib/safeUrl.ts";
 import { spanLabel, tunnelSummary } from "../src/settings/hubConnectionText.ts";
 import { normalizedWorkspaceUrl } from "../src/workspace/workspaceHistory.ts";
@@ -112,4 +115,93 @@ assert.equal(normalizedWorkspaceUrl("/hub", "", ""), null, "Hub 自己那几页�
 assert.equal(normalizedWorkspaceUrl("/hub/", "", ""), null);
 assert.equal(normalizedWorkspaceUrl("/hubs", "", ""), "/");
 
-console.log("✓ hub-view：页顶不在线/版本差、503 合并、本机地址过滤、设置 → Hub 的状态句、经 Hub 的身份判据");
+// ── 轮询的读（coalescedReader）────────────────────────────────────────────────
+(globalThis as { window?: unknown }).window ??= globalThis;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 一个可以一次次放行的读：每次 read 返回一个等着 release 的 promise。 */
+function gatedReads() {
+  const pending: { resolve: (value: string) => void; reject: (error: Error) => void }[] = [];
+  return {
+    read: () => new Promise<string>((resolve, reject) => { pending.push({ resolve, reject }); }),
+    started: () => pending.length,
+    release: (index: number, value: string) => pending[index]!.resolve(value),
+    fail: (index: number) => pending[index]!.reject(new Error("断了")),
+  };
+}
+
+async function readerCases(): Promise<void> {
+  {
+    // 慢读：读在路上时又来了两次刷新信号（定时器），它回来照样采用，然后只补读一次。
+    const gate = gatedReads();
+    const applied: string[] = [];
+    const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 1_000 });
+    reader.reload();
+    reader.reload();
+    reader.reload();
+    assert.equal(gate.started(), 1, "同一时刻只有一次读在路上");
+    gate.release(0, "offline");
+    await sleep(10);
+    assert.deepEqual(applied, ["offline"], "刷新信号不作废在路上的读：慢的答复照样落下");
+    assert.equal(gate.started(), 2, "排着的刷新合成一次「读完再读」");
+    gate.release(1, "offline");
+    await sleep(10);
+    assert.equal(gate.started(), 2);
+    reader.close();
+  }
+  {
+    // invalidate：在路上那次读回来不落，自动再读一次，落的是新那次。
+    const gate = gatedReads();
+    const applied: string[] = [];
+    const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 1_000 });
+    reader.reload();
+    reader.invalidate();
+    reader.reload();
+    gate.release(0, "before-write");
+    await sleep(10);
+    assert.deepEqual(applied, [], "写之前发出的读不落");
+    assert.equal(gate.started(), 2);
+    gate.release(1, "after-write");
+    await sleep(10);
+    assert.deepEqual(applied, ["after-write"]);
+    reader.close();
+  }
+  {
+    // 读失败也消化排着的那次（事件流断开又连回时那一问不丢）。
+    const gate = gatedReads();
+    const applied: string[] = [];
+    const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 1_000 });
+    reader.reload();
+    reader.invalidate();
+    reader.reload();
+    gate.fail(0);
+    await sleep(10);
+    assert.equal(gate.started(), 2, "失败了照样补读排着的那次");
+    gate.release(1, "online");
+    await sleep(10);
+    assert.deepEqual(applied, ["online"]);
+    reader.close();
+  }
+  {
+    // 超时：挂住不回的读按失败算，排着的那次照常起；迟到的答复不落。超时可以调长（比刷新间隔长）。
+    const gate = gatedReads();
+    const applied: string[] = [];
+    const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 40 });
+    reader.reload();
+    reader.reload();
+    await sleep(80);
+    assert.equal(gate.started(), 2, "超时后排着的那次照常起");
+    gate.release(0, "late");
+    gate.release(1, "fresh");
+    await sleep(10);
+    assert.deepEqual(applied, ["fresh"], "超时那次迟到的答复不落");
+    reader.close();
+  }
+}
+
+void readerCases().then(() => {
+  console.log("✓ hub-view：页顶不在线/版本差、503 合并、本机地址过滤、设置 → Hub 的状态句、经 Hub 的身份判据、轮询的读");
+}, (error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});
