@@ -19,6 +19,8 @@ interface State {
   groups: Group[];
 
   setOnline: (b: boolean) => void;
+  /** 换了连接：上一台的项目、任务、分组和连接状态一并清掉，不留着冒充新连接的数据。 */
+  resetConnection: () => void;
   setHubOffline: (body: HubOfflineBody | null) => void;
   setProjects: (p: ProjectView[]) => void;
   upsertProject: (p: ProjectView) => void;
@@ -40,6 +42,7 @@ export const useStore = create<State>((set) => ({
   groups: [],
 
   setOnline: (online) => set({ online }),
+  resetConnection: () => set({ online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [] }),
   setHubOffline: (hubOffline) => set({ hubOffline }),
   setProjects: (projects) => set({ projects }),
   upsertProject: (p) =>

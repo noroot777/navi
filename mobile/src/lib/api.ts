@@ -32,6 +32,7 @@ import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
 import { hubOfflineOf, HubOfflineError } from "./connection";
+import { claim, isCurrent, issueTicket, StaleConnectionError } from "./freshness";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -152,18 +153,22 @@ const authHeader = (): Record<string, string> => {
   return key ? { authorization: `Bearer ${key}` } : {};
 };
 
+// 发出时领一张票（freshness.ts）：回来时连接已经换了，这个应答一律作废，什么都不写。
+//
 // 经 Hub 时本机不在线，Hub 对每一条转发的请求都回 503 `{ hubOffline }`。在这一处认出来：顶上那一句（store）
-// 由最先撞上的那个请求点亮，调用点拿到的是一句能直接给人看的错，而不是把那段 JSON 当正文用（会话输出就是
-// 直接读 text 的）。
+// 由撞上它的请求点亮（比上次写进去的发得更晚才算数），调用点拿到的是一句能直接给人看的错，而不是把那段 JSON
+// 当正文用（会话输出就是直接读 text 的）。
 const req = async (path: string, init?: RequestInit): Promise<Response> => {
+  const ticket = issueTicket();
   const r = await fetch(`${base()}/api${path}`, {
     ...init,
     headers: { "content-type": "application/json", ...authHeader(), ...(init?.headers ?? {}) },
   });
+  if (!isCurrent(ticket)) throw new StaleConnectionError();
   if (r.status === 503) {
     const offline = hubOfflineOf(r.status, await r.clone().json().catch(() => null));
     if (offline) {
-      useStore.getState().setHubOffline(offline);
+      if (claim("hub", ticket)) useStore.getState().setHubOffline(offline);
       throw new HubOfflineError(offline);
     }
   }

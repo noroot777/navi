@@ -2,11 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { View, Text, ScrollView, KeyboardAvoidingView, Platform, Pressable } from "react-native";
 import { useRouter } from "expo-router";
 import type { PairTicket } from "@navi/shared/multiuser";
-import { getApiKey, getBaseURL, getConnection, setApiKey, setBaseURL, setConnection } from "@/lib/config";
+import { getApiKey, getBaseURL, getConnection } from "@/lib/config";
 import { api } from "@/lib/api";
 import { hubUrlProblem, kindOfState, HubOfflineError, type ConnectionKind } from "@/lib/connection";
-import { refreshAll } from "@/lib/data";
-import { useStore } from "@/lib/store";
+import { connectTo, refreshAll } from "@/lib/data";
 import { useTheme } from "@/lib/theme";
 import { Button, Input, Pill } from "@/components/ui";
 
@@ -33,10 +32,7 @@ export default function Settings() {
   const [pairing, setPairing] = useState<{ url: string; ticket: PairTicket } | null>(null);
 
   const finish = useCallback(async (v: string, credential: string, via: ConnectionKind, who?: string) => {
-    await setBaseURL(v);
-    await setApiKey(credential);
-    await setConnection(via);
-    useStore.getState().setHubOffline(null);
+    await connectTo({ baseURL: v, apiKey: credential, kind: via });
     // 经 Hub 登录成功、自己那台此刻不在线：照样算连上了，回到列表由顶上那一句说明。
     await refreshAll().catch((e) => { if (!(e instanceof HubOfflineError)) throw e; });
     setStatus({ kind: "ok", msg: who ? `已连接 · ${who}` : "已连接" });
@@ -90,37 +86,49 @@ export default function Settings() {
       setStatus({ kind: "fail", msg: "地址需以 http:// 或 https:// 开头" });
       return;
     }
-    if (kind === "hub") {
-      const problem = hubUrlProblem(v);
-      if (problem) {
-        setStatus({ kind: "fail", msg: problem });
-        return;
-      }
-    }
     setStatus({ kind: "testing" });
     try {
       await api.health(v); // probe before persisting
-      if (kind === "hub") {
-        const state = await api.authState(v, key.trim());
-        if (kindOfState(state) !== "hub") {
-          setStatus({ kind: "fail", msg: "这个地址是一台 Navi，不是 Hub：改用「直连本机」" });
+      // 先不带 key 问清这个地址实际是什么，再决定 key 能不能发、怎么验。按钮选的是哪一种不作数：它可以选错，
+      // 也可能在自动探测回来之前就点了保存；key 一旦发出去就收不回来。
+      const anon = await api.authState(v, "");
+      const actual = kindOfState(anon);
+      if (actual !== kind) {
+        setKind(actual);
+        setStatus({
+          kind: "fail",
+          msg: actual === "hub"
+            ? "这个地址是一台 Hub：已改成「连接到 Hub」，填你在 Hub 上的 key 再保存"
+            : "这个地址是一台 Navi，不是 Hub：已改成「直连本机」，再保存一次",
+        });
+        return;
+      }
+      if (actual === "hub") {
+        const problem = hubUrlProblem(v);
+        if (problem) {
+          setStatus({ kind: "fail", msg: problem });
           return;
         }
-        if (!state.user) {
-          setStatus({ kind: "fail", msg: key.trim() ? "这把 key 不对（可能已被重置或停用），找 Hub 的管理员重发" : "填你在 Hub 上的 key" });
+        if (!key.trim()) {
+          setStatus({ kind: "fail", msg: "填你在 Hub 上的 key" });
+          return;
+        }
+        const state = await api.authState(v, key.trim());
+        if (kindOfState(state) !== "hub" || !state.user) {
+          setStatus({ kind: "fail", msg: "这把 key 不对（可能已被重置或停用），找 Hub 的管理员重发" });
           return;
         }
         await finish(v, key.trim(), "hub", state.user.name);
         return;
       }
+      // 自用模式、不带 key 就进得去（同机模拟器那种）：不发 key，也不留一把多余的凭证在手机上。
+      if (anon.mode !== "multi" && !anon.needsAccessKey) {
+        await finish(v, "", "direct");
+        return;
+      }
       // key 也要当场验。不验的话,填错一个字的后果是保存成功、回到列表页满屏 401,而用户
       // 完全看不出问题出在这一栏。
       const state = await api.authState(v, key.trim());
-      if (kindOfState(state) === "hub") {
-        setKind("hub");
-        setStatus({ kind: "fail", msg: "这个地址是一台 Hub：改用「连接到 Hub」，填你在 Hub 上的 key" });
-        return;
-      }
       if (state.mode === "multi" && !state.user) {
         setStatus({
           kind: "fail",
@@ -138,10 +146,7 @@ export default function Settings() {
         setStatus({ kind: "idle" });
         return;
       }
-      // 自用模式下只在「不带 key 就进不去」时才存它:同机模拟器那种本来就不用的,不留一把
-      // 多余的凭证在手机上。
-      const keyed = state.mode === "multi" || (await api.authState(v, "")).needsAccessKey === true;
-      await finish(v, keyed ? key.trim() : "", "direct", state.user?.name);
+      await finish(v, key.trim(), "direct", state.user?.name);
     } catch (e) {
       setStatus({ kind: "fail", msg: `连接失败：${e instanceof Error ? e.message : String(e)}` });
     }
