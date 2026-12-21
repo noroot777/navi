@@ -1,0 +1,40 @@
+# Navi Hub 的 systemd 单元模板。装法见 docs/hub.md「Linux 无界面服务器」:
+#   sudo useradd --system --home-dir /var/lib/navi-hub --shell /usr/sbin/nologin navi-hub
+#   sudo install -d -o navi-hub -g navi-hub -m 0700 /var/lib/navi-hub
+#   sudo tar -xzf navi-hub-<版本>-linux-x64.tar.gz -C /opt && sudo ln -sfn /opt/navi-hub-<版本> /opt/navi-hub
+#   sudo cp navi-hub.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo -u navi-hub /opt/navi-hub/bin/navi hub init --admin <名字> --public-url https://hub.example.com
+#   sudo systemctl enable --now navi-hub
+[Unit]
+Description=Navi Hub
+Documentation=https://github.com/noroot777/navi/blob/main/docs/hub.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=navi-hub
+Group=navi-hub
+WorkingDirectory=/var/lib/navi-hub
+Environment=NAVI_DATA_DIR=/var/lib/navi-hub
+Environment=PORT=4317
+# 只听回环,公网一律经 nginx。
+Environment=NAVI_LISTEN_HOST=127.0.0.1
+Environment=NODE_ENV=production
+ExecStart=/opt/navi-hub/bin/navi hub serve
+Restart=always
+RestartSec=2
+# 日志走 journald:journalctl -u navi-hub -f
+StandardOutput=journal
+StandardError=journal
+# 收紧:Hub 不跑 agent、不碰用户代码,只写自己的数据目录。
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/navi-hub
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
