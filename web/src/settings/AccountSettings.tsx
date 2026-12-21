@@ -6,6 +6,7 @@ import { authApi, userApi } from "../lib/authApi.ts";
 import { Button, TextInput } from "../components/ui.tsx";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { reportPageReload } from "../lib/runtimeLog.ts";
+import { HubBindCard } from "../hub/HubBindCard.tsx";
 
 // 「我的账号」——设置页里唯一一节**只关于自己**的东西(§三/§五/§八 个人面)。
 //
@@ -72,9 +73,11 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
       <header className="settings-heading">
         <div>
           <h1>我的账号</h1>
-          <p>你的资料、提交署名和登录用的 key，只有你自己看得到。</p>
+          <p>{hub ? "任务、代码和 agent 都在你自己的电脑上，这台 Hub 只当入口。" : "你的资料、提交署名和登录用的 key，只有你自己看得到。"}</p>
         </div>
       </header>
+
+      {hub ? <HubBindCard notify={notify} /> : null}
 
       <section className="settings-section">
         <h2>资料</h2>

@@ -13,6 +13,7 @@
 //     本机处理完成的先后和发出先后不同时，本机按序号只采用更新的，停在最新的那条上；本机采用了、回执丢了，
 //     之后状态回到 Hub 上次确认过的那条，Hub 也用新号重申；
 //   · `/constructor` 这类对象继承来的名字不当成产物里的文件；
+//   · 本机掉线：离线页指到 `/hub`，`/hub` 不看本机在不在线、一律发 Hub 自带的那份前端（换电脑、解绑在那里做）；
 //   · `navi hub list-web`、`navi hub set web-download-base`、`/api/hub/settings`。
 //
 // 跑法：npm -w server run test:hub-web-pages
@@ -317,7 +318,15 @@ try {
   // ── 本机掉线：页面是离线页，已开着的页面要的资源照发 ───────────────────────────────────
   {
     await localA.stop();
-    await until("本机 A 离线", 15_000, async () => (await http(port, "GET", "/", { headers: admin })).text.includes("你的 Navi 不在线"));
+    const offline = await until("本机 A 离线", 15_000, async () => {
+      const page = await http(port, "GET", "/", { headers: admin });
+      return page.text.includes("你的 Navi 不在线") ? page : null;
+    });
+    assert.match(offline.text, /<a href="\/hub">/, "离线页指到 Hub 自己那几页（换电脑、解绑）");
+    // `/hub` 不看本机在不在线，一律是 Hub 自带的那份前端（这份检出没构建过前端时是那页说明）。
+    const own = await http(port, "GET", "/hub", { headers: admin });
+    assert.doesNotMatch(own.text, /你的 Navi 不在线/);
+    assert.ok(own.text.includes('name="navi-web-hash"') || own.text.includes("这台 Hub 没有自带前端"), own.text.slice(0, 300));
     assert.equal((await http(port, "GET", "/assets/index-041.js", { headers: admin })).status, 200, "掉线时资源照发");
     await localB.stop();
   }

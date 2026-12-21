@@ -30,12 +30,16 @@ export function PreviewPane({ taskId, preview }: { taskId: string; preview: Prev
 /**
  * 打开着时把「预览指正」那一格换成宽格、自带头带，并且保活：切去别的格、收起右侧面板都只是藏起来，
  * 嵌着的页面、标注通道、页面里没提交的输入原样留着；只有关掉它或换任务才卸。没打开就原样返回。
+ * `available` 为 false（经 Hub 打开：第一期不提供预览，docs/hub.md 3.1）时这一格整个不出现。
  */
 export function usePreviewTab<Context>(
   descriptors: readonly InspectorDescriptor<Context>[],
   open: boolean,
+  available = true,
 ): readonly InspectorDescriptor<Context>[] {
-  return useMemo(() => (open
-    ? descriptors.map((descriptor) => (descriptor.id === PREVIEW_TAB ? { ...descriptor, wide: true, bare: true, keepAlive: true } : descriptor))
-    : descriptors), [descriptors, open]);
+  return useMemo(() => (!available
+    ? descriptors.filter((descriptor) => descriptor.id !== PREVIEW_TAB)
+    : open
+      ? descriptors.map((descriptor) => (descriptor.id === PREVIEW_TAB ? { ...descriptor, wide: true, bare: true, keepAlive: true } : descriptor))
+      : descriptors), [descriptors, open, available]);
 }

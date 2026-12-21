@@ -21,15 +21,18 @@ export type SettingsSection =
   | "shortcuts"
   | "desktop-app"
   | "feishu"
+  | "hub"
   | "runtime-log";
 
 // `requires` 决定这一节**在导航里显不显示**,不决定它存不存在 —— 两者分开的原因见
-// 下面 parseSettingsSection 的注释。判据只有两种:
-//  · "multi"      多人模式才有意义(自用模式下这一节的内容是空话)
-//  · "multiAdmin" 还得是实例管理员(藏起来只是省事,真正的闸在后端)
-//  · "admin"      自用模式,或者多人模式下的实例管理员(整台实例的事,不是某个人的)
-//  · "desktop"    页面装在 mac / Windows 的桌面壳里(浏览器里打开的没有壳可管)
-export type NavGate = "multi" | "multiAdmin" | "admin" | "desktop";
+// 下面 parseSettingsSection 的注释。判据:
+//  · "multi"         工作台那台实例是多人模式才有意义(自用模式下这一节的内容是空话;经 Hub 打开时本机是自用的)
+//  · "account"       有账号:多人模式,或者经 Hub 登录(账号在 Hub 上)
+//  · "accountAdmin"  还得是账号那一层的管理员(藏起来只是省事,真正的闸在后端)
+//  · "admin"         自用模式,或者多人模式下的实例管理员(整台实例的事,不是某个人的)
+//  · "desktop"       页面装在 mac / Windows 的桌面壳里(浏览器里打开的没有壳可管)
+//  · "hubLocal"      在本机直接打开(不经 Hub),而且是自用的、或多人下的管理员(绑 Hub 是这台电脑自己的事)
+export type NavGate = "multi" | "account" | "accountAdmin" | "admin" | "desktop" | "hubLocal";
 export type NavItem = { id: SettingsSection; label: string; requires?: NavGate };
 
 export const PROJECT_NAV: readonly NavItem[] = [
@@ -50,8 +53,9 @@ export const SYSTEM_NAV: readonly NavItem[] = [
   // 服务端回的 canManage 自己收成只读。
   { id: "feishu", label: "飞书" },
   { id: "config", label: "配置搬家" },
-  { id: "users", label: "用户", requires: "multiAdmin" },
-  { id: "account", label: "我的账号", requires: "multi" },
+  { id: "hub", label: "Hub", requires: "hubLocal" },
+  { id: "users", label: "用户", requires: "accountAdmin" },
+  { id: "account", label: "我的账号", requires: "account" },
   { id: "shortcuts", label: "快捷键" },
   { id: "desktop-app", label: "桌面应用", requires: "desktop" },
   { id: "runtime-log", label: "运行日志", requires: "admin" },

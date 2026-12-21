@@ -1,5 +1,6 @@
 import { setReopenDismissed } from "../preview-workspace/reopenPreference.ts";
 import { browserPreviewUrl } from "../lib/previewUrl.ts";
+import { httpUrlOnly } from "../lib/safeUrl.ts";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Task } from "@navi/shared";
 import { MagnifyingGlass, MonitorPlay, SpinnerGap, StopCircle, Terminal } from "@phosphor-icons/react";
@@ -177,7 +178,8 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
         // 收得掉那条刚就绪的记录）。这两种情况下宣告「预览已打开」并弹开新标签页，指的都是
         // 一个此刻并不存在的预览。
         if (owns(taskId, token)) {
-          const url = preview.url ? browserPreviewUrl(preview.url) : null;
+          // 地址是本机给的：只开 http(s)，别的协议（`javascript:` 之类）一律不开（docs/hub.md 3.2）。
+          const url = preview.url ? httpUrlOnly(browserPreviewUrl(preview.url)) : null;
           notify(url ? `预览已打开：${url}` : "预览已打开");
           if (url) window.open(url, "_blank", "noopener,noreferrer");
         }
