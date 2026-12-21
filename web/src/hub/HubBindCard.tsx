@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { HubBindCode, HubBindingView } from "@navi/shared/hub";
 import { useAuth } from "../auth/authContext.ts";
 import { CopyButton } from "../components/CopyButton.tsx";
@@ -7,10 +7,13 @@ import { seenLabel } from "../lib/pairing.ts";
 import type { Notify } from "../lib/notify.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { hubAccountApi } from "./hubApi.ts";
+import { hubPresence, refreshHubPresence, subscribeHubPresence } from "./hubPresence.ts";
 import { shortWhen } from "./hubVersion.ts";
 import "./hub.css";
 
 const POLL_MS = 3_000;
+/** 不在等绑定时，隔这么久刷新一次「在线 / 上次在线」。 */
+const REFRESH_MS = 15_000;
 
 /**
  * Hub 上「我的账号 → 绑定本机」（docs/hub.md 6.1）：拿一次性绑定码、看自己绑的是哪台、解绑。
@@ -18,12 +21,15 @@ const POLL_MS = 3_000;
  * 拿了码之后每 3 秒看一眼绑定列表：自己电脑上那边一绑成（多出一条、或换了一台），整页重新打开 `/`。不能只重问
  * 身份就地换成工作台：手上这份页面代码是 Hub 自带的（或者上一台电脑的），绑上之后 Hub 发的是那台电脑自己那一份
  * （docs/hub.md 5.2）。解绑同理，回到 `/` 拿 Hub 自带的那几页。
+ *
+ * 「在线」读 hubPresence 那一份（会随离线、重连更新），不读登录时那份身份状态；卡片挂着时每 15 秒连同绑定记录一起刷新。
  */
 export function HubBindCard({ notify }: { notify: Notify }) {
   const { state } = useAuth();
   const me = state.user;
-  const presence = state.hub;
+  const presence = useSyncExternalStore(subscribeHubPresence, hubPresence);
   const [binding, setBinding] = useState<HubBindingView | null | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [code, setCode] = useState<{ code: HubBindCode; before: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -32,12 +38,25 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     if (!me) return null;
     const mine = (await hubAccountApi.bindings()).find((row) => row.userId === me.id) ?? null;
     setBinding(mine);
+    setLoadError(null);
     return mine;
   }, [me]);
 
+  // 读失败留一句原因和「重试」在卡上，不只弹一下：还没读到过时整张卡就只剩这一行。
+  const retry = useCallback(() => {
+    load().catch((error) => setLoadError(error instanceof Error ? error.message : "读不出绑定"));
+  }, [load]);
+
+  useEffect(retry, [retry]);
+
   useEffect(() => {
-    load().catch((error) => notify(error instanceof Error ? error.message : "读不出绑定"));
-  }, [load, notify]);
+    if (code) return undefined;
+    const timer = window.setInterval(() => {
+      retry();
+      refreshHubPresence();
+    }, REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [code, retry]);
 
   // 等着那边绑：绑成了收码、重问身份；码过期了也收。
   useEffect(() => {
@@ -59,7 +78,20 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     };
   }, [code, load, notify]);
 
-  if (!me || binding === undefined) return null;
+  if (!me) return null;
+  if (binding === undefined) {
+    return loadError ? (
+      <section className="settings-section">
+        <h2>绑定本机</h2>
+        <div className="settings-card">
+          <div className="settings-row">
+            <div><b>读不出绑定</b><small className="hub-error">{loadError}</small></div>
+            <Button variant="secondary" onClick={retry}>重试</Button>
+          </div>
+        </div>
+      </section>
+    ) : null;
+  }
 
   const mint = async () => {
     setBusy(true);

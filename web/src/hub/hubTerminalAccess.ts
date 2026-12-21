@@ -6,6 +6,7 @@
 //
 // 什么时候再问：还不知道（本机不在线）时每分钟一次；关着时回到页面、每 5 分钟一次（机主可能刚在家里那台打开）；
 // 事件流重连之后一次 —— 收紧开关时本机会换一条隧道会话，页面的事件流随之断开重连（hub-local/connector.ts）。
+// 问的时候又来了一个信号（比如刚收紧、事件流刚重连）：在路上那次的答复作废，答完再问一次。
 import { useEffect, useSyncExternalStore } from "react";
 import { ApiError, request } from "../lib/apiClient.ts";
 import { subscribeConnection } from "../lib/events.ts";
@@ -20,22 +21,35 @@ const CLOSED_RETRY_MS = 5 * 60_000;
 
 let access: HubTerminalAccess = "unknown";
 let asking = false;
+/** 每来一个「该问了」的信号加一；问完时号变了，那次答复就作废、再问一次。 */
+let wanted = 0;
 let lastAsked = 0;
 const listeners = new Set<() => void>();
 
 const isHubDenied = (error: unknown): boolean =>
   error instanceof ApiError && error.status === 403 && (error.body as { hubDenied?: unknown } | null)?.hubDenied === true;
 
-async function ask(): Promise<void> {
-  if (asking) return;
-  asking = true;
-  lastAsked = Date.now();
-  let next: HubTerminalAccess;
+async function probe(): Promise<HubTerminalAccess> {
   try {
     await request("/terminal-commands");
-    next = "open";
+    return "open";
   } catch (error) {
-    next = isHubDenied(error) ? "closed" : "unknown";
+    return isHubDenied(error) ? "closed" : "unknown";
+  }
+}
+
+async function ask(): Promise<void> {
+  wanted += 1;
+  if (asking) return;
+  asking = true;
+  let next: HubTerminalAccess;
+  try {
+    for (;;) {
+      const mine = wanted;
+      lastAsked = Date.now();
+      next = await probe();
+      if (mine === wanted) break;
+    }
   } finally {
     asking = false;
   }

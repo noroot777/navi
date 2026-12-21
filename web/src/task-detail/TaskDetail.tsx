@@ -136,7 +136,7 @@ export function TaskDetail({
   const { inspectors: fileViewInspectors, reveal: fileViewReveal } = useFileViewTab(stackInspectors, fileView, TASK_FILE_TABS);
   // 经 Hub 打开时第一期不提供预览（本机回 409），这一格不给（docs/hub.md 3.1）。
   const viaHub = useViaHub();
-  const inspectors = usePreviewTab(fileViewInspectors, previewOpen, !viaHub);
+  const inspectors = usePreviewTab(fileViewInspectors, previewOpen);
   // 等你裁定时回复框顶上那一行（DisputeRulingDock）：选了一档，这一个框就成了那一步。
   // 那一行里「看报告和依据」去审议格那一轮；openTab 只在下面 InspectorHost 的渲染里拿得到，借一个 ref 递上来。
   const openTabRef = useRef<InspectorOpenTab | null>(null);

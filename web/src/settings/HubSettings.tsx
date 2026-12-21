@@ -46,9 +46,17 @@ export function HubSettings({ notify, onOpen }: { notify: Notify; onOpen: (secti
   }, []);
 
   useEffect(() => {
-    hubLocalApi.connection().then(setView, (error) => setLoadError(error instanceof Error ? error.message : "读不出 Hub 的设置"));
-    const own = coalescedReader(() => hubLocalApi.connection(), setView);
+    // 首屏也走这个读取器：另开一条不受「作废」管的读，迟到时会把刚写成的开关盖回旧值。
+    const read = () => hubLocalApi.connection().then((next) => {
+      setLoadError(null);
+      return next;
+    }, (error: unknown) => {
+      setLoadError(error instanceof Error ? error.message : "读不出 Hub 的设置");
+      throw error;
+    });
+    const own = coalescedReader(read, setView);
     reader.current = own;
+    own.reload();
     const timer = window.setInterval(() => own.reload(), POLL_MS);
     return () => {
       window.clearInterval(timer);

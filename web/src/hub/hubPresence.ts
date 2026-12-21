@@ -3,23 +3,31 @@
 // 权威在 Hub 的 `/api/auth/state`（`hub` 段）：它由 Hub 自己答，本机掉线时照样问得到。什么时候去问：
 //  · 一个经 Hub 转给本机的接口回了 503 `hubOffline`：当场按它改成不在线，再问一次拿准；
 //  · 事件流断了：本机多半刚掉线，问一次；断着的这段每 5 秒问一次（Hub 标出离线要几秒）；
-//  · 不在线的这段每 10 秒问一次，连回来就收起那句话。
+//  · 不在线的这段每 10 秒问一次，连回来就收起那句话；
+//  · 事件流重连上了、或者本机换了一份前端（lib/webBuild.ts）：问一次，版本可能变了（换版不一定断隧道，5.5）；
+//  · 页面上有人要当前这一份（`refreshHubPresence`，账号页的「在线」）。
+// 问的时候又来了一个信号：在路上那次的答复作废，答完再问一次 —— 它可能是信号之前的状态。
 // 本机直连打开的页面上这里什么都不做（`setHubView` 认出不是经 Hub）。
 import type { AuthState } from "@navi/shared";
 import type { HubOfflineBody, HubPresence } from "@navi/shared/hub";
 import { isViaHub } from "../auth/authContext.ts";
 import { observeResponses, request } from "../lib/apiClient.ts";
 import { subscribeConnection } from "../lib/events.ts";
+import { subscribeWebBuild, webBuildOutdated } from "../lib/webBuild.ts";
 import { presenceAfterOffline } from "./hubVersion.ts";
 
 const OFFLINE_POLL_MS = 10_000;
 const DISCONNECTED_POLL_MS = 5_000;
+/** 本机换版之后 Hub 要等本机报上来才知道新版本：换版那一刻问一次，隔这么久再问一次。 */
+const AFTER_UPDATE_MS = 10_000;
 
 let viaHub = false;
 let presence: HubPresence | null = null;
 /** 事件流此刻连着没有；还没报过是 null。 */
 let connected: boolean | null = null;
 let asking = false;
+/** 每来一个「该问了」的信号加一；问完时号变了，那次答复就作废、再问一次。 */
+let wanted = 0;
 let timer: number | null = null;
 let stopConnection: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -42,16 +50,27 @@ function schedule(): void {
 }
 
 async function ask(): Promise<void> {
+  wanted += 1;
   if (!viaHub || asking) return;
   asking = true;
   try {
-    const state = await request<AuthState>("/auth/state");
-    if (viaHub && state.hub) adopt(state.hub);
+    for (;;) {
+      const mine = wanted;
+      const state = await request<AuthState>("/auth/state");
+      if (mine !== wanted) continue;
+      if (viaHub && state.hub) adopt(state.hub);
+      break;
+    }
   } catch {
     schedule(); // Hub 自己也连不上：页面别的地方会报，这里接着隔一阵再问。
   } finally {
     asking = false;
   }
+}
+
+/** 要当前这一份（账号页挂着时定时叫）：经 Hub 打开时去 Hub 问一次，否则什么都不做。 */
+export function refreshHubPresence(): void {
+  void ask();
 }
 
 /** 一个经 Hub 的接口回了 503：Hub 说本机不在线，就先照它说的改，再问一次拿全。 */
@@ -66,6 +85,11 @@ function noteResponse(response: Response): void {
 }
 
 observeResponses(noteResponse);
+subscribeWebBuild(() => {
+  if (!viaHub || !webBuildOutdated()) return;
+  void ask();
+  window.setTimeout(() => void ask(), AFTER_UPDATE_MS);
+});
 
 /**
  * 身份状态到了（AuthGate）：认出是不是经 Hub 打开的，是就开始盯。没绑本机的时候页面是 Hub 自己那几页，
@@ -78,7 +102,7 @@ export function setHubView(state: AuthState): void {
       const dropped = connected === true && !next;
       const back = connected === false && next;
       connected = next;
-      if (dropped || (back && presence && !presence.online)) void ask();
+      if (dropped || back) void ask();
       schedule();
     });
   } else if (!(viaHub && state.hub?.bound) && stopConnection) {
