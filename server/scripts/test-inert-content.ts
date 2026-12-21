@@ -11,6 +11,7 @@
 // 一律走真 HTTP 打进 `authGate → 路由`:open-local 认的是对端地址,进程内派发没有连接。
 //
 // 跑法(自带临时库): npm -w server run test:inert-content
+import "./isolated-data.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Agent, request as httpRequest, type Server } from "node:http";
