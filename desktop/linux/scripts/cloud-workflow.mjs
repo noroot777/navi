@@ -29,7 +29,7 @@ import { putOnRelease } from "../../shared/release-publish.mjs";
 import { assertVersion, compareVersions, runName } from "../../shared/release-version.mjs";
 import { buildProducts } from "../../shared/runtime-bundle.mjs";
 import { signedWebBundle, verifiedWebBuild, webBundleName } from "../../shared/web-bundle.mjs";
-import { OFFICIAL_RELEASE_PUBLIC_KEY } from "../../../server/src/hub/release-key.ts";
+import { OFFICIAL_RELEASE_PUBLIC_KEY, RETIRED_RELEASE_PUBLIC_KEYS } from "../../../server/src/hub/release-key.ts";
 import { ABSENT, REQUIRED_ENTRIES, bundleServer, serverPackageName, serverPackageRoot } from "./bundle-server.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -146,8 +146,12 @@ export function installWeb(directory, { root = ROOT, env = process.env } = {}) {
 // ── Linux 服务器版 ──────────────────────────────────────────────────────────
 
 /**
- * 之前公开发布过的最近几个版本的官方前端产物包：从 Release 下回来，用这次构建出来的 server 的导入代码验签、
- * 逐文件核对（和 Hub 启动时收预置包是同一段代码），一份验不过就停 —— 那是发布出去的东西出了问题。
+ * 预置哪几份历史前端：比这一版旧的正式版里，按版本号从新到旧，取当前这一代钥匙签的最近 keep 份。从 Release 下回来，
+ * 用这次构建出来的 server 的导入代码验签、逐文件核对（和 Hub 启动时收预置包是同一段代码）。
+ *
+ * 「发布过」不等于「属于这一代信任」：换过钥以后，换钥之前发的包 Hub 已经不认了（release-key.ts），预置进去也只会
+ * 在启动时被拒收。所以碰到退役钥匙签的那一份就是到了换钥那条线 —— 它和更旧的一律不预置，换钥后头几版预置得少
+ * 是应有之义。哪一代都验不过、或者内容和自己的 manifest 对不上的，不是换钥能解释的，照旧停下。
  */
 export async function previousWebBuilds({ version, repo, github, dir, root = ROOT, keep = PRESET_PREVIOUS, fetchImpl = fetch, check }) {
   check ??= await importedBundleCheck(root);
@@ -168,23 +172,38 @@ export async function previousWebBuilds({ version, repo, github, dir, root = ROO
     const response = await fetchImpl(asset.browser_download_url, { redirect: "follow" });
     if (!response.ok) throw new Error(`下载 ${asset.name} → HTTP ${response.status}`);
     const gz = Buffer.from(await response.arrayBuffer());
-    const manifest = check(gz);
+    const { generation, manifest } = check(gz);
     if (manifest.version !== v) throw new Error(`${asset.name} 里写的版本是 ${manifest.version}`);
+    if (generation === "retired") {
+      console.log(`· ${asset.name} 是退役钥匙签的：从 ${v} 往前都在换钥之前，不预置`);
+      break;
+    }
+    assert.equal(generation, "current");
     writeFileSync(join(dir, asset.name), gz);
     kept.push(asset.name);
   }
-  console.log(kept.length ? `✓ 预置之前发布过的前端：${kept.join("、")}` : "· 之前发布过的版本里还没有前端产物包，不预置");
+  console.log(kept.length ? `✓ 预置之前发布过的前端：${kept.join("、")}` : "· 之前发布过的版本里还没有这一代钥匙签的前端产物包，不预置");
   return kept;
 }
 
-/** 这次构建出来的 server 收预置包的那一段：必须有官方发布签名，逐文件核对。回包里的 manifest。 */
+/**
+ * 一份历史前端属于哪一代钥匙：current = 编进这次 Hub 的公钥签的（Hub 收得下）；retired = 退役清单里某一把签的。
+ * 两种都要逐文件核对过 manifest。哪一代都不是、没签名、内容被改过：抛错。verify 函数从 server 的 hub/web-bundle 来。
+ */
+export function presetGeneration(gz, { readWebBundle, verifyRelease, verifyWebBundle, current = OFFICIAL_RELEASE_PUBLIC_KEY, retired = RETIRED_RELEASE_PUBLIC_KEYS }) {
+  assert.ok(!retired.includes(current), "当前发布公钥也写在退役清单里");
+  const bundle = readWebBundle(gz);
+  if (!bundle.signature) throw new Error("没有发布签名");
+  const releasePublicKey = [current, ...retired].find((key) => verifyRelease(key, bundle.manifestJson, bundle.signature));
+  if (!releasePublicKey) throw new Error("发布签名验不过：当前和退役的钥匙都签不出它，这个包不是官方发布的，或者被改过（刚换过钥的话，旧公钥要挪进 release-key.ts 的 RETIRED_RELEASE_PUBLIC_KEYS）");
+  verifyWebBundle(bundle, { releasePublicKey, allowUnsigned: false });
+  return { generation: releasePublicKey === current ? "current" : "retired", manifest: bundle.manifest };
+}
+
+/** 这次构建出来的 server 收预置包的那一段（Hub 启动时导入用的就是它）。 */
 async function importedBundleCheck(root) {
-  const { readWebBundle, verifyWebBundle } = await import(pathToFileURL(join(root, "server/dist/hub/web-bundle.js")).href);
-  return (gz) => {
-    const bundle = readWebBundle(gz);
-    if (!verifyWebBundle(bundle, { releasePublicKey: OFFICIAL_RELEASE_PUBLIC_KEY, allowUnsigned: false }).signed) throw new Error("没有发布签名");
-    return bundle.manifest;
-  };
+  const verify = await import(pathToFileURL(join(root, "server/dist/hub/web-bundle.js")).href);
+  return (gz) => presetGeneration(gz, verify);
 }
 
 export function verifyLinux(directory, expected) {

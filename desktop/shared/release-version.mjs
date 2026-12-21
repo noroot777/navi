@@ -1,6 +1,6 @@
 // 版本号的口径，mac 与 Windows 两边的发版共用。
 
-/** 发版的云端工作流只有一条：两个 Mac 架构和 Windows 一起构建，同一个 Release 里一起公开。运行名三个 job 共用。 */
+/** 发版的云端工作流只有一条：两个 Mac 架构、Windows 和 Linux 服务器版一起构建，同一个 Release 里一起公开。运行名各 job 共用。 */
 export const WORKFLOW = "release.yml";
 export const runName = (version, commit, publish = true) => `release ${version} ${commit} ${publish ? "publish" : "build"}`;
 

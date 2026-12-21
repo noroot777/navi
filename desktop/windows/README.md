@@ -196,7 +196,7 @@ npm run release -- 0.3.6
 node desktop/windows/scripts/release.mjs --installer <安装包> --version <v> --commit <完整 sha> --key-file <私钥> [--notes '…']
 ```
 
-与云端 publish 段是同一个脚本。不带 `--stage` / `--finish` 时只认老的单平台 tag：新版本的 Release（`v<版本>`）三个平台共用，只由云端合并发布公开，这里在上传前就拒、什么都不传。
+与云端 publish 段是同一个脚本。不带 `--stage` / `--finish` 时只认老的单平台 tag：新版本的 Release（`v<版本>`）各平台共用，只由云端合并发布公开，这里在上传前就拒、什么都不传。
 
 ### 本地演练
 

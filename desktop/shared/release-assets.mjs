@@ -13,7 +13,7 @@ export const releaseAssets = (version) => [
   webBundleName(version),
 ];
 
-/** 这个 tag 公开之前必须在上面的包：v<版本> 是那三个；老的单平台 tag（navi-mac-v… 等）只有它自己那一个。 */
+/** 这个 tag 公开之前必须在上面的包：v<版本> 是上面那几个；老的单平台 tag（navi-mac-v… 等）只有它自己那一个。 */
 export function requiredAssets(tag, file) {
   const version = /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1];
   const all = version ? releaseAssets(version) : null;

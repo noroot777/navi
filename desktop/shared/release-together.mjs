@@ -47,7 +47,7 @@ const WEB_SIGNING_KEY = "NAVI_WEB_RELEASE_SIGNING_KEY";
 const partEnv = (part, env) => ({ ...env, ...part.env, NAVI_RELEASE_DIR: join(env.RUNNER_TEMP, part.dir) });
 const request = (part, env) => JSON.parse(readFileSync(join(env.RUNNER_TEMP, part.dir, "request.json"), "utf8"));
 
-/** 这一版的 tag 和三个文件名；mac 与 Windows 的配置必须指向同一个装包仓库、同一个 tag。 */
+/** 这一版的 tag 和各文件名；mac 与 Windows 的配置必须指向同一个装包仓库、同一个 tag。 */
 export function releasePlan(version, { root = ROOT } = {}) {
   const macConfig = readMacConfig(join(root, "desktop/macos/release.json"));
   const winConfig = readWinConfig(join(root, "desktop/windows/release.json"));

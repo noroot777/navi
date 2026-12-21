@@ -10,7 +10,7 @@
 ## 1. 要准备的
 
 - Linux x64 或 arm64，glibc 2.28 以上（Debian 10+、Ubuntu 20.04+、RHEL/Rocky 8+ 都行；这是自带 node 的要求）。Navi 自带 node 和它要的 `libatomic`，不用装 node、npm、git 和编译工具。
-- 一个指向这台服务器的域名、它的 TLS 证书（下面用 certbot），443 端口对外。
+- 一个指向这台服务器的域名、它的 TLS 证书（下面用 certbot 现取），80 和 443 端口对外（80 给 certbot 取证和续期，443 是 Navi 本身）。
 - nginx（已经装着的就用它，不用另装 Caddy 之类）。
 - 一个 `sudo` 用户。
 
@@ -93,12 +93,32 @@ curl -s http://127.0.0.1:4317/api/health           # 两种用法都有：版本
 
 ## 6. nginx
 
+模板里的 443 那一段引用 `/etc/letsencrypt/live/<域名>/` 下的证书，证书没有之前 `nginx -t` 过不去（certbot 的 nginx 插件动手前也要先过这一关）。所以分两步：先用一份只有 80 端口的临时配置把证书取下来，再换成完整模板。证书已经有了就跳过第一步，并按实际路径改模板里的 `ssl_certificate*`。
+
+certbot 走 HTTP-01 验证：Let's Encrypt 从公网访问 `http://你的域名/.well-known/acme-challenge/…`，所以 **80 端口必须对外开着**（续期时也要，别取完证书就关），443 是网页和隧道本身。云服务器记得在安全组里也放行这两个端口。
+
+**第一步：取证书**
+
+```
+sudo tee /etc/nginx/conf.d/navi.conf >/dev/null <<'NGINX'
+server {
+    listen 80;
+    listen [::]:80;
+    server_name 你的域名;
+}
+NGINX
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot certonly --nginx -d 你的域名                  # 取完：/etc/letsencrypt/live/你的域名/ 下有 fullchain.pem、privkey.pem
+```
+
+**第二步：换成完整配置**
+
 ```
 sudo cp /opt/navi/templates/nginx-navi.conf /etc/nginx/conf.d/navi.conf
 sudo sed -i 's/navi\.example\.com/你的域名/g' /etc/nginx/conf.d/navi.conf
-sudo certbot certonly --nginx -d 你的域名                  # 证书已经有了就跳过，并按实际路径改 ssl_certificate*
 sudo nginx -t && sudo systemctl reload nginx
 curl -sI https://你的域名/                                 # 整条链路：应当是 200
+sudo certbot renew --dry-run                              # 续期走得通（certbot 自带的定时器会按时续）
 ```
 
 模板里的几处不要删：`X-Forwarded-For` / `X-Forwarded-Proto` 要**覆盖**写（Navi 靠它们分辨请求是不是本机直连）；`/_hub/tunnel` 那一段放行 Upgrade（各人本机拨进来的隧道）；SSE 和隧道都是长连接，要关缓冲、拉长超时。nginx 1.25.1 以上把 `listen 443 ssl http2;` 写成 `listen 443 ssl;` 加一行 `http2 on;`。
@@ -241,7 +261,15 @@ console.log(releasePublicKeyOf(readFileSync(process.env.HOME + "/.config/navi/hu
 
 发布时流水线自己也核这一条：私钥对不上 `release-key.ts` 的公钥就停，什么都不传。
 
-**换钥**（私钥泄露、或者怀疑泄露时）：生成新的一对 → 改 `release-key.ts` 的公钥 → 更新 Secret → 发一版。代价要知道：
+**换钥**（私钥泄露、或者怀疑泄露时）：
+
+1. 生成新的一对（上面那两条命令；旧私钥文件先挪走，命令不覆盖）。
+2. 改 `server/src/hub/release-key.ts`：`OFFICIAL_RELEASE_PUBLIC_KEY` 换成新公钥，旧公钥挪进 `RETIRED_RELEASE_PUBLIC_KEYS` 的第一行。
+3. 更新 Secret，发一版。
+
+第 2 步那份退役清单不让任何 Hub 认旧钥匙，只告诉发布流水线换钥那条线在哪：Linux 服务器版本来预置最近 4 个已发布版本的前端，挑的时候碰到退役钥匙签的那一份就停，它和更早的都不预置（升级后的 Hub 反正不收）。所以换钥后头几版预置得少，第一版只带它自己的那一份，之后每发一版多一份，直到攒满。历史前端要是哪一代钥匙都验不过、或者文件和它的 manifest 对不上，流水线照旧停下：那不是换钥能解释的，得先查清楚。**忘了第 2 步里挪旧公钥**，Linux 构建会在这一关停下，补上再发。
+
+代价要知道：
 
 - 还没升级的 Hub 只认旧公钥，拿不到新版本的官方前端（提示页会给离线导入命令）；所以要尽快让各 Hub 升级。
 - 升级后的 Hub 不再认旧钥匙签的历史版本。还在用这些旧版本的本机，管理员得用 `navi hub import-web --allow-unsigned` 导入，或者让大家升级本机。

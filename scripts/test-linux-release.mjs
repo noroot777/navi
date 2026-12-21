@@ -286,14 +286,28 @@ try {
     ].map((release) => ({ ...release, assets: release.assets.map((asset) => ({ ...asset, browser_download_url: `https://dl/${asset.name}` })) }));
     const github = { async call() { return { json: releases }; } };
     const fetchImpl = async (url) => ({ ok: true, async arrayBuffer() { return Buffer.from(url.replace("https://dl/", "")); } });
-    const check = (gz) => ({ version: /navi-web-(.+)\.tar\.gz/.exec(gz.toString())[1] });
+    const versionOf = (gz) => /navi-web-(.+)\.tar\.gz/.exec(gz.toString())[1];
+    const check = (gz) => ({ generation: "current", manifest: { version: versionOf(gz) } });
     const dir = join(temporary, "presets");
     const kept = await previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir, keep: 2, fetchImpl, check });
     assert.deepEqual(kept, ["navi-web-0.3.10.tar.gz", "navi-web-0.3.9.tar.gz"], "只要比这一版旧的正式版、按版本号取最近几个；草稿、单平台 tag、没有前端包的不算");
     assert.deepEqual(readdirSync(dir).sort(), ["navi-web-0.3.10.tar.gz", "navi-web-0.3.9.tar.gz"]);
-    await assert.rejects(previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir, keep: 1, fetchImpl, check: () => { throw new Error("发布签名验不过"); } }), /发布签名验不过/, "一份验不过就停");
-    await assert.rejects(previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir, keep: 1, fetchImpl, check: () => ({ version: "9.9.9" }) }), /写的版本是 9\.9\.9/);
-    console.log("✓ 预置之前发布的前端：比这一版旧的最近几个正式版，每份都过验签、版本号对得上");
+    await assert.rejects(previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir, keep: 1, fetchImpl, check: () => { throw new Error("发布签名验不过"); } }), /发布签名验不过/, "哪一代都验不过就停");
+    await assert.rejects(previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir, keep: 1, fetchImpl, check: () => ({ generation: "current", manifest: { version: "9.9.9" } }) }), /写的版本是 9\.9\.9/);
+    await assert.rejects(previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir, keep: 1, fetchImpl, check: () => ({ generation: "retired", manifest: { version: "9.9.9" } }) }), /写的版本是 9\.9\.9/, "退役钥匙签的也要版本号对得上");
+
+    // 换钥之后的头一版：0.3.9 是退役钥匙签的 —— 它和更旧的一律不预置，构建照常往下走
+    const rotated = join(temporary, "presets-rotated");
+    const seen = [];
+    const rotatedCheck = (gz) => {
+      seen.push(versionOf(gz));
+      return { generation: versionOf(gz) === "0.3.10" ? "current" : "retired", manifest: { version: versionOf(gz) } };
+    };
+    assert.deepEqual(await previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir: rotated, keep: 4, fetchImpl, check: rotatedCheck }), ["navi-web-0.3.10.tar.gz"]);
+    assert.deepEqual(seen, ["0.3.10", "0.3.9"], "碰到第一份退役钥匙签的就停，不再往前下");
+    assert.deepEqual(readdirSync(rotated), ["navi-web-0.3.10.tar.gz"]);
+    assert.deepEqual(await previousWebBuilds({ version: "0.4.0", repo: "o/app", github, dir: join(temporary, "presets-none"), fetchImpl, check: (gz) => ({ generation: "retired", manifest: { version: versionOf(gz) } }) }), [], "换钥后第一版：一份也不预置");
+    console.log("✓ 预置之前发布的前端：比这一版旧的最近几个正式版，每份都过验签、版本号对得上；退役钥匙签的那份起往前都不预置，哪一代都验不过就停");
   }
 
   // ── 发布：前端在 stage 才签，Linux 两个文件一起进草稿 ────────────────────
