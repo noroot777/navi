@@ -10,19 +10,14 @@ import { mountSpa } from "./spa-serving.js";
 import { webHashHeader } from "./web-build.js";
 
 export async function bootWork(): Promise<AssembledServer> {
-  const [{ migrateQueues }, { reconcileInterrupted }, { reattachRunningTasks }, { sweepRunLogs }, schedulesModule, routesModule, stageModule, acceptanceRoutesModule, reviewModule, verifyOverrideModule, previewAccessModule] =
+  const [{ migrateQueues }, { reconcileInterrupted }, { reattachRunningTasks }, { sweepRunLogs }, schedulesModule, api] =
     await Promise.all([
       import("./db/migrateQueues.js"),
       import("./orchestrator.js"),
       import("./reattach.js"),
       import("./run-logs-gc.js"),
       import("./schedules.js"),
-      import("./routes.js"),
-      import("./task-stage.js"),
-      import("./task-accept-routes.js"),
-      import("./review.js"),
-      import("./verify-override.js"),
-      import("./preview-access.js"),
+      import("./work-api.js").then(({ workApi }) => workApi()),
     ]);
   const [{ resourceGate }, { botWriteGate, botActionEffects }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }, { requestReceipts }, previewProxy, { mountReviewVideos }, { mountMobilePages }, { guardMonitorHook }] =
     await Promise.all([
@@ -280,12 +275,6 @@ export async function bootWork(): Promise<AssembledServer> {
       if (fifos) console.log(`[navi] 回收 ${fifos} 根已经没人开着的 agent stdin 管道`);
     })
     .catch((err) => console.error("[navi] 原始输出文件回收失败（不影响运行）:", err));
-  stageModule.mountTaskStageRoutes(routesModule.api);
-  acceptanceRoutesModule.mountTaskAcceptanceRoutes(routesModule.api);
-  reviewModule.mountReviewRoutes(routesModule.api);
-  // 人工替一站「自动验证」签字放行（验证器不认账时唯一的出路）。
-  verifyOverrideModule.mountVerifyOverrideRoutes(routesModule.api);
-  previewAccessModule.mountPreviewOpenRoutes(routesModule.api);
   // 预览进程是 navi 主动起的长驻服务，判据全落在盘上（data/runs/<task>/preview.json），
   // 所以重启后照样收得掉：先扫一遍孤儿，之后定时收 idle 那一档。
   const { startPreviewSweeper } = await import("./preview.js");
@@ -304,7 +293,7 @@ export async function bootWork(): Promise<AssembledServer> {
     warmSkills((await db.select().from(projects)).map((p) => p.repoPath), userIds);
   })().catch(() => {});
   return {
-    api: routesModule.api,
+    api,
     // 身份闸被 `guardMonitorHook` 包着：内置 Monitor 改道 hook 那条路径上，**身份闸自己**抛的
     // 异常（它要查库）也必须收口成一个明确的 deny —— 非 2xx 在 http hook 的契约里等于放行，
     // 而放过去的内置 Monitor 照样活不过这一轮（monitor-hook-failsafe.ts）。
@@ -366,6 +355,13 @@ export async function bootWork(): Promise<AssembledServer> {
           void import("./im/channel.js")
             .then(({ startFeishuChannel }) => startFeishuChannel({ fetch, exclusive: singletonLock !== null }))
             .catch((error) => console.error("[navi] 飞书通道启动失败:", error));
+          // 绑了 Hub 就拨出隧道（hub-local/connector.ts）。Hub 发来的请求进的也是 app.fetch，走完整的身份闸和
+          // 可见性中间件。同一个库起了多个实例时不连：同一把机器身份只能有一条隧道，新的会把旧的顶掉。
+          if (singletonLock !== null) {
+            void import("./hub-local/connector.js")
+              .then(({ hubConnector }) => hubConnector.start(fetch))
+              .catch((error) => console.error("[navi] Hub 连接器启动失败:", error));
+          }
         } catch (e) {
           fail("scheduler failed to start", e);
         }

@@ -2,17 +2,23 @@
 //
 //  · 浏览器 ↔ Hub：`/api/hub/*`。绑定码、绑定列表、解绑、健康检查。照常过身份闸。产物仓库和 Hub 设置在
 //    web-routes.ts。
-//  · 本机 ↔ Hub：`/_hub/bind`。本机连接器（第 14 节第 6 条）拿用户抄过去的绑定码来换绑定。它不在 `/api`
-//    下，身份闸把它当页面路径放过（匿名可达，middleware.ts `isSpaShell`）—— 凭据在这里验：码 + 本机签名。
+//  · 本机 ↔ Hub：`/_hub/bind`、`/_hub/bind/preview`、`/_hub/unbind`。本机连接器（server/src/hub-local/）拿
+//    用户抄过去的绑定码先问「会绑到谁」、再换绑定，点「断开并解绑」时自己来解。它们不在 `/api` 下，身份闸把它们
+//    当页面路径放过（匿名可达，middleware.ts `isSpaShell`）—— 凭据在这里验：码（预览）、码 + 本机签名（绑定）、
+//    这台机器已绑的公钥验签（解绑）。
 //    隧道（`/_hub/tunnel`、`/_hub/tunnel-ws`）是 HTTP 升级，不经 Hono（tunnel-registry.ts）；这里只回答
 //    「升级头被中间层吃掉了」那一种。
 import type { Context, Hono } from "hono";
 import { createPublicKey } from "node:crypto";
-import { HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, type HubBindRequest, type HubBindResult } from "@navi/shared/hub";
+import {
+  HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
+  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest,
+} from "@navi/shared/hub";
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
-import { verifyWithPeerKey } from "../handoff-identity.js";
-import { listBindings, mintBindCode, redeemBindCode, unbindMachine } from "./bindings.js";
+import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
+import { canSignIn, listUsers } from "../auth/store.js";
+import { listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindMachine } from "./bindings.js";
 import { now } from "../util.js";
 
 /** 本机签名里的时间戳只收前后这么久（同原型）。码只能用一次，重放这份签名换不到第二条绑定。 */
@@ -59,6 +65,43 @@ export function mountHubMachineRoutes(app: Hono): void {
   for (const path of [HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH]) {
     app.all(path, (c) => c.json({ error: "这里只接受隧道升级请求（中间那一层把 Upgrade 头去掉了？）" }, 426));
   }
+
+  // 绑定前问一句：这个码会绑到哪个账号、管理员是谁（本机绑定前的告知要写出管理员，6.6）。不作废码。
+  app.post("/_hub/bind/preview", async (c) => {
+    const body = await c.req.json<{ code?: unknown }>().catch(() => ({} as { code?: unknown }));
+    if (typeof body.code !== "string") return c.json({ error: "要给 code" }, 400);
+    const outcome = await previewBindCode(body.code);
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    const { hubPublicUrl } = await instanceConfig();
+    if (!hubPublicUrl) return c.json({ error: "这台 Hub 的库里没有公网地址（hubPublicUrl）" }, 503);
+    const admins = (await listUsers()).filter((row) => row.role === "admin" && canSignIn(row))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((row) => row.name);
+    const preview: HubBindPreview = { publicUrl: hubPublicUrl, account: { name: outcome.user.name }, admins };
+    return c.json(preview);
+  });
+
+  // 本机设置里点「断开并解绑」（6.1 的第一条路）：用这台机器已绑的那把公钥验签，验过就解，在线的隧道当场断开
+  // （unbindMachine 发撤销通知）。没有这条绑定答 404：本机据此照样把自己这一头清掉。
+  app.post("/_hub/unbind", async (c) => {
+    const body = await c.req.json<Partial<HubUnbindRequest>>().catch(() => ({} as Partial<HubUnbindRequest>));
+    const { publicKey, nonce, signature } = body;
+    const ts = Number(body.ts);
+    if (typeof publicKey !== "string" || typeof nonce !== "string" || typeof signature !== "string" || !Number.isFinite(ts)) {
+      return c.json({ error: "解绑请求缺字段：要 publicKey、ts、nonce、signature" }, 400);
+    }
+    if (Math.abs(Date.now() - ts) > BIND_TS_WINDOW_MS) return c.json({ error: "时间戳超出窗口：两台机器的时钟差太多了" }, 400);
+    const { hubPublicUrl } = await instanceConfig();
+    if (!hubPublicUrl) return c.json({ error: "这台 Hub 的库里没有公网地址（hubPublicUrl），解绑签名没法核对" }, 503);
+    const fingerprint = fingerprintOf(publicKey);
+    const canonical = hubUnbindCanonical({ hubHost: new URL(hubPublicUrl).host, ts, nonce, fingerprint });
+    if (!verifyWithPeerKey(publicKey, canonical, signature)) return c.json({ error: "签名验不过（签的 Hub 地址对不上，或者不是这把私钥签的）" }, 401);
+    // 指纹由公钥算出，签名验过就证明来的是这台机器。停用账号名下的绑定 activeBindingOf 查不到，按 listBindings
+    // 找：解绑不该因为账号被停用就做不了。
+    const row = (await listBindings()).find((b) => b.fingerprint === fingerprint);
+    if (!row) return c.json({ error: "这台机器在 Hub 上没有绑定" }, 404);
+    if (!(await unbindMachine(fingerprint, row.userId))) return c.json({ error: "这条绑定刚刚变了（解绑或换绑了）" }, 409);
+    return c.json({ ok: true });
+  });
 
   app.post("/_hub/bind", async (c) => {
     const body = await c.req.json<Partial<HubBindRequest>>().catch(() => ({} as Partial<HubBindRequest>));

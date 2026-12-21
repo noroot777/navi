@@ -20,6 +20,8 @@ import { mountUserRoutes, type UserRouteHooks } from "./auth/user-routes.js";
 export type CoreExtras = UserRouteHooks & {
   feishu?: () => unknown;
   freeze?: () => unknown;
+  /** 本机连的 Hub（hub-local/connector.ts），只有 work 装配有：Hub 自己不连 Hub。 */
+  hub?: () => unknown;
 };
 
 export function mountCoreRoutes(api: Hono, extras: CoreExtras = {}): void {
@@ -60,8 +62,11 @@ export function mountCoreRoutes(api: Hono, extras: CoreExtras = {}): void {
     // `tag`：这份 Navi 跨重启不变的指纹（instance-tag.ts），app 收到 navi:// 链接时拿它认链接是不是冲着自己这份来的。
     // `windowPort` 是 mac app 窗口专用、真正监听上了的那个端口（window-port.ts），没有就是 null。
     // `version`、`webHash`：这台服务此刻交出去的是哪份前端（web-build.ts），没有构建身份时都是 null。
+    // `hub`：这台本机连的 Hub —— 地址、隧道状态、出错原因原文、Hub 上有没有这份前端（docs/hub.md 第 8 节）；
+    // 没绑定是 null。经 Hub 来的请求不算本机直连，读不到这一段。
     ...(isLocalDirect(c) ? { instance: { id: INSTANCE_ID, dataDir: DATA_DIR, codeDir: CODE_DIR, localOnly: LOCAL_ONLY,
-      desktop: DESKTOP_APP, tag: instanceTag(), windowPort: windowPort(), ...instanceWebBuild() } } : {}),
+      desktop: DESKTOP_APP, tag: instanceTag(), windowPort: windowPort(), ...instanceWebBuild(),
+      ...(extras.hub ? { hub: extras.hub() } : {}) } } : {}),
   }));
 }
 

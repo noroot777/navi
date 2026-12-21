@@ -79,6 +79,20 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
 }
 
 /**
+ * 这个码此刻能换到哪个账号的绑定，不作废它（`POST /_hub/bind/preview`）。本机绑定前要给用户看「绑到谁、
+ * 管理员是谁」（6.6）。答复和 redeemBindCode 的判据一致，码不对时说的也是同一句。
+ */
+export async function previewBindCode(code: string): Promise<{ ok: true; user: { id: string; name: string } } | { ok: false; status: 400 | 403; error: string }> {
+  const row = (await db.select().from(hubBindCodes).where(eq(hubBindCodes.codeHash, tokenDigest(normalizeBindCode(code))))).at(0);
+  if (!row || row.usedAt || Date.parse(row.expiresAt) <= Date.now()) {
+    return { ok: false, status: 400, error: `绑定码不对、已经用过或过期了（${BIND_CODE_MINUTES} 分钟有效）。在 Hub 的「我的账号 → 绑定本机」重新拿一个` };
+  }
+  const user = (await db.select().from(users).where(eq(users.id, row.userId))).at(0);
+  if (!user || user.status === "suspended") return { ok: false, status: 403, error: "这个绑定码对应的账号已被停用或删除" };
+  return { ok: true, user: { id: user.id, name: user.name } };
+}
+
+/**
  * 这台机器现在能不能经 Hub 连进来：有绑定，且绑的账号没被停用。隧道握手和每次心跳都问它
  * （停用账号后隧道当场失效，docs/hub.md 9 第 6 条）。
  */

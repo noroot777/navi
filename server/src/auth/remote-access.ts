@@ -55,6 +55,7 @@ import { LOCAL_ONLY } from "../local-only.js";
 import { isLoopbackAddress } from "../dir-picker.js";
 import { secretsEqual } from "../openai-converter/common.js";
 import { mintKey } from "./store.js";
+import { hubPrincipalOf } from "../hub-local/principal.js";
 import { LEGACY_DEVICE_TOKEN_PREFIX } from "@navi/shared/legacy-names";
 
 const DEVICE_TOKEN_PREFIX = "navid_";
@@ -109,6 +110,9 @@ export function peerAddress(c: Context): string {
 }
 
 export function requestOrigin(c: Context): RequestOrigin {
+  // 经 Hub 隧道来的（hub-local/principal.ts）：不算本机直连（docs/hub.md 6.2）。连接底下那条 socket 是隧道包的
+  // 一层 Duplex、Host 是 Hub 写的，哪一样都不能拿来推断「本机」，直接答成「经人转发」。
+  if (hubPrincipalOf(c.req.raw)) return { remoteAddress: "hub", host: c.req.header("host") ?? new URL(c.req.url).host, forwarded: true };
   const socket = socketOf(c);
   return {
     remoteAddress: socket === null ? null : socket?.remoteAddress,

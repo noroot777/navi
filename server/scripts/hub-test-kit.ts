@@ -109,7 +109,30 @@ export function sse(port: number, path: string, headers: Record<string, string>,
   return () => req.destroy();
 }
 
-export type Hub = { port: number; data: string; url: string; log: () => string; stop: () => Promise<void>; adminKey: string; memberKey: string };
+export type Hub = {
+  port: number; data: string; url: string; log: () => string; stop: () => Promise<void>; adminKey: string; memberKey: string;
+  /** 停掉后在同一个端口、同一份数据上再起一次（Hub 重启）。 */
+  restart: () => Promise<void>;
+};
+
+/** `navi serve` 起 Hub，等到它在监听。 */
+async function serveHub(label: string, data: string, port: number, output: string[]): Promise<ChildProcess> {
+  const child = spawn(process.execPath, ["--import", tsx, "src/cli.ts", "serve"], {
+    cwd: serverRoot, env: { ...envFor(data), PORT: String(port), NAVI_LISTEN_HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  running.add(child);
+  const mine: string[] = [];
+  const take = (d: unknown) => { mine.push(String(d)); output.push(String(d)); };
+  child.stdout!.on("data", take);
+  child.stderr!.on("data", take);
+  const started = Date.now();
+  while (!/server on/.test(mine.join(""))) {
+    assert.ok(child.exitCode === null, `[${label}] Hub 没起来：\n${output.join("")}`);
+    assert.ok(Date.now() - started < 60_000, `[${label}] 等 Hub 超时：\n${output.join("")}`);
+    await sleep(100);
+  }
+  return child;
+}
 
 /** 真 Hub：init → serve → 管理员「张三」和成员「李四」各领一把密钥。 */
 export async function startHub(label: string): Promise<Hub> {
@@ -120,31 +143,24 @@ export async function startHub(label: string): Promise<Hub> {
   assert.equal(init.status, 0, init.out);
   const claim = /\/claim\/(\S+)/.exec(init.out)![1]!;
   const output: string[] = [];
-  const child = spawn(process.execPath, ["--import", tsx, "src/cli.ts", "serve"], {
-    cwd: serverRoot, env: { ...envFor(data), PORT: String(port), NAVI_LISTEN_HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"],
-  });
-  running.add(child);
-  child.stdout!.on("data", (d) => output.push(String(d)));
-  child.stderr!.on("data", (d) => output.push(String(d)));
-  const started = Date.now();
-  while (!/server on/.test(output.join(""))) {
-    assert.ok(child.exitCode === null, `[${label}] Hub 没起来：\n${output.join("")}`);
-    assert.ok(Date.now() - started < 60_000, `[${label}] 等 Hub 超时：\n${output.join("")}`);
-    await sleep(100);
-  }
+  let child = await serveHub(label, data, port, output);
+  const stop = async () => {
+    if (child.exitCode === null) {
+      child.kill("SIGTERM");
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
+    running.delete(child);
+  };
   const adminKey = (await http(port, "POST", `/api/auth/claim/${claim}`)).json().key;
   const created = await http(port, "POST", "/api/users", { headers: { authorization: `Bearer ${adminKey}` }, body: { name: "李四" } });
   assert.equal(created.status, 201, created.text);
   const memberKey = (await http(port, "POST", `/api/auth/claim/${created.json().inviteUrl.split("/").at(-1)}`)).json().key;
   return {
-    port, data, url, adminKey, memberKey,
+    port, data, url, adminKey, memberKey, stop,
     log: () => output.join(""),
-    stop: async () => {
-      if (child.exitCode === null) {
-        child.kill("SIGTERM");
-        await new Promise((resolve) => child.once("exit", resolve));
-      }
-      running.delete(child);
+    restart: async () => {
+      await stop();
+      child = await serveHub(label, data, port, output);
     },
   };
 }

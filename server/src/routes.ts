@@ -74,6 +74,8 @@ import { mountProjectOrderRoutes, saveProjectOrder } from "./project-order.js";
 import { mountFsBrowseRoutes } from "./fs-browse.js";
 import { mountUploadRoutes } from "./upload-routes.js";
 import { mountCoreRoutes } from "./routes-core.js";
+import { hubConnector } from "./hub-local/connector.js";
+import { mountHubLocalRoutes } from "./hub-local/routes.js";
 import { stopWorkOfSuspended } from "./auth/suspend-work.js";
 import { mountProjectMemberRoutes } from "./auth/project-member-routes.js";
 import { mountPersonalCliRoutes } from "./auth/personal-routes.js";
@@ -89,7 +91,7 @@ export const api = new Hono();
 // 改了谁能看哪张卡的那几条成功后叫飞书通道对账：包在它们外面，得最先挂（im/routes.ts mountImSweeps）。
 mountImSweeps(api);
 // 认证 / 首启向导 / 用户与项目成员 / health：两种装配共用的那一份（routes-core.ts）。
-mountCoreRoutes(api, { feishu: feishuHealthPublic, freeze: serviceFreezePublic, onSuspend: stopWorkOfSuspended });
+mountCoreRoutes(api, { feishu: feishuHealthPublic, freeze: serviceFreezePublic, onSuspend: stopWorkOfSuspended, hub: () => hubConnector.health() });
 // 项目成员与项目邀请：项目层，只有 work 装配有（Hub 上没有项目）。
 mountProjectMemberRoutes(api);
 mountPersonalCliRoutes(api);
@@ -109,6 +111,8 @@ mountUploadRoutes(api);
 mountPageAnnotationRoutes(api);
 mountRuntimeLogRoutes(api);
 mountHostNaviMcpRoutes(api);
+// 本机连 Hub（docs/hub.md 第 6 节）：本机设置 → Hub 的接口，和只认 Hub 来源的那两条。
+mountHubLocalRoutes(api);
 
 
 // 「现在重启会打断谁」。scripts/restart.mjs 的安全闸靠它决定拦不拦 —— 只数
