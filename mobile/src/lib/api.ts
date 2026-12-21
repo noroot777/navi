@@ -31,8 +31,7 @@ import type { ProjectBranches } from "@navi/shared/task-branch";
 import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
-import { hubOfflineOf, HubOfflineError } from "./connection";
-import { claim, isCurrent, issueTicket, StaleConnectionError } from "./freshness";
+import { createCall, failure } from "./request";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -117,26 +116,11 @@ function base(): string {
   return b;
 }
 
-/** 后端回了非 2xx。消息优先取服务端写好的那句 `error`，弹窗里直接给人看；`body` 留着给调用点认标记。 */
-export class ApiError extends Error {
-  readonly status: number;
-  readonly body: unknown;
-  constructor(status: number, message: string, body: unknown) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.body = body;
-  }
-}
+export { ApiError } from "./request";
 
+// 保存之前的探针（显式传地址，还不属于任何连接）用的读法。
 const j = async (r: Response) => {
-  if (!r.ok) {
-    const text = await r.text();
-    let body: unknown = null;
-    try { body = JSON.parse(text); } catch { /* 不是 JSON：原文照给 */ }
-    const said = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
-    throw new ApiError(r.status, typeof said === "string" && said ? said : `${r.status} ${text}`, body);
-  }
+  if (!r.ok) throw failure(r.status, await r.text());
   return r.json();
 };
 
@@ -153,37 +137,23 @@ const authHeader = (): Record<string, string> => {
   return key ? { authorization: `Bearer ${key}` } : {};
 };
 
-// 发出时领一张票（freshness.ts）：回来时连接已经换了，这个应答一律作废，什么都不写。
-//
-// 经 Hub 时本机不在线，Hub 对每一条转发的请求都回 503 `{ hubOffline }`。在这一处认出来：顶上那一句（store）
-// 由撞上它的请求点亮（比上次写进去的发得更晚才算数），调用点拿到的是一句能直接给人看的错，而不是把那段 JSON
-// 当正文用（会话输出就是直接读 text 的）。
-const req = async (path: string, init?: RequestInit): Promise<Response> => {
-  const ticket = issueTicket();
-  const r = await fetch(`${base()}/api${path}`, {
-    ...init,
-    headers: { "content-type": "application/json", ...authHeader(), ...(init?.headers ?? {}) },
-  });
-  if (!isCurrent(ticket)) throw new StaleConnectionError();
-  if (r.status === 503) {
-    const offline = hubOfflineOf(r.status, await r.clone().json().catch(() => null));
-    if (offline) {
-      if (claim("hub", ticket)) useStore.getState().setHubOffline(offline);
-      throw new HubOfflineError(offline);
-    }
-  }
-  return r;
-};
+// 走当前连接的请求只有这一个出口，读完整个正文、核对过连接还是这一代才交付（request.ts）。
+const call = createCall({
+  fetch: (url, init) => fetch(url, init),
+  base,
+  authHeader,
+  onHubOffline: (offline) => useStore.getState().setHubOffline(offline),
+});
 
 export const api = {
-  settings: (): Promise<AppSettings> => req("/settings").then(j),
+  settings: (): Promise<AppSettings> => call("/settings"),
   patchSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
-    req("/settings", { method: "PATCH", body: JSON.stringify(patch) }).then(j),
+    call("/settings", { method: "PATCH", body: JSON.stringify(patch) }),
 
   // Connectivity probe — used by the settings screen BEFORE a URL is saved, so it
   // takes an explicit url and bypasses the cached base().
-  health: (url?: string): Promise<{ ok: boolean; ts: string }> =>
-    fetch(`${(url ?? base()).replace(/\/+$/, "")}/api/health`).then(j),
+  health: (url: string): Promise<{ ok: boolean; ts: string }> =>
+    fetch(`${url.replace(/\/+$/, "")}/api/health`).then(j),
 
   // 身份探针 —— 设置页在保存之前用它验一把 key(url/key 都还没落 AsyncStorage,
   // 所以显式传进来)。/api/auth/state 是免鉴权的:它正是用来问「这台要不要登录」的。
@@ -209,25 +179,25 @@ export const api = {
 
   // 同一条端点的「已经连上了」版本:用存好的地址和 key 问「我是谁、我的目录在哪」。
   // 新建项目那一屏靠它决定路径框要不要锁前缀(多人模式下服务端只收我目录里的路径)。
-  me: (): Promise<AuthState> => req("/auth/state").then(j),
+  me: (): Promise<AuthState> => call("/auth/state"),
 
-  projects: (): Promise<ProjectView[]> => req("/projects").then(j),
+  projects: (): Promise<ProjectView[]> => call("/projects"),
   updateProject: (projectId: string, patch: Partial<Pick<ProjectView, "useWorktreeDefault">>): Promise<ProjectView> =>
-    req(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", body: JSON.stringify(patch) }).then(j),
+    call(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   createProject: (b: { name: string; repoPath?: string }): Promise<ProjectView> =>
-    req("/projects", { method: "POST", body: JSON.stringify(b) }).then(j),
+    call("/projects", { method: "POST", body: JSON.stringify(b) }),
 
   // 列表不带正文（shared 的 TaskListItem）；正文由 task(id) 单取。
-  tasks: (): Promise<TaskListItem[]> => req("/tasks").then(j),
-  task: (id: string): Promise<Task> => req(`/tasks/${id}`).then(j),
+  tasks: (): Promise<TaskListItem[]> => call("/tasks"),
+  task: (id: string): Promise<Task> => call(`/tasks/${id}`),
   createTask: (t: Partial<Task> & { projectId: string; title: string }): Promise<Task> =>
-    req("/tasks", { method: "POST", body: JSON.stringify(t) }).then(j),
+    call("/tasks", { method: "POST", body: JSON.stringify(t) }),
   patchTask: (id: string, patch: Partial<Task>): Promise<Task> =>
-    req(`/tasks/${id}`, {
+    call(`/tasks/${id}`, {
       method: "PATCH",
       headers: { "x-ash-user-action": "1" },
       body: JSON.stringify(patch),
-    }).then(j),
+    }),
   // 删除任务。cleanup 里勾了什么就一起删什么(worktree 目录 / 分支);force 是看过
   // 第一次失败之后的再来一次(--force / -D)。
   deleteTask: (
@@ -239,17 +209,17 @@ export const api = {
     if (cleanup?.branch) q.set("branch", "1");
     if (cleanup?.force) q.set("force", "1");
     const qs = q.toString();
-    return req(`/tasks/${id}${qs ? `?${qs}` : ""}`, { method: "DELETE" }).then(j);
+    return call(`/tasks/${id}${qs ? `?${qs}` : ""}`, { method: "DELETE" });
   },
   // 删除前先问「这个任务还留着 worktree/分支吗」,有才提示要不要一起删。
-  taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => req(`/tasks/${id}/workspace`).then(j),
+  taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => call(`/tasks/${id}/workspace`),
   // 审查/验证：轮次与结论(GET)、再派一轮(POST)、证据截图(带鉴权头的 <Image> source)。
-  taskReview: (id: string): Promise<TaskReviewInfo> => req(`/tasks/${id}/review`).then(j),
+  taskReview: (id: string): Promise<TaskReviewInfo> => call(`/tasks/${id}/review`),
   dispatchTaskReview: (id: string, input: ReviewDispatchInput): Promise<{ round: number }> =>
-    req(`/tasks/${id}/review/dispatch`, { method: "POST", body: JSON.stringify(input) }).then(j),
+    call(`/tasks/${id}/review/dispatch`, { method: "POST", body: JSON.stringify(input) }),
   taskReviewFileUrl: (id: string, round: number, name: string): string =>
     `${base()}/api/tasks/${encodeURIComponent(id)}/review/file?round=${encodeURIComponent(String(round))}&name=${encodeURIComponent(name)}`,
-  // 截图走 <Image>，绕过了上面的 req()，所以鉴权头得在这儿补一次 —— 别让调用点各自
+  // 截图走 <Image>，绕过了上面的 call()，所以鉴权头得在这儿补一次 —— 别让调用点各自
   // 再拼一份 Bearer，那是 api key 逻辑的第二个副本。
   taskReviewFileSource: (id: string, round: number, name: string): { uri: string; headers?: Record<string, string> } => ({
     uri: api.taskReviewFileUrl(id, round, name),
@@ -257,101 +227,101 @@ export const api = {
   }),
   // Local + remote branches and current HEAD for the new-task form's base picker.
   projectBranches: (id: string): Promise<ProjectBranches> =>
-    req(`/projects/${id}/branches`).then(j),
+    call(`/projects/${id}/branches`),
   // 刷新远端分支（fetch --prune 全部远端），跟桌面端侧栏分支胶囊的「更新」是同一个接口。
   projectGitFetch: (id: string): Promise<{ ok: boolean; message: string }> =>
-    req(`/projects/${id}/git/fetch`, { method: "POST", body: JSON.stringify({ remote: null }) }).then(j),
+    call(`/projects/${id}/git/fetch`, { method: "POST", body: JSON.stringify({ remote: null }) }),
   // 清理某个任务残留的 worktree 目录 / 分支(任务行这时通常已经删了,所以挂在 project 上)。
   discardTaskWorkspace: (
     projectId: string,
     body: { taskId: string; worktree?: boolean; branch?: boolean; force?: boolean },
   ): Promise<TaskWorkspaceDiscardResult> =>
-    req(`/projects/${projectId}/workspaces/discard`, { method: "POST", body: JSON.stringify(body) }).then(j),
+    call(`/projects/${projectId}/workspaces/discard`, { method: "POST", body: JSON.stringify(body) }),
   // 归档/取消归档:server 仅允许归档 done/failed/canceled(canArchive),归档态只读(拒编辑/运行/回复)。
   // 归档还会按全局设置 archiveClean 顺手收掉 worktree/分支,所以回的是「任务 + 这次清理
   // 删了什么」;取回时对称地回一句工作区实情(目录可能已经不在了)。
   archiveTask: (id: string): Promise<{ task: Task; cleanup: ArchiveCleanupReport | null }> =>
-    req(`/tasks/${id}/archive`, { method: "POST" }).then(j),
+    call(`/tasks/${id}/archive`, { method: "POST" }),
   unarchiveTask: (id: string): Promise<{ task: Task; restoreNote: string | null }> =>
-    req(`/tasks/${id}/unarchive`, { method: "POST" }).then(j),
+    call(`/tasks/${id}/unarchive`, { method: "POST" }),
 
-  runTask: (id: string): Promise<unknown> => req(`/tasks/${id}/run`, { method: "POST" }).then(j),
-  stopTask: (id: string): Promise<unknown> => req(`/tasks/${id}/stop`, { method: "POST" }).then(j),
-  retryTask: (id: string): Promise<unknown> => req(`/tasks/${id}/retry`, { method: "POST" }).then(j),
+  runTask: (id: string): Promise<unknown> => call(`/tasks/${id}/run`, { method: "POST" }),
+  stopTask: (id: string): Promise<unknown> => call(`/tasks/${id}/stop`, { method: "POST" }),
+  retryTask: (id: string): Promise<unknown> => call(`/tasks/${id}/retry`, { method: "POST" }),
   // reply 带 sendAt 时后端返回 202 { scheduled, message }（排成待发）；否则 { started }。
   replyTask: (
     id: string,
     text: string,
     opts?: { agent?: AgentType; sendAt?: string },
   ): Promise<{ started?: boolean; scheduled?: boolean; message?: ScheduledMessage; command?: boolean; text?: string; recorded?: boolean }> =>
-    req(`/tasks/${id}/reply`, { method: "POST", body: JSON.stringify({ text, ...opts }) }).then(j),
+    call(`/tasks/${id}/reply`, { method: "POST", body: JSON.stringify({ text, ...opts }) }),
   // ask_question 的专用答复通道：清空待答问题并恢复同一个 CLI 会话。
   answer: (id: string, answer: string): Promise<{ answered: true; resumed: true }> =>
-    req(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer }) }).then(j),
+    call(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer }) }),
   // 团队停止会杀掉调度台常驻进程，并暂停它拥有的内部组；恢复沿用 runGroup。
   teamHalt: (id: string): Promise<{ halted: true }> =>
-    req(`/tasks/${id}/team/halt`, { method: "POST" }).then(j),
+    call(`/tasks/${id}/team/halt`, { method: "POST" }),
   teamCuaStatus: (id: string): Promise<TeamCuaStatus> =>
-    req(`/tasks/${id}/team/cua-status`).then(j),
+    call(`/tasks/${id}/team/cua-status`),
   killTeamCua: (id: string): Promise<TeamCuaKillResult> =>
-    req(`/tasks/${id}/team/kill-cua`, { method: "POST" }).then(j),
+    call(`/tasks/${id}/team/kill-cua`, { method: "POST" }),
 
   // —— 定时（启动时机 once/cron，挂在 task 上）——
-  schedule: (taskId: string): Promise<Schedule | null> => req(`/tasks/${taskId}/schedule`).then(j),
+  schedule: (taskId: string): Promise<Schedule | null> => call(`/tasks/${taskId}/schedule`),
   setSchedule: (
     taskId: string,
     s: { kind: "once" | "cron"; at?: string | null; cron?: string | null },
   ): Promise<Schedule> =>
-    req(`/tasks/${taskId}/schedule`, { method: "PUT", body: JSON.stringify(s) }).then(j),
+    call(`/tasks/${taskId}/schedule`, { method: "PUT", body: JSON.stringify(s) }),
   clearSchedule: (taskId: string): Promise<unknown> =>
-    req(`/tasks/${taskId}/schedule`, { method: "DELETE" }).then(j),
+    call(`/tasks/${taskId}/schedule`, { method: "DELETE" }),
 
   // —— 定时发送（约定时间投递一条回复；到点由调度器认领）——
   scheduledMessages: (taskId: string): Promise<ScheduledMessage[]> =>
-    req(`/tasks/${taskId}/scheduled-messages`).then(j),
+    call(`/tasks/${taskId}/scheduled-messages`),
   cancelScheduledMessage: (mid: string): Promise<unknown> =>
-    req(`/scheduled-messages/${mid}`, { method: "DELETE" }).then(j),
+    call(`/scheduled-messages/${mid}`, { method: "DELETE" }),
 
   // —— 哨兵（挂在任务上的长跑命令，stdout 每一行唤醒任务一次）——
   // 手机上只看和停：起哨兵是 agent 在回合里做的事，没有手动起的入口。
   // 旧后端的 DTO 没有 kind,能力判据会把本来能停的卡画成只读 —— 入口补齐(见 normalizeMonitorDto)。
   taskMonitors: (taskId: string): Promise<TaskMonitor[]> =>
-    req(`/tasks/${taskId}/monitors`).then(j).then((rows: TaskMonitor[]) => rows.map(normalizeMonitorDto)),
+    call(`/tasks/${taskId}/monitors`).then((rows: TaskMonitor[]) => rows.map(normalizeMonitorDto)),
   stopMonitor: (monitorId: string, reason?: string): Promise<{ monitor: TaskMonitor | null }> =>
-    req(`/monitors/${monitorId}/stop`, { method: "POST", body: JSON.stringify({ reason }) }).then(j)
+    call(`/monitors/${monitorId}/stop`, { method: "POST", body: JSON.stringify({ reason }) })
       .then((r: { monitor: TaskMonitor | null }) => ({ monitor: r.monitor ? normalizeMonitorDto(r.monitor) : null })),
 
-  sessions: (taskId: string): Promise<Session[]> => req(`/tasks/${taskId}/sessions`).then(j),
+  sessions: (taskId: string): Promise<Session[]> => call(`/tasks/${taskId}/sessions`),
   // 读的是正文，非 2xx 的那段报错不能当成会话内容贴出来。
   sessionOutput: (id: string): Promise<string> =>
-    req(`/sessions/${id}/output`).then((r) => (r.ok ? r.text() : j(r))),
+    call(`/sessions/${id}/output`, undefined, "text"),
   // 过程提示(上游在重试、还在等回话)。它们的正本在 trace 里,手机端读不动整份 trace,
   // 所以走这个窄出口 —— 理由见 shared 的 SessionNotice。
-  sessionNotices: (id: string): Promise<SessionNotice[]> => req(`/sessions/${id}/notices`).then(j),
-  duetTranscript: (taskId: string): Promise<DuetTranscriptEntry[]> => req(`/tasks/${taskId}/duet`).then(j),
+  sessionNotices: (id: string): Promise<SessionNotice[]> => call(`/sessions/${id}/notices`),
+  duetTranscript: (taskId: string): Promise<DuetTranscriptEntry[]> => call(`/tasks/${taskId}/duet`),
 
   // —— 分组(并行/串行批次):列表/增删改 + 整组运行/暂停。group 无 archived,删除只解绑成员。
   groups: (projectId?: string): Promise<Group[]> =>
-    req(`/groups${projectId ? `?projectId=${projectId}` : ""}`).then(j),
+    call(`/groups${projectId ? `?projectId=${projectId}` : ""}`),
   // 普通 groups 列表刻意过滤团队内部组；团队详情必须按 ownerTaskId 单独拉取，
   // 才能可靠读取 paused 并提供「恢复全组」。
   groupsByOwnerTask: (ownerTaskId: string): Promise<Group[]> =>
-    req(`/groups?ownerTaskId=${encodeURIComponent(ownerTaskId)}`).then(j),
+    call(`/groups?ownerTaskId=${encodeURIComponent(ownerTaskId)}`),
   createGroup: (b: { name: string; mode?: GroupMode; projectId: string }): Promise<Group> =>
-    req("/groups", { method: "POST", body: JSON.stringify(b) }).then(j),
+    call("/groups", { method: "POST", body: JSON.stringify(b) }),
   patchGroup: (id: string, patch: Partial<Pick<Group, "name" | "mode">>): Promise<Group> =>
-    req(`/groups/${id}`, { method: "PATCH", body: JSON.stringify(patch) }).then(j),
-  deleteGroup: (id: string): Promise<unknown> => req(`/groups/${id}`, { method: "DELETE" }).then(j),
-  runGroup: (id: string): Promise<unknown> => req(`/groups/${id}/run`, { method: "POST" }).then(j),
-  pauseGroup: (id: string): Promise<Group> => req(`/groups/${id}/pause`, { method: "POST" }).then(j),
+    call(`/groups/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteGroup: (id: string): Promise<unknown> => call(`/groups/${id}`, { method: "DELETE" }),
+  runGroup: (id: string): Promise<unknown> => call(`/groups/${id}/run`, { method: "POST" }),
+  pauseGroup: (id: string): Promise<Group> => call(`/groups/${id}/pause`, { method: "POST" }),
 
-  agents: (): Promise<AgentExecutorProfile[]> => req("/agents").then(j),
-  detectAgents: (): Promise<DetectedAgent[]> => req("/agents/detect").then(j),
+  agents: (): Promise<AgentExecutorProfile[]> => call("/agents"),
+  detectAgents: (): Promise<DetectedAgent[]> => call("/agents/detect"),
   // 这个 CLI 现在有哪些模型:server 会去问 CLI 自己(`grok models` 之类)并缓存,
   // 问不到就返回内置快照。手机端只读不刷新 —— 强制刷新是桌面端选择器上的动作,
   // 这里跟着 server 的缓存走就够(它本来就会过期重探)。
   cliModels: (type: AgentType): Promise<CliModelCatalog[]> =>
-    req(`/agents/models?type=${encodeURIComponent(type)}`).then(j),
+    call(`/agents/models?type=${encodeURIComponent(type)}`),
 
   // 某个执行器在某个项目下已装的 `/技能`。手机只拿来做补全:选中一条就是把
   // `/名字` 写进输入框，原文保留；server 运行前会注入对应 SKILL.md。
@@ -361,14 +331,14 @@ export const api = {
   }): Promise<SkillList> => {
     const params = new URLSearchParams({ agentType: query.agentType });
     if (query.projectId) params.set("projectId", query.projectId);
-    return req(`/skills?${params.toString()}`).then(j);
+    return call(`/skills?${params.toString()}`);
   },
 
-  llmProviders: (): Promise<LlmProvider[]> => req("/llm-providers").then(j),
+  llmProviders: (): Promise<LlmProvider[]> => call("/llm-providers"),
   probeModels: (body: {
     protocol: LlmProtocol;
     baseUrl: string;
     id?: string;
   }): Promise<{ models: string[] }> =>
-    req("/llm-providers/models", { method: "POST", body: JSON.stringify(body) }).then(j),
+    call("/llm-providers/models", { method: "POST", body: JSON.stringify(body) }),
 };

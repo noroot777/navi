@@ -5,6 +5,8 @@
 // api.ts 在请求那一处认出它、点亮顶上那一句，拉取成功时清掉；连法存在 navi.connection。
 // 审查第 1 轮补钉：保存时先不带 key 探明地址实际是什么、过了 https 才发 key（按钮选的不作数）；连接有代次，
 // 换连接当场清掉上一台的缓存，上一代的应答、同一代里被更晚发出的盖过的应答都写不进状态。
+// 审查第 2 轮补钉：走当前连接的请求只有 request.ts 那一个出口，正文读完才核对连接还是不是这一代（头到了、正文
+// 还在路上时换了连接，读完的旧结果不交给调用点，成功、失败、离线、断网都一样），拿假 fetch 跑真代码。
 process.env.TZ = "Asia/Shanghai";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -19,6 +21,7 @@ import {
 } from "../src/lib/connection.ts";
 import { STORED_KEYS } from "../src/lib/storedKeys.ts";
 import { claim, isCurrent, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
+import { ApiError, createCall } from "../src/lib/request.ts";
 
 // —— Hub 地址 ——
 assert.equal(hubUrlProblem("https://navi.example.com"), null);
@@ -95,17 +98,97 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
   assert.match(new StaleConnectionError().message, /连接已经换了/);
 }
 
+// —— 唯一出口：正文读完才交付 ——
+{
+  // 假 fetch：响应头立刻到，正文等 release() 才到（审查第 2 轮复现的就是这个时序）。
+  const pending = [];
+  const offlines = [];
+  const seen = [];
+  const call = createCall({
+    fetch: async (url, init) => {
+      seen.push({ url, auth: init.headers.authorization });
+      const reply = pending.shift() ?? { status: 200, body: "{}" };
+      let release;
+      const arrived = new Promise((resolve) => { release = resolve; });
+      reply.release = () => release(reply.body);
+      return { status: reply.status, ok: reply.status >= 200 && reply.status < 300, text: () => reply.hold ? arrived : Promise.resolve(reply.body) };
+    },
+    base: () => "http://navi.test",
+    authHeader: () => ({ authorization: "Bearer k" }),
+    onHubOffline: (body) => offlines.push(body),
+  });
+  const queue = (reply) => { pending.push(reply); return reply; };
+  const settle = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  queue({ status: 200, body: '{"id":"p1"}' });
+  assert.deepEqual(await call("/projects", { method: "POST" }), { id: "p1" });
+  assert.deepEqual(seen.at(-1), { url: "http://navi.test/api/projects", auth: "Bearer k" });
+  queue({ status: 200, body: "会话正文" });
+  assert.equal(await call("/sessions/s/output", undefined, "text"), "会话正文");
+
+  // 头到了、正文还在路上时换了连接：读完的成功、失败、离线都不交。
+  for (const [status, body] of [[200, '{"id":"old"}'], [403, '{"error":"no"}'], [503, JSON.stringify(offline)]]) {
+    const reply = queue({ status, body, hold: true });
+    const result = settle(call("/projects", { method: "POST" }));
+    await tick();
+    nextEpoch();
+    reply.release();
+    const { value, error } = await result;
+    assert.equal(value, undefined, `${status}：旧连接的结果不交给调用点`);
+    assert.ok(error instanceof StaleConnectionError, `${status}：调用点拿到的只有「连接已经换了」`);
+  }
+  assert.deepEqual(offlines, [], "旧连接的离线不点亮新连接的横幅");
+
+  // 断网这类出错同样：发出时是上一代，就不交原样的错。
+  {
+    const call2 = createCall({
+      fetch: async () => { nextEpoch(); throw new TypeError("Network request failed"); },
+      base: () => "http://navi.test", authHeader: () => ({}), onHubOffline: () => {},
+    });
+    const { error } = await settle(call2("/tasks"));
+    assert.ok(error instanceof StaleConnectionError);
+    const call3 = createCall({
+      fetch: async () => { throw new TypeError("Network request failed"); },
+      base: () => "http://navi.test", authHeader: () => ({}), onHubOffline: () => {},
+    });
+    assert.ok((await settle(call3("/tasks"))).error instanceof TypeError, "还是这一代：原样交出");
+  }
+
+  // 还是这一代：错照常交，消息取服务端那一句；Hub 离线点亮横幅、给能看的那一句。
+  queue({ status: 403, body: '{"error":"经 Hub 访问时不提供：终端","notViaHub":true}' });
+  const denied = (await settle(call("/projects/p/terminal/sessions"))).error;
+  assert.ok(denied instanceof ApiError);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.message, "经 Hub 访问时不提供：终端");
+  assert.equal(denied.body.notViaHub, true);
+  queue({ status: 500, body: "boom" });
+  assert.equal((await settle(call("/x"))).error.message, "500 boom", "不是 JSON：原文照给");
+  queue({ status: 503, body: "starting" });
+  assert.ok((await settle(call("/x"))).error instanceof ApiError, "不是 Hub 的 503：普通的错");
+  queue({ status: 503, body: JSON.stringify(offline) });
+  const off = (await settle(call("/tasks"))).error;
+  assert.ok(off instanceof HubOfflineError);
+  assert.equal(offlines.length, 1);
+  queue({ status: 403, body: "{}" });
+  assert.ok((await settle(call("/sessions/s/output", undefined, "text"))).error instanceof ApiError, "会话正文不把报错当内容");
+}
+
 // —— 接线 ——
 const api = readFileSync(new URL("../src/lib/api.ts", import.meta.url), "utf8");
-assert.match(api, /hubOfflineOf\(r\.status, await r\.clone\(\)\.json\(\)/, "请求那一处认 503，不吃掉调用点要读的正文");
-assert.match(api, /setHubOffline\(offline\)[\s\S]{0,40}throw new HubOfflineError\(offline\)/);
-assert.match(api, /sessionOutput:[\s\S]{0,120}r\.ok \? r\.text\(\) : j\(r\)/, "会话正文不把报错当内容");
+assert.match(api, /const call = createCall\(\{[\s\S]{0,200}onHubOffline: \(offline\) => useStore\.getState\(\)\.setHubOffline\(offline\)/);
+assert.match(api, /sessionOutput:[\s\S]{0,80}call\(`\/sessions\/\$\{id\}\/output`, undefined, "text"\)/);
+assert.doesNotMatch(api, /\breq\(|\.then\(\(r\) =>/, "当前连接的请求只走 call 一个出口");
+for (const m of api.matchAll(/fetch\(`\$\{([^}]*)\}/g)) {
+  assert.match(m[1], /^url\.replace/, `直接 fetch 的只有保存之前显式传地址的探针：${m[1]}`);
+}
 const data = readFileSync(new URL("../src/lib/data.ts", import.meta.url), "utf8");
 assert.match(data, /setOnline\(true\);\s*if \(claim\("hub", ticket\)\) st\.setHubOffline\(null\)/, "拉取成功就清掉");
 assert.match(data, /if \(!claim\("list", ticket\)\) return;/, "过期或被盖过的一轮什么都不写");
 assert.match(data, /const saved = switchConnection\(next\);\s*useStore\.getState\(\)\.resetConnection\(\);/, "换连接先开新的一代、清缓存，再等落盘");
-assert.match(api, /if \(!isCurrent\(ticket\)\) throw new StaleConnectionError\(\)/, "上一代的应答在请求层就作废");
-assert.match(api, /if \(claim\("hub", ticket\)\) useStore\.getState\(\)\.setHubOffline\(offline\)/);
+const projectNew = readFileSync(new URL("../src/app/project-new.tsx", import.meta.url), "utf8");
+assert.match(projectNew, /upsertProject\(created\)/);
+assert.doesNotMatch(projectNew, /setProjects\(/, "新建项目只追加这一个，不拿打开时的快照整份写回");
 const store = readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8");
 assert.match(store, /resetConnection: \(\) => set\(\{ online: false, hubOffline: null, projects: \[\], projectId: null, tasks: \[\], groups: \[\] \}\)/);
 const settings = readFileSync(new URL("../src/app/settings.tsx", import.meta.url), "utf8");
@@ -122,4 +205,4 @@ assert.doesNotMatch(config, /export async function set(BaseURL|ApiKey|Connection
 const layout = readFileSync(new URL("../src/app/_layout.tsx", import.meta.url), "utf8");
 assert.match(layout, /loadConnection\(\)/, "开屏和地址、key 一起读进内存");
 
-console.log("PASS hub connection: https-only Hub address checked before the key is sent, Hub detection, 'your Navi is offline' parsing and wording, per-connection epochs and stale-response rejection");
+console.log("PASS hub connection: https-only Hub address checked before the key is sent, Hub detection, 'your Navi is offline' parsing and wording, per-connection epochs, and a single request exit that drops results whose body finished after the connection changed");
