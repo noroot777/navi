@@ -1,0 +1,127 @@
+# Hub 路由盘点与接口分流（[hub.md](hub.md) 的附表）
+
+2026-12-21 按 `navi/4bh_6RZC` 分支（基于 main 02b8c5954）盘点。框架是 Hono 4 + `@hono/node-server`，约 430 个处理函数。
+
+- 根 app 在 `server/src/main.ts:418`。`/api` 子路由在 `server/src/routes.ts:94` 建好后，挂到 `main.ts:459`。
+- 下文路径**都相对 `/api`**，除非另写。
+
+分流列的含义：
+
+- **Hub**：Hub 用自己的库处理，不转发。
+- **转发**：整段转给当前登录用户的本机。
+- **转发·默认关**：转发，但本机对 Hub 来源默认拒绝，机主可以在设置里打开（hub.md 6.4）。
+- **不提供**：经 Hub 一律拒绝，回明确的报错。本机按「Hub 来源永不可用」再拒一道。
+
+本机路由分类的权威在本机（hub.md 6.2）：要有一条回归测试枚举全部注册路由，没归类的就失败。下表是给那份分类的初稿。
+
+## 1. 中间件顺序（main.ts）
+
+| 行 | 内容 | Hub 关心的点 |
+|---|---|---|
+| 420 | `/api/*` 运行日志 | — |
+| 423–431 | 实例绑定、启动完成前回 503、运行时交接闸 | 本机侧照旧 |
+| **433** | **`mountPreviewProxy`，即 `/preview/*`，挂在登录闸之前** | 自己靠 token 鉴权，不走登录闸。经 Hub 第一期不提供 |
+| 436 | 响应压缩 | Hub 原样透传 `content-encoding` |
+| 441 | `authGate`（公开名单 `auth/middleware.ts:46-124`） | 本机要在这里加 Hub 来源那一支（同 `imGate`） |
+| 444–458 | `resourceGate`、`botWriteGate`、`personalWriteGate`、接力身份、请求回执 | 本机侧照旧 |
+| 459 | `app.route("/api", api)` | — |
+| 469 | 未知 `/api/*` 回 JSON 404 | — |
+| 475 | `/review/*` | 不提供 |
+| 549–604 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
+| 607 | `/*` SPA（`serveSpa`，往 `index.html` 盖真人动作凭据） | **Hub 的产物仓库**（hub.md 第 5 节、3.4） |
+
+## 2. 接口分流表
+
+### 账号与会话
+
+| 路由 | 文件 | 分流 |
+|---|---|---|
+| `/auth/state` | `auth/routes.ts` | **Hub**。回 multi 和 Hub 标记、账号，以及 `hub: {online, version, lastSeen}` |
+| `/auth/login`、`/auth/logout`、`/auth/rotate-key` | `auth/routes.ts` | **Hub** |
+| `/auth/setup`、`/auth/setup/preflight` | `auth/routes.ts` | **Hub**：只在 init 之前、本机直连并带设置令牌时可用（hub.md 10.3） |
+| `/auth/claim/:token[/confirm]` | `auth/routes.ts:301-337` | **Hub** |
+| `/auth/recovery-hint` | `auth/routes.ts:354` | **Hub**，命令改成 `navi hub reset-admin` |
+| `/users*`（CRUD、停用、恢复、邀请、重置密钥） | `auth/user-routes.ts`、`auth/routes.ts:364` | **Hub**。建账号时不填目录名和 git 信息 |
+| `/auth/pair*`、`/remote-access*` | `auth/remote-access-routes.ts` | **不提供**（本机自己的配对，只在局域网用） |
+| `/auth/project-invite/:token`、`/projects/:id/members*`、`/projects/:id/invite*` | `auth/user-routes.ts:309-468` | **不提供**（跨用户共享） |
+| `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
+| `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
+| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查、`page-token`（只用于隧道内） | — | **Hub** |
+
+### 项目与任务数据（全部转发）
+
+| 分组 | 文件 |
+|---|---|
+| 项目 | `project-routes.ts`（12）、`project-clone.ts`、`project-git-routes.ts`（5 + 4 条按变量注册的）、`git-workbench/routes.ts`（5）、`project-avatar.ts`、`prerequisite-routes.ts`、`preview-assist-routes.ts`、`project-order.ts` |
+| 任务 | `task-routes.ts`、`task-read-routes.ts`、`task-run-routes.ts`（16）、`task-session-routes.ts`、`task-branch-routes.ts`、`task-accept-routes.ts`、`task-accept-pending.ts`、`accept-gate-routes.ts`、`task-diff-routes.ts`、`scm-routes.ts`（2 + 6）、`file-routes.ts`（除下文「本机屏幕」那几条）、`task-page.ts`、`review.ts`、`verify-override.ts`、`task-stage.ts`、`free-workflow-routes.ts`、`free-workflow-preview.ts`、`task-memos.ts`、`user-messages.ts`、`task-question-routes.ts`、`task-steer.ts`、`task-retry-turn.ts`、`task-archive-routes.ts`、`task-delete-routes.ts`、`task-schedule-routes.ts`、`task-worktree-move-routes.ts`、`turn-reclaim-routes.ts`、`dispatch-suggestion-routes.ts`、`dispatch-hold-routes.ts`、`duet/gate-route.ts`、`page-annotation-routes.ts`、`preview-routes.ts`、`task-runtime-routes.ts`、`task-reads.ts` |
+| 其余数据 | `group-routes.ts` 和 `routes.ts` 里的 `/groups*`、`queues.ts`、`workflows.ts`、`team-presets.ts`、`reviewer-profiles.ts`、`agent-routes.ts`、`model-routes.ts`、`skill-routes.ts`、`/llm-providers*` 的增删改查（`routes.ts:449-560`）、`provider-test.ts`、`notes.ts`、`upload-routes.ts`、`chat/routes.ts`、`chat/side-routes.ts`、`bot/*`、`retro/routes.ts`、`/search`、`/search/stream`、`cleanup-debt-routes.ts`、`accept-memory.ts`、`monitor-routes.ts`（除 `/hooks/claude-monitor`） |
+| 浏览本机目录（加项目用） | `fs-browse.ts:65,82,111` `/fs/browse{,/root,/mkdir}`。本机可以对 Hub 来源关掉（hub.md 6.4） |
+| 事件流 | `/events`（`routes.ts:588`，SSE） |
+| 飞书设置 | `im/routes.ts` `/im/feishu/*`（第一期每人用自己的应用） |
+| 诊断 | `runtime-log/routes.ts`（导出是 attachment） |
+| 健康 | `/health`（`routes.ts:132`）。经 Hub 时登录后转发给本机；Hub 自己的健康检查是 `/hub/health` |
+
+### 转发·默认关
+
+| 路由 | 文件 |
+|---|---|
+| 终端 `/projects/:projectId/terminal/sessions*`（SSE + POST 输入） | `terminal-routes.ts`、`terminal-event-stream.ts` |
+| 常用命令 `/projects/:pid/commands/:cid/{start,stop,restart}`、`/terminal-commands`、`terminal-abandon` | `terminal-commands.ts`、`terminal-abandon.ts` |
+| CUA 的状态和强杀 | `task-run-routes.ts:470,480` |
+
+### 不提供
+
+| 路由 | 文件 | 原因 |
+|---|---|---|
+| `/open-local` | `local-open-routes.ts:104` | 在本机屏幕上打开文件 |
+| `/host/pick-directory` | `dir-picker.ts:346` | 在本机屏幕上弹原生对话框 |
+| `/tasks/:id/file/{openers,locate,reveal,open-in-ide,open}`、`/ides` | `file-routes.ts:170-277` | 同上 |
+| `/navi-mcp/host-setup`（及旧名 `/ash-mcp/host-setup`） | `host-navi-mcp-routes.ts:13` | 改本机 CLI 的配置，要求本机直连 |
+| `/host` | `routes.ts:198` | 宿主机信息 |
+| `/restart-impact`、`/restart-freeze`、`/runtime-handover` | `routes.ts:168`、`restart-freeze.ts`、`runtime-handover-routes.ts` | 宿主机维护 |
+| `/handoff/*`、`/handoff/proxy/*`、`/tasks/:id/remote-*` | `handoff-routes.ts`、`handoff-remote.ts` | 本机之间的接力，靠机器签名，不经 Hub |
+| `/llm-providers/:id/{convert,context-1m}/v1/*` | `openai-converter/proxy.ts`、`anthropic-context-1m.ts` | 本机 CLI 子进程调用的中继 |
+| `/hooks/claude-monitor` | `monitor-routes.ts` | agent 钩子 |
+| `/tasks/:id/preview/open/:serviceId`（302 跳到 `/preview/…`） | `preview-access.ts` | 第一期不提供预览：本机对 Hub 来源回 409 |
+
+### `/api` 之外
+
+| 路径 | 分流 |
+|---|---|
+| `/`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
+| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 第一期不提供；第二期放独立域名（hub.md 13 节） |
+| `/mobile`、`/mobile/app/*` | 第一期不提供 |
+| `/review/*` | 不提供 |
+| `/_hub/tunnel`、`/_hub/tunnel-ws` | **Hub**，本机拨入的隧道 |
+
+## 3. 返回 HTML、JS、SVG 或任意内容的路由
+
+| 路由 | 位置 | 本机现状（类型 / CD / nosniff / CSP） | 经 Hub |
+|---|---|---|---|
+| `ALL /preview/:task/:token48/:svc/*` | `preview-proxy.ts:233` | 上游自己的类型，HTML/JS/CSS 会被改写；**nosniff 有**；**CSP sandbox allow-scripts…** 有；去掉上游的 CSP、XFO 和 Set-Cookie | 不提供（第一期） |
+| `/tasks/:id/page/:token/*` | `task-page.ts:293` | 按扩展名（含 html、js、svg）；nosniff 有；CSP `sandbox allow-scripts allow-forms allow-popups allow-modals` | 原样（本机已 sandbox，Hub 那道闸放行） |
+| `/tasks/:id/file/raw` | `file-routes.ts:116-145`、`file-browser.ts:28-38` | 按扩展名，**SVG 内联**；CD 为 inline；**没有 nosniff，没有 CSP** | Hub：SVG 只能下载，位图、PDF 和音视频内联。本机：补 CSP 和 nosniff（hub.md 3.3） |
+| `/uploads/:file` | `upload-routes.ts:112-123` | 同上，**SVG 内联**，没有 nosniff 和 CSP | 同上 |
+| `/projects/:id/avatar-image` | `project-avatar.ts:132-158` | svg/png/…；nosniff 有；CSP `default-src 'none'; style-src 'unsafe-inline'; sandbox` | 原样 |
+| `/tasks/:id/review/file`、`/tasks/:id/free-workflow/review-file` | `review.ts:430`、`free-workflow-routes.ts:239` | 图片、纯文本、md、json；nosniff 有 | 原样 |
+| `/tasks/:id/runtime/browser/frame` | `task-runtime-routes.ts:59` | png | 原样 |
+| `/sessions/:id/output`、`/tasks/:id/accept-gate/log` | `task-session-routes.ts:188`、`accept-gate-routes.ts:39` | text/plain | 原样（加 nosniff 和 sandbox） |
+| `/runtime-log/export` | `runtime-log/routes.ts:77` | json，attachment | 原样 |
+| `/llm-providers/:id/{convert,context-1m}/v1/*` | `openai-converter/proxy.ts`、`anthropic-context-1m.ts` | 上游的类型或 SSE | 不提供 |
+| `/review/*` | `review-videos.ts:19-72` | 目录列表 HTML，**文件名没转义**；mp4 | 不提供 |
+| `/open-local` | `local-open-routes.ts:104` | HTML（路径已转义） | 不提供 |
+| `/mobile`、`/mobile/app/*` | `main.ts:549,592` | 内联 HTML、静态 JS | 第一期不提供 |
+| `/*` | `main.ts:560-611` | `web/dist`，`index.html` 里盖凭据 | Hub 的产物仓库 |
+
+本机现在**没有全局的安全响应头**：没有 CSP、XFO、HSTS，也没有全局 nosniff。经 Hub 时由 Hub 那道闸统一兜住（hub.md 第 3 节），本机自己 3.3 那几处另修。
+
+## 4. 流式与升级
+
+| 端点 | 位置 | 经 Hub |
+|---|---|---|
+| `/events`（SSE，15 秒一次 ping） | `routes.ts:588` | 转发。原型实测逐条到达，浏览器断开后本机订阅释放 |
+| `/search/stream`（ndjson） | `routes.ts:254` | 转发 |
+| `/chats/:roomId/events`（SSE） | `chat/routes.ts:84` | 转发 |
+| 终端 SSE `/projects/:pid/terminal/sessions/:sid/events` | `terminal-routes.ts:49` | 转发·默认关 |
+| LLM 中继的 SSE | `openai-converter/proxy.ts:86` | 不提供 |
+| `/preview/*` 的 WebSocket（全站唯一的 upgrade 处理） | `preview-proxy.ts:358-408` | 第一期不提供 |

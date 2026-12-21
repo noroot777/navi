@@ -1,0 +1,648 @@
+# Navi Hub 设计稿
+
+2026-12-21 起草（任务 4bh_6RZCQlZ1），**待用户逐条拍板**，拍板后照 [bots.md](bots.md) 的做法拆实现任务。文中写「定为」的地方是用户已经定下的，写「提议」的是我的方案，第 15 节列了需要用户拍板的问题。
+
+- 原型：`hub/proto/`（不接 server 主流程）。在 Linux 容器里的验证记录：`hub/proto/test/last-run.txt`
+- 模板：`hub/templates/nginx-navi-hub.conf`、`hub/templates/navi-hub.service`
+- 路由盘点表和接口分流表：[hub-routes.md](hub-routes.md)
+
+## 0. 结论
+
+- **隧道可行。** 本机经 443 拨出一条长连接，穿过 nginx 后在上面跑「反向 HTTP/2」（Hub 当客户端，本机当服务端）。在 Linux 上实测：
+  - 普通请求、20MB 上传、SSE 长流（逐条到达，延迟 2ms）、100 个并发请求都能过；
+  - 中间层只放行 WebSocket 时，自动退到 WebSocket；
+  - 掉线后能自动恢复：nginx 或 Hub 重启约 2 秒，网络切换和睡眠唤醒都在 0.5 秒内；
+  - 本机掉线后 Hub 约 6 秒标出「不在线」；
+  - 空闲近 2 分钟没有断。
+- **按版本发前端可行。** 本机在握手时报出自己那份前端的内容指纹，Hub 只从自己的产物仓库里取同一份发给浏览器，从不向本机取代码。实测覆盖了这几种情况：
+  - 本机升级到新的官方版本，Hub 自动从发布地址下载，约 0.3 秒后改发新版本；
+  - 发布地址连不上时，提示页如实说明，并给出离线导入命令；
+  - 开发版只有管理员导入后才能用；
+  - 被改过的包、没签名的包都会被拒收。
+- **要改的现有代码比预想的多三处：**
+  1. 前端和 `/api/health` 目前都没有版本号；
+  2. server 启动时会顶层加载 node-pty，没有它就起不来；
+  3. 上传文件和工作区原样查看会把 SVG 按同源页面内联返回。这一处**不依赖 Hub，现在就是一个可利用的 XSS**，建议单独先修（见 3.3）。
+- **用户的补充问题：GitHub 打包加 Linux 版本吗？** 要加，但加的是 **Hub 的 Linux 包**，不是 Linux 桌面版。见第 11 节。
+
+## 1. 目标与约束（已定）
+
+在一台有公网 IP 和域名、只有 SSH 的 Linux 服务器上，部署一份多人模式的 Navi，称为 Hub。几个互相信任的用户登录自己的账号后，在任何网络下用手机或浏览器操作**各自本机**的 Navi。
+
+- 本机 Navi 仍是任务、代码、会话和 agent 进程的唯一所有者。Hub 不存这些数据，也不跑 agent。
+- 用户除了 Navi 什么都不用装，不碰网络配置。
+- 服务器已有 nginx，不引入 Caddy。只用一个域名、一张证书、443 一个端口。
+- 加一个用户只需在 Hub 里建账号，不动 nginx、DNS、证书和防火墙。
+
+## 2. 形态：多人模式下的一个子选项
+
+### 2.1 「大家在哪干活」
+
+多人模式再分一层：
+
+| | 在这台服务器上 | 在各自电脑上，这台只当入口（Hub） |
+|---|---|---|
+| 账号、邀请链接、个人密钥登录、停用/恢复/重置密钥 | 现有实现 | **原样复用**（`auth/store.ts`、`routes.ts`、`user-routes.ts`） |
+| 建用户时填目录名、git 信息 | 要 | 不要 |
+| 服务器装 agent CLI、git、终端 | 要 | 不要 |
+| 项目、任务等接口 | 读 Hub 自己的库 | 整段转给当前登录用户的本机 |
+| 项目成员、项目邀请（跨用户共享） | 有 | 不提供 |
+| 新增 | — | 本机绑定、在线状态、前端产物仓库 |
+
+**提议的存储方式**：`app_settings` 里 `instanceMode` 仍是 `"multi"`，另加 `workplace: "server" | "local"`。这样所有「是不是多人」的闸照旧成立，只有转发与否看新字段。
+
+### 2.2 接口怎么分
+
+原则：**账号和入口归 Hub，其余全部属于本机**。逐条见 [hub-routes.md](hub-routes.md)，归纳如下：
+
+- **Hub 自己处理**
+  - 登录和会话：`/api/auth/{state,login,logout,rotate-key,claim/*,recovery-hint}`
+  - 账号管理：`/api/users*`
+  - Hub 自己的接口：`/api/hub/*`，包括绑定码、绑定列表、在线状态、前端产物、Hub 设置和健康检查
+  - 页面代码：`/`、`/assets/*`
+- **转给本机**：其余 `/api/*`，包括项目、任务、会话、事件流、搜索、Bot、回顾、随手记、上传、飞书设置、个人 CLI 设置。
+- **经 Hub 不提供**
+  - 本机自己的配对和访问密钥：`/api/auth/pair*`、`/api/remote-access*`
+  - 机器之间的接力：`/api/handoff/*`
+  - 本机 CLI 子进程调用的接口：LLM 中继 `/api/llm-providers/:id/(convert|context-1m)/*`、agent 钩子 `/api/hooks/claude-monitor`
+  - 「在本机屏幕上打开东西」的接口：`/api/open-local`、`/api/host/pick-directory`、`/api/tasks/:id/file/{open,reveal,open-in-ide,locate,openers}`、`/api/ides`、`/api/navi-mcp/host-setup`
+  - 宿主机维护：`/api/restart-*`、`/api/runtime-handover`
+  - 项目成员和项目邀请
+  - 预览：`/preview/*`（第一期）
+  - `/mobile*`、`/review/*`
+- **转给本机、但本机默认对 Hub 来源关闭**：终端 `/api/projects/:pid/terminal/*` 和常用命令的启停（见 6.4）。
+
+挡人的权威在**本机**：Hub 那份名单只是为了给出清楚的报错。本机对「经 Hub 来的请求」有自己的路由分类，见 6.2。
+
+### 2.3 第一期整个实例二选一；转发按账号判断，给以后混用留路
+
+第一期，一个实例要么全是「在服务器上」，要么全是 Hub。但转发判据写成「**这个账号绑没绑本机**」，而不是「实例是不是 Hub」，以后要混用时代码路径不用重写。
+
+以后真要混用（同一实例里有人在服务器上干活、有人在自己电脑上干活），会撞上这些问题：
+
+1. **同一个项目没法跨两种人共享。** 项目数据一份在服务器库里、一份在某人本机。项目成员和项目邀请只能在「服务器上」那一群人之间用，界面要能区分「这个人的项目在哪」。
+2. **同一个域名下发两套版本的前端。** 「服务器上」的人拿 Hub 自己那一版，「本机」的人拿各自本机的版本。`/assets/*` 的仓库按内容指纹存（见第 5 节），文件名不会撞，这一条本身没问题。但同一个浏览器换账号登录时，页面要整页重载。
+3. **事件流和搜索分属两边。** `/api/events` 对前一类人读 Hub 的总线，对后一类人转给本机。Bot 的「全部可见项目」、工作回顾这类跨项目的东西，不能同时覆盖两边。
+4. **服务器又得装 agent CLI、git、终端。** Linux 轻量部署（第 10 节）的好处会丢掉一半。
+5. **账号字段要按人区分必填项。** 目录名和 git 信息只有「服务器上」的人要填；一个人从一类换到另一类时，他原来的项目留在原处，不会跟着走。
+6. **管理员身份。** 管理员自己属于哪一类，决定了他看到的设置页是哪一版前端。好在 Hub 处理的那一小段接口（账号）两类人共用，问题不大。
+
+### 2.4 已有的多人实例能不能改成 Hub
+
+按 `server/src/auth/mode.ts` 的口径（「只允许往前、不允许把数据丢在半路」），提议：
+
+| 从 | 到 Hub | 理由 |
+|---|---|---|
+| 未设置（`""`） | 允许，走 `navi hub init`（10.3） | 全新服务器的正常路径 |
+| 自用（`single`） | **不提供** | 自用实例里有机主的项目和任务，改成 Hub 后它们没人能访问 |
+| 多人、在服务器上 | **库里没有任何项目时允许**，有项目就拒绝并说明原因 | 账号可以原样留下；但项目数据 Hub 不再提供，会变成孤儿 |
+| Hub → 多人、在服务器上 | 第一期不提供 | 要给每个账号补填目录名和 git 信息，还要装 CLI。和「多人转不回自用」同理，留到真有需要时再做 |
+
+- 桌面版仍固定自用：`SINGLE_ONLY` 下转 Hub 一律拒绝，转多人本来也拒绝。
+- 桌面版作为**本机**连 Hub 不受影响：隧道是拨出的，见 6.3。
+
+## 3. 核心规则：浏览器里只跑 Hub 提供的代码，本机 Navi 只回数据
+
+假设 Hub 把各人本机输出的页面原样转发到同一个域名下：甲的本机返回一段脚本，这段脚本就能在乙的浏览器里，以同一个网站的身份、用乙的登录态做事。所以：
+
+1. **页面代码（`/`、`/assets/*`）只从 Hub 自己的产物仓库出**（第 5 节）。Hub 从不转发本机的非 `/api` 路径。
+2. **本机回的一切都当数据。** Hub 在转发出口统一加一道闸（原型 `hub/proto/hub-tunnel.mjs` 的 `guardResponseHeaders`）：
+   - 一律加 `X-Content-Type-Options: nosniff`；去掉 `Set-Cookie`，本机不能往 Hub 的域名上种 cookie。
+   - 一律加 `Content-Security-Policy: sandbox; default-src 'none'; …`。这条对 `fetch` / `EventSource` 读 JSON 和 SSE 没有任何影响，但任何被浏览器当成文档打开的响应都会落进不透明源，脚本跑不起来。
+   - 类型不在安全名单里的，一律加 `Content-Disposition: attachment`，只能下载。安全名单是：JSON、ndjson、SSE、纯文本、位图、音视频、PDF。SVG、HTML、XML、JS 都不在名单里。`<img src>` 引用不受影响，浏览器对子资源会忽略 `Content-Disposition`。
+   - **唯一的例外**：本机自己已经给了 `sandbox`、而且没有 `allow-same-origin` 的文档，原样放行。agent 产出的 HTML 页（`/api/tasks/:id/page/:token/*`）就属于这一类，它本来就设计成在不透明源里跑。
+3. **浏览器发出的凭证不转给本机。** `cookie`、`authorization`、`x-forwarded-*`、伪造的 `x-navi-hub-*` 一律去掉。本机只认「这条隧道绑的是谁」。
+
+于是**不需要按子域名或端口分人**，一个域名、一张证书就够。
+
+### 3.1 本身就是网页的内容：逐条处理
+
+完整盘点见 [hub-routes.md](hub-routes.md) §3。处理方式：
+
+| 路由 | 现状 | 经 Hub 时 |
+|---|---|---|
+| 预览代理 `/preview/*`（含 WebSocket） | 在 `/api` 外、在登录闸之前，靠 token 鉴权；本机已经加了 CSP `sandbox allow-scripts …` | **第一期不提供。** `/api/tasks/:id/preview/open/*` 经 Hub 来时，本机回 409「经 Hub 访问时不提供预览」，界面把预览入口藏起来。第二期放到一个**固定的独立域名**（如 `preview.hub.example.com`），见 13 节 |
+| agent 产出的 HTML 页 `/api/tasks/:id/page/:token/*` | CSP `sandbox allow-scripts …`、nosniff | 原样转发（符合上面那条例外） |
+| 工作区文件原样查看 `/api/tasks/:id/file/raw` | 按扩展名返回，**SVG 内联、没有 CSP、没有 nosniff** | 位图、PDF 和音视频内联；SVG 及其余类型只能下载。本机也要修，见 3.3 |
+| 上传和附件 `/api/uploads/:file` | 同上，SVG 内联 | 同上 |
+| 项目头像 `/api/projects/:id/avatar-image` | 已有 `sandbox` 和 nosniff | 原样（`<img>` 引用） |
+| 审查证据 `review/file`、`free-workflow/review-file` | 已有 nosniff，不含 html/svg | 原样 |
+| 浏览器截图 `runtime/browser/frame` | png | 原样 |
+| 会话输出、门禁日志 | text/plain | 原样，加 nosniff 和 sandbox |
+| 运行日志导出 | json、attachment | 原样 |
+| LLM 中继 | 本机 CLI 子进程调用 | 不提供 |
+| `/review/*` | 目录列表里文件名没转义 | 不提供（本机那边见 3.3） |
+| `/api/open-local` | 返回 HTML 页面 | 不提供 |
+| `/mobile`、`/mobile/app/*` | 静态 HTML 和 JS | 第一期不提供；手机直接用 Hub 的网页，或用手机 app 登录 Hub（6.5） |
+| `/*`（SPA 的 HTML 和 JS） | 本机的 `web/dist` | **Hub 的产物仓库** |
+
+### 3.2 前端是否一律把本机数据当不可信输入
+
+核查结果：**大体是。** agent 输出的 markdown、标题、文件名、文件内容和 diff 都以 React 文本渲染。
+
+- 唯一的 `dangerouslySetInnerHTML` 只喂打包进来的图标。
+- 没有 `innerHTML`、`eval`、`rehype-raw`、mermaid 或 KaTeX。
+- agent 产出页和预览的 iframe 都带 `sandbox`，且没有 `allow-same-origin`。
+
+经 Hub 后还要补的几处（都是小改，列进第一期）：
+
+1. `web/src/free-workflow/useFreeWorkflowActions.tsx:182`：`window.open(本机给的 URL)` 不查协议。要改成只放行 http(s)。
+2. `web/src/workspace/ProjectTerminal.tsx:106`：xterm 没设 `linkHandler`，用的是内置的 OSC 8 处理。终端里打印一条 `javascript:` 链接，确认后就会在本站执行。要设 `linkHandler`，只放行 http(s)，并去掉原生 `confirm()`。
+3. `web/src/components/MarkdownBody.tsx:317`：图片 `src` 不清洗，外链图片照常加载，会暴露看的人的 IP。经 Hub 时由 Hub 页面的 CSP `img-src` 控制，提议放行 `'self' data: blob: https:`，保持现有行为，只挡掉 `http:` 明文。
+4. PDF 的 iframe（`web/src/files/FileViewer.tsx:92`）没有 `sandbox`。浏览器自带的 PDF 查看器碰不到页面，风险低，但应补上 `sandbox` 属性。
+
+### 3.3 顺带发现、与 Hub 无关、建议单独先修的问题
+
+1. **同源 SVG 的存储型 XSS（现在就存在）。** `/api/uploads/:file`（`server/src/upload-routes.ts:33,115`）和 `/api/tasks/:id/file/raw`（`server/src/file-browser.ts:32`、`file-routes.ts:133`）把 `.svg` 按 `image/svg+xml` 内联返回，没有 CSP，也没有 nosniff。agent（比如被提示词注入）写一个 SVG 并给出链接，用户在新标签打开，里面的脚本就以 Navi 的身份运行。修法和项目头像那条一样：加 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` 和 nosniff。
+2. **`/api/open-local` 接受 GET，跨站判据只管写方法。** 别的网站可能用一个指向本机端口的链接或图片，让系统默认程序打开项目里的文件（`server/src/local-open-routes.ts:104`、`auth/middleware.ts:307`）。审查时没完全核实，值得单独查一次。
+3. **`/review/*` 的目录列表把文件名直接插进 HTML**（`server/src/review-videos.ts:34`），没有转义。
+
+### 3.4 两处要配合「页面不由本机出」的现有机制
+
+- **真人动作凭据**（`human-action-token`）现在是本机把它盖进 `index.html` 的 `<meta>`。经 Hub 时页面由 Hub 出，提议：Hub 发 `index.html` 前经隧道向本机要一份凭据（`GET /api/hub/page-token`，只对 Hub 来源开放），核对形状（`^[A-Za-z0-9_-]{16,128}$`）后作为属性值插进 `<meta>`。插进去的是数据，不是代码，前端一行不用改。
+- **Hub 页面的 CSP。** `web/index.html` 里有 3 段内联脚本。Hub 导入产物时算出它们的 sha256，发页面时把这几个 hash 写进 `script-src`。完整一条是：`default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。
+
+## 4. 隧道
+
+### 4.1 协议
+
+```
+本机 ──TLS:443──▶ nginx ──HTTP/1.1──▶ Hub(127.0.0.1:4317)
+  GET /_hub/tunnel   Upgrade: navi-tunnel/1        （首选）
+  GET /_hub/tunnel-ws Upgrade: websocket            （退路）
+  头里带：x-navi-machine(公钥) x-navi-ts x-navi-nonce x-navi-sig x-navi-version x-navi-web-hash
+◀── 101 Switching Protocols
+此后这条连接上：Hub = HTTP/2 客户端（http2.connect + createConnection）
+               本机 = HTTP/2 服务端（http2server.emit('connection', stream)）
+```
+
+- **握手签名**：`navi-hub-tunnel-v1\n<Hub 公网主机名>\n<ts>\n<nonce>\n<version>\n<webHash>`，用本机的 ed25519 私钥签。
+  - Hub 核对三件事：公钥指纹已绑定到某个启用中的账号；时间在 ±120 秒内；nonce 没用过。
+  - 签名里放的是 **Hub 自己配置的公网主机名**，不是请求的 `Host`。`Host` 由前面的反代决定，不可信。这样一份握手签名拿不到别的 Hub 去重放。
+  - 版本号和指纹先卡形状（`^[0-9A-Za-z.+-]{1,64}$`、64 位 hex）再用，因为它们会进提示页和产物查找。
+- **为什么是反向 HTTP/2**：一条连接上可以多路复用，普通请求、SSE 长流和大文件上传互不阻塞；流量控制、取消（浏览器关页面就 `RST_STREAM`，本机那头的 SSE 订阅随之释放，实测确认）和 ping 都是现成的。
+- **退到 WebSocket**：升级被中间层吃掉时（Hub 对非升级的 `/_hub/tunnel` 回 426），或者对端回了别的状态码（401 除外），本机改走 `/_hub/tunnel-ws`。之后在这个进程里一直用 WebSocket。WebSocket 分帧见 `hub/proto/ws.mjs`，约 100 行。
+- **两个必须注意的坑（原型里踩到、已修，正式实现照抄）**：
+  1. 本机拿到的是 TLSSocket，它和 nginx 之间协商的 ALPN 是 `http/1.1`。直接交给 http2 server，会被当成「对端不会 h2」当场销毁（Node 的 `connectionListener → unknownProtocol`）。要包一层普通的 Duplex（`plainDuplex`）。
+  2. `http.Server` 交出来的升级 socket 是 `allowHalfOpen`：对端发 FIN 后它不会自己关，HTTP/2 会话就一直以为还连着。收到 `end` 要当场销毁。
+
+### 4.2 存活、重连与恢复
+
+- **心跳**：两头各自每 15 秒发一次 HTTP/2 PING，10 秒没回就判断连接已死。TCP keepalive 是分钟级，有的中间盒也穿不过，所以不靠它。
+- **用的时候先探一下（Hub 侧）**：有请求要走这条隧道、而它已经 5 秒没回过话时，立刻用 3 秒超时探一次。本机睡着或换了网时，浏览器不用对着半死的连接干等一整轮心跳（最长 25 秒）。实测 Hub 标出离线的时间从 23.7 秒降到约 6 秒。
+- **退避加网卡变化（本机侧）**：重连间隔从 0.5 秒起翻倍，最长 10 秒，加 ±20% 抖动，免得 Hub 重启后所有本机同一刻涌上来。等待期间网卡地址一变就提前醒来重拨。实测网络切换后的恢复时间从 8.2 秒降到 0.3 秒。正式实现里，桌面版可以换成系统的网络变化通知。
+- **睡眠检测（本机侧）**：每 2 秒看一次墙钟，一次跳过 10 秒以上就判断机器刚睡醒，立刻用 3 秒超时探一次。要用墙钟（`Date.now()`）：Linux 和 macOS 的单调时钟在挂起期间都不走，靠定时器迟到判断不出来。
+- **新的顶掉旧的**：同一个账号新连上来，Hub 关掉旧会话。旧会话多半是网络切换后半死的那条。
+
+### 4.3 原型实测（Linux 容器：Debian 12、nginx 1.22.1、Node 22.24.0、arm64）
+
+命令：`APT_MIRROR=mirrors.ustc.edu.cn node hub/proto/test/run.mjs`。它会起这些容器：
+
+- **hub**：nginx（按 `hub/templates/nginx-navi-hub.conf` 生成配置）+ Hub。Hub 只听 `127.0.0.1:4317`，实测监听表里没有别的地址。
+- **local-a、local-b、local-c**：三台本机。local-c 走一层「只放行 WebSocket」的代理。
+- **release**：假的发布地址。
+- **client**：探针，每 200ms 经 nginx 问一次 `/api/health`，同时开着一条 SSE。
+
+完整输出在 `hub/proto/test/last-run.txt`，摘要：
+
+| 项 | 结果 |
+|---|---|
+| 未登录访问 `/api` | 401 |
+| 经 443 → nginx → Hub → 隧道 → 本机 | 通，走的是 Upgrade 通道 |
+| 20MB 上传 | 逐字节一致，129ms |
+| SSE（每 500ms 一条） | 10 条全部到达，最大延迟 2ms，没被 nginx 缓冲 |
+| 100 个并发慢请求（每个 300ms） | 全部成功，总共 409ms（一条隧道多路复用） |
+| 浏览器断开 8 条 SSE | 本机那头的订阅全部释放 |
+| 本机返回 HTML 或 SVG | 只能下载，带 sandbox 和 nosniff，`Set-Cookie` 被去掉 |
+| agent 产出页（本机已 sandbox） | 原样内联 |
+| 浏览器带 cookie、authorization、伪造头 | 都没到本机 |
+| 两个账号 | 各自只到自己的本机 |
+| 只放行 WebSocket 的代理 | 先收到 426，再退到 WebSocket，前后 4ms；WebSocket 上 5MB 上传和 SSE 都正常 |
+
+故障恢复（心跳 15 秒、超时 10 秒）：
+
+| 故障 | 页面请求 | SSE | Hub 判定离线 |
+|---|---|---|---|
+| nginx reload | 一次也没失败，隧道没断 | 没断 | — |
+| nginx stop 后 2 秒再 start | 故障结束后 1.7s 恢复 | 故障结束后 3.0s 重连 | 3.1s |
+| Hub 进程被杀，1 秒后拉起 | 被杀后 2.0s 恢复 | 3.0s 重连 | 1.8s |
+| 本机断网 40s，回来时换了 IP | 网络恢复后 0.3s | 1.8s 重连 | 6.6s |
+| 本机闪断 5s，IP 不变 | 1.2s | 2.1s | 5.7s |
+| 本机睡眠 60s（冻结进程，期间断网，对端的 FIN 收不到） | 唤醒后 0.4s | 2.0s | 6.3s |
+| 空闲 115s（只有心跳） | 没有重连 | — | — |
+
+SSE 的重连时间里含探针模仿 EventSource 的 1 秒重试间隔。
+
+**原型没覆盖、正式实现要补测的**：
+
+- 真机睡眠：容器的 pause 冻结了进程，但内核没有挂起；
+- Windows 和企业代理（第 12 节）；
+- 跨公网的高延迟和丢包；
+- 本机直接进程内派发到 Hono app（原型的本机是个假 Navi）。
+
+### 4.4 nginx
+
+模板在 `hub/templates/nginx-navi-hub.conf`，原型就是用它跑通的，只换了域名和证书路径。要点：
+
+- 隧道单独一个 `location ^~ /_hub/tunnel`，配置如下：
+  - `proxy_http_version 1.1`
+  - 用 `map $http_upgrade` 生成 `Connection`，并传 `Upgrade` 头
+  - `proxy_buffering off`
+  - `proxy_read_timeout 1h`、`proxy_send_timeout 1h`。隧道两头每 15 秒互相 ping，只要比它长就行。
+- 其余路径：`proxy_buffering off`（SSE）和 `proxy_request_buffering off`（大文件上传边收边转）、超时拉长、`client_max_body_size 64m`。
+- **每个 location 都要用 `$remote_addr` 覆盖 `X-Forwarded-For`，并设 `Host $host`。** Hub 靠「带没带转发头」判断请求是不是本机直连（沿用 `auth/remote-access.ts` 的 `isLocalDirectOrigin`）。少设一处，公网请求就会被当成本机直连。
+- 浏览器那一侧开 HTTP/2，页面上同时开着的几条 SSE 就不会撞上 HTTP/1.1 每个域名 6 条连接的上限。nginx ≥ 1.25.1 要写成 `http2 on;`，模板注释里写了。
+- 实测 `nginx -s reload` 不会断掉已建立的隧道：老 worker 会一直撑到连接自己结束。
+
+## 5. 版本对齐
+
+### 5.1 现状与要补的
+
+现在没有可对齐的版本号：
+
+- 前端没有版本常量；
+- `/api/health` 不报版本；
+- `server/package.json` 是 `0.0.0`；
+- 只有桌面壳自己知道版本号（`DesktopAppSettings.tsx:40` 从壳里取）。
+
+提议：
+
+1. **构建时写出 `web/build-manifest.json`**，内容是 `{ version, commit, webHash, files: {路径: sha256} }`。
+   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。原型里的算法是 `hub/proto/web-store.mjs` 的 `webHashOf`。
+   - 正式发布构建时，`version` 取 release.yml 的 `inputs.version`；源码构建时为 `dev+<commit>`。
+2. 本机在隧道握手时报 `version` 和 `webHash`。`/api/health` 的 `instance` 段也加上这两项（只对本机直连回答，照现有口径）。
+3. 前端也编进自己的 `webHash`。Hub 转发的每个响应带 `x-navi-local-web-hash`，前端发现和自己的不一致（本机升级了、页面还开着），就提示「刷新以载入新版本」。
+
+### 5.2 Hub 的产物仓库
+
+- **一份产物** = `web/dist` 全部文件 + `manifest.json` + `manifest.sig`（发布签名）。打包成 `navi-web-<版本>.tar.gz`，见 `hub/proto/pack-web.mjs`。
+- **按 `webHash` 存。** 同一个版本号底下内容不同（本机改过，或是自己构建的），hash 就对不上，按「没有」处理。**版本号只是给人看的标签和下载地址的一部分，真正的判据是内容 hash。**
+- **导入时逐项核对，全部通过才原子地挪进仓库：**
+  - 签名，验不过就拒收；
+  - 每个文件的 hash；
+  - 不许多文件、少文件，不许路径越界；
+  - 整体 `webHash`。
+
+  实测被改过的官方包会被拒（「文件内容与 manifest 不符：index.html」），未签名的包不加 `--allow-unsigned` 也会被拒。
+- **发布签名**用一把专门的 ed25519 密钥：私钥放在发布流水线的 secret 里，公钥编进 Hub。它不能复用 Sparkle 或 Windows 的签名密钥，用途不同，泄露的后果也不同。
+- **发页面的规则：**
+  - `index.html` 不缓存；
+  - `/assets/*` 先在这个人当前的版本里找，找不到再按文件名到全部版本里找。vite 产物的文件名带内容 hash，不会拿错。这样本机升级后，还开着的旧页面懒加载旧 chunk 不会 404（实测确认）。
+  - `/assets/*` 永久缓存。
+
+### 5.3 缺产物时
+
+| 情形 | Hub 怎么做 | 实测 |
+|---|---|---|
+| 官方版本（`x.y.z`），发布地址可达 | 后台下载并验签，页面显示「正在准备 x.y.z 的页面」，3 秒后自动刷新 | 0.27s 后改发新版本 |
+| 官方版本，下载失败（国内服务器连 GitHub 不稳） | 一分钟内不重试。提示页写明下载失败的原因，并给出 `navi hub import-web navi-web-x.y.z.tar.gz` | 离线导入后立即改发 |
+| 自己构建的开发版 | 提示页写明「你的 Navi 是自己构建的版本（版本号、指纹前 12 位）」，给出带 `--allow-unsigned` 的导入命令。Hub 绝不从本机取代码 | 导入后立即改发 |
+
+- 下载地址：`https://github.com/noroot777/navi/releases/download/v<ver>/navi-web-<ver>.tar.gz`。Hub 设置里可以改成镜像地址。
+- Hub 自己的发布包里预置最近 5 个版本的产物。
+
+### 5.4 Hub 和各人本机的版本差
+
+- Hub 自己处理的那一小段接口（账号、登录、`/api/hub/*`）会被**各种版本的前端**调用，所以这一段要保持向后兼容。代价可控，这几条接口很少动。
+- **提议**：Hub 支持的本机版本区间是 `[Hub 版本往前数 10 个版本, Hub 版本]`。
+  - 本机比 Hub 新：页面照发（产物从发布地址拉），但顶部提示「这台 Hub 比你的 Navi 旧，账号相关功能可能不全，请管理员升级 Hub」。
+  - 本机比区间还旧：提示升级本机。
+
+## 6. 身份
+
+### 6.1 绑定
+
+1. 用户在浏览器登录 Hub，在「我的账号 → 绑定本机」拿到一次性绑定码（10 分钟有效）。
+2. 在本机 Navi 的「设置 → Hub」里填 Hub 地址和这个码。本机先显示一段确认文字（6.6 的告知），用户确认后再提交。
+3. 本机用自己的 ed25519 机器身份（`server/src/handoff-identity.ts`，私钥不出机器）签 `navi-hub-bind-v1\n<Hub 主机名>\n<ts>\n<nonce>\n<码>`，提交到 `/_hub/bind`。
+4. Hub 核对码和签名，记下「指纹 → 账号」。
+
+第一期**一个账号只绑一台本机**，新绑的顶掉旧的（换电脑的情况），旧的那台再连就被拒。
+
+解绑有三条路，任何一条都会当场断开隧道：
+
+- 本机设置里点「断开并解绑」；
+- 用户在 Hub 的「我的账号」里解绑；
+- 管理员在网页上或服务器命令行里解绑。
+
+### 6.2 经 Hub 进本机的请求：一种新的、可收回的凭证类别
+
+- 本机收到隧道上的请求后，以 `{ kind: "hub", userId: 本机机主, hubUserId, hubName }` 的身份做**进程内派发**，直接调用 `app.fetch`。
+  - 身份绑在 Request 对象上（模块私有的 WeakMap），做法与 `server/src/auth/im-actor.ts` 完全相同。
+  - **不经回环再打一遍 HTTP**，否则它会被当成本机直连。
+  - `@hono/node-server` 的 `getRequestListener` 支持 http2 兼容 API，可以直接挂在隧道的 http2 server 上，派发前把身份登记进 WeakMap。
+- 这种请求**不算本机直连**，`isLocalDirectOrigin` 恒为 false；也不能带 cookie 或 authorization，Hub 已经去掉，本机再拒一道，同 `imGate`。
+- **收回**：解绑或关掉开关后，当前隧道当场断开，之后的握手被拒。已在途的 SSE 随隧道一起结束。
+- **路由分类在本机**（权威在本机，因为风险在本机）：
+  - 每条路由归到一类：「Hub 来源可用」「Hub 来源默认关、本机可开」「Hub 来源永不可用」，各类包含哪些路由见 2.2。
+  - 加一条**回归测试**：枚举 Hono 上注册的全部路由，没归类的就失败。新加路由时不归类就过不了，比在 md 里写规则可靠。
+
+### 6.3 桌面版的 NAVI_LOCAL_ONLY
+
+隧道是**拨出**的，不开监听端口，所以 `NAVI_LOCAL_ONLY`（只听 127.0.0.1）下照样允许。`local-only.ts` 里「远程配对和访问密钥关掉」那一条不变，Hub 是另一条路，不经过它们。
+
+### 6.4 本机能收紧什么（设置 → Hub）
+
+| 开关 | 默认 | 说明 |
+|---|---|---|
+| 允许经 Hub 访问 | 开（绑定即开） | 关掉 = 断开隧道，但不解绑 |
+| 终端与常用命令 | **关** | 打开后，经 Hub 能在本机执行任意命令 |
+| 浏览本机目录（`/fs/browse`，加项目用） | 开 | 只能看到本机机主能看到的目录 |
+| 修改执行器、供应商和 API key | 开 | 关掉后经 Hub 只能用，不能改 |
+| 验收、合并、推送 | 开 | 关掉后这些只能在本机上点 |
+
+### 6.5 登录 Hub 代替逐台手机配对
+
+- 手机浏览器直接打开 Hub 域名登录。
+- 手机 app 的「连接」页加一种「Navi Hub」：填域名和个人密钥，Hub 发一个会话，app 以 `Authorization: Bearer <Hub 会话>` 访问。Hub 认这个头，转发前去掉。
+- 本机原有的配对流程照常可用，只在局域网里用，经 Hub 不提供。
+
+### 6.6 信任边界与告知
+
+**Hub 的运营者在技术上能以任何用户的身份操作他的本机 Navi，并能看到全部流量**：
+
+- TLS 在 nginx 上终止；
+- Hub 发的页面代码也由运营者控制，所以浏览器和本机之间做端到端加密在这个架构下没有意义。
+
+这一点要**如实告知**，不要包装成「安全」：
+
+- **绑定前**，本机设置页显示一段固定的话：「绑定后，这台 Hub 的管理员（显示 Hub 地址和管理员名字）在技术上能以你的身份操作这台电脑上的 Navi，包括让 agent 在你的项目里改代码、跑命令，并能看到经过的所有内容。只绑定你信任的人运营的 Hub。」用户勾选确认后才能绑定。
+- **本机留账**：经 Hub 来的写操作（建任务、回复、验收、改设置、开终端）记进本机的操作记录，标上「经 Hub · 账号名」。机主能看到「什么时候、经 Hub 做了什么」。
+- 本机能收紧的权限见 6.4。最强的一档就是「关掉」，关掉后 Hub 什么也做不了。
+
+## 7. 公网地址与飞书
+
+- **飞书卡片深链和二维码指向 Hub**：本机绑定 Hub 后，「飞书深链地址」（`im_meta.options.publicBaseUrl`）提议默认改成 Hub 的地址。用户自己填过的，询问一次再改。卡片链接的形状是 `/?project=…&task=…`（`im/cards.ts:54`），Hub 发的页面认同样的参数，所以两种地址可以互换。
+- **老用户迁移，已发出的链接不能失效**：
+  - 改地址时，本机已经会重新渲染已发出的卡片（`im/routes.ts:158`），能改的卡片会自动换成新地址。
+  - 改不了的老卡片仍指向老地址（Tailscale 或局域网的地址）。只要原来那条访问路径还在，就照常能打开，这件事 Hub 不管、也不破坏。
+  - 设置页写明：「改成 Hub 地址后，已发出、飞书不允许再改的老卡片仍指向原地址；原地址停用后，那些老链接会打不开」。
+- 配对二维码（`web/src/lib/pairing.ts:24`）用的是 `location.origin`。经 Hub 访问时不提供配对，所以不受影响。
+
+### 飞书
+
+- **第一期**：每人仍用自己的企业自建应用，长连接在本机，与 Hub 无关。`/api/im/feishu/*` 的设置接口照常转给本机。
+- **预留共享机器人（第二期）**：
+  - Hub 持有一个应用，长连接由 Hub 建立。无界面的 Linux 上照样能跑，它只是一条出站连接。
+  - Hub 按 `open_id → 绑定的账号` 把事件经隧道转给对应的本机（`POST /api/im/hub-event`，Hub 来源专用）。
+  - 本机要发消息时请求 Hub 代发（`/_hub/im/send`）。Hub 只允许发给**绑定这台本机的那个人**的 open_id，不能借机给别人发消息。
+  - App Secret 存在 Hub 的数据目录里，文件属主是 `navi-hub` 用户，权限 0600。systemd 单元里有 `UMask=0077`，`ProtectHome` 加上只读系统目录，其他用户读不到。
+
+## 8. 离线
+
+- **Hub 页面**：本机不在线时，Hub 不发前端，只发它自己的一页：「你的 Navi 不在线，上次在线是 12-21 16:07（版本 0.3.12）。在自己电脑上打开 Navi，它会自动连回来。」每 10 秒自动刷新。
+- **已经开着的页面**：`/api/*` 回 503 `{ error, hubOffline: true, lastSeen }`。前端顶部显示同样一句话，连回来后自动消失，不弹 toast。
+- **本机设置页**：
+  - 隧道状态：已连接，或者正在连接（第几次、下次重试在几秒后）、被拒（绑定已失效，原因原文）、出错（原因原文，比如证书不受信、代理拒绝）；
+  - 通道（Upgrade 或 WebSocket）、连上多久了、最近一次断开的原因。
+- **`/api/health`**：`instance` 段加 `hub: { url, state, transport, since, lastError }`，照现有口径只对本机直连回答。桌面壳和 `npm run diagnose` 都能读到。
+
+## 9. 分期与验收标准
+
+### 第一期：Hub 能用
+
+**服务器侧：**
+
+1. 交付 Linux 发布包（x64 和 arm64）；`navi hub init / serve / invite / reset-admin / bindings / unbind / import-web / fetch-web` 这几条命令能用；按模板配 nginx 和 systemd 后，用域名能打开登录页。
+2. 未 init 时，除本机直连并带一次性设置令牌外，一律拒绝。用 nginx 缺省配置（改写 Host、不带 XFF）实测，抢不到管理员。
+
+**本机侧：**
+
+3. 本机设置里能绑定、解绑；绑定前显示告知；隧道状态和出错原因能在设置页和 `/api/health` 看到。
+4. 经 Hub 能完整用起来：任务列表、详情、回复、建任务、验收、Bot 对话、事件流实时更新、上传附件。终端默认不可用，打开开关后可用。
+
+**安全与恢复：**
+
+5. 本机返回的 HTML 和 SVG 经 Hub 只能下载，Hub 的回归测试覆盖。3.3 的第 1 条已单独修复。
+6. 断线恢复：nginx 重启、Hub 重启、换网、睡眠唤醒后，30 秒内自动恢复，不用刷新页面。Hub 在 10 秒内标出离线。
+7. 版本对齐：本机升级后，Hub 自动拉取并改发新版本；下载失败时提示页给出离线导入命令；开发版有提示页。原型里这几条的测试要保留成正式回归。
+
+**手机：**
+
+8. 手机浏览器经 Hub 可用；手机 app 能「连接到 Hub」。
+
+**第一期不做**：预览、`/mobile/app`、共享飞书机器人、混用、一个账号绑多台、经 Hub 的接力。
+
+### 第二期
+
+- **预览**：放到一个固定的独立域名（`preview.<hub 域名>`，一张通配或 SAN 证书，nginx 多一个 server 块），沿用本机已有的预览 token 和 CSP。
+- **共享飞书机器人**（第 7 节）。
+- 一个账号绑多台本机，页面上切换。
+- 混用（2.3）：先把 2.3 列的问题逐条定下来再做。
+
+### 本机客户端的 Windows 行为（单列，第一期必须过）
+
+- 桌面版默认 `NAVI_LOCAL_ONLY` 下能绑定、能连上。
+- **系统代理**：Node 不读 Windows 的系统代理。桌面壳（Tauri）读出系统代理（WinINET 设置或 PAC 的结果）后用环境变量传进去，连接器支持 HTTP CONNECT 代理。走 CONNECT 后，升级请求在 TLS 里面，代理看不到。
+- **会解密 TLS 的公司代理**：要信任系统证书库。Node 有 `--use-system-ca`（22.15+、23.8+）；连接失败时，设置页要写清是「证书不受信」，不能笼统说「连不上」。
+- 睡眠唤醒（Modern Standby 下网卡可能一直在线）、换网、休眠后重连，都要在 Windows 真机（192.168.1.187）上实测。网卡变化检测用 `os.networkInterfaces()` 轮询，在 Windows 上也成立。
+- 只有出站连接，不用加防火墙规则。这一点比局域网访问省事。
+
+## 10. Linux 无界面服务器
+
+### 10.1 安装形态
+
+- **发布包**：`navi-hub-<版本>-linux-x64.tar.gz` / `-linux-arm64.tar.gz`，结构如下：
+
+  ```
+  navi-hub-<版本>/
+    bin/navi             # sh 启动脚本:exec "$DIR/../runtime/node" "$DIR/../app/server/dist/cli.js" "$@"
+    runtime/node         # 自带的 Node（与桌面版同一个 NODE_VERSION，sha256 校验）
+    app/server/dist  app/shared  app/web/dist
+    web-builds/          # 预置的最近 5 个版本的前端产物
+  ```
+
+  解开就能用。不需要 npm、git 和编译工具链。
+- **Docker 镜像**：提议**第一期不出**，第二期视需要再出。理由：
+  - 一份解开即用的压缩包加 systemd 已经满足「无界面、只有 SSH」。
+  - 出镜像还要定数据卷、日志、升级、nginx 在容器内外怎么接，而用户的服务器上已经有 nginx。
+  - 多维护一个发布物，就多一条要测的路径。
+- **Hub 模式不需要**：agent CLI、git、node-pty（终端）、浏览器和 playwright。现在启动和 setup 里硬要这些的地方，盘点如下：
+
+| 位置 | 现状 | Hub 模式下 |
+|---|---|---|
+| `server/src/routes.ts:69` → `terminal-routes` → `terminal.ts:2` 顶层 `import * as pty from "node-pty"` | **没有 node-pty 就起不来** | 改成首次开终端时才 `import()`。这也让普通模式在 node-pty 坏掉时还能起来；Hub 包里干脆不带 node-pty |
+| `scripts/setup.mjs:48-82` 检查 `git --version` | 没有 git 就退出 | Hub 不走 setup：发布包里是现成产物 |
+| `server/postinstall` → `prepare-node-pty.mjs` | 装依赖时要处理 node-pty | Hub 包构建时用 `--omit=optional` 并排除 node-pty |
+| `startClaudeModelRefreshLoop`（`main.ts` 监听之后） | 每 60 秒拉起一次 `claude`，失败就打日志 | 不启动 |
+| `sweepPersonalNaviMcp`、`warmSkills` | 去问 CLI 和扫 CLI 配置目录 | 不启动 |
+| `initializeServer` 里的 reattach、哨兵、验收门禁、回顾、调度器、飞书 | 按库里的任务恢复 | Hub 库里没有任务；这些模块整段不挂（项目和任务的路由也不挂，因为它们走转发） |
+| playwright | 已是懒加载的可选依赖 | 不带 |
+| `singleton.ts:526` 调 `lsof` | 失败时已降级为空列表 | 不变 |
+
+  正式实现里，`main.ts` 按 `workplace === "local"` 只装配 Hub 需要的那一套，不在每个模块里加判断。
+- 数据库仍用 `node:sqlite`（内置），没有原生模块。
+
+### 10.2 只听本机
+
+新增 `NAVI_LISTEN_HOST`，**只决定监听地址**，与 `NAVI_LOCAL_ONLY` 无关。`NAVI_LOCAL_ONLY` 同时关掉远程访问，Hub 不能用它。
+
+- systemd 单元里设 `NAVI_LISTEN_HOST=127.0.0.1`。
+- `main.ts:616` 改成：`hostname = LOCAL_ONLY ? "127.0.0.1" : (NAVI_LISTEN_HOST || 默认)`。读完照例从 env 清掉，同 `local-only.ts`。
+
+### 10.3 首次设置不靠网页向导
+
+```
+sudo -u navi-hub /opt/navi-hub/bin/navi hub init --admin 张三 --public-url https://hub.example.com
+```
+
+它做四件事：
+
+1. 把实例定为多人、Hub（`instanceMode=multi`，`workplace=local`）；
+2. 记下公网地址；
+3. 建出管理员；
+4. 打印一条一次性邀请链接 `https://hub.example.com/claim/<token>`。
+
+管理员在自己电脑的浏览器里打开这条链接，领取密钥。
+
+为什么要这样：
+
+- 现在的首启向导认「本机直连」（`auth/routes.ts` `/auth/setup` 的匿名判断，`remote-access.ts` 的 `isLocalDirectOrigin`）。
+- nginx 的缺省配置会把 Host 改写成上游地址，也不带 `X-Forwarded-For`。于是经它进来的公网请求，看起来和本机直连一模一样。
+- 在还没设置的那段时间里，公网上任何人都可能抢先成为管理员。
+
+规则：
+
+- **没 init 之前，Hub 拒绝一切非本机直连的请求。**
+- **本机直连也要带一次性设置令牌。** 因为光凭「看起来是本机直连」挡不住 nginx 缺省配置的情况。令牌在每次启动时随机生成，只打进日志：`journalctl -u navi-hub | grep setup-token`。
+- **备选：用 ssh -L 隧道在自己电脑上走网页向导**：
+
+  ```
+  ssh -L 14317:127.0.0.1:4317 你的服务器
+  # 再在自己电脑浏览器打开 http://localhost:14317/?setup=<日志里的令牌>
+  ```
+
+  经 sshd 转进来的连接来自 127.0.0.1、`Host` 是 `localhost:14317`、不带转发头，是真正的本机直连。加上令牌，即使 nginx 配错了也抢不走。
+
+### 10.4 常驻运行
+
+单元模板：`hub/templates/navi-hub.service`。它用专用系统用户 `navi-hub`，数据目录 `/var/lib/navi-hub`（经 `NAVI_DATA_DIR`），设了 `PORT=4317`、`NAVI_LISTEN_HOST=127.0.0.1`、`Restart=always`，日志进 journald，并开了 `ProtectSystem=strict` 等收紧项。
+
+```
+# 安装
+sudo useradd --system --home-dir /var/lib/navi-hub --shell /usr/sbin/nologin navi-hub
+sudo install -d -o navi-hub -g navi-hub -m 0700 /var/lib/navi-hub
+sudo tar -xzf navi-hub-0.4.0-linux-x64.tar.gz -C /opt && sudo ln -sfn /opt/navi-hub-0.4.0 /opt/navi-hub
+sudo cp /opt/navi-hub/templates/navi-hub.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo -u navi-hub NAVI_DATA_DIR=/var/lib/navi-hub /opt/navi-hub/bin/navi hub init --admin 张三 --public-url https://hub.example.com
+sudo systemctl enable --now navi-hub
+# 启停、日志、健康检查
+sudo systemctl restart navi-hub    # stop / start / status 同理
+journalctl -u navi-hub -f
+curl -s http://127.0.0.1:4317/api/hub/health    # {"ok":true,"tunnels":3,...}
+curl -sI https://hub.example.com/               # 经 nginx 的整条链路
+```
+
+### 10.5 日常管理
+
+- **平时**：建账号、停用、解绑本机，都由管理员在自己的浏览器里经域名操作。
+- **兜底**：网页进不去时，用服务器上的命令救回来。这几条命令直接操作数据库文件，口径同 `/auth/recovery-hint` 和 `scripts/navi-admin.mjs`：能碰到数据库文件的人本来就拥有一切，给他一条正门不削弱任何东西。
+
+```
+navi hub invite <名字>          # 给某人发新的邀请链接（他的旧密钥作废）
+navi hub reset-admin            # 给管理员发新的领取链接
+navi hub users                  # 列出账号与状态
+navi hub bindings               # 列出 账号 ↔ 本机指纹 ↔ 上次在线
+navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断开
+```
+
+服务跑着的时候也能直接执行，不用先停服务（和 `navi-admin.mjs` 一样，每次请求都现读库）。
+
+### 10.6 升级与前端产物
+
+- **Linux 上没有自动更新。**
+  - **压缩包安装**：解开新版本，改 `/opt/navi-hub` 软链，然后 `sudo systemctl restart navi-hub`。回滚就是把软链指回去。
+  - **源码检出**（不推荐用于 Hub）：`npm run upgrade` 照常可用。但它依赖 git 和 npm，这和「服务器不装 git」矛盾，所以只适合本来就有 git 的服务器。
+- **各版本前端产物**：
+  - Hub 按需从发布地址下载（5.3）。
+  - 下载不了就离线导入：
+
+    ```
+    scp navi-web-0.4.1.tar.gz 服务器:/tmp/
+    ssh 服务器 'sudo -u navi-hub /opt/navi-hub/bin/navi hub import-web /tmp/navi-web-0.4.1.tar.gz'
+    ```
+
+  - 也可以预先拉取：`navi hub fetch-web 0.4.1`。
+  - 发布包自带最近 5 个版本的产物，升级 Hub 时顺带补齐。
+
+### 10.7 第二期的共享飞书机器人
+
+它是一条长连接，无界面的 Hub 上照样能跑。App Secret 的文件权限见第 7 节。
+
+## 11. GitHub 打包要不要加 Linux 版本
+
+**要加，加的是 Hub。** Linux 桌面版这期不做，没有需求，桌面版只有 mac 和 Windows。
+
+- `release.yml` 新增 `build-linux` job，矩阵为 `ubuntu-24.04`（x64）和 `ubuntu-24.04-arm`（arm64）。
+  - 复用 `desktop/shared/runtime-bundle.mjs` 的「下载 Node 并校验 sha256、复制产物」那一套，但不带 node-pty 和 playwright。
+  - 出 `navi-hub-<版本>-linux-<arch>.tar.gz`，附 `.sha256`。
+  - 在一个干净的容器里做冒烟：解开，`hub init`，启动，`curl` 健康检查。
+- **前端产物包** `navi-web-<版本>.tar.gz` 只打一次，用发布签名密钥签。它随同一个 Release 发出，Hub 按版本来下载。
+- `publish` job（`desktop/shared/release-together.mjs`）把这几个新文件一起放进 Release。Sparkle 和 Windows 的更新通道不受影响。
+- 本机用户没有新东西要装：桌面版和源码检出都只是多了「绑定 Hub」这一项设置。
+
+## 12. 原型
+
+- `hub/proto/hub.mjs`：Hub 本体，包括登录、绑定、隧道接入、`/api` 转发、按版本发页面，以及管理命令。
+- `hub/proto/hub-tunnel.mjs`：隧道注册、心跳、转发和响应头那道闸。
+- `hub/proto/local.mjs`：本机连接器（绑定、拨号、退避、网卡变化、睡眠检测）和一个假的 Navi。
+- `hub/proto/web-store.mjs`、`pack-web.mjs`：前端产物的打包、签名、导入、按指纹发。
+- `hub/proto/ws.mjs`：WebSocket 分帧，以及给 TLS socket 包的那层 Duplex。
+- `hub/proto/identity.mjs`：机器身份、握手签名和绑定签名。
+- `hub/proto/test/`：Linux 容器验证（Dockerfile、夹具、探针、功能检查、驱动）。`last-run.txt` 是最近一次的完整输出。
+
+在本机直接跑的冒烟（不经 nginx）：
+
+```
+cd hub/proto
+node pack-web.mjs --gen-key /tmp/rel.pem /tmp/rel.pub
+HUB_DATA=/tmp/h HUB_PUBLIC_HOST=localhost HUB_PORT=18080 HUB_RELEASE_PUBKEY_FILE=/tmp/rel.pub node hub.mjs serve
+node hub.mjs add-user alice    # 打印密钥；登录后 POST /_hub/bind-code 拿码
+HUB_URL=http://127.0.0.1:18080 HUB_PUBLIC_HOST=localhost LOCAL_DATA=/tmp/l node local.mjs bind <码>
+HUB_URL=http://127.0.0.1:18080 HUB_PUBLIC_HOST=localhost LOCAL_DATA=/tmp/l node local.mjs run
+```
+
+原型是验证用的，**不是正式实现的骨架**，有几处和正式实现不一样：
+
+- Hub 自己的接口在原型里挂在 `/_hub/*`（`/_hub/login`、`/_hub/bind-code`、`/_hub/state`、`/_hub/healthz`），正式实现放进 `/api/hub/*`、并复用 `/api/auth/*`。隧道仍是 `/_hub/tunnel*`，nginx 模板按它写；
+
+- 账号用的是一个 JSON 文件，正式实现复用多人模式的库；
+- 本机侧是假 Navi，正式实现是进程内派发到 Hono；
+- 原型没做路由分类、真人动作凭据和页面 CSP 的 hash。
+
+## 13. 预览的第二期做法（记下来，第一期不做）
+
+- 预览要跑本机 dev server 输出的任意 HTML 和 JS，还要 WebSocket（HMR）。放在 Hub 的主域名下，就违背第 3 节。
+- 做法是用一个**固定的**独立域名 `preview.hub.example.com`（不按人分子域名）。
+  - 路径里带本机已有的预览 token，这个 token 已经按任务、服务和用户授过权（`preview-proxy.ts`）。
+  - Hub 只把这个域名上的请求按 token 归到对应的本机，再经隧道转过去，也走 HTTP/2 的扩展 CONNECT 或单独一条 WebSocket 流。
+  - 这个域名不种 Hub 的登录 cookie，凭 token 访问。
+- 代价：DNS 多一条记录，证书多一个名字。这一步要动一次 nginx 和证书，但只动一次，以后加用户还是不用碰。
+
+## 14. 拆任务（拍板后再派）
+
+提议的拆法，按依赖排序，都建在一个集成分支上：
+
+1. **（与 Hub 无关，可以立刻派）** 修同源 SVG 的 XSS（3.3 第 1 条），顺带查 `/api/open-local` 的 GET 跨站和 `/review` 的转义。
+2. **构建版本身份**：`web/build-manifest.json`、`/api/health` 报版本和指纹、前端编进指纹、本机升级后的「刷新」提示。
+3. **server 装配拆分**：node-pty 改成懒加载；`main.ts` 按 workplace 装配；`NAVI_LISTEN_HOST`。
+4. **Hub 账号层**：`workplace` 字段、模式转换规则（2.4）、`navi hub init`、设置令牌、管理命令、`/api/hub/*`。
+5. **Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入。
+6. **本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段。
+7. **前端**：Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
+8. **发布**：`build-linux` job、`navi-web` 产物包和签名、release-together 带上新文件。
+9. **手机 app**：「连接到 Hub」。
+10. **Windows 本机行为**：系统代理、系统证书、真机实测（9 节单列那一项）。
+
+## 15. 待拍板
+
+1. **2.1**：Hub 用 `instanceMode=multi` + `workplace=local` 存，而不是新加一种 `instanceMode`。
+2. **2.4**：多人实例「库里没有项目才能改成 Hub」；自用实例不能改；第一期不能从 Hub 改回来。
+3. **3.1**：第一期经 Hub 不提供预览，第二期用固定的独立域名。
+4. **5.2**：前端产物用一把单独的发布签名密钥；开发版要 `--allow-unsigned` 由管理员显式导入。
+5. **5.4**：Hub 支持本机版本落后 Hub 最多 10 个版本。
+6. **6.1**：第一期一个账号只绑一台本机。
+7. **6.4**：经 Hub 时终端默认关，其余默认开。
+8. **7**：本机绑定 Hub 后，飞书深链地址默认改成 Hub 的地址（用户自己填过的先问）。
+9. **10.1**：第一期不出 Docker 镜像。
+10. **11**：发布版加 `navi-hub-linux-x64/arm64` 和 `navi-web` 两类文件，不做 Linux 桌面版。
