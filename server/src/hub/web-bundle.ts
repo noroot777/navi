@@ -74,7 +74,8 @@ export function readWebBundle(gz: Buffer): WebBundle {
   } catch {
     throw new WebBundleError("manifest.json 不是合法的 JSON");
   }
-  if (typeof manifest.version !== "string" || !manifest.version || !isWebHash(manifest.webHash)
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)
+    || typeof manifest.version !== "string" || !manifest.version || !isWebHash(manifest.webHash)
     || !manifest.files || typeof manifest.files !== "object" || Array.isArray(manifest.files)) {
     throw new WebBundleError("manifest.json 形状不对：要有 version、webHash、files");
   }

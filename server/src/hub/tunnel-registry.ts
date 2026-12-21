@@ -9,6 +9,9 @@
 // 连接建立之后。所以每次取用都复核（online），每 2 秒整体复核一次（管理命令在另一个进程里解绑时，没人
 // 访问也及时断开），同进程的撤销另有即时通知（bindings.ts onBindingsRevoked）。不靠每条撤销路径记得
 // 顺手关连接。
+//
+// 复核和撤销管的是**所有还没关掉的会话**（live），不只是还接新请求的那一条（byUser）：本机发了 GOAWAY
+// 之后会话不再接新流，已经开着的 SSE 却照样在传，注册表「没了」不等于连接关了。
 import http2, { type ClientHttp2Session } from "node:http2";
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage } from "node:http";
@@ -45,8 +48,10 @@ export type TunnelEntry = TunnelTarget & {
   account: HubTunnelAccount;
   connectedAt: number;
   lastAck: number;
-  /** 最近一次告诉本机的「Hub 上有没有你这份前端」。还没说过是 null。 */
-  webOnHub: boolean | null;
+  /** 「Hub 上有没有你这份前端」的通知进度（syncWebStatus）。 */
+  status: { seq: number; acked: string | null; ackedSeq: number; inflight: string | null };
+  /** 身份问答的先后（refreshIdentity）：发出时取号，只认比已采用的更新的应答。 */
+  identity: { seq: number; applied: number };
 };
 
 export type TunnelRegistryOptions = {
@@ -64,13 +69,16 @@ type Handshake =
 const log = (message: string): void => console.log(`[navi] Hub 隧道：${message}`);
 
 export class TunnelRegistry {
+  /** 每个账号此刻接新请求的那一条。 */
   private readonly byUser = new Map<string, TunnelEntry>();
+  /** 全部还没关掉的会话，含被顶替、发过 GOAWAY 还有流在传的。撤销和复核管的是它。 */
+  private readonly live = new Set<TunnelEntry>();
   private readonly nonces = new Map<string, number>();
   private revalidating = false;
 
   constructor(private readonly options: TunnelRegistryOptions) {
     onBindingsRevoked((fingerprints) => {
-      for (const entry of [...this.byUser.values()]) if (fingerprints.includes(entry.fingerprint)) this.revoke(entry, "解绑或停用");
+      for (const entry of [...this.live]) if (fingerprints.includes(entry.fingerprint)) this.revoke(entry, "解绑或停用");
     });
     setInterval(() => void this.revalidate(), REVALIDATE_MS).unref();
   }
@@ -82,20 +90,23 @@ export class TunnelRegistry {
   /** 这个人此刻能用的隧道。见文件头那条不变量。 */
   async online(userId: string): Promise<TunnelEntry | null> {
     const entry = this.byUser.get(userId);
-    if (!entry) return null;
-    const binding = await activeBindingOf(entry.fingerprint);
-    if (binding?.userId !== userId) {
-      this.revoke(entry, binding ? "这台机器换绑到了别的账号" : "绑定已解除或账号已停用");
-      return null;
-    }
+    if (!entry || !(await this.stillBound(entry))) return null;
     return this.byUser.get(userId) === entry ? entry : null;
+  }
+
+  /** 这条会话那台机器的指纹此刻还绑在这个账号上、账号还启用。不成立就当场断开。 */
+  private async stillBound(entry: TunnelEntry): Promise<boolean> {
+    const binding = await activeBindingOf(entry.fingerprint);
+    if (binding?.userId === entry.userId) return true;
+    this.revoke(entry, binding ? "这台机器换绑到了别的账号" : "绑定已解除或账号已停用");
+    return false;
   }
 
   private async revalidate(): Promise<void> {
     if (this.revalidating) return;
     this.revalidating = true;
     try {
-      for (const userId of [...this.byUser.keys()]) await this.online(userId).catch(() => null);
+      for (const entry of [...this.live]) await this.stillBound(entry).catch(() => false);
     } finally {
       this.revalidating = false;
     }
@@ -213,7 +224,8 @@ export class TunnelRegistry {
       session,
       connectedAt: Date.now(),
       lastAck: Date.now(),
-      webOnHub: null,
+      status: { seq: 0, acked: null, ackedSeq: 0, inflight: null },
+      identity: { seq: 0, applied: 0 },
       // 有人要用这条隧道、而它已经有一阵没回过话：立刻用短超时探一次。本机睡着或换了网时，浏览器那头
       // 不至于对着一条半死的连接干等一整轮心跳（最长 25 秒）才看到「不在线」。
       suspect: () => { if (Date.now() - entry.lastAck > SUSPECT_AFTER_MS) ping(PROBE_TIMEOUT_MS); },
@@ -241,6 +253,7 @@ export class TunnelRegistry {
     };
     const old = this.byUser.get(entry.userId);
     this.byUser.set(entry.userId, entry);
+    this.live.add(entry);
     // 同一个账号新连上来就顶掉旧的：旧的多半是网络切换后半死的那条，留着只会吞请求。
     if (old) old.session.destroy();
     log(`${entry.userName} 连上了（${entry.transport}，版本 ${entry.version}）`);
@@ -249,37 +262,46 @@ export class TunnelRegistry {
     void seen();
     session.once("connect", () => void this.syncWebStatus(entry));
 
-    // 心跳顺带问一次本机此刻是哪份前端：源码检出里重新构建、不重启，握手时报的指纹就过时了（5.5）。
+    // 心跳顺带问一次本机此刻是哪份前端：源码检出里重新构建、不重启，握手时报的指纹就过时了（5.5）。上一次
+    // 状态没通知成功的，也在这里重试。
     const timer = setInterval(() => ping(PING_TIMEOUT_MS, () => {
       void seen();
-      void this.refreshIdentity(entry);
+      if (this.byUser.get(entry.userId) === entry) void this.refreshIdentity(entry).then(() => this.syncWebStatus(entry));
     }), PING_INTERVAL_MS);
-    const down = (why: string): void => {
-      clearInterval(timer);
+    // 不再接新请求：退出 byUser。会话本身要等 close 才退出 live —— 心跳照跑、撤销照管，存量流断不了就靠它们。
+    const retire = (why: string): void => {
       if (this.byUser.get(entry.userId) !== entry) return;
       this.byUser.delete(entry.userId);
       void seen(entry.lastAck);
       log(`${entry.userName} 的隧道断了（${why}）`);
     };
-    session.on("close", () => down("close"));
-    session.on("error", (error: NodeJS.ErrnoException) => down(`error: ${error.code ?? error.message}`));
-    session.on("goaway", () => down("goaway"));
+    session.on("close", () => {
+      clearInterval(timer);
+      this.live.delete(entry);
+      retire("close");
+    });
+    session.on("error", (error: NodeJS.ErrnoException) => retire(`error: ${error.code ?? error.message}`));
+    session.on("goaway", () => retire("goaway：本机不再接新请求"));
     stream.on("error", () => session.destroy());
   }
 
-  /** 问本机此刻的 `{version, webHash}`。本机还没有这条路由（老版本）就沿用握手时报的。 */
+  /**
+   * 问本机此刻的 `{version, webHash}`。本机还没有这条路由（老版本）就沿用握手时报的。心跳和发页面会同时问，
+   * 应答可能乱序到：发出时取号，比已经采用的旧就丢掉，免得重新构建期间一份迟到的旧身份把新的盖回去。
+   */
   async refreshIdentity(entry: TunnelEntry): Promise<void> {
+    const seq = ++entry.identity.seq;
     try {
       const reply = await tunnelExchange(entry, { method: "GET", path: "/api/hub/identity", timeoutMs: 5_000, maxBytes: 64 * 1024 });
       if (reply.status !== 200) return;
       const identity = JSON.parse(reply.body.toString("utf8")) as Partial<HubLocalIdentity>;
-      if (!isHubReportedVersion(identity.version) || !isWebHash(identity.webHash)) return;
+      if (!isHubReportedVersion(identity.version) || !isWebHash(identity.webHash) || seq < entry.identity.applied) return;
+      entry.identity.applied = seq;
       entry.version = identity.version;
       entry.webHash = identity.webHash;
     } catch {
       return;
     }
-    await this.syncWebStatus(entry);
   }
 
   /**
@@ -289,22 +311,38 @@ export class TunnelRegistry {
   async adoptPageHash(entry: TunnelEntry, webHash: string): Promise<void> {
     if (!isWebHash(webHash) || webHash === entry.webHash) return;
     entry.webHash = webHash;
+    // 页面文档是此刻取到的：在它之前发出、还没回来的身份应答都比它旧。
+    entry.identity.applied = ++entry.identity.seq;
     await this.refreshIdentity(entry);
     await this.syncWebStatus(entry);
   }
 
   /**
-   * 「Hub 上有没有你这份前端」变了、或者从没说过，就经隧道告诉本机（5.5）。本机设置页那一行据此改字。
-   * 先记下再发：发失败（本机是老版本没有这条路由、隧道刚好断了）不重试，下一次心跳再比。
+   * 把「Hub 上有没有你这份前端」连同它说的是哪一份（版本、指纹）告诉本机（5.5），本机设置页那一行据此改字。
+   * 去重按**本机确认收到的完整状态**，不按一个布尔值：换了一份前端、有没有却没变（两份 Hub 都有）也要说。
+   * 只有本机回了 2xx 才算说过；失败（超时、500、老版本没有这条路由）不记，心跳时重试。并发发出的几次按
+   * 发出先后记，晚发的已经确认过了，早发的迟到应答不覆盖它。
    */
   async syncWebStatus(entry: TunnelEntry): Promise<void> {
-    const webOnHub = this.options.hasWeb(entry.webHash);
-    if (entry.webOnHub === webOnHub) return;
-    entry.webOnHub = webOnHub;
-    const status: HubWebStatus = { webOnHub, version: entry.version, webHash: entry.webHash, account: entry.account };
-    await tunnelExchange(entry, {
-      method: "POST", path: "/api/hub/status", headers: { "content-type": "application/json" }, body: JSON.stringify(status), timeoutMs: 5_000, maxBytes: 64 * 1024,
-    }).catch(() => null);
+    const status: HubWebStatus = { webOnHub: this.options.hasWeb(entry.webHash), version: entry.version, webHash: entry.webHash, account: entry.account };
+    const key = JSON.stringify([status.webOnHub, status.version, status.webHash]);
+    const progress = entry.status;
+    if (progress.acked === key || progress.inflight === key) return;
+    const seq = ++progress.seq;
+    progress.inflight = key;
+    try {
+      const reply = await tunnelExchange(entry, {
+        method: "POST", path: "/api/hub/status", headers: { "content-type": "application/json" }, body: JSON.stringify(status), timeoutMs: 5_000, maxBytes: 64 * 1024,
+      });
+      if (reply.status >= 200 && reply.status < 300 && seq > progress.ackedSeq) {
+        progress.acked = key;
+        progress.ackedSeq = seq;
+      }
+    } catch {
+      // 心跳时再比。
+    } finally {
+      if (progress.inflight === key) progress.inflight = null;
+    }
   }
 
   /** 产物仓库刚收进一份前端：报着这份指纹的本机都该知道了。 */

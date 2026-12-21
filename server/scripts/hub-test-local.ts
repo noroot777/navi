@@ -2,8 +2,10 @@
 // 连上 Hub，在隧道上当 HTTP/2 服务端，只回测试用得到的几条接口。断了自己重连（不做退避，测试要快）。
 //
 // 环境变量：HUB_URL、LOCAL_SIGN_HOST（经中间层拨号时签 Hub 的公网主机名）、LOCAL_KEY_FILE（ed25519 私钥 PEM）、LOCAL_STATE（JSON：{version, webHash}，每次现读，
-// 改它就是「重新构建、不重启」；可选的 token 字段原样当页面凭据，测 Hub 盖进去时转不转义）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
-// stdout 每行一条 JSON 事件：connected / dial-failed / disconnected / status（Hub 发来的 POST /api/hub/status）。
+// 改它就是「重新构建、不重启」；可选的 token 字段原样当页面凭据，测 Hub 盖进去时转不转义；statusFail 为
+// true 时 POST /api/hub/status 回 500，测 Hub 会不会重试）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
+// stdout 每行一条 JSON 事件：connected / dial-failed / disconnected / status（Hub 发来的 POST /api/hub/status）/
+// status-refused（statusFail 时回了 500 的那几次）。
 import http2, { type Http2ServerRequest, type Http2ServerResponse } from "node:http2";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -14,7 +16,7 @@ const privateKey = createPrivateKey(readFileSync(env.LOCAL_KEY_FILE!, "utf8"));
 const publicKey = createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("base64");
 const name = env.LOCAL_NAME ?? "local";
 const mode = (env.TRANSPORT ?? "auto") as TunnelTransport | "auto";
-const state = (): { version: string; webHash: string; token?: string } => JSON.parse(readFileSync(env.LOCAL_STATE!, "utf8"));
+const state = (): { version: string; webHash: string; token?: string; statusFail?: boolean } => JSON.parse(readFileSync(env.LOCAL_STATE!, "utf8"));
 const emit = (event: Record<string, unknown>): void => { process.stdout.write(`${JSON.stringify({ t: Date.now(), ...event })}\n`); };
 
 let openSse = 0;
@@ -44,7 +46,11 @@ function app(req: Http2ServerRequest, res: Http2ServerResponse): void {
     case "POST /api/hub/status": {
       let text = "";
       req.on("data", (chunk) => { text += chunk; });
-      req.on("end", () => { emit({ ev: "status", body: JSON.parse(text) }); json(200, { ok: true }); });
+      req.on("end", () => {
+        if (state().statusFail) { emit({ ev: "status-refused", body: JSON.parse(text) }); json(500, { error: "故意失败" }); return; }
+        emit({ ev: "status", body: JSON.parse(text) });
+        json(200, { ok: true });
+      });
       return;
     }
     case "POST /api/echo": {
@@ -78,6 +84,16 @@ function app(req: Http2ServerRequest, res: Http2ServerResponse): void {
     case "GET /api/sandboxed-page":
       res.writeHead(200, { "content-type": "text/html", "content-security-policy": "sandbox allow-scripts" });
       res.end("<p>agent 产出的页面</p>");
+      return;
+    case "GET /api/csp-page":
+      // 本机回一份带指定 CSP 的页面：测 Hub 认不认得出真正的 sandbox。
+      res.writeHead(200, { "content-type": "text/html", "content-security-policy": url.searchParams.get("csp") ?? "" });
+      res.end("<script>fetch('/api/auth/state')</script>");
+      return;
+    case "POST /api/goaway":
+      // 本机这一头发 GOAWAY：会话不再接新流，已经开着的 SSE 照样在传。
+      json(200, { ok: true });
+      setImmediate(() => req.stream.session?.goaway());
       return;
     case "GET /api/photo.png":
       res.writeHead(200, { "content-type": "image/png" });

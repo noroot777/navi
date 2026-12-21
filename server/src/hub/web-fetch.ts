@@ -59,18 +59,21 @@ export class OfficialFetcher {
     if (this.inflight.has(version)) return { state: "pending" };
     const failed = this.failed.get(version);
     if (failed && Date.now() - failed.at < RETRY_AFTER_MS) return { state: "failed", error: failed.error, url: failed.url };
-    const base = await this.base();
-    const job = downloadOfficial(this.store, version, base).then(
-      (outcome) => {
+    // 先占住这个版本再 await：取下载地址要读库，两个同时到的请求都在这之前过了上面那句 has，就会各下一遍。
+    const job: Promise<void> = (async () => {
+      let url = "";
+      try {
+        const base = await this.base();
+        url = webBundleUrl(base, version);
+        const outcome = await downloadOfficial(this.store, version, base);
         this.failed.delete(version);
         this.fetched.set(version, outcome.build.webHash);
         console.log(`[navi] Hub 从发布地址取到了 ${version} 的前端（${outcome.build.webHash.slice(0, 12)}）`);
-      },
-      (error) => {
-        this.failed.set(version, { error: (error as Error).message, url: webBundleUrl(base, version), at: Date.now() });
+      } catch (error) {
+        this.failed.set(version, { error: (error as Error).message, url, at: Date.now() });
         console.warn(`[navi] Hub 下载 ${version} 的前端失败：${(error as Error).message}`);
-      },
-    ).finally(() => this.inflight.delete(version));
+      }
+    })().finally(() => { if (this.inflight.get(version) === job) this.inflight.delete(version); });
     this.inflight.set(version, job);
     return { state: "pending" };
   }

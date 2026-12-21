@@ -104,6 +104,9 @@ function sendIndex(store: WebStore, build: StoredBuild, token: string | null): R
   });
 }
 
+/** 这份产物里有没有这个文件。`files` 是 JSON 解出来的普通对象，`files["constructor"]` 这类继承来的成员不算。 */
+const hasFile = (build: StoredBuild | null | undefined, rel: string): build is StoredBuild => !!build && Object.hasOwn(build.files, rel);
+
 function sendFile(c: Context, store: WebStore, build: StoredBuild, rel: string): Response {
   const etag = `"${build.files[rel]}"`;
   const headers: Record<string, string> = { "cache-control": "no-cache", etag, "x-content-type-options": "nosniff" };
@@ -119,16 +122,16 @@ function sendFile(c: Context, store: WebStore, build: StoredBuild, rel: string):
  */
 function sendAsset(c: Context, store: WebStore, webHash: string | null, rel: string): Response {
   const own = store.resolve(webHash);
-  if (own?.files[rel]) return sendFile(c, store, own, rel);
+  if (hasFile(own, rel)) return sendFile(c, store, own, rel);
   const owner = store.resolve(store.assetOwner(rel));
-  if (owner?.files[rel]) return sendFile(c, store, owner, rel);
+  if (hasFile(owner, rel)) return sendFile(c, store, owner, rel);
   return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 }
 
 /** 发某一份前端：真文件发文件，别的 SPA 路径都是 index.html。 */
 function sendBuild(c: Context, store: WebStore, build: StoredBuild, rel: string, token: string | null): Response {
   if (rel.startsWith("assets/")) return sendAsset(c, store, build.webHash, rel);
-  if (rel && rel !== "index.html" && build.files[rel]) return sendFile(c, store, build, rel);
+  if (rel && rel !== "index.html" && hasFile(build, rel)) return sendFile(c, store, build, rel);
   return sendIndex(store, build, token);
 }
 
@@ -222,10 +225,11 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
     entry.suspect();
     if (rel.startsWith("assets/")) return sendAsset(c, deps.store, entry.webHash, rel);
     const current = deps.store.resolve(entry.webHash);
-    if (current && rel && rel !== "index.html" && current.files[rel]) return sendFile(c, deps.store, current, rel);
+    if (rel && rel !== "index.html" && hasFile(current, rel)) return sendFile(c, deps.store, current, rel);
     const doc = await borrowDocument(entry);
     if (doc.webHash) await deps.registry.adoptPageHash(entry, doc.webHash);
-    const build = deps.store.resolve(entry.webHash);
+    // 凭据是跟着这份文档来的，页面就发这份文档说的那一份；等身份问答的工夫里 entry 可能又被别的请求改过。
+    const build = deps.store.resolve(doc.webHash ?? entry.webHash);
     if (build) return sendIndex(deps.store, build, doc.token);
     return missingPage(deps, entry, me.admin);
   });

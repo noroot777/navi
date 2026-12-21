@@ -10,6 +10,11 @@
 //   · 往已发布的产物里**追加**来源记录（claims/），每条一个文件，先写临时文件再 rename，只增不改。
 // 没有任何「先看一眼、再删」的步骤，并发导入删不掉别人刚发布成功的产物；不带 meta.json 的残留目录也不删，
 // 它挡着的名字顺延（publish）。唯一的删除是 prune：自己构建、不在最近 5 份里、30 天没有浏览器请求过的。
+//
+// rename 只让「搬走」这一下原子，不让「它仍然该删」原子：清理看完一眼、动手之前，另一个进程可能刚给它
+// 追加了官方来源，或者刚有浏览器请求过它。所以四种写 —— 发布、追加来源、记使用时间、清理 —— 都在同一把
+// 跨进程短锁里做（exclusive，resource-claim.ts 那把），各自的判据在锁里重读一遍再动手。锁只持有几毫秒：
+// 解包写临时目录、删回收站这些重活都在锁外。
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +22,7 @@ import type { HubWebBuildView, HubWebClaim, HubWebSource } from "@navi/shared/hu
 import { sha256Hex } from "@navi/shared/web-build";
 import type { WebBuildManifest } from "@navi/shared/web-identity";
 import { DATA_DIR } from "../paths.js";
+import { canonicalResourceKey, ResourceClaimError, withResourceClaim } from "../resource-claim.js";
 import { readWebBundle, verifyWebBundle, WebBundleError } from "./web-bundle.js";
 
 /** 产物仓库在数据目录下。服务和 `navi hub import-web` 等命令读写的是同一个。 */
@@ -61,12 +67,25 @@ export class WebStore {
   private readonly usageWritten = new Map<string, number>();
   private readonly listeners = new Set<() => void>();
 
+  private readonly lockKey: string;
+
   constructor(readonly dir: string) {
     this.buildsDir = join(dir, "builds");
     this.usageDir = join(dir, "usage");
     mkdirSync(this.buildsDir, { recursive: true });
     mkdirSync(this.usageDir, { recursive: true });
+    this.lockKey = canonicalResourceKey(this.buildsDir);
     this.reindex();
+  }
+
+  /** 仓库写操作的跨进程互斥（见文件头）。不可重入：里面别再调 exclusive。 */
+  private exclusive<T>(note: string, body: () => T): T {
+    try {
+      return withResourceClaim([this.lockKey], `Hub 产物仓库：${note}`, body);
+    } catch (error) {
+      if (error instanceof ResourceClaimError) throw new WebStoreError(error.message);
+      throw error;
+    }
   }
 
   /** 这个进程里有一份新产物发布了（或者追加了来源）。隧道那一层据此告诉本机「Hub 上有你这份前端了」。 */
@@ -190,10 +209,16 @@ export class WebStore {
     this.usageWritten.set(webHash, Date.now());
     const file = join(this.usageDir, webHash);
     try {
-      if (!existsSync(file)) writeFileSync(file, "");
-      const at = new Date();
-      utimesSync(file, at, at);
+      this.exclusive("记使用时间", () => {
+        // 锁里再看一眼：已经被清掉的就不留一个孤零零的使用记录。
+        this.reindex();
+        if (!this.builds.has(webHash)) return;
+        if (!existsSync(file)) writeFileSync(file, "");
+        const at = new Date();
+        utimesSync(file, at, at);
+      });
     } catch (error) {
+      this.usageWritten.delete(webHash);
       console.warn("[navi] 记产物使用时间失败:", (error as Error).message);
     }
   }
@@ -234,14 +259,11 @@ export class WebStore {
 
   private publish(manifest: WebBuildManifest, files: Map<string, Buffer>, claim: HubWebClaim): ImportOutcome {
     const webHash = manifest.webHash;
-    this.fresh();
     // 同一份内容已经在了：不动它，只把这一次核实到的来源追加上去（比如先当开发版导入、后来验签确认是官方
-    // 某一版），否则「这一版的官方内容在不在」永远看不出来（5.3 会一直停在「正在准备」）。
-    const existing = this.builds.get(webHash);
-    if (existing) {
-      this.addClaim(existing, claim);
-      return { build: this.builds.get(webHash)!, claim, already: true };
-    }
+    // 某一版），否则「这一版的官方内容在不在」永远看不出来（5.3 会一直停在「正在准备」）。「在不在」和追加
+    // 在同一把锁里，清理插不进中间。
+    const appended = this.exclusive("追加来源", () => this.appendIfPresent(webHash, claim));
+    if (appended) return appended;
     const stage = join(this.dir, `.import-${uniq()}`);
     try {
       let bytes = 0;
@@ -253,34 +275,38 @@ export class WebStore {
       }
       const meta: Meta = { version: manifest.version, webHash, files: manifest.files, bytes, claim };
       writeFileSync(join(stage, "meta.json"), JSON.stringify(meta));
-      // 依次试 builds/<hash>、<hash>~1 … <hash>~8。占着的要么是别人刚发布的完整产物（rename 顶不掉非空目录，
-      // 只会失败；那就是成功，追加来源即可），要么是不带 meta.json 的残留目录 —— 残留不删也不挪（删除前的
-      // 那一眼和删除之间，别人可能已经发布），顺延到下一个名字。名字是固定的一串，并发导入落在同一个名字上
-      // 只有一个真发布。读的一方按 meta 认，不在乎落在哪个名字。
-      for (const name of [webHash, ...Array.from({ length: 8 }, (_, i) => `${webHash}~${i + 1}`)]) {
-        try {
-          renameSync(stage, join(this.buildsDir, name));
-          this.bump();
-          return { build: this.builds.get(webHash)!, claim, already: false };
-        } catch (error) {
-          if (!BUSY.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
-          if (existsSync(join(this.buildsDir, name, "meta.json"))) {
-            this.reindex();
-            const raced = this.builds.get(webHash);
-            if (raced) {
-              this.addClaim(raced, claim);
-              return { build: this.builds.get(webHash)!, claim, already: true };
-            }
+      // 依次试 builds/<hash>、<hash>~1 … <hash>~8。备齐的工夫里别人可能已经发布了同一份，锁里先看一眼，在就
+      // 只追加来源。占着名字的要么是别人的完整产物（rename 顶不掉非空目录，只会失败），要么是不带 meta.json
+      // 的残留目录 —— 残留不删也不挪，顺延到下一个名字。读的一方按 meta 认，不在乎落在哪个名字。
+      return this.exclusive("发布", () => {
+        const raced = this.appendIfPresent(webHash, claim);
+        if (raced) return raced;
+        for (const name of [webHash, ...Array.from({ length: 8 }, (_, i) => `${webHash}~${i + 1}`)]) {
+          try {
+            renameSync(stage, join(this.buildsDir, name));
+            this.bump();
+            return { build: this.builds.get(webHash)!, claim, already: false };
+          } catch (error) {
+            if (!BUSY.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
           }
         }
-      }
-      throw new WebStoreError(`发布 ${webHash.slice(0, 12)} 失败：目标位置一直被占着`);
+        throw new WebStoreError(`发布 ${webHash.slice(0, 12)} 失败：目标位置一直被占着`);
+      });
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }
   }
 
-  /** 往一份已发布的产物追加一条来源记录。只增不改：同样的一条已经有了就什么也不做。 */
+  /** 锁里调：重扫一遍，这份内容已发布就追加来源并回结果，没有回 null。 */
+  private appendIfPresent(webHash: string, claim: HubWebClaim): ImportOutcome | null {
+    this.reindex();
+    const existing = this.builds.get(webHash);
+    if (!existing) return null;
+    this.addClaim(existing, claim);
+    return { build: this.builds.get(webHash)!, claim, already: true };
+  }
+
+  /** 往一份已发布的产物追加一条来源记录。只增不改：同样的一条已经有了就什么也不做。锁里调。 */
   private addClaim(build: StoredBuild, claim: HubWebClaim): void {
     const same = (c: HubWebClaim) => c.version === claim.version && c.signed === claim.signed && c.source === claim.source && c.by === claim.by;
     if (build.claims.some(same)) return;
@@ -301,26 +327,32 @@ export class WebStore {
    * 先把目录整个挪出 builds/（读的一方要么看得见完整的一份，要么看不见），再删。回清掉了哪几份。
    */
   prune(now = Date.now()): string[] {
-    this.fresh();
-    const unofficial = [...this.builds.values()].filter((build) => !build.signed && !build.bundled)
-      .sort((a, b) => b.importedAt.localeCompare(a.importedAt));
-    const removed: string[] = [];
-    for (const build of unofficial.slice(KEEP_RECENT_UNOFFICIAL)) {
-      const lastUsed = Date.parse(this.lastUsedAt(build.webHash) ?? build.importedAt);
-      if (now - lastUsed < UNUSED_DAYS * 86_400_000) continue;
-      for (const name of build.dirs) {
-        const trash = join(this.dir, `.trash-${uniq()}`);
-        try {
-          renameSync(join(this.buildsDir, name), trash);
-          rmSync(trash, { recursive: true, force: true });
-        } catch (error) {
-          console.warn(`[navi] 清理产物 ${name} 失败:`, (error as Error).message);
+    const trash: string[] = [];
+    const removed = this.exclusive("清理", () => {
+      // 判据（有没有官方来源、最近有没有被请求）在锁里现读，不用锁外早先扫到的。
+      this.reindex();
+      const unofficial = [...this.builds.values()].filter((build) => !build.signed && !build.bundled)
+        .sort((a, b) => b.importedAt.localeCompare(a.importedAt));
+      const gone: string[] = [];
+      for (const build of unofficial.slice(KEEP_RECENT_UNOFFICIAL)) {
+        const lastUsed = Date.parse(this.lastUsedAt(build.webHash) ?? build.importedAt);
+        if (now - lastUsed < UNUSED_DAYS * 86_400_000) continue;
+        for (const name of build.dirs) {
+          const target = join(this.dir, `.trash-${uniq()}`);
+          try {
+            renameSync(join(this.buildsDir, name), target);
+            trash.push(target);
+          } catch (error) {
+            console.warn(`[navi] 清理产物 ${name} 失败:`, (error as Error).message);
+          }
         }
+        rmSync(join(this.usageDir, build.webHash), { force: true });
+        gone.push(build.webHash);
       }
-      rmSync(join(this.usageDir, build.webHash), { force: true });
-      removed.push(build.webHash);
-    }
-    if (removed.length) this.bump();
+      if (gone.length) this.bump();
+      return gone;
+    });
+    for (const target of trash) rmSync(target, { recursive: true, force: true });
     return removed;
   }
 }

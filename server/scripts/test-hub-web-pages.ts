@@ -9,6 +9,8 @@
 //   · 本机升级（不重启、只换前端）：Hub 从发布地址下载，先「正在准备」后发新版，只下载一次，旧版本的资源照样发；
 //   · 下载失败：如实说，给出离线导入的命令；`navi hub fetch-web --from` 补上之后，服务不重启就发；
 //   · 自编译却沿用官方版本号：判出内容不一样；命令行（另一个进程）导入后，心跳把「Hub 上有了」告诉本机；
+//   · 状态通知按本机收下的完整状态记：换了一份、「有没有」没变也要说，本机回 500 就心跳重试；
+//   · `/constructor` 这类对象继承来的名字不当成产物里的文件；
 //   · `navi hub list-web`、`navi hub set web-download-base`、`/api/hub/settings`。
 //
 // 跑法：npm -w server run test:hub-web-pages
@@ -54,6 +56,8 @@ try {
   const admin = bearer(hub.adminKey);
   const member = bearer(hub.memberKey);
   const storeBuilds = () => readdirSync(join(data, "hub-web", "builds")).filter((name) => !name.startsWith("."));
+  // 检出里构建过前端（web/dist）的话，Hub 启动时已经收进了它自带的那一份：之后的计数都以此为基线。
+  const seeded = storeBuilds().length;
 
   const v040 = fixture("v040", "0.4.0");
   const v041 = fixture("v041", "0.4.1");
@@ -79,7 +83,7 @@ try {
     tampered[tampered.length - 20] ^= 0xff;
     const bad = navi(data, ["hub", "import-web", writeBundle("tampered", tampered)]);
     assert.equal(bad.status, 1, `被改过的包被拒：${bad.out}`);
-    assert.equal(storeBuilds().length, 1, "被拒的包一个都没落进仓库");
+    assert.equal(storeBuilds().length, seeded + 1, `被拒的包一个都没落进仓库：${storeBuilds()}`);
     assert.equal(navi(data, ["hub", "import-web"]).status, 2, "不给文件是用法错");
   }
 
@@ -113,6 +117,10 @@ try {
     assert.ok(!page.text.includes("LOCAL_CODE_RAN"), "本机文档里的脚本一个字都不到浏览器");
     const again = await http(port, "GET", "/projects/x/tasks/y", { headers: admin });
     assert.match(again.text, /<title>Navi 0\.4\.0<\/title>/, "SPA 路径也是 index.html");
+    for (const path of ["/constructor", "/toString", "/__proto__"]) {
+      const odd = await http(port, "GET", path, { headers: admin });
+      assert.match(odd.text, /<title>Navi 0\.4\.0<\/title>/, `${path} 不是产物里的文件（只是对象继承来的名字），照 SPA 路径发 index.html`);
+    }
     const tokens = [page, again].map((r) => /navi-human-action-token" content="([^"]+)"/.exec(r.text)![1]);
     assert.notEqual(tokens[0], tokens[1], "每次一份凭据");
 
@@ -147,7 +155,7 @@ try {
     const refused = await http(port, "POST", "/api/hub/web-builds", { headers: member, body: dev.unsigned });
     assert.equal(refused.status, 403, "成员传不上去");
     assert.match(refused.json().error, /只有 Hub 管理员/);
-    assert.equal(storeBuilds().length, 1, "被拒的上传一个字节都没落盘");
+    assert.equal(storeBuilds().length, seeded + 1, "被拒的上传一个字节都没落盘");
 
     const uploaded = await http(port, "POST", "/api/hub/web-builds", { headers: { ...admin, "content-type": "application/gzip" }, body: dev.unsigned });
     assert.equal(uploaded.status, 200, uploaded.text);
@@ -232,6 +240,20 @@ try {
     assert.match((await http(port, "GET", "/", { headers: admin })).text, /<title>Navi custom-041<\/title>/);
   }
 
+  // ── 状态通知：换了一份、「有没有」没变也要说；本机没收下就心跳重试 ──────────────────────────
+  {
+    // 自编译 0.4.1 → 官方 0.4.0：两份 Hub 都有（有 → 有）。本机先回 500 拒收，恢复后要等到重发。
+    const mark = localA.events.length;
+    const fresh = (e: any) => localA.events.indexOf(e) >= mark;
+    localA.setState({ version: "0.4.0", webHash: v040.manifest.webHash, statusFail: true });
+    await localA.waitFor((e) => fresh(e) && e.ev === "status-refused" && e.body.webHash === v040.manifest.webHash && e.body.webOnHub === true,
+      25_000, "换了一份、「有没有」没变，照样告诉本机");
+    localA.setState({ version: "0.4.0", webHash: v040.manifest.webHash });
+    const retried = await localA.waitFor((e) => fresh(e) && e.ev === "status" && e.body.webHash === v040.manifest.webHash, 25_000, "本机拒收之后，心跳重试到它收下");
+    assert.equal(retried.body.version, "0.4.0");
+    assert.equal(retried.body.webOnHub, true);
+  }
+
   // ── 列表、设置命令 ──────────────────────────────────────────────────────────────
   {
     const listed = navi(data, ["hub", "list-web"]);
@@ -241,7 +263,7 @@ try {
     assert.match(listed.out, /本机设置上传 · 张三/);
     assert.match(listed.out, /发布地址下载/);
     const builds = (await http(port, "GET", "/api/hub/web-builds", { headers: admin })).json();
-    assert.equal(builds.length, 5, `五份：0.4.0、开发版、0.4.1、0.4.2、自编译 0.4.1（${builds.map((b: any) => b.version)}）`);
+    assert.equal(builds.length, seeded + 5, `除了 Hub 自带的，五份：0.4.0、开发版、0.4.1、0.4.2、自编译 0.4.1（${builds.map((b: any) => b.version)}）`);
     assert.equal((await http(port, "GET", "/api/hub/web-builds", { headers: member })).status, 403);
     const reset = navi(data, ["hub", "set", "web-download-base", "default"]);
     assert.equal(reset.status, 0, reset.out);

@@ -8,6 +8,7 @@
 //   · 分流：经 Hub 不提供的接口回清楚的报错，不转；Hub 自己的接口路由没认领的也不转；
 //   · 退路：非升级请求打隧道地址回 426；只放行 WebSocket 的中间层下自动退到 WebSocket，上传和 SSE 照常；
 //   · 撤销：网页上解绑、命令行解绑（另一个进程）、停用账号、换绑到别的账号，已连着的隧道当场失效，再拨被拒；
+//     本机发过 GOAWAY、不再接新请求、却还有 SSE 在传的会话，解绑时一样断；本机给的 CSP 只有真正的 sandbox 才算数；
 //   · 离线：/api 回 503 + hubOffline + 上次在线；页面是 Hub 自己的「你的 Navi 不在线」；本机冻住（睡眠）后，
 //     有人在用时 10 秒内标出离线；auth/state 的 hub 段。
 //
@@ -169,6 +170,21 @@ try {
     const page = await http(port, "GET", "/api/sandboxed-page", { headers: admin });
     assert.equal(page.headers["content-disposition"], undefined, "本机自己 sandbox 过的页面原样内联");
     assert.equal(page.headers["content-security-policy"], "sandbox allow-scripts");
+    // 「像有 sandbox」不算：浏览器不认的指令名、当成别的指令的参数、带 allow-same-origin（任何一份策略里）都套 Hub 自己的。
+    const withCsp = (csp: string) => http(port, "GET", `/api/csp-page?csp=${encodeURIComponent(csp)}`, { headers: admin });
+    for (const csp of [
+      "sandbox-foo; default-src 'self' 'unsafe-inline'", "sandbox.x allow-scripts", "script-src 'none' sandbox", "",
+      "sandbox allow-scripts allow-same-origin", "sandbox allow-scripts, default-src *; sandbox ALLOW-SAME-ORIGIN",
+    ]) {
+      const reply = await withCsp(csp);
+      assert.match(String(reply.headers["content-security-policy"]), /^sandbox; default-src 'none'/, `CSP「${csp}」关不进不透明源：套 Hub 自己的`);
+      assert.match(String(reply.headers["content-disposition"]), /^attachment/, `CSP「${csp}」：HTML 只能下载`);
+    }
+    for (const csp of ["SANDBOX allow-scripts", "default-src 'none'; sandbox allow-scripts allow-forms", "default-src *, sandbox allow-scripts"]) {
+      const reply = await withCsp(csp);
+      assert.equal(reply.headers["content-security-policy"], csp, `CSP「${csp}」确实关进了不透明源：原样放行`);
+      assert.equal(reply.headers["content-disposition"], undefined);
+    }
     const png = await http(port, "GET", "/api/photo.png", { headers: admin });
     assert.equal(png.headers["content-disposition"], undefined, "位图内联");
     assert.match(String(png.headers["content-security-policy"]), /^sandbox/);
@@ -219,14 +235,25 @@ try {
     proxy.close();
   }
 
-  // ── 撤销：网页上解绑 → 当场失效、再拨被拒 ──────────────────────────────────────
+  // ── 撤销：网页上解绑 → 当场失效、再拨被拒；本机发过 GOAWAY、还有 SSE 在传的会话也一样 ──────────
   {
+    const ticks: number[] = [];
+    const stopSse = sse(port, "/api/events?every=200", admin, (data) => ticks.push(data.n));
+    await until("SSE 开始到达", 5_000, async () => ticks.length >= 2);
+    assert.equal((await http(port, "POST", "/api/goaway", { headers: admin })).status, 200);
+    await until("GOAWAY 之后 Hub 不再往这条会话上派新请求", 5_000, async () => (await http(port, "GET", "/api/health", { headers: admin })).status === 503);
+    const draining = ticks.length;
+    await until("存量的 SSE 照样在传", 5_000, async () => ticks.length >= draining + 3);
     const unbindAt = Date.now();
     assert.equal((await http(port, "DELETE", `/api/hub/bindings/${fingerprintA}`, { headers: admin })).status, 200);
     const gone = await http(port, "GET", "/api/health", { headers: admin });
     assert.equal(gone.status, 503, `网页上解绑后当场读不到本机（${Date.now() - unbindAt}ms）`);
     assert.equal(gone.json().bound, false);
     assert.equal((await http(port, "POST", "/api/echo", { headers: admin, body: "x" })).status, 503, "也写不进去");
+    const atUnbind = ticks.length;
+    await sleep(1_500);
+    assert.ok(ticks.length <= atUnbind + 1, `解绑后 GOAWAY 过的会话上的 SSE 也停了（解绑后又到了 ${ticks.length - atUnbind} 条）`);
+    stopSse();
     await localA.waitFor((e) => e.ev === "dial-failed" && e.refused && e.t > unbindAt, 10_000, "解绑后再拨被拒（401）");
     // 重新绑上：本机自己连回来。
     await bind(hub, hub.adminKey, machineA);

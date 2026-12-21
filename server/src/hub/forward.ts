@@ -57,8 +57,33 @@ const INLINE_SAFE = [
 export const FORWARDED_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'";
 
 /**
- * 回程那道闸。唯一的例外：本机自己已经给了 `sandbox`、且没有 `allow-same-origin` 的文档原样放行 ——
- * agent 产出的 HTML 页（`/api/tasks/:id/page/:token/*`）本来就设计成在不透明源里跑。
+ * 本机给的 CSP 能不能确定把文档关进不透明源。照浏览器解析 CSP 的语法逐条认（CSP3 §2.2）：一个头里逗号分开
+ * 的是几份各自生效的策略，策略里分号分开的是指令，指令名是第一个空白之前那一段、不分大小写，同一份策略里
+ * 同名指令只认第一条。要至少有一条名字**恰好**是 `sandbox` 的指令，而且哪一份策略的 sandbox 都不带
+ * `allow-same-origin`。`sandbox-foo`、`sandbox.x` 这类浏览器不认的指令不算 —— 拿「文字里像有 sandbox」去推断
+ * 浏览器已经隔离，会把本机的页面以 Hub 的源放出来。认不准就不算，由闸套上 Hub 自己的策略。
+ */
+export function opaqueBySandbox(csp: string): boolean {
+  let sandboxed = false;
+  for (const policy of csp.split(",")) {
+    const seen = new Set<string>();
+    for (const directive of policy.split(";")) {
+      // 只去 ASCII 空白，和浏览器一致：`\u00a0sandbox` 浏览器不认，这里也不能认。
+      const [name, ...tokens] = directive.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "").split(/[\t\n\f\r ]+/);
+      const key = (name ?? "").toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (key !== "sandbox") continue;
+      if (tokens.some((token) => token.toLowerCase() === "allow-same-origin")) return false;
+      sandboxed = true;
+    }
+  }
+  return sandboxed;
+}
+
+/**
+ * 回程那道闸。唯一的例外：本机自己已经给了有效的 `sandbox`、且没有 `allow-same-origin` 的文档原样放行
+ * （opaqueBySandbox）—— agent 产出的 HTML 页（`/api/tasks/:id/page/:token/*`）本来就设计成在不透明源里跑。
  * `x-navi-web-hash` 原样放行：页面靠它知道本机换了版（5.1 第 4 条）。
  */
 export function guardResponseHeaders(raw: IncomingHttpHeaders): Headers {
@@ -68,9 +93,7 @@ export function guardResponseHeaders(raw: IncomingHttpHeaders): Headers {
     for (const one of Array.isArray(value) ? value : [value]) out.append(key, String(one));
   }
   out.set("x-content-type-options", "nosniff");
-  const localCsp = out.get("content-security-policy") ?? "";
-  const sandboxed = /(^|;|,)\s*sandbox\b/i.test(localCsp) && !/allow-same-origin/i.test(localCsp);
-  if (sandboxed) return out;
+  if (opaqueBySandbox(out.get("content-security-policy") ?? "")) return out;
   out.set("content-security-policy", FORWARDED_CSP);
   const type = (out.get("content-type") ?? "").toLowerCase();
   if (!INLINE_SAFE.some((re) => re.test(type))) {

@@ -1,19 +1,22 @@
 // Hub 的前端产物仓库（docs/hub.md 5.2、5.3、5.5；hub/web-store.ts、web-bundle.ts、tar.ts、web-fetch.ts），原型
 // hub/proto/test/store-check.mjs 改成针对正式实现，外加包格式本身：
 //
-//   · 包：打包 → 解包往返（含 pax 长路径）；签名验不过、没签名、被改过、多文件、越界路径、链接成员一律拒；
+//   · 包：打包 → 解包往返（含 pax 长路径）；签名验不过、没签名、被改过、多文件、越界路径、链接成员、
+//     manifest 不是对象（null、数组）一律拒，报的是坏包而不是内部错误；
 //   · 并发导入：8 个进程同时导入、仓库里摆着残留目录，另一个进程一直读，发布后一次也没读不到，残留原样留着；
 //   · 来源合并：同内容先当开发版、后以签名包导入，官方身份认得出来，另一个进程重扫后也认得出；
 //   · 下载：自编译却沿用官方版本号，下载一次后判 mismatch、不再反复下载；下载失败一分钟内不重试；发布地址上
 //     版本号对不上按失败算；
-//   · 清理：只清自编译、不在最近 5 份里、30 天没被请求过的，官方和随 Hub 安装的不清；
+//   · 下载：同一版本首次被同时要好几次，只下一次；
+//   · 清理：只清自编译、不在最近 5 份里、30 天没被请求过的，官方和随 Hub 安装的不清；清理和另一个进程的导入
+//     （追加官方来源）都要先拿仓库锁，交叠时不论谁先拿到，导入成功的那一份都还在、而且是官方的；
 //   · 随 Hub 安装的前端：构建身份对得上才收，对不上（正在重新构建）不收。
 //
 // 跑法：npm -w server run test:hub-web-store
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -25,11 +28,24 @@ import { webBuildManifest } from "@navi/shared/web-build";
 import { packTarGz, unpackTarGz } from "../src/hub/tar.js";
 import { packWebBundle } from "../src/hub/web-bundle.js";
 import { OfficialFetcher } from "../src/hub/web-fetch.js";
-import { WebStore } from "../src/hub/web-store.js";
+import { WebStore, WebStoreError } from "../src/hub/web-store.js";
+import { canonicalResourceKey, claimFileFor } from "../src/resource-claim.js";
 import { seedBundledWeb } from "../src/hub/bundled-web.js";
 
 const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm")).href;
 const storeModule = pathToFileURL(fileURLToPath(new URL("../src/hub/web-store.ts", import.meta.url))).href;
+const claimModule = pathToFileURL(fileURLToPath(new URL("../src/resource-claim.ts", import.meta.url))).href;
+
+/** 起一个跑一段 ESM 代码的子进程（tsx 装着，能直接 import 源码）。 */
+const node = (code: string) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+  const child = spawn(process.execPath, ["--import", tsx, "--input-type=module", "-e", code], {
+    stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NAVI_DATA_DIR: join(root, "race-data") },
+  });
+  let out = "", err = "";
+  child.stdout.on("data", (d) => { out += d; });
+  child.stderr.on("data", (d) => { err += d; });
+  child.on("exit", (exit) => resolve({ code: exit, out: out.trim(), err: err.trim() }));
+});
 const root = mkdtempSync(join(tmpdir(), "navi-hub-store-"));
 const release = generateKeyPairSync("ed25519");
 const releasePublicKey = release.publicKey.export({ type: "spki", format: "der" }).toString("base64");
@@ -86,6 +102,10 @@ try {
     })();
     assert.throws(() => unpackTarGz(linkTar), /不收的成员/, "链接成员一律拒");
     assert.throws(() => store.importBundle(Buffer.from("not a tarball"), imports(true)), /解压失败/);
+    for (const json of ["null", "[]", "\"x\""]) {
+      assert.throws(() => store.importBundle(packTarGz([{ path: "manifest.json", data: Buffer.from(json) }]), imports(true)),
+        (error: unknown) => error instanceof WebStoreError && /形状不对/.test(error.message), `manifest 是 ${json}：报坏包，不是内部错误`);
+    }
     const imported = store.importBundle(good.gz, imports(false));
     assert.equal(imported.already, false);
     assert.equal(imported.build.signed, true);
@@ -103,15 +123,6 @@ try {
     const bundleFile = join(root, "race.tar.gz");
     const stopFile = join(root, "race.stop");
     writeFileSync(bundleFile, b.gz);
-    const node = (code: string) => new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-      const child = spawn(process.execPath, ["--import", tsx, "--input-type=module", "-e", code], {
-        stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, NAVI_DATA_DIR: join(root, "race-data") },
-      });
-      let out = "", err = "";
-      child.stdout.on("data", (d) => { out += d; });
-      child.stderr.on("data", (d) => { err += d; });
-      child.on("exit", (exit) => resolve({ code: exit, out: out.trim(), err: err.trim() }));
-    });
     const watcher = node(`
       import { WebStore } from ${JSON.stringify(storeModule)};
       import { existsSync, readFileSync } from "node:fs";
@@ -176,11 +187,13 @@ try {
     const e = bundle("official-e", "0.4.2", { signed: true });
     const custom = bundle("custom-e", "0.4.2");
     const wrong = bundle("wrong-version", "0.4.9", { signed: true });
+    const e5 = bundle("official-e5", "0.4.5", { signed: true });
     const hits: string[] = [];
     const server = createServer((req, res) => {
       hits.push(req.url!);
       if (req.url === "/v0.4.2/navi-web-0.4.2.tar.gz") { res.writeHead(200); res.end(e.gz); return; }
       if (req.url === "/v0.4.3/navi-web-0.4.3.tar.gz") { res.writeHead(200); res.end(wrong.gz); return; }
+      if (req.url === "/v0.4.5/navi-web-0.4.5.tar.gz") { res.writeHead(200); res.end(e5.gz); return; }
       res.writeHead(404); res.end();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -215,6 +228,15 @@ try {
     assert.equal(hits.length, before);
     const mislabeled = await waitState("0.4.3");
     assert.match((mislabeled as { error: string })?.error ?? "", /0\.4\.3 的包里写的是 0\.4\.9/, "发布地址上放错了包，按下载失败算");
+
+    // 取下载地址要等一下（真服务里是读库）：同时到的几次都要算进同一次下载。
+    const slow = new OfficialFetcher(store, async () => { await new Promise((resolve) => setTimeout(resolve, 30)); return base; });
+    const want = { version: "0.4.5", webHash: e5.webHash };
+    const first = await Promise.all(Array.from({ length: 5 }, () => slow.ensure(want)));
+    assert.ok(first.every((state) => state?.state === "pending"), `都在准备：${JSON.stringify(first)}`);
+    for (let i = 0; i < 40 && (await slow.ensure(want)) !== null; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(store.officialBuildOf("0.4.5")?.webHash, e5.webHash);
+    assert.equal(hits.filter((h) => h.includes("0.4.5")).length, 1, "同一版本首次被同时要了 5 次，只下载了一次");
     server.close();
   }
 
@@ -240,6 +262,60 @@ try {
     assert.deepEqual(store.prune(later), [], "再跑一遍没有可清的");
   }
 
+  // ── 清理与另一个进程的导入交叠 ────────────────────────────────────────────────────
+  {
+    const dir = join(root, "prune-race-store");
+    const store = new WebStore(dir);
+    // 目标 T：最旧的那份自编译，后面压着 5 份更新的 —— 不被请求就该清。另一个进程要给它追加官方来源。
+    const target = bundle("prune-race-target", "0.7.1", { signed: true });
+    store.importBundle(packWebBundle({ dist: target.dir, manifest: target.manifest }), imports(true));
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      store.importBundle(bundle(`prune-race-newer-${i}`, `dev+r${i}`).gz, imports(true));
+    }
+    const signedFile = join(root, "prune-race-target.tar.gz");
+    writeFileSync(signedFile, target.gz);
+    const release = join(root, "prune-race.release");
+    const later = Date.now() + 40 * 86_400_000;
+    // 一个进程占着仓库锁，等放行；清理和导入两个进程各自开跑，都得等它放开才动手。
+    const holder = node(`
+      import { withResourceClaim } from ${JSON.stringify(claimModule)};
+      import { existsSync } from "node:fs";
+      withResourceClaim([${JSON.stringify(canonicalResourceKey(join(dir, "builds")))}], "测试占锁", () => {
+        console.log("held");
+        const t0 = Date.now();
+        while (!existsSync(${JSON.stringify(release)}) && Date.now() - t0 < 20_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      });
+    `);
+    const started = (code: string) => node(`
+      import { WebStore } from ${JSON.stringify(storeModule)};
+      import { readFileSync } from "node:fs";
+      const s = new WebStore(${JSON.stringify(dir)});
+      console.error("started");
+      ${code}
+      console.log(JSON.stringify({ result, done: Date.now() }));
+    `);
+    const lockFile = claimFileFor(canonicalResourceKey(join(dir, "builds")));
+    for (let i = 0; i < 300 && !existsSync(lockFile); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.ok(existsSync(lockFile), "占锁的进程拿到了锁");
+    const pruner = started(`const result = s.prune(${later});`);
+    const importer = started(`const m = s.importBundle(readFileSync(${JSON.stringify(signedFile)}), { allowUnsigned: false, releasePublicKey: ${JSON.stringify(releasePublicKey)}, source: "cli", by: "racer" }); const result = m.build.signed;`);
+    await new Promise((resolve) => setTimeout(resolve, 1_800));
+    const releasedAt = Date.now();
+    writeFileSync(release, "");
+    const [held, pruned, imported] = await Promise.all([holder, pruner, importer]);
+    assert.equal(held.code, 0, held.err);
+    assert.equal(pruned.code, 0, `清理进程：${pruned.err}`);
+    assert.equal(imported.code, 0, `导入进程：${imported.err}`);
+    const prunedOut = JSON.parse(pruned.out);
+    const importedOut = JSON.parse(imported.out);
+    assert.ok(prunedOut.done >= releasedAt && importedOut.done >= releasedAt, "清理和导入都等到锁放开才动手");
+    assert.equal(importedOut.result, true, "导入报告成功、是官方的");
+    const after = new WebStore(dir).resolve(target.webHash);
+    assert.ok(after, `导入成功的那一份还在（清理${prunedOut.result.includes(target.webHash) ? "先拿到锁、清掉后导入重新发布了" : "后拿到锁、看到了官方来源"}）`);
+    assert.equal(after.signed, true, "而且是官方的");
+  }
+
   // ── 随 Hub 安装的前端 ────────────────────────────────────────────────────────
   {
     const store = new WebStore(join(root, "bundled-store"));
@@ -262,7 +338,7 @@ try {
     assert.equal(seedBundledWeb(other, webRoot), null, "构建身份对不上（正在重新构建）就不收");
   }
 
-  console.log("✓ hub-web-store：包格式与核对、8 进程并发导入不丢、来源合并、下载判 mismatch/失败不重试/版本对不上、自编译清理、随 Hub 安装的前端");
+  console.log("✓ hub-web-store：包格式与核对、8 进程并发导入不丢、来源合并、下载判 mismatch/失败不重试/版本对不上/首次并发只下一次、自编译清理、清理与导入交叠、随 Hub 安装的前端");
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
