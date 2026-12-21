@@ -37,7 +37,7 @@ function send(url: string, init: CallInit): Promise<{ status: number; text: stri
   const timeoutMs = init.timeoutMs ?? TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     const req = http.request({
-      host: target.host,
+      host: target.hostname,
       createConnection: hubConnection(url, { timeoutMs }),
       method: init.method,
       path: `${target.pathname}${target.search}`,

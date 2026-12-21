@@ -70,7 +70,7 @@ export function dialHubTunnel(input: DialInput): Promise<DialedTunnel> {
     // 连接（直连或经代理 CONNECT、TLS）由 outbound.ts 给，这里只在上面发升级请求。没传 agent：给了 createConnection 时
     // http 客户端不经 agent，每次一条新连接。
     const req = http.request({
-      host: hub.host,
+      host: hub.hostname,
       createConnection: hubConnection(input.hubUrl, { ca: input.ca, timeoutMs }),
       method: "GET",
       path: ws ? HUB_TUNNEL_WS_PATH : HUB_TUNNEL_PATH,
