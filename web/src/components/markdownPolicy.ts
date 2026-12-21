@@ -465,7 +465,8 @@ export async function openLocalPath(href: string): Promise<void> {
   }
   const target = localOpenUrl(href);
   if (!target) throw new Error("不是可打开的本地路径");
-  const response = await fetch(target);
+  // 只收 POST(打开是副作用,跨站判据只管写方法,见 server/src/local-open-routes.ts)。
+  const response = await fetch(target, { method: "POST" });
   if (!response.ok) {
     if (taskFileError instanceof Error) throw taskFileError;
     throw new Error(await response.text() || `HTTP ${response.status}`);

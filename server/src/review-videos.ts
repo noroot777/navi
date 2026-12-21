@@ -14,6 +14,18 @@ import { DATA_DIR, REPO_DIR } from "./paths.js";
 // 根目录默认跟随 navi 仓库(review/ 在仓库根下,迁机器也不失效);代码不在仓库里(独立 app,
 // bundle 只读、放不进软链)时落到数据目录下。可用 NAVI_REVIEW_ROOT 覆盖。
 const REVIEW_ROOT = normalize(readEnv(process.env, "NAVI_REVIEW_ROOT") ?? join(REPO_DIR ?? DATA_DIR, "review"));
+const LISTING_CSP = "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'";
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  })[character] ?? character);
+}
+
 export function mountReviewVideos(app: Hono): void {
   app.get("/review", (c) => c.redirect("/review/"));
   app.get("/review/*", async (c) => {
@@ -26,15 +38,18 @@ export function mountReviewVideos(app: Hono): void {
     if (!existsSync(target)) return c.notFound();
     const st = statSync(target); // 跟随软链
 
-    // 目录 → 极简清单页,手机点开就能播。
+    // 目录 → 极简清单页,手机点开就能播。文件名与目录名都是磁盘上任人起的(软链进来的成片
+    // 名字由生成它的流水线定),插进 HTML 前一律转义,链接里的每一段一律 URL 编码。页面本身
+    // 不需要脚本,CSP 再兜一层:漏了哪处转义也跑不起来。
     if (st.isDirectory()) {
-      const base = "/review/" + (rel ? rel.replace(/\/+$/, "") + "/" : "");
+      const segments = rel.split("/").filter(Boolean);
+      const base = "/review/" + segments.map((s) => encodeURIComponent(s) + "/").join("");
       const items = readdirSync(target)
         .filter((n) => n.toLowerCase().endsWith(".mp4"))
         .sort()
         .map((n) => {
-          const href = base + encodeURIComponent(n);
-          return `<li><a href="${href}">${n}</a><video controls preload="metadata" src="${href}"></video></li>`;
+          const href = escapeHtml(base + encodeURIComponent(n));
+          return `<li><a href="${href}">${escapeHtml(n)}</a><video controls preload="metadata" src="${href}"></video></li>`;
         })
         .join("\n");
       return c.html(
@@ -42,7 +57,9 @@ export function mountReviewVideos(app: Hono): void {
           `<title>待审视频</title><style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;margin:1rem;background:#111;color:#eee}` +
           `h2{font-size:1.1rem}ul{padding:0}li{list-style:none;margin:0 0 2rem}a{color:#6cf;word-break:break-all}` +
           `video{display:block;width:100%;max-width:760px;margin:.5rem 0;border-radius:8px;background:#000}</style>` +
-          `<h2>待审视频 ${rel || "/"}</h2><ul>${items || "<li>(暂无 mp4)</li>"}</ul>`,
+          `<h2>待审视频 ${escapeHtml(rel || "/")}</h2><ul>${items || "<li>(暂无 mp4)</li>"}</ul>`,
+        200,
+        { "content-security-policy": LISTING_CSP, "x-content-type-options": "nosniff" },
       );
     }
 

@@ -90,18 +90,15 @@ export async function registeredProjectRoots(): Promise<string[]> {
     .filter((path) => dirname(path) !== path);
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    "\"": "&quot;",
-    "'": "&#39;",
-  })[character] ?? character);
-}
-
 export function mountLocalOpenRoutes(api: Hono): void {
-  api.all("/open-local", async (c) => {
+  // 只收 POST。「交给系统默认程序打开」是有副作用的,而鉴权闸的跨站判据只管写方法
+  // (auth/middleware.ts 的 WRITE_METHODS —— 那边的前提就是「GET 没有副作用」)。曾经这里
+  // 是 `api.all`:别的网站往页面里放一张 `<img src="http://127.0.0.1:4317/api/open-local?path=…">`,
+  // 机主的浏览器就替它打进回环、按「本机直连」认成机主,项目里的 `.command`/脚本当场被
+  // 默认程序执行。改成 POST 之后跨站那一下带着 `Origin`/`Sec-Fetch-Site`,在闸上就被拒了。
+  api.get("/open-local", (c) =>
+    c.text("打开本机文件只接受 POST:请在 Navi 页面里点这个链接", 405, { allow: "POST" }));
+  api.post("/open-local", async (c) => {
     if (!isTrustedLocalOpenRemote(getConnInfo(c).remote.address)) {
       return c.text("只允许本机或 Tailscale 网内设备调用 open-local", 403);
     }
@@ -117,9 +114,6 @@ export function mountLocalOpenRoutes(api: Hono): void {
     } catch (error) {
       return c.text(`打开失败:${error instanceof Error ? error.message : String(error)}`, 500);
     }
-    return c.html(
-      `<!doctype html><meta charset=utf-8><title>Opened</title>`
-      + `<body style="font:14px -apple-system,system-ui,sans-serif;padding:20px">已打开：<code>${escapeHtml(target)}</code></body>`,
-    );
+    return c.json({ opened: target });
   });
 }

@@ -7,6 +7,7 @@ import { UPLOADS_DIR } from "./paths.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
 import { canReadUpload, registerUpload, repairUploadClaim, watchAgentUploads } from "./uploads.js";
 import { newUploadName, sanitizeUploadName } from "./upload-names.js";
+import { inertContentHeaders } from "./inert-content.js";
 
 // ── attachment uploads (pasted into the composer / reply box) ────────────────
 // Agents take text on stdin, not binaries — so we persist the pasted image/file
@@ -112,9 +113,12 @@ export function mountUploadRoutes(api: Hono): void {
     if (!(await canReadUpload(actorOf(c), file))) return c.json({ error: "not found" }, 404);
     try {
       const body = await readFile(join(UPLOADS_DIR, file));
+      const mime = EXT_MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
+      // 附件可能是 agent 落的 SVG:单独开在标签页里也不能以 navi 的源跑脚本(见 inert-content.ts)。
       return c.body(body, 200, {
-        "content-type": EXT_MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
+        "content-type": mime,
         "content-disposition": contentDisposition(file),
+        ...inertContentHeaders(mime),
       });
     } catch {
       return c.json({ error: "not found" }, 404);

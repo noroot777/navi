@@ -25,6 +25,7 @@ import { watchTaskWrites } from "./task-writes.js";
 import { pagePreviewNotice, taskPageUrlFor } from "./task-page.js";
 import { IS_PREVIEW_INSTANCE, previewRefusal } from "./preview-instance.js";
 import { withRepoLock } from "./repo-lock.js";
+import { inertContentHeaders } from "./inert-content.js";
 import {
   claimWorkspaceWrite,
   resolveWorkspaceContext,
@@ -132,6 +133,8 @@ export function mountFileRoutes(api: Hono) {
         status: raw.range ? 206 : 200,
         headers: {
           "content-type": raw.mime,
+          // 工作区里的 SVG 是 agent 写的:直接开这个地址也不能以 navi 的源跑脚本(见 inert-content.ts)。
+          ...inertContentHeaders(raw.mime),
           "content-length": String(raw.size),
           "accept-ranges": "bytes",
           ...(raw.range ? { "content-range": `bytes ${raw.range.start}-${raw.range.end}/${raw.total}` } : {}),

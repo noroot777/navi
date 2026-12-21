@@ -11,6 +11,7 @@ import { projects } from "./db/schema.js";
 import { expandHome } from "./git.js";
 import { UPLOADS_DIR } from "./paths.js";
 import { canReadUpload } from "./uploads.js";
+import { inertContentHeaders } from "./inert-content.js";
 import { actorOf, authErrorResponse } from "./auth/context.js";
 import { requireProjectAccess } from "./auth/visibility.js";
 import type { Actor } from "./auth/context.js";
@@ -148,10 +149,10 @@ export function mountProjectAvatarRoutes(api: Hono): void {
     }
     if (!file) return c.json({ error: "not found" }, 404);
     try {
+      const mime = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
       return c.body(await readFile(file), 200, {
-        "content-type": MIME[extname(file).toLowerCase()] ?? "application/octet-stream",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-        "x-content-type-options": "nosniff",
+        "content-type": mime,
+        ...inertContentHeaders(mime),
         "cache-control": "private, max-age=86400",
       });
     } catch {
