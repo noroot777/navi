@@ -5,6 +5,7 @@
 
 import { FROZEN_DEFAULT_GIT_EMAIL_DOMAIN } from "./legacy-names.ts";
 import type { Workplace } from "./app-settings.ts";
+import type { HubPresence } from "./hub.ts";
 
 /**
  * 实例模式。`single` = 自用,一行鉴权都不拦,与本功能上线前完全一致;
@@ -104,6 +105,8 @@ export interface AuthState {
    * 写在进得来的人看得到的消息里,答给他们不多暴露什么。
    */
   resourceRoots?: ResourceRoots | null;
+  /** 只在 Hub 上、登录了的人才有：他那台本机在不在线、Hub 上有没有它那份前端（docs/hub.md 第 8 节）。 */
+  hub?: HubPresence;
 }
 
 /** 见 `AuthState.resourceRoots`。`runs` 不止一个:预览实例还挂着一份只读回退目录。 */

@@ -44,6 +44,7 @@ import { initUserCliEnv } from "./user-cli.js";
 import { claimExistingDataFor, conversionPreflight } from "./conversion.js";
 import { SETUP_TOKEN_REFUSAL, consumeSetupToken, setupProof } from "./setup-token.js";
 import { isServerEdition } from "../server-edition.js";
+import { hubPresenceOf } from "../hub/presence.js";
 
 /**
  * cookie 一律 `SameSite=Lax` + `HttpOnly`:前者让跨站请求根本带不上它(CSRF 的第一
@@ -103,6 +104,7 @@ async function stateFor(c: Context): Promise<AuthState> {
       localOnly: LOCAL_ONLY,
       desktopApp: DESKTOP_APP,
       resourceRoots: null,
+      ...(user ? { hub: await hubPresenceOf(user.id) } : {}),
     };
   }
   return {

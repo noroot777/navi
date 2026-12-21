@@ -300,6 +300,8 @@
     "test:server-assembly": "tsx scripts/test-server-assembly.ts",
     "//test:hub-accounts": "Hub 账号层：模式转换判据逐条、还没设置的 Linux 服务器版一律拒（外网卡、本机没带令牌、nginx 缺省配置）且令牌一次性、Hub 不开补做向导、建账号不要目录名、绑定码→绑定→解绑、navi hub init/invite/reset-admin/users/bindings/unbind（真服务、临时数据根）。",
     "test:hub-accounts": "tsx scripts/test-hub-accounts.ts",
+    "//test:hub-tunnel": "Hub 的隧道与转发（docs/hub.md 第 3、4、8 节）：真 Hub + 用正式拨号原语的假本机。转发、20MB 上传、SSE 与断开释放、100 并发、两个账号各到各的；凭证不转、本机回的 HTML/SVG 只能下载；经 Hub 不提供的回清楚的报错；426 后退到 WebSocket；网页解绑、命令行解绑、停用、换绑当场失效；本机冻住 10 秒内标离线、离线页。",
+    "test:hub-tunnel": "tsx scripts/test-hub-tunnel.ts",
     "//test:web-build-identity": "前端产物的身份（docs/hub.md 5.1）：同样的产物同一个指纹、改任意一个文件指纹就变、与原型 webHashOf 同算法；本机读 web/build-manifest.json、盖 index.html 的 meta、每个接口响应头带指纹；真服务 /api/health 的 instance 段带 version、webHash。",
     "test:web-build-identity": "tsx scripts/test-web-build-identity.ts",
     "//test:local-only-auth": "本机自用模式只认本机直连：同机反代转进来的请求带旧访问密钥、旧设备 cookie/Bearer 一律 401，密钥登录、配对、远程访问、转多人 403。走真实 TCP。",

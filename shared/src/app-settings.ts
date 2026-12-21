@@ -67,6 +67,12 @@ export interface AppSettings {
   /** Hub 的公网地址（`https://navi.example.com`，只到 origin），`navi hub init --public-url` 写。 */
   hubPublicUrl: string;
   /**
+   * Hub 从哪儿下载官方前端产物（docs/hub.md 5.3）：`<前缀>/v<版本>/navi-web-<版本>.tar.gz`。`""` = 用缺省的
+   * GitHub Release 地址；国内服务器连 GitHub 不稳时改成镜像。只在 Hub 上有意义，对 PATCH /settings 恒拒，
+   * 走 Hub 自己的 `/api/hub/settings` 或 `navi hub set web-download-base`（server/src/hub/settings.ts）。
+   */
+  hubWebDownloadBase: string;
+  /**
    * 首启向导走完(或被跳过)的那一刻,ISO 时间串;`""` = 还没走完。
    *
    * 个人面的键(PERSONAL_SETTING_KEYS):多人模式下供应商与执行器都是一人一套,
@@ -110,6 +116,7 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   sharedHostCli: false,
   workplace: "server",
   hubPublicUrl: "",
+  hubWebDownloadBase: "",
   onboardedAt: "",
   retroExecutorId: "",
   retroModel: "",

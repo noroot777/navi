@@ -1,0 +1,18 @@
+// 前端产物的发布签名公钥（docs/hub.md 5.2）。
+//
+// 一把专门的 ed25519 密钥：私钥只在发布流水线的 secret 里（`NAVI_WEB_RELEASE_SIGNING_KEY`，打
+// `navi-web-<版本>.tar.gz` 时签 manifest.json，第 14 节第 8 条接上），公钥编在这里。它不复用 Sparkle 或
+// Windows 的签名密钥：用途不同，泄露的后果也不同 —— 这把一丢，拿到它的人能让每台 Hub 把他的代码当成官方
+// 前端发给所有浏览器，所以换钥就是改这一行、发一版 Hub。
+//
+// `NAVI_HUB_RELEASE_PUBKEY` 能换掉它，给回归测试和自己出发布包的人用（SPKI DER 的 base64）。能改 Hub 进程
+// 环境变量的人本来就拥有这台 Hub，给他一个开关不削弱任何东西。
+export const OFFICIAL_RELEASE_PUBLIC_KEY = "MCowBQYDK2VwAyEAEx9EXvZctrNBp0yWPAv3mENYkk0E0h7ZerVa4bsNqK4=";
+
+export const releasePublicKey = (): string => process.env.NAVI_HUB_RELEASE_PUBKEY?.trim() || OFFICIAL_RELEASE_PUBLIC_KEY;
+
+/** 官方前端产物的下载地址前缀：`<前缀>/v<版本>/navi-web-<版本>.tar.gz`。Hub 设置里能换成镜像（5.3）。 */
+export const DEFAULT_WEB_DOWNLOAD_BASE = "https://github.com/noroot777/navi/releases/download";
+
+export const webBundleUrl = (base: string, version: string): string =>
+  `${base.replace(/\/+$/, "")}/v${version}/navi-web-${version}.tar.gz`;
