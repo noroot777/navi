@@ -6,24 +6,14 @@
 //    登录、页面；项目和任务的活在各人本机上干，这里一个任务都没有，所以恢复、哨兵、门禁、回顾、
 //    调度器、飞书、CLI 探测这些整段不装，项目和任务的路由也不挂（以后走转发）。
 //
-// 分叉只在 main.ts 装配的那一处（boot-work.ts / boot-hub.ts），不往各模块里撒判断。
+// 分叉只在 main.ts 装配的那一处（boot-work.ts / boot-hub.ts），不往各模块里撒判断。`workplace` 在启动时
+// 从库里读一次（auth/mode.ts）；`navi hub init` 改了它，要重启服务才换装配。
 import type { Server } from "node:http";
 import type { Hono, MiddlewareHandler } from "hono";
-import type { InstanceMode } from "@navi/shared";
-import { clearEnv, readEnv } from "@navi/shared/env-names";
+import type { InstanceMode, Workplace } from "@navi/shared";
 
-export type Workplace = "server" | "local";
+export type { Workplace };
 export type ServerAssembly = "work" | "hub";
-
-// `workplace` 这个设置项由账号层任务（docs/hub.md 第 14 节第 4 条）加进 app_settings，连同
-// `navi hub init` 和模式转换规则。在那之前没有任何正常路径能把实例设成 Hub，只有回归测试经这个
-// 开关切过去验装配（test:server-assembly）。字段落地后它改成读 instanceConfig，这个开关随之删掉。
-const testWorkplace = readEnv(process.env, "NAVI_TEST_WORKPLACE");
-clearEnv(process.env, "NAVI_TEST_WORKPLACE");
-
-export function workplaceOf(): Workplace {
-  return testWorkplace === "local" ? "local" : "server";
-}
 
 export function assemblyOf(mode: InstanceMode | "", workplace: Workplace): ServerAssembly {
   return mode === "multi" && workplace === "local" ? "hub" : "work";

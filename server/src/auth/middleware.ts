@@ -46,6 +46,8 @@ export function sessionCookieOf(c: Context): string | undefined {
 const PUBLIC_API_PATHS = new Set([
   // 重启脚本与手机端探针:它们在拿到 key 之前就要判断「这台在不在」。
   "/api/health",
+  // Hub 自己的健康检查(hub/routes.ts),同上。只有 Hub 装配挂这条。
+  "/api/hub/health",
   // 前端的第一次分叉(要不要进向导/登录页)本身不能要求登录。
   "/api/auth/state",
   "/api/auth/login",

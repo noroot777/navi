@@ -4,6 +4,7 @@
 // 子路径 `@navi/shared/multiuser` 引用 —— index.ts 不能转发运行时值(服务端直跑 .ts 源码)。
 
 import { FROZEN_DEFAULT_GIT_EMAIL_DOMAIN } from "./legacy-names.ts";
+import type { Workplace } from "./app-settings.ts";
 
 /**
  * 实例模式。`single` = 自用,一行鉴权都不拦,与本功能上线前完全一致;
@@ -64,6 +65,8 @@ export interface ProjectMemberView {
  */
 export interface AuthState {
   mode: InstanceMode;
+  /** 多人模式下大家在哪干活（`local` = 这台是 Hub）。自用模式恒为 `server`。 */
+  workplace: Workplace;
   /** 模式还没定过(首启)。single 模式选定后恒为 false。 */
   needsSetup: boolean;
   /**

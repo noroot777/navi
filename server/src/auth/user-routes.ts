@@ -1,14 +1,13 @@
 // 用户管理(实例层,仅管理员)。§五。项目成员与项目邀请(项目层)在 project-member-routes.ts。
+//
+// Hub 与「在服务器上干活」共用这一份(docs/hub.md 2.1),差别只有两处:Hub 建人不要目录名和 git 信息
+// (项目在各人本机上),停用时要收拾的东西由装配给(`UserRouteHooks.onSuspend`)—— 这台上的任务和日程
+// 归 work 装配(suspend-work.ts),本机隧道归 Hub(hub/routes.ts)。
 import type { Hono } from "hono";
-import { and, eq } from "drizzle-orm";
 import type { UserRole } from "@navi/shared";
 import { dirNameFromNameHint, suggestDirName, suggestGitEmail, userDirNameError } from "@navi/shared/multiuser";
-import { db } from "../db/index.js";
-import { schedules, tasks } from "../db/schema.js";
-import { stopTask } from "../runs.js";
-import { setTaskStatus } from "../status.js";
 import { actorOf, authErrorResponse, isAccountHolder, isAdminActor, requireAdmin } from "./context.js";
-import { ensureUserHomeDir, isMultiUser } from "./mode.js";
+import { ensureUserHomeDir, isHub, isMultiUser } from "./mode.js";
 import {
   loginableAdminCount,
   createUser,
@@ -33,7 +32,12 @@ function mapAuthError(error: unknown): { status: 401 | 403; body: { error: strin
   throw error;
 }
 
-export function mountUserRoutes(api: Hono): void {
+/** 停用一个人之后要收拾的东西。回什么就原样并进停用的应答。 */
+export type UserRouteHooks = {
+  onSuspend?: (userId: string) => Promise<Record<string, unknown>>;
+};
+
+export function mountUserRoutes(api: Hono, hooks: UserRouteHooks = {}): void {
   // ── 用户名单 ───────────────────────────────────────────────────────────────
   // **全员可见**(§四):项目管理员邀人时要选人。但只有管理员看得到状态/目录名这些
   // 管理字段,普通用户拿到的是精简版。
@@ -71,6 +75,15 @@ export function mountUserRoutes(api: Hono): void {
     const name = (b.name ?? "").trim();
     if (!name) return c.json({ error: "姓名必填" }, 400);
     if (await nameTaken(name)) return c.json({ error: `已经有一个叫「${name}」的用户了` }, 409);
+    const role: UserRole = b.role === "admin" ? "admin" : "member";
+
+    // Hub:这台上没有他的目录、不跑他的 CLI、不替他提交,目录名和 git 信息都不要(传了也不收)。
+    if (await isHub()) {
+      const user = await createUser({ name, role, dirName: "", gitName: "", gitEmail: "", createdBy: actorOf(c).userId });
+      const token = await issueInvite(user.id, actorOf(c).userId);
+      return c.json({ user: toUserView(user, true), inviteUrl: `/claim/${token}` }, 201);
+    }
+
     const dirName = (b.dirName ?? "").trim() || suggestDirName(name);
     // 没传 dirName、姓名又推不出一个(中文名必然如此)时,别回一句干巴巴的「目录名必填」——
     // 那对着一张已经填了姓名的表单是句谜语。
@@ -78,7 +91,6 @@ export function mountUserRoutes(api: Hono): void {
     const dirError = userDirNameError(dirName);
     if (dirError) return c.json({ error: `目录名不合法：${dirError}` }, 400);
     if (await dirNameTaken(dirName)) return c.json({ error: `目录名「${dirName}」已被占用` }, 409);
-    const role: UserRole = b.role === "admin" ? "admin" : "member";
 
     // 目录与个人 CLI 环境在**建用户时**就位(§五/§九):等到第一次派任务再建的话,
     // 那一刻的失败会表现成一个莫名其妙的执行错误。
@@ -158,7 +170,8 @@ export function mountUserRoutes(api: Hono): void {
   });
 
   // ── 停用 / 恢复 ───────────────────────────────────────────────────────────
-  // 停用 = 断会话 + 停他名下 running/queued 任务 + 暂停他建的日程(§五 B7)。
+  // 停用 = 断会话 + 装配给的收拾(work:停他名下 running/queued 任务、暂停他建的日程,§五 B7;
+  // Hub:断开他那台本机的隧道)。
   // **不做删除** —— 那牵扯归属转移。
   api.post("/users/:id/suspend", async (c) => {
     try {
@@ -179,32 +192,8 @@ export function mountUserRoutes(api: Hono): void {
 
     await suspendUser(target);
     await revokeInvitesOf(target);
-
-    // 停任务走**现有 stop 语义**:先真杀进程,杀不到再落状态。只改数据库不停进程是
-    // 已知事故模式(`docs/incidents.md`「只改数据库不停进程」)。
-    const live = (await db.select().from(tasks).where(eq(tasks.ownerUserId, target)))
-      .filter((t) => t.status === "running" || t.status === "queued");
-    const stopped: string[] = [];
-    for (const task of live) {
-      try {
-        if (!stopTask(task.id)) await setTaskStatus(task.id, "canceled");
-        stopped.push(task.id);
-      } catch (e) {
-        console.warn(`[navi] 停用 ${target} 时停不掉任务 ${task.id}:`, e);
-      }
-    }
-    // 日程:暂停而不是删除。恢复启用后由本人自行续跑(§五)。
-    const activeSchedules = await db
-      .select({ id: schedules.id })
-      .from(schedules)
-      .where(and(eq(schedules.ownerUserId, target), eq(schedules.enabled, true)));
-    if (activeSchedules.length) {
-      await db
-        .update(schedules)
-        .set({ enabled: false })
-        .where(and(eq(schedules.ownerUserId, target), eq(schedules.enabled, true)));
-    }
-    return c.json({ ok: true, stoppedTasks: stopped, pausedSchedules: activeSchedules.length });
+    const cleanup = hooks.onSuspend ? await hooks.onSuspend(target) : {};
+    return c.json({ ok: true, ...cleanup });
   });
 
   // 恢复只恢复「能不能登录」。任务与日程**不自动续跑** —— 由本人自己决定(§五)。

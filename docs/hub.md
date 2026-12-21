@@ -101,6 +101,12 @@
 - 桌面版仍固定自用：`SINGLE_ONLY` 下转 Hub 一律拒绝，转多人本来也拒绝。
 - 桌面版作为**本机**连 Hub 不受影响：隧道是拨出的，见 6.3。
 
+**已实现（第 14 节第 4 条）**：判据是 `server/src/auth/workplace.ts` 的纯函数，写入在 `server/src/hub/init.ts`，入口只有 `navi hub init`。实现时补定的几处：
+
+- 「多人、在服务器上」改成 Hub 时，账号原样留下；`--admin` 写的是已有管理员就沿用他，手上的密钥照旧能用，不另发链接。写的是已有的普通成员就拒绝，不顺手提权。
+- 已经是 Hub、且有能登录的管理员时，再跑 `init` 一律拒绝，指路 `invite` / `reset-admin`。只有「init 崩在半路、管理员还没领密钥」时允许重跑补完（同首启向导的补做）。
+- **网页向导不能建 Hub**。装配在启动时按库里的 `workplace` 定（`assembly.ts`）。在跑着的服务里把实例改成 Hub，会留下一个 work 装配在服务 Hub 的库。所以 Hub 只经命令行建，改完要重启服务。10.3 的 ssh -L 网页向导只用来建原有的两种模式。
+
 ## 3. 核心规则：浏览器里只跑 Hub 提供的代码，本机 Navi 只回数据
 
 假设 Hub 把各人本机输出的页面原样转发到同一个域名下：甲的本机返回一段脚本，这段脚本就能在乙的浏览器里，以同一个网站的身份、用乙的登录态做事。所以：
@@ -385,6 +391,21 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - 用户在 Hub 的「我的账号」里解绑；
 - 管理员在网页上或服务器命令行里解绑。
 
+**Hub 一侧已实现（第 14 节第 4 条）**，给本机连接器（第 6 条）用：
+
+- 接口形状在 `shared/src/hub.ts`：`HubBindCode`、`HubBindingView`、`HubBindRequest`、`HubBindResult`。签名内容由 `hubBindCanonical` 生成，两边共用。
+- 表在 `server/src/db/schema-hub.ts`：
+  - `hub_bindings`：指纹唯一。「一个账号一台」写在代码里，没写进索引，第二期放开时不用迁移；
+  - `hub_bind_codes`：只存哈希。
+- 读写在 `server/src/hub/bindings.ts`，接口在 `server/src/hub/routes.ts`：
+  - `POST /api/hub/bind-code`；
+  - `GET /api/hub/bindings`：管理员看全部，成员只看自己的；
+  - `DELETE /api/hub/bindings/:指纹`：成员只能解自己的；
+  - `POST /_hub/bind`：本机交码 + 签名，签名时间戳只收前后 2 分钟；
+  - `GET /api/hub/health`：免登录。
+- 绑定码 12 位，按 `XXXX-XXXX-XXXX` 显示，去掉了易看错的字符，抄的时候大小写和分隔符不算数。用过一次即作废；同一个人再要一个，旧的作废。
+- 同一台机器拿另一个账号的码再绑，就从原账号名下挪走：一台机器同一时刻只属于一个账号。
+
 ### 6.2 经 Hub 进本机的请求：一种新的、可收回的凭证类别
 
 - 本机收到隧道上的请求后，以 `{ kind: "hub", userId: 本机机主, hubUserId, hubName }` 的身份做**进程内派发**，直接调用 `app.fetch`。
@@ -555,9 +576,9 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - 分叉点是 `server/src/assembly.ts` 的 `assemblyOf(mode, workplace)`：多人加 `local` 是 `hub`，其余一律是 `work`。
   - `boot-work.ts` 是原来 `main.ts` 里的那一整套，顺序不变；`boot-hub.ts` 只挂登录、账号和 health（`routes-core.ts`）。
   - node-pty 改由 `terminal-pty-module.ts` 在第一次开终端时 `require`。缺了它服务照常起，开终端回 503，并说清是缺终端组件。
-  - `workplace` 字段还没进 `app_settings`，由第 4 条加。在那之前只有回归测试能经 `NAVI_TEST_WORKPLACE=local` 切到 Hub 装配（`test:server-assembly`）；字段落地后改读 `instanceConfig`，这个开关随之删掉。
+  - `workplace` 字段由第 4 条加进了 `app_settings`，`main.ts` 读 `instanceConfig` 定装配；`NAVI_TEST_WORKPLACE` 开关已删，`test:server-assembly` 改成经 `navi hub init` 建 Hub。
   - 项目成员和项目邀请的路由（`auth/project-member-routes.ts`）从账号路由里拆了出来，只有 work 装配挂。
-- **第 4 条要处理的一处耦合**：Hub 装配虽然不启动任务机制，但账号路由 `auth/user-routes.ts` 在停用账号时要停他的任务（`stopTask`、`setTaskStatus`），会把整套任务模块间接加载进来。它们只加载、不启动，Hub 库里也没有任务，所以不出错。第 4 条改账号层时，可以把「停用时停任务」拆出来，只在 work 装配挂。
+- 原来账号路由在停用账号时要停他的任务，会把整套任务模块间接加载进 Hub。第 4 条已把这一段拆到 `auth/suspend-work.ts`，只有 work 装配挂；Hub 停用账号时改为断开他那台本机的隧道。`test:server-assembly` 钉住 Hub 不加载 `runs.ts`。
   - Hub 的 `/api/health` 不报 `feishu` 和 `freeze` 两段：Hub 不连飞书，也不走重启冻结。
 - 数据库仍用 `node:sqlite`（内置），没有原生模块。
 
@@ -603,6 +624,17 @@ sudo -u navi /opt/navi/bin/navi hub init --admin 张三 --public-url https://nav
 
   经 sshd 转进来的连接来自 127.0.0.1、`Host` 是 `localhost:14317`、不带转发头，是真正的本机直连。加上令牌，即使 nginx 配错了也抢不走。
 
+**已实现（第 14 节第 4 条）**，在 `server/src/auth/setup-token.ts`，回归测试 `test:hub-accounts`。实现时补定和发现的几处：
+
+- **「Linux 服务器版」的判据是经 `navi serve` 起**（`server/src/server-edition.ts`）。桌面版、源码检出直接起 `dist/index.js`，不受影响，首启向导照旧只认本机直连。
+- 令牌的带法：
+  - 请求头 `x-navi-setup-token`；
+  - 或者浏览器打开 `/?setup=<令牌>`，Navi 会换成一个关掉浏览器就失效的 cookie。页面后续的请求不带参数，靠这个 cookie。
+- 令牌设置成功一次就作废，要再用得重启拿新的。日志里只在还用得上时才打：模式没定，或者多人实例还没有能登录的管理员。
+- **原设计漏了一个同类的洞，已一并堵上**：`init` 之后、管理员领链接之前，库里「一个能登录的人都没有」。现有首启向导把这种状态当成「转换崩在半路」，对匿名开放「补做」那一档（`auth/routes.ts` 的 `resuming`），还会把那个管理员的密钥重新发给来人。经 nginx 缺省配置进来的公网请求在这里也认作本机直连，所以 init 之后照样抢得到管理员。堵法：
+  - Hub 没有网页向导：`needsSetup` 恒为 false，`/auth/setup` 一律回 409，丢了密钥走 `navi hub reset-admin`；
+  - Linux 服务器版上，`/auth/setup` 和 `/auth/setup/preflight` 在模式定了以后也要令牌。这一条管的是 `--workplace server` 的实例。
+
 ### 10.4 常驻运行
 
 单元模板：`hub/templates/navi.service`（发布包里在 `templates/navi.service`）。它用专用系统用户 `navi`，安装目录 `/opt/navi`，数据目录 `/var/lib/navi`（经 `NAVI_DATA_DIR`），设了 `PORT=4317`、`NAVI_LISTEN_HOST=127.0.0.1`、`Restart=always`，日志进 journald，并开了 `ProtectSystem=strict` 等收紧项。
@@ -636,6 +668,14 @@ navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断�
 ```
 
 服务跑着的时候也能直接执行，不用先停服务（和 `navi-admin.mjs` 一样，每次请求都现读库）。
+
+**已实现（第 14 节第 4 条）**：`init`、`invite`、`reset-admin`、`users`、`bindings`、`unbind`，本体在 `server/src/hub/cli-commands.ts`。实现时补定的几处：
+
+- `invite` 只给已有账号发链接，不建新账号（建账号在网页上）。停用的账号拒绝，先在网页上恢复。
+- `reset-admin [名字]` 不写名字时挑最早建的、没停用的管理员。所有管理员都被停用时，把最早的那个顺带恢复，并且明说（同 `navi-admin.mjs`）。
+- `unbind` 认账号名、完整指纹或至少 8 位的指纹前缀；短指纹的连字符照抄也认。
+- `/auth/recovery-hint` 在 Linux 服务器版和 Hub 上答 `navi hub reset-admin`：包里没有 `scripts/navi-admin.mjs`。
+- **「在线的隧道当场断开」跨进程时要隧道那一层配合**：命令行是另一个进程，通知不到服务。所以第 5 条的隧道每次握手、每次心跳都要拿 `activeBindingOf` 再核一遍，查不到就断。同进程里的解绑（网页上解绑、换绑顶掉旧的、停用账号）另有即时通知 `onBindingsRevoked`。见 `server/src/hub/bindings.ts` 顶部。
 
 ### 10.6 升级与前端产物
 

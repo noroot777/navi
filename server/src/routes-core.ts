@@ -10,19 +10,22 @@ import { instanceTag } from "./instance-tag.js";
 import { windowPort } from "./window-port.js";
 import { isLocalDirect } from "./auth/remote-access.js";
 import { mountAuthRoutes } from "./auth/routes.js";
-import { mountUserRoutes } from "./auth/user-routes.js";
+import { mountUserRoutes, type UserRouteHooks } from "./auth/user-routes.js";
 
-/** health 里只有 work 装配才有的几段：飞书长连接、重启冻结。Hub 两样都不做，就不报。 */
-export type HealthExtras = {
+/**
+ * 两种装配各自补进来的东西。health 里只有 work 装配才有的几段：飞书长连接、重启冻结 —— Hub 两样都不做，
+ * 就不报。停用账号时要收拾什么也按装配给（user-routes.ts）。
+ */
+export type CoreExtras = UserRouteHooks & {
   feishu?: () => unknown;
   freeze?: () => unknown;
 };
 
-export function mountCoreRoutes(api: Hono, extras: HealthExtras = {}): void {
+export function mountCoreRoutes(api: Hono, extras: CoreExtras = {}): void {
   // 认证 / 首启向导 / 用户与项目成员。挂在最前:它们里有几条是**闸外**的公开端点
   // (见 auth/middleware.ts 的 PUBLIC 清单),前端得先问出「什么模式、我是谁」。
   mountAuthRoutes(api);
-  mountUserRoutes(api);
+  mountUserRoutes(api, { onSuspend: extras.onSuspend });
 
   // ── health ───────────────────────────────────────────────────────────────
   // `pid` 是给 scripts/restart.mjs 认人用的:它重启完要确认「端口上应答的是我刚起的

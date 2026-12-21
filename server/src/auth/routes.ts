@@ -12,6 +12,7 @@ import {
   ensureHomeDirUnder,
   ensureUserHomeDir,
   instanceConfig,
+  isHub,
   isMultiUser,
   needsSetup,
   prepareRootDir,
@@ -41,6 +42,8 @@ import { mountRemoteAccessRoutes } from "./remote-access-routes.js";
 import { deviceName } from "./remote-pairing.js";
 import { initUserCliEnv } from "./user-cli.js";
 import { claimExistingDataFor, conversionPreflight } from "./conversion.js";
+import { SETUP_TOKEN_REFUSAL, consumeSetupToken, setupProof } from "./setup-token.js";
+import { isServerEdition } from "../server-edition.js";
 
 /**
  * cookie 一律 `SameSite=Lax` + `HttpOnly`:前者让跨站请求根本带不上它(CSRF 的第一
@@ -72,6 +75,7 @@ async function stateFor(c: Context): Promise<AuthState> {
     const locked = actor.kind === "anonymous";
     return {
       mode: "single",
+      workplace: "server",
       needsSetup: config.mode === "",
       needsAccessKey: locked,
       user: null,
@@ -85,8 +89,25 @@ async function stateFor(c: Context): Promise<AuthState> {
   }
   const user = actor.kind === "user" && actor.userId ? await getUser(actor.userId) : null;
   const needs = await needsSetup();
+  // Hub 上没有根目录和每人目录（项目在各人本机上），也没有执行器可配：那一屏归本机，不归 Hub。
+  if (config.workplace === "local") {
+    return {
+      mode: "multi",
+      workplace: "local",
+      needsSetup: false,
+      needsAccessKey: false,
+      user: user ? toUserView(user) : null,
+      rootDir: null,
+      homeDir: null,
+      needsOnboarding: false,
+      localOnly: LOCAL_ONLY,
+      desktopApp: DESKTOP_APP,
+      resourceRoots: null,
+    };
+  }
   return {
     mode: "multi",
+    workplace: "server",
     needsSetup: needs,
     needsAccessKey: false,
     user: user ? toUserView(user) : null,
@@ -174,7 +195,14 @@ export function mountAuthRoutes(api: Hono): void {
       host: c.req.header("host"),
     });
     if (rejection) return c.json({ error: rejection }, 403);
+    // Linux 服务器版:凭启动日志里的设置令牌,且本机直连(setup-token.ts)。模式定了以后也要 ——
+    // 下面「补做」那一档对匿名开着,经 nginx 缺省配置进来的公网请求在这里和本机直连长得一样。
+    if (!setupProof(c)) return c.json({ error: SETUP_TOKEN_REFUSAL, needsSetupToken: true }, 403);
     const config = await instanceConfig();
+    // Hub 没有网页向导(mode.ts `needsSetup`):管理员由 navi hub init 建,丢了密钥走宿主机命令。
+    if (config.workplace === "local") {
+      return c.json({ error: "这台是 Hub：首次设置由 navi hub init 完成，管理员丢了密钥在服务器上执行 navi hub reset-admin" }, 409);
+    }
     // 「首启」有两种:模式还没定过,以及**定了 multi 却没人能登录**(转换中途崩了)。
     // 后者必须也走这条路 —— 否则实例锁死在一个谁也进不去的多人模式里,只能手改库。
     const resuming = config.mode === "multi" && (await needsSetup());
@@ -214,6 +242,7 @@ export function mountAuthRoutes(api: Hono): void {
         return c.json({ error: "这个实例已经是多人模式了，只能把管理员补建出来；多人模式不能转回自用模式" }, 409);
       }
       await setInstanceMode("single", "");
+      consumeSetupToken();
       return c.json(await stateFor(c));
     }
     if (body.mode !== "multi") return c.json({ error: "mode 只能是 single 或 multi" }, 400);
@@ -275,6 +304,7 @@ export function mountAuthRoutes(api: Hono): void {
     // 存量项目/随手记/供应商/执行器等一律归初始管理员(§十三);项目路径一律不动。
     const claimed = await claimExistingDataFor(admin.id);
     const key = await resetUserKey(admin.id);
+    consumeSetupToken();
     // 建完就登录:向导展示 key 之后紧接着就是「进入实例」,再要求粘一次 key 是多余的。
     const token = await createSession(admin.id, c.req.header("user-agent") ?? "");
     issueSessionCookie(c, token);
@@ -288,6 +318,7 @@ export function mountAuthRoutes(api: Hono): void {
   // 其他人的执行器名字与总数(第 1 轮审查 P2)。首启/补做向导跑在 multi 之前,不受影响。
   api.get("/auth/setup/preflight", async (c) => {
     if (SINGLE_ONLY) return c.json({ error: SINGLE_ONLY_REFUSAL }, 403);
+    if (!setupProof(c)) return c.json({ error: SETUP_TOKEN_REFUSAL, needsSetupToken: true }, 403);
     if (await isMultiUser()) {
       return c.json({ error: "这台 Navi 已经是多人模式了，转换前的盘点只在转换那一刻有意义" }, 409);
     }
@@ -303,10 +334,12 @@ export function mountAuthRoutes(api: Hono): void {
     if (!found) return c.json({ error: "这条邀请链接不存在" }, 404);
     const user = await getUser(found.row.userId);
     if (!user) return c.json({ error: "这条邀请对应的账号已经不在了" }, 404);
+    const { hubPublicUrl } = await instanceConfig();
     const info: InviteInfo = {
       name: user.name,
       role: user.role as UserRole,
-      host: hostname(),
+      // Hub 上「这是哪台」答公网地址:服务器的主机名对领链接的人没有意义。
+      host: hubPublicUrl ? new URL(hubPublicUrl).host : hostname(),
       expiresAt: found.row.expiresAt,
       ...(found.invalid ? { invalid: found.invalid } : {}),
     };
@@ -354,11 +387,17 @@ export function mountAuthRoutes(api: Hono): void {
   // 唯一管理员丢 key 时的出路。它**不是 HTTP 端点**,而是 scripts/navi-admin.mjs 直接
   // 操作数据库文件 —— 能碰到那个文件的人本来就拥有一切,所以这条路不削弱任何东西。
   // 这里只放一个说明端点,让界面能把命令原样告诉用户。
-  api.get("/auth/recovery-hint", (c) =>
-    c.json({
-      command: "node scripts/navi-admin.mjs invite-admin",
-      note: "在跑着 Navi 的那台机器上、仓库根目录执行。它会打印一条新的管理员邀请链接。",
-    }));
+  // Linux 服务器版和 Hub 的包里没有 scripts/,同一件事是 `navi hub reset-admin`(hub/cli-commands.ts)。
+  api.get("/auth/recovery-hint", async (c) =>
+    c.json(isServerEdition() || (await isHub())
+      ? {
+        command: "navi hub reset-admin",
+        note: "在跑着 Navi 的那台服务器上执行（Linux 服务器版：sudo -u navi /opt/navi/bin/navi hub reset-admin）。它会打印一条新的管理员领取链接。",
+      }
+      : {
+        command: "node scripts/navi-admin.mjs invite-admin",
+        note: "在跑着 Navi 的那台机器上、仓库根目录执行。它会打印一条新的管理员邀请链接。",
+      }));
 
   // 管理员为**别人**重置 key:走专属邀请链接重领(§五),旧 key 即刻失效。
   // 自己那把走 `POST /auth/rotate-key`(见下面那道 409)。

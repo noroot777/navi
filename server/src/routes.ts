@@ -74,6 +74,7 @@ import { mountProjectOrderRoutes, saveProjectOrder } from "./project-order.js";
 import { mountFsBrowseRoutes } from "./fs-browse.js";
 import { mountUploadRoutes } from "./upload-routes.js";
 import { mountCoreRoutes } from "./routes-core.js";
+import { stopWorkOfSuspended } from "./auth/suspend-work.js";
 import { mountProjectMemberRoutes } from "./auth/project-member-routes.js";
 import { mountPersonalCliRoutes } from "./auth/personal-routes.js";
 import type { Actor } from "./auth/context.js";
@@ -88,7 +89,7 @@ export const api = new Hono();
 // 改了谁能看哪张卡的那几条成功后叫飞书通道对账：包在它们外面，得最先挂（im/routes.ts mountImSweeps）。
 mountImSweeps(api);
 // 认证 / 首启向导 / 用户与项目成员 / health：两种装配共用的那一份（routes-core.ts）。
-mountCoreRoutes(api, { feishu: feishuHealthPublic, freeze: serviceFreezePublic });
+mountCoreRoutes(api, { feishu: feishuHealthPublic, freeze: serviceFreezePublic, onSuspend: stopWorkOfSuspended });
 // 项目成员与项目邀请：项目层，只有 work 装配有（Hub 上没有项目）。
 mountProjectMemberRoutes(api);
 mountPersonalCliRoutes(api);

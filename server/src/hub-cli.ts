@@ -1,6 +1,6 @@
 // `navi hub …` 这组管理命令（docs/hub.md 10.3、10.5、10.6）：init、invite、reset-admin、users、
 // bindings、unbind、import-web、fetch-web。它们直接读写这份数据目录里的库，服务跑着也能执行。
-// 命令本身由账号层、转发与产物仓库那两条任务往 HUB_COMMANDS 里登记（第 14 节第 4、5 条）。
+// 账号层那几条在 hub/cli-commands.ts；import-web、fetch-web 由转发与产物仓库那条任务加（第 14 节第 5 条）。
 
 type HubCommand = {
   /** 一行说明，进 `navi hub help`。 */
@@ -9,8 +9,19 @@ type HubCommand = {
   run(args: string[]): Promise<number>;
 };
 
+// 命令本体用到时才加载：`navi help` 不该去开库。
+const lazy = (name: keyof typeof import("./hub/cli-commands.js")) =>
+  async (args: string[]) => (await import("./hub/cli-commands.js"))[name](args);
+
 // Map 而不是普通对象：命令名来自命令行，`toString`、`__proto__` 这类原型上的键不能被当成命令。
-const HUB_COMMANDS = new Map<string, HubCommand>();
+const HUB_COMMANDS = new Map<string, HubCommand>([
+  ["init", { summary: "首次设置：定成 Hub（或 --workplace server）、建管理员、打印领取链接", run: lazy("init") }],
+  ["invite", { summary: "<名字>  给某人发新的领取链接，他的旧密钥作废", run: lazy("invite") }],
+  ["reset-admin", { summary: "[名字]  给管理员发新的领取链接（网页进不去时的逃生口）", run: lazy("resetAdmin") }],
+  ["users", { summary: "列出账号与状态", run: lazy("users") }],
+  ["bindings", { summary: "列出 账号 ↔ 本机指纹 ↔ 上次在线", run: lazy("bindings") }],
+  ["unbind", { summary: "<账号|指纹>  解除绑定", run: lazy("unbind") }],
+]);
 
 export const hubCommandNames = (): string[] => [...HUB_COMMANDS.keys()];
 

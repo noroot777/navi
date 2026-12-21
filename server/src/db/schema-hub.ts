@@ -1,0 +1,67 @@
+// Hub 的账号 ↔ 本机绑定（docs/hub.md 6.1）。读写都在 hub/bindings.ts。
+//
+// 只有 Hub（多人 + workplace=local）往里写；别的实例恒为空。建表照常建，是为了让 `navi hub …` 管理命令
+// 和服务读同一份 schema，不用分「是不是 Hub」两套。
+//
+// 「一个账号只绑一台本机」（第一期）**写在代码里，不写进索引**：第二期要放开成一个账号绑多台，到时候只改
+// bindMachine 那一处，不用迁移表。指纹上的唯一索引是永久的：一台机器同一时刻只属于一个账号。
+import { index, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import type { Client } from "./node-sqlite-client.js";
+
+export const hubBindings = sqliteTable(
+  "hub_bindings",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    /** 本机 ed25519 公钥（SPKI DER）的 sha256 hex，同 handoff-identity.ts `fingerprintOf`。 */
+    fingerprint: text("fingerprint").notNull(),
+    /** 公钥本体（SPKI DER 的 base64）：隧道握手时拿它验签。 */
+    publicKey: text("public_key").notNull(),
+    machineName: text("machine_name").notNull().default(""),
+    boundAt: text("bound_at").notNull(),
+    // 下面三列由隧道那一层在握手、心跳时写（第 14 节第 5 条）。
+    lastSeenAt: text("last_seen_at"),
+    lastVersion: text("last_version"),
+    lastWebHash: text("last_web_hash"),
+  },
+  (t) => ({
+    fingerprintIdx: uniqueIndex("hub_bindings_fingerprint_idx").on(t.fingerprint),
+    userIdx: index("hub_bindings_user_idx").on(t.userId),
+  }),
+);
+
+// 绑定码：登录 Hub 的人在「我的账号 → 绑定本机」拿到，填进本机设置。只存哈希（同 user_invites）。
+export const hubBindCodes = sqliteTable(
+  "hub_bind_codes",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    codeHash: text("code_hash").notNull(),
+    createdAt: text("created_at").notNull(),
+    expiresAt: text("expires_at").notNull(),
+    /** 非空 = 已经换成了一条绑定，或者被同一个人新要的码顶掉了。 */
+    usedAt: text("used_at"),
+  },
+  (t) => ({
+    codeIdx: uniqueIndex("hub_bind_codes_code_idx").on(t.codeHash),
+    userIdx: index("hub_bind_codes_user_idx").on(t.userId),
+  }),
+);
+
+export async function ensureHubSchema(client: Client): Promise<void> {
+  await client.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS hub_bindings (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fingerprint TEXT NOT NULL, public_key TEXT NOT NULL,
+      machine_name TEXT NOT NULL DEFAULT '', bound_at TEXT NOT NULL,
+      last_seen_at TEXT, last_version TEXT, last_web_hash TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS hub_bindings_fingerprint_idx ON hub_bindings (fingerprint);
+    CREATE INDEX IF NOT EXISTS hub_bindings_user_idx ON hub_bindings (user_id);
+    CREATE TABLE IF NOT EXISTS hub_bind_codes (
+      id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS hub_bind_codes_code_idx ON hub_bind_codes (code_hash);
+    CREATE INDEX IF NOT EXISTS hub_bind_codes_user_idx ON hub_bind_codes (user_id);
+  `);
+}

@@ -6,7 +6,7 @@ import { inspectPortCommand, inspectProcessSync, killPidsCommand, listenerPidsSy
 import { IS_PREVIEW_INSTANCE } from "./preview-instance.js";
 import { DESKTOP_APP, LOCAL_ONLY, SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "./local-only.js";
 import { listenHostname } from "./listen-host.js";
-import { assemblyOf, workplaceOf } from "./assembly.js";
+import { assemblyOf } from "./assembly.js";
 import { recordListeningPort } from "./listening-port.js";
 import { listenWindowPort } from "./window-port.js";
 import { responseCompression } from "./response-compression.js";
@@ -83,7 +83,7 @@ const hostname = (() => {
   catch (error) { return exitAfterStartupFailure("bad listen address", error); }
 })();
 
-const { assembly, assembled, authGate } = await initializeServer().catch((e) =>
+const { assembly, assembled, authGate, setupToken } = await initializeServer().catch((e) =>
   exitAfterStartupFailure("server initialization failed", e),
 );
 
@@ -94,9 +94,10 @@ async function initializeServer() {
   markRuntimeAdoption();
   // 实例模式(自用 / 多人)要在任何路由被打之前读出来:同步派进程那条路只认
   // auth/multi-flag.ts 里的缓存镜像,而那个镜像由 instanceConfig() 负责刷新。
-  const [modeModule, { authGate }] = await Promise.all([
+  const [modeModule, { authGate }, setupToken] = await Promise.all([
     import("./auth/mode.js"),
     import("./auth/middleware.js"),
+    import("./auth/setup-token.js"),
   ]);
   let instance = await modeModule.instanceConfig();
   if (SINGLE_ONLY) {
@@ -107,7 +108,7 @@ async function initializeServer() {
       instance = await modeModule.instanceConfig();
     }
   }
-  const assembly = assemblyOf(instance.mode, workplaceOf());
+  const assembly = assemblyOf(instance.mode, instance.workplace);
   if (instance.mode === "multi") {
     const { sweepExpiredSessions } = await import("./auth/store.js");
     await sweepExpiredSessions();
@@ -116,7 +117,7 @@ async function initializeServer() {
   const assembled = assembly === "hub"
     ? await (await import("./boot-hub.js")).bootHub()
     : await (await import("./boot-work.js")).bootWork();
-  return { assembly, assembled, authGate };
+  return { assembly, assembled, authGate, setupToken };
 }
 
 const app = new Hono();
@@ -133,6 +134,8 @@ app.use("*", async (context, next) => {
   return next();
 });
 app.use("*", runtimeHandoverGate());
+// Linux 服务器版还没设置时，除了本机直连并带着设置令牌的请求一律拒（auth/setup-token.ts）。排在预览代理之前。
+app.use("*", setupToken.setupGate());
 assembled.beforeAuth(app);
 // 预览代理之后挂压缩:被代理的开发服务器自己管编码,其余接口与页面资源一律经它(为什么、
 // 哪些不压见 response-compression.ts)。
@@ -178,6 +181,7 @@ activeServer = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {})
       kind: residual.observedIntent?.kind, signal: residual.observedIntent?.signal },
   });
   startRuntimeWatch();
+  await setupToken.announceSetupToken(info.port);
   console.log(`[navi] server on http://${hostname ?? "localhost"}:${info.port}${LOCAL_ONLY ? "（本机自用模式）" : ""}${assembly === "hub" ? "（Hub）" : ""}`);
 });
 

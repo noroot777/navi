@@ -5,7 +5,7 @@
 //   · NAVI_LISTEN_HOST=127.0.0.1：本机连得上，从外网卡的地址连不上；不设时外网卡连得上；写成盖不住
 //     127.0.0.1 的地址（::1、localhost、主机名）拒绝启动 —— Navi 回连自己一律走 127.0.0.1；
 //   · 自用、多人默认都是 work 装配（恢复、调度器、项目和任务路由都在）；
-//   · Hub 装配（多人 + workplace=local）：boot-work 那一整套和项目、任务、终端路由的模块一个都没加载
+//   · Hub 装配（`navi hub init` 定成多人 + workplace=local）：boot-work 那一整套和项目、任务、终端路由的模块一个都没加载
 //     —— 没加载就一定没启动；health 照答；node-pty 碰都没碰；/api 路由表里只有账号那一层（项目成员、
 //     项目邀请这类混在账号模块里的项目能力也不在），管理员拿着密钥去打项目接口一律 404；
 //   · `navi` 命令行入口：serve 起的就是同一个服务，hub 子命令组在、不认识的命令退出码 2。
@@ -58,14 +58,16 @@ const monitorHook = (port: number) => fetch(`http://127.0.0.1:${port}/api/hooks/
 });
 
 // Hub 的 /api 只该有账号那一层：登录与会话、首启向导、账号管理、本实例的远程访问（多人模式下它自己拒）、
-// health。按路由表查而不是按模块名查：项目能力也可能混在账号模块里注册（项目成员、项目邀请就曾经是）。
-const HUB_API_PREFIXES = ["/auth/", "/users", "/remote-access", "/health"];
+// health，加上 Hub 自己的 /hub/*（绑定码、绑定、健康检查）。按路由表查而不是按模块名查：项目能力也可能混在账号模块里注册（项目成员、项目邀请就曾经是）。
+const HUB_API_PREFIXES = ["/auth/", "/users", "/remote-access", "/health", "/hub/"];
 const hubApiRoutes = (): { method: string; path: string }[] => {
   const result = spawnSync(process.execPath, ["--import", tsx, "--input-type=module", "-e", `
     const { Hono } = await import("hono");
     const { mountCoreRoutes } = await import(${JSON.stringify(pathToFileURL(join(serverRoot, "src/routes-core.ts")).href)});
+    const { mountHubRoutes } = await import(${JSON.stringify(pathToFileURL(join(serverRoot, "src/hub/routes.ts")).href)});
     const api = new Hono();
     mountCoreRoutes(api);
+    mountHubRoutes(api);
     console.log(JSON.stringify(api.routes.map(({ method, path }) => ({ method, path }))));
   `], {
     cwd: serverRoot, encoding: "utf8", timeout: 60_000,
@@ -117,8 +119,8 @@ async function boot(label: string, env: Record<string, string>, entry = ["src/in
 }
 
 // boot-work.ts 起的、挂的东西各取它的入口模块：这些在 work 装配里一定加载，Hub 里一个都不该有。
-// 哨兵接回、CLI 模型刷新、MCP 自检、技能预热所在的模块经账号路由间接加载了（用户停用要收拾
-// 他的任务），但启动它们的调用只在 boot-work.ts 里 —— 它没加载，它们就没启动。
+// 哨兵接回、CLI 模型刷新、MCP 自检、技能预热所在的模块不逐个列：启动它们的调用只在 boot-work.ts 里
+// —— 它没加载，它们就没启动。
 const WORK_ONLY = [
   "boot-work.ts",                // 恢复、对账、清扫、MCP 自检、技能预热、调度器、CLI 模型刷新、飞书的总入口
   "reattach.ts",                 // 任务恢复
@@ -135,6 +137,8 @@ const WORK_ONLY = [
   "terminal-routes.ts",
   "terminal.ts",
   "preview-proxy.ts",
+  "auth/suspend-work.ts",        // 停用账号时停他的任务和日程：只有这台上有任务时才挂
+  "runs.ts",                     // 任务的起停（停用账号曾经从账号路由把它带进 Hub）
 ];
 
 let projectId = "";
@@ -219,9 +223,20 @@ try {
   }
   await multi.stop();
 
-  // ── Hub 装配，经 `navi serve` 起 ──────────────────────────────────────────────
-  const hub = await boot("hub", { NAVI_TEST_WORKPLACE: "local" }, ["src/cli.ts", "serve"]);
+  // ── Hub 装配：另一份数据目录经 `navi hub init` 定成 Hub，再经 `navi serve` 起 ──────────────
+  const hubData = join(root, "hub-data");
+  const hubEnv = { NAVI_DATA_DIR: hubData, NAVI_DB: join(hubData, "navi.db") };
+  const init = spawnSync(process.execPath, ["--import", tsx, "src/cli.ts", "hub", "init", "--admin", "Admin", "--public-url", "https://navi.example.com"], {
+    cwd: serverRoot, encoding: "utf8", timeout: 60_000, env: { HOME: home, PATH: "/usr/bin:/bin", ...hubEnv },
+  });
+  assert.equal(init.status, 0, `navi hub init：\n${init.stdout}${init.stderr}`);
+  const claimToken = /\/claim\/(\S+)/.exec(init.stdout)?.[1];
+  assert.ok(claimToken, `init 打印了领取链接：\n${init.stdout}`);
+  const hub = await boot("hub", hubEnv, ["src/cli.ts", "serve"]);
   {
+    const claimed = await fetch(`http://127.0.0.1:${hub.port}/api/auth/claim/${claimToken}`, { method: "POST" });
+    assert.equal(claimed.status, 200, `领取管理员密钥：${await claimed.clone().text()}`);
+    adminKey = (await claimed.json() as { key: string }).key;
     const log = hub.output.join("");
     assert.ok(/server on http:\/\/localhost:\d+（Hub）/.test(log), `navi serve 起的是 Hub 装配：\n${log}`);
     const health = await (await fetch(`http://127.0.0.1:${hub.port}/api/health`)).json() as { ok?: boolean; feishu?: unknown };
