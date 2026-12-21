@@ -2,8 +2,8 @@
 
 2026-12-21 起草（任务 4bh_6RZCQlZ1），**待用户逐条拍板**，拍板后照 [bots.md](bots.md) 的做法拆实现任务。文中写「定为」的地方是用户已经定下的，写「提议」的是我的方案，第 15 节列了需要用户拍板的问题。
 
-- 原型：`hub/proto/`（不接 server 主流程）。在 Linux 容器里的验证记录：`hub/proto/test/last-run.txt`
-- 模板：`hub/templates/nginx-navi-hub.conf`、`hub/templates/navi-hub.service`
+- 原型：`hub/proto/`。它只是验证用的独立小程序，不接 server 主流程，**不会发布**；正式实现做进 Navi 的 server。在 Linux 容器里的验证记录：`hub/proto/test/last-run.txt`
+- 模板：`hub/templates/nginx-navi.conf`、`hub/templates/navi.service`
 - 路由盘点表和接口分流表：[hub-routes.md](hub-routes.md)
 
 ## 0. 结论
@@ -24,7 +24,7 @@
   1. 前端和 `/api/health` 目前都没有版本号；
   2. server 启动时会顶层加载 node-pty，没有它就起不来；
   3. 上传文件和工作区原样查看会把 SVG 按同源页面内联返回。这一处**不依赖 Hub，现在就是一个可利用的 XSS**，建议单独先修（见 3.3）。
-- **用户的补充问题：GitHub 打包加 Linux 版本吗？** 要加，但加的是 **Hub 的 Linux 包**，不是 Linux 桌面版。见第 11 节。
+- **用户的补充问题：GitHub 打包加 Linux 版本吗？** 要加，加的是 **Navi 的 Linux 服务器版**（`navi-<版本>-linux-x64/arm64.tar.gz`），不是 Linux 桌面版。包里就是 Navi 本身；Hub 只是装好后 `navi hub init` 时的一种设置，不是单独的程序。见第 10、11 节。
 
 ## 1. 目标与约束（已定）
 
@@ -122,7 +122,7 @@
 
 | 路由 | 现状 | 经 Hub 时 |
 |---|---|---|
-| 预览代理 `/preview/*`（含 WebSocket） | 在 `/api` 外、在登录闸之前，靠 token 鉴权；本机已经加了 CSP `sandbox allow-scripts …` | **第一期不提供。** `/api/tasks/:id/preview/open/*` 经 Hub 来时，本机回 409「经 Hub 访问时不提供预览」，界面把预览入口藏起来。第二期放到一个**固定的独立域名**（如 `preview.hub.example.com`），见 13 节 |
+| 预览代理 `/preview/*`（含 WebSocket） | 在 `/api` 外、在登录闸之前，靠 token 鉴权；本机已经加了 CSP `sandbox allow-scripts …` | **第一期不提供。** `/api/tasks/:id/preview/open/*` 经 Hub 来时，本机回 409「经 Hub 访问时不提供预览」，界面把预览入口藏起来。第二期放到一个**固定的独立域名**（如 `preview.navi.example.com`），见 13 节 |
 | agent 产出的 HTML 页 `/api/tasks/:id/page/:token/*` | CSP `sandbox allow-scripts …`、nosniff | 原样转发（符合上面那条例外） |
 | 工作区文件原样查看 `/api/tasks/:id/file/raw` | 按扩展名返回，**SVG 内联、没有 CSP、没有 nosniff** | 位图、PDF 和音视频内联；SVG 及其余类型只能下载。本机也要修，见 3.3 |
 | 上传和附件 `/api/uploads/:file` | 同上，SVG 内联 | 同上 |
@@ -208,7 +208,7 @@
 
 命令：`APT_MIRROR=mirrors.ustc.edu.cn node hub/proto/test/run.mjs`。它会起这些容器：
 
-- **hub**：nginx（按 `hub/templates/nginx-navi-hub.conf` 生成配置）+ Hub。Hub 只听 `127.0.0.1:4317`，实测监听表里没有别的地址。
+- **hub**：nginx（按 `hub/templates/nginx-navi.conf` 生成配置）+ Hub。Hub 只听 `127.0.0.1:4317`，实测监听表里没有别的地址。
 - **local-a 到 local-d**：四台本机。local-b 是自己构建的开发版；local-c 走一层「只放行 WebSocket」的代理；local-d 自己构建了前端，却沿用官方版本号。
 - **release**：假的发布地址。
 - **client**：探针，每 200ms 经 nginx 问一次 `/api/health`，同时开着一条 SSE。
@@ -254,7 +254,7 @@
 
 ### 4.4 nginx
 
-模板在 `hub/templates/nginx-navi-hub.conf`，原型就是用它跑通的，只换了域名和证书路径。要点：
+模板在 `hub/templates/nginx-navi.conf`，原型就是用它跑通的，只换了域名和证书路径。要点：
 
 - 隧道单独一个 `location ^~ /_hub/tunnel`，配置如下：
   - `proxy_http_version 1.1`
@@ -315,7 +315,7 @@
 | 自己构建、却沿用了官方版本号 | 完成的判据是**内容**：官方这一版已经在仓库里（或刚下载下来）、指纹却不是本机要的，就和开发版一样给导入提示，不再反复下载。下载到的包里写的版本号和请求的不一致，按下载失败处理 | 提示页第一次就给出导入命令，发布地址没有再被请求 |
 
 - 下载地址：`https://github.com/noroot777/navi/releases/download/v<ver>/navi-web-<ver>.tar.gz`。Hub 设置里可以改成镜像地址。
-- Hub 自己的发布包里预置最近 5 个版本的产物。
+- Linux 服务器版的发布包里预置最近 5 个版本的产物。
 
 ### 5.4 Hub 和各人本机的版本差
 
@@ -402,7 +402,7 @@
   - Hub 持有一个应用，长连接由 Hub 建立。无界面的 Linux 上照样能跑，它只是一条出站连接。
   - Hub 按 `open_id → 绑定的账号` 把事件经隧道转给对应的本机（`POST /api/im/hub-event`，Hub 来源专用）。
   - 本机要发消息时请求 Hub 代发（`/_hub/im/send`）。Hub 只允许发给**绑定这台本机的那个人**的 open_id，不能借机给别人发消息。
-  - App Secret 存在 Hub 的数据目录里，文件属主是 `navi-hub` 用户，权限 0600。systemd 单元里有 `UMask=0077`，`ProtectHome` 加上只读系统目录，其他用户读不到。
+  - App Secret 存在 Hub 的数据目录里，文件属主是 `navi` 用户，权限 0600。systemd 单元里有 `UMask=0077`，`ProtectHome` 加上只读系统目录，其他用户读不到。
 
 ## 8. 离线
 
@@ -419,7 +419,7 @@
 
 **服务器侧：**
 
-1. 交付 Linux 发布包（x64 和 arm64）；`navi hub init / serve / invite / reset-admin / bindings / unbind / import-web / fetch-web` 这几条命令能用；按模板配 nginx 和 systemd 后，用域名能打开登录页。
+1. 交付 Navi 的 Linux 服务器版（x64 和 arm64）；`navi hub init / serve / invite / reset-admin / bindings / unbind / import-web / fetch-web` 这几条命令能用；按模板配 nginx 和 systemd 后，用域名能打开登录页。
 2. 未 init 时，除本机直连并带一次性设置令牌外，一律拒绝。用 nginx 缺省配置（改写 Host、不带 XFF）实测，抢不到管理员。
 
 **本机侧：**
@@ -454,39 +454,58 @@
 - 睡眠唤醒（Modern Standby 下网卡可能一直在线）、换网、休眠后重连，都要在 Windows 真机（192.168.1.187）上实测。网卡变化检测用 `os.networkInterfaces()` 轮询，在 Windows 上也成立。
 - 只有出站连接，不用加防火墙规则。这一点比局域网访问省事。
 
-## 10. Linux 无界面服务器
+## 10. Navi 的 Linux 服务器版（无界面）
 
 ### 10.1 安装形态
 
-- **发布包**：`navi-hub-<版本>-linux-x64.tar.gz` / `-linux-arm64.tar.gz`，结构如下：
+- **发布包就是 Navi 的 Linux 服务器版**：`navi-<版本>-linux-x64.tar.gz` / `navi-<版本>-linux-arm64.tar.gz`。里面是 Navi 本身，和桌面版同一份 server 和前端，加自带的 node 和启动脚本：
 
   ```
-  navi-hub-<版本>/
+  navi-<版本>/
     bin/navi             # sh 启动脚本:exec "$DIR/../runtime/node" "$DIR/../app/server/dist/cli.js" "$@"
     runtime/node         # 自带的 Node（与桌面版同一个 NODE_VERSION，sha256 校验）
     app/server/dist  app/shared  app/web/dist
-    web-builds/          # 预置的最近 5 个版本的前端产物
+    web-builds/          # 预置的最近 5 个版本的前端产物（Hub 用法发页面用）
+    templates/           # navi.service、nginx-navi.conf
   ```
 
-  解开就能用。不需要 npm、git 和编译工具链。
+  解开就能用，不需要 npm、git 和编译工具链。不带桌面壳、终端组件（node-pty）和浏览器自动化（playwright）。
+- **两种多人用法都用这个包**，装法、systemd 单元、nginx 模板都一样，区别只在 init 时选哪种：
+
+  | `navi hub init --workplace …` | 是什么 | 第一期 |
+  |---|---|---|
+  | `local`（缺省）：在各自电脑上干活 | Hub。服务器只当入口，活在各人本机上干 | **保证能用**，第 9 节的验收都按它 |
+  | `server`：在这台服务器上干活 | 现在的多人模式 | 能装、能起、能登录，**不保证能干活**，缺的东西见下表 |
+
+  `server` 用法第一期缺的东西和补法：
+
+  | 缺什么 | 影响 | 第一期怎么补 | 第二期 |
+  |---|---|---|---|
+  | agent CLI（claude、codex…） | 没法跑任务 | 管理员自己全局安装；各账号的 CLI 配置目录照现有多人模式隔离 | 不变，包里不会带 CLI |
+  | git | 建项目、worktree、验收合并都要它 | `apt install git` | 不变 |
+  | 终端（node-pty） | 网页终端和依赖它的功能不可用 | 没有补法：界面上灰掉终端入口，并写明「这个安装包不带终端组件」 | CI 里针对自带 node 编好 node-pty 放进包里，或做成可选组件 |
+  | 浏览器自动化（playwright） | 依赖它的功能不可用 | 已是懒加载的可选依赖，缺了只是那几项功能报「未安装」；要用就在 `app/` 下自行装 | 视需要做成可选组件 |
+  | systemd 收紧项 | 模板按 Hub 用法收紧（`ProtectHome`、只写数据目录），agent 碰不到用户代码 | 按自己放代码的位置放宽 `ReadWritePaths` 等 | 出一份 `server` 用法的单元模板 |
+
+  `navi hub init --workplace server` 时逐项检查，缺什么当场打印出来，不拦着装。
 - **Docker 镜像**：提议**第一期不出**，第二期视需要再出。理由：
   - 一份解开即用的压缩包加 systemd 已经满足「无界面、只有 SSH」。
   - 出镜像还要定数据卷、日志、升级、nginx 在容器内外怎么接，而用户的服务器上已经有 nginx。
   - 多维护一个发布物，就多一条要测的路径。
-- **Hub 模式不需要**：agent CLI、git、node-pty（终端）、浏览器和 playwright。现在启动和 setup 里硬要这些的地方，盘点如下：
+- **Hub 用法不需要**：agent CLI、git、node-pty（终端）、浏览器和 playwright。现在启动和 setup 里硬要这些的地方，盘点如下：
 
-| 位置 | 现状 | Hub 模式下 |
+| 位置 | 现状 | Hub 用法下 |
 |---|---|---|
-| `server/src/routes.ts:69` → `terminal-routes` → `terminal.ts:2` 顶层 `import * as pty from "node-pty"` | **没有 node-pty 就起不来** | 改成首次开终端时才 `import()`。这也让普通模式在 node-pty 坏掉时还能起来；Hub 包里干脆不带 node-pty |
-| `scripts/setup.mjs:48-82` 检查 `git --version` | 没有 git 就退出 | Hub 不走 setup：发布包里是现成产物 |
-| `server/postinstall` → `prepare-node-pty.mjs` | 装依赖时要处理 node-pty | Hub 包构建时用 `--omit=optional` 并排除 node-pty |
+| `server/src/routes.ts:69` → `terminal-routes` → `terminal.ts:2` 顶层 `import * as pty from "node-pty"` | **没有 node-pty 就起不来** | 改成首次开终端时才 `import()`。这也让 `server` 用法和桌面版在 node-pty 坏掉时还能起来；Linux 服务器版干脆不带 node-pty |
+| `scripts/setup.mjs:48-82` 检查 `git --version` | 没有 git 就退出 | 发布包不走 setup：里面是现成产物 |
+| `server/postinstall` → `prepare-node-pty.mjs` | 装依赖时要处理 node-pty | Linux 服务器版构建时用 `--omit=optional` 并排除 node-pty |
 | `startClaudeModelRefreshLoop`（`main.ts` 监听之后） | 每 60 秒拉起一次 `claude`，失败就打日志 | 不启动 |
 | `sweepPersonalNaviMcp`、`warmSkills` | 去问 CLI 和扫 CLI 配置目录 | 不启动 |
 | `initializeServer` 里的 reattach、哨兵、验收门禁、回顾、调度器、飞书 | 按库里的任务恢复 | Hub 库里没有任务；这些模块整段不挂（项目和任务的路由也不挂，因为它们走转发） |
 | playwright | 已是懒加载的可选依赖 | 不带 |
 | `singleton.ts:526` 调 `lsof` | 失败时已降级为空列表 | 不变 |
 
-  正式实现里，`main.ts` 按 `workplace === "local"` 只装配 Hub 需要的那一套，不在每个模块里加判断。
+  正式实现里，`main.ts` 按 `workplace === "local"` 只装配 Hub 需要的那一套，不在每个模块里加判断；`workplace === "server"` 照现在的多人模式装配。
 - 数据库仍用 `node:sqlite`（内置），没有原生模块。
 
 ### 10.2 只听本机
@@ -499,15 +518,15 @@
 ### 10.3 首次设置不靠网页向导
 
 ```
-sudo -u navi-hub /opt/navi-hub/bin/navi hub init --admin 张三 --public-url https://hub.example.com
+sudo -u navi /opt/navi/bin/navi hub init --admin 张三 --public-url https://navi.example.com
 ```
 
 它做四件事：
 
-1. 把实例定为多人、Hub（`instanceMode=multi`，`workplace=local`）；
+1. 把实例定为多人，并记下在哪干活（`instanceMode=multi`；缺省 `workplace=local` 即 Hub，`--workplace server` 是在服务器上干活）；
 2. 记下公网地址；
 3. 建出管理员；
-4. 打印一条一次性邀请链接 `https://hub.example.com/claim/<token>`。
+4. 打印一条一次性邀请链接 `https://navi.example.com/claim/<token>`。
 
 管理员在自己电脑的浏览器里打开这条链接，领取密钥。
 
@@ -520,7 +539,7 @@ sudo -u navi-hub /opt/navi-hub/bin/navi hub init --admin 张三 --public-url htt
 规则：
 
 - **没 init 之前，Hub 拒绝一切非本机直连的请求。**
-- **本机直连也要带一次性设置令牌。** 因为光凭「看起来是本机直连」挡不住 nginx 缺省配置的情况。令牌在每次启动时随机生成，只打进日志：`journalctl -u navi-hub | grep setup-token`。
+- **本机直连也要带一次性设置令牌。** 因为光凭「看起来是本机直连」挡不住 nginx 缺省配置的情况。令牌在每次启动时随机生成，只打进日志：`journalctl -u navi | grep setup-token`。
 - **备选：用 ssh -L 隧道在自己电脑上走网页向导**：
 
   ```
@@ -532,21 +551,21 @@ sudo -u navi-hub /opt/navi-hub/bin/navi hub init --admin 张三 --public-url htt
 
 ### 10.4 常驻运行
 
-单元模板：`hub/templates/navi-hub.service`。它用专用系统用户 `navi-hub`，数据目录 `/var/lib/navi-hub`（经 `NAVI_DATA_DIR`），设了 `PORT=4317`、`NAVI_LISTEN_HOST=127.0.0.1`、`Restart=always`，日志进 journald，并开了 `ProtectSystem=strict` 等收紧项。
+单元模板：`hub/templates/navi.service`（发布包里在 `templates/navi.service`）。它用专用系统用户 `navi`，安装目录 `/opt/navi`，数据目录 `/var/lib/navi`（经 `NAVI_DATA_DIR`），设了 `PORT=4317`、`NAVI_LISTEN_HOST=127.0.0.1`、`Restart=always`，日志进 journald，并开了 `ProtectSystem=strict` 等收紧项。
 
 ```
 # 安装
-sudo useradd --system --home-dir /var/lib/navi-hub --shell /usr/sbin/nologin navi-hub
-sudo install -d -o navi-hub -g navi-hub -m 0700 /var/lib/navi-hub
-sudo tar -xzf navi-hub-0.4.0-linux-x64.tar.gz -C /opt && sudo ln -sfn /opt/navi-hub-0.4.0 /opt/navi-hub
-sudo cp /opt/navi-hub/templates/navi-hub.service /etc/systemd/system/ && sudo systemctl daemon-reload
-sudo -u navi-hub NAVI_DATA_DIR=/var/lib/navi-hub /opt/navi-hub/bin/navi hub init --admin 张三 --public-url https://hub.example.com
-sudo systemctl enable --now navi-hub
+sudo useradd --system --home-dir /var/lib/navi --shell /usr/sbin/nologin navi
+sudo install -d -o navi -g navi -m 0700 /var/lib/navi
+sudo tar -xzf navi-0.4.0-linux-x64.tar.gz -C /opt && sudo ln -sfn /opt/navi-0.4.0 /opt/navi
+sudo cp /opt/navi/templates/navi.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo -u navi NAVI_DATA_DIR=/var/lib/navi /opt/navi/bin/navi hub init --admin 张三 --public-url https://navi.example.com
+sudo systemctl enable --now navi
 # 启停、日志、健康检查
-sudo systemctl restart navi-hub    # stop / start / status 同理
-journalctl -u navi-hub -f
+sudo systemctl restart navi    # stop / start / status 同理
+journalctl -u navi -f
 curl -s http://127.0.0.1:4317/api/hub/health    # {"ok":true,"tunnels":3,...}
-curl -sI https://hub.example.com/               # 经 nginx 的整条链路
+curl -sI https://navi.example.com/              # 经 nginx 的整条链路
 ```
 
 ### 10.5 日常管理
@@ -567,19 +586,19 @@ navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断�
 ### 10.6 升级与前端产物
 
 - **Linux 上没有自动更新。**
-  - **压缩包安装**：解开新版本，改 `/opt/navi-hub` 软链，然后 `sudo systemctl restart navi-hub`。回滚就是把软链指回去。
-  - **源码检出**（不推荐用于 Hub）：`npm run upgrade` 照常可用。但它依赖 git 和 npm，这和「服务器不装 git」矛盾，所以只适合本来就有 git 的服务器。
+  - **压缩包安装**：解开新版本，改 `/opt/navi` 软链，然后 `sudo systemctl restart navi`。回滚就是把软链指回去。
+  - **源码检出**（不推荐用于服务器）：`npm run upgrade` 照常可用。但它依赖 git 和 npm，这和「服务器不装 git」矛盾，所以只适合本来就有 git 的服务器。
 - **各版本前端产物**：
   - Hub 按需从发布地址下载（5.3）。
   - 下载不了就离线导入：
 
     ```
     scp navi-web-0.4.1.tar.gz 服务器:/tmp/
-    ssh 服务器 'sudo -u navi-hub /opt/navi-hub/bin/navi hub import-web /tmp/navi-web-0.4.1.tar.gz'
+    ssh 服务器 'sudo -u navi /opt/navi/bin/navi hub import-web /tmp/navi-web-0.4.1.tar.gz'
     ```
 
   - 也可以预先拉取：`navi hub fetch-web 0.4.1`。
-  - 发布包自带最近 5 个版本的产物，升级 Hub 时顺带补齐。
+  - 发布包自带最近 5 个版本的产物，升级时顺带补齐。
 
 ### 10.7 第二期的共享飞书机器人
 
@@ -587,13 +606,13 @@ navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断�
 
 ## 11. GitHub 打包要不要加 Linux 版本
 
-**要加，加的是 Hub。** Linux 桌面版这期不做，没有需求，桌面版只有 mac 和 Windows。
+**要加，加的是 Navi 的 Linux 服务器版**（10.1），不叫 Hub 包：Hub 只是装好后的一种设置。Linux 桌面版这期不做，没有需求，桌面版只有 mac 和 Windows。
 
 - `release.yml` 新增 `build-linux` job，矩阵为 `ubuntu-24.04`（x64）和 `ubuntu-24.04-arm`（arm64）。
   - 复用 `desktop/shared/runtime-bundle.mjs` 的「下载 Node 并校验 sha256、复制产物」那一套，但不带 node-pty 和 playwright。
-  - 出 `navi-hub-<版本>-linux-<arch>.tar.gz`，附 `.sha256`。
-  - 在一个干净的容器里做冒烟：解开，`hub init`，启动，`curl` 健康检查。
-- **前端产物包** `navi-web-<版本>.tar.gz` 只打一次，用发布签名密钥签。它随同一个 Release 发出，Hub 按版本来下载。
+  - 出 `navi-<版本>-linux-<arch>.tar.gz`，附 `.sha256`。
+  - 在一个干净的容器里做冒烟：解开，`navi hub init`（两种 `--workplace` 各一遍），启动，`curl` 健康检查。
+- **前端产物包** `navi-web-<版本>.tar.gz` 只打一次，用发布签名密钥签。它随同一个 Release 发出，Hub 用法下按版本来下载。
 - `publish` job（`desktop/shared/release-together.mjs`）把这几个新文件一起放进 Release。Sparkle 和 Windows 的更新通道不受影响。
 - 本机用户没有新东西要装：桌面版和源码检出都只是多了「绑定 Hub」这一项设置。
 
@@ -622,7 +641,7 @@ node local.mjs bind <码>
 node local.mjs run
 ```
 
-原型是验证用的，**不是正式实现的骨架**，有几处和正式实现不一样：
+原型只是验证用的独立小程序，**不会发布，也不是正式实现的骨架**；正式实现做进 Navi 的 server，随 Linux 服务器版和桌面版一起发。有几处和正式实现不一样：
 
 - Hub 自己的接口在原型里挂在 `/_hub/*`（`/_hub/login`、`/_hub/bind-code`、`/_hub/state`、`/_hub/healthz`），正式实现放进 `/api/hub/*`、并复用 `/api/auth/*`。隧道仍是 `/_hub/tunnel*`，nginx 模板按它写；
 
@@ -633,7 +652,7 @@ node local.mjs run
 ## 13. 预览的第二期做法（记下来，第一期不做）
 
 - 预览要跑本机 dev server 输出的任意 HTML 和 JS，还要 WebSocket（HMR）。放在 Hub 的主域名下，就违背第 3 节。
-- 做法是用一个**固定的**独立域名 `preview.hub.example.com`（不按人分子域名）。
+- 做法是用一个**固定的**独立域名 `preview.navi.example.com`（不按人分子域名）。
   - 路径里带本机已有的预览 token，这个 token 已经按任务、服务和用户授过权（`preview-proxy.ts`）。
   - Hub 只把这个域名上的请求按 token 归到对应的本机，再经隧道转过去，也走 HTTP/2 的扩展 CONNECT 或单独一条 WebSocket 流。
   - 这个域名不种 Hub 的登录 cookie，凭 token 访问。
@@ -645,12 +664,12 @@ node local.mjs run
 
 1. **（与 Hub 无关，可以立刻派）** 修同源 SVG 的 XSS（3.3 第 1 条），顺带查 `/api/open-local` 的 GET 跨站和 `/review` 的转义。
 2. **构建版本身份**：`web/build-manifest.json`、`/api/health` 报版本和指纹、前端编进指纹、本机升级后的「刷新」提示。
-3. **server 装配拆分**：node-pty 改成懒加载；`main.ts` 按 workplace 装配；`NAVI_LISTEN_HOST`。
-4. **Hub 账号层**：`workplace` 字段、模式转换规则（2.4）、`navi hub init`、设置令牌、管理命令、`/api/hub/*`。
+3. **server 装配拆分**：node-pty 改成懒加载；`main.ts` 按 workplace 装配；`NAVI_LISTEN_HOST`；`navi` 命令行入口（`server/dist/cli.js`，`navi hub …` 子命令挂在它下面）。
+4. **Hub 账号层**：`workplace` 字段、模式转换规则（2.4）、`navi hub init`（含 `--workplace server` 的缺件检查）、设置令牌、管理命令、`/api/hub/*`。
 5. **Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入。
 6. **本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段。
 7. **前端**：Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
-8. **发布**：`build-linux` job、`navi-web` 产物包和签名、release-together 带上新文件。
+8. **发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
 9. **手机 app**：「连接到 Hub」。
 10. **Windows 本机行为**：系统代理、系统证书、真机实测（9 节单列那一项）。
 
@@ -665,4 +684,4 @@ node local.mjs run
 7. **6.4**：经 Hub 时终端默认关，其余默认开。
 8. **7**：本机绑定 Hub 后，飞书深链地址默认改成 Hub 的地址（用户自己填过的先问）。
 9. **10.1**：第一期不出 Docker 镜像。
-10. **11**：发布版加 `navi-hub-linux-x64/arm64` 和 `navi-web` 两类文件，不做 Linux 桌面版。
+10. **10.1、11**：发布版加 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz` 和 `navi-web` 两类文件，不做 Linux 桌面版；第一期只保证 Hub 用法，`server` 用法缺的终端和浏览器自动化留第二期。

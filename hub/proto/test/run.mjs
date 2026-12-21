@@ -146,7 +146,7 @@ async function main() {
   createNetwork();
   sh(`docker run -d --label ${LABEL} --name ${N("release")} --network ${NET} --ip ${ip(5)} --network-alias release ${IMAGE} node test/static.mjs /fixtures/release 8080`);
   sh(`docker run -d --label ${LABEL} --name ${N("hub")} --network ${NET} --ip ${ip(2)} --network-alias hub.test ` +
-    `-e HUB_DATA=/var/lib/navi-hub -e HUB_PUBLIC_HOST=hub.test -e HUB_RELEASE_PUBKEY_FILE=/fixtures/rel.pub ` +
+    `-e HUB_DATA=/var/lib/navi -e HUB_PUBLIC_HOST=hub.test -e HUB_RELEASE_PUBKEY_FILE=/fixtures/rel.pub ` +
     `-e HUB_WEB_BASE=http://release:8080 ${IMAGE} sh test/hub-entry.sh`);
   await waitFor("Hub 起来", () => exec("hub", "curl -s 127.0.0.1:4317/_hub/healthz").includes("ok"));
   const listening = exec("hub", "sh -c \"cat /proc/net/tcp | awk 'NR>1{print \\$2, \\$4}' | grep ' 0A' | awk '{print \\$1}'\"").split("\n").map((h) => {
@@ -200,7 +200,7 @@ async function main() {
   checks("fetch-fails", alice, "0.3.13");
   // 先摆一个上次导入中途失败留下的半成品(目录在、完整性标记不在),导入必须把它补成完整的一份。
   const hash13 = exec("hub", `node -e 'import("/opt/proto/web-store.mjs").then(m=>console.log(m.manifestForDir("/fixtures/web-0.3.13","0.3.13").webHash))'`);
-  exec("hub", `mkdir -p /var/lib/navi-hub/web/builds/${hash13}/files`);
+  exec("hub", `mkdir -p /var/lib/navi/web/builds/${hash13}/files`);
   const imp = hubCli("管理员离线导入 0.3.13(scp 上来后;仓库里有上次中途失败的半成品)", "import-web /fixtures/navi-web-0.3.13.tar.gz", "ok");
   if (imp && JSON.parse(imp).already) fail("半成品被当成了已导入");
   checks("page-is", alice, "'Navi 0.3.13'");
