@@ -58,7 +58,7 @@ export const importWeb = (args: string[]) => run(async () => {
     throw new Refusal(`读不了 ${files[0]}：${(error as Error).message}`);
   }
   const store = new WebStore(hubWebStoreDir());
-  report(store.importBundle(gz, { allowUnsigned, releasePublicKey: releasePublicKey(), source: "cli", by: userInfo().username }));
+  report(await store.importBundle(gz, { allowUnsigned, releasePublicKey: releasePublicKey(), source: "cli", by: userInfo().username }));
   return 0;
 }, IMPORT_USAGE);
 

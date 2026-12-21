@@ -33,7 +33,7 @@ export async function downloadOfficial(store: WebStore, version: string, base: s
     if (size > MAX_BUNDLE_BYTES) throw new WebStoreError(`${url} 超过 ${MAX_BUNDLE_BYTES} 字节，不收`);
     chunks.push(Buffer.from(chunk));
   }
-  const outcome = store.importBundle(Buffer.concat(chunks), { allowUnsigned: false, releasePublicKey: releasePublicKey(), source: "download", by: "" });
+  const outcome = await store.importBundle(Buffer.concat(chunks), { allowUnsigned: false, releasePublicKey: releasePublicKey(), source: "download", by: "" });
   // 发布地址上放错了包：不当成这一版，否则页面永远在「正在准备」。
   if (outcome.claim.version !== version) throw new WebStoreError(`发布地址上 ${version} 的包里写的是 ${outcome.claim.version}`);
   return outcome;

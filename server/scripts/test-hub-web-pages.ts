@@ -9,7 +9,8 @@
 //   · 本机升级（不重启、只换前端）：Hub 从发布地址下载，先「正在准备」后发新版，只下载一次，旧版本的资源照样发；
 //   · 下载失败：如实说，给出离线导入的命令；`navi hub fetch-web --from` 补上之后，服务不重启就发；
 //   · 自编译却沿用官方版本号：判出内容不一样；命令行（另一个进程）导入后，心跳把「Hub 上有了」告诉本机；
-//   · 状态通知按本机收下的完整状态记：换了一份、「有没有」没变也要说，本机回 500 就心跳重试；
+//   · 状态通知按本机收下的完整状态记：换了一份、「有没有」没变也要说，本机回 500 就心跳重试；几条同时在路上、
+//     本机处理完成的先后和发出先后不同时，本机按序号只采用更新的，停在最新的那条上；
 //   · `/constructor` 这类对象继承来的名字不当成产物里的文件；
 //   · `navi hub list-web`、`navi hub set web-download-base`、`/api/hub/settings`。
 //
@@ -64,6 +65,7 @@ try {
   const v042 = fixture("v042", "0.4.2");
   const dev = fixture("dev", "0.5.0-dev+abc", "dev");
   const custom = fixture("custom", "0.4.1", "custom-041");
+  const dev2 = fixture("dev2", "0.5.0-dev+def", "dev2");
 
   // ── 匿名：Hub 自带的那份（源码检出没构建过就是一页说明），不碰任何本机 ─────────────────────
   {
@@ -170,6 +172,26 @@ try {
     assert.match(served.text, /<title>Navi dev<\/title>/, "成员的页面换成他自己那份开发版");
   }
 
+  // ── 状态通知乱序：本机处理完成的先后和 Hub 发出的先后不同 ──────────────────────────────────
+  {
+    // 李四重新构建出 dev2（Hub 没有）。本机扣住 Hub 心跳时发来的「没有」那条，管理员这时把 dev2 传上去：
+    // 「有了」那条先处理完，「没有」那条后处理完。本机只采用序号更大的，最后停在「有了」。
+    const mark = localB.events.length;
+    const fresh = (e: any) => localB.events.indexOf(e) >= mark;
+    localB.setState({ version: dev2.manifest.version, webHash: dev2.manifest.webHash, statusHold: true });
+    const held = await localB.waitFor((e) => fresh(e) && e.ev === "status-held" && e.body.webHash === dev2.manifest.webHash, 25_000, "「Hub 上没有 dev2」那条被扣住");
+    assert.equal(held.body.webOnHub, false);
+    const up = await http(port, "POST", "/api/hub/web-builds", { headers: admin, body: dev2.unsigned });
+    assert.equal(up.status, 200, up.text);
+    const applied = await localB.waitFor((e) => fresh(e) && e.ev === "status" && e.body.webHash === dev2.manifest.webHash, 10_000, "「有了」那条先处理完、被采用");
+    assert.equal(applied.body.webOnHub, true);
+    assert.ok(applied.body.seq > held.body.seq, "后发的序号更大");
+    await localB.waitFor((e) => fresh(e) && e.ev === "status-stale" && e.body.seq === held.body.seq, 10_000, "先发的「没有」后处理完：本机不采用");
+    localB.setState({ version: dev2.manifest.version, webHash: dev2.manifest.webHash });
+    assert.equal((await http(port, "GET", "/api/health", { headers: member })).json().hubStatus.webOnHub, true, "本机停在「有了」");
+    assert.match((await http(port, "GET", "/", { headers: member })).text, /<title>Navi dev2<\/title>/);
+  }
+
   // ── Hub 设置：下载地址 ──────────────────────────────────────────────────────────
   const release = await releaseServer({ "0.4.1": v041.signed });
   servers.push(release);
@@ -263,7 +285,7 @@ try {
     assert.match(listed.out, /本机设置上传 · 张三/);
     assert.match(listed.out, /发布地址下载/);
     const builds = (await http(port, "GET", "/api/hub/web-builds", { headers: admin })).json();
-    assert.equal(builds.length, seeded + 5, `除了 Hub 自带的，五份：0.4.0、开发版、0.4.1、0.4.2、自编译 0.4.1（${builds.map((b: any) => b.version)}）`);
+    assert.equal(builds.length, seeded + 6, `除了 Hub 自带的，六份：0.4.0、两份开发版、0.4.1、0.4.2、自编译 0.4.1（${builds.map((b: any) => b.version)}）`);
     assert.equal((await http(port, "GET", "/api/hub/web-builds", { headers: member })).status, 403);
     const reset = navi(data, ["hub", "set", "web-download-base", "default"]);
     assert.equal(reset.status, 0, reset.out);

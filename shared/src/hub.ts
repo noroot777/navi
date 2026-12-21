@@ -115,12 +115,26 @@ export interface HubLocalIdentity {
   webHash: string;
 }
 
-/** 本机路由 `POST /api/hub/status`（只认 Hub 来源）：Hub 告诉本机「Hub 上有没有你这份前端」（5.5）。 */
+/**
+ * 本机路由 `POST /api/hub/status`（只认 Hub 来源）：Hub 告诉本机「Hub 上有没有你这份前端」（5.5）。
+ *
+ * 几条通知可能同时在路上，本机处理完成的先后不一定是 Hub 发出的先后；Hub 那头超时放弃的一条，本机也可能
+ * 照样处理完。所以顺序由**本机这一头**守：`seq` 是这条隧道会话里 Hub 发出的先后（从 1 起、只增），本机只
+ * 采用**当前这条隧道会话**上、比自己已采用的更大的那一条，别的（旧会话上迟到的、序号更小的）一律不改状态。
+ * 不管采没采用，都回 `HubWebStatusAck`：报自己此刻采用的是这条会话上的第几号。Hub 只按这个号认定本机的
+ * 状态，不按「哪一次请求回了 2xx」。
+ */
 export interface HubWebStatus {
+  seq: number;
   webOnHub: boolean;
   version: string;
   webHash: string;
   account: HubTunnelAccount;
+}
+
+/** `POST /api/hub/status` 的应答：本机此刻在这条隧道会话上采用的是第几号通知（一条都还没采用是 0）。 */
+export interface HubWebStatusAck {
+  appliedSeq: number;
 }
 
 /** `GET /api/auth/state` 在 Hub 上给登录用户多带的一段：他的本机在不在线（hub-routes.md）。 */

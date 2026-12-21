@@ -29,7 +29,7 @@ export async function bootHub(): Promise<AssembledServer> {
   // init 必定写了它（hub/init.ts）。没有就验不了任何一次握手签名，起来也没用。
   if (!hubPublicUrl) throw new Error("这台 Hub 的库里没有公网地址（hubPublicUrl）：重跑 navi hub init --public-url https://<域名>");
   const store = new WebStore(hubWebStoreDir());
-  const bundledHash = seedBundledWeb(store);
+  const bundledHash = await seedBundledWeb(store);
   const registry = new TunnelRegistry({
     publicHost: new URL(hubPublicUrl).host,
     hasWeb: (webHash) => store.has(webHash),
@@ -75,13 +75,18 @@ export async function bootHub(): Promise<AssembledServer> {
       });
     },
     async afterListen() {
-      seedPackagedWebBuilds(store);
-      const prune = () => {
-        const removed = store.prune();
-        if (removed.length) console.log(`[navi] Hub：清掉了 ${removed.length} 份 30 天没人用的自编译前端`);
+      await seedPackagedWebBuilds(store);
+      // 清理可以晚一点：这一次没清成（仓库锁一直被占着、磁盘出错）只记一笔，下一轮再清，不拦着 Hub 起来。
+      const prune = async () => {
+        try {
+          const removed = await store.prune();
+          if (removed.length) console.log(`[navi] Hub：清掉了 ${removed.length} 份 30 天没人用的自编译前端`);
+        } catch (error) {
+          console.warn(`[navi] Hub：这一轮没清成自编译前端，下一轮再试：${(error as Error).message}`);
+        }
       };
-      prune();
-      setInterval(prune, PRUNE_EVERY_MS).unref();
+      void prune();
+      setInterval(() => void prune(), PRUNE_EVERY_MS).unref();
     },
   };
 }

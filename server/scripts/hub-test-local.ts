@@ -3,9 +3,13 @@
 //
 // 环境变量：HUB_URL、LOCAL_SIGN_HOST（经中间层拨号时签 Hub 的公网主机名）、LOCAL_KEY_FILE（ed25519 私钥 PEM）、LOCAL_STATE（JSON：{version, webHash}，每次现读，
 // 改它就是「重新构建、不重启」；可选的 token 字段原样当页面凭据，测 Hub 盖进去时转不转义；statusFail 为
-// true 时 POST /api/hub/status 回 500，测 Hub 会不会重试）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
-// stdout 每行一条 JSON 事件：connected / dial-failed / disconnected / status（Hub 发来的 POST /api/hub/status）/
-// status-refused（statusFail 时回了 500 的那几次）。
+// true 时 POST /api/hub/status 回 500，测 Hub 会不会重试；statusHold 为 true 时扣住下一条状态通知，等后一条
+// 处理完才处理它，复现「本机处理完成的先后和发出先后不同」）、TRANSPORT（upgrade | ws | auto）、LOCAL_NAME。
+// stdout 每行一条 JSON 事件：connected / dial-failed / disconnected / status（采用了 Hub 发来的一条状态通知）/
+// status-stale（收到了、比已采用的旧，没采用）/ status-held（被扣住的那条）/ status-refused（statusFail 时回了
+// 500 的那几次）。
+//
+// 状态通知照 shared/src/hub.ts HubWebStatus 的约定收：只采用当前隧道会话上序号更大的，回执报已采用的号。
 import http2, { type Http2ServerRequest, type Http2ServerResponse } from "node:http2";
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -16,10 +20,14 @@ const privateKey = createPrivateKey(readFileSync(env.LOCAL_KEY_FILE!, "utf8"));
 const publicKey = createPublicKey(privateKey).export({ type: "spki", format: "der" }).toString("base64");
 const name = env.LOCAL_NAME ?? "local";
 const mode = (env.TRANSPORT ?? "auto") as TunnelTransport | "auto";
-const state = (): { version: string; webHash: string; token?: string; statusFail?: boolean } => JSON.parse(readFileSync(env.LOCAL_STATE!, "utf8"));
+const state = (): { version: string; webHash: string; token?: string; statusFail?: boolean; statusHold?: boolean } => JSON.parse(readFileSync(env.LOCAL_STATE!, "utf8"));
 const emit = (event: Record<string, unknown>): void => { process.stdout.write(`${JSON.stringify({ t: Date.now(), ...event })}\n`); };
 
 let openSse = 0;
+/** 当前这条隧道会话，和它上面已采用的最大状态通知号。 */
+let current: { session: unknown; seq: number; status: unknown } = { session: null, seq: 0, status: null };
+/** statusHold 扣住的那一条：等下一条处理完再处理。 */
+let held: (() => void) | null = null;
 let tokens = 0;
 let transport: TunnelTransport = mode === "ws" ? "ws" : "upgrade";
 
@@ -38,7 +46,7 @@ function app(req: Http2ServerRequest, res: Http2ServerResponse): void {
         `<meta name="navi-web-hash" content="${state().webHash}"></head><body><script>window.LOCAL_CODE_RAN=1</script></body></html>`);
       return;
     case "GET /api/health":
-      return json(200, { ok: true, local: name, version: state().version, openSse, transport });
+      return json(200, { ok: true, local: name, version: state().version, openSse, transport, hubStatus: current.status });
     case "GET /api/headers":
       return json(200, { headers });
     case "GET /api/hub/identity":
@@ -47,9 +55,25 @@ function app(req: Http2ServerRequest, res: Http2ServerResponse): void {
       let text = "";
       req.on("data", (chunk) => { text += chunk; });
       req.on("end", () => {
-        if (state().statusFail) { emit({ ev: "status-refused", body: JSON.parse(text) }); json(500, { error: "故意失败" }); return; }
-        emit({ ev: "status", body: JSON.parse(text) });
-        json(200, { ok: true });
+        const body = JSON.parse(text);
+        if (state().statusFail) { emit({ ev: "status-refused", body }); json(500, { error: "故意失败" }); return; }
+        const handle = () => {
+          if (req.stream.session !== current.session || !(body.seq > current.seq)) emit({ ev: "status-stale", body, appliedSeq: current.seq });
+          else {
+            current = { ...current, seq: body.seq, status: body };
+            emit({ ev: "status", body });
+          }
+          json(200, { appliedSeq: req.stream.session === current.session ? current.seq : 0 });
+        };
+        if (state().statusHold && !held) {
+          held = handle;
+          emit({ ev: "status-held", body });
+          return;
+        }
+        handle();
+        const later = held;
+        held = null;
+        later?.();
       });
       return;
     }
@@ -113,6 +137,7 @@ async function connectOnce(): Promise<string> {
     sign: (canonical) => sign(null, Buffer.from(canonical), privateKey).toString("base64"),
   });
   const session = serveTunnel(server, tunnel);
+  current = { session, seq: 0, status: null };
   emit({ ev: "connected", transport, account: tunnel.account });
   return new Promise((resolve) => {
     session.once("close", () => resolve("close"));

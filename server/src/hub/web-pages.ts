@@ -94,7 +94,7 @@ function sendIndex(store: WebStore, build: StoredBuild, token: string | null): R
   const csp = pageCsp(scriptHashesOf(build.webHash, html));
   let body = stampWebHash(html, build.webHash);
   if (token) body = stampMeta(body, HUMAN_ACTION_TOKEN_META, token);
-  store.noteUsed(build.webHash);
+  void store.noteUsed(build.webHash);
   return new Response(body, {
     status: 200,
     headers: {
@@ -110,7 +110,7 @@ const hasFile = (build: StoredBuild | null | undefined, rel: string): build is S
 function sendFile(c: Context, store: WebStore, build: StoredBuild, rel: string): Response {
   const etag = `"${build.files[rel]}"`;
   const headers: Record<string, string> = { "cache-control": "no-cache", etag, "x-content-type-options": "nosniff" };
-  store.noteUsed(build.webHash);
+  void store.noteUsed(build.webHash);
   if (c.req.header("if-none-match") === etag) return new Response(null, { status: 304, headers });
   const stream = Readable.toWeb(createReadStream(store.filePath(build, rel))) as ReadableStream<Uint8Array>;
   return new Response(stream, { status: 200, headers: { ...headers, "content-type": MIME[extname(rel)] ?? "application/octet-stream" } });
@@ -161,7 +161,7 @@ function offlinePage(binding: BindingRow): Response {
 }
 
 /** 5.3：本机报来的那份 Hub 手里没有。 */
-async function missingPage(deps: HubSpaDeps, entry: TunnelEntry, admin: boolean): Promise<Response> {
+async function missingPage(deps: HubSpaDeps, entry: { version: string; webHash: string }, admin: boolean): Promise<Response> {
   const version = escapeHtml(entry.version);
   const short = escapeHtml(entry.webHash.slice(0, 12));
   const official: OfficialState | null = await deps.fetcher.ensure(entry);
@@ -226,11 +226,13 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
     if (rel.startsWith("assets/")) return sendAsset(c, deps.store, entry.webHash, rel);
     const current = deps.store.resolve(entry.webHash);
     if (rel && rel !== "index.html" && hasFile(current, rel)) return sendFile(c, deps.store, current, rel);
+    const ticket = deps.registry.identityTicket(entry);
     const doc = await borrowDocument(entry);
-    if (doc.webHash) await deps.registry.adoptPageHash(entry, doc.webHash);
-    // 凭据是跟着这份文档来的，页面就发这份文档说的那一份；等身份问答的工夫里 entry 可能又被别的请求改过。
-    const build = deps.store.resolve(doc.webHash ?? entry.webHash);
+    if (doc.webHash) await deps.registry.adoptPageHash(entry, doc.webHash, ticket);
+    // 发哪一份、缺了怎么解释，用同一份快照：等的工夫里 entry 可能又被心跳改过，两处各读一次会对不上。
+    const want = { version: entry.version, webHash: entry.webHash };
+    const build = deps.store.resolve(want.webHash);
     if (build) return sendIndex(deps.store, build, doc.token);
-    return missingPage(deps, entry, me.admin);
+    return missingPage(deps, want, me.admin);
   });
 }

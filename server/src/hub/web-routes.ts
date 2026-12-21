@@ -50,7 +50,7 @@ export function mountHubWebRoutes(api: Hono, store: WebStore): void {
     const body = await readCapped(c.req.raw);
     if (!body) return c.json({ error: `包超过 ${MAX_UPLOAD_BYTES / 1024 / 1024}MB，不收` }, 413);
     try {
-      const outcome = store.importBundle(body, { allowUnsigned: true, releasePublicKey: releasePublicKey(), source: "upload", by: user.name });
+      const outcome = await store.importBundle(body, { allowUnsigned: true, releasePublicKey: releasePublicKey(), source: "upload", by: user.name });
       const view = store.view(outcome.build);
       console.log(`[navi] Hub 收下了 ${user.name} 从本机设置传来的前端：${view.version}（${view.webHash.slice(0, 12)}，${view.files} 个文件，${view.bytes} 字节${outcome.already ? "，仓库里本来就有" : ""}）`);
       const result: HubWebImportResult = { build: view, already: outcome.already };

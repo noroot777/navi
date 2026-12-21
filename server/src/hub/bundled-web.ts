@@ -13,7 +13,7 @@ import { releasePublicKey } from "./release-key.js";
 import type { WebStore } from "./web-store.js";
 
 /** 收 Hub 自己那份前端，回它的指纹。没有（源码检出没构建过）、对不上（正在重新构建）都回 null，并说一声。 */
-export function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "web")): string | null {
+export async function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "web")): Promise<string | null> {
   const manifestFile = join(webRoot, WEB_BUILD_MANIFEST_FILE);
   if (!existsSync(manifestFile) || !existsSync(join(webRoot, "dist", "index.html"))) {
     console.warn("[navi] Hub：安装目录里没有构建好的前端（web/dist + web/build-manifest.json），没登录的人会看到一页说明");
@@ -22,7 +22,7 @@ export function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "web"))
   try {
     const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as WebBuildManifest;
     if (!isWebHash(manifest.webHash)) throw new Error("build-manifest.json 里没有指纹");
-    const outcome = store.importBundled(join(webRoot, "dist"), manifest);
+    const outcome = await store.importBundled(join(webRoot, "dist"), manifest);
     if (!outcome.already) console.log(`[navi] Hub：收进了自带的前端 ${manifest.version}（${manifest.webHash.slice(0, 12)}）`);
     return outcome.build.webHash;
   } catch (error) {
@@ -32,11 +32,11 @@ export function seedBundledWeb(store: WebStore, webRoot = join(CODE_DIR, "web"))
 }
 
 /** 收发布包里预置的产物。一个包坏了不影响别的，各自说一声。 */
-export function seedPackagedWebBuilds(store: WebStore, dir = join(CODE_DIR, "web-builds")): void {
+export async function seedPackagedWebBuilds(store: WebStore, dir = join(CODE_DIR, "web-builds")): Promise<void> {
   if (!existsSync(dir)) return;
   for (const name of readdirSync(dir).filter((file) => file.endsWith(".tar.gz")).sort()) {
     try {
-      const outcome = store.importBundle(readFileSync(join(dir, name)), { allowUnsigned: false, releasePublicKey: releasePublicKey(), source: "bundled", by: "" });
+      const outcome = await store.importBundle(readFileSync(join(dir, name)), { allowUnsigned: false, releasePublicKey: releasePublicKey(), source: "bundled", by: "" });
       if (!outcome.already) console.log(`[navi] Hub：收进了预置的前端 ${outcome.claim.version}（${name}）`);
     } catch (error) {
       console.warn(`[navi] Hub：预置的前端 ${name} 没收进来：${(error as Error).message}`);

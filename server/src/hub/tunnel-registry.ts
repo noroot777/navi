@@ -19,7 +19,7 @@ import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import {
   HUB_TUNNEL_HEADERS, HUB_TUNNEL_PATH, HUB_TUNNEL_PROTOCOL, HUB_TUNNEL_WS_PATH, hubTunnelCanonical, isHubReportedVersion,
-  type HubLocalIdentity, type HubPresence, type HubTunnelAccount, type HubWebStatus,
+  type HubLocalIdentity, type HubPresence, type HubTunnelAccount, type HubWebStatus, type HubWebStatusAck,
 } from "@navi/shared/hub";
 import { isWebHash } from "@navi/shared/web-identity";
 import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
@@ -48,8 +48,11 @@ export type TunnelEntry = TunnelTarget & {
   account: HubTunnelAccount;
   connectedAt: number;
   lastAck: number;
-  /** 「Hub 上有没有你这份前端」的通知进度（syncWebStatus）。 */
-  status: { seq: number; acked: string | null; ackedSeq: number; inflight: string | null };
+  /**
+   * 「Hub 上有没有你这份前端」的通知进度（syncWebStatus）。`sent`：发出过、本机还没报过采用了更新的那几条
+   * （号 → 内容）；`acked`：本机报来的、它此刻采用的那一条的内容和号。
+   */
+  status: { seq: number; sent: Map<number, string>; inflight: Set<number>; acked: string | null; ackedSeq: number };
   /** 身份问答的先后（refreshIdentity）：发出时取号，只认比已采用的更新的应答。 */
   identity: { seq: number; applied: number };
 };
@@ -224,7 +227,7 @@ export class TunnelRegistry {
       session,
       connectedAt: Date.now(),
       lastAck: Date.now(),
-      status: { seq: 0, acked: null, ackedSeq: 0, inflight: null },
+      status: { seq: 0, sent: new Map(), inflight: new Set(), acked: null, ackedSeq: 0 },
       identity: { seq: 0, applied: 0 },
       // 有人要用这条隧道、而它已经有一阵没回过话：立刻用短超时探一次。本机睡着或换了网时，浏览器那头
       // 不至于对着一条半死的连接干等一整轮心跳（最长 25 秒）才看到「不在线」。
@@ -304,44 +307,58 @@ export class TunnelRegistry {
     }
   }
 
+  /** 发页面前去借本机页面文档之前取的号（见 adoptPageHash）。 */
+  identityTicket(entry: TunnelEntry): number {
+    return ++entry.identity.seq;
+  }
+
   /**
    * 发页面前取到的本机页面文档上盖着另一份指纹：本机刚换了前端。认它，再问一次身份把版本号补上。调用方要等
    * 这一步：拿新指纹配旧版本号去挑提示页会挑错（官方新版会被说成「自己构建、沿用了官方版本号」）。
+   * `ticket` 是去借文档之前取的号：借的工夫里已经采用了更新的身份（心跳问到的），这份文档就是迟到的旧的，不认。
    */
-  async adoptPageHash(entry: TunnelEntry, webHash: string): Promise<void> {
-    if (!isWebHash(webHash) || webHash === entry.webHash) return;
+  async adoptPageHash(entry: TunnelEntry, webHash: string, ticket: number): Promise<void> {
+    if (!isWebHash(webHash) || webHash === entry.webHash || ticket < entry.identity.applied) return;
     entry.webHash = webHash;
-    // 页面文档是此刻取到的：在它之前发出、还没回来的身份应答都比它旧。
-    entry.identity.applied = ++entry.identity.seq;
+    entry.identity.applied = ticket;
     await this.refreshIdentity(entry);
     await this.syncWebStatus(entry);
   }
 
   /**
    * 把「Hub 上有没有你这份前端」连同它说的是哪一份（版本、指纹）告诉本机（5.5），本机设置页那一行据此改字。
-   * 去重按**本机确认收到的完整状态**，不按一个布尔值：换了一份前端、有没有却没变（两份 Hub 都有）也要说。
-   * 只有本机回了 2xx 才算说过；失败（超时、500、老版本没有这条路由）不记，心跳时重试。并发发出的几次按
-   * 发出先后记，晚发的已经确认过了，早发的迟到应答不覆盖它。
+   * 去重按**本机报来的、它此刻采用的状态**：换了一份前端、有没有却没变（两份 Hub 都有）也要说。
+   *
+   * 顺序由本机守（协议见 shared/src/hub.ts HubWebStatus）：每条带这条会话里的发出序号，本机只采用更大的，
+   * 并在应答里报它此刻采用的是第几号。Hub 不拿「哪一次请求回了 2xx」当对方的状态 —— 本机处理完成的先后
+   * 可以和发出先后不同，Hub 超时放弃的一条本机也可能照样处理完。本机报的号只增不减，所以取见过的最大值
+   * 就是对方此刻的状态；对不上（没报、失败、报的还是旧的）就在心跳时再发一条更新的。
    */
   async syncWebStatus(entry: TunnelEntry): Promise<void> {
-    const status: HubWebStatus = { webOnHub: this.options.hasWeb(entry.webHash), version: entry.version, webHash: entry.webHash, account: entry.account };
-    const key = JSON.stringify([status.webOnHub, status.version, status.webHash]);
     const progress = entry.status;
-    if (progress.acked === key || progress.inflight === key) return;
+    const webOnHub = this.options.hasWeb(entry.webHash);
+    const key = JSON.stringify([webOnHub, entry.version, entry.webHash]);
+    if (progress.acked === key) return;
+    // 最近发出的那一条就是这个状态、还在路上：等它的应答，不重复发。
+    if (progress.inflight.has(progress.seq) && progress.sent.get(progress.seq) === key) return;
     const seq = ++progress.seq;
-    progress.inflight = key;
+    progress.sent.set(seq, key);
+    progress.inflight.add(seq);
+    const status: HubWebStatus = { seq, webOnHub, version: entry.version, webHash: entry.webHash, account: entry.account };
     try {
       const reply = await tunnelExchange(entry, {
         method: "POST", path: "/api/hub/status", headers: { "content-type": "application/json" }, body: JSON.stringify(status), timeoutMs: 5_000, maxBytes: 64 * 1024,
       });
-      if (reply.status >= 200 && reply.status < 300 && seq > progress.ackedSeq) {
-        progress.acked = key;
-        progress.ackedSeq = seq;
-      }
+      if (reply.status < 200 || reply.status >= 300) return;
+      const { appliedSeq } = JSON.parse(reply.body.toString("utf8")) as Partial<HubWebStatusAck>;
+      if (!Number.isInteger(appliedSeq) || appliedSeq! <= progress.ackedSeq || !progress.sent.has(appliedSeq!)) return;
+      progress.acked = progress.sent.get(appliedSeq!)!;
+      progress.ackedSeq = appliedSeq!;
+      for (const old of progress.sent.keys()) if (old < appliedSeq!) progress.sent.delete(old);
     } catch {
       // 心跳时再比。
     } finally {
-      if (progress.inflight === key) progress.inflight = null;
+      progress.inflight.delete(seq);
     }
   }
 

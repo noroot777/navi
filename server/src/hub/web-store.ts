@@ -14,7 +14,9 @@
 // rename 只让「搬走」这一下原子，不让「它仍然该删」原子：清理看完一眼、动手之前，另一个进程可能刚给它
 // 追加了官方来源，或者刚有浏览器请求过它。所以四种写 —— 发布、追加来源、记使用时间、清理 —— 都在同一把
 // 跨进程短锁里做（exclusive，resource-claim.ts 那把），各自的判据在锁里重读一遍再动手。锁只持有几毫秒：
-// 解包写临时目录、删回收站这些重活都在锁外。
+// 解包写临时目录、删回收站这些重活都在锁外。等锁不同步卡住：服务里一个页面请求要记使用时间时，另一个进程
+// （命令行导入）正占着锁，整个服务的事件循环不能跟着停 —— 所以只试一次，拿不到就让出去、隔一会儿再试，
+// 这几个写操作因此都是 async。
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +35,8 @@ const BUSY = new Set(["ENOTEMPTY", "EEXIST", "EISDIR", "ENOTDIR", "EPERM"]);
 /** 自编译产物的留存：最近这么多份一律留着，其余的这么久没人请求就清掉（5.5）。 */
 const KEEP_RECENT_UNOFFICIAL = 5;
 const UNUSED_DAYS = 30;
+/** 等仓库锁最多这么久（异步地隔一会儿试一次）。锁只该持有几毫秒，等这么久还拿不到就是持有者卡住了。 */
+const LOCK_WAIT_MS = 15_000;
 /** 「被请求过」最多这么久落一次盘：每个资源请求都去碰一下文件不值当。 */
 const USAGE_WRITE_EVERY_MS = 10 * 60_000;
 
@@ -78,13 +82,17 @@ export class WebStore {
     this.reindex();
   }
 
-  /** 仓库写操作的跨进程互斥（见文件头）。不可重入：里面别再调 exclusive。 */
-  private exclusive<T>(note: string, body: () => T): T {
-    try {
-      return withResourceClaim([this.lockKey], `Hub 产物仓库：${note}`, body);
-    } catch (error) {
-      if (error instanceof ResourceClaimError) throw new WebStoreError(error.message);
-      throw error;
+  /** 仓库写操作的跨进程互斥（见文件头）。`body` 是同步的一小段；不可重入：里面别再调 exclusive。 */
+  private async exclusive<T>(note: string, body: () => T): Promise<T> {
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
+      try {
+        return withResourceClaim([this.lockKey], `Hub 产物仓库：${note}`, body, { budgetMs: 0 });
+      } catch (error) {
+        if (!(error instanceof ResourceClaimError)) throw error;
+        if (Date.now() >= deadline) throw new WebStoreError(error.message);
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
     }
   }
 
@@ -203,13 +211,13 @@ export class WebStore {
   }
 
   /** 浏览器请求了这份产物的页面或资源（清理的判据，5.5）。 */
-  noteUsed(webHash: string): void {
+  async noteUsed(webHash: string): Promise<void> {
     const last = this.usageWritten.get(webHash) ?? 0;
     if (Date.now() - last < USAGE_WRITE_EVERY_MS) return;
     this.usageWritten.set(webHash, Date.now());
     const file = join(this.usageDir, webHash);
     try {
-      this.exclusive("记使用时间", () => {
+      await this.exclusive("记使用时间", () => {
         // 锁里再看一眼：已经被清掉的就不留一个孤零零的使用记录。
         this.reindex();
         if (!this.builds.has(webHash)) return;
@@ -231,7 +239,7 @@ export class WebStore {
    * 导入一个产物包。签名验不过就拒收，除非调用方显式 allowUnsigned（管理员导入自己构建的前端）；逐项核对
    * 全部通过才发布（web-bundle.ts verifyWebBundle）。
    */
-  importBundle(gz: Buffer, options: { allowUnsigned: boolean; releasePublicKey: string; source: HubWebSource; by: string }): ImportOutcome {
+  async importBundle(gz: Buffer, options: { allowUnsigned: boolean; releasePublicKey: string; source: HubWebSource; by: string }): Promise<ImportOutcome> {
     let bundle;
     let signed: boolean;
     try {
@@ -246,7 +254,7 @@ export class WebStore {
   }
 
   /** 随 Hub 安装的那一份前端（它自己的 web/dist）。文件按构建身份逐个核过才收：构建到一半的不收。 */
-  importBundled(dist: string, manifest: WebBuildManifest): ImportOutcome {
+  async importBundled(dist: string, manifest: WebBuildManifest): Promise<ImportOutcome> {
     const files = new Map<string, Buffer>();
     for (const rel of Object.keys(manifest.files)) {
       const data = readFileSync(join(dist, ...rel.split("/")));
@@ -257,12 +265,12 @@ export class WebStore {
     return this.publish(manifest, files, claim);
   }
 
-  private publish(manifest: WebBuildManifest, files: Map<string, Buffer>, claim: HubWebClaim): ImportOutcome {
+  private async publish(manifest: WebBuildManifest, files: Map<string, Buffer>, claim: HubWebClaim): Promise<ImportOutcome> {
     const webHash = manifest.webHash;
     // 同一份内容已经在了：不动它，只把这一次核实到的来源追加上去（比如先当开发版导入、后来验签确认是官方
     // 某一版），否则「这一版的官方内容在不在」永远看不出来（5.3 会一直停在「正在准备」）。「在不在」和追加
     // 在同一把锁里，清理插不进中间。
-    const appended = this.exclusive("追加来源", () => this.appendIfPresent(webHash, claim));
+    const appended = await this.exclusive("追加来源", () => this.appendIfPresent(webHash, claim));
     if (appended) return appended;
     const stage = join(this.dir, `.import-${uniq()}`);
     try {
@@ -278,7 +286,7 @@ export class WebStore {
       // 依次试 builds/<hash>、<hash>~1 … <hash>~8。备齐的工夫里别人可能已经发布了同一份，锁里先看一眼，在就
       // 只追加来源。占着名字的要么是别人的完整产物（rename 顶不掉非空目录，只会失败），要么是不带 meta.json
       // 的残留目录 —— 残留不删也不挪，顺延到下一个名字。读的一方按 meta 认，不在乎落在哪个名字。
-      return this.exclusive("发布", () => {
+      return await this.exclusive("发布", () => {
         const raced = this.appendIfPresent(webHash, claim);
         if (raced) return raced;
         for (const name of [webHash, ...Array.from({ length: 8 }, (_, i) => `${webHash}~${i + 1}`)]) {
@@ -326,9 +334,11 @@ export class WebStore {
    * 浏览器实际有没有在用，不看在线本机报的是哪一版：本机升级后，还开着的旧页面照样要懒加载旧版本的资源。
    * 先把目录整个挪出 builds/（读的一方要么看得见完整的一份，要么看不见），再删。回清掉了哪几份。
    */
-  prune(now = Date.now()): string[] {
+  async prune(now = Date.now()): Promise<string[]> {
     const trash: string[] = [];
-    const removed = this.exclusive("清理", () => {
+    const removed = await this.exclusive("清理", () => {
+      // 上一次没删干净的回收站（I/O、权限出错）这次接着删。它们已经不在 builds/ 里，谁也不读。
+      for (const name of readdirSync(this.dir)) if (name.startsWith(".trash-")) trash.push(join(this.dir, name));
       // 判据（有没有官方来源、最近有没有被请求）在锁里现读，不用锁外早先扫到的。
       this.reindex();
       const unofficial = [...this.builds.values()].filter((build) => !build.signed && !build.bundled)
@@ -352,7 +362,14 @@ export class WebStore {
       if (gone.length) this.bump();
       return gone;
     });
-    for (const target of trash) rmSync(target, { recursive: true, force: true });
+    // 一份删不掉不影响别的，留着下一次清理再删。
+    for (const target of trash) {
+      try {
+        rmSync(target, { recursive: true, force: true });
+      } catch (error) {
+        console.warn(`[navi] 删产物回收站 ${target} 失败，下次清理再试:`, (error as Error).message);
+      }
+    }
     return removed;
   }
 }
