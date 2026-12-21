@@ -10,6 +10,7 @@ import { port, singletonLock } from "./startup-lock.js";
 import { inspectPortCommand, inspectProcessSync, killPidsCommand, listenerPidsSync } from "./platform.js";
 // 纯粹读一个环境变量，不碰 DB，所以可以静态 import（其余会打开库的模块一律等拿到锁之后）。
 import { stampHumanActionToken } from "./auth/human-action-token.js";
+import { currentWebBuild, stampWebHash, webHashHeader } from "./web-build.js";
 import { IS_PREVIEW_INSTANCE } from "./preview-instance.js";
 import { DESKTOP_APP, LOCAL_ONLY, LOCAL_ONLY_HOSTNAME, SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "./local-only.js";
 import { CODE_DIR } from "./paths.js";
@@ -418,6 +419,8 @@ async function initializeServer() {
 const app = new Hono();
 // 运行日志记「此刻在处理哪些请求」，要在任何一道闸之前挂上，被闸挡下的请求也算在内（runtime-log/http.ts）。
 app.use("/api/*", runtimeLogHttp());
+// 每个接口响应都带上本机此刻这份前端的指纹，排在各道闸外面，被拒的响应也带（web-build.ts）。
+app.use("/api/*", webHashHeader());
 // 最先一道：请求点名要的是另一份 navi（端口换过人）就什么都不执行，预览代理、静态页面一起
 // （为什么非得在服务端做见 instance-binding.ts）。
 app.use("*", instanceBinding());
@@ -579,7 +582,10 @@ async function serveSpa(c: Context, dist: string, rel: string) {
     //
     // 带凭据的文档一律 no-cache(cacheHeader 对 .html 已经是),否则浏览器会把一份用过的
     // 凭据一直端出来,开关就按不动了。
-    const stamped = stampHumanActionToken(body.toString("utf8"));
+    //
+    // 同一时机盖上这份页面是哪份产物（web-build.ts）：前端代码里不编指纹，页面靠它和接口响应头比，
+    // 对不上就提示刷新。
+    const stamped = stampWebHash(stampHumanActionToken(body.toString("utf8")), currentWebBuild()?.webHash);
     return c.body(stamped, 200, { "content-type": MIME[".html"]!, "cache-control": "no-cache" });
   }
   return c.body(body, 200, {

@@ -2,6 +2,8 @@
 # git 把软链当文件，`node_modules/` 这条只匹配目录、忽略不掉它。
 node_modules
 dist/
+# 构建产物的身份（web/vite/build-manifest.ts），和 web/dist 一起由构建产出。
+web/build-manifest.json
 *.log
 nohup.out
 

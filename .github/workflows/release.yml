@@ -46,6 +46,8 @@ jobs:
       NAVI_MAC_SOURCE_SHA: ${{ inputs.source_sha }}
       NAVI_MAC_PUBLISH: ${{ inputs.publish }}
       NAVI_MAC_ARCH: ${{ matrix.architecture }}
+      # 前端产物身份里的版本号（web/vite/build-manifest.ts）；不设就记成源码构建 dev+<提交>。
+      NAVI_RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -123,6 +125,7 @@ jobs:
       NAVI_WIN_VERSION: ${{ inputs.version }}
       NAVI_WIN_SOURCE_SHA: ${{ inputs.source_sha }}
       NAVI_WIN_PUBLISH: ${{ inputs.publish }}
+      NAVI_RELEASE_VERSION: ${{ inputs.version }}
     defaults:
       run:
         shell: bash
