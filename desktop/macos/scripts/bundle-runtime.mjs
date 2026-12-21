@@ -14,7 +14,7 @@
 //                                所以它必须在 node_modules **外面**（node 不擦 node_modules 里的 .ts）
 //   app/server/{package.json,dist}
 //   app/mcp/{package.json,dist}  navi MCP 的入口，首启接 MCP 时登记的就是它
-//   app/web/dist
+//   app/web/dist, app/web/build-manifest.json   前端产物和它的身份（版本、指纹）
 //   app/scripts/start-detached.mjs  app 起服务时让 server 进自己的会话
 //   app/.in-use                  代码锁：跑这份代码的服务、MCP 以共享锁拿着它，换包时安装器拿排他锁
 //                                （shared/src/code-lock.ts、scripts/install-app.sh）

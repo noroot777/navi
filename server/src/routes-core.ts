@@ -9,6 +9,7 @@ import { INSTANCE_ID } from "./instance-binding.js";
 import { instanceTag } from "./instance-tag.js";
 import { windowPort } from "./window-port.js";
 import { isLocalDirect } from "./auth/remote-access.js";
+import { currentWebBuild } from "./web-build.js";
 import { mountAuthRoutes } from "./auth/routes.js";
 import { mountUserRoutes, type UserRouteHooks } from "./auth/user-routes.js";
 
@@ -58,7 +59,13 @@ export function mountCoreRoutes(api: Hono, extras: CoreExtras = {}): void {
     // 用户放开别的设备访问之后 `localOnly` 是 false，服务照样是 app 那份。
     // `tag`：这份 Navi 跨重启不变的指纹（instance-tag.ts），app 收到 navi:// 链接时拿它认链接是不是冲着自己这份来的。
     // `windowPort` 是 mac app 窗口专用、真正监听上了的那个端口（window-port.ts），没有就是 null。
+    // `version`、`webHash`：这台服务此刻交出去的是哪份前端（web-build.ts），没有构建身份时都是 null。
     ...(isLocalDirect(c) ? { instance: { id: INSTANCE_ID, dataDir: DATA_DIR, codeDir: CODE_DIR, localOnly: LOCAL_ONLY,
-      desktop: DESKTOP_APP, tag: instanceTag(), windowPort: windowPort() } } : {}),
+      desktop: DESKTOP_APP, tag: instanceTag(), windowPort: windowPort(), ...instanceWebBuild() } } : {}),
   }));
+}
+
+function instanceWebBuild(): { version: string | null; webHash: string | null } {
+  const build = currentWebBuild();
+  return { version: build?.version ?? null, webHash: build?.webHash ?? null };
 }

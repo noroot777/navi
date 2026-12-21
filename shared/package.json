@@ -357,6 +357,14 @@
     "./runtime-log": {
       "types": "./src/runtime-log.ts",
       "default": "./src/runtime-log.ts"
+    },
+    "./web-identity": {
+      "types": "./src/web-identity.ts",
+      "default": "./src/web-identity.ts"
+    },
+    "./web-build": {
+      "types": "./src/web-build.ts",
+      "default": "./src/web-build.ts"
     }
   },
   "scripts": {

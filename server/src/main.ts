@@ -10,6 +10,7 @@ import { assemblyOf } from "./assembly.js";
 import { recordListeningPort } from "./listening-port.js";
 import { listenWindowPort } from "./window-port.js";
 import { responseCompression } from "./response-compression.js";
+import { webHashHeader } from "./web-build.js";
 import { runtimeHandoverGate } from "./runtime-handover-gate.js";
 import { runtimeAgentChannel } from "./runtime-agent-channels.js";
 import { markRuntimeAdoption } from "./runtime-recovery.js";
@@ -123,6 +124,8 @@ async function initializeServer() {
 const app = new Hono();
 // 运行日志记「此刻在处理哪些请求」，要在任何一道闸之前挂上，被闸挡下的请求也算在内（runtime-log/http.ts）。
 app.use("/api/*", runtimeLogHttp());
+// 每个接口响应都带上本机此刻这份前端的指纹，排在各道闸外面，被拒的响应也带（web-build.ts）。
+app.use("/api/*", webHashHeader());
 // 最先一道：请求点名要的是另一份 navi（端口换过人）就什么都不执行，预览代理、静态页面一起
 // （为什么非得在服务端做见 instance-binding.ts）。
 app.use("*", instanceBinding());
