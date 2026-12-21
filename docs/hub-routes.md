@@ -47,7 +47,6 @@
 | `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
 | `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
 | 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | — | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发） |
-| 新增 `POST /hub/push/devices`、`DELETE /hub/push/devices/:id`（第二期，hub.md 6.7） | — | **Hub**。手机 app 登记、注销推送 token，按账号存 |
 | 新增 `POST /hub/web-builds`（本机设置上传自编译前端，hub.md 5.5） | — | **Hub**。只认 `Authorization: Bearer <管理员个人密钥>`，不认 cookie 会话、不认机器签名；先验密钥再收包体 |
 | 真人动作凭据 | — | 不新开接口。Hub 发页面前，自己经隧道取本机的页面文档 `GET /`，只读出凭据那个 `<meta>`（hub.md 3.4）。这是 Hub 发起的内部请求，浏览器对本机非 `/api` 路径的请求仍一律不转发 |
 
@@ -102,7 +101,6 @@
 | 路由 | 谁能调 |
 |---|---|
 | `GET /hub/identity`、`POST /hub/status` | **只认 Hub 来源**：Hub 经隧道取本机当前的版本和指纹、告诉本机「Hub 上有没有这份前端」 |
-| `GET /hub/notify-stream`（第二期，hub.md 6.7） | **只认 Hub 来源**：Hub 经隧道开的长连接，本机往里写任务事件（只有标题级信息），带编号可续读 |
 | `POST /hub/upload-web`、`GET /hub/export-web` | **只认本机直连**，Hub 来源永不可用：本机设置里的上传（带管理员密钥）和导出前端包 |
 
 ## 3. 返回 HTML、JS、SVG 或任意内容的路由
