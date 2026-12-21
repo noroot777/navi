@@ -16,6 +16,7 @@
 //     - 后台重试（间隔调到 300ms）不碰一次还压着应答的、正常进行的绑定；
 //     - 绑定请求在路上被拖住、本机超时撤回：撤回先到 Hub 留了墓碑，拖住的请求再到也被拒，两端都没有绑定；
 //     - 撤回被 Hub 回 401：不丢、原因留在设置页，之后接着重试；
+//     - 写库失败（往本机库里装一个触发器）：解绑、绑定抛了错也放开各自占着的东西，之后的后台重试、再绑都不卡住；
 //     - Hub 回了 HTML 200 / 读不懂的答复：502 说清，不是 500。
 //   · 设置 → Hub 的接口收到不是对象的 JSON（null、数组）答 400。
 //   · Hub 回 401：本机落「被拒」写着 Hub 给的原因；Hub 回 426：本机退到 WebSocket 再拨，之后一直用它。
@@ -24,6 +25,8 @@
 // 本机不带 NAVI_LOCAL_ONLY（要测转多人；NAVI_LOCAL_ONLY 下照样能连由 test:hub-local 钉住）。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import http from "node:http";
 import http2, { type ClientHttp2Session } from "node:http2";
 import type { Duplex } from "node:stream";
@@ -530,6 +533,48 @@ try {
     await waitFor("后台撤掉", () => fake.current === null, 5_000);
     await sleep(200);
     assert.equal((await local.call("GET", "/api/hub/connection")).json().cleanup.pending, 0);
+  });
+
+  /** 让本机库里对 `hub_local_meta.binding` 的某种写入失败（模拟磁盘满、只读、锁超时这类写库出错），回撤掉它的函数。 */
+  const failMetaWrite = (event: "DELETE" | "INSERT") => {
+    const sqlite = new DatabaseSync(join(scratch, "gate-data", "navi.db"));
+    const row = event === "DELETE" ? "OLD" : "NEW";
+    sqlite.exec(`CREATE TRIGGER gate_fail_meta BEFORE ${event} ON hub_local_meta WHEN ${row}.key = 'binding' BEGIN SELECT RAISE(FAIL, 'gate injected storage failure'); END;`);
+    return () => { sqlite.exec("DROP TRIGGER gate_fail_meta"); sqlite.close(); };
+  };
+
+  await check("解绑写库失败：放开占着的那一笔，存储恢复后再解绑、Hub 暂时撤不成也照样由后台撤掉", async () => {
+    await bindLocal(local, hubUrl, "CODE-3131");
+    const id = fake.current;
+    const restore = failMetaWrite("DELETE");
+    const broken = await local.call("DELETE", "/api/hub/connection");
+    restore();
+    assert.equal(broken.status, 500, broken.text);
+    assert.equal((await local.call("GET", "/api/hub/connection")).json().bound, true, "写库失败，本机这一头没动");
+    fake.unbindStatus = 503;
+    const retried = await local.call("DELETE", "/api/hub/connection");
+    assert.equal(retried.status, 200, retried.text);
+    assert.equal(retried.json().hubUnbound, false);
+    assert.equal(retried.json().view.cleanup.pending, 1);
+    assert.doesNotMatch(retried.json().warning, /另一处/, "这一下自己占到了、自己去撤的");
+    fake.unbindStatus = null;
+    await waitFor("后台撤掉", () => fake.current === null, 5_000);
+    await sleep(200);
+    assert.equal(fake.unbinds.at(-1)!.bindingId, id);
+    assert.equal((await local.call("GET", "/api/hub/connection")).json().cleanup.pending, 0);
+  });
+
+  await check("绑定写库失败：当场按号撤回，放开「正在绑定」，存储恢复后照常能绑", async () => {
+    const restore = failMetaWrite("INSERT");
+    await local.call("POST", "/api/hub/connection/preview", { hubUrl, code: "CODE-3232" });
+    const broken = await local.call("POST", "/api/hub/connection", { hubUrl, code: "CODE-3232", acknowledged: true });
+    restore();
+    assert.equal(broken.status, 500, broken.text);
+    assert.equal(fake.current, null, "Hub 上那条当场撤回了");
+    assert.equal((await local.call("GET", "/api/hub/connection")).json().cleanup.pending, 0);
+    await bindLocal(local, hubUrl, "CODE-3333");
+    assert.equal((await local.call("DELETE", "/api/hub/connection")).status, 200);
+    assert.equal(fake.current, null);
   });
 
   await check("Hub 回了 HTML 200（读不懂的答复）：502 说清，不是 500", async () => {

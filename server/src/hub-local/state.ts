@@ -11,12 +11,16 @@
 //    事务里划掉；解绑时把旧的号记进来。答复丢了、Hub 联系不上、绑定作废，这一笔都留着，cleanup.ts 隔一阵自己重试，
 //    Hub 答了撤成才划掉。Hub 撤回时给这个号留墓碑，之后迟到的、带这个号的创建一律拒，所以撤回和创建谁先到 Hub，
 //    结局都是「这个号没有绑定」；网络结果不确定也总能收敛，而且按号撤，重试不会误伤。
-//    每一笔同一时刻只有一个主人（`holdCleanup`）：在途的绑定、正在解绑的那一下占着自己那一笔，cleanup.ts 只接手
+//    每一笔同一时刻只有一个主人（`withCleanupScope`）：在途的绑定、正在解绑的那一下占着自己那一笔，cleanup.ts 只接手
 //    没人占着的（进程重启后一笔都没人占，全归它）—— 不然它会把一次还在正常进行的绑定撤掉。
 //  · **绑定代号**（`lifecycle`，只在进程里）：换上一条新绑定、解绑（包括取消一次在途的绑定）都加一。跨网络的
 //    本机回写出发时记下代号，回来写时带上（`at`），代号变了就不写：绑定作废、旧会话的账号信息不落到新绑定上、
 //    飞书那一问不答到换过的绑定上。
-// 同一时刻只许一次绑定在途（`claimHubBind`）；在途时关掉「允许经 Hub 访问」记在它身上，绑成了也是关着的。
+// 同一时刻只许一次绑定在途（`withHubBindClaim`）；在途时关掉「允许经 Hub 访问」记在它身上，绑成了也是关着的。
+//
+// 这两样「占着」都只在进程里，占着的人一走（不论正常返回还是抛错）就必须放开，否则那一笔再也没人管、直到重启
+// （审查实测过：解绑写库失败后占着没放，后台和手动重试都不再动它）。所以不单独给「占 / 放」，只给作用域：
+// 在 `work` 里占的，`work` 一结束（finally）统一放开。
 import { eq, inArray } from "drizzle-orm";
 import { DEFAULT_HUB_LOCAL_PERMISSIONS, HUB_BINDING_ID_PATTERN, type HubLocalPermissions, type HubTunnelAccount } from "@navi/shared/hub";
 import { db } from "../db/index.js";
@@ -113,18 +117,19 @@ export function hubLifecycle(): number {
 }
 
 /** 一次在途的绑定。`disabled`：在途时关掉了「允许经 Hub 访问」，绑成了也是关着的。 */
-export type HubBindClaim = { disabled: boolean; release: () => void };
+export type HubBindClaim = { disabled: boolean };
 let inFlight: HubBindClaim | null = null;
 
-/** 占住「正在绑定」。已经有一次在途就回 null；拿到的要在结束时 `release()`。 */
-export function claimHubBind(): HubBindClaim | null {
-  if (inFlight) return null;
-  const claim: HubBindClaim = {
-    disabled: false,
-    release: () => { if (inFlight === claim) inFlight = null; },
-  };
+/** 占住「正在绑定」跑 `work`，结束就放开。已经有一次在途就不跑、回 `busy()`。 */
+export async function withHubBindClaim<T>(busy: () => T, work: (claim: HubBindClaim) => Promise<T>): Promise<T> {
+  if (inFlight) return busy();
+  const claim: HubBindClaim = { disabled: false };
   inFlight = claim;
-  return claim;
+  try {
+    return await work(claim);
+  } finally {
+    if (inFlight === claim) inFlight = null;
+  }
 }
 
 export function hubBindInFlight(): HubBindClaim | null {
@@ -133,11 +138,27 @@ export function hubBindInFlight(): HubBindClaim | null {
 
 const held = new Set<string>();
 
-/** 占住一笔待撤回（按号）：在途的绑定、解绑、cleanup.ts 接手时都先占。已经有主人回 null；拿到的结束时调一下放开。 */
-export function holdCleanup(bindingId: string): (() => void) | null {
-  if (held.has(bindingId)) return null;
-  held.add(bindingId);
-  return () => { held.delete(bindingId); };
+/** 一次操作对待撤回的占用。`hold`：占住这一笔（按号），已经有别的主人回 false；`holds`：这一笔是不是我占着。 */
+export type CleanupScope = { hold: (bindingId: string) => boolean; holds: (bindingId: string) => boolean };
+
+/** 在途的绑定、解绑、cleanup.ts 接手都在这里面占；`work` 一结束（正常返回或抛错）占过的全部放开。 */
+export async function withCleanupScope<T>(work: (scope: CleanupScope) => Promise<T>): Promise<T> {
+  const mine = new Set<string>();
+  const scope: CleanupScope = {
+    hold: (bindingId) => {
+      if (mine.has(bindingId)) return true;
+      if (held.has(bindingId)) return false;
+      held.add(bindingId);
+      mine.add(bindingId);
+      return true;
+    },
+    holds: (bindingId) => mine.has(bindingId),
+  };
+  try {
+    return await work(scope);
+  } finally {
+    for (const bindingId of mine) held.delete(bindingId);
+  }
 }
 
 /** `change` 回它表示「这一次不写」。 */

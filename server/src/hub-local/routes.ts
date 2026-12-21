@@ -27,8 +27,8 @@ import { adoptHubFeishuLink, answerFeishuLink, feishuLinkView } from "./feishu-l
 import { bindMachine, HubCallError, newBindingId, previewBind, uploadWebBundle } from "./hub-client.js";
 import { hubPrincipalOf } from "./principal.js";
 import {
-  claimHubBind, holdCleanup, hubBinding, hubBindInFlight, hubLifecycle, hubLocalState, normalizeHubUrl, UNCHANGED, updateHubBinding, updateHubState, withCleanup, withoutCleanup,
-  type HubLocalBinding,
+  hubBinding, hubBindInFlight, hubLifecycle, hubLocalState, normalizeHubUrl, UNCHANGED, updateHubBinding, updateHubState,
+  withCleanup, withCleanupScope, withHubBindClaim, withoutCleanup, type CleanupScope, type HubLocalBinding,
 } from "./state.js";
 import { exportNameOf, importCommandOf, packLocalWeb, WebPackError } from "./web-pack.js";
 
@@ -137,7 +137,7 @@ export function mountHubLocalRoutes(api: Hono): void {
   // 绑定。用户看过告知、勾了确认才收（acknowledged）。换一台 Hub 要先解绑现在这台。同一时刻只许一次在途。
   //
   // 出发前先记一笔「这个号没记成绑定就去 Hub 撤回」（state.ts），记成绑定时同一个事务里划掉。这一笔从记下到这次
-  // 请求结束都归这里（holdCleanup），cleanup.ts 不来撤一次还在进行的绑定。去 Hub 绑没拿到能用的答复，不管回的
+  // 请求结束都归这里（withCleanupScope，抛错也放开），cleanup.ts 不来撤一次还在进行的绑定。去 Hub 绑没拿到能用的答复，不管回的
   // 是什么状态码（4xx 也可能是中间一层代理回的）都按「不知道」：当场按号撤一次（Hub 留墓碑，迟到的创建也会被拒），
   // 没撤成留给 cleanup.ts 重试。回来时这台电脑已经断开并解绑（代号变了）、或者转成了多人，这次绑定作废，同样撤回。
   api.post("/hub/connection", async (c) => {
@@ -149,11 +149,10 @@ export function mountHubLocalRoutes(api: Hono): void {
     const code = typeof body.code === "string" ? body.code.trim() : "";
     if (!hubUrl || !code) return c.json({ error: "要给 Hub 地址和绑定码" }, 400);
     if (body.acknowledged !== true) return c.json({ error: "绑定前要先看过并确认那段告知（acknowledged: true）" }, 400);
-    const claim = claimHubBind();
-    if (!claim) return c.json({ error: "另一处正在绑定 Hub：等它完成再试" }, 409);
-    const bindingId = newBindingId();
-    const releaseCleanup = holdCleanup(bindingId);
-    try {
+    const busy = (): Response => c.json({ error: "另一处正在绑定 Hub：等它完成再试" }, 409);
+    return withHubBindClaim<Response>(busy, (claim) => withCleanupScope(async (scope) => {
+      const bindingId = newBindingId();
+      scope.hold(bindingId);
       const at = hubLifecycle();
       const journaled = await updateHubState((state) => {
         if (state.binding && state.binding.hubUrl !== hubUrl) return UNCHANGED;
@@ -165,7 +164,7 @@ export function mountHubLocalRoutes(api: Hono): void {
       }
       const forget = () => updateHubState((state) => ({ ...state, cleanups: withoutCleanup(state.cleanups, bindingId) }));
       const retract = async (why: string, status: 409 | 502, extra: Record<string, unknown> = {}) => {
-        const outcome = await retractHubBinding({ hubUrl, bindingId });
+        const outcome = await retractHubBinding(scope, { hubUrl, bindingId });
         const tail = outcome.done ? "" : `。Hub 上要是已经绑上了，本机会在连得上时自动撤回（${outcome.error}）`;
         return c.json({ ...extra, error: `${why}${tail}`, hubUnbound: outcome.done }, status);
       };
@@ -215,7 +214,7 @@ export function mountHubLocalRoutes(api: Hono): void {
           };
         }, { at, bump: true });
       } catch (error) {
-        const outcome = await retractHubBinding({ hubUrl, bindingId });
+        const outcome = await retractHubBinding(scope, { hubUrl, bindingId });
         console.warn(`[navi] 绑定 Hub ${hubUrl} 时记不下绑定（${(error as Error).message}）${outcome.done ? "，已把 Hub 上那条撤回" : "，Hub 上那条留给之后重试撤回"}`);
         throw error;
       }
@@ -229,10 +228,7 @@ export function mountHubLocalRoutes(api: Hono): void {
         return feishuLinkPending ? { ...current, feishuLinkPending } : UNCHANGED;
       }, { at: write.lifecycle });
       return c.json(await hubConnectionView());
-    } finally {
-      releaseCleanup?.();
-      claim.release();
-    }
+    }));
   });
 
   // 允许经 Hub 访问（关 = 断开隧道、不解绑）和四个权限开关（6.4）。
@@ -274,17 +270,22 @@ export function mountHubLocalRoutes(api: Hono): void {
 
   // 断开并解绑（6.1 第一条路）：本机先断开、清掉自己这一头（同一个事务里把这条的号记进待撤回），再按号去 Hub 上撤。
   // Hub 联系不上也照样解绑本机，留给 cleanup.ts 重试。有一次绑定在途就把它取消（代号加一，它回来时作废并撤回）。
-  // 本机什么都没绑、只有待撤回的时候，当场再试一遍。记进待撤回的那一笔归这一下撤（holdCleanup），撤完放开。
+  // 本机什么都没绑、只有待撤回的时候，当场再试一遍。记进待撤回的那一笔归这一下撤（withCleanupScope：从写库之前占住
+  // 到这一下结束，写库、同步、撤回哪一步抛错都会放开，留给后台接手）。
   api.delete("/hub/connection", async (c) => {
     const refused = await ownerRefusal(c, { localDirect: false, revoke: true });
     if (refused) return refused;
+    return withCleanupScope<Response>((scope) => unbindHere(c, scope));
+  });
+
+  async function unbindHere(c: Context, scope: CleanupScope): Promise<Response> {
     const cancelling = !!hubBindInFlight();
-    const removed: { binding: HubLocalBinding | null; release: (() => void) | null } = { binding: null, release: null };
+    const removed: { binding: HubLocalBinding | null } = { binding: null };
     const write = await updateHubState((state) => {
       removed.binding = state.binding;
       if (!state.binding && !cancelling) return UNCHANGED;
       const { binding } = state;
-      if (binding?.bindingId) removed.release = holdCleanup(binding.bindingId);
+      if (binding?.bindingId) scope.hold(binding.bindingId);
       return {
         binding: null,
         cleanups: binding?.bindingId ? withCleanup(state.cleanups, { hubUrl: binding.hubUrl, bindingId: binding.bindingId, why: "unbind" }) : state.cleanups,
@@ -303,14 +304,9 @@ export function mountHubLocalRoutes(api: Hono): void {
     }
     let hubUnbound = true;
     let warning: string | null = cancelling ? "正在进行的那次绑定已取消；Hub 上要是已经绑上了，会随即撤回" : null;
-    try {
-      await hubConnector.sync();
-    } catch (error) {
-      removed.release?.();
-      throw error;
-    }
+    await hubConnector.sync();
     if (binding?.bindingId) {
-      const outcome = await retractHubBinding({ hubUrl: binding.hubUrl, bindingId: binding.bindingId }).finally(() => removed.release?.());
+      const outcome = await retractHubBinding(scope, { hubUrl: binding.hubUrl, bindingId: binding.bindingId });
       if (!outcome.done) {
         hubUnbound = false;
         warning = `Hub 那边暂时没解成（${outcome.error}）。这台电脑已经不会再连它，本机会在连得上时自动重试；也可以在 Hub 的「我的账号」里解绑`;
@@ -322,7 +318,7 @@ export function mountHubLocalRoutes(api: Hono): void {
     if (binding) console.log(`[navi] 解绑了 Hub ${binding.hubUrl}${hubUnbound ? "" : "（Hub 那边没解成）"}`);
     const outcome: HubUnbindOutcome = { view: await hubConnectionView(), hubUnbound, warning };
     return c.json(outcome);
-  });
+  }
 
   // 飞书深链那一问（第 7 节）：用户自己填过别的地址时，改不改成 Hub 的。
   // 答的是哪一条绑定的那一问：带着读绑定时的代号写，中途解绑或换了绑定就不把新一轮的询问清掉。
