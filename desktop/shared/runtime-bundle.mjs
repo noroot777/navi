@@ -69,11 +69,34 @@ function ensureDependencies() {
   if (left.length) die(`npm install 之后依赖还是对不上：${listed(left)}`);
 }
 
-export function buildProducts({ skip }) {
+/**
+ * 构建产物。发布流水线里前端只构建一次（release.yml 的 build-web），各平台的 job 把那一份装进检出、设
+ * `NAVI_PREBUILT_WEB=1`：这里就只构建 shared、server、mcp，前端原样用那一份，先逐文件核对它和身份对得上。
+ * 官方 navi-web 包、桌面版和 Linux 服务器版里的前端必须是同一份文件，否则同一个版本号算出不同的指纹（docs/hub.md 5.1）。
+ */
+export async function buildProducts({ skip }) {
+  const prebuiltWeb = process.env.NAVI_PREBUILT_WEB === "1";
+  if (prebuiltWeb) {
+    const { verifiedWebBuild } = await import("./web-bundle.mjs");
+    try {
+      const manifest = verifiedWebBuild(join(REPO, "web"), { version: process.env.NAVI_RELEASE_VERSION || undefined });
+      say(`▶ 前端用发布流水线构建好的那一份：${manifest.version}（${manifest.webHash.slice(0, 12)}）`);
+    } catch (error) {
+      die(`NAVI_PREBUILT_WEB=1，但检出里的前端不能用：${error.message}`);
+    }
+  }
   if (!skip) {
     ensureDependencies();
-    say("▶ npm run build");
-    run("npm", ["run", "build"], { cwd: REPO, shell: process.platform === "win32" });
+    const shell = process.platform === "win32";
+    if (prebuiltWeb) {
+      for (const workspace of ["shared", "server", "mcp"]) {
+        say(`▶ npm -w ${workspace} run build`);
+        run("npm", ["-w", workspace, "run", "build"], { cwd: REPO, shell });
+      }
+    } else {
+      say("▶ npm run build");
+      run("npm", ["run", "build"], { cwd: REPO, shell });
+    }
   }
   for (const built of ["server/dist/index.js", "mcp/dist/index.js", "web/dist/index.html", "web/build-manifest.json", "shared/src/index.ts"]) {
     if (!existsSync(join(REPO, built))) die(`${built} 不存在：先在仓库根跑一次 npm run build`);

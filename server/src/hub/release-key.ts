@@ -1,7 +1,8 @@
 // 前端产物的发布签名公钥（docs/hub.md 5.2）。
 //
-// 一把专门的 ed25519 密钥：私钥只在发布流水线的 secret 里（`NAVI_WEB_RELEASE_SIGNING_KEY`，打
-// `navi-web-<版本>.tar.gz` 时签 manifest.json，第 14 节第 8 条接上），公钥编在这里。它不复用 Sparkle 或
+// 一把专门的 ed25519 密钥：私钥只在发布流水线的 secret 里（`NAVI_WEB_RELEASE_SIGNING_KEY`，release.yml 的
+// publish 那一步打 `navi-web-<版本>.tar.gz` 时签 manifest.json，见 desktop/linux/scripts/cloud-workflow.mjs 的
+// publishBundle；生成、保管、换钥见 docs/hub-deploy.md「发布签名密钥」），公钥编在这里。它不复用 Sparkle 或
 // Windows 的签名密钥：用途不同，泄露的后果也不同 —— 这把一丢，拿到它的人能让每台 Hub 把他的代码当成官方
 // 前端发给所有浏览器，所以换钥就是改这一行、发一版 Hub。
 //

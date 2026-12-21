@@ -1,9 +1,10 @@
 name: Release
 run-name: release ${{ inputs.version }} ${{ inputs.source_sha }} ${{ inputs.publish && 'publish' || 'build' }}
 
-# 一个版本一个 Release（tag v<版本>）：两个 Mac 架构和 Windows 并行构建、冒烟、各自存下原包；
-# publish 等三份都过了，才把三个包放进同一个草稿 Release、核对、一次公开，再推各平台的更新源
-# （desktop/shared/release-together.mjs）。publish=false 只构建和校验，不访问发布 Secret。
+# 一个版本一个 Release（tag v<版本>）：前端先只构建一次（build-web），两个 Mac 架构、Windows、两个架构的 Linux
+# 服务器版都装这同一份前端再并行构建、冒烟、各自存下原包；publish 等它们都过了，才签前端产物包、把所有文件放进
+# 同一个草稿 Release、核对、一次公开，再推 mac、Windows 的更新源（desktop/shared/release-together.mjs）。
+# publish=false 只构建和校验，不访问发布 Secret。
 on:
   workflow_dispatch:
     inputs:
@@ -29,8 +30,167 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 前端只构建这一次：官方 navi-web 包、dmg、Windows 安装包、Linux 服务器版里必须是同一份文件，否则同一个版本号
+  # 算出不同的前端指纹（docs/hub.md 5.1）。各平台的 job 下载它装进检出（install-web），不再自己构建前端。
+  build-web:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.request.outputs.artifact_id || steps.save.outputs.artifact-id }}
+    env:
+      NAVI_LINUX_VERSION: ${{ inputs.version }}
+      NAVI_LINUX_SOURCE_SHA: ${{ inputs.source_sha }}
+      NAVI_LINUX_PUBLISH: ${{ inputs.publish }}
+      NAVI_LINUX_PART: web
+      NAVI_RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Check publish configuration without exposing credentials
+        if: inputs.publish
+        env:
+          RELEASE_READY: ${{ secrets.MAC_RELEASE_TOKEN != '' && secrets.NAVI_WEB_RELEASE_SIGNING_KEY != '' }}
+        run: |
+          if [ "$RELEASE_READY" != true ]; then
+            echo '配置 MAC_RELEASE_TOKEN 和 NAVI_WEB_RELEASE_SIGNING_KEY Secrets 后再公开发布（后者见 docs/hub-deploy.md「发布签名密钥」）。' >&2
+            exit 1
+          fi
+      - name: Validate request and locate recovery artifact
+        id: request
+        run: node desktop/linux/scripts/cloud-workflow.mjs validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Checkout exact source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore original frontend
+        if: steps.request.outputs.restore == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.request.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-web-release/payload
+      - name: Install build dependencies without release credentials
+        if: steps.request.outputs.restore != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Build the frontend once from a clean checkout
+        if: steps.request.outputs.restore != 'true'
+        run: node desktop/linux/scripts/cloud-workflow.mjs build-web
+      - name: Verify frontend against its build identity
+        run: node desktop/linux/scripts/cloud-workflow.mjs verify
+      - name: Save original frontend before any publication
+        id: save
+        if: steps.request.outputs.restore != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: web-release-${{ github.run_id }}
+          path: ${{ runner.temp }}/navi-web-release/payload
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  # Navi 的 Linux 服务器版（无界面，docs/hub.md 10.1）：两种多人用法共用一个包；在干净的容器里装一遍冒烟。
+  build-linux:
+    if: github.ref == 'refs/heads/main'
+    needs: build-web
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      NAVI_LINUX_VERSION: ${{ inputs.version }}
+      NAVI_LINUX_SOURCE_SHA: ${{ inputs.source_sha }}
+      NAVI_LINUX_PUBLISH: ${{ inputs.publish }}
+      NAVI_LINUX_PART: ${{ matrix.architecture }}
+      NAVI_RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Validate request and locate recovery artifact
+        id: request
+        run: node desktop/linux/scripts/cloud-workflow.mjs validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Checkout exact source commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Restore original package
+        if: steps.request.outputs.restore == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.request.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-linux-release-${{ matrix.architecture }}/payload
+      - name: Cache verified downloads without packages or credentials
+        if: steps.request.outputs.restore != 'true'
+        continue-on-error: true
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.npm/_cacache
+            desktop/linux/build/cache/*.tar.xz
+            desktop/linux/build/cache/*.deb
+          key: linux-downloads-v1-${{ matrix.architecture }}-${{ hashFiles('package-lock.json', 'desktop/linux/scripts/bundle-server.mjs', 'desktop/shared/runtime-bundle.mjs') }}
+          restore-keys: |
+            linux-downloads-v1-${{ matrix.architecture }}-
+      - name: Install build dependencies without release credentials
+        if: steps.request.outputs.restore != 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Download the frontend built once for this release
+        if: steps.request.outputs.restore != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build-web.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-web-release/payload
+      - name: Use that frontend instead of building it again
+        if: steps.request.outputs.restore != 'true'
+        run: node desktop/linux/scripts/cloud-workflow.mjs install-web
+      - name: Build Linux server package
+        if: steps.request.outputs.restore != 'true'
+        run: node desktop/linux/scripts/cloud-workflow.mjs build
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Verify package and checksum
+        run: node desktop/linux/scripts/cloud-workflow.mjs verify
+      - name: Smoke install, navi hub init, serve and health check in a clean container
+        run: node desktop/linux/scripts/smoke-server.mjs "$RUNNER_TEMP/navi-linux-release-${{ matrix.architecture }}/payload/navi-${{ inputs.version }}-linux-${{ matrix.architecture }}.tar.gz"
+      - name: Save original package before any publication
+        if: steps.request.outputs.restore != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-release-${{ github.run_id }}-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/navi-linux-release-${{ matrix.architecture }}/payload
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
   build-mac:
     if: github.ref == 'refs/heads/main'
+    needs: build-web
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +261,16 @@ jobs:
       - name: Install build dependencies without release credentials
         if: steps.request.outputs.restore != 'true'
         run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Download the frontend built once for this release
+        if: steps.request.outputs.restore != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build-web.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-web-release/payload
+      - name: Use that frontend instead of building it again
+        if: steps.request.outputs.restore != 'true'
+        run: node desktop/linux/scripts/cloud-workflow.mjs install-web
       - name: Build app and seal original dmg
         if: steps.request.outputs.restore != 'true'
         run: node desktop/macos/scripts/cloud-workflow.mjs build
@@ -119,6 +289,7 @@ jobs:
           compression-level: 0
   build-win:
     if: github.ref == 'refs/heads/main'
+    needs: build-web
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -189,6 +360,16 @@ jobs:
           if ! cargo tauri --version 2>/dev/null | grep -qx "tauri-cli $cli"; then
             cargo install --locked tauri-cli --version "=$cli"
           fi
+      - name: Download the frontend built once for this release
+        if: steps.request.outputs.restore != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build-web.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-web-release/payload
+      - name: Use that frontend instead of building it again
+        if: steps.request.outputs.restore != 'true'
+        run: node desktop/linux/scripts/cloud-workflow.mjs install-web
       - name: Build installer and record original digest
         if: steps.request.outputs.restore != 'true'
         run: node desktop/windows/scripts/cloud-workflow.mjs build
@@ -209,7 +390,7 @@ jobs:
           compression-level: 0
   publish:
     if: inputs.publish && github.ref == 'refs/heads/main'
-    needs: [build-mac, build-win]
+    needs: [build-mac, build-win, build-linux, build-web]
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -219,6 +400,9 @@ jobs:
       NAVI_WIN_VERSION: ${{ inputs.version }}
       NAVI_WIN_SOURCE_SHA: ${{ inputs.source_sha }}
       NAVI_WIN_PUBLISH: ${{ inputs.publish }}
+      NAVI_LINUX_VERSION: ${{ inputs.version }}
+      NAVI_LINUX_SOURCE_SHA: ${{ inputs.source_sha }}
+      NAVI_LINUX_PUBLISH: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -257,13 +441,32 @@ jobs:
           artifact-ids: ${{ steps.request.outputs.win }}
           merge-multiple: true
           path: ${{ runner.temp }}/navi-win-release/payload
-      - name: Unpack and verify the original distributions
+      - name: Download Linux x64 server package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.request.outputs.linux_x64 }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-linux-release-x64/payload
+      - name: Download Linux arm64 server package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.request.outputs.linux_arm64 }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-linux-release-arm64/payload
+      - name: Download frontend
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.request.outputs.web }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/navi-web-release/payload
+      - name: Unpack and verify the original distributions, all with the same frontend
         run: node desktop/shared/release-together.mjs restore
-      - name: Sign, publish one release with all three, then update feeds
+      - name: Sign, publish one release with every file, then update feeds
         run: node desktop/shared/release-together.mjs publish
         env:
           GH_TOKEN: ${{ secrets.MAC_RELEASE_TOKEN }}
           MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.MAC_SPARKLE_PRIVATE_KEY }}
+          NAVI_WEB_RELEASE_SIGNING_KEY: ${{ secrets.NAVI_WEB_RELEASE_SIGNING_KEY }}
       - name: Remove temporary signing material
         if: always()
-        run: rm -rf "$RUNNER_TEMP/navi-mac-signing" "$RUNNER_TEMP/navi-win-signing"
+        run: rm -rf "$RUNNER_TEMP/navi-mac-signing" "$RUNNER_TEMP/navi-win-signing" "$RUNNER_TEMP/navi-web-signing"

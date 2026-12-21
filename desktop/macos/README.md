@@ -144,7 +144,7 @@ mac 和 Windows 一起发，一个版本号、一个 Release。在仓库根目�
 npm run release -- 0.3.6
 ```
 
-发完是 tag `v0.3.6` 的一个 Release，里面三个安装包：`Navi-0.3.6.dmg`（Apple 芯片）、`Navi-0.3.6-intel.dmg`（Intel）、`Navi-0.3.6-x64-setup.exe`（Windows）。
+发完是 tag `v0.3.6` 的一个 Release，里面三个安装包：`Navi-0.3.6.dmg`（Apple 芯片）、`Navi-0.3.6-intel.dmg`（Intel）、`Navi-0.3.6-x64-setup.exe`（Windows），另有 Linux 服务器版 `navi-0.3.6-linux-x64.tar.gz` / `-linux-arm64.tar.gz`（各附 `.sha256`）和前端产物包 `navi-web-0.3.6.tar.gz`（Hub 用，见 `docs/hub.md` 第 11 节）。
 
 本地工作区干净、当前分支为 `main` 时，命令先把所有判断做完：凭证、工作流、两个 Mac 更新源和 Windows 更新清单（倒退、同一版换了提交、只发了一部分）、远端是否领先；不自动合并、不强推，从头到尾只认开始时的那个 HEAD，预检期间本地 main 多了提交就停。随后只修改 `build.sh` 的 `VERSION` 和 `desktop/windows/shell/tauri.conf.json` 的 `version`、进同一个提交、正常 push，再将完整源码 SHA 和版本号交给 GitHub Actions 的 **Release**（`.github/workflows/release.yml`）。其他开发改动由开发者事先整理提交。命令输出任务地址后即可关电脑，云端独立完成构建和发布。流程在 `desktop/shared/cloud-release.mjs`，两个平台各自的差异在各自的 `scripts/cloud-release.mjs`。
 
@@ -174,7 +174,7 @@ desktop/macos/build/cache/Sparkle-*/bin/generate_keys --account dev.navi.mac -x 
 
 ### 云端与恢复
 
-同一条发布命令触发一条工作流：Apple 芯片用标准 `macos-15` runner，Intel 用标准 `macos-15-intel` runner，Windows 用 `windows-latest`（见 `desktop/windows/README.md`）。从指定的完整 SHA 构建，只接受 main 上的源码及与源码一致的版本，不因普通 push 或 PR 自动发布。两路各自在对应架构运行 sqlite、终端和隔离服务健康检查，校验 app/Node/原生模块的 Mach-O 架构并保存恢复产物；三路构建都成功才进入合并发布（`desktop/shared/release-together.mjs`，在 `macos-15` 上）：没有这一版的 Release 就建草稿 → 三个包各自签名、传进草稿、经 API 下回核对（各平台 `release.mjs --stage`）→ 三个都在草稿里了才一次公开、核对 tag → 各平台推自己的更新源（`--finish`），一个没推成不挡另一个。构建号基于工作流创建时间和各自更新源分配，始终比已有构建号大；不取消进行中的发布。
+同一条发布命令触发一条工作流：前端先在 `build-web`（`ubuntu-24.04`）只构建一次，下面各路都装这一份、不再自己构建前端；Apple 芯片用标准 `macos-15` runner，Intel 用标准 `macos-15-intel` runner，Windows 用 `windows-latest`（见 `desktop/windows/README.md`），Linux 服务器版用 `ubuntu-24.04` / `ubuntu-24.04-arm`（`desktop/linux/scripts/cloud-workflow.mjs`）。从指定的完整 SHA 构建，只接受 main 上的源码及与源码一致的版本，不因普通 push 或 PR 自动发布。两路各自在对应架构运行 sqlite、终端和隔离服务健康检查，校验 app/Node/原生模块的 Mach-O 架构并保存恢复产物；三路构建都成功才进入合并发布（`desktop/shared/release-together.mjs`，在 `macos-15` 上）：没有这一版的 Release 就建草稿 → 三个包各自签名、传进草稿、经 API 下回核对（各平台 `release.mjs --stage`）→ 三个都在草稿里了才一次公开、核对 tag → 各平台推自己的更新源（`--finish`），一个没推成不挡另一个。构建号基于工作流创建时间和各自更新源分配，始终比已有构建号大；不取消进行中的发布。
 
 Apple 芯片使用 `navi/mac/appcast.xml` 和 `Navi-0.3.6.dmg`，Intel 使用 `navi/mac/appcast-intel.xml` 和 `Navi-0.3.6-intel.dmg`，和 Windows 安装包同在 tag `v0.3.6` 的 Release 里（以 0.3.6 为例；0.3.5 及以前各架构各有一个 tag：`navi-mac-v…`、`navi-mac-intel-v…`，即 `release.json` 的 `legacyTagPrefix`，老下载地址照旧认得出）。两者包标识和 EdDSA 公钥相同，但包内更新源不同，自动更新不会混用架构；旧 Ash 通知源只由 Apple 芯片发布更新。
 

@@ -1,4 +1,4 @@
-# Navi Linux 服务器版的 systemd 单元模板。装法见 docs/hub.md 第 10 节:
+# Navi Linux 服务器版的 systemd 单元模板。装法见 docs/hub-deploy.md(设计见 docs/hub.md 第 10 节):
 #   sudo useradd --system --home-dir /var/lib/navi --shell /usr/sbin/nologin navi
 #   sudo install -d -o navi -g navi -m 0700 /var/lib/navi
 #   sudo tar -xzf navi-<版本>-linux-x64.tar.gz -C /opt && sudo ln -sfn /opt/navi-<版本> /opt/navi
@@ -10,7 +10,7 @@
 # 就是普通多人模式。后者要跑 agent、git 和终端,下面的收紧项要按 docs/hub.md 10.1 放宽。
 [Unit]
 Description=Navi
-Documentation=https://github.com/noroot777/navi/blob/main/docs/hub.md
+Documentation=https://github.com/noroot777/navi/blob/main/docs/hub-deploy.md
 After=network-online.target
 Wants=network-online.target
 

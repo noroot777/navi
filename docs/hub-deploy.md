@@ -1,0 +1,248 @@
+# 部署 Navi 的 Linux 服务器版
+
+给只有 SSH 的 Linux 服务器装一份多人模式的 Navi。两种用法装法完全一样，只在首次设置时选：
+
+- **Hub**（缺省）：大家在各自电脑上干活，这台服务器只当入口。设计见 [hub.md](hub.md)。
+- **在这台服务器上干活**：现有的多人模式。第一期能装、能起、能登录，**不保证能干活**（服务器上要自己装 agent CLI 和 git，包里不带终端组件，见 hub.md 10.1）。
+
+下面的命令以 `0.4.0`、x64、域名 `navi.example.com` 为例，换成自己的。
+
+## 1. 要准备的
+
+- Linux x64 或 arm64，glibc 2.28 以上（Debian 10+、Ubuntu 20.04+、RHEL/Rocky 8+ 都行；这是自带 node 的要求）。Navi 自带 node 和它要的 `libatomic`，不用装 node、npm、git 和编译工具。
+- 一个指向这台服务器的域名、它的 TLS 证书（下面用 certbot），443 端口对外。
+- nginx（已经装着的就用它，不用另装 Caddy 之类）。
+- 一个 `sudo` 用户。
+
+## 2. 下载并校验
+
+从 [Releases](https://github.com/noroot777/navi/releases) 下载同一版的两个文件：`navi-0.4.0-linux-x64.tar.gz` 和 `navi-0.4.0-linux-x64.tar.gz.sha256`（arm64 把 `x64` 换成 `arm64`）。
+
+```
+sha256sum -c navi-0.4.0-linux-x64.tar.gz.sha256     # 应当输出 OK
+```
+
+## 3. 安装
+
+```
+# 专用系统用户和数据目录（数据目录只给 navi 自己读写）
+sudo useradd --system --home-dir /var/lib/navi --shell /usr/sbin/nologin navi
+sudo install -d -o navi -g navi -m 0700 /var/lib/navi
+
+# 解到 /opt，再用软链 /opt/navi 指向这一版：升级和回滚都只是改这条软链
+sudo tar -xzf navi-0.4.0-linux-x64.tar.gz -C /opt
+sudo ln -sfn /opt/navi-0.4.0 /opt/navi
+
+# systemd 单元
+sudo cp /opt/navi/templates/navi.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+包里的东西：
+
+```
+/opt/navi-0.4.0/
+  bin/navi          命令行入口；数据目录缺省 /var/lib/navi，和 systemd 单元里的一致
+  runtime/          自带的 node 和 libatomic
+  app/              Navi 本体（server、前端），app/web-builds/ 是预置的前几个版本的前端
+  templates/        navi.service、nginx-navi.conf
+```
+
+`/opt/navi/bin/navi` 可以再软链到 `/usr/local/bin/navi`，之后直接敲 `navi`。下文照写全路径。
+
+## 4. 首次设置（init）
+
+**先 init，再启动服务。** init 直接写数据库，服务必须停着。
+
+Hub：
+
+```
+sudo -u navi /opt/navi/bin/navi hub init --admin 张三 --public-url https://navi.example.com
+```
+
+在服务器上干活：
+
+```
+sudo -u navi /opt/navi/bin/navi hub init --workplace server --admin zhangsan
+```
+
+（这种用法管理员的名字会当目录名，中文名要另加 `--dir-name <英文目录名>`。init 会当场列出缺的东西：agent CLI、git、终端组件，按它说的补，不补也能装好、能登录。）
+
+init 最后打印一条一次性的领取链接 `https://navi.example.com/claim/<token>`。**等第 5、6 步都做完**，管理员在自己电脑的浏览器里打开它，领取个人密钥。之后建账号、停用、解绑本机都在网页上做。
+
+不想等 nginx 配好、或者 nginx 还连不上时，可以经 ssh 隧道在自己电脑上打开同一条链接：
+
+```
+ssh -L 14317:127.0.0.1:4317 你的服务器
+# 浏览器里把链接的 https://navi.example.com 换成 http://localhost:14317
+```
+
+## 5. 启动服务
+
+```
+sudo systemctl enable --now navi
+sudo systemctl status navi
+journalctl -u navi -f                              # 日志
+curl -s http://127.0.0.1:4317/api/hub/health       # Hub：{"ok":true,"hub":true,...}
+curl -s http://127.0.0.1:4317/api/health           # 两种用法都有：版本、前端指纹
+```
+
+服务只听 `127.0.0.1:4317`，公网一律经 nginx。
+
+单元模板按 Hub 用法收紧过（`ProtectSystem=strict`、`ProtectHome=true`、只写 `/var/lib/navi`）。在服务器上干活时 agent 要碰代码目录，按自己放代码的位置放宽 `ReadWritePaths` 等，改 `/etc/systemd/system/navi.service` 后 `daemon-reload` 再重启。
+
+## 6. nginx
+
+```
+sudo cp /opt/navi/templates/nginx-navi.conf /etc/nginx/conf.d/navi.conf
+sudo sed -i 's/navi\.example\.com/你的域名/g' /etc/nginx/conf.d/navi.conf
+sudo certbot certonly --nginx -d 你的域名                  # 证书已经有了就跳过，并按实际路径改 ssl_certificate*
+sudo nginx -t && sudo systemctl reload nginx
+curl -sI https://你的域名/                                 # 整条链路：应当是 200
+```
+
+模板里的几处不要删：`X-Forwarded-For` / `X-Forwarded-Proto` 要**覆盖**写（Navi 靠它们分辨请求是不是本机直连）；`/_hub/tunnel` 那一段放行 Upgrade（各人本机拨进来的隧道）；SSE 和隧道都是长连接，要关缓冲、拉长超时。nginx 1.25.1 以上把 `listen 443 ssl http2;` 写成 `listen 443 ssl;` 加一行 `http2 on;`。
+
+加用户不用再动 nginx、DNS、证书和防火墙。
+
+## 7. 升级
+
+Linux 上没有自动更新。新版本解到旁边，改软链，重启：
+
+```
+sha256sum -c navi-0.4.1-linux-x64.tar.gz.sha256
+sudo tar -xzf navi-0.4.1-linux-x64.tar.gz -C /opt
+
+sudo systemctl stop navi
+sudo cp -a /var/lib/navi /var/lib/navi.before-0.4.1    # 先备份数据目录（停着服务拷，库是一致的）
+sudo ln -sfn /opt/navi-0.4.1 /opt/navi
+sudo systemctl start navi
+curl -s http://127.0.0.1:4317/api/health               # 版本应当是 0.4.1
+```
+
+`navi.service` 很少变；升级说明里写了它改过时，再 `sudo cp /opt/navi/templates/navi.service /etc/systemd/system/ && sudo systemctl daemon-reload`。
+
+旧版本的目录先留着，确认新版本没问题后再删：`sudo rm -rf /opt/navi-0.4.0 /var/lib/navi.before-0.4.1`。
+
+**各版本的前端**（只和 Hub 有关）：各人本机的 Navi 是哪一版，Hub 就发哪一版的页面。
+
+- 官方版本 Hub 会自己从 GitHub Release 下载 `navi-web-<版本>.tar.gz` 并验签；新包里还预置了前几个版本的，升级时顺带补上。
+- 服务器连不上 GitHub 时，在别处下载好传上去导入：
+
+  ```
+  scp navi-web-0.4.1.tar.gz 服务器:/tmp/
+  ssh 服务器 'sudo -u navi /opt/navi/bin/navi hub import-web /tmp/navi-web-0.4.1.tar.gz'
+  ```
+
+  或者换一个能连上的镜像：`sudo -u navi /opt/navi/bin/navi hub set web-download-base <地址>`。也可以预先拉：`navi hub fetch-web 0.4.1`。
+- 管理员自己构建的开发版，在他电脑上的 Navi 里点 设置 → Hub →「把这份前端传到 Hub」。
+- `navi hub list-web` 列出 Hub 上已有的前端和来源。
+
+## 8. 回滚
+
+把软链指回旧版本，重启：
+
+```
+sudo systemctl stop navi
+sudo ln -sfn /opt/navi-0.4.0 /opt/navi
+sudo rm -rf /var/lib/navi && sudo cp -a /var/lib/navi.before-0.4.1 /var/lib/navi    # 换回升级前的数据
+sudo systemctl start navi
+```
+
+数据目录要一起换回去：新版本启动时可能已经升级过库，旧版本不保证认得。代价是升级之后这段时间里在 Hub 上做的改动（新建的账号、绑定、导入的前端）会丢；任务、代码和会话都在各人本机上，不受影响。
+
+## 9. 网页进不去时
+
+这几条直接操作数据库，服务跑着也能用（`init` 除外）：
+
+```
+sudo -u navi /opt/navi/bin/navi hub reset-admin          # 给管理员发新的领取链接
+sudo -u navi /opt/navi/bin/navi hub invite <名字>         # 给某人发新的邀请链接（旧密钥作废）
+sudo -u navi /opt/navi/bin/navi hub users                # 账号与状态
+sudo -u navi /opt/navi/bin/navi hub bindings             # 账号 ↔ 本机 ↔ 上次在线
+sudo -u navi /opt/navi/bin/navi hub unbind <账号|指纹>    # 解除绑定，在线的隧道当场断开
+```
+
+## 10. 第二期开预览时要加的东西
+
+预览（第二期）放在一个固定的子域名 `preview.<域名>` 上，不在主域名下跑本机 dev server 的代码（hub.md 第 13 节）。开的时候一次性加三样，以后加人不再动：
+
+1. **DNS**：加一条 `preview.navi.example.com`，指向同一台服务器（A/AAAA 记录，或 CNAME 到主域名）。
+2. **证书**：把 `preview.navi.example.com` 加进现有证书，一张证书两个名字：
+
+   ```
+   sudo certbot certonly --nginx --expand -d navi.example.com -d preview.navi.example.com
+   ```
+
+3. **nginx**：在 `/etc/nginx/conf.d/navi.conf` 末尾加一个 server 块（第二期会并进模板），然后 `sudo nginx -t && sudo systemctl reload nginx`：
+
+   ```nginx
+   server {
+       listen 443 ssl http2;
+       listen [::]:443 ssl http2;
+       server_name preview.navi.example.com;
+       ssl_certificate     /etc/letsencrypt/live/navi.example.com/fullchain.pem;
+       ssl_certificate_key /etc/letsencrypt/live/navi.example.com/privkey.pem;
+       client_max_body_size 64m;
+       location / {
+           proxy_pass http://navi;
+           proxy_http_version 1.1;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-For $remote_addr;
+           proxy_set_header X-Forwarded-Proto https;
+           proxy_set_header Upgrade $http_upgrade;          # HMR 要 WebSocket
+           proxy_set_header Connection $navi_connection;
+           proxy_buffering off;
+           proxy_read_timeout 1h;
+       }
+   }
+   ```
+
+   证书路径沿用主域名那张（`--expand` 之后还在原来的目录）。
+
+4. **Navi**：`sudo -u navi /opt/navi/bin/navi hub set preview-url https://preview.navi.example.com`，然后 `sudo systemctl restart navi`。这条命令第二期才有；没设这一项时 Hub 照第一期的做法不提供预览。
+
+## 发布签名密钥（只和发布 Navi 的人有关）
+
+Hub 只发带官方签名的前端产物包（`navi-web-<版本>.tar.gz`，hub.md 5.2）。签它的是一把**专门的 ed25519 密钥**，不复用 Sparkle 或 Windows 的签名密钥：这把一丢，拿到它的人能让每台 Hub 把他的代码当成官方前端发给所有浏览器。
+
+- **公钥**编在 `server/src/hub/release-key.ts`（`OFFICIAL_RELEASE_PUBLIC_KEY`），随 Hub 发出去。
+- **私钥**只放两处：
+  1. 发布流水线的 GitHub Secret `NAVI_WEB_RELEASE_SIGNING_KEY`（PKCS#8 PEM 原文）。`release.yml` 里只有 publish job 的签名发布那一步拿得到它；`desktop/shared/release-together.mjs` 一开始就把它从环境里取走，只交给签前端产物包那一份，mac、Windows 的发布子进程拿不到；签好的包写进 0600 的临时目录，传完即删。
+  2. 一份离线备份（密码管理器，或者开发机上仓库之外的 `~/.config/navi/hub-web-release-signing.pem`，权限 0600）。**绝不进仓库、任务说明、日志。**
+
+**生成**（只在第一次、或者换钥时做）：
+
+```
+# 私钥：PKCS#8 PEM，0600，已经有这个文件就拒绝覆盖
+node -e 'const { privateKey } = require("node:crypto").generateKeyPairSync("ed25519");
+  require("node:fs").writeFileSync(process.env.HOME + "/.config/navi/hub-web-release-signing.pem", privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" })'
+# 公钥：SPKI DER 的 base64，就是 release-key.ts 里那一行
+node -e 'console.log(require("node:crypto").createPublicKey(require("node:fs").readFileSync(process.env.HOME + "/.config/navi/hub-web-release-signing.pem")).export({ type: "spki", format: "der" }).toString("base64"))'
+```
+
+（用 OpenSSL 也行：`openssl genpkey -algorithm ed25519`，要 OpenSSL 1.1.1 以上；mac 自带的 LibreSSL 不支持。）
+
+**放进流水线**：
+
+```
+gh secret set NAVI_WEB_RELEASE_SIGNING_KEY --repo noroot777/navi < ~/.config/navi/hub-web-release-signing.pem
+```
+
+**核对私钥和编进 Hub 的公钥是一对**（只打印公钥）：
+
+```
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+const { releasePublicKeyOf } = await import("./desktop/shared/web-bundle.mjs");
+const { OFFICIAL_RELEASE_PUBLIC_KEY } = await import("./server/src/hub/release-key.ts");
+console.log(releasePublicKeyOf(readFileSync(process.env.HOME + "/.config/navi/hub-web-release-signing.pem", "utf8")) === OFFICIAL_RELEASE_PUBLIC_KEY ? "是一对" : "不是一对");'
+```
+
+发布时流水线自己也核这一条：私钥对不上 `release-key.ts` 的公钥就停，什么都不传。
+
+**换钥**（私钥泄露、或者怀疑泄露时）：生成新的一对 → 改 `release-key.ts` 的公钥 → 更新 Secret → 发一版。代价要知道：
+
+- 还没升级的 Hub 只认旧公钥，拿不到新版本的官方前端（提示页会给离线导入命令）；所以要尽快让各 Hub 升级。
+- 升级后的 Hub 不再认旧钥匙签的历史版本。还在用这些旧版本的本机，管理员得用 `navi hub import-web --allow-unsigned` 导入，或者让大家升级本机。
+- 泄露期间别人签出来的包，在升级到新公钥之前的 Hub 上照样能过：这正是要尽快换钥、尽快升级 Hub 的原因。

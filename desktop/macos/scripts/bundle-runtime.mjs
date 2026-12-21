@@ -48,7 +48,7 @@ const CACHE = resolve(readEnv(process.env, "NAVI_MAC_CACHE") || join(HERE, "..",
 const APP = join(resolve(resources), "app");
 
 // ── 1. 产物 ────────────────────────────────────────────────────────────────
-buildProducts({ skip: readEnv(process.env, "NAVI_MAC_SKIP_BUILD") === "1" });
+await buildProducts({ skip: readEnv(process.env, "NAVI_MAC_SKIP_BUILD") === "1" });
 
 // ── 2. node ────────────────────────────────────────────────────────────────
 const archive = await fetchNode(CACHE, NODE_ARCHIVE, NODE_SHA256);

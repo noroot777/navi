@@ -4,6 +4,7 @@
 
 - 原型：`hub/proto/`。它只是验证用的独立小程序，不接 server 主流程，**不会发布**；正式实现做进 Navi 的 server。在 Linux 容器里的验证记录：`hub/proto/test/last-run.txt`
 - 模板：`hub/templates/nginx-navi.conf`、`hub/templates/navi.service`
+- 部署文档（解包安装、systemd、nginx、首次 init、升级与回滚、第二期预览要加的东西、发布签名密钥）：[hub-deploy.md](hub-deploy.md)
 - 路由盘点表和接口分流表：[hub-routes.md](hub-routes.md)
 
 ## 0. 结论
@@ -327,6 +328,8 @@
 
 **发布时还要保证的一件事（留给第 14 节第 8 条「发布」）**：官方 `navi-web` 包、mac 两个架构的包、Windows 包里的 `web/dist` 必须是**同一份文件**，否则同一个版本号会算出不同的指纹，官方桌面版的用户在 Hub 上就会被当成「自己构建、却沿用了官方版本号」（5.3）。现在 release.yml 的三个构建 job 各自 `npm run build` 一遍前端。同一台机器上同一份源码重复构建，指纹一致（已实测）；跨操作系统没有验证过。另外 `web/dist` 构建时**不清空**（`web/vite/asset-retention.ts` 留着旧分块，给还开着的旧页面懒加载用），旧分块也算进指纹。所以只有从干净检出构建出来的才可复现。稳妥的做法是：前端只构建一次，三个 job 和 `navi-web` 包共用这一份；或者至少在发布前核对几个包里的 `webHash` 是否相同。
 
+**已实现（第 14 节第 8 条），两样都做了**：release.yml 新增 `build-web` job，从干净检出只构建这一次前端，存成本次运行的原包；`build-mac`、`build-win`、`build-linux` 都 `needs: build-web`，下载这一份、逐文件核对后装进自己的检出（`desktop/linux/scripts/cloud-workflow.mjs install-web`），再设 `NAVI_PREBUILT_WEB=1`，`desktop/shared/runtime-bundle.mjs` 的 `buildProducts` 看到它就只构建 shared、server、mcp，不再构建前端。publish 那一步签的 `navi-web` 包也是这一份。合并发布在动任何东西之前再核一遍：两个 dmg 里的、Windows 清单记下的、两个 Linux 包里的前端指纹和 `navi-web` 的必须相同，否则什么都不传（`release-together.mjs` 的 `assertSameWeb`）。跨操作系统能不能复现因此不再要紧。
+
 ### 5.2 Hub 的产物仓库
 
 - **一份产物** = `web/dist` 全部文件 + `manifest.json` + `manifest.sig`（发布签名）。打包成 `navi-web-<版本>.tar.gz`，见 `hub/proto/pack-web.mjs`。
@@ -363,7 +366,7 @@
 | 自己构建、却沿用了官方版本号 | 完成的判据是**内容**：官方这一版已经在仓库里（或刚下载下来）、指纹却不是本机要的，就和开发版一样给导入提示，不再反复下载。下载到的包里写的版本号和请求的不一致，按下载失败处理 | 提示页第一次就给出导入命令，发布地址没有再被请求 |
 
 - 下载地址：`https://github.com/noroot777/navi/releases/download/v<ver>/navi-web-<ver>.tar.gz`。Hub 设置里可以改成镜像地址。
-- Linux 服务器版的发布包里预置最近 5 个版本的产物。
+- Linux 服务器版的发布包里预置最近 5 个版本的产物：这一版自己的前端就是包里的 `app/web`（Hub 启动时收进仓库，来源「随 Hub 安装」），另外 `app/web-builds/` 放之前公开发布过的最近 4 个正式版的官方包（构建时从 Release 下载，用这次构建出来的 server 验签，一份验不过就停）。
 
 ### 5.4 Hub 和各人本机的版本差
 
@@ -408,7 +411,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 
 **Hub 一侧已实现（第 14 节第 5 条）**：产物包格式在 `server/src/hub/web-bundle.ts`（tar.gz 自己写的，`hub/tar.ts`，不收链接成员），仓库在 `hub/web-store.ts`（数据目录下的 `hub-web/`），下载在 `hub/web-fetch.ts`，上传接口和 Hub 设置在 `hub/web-routes.ts`，命令在 `hub/cli-web-commands.ts`。回归 `test:hub-web-store`（原型 `store-check.mjs`）、`test:hub-web-pages`（原型 `checks.mjs` 里版本对齐那几组）。实现时补定和发现的几处：
 
-- **发布签名的公钥**编在 `hub/release-key.ts`。对应的私钥已经生成，放在开发机仓库之外（`~/.config/navi/hub-web-release-signing.pem`），第 8 条「发布」要把它放进发布流水线的 secret，绝不进仓库。环境变量 `NAVI_HUB_RELEASE_PUBKEY` 可以换掉公钥，给回归测试和自己 fork 发布的人用。
+- **发布签名的公钥**编在 `hub/release-key.ts`。对应的私钥已经生成，放在开发机仓库之外（`~/.config/navi/hub-web-release-signing.pem`），第 8 条接上了流水线：GitHub Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，绝不进仓库；生成、保管、换钥见 [hub-deploy.md](hub-deploy.md)「发布签名密钥」。环境变量 `NAVI_HUB_RELEASE_PUBKEY` 可以换掉公钥，给回归测试和自己 fork 发布的人用。
 - **下载地址**是 Hub 设置 `hubWebDownloadBase`，空串就是缺省的 GitHub 发布地址。网页上 `GET/PATCH /api/hub/settings`（管理员），命令行 `navi hub set web-download-base <地址|default>`，写的是同一个键，服务跑着也立刻生效。`navi hub fetch-web <版本> --from <地址>` 只这一次从别处拉。
 - **来源记录**带 `source`（发布地址下载 / 命令行导入 / 本机设置上传 / 随 Hub 安装）和 `by`（上传的管理员名字，或者执行命令的系统用户）。`navi hub list-web` 和 `GET /api/hub/web-builds` 都列出来。
 - **留存**：启动时清一次，之后每 6 小时一次。验签过的官方产物和随 Hub 安装的那份永远不清。这一轮没清成（锁一直被占着、磁盘出错）只记一笔，下一轮再清，不拦着 Hub 起来；回收站删到一半失败的，下一轮接着删。
@@ -572,10 +575,18 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   navi-<版本>/
     bin/navi             # sh 启动脚本:没设 NAVI_DATA_DIR 时设成 /var/lib/navi,再 exec "$DIR/../runtime/node" "$DIR/../app/server/dist/cli.js" "$@"
     runtime/node         # 自带的 Node（与桌面版同一个 NODE_VERSION，sha256 校验）
+    runtime/lib/         # node 要的 libatomic.so.1（见下面「已实现」）
     app/server/dist  app/shared  app/web/dist
-    web-builds/          # 预置的最近 5 个版本的前端产物（Hub 用法发页面用）
+    app/web-builds/      # 预置的之前几个版本的前端产物（Hub 用法发页面用）
     templates/           # navi.service、nginx-navi.conf
   ```
+
+  **已实现（第 14 节第 8 条）**，打包在 `desktop/linux/scripts/bundle-server.mjs`（`npm run build:linux -- --version x.y.z --arch x64|arm64`），容器冒烟在 `smoke-server.mjs`，部署步骤写在 [hub-deploy.md](hub-deploy.md)。与上面的原稿有两处不同：
+
+  - **`web-builds/` 挪进了 `app/`。** server 认的代码根是 `app/`（`server/dist` 往上两级，`data-root.ts` 的 `CODE_DIR`），Hub 启动时收预置包读的就是 `<代码根>/web-builds`（`hub/bundled-web.ts`）。放在 `app/` 外面就得让 server 认「代码根的上一级」，源码检出里那一级是仓库的父目录，不对。
+  - **多了 `runtime/lib/libatomic.so.1`。** 原稿说「解开就能用」，容器冒烟实测不成立：官方 Linux 版 node（x64、arm64 都是）动态链接 `libatomic.so.1`，最小安装的 Debian 12 里没有，node 直接起不来。包里自带一份，取自 Debian 12 的 `libatomic1` 包（按 sha256 校验，deb.debian.org 取不到时从 snapshot.debian.org 按内容取同一个文件），`bin/navi` 经 `LD_LIBRARY_PATH` 交给 node。它会传给 node 拉起的子进程，正好：server 用 `process.execPath` 再起 node 时也要它。node 自己要求 glibc ≥ 2.28、libstdc++ ≥ GLIBCXX_3.4.21，这两样各发行版的基础系统都有。
+
+  其余照原稿：生产依赖按 `npm ci --omit=dev --omit=optional --ignore-scripts` 装，再拿掉 node-pty（连同只有它用的 node-addon-api）；装完逐个查，有原生模块（`.node`）就停，所以 mac 上也能打两个架构的包，不编译任何东西。tar 的属主记成 root（`sudo tar -x` 解出来不归打包机上的用户）。
 
   启动脚本给数据目录一个缺省值 `/var/lib/navi`，和 systemd 单元里写的是同一个。所以 `navi hub …` 这些管理命令不带 `NAVI_DATA_DIR` 也操作的是服务那份数据，不会因为数据目录默认跟着程序目录走而写到 `/opt` 底下（那里不可写，也不是服务读的那份）。桌面版和源码检出不经过这个脚本，不受影响。
 
@@ -788,6 +799,15 @@ navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断�
 - `publish` job（`desktop/shared/release-together.mjs`）把这几个新文件一起放进 Release。Sparkle 和 Windows 的更新通道不受影响。
 - 本机用户没有新东西要装：桌面版和源码检出都只是多了「绑定 Hub」这一项设置。
 
+**已实现（第 14 节第 8 条）**。流程在 `desktop/linux/scripts/cloud-workflow.mjs`（对应 mac、Windows 的同名文件），回归 `scripts/test-linux-release.mjs`、`npm -w server run test:hub-release-bundle`，合并发布那几条在 `scripts/test-release-together.mjs`。实现时补定的几处：
+
+- **前端只构建一次**：新增 `build-web` job，见 5.1 末尾。它也是三类构建 job 的前置。
+- **一个 Release 里的文件**（`release-assets.mjs`）：两个 dmg、Windows 安装包、`navi-<版本>-linux-x64.tar.gz` 与 `.sha256`、arm64 的同样两个、`navi-web-<版本>.tar.gz`，共 8 个。全部在草稿里下回核对过才公开，少一个不公开；公开之后照旧只有 mac、Windows 推更新源，Linux 和前端没有更新源。
+- **签名在 publish 那一步做**，同 mac、Windows：构建 job 拿不到任何 Secret，签的就是这次运行存下的那一份前端。Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，只给签名发布那一步；`release-together.mjs` 一开始就把它从环境里取走，只交给签前端那一份，mac、Windows 的发布子进程拿不到。私钥对不上 `release-key.ts` 的公钥就停。ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
+- **签名那一步不装 npm 依赖、不跑第三方代码**，所以打包另写在 `desktop/shared/web-bundle.mjs`（只用 node 内置模块和 shared 里没有 import 的源码），没有调 server 的 `packWebBundle`。回归钉住两边打出来的字节一模一样，Hub 的导入代码收得下、验得过。
+- **Linux 包的原包和重跑**同 Windows：原包存成 `linux-release-<run id>-<arch>`，重跑沿用；没有原包、而这一版的 Release 已经在时拒绝重封。
+- **容器冒烟**用 `buildpack-deps:bookworm-curl`（Debian 12 加 curl，没有 node、没有 git），按内容摘要钉死。照 [hub-deploy.md](hub-deploy.md) 的步骤：建 `navi` 系统用户、解包到 `/opt`、软链 `/opt/navi`；Hub 那一遍 init（不带 `NAVI_DATA_DIR`，验入口脚本的缺省数据目录）、起服务、`/api/hub/health`、`/api/health` 报的指纹就是包里那份、首页带指纹 meta、`navi hub list-web` 里有「随 Hub 安装」的那份、只听回环；`--workplace server` 那一遍 init 当场说清缺终端组件、起服务、`/api/health`。
+
 ## 12. 原型
 
 - `hub/proto/hub.mjs`：Hub 本体，包括登录、绑定、隧道接入、`/api` 转发、按版本发页面，以及管理命令。
@@ -842,7 +862,7 @@ node local.mjs run
 5. **（已实现，回归 `test:hub-tunnel`、`test:hub-web-store`、`test:hub-web-pages`）Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入（已发布的不改不删、来源只增，5.2）、管理员上传接口 `/api/hub/web-builds`（5.5，只认管理员的个人密钥）、自编译产物的留存（按 30 天没人请求清理）。
 6. **本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段、前端变了就重报指纹、打包上传和导出前端包（5.5）、绑定后改飞书深链地址（第 7 节）。
 7. **前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
-8. **发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
+8. **（已实现，回归 `scripts/test-linux-release.mjs`、`test:hub-release-bundle`；部署文档 [hub-deploy.md](hub-deploy.md)）发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
 9. **手机 app**：「连接到 Hub」。
 10. **Windows 本机行为**：系统代理、系统证书、真机实测（9 节单列那一项）。
 

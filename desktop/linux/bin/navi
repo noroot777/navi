@@ -1,0 +1,20 @@
+#!/bin/sh
+# Navi Linux 服务器版的命令行入口（docs/hub.md 10.1）：用包里自带的 node 跑 app/server/dist/cli.js。
+#
+# 数据目录缺省是 /var/lib/navi，和 templates/navi.service 里写的是同一个：`navi hub …` 这些管理命令不带
+# NAVI_DATA_DIR 也操作服务那份数据，不会因为数据目录默认跟着程序目录走而写进 /opt 底下（那里不可写，也不是
+# 服务读的那份）。
+#
+# 官方 Linux 版 node 动态链接 libatomic.so.1，最小安装的发行版上没有：包里自带一份（runtime/lib），经
+# LD_LIBRARY_PATH 指给 node。它会传给 node 拉起的子进程 —— 正好：server 用 process.execPath 再起 node 时也要它。
+#
+# 先把自己解析到真实路径：经 /opt/navi 软链、或者从 /usr/local/bin 软链过来起的，用的都是软链此刻指着的那一版
+# 的 node 和代码，跑起来之后再切软链也不会换掉脚下的代码。
+set -eu
+self=$(readlink -f -- "$0")
+root=$(dirname -- "$(dirname -- "$self")")
+: "${NAVI_DATA_DIR:=/var/lib/navi}"
+export NAVI_DATA_DIR
+LD_LIBRARY_PATH="$root/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec "$root/runtime/node" "$root/app/server/dist/cli.js" "$@"

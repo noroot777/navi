@@ -51,7 +51,7 @@ const CACHE = resolve(readEnv(process.env, "NAVI_WIN_CACHE") || join(HERE, "..",
 const APP = resolve(process.argv[2] || join(HERE, "..", "build", "runtime"));
 
 // ── 1. 产物 ────────────────────────────────────────────────────────────────
-buildProducts({ skip: readEnv(process.env, "NAVI_WIN_SKIP_BUILD") === "1" });
+await buildProducts({ skip: readEnv(process.env, "NAVI_WIN_SKIP_BUILD") === "1" });
 
 // ── 2. node（zip 用 tar 解：macOS 和 Windows 10 起自带的 tar 都是 bsdtar，认 zip）────────────
 // Windows 上点名用系统那份：PATH 里可能先排着 Git 带的 GNU tar（GitHub 的 windows runner 就是），
