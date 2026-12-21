@@ -24,7 +24,7 @@ Environment=PORT=4317
 # 只听回环,公网一律经 nginx。
 Environment=NAVI_LISTEN_HOST=127.0.0.1
 Environment=NODE_ENV=production
-ExecStart=/opt/navi/bin/navi hub serve
+ExecStart=/opt/navi/bin/navi serve
 Restart=always
 RestartSec=2
 # 日志走 journald:journalctl -u navi -f
