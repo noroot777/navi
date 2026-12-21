@@ -3,13 +3,14 @@
 //     算法与原型 hub/proto/web-store.mjs 的 webHashOf 一致（钉一个固定向量）；
 //   · 改动任意一个文件（改一个字节、改名、加一个、删一个、清空）指纹都变；
 //   · 本机读 web/build-manifest.json：没有、坏的、指纹形状不对都报不出（null），重新构建换了一份马上读到新的；
-//   · 交出 index.html 时盖指纹 meta；每个接口响应头带指纹，被拒的响应也带；
+//   · 交出 index.html 时盖指纹 meta：文档字节和身份里记的 index.html 对上才盖指纹，构建到一半（没有身份、
+//     或磁盘上已经是另一代）盖空串，让页面知道「认不出」而不是「不用比」；每个接口响应头带指纹，被拒的也带；
 //   · 真服务的 /api/health：本机直连的 instance 段带 version、webHash，和磁盘上那份构建身份一致。
 //
 // 跑法：npm -w server run test:web-build-identity
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -19,7 +20,7 @@ import { Hono } from "hono";
 import { webBuildManifest, webHashOf } from "@navi/shared/web-build";
 import { WEB_BUILD_MANIFEST_FILE, WEB_HASH_META } from "@navi/shared/web-identity";
 import { CODE_DIR } from "../src/data-root.js";
-import { currentWebBuild, stampWebHash, webBuildReader, webHashHeader } from "../src/web-build.js";
+import { currentWebBuild, pageWebHash, stampWebHash, webBuildReader, webHashHeader } from "../src/web-build.js";
 
 const root = mkdtempSync(join(tmpdir(), "navi-web-build-identity-"));
 const label = { version: "dev+0000000", commit: null };
@@ -98,26 +99,36 @@ try {
   };
   assert.equal(read(), null, "还没构建：报不出");
   publish(base);
-  assert.deepEqual(read(), { version: base.version, webHash: base.webHash });
+  assert.deepEqual(read(), { version: base.version, webHash: base.webHash, indexSha: base.files["index.html"] });
   const rebuilt = webBuildManifest(join(root, "byte-0"), { version: "dev+1111111", commit: null });
   publish(rebuilt);
-  assert.deepEqual(read(), { version: "dev+1111111", webHash: rebuilt.webHash }, "重新构建（不重启）马上读到新的一份");
+  assert.deepEqual(read(), { version: "dev+1111111", webHash: rebuilt.webHash, indexSha: rebuilt.files["index.html"] },
+    "重新构建（不重启）马上读到新的一份");
   publish("{ not json");
   assert.equal(read(), null, "读不出就不报");
   publish({ ...base, webHash: "abc" });
   assert.equal(read(), null, "指纹形状不对不报");
   publish({ ...base, version: 3 });
   assert.equal(read(), null, "版本号不是字符串不报");
+  publish({ ...base, files: {} });
+  assert.equal(read(), null, "记不出 index.html 的身份认不了文档，不报");
   publish(base);
   assert.equal(read()?.webHash, base.webHash);
   rmSync(manifestFile);
   assert.equal(read(), null, "构建开工删掉了上一份：报不出");
 
   // ── 盖进 index.html ───────────────────────────────────────────────────
-  const page = stampWebHash(FIXTURE["index.html"]!, base.webHash);
-  assert.ok(page.includes(`<meta name="${WEB_HASH_META}" content="${base.webHash}"></head>`), page);
-  assert.equal(stampWebHash(FIXTURE["index.html"]!, null), FIXTURE["index.html"], "没有身份就不盖");
-  assert.equal(stampWebHash(FIXTURE["index.html"]!, "\"><script>"), FIXTURE["index.html"], "不是指纹的东西不往文档里插");
+  const html = FIXTURE["index.html"]!;
+  const meta = (content: string) => `<meta name="${WEB_HASH_META}" content="${content}"></head>`;
+  const baseBuild = { version: base.version, webHash: base.webHash, indexSha: base.files["index.html"]! };
+  const rebuiltBuild = { version: rebuilt.version, webHash: rebuilt.webHash, indexSha: rebuilt.files["index.html"]! };
+  assert.equal(pageWebHash(Buffer.from(html), baseBuild), base.webHash, "文档就是这份构建的：认出指纹");
+  // byte-0 改的正是 index.html：磁盘上已经是新一代的身份，手里却是旧文档（读文档和读身份之间换了代）。
+  assert.equal(pageWebHash(Buffer.from(html), rebuiltBuild), "", "文档和身份不是一代：认不出，不冒认成新的");
+  assert.equal(pageWebHash(Buffer.from(html), null), "", "构建到一半没有身份：认不出");
+  assert.ok(stampWebHash(html, base.webHash).includes(meta(base.webHash)));
+  assert.ok(stampWebHash(html, "").includes(meta("")), "认不出也盖，盖空串：页面据此知道之后报出任何指纹都算换过版");
+  assert.ok(stampWebHash(html, "\"><script>").includes(meta("")), "不是指纹的东西不往文档里插");
 
   // ── 每个接口响应头 ────────────────────────────────────────────────────
   publish(base);
@@ -182,9 +193,11 @@ async function checkLiveHealth(): Promise<void> {
     assert.equal(health.instance.version, onDisk?.version ?? null, "version 与磁盘上的构建身份一致");
     assert.equal(health.instance.webHash, onDisk?.webHash ?? null, "webHash 与磁盘上的构建身份一致");
     assert.equal(response.headers.get("x-navi-web-hash"), onDisk?.webHash ?? null, "health 的响应头同样带指纹");
-    if (onDisk && existsSync(join(CODE_DIR, "web", "dist", "index.html"))) {
+    if (existsSync(join(CODE_DIR, "web", "dist", "index.html"))) {
       const html = await (await fetch(`${base}/`)).text();
-      assert.ok(html.includes(`<meta name="${WEB_HASH_META}" content="${onDisk.webHash}">`), "交出的 index.html 盖着这份指纹");
+      const expected = pageWebHash(readFileSync(join(CODE_DIR, "web", "dist", "index.html")), onDisk);
+      assert.ok(html.includes(`<meta name="${WEB_HASH_META}" content="${expected}">`), "交出的 index.html 盖着这份文档对应的指纹");
+      if (onDisk) assert.equal(expected, onDisk.webHash, "完整构建出来的文档认得出");
     } else {
       console.log(`  (代码根下没有构建产物，health 报 null；${readdirSync(join(CODE_DIR, "web")).includes("dist") ? "dist 在" : "dist 不在"})`);
     }

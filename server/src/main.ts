@@ -10,7 +10,7 @@ import { port, singletonLock } from "./startup-lock.js";
 import { inspectPortCommand, inspectProcessSync, killPidsCommand, listenerPidsSync } from "./platform.js";
 // 纯粹读一个环境变量，不碰 DB，所以可以静态 import（其余会打开库的模块一律等拿到锁之后）。
 import { stampHumanActionToken } from "./auth/human-action-token.js";
-import { currentWebBuild, stampWebHash, webHashHeader } from "./web-build.js";
+import { pageWebHash, stampWebHash, webHashHeader } from "./web-build.js";
 import { IS_PREVIEW_INSTANCE } from "./preview-instance.js";
 import { DESKTOP_APP, LOCAL_ONLY, LOCAL_ONLY_HOSTNAME, SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "./local-only.js";
 import { CODE_DIR } from "./paths.js";
@@ -584,8 +584,8 @@ async function serveSpa(c: Context, dist: string, rel: string) {
     // 凭据一直端出来,开关就按不动了。
     //
     // 同一时机盖上这份页面是哪份产物（web-build.ts）：前端代码里不编指纹，页面靠它和接口响应头比，
-    // 对不上就提示刷新。
-    const stamped = stampWebHash(stampHumanActionToken(body.toString("utf8")), currentWebBuild()?.webHash);
+    // 对不上就提示刷新。认的是这份文档的字节，不是此刻磁盘上的身份（构建到一半时两者不是一代）。
+    const stamped = stampWebHash(stampHumanActionToken(body.toString("utf8")), pageWebHash(body));
     return c.body(stamped, 200, { "content-type": MIME[".html"]!, "cache-control": "no-cache" });
   }
   return c.body(body, 200, {

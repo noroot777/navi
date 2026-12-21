@@ -7,10 +7,12 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { MiddlewareHandler } from "hono";
 import { NAVI_HEADERS } from "@navi/shared/http-headers";
+import { sha256Hex } from "@navi/shared/web-build";
 import { WEB_BUILD_MANIFEST_FILE, WEB_HASH_META, isWebHash } from "@navi/shared/web-identity";
 import { CODE_DIR } from "./data-root.js";
 
-export type WebBuild = { version: string; webHash: string };
+/** `indexSha`：这份构建里 index.html 的 sha256，交页面时拿它认「手里这份文档是不是这次构建的」。 */
+export type WebBuild = { version: string; webHash: string; indexSha: string };
 
 /** 读 `<webRoot>/build-manifest.json`。没有、读不出、形状不对一律 null —— 报不出身份就不报，不编一份。 */
 export function webBuildReader(webRoot: string): () => WebBuild | null {
@@ -29,9 +31,10 @@ export function webBuildReader(webRoot: string): () => WebBuild | null {
     if (stamp === seen) return parsed;
     seen = stamp;
     try {
-      const raw = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; webHash?: unknown };
-      parsed = typeof raw.version === "string" && raw.version && isWebHash(raw.webHash)
-        ? { version: raw.version, webHash: raw.webHash }
+      const raw = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown; webHash?: unknown; files?: Record<string, unknown> };
+      const indexSha = raw.files?.["index.html"];
+      parsed = typeof raw.version === "string" && raw.version && isWebHash(raw.webHash) && isWebHash(indexSha)
+        ? { version: raw.version, webHash: raw.webHash, indexSha }
         : null;
     } catch {
       parsed = null;
@@ -43,10 +46,20 @@ export function webBuildReader(webRoot: string): () => WebBuild | null {
 /** 这台 navi 自己交出去的那份前端。 */
 export const currentWebBuild = webBuildReader(join(CODE_DIR, "web"));
 
-/** 交出 `index.html` 时盖上「这一份页面是哪份产物」。指纹只有十六进制，原样插进属性里是安全的。 */
-export function stampWebHash(html: string, webHash: string | null | undefined): string {
-  if (!isWebHash(webHash)) return html;
-  return html.replace("</head>", `<meta name="${WEB_HASH_META}" content="${webHash}"></head>`);
+/**
+ * 交出去的这份 index.html 是哪份产物。身份文件和 dist 不是一次写成的：构建开工先删身份、文件一个个
+ * 改写、最后才写新身份；读文档和读身份之间也可能刚好换了一代。所以不拿「此刻磁盘上的身份」直接
+ * 当文档的身份，要这份文档的字节和身份里记的 index.html 对上才认（入口分块一变 index.html 就变）。
+ * 对不上、或者没有身份，答空串 —— 意思是「这份页面是谁不知道」，不是「不用比」（见 web-identity.ts）。
+ */
+export function pageWebHash(indexHtml: Uint8Array, build: WebBuild | null = currentWebBuild()): string {
+  return build && sha256Hex(indexHtml) === build.indexSha ? build.webHash : "";
+}
+
+/** 盖上「这一份页面是哪份产物」。指纹只有十六进制或空串，原样插进属性里是安全的。 */
+export function stampWebHash(html: string, webHash: string): string {
+  const content = isWebHash(webHash) ? webHash : "";
+  return html.replace("</head>", `<meta name="${WEB_HASH_META}" content="${content}"></head>`);
 }
 
 /**

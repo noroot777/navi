@@ -7,7 +7,12 @@
 /** 构建产物身份文件，在 `web/` 下、`web/dist` 外。 */
 export const WEB_BUILD_MANIFEST_FILE = "build-manifest.json";
 
-/** 页面文档里承载「这一份页面是哪份产物」的 meta 名。 */
+/**
+ * 页面文档里承载「这一份页面是哪份产物」的 meta 名。navi 交出的文档**一律**盖它：
+ *   · 内容是指纹：这份页面就是那份产物；
+ *   · 内容是空串：交出时认不出是哪份（正在构建、刚换了一代、没有构建身份）—— 之后接口报出任何指纹都算换过版；
+ *   · 没有这个 meta：不是 navi 交的文档（vite 开发服务器），不比。
+ */
 export const WEB_HASH_META = "navi-web-hash";
 
 export type WebBuildManifest = {
