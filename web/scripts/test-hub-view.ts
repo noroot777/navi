@@ -26,6 +26,7 @@ import { coalescedReader } from "../src/lib/coalescedReader.ts";
 import { packDrafts, unpackDrafts } from "../src/lib/draftKeep.ts";
 import type { Draft } from "../src/lib/DraftStore.tsx";
 import { leaveLosses, registerLeaveCheck } from "../src/lib/leaveGuard.ts";
+import { editSuggestion, forgetSuggestions, type SuggestionEdit } from "../src/task-detail/suggestions/suggestionStore.ts";
 import { httpUrlOnly, imageSrcAllowed } from "../src/lib/safeUrl.ts";
 import { spanLabel, tunnelSummary } from "../src/settings/hubConnectionText.ts";
 import { normalizedWorkspaceUrl } from "../src/workspace/workspaceHistory.ts";
@@ -200,6 +201,16 @@ assert.deepEqual(boundRows([], null), []);
   drops[1]!();
   assert.deepEqual(leaveLosses(), []);
   drops[0]!();
+
+  // 可以派出去的活：改过哪一样都算，派掉、叉掉就不算了。
+  for (const edit of [
+    { title: "换个名" }, { body: "换段说明" }, { target: { agentType: "codex", executorId: null, model: null, reasoningEffort: null } }, { review: "none" }, { base: "here" },
+  ] satisfies SuggestionEdit[]) {
+    editSuggestion("s1", edit);
+    assert.deepEqual(leaveLosses(), ["改过、还没派出去的任务"], JSON.stringify(edit));
+    forgetSuggestions(["s1"]);
+    assert.deepEqual(leaveLosses(), []);
+  }
 }
 
 // ── 身份判据 ────────────────────────────────────────────────────────────────

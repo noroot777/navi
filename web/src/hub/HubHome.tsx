@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { ArrowLeft, UserCircle, UsersThree } from "@phosphor-icons/react";
 import { useAuth } from "../auth/authContext.ts";
-import { pageUrl } from "../lib/hubMachine.ts";
+import { hubMachine, pageUrl } from "../lib/hubMachine.ts";
 import { AccountSettings } from "../settings/AccountSettings.tsx";
 import { UsersSettings } from "../settings/UsersSettings.tsx";
 import { useToast, WorkspaceToast } from "../workspace/WorkspaceToast.tsx";
+import { hubMachines, subscribeHubMachines } from "./hubMachines.ts";
+import { ANY_MACHINE_PAGE } from "./machineLeave.ts";
 import { MachineLeaveDialog } from "./MachineLeaveDialog.tsx";
 import "./hub.css";
 
@@ -19,7 +21,10 @@ type Section = "account" | "users";
 export function HubHome() {
   const { state } = useAuth();
   const admin = state.user?.role === "admin";
-  const bound = !!state.hub?.bound;
+  const { machines } = useSyncExternalStore(subscribeHubMachines, hubMachines);
+  // 在这一页上解绑过：以名单为准。解掉的就是网址里那台时，回去不能再指着它。
+  const bound = machines ? machines.length > 0 : !!state.hub?.bound;
+  const gone = !!machines && !machines.some((machine) => machine.id === hubMachine);
   const [section, setSection] = useState<Section>("account");
   const { toasts, notify, dismiss } = useToast();
   const items: { id: Section; label: string; icon: typeof UserCircle }[] = [
@@ -31,7 +36,7 @@ export function HubHome() {
     <div className="settings-shell hub-home">
       <aside className="settings-sidebar">
         {bound && (
-          <a className="settings-back" href={pageUrl("/")}>
+          <a className="settings-back" href={gone ? ANY_MACHINE_PAGE : pageUrl("/")}>
             <ArrowLeft size={14} weight="bold" aria-hidden="true" />
             回到我的 Navi
           </a>

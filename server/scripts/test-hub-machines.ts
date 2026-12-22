@@ -6,6 +6,7 @@
 //   · 机器列表接口只列自己的；auth/state 的 hub 段说得出是哪台、挑没挑出来；
 //   · 页面有默认：选机器页（原地址留着、只补编号）→ 打开一台记住它 → 不带编号再来跳过去；编号对不上 404 说清楚；
 //     `//别处` 跳不出站；
+//   · 一个绑定码绑成了没有只看它自己：别处先绑好的、换了新码的、绑完又解的都不算，别人问不到；
 //   · 重名、没报名字的：各处带上编号分得清；不重名的不带；
 //   · 两台前端不一样：页面各发各的、盖着自己的编号，文件全都同名、内容不同，从页面到入口、懒加载、样式里的字体一路
 //     都在自己那一份里；没写明是哪一份又说不清是谁来要的，404 不乱给；
@@ -15,7 +16,7 @@
 // 跑法：npm -w server run test:hub-machines
 import assert from "node:assert/strict";
 import { hubMachineId, withHubMachine } from "@navi/shared/hub";
-import { bearer, bind, cleanup, fixture, http, navi, newMachine, sleep, sse, startHub, startLocal, writeBundle, type Hub, type Local, type Reply } from "./hub-test-kit.js";
+import { bearer, bind, cleanup, fixture, http, navi, newMachine, redeem, sleep, sse, startHub, startLocal, writeBundle, type Hub, type Local, type Reply } from "./hub-test-kit.js";
 
 async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T | null | undefined | false>): Promise<T> {
   const started = Date.now();
@@ -87,6 +88,27 @@ try {
     assert.deepEqual(listed(offline)[1], ["公司 Mac", idD], "同名的那台单独列在底下也带编号");
     assert.equal(titleOf(await get(on(idB, "/"))), "「家里 PC」上的 Navi 不在线");
     for (const fingerprint of others) assert.equal((await http(port, "DELETE", `/api/hub/bindings/${fingerprint}`, { headers: zhang })).status, 200);
+  }
+
+  // 绑定码绑成了没有，只认这个码自己换来的那一条：名下多出来的一台可能是拿别的码绑的。
+  {
+    const mint = async () => (await http(port, "POST", "/api/hub/bind-code", { headers: zhang })).json();
+    const asked = async (id: string, who = zhang) => { const reply = await get(`/api/hub/bind-code/${id}`, who); return reply.status === 200 ? reply.json() : reply.status; };
+    const [first, second] = [newMachine("machines-code-1"), newMachine("machines-code-2")];
+    const elsewhere = await mint();
+    const printFirst = await redeem(hub, elsewhere.code, first, "别处绑的");
+    const mine = await mint();
+    assert.deepEqual(await asked(mine.id), { state: "waiting" }, "别处刚绑好一台，这个码还没人用");
+    assert.equal((await asked(elsewhere.id)).machine.id, hubMachineId(printFirst), "后来又拿了新码，不影响已经绑成的那个");
+    assert.equal(await asked(mine.id, li), 404, "别人的码问不到");
+    const printSecond = await redeem(hub, mine.code, second, "实验室");
+    const bound = await asked(mine.id);
+    assert.deepEqual([bound.state, bound.machine.id, bound.machine.name], ["bound", hubMachineId(printSecond), "实验室"]);
+    const replaced = await mint();
+    await mint();
+    assert.deepEqual(await asked(replaced.id), { state: "void" }, "又拿了一个，前一个作废");
+    for (const print of [printFirst, printSecond]) assert.equal((await http(port, "DELETE", `/api/hub/bindings/${print}`, { headers: zhang })).status, 200);
+    assert.deepEqual(await asked(mine.id), { state: "void" }, "绑成之后又解绑了");
   }
 
   const start = (name: string, machine: typeof machineA, one: typeof office) =>

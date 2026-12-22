@@ -3,7 +3,9 @@
 //     点一台整页换到它的首页、不带现在的任务地址；Cmd+点击和行尾图标开新标签页，这一页不动；
 //   · 标题带机器名；切走再切回来草稿还在，不会摆到另一台上；离开会丢东西时先问；
 //   · 页顶那一句：当前这台离线（另一台在线 / 全都离线）、当前这台被解绑（还有别的 / 一台不剩）各说各的、各给去处；
-//   · 「绑定本机」卡：逐台列、解绑前说清是哪台、解别的不离开；绑第一台直接打开它，再绑一台只多一行；
+//   · 「绑定本机」卡：逐台列、解绑前说清是哪台、解哪台都留在这一页；绑第一台直接打开它（离开会丢东西照样先问），再绑
+//     一台只多一行；别处绑的电脑不算这个码绑成了；
+//   · 浏览器不让存东西：草稿存不下，换一台之前先问；
 //   · 手机宽度下不横向溢出。
 //
 // 跑法：npm -w web run test:hub-machines-dom
@@ -12,7 +14,7 @@ import { launchChrome, startWebServer } from "./dom-stage.mjs";
 import { settlePage, waitUntil } from "./wait-until.mjs";
 
 const web = await startWebServer();
-const [A, B, C] = ["aaaa1111", "bbbb2222", "cccc3333"];
+const [A, B, C, D] = ["aaaa1111", "bbbb2222", "cccc3333", "dddd4444"];
 const seen = new Date(Date.now() - 3 * 3_600_000).toISOString();
 const machine = (id, name, patch = {}) => ({
   id, name, fingerprint: id.padEnd(64, "0"), shortFingerprint: "ABCD-EFGH-ABCD-EFGH-ABCD", online: true, lastSeenAt: seen, version: "0.6.0", boundAt: "2026-12-20T00:00:00Z", ...patch,
@@ -25,8 +27,11 @@ try {
 
   /** 开一个浏览器身份：`hub.machines` 就是 Hub 那边的账本，改了下一次读就变。 */
   const open = async (machines, options = {}) => {
-    const hub = { machines, viaHub: options.viaHub ?? true, reads: 0 };
+    const hub = { machines, viaHub: options.viaHub ?? true, reads: 0, code: { state: "waiting" } };
     const context = await browser.newContext({ viewport: options.viewport ?? { width: 1280, height: 720 } });
+    if (options.noStorage) {
+      await context.addInitScript(() => Object.defineProperty(window, "sessionStorage", { get() { throw new DOMException("denied", "SecurityError"); } }));
+    }
     const errors = [];
     context.on("weberror", (error) => errors.push(error.error().message));
     await context.route("**/api/**", (route) => {
@@ -47,7 +52,8 @@ try {
         });
       }
       if (url.pathname === "/api/hub/machines") { hub.reads += 1; return json(200, hub.machines); }
-      if (url.pathname === "/api/hub/bind-code") return json(200, { code: "ABCD-2345", expiresAt: new Date(Date.now() + 600_000).toISOString() });
+      if (url.pathname === "/api/hub/bind-code") return json(200, { id: "c1", code: "ABCD-2345", expiresAt: new Date(Date.now() + 600_000).toISOString() });
+      if (url.pathname === "/api/hub/bind-code/c1") return json(200, hub.code);
       if (url.pathname.startsWith("/api/hub/bindings/") && route.request().method() === "DELETE") {
         hub.machines = hub.machines.filter((one) => one.fingerprint !== url.pathname.split("/").at(-1));
         return json(200, { ok: true });
@@ -139,6 +145,22 @@ try {
     await context.close();
   }
 
+  // ── 浏览器不让网站存东西：草稿存不下，先问 ────────────────────────────────────────
+  {
+    const { page, context } = await open([machine(A, "公司 Mac"), machine(B, "家里 PC")], { noStorage: true });
+    const go = async () => { await switcher(page).click(); await page.locator(".machine-menu a").first().click(); };
+    await switcher(page).waitFor();
+    await page.getByLabel("任务说明").fill("写了一半");
+    await go();
+    assert.match(await page.getByRole("dialog").innerText(), /没发出去的草稿/);
+    await page.getByRole("button", { name: "取消" }).click();
+    assert.equal(await page.getByLabel("任务说明").inputValue(), "写了一半");
+    await page.getByLabel("任务说明").fill("");
+    await go();
+    await page.waitForURL(`**/?machine=${B}`);
+    await context.close();
+  }
+
   // ── 两台重名：编号露出来 ───────────────────────────────────────────────────────
   {
     const { page, context } = await open([machine(A, "MacBook"), machine(B, "MacBook"), machine(C, "家里 PC")]);
@@ -202,9 +224,18 @@ try {
     assert.match(await card.innerText(), /公司 Mac\s*在线 · 0\.6\.0\s*正在看\s*解绑\s*家里 PC\s*上次在线 3 小时前 · 0\.6\.0\s*打开\s*解绑/);
     await page.getByRole("button", { name: "获取绑定码" }).click();
     await page.getByText("ABCD-2345").waitFor();
-    hub.machines = [...hub.machines, machine(C, "实验室")];
-    await card.getByText("实验室").waitFor();
+    // 别处刚绑好一台，名单里多出来了：这个码没人用过，留着接着等。
+    hub.machines = [...hub.machines, machine(D, "别处绑的")];
+    await ask(page);
+    await card.getByText("别处绑的").waitFor();
+    await page.waitForTimeout(3_500);
+    assert.equal(await page.getByText("ABCD-2345").count(), 1, "码还在");
+    assert.deepEqual(await page.evaluate(() => window.__notes), []);
+    hub.machines = [...hub.machines.filter((one) => one.id !== D), machine(C, "实验室")];
+    hub.code = { state: "bound", machine: machine(C, "实验室") };
+    await waitUntil(async () => (await page.evaluate(() => window.__notes)).length > 0);
     assert.deepEqual(await page.evaluate(() => window.__notes), ["已绑定「实验室」"]);
+    await card.getByText("实验室").waitFor();
     assert.equal(await page.getByText("ABCD-2345").count(), 0, "绑成就收码");
     await page.getByRole("button", { name: "解绑「家里 PC」" }).click();
     const dialog = page.getByRole("dialog");
@@ -216,7 +247,18 @@ try {
     assert.ok(at(page).startsWith(FIXTURE), "绑别的、解别的都留在这一页");
     await page.getByRole("button", { name: "解绑「公司 Mac」" }).click();
     await dialog.getByRole("button", { name: "解绑", exact: true }).click();
-    await page.waitForURL((url) => url.pathname === "/" && !url.search, { timeout: 10_000 });
+    await waitUntil(async () => await card.getByText("公司 Mac").count() === 0);
+    await page.waitForTimeout(1_000);
+    assert.ok(at(page).startsWith(FIXTURE), "解的是正看着的这台也不带走页面");
+    await notice(page).getByText("「公司 Mac」已经从你的账号解绑").waitFor();
+    await notice(page).getByRole("button", { name: "打开「实验室」" }).waitFor();
+
+    hub.code = { state: "waiting" };
+    await page.getByRole("button", { name: "获取绑定码" }).click();
+    await page.getByText("ABCD-2345").waitFor();
+    hub.code = { state: "void" };
+    await waitUntil(async () => await page.getByText("ABCD-2345").count() === 0);
+    assert.equal((await page.evaluate(() => window.__notes)).at(-1), "这个绑定码作废了，要绑再拿一个");
     await context.close();
   }
   {
@@ -224,7 +266,22 @@ try {
     await page.getByText("还没绑定本机").waitFor();
     await page.getByRole("button", { name: "获取绑定码" }).click();
     await page.getByText("ABCD-2345").waitFor();
+    await page.getByLabel("有附件在传").check();
     hub.machines = [machine(A, "公司 Mac")];
+    hub.code = { state: "bound", machine: hub.machines[0] };
+    await page.getByRole("dialog").waitFor();
+    assert.match(await page.getByRole("dialog").innerText(), /打开「公司 Mac」[\s\S]*正在上传的附件/, "自动打开也先问");
+    assert.ok(at(page).startsWith(FIXTURE));
+    await page.getByRole("button", { name: "不留了，直接过去" }).click();
+    await page.waitForURL(`**/?machine=${A}`);
+    await context.close();
+  }
+  {
+    const { hub, page, context } = await open([], { query: "?card" });
+    await page.getByRole("button", { name: "获取绑定码" }).click();
+    await page.getByText("ABCD-2345").waitFor();
+    hub.machines = [machine(A, "公司 Mac")];
+    hub.code = { state: "bound", machine: hub.machines[0] };
     await page.waitForURL(`**/?machine=${A}`, { timeout: 15_000 });
     await context.close();
   }

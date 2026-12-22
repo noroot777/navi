@@ -36,26 +36,20 @@ export function unpackDrafts(raw: string | null, owner: string, version: () => n
   }
 }
 
-const store = (): Storage | null => {
-  try {
-    return hubMachine && typeof window !== "undefined" ? window.sessionStorage : null;
-  } catch {
-    return null;
-  }
-};
+/** 直接开在本机上时不存。浏览器不让网站存东西时，读 `sessionStorage` 这一下就会抛错。 */
+const store = (): Storage | null => (hubMachine && typeof window !== "undefined" ? window.sessionStorage : null);
 
-/** 存下来；放不下就先舍掉截图。回舍掉了什么：没舍是 null，「圈画的截图」，或者整份都没存下。 */
+/** 存下来；放不下就先舍掉截图。回舍掉了什么：没舍（或者没有要存的）是 null，「圈画的截图」，或者整份都没存下。 */
 export function keepDrafts(owner: string, drafts: Record<string, Draft>): "screenshots" | "all" | null {
-  const target = store();
-  if (!target) return null;
+  if (!hubMachine) return null;
   forgetKeptDrafts();
   for (const screenshots of [true, false]) {
     const packed = packDrafts(owner, drafts, { screenshots });
     try {
-      if (packed) target.setItem(KEY, packed);
+      if (packed) window.sessionStorage.setItem(KEY, packed);
       return screenshots ? null : "screenshots";
     } catch {
-      // 放不下：去掉截图再试一次
+      // 放不下，或者根本不让存：去掉截图再试一次
     }
   }
   return "all";
