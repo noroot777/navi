@@ -3,12 +3,12 @@
 // 放在这里而不是本机连接器里，是因为握手的两半（这里签、tunnel-registry.ts 验）得是同一份协议。重连、
 // 退避、网卡变化、睡眠检测这些「怎么一直连着」的事归本机连接器（hub-local/connector.ts），它在这一层上面绕圈。
 import http from "node:http";
-import https from "node:https";
 import type { Http2Server, Http2Session } from "node:http2";
 import type { Socket } from "node:net";
 import {
   HUB_TUNNEL_HEADERS, HUB_TUNNEL_PATH, HUB_TUNNEL_PROTOCOL, HUB_TUNNEL_WS_PATH, hubTunnelCanonical, type HubTunnelAccount,
 } from "@navi/shared/hub";
+import { hubConnection, HubNetError } from "./outbound.js";
 import { acceptKeyFor, newClientKey, plainDuplex, wsDuplex } from "./ws-frames.js";
 import { newNonce } from "../handoff-identity.js";
 
@@ -35,13 +35,12 @@ export type DialInput = {
 };
 
 /**
- * 拨号失败。`fallback`：多半是中间那一层不放行这种升级（400/404/426/502…），换 WebSocket 试；
- * `refused`：401，身份问题，换通道也没用（绑定已失效，`message` 是 Hub 给的原因原文）。`code`：底层的
- * 系统或 TLS 错误码（`ECONNREFUSED`、`SELF_SIGNED_CERT_IN_CHAIN`…），本机设置页据此把「证书不受信」和
- * 「连不上」分开说。
+ * 拨号失败（Hub 答了，但没升级）。`fallback`：多半是中间那一层不放行这种升级（400/404/426/502…），换 WebSocket 试；
+ * `refused`：401，身份问题，换通道也没用（绑定已失效，`message` 是 Hub 给的原因原文）。连都没连上（证书、代理、
+ * 网络）抛的是 outbound.ts 的 HubNetError，本机设置页据此把「证书不受信」「代理不通」「连不上」分开说。
  */
 export class TunnelDialError extends Error {
-  constructor(message: string, readonly fallback: boolean, readonly refused: boolean, readonly code?: string) {
+  constructor(message: string, readonly fallback: boolean, readonly refused: boolean) {
     super(message);
   }
 }
@@ -66,18 +65,17 @@ export function dialHubTunnel(input: DialInput): Promise<DialedTunnel> {
     [HUB_TUNNEL_HEADERS.webHash]: input.webHash,
     ...(ws ? { "sec-websocket-key": wsKey, "sec-websocket-version": "13" } : {}),
   };
-  const secure = hub.protocol === "https:";
+  const timeoutMs = input.timeoutMs ?? 10_000;
   return new Promise((resolve, reject) => {
-    const req = (secure ? https : http).request({
+    // 连接（直连或经代理 CONNECT、TLS）由 outbound.ts 给，这里只在上面发升级请求。没传 agent：给了 createConnection 时
+    // http 客户端不经 agent，每次一条新连接。
+    const req = http.request({
       host: hub.hostname,
-      port: hub.port || (secure ? 443 : 80),
-      servername: hub.hostname,
-      ca: input.ca,
-      agent: false,
+      createConnection: hubConnection(input.hubUrl, { ca: input.ca, timeoutMs }),
       method: "GET",
       path: ws ? HUB_TUNNEL_WS_PATH : HUB_TUNNEL_PATH,
-      headers,
-      timeout: input.timeoutMs ?? 10_000,
+      headers: { host: hub.host, ...headers },
+      timeout: timeoutMs,
     });
     req.on("upgrade", (res, socket: Socket, head: Buffer) => {
       req.setTimeout(0);
@@ -102,8 +100,8 @@ export function dialHubTunnel(input: DialInput): Promise<DialedTunnel> {
         reject(new TunnelDialError(`HTTP ${res.statusCode} ${text}`, res.statusCode !== 401, res.statusCode === 401));
       });
     });
-    req.on("timeout", () => req.destroy(new Error("连接超时")));
-    req.on("error", (error: NodeJS.ErrnoException) => reject(new TunnelDialError(error.message, false, false, error.code)));
+    req.on("timeout", () => req.destroy(new HubNetError(`${timeoutMs / 1000} 秒没等到 Hub 的答复`, "ETIMEDOUT", null, "hub")));
+    req.on("error", (error: NodeJS.ErrnoException) => reject(error instanceof HubNetError ? error : new HubNetError(error.message, error.code, null, "hub")));
     req.end();
   });
 }

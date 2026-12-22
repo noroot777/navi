@@ -284,6 +284,13 @@ export function hubBindNotice(input: { hubUrl: string; admins: string[] }): stri
  */
 export type HubTunnelState = "off" | "connecting" | "connected" | "refused" | "error";
 
+/**
+ * 连 Hub 失败落在哪一类（第 9 节）：`cert` 证书不受信（含会解密 TLS 的公司代理换了证书）；`proxy` 坏在代理那一跳
+ * （连不上代理、要认证、不放行、判不出该走哪个代理）；`network` 其余（拒绝连接、域名解析不出、超时、被 Hub 拒）。
+ * 设置页的标题照它写，不笼统说「连不上」。
+ */
+export type HubNetFailureKind = "cert" | "proxy" | "network";
+
 /** 本机能收紧的权限（6.4）。「允许经 Hub 访问」是 `HubConnectionView.enabled`，不在这里。 */
 export interface HubLocalPermissions {
   /** 终端与常用命令。打开后经 Hub 能在本机执行任意命令，所以默认关。 */
@@ -306,6 +313,8 @@ export interface HubLocalHealth {
   /** 这条隧道连上的时间（ISO）。没连上是 null。 */
   since: string | null;
   lastError: string | null;
+  /** `lastError` 落在哪一类，没出错是 null。 */
+  errorKind: HubNetFailureKind | null;
   /** Hub 上有没有本机此刻这份前端。Hub 还没说过、或者本机刚换了前端 Hub 还没核对是 null。 */
   webOnHub: boolean | null;
 }
@@ -328,6 +337,7 @@ export interface HubConnectionView {
     transport: "upgrade" | "ws" | null;
     since: string | null;
     lastError: string | null;
+    errorKind: HubNetFailureKind | null;
     /** 正在连的是第几次（连上后归零）、下一次重试在什么时候（ISO）。 */
     attempt: number;
     nextRetryAt: string | null;

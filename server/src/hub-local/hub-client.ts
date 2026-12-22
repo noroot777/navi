@@ -1,14 +1,17 @@
 // 本机主动问 Hub 的那几句（docs/hub.md 5.5、6.1）：绑定前预览、绑定、本机这头发起的解绑、把这份前端传上去。
 //
 // 都走 Hub 的公网地址，不走隧道：隧道上只有 Hub 能发请求（本机是 HTTP/2 服务端）。上传认的是管理员的个人密钥，
-// 不是机器签名 —— 被人控制的本机不该能往 Hub 塞代码（5.5「为什么这样定」）。
+// 不是机器签名 —— 被人控制的本机不该能往 Hub 塞代码（5.5「为什么这样定」）。连接（代理、系统证书、报错的分类）和拨隧道
+// 是同一份（hub/outbound.ts）：绑定时连得上、隧道却连不上（或反过来）的那种半通不会出现。
 import { randomBytes } from "node:crypto";
+import http from "node:http";
 import { hostname } from "node:os";
 import {
   hubBindCanonical, hubUnbindCanonical,
   type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult, type HubWebImportResult,
 } from "@navi/shared/hub";
 import { localIdentity, newNonce, signWithLocalKey } from "../handoff-identity.js";
+import { describeHubNetError, hubConnection, HubNetError } from "../hub/outbound.js";
 
 const TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -26,29 +29,69 @@ export class HubCallError extends Error {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-async function call<T>(url: string, init: RequestInit & { timeoutMs?: number }, accept: (body: Record<string, unknown>) => boolean): Promise<T> {
-  let response: Response;
-  let text: string;
+type CallInit = { method: string; headers: Record<string, string>; body: string | Uint8Array; timeoutMs?: number };
+
+/** 发一次请求、收完正文。连不上回 HubNetError；答复头到了、正文半路断了回 `{ status, partial }`。 */
+function send(url: string, init: CallInit): Promise<{ status: number; text: string } | { status: number; partial: Error }> {
+  const target = new URL(url);
+  const timeoutMs = init.timeoutMs ?? TIMEOUT_MS;
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: target.hostname,
+      createConnection: hubConnection(url, { timeoutMs }),
+      method: init.method,
+      path: `${target.pathname}${target.search}`,
+      headers: { host: target.host, "content-length": String(Buffer.byteLength(init.body)), ...init.headers },
+    });
+    const deadline = setTimeout(() => req.destroy(new HubNetError(`${timeoutMs / 1000} 秒没等到 Hub 的答复`, "ETIMEDOUT", null, "hub")), timeoutMs);
+    let answered = false;
+    req.on("response", (res) => {
+      answered = true;
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => {
+        clearTimeout(deadline);
+        resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") });
+      });
+      res.on("error", (error) => {
+        clearTimeout(deadline);
+        resolve({ status: res.statusCode ?? 0, partial: error });
+      });
+      res.on("aborted", () => {
+        clearTimeout(deadline);
+        resolve({ status: res.statusCode ?? 0, partial: new Error("答复被中途掐断") });
+      });
+    });
+    req.on("error", (error) => {
+      clearTimeout(deadline);
+      if (answered) return;
+      reject(error);
+    });
+    req.end(init.body);
+  });
+}
+
+async function call<T>(url: string, init: CallInit, accept: (body: Record<string, unknown>) => boolean): Promise<T> {
+  let reply: Awaited<ReturnType<typeof send>>;
   try {
-    response = await fetch(url, { ...init, signal: AbortSignal.timeout(init.timeoutMs ?? TIMEOUT_MS) });
+    reply = await send(url, init);
   } catch (error) {
-    const cause = (error as { cause?: NodeJS.ErrnoException }).cause;
-    throw new HubCallError(`连不上 Hub（${cause?.code ?? (error as Error).name}）：${cause?.message ?? (error as Error).message}`, 0);
+    throw new HubCallError(describeHubNetError(error), 0);
   }
-  try {
-    text = await response.text();
-  } catch (error) {
+  const ok = reply.status >= 200 && reply.status < 300;
+  if ("partial" in reply) {
     // 答复头到了、正文半路断了（或超时）：Hub 那边可能已经办成，按「不知道」算。
-    throw new HubCallError(`Hub 的答复没收完（${(error as Error).name}）：${(error as Error).message}`, response.ok ? 0 : response.status);
+    throw new HubCallError(`Hub 的答复没收完：${reply.partial.message}`, ok ? 0 : reply.status);
   }
+  const { status, text } = reply;
   let body: unknown = null;
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
-  if (!response.ok) {
+  if (!ok) {
     const reason = isObject(body) && typeof body.error === "string" ? body.error : text.slice(0, 300);
-    throw new HubCallError(reason || `Hub 回了 ${response.status}`, response.status);
+    throw new HubCallError(reason || `Hub 回了 ${status}`, status);
   }
   // 2xx 但形状不对（中间一层代理回了 HTML、正文是空的）：同样不知道 Hub 办没办成。
-  if (!isObject(body) || !accept(body)) throw new HubCallError(`Hub 的答复读不懂（HTTP ${response.status}）：${text.slice(0, 200)}`, 0);
+  if (!isObject(body) || !accept(body)) throw new HubCallError(`Hub 的答复读不懂（HTTP ${status}）：${text.slice(0, 200)}`, 0);
   return body as T;
 }
 
@@ -101,7 +144,7 @@ export function uploadWebBundle(hubUrl: string, adminKey: string, bundle: Buffer
   return call<HubWebImportResult>(`${hubUrl}/api/hub/web-builds`, {
     method: "POST",
     headers: { authorization: `Bearer ${adminKey}`, "content-type": "application/gzip" },
-    body: new Uint8Array(bundle),
+    body: bundle,
     timeoutMs: UPLOAD_TIMEOUT_MS,
   }, (body) => isObject(body.build) && typeof body.build.webHash === "string");
 }
