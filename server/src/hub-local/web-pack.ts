@@ -1,4 +1,4 @@
-// 本机这份前端打成产物包（docs/hub.md 5.5）：「把这份前端传到 Hub」和「导出前端包」用的是同一份，形状和官方包
+// 本机这份前端打成产物包（docs/hub.md 5.5）：「上传界面」和「导出界面」用的是同一份，形状和官方包
 // 一样，只是没有 `manifest.sig`。打包按构建身份逐个核 sha256（hub/web-bundle.ts packWebBundle）：构建到一半打出来
 // 的包对不上身份，当场报错，不交出一份说错的。
 import { readFileSync } from "node:fs";

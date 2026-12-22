@@ -1,7 +1,7 @@
 // 前端产物包（docs/hub.md 5.2）：`navi-web-<版本>.tar.gz` = `manifest.json` + 可选的 `manifest.sig` + `files/…`。
 //
 // `manifest.json` 就是构建时写的 `web/build-manifest.json`（版本、提交号、逐文件 sha256、整体 webHash）。
-// 打包的三处共用这一份：发布流水线打官方包、本机设置里「把这份前端传到 Hub」和「导出前端包」（5.5）、
+// 打包的三处共用这一份：发布流水线打官方包、本机设置里「上传界面」和「导出界面」（5.5）、
 // 回归测试做夹具。Hub 导入时用 verifyWebBundle 逐项核对，全部通过才交给产物仓库发布。
 import { verify, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";

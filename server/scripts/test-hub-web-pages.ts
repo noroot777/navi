@@ -264,9 +264,9 @@ try {
     });
     assert.match(failed.text, /从发布地址下载失败：.*HTTP 404/);
     assert.ok(failed.text.includes("<code>navi hub import-web navi-web-0.4.2.tar.gz</code>"), "给出离线导入的命令");
-    assert.match(failed.text, /你可以把官方的前端包下载下来/, "管理员看到的是「你可以」");
+    assert.match(failed.text, /你可以把官方的界面包下载下来/, "管理员看到的是「你可以」");
     const memberView = await http(port, "GET", "/", { headers: member });
-    assert.match(memberView.text, /请管理员（张三）把官方的前端包传到服务器上导入/, "成员看到的是「请管理员」");
+    assert.match(memberView.text, /请管理员（张三）把官方的界面包传到服务器上导入/, "成员看到的是「请管理员」");
 
     const mirror = await releaseServer({ "0.4.2": v042.signed });
     servers.push(mirror);
@@ -285,7 +285,7 @@ try {
     assert.equal(page.status, 503);
     assert.match(page.text, /你的 Navi 是自己构建的版本/);
     assert.match(page.text, /和官方 0\.4\.1 版的页面内容不一样/, "说清是同版本号不同内容");
-    assert.match(page.text, /把这份前端传到 Hub/, "管理员被告知怎么自己传");
+    assert.match(page.text, /设置 → Hub →「上传界面」/, "管理员被告知怎么自己传");
     assert.equal(release.hits.filter((hit) => hit.includes("0.4.1")).length, 1, "官方 0.4.1 已经有了，不再去下载");
 
     const imported = navi(data, ["hub", "import-web", "--allow-unsigned", writeBundle("custom", custom.unsigned)]);

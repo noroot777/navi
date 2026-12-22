@@ -452,7 +452,7 @@ export interface HubConnectionView {
     version: string | null;
     webHash: string | null;
     webOnHub: boolean | null;
-    /** 「导出前端包」存成的文件名，和管理员要跑的那条导入命令。没有构建身份时是 null。 */
+    /** 「导出界面」存成的文件名，和管理员要跑的那条导入命令。没有构建身份时是 null。 */
     exportName: string | null;
     importCommand: string | null;
   };

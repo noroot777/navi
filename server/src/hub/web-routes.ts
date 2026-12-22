@@ -1,7 +1,7 @@
 // Hub 的产物仓库和 Hub 设置的接口（docs/hub.md 5.2、5.3、5.5）。
 //
 //  · `GET /api/hub/web-builds`：产物列表，带来源（管理员）。
-//  · `POST /api/hub/web-builds`：本机设置里「把这份前端传到 Hub」。**只认 `Authorization: Bearer <管理员个人
+//  · `POST /api/hub/web-builds`：本机设置里「上传界面」。**只认 `Authorization: Bearer <管理员个人
 //    密钥>`**：不认 cookie 会话（那是浏览器会自动带的身份），不认隧道或机器签名（被人控制的本机不该能往
 //    Hub 塞代码，5.5「为什么这样定」）。密钥在读包体之前就核对，不过就不收包体、不落盘。效果等同
 //    `navi hub import-web --allow-unsigned`：走同一段导入代码，同样逐项核对、原子发布，只是没有签名这一项。
@@ -17,7 +17,7 @@ import { WebStoreError, type WebStore } from "./web-store.js";
 /** 上传包的上限，与 nginx 模板的 `client_max_body_size 64m` 一致。 */
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 
-const ADMIN_ONLY = "只有 Hub 管理员能导入自己构建的前端";
+const ADMIN_ONLY = "只有 Hub 管理员能导入自己构建的界面";
 
 async function readCapped(request: Request): Promise<Buffer | null> {
   if (Number(request.headers.get("content-length") ?? 0) > MAX_UPLOAD_BYTES) return null;

@@ -155,19 +155,19 @@ async function missingPage(deps: HubSpaDeps, entry: { version: string; webHash: 
       title: `这台 Hub 还没有 ${entry.version} 的页面`,
       body: `<p>从发布地址下载失败：${escapeHtml(official.error)}。` +
         (admin
-          ? `你可以把官方的前端包下载下来传到服务器上，再执行：<code>${command}</code>`
-          : `请管理员（${adminNames}）把官方的前端包传到服务器上导入：<code>${command}</code>`) + `</p>${others}`,
+          ? `你可以把官方的界面包下载下来传到服务器上，再执行：<code>${command}</code>`
+          : `请管理员（${adminNames}）把官方的界面包传到服务器上导入：<code>${command}</code>`) + `</p>${others}`,
       refreshSeconds: 60,
     });
   }
   const why = official?.state === "mismatch" ? `它和官方 ${version} 版的页面内容不一样（多半是自己构建、沿用了官方版本号）。` : "";
   return messagePage({
     title: `${navi} 是自己构建的版本`,
-    body: `<p>版本 ${version}，页面指纹 ${short}。${why}Hub 只发它自己保存的页面代码，不从你的电脑取。` +
+    body: `<p>版本 ${version}，界面编号 ${short}。${why}为了安全，Hub 只用自己保存的界面，不从你的电脑取，所以这一版要先传上去。` +
       (admin
-        ? "在你电脑上的 Navi 里点 设置 → Hub →「把这份前端传到 Hub」，传完这一页自己会刷新。也可以导出前端包传到服务器上，执行：" +
+        ? "在你电脑上的 Navi 里点 设置 → Hub →「上传界面」，传完这一页自己会刷新。也可以在服务器上导入界面包：" +
           "<code>navi hub import-web --allow-unsigned &lt;文件&gt;</code>"
-        : `请管理员（${adminNames}）导入这份前端：在你电脑上的 Navi 里点 设置 → Hub →「导出前端包」交给他。`) + `</p>${others}`,
+        : `请管理员（${adminNames}）导入这一版界面：在你电脑上的 Navi 里点 设置 → Hub →「导出界面」，把文件交给管理员。`) + `</p>${others}`,
     refreshSeconds: 10,
   });
 }

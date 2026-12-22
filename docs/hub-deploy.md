@@ -155,7 +155,7 @@ curl -s http://127.0.0.1:4317/api/health               # 版本应当是 0.4.1
   ```
 
   或者换一个能连上的镜像：`sudo -u navi /opt/navi/bin/navi hub set web-download-base <地址>`。也可以预先拉：`navi hub fetch-web 0.4.1`。
-- 管理员自己构建的开发版，在他电脑上的 Navi 里点 设置 → Hub →「把这份前端传到 Hub」。
+- 管理员自己构建的开发版，在他电脑上的 Navi 里点 设置 → Hub →「上传界面」。
 - `navi hub list-web` 列出 Hub 上已有的前端和来源。
 
 ## 8. 回滚

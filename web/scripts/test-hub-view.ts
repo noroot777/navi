@@ -123,10 +123,11 @@ const view = (patch: { enabled?: boolean; tunnel?: Partial<HubConnectionView["tu
 }) as Pick<HubConnectionView, "enabled" | "tunnel" | "web">;
 
 let summary = tunnelSummary(view({}), now);
-assert.deepEqual([summary.tone, summary.text, summary.detail], ["green", "已连接", ["经 Upgrade 通道 · 已连 3 分钟"]]);
+assert.deepEqual([summary.tone, summary.text, summary.detail], ["green", "已连接", ["已连 3 分钟"]]);
 summary = tunnelSummary(view({ web: { webOnHub: false } }), now);
-assert.equal(summary.text, `已连接 · Hub 上还没有这份前端（dev+abc1234 · ${"f".repeat(12)}）`);
-assert.equal(summary.tone, "amber");
+assert.deepEqual([summary.tone, summary.text, summary.detail], ["amber", "已连接，但网页还打不开", [`Hub 上还缺这一版界面：dev+abc1234 · ${"f".repeat(12)}`, "已连 3 分钟"]]);
+summary = tunnelSummary(view({ web: { version: "0.6.0", webOnHub: false } }), now);
+assert.deepEqual([summary.tone, summary.text, summary.detail[0]], ["green", "已连接", "第一次从 Hub 打开网页时，Hub 会自动下载这一版界面"], "官方版本 Hub 自己下载，不叫人去传");
 assert.equal(tunnelSummary(view({ web: { webOnHub: null } }), now).text, "已连接", "Hub 还没说过：不猜");
 summary = tunnelSummary(view({ tunnel: { state: "connecting", attempt: 3, nextRetryAt: "2026-12-22T10:00:04.200Z", lastError: "域名解析不出来" } }), now);
 assert.deepEqual([summary.text, summary.detail], ["正在连接（第 3 次，5 秒后重试）", ["域名解析不出来"]]);
@@ -145,7 +146,7 @@ assert.deepEqual([summary.tone, summary.text], ["red", "证书不受信（正在
 summary = tunnelSummary(view({ enabled: false, tunnel: { state: "off" } }), now);
 assert.deepEqual([summary.text, summary.detail], ["已断开", []], "关掉了：开关那一行已经说了，这里不再重复");
 summary = tunnelSummary(view({ tunnel: { transport: "ws", since: "2026-12-20T09:00:00Z" } }), now);
-assert.equal(summary.detail[0], "经 WebSocket · 已连 2 天");
+assert.equal(summary.detail[0], "已连 2 天 · 走备用通道（WebSocket）");
 assert.equal(spanLabel("2026-12-22T09:59:50Z", now), "不到 1 分钟");
 assert.equal(spanLabel("2026-12-22T07:00:00Z", now), "3 小时");
 assert.equal(spanLabel(null, now), null);
