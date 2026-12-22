@@ -281,7 +281,11 @@ function systemNotice(settings: SystemProxySettings): string | null {
     const effective = settings.http || settings.https
       ? `已按系统手动代理转发（HTTP ${redactProxy(settings.http, !!settings.credentials?.http)}，HTTPS ${redactProxy(settings.https, !!settings.credentials?.https)}）`
       : "当前直连";
-    notices.push(`系统代理里的${settings.unsupported.join("、")}Navi 不支持、未生效，${effective}；需要时可设置 HTTPS_PROXY 指定代理`);
+    // 只有转发模型请求认不了 PAC / 自动检测；连 Hub 时交给系统算（proxyRouteFor），一句「未生效」会把后者也说进去。
+    const what = `系统代理里的${settings.unsupported.join("、")}`;
+    notices.push(settings.autoConfig
+      ? `${what}只在连 Hub 时照它走，转发模型请求时不支持、未生效，${effective}；需要时可设置 HTTPS_PROXY 指定代理`
+      : `${what}Navi 不支持、未生效，${effective}；需要时可设置 HTTPS_PROXY 指定代理`);
   }
   return notices.length ? notices.join("；") : null;
 }

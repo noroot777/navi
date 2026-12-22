@@ -9,15 +9,18 @@
 //   · 拨号那一层逐种失败各说各的：代理要认证（407）、代理不放行（403）、连不上代理、证书不受信、系统开着 PAC 却问不出
 //     该走哪个代理（不直连）；给了 CA 时 CONNECT + TLS 拿得到连接；
 //   · 系统（PAC）给的那条路没连上：下一次拨号重新问系统，不接着用缓存；连得上的答案才留着用；
-//   · 系统证书库进了信任列表。
+//   · 系统证书库进了信任列表，而且跟着变：没过校验之后装上的 CA 下一次连接就认，撤掉的 CA 过了五分钟不再认；
+//   · Hub 的地址是 IP（v4、v6）时经代理一样连得上，证书上没写这个 IP 就不认；
+//   · 时限从问系统该走哪个代理算起；代理地址写坏了归到代理那一跳；PAC 的提示不把连 Hub 说成也不支持。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import tls from "node:tls";
 import { join } from "node:path";
-import { describeHubNetError, hubNetFailure, hubTrustedCa, openHubSocket } from "../src/hub/outbound.js";
-import { setAutoProxyAskerForTests } from "../src/proxy-route.js";
+import { describeHubNetError, hubNetFailure, openHubSocket } from "../src/hub/outbound.js";
+import { hubTrustedCa, readSystemCa, setSystemCaReaderForTests } from "../src/hub/trusted-ca.js";
+import { relayProxyPlan, setAutoProxyAskerForTests } from "../src/proxy-route.js";
 import { setSystemProxyReaderForTests } from "../src/system-proxy.js";
 import { bearer, cleanup, freePort, http, scratch } from "./hub-test-kit.js";
 import { startHub } from "./hub-test-kit.js";
@@ -36,12 +39,15 @@ async function check(name: string, fn: () => Promise<void>): Promise<void> {
 
 // ── 测试 CA 和 hub.test 的证书（openssl 现签，只活这一次）──────────────────────────────────────────
 const pki = join(scratch, "pki");
-execFileSync("mkdir", ["-p", pki]);
-const ssl = (...args: string[]) => execFileSync("openssl", args, { cwd: pki, stdio: "pipe" });
+mkdirSync(pki, { recursive: true });
+// Windows 不自带 openssl，用 Git for Windows 里的那份
+const gitOpenssl = join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "openssl.exe");
+const openssl = process.platform === "win32" && existsSync(gitOpenssl) ? gitOpenssl : "openssl";
+const ssl = (...args: string[]) => execFileSync(openssl, args, { cwd: pki, stdio: "pipe" });
 ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=Navi Test MITM CA",
   "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign");
 ssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "leaf.key", "-out", "leaf.csr", "-subj", "/CN=hub.test");
-writeFileSync(join(pki, "leaf.ext"), "subjectAltName=DNS:hub.test\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n");
+writeFileSync(join(pki, "leaf.ext"), "subjectAltName=DNS:hub.test,IP:192.0.2.12,IP:2001:db8::12\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n");
 ssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "leaf.pem", "-days", "2", "-extfile", "leaf.ext");
 const caFile = join(pki, "ca.pem");
 const ca = readFileSync(caFile, "utf8");
@@ -102,9 +108,10 @@ const local = async (label: string, env: Record<string, string>) => {
 
 try {
   await check("系统证书库进了信任列表（同 --use-system-ca），Node 自带的根证书也在", async () => {
-    const trusted = new Set(hubTrustedCa());
+    const trusted = new Set(await hubTrustedCa());
     for (const cert of tls.getCACertificates("system")) assert.ok(trusted.has(cert), "系统证书库里的根证书没进信任列表");
     assert.ok(tls.rootCertificates.every((cert) => trusted.has(cert)), "Node 自带的根证书丢了");
+    assert.deepEqual(new Set(await readSystemCa()), new Set(tls.getCACertificates("system")), "另起进程读出来的和本进程读的是同一份");
   });
 
   let corp: LocalNavi;
@@ -169,6 +176,88 @@ try {
     const error = await openHubSocket("https://hub.test", { timeoutMs: 5_000 }).then(() => null, (e: unknown) => e);
     assert.equal(hubNetFailure(error), "cert");
     assert.match(describeHubNetError(error), /^证书不受信（[A-Z_]+）（经代理 .*）：多半是代理解密了 HTTPS、换上了它自己的证书：把它的根证书装进系统证书库/);
+  });
+
+  const dial = (url: string, options: { ca?: string; timeoutMs?: number } = {}) => openHubSocket(url, { timeoutMs: 5_000, ...options })
+    .then((socket) => { socket.destroy(); return null; }, (e: unknown) => e);
+
+  await check("Hub 的地址是 IP（v4、v6）：经代理照样连得上；证书上没写这个 IP 的不认，也不劝人装根证书", async () => {
+    useProxy(proxyWithAuth);
+    const before = proxy.connects.length;
+    assert.equal(await dial("https://192.0.2.12", { ca }), null);
+    assert.equal(await dial("https://[2001:db8::12]", { ca }), null);
+    assert.deepEqual(proxy.connects.slice(before), ["192.0.2.12:443", "[2001:db8::12]:443"]);
+    for (const other of ["https://192.0.2.13", "https://[2001:db8::13]", "https://other.test"]) {
+      const error = await dial(other, { ca });
+      assert.equal(hubNetFailure(error), "cert", other);
+      assert.match(describeHubNetError(error), /^证书不受信（ERR_TLS_CERT_ALTNAME_INVALID）.*不是发给 Hub 这个地址的/);
+      assert.ok(!describeHubNetError(error).includes("根证书"), "名字对不上，装根证书没用");
+    }
+  });
+
+  await check("系统证书库变了跟着变：没过校验之后装上的 CA 下一次就认；认过的五分钟内不重读；撤掉的到时不再认；读不出来沿用上一份", async () => {
+    useProxy(proxyWithAuth);
+    let installed: string[] | null = [];
+    let reads = 0;
+    setSystemCaReaderForTests(async () => {
+      reads++;
+      if (!installed) throw new Error("测试：读不出来");
+      return installed;
+    });
+    const realNow = Date.now;
+    const later = (minutes: number) => { Date.now = () => realNow() + minutes * 60_000; };
+    try {
+      assert.equal(hubNetFailure(await dial("https://hub.test")), "cert");
+      installed = [ca];
+      assert.equal(await dial("https://hub.test"), null, "装上之后的下一次就该连得上");
+      assert.equal(await dial("https://hub.test"), null);
+      assert.equal(reads, 2, "连得上之后用缓存");
+      installed = null;
+      later(6);
+      assert.equal(await dial("https://hub.test"), null, "读不出来沿用上一份");
+      installed = [];
+      later(12);
+      assert.equal(hubNetFailure(await dial("https://hub.test")), "cert", "撤掉的 CA 过了五分钟不再认");
+      assert.equal(reads, 4);
+    } finally {
+      Date.now = realNow;
+      setSystemCaReaderForTests();
+    }
+  });
+
+  await check("代理地址写坏了：归到代理那一跳，说清该怎么写，不带出凭据", async () => {
+    useProxy("http://corp:s3cret@bad host:8080");
+    const error = await dial("https://hub.test", { ca });
+    assert.equal(hubNetFailure(error), "proxy");
+    assert.match(describeHubNetError(error), /代理地址/);
+    assert.ok(!describeHubNetError(error).includes("s3cret"));
+  });
+
+  await check("时限从问系统该走哪个代理算起；到点没问完的那一次接着问，答案给下一次拨号用", async () => {
+    useProxy(null);
+    const open = await startProxy(hub.port, null);
+    let asked = 0;
+    setSystemProxyReaderForTests(async () => ({ platform: "测试", http: null, https: null, bypass: [], unsupported: ["PAC 自动配置（http://wpad.corp/proxy.pac）"], autoConfig: true }));
+    setAutoProxyAskerForTests(async () => {
+      asked++;
+      await new Promise((wake) => setTimeout(wake, 1_500));
+      return `http://127.0.0.1:${open.port}`;
+    });
+    try {
+      const at = Date.now();
+      const error = await dial("https://hub.test", { ca, timeoutMs: 300 });
+      assert.ok(Date.now() - at < 1_200, `300 毫秒的时限，等了 ${Date.now() - at} 毫秒`);
+      assert.equal(hubNetFailure(error), "proxy");
+      assert.match(describeHubNetError(error), /没问出系统该走哪个代理/);
+      assert.equal(await dial("https://hub.test", { ca }), null);
+      assert.equal(asked, 1);
+      const { notice } = await relayProxyPlan();
+      assert.match(notice ?? "", /只在连 Hub 时照它走，转发模型请求时不支持、未生效/);
+    } finally {
+      setAutoProxyAskerForTests();
+      setSystemProxyReaderForTests();
+      open.close();
+    }
   });
 
   await check("系统开着 PAC / 自动检测、却问不出这个地址该走哪：不直连，归到代理那一跳", async () => {

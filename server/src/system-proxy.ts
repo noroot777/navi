@@ -5,7 +5,7 @@
 // - Windows：WinINET 的 `Internet Settings`（系统设置「代理」页）；WinHTTP 那份是给服务用的，不是用户眼里的系统代理
 // - Linux：KDE 读 kioslaverc，其它桌面读 GNOME gsettings；都没有就是没配
 // PAC、自动发现（WPAD）、只有 SOCKS 这几种 navi 不解析，记进 unsupported 由调用方明说「未生效」，
-// 而不是装作走了系统代理。
+// 而不是装作走了系统代理（Windows 上连 Hub 时例外：逐个地址问系统，见 windowsProxyForUrl）。
 //
 // 读一次要起子进程，所以结果缓存 SYSTEM_PROXY_TTL_MS：过期后的请求先用旧值、后台刷新（不让任何一次
 // 转发等子进程），只有进程里的第一次读取要等。

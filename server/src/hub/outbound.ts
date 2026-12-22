@@ -4,34 +4,19 @@
 //  · 代理：和 LLM 转发同一套判据（proxy-route.ts）——环境变量优先，其次系统代理。系统那份由 server 自己现读（带缓存），
 //    每次拨号前现问，所以换了网、开关了代理都跟着变；Windows 上开着 PAC / 自动检测的，交给系统算这一个地址
 //    （proxyRouteFor）。走代理一律用 HTTP CONNECT：隧道的 Upgrade 和 TLS 都在 CONNECT 里面，代理看不到，也不用懂。
-//  · 证书：Node 自带的根证书 + 系统证书库（`tls.getCACertificates("system")`，效果同 `--use-system-ca`，但只作用于
-//    Hub 这几条连接）。会解密 TLS 的公司代理把自己的根证书装进了系统证书库，这样就认。
+//  · 证书：Node 自带的根证书 + 系统证书库（trusted-ca.ts）。会解密 TLS 的公司代理把自己的根证书装进了系统证书库，这样就认。
 //  · 报错：证书不受信、代理那一跳的问题、连不上 Hub 分开说（`hubNetFailure`），设置页的标题照它写。
+import { X509Certificate } from "node:crypto";
 import net, { type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import type { HubNetFailureKind } from "@navi/shared/hub";
-import { describeRoute, forgetAutoRoute, proxyRouteFor, redactProxy, type ProxyRoute } from "../proxy-route.js";
-
-const SYSTEM_CA_TTL_MS = 5 * 60_000;
-let trusted: { at: number; ca: string[] } | null = null;
-
-/** 认哪些根证书：Node 自带的（含 NODE_EXTRA_CA_CERTS）加系统证书库。系统证书库会变（公司下发了新根证书），五分钟重读一次。 */
-export function hubTrustedCa(): string[] {
-  if (trusted && Date.now() - trusted.at < SYSTEM_CA_TTL_MS) return trusted.ca;
-  let system: string[] = [];
-  try {
-    system = tls.getCACertificates("system");
-  } catch (error) {
-    console.warn(`[navi] Hub 连接：读系统证书库失败，只认 Node 自带的根证书：${(error as Error).message}`);
-  }
-  trusted = { at: Date.now(), ca: [...new Set([...tls.getCACertificates("default"), ...system])] };
-  return trusted.ca;
-}
+import { forgetAutoRoute, proxyRouteFor, redactProxy } from "../proxy-route.js";
+import { forgetTrustedCa, hubTrustedCa } from "./trusted-ca.js";
 
 /**
  * 连 Hub 失败。`code`：底层的系统或 TLS 错误码（`ECONNREFUSED`、`SELF_SIGNED_CERT_IN_CHAIN`…），代理那一跳自己的
- * 失败是 `PROXY_AUTH`（407）、`PROXY_REFUSED`（别的非 2xx）、`PROXY_BLOCKED`（判不出该走哪个代理，不直连）。
+ * 失败是 `PROXY_AUTH`（407）、`PROXY_REFUSED`（别的非 2xx）、`PROXY_BLOCKED`（判不出该走哪个代理、代理地址写坏了，不直连）。
  * `proxy`：经的哪个代理（不含凭据），直连是 null；`stage`：坏在代理那一跳还是 Hub 那一跳。
  */
 export class HubNetError extends Error {
@@ -40,13 +25,13 @@ export class HubNetError extends Error {
   }
 }
 
-export type HubRoute = { proxy: string | null; authorization?: string; describe: string };
+export type HubRoute = { proxy: string | null; authorization?: string };
 
 /** 这一次连 Hub 走哪条路。判不出（系统代理读不到、PAC 问不出来）就抛 PROXY_BLOCKED，不拿直连顶上。 */
 export async function hubRoute(hubUrl: string): Promise<HubRoute> {
-  const { plan, route } = await proxyRouteFor(hubUrl);
+  const { route } = await proxyRouteFor(hubUrl);
   if (route.blocked) throw new HubNetError(route.reason ?? "判不出该走哪个代理", "PROXY_BLOCKED", null, "proxy");
-  return { proxy: route.proxy, ...(route.authorization ? { authorization: route.authorization } : {}), describe: describeRoute(plan, route as ProxyRoute) };
+  return { proxy: route.proxy, ...(route.authorization ? { authorization: route.authorization } : {}) };
 }
 
 const isCertCode = (code: string | undefined) => !!code && (CERT_CODES.has(code) || /^ERR_TLS_CERT|CERT_/.test(code));
@@ -56,28 +41,57 @@ const CERT_CODES = new Set([
 ]);
 
 /**
- * 拿一条到 Hub 的连接：直连，或者先向代理 CONNECT 再在里面接着走。`https:` 的 Hub 回已握好 TLS 的 socket（证书按
- * hubTrustedCa 核，`ca` 给了就只认它，测试和内网用）。超过 `timeoutMs` 没拿到就失败。
+ * 地址是 IP 的，证书上有没有写它。不用 Node 自己的 `tls.checkServerIdentity`：26.4 里它先过一遍 domainToASCII，IPv6 地址
+ * 变成空串、落到域名那一支，写对了的证书也不认。这里问 OpenSSL（同一张已经验过签发链的证书）。
  */
-export async function openHubSocket(hubUrl: string, options: { ca?: string | Buffer; timeoutMs: number }): Promise<Socket> {
+function checkIpIdentity(host: string, cert: tls.PeerCertificate): Error | undefined {
+  if (new X509Certificate(cert.raw).checkIP(host)) return undefined;
+  return Object.assign(new Error(`证书上没有写 ${host}（写着的：${cert.subjectaltname ?? "无"}）`), { code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+}
+
+/**
+ * 一条 TLS 连接的参数。`host` 一律给——走代理时连接已经在 `raw` 上，这时它不管往哪连，只管**拿证书跟谁对**：不给的话 Node
+ * 拿 `localhost` 去对，地址是 IP 的（SNI 不能写 IP，没有 servername 顶上）证书再对也过不了。
+ */
+const tlsOptions = (host: string, port: number, ca: string | Buffer | string[], raw?: Socket): tls.ConnectionOptions =>
+  ({ host, port, ca, ...(raw ? { socket: raw } : {}), ...(net.isIP(host) ? { checkServerIdentity: (_name: string, cert: tls.PeerCertificate) => checkIpIdentity(host, cert) } : { servername: host }) });
+
+const bareHost = (url: URL) => url.hostname.replace(/^\[|\]$/g, "");
+
+function proxyUrl(raw: string): URL {
+  try {
+    return new URL(raw);
+  } catch {
+    throw new HubNetError(`代理地址看不懂（${redactProxy(raw)}）：要写成 http://主机:端口`, "PROXY_BLOCKED", null, "proxy");
+  }
+}
+
+/**
+ * 拿一条到 Hub 的连接：直连，或者先向代理 CONNECT 再在里面接着走。`https:` 的 Hub 回已握好 TLS 的 socket（证书按
+ * hubTrustedCa 核，`ca` 给了就只认它，测试和内网用）。从调用起超过 `timeoutMs` 没拿到就失败，问系统该走哪个代理、读系统
+ * 证书库的时间都算在内；到点时没问完的那一次接着问，结果留给下一次用。
+ */
+export function openHubSocket(hubUrl: string, options: { ca?: string | Buffer; timeoutMs: number }): Promise<Socket> {
   const hub = new URL(hubUrl);
   const secure = hub.protocol === "https:";
-  const host = hub.hostname.replace(/^\[|\]$/g, "");
+  const host = bareHost(hub);
   const port = Number(hub.port) || (secure ? 443 : 80);
-  const route = await hubRoute(hubUrl);
-  const shown = route.proxy ? redactProxy(route.proxy, !!route.authorization) : null;
   return new Promise<Socket>((resolve, reject) => {
     let settled = false;
-    let stage: "proxy" | "hub" = route.proxy ? "proxy" : "hub";
+    let route: HubRoute | null = null;
+    let shown: string | null = null;
+    let stage: "proxy" | "hub" = "proxy";
     let current: Socket | null = null;
-    const fail = (message: string, code: string | undefined) => {
+    const refuse = (error: HubNetError) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       current?.destroy();
-      forgetAutoRoute(hubUrl);
-      reject(new HubNetError(message, code, shown, stage));
+      if (route) forgetAutoRoute(hubUrl);
+      if (isCertCode(error.code)) forgetTrustedCa();
+      reject(error);
     };
+    const fail = (message: string, code: string | undefined) => refuse(new HubNetError(message, code, shown, stage));
     const done = (socket: Socket) => {
       if (settled) return;
       settled = true;
@@ -86,15 +100,15 @@ export async function openHubSocket(hubUrl: string, options: { ca?: string | Buf
       socket.on("error", () => {});
       resolve(socket);
     };
-    const timer = setTimeout(() => fail(`${options.timeoutMs / 1000} 秒没连上`, "ETIMEDOUT"), options.timeoutMs);
+    const seconds = options.timeoutMs / 1000;
+    const timer = setTimeout(() => (route ? fail(`${seconds} 秒没连上`, "ETIMEDOUT") : fail(`${seconds} 秒没问出系统该走哪个代理`, "PROXY_BLOCKED")), options.timeoutMs);
     const onError = (error: NodeJS.ErrnoException) => fail(error.message, error.code);
+
     /** Hub 那一跳：`raw` 是已经 CONNECT 好的代理连接，没有就直连。 */
-    const hubLeg = (raw: Socket | null) => {
+    const hubLeg = (ca: string | Buffer | string[], raw?: Socket) => {
       stage = "hub";
       if (raw && !secure) return done(raw);
-      const socket = secure
-        ? tls.connect({ ...(raw ? { socket: raw } : { host, port }), servername: net.isIP(host) ? undefined : host, ca: options.ca ?? hubTrustedCa(), ALPNProtocols: ["http/1.1"] })
-        : net.connect({ host, port });
+      const socket = secure ? tls.connect({ ...tlsOptions(host, port, ca, raw), ALPNProtocols: ["http/1.1"] }) : net.connect({ host, port });
       current = socket;
       socket.once("error", onError);
       socket.once(secure ? "secureConnect" : "connect", () => {
@@ -102,39 +116,54 @@ export async function openHubSocket(hubUrl: string, options: { ca?: string | Buf
         done(socket);
       });
     };
-    if (!route.proxy) return hubLeg(null);
-    const proxy = new URL(route.proxy);
-    const overTls = proxy.protocol === "https:";
-    const proxyHost = proxy.hostname.replace(/^\[|\]$/g, "");
-    const proxyPort = Number(proxy.port) || (overTls ? 443 : 80);
-    const leg = overTls
-      ? tls.connect({ host: proxyHost, port: proxyPort, servername: net.isIP(proxyHost) ? undefined : proxyHost, ca: hubTrustedCa() })
-      : net.connect({ host: proxyHost, port: proxyPort });
-    current = leg;
-    leg.once("error", onError);
-    leg.once(overTls ? "secureConnect" : "connect", () => {
-      const authority = `${net.isIP(host) === 6 ? `[${host}]` : host}:${port}`;
-      leg.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${route.authorization ? `Proxy-Authorization: ${route.authorization}\r\n` : ""}\r\n`);
-    });
-    let head = Buffer.alloc(0);
-    const onData = (chunk: Buffer) => {
-      head = Buffer.concat([head, chunk]);
-      const end = head.indexOf("\r\n\r\n");
-      if (end < 0) {
-        if (head.length > 16 * 1024) fail("代理的答复头太长", "PROXY_REFUSED");
-        return;
-      }
-      leg.off("data", onData);
-      const statusLine = head.subarray(0, head.indexOf("\r\n")).toString("latin1");
-      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(statusLine)?.[1] ?? 0);
-      if (status < 200 || status > 299) return fail(statusLine.slice(0, 200) || "代理的答复看不懂", status === 407 ? "PROXY_AUTH" : "PROXY_REFUSED");
-      const rest = head.subarray(end + 4);
-      if (rest.length) leg.unshift(rest);
-      leg.off("error", onError);
-      if (secure) leg.once("error", onError);
-      hubLeg(leg);
+
+    /** 代理那一跳：连上、CONNECT，放行了就把这条连接交给 hubLeg。 */
+    const proxyLeg = (proxy: URL, authorization: string | undefined, proxyCa: string[], hubCa: string | Buffer | string[]) => {
+      const overTls = proxy.protocol === "https:";
+      const proxyHost = bareHost(proxy);
+      const proxyPort = Number(proxy.port) || (overTls ? 443 : 80);
+      const leg = overTls ? tls.connect(tlsOptions(proxyHost, proxyPort, proxyCa)) : net.connect({ host: proxyHost, port: proxyPort });
+      current = leg;
+      leg.once("error", onError);
+      leg.once(overTls ? "secureConnect" : "connect", () => {
+        const authority = `${net.isIP(host) === 6 ? `[${host}]` : host}:${port}`;
+        leg.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${authorization ? `Proxy-Authorization: ${authorization}\r\n` : ""}\r\n`);
+      });
+      let head = Buffer.alloc(0);
+      const onData = (chunk: Buffer) => {
+        head = Buffer.concat([head, chunk]);
+        const end = head.indexOf("\r\n\r\n");
+        if (end < 0) {
+          if (head.length > 16 * 1024) fail("代理的答复头太长", "PROXY_REFUSED");
+          return;
+        }
+        leg.off("data", onData);
+        const statusLine = head.subarray(0, head.indexOf("\r\n")).toString("latin1");
+        const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(statusLine)?.[1] ?? 0);
+        if (status < 200 || status > 299) return fail(statusLine.slice(0, 200) || "代理的答复看不懂", status === 407 ? "PROXY_AUTH" : "PROXY_REFUSED");
+        const rest = head.subarray(end + 4);
+        if (rest.length) leg.unshift(rest);
+        leg.off("error", onError);
+        if (secure) leg.once("error", onError);
+        hubLeg(hubCa, leg);
+      };
+      leg.on("data", onData);
     };
-    leg.on("data", onData);
+
+    const start = async () => {
+      const found = await hubRoute(hubUrl);
+      if (settled) return;
+      const proxy = found.proxy ? proxyUrl(found.proxy) : null;
+      route = found;
+      shown = found.proxy ? redactProxy(found.proxy, !!found.authorization) : null;
+      if (!proxy) stage = "hub";
+      const system = proxy?.protocol === "https:" || (secure && !options.ca) ? await hubTrustedCa() : [];
+      if (settled) return;
+      const hubCa = options.ca ?? system;
+      if (proxy) proxyLeg(proxy, found.authorization, system, hubCa);
+      else hubLeg(hubCa);
+    };
+    start().catch((error: unknown) => (error instanceof HubNetError ? refuse(error) : fail((error as Error)?.message ?? String(error), (error as NodeJS.ErrnoException)?.code)));
   });
 }
 
@@ -165,9 +194,11 @@ export function describeHubNetError(error: unknown): string {
   const message = (error as Error)?.message ?? String(error);
   const via = failure?.proxy ? `（经代理 ${failure.proxy}）` : "";
   if (isCertCode(code)) {
-    const hint = failure?.proxy
-      ? "多半是代理解密了 HTTPS、换上了它自己的证书：把它的根证书装进系统证书库（Windows：受信任的根证书颁发机构）"
-      : "Hub 的证书没通过校验：换成公认 CA 签的证书，或把签发它的根证书装进系统证书库";
+    const hint = code === "ERR_TLS_CERT_ALTNAME_INVALID" ? "这张证书不是发给 Hub 这个地址的：核对地址，或换一张写着它的证书"
+      : code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID" ? "证书不在有效期内：先核对本机的时钟，时钟没错就要换证书"
+      : failure?.proxy
+      ? "多半是代理解密了 HTTPS、换上了它自己的证书：把它的根证书装进系统证书库（Windows：受信任的根证书颁发机构），装好后不用重启 Navi"
+      : "Hub 的证书没通过校验：换成公认 CA 签的证书，或把签发它的根证书装进系统证书库，装好后不用重启 Navi";
     return `证书不受信（${code}）${via}：${hint}。原文：${message}`;
   }
   if (code === "PROXY_BLOCKED") return message;
