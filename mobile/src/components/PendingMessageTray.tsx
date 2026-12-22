@@ -2,7 +2,9 @@ import { Alert, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { ScheduledMessage } from "@navi/shared";
 import { annotationBatchDisplayText } from "@navi/shared/page-annotation-display";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
+import { StaleConnectionError } from "@/lib/freshness";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { formatInstant } from "@/lib/time";
 
@@ -37,7 +39,9 @@ export function PendingMessageTray({
     try {
       await api.cancelScheduledMessage(message.id);
     } catch (e) {
-      Alert.alert("操作失败", e instanceof Error ? e.message : String(e));
+      // 已经取下来了，只是取下来之前换了电脑：正文照样要回到那一台的输入框里。
+      if (e instanceof StaleConnectionError && e.delivered) return true;
+      alertFailure("操作失败", e);
       onReload();
       return false;
     }

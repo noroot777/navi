@@ -36,9 +36,27 @@ export function claim(channel: StateChannel, ticket: RequestTicket): boolean {
   return true;
 }
 
-/** 换了一个连接：之前发出的票全部作废。 */
+/**
+ * 一串操作要分几步走（先问、再删、再退回列表）时拿一个：之后每一步先问它，换过连接就停下，免得后半截落到另一台上。
+ */
+export function holdConnection(): () => boolean {
+  const at = epoch;
+  return () => at === epoch;
+}
+
+const caches = new Set<Map<unknown, unknown>>();
+
+/** 跟着当前连接走的缓存：换了连接就清空。里面是那台电脑上的东西（装了哪些技能、能跑哪些模型），另一台不一样。 */
+export function connectionCache<K, V>(): Map<K, V> {
+  const cache = new Map<K, V>();
+  caches.add(cache as Map<unknown, unknown>);
+  return cache;
+}
+
+/** 换了一个连接：之前发出的票全部作废，跟着连接走的缓存清空。 */
 export function nextEpoch(): void {
   epoch += 1;
+  for (const cache of caches) cache.clear();
   applied.list = issued;
   applied.hub = issued;
   applied.machines = issued;

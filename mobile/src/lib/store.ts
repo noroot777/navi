@@ -10,7 +10,7 @@ import type { ProjectView, TaskListItem, Group } from "@navi/shared";
 import type { HubOfflineBody } from "@navi/shared/hub";
 import type { MachineState } from "./machineSession";
 
-/** 换连接时清掉的那些；经 Hub 换到另一台电脑时，机器这几样由 machineSession 带着新值进来。 */
+/** 换连接时清掉的那些；经 Hub 换到另一台电脑时，机器那几样和那台自己的列表由 machineSession 带着新值进来。 */
 const CLEARED = {
   online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [],
   machine: null, machines: null, choosing: undefined, singleOnly: false,
@@ -29,7 +29,7 @@ interface State extends MachineState {
 
   setOnline: (b: boolean) => void;
   /** 换了连接：上一台的项目、任务、分组和连接状态一并清掉，不留着冒充新连接的数据。 */
-  resetConnection: (next?: Partial<MachineState>) => void;
+  resetConnection: (next?: Partial<MachineState & Pick<State, "projects" | "projectId" | "tasks" | "groups">>) => void;
   setMachineState: (next: Partial<MachineState>) => void;
   setHubOffline: (body: HubOfflineBody | null) => void;
   setProjects: (p: ProjectView[]) => void;

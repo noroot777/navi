@@ -7,7 +7,11 @@ export const currentMachine = createMachineSession({
   viaHub: () => getConnection() === "hub",
   get: () => useStore.getState(),
   set: (next) => useStore.getState().setMachineState(next),
-  reset: (next) => useStore.getState().resetConnection(next),
+  lists: () => {
+    const { projects, projectId, tasks, groups } = useStore.getState();
+    return { projects, projectId, tasks, groups };
+  },
+  reset: (next, lists) => useStore.getState().resetConnection({ ...next, ...lists }),
   remembered: rememberedMachine,
   remember: rememberMachine,
 });

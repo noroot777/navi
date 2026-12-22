@@ -11,10 +11,13 @@ import {
 } from "@navi/shared";
 import { legacyTeamAndDuet } from "@navi/shared/legacy-modes";
 import { useStore } from "@/lib/store";
+import { alertFailure } from "@/lib/alertFailure";
 import { api, type DetectedAgent } from "@/lib/api";
 import { LAUNCH_MODES, type LaunchMode } from "@/lib/constants";
 import { groupLabel } from "@/lib/util";
+import { holdConnection, StaleConnectionError } from "@/lib/freshness";
 import { useTheme } from "@/lib/theme";
+import { useDraft } from "@/lib/useDraft";
 import { Pill, Button, Input } from "@/components/ui";
 import { ScheduleFields } from "@/components/ScheduleFields";
 import { TeamTaskOptions, type ExecutorSelection } from "@/components/TeamTaskOptions";
@@ -39,11 +42,16 @@ export default function NewTask() {
   const groups = useStore((s) => s.groups);
   const upsertGroup = useStore((s) => s.upsertGroup);
 
-  const [projectId, setProjectId] = useState<string | null>(storeProjectId);
+  // 写了一半的正文连同选的项目一起留着：离开再回来接着写，不会落到别的项目里。
+  const [draft, setDraft] = useDraft<{ body: string; projectId: string | null }>("new-task", "");
+  const body = draft?.body ?? "";
+  const [projectId, setProjectId] = useState<string | null>(
+    draft && projects.some((p) => p.id === draft.projectId) ? draft.projectId : storeProjectId,
+  );
+  const setBody = (next: string) => setDraft(next ? { body: next, projectId } : undefined);
   const [groupId, setGroupId] = useState<string | null>(null);
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
-  const [body, setBody] = useState("");
   const [executorPick, setExecutorPick] = useState<ExecutorSelection>({ agentType: "claude", executorId: null });
   const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState("");
@@ -216,7 +224,7 @@ export default function NewTask() {
         `「${updated.name}」以后的新任务将默认${updated.useWorktreeDefault ? "使用 worktree" : "直接在项目运行"}`,
       );
     } catch (e) {
-      Alert.alert("保存失败", e instanceof Error ? e.message : String(e));
+      alertFailure("保存失败", e);
     } finally {
       setSavingWorktreeDefault(false);
     }
@@ -264,6 +272,7 @@ export default function NewTask() {
     }
     setBusy(true);
     setError(null);
+    const here = holdConnection();
     try {
       const team = {
         lead: leadSelection.agentType,
@@ -301,8 +310,10 @@ export default function NewTask() {
       if (launch === "run") await api.runTask(t.id).catch(() => {});
       else if (launch === "once") await api.setSchedule(t.id, { kind: "once", at: at.toISOString() });
       else if (launch === "cron") await api.setSchedule(t.id, { kind: "cron", cron: cron.trim() });
-      router.replace(`/task/${t.id}`);
+      setDraft(undefined);
+      if (here()) router.replace(`/task/${t.id}`);
     } catch (e) {
+      if (e instanceof StaleConnectionError && e.delivered) setDraft(undefined);
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }
@@ -326,6 +337,7 @@ export default function NewTask() {
                 active={p.id === projectId}
                 onPress={() => {
                   setProjectId(p.id);
+                  setDraft((current) => current && { ...current, projectId: p.id });
                   setGroupId(null); // 换项目后清掉旧分组选择
                   setCreatingGroup(false);
                 }}

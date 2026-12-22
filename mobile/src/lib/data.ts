@@ -24,6 +24,7 @@ import { useStore } from "./store";
 export async function connectTo(next: { baseURL: string; apiKey: string; kind: ConnectionKind }): Promise<void> {
   const saved = switchConnection(next);
   useStore.getState().resetConnection();
+  currentMachine.forget();
   await saved;
 }
 

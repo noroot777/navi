@@ -1,11 +1,14 @@
-import { useEffect, useState, type RefObject } from "react";
-import { Alert, Pressable, Text, TextInput, View } from "react-native";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { MAX_QUESTION_ITEMS, type TaskListItem } from "@navi/shared";
 import { ARCHIVED_QUESTION_HINT, questionAnswerAvailability } from "@navi/shared/questions";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
+import { StaleConnectionError } from "@/lib/freshness";
 import { appendQuestionOption, formatQuestionAnswers } from "@/lib/question";
 import { fonts, radius, useTheme } from "@/lib/theme";
+import { useDraft } from "@/lib/useDraft";
 
 const QUESTION = "#22D3EE";
 const QUESTION_SOFT = "#22D3EE1A";
@@ -31,8 +34,6 @@ export function QuestionCard({
   const availability = questionAnswerAvailability(task);
   const readOnly = availability === "archived";
   const settling = availability === "settling";
-  const [draft, setDraft] = useState("");
-  const [itemDrafts, setItemDrafts] = useState<string[]>(() => items.map(() => ""));
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const questionKey = JSON.stringify({
@@ -41,11 +42,18 @@ export function QuestionCard({
     questionItems: task.questionItems,
   });
 
+  // 写了一半的答复挂在「这个任务的这一问」名下：问题换了自然是空的，离开再回来还在。
+  const [answer, setAnswer] = useDraft<{ text?: string; items?: string[] }>("answer", `${task.id}\n${questionKey}`);
+  const draft = answer?.text ?? "";
+  const itemDrafts = answer?.items ?? items.map(() => "");
+  // 发出去的先留在框里给人看，卡片收走时再扔。
+  const answered = useRef(false);
+
   useEffect(() => {
-    setDraft("");
-    setItemDrafts(items.map(() => ""));
     setSent(false);
-  }, [questionKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    answered.current = false;
+    return () => { if (answered.current) setAnswer(undefined); };
+  }, [questionKey, setAnswer]);
 
   const answerText = isMulti
     ? formatQuestionAnswers(items, itemDrafts)
@@ -62,8 +70,10 @@ export function QuestionCard({
       // Do not mutate the task locally. The normal 5s task poll is authoritative
       // and removes this card once question is cleared by the server.
       setSent(true);
+      answered.current = true;
     } catch (error) {
-      Alert.alert("答复失败", error instanceof Error ? error.message : String(error));
+      if (error instanceof StaleConnectionError && error.delivered) setAnswer(undefined);
+      alertFailure("答复失败", error);
     } finally {
       setSending(false);
     }
@@ -139,10 +149,10 @@ export function QuestionCard({
                     accessibilityLabel={`问题 ${index + 1} 的答复`}
                     onFocus={onFocusInput}
                     onChange={(next) =>
-                      setItemDrafts((current) => {
-                        const copy = [...current];
+                      setAnswer((current) => {
+                        const copy = items.map((_, at) => current?.items?.[at] ?? "");
                         copy[index] = next;
-                        return copy;
+                        return { items: copy };
                       })
                     }
                   />
@@ -167,7 +177,7 @@ export function QuestionCard({
               }
               accessibilityLabel="问题答复"
               onFocus={onFocusInput}
-              onChange={setDraft}
+              onChange={(text) => setAnswer({ text })}
             />
           )}
 

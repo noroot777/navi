@@ -10,6 +10,7 @@
 // react-native,也不碰网络。
 import type { AgentType } from "@navi/shared";
 import type { CliModelCatalog, ModelEffortMap } from "@navi/shared/cli-presets";
+import { connectionCache, holdConnection } from "./freshness.ts";
 
 /**
  * CLI 官方账号那一档的能力。`models` 是 server 现问 CLI 的候选(`grok models` 之类),
@@ -26,11 +27,11 @@ export interface CliCapability {
 
 export type CliCapabilityFetcher = (type: AgentType) => Promise<CliModelCatalog[]>;
 
-// 整个 app 共一份,打开哪个任务都不用重探。
-const cache = new Map<AgentType, CliCapability>();
+// 整个 app 共一份,打开哪个任务都不用重探;换了连接就清空(另一台电脑装的 CLI 不一样)。
+const cache = connectionCache<AgentType, CliCapability>();
 // 同一个 type 的并发取数合并成一次:一个任务详情里可能同时挂着「执行」和「验证」两个
 // ExecutionConfig,各自一挂载就是两个请求。
-const inflight = new Map<AgentType, Promise<CliCapability | null>>();
+const inflight = connectionCache<AgentType, Promise<CliCapability | null>>();
 
 /** 已经拿到的那份,不触发取数。组件用它给首帧一个初值。 */
 export function peekCliCapability(type: AgentType): CliCapability | undefined {
@@ -52,7 +53,8 @@ export function fetchCliCapability(
   if (hit) return Promise.resolve(hit);
   const running = inflight.get(type);
   if (running) return running;
-  const request = fetcher(type)
+  const here = holdConnection();
+  const request: Promise<CliCapability | null> = fetcher(type)
     .then((list) => {
       const entry = list.find((item) => item.type === type);
       if (!entry?.models.length) return null;
@@ -60,12 +62,13 @@ export function fetchCliCapability(
         models: [...entry.models],
         ...(entry.modelEfforts ? { efforts: entry.modelEfforts } : {}),
       };
-      if (!entry.modelEffortsIncomplete) cache.set(type, next);
+      if (!entry.modelEffortsIncomplete && here()) cache.set(type, next);
       return next;
     })
     .catch(() => null)
     .finally(() => {
-      inflight.delete(type);
+      // 换过连接之后,这一格已经是另一台的了。
+      if (here()) inflight.delete(type);
     });
   inflight.set(type, request);
   return request;

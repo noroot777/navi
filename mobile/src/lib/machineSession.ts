@@ -1,7 +1,7 @@
 // 经 Hub 时手机看的是哪一台电脑：定下来、换一台、那台解绑了怎么办。直连时这里什么都不做。
 //
 //   · 名下的列表靠定时拉取刷新（data.ts 每一轮顺带拉一次），由 Hub 自己答，电脑全不在线也拉得到。
-//   · 换到另一台 = 换了连接：开新的一代（freshness.ts），旧那台还在途的请求回来一律作废，列表当场清掉。
+//   · 换到另一台 = 换了连接：开新的一代（freshness.ts），旧那台还在途的请求回来一律作废，列表各留各的。
 //   · 正在用的那台解绑了：同样开新的一代，然后停下来等人选。选定之前请求一条都不发。
 //   · 旧版本存下的连接没有编号：第一轮拉取先问列表，名下一台就用它，好几台才让人选，不用重新登录。
 //   · 还不会分台数的旧 Hub 没有这个列表：照旧不带编号，名下本来就只能绑一台。
@@ -24,12 +24,14 @@ export interface MachineState {
   singleOnly: boolean;
 }
 
-export interface MachineSessionDeps {
+export interface MachineSessionDeps<Lists> {
   viaHub: () => boolean;
   get: () => MachineState;
   set: (next: Partial<MachineState>) => void;
-  /** 清掉上一台的列表和连接状态，换上这几样。 */
-  reset: (next: Partial<MachineState>) => void;
+  /** 眼前这台的列表（项目、任务、分组和选中的项目）。 */
+  lists: () => Lists;
+  /** 清掉上一台的列表和连接状态，换上这几样；`lists` 是要去的那台上次留下的。 */
+  reset: (next: Partial<MachineState>, lists?: Lists) => void;
   remembered: () => MachineRef | null;
   remember: (machine: MachineRef) => void;
 }
@@ -38,7 +40,10 @@ export interface MachineSessionDeps {
 const listMissing = (error: unknown): boolean =>
   error instanceof HubOfflineError || (error instanceof ApiError && [403, 404, 405, 501].includes(error.status));
 
-export function createMachineSession(deps: MachineSessionDeps) {
+export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
+  // 离开一台时把它的列表留下，切回来先画出来，等下一轮拉取换新。只在内存里，换了 Hub 或 key 就扔。
+  const kept = new Map<string, Lists>();
+
   const settled = () => {
     const { machine, singleOnly } = deps.get();
     return machine !== null || singleOnly;
@@ -46,6 +51,8 @@ export function createMachineSession(deps: MachineSessionDeps) {
 
   /** 停下来等人选。上一台的东西当场清掉。 */
   const stop = (gone: string | null, machines: HubMachineView[] | null) => {
+    const { machine } = deps.get();
+    if (machine) kept.delete(machine.id);
     if (settled()) {
       nextEpoch();
       deps.reset({ choosing: gone, machines });
@@ -103,12 +110,18 @@ export function createMachineSession(deps: MachineSessionDeps) {
       if (machine) deps.set({ machine });
     },
 
+    /** 换了 Hub 或 key：留着的列表是上一个账号的。 */
+    forget(): void {
+      kept.clear();
+    },
+
     /** 人选了一台。 */
     use(machine: MachineRef): void {
       const { machine: current, machines } = deps.get();
       if (current?.id === machine.id) return;
+      if (current) kept.set(current.id, deps.lists());
       nextEpoch();
-      deps.reset({ machine: { id: machine.id, name: machine.name }, machines });
+      deps.reset({ machine: { id: machine.id, name: machine.name }, machines }, kept.get(machine.id));
       deps.remember(machine);
     },
 

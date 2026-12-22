@@ -3,6 +3,7 @@ import { View, Text, ScrollView, Pressable, TextInput, Alert } from "react-nativ
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { Group } from "@navi/shared";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
@@ -58,7 +59,7 @@ export default function GroupsScreen() {
     try {
       upsertGroup(await api.createGroup({ name, mode: "parallel", projectId }));
     } catch (e) {
-      Alert.alert("新建失败", e instanceof Error ? e.message : String(e));
+      alertFailure("新建失败", e);
     }
   };
 

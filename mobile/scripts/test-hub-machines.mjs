@@ -6,12 +6,15 @@
 //   · 当前这台离线：点名说是哪台；列表照样拉得到，能切到在线的那台；
 //   · 当前这台被解绑（列表里没了、或请求先撞上 409）：清掉它的东西、说出名字、停下来等人选，剩一台也不自己换；
 //   · 旧版本留下的连接（没有编号）：不用重新登录，一台直接用、多台让人选；还不会分台数的旧 Hub 照旧不带编号；
+//   · 列表、缓存、草稿各归各的那台：切走留下、切回来还在，不出现在另一台上；
 //   · 直连本机：地址一个字都不变，也不去问列表。
 process.env.TZ = "Asia/Shanghai";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { HubMachineError, HubOfflineError, hubMachineProblemOf, hubOfflineText } from "../src/lib/connection.ts";
-import { claim, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
+import { fetchCliCapability, peekCliCapability } from "../src/lib/cliCapability.ts";
+import { draftKey, draftScope, readDraft, subscribeDrafts, writeDraft } from "../src/lib/drafts.ts";
+import { claim, connectionCache, holdConnection, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
 import { machineLabel, machineSeenText, parseMachineRecord } from "../src/lib/machines.ts";
 import { createMachineSession } from "../src/lib/machineSession.ts";
 import { ApiError, createCall } from "../src/lib/request.ts";
@@ -64,7 +67,8 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
       viaHub: () => viaHub,
       get: () => phone.state,
       set: (next) => { Object.assign(phone.state, next); },
-      reset: (next) => { phone.resets += 1; phone.state = { ...blank, tasks: [], offline: null, ...next }; },
+      lists: () => ({ tasks: phone.state.tasks }),
+      reset: (next, lists) => { phone.resets += 1; phone.state = { ...blank, tasks: [], offline: null, ...next, ...lists }; },
       remembered: () => phone.stored,
       remember: (m) => { phone.stored = { id: m.id, name: m.name }; },
     });
@@ -251,6 +255,74 @@ for (const how of ["list", "409"]) {
   assert.deepEqual(phone.state.machines, []);
 }
 
+// —— 列表各归各的那台 ——
+{
+  const { hub, phone } = world({ machines: [MAC, WIN], stored: { id: MAC.id, name: MAC.name } });
+  await phone.refresh();
+  phone.session.use(WIN);
+  assert.deepEqual(phone.state.tasks, [], "头一次去：空的，不借另一台的");
+  await phone.refresh();
+  phone.session.use(MAC);
+  assert.deepEqual(phone.state.tasks, ["t-aaaa1111"], "切回来先画出它自己上次的");
+  hub.machines = [WIN];
+  await settle(phone.refresh());
+  phone.session.use(WIN);
+  assert.deepEqual(phone.state.tasks, ["t-bbbb2222"]);
+  hub.machines = [MAC, WIN];
+  phone.session.use(MAC);
+  assert.deepEqual(phone.state.tasks, [], "解绑过的那台不留旧列表");
+  phone.session.forget();
+  phone.session.use(WIN);
+  assert.deepEqual(phone.state.tasks, [], "换了 Hub 或 key：上一个账号留下的都扔掉");
+}
+
+// —— 缓存、分几步走的操作 ——
+{
+  const cache = connectionCache();
+  cache.set("claude|p1", ["技能"]);
+  const here = holdConnection();
+  assert.ok(here());
+  let answer;
+  const old = fetchCliCapability("codex", () => new Promise((resolve) => { answer = resolve; }));
+  nextEpoch();
+  assert.equal(cache.size, 0, "换了电脑：装了哪些技能、能跑哪些模型重新问");
+  assert.ok(!here(), "后半截停下，不落到另一台上");
+  // 旧那台的回答晚到：不写进新这台的缓存，也不把新这台在问的那一格收掉。
+  let calls = 0;
+  let fresh;
+  const ask = () => fetchCliCapability("codex", () => { calls += 1; return new Promise((resolve) => { fresh = resolve; }); });
+  const now1 = ask();
+  answer([{ type: "codex", models: ["旧那台的"] }]);
+  await old;
+  assert.equal(peekCliCapability("codex"), undefined);
+  const now2 = ask();
+  assert.equal(calls, 1, "还在问的那一发照样合并");
+  fresh([{ type: "codex", models: ["新这台的"] }]);
+  await Promise.all([now1, now2]);
+  assert.deepEqual(peekCliCapability("codex").models, ["新这台的"]);
+}
+
+// —— 草稿 ——
+{
+  const mac = draftScope("https://hub.test", MAC.id);
+  const win = draftScope("https://hub.test", WIN.id);
+  const direct = draftScope("http://192.168.1.5:4317", null);
+  let told = 0;
+  const off = subscribeDrafts(() => { told += 1; });
+  writeDraft(draftKey(mac, "reply", "t1"), "写了一半");
+  writeDraft(draftKey(mac, "new-task", ""), { body: "新任务", projectId: "p1" });
+  for (const scope of [win, direct]) {
+    assert.equal(readDraft(draftKey(scope, "reply", "t1")), undefined);
+    assert.equal(readDraft(draftKey(scope, "new-task", "")), undefined);
+  }
+  nextEpoch();
+  assert.equal(readDraft(draftKey(mac, "reply", "t1")), "写了一半", "换了电脑，草稿留在原处");
+  writeDraft(draftKey(mac, "reply", "t1"), "");
+  assert.equal(readDraft(draftKey(mac, "reply", "t1")), undefined, "清空就是没有");
+  assert.equal(told, 3);
+  off();
+}
+
 // —— 旧连接升级：只有地址、key、连法，没有编号 ——
 {
   const one = world({ machines: [MAC] });
@@ -323,6 +395,14 @@ assert.match(api, /taskReviewFileUrl:[\s\S]{0,80}withHubMachine\([\s\S]{0,260}ma
 assert.match(src("lib/data.ts"), /refreshAll = [\s\S]{0,40}currentMachine\.refresh\(api\.hubMachines, pullAll\)/);
 assert.match(src("app/_layout.tsx"), /loadHubMachine\(\)\]\);\s*currentMachine\.restore\(\);/, "开屏先读回上次那台，再拉第一轮");
 assert.match(src("lib/config.ts"), /cachedMachine\.hub !== cached\) return null/, "换了 Hub 地址，记着的那台不作数");
+const task = src("app/task/[id].tsx");
+assert.match(task, /useDraft<string>\("reply", id\)/);
+assert.match(task, /taskWorkspace\(id\)[^\n]*\n\s*if \(!here\(\)\) return;/, "删除：问完换了电脑就不往下走");
+assert.match(task, /if \(!here\(\)\) return;\s*removeTask\(id\)/);
+assert.match(src("components/QuestionCard.tsx"), /useDraft<[^>]+>\("answer"/);
+assert.match(src("app/new.tsx"), /useDraft<[^>]+>\("new-task", ""\)/);
+assert.match(src("app/new.tsx"), /if \(here\(\)\) router\.replace/, "建完换了电脑：不把那个任务开在另一台上");
+assert.match(src("lib/useDraft.ts"), /useState\(\(\) => draftScope\(getBaseURL\(\), useStore\.getState\(\)\.machine\?\.id \?\? null\)\)/, "写给哪一台，页面打开时就定下");
 assert.deepEqual(STORED_KEYS.hubMachine, { current: "navi.hubMachine", legacy: [] });
 
 console.log("PASS hub machines: one machine used as before, several need a pick that is remembered, every request carries the id, a switch voids what is still in flight, offline names the machine, unbinding stops for a new pick, and saved connections from older versions keep working");
