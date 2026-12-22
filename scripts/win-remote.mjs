@@ -76,7 +76,7 @@ async function cmdDoctor() {
   // 开发者模式没开」,查的方向从一开始就是错的。
   if (res.code !== 0) {
     throw new Error(
-      `体检命令没跑通(exit ${res.code}) —— 下面的结论一条都不成立,先修通道:\n` +
+      `体检命令没跑通(exit ${res.code}) —— 体检结论一条都不成立,原因看这里:\n` +
         res.out.split("\n").slice(-20).map((l) => `  ${l}`).join("\n"),
     );
   }
@@ -114,6 +114,12 @@ async function cmdSync() {
   return 0;
 }
 
+/**
+ * Windows 的退出码是 32 位的,这边 `process.exit` 只留低 8 位:PowerShell 找不到脚本退的
+ * -196608 截完正好是 0,失败会变成成功。装不下的一律退 1,原值已经打在屏幕上。
+ */
+const localExitCode = (code) => (code >= 0 && code <= 255 ? code : 1);
+
 async function cmdExec(args) {
   const p = await target();
   const cmd = args.join(" ");
@@ -124,8 +130,9 @@ async function cmdExec(args) {
   const res = await inWorkspace(p, ({ guard }) =>
     rexec(`${guard}\n${workspaceGuardPs(p.repoPath)}\n${cmd}`, { cwd, projectId: p.id, onLine: live }));
   console.log(res.out);
+  if (res.notStarted) console.log(dim(`  对端工作区是 ${cwd},还没建过的话先跑一次 win-remote sync`));
   console.log(res.code === 0 ? green(`[exit 0]`) : red(`[exit ${res.code}]`));
-  return res.code;
+  return localExitCode(res.code);
 }
 
 async function cmdTest(args) {

@@ -24,6 +24,16 @@
 //   · Add-Type / CreateJobObject 任何一步失败(老运行时、受限环境),就只剩快照那套。这时候
 //     **不许**再说「已确认全部退出」,得写明「脱链后代可能漏网」。
 //
+// 杀谁,同样不能只凭 PID。两件事实:
+//   · 父进程退了,孩子手里的 ParentProcessId 不会清掉,而那个号很快会发给别人(实测连起九百来个
+//     进程、两秒就轮回来)。只按父 PID 往下走,早就跟我们无关的进程会被认成后代,然后被逐个补刀。
+//     孩子不可能比父亲先出生,所以每条父子关系都拿创建时间核一遍。
+//     补刀也不用 `taskkill /T`:它会自己再展开一遍,杀到谁不由这份名单说了算,也报不出来;
+//     而且它只认 PID,拍完快照到动手之间号换了人它看不出。这里一次只杀一个,先攥句柄再核时间。
+//   · 根进程没起起来时 `$__p` 是 $null,而 `-not $null.HasExited` 为真、`[int]$null` 是 0:旧版就这么
+//     走进超时分支,从 PID 0 往下拍快照,对着 System、csrss 这些系统进程逐个 taskkill。
+//     所以没有根就没有树,这一段整个不进;快照遇到 ≤4 的根也只返回空(0 是 Idle,4 是 System)。
+//
 // 所有片段都必须是**单行** PowerShell:wrapper 是一整行喂进 PTY 的,任何裸换行都会被当成回车。
 import { psq } from "./ps.mjs";
 
@@ -166,7 +176,7 @@ export const jobPreludeLines = () => [
 
 /** 把刚起的进程收进容器。紧跟 Start-Process,中间不许插任何东西 —— 那是漏网窗口。 */
 export const jobAssignLine = () =>
-  `if($__job -ne [IntPtr]::Zero){ try{ $__jobok=[WinRemote.Job]::Assign($__job,$__p.Handle) }catch{ $__jobok=$false } }`;
+  `if($null -ne $__p -and $__job -ne [IntPtr]::Zero){ try{ $__jobok=[WinRemote.Job]::Assign($__job,$__p.Handle) }catch{ $__jobok=$false } }`;
 
 /**
  * 关容器 = 连带杀掉命令跑完后还赖着不走的后代(KILL_ON_JOB_CLOSE)。
@@ -176,31 +186,35 @@ export const jobAssignLine = () =>
 export const jobCloseLine = () =>
   `if($__job -ne [IntPtr]::Zero){ try{ [WinRemote.Job]::Close($__job) }catch{} }`;
 
+/** 命令没起起来(或对端报不出退出码)时的退出码。跟 GNU timeout 一样用 125:「出错的是外面这层」。 */
+export const NOT_STARTED = 125;
+
 /**
- * 超时判定 + 杀树 + 确认 + 结论措辞。`$__p` 是被等的进程,产出 `$__e`(124 或真实退出码)
- * 和 `$__km`(结论文案,只在 124 时有内容)。
+ * 超时判定 + 杀树 + 确认 + 结论措辞。`$__p` 是被等的进程($null = 没起起来),产出 `$__e`
+ * (125 / 124 / 真实退出码)、`$__to`(是不是真超时:命令自己也可能退 124)和 `$__km`
+ * (结论文案,只在超时时有内容)。
  */
-export const killTreeLines = (secs) => [
-  // 快照要在动手**之前**拍(杀完就再也问不出父子关系了),并且连进程创建时间一起记 ——
-  // PID 会被复用,只凭 PID 补刀有可能砍到一个刚好顶上这个号的无关进程。
-  // 两个 scriptblock 都**直接往管道里吐**,不要写成 `,@(...)`。那个惯用法只在赋值给变量时
-  // 才对;这里外面已经套了 `@(& $__snap ...)`,再加逗号就多包一层 —— 拿到的是「长度 1、
-  // 唯一元素是数组」,于是 `$__tree.Count` 恒为 1、`$__alive` 里的 `$_.Id` 拿到的是整段数组、
-  // 拼进 CIM -Filter 变成语法错。实测表现:树其实杀干净了,报告却说「仍有 1 个没退出: 」
-  // 且 ID 是空的 —— 结论和 ID 自相矛盾,而两种错(误报残留、漏报残留)都不吵。
-  `$__snap={param($__r0) $__a=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction SilentlyContinue); $__ids=@([int]$__r0); for($__i=0;$__i -lt 8;$__i++){ $__add=@($__a|Where-Object{ $__ids -contains [int]$_.ParentProcessId -and $__ids -notcontains [int]$_.ProcessId }|ForEach-Object{[int]$_.ProcessId}); if($__add.Count -eq 0){break}; $__ids+=$__add }; $__a|Where-Object{ $__ids -contains [int]$_.ProcessId }|ForEach-Object{ [pscustomobject]@{Id=[int]$_.ProcessId;Born=$_.CreationDate} }}`,
-  // 还活着的成员 = PID 还在,**且**创建时间跟快照里的一致。
-  `$__alive={param($__tr) $__tr|Where-Object{ $__c=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $_.Id) -Property ProcessId,CreationDate -ErrorAction SilentlyContinue; $__c -and $__c.CreationDate -eq $_.Born }}`,
-  `$__tree=@(); $__left=@(); $__km=''; $__act=-1`,
-  // 三刀依次落下,一刀不如一刀精确,但覆盖面反过来:
+export const killTreeLines = () => [
+  // 快照:从根往下、核过创建时间的后代,连创建时间一起记。给三样东西:根的 PID、根的创建时间、
+  // 之前拍到过的成员($__seen)。返回的都是**此刻活着**的,所以它既用来列名单,也用来回读
+  // 「还剩谁」:成员按 PID + 创建时间认,号被别人顶上了就不算;成员新生出来的孩子也会带出来。
+  // 根不必在表里(它可能已经退了):我们攥着它的句柄,那个 PID 发不给别人。
+  // 直接往管道里吐,**不要**写成 `,@(...)`:外面套了 `@(& $__snap ...)`,再加逗号就多包一层,
+  // `.Count` 恒为 1、`$_.Id` 拿到整段数组 —— 实测表现是树杀干净了,报告却说「仍有 1 个没退出: 」。
+  `$__snap={param([int]$__r0,$__b0,$__seen) if($__r0 -le 4 -or $null -eq $__b0){ return }; $__a=@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate -ErrorAction SilentlyContinue|Where-Object{ [int]$_.ProcessId -gt 4 -and $null -ne $_.CreationDate }); $__m=@{}; foreach($__c in $__a){ foreach($__n in $__seen){ if($__n.Id -eq [int]$__c.ProcessId -and $__n.Born -eq $__c.CreationDate){ $__m[$__n.Id]=$__n.Born } } }; $__m[$__r0]=$__b0; for($__i=0;$__i -lt 8;$__i++){ $__add=@($__a|Where-Object{ $__pp=[int]$_.ParentProcessId; $__m.ContainsKey($__pp) -and -not $__m.ContainsKey([int]$_.ProcessId) -and $_.CreationDate -ge $__m[$__pp] }); if($__add.Count -eq 0){ break }; foreach($__c in $__add){ $__m[[int]$__c.ProcessId]=$__c.CreationDate } }; $__a|Where-Object{ $__m.ContainsKey([int]$_.ProcessId) }|ForEach-Object{ [pscustomobject]@{Id=[int]$_.ProcessId;Born=$_.CreationDate} }}`,
+  // 补刀:一次只杀一个。先开句柄把 PID 钉住,再核创建时间,对得上才杀 —— 拍完快照到动手之间
+  // 号也可能换人。CIM 的时间只到微秒,所以按「差不到 1 毫秒」比,不比相等。
+  `$__kill={param($__k) if($__k.Id -le 4){ return }; try{ $__q=[Diagnostics.Process]::GetProcessById($__k.Id); $null=$__q.Handle; if([Math]::Abs(($__q.StartTime-$__k.Born).TotalMilliseconds) -lt 1){ $__q.Kill() } }catch{} }`,
+  `$__tree=@(); $__left=@(); $__km=''; $__act=-1; $__to=$false`,
+  // 真超时才动手。三刀依次落下,一刀不如一刀精确,但覆盖面反过来:
   //   ① TerminateJobObject —— 容器内全部,含已经脱链的后代
-  //   ② Kill($true) —— 沿现存父链整棵树(.NET 5+ / pwsh 7);老运行时抛 MethodException,
-  //      退回 taskkill /T /F
-  //   ③ 对快照里仍活着的逐个补刀
+  //   ② 根进程自己 —— Kill($true) 沿父链整棵树(.NET 5+ / pwsh 7,它自己也核创建时间);
+  //      5.1 没有这个重载,抛 MethodException,退回只杀根,后代留给 ③
+  //   ③ 回读还活着的(含第一张快照之后才出生的),逐个补刀
   // 确认分两路:容器有效就问内核要 ActiveProcesses(硬依据),否则只能回读快照(有盲区)。
-  `if(-not $__p.HasExited){ $__tree=@(& $__snap $__p.Id); if($__jobok){ try{ $null=[WinRemote.Job]::Terminate($__job) }catch{} }; try{ $__p.Kill($true) }catch{ try{ $null=& taskkill.exe /PID $__p.Id /T /F 2>&1 }catch{} }; $null=$__p.WaitForExit(10000); $__left=@(& $__alive $__tree); if($__left.Count -gt 0){ foreach($__k in $__left){ try{ $null=& taskkill.exe /PID $__k.Id /T /F 2>&1 }catch{} }; Start-Sleep -Milliseconds 1500; $__left=@(& $__alive $__tree) }; if($__jobok){ for($__w=0;$__w -lt 20;$__w++){ $__act=[WinRemote.Job]::Active($__job); if($__act -le 0){ break }; Start-Sleep -Milliseconds 250 } }; $__e=124 } else { $__e=$__p.ExitCode }`,
+  `if($null -eq $__p){ $__e=${NOT_STARTED} } elseif(-not $__p.HasExited){ $__to=$true; $__b0=$__p.StartTime; $__tree=@(& $__snap $__p.Id $__b0 @()); if($__jobok){ try{ $null=[WinRemote.Job]::Terminate($__job) }catch{} }; try{ $__p.Kill($true) }catch{ try{ $__p.Kill() }catch{} }; $null=$__p.WaitForExit(10000); $__left=@(& $__snap $__p.Id $__b0 $__tree); if($__left.Count -gt 0){ foreach($__k in $__left){ if(@($__tree|Where-Object{ $_.Id -eq $__k.Id -and $_.Born -eq $__k.Born }).Count -eq 0){ $__tree+=$__k }; & $__kill $__k }; Start-Sleep -Milliseconds 1500; $__left=@(& $__snap $__p.Id $__b0 $__tree) }; if($__jobok){ for($__w=0;$__w -lt 20;$__w++){ $__act=[WinRemote.Job]::Active($__job); if($__act -le 0){ break }; Start-Sleep -Milliseconds 250 } }; $__e=124 } else { $__e=$__p.ExitCode }`,
   // 结论分五种,分开说 —— 「没杀干净」「确认干净」「压根不知道干不干净」是三件事,
   // 而后者又分「CIM 都不可用」和「只有快照没有容器(脱链后代看不见)」。上一版把最后这种
   // 也写成「已确认全部退出」,于是漏杀的那次给出的是相反的健康结论。
-  `if($__e -eq 124){ if($__left.Count -gt 0){ $__km = ';⚠ 仍有 ' + $__left.Count + ' 个没退出: ' + ((@($__left)|ForEach-Object{$_.Id}) -join ',') + ' —— 它们可能还在动对端工作区,本次之后的结果都不可信' } elseif($__jobok -and $__act -gt 0){ $__km = ';⚠ Job 容器里仍有 ' + $__act + ' 个进程没退出 —— 它们可能还在动对端工作区,本次之后的结果都不可信' } elseif($__jobok -and $__act -eq 0){ $__km = '(Job 容器,快照 ' + $__tree.Count + ' 个进程),已确认容器内全部退出(含脱链后代)' } elseif($__tree.Count -eq 0){ $__km = ',但既没有 Job 容器也拿不到进程树快照(CIM 不可用),只确认了直接进程已退出' } else { $__km = '(' + $__tree.Count + ' 个进程,Job 容器不可用),只按活父链快照确认 —— 中间进程已退出的脱链后代看不见,可能仍在动对端工作区' } }`,
+  `if($__to){ if($__left.Count -gt 0){ $__km = ';⚠ 仍有 ' + $__left.Count + ' 个没退出: ' + ((@($__left)|ForEach-Object{$_.Id}) -join ',') + ' —— 它们可能还在动对端工作区,本次之后的结果都不可信' } elseif($__jobok -and $__act -gt 0){ $__km = ';⚠ Job 容器里仍有 ' + $__act + ' 个进程没退出 —— 它们可能还在动对端工作区,本次之后的结果都不可信' } elseif($__jobok -and $__act -eq 0){ $__km = '(Job 容器,快照 ' + $__tree.Count + ' 个进程),已确认容器内全部退出(含脱链后代)' } elseif($__tree.Count -eq 0){ $__km = ',但既没有 Job 容器也拿不到进程树快照(CIM 不可用),只确认了直接进程已退出' } else { $__km = '(' + $__tree.Count + ' 个进程,Job 容器不可用),只按活父链快照确认 —— 中间进程已退出的脱链后代看不见,可能仍在动对端工作区' } }`,
 ];
