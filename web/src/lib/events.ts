@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ServerEvent } from "@navi/shared";
+import { apiPath } from "./apiClient.ts";
 import { reportEventsConnection } from "./runtimeLog.ts";
 
 type EventListener = (event: ServerEvent) => void;
@@ -30,7 +31,7 @@ function heard() {
 
 function openEventSource() {
   heard();
-  eventSource = new EventSource("/api/events");
+  eventSource = new EventSource(apiPath("/events"));
   eventSource.onopen = () => {
     heard();
     publishConnection(true);

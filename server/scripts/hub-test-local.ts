@@ -1,4 +1,4 @@
-// 回归用的假本机（test:hub-tunnel、test:hub-web-pages 起它当子进程）：用正式的拨号原语（hub/tunnel-dial.ts）
+// 回归用的假本机（test:hub-tunnel、test:hub-machines、test:hub-web-pages 起它当子进程）：用正式的拨号原语（hub/tunnel-dial.ts）
 // 连上 Hub，在隧道上当 HTTP/2 服务端，只回测试用得到的几条接口。断了自己重连（不做退避，测试要快）。
 //
 // 环境变量：HUB_URL、LOCAL_SIGN_HOST（经中间层拨号时签 Hub 的公网主机名）、LOCAL_KEY_FILE（ed25519 私钥 PEM）、LOCAL_STATE（JSON：{version, webHash}，每次现读，
@@ -49,7 +49,7 @@ function app(req: Http2ServerRequest, res: Http2ServerResponse): void {
     case "GET /api/health":
       return json(200, { ok: true, local: name, version: state().version, openSse, transport, hubStatus: current.status });
     case "GET /api/headers":
-      return json(200, { headers });
+      return json(200, { headers, url: req.url, local: name });
     case "GET /api/hub/identity":
       return json(200, state());
     case "POST /api/hub/status": {

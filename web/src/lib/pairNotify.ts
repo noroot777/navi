@@ -19,13 +19,14 @@
 // key 合成一条）。申请只活十分钟，账上的条目过了 LEDGER_TTL_MS 就清掉。
 import type { PairRequestView } from "@navi/shared";
 import { pairRequestsNow, subscribePairRequests } from "./pairRequests.ts";
+import { machineScoped } from "./hubMachine.ts";
 import { safeStorage } from "./safeStorage.ts";
 import { showSystemNotice, systemNotifyEnabled } from "./systemNotify.ts";
 import { frontHere, frontSomewhere, startTaskViewing } from "./taskViewing.ts";
 
 const LEDGER_KEY = "navi:pair-notified";
-const CHANNEL = "navi:pair-notified";
-const LOCK_NAME = "navi:pair-notify";
+const CHANNEL = machineScoped("navi:pair-notified");
+const LOCK_NAME = machineScoped("navi:pair-notify");
 const LEDGER_TTL_MS = 15 * 60_000;
 /** 申请的有效期，同服务端 auth/remote-pairing.ts PAIR_REQUEST_TTL_MS。 */
 const REQUEST_TTL_MS = 10 * 60_000;

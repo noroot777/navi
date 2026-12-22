@@ -1,4 +1,5 @@
 import type { Task, TaskHandoff } from "@navi/shared";
+import { apiUrl, pageUrl } from "../lib/hubMachine.ts";
 import type { TaskScopeKind } from "./taskScope.ts";
 
 type TaskSelection = Pick<Task, "id" | "projectId">;
@@ -15,7 +16,7 @@ export function taskSelectionUrl(task: TaskSelection, pathname: string, scope: T
   if (scope === "tasks") params.set("scope", "tasks");
   params.set("project", task.projectId);
   params.set("task", task.id);
-  return `${pathname}?${params.toString()}`;
+  return pageUrl(`${pathname}?${params.toString()}`);
 }
 
 export function normalizedWorkspaceUrl(
@@ -57,7 +58,7 @@ export function handoffTaskHref(taskId: string, handoff: Pick<TaskHandoff,
   if (!handoff.peerUrl) return null;
   return handoff.targetProjectId
     ? remoteTaskUrl(handoff.peerUrl, handoff.peerTaskId, handoff.targetProjectId)
-    : `/api/tasks/${encodeURIComponent(taskId)}/handoff/open`;
+    : apiUrl(`/api/tasks/${encodeURIComponent(taskId)}/handoff/open`);
 }
 
 export function pushTaskHistoryEntry(
@@ -67,6 +68,6 @@ export function pushTaskHistoryEntry(
 ): boolean {
   const nextUrl = taskSelectionUrl(task, browser.location.pathname, scope);
   if (`${browser.location.pathname}${browser.location.search}` === nextUrl) return false;
-  browser.history.pushState(null, "", nextUrl);
+  browser.history.pushState(null, "", nextUrl); // allow-page-url
   return true;
 }

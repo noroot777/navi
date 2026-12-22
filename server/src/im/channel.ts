@@ -17,6 +17,7 @@ import { instanceTag } from "../instance-tag.js";
 import { isMultiUser } from "../auth/mode.js";
 import { getUser } from "../auth/store.js";
 import type { AppFetch } from "../auth/im-actor.js";
+import { hubLocalState } from "../hub-local/state.js";
 import { CardActions, type CallbackEvent } from "./actions.js";
 import { NaviClient } from "./navi-client.js";
 import { bindingsOfApp } from "./binding.js";
@@ -151,6 +152,8 @@ async function bringUp(): Promise<void> {
   const options = await readOptions();
   if (!options.enabled) { gate = "disabled"; return; }
   (await quotaMeter()).setQuota(options.monthlyQuota);
+  // 拼卡片链接是同步的，要知道最近绑的是哪台 Hub 才补得上本机编号（hub-local/feishu-link.ts）：发卡之前先读一次。
+  await hubLocalState();
   gate = "idle";
   // 起服务时换过链接策略（只听本机 ⇄ 放开网络），存着的卡先按新策略重写、排上改卡，再让发件队列开跑。
   // 出错不吞：吞了发件队列就会先把旧内容发出去 —— 抛给 restartFeishuChannel，通道记成失败、过一会儿整套重来。

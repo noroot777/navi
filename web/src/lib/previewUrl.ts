@@ -1,3 +1,5 @@
+import { apiUrl } from "./hubMachine.ts";
+
 export function browserPreviewUrl(value: string, pageUrl = globalThis.location?.href): string {
   if (!pageUrl) return value;
   try {
@@ -5,7 +7,7 @@ export function browserPreviewUrl(value: string, pageUrl = globalThis.location?.
     const url = new URL(value, page.origin);
     const loopback = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0", "[::]"]);
     if (loopback.has(url.hostname) && !loopback.has(page.hostname)) url.hostname = page.hostname;
-    return url.href;
+    return apiUrl(url.href);
   } catch { return value; }
 }
 

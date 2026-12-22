@@ -3,6 +3,7 @@
 // 按钮上的 value 只放信封 id（e）和动作（op），收件人、代次、过期时间都在库里（envelopes.ts），
 // 卡片 JSON 被人转发、截图、抓包都伪造不出一次有效点击。
 import { hasPendingAcceptCommit, type Task } from "@navi/shared";
+import { withOwnMachine } from "../hub-local/feishu-link.js";
 import type { CardBlock, CardButton, CardModel, CardTone } from "./feishu/cards.js";
 import type { TaskView, Turn } from "./attention.js";
 import { scrubText, scrubTitle } from "./scrub.js";
@@ -53,7 +54,7 @@ const TITLE_ONLY = "这个项目设成了只推标题：详细内容请在 Navi 
 
 export function taskLink(base: string | null, view: { task: Pick<TaskView["task"], "id" | "projectId"> }): string | null {
   if (!base) return null;
-  return `${base}/?project=${encodeURIComponent(view.task.projectId)}&task=${encodeURIComponent(view.task.id)}`;
+  return withOwnMachine(base, `${base}/?project=${encodeURIComponent(view.task.projectId)}&task=${encodeURIComponent(view.task.id)}`);
 }
 
 function linkButton(ctx: CardContext): CardButton[] {

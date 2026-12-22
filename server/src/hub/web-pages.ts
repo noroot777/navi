@@ -1,53 +1,36 @@
 // Hub 发页面（docs/hub.md 3.4、5.2、5.3、第 8 节）：`/`、`/assets/*` 和其余 SPA 路径一律从产物仓库出，
-// 按「这个人的本机此刻报的是哪份前端」挑。Hub 从不把本机的非 `/api` 路径转给浏览器。
+// 按「网址指明的那台本机此刻报的是哪份前端」挑。Hub 从不把本机的非 `/api` 路径转给浏览器。
 //
 //  · 没登录、或者登录了还没绑本机：发 Hub 自带的那份前端（随 Hub 安装，boot-hub.ts 收进仓库），登录页和
 //    「绑定本机」在里面。
-//  · 绑了、本机在线：发本机那份。发 `index.html` 前经隧道向本机取一份页面文档，只抬下真人动作凭据那个
+//  · 名下好几台而网址没说是哪台、或者指的那台不在名下：web-machine.ts（跳到上次那台 / 选一台 / 说清楚）。
+//  · 绑了、本机在线：发本机那份，盖上机器编号的 meta。发 `index.html` 前经隧道向本机取一份页面文档，只抬下真人动作凭据那个
 //    meta（顺带读到本机此刻那份的指纹），文档其余内容一律丢掉 —— 那是本机的代码，Hub 不用。
 //  · 绑了、本机不在线：Hub 自己的一页「你的 Navi 不在线」。
 //  · 仓库里没有本机那份：5.3 的几种提示页。
+//  · 名下好几台、而那台的前端还不会给请求带编号（index.html 里没有 HUB_MACHINE_AWARE_META）：发出去它的每个
+//    请求都会被拒，所以不发，直接说那台电脑上的 Navi 要升级。名下只有一台时不看这个，照发。
 //
 // 页面一律不发永久缓存：`no-cache` + 以内容 sha256 为值的 ETag（理由见 5.2「发页面的规则」）。index.html
 // 每次盖的凭据都不一样，不带 ETag。
 import { createHash } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
-import { extname } from "node:path";
-import { Readable } from "node:stream";
-import type { Context, Hono } from "hono";
+import { readFileSync } from "node:fs";
+import type { Hono } from "hono";
 import { HUMAN_ACTION_TOKEN_META } from "@navi/shared/human-action";
-import { isOfficialVersion } from "@navi/shared/hub";
-import { readPageMeta } from "@navi/shared/page-meta";
+import { HUB_MACHINE_AWARE_META, HUB_MACHINE_META, hubMachineId, isOfficialVersion, readHubMachine } from "@navi/shared/hub";
+import { carriesPageMeta, readPageMeta } from "@navi/shared/page-meta";
 import { WEB_HASH_META } from "@navi/shared/web-identity";
 import { stampWebHash } from "../web-build.js";
-import { bindingOfUser, type BindingRow } from "./bindings.js";
+import type { BindingRow } from "./bindings.js";
 import { tunnelExchange } from "./forward.js";
+import { machineName, pickMachine } from "./machine-pick.js";
 import { signedIn } from "./routes.js";
 import type { TunnelEntry, TunnelRegistry } from "./tunnel-registry.js";
 import type { OfficialFetcher, OfficialState } from "./web-fetch.js";
 import type { StoredBuild, WebStore } from "./web-store.js";
+import { HTML_TYPE, isAssetPath, noSuchFile, storedFile } from "./web-files.js";
+import { choosePage, lastMachine, otherMachines, redirectToMachine, rememberMachine, unknownMachinePage, when } from "./web-machine.js";
 import { escapeHtml, messagePage } from "./message-page.js";
-
-const MIME: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".map": "application/json; charset=utf-8",
-  ".webmanifest": "application/manifest+json",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".ico": "image/x-icon",
-  ".webp": "image/webp",
-  ".woff2": "font/woff2",
-  ".woff": "font/woff",
-  ".ttf": "font/ttf",
-  ".otf": "font/otf",
-  ".wasm": "application/wasm",
-  ".txt": "text/plain; charset=utf-8",
-};
 
 /** 取本机页面文档的超时：页面等不起 —— 取不到就不盖凭据（用户按那几个真人专属开关时会如实 403）。 */
 const BORROW_TIMEOUT_MS = 2_000;
@@ -89,51 +72,27 @@ function stampMeta(html: string, name: string, content: string): string {
   return html.replace("</head>", `<meta name="${name}" content="${escapeHtml(content)}"></head>`);
 }
 
-function sendIndex(store: WebStore, build: StoredBuild, token: string | null): Response {
+/** `machine`：这一页属于哪台机器，盖成 meta 给前端认，并记作「上次看的那台」。 */
+function sendIndex(store: WebStore, build: StoredBuild, stamp: { token?: string | null; machine?: BindingRow | null; remember?: boolean } = {}): Response {
   const html = readFileSync(store.filePath(build, "index.html"), "utf8");
   const csp = pageCsp(scriptHashesOf(build.webHash, html));
   let body = stampWebHash(html, build.webHash);
-  if (token) body = stampMeta(body, HUMAN_ACTION_TOKEN_META, token);
+  if (stamp.token) body = stampMeta(body, HUMAN_ACTION_TOKEN_META, stamp.token);
+  if (stamp.machine) body = stampMeta(body, HUB_MACHINE_META, hubMachineId(stamp.machine.fingerprint));
   void store.noteUsed(build.webHash);
   return new Response(body, {
     status: 200,
     headers: {
-      "content-type": MIME[".html"]!, "cache-control": "no-cache", "content-security-policy": csp,
+      "content-type": HTML_TYPE, "cache-control": "no-cache", "content-security-policy": csp,
       "x-content-type-options": "nosniff", "referrer-policy": "same-origin",
+      ...(stamp.machine && stamp.remember ? { "set-cookie": rememberMachine(stamp.machine) } : {}),
     },
   });
 }
 
-/** 这份产物里有没有这个文件。`files` 是 JSON 解出来的普通对象，`files["constructor"]` 这类继承来的成员不算。 */
-const hasFile = (build: StoredBuild | null | undefined, rel: string): build is StoredBuild => !!build && Object.hasOwn(build.files, rel);
-
-function sendFile(c: Context, store: WebStore, build: StoredBuild, rel: string): Response {
-  const etag = `"${build.files[rel]}"`;
-  const headers: Record<string, string> = { "cache-control": "no-cache", etag, "x-content-type-options": "nosniff" };
-  void store.noteUsed(build.webHash);
-  if (c.req.header("if-none-match") === etag) return new Response(null, { status: 304, headers });
-  const stream = Readable.toWeb(createReadStream(store.filePath(build, rel))) as ReadableStream<Uint8Array>;
-  return new Response(stream, { status: 200, headers: { ...headers, "content-type": MIME[extname(rel)] ?? "application/octet-stream" } });
-}
-
-/**
- * `/assets/*` 先在这个人当前那一份里找，找不到再按文件名在全部版本里找：本机升级后，还开着的旧页面懒加载
- * 旧 chunk 不至于 404。只在这个路径全仓库只有一种内容时才跨版本兜底，有歧义就不猜。
- */
-function sendAsset(c: Context, store: WebStore, webHash: string | null, rel: string): Response {
-  const own = store.resolve(webHash);
-  if (hasFile(own, rel)) return sendFile(c, store, own, rel);
-  const owner = store.resolve(store.assetOwner(rel));
-  if (hasFile(owner, rel)) return sendFile(c, store, owner, rel);
-  return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-}
-
-/** 发某一份前端：真文件发文件，别的 SPA 路径都是 index.html。 */
-function sendBuild(c: Context, store: WebStore, build: StoredBuild, rel: string, token: string | null): Response {
-  if (rel.startsWith("assets/")) return sendAsset(c, store, build.webHash, rel);
-  if (rel && rel !== "index.html" && hasFile(build, rel)) return sendFile(c, store, build, rel);
-  return sendIndex(store, build, token);
-}
+/** 这份前端会不会给每个请求带机器编号。 */
+const machineAware = (store: WebStore, build: StoredBuild): boolean =>
+  carriesPageMeta(readFileSync(store.filePath(build, "index.html"), "utf8"), HUB_MACHINE_AWARE_META);
 
 /**
  * 经隧道向本机取一份页面文档，只读出凭据和指纹那两个 meta。是 Hub 自己发起的内部请求，不是把本机的页面转给
@@ -154,17 +113,27 @@ async function borrowDocument(entry: TunnelEntry): Promise<{ token: string | nul
 /** Hub 自己那几页的路径（web/src/auth/AuthGate.tsx 认同一条）。 */
 const HUB_PAGE = "hub";
 
-const when = (iso: string): string => `<time datetime="${escapeHtml(iso)}">${escapeHtml(iso.slice(0, 16).replace("T", " "))} UTC</time>`;
+/** 提示页里怎么叫这台机器：名下只有一台时就是「你的 Navi」。 */
+const naviOf = (binding: BindingRow, several: boolean): string => several ? `「${machineName(binding)}」上的 Navi` : "你的 Navi";
 
-function offlinePage(binding: BindingRow): Response {
+function offlinePage(binding: BindingRow, several: boolean, others: string): Response {
+  const there = several ? "那台" : "自己";
   const body = binding.lastSeenAt
-    ? `上次在线是 ${when(binding.lastSeenAt)}${binding.lastVersion ? `（版本 ${escapeHtml(binding.lastVersion)}）` : ""}。在自己电脑上打开 Navi，它会自动连回来。`
-    : "它还从没连上来过。在自己电脑上打开 Navi，它会自动连上。";
-  return messagePage({ title: "你的 Navi 不在线", body: `${body}换了电脑、要解绑：<a href="/${HUB_PAGE}">我的账号</a>。`, refreshSeconds: 10 });
+    ? `上次在线是 ${when(binding.lastSeenAt)}${binding.lastVersion ? `（版本 ${escapeHtml(binding.lastVersion)}）` : ""}。在${there}电脑上打开 Navi，它会自动连回来。`
+    : `它还从没连上来过。在${there}电脑上打开 Navi，它会自动连上。`;
+  return messagePage({ title: `${naviOf(binding, several)} 不在线`, body: `<p>${body}换了电脑、要解绑：<a href="/${HUB_PAGE}">我的账号</a>。</p>${others}`, refreshSeconds: 10 });
+}
+
+function upgradePage(binding: BindingRow, version: string, others: string): Response {
+  return messagePage({
+    title: `${naviOf(binding, true)} 要升级`,
+    body: `<p>它现在是 ${escapeHtml(version)}，这个版本的页面还不支持一个账号绑多台电脑。在那台电脑上把 Navi 升级到最新版，这一页会自动打开。</p>${others}`,
+    refreshSeconds: 10,
+  });
 }
 
 /** 5.3：本机报来的那份 Hub 手里没有。 */
-async function missingPage(deps: HubSpaDeps, entry: { version: string; webHash: string }, admin: boolean): Promise<Response> {
+async function missingPage(deps: HubSpaDeps, entry: { version: string; webHash: string }, admin: boolean, navi: string, others: string): Promise<Response> {
   const version = escapeHtml(entry.version);
   const short = escapeHtml(entry.webHash.slice(0, 12));
   const official: OfficialState | null = await deps.fetcher.ensure(entry);
@@ -173,7 +142,7 @@ async function missingPage(deps: HubSpaDeps, entry: { version: string; webHash: 
   if (official?.state === "pending" || justArrived) {
     return messagePage({
       title: `正在准备 ${entry.version} 的页面`,
-      body: "这台 Hub 第一次见到这个版本，正在从发布地址下载对应的页面，几秒后自动刷新。",
+      body: `<p>这台 Hub 第一次见到这个版本，正在从发布地址下载对应的页面，几秒后自动刷新。</p>${others}`,
       refreshSeconds: justArrived ? 1 : 3,
     });
   }
@@ -183,27 +152,27 @@ async function missingPage(deps: HubSpaDeps, entry: { version: string; webHash: 
     const command = `navi hub import-web navi-web-${version}.tar.gz`;
     return messagePage({
       title: `这台 Hub 还没有 ${entry.version} 的页面`,
-      body: `从发布地址下载失败：${escapeHtml(official.error)}。` +
+      body: `<p>从发布地址下载失败：${escapeHtml(official.error)}。` +
         (admin
           ? `你可以把官方的前端包下载下来传到服务器上，再执行：<code>${command}</code>`
-          : `请管理员（${adminNames}）把官方的前端包传到服务器上导入：<code>${command}</code>`),
+          : `请管理员（${adminNames}）把官方的前端包传到服务器上导入：<code>${command}</code>`) + `</p>${others}`,
       refreshSeconds: 60,
     });
   }
   const why = official?.state === "mismatch" ? `它和官方 ${version} 版的页面内容不一样（多半是自己构建、沿用了官方版本号）。` : "";
   return messagePage({
-    title: "你的 Navi 是自己构建的版本",
-    body: `版本 ${version}，页面指纹 ${short}。${why}Hub 只发它自己保存的页面代码，不从你的电脑取。` +
+    title: `${navi} 是自己构建的版本`,
+    body: `<p>版本 ${version}，页面指纹 ${short}。${why}Hub 只发它自己保存的页面代码，不从你的电脑取。` +
       (admin
         ? "在你电脑上的 Navi 里点 设置 → Hub →「把这份前端传到 Hub」，传完这一页自己会刷新。也可以导出前端包传到服务器上，执行：" +
           "<code>navi hub import-web --allow-unsigned &lt;文件&gt;</code>"
-        : `请管理员（${adminNames}）导入这份前端：在你电脑上的 Navi 里点 设置 → Hub →「导出前端包」交给他。`),
+        : `请管理员（${adminNames}）导入这份前端：在你电脑上的 Navi 里点 设置 → Hub →「导出前端包」交给他。`) + `</p>${others}`,
     refreshSeconds: 10,
   });
 }
 
 function noBundledWeb(): Response {
-  return messagePage({ title: "这台 Hub 没有自带前端", body: "装好的 Navi 里缺了 web/dist 或它的构建身份（web/build-manifest.json）。重新解开发布包，或在源码检出里执行 <code>npm -w web run build</code> 后重启。" });
+  return messagePage({ title: "这台 Hub 没有自带前端", body: "<p>装好的 Navi 里缺了 web/dist 或它的构建身份（web/build-manifest.json）。重新解开发布包，或在源码检出里执行 <code>npm -w web run build</code> 后重启。</p>" });
 }
 
 export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
@@ -215,30 +184,41 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
       return c.notFound();
     }
     const own = deps.store.resolve(deps.bundledHash());
+    const me = signedIn(c);
+    const pick = me ? await pickMachine(me.userId, readHubMachine(new URL(c.req.url).search)) : null;
     // Hub 自己那几页（`/hub`：我的账号、绑定本机、用户）一律发 Hub 自带的那份前端，不看本机：本机不在线、或者
     // 那台电脑丢了，换电脑和解绑都只能在这里做。账号这一摊的接口全由 Hub 自己答，和本机是哪个版本无关。
-    if (rel === HUB_PAGE || rel === `${HUB_PAGE}/`) return own ? sendIndex(deps.store, own, null) : noBundledWeb();
-    const me = signedIn(c);
-    const binding = me ? await bindingOfUser(me.userId) : null;
-    if (!me || !binding) return own ? sendBuild(c, deps.store, own, rel, null) : rel.startsWith("assets/") ? sendAsset(c, deps.store, null, rel) : noBundledWeb();
-
-    const entry = await deps.registry.online(me.userId);
-    if (!entry) {
-      // 页面已经开着、本机刚掉线：它要懒加载的 chunk 照样发（按文件名在全部版本里找）。
-      if (rel.startsWith("assets/")) return sendAsset(c, deps.store, null, rel);
-      return offlinePage(binding);
+    if (rel === HUB_PAGE || rel === `${HUB_PAGE}/`) {
+      return own ? sendIndex(deps.store, own, { machine: pick?.kind === "ok" ? pick.binding : null }) : noBundledWeb();
     }
+    // 真文件不挑在不在线：页面已经开着、本机刚掉线，它要懒加载的 chunk 照样发。
+    const machines = (pick?.machines ?? []).map((binding) => ({
+      binding, webHash: deps.registry.peek(binding.userId, binding.fingerprint)?.webHash ?? binding.lastWebHash,
+    }));
+    const file = storedFile(c, deps.store, rel, own, machines, HUB_PAGE);
+    if (file) return file;
+    if (isAssetPath(rel)) return noSuchFile();
+
+    if (!me || !pick || pick.kind === "unbound") return own ? sendIndex(deps.store, own) : noBundledWeb();
+    if (pick.kind === "unknown") return unknownMachinePage(deps.registry, pick.machines);
+    if (pick.kind === "unspecified") {
+      const last = lastMachine(c, pick.machines);
+      return last ? redirectToMachine(c, last) : choosePage(c, deps.registry, pick.machines);
+    }
+    const { binding } = pick;
+    const several = pick.machines.length > 1;
+    const others = otherMachines(deps.registry, pick.machines, binding);
+    const entry = await deps.registry.online(me.userId, binding.fingerprint);
+    if (!entry) return offlinePage(binding, several, others);
     entry.suspect();
-    if (rel.startsWith("assets/")) return sendAsset(c, deps.store, entry.webHash, rel);
-    const current = deps.store.resolve(entry.webHash);
-    if (rel && rel !== "index.html" && hasFile(current, rel)) return sendFile(c, deps.store, current, rel);
     const ticket = deps.registry.identityTicket(entry);
     const doc = await borrowDocument(entry);
     if (doc.webHash) await deps.registry.adoptPageHash(entry, doc.webHash, ticket);
     // 发哪一份、缺了怎么解释，用同一份快照：等的工夫里 entry 可能又被心跳改过，两处各读一次会对不上。
     const want = { version: entry.version, webHash: entry.webHash };
     const build = deps.store.resolve(want.webHash);
-    if (build) return sendIndex(deps.store, build, doc.token);
-    return missingPage(deps, want, me.admin);
+    if (!build) return missingPage(deps, want, me.admin, naviOf(binding, several), others);
+    if (several && !machineAware(deps.store, build)) return upgradePage(binding, want.version, others);
+    return sendIndex(deps.store, build, { token: doc.token, machine: binding, remember: true });
   });
 }

@@ -2,6 +2,7 @@
 // 写回地址栏在 WorkspaceShell 里（它手上才有全部状态）；后退 / 前进时同样从这里重读。
 import type { ComposerDraft } from "../composer/TaskComposerPanel.tsx";
 import type { readGitLocation } from "../git-workbench/navigation.ts";
+import { replacePage } from "../lib/hubMachine.ts";
 import { parseSettingsSection, type SettingsSection } from "../settings/sections.ts";
 import type { TaskScopeKind } from "./taskScope.ts";
 
@@ -56,5 +57,5 @@ export function writeUrlSelection(state: UrlSelection) {
   else if (state.paletteOpen) params.set("view", "palette");
   else if (state.reviewOpen) params.set("view", "review");
   const query = params.toString();
-  window.history.replaceState(null, "", query ? `${window.location.pathname}?${query}` : window.location.pathname);
+  replacePage(query ? `${window.location.pathname}?${query}` : window.location.pathname);
 }

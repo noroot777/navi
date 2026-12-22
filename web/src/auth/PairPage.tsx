@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PairTicket } from "@navi/shared";
 import { ApiError } from "../lib/apiClient.ts";
 import { authApi } from "../lib/authApi.ts";
+import { replacePage } from "../lib/hubMachine.ts";
 import { AuthShell } from "./AuthShell.tsx";
 import { LoginPage } from "./LoginPage.tsx";
 
@@ -39,7 +40,7 @@ function takePairCode(): string | null {
   const code = url.searchParams.get("pair");
   if (code === null) return null;
   url.searchParams.delete("pair");
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  replacePage(`${url.pathname}${url.search}${url.hash}`);
   return code.trim() || null;
 }
 

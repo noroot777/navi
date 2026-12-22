@@ -8,7 +8,7 @@
 分流列的含义：
 
 - **Hub**：Hub 用自己的库处理，不转发。
-- **转发**：整段转给当前登录用户的本机。
+- **转发**：整段转给当前登录用户的本机。绑了几台时按网址参数 `machine` 挑，挑不出回 409；转发前去掉这个参数（hub.md 6.7）。
 - **转发·默认关**：转发，但本机对 Hub 来源默认拒绝，机主可以在设置里打开（hub.md 6.4）。
 - **不提供**：经 Hub 一律拒绝，回明确的报错。本机按「Hub 来源永不可用」再拒一道。
 
@@ -28,7 +28,7 @@
 | 469 | 未知 `/api/*` 回 JSON 404 | — |
 | 475 | `/review/*` | 不提供 |
 | 549–604 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
-| 607 | `/*` SPA（`serveSpa`，往 `index.html` 盖真人动作凭据） | **Hub 的产物仓库**（hub.md 第 5 节、3.4） |
+| 607 | `/*` SPA（`serveSpa`，往 `index.html` 盖真人动作凭据） | **Hub 的产物仓库**（hub.md 第 5 节、3.4），按 `machine` 发那一台的版本（6.7） |
 
 ## 2. 接口分流表
 
@@ -36,7 +36,7 @@
 
 | 路由 | 文件 | 分流 |
 |---|---|---|
-| `/auth/state` | `auth/routes.ts` | **Hub**。回 multi 和 Hub 标记、账号，以及 `hub: {online, version, lastSeen}` |
+| `/auth/state` | `auth/routes.ts` | **Hub**。回 multi 和 Hub 标记、账号，以及 `hub: {bound, pick, machine, online, version, lastSeen, …}`，说的是请求指明的那一台（hub.md 6.7） |
 | `/auth/login`、`/auth/logout`、`/auth/rotate-key` | `auth/routes.ts` | **Hub** |
 | `/auth/setup`、`/auth/setup/preflight` | `auth/routes.ts` | **Hub**：Hub 上一律 409（没有网页向导，hub.md 10.3）。Linux 服务器版上首次设置和「补做」只认本机直连并带设置令牌 |
 | `/auth/claim/:token[/confirm]` | `auth/routes.ts:301-337` | **Hub** |
@@ -46,7 +46,7 @@
 | `/auth/project-invite/:token`、`/projects/:id/members*`、`/projects/:id/invite*` | `auth/user-routes.ts:309-468` | **不提供**（跨用户共享） |
 | `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
 | `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
-| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | `hub/routes.ts` | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发）。已有：`POST /hub/bind-code`、`GET /hub/bindings`、`DELETE /hub/bindings/:指纹`、`GET /hub/health`（免登录） |
+| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | `hub/routes.ts` | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发）。已有：`POST /hub/bind-code`、`GET /hub/bindings`、`GET /hub/machines`（自己名下的机器）、`DELETE /hub/bindings/:指纹`、`GET /hub/health`（免登录） |
 | 页面 `/hub` | `hub/web-pages.ts` | **Hub**。不是接口，是一页：不论绑没绑、本机在不在线，都发 Hub 自带的那份前端（我的账号、用户），离线时也能解绑、拿新绑定码（hub.md 第 8 节） |
 | 新增 `POST /_hub/bind`、`POST /_hub/bind/preview`、`POST /_hub/unbind`（`/api` 之外） | `hub/routes.ts` | **Hub**。本机连接器先拿码问「会绑到谁、管理员是谁」（写告知用，码不作废），再交码 + 机器签名换绑定，点「断开并解绑」或撤回一次没记下的绑定时用这台机器的私钥签名、只撤那一个绑定号并留墓碑、之后带这一号的绑定一律拒（hub.md 6.1）；身份闸按页面路径放过，凭据在路由里验 |
 | 新增 `POST /hub/web-builds`（本机设置上传自编译前端，hub.md 5.5） | — | **Hub**。只认 `Authorization: Bearer <管理员个人密钥>`，不认 cookie 会话、不认机器签名；先验密钥再收包体 |
@@ -63,7 +63,7 @@
 | 事件流 | `/events`（`routes.ts:588`，SSE） |
 | 飞书设置 | `im/routes.ts` `/im/feishu/*`（每人用自己的企业自建应用，Hub 不碰飞书，hub.md 第 7 节） |
 | 诊断 | `runtime-log/routes.ts`（导出是 attachment） |
-| 健康 | `/health`（`routes.ts:132`）。经 Hub 时登录后转发给本机；Hub 自己的健康检查是 `/hub/health` |
+| 健康 | `/health`（`routes.ts:132`）。经 Hub 时登录后转发给本机，挑哪一台同「转发」；Hub 自己的健康检查是 `/hub/health` |
 
 ### 转发·默认关
 

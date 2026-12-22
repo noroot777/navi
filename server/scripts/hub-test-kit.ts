@@ -1,4 +1,4 @@
-// test:hub-tunnel 和 test:hub-web-pages 共用的几件事：起一台真 Hub（`navi hub init` + `navi serve`，临时数据根、
+// test:hub-tunnel、test:hub-machines、test:hub-web-pages 等端到端用例共用的几件事：起一台真 Hub（`navi hub init` + `navi serve`，临时数据根、
 // 随机端口）、建账号、绑本机、起假本机（hub-test-local.ts）、发请求、做前端产物夹具。
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -10,7 +10,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { hubBindCanonical, webManifestCanonical } from "@navi/shared/hub";
+import { HUB_MACHINE_AWARE_META, hubBindCanonical, webManifestCanonical } from "@navi/shared/hub";
 import { webBuildManifest } from "@navi/shared/web-build";
 import type { WebBuildManifest } from "@navi/shared/web-identity";
 import { packWebBundle } from "../src/hub/web-bundle.js";
@@ -181,13 +181,13 @@ export function newMachine(label: string): Machine {
   return { keyFile, publicKey, privateKeyPem };
 }
 
-/** 这个账号拿一个绑定码，这台机器签名交上去。 */
-export async function bind(hub: Hub, key: string, machine: Machine): Promise<string> {
+/** 这个账号拿一个绑定码，这台机器签名交上去。回机器指纹。 */
+export async function bind(hub: Hub, key: string, machine: Machine, machineName = "test"): Promise<string> {
   const { code } = (await http(hub.port, "POST", "/api/hub/bind-code", { headers: bearer(key) })).json();
   const ts = Date.now();
   const nonce = randomBytes(16).toString("hex");
   const signature = sign(null, Buffer.from(hubBindCanonical({ hubHost: new URL(hub.url).host, ts, nonce, code })), createPrivateKey(machine.privateKeyPem)).toString("base64");
-  const bound = await http(hub.port, "POST", "/_hub/bind", { body: { code, publicKey: machine.publicKey, ts, nonce, signature, machineName: "test" } });
+  const bound = await http(hub.port, "POST", "/_hub/bind", { body: { code, publicKey: machine.publicKey, ts, nonce, signature, machineName } });
   assert.equal(bound.status, 200, bound.text);
   return bound.json().fingerprint;
 }
@@ -247,21 +247,24 @@ export function startLocal(input: { hubUrl: string; signHost?: string; machine: 
   };
 }
 
-/** 一份假的 web/dist：index.html 带一段内联脚本（CSP 要给它的 hash），引一个 assets 下的脚本。 */
-export function makeDist(name: string, marker: string, asset = `assets/index-${marker.replace(/\W/g, "")}.js`): string {
+/**
+ * 一份假的 web/dist：index.html 带一段内联脚本（CSP 要给它的 hash），引一个 assets 下的脚本。`machineAware` 为 false：
+ * 还不会给请求带机器编号的老前端（docs/hub.md 6.7）。
+ */
+export function makeDist(name: string, marker: string, asset = `assets/index-${marker.replace(/\W/g, "")}.js`, machineAware = true): string {
   const dir = join(scratch, "dists", name);
   mkdirSync(join(dir, "assets"), { recursive: true });
   writeFileSync(join(dir, ...asset.split("/")), `console.log(${JSON.stringify(marker)})\n`);
   writeFileSync(join(dir, "favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
-  writeFileSync(join(dir, "index.html"), `<!doctype html><html><head><title>Navi ${marker}</title><script>window.BOOT=${JSON.stringify(marker)}</script>` +
+  writeFileSync(join(dir, "index.html"), `<!doctype html><html><head><title>Navi ${marker}</title>${machineAware ? `<meta name="${HUB_MACHINE_AWARE_META}" content="1">` : ""}<script>window.BOOT=${JSON.stringify(marker)}</script>` +
     `<script type="module" src="/${asset}"></script></head><body></body></html>\n`);
   return dir;
 }
 
 export type Fixture = { dist: string; manifest: WebBuildManifest; signed: Buffer; unsigned: Buffer };
 
-export function fixture(name: string, version: string, marker = version, asset?: string): Fixture {
-  const dist = makeDist(name, marker, asset);
+export function fixture(name: string, version: string, marker = version, asset?: string, machineAware = true): Fixture {
+  const dist = makeDist(name, marker, asset, machineAware);
   const manifest = webBuildManifest(dist, { version, commit: null });
   const signature = sign(null, Buffer.from(webManifestCanonical(JSON.stringify(manifest))), releaseKey.privateKey).toString("base64");
   return { dist, manifest, signed: packWebBundle({ dist, manifest, signature }), unsigned: packWebBundle({ dist, manifest }) };

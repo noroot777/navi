@@ -18,6 +18,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect } from "node:net";
 import { bearer, bind, cleanup, freePort, http, navi, newMachine, sleep, sse, startHub, startLocal, type Hub } from "./hub-test-kit.js";
+import { hubMachineId, withHubMachine } from "@navi/shared/hub";
 
 const HASH_A = "a".repeat(64);
 const HASH_B = "b".repeat(64);
@@ -88,7 +89,7 @@ try {
   const machineA = newMachine("machine-a");
   const machineB = newMachine("machine-b");
   const fingerprintA = await bind(hub, hub.adminKey, machineA);
-  await bind(hub, hub.memberKey, machineB);
+  const fingerprintB = await bind(hub, hub.memberKey, machineB);
   const localA = startLocal({ hubUrl: hub.url, machine: machineA, name: "a", version: "0.4.0", webHash: HASH_A, transport: "upgrade" });
   const localB = startLocal({ hubUrl: hub.url, machine: machineB, name: "b", version: "0.4.1", webHash: HASH_B, transport: "upgrade" });
   const connectedA = await localA.waitFor((e) => e.ev === "connected", 20_000, "本机 A 连上");
@@ -292,8 +293,11 @@ try {
     const lost = await http(port, "GET", "/api/health", { headers: admin });
     assert.equal(lost.status, 503, "机器 A 换绑给李四：张三这边当场读不到");
     await localA.waitFor((e) => e.ev === "connected" && e.t > before && e.account.name === "李四", 10_000, "机器 A 以李四的身份连回来");
-    await until("李四现在到的是机器 A", 5_000, async () => (await http(port, "GET", "/api/health", { headers: member })).json().local === "a");
-    await localB.waitFor((e) => e.ev === "dial-failed" && e.refused && e.t > before, 5_000, "李四原来那台（B）被顶掉");
+    // 李四名下现在有两台：各按编号到，原来那台（B）没被顶掉（6.7；多台的其余几条在 test:hub-machines）。
+    const at = (fingerprint: string) => http(port, "GET", withHubMachine("/api/health", hubMachineId(fingerprint)), { headers: member });
+    await until("李四按编号到得了机器 A", 5_000, async () => (await at(fingerprintA)).json().local === "a");
+    assert.equal((await at(fingerprintB)).json().local, "b", "李四原来那台（B）照常");
+    assert.ok(!localB.events.some((e) => e.ev === "disconnected" && e.t > before), "B 的隧道没断过");
     await localB.stop();
     await bind(hub, hub.adminKey, machineA);
     await until("机器 A 回到张三名下", 10_000, async () => (await http(port, "GET", "/api/health", { headers: admin })).json().local === "a");

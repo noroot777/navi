@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowSquareOut, Globe, Play, Stop } from "@phosphor-icons/react";
 import { id, request } from "../lib/apiClient.ts";
+import { apiUrl } from "../lib/hubMachine.ts";
 import { InspectorHeadActions, useInspectorNav } from "../inspector/index.ts";
 import { InspNone, InspTool } from "../inspector/parts.tsx";
 import { runtimeApi } from "./runtimeApi.ts";
@@ -45,7 +46,7 @@ export function ServiceInspector({ runtime, taskRunning }: { runtime: TaskRuntim
     <div className="runtime-service">
       <InspectorHeadActions>
         {serviceReady && <InspTool label="在共享浏览器里查看" onClick={openBrowser}><Globe size={14} /></InspTool>}
-        {serviceReady && <a className="insp-tool" href={service.url!} target="_blank" rel="noreferrer" aria-label="打开"><ArrowSquareOut size={14} /></a>}
+        {serviceReady && <a className="insp-tool" href={apiUrl(service.url!)} target="_blank" rel="noreferrer" aria-label="打开"><ArrowSquareOut size={14} /></a>}
         {service.running
           ? <InspTool label="停止" disabled={busy} onClick={() => void perform(() => runtimeApi.stop(taskId))}><Stop size={14} /></InspTool>
           : service.command && <InspTool label="重启" disabled={busy || taskRunning}
@@ -59,7 +60,7 @@ export function ServiceInspector({ runtime, taskRunning }: { runtime: TaskRuntim
           <span className="runtime-service-state">{status.text}</span>
         </div>
         {/* 链接走 navi 的代理地址（别的设备也打得开）；写出来的是人认得的本机端口。 */}
-        {serviceReady && <a className="runtime-service-url" href={service.url!} target="_blank" rel="noreferrer">
+        {serviceReady && <a className="runtime-service-url" href={apiUrl(service.url!)} target="_blank" rel="noreferrer">
           {service.port ? `localhost:${service.port}` : service.url}
         </a>}
         {service.command && <code className="runtime-service-command">{service.command}</code>}

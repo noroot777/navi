@@ -20,6 +20,8 @@
     <meta name="theme-color" content="#efeff0" />
     <!-- 告诉 macOS 壳：这份页面会给红绿灯让位（styles/window-shell.css），内容可以铺到窗口顶。 -->
     <meta name="navi-window-chrome" content="overlay" />
+    <!-- 告诉 Hub：这份页面认得网址里的机器编号（lib/hubMachine.ts），名下有几台电脑时也能打开。 -->
+    <meta name="navi-hub-machine-aware" content="1" />
     <title>Navi</title>
     <script>
       // 深浅色在第一帧之前拨好:等 bundle 起来再拨，深色用户每次开页都先闪一屏白。
@@ -47,7 +49,11 @@
       // **必须是同步的经典脚本**：加上 type="module" 它就变成 defer，跟 bundle 一起排到
       // 解析之后跑，这里争取的那点提前量当场归零。
       // 接它的是 src/lib/authProbe.ts；接不住就照常自己请求一次，那条路径永远能工作。
-      window.__naviAuthProbe = fetch("/api/auth/state", { credentials: "same-origin" })
+      //
+      // 网址里的机器编号（经 Hub 打开时，lib/hubMachine.ts）原样带过去，写错的也照带，由 Hub 说对不上。
+      var machine = new URLSearchParams(location.search).getAll("machine")
+        .map(function (id) { return "machine=" + encodeURIComponent(id); }).join("&");
+      window.__naviAuthProbe = fetch("/api/auth/state" + (machine && "?" + machine), { credentials: "same-origin" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .catch(function () { return null; });
     </script>

@@ -8,7 +8,7 @@
 //    HTML / SVG / JS 要么被 CSP sandbox 关进不透明源，要么只能下载（guardResponseHeaders）。
 import http2, { type ClientHttp2Session, type ClientHttp2Stream, type IncomingHttpHeaders, type OutgoingHttpHeaders } from "node:http2";
 import { Readable } from "node:stream";
-import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
+import { HUB_FORWARD_HEADERS, stripHubMachine } from "@navi/shared/hub";
 import { NAVI_HEADERS, headerNameGenerations, type NaviHeaderName } from "@navi/shared/http-headers";
 
 const { NGHTTP2_CANCEL } = http2.constants;
@@ -172,7 +172,8 @@ export async function forwardToTunnel(target: TunnelTarget, request: Request): P
   const bodyless = method === "GET" || method === "HEAD" || !request.body;
   let stream: ClientHttp2Stream;
   try {
-    stream = target.session.request(requestHeaders(target, method, url.pathname + url.search, forwardableRequestHeaders(request.headers)), { endStream: bodyless });
+    // 机器编号是给 Hub 挑机器用的，到这里已经用完：剥掉再转，本机的业务路由看不到它。
+    stream = target.session.request(requestHeaders(target, method, url.pathname + stripHubMachine(url.search), forwardableRequestHeaders(request.headers)), { endStream: bodyless });
   } catch (error) {
     return unreachable((error as NodeJS.ErrnoException).code ?? (error as Error).message);
   }

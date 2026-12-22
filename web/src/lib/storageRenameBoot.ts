@@ -1,5 +1,8 @@
 // 副作用模块：main.tsx 的第一个 import。其余模块有的在被 import 的那一刻就读存储（theme.ts），
 // 所以挪键必须先于它们执行（ESM 按 import 的先后求值）。说明见 storageRename.ts。
+// 挪完再按电脑隔开（经 Hub 打开时，见 machineStorage.ts），并把地址栏上的电脑编号补齐：路由也是一启动就读地址。
+import { hubMachine, stampPageAddress } from "./hubMachine.ts";
+import { isolateStorage, isolateStorageEvents } from "./machineStorage.ts";
 import { keepLegacyReadable, renameLegacyStorageKeys } from "./storageRename.ts";
 
 for (const pick of [() => window.localStorage, () => window.sessionStorage]) {
@@ -18,4 +21,10 @@ for (const pick of [() => window.localStorage, () => window.sessionStorage]) {
   } catch {
     // 读写存储本身出错：旧键原样留着，下次启动再挪。
   }
+}
+
+if (hubMachine) {
+  isolateStorage(hubMachine);
+  isolateStorageEvents(hubMachine);
+  stampPageAddress();
 }

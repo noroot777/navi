@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { BranchPlanView, Task, TaskListItem } from "@navi/shared";
 import { familyAcceptanceNotices, familySelectionBlock } from "@navi/shared/branch-plan";
 import { api } from "../lib/api.ts";
+import { pageUrl } from "../lib/hubMachine.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import type { useBranchPlan } from "../review/useBranchPlan.ts";
 import { BaseUpdateRecoveryControl } from "./BaseUpdateRecoveryControl.tsx";
@@ -11,7 +12,7 @@ import { refreshTaskFacts } from "./taskFacts.ts";
 
 type Plan = ReturnType<typeof useBranchPlan>;
 
-const taskHref = (projectId: string, taskId: string) => `/?${new URLSearchParams({ project: projectId, task: taskId })}`;
+const taskHref = (projectId: string, taskId: string) => pageUrl(`/?${new URLSearchParams({ project: projectId, task: taskId })}`);
 
 /** 这一按被依赖挡住的那句（红行）；null = 依赖不拦。和服务端 acceptanceGuard 的依赖判据同源。 */
 export function dependencyBlocked(view: BranchPlanView | null, error: string | null): boolean {

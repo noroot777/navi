@@ -171,7 +171,7 @@ export function mountUserRoutes(api: Hono, hooks: UserRouteHooks = {}): void {
 
   // ── 停用 / 恢复 ───────────────────────────────────────────────────────────
   // 停用 = 断会话 + 装配给的收拾(work:停他名下 running/queued 任务、暂停他建的日程,§五 B7;
-  // Hub:断开他那台本机的隧道)。
+  // Hub:断开他名下本机的隧道)。
   // **不做删除** —— 那牵扯归属转移。
   api.post("/users/:id/suspend", async (c) => {
     try {

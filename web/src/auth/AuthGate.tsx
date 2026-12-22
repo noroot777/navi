@@ -4,9 +4,10 @@
 //
 // 自用模式下在 navi 所在的那台机器上打开,这一层**整体透明**:直接渲染 children,不多一个
 // DOM 节点。从别的设备打开时先过配对那一屏(`needsAccessKey`)。
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { AuthState } from "@navi/shared";
 import { authApi } from "../lib/authApi.ts";
+import { pageUrl, replacePage } from "../lib/hubMachine.ts";
 import { setResourceRoots } from "../lib/resourceRoots.ts";
 import { ApiError } from "../lib/apiClient.ts";
 import { bindTaskReadsOwner } from "../lib/taskReadSync.ts";
@@ -43,6 +44,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   // 深色品牌面板,而它多数时候只存在一个 RTT,闪出来再跳走比什么都不显示更吵(远程
   // 访问时用户看到的就是「刷新一下先闪一屏登录页」)。真等久了才淡入一行低调的字。
   const [waitedLong, setWaitedLong] = useState(false);
+  // 这个页面上一次问到的身份是不是「没登录」。
+  const signedOut = useRef(false);
   useEffect(() => {
     const timer = setTimeout(() => setWaitedLong(true), 400);
     return () => clearTimeout(timer);
@@ -52,6 +55,13 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setRefreshing(true);
     try {
       const next = await authApi.state();
+      // 经 Hub 打开时，登录这一下之后整页重开：没登录看到的是 Hub 自带的前端（或者上一个账号那台电脑的），由 Hub
+      // 按网址挑出是哪一台、发那一台对应的前端（docs/hub.md 6.7）。重开的那一页一来就是已登录，不会再来一遍。
+      if (signedOut.current && next.user && isViaHub(next) && next.hub?.bound) {
+        window.location.reload();
+        return true;
+      }
+      signedOut.current = !next.user;
       // 工作台只在拿到状态之后才渲染,所以附件/证据的同步判定一开画就认得本实例的目录。
       setResourceRoots(next.resourceRoots);
       setState(next);
@@ -85,11 +95,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [admitted]);
 
   // 领完 key / 加完项目之后要回到工作台:换 URL + 重新问一次状态。
+  // 经 Hub 时那几页是 Hub 自带的前端,工作台要整页打开(同上面 refresh 里那一条)。
+  const viaHub = state !== null && isViaHub(state);
   const leaveRoute = useCallback(() => {
-    window.history.replaceState(null, "", "/");
+    if (viaHub) {
+      window.location.assign(pageUrl("/"));
+      return;
+    }
+    replacePage("/");
     setRoute(null);
     void refresh();
-  }, [refresh]);
+  }, [refresh, viaHub]);
 
   // 模式固定自用(本机自用模式、Navi.app 起的服务)就没有邀请这回事:领取 / 加入链接一律回工作台。
   // 领取页因此要等身份状态到了再出(多一个 RTT),否则会先闪一下「领取你的 navi 账号」。`/hub` 只在经 Hub 打开时有。
@@ -97,7 +113,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     && (route.kind === "hub" ? !isViaHub(state) : state.localOnly || state.desktopApp);
   useEffect(() => {
     if (ignoreRoute) {
-      window.history.replaceState(null, "", "/");
+      replacePage("/");
       setRoute(null);
     }
   }, [ignoreRoute]);
