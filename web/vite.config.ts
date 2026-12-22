@@ -53,4 +53,9 @@ export default defineConfig({
     },
   },
   build: { outDir: "dist" },
+  experimental: {
+    // 脚本和样式里引用别的产物文件一律用相对地址：经 Hub 打开时文件在 `/_hub/web/<指纹>/assets/…`（docs/hub.md 5.2），
+    // 写死 `/assets/…` 就丢了是哪一份。index.html 里仍是绝对地址，页面路径有好几层。
+    renderBuiltUrl: (_file, { hostType }) => hostType === "html" ? undefined : { relative: true },
+  },
 });

@@ -1,6 +1,7 @@
 // 经 Hub 打开时前端的几样判断（docs/hub.md 3.2、5.4、5.5、第 8 节）：
 //   · 页顶那一句：本机不在线怎么说（上次在线、版本）、账号不绑本机了；Hub 回的 503 怎么合进手里那份；
 //   · 网址指不到名下的哪一台（6.7）：没说是哪台、说的那台不在名下各一句，Hub 回的 409 怎么合进来；
+//   · 「绑定本机」卡：解绑只对页面指明的那台，说不清是哪一台时只列出来挑、没有解绑；
 //   · 版本差：本机比 Hub 新要提示；比「Hub 往前数 10 个版本」还旧，只在数得出确实超过时才提示，dev 版不比；
 //   · 本机给的地址当不可信输入：window.open / 终端链接只开 http(s)；正文图片只放同源、https、data:image、blob，
 //     经 Hub 时 http 不放；
@@ -12,9 +13,12 @@
 //
 // 跑法：npm -w web run test:hub-view
 import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { AuthState } from "@navi/shared";
-import type { HubConnectionView, HubPresence } from "@navi/shared/hub";
+import type { HubBindingView, HubConnectionView, HubPresence } from "@navi/shared/hub";
 import { isViaHub } from "../src/auth/authContext.ts";
+import { HubBoundMachines, selectedBinding } from "../src/hub/HubBoundMachines.tsx";
 import { hubOfflineLine, hubVersionGap, presenceAfterMachineError, presenceAfterOffline, shortWhen } from "../src/hub/hubVersion.ts";
 import { coalescedReader } from "../src/lib/coalescedReader.ts";
 import { httpUrlOnly, imageSrcAllowed } from "../src/lib/safeUrl.ts";
@@ -118,6 +122,25 @@ assert.equal(summary.detail[0], "经 WebSocket · 已连 2 天");
 assert.equal(spanLabel("2026-12-22T09:59:50Z", now), "不到 1 分钟");
 assert.equal(spanLabel("2026-12-22T07:00:00Z", now), "3 小时");
 assert.equal(spanLabel(null, now), null);
+
+// ── 「绑定本机」卡上绑着的电脑（6.7）──────────────────────────────────────────────
+const bound = (fingerprint: string, machineName: string): HubBindingView => ({
+  userId: "u1", userName: "张三", fingerprint, shortFingerprint: fingerprint.slice(0, 4).toUpperCase(), machineName, boundAt: "2026-12-20T00:00:00Z", lastSeenAt: null, lastVersion: null,
+});
+const two = [bound("aaaa1111ffff", "公司 Mac"), bound("bbbb2222ffff", "家里 PC")];
+const boundRows = (bindings: HubBindingView[], machine: string | null) =>
+  renderToStaticMarkup(createElement(HubBoundMachines, { bindings, machine, online: false, busy: false, onUnbind: () => {} }));
+assert.equal(selectedBinding(two, "bbbb2222"), two[1]);
+const onHouse = boundRows(two, "bbbb2222");
+assert.ok(onHouse.includes("家里 PC") && !onHouse.includes("公司 Mac") && onHouse.includes("解绑"), onHouse);
+for (const machine of [null, "", "cccc3333"]) {
+  assert.equal(selectedBinding(two, machine), null, "不拿头一台顶上");
+  const choose = boundRows(two, machine);
+  assert.ok(!choose.includes("解绑"), choose);
+  assert.ok(choose.includes('href="/hub?machine=aaaa1111"') && choose.includes('href="/hub?machine=bbbb2222"'), choose);
+}
+assert.ok(!boundRows([two[0]!], "bbbb2222").includes("解绑"), "指明的那台刚解掉：剩下的那台不顶上来");
+assert.equal(boundRows([], null), "");
 
 // ── 身份判据 ────────────────────────────────────────────────────────────────
 const state = (patch: Partial<AuthState>): AuthState => ({

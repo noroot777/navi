@@ -5,9 +5,9 @@ import { CopyButton } from "../components/CopyButton.tsx";
 import { Button } from "../components/ui.tsx";
 import { coalescedReader, type CoalescedReader } from "../lib/coalescedReader.ts";
 import { hubMachine, openMachine } from "../lib/hubMachine.ts";
-import { seenLabel } from "../lib/pairing.ts";
 import type { Notify } from "../lib/notify.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
+import { HubBoundMachines, selectedBinding } from "./HubBoundMachines.tsx";
 import { hubAccountApi } from "./hubApi.ts";
 import { hubPresence, refreshHubPresence, subscribeHubPresence } from "./hubPresence.ts";
 import { shortWhen } from "./hubVersion.ts";
@@ -24,7 +24,7 @@ const bindingKey = (row: HubBindingView) => `${row.fingerprint}@${row.boundAt}`;
 
 /**
  * Hub 上「我的账号 → 绑定本机」（docs/hub.md 6.1、6.7）：拿一次性绑定码、看绑的电脑、解绑。名下有几台时，这张卡
- * 说的是这个页面看的那一台；页面不属于哪一台时说头一台。
+ * 说的、解绑的是这个页面看的那一台；页面不属于哪一台时列出来挑，挑了才能解绑（HubBoundMachines）。
  *
  * 拿了码之后每 3 秒看一眼绑定列表：自己电脑上那边一绑成（多出一次拿码前没有的绑定），整页打开新绑的那台。不能只
  * 重问身份就地换成工作台：手上这份页面代码是 Hub 自带的（或者别的电脑的），Hub 给那台电脑发的是它自己那一份
@@ -106,7 +106,7 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     ) : null;
   }
 
-  const binding = bindings.find((row) => hubMachineId(row.fingerprint) === hubMachine) ?? bindings[0] ?? null;
+  const binding = selectedBinding(bindings, hubMachine);
 
   const mint = async () => {
     setBusy(true);
@@ -138,33 +138,21 @@ export function HubBindCard({ notify }: { notify: Notify }) {
   };
 
   const online = !!binding && !!presence?.online && presence.machine?.id === hubMachineId(binding.fingerprint);
-  const seen = binding?.lastSeenAt ? `上次在线 ${seenLabel(binding.lastSeenAt)}` : "还没连上来过";
 
   return (
     <section className="settings-section">
       <h2>绑定本机</h2>
       <div className="settings-card">
-        {binding ? (
-          <div className="settings-row">
-            <div>
-              <b>{binding.machineName || "我的电脑"}</b>
-              <small>
-                {online ? "在线" : seen}
-                {binding.lastVersion ? ` · ${binding.lastVersion}` : ""} · 指纹 {binding.shortFingerprint}
-              </small>
-            </div>
-            <Button variant="ghost" disabled={busy} onClick={() => setConfirming(true)}>解绑</Button>
-          </div>
-        ) : null}
+        <HubBoundMachines bindings={bindings} machine={hubMachine} online={online} busy={busy} onUnbind={() => setConfirming(true)} />
         <div className="settings-row">
           <div>
-            <b>{binding ? "再绑一台电脑" : "还没绑定本机"}</b>
+            <b>{bindings.length ? "再绑一台电脑" : "还没绑定本机"}</b>
             <small>
               在自己电脑上的 Navi 里打开 设置 → Hub，填这台 Hub 的地址 <code>{window.location.origin}</code> 和绑定码。
-              {binding ? null : "绑好后在这里登录，用的就是那台电脑上的 Navi。"}
+              {bindings.length ? null : "绑好后在这里登录，用的就是那台电脑上的 Navi。"}
             </small>
           </div>
-          {!code && <Button variant={binding ? "secondary" : "primary"} disabled={busy} onClick={() => void mint()}>获取绑定码</Button>}
+          {!code && <Button variant={bindings.length ? "secondary" : "primary"} disabled={busy} onClick={() => void mint()}>获取绑定码</Button>}
         </div>
         {code ? (
           <div className="settings-row hub-bind-code">

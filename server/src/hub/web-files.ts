@@ -1,18 +1,20 @@
-// 从产物仓库里发文件（docs/hub.md 5.2「发页面的规则」），以及 `/assets/*` 该从哪一份里取。
+// 从产物仓库里发文件（docs/hub.md 5.2「发页面的规则」）。
 //
-// 一个账号名下几台电脑的版本可以不同，浏览器要一个资源时得知道它属于哪台电脑的页面（6.7）。资源的地址写在
-// 产物里，Hub 不改写产物，所以带不上编号；看的是是谁来要的（Referer，同源请求浏览器一定带着完整地址）：
-//   · 页面来要：页面地址里有编号，就是那一台的那份。
-//   · 另一个资源来要（懒加载的 chunk、样式里的字体）：来要的那个资源在谁那份里，就从谁那份里找。
-//   · 都说不上来：名下每台的那份都算候选。
-// 候选里这个路径只有一种内容才发，有歧义就 404，不挑一个 —— 挑错了页面会拿到另一个版本的代码。候选里一份都
-// 没有，再按文件名在全部版本里找（assetOwner）：本机升级后，还开着的旧页面懒加载旧 chunk 不至于 404。
+// 一个账号名下几台电脑的版本可以不同，两份产物里又可能有同名不同内容的文件，所以文件地址里写明是哪一份：
+// `/_hub/web/<webHash>/<文件>`。发 index.html 时把入口脚本和样式的地址改成这一种（ownAddresses），脚本里的相对
+// import、样式里的相对 url() 以自己的地址为基准，一路都落在同一份里。这种地址只在那一份里找，没有就是 404。
+//
+// 产物里也有写死成 `/assets/…` 的地址（老版本前端的懒加载和字体）。这时看是谁来要的（Referer，同源请求浏览器一定
+// 带着完整地址）：带着上面那种地址的资源、或者说得清是哪台电脑的页面来要，就跳转到那一份里的地址，后面的依赖接着
+// 带身份。说不清是谁来要的不跳转：几个候选里只有一种内容才发，有歧义就 404，不挑一个 —— 挑错了页面会拿到另一个
+// 版本的代码。
 import { createReadStream } from "node:fs";
 import { extname } from "node:path";
 import { Readable } from "node:stream";
 import type { Context } from "hono";
-import { hubMachineId, readHubMachine } from "@navi/shared/hub";
+import { HUB_WEB_FILES_PATH, hubMachineId, readHubMachine, stripHubMachine } from "@navi/shared/hub";
 import type { BindingRow } from "./bindings.js";
+import { escapeHtml } from "./message-page.js";
 import type { StoredBuild, WebStore } from "./web-store.js";
 
 const MIME: Record<string, string> = {
@@ -61,30 +63,85 @@ function refererOf(c: Context): URL | null {
   return referer.hostname === new URL(c.req.url).hostname ? referer : null;
 }
 
-/** 这个文件该在哪几份里找。`own` 是 Hub 自带的那份。 */
-function candidates(c: Context, store: WebStore, own: StoredBuild | null, machines: MachineWeb[], hubPage: string): StoredBuild[] {
-  const buildsOf = (list: MachineWeb[]): StoredBuild[] => list.map((machine) => store.resolve(machine.webHash)).filter((build) => build !== null);
-  const only = (machineId: string): StoredBuild[] => buildsOf(machines.filter((machine) => hubMachineId(machine.binding.fingerprint) === machineId));
-  const direct = readHubMachine(new URL(c.req.url).search);
-  if (direct !== null) return only(direct);
-  const referer = refererOf(c);
-  const from = referer && pathOf(referer);
-  if (from === hubPage || from === `${hubPage}/`) return own ? [own] : [];
-  const named = referer && readHubMachine(referer.search);
-  if (named) return only(named);
-  const all = machines.length ? buildsOf(machines) : own ? [own] : [];
-  if (!from || !isAssetPath(from)) return all;
-  const owners = [...all, ...(own ? [own] : [])].filter((build) => hasFile(build, from));
-  return owners.length ? owners : all;
+/** 一份产物里一个文件的地址。 */
+const addressOf = (build: StoredBuild, rel: string): string =>
+  `${HUB_WEB_FILES_PATH}${build.webHash}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+
+/** `/_hub/web/<webHash>/<文件>` 拆成哪一份、哪个文件；不是这种地址回 null。`path` 解过码、不带开头的斜杠。 */
+function parseAddress(path: string): { webHash: string; rel: string } | null {
+  const prefix = HUB_WEB_FILES_PATH.slice(1);
+  if (!path.startsWith(prefix)) return null;
+  const at = path.indexOf("/", prefix.length);
+  return at < 0 ? { webHash: path.slice(prefix.length), rel: "" } : { webHash: path.slice(prefix.length, at), rel: path.slice(at + 1) };
 }
 
-/** 要的是产物里的真文件就发它，仓库里没有（或说不清是哪一份）回 null。 */
+/**
+ * index.html 里 `<script src>` 和 `<link href>` 指着这份产物里的文件的，改成写明是哪一份的地址。只改开标签里的那个
+ * 属性，内联脚本一个字不动（CSP 按它们的 hash 放行）。
+ */
+export function ownAddresses(html: string, build: StoredBuild): string {
+  return html.replace(/<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<link\b[^>]*>/gi, (tag) => {
+    if (tag.startsWith("<!--")) return tag;
+    const end = tag.indexOf(">");
+    const open = tag.slice(0, end).replace(/(\s(?:src|href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i, (whole, name: string, ...values: (string | undefined)[]) => {
+      const value = values.slice(0, 3).find((one) => one !== undefined) ?? "";
+      const base = "http://page.invalid/";
+      if (!URL.canParse(value, base)) return whole;
+      const url = new URL(value, base);
+      const rel = pathOf(url);
+      if (url.origin !== new URL(base).origin || !rel || !hasFile(build, rel)) return whole;
+      return `${name}"${escapeHtml(`${addressOf(build, rel)}${url.search}${url.hash}`)}"`;
+    });
+    return open + tag.slice(end);
+  });
+}
+
+/** 地址里写明了是哪一份的文件。不是这种地址回 null；那一份或那个文件没有就是 404，不到别的版本里找。 */
+export function addressedFile(c: Context, store: WebStore, path: string): Response | null {
+  const address = parseAddress(path);
+  if (!address) return null;
+  const build = store.resolve(address.webHash);
+  return address.rel !== "index.html" && hasFile(build, address.rel) ? sendFile(c, store, build, address.rel) : noSuchFile();
+}
+
+/** 说得清是谁来要的：`build` 是它的那一份，`strict` 是只认这一份（来要的那个资源就在里面）。 */
+type Asker = { build: StoredBuild | null; strict: boolean };
+
+/** 没写明是哪一份的地址，是谁来要的。说不清回 null。`own` 是 Hub 自带的那份。 */
+function askerOf(c: Context, store: WebStore, own: StoredBuild | null, machines: MachineWeb[], hubPage: string): Asker | null {
+  const ofMachine = (machineId: string): Asker => ({
+    build: store.resolve(machines.find((machine) => hubMachineId(machine.binding.fingerprint) === machineId)?.webHash ?? null), strict: false,
+  });
+  const direct = readHubMachine(new URL(c.req.url).search);
+  if (direct !== null) return ofMachine(direct);
+  const referer = refererOf(c);
+  const from = referer && pathOf(referer);
+  if (!referer || from === null) return null;
+  const address = parseAddress(from);
+  if (address) return { build: store.resolve(address.webHash), strict: true };
+  if (from === hubPage || from === `${hubPage}/`) return { build: own, strict: false };
+  const named = readHubMachine(referer.search);
+  return named ? ofMachine(named) : null;
+}
+
+/** 没写明是哪一份的地址：产物里有这个文件就发它（或跳到写明了的地址），没有、或说不清是哪一份回 null。 */
 export function storedFile(c: Context, store: WebStore, rel: string, own: StoredBuild | null, machines: MachineWeb[], hubPage: string): Response | null {
   if (!rel || rel === "index.html") return null;
-  const found = candidates(c, store, own, machines, hubPage).filter((build) => hasFile(build, rel));
-  const contents = new Set(found.map((build) => build.files[rel]));
-  if (contents.size === 1) return sendFile(c, store, found[0]!, rel);
-  if (contents.size > 1 || !isAssetPath(rel)) return null;
+  const asker = askerOf(c, store, own, machines, hubPage);
+  if (asker && hasFile(asker.build, rel)) {
+    const to = `${addressOf(asker.build, rel)}${stripHubMachine(new URL(c.req.url).search)}`;
+    return new Response(null, { status: 307, headers: { location: to, "cache-control": "no-store" } });
+  }
+  if (asker?.strict) return null;
+  if (!asker) {
+    const all = machines.length ? machines.map((machine) => store.resolve(machine.webHash)) : [own];
+    const found = all.filter((build) => hasFile(build, rel));
+    const contents = new Set(found.map((build) => build.files[rel]));
+    if (contents.size === 1) return sendFile(c, store, found[0]!, rel);
+    if (contents.size > 1) return null;
+  }
+  // 该有的那几份里都没有：本机升级后，还开着的旧页面来要旧文件。全部版本里只有一种内容才发。
+  if (!isAssetPath(rel)) return null;
   const owner = store.resolve(store.assetOwner(rel));
   return hasFile(owner, rel) ? sendFile(c, store, owner, rel) : null;
 }

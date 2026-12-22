@@ -92,7 +92,7 @@
 
 | 路径 | 分流 |
 |---|---|
-| `/`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
+| `/`、`/_hub/web/*`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
 | `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 第一期不提供；第二期放固定的 `preview.<域名>`（hub.md 13 节） |
 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
 | `/review/*` | 不提供 |

@@ -251,20 +251,21 @@ export function startLocal(input: { hubUrl: string; signHost?: string; machine: 
  * 一份假的 web/dist：index.html 带一段内联脚本（CSP 要给它的 hash），引一个 assets 下的脚本。`machineAware` 为 false：
  * 还不会给请求带机器编号的老前端（docs/hub.md 6.7）。
  */
-export function makeDist(name: string, marker: string, asset = `assets/index-${marker.replace(/\W/g, "")}.js`, machineAware = true): string {
+export function makeDist(name: string, marker: string, asset = `assets/index-${marker.replace(/\W/g, "")}.js`, machineAware = true, extra: Record<string, string> = {}): string {
   const dir = join(scratch, "dists", name);
   mkdirSync(join(dir, "assets"), { recursive: true });
   writeFileSync(join(dir, ...asset.split("/")), `console.log(${JSON.stringify(marker)})\n`);
   writeFileSync(join(dir, "favicon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
   writeFileSync(join(dir, "index.html"), `<!doctype html><html><head><title>Navi ${marker}</title>${machineAware ? `<meta name="${HUB_MACHINE_AWARE_META}" content="1">` : ""}<script>window.BOOT=${JSON.stringify(marker)}</script>` +
     `<script type="module" src="/${asset}"></script></head><body></body></html>\n`);
+  for (const [file, content] of Object.entries(extra)) writeFileSync(join(dir, ...file.split("/")), content);
   return dir;
 }
 
 export type Fixture = { dist: string; manifest: WebBuildManifest; signed: Buffer; unsigned: Buffer };
 
-export function fixture(name: string, version: string, marker = version, asset?: string, machineAware = true): Fixture {
-  const dist = makeDist(name, marker, asset, machineAware);
+export function fixture(name: string, version: string, marker = version, asset?: string, machineAware = true, extra: Record<string, string> = {}): Fixture {
+  const dist = makeDist(name, marker, asset, machineAware, extra);
   const manifest = webBuildManifest(dist, { version, commit: null });
   const signature = sign(null, Buffer.from(webManifestCanonical(JSON.stringify(manifest))), releaseKey.privateKey).toString("base64");
   return { dist, manifest, signed: packWebBundle({ dist, manifest, signature }), unsigned: packWebBundle({ dist, manifest }) };

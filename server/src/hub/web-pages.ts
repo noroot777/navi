@@ -1,4 +1,4 @@
-// Hub 发页面（docs/hub.md 3.4、5.2、5.3、第 8 节）：`/`、`/assets/*` 和其余 SPA 路径一律从产物仓库出，
+// Hub 发页面（docs/hub.md 3.4、5.2、5.3、第 8 节）：`/`、`/_hub/web/*`、`/assets/*` 和其余 SPA 路径一律从产物仓库出，
 // 按「网址指明的那台本机此刻报的是哪份前端」挑。Hub 从不把本机的非 `/api` 路径转给浏览器。
 //
 //  · 没登录、或者登录了还没绑本机：发 Hub 自带的那份前端（随 Hub 安装，boot-hub.ts 收进仓库），登录页和
@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Hono } from "hono";
 import { HUMAN_ACTION_TOKEN_META } from "@navi/shared/human-action";
-import { HUB_MACHINE_AWARE_META, HUB_MACHINE_META, hubMachineId, isOfficialVersion, readHubMachine } from "@navi/shared/hub";
+import { HUB_MACHINE_AWARE_META, HUB_MACHINE_META, hubMachineId, isOfficialVersion, readHubMachine, withHubMachine } from "@navi/shared/hub";
 import { carriesPageMeta, readPageMeta } from "@navi/shared/page-meta";
 import { WEB_HASH_META } from "@navi/shared/web-identity";
 import { stampWebHash } from "../web-build.js";
@@ -28,7 +28,7 @@ import { signedIn } from "./routes.js";
 import type { TunnelEntry, TunnelRegistry } from "./tunnel-registry.js";
 import type { OfficialFetcher, OfficialState } from "./web-fetch.js";
 import type { StoredBuild, WebStore } from "./web-store.js";
-import { HTML_TYPE, isAssetPath, noSuchFile, storedFile } from "./web-files.js";
+import { HTML_TYPE, addressedFile, isAssetPath, noSuchFile, ownAddresses, storedFile } from "./web-files.js";
 import { choosePage, lastMachine, otherMachines, redirectToMachine, rememberMachine, unknownMachinePage, when } from "./web-machine.js";
 import { escapeHtml, messagePage } from "./message-page.js";
 
@@ -74,7 +74,7 @@ function stampMeta(html: string, name: string, content: string): string {
 
 /** `machine`：这一页属于哪台机器，盖成 meta 给前端认，并记作「上次看的那台」。 */
 function sendIndex(store: WebStore, build: StoredBuild, stamp: { token?: string | null; machine?: BindingRow | null; remember?: boolean } = {}): Response {
-  const html = readFileSync(store.filePath(build, "index.html"), "utf8");
+  const html = ownAddresses(readFileSync(store.filePath(build, "index.html"), "utf8"), build);
   const csp = pageCsp(scriptHashesOf(build.webHash, html));
   let body = stampWebHash(html, build.webHash);
   if (stamp.token) body = stampMeta(body, HUMAN_ACTION_TOKEN_META, stamp.token);
@@ -117,11 +117,13 @@ const HUB_PAGE = "hub";
 const naviOf = (binding: BindingRow, several: boolean): string => several ? `「${machineName(binding)}」上的 Navi` : "你的 Navi";
 
 function offlinePage(binding: BindingRow, several: boolean, others: string): Response {
+  // 带上编号：「我的账号」里说的、解绑的就是这一台。
+  const account = withHubMachine(`/${HUB_PAGE}`, hubMachineId(binding.fingerprint));
   const there = several ? "那台" : "自己";
   const body = binding.lastSeenAt
     ? `上次在线是 ${when(binding.lastSeenAt)}${binding.lastVersion ? `（版本 ${escapeHtml(binding.lastVersion)}）` : ""}。在${there}电脑上打开 Navi，它会自动连回来。`
     : `它还从没连上来过。在${there}电脑上打开 Navi，它会自动连上。`;
-  return messagePage({ title: `${naviOf(binding, several)} 不在线`, body: `<p>${body}换了电脑、要解绑：<a href="/${HUB_PAGE}">我的账号</a>。</p>${others}`, refreshSeconds: 10 });
+  return messagePage({ title: `${naviOf(binding, several)} 不在线`, body: `<p>${body}换了电脑、要解绑：<a href="${escapeHtml(account)}">我的账号</a>。</p>${others}`, refreshSeconds: 10 });
 }
 
 function upgradePage(binding: BindingRow, version: string, others: string): Response {
@@ -183,6 +185,8 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
     } catch {
       return c.notFound();
     }
+    const addressed = addressedFile(c, deps.store, rel);
+    if (addressed) return addressed;
     const own = deps.store.resolve(deps.bundledHash());
     const me = signedIn(c);
     const pick = me ? await pickMachine(me.userId, readHubMachine(new URL(c.req.url).search)) : null;

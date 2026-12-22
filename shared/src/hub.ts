@@ -152,6 +152,12 @@ export const HUB_MACHINE_META = "navi-hub-machine";
 /** 前端自己写在 index.html 里的 `<meta>`：这份前端的每个请求都会带编号。没有它的前端，名下有两台以上时不发。 */
 export const HUB_MACHINE_AWARE_META = "navi-hub-machine-aware";
 
+/**
+ * Hub 发前端文件的地址：`/_hub/web/<webHash>/<文件>`。地址里写明是哪一份产物，页面和它一路加载的脚本、样式、字体
+ * 都只从这一份里取（docs/hub.md 5.2）。
+ */
+export const HUB_WEB_FILES_PATH = "/_hub/web/";
+
 /** `GET /api/hub/machines` 的一行：登录的这个人名下的一台本机，按绑定先后排。 */
 export interface HubMachineView {
   /** 放进网址参数 `machine` 的编号。 */

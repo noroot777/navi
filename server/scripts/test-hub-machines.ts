@@ -6,7 +6,8 @@
 //   · 机器列表接口只列自己的；auth/state 的 hub 段说得出是哪台、挑没挑出来；
 //   · 页面有默认：选机器页（原地址留着、只补编号）→ 打开一台记住它 → 不带编号再来跳过去；编号对不上 404 说清楚；
 //     `//别处` 跳不出站；
-//   · 两台前端不一样：页面各发各的、盖着自己的编号，同名资源按来要的那一页给，说不清是谁的 404 不乱给；
+//   · 两台前端不一样：页面各发各的、盖着自己的编号，文件全都同名、内容不同，从页面到入口、懒加载、样式里的字体一路
+//     都在自己那一份里；没写明是哪一份又说不清是谁来要的，404 不乱给；
 //   · 老前端（不会带编号）：名下一台照发，多台时说那台要升级；
 //   · 一台重连、离线、解绑都不影响另一台；命令行解绑时名下多台要说清是哪台；停用账号两台都断；换绑到别的账号。
 //
@@ -36,10 +37,14 @@ try {
   const zhang = bearer(hub.adminKey);
   const li = bearer(hub.memberKey);
 
-  // 两台版本不同；资源故意同名、内容不同 —— 按文件名猜会猜错的那种。
+  // 两台版本不同；文件故意全都同名、内容不同 —— 按文件名猜会猜错的那种。
   const SHARED_ASSET = "assets/lazy.js";
-  const office = fixture("office", "0.6.0", "office-060", SHARED_ASSET);
-  const house = fixture("house", "0.6.1", "house-061", SHARED_ASSET);
+  const sharedNames = (marker: string) => ({
+    "assets/main.js": `import "./lazy.js"; // ${marker}\n`, [SHARED_ASSET]: `// ${marker}\n`,
+    "assets/main.css": `@font-face{src:url(/assets/font.woff2)}/* ${marker} */\n`, "assets/font.woff2": marker,
+  });
+  const office = fixture("office", "0.6.0", "office-060", "assets/main.js", true, { ...sharedNames("office-060"), "assets/only-office.js": "// office-060\n" });
+  const house = fixture("house", "0.6.1", "house-061", "assets/main.js", true, sharedNames("house-061"));
   const old = fixture("old", "0.5.0", "old-050", undefined, false);
   for (const [name, one] of Object.entries({ office, house, old })) {
     const imported = navi(data, ["hub", "import-web", writeBundle(name, one.signed)]);
@@ -180,6 +185,15 @@ try {
 
     // 只有一台的人不带编号直接打开，页面照样盖着编号。
     assert.equal(metaOf(await get("/", li)), idC);
+
+    // 「我的账号」那页说的是网址指明的那台；没指明、指的不在名下就不盖编号，页面里不会替人挑一台去解绑。
+    // 检出里没构建过前端时 Hub 没有自带的那份，这一页是一句说明，没有编号可看。
+    const account = await get(on(idB, "/hub"));
+    if (!/没有自带前端/.test(account.text)) {
+      assert.equal(metaOf(account), idB);
+      for (const path of ["/hub", on(idC, "/hub"), "/hub?machine="]) assert.equal(metaOf(await get(path, zhang, last)), null, path);
+      assert.equal(metaOf(await get("/hub", li)), idC);
+    }
   }
 
   // ── 两台前端不一样，各发各的 ─────────────────────────────────────────────────────
@@ -190,11 +204,36 @@ try {
     assert.match(pageA.text, /navi-human-action-token" content="tok-a\./, "真人动作凭据也是那一台的");
     assert.match((await get(on(idB, "/"))).text, /navi-human-action-token" content="tok-b\./);
 
-    const asset = (referer?: string) => get(`/${SHARED_ASSET}`, zhang, referer ? { referer } : {});
-    assert.match((await asset(`${hubUrl}/?project=p&machine=${idA}`)).text, /office-060/);
-    assert.match((await asset(`${hubUrl}/?project=p&machine=${idB}`)).text, /house-061/);
-    assert.equal((await asset()).status, 404, "说不清是哪台的页面来要：不挑一个给");
-    assert.match((await get(on(idB, `/${SHARED_ASSET}`))).text, /house-061/);
+    // 跟着浏览器的走法：从页面里的入口开始，相对地址以来要的那个文件自己的地址为基准，来处也是它。
+    const files = (one: typeof office) => `/_hub/web/${one.manifest.webHash}/`;
+    for (const [id, one, marker] of [[idA, office, "office-060"], [idB, house, "house-061"]] as const) {
+      const page = await get(on(id, "/projects/p/tasks/t"));
+      const entry = /<script type="module" src="([^"]+)">/.exec(page.text)![1]!;
+      assert.equal(entry, `${files(one)}assets/main.js`, "入口的地址写明是哪一份");
+      const main = await get(entry, zhang, { referer: `${hubUrl}${on(id, "/projects/p/tasks/t")}` });
+      assert.ok(main.text.includes(marker), main.text);
+      const lazyUrl = new URL(/import "([^"]+)"/.exec(main.text)![1]!, `${hubUrl}${entry}`);
+      const lazy = await get(lazyUrl.pathname, zhang, { referer: `${hubUrl}${entry}` });
+      assert.equal(lazy.status, 200);
+      assert.ok(lazy.text.includes(marker), `懒加载的也是这一份的：${lazy.text}`);
+
+      // 产物里写死的 `/assets/…`（老前端的懒加载、样式里的字体）：带身份的文件来要，跳回同一份里。
+      const css = `${files(one)}assets/main.css`;
+      const font = await get("/assets/font.woff2", zhang, { referer: `${hubUrl}${css}` });
+      assert.equal(font.status, 307);
+      assert.equal(font.headers["cache-control"], "no-store");
+      assert.equal(font.headers.location, `${files(one)}assets/font.woff2`);
+      assert.equal((await get(String(font.headers.location))).text, marker);
+      // 页面来要、或者直接带着编号：跳到那一台的那份，后面的依赖接着带身份。
+      for (const reply of [await get(`/${SHARED_ASSET}`, zhang, { referer: `${hubUrl}/?project=p&machine=${id}` }), await get(on(id, `/${SHARED_ASSET}`))]) {
+        assert.equal(reply.status, 307);
+        assert.equal(reply.headers.location, `${files(one)}${SHARED_ASSET}`);
+      }
+    }
+    assert.equal((await get(`/${SHARED_ASSET}`)).status, 404, "说不清是谁来要的：不挑一个给");
+    assert.equal((await get(`/${SHARED_ASSET}`, zhang, { referer: `${hubUrl}/assets/main.js` })).status, 404, "来要的文件两份里都有，也说不清");
+    assert.equal((await get("/assets/only-office.js", zhang, { referer: `${hubUrl}${files(house)}assets/main.js` })).status, 404, "认准的那一份里没有，不拿别的版本的顶");
+    assert.equal((await get(`${files(house)}assets/only-office.js`)).status, 404);
   }
 
   // ── 不认识编号的老前端 ──────────────────────────────────────────────────────────
@@ -244,8 +283,9 @@ try {
     const list = (await get("/api/hub/machines")).json();
     assert.deepEqual(list.map((m: any) => [m.online, m.version]), [[false, "0.6.0"], [true, "0.6.1"]]);
     assert.ok(Date.parse(list[0].lastSeenAt) >= before - 60_000);
+    assert.ok(offline.text.includes(`<a href="/hub?machine=${idA}">我的账号</a>`), "去解绑的入口带着这一台的编号");
     // 不在线的那台，开着的页面还能懒加载它那份资源。
-    assert.match((await get(`/${SHARED_ASSET}`, zhang, { referer: `${hubUrl}/?machine=${idA}` })).text, /office-060/);
+    assert.match((await get(`/_hub/web/${office.manifest.webHash}/${SHARED_ASSET}`)).text, /office-060/);
 
     assert.equal(dropsSince(localB, before), 0, "B 的隧道没断过");
     const mark = ticks;

@@ -41,7 +41,7 @@
     "test:build-manifest": "tsx scripts/test-build-manifest.ts",
     "//test:web-update": "本机换了前端、页面还开着时提示刷新（src/lib/webBuild.ts）：文档身份的三种形状（指纹/空串=构建中打开认不出/没有 meta=vite 不比），提示一旦出现锁到重新加载，后到的旧响应不收回。",
     "test:web-update": "tsx --import ./scripts/ignore-css-hooks.mjs scripts/test-web-update.ts",
-    "//test:hub-view": "经 Hub 打开时前端的几样判断（docs/hub.md 3.2、5.4、5.5、第 8 节）：页顶「本机不在线」怎么说、网址指不到名下的哪一台怎么说、Hub 回的 503 和 409 怎么合进来；版本差只在数得出确实落后超过 10 版时提示、dev 版不比；本机给的地址只开 http(s)、正文图片经 Hub 时不放明文 http；设置 → Hub 那一行的状态句；经 Hub 时工作台按自用答、/hub 不被地址规整改掉。",
+    "//test:hub-view": "经 Hub 打开时前端的几样判断（docs/hub.md 3.2、5.4、5.5、第 8 节）：页顶「本机不在线」怎么说、网址指不到名下的哪一台怎么说、Hub 回的 503 和 409 怎么合进来；版本差只在数得出确实落后超过 10 版时提示、dev 版不比；本机给的地址只开 http(s)、正文图片经 Hub 时不放明文 http；设置 → Hub 那一行的状态句；「绑定本机」卡只对网址指明的那台给解绑，说不清时列出来挑；经 Hub 时工作台按自用答、/hub 不被地址规整改掉。",
     "test:hub-view": "tsx --import ./scripts/ignore-css-hooks.mjs scripts/test-hub-view.ts",
     "//test:hub-machine": "一个账号绑几台电脑时前端认准自己是哪一台（docs/hub.md 6.7）：编号只认文档上的 meta，接口和页面地址都带上、已指明另一台的和别的站的不改、本机直连一个字不动；localStorage 按电脑隔离（枚举、storage 事件也看不到另一台的）；build 前置那道裸地址检查拦得住、不误报。",
     "test:hub-machine": "tsx --import ./scripts/ignore-css-hooks.mjs scripts/test-hub-machine.ts",
