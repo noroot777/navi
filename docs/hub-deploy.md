@@ -185,44 +185,70 @@ sudo -u navi /opt/navi/bin/navi hub unbind <账号|机器编号|指纹>  # 解�
 
 一个账号可以绑几台本机。`unbind` 写账号名而他名下不止一台时，会列出每一台的编号，让你照着再执行一次。
 
-## 10. 第二期开预览时要加的东西
+## 10. 开预览（可选，只和 Hub 有关）
 
-预览（第二期）放在一个固定的子域名 `preview.<域名>` 上，不在主域名下跑本机 dev server 的代码（hub.md 第 13 节）。开的时候一次性加三样，以后加人不再动：
+任务预览跑的是各人电脑上 dev server 的代码，所以不放在主域名下，单独用一个固定的子域名 `preview.<域名>`（原因见 hub.md 第 13 节）。不开这一段，经 Hub 打开时没有预览入口，别的都不受影响。下面几步各做一次，以后加人不再动。
 
-1. **DNS**：加一条 `preview.navi.example.com`，指向同一台服务器（A/AAAA 记录，或 CNAME 到主域名）。
-2. **证书**：把 `preview.navi.example.com` 加进现有证书，一张证书两个名字：
+**第一步：DNS**
 
-   ```
-   sudo certbot certonly --nginx --expand -d navi.example.com -d preview.navi.example.com
-   ```
+加一条 `preview.你的域名`，指向同一台服务器（A/AAAA 记录，或 CNAME 到主域名）。等它解析得到再往下：
 
-3. **nginx**：在 `/etc/nginx/conf.d/navi.conf` 末尾加一个 server 块（第二期会并进模板），然后 `sudo nginx -t && sudo systemctl reload nginx`：
+```
+getent hosts preview.你的域名                              # 应当是这台服务器的地址
+```
 
-   ```nginx
-   server {
-       listen 443 ssl http2;
-       listen [::]:443 ssl http2;
-       server_name preview.navi.example.com;
-       ssl_certificate     /etc/letsencrypt/live/navi.example.com/fullchain.pem;
-       ssl_certificate_key /etc/letsencrypt/live/navi.example.com/privkey.pem;
-       client_max_body_size 64m;
-       location / {
-           proxy_pass http://navi;
-           proxy_http_version 1.1;
-           proxy_set_header Host $host;
-           proxy_set_header X-Forwarded-For $remote_addr;
-           proxy_set_header X-Forwarded-Proto https;
-           proxy_set_header Upgrade $http_upgrade;          # HMR 要 WebSocket
-           proxy_set_header Connection $navi_connection;
-           proxy_buffering off;
-           proxy_read_timeout 1h;
-       }
-   }
-   ```
+**第二步：证书**
 
-   证书路径沿用主域名那张（`--expand` 之后还在原来的目录）。
+把新名字加进现有那张证书，一张证书两个名字，文件还在原来的目录：
 
-4. **Navi**：`sudo -u navi /opt/navi/bin/navi hub set preview-url https://preview.navi.example.com`，然后 `sudo systemctl restart navi`。这条命令第二期才有；没设这一项时 Hub 照第一期的做法不提供预览。
+```
+sudo certbot certonly --nginx --expand -d 你的域名 -d preview.你的域名
+```
+
+**第三步：nginx**
+
+第 6 节的配置末尾已经有预览那一段，每行以 `#preview# ` 注释着，去掉这个前缀就启用：
+
+```
+grep -c '^#preview#' /etc/nginx/conf.d/navi.conf           # 是 0 就先看下面「旧配置」
+sudo sed -i 's/^#preview# \{0,1\}//' /etc/nginx/conf.d/navi.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+旧配置（装的时候模板里还没有这一段）：从新版本的模板里取出来接在末尾，再 `nginx -t` 和 reload：
+
+```
+sed -n 's/^#preview# \{0,1\}//p' /opt/navi/templates/nginx-navi.conf | sed 's/navi\.example\.com/你的域名/g' | sudo tee -a /etc/nginx/conf.d/navi.conf >/dev/null
+```
+
+证书不在 `/etc/letsencrypt/live/你的域名/` 的，把这一段里的 `ssl_certificate*` 改成实际路径。
+
+**第四步：告诉 Navi**
+
+```
+sudo -u navi /opt/navi/bin/navi hub set preview-url https://preview.你的域名
+```
+
+立刻生效，不用重启。写错时会说清原因：必须是 https、只写到域名、不能和主域名相同。
+
+**确认通了**
+
+```
+curl -s https://preview.你的域名/                          # 应当是：这个域名只用来打开任务预览。
+```
+
+然后在浏览器里从主域名打开 Navi（已经开着的页面刷新一次），任务的回复框里出现「打开预览」，点开能看到页面；改一处代码，热更新能到。对不上时：
+
+| 看到的 | 多半是 |
+|---|---|
+| `curl` 报证书名字不符 | 第二步没做，或者 nginx 还没 reload |
+| `curl` 回来的是 Navi 的登录页 | 第四步没做，或者写的不是这个域名 |
+| `curl` 连不上、回 502 | DNS 没生效，或者 Navi 没起来（`systemctl status navi`） |
+| 页面里没有「打开预览」 | 页面没刷新；或者那台电脑上的 Navi 太旧 |
+| 打开后说「要升级」 | 那台电脑上的 Navi 不支持经 Hub 预览，升级它 |
+| 页面出来了，但改代码不热更新 | nginx 那一段里 `Upgrade` / `Connection` 两行被删了 |
+
+**关掉预览**：`navi hub set preview-url off`，已经打开的预览当场断开。DNS、证书和 nginx 那一段留着无害。
 
 ## 发布签名密钥（只和发布 Navi 的人有关）
 

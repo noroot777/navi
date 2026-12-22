@@ -20,7 +20,7 @@
 |---|---|---|
 | 420 | `/api/*` 运行日志 | — |
 | 423–431 | 实例绑定、启动完成前回 503、运行时交接闸 | 本机侧照旧 |
-| **433** | **`mountPreviewProxy`，即 `/preview/*`，挂在登录闸之前** | 自己靠 token 鉴权，不走登录闸。经 Hub 第一期不提供 |
+| **433** | **`mountPreviewProxy`，即 `/preview/*`，挂在登录闸之前** | 自己靠 token 鉴权，不走登录闸。经 Hub 只在预览域名上（hub.md 第 13 节） |
 | 436 | 响应压缩 | Hub 原样透传 `content-encoding` |
 | 441 | `authGate`（公开名单 `auth/middleware.ts:46-124`） | 本机要在这里加 Hub 来源那一支（同 `imGate`） |
 | 444–458 | `resourceGate`、`botWriteGate`、`personalWriteGate`、接力身份、请求回执 | 本机侧照旧 |
@@ -86,14 +86,14 @@
 | `/handoff/*`、`/handoff/proxy/*`、`/tasks/:id/remote-*` | `handoff-routes.ts`、`handoff-remote.ts` | 本机之间的接力，靠机器签名，不经 Hub |
 | `/llm-providers/:id/{convert,context-1m}/v1/*` | `openai-converter/proxy.ts`、`anthropic-context-1m.ts` | 本机 CLI 子进程调用的中继 |
 | `/hooks/claude-monitor` | `monitor-routes.ts` | agent 钩子 |
-| `/tasks/:id/preview/open/:serviceId`（302 跳到 `/preview/…`） | `preview-access.ts` | 第一期不提供预览：本机对 Hub 来源回 409 |
+| `/tasks/:id/preview/open/:serviceId`（302 跳到 `/preview/…`） | `preview-access.ts` | 有条件转发：Hub 配了预览域名才转，随请求带上它，并把 302 改到预览域名；没配时 Hub 回 403，本机对没带它的 Hub 来源回 409（hub.md 13.1） |
 
 ### `/api` 之外
 
 | 路径 | 分流 |
 |---|---|
 | `/`、`/_hub/web/*`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
-| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 第一期不提供；第二期放固定的 `preview.<域名>`（hub.md 13 节） |
+| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 主域名不提供；放在固定的 `preview.<域名>` 上，按 token 归到本机（hub.md 第 13 节） |
 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
 | `/review/*` | 不提供 |
 | `/_hub/tunnel`、`/_hub/tunnel-ws` | **Hub**，本机拨入的隧道 |
@@ -110,7 +110,7 @@
 
 | 路由 | 位置 | 本机现状（类型 / CD / nosniff / CSP） | 经 Hub |
 |---|---|---|---|
-| `ALL /preview/:task/:token48/:svc/*` | `preview-proxy.ts:233` | 上游自己的类型，HTML/JS/CSS 会被改写；**nosniff 有**；**CSP sandbox allow-scripts…** 有；去掉上游的 CSP、XFO 和 Set-Cookie | 不提供（第一期） |
+| `ALL /preview/:task/:token48/:svc/*` | `preview-proxy.ts:233` | 上游自己的类型，HTML/JS/CSS 会被改写；**nosniff 有**；**CSP sandbox allow-scripts…** 有；去掉上游的 CSP、XFO 和 Set-Cookie | 主域名不提供。预览域名上 CSP 由 Hub 整条换掉，Set-Cookie 只放认领那一个（hub.md 13.4、13.5） |
 | `/tasks/:id/page/:token/*` | `task-page.ts:293` | 按扩展名（含 html、js、svg）；nosniff 有；CSP `sandbox allow-scripts allow-forms allow-popups allow-modals` | 原样（本机已 sandbox，Hub 那道闸放行） |
 | `/tasks/:id/file/raw` | `file-routes.ts:116-145`、`file-browser.ts:28-38` | 按扩展名，**SVG 内联**；CD 为 inline；**没有 nosniff，没有 CSP** | Hub：SVG 只能下载，位图、PDF 和音视频内联。本机：补 CSP 和 nosniff（hub.md 3.3） |
 | `/uploads/:file` | `upload-routes.ts:112-123` | 同上，**SVG 内联**，没有 nosniff 和 CSP | 同上 |
@@ -136,4 +136,4 @@
 | `/chats/:roomId/events`（SSE） | `chat/routes.ts:84` | 转发 |
 | 终端 SSE `/projects/:pid/terminal/sessions/:sid/events` | `terminal-routes.ts:49` | 转发·默认关 |
 | LLM 中继的 SSE | `openai-converter/proxy.ts:86` | 不提供 |
-| `/preview/*` 的 WebSocket（全站唯一的 upgrade 处理） | `preview-proxy.ts:358-408` | 第一期不提供 |
+| `/preview/*` 的 WebSocket（全站唯一的 upgrade 处理） | `preview-proxy-upgrade.ts` | 只在预览域名上，经隧道的扩展 CONNECT（hub.md 13.6） |

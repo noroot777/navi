@@ -4,7 +4,7 @@
 
 - 原型：`hub/proto/`。它只是验证用的独立小程序，不接 server 主流程，**不会发布**；正式实现做进 Navi 的 server。在 Linux 容器里的验证记录：`hub/proto/test/last-run.txt`
 - 模板：`hub/templates/nginx-navi.conf`、`hub/templates/navi.service`
-- 部署文档（解包安装、systemd、nginx、首次 init、升级与回滚、第二期预览要加的东西、发布签名密钥）：[hub-deploy.md](hub-deploy.md)
+- 部署文档（解包安装、systemd、nginx、首次 init、升级与回滚、开预览、发布签名密钥）：[hub-deploy.md](hub-deploy.md)
 - 路由盘点表和接口分流表：[hub-routes.md](hub-routes.md)
 
 ## 0. 结论
@@ -70,7 +70,7 @@
   - 「在本机屏幕上打开东西」的接口：`/api/open-local`、`/api/host/pick-directory`、`/api/tasks/:id/file/{open,reveal,open-in-ide,locate,openers}`、`/api/ides`、`/api/navi-mcp/host-setup`
   - 宿主机维护：`/api/restart-*`、`/api/runtime-handover`
   - 项目成员和项目邀请
-  - 预览：`/preview/*`（第一期）
+  - 预览：没配预览域名时不提供；配了以后，主域名上只有打开预览那一跳，`/preview/*` 只在预览域名上（第 13 节）
   - `/mobile*`、`/review/*`
 - **转给本机、但本机默认对 Hub 来源关闭**：终端 `/api/projects/:pid/terminal/*` 和常用命令的启停（见 6.4）。
 
@@ -130,7 +130,7 @@
 
 | 路由 | 现状 | 经 Hub 时 |
 |---|---|---|
-| 预览代理 `/preview/*`（含 WebSocket） | 在 `/api` 外、在登录闸之前，靠 token 鉴权；本机已经加了 CSP `sandbox allow-scripts …` | **第一期不提供。** `/api/tasks/:id/preview/open/*` 经 Hub 来时，本机回 409「经 Hub 访问时不提供预览」，界面把预览入口藏起来。第二期放到一个**固定的** `preview.<域名>`，见 13 节 |
+| 预览代理 `/preview/*`（含 WebSocket） | 在 `/api` 外、在登录闸之前，靠 token 鉴权；本机已经加了 CSP `sandbox allow-scripts …` | 放在一个**固定的** `preview.<域名>` 上，主域名不提供，见第 13 节。没配这个域名时不提供预览：打开那一跳 Hub 回 403、本机再回一道 409，界面把入口藏起来 |
 | agent 产出的 HTML 页 `/api/tasks/:id/page/:token/*` | CSP `sandbox allow-scripts …`、nosniff | 原样转发（符合上面那条例外） |
 | 工作区文件原样查看 `/api/tasks/:id/file/raw` | 按扩展名返回，**SVG 内联、没有 CSP、没有 nosniff** | 位图、PDF 和音视频内联；SVG 及其余类型只能下载。本机也要修，见 3.3 |
 | 上传和附件 `/api/uploads/:file` | 同上，SVG 内联 | 同上 |
@@ -181,7 +181,7 @@
   - **不在 Hub 里另写一份凭据格式的正则。** 现在的凭据形如 `<启动前缀>.<base64url>`，带点号，自己写一份迟早和发凭据的那一处对不上。读 meta 的那段逻辑从 `web/vite/page-token.ts` 挪进 `shared`，vite 插件和 Hub 共用一份；只要能读出来就照转，格式对不对由本机消费凭据时判定。
   - 取不到就什么都不盖，照 vite 插件的口径：用户按那几个真人专属开关时会如实 403，而不是拿一份编出来的凭据。
   - 这是 Hub 自己在服务端发起的内部请求，不是把本机的页面转给浏览器。浏览器对本机非 `/api` 路径的请求，Hub 一律不转发。
-- **Hub 页面的 CSP。** `web/index.html` 里有 3 段内联脚本。Hub 导入产物时算出它们的 sha256，发页面时把这几个 hash 写进 `script-src`。完整一条是：`default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。
+- **Hub 页面的 CSP。** `web/index.html` 里有 3 段内联脚本。Hub 导入产物时算出它们的 sha256，发页面时把这几个 hash 写进 `script-src`。完整一条是：`default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。配了预览域名时，`frame-src` 多放它一个（工作台里的预览是嵌进来的）。
 
 **已实现（第 14 节第 5 条）**：两道闸在 `server/src/hub/forward.ts`（`forwardableRequestHeaders`、`guardResponseHeaders`），分流在 `hub/route-split.ts`，发页面、CSP 和凭据在 `hub/web-pages.ts`，读 meta 的那段在 `shared/src/page-meta.ts`（vite 插件和 Hub 共用）。回归 `test:hub-tunnel`、`test:hub-web-pages`。实现时补定的几处：
 
@@ -438,7 +438,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 **Hub 一侧已实现（第 14 节第 5 条）**：产物包格式在 `server/src/hub/web-bundle.ts`（tar.gz 自己写的，`hub/tar.ts`，不收链接成员），仓库在 `hub/web-store.ts`（数据目录下的 `hub-web/`），下载在 `hub/web-fetch.ts`，上传接口和 Hub 设置在 `hub/web-routes.ts`，命令在 `hub/cli-web-commands.ts`。回归 `test:hub-web-store`（原型 `store-check.mjs`）、`test:hub-web-pages`（原型 `checks.mjs` 里版本对齐那几组）。实现时补定和发现的几处：
 
 - **发布签名的公钥**编在 `hub/release-key.ts`。对应的私钥已经生成，放在开发机仓库之外（`~/.config/navi/hub-web-release-signing.pem`），第 8 条接上了流水线：GitHub Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，绝不进仓库；生成、保管、换钥见 [hub-deploy.md](hub-deploy.md)「发布签名密钥」。环境变量 `NAVI_HUB_RELEASE_PUBKEY` 可以换掉公钥，给回归测试和自己 fork 发布的人用。
-- **下载地址**是 Hub 设置 `hubWebDownloadBase`，空串就是缺省的 GitHub 发布地址。网页上 `GET/PATCH /api/hub/settings`（管理员），命令行 `navi hub set web-download-base <地址|default>`，写的是同一个键，服务跑着也立刻生效。`navi hub fetch-web <版本> --from <地址>` 只这一次从别处拉。
+- **下载地址**是 Hub 设置 `hubWebDownloadBase`，空串就是缺省的 GitHub 发布地址。网页上 `GET/PATCH /api/hub/settings`（管理员），命令行 `navi hub set web-download-base <地址|default>`，写的是同一个键，服务跑着也立刻生效。预览域名 `hubPreviewUrl` 同一套（`previewUrl`、`navi hub set preview-url`，第 13 节）。`navi hub fetch-web <版本> --from <地址>` 只这一次从别处拉。
 - **来源记录**带 `source`（发布地址下载 / 命令行导入 / 本机设置上传 / 随 Hub 安装）和 `by`（上传的管理员名字，或者执行命令的系统用户）。`navi hub list-web` 和 `GET /api/hub/web-builds` 都列出来。
 - **留存**：启动时清一次，之后每 6 小时一次。验签过的官方产物和随 Hub 安装的那份永远不清。这一轮没清成（锁一直被占着、磁盘出错）只记一笔，下一轮再清，不拦着 Hub 起来；回收站删到一半失败的，下一轮接着删。
 - **上传**：包体上限 64MB（和 nginx 模板一致）；不带 `Authorization: Bearer` 回 401，带了但不是启用中的管理员回 403，都在读包体之前。
@@ -518,7 +518,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 **已实现**：
 - 身份登记在 `hub-local/principal.ts`，闸在 `hub-local/gate.ts`（`authGate` 第一个调它）。actor 是 `{ kind: "hub", userId: 机主, role: "admin" }`，Hub 账号名只用来留账。`requestOrigin` 对 Hub 来源恒报「不是本机直连」：`:authority` 写成 localhost、带 `X-Forwarded-For: 127.0.0.1` 都没用。
 - 收回不只靠断开：每条隧道会话登记在一份「还活着」的名单里，收回时先从名单上拿掉，闸再按名单拒，断开前就到了的请求也进不去。
-- 分类逐条写在 `hub-local/route-table.ts`（按方法 + 路由，不按前缀），判定在 `hub-local/route-policy.ts`：一个请求匹配到的所有路由（中间件也算）取最严的一类；没归类的拒；`/api` 之外只放 `GET /`（Hub 借页面文档，3.4）；预览回 409「经 Hub 访问时不提供预览（第一期）」。Hub 专用的 `GET /api/hub/identity`、`POST /api/hub/status` 别的来源一律 404。
+- 分类逐条写在 `hub-local/route-table.ts`（按方法 + 路由，不按前缀），判定在 `hub-local/route-policy.ts`：一个请求匹配到的所有路由（中间件也算）取最严的一类；没归类的拒；`/api` 之外只放 `GET /`（Hub 借页面文档，3.4）；打开预览单独一类 `preview`：随请求带来了预览域名才放，没有回 409（第 13 节）。Hub 专用的 `GET /api/hub/identity`、`POST /api/hub/status` 别的来源一律 404。
 - 回归 `test:hub-local` 枚举 work 装配那一份 `/api`（`server/src/work-api.ts`，`boot-work.ts` 用的就是它）上注册的全部路由：没归类的、表里已经不存在的都失败。
 - Hub 侧 `route-split.ts` 顺带补了两条不转发的：`/tasks/:id/handoff`（含 preflight，机器之间的接力不经 Hub）和 `/tasks/:id/runtime/computer/activate`（在本机屏幕上操作）。
 
@@ -542,7 +542,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 
 - **经 Hub 时「本机」那一半一律按自用、机主答**（`web/src/auth/authContext.ts`）。`/api/auth/state` 由 Hub 回答，模式是多人、角色是这个人在 Hub 上的角色；其余 `/api/*` 都到这个人自己的本机，本机永远是自用，Hub 来源在那边就是机主。所以「是不是多人」「是不是实例管理员」按自用、机主答，只有账号那一块（登录、我的账号、用户）跟 Hub 的角色走。不这样分，Hub 上的普通成员在自己的 Navi 里会被当成别人家的成员，能看的任务也按错的归属人去读。
 - **终端开关先探一下，不靠被拒了再说**（`web/src/hub/hubTerminalAccess.ts`）。经 Hub 时先读一次常用命令（`GET /api/terminal-commands`，和终端同一个开关），403 `hubDenied` 就把底栏的终端按钮置灰，指上去提示「终端没对 Hub 开放：在你电脑上的 Navi 里打开 设置 → Hub →『终端与常用命令』」，常用命令也不再轮询。关着时 5 分钟、页面切回前台时、事件流重连时再探一次，本机那边打开后不用刷新。原因：被拒的请求本机都要记账，常用命令原本每 15 秒读一次，开关关着时操作记录会被它刷满。终端面板里真被拒时，那句原因留在面板的状态行里，不弹 toast。
-- **经 Hub 时藏掉的入口**：预览的全部入口（指正那一格、回复框的「打开预览」和服务链接、预览日志、工作流那一站的「重启预览」，都问 `web/src/preview-workspace/previewAvailability.ts` 这一处）、设备配对的提醒和通知、设置里的「远程访问」「多人模式」「接力」三张卡、接力审批提醒、侧栏的「其他机器」、任务上的接力按钮。接力也藏，是因为它要本机拿自己的地址去连对端，经 Hub 时那个地址是 Hub，对不上。
+- **经 Hub 时藏掉的入口**：没配预览域名时的全部预览入口（指正那一格、回复框的「打开预览」和服务链接、预览日志、工作流那一站的「重启预览」，都问 `web/src/preview-workspace/previewAvailability.ts` 这一处）、设备配对的提醒和通知、设置里的「远程访问」「多人模式」「接力」三张卡、接力审批提醒、侧栏的「其他机器」、任务上的接力按钮。接力也藏，是因为它要本机拿自己的地址去连对端，经 Hub 时那个地址是 Hub，对不上。
 
 ### 6.5 登录 Hub 代替逐台手机配对
 
@@ -692,7 +692,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 
 只有两项：
 
-- **预览**：放到一个固定的 `preview.<域名>`（不按人分），沿用本机已有的预览 token 和 CSP。做法见第 13 节，部署时一次性要加的东西见 10.7。
+- **预览**（已实现）：放到一个固定的 `preview.<域名>`（不按人分），沿用本机已有的预览 token 和 CSP。做法见第 13 节，部署时一次性要加的东西见 10.7。
 - **一个账号绑多台本机**，页面上切换。地基已实现（6.7），网页上的切换控件和手机 app 另有任务。
 
 ### 本机客户端的 Windows 行为（单列，第一期必须过）
@@ -926,41 +926,15 @@ navi hub unbind <账号|机器编号|指纹>  # 解除一台本机的绑定，�
   - 发布包自带最近 5 个版本的产物，升级时顺带补齐。
   - 管理员自己构建的开发版，在他电脑上的本机设置里点「把这份前端传到 Hub」（5.5），不用 scp。
 
-### 10.7 第二期开预览时，一次性要加的东西
+### 10.7 开预览时，一次性要加的东西
 
-预览放在固定的 `preview.<域名>`（第 13 节）。开的时候只动这一次，以后加人不再碰 DNS、证书和 nginx：
+预览放在固定的 `preview.<域名>`（第 13 节）。DNS 一条记录、证书多一个名字、nginx 多一个 server 块、Navi 一条命令，各做一次，以后加人不再动。**照做的步骤和怎么确认通了，见 [hub-deploy.md](hub-deploy.md) 第 10 节**，这里只记为什么：
 
-1. **DNS**：加一条 `preview.navi.example.com`，指向同一台服务器（A/AAAA 记录，或 CNAME 到主域名）。
-2. **证书**：把 `preview.navi.example.com` 加进现有证书，一张证书两个名字：
-
-   ```
-   sudo certbot certonly --nginx --expand -d navi.example.com -d preview.navi.example.com
-   ```
-
-3. **nginx**：在 `/etc/nginx/conf.d/navi.conf` 里加一个 server 块，第二期会并进模板：
-
-   ```nginx
-   server {
-       listen 443 ssl http2;
-       server_name preview.navi.example.com;
-       ssl_certificate     /etc/letsencrypt/live/navi.example.com/fullchain.pem;
-       ssl_certificate_key /etc/letsencrypt/live/navi.example.com/privkey.pem;
-       client_max_body_size 64m;
-       location / {
-           proxy_pass http://navi;
-           proxy_http_version 1.1;
-           proxy_set_header Host $host;
-           proxy_set_header X-Forwarded-For $remote_addr;
-           proxy_set_header X-Forwarded-Proto https;
-           proxy_set_header Upgrade $http_upgrade;          # HMR 要 WebSocket
-           proxy_set_header Connection $navi_connection;
-           proxy_buffering off;
-           proxy_read_timeout 1h;
-       }
-   }
-   ```
-
-4. **Navi**：`navi hub set preview-url https://preview.navi.example.com`，然后 `sudo systemctl restart navi`。没设这一项时，Hub 照第一期的做法不提供预览。
+- nginx 那一块写在模板 `hub/templates/nginx-navi.conf` 末尾，每行以 `#preview# ` 注释着，启用就是去掉这个前缀。缺省不启用：没开预览的人证书里没有这个名字、也不该多听一个域名，照模板装就能用。
+- 主域名和预览域名转到同一个 `127.0.0.1:4317`，Hub 按 `Host` 分（13.3），所以 `proxy_set_header Host $host` 不能改。
+- WebSocket 要放行 Upgrade；被预览的应用可能一段一段地回，关掉缓冲、超时拉长。
+- 这一块关了访问日志：地址里带着访问预览的凭证。
+- `navi hub set preview-url` 立刻生效，不用重启；`off` 清掉。主域名和预览域名的主机名必须不同，换个端口也不行：cookie 不分端口。
 
 ## 11. GitHub 打包要不要加 Linux 版本
 
@@ -1020,9 +994,9 @@ node local.mjs run
 
 预览要跑本机 dev server 输出的任意 HTML 和 JS，还要 WebSocket（热更新）。放在 Hub 的主域名下，就违背第 3 节。所以用一个**固定的**独立域名 `preview.<域名>`，例如 `preview.navi.example.com`，不按人、不按机器分子域名（用户 2026-12-21 拍板）。管理员用 `navi hub set preview-url` 配它；没配就不提供，界面不出现预览入口。
 
-代价：DNS 多一条记录，证书多一个名字，nginx 多一个 server 块，各加一次，以后加人不再动。具体要加什么见 10.7。
+代价：DNS 多一条记录，证书多一个名字，nginx 多一个 server 块，各加一次，以后加人不再动。照做的步骤见 hub-deploy.md 第 10 节。
 
-代码：Hub 侧 `server/src/hub/preview-host.ts`（域名分流、转发、两道闸、WebSocket）和 `preview-open.ts`（打开预览那一跳）；本机侧 `server/src/preview-access.ts`、`preview-proxy.ts`、`preview-proxy-upgrade.ts`、`hub-local/connector.ts`；两头共用的地址和 token 形状在 `server/src/preview-token.ts`。回归 `test:hub-preview`、`test:hub-preview-guard`。
+代码：Hub 侧 `server/src/hub/preview-host.ts`（域名分流、转发、两道闸、WebSocket）和 `preview-open.ts`（打开预览那一跳）；本机侧 `server/src/preview-access.ts`、`preview-proxy.ts`、`preview-proxy-upgrade.ts`、`hub-local/connector.ts`；两头共用的地址和 token 形状在 `server/src/preview-token.ts`。回归 `test:hub-preview`（端到端，和本机故意回恶意头的那一份）、web 的 `test:hub-preview-dom`。
 
 ### 13.1 一次打开
 
@@ -1030,6 +1004,8 @@ node local.mjs run
 2. 本机发一张预览凭证，回 302 到 `/preview/<任务>/<token>/<服务>/`。
 3. Hub 核对这个地址的形状：任务和服务就是请求里的那个、token 写明的机器就是刚才挑的那一台。对得上才改成 `https://preview.<域名>/preview/…` 发给浏览器，对不上回 502。本机不能拿这一跳让主域名把人带到别处去。
 4. 之后全部请求都在预览域名上，凭 token 走：Hub 从 token 里读出是哪台机器，查这台机器此刻还绑在启用中的账号上、隧道连着，就转过去。凭证本身有没有效、能看哪个任务，由本机判。
+
+预览有直连和走代理两种起法，自用的 Navi 缺省是直连：浏览器直接连那台电脑上的端口。经 Hub 时那个端口到不了，所以**经 Hub 点的「打开预览」「重启预览」不看项目设置，一律走代理**。本机上已经直连开着的一份，经 Hub 看到的是「重开预览」，不给打不开的 localhost 链接。
 
 ### 13.2 token 里写明是哪一台
 
@@ -1088,7 +1064,7 @@ node local.mjs run
 
 ### 13.8 预览的是 Navi 自己
 
-在本机预览 Navi 自己的前端时，代理会替用户带上本机的登录态（`preview-access.ts` 的 `ownApi`）。经 Hub 没有本机会话可带，也不为它把凭证送出去，所以这一档不成立：打开的是未登录的 Navi，工作台上写明这一点。
+在本机预览 Navi 自己的前端时，代理会替用户带上本机的登录态（`preview-access.ts` 的 `ownApi`）。经 Hub 没有本机会话可带，也不为它把凭证送出去，所以这一档不成立：打开的是未登录的 Navi。打开时的提示和工作台里都说这一句，并说要带登录状态就在那台电脑上打开。
 
 ## 14. 拆任务（已拍板，待派）
 
@@ -1105,6 +1081,7 @@ node local.mjs run
 9. **（已实现，回归 `test:hub-connection`）手机 app**：「连接到 Hub」（6.5）。
 10. **（已实现，回归 `test:hub-proxy`）Windows 本机行为**：系统代理（改成 server 自己读，见第 9 节）、系统证书、真机实测（换网、断网、Modern Standby、休眠、只靠 Windows 证书库连接已测，记录见 9 节单列那一项）。
 11. **（已实现，回归 `test:hub-machines`、web 的 `test:hub-machine`）一个账号绑几台本机的地基**：编号、网址参数、转发和发页面按编号挑、机器列表接口、前端每个请求带编号、本地缓存隔开、飞书链接和命令行（6.7）。网页切换、手机 app、预览都以它为前置。
+12. **（已实现，回归 `test:hub-preview`、web 的 `test:hub-preview-dom`）预览**：预览域名、自带机器标识的 token、经隧道的 WebSocket、撤销、nginx 模板和部署步骤（第 13 节、10.7）。
 
 ## 15. 拍板记录（用户 2026-12-21）
 
