@@ -74,7 +74,8 @@ function CurrentMachineTasks() {
   const choosing = useStore((s) => s.choosing !== undefined);
   const generation = useStore((s) => s.generation);
   const known = useStore(() => currentMachine.known());
-  if (choosing) return <MachineGate />;
+  const problem = useStore((s) => s.machinesProblem !== null);
+  if (choosing && !problem) return <MachineGate />;
   // 按连接换一份：展开过哪几节、刚点开过哪条，都是上一台的。
   return known ? <TaskList key={generation} /> : <MachineWait />;
 }

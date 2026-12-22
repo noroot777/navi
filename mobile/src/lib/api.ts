@@ -33,7 +33,6 @@ import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
 import { currentMachine } from "./currentMachine";
-import { fetchHubMachines } from "./hubMachineList";
 import { createCall, failure, type CallDeps } from "./request";
 import { useStore } from "./store";
 
@@ -156,7 +155,7 @@ const askHub = createCall({ ...deps, machineId: () => null });
 
 export const api = {
   /** 经 Hub 时这个账号名下的电脑，先绑的在前。 */
-  hubMachines: (): Promise<HubMachineView[]> => fetchHubMachines(askHub),
+  hubMachines: (): Promise<HubMachineView[]> => askHub("/hub/machines"),
 
   settings: (): Promise<AppSettings> => call("/settings"),
   patchSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>

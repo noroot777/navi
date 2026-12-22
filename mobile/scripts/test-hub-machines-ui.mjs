@@ -1,7 +1,7 @@
 // 手机经 Hub、名下有好几台电脑的真界面（docs/hub.md 6.5）。先在仓库根 `npm run build:mobile`，再跑：
 // cd mobile && npm run test:hub-machines-ui
 // 拿 mobile/dist 接一台假 Hub，用 headless Chrome 走：旧连接升级上来（一台 / 多台）、选一台并记住、离线横幅点名并切走、
-// 草稿留在原来那台、切走又切回来改过之后旧的提交才成功、切换时旧那台的应答还在路上、从某一页直接打开、问不到名单、第一期的 Hub 升级并改绑、开着任务页时被解绑、重名。两台上特意放同一个任务号，串了就看得出来。
+// 草稿留在原来那台、切走又切回来改过之后旧的提交才成功、切换时旧那台的应答还在路上、从某一页直接打开、问不到名单、第一期的 Hub、key 作废、开着任务页时被解绑、重名。两台上特意放同一个任务号，串了就看得出来。
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { access, mkdir, readFile } from "node:fs/promises";
@@ -60,17 +60,11 @@ const server = createServer(async (request, response) => {
     await hub.list;
     return hub.old ? reply(404, { error: "not found" }) : reply(200, hub.machines);
   }
-  if (hub.old && url.pathname === "/api/auth/state") return reply(200, { mode: "multi", workplace: "local", user: { id: "me", name: "我" }, hub: { online: true } });
-  if (hub.old && url.pathname === "/api/hub/bindings") {
-    return reply(200, hub.machines.map((m) => ({
-      userId: "me", userName: "我", fingerprint: m.fingerprint, shortFingerprint: m.id, machineName: m.name, boundAt: at, lastSeenAt: at, lastVersion: m.version,
-    })));
-  }
   hub.seen.push(`${request.method} ${url.pathname}${url.search}`);
   const id = url.searchParams.get("machine");
   if (!hub.machines.length) return reply(503, { error: "", hubOffline: true, bound: false, lastSeen: null });
   if (id === null && hub.machines.length > 1) return reply(409, { error: "", hubMachine: "unspecified" });
-  const machine = id === null ? hub.machines[0] : hub.old ? hub.machines[0] : hub.machines.find((m) => m.id === id);
+  const machine = id === null ? hub.machines[0] : hub.machines.find((m) => m.id === id);
   if (!machine) return reply(409, { error: "", hubMachine: "unknown" });
   if (!machine.online) return reply(503, { error: "", hubOffline: true, bound: true, lastSeen: { at: machine.lastSeenAt, version: machine.version } });
   if (hub.hold?.id === machine.id) { hub.held += 1; await hub.hold.until; }
@@ -166,29 +160,29 @@ try {
     await page.context().close();
   }
 
-  // —— 第一期的 Hub：写了一半，Hub 升级、账号改绑到另一台 ——
+  // —— 第一期的 Hub：说要升级，一条业务请求都不发；升级好了自己接上 ——
   {
     hub.old = true;
     const page = await open([MAC]);
-    await see(page, "aaaa1111 上的任务");
-    await press(page, "新建任务");
-    await body(page).fill("只给书房 Mac 的草稿");
-    hub.old = false;
+    await page.getByText(/^这台 Hub 的版本太旧/).waitFor();
+    await shot(page, "old-hub");
     hub.machines = [WIN];
-    await page.getByText("「书房 Mac」已经从你的账号解绑。").waitFor();
-    await press(page, "台式机，在线");
+    await page.waitForTimeout(5500);
+    assert.deepEqual(hub.seen, [], "它不核对编号，改绑后会把请求交给另一台");
+    hub.old = false;
     await see(page, "bbbb2222 上的任务");
+    assert.ok(hub.seen.every((line) => line.includes("machine=bbbb2222")));
+
+    // 记着这台、写到一半，key 作废又恢复：列表页上说原因，不冒充「还没有项目」。
     await press(page, "新建任务");
-    await body(page).waitFor();
-    assert.equal(await body(page).inputValue(), "", "写给书房 Mac 的不出现在台式机上");
-    await page.goBack();
-    hub.machines = [MAC, WIN];
-    await press(page, "当前电脑：台式机，换一台");
-    await press(page, "书房 Mac，在线");
-    await see(page, "aaaa1111 上的任务");
-    await press(page, "新建任务");
-    await body(page).waitFor();
-    assert.equal(await body(page).inputValue(), "只给书房 Mac 的草稿", "还在它自己名下");
+    await body(page).fill("写给台式机的");
+    hub.denied = true;
+    await page.getByText(/^这把 key 不能用了/).filter({ visible: true }).waitFor();
+    assert.equal(await page.getByText("还没有项目").filter({ visible: true }).count(), 0);
+    await page.reload();
+    await page.getByText(/^这把 key 不能用了/).waitFor();
+    hub.denied = false;
+    await see(page, "bbbb2222 上的任务");
     await page.context().close();
   }
 

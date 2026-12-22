@@ -1,14 +1,14 @@
 // 手机经 Hub、名下有好几台电脑（docs/hub.md 6.5、6.7）。跑：cd mobile && npm run test:hub-machines
 // 拿一台假 Hub（答复的形状同 server/src/hub/machine-pick.ts）跑真的请求出口、代次和选机器那几份代码，钉住：
 //   · 一台：直接用，编号照带，离线那一句不点名；
-//   · 多台：没选之前一条业务请求都不发；选过就记住，下次打开不等列表；
+//   · 多台：没选之前一条业务请求都不发；选过就记住，下次打开接着用；
 //   · 切换：每个请求（带参数的、带 # 的也算）都带新编号；旧那台还在途的成功、失败、离线都作废；
 //   · 当前这台离线：点名说是哪台；列表照样拉得到，能切到在线的那台；
 //   · 当前这台被解绑（列表里没了、或请求先撞上 409）：清掉它的东西、说出名字、停下来等人选，剩一台也不自己换；
 //   · 旧版本留下的连接（没有编号）：不用重新登录，一台直接用、多台让人选；
 //   · 列表、缓存、草稿各归各的那台：切走留下、切回来还在，不出现在另一台上；
 //   · 发成了只扔发出去的那一版草稿，应答来之前又改过的留着；
-//   · 第一期的 Hub 没有名单接口：从绑定列表认出那台是谁；改绑到另一台（升没升级都一样）认得出不是刚才那台；
+//   · 第一期的 Hub 没有名单、也不核对编号：停下来说要升级，一条业务请求都不发，升级好了自己接上；用着用着退回去也一样；
 //   · 问不到名单时停住并说原因，不猜；
 //   · 还不知道是哪台之前，属于某一台的页面都不挂；
 //   · 直连本机：地址一个字都不变，也不去问列表。
@@ -19,7 +19,6 @@ import { HubMachineError, HubOfflineError, hubMachineProblemOf, hubOfflineText }
 import { fetchCliCapability, peekCliCapability } from "../src/lib/cliCapability.ts";
 import { draftKey, draftScope, holdDraft, readDraft, subscribeDrafts, writeDraft } from "../src/lib/drafts.ts";
 import { claim, connectionCache, holdConnection, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
-import { fetchHubMachines } from "../src/lib/hubMachineList.ts";
 import { machineLabel, machineSeenText, parseMachineRecord } from "../src/lib/machines.ts";
 import { createMachineSession } from "../src/lib/machineSession.ts";
 import { ApiError, createCall } from "../src/lib/request.ts";
@@ -36,20 +35,18 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** 一台假 Hub + 一部手机。`phone.reopen()` 是杀掉 app 再打开：内存没了，存下的还在。 */
 function world({ machines = [], viaHub = true, stored = null, oldHub = false } = {}) {
-  const hub = { machines, oldHub, seen: [], hold: null };
+  const hub = { machines, oldHub, seen: [], hold: null, denied: false };
   const blank = { machine: null, machines: null, choosing: undefined, machinesProblem: null };
   const phone = { state: { ...blank, tasks: [], offline: null }, stored, resets: 0 };
 
   const answer = (url) => {
     const { pathname, searchParams } = new URL(url);
     const id = searchParams.get("machine");
+    if (viaHub && hub.denied) return { status: 401, body: { error: "请先登录" } };
     if (viaHub && pathname === "/api/hub/machines") {
       return hub.oldHub ? { status: 404, body: { error: "not found" } } : { status: 200, body: hub.machines };
     }
     if (viaHub && hub.oldHub) {
-      if (pathname === "/api/auth/state") return { status: 200, body: { mode: "multi", user: { id: "me", name: "我" }, hub: { bound: true, online: true } } };
-      const bound = (m, userId) => ({ userId, userName: "", fingerprint: m.fingerprint, shortFingerprint: m.shortFingerprint, machineName: m.name, boundAt: m.boundAt, lastSeenAt: m.lastSeenAt, lastVersion: m.version });
-      if (pathname === "/api/hub/bindings") return { status: 200, body: [bound(row("dddd4444", "别人的电脑"), "other"), ...hub.machines.map((m) => bound(m, "me"))] };
       // 旧 Hub 不认编号：带什么都转给名下那一台。
       return { status: 200, body: [{ id: `t-${hub.machines[0].id}` }] };
     }
@@ -89,7 +86,7 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
     phone.call = createCall(deps);
     const askHub = createCall({ ...deps, machineId: () => null });
     // 同 data.ts 的 pullAll：整轮一张票，写之前核对。
-    phone.refresh = () => session.refresh(() => fetchHubMachines(askHub), async () => {
+    phone.refresh = () => session.refresh(() => askHub("/hub/machines"), async () => {
       const ticket = issueTicket();
       const tasks = await phone.call("/tasks");
       if (!claim("list", ticket)) return;
@@ -106,7 +103,7 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
     hub.hold = new Promise((resolve) => { release = resolve; });
     return () => { hub.hold = null; release(); };
   };
-  return { hub, phone, business: () => hub.seen.filter((u) => !/^\/api\/(hub\/|auth\/state)/.test(u)) };
+  return { hub, phone, business: () => hub.seen.filter((u) => !u.startsWith("/api/hub/")) };
 }
 
 // —— 一台 ——
@@ -150,8 +147,9 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
   assert.deepEqual(phone.stored, { id: WIN.id, name: WIN.name });
 
   phone.reopen();
-  assert.equal(phone.state.machine.id, WIN.id, "再打开：接着用上次那台，不等列表");
+  assert.equal(phone.session.known(), false, "再打开：先问到名单");
   await phone.refresh();
+  assert.equal(phone.state.machine.id, WIN.id, "还是上次那台，不用再选");
   assert.ok(business().length && business().every((u) => u.endsWith("machine=bbbb2222")));
 
   // 改名：跟着变，不算换连接；重名时靠编号分清。
@@ -373,73 +371,79 @@ for (const how of ["list", "409"]) {
 
 }
 
-// —— 第一期的 Hub：没有名单接口，那台是谁从绑定列表里认 ——
+// —— 第一期的 Hub：没有名单，也不核对编号 ——
 {
   const { hub, phone, business } = world({ machines: [MAC], oldHub: true });
-  await phone.refresh();
-  assert.equal(phone.state.machine.id, MAC.id, "编号同一把指纹算出来");
-  assert.equal(phone.state.machines.length, 1, "管理员看得到别人的绑定，不算进来");
-  assert.equal(phone.session.spokenName(), null);
-  assert.deepEqual(phone.state.tasks, ["t-aaaa1111"]);
-  assert.ok(business().every((u) => u === "/api/tasks?machine=aaaa1111"), "编号照带，旧 Hub 不看它");
-
-  // Hub 升级，还是这一台：认得出，接着用，不当成换了连接。
-  hub.oldHub = false;
-  hub.machines = [MAC, WIN];
-  await phone.refresh();
-  assert.equal(phone.state.machine.id, MAC.id);
-  assert.equal(phone.resets, 0);
-}
-for (const upgraded of [false, true]) {
-  // 账号改绑到另一台（Hub 升没升级都一样）：名下仍然只有一台，但不是刚才那台。
-  const { hub, phone } = world({ machines: [MAC], oldHub: true });
-  await phone.refresh();
-  const mine = draftKey(draftScope("https://hub.test", phone.state.machine.id), "new-task", "");
-  writeDraft(mine, "只给书房 Mac 的");
-  hub.oldHub = !upgraded;
+  const { error } = await settle(phone.refresh());
+  assert.match(error.message, /^这台 Hub 的版本太旧.*升级/);
+  assert.equal(phone.state.machinesProblem, error.message);
+  // 中途改绑到另一台：旧 Hub 不看编号就转给它，所以写操作一条都不能出门。
   hub.machines = [WIN];
-  await settle(phone.refresh());
-  assert.equal(phone.state.machine, null, "不拿唯一的一台当成刚才那台");
-  assert.equal(phone.state.choosing, "书房 Mac");
-  assert.equal(phone.resets, 1, "开着的页面、在途的请求一起作废");
-  phone.session.use(WIN);
-  assert.equal(readDraft(draftKey(draftScope("https://hub.test", phone.state.machine.id), "new-task", "")), undefined, "写给那台的不出现在这台上");
-  hub.machines = [MAC, WIN];
+  for (const path of ["/tasks", "/projects", "/tasks/t1/reply"]) {
+    assert.ok((await settle(phone.call(path, { method: "POST" }))).error instanceof HubMachineError);
+  }
+  assert.deepEqual(business(), []);
+  assert.equal(phone.session.known(), false, "属于某一台的页面也不挂");
+  // 升级好了自己接上，不用重新登录。
   hub.oldHub = false;
   await phone.refresh();
-  phone.session.use(MAC);
-  assert.equal(readDraft(draftKey(draftScope("https://hub.test", phone.state.machine.id), "new-task", "")), "只给书房 Mac 的", "那台绑回来，草稿还在它名下");
-  writeDraft(mine, "");
+  assert.equal(phone.state.machinesProblem, null);
+  assert.deepEqual(phone.state.tasks, ["t-bbbb2222"]);
 }
 {
-  // 问不到名单：停在问不到，不猜，说得出原因；通了自己往下走。
-  const { phone } = world({ machines: [MAC] });
-  const ask = (fail) => settle(phone.session.refresh(async () => { throw fail; }, async () => assert.fail("还不知道是哪一台")));
-  assert.ok((await ask(new TypeError("Network request failed"))).error instanceof TypeError);
-  assert.equal(phone.state.machinesProblem, "连不上 Hub：Network request failed");
-  for (const status of [401, 403, 500]) {
-    assert.equal((await ask(new ApiError(status, "不行", null))).error.status, status);
-    assert.match(phone.state.machinesProblem, status === 401 ? /^这把 key 不能用了/ : /^连不上 Hub：不行$/);
-    assert.equal(phone.session.known(), false);
-  }
+  // 记着上次那台、Hub 却没有名单（退回了旧版本）：同样停住，不凭记着的编号往外发。
+  const { hub, phone, business } = world({ machines: [MAC], oldHub: true, stored: { id: MAC.id, name: MAC.name } });
+  await settle(phone.refresh());
+  assert.deepEqual(business(), []);
+  assert.match(phone.state.machinesProblem, /版本太旧/);
+  hub.oldHub = false;
   await phone.refresh();
-  assert.equal(phone.state.machinesProblem, null);
-  assert.deepEqual(phone.state.tasks, ["t-aaaa1111"]);
-  // 已经知道是哪台：名单一时问不到不碍事。
-  await phone.session.refresh(async () => { throw new TypeError("Network request failed"); }, async () => {});
-  assert.equal(phone.state.machinesProblem, null);
   assert.equal(phone.state.machine.id, MAC.id);
 }
+for (const [why, change] of [["版本太旧", (hub) => { hub.oldHub = true; }], ["key 不能用了", (hub) => { hub.denied = true; }]]) {
+  // 用着用着 Hub 退回旧版本，或者 key 作废：收掉这一代，说原因；好了还接着看那台，中间解绑了也说得出是哪台。
+  for (const bound of [[MAC, WIN], [WIN]]) {
+    const { hub, phone, business } = world({ machines: [MAC, WIN], stored: { id: MAC.id, name: MAC.name } });
+    await phone.refresh();
+    change(hub);
+    await settle(phone.refresh());
+    assert.match(phone.state.machinesProblem, new RegExp(why));
+    assert.equal(phone.resets, 1, "开着的页面、在途的请求一起作废");
+    assert.equal(phone.session.known(), false);
+    const sent = business().length;
+    await settle(phone.refresh());
+    assert.equal(business().length, sent);
+    hub.oldHub = hub.denied = false;
+    hub.machines = bound;
+    await phone.refresh();
+    assert.equal(phone.state.machine?.id ?? null, bound.includes(MAC) ? MAC.id : null);
+    assert.equal(phone.state.choosing, bound.includes(MAC) ? undefined : "书房 Mac");
+  }
+}
 {
-  // 旧 Hub 只在「没有这个接口」时才换一种问法；答得不像样不当成没有电脑。
-  const asked = [];
-  const answers = (map) => async (path) => { asked.push(path); const a = map[path]; if (a instanceof Error) throw a; return a; };
-  await assert.rejects(fetchHubMachines(answers({ "/hub/machines": new ApiError(403, "", null) })), (e) => e.status === 403);
-  await assert.rejects(fetchHubMachines(answers({ "/hub/machines": "<html>" })), /看不懂/);
-  assert.deepEqual(asked, ["/hub/machines", "/hub/machines"]);
-  const missing = new ApiError(404, "", null);
-  await assert.rejects(fetchHubMachines(answers({ "/hub/machines": missing, "/auth/state": { user: null }, "/hub/bindings": [] })), (e) => e.status === 401);
-  await assert.rejects(fetchHubMachines(answers({ "/hub/machines": missing, "/auth/state": { user: { id: "u" } }, "/hub/bindings": {} })), /看不懂/);
+  // 问不到名单：停在问不到，不猜，说得出原因；通了自己往下走。记着上次那台也一样，不拿它顶着。
+  for (const stored of [null, { id: MAC.id, name: MAC.name }]) {
+    const { phone } = world({ machines: [MAC], stored });
+    const ask = async (fail) => (await settle(phone.session.refresh(async () => { throw fail; }, async () => assert.fail("还没问到")))).error;
+    assert.equal((await ask(new TypeError("Network request failed"))).message, "连不上 Hub：Network request failed");
+    for (const status of [401, 403, 500]) {
+      await ask(new ApiError(status, "不行", null));
+      assert.match(phone.state.machinesProblem, status === 401 ? /^这把 key 不能用了/ : /^连不上 Hub：不行$/);
+      assert.equal(phone.session.known(), false);
+    }
+    assert.match((await settle(phone.session.refresh(async () => "<html>", async () => assert.fail("还没问到")))).error.message, /看不懂/);
+    await phone.refresh();
+    assert.equal(phone.state.machinesProblem, null);
+    assert.deepEqual(phone.state.tasks, ["t-aaaa1111"]);
+    // 问到过以后，一时连不上不碍事：Hub 自己会核对编号。
+    for (const fail of [new TypeError("Network request failed"), new ApiError(502, "", null)]) {
+      let pulled = 0;
+      await phone.session.refresh(async () => { throw fail; }, async () => { pulled += 1; });
+      assert.equal(pulled, 1);
+      assert.equal(phone.state.machine.id, MAC.id);
+      assert.equal(phone.state.machinesProblem, null);
+    }
+  }
 }
 
 // —— 直连本机 ——
