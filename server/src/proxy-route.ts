@@ -358,13 +358,17 @@ export function describeRoute(plan: ProxyPlan, route: ProxyRoute): string {
 }
 
 const AUTO_ROUTE_TTL_MS = 60_000;
-const autoRoutes = new Map<string, { at: number; route: Promise<ProxyRoute> }>();
+const autoRoutes = new Map<string, { raw: string; at: number; route: Promise<ProxyRoute> }>();
+let askAutoProxy = windowsProxyForUrl;
 
 /**
  * 一个具体地址该怎么走（Hub 连接器用，每次拨号前现问）：同 routeFor，只是系统开着 PAC / 自动检测时交给系统算
  * （windowsProxyForUrl）——转发路径上每一跳都要等子进程，判不了；拿得出具体地址、又不是每个请求都问的调用方判得了。
  * 结果按「地址 + 这份配置 + 此刻的网卡」缓存一分钟：换了网 PAC 多半给出另一个答案（公司的 WPAD 在家里找不到），
  * 网卡一变就重问。问不出来照 routeFor 的规矩拒绝，不直连。
+ *
+ * PAC 脚本下载不到时 Windows 不报错，直接给手动代理的答案：刚断网、网卡地址还没撤掉的那一下问，得到的就是它，网回来后
+ * 网卡又是同一串。所以照这个答案没连上的，调用方要 forgetAutoRoute，下次重新问（真机上不丢的话多断了 62 秒）。
  */
 export async function proxyRouteFor(raw: string): Promise<{ plan: ProxyPlan; route: ProxyRoute }> {
   const plan = await relayProxyPlan();
@@ -375,7 +379,7 @@ export async function proxyRouteFor(raw: string): Promise<{ plan: ProxyPlan; rou
   for (const [cached, entry] of autoRoutes) if (now - entry.at >= AUTO_ROUTE_TTL_MS) autoRoutes.delete(cached);
   let entry = autoRoutes.get(key);
   if (!entry) {
-    const asked = windowsProxyForUrl(raw).then(
+    const asked = askAutoProxy(raw).then(
       (proxy): ProxyRoute => (proxy ? { proxy, source: plan.source, auto: true } : { proxy: null, source: plan.source, bypass: "auto" }),
       (error: unknown): ProxyRoute => {
         autoRoutes.delete(key);
@@ -383,8 +387,19 @@ export async function proxyRouteFor(raw: string): Promise<{ plan: ProxyPlan; rou
         const why = (error as { killed?: unknown })?.killed === true ? "超时" : typeof code === "string" ? code : (error as Error)?.message ?? String(error);
         return { proxy: null, source: plan.source, blocked: true, reason: `问系统的 PAC / 自动检测该走哪个代理失败（${why}），为免绕过系统代理不直连；可设置 HTTPS_PROXY 指定代理` };
       });
-    entry = { at: now, route: asked };
+    entry = { raw, at: now, route: asked };
     autoRoutes.set(key, entry);
   }
   return { plan, route: await entry.route };
+}
+
+/** 照 proxyRouteFor 给的路没连上：丢掉这个地址缓存着的系统答案，下次拨号重新问 */
+export function forgetAutoRoute(raw: string): void {
+  for (const [key, entry] of autoRoutes) if (entry.raw === raw) autoRoutes.delete(key);
+}
+
+/** 测试用：换掉「问系统这个地址走哪个代理」那一步，并清空缓存。不传参数即恢复真实的问法 */
+export function setAutoProxyAskerForTests(next?: (url: string) => Promise<string | null>): void {
+  askAutoProxy = next ?? windowsProxyForUrl;
+  autoRoutes.clear();
 }

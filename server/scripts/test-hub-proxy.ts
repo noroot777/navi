@@ -8,6 +8,7 @@
 //     不信这张 CA 的本机去绑定，当场答「证书不受信」，不笼统说连不上；
 //   · 拨号那一层逐种失败各说各的：代理要认证（407）、代理不放行（403）、连不上代理、证书不受信、系统开着 PAC 却问不出
 //     该走哪个代理（不直连）；给了 CA 时 CONNECT + TLS 拿得到连接；
+//   · 系统（PAC）给的那条路没连上：下一次拨号重新问系统，不接着用缓存；连得上的答案才留着用；
 //   · 系统证书库进了信任列表。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -16,6 +17,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { join } from "node:path";
 import { describeHubNetError, hubNetFailure, hubTrustedCa, openHubSocket } from "../src/hub/outbound.js";
+import { setAutoProxyAskerForTests } from "../src/proxy-route.js";
 import { setSystemProxyReaderForTests } from "../src/system-proxy.js";
 import { bearer, cleanup, freePort, http, scratch } from "./hub-test-kit.js";
 import { startHub } from "./hub-test-kit.js";
@@ -45,11 +47,11 @@ const caFile = join(pki, "ca.pem");
 const ca = readFileSync(caFile, "utf8");
 const leaf = { key: readFileSync(join(pki, "leaf.key")), cert: readFileSync(join(pki, "leaf.pem")) };
 
-// ── 「公司代理」：要基本认证，CONNECT 到 deny.test 回 403，其余回 200 后终止 TLS、明文接到 Hub ─────────────────
+// ── 「公司代理」：要基本认证（credentials 给 null 就不要），CONNECT 到 deny.test 回 403，其余回 200 后终止 TLS、明文接到 Hub ─────────────────
 type Proxy = { port: number; connects: string[]; close: () => void };
-function startProxy(upstreamPort: number, credentials: string): Promise<Proxy> {
+function startProxy(upstreamPort: number, credentials: string | null): Promise<Proxy> {
   const connects: string[] = [];
-  const expected = `Basic ${Buffer.from(credentials).toString("base64")}`;
+  const expected = credentials === null ? undefined : `Basic ${Buffer.from(credentials).toString("base64")}`;
   const server = net.createServer((client) => {
     let head = Buffer.alloc(0);
     client.on("error", () => client.destroy());
@@ -62,7 +64,7 @@ function startProxy(upstreamPort: number, credentials: string): Promise<Proxy> {
       const target = /^CONNECT (\S+) HTTP\/1\.1$/.exec(lines[0]!)?.[1] ?? "";
       const auth = lines.find((line) => /^proxy-authorization:/i.test(line))?.replace(/^[^:]+:\s*/, "");
       connects.push(target);
-      if (auth !== expected) return void client.end("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\nContent-Length: 0\r\n\r\n");
+      if (expected && auth !== expected) return void client.end("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\nContent-Length: 0\r\n\r\n");
       if (target.startsWith("deny.test")) return void client.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       const decrypted = new tls.TLSSocket(client, { isServer: true, ...leaf });
@@ -180,6 +182,26 @@ try {
       assert.match(describeHubNetError(error), /^问系统的 PAC \/ 自动检测该走哪个代理失败（.*），为免绕过系统代理不直连/);
     } finally {
       setSystemProxyReaderForTests();
+    }
+  });
+
+  await check("断网那一下系统给了错的代理（PAC 下载不到时 Windows 退回手动代理）：没连上就重新问，连上的答案留着用", async () => {
+    useProxy(null);
+    const open = await startProxy(hub.port, null);
+    const dead = `http://127.0.0.1:${await freePort()}`;
+    const answers = [dead, `http://127.0.0.1:${open.port}`];
+    let asked = 0;
+    setSystemProxyReaderForTests(async () => ({ platform: "测试", http: null, https: null, bypass: [], unsupported: [], autoConfig: true }));
+    setAutoProxyAskerForTests(async () => answers[Math.min(asked++, answers.length - 1)]!);
+    try {
+      const error = await openHubSocket("https://hub.test", { ca, timeoutMs: 5_000 }).then(() => null, (e: unknown) => e);
+      assert.match(describeHubNetError(error), /^连不上代理 .*（ECONNREFUSED）/);
+      for (let dial = 0; dial < 2; dial++) (await openHubSocket("https://hub.test", { ca, timeoutMs: 5_000 })).destroy();
+      assert.equal(asked, 2, "失败后重问一次；连上之后的拨号用缓存");
+    } finally {
+      setAutoProxyAskerForTests();
+      setSystemProxyReaderForTests();
+      open.close();
     }
   });
 } finally {

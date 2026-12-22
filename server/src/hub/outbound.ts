@@ -11,7 +11,7 @@ import net, { type Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import type { HubNetFailureKind } from "@navi/shared/hub";
-import { describeRoute, proxyRouteFor, redactProxy, type ProxyRoute } from "../proxy-route.js";
+import { describeRoute, forgetAutoRoute, proxyRouteFor, redactProxy, type ProxyRoute } from "../proxy-route.js";
 
 const SYSTEM_CA_TTL_MS = 5 * 60_000;
 let trusted: { at: number; ca: string[] } | null = null;
@@ -75,6 +75,7 @@ export async function openHubSocket(hubUrl: string, options: { ca?: string | Buf
       settled = true;
       clearTimeout(timer);
       current?.destroy();
+      forgetAutoRoute(hubUrl);
       reject(new HubNetError(message, code, shown, stage));
     };
     const done = (socket: Socket) => {
