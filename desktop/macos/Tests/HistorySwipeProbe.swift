@@ -12,6 +12,14 @@ private final class PlacedEvent: NSEvent {
   override var locationInWindow: NSPoint { Self.location }
 }
 
+/// 三指轻扫没有公开的造法，借一个滚动事件改成它。
+private final class ThreeFingerSwipe: NSEvent {
+  static var delta: CGFloat = 0
+  override var type: NSEvent.EventType { .swipe }
+  override var deltaX: CGFloat { Self.delta }
+  override var deltaY: CGFloat { 0 }
+}
+
 /// loadHTMLString 的页面不进前进 / 后退列表，得是一次正经的载入。
 private final class SwipeProbePage: NSObject, WKURLSchemeHandler {
   let html: String
@@ -36,7 +44,9 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   config.setURLSchemeHandler(SwipeProbePage("""
     <style>html,body{margin:0;height:100%;overflow:hidden}div,iframe{position:absolute;left:0;width:640px;height:40px;border:0}
     .strip{overflow-x:auto}.strip>p{width:2000px;margin:0;height:20px}
-    #contained{overscroll-behavior-x:contain}#menu{overflow-y:auto;overscroll-behavior:contain}</style>
+    #contained{overscroll-behavior-x:contain}#menu,#hairline{overflow-y:auto;overscroll-behavior:contain}</style>
+    <div id="hairline" style="top:0;height:30px;width:300px"><p style="width:301px;height:200px;margin:0">1px</p></div>
+    <iframe id="blind" sandbox style="top:70px;height:28px;width:200px" srcdoc="<p style='width:900px;margin:0'>wide</p>"></iframe>
     <div id="strip" class="strip" style="top:100px"><p>wide</p></div>
     <div id="contained" class="strip" style="top:150px"><p>wide</p></div>
     <div id="canvas" style="top:200px">canvas</div>
@@ -48,7 +58,7 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   let webView = NaviWebView(frame: container.bounds, configuration: config)
   webView.configuration.userContentController.addUserScript(HistorySwipe.frameScript)
   let swipe = HistorySwipe(webView: webView)
-  webView.interceptScroll = { swipe.handle($0) }
+  webView.interceptSwipe = { swipe.handle($0) }
   container.addSubview(webView)
   container.addSubview(swipe.indicator)
   window.contentView = container
@@ -72,12 +82,13 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   }
   enum Phase: Int64 { case none = 0, began = 1, changed = 2, ended = 4, cancelled = 8 }
   /// (x, fromTop) 是指针在页面里的位置。
-  func scroll(_ dx: Int32, _ dy: Int32 = 0, _ phase: Phase, momentum: Int64 = 0, at point: (CGFloat, CGFloat)) {
+  func scroll(_ dx: Int32, _ dy: Int32 = 0, _ phase: Phase, momentum: Int64 = 0, at point: (CGFloat, CGFloat), keys: CGEventFlags = []) {
     let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)!
     event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
     event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase.rawValue)
     event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
     event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1e9)
+    event.flags = keys
     // 事件认哪扇窗：NSEvent.windowNumber 读的就是它。
     event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(window.windowNumber))
     let wheel = NSEvent(cgEvent: event)!
@@ -87,9 +98,9 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   }
   /// 一次完整的横扫：每 16ms 一步。hold = 抬手前先停一下（不带速度）。
   func drag(_ step: Int32, dy: Int32 = 0, steps: Int, at point: (CGFloat, CGFloat) = (320, 60), hold: Bool = true, end: Phase = .ended,
-            beforeRelease: () -> Void = {}) {
-    scroll(step, dy, .began, at: point)
-    for _ in 1..<max(steps, 2) { spin(0.016); scroll(step, dy, .changed, at: point) }
+            keys: CGEventFlags = [], beforeRelease: () -> Void = {}) {
+    scroll(step, dy, .began, at: point, keys: keys)
+    for _ in 1..<max(steps, 2) { spin(0.016); scroll(step, dy, .changed, at: point, keys: keys) }
     if hold { spin(0.2) }
     beforeRelease()
     scroll(0, 0, end, at: point)
@@ -138,8 +149,37 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   drag(-12, steps: 10)
   settled("#c", "back to the last page")
 
+  // 慢慢划、没划够，最后两条事件挨得极近：不能当成快甩。
+  func crawl() {
+    scroll(2, 0, .began, at: (320, 60))
+    for _ in 0..<21 { spin(0.02); scroll(2, 0, .changed, at: (320, 60)) }
+    scroll(2, 0, .changed, at: (320, 60))
+    scroll(0, 0, .ended, at: (320, 60))
+  }
+  crawl()
+  stays("#c", "two events in the same instant are not a flick")
+
+  // 按着修饰键的滚动另有意思（Shift 把竖滚变成横滚），不是横扫。
+  for (name, keys) in [("shift", CGEventFlags.maskShift), ("command", .maskCommand), ("option", .maskAlternate), ("control", .maskControl)] {
+    drag(12, steps: 10, keys: keys)
+    stays("#c", "scrolling with \(name) held is not a swipe")
+  }
+
+  // 系统设成三指轻扫时，发来的是一次性的 swipe 事件。
+  func threeFingers(_ delta: CGFloat) {
+    let event = NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0)!)!
+    object_setClass(event, ThreeFingerSwipe.self)
+    ThreeFingerSwipe.delta = delta
+    webView.swipe(with: event)
+  }
+  threeFingers(1)
+  settled("#b", "a three-finger swipe goes back")
+  threeFingers(-1)
+  settled("#c", "the opposite three-finger swipe goes forward")
+
   // 页面自己要用掉这次横向滚动的地方，一律让给它。
   _ = js("strip.scrollLeft=600;contained.scrollLeft=0")
+  spin(0.2)
   drag(12, steps: 10, at: (320, 110))
   stays("#c", "a strip that can still scroll keeps the gesture")
   eventually("and really scrolls") { (Double(js("strip.scrollLeft")) ?? 600) < 600 }
@@ -157,6 +197,33 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   settled("#b", "a vertical list with overscroll containment does not block the swipe")
   drag(-12, steps: 10)
   settled("#c", "back to the last page")
+
+  drag(12, steps: 10, at: (100, 15))
+  settled("#b", "a one-pixel rounding overflow is nothing to scroll")
+
+  // 捏合放大之后横着划是在挪画面，挪到头了才轮到前进 / 后退。
+  webView.setMagnification(2, centeredAt: .zero)
+  eventually("the page is zoomed in") { js("visualViewport.scale") == "2" }
+  spin(0.3)
+  func panned() -> Double { Double(js("visualViewport.offsetLeft")) ?? -1 }
+  drag(-12, steps: 10, at: (500, 100))
+  stays("#b", "a zoomed page with more to the right pans instead of going forward")
+  eventually("and really pans") { panned() > 0 }
+  drag(-60, steps: 12, at: (500, 100))
+  eventually("the zoomed page reaches its right edge") { panned() >= 319 }
+  stays("#b", "reaching the edge does not navigate")
+  // 右半边、挪到最右之后，指针底下仍认得准：横条在放大后的 200–280，它还能往右滚。
+  _ = js("strip.scrollLeft=600")
+  spin(0.2)
+  drag(-12, steps: 10, at: (500, 220))
+  stays("#b", "hit testing follows the panned viewport")
+  _ = js("strip.scrollLeft=0")
+  spin(0.2)
+  drag(-12, steps: 10, at: (500, 100))
+  settled("#c", "a zoomed page at its right edge lets the swipe through")
+  webView.setMagnification(1, centeredAt: .zero)
+  eventually("back to normal size") { js("visualViewport.scale") == "1" }
+  spin(0.3)
 
   // 跨源的内嵌页面：外层看不进去，由它自己答。
   func enter(_ x: CGFloat, _ fromTop: CGFloat) {
@@ -177,6 +244,13 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   enter(500, 250)
   drag(12, steps: 10, at: (500, 250))
   settled("#b", "an embedded page with nothing to scroll lets the swipe through")
+  drag(-12, steps: 10)
+  settled("#c", "back to the last page")
+  // 换到另一块里面不跑脚本的（PDF、关了脚本的预览）：不能拿刚才那一块的回答当它的。
+  drag(12, steps: 10, at: (100, 85))
+  stays("#c", "an embedded page that cannot answer keeps the gesture, whatever the previous one said")
+  drag(12, steps: 10)
+  settled("#b", "and the page around it still swipes")
 
   HistorySwipe.isEnabled = { false }
   drag(12, steps: 10)

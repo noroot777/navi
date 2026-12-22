@@ -53,7 +53,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     webView = page
     let swipe = HistorySwipe(webView: page)
     historySwipe = swipe
-    page.interceptScroll = { [weak swipe] event in swipe?.handle(event) ?? false }
+    page.interceptSwipe = { [weak swipe] event in swipe?.handle(event) ?? false }
     webView.allowsMagnification = true
     // 出问题时 Safari「开发」菜单里能直接挂上检查器。
     webView.isInspectable = true

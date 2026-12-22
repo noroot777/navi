@@ -38,7 +38,8 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
   private var gesture: Gesture?
   /// 这一次已经认作横扫：剩下的位移和松手后的惯性都不再交给页面，免得换过去的那一页接着滚。
   private var claimed = false
-  /// 指针所在的内嵌页面（跨源的预览，外层看不进去）。
+  /// 最近一个报过「指针进来了」的内嵌页面（跨源的预览，外层看不进去）。指针挪去不会报的那些（PDF、关了脚本的
+  /// 预览）时它还是旧的，所以问它时带上外层看到的是第几个，不是它就不作答。
   private var hoveredFrame: WKFrameInfo?
 
   init(webView: WKWebView) {
@@ -52,6 +53,7 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
 
   /// 返回 true = 这一下不再交给页面。
   func handle(_ event: NSEvent) -> Bool {
+    if event.type == .swipe { return jump(event) }
     guard event.hasPreciseScrollingDeltas else { return false }
     if event.phase.contains(.began) {
       begin(event)
@@ -73,6 +75,14 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
     return claimed && !event.momentumPhase.isEmpty
   }
 
+  /// 系统设成三指轻扫时发来的是一次性的事件，没有过程可跟，直接走（WebKit 自带的那套关掉后它也不管这个了）。
+  private func jump(_ event: NSEvent) -> Bool {
+    guard event.deltaX != 0 else { return false }
+    let direction: Direction = event.deltaX > 0 ? .back : .forward
+    if webView?.fullscreenState == .notInFullscreen, canGo(direction) { go(direction) }
+    return true
+  }
+
   private func begin(_ event: NSEvent) {
     drop()
     claimed = false
@@ -90,8 +100,11 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
 
   private func move(_ event: NSEvent) {
     guard let gesture, gesture.releasedAt == nil else { return }
-    let elapsed = event.timestamp - gesture.lastMoved
-    if gesture.lastMoved > 0, elapsed > 0 {
+    // 按着修饰键的滚动另有意思（Shift 把竖滚变成横滚），不是横扫。
+    if gesture.direction == nil, !event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) { return drop() }
+    if gesture.lastMoved > 0 {
+      // 两条事件可能挨得极近，间隔按一帧（120Hz）垫底，否则一两点的位移也会算成飞快。
+      let elapsed = max(event.timestamp - gesture.lastMoved, 1.0 / 120)
       gesture.speed = gesture.speed * 0.4 + event.scrollingDeltaX / elapsed * 0.6
     }
     gesture.lastMoved = event.timestamp
@@ -129,6 +142,10 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
     guard distance >= Self.commitment || (distance >= Self.flick.distance && speed >= Self.flick.speed), canGo(direction) else { return drop() }
     self.gesture = nil
     indicator.dismiss(committed: true)
+    go(direction)
+  }
+
+  private func go(_ direction: Direction) {
     if direction == .back { webView?.goBack() } else { webView?.goForward() }
   }
 
@@ -160,26 +177,26 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
   private func askPage(at point: NSPoint, then reply: @escaping (Set<Direction>) -> Void) {
     guard let webView else { return }
     let scale = max(webView.pageZoom * webView.magnification, 0.1)
-    ask(in: nil, ["x": point.x / scale, "y": point.y / scale]) { [weak self] outer in
-      guard outer["frame"] == true else { return reply(Self.directions(outer)) }
+    ask(in: nil, ["x": point.x / scale, "y": point.y / scale, "within": NSNull()]) { [weak self] outer in
+      guard let index = outer["frame"] as? Int else { return reply(Self.directions(outer)) }
       guard let self, let frame = self.hoveredFrame else { return reply([]) }
-      self.ask(in: frame, ["x": NSNull(), "y": NSNull()]) { inner in
+      self.ask(in: frame, ["x": NSNull(), "y": NSNull(), "within": index]) { inner in
         // 内嵌页面里再套一层、又没报上来的，看不见就不动。
-        reply(inner["frame"] == true ? [] : Self.directions(outer).intersection(Self.directions(inner)))
+        reply(inner["frame"] is Int ? [] : Self.directions(outer).intersection(Self.directions(inner)))
       }
     }
   }
 
-  private func ask(in frame: WKFrameInfo?, _ arguments: [String: Any], then reply: @escaping ([String: Bool]) -> Void) {
+  private func ask(in frame: WKFrameInfo?, _ arguments: [String: Any], then reply: @escaping ([String: Any]) -> Void) {
     webView?.callAsyncJavaScript(Self.question, arguments: arguments, in: frame, in: Self.world) { result in
-      reply((try? result.get()) as? [String: Bool] ?? [:])
+      reply((try? result.get()) as? [String: Any] ?? [:])
     }
   }
 
-  private static func directions(_ answer: [String: Bool]) -> Set<Direction> {
+  private static func directions(_ answer: [String: Any]) -> Set<Direction> {
     var directions: Set<Direction> = []
-    if answer["back"] == true { directions.insert(.back) }
-    if answer["forward"] == true { directions.insert(.forward) }
+    if answer["back"] as? Bool == true { directions.insert(.back) }
+    if answer["forward"] as? Bool == true { directions.insert(.forward) }
     return directions
   }
 
@@ -202,22 +219,30 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
   ///  · 还能往那边滚的；
   ///  · 横向滚得动、又声明了 overscroll-behavior 的 —— 它说了滚到头也不往外传；
   ///  · 自己处理滚轮的（看图时滚轮是缩放）：看紧跟着的那一下有没有被 preventDefault。
+  /// 捏合放大时 elementFromPoint 和 innerWidth 都已经按看得见的那一块算，整页的宽度要取 clientWidth。
+  /// frame / within：内嵌页面是 window 里的第几个，跨源也读得到，用来对上「外层指着的」和「正在答的」是同一个。
   private static let question = """
     const view = window.visualViewport;
     const zoomed = view && view.scale > 1.01;
+    if (within !== null) {
+      let outermost = window;
+      while (outermost.parent !== top) outermost = outermost.parent;
+      if (top[within] !== outermost) return {};
+    }
     if (x === null) ({ x, y } = globalThis.pointer ?? { x: -1, y: -1 });
-    else if (zoomed) { x += view.offsetLeft; y += view.offsetTop; }
     let target = document.elementFromPoint(x, y);
-    if (!target) return {};
-    while (target.shadowRoot?.elementFromPoint(x, y) && target.shadowRoot.elementFromPoint(x, y) !== target) {
+    while (target?.shadowRoot?.elementFromPoint(x, y) && target.shadowRoot.elementFromPoint(x, y) !== target) {
       target = target.shadowRoot.elementFromPoint(x, y);
     }
-    const frame = target instanceof HTMLIFrameElement;
+    // 插件（PDF）里面怎么滚看不见。
+    if (!target || target.matches("embed, object")) return {};
+    const frame = target instanceof HTMLIFrameElement
+      ? Array.from({ length: top.length }, (_, index) => top[index]).indexOf(target.contentWindow) : null;
     let left = Boolean(zoomed && view.offsetLeft > 1);
-    let right = Boolean(zoomed && view.offsetLeft + view.width < innerWidth - 1);
+    let right = Boolean(zoomed && view.offsetLeft + view.width < document.documentElement.clientWidth - 1);
     for (let node = target; node; node = node.assignedSlot ?? node.parentElement ?? node.getRootNode().host) {
       const range = node.scrollWidth - node.clientWidth;
-      if (range < 1 || !node.clientWidth) continue;
+      if (range <= 1 || !node.clientWidth) continue;
       const style = getComputedStyle(node);
       const scrolls = ["auto", "scroll"].includes(style.overflowX) || node instanceof HTMLInputElement
         || (node === document.scrollingElement && style.overflowX === "visible");
@@ -226,7 +251,7 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
       if (position > 1 || style.overscrollBehaviorX !== "auto") left = true;
       if (position < range - 1 || style.overscrollBehaviorX !== "auto") right = true;
     }
-    const taken = !frame && !(left && right) && await new Promise((resolve) => {
+    const taken = frame === null && !(left && right) && await new Promise((resolve) => {
       addEventListener("wheel", (event) => setTimeout(() => resolve(event.defaultPrevented)), { capture: true, passive: true, once: true });
       setTimeout(() => resolve(false), 100);
     });
