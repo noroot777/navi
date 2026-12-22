@@ -165,7 +165,7 @@ try {
     assert.equal(page.status, 503);
     assert.match(page.text, /你的 Navi 是自己构建的版本/);
     assert.ok(page.text.includes(dev.manifest.webHash.slice(0, 12)), "说出版本和指纹");
-    assert.match(page.text, /请管理员（张三）导入这份前端/, "成员被告知找谁");
+    assert.match(page.text, /请管理员（张三）导入这一版界面/, "成员被告知找谁");
     assert.match(page.text, /Hub 只发它自己保存的页面代码/);
 
     assert.equal((await http(port, "POST", "/api/hub/web-builds", { headers: { cookie: "navi_session=x" }, body: dev.unsigned })).status, 401, "不带个人密钥 401");
