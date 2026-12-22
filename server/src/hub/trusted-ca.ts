@@ -1,10 +1,12 @@
-// 连 Hub 时认哪些根证书：Node 自带的（含 NODE_EXTRA_CA_CERTS）加系统证书库，效果同 `--use-system-ca`，但只作用于 Hub
-// 这几条连接（outbound.ts）。
+// 连 Hub 时认哪些根证书：Node 自带的、NODE_EXTRA_CA_CERTS 额外给的，加系统证书库此刻的那些。只作用于 Hub 这几条连接
+// （outbound.ts）。
 //
 // 系统证书库会变：用户照「证书不受信」的提示装上公司的根证书、公司下发新的、撤掉旧的。Node 在一个进程里只读它一次——
 // `tls.getCACertificates("system")` 第一次的结果冻结在模块变量里，之后再调拿到的是同一个数组。所以每次都起一个只干这件事的
 // 短命 Node 进程去读（几十到几百毫秒，不堵主进程），结果留五分钟；证书没过校验时当场丢掉（forgetTrustedCa），下一次连就按
 // 新装的认，不用等，也不用重启服务。
+//
+// 名单里的系统证书只有这一个来源，本进程自己那份冻结的一处都不用——混进来一处，撤掉的证书就又回来了。
 import tls from "node:tls";
 import { execFileText } from "../exec.js";
 
@@ -22,20 +24,34 @@ export async function readSystemCa(): Promise<string[]> {
 }
 
 let read = readSystemCa;
-let lastSystem: string[] | null = null;
+/** 最近一次读成的那份；`turn` 是第几次发起的读取 */
+let lastSystem: { turn: number; certs: string[] } | null = null;
+let turns = 0;
 let trusted: { at: number; ca: Promise<string[]> } | null = null;
 
+/**
+ * 不随系统证书库变的那部分。不能直接拿 `default`：带着 `--use-system-ca`（或 NODE_USE_SYSTEM_CA）启动时，它里面混着启动那一刻
+ * 的系统证书。也不能直接用自带的加额外的：带着 `--use-openssl-ca` 启动的，`default` 里本来就没有自带的那些。
+ */
+function fixedCa(): string[] {
+  const text = (pem: string) => pem.replace(/\s+/g, ""); // 同一张证书，各份名单里末尾的换行不一定一样
+  const fixed = new Set([...tls.getCACertificates("bundled"), ...tls.getCACertificates("extra")].map(text));
+  return tls.getCACertificates("default").filter((cert) => fixed.has(text(cert)));
+}
+
 async function load(): Promise<string[]> {
+  const turn = ++turns;
   try {
-    lastSystem = await read();
+    const certs = await read();
+    // 早发起的可能晚回来，不许盖掉后发起的读到的
+    if (!lastSystem || turn > lastSystem.turn) lastSystem = { turn, certs };
+    return [...new Set([...fixedCa(), ...certs])];
   } catch (error) {
-    // 读不出来不等于系统不信任何证书：沿用上一次读到的；一次都没读到过，用本进程自己读的那份。
-    console.warn(`[navi] Hub 连接：读系统证书库失败，沿用${lastSystem ? "上次读到的" : "本进程启动后第一次读到的"}：${(error as Error).message.slice(0, 300)}`);
-    try {
-      lastSystem ??= tls.getCACertificates("system");
-    } catch { /* 这份也读不到：只认 Node 自带的 */ }
+    // 读不出来不等于系统不信任何证书：这一次沿用上次读成的（没有就只认固定的那部分），但不留着用，下一次连接重新读。
+    if (turn === turns) trusted = null;
+    console.warn(`[navi] Hub 连接：读系统证书库失败，${lastSystem ? "这一次沿用上次读到的" : "这一次不认系统证书库里的证书"}：${(error as Error).message.slice(0, 300)}`);
+    return [...new Set([...fixedCa(), ...(lastSystem?.certs ?? [])])];
   }
-  return [...new Set([...tls.getCACertificates("default"), ...(lastSystem ?? [])])];
 }
 
 export function hubTrustedCa(): Promise<string[]> {

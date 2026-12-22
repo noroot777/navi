@@ -187,6 +187,21 @@ export function hubNetFailure(error: unknown): HubNetFailureKind {
   return "network";
 }
 
+const isExpiryCode = (code: string | undefined) => code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID";
+
+function proxyCertHint(code: string | undefined): string {
+  if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return "这张证书不是发给这个代理地址的：核对代理地址，或给代理换一张写着它的证书";
+  if (isExpiryCode(code)) return "代理的证书不在有效期内：先核对本机的时钟，时钟没错就要给代理换证书";
+  return "把签发它的根证书装进系统证书库（Windows：受信任的根证书颁发机构），装好后不用重启 Navi";
+}
+
+function hubCertHint(code: string | undefined, proxied: boolean): string {
+  if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return "这张证书不是发给 Hub 这个地址的：核对地址，或换一张写着它的证书";
+  if (isExpiryCode(code)) return "证书不在有效期内：先核对本机的时钟，时钟没错就要换证书";
+  if (proxied) return "多半是代理解密了 HTTPS、换上了它自己的证书：把它的根证书装进系统证书库（Windows：受信任的根证书颁发机构），装好后不用重启 Navi";
+  return "Hub 的证书没通过校验：换成公认 CA 签的证书，或把签发它的根证书装进系统证书库，装好后不用重启 Navi";
+}
+
 /** 给人看的那句。证书和代理的问题要写清是哪一种、怎么办，不能笼统说「连不上」。 */
 export function describeHubNetError(error: unknown): string {
   const failure = error instanceof HubNetError ? error : null;
@@ -194,12 +209,9 @@ export function describeHubNetError(error: unknown): string {
   const message = (error as Error)?.message ?? String(error);
   const via = failure?.proxy ? `（经代理 ${failure.proxy}）` : "";
   if (isCertCode(code)) {
-    const hint = code === "ERR_TLS_CERT_ALTNAME_INVALID" ? "这张证书不是发给 Hub 这个地址的：核对地址，或换一张写着它的证书"
-      : code === "CERT_HAS_EXPIRED" || code === "CERT_NOT_YET_VALID" ? "证书不在有效期内：先核对本机的时钟，时钟没错就要换证书"
-      : failure?.proxy
-      ? "多半是代理解密了 HTTPS、换上了它自己的证书：把它的根证书装进系统证书库（Windows：受信任的根证书颁发机构），装好后不用重启 Navi"
-      : "Hub 的证书没通过校验：换成公认 CA 签的证书，或把签发它的根证书装进系统证书库，装好后不用重启 Navi";
-    return `证书不受信（${code}）${via}：${hint}。原文：${message}`;
+    // 代理那一跳的证书是代理自己的（https:// 的代理），这时还没碰到 Hub 的证书
+    if (failure?.stage === "proxy") return `证书不受信（${code}）（代理 ${failure.proxy} 自己的证书）：${proxyCertHint(code)}。原文：${message}`;
+    return `证书不受信（${code}）${via}：${hubCertHint(code, !!failure?.proxy)}。原文：${message}`;
   }
   if (code === "PROXY_BLOCKED") return message;
   if (code === "PROXY_AUTH") return `代理 ${failure?.proxy} 要求认证（${message}）：Navi 只会基本认证，把用户名和密码写进代理地址（HTTPS_PROXY=http://用户名:密码@主机:端口）；NTLM、Kerberos 这类集成认证不支持`;

@@ -9,17 +9,20 @@
 //   · 拨号那一层逐种失败各说各的：代理要认证（407）、代理不放行（403）、连不上代理、证书不受信、系统开着 PAC 却问不出
 //     该走哪个代理（不直连）；给了 CA 时 CONNECT + TLS 拿得到连接；
 //   · 系统（PAC）给的那条路没连上：下一次拨号重新问系统，不接着用缓存；连得上的答案才留着用；
-//   · 系统证书库进了信任列表，而且跟着变：没过校验之后装上的 CA 下一次连接就认，撤掉的 CA 过了五分钟不再认；
+//   · 系统证书库进了信任列表，而且跟着变：没过校验之后装上的 CA 下一次连接就认，撤掉的 CA 过了五分钟不再认；带着
+//     --use-system-ca 启动的、早发起的读取晚回来的，撤掉的也不会再混回来；
+//   · https:// 的代理自己的证书没过校验：说的是代理的证书，不说成 Hub 的；
 //   · Hub 的地址是 IP（v4、v6）时经代理一样连得上，证书上没写这个 IP 就不认；
 //   · 时限从问系统该走哪个代理算起；代理地址写坏了归到代理那一跳；PAC 的提示不把连 Hub 说成也不支持。
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import tls from "node:tls";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { describeHubNetError, hubNetFailure, openHubSocket } from "../src/hub/outbound.js";
-import { hubTrustedCa, readSystemCa, setSystemCaReaderForTests } from "../src/hub/trusted-ca.js";
+import { forgetTrustedCa, hubTrustedCa, readSystemCa, setSystemCaReaderForTests } from "../src/hub/trusted-ca.js";
 import { relayProxyPlan, setAutoProxyAskerForTests } from "../src/proxy-route.js";
 import { setSystemProxyReaderForTests } from "../src/system-proxy.js";
 import { bearer, cleanup, freePort, http, scratch } from "./hub-test-kit.js";
@@ -216,12 +219,91 @@ try {
       later(6);
       assert.equal(await dial("https://hub.test"), null, "读不出来沿用上一份");
       installed = [];
+      assert.equal(hubNetFailure(await dial("https://hub.test")), "cert", "沿用的那份不留着用：下一次连接就重读，撤掉的不再认");
+      assert.equal(reads, 4);
+      installed = [ca];
+      assert.equal(await dial("https://hub.test"), null);
+      installed = [];
+      assert.equal(await dial("https://hub.test"), null, "五分钟内用缓存");
       later(12);
       assert.equal(hubNetFailure(await dial("https://hub.test")), "cert", "撤掉的 CA 过了五分钟不再认");
-      assert.equal(reads, 4);
+      assert.equal(reads, 6);
     } finally {
       Date.now = realNow;
       setSystemCaReaderForTests();
+    }
+  });
+
+  await check("Node 的默认名单里混着旧的系统证书（--use-system-ca）：系统撤掉的照样不认，额外给的和自带的还在", async () => {
+    useProxy(proxyWithAuth);
+    const before = tls.getCACertificates("default");
+    setSystemCaReaderForTests(async () => []);
+    tls.setDefaultCACertificates([...before, ca]);
+    try {
+      assert.equal(hubNetFailure(await dial("https://hub.test")), "cert", "默认名单里带着的旧系统证书不算数");
+    } finally {
+      tls.setDefaultCACertificates(before);
+      setSystemCaReaderForTests();
+    }
+    // 真带着这个开关起一个进程：系统这时答「一张都没有」，名单里就只该剩自带的和 NODE_EXTRA_CA_CERTS 给的
+    const script = `
+      const tls = await import("node:tls");
+      const { hubTrustedCa, setSystemCaReaderForTests } = await import(${JSON.stringify(new URL("../src/hub/trusted-ca.ts", import.meta.url).href)});
+      setSystemCaReaderForTests(async () => []);
+      const of = (kind) => tls.getCACertificates(kind);
+      const fixed = new Set([...of("bundled"), ...of("extra")]);
+      const list = await hubTrustedCa();
+      console.log(JSON.stringify({ extra: of("extra").length, stale: of("default").filter((cert) => !fixed.has(cert)).length, kept: list.filter((cert) => !fixed.has(cert)).length, missing: [...fixed].filter((cert) => !list.includes(cert)).length }));`;
+    const { stdout } = await promisify(execFile)(process.execPath, ["--use-system-ca", "--import", "tsx", "--input-type=module", "-e", script], { env: { ...process.env, NODE_EXTRA_CA_CERTS: caFile } });
+    const seen = JSON.parse(stdout.trim().split("\n").at(-1)!);
+    console.log(`    --use-system-ca 的进程：${JSON.stringify(seen)}`);
+    assert.deepEqual({ extra: seen.extra, kept: seen.kept, missing: seen.missing }, { extra: 1, kept: 0, missing: 0 });
+  });
+
+  await check("早发起的读取晚回来：不盖掉后来读到的，之后读不出来沿用的也是新的那份；一次都没读成过，只认固定的那部分", async () => {
+    const pending: { done: (certs: string[]) => void; fail: (error: Error) => void }[] = [];
+    setSystemCaReaderForTests(() => new Promise((done, fail) => pending.push({ done, fail })));
+    try {
+      const failed = hubTrustedCa();
+      pending[0]!.fail(new Error("测试：读不出来"));
+      const fixed = await failed;
+      assert.deepEqual(new Set(fixed), new Set(tls.getCACertificates("default")), "自带的都在，本进程自己读的那份系统证书不拿来顶替");
+      const older = hubTrustedCa();
+      forgetTrustedCa();
+      const newer = hubTrustedCa();
+      pending[2]!.done([]);
+      assert.ok(!(await newer).includes(ca));
+      pending[1]!.done([ca]);
+      await older;
+      assert.ok(!(await hubTrustedCa()).includes(ca), "手上的名单还是新的那份");
+      forgetTrustedCa();
+      const fallback = hubTrustedCa();
+      pending[3]!.fail(new Error("测试：读不出来"));
+      assert.ok(!(await fallback).includes(ca), "沿用的是后来读到的，撤掉的没有混回来");
+    } finally {
+      setSystemCaReaderForTests();
+    }
+  });
+
+  await check("https:// 的代理自己的证书没过校验：说的是代理的证书，不说成 Hub 的，也不说代理解密了 HTTPS", async () => {
+    const secureProxy = tls.createServer({ ...leaf }, (socket) => socket.on("error", () => {}));
+    secureProxy.on("tlsClientError", () => {});
+    await new Promise<void>((ready) => secureProxy.listen(0, "127.0.0.1", ready));
+    const address = `https://127.0.0.1:${(secureProxy.address() as net.AddressInfo).port}`;
+    useProxy(address);
+    try {
+      setSystemCaReaderForTests(async () => []);
+      const untrusted = await dial("https://hub.test", { ca });
+      assert.equal(hubNetFailure(untrusted), "cert");
+      assert.match(describeHubNetError(untrusted), /^证书不受信（[A-Z_]+）（代理 https:\/\/127\.0\.0\.1:\d+ 自己的证书）：把签发它的根证书装进系统证书库/);
+      setSystemCaReaderForTests(async () => [ca]);
+      const misnamed = await dial("https://hub.test", { ca });
+      assert.equal(hubNetFailure(misnamed), "cert");
+      assert.match(describeHubNetError(misnamed), /^证书不受信（ERR_TLS_CERT_ALTNAME_INVALID）（代理 .* 自己的证书）：这张证书不是发给这个代理地址的/);
+      for (const error of [untrusted, misnamed]) assert.doesNotMatch(describeHubNetError(error), /Hub|解密/);
+    } finally {
+      setSystemCaReaderForTests();
+      secureProxy.close();
     }
   });
 
