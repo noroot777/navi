@@ -16,7 +16,7 @@ const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
  * 都只能重跑往前补：重跑会认出已公开的 Release、沿用上面的附件。
  *
  * 一个版本一个 Release（tag v<版本>，release-assets.mjs）只由合并发布（desktop/shared/release-together.mjs）公开：
- * 只有它同一次运行里握着三份同源原包、逐个在草稿里下回核对过 —— 远端附件「在」不等于「是这次核对过的那份」。
+ * 只有它同一次运行里握着各平台的同源原包、逐个在草稿里下回核对过 —— 远端附件「在」不等于「是这次核对过的那份」。
  * 公开之后也不往上补没在草稿里核对过的包。mode：
  *   single  缺省（本机备用发版）：只用于老的单平台 tag（navi-mac-v… 等），这一个包自己建草稿、传、核对、公开；
  *           碰到 v<版本> 在动任何东西之前就拒
@@ -67,7 +67,7 @@ export async function putOnRelease(github, config, { tag, commit, file, length, 
 
 /**
  * 公开草稿 Release：assets 都在上面了才公开（已经公开的原样返回），缺了就停。它只看名字，所以调用方要自己先把
- * 每个包在这次运行里下回核对过：single 是它自己那一个，合并发布是它刚 stage 过的三个。
+ * 每个包在这次运行里下回核对过：single 是它自己那一个，合并发布是它刚 stage 过的那几个。
  */
 export async function publishComplete(github, repo, { tag, target, assets, feed = "更新源", say = () => {} }) {
   const release = await github.findRelease(repo, tag);

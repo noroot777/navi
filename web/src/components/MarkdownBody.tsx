@@ -15,6 +15,8 @@ import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
 import { CodeBlockScope, MarkdownCode, TaskFileLinkBase, useTaskFileHref } from "./TaskFileLink.tsx";
 import { refreshExpiredEvidence, useExpiredEvidence } from "../free-workflow/expiredEvidence.ts";
 import { useLeftDrawer, type LeftDrawerEntry } from "./LeftDrawer.tsx";
+import { pageViaHub } from "../hub/hubPresence.ts";
+import { imageSrcAllowed } from "../lib/safeUrl.ts";
 import {
   insertIndexOf,
   regionIndexOf,
@@ -248,7 +250,10 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
       if (image && expired) return <MissingImage origin={raw} alt={alt} expired />;
       // 解不出来的本机路径（agent 自己机器上的地址，浏览器一个都取不到）报一行小字。
       if (!image && isLocalImageReference(raw)) return <MissingImage origin={raw} alt={alt} />;
-      return <MarkdownImage url={image?.url ?? raw} name={image?.name} alt={alt ?? ""} origin={raw} />;
+      const url = image?.url ?? raw;
+      // 地址是本机（agent）给的：认不出的协议、经 Hub 时的明文 http 不交给 <img>（lib/safeUrl.ts）。
+      if (!imageSrcAllowed(url, { viaHub: pageViaHub() })) return <MissingImage origin={raw} alt={alt} />;
+      return <MarkdownImage url={url} name={image?.name} alt={alt ?? ""} origin={raw} />;
     },
     table: ({ children, ...props }) => (
       <div className="task-markdown-table">

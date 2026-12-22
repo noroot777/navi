@@ -5,6 +5,7 @@
 //
 // 真正让在路上的结果作废的只有调用方明说的那几件事（`invalidate`）：本页刚做成一次写（处理掉一张申请、移除一台设备），
 // 写之前发出的读带回来的是旧的。被作废的那次读完自动再读一次。读挂住不回的按超时算失败，不拖住后面的读。
+// 超时要比调用方的刷新间隔长：一样长的话，慢到错过一次刷新的读每一次都按超时丢掉，又回到「永远停在旧样子」。
 const TIMEOUT_MS = 15_000;
 
 export interface CoalescedReader {
@@ -16,7 +17,7 @@ export interface CoalescedReader {
   close(): void;
 }
 
-export function coalescedReader<T>(read: () => Promise<T>, apply: (value: T) => void): CoalescedReader {
+export function coalescedReader<T>(read: () => Promise<T>, apply: (value: T) => void, { timeoutMs = TIMEOUT_MS }: { timeoutMs?: number } = {}): CoalescedReader {
   let inflight = false;
   let again = false;
   let generation = 0;
@@ -32,7 +33,7 @@ export function coalescedReader<T>(read: () => Promise<T>, apply: (value: T) => 
     const mine = generation;
     let timer = 0;
     const timeout = new Promise<never>((_, reject) => {
-      timer = window.setTimeout(() => reject(new Error("timeout")), TIMEOUT_MS);
+      timer = window.setTimeout(() => reject(new Error("timeout")), timeoutMs);
     });
     void Promise.race([read(), timeout])
       .then((value) => {

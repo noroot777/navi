@@ -9,6 +9,7 @@ import { projects } from "./db/schema.js";
 import { instanceAdminOnly } from "./auth/context.js";
 import { resolveTerminalDirectory, terminalSessions } from "./terminal.js";
 import { terminalEventStream } from "./terminal-event-stream.js";
+import { TerminalUnavailableError } from "./terminal-pty-module.js";
 
 async function projectDirectory(projectId: string): Promise<string | null> {
   const project = (await db.select().from(projects).where(eq(projects.id, projectId))).at(0);
@@ -32,6 +33,7 @@ export function mountTerminalRoutes(api: Hono): void {
     try {
       return c.json(await terminalSessions.createAsync(projectId, cwd, { ...body, theme: terminalTheme(body.theme) }), 201);
     } catch (error) {
+      if (error instanceof TerminalUnavailableError) return c.json({ error: error.message, terminalUnavailable: true }, 503);
       return c.json({ error: `终端启动失败：${error instanceof Error ? error.message : String(error)}` }, 500);
     }
   });

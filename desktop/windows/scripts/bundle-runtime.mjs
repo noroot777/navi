@@ -10,7 +10,7 @@
 //   package.json                    仓库根的那份（workspaces 声明，供 shared 的自引用解析）
 //   node_modules/                   server + mcp 的生产依赖，**一个链接都没有**；@navi/shared 是转发包（win-deps.mjs）
 //   shared/{package.json,src}       shared 的导出直接指 .ts 源码，靠 node 的类型擦除跑，所以在 node_modules 外面
-//   server/{package.json,dist}  mcp/{package.json,dist}  web/dist
+//   server/{package.json,dist}  mcp/{package.json,dist}  web/dist  web/build-manifest.json（前端产物的身份）
 //   scripts/start-detached.mjs, scripts/runtime-store.mjs
 //   desktop/windows/launcher/       桌面壳的控制器（壳用自带 node 跑它，见 desktop/windows/shell/src/controller.rs），
 //   scripts/{platform,windows-restart,legacy-names,restart-freeze}.mjs   它停服务时借用的那几份
@@ -51,7 +51,7 @@ const CACHE = resolve(readEnv(process.env, "NAVI_WIN_CACHE") || join(HERE, "..",
 const APP = resolve(process.argv[2] || join(HERE, "..", "build", "runtime"));
 
 // ── 1. 产物 ────────────────────────────────────────────────────────────────
-buildProducts({ skip: readEnv(process.env, "NAVI_WIN_SKIP_BUILD") === "1" });
+await buildProducts({ skip: readEnv(process.env, "NAVI_WIN_SKIP_BUILD") === "1" });
 
 // ── 2. node（zip 用 tar 解：macOS 和 Windows 10 起自带的 tar 都是 bsdtar，认 zip）────────────
 // Windows 上点名用系统那份：PATH 里可能先排着 Git 带的 GNU tar（GitHub 的 windows runner 就是），

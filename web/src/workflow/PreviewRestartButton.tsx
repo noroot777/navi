@@ -19,6 +19,7 @@ import { PreviewServiceLinks } from "../free-workflow/PreviewServiceLinks.tsx";
 import { api } from "../lib/api.ts";
 import { browserPreviewUrl } from "../lib/previewUrl.ts";
 import type { Notify } from "../lib/notify.ts";
+import { usePreviewAvailable } from "../preview-workspace/previewAvailability.ts";
 import { useTaskPreview } from "./useTaskPreview.ts";
 
 export function PreviewRestartButton({
@@ -39,6 +40,7 @@ export function PreviewRestartButton({
   const inFlight = (task.status === "running" || task.status === "queued") && !verifying;
   // 接力出去的任务在本机只是历史存档,重启预览会往它的工作区里跑启动命令,后端已 409。
   const handedOff = task.handoff?.direction === "out";
+  const available = usePreviewAvailable();
 
   const restart = async () => {
     setBusy(true);
@@ -55,6 +57,8 @@ export function PreviewRestartButton({
     }
   };
 
+  // 经 Hub 打开时没有预览（previewAvailability.ts）：重启和链接都不给。
+  if (!available) return null;
   return (
     <>
       <div className="wf-vactions">

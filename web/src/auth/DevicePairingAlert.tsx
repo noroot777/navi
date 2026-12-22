@@ -5,7 +5,7 @@ import { Button } from "../components/ui.tsx";
 import { authApi } from "../lib/authApi.ts";
 import { PAIR_REQUESTS_CHANGED_EVENT, seenLabel } from "../lib/pairing.ts";
 import { dropPairRequest, subscribePairRequests } from "../lib/pairRequests.ts";
-import { useIsLocalOnly, useIsMultiUser } from "./authContext.ts";
+import { useIsLocalOnly, useIsMultiUser, useViaHub } from "./authContext.ts";
 
 // 自用模式:一台新设备打开了这台 navi,等机主点头。和接力申请是同一种事(别的机器想进来,
 // 得有人拍板),所以长相和落点都跟 HandoffApprovalAlert 一样,样式也用它那一套。
@@ -15,10 +15,12 @@ import { useIsLocalOnly, useIsMultiUser } from "./authContext.ts";
 // 名单是整页共用的那一份(lib/pairRequests.ts,轮询、事件流、连回来都让它重读),系统通知读的也是它
 // (lib/pairNotify.ts):人不在页面跟前时,同一张申请弹成系统通知。
 export function DevicePairingAlert({ notify }: { notify: (message: string) => void }) {
-  // 多人模式没有设备配对(那边每个人凭自己的 key 登录),本机自用模式连别的设备都连不进来。
+  // 多人模式没有设备配对(那边每个人凭自己的 key 登录),本机自用模式连别的设备都连不进来;经 Hub 打开时
+  // 配对只在本机上做(docs/hub.md 2.2)。
   const multi = useIsMultiUser();
   const localOnly = useIsLocalOnly();
-  const off = multi || localOnly;
+  const viaHub = useViaHub();
+  const off = multi || localOnly || viaHub;
   const [requests, setRequests] = useState<PairRequestView[]>([]);
   const [busy, setBusy] = useState(false);
 

@@ -505,6 +505,8 @@ export * from "./schema-retro.js";
 // Bot（隐藏项目 + 一条长期对话任务），表定义 + 建表在 `schema-bots.ts`。
 export * from "./schema-bots.js";
 export * from "./schema-bot-memory.js";
+// Hub 的账号 ↔ 本机绑定与绑定码，表定义 + 建表在 `schema-hub.ts`。
+export * from "./schema-hub.js";
 
 // 项目先后每人一个顺序版本号(project_order_revisions),表定义 + 建表在 `schema-project-order-revisions.ts`。
 export * from "./schema-project-order-revisions.js";

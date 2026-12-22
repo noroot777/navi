@@ -6,6 +6,7 @@ import { authApi, userApi } from "../lib/authApi.ts";
 import { Button, TextInput } from "../components/ui.tsx";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { reportPageReload } from "../lib/runtimeLog.ts";
+import { HubBindCard } from "../hub/HubBindCard.tsx";
 
 // 「我的账号」——设置页里唯一一节**只关于自己**的东西(§三/§五/§八 个人面)。
 //
@@ -19,6 +20,8 @@ import { reportPageReload } from "../lib/runtimeLog.ts";
 export function AccountSettings({ notify }: { notify: (message: string) => void }) {
   const { state, refresh } = useAuth();
   const user = state.user;
+  // Hub:这台上没有你的目录，也不替你提交(docs/hub.md 2.1)。目录和 Git 署名归你自己那台 Navi。
+  const hub = state.workplace === "local";
   const [name, setName] = useState(user?.name ?? "");
   const [gitName, setGitName] = useState(user?.gitName ?? "");
   const [gitEmail, setGitEmail] = useState(user?.gitEmail ?? "");
@@ -70,9 +73,11 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
       <header className="settings-heading">
         <div>
           <h1>我的账号</h1>
-          <p>你的资料、提交署名和登录用的 key，只有你自己看得到。</p>
+          <p>{hub ? "任务、代码和 agent 都在你自己的电脑上，这台 Hub 只当入口。" : "你的资料、提交署名和登录用的 key，只有你自己看得到。"}</p>
         </div>
       </header>
+
+      {hub ? <HubBindCard notify={notify} /> : null}
 
       <section className="settings-section">
         <h2>资料</h2>
@@ -89,6 +94,14 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
               onBlur={() => { if (name.trim() && name.trim() !== user.name) void save({ name: name.trim() }); }}
             />
           </div>
+          {hub ? (
+            <div className="settings-row">
+              <div>
+                <b>角色</b>
+                <small>{user.role === "admin" ? "你是实例管理员。" : "普通成员。"}角色要找实例管理员改。</small>
+              </div>
+            </div>
+          ) : (
           <div className="settings-row">
             <div>
               <b>目录 / 角色</b>
@@ -99,9 +112,11 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
               </small>
             </div>
           </div>
+          )}
         </div>
       </section>
 
+      {hub ? null : (
       <section className="settings-section">
         <h2>Git 署名</h2>
         <div className="settings-card">
@@ -136,6 +151,7 @@ export function AccountSettings({ notify }: { notify: (message: string) => void 
           </div>
         </div>
       </section>
+      )}
 
       <section className="settings-section">
         <h2>我的 key</h2>

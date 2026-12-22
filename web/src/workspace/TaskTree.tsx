@@ -29,6 +29,7 @@ import { dispatchEdges, dispatchFacts, memoTodosBelow } from "../lib/dispatchTre
 import { createDispatchView, dispatchPath } from "../lib/dispatchFamily.ts";
 import { OutboundStatusBar, type OutboundBar } from "./OutboundStatusBar.tsx";
 import { HandoffMachines } from "./HandoffMachines.tsx";
+import { useViaHub } from "../auth/authContext.ts";
 import { useLayoutMotion } from "../lib/motion/index.ts";
 import { QueueDrawer } from "../task-detail/QueueDrawer.tsx";
 
@@ -362,6 +363,8 @@ export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTas
   const taskMode = scope.kind === "tasks";
   // 跨项目的两档（任务模式、全部项目）：按项目分组，接力出去的行留在列表里。
   const crossProject = scope.kind !== "project";
+  // 经 Hub 打开时机器之间的接力不经 Hub（docs/hub.md 2.2）：「其他机器」那一段不给。
+  const viaHub = useViaHub();
   const currentProject = projects.find((project) => project.id === currentProjectId) ?? null;
   // 行尾队列徽标点开的抽屉(查看/重排/移出),挂在树顶层,一次只开一条队列。
   const [openQueueId, setOpenQueueId] = useState<string | null>(null);
@@ -407,7 +410,7 @@ export function TaskTree({ projects, currentProjectId, scope, tasks, selectedTas
           outbound={crossProject ? outbound : { ...outbound, outboundCount: 0 }}
           allProjects={scope.kind === "projects" ? projects : null}
           projectHead={projectHead}
-          machineSection={crossProject ? null : <HandoffMachines project={currentProject} tasks={tasks} selectedRemoteTaskId={selectedRemoteTaskId} onRemoteTask={onRemoteTask} notify={notify} onFinished={onHandoffFinished} />}
+          machineSection={crossProject || viaHub ? null : <HandoffMachines project={currentProject} tasks={tasks} selectedRemoteTaskId={selectedRemoteTaskId} onRemoteTask={onRemoteTask} notify={notify} onFinished={onHandoffFinished} />}
         />}
       </nav>
       <SpreadPeekLayer peek={peek} spread={spread} onHold={hold} onLeave={peekOut} onDismiss={hide} />

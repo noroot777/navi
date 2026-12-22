@@ -21,7 +21,7 @@ import type { UserRole } from "@navi/shared";
  */
 export const SINGLE_USER_ID = "__local__";
 
-export type ActorKind = "single" | "user" | "agent" | "im" | "anonymous";
+export type ActorKind = "single" | "user" | "agent" | "im" | "hub" | "anonymous";
 
 export interface Actor {
   kind: ActorKind;
@@ -61,6 +61,9 @@ const KIND_POLICY = {
   user: { accountHolder: true, admin: "byRole", humanPrincipal: true, hostAccess: true },
   agent: { accountHolder: false, admin: "never", humanPrincipal: false, hostAccess: true },
   im: { accountHolder: false, admin: "never", humanPrincipal: true, hostAccess: false },
+  // 经 Hub 来的（hub-local/gate.ts）：机主本人在别处用浏览器操作，所以同机主。能碰到什么由本机的路由分类和
+  // 权限开关另管（hub-local/route-policy.ts）：终端默认关、在本机屏幕上打开东西一律不收。
+  hub: { accountHolder: true, admin: "always", humanPrincipal: true, hostAccess: true },
   anonymous: { accountHolder: false, admin: "never", humanPrincipal: false, hostAccess: false },
 } as const satisfies Record<ActorKind, KindPolicy>;
 

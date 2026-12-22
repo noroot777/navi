@@ -346,15 +346,11 @@ const reasonOf = (decision: Awaited<ReturnType<typeof claudeMonitorHookDecision>
     const { guardMonitorHook } = await import("../src/monitor-hook-failsafe.js");
     const { MONITOR_HOOK_PATH } = await import("../src/claude-monitor-hook.js");
     const { writeSystemSetting } = await import("../src/app-settings.js");
-    const { readFileSync } = await import("node:fs");
 
-    // **生产装配点本身也要钉住**：这一段测的是「包起来之后对不对」，而包没包是另一件事
-    // —— 漏了那一层，下面全绿而线上照旧 500→放行。顺序不必另测：包成装饰器之后只有一个
+    // 这一段测的是「包起来之后对不对」，而包没包是另一件事 —— 漏了那一层，下面全绿而线上照旧
+    // 500→放行。生产装配点本身由 test:server-assembly 钉住：起一份真服务，不带身份打这条 hook，
+    // 要拿到 200 的 deny（boot-work.ts 给身份闸套的这一层）。顺序不必另测：包成装饰器之后只有一个
     // 注册点，「排错位置」那种形状根本写不出来（monitor-hook-failsafe.ts）。
-    // 服务的装配在 main.ts（index.ts 只是先拿代码锁再加载它的入口）。
-    const indexSrc = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
-    assert.match(indexSrc, /app\.use\("\*",\s*guardMonitorHook\(authGate\(\)\)\)/,
-      "main.ts 必须用 guardMonitorHook 把身份闸包起来（F3）");
 
     const guarded = new Hono();
     guarded.use("*", guardMonitorHook(authGate()));

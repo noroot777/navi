@@ -2,13 +2,32 @@
 // repeats on a timer (and that pull-to-refresh / settings-save trigger once).
 // Keeps the current project selection when still valid (else falls back to the
 // first). Flips `online` so the drawer dot reflects whether the last sync reached
-// the backend.
+// the backend; a success also clears the Hub's「你的 Navi 不在线」(these three
+// routes are always forwarded to the user's own Navi, so getting them back means
+// it's connected again). The offline flag itself is set in api.ts, by a request
+// that hits the Hub's 503.
+//
+// Every write is gated by the ticket taken when this round started (freshness.ts):
+// a round from a previous connection, or one overtaken by a later round, writes
+// nothing — not the lists, not `online`, not the offline flag.
 import { api } from "./api";
+import { switchConnection } from "./config";
+import type { ConnectionKind } from "./connection";
+import { claim, issueTicket } from "./freshness";
 import { useStore } from "./store";
 
+/** 换一个连接：新的一代当场开始、上一台的缓存当场清掉，之后才等落盘。拉取由调用方接着做。 */
+export async function connectTo(next: { baseURL: string; apiKey: string; kind: ConnectionKind }): Promise<void> {
+  const saved = switchConnection(next);
+  useStore.getState().resetConnection();
+  await saved;
+}
+
 export async function refreshAll(): Promise<void> {
+  const ticket = issueTicket();
   try {
     const [projects, tasks, groups] = await Promise.all([api.projects(), api.tasks(), api.groups()]);
+    if (!claim("list", ticket)) return;
     const st = useStore.getState();
     st.setProjects(projects);
     const cur = st.projectId;
@@ -16,8 +35,9 @@ export async function refreshAll(): Promise<void> {
     st.setTasks(tasks);
     st.setGroups(groups);
     st.setOnline(true);
+    if (claim("hub", ticket)) st.setHubOffline(null);
   } catch (e) {
-    useStore.getState().setOnline(false);
+    if (claim("list", ticket)) useStore.getState().setOnline(false);
     throw e;
   }
 }

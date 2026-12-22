@@ -4,7 +4,8 @@ import { TERMINAL_SCROLLBACK, type TerminalScreenUpdate } from "@navi/shared/ter
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { api } from "../lib/api.ts";
+import { api, ApiError } from "../lib/api.ts";
+import { httpUrlOnly } from "../lib/safeUrl.ts";
 import { TerminalTabStrip } from "./TerminalTabStrip.tsx";
 import type { ProjectTerminalTab } from "./terminalTabs.ts";
 import type { TerminalDock } from "./useTerminalDock.ts";
@@ -54,6 +55,9 @@ function sessionStatus(tab: ProjectTerminalTab, exitCode: number | undefined, wa
   return `进程已退出（${code}）`;
 }
 
+/** 本机经 Hub 拒的（路由分类或开关，server/src/hub-local/gate.ts）。 */
+const isHubDenied = (body: unknown): boolean => typeof body === "object" && body !== null && (body as { hubDenied?: unknown }).hubDenied === true;
+
 function TerminalPane({
   active,
   project,
@@ -78,6 +82,7 @@ function TerminalPane({
   const discardedRef = useRef(0);
   const [exitCode, setExitCode] = useState<number>();
   const [screenError, setScreenError] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
   const themeRef = useRef(appearance.theme);
   themeRef.current = appearance.theme;
   // 已经有会话的 tab(attach 来的,或自己建完回填了 sessionId)一挂上就能收发;只有全新的
@@ -111,6 +116,14 @@ function TerminalPane({
       lineHeight: 1.25,
       scrollback: TERMINAL_SCROLLBACK,
       theme: terminalThemes[appearance.theme].colors,
+      // 终端里打出来的超链接（OSC 8）是 shell 里跑的东西给的：只开 http(s)，在新标签页开；不走 xterm 自带的那一套
+      // （原生 confirm 之后在本站打开，一条 `javascript:` 链接就在页面的源上执行，docs/hub.md 3.2）。
+      linkHandler: {
+        activate: (_event, uri) => {
+          const url = httpUrlOnly(uri);
+          if (url) window.open(url, "_blank", "noopener,noreferrer");
+        },
+      },
     });
     const fit = new FitAddon();
     terminalRef.current = terminal;
@@ -125,6 +138,9 @@ function TerminalPane({
       if (!alive) return;
       onMeta(tab.id, { status: "error" });
       const message = reason instanceof Error ? reason.message : String(reason);
+      // 经 Hub 打开、本机没对 Hub 开终端（默认就关）：这不是连接出错，是开关的事。原话（去本机设置 → Hub 打开）
+      // 留在终端这一格里，不弹一闪就走的提示。
+      if (reason instanceof ApiError && isHubDenied(reason.body)) return setRefusal(message);
       notify(`CLI 连接失败：${message}`);
     };
     const flushInput = () => {
@@ -293,7 +309,7 @@ function TerminalPane({
     };
   }, [active, establishedId, project.id, tab.id, tab.attachSessionId, onMeta, notify]);
 
-  const status = screenError ? "终端画面可能不完整" : sessionStatus(tab, exitCode, wasDetached.current);
+  const status = refusal ?? (screenError ? "终端画面可能不完整" : sessionStatus(tab, exitCode, wasDetached.current));
   return (
     <>
       <div
