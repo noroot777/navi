@@ -4,6 +4,7 @@ import { BOT_SCHEDULE_MESSAGE_MAX, type BotSchedule } from "@navi/shared/bot-sch
 import { Pause, PencilSimple, Play, Trash } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
 import { localeDateTime } from "../lib/localeFormat.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import type { Notify } from "../lib/notify.ts";
 import { DEFAULT_CRON, ScheduleFields, scheduleValidationError, toLocalDateTime, type ScheduleKind } from "../components/ScheduleControl.tsx";
 import { useBotSnapshot } from "./useBotSnapshot.ts";
@@ -107,6 +108,8 @@ function ScheduleEditor({ schedule, onSave, onCancel }: {
   const [at, setAt] = useState(schedule.at ? toLocalDateTime(schedule.at) : "");
   const [cron, setCron] = useState(schedule.cron ?? DEFAULT_CRON);
   const [message, setMessage] = useState(schedule.message);
+  useLeaveHold(message !== schedule.message || cron !== (schedule.cron ?? DEFAULT_CRON) || kind !== schedule.kind
+    || at !== (schedule.at ? toLocalDateTime(schedule.at) : ""), "没保存的定时");
   const [busy, setBusy] = useState(false);
   const problem = scheduleValidationError(kind, at, cron) ?? (!message.trim() ? "要写到点做什么" : null);
   const save = () => {

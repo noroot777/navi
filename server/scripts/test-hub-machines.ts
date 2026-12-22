@@ -6,6 +6,9 @@
 //   · 机器列表接口只列自己的；auth/state 的 hub 段说得出是哪台、挑没挑出来；
 //   · 页面有默认：选机器页（原地址留着、只补编号）→ 打开一台记住它 → 不带编号再来跳过去；编号对不上 404 说清楚；
 //     `//别处` 跳不出站；
+//   · 一个绑定码绑成了没有只看它自己：别处先绑好的、换了新码的、绑完又解的都不算，别人问不到；
+//   · 旧库升级：服务和管理命令同时补列，两边都成；真的加不上照样报错；
+//   · 重名、没报名字的：各处带上编号分得清；不重名的不带；
 //   · 两台前端不一样：页面各发各的、盖着自己的编号，文件全都同名、内容不同，从页面到入口、懒加载、样式里的字体一路
 //     都在自己那一份里；没写明是哪一份又说不清是谁来要的，404 不乱给；
 //   · 老前端（不会带编号）：名下一台照发，多台时说那台要升级；
@@ -13,8 +16,13 @@
 //
 // 跑法：npm -w server run test:hub-machines
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { hubMachineId, withHubMachine } from "@navi/shared/hub";
-import { bearer, bind, cleanup, fixture, http, navi, newMachine, sleep, sse, startHub, startLocal, writeBundle, type Hub, type Local, type Reply } from "./hub-test-kit.js";
+import { createClient, type Client, type InStatement } from "../src/db/node-sqlite-client.js";
+import { ensureHubSchema } from "../src/db/schema-hub.js";
+import { bearer, bind, cleanup, fixture, http, navi, newMachine, redeem, sleep, sse, startHub, startLocal, writeBundle, type Hub, type Local, type Reply } from "./hub-test-kit.js";
 
 async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T | null | undefined | false>): Promise<T> {
   const started = Date.now();
@@ -29,6 +37,34 @@ async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T
 const dropsSince = (local: Local, since: number): number => local.events.filter((e) => e.ev === "disconnected" && e.t > since).length;
 const titleOf = (page: Reply): string => /<title>([^<]*)<\/title>/.exec(page.text)?.[1] ?? "";
 const linksOf = (page: Reply): string[] => [...page.text.matchAll(/<li><a href="([^"]+)"/g)].map((m) => m[1]!.replaceAll("&amp;", "&"));
+
+// ── 旧库升级：几个连接同时补 hub_bind_codes.binding_id ─────────────────────────────
+{
+  const OLD = "CREATE TABLE hub_bind_codes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)";
+  const dir = mkdtempSync(join(tmpdir(), "navi-hub-schema-"));
+  const open = (name: string) => createClient({ url: join(dir, name) });
+  const clients = [open("old.db"), open("old.db"), open("old.db")];
+  const broken = open("broken.db");
+  try {
+    await clients[0]!.executeMultiple(OLD);
+    await Promise.all(clients.map(ensureHubSchema));
+    const columns = (await clients[0]!.execute("PRAGMA table_info(hub_bind_codes)")).rows.map((row) => row.name);
+    assert.equal(columns.filter((name) => name === "binding_id").length, 1);
+
+    await broken.executeMultiple(OLD);
+    const failing = {
+      executeMultiple: (sql: string) => broken.executeMultiple(sql),
+      execute: async (stmt: InStatement) => {
+        if (String(stmt).startsWith("ALTER")) throw new Error("disk I/O error");
+        return broken.execute(stmt);
+      },
+    } as Client;
+    await assert.rejects(ensureHubSchema(failing), /disk I\/O error/, "列没加上就得报出来");
+  } finally {
+    for (const client of [...clients, broken]) client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 let hub: Hub | null = null;
 try {
@@ -69,6 +105,44 @@ try {
     const page = await get("/");
     assert.equal(titleOf(page), "打开哪台电脑？");
     assert.match(page.text, /还没连上来过/);
+    assert.ok(!page.text.includes("<small>"), "不重名就不写编号");
+  }
+
+  // 两台重名、两台没报名字：列表和离线页都带上编号（离线页底下只列别的电脑，也要对着名下全部看重不重名）。
+  {
+    const others = [];
+    for (const [key, name] of [["machines-d", "公司 Mac"], ["machines-e", ""], ["machines-f", " "]] as const) others.push(await bind(hub, hub.adminKey, newMachine(key), name));
+    const [idD, idE, idF] = others.map(hubMachineId) as [string, string, string];
+    assert.deepEqual((await get("/api/hub/machines")).json().map((m: any) => m.name), ["公司 Mac", "家里 PC", "公司 Mac", "没有名字的电脑", "没有名字的电脑"]);
+    const page = await get("/");
+    const listed = (from: Reply) => [...from.text.matchAll(/<li><a [^>]*>([^<]*)(?: <small>([^<]*)<\/small>)?<\/a>/g)].map((m) => [m[1], m[2] ?? null]);
+    assert.deepEqual(listed(page), [["公司 Mac", idA], ["家里 PC", null], ["公司 Mac", idD], ["没有名字的电脑", idE], ["没有名字的电脑", idF]]);
+    const offline = await get(on(idA, "/"));
+    assert.equal(titleOf(offline), `「公司 Mac（${idA}）」上的 Navi 不在线`);
+    assert.deepEqual(listed(offline)[1], ["公司 Mac", idD], "同名的那台单独列在底下也带编号");
+    assert.equal(titleOf(await get(on(idB, "/"))), "「家里 PC」上的 Navi 不在线");
+    for (const fingerprint of others) assert.equal((await http(port, "DELETE", `/api/hub/bindings/${fingerprint}`, { headers: zhang })).status, 200);
+  }
+
+  // 绑定码绑成了没有，只认这个码自己换来的那一条：名下多出来的一台可能是拿别的码绑的。
+  {
+    const mint = async () => (await http(port, "POST", "/api/hub/bind-code", { headers: zhang })).json();
+    const asked = async (id: string, who = zhang) => { const reply = await get(`/api/hub/bind-code/${id}`, who); return reply.status === 200 ? reply.json() : reply.status; };
+    const [first, second] = [newMachine("machines-code-1"), newMachine("machines-code-2")];
+    const elsewhere = await mint();
+    const printFirst = await redeem(hub, elsewhere.code, first, "别处绑的");
+    const mine = await mint();
+    assert.deepEqual(await asked(mine.id), { state: "waiting" }, "别处刚绑好一台，这个码还没人用");
+    assert.equal((await asked(elsewhere.id)).machine.id, hubMachineId(printFirst), "后来又拿了新码，不影响已经绑成的那个");
+    assert.equal(await asked(mine.id, li), 404, "别人的码问不到");
+    const printSecond = await redeem(hub, mine.code, second, "实验室");
+    const bound = await asked(mine.id);
+    assert.deepEqual([bound.state, bound.machine.id, bound.machine.name], ["bound", hubMachineId(printSecond), "实验室"]);
+    const replaced = await mint();
+    await mint();
+    assert.deepEqual(await asked(replaced.id), { state: "void" }, "又拿了一个，前一个作废");
+    for (const print of [printFirst, printSecond]) assert.equal((await http(port, "DELETE", `/api/hub/bindings/${print}`, { headers: zhang })).status, 200);
+    assert.deepEqual(await asked(mine.id), { state: "void" }, "绑成之后又解绑了");
   }
 
   const start = (name: string, machine: typeof machineA, one: typeof office) =>

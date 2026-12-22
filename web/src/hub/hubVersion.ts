@@ -42,15 +42,48 @@ export function shortWhen(iso: string | null | undefined): string | null {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-/** 用不到这台本机时页顶那一句：不在线（和 Hub 的离线页同一句话，第 8 节），或者网址指不到名下的哪一台（6.7）。在线是 null。 */
-export function hubOfflineLine(presence: Pick<HubPresence, "bound" | "pick" | "online" | "lastSeen" | "version"> | null): string | null {
+/** 页面看的这台怎么称呼：名字（重名时带编号），以及名下是不是只有它一台。 */
+export interface ShownMachine {
+  label: string;
+  only: boolean;
+}
+
+/** 页面看的这台已经不在账号名下了：页面开着时被解绑。 */
+export const machineGone = (presence: Pick<HubPresence, "bound" | "pick">): boolean => !presence.bound || presence.pick === "unknown";
+
+/**
+ * 用不到这台本机时页顶那一句：不在线（和 Hub 的离线页同一句话，第 8 节），或者它被解绑了、网址指不到名下的哪一台
+ * （6.7）。在线是 null。名下不止一台时说清是哪台；只有一台时没有「哪台」可言，照旧说「你的 Navi」。
+ */
+export function hubOfflineLine(
+  presence: Pick<HubPresence, "bound" | "pick" | "online" | "lastSeen" | "version"> | null,
+  shown: ShownMachine | null = null,
+): string | null {
   if (!presence || presence.online) return null;
-  if (!presence.bound) return "这个账号已经不绑本机了";
-  if (presence.pick === "unknown") return "这台电脑已经不在你的账号名下";
+  if (machineGone(presence)) return `${shown ? `「${shown.label}」` : "这台电脑"}已经从你的账号解绑`;
   if (presence.pick !== "ok") return "你绑了几台电脑，这个网址没说是哪一台";
   const when = shortWhen(presence.lastSeen);
   const last = when ? `，上次在线是 ${when}${presence.version ? `（版本 ${presence.version}）` : ""}` : "";
-  return `你的 Navi 不在线${last}。在自己电脑上打开 Navi，它会自动连回来`;
+  return shown && !shown.only
+    ? `「${shown.label}」不在线${last}。在那台电脑上打开 Navi，它会自动连回来`
+    : `你的 Navi 不在线${last}。在自己电脑上打开 Navi，它会自动连回来`;
+}
+
+/**
+ * 页顶那一句后面给的去处：开那一台、列出来挑、回 `/` 由 Hub 给、去绑一台；没有别的可去是 null。
+ * 不在线时只算别的在线的（换过去才有用）；被解绑了，剩下的都算 —— 这一页反正待不下去。
+ */
+export type HubWayOut<M> = { kind: "open"; machine: M } | { kind: "pick" } | { kind: "any" } | { kind: "bind" } | null;
+
+export function hubWayOut<M extends { id: string; online: boolean }>(
+  presence: Pick<HubPresence, "bound" | "pick">, machines: readonly M[] | null, current: string | null,
+): HubWayOut<M> {
+  if (!presence.bound) return { kind: "bind" };
+  const stuck = presence.pick !== "ok";
+  const others = (machines ?? []).filter((machine) => machine.id !== current && (stuck || machine.online));
+  if (others.length > 1) return { kind: "pick" };
+  if (others.length === 1) return { kind: "open", machine: others[0]! };
+  return stuck ? { kind: "any" } : null;
 }
 
 /**

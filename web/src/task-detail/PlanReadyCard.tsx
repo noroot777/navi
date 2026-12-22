@@ -10,6 +10,7 @@ import type { ConversationItem } from "./conversationModel.ts";
 import type { ProposedPlanData } from "../components/ProposedPlan.tsx";
 import { useAutoGrowTextarea } from "../lib/useAutoGrowTextarea.ts";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { AttachmentPicker, UploadAttachmentList, uploadingLabel, useAttachments } from "./Attachments.tsx";
 import "../components/proposed-plan.css";
 
@@ -77,6 +78,7 @@ export function PlanReadyCard({ takeover, onImplement, onRevise }: {
   const goRef = useRef<HTMLButtonElement>(null);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const uploads = useAttachments();
+  useLeaveHold(!!note.trim() || uploads.attachments.length > 0, "没发出去的修改意见");
   useAutoGrowTextarea(noteRef, { value: note, maxLines: 6 });
   if (!ready) return null;
 

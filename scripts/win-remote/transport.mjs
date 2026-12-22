@@ -15,7 +15,7 @@
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { randomBytes } from "node:crypto";
-import { jobPreludeLines, jobAssignLine, jobCloseLine, killTreeLines } from "./kill-tree.mjs";
+import { jobPreludeLines, jobAssignLine, jobCloseLine, killTreeLines, NOT_STARTED } from "./kill-tree.mjs";
 import { psq, psReadText } from "./ps.mjs";
 import { LEGACY_REPO_DIR_NAMES } from "../legacy-names.mjs";
 
@@ -119,6 +119,16 @@ export async function resolveProject(host = DEFAULT_HOST, signal = controlSignal
   return { id: hits[0].id, repoPath: hits[0].repoPath };
 }
 
+/**
+ * 把回传拼成结果。退出码认不出来(空的、缺的)按失败算:`Number("")` 是 0,照搬就成了「通过」。
+ * `notStarted` 跟退出码分开传,因为命令自己也可能退 125。
+ */
+export function parseReport(params, out) {
+  const raw = params.get("code") ?? "";
+  if (!/^-?\d+$/.test(raw)) return { code: NOT_STARTED, out: `${out}\n[win-remote] 对端没报出退出码,按失败算` };
+  return { code: Number(raw), out, ...(params.get("started") === "0" ? { notStarted: true } : {}) };
+}
+
 /** 收 Windows 回传的一次性 HTTP 服务:一个请求,收完即关。 */
 function collector(token) {
   let resolve;
@@ -133,7 +143,7 @@ function collector(token) {
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
       res.writeHead(204).end();
-      resolve({ code: Number(url.searchParams.get("code") ?? 0), out: Buffer.concat(chunks).toString("utf8") });
+      resolve(parseReport(url.searchParams, Buffer.concat(chunks).toString("utf8")));
     });
   });
   return {
@@ -232,15 +242,20 @@ export function remoteWrapper({ cmd, cwd = null, token, timeout, self, port }) {
     `$__nl=[Environment]::NewLine`,
     // 容器要在起进程**之前**建好(见 kill-tree.mjs 顶部:事后按父链补拍快照够不着脱链后代)。
     ...jobPreludeLines(),
-    `$__p=Start-Process -FilePath $__x -ArgumentList '-NoProfile','-NonInteractive','-File',$__s -RedirectStandardOutput $__o -RedirectStandardError $__r -PassThru -NoNewWindow` + (cwd ? ` -WorkingDirectory $__d` : ``),
+    // 起不起来要当场分清:目录不存在、没权限、找不到程序都会让 Start-Process 抛,`$__p` 留在 $null。
+    // 后面等待、收尾都认它,没有进程就没有「超时」,也没有可杀的树(见 kill-tree.mjs)。
+    `$__p=$null; $__why=''`,
+    `try{ $__p=Start-Process -FilePath $__x -ArgumentList '-NoProfile','-NonInteractive','-File',$__s -RedirectStandardOutput $__o -RedirectStandardError $__r -PassThru -NoNewWindow -ErrorAction Stop` + (cwd ? ` -WorkingDirectory $__d` : ``)
+      + ` }catch{ $__why=$_.Exception.Message` + (cwd ? `; if(-not (Test-Path -LiteralPath $__d -PathType Container)){ $__why='工作目录不存在: ' + $__d + $__nl + $__why }` : ``) + ` }`,
     jobAssignLine(),
-    `$null=$__p|Wait-Process -Timeout ${secs} -ErrorAction SilentlyContinue`,
+    // 攥住句柄:根的 PID 从此发不给别人,5.1 也才读得到 ExitCode(没碰过句柄的话它是 $null)。
+    `if($null -ne $__p){ $null=$__p.Handle; $null=$__p|Wait-Process -Timeout ${secs} -ErrorAction SilentlyContinue }`,
     // 超时收尾要**连整棵进程树一起杀,而且确认它真的退干净了**再往下走。
     // 只 Kill 直接子进程是不够的:那条命令下面挂着 npm→node→tsx 一长串后代,它们活过这一刀,
     // 而 rexec 一返回,外面那把工作区锁当场就还回去了 —— 下一个人开始在同一个 worktree 上
     // checkout/clean,上一条命令的孙子还在里面写文件。两边都各自「正常」,谁也看不出结果为什么
     // 是错的。三刀(容器 / 父链 / 逐个补刀)和三种结论措辞都在 kill-tree.mjs 里。
-    ...killTreeLines(secs),
+    ...killTreeLines(),
     `Start-Sleep -Milliseconds 300`,
     // 上面钉的 OutputEncoding 只管控制台流,读文件这一步要自己按 UTF-8 解(见 psReadText)。
     `$__t=${psReadText("$__o")}`,
@@ -248,7 +263,8 @@ export function remoteWrapper({ cmd, cwd = null, token, timeout, self, port }) {
     `if($__g){ $__t = $__t + $__nl + '--- stderr ---' + $__nl + $__g }`,
     // 没杀干净就照实说 —— 这时候「工作区已经没人碰了」这个前提不成立,后面那次同步/测试
     // 的结果都得存疑,咽下去比报错更坏。
-    `if($__e -eq 124){ $__t = $__t + $__nl + '[win-remote] 超时 ${secs}s,已杀掉进程树' + $__km }`,
+    `if($__to){ $__t = $__t + $__nl + '[win-remote] 超时 ${secs}s,已杀掉进程树' + $__km }`,
+    `if($null -eq $__p){ $__t = $__t + '[win-remote] 命令没起起来(没有进程可杀,什么都没动): ' + $__why }`,
     // 三个临时文件在**上传之前**就删光,上传改从内存发字节(而不是 `-InFile` 指着磁盘)。
     // 原来的顺序是「先上传、再 Remove-Item」,而开发机一收到 body 就往下走、随手把终端
     // 会话 DELETE 掉 —— 删文件那句和杀会话是在赛跑,输的时候 `%TEMP%` 里就留下一份
@@ -259,7 +275,7 @@ export function remoteWrapper({ cmd, cwd = null, token, timeout, self, port }) {
     // 留个后台后代在里面写文件,下一次同步的 git clean 会跟它撞上(见 kill-tree.mjs)。
     jobCloseLine(),
     `$__b=[Text.Encoding]::UTF8.GetBytes([string]$__t)`,
-    `try { Invoke-WebRequest -Uri "http://${self}:${port}/${token}?code=$__e" -Method PUT -Body $__b -ContentType 'text/plain; charset=utf-8' -TimeoutSec 60 -UseBasicParsing | Out-Null } catch { }`,
+    `try { Invoke-WebRequest -Uri "http://${self}:${port}/${token}?code=$__e&started=$([int]($null -ne $__p))" -Method PUT -Body $__b -ContentType 'text/plain; charset=utf-8' -TimeoutSec 60 -UseBasicParsing | Out-Null } catch { }`,
   ].filter(Boolean).join("; ");
 }
 
@@ -276,7 +292,7 @@ export async function closeSession({ host = DEFAULT_HOST, projectId, sessionId }
  * 在对端 Windows 上跑一条命令。
  *
  * @param cmd      PowerShell 命令(可多行)
- * @param cwd      在哪个目录跑;默认项目目录
+ * @param cwd      在哪个目录跑;默认项目目录。目录不存在之类起不来的情况按 code 125 返回,带 notStarted
  * @param timeout  毫秒,**那条命令**能跑多久;超时按失败(code 124)返回而不是抛。
  *                 开发机这头的硬期限是 timeout + CLEANUP_GRACE —— 多出来的那段是留给对端
  *                 杀树、确认、回传的,不是第二个 deadline。

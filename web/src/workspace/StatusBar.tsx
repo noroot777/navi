@@ -1,12 +1,14 @@
 import { TerminalWindow } from "@phosphor-icons/react";
 import type { ProjectView } from "@navi/shared";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
+import { MachineSwitcher } from "../hub/MachineSwitcher.tsx";
 import { ProjectAvatar } from "./ProjectAvatar.tsx";
 import { TERMINAL_SHORTCUT_LABEL } from "./goChord.ts";
 import { TerminalTabStrip } from "./TerminalTabStrip.tsx";
 import type { TerminalDock } from "./useTerminalDock.ts";
 
-// 全局状态栏(方案 B):横贯窗口底部的一条 app 级栏。剩三段:左边「列表在看谁」的上下文、
+// 全局状态栏(方案 B):横贯窗口底部的一条 app 级栏。剩三段:左边「列表在看谁」的上下文
+// (经 Hub 打开、名下不止一台时最前面是看的哪台电脑,点开换一台)、
 // 中间终端(开关 + **开着的那几个终端**)、右边实时连接指示。
 //
 // 状态栏这份 tab 条在抽屉收起时仍然可见；展开后，抽屉顶栏还会镜像一份同一账本，
@@ -41,6 +43,7 @@ export function StatusBar({
   return (
     <footer className="status-bar" aria-label="全局状态栏">
       <div className="status-bar__context">
+        <MachineSwitcher />
         {taskMode && <span className="status-bar__mode">任务模式</span>}
         {currentProject && (
           <span className="status-bar__project" aria-label={`当前项目 ${currentProject.name}`}>

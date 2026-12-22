@@ -5,7 +5,7 @@
 //
 // 编号在网址参数里，凡是自己拼的地址都要带上，漏一个在绑了多台时就是一次 409：
 //   接口   → `apiPath()`（lib/apiClient.ts，已经带上）；手里是现成的 `/api/…` 整串时用 `apiUrl()`
-//   页面   → `pageUrl()`；改当前地址用 `pushPage()` / `replacePage()`；换一台用 `openMachine()`
+//   页面   → `pageUrl()`；改当前地址用 `pushPage()` / `replacePage()`；换一台用 `leaveTo()`（hub/machineLeave.ts）
 //   频道、锁、系统通知的名字 → `machineScoped()`；localStorage / sessionStorage 见 machineStorage.ts
 // scripts/hub-machine-urls.mjs（前端 build 前置）拦着新写的裸地址。
 import { HUB_MACHINE_META, readHubMachine, withHubMachine } from "@navi/shared/hub";
@@ -44,11 +44,6 @@ export function pushPage(url: string): void {
 
 export function replacePage(url: string): void {
   window.history.replaceState(null, "", pageUrl(url)); // allow-page-url
-}
-
-/** 整页打开名下的某一台；null = 不指明，由 Hub 开上次看的那台，或者给出来挑。 */
-export function openMachine(machine: string | null): void {
-  window.location.assign(withHubMachine("/", machine)); // allow-page-url
 }
 
 /** 同一个浏览器里几个标签页共用的名字（频道、锁、系统通知的 tag）：两台电脑的标签页各说各的。 */

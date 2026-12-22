@@ -6,9 +6,8 @@
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
 import { hubMachineId, withHubMachine } from "@navi/shared/hub";
-import { shortFingerprint } from "../handoff-identity.js";
 import type { BindingRow } from "./bindings.js";
-import { machineName } from "./machine-pick.js";
+import { machineName, twinTag } from "./machine-pick.js";
 import { escapeHtml, messagePage } from "./message-page.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 
@@ -37,16 +36,16 @@ export const redirectToMachine = (c: Context, binding: BindingRow): Response =>
 
 export const when = (iso: string): string => `<time datetime="${escapeHtml(iso)}">${escapeHtml(iso.slice(0, 16).replace("T", " "))} UTC</time>`;
 
-/** 机器列表：名字、在线与否、上次在线。`href` 是点了去哪。重名的才多写一段短指纹，好认出是哪台。 */
-function machineList(registry: TunnelRegistry, machines: BindingRow[], href: string): string {
+/** 机器列表：名字、在线与否、上次在线。`href` 是点了去哪。重名的才多写编号，好认出是哪台；重不重名
+ *  对着名下全部（`all`）看，不只是列出来的这几台。 */
+function machineList(registry: TunnelRegistry, machines: BindingRow[], href: string, all = machines): string {
   if (!machines.length) return "";
-  const names = machines.map(machineName);
-  const rows = machines.map((row, at) => {
-    const twin = names.filter((name) => name === names[at]).length > 1;
+  const rows = machines.map((row) => {
+    const tag = twinTag(row, all);
     const state = registry.peek(row.userId, row.fingerprint) ? `<span class="on">在线</span>`
       : `<span>${row.lastSeenAt ? `上次在线 ${when(row.lastSeenAt)}` : "还没连上来过"}</span>`;
     const link = escapeHtml(withHubMachine(href, hubMachineId(row.fingerprint)));
-    return `<li><a href="${link}">${escapeHtml(names[at]!)}${twin ? ` <small>${escapeHtml(shortFingerprint(row.fingerprint))}</small>` : ""}</a>${state}</li>`;
+    return `<li><a href="${link}">${escapeHtml(machineName(row))}${tag ? ` <small>${escapeHtml(tag)}</small>` : ""}</a>${state}</li>`;
   });
   return `<ul>${rows.join("")}</ul>`;
 }
@@ -64,4 +63,4 @@ export const unknownMachinePage = (registry: TunnelRegistry, machines: BindingRo
 
 /** 某一台打不开时，页面底下列出名下别的电脑。只有一台时什么都不加。 */
 export const otherMachines = (registry: TunnelRegistry, machines: BindingRow[], current: BindingRow): string =>
-  machineList(registry, machines.filter((row) => row.id !== current.id), "/");
+  machineList(registry, machines.filter((row) => row.id !== current.id), "/", machines);
