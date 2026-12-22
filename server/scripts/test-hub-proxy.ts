@@ -250,10 +250,14 @@ try {
       const tls = await import("node:tls");
       const { hubTrustedCa, setSystemCaReaderForTests } = await import(${JSON.stringify(new URL("../src/hub/trusted-ca.ts", import.meta.url).href)});
       setSystemCaReaderForTests(async () => []);
+      const { X509Certificate } = await import("node:crypto");
+      // 按指纹比：Windows 证书库里也有 Node 自带的那些，同一张证书、文本末尾的换行不同
+      const prints = (certs) => new Set(certs.map((cert) => new X509Certificate(cert).fingerprint256));
       const of = (kind) => tls.getCACertificates(kind);
-      const fixed = new Set([...of("bundled"), ...of("extra")]);
+      const fixed = prints([...of("bundled"), ...of("extra")]);
+      const beyond = (certs) => [...prints(certs)].filter((print) => !fixed.has(print)).length;
       const list = await hubTrustedCa();
-      console.log(JSON.stringify({ extra: of("extra").length, stale: of("default").filter((cert) => !fixed.has(cert)).length, kept: list.filter((cert) => !fixed.has(cert)).length, missing: [...fixed].filter((cert) => !list.includes(cert)).length }));`;
+      console.log(JSON.stringify({ extra: of("extra").length, stale: beyond(of("default")), kept: beyond(list), missing: [...fixed].filter((print) => !prints(list).has(print)).length }));`;
     const { stdout } = await promisify(execFile)(process.execPath, ["--use-system-ca", "--import", "tsx", "--input-type=module", "-e", script], { env: { ...process.env, NODE_EXTRA_CA_CERTS: caFile } });
     const seen = JSON.parse(stdout.trim().split("\n").at(-1)!);
     console.log(`    --use-system-ca 的进程：${JSON.stringify(seen)}`);
