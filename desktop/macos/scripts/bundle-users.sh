@@ -24,6 +24,15 @@ users+=$'\n'"$(lsof -nP -w -a -d txt,cwd -F pn 2>/dev/null | awk -v root="$REAL/
   /^p/ { pid = substr($0, 2) }
   /^n/ { if (index(substr($0, 2) "/", root) == 1) print pid }')"
 
+# 各进程的工作目录一次查齐（下标是 pid）：逐个进程起 lsof，开着几百个 .app 进程时一遍要好几秒。
+cwds=()
+while IFS= read -r line; do
+  case "$line" in
+    p*) owner="${line#p}" ;;
+    n*) cwds[owner]="${line#n}" ;;
+  esac
+done < <(lsof -nP -w -a -d cwd -F pn 2>/dev/null)
+
 resolves_here() {
   [[ "$(cd "$1" 2>/dev/null && pwd -P)" == "$REAL" ]]
 }
@@ -41,6 +50,8 @@ while read -r pid cmd; do
       if [[ "$candidate" == /* ]]; then
         resolves_here "$candidate" && { users+=$'\n'"$pid"; break 2; }
       elif [[ -n "$candidate" ]]; then
+        [[ -n "$cwd" ]] || cwd="${cwds[pid]:-}"
+        # 查齐之后才起来的进程单独补查。
         [[ -n "$cwd" ]] || cwd="$(lsof -nP -w -a -p "$pid" -d cwd -F n 2>/dev/null | sed -n 's/^n//p')"
         [[ -n "$cwd" ]] && resolves_here "$cwd/$candidate" && { users+=$'\n'"$pid"; break 2; }
       fi
