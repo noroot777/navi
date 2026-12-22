@@ -18,6 +18,13 @@ const RETAIN_DAYS = 14;
 // 上一次 build 的入口文件清单,下一次 build 据此精确删掉旧入口(不靠文件名猜)。
 const LEDGER = ".entry-assets.json";
 
+/**
+ * dist 里的这个文件是不是以前构建留下来的。留着的旧分块只给本机还开着的旧页面用，不属于这一次的产物：
+ * 算前端身份时要跳过（build-manifest.ts），否则同一份源码在构建历史不同的目录里会算出不同的指纹。
+ */
+export const isRetainedAsset = (file: string, bundle: Readonly<Record<string, unknown>>): boolean =>
+  file.startsWith("assets/") && !Object.hasOwn(bundle, file);
+
 export function retainPreviousAssets(): Plugin {
   return {
     name: "navi:retain-previous-assets",
@@ -25,7 +32,6 @@ export function retainPreviousAssets(): Plugin {
     config: () => ({ build: { emptyOutDir: false } }),
     writeBundle(options, bundle) {
       if (!options.dir) return;
-      const current = new Set(Object.keys(bundle));
       const entries = Object.values(bundle).flatMap((item) =>
         item.type === "chunk" && item.isEntry ? [item.fileName, ...(item.viteMetadata?.importedCss ?? [])] : [],
       );
@@ -36,7 +42,7 @@ export function retainPreviousAssets(): Plugin {
       const assetsDir = join(options.dir, "assets");
       for (const name of readdirSync(assetsDir)) {
         const file = `assets/${name}`;
-        if (current.has(file)) continue;
+        if (!isRetainedAsset(file, bundle)) continue;
         const path = join(assetsDir, name);
         if (previousEntries.includes(file) || statSync(path).mtimeMs < cutoff) rmSync(path, { force: true });
       }

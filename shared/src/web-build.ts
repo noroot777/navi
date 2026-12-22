@@ -26,8 +26,11 @@ export function webHashOf(files: Readonly<Record<string, string>>): string {
   return hash.digest("hex");
 }
 
-export function webBuildManifest(dist: string, label: { version: string; commit: string | null }): WebBuildManifest {
+/** `skip` 只有构建那一处用：dist 里留着的旧分块不属于这一份（web/vite/asset-retention.ts）。 */
+export function webBuildManifest(
+  dist: string, label: { version: string; commit: string | null }, skip: (rel: string) => boolean = () => false,
+): WebBuildManifest {
   const files: Record<string, string> = {};
-  for (const rel of walk(dist).sort()) files[rel] = sha256Hex(readFileSync(join(dist, rel)));
+  for (const rel of walk(dist).sort()) if (!skip(rel)) files[rel] = sha256Hex(readFileSync(join(dist, rel)));
   return { version: label.version, commit: label.commit, webHash: webHashOf(files), files };
 }

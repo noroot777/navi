@@ -325,10 +325,10 @@
 
 已实现（第 14 节第 2 条），下面写的是实际做法：
 
-产物身份和运行时元数据要分开：**指纹只描述 `web/dist` 里的文件，不进 `web/dist`**，否则编进去就改了内容、指纹又对不上，是个循环。
+产物身份和运行时元数据要分开：**指纹只描述 `web/dist` 里这次构建产出的文件，不进 `web/dist`**，否则编进去就改了内容、指纹又对不上，是个循环。
 
 1. **构建完成之后**再算身份，写到 `web/dist` **外面**的 `web/build-manifest.json`：`{ version, commit, webHash, files: {路径: sha256} }`。
-   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。算的范围就是 `web/dist` 里的全部文件，没有排除项。算法在 `shared/src/web-build.ts`，与原型 `hub/proto/web-store.mjs` 的 `webHashOf` 一致（回归里钉了一个固定向量）。Hub 的产物仓库导入时也用这一份。
+   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。算的范围是这次构建产出的全部文件；`web/dist` 里给旧页面留着的旧分块（`web/vite/asset-retention.ts`，留 14 天）不算，也不进 `files`、不打进产物包。早先把旧分块也算了进去，同一份 main 在构建过几次的检出和干净检出里算出不同的指纹，Hub 自带的那份明明就是同一份却认不出来，所以改了。算法在 `shared/src/web-build.ts`，与原型 `hub/proto/web-store.mjs` 的 `webHashOf` 一致（回归里钉了一个固定向量）。Hub 的产物仓库导入时也用这一份。
    - 由 vite 构建插件 `web/vite/build-manifest.ts` 写，所以任何一次 `vite build` 都会产出它。构建开工先删掉上一份，只有文件全部写完才写新的一份，构建失败就没有身份，不会留一份说错的。（插件写在 `writeBundle`：vite 构建失败时照样调 `closeBundle`，而且不带错误。）
    - 前端打包时**不编进**任何指纹。`version` 目前也没编进前端（页面用不上）。正式发布构建取 release.yml 的 `inputs.version`（经环境变量 `NAVI_RELEASE_VERSION`）；源码构建为 `dev+<短提交号>`。
    - 桌面版（mac、Windows）打包时把 `web/build-manifest.json` 和 `web/dist` 一起拷进运行时（`desktop/shared/runtime-bundle.mjs`），缺了它打包直接停。
@@ -340,13 +340,13 @@
    - 为什么改：本机直连和经 Hub 用的是同一套比法，Hub 不用另外加头。Hub 握手时记下的指纹在「重新构建、不重启」后会过时（5.5），本机自己报的不会。
    - 对 Hub 的要求：第 3 节那道响应头的闸要**原样放行** `x-navi-web-hash`；Hub 自己处理的接口（`/api/hub/*`、账号）不发这个头。前端只看带这个头的响应，所以这几条接口不会触发误报。
 
-**发布时还要保证的一件事（留给第 14 节第 8 条「发布」）**：官方 `navi-web` 包、mac 两个架构的包、Windows 包里的 `web/dist` 必须是**同一份文件**，否则同一个版本号会算出不同的指纹，官方桌面版的用户在 Hub 上就会被当成「自己构建、却沿用了官方版本号」（5.3）。现在 release.yml 的三个构建 job 各自 `npm run build` 一遍前端。同一台机器上同一份源码重复构建，指纹一致（已实测）；跨操作系统没有验证过。另外 `web/dist` 构建时**不清空**（`web/vite/asset-retention.ts` 留着旧分块，给还开着的旧页面懒加载用），旧分块也算进指纹。所以只有从干净检出构建出来的才可复现。稳妥的做法是：前端只构建一次，三个 job 和 `navi-web` 包共用这一份；或者至少在发布前核对几个包里的 `webHash` 是否相同。
+**发布时还要保证的一件事（留给第 14 节第 8 条「发布」）**：官方 `navi-web` 包、mac 两个架构的包、Windows 包里的 `web/dist` 必须是**同一份文件**，否则同一个版本号会算出不同的指纹，官方桌面版的用户在 Hub 上就会被当成「自己构建、却沿用了官方版本号」（5.3）。现在 release.yml 的三个构建 job 各自 `npm run build` 一遍前端。同一台机器上同一份源码重复构建，指纹一致（已实测）；跨操作系统没有验证过。另外 `web/dist` 构建时**不清空**（`web/vite/asset-retention.ts` 留着旧分块，给还开着的旧页面懒加载用），旧分块当时也算进指纹（现在不算了，见上面第 1 条）。稳妥的做法是：前端只构建一次，三个 job 和 `navi-web` 包共用这一份；或者至少在发布前核对几个包里的 `webHash` 是否相同。
 
 **已实现（第 14 节第 8 条），两样都做了**：release.yml 新增 `build-web` job，从干净检出只构建这一次前端，存成本次运行的原包；`build-mac`、`build-win`、`build-linux` 都 `needs: build-web`，下载这一份、逐文件核对后装进自己的检出（`desktop/linux/scripts/cloud-workflow.mjs install-web`），再设 `NAVI_PREBUILT_WEB=1`，`desktop/shared/runtime-bundle.mjs` 的 `buildProducts` 看到它就只构建 shared、server、mcp，不再构建前端。publish 那一步签的 `navi-web` 包也是这一份。合并发布在动任何东西之前再核一遍：两个 dmg 里的、Windows 清单记下的、两个 Linux 包里的前端指纹和 `navi-web` 的必须相同，否则什么都不传（`release-together.mjs` 的 `assertSameWeb`）。跨操作系统能不能复现因此不再要紧。
 
 ### 5.2 Hub 的产物仓库
 
-- **一份产物** = `web/dist` 全部文件 + `manifest.json` + `manifest.sig`（发布签名）。打包成 `navi-web-<版本>.tar.gz`，见 `hub/proto/pack-web.mjs`。
+- **一份产物** = `web/dist` 里这次构建产出的全部文件 + `manifest.json` + `manifest.sig`（发布签名）。打包成 `navi-web-<版本>.tar.gz`，见 `hub/proto/pack-web.mjs`。
 - **按 `webHash` 存。** 同一个版本号底下内容不同（本机改过，或是自己构建的），hash 就对不上，按「没有」处理。**版本号只是给人看的标签和下载地址的一部分，真正的判据是内容 hash。**
 - **导入时逐项核对，全部通过才发布：**
   - 签名，验不过就拒收；

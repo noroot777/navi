@@ -37,7 +37,7 @@
     "test:question-card-dom": "node scripts/test-question-card-dom.mjs",
     "//test:page-token": "真人动作凭据的交付面:vite 的 dev 与 preview 交出的文档上,凭据必须来自后端且后端真的认(fixture 里写死的那一份证明不了真实文档)。",
     "test:page-token": "node scripts/test-page-token-delivery.mjs",
-    "//test:build-manifest": "前端产物的身份（vite/build-manifest.ts，docs/hub.md 5.1）：真跑 vite build，身份落在 dist 外、描述 dist 最终的样子；同源码同指纹、改源码指纹变；编译期和生成期失败都不留身份；发布构建的版本号取 NAVI_RELEASE_VERSION。",
+    "//test:build-manifest": "前端产物的身份（vite/build-manifest.ts，docs/hub.md 5.1）：真跑 vite build，身份落在 dist 外、描述这次构建产出的文件；同源码同指纹（目录里留着旧分块也一样）、改源码指纹变；编译期和生成期失败都不留身份；发布构建的版本号取 NAVI_RELEASE_VERSION。",
     "test:build-manifest": "tsx scripts/test-build-manifest.ts",
     "//test:web-update": "本机换了前端、页面还开着时提示刷新（src/lib/webBuild.ts）：文档身份的三种形状（指纹/空串=构建中打开认不出/没有 meta=vite 不比），提示一旦出现锁到重新加载，后到的旧响应不收回。",
     "test:web-update": "tsx --import ./scripts/ignore-css-hooks.mjs scripts/test-web-update.ts",

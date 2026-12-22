@@ -1,6 +1,6 @@
 // 前端产物的身份（docs/hub.md 5.1）：服务端、页面、构建、Hub 四边共用的名字和形状。
 //
-// 身份只描述 `web/dist` 里的文件，所以算它的结果**不进** `web/dist`（编进去就改了内容，指纹又对不上），
+// 身份只描述 `web/dist` 里这次构建产出的文件（留给旧页面的旧分块不算），所以算它的结果**不进** `web/dist`（编进去就改了内容，指纹又对不上），
 // 落在旁边的 `web/build-manifest.json`。页面在运行时才知道自己是哪一份：交出 `index.html` 的一方
 // 盖一个 meta，和真人动作凭据同一个时机。算法在 `./web-build.ts`（要 node:crypto，不进页面）。
 
@@ -21,7 +21,7 @@ export type WebBuildManifest = {
   commit: string | null;
   /** 对齐的真正判据：`files` 按路径排序后再取一次 sha256。 */
   webHash: string;
-  /** `web/dist` 里每个文件（相对路径，`/` 分隔）→ 内容 sha256。 */
+  /** 这次构建产出的每个文件（`web/dist` 下的相对路径，`/` 分隔）→ 内容 sha256。 */
   files: Record<string, string>;
 };
 

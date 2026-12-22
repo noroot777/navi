@@ -1,6 +1,6 @@
 // 构建完成之后算出这份前端的身份，写到 `web/build-manifest.json`（docs/hub.md 5.1）。
 //
-// 写在 `dist` **外面**：身份描述的是 `dist` 里的全部文件，写进去就改了内容、指纹又对不上。
+// 写在 `dist` **外面**：身份描述的是 `dist` 里这次构建产出的文件，写进去就改了内容、指纹又对不上。
 // 前端代码里也不编进指纹（同一个循环），页面靠交出文档的一方盖的 meta 知道自己是哪一份。
 //
 // 做成构建插件而不是 build 脚本末尾再跑一步：凡是 `vite build`（不管从哪条命令进来）都会产出它，
@@ -9,8 +9,8 @@
 //
 // 写在 writeBundle（排最后、等前面的都跑完）而不是 closeBundle：vite 构建失败时照样调 closeBundle，
 // 而且不带错误（本机实测 vite 6：生成阶段报错，buildEnd、renderError 都没收到错误）；writeBundle 只在
-// 文件全部写完之后才有。排最后是为了等 retainPreviousAssets 清完旧分块、写好入口清单，算的就是
-// 最后留在 dist 里的样子；前面哪个插件的 writeBundle 抛了，这一步也不会跑。
+// 文件全部写完之后才有。排最后是为了等 retainPreviousAssets 写好入口清单；它给旧页面留着的旧分块
+// 不算进来，所以同一份源码不管目录里构建过几次，指纹都和干净目录里构建的一样。前面哪个插件的 writeBundle 抛了，这一步也不会跑。
 import { execFileSync } from "node:child_process";
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ import type { Plugin } from "vite";
 import { readEnv } from "@navi/shared/env-names";
 import { webBuildManifest } from "@navi/shared/web-build";
 import { WEB_BUILD_MANIFEST_FILE } from "@navi/shared/web-identity";
+import { isRetainedAsset } from "./asset-retention.ts";
 
 function gitCommit(root: string): string | null {
   try {
@@ -49,9 +50,9 @@ export function buildManifestPlugin(): Plugin {
     writeBundle: {
       order: "post",
       sequential: true,
-      handler(options) {
+      handler(options, bundle) {
         if (!options.dir) return;
-        const manifest = webBuildManifest(options.dir, buildLabel(process.env, gitCommit(root)));
+        const manifest = webBuildManifest(options.dir, buildLabel(process.env, gitCommit(root)), (rel) => isRetainedAsset(rel, bundle));
         // 先写临时文件再改名：服务端随时会读它，读到的要么是没有、要么是完整的这一份。
         const partial = `${target()}.${process.pid}.tmp`;
         writeFileSync(partial, `${JSON.stringify(manifest, null, 2)}\n`);
