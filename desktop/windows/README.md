@@ -186,7 +186,7 @@ npm run release -- 0.3.6
 
 ### 云端与恢复
 
-两段分开：**build-win**（windows-latest）从指定 SHA 检出（只接受 main 上的、版本与源码一致的）、`npm ci`、装钉死版本的 tauri-cli、`build-shell.mjs`、核对安装包（大小、sha256、PE 头、里面的运行时 id）、`smoke-installer.mjs` 真装真卸一遍，然后把原包存成产物 `win-release-<run id>`（留一天）。这一段**没有任何发布凭证**，`publish=false` 跑完就停。**publish** 段只在 `publish=true` 时跑，和 mac 的两个包一起（`desktop/shared/release-together.mjs`，macOS runner）：取回原包（不重新构建）→ 签名 → 用 `release.json` 的公钥验过 → 核对两个仓库都写得了、清单分支没有保护规则 → 传进共用的草稿 Release、下回核对（`release.mjs --stage`）→ 三个包都在草稿里了才一次公开、核对 tag → 从公开地址下回核对 → 带原文件 SHA 提交 `latest.json`（`--finish`，冲突就拒绝覆盖）。
+两段分开：**build-win**（windows-latest）从指定 SHA 检出（只接受 main 上的、版本与源码一致的）、`npm ci`、装钉死版本的 tauri-cli、装进 `build-web` 那一份前端（不再自己构建前端）、`build-shell.mjs`、核对安装包（大小、sha256、PE 头、里面的运行时 id）、`smoke-installer.mjs` 真装真卸一遍，然后把原包存成产物 `win-release-<run id>`（留一天）。这一段**没有任何发布凭证**，`publish=false` 跑完就停。**publish** 段只在 `publish=true` 时跑，和 mac 的两个包一起（`desktop/shared/release-together.mjs`，macOS runner）：取回原包（不重新构建）→ 签名 → 用 `release.json` 的公钥验过 → 核对两个仓库都写得了、清单分支没有保护规则 → 传进共用的草稿 Release、下回核对（`release.mjs --stage`）→ 这一版的所有文件（mac、Linux、前端产物包也在里面）都在草稿里了才一次公开、核对 tag → 从公开地址下回核对 → 带原文件 SHA 提交 `latest.json`（`--finish`，冲突就拒绝覆盖）。
 
 版本只能往前；同一版只能是同一个提交、同一个包（清单记着 sha256），重跑只补没做完的步骤，不重签不重传。包公开后不撤回。原产物过期且 Release 已存在时停下，改发新版本。缓存只有 npm 内容缓存、cargo 注册表和 tauri-cli，不含产物和凭证。
 
@@ -196,7 +196,7 @@ npm run release -- 0.3.6
 node desktop/windows/scripts/release.mjs --installer <安装包> --version <v> --commit <完整 sha> --key-file <私钥> [--notes '…']
 ```
 
-与云端 publish 段是同一个脚本。不带 `--stage` / `--finish` 时只认老的单平台 tag：新版本的 Release（`v<版本>`）三个平台共用，只由云端合并发布公开，这里在上传前就拒、什么都不传。
+与云端 publish 段是同一个脚本。不带 `--stage` / `--finish` 时只认老的单平台 tag：新版本的 Release（`v<版本>`）各平台共用，只由云端合并发布公开，这里在上传前就拒、什么都不传。
 
 ### 本地演练
 

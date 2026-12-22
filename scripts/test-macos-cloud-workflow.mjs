@@ -200,7 +200,7 @@ try {
   assert.equal(existsSync(keyPath), false, "failed signing always removes the private key");
   assert.equal(readFileSync(join(directory, "bundle.tar")).includes(Buffer.from(signing.MAC_SPARKLE_PRIVATE_KEY)), false);
   const project = fileURLToPath(new URL("..", import.meta.url));
-  // 一条工作流（release.yml）：build-mac 两个架构、build-win、publish（合并发布，见 test-release-together.mjs）。这里只看 mac 那一段。
+  // 一条工作流（release.yml）：build-web、build-linux、build-mac 两个架构、build-win、publish（合并发布，见 test-release-together.mjs）。这里只看 mac 那一段。
   const workflow = readFileSync(join(project, ".github/workflows/release.yml"), "utf8");
   const buildJob = workflow.slice(workflow.indexOf("\n  build-mac:\n"), workflow.indexOf("\n  build-win:\n"));
   const publishJob = workflow.slice(workflow.indexOf("\n  publish:\n"));
@@ -208,7 +208,9 @@ try {
   assert.match(buildJob, /architecture: arm64\n            runner: macos-15\n/);
   assert.match(buildJob, /architecture: x64\n            runner: macos-15-intel\n/);
   assert.match(buildJob, /runs-on: \$\{\{ matrix.runner \}\}/);
-  assert.match(publishJob, /needs: \[build-mac, build-win\]/);
+  assert.match(publishJob, /needs: \[build-mac, build-win, build-linux, build-web\]/);
+  assert.match(buildJob, /needs: build-web\n/, "前端只构建一次：mac 装 build-web 那一份");
+  assert.ok(buildJob.indexOf("cloud-workflow.mjs install-web") < buildJob.indexOf("Build app and seal original dmg"), "先装好那一份前端再打包");
   assert.match(buildJob, /name: mac-release-\$\{\{ github.run_id \}\}-\$\{\{ matrix.architecture \}\}/);
   assert.doesNotMatch(buildJob, /MAC_SPARKLE_PRIVATE_KEY: \$\{\{ secrets\./);
   assert.match(buildJob, /smoke-distribution\.mjs/);

@@ -92,18 +92,21 @@ try {
     mkdirSync(join(out, "Navi", "runtime"), { recursive: true });
     writeFileSync(join(out, "Navi-0.1.0-x64-setup.exe"), "MZ the original installer");
     writeFileSync(join(out, "Navi", "runtime", ".runtime.json"), JSON.stringify({ format: 2, id: "e".repeat(64) }));
+    mkdirSync(join(out, "Navi", "runtime", "web"), { recursive: true });
+    writeFileSync(join(out, "Navi", "runtime", "web", "build-manifest.json"), JSON.stringify({ version: "0.1.0", webHash: "a".repeat(64), files: {} }));
     const directory = join(temporary, "bundle");
     const request = { version: "0.1.0", source, runId: "77", publish: true };
     const manifest = buildBundle(directory, request, { root, build: false });
     assert.equal(manifest.sha256, createHash("sha256").update("MZ the original installer").digest("hex"));
     assert.equal(manifest.runtime, "e".repeat(64));
+    assert.equal(manifest.webHash, "a".repeat(64), "清单记下装进去的前端指纹，合并发布拿它核对各平台是不是同一份前端");
     assert.throws(() => buildBundle(directory, request, { root, build: false }), /不能覆盖/);
     assert.equal(verifyBundle(directory, request).manifest.size, statSync(join(out, "Navi-0.1.0-x64-setup.exe")).size);
     assert.throws(() => verifyBundle(directory, { ...request, runId: "78" }), /runId/);
     writeFileSync(join(directory, "payload", "Navi-0.1.0-x64-setup.exe"), "MZ the original installeR");
     assert.throws(() => verifyBundle(directory, request), /原包不同/);
     assert.throws(() => buildBundle(join(temporary, "bundle-2"), { ...request, source: "f".repeat(40) }, { root, build: false }), /未检出/);
-    console.log("✓ 原包：清单记下版本、提交、运行号、sha256、大小与运行时 id；重封、换运行号、改一个字节都拒");
+    console.log("✓ 原包：清单记下版本、提交、运行号、sha256、大小、运行时 id 与前端指纹；重封、换运行号、改一个字节都拒");
   }
 
   // ── 私钥 ──────────────────────────────────────────────────────────────
@@ -137,6 +140,8 @@ try {
     assert.deepEqual([...new Set(build.match(/secrets\.\w+/g))].sort(), ["secrets.MAC_RELEASE_TOKEN", "secrets.MAC_SPARKLE_PRIVATE_KEY"]);
     assert.match(build, /RELEASE_READY: \$\{\{ secrets\.MAC_RELEASE_TOKEN != '' && secrets\.MAC_SPARKLE_PRIVATE_KEY != '' \}\}/, "构建一步只看 Secret 配没配，拿不到它的值");
     assert.ok(build.indexOf("smoke-installer.mjs") > build.indexOf("cloud-workflow.mjs build"), "构建后先冒烟");
+    assert.match(build, /needs: build-web\n/, "前端只构建一次：Windows 装 build-web 那一份");
+    assert.ok(build.indexOf("cloud-workflow.mjs install-web") < build.indexOf("windows/scripts/cloud-workflow.mjs build"), "先装好那一份前端再打包");
     assert.ok(build.indexOf("upload-artifact") > build.indexOf("smoke-installer.mjs"), "冒烟过了才存原包");
     assert.match(build, /name: win-release-\$\{\{ github\.run_id \}\}/, "原包按运行号存，合并发布那一步按它取");
     assert.equal(runName("0.1.0", "abc", true), "release 0.1.0 abc publish", "运行名和 mac 共用一份");
