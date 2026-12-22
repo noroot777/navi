@@ -1,5 +1,6 @@
 import type { FreeWorkflowPreviewState } from "@navi/shared/free-workflow";
 import { alive, hasPreviewLog, lastPreview, readAnyPreview, type PreviewRecord } from "./preview-store.js";
+import { boundListeningPort } from "./listening-port.js";
 import { starting } from "./preview-start-state.js";
 
 export function previewBase(record: PreviewRecord, serviceId: string): string {
@@ -26,5 +27,6 @@ export function previewState(taskId: string): FreeWorkflowPreviewState {
     url: current?.state !== "starting" ? services.length ? primary?.url ?? null : current?.url ?? null : null,
     port: current?.port ?? null, command: record?.cmd ?? null, startedAt: current?.startedAt ?? null,
     services, proxied: !!current?.proxyToken,
+    ownNavi: !!current?.hostApi && current.hostApi === boundListeningPort(),
   };
 }

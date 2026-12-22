@@ -1,7 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowClockwise, ArrowCounterClockwise, ArrowUUpLeft, Cursor, PencilSimple, PushPin, Rectangle, Trash } from "@phosphor-icons/react";
 import type { PreviewAnnotation, PreviewAnnotationTool, PreviewPageContext } from "@navi/shared/page-annotation";
+import { useViaHub } from "../auth/authContext.ts";
 import { apiPath } from "../lib/apiClient.ts";
+import { OWN_NAVI_VIA_HUB } from "./previewAvailability.ts";
 import type { WorkspaceAnnotationEvent } from "./previewMessages.ts";
 import { PreviewWorkspaceLayout, isAnnotationUndo } from "./PreviewWorkspaceLayout.tsx";
 import { usePreviewChannel } from "./usePreviewChannel.ts";
@@ -33,6 +35,7 @@ const labels: Record<PreviewAnnotationTool, string> = { element: "元素", recta
 
 export function PreviewWorkspace({ taskId, onClose }: { taskId: string; onClose: () => void }) {
   const { state, error: serviceError, refresh } = usePreviewServices(taskId);
+  const viaHub = useViaHub();
   const [serviceId, setServiceId] = useState("");
   const [reload, setReload] = useState(0);
   const batch = useAnnotationBatch(taskId);
@@ -194,6 +197,7 @@ export function PreviewWorkspace({ taskId, onClose }: { taskId: string; onClose:
         ? channel.mode === "annotate" ? "标注中 · 点击只选择对象；页面操作已拦截。滚轮可滚动，父容器可逐层上选。" : "浏览中 · 可以正常操作页面；切换到标注后再选择修改位置。"
         : "正在连接页面标注；若连接失败，可重载预览或使用右侧截图批注。"}
     </p>
+    {source && viaHub && state?.ownNavi && <p className="preview-workspace-mode-note">{OWN_NAVI_VIA_HUB}</p>}
     {page && source && <footer className="preview-workspace-context">
       <code>{page.route}</code><span>{Math.round(page.viewport.width)} × {Math.round(page.viewport.height)} · 滚动 {Math.round(page.scroll.x)}, {Math.round(page.scroll.y)} · {page.viewport.scale.toFixed(2)}×</span>
     </footer>}

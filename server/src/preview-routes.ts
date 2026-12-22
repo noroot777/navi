@@ -8,6 +8,7 @@
 // 提前返回一句「已开始」就等于骗人——用户点开地址是 404 才发现没起来。
 import type { Hono } from "hono";
 import { handoffBlockReasonById } from "./handoff-guard.js";
+import { hubPrincipalOf } from "./hub-local/principal.js";
 import { restartTaskPreview } from "./workflow-steps.js";
 import { previewState } from "./preview-public.js";
 import { actorOf } from "./auth/context.js";
@@ -42,7 +43,7 @@ export function mountPreviewRoutes(api: Hono): void {
     let input;
     try { input = workspacePreviewInput(body); }
     catch (error) { return c.json({ error: error instanceof Error ? error.message : String(error) }, 400); }
-    const result = await restartTaskPreview(c.req.param("id"), stepId, input);
+    const result = await restartTaskPreview(c.req.param("id"), stepId, input, !!hubPrincipalOf(c.req.raw));
     if (!result.ok) return c.json({ error: result.reason }, STATUS[result.code]);
     return c.json(result);
   });

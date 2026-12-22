@@ -26,6 +26,7 @@ class FakeEventSource {
   onerror: (() => void) | null = null;
   onmessage: ((message: { data: string }) => void) | null = null;
   constructor() { FakeEventSource.last = this; }
+  addEventListener() {}
   close() {}
 }
 (window as unknown as { EventSource: unknown }).EventSource = FakeEventSource;

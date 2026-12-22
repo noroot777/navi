@@ -134,7 +134,6 @@ export function TaskDetail({
     task, allTasks, tasksReady, conversation,
   });
   const { inspectors: fileViewInspectors, reveal: fileViewReveal } = useFileViewTab(stackInspectors, fileView, TASK_FILE_TABS);
-  // 经 Hub 打开时第一期不提供预览（本机回 409），这一格不给（docs/hub.md 3.1）。
   const viaHub = useViaHub();
   const inspectors = usePreviewTab(fileViewInspectors, previewOpen);
   // 等你裁定时回复框顶上那一行（DisputeRulingDock）：选了一档，这一个框就成了那一步。

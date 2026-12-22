@@ -611,6 +611,8 @@ export interface FreeWorkflowPreviewState {
   gen?: string | null;
   services?: PreviewServiceState[];
   proxied?: boolean;
+  /** 被预览的就是这台 Navi 自己的前端（它的 `/api` 打回这台）。经 Hub 打开时它是未登录的，界面据此说一句。 */
+  ownNavi?: boolean;
   /** 起来了**或者正在起**。界面拿它决定那颗开关是「打开预览」还是「关掉」。 */
   running: boolean;
   /**

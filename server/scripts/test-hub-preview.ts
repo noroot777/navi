@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { packWebBundle } from "../src/hub/web-bundle.js";
 import { bearer, cleanup, http, naviAsync, scratch, sleep, startHub, writeBundle, type Hub } from "./hub-test-kit.js";
 import { bindLocal, startLocalNavi, writeWebRoot, type LocalNavi } from "./hub-local-kit.js";
-import { FROM_PAGE, navigate, onPreview, openPreview, openSocket, openStream, placePreview, PREVIEW_HOST, PREVIEW_ORIGIN, releaseHolders, setCookies, startApp, within, type App, type Opened } from "./hub-preview-kit.js";
+import { FROM_PAGE, navigate, onPreview, openPreview, openSocket, openStream, placePreview, placeStartable, PREVIEW_HOST, PREVIEW_ORIGIN, releaseHolders, setCookies, startApp, within, type App, type Opened } from "./hub-preview-kit.js";
 
 let failures = 0;
 async function check(name: string, fn: () => Promise<void>): Promise<void> {
@@ -104,6 +104,28 @@ try {
     assert.equal((await settings()).previewUrl, "", "两项一起给、有一项不对时哪项都不改");
     assert.equal((await patch({ previewUrl: PREVIEW_ORIGIN })).json().previewUrl, PREVIEW_ORIGIN);
     assert.match(await pageCspOf(a), /frame-src 'self' https:\/\/preview\.navi\.test;/);
+  });
+
+  await check("从界面起预览：本机上按项目设置直连，经 Hub 起的一律走代理，起来就打得开", async () => {
+    const taskId = await placeStartable(a.label, a.local, "started-by-navi");
+    const direct = await a.local.call("POST", `/api/tasks/${taskId}/free-workflow/preview`, {});
+    assert.equal(direct.status, 200, direct.text);
+    assert.equal(direct.json().proxied, false);
+    assert.match(direct.json().url, /^http:\/\/(127\.0\.0\.1|localhost):\d+/);
+    const viaHub = (method: string, path: string, body?: unknown) => http(hub.port, method, `/api/tasks/${taskId}/${path}?machine=${a.machine}`, { headers: bearer(a.key), body });
+    // 直连的那份还开着：经 Hub 再起一次就换成走代理的。
+    const started = await viaHub("POST", "free-workflow/preview", {});
+    assert.equal(started.status, 200, started.text);
+    assert.equal(started.json().proxied, true);
+    const url = started.json().url as string;
+    assert.match(url, new RegExp(`^/api/tasks/${taskId}/preview/open/`));
+    const opened = await viaHub("GET", url.split(`${taskId}/`)[1]!);
+    assert.equal(opened.status, 302, opened.text);
+    const page = await navigate(hub.port, new URL(String(opened.headers.location)).pathname);
+    assert.ok(page.status === 200 && page.text.includes("started-by-navi"), page.text.slice(0, 300));
+    assert.match((await viaHub("GET", "free-workflow/preview/log")).json().text, /node app\.mjs/, "日志经 Hub 看得到");
+    assert.equal((await viaHub("DELETE", "free-workflow/preview")).status, 200, "经 Hub 停得掉");
+    assert.equal((await viaHub("GET", "preview")).json().running, false);
   });
 
   let first!: Opened;

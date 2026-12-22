@@ -82,6 +82,26 @@ export async function placePreview(label: string, local: LocalNavi, app: App): P
   return taskId;
 }
 
+/** 真要从界面上起预览的任务：项目里配着一条能跑的预览命令。回任务号。 */
+export async function placeStartable(label: string, local: LocalNavi, marker: string): Promise<string> {
+  const repo = join(scratch, `${label}-startable`);
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(repo, "app.mjs"), `import { createServer } from "node:http";
+createServer((req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html><head></head><body>${marker}</body></html>"); })
+  .listen(process.env.PORT, "127.0.0.1", () => console.log("http://127.0.0.1:" + process.env.PORT + "/"));
+`);
+  const project = await local.call("POST", "/api/projects", { name: `${label} 能起的项目`, repoPath: repo, previewCommand: "node app.mjs" });
+  assert.ok(project.status < 300, project.text);
+  const configured = await local.call("PATCH", `/api/projects/${project.json().id}`, { previewCommand: "node app.mjs" });
+  assert.ok(configured.status < 300, configured.text);
+  const task = await local.call("POST", "/api/tasks", { projectId: project.json().id, title: `${label} 能起的预览`, body: "", useWorktree: false });
+  assert.ok(task.status < 300, task.text);
+  const taskId = task.json().id as string;
+  const done = await local.call("PATCH", `/api/tasks/${taskId}`, { status: "done" });
+  assert.ok(done.status < 300, done.text);
+  return taskId;
+}
+
 /** 预览页自己发的请求在浏览器里带的头：不透明源，算跨站。 */
 export const FROM_PAGE = { origin: "null", "sec-fetch-site": "cross-site", "sec-fetch-dest": "empty" };
 

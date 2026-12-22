@@ -121,7 +121,7 @@ async function runCommand(task: TaskRow, step: CommandStep, authority?: ReviewAu
 }
 
 async function runPreview(task: TaskRow, step: PreviewStep, workspace?: { input: WorkspacePreviewInput; gen: string }, registered?: string,
-  authority?: ReviewAuthority): Promise<SegmentResult> {
+  authority?: ReviewAuthority, viaHub = false): Promise<SegmentResult> {
   const gen = workspace?.gen ?? registered;
   const cwd = workspace ? await workspacePreviewDirectory(task.id) : await cwdFor(task, "workspace");
   if (!cwd) return { ok: false, failed: step, reason: "找不到这个任务的工作目录" };
@@ -137,7 +137,7 @@ async function runPreview(task: TaskRow, step: PreviewStep, workspace?: { input:
   if (gen && (previewStartCanceled(gen) || isAcceptingTask(task.id))) throw new Error(PREVIEW_CANCELED);
   const result = await startPreview(task.id, step, cwd, gen, {
     ...(authority ? { beforeStart: () => withReviewAuthority(authority, async () => {}) } : {}),
-    services, primaryServiceId: config?.primaryServiceId, proxy: !!workspace || previewProxyEnabled(project?.previewConfig?.proxy, await isMultiUser()),
+    services, primaryServiceId: config?.primaryServiceId, proxy: !!workspace || viaHub || previewProxyEnabled(project?.previewConfig?.proxy, await isMultiUser()),
   });
   // 起来了不往时间线写：站点状态和地址在线路图上、预览键旁边一直看得见。
   if (result.ok) return { ok: true };
@@ -349,6 +349,8 @@ export async function applyRunFailPolicy(task: TaskRow, def: WorkflowDef | null)
 /**
  * 界面上那颗「重启预览」按钮的真身。**不属于「线在往前走」**：不动游标、不碰失败策略、
  * 不写任何账，就是把这一站的命令按原样再跑一次。
+ *
+ * `viaHub`：经 Hub 点的。直连的端口在那边的浏览器里打不开，所以不看项目设置，一律走代理。
  */
 export type PreviewRestart =
   | { ok: true; url: string | null; port: number | null }
@@ -359,7 +361,7 @@ export type PreviewRestart =
  *  的孤儿，端口还占着。 */
 const restartingPreview = new Set<string>();
 
-export async function restartTaskPreview(taskId: string, stepId?: string | null, input?: WorkspacePreviewInput): Promise<PreviewRestart> {
+export async function restartTaskPreview(taskId: string, stepId?: string | null, input?: WorkspacePreviewInput, viaHub = false): Promise<PreviewRestart> {
   if (isAcceptingTask(taskId)) return { ok: false, reason: "任务正在验收，暂时不能重开预览", code: "busy" };
   if (restartingPreview.has(taskId)) {
     return { ok: false, reason: "这个任务的预览正在起，等它起来（或起不来）再说", code: "busy" };
@@ -367,7 +369,7 @@ export async function restartTaskPreview(taskId: string, stepId?: string | null,
   restartingPreview.add(taskId);
   const gen = beginPreviewStart(taskId);
   try {
-    return await restartPreviewStep(taskId, stepId, input, gen);
+    return await restartPreviewStep(taskId, stepId, input, gen, viaHub);
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error), code: "failed" };
   } finally {
@@ -376,7 +378,7 @@ export async function restartTaskPreview(taskId: string, stepId?: string | null,
   }
 }
 
-async function restartPreviewStep(taskId: string, stepId?: string | null, input?: WorkspacePreviewInput, gen?: string): Promise<PreviewRestart> {
+async function restartPreviewStep(taskId: string, stepId?: string | null, input?: WorkspacePreviewInput, gen?: string, viaHub = false): Promise<PreviewRestart> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return { ok: false, reason: "这个任务不在了", code: "gone" };
   const steps = (taskWorkflowDef(task.workflow)?.steps ?? []).filter(
@@ -410,7 +412,7 @@ async function restartPreviewStep(taskId: string, stepId?: string | null, input?
     };
   }
   // 直接复用线自己跑这一站的那条路：没起来的那句时间线由它写。
-  const result = await runPreview(task, step, input && gen ? { input, gen } : undefined, gen);
+  const result = await runPreview(task, step, input && gen ? { input, gen } : undefined, gen, undefined, viaHub);
   if (!result.ok) return { ok: false, reason: result.reason ?? "预览没起来", code: "failed" };
   if (gen && (previewStartCanceled(gen) || rerunGateClosed(taskId) || readPreview(taskId)?.gen !== gen)) throw new Error(PREVIEW_CANCELED);
   const record = readPreview(taskId);

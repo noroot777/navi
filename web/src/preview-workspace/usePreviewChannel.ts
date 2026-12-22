@@ -65,6 +65,7 @@ export function usePreviewChannel(source: string | null, nextNumber: number, rec
     channel.port1.onmessageerror = () => { if (epoch.current === id) setPhase("failed"); };
     channel.port1.start();
     // A port is transferred only to this frame; opaque origins cannot be authenticated with origin strings.
+    // 经 Hub 时这一帧在预览域名上（docs/hub.md 第 13 节），文档照样是不透明源，这里不用另认域名。
     target.postMessage({ protocol: PREVIEW_ANNOTATION_PROTOCOL, nextNumber: numberRef.current } satisfies PreviewAnnotationHandshake, "*", [channel.port2]);
   }, [close, source]);
 
