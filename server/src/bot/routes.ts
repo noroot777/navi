@@ -32,6 +32,7 @@ import { deleteBotWakes } from "./wake.js";
 import { deleteBotInputTargets } from "./turn-target.js";
 import { ledgerRange } from "./turn-routes.js";
 import { deleteProjectCascade } from "../project-delete.js";
+import { agyStateDir } from "../executors/agy-confine.js";
 import { BOTS_DIR } from "../paths.js";
 import { BotInputError, botView, createBot, publishBotsChanged, updateBot } from "./store.js";
 import { invalidateBotIndex, ownBot } from "./registry.js";
@@ -120,7 +121,9 @@ export function mountBotRoutes(api: Hono): void {
     await invalidateBotIndex();
     publishBotsChanged(row);
     // 只删 BOTS_DIR 底下的：这一列要是被改坏了，宁可留下一个目录也不误删别处。
-    if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) rmSync(row.homeDir, { recursive: true, force: true });
+    if (resolve(row.homeDir).startsWith(resolve(BOTS_DIR) + sep)) {
+      for (const dir of [row.homeDir, agyStateDir(row.homeDir)]) rmSync(dir, { recursive: true, force: true });
+    }
     return c.json({ deleted: true });
   });
 

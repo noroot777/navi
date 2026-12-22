@@ -6,7 +6,7 @@
 //     瘦身之后重建、旧会话接不上、切回的执行器缺了另一位期间的对话）带全四层：人设 → 记忆 → 压缩摘要 → 最近原话
 //     （bot/context-view.ts）；续上的会话里这些本来就有，只在人设或记忆变了时补一份新版。起跑前的补压缩、补对话进度、
 //     瘦身判断在 bot/context-turn.ts。
-//  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex 接好了，别的执行器直接拒跑，
+//  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex / agy 接好了，别的执行器直接拒跑，
 //     不能因为用户在对话里 @ 了别的智能体就绕开只读。
 //  ④ **@ 不换 Bot 自己**：用户这句话里 @ 的执行器是给这句话引出的任务的（docs/bots.md §2），Bot 照旧用自己的执行器回答。
 //     起跑前从这一轮的参数里摘出来（`splitBotMention`），按这一句的方向身份记下（bot/turn-target.ts），派活时凭身份取（bot/dispatch.ts）。
@@ -79,7 +79,7 @@ export async function noteBotSteerTarget(taskId: string, directionToken: string)
  * 整本带着；续上的会话里要么补了新版、要么指纹没变（它手里那份跟现在一字不差），两种都是现在这一版。
  * `visible` = 送进来的回报按哪份可见项目展开的（读范围用同一份，见 ContinueTaskOptions.botVisible）。
  * 拼的同时给这条会话行分配回合序号（bot/context-store.ts `claimTurnSeq`），所以只能在回合锁里、真要起跑时调。
- * 执行器不是 claude / codex 直接抛（按起跑失败收口）。
+ * 执行器不在 BOT_AGENT_TYPES 里直接抛（按起跑失败收口）。
  */
 export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string; turnToken: string; visible?: ReadonlySet<string> }): Promise<BotTurnFrame> {
   if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);

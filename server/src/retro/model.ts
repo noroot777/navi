@@ -2,7 +2,7 @@
 //
 // 用哪个由设置里的 retroExecutorId / retroModel / retroReasoningEffort 决定（三件套之一，界面用
 // ExecutorPickerField 选）；没选、或者选的那个被删了，就降级到 claude 的默认执行器。
-// 只能是 claude / codex：整理只该写字，那两家能在起跑层关进沙箱，别的执行器 toolless-cli 拒跑，报错会出现在
+// 只能是 claude / codex / agy：整理只该写字，这几家能在起跑层关进沙箱，别的执行器 toolless-cli 拒跑，报错会出现在
 // 工作回顾的整理状态里（选了别的就去设置里换掉）。
 import { getAppSettings } from "../app-settings.js";
 import { resolveExecutorFor } from "../executors/index.js";

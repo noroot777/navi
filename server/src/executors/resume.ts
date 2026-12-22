@@ -25,7 +25,7 @@ export function resumeCommandFor(
 ): string {
   const spec = CLI_SPEC_BY_KEY[agentType as AgentType];
   if (!spec) return `# 未知的执行器类型 ${agentType}（sessionId ${cliSessionId || "未记录"} 仅供追溯）`;
-  const inner = interactiveResumeInner(spec, cliSessionId);
+  const inner = interactiveResumeInner(spec, cliSessionId, cwd);
   if (!inner) return unknownResumeNote(spec, cliSessionId);
   // resumeArgs 是执行器当初拼好的那截参数(claude 的 `--settings '{…}'`)。它必须跟着
   // 恢复命令走:navi 每一轮都带着它跑,不带就等于让用户手跑的那次退回自己的

@@ -16,14 +16,14 @@
 //   ⑩ 升级：head 出现之前的老数据，加列时按历史重建版本关系（重建出来跟新数据原样一致）；老规矩留下的分叉
 //      重建不了，那几条越过它的撤销明确拒，不会覆盖后来的改动；
 //   ⑧ 删 Bot 连记忆和历史一起删；删之前进来、还在等模型的「记住」落库时拒，不留孤儿行；
-//   ⑨ 不带工具的一次性调用（整理、近义核对）：claude / codex 在起跑层关进沙箱、不注入 navi MCP，别的执行器拒跑。
+//   ⑨ 不带工具的一次性调用（整理、近义核对）：claude / codex / agy 在起跑层关进沙箱、不注入 navi MCP，别的执行器拒跑。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bot-memory
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { requireTmpDb } from "./tmp-db.js";
 
 const stage = mkdtempSync(join(tmpdir(), "navi-bot-memory-"));
@@ -44,7 +44,7 @@ const { botWriteGate } = await import("../src/bot/gate.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
 const { botById } = await import("../src/bot/registry.js");
 const { bus } = await import("../src/bus.js");
-const { RUNS_DIR } = await import("../src/paths.js");
+const { BOTS_DIR, RUNS_DIR } = await import("../src/paths.js");
 const rules = await import("../src/bot/memory-rules.js");
 const shared = await import("@navi/shared/bot-memory");
 const tidy = await import("../src/bot/memory-tidy.js");
@@ -662,10 +662,10 @@ const fakeExecutor = (type: string, events: Record<string, unknown>[] = [{ kind:
 }) as never;
 const RUN = { kind: "test", label: "测试调用", owner: null, timeoutMs: 10_000, maxChars: 1_000 };
 for (const type of ["gemini", "opencode"]) {
-  await assert.rejects(runToollessCli(fakeExecutor(type), "p", RUN), /只能用 claude 或 codex/, `${type} 关不掉工具：拒跑`);
+  await assert.rejects(runToollessCli(fakeExecutor(type), "p", RUN), /只能用 claude、codex 或 antigravity/, `${type} 关不掉工具：拒跑`);
 }
 assert.equal(launched.length, 0, "拒跑 = 根本没起");
-for (const type of ["claude", "codex"]) {
+for (const type of ["claude", "codex", "antigravity"]) {
   assert.equal(await runToollessCli(fakeExecutor(type), "p", RUN), "好");
   const opts = launched.at(-1)!;
   assert.equal(opts.withoutNaviMcp, true, `${type}：不注入 navi MCP`);
@@ -673,6 +673,8 @@ for (const type of ["claude", "codex"]) {
   assert.deepEqual(opts.confine?.protectedPaths, [], `${type}：没有任何开口`);
   for (const hidden of [homedir(), repo]) assert.ok(opts.confine?.hiddenPaths.includes(hidden), `${type}：读不到 ${hidden}`);
   assert.equal(opts.extraArgs?.includes("--tools") ?? false, type === "claude", `${type}：claude 另外关掉全部工具`);
+  assert.equal(opts.cwd.startsWith(BOTS_DIR), type === "antigravity", `${type}：agy 的沙箱默认放开系统临时目录，不能在那儿起`);
+  assert.equal(existsSync(dirname(opts.cwd)), false, `${type}：跑完连旁边的数据一起删`);
 }
 await assert.rejects(runToollessCli(fakeExecutor("codex", [{ kind: "tool", name: "Bash" }]), "p", RUN), /调用了工具/, "碰到工具事件照样作废");
 console.log("PASS ⑨ 一次性调用在起跑层关进沙箱，别的执行器拒跑");

@@ -6,7 +6,7 @@ import type { ModelEffortMap } from "@navi/shared/cli-presets";
 import { cliHostEnv, resumeEnvHint } from "./cli-env.js";
 import type { AgentExecutor, ExecutorBuildOpts, RelayConfig, ResumeFields, RunHandle, RunOpts } from "./types.js";
 import { spawnForRun, detachedInfo } from "./detached.js";
-import { cleanupAfterRun, failedChild, killChild, redactSecrets, resumeFor, shq } from "./spawn.js";
+import { agentBaseEnv, cleanupAfterRun, failedChild, killChild, redactSecrets, resumeFor, shq } from "./spawn.js";
 import { textParser } from "./catalog/parsers.js";
 import { eventQueue } from "./event-queue.js";
 import { markdownImageSink, settleMarkdownImages, type MarkdownImageAccounting } from "./markdown-image-stream.js";
@@ -82,17 +82,20 @@ export class GenericCliExecutor implements AgentExecutor {
   }
 
   run(opts: RunOpts): RunHandle {
-    const { args, sessionId, stdin } = this.plan(opts);
+    // 进程实际拿到的整份环境在这里定下来:只读范围按它算,进程也用它起。只给 opts.env 的话,从宿主继承来的
+    // (改过位置的临时目录之类)规则看不见、CLI 却照样认。
+    const env = { ...agentBaseEnv(), ...this.env(), ...opts.env };
+    const { args, sessionId, stdin, refused } = this.plan(opts, env);
     // 展示用的命令行:prompt 走 argv 时把正文压掉。它会存进 sessions.command_line
     // 并在 UI 展示,任务正文动辄上千字,原样带上等于把 body 抄一遍进会话表。
     const shown = args.map((a) => (a === opts.prompt ? shortPrompt(a) : a));
     const commandLine = redactSecrets(
       `${this.bin} ${shown.join(" ")}${stdin ? " <prompt via stdin>" : ""}`,
     );
-    const rejection = this.spec.exec.preflight?.({ args, reasoningEffort: this.reasoningEffort, modelEfforts: this.modelEfforts });
+    const rejection = refused ?? this.spec.exec.preflight?.({ args, reasoningEffort: this.reasoningEffort, modelEfforts: this.modelEfforts });
     const child = rejection
       ? failedChild(rejection)
-      : spawnForRun(opts.cwd, this.bin, args, stdin ? opts.prompt : "", { ...this.env(), ...opts.env }, opts.detach);
+      : spawnForRun(opts.cwd, this.bin, args, stdin ? opts.prompt : "", env, opts.detach);
     const lifecycle = { stopRequested: false };
     const parser = this.spec.exec.parser ?? textParser;
     return {
@@ -127,7 +130,7 @@ export class GenericCliExecutor implements AgentExecutor {
   }
 
   resumeCommand(cwd: string, sessionId: string): string {
-    const inner = interactiveResumeInner(this.spec, sessionId);
+    const inner = interactiveResumeInner(this.spec, sessionId, cwd);
     // 诚实优先:拼不出可信的恢复命令时给一句说明,而不是一条跑不通(或跑到别家
     // CLI 上、或引用一个不存在的会话)的命令 —— 那种命令会被用户当真复制去执行。
     if (!inner) return unknownResumeNote(this.spec, sessionId);
@@ -143,23 +146,34 @@ export class GenericCliExecutor implements AgentExecutor {
   // 命令行装配。顺序:subcommand → baseArgs → 会话参数 → model / effort / 加速档
   // → relay → profile 的固定参数 → 本次调用的 extraArgs → prompt。
   // 后面的能覆盖前面的(同 flag 时多数 CLI 取最后一个),所以用户自带参数在最后。
-  private plan(opts: RunOpts): { args: string[]; sessionId: string; stdin: boolean } {
+  // 只读回合(opts.confine)换掉 baseArgs、筛掉能放宽沙箱的额外参数;起不了沙箱就给 refused,不起进程。
+  private plan(opts: RunOpts, env: Record<string, string | undefined>): { args: string[]; sessionId: string; stdin: boolean; refused?: string } {
     const exec = this.spec.exec;
-    const args = [...(exec.subcommand ?? []), ...(exec.baseArgs ?? [])];
+    let base = exec.baseArgs ?? [];
+    let refused: string | undefined;
+    if (opts.confine) {
+      try {
+        if (!exec.confine) throw new Error(`${this.label} 没有接只读沙箱，这一轮不能用它`);
+        base = exec.confine.args({ confine: opts.confine, env, withoutNaviMcp: opts.withoutNaviMcp });
+      } catch (error) {
+        refused = error instanceof Error ? error.message : String(error);
+      }
+    }
+    const args = [...(exec.subcommand ?? []), ...base];
     const { sessionId, sessionArgs } = this.session(opts.sessionId);
     args.push(...sessionArgs);
     args.push(...valueArgs(exec.model, opts.model ?? this.model));
     args.push(...valueArgs(exec.reasoningEffort, this.reasoningEffort));
     if (this.speed === "fast" && exec.fastArgs?.length) args.push(...exec.fastArgs);
     if (this.relay && exec.relay) args.push(...(exec.relay(this.relay).args ?? []));
-    if (this.extraArgs.length) args.push(...this.extraArgs);
-    if (opts.extraArgs?.length) args.push(...opts.extraArgs);
+    const extra = [...this.extraArgs, ...(opts.extraArgs ?? [])];
+    args.push(...(opts.confine ? exec.confine?.extraArgs(extra) ?? [] : extra));
 
     const p = exec.prompt;
     if (p.via === "arg") args.push(opts.prompt);
     else if (p.via === "flag") args.push(p.flag ?? "-p", opts.prompt);
     else if (p.stdinArg) args.push(p.stdinArg);
-    return { args, sessionId, stdin: p.via === "stdin" };
+    return { args, sessionId, stdin: p.via === "stdin", refused };
   }
 
   // 会话延续。spec 没声明 resumeArgs 就**忽略** RunOpts.sessionId 并发一个新 id:
@@ -202,9 +216,9 @@ export function hasTrustedSessionId(spec: CliSpec): boolean {
 }
 
 /** 可信才给交互式恢复命令(不带 cd 前缀);否则 null,由调用方换成诚实说明。 */
-export function interactiveResumeInner(spec: CliSpec, sessionId: string): string | null {
+export function interactiveResumeInner(spec: CliSpec, sessionId: string, cwd?: string): string | null {
   if (!sessionId || !hasTrustedSessionId(spec)) return null;
-  return spec.exec.session?.interactive?.(sessionId) ?? null;
+  return spec.exec.session?.interactive?.(sessionId, cwd) ?? null;
 }
 
 export function unknownResumeNote(spec: CliSpec | { name: string }, sessionId: string): string {

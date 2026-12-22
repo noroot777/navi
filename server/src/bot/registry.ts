@@ -9,7 +9,7 @@ import { bots } from "../db/schema.js";
 export type BotRow = typeof bots.$inferSelect;
 
 export { BOT_AGENT_TYPES } from "@navi/shared/bot";
-export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude 或 codex：只读沙箱只在这两个执行器上接好了。";
+export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude、codex 或 antigravity：只读沙箱只在这几个执行器上接好了。";
 
 /**
  * 服务端代跑（哨兵、托管服务）不在执行器沙箱里，Bot 的只读管不到那些进程：在创建层一律拒掉。

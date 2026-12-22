@@ -26,6 +26,8 @@
 // 单向摘要，进 argv 不泄密。claude 的注入文件因此按回合不同，写在任务自己的 runs 目录下、写新的
 // 就删旧的。
 //
+// agy 只在 Bot 回合里注入（`agy-confine.ts`：那一轮不读用户的配置，登记写进 navi 给它的那一份）。
+//
 // 其余执行器不注入，退路就是它们自己配置里的登记（注册执行器时 `mcp-registry/` 会补写），
 // navi 不再替它们做任何探测。
 import { createHash } from "node:crypto";
@@ -66,6 +68,10 @@ function fingerprintEnv(env: SpawnEnv): Record<string, string> {
   };
 }
 
+/** 这一回合的 navi 登记（`mcpServers` 里的一条）。 */
+export const naviMcpServer = (env: SpawnEnv, entry: NaviMcpEntry = naviMcpEntry()) =>
+  ({ ...entry, env: { ...entry.env, ...fingerprintEnv(env) } });
+
 /** 这一回合 claude 注入的结果：`args` 拼进命令，`failure` 交给这一回合自己的 init 确认（不进任何全局状态）。 */
 export type ClaudeNaviMcpInjection = { args: string[]; failure: string | null };
 
@@ -88,7 +94,7 @@ export function claudeNaviMcpInjection(
 ): ClaudeNaviMcpInjection {
   const taskId = turnTaskId(env);
   const target = dir ?? (taskId ? join(RUNS_DIR, taskId, INJECTED_MCP_DIR) : join(DATA_DIR, INJECTED_MCP_DIR));
-  const server = { type: "stdio", ...entry, env: { ...entry.env, ...fingerprintEnv(env) } };
+  const server = { type: "stdio", ...naviMcpServer(env, entry) };
   const body = `${JSON.stringify({ mcpServers: { [NAVI_MCP_SERVER_NAME]: server } }, null, 2)}\n`;
   const name = `claude-${createHash("sha256").update(body).digest("hex").slice(0, 12)}.json`;
   const file = join(target, name);
