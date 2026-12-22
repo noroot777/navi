@@ -43,10 +43,10 @@ copyFileSync(join(root, "scripts/start-detached.mjs"), join(runtime, "scripts/st
 
 const build = spawnSync("swiftc", ["-swift-version", "5",
   ...["NaviConfig", "NaviHealth", "RuntimeLog", "DataImport", "DatabaseBackup", "DownloadTransaction", "ServerControl", "ServerStartLock", "ServerLauncher",
-    "WindowChrome", "NaviWebView", "BrowserWindowController", "WebViewBridge", "SystemNotifications", "AppBridge", "ComputerPreviewBridge", "ComputerPreviewStream", "LaunchFlow", "OfflineView", "FirstRunView", "NaviPalette", "HostMcpSetup", "UpdateGate", "RestartImpact",
+    "WindowChrome", "NaviWebView", "HistorySwipe", "BrowserWindowController", "WebViewBridge", "SystemNotifications", "AppBridge", "ComputerPreviewBridge", "ComputerPreviewStream", "LaunchFlow", "OfflineView", "FirstRunView", "NaviPalette", "HostMcpSetup", "UpdateGate", "RestartImpact",
     "LegacyIdentity", "LoginService", "DeepLink", "BundleRuntimeUse", "RuntimeRecovery", "MouseButtons"]
     .map((name) => join(root, `desktop/macos/Sources/${name}.swift`)),
-  ...["main", "WindowChromeProbe", "MouseGestureProbe", "MouseButtonsProbe", "InstanceGuardProbe", "AppBridgeProbe"].map((name) => join(root, `desktop/macos/Tests/${name}.swift`)),
+  ...["main", "WindowChromeProbe", "MouseGestureProbe", "MouseButtonsProbe", "HistorySwipeProbe", "InstanceGuardProbe", "AppBridgeProbe"].map((name) => join(root, `desktop/macos/Tests/${name}.swift`)),
   "-o", binary], { encoding: "utf8" });
 assert.equal(build.status, 0, build.stderr);
 

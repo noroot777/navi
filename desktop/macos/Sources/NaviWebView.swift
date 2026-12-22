@@ -5,6 +5,8 @@ class NaviWebView: WKWebView {
   private var forwardingMouseGesture = false
   /// 交给 WebKit 按下、还没交给它松开的键（按位，同 `pressedMouseButtons`）。
   private var heldInWebKit = 0
+  /// 滚动先问它（HistorySwipe），返回 true 就不再交给 WebKit。
+  var interceptScroll: ((NSEvent) -> Bool)?
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -60,6 +62,10 @@ class NaviWebView: WKWebView {
     case .rightMouseDown, .rightMouseUp: return 2
     default: return 1 << min(max(event.buttonNumber, 2), Int.bitWidth - 2)
     }
+  }
+
+  override func scrollWheel(with event: NSEvent) {
+    if interceptScroll?(event) != true { super.scrollWheel(with: event) }
   }
 
   override func mouseDown(with event: NSEvent) {

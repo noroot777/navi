@@ -1,0 +1,313 @@
+import AppKit
+import WebKit
+
+/// 触摸板双指横扫 = 后退 / 前进。页面一动不动，只从那一侧的边上跟着手滑出一颗箭头，划过了松手才走。
+///
+/// WebKit 自带的那套（allowsBackForwardNavigationGestures）是给上一页拍张照、把当前整页推开，露出底下的照片，
+/// 没有只关动画的开关；Navi 的页面是铺满一屏的外壳，后退常常只换其中一块，整窗跟着平移就很突兀。所以不用它，
+/// 手势在这里认。起止取自 NSEvent 的 phase（页面里的 wheel 事件没有）；横着划的时候页面自己有没有东西要滚，
+/// 只有页面知道，手指一落下就问一次。
+final class HistorySwipe: NSObject, WKScriptMessageHandler {
+  enum Direction { case back, forward }
+
+  /// 横着走出这么远（点）才认它是横扫；先竖着走出这么远就是在滚页面，这一次不再改判。
+  static let recognition: CGFloat = 15
+  /// 走到这么远松手就走。
+  static let commitment: CGFloat = 90
+  /// 没走到、但松手时还在快速往那边划，也算：至少走出这么远、有这么快（点/秒）。
+  static let flick: (distance: CGFloat, speed: CGFloat) = (40, 500)
+  /// 松手时页面还没答上来（正忙）：最多再等这么久，晚了就当没划过。
+  static let patience: TimeInterval = 0.5
+
+  /// 系统设置「触控板 › 更多手势 › 在页面之间轻扫」。测试里固定打开。
+  static var isEnabled: () -> Bool = { NSEvent.isSwipeTrackingFromScrollEventsEnabled }
+
+  private final class Gesture {
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var speed: CGFloat = 0
+    var lastMoved: TimeInterval = 0
+    /// 页面让不让：nil = 还没答。
+    var allowed: Set<Direction>?
+    var direction: Direction?
+    var releasedAt: TimeInterval?
+  }
+
+  let indicator = HistorySwipeIndicator()
+  private weak var webView: WKWebView?
+  private var gesture: Gesture?
+  /// 这一次已经认作横扫：剩下的位移和松手后的惯性都不再交给页面，免得换过去的那一页接着滚。
+  private var claimed = false
+  /// 指针所在的内嵌页面（跨源的预览，外层看不进去）。
+  private var hoveredFrame: WKFrameInfo?
+
+  init(webView: WKWebView) {
+    self.webView = webView
+    super.init()
+    webView.allowsBackForwardNavigationGestures = false
+    webView.configuration.userContentController.add(WeakMessageHandler(self), contentWorld: Self.world, name: "naviHistorySwipe")
+  }
+
+  // MARK: 认手势
+
+  /// 返回 true = 这一下不再交给页面。
+  func handle(_ event: NSEvent) -> Bool {
+    guard event.hasPreciseScrollingDeltas else { return false }
+    if event.phase.contains(.began) {
+      begin(event)
+      move(event)
+      return false
+    }
+    if event.phase.contains(.changed) {
+      move(event)
+      return claimed
+    }
+    if event.phase.contains(.ended) {
+      release(event)
+      return false
+    }
+    if event.phase.contains(.cancelled) {
+      drop()
+      return false
+    }
+    return claimed && !event.momentumPhase.isEmpty
+  }
+
+  private func begin(_ event: NSEvent) {
+    drop()
+    claimed = false
+    guard let webView, Self.isEnabled(), webView.fullscreenState == .notInFullscreen,
+          webView.canGoBack || webView.canGoForward else { return }
+    let started = Gesture()
+    gesture = started
+    askPage(at: webView.convert(event.locationInWindow, from: nil)) { [weak self] allowed in
+      guard let self, self.gesture === started else { return }
+      started.allowed = allowed
+      self.update(started)
+      if let releasedAt = started.releasedAt { self.settle(started, at: releasedAt) }
+    }
+  }
+
+  private func move(_ event: NSEvent) {
+    guard let gesture, gesture.releasedAt == nil else { return }
+    let elapsed = event.timestamp - gesture.lastMoved
+    if gesture.lastMoved > 0, elapsed > 0 {
+      gesture.speed = gesture.speed * 0.4 + event.scrollingDeltaX / elapsed * 0.6
+    }
+    gesture.lastMoved = event.timestamp
+    gesture.x += event.scrollingDeltaX
+    gesture.y += event.scrollingDeltaY
+    update(gesture)
+  }
+
+  private func update(_ gesture: Gesture) {
+    if gesture.direction == nil {
+      if abs(gesture.y) >= Self.recognition, abs(gesture.x) < abs(gesture.y) * 2 { return drop() }
+      guard abs(gesture.x) >= Self.recognition, abs(gesture.x) >= abs(gesture.y) * 2, let allowed = gesture.allowed else { return }
+      let direction: Direction = gesture.x > 0 ? .back : .forward
+      guard allowed.contains(direction), canGo(direction) else { return drop() }
+      gesture.direction = direction
+      claimed = true
+    }
+    guard let direction = gesture.direction else { return }
+    indicator.track(direction, progress: distance(gesture, direction) / Self.commitment, dark: isPageDark)
+  }
+
+  private func release(_ event: NSEvent) {
+    guard let gesture else { return }
+    // 停住了再抬手：最后那点速度不作数。
+    if event.timestamp - gesture.lastMoved > 0.1 { gesture.speed = 0 }
+    let now = ProcessInfo.processInfo.systemUptime
+    gesture.releasedAt = now
+    if gesture.allowed != nil { settle(gesture, at: now) }
+  }
+
+  private func settle(_ gesture: Gesture, at releasedAt: TimeInterval) {
+    guard let direction = gesture.direction, ProcessInfo.processInfo.systemUptime - releasedAt < Self.patience else { return drop() }
+    let distance = distance(gesture, direction)
+    let speed = direction == .back ? gesture.speed : -gesture.speed
+    guard distance >= Self.commitment || (distance >= Self.flick.distance && speed >= Self.flick.speed), canGo(direction) else { return drop() }
+    self.gesture = nil
+    indicator.dismiss(committed: true)
+    if direction == .back { webView?.goBack() } else { webView?.goForward() }
+  }
+
+  private func drop() {
+    gesture = nil
+    indicator.dismiss(committed: false)
+  }
+
+  private func distance(_ gesture: Gesture, _ direction: Direction) -> CGFloat {
+    max(0, direction == .back ? gesture.x : -gesture.x)
+  }
+
+  private func canGo(_ direction: Direction) -> Bool {
+    (direction == .back ? webView?.canGoBack : webView?.canGoForward) ?? false
+  }
+
+  /// 页面的明暗可以和系统外观不同，箭头跟页面走。
+  private var isPageDark: Bool {
+    guard let webView else { return false }
+    guard let color = webView.themeColor?.usingColorSpace(.sRGB) else { return NaviPalette.isDark(webView.effectiveAppearance) }
+    return 0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent < 0.5
+  }
+
+  // MARK: 问页面
+
+  private static let world = WKContentWorld.world(name: "NaviHistorySwipe")
+
+  /// 指针底下，页面肯把哪几个方向让出来。答不上来（脚本出错、页面没了）按都不让算。
+  private func askPage(at point: NSPoint, then reply: @escaping (Set<Direction>) -> Void) {
+    guard let webView else { return }
+    let scale = max(webView.pageZoom * webView.magnification, 0.1)
+    ask(in: nil, ["x": point.x / scale, "y": point.y / scale]) { [weak self] outer in
+      guard outer["frame"] == true else { return reply(Self.directions(outer)) }
+      guard let self, let frame = self.hoveredFrame else { return reply([]) }
+      self.ask(in: frame, ["x": NSNull(), "y": NSNull()]) { inner in
+        // 内嵌页面里再套一层、又没报上来的，看不见就不动。
+        reply(inner["frame"] == true ? [] : Self.directions(outer).intersection(Self.directions(inner)))
+      }
+    }
+  }
+
+  private func ask(in frame: WKFrameInfo?, _ arguments: [String: Any], then reply: @escaping ([String: Bool]) -> Void) {
+    webView?.callAsyncJavaScript(Self.question, arguments: arguments, in: frame, in: Self.world) { result in
+      reply((try? result.get()) as? [String: Bool] ?? [:])
+    }
+  }
+
+  private static func directions(_ answer: [String: Bool]) -> Set<Direction> {
+    var directions: Set<Direction> = []
+    if answer["back"] == true { directions.insert(.back) }
+    if answer["forward"] == true { directions.insert(.forward) }
+    return directions
+  }
+
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    hoveredFrame = message.frameInfo
+  }
+
+  /// 每个内嵌页面里都跑：记着指针在哪，指针进来时报一声（外层问不到跨源的里面，得知道该去问谁）。
+  static var frameScript: WKUserScript {
+    WKUserScript(source: """
+      if (window !== window.top) {
+        const note = (event) => { globalThis.pointer = { x: event.clientX, y: event.clientY }; };
+        addEventListener("mousemove", note, { capture: true, passive: true });
+        addEventListener("mouseover", (event) => { note(event); webkit.messageHandlers.naviHistorySwipe.postMessage(null); }, { capture: true, passive: true });
+      }
+      """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
+  }
+
+  /// 从指针底下那个元素往外走，看有没有谁要用掉横向的滚动：
+  ///  · 还能往那边滚的；
+  ///  · 横向滚得动、又声明了 overscroll-behavior 的 —— 它说了滚到头也不往外传；
+  ///  · 自己处理滚轮的（看图时滚轮是缩放）：看紧跟着的那一下有没有被 preventDefault。
+  private static let question = """
+    const view = window.visualViewport;
+    const zoomed = view && view.scale > 1.01;
+    if (x === null) ({ x, y } = globalThis.pointer ?? { x: -1, y: -1 });
+    else if (zoomed) { x += view.offsetLeft; y += view.offsetTop; }
+    let target = document.elementFromPoint(x, y);
+    if (!target) return {};
+    while (target.shadowRoot?.elementFromPoint(x, y) && target.shadowRoot.elementFromPoint(x, y) !== target) {
+      target = target.shadowRoot.elementFromPoint(x, y);
+    }
+    const frame = target instanceof HTMLIFrameElement;
+    let left = Boolean(zoomed && view.offsetLeft > 1);
+    let right = Boolean(zoomed && view.offsetLeft + view.width < innerWidth - 1);
+    for (let node = target; node; node = node.assignedSlot ?? node.parentElement ?? node.getRootNode().host) {
+      const range = node.scrollWidth - node.clientWidth;
+      if (range < 1 || !node.clientWidth) continue;
+      const style = getComputedStyle(node);
+      const scrolls = ["auto", "scroll"].includes(style.overflowX) || node instanceof HTMLInputElement
+        || (node === document.scrollingElement && style.overflowX === "visible");
+      if (!scrolls) continue;
+      const position = style.direction === "rtl" ? range + node.scrollLeft : node.scrollLeft;
+      if (position > 1 || style.overscrollBehaviorX !== "auto") left = true;
+      if (position < range - 1 || style.overscrollBehaviorX !== "auto") right = true;
+    }
+    const taken = !frame && !(left && right) && await new Promise((resolve) => {
+      addEventListener("wheel", (event) => setTimeout(() => resolve(event.defaultPrevented)), { capture: true, passive: true, once: true });
+      setTimeout(() => resolve(false), 100);
+    });
+    return { back: !left && !taken, forward: !right && !taken, frame };
+    """
+}
+
+/// 贴着边滑出来的那颗圆箭头；划够了变成实心。只画，不接任何事件。
+final class HistorySwipeIndicator: NSView {
+  private static let size: CGFloat = 36
+  private static let inset: CGFloat = 14
+
+  private(set) var direction = HistorySwipe.Direction.back
+  private(set) var armed = false
+  private(set) var isShown = false
+
+  init() {
+    super.init(frame: NSRect(x: 0, y: 0, width: Self.size, height: Self.size))
+    isHidden = true
+    wantsLayer = true
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
+    shadow.shadowBlurRadius = 8
+    shadow.shadowOffset = NSSize(width: 0, height: -2)
+    self.shadow = shadow
+    layer?.masksToBounds = false
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func isAccessibilityElement() -> Bool { false }
+
+  func track(_ direction: HistorySwipe.Direction, progress: CGFloat, dark: Bool) {
+    isShown = true
+    self.direction = direction
+    armed = progress >= 1
+    appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    isHidden = false
+    place(min(progress, 1), animated: false)
+    needsDisplay = true
+  }
+
+  func dismiss(committed: Bool) {
+    guard isShown else { return }
+    isShown = false
+    armed = committed
+    needsDisplay = true
+    // 走了就在原地淡掉，没走就缩回边上。
+    place(committed ? 1 : 0, animated: true)
+  }
+
+  private func place(_ progress: CGFloat, animated: Bool) {
+    guard let host = superview else { return }
+    let travel = (Self.size + Self.inset) * progress - Self.size
+    let origin = NSPoint(x: direction == .back ? travel : host.bounds.width - Self.size - travel,
+                         y: ((host.bounds.height - Self.size) / 2).rounded())
+    // 时长 0 也走动画通道：上一次收回还没放完时，直接设值会被它接着改。
+    NSAnimationContext.runAnimationGroup({ context in
+      context.duration = animated ? 0.2 : 0
+      animator().setFrameOrigin(origin)
+      animator().alphaValue = animated ? 0 : min(1, progress * 2)
+    }, completionHandler: { [weak self] in
+      guard let self, !self.isShown else { return }
+      self.isHidden = true
+    })
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+    (armed ? NaviPalette.ink : NaviPalette.panel).setFill()
+    circle.fill()
+    if !armed {
+      NaviPalette.line.setStroke()
+      circle.stroke()
+    }
+    let style = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+      .applying(.init(paletteColors: [armed ? NaviPalette.panel : NaviPalette.ink]))
+    guard let arrow = NSImage(systemSymbolName: direction == .back ? "arrow.left" : "arrow.right", accessibilityDescription: nil)?
+      .withSymbolConfiguration(style) else { return }
+    arrow.draw(in: NSRect(x: (bounds.width - arrow.size.width) / 2, y: (bounds.height - arrow.size.height) / 2,
+                          width: arrow.size.width, height: arrow.size.height))
+  }
+}
