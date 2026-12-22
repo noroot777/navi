@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join, extname, normalize, sep } from "node:path";
 import type { Context, Hono } from "hono";
 import { stampHumanActionToken } from "./auth/human-action-token.js";
+import { pageWebHash, stampWebHash } from "./web-build.js";
 import { CODE_DIR } from "./paths.js";
 
 // 路径按代码目录解析，跟 cwd 无关。
@@ -109,7 +110,10 @@ async function serveSpa(c: Context, dist: string, rel: string) {
     //
     // 带凭据的文档一律 no-cache(cacheHeader 对 .html 已经是),否则浏览器会把一份用过的
     // 凭据一直端出来,开关就按不动了。
-    const stamped = stampHumanActionToken(body.toString("utf8"));
+    //
+    // 同一时机盖上这份页面是哪份产物（web-build.ts）：前端代码里不编指纹，页面靠它和接口响应头比，
+    // 对不上就提示刷新。认的是这份文档的字节，不是此刻磁盘上的身份（构建到一半时两者不是一代）。
+    const stamped = stampWebHash(stampHumanActionToken(body.toString("utf8")), pageWebHash(body));
     return c.body(stamped, 200, { "content-type": MIME[".html"]!, "cache-control": "no-cache" });
   }
   return c.body(body, 200, {

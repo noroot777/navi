@@ -6,6 +6,6 @@
     "noEmit": false
   },
   "include": ["src"],
-  // 只给 node 进程用（server、mcp 的入口），由它们的编译带着 node 类型检查；前端不引用它。
-  "exclude": ["src/code-lock.ts", "src/turn-fingerprint.ts"]
+  // 只给 node 进程用（server、mcp 的入口、web 的构建插件），由它们的编译带着 node 类型检查；前端页面不引用它。
+  "exclude": ["src/code-lock.ts", "src/turn-fingerprint.ts", "src/web-build.ts"]
 }

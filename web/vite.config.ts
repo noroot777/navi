@@ -7,6 +7,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { retainPreviousAssets } from "./vite/asset-retention.ts";
 import { brandHead } from "./vite/brand-head.ts";
+import { buildManifestPlugin } from "./vite/build-manifest.ts";
 import { naviBackendUrl, pageTokenPlugin } from "./vite/page-token.ts";
 
 const require = createRequire(import.meta.url);
@@ -15,7 +16,8 @@ const interPackageRoot = dirname(require.resolve("@fontsource-variable/inter/pac
 
 export default defineConfig({
   // 真人动作凭据:dev / preview 交出的文档上也得有(理由见 vite/page-token.ts)。
-  plugins: [react(), tailwindcss(), brandHead(), pageTokenPlugin(), retainPreviousAssets()],
+  // 构建产物的身份（版本、指纹）在 dist 外面另算一份（vite/build-manifest.ts）。
+  plugins: [react(), tailwindcss(), brandHead(), pageTokenPlugin(), retainPreviousAssets(), buildManifestPlugin()],
   resolve: {
     alias: [{ find: /^@xterm\/xterm$/, replacement: require.resolve("@xterm/xterm/lib/xterm.js") }],
   },

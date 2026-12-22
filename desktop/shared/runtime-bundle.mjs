@@ -18,7 +18,8 @@ const PRODUCT_COPIES = [
   "shared/package.json", "shared/src",
   "server/package.json", "server/dist",
   "mcp/package.json", "mcp/dist",
-  "web/dist",
+  // 前端产物的身份（版本、指纹）由构建写在 web/dist 外面，服务端靠它报 health、给页面盖指纹（docs/hub.md 5.1）。
+  "web/dist", "web/build-manifest.json",
   "scripts/start-detached.mjs",
 ];
 
@@ -74,7 +75,7 @@ export function buildProducts({ skip }) {
     say("▶ npm run build");
     run("npm", ["run", "build"], { cwd: REPO, shell: process.platform === "win32" });
   }
-  for (const built of ["server/dist/index.js", "mcp/dist/index.js", "web/dist/index.html", "shared/src/index.ts"]) {
+  for (const built of ["server/dist/index.js", "mcp/dist/index.js", "web/dist/index.html", "web/build-manifest.json", "shared/src/index.ts"]) {
     if (!existsSync(join(REPO, built))) die(`${built} 不存在：先在仓库根跑一次 npm run build`);
   }
 }
