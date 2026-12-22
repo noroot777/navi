@@ -11,7 +11,6 @@ const esbuild = require("esbuild");
 const mocks = {
   "react-native": `import React from "react";
     export const View = ({children}) => <div>{children}</div>;
-    export const ActivityIndicator = () => null;
     export const Text = ({children}) => <span>{children}</span>;
     export const ScrollView = View;
     export const KeyboardAvoidingView = View;
@@ -66,6 +65,7 @@ const mocks = {
     export const Pill = ({label,active,onPress}) => <button aria-pressed={active} onClick={onPress}>{label}</button>;
     export const Button = ({label,onPress,disabled}) => <button disabled={disabled} onClick={onPress}>{label}</button>;
     export const Input = ({value,onChangeText,placeholder}) => <textarea placeholder={placeholder} value={value} onChange={(event) => onChangeText(event.target.value)}/>;`,
+  "@/components/MachineWait": `export const MachineWait = () => null;`,
   "@/components/ScheduleFields": `export const ScheduleFields = () => null;`,
   "@/components/TeamTaskOptions": `export const TeamTaskOptions = () => null;`,
   "@/components/ExecutionConfig": `export const ExecutionConfig = () => null;`,

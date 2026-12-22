@@ -13,7 +13,7 @@ import type { MachineState } from "./machineSession";
 /** 换连接时清掉的那些；经 Hub 换到另一台电脑时，机器那几样和那台自己的列表由 machineSession 带着新值进来。 */
 const CLEARED = {
   online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [],
-  machine: null, machines: null, choosing: undefined, singleOnly: false,
+  machine: null, machines: null, choosing: undefined, machinesProblem: null,
 };
 
 interface State extends MachineState {

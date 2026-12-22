@@ -22,6 +22,7 @@ import { groupLabel } from "@/lib/util";
 import { Pill } from "@/components/ui";
 import { HubOfflineBanner } from "@/components/HubOfflineBanner";
 import { MachineGate } from "@/components/MachineGate";
+import { MachineWait } from "@/components/MachineWait";
 import { SideDrawer } from "@/components/SideDrawer";
 import { TaskListRow } from "@/components/TaskListRow";
 import { PreviewMoreRow, SectionHeader } from "@/components/TaskSectionHeader";
@@ -72,8 +73,10 @@ export default function TaskListScreen() {
 function CurrentMachineTasks() {
   const choosing = useStore((s) => s.choosing !== undefined);
   const generation = useStore((s) => s.generation);
+  const known = useStore(() => currentMachine.known());
+  if (choosing) return <MachineGate />;
   // 按连接换一份：展开过哪几节、刚点开过哪条，都是上一台的。
-  return choosing ? <MachineGate /> : <TaskList key={generation} />;
+  return known ? <TaskList key={generation} /> : <MachineWait />;
 }
 
 function TaskList() {

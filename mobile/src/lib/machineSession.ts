@@ -4,12 +4,13 @@
 //   · 换到另一台 = 换了连接：开新的一代（freshness.ts），旧那台还在途的请求回来一律作废，列表各留各的。
 //   · 正在用的那台解绑了：同样开新的一代，然后停下来等人选。选定之前请求一条都不发。
 //   · 旧版本存下的连接没有编号：第一轮拉取先问列表，名下一台就用它，好几台才让人选，不用重新登录。
-//   · 还不会分台数的旧 Hub 没有这个列表：照旧不带编号，名下本来就只能绑一台。
+//   · 每一刻都知道连着的是哪台（编号来自那台电脑自己的指纹，旧 Hub 也问得出来，hubMachineList.ts）。问不到就
+//     停在问不到，不拿「名下只有一台」当成「就是刚才那台」。
 //
 // 状态放在哪、存在哪由外面接进来（currentMachine.ts），scripts/test-hub-machines.mjs 直接跑这里。
 import type { HubMachineView } from "@navi/shared/hub";
-import { HubMachineError, HubOfflineError, type HubMachineProblem } from "./connection.ts";
-import { claim, issueTicket, nextEpoch } from "./freshness.ts";
+import { HubMachineError, type HubMachineProblem } from "./connection.ts";
+import { claim, issueTicket, nextEpoch, StaleConnectionError } from "./freshness.ts";
 import { machineLabel, nextMachineStep, type MachineRef } from "./machines.ts";
 import { ApiError } from "./request.ts";
 
@@ -20,8 +21,8 @@ export interface MachineState {
   machines: HubMachineView[] | null;
   /** 正等人选：值是刚解绑的那台的名字（没有上一台是 null）。不在等是 undefined。 */
   choosing: string | null | undefined;
-  /** 这台 Hub 不会分台数，请求不带编号。 */
-  singleOnly: boolean;
+  /** 还没定下是哪台、名单又没问到：给人看的原因。 */
+  machinesProblem: string | null;
 }
 
 export interface MachineSessionDeps<Lists> {
@@ -34,22 +35,18 @@ export interface MachineSessionDeps<Lists> {
   reset: (next: Partial<MachineState>, lists?: Lists) => void;
   remembered: () => MachineRef | null;
   remember: (machine: MachineRef) => void;
-  /** 一直没带编号连着的，其实就是这一台：记在「没编号」名下的东西归它。 */
-  identified: (machine: MachineRef) => void;
 }
 
-/** 旧 Hub 对这个地址的答复：没有、不让，或者转给了本机而本机不在线（新 Hub 的列表从不回这个）。 */
-const listMissing = (error: unknown): boolean =>
-  error instanceof HubOfflineError || (error instanceof ApiError && [403, 404, 405, 501].includes(error.status));
+function problemText(error: unknown): string {
+  if (error instanceof ApiError && error.status === 401) return "这把 key 不能用了（可能已被重置或停用），到设置里换一把";
+  return `连不上 Hub：${error instanceof Error ? error.message : String(error)}`;
+}
 
 export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
   // 离开一台时把它的列表留下，切回来先画出来，等下一轮拉取换新。只在内存里，换了 Hub 或 key 就扔。
   const kept = new Map<string, Lists>();
 
-  const settled = () => {
-    const { machine, singleOnly } = deps.get();
-    return machine !== null || singleOnly;
-  };
+  const settled = () => deps.get().machine !== null;
 
   /** 停下来等人选。上一台的东西当场清掉。 */
   const stop = (gone: string | null, machines: HubMachineView[] | null) => {
@@ -59,45 +56,32 @@ export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
       nextEpoch();
       deps.reset({ choosing: gone, machines });
     } else {
-      deps.set({ choosing: gone, machines });
+      deps.set({ choosing: gone, machines, machinesProblem: null });
     }
   };
 
   const sync = async (fetchList: () => Promise<HubMachineView[]>): Promise<void> => {
     const ticket = issueTicket();
-    let machines: HubMachineView[] | null;
-    try {
-      const got: unknown = await fetchList();
-      machines = Array.isArray(got) ? got as HubMachineView[] : null;
-    } catch (error) {
-      if (!listMissing(error)) throw error;
-      machines = null;
-    }
+    const machines = await fetchList();
     if (!claim("machines", ticket)) return;
-    const { machine: current, choosing, singleOnly } = deps.get();
-    if (!machines) {
-      if (!current) deps.set({ singleOnly: true, choosing: undefined });
-      return;
-    }
+    const { machine: current, choosing } = deps.get();
     const step = nextMachineStep({ machines, current, choosing, remembered: deps.remembered() });
     if (step.kind === "choose") {
       stop(step.gone, machines);
       return;
     }
-    // 头一次定下来不开新的一代：在这之前一条请求都没发过（不带编号的旧 Hub 除外，那时发去的也是这同一台）。
+    // 头一次定下来不开新的一代：在这之前一条请求都没发过，页面也没挂。
     const same = current && current.id === step.machine.id && current.name === step.machine.name;
-    deps.set({ machines, singleOnly: false, choosing: undefined, ...(same ? {} : { machine: step.machine }) });
+    deps.set({ machines, machinesProblem: null, choosing: undefined, ...(same ? {} : { machine: step.machine }) });
     if (!same) deps.remember(step.machine);
-    if (singleOnly && !current) deps.identified(step.machine);
   };
 
   return {
     /** 这一条请求带哪个编号。该选还没选就抛错：不带编号发出去，可能落到另一台上。 */
     requestId(): string | null {
       if (!deps.viaHub()) return null;
-      const { machine, singleOnly } = deps.get();
+      const { machine } = deps.get();
       if (machine) return machine.id;
-      if (singleOnly) return null;
       throw new HubMachineError("unspecified");
     },
 
@@ -145,7 +129,12 @@ export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
         await Promise.all([pull(), sync(fetchList).catch(() => {})]);
         return;
       }
-      await sync(fetchList);
+      try {
+        await sync(fetchList);
+      } catch (error) {
+        if (!settled() && !(error instanceof StaleConnectionError)) deps.set({ machinesProblem: problemText(error) });
+        throw error;
+      }
       if (settled()) await pull();
     },
   };

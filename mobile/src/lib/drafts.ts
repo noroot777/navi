@@ -10,8 +10,6 @@ interface Draft { value: unknown; version: number }
 
 const drafts = new Map<string, Draft>();
 const listeners = new Set<() => void>();
-/** 归属后来才说清的：旧的名下 → 现在的名下。 */
-const moved = new Map<string, string>();
 let version = 0;
 
 /** 写给哪一台：连的地址，经 Hub 时再加上是哪一台电脑。 */
@@ -19,44 +17,26 @@ export const draftScope = (baseURL: string | null, machineId: string | null): st
 
 export const draftKey = (scope: string, kind: string, id: string): string => [scope, kind, id].join("\n");
 
-const resolve = (key: string): string => {
-  const cut = key.indexOf("\n");
-  const to = moved.get(key.slice(0, cut));
-  return to === undefined ? key : to + key.slice(cut);
-};
-
 const changed = () => { for (const listener of [...listeners]) listener(); };
 
-export const readDraft = <T,>(key: string): T | undefined => drafts.get(resolve(key))?.value as T | undefined;
+export const readDraft = <T,>(key: string): T | undefined => drafts.get(key)?.value as T | undefined;
 
 /** `undefined` 和空串 = 没有草稿。 */
 export function writeDraft(key: string, value: unknown): void {
   version += 1;
-  if (value === undefined || value === "") drafts.delete(resolve(key));
-  else drafts.set(resolve(key), { value, version });
+  if (value === undefined || value === "") drafts.delete(key);
+  else drafts.set(key, { value, version });
   changed();
 }
 
 /** 发出之前拿一个；发成了再调它，只扔发出去的那一版，之后又改过的留着。 */
 export function holdDraft(key: string): () => void {
-  const sent = drafts.get(resolve(key))?.version;
+  const sent = drafts.get(key)?.version;
   return () => {
-    if (sent === undefined || drafts.get(resolve(key))?.version !== sent) return;
-    drafts.delete(resolve(key));
+    if (sent === undefined || drafts.get(key)?.version !== sent) return;
+    drafts.delete(key);
     changed();
   };
-}
-
-/** `from` 名下的其实就是 `to` 这一台：写过的挪过去，还开着的页面接着写也落到那边。 */
-export function moveDrafts(from: string, to: string): void {
-  if (from === to) return;
-  for (const [key, draft] of [...drafts]) {
-    if (!key.startsWith(`${from}\n`)) continue;
-    drafts.delete(key);
-    drafts.set(to + key.slice(from.length), draft);
-  }
-  moved.set(from, to);
-  changed();
 }
 
 export function subscribeDrafts(listener: () => void): () => void {
