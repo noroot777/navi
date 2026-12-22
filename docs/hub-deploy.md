@@ -179,9 +179,11 @@ sudo systemctl start navi
 sudo -u navi /opt/navi/bin/navi hub reset-admin          # 给管理员发新的领取链接
 sudo -u navi /opt/navi/bin/navi hub invite <名字>         # 给某人发新的邀请链接（旧密钥作废）
 sudo -u navi /opt/navi/bin/navi hub users                # 账号与状态
-sudo -u navi /opt/navi/bin/navi hub bindings             # 账号 ↔ 本机 ↔ 上次在线
-sudo -u navi /opt/navi/bin/navi hub unbind <账号|指纹>    # 解除绑定，在线的隧道当场断开
+sudo -u navi /opt/navi/bin/navi hub bindings             # 账号 ↔ 本机（编号、机器名、上次在线、指纹）
+sudo -u navi /opt/navi/bin/navi hub unbind <账号|机器编号|指纹>  # 解除一台本机的绑定，在线的隧道当场断开
 ```
+
+一个账号可以绑几台本机。`unbind` 写账号名而他名下不止一台时，会列出每一台的编号，让你照着再执行一次。
 
 ## 10. 第二期开预览时要加的东西
 

@@ -1,25 +1,28 @@
 // `/api/*` 的转发（docs/hub-routes.md 第 2 节）：Hub 自己处理账号、登录和 `/api/hub/*`，其余整段转给**当前
-// 登录用户自己的本机**。
+// 登录用户名下、请求指明的那一台本机**。名下只有一台时不用指明；有好几台而没指明、或者指明的那台不在名下，
+// 回 409 + `hubMachine`，读写都不转（machine-pick.ts）。接口从不替人挑一台。
 //
 // 转发的判据是「这个账号绑没绑本机、隧道此刻在不在」，不是「这台实例是不是 Hub」（2.3：只保留这一个接口，
 // 真要做混用时代码路径不用重写）。本机不在线回 503 + `hubOffline`，页面顶上据此说一句、连回来后自己消失。
 import type { Context, Hono } from "hono";
-import type { HubOfflineBody } from "@navi/shared/hub";
-import { bindingOfUser } from "./bindings.js";
+import { readHubMachine, type HubOfflineBody } from "@navi/shared/hub";
 import { forwardToTunnel } from "./forward.js";
+import { machineError, machineName, pickMachine } from "./machine-pick.js";
 import { routeOfApi } from "./route-split.js";
 import { signedIn } from "./routes.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 
 async function forwardForUser(c: Context, registry: TunnelRegistry, userId: string): Promise<Response> {
-  const entry = await registry.online(userId);
+  const pick = await pickMachine(userId, readHubMachine(new URL(c.req.url).search));
+  if (pick.kind === "unspecified" || pick.kind === "unknown") return c.json(machineError(pick.kind), 409);
+  const binding = pick.kind === "ok" ? pick.binding : null;
+  const entry = binding && await registry.online(userId, binding.fingerprint);
   if (entry) return forwardToTunnel(entry, c.req.raw);
-  const binding = await bindingOfUser(userId);
   const lastSeen = binding?.lastSeenAt ? { at: binding.lastSeenAt, version: binding.lastVersion } : null;
   const body: HubOfflineBody = {
     error: !binding
       ? "你的账号还没绑定本机：在 Hub 的「我的账号 → 绑定本机」拿一个绑定码，填进自己电脑上 Navi 的「设置 → Hub」"
-      : `你的 Navi 不在线${lastSeen ? `，上次在线是 ${lastSeen.at}${lastSeen.version ? `（版本 ${lastSeen.version}）` : ""}` : ""}。在自己电脑上打开 Navi，它会自动连回来`,
+      : `${pick.machines.length > 1 ? `「${machineName(binding)}」上的 Navi` : "你的 Navi"} 不在线${lastSeen ? `，上次在线是 ${lastSeen.at}${lastSeen.version ? `（版本 ${lastSeen.version}）` : ""}` : ""}。在${pick.machines.length > 1 ? "那台" : "自己"}电脑上打开 Navi，它会自动连回来`,
     hubOffline: true,
     bound: !!binding,
     lastSeen,
@@ -28,7 +31,7 @@ async function forwardForUser(c: Context, registry: TunnelRegistry, userId: stri
 }
 
 /**
- * 挂在账号路由**之前**：`/api/health` 两种装配都有一份，经 Hub 登录了的人问的是他本机的健康（页面断线重连后
+ * 挂在账号路由**之前**：`/api/health` 两种装配都有一份，经 Hub 登录了的人问的是他那台本机的健康（页面断线重连后
  * 拿它比指纹，5.1），没登录的人和探针问的才是 Hub 自己这份。Hub 自己的健康检查另有 `/api/hub/health`。
  */
 export function mountForwardedHealth(api: Hono, registry: TunnelRegistry): void {

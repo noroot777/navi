@@ -1,4 +1,5 @@
 import type { Task } from "@navi/shared";
+import { apiPath } from "../lib/apiClient.ts";
 import { instanceUploadName } from "../lib/resourceRoots.ts";
 
 export function formatInstant(value?: string | null): string {
@@ -127,7 +128,7 @@ export function attachmentView(path: string): { name: string; url: string | null
   const normalized = path.trim().replaceAll("\\", "/");
   const name = normalized.split("/").filter(Boolean).pop() ?? normalized;
   const uploaded = instanceUploadName(normalized) ?? LEGACY_UPLOAD.exec(normalized)?.[1] ?? null;
-  const url = uploaded ? `/api/uploads/${encodeURIComponent(uploaded)}` : null;
+  const url = uploaded ? apiPath(`/uploads/${encodeURIComponent(uploaded)}`) : null;
   const displayName = name.replace(/^[A-Za-z0-9_-]{12}-/, "") || name;
   return { name: displayName, url, image: !!url && isImagePath(uploaded ?? "") };
 }

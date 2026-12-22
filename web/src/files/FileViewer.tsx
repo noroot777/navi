@@ -13,6 +13,7 @@ import {
 import { ImageZoomControls } from "../components/ImageZoomControls.tsx";
 import { useImageZoom } from "../components/useImageZoom.ts";
 import { api, type FileContent } from "../lib/api.ts";
+import { apiUrl } from "../lib/hubMachine.ts";
 import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
 import { formatSize, isImageName } from "./fileModel.ts";
@@ -65,7 +66,7 @@ function PageBody({ url, path }: { url: string; path: string }) {
   return (
     <iframe
       className="file-viewer__page"
-      src={url}
+      src={apiUrl(url)}
       sandbox="allow-scripts allow-forms allow-popups allow-modals"
       aria-label={`${path} 页面预览`}
     />

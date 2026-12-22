@@ -8,6 +8,7 @@ import { join, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REAL_AGENT_SCRIPTS, realAgentSwitchViolations, testCleanupViolations } from "./test-process-conventions.mjs";
 import { brandTextHits } from "./check-brand-text.mjs";
+import { bareUrlHits } from "./hub-machine-urls.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(ROOT, "web/src");
@@ -84,7 +85,9 @@ function listShellFiles() {
   }
 }
 
-const files = walk(SRC);const dialogHits = [];
+const files = walk(SRC);
+const dialogHits = [];
+const bareUrls = [];
 let nativeTitle = 0;
 const titleHits = [];
 
@@ -102,6 +105,11 @@ for (const file of files) {
       if (EXEMPT.test(lines[line - 1])) continue;
       dialogHits.push(`${relative(ROOT, file)}:${line}  ${lines[line - 1].trim()}`);
     }
+  }
+
+  // 站内地址要说得清是哪一台电脑的，判据见 hub-machine-urls.mjs。
+  if (!/\.test\.tsx?$/.test(file)) {
+    for (const { line, text } of bareUrlHits(src, raw)) bareUrls.push(`${relative(ROOT, file)}:${line}  ${text}`);
   }
 
   // 规则二：原生 title 属性（用可见文本或应用内提示代替）。只数小写开头的 HTML 标签上的，
@@ -235,6 +243,14 @@ if (nativeTitle > NATIVE_TITLE_BASELINE) {
   console.error("   任务列表这类每秒重渲染的界面会不断打断原生 tooltip 的悬停计时器，气泡永远弹不出来。\n");
 } else if (nativeTitle < NATIVE_TITLE_BASELINE) {
   console.log(`[conventions] 原生 title 已降到 ${nativeTitle} 处（基线 ${NATIVE_TITLE_BASELINE}），把 scripts/check-conventions.mjs 里的基线调下来锁住成果。`);
+}
+
+if (bareUrls.length) {
+  failed = true;
+  console.error(`\n✗ 站内地址没带「哪一台电脑」（${bareUrls.length} 处）：`);
+  for (const h of bareUrls) console.error("   " + h);
+  console.error("   经 Hub 打开、账号绑了几台电脑时，这些请求和链接会被拒掉。接口用 apiPath() / apiUrl()，");
+  console.error("   页面用 pageUrl() / pushPage() / replacePage()，见 web/src/lib/hubMachine.ts。\n");
 }
 
 const brandHits = brandTextHits(ROOT);

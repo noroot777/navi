@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
+import { openMachine } from "../lib/hubMachine.ts";
 import { hubPresence, subscribeHubPresence } from "./hubPresence.ts";
 import { hubOfflineLine, hubVersionGap } from "./hubVersion.ts";
 import "./hub.css";
@@ -9,7 +10,7 @@ const GAP_TEXT = {
 } as const;
 
 /**
- * 经 Hub 打开时页顶那一句（docs/hub.md 第 8 节、5.4）：本机不在线 > 两边版本差太多，同一时刻只说一句。
+ * 经 Hub 打开时页顶那一句（docs/hub.md 第 8 节、5.4、6.7）：本机不在线、网址指不到哪一台 > 两边版本差太多，同一时刻只说一句。
  * 不在线那句连回来就自己消失；版本那句能关，关到这对版本变了为止（同一个页面里）。
  */
 export function HubNotice() {
@@ -22,6 +23,7 @@ export function HubNotice() {
       <div className="hub-notice" role="status">
         {offline}
         {!presence.bound && <button type="button" onClick={() => window.location.reload()}>刷新</button>}
+        {presence.bound && presence.pick !== "ok" && <button type="button" onClick={() => openMachine(null)}>换一台打开</button>}
       </div>
     );
   }

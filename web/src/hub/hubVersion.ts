@@ -1,5 +1,5 @@
 // 经 Hub 打开时页顶那几句话的判据（docs/hub.md 第 8 节、5.4）。纯函数，回归 test:hub-view 钉住。
-import type { HubOfflineBody, HubPresence } from "@navi/shared/hub";
+import type { HubMachineErrorBody, HubOfflineBody, HubPresence } from "@navi/shared/hub";
 
 /** Hub 支持的本机版本区间往前数几个版本（5.4，用户拍板）。 */
 export const HUB_SUPPORTED_BEHIND = 10;
@@ -42,10 +42,12 @@ export function shortWhen(iso: string | null | undefined): string | null {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-/** 本机不在线时页顶那一句（和 Hub 的离线页同一句话，第 8 节）。在线是 null。 */
-export function hubOfflineLine(presence: Pick<HubPresence, "bound" | "online" | "lastSeen" | "version"> | null): string | null {
+/** 用不到这台本机时页顶那一句：不在线（和 Hub 的离线页同一句话，第 8 节），或者网址指不到名下的哪一台（6.7）。在线是 null。 */
+export function hubOfflineLine(presence: Pick<HubPresence, "bound" | "pick" | "online" | "lastSeen" | "version"> | null): string | null {
   if (!presence || presence.online) return null;
   if (!presence.bound) return "这个账号已经不绑本机了";
+  if (presence.pick === "unknown") return "这台电脑已经不在你的账号名下";
+  if (presence.pick !== "ok") return "你绑了几台电脑，这个网址没说是哪一台";
   const when = shortWhen(presence.lastSeen);
   const last = when ? `，上次在线是 ${when}${presence.version ? `（版本 ${presence.version}）` : ""}` : "";
   return `你的 Navi 不在线${last}。在自己电脑上打开 Navi，它会自动连回来`;
@@ -60,4 +62,10 @@ export function presenceAfterOffline(current: HubPresence | null, body: Partial<
   const bound = typeof body.bound === "boolean" ? body.bound : current.bound;
   if (!current.online && current.bound === bound) return null;
   return { ...current, online: false, bound, lastSeen: body.lastSeen?.at ?? current.lastSeen, version: body.lastSeen?.version ?? current.version };
+}
+
+/** Hub 回的 409 `hubMachine`（挑不出是哪一台，6.7）合进手里那份；回 null 的意思同上。 */
+export function presenceAfterMachineError(current: HubPresence | null, body: Partial<HubMachineErrorBody> | null): HubPresence | null {
+  if (!body?.hubMachine || !current || current.pick === body.hubMachine) return null;
+  return { ...current, bound: true, pick: body.hubMachine, machine: null, online: false };
 }

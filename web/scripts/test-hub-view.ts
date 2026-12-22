@@ -1,5 +1,7 @@
 // 经 Hub 打开时前端的几样判断（docs/hub.md 3.2、5.4、5.5、第 8 节）：
 //   · 页顶那一句：本机不在线怎么说（上次在线、版本）、账号不绑本机了；Hub 回的 503 怎么合进手里那份；
+//   · 网址指不到名下的哪一台（6.7）：没说是哪台、说的那台不在名下各一句，Hub 回的 409 怎么合进来；
+//   · 「绑定本机」卡：解绑只对页面指明的那台，说不清是哪一台时只列出来挑、没有解绑；
 //   · 版本差：本机比 Hub 新要提示；比「Hub 往前数 10 个版本」还旧，只在数得出确实超过时才提示，dev 版不比；
 //   · 本机给的地址当不可信输入：window.open / 终端链接只开 http(s)；正文图片只放同源、https、data:image、blob，
 //     经 Hub 时 http 不放；
@@ -11,10 +13,13 @@
 //
 // 跑法：npm -w web run test:hub-view
 import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { AuthState } from "@navi/shared";
-import type { HubConnectionView, HubPresence } from "@navi/shared/hub";
+import type { HubBindingView, HubConnectionView, HubPresence } from "@navi/shared/hub";
 import { isViaHub } from "../src/auth/authContext.ts";
-import { hubOfflineLine, hubVersionGap, presenceAfterOffline, shortWhen } from "../src/hub/hubVersion.ts";
+import { HubBoundMachines, selectedBinding } from "../src/hub/HubBoundMachines.tsx";
+import { hubOfflineLine, hubVersionGap, presenceAfterMachineError, presenceAfterOffline, shortWhen } from "../src/hub/hubVersion.ts";
 import { coalescedReader } from "../src/lib/coalescedReader.ts";
 import { httpUrlOnly, imageSrcAllowed } from "../src/lib/safeUrl.ts";
 import { spanLabel, tunnelSummary } from "../src/settings/hubConnectionText.ts";
@@ -33,7 +38,7 @@ assert.equal(hubVersionGap(null, "0.4.0"), null);
 
 // ── 页顶那一句（第 8 节）──────────────────────────────────────────────────────
 const presence = (patch: Partial<HubPresence> = {}): HubPresence => ({
-  bound: true, online: true, version: "0.4.0", webHash: "a".repeat(64), lastSeen: null, transport: "upgrade",
+  bound: true, pick: "ok", machine: { id: "aaaa1111", name: "公司的 Mac" }, online: true, version: "0.4.0", webHash: "a".repeat(64), lastSeen: null, transport: "upgrade",
   since: null, webOnHub: true, hubVersion: "0.4.0", ...patch,
 });
 assert.equal(hubOfflineLine(presence()), null, "在线不说");
@@ -42,6 +47,8 @@ const seen = "2026-12-21T08:07:00.000Z";
 assert.equal(hubOfflineLine(presence({ online: false, lastSeen: seen })), `你的 Navi 不在线，上次在线是 ${shortWhen(seen)}（版本 0.4.0）。在自己电脑上打开 Navi，它会自动连回来`);
 assert.equal(hubOfflineLine(presence({ online: false, lastSeen: null })), "你的 Navi 不在线。在自己电脑上打开 Navi，它会自动连回来");
 assert.equal(hubOfflineLine(presence({ online: false, bound: false })), "这个账号已经不绑本机了");
+assert.equal(hubOfflineLine(presence({ online: false, pick: "unknown", machine: null })), "这台电脑已经不在你的账号名下");
+assert.equal(hubOfflineLine(presence({ online: false, pick: "unspecified", machine: null })), "你绑了几台电脑，这个网址没说是哪一台");
 assert.match(shortWhen(seen) ?? "", /^\d\d-\d\d \d\d:\d\d$/);
 assert.equal(shortWhen("not a date"), null);
 
@@ -52,6 +59,13 @@ assert.equal(presenceAfterOffline(dropped, { hubOffline: true, bound: true, last
 assert.equal(presenceAfterOffline(dropped, { hubOffline: true, bound: false, lastSeen: null })?.bound, false, "不在线时被解绑了，要改");
 assert.equal(presenceAfterOffline(presence(), { error: "服务冻着" } as never), null, "不是 Hub 的离线答复");
 assert.equal(presenceAfterOffline(null, { hubOffline: true, bound: true, lastSeen: null }), null, "不是经 Hub 打开的");
+
+// Hub 回的 409（挑不出是哪一台）：页面开着时那台被解绑就是这样。
+const gone = presenceAfterMachineError(presence(), { error: "x", hubMachine: "unknown" });
+assert.deepEqual([gone?.bound, gone?.pick, gone?.machine, gone?.online], [true, "unknown", null, false]);
+assert.equal(presenceAfterMachineError(gone, { error: "x", hubMachine: "unknown" }), null, "已经是这样了");
+assert.equal(presenceAfterMachineError(presence(), { error: "任务正在跑" }), null, "本机自己回的 409");
+assert.equal(presenceAfterMachineError(null, { error: "x", hubMachine: "unknown" }), null);
 
 // ── 本机给的地址（3.2）──────────────────────────────────────────────────────────
 const base = "https://hub.example.com/?task=1";
@@ -108,6 +122,25 @@ assert.equal(summary.detail[0], "经 WebSocket · 已连 2 天");
 assert.equal(spanLabel("2026-12-22T09:59:50Z", now), "不到 1 分钟");
 assert.equal(spanLabel("2026-12-22T07:00:00Z", now), "3 小时");
 assert.equal(spanLabel(null, now), null);
+
+// ── 「绑定本机」卡上绑着的电脑（6.7）──────────────────────────────────────────────
+const bound = (fingerprint: string, machineName: string): HubBindingView => ({
+  userId: "u1", userName: "张三", fingerprint, shortFingerprint: fingerprint.slice(0, 4).toUpperCase(), machineName, boundAt: "2026-12-20T00:00:00Z", lastSeenAt: null, lastVersion: null,
+});
+const two = [bound("aaaa1111ffff", "公司 Mac"), bound("bbbb2222ffff", "家里 PC")];
+const boundRows = (bindings: HubBindingView[], machine: string | null) =>
+  renderToStaticMarkup(createElement(HubBoundMachines, { bindings, machine, online: false, busy: false, onUnbind: () => {} }));
+assert.equal(selectedBinding(two, "bbbb2222"), two[1]);
+const onHouse = boundRows(two, "bbbb2222");
+assert.ok(onHouse.includes("家里 PC") && !onHouse.includes("公司 Mac") && onHouse.includes("解绑"), onHouse);
+for (const machine of [null, "", "cccc3333"]) {
+  assert.equal(selectedBinding(two, machine), null, "不拿头一台顶上");
+  const choose = boundRows(two, machine);
+  assert.ok(!choose.includes("解绑"), choose);
+  assert.ok(choose.includes('href="/hub?machine=aaaa1111"') && choose.includes('href="/hub?machine=bbbb2222"'), choose);
+}
+assert.ok(!boundRows([two[0]!], "bbbb2222").includes("解绑"), "指明的那台刚解掉：剩下的那台不顶上来");
+assert.equal(boundRows([], null), "");
 
 // ── 身份判据 ────────────────────────────────────────────────────────────────
 const state = (patch: Partial<AuthState>): AuthState => ({
@@ -195,7 +228,8 @@ async function readerCases(): Promise<void> {
     const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 40 });
     reader.reload();
     reader.reload();
-    await sleep(80);
+    // 第二次读一发出就放行：它自己也只有 40ms，按固定时长等会撞上它的超时。
+    for (let waited = 0; gate.started() < 2 && waited < 2_000; waited += 5) await sleep(5);
     assert.equal(gate.started(), 2, "超时后排着的那次照常起");
     gate.release(0, "late");
     gate.release(1, "fresh");

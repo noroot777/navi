@@ -3,8 +3,7 @@
 // 只有 Hub（多人 + workplace=local）往里写；别的实例恒为空。建表照常建，是为了让 `navi hub …` 管理命令
 // 和服务读同一份 schema，不用分「是不是 Hub」两套。
 //
-// 「一个账号只绑一台本机」（第一期）**写在代码里，不写进索引**：第二期要放开成一个账号绑多台，到时候只改
-// bindMachine 那一处，不用迁移表。指纹上的唯一索引是永久的：一台机器同一时刻只属于一个账号。
+// 一个账号可以有好几行（公司和家里各一台）。指纹上的唯一索引是永久的：一台机器同一时刻只属于一个账号。
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 

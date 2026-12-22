@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ArrowLeft, UserCircle, UsersThree } from "@phosphor-icons/react";
 import { useAuth } from "../auth/authContext.ts";
+import { pageUrl } from "../lib/hubMachine.ts";
 import { AccountSettings } from "../settings/AccountSettings.tsx";
 import { UsersSettings } from "../settings/UsersSettings.tsx";
 import { useToast, WorkspaceToast } from "../workspace/WorkspaceToast.tsx";
@@ -10,7 +11,7 @@ type Section = "account" | "users";
 
 /**
  * Hub 自己的那几页（docs/hub.md 6.1）：登录之后、还没绑本机时看到的就是它；绑了之后从 `/hub` 进来（本机不在线时
- * 换电脑、解绑都在这里做，离线页上有一条链接过来）。只有账号这一摊：我的账号（头一张就是「绑定本机」）、用户
+ * 再绑一台、解绑都在这里做，离线页上有一条链接过来）。只有账号这一摊：我的账号（头一张就是「绑定本机」）、用户
  * （管理员）。版式照设置页，内容就是设置页那两节 —— 它们在 Hub 上本来就按「没有目录和 Git」画，经 Hub 打开的
  * 本机页面里设置 → 我的账号 / 用户也是这两节。
  */
@@ -29,7 +30,7 @@ export function HubHome() {
     <div className="settings-shell hub-home">
       <aside className="settings-sidebar">
         {bound && (
-          <a className="settings-back" href="/">
+          <a className="settings-back" href={pageUrl("/")}>
             <ArrowLeft size={14} weight="bold" aria-hidden="true" />
             回到我的 Navi
           </a>

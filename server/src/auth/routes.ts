@@ -45,6 +45,7 @@ import { initUserCliEnv } from "./user-cli.js";
 import { claimExistingDataFor, conversionPreflight } from "./conversion.js";
 import { SETUP_TOKEN_REFUSAL, consumeSetupToken, setupProof } from "./setup-token.js";
 import { isServerEdition } from "../server-edition.js";
+import { readHubMachine } from "@navi/shared/hub";
 import { hubPresenceOf } from "../hub/presence.js";
 
 /**
@@ -105,7 +106,7 @@ async function stateFor(c: Context): Promise<AuthState> {
       localOnly: LOCAL_ONLY,
       desktopApp: DESKTOP_APP,
       resourceRoots: null,
-      ...(user ? { hub: await hubPresenceOf(user.id) } : {}),
+      ...(user ? { hub: await hubPresenceOf(user.id, readHubMachine(new URL(c.req.url).search)) } : {}),
     };
   }
   return {

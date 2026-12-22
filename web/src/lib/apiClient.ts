@@ -1,6 +1,9 @@
 // HTTP 传输层：拼路径、发请求、把非 2xx 变成带 status 的 ApiError。
 // 和 `api.ts` 分开住，是因为那份端点清单已经顶到单文件 700 行上限；调用点仍然只从
 // `api.ts` 引（它把这里和 `apiTypes.ts` 一并再导出），不必知道有这一层。
+import { withHubMachine } from "@navi/shared/hub";
+import { hubMachine } from "./hubMachine.ts";
+
 const API_ROOT = "/api";
 
 export class ApiError extends Error {
@@ -15,8 +18,9 @@ export class ApiError extends Error {
   }
 }
 
+/** 接口地址，连同这个页面看的是哪台电脑（lib/hubMachine.ts）。返回值已经是整串，后面不要再接东西。 */
 export function apiPath(path: string): string {
-  return `${API_ROOT}${path.startsWith("/") ? path : `/${path}`}`;
+  return withHubMachine(`${API_ROOT}${path.startsWith("/") ? path : `/${path}`}`, hubMachine);
 }
 
 function parseText(text: string): unknown {

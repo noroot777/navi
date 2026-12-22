@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ServerEvent } from "@navi/shared";
+import { apiPath } from "../lib/apiClient.ts";
 import { subscribeConnection, subscribeEvents } from "../lib/events.ts";
 
 type Freeze = Extract<ServerEvent, { type: "service.freeze" }>["freeze"];
@@ -28,7 +29,7 @@ export function ServiceFreezeNotice() {
     const refetch = () => {
       const before = events;
       const mine = ++asked;
-      void fetch("/api/health", { cache: "no-store" })
+      void fetch(apiPath("/health"), { cache: "no-store" })
         .then((response) => (response.ok ? response.json() : null))
         .then((health: { freeze?: Freeze } | null) => {
           if (alive && health && events === before && mine === asked) setFreeze(shown(health.freeze));

@@ -16,6 +16,7 @@ import { CodeBlockScope, MarkdownCode, TaskFileLinkBase, useTaskFileHref } from 
 import { refreshExpiredEvidence, useExpiredEvidence } from "../free-workflow/expiredEvidence.ts";
 import { useLeftDrawer, type LeftDrawerEntry } from "./LeftDrawer.tsx";
 import { pageViaHub } from "../hub/hubPresence.ts";
+import { pageUrl } from "../lib/hubMachine.ts";
 import { imageSrcAllowed } from "../lib/safeUrl.ts";
 import {
   insertIndexOf,
@@ -207,7 +208,7 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     return (
       <a
         {...props}
-        href={reviewFile?.url ?? localOpen ?? href}
+        href={reviewFile?.url ?? localOpen ?? (href && pageUrl(href))}
         target={localOpen || reviewMarkdown ? undefined : "_blank"}
         rel={localOpen || reviewMarkdown ? undefined : "noreferrer"}
         onClick={(event) => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { ChatMember, ChatRoom, ChatSnapshot } from "@navi/shared/chat";
 import { api } from "../lib/api.ts";
+import { apiPath } from "../lib/apiClient.ts";
 import { createClientId } from "../lib/clientId.ts";
 import type { UploadAttachment, UploadingFile } from "../task-detail/Attachments.tsx";
 import { attachmentsFromPaths, clearSentDraft, dropSentAttachments, reuseDraft, sentSelections, type ReuseMark, type SentSelection } from "../task-detail/withdrawDraft.ts";
@@ -171,7 +172,7 @@ export function useSideChat(taskId: string) {
     let active = true;
     let streamed = false;
     sideChatApi.snapshot(roomId).then((value) => { if (active && !streamed) apply(value); }).catch((reason) => { if (active && !streamed) setError(String(reason)); });
-    const source = new EventSource(`/api/chats/${encodeURIComponent(roomId)}/events`);
+    const source = new EventSource(apiPath(`/chats/${encodeURIComponent(roomId)}/events`));
     source.addEventListener("snapshot", (event) => {
       if (!active) return;
       streamed = true;

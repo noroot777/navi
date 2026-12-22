@@ -1,6 +1,6 @@
 // hub 装配（assembly.ts）：这台只当入口 —— 账号、登录、页面、本机绑定、隧道和转发。项目和任务在各人本机上，
 // 这里一个任务都没有，所以 boot-work.ts 那一整套（恢复、哨兵、验收门禁、回顾、调度器、飞书、CLI 探测、技能
-// 预热）一样都不装，项目和任务的路由也不挂：谁都没认领的 `/api/*` 整段转给登录用户自己的本机
+// 预热）一样都不装，项目和任务的路由也不挂：谁都没认领的 `/api/*` 整段转给登录用户名下的那台本机
 // （hub/forward-routes.ts），页面从产物仓库出（hub/web-pages.ts）。
 import { Hono } from "hono";
 import type { AssembledServer } from "./assembly.js";
@@ -49,14 +49,14 @@ export async function bootHub(): Promise<AssembledServer> {
     hubVersion: currentWebBuild()?.version ?? null,
   });
   store.onChange(() => registry.syncAll());
-  setHubPresenceProvider((userId) => registry.presence(userId));
+  setHubPresenceProvider((userId, machineId) => registry.presence(userId, machineId));
   const fetcher = new OfficialFetcher(store, webDownloadBase);
 
   const api = new Hono();
   mountForwardedHealth(api, registry);
-  // 停用账号：他那台本机的隧道当场断开（这里没有他的任务和日程可停）。
+  // 停用账号：他名下全部本机的隧道当场断开（这里没有他的任务和日程可停）。
   mountCoreRoutes(api, { onSuspend: async (userId) => { await revokeTunnelsOf(userId); return {}; } });
-  mountHubRoutes(api, () => ({ tunnels: registry.count(), builds: store.list().length }));
+  mountHubRoutes(api, registry, () => ({ tunnels: registry.count(), builds: store.list().length }));
   mountHubWebRoutes(api, store);
   mountForwardCatchAll(api, registry);
   console.log("[navi] Hub：这台只当入口，项目和任务在各人自己的电脑上");

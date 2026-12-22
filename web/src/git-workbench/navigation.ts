@@ -1,4 +1,5 @@
 import type { GitView } from "@navi/shared/git-workbench";
+import { pageUrl, pushPage } from "../lib/hubMachine.ts";
 
 export interface GitLocation {
   projectId: string;
@@ -36,10 +37,10 @@ export function gitWorkbenchUrl(location: GitLocation): string {
     ...(location.ref ? { gitRef: location.ref } : {}),
     ...(location.commit ? { gitCommit: location.commit } : {}),
   }).toString();
-  return url.pathname + url.search;
+  return pageUrl(url.pathname + url.search);
 }
 export function openGitWorkbench(location: GitLocation): void {
-  window.history.pushState(null, "", gitWorkbenchUrl(location));
+  pushPage(gitWorkbenchUrl(location));
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 export function readGitLocation(): Omit<GitLocation, "projectId"> {

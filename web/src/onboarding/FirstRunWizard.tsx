@@ -20,6 +20,7 @@ import type { AgentExecutorProfile, LlmProvider, ProjectView } from "@navi/share
 import { Check } from "@phosphor-icons/react";
 import { Button } from "../components/ui.tsx";
 import { api } from "../lib/api.ts";
+import { replacePage } from "../lib/hubMachine.ts";
 import { useHostCliIsolated } from "../lib/useHostCliIsolated.ts";
 import { CreateProjectDialog } from "../overlays/CreateProjectDialog.tsx";
 import { useToast, WorkspaceToast } from "../workspace/WorkspaceToast.tsx";
@@ -121,7 +122,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => Promise<boolean> }) {
     }
     // 刚挑的那个项目写进 URL:工作台的初始项目就是从 query 里读的(readUrlSelection),
     // 不写的话它会自己落到列表第一个,用户这一下就白点了。
-    if (withProject && projectId) window.history.replaceState(null, "", `/?project=${encodeURIComponent(projectId)}`);
+    if (withProject && projectId) replacePage(`/?project=${encodeURIComponent(projectId)}`);
     // 表态已经存下了,这一下只差「重新确认身份」。它失败就把按钮还给用户再按一次 ——
     // 把回执丢掉的那一版会永久停在「正在进入…」上,服务恢复了也动不了(见 authContext)。
     if (!(await onDone())) {

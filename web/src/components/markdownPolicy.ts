@@ -1,5 +1,6 @@
 import { destinationFilePath, hasUrlScheme, isNetworkDestination } from "@navi/shared/markdown-images";
 import { api } from "../lib/api.ts";
+import { apiUrl } from "../lib/hubMachine.ts";
 import { instanceRunsPath } from "../lib/resourceRoots.ts";
 import { attachmentView, isImagePath } from "../task-detail/utils.ts";
 
@@ -46,7 +47,7 @@ export function reviewFileTarget(path?: string): ReviewFileTarget | null {
   if (!url || !isReviewFileEndpoint(url.pathname)) return null;
   // query 参数已经被 `URLSearchParams` 解过码,不再解第二遍(理由见 siblingResolverForUrl)。
   const name = url.searchParams.get("name") ?? "";
-  return name ? { name, url: url.toString() } : null;
+  return name ? { name, url: apiUrl(url.toString()) } : null;
 }
 
 /** 一处目的地所指的磁盘路径(`file:` 或裸路径,去查询/片段、解码一次),分隔符归一成 `/`。网址是 null。 */
@@ -106,9 +107,9 @@ export function localOpenUrl(href?: string): string | null {
   if (isLocalOpenHref(href)) return currentOriginOpenLocalUrl(href);
   const path = localDiskPath(href);
   if (!path) return null;
-  const target = new URL("/api/open-local", window.location.origin);
+  const target = new URL("/api/open-local", window.location.origin); // allow-page-url：返回前再过 apiUrl
   target.searchParams.set("path", path);
-  return target.toString();
+  return apiUrl(target.toString());
 }
 
 export type TaskFileOpenTarget = {
@@ -442,14 +443,14 @@ function servableImage(href: string): ImagePreviewTarget | null {
   const name = decodeSafe(named ?? url.pathname.split("/").pop() ?? "");
   if (!isImagePath(name)) return null;
   if (!/^https?:/i.test(href) && !url.pathname.startsWith("/api/")) return null;
-  return { name: name || "图片", url: url.toString() };
+  return { name: name || "图片", url: apiUrl(url.toString()) };
 }
 
 export function currentOriginOpenLocalUrl(href: string): string {
   const source = new URL(href, window.location.origin);
-  const target = new URL("/api/open-local", window.location.origin);
+  const target = new URL("/api/open-local", window.location.origin); // allow-page-url：返回前再过 apiUrl
   target.search = source.search;
-  return target.toString();
+  return apiUrl(target.toString());
 }
 
 export async function openLocalPath(href: string): Promise<void> {

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowClockwise, ArrowCounterClockwise, ArrowUUpLeft, Cursor, PencilSimple, PushPin, Rectangle, Trash } from "@phosphor-icons/react";
 import type { PreviewAnnotation, PreviewAnnotationTool, PreviewPageContext } from "@navi/shared/page-annotation";
+import { apiPath } from "../lib/apiClient.ts";
 import type { WorkspaceAnnotationEvent } from "./previewMessages.ts";
 import { PreviewWorkspaceLayout, isAnnotationUndo } from "./PreviewWorkspaceLayout.tsx";
 import { usePreviewChannel } from "./usePreviewChannel.ts";
@@ -68,10 +69,10 @@ export function PreviewWorkspace({ taskId, onClose }: { taskId: string; onClose:
   const available = state?.starting ? [] : services.filter((service) => service.status === "ready" && service.url);
   const activeService = available.find((service) => service.id === serviceId) ?? available[0];
   const gateway = activeService && state?.proxied
-    ? `/api/tasks/${encodeURIComponent(taskId)}/preview/open/${encodeURIComponent(activeService.id)}` : null;
+    ? `/tasks/${encodeURIComponent(taskId)}/preview/open/${encodeURIComponent(activeService.id)}` : null;
   const oldGeneration = batch.records.some((record) => record.messageId && record.state !== "saved" && record.batch.gen === state?.gen);
   const sentWaiting = batch.records.some((record) => record.messageId && ["delivered", "modifying"].includes(record.state));
-  const source = gateway && !oldGeneration && !sentWaiting ? `${gateway}?workspace=${encodeURIComponent(state?.startedAt ?? "")}&reload=${reload}` : null;
+  const source = gateway && !oldGeneration && !sentWaiting ? apiPath(`${gateway}?workspace=${encodeURIComponent(state?.startedAt ?? "")}&reload=${reload}`) : null;
   const launchHint = previewWorkspaceLaunchHint(state, activeService, sentWaiting, oldGeneration);
   const matchingBatch = !batch.batch || (batch.batch.gen === state?.gen && batch.batch.serviceId === activeService?.id);
   const canAnnotate = !batch.locked && matchingBatch && !!state?.gen;
