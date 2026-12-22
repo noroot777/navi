@@ -4,7 +4,8 @@
 // 交代先收了合并、等人拍板，答完接着解。被哨兵隔开的暂停同样不判。
 //
 // 解没解掉看代码，不看它怎么说：
-//   · 前置那一种：分支有了新提交、工作区干净，而且另外几方交出来的那一版都进来了（或者现在合得来了）；
+//   · 前置那一种：分支有了新提交、工作区干净，而且它和另外几方交出来的那一版**合在一起**合得来（跟下游开工
+//     同一份判据，merge-together.ts；分别都合得来不算）；
 //   · 目标分支那一种：交接时那一版目标分支进来了，或者合得来了。目标分支之后又动、又撞上的是新的一次冲突，
 //     由 merge-conflict-watch.ts 重新标出来，不算这一轮没解掉。
 //
@@ -19,10 +20,11 @@ import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { freeReviewRuns, reviewerProfiles, tasks } from "./db/schema.js";
 import {
-  activeConflictHandoff, moveConflictHandoff, partyLabel, type ConflictHandoffRow,
+  activeConflictHandoff, moveConflictHandoff, partyLabel, type ConflictHandoffRow, type ConflictParty,
 } from "./conflict-ledger.js";
 import { worktreePathFor } from "./git.js";
 import { mergeOutcome, taskBranchHead, taskRepo, type TaskRepo } from "./merge-conflict-check.js";
+import { mergeTogether } from "./merge-together.js";
 import { isTurnClaimed } from "./runs.js";
 import { commitAt, containsCommit } from "./task-branch-plan.js";
 import { taskHoldOf } from "./task-hold.js";
@@ -51,31 +53,30 @@ function atRest(task: TaskRow): boolean {
 
 type Verdict = { kind: "resolved" } | { kind: "unresolved"; note: string | null } | { kind: "unknown"; error: string };
 
-/** 另外几方交接时那一版都在它手里了（或者现在合得来）。 */
-async function takenIn(row: ConflictHandoffRow, repo: string, head: string): Promise<Verdict> {
-  for (const party of row.others) {
-    if (await containsCommit(repo, party.commit, head)) continue;
-    const outcome = await mergeOutcome(repo, party.commit, head);
-    if (outcome.state === "conflict") return { kind: "unresolved", note: null };
-    if (outcome.state === "unknown") return { kind: "unknown", error: outcome.error };
+/** 它此刻这一版（`head`）和另外几方的 `others` 那几版放在一起，冲突还在不在。 */
+export async function takenIn(kind: ConflictHandoffRow["kind"], others: ConflictParty[], repo: string, head: string): Promise<Verdict> {
+  if (kind === "prerequisite") {
+    const commits = [...others.filter((party) => !party.after).map((party) => party.commit), head,
+      ...others.filter((party) => party.after).map((party) => party.commit)];
+    const together = await mergeTogether(repo, commits);
+    if (together.kind === "error") return { kind: "unknown", error: together.why };
+    return together.kind === "clean" ? { kind: "resolved" } : { kind: "unresolved", note: null };
   }
-  return { kind: "resolved" };
-}
-
-/** 登记之后、送出去之前局面变没变：冲突是不是已经不在了。 */
-export async function conflictGone(row: ConflictHandoffRow, repo: string): Promise<boolean> {
-  const head = await taskBranchHead(repo, row.taskId);
-  return !!head && head !== row.sourceCommit && (await takenIn(row, repo, head)).kind === "resolved";
+  const [target] = others; // 目标分支那一种只有一方
+  if (!target || await containsCommit(repo, target.commit, head)) return { kind: "resolved" };
+  const outcome = await mergeOutcome(repo, target.commit, head);
+  if (outcome.state === "unknown") return { kind: "unknown", error: outcome.error };
+  return outcome.state === "clean" ? { kind: "resolved" } : { kind: "unresolved", note: null };
 }
 
 async function judge(row: ConflictHandoffRow, { task, repo }: TaskRepo): Promise<Verdict> {
   const head = await taskBranchHead(repo, task.id);
   if (!head) return { kind: "unresolved", note: "它的任务分支找不到了" };
-  if (row.kind === "target") return takenIn(row, repo, head);
+  if (row.kind === "target") return takenIn(row.kind, row.others, repo, head);
   if (head === row.sourceCommit) return { kind: "unresolved", note: null };
   const snapshot = await workspaceSnapshot(worktreePathFor(repo, task.id), { verify: true });
   if (snapshot.dirty !== false) return { kind: "unresolved", note: "它的工作区里还有没提交的改动" };
-  return takenIn(row, repo, head);
+  return takenIn(row.kind, row.others, repo, head);
 }
 
 // 放锁、状态、审查几路信号会一起来：同一个任务排成一条，后一路看到的是前一路落完的账。

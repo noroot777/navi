@@ -16,13 +16,12 @@
 //   · 这一版已经进了目标分支（前置已经合入，含压缩合入、经提交历史调整后合入 —— 判据是 task-branch-plan.ts
 //     `versionDelivery` 那一份，验收依赖问的也是它）→ 不再单独合，记成目标分支那一版。
 // 一条已经包含另一条的（它本来就建在那条上）只留包含者，不重复合；剩下好几条时在**不碰任何工作区**的
-// 前提下合成一个提交（`git merge-tree --write-tree` + `commit-tree`），合不拢就说清是哪两条。
+// 前提下合成一个提交（merge-together.ts），合不拢就说清是哪两条。
 //
 // 不用 worktree 的下游不在这里定起点：它在项目目录里干活，能拿到的只有那里检出的代码（`checkoutHasPrerequisites`）。
-import { execFileText as exec } from "./exec.js";
 import { expandHome, resolveTaskMergeTarget, resolveWorktreeBranchName } from "./git.js";
-import { NAVI_GIT_IDENTITY_ENV } from "./navi-commit-identity.js";
-import { commitAt, containsCommit, versionDelivery } from "./task-branch-plan.js";
+import { commitMerge, mergeTree, uncovered } from "./merge-together.js";
+import { commitAt, versionDelivery } from "./task-branch-plan.js";
 import { deliveredCommit } from "./prerequisite-standing.js";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";
 import type { tasks } from "./db/schema.js";
@@ -40,22 +39,6 @@ export type PrerequisiteStart =
 export type PrerequisiteConflict = { parties: StartCandidate[]; files: string[]; targetBranch: string | null };
 
 const label = (task: TaskRow) => `「${task.title || task.id}」`;
-
-type MergedTree = { kind: "tree"; tree: string } | { kind: "conflict"; files: string[] } | { kind: "error"; why: string };
-
-/** 两版能不能干净地合在一起。退出码 1 才是冲突；别的非零是 git 自己没算成，不许当冲突（那会平白叫醒一条前置）。 */
-async function mergeTree(repo: string, ours: string, theirs: string): Promise<MergedTree> {
-  const args = ["-C", repo, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs];
-  try {
-    const tree = (await exec("git", args)).stdout.split("\0")[0]!.trim();
-    return tree ? { kind: "tree", tree } : { kind: "error", why: "git 没给出结果" };
-  } catch (error) {
-    const failure = error as { code?: unknown; stdout?: string; stderr?: string; message?: string };
-    const [tree, ...files] = (failure.stdout ?? "").split("\0").filter(Boolean);
-    if (failure.code === 1 && tree) return { kind: "conflict", files };
-    return { kind: "error", why: (failure.stderr || failure.message || String(error)).trim().split("\n")[0]! };
-  }
-}
 
 /** 一条前置，连同站稳判定核实过的那一版（没有就是 null）。 */
 export type CertifiedPrerequisite = { task: TaskRow; commit: string | null };
@@ -91,15 +74,7 @@ export async function prerequisiteStart(repoPath: string, task: TaskRow, prerequ
     inherited.set(prerequisite.id, result);
     pick(result, prerequisite);
   }
-  // 被别的候选包含的不再单独合：它已经在那一版里了。
-  const kept: StartCandidate[] = [];
-  for (const entry of picks) {
-    let covered = false;
-    for (const other of picks) {
-      if (other !== entry && await containsCommit(repo, entry.commit, other.commit)) { covered = true; break; }
-    }
-    if (!covered) kept.push(entry);
-  }
+  const kept = await uncovered(repo, picks);
   const named = (entry: StartCandidate) => [...entry.target ? [`目标分支 ${target}`] : [], ...entry.owners.map(label)].join("、");
   if (!kept.length) {
     const base = await commitAt(repo, "HEAD");
@@ -130,8 +105,7 @@ export async function prerequisiteStart(repoPath: string, task: TaskRow, prerequ
         conflict: { parties: kept.slice(0, index + 1), files: merged.files, targetBranch: target } };
     }
     const names = kept.slice(0, index + 1).map(named).join("、");
-    acc = (await exec("git", ["-C", repo, "commit-tree", merged.tree, "-p", acc, "-p", next.commit, "-m", `navi: 合并前置 ${names}`],
-      { env: { ...process.env, ...NAVI_GIT_IDENTITY_ENV } })).stdout.trim();
+    acc = await commitMerge(repo, merged.tree, [acc, next.commit], `navi: 合并前置 ${names}`);
   }
   return { ok: true, commit: acc, baseBranch: null, inherited };
 }

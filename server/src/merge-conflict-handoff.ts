@@ -7,8 +7,8 @@ import { beginAccepting, endAccepting } from "./acceptance-lock.js";
 import { activeConflictHandoff } from "./conflict-ledger.js";
 import { conflictHandoffChanged, settleConflictHandoff } from "./conflict-settle.js";
 import { resolveWorktreeBranchName } from "./git.js";
-import { taskRepo } from "./merge-conflict-check.js";
-import { awaitsMerge, refreshMergeCheck } from "./merge-conflict-watch.js";
+import { awaitsMerge, taskRepo } from "./merge-conflict-check.js";
+import { refreshMergeCheck } from "./merge-conflict-watch.js";
 import { IS_PREVIEW_INSTANCE, previewRefusal } from "./preview-instance.js";
 
 export type HandoffResult = { ok: true; message: string } | { ok: false; error: string };

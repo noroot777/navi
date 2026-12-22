@@ -6,7 +6,8 @@
 //  W4 点「让它解」（两个页面一起点）：只叫醒一次，页面先说已交给它、再说正在解决，重新读库还在；那一轮结束没解掉就能再点，
 //     解掉标记消失；
 //  W5 没送到（分组暂停着）：说清没送到，可以再点；
-//  W6 不该管的不标、不接：在项目目录里干活的、已验收的、还在跑的、只打标签的。
+//  W6 不该管的不标、不接：在项目目录里干活的、已验收的、还在跑的、只打标签的（标上之后才改成这样的也一样）；
+//  W7 点了还没轮到它、目标分支已经改得合得来了：作废，不白叫一轮。
 // 跑：npm -w server run test:merge-conflict
 import {
   acceptTask, commit, db, git, groups, hold, inputsOf, project, release, request, row, runs, setup, sleep, started, tasks, teardown, until,
@@ -117,6 +118,11 @@ try {
     await sweepConflictHandoffs();
     await scanMergeConflicts();
     assert.equal(inputsOf(a).length, 1, "没解掉也不自动再叫");
+    pushed.length = 0;
+    commit(ws.path, "more.txt", "命令行里又提交了一份\n");
+    await scanMergeConflicts();
+    assert.deepEqual((await mark(a))?.handoff, null, "提交变了：上一轮没解掉那句不作数了");
+    assert.deepEqual(pushed, [a], "冲突文件一样也要推，开着的页面才不留着那句旧话");
     hold(a);
     assert.equal((await click(a)).status, 200);
     await until("再叫一次", () => inputsOf(a).length === 2);
@@ -146,6 +152,25 @@ try {
     console.log("✓ W5 没送到说清、能再点");
   }
 
+  // ── W7 ──
+  {
+    const waiting = await p.task("waiting");
+    const own = await p.finish(waiting, "wait.txt", "任务的写法\n");
+    started.push(waiting);
+    commit(p.repo, "wait.txt", "main 的写法\n");
+    await scanMergeConflicts();
+    const turn = runs.claimOwnTurn(waiting)!;
+    assert.equal((await click(waiting)).status, 200);
+    assert.equal((await mark(waiting))?.handoff?.state, "queued");
+    commit(p.repo, "wait.txt", "任务的写法\n"); // 任务这边没动，是目标分支改得合得来了
+    runs.releaseTurn(waiting, turn);
+    await until("冲突没了：作废，标记消失", async () => (await mark(waiting)) === null);
+    await quiet(waiting);
+    assert.equal(inputsOf(waiting).length, 0, "不白叫一轮");
+    assert.equal(git(own.path, "rev-parse", "HEAD"), own.head);
+    console.log("✓ W7 排着的时候目标分支改得合得来了：不叫");
+  }
+
   // ── W6 ──
   {
     const shared = await p.task("shared", { useWorktree: false });
@@ -168,7 +193,10 @@ try {
     assert.equal(await mark(busy), null, "在跑的不标");
     assert.equal((await click(busy)).status, 409);
     await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, busy));
-    for (const id of [shared, tagged, merged]) {
+    // 标上之后流程改成只打标签：不再等合并，标记跟着消失。
+    await db.update(tasks).set({ workflow: (await row(tagged)).workflow, workflowMode: "preset", workflowAt: "human" }).where(eq(tasks.id, busy));
+    assert.equal((await check(busy))?.state, "conflict", "上次算的还在库里");
+    for (const id of [shared, tagged, merged, busy]) {
       assert.equal(await mark(id), null, id);
       assert.equal((await click(id)).status, 409, id);
     }

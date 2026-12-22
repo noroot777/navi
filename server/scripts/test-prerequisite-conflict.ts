@@ -7,8 +7,9 @@
 //  C4 和目标分支冲突：叫那条前置把目标分支合进来；解完目标分支又动、又撞上：不循环，停下来；
 //  C5 挑谁：后面那条不合适就叫前面那条；一条都不合适就停住说清为什么，合适了自己再来；
 //  C6 解到一半提问：下游看得到它在等答复，不当成解完；
-//  C7 单拿出来合得来、合在一起才冲突的：叫最后那条，把前面几方按顺序合进来；
-//  C8 git 自己没算成：不当冲突、不叫醒谁。
+//  C7 两两合得来、合在一起才冲突的：叫最后那条，把前面几方按顺序合进来；只交了不相干的改动不算解掉；
+//  C8 git 自己没算成：不当冲突、不叫醒谁；
+//  C9 交接还排着没送出去、目标分支动了：冲突没了就作废，还在就照送、账上换成此刻那一版。
 // 跑：npm -w server run test:merge-conflict
 import {
   api, commit, db, freeReviewRuns, git, hasStarted, hold, holdForPrerequisites, inputsOf, notePrerequisiteProgress, project, release, request, review, row,
@@ -27,7 +28,9 @@ const { freeReviewReportPath } = await import("../src/free-review-files.js");
 const { sessionTranscriptPath } = await import("../src/transcript.js");
 const { prerequisiteStart } = await import("../src/prerequisite-start-point.js");
 const { onTurnReleasedAlso } = await import("../src/turn-release.js");
-const { handlePrerequisiteConflict } = await import("../src/prerequisite-conflict.js");
+const { mergeTogether } = await import("../src/merge-together.js");
+const { openConflictHandoff } = await import("../src/conflict-ledger.js");
+const { deliverConflictHandoff } = await import("../src/conflict-delivery.js");
 mountReviewerProfileRoutes(api);
 
 const run = async (id: string) => (await request("POST", `/tasks/${id}/run`)).json() as Promise<{ waiting?: boolean; blocked?: boolean; reason?: string }>;
@@ -208,6 +211,7 @@ try {
     await run(d);
     await until("后面那条在等答复：叫前面那条", () => asked(a).length === 1);
     assert.equal(asked(b).length, 0);
+    assert.equal((await ledger(a))[0]!.others[0]!.after, true, "记着另一方排在它后面");
 
     const two = await pair(p, "x");
     await db.update(tasks).set({ question: "选哪个？" }).where(eq(tasks.id, two.a));
@@ -245,17 +249,46 @@ try {
   // ── C7 ──
   {
     const p = await project();
-    const ids = [await p.task("a"), await p.task("b"), await p.task("c")];
-    for (const id of ids) await p.finish(id);
-    started.push(...ids);
-    const d = await p.task("d", { prerequisites: ids });
-    const parties = await Promise.all(ids.map(async (id) => ({ commit: git(p.path(id), "rev-parse", "HEAD"), owners: [await row(id)], target: false })));
-    const handled = await handlePrerequisiteConflict(await row(d), { parties, files: ["x.txt"], targetBranch: "main" }, false);
-    assert.equal(handled.kind, "handed");
-    await until("叫最后那条", () => asked(ids[2]!).length === 1);
-    const { input } = asked(ids[2]!)[0]!;
-    assert.ok(input.indexOf(parties[0]!.commit) > 0 && input.indexOf(parties[0]!.commit) < input.indexOf(parties[1]!.commit), "按顺序合前面几方");
-    console.log("✓ C7 几方合在一起才冲突：叫最后那条");
+    // a 把目录改了名，b、c 各在旧、新位置加一个同名文件：两两都合得来，三条放一起才冲突。
+    git(p.repo, "config", "merge.directoryRenames", "true");
+    mkdirSync(join(p.repo, "dir"));
+    commit(p.repo, "dir/seed", "seed\n");
+    const add = async (tag: string, change: (path: string) => void) => {
+      const id = await p.task(tag);
+      const { path } = await p.finish(id, `${tag}.txt`);
+      change(path);
+      git(path, "add", "-A");
+      git(path, "commit", "-m", "改动");
+      return { id, path, head: git(path, "rev-parse", "HEAD") };
+    };
+    const put = (path: string, dir: string, value: string) => { mkdirSync(join(path, dir), { recursive: true }); writeFileSync(join(path, dir, "new"), value); };
+    const a = await add("a", (path) => { git(path, "mv", "dir", "moved"); });
+    const b = await add("b", (path) => put(path, "dir", "b 的\n"));
+    const c = await add("c", (path) => put(path, "moved", "c 的\n"));
+    for (const [one, two] of [[a, b], [a, c], [b, c]] as const) {
+      assert.equal((await mergeTogether(p.repo, [one.head, two.head])).kind, "clean", "两两都合得来");
+    }
+    const d = await p.task("d", { prerequisites: [a.id, b.id, c.id] });
+    started.push(a.id, b.id, c.id, d);
+    await run(d);
+    await until("叫最后那条", () => asked(c.id).length === 1);
+    const { input } = asked(c.id)[0]!;
+    assert.ok(input.indexOf(a.head) > 0 && input.indexOf(a.head) < input.indexOf(b.head), "按顺序合前面几方");
+    // 只交了一份不相干的改动就结束：跟每一方单独都合得来，合在一起还是冲突 —— 不算解掉。
+    commit(c.path, "note.txt", "不相干\n");
+    release(c.id);
+    await until("没解掉", async () => (await phases(c.id)).join() === "ended");
+    await until("停下来交给用户", async () => /解过一次，没解掉/.test((await view(d)).blocked ?? ""));
+    hold(c.id);
+    assert.equal((await request("POST", `/tasks/${d}/prerequisites/resolve-conflict`)).status, 200);
+    await until("再叫一次", () => asked(c.id).length === 2);
+    git(c.path, "merge", "--no-edit", a.head);
+    resolve(c.path, b.head, "moved/new", "两边都要\n");
+    release(c.id);
+    await until("真解掉了：开工", () => hasStarted(d));
+    assert.deepEqual(await phases(c.id), ["ended", "resolved"]);
+    assert.equal(git(p.path(d), "show", "HEAD:moved/new"), "两边都要");
+    console.log("✓ C7 几方合在一起才冲突：叫最后那条，合在一起合得来才算解掉");
   }
 
   // ── C8 ──
@@ -273,6 +306,34 @@ try {
     assert.ok(await holdForPrerequisites(await row(d), { source: "run" }), "真冲突照常叫醒");
     await until("真冲突", () => asked(b).length === 1);
     console.log("✓ C8 没算出来的不当冲突");
+  }
+
+  // ── C9 ──
+  {
+    const p = await project();
+    const a = await p.task("a");
+    const ws = await p.finish(a, "same.txt", "任务的写法\n");
+    started.push(a);
+    /** 排着没送出去的这会儿，目标分支动成 `value`。 */
+    const queued = async (value: string) => {
+      commit(p.repo, "same.txt", `main ${Math.random()}\n`);
+      const turn = runs.claimOwnTurn(a)!;
+      const opened = await openConflictHandoff({ taskId: a, kind: "prerequisite", sourceCommit: ws.head, files: ["same.txt"], prompt: "需要你解冲突",
+        others: [{ kind: "target", id: "branch:main", name: "main", branch: "main", commit: git(p.repo, "rev-parse", "main") }] });
+      deliverConflictHandoff(opened!);
+      commit(p.repo, "same.txt", value);
+      runs.releaseTurn(a, turn);
+      return opened!.id;
+    };
+    const gone = await queued("任务的写法\n");
+    await until("冲突没了：作废", async () => !(await ledger(a)).some((entry) => entry.id === gone));
+    await quiet(a);
+    assert.equal(asked(a).length, 0, "不白叫一轮");
+    const still = await queued("main 又一种写法\n");
+    await until("还冲突：照送", () => asked(a).length === 1);
+    const entry = (await ledger(a)).find((item) => item.id === still)!;
+    assert.equal(entry.others[0]!.commit, git(p.repo, "rev-parse", "main"), "账上换成此刻的目标分支");
+    console.log("✓ C9 排着的时候目标分支动了：冲突没了不叫，还在就按现在的来");
   }
   console.log("prerequisite conflict: ok");
 } finally {

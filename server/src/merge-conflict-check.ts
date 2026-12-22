@@ -4,11 +4,14 @@
 //
 // 预演本体是验收前置命令的「合并预览」那一套（accept-gate-preview.ts），这里只加上驱动那一条。
 import { eq } from "drizzle-orm";
+import { isAcceptedStage, type TaskStage } from "@navi/shared";
+import { acceptPlan, isFinalHumanGate } from "@navi/shared/workflow-policy";
 import { db } from "./db/index.js";
 import { projects, tasks } from "./db/schema.js";
 import { mergeDrivers, previewMerge } from "./accept-gate-preview.js";
 import { expandHome, resolveWorktreeBranchName } from "./git.js";
 import { commitAt } from "./task-branch-plan.js";
+import { taskWorkflowDef } from "./workflows.js";
 
 export type MergeOutcome = { state: "clean" } | { state: "conflict"; files: string[] } | { state: "unknown"; error: string };
 
@@ -37,4 +40,17 @@ export async function taskRepo(taskId: string): Promise<TaskRepo | null> {
 /** 它的任务分支此刻停在哪个提交；分支没了是 null。 */
 export async function taskBranchHead(repo: string, taskId: string): Promise<string | null> {
   return commitAt(repo, await resolveWorktreeBranchName(repo, taskId));
+}
+
+/**
+ * 这一按会真的合并的、等着验收的任务。中途关口、只打标签、在项目目录里干活的都不在内。标不标、算不算、
+ * 接不接「让它解」都问这一份。
+ */
+export function awaitsMerge(task: TaskRepo["task"]): boolean {
+  if (task.status !== "done" || task.archived || !task.useWorktree || task.reviewOf) return false;
+  if (isAcceptedStage(task.stage as TaskStage | null)) return false;
+  const def = taskWorkflowDef(task.workflow);
+  if (!isFinalHumanGate(def, task.workflowAt)) return false;
+  const { merge } = acceptPlan(def, "human", task.workflowAt);
+  return !!merge && merge !== "tag";
 }

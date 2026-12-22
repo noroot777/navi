@@ -5,8 +5,11 @@
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
-/** 冲突的另一方。`name` = 写给人看的名字（任务带「」，分支不带）；`branch` 目标分支名，只有 target 有。 */
-export type ConflictParty = { kind: "task" | "target"; id: string; name: string; commit: string; branch?: string };
+/**
+ * 冲突的另一方。`name` = 写给人看的名字（任务带「」，分支不带）；`branch` 目标分支名，只有 target 有；
+ * `after` = 开工合代码时排在去解的那条后面（没有就是排在它前面），再判合不合得来时照这个先后。
+ */
+export type ConflictParty = { kind: "task" | "target"; id: string; name: string; commit: string; branch?: string; after?: true };
 
 /**
  * 一次交接一行，永久留着：「同一对只自动叫醒一次」「重启后不重复叫醒」都靠它。

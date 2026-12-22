@@ -66,13 +66,16 @@ export async function handlePrerequisiteConflict(downstream: TaskRow, conflict: 
   for (const { party, task } of candidates) {
     const judged = await suitable(task);
     if (!judged.ok) { refusals.push(judged); continue; }
-    const others = conflict.parties.filter((entry) => entry !== party).flatMap((entry): ConflictParty[] => {
+    const position = conflict.parties.indexOf(party);
+    const others = conflict.parties.flatMap((entry, index): ConflictParty[] => {
+      if (entry === party) return [];
+      const order = index > position ? { after: true as const } : {};
       if (entry.target) {
         const branch = conflict.targetBranch!;
-        return [{ kind: "target", id: targetPartyId(branch), name: branch, branch, commit: entry.commit }];
+        return [{ kind: "target", id: targetPartyId(branch), name: branch, branch, commit: entry.commit, ...order }];
       }
       const [owner] = entry.owners;
-      return [{ kind: "task", id: owner!.id, name: label(owner!), commit: entry.commit }];
+      return [{ kind: "task", id: owner!.id, name: label(owner!), commit: entry.commit, ...order }];
     });
     const earlier = again ? null : await earlierPrerequisiteHandoff(task.id, others.map((other) => other.id));
     if (earlier) return { kind: "stuck", canRetry: true, why: triedText(earlier, task) };

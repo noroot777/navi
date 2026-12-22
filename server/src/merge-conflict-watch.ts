@@ -6,33 +6,22 @@
 // `for-each-ref`），命令行里提交、合并的下一次就看得见；任务完成、改了目标分支这些 Navi 自己知道的事，听事件
 // 总线，不等那一扫。没算出来的隔一阵再试，不当冲突。
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
-import { isAcceptedStage, type TaskStage } from "@navi/shared";
-import { acceptPlan, isFinalHumanGate } from "@navi/shared/workflow-policy";
 import { taskBranchNames } from "@navi/shared/task-branch";
 import { readOnlyGit } from "./accept-gate-preview.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { projects, taskMergeChecks, tasks } from "./db/schema.js";
-import { mergeOutcome, taskRepo } from "./merge-conflict-check.js";
+import { latestConflictHandoffs } from "./conflict-ledger.js";
+import { awaitsMerge, mergeOutcome, taskRepo } from "./merge-conflict-check.js";
+import { mergeConflictView } from "./merge-conflict-view.js";
 import { plannedMergeTarget } from "./task-branch-plan.js";
 import { isRepublishingView, republishTaskView } from "./task-republish.js";
-import { taskWorkflowDef } from "./workflows.js";
 import { now } from "./util.js";
 
 type TaskRow = typeof tasks.$inferSelect;
 export type MergeCheck = typeof taskMergeChecks.$inferSelect;
 
 const UNKNOWN_RETRY_MS = 5 * 60_000;
-
-/** 这一按会真的合并的、等着验收的任务。中途关口、只打标签、在项目目录里干活的都不在内。 */
-export function awaitsMerge(task: TaskRow): boolean {
-  if (task.status !== "done" || task.archived || !task.useWorktree || task.reviewOf) return false;
-  if (isAcceptedStage(task.stage as TaskStage | null)) return false;
-  const def = taskWorkflowDef(task.workflow);
-  if (!isFinalHumanGate(def, task.workflowAt)) return false;
-  const { merge } = acceptPlan(def, "human", task.workflowAt);
-  return !!merge && merge !== "tag";
-}
 
 /** 仓库此刻全部本地分支的头：一次读完，后面判每条任务都不用再起 git。读不出来抛错，由调用方跳过这一趟。 */
 async function branchHeads(repo: string): Promise<Map<string, string>> {
@@ -43,10 +32,10 @@ async function branchHeads(repo: string): Promise<Map<string, string>> {
   }));
 }
 
-const visible = (check: MergeCheck | null | undefined): string =>
-  check?.state === "conflict" ? JSON.stringify([check.targetBranch, check.files]) : "";
-
-/** 判一条：提交没变就沿用上次的；看得见的那一格变了才重发快照。返回此刻的结论，判不了（没有分支）为 null。 */
+/**
+ * 判一条：提交没变就沿用上次的；看得见的那一格变了才重发快照（整格比，连「上一次没解掉」那句一起 —— 冲突的
+ * 文件没变、提交变了，那句就不作数了）。返回此刻的结论，判不了（没有分支）为 null。
+ */
 async function check(task: TaskRow, repo: string, heads: Map<string, string>, previous: MergeCheck | null,
   targetOf: (task: TaskRow) => Promise<string | null>, force = false): Promise<MergeCheck | null> {
   const source = taskBranchNames(task.id).map((name) => heads.get(name)).find(Boolean) ?? null;
@@ -65,7 +54,8 @@ async function check(task: TaskRow, repo: string, heads: Map<string, string>, pr
     const { taskId: _id, ...set } = next;
     await db.insert(taskMergeChecks).values(next).onConflictDoUpdate({ target: taskMergeChecks.taskId, set });
   } else if (previous) await db.delete(taskMergeChecks).where(eq(taskMergeChecks.taskId, task.id));
-  if (visible(next) !== visible(previous)) {
+  const last = (await latestConflictHandoffs([task.id])).get(task.id);
+  if (JSON.stringify(mergeConflictView(task, last, next)) !== JSON.stringify(mergeConflictView(task, last, previous))) {
     await republishTaskView([task.id]);
     bus.publish({ type: "task.acceptGate", taskId: task.id }); // 开着的验收台连同门禁基准一起重读
   }

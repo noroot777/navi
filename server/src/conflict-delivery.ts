@@ -6,10 +6,11 @@
 // 投递失败（撤回、启动抛错、协议层拒收）一律写进时间线并记成没送到 —— 这条路径最怕的就是「没人知道它没醒」。
 // 只有「排到时回合被别人先占了」是瞬时的，原样排回去等下一个空闲窗口。
 import { continueWhenIdle } from "./runs.js";
-import { conflictHandoff, dropConflictHandoff, moveConflictHandoff, type ConflictHandoffRow } from "./conflict-ledger.js";
-import { conflictGone, conflictHandoffChanged, settleConflictHandoff } from "./conflict-settle.js";
+import { conflictHandoff, dropConflictHandoff, moveConflictHandoff, type ConflictHandoffRow, type ConflictParty } from "./conflict-ledger.js";
+import { conflictHandoffChanged, settleConflictHandoff, takenIn } from "./conflict-settle.js";
 import { taskBranchHead, taskRepo } from "./merge-conflict-check.js";
-import { alertLine, appendTaskTimeline } from "./task-timeline.js";
+import { commitAt } from "./task-branch-plan.js";
+import { alertLine, appendTaskTimeline, receiptLine } from "./task-timeline.js";
 
 const inFlight = new Set<string>();
 export const isDeliveringConflict = (id: string): boolean => inFlight.has(id);
@@ -57,33 +58,60 @@ export function deliverConflictHandoff(row: ConflictHandoffRow): void {
 async function claimDelivery(row: ConflictHandoffRow): Promise<string | null> {
   const current = await conflictHandoff(row.id);
   if (current?.phase !== "queued") return "这份冲突交接已经不用送了";
-  if (await stale(current)) {
+  const now = await standingNow(current);
+  if (now.stale) {
     if (row.kind === "prerequisite") await dropConflictHandoff(row.id);
     else await moveConflictHandoff(row.id, ["queued"], { phase: "resolved" });
-    void conflictHandoffChanged(current).catch(log(row, "作废后重发失败"));
+    void retire(current).catch(log(row, "作废后重发失败"));
     return "登记之后代码变了，这份冲突不作数了";
   }
-  const claimed = await moveConflictHandoff(row.id, ["queued"], { phase: "delivering" });
+  const claimed = await moveConflictHandoff(row.id, ["queued"], { phase: "delivering", ...now.at });
   if (!claimed) return "这份冲突交接已经不用送了";
   void conflictHandoffChanged(claimed).catch(log(row, "状态重发失败"));
   return null;
 }
 
+/** 作废的那一份：会话里说过「已叫醒它去解」，得有一句说后来为什么没去。 */
+async function retire(row: ConflictHandoffRow): Promise<void> {
+  await appendTaskTimeline(row.taskId, receiptLine(row.kind === "target"
+    ? "还没开始解，冲突就已经没了，这一次不用解了。"
+    : "还没开始解冲突，相关的代码又动过了，这一次作废、重新判断。"));
+  if (row.kind === "target") await (await import("./merge-conflict-watch.js")).refreshMergeCheck(row.taskId);
+  await conflictHandoffChanged(row);
+}
+
+type Standing = { stale: true } | { stale: false; at: Partial<Pick<ConflictHandoffRow, "sourceCommit" | "others">> };
+
 /**
- * 登记之后、送出之前局面变没变。前置那一种任何一条任务的分支动了都作废重判（有没有冲突、该谁解都可能不同）；
- * 目标分支那一种只在冲突真的没了时作废。
+ * 登记之后、送出之前局面变没变，按**各方此刻的提交**看：
+ *   · 前置那一种，任何一条任务的分支动了都作废重判（有没有冲突、该谁解都可能不同）；
+ *   · 只是目标分支动了（两种都会遇到）、或目标分支那一种它自己动了：冲突真没了才作废，还在就照送，账上换成
+ *     此刻这几版 —— 它要合的就是现在的目标分支。
  */
-async function stale(row: ConflictHandoffRow): Promise<boolean> {
+async function standingNow(row: ConflictHandoffRow): Promise<Standing> {
   const repo = (await taskRepo(row.taskId))?.repo;
-  if (!repo) return false;
-  if (row.kind === "target") return conflictGone(row, repo);
-  if (await taskBranchHead(repo, row.taskId) !== row.sourceCommit) return true;
+  const head = repo ? await taskBranchHead(repo, row.taskId) : null;
+  if (!repo || !head) return { stale: false, at: {} };
+  if (row.kind === "prerequisite" && head !== row.sourceCommit) return { stale: true };
+  let moved = head !== row.sourceCommit;
+  const others: ConflictParty[] = [];
   for (const party of row.others) {
-    if (party.kind !== "task") continue;
-    const head = await taskBranchHead(repo, party.id);
-    if (head && head !== party.commit) return true;
+    const commit = await tipOf(repo, party) ?? party.commit;
+    if (commit !== party.commit) {
+      if (party.kind === "task") return { stale: true };
+      moved = true;
+    }
+    others.push({ ...party, commit });
   }
-  return false;
+  if (!moved) return { stale: false, at: {} };
+  if ((await takenIn(row.kind, others, repo, head)).kind === "resolved") return { stale: true };
+  return { stale: false, at: { sourceCommit: head, others } };
+}
+
+/** 这一方此刻的提交。验收推送撞上的是远程那一头（名字不是分支名）：交接时就钉死在拉下来的那个提交上。 */
+function tipOf(repo: string, party: ConflictParty): Promise<string | null> {
+  if (party.kind === "task") return taskBranchHead(repo, party.id);
+  return party.branch && party.name === party.branch ? commitAt(repo, party.branch) : Promise.resolve(null);
 }
 
 /** 没叫醒时给用户的手动办法。 */
