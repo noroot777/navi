@@ -4,10 +4,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NOT_STARTED, killTreeLines } from "./win-remote/kill-tree.mjs";
+import { NOT_STARTED, jobAssignLine, killTreeLines } from "./win-remote/kill-tree.mjs";
 import { parseReport, remoteWrapper } from "./win-remote/transport.mjs";
 import { psq } from "./win-remote/ps.mjs";
 
@@ -31,15 +31,19 @@ assert.match(wrapper, /if\(\$null -ne \$__p\)\{ \$null=\$__p\.Handle; \$null=\$_
 
 const main = killTreeLines().find((l) => l.includes("WaitForExit"));
 assert.ok(main.startsWith(`if($null -eq $__p){ $__e=${NOT_STARTED} } elseif(-not $__p.HasExited){ $__to=$true; `), "先判没起起来,再判超时");
-for (const danger of ["& $__snap", "& $__kill", "::Terminate(", ".Kill("]) {
+for (const danger of ["& $__snap", "::Terminate(", ".Kill("]) {
   assert.ok(main.indexOf(danger) > main.indexOf("$__to=$true"), `${danger} 只在真超时那一支里`);
   assert.ok(main.lastIndexOf(danger) < main.indexOf("} else { $__e=$__p.ExitCode }"), `${danger} 只在真超时那一支里`);
 }
 const line = (name) => killTreeLines().find((l) => l.startsWith(`${name}=`));
-assert.match(line("$__snap"), /^\$__snap=\{param\([^)]*\) if\(\$__r0 -le 4 -or \$null -eq \$__b0\)\{ return \}; /, "无效的根返回空,而且排在查表之前");
+assert.match(line("$__snap"), /^\$__snap=\{param\(\$__known\) \$__known=@\([^}]*\$_\.Id -gt 4 -and \$null -ne \$_\.Born \}\); if\(\$__known\.Count -eq 0\)\{ return \}; /, "无效的根返回空,而且排在查表之前");
 assert.match(line("$__snap"), /\[int\]\$_\.ProcessId -gt 4 -and \$null -ne \$_\.CreationDate/, "0 和 4 进不了名单");
 assert.match(line("$__snap"), /\$_\.CreationDate -ge \$__m\[\$__pp\]/, "孩子不能比父亲老");
-assert.match(line("$__kill"), /^\$__kill=\{param\(\$__k\) if\(\$__k\.Id -le 4\)\{ return \}; /, "补刀自己也不碰 0 和 4");
+assert.match(line("$__snap"), /do\{.*\}while\(\$__add\.Count -gt 0\)/, "一直走到不再增加,不按层数截断");
+assert.ok(!line("$__snap").includes("-lt "), "不按层数截断");
+assert.match(line("$__pin"), /\.Handle; if\(\[Math\]::Abs\(.*\) -ge 1\)\{ \$__q=\$null \}/, "先攥句柄再核创建时间,对不上就不留句柄");
+assert.ok(main.indexOf("& $__snap") < main.indexOf("::Terminate("), "名单在杀任何祖先之前拍全");
+assert.deepEqual([...new Set(main.match(/\$[\w.]+\.Kill\(/g))], ["$__p.Kill(", "$__k.Q.Kill("], "只杀根和攥着句柄的成员");
 assert.ok(!/taskkill/i.test(wrapper), "不靠 taskkill 展开进程树");
 
 // 没起起来也照样收拾、照样回传,否则开发机要干等到硬期限。
@@ -72,29 +76,41 @@ const psFile = (name, text) => {
 try {
   // 进程表用假的,杀进程只打印:名单对不对,先不碰任何真进程。
   const fake = (rows) => `$script:asked=0; $__t0=[datetime]'2026-01-01'; $__rows=@(${rows.map(([id, pp, s]) => `[pscustomobject]@{ProcessId=${id};ParentProcessId=${pp};CreationDate=${s === null ? "$null" : `$__t0.AddSeconds(${s})`}}`).join(",")}); function Get-CimInstance { $script:asked++; $__rows }`;
-  const table = fake([[0, 0, 0], [4, 0, 0], [236, 4, 0], [100, 50, 10], [101, 100, 11], [102, 101, 12], [103, 100, 5], [104, 103, 20], [105, 100, null], [200, 150, 12], [201, 150, 30]]);
+  const table = fake([[0, 0, 0], [4, 0, 0], [236, 4, 0], [100, 50, 10], [101, 100, 11], [102, 101, 12], [103, 100, 5], [104, 103, 20], [105, 100, null], [200, 150, 12], [201, 150, 30], [202, 200, 31]]);
   const ids = (label, expr) => `Write-Output ('${label}=' + ((@(${expr})|ForEach-Object{ $_.Id }) -join ','))`;
-  const seen = (s) => `@([pscustomobject]@{Id=200;Born=$__t0.AddSeconds(${s})})`;
+  const born = (s) => (s === null ? "$null" : `$__t0.AddSeconds(${s})`);
+  // held:攥着句柄、但进程已经退了的成员。
+  const member = (id, s, held = false) => `[pscustomobject]@{Id=${id};Born=${born(s)};Q=${held ? "[pscustomobject]@{HasExited=$true}" : "$null"}}`;
+  const snap = (...members) => `& $__snap @(${members.join(",")})`;
+  const defs = killTreeLines().slice(0, killTreeLines().findIndex((l) => l.startsWith("$__tree=")));
+  const deep = Array.from({ length: 40 }, (_, i) => [1000 + i, 999 + i, i]);
   const res = spawnSync(PS, psFile("snap.ps1", [
-    table, ...killTreeLines().slice(0, 2),
-    ids("null", "& $__snap $null $null @()"), ids("zero", "& $__snap 0 $__t0 @()"), ids("four", "& $__snap 4 $__t0 @()"), ids("noborn", "& $__snap 100 $null @()"),
+    table, ...defs,
+    ids("null", snap(member("$null", null))), ids("zero", snap(member(0, 0))), ids("four", snap(member(4, 0))), ids("noborn", snap(member(100, null))),
     `Write-Output ('asked=' + $script:asked)`,
-    ids("tree", "& $__snap 100 $__t0.AddSeconds(10) @()"),
-    ids("seen", `& $__snap 100 $__t0.AddSeconds(10) ${seen(12)}`), ids("reused", `& $__snap 100 $__t0.AddSeconds(10) ${seen(11)}`),
+    ids("tree", snap(member(100, 10))),
+    ids("seen", snap(member(100, 10), member(200, 12))), ids("reused", snap(member(100, 10), member(200, 11))),
+    ids("held", snap(member(150, 9, true))), ids("lost", snap(member(150, 9))),
+    ids("live", `& $__live @(${[member(100, 10), member(200, 11), member(150, 9, true)].join(",")})`),
     `$__p=$null; $script:asked=0`, ...killTreeLines(),
     `Write-Output ('dead=' + $__e + '/' + $__to + '/' + $__tree.Count + '/' + $script:asked + '/' + $__km)`,
+    fake(deep), `Write-Output ('deep=' + @(${snap(member(1000, 0))}).Count)`,
   ].join("\n")), { encoding: "utf8" });
   const got = Object.fromEntries(res.stdout.trim().split(/\r?\n/).map((l) => l.split(/=(.*)/s).slice(0, 2)));
   assert.deepEqual(got, {
     null: "", zero: "", four: "", noborn: "", asked: "0",
-    tree: "100,101,102", // 103 比父亲老(号是别人用剩的),连它的孩子 104 一起不算;105 没有创建时间
-    seen: "100,101,102,200", // 之前拍到过、还是同一个进程
-    reused: "100,101,102", // 同一个号,已经换人
+    tree: "101,102", // 只返回新认出来的。103 比父亲老(号是别人用剩的),连它的孩子 104 一起不算;105 没有创建时间
+    seen: "101,102,202", // 之前拍到过、还是同一个进程:接着从它往下找
+    reused: "101,102", // 同一个号,已经换人
+    held: "200,201,202", // 父亲已经死了,但号攥在手里:孩子照样认得出
+    lost: "", // 死了又没攥住,不敢认
+    live: "100",
+    deep: "39", // 整条链,不止八层
     dead: `${NOT_STARTED}/False/0/0/`,
   }, res.stderr);
 
   // 整段 wrapper 真跑一遍,回传收在本机。进程全是这里自己起的。
-  const run = async (over) => {
+  const run = async (over, edit = (w) => w) => {
     let server;
     const reply = new Promise((resolve) => {
       server = createServer((req, r) => {
@@ -106,7 +122,7 @@ try {
       });
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
-    const child = spawn(PS, psFile("wrapper.ps1", wrap({ cwd: dir, port: server.address().port, ...over })), { stdio: "ignore" });
+    const child = spawn(PS, psFile("wrapper.ps1", edit(wrap({ cwd: dir, port: server.address().port, ...over }))), { stdio: "ignore" });
     const gone = new Promise((r) => child.once("exit", r));
     try {
       return await Promise.race([reply, gone.then(() => new Promise((r) => setTimeout(r, 2000))).then(() => ({ code: null, out: "没有回传" }))]);
@@ -143,6 +159,26 @@ try {
     const grandchild = Number(/GC=(\d+)/.exec(timed.out)?.[1]);
     assert.ok(grandchild > 4, timed.out);
     assert.equal(alive(grandchild), false, "脱链的孙子也退了");
+    assert.equal(alive(bystander.pid), true, "树外的进程没被碰");
+
+    // 没有容器时只靠快照:一条二十多层、全都还连着的链,一个都不许剩。
+    // 必须 detached:不然 libuv 会把孩子收进它自己的容器,根一死整条链跟着走,漏杀就测不出来。
+    const chain = join(dir, "chain.mjs");
+    const depths = join(dir, "depths.txt");
+    writeFileSync(chain, `import { spawn } from "node:child_process"; import { appendFileSync } from "node:fs";
+const left = Number(process.argv[2]);
+appendFileSync(${JSON.stringify(depths)}, left + " ");
+if (left > 0) spawn(process.execPath, [process.argv[1], String(left - 1)], { detached: true, windowsHide: true, stdio: "ignore" }).unref();
+setTimeout(() => {}, 90_000);`);
+    const noJob = await run({ timeout: 10_000, cmd: `& ${psq(process.execPath)} ${psq(chain)} 24` }, (w) => {
+      assert.ok(w.includes(jobAssignLine()));
+      return w.replace(jobAssignLine(), "$__jobok=$false");
+    });
+    assert.equal(noJob.code, 124, noJob.out);
+    assert.match(readFileSync(depths, "utf8"), / 0 $/, "超时之前整条链都起来了");
+    assert.ok(Number(/已杀掉进程树\((\d+) 个进程,Job 容器不可用\)/.exec(noJob.out)?.[1]) >= 26, noJob.out);
+    const rest = spawnSync(PS, ["-NoProfile", "-Command", "@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -like '*chain.mjs*' }).Count"], { encoding: "utf8" });
+    assert.equal(rest.stdout.trim(), "0", "深层后代全退了");
     assert.equal(alive(bystander.pid), true, "树外的进程没被碰");
   } finally {
     bystander.kill();
