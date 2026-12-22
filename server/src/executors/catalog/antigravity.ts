@@ -38,7 +38,8 @@ interface AgyResult {
   status?: string;
   response?: string;
   error?: string;
-  /** 要问人、`-p` 下没人批而被拒的操作。有它的那一轮到此为止,response 多半是空的(1.6.2 实测)。 */
+  /** 要问人、`-p` 下没人批而被拒的操作。主对话里的被拒,那一轮到此为止(status 仍是 SUCCESS,response 是拒之前说过的);
+   *  子智能体里的被拒,主对话照样接着答完(1.6.2 实测)。 */
   denied_actions?: { action?: string; display_name?: string }[];
 }
 
@@ -120,6 +121,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
   let jsonLines = 0; // 一行都没解析出来 = --output-format 多半没生效
   let textChunks = 0;
   let denied: string[] = [];
+  let saidSinceTool = false; // 最后一次动手之后还说过话 = 没有停在那次动手上
   const toolSeen = new Set<number>(); // step_index → 这次工具调用已经记过了
   const toolFailed = new Set<number>();
   let strayTail = ""; // 解析不了的行(升级提示之类),只在兜底报错时用得上
@@ -136,8 +138,10 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     sendSession(su.conversation_id);
     // step_type:"user_input" 是 CLI 把我们刚发过去的 prompt 回显一遍,写进时间线
     // 等于把任务正文抄一份进会话记录。其余类型一律照收(未知类型宁可多记)。
+    if (su.step_type === "tool" || su.step_type === "subagent" || su.tool_info || su.subagent_info) saidSinceTool = false;
     if (su.text_delta && su.step_type !== "user_input") {
       textChunks += 1;
+      saidSinceTool = true;
       push({ kind: "text", text: su.text_delta });
     }
     const info = su.tool_info;
@@ -232,10 +236,10 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
         message:
           `${label} 以 exit ${o.exitStatus} 结束${tail ? `：${tail.slice(0, 2000)}` : ",且 stderr 为空"}${flagHint}`,
       });
-    else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0 && denied.length)
+    else if (!lifecycle.stopRequested && o.exitStatus === 0 && denied.length && !saidSinceTool)
       push({
         kind: "error",
-        message: `${label} 想做一件没放行的操作（${denied.join("、")}），agy 拒掉之后直接结束了这一轮、没有回答。会话还在，再发一句就能接着聊`,
+        message: `${label} 想做一件没放行的操作（${denied.join("、")}），agy 拒掉之后直接结束了这一轮，${textChunks ? "上面的话没有说完" : "没有回答"}。会话还在，再发一句就能接着聊`,
       });
     else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0)
       push({

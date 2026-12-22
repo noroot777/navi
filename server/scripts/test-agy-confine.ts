@@ -2,11 +2,12 @@
 //
 // 沙箱本身靠 agy 自己，真 CLI 的行为见 agy-confine.ts 头部；这里钉我们交给它的东西，不起真 agy：
 //   ① 规则：开口放行、该拒的点名；agy 的 deny 压过一切，所以包着开口的拒读项不能写进去，表达不了的直接拒跑；
-//   ② 用户在 agy 里存过的放行能放宽范围的（尤其 `command(...)`：命令直接出沙箱）一律拒跑，读不懂的配置也拒跑；
-//   ③ 家目录里 agy 会加载的东西（换着大小写写的、软链接的、别的目录名的）起跑前挪走，只剩 Navi 的钩子；
+//      沙箱自带可写的地方全部点名拒写，家目录或看得见的项目落在里面就拒跑；
+//   ② 这一轮 agy 读的是 Navi 每次重写的那份配置，用户存过的放行、MCP、钩子都不在里面；没有回合身份就一个 MCP 都没有；
+//   ③ 家目录里 agy 会加载的东西（换着大小写写的、软链接的、别的目录名的）起跑前挪走；拒跑的话什么都不动；
 //   ④ 钩子：越界给原因，不越界不表态；软链接按指着的地方算；自己出错回「拒」；
 //   ⑤ 通用执行器：额外参数放宽不了；没接沙箱的执行器带着只读范围来就拒跑、不起进程；
-//   ⑥ 被 agy 拒掉而整轮没回答时，说清是哪件事。
+//   ⑥ 停在一次被拒的操作上时说清是哪件事，前面说过话也一样；拒掉之后还接着答了的不算。
 //
 // 跑法：npm -w server run test:agy-confine
 import "./isolated-data.js";
@@ -14,19 +15,22 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentEvent } from "@navi/shared";
 import type { WriteConfinement } from "../src/executors/write-confine.js";
 
 // 先导 claude 执行器：catalog ↔ executors/claude.ts 的循环依赖（同 test-agy-stream.ts）。
 await import("../src/executors/claude.js");
-const { agyConfinedArgs, agyConfinedExtraArgs, agyConfinedSettings, wideningGrants } = await import("../src/executors/agy-confine.js");
+const { agyConfinedArgs, agyConfinedExtraArgs, agyConfinedSettings, agyStateDir } = await import("../src/executors/agy-confine.js");
 const { agyToolRefusal } = await import("../src/executors/agy-scope-gate.js");
 const { GenericCliExecutor } = await import("../src/executors/generic.js");
 const { antigravitySpec } = await import("../src/executors/catalog/antigravity.js");
 const { geminiSpec } = await import("../src/executors/catalog/gemini.js");
 
-const stage = realpathSync(mkdtempSync(join(tmpdir(), "navi-agy-confine-")));
+// 不放系统临时目录：agy 的沙箱默认放开那儿，家目录在里面一律拒跑。`data/` 不入库。
+const stageRoot = join(import.meta.dirname, "..", "..", "data");
+mkdirSync(stageRoot, { recursive: true });
+const stage = realpathSync(mkdtempSync(join(stageRoot, "navi-agy-confine-")));
 const home = join(stage, "user");
 const root = join(home, ".navi", "bots", "b1");
 const otherBot = join(home, ".navi", "bots", "b2");
@@ -34,7 +38,7 @@ const seen = join(home, "code", "seen");
 const nested = join(seen, "nested");
 const unseen = join(home, "code", "unseen");
 const gitconfig = join(home, ".gitconfig");
-for (const dir of [root, otherBot, nested, unseen, join(home, ".gemini", "config", "projects"), join(home, ".gemini", "antigravity-cli")]) mkdirSync(dir, { recursive: true });
+for (const dir of [root, otherBot, nested, unseen, join(home, ".navi", "beside"), join(home, ".gemini", "config", "projects"), join(home, ".gemini", "antigravity-cli")]) mkdirSync(dir, { recursive: true });
 writeFileSync(join(seen, "a.txt"), "ok");
 writeFileSync(join(unseen, "s.txt"), "secret");
 writeFileSync(gitconfig, "");
@@ -42,18 +46,19 @@ const box: WriteConfinement = {
   writeRoot: root, protectedPaths: [seen], readFiles: [gitconfig],
   hiddenPaths: [home, join(home, ".navi"), join(home, ".claude"), otherBot, nested, unseen],
 };
-const env = { HOME: home };
+const env = { HOME: home, NAVI_TASK_ID: "t1", NAVI_TURN_TOKEN: "turn-secret" };
 const platform = "darwin" as const;
 
 type Permissions = { allow: string[]; ask: string[]; deny: string[] };
 const permissionsOf = (settings: Record<string, unknown>) => settings.permissions as Permissions;
 const settingsIn = (args: readonly string[]) => JSON.parse(args[args.indexOf("--settings") + 1]) as Record<string, unknown>;
-const config = join(home, ".gemini", "config", "config.json");
-const grant = (...allow: string[]) => writeFileSync(config, JSON.stringify({ userSettings: { globalPermissionGrants: { allow } } }));
+const geminiDir = join(agyStateDir(root), "chat");
+const settingsOf = (over: Partial<WriteConfinement> = {}, navi = true, given: Record<string, string> = env) =>
+  agyConfinedSettings({ ...box, ...over }, { env: given, navi, geminiDir });
 
 try {
   // ① 规则
-  const { settings, scope } = agyConfinedSettings(box, home, true);
+  const { settings, scope } = settingsOf();
   assert.equal(settings.enableTerminalSandbox, true);
   assert.equal(settings.toolPermission, "proceed-in-sandbox");
   assert.equal(settings.agentMode, "", "用户平时开着 auto 也要换回默认模式");
@@ -61,56 +66,71 @@ try {
   assert.deepEqual([...allow].sort(), [`read_file(${root})`, `read_file(${seen})`, `read_file(${gitconfig})`, `write_file(${root})`, "mcp(navi/*)"].sort());
   for (const rule of [
     `write_file(${seen})`, `read_file(${nested})`, `read_file(${unseen})`, `read_file(${otherBot})`, `read_file(${join(home, ".claude")})`,
-    `read_file(${join(home, ".gemini", "antigravity-cli", "brain")})`, `read_file(${join(home, "Library", "Caches")})`, "write_file(/tmp)",
+    `read_file(${join(geminiDir, "antigravity-cli", "brain")})`, `read_file(${join(home, ".gemini")})`, `write_file(${geminiDir})`,
+    "write_file(/tmp)", "write_file(/private/tmp)", "write_file(/private/var/folders)", `write_file(${realpathSync(tmpdir())})`,
+    ...["Library/Caches", ".cache", ".npm", ".cargo", "Library/Application Support/go", "memory"].flatMap((name) => [`read_file(${join(home, name)})`, `write_file(${join(home, name)})`]),
+    ...["scratch", "memory", "knowledge"].map((name) => `write_file(${join(geminiDir, "antigravity-cli", name)})`), `write_file(${join(dirname(geminiDir), "memory")})`,
+    `write_file(${join(home, ".navi", "beside")})`, `write_file(${otherBot})`,
     ...[".agents", ".agent", "_agents", "_agent", ".gemini", "AGENTS.md", "GEMINI.md"].map((name) => `write_file(${join(root, name)})`),
   ]) assert.ok(deny.includes(rule), `要拒：${rule}`);
-  for (const path of [home, join(home, ".navi")]) assert.ok(!deny.includes(`read_file(${path})`), `包着开口的不能写成拒，会把开口一起压死：${path}`);
+  for (const path of [home, join(home, ".navi"), join(home, "code")]) {
+    assert.ok(!deny.includes(`read_file(${path})`) && !deny.includes(`write_file(${path})`), `包着开口的不能写成拒，拒写也会把里面的读一起收掉：${path}`);
+  }
+  for (const path of ["/bin", "/usr", "/opt", "/private"]) assert.ok(!deny.includes(`write_file(${path})`), `系统目录拒了写，命令就起不来：${path}`);
   assert.ok(!deny.some((rule) => rule === `write_file(${root})`));
-  assert.ok(!permissionsOf(agyConfinedSettings(box, home, false).settings).allow.some((rule) => rule.startsWith("mcp")), "一次性调用不放行 navi MCP");
-  assert.throws(() => agyConfinedSettings({ ...box, protectedPaths: [home], hiddenPaths: [join(home, ".navi")] }, home, true), /包着 Navi 自己的数据/, "开口里包着家目录的拒读项表达不了");
-  assert.throws(() => agyConfinedSettings({ ...box, protectedPaths: [join(home, "a(b)")] }, home, true), /字符/, "规则写不出来的路径不能悄悄漏掉");
-  assert.throws(() => agyConfinedSettings({ ...box, hiddenPaths: ["/opt/x*"] }, home, true), /字符/);
-  assert.doesNotThrow(() => agyConfinedSettings({ ...box, hiddenPaths: [join(home, "x*")] }, home, true), "用户目录下的本来就看不见，不为它拒跑");
-  assert.throws(() => agyConfinedArgs({ confine: box, env, platform: "win32" }), /Windows/);
+  assert.ok(!permissionsOf(settingsOf({}, false).settings).allow.some((rule) => rule.startsWith("mcp")), "一次性调用不放行 navi MCP");
+  assert.throws(() => settingsOf({ protectedPaths: [home], hiddenPaths: [join(home, ".navi")] }), /包着 Navi 自己的数据/, "开口里包着家目录的拒读项表达不了");
+  assert.throws(() => settingsOf({ protectedPaths: [join(home, "a(b)")] }), /字符/, "规则写不出来的路径不能悄悄漏掉");
+  assert.throws(() => settingsOf({ hiddenPaths: ["/opt/x*"] }), /字符/);
+  assert.doesNotThrow(() => settingsOf({ hiddenPaths: [join(home, "x*")] }), "用户目录下的本来就看不见，不为它拒跑");
+  for (const inside of ["/tmp/bot", join(tmpdir(), "bot"), join(home, ".cache", "bot"), join(home, "Library", "Caches", "bot")]) {
+    assert.throws(() => settingsOf({ writeRoot: inside }), /默认放开/, `家目录在沙箱自带可写的地方里：${inside}`);
+    assert.throws(() => settingsOf({ protectedPaths: [seen, inside] }), /没法只读/, `看得见的项目在那里面：${inside}`);
+  }
+  const custom = { ...env, TMPDIR: join(home, "tmp"), XDG_CACHE_HOME: join(home, "xdg") };
+  for (const inside of [join(custom.TMPDIR, "bot"), join(custom.XDG_CACHE_HOME, "bot")]) {
+    assert.throws(() => settingsOf({ writeRoot: inside }, true, custom), /默认放开/, `环境变量改过位置的也算：${inside}`);
+  }
+  for (const other of ["win32", "linux"] as const) assert.throws(() => agyConfinedArgs({ confine: box, env, platform: other }), /macOS/);
 
-  // ② 用户存过的放行
-  assert.deepEqual(wideningGrants(home, scope), [], "没有配置文件就没有放行");
-  grant("mcp(navi/get_task)", `read_file(${seen}/a.txt)`, `write_file(${root}/x)`);
-  assert.deepEqual(wideningGrants(home, scope), [], "没越出范围的不算");
-  const wide = ["command(git)", "read_file(*)", `read_file(${unseen})`, `write_file(${seen})`, "read_file(src)", "read_url(example.com)", "unsandboxed(ls)"];
-  grant(...wide);
-  assert.deepEqual(wideningGrants(home, scope), wide);
-  assert.throws(() => agyConfinedArgs({ confine: box, env, platform }), /command\(git\)/, "报错里点出是哪几条");
-  grant();
-  writeFileSync(join(home, ".gemini", "antigravity-cli", "settings.json"), JSON.stringify({ permissions: { allow: ["command(npm)"] } }));
-  assert.deepEqual(wideningGrants(home, scope), ["command(npm)"]);
-  rmSync(join(home, ".gemini", "antigravity-cli", "settings.json"));
-  const project = (name: string, folder: string, rule: string) => writeFileSync(join(home, ".gemini", "config", "projects", name),
-    JSON.stringify({ projectResources: { resources: [{ gitFolder: { folderUri: `file://${folder}` } }] }, permissionGrants: { permissionGrants: { allow: [rule] } } }));
-  project("holds.json", join(home, ".navi"), "command(a)");
-  project("elsewhere.json", unseen, "command(b)");
-  project("default-cli-project.json", unseen, "command(c)");
-  assert.deepEqual(wideningGrants(home, scope).sort(), ["command(a)", "command(c)"], "默认项目、包着家目录的项目算；别的项目不算");
-  for (const name of readdirSync(join(home, ".gemini", "config", "projects"))) rmSync(join(home, ".gemini", "config", "projects", name));
-  writeFileSync(config, "{ 坏的");
-  assert.throws(() => agyConfinedArgs({ confine: box, env, platform }), /读不懂/, "说不清放行了什么就不起");
-  grant();
+  // ② 这一轮读的配置
+  const mine = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, "config", name), "utf8")) as Record<string, never>;
+  mkdirSync(join(home, ".gemini", "config"), { recursive: true });
+  writeFileSync(join(home, ".gemini", "config", "config.json"), JSON.stringify({ userSettings: { globalPermissionGrants: { allow: ["command(git)"] } } }));
+  writeFileSync(join(home, ".gemini", "config", "mcp_config.json"), JSON.stringify({ mcpServers: { other: { command: "x" } } }));
+  mkdirSync(join(geminiDir, "config", "projects"), { recursive: true });
+  mkdirSync(join(geminiDir, "antigravity-cli", "conversations"), { recursive: true });
+  for (const file of ["config/projects/default-cli-project.json", "config/plugins.json", "antigravity-cli/settings.json"]) writeFileSync(join(geminiDir, file), "{ 上一轮留下的");
+  const first = agyConfinedArgs({ confine: box, env, platform });
+  assert.equal(first[first.indexOf("--gemini_dir") + 1], geminiDir, "不读用户的那一份");
+  assert.ok(!geminiDir.startsWith(`${root}/`), "配置不能放在 Bot 写得到的地方");
+  assert.deepEqual(readdirSync(join(geminiDir, "config")).sort(), ["config.json", "hooks.json", "mcp_config.json"], "每次整份重写");
+  assert.deepEqual(readdirSync(join(geminiDir, "antigravity-cli")), ["conversations"], "会话留着，续聊靠它；设置不留");
+  const servers = (mine(geminiDir, "mcp_config.json") as { mcpServers: Record<string, { env: Record<string, string> }> }).mcpServers;
+  assert.deepEqual(Object.keys(servers), ["navi"], "用户自己配的 MCP 不进来");
+  assert.ok(servers.navi.env.NAVI_TURN_FINGERPRINT && !JSON.stringify(servers).includes("turn-secret"), "带回合指纹，令牌本身不落盘");
+  assert.ok(!JSON.stringify([settingsIn(first), mine(geminiDir, "config.json")]).includes("command("), "用户存过的放行不进来");
+  for (const [why, opts] of [["一次性调用", { env, withoutNaviMcp: true }], ["没有回合身份", { env: { HOME: home } }]] as const) {
+    const sealed = agyConfinedArgs({ confine: box, platform, ...opts });
+    const dir = sealed[sealed.indexOf("--gemini_dir") + 1];
+    assert.notEqual(dir, geminiDir, `${why}：不能改掉正在进行的对话那一份`);
+    assert.deepEqual(mine(dir, "mcp_config.json"), { mcpServers: {} }, `${why}：一个 MCP 都没有`);
+    assert.ok(!permissionsOf(settingsIn(sealed)).allow.some((rule) => rule.startsWith("mcp")), why);
+  }
 
   // ③ 家目录里会被加载的东西
   const evil = JSON.stringify({ evil: {} });
   for (const dir of [".AGENTS", "_agents", ".gemini"]) { mkdirSync(join(root, dir)); writeFileSync(join(root, dir, "hooks.json"), evil); }
   symlinkSync(join(unseen, "s.txt"), join(root, "AGENTS.md"));
   writeFileSync(join(root, "GEMINI.md"), "普通文件留着");
+  const before = readdirSync(root).sort();
+  assert.throws(() => agyConfinedArgs({ confine: { ...box, protectedPaths: ["/tmp/x"] }, env, platform }), /没法只读/);
+  assert.deepEqual(readdirSync(root).sort(), before, "拒跑的那一次什么都没动");
   const args = agyConfinedArgs({ confine: box, env, platform });
-  assert.deepEqual(readdirSync(root).sort(), [".agents", ".navi-set-aside", "GEMINI.md"]);
+  assert.deepEqual(readdirSync(root).sort(), [".navi-set-aside", "GEMINI.md"]);
   assert.equal(readdirSync(join(root, ".navi-set-aside")).length, 4, "挪走，不删");
-  assert.deepEqual(readdirSync(join(root, ".agents")), ["hooks.json"]);
-  assert.ok(!permissionsOf(settingsIn(args)).deny.includes(`write_file(${join(unseen, "s.txt")})`), "先挪走再拼规则，软链接指着的地方不进名单");
-  agyConfinedArgs({ confine: box, env, platform });
-  assert.equal(readdirSync(join(root, ".navi-set-aside")).length, 4, "自己那份钩子不会被当成多出来的");
-  writeFileSync(join(root, ".agents", "mcp_config.json"), "{}");
-  agyConfinedArgs({ confine: box, env, platform });
-  assert.deepEqual(readdirSync(join(root, ".agents")), ["hooks.json"], "混进来别的就整份换掉");
+  const locked = permissionsOf(settingsIn(args)).deny;
+  assert.ok(locked.includes(`write_file(${join(root, "AGENTS.md")})`) && !locked.includes(`write_file(${join(unseen, "s.txt")})`), "锁的是家目录里的那个名字，不是软链接指着的地方");
   assert.ok(args.includes("--sandbox") && args.includes("--no-server") && !args.includes("--dangerously-skip-permissions"));
 
   // ④ 钩子
@@ -131,7 +151,7 @@ try {
   ] as const) assert.equal(refused(name, input), true, `该拦：${name} ${JSON.stringify(input)}`);
   assert.equal(refused("call_mcp_tool", { ServerName: "navi", ToolName: "x" }, { navi: false }), true, "一次性调用连 navi 也不给");
 
-  const hooks = JSON.parse(readFileSync(join(root, ".agents", "hooks.json"), "utf8")) as { "navi-scope": { PreToolUse: { hooks: { command: string }[] }[] } };
+  const hooks = JSON.parse(readFileSync(join(geminiDir, "config", "hooks.json"), "utf8")) as { "navi-scope": { PreToolUse: { hooks: { command: string }[] }[] } };
   const command = hooks["navi-scope"].PreToolUse[0].hooks[0].command;
   const runHook = (input: string) => {
     const done = spawnSync("sh", ["-c", command], { input, encoding: "utf8", cwd: join(import.meta.dirname, "..") });
@@ -151,39 +171,61 @@ try {
   ]), ["--effort", "high", "--print-timeout=10m"]);
   const said = join(stage, "argv.json");
   const stub = join(stage, "agy-stub.mjs");
-  const lines = [
-    { event: "init", conversation_id: "c1", init: {} },
-    { event: "result", result: { conversation_id: "c1", status: "SUCCESS", response: "", denied_actions: [{ action: "write_file", display_name: "Edit" }] } },
+  type Step = Record<string, unknown>;
+  const step = (update: Step) => ({ event: "step_update", step_update: { conversation_id: "c1", ...update } });
+  const speak = (text: string) => step({ step_type: "agent_response", state: "ACTIVE", text_delta: text });
+  const refusedRead = [
+    step({ step_type: "tool", step_index: 3, state: "ACTIVE", tool_name: "read_file", tool_info: { name: "read_file" } }),
+    step({ step_type: "tool", step_index: 3, state: "ERROR", tool_name: "read_file", tool_info: { name: "read_file", error: { message: "denied" } } }),
   ];
+  const end = (response = "", denied: string[] = ["read_file"]) =>
+    ({ event: "result", result: { conversation_id: "c1", status: "SUCCESS", response, denied_actions: denied.map((action) => ({ action })) } });
+  const stream = join(stage, "stream.jsonl");
   writeFileSync(stub, `#!${process.execPath}
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(said)}, JSON.stringify(process.argv.slice(2)));
-process.stdout.write(${JSON.stringify(lines.map((line) => JSON.stringify(line)).join("\n") + "\n")});
+process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
 `);
   chmodSync(stub, 0o755);
-  const run = async (spec: typeof antigravitySpec, confine: WriteConfinement | undefined) => {
+  const run = async (spec: typeof antigravitySpec, confine: WriteConfinement | undefined, steps: readonly object[] = [speak("好"), end("好", [])]) => {
     rmSync(said, { force: true });
+    writeFileSync(stream, [{ event: "init", conversation_id: "c1", init: {} }, ...steps].map((line) => `${JSON.stringify(line)}\n`).join(""));
     const handle = new GenericCliExecutor(spec, { bin: stub, extraArgs: ["--dangerously-skip-permissions"] }).run({ cwd: root, prompt: "你好", confine, env });
     const events: AgentEvent[] = [];
     for await (const event of handle.events) events.push(event);
     await handle.cleanup?.();
     return {
       argv: existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) as string[] : null,
+      text: events.flatMap((event) => event.kind === "text" ? [event.text] : []).join(""),
       error: events.flatMap((event) => event.kind === "error" ? [event.message] : []).join("\n"),
     };
   };
-  if (process.platform !== "win32") {
+  if (process.platform === "darwin") {
     const confined = await run(antigravitySpec, box);
     assert.ok(confined.argv?.includes("--sandbox"));
     assert.ok(!confined.argv?.includes("--dangerously-skip-permissions"), "固定参数和 profile 里的都不能带进来");
-    assert.match(confined.error, /write_file/, "⑥ 说清是哪件事被拒了");
-    assert.doesNotMatch(confined.error, /issue #76/, "不再误报成 stdout 丢了");
-    grant("command(git)");
-    const widened = await run(antigravitySpec, box);
-    assert.equal(widened.argv, null, "放宽了就不起进程");
-    assert.match(widened.error, /command\(git\)/);
-    grant();
+    assert.equal(confined.error, "");
+    const outside = await run(antigravitySpec, { ...box, protectedPaths: ["/tmp/x"] });
+    assert.equal(outside.argv, null, "保证不了只读就不起进程");
+    assert.match(outside.error, /没法只读/);
+  }
+  if (process.platform !== "win32") {
     assert.ok((await run(antigravitySpec, undefined)).argv?.includes("--dangerously-skip-permissions"), "普通任务不变");
+
+    // ⑥ 停在被拒的操作上
+    const silent = await run(antigravitySpec, undefined, [...refusedRead, end()]);
+    assert.match(silent.error, /read_file.*没有回答/);
+    assert.doesNotMatch(silent.error, /issue #76/, "不再误报成 stdout 丢了");
+    for (const [why, steps] of [
+      ["正文走流", [speak("我先看看"), ...refusedRead, end("我先看看")]],
+      ["正文只在 result 里", [...refusedRead, end("我先看看")]],
+    ] as const) {
+      const partial = await run(antigravitySpec, undefined, steps);
+      assert.equal(partial.text, "我先看看", `${why}：说过的留着`);
+      assert.match(partial.error, /read_file.*没有说完/, `${why}：不能当成答完了`);
+    }
+    const answered = [step({ step_type: "subagent", state: "ACTIVE", subagent_info: { subagents: [{ role: "x" }] } }), speak("那边读不到，结论是这样"), end("那边读不到，结论是这样")];
+    assert.equal((await run(antigravitySpec, undefined, answered)).error, "", "子智能体里被拒、主对话接着答完了的，不是中断");
   }
   const unsupported = await run(geminiSpec, box);
   assert.equal(unsupported.argv, null, "没接沙箱的执行器不能悄悄不设限地跑起来");

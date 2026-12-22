@@ -1,4 +1,4 @@
-// agy 的 PreToolUse 钩子进程（agy-confine.ts 写进 `.agents/hooks.json`）：stdin 收一次工具调用，stdout 回一句决定。
+// agy 的 PreToolUse 钩子进程（agy-confine.ts 写进它那一轮的 `hooks.json`）：stdin 收一次工具调用，stdout 回一句决定。
 // 自己出错也要回「拒」并以 0 退出：agy 把非零退出、坏 JSON 当成没说话（docs/hooks「fail open」）。
 import { readFileSync } from "node:fs";
 import { agyToolRefusal, type AgyScope, type AgyToolCall } from "./agy-scope-gate.js";
