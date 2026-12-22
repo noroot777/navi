@@ -7,6 +7,7 @@
 //   · 页面有默认：选机器页（原地址留着、只补编号）→ 打开一台记住它 → 不带编号再来跳过去；编号对不上 404 说清楚；
 //     `//别处` 跳不出站；
 //   · 一个绑定码绑成了没有只看它自己：别处先绑好的、换了新码的、绑完又解的都不算，别人问不到；
+//   · 旧库升级：服务和管理命令同时补列，两边都成；真的加不上照样报错；
 //   · 重名、没报名字的：各处带上编号分得清；不重名的不带；
 //   · 两台前端不一样：页面各发各的、盖着自己的编号，文件全都同名、内容不同，从页面到入口、懒加载、样式里的字体一路
 //     都在自己那一份里；没写明是哪一份又说不清是谁来要的，404 不乱给；
@@ -15,7 +16,12 @@
 //
 // 跑法：npm -w server run test:hub-machines
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { hubMachineId, withHubMachine } from "@navi/shared/hub";
+import { createClient, type Client, type InStatement } from "../src/db/node-sqlite-client.js";
+import { ensureHubSchema } from "../src/db/schema-hub.js";
 import { bearer, bind, cleanup, fixture, http, navi, newMachine, redeem, sleep, sse, startHub, startLocal, writeBundle, type Hub, type Local, type Reply } from "./hub-test-kit.js";
 
 async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T | null | undefined | false>): Promise<T> {
@@ -31,6 +37,34 @@ async function until<T>(label: string, timeoutMs: number, probe: () => Promise<T
 const dropsSince = (local: Local, since: number): number => local.events.filter((e) => e.ev === "disconnected" && e.t > since).length;
 const titleOf = (page: Reply): string => /<title>([^<]*)<\/title>/.exec(page.text)?.[1] ?? "";
 const linksOf = (page: Reply): string[] => [...page.text.matchAll(/<li><a href="([^"]+)"/g)].map((m) => m[1]!.replaceAll("&amp;", "&"));
+
+// ── 旧库升级：几个连接同时补 hub_bind_codes.binding_id ─────────────────────────────
+{
+  const OLD = "CREATE TABLE hub_bind_codes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)";
+  const dir = mkdtempSync(join(tmpdir(), "navi-hub-schema-"));
+  const open = (name: string) => createClient({ url: join(dir, name) });
+  const clients = [open("old.db"), open("old.db"), open("old.db")];
+  const broken = open("broken.db");
+  try {
+    await clients[0]!.executeMultiple(OLD);
+    await Promise.all(clients.map(ensureHubSchema));
+    const columns = (await clients[0]!.execute("PRAGMA table_info(hub_bind_codes)")).rows.map((row) => row.name);
+    assert.equal(columns.filter((name) => name === "binding_id").length, 1);
+
+    await broken.executeMultiple(OLD);
+    const failing = {
+      executeMultiple: (sql: string) => broken.executeMultiple(sql),
+      execute: async (stmt: InStatement) => {
+        if (String(stmt).startsWith("ALTER")) throw new Error("disk I/O error");
+        return broken.execute(stmt);
+      },
+    } as Client;
+    await assert.rejects(ensureHubSchema(failing), /disk I\/O error/, "列没加上就得报出来");
+  } finally {
+    for (const client of [...clients, broken]) client.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 let hub: Hub | null = null;
 try {

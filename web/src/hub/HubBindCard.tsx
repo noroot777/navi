@@ -73,7 +73,8 @@ export function HubBindCard({ notify }: { notify: Notify }) {
       }
       refreshHubPresence();
       const label = machineLabel(result.machine, rows);
-      const open = code.first && rows.length === 1 && result.machine.id !== watchingMachine();
+      // 两次读之间那台又被解绑、换绑了别的：名单里剩的不是它，就不去开。
+      const open = code.first && rows.length === 1 && rows[0]!.id === result.machine.id && result.machine.id !== watchingMachine();
       notify(`已绑定「${label}」${open ? "，正在打开它" : ""}`);
       if (open) setOpening({ id: result.machine.id, label });
     };

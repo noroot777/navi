@@ -286,6 +286,20 @@ try {
     await context.close();
   }
 
+  {
+    // 绑成的那台转眼被解绑、换绑了另一台：名单里剩的不是它，不去开一台已经不在名下的。
+    const { hub, page, context } = await open([], { query: "?card" });
+    await page.getByRole("button", { name: "获取绑定码" }).click();
+    await page.getByText("ABCD-2345").waitFor();
+    hub.machines = [machine(B, "家里 PC")];
+    hub.code = { state: "bound", machine: machine(A, "公司 Mac") };
+    await waitUntil(async () => (await page.evaluate(() => window.__notes)).length > 0);
+    assert.deepEqual(await page.evaluate(() => window.__notes), ["已绑定「公司 Mac」"]);
+    await page.waitForTimeout(1_000);
+    assert.ok(at(page).startsWith(FIXTURE));
+    await context.close();
+  }
+
   // ── 手机宽度 ─────────────────────────────────────────────────────────────────
   {
     const long = "研发二部靠窗那台一直开着的 MacBook Pro";

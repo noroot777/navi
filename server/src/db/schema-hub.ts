@@ -109,8 +109,19 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS hub_local_audit_at_idx ON hub_local_audit (at);
   `);
-  const codeColumns = (await client.execute("PRAGMA table_info(hub_bind_codes)")).rows;
-  if (!codeColumns.some((column) => column.name === "binding_id")) {
+  await addBindingIdColumn(client);
+}
+
+/**
+ * 升级时服务和管理命令可能同时在建表：两边都看到没有这一列、都去加，后加的那个会报重名。加失败了再看一眼，列已经在了
+ * 就是别的连接刚加上的；还没有，那是真的出错，照抛。
+ */
+async function addBindingIdColumn(client: Client): Promise<void> {
+  const present = async () => (await client.execute("PRAGMA table_info(hub_bind_codes)")).rows.some((column) => column.name === "binding_id");
+  if (await present()) return;
+  try {
     await client.execute("ALTER TABLE hub_bind_codes ADD COLUMN binding_id TEXT");
+  } catch (error) {
+    if (!(await present())) throw error;
   }
 }
