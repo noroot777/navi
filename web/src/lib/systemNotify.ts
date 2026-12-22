@@ -12,6 +12,7 @@
 // 噪音。几个页面各收到一份时靠 key 合成一条（浏览器和 Windows 按 tag、mac 按通知 id 替换）。
 import type { ServerEvent } from "@navi/shared";
 import { subscribeEvents } from "./events.ts";
+import { machineScoped, pushPage } from "./hubMachine.ts";
 import { safeStorage } from "./safeStorage.ts";
 import { batchNotices, WINDOW_MS, type Shown } from "./noticeBatch.ts";
 import { startTaskViewing, viewedSomewhere } from "./taskViewing.ts";
@@ -82,7 +83,7 @@ export function openNoticeTarget(projectId: string | null, taskId: string | null
   window.focus();
   if (!projectId) return;
   const params = new URLSearchParams({ project: projectId, ...(taskId ? { task: taskId } : {}) });
-  window.history.pushState(null, "", `/?${params.toString()}`);
+  pushPage(`/?${params.toString()}`);
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
@@ -96,7 +97,7 @@ function show(notice: Shown): void {
     return;
   }
   const body = notice.subtitle ? `${notice.body}\n${notice.subtitle}` : notice.body;
-  const shown = new Notification(notice.title, { body, tag: notice.key });
+  const shown = new Notification(notice.title, { body, tag: machineScoped(notice.key) });
   shown.onclick = () => {
     openNoticeTarget(notice.projectId, notice.taskId);
     shown.close();

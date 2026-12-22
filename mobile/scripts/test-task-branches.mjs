@@ -39,6 +39,8 @@ const mocks = {
     }`,
   "react-native-safe-area-context": `export const useSafeAreaInsets = () => ({bottom:0});`,
   "@/lib/theme": `export const useTheme = () => ({});`,
+  "@/lib/useDraft": `import {useState} from "react"; export const useDraft = () => [...useState(undefined), () => () => {}];`,
+  "@/lib/currentMachine": `export const currentMachine = {known: () => true};`,
   "@/lib/util": `export const groupLabel = (group) => group.name;`,
   "@/lib/store": `export const useStore = (select) => select(window.mock.store);`,
   "@/lib/api": `export const api = {
@@ -63,6 +65,7 @@ const mocks = {
     export const Pill = ({label,active,onPress}) => <button aria-pressed={active} onClick={onPress}>{label}</button>;
     export const Button = ({label,onPress,disabled}) => <button disabled={disabled} onClick={onPress}>{label}</button>;
     export const Input = ({value,onChangeText,placeholder}) => <textarea placeholder={placeholder} value={value} onChange={(event) => onChangeText(event.target.value)}/>;`,
+  "@/components/MachineWait": `export const MachineWait = () => null;`,
   "@/components/ScheduleFields": `export const ScheduleFields = () => null;`,
   "@/components/TeamTaskOptions": `export const TeamTaskOptions = () => null;`,
   "@/components/ExecutionConfig": `export const ExecutionConfig = () => null;`,
@@ -86,6 +89,9 @@ const bundle = await esbuild.build({
       const key = args.path === "./api" && args.importer.endsWith("useTaskBranches.ts") ? "@/lib/api" : args.path;
       if (mocks[key]) return {path:key,namespace:"shell"};
       if (key === "@/lib/useTaskBranches") return {path:repo+"mobile/src/lib/useTaskBranches.ts"};
+      if (key === "@/lib/alertFailure") return {path:repo+"mobile/src/lib/alertFailure.ts"};
+      if (key === "@/lib/freshness") return {path:repo+"mobile/src/lib/freshness.ts"};
+      if (key === "@/components/MachinePage") return {path:repo+"mobile/src/components/MachinePage.tsx"};
       if (key === "@/lib/constants") return {path:repo+"mobile/src/lib/constants.ts"};
       if (/^react(\/.*)?$/.test(key)) return {path:require.resolve(key)};
     });

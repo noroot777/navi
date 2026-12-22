@@ -1,5 +1,8 @@
 // 经 Hub 打开时前端的几样判断（docs/hub.md 3.2、5.4、5.5、第 8 节）：
 //   · 页顶那一句：本机不在线怎么说（上次在线、版本）、账号不绑本机了；Hub 回的 503 怎么合进手里那份；
+//   · 名下不止一台时说清是哪台，被解绑了、网址没说是哪台各一句，后面给哪个去处；Hub 回的 409 怎么合进来（6.7）；
+//   · 电脑怎么称呼：重名的才带编号；「绑定本机」卡逐台列、逐台解绑，正看着的那台不给「打开」；
+//   · 草稿跨过整页载入（lib/draftKeep.ts）：只还给同一个人，在途的不存，放不下先舍截图；离开会丢什么（leaveGuard）；
 //   · 版本差：本机比 Hub 新要提示；比「Hub 往前数 10 个版本」还旧，只在数得出确实超过时才提示，dev 版不比；
 //   · 本机给的地址当不可信输入：window.open / 终端链接只开 http(s)；正文图片只放同源、https、data:image、blob，
 //     经 Hub 时 http 不放；
@@ -11,11 +14,19 @@
 //
 // 跑法：npm -w web run test:hub-view
 import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { AuthState } from "@navi/shared";
-import type { HubConnectionView, HubPresence } from "@navi/shared/hub";
+import type { HubConnectionView, HubMachineView, HubPresence } from "@navi/shared/hub";
 import { isViaHub } from "../src/auth/authContext.ts";
-import { hubOfflineLine, hubVersionGap, presenceAfterOffline, shortWhen } from "../src/hub/hubVersion.ts";
+import { HubBoundMachines } from "../src/hub/HubBoundMachines.tsx";
+import { bindingMachine, machineLabel, twinTag } from "../src/hub/machineNames.ts";
+import { hubOfflineLine, hubVersionGap, hubWayOut, presenceAfterMachineError, presenceAfterOffline, shortWhen } from "../src/hub/hubVersion.ts";
 import { coalescedReader } from "../src/lib/coalescedReader.ts";
+import { packDrafts, unpackDrafts } from "../src/lib/draftKeep.ts";
+import type { Draft } from "../src/lib/DraftStore.tsx";
+import { leaveLosses, registerLeaveCheck } from "../src/lib/leaveGuard.ts";
+import { editSuggestion, forgetSuggestions, type SuggestionEdit } from "../src/task-detail/suggestions/suggestionStore.ts";
 import { httpUrlOnly, imageSrcAllowed } from "../src/lib/safeUrl.ts";
 import { spanLabel, tunnelSummary } from "../src/settings/hubConnectionText.ts";
 import { normalizedWorkspaceUrl } from "../src/workspace/workspaceHistory.ts";
@@ -33,7 +44,7 @@ assert.equal(hubVersionGap(null, "0.4.0"), null);
 
 // ── 页顶那一句（第 8 节）──────────────────────────────────────────────────────
 const presence = (patch: Partial<HubPresence> = {}): HubPresence => ({
-  bound: true, online: true, version: "0.4.0", webHash: "a".repeat(64), lastSeen: null, transport: "upgrade",
+  bound: true, pick: "ok", machine: { id: "aaaa1111", name: "公司的 Mac" }, online: true, version: "0.4.0", webHash: "a".repeat(64), lastSeen: null, transport: "upgrade",
   since: null, webOnHub: true, hubVersion: "0.4.0", ...patch,
 });
 assert.equal(hubOfflineLine(presence()), null, "在线不说");
@@ -41,7 +52,30 @@ assert.equal(hubOfflineLine(null), null);
 const seen = "2026-12-21T08:07:00.000Z";
 assert.equal(hubOfflineLine(presence({ online: false, lastSeen: seen })), `你的 Navi 不在线，上次在线是 ${shortWhen(seen)}（版本 0.4.0）。在自己电脑上打开 Navi，它会自动连回来`);
 assert.equal(hubOfflineLine(presence({ online: false, lastSeen: null })), "你的 Navi 不在线。在自己电脑上打开 Navi，它会自动连回来");
-assert.equal(hubOfflineLine(presence({ online: false, bound: false })), "这个账号已经不绑本机了");
+const office = { label: "公司的 Mac", only: false };
+assert.equal(hubOfflineLine(presence({ online: false, lastSeen: null }), { ...office, only: true }), "你的 Navi 不在线。在自己电脑上打开 Navi，它会自动连回来", "只有一台：没有「哪台」可言");
+assert.equal(hubOfflineLine(presence({ online: false, lastSeen: seen }), office), `「公司的 Mac」不在线，上次在线是 ${shortWhen(seen)}（版本 0.4.0）。在那台电脑上打开 Navi，它会自动连回来`);
+for (const gone of [{ bound: false }, { pick: "unknown" as const, machine: null }]) {
+  assert.equal(hubOfflineLine(presence({ online: false, ...gone }), { ...office, only: true }), "「公司的 Mac」已经从你的账号解绑", "剩下一台没有都一样说清是哪台");
+  assert.equal(hubOfflineLine(presence({ online: false, ...gone })), "这台电脑已经从你的账号解绑", "不知道名字");
+}
+assert.equal(hubOfflineLine(presence({ online: false, pick: "unspecified", machine: null })), "你绑了几台电脑，这个网址没说是哪一台");
+// 后面给的去处：不在线时只算别的在线的；被解绑时剩下的都算；一台都不剩去绑一台。
+{
+  const at = (id: string, online: boolean) => ({ id, online });
+  const here = at("aaaa1111", false);
+  const off = presence({ online: false });
+  assert.equal(hubWayOut(off, [here], "aaaa1111"), null, "只有这一台");
+  assert.equal(hubWayOut(off, null, "aaaa1111"), null, "没读到列表");
+  assert.equal(hubWayOut(off, [here, at("b", false)], "aaaa1111"), null, "全部离线：换过去也一样");
+  assert.deepEqual(hubWayOut(off, [here, at("b", true), at("c", false)], "aaaa1111"), { kind: "open", machine: at("b", true) });
+  assert.deepEqual(hubWayOut(off, [here, at("b", true), at("c", true)], "aaaa1111"), { kind: "pick" });
+  const gone = presence({ online: false, pick: "unknown", machine: null });
+  assert.deepEqual(hubWayOut(gone, [at("b", false)], "aaaa1111"), { kind: "open", machine: at("b", false) });
+  assert.deepEqual(hubWayOut(gone, [here, at("b", false), at("c", true)], "aaaa1111"), { kind: "pick" }, "列表还没刷新时也不把它自己算进去");
+  assert.deepEqual(hubWayOut(gone, null, "aaaa1111"), { kind: "any" });
+  assert.deepEqual(hubWayOut(presence({ online: false, bound: false }), [], "aaaa1111"), { kind: "bind" });
+}
 assert.match(shortWhen(seen) ?? "", /^\d\d-\d\d \d\d:\d\d$/);
 assert.equal(shortWhen("not a date"), null);
 
@@ -52,6 +86,13 @@ assert.equal(presenceAfterOffline(dropped, { hubOffline: true, bound: true, last
 assert.equal(presenceAfterOffline(dropped, { hubOffline: true, bound: false, lastSeen: null })?.bound, false, "不在线时被解绑了，要改");
 assert.equal(presenceAfterOffline(presence(), { error: "服务冻着" } as never), null, "不是 Hub 的离线答复");
 assert.equal(presenceAfterOffline(null, { hubOffline: true, bound: true, lastSeen: null }), null, "不是经 Hub 打开的");
+
+// Hub 回的 409（挑不出是哪一台）：页面开着时那台被解绑就是这样。
+const gone = presenceAfterMachineError(presence(), { error: "x", hubMachine: "unknown" });
+assert.deepEqual([gone?.bound, gone?.pick, gone?.machine, gone?.online], [true, "unknown", null, false]);
+assert.equal(presenceAfterMachineError(gone, { error: "x", hubMachine: "unknown" }), null, "已经是这样了");
+assert.equal(presenceAfterMachineError(presence(), { error: "任务正在跑" }), null, "本机自己回的 409");
+assert.equal(presenceAfterMachineError(null, { error: "x", hubMachine: "unknown" }), null);
 
 // ── 本机给的地址（3.2）──────────────────────────────────────────────────────────
 const base = "https://hub.example.com/?task=1";
@@ -108,6 +149,69 @@ assert.equal(summary.detail[0], "经 WebSocket · 已连 2 天");
 assert.equal(spanLabel("2026-12-22T09:59:50Z", now), "不到 1 分钟");
 assert.equal(spanLabel("2026-12-22T07:00:00Z", now), "3 小时");
 assert.equal(spanLabel(null, now), null);
+
+// ── 电脑怎么称呼、「绑定本机」卡（6.7）────────────────────────────────────────────
+const machine = (id: string, name: string, patch: Partial<HubMachineView> = {}): HubMachineView => ({
+  id, name, fingerprint: `${id}ffff`, shortFingerprint: "ABCD-EFGH", online: false, lastSeenAt: null, version: null, boundAt: "2026-12-20T00:00:00Z", ...patch,
+});
+const two = [machine("aaaa1111", "公司 Mac", { online: true, version: "0.6.0" }), machine("bbbb2222", "家里 PC")];
+const twins = [...two, machine("cccc3333", "公司 Mac")];
+assert.deepEqual(two.map((row) => twinTag(row, two)), [null, null], "不重名不露编号");
+assert.deepEqual(twins.map((row) => machineLabel(row, twins)), ["公司 Mac（aaaa1111）", "家里 PC", "公司 Mac（cccc3333）"]);
+assert.equal(machineLabel(two[0]!, []), "公司 Mac", "被解绑后列表里没有它了，照样说得出名字");
+assert.deepEqual(bindingMachine({ userId: "u", userName: "张三", fingerprint: "DDDD4444FFFF", shortFingerprint: "DDDD", machineName: " ", boundAt: "", lastSeenAt: null, lastVersion: null }).name, "没有名字的电脑");
+
+const boundRows = (machines: HubMachineView[], watching: string | null) =>
+  renderToStaticMarkup(createElement(HubBoundMachines, { machines, watching, busy: false, onUnbind: () => {} })).split('<div class="settings-row">').slice(1);
+const [officeRow, houseRow] = boundRows(two, "aaaa1111");
+assert.ok(officeRow!.includes("公司 Mac") && officeRow!.includes("在线 · 0.6.0") && officeRow!.includes("正在看") && officeRow!.includes("解绑") && !officeRow!.includes("href="), officeRow);
+assert.ok(houseRow!.includes("还没连上来过") && houseRow!.includes('href="/?machine=bbbb2222"') && houseRow!.includes("解绑") && !houseRow!.includes("正在看"), houseRow);
+assert.ok(boundRows(two, null).every((row) => row.includes("打开")), "Hub 自己的那几页：每台都能打开");
+const [onlyRow] = boundRows([two[0]!], "aaaa1111");
+assert.ok(!onlyRow!.includes("正在看") && !onlyRow!.includes("打开") && onlyRow!.includes("解绑"), "只有一台又正看着它：不用说是哪台");
+assert.equal(boundRows(twins, null).filter((row) => row.includes("hub-machine-tag")).length, 2);
+assert.ok(!boundRows(twins, null).join("").includes("ABCD-EFGH"), "指纹不露出来");
+assert.deepEqual(boundRows([], null), []);
+
+// ── 草稿跨过整页载入、离开会丢什么（6.7）───────────────────────────────────────────
+{
+  const draft = (patch: Partial<Draft>): Draft => ({ text: "", attachments: [], pendingUploads: [], noteIds: [], ...patch });
+  const uploading = { id: "1", name: "a.png", size: 1, percent: 10, abort: () => {} };
+  const shot = { image: { url: "data:image/png;base64,AAAA" }, annotations: [] } as unknown as Draft["screenshot"];
+  const packed = packDrafts("u1", {
+    "reply:t1": draft({ text: "写了一半", textVersion: 7, submission: "stamp", pendingUploads: [uploading], screenshot: shot }),
+    "reply:t2": draft({ pendingUploads: [uploading] }),
+    "composer:p1": draft({ prerequisites: { ids: ["t9"], useWorktree: true } }),
+  });
+  let version = 100;
+  const back = unpackDrafts(packed, "u1", () => (version += 1));
+  assert.deepEqual(Object.keys(back), ["reply:t1", "composer:p1"], "只有在途上传的那份没什么可存");
+  assert.deepEqual([back["reply:t1"]!.text, back["reply:t1"]!.textVersion, back["reply:t1"]!.submission, back["reply:t1"]!.pendingUploads], ["写了一半", 101, undefined, []], "在途的、只在那个页面里有意义的记账不带过来");
+  assert.deepEqual(back["reply:t1"]!.screenshot, shot);
+  assert.deepEqual(back["composer:p1"]!.prerequisites, { ids: ["t9"], useWorktree: true });
+  assert.equal(unpackDrafts(packDrafts("u1", { a: draft({ text: "字", screenshot: shot }) }, { screenshots: false }), "u1", () => 1).a!.screenshot, null);
+  assert.deepEqual(unpackDrafts(packed, "u2", () => 1), {}, "换了个人登录：不给他看");
+  assert.deepEqual(unpackDrafts("{坏的", "u1", () => 1), {});
+  assert.equal(packDrafts("u1", { a: draft({}) }), null);
+
+  let busy = true;
+  const drops = [registerLeaveCheck(() => (busy ? "正在上传的附件" : null)), registerLeaveCheck(() => "正在上传的附件"), registerLeaveCheck(() => null)];
+  assert.deepEqual(leaveLosses(), ["正在上传的附件"], "同名的只说一次");
+  busy = false;
+  drops[1]!();
+  assert.deepEqual(leaveLosses(), []);
+  drops[0]!();
+
+  // 可以派出去的活：改过哪一样都算，派掉、叉掉就不算了。
+  for (const edit of [
+    { title: "换个名" }, { body: "换段说明" }, { target: { agentType: "codex", executorId: null, model: null, reasoningEffort: null } }, { review: "none" }, { base: "here" },
+  ] satisfies SuggestionEdit[]) {
+    editSuggestion("s1", edit);
+    assert.deepEqual(leaveLosses(), ["改过、还没派出去的任务"], JSON.stringify(edit));
+    forgetSuggestions(["s1"]);
+    assert.deepEqual(leaveLosses(), []);
+  }
+}
 
 // ── 身份判据 ────────────────────────────────────────────────────────────────
 const state = (patch: Partial<AuthState>): AuthState => ({
@@ -195,7 +299,8 @@ async function readerCases(): Promise<void> {
     const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 40 });
     reader.reload();
     reader.reload();
-    await sleep(80);
+    // 第二次读一发出就放行：它自己也只有 40ms，按固定时长等会撞上它的超时。
+    for (let waited = 0; gate.started() < 2 && waited < 2_000; waited += 5) await sleep(5);
     assert.equal(gate.started(), 2, "超时后排着的那次照常起");
     gate.release(0, "late");
     gate.release(1, "fresh");
@@ -206,7 +311,7 @@ async function readerCases(): Promise<void> {
 }
 
 void readerCases().then(() => {
-  console.log("✓ hub-view：页顶不在线/版本差、503 合并、本机地址过滤、设置 → Hub 的状态句、经 Hub 的身份判据、轮询的读");
+  console.log("✓ hub-view：页顶不在线/版本差/去处、503 合并、电脑的称呼与绑定卡、草稿跨页、本机地址过滤、设置 → Hub 的状态句、经 Hub 的身份判据、轮询的读");
 }, (error: unknown) => {
   console.error(error);
   process.exit(1);

@@ -2,6 +2,8 @@ import type { PreviewRecord } from "./preview-store.js";
 import { previewBase } from "./preview-public.js";
 import { previewAnnotationRuntime } from "./preview-annotation-runtime.js";
 import { neutralizePreviewMetaCsp } from "./preview-meta-csp.js";
+import { POSTED_TICKET } from "./preview-proxy-posted.js";
+import { PREVIEW_TOKEN } from "./preview-token.js";
 
 export function previewAddressMap(record: PreviewRecord): Array<{ port: number; base: string }> {
   return (record.services ?? []).filter((s) => s.port !== null).map((s) => ({ port: s.port!, base: previewBase(record, s.id) }));
@@ -20,7 +22,7 @@ export function rewritePreviewUrl(value: string, base: string, record: PreviewRe
 }
 
 export function rewritePreviewText(text: string, contentType: string, base: string, record: PreviewRecord, resourcePath = "", navBase = base): string {
-  let rewritten = text.replace(new RegExp(`/preview/${record.taskId}/[a-f0-9]{48}/[A-Za-z0-9_-]+/`, "g"), (value) => rewritePreviewUrl(value, base, record));
+  let rewritten = text.replace(new RegExp(`/preview/${record.taskId}/${PREVIEW_TOKEN}/[A-Za-z0-9_-]+/`, "g"), (value) => rewritePreviewUrl(value, base, record));
   if (resourcePath.endsWith("/@vite/client")) {
     rewritten = rewritten.replace(/(const base(?:\$[\w]+)?\s*=\s*)(["'])([^"']*)\2/g,
       (_all, before: string, _quote: string, value: string) => before + JSON.stringify(rewritePreviewUrl(value || "/", base, record)));
@@ -167,15 +169,41 @@ function previewBrowserBridge(base: string, record: PreviewRecord, navBase: stri
     // 地址栏那一改要落在**地址栏那个 token** 上，不是内容 token：内容 token 是罐子的钥匙，
     // 被 pushState 写进地址栏就等于贴到门上了（见 server/src/preview-access.ts 顶部）。
     // 没认领过的那份页面里两者本来就是同一个，这一步是恒等的。
-    const navRoot = ${JSON.stringify(navBase)}.split('/').slice(0, 4).join('/') + '/';
+    // 装在 iframe 里的那份没有地址栏，留在内容那条道上：改完地址再刷新，会话还在。是不是装在 iframe 里由页面自己看，
+    // 服务端从请求上看不全（明文 + 局域网收不到 Sec-Fetch-*）。
+    const topLevel = window.top === window.self;
+    const navRoot = topLevel ? ${JSON.stringify(navBase)}.split('/').slice(0, 4).join('/') + '/' : routeRoot;
     const toNav = (value) => {
       const target = rewrite(value);
       const cut = target.indexOf(routeRoot);
       return cut < 0 ? target : target.slice(0, cut) + navRoot + target.slice(cut + routeRoot.length);
     };
+    // 赶在应用自己的脚本之前把地址栏收拾干净：抹掉取 POST 应答用的那张票（preview-proxy-posted.ts）；顶层页面万一还停在
+    // 内容 token 上（浏览器没说自己在开页面），换回来。
+    const href = location.href.replace(${new RegExp(`${POSTED_TICKET}(?=#|$)`)}, '');
+    const shown = topLevel ? toNav(href) : href;
+    if (shown !== location.href) history.replaceState(history.state, '', shown);
     for (const name of ['pushState', 'replaceState']) {
       const original = history[name].bind(history);
       history[name] = function (state, title, url) { return original(state, title, url == null ? url : toNav(url)); };
+    }
+    // 表单没写 action、写的是相对地址、或者是脚本后来才填的，服务端那份文本改不到，按地址栏一解析就落在没有会话的
+    // 那条道上，或者落到预览前缀外面被 CSP 拦下。提交之前统一换到内容那条道（顶层页面随后由代理换回地址栏那条）。
+    const aim = (form, submitter) => {
+      const own = submitter?.hasAttribute('formaction') ? submitter : form;
+      const name = own === form ? 'action' : 'formaction';
+      const method = submitter?.getAttribute('formmethod') ?? form.getAttribute('method');
+      if (method?.toLowerCase() === 'dialog') return;
+      try { own.setAttribute(name, rewrite(new URL(own.getAttribute(name) || location.href, document.baseURI).href)); } catch {}
+    };
+    if (window.HTMLFormElement) {
+      // 捕获和冒泡各来一次：应用可能不让它冒泡上来，也可能在自己的监听器里才填 action。Shadow DOM 里的 submit 出不来，进去听。
+      const listen = (root) => { for (const capture of [true, false]) root.addEventListener('submit', (event) => aim(event.target, event.submitter), capture); };
+      listen(window);
+      const attachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) { const root = attachShadow.call(this, init); listen(root); return root; };
+      const submit = HTMLFormElement.prototype.submit;
+      HTMLFormElement.prototype.submit = function () { aim(this, null); return submit.call(this); };
     }
   })();`;
 }

@@ -6,7 +6,7 @@
 // 一半时打开的页面），之后接口报出任何指纹都算换过版；没有 meta（vite 开发服务器）就不比。
 import { NAVI_HEADERS } from "@navi/shared/http-headers";
 import { WEB_HASH_META } from "@navi/shared/web-identity";
-import { observeResponses } from "./apiClient.ts";
+import { apiPath, observeResponses } from "./apiClient.ts";
 
 /** 文档上的身份：null = 不比；"" = 不知道是哪份；其余是指纹。 */
 export function pageWebIdentity(doc: Document | undefined): string | null {
@@ -50,7 +50,7 @@ export const subscribeWebBuild = watcher.subscribe;
 /** 不等下一个接口请求，主动问一次（断线重连之后：本机多半刚换过版本）。 */
 export function probeWebBuild(): void {
   if (watcher.page === null || watcher.outdated()) return;
-  void fetch("/api/health", { cache: "no-store" }).then(watcher.note, () => {});
+  void fetch(apiPath("/health"), { cache: "no-store" }).then(watcher.note, () => {});
 }
 
 observeResponses(watcher.note);

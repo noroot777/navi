@@ -8,7 +8,7 @@
 分流列的含义：
 
 - **Hub**：Hub 用自己的库处理，不转发。
-- **转发**：整段转给当前登录用户的本机。
+- **转发**：整段转给当前登录用户的本机。绑了几台时按网址参数 `machine` 挑，挑不出回 409；转发前去掉这个参数（hub.md 6.7）。
 - **转发·默认关**：转发，但本机对 Hub 来源默认拒绝，机主可以在设置里打开（hub.md 6.4）。
 - **不提供**：经 Hub 一律拒绝，回明确的报错。本机按「Hub 来源永不可用」再拒一道。
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 420 | `/api/*` 运行日志 | — |
 | 423–431 | 实例绑定、启动完成前回 503、运行时交接闸 | 本机侧照旧 |
-| **433** | **`mountPreviewProxy`，即 `/preview/*`，挂在登录闸之前** | 自己靠 token 鉴权，不走登录闸。经 Hub 第一期不提供 |
+| **433** | **`mountPreviewProxy`，即 `/preview/*`，挂在登录闸之前** | 自己靠 token 鉴权，不走登录闸。经 Hub 只在预览域名上（hub.md 第 13 节） |
 | 436 | 响应压缩 | Hub 原样透传 `content-encoding` |
 | 441 | `authGate`（公开名单 `auth/middleware.ts:46-124`） | 本机要在这里加 Hub 来源那一支（同 `imGate`） |
 | 444–458 | `resourceGate`、`botWriteGate`、`personalWriteGate`、接力身份、请求回执 | 本机侧照旧 |
@@ -28,7 +28,7 @@
 | 469 | 未知 `/api/*` 回 JSON 404 | — |
 | 475 | `/review/*` | 不提供 |
 | 549–604 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
-| 607 | `/*` SPA（`serveSpa`，往 `index.html` 盖真人动作凭据） | **Hub 的产物仓库**（hub.md 第 5 节、3.4） |
+| 607 | `/*` SPA（`serveSpa`，往 `index.html` 盖真人动作凭据） | **Hub 的产物仓库**（hub.md 第 5 节、3.4），按 `machine` 发那一台的版本（6.7） |
 
 ## 2. 接口分流表
 
@@ -36,7 +36,7 @@
 
 | 路由 | 文件 | 分流 |
 |---|---|---|
-| `/auth/state` | `auth/routes.ts` | **Hub**。回 multi 和 Hub 标记、账号，以及 `hub: {online, version, lastSeen}` |
+| `/auth/state` | `auth/routes.ts` | **Hub**。回 multi 和 Hub 标记、账号，以及 `hub: {bound, pick, machine, online, version, lastSeen, …}`，说的是请求指明的那一台（hub.md 6.7） |
 | `/auth/login`、`/auth/logout`、`/auth/rotate-key` | `auth/routes.ts` | **Hub** |
 | `/auth/setup`、`/auth/setup/preflight` | `auth/routes.ts` | **Hub**：Hub 上一律 409（没有网页向导，hub.md 10.3）。Linux 服务器版上首次设置和「补做」只认本机直连并带设置令牌 |
 | `/auth/claim/:token[/confirm]` | `auth/routes.ts:301-337` | **Hub** |
@@ -46,7 +46,7 @@
 | `/auth/project-invite/:token`、`/projects/:id/members*`、`/projects/:id/invite*` | `auth/user-routes.ts:309-468` | **不提供**（跨用户共享） |
 | `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
 | `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
-| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | `hub/routes.ts` | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发）。已有：`POST /hub/bind-code`、`GET /hub/bindings`、`DELETE /hub/bindings/:指纹`、`GET /hub/health`（免登录） |
+| 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | `hub/routes.ts` | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发）。已有：`POST /hub/bind-code`、`GET /hub/bindings`、`GET /hub/machines`（自己名下的机器）、`DELETE /hub/bindings/:指纹`、`GET /hub/health`（免登录） |
 | 页面 `/hub` | `hub/web-pages.ts` | **Hub**。不是接口，是一页：不论绑没绑、本机在不在线，都发 Hub 自带的那份前端（我的账号、用户），离线时也能解绑、拿新绑定码（hub.md 第 8 节） |
 | 新增 `POST /_hub/bind`、`POST /_hub/bind/preview`、`POST /_hub/unbind`（`/api` 之外） | `hub/routes.ts` | **Hub**。本机连接器先拿码问「会绑到谁、管理员是谁」（写告知用，码不作废），再交码 + 机器签名换绑定，点「断开并解绑」或撤回一次没记下的绑定时用这台机器的私钥签名、只撤那一个绑定号并留墓碑、之后带这一号的绑定一律拒（hub.md 6.1）；身份闸按页面路径放过，凭据在路由里验 |
 | 新增 `POST /hub/web-builds`（本机设置上传自编译前端，hub.md 5.5） | — | **Hub**。只认 `Authorization: Bearer <管理员个人密钥>`，不认 cookie 会话、不认机器签名；先验密钥再收包体 |
@@ -63,7 +63,7 @@
 | 事件流 | `/events`（`routes.ts:588`，SSE） |
 | 飞书设置 | `im/routes.ts` `/im/feishu/*`（每人用自己的企业自建应用，Hub 不碰飞书，hub.md 第 7 节） |
 | 诊断 | `runtime-log/routes.ts`（导出是 attachment） |
-| 健康 | `/health`（`routes.ts:132`）。经 Hub 时登录后转发给本机；Hub 自己的健康检查是 `/hub/health` |
+| 健康 | `/health`（`routes.ts:132`）。经 Hub 时登录后转发给本机，挑哪一台同「转发」；Hub 自己的健康检查是 `/hub/health` |
 
 ### 转发·默认关
 
@@ -86,14 +86,14 @@
 | `/handoff/*`、`/handoff/proxy/*`、`/tasks/:id/remote-*` | `handoff-routes.ts`、`handoff-remote.ts` | 本机之间的接力，靠机器签名，不经 Hub |
 | `/llm-providers/:id/{convert,context-1m}/v1/*` | `openai-converter/proxy.ts`、`anthropic-context-1m.ts` | 本机 CLI 子进程调用的中继 |
 | `/hooks/claude-monitor` | `monitor-routes.ts` | agent 钩子 |
-| `/tasks/:id/preview/open/:serviceId`（302 跳到 `/preview/…`） | `preview-access.ts` | 第一期不提供预览：本机对 Hub 来源回 409 |
+| `/tasks/:id/preview/open/:serviceId`（302 跳到 `/preview/…`） | `preview-access.ts` | 有条件转发：Hub 配了预览域名才转，随请求带上它，并把 302 改到预览域名；没配时 Hub 回 403，本机对没带它的 Hub 来源回 409（hub.md 13.1） |
 
 ### `/api` 之外
 
 | 路径 | 分流 |
 |---|---|
-| `/`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
-| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 第一期不提供；第二期放固定的 `preview.<域名>`（hub.md 13 节） |
+| `/`、`/_hub/web/*`、`/assets/*`，以及其余 SPA 路径 | **Hub 的产物仓库** |
+| `/preview/*`（HTTP 和 WebSocket 升级，`preview-proxy.ts:233,358`） | 主域名不提供；放在固定的 `preview.<域名>` 上，按 token 归到本机（hub.md 第 13 节） |
 | `/mobile`、`/mobile/app/*` | 第一期不提供 |
 | `/review/*` | 不提供 |
 | `/_hub/tunnel`、`/_hub/tunnel-ws` | **Hub**，本机拨入的隧道 |
@@ -110,7 +110,7 @@
 
 | 路由 | 位置 | 本机现状（类型 / CD / nosniff / CSP） | 经 Hub |
 |---|---|---|---|
-| `ALL /preview/:task/:token48/:svc/*` | `preview-proxy.ts:233` | 上游自己的类型，HTML/JS/CSS 会被改写；**nosniff 有**；**CSP sandbox allow-scripts…** 有；去掉上游的 CSP、XFO 和 Set-Cookie | 不提供（第一期） |
+| `ALL /preview/:task/:token48/:svc/*` | `preview-proxy.ts:233` | 上游自己的类型，HTML/JS/CSS 会被改写；**nosniff 有**；**CSP sandbox allow-scripts…** 有；去掉上游的 CSP、XFO 和 Set-Cookie | 主域名不提供。预览域名上 CSP 由 Hub 整条换掉，Set-Cookie 只放认领那一个（hub.md 13.4、13.5） |
 | `/tasks/:id/page/:token/*` | `task-page.ts:293` | 按扩展名（含 html、js、svg）；nosniff 有；CSP `sandbox allow-scripts allow-forms allow-popups allow-modals` | 原样（本机已 sandbox，Hub 那道闸放行） |
 | `/tasks/:id/file/raw` | `file-routes.ts:116-145`、`file-browser.ts:28-38` | 按扩展名，**SVG 内联**；CD 为 inline；**没有 nosniff，没有 CSP** | Hub：SVG 只能下载，位图、PDF 和音视频内联。本机：补 CSP 和 nosniff（hub.md 3.3） |
 | `/uploads/:file` | `upload-routes.ts:112-123` | 同上，**SVG 内联**，没有 nosniff 和 CSP | 同上 |
@@ -136,4 +136,4 @@
 | `/chats/:roomId/events`（SSE） | `chat/routes.ts:84` | 转发 |
 | 终端 SSE `/projects/:pid/terminal/sessions/:sid/events` | `terminal-routes.ts:49` | 转发·默认关 |
 | LLM 中继的 SSE | `openai-converter/proxy.ts:86` | 不提供 |
-| `/preview/*` 的 WebSocket（全站唯一的 upgrade 处理） | `preview-proxy.ts:358-408` | 第一期不提供 |
+| `/preview/*` 的 WebSocket（全站唯一的 upgrade 处理） | `preview-proxy-upgrade.ts` | 只在预览域名上，经隧道的扩展 CONNECT（hub.md 13.6） |

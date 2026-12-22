@@ -2,7 +2,7 @@
 //
 //   · 枚举 work 装配真挂的那一份 `/api`（work-api.ts）上注册的全部路由：每一条都在分类表里（hub-local/route-table.ts），
 //     表里也没有已经不存在的路由。新加路由不归类就过不了这一条。
-//   · 判定逐条钉住：转发的照常放；终端默认关、开了才放；另外三个开关关了就拒；经 Hub 不提供的拒（预览答 409）；
+//   · 判定逐条钉住：转发的照常放；终端默认关、开了才放；另外三个开关关了就拒；经 Hub 不提供的拒；打开预览没带来预览域名答 409；
 //     几条路由同时匹配时取最严的；没归类的拒；`/api` 之外只放 `GET /`。
 //
 // 只在进程里装路由、不起服务：临时数据根，库是新建的。
@@ -65,7 +65,7 @@ try {
       ["POST", "/api/hub/status", "hubOnly"],
       ["POST", "/api/hub/connection", "never"],
       ["POST", "/api/hub/upload-web", "never"],
-      ["ALL", "/api/open-local", "never"],
+      ["POST", "/api/open-local", "never"],
       ["POST", "/api/navi-mcp/host-setup", "never"],
       ["POST", "/api/handoff/import", "never"],
       ["POST", "/api/hooks/claude-monitor", "never"],
@@ -106,12 +106,14 @@ try {
     }
   });
 
-  await check("经 Hub 不提供的拒，预览答 409", () => {
-    const open = verdict("POST", "/api/open-local", [all, ["ALL", "/api/open-local"]]);
+  await check("经 Hub 不提供的拒；打开预览要 Hub 带来预览域名才放", () => {
+    const open = verdict("POST", "/api/open-local", [all, ["POST", "/api/open-local"]]);
     assert.equal(!open.ok && open.status, 403);
     const preview = verdict("GET", "/api/tasks/t/preview/open/s", [all, ["GET", "/api/tasks/:id/preview/open/:serviceId"]]);
     assert.equal(!preview.ok && preview.status, 409);
-    assert.match(!preview.ok ? preview.error : "", /预览/);
+    assert.match(!preview.ok ? preview.error : "", /预览域名/);
+    const routes = [all, ["GET", "/api/tasks/:id/preview/open/:serviceId"]].map(([m, p]) => ({ method: m!, path: p! }));
+    assert.deepEqual(hubVerdict({ method: "GET", path: "/api/tasks/t/preview/open/s", routes, permissions: perms, previewOrigin: "https://preview.example.com" }), { ok: true });
   });
 
   await check("几条同时匹配取最严的：中间件归在宽的一类，放不宽处理函数", () => {

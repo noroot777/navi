@@ -3,15 +3,21 @@ import { View, Text, ScrollView, Pressable, TextInput, Alert } from "react-nativ
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { Group } from "@navi/shared";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { Button } from "@/components/ui";
+import { MachinePage } from "@/components/MachinePage";
 
 // 分组管理(移植自 web/src/GroupsPanel.tsx):重命名、并行↔串行、看成员数、整组运行/
 // 暂停、删除(成员保留,只解绑)。底部内联新建。分组是临时批容器,无归档概念。
 export default function GroupsScreen() {
+  return <MachinePage><Groups /></MachinePage>;
+}
+
+function Groups() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const projectId = useStore((s) => s.projectId);
@@ -58,7 +64,7 @@ export default function GroupsScreen() {
     try {
       upsertGroup(await api.createGroup({ name, mode: "parallel", projectId }));
     } catch (e) {
-      Alert.alert("新建失败", e instanceof Error ? e.message : String(e));
+      alertFailure("新建失败", e);
     }
   };
 

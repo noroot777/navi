@@ -1,13 +1,14 @@
-// Hub 的账号 ↔ 本机绑定（docs/hub.md 6.1）：绑定码、绑定、解绑。表在 db/schema-hub.ts。
+// Hub 的账号 ↔ 本机绑定（docs/hub.md 6.1）：绑定码、绑定、解绑。表在 db/schema-hub.ts。一个账号可以绑好几台，
+// 一台机器同一时刻只属于一个账号（指纹唯一）；请求落到哪一台在 machine-pick.ts。
 //
 // 服务和 `navi hub bindings / unbind` 管理命令读写的是同一份库，每次都现读，不在进程里缓存。
 //
-// 解绑要让「已经连着的隧道当场断开」。同一个进程里（网页上解绑、换绑顶掉旧的、停用账号）靠
+// 解绑要让「已经连着的隧道当场断开」。同一个进程里（网页上解绑、一台机器换绑到别的账号、停用账号）靠
 // onBindingsRevoked 的通知；管理命令是另一个进程，通知不到 —— 隧道那一层（tunnel-registry.ts）每次取用
 // 隧道、外加每 2 秒整体拿 activeBindingOf 再核一遍，查不到就断。两条都得有：只靠通知漏掉命令行，只靠
 // 复核网页解绑要等一拍。
 import { randomInt } from "node:crypto";
-import { and, eq, isNull, lt } from "drizzle-orm";
+import { and, eq, isNull, like, lt } from "drizzle-orm";
 import type { HubBindCode, HubBindingView } from "@navi/shared/hub";
 import { db } from "../db/index.js";
 import { hubBindCodes, hubBindings, hubBindingTombstones, users } from "../db/schema.js";
@@ -34,12 +35,26 @@ const formatCode = (code: string): string => code.match(/.{1,4}/g)!.join("-");
 export async function mintBindCode(userId: string): Promise<HubBindCode> {
   const plain = Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
   const expiresAt = new Date(Date.now() + BIND_CODE_MINUTES * 60_000).toISOString();
+  const codeId = id();
   await db.transaction(async (tx) => {
     await tx.update(hubBindCodes).set({ usedAt: now() })
       .where(and(eq(hubBindCodes.userId, userId), isNull(hubBindCodes.usedAt)));
-    await tx.insert(hubBindCodes).values({ id: id(), userId, codeHash: tokenDigest(plain), createdAt: now(), expiresAt, usedAt: null });
+    await tx.insert(hubBindCodes).values({ id: codeId, userId, codeHash: tokenDigest(plain), createdAt: now(), expiresAt, usedAt: null });
   });
-  return { code: formatCode(plain), expiresAt };
+  return { id: codeId, code: formatCode(plain), expiresAt };
+}
+
+/**
+ * 这个码绑成了没有、绑成的是哪一条（shared `HubBindCodeState`）。只认换码那一刻记在码上的绑定号：名单里多出来的一台
+ * 可能是别处刚绑的，说明不了这个码用没用掉。不是这个人的码、没有这个码都是 null。
+ */
+export async function bindCodeState(codeId: string, userId: string): Promise<{ state: "waiting" | "void" } | { state: "bound"; binding: BindingRow } | null> {
+  const code = (await db.select().from(hubBindCodes).where(and(eq(hubBindCodes.id, codeId), eq(hubBindCodes.userId, userId)))).at(0);
+  if (!code) return null;
+  if (!code.usedAt) return { state: Date.parse(code.expiresAt) > Date.now() ? "waiting" : "void" };
+  const binding = code.bindingId
+    ? (await db.select().from(hubBindings).where(and(eq(hubBindings.id, code.bindingId), eq(hubBindings.userId, userId)))).at(0) : undefined;
+  return binding ? { state: "bound", binding } : { state: "void" };
 }
 
 export type BindOutcome =
@@ -47,12 +62,10 @@ export type BindOutcome =
   | { ok: false; status: 400 | 403 | 409; error: string };
 
 /**
- * 拿绑定码换一条绑定。调用方已经验过本机签名（hub/routes.ts）。码当场作废，同一事务里：
- *  · 这个账号原先绑的那台被顶掉（第一期一个账号一台，换电脑的情况）；
- *  · 这台机器原先挂在别的账号下的那条也拿掉（指纹唯一）。
- * 被拿掉的指纹回在 `revoked` 里，调用方据此断开它们的隧道。
- */
-/**
+ * 拿绑定码换一条绑定。调用方已经验过本机签名（hub/routes.ts）。码当场作废，同一事务里把这台机器原先那条
+ * 拿掉（指纹唯一：同一个账号重绑，或者原先挂在别的账号名下）；这个账号名下别的机器不动。拿掉的指纹回在
+ * `revoked` 里，隧道那一层据此断开它的旧连接。
+ *
  * `bindingId`：这条绑定的号（主键），本机自己定的（shared/src/hub.ts `HubBindRequest.bindingId`），不给就生成。
  * 号已经被别的机器的绑定占着就拒：同一台机器重发同一个号，旧的那条先被顶掉，不算占用。这一号本机已经撤回过
  * （墓碑，`unbindInstance`）也拒：撤回先到、这个创建迟到时，结局是「没绑上」，和本机记下的一致。码不作废。
@@ -71,17 +84,17 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
       return { ok: false, status: 409, error: "这一次绑定本机已经撤回了：重新绑定一次" };
     }
     const rows = await tx.select().from(hubBindings);
-    const displaced = rows.filter((row) => row.userId === user.id || row.fingerprint === fingerprint);
+    const displaced = rows.filter((row) => row.fingerprint === fingerprint);
     if (input.bindingId && rows.some((row) => row.id === input.bindingId && !displaced.includes(row))) {
       return { ok: false, status: 409, error: "这个绑定号已经被占用了：重新绑定一次" };
     }
-    await tx.update(hubBindCodes).set({ usedAt: now() }).where(eq(hubBindCodes.id, code.id));
     for (const row of displaced) await tx.delete(hubBindings).where(eq(hubBindings.id, row.id));
     const binding: BindingRow = {
       id: input.bindingId ?? id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
-      boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null,
+      boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null, accessEpoch: "",
     };
     await tx.insert(hubBindings).values(binding);
+    await tx.update(hubBindCodes).set({ usedAt: now(), bindingId: binding.id }).where(eq(hubBindCodes.id, code.id));
     return { ok: true, binding, user: { id: user.id, name: user.name }, revoked: displaced.map((row) => row.fingerprint) };
   }).then((outcome) => {
     if (outcome.ok && outcome.revoked.length) notifyRevoked(outcome.revoked);
@@ -112,6 +125,16 @@ export async function activeBindingOf(fingerprint: string): Promise<(BindingRow 
   if (!row) return null;
   const user = (await db.select().from(users).where(eq(users.id, row.userId))).at(0);
   return user && user.status !== "suspended" ? { ...row, userName: user.name } : null;
+}
+
+/**
+ * 预览 token 里写的机器标识（preview-token.ts `previewMachineOf`，指纹的前 32 位）对应到哪一条启用中的绑定。那里没有
+ * 登录、在全 Hub 里找，所以不是恰好一条就当没有（docs/hub.md 13.2）。
+ */
+export async function activeBindingByMachine(machine: string): Promise<(BindingRow & { userName: string }) | null> {
+  if (!/^[a-f0-9]{32}$/.test(machine)) return null;
+  const rows = await db.select({ fingerprint: hubBindings.fingerprint }).from(hubBindings).where(like(hubBindings.fingerprint, `${machine}%`));
+  return rows.length === 1 ? activeBindingOf(rows[0]!.fingerprint) : null;
 }
 
 export async function listBindings(filter: { userId?: string } = {}): Promise<HubBindingView[]> {
@@ -152,7 +175,7 @@ const TOMBSTONE_MS = 60 * 60_000;
 
 /**
  * 撤回这台机器的 `bindingId` 那一条（本机发起的解绑和撤回，`POST /_hub/unbind`），并记下「这一号撤回了」（墓碑）。
- * 删除只按号：它已经不在了（解过、被新绑的顶掉）就什么也不删，迟到的撤回删不到之后新绑的那条。墓碑让之后迟到的、
+ * 删除只按号：它已经不在了（解过、这台机器又绑了一次）就什么也不删，迟到的撤回删不到之后新绑的那条。墓碑让之后迟到的、
  * 带这一号的创建一律被拒（redeemBindCode）。删除、记墓碑在一个事务里，和创建（也在事务里）在 Hub 上就有唯一的先后：
  * 先建后撤 = 删掉，先撤后建 = 拒掉，结局都是「这一号没有绑定」。回删掉的那条（没有就是 null）。
  */
@@ -178,9 +201,10 @@ export async function noteBindingSeen(fingerprint: string, seen: { version: stri
     .where(eq(hubBindings.fingerprint, fingerprint));
 }
 
-/** 这个账号名下的那条绑定（第一期一个账号一台）。 */
-export async function bindingOfUser(userId: string): Promise<BindingRow | null> {
-  return (await db.select().from(hubBindings).where(eq(hubBindings.userId, userId))).at(0) ?? null;
+/** 这个账号名下的全部绑定，先绑的在前。 */
+export async function bindingsOfUser(userId: string): Promise<BindingRow[]> {
+  const rows = await db.select().from(hubBindings).where(eq(hubBindings.userId, userId));
+  return rows.sort((a, b) => a.boundAt.localeCompare(b.boundAt) || a.fingerprint.localeCompare(b.fingerprint));
 }
 
 // ── 同进程里的「这几台被解绑了」通知（见文件头）──────────────────────────────
@@ -198,8 +222,12 @@ function notifyRevoked(fingerprints: string[]): void {
   }
 }
 
-/** 停用账号时：他那台本机的隧道当场断开。绑定留着，恢复账号后照常能连（activeBindingOf 只认没停用的）。 */
+/**
+ * 停用账号时：名下每一台本机的隧道都当场断开。绑定留着，恢复账号后照常能连（activeBindingOf 只认没停用的）；访问代号
+ * 换一个，本机下次连上时据此作废停用之前经 Hub 签发的预览凭证。
+ */
 export async function revokeTunnelsOf(userId: string): Promise<void> {
+  await db.update(hubBindings).set({ accessEpoch: id() }).where(eq(hubBindings.userId, userId));
   const rows = await db.select({ fingerprint: hubBindings.fingerprint }).from(hubBindings).where(eq(hubBindings.userId, userId));
   if (rows.length) notifyRevoked(rows.map((row) => row.fingerprint));
 }

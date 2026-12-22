@@ -100,6 +100,8 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
 
 // —— 唯一出口：正文读完才交付 ——
 {
+  // 直连：没有编号，也不会撞上「是哪一台」。经 Hub 分台数的那些在 test-hub-machines.mjs。
+  const direct = { machineId: () => null, machineName: () => null, onMachineProblem: () => assert.fail("直连不该有") };
   // 假 fetch：响应头立刻到，正文等 release() 才到（审查第 2 轮复现的就是这个时序）。
   const pending = [];
   const offlines = [];
@@ -115,6 +117,7 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
     },
     base: () => "http://navi.test",
     authHeader: () => ({ authorization: "Bearer k" }),
+    ...direct,
     onHubOffline: (body) => offlines.push(body),
   });
   const queue = (reply) => { pending.push(reply); return reply; };
@@ -137,6 +140,7 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
     const { value, error } = await result;
     assert.equal(value, undefined, `${status}：旧连接的结果不交给调用点`);
     assert.ok(error instanceof StaleConnectionError, `${status}：调用点拿到的只有「连接已经换了」`);
+    assert.equal(error.delivered, status === 200, "那一台收没收下说得清：草稿留不留靠它");
   }
   assert.deepEqual(offlines, [], "旧连接的离线不点亮新连接的横幅");
 
@@ -144,13 +148,13 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
   {
     const call2 = createCall({
       fetch: async () => { nextEpoch(); throw new TypeError("Network request failed"); },
-      base: () => "http://navi.test", authHeader: () => ({}), onHubOffline: () => {},
+      base: () => "http://navi.test", authHeader: () => ({}), ...direct, onHubOffline: () => {},
     });
     const { error } = await settle(call2("/tasks"));
     assert.ok(error instanceof StaleConnectionError);
     const call3 = createCall({
       fetch: async () => { throw new TypeError("Network request failed"); },
-      base: () => "http://navi.test", authHeader: () => ({}), onHubOffline: () => {},
+      base: () => "http://navi.test", authHeader: () => ({}), ...direct, onHubOffline: () => {},
     });
     assert.ok((await settle(call3("/tasks"))).error instanceof TypeError, "还是这一代：原样交出");
   }
@@ -176,7 +180,7 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
 
 // —— 接线 ——
 const api = readFileSync(new URL("../src/lib/api.ts", import.meta.url), "utf8");
-assert.match(api, /const call = createCall\(\{[\s\S]{0,200}onHubOffline: \(offline\) => useStore\.getState\(\)\.setHubOffline\(offline\)/);
+assert.match(api, /const deps: CallDeps = \{[\s\S]{0,300}onHubOffline: \(offline\) => useStore\.getState\(\)\.setHubOffline\(offline\)/);
 assert.match(api, /sessionOutput:[\s\S]{0,80}call\(`\/sessions\/\$\{id\}\/output`, undefined, "text"\)/);
 assert.doesNotMatch(api, /\breq\(|\.then\(\(r\) =>/, "当前连接的请求只走 call 一个出口");
 for (const m of api.matchAll(/fetch\(`\$\{([^}]*)\}/g)) {
@@ -190,7 +194,8 @@ const projectNew = readFileSync(new URL("../src/app/project-new.tsx", import.met
 assert.match(projectNew, /upsertProject\(created\)/);
 assert.doesNotMatch(projectNew, /setProjects\(/, "新建项目只追加这一个，不拿打开时的快照整份写回");
 const store = readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8");
-assert.match(store, /resetConnection: \(\) => set\(\{ online: false, hubOffline: null, projects: \[\], projectId: null, tasks: \[\], groups: \[\] \}\)/);
+assert.match(store, /const CLEARED = \{\s*online: false, hubOffline: null, projects: \[\], projectId: null, tasks: \[\], groups: \[\],/);
+assert.match(store, /resetConnection: \(next\) => set\(\(s\) => \(\{ \.\.\.CLEARED, \.\.\.next,/);
 const settings = readFileSync(new URL("../src/app/settings.tsx", import.meta.url), "utf8");
 const anonAt = settings.indexOf('api.authState(v, "")');
 const keyedAt = settings.indexOf("api.authState(v, key.trim())");

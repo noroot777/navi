@@ -1,5 +1,5 @@
 // 经 Hub 打开时页顶那几句话的判据（docs/hub.md 第 8 节、5.4）。纯函数，回归 test:hub-view 钉住。
-import type { HubOfflineBody, HubPresence } from "@navi/shared/hub";
+import type { HubMachineErrorBody, HubOfflineBody, HubPresence } from "@navi/shared/hub";
 
 /** Hub 支持的本机版本区间往前数几个版本（5.4，用户拍板）。 */
 export const HUB_SUPPORTED_BEHIND = 10;
@@ -42,13 +42,48 @@ export function shortWhen(iso: string | null | undefined): string | null {
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 }
 
-/** 本机不在线时页顶那一句（和 Hub 的离线页同一句话，第 8 节）。在线是 null。 */
-export function hubOfflineLine(presence: Pick<HubPresence, "bound" | "online" | "lastSeen" | "version"> | null): string | null {
+/** 页面看的这台怎么称呼：名字（重名时带编号），以及名下是不是只有它一台。 */
+export interface ShownMachine {
+  label: string;
+  only: boolean;
+}
+
+/** 页面看的这台已经不在账号名下了：页面开着时被解绑。 */
+export const machineGone = (presence: Pick<HubPresence, "bound" | "pick">): boolean => !presence.bound || presence.pick === "unknown";
+
+/**
+ * 用不到这台本机时页顶那一句：不在线（和 Hub 的离线页同一句话，第 8 节），或者它被解绑了、网址指不到名下的哪一台
+ * （6.7）。在线是 null。名下不止一台时说清是哪台；只有一台时没有「哪台」可言，照旧说「你的 Navi」。
+ */
+export function hubOfflineLine(
+  presence: Pick<HubPresence, "bound" | "pick" | "online" | "lastSeen" | "version"> | null,
+  shown: ShownMachine | null = null,
+): string | null {
   if (!presence || presence.online) return null;
-  if (!presence.bound) return "这个账号已经不绑本机了";
+  if (machineGone(presence)) return `${shown ? `「${shown.label}」` : "这台电脑"}已经从你的账号解绑`;
+  if (presence.pick !== "ok") return "你绑了几台电脑，这个网址没说是哪一台";
   const when = shortWhen(presence.lastSeen);
   const last = when ? `，上次在线是 ${when}${presence.version ? `（版本 ${presence.version}）` : ""}` : "";
-  return `你的 Navi 不在线${last}。在自己电脑上打开 Navi，它会自动连回来`;
+  return shown && !shown.only
+    ? `「${shown.label}」不在线${last}。在那台电脑上打开 Navi，它会自动连回来`
+    : `你的 Navi 不在线${last}。在自己电脑上打开 Navi，它会自动连回来`;
+}
+
+/**
+ * 页顶那一句后面给的去处：开那一台、列出来挑、回 `/` 由 Hub 给、去绑一台；没有别的可去是 null。
+ * 不在线时只算别的在线的（换过去才有用）；被解绑了，剩下的都算 —— 这一页反正待不下去。
+ */
+export type HubWayOut<M> = { kind: "open"; machine: M } | { kind: "pick" } | { kind: "any" } | { kind: "bind" } | null;
+
+export function hubWayOut<M extends { id: string; online: boolean }>(
+  presence: Pick<HubPresence, "bound" | "pick">, machines: readonly M[] | null, current: string | null,
+): HubWayOut<M> {
+  if (!presence.bound) return { kind: "bind" };
+  const stuck = presence.pick !== "ok";
+  const others = (machines ?? []).filter((machine) => machine.id !== current && (stuck || machine.online));
+  if (others.length > 1) return { kind: "pick" };
+  if (others.length === 1) return { kind: "open", machine: others[0]! };
+  return stuck ? { kind: "any" } : null;
 }
 
 /**
@@ -60,4 +95,10 @@ export function presenceAfterOffline(current: HubPresence | null, body: Partial<
   const bound = typeof body.bound === "boolean" ? body.bound : current.bound;
   if (!current.online && current.bound === bound) return null;
   return { ...current, online: false, bound, lastSeen: body.lastSeen?.at ?? current.lastSeen, version: body.lastSeen?.version ?? current.version };
+}
+
+/** Hub 回的 409 `hubMachine`（挑不出是哪一台，6.7）合进手里那份；回 null 的意思同上。 */
+export function presenceAfterMachineError(current: HubPresence | null, body: Partial<HubMachineErrorBody> | null): HubPresence | null {
+  if (!body?.hubMachine || !current || current.pick === body.hubMachine) return null;
+  return { ...current, bound: true, pick: body.hubMachine, machine: null, online: false };
 }

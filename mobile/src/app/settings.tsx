@@ -4,7 +4,7 @@ import { useRouter } from "expo-router";
 import type { PairTicket } from "@navi/shared/multiuser";
 import { getApiKey, getBaseURL, getConnection } from "@/lib/config";
 import { api } from "@/lib/api";
-import { hubUrlProblem, kindOfState, HubOfflineError, type ConnectionKind } from "@/lib/connection";
+import { hubUrlProblem, kindOfState, HubMachineError, HubOfflineError, type ConnectionKind } from "@/lib/connection";
 import { connectTo, refreshAll } from "@/lib/data";
 import { useTheme } from "@/lib/theme";
 import { Button, Input, Pill } from "@/components/ui";
@@ -33,8 +33,8 @@ export default function Settings() {
 
   const finish = useCallback(async (v: string, credential: string, via: ConnectionKind, who?: string) => {
     await connectTo({ baseURL: v, apiKey: credential, kind: via });
-    // 经 Hub 登录成功、自己那台此刻不在线：照样算连上了，回到列表由顶上那一句说明。
-    await refreshAll().catch((e) => { if (!(e instanceof HubOfflineError)) throw e; });
+    // 经 Hub 登录成功、自己那台此刻不在线（或者还得先选一台）：照样算连上了，回到列表由那里说明。
+    await refreshAll().catch((e) => { if (!(e instanceof HubOfflineError || e instanceof HubMachineError)) throw e; });
     setStatus({ kind: "ok", msg: who ? `已连接 · ${who}` : "已连接" });
     if (router.canGoBack()) router.back();
     else router.replace("/");

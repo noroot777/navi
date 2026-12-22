@@ -2,6 +2,7 @@ import type { Task, TaskListItem } from "@navi/shared";
 import { GitBranch, X } from "@phosphor-icons/react";
 import { IconButton } from "../components/IconButton.tsx";
 import { api, type TaskCommit, type TaskDiffResult } from "../lib/api.ts";
+import { pageUrl } from "../lib/hubMachine.ts";
 import { commitListFailure } from "../lib/branch-diff-reason.ts";
 import { AcceptanceControls } from "../acceptance/AcceptanceControls.tsx";
 import { routeTargetOf } from "../acceptance/acceptTarget.ts";
@@ -32,7 +33,7 @@ function SharedWorkerFacts({ parent, branch }: { parent: TaskListItem; branch: s
       </dl>
       <div className="single-review-shared-note">
         <div><b>该执行者不单独合入</b><p>代码与同组执行者共同位于父团队共享分支，无法可靠按单个执行者切分 diff。请结合审查证据，在团队验收台核对共享改动并统一验收。</p></div>
-        <a href={`/?${params.toString()}`}>打开父团队</a>
+        <a href={pageUrl(`/?${params.toString()}`)}>打开父团队</a>
       </div>
     </>
   );

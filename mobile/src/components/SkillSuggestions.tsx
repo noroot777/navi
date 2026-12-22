@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import type { SkillEntry, SkillSource } from "@navi/shared";
 import { api } from "@/lib/api";
+import { connectionCache } from "@/lib/freshness";
 import { useTheme, radius, fonts } from "@/lib/theme";
 
 // 手机上的 `/` 补全。桌面那套是键盘菜单(↑↓ + 回车),手机没有键盘导航,所以做成
@@ -19,7 +20,7 @@ const SOURCE_LABEL: Record<SkillSource, string> = {
 };
 
 // 拉过的清单按「执行器+项目」记住:手机上每敲一次 `/` 都转一次圈太难看。
-const cache = new Map<string, { skills: SkillEntry[] }>();
+const cache = connectionCache<string, { skills: SkillEntry[] }>();
 
 // 边界与 server withSkillInvocation、桌面 web/src/lib/slashMatch.ts 一致,两边口径要一起改。
 const SLASH_TAIL = /(^|[^\p{L}\p{N}_./:\-])(\/[^\s/]*)$/u;

@@ -9,6 +9,9 @@ export const STORED_KEYS = {
   apiKey: { current: "navi.apiKey", legacy: ["ash.apiKey"] },
   // 直连本机还是经 Hub（connection.ts）。改名之后才有，没有旧名；没存过 = 直连。
   connection: { current: "navi.connection", legacy: [] },
+  // 经 Hub 时上次看的是哪一台电脑（machines.ts 的 parseMachineRecord），连同是哪个 Hub 的一起存。没存过 =
+  // 还不分台数的旧版本留下的连接，或者从没选过。
+  hubMachine: { current: "navi.hubMachine", legacy: [] },
 } as const;
 
 export interface KeyValueStore {

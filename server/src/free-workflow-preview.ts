@@ -9,6 +9,7 @@ import { projects, tasks } from "./db/schema.js";
 import { assertBeforeAcceptance } from "./free-workflow.js";
 import { acquireFreeWorkflowAction, releaseFreeWorkflowAction } from "./free-workflow-lock.js";
 import { handoffBlockReasonById } from "./handoff-guard.js";
+import { hubPrincipalOf } from "./hub-local/principal.js";
 import { resolvePreviewCommand } from "./preview-command.js";
 import { parsePreviewConfig, previewLaunchOf, previewProxyEnabled, type WorkspacePreviewInput } from "@navi/shared/preview";
 import { workspacePreviewDirectory, workspacePreviewInput } from "./preview-workspace.js";
@@ -20,7 +21,8 @@ import { readPreview, readPreviewLog, isPreviewStarting, startPreview, stopPrevi
 import { rerunGateClosed } from "./rerun-gate.js";
 import { reviewTurnInFlight } from "./review-turn.js";
 
-async function startFreePreview(taskId: string, input?: WorkspacePreviewInput) {
+/** `viaHub`：经 Hub 点的「打开预览」。直连的端口在那边的浏览器里打不开，所以不看项目设置，一律走代理。 */
+async function startFreePreview(taskId: string, input?: WorkspacePreviewInput, viaHub = false) {
   // 「任务在跑」这一整组门禁对**旁路回合**（审查轮/验证轮）一律不成立：那种回合只读工作
   // 区、不产出新一版代码，用户在这十几分钟里最想做的就是自己打开页面看一眼（见
   // review-turn.ts）。每一处门都得跟着同一个判据走——只放行一半的话，按钮能点、请求照吃
@@ -72,7 +74,7 @@ async function startFreePreview(taskId: string, input?: WorkspacePreviewInput) {
     const command = selected
       ? selected.map((s) => s.command).join("\n\n")
       : resolvePreviewCommand(workspace.path, input?.command ?? project.previewCommand).command;
-    const proxy = !!input || previewProxyEnabled(config?.proxy, await isMultiUser());
+    const proxy = !!input || viaHub || previewProxyEnabled(config?.proxy, await isMultiUser());
     // 起多大一摊照**项目配置**来，别在这儿替项目宣称意图。这里曾经写死 `"frontend"`：
     // 自由预览于是永远只起前端、`/api` 接回本机这台 navi，用户改完后端来预览里验，看到的
     // 是主实例上的旧行为 —— 而界面上没有一个字提过这件事，症状只是「我改的东西没生效」。
@@ -116,7 +118,7 @@ export function mountFreePreviewRoutes(api: Hono): void {
     if (handedOff) return c.json({ error: handedOff, handoff: true }, 409);
     try {
       const input = workspacePreviewInput(await c.req.json().catch(() => ({})));
-      const record = await startFreePreview(c.req.param("id"), input);
+      const record = await startFreePreview(c.req.param("id"), input, !!hubPrincipalOf(c.req.raw));
       return c.json(previewState(record.taskId));
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);

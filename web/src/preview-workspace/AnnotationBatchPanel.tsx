@@ -2,6 +2,7 @@ import { annotationBatchPrompt, batchStateLabels, evidenceLabels, sameAnnotation
 import { useAnnotationBatch } from "./useAnnotationBatch.ts";
 import { AnnotationBatchMismatch } from "./AnnotationBatchMismatch.tsx";
 import "./annotation-batch.css";
+import { apiPath } from "../lib/apiClient.ts";
 import { localeDateTime } from "../lib/localeFormat.ts";
 
 type BatchController = ReturnType<typeof useAnnotationBatch>;
@@ -43,7 +44,7 @@ export function AnnotationBatchPanel({ controller: c, selectedId, mismatchReason
     {!!batch?.evidence.length && <details open={c.review} className="annotation-batch-evidence"><summary>图像证据与缺失说明（{batch.evidence.filter((e) => e.path).length} 张图）</summary>
       {batch.evidence.map((entry) => <figure key={entry.id}>
         <figcaption>#{batch.items.find((item) => item.id === entry.annotationId)?.number} · {evidenceLabels[entry.source]}<br />{localeDateTime(entry.capturedAt)}</figcaption>
-        {entry.path && <img src={`/api/uploads/${encodeURIComponent(entry.path.split(/[\\/]/).pop()!)}`} alt={`${evidenceLabels[entry.source]}，批注 ${entry.annotationId}`} loading="lazy" />}
+        {entry.path && <img src={apiPath(`/uploads/${encodeURIComponent(entry.path.split(/[\\/]/).pop()!)}`)} alt={`${evidenceLabels[entry.source]}，批注 ${entry.annotationId}`} loading="lazy" />}
         {!entry.path && <strong>未附图</strong>}
         <small>{entry.missing.join("；")}</small>
       </figure>)}

@@ -17,6 +17,14 @@ assert.equal(browserPreviewUrl("http://localhost:5173/", "http://127.0.0.1:4317/
 assert.equal(browserPreviewUrl("https://preview.example/app/", remotePage), "https://preview.example/app/");
 assert.equal(browserPreviewUrl(path, "invalid page"), path);
 
+// 经 Hub：走代理的照样跟着页面的 origin 走（Hub 再跳到预览域名）；直连的端口在那台电脑上，换成 Hub 的主机名也打不开，不给链接，
+// 会话里照原样写。
+assert.equal(browserPreviewUrl(path, remotePage, true), expected);
+assert.equal(browserPreviewUrl("http://localhost:5173/", remotePage, true), null);
+assert.equal(browserPreviewUrl("http://127.0.0.1:5173/", "http://127.0.0.1:4400/", true), null, "Hub 自己也在本机上时同样不给");
+assert.equal(browserPreviewUrl("https://app.example/", remotePage, true), "https://app.example/", "应用自己报的公网地址照给");
+assert.equal(previewNoticeText("预览进程已自行退出：http://localhost:51234/", remotePage, true), "预览进程已自行退出：http://localhost:51234/");
+
 const freeText = `预览进程已自行退出：${path}`;
 const presetText = `预览异常：${path} 没有响应（\`npm run dev\`）`;
 const directUrl = "http://localhost:51234/nested/?q=1#part";

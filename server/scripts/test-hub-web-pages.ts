@@ -145,6 +145,18 @@ try {
     assert.equal(cached.status, 304, "内容没变回 304");
     assert.equal((await http(port, "GET", "/favicon.svg", { headers: admin })).headers["content-type"], "image/svg+xml");
     assert.equal((await http(port, "GET", "/assets/nope.js", { headers: admin })).status, 404, "没有的资源 404，不回 index.html");
+
+    // 页面里的入口写明是哪一份，不登录也取得到（登录页自己就要用），缓存规则一样；这种地址只给产物里的文件。
+    const files = `/_hub/web/${v040.manifest.webHash}/`;
+    assert.ok(page.text.includes(`src="${files}assets/index-040.js"`), page.text);
+    const addressed = await http(port, "GET", `${files}assets/index-040.js`);
+    assert.equal(addressed.status, 200);
+    assert.equal(addressed.text, asset.text);
+    assert.equal(addressed.headers["cache-control"], "no-cache");
+    assert.equal(addressed.headers.etag, asset.headers.etag);
+    for (const path of [`${files}index.html`, files, `${files}constructor`, `${files}..%2Fmeta.json`, `${files}assets/nope.js`, `/_hub/web/${"0".repeat(64)}/assets/index-040.js`, "/_hub/web/constructor/assets/index-040.js"]) {
+      assert.equal((await http(port, "GET", path, { headers: admin })).status, 404, path);
+    }
   }
 
   // ── 开发版缺页面：管理员与成员各看到各的话；传上去 ─────────────────────────────────────
@@ -322,7 +334,7 @@ try {
       const page = await http(port, "GET", "/", { headers: admin });
       return page.text.includes("你的 Navi 不在线") ? page : null;
     });
-    assert.match(offline.text, /<a href="\/hub">/, "离线页指到 Hub 自己那几页（换电脑、解绑）");
+    assert.match(offline.text, /<a href="\/hub\?machine=[0-9a-f]{8}">/, "离线页指到 Hub 自己那几页（换电脑、解绑），带着这台的编号");
     // `/hub` 不看本机在不在线，一律是 Hub 自带的那份前端（这份检出没构建过前端时是那页说明）。
     const own = await http(port, "GET", "/hub", { headers: admin });
     assert.doesNotMatch(own.text, /你的 Navi 不在线/);

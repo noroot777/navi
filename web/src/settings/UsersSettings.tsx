@@ -21,8 +21,8 @@ import { Button, TextInput } from "../components/ui.tsx";
 import "./users-settings.css";
 import { Select } from "../components/Select.tsx";
 import { localeDateTime } from "../lib/localeFormat.ts";
-import { seenLabel } from "../lib/pairing.ts";
 import { hubAccountApi } from "../hub/hubApi.ts";
+import { UserMachines } from "./UserMachines.tsx";
 
 function absoluteInvite(url: string): string {
   return new URL(url, window.location.origin).toString();
@@ -74,7 +74,7 @@ export function UsersSettings({
   const [loading, setLoading] = useState(true);
   const [invite, setInvite] = useState<{ userId: string; url: string } | null>(null);
   const [adding, setAdding] = useState(false);
-  // Hub:每个账号绑的是哪台本机(docs/hub.md 6.1)。管理员在这里能看、能解。
+  // Hub:每个账号绑了哪几台电脑(docs/hub.md 6.1)。管理员在这里能看、能解。
   const [bindings, setBindings] = useState<HubBindingView[]>([]);
 
   const [name, setName] = useState("");
@@ -290,7 +290,7 @@ export function UsersSettings({
               user={user}
               self={state.user?.id === user.id}
               hub={hub}
-              binding={bindings.find((row) => row.userId === user.id) ?? null}
+              bindings={bindings.filter((row) => row.userId === user.id)}
               onAct={act}
               onAccount={onAccount}
             />
@@ -311,19 +311,19 @@ function UserRow({
   user,
   self,
   hub,
-  binding,
+  bindings,
   onAct,
   onAccount,
 }: {
   user: UserView;
   self: boolean;
   hub: boolean;
-  /** Hub:他绑的那台本机,没绑是 null。 */
-  binding: HubBindingView | null;
+  /** Hub:他绑的几台电脑。 */
+  bindings: HubBindingView[];
   onAct: (label: string, run: () => Promise<unknown>) => Promise<void>;
   onAccount: () => void;
 }) {
-  const [confirming, setConfirming] = useState<"suspend" | "reset" | "unbind" | null>(null);
+  const [confirming, setConfirming] = useState<"suspend" | "reset" | null>(null);
   const [pendingRole, setPendingRole] = useState<UserRole | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
 
@@ -358,10 +358,14 @@ function UserRow({
           {hub ? null : <>目录 <code>{user.dirName}</code></>}
           {!hub && user.gitEmail ? <> · git {user.gitName || user.name} &lt;{user.gitEmail}&gt;</> : null}
           {user.lastActiveAt ? <>{hub ? "" : " · "}最近活跃 {localeDateTime(user.lastActiveAt)}</> : null}
-          {hub ? <>{user.lastActiveAt ? " · " : ""}{binding
-            ? <>本机 {binding.machineName || binding.shortFingerprint}（{binding.lastSeenAt ? `${seenLabel(binding.lastSeenAt)}在线` : "还没连上来过"}）</>
-            : "还没绑本机"}</> : null}
+          {hub && !bindings.length ? <>{user.lastActiveAt ? " · " : ""}还没绑电脑</> : null}
         </div>
+        <UserMachines
+          owner={user.name}
+          bindings={bindings}
+          onUnbind={user.status === "suspended" ? null
+            : (binding, label) => void onAct(`已解绑「${label}」`, () => hubAccountApi.unbind(binding.fingerprint))}
+        />
       </div>
 
       <div className="users-row-actions">
@@ -439,23 +443,10 @@ function UserRow({
                 作废链接
               </Button>
             ) : null}
-            {binding && (confirming === "unbind" ? (
-              <ConfirmInline
-                text="他那台电脑上的 Navi 会当场断开，要再用得拿新的绑定码重新绑。"
-                danger
-                onCancel={() => setConfirming(null)}
-                onConfirm={() => {
-                  setConfirming(null);
-                  void onAct("已解绑", () => hubAccountApi.unbind(binding.fingerprint));
-                }}
-              />
-            ) : (
-              <Button onClick={() => setConfirming("unbind")}>解绑本机</Button>
-            ))}
             {self ? null : confirming === "suspend" ? (
               <ConfirmInline
                 text={hub
-                  ? "会断掉他的登录和他那台本机的连接。绑定和他电脑上的数据都留着，随时能恢复。"
+                  ? "会断掉他的登录和他绑的电脑的连接。绑定和他电脑上的数据都留着，随时能恢复。"
                   : "会断掉他的登录、停掉他名下在跑/排队的任务、暂停他建的日程。数据全部保留，随时能恢复。"}
                 danger
                 onCancel={() => setConfirming(null)}

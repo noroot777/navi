@@ -3,8 +3,7 @@
 // 只有 Hub（多人 + workplace=local）往里写；别的实例恒为空。建表照常建，是为了让 `navi hub …` 管理命令
 // 和服务读同一份 schema，不用分「是不是 Hub」两套。
 //
-// 「一个账号只绑一台本机」（第一期）**写在代码里，不写进索引**：第二期要放开成一个账号绑多台，到时候只改
-// bindMachine 那一处，不用迁移表。指纹上的唯一索引是永久的：一台机器同一时刻只属于一个账号。
+// 一个账号可以有好几行（公司和家里各一台）。指纹上的唯一索引是永久的：一台机器同一时刻只属于一个账号。
 import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -23,6 +22,8 @@ export const hubBindings = sqliteTable(
     lastSeenAt: text("last_seen_at"),
     lastVersion: text("last_version"),
     lastWebHash: text("last_web_hash"),
+    /** 访问代号：停用这个账号时换一个，随握手应答告诉本机，本机据此作废此前经 Hub 签发的预览凭证（docs/hub.md 13.7）。 */
+    accessEpoch: text("access_epoch").notNull().default(""),
   },
   (t) => ({
     fingerprintIdx: uniqueIndex("hub_bindings_fingerprint_idx").on(t.fingerprint),
@@ -41,6 +42,8 @@ export const hubBindCodes = sqliteTable(
     expiresAt: text("expires_at").notNull(),
     /** 非空 = 已经换成了一条绑定，或者被同一个人新要的码顶掉了。 */
     usedAt: text("used_at"),
+    /** 这个码换来的那条绑定（hub_bindings.id）；没换成、被新码顶掉的是 null。 */
+    bindingId: text("binding_id"),
   },
   (t) => ({
     codeIdx: uniqueIndex("hub_bind_codes_code_idx").on(t.codeHash),
@@ -90,13 +93,14 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     CREATE TABLE IF NOT EXISTS hub_bindings (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fingerprint TEXT NOT NULL, public_key TEXT NOT NULL,
       machine_name TEXT NOT NULL DEFAULT '', bound_at TEXT NOT NULL,
-      last_seen_at TEXT, last_version TEXT, last_web_hash TEXT
+      last_seen_at TEXT, last_version TEXT, last_web_hash TEXT,
+      access_epoch TEXT NOT NULL DEFAULT ''
     );
     CREATE UNIQUE INDEX IF NOT EXISTS hub_bindings_fingerprint_idx ON hub_bindings (fingerprint);
     CREATE INDEX IF NOT EXISTS hub_bindings_user_idx ON hub_bindings (user_id);
     CREATE TABLE IF NOT EXISTS hub_bind_codes (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL,
-      created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+      created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, binding_id TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS hub_bind_codes_code_idx ON hub_bind_codes (code_hash);
     CREATE INDEX IF NOT EXISTS hub_bind_codes_user_idx ON hub_bind_codes (user_id);
@@ -108,4 +112,20 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS hub_local_audit_at_idx ON hub_local_audit (at);
   `);
+  await addColumn(client, "hub_bindings", "access_epoch", "TEXT NOT NULL DEFAULT ''");
+  await addColumn(client, "hub_bind_codes", "binding_id", "TEXT");
+}
+
+/**
+ * 升级时服务和管理命令可能同时在建表：两边都看到没有这一列、都去加，后加的那个会报重名。加失败了再看一眼，列已经在了
+ * 就是别的连接刚加上的；还没有，那是真的出错，照抛。
+ */
+async function addColumn(client: Client, table: string, column: string, definition: string): Promise<void> {
+  const present = async () => (await client.execute(`PRAGMA table_info(${table})`)).rows.some((row) => row.name === column);
+  if (await present()) return;
+  try {
+    await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  } catch (error) {
+    if (!(await present())) throw error;
+  }
 }

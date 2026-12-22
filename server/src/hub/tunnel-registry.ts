@@ -5,12 +5,14 @@
 // 大文件上传互不阻塞。
 //
 // 这一层守着一条不变量：**一条活着的隧道能用，当且仅当它那台机器的指纹此刻仍绑在这个账号上、账号仍
-// 启用。** 只在握手时查一次不够 —— 解绑、换绑（换电脑，或同一台机器改绑到别的账号）、停用账号都发生在
+// 启用。** 只在握手时查一次不够 —— 解绑、换绑（同一台机器重新绑定，或者改绑到别的账号）、停用账号都发生在
 // 连接建立之后。所以每次取用都复核（online），每 2 秒整体复核一次（管理命令在另一个进程里解绑时，没人
 // 访问也及时断开），同进程的撤销另有即时通知（bindings.ts onBindingsRevoked）。不靠每条撤销路径记得
 // 顺手关连接。
 //
-// 复核和撤销管的是**所有还没关掉的会话**（live），不只是还接新请求的那一条（byUser）：本机发了 GOAWAY
+// 按**机器**存（byMachine，键是指纹）：一个账号名下几台可以同时连着，谁重连、谁掉线、解绑谁，都不碰另外几台。
+//
+// 复核和撤销管的是**所有还没关掉的会话**（live），不只是还接新请求的那一条（byMachine）：本机发了 GOAWAY
 // 之后会话不再接新流，已经开着的 SSE 却照样在传，注册表「没了」不等于连接关了。
 import http2, { type ClientHttp2Session } from "node:http2";
 import { randomBytes } from "node:crypto";
@@ -18,14 +20,16 @@ import type { IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import {
-  HUB_TUNNEL_HEADERS, HUB_TUNNEL_PATH, HUB_TUNNEL_PROTOCOL, HUB_TUNNEL_WS_PATH, hubTunnelCanonical, isHubReportedVersion,
+  HUB_TUNNEL_HEADERS, HUB_TUNNEL_PATH, HUB_TUNNEL_PROTOCOL, HUB_TUNNEL_WS_PATH, hubMachineId, hubTunnelCanonical, isHubReportedVersion,
   type HubLocalIdentity, type HubPresence, type HubTunnelAccount, type HubWebStatus, type HubWebStatusAck,
 } from "@navi/shared/hub";
 import { isWebHash } from "@navi/shared/web-identity";
 import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
 import { canSignIn, listUsers } from "../auth/store.js";
-import { activeBindingOf, bindingOfUser, noteBindingSeen, onBindingsRevoked } from "./bindings.js";
+import { activeBindingOf, noteBindingSeen, onBindingsRevoked } from "./bindings.js";
 import { tunnelExchange, type TunnelTarget } from "./forward.js";
+import { machineName, pickMachine } from "./machine-pick.js";
+import { hubPreviewUrl } from "./settings.js";
 import { acceptKeyFor, wsDuplex } from "./ws-frames.js";
 
 /** 握手时间戳只收前后 2 分钟（同绑定）。 */
@@ -55,6 +59,11 @@ export type TunnelEntry = TunnelTarget & {
    * `ackedSeq`：本机报来的、它采用的最新一条的号和内容（内容查不到时是 null）。
    */
   status: { seq: number; sent: Map<number, string>; inflight: Set<number>; acked: string | null; ackedSeq: number };
+  /**
+   * 这台本机支不支持经 Hub 预览：它在 HTTP/2 SETTINGS 里声明了扩展 CONNECT（hub-local/connector.ts），旧版本没有。
+   * 连上后的第一个来回就有答案；连接先断了算不支持。
+   */
+  previewable: Promise<boolean>;
   /** 身份问答的先后（refreshIdentity）：发出时取号，只认比已采用的更新的应答。 */
   identity: { seq: number; applied: number };
 };
@@ -68,14 +77,16 @@ export type TunnelRegistryOptions = {
 };
 
 type Handshake =
-  | { ok: true; userId: string; userName: string; fingerprint: string; version: string; webHash: string }
+  | { ok: true; userId: string; userName: string; fingerprint: string; version: string; webHash: string; epoch: string }
   | { ok: false; status: 400 | 401; error: string };
 
 const log = (message: string): void => console.log(`[navi] Hub 隧道：${message}`);
+/** 日志里怎么叫一条隧道：账号名下可能有好几台，带上机器编号。 */
+const label = (entry: { userName: string; fingerprint: string }): string => `${entry.userName}（机器 ${hubMachineId(entry.fingerprint)}）`;
 
 export class TunnelRegistry {
-  /** 每个账号此刻接新请求的那一条。 */
-  private readonly byUser = new Map<string, TunnelEntry>();
+  /** 每台机器（指纹）此刻接新请求的那一条。 */
+  private readonly byMachine = new Map<string, TunnelEntry>();
   /** 全部还没关掉的会话，含被顶替、发过 GOAWAY 还有流在传的。撤销和复核管的是它。 */
   private readonly live = new Set<TunnelEntry>();
   private readonly nonces = new Map<string, number>();
@@ -89,14 +100,20 @@ export class TunnelRegistry {
   }
 
   count(): number {
-    return this.byUser.size;
+    return this.byMachine.size;
   }
 
-  /** 这个人此刻能用的隧道。见文件头那条不变量。 */
-  async online(userId: string): Promise<TunnelEntry | null> {
-    const entry = this.byUser.get(userId);
+  /** 这个人名下这台机器此刻能用的隧道。见文件头那条不变量。 */
+  async online(userId: string, fingerprint: string): Promise<TunnelEntry | null> {
+    const entry = this.peek(userId, fingerprint);
     if (!entry || !(await this.stillBound(entry))) return null;
-    return this.byUser.get(userId) === entry ? entry : null;
+    return this.byMachine.get(fingerprint) === entry ? entry : null;
+  }
+
+  /** 只看一眼连没连着（机器列表、选机器页、在线状态），不复核绑定，不拿它发请求。 */
+  peek(userId: string, fingerprint: string): TunnelEntry | null {
+    const entry = this.byMachine.get(fingerprint);
+    return entry?.userId === userId ? entry : null;
   }
 
   /** 这条会话那台机器的指纹此刻还绑在这个账号上、账号还启用。不成立就当场断开。 */
@@ -118,27 +135,30 @@ export class TunnelRegistry {
   }
 
   private revoke(entry: TunnelEntry, why: string): void {
-    if (this.byUser.get(entry.userId) === entry) {
-      this.byUser.delete(entry.userId);
-      log(`${entry.userName} 的隧道当场断开（${why}）`);
+    if (this.byMachine.get(entry.fingerprint) === entry) {
+      this.byMachine.delete(entry.fingerprint);
+      log(`${label(entry)}的隧道当场断开（${why}）`);
     }
     entry.session.destroy();
   }
 
   /** `GET /api/auth/state` 的 hub 段。只读状态，不去探（探活留给真要用隧道的请求）。 */
-  async presence(userId: string): Promise<HubPresence> {
-    const entry = this.byUser.get(userId);
-    const binding = await bindingOfUser(userId);
+  async presence(userId: string, machineId: string | null): Promise<HubPresence> {
+    const pick = await pickMachine(userId, machineId);
     const hubVersion = this.options.hubVersion;
-    if (entry && binding?.fingerprint === entry.fingerprint) {
+    const binding = pick.kind === "ok" ? pick.binding : null;
+    const machine = binding ? { id: hubMachineId(binding.fingerprint), name: machineName(binding) } : null;
+    const common = { bound: pick.machines.length > 0, pick: pick.kind, machine, hubVersion, preview: !!(await hubPreviewUrl()) };
+    const entry = binding && this.peek(userId, binding.fingerprint);
+    if (entry) {
       return {
-        bound: true, online: true, version: entry.version, webHash: entry.webHash, lastSeen: new Date(entry.lastAck).toISOString(),
-        transport: entry.transport, since: new Date(entry.connectedAt).toISOString(), webOnHub: this.options.hasWeb(entry.webHash), hubVersion,
+        ...common, online: true, version: entry.version, webHash: entry.webHash, lastSeen: new Date(entry.lastAck).toISOString(),
+        transport: entry.transport, since: new Date(entry.connectedAt).toISOString(), webOnHub: this.options.hasWeb(entry.webHash),
       };
     }
     return {
-      bound: !!binding, online: false, version: binding?.lastVersion ?? null, webHash: binding?.lastWebHash ?? null,
-      lastSeen: binding?.lastSeenAt ?? null, transport: null, since: null, webOnHub: null, hubVersion,
+      ...common, online: false, version: binding?.lastVersion ?? null, webHash: binding?.lastWebHash ?? null,
+      lastSeen: binding?.lastSeenAt ?? null, transport: null, since: null, webOnHub: null,
     };
   }
 
@@ -159,7 +179,7 @@ export class TunnelRegistry {
         log(`拒绝了一次握手（${transport}）：${checked.error}`);
         return;
       }
-      const account = await accountOf(checked.userId, checked.userName);
+      const account = { ...await accountOf(checked.userId, checked.userName), ...(checked.epoch ? { epoch: checked.epoch } : {}) };
       socket.setNoDelay(true);
       socket.setKeepAlive(true, 15_000);
       const accountHeader = `${HUB_TUNNEL_HEADERS.account}: ${Buffer.from(JSON.stringify(account)).toString("base64url")}\r\n`;
@@ -207,7 +227,7 @@ export class TunnelRegistry {
     const canonical = hubTunnelCanonical({ hubHost: this.options.publicHost, ts, nonce, version, webHash });
     if (!verifyWithPeerKey(publicKey, canonical, signature)) return { ok: false, status: 401, error: "签名验不过（签的 Hub 地址对不上，或者不是这把私钥签的）" };
     this.nonces.set(nonce, now + NONCE_TTL_MS);
-    return { ok: true, userId: binding.userId, userName: binding.userName, fingerprint, version, webHash };
+    return { ok: true, userId: binding.userId, userName: binding.userName, fingerprint, version, webHash, epoch: binding.accessEpoch };
   }
 
   private attach(info: Extract<Handshake, { ok: true }> & { transport: "upgrade" | "ws"; account: HubTunnelAccount }, stream: Duplex): void {
@@ -231,6 +251,10 @@ export class TunnelRegistry {
       lastAck: Date.now(),
       status: { seq: 0, sent: new Map(), inflight: new Set(), acked: null, ackedSeq: 0 },
       identity: { seq: 0, applied: 0 },
+      previewable: new Promise((resolve) => {
+        session.once("remoteSettings", (settings) => resolve(settings.enableConnectProtocol === true));
+        session.once("close", () => resolve(false));
+      }),
       // 有人要用这条隧道、而它已经有一阵没回过话：立刻用短超时探一次。本机睡着或换了网时，浏览器那头
       // 不至于对着一条半死的连接干等一整轮心跳（最长 25 秒）才看到「不在线」。
       suspect: () => { if (Date.now() - entry.lastAck > SUSPECT_AFTER_MS) ping(PROBE_TIMEOUT_MS); },
@@ -240,7 +264,7 @@ export class TunnelRegistry {
       if (waiting || session.destroyed) return;
       waiting = true;
       const deadline = setTimeout(() => {
-        log(`${entry.userName} 的隧道 ${timeoutMs}ms 没回 PING，判断已断`);
+        log(`${label(entry)}的隧道 ${timeoutMs}ms 没回 PING，判断已断`);
         session.destroy();
       }, timeoutMs);
       try {
@@ -256,12 +280,12 @@ export class TunnelRegistry {
         session.destroy();
       }
     };
-    const old = this.byUser.get(entry.userId);
-    this.byUser.set(entry.userId, entry);
+    const old = this.byMachine.get(entry.fingerprint);
+    this.byMachine.set(entry.fingerprint, entry);
     this.live.add(entry);
-    // 同一个账号新连上来就顶掉旧的：旧的多半是网络切换后半死的那条，留着只会吞请求。
+    // 同一台机器新连上来就顶掉它自己的旧连接：旧的多半是网络切换后半死的那条，留着只会吞请求。
     if (old) old.session.destroy();
-    log(`${entry.userName} 连上了（${entry.transport}，版本 ${entry.version}）`);
+    log(`${label(entry)}连上了（${entry.transport}，版本 ${entry.version}）`);
     const seen = (at?: number) => noteBindingSeen(entry.fingerprint, { version: entry.version, webHash: entry.webHash, at: at ? new Date(at).toISOString() : undefined })
       .catch((error) => log(`记上次在线失败：${(error as Error).message}`));
     void seen();
@@ -271,14 +295,14 @@ export class TunnelRegistry {
     // 状态没通知成功的，也在这里重试。
     const timer = setInterval(() => ping(PING_TIMEOUT_MS, () => {
       void seen();
-      if (this.byUser.get(entry.userId) === entry) void this.refreshIdentity(entry).then(() => this.syncWebStatus(entry));
+      if (this.byMachine.get(entry.fingerprint) === entry) void this.refreshIdentity(entry).then(() => this.syncWebStatus(entry));
     }), PING_INTERVAL_MS);
-    // 不再接新请求：退出 byUser。会话本身要等 close 才退出 live —— 心跳照跑、撤销照管，存量流断不了就靠它们。
+    // 不再接新请求：退出 byMachine。会话本身要等 close 才退出 live —— 心跳照跑、撤销照管，存量流断不了就靠它们。
     const retire = (why: string): void => {
-      if (this.byUser.get(entry.userId) !== entry) return;
-      this.byUser.delete(entry.userId);
+      if (this.byMachine.get(entry.fingerprint) !== entry) return;
+      this.byMachine.delete(entry.fingerprint);
       void seen(entry.lastAck);
-      log(`${entry.userName} 的隧道断了（${why}）`);
+      log(`${label(entry)}的隧道断了（${why}）`);
     };
     session.on("close", () => {
       clearInterval(timer);
@@ -370,7 +394,7 @@ export class TunnelRegistry {
 
   /** 产物仓库刚收进一份前端：报着这份指纹的本机都该知道了。 */
   syncAll(): void {
-    for (const entry of this.byUser.values()) void this.syncWebStatus(entry);
+    for (const entry of this.byMachine.values()) void this.syncWebStatus(entry);
   }
 }
 

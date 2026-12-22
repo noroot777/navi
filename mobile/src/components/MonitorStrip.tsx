@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { canStopMonitor, type TaskMonitor } from "@navi/shared/monitor";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { useTheme, radius, fonts } from "@/lib/theme";
 
@@ -97,7 +98,7 @@ export function MonitorStrip({ taskId, visible }: { taskId: string; visible: boo
           const op = (ops.current += 1);
           setStopping((cur) => ({ ...cur, [key]: op }));
           void api.stopMonitor(monitor.id, "手机端停止")
-            .catch((e) => { if (mine()) Alert.alert("停不掉", e instanceof Error ? e.message : String(e)); })
+            .catch((e) => { if (mine()) alertFailure("停不掉", e); })
             .finally(() => {
               // **操作状态无条件结束**：它只属于这一次操作，过期了也得自己收。按归属判据
               // 提前 return 的那一版，在同一实例被复用时把按钮永久按住了（第 9 轮审查）。

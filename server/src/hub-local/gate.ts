@@ -10,9 +10,11 @@
 // 是 Hub 写的 `navi-local`，拿来比只会误拒。
 import type { Context, Next } from "hono";
 import { matchedRoutes } from "hono/route";
+import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
 import { NAVI_HEADERS, headerNameGenerations } from "@navi/shared/http-headers";
 import { setActor, SINGLE_USER_ID, type Actor } from "../auth/context.js";
 import { isMultiUser } from "../auth/mode.js";
+import { hubPreviewOriginOf } from "../preview-token.js";
 import { noteHubAudit } from "./audit.js";
 import { hubConnector } from "./connector.js";
 import { hubPrincipalOf, sessionStillLive, type HubPrincipal } from "./principal.js";
@@ -48,7 +50,7 @@ export async function hubGate(c: Context, next: Next): Promise<Response | void |
     return deny(403, "这台 Navi 已经是多人实例，不再接受经 Hub 的访问", "多人模式");
   }
   if (FORBIDDEN_HEADERS.some((name) => c.req.header(name) !== undefined)) return deny(403, "经 Hub 来的请求不应携带其它凭证", "带了凭证头");
-  const verdict = hubVerdict({ method, path, routes: matchedRoutes(c), permissions: binding.permissions });
+  const verdict = hubVerdict({ method, path, routes: matchedRoutes(c), permissions: binding.permissions, previewOrigin: hubPreviewOriginOf(c.req.header(HUB_FORWARD_HEADERS.previewOrigin)) });
   if (!verdict.ok) return deny(verdict.status, verdict.error, verdict.reason);
   setActor(c, hubActor(principal));
   await next();

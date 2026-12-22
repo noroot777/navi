@@ -8,7 +8,7 @@
 //    HTML / SVG / JS 要么被 CSP sandbox 关进不透明源，要么只能下载（guardResponseHeaders）。
 import http2, { type ClientHttp2Session, type ClientHttp2Stream, type IncomingHttpHeaders, type OutgoingHttpHeaders } from "node:http2";
 import { Readable } from "node:stream";
-import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
+import { HUB_FORWARD_HEADERS, stripHubMachine } from "@navi/shared/hub";
 import { NAVI_HEADERS, headerNameGenerations, type NaviHeaderName } from "@navi/shared/http-headers";
 
 const { NGHTTP2_CANCEL } = http2.constants;
@@ -113,7 +113,7 @@ export type TunnelTarget = {
   alive(): void;
 };
 
-function requestHeaders(target: TunnelTarget, method: string, path: string, headers: OutgoingHttpHeaders): OutgoingHttpHeaders {
+export function tunnelRequestHeaders(target: TunnelTarget, method: string, path: string, headers: OutgoingHttpHeaders): OutgoingHttpHeaders {
   return {
     ...headers,
     ":method": method,
@@ -164,17 +164,34 @@ function webBody(stream: ClientHttp2Stream): ReadableStream<Uint8Array> {
 const unreachable = (detail: string): Response =>
   Response.json({ error: `转发到你的 Navi 时连接断了（${detail}）` }, { status: 502 });
 
-/** 把浏览器的这个请求整段转给本机。调用方已经认过人、取到了这个人此刻能用的隧道。 */
-export async function forwardToTunnel(target: TunnelTarget, request: Request): Promise<Response> {
+/** 预览（preview-host.ts、preview-open.ts）和普通转发不一样的几处。不给就是普通转发。 */
+export type ForwardOptions = {
+  /** 转给本机的 `路径?查询`。缺省是原样、剥掉机器编号。 */
+  path?: string;
+  /** 转给本机的请求头。缺省过 forwardableRequestHeaders 那道闸。 */
+  headers?: OutgoingHttpHeaders;
+  /** 回程那道闸。 */
+  guard?: (raw: IncomingHttpHeaders) => Headers;
+  /** 转不过去时回什么。 */
+  failed?: (detail: string) => Response;
+  /** 隧道上的这条流开了。 */
+  opened?: (stream: ClientHttp2Stream) => void;
+};
+
+/** 把浏览器的这个请求整段转给本机。调用方已经认过来路、取到了此刻能用的隧道。 */
+export async function forwardToTunnel(target: TunnelTarget, request: Request, options: ForwardOptions = {}): Promise<Response> {
+  const failed = options.failed ?? unreachable;
   target.suspect();
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
   const bodyless = method === "GET" || method === "HEAD" || !request.body;
   let stream: ClientHttp2Stream;
   try {
-    stream = target.session.request(requestHeaders(target, method, url.pathname + url.search, forwardableRequestHeaders(request.headers)), { endStream: bodyless });
+    // 机器编号是给 Hub 挑机器用的，到这里已经用完：剥掉再转，本机的业务路由看不到它。
+    stream = target.session.request(tunnelRequestHeaders(target, method, options.path ?? url.pathname + stripHubMachine(url.search), options.headers ?? forwardableRequestHeaders(request.headers)), { endStream: bodyless });
+    options.opened?.(stream);
   } catch (error) {
-    return unreachable((error as NodeJS.ErrnoException).code ?? (error as Error).message);
+    return failed((error as NodeJS.ErrnoException).code ?? (error as Error).message);
   }
   if (!bodyless) {
     const upload = Readable.fromWeb(request.body as import("node:stream/web").ReadableStream<Uint8Array>);
@@ -185,13 +202,13 @@ export async function forwardToTunnel(target: TunnelTarget, request: Request): P
   try {
     head = await responseOf(stream);
   } catch (error) {
-    return unreachable((error as NodeJS.ErrnoException).code ?? (error as Error).message);
+    return failed((error as NodeJS.ErrnoException).code ?? (error as Error).message);
   }
   target.alive();
   const status = Number(head[":status"]);
-  const empty = method === "HEAD" || status === 204 || status === 304;
+  const empty = method === "HEAD" || [204, 205, 304].includes(status);
   if (empty) stream.close();
-  return new Response(empty ? null : webBody(stream), { status, headers: guardResponseHeaders(head) });
+  return new Response(empty ? null : webBody(stream), { status, headers: (options.guard ?? guardResponseHeaders)(head) });
 }
 
 export type TunnelExchange = { status: number; headers: IncomingHttpHeaders; body: Buffer };
@@ -208,7 +225,7 @@ export function tunnelExchange(
   return new Promise((resolve, reject) => {
     let stream: ClientHttp2Stream;
     try {
-      stream = target.session.request(requestHeaders(target, input.method, input.path, input.headers ?? {}), { endStream: input.body === undefined });
+      stream = target.session.request(tunnelRequestHeaders(target, input.method, input.path, input.headers ?? {}), { endStream: input.body === undefined });
     } catch (error) {
       reject(error);
       return;

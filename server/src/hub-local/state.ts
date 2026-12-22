@@ -1,6 +1,6 @@
 // 本机绑了哪台 Hub（docs/hub.md 6.1、6.4、第 7 节）：Hub 地址、绑的是 Hub 上哪一条绑定、哪个账号、权限开关、
-// 飞书深链要不要先问；以及 Hub 上可能还留着、本机要撤回的那几条（`cleanups`）。存在 hub_local_meta 的 `binding`、
-// `cleanups` 两个键，一起读、一起写（同一个事务）。私钥不在这里（它在 `<db>.identity.json`，handoff-identity.ts）。
+// 飞书深链要不要先问；Hub 上可能还留着、本机要撤回的那几条（`cleanups`）；最近一次绑的是哪台 Hub。存在 hub_local_meta 的
+// `binding`、`cleanups`、`last_hub_url` 三个键，一起读、一起写（同一个事务）。私钥不在这里（它在 `<db>.identity.json`，handoff-identity.ts）。
 //
 // 进程里缓存一份，读改写排成一队（理由同 im/meta.ts：两处同时改，后写的会把先写的整份盖掉）。
 //
@@ -42,10 +42,19 @@ export type HubLocalBinding = {
 /** Hub 上可能还留着、要撤回的一条。`why`：bind = 绑定没记成（作废、答复丢了），unbind = 解绑时没解成。 */
 export type HubCleanup = { hubUrl: string; bindingId: string; why: "bind" | "unbind"; since: string; lastError: string | null };
 
-export type HubLocalState = { binding: HubLocalBinding | null; cleanups: HubCleanup[] };
+export type HubLocalState = {
+  binding: HubLocalBinding | null;
+  cleanups: HubCleanup[];
+  /** 最近一次绑的是哪台 Hub，解绑后还留着：飞书卡片的链接解绑不回改（feishu-link.ts），得认得出它指的是 Hub。 */
+  lastHubUrl: string | null;
+};
+
+/** 改的时候只给绑定和待撤回；`lastHubUrl` 由 `updateHubState` 跟着绑定记。 */
+type HubStateChange = Pick<HubLocalState, "binding" | "cleanups">;
 
 const BINDING_KEY = "binding";
 const CLEANUPS_KEY = "cleanups";
+const LAST_HUB_KEY = "last_hub_url";
 let cached: HubLocalState | null = null;
 let queue: Promise<unknown> = Promise.resolve();
 let lifecycle = 0;
@@ -90,11 +99,20 @@ function parseCleanups(raw: string | undefined): HubCleanup[] {
   }
 }
 
+function parseText(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 async function load(): Promise<HubLocalState> {
   if (cached) return cached;
-  const rows = await db.select().from(hubLocalMeta).where(inArray(hubLocalMeta.key, [BINDING_KEY, CLEANUPS_KEY]));
+  const rows = await db.select().from(hubLocalMeta).where(inArray(hubLocalMeta.key, [BINDING_KEY, CLEANUPS_KEY, LAST_HUB_KEY]));
   const raw = (key: string) => rows.find((row) => row.key === key)?.value;
-  cached = { binding: parseBinding(raw(BINDING_KEY)), cleanups: parseCleanups(raw(CLEANUPS_KEY)) };
+  const binding = parseBinding(raw(BINDING_KEY));
+  cached = { binding, cleanups: parseCleanups(raw(CLEANUPS_KEY)), lastHubUrl: binding?.hubUrl ?? normalizeHubUrl(raw(LAST_HUB_KEY) && parseText(raw(LAST_HUB_KEY)!)) };
   return cached;
 }
 
@@ -109,6 +127,11 @@ export async function hubBinding(): Promise<HubLocalBinding | null> {
 /** 缓存里的那一份。只给同步的读者（health）用：启动时 hubBinding() 读过一次之后才有。 */
 export function hubBindingCached(): HubLocalBinding | null {
   return cached?.binding ?? null;
+}
+
+/** 最近一次绑的那台 Hub 的地址，同上：给同步拼卡片链接的地方用。 */
+export function lastHubUrlCached(): string | null {
+  return cached?.lastHubUrl ?? null;
 }
 
 /** 此刻的绑定代号。 */
@@ -172,17 +195,18 @@ export type HubStateWrite = { applied: boolean; state: HubLocalState; lifecycle:
  * 写完代号加一，在途的回写随之作废。
  */
 export function updateHubState(
-  change: (current: HubLocalState) => HubLocalState | typeof UNCHANGED | Promise<HubLocalState | typeof UNCHANGED>,
+  change: (current: HubLocalState) => HubStateChange | typeof UNCHANGED | Promise<HubStateChange | typeof UNCHANGED>,
   options: { at?: number; bump?: boolean } = {},
 ): Promise<HubStateWrite> {
   return serialized(async () => {
     const current = await load();
     if (options.at !== undefined && options.at !== lifecycle) return { applied: false, state: current, lifecycle };
-    const next = await change(current);
-    if (next === UNCHANGED) return { applied: false, state: current, lifecycle };
+    const changed = await change(current);
+    if (changed === UNCHANGED) return { applied: false, state: current, lifecycle };
+    const next: HubLocalState = { ...changed, lastHubUrl: changed.binding?.hubUrl ?? current.lastHubUrl };
     const updatedAt = new Date().toISOString();
     await db.transaction(async (tx) => {
-      for (const [key, value] of [[BINDING_KEY, next.binding], [CLEANUPS_KEY, next.cleanups.length ? next.cleanups : null]] as const) {
+      for (const [key, value] of [[BINDING_KEY, next.binding], [CLEANUPS_KEY, next.cleanups.length ? next.cleanups : null], [LAST_HUB_KEY, next.lastHubUrl]] as const) {
         if (value === null) await tx.delete(hubLocalMeta).where(eq(hubLocalMeta.key, key));
         else {
           const text = JSON.stringify(value);

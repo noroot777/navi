@@ -1,12 +1,14 @@
 import { setReopenDismissed } from "../preview-workspace/reopenPreference.ts";
-import { usePreviewAvailable } from "../preview-workspace/previewAvailability.ts";
+import { OWN_NAVI_VIA_HUB, usePreviewAvailable, usePreviewUnreachable } from "../preview-workspace/previewAvailability.ts";
 import { browserPreviewUrl } from "../lib/previewUrl.ts";
 import { httpUrlOnly } from "../lib/safeUrl.ts";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Task } from "@navi/shared";
 import { MagnifyingGlass, MonitorPlay, SpinnerGap, StopCircle, Terminal } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
+import { useViaHub } from "../auth/authContext.ts";
 import type { Notify } from "../lib/notify.ts";
+import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { IconMenu, type IconMenuItem } from "../components/IconMenu.tsx";
 import { FreeReviewDialog } from "./FreeReviewDialog.tsx";
 import { FreeReviewProgress } from "./FreeReviewProgress.tsx";
@@ -40,6 +42,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   // 审查恰好在对话框开着时结束，调轮数那扇一收、派审那扇就会自己弹出来。
   const [reviewOpen, setReviewOpen] = useState<"rounds" | "review" | null>(null);
   const [logOpen, setLogOpen] = useState(false);
+  const viaHub = useViaHub();
   const previewAvailable = usePreviewAvailable();
   /**
    * 这颗按钮此刻正在做的那件事。**三件事必须分开**：`opening` 是「起预览的请求挂着」
@@ -117,7 +120,11 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   // 预览那颗**不**跟着 waiting 走：后端起预览这一路压根没有提问/续跑门禁（对着一个停在
   // 检查点的任务开预览没有任何危险，工作区没人在动），跟着锁死只会让用户在最想照着页面
   // 回答审查者提问的那一刻点不动按钮。它只认「有没有一个会改代码的回合在飞」。
-  const previewBlocked = taskBusy && !reviewTurn && !free.state?.preview.running && action !== "opening";
+  // 开着、但经 Hub 打不开的那一份，这颗键是「重开」：照打开那条路走，起的时候会先收掉旧的。
+  const reopen = usePreviewUnreachable(free.state?.preview);
+  const reopenTip = useHoverTip({ placement: "above" });
+  const previewOn = !!free.state?.preview.running && !reopen;
+  const previewBlocked = taskBusy && !reviewTurn && !previewOn && action !== "opening";
   // 审查中带上「第几轮 / 最多几轮」：点它改的正是后面那个数。
   const reviewLabel = reviewing
     ? `审查中 ${reviewing.currentRound}/${reviewing.retryLimit + 1}`
@@ -162,7 +169,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   const togglePreview = async () => {
     if (previewBusy) return;
     const taskId = task.id;
-    const closing = !!free.state?.preview.running;
+    const closing = previewOn;
     const token = beginPreview(closing ? "closing" : "opening");
     try {
       if (closing) {
@@ -181,8 +188,10 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
         // 一个此刻并不存在的预览。
         if (owns(taskId, token)) {
           // 地址是本机给的：只开 http(s)，别的协议（`javascript:` 之类）一律不开（docs/hub.md 3.2）。
-          const url = preview.url ? httpUrlOnly(browserPreviewUrl(preview.url)) : null;
-          notify(url ? `预览已打开：${url}` : "预览已打开");
+          const address = preview.url && browserPreviewUrl(preview.url);
+          const url = address ? httpUrlOnly(address) : null;
+          const note = viaHub && preview.ownNavi ? `。${OWN_NAVI_VIA_HUB}` : "";
+          notify(url ? `预览已打开：${url}${note}` : "预览已打开", note ? { sticky: true } : undefined);
           if (url) window.open(url, "_blank", "noopener,noreferrer");
         }
       }
@@ -234,14 +243,15 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
           审查/验证旁路回合进行中照样可点（previewBlocked 已经把它放过去了）：那种回合
           只读工作区，用户此刻正该自己打开页面看一眼，后端为此同样放行。 */}
       {previewAvailable && (() => {
-        const previewLabel = action === "closing" ? "关闭中" : action === "canceling" ? "取消中" : previewStarting ? "启动中·点此取消" : free.state?.preview.running ? "关闭预览" : "打开预览";
+        const previewLabel = action === "closing" ? "关闭中" : action === "canceling" ? "取消中" : previewStarting ? "启动中·点此取消" : previewOn ? "关闭预览" : reopen ? "重开预览" : "打开预览";
         return (
-          <button type="button" className={`reply-act is-preview${previewBusy || previewStarting ? " is-busy" : ""}`} data-state={action === "closing" ? "closing" : previewStarting ? "starting" : free.state?.preview.running ? "running" : "idle"} aria-label={previewLabel} aria-pressed={!!free.state?.preview.running} disabled={!taskReady || previewBlocked || locked || action === "canceling" || action === "closing"} onClick={() => void (previewStarting ? cancelPreview() : togglePreview())}>
-            {previewBusy ? <SpinnerGap size={14} className="is-spinning" /> : free.state?.preview.running ? <StopCircle size={14} weight="regular" /> : <MonitorPlay size={14} weight="regular" />}
+          <button type="button" className={`reply-act is-preview${previewBusy || previewStarting ? " is-busy" : ""}`} data-state={action === "closing" ? "closing" : previewStarting ? "starting" : previewOn ? "running" : "idle"} aria-label={previewLabel} aria-pressed={previewOn} disabled={!taskReady || previewBlocked || locked || action === "canceling" || action === "closing"} {...(reopen ? reopenTip.anchorProps : {})} onClick={() => { reopenTip.hide(); void (previewStarting ? cancelPreview() : togglePreview()); }}>
+            {previewBusy ? <SpinnerGap size={14} className="is-spinning" /> : previewOn ? <StopCircle size={14} weight="regular" /> : <MonitorPlay size={14} weight="regular" />}
             <span>{previewLabel}</span>
           </button>
         );
       })()}
+      {reopen && <HoverTip at={reopenTip.at}>开着的这份是直连启动的，经 Hub 打不开</HoverTip>}
       {previewAvailable && free.state?.preview.running && <PreviewServiceLinks key={task.id} services={free.state.preview.services ?? []} url={free.state.preview.url} />}
     </>
   );
@@ -249,7 +259,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   // 而那正是最需要看它的时候。读日志是只读动作，接力/验收锁死也照给。
   // logArmed 是启动期间的那一档：hasLog 要等这次 POST 回来才翻真，可日志从
   // spawn 之前就在长，最长两分钟。
-  // 用不了预览的页面（经 Hub）连日志也不给：日志里那几条是打不开的预览地址。
+  // 用不了预览的页面（经没配预览域名的 Hub）连日志也不给：日志里那几条是打不开的预览地址。
   const logItem: IconMenuItem | null = previewAvailable && (free.state?.preview.hasLog || logArmedHere)
     ? { label: "预览日志", icon: <Terminal size={15} />, testId: "preview-log-open", onPick: () => setLogOpen(true) }
     : null;

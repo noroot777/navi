@@ -504,6 +504,8 @@ code,
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  /* 不写宽度时浏览器只给右半边那么宽（左边是 50%），一句话在宽屏上也会折行。 */
+  width: max-content;
   transform: translateX(-50%);
   pointer-events: none;
 }

@@ -5,13 +5,13 @@
 //    密钥>`**：不认 cookie 会话（那是浏览器会自动带的身份），不认隧道或机器签名（被人控制的本机不该能往
 //    Hub 塞代码，5.5「为什么这样定」）。密钥在读包体之前就核对，不过就不收包体、不落盘。效果等同
 //    `navi hub import-web --allow-unsigned`：走同一段导入代码，同样逐项核对、原子发布，只是没有签名这一项。
-//  · `GET/PATCH /api/hub/settings`：官方产物的下载地址（管理员）。
+//  · `GET/PATCH /api/hub/settings`：官方产物的下载地址、预览域名（管理员）。
 import type { Context, Hono } from "hono";
 import type { HubWebImportResult } from "@navi/shared/hub";
 import { findUserByKey } from "../auth/store.js";
 import { releasePublicKey } from "./release-key.js";
 import { signedIn } from "./routes.js";
-import { HubSettingError, hubSettingsView, setWebDownloadBase } from "./settings.js";
+import { HubSettingError, hubSettingsView, normalizeDownloadBase, setPreviewUrl, setWebDownloadBase } from "./settings.js";
 import { WebStoreError, type WebStore } from "./web-store.js";
 
 /** 上传包的上限，与 nginx 模板的 `client_max_body_size 64m` 一致。 */
@@ -66,10 +66,17 @@ export function mountHubWebRoutes(api: Hono, store: WebStore): void {
   api.patch("/hub/settings", async (c) => {
     const refused = requireAdmin(c);
     if (refused) return refused;
-    const body = await c.req.json<{ webDownloadBase?: unknown }>().catch(() => ({} as { webDownloadBase?: unknown }));
-    if (typeof body.webDownloadBase !== "string") return c.json({ error: "要给 webDownloadBase（空串 = 用缺省地址）" }, 400);
+    const body = await c.req.json<{ webDownloadBase?: unknown; previewUrl?: unknown } | null>().catch(() => null);
+    const { webDownloadBase, previewUrl } = body ?? {};
+    const given = [webDownloadBase, previewUrl].filter((value) => value !== undefined);
+    if (!given.length || given.some((value) => typeof value !== "string")) {
+      return c.json({ error: "要给 webDownloadBase（空串 = 用缺省地址）或 previewUrl（空串 = 不提供预览）" }, 400);
+    }
     try {
-      await setWebDownloadBase(body.webDownloadBase);
+      // 两项一起给时先都验过再写，不留改了一半的设置。
+      if (typeof webDownloadBase === "string") normalizeDownloadBase(webDownloadBase);
+      if (typeof previewUrl === "string") await setPreviewUrl(previewUrl);
+      if (typeof webDownloadBase === "string") await setWebDownloadBase(webDownloadBase);
     } catch (error) {
       if (error instanceof HubSettingError) return c.json({ error: error.message }, 400);
       throw error;

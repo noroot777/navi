@@ -10,6 +10,7 @@
 import {
   WEB_EVENTS_PER_POST, WEB_STATE_EVENTS, scrubErrorMessage, scrubErrorName, scrubStack, type WEB_RELOAD_REASONS, type WebRuntimeEvent,
 } from "@navi/shared/runtime-log";
+import { HUB_WEB_FILES_PATH } from "@navi/shared/hub";
 import { apiPath } from "./apiClient.ts";
 
 type Event = { ev: WebRuntimeEvent; [field: string]: unknown };
@@ -40,8 +41,13 @@ const seenErrors = new Set<string>();
 let crashReported = false;
 
 const shell = /\b(?:Navi|Ash)Mac\//.test(navigator.userAgent) ? "mac" : /\bNaviWin\//.test(navigator.userAgent) ? "win" : "browser";
-// 页面的代码位置按 origin 算相对路径（`assets/index-abc.js:1`）。
-const codeRoots = [location.origin];
+// 页面的代码位置按 origin 算相对路径（`assets/index-abc.js:1`）；经 Hub 打开时脚本在 `/_hub/web/<指纹>/` 底下，按它算。
+// node 里渲染组件的回归也会带进这个模块：没有 location 和 document，那里不起观察（见文件末尾），装得起来就行。
+const pageOrigin = globalThis.location?.origin ?? "";
+const hubFiles = `${pageOrigin}${HUB_WEB_FILES_PATH}`;
+const codeRoots = import.meta.url.startsWith(hubFiles)
+  ? [hubFiles + import.meta.url.slice(hubFiles.length).split("/")[0], pageOrigin]
+  : [pageOrigin];
 
 const randomId = () => Math.random().toString(36).slice(2, 10).padEnd(8, "0");
 
@@ -196,4 +202,4 @@ function boot(): void {
   window.addEventListener("pageshow", () => { leaving = false; });
 }
 
-boot();
+if (typeof document !== "undefined") boot();

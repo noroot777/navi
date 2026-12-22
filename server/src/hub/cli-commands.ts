@@ -10,6 +10,7 @@ import { RUNS_DIR } from "../paths.js";
 import { resourceKeysFor } from "../resource-claim.js";
 import { liveNaviHolderForDb } from "../singleton.js";
 import type { Workplace } from "@navi/shared";
+import { hubMachineId, type HubBindingView } from "@navi/shared/hub";
 import { instanceConfig, invalidateInstanceConfig } from "../auth/mode.js";
 import { issueInvite, listUsers, pendingInviteUserIds, revokeUserKey, updateUser, type UserRow } from "../auth/store.js";
 import { INVITE_DAYS } from "../auth/store.js";
@@ -195,7 +196,7 @@ export const users = (args: string[]) => command(async () => {
   await requireMulti();
   const { workplace } = await instanceConfig();
   const pending = await pendingInviteUserIds();
-  const bound = workplace === "local" ? new Map((await listBindings()).map((b) => [b.userId, b])) : new Map();
+  const bound = workplace === "local" ? await listBindings() : [];
   const rows = (await listUsers()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   for (const row of rows) {
     const parts = [
@@ -204,19 +205,25 @@ export const users = (args: string[]) => command(async () => {
       row.keyHash ? "已领密钥" : pending.has(row.id) ? "链接待领" : "没有密钥",
       `上次活动 ${row.lastActiveAt ?? "从没有"}`,
     ];
-    if (workplace === "local") parts.push(bound.has(row.id) ? `本机 ${bound.get(row.id)!.shortFingerprint}` : "没绑本机");
+    if (workplace === "local") {
+      const machines = bound.filter((b) => b.userId === row.id);
+      parts.push(machines.length ? `本机 ${machines.map(machineLabel).join("、")}` : "没绑本机");
+    }
     console.log(`${row.name}\t${parts.join("\t")}`);
   }
   if (!rows.length) console.log("（一个账号都没有）");
   return 0;
 });
 
+/** 一台本机在命令行里怎么写：编号（`unbind` 认它，也是网址里 `machine=` 那个）+ 机器名。 */
+const machineLabel = (row: HubBindingView): string => `${hubMachineId(row.fingerprint)}（${row.machineName || "没报机器名"}）`;
+
 export const bindings = (args: string[]) => command(async () => {
   if (args.length) throw new UsageError("navi hub bindings 不收参数");
   await requireHub();
   const rows = await listBindings();
   for (const row of rows) {
-    console.log([row.userName, row.shortFingerprint, row.machineName || "（没报机器名）", `绑定于 ${row.boundAt}`,
+    console.log([row.userName, hubMachineId(row.fingerprint), row.machineName || "（没报机器名）", `绑定于 ${row.boundAt}`,
       `上次在线 ${row.lastSeenAt ?? "从没连上过"}`, row.fingerprint].join("\t"));
   }
   if (!rows.length) console.log("（还没有本机绑定）");
@@ -227,7 +234,7 @@ const fingerprintKey = (value: string): string => value.toLowerCase().replace(/[
 
 export const unbind = (args: string[]) => command(async () => {
   const target = args.join(" ").trim();
-  if (!target) throw new UsageError("用法：navi hub unbind <账号名|指纹>（指纹可以只写前 8 位以上，短指纹的连字符照抄也行）");
+  if (!target) throw new UsageError("用法：navi hub unbind <账号名|机器编号|指纹>（账号名下不止一台时要写机器编号；指纹可以只写前 8 位以上，短指纹的连字符照抄也行）");
   await requireHub();
   const rows = await listBindings();
   const byName = rows.filter((row) => row.userName === target);
@@ -235,13 +242,15 @@ export const unbind = (args: string[]) => command(async () => {
   const byPrint = key.length >= 8 ? rows.filter((row) => row.fingerprint.startsWith(key)) : [];
   const matched = byName.length ? byName : byPrint;
   if (!matched.length) throw new RefusalError(`没有对得上「${target}」的绑定。用 navi hub bindings 看现有的`);
-  if (!byName.length && matched.length > 1) throw new RefusalError(`「${target}」对得上 ${matched.length} 条绑定，多写几位指纹`);
-  for (const row of matched) {
-    if (!(await unbindMachine(row.fingerprint, row.userId))) {
-      console.log(`${row.userName} ↔ ${row.shortFingerprint} 这条刚刚变了（已解绑或换绑到别的账号），没动它。用 navi hub bindings 再看一眼`);
-      continue;
-    }
-    console.log(`已解绑：${row.userName} ↔ ${row.shortFingerprint}${row.machineName ? `（${row.machineName}）` : ""}。这台本机之后再连会被拒。`);
+  if (byName.length > 1) {
+    const list = byName.map((row) => `  navi hub unbind ${hubMachineId(row.fingerprint)}\t${row.machineName || "（没报机器名）"}\t上次在线 ${row.lastSeenAt ?? "从没连上过"}`);
+    throw new RefusalError(`「${target}」名下有 ${byName.length} 台本机，说清楚解哪一台：\n${list.join("\n")}`);
   }
+  if (matched.length > 1) throw new RefusalError(`「${target}」对得上 ${matched.length} 条绑定，多写几位指纹`);
+  const row = matched[0]!;
+  if (!(await unbindMachine(row.fingerprint, row.userId))) {
+    throw new RefusalError(`${row.userName} ↔ ${machineLabel(row)} 这条刚刚变了（已解绑或换绑到别的账号），没动它。用 navi hub bindings 再看一眼`);
+  }
+  console.log(`已解绑：${row.userName} ↔ ${machineLabel(row)}。这台本机之后再连会被拒。`);
   return 0;
 });

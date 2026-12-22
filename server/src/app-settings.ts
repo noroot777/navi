@@ -105,6 +105,10 @@ const SETTING_SPECS = {
     ok: () => false,
     hint: "只能在 Hub 上经 /api/hub/settings 或 navi hub set web-download-base 设定",
   },
+  hubPreviewUrl: {
+    ok: () => false,
+    hint: "只能在 Hub 上经 /api/hub/settings 或 navi hub set preview-url 设定",
+  },
   // 与上面几项相反,这一项**故意可以裸 PATCH**:它不牵扯建人建目录,改一下就生效,
   // 而且是「几个人合买一份订阅」这类团队每隔一阵就要动一次的东西(§八之二)。
   // 它是实例面的键(不在 PERSONAL_SETTING_KEYS 里),所以 personal-settings.ts 天然
@@ -133,6 +137,7 @@ const READ_ONLY_SPECS: Partial<Record<keyof AppSettings, (v: unknown) => boolean
   workplace: (v) => v === "server" || v === "local",
   hubPublicUrl: (v) => typeof v === "string" && v.length <= 2048,
   hubWebDownloadBase: (v) => typeof v === "string" && v.length <= 2048,
+  hubPreviewUrl: (v) => typeof v === "string" && v.length <= 2048,
 };
 
 const SETTING_KEYS = Object.keys(SETTING_SPECS) as (keyof AppSettings)[];

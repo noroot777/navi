@@ -112,6 +112,7 @@ export function PreviewLogDialog({ taskId, onClose, notify, awaitingStart = fals
     catch { notify("复制失败，可以手动选中日志文本"); }
   };
   const selectedService = services.find((service) => service.id === serviceId);
+  const pageUrl = meta?.url && browserPreviewUrl(meta.url);
 
   return createPortal(
     <div className="task-modal-scrim" ref={scrim} role="presentation" onMouseDown={(event) => {
@@ -143,7 +144,7 @@ export function PreviewLogDialog({ taskId, onClose, notify, awaitingStart = fals
         {meta?.command && (
           <div className="preview-log-meta">
             <code className="mono">{meta.command}</code>
-            {meta.url && <a href={browserPreviewUrl(meta.url)} target="_blank" rel="noreferrer">{browserPreviewUrl(meta.url)}</a>}
+            {pageUrl && <a href={pageUrl} target="_blank" rel="noreferrer">{pageUrl}</a>}
           </div>
         )}
         <pre

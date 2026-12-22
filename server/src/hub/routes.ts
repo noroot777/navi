@@ -1,6 +1,6 @@
 // Hub 自己的接口（docs/hub.md 6.1、hub-routes.md「新增 /hub/*」）。只有 Hub 装配挂（boot-hub.ts）。
 //
-//  · 浏览器 ↔ Hub：`/api/hub/*`。绑定码、绑定列表、解绑、健康检查。照常过身份闸。产物仓库和 Hub 设置在
+//  · 浏览器 ↔ Hub：`/api/hub/*`。绑定码、名下的机器、绑定列表、解绑、健康检查。照常过身份闸。产物仓库和 Hub 设置在
 //    web-routes.ts。
 //  · 本机 ↔ Hub：`/_hub/bind`、`/_hub/bind/preview`、`/_hub/unbind`。本机连接器（server/src/hub-local/）拿
 //    用户抄过去的绑定码先问「会绑到谁」、再换绑定，点「断开并解绑」时自己来解。它们不在 `/api` 下，身份闸把它们
@@ -12,13 +12,15 @@ import type { Context, Hono } from "hono";
 import { createPublicKey } from "node:crypto";
 import {
   HUB_BINDING_ID_PATTERN, HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
-  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult,
+  type HubBindCodeState, type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult,
 } from "@navi/shared/hub";
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
 import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
 import { canSignIn, listUsers } from "../auth/store.js";
-import { listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindInstance, unbindMachine } from "./bindings.js";
+import { bindCodeState, bindingsOfUser, listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindInstance, unbindMachine } from "./bindings.js";
+import { machineView } from "./machine-pick.js";
+import type { TunnelRegistry } from "./tunnel-registry.js";
 import { now } from "../util.js";
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -31,7 +33,8 @@ export function signedIn(c: Context): { userId: string; admin: boolean } | null 
   return isAccountHolder(actor) && actor.userId ? { userId: actor.userId, admin: isAdminActor(actor) } : null;
 }
 
-export function mountHubRoutes(api: Hono, counts: () => { tunnels: number; builds: number }): void {
+export function mountHubRoutes(api: Hono, registry: TunnelRegistry, counts: () => { tunnels: number; builds: number }): void {
+  const peek = (userId: string, fingerprint: string) => registry.peek(userId, fingerprint);
   // 免登录（middleware.ts PUBLIC_API_PATHS）：systemd、脚本、nginx 后面的探针拿它判断「这台在不在」。
   // 只答数目，不答任何账号的信息。
   api.get("/hub/health", (c) => c.json({ ok: true, hub: true, ts: now(), ...counts() }));
@@ -40,6 +43,23 @@ export function mountHubRoutes(api: Hono, counts: () => { tunnels: number; build
     const me = signedIn(c);
     if (!me) return c.json({ error: "请先登录" }, 401);
     return c.json(await mintBindCode(me.userId));
+  });
+
+  // 刚拿的那个码绑成了没有、绑的是哪台：页面拿了码就等着问这个。
+  api.get("/hub/bind-code/:id", async (c) => {
+    const me = signedIn(c);
+    if (!me) return c.json({ error: "请先登录" }, 401);
+    const found = await bindCodeState(c.req.param("id"), me.userId);
+    if (!found) return c.json({ error: "没有这个绑定码" }, 404);
+    const state: HubBindCodeState = found.state === "bound" ? { state: "bound", machine: machineView(found.binding, peek) } : { state: found.state };
+    return c.json(state);
+  });
+
+  // 我名下的机器（HubMachineView），给网页和手机选机器用。管理员也只看得到自己的：别人的机器他打不开。
+  api.get("/hub/machines", async (c) => {
+    const me = signedIn(c);
+    if (!me) return c.json({ error: "请先登录" }, 401);
+    return c.json((await bindingsOfUser(me.userId)).map((row) => machineView(row, peek)));
   });
 
   // 管理员看全部，别人只看自己的。

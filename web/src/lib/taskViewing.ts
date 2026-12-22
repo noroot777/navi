@@ -11,11 +11,12 @@
 // 互相报一声自己此刻在不在前台、在前台看着哪几个任务。页面崩掉来不及说「不看了」的，那一声过了 STALE_MS 不再算数，
 // 在前台的页面每 BEAT_MS 重报一次。
 import { createContext, useContext, useEffect, useSyncExternalStore } from "react";
+import { machineScoped } from "./hubMachine.ts";
 
 /** 这块内容此刻摆没摆出来（布局给，默认摆着）。 */
 export const TaskContentShown = createContext(true);
 
-const CHANNEL = "navi:task-viewing";
+const CHANNEL = machineScoped("navi:task-viewing");
 const BEAT_MS = 15_000;
 const STALE_MS = 45_000;
 

@@ -23,6 +23,7 @@ import {
   HUMAN_ACTION_TOKEN_HEADER, HUMAN_ACTION_TOKEN_META, HUMAN_ACTION_TOKEN_NEXT_HEADER, HUMAN_ACTION_TOKEN_REFUSED_CODE,
 } from "@navi/shared";
 import { ApiError, observeResponses, request } from "./apiClient.ts";
+import { pageUrl } from "./hubMachine.ts";
 
 let current: string | null = null;
 
@@ -43,7 +44,7 @@ async function refreshFromServer(): Promise<boolean> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), REFRESH_TIMEOUT_MS);
   try {
-    const response = await fetch(import.meta.env.BASE_URL, {
+    const response = await fetch(pageUrl(import.meta.env.BASE_URL), {
       cache: "no-store", headers: { accept: "text/html" }, signal: abort.signal,
     });
     if (!response.ok) return false;

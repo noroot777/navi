@@ -15,6 +15,8 @@
 // 收回：解绑、关掉开关、换绑时 `sync()` 把当前会话关掉并从 live 里拿掉，身份闸随即拒掉在途和新到的请求。
 // 收紧某一项开关也一样（`sync({ revoke })`）：身份闸只在请求进来那一刻核对开关，已经放进来的长流（事件流、
 // 终端输出）不会因为开关变了自己停，所以收紧就换一条新会话，旧会话上所有在途的请求随它结束，重连后照新开关核对。
+// 连接器自己收回隧道、或者 Hub 不认这台机器了（拒绝握手、停用过账号）时，经 Hub 签发的预览凭证一并作废
+// （preview-access.ts `revokeHubPreviews`，docs/hub.md 13.7）；普通掉线、Hub 重启不作废。
 // 只有自用的 Navi 能经 Hub 访问（routes.ts）：实例是多人模式时一律不连。
 import http2, { type Http2Server, type Http2ServerRequest, type Http2Session } from "node:http2";
 import { getRequestListener } from "@hono/node-server";
@@ -25,6 +27,8 @@ import { localIdentity, signWithLocalKey } from "../handoff-identity.js";
 import { describeHubNetError, hubNetFailure } from "../hub/outbound.js";
 import { dialHubTunnel, serveTunnel, TunnelDialError, type TunnelTransport } from "../hub/tunnel-dial.js";
 import { networkSignature } from "../network-signature.js";
+import { revokeHubPreviews } from "../preview-access.js";
+import { previewConnectViaHub } from "../preview-proxy-upgrade.js";
 import { currentWebBuild } from "../web-build.js";
 import { bindHubPrincipal, markSessionLive, retireSession } from "./principal.js";
 import { hubBinding, hubBindingCached, hubLifecycle, UNCHANGED, updateHubBinding, type HubLocalBinding } from "./state.js";
@@ -93,6 +97,8 @@ class HubConnector {
   /** 中间层不放行 Upgrade 的 Hub：这个进程里对它一直用 WebSocket。 */
   private readonly preferWs = new Set<string>();
   private status: TunnelStatus = { state: "off", transport: null, since: null, lastError: null, errorKind: null, attempt: 0, nextRetryAt: null, lastDisconnect: null };
+  /** 当前这条绑定上一次听 Hub 报的访问代号（shared/src/hub.ts `HubTunnelAccount.epoch`）。 */
+  private epoch: { lifecycle: number; value: string | undefined } | null = null;
   /** 「Hub 上有没有你这份前端」：本机只采用当前会话上序号更大的那一条（shared/src/hub.ts HubWebStatus）。 */
   private web: { session: Http2Session; seq: number; status: HubWebStatus | null; lifecycle: number } | null = null;
 
@@ -105,7 +111,15 @@ class HubConnector {
       bindHubPrincipal(request, { hubUserId: account.userId, hubName: account.name, session });
       return Promise.resolve(this.fetch(request, env)).then(withoutHopByHop);
     });
-    this.server = http2.createServer({ settings: { enablePush: false, initialWindowSize: 4 * 1024 * 1024 } }, listener);
+    // 声明支持扩展 CONNECT：预览的 WebSocket 走它，也是 Hub 认「这台本机支持经 Hub 预览」的标志（docs/hub.md 13.6）。
+    this.server = http2.createServer({ settings: { enablePush: false, initialWindowSize: 4 * 1024 * 1024, enableConnectProtocol: true } }, listener);
+    // CONNECT 不会进上面的 listener，单独一个事件；只有预览的 WebSocket 用它。
+    this.server.on("connect", (request: Http2ServerRequest) => {
+      const session = request.stream.session;
+      const account = session ? this.accounts.get(session) : undefined;
+      if (!session || !account) { request.stream.destroy(); return; }
+      void previewConnectViaHub(request, { hubUserId: account.userId, hubName: account.name, session });
+    });
   }
 
   /** 监听之后由 boot-work.ts 调一次。预览实例、没拿到单实例锁的实例不调：同一把机器身份只能有一条隧道。 */
@@ -123,6 +137,8 @@ class HubConnector {
     const multi = await isMultiUser();
     const want = binding && binding.enabled && this.fetch && !multi ? binding.hubUrl : null;
     if (this.running && this.running.hubUrl === want && this.running.lifecycle === lifecycle && !options.revoke) return;
+    // 收紧某一项开关只是换一条会话，绑定和「允许经 Hub 访问」都没动，预览凭证照用；其余几种停法都是收回。
+    if (!options.revoke) revokeHubPreviews();
     this.stopLoop(options.revoke ?? (multi ? "实例转成了多人模式" : !binding ? "解绑了" : !binding.enabled ? "关掉了「允许经 Hub 访问」" : "换了一条绑定"));
     if (!want) {
       this.status = { ...this.status, state: "off", transport: null, since: null, attempt: 0, nextRetryAt: null };
@@ -174,6 +190,7 @@ class HubConnector {
           continue;
         }
         refused = dial?.refused ?? false;
+        if (refused) revokeHubPreviews();
         const message = describeDialError(error);
         this.status = { ...this.status, state: refused ? "refused" : "error", since: null, lastError: message, errorKind: refused ? "network" : hubNetFailure(error) };
         if (attempt === 0) console.warn(`[navi] Hub 隧道连不上：${message}`);
@@ -222,6 +239,11 @@ class HubConnector {
     if (!account) {
       session.destroy();
       throw new Error("Hub 没告诉本机这条隧道绑的是哪个账号");
+    }
+    // 停用过又恢复了：停用之前签发的预览凭证不能活过来。要赶在这条会话接第一个请求之前。
+    if (tunnel.account) {
+      if (this.epoch?.lifecycle === lifecycle && this.epoch.value !== tunnel.account.epoch) revokeHubPreviews();
+      this.epoch = { lifecycle, value: tunnel.account.epoch };
     }
     this.accounts.set(session, account);
     markSessionLive(session);

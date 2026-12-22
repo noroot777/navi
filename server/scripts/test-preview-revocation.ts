@@ -35,7 +35,8 @@ const pairing = await import("../src/auth/remote-pairing.js");
 const { recordListeningPort } = await import("../src/listening-port.js");
 const { REPO_DIR } = await import("../src/paths.js");
 const { mountPreviewOpenRoutes, sweepChannels } = await import("../src/preview-access.js");
-const { attachPreviewUpgrades, mountPreviewProxy } = await import("../src/preview-proxy.js");
+const { mountPreviewProxy } = await import("../src/preview-proxy.js");
+const { attachPreviewUpgrades } = await import("../src/preview-proxy-upgrade.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -242,13 +243,22 @@ try {
     assert.equal(stream.status, 200);
     const events = await openStream(`${preview.content}api/events`, REMOTE);
     assert.equal(events.status, 200, "navi 自己的事件流,经预览 /api 那一跳");
+    // 用 POST 开的页面：应答先扣着，由浏览器换一条连接来取（preview-proxy-posted.ts）。取走了还在流的、还没来取的，都算。
+    const posting = { ...REMOTE, accept: "text/html", origin: "null", "sec-fetch-dest": "document" };
+    const [taken, waiting] = [await call(`${preview.content}stream`, { method: "POST", headers: posting }), await call(`${preview.content}stream`, { method: "POST", headers: posting })];
+    assert.deepEqual([taken.status, waiting.status], [303, 303]);
+    assert.ok(taken.location!.startsWith(`${preview.nav}stream?`), "到地址栏那条道上取");
+    assert.equal((await call(taken.location!, { headers: { ...posting, cookie: "" } })).status, 302, "没有认领暗号的取不走，分到一份空会话");
+    const page = await openStream(taken.location!, { ...posting, cookie: preview.client! });
+    assert.equal(page.status, 200);
     assert.equal(echoes.size, 1);
-    assert.equal(streams.size, 1);
+    assert.equal(streams.size, 3);
 
     const id = listDevices().find((d) => d.name === "平板")!.id;
     assert.equal((await call(`/api/remote-access/devices/${id}`, { method: "DELETE" })).status, 200);
     await within(socket.closed, "被移除的设备开着的预览 WebSocket 没有被掐断");
     await within(stream.closed, "被移除的设备还在流的预览应答没有被掐断");
+    await within(page.closed, "用 POST 开的页面还在流的应答没有被掐断");
     await within(events.closed, "被移除的设备经预览开着的事件流没有被掐断");
     await quiet(() => echoes.size === 0, "上游那一头的 WebSocket 也要断");
     await quiet(() => streams.size === 0, "上游那一头还在流的应答也要断");

@@ -12,13 +12,16 @@ import {
 } from "react-native";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
+import { holdConnection, StaleConnectionError } from "@/lib/freshness";
 import { runAction } from "@/lib/taskActions";
 import { keyboardAvoidingBehavior, useKeyboardOffset } from "@/lib/keyboard";
 import { useStickyBottom } from "@/lib/scroll";
 import { useTheme, radius } from "@/lib/theme";
+import { useDraft } from "@/lib/useDraft";
 import { Ionicons } from "@expo/vector-icons";
 import { Conversation } from "@/components/Conversation";
 import { QuestionCard } from "@/components/QuestionCard";
@@ -29,6 +32,7 @@ import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
 import { ReplyComposer } from "@/components/ReplyComposer";
 import { HubOfflineBanner } from "@/components/HubOfflineBanner";
+import { MachinePage } from "@/components/MachinePage";
 import { canArchive } from "@navi/shared";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
 import type { Session, ScheduledMessage, Task } from "@navi/shared";
@@ -44,10 +48,12 @@ const PENDING_POLL_MS = 8000;
 export default function TaskDetailScreen() {
   const theme = useTheme();
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <HubOfflineBanner />
-      <TaskDetail />
-    </View>
+    <MachinePage>
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <HubOfflineBanner />
+        <TaskDetail />
+      </View>
+    </MachinePage>
   );
 }
 
@@ -67,7 +73,8 @@ function TaskDetail() {
   // store, no live stream. `lines` is the parsed, displayable transcript.
   const [lines, setLines] = useState<LogLine[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [input, setInput] = useState("");
+  const [draft, setInput, holdDraft] = useDraft<string>("reply", id);
+  const input = draft ?? "";
   const [commandResult, setCommandResult] = useState<{ taskId: string; text: string } | null>(null);
   const currentTaskId = useRef(id);
   currentTaskId.current = id;
@@ -220,7 +227,7 @@ function TaskDetail() {
         if (router.canGoBack()) router.back();
         else router.replace("/");
       })
-      .catch((e) => Alert.alert("归档失败", e instanceof Error ? e.message : String(e)));
+      .catch((e) => alertFailure("归档失败", e));
   const onUnarchive = () =>
     api
       .unarchiveTask(id)
@@ -230,13 +237,15 @@ function TaskDetail() {
         if (payload.restoreNote) Alert.alert("任务已取回", payload.restoreNote);
         refreshAll().catch(() => {});
       })
-      .catch((e) => Alert.alert("取消归档失败", e instanceof Error ? e.message : String(e)));
+      .catch((e) => alertFailure("取消归档失败", e));
 
   // 删除任务:worktree 目录和 navi/<id8> 分支不会跟着任务行一起没,所以先问
   // 一次服务端还留着什么 —— 留着就多给一个「连它们一起删」的选项。任务一删,这两
   // 样在界面上就再没有入口了,这一问是唯一的机会。
   const confirmDelete = async () => {
+    const here = holdConnection();
     const leftover = await api.taskWorkspace(id).catch(() => null);
+    if (!here()) return;
     const hasLeftover = !!(leftover?.path || leftover?.branch);
     const detail = hasLeftover
       ? `\n\n它还留着：${leftover!.path ? `\nworktree ${leftover!.path}` : ""}${leftover!.branch ? `\n分支 ${leftover!.branch}` : ""}`
@@ -246,9 +255,10 @@ function TaskDetail() {
       const res = await api
         .deleteTask(id, discard ? { worktree: !!leftover?.path, branch: !!leftover?.branch } : undefined)
         .catch((e) => {
-          Alert.alert("删除失败", e instanceof Error ? e.message : String(e));
+          alertFailure("删除失败", e);
           return null;
         });
+      if (!here()) return;
       removeTask(id);
       const rest = res?.leftover?.path || res?.leftover?.branch ? res!.leftover! : null;
       const failed = !!(res?.cleanup?.worktreeError || res?.cleanup?.branchError);
@@ -272,9 +282,10 @@ function TaskDetail() {
                 force: true,
               })
               .catch((e) => {
-                Alert.alert("强制删除失败", e instanceof Error ? e.message : String(e));
+                alertFailure("强制删除失败", e);
                 return null;
               });
+            if (!here()) return;
             const stillFailed = forced?.worktreeError || forced?.branchError;
             if (stillFailed) Alert.alert("强制删除失败", stillFailed);
             navigateBack();
@@ -312,26 +323,29 @@ function TaskDetail() {
         Alert.alert("定时发送", "时间必须在将来");
         return;
       }
+      const dropSent = holdDraft();
       try {
         const r = await api.replyTask(id, text, { sendAt: sendAt.toISOString() });
-        setInput("");
+        dropSent();
         if (r?.message) {
           setPending((ps) => [...ps, r.message!].sort((a, b) => a.sendAt.localeCompare(b.sendAt)));
         } else {
           loadPending();
         }
       } catch (e) {
-        Alert.alert("定时失败", e instanceof Error ? e.message : String(e));
+        if (e instanceof StaleConnectionError && e.delivered) dropSent();
+        alertFailure("定时失败", e);
       }
       return;
     }
     setInput("");
     // 任务在跑时后端会把这条落成排队消息，没真发出去就不能先贴进时间线。
+    const bubble: LogLine = { kind: "user", text, at: new Date().toISOString() };
     if (!queueing) {
       // Optimistic local bubble; the poll replaces it with the .md's own record of
       // the same turn once the reply lands.
       sticky.stickNow();
-      setLines((ls) => [...ls, { kind: "user", text, at: new Date().toISOString() }]);
+      setLines((ls) => [...ls, bubble]);
     }
     try {
       const r = await api.replyTask(id, text);
@@ -351,7 +365,12 @@ function TaskDetail() {
       }
       refreshAll().catch(() => {}); // pick up the running status → conversation poll kicks in
     } catch (e) {
-      Alert.alert("回复失败", e instanceof Error ? e.message : String(e));
+      // 没发成：字放回输入框（这期间又打了新的就接在后面），时间线里先贴上的那个气泡撤掉。
+      if (!(e instanceof StaleConnectionError && e.delivered)) {
+        setInput((typed) => (typed?.trim() ? `${text}\n\n${typed}` : text));
+        setLines((ls) => ls.filter((line) => line !== bubble));
+      }
+      alertFailure("回复失败", e);
     }
   };
 

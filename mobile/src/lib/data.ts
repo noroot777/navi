@@ -10,20 +10,34 @@
 // Every write is gated by the ticket taken when this round started (freshness.ts):
 // a round from a previous connection, or one overtaken by a later round, writes
 // nothing — not the lists, not `online`, not the offline flag.
+//
+// Via a Hub each round also asks which computers the account has (machineSession.ts):
+// that settles which one to pull from, and notices when the current one is unbound.
 import { api } from "./api";
 import { switchConnection } from "./config";
 import type { ConnectionKind } from "./connection";
+import { currentMachine } from "./currentMachine";
 import { claim, issueTicket } from "./freshness";
+import type { MachineRef } from "./machines";
 import { useStore } from "./store";
 
 /** 换一个连接：新的一代当场开始、上一台的缓存当场清掉，之后才等落盘。拉取由调用方接着做。 */
 export async function connectTo(next: { baseURL: string; apiKey: string; kind: ConnectionKind }): Promise<void> {
   const saved = switchConnection(next);
   useStore.getState().resetConnection();
+  currentMachine.forget();
   await saved;
 }
 
-export async function refreshAll(): Promise<void> {
+/** 经 Hub 换到另一台电脑，接着拉它的列表。拉不到（它不在线）由列表页顶上那一句说。 */
+export function switchMachine(machine: MachineRef): void {
+  currentMachine.use(machine);
+  refreshAll().catch(() => {});
+}
+
+export const refreshAll = (): Promise<void> => currentMachine.refresh(api.hubMachines, pullAll);
+
+async function pullAll(): Promise<void> {
   const ticket = issueTicket();
   try {
     const [projects, tasks, groups] = await Promise.all([api.projects(), api.tasks(), api.groups()]);

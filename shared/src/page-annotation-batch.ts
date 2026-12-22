@@ -67,7 +67,7 @@ export function sameAnnotationBatch(left: AnnotationBatch | null | undefined, ri
 
 export function stripPreviewCredentials(value: string): string {
   return value.replace(/(?:https?:\/\/[^\s/"'<>]+)?\/preview\/[^/\s]+\/[^/\s]+\/[^/\s]+\//gi, "/")
-    .replace(/\b[a-f0-9]{48}\b/gi, "[preview credential removed]");
+    .replace(/\b(?:[a-f0-9]{32})?[a-f0-9]{48}\b/gi, "[preview credential removed]");
 }
 
 export function parseAnnotationBatch(input: unknown): AnnotationBatch {

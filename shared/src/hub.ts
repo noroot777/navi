@@ -5,12 +5,20 @@
 
 /** `POST /api/hub/bind-code` 的应答：登录 Hub 的人拿去填进本机「设置 → Hub」的一次性码。 */
 export interface HubBindCode {
+  /** 这个码的号，拿它问「绑成了没有」（`GET /api/hub/bind-code/:id`）。旧 Hub 不给。 */
+  id?: string;
   code: string;
   /** ISO 时间。10 分钟有效，用过一次即作废；同一个人再要一个，旧的作废。 */
   expiresAt: string;
 }
 
-/** 一条「Hub 账号 ↔ 本机」的绑定。第一期一个账号只绑一台本机，新绑的顶掉旧的（6.1）。 */
+/**
+ * `GET /api/hub/bind-code/:id` 的应答，只有拿这个码的人问得到：`waiting` 还等着那边来绑；`bound` 就是这个码换来了
+ * `machine` 这台；`void` 用不了了 —— 过期、又拿了一个新的，或者换来的那条绑定已经不在了。
+ */
+export type HubBindCodeState = { state: "waiting" } | { state: "void" } | { state: "bound"; machine: HubMachineView };
+
+/** 一条「Hub 账号 ↔ 本机」的绑定。一个账号可以绑好几台，一台机器同一时刻只属于一个账号（6.1）。 */
 export interface HubBindingView {
   userId: string;
   userName: string;
@@ -80,7 +88,7 @@ export interface HubBindPreview {
 
 /**
  * 本机交给 `POST /_hub/unbind`：本机设置里点「断开并解绑」，或者撤回一次没记下的绑定。签名证明是这台机器自己
- * 要解。只撤 `bindingId` 那一条：它已经不在（解过、被新绑的顶掉）就什么也不删，迟到的撤回不会删掉之后新绑的那条。
+ * 要解。只撤 `bindingId` 那一条：它已经不在（解过、这台机器又绑了一次）就什么也不删，迟到的撤回不会删掉之后新绑的那条。
  * 不论删没删到，Hub 都记下「这一号撤回了」，之后迟到的、带这一号的绑定请求一律被拒（答 409）：撤回和创建谁先到
  * Hub，结局都是这一号没有绑定。
  */
@@ -101,6 +109,87 @@ export interface HubUnbindResult {
 /** 解绑签名覆盖的内容。同绑定，带 Hub 的主机名；时间戳 Hub 只收前后 2 分钟。 */
 export function hubUnbindCanonical(input: { hubHost: string; ts: number; nonce: string; fingerprint: string; bindingId: string }): string {
   return ["navi-hub-unbind-v2", input.hubHost, String(input.ts), input.nonce, input.fingerprint, input.bindingId].join("\n");
+}
+
+// ── 名下哪一台（docs/hub.md 6.7）──────────────────────────────────────────────
+// 一个账号名下可以有好几台本机。页面和接口用网址参数 `machine=<编号>` 指明是哪一台；编号只在「登录的这个人名下」
+// 里挑，不是凭证：指到别人的机器和指到不存在的机器，答复一模一样。
+
+/** 网址参数名。Hub 转发前会把它剥掉，本机的业务路由看不到它。 */
+export const HUB_MACHINE_PARAM = "machine";
+
+/**
+ * 一台机器的编号：机器指纹的前 8 位。本机自己也算得出（飞书卡片链接要带），解绑重绑不变；和短指纹的前两组、
+ * 命令行认的「指纹前 8 位」是同一串。
+ */
+export const hubMachineId = (fingerprint: string): string => fingerprint.slice(0, 8).toLowerCase();
+
+const isMachinePart = (part: string): boolean => part !== "" && new URLSearchParams(part).has(HUB_MACHINE_PARAM);
+
+/**
+ * 查询串里的编号。没带是 null；带了空的、或者带了两个不一样的是空串 —— 说不清是哪一台，按对不上处理，不挑一个用。
+ */
+export function readHubMachine(search: string): string | null {
+  const values = new Set(new URLSearchParams(search).getAll(HUB_MACHINE_PARAM).map((value) => value.trim().toLowerCase()));
+  if (values.size === 0) return null;
+  return values.size === 1 ? [...values][0]! : "";
+}
+
+/** 去掉查询串里的编号。按原文切，不重新编码其余参数。回带 `?` 的串，什么都不剩时是空串。 */
+export function stripHubMachine(search: string): string {
+  const kept = search.replace(/^\?/, "").split("&").filter((part) => part !== "" && !isMachinePart(part));
+  return kept.length ? `?${kept.join("&")}` : "";
+}
+
+/** 给一个地址（可带 `?…` 和 `#…`）补上编号；原来带着的换成这一个。`id` 为 null 时原样回。 */
+export function withHubMachine(url: string, id: string | null): string {
+  if (!id) return url;
+  const hashAt = url.indexOf("#");
+  const hash = hashAt < 0 ? "" : url.slice(hashAt);
+  const bare = hashAt < 0 ? url : url.slice(0, hashAt);
+  const queryAt = bare.indexOf("?");
+  const rest = queryAt < 0 ? "" : stripHubMachine(bare.slice(queryAt));
+  return `${queryAt < 0 ? bare : bare.slice(0, queryAt)}${rest ? `${rest}&` : "?"}${HUB_MACHINE_PARAM}=${encodeURIComponent(id)}${hash}`;
+}
+
+/**
+ * Hub 发出一台机器的页面时盖上的 `<meta>`：这一页从头到尾属于哪一台。前端认它，不认地址栏 —— 页面里哪段代码改网址
+ * 时漏了编号，请求也不会落到别的机器。本机直连的页面没有它。
+ */
+export const HUB_MACHINE_META = "navi-hub-machine";
+/** 前端自己写在 index.html 里的 `<meta>`：这份前端的每个请求都会带编号。没有它的前端，名下有两台以上时不发。 */
+export const HUB_MACHINE_AWARE_META = "navi-hub-machine-aware";
+
+/**
+ * Hub 发前端文件的地址：`/_hub/web/<webHash>/<文件>`。地址里写明是哪一份产物，页面和它一路加载的脚本、样式、字体
+ * 都只从这一份里取（docs/hub.md 5.2）。
+ */
+export const HUB_WEB_FILES_PATH = "/_hub/web/";
+
+/** `GET /api/hub/machines` 的一行：登录的这个人名下的一台本机，按绑定先后排。 */
+export interface HubMachineView {
+  /** 放进网址参数 `machine` 的编号。 */
+  id: string;
+  /** 给人看的名字：本机自报的机器名，没报就是「没有名字的电脑」。会重名，不能拿来当编号。 */
+  name: string;
+  /** 完整指纹，解绑接口（`DELETE /api/hub/bindings/:fingerprint`）用它。 */
+  fingerprint: string;
+  shortFingerprint: string;
+  online: boolean;
+  /** 最近一次听到它回话的时间（ISO）；从没连上过是 null。 */
+  lastSeenAt: string | null;
+  /** 在线时是它此刻的版本，不在线时是最后一次在线时报的；从没连上过是 null。 */
+  version: string | null;
+  boundAt: string;
+}
+
+/** 一个请求落到名下哪一台：`ok` 挑出来了；`unspecified` 名下不止一台而没带编号；`unknown` 编号不在名下。 */
+export type HubMachinePick = "ok" | "unbound" | "unspecified" | "unknown";
+
+/** 挑不出是哪一台时，`/api/*` 一律回 409 带这一段，不转给任何一台。 */
+export interface HubMachineErrorBody {
+  error: string;
+  hubMachine: "unspecified" | "unknown";
 }
 
 // ── 隧道（docs/hub.md 4.1）────────────────────────────────────────────────────
@@ -147,6 +236,11 @@ export interface HubTunnelAccount {
   admin: boolean;
   /** 能登录的管理员的名字，给「请管理员（名字）导入」那句话用。 */
   admins: string[];
+  /**
+   * 这条绑定的访问代号：Hub 停用账号时换一个。本机发现它变了，就作废此前经 Hub 签发的预览凭证（docs/hub.md 13.7）——
+   * 停用又恢复的那段时间本机可能一直离线，别处看不出停用过。老 Hub 不带。
+   */
+  epoch?: string;
 }
 
 /** 隧道上 Hub 发给本机的请求带的头：这一条是哪个 Hub 账号发的。本机也只该信「这条隧道绑的是谁」。 */
@@ -154,6 +248,8 @@ export const HUB_FORWARD_HEADERS = {
   userId: "x-navi-hub-user",
   /** encodeURIComponent 过的名字（HTTP 头里放不了任意 Unicode）。 */
   userName: "x-navi-hub-name",
+  /** 预览域名的源（`https://preview.navi.example.com`）。只在打开预览和预览域名上的请求里带（docs/hub.md 第 13 节）。 */
+  previewOrigin: "x-navi-hub-preview-origin",
 } as const;
 
 /** 本机路由 `GET /api/hub/identity`（只认 Hub 来源）：Hub 每次心跳顺带问一次本机此刻的那份前端（5.5）。 */
@@ -184,10 +280,14 @@ export interface HubWebStatusAck {
   appliedSeq: number;
 }
 
-/** `GET /api/auth/state` 在 Hub 上给登录用户多带的一段：他的本机在不在线（hub-routes.md）。 */
+/** `GET /api/auth/state` 在 Hub 上给登录用户多带的一段：请求指明的那台本机在不在线（hub-routes.md）。 */
 export interface HubPresence {
-  /** 这个账号绑没绑本机。没绑时下面几项都是 null / false。 */
+  /** 这个账号绑没绑过本机。没绑、或者挑不出是哪一台时，下面几项都是 null / false。 */
   bound: boolean;
+  /** 这次请求落到哪一台。不是 `ok` 时这一页的接口请求都会被拒，页面要先选一台。 */
+  pick: HubMachinePick;
+  /** 挑出来的那一台；`pick` 不是 `ok` 时是 null。 */
+  machine: { id: string; name: string } | null;
   online: boolean;
   /** 在线时是隧道握手 / 心跳报的，不在线时是最后一次在线时报的。 */
   version: string | null;
@@ -201,6 +301,8 @@ export interface HubPresence {
   webOnHub: boolean | null;
   /** Hub 自己的版本，给「这台 Hub 比你的 Navi 旧」那句提示用（5.4）。 */
   hubVersion: string | null;
+  /** 这台 Hub 配没配预览域名。没配时页面不出现预览入口（第 13 节）；老 Hub 不带，按没配算。 */
+  preview?: boolean;
 }
 
 /** `/api/*` 转发时本机不在线：Hub 回 503 带这一段。页面据此在顶上说一句，连回来后自己消失（第 8 节）。 */
@@ -262,6 +364,8 @@ export interface HubSettingsView {
   /** `""` = 用缺省地址。 */
   webDownloadBase: string;
   defaultWebDownloadBase: string;
+  /** 预览域名（只到 origin），`""` = 没配、不提供预览。 */
+  previewUrl: string;
 }
 
 // ── 本机这一侧（docs/hub.md 4.2、5.5、6、8）────────────────────────────────────

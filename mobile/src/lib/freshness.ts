@@ -1,8 +1,8 @@
 // 回来的应答能不能写进当前状态。两条规矩：
-//   · **连接有代次**：换地址、换 key、换连法（直连 ↔ Hub）都开新的一代。上一代发出去的请求回来时一律作废，
+//   · **连接有代次**：换地址、换 key、换连法（直连 ↔ Hub）、经 Hub 换到另一台电脑，都开新的一代。上一代发出去的请求回来时一律作废，
 //     不论成功、失败还是「你的 Navi 不在线」—— 不然上一台电脑的项目会盖在新连接上，旧 Hub 的 503 会点亮
 //     新连接的横幅。
-//   · **同一代里按发出的先后**：每类状态（列表数据、本机在不在线）只认比上次写进去的更晚发出的那一个。5 秒的
+//   · **同一代里按发出的先后**：每类状态（列表数据、本机在不在线、名下有哪几台）只认比上次写进去的更晚发出的那一个。5 秒的
 //     定时拉取、手动下拉、任务页的轮询会叠在一起，先发后到的旧结果不能盖掉更新的事实。
 // 纯模块（不碰 store、不碰存储），scripts/test-hub-connection.mjs 直接跑它。
 
@@ -11,11 +11,11 @@ export interface RequestTicket {
   readonly seq: number;
 }
 
-export type StateChannel = "list" | "hub";
+export type StateChannel = "list" | "hub" | "machines";
 
 let epoch = 0;
 let issued = 0;
-const applied: Record<StateChannel, number> = { list: 0, hub: 0 };
+const applied: Record<StateChannel, number> = { list: 0, hub: 0, machines: 0 };
 
 /** 发请求那一刻领一张票。 */
 export function issueTicket(): RequestTicket {
@@ -36,17 +36,41 @@ export function claim(channel: StateChannel, ticket: RequestTicket): boolean {
   return true;
 }
 
-/** 换了一个连接：之前发出的票全部作废。 */
-export function nextEpoch(): void {
-  epoch += 1;
-  applied.list = issued;
-  applied.hub = issued;
+/**
+ * 一串操作要分几步走（先问、再删、再退回列表）时拿一个：之后每一步先问它，换过连接就停下，免得后半截落到另一台上。
+ */
+export function holdConnection(): () => boolean {
+  const at = epoch;
+  return () => at === epoch;
 }
 
-/** 上一代连接的应答回来了：调用点照失败处理即可，它说的已经不是眼前这一台。 */
+const caches = new Set<Map<unknown, unknown>>();
+
+/** 跟着当前连接走的缓存：换了连接就清空。里面是那台电脑上的东西（装了哪些技能、能跑哪些模型），另一台不一样。 */
+export function connectionCache<K, V>(): Map<K, V> {
+  const cache = new Map<K, V>();
+  caches.add(cache as Map<unknown, unknown>);
+  return cache;
+}
+
+/** 换了一个连接：之前发出的票全部作废，跟着连接走的缓存清空。 */
+export function nextEpoch(): void {
+  epoch += 1;
+  for (const cache of caches) cache.clear();
+  applied.list = issued;
+  applied.hub = issued;
+  applied.machines = issued;
+}
+
+/**
+ * 上一代连接的应答回来了：调用点照失败处理即可，它说的已经不是眼前这一台。`delivered` = 那一台其实已经收下了
+ * （2xx）；发消息的地方靠它判断草稿要不要留着，免得回去以后又发一遍。
+ */
 export class StaleConnectionError extends Error {
-  constructor() {
+  readonly delivered: boolean;
+  constructor(delivered = false) {
     super("连接已经换了，这次的结果作废");
     this.name = "StaleConnectionError";
+    this.delivered = delivered;
   }
 }

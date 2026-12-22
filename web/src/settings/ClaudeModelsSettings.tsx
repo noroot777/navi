@@ -7,6 +7,7 @@ import { cliCatalogNote, useCliModelCatalog } from "../lib/cliModelCatalog.ts";
 import { api } from "../lib/api.ts";
 import { Button } from "../components/ui.tsx";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { localeTime } from "../lib/localeFormat.ts";
 
 type RefreshResult = { text: string; error: boolean };
@@ -47,6 +48,7 @@ export function ClaudeModelsSettings({ notify }: { notify: (message: string) => 
   };
 
   const changed = custom.join("\n") !== settings.claudeCustomModelIds.join("\n") || hours !== settings.claudeModelRefreshHours;
+  useLeaveHold(changed && !loading, "没保存的设置");
   const validHours = Number.isInteger(hours) && hours >= 1 && hours <= 168;
 
   const refreshCatalog = async (): Promise<RefreshResult> => {

@@ -34,6 +34,7 @@ import { failureOf, taskPath, type NaviClient } from "./navi-client.js";
 import { ownerKeyOf } from "./binding.js";
 import type { CommandRunner, InboundContext } from "./commands.js";
 import { dmBotOf } from "./dm-bot.js";
+import { withOwnMachine } from "../hub-local/feishu-link.js";
 import { readOptions } from "./meta.js";
 import type { Destination } from "./outbox.js";
 import { originOfScope, SYSTEM_SCOPE, type OutboxScope } from "./scope.js";
@@ -58,7 +59,7 @@ interface BotReply { subject: string; text: string; closed: boolean }
 /** 一份会话记录里出现过的凭据，按读它那一刻的大小和修改时刻记；文件变了就重读。 */
 type KeyIndex = Map<string, { size: number; mtimeMs: number; keys: Set<string> }>;
 
-export const botLink = (base: string | null, bot: Pick<BotRow, "id">) => base ? `${base}/?bot=${encodeURIComponent(bot.id)}` : null;
+export const botLink = (base: string | null, bot: Pick<BotRow, "id">) => base ? withOwnMachine(base, `${base}/?bot=${encodeURIComponent(bot.id)}`) : null;
 
 export class BotRelay {
   private timer: ReturnType<typeof setInterval> | null = null;
