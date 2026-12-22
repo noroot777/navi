@@ -636,6 +636,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - 实现：连 Hub 的那几条连接认 Node 自带的根证书（含 `NODE_EXTRA_CA_CERTS`）加系统证书库（`tls.getCACertificates("system")`，效果同 `--use-system-ca`，五分钟重读一次，公司新下发的根证书不用重启），只作用于 Hub，不改 server 别的出站连接的信任范围。
   - 失败分三类（`HubNetFailureKind`）：`cert` 证书不受信、`proxy` 坏在代理那一跳（连不上代理、要认证、不放行、PAC 问不出来）、`network` 其余。设置页那一行的标题照它写「证书不受信」「代理不通」「连不上」，重拨的那几秒也不退回「正在连接」；小字写经的哪个代理（凭据打码）和怎么办。回归 `test:hub-proxy`。
 - 睡眠唤醒（Modern Standby 下网卡可能一直在线）、换网、休眠后重连，都要在 Windows 真机（192.168.1.187）上实测。网卡变化检测用 `os.networkInterfaces()` 轮询，在 Windows 上也成立。
+  - **真机实测待补（2026-12-22）**：实现完成那一夜测试机整夜离线（01:30–08:47 每 30 秒探一次 `:4317`，ARP 都不通，多半睡着了，没有记下 MAC 不能远程唤醒），这一项还没测。驱动脚本已经写好，放在开发机 `~/.cache/navi/hub-win-e91k/`（不进仓库）：`mac-hub.mjs <worktree>` 在开发机起 Hub（公网地址 `https://hub.test`）、一个要认证且会解密 TLS 的「公司代理」、一个只把 `hub.test` 指给代理的 PAC，每 500ms 经 Hub 打一次本机、状态一变就打点；`win.mjs <worktree> start proxy|pac|untrusted / bind / health / log / cleanup` 经 `scripts/win-remote` 在测试机的用户会话里（计划任务 `/IT`，和桌面版一样受 Modern Standby 节流）起带 `NAVI_LOCAL_ONLY` 的被测服务。测法：换网用 `netsh wlan disconnect/connect`（不要管理员），睡眠和休眠先看 `powercfg /a`，恢复耗时 = 开发机首个 `VIA_HUB UP` − 测试机事件日志里的唤醒时刻（先校两边时差）；`pac` 变体临时把 HKCU 的 `AutoConfigURL` 指向那份 PAC、测完还原；跑 win-remote 前去掉开发机自己的代理环境变量。
 - 只有出站连接，不用加防火墙规则。这一点比局域网访问省事。
 
 ## 10. Navi 的 Linux 服务器版（无界面）
