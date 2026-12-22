@@ -10,7 +10,7 @@ import { canStopTask, type RunAction } from "@/lib/taskActions";
 import { TaskTimeChip } from "@/lib/time";
 import { fonts, radius, useTheme } from "@/lib/theme";
 import { SignalBar } from "@/components/SignalBar";
-import { TaskStatusChips } from "@/components/TaskStatusChips";
+import { TaskStatusChips, conflictWord } from "@/components/TaskStatusChips";
 import { WorkerTeamLink } from "@/components/WorkerTeamLink";
 
 export function TaskDetailHeader({
@@ -106,9 +106,9 @@ export function TaskDetailHeader({
         </Text>
 
         {/* 验收阶段（已实现/验证中/未通过验证/待验收…）与「在等你答复」。上面那行
-            status 只管调度、这里只管这一版走到哪了，两者正交。没有 stage 也没在等人
-            时那行只会把 status 用中文再说一遍，就不占这一格了。 */}
-        {task.stage || task.question ? (
+            status 只管调度、这里只管这一版走到哪了，两者正交。没有 stage、没在等人、
+            也没撞上冲突时那行只会把 status 用中文再说一遍，就不占这一格了。 */}
+        {task.stage || task.question || conflictWord(task) ? (
           <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
             <TaskStatusChips task={task} />
           </View>

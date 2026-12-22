@@ -13,6 +13,7 @@ import { ensureAcceptGateSchema } from "./schema-accept-gate.js";
 import { ensureTaskBackgroundSchema } from "./schema-task-background.js";
 import { ensureTaskFailureSchema } from "./schema-task-failure.js";
 import { ensurePrerequisiteSchema } from "./schema-prerequisites.js";
+import { ensureMergeConflictSchema } from "./schema-merge-conflict.js";
 import { ensureRegressionChecksSchema } from "./schema-regression-checks.js";
 import { ensureRegressionEvidenceSchema } from "./schema-regression-evidence.js";
 import { ensureImSchema } from "./schema-im.js";
@@ -419,6 +420,7 @@ export async function ensureSchema() {
   await ensureRegressionEvidenceSchema(client);
   await ensureImSchema(client);
   await ensurePrerequisiteSchema(client);
+  await ensureMergeConflictSchema(client);
   await ensureRequestReceiptsSchema(client);
   await ensureRetroSchema(client);
   // 先于 Bot 的账本触发器：存量失败行补身份那一笔不能被记成一次新的失败。

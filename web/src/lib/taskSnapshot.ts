@@ -6,6 +6,7 @@ type TaskSnapshot = {
   upstreamStalled?: boolean;
   disputeOpen?: boolean;
   prerequisites?: import("@navi/shared/prerequisites").TaskPrerequisites;
+  mergeConflict?: import("@navi/shared/merge-conflict").TaskMergeConflict;
 };
 
 export function mergeTaskSnapshotFields<T extends TaskSnapshot>(current: T, incoming: T, keepEqual = false): T {
@@ -16,5 +17,5 @@ export function mergeTaskSnapshotFields<T extends TaskSnapshot>(current: T, inco
   return { ...base, backgroundRevision: background.backgroundRevision,
     acceptGateRunning: background.acceptGateRunning, monitorRunning: background.monitorRunning,
     upstreamStalled: background.upstreamStalled, disputeOpen: background.disputeOpen,
-    prerequisites: background.prerequisites };
+    prerequisites: background.prerequisites, mergeConflict: background.mergeConflict };
 }

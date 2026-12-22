@@ -196,6 +196,12 @@ export async function bootWork(): Promise<AssembledServer> {
     // 排在审查对账之后：它要先看清哪些审查链还在 reviewing。
     const { releaseHeldReservations } = await import("./free-review-ruling-release.js");
     await releaseHeldReservations().catch((err) => console.error("[navi] 裁定后预约补发失败（不影响启动）:", err));
+    // 交给任务去解的冲突（conflict-recovery.ts）：没送出去的补送、解完欠着的重新审查接着开。排在接回之后（还在解的
+    // 那一轮先占上锁）、开工请求之前（前置站没站稳要看它解没解完）。
+    const { startConflictHandoffs } = await import("./conflict-recovery.js");
+    await startConflictHandoffs().catch((err) => console.error("[navi] 冲突交接补办失败（不影响启动，每分钟再扫）:", err));
+    // 等验收的任务和目标分支冲不冲突（merge-conflict-watch.ts）：后台预演，只做标记。
+    (await import("./merge-conflict-watch.js")).startMergeConflictWatch();
     // 开工请求是持久的（分组运行、派活单、接着跑、前置站齐，launch-request.ts）：重启前没起的、重启期间
     // 站稳的在这里补办，之后每分钟兜底扫一遍。排在接回之后：同组名额数的是此刻占着执行回合的条数，接回来
     // 的那几条要先占上锁。排在审查对账之后：前置站没站稳要看审查链收拾完的现场。

@@ -18,6 +18,8 @@ import { MarkdownBody } from "../components/MarkdownBody.tsx";
 import { MessageText } from "../components/MessageText.tsx";
 import { LiveStrip } from "../components/LiveStrip.tsx";
 import { PrerequisiteWait } from "./PrerequisiteWait.tsx";
+import { ConflictLine, type ConflictActions } from "./ConflictLine.tsx";
+import { RESOLVING_TEXT } from "../lib/conflictCopy.ts";
 import { liveRunActor, runActivityCopy, runActivityPhase, runActivityTail } from "@navi/shared/run-activity";
 import { MessageAttachments } from "./Attachments.tsx";
 import { conversationFeedRows, reviewLaneMessageRoles, type ReviewLaneMessageRole } from "./conversationReviewLanes.ts";
@@ -266,6 +268,7 @@ export function ConversationFeed({
   onOpenReviewPanel,
   onOpenMonitorPanel,
   onOpenTask,
+  conflictActions,
   reviewRetry,
   turnRetry,
   questionHistory,
@@ -308,6 +311,8 @@ export function ConversationFeed({
   onOpenMonitorPanel?: (monitorId: string | null) => void;
   /** 「在等前置」那一行点名字时打开那条任务。 */
   onOpenTask?: (taskId: string) => void;
+  /** 「和 main 有冲突」旁的「让它解」、前置合不到一起时的「再解一次」。不给就只说不给键（只读视图）。 */
+  conflictActions?: ConflictActions;
   /** 此刻能「继续本轮审查」的那一轮和那个动作（审查格主按钮同一份）。不给 = 尾注上不挂。 */
   reviewRetry?: ReviewRetryAction | null;
   /** 此刻能「重试这一回合」的那条会话和那个动作（turnRetry.ts）。不给 = 失败那句话后面不挂。 */
@@ -582,11 +587,14 @@ export function ConversationFeed({
           {activityPhase && !loading && !error && !reviewRunning && (task.status === "queued"
             ? <LiveStrip still since={null} text={queuedCopy?.title ?? "排着队"} tip={queuedCopy?.detail} />
             : <LiveStrip since={task.liveSince} agent={liveActor?.agentType}
-                text={liveDraft ? draftingLabel(liveDraft) : undefined} />)}
+                text={liveDraft ? draftingLabel(liveDraft) : task.mergeConflict?.handoff?.state === "working" ? RESOLVING_TEXT : undefined} />)}
+          {task.mergeConflict && !activityPhase && !reviewRunning && !task.question && bodyReady && (
+            <ConflictLine conflict={task.mergeConflict} onResolve={conflictActions?.resolve} />
+          )}
           {/* 正文一条都没读下来时这里是空的，但那不是「还没开始跑」——`forkBlockedReason`
               在场就说明读挂了，再劝用户点运行是把失败说成了空会话。 */}
           {task.status === "backlog" && (task.prerequisites?.waiting || task.prerequisites?.blocked) && !activityPhase && (
-            <PrerequisiteWait view={task.prerequisites} onOpenTask={onOpenTask} />
+            <PrerequisiteWait view={task.prerequisites} onOpenTask={onOpenTask} onRetryConflict={conflictActions?.retry} />
           )}
           {!items.length && !shownAsides.length && !loading && !error && !forkBlockedReason && !activityPhase
             && !(task.status === "backlog" && (task.prerequisites?.waiting || task.prerequisites?.blocked)) && (

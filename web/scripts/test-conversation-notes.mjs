@@ -165,6 +165,8 @@ assert.deepEqual(
 );
 assert.equal(typed({ kind: "receipt" }, "开始验收：准备安全合并。").detail, null, "短的整句照登，没有可展开的");
 assert.equal(isConflictHandoff("【验收未通过 · 需要你解冲突】\n请处理"), true);
+assert.equal(isConflictHandoff("【还没验收 · 需要你解冲突】\n请处理"), true);
+assert.equal(isConflictHandoff("【下游等着开工 · 需要你解冲突】\n请处理"), true);
 assert.equal(isConflictHandoff("【自动验证未通过 · 第 1 轮】\n请处理"), false);
 assert.equal(isReviewSystemPrompt("【自由工作流审查未通过 · 第 1 轮】\n请处理"), true);
 assert.equal(isReviewSystemPrompt("【验收未通过 · 需要你解冲突】\n请处理"), false);

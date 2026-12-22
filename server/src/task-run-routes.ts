@@ -18,6 +18,7 @@ import { runTask } from "./orchestrator.js";
 import { resumeOrRunTask } from "./task-resume.js";
 import { holdForPrerequisites } from "./prerequisite-gate.js";
 import { withdrawLaunchRequest } from "./launch-request.js";
+import { haltConflictHandoff } from "./conflict-settle.js";
 import { preparePendingCheckpointStart, recoverPendingCheckpoints } from "./pending-checkpoint-recovery.js";
 import { cancelQueueAdvance } from "./queue-advance-retry.js";
 import { mountTaskArchiveRoutes } from "./task-archive-routes.js";
@@ -244,6 +245,7 @@ api.post("/tasks/:id/stop", async (c) => {
   // 有没有东西可停：判据见 stopVerdict（回复框、讨论页、命令面板那颗停止读同一份）。
   const verdict = stopVerdict(await readActionFacts(r));
   if (!verdict.ok) return refuse(c, taskId, "停止", verdict);
+  await haltConflictHandoff(taskId); // 正被叫去解冲突的：你停下的，不再自动叫它
   if (await cancelQueueAdvance(taskId)) return c.json({ stopped: true, note: "已撤销待启动的队列运行请求" });
   const withdrawn = await withdrawLaunchRequest(taskId);
   if (withdrawn?.kind === "withdrawn") return c.json({ stopped: true, note: `已撤销${withdrawn.what}的请求` });

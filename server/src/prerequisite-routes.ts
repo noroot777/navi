@@ -15,7 +15,7 @@ import {
 } from "./prerequisite-store.js";
 import { notePrerequisiteProgress } from "./prerequisite-launch.js";
 import { prerequisiteCandidates } from "./prerequisite-candidates.js";
-import { withPrerequisiteLock } from "./prerequisite-gate.js";
+import { retryPrerequisiteConflict, withPrerequisiteLock } from "./prerequisite-gate.js";
 import { republishPrerequisiteView } from "./prerequisite-view.js";
 import { publishTaskUpdated } from "./task-store.js";
 
@@ -96,6 +96,14 @@ export function mountPrerequisiteRoutes(api: Hono): void {
     }
     await republishPrerequisiteView([taskId, ...ids]);
     return c.json(await publishTaskUpdated(taskId));
+  });
+
+  // 「再解一次」：前置合不到一起、自动叫过一次没解成（prerequisite-conflict.ts）。
+  api.post("/tasks/:id/prerequisites/resolve-conflict", async (c) => {
+    const taskId = c.req.param("id");
+    if (!(await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId))).length) return c.json({ error: "not found" }, 404);
+    const refused = await retryPrerequisiteConflict(taskId);
+    return refused ? c.json({ error: refused }, 409) : c.json({ ok: true });
   });
 
   api.delete("/tasks/:id/prerequisites/:prerequisiteId", async (c) => {

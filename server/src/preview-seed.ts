@@ -71,6 +71,8 @@ export const SNAPSHOT_TABLES = [
   "free_workflow_events",
   "free_review_runs",
   "free_review_rounds",
+  // 「和目标分支冲突了」的预演结果：预览实例不跑后台预演，不搬过来那个标记就一个都看不见。
+  "task_merge_checks",
 ] as const;
 
 /** 一次 INSERT 多少行。纯粹是别让单个 batch 撑太大，行数本身不多（千级）。 */

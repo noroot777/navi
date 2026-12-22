@@ -8,18 +8,17 @@
 // 模板在 accept-gate-messages.ts；这两处共用 `gateFailureInputFor` / `gateHandoffTimeline`
 // 两个纯函数，所以「三处一致」不再靠人读两遍对齐。
 import { parsePushChoice } from "@navi/shared/accept-gate";
-import { existsSync, readFileSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import { ACCEPT_GATE_STATUS_LABELS,
   type AcceptGateStatus, type AcceptGateView } from "@navi/shared/accept-gate";
 import type { AcceptBy } from "@navi/shared/workflow-policy";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
-import { acceptGateRuns, projects, sessions, tasks } from "./db/schema.js";
+import { acceptGateRuns, projects, tasks } from "./db/schema.js";
 import { gateFailureInputFor } from "./accept-gate-messages.js";
 import { gateView, latestRun } from "./accept-gate-state.js";
 import { parseGateSettlement } from "./accept-gate-exit.js";
-import { sessionTranscriptPath, TURN_SENTINEL } from "./transcript.js";
+import { wasDelivered } from "./delivery-proof.js";
 import { appendTaskTimeline, alertLine, receiptLine } from "./task-timeline.js";
 import { existingTaskWorkspacePath } from "./task-workspace.js";
 import { continueWhenIdle } from "./runs.js";
@@ -180,25 +179,13 @@ async function claimDelivery(runId: string, deliveryKey: string): Promise<string
  */
 export async function resolveInterruptedHandoff(row: GateRow): Promise<void> {
   const key = parseGateSettlement(row.settlement)?.delivering;
-  const sessionRows = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.taskId, row.taskId));
-  const delivered = typeof key === "string"
-    && sessionRows.some(({ id }) => deliveredIn(sessionTranscriptPath(row.taskId, id), key));
+  const delivered = typeof key === "string" && await wasDelivered(row.taskId, key);
   if (!delivered) {
     const why = "Navi 重启时这份修复输入正在投递，说不清有没有送到，为免重复没有自动重发";
     await markHandoff(row.id, { at: now(), error: why });
     await appendTaskTimeline(row.taskId, alertLine(`门禁交接：${why}。看一眼会话里有没有这条修复要求，没有的话在验收台上点「再交一次」（日志 ${row.logPath}）。`));
   }
   await db.update(acceptGateRuns).set({ settlement: null }).where(eq(acceptGateRuns.id, row.id));
-}
-
-function deliveredIn(transcript: string, deliveryKey: string): boolean {
-  if (!existsSync(transcript)) return false;
-  return readFileSync(transcript, "utf8").split(TURN_SENTINEL).some((chunk) => {
-    try {
-      const turn = JSON.parse(chunk.split("\n")[0]!) as { t?: string; by?: string; eventKey?: string };
-      return turn.t === "user" && turn.by === "system" && turn.eventKey === deliveryKey;
-    } catch { return false; }
-  });
 }
 
 async function markHandoff(runId: string, value: { at: string; error: string | null }): Promise<void> {

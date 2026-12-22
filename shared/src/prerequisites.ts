@@ -12,6 +12,8 @@ export type PrerequisiteStep =
   | "running"
   /** 停在检查点、在等哨兵这类会自己回来的暂停。 */
   | "paused"
+  /** 它和另一方的代码合不到一起，正在自己的分支上解（server/src/prerequisite-conflict.ts）。 */
+  | "resolving"
   /** 在等人答复它的提问。 */
   | "question"
   /** 预约了审查、还没开始。 */
@@ -41,6 +43,14 @@ export interface PrerequisiteLink {
   round: number | null;
   /** 下游开工之后，这条前置又有了新提交（下游手里那份已经不是它的最新代码）。 */
   movedOn: boolean;
+  /** `step` 是 resolving 时：在解和谁的冲突；别的时候省略。 */
+  resolving?: ResolvingConflict;
+}
+
+/** `with` = 冲突的其他各方，写好了、直接拼进句子的名字（任务带「」，分支名两边留空格）；`review` = 解完还要重新审过才算站稳。 */
+export interface ResolvingConflict {
+  with: string[];
+  review: boolean;
 }
 
 export interface TaskPrerequisites {
@@ -54,6 +64,8 @@ export interface TaskPrerequisites {
   holdup: string | null;
   /** 前置都站稳了却起不了跑的原因（几条前置的改动合不到一起）。null = 没被挡。 */
   blocked: string | null;
+  /** 开不了工是因为代码合不到一起时：哪些文件冲突；`canRetry` = 解过一次没成，可以让它再解一次。别的原因为 null。 */
+  conflict: { files: string[]; canRetry: boolean } | null;
   /** 开工起点已经按前置定下来了；之后不能再加减前置。 */
   launched: boolean;
 }
@@ -65,13 +77,14 @@ export function prerequisiteNeedsUser(step: PrerequisiteStep): boolean {
 }
 
 /** 一条前置此刻到哪一步了，一句话（不带任务名，任务名由调用方摆成链接）。 */
-export function prerequisiteStepText(link: Pick<PrerequisiteLink, "step" | "round" | "movedOn">): string {
+export function prerequisiteStepText(link: Pick<PrerequisiteLink, "step" | "round" | "movedOn" | "resolving">): string {
   const round = link.round ? `第 ${link.round} 轮` : "";
   switch (link.step) {
     case "settled": return link.movedOn ? "开工后又有新提交" : "已站稳";
     case "not_started": return "还没开始";
     case "running": return "在跑";
     case "paused": return "暂停中";
+    case "resolving": return `正在解和${link.resolving?.with.join("、") || "别的改动"}的冲突`;
     case "question": return "在等答复";
     case "review_reserved": return "等审查开始";
     case "reviewing": return `在审${round}`;
@@ -85,6 +98,11 @@ export function prerequisiteStepText(link: Pick<PrerequisiteLink, "step" | "roun
     case "canceled": return "已取消";
     case "archived": return "已归档";
   }
+}
+
+/** 在解冲突的那条前置后面接的半句：解完之后会怎样。 */
+export function resolvingOutcomeText(resolving: ResolvingConflict | undefined): string {
+  return resolving?.review ? "解完审过会自动开工" : "解完会自动开工";
 }
 
 /**

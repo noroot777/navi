@@ -320,7 +320,7 @@ export async function withdrawLaunchRequest(taskId: string): Promise<WithdrawnLa
     if ((task?.status !== "backlog" && task?.status !== "paused") || !record?.requestedAt) return null;
     const { freezeStartingTurn, isTurnClaimed } = await import("./runs.js");
     const starting = isTurnClaimed(taskId) && freezeStartingTurn(taskId, "canceled");
-    await db.update(taskPrerequisiteLaunches).set({ requestedAt: null, blocked: null, startFailures: 0, retryAt: null, giveUp: null })
+    await db.update(taskPrerequisiteLaunches).set({ requestedAt: null, blocked: null, blockedConflict: null, startFailures: 0, retryAt: null, giveUp: null })
       .where(eq(taskPrerequisiteLaunches.taskId, taskId));
     // 「接着跑」欠下的那一笔也划掉：不然下一次兑现又把请求挂回来（dispatch-hold.ts）。
     await db.update(tasks).set({ holdOwedBy: null }).where(and(eq(tasks.id, taskId), isNotNull(tasks.holdOwedBy)));

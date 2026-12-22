@@ -457,6 +457,11 @@ export interface Task {
    * 后台事实：前置那边一变它就跟着变，随 `backgroundRevision` 一起刷新（server/src/prerequisite-view.ts）。
    */
   prerequisites?: import("./prerequisites.ts").TaskPrerequisites;
+  /**
+   * 做完了、还没验收，和要合入的分支冲突了（shared/src/merge-conflict.ts）；没有冲突时省略。
+   * 后台事实：目标分支一动它就可能变，随 `backgroundRevision` 一起刷新（server/src/merge-conflict-watch.ts）。
+   */
+  mergeConflict?: import("./merge-conflict.ts").TaskMergeConflict;
   backgroundRevision?: number;
 }
 

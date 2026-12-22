@@ -1,6 +1,9 @@
 import type { TaskListItem } from "@navi/shared";
 import type { TaskMemoTodoItem } from "@navi/shared/task-memo";
+import { conflictInHand, type TaskMergeConflict } from "@navi/shared/merge-conflict";
+import { prerequisiteStepText } from "@navi/shared/prerequisites";
 import { isTeamSettled, teamNeverStarted } from "@navi/shared/team";
+import { conflictLastTry } from "./conflictCopy.ts";
 import { awaitsAcceptance, awaitsRuling, hasFailed, isAcceptedStage, spreadBucket, type SpreadBucket } from "./taskAttention.ts";
 
 // 一条任务「现在怎么样」的唯一出处：侧栏行首画什么、指上去说什么、行尾那两三个字、算进
@@ -137,6 +140,15 @@ export const TASK_LOOK: Record<TaskStatusIndicator, { mark: TaskMark | null; say
  */
 export type PhraseTone = "ask" | "bad" | null;
 
+/** 和目标分支有冲突、还没人在解：要你点一下。已经交给它的不算 —— 它马上就在跑了。 */
+const openConflict = (task: TaskListItem): TaskMergeConflict | null =>
+  task.mergeConflict && !conflictInHand(task.mergeConflict) ? task.mergeConflict : null;
+
+function conflictDetail(conflict: TaskMergeConflict): string {
+  const last = conflictLastTry(conflict);
+  return `和 ${conflict.targetBranch} 有冲突，${conflict.conflictFiles.length} 个文件${last ? `；${last}` : ""}`;
+}
+
 /** 还有前置没站稳。没有前置、只是等名额 / 分组恢复的，不说「前置」。 */
 const waitsOnPrerequisites = (task: TaskListItem): boolean =>
   !!task.prerequisites?.prerequisites.some((link) => link.step !== "settled");
@@ -154,7 +166,7 @@ function phraseWord(task: TaskListItem, workers: TaskListItem[], indicator: Task
     case "working": return task.acceptGateRunning ? "跑验收检查" : "等哨兵";
     case "queued": return "排队中";
     case "waiting": return waitsOnPrerequisites(task) ? "等前置" : "等开工";
-    case "unaccepted": return "待验收";
+    case "unaccepted": return openConflict(task) ? "有冲突" : "待验收";
     case "success": return "有新动态";
     default: return null;
   }
@@ -225,9 +237,9 @@ export type TaskLook = {
   say: string;
   /** 算进顶上那排筛选的哪一颗。判据本体是 lib/taskAttention 的 spreadBucket。 */
   bucket: SpreadBucket;
-  /** 行尾那两三个字（等什么）。只有明着等你答复 / 裁定、或前置齐了却开不了工时才有。 */
+  /** 行尾那两三个字（等什么）。只有明着等你答复 / 裁定、前置齐了却开不了工、或做完了却和目标分支有冲突时才有。 */
   word: string | null;
-  /** 指着那两三个字时多给的半句（问题本身 / 开不了工的原因）。 */
+  /** 指着那两三个字时多给的半句（问题本身 / 开不了工的原因 / 和谁冲突）。 */
   detail: string | null;
   /** 它自己此刻怎么样的一句短语。团队调度台那一行不画圆点，靠它说。 */
   phrase: TaskPhrase | null;
@@ -246,6 +258,8 @@ const DETAIL_MAX = 60;
 
 /** 「等着开工」具体在等什么：前置没站齐就说前置，否则照服务端那句（同组名额满了、分组暂停着…）。 */
 function waitingSay(task: TaskListItem): string {
+  const resolving = task.prerequisites?.prerequisites.find((link) => link.step === "resolving");
+  if (resolving) return `前置「${resolving.title}」${prerequisiteStepText(resolving)}`;
   if (waitsOnPrerequisites(task)) return "在等前置任务";
   return task.prerequisites?.holdup ?? TASK_LOOK.waiting.say;
 }
@@ -263,18 +277,19 @@ export function taskLook(
   const asked = indicator === "attention" ? questionOf(task, workers) : null;
   const ruling = indicator === "attention" && !asked && awaitsRuling(task);
   const blocked = indicator === "attention" && !asked && !ruling ? task.prerequisites?.blocked ?? null : null;
-  const question = asked ?? blocked;
+  const conflict = indicator === "unaccepted" ? openConflict(task) : null;
+  const question = asked ?? blocked ?? (conflict && conflictDetail(conflict));
   const oneLine = question?.replace(/\s+/g, " ").trim() ?? "";
   const detail = oneLine ? (oneLine.length > DETAIL_MAX ? `${oneLine.slice(0, DETAIL_MAX)}…` : oneLine) : null;
   const say = row ? (indicator === "waiting" ? waitingSay(task) : row.say) : "";
   const own = phraseWord(task, workers, indicator);
-  const phrase: TaskPhrase | null = own ? { word: own, tone: phraseTone(indicator), tip: detail ?? say } : null;
+  const phrase: TaskPhrase | null = own ? { word: own, tone: conflict ? "ask" : phraseTone(indicator), tip: detail ?? say } : null;
   return {
     indicator,
     mark,
     say: mark ? say : "",
     bucket: spreadBucket(task, workers),
-    word: asked ? "等你答复" : ruling ? "等你裁定" : blocked ? "开不了工" : null,
+    word: asked ? "等你答复" : ruling ? "等你裁定" : blocked ? "开不了工" : conflict ? "有冲突" : null,
     detail,
     phrase,
     below: dispatched ? belowSignal(dispatched) : null,

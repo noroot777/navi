@@ -119,6 +119,7 @@ export function gateStage({ browser, base }) {
       window.EventSource = class {
         constructor() { streams.add(this); queueMicrotask(() => this.onopen?.()); }
         close() { streams.delete(this); }
+        addEventListener() {} // 具名事件（lib/events.ts）这一屏用不上
       };
       window.emitGateEvent = event => {
         for (const stream of streams) stream.onmessage?.({ data: JSON.stringify(event) });
@@ -225,9 +226,8 @@ export function gateStage({ browser, base }) {
       store.gate = { ...store.gate, latest: { ...store.gate.latest, handoff: { at: new Date().toISOString(), error: null } } };
       return json(route, { handedOff: true, gate: store.gate.latest });
     });
-    await page.route("**/api/tasks/gate-task/accept-gate/conflict-handoff", (route) => {
+    await page.route("**/api/tasks/gate-task/merge-conflict/handoff", (route) => {
       store.conflictHandoffs += 1;
-      store.gate = { ...store.gate, baselineIssue: { ...store.gate.baselineIssue, handoff: { at: new Date().toISOString(), state: "working", note: null } } };
       return json(route, { ok: true, message: "已把合并冲突交给任务" });
     });
     await page.route("**/api/tasks/gate-task/accept-gate/force-release", route => {

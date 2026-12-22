@@ -53,6 +53,11 @@ export function notePrerequisiteProgress(prerequisiteId: string, dependents?: st
   }, 150).unref());
 }
 
+/** 不等前置有新动静，马上按放行口判一次。 */
+export function releaseSoon(taskId: string): void {
+  void releaseLaunch(taskId).catch((error) => console.error(`[navi] 开工判定失败 task=${taskId}:`, error));
+}
+
 async function progress(prerequisiteId: string, known?: string[]): Promise<void> {
   const dependents = known ?? (await dependentEdges(prerequisiteId)).map((edge) => edge.taskId);
   if (!dependents.length) return;

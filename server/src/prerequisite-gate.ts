@@ -51,14 +51,18 @@ export function withPrerequisiteLock<T>(taskId: string, work: () => Promise<T>):
   return next;
 }
 
-export async function recordRequest(taskId: string, request: LaunchRequest, blocked: string | null): Promise<void> {
+/** 挡住的细节：代码合不到一起时是哪些文件、能不能让它再解一次。 */
+type BlockedConflict = NonNullable<typeof taskPrerequisiteLaunches.$inferSelect["blockedConflict"]>;
+
+export async function recordRequest(taskId: string, request: LaunchRequest, blocked: string | null,
+  blockedConflict: BlockedConflict | null = null): Promise<void> {
   const existing = await launchRecord(taskId);
   // 放行那一路只替已经挂着的请求办事：没有了（停止键撤回了）就不替谁新挂一笔。
   if (request.source === "release" && !existing?.requestedAt) return;
   // 新挂的一笔换一个代号、退避清零（launch-request.ts）；已经挂着的照旧是那一代。
   const fresh = { requestId: id(), startFailures: 0, retryAt: null, giveUp: null };
   await db.insert(taskPrerequisiteLaunches)
-    .values({ taskId, requestedAt: now(), source: request.source, actingUserId: request.actingUserId ?? null, blocked, ...fresh })
+    .values({ taskId, requestedAt: now(), source: request.source, actingUserId: request.actingUserId ?? null, blocked, blockedConflict, ...fresh })
     .onConflictDoUpdate({
       target: taskPrerequisiteLaunches.taskId,
       set: {
@@ -67,10 +71,11 @@ export async function recordRequest(taskId: string, request: LaunchRequest, bloc
         // 等齐之后由放行那一路替原来那个人起跑：别让这一笔把「谁要求的」覆盖掉。
         ...(request.source === "release" || (request.source === "turn" && existing?.requestedAt)
           ? {} : { source: request.source, actingUserId: request.actingUserId ?? null }),
-        blocked,
+        blocked, blockedConflict,
       },
     });
-  const changed = !existing?.requestedAt || existing.blocked !== blocked;
+  const changed = !existing?.requestedAt || existing.blocked !== blocked
+    || JSON.stringify(existing.blockedConflict ?? null) !== JSON.stringify(blockedConflict);
   if (changed && blocked && blocked !== existing?.blocked) {
     await appendTaskTimeline(taskId, alertLine(`前置都站稳了，但没能开工：${blocked}。处理好之后会自动开工。`));
   }
@@ -92,9 +97,27 @@ export function holdForPrerequisitesLocked(taskId: string, request: LaunchReques
 
 const RETRY = Symbol("retry");
 
-async function gate(taskId: string, request: LaunchRequest): Promise<PrerequisiteHold | null> {
+/**
+ * 「再解一次」：前置合不到一起、自动叫过一次没解成，用户让它再解一次。返回 null = 叫醒了（或者冲突已经没了，照常
+ * 开工）；返回原因 = 没叫成。
+ */
+export async function retryPrerequisiteConflict(taskId: string): Promise<string | null> {
+  const outcome = await withPrerequisiteLock(taskId, async () => {
+    const record = await launchRecord(taskId);
+    if (record?.launchedAt) return "这条任务已经开工了";
+    if (!record?.requestedAt) return "这条任务没有在等开工，点运行就会重新判断";
+    // 它已经在解了（连点了两次、别的下游先叫醒了它）：就是用户要的结果。
+    if (!record.blocked) return null;
+    const held = await gate(taskId, { source: "release" }, true);
+    return held?.blocked ? held.reason : null;
+  });
+  if (outcome === null) (await import("./prerequisite-launch.js")).releaseSoon(taskId);
+  return outcome;
+}
+
+async function gate(taskId: string, request: LaunchRequest, resolveAgain = false): Promise<PrerequisiteHold | null> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const outcome = await attemptGate(taskId, request);
+    const outcome = await attemptGate(taskId, request, resolveAgain);
     if (outcome !== RETRY) return outcome;
   }
   // 连着几次判定一半前置就变了：这一次先不开工，请求挂着，下一次进展/扫描再来。
@@ -107,7 +130,7 @@ const sameEdges = (a: string[], b: string[]) => a.length === b.length && [...a].
 const sameStanding = (a: PrerequisiteStanding | undefined, b: PrerequisiteStanding | undefined) =>
   !!a && !!b && a.step === b.step && a.commit === b.commit;
 
-async function attemptGate(taskId: string, request: LaunchRequest): Promise<PrerequisiteHold | null | typeof RETRY> {
+async function attemptGate(taskId: string, request: LaunchRequest, resolveAgain: boolean): Promise<PrerequisiteHold | null | typeof RETRY> {
   const edges = await prerequisiteEdges(taskId);
   const record = await launchRecord(taskId);
   if (record?.launchedAt) return null;
@@ -138,12 +161,26 @@ async function attemptGate(taskId: string, request: LaunchRequest): Promise<Prer
       const found = standings.get(id);
       return found ? [{ task: found.task, commit: found.standing.commit }] : [];
     });
-    const block = async (reason: string) => { await recordRequest(taskId, request, reason); return { reason, blocked: true as const }; };
+    const block = async (reason: string, conflict: BlockedConflict | null = null) => {
+      await recordRequest(taskId, request, reason, conflict);
+      return { reason, blocked: true as const };
+    };
     // 用 worktree 的下游按起点建 / 换工作区；不用的在项目目录里干活，只能核对那里检出的代码里有没有前置的。
     const start = task.useWorktree
       ? await prerequisiteStart(project.repoPath, task, certified)
       : await checkoutHasPrerequisites(project.repoPath, task, certified);
+    if (!start.ok && start.conflict) {
+      const { handlePrerequisiteConflict } = await import("./prerequisite-conflict.js");
+      const handled = await handlePrerequisiteConflict(task, start.conflict, resolveAgain);
+      if (handled.kind === "stuck") {
+        return block(handled.why ? `${start.reason}；${handled.why}` : start.reason, { files: start.conflict.files, canRetry: handled.canRetry });
+      }
+      await recordRequest(taskId, request, null);
+      return { reason: handled.kind === "handed" ? `在等前置：${handled.reason}` : `${start.reason}，${handled.reason}` };
+    }
     if (!start.ok) return block(start.reason);
+    // 「再解一次」只管叫醒谁；冲突已经没了的，开工交给放行那一路（它要先占名额、认领回合）。
+    if (resolveAgain) { await recordRequest(taskId, request, null); return { reason: "冲突已经没了" }; }
     const install = task.useWorktree ? await planInstall(project.repoPath, task, start.commit) : { ok: true as const, plan: { kind: "none" } as const };
     if (!install.ok) return block(install.reason);
     // 定下之前再判一遍：这一段里有前置又动了（开了一轮、交出的版本变了），这一次作废重来。
@@ -178,10 +215,10 @@ async function attemptGate(taskId: string, request: LaunchRequest): Promise<Prer
       // 就此了结；放行那一路自己放出来的，要等真起跑了才了结（见 launch-request.ts releaseLaunch）——
       // 它只认已经挂着的那一笔，不新建：停止键撤回了的，不能被放行那一路复活。
       await tx.insert(taskPrerequisiteLaunches)
-        .values({ taskId, launchedAt: now(), blocked: null, requestedAt: null, installJournal: null })
+        .values({ taskId, launchedAt: now(), blocked: null, blockedConflict: null, requestedAt: null, installJournal: null })
         .onConflictDoUpdate({
           target: taskPrerequisiteLaunches.taskId,
-          set: { launchedAt: now(), blocked: null, installJournal: null,
+          set: { launchedAt: now(), blocked: null, blockedConflict: null, installJournal: null,
             ...(request.source === "release" ? {} : { requestedAt: null, startFailures: 0, retryAt: null, giveUp: null }) },
         });
       return true;

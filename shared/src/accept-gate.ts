@@ -274,16 +274,13 @@ export type AcceptGateState = {
   /** 按当前这一档,这一按会在门禁之前被拒的理由(没含目标分支 / 预演冲突);null = 不拦。 */
   baselineBlock?: string | null;
   /**
-   * 同一件事的结构化那一份,验收台据它摆那一行和它的出路。`handoff` = 这一份预演冲突交给任务
-   * 之后的实际结局(任务分支头与目标分支头都没动才认;null = 还没交):queued 排着还没送进去、
-   * working 送到了且那一轮在跑、ended 那一轮跑完冲突还在、failed 没送到(note 是原因)。
-   * 登记意图不算送到 —— 推进只认交接层的投递结局(server accept-gate-conflict-registry.ts)。
+   * 同一件事的结构化那一份,验收台据它摆那一行。冲突那一种的出路和「交给任务之后怎么样了」不在这里:
+   * 那一行读的是任务快照上的 `mergeConflict`(shared/src/merge-conflict.ts),不管设没设前置命令都是同一份。
    */
   baselineIssue?: {
     reason: "accept_gate_target_behind" | "merge_conflict" | "accept_gate_preview_unavailable";
     targetBranch: string;
     conflictFiles: string[];
-    handoff: { at: string; state: "queued" | "working" | "ended" | "failed"; note: string | null } | null;
   } | null;
 };
 

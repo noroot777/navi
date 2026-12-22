@@ -13,7 +13,6 @@ import { gateDependencies, gateSnapshotPath, gateSourceMatches, readGateSource }
 import { gateBaselineMatches, resolveGateBaseline } from "./accept-gate-baseline.js";
 import { decodePhysical, type GatePhysical } from "./accept-gate-physical.js";
 import { decodeGateEntryProbe, gateEntryNote } from "./accept-gate-entry.js";
-import { conflictHandoffOf } from "./accept-gate-conflict-registry.js";
 
 type GateRow = typeof acceptGateRuns.$inferSelect;
 type TaskRow = typeof tasks.$inferSelect;
@@ -132,8 +131,7 @@ export async function acceptGateRunOf(taskId: string, runId: string): Promise<Ac
 }
 
 /**
- * 按项目当前的门禁基准，这一按此刻会不会在门禁之前被拦（没含目标分支 / 预演冲突）。状态接口和
- * 「让任务解决」那条直达入口共用：两边判的必须是同一件事。
+ * 按项目当前的门禁基准，这一按此刻会不会在门禁之前被拦（没含目标分支 / 预演冲突）。与 acceptGateCheck 判的是同一件事。
  *
  * 合并预览档要知道这次快照借哪几个依赖目录（与 acceptGateCheck 同一个入参）。这里只读登记
  * （gateDependencies：树与文件系统），**不**读完整源码身份 —— 后者要比对整个工作区；不是这一档时
@@ -169,16 +167,14 @@ export async function acceptGateState(taskId: string): Promise<AcceptGateState> 
   const frozen = task.archived || task.stage === "accepted" || task.stage === "merged";
   const baseline = normalizeAcceptGateBaseline(project?.acceptGateBaseline);
   // 门禁基准此刻要对照的目标与它会不会拦下这一按。已验收的任务没有「下一按」，不去读 git。
-  const { head, cwd, judged, sourceError: dependencyError } = frozen || !project || !command
-    ? { head: null, cwd: !frozen && project ? await existingTaskWorkspacePath(task, project.repoPath) : null, judged: null, sourceError: null }
+  const { cwd, judged, sourceError: dependencyError } = frozen || !project || !command
+    ? { cwd: !frozen && project ? await existingTaskWorkspacePath(task, project.repoPath) : null, judged: null, sourceError: null }
     : await judgeGateBaseline(task, project);
   let sourceError: string | null = dependencyError;
   const target = judged?.plan ?? judged?.block ?? null;
   const block = judged?.block ?? null;
   const baselineView = { baseline, baselineBlock: block?.error ?? null,
-    baselineIssue: block ? { reason: block.reason, targetBranch: block.targetBranch, conflictFiles: block.conflictFiles ?? [],
-      handoff: block.reason === "merge_conflict"
-        ? conflictHandoffOf(task.id, head, block.targetCommit, task.status === "running" || task.status === "queued") : null } : null,
+    baselineIssue: block ? { reason: block.reason, targetBranch: block.targetBranch, conflictFiles: block.conflictFiles ?? [] } : null,
     baselineTarget: target?.targetBranch && target.targetCommit ? { branch: target.targetBranch, commit: target.targetCommit } : null };
   const latestRow = await latestRun(taskId);
   if (!latestRow) return { command, prepare, running: null, latest: null, basis, unavailable, sourceError, executionNotice, ...baselineView };

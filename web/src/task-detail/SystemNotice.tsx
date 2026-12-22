@@ -10,7 +10,7 @@ import { monitorWakeInput } from "./monitorWakeModel.ts";
 import type { ConversationItem } from "./conversationModel.ts";
 import { DeleteMessageButton } from "./MessageDelete.tsx";
 import { formatInstant, parseAttachmentText } from "./utils.ts";
-import { conflictFiles, isConflictHandoff, systemPromptBody, systemPromptSummary, systemPromptTitle } from "./systemNoticeModel.ts";
+import { conflictCard, conflictFiles, systemPromptBody, systemPromptSummary, systemPromptTitle } from "./systemNoticeModel.ts";
 import { isUnshownNotice, noticeView, type NoticeView } from "./timelineNoticeCopy.ts";
 import { noticeTail } from "./turnFootnote.ts";
 
@@ -80,15 +80,13 @@ export function SystemAuthoredMessage({ item, related = [], surface = "task" }: 
   const parsed = parseAttachmentText(item.text);
   const paths = [...parsed.paths, ...item.attachments];
   const text = parsed.body || item.text;
-  const conflict = isConflictHandoff(text);
+  const conflict = conflictCard(text);
   const location = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const projectId = location.get("project");
   const taskId = location.get("task");
   const files = conflict ? conflictFiles(text) : [];
-  const title = conflict ? "验收遇到冲突" : systemPromptTitle(text);
-  const summary = conflict
-    ? "合并已安全回滚，目标分支未改动；请在任务分支解决冲突后重新验收。"
-    : systemPromptSummary(text);
+  const title = conflict?.title ?? systemPromptTitle(text);
+  const summary = conflict?.summary ?? systemPromptSummary(text);
   const raw = systemPromptBody(text);
   const outer = surface === "team" ? "team-feed-user" : "task-message task-message--user";
   return (

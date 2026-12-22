@@ -196,10 +196,11 @@ try {
     const h = await p.task("h", { prerequisites: [g1, g2] });
     const hold = await holdForPrerequisites(await row(h), { source: "run" });
     assert.ok(hold, "合不拢：不开工");
-    assert.match(hold!.reason, /「p\d+-g1」和「p\d+-g2」的改动合不到一起/);
-    assert.match((await view(h)).blocked ?? "", /合不到一起/);
+    assert.match(hold!.reason, /「p\d+-g2」正在解和「p\d+-g1」的冲突/, "叫后面那条去解（细节在 test-prerequisite-conflict.ts）");
+    assert.equal((await view(h)).blocked, null);
     assert.equal(existsSync(p.path(h)), false, "没开出工作区");
-    console.log("✓ P3 已合入的取目标分支最新、被包含的不重复合、合不拢的不开工并点名两条");
+    started.push(g2);
+    console.log("✓ P3 已合入的取目标分支最新、被包含的不重复合、合不拢的不开工、叫一条去解");
   }
 
   // ── P4 三层 squash 链 ───────────────────────────────────────────────────────

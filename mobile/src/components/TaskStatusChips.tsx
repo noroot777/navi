@@ -7,6 +7,7 @@ import type { ComponentProps } from "react";
 import { View, Text } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { STAGE_LABELS, hasPendingAcceptCommit, taskDisplayStatus, type TaskListItem } from "@navi/shared";
+import { conflictInHand } from "@navi/shared/merge-conflict";
 import { attentionKind, type AttentionKind } from "@/lib/taskAttention";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
 
@@ -83,6 +84,12 @@ export function StatusChip({
   );
 }
 
+/** 合代码撞上的那件事，手机上只报事实（要它去解在网页上点）；没有冲突为 null。 */
+export function conflictWord(task: TaskListItem): string | null {
+  if (task.mergeConflict) return conflictInHand(task.mergeConflict) ? "正在解决冲突" : "有冲突";
+  return task.prerequisites?.prerequisites.some((link) => link.step === "resolving") ? "前置在解冲突" : null;
+}
+
 /**
  * 一个任务的状态牌组：主牌是 shared 合成的展示状态（含 stage），等人时换成信号色并
  * 带上图标。「等答复」会盖住 stage —— 同时还没过验证的，补一张副牌说清楚，否则用户
@@ -100,10 +107,12 @@ export function TaskStatusChips({ task }: { task: TaskListItem }) {
   // 的现场事故）。判据走 shared 的那一份（别在这里再写一遍 acceptedMergeMethod 的组合）。
   // 手机上只报事实，收尾动作在 web 的验收台。
   const pendingCommit = hasPendingAcceptCommit(task);
+  const conflict = conflictWord(task);
   return (
     <>
       <StatusChip label={display.label} color={color} icon={attention?.icon} filled={!!attention} />
       {pendingCommit ? <StatusChip label="待提交" color={ATTENTION_COLOR} icon="git-commit" filled /> : null}
+      {conflict ? <StatusChip label={conflict} color={conflict === "有冲突" ? ATTENTION_COLOR : null} icon="git-merge" /> : null}
       {attention?.kind === "question" && task.stage === "verify_failed" ? (
         <StatusChip label={STAGE_LABELS.verify_failed} color={theme.danger} icon="alert-circle" filled />
       ) : null}

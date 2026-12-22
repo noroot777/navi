@@ -31,35 +31,51 @@ type TaskRow = typeof tasks.$inferSelect;
 
 export type PrerequisiteStart =
   | { ok: true; commit: string; baseBranch: string | null; inherited: Map<string, string> }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; conflict?: PrerequisiteConflict };
+
+/**
+ * 哪几方合不到一起。`parties` 照合的先后排，最后一方是合不进去的那一方；两方 = 单拿出来就冲突，更多 = 只有
+ * 和前面几方合在一起时才冲突（`files` 是那一刻的冲突文件）。
+ */
+export type PrerequisiteConflict = { parties: StartCandidate[]; files: string[]; targetBranch: string | null };
 
 const label = (task: TaskRow) => `「${task.title || task.id}」`;
 
-/** 两版能不能干净地合在一起；能就给出合好的树。 */
-async function mergeTree(repo: string, ours: string, theirs: string): Promise<string | null> {
+type MergedTree = { kind: "tree"; tree: string } | { kind: "conflict"; files: string[] } | { kind: "error"; why: string };
+
+/** 两版能不能干净地合在一起。退出码 1 才是冲突；别的非零是 git 自己没算成，不许当冲突（那会平白叫醒一条前置）。 */
+async function mergeTree(repo: string, ours: string, theirs: string): Promise<MergedTree> {
+  const args = ["-C", repo, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs];
   try {
-    const { stdout } = await exec("git", ["-C", repo, "merge-tree", "--write-tree", "--no-messages", ours, theirs]);
-    return stdout.split("\n")[0]!.trim() || null;
-  } catch { return null; }
+    const tree = (await exec("git", args)).stdout.split("\0")[0]!.trim();
+    return tree ? { kind: "tree", tree } : { kind: "error", why: "git 没给出结果" };
+  } catch (error) {
+    const failure = error as { code?: unknown; stdout?: string; stderr?: string; message?: string };
+    const [tree, ...files] = (failure.stdout ?? "").split("\0").filter(Boolean);
+    if (failure.code === 1 && tree) return { kind: "conflict", files };
+    return { kind: "error", why: (failure.stderr || failure.message || String(error)).trim().split("\n")[0]! };
+  }
 }
 
 /** 一条前置，连同站稳判定核实过的那一版（没有就是 null）。 */
 export type CertifiedPrerequisite = { task: TaskRow; commit: string | null };
 
 /** 起点候选：一个提交，和它代表谁（前置；`owners` 为空 = 目标分支）。 */
-type Pick = { commit: string; owners: TaskRow[]; target: boolean };
+export type StartCandidate = { commit: string; owners: TaskRow[]; target: boolean };
 
 // 已验收的也一样：交出的那一版读不到，就证明不了下游拿得到它的代码（见 prerequisite-standing.ts `deliveredCommit`）。
 const missing = (task: TaskRow) => isAcceptedStage(task.stage as TaskStage | null)
   ? `${label(task)}已经验收，但它交出的那一版在仓库里读不到了（分支、验收记下的提交都找不到），证明不了能拿到它的代码；恢复那些提交，或去掉这条前置`
   : `${label(task)}的分支和成果提交都找不到了，拿不到它的代码`;
 
+const notComputed = (why: string) => `没算出来几条前置的代码能不能合到一起（${why}），稍后会自动再试`;
+
 export async function prerequisiteStart(repoPath: string, task: TaskRow, prerequisites: CertifiedPrerequisite[]): Promise<PrerequisiteStart> {
   const repo = expandHome(repoPath);
   const target = task.mergeTargetBranch || await resolveTaskMergeTarget(repo, null);
   const targetHead = target ? await commitAt(repo, target) : null;
   const inherited = new Map<string, string>();
-  const picks: Pick[] = targetHead ? [{ commit: targetHead, owners: [], target: true }] : [];
+  const picks: StartCandidate[] = targetHead ? [{ commit: targetHead, owners: [], target: true }] : [];
   const pick = (commit: string, owner: TaskRow) => {
     const found = picks.find((entry) => entry.commit === commit);
     if (found) found.owners.push(owner);
@@ -76,7 +92,7 @@ export async function prerequisiteStart(repoPath: string, task: TaskRow, prerequ
     pick(result, prerequisite);
   }
   // 被别的候选包含的不再单独合：它已经在那一版里了。
-  const kept: Pick[] = [];
+  const kept: StartCandidate[] = [];
   for (const entry of picks) {
     let covered = false;
     for (const other of picks) {
@@ -84,7 +100,7 @@ export async function prerequisiteStart(repoPath: string, task: TaskRow, prerequ
     }
     if (!covered) kept.push(entry);
   }
-  const named = (entry: Pick) => [...entry.target ? [`目标分支 ${target}`] : [], ...entry.owners.map(label)].join("、");
+  const named = (entry: StartCandidate) => [...entry.target ? [`目标分支 ${target}`] : [], ...entry.owners.map(label)].join("、");
   if (!kept.length) {
     const base = await commitAt(repo, "HEAD");
     if (!base) return { ok: false, reason: "仓库里还没有任何提交，没有可开工的起点" };
@@ -99,18 +115,22 @@ export async function prerequisiteStart(repoPath: string, task: TaskRow, prerequ
   let acc = kept[0]!.commit;
   for (let index = 1; index < kept.length; index++) {
     const next = kept[index]!;
-    const tree = await mergeTree(repo, acc, next.commit);
-    if (!tree) {
+    const merged = await mergeTree(repo, acc, next.commit);
+    if (merged.kind === "error") return { ok: false, reason: notComputed(merged.why) };
+    if (merged.kind === "conflict") {
       // 找出跟它合不拢的是前面哪一条：两两试，说得出名字才知道该去改哪边。
       for (const earlier of kept.slice(0, index)) {
-        if (!await mergeTree(repo, earlier.commit, next.commit)) {
-          return { ok: false, reason: `${named(earlier)}和${named(next)}的改动合不到一起` };
+        const pair = await mergeTree(repo, earlier.commit, next.commit);
+        if (pair.kind === "error") return { ok: false, reason: notComputed(pair.why) };
+        if (pair.kind === "conflict") {
+          return { ok: false, reason: `${named(earlier)}和${named(next)}的改动合不到一起`, conflict: { parties: [earlier, next], files: pair.files, targetBranch: target } };
         }
       }
-      return { ok: false, reason: `${named(next)}的改动和前面几条合在一起时有冲突` };
+      return { ok: false, reason: `${named(next)}的改动和前面几条合在一起时有冲突`,
+        conflict: { parties: kept.slice(0, index + 1), files: merged.files, targetBranch: target } };
     }
     const names = kept.slice(0, index + 1).map(named).join("、");
-    acc = (await exec("git", ["-C", repo, "commit-tree", tree, "-p", acc, "-p", next.commit, "-m", `navi: 合并前置 ${names}`],
+    acc = (await exec("git", ["-C", repo, "commit-tree", merged.tree, "-p", acc, "-p", next.commit, "-m", `navi: 合并前置 ${names}`],
       { env: { ...process.env, ...NAVI_GIT_IDENTITY_ENV } })).stdout.trim();
   }
   return { ok: true, commit: acc, baseBranch: null, inherited };

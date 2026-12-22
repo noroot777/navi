@@ -12,6 +12,7 @@ import { releaseTmpDb } from "./tmp-db.js";
 
 const { baselineHarness } = await import("./accept-gate-baseline-fixture.js");
 const h = await baselineHarness("navi-accept-push-gate-");
+const { latestConflictHandoffs } = await import("../src/conflict-ledger.js");
 const { root, git, acceptTask, acceptGateState, runs, settled, fixture, taskRow } = h;
 
 /** 给样本仓库配一个裸远程（main 推上去、设好上游）和一份「别人」的克隆。 */
@@ -55,7 +56,7 @@ try {
     const issue = (await acceptGateState(sample.taskId)).baselineIssue;
     assert.equal(issue?.reason, "merge_conflict", JSON.stringify(issue));
     assert.deepEqual(issue?.conflictFiles, ["use-b.js"]);
-    assert.ok(issue?.handoff, "冲突交回任务去解了（不是停在一句一般失败上）");
+    assert.ok((await latestConflictHandoffs([sample.taskId])).has(sample.taskId), "冲突交回任务去解了（不是停在一句一般失败上）");
     assert.ok(existsSync(sample.cwd), "任务工作区还在");
   }
 

@@ -1,0 +1,7 @@
+/* 会话里「有冲突」那一行（ConflictLine.tsx；前置合不到一起那一行也用它的文件清单）：长相同进行条，文件点开才铺在下面。 */
+.conflict-line { flex-wrap: wrap; row-gap: 4px; }
+.conflict-line-say { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; text-align: left; }
+button.conflict-line-say { cursor: pointer; }
+button.conflict-line-say:hover { text-decoration: underline; }
+.conflict-line .is-attn { color: var(--amber); }
+.conflict-line-files { order: 1; flex: 0 0 100%; color: var(--muted); }

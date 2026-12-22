@@ -94,6 +94,10 @@
       "types": "./src/prerequisites.ts",
       "default": "./src/prerequisites.ts"
     },
+    "./merge-conflict": {
+      "types": "./src/merge-conflict.ts",
+      "default": "./src/merge-conflict.ts"
+    },
     "./branch-plan": {
       "types": "./src/branch-plan.ts",
       "default": "./src/branch-plan.ts"

@@ -1,0 +1,182 @@
+// 等验收的任务和目标分支冲突：后台算、只做标记，用户点「让它解」才叫醒（src/merge-conflict-watch.ts、merge-conflict-handoff.ts）。
+//
+//  W1 目标分支动过、合不进去了：标上哪条分支、哪些文件；仓库的引用、索引、工作区一个字没动；**从不自动叫醒**；
+//  W2 两边的提交都没动就不再算；命令行里解掉、提交之后标记自己消失；
+//  W3 没算出来不当冲突（仓库自配的合并驱动、git 出错），原来的标记也不留着误报；
+//  W4 点「让它解」（两个页面一起点）：只叫醒一次，页面先说已交给它、再说正在解决，重新读库还在；那一轮结束没解掉就能再点，
+//     解掉标记消失；
+//  W5 没送到（分组暂停着）：说清没送到，可以再点；
+//  W6 不该管的不标、不接：在项目目录里干活的、已验收的、还在跑的、只打标签的。
+// 跑：npm -w server run test:merge-conflict
+import {
+  acceptTask, commit, db, git, groups, hold, inputsOf, project, release, request, row, runs, setup, sleep, started, tasks, teardown, until,
+} from "./prerequisite-fixture.js";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import { makeStep } from "@navi/shared/workflow";
+
+const { conflictHandoffs, taskMergeChecks } = await import("../src/db/schema.js");
+const { enrichTasks } = await import("../src/task-store.js");
+const { scanMergeConflicts } = await import("../src/merge-conflict-watch.js");
+const { mergeOutcome } = await import("../src/merge-conflict-check.js");
+const { sweepConflictHandoffs } = await import("../src/conflict-recovery.js");
+const { bus } = await import("../src/bus.js");
+
+const snapshot = async (id: string) => (await enrichTasks([await row(id)]))[0]!;
+const mark = async (id: string) => (await snapshot(id)).mergeConflict ?? null;
+const check = async (id: string) => (await db.select().from(taskMergeChecks).where(eq(taskMergeChecks.taskId, id))).at(0) ?? null;
+const click = (id: string) => request("POST", `/tasks/${id}/merge-conflict/handoff`);
+const errorOf = async (response: Response) => ((await response.json()) as { error?: string }).error ?? "";
+const repoState = (repo: string) => [git(repo, "for-each-ref"), git(repo, "status", "--porcelain"), readFileSync(join(repo, ".git", "index")).toString("base64")].join("\n");
+const quiet = (id: string) => until(`${id} 退干净`, async () => !runs.turnIdentity(id) && (await row(id)).status === "done");
+const resolve = (path: string) => {
+  try { git(path, "merge", "--no-edit", "main"); } catch { /* 冲突就是要它冲突 */ }
+  writeFileSync(join(path, "same.txt"), "两边都要\n");
+  git(path, "add", "-A");
+  git(path, "commit", "-m", "resolve");
+};
+
+try {
+  await setup();
+  const p = await project();
+  const a = await p.task("a");
+  const ws = await p.finish(a, "same.txt", "任务的写法\n");
+  const calm = await p.task("calm");
+  await p.finish(calm);
+  started.push(a, calm);
+
+  // ── W1 ──
+  await scanMergeConflicts();
+  assert.equal(await mark(a), null, "合得进去：什么都不显示");
+  commit(p.repo, "same.txt", "main 的写法\n");
+  const before = repoState(p.repo);
+  const taskState = git(ws.path, "status", "--porcelain");
+  const pushed: string[] = [];
+  const off = bus.subscribe((event) => { if (event.type === "task.updated") pushed.push(event.task.id); });
+  const revision = (await snapshot(a)).backgroundRevision ?? 0;
+  await scanMergeConflicts();
+  assert.deepEqual(await mark(a), { targetBranch: "main", conflictFiles: ["same.txt"], handoff: null });
+  assert.equal(await mark(calm), null, "没冲突的那条不标");
+  assert.deepEqual(pushed, [a], "看得见的变了才推快照");
+  assert.ok(((await snapshot(a)).backgroundRevision ?? 0) > revision, "水位往前走，页面才认得出是新的");
+  assert.equal(repoState(p.repo), before, "分支、索引、工作区都没动");
+  assert.equal(git(ws.path, "status", "--porcelain"), taskState);
+  console.log("✓ W1 目标分支动过之后标出冲突，仓库没动");
+
+  // ── W2 ──
+  const first = await check(a);
+  await sleep(20);
+  await scanMergeConflicts();
+  await scanMergeConflicts();
+  assert.deepEqual(await check(a), first, "两边的提交都没动：不再算");
+  assert.deepEqual(pushed, [a], "也不重推");
+  assert.equal(inputsOf(a).length, 0, "从不自动叫醒");
+  assert.equal((await db.select().from(conflictHandoffs)).length, 0);
+  resolve(ws.path);
+  await scanMergeConflicts();
+  assert.equal(await mark(a), null, "命令行里解掉：标记自己消失");
+  console.log("✓ W2 提交没动不重算；冲突没了标记消失");
+
+  // ── W3 ──
+  {
+    const bad = await mergeOutcome(p.repo, "1".repeat(40), ws.head);
+    assert.equal(bad.state, "unknown", "git 出错不是冲突");
+    commit(p.repo, "same.txt", "main 又改\n");
+    await scanMergeConflicts();
+    assert.ok(await mark(a));
+    git(p.repo, "config", "merge.mine.driver", "true");
+    commit(p.repo, ".gitattributes", "same.txt merge=mine\n");
+    await scanMergeConflicts();
+    assert.equal((await check(a))?.state, "unknown");
+    assert.equal(await mark(a), null, "没算出来：不报冲突");
+    assert.match(await errorOf(await click(a)), /没能算出/);
+    git(p.repo, "config", "--unset", "merge.mine.driver");
+    commit(p.repo, ".gitattributes", "\n");
+    await scanMergeConflicts();
+    assert.ok(await mark(a), "能算了：照实标");
+    console.log("✓ W3 没算出来的不误报");
+  }
+
+  // ── W4 ──
+  {
+    const main = git(p.repo, "rev-parse", "main");
+    const clicks = await Promise.all([click(a), click(a), click(a)]);
+    assert.deepEqual(clicks.map((response) => response.status), [200, 200, 200]);
+    assert.ok(["queued", "working"].includes((await mark(a))?.handoff?.state ?? ""), "按下去马上看得见");
+    await until("送到", () => inputsOf(a).length === 1);
+    await until("正在解决", async () => (await mark(a))?.handoff?.state === "working");
+    assert.equal((await click(a)).status, 200, "已经在解：再点还是那一次");
+    await sleep(300);
+    assert.equal(inputsOf(a).length, 1, "连点只叫醒一次");
+    assert.match(inputsOf(a)[0]!.input, /用户让你来解/);
+    release(a);
+    await quiet(a);
+    await until("没解掉：说清，能再点", async () => (await mark(a))?.handoff?.state === "ended");
+    await sweepConflictHandoffs();
+    await scanMergeConflicts();
+    assert.equal(inputsOf(a).length, 1, "没解掉也不自动再叫");
+    hold(a);
+    assert.equal((await click(a)).status, 200);
+    await until("再叫一次", () => inputsOf(a).length === 2);
+    resolve(ws.path);
+    release(a);
+    await quiet(a);
+    await until("解掉：标记消失", async () => (await mark(a)) === null);
+    assert.equal(git(p.repo, "rev-parse", "main"), main, "目标分支没动");
+    assert.match(await errorOf(await click(a)), /已经没有冲突了/);
+    console.log("✓ W4 点了才叫醒、连点一次、状态落库、没解掉能再点、解掉消失");
+  }
+
+  // ── W5 ──
+  {
+    commit(p.repo, "same.txt", "main 第三次改\n");
+    await scanMergeConflicts();
+    await db.update(groups).set({ paused: true }).where(eq(groups.id, p.group));
+    const count = inputsOf(a).length;
+    assert.equal((await click(a)).status, 200);
+    await until("没送到", async () => (await mark(a))?.handoff?.state === "failed");
+    assert.match((await mark(a))?.handoff?.note ?? "", /分组已暂停/);
+    assert.equal(inputsOf(a).length, count);
+    await db.update(groups).set({ paused: false }).where(eq(groups.id, p.group));
+    assert.equal((await click(a)).status, 200, "可以再点");
+    await until("这回送到了", () => inputsOf(a).length === count + 1);
+    await quiet(a);
+    console.log("✓ W5 没送到说清、能再点");
+  }
+
+  // ── W6 ──
+  {
+    const shared = await p.task("shared", { useWorktree: false });
+    await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, shared));
+    const busy = await p.task("busy");
+    await p.finish(busy, "busy.txt", "任务\n");
+    const tagged = await p.task("tagged");
+    await p.finish(tagged, "busy.txt", "另一条\n");
+    const accept = makeStep("accept", "accept");
+    if (accept.kind === "accept") accept.p = { strategy: "tag", clean: "none" };
+    await db.update(tasks).set({ workflow: JSON.stringify({ workspace: "isolated", steps: [makeStep("run", "run"), makeStep("human", "human"), accept] }),
+      workflowMode: "preset", workflowAt: "human" }).where(eq(tasks.id, tagged));
+    const merged = await p.task("merged");
+    await p.finish(merged, "merged.txt");
+    assert.equal((await acceptTask(merged)).accepted, true);
+    commit(p.repo, "busy.txt", "main\n");
+    await scanMergeConflicts();
+    assert.ok(await mark(busy));
+    await db.update(tasks).set({ status: "running" }).where(eq(tasks.id, busy));
+    assert.equal(await mark(busy), null, "在跑的不标");
+    assert.equal((await click(busy)).status, 409);
+    await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, busy));
+    for (const id of [shared, tagged, merged]) {
+      assert.equal(await mark(id), null, id);
+      assert.equal((await click(id)).status, 409, id);
+    }
+    assert.match(await errorOf(await click(merged)), /已经验收过了/);
+    console.log("✓ W6 不该管的不标、不接");
+  }
+  off();
+  console.log("merge conflict watch: ok");
+} finally {
+  await teardown();
+}

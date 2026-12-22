@@ -5,7 +5,7 @@
 // git 夹具在临时目录里，进程里所有 GIT_* 环境变量先清掉，免得漏进夹具改到别的仓库。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -86,6 +86,7 @@ export const { prerequisiteStanding } = await import("../src/prerequisite-standi
 export const { prerequisiteViews } = await import("../src/prerequisite-view.js");
 export const { launchRecord } = await import("../src/prerequisite-store.js");
 export const { holdForPrerequisites, notePrerequisiteProgress, startPrerequisiteLaunches } = await import("../src/prerequisite-launch.js");
+export const { startConflictHandoffs, sweepConflictHandoffs } = await import("../src/conflict-recovery.js");
 export const { sweepLaunchRequests } = await import("../src/launch-request.js");
 export const { workspaceStateOf } = await import("../src/free-workflow-state.js");
 export const runs = await import("../src/runs.js");
@@ -115,6 +116,8 @@ export const inputsOf = (taskId: string) => existsSync(inputLog)
     .filter((entry) => entry.task === taskId) : [];
 export const hasStarted = (taskId: string) => inputsOf(taskId).length > 0;
 export const release = (taskId: string) => writeFileSync(join(releaseDir, taskId), "go");
+/** 收回放行：它之后再起的回合又要等用例放行。 */
+export const hold = (taskId: string) => rmSync(join(releaseDir, taskId), { force: true });
 export const view = async (id: string) => (await prerequisiteViews([await row(id)])).get(id)!;
 export const step = async (id: string) => (await prerequisiteStanding(await row(id))).step;
 export const commit = (path: string, file: string, value: string) => {
@@ -184,6 +187,7 @@ export const clearReviews = (taskId: string) => db.delete(freeReviewRuns).where(
 export async function setup(): Promise<void> {
   await ensureSchema();
   await db.insert(schema.agents).values({ id: "ex", name: "test", type: "claude", model: "test", isDefault: true });
+  await startConflictHandoffs(3_600_000);
   await startPrerequisiteLaunches(3_600_000);
 }
 

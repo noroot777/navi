@@ -23,6 +23,7 @@ import { useSkills } from "../lib/useSkills.ts";
 import { useTaskReadState } from "../lib/useTaskReadState.ts";
 import { conversationToMarkdown } from "./conversationModel.ts";
 import { ConversationFeed } from "./ConversationFeed.tsx";
+import { conflictActionsOf } from "./conflictActions.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { DeleteTaskDialog } from "./DeleteTaskDialog.tsx";
 import { HandoffBanner } from "./HandoffBanner.tsx";
@@ -505,6 +506,7 @@ export function TaskDetail({
                       onOpenReviewPanel={(target) => openTab("review", target ? reviewTargetRequest(target) : undefined)}
                       onOpenMonitorPanel={(monitorId) => openTab("monitors", monitorId ? { monitorId } : undefined)}
                       onOpenTask={onOpenTask}
+                      conflictActions={handedOut ? undefined : conflictActionsOf(task.id, notify)}
                     />
                     </MemoSelectionScope>
                     <DerivedTaskLinks sourceTaskId={task.id} allTasks={allTasks} onOpen={onOpenTask} />

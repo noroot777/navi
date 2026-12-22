@@ -4,10 +4,10 @@
 // 它是**后台事实**：前置那边一变，下游的这一格就变了，而下游自己的行一个字都没动。所以下游重发快照前先
 // 推一格后台水位（`task_background_revisions`），前端那套快照合并据此认新旧（web/src/lib/taskSnapshot.ts）。
 // 判定本身只在 prerequisite-standing.ts 一处，这里只摆形状。
-import { eq, inArray, sql } from "drizzle-orm";
+import { inArray } from "drizzle-orm";
 import type { TaskPrerequisites } from "@navi/shared/prerequisites";
 import { db } from "./db/index.js";
-import { projects, taskBackgroundRevisions, taskPrerequisiteLaunches, tasks } from "./db/schema.js";
+import { projects, taskPrerequisiteLaunches, tasks } from "./db/schema.js";
 import { prerequisiteStanding, type PrerequisiteStanding } from "./prerequisite-standing.js";
 import { edgesAround } from "./prerequisite-store.js";
 import { expandHome, resolveWorktreeBranchName } from "./git.js";
@@ -74,6 +74,7 @@ export async function prerequisiteViews(rows: TaskRow[]): Promise<Map<string, Ta
           title: prerequisite.title || prerequisite.id,
           step: standing.step,
           round: standing.round,
+          ...(standing.resolving ? { resolving: standing.resolving } : {}),
           movedOn: await movedOn(repoOf.get(row.projectId), prerequisite, edge.inheritedCommit).catch(() => false),
         };
       })()];
@@ -88,37 +89,12 @@ export async function prerequisiteViews(rows: TaskRow[]): Promise<Map<string, Ta
       waiting,
       holdup: waiting && !open && !launch?.blocked ? await launchHoldup(row, launch).catch(() => null) : null,
       blocked: row.status === "backlog" ? launch?.blocked ?? null : null,
+      conflict: row.status === "backlog" && launch?.blocked ? launch.blockedConflict ?? null : null,
       launched: !!launch?.launchedAt,
     });
   }));
   return out;
 }
 
-/**
- * 下游的这一格变了（前置推进、等齐就起的记账变了）：推一格后台水位再重发快照。不推的话前端拿到的新快照
- * 跟手里那份 updatedAt 一样，会被当成旧的丢掉。
- */
-export async function republishPrerequisiteView(taskIds: string[]): Promise<void> {
-  const ids = [...new Set(taskIds)];
-  if (!ids.length) return;
-  for (const taskId of ids) {
-    await db.insert(taskBackgroundRevisions).values({ taskId, revision: 1 })
-      .onConflictDoUpdate({ target: taskBackgroundRevisions.taskId, set: { revision: sql`${taskBackgroundRevisions.revision} + 1` } });
-  }
-  const { publishTaskUpdated } = await import("./task-store.js");
-  for (const taskId of ids) {
-    const exists = (await db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId))).length;
-    if (!exists) continue;
-    republishing.set(taskId, (republishing.get(taskId) ?? 0) + 1);
-    try { await publishTaskUpdated(taskId); }
-    finally {
-      const left = (republishing.get(taskId) ?? 1) - 1;
-      if (left) republishing.set(taskId, left); else republishing.delete(taskId);
-    }
-  }
-}
-
-// 这里自己重发的那几条快照不再往下游传：下游看的是前置本身的状态，不看前置这一格，
-// 传下去只会让一次变化沿着整条链白跑一遍。
-const republishing = new Map<string, number>();
-export const isRepublishingView = (taskId: string): boolean => republishing.has(taskId);
+/** 下游的这一格变了（前置推进、等齐就起的记账变了）：推一格后台水位再重发快照。 */
+export { republishTaskView as republishPrerequisiteView, isRepublishingView } from "./task-republish.js";

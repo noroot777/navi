@@ -1,4 +1,4 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Task } from "@navi/shared";
 import { AcceptanceControls } from "../../src/acceptance/AcceptanceControls.tsx";
@@ -55,6 +55,8 @@ function DeskFixture({ params }: { params: URLSearchParams }) {
   const [notice, setNotice] = useState("");
   const [updated, setUpdated] = useState<Task | null>(null);
   const [guard, setGuard] = useState(params.get("guard") ?? "none");
+  // 服务端推来一份新的任务快照（和目标分支冲突那一格就是这么来的）。
+  useEffect(() => { Object.assign(window, { pushDeskTask: (over: Partial<Task>) => setUpdated(task(over)) }); }, []);
   const current = updated ?? task({ stage: params.get("stage") ?? "verified" } as Partial<Task>);
   return <main className="single-review-workspace" style={{ minHeight: "100vh" }}>
     <AcceptanceControls

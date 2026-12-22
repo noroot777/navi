@@ -1,11 +1,22 @@
 // 后端代写、占着真人回合的那几种指令（验收冲突交接、审查打回）怎么读。时间线旁注的类型与
 // 文案不在这里，在 timelineNoticeCopy.ts。
-const CONFLICT_HANDOFF = /^【验收未通过\s*·\s*需要你解冲突】/;
+// 三种来路同一张卡：点验收撞上的、还没验收你让它解的、下游等着开工合不到一起的（server/src/conflict-prompt.ts）。
+const CONFLICT_HANDOFF = /^【(验收未通过|还没验收|下游等着开工)\s*·\s*需要你解冲突】/;
 const REVIEW_SYSTEM_PROMPT = /^【(?:自由工作流审查未通过|自动(?:验证|审查)未通过|审查未通过)(?:\s*·[^】]+)?】/;
 const BRACKET_TITLE = /^【([^】]+)】\s*/;
 
 export function isConflictHandoff(text: string): boolean {
   return CONFLICT_HANDOFF.test(text.trimStart());
+}
+
+const CONFLICT_CARDS: Record<string, { title: string; summary: string }> = {
+  验收未通过: { title: "验收遇到冲突", summary: "合并已安全回滚，目标分支未改动；请在任务分支解决冲突后重新验收。" },
+  还没验收: { title: "你让它解冲突", summary: "目标分支动过之后合不进去了；它在自己的任务分支上解，目标分支不动。" },
+  下游等着开工: { title: "和另一条前置的改动合不到一起", summary: "建在它上面的任务等着开工；它在自己的任务分支上解，解完那条任务自动开工。" },
+};
+/** 冲突交接那张卡的标题和一句话；不是这种消息返回 null。 */
+export function conflictCard(text: string): { title: string; summary: string } | null {
+  return CONFLICT_CARDS[CONFLICT_HANDOFF.exec(text.trimStart())?.[1] ?? ""] ?? null;
 }
 
 export function isReviewSystemPrompt(text: string): boolean {

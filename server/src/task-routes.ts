@@ -35,6 +35,7 @@ import { ReviewOnCreateError } from "./review-on-create.js";
 import { parseCreateReviewChoice } from "@navi/shared/review-on-create";
 import { mountTaskDeleteRoutes } from "./task-delete-routes.js";
 import { mountTaskReadRoutes } from "./task-read-routes.js";
+import { mountMergeConflictRoutes } from "./merge-conflict-handoff.js";
 import { mountPrerequisiteRoutes, prerequisiteRefusal, stringList } from "./prerequisite-routes.js";
 import { republishPrerequisiteView } from "./prerequisite-view.js";
 import { NAVI_HEADERS, requestHeader } from "./request-headers.js";
@@ -49,6 +50,7 @@ export function mountTaskRoutes(api: Hono): void {
   mountTaskDeleteRoutes(api);
   mountTaskReadRoutes(api);
   mountPrerequisiteRoutes(api);
+  mountMergeConflictRoutes(api);
 
   const agentTypeForExecutor = (scope: ExecutorScope, executorId?: string | null): AgentType | null =>
     scope.typeOf(executorId) ?? null;

@@ -27,10 +27,11 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";
-import type { PrerequisiteStep } from "@navi/shared/prerequisites";
+import type { PrerequisiteStep, ResolvingConflict } from "@navi/shared/prerequisites";
 import { reviewAnchorMatches } from "@navi/shared/free-workflow";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, freeWorkflowStates, projects, tasks } from "./db/schema.js";
+import { activeConflictHandoff, partyLabel } from "./conflict-ledger.js";
 import { resolveWorktreeBranchName, worktreePathFor } from "./git.js";
 import { isTurnClaimed } from "./runs.js";
 import { acceptedHeadRef, commitAt } from "./task-branch-plan.js";
@@ -39,7 +40,7 @@ import { workspaceSnapshot, type WorkspaceSnapshot } from "./workspace-fingerpri
 type TaskRow = typeof tasks.$inferSelect;
 
 /** `commit`：站稳时这次判定核实过、下游该拿的那一版；已验收的（交给目标分支判）为 null。 */
-export type PrerequisiteStanding = { step: PrerequisiteStep; round: number | null; commit: string | null };
+export type PrerequisiteStanding = { step: PrerequisiteStep; round: number | null; commit: string | null; resolving?: ResolvingConflict };
 
 const at = (step: PrerequisiteStep, round: number | null = null, commit: string | null = null): PrerequisiteStanding =>
   ({ step, round, commit });
@@ -91,7 +92,24 @@ async function workspaceProof(task: TaskRow): Promise<WorkspaceProof> {
   return snapshot.head && snapshot.dirty !== null ? { kind: "live", snapshot } : { kind: "unreadable" };
 }
 
+/** 它正被叫去解和另一方的冲突时，这几步都是解冲突的一部分；等答复、审查没过这些照它自己的说。 */
+const RESOLVING_STEPS: PrerequisiteStep[] = ["settled", "running", "paused", "dirty", "review_stale"];
+
+/**
+ * 它合不到一起、被叫醒去解的那段时间（conflict-ledger.ts），代码马上要变：下游等它解完，不拿解之前的那一版再判
+ * 一次「合不到一起」。解完欠着的重新审查同样要等（conflict-settle.ts 马上会开）。
+ */
 export async function prerequisiteStanding(task: TaskRow): Promise<PrerequisiteStanding> {
+  const own = await ownStanding(task);
+  const handoff = own.step === "archived" || isAcceptedStage(task.stage as TaskStage | null) ? null : await activeConflictHandoff(task.id);
+  if (handoff?.kind !== "prerequisite") return own;
+  if (handoff.phase === "review_due") return own.step === "settled" || own.step === "review_stale" ? at("review_reserved") : own;
+  if (task.question) return at("question");
+  if (!RESOLVING_STEPS.includes(own.step)) return own;
+  return { ...at("resolving"), resolving: { with: handoff.others.map(partyLabel), review: !!handoff.reviewRunId } };
+}
+
+async function ownStanding(task: TaskRow): Promise<PrerequisiteStanding> {
   if (isAcceptedStage(task.stage as TaskStage | null)) return at("settled");
   if (task.archived) return at("archived");
   const [review, armed] = await Promise.all([

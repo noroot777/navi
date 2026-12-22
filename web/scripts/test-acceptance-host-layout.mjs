@@ -54,7 +54,7 @@ const PLANS = {
 const gateOf = (taskId) => ({
   command: taskId === "single-task" ? GATE_COMMAND : taskId === "conflict-task" ? "npm test" : null,
   running: null, latest: null, basis: null,
-  ...(taskId === "conflict-task" ? { baselineIssue: { reason: "merge_conflict", targetBranch: "main", conflictFiles: ["a.ts"], handoff: null } } : {}),
+  ...(taskId === "conflict-task" ? { baselineIssue: { reason: "merge_conflict", targetBranch: "main", conflictFiles: ["a.ts"] } } : {}),
 });
 const change = (path) => ({ path, status: "M" });
 const scmOf = (taskId) => ({
@@ -215,7 +215,7 @@ try {
       await page.locator(`[data-host="${host}"] .acc-checks > .acc-check[data-check="${check}"]`).first().waitFor();
     }
     await page.locator('[data-host="team"] .acc-record .acc-check[data-check="blocker"]').waitFor();
-    await page.locator('[data-host="conflict"] .acc-check[data-check="baseline"]').waitFor();
+    await page.locator('[data-host="conflict"] .acc-check[data-check="conflict"]').waitFor();
     await page.locator('[data-host="conflict"] .single-review-diff-layout').waitFor();
     await page.waitForFunction(() => !document.querySelector('.acc-btn.is-primary[aria-busy="true"]'));
 

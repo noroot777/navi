@@ -19,8 +19,8 @@
 // ⑮ 红行拦主按钮：前置命令在跑（gate.occupied）时主按钮 disabled、那一行写「运行中」；
 //    门禁状态读不出来（GET 503）时主按钮 disabled、那一行写「状态读不出来」带「重试」，点重试
 //    读到之后才放开 —— **读失败不放行**（「没读到」不等于「没在跑」）。
-// ⑯ 合并预览撞冲突那一行是红的，但**不禁用主按钮**（取消「运行」= 这次跳过，本来就不判基准）；
-//    「让任务解决」直达 POST conflict-handoff，交过之后那一行换成「任务正在解决冲突」。
+// ⑯ 和目标分支有冲突那一行是红的，但**不禁用主按钮**（取消「运行」= 这次跳过，本来就不判基准）；后台标出来的、
+//    合并预览挡下的、点了验收撞上的都只有这一行。「让它解」直达 POST merge-conflict/handoff，之后跟着任务快照改口。
 // ⑰ 「推送」那一勾：推得了才画，默认跟上一次，勾上 = 发层里显示的那个目的地（含推送地址），取消「提交」就收起，读不出来不放行；
 //    开着的时候别的页面记下了新的「勾没勾」（task.acceptGate），没动过那一勾就跟着换默认。
 import assert from "node:assert/strict";
@@ -387,14 +387,22 @@ export async function testAcceptGateConfirm({ open, run }) {
     await page.close();
   }
 
-  // ⑯ 合并预览撞冲突：红行、不拦主按钮；让任务解决之后改口。
+  // ⑯ 和目标分支有冲突：前提列里只有一行、不拦主按钮；让它解之后跟着任务快照改口，冲突没了这一行就没了。
   {
-    const issue = { reason: "merge_conflict", targetBranch: "main", conflictFiles: ["a.ts"], handoff: null };
+    const issue = { reason: "merge_conflict", targetBranch: "main", conflictFiles: ["a.ts"] };
     const { page, store } = await open({ gate: { command: "./kb.sh test full", running: null, latest: null, basis: null,
-      baseline: "merge_preview", baselineTarget: { branch: "main", commit: "def67890" }, baselineIssue: issue } });
-    const row = checkRow(page, "baseline");
-    await assertTone(row, "block");
-    assert.equal(await row.locator(".acc-check-text").innerText(), "与 main 冲突");
+      baseline: "merge_preview", baselineTarget: { branch: "main", commit: "def67890" }, baselineIssue: issue }, events: true,
+      acceptReply: () => ({ status: 409, body: { accepted: false, taskId: "gate-task", reason: "merge_conflict", error: "合并冲突",
+        conflictFiles: ["a.ts"], conflictHandoff: { notified: true, message: "已叫醒该任务去解冲突" } } }) });
+    const push = (handoff) => page.evaluate((mergeConflict) => window.pushDeskTask(mergeConflict ? { mergeConflict } : {}),
+      handoff === undefined ? null : { targetBranch: "main", conflictFiles: ["a.ts"], handoff: handoff && { at: "2026-11-14T10:00:00Z", note: null, ...handoff } });
+    const row = checkRow(page, "conflict");
+    const solve = row.getByRole("button", { name: "让它解", exact: true });
+    await assertTone(row, "block"); // 任务那一格还没算到：照门禁先看见的说
+    await push(null);
+    assert.equal(await row.count(), 1, "门禁与任务那一格说的是同一份冲突：只有一行");
+    assert.equal(await checkRow(page, "baseline").count(), 0);
+    assert.equal(await row.locator(".acc-check-text").innerText(), "和 main 有冲突");
     assert.equal(await stateOf(row), "1 个文件");
     await row.locator(".acc-check-main").click();
     await row.locator(".acc-check-detail").getByText("a.ts", { exact: true }).waitFor();
@@ -404,49 +412,43 @@ export async function testAcceptGateConfirm({ open, run }) {
     await layer.getByRole("checkbox", { name: "运行前置命令" }).uncheck();
     assert.equal(await layer.getByText("会撞冲突").count(), 0);
     await layer.getByRole("button", { name: "取消", exact: true }).click();
-    await row.getByRole("button", { name: "让任务解决", exact: true }).click();
-    await waitUntil(() => store.conflictHandoffs === 1, "让任务解决发出 conflict-handoff");
-    await row.filter({ hasText: "任务正在解决冲突" }).waitFor();
-    await assertTone(row, "live");
-    assert.equal(await stateOf(row), "main");
-    assert.equal(await row.getByRole("button", { name: "让任务解决", exact: true }).count(), 0);
+    await solve.click();
+    await waitUntil(() => store.conflictHandoffs === 1, "让它解发出 merge-conflict/handoff");
     assert.equal(store.accepts.length, 0);
-    await page.close();
-  }
 
-  // ⑯ 交出去之后照服务端报回的投递结局说：排着 / 正在解决收起按钮；没送到、那一轮没解掉都给「再交一次」。
-  for (const [handoff, text, state, button] of [
-    [{ state: "queued", note: null }, "已交给任务，等它接手", "main", null],
-    [{ state: "failed", note: "任务已归档，这一轮在启动前被撤回" }, "与 main 冲突", "没交出去", "再交一次"],
-    [{ state: "ended", note: null }, "与 main 冲突", "任务那一轮没解掉", "再交一次"],
-  ]) {
-    const issue = { reason: "merge_conflict", targetBranch: "main", conflictFiles: ["a.ts"], handoff: { at: "2026-11-14T10:00:00Z", ...handoff } };
-    const { page, store } = await open({ gate: { command: "./kb.sh test full", running: null, latest: null, basis: null,
-      baseline: "merge_preview", baselineTarget: { branch: "main", commit: "def67890" }, baselineIssue: issue } });
-    const row = checkRow(page, "baseline");
-    await row.filter({ hasText: text }).waitFor();
-    assert.equal(await stateOf(row), state, handoff.state);
-    assert.equal(await row.getByRole("button", { name: "让任务解决", exact: true }).count(), 0, handoff.state);
-    if (button) {
-      await assertTone(row, "block");
-      if (handoff.note) {
-        await row.locator(".acc-check-main").click();
-        await row.locator(".acc-check-detail").getByText(handoff.note).waitFor();
-      }
-      await row.getByRole("button", { name: button, exact: true }).click();
-      await waitUntil(() => store.conflictHandoffs === 1, `${handoff.state}：再交一次照样发 conflict-handoff`);
-      await row.filter({ hasText: "任务正在解决冲突" }).waitFor();
-    } else {
-      await assertTone(row, "live");
-      assert.equal(await row.locator(".acc-check-tools button").count(), 0, "排着的时候没有出路可按，也不该有");
+    // 照服务端报回的结局说：排着 / 正在解决收起按钮；没送到、那一轮没解掉都能再点。
+    for (const [handoff, text, state, retry] of [
+      [{ state: "queued" }, "已交给它，等它接手", "main", false],
+      [{ state: "working" }, "正在解决冲突", "main", false],
+      [{ state: "failed", note: "所在分组已暂停" }, "和 main 有冲突", "没送到：所在分组已暂停", true],
+      [{ state: "ended" }, "和 main 有冲突", "上一轮没解掉", true],
+    ]) {
+      await push(handoff);
+      await row.filter({ hasText: text }).waitFor();
+      await assertTone(row, retry ? "block" : "live");
+      assert.equal(await stateOf(row), state);
+      assert.equal(await solve.count(), retry ? 1 : 0, handoff.state);
     }
+
+    // 点了验收撞上的那一次：冲突只在这一行说，不再另起一行回执；解掉之后两样都没了。
+    await (await openConfirm(page)).getByRole("button", { name: "确认验收", exact: true }).click();
+    await accepted(store, 1);
+    await push({ state: "working" });
+    await row.filter({ hasText: "正在解决冲突" }).waitFor();
+    assert.equal(await checkRow(page, "failure").count(), 0);
+    store.gate = { ...store.gate, baselineIssue: null };
+    await push(undefined);
+    await page.evaluate(() => window.emitGateEvent({ type: "task.acceptGate", taskId: "gate-task" }));
+    await row.waitFor({ state: "detached" });
+    await deskSettled(page);
+    assert.equal(await checkRow(page, "failure").count(), 0);
     await page.close();
   }
 
   // ⑯ 另两种基准问题：同样是红行、不拦主按钮，没有直达出路。
   for (const [reason, text] of [["accept_gate_target_behind", "还没含有最新的 main"], ["accept_gate_preview_unavailable", "和 main 的合并预览做不出来"]]) {
     const { page } = await open({ gate: { command: "./kb.sh test full", running: null, latest: null, basis: null,
-      baselineIssue: { reason, targetBranch: "main", conflictFiles: [], handoff: null } } });
+      baselineIssue: { reason, targetBranch: "main", conflictFiles: [] } } });
     const row = checkRow(page, "baseline");
     assert.equal(await row.locator(".acc-check-text").innerText(), text);
     assert.equal(await row.getByRole("button").count(), 0);

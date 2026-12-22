@@ -13,6 +13,7 @@ import { AcceptConfirm } from "./AcceptConfirm.tsx";
 import { AcceptReject, type ReturnOutcome } from "./AcceptReject.tsx";
 import { acceptMessage, gateNotice } from "./acceptMessages.ts";
 import { BaselineCheck } from "./BaselineCheck.tsx";
+import { ConflictCheck } from "./ConflictCheck.tsx";
 import { CheckAction, CheckRow, RetryAction } from "./CheckRow.tsx";
 import { confirmView, type ConfirmGate } from "./confirmPlan.ts";
 import { DependencyChecks, dependencyBlocked, selectionBlockOf } from "./DependencyChecks.tsx";
@@ -140,6 +141,11 @@ export function AcceptanceControls({ task, onTaskUpdated, notify, block = null, 
   const pushDestination = pushRead.view?.destination ?? null;
   const latest = gate.latest;
   const issue = gate.state?.baselineIssue;
+  // 冲突只说一处：任务自己那一格；它还没算到、门禁先看见了的那一小会儿照门禁的。
+  const conflict = task.mergeConflict ?? (issue?.reason === "merge_conflict" ? { targetBranch: issue.targetBranch, conflictFiles: issue.conflictFiles, handoff: null } : null);
+  // 这一按撞上的冲突已经在那一格里说过了：之后解掉了、那一格没了，这份回执也不再冒出来。
+  const conflictSaid = useRef<unknown>(null);
+  if (conflict && failure?.reason === "merge_conflict") conflictSaid.current = failure;
   const confirmGate: ConfirmGate | null = !midGate && !family.length && gate.state?.command && steps.kind !== "release"
     ? {
         command: gate.state.command,
@@ -293,7 +299,7 @@ export function AcceptanceControls({ task, onTaskUpdated, notify, block = null, 
             tools={row.retry ? <RetryAction onRetry={row.retry} /> : undefined} />
         ))}
         {failure?.taskId === task.id && (!settled || !!failure.completedMerge || !!failure.completedTag)
-          && failure.reason !== issue?.reason && <FailureCheck failure={failure} gateReadable={!!gate.state && !gate.error} />}
+          && failure.reason !== issue?.reason && conflictSaid.current !== failure && <FailureCheck failure={failure} gateReadable={!!gate.state && !gate.error} />}
         <PendingMergeCheck key={task.id} task={task} notify={notify} onTaskUpdated={onTaskUpdated} />
         {autoCommit?.taskId === task.id && <AutoCommitCheck outcome={autoCommit.outcome} />}
         {!midGate && !settled && <WorkspaceCheck key={task.id} task={task} notify={notify} disabled={rowDisabled} />}
@@ -301,7 +307,8 @@ export function AcceptanceControls({ task, onTaskUpdated, notify, block = null, 
         {!midGate && <GateCheck task={task} gate={gate} canManage={canManage} settled={settled} atFinalGate={!midGate}
           skipping={view.gateIntent === "skip"}
           disabled={rowDisabled} editRequested={editGate} onEditClosed={() => setEditGate(false)} notify={notify} />}
-        {!midGate && !settled && issue && <BaselineCheck task={task} issue={issue} disabled={rowDisabled} reload={gate.reload} notify={notify} />}
+        {!midGate && !settled && conflict && <ConflictCheck task={task} conflict={conflict} disabled={rowDisabled} notify={notify} />}
+        {!midGate && !settled && issue && issue.reason !== "merge_conflict" && <BaselineCheck issue={issue} />}
         {worktreeChecks && <DependencyChecks task={task} plan={plan} checked={checked} onChecked={setChecked}
           disabled={rowDisabled} notify={notify} onTaskUpdated={onTaskUpdated} />}
         {facts.warning && !settled && <CheckRow check="review-warning" tone="warn" text={facts.warning}

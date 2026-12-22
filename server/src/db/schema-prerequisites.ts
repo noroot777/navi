@@ -33,6 +33,7 @@ export const taskPrerequisites = sqliteTable("task_prerequisites", {
  * - `giveUp` 非空 = 到顶了、不再自动起；这是还没写进时间线的那句交代。写成了才撤掉请求（../launch-request.ts）。
  * - `launchedAt` 非空 = 开工起点已经按前置定下来了。之后的运行不再看前置，前置也不能再加减。
  * - `blocked` = 前置都站稳了却起不了跑的原因（几条前置的改动合不到一起），等用户处理；前置一变就重判。
+ * - `blockedConflict` = 那个原因是代码合不到一起时的细节（冲突文件、能不能让它再解一次）；随 `blocked` 一起写、一起清。
  * - `actingUserId` = 当初要求起跑的人：等齐之后替他起跑，这一轮烧谁的额度照他。
  * - `installJournal` = 开工判定**打算**把工作区换到的每一版（JSON 数组，只增不删），换之前先记、开工落定时清空。
  *   换到一半断掉（哪怕连断几次、中间前置还动过）之后，工作区停在其中任何一版上都认得出是 navi 换的、
@@ -44,6 +45,7 @@ export const taskPrerequisiteLaunches = sqliteTable("task_prerequisite_launches"
   source: text("source"),
   actingUserId: text("acting_user_id"),
   blocked: text("blocked"),
+  blockedConflict: text("blocked_conflict", { mode: "json" }).$type<{ files: string[]; canRetry: boolean }>(),
   launchedAt: text("launched_at"),
   installJournal: text("install_journal", { mode: "json" }).$type<string[]>(),
   startFailures: integer("start_failures").notNull().default(0),
@@ -70,4 +72,5 @@ export async function ensurePrerequisiteSchema(client: Client): Promise<void> {
   await client.execute("ALTER TABLE task_prerequisite_launches ADD COLUMN retry_at TEXT").catch(() => undefined);
   await client.execute("ALTER TABLE task_prerequisite_launches ADD COLUMN request_id TEXT").catch(() => undefined);
   await client.execute("ALTER TABLE task_prerequisite_launches ADD COLUMN give_up TEXT").catch(() => undefined);
+  await client.execute("ALTER TABLE task_prerequisite_launches ADD COLUMN blocked_conflict TEXT").catch(() => undefined);
 }

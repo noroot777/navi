@@ -1,0 +1,41 @@
+// 任务快照上的 `mergeConflict`：和要合入的分支冲突了没有、交给它解了没有。只读表，不跑 git —— 列表一次几百条都走
+// 这里；结论由 merge-conflict-watch.ts 在后台算好，交接走到哪一步在 conflict-ledger.ts。
+import { and, eq, inArray } from "drizzle-orm";
+import { isAcceptedStage, type TaskStage } from "@navi/shared";
+import type { ConflictHandoffView, TaskMergeConflict } from "@navi/shared/merge-conflict";
+import { db } from "./db/index.js";
+import { taskMergeChecks, type tasks } from "./db/schema.js";
+import { isActivePhase, latestConflictHandoffs } from "./conflict-ledger.js";
+
+type TaskRow = typeof tasks.$inferSelect;
+
+export async function mergeConflictViews(rows: TaskRow[]): Promise<Map<string, TaskMergeConflict>> {
+  const out = new Map<string, TaskMergeConflict>();
+  const open = rows.filter((row) => row.useWorktree && !row.archived && !isAcceptedStage(row.stage as TaskStage | null));
+  if (!open.length) return out;
+  const ids = open.map((row) => row.id);
+  const [handoffs, conflicts] = await Promise.all([
+    latestConflictHandoffs(ids),
+    db.select().from(taskMergeChecks).where(and(inArray(taskMergeChecks.taskId, ids), eq(taskMergeChecks.state, "conflict")))
+      .then((found) => new Map(found.map((row) => [row.taskId, row] as const))),
+  ]);
+  for (const row of open) {
+    const last = handoffs.get(row.id);
+    const [party] = last?.others ?? [];
+    if (last && isActivePhase(last.phase)) {
+      // 在替下游解前置冲突的那段不挂这一格：它自己的会话里写着，下游那边也看得到。
+      if (last.kind !== "target" || !party) continue;
+      out.set(row.id, { targetBranch: party.name, conflictFiles: last.files,
+        handoff: { at: last.createdAt, state: last.phase === "delivered" ? "working" : "queued", note: null } });
+      continue;
+    }
+    const conflict = row.status === "done" ? conflicts.get(row.id) : undefined;
+    if (!conflict) continue;
+    // 上一次交接只在说的还是同一份冲突（两边的提交都没动）时才提。
+    const same = last?.kind === "target" && last.sourceCommit === conflict.sourceCommit && party?.commit === conflict.targetCommit;
+    const state: ConflictHandoffView["state"] | null = same && (last.phase === "ended" || last.phase === "failed") ? last.phase : null;
+    out.set(row.id, { targetBranch: conflict.targetBranch, conflictFiles: conflict.files,
+      handoff: state ? { at: last!.createdAt, state, note: last!.note } : null });
+  }
+  return out;
+}
