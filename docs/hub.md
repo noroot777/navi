@@ -159,6 +159,12 @@
 3. `web/src/components/MarkdownBody.tsx:317`：图片 `src` 不清洗，外链图片照常加载，会暴露看的人的 IP。经 Hub 时由 Hub 页面的 CSP `img-src` 控制，提议放行 `'self' data: blob: https:`，保持现有行为，只挡掉 `http:` 明文。
 4. PDF 的 iframe（`web/src/files/FileViewer.tsx:92`）没有 `sandbox`。浏览器自带的 PDF 查看器碰不到页面，风险低，但应补上 `sandbox` 属性。
 
+**已实现（第 14 节第 7 条）**，前三处照上面改：协议判据在 `web/src/lib/safeUrl.ts`（`httpUrlOnly`、`imageSrcAllowed`），回归 `web` 的 `test:hub-view`。实现时补定和改掉的几处：
+
+- 第 3 条前端也挡一道：经 Hub 时 `http:` 的图片不发请求，显示成「图片缺失」，不等 CSP 拦下来在控制台报错。直连本机时照旧。
+- 第 2 条的 `linkHandler` 只放行 http(s)，打开时带 `noopener`；原生 `confirm()` 去掉了（web 禁用原生弹层），点链接就是用户的确认。
+- **第 4 条不加，和设计不一致。** 在 Chrome 里实测：iframe 上带 `sandbox` 属性（不论给哪几个 `allow-*`），内置 PDF 查看器一律不渲染，只出一个哭脸页；响应头里的 `Content-Security-Policy: sandbox` 却照常渲染。Hub 已经按 3.4 给 PDF 响应加了 CSP `sandbox`，PDF 文档本身已经落进不透明源，再加 iframe 属性只会让 PDF 打不开。所以 iframe 不加属性，理由写在 `FileViewer.tsx` 那一处的注释里。Firefox、Safari 没测。
+
 ### 3.3 顺带发现、与 Hub 无关、建议单独先修的问题
 
 1. **同源 SVG 的存储型 XSS（现在就存在）。** `/api/uploads/:file`（`server/src/upload-routes.ts:33,115`）和 `/api/tasks/:id/file/raw`（`server/src/file-browser.ts:32`、`file-routes.ts:133`）把 `.svg` 按 `image/svg+xml` 内联返回，没有 CSP，也没有 nosniff。agent（比如被提示词注入）写一个 SVG 并给出链接，用户在新标签打开，里面的脚本就以 Navi 的身份运行。修法和项目头像那条一样：加 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` 和 nosniff。
@@ -181,7 +187,7 @@
 - 「转不转」按**这个账号有没有绑本机**判：没绑的 `/api/*` 回 503 `{ hubOffline: true, bound: false }`，说清去哪绑；Hub 自己的接口（`/api/hub/*`、账号）路由没认领的回 404，不转；hub-routes.md 里「经 Hub 不提供」的回 403 并写明原因。
 - 请求那道闸除了上面那几样，还去掉 hop-by-hop 头和本机内部用的几种凭证头（回合凭证、来源任务、方向令牌、宿主令牌、实例和设置令牌，新旧两代名字都去）。真人动作凭据头照转，本机拿它核对。
 - 没登录、或者登录了还没绑本机的人，看到的是 **Hub 自带的那份前端**（随 Hub 安装的 `web/dist`，启动时收进产物仓库、来源记为「随 Hub 安装」），登录页和「绑定本机」在里面。源码检出没构建过前端时，是一页说明怎么构建。启动时没收进来（还没构建、正在重新构建、仓库锁一直被占着）不固定成「没有」，每 30 秒再试一次，收到就换成登录页，不用重启。
-- PDF 照「一律」加了 `sandbox`。有的浏览器在 sandbox 文档里不渲染内置的 PDF 查看器，那时只能下载；第 7 条前端在真浏览器里核一遍，真不行再定是不是给 PDF 开例外。
+- PDF 照「一律」加了 `sandbox`。有的浏览器在 sandbox 文档里不渲染内置的 PDF 查看器，那时只能下载；第 7 条前端在真浏览器里核一遍，真不行再定是不是给 PDF 开例外。第 7 条核过了：Chrome 里响应头的 CSP `sandbox` 不妨碍 PDF 渲染，不用开例外；会挡住渲染的是 iframe 上的 `sandbox` 属性（见 3.2）。
 - 借来的凭据不另卡格式，照上面那条按属性转义后盖进去（回归钉了一个带 `<`、`&` 的值）。读 meta 遇到值里有 `>` 会读不出来，那就当没取到，不盖。
 - **「本机自己已经给了 sandbox」照浏览器的 CSP 语法认**（`forward.ts` 的 `opaqueBySandbox`，审查第 1 轮发现）：逗号分开的是几份各自生效的策略，分号分开的是指令，指令名是第一个空白之前那一段、不分大小写，同一份策略里同名指令只认第一条。至少要有一条名字**恰好**是 `sandbox` 的指令，而且哪一份策略的 sandbox 都不带 `allow-same-origin`。原先按「文字里有 sandbox 这个词」认，`sandbox-foo` 这种浏览器不认的指令也会被当成已经隔离，本机的页面就以 Hub 的源跑起来、读得到登录态。认不准就套 Hub 自己的策略。原型 `hub/proto/hub-tunnel.mjs` 里还是旧判据，别照抄回来。
 
@@ -380,6 +386,12 @@
   - 本机比 Hub 新：页面照发（产物从发布地址拉），但顶部提示「这台 Hub 比你的 Navi 旧，账号相关功能可能不全，请管理员升级 Hub」。
   - 本机比区间还旧：提示升级本机。
 
+**前端已实现（第 14 节第 7 条）**，`web/src/hub/hubVersion.ts`：
+
+- 两个版本号数不出中间隔了几次发布，只能按版本号估。同一条 `x.y` 线上按补丁号之差算；本机在更早的线上时，按 Hub 的补丁号加一算（新线之前至少还有一次发布）。只有**确定**落后超过 10 个才提示升级本机，拿不准的不提示。
+- 自己构建的版本（`dev+…`）没有先后可言，哪边是都不比、不提示。
+- 两种提示都能点「知道了」关掉，这个页面里同一对版本号不再提；刷新后还会出来。本机离线那一句优先，同一时刻只说一句。
+
 ### 5.5 本机设置里的「把这份前端传到 Hub」
 
 开发版的前端只有管理员显式导入才收（5.2）。命令行要先打包、scp、再 ssh 上去导入，太绕，所以本机设置里加一个按钮代替它。**效果等同 `navi hub import-web --allow-unsigned`**：走同一段导入代码，同样逐项核对文件 hash、整体 `webHash`、路径不越界，同样原子发布；只是没有签名这一项。
@@ -516,6 +528,12 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 
 **已实现**：开关和绑定一起存在本机库的 `hub_local_meta` 里，改了当场生效。**收紧连已经放进来的请求一起收**：身份闸只在请求进来那一刻核对开关，已经开着的终端输出、事件流不会因为开关变了自己停，所以关掉任何一项都换一条新隧道会话，旧会话上在途的请求随它结束，浏览器那头重连后照新开关核对（换会话的那一下 Hub 上会短暂看到本机不在线，一般不到一秒）。放宽不换会话。经 Hub 打不开时回 403，写明是哪个开关、去本机设置 → Hub 打开。开关管的路由见 `hub-local/route-table.ts` 的 `TERMINAL`、`FS_BROWSE`、`EXECUTORS`、`ACCEPT` 四组。
 
+**前端已实现（第 14 节第 7 条）**：设置 → Hub 在 `web/src/settings/HubSettings.tsx` 和同目录的 `HubBindForm`、`HubWebAction`、`HubAuditCard`、`hubConnectionText`，只在本机直连、自用时出现。Hub 自己的那几页（登录、我的账号里的「绑定本机」、用户列表里各人绑的本机）在 `web/src/hub/`。实现时补定的几处：
+
+- **经 Hub 时「本机」那一半一律按自用、机主答**（`web/src/auth/authContext.ts`）。`/api/auth/state` 由 Hub 回答，模式是多人、角色是这个人在 Hub 上的角色；其余 `/api/*` 都到这个人自己的本机，本机永远是自用，Hub 来源在那边就是机主。所以「是不是多人」「是不是实例管理员」按自用、机主答，只有账号那一块（登录、我的账号、用户）跟 Hub 的角色走。不这样分，Hub 上的普通成员在自己的 Navi 里会被当成别人家的成员，能看的任务也按错的归属人去读。
+- **终端开关先探一下，不靠被拒了再说**（`web/src/hub/hubTerminalAccess.ts`）。经 Hub 时先读一次常用命令（`GET /api/terminal-commands`，和终端同一个开关），403 `hubDenied` 就把底栏的终端按钮置灰，指上去提示「终端没对 Hub 开放：在你电脑上的 Navi 里打开 设置 → Hub →『终端与常用命令』」，常用命令也不再轮询。关着时 5 分钟、页面切回前台时、事件流重连时再探一次，本机那边打开后不用刷新。原因：被拒的请求本机都要记账，常用命令原本每 15 秒读一次，开关关着时操作记录会被它刷满。终端面板里真被拒时，那句原因留在面板的状态行里，不弹 toast。
+- **经 Hub 时藏掉的入口**：预览的全部入口（指正那一格、回复框的「打开预览」和服务链接、预览日志、工作流那一站的「重启预览」，都问 `web/src/preview-workspace/previewAvailability.ts` 这一处）、设备配对的提醒和通知、设置里的「远程访问」「多人模式」「接力」三张卡、接力审批提醒、侧栏的「其他机器」、任务上的接力按钮。接力也藏，是因为它要本机拿自己的地址去连对端，经 Hub 时那个地址是 Hub，对不上。
+
 ### 6.5 登录 Hub 代替逐台手机配对
 
 - 手机浏览器直接打开 Hub 域名登录。
@@ -562,6 +580,13 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - 通道（Upgrade 或 WebSocket）、连上多久了、最近一次断开的原因。
 - **`/api/health`**：`instance` 段加 `hub: { url, state, transport, since, lastError, webOnHub }`，照现有口径只对本机直连回答。桌面壳和 `npm run diagnose` 都能读到。
 - **Hub 一侧已实现（第 14 节第 5 条）**：离线页在 `server/src/hub/web-pages.ts`，`/api/*` 的 503 在 `hub/forward-routes.ts`，回归 `test:hub-tunnel`。离线时已经开着的页面要懒加载的资源照发（按文件名在全部版本里找）。`/api/auth/state` 加了 `hub` 段（`bound`、`online`、`version`、`webHash`、`lastSeen`、`transport`、`since`、`webOnHub`、`hubVersion`），前端的离线横幅和版本提示读它。
+- **前端已实现（第 14 节第 7 条）**：离线横幅和版本提示是页顶那一句（`web/src/hub/HubNotice.tsx`，和「Navi 已更新」同一个位置），状态在 `web/src/hub/hubPresence.ts`：
+  - 任何 `/api/*` 回 503 `hubOffline` 都把这份状态改成离线，不用等下一次读 `/api/auth/state`；
+  - 离线时每 10 秒读一次 `/api/auth/state`，事件流断着时每 5 秒读一次，连回来就把那一句撤掉；
+  - 事件流每次断开、连回都重问；本机换了版而 Hub 还没收到它的新身份时（经 Hub 转回来的本机响应头上的前端指纹和 Hub 报的对不上），每 10 秒重问直到对上，版本提示跟着换；
+  - 这几处的读都走 `coalescedReader`：定时这类信号只排一次「读完再读」，慢的答复照样采用；只有事件流断开或连回、本机被报不在线才作废在路上的那次。终端开关的探测同样。
+  - Hub 说这个账号已经不绑本机了，那一句改成「这个账号已经不绑本机了」，带一个「刷新」，刷新后看到的是 Hub 自带的前端。
+- **离线时管不了账号，设计漏了**：照上面那条，绑着但本机不在线时 Hub 只发离线页，用户在别处换了电脑、想先解绑或者拿新绑定码就无从下手。补了一页 `/hub`：不论绑没绑、在不在线，都发 Hub 自带的那份前端，里面只有「我的账号」（绑定本机、解绑）和管理员的「用户」；离线页末尾加一句「换了电脑、要解绑：我的账号」链过去。绑着时左上角是「回到我的 Navi」。
 - **本机掉线时通知本人：第一期不做。** 走飞书就要 Hub 持有应用，和上一节的决定冲突。只记一个不占飞书应用额度的办法进待办（第 16 节）。
 
 ## 9. 分期与验收标准
@@ -885,7 +910,7 @@ node local.mjs run
 4. **Hub 账号层**：`workplace` 字段、模式转换规则（2.4）、`navi hub init`（含 `--workplace server` 的缺件检查）、设置令牌、管理命令、`/api/hub/*`。
 5. **（已实现，回归 `test:hub-tunnel`、`test:hub-web-store`、`test:hub-web-pages`）Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入（已发布的不改不删、来源只增，5.2）、管理员上传接口 `/api/hub/web-builds`（5.5，只认管理员的个人密钥）、自编译产物的留存（按 30 天没人请求清理）。
 6. **（已实现，回归 `test:hub-local`）本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段、前端变了就重报指纹、打包上传和导出前端包（5.5）、绑定后改飞书深链地址（第 7 节）。
-7. **前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
+7. **（已实现，回归 `web` 的 `test:hub-view`、`test:hub-web-pages`）前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
 8. **发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
 9. **手机 app**：「连接到 Hub」。
 10. **Windows 本机行为**：系统代理、系统证书、真机实测（9 节单列那一项）。

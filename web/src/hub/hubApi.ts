@@ -1,0 +1,34 @@
+// Hub 相关的两组接口（shared/src/hub.ts 是形状）：
+//  · Hub 自己的（浏览器 ↔ Hub）：绑定码、绑定列表、解绑。只在经 Hub 打开的页面上用。
+//  · 本机的「设置 → Hub」：连接状态、绑定、解绑、开关、飞书深链那一问、留账、上传 / 导出前端包。只认本机自己
+//    的页面，经 Hub 一律不收（Hub 也不转 `/api/hub/*`）。
+import type {
+  HubAuditEntry, HubBindCode, HubBindingView, HubBindPreviewView, HubConnectionView, HubLocalPermissions, HubUnbindOutcome,
+  HubWebImportResult,
+} from "@navi/shared/hub";
+import { apiError, apiPath, id, json, parseBody, request } from "../lib/apiClient.ts";
+
+export const hubAccountApi = {
+  mintBindCode: () => request<HubBindCode>("/hub/bind-code", json("POST")),
+  bindings: () => request<HubBindingView[]>("/hub/bindings"),
+  unbind: (fingerprint: string) => request<{ ok: true }>(`/hub/bindings/${id(fingerprint)}`, json("DELETE")),
+};
+
+export const hubLocalApi = {
+  connection: () => request<HubConnectionView>("/hub/connection"),
+  preview: (hubUrl: string, code: string) => request<HubBindPreviewView>("/hub/connection/preview", json("POST", { hubUrl, code })),
+  bind: (hubUrl: string, code: string) => request<HubConnectionView>("/hub/connection", json("POST", { hubUrl, code, acknowledged: true })),
+  patch: (patch: { enabled?: boolean; permissions?: Partial<HubLocalPermissions> }) => request<HubConnectionView>("/hub/connection", json("PATCH", patch)),
+  unbind: () => request<HubUnbindOutcome>("/hub/connection", json("DELETE")),
+  answerFeishuLink: (use: "hub" | "keep") => request<HubConnectionView>("/hub/connection/feishu-link", json("POST", { use })),
+  audit: (limit = 50) => request<HubAuditEntry[]>(`/hub/audit?limit=${limit}`),
+  /** 管理员的个人密钥只经过这一次请求，本机不存（docs/hub.md 5.5）。 */
+  uploadWeb: (adminKey: string) => request<HubWebImportResult>("/hub/upload-web", json("POST", { adminKey })),
+  /** 导出前端包：拿到文件和管理员要跑的那条命令（响应头 `x-navi-import-command`）。 */
+  async exportWeb(): Promise<{ blob: Blob; name: string; command: string | null }> {
+    const response = await fetch(apiPath("/hub/export-web"));
+    if (!response.ok) throw apiError(response, await parseBody(response));
+    const name = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "")?.[1] ?? "navi-web.tar.gz";
+    return { blob: await response.blob(), name, command: response.headers.get("x-navi-import-command") };
+  },
+};

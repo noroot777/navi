@@ -151,13 +151,16 @@ async function borrowDocument(entry: TunnelEntry): Promise<{ token: string | nul
   }
 }
 
+/** Hub 自己那几页的路径（web/src/auth/AuthGate.tsx 认同一条）。 */
+const HUB_PAGE = "hub";
+
 const when = (iso: string): string => `<time datetime="${escapeHtml(iso)}">${escapeHtml(iso.slice(0, 16).replace("T", " "))} UTC</time>`;
 
 function offlinePage(binding: BindingRow): Response {
   const body = binding.lastSeenAt
     ? `上次在线是 ${when(binding.lastSeenAt)}${binding.lastVersion ? `（版本 ${escapeHtml(binding.lastVersion)}）` : ""}。在自己电脑上打开 Navi，它会自动连回来。`
     : "它还从没连上来过。在自己电脑上打开 Navi，它会自动连上。";
-  return messagePage({ title: "你的 Navi 不在线", body, refreshSeconds: 10 });
+  return messagePage({ title: "你的 Navi 不在线", body: `${body}换了电脑、要解绑：<a href="/${HUB_PAGE}">我的账号</a>。`, refreshSeconds: 10 });
 }
 
 /** 5.3：本机报来的那份 Hub 手里没有。 */
@@ -212,6 +215,9 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
       return c.notFound();
     }
     const own = deps.store.resolve(deps.bundledHash());
+    // Hub 自己那几页（`/hub`：我的账号、绑定本机、用户）一律发 Hub 自带的那份前端，不看本机：本机不在线、或者
+    // 那台电脑丢了，换电脑和解绑都只能在这里做。账号这一摊的接口全由 Hub 自己答，和本机是哪个版本无关。
+    if (rel === HUB_PAGE || rel === `${HUB_PAGE}/`) return own ? sendIndex(deps.store, own, null) : noBundledWeb();
     const me = signedIn(c);
     const binding = me ? await bindingOfUser(me.userId) : null;
     if (!me || !binding) return own ? sendBuild(c, deps.store, own, rel, null) : rel.startsWith("assets/") ? sendAsset(c, deps.store, null, rel) : noBundledWeb();
