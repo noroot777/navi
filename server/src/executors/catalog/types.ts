@@ -145,7 +145,11 @@ export interface CliModelsSpec {
 /** 只读回合（`RunOpts.confine`，write-confine.ts）怎么起。缺省 = 这家没接沙箱，带着 `confine` 来的一律拒跑。 */
 export interface CliConfineSpec {
   /** 替换 `baseArgs`。这一轮保证不了只读就抛，原因原样给用户。 */
-  args: (opts: Pick<RunOpts, "env" | "withoutNaviMcp"> & { confine: NonNullable<RunOpts["confine"]> }) => string[];
+  args: (opts: Pick<RunOpts, "withoutNaviMcp"> & {
+    confine: NonNullable<RunOpts["confine"]>;
+    /** 进程实际拿到的整份环境（含从宿主继承的），不是 `RunOpts.env` 那份增量。 */
+    env: Readonly<Record<string, string | undefined>>;
+  }) => string[];
   /** 从 profile / 单次额外参数里只留放宽不了沙箱的。 */
   extraArgs: (args: readonly string[]) => string[];
 }

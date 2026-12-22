@@ -38,7 +38,8 @@ type SpawnEnv = Readonly<Record<string, string | undefined>>;
 export interface AgyConfineOpts {
   confine: WriteConfinement;
   withoutNaviMcp?: boolean;
-  env?: SpawnEnv;
+  /** agy 进程实际拿到的整份环境：临时目录、缓存在哪由它定。 */
+  env: SpawnEnv;
   platform?: NodeJS.Platform;
 }
 
@@ -56,7 +57,7 @@ export function agyConfinedArgs(opts: AgyConfineOpts): string[] {
   // 沙箱自带哪些可写的地方是逐个系统的事，只在 macOS 上核过。
   if ((opts.platform ?? process.platform) !== "darwin") throw new Error("agy 的只读沙箱只在 macOS 上验证过，请换成 claude 或 codex");
   // 没有回合身份的 navi 调用落到服务端就是本机请求（压缩上下文那种一次性调用），不给。
-  const navi = !opts.withoutNaviMcp && !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId];
+  const navi = !opts.withoutNaviMcp && !!opts.env[NAVI_TURN_IDENTITY_ENV.taskId];
   const { writeRoot } = opts.confine;
   const geminiDir = navi ? agyChatDir(writeRoot) : join(agyStateDir(writeRoot), "sealed");
   const { settings, scope } = agyConfinedSettings(opts.confine, { env: opts.env, navi, geminiDir });
@@ -114,7 +115,7 @@ function besides(root: string, home: string): string[] {
 }
 
 export function agyConfinedSettings(
-  confine: WriteConfinement, { env = {}, navi, geminiDir }: { env?: SpawnEnv; navi: boolean; geminiDir: string },
+  confine: WriteConfinement, { env, navi, geminiDir }: { env: SpawnEnv; navi: boolean; geminiDir: string },
 ): { settings: Record<string, unknown>; scope: AgyScope } {
   const home = env.HOME || homedir();
   const { root, dirs, files, denied } = readScope(confine);
@@ -177,14 +178,24 @@ export function agyConfinedSettings(
   };
 }
 
-/** 家目录里 agy 会加载的，挪进 `.navi-set-aside`。 */
+/** 家目录里 agy 会加载的，挪进 `.navi-set-aside`。半路挪不动就把挪走的放回去。 */
 function setAsideStrays(root: string): void {
   // 名字不分大小写地比：macOS 上 `.AGENTS` 就是 `.agents`。
   const same = (names: readonly string[], name: string) => names.some((one) => one.toLowerCase() === name.toLowerCase());
-  for (const name of readdirSync(root)) {
-    if (!same(CONFIG_DIRS, name) && !(same(RULE_FILES, name) && !lstatSync(join(root, name)).isFile())) continue;
-    mkdirSync(join(root, SET_ASIDE), { recursive: true });
-    renameSync(join(root, name), join(root, SET_ASIDE, `${name}-${Date.now()}`));
+  const moved: [from: string, to: string][] = [];
+  try {
+    for (const name of readdirSync(root)) {
+      if (!same(CONFIG_DIRS, name) && !(same(RULE_FILES, name) && !lstatSync(join(root, name)).isFile())) continue;
+      mkdirSync(join(root, SET_ASIDE), { recursive: true });
+      const [from, to] = [join(root, name), join(root, SET_ASIDE, `${name}-${Date.now()}`)];
+      renameSync(from, to);
+      moved.push([from, to]);
+    }
+  } catch (error) {
+    for (const [from, to] of moved) {
+      try { renameSync(to, from); } catch { /* 放不回去的留在 .navi-set-aside 里 */ }
+    }
+    throw error;
   }
 }
 

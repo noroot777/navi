@@ -135,6 +135,19 @@ try {
   writeFileSync(join(home, ".navi", ".agy", "beside"), "占着位置，配置目录建不出来");
   assert.throws(() => agyConfinedArgs({ confine: blocked, env, platform }));
   assert.deepEqual(readdirSync(blocked.writeRoot), [".agents"], "自己的配置写不出来，家目录里的也不动");
+  if (process.platform !== "win32") {
+    rmSync(join(home, ".navi", ".agy", "beside"));
+    mkdirSync(join(blocked.writeRoot, "_agents"));
+    // 别的目录挪进来要改它里面的 `..`，没有写权限就挪不动：第一个挪成了、第二个失败。
+    chmodSync(join(blocked.writeRoot, "_agents"), 0o500);
+    try {
+      assert.throws(() => agyConfinedArgs({ confine: blocked, env, platform }), /EACCES|EPERM/);
+      assert.deepEqual(readdirSync(blocked.writeRoot).sort(), [".agents", ".navi-set-aside", "_agents"], "半路挪不动，挪走的放回原处");
+      assert.deepEqual(readdirSync(join(blocked.writeRoot, ".navi-set-aside")), []);
+    } finally {
+      chmodSync(join(blocked.writeRoot, "_agents"), 0o700);
+    }
+  }
   const args = agyConfinedArgs({ confine: box, env, platform });
   assert.deepEqual(readdirSync(root).sort(), [".navi-set-aside", "GEMINI.md"]);
   assert.equal(readdirSync(join(root, ".navi-set-aside")).length, 4, "挪走，不删");
@@ -193,7 +206,7 @@ try {
   const stream = join(stage, "stream.jsonl");
   writeFileSync(stub, `#!${process.execPath}
 import { readFileSync, writeFileSync } from "node:fs";
-writeFileSync(${JSON.stringify(said)}, JSON.stringify(process.argv.slice(2)));
+writeFileSync(${JSON.stringify(said)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
 process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
 `);
   chmodSync(stub, 0o755);
@@ -204,8 +217,10 @@ process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
     const events: AgentEvent[] = [];
     for await (const event of handle.events) events.push(event);
     await handle.cleanup?.();
+    const started = existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) as { argv: string[]; env: Record<string, string> } : null;
     return {
-      argv: existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) as string[] : null,
+      argv: started?.argv ?? null,
+      env: started?.env,
       text: events.flatMap((event) => event.kind === "text" ? [event.text] : []).join(""),
       error: events.flatMap((event) => event.kind === "error" ? [event.message] : []).join("\n"),
       note: events.flatMap((event) => event.kind === "system" ? [event.text] : []).join("\n"),
@@ -216,6 +231,21 @@ process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
     assert.ok(confined.argv?.includes("--sandbox"));
     assert.ok(!confined.argv?.includes("--dangerously-skip-permissions"), "固定参数和 profile 里的都不能带进来");
     assert.equal(confined.error, "");
+    // 只在宿主环境里、没写进 opts.env 的：agy 进程照样继承，规则也要按它算。
+    const moved = { TMPDIR: join(stage, "host-tmp"), XDG_CACHE_HOME: join(stage, "host-cache") };
+    const kept = Object.keys(moved).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, moved);
+    try {
+      const inherited = await run(antigravitySpec, box);
+      for (const [name, path] of Object.entries(moved)) {
+        assert.equal(inherited.env?.[name], path, `${name} 进程确实继承到了`);
+        assert.ok(permissionsOf(settingsIn(inherited.argv!)).deny.includes(`write_file(${path})`), `${name} 指着的地方要拒写`);
+        const within = await run(antigravitySpec, { ...box, protectedPaths: [join(path, "x")] });
+        assert.equal(within.argv, null, `看得见的项目在继承来的 ${name} 里就不起进程`);
+      }
+    } finally {
+      for (const [name, value] of kept) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
     const outside = await run(antigravitySpec, { ...box, protectedPaths: ["/tmp/x"] });
     assert.equal(outside.argv, null, "保证不了只读就不起进程");
     assert.match(outside.error, /没法只读/);
@@ -247,9 +277,11 @@ process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
         assert.equal(!!got.note, !stopped, `${why}（${how}）：只说一遍`);
       }
     }
-    const crashed = await run(antigravitySpec, undefined, [speak(said), { event: "result", result: { conversation_id: "c1", status: "ERROR", error: "额度用完", denied_actions: [{ action: "read_file" }] } }]);
-    assert.match(crashed.error, /额度用完/);
-    assert.equal(crashed.note, "", "已经报了失败，不再另补一句");
+    for (const steps of [[speak(said)], [speak(said), ...refusedRead], refusedRead]) {
+      const crashed = await run(antigravitySpec, undefined, [...steps, { event: "result", result: { conversation_id: "c1", status: "ERROR", error: "额度用完", denied_actions: [{ action: "read_file" }] } }]);
+      assert.match(crashed.error, /^[^\n]*额度用完$/, "已经报了失败，只说真正的原因");
+      assert.equal(crashed.note, "");
+    }
   }
 
   // ⑦ 恢复命令

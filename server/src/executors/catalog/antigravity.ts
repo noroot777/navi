@@ -207,7 +207,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     }
     if (lifecycle.stopRequested) return; // 手停(CANCELED/INTERRUPTED)不算故障
     if (r.status && r.status !== "SUCCESS") {
-      resultFailed = true; // 这条错误已经说清楚了,收尾时不再另补一句
+      resultFailed = true;
       push({ kind: "error", message: `${label} 回合以 ${r.status} 结束：${r.error ?? "(CLI 未给出原因)"}` });
     }
   };
@@ -262,7 +262,8 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
         ? ";stdout 里没有任何 stream-json 事件 —— --output-format stream-json 需要 Antigravity CLI ≥ 1.1.8," +
           "老版本会直接拒掉这个 flag(执行参数在 server/src/executors/catalog/antigravity.ts)"
         : "";
-    const refused = refusal.verdict(textChunks > 0);
+    // result 自己报了失败的,原因已经说过了,下面几句猜测都不再补。
+    const refused = resultFailed ? null : refusal.verdict(textChunks > 0);
     if (o.spawnError) push({ kind: "error", message: o.spawnError });
     else if (o.flushTimeout)
       push({ kind: "error", message: "进程已退出但输出流未正常收尾(疑有残留子进程占用管道),已强制结束本回合" });
@@ -277,12 +278,12 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
         kind: "error",
         message: `${label} 想做一件没放行的操作（${refused.what}），agy 拒掉之后直接结束了这一轮，${textChunks ? "上面的话没有说完" : "没有回答"}。会话还在，再发一句就能接着聊`,
       });
-    else if (!lifecycle.stopRequested && refused && !resultFailed)
+    else if (!lifecycle.stopRequested && refused)
       push({
         kind: "system", level: "notice", aside: true, at: new Date().toISOString(),
         text: `这一轮有操作没放行（${refused.what}），被拒掉了，上面的回答可能缺了那一块。想让它接着做，再发一句就行`,
       });
-    else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0)
+    else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0 && !resultFailed)
       push({
         kind: "error",
         message:
