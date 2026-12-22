@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Navi</title>
+    <script>
+      // Hub 发页面时盖的那一份：这个文档是哪一台的。
+      const machine = new URLSearchParams(location.search).get("machine");
+      if (machine) document.head.append(Object.assign(document.createElement("meta"), { name: "navi-hub-machine", content: machine }));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/scripts/fixtures/hub-machines.tsx"></script>
+  </body>
+</html>
