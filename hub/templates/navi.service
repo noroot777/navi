@@ -1,0 +1,43 @@
+# Navi Linux 服务器版的 systemd 单元模板。装法见 docs/hub.md 第 10 节:
+#   sudo useradd --system --home-dir /var/lib/navi --shell /usr/sbin/nologin navi
+#   sudo install -d -o navi -g navi -m 0700 /var/lib/navi
+#   sudo tar -xzf navi-<版本>-linux-x64.tar.gz -C /opt && sudo ln -sfn /opt/navi-<版本> /opt/navi
+#   sudo cp /opt/navi/templates/navi.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo -u navi NAVI_DATA_DIR=/var/lib/navi /opt/navi/bin/navi hub init --admin <名字> --public-url https://navi.example.com
+#   sudo systemctl enable --now navi
+#
+# 同一份单元两种多人用法都用:init 时选「在各自电脑上干活」就是 Hub,选「在这台服务器上干活」
+# 就是普通多人模式。后者要跑 agent、git 和终端,下面的收紧项要按 docs/hub.md 10.1 放宽。
+[Unit]
+Description=Navi
+Documentation=https://github.com/noroot777/navi/blob/main/docs/hub.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=navi
+Group=navi
+WorkingDirectory=/var/lib/navi
+Environment=NAVI_DATA_DIR=/var/lib/navi
+Environment=PORT=4317
+# 只听回环,公网一律经 nginx。
+Environment=NAVI_LISTEN_HOST=127.0.0.1
+Environment=NODE_ENV=production
+ExecStart=/opt/navi/bin/navi hub serve
+Restart=always
+RestartSec=2
+# 日志走 journald:journalctl -u navi -f
+StandardOutput=journal
+StandardError=journal
+# 收紧(按 Hub 用法):Navi 在这台机器上不跑 agent、不碰用户代码,只写自己的数据目录。
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/navi
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,104 @@
+# Hub 原型 Linux 验证 2026-12-21T09:16:01.992Z(本轮编号 8825f3)
+docker 服务端:linux/arm64 29.5.2
+镜像:v22.24.0 · nginx version: nginx/1.22.1 · Debian GNU/Linux 12 (bookworm) · aarch64
+
+## 产物仓库(单机,Linux 上):缓存、并发导入、来源合并
+  · 同名不同内容:切换后浏览器核对拿到新内容
+  ✓ 第一次就不发永久缓存  "no-cache"
+  ✓ 换成第二份后,浏览器带旧 ETag 核对拿到第二份内容  {"status":200,"body":"console.log(\"loaded: build-two\")"}
+  ✓ 内容没变时回 304  304
+  ✓ 同名有两种内容时不跨版本兜底  404
+  · 并发导入:已发布的完整产物不被别的导入删掉
+  ✓ 8 个并发导入全部成功  {"exitCodes":[0,0,0,0,0,0,0,0]}
+  ✓ 只有一个是真发布,其余认作已导入  ["{\"already\":false,\"signed\":true}","{\"already\":true,\"signed\":true}","{\"already\":true,\"signed\":true}","{\"already\":true,\"signed\":true}","{\"already\":true,\"signed\":true}","{\"already\":true,\"signed\":true}","{\"already\":true,\"signed\":true}","{\"already\":true,\"signed\":true}"]
+  ✓ 发布之后一直读得到,没有一次消失  {"seen":true,"lost":0,"reads":313921}
+  ✓ 残留目录原样留着,没被删
+  ✓ 发布的那份完整、带签名  "1d6c4b4df4182ff7375ba45040e6a097e54e4951eb0afb5450a01684c8dcd2da~1"
+  ✓ builds 下没有多余的残留临时文件
+  · 来源合并:同内容先当开发版、后验签,官方身份认得出来
+  ✓ 只有无签名导入时,不算官方 0.4.1
+  ✓ 再导入同内容的签名包:认作已有,但来源合并成官方  {"already":true,"signed":true}
+  ✓ 没配下载地址时,同版本号不同内容直接判 mismatch
+  ✓ 同版本号同内容就是对得上
+  ✓ 另一个进程重扫后也认得出官方身份
+  · 下载到的内容直接定输赢
+  ✓ 自编译却沿用官方版本号:下载一次后判 mismatch,不再反复下载  {"states":["pending","mismatch"],"downloads":1}
+
+Hub 容器里的监听:127.0.0.1:4317, 127.0.0.11:42813, 0.0.0.0:80, 0.0.0.0:8443, 0.0.0.0:443
+
+## 隧道:穿过 nginx 的普通请求、上传、SSE、头部处理
+  ✓ 未登录访问 /api 被挡  401
+  ✓ 经 nginx 443 → Hub → 隧道 → 本机  {"version":"0.3.11","transport":"upgrade"}
+  ✓ 443 上走的是 HTTP/1.1 Upgrade 通道  "upgrade"
+  ✓ 页面按本机版本发(0.3.11)  {"status":200,"title":"Navi 0.3.11","hdr":"0.3.11"}
+  ✓ 页面引用的脚本由 Hub 发,不永久缓存、带内容 ETag  {"asset":"/assets/index-0311.js","status":200,"cache":"no-cache"}
+  ✓ 内容没变时浏览器核对一次拿 304  304
+  ✓ 20MB 上传穿过隧道且逐字节一致  {"bytes":20971520,"ms":141}
+  ✓ SSE 长流逐条到达、没被缓冲  {"events":10,"maxDelayMs":3,"avgDelayMs":2}
+  ✓ 100 个并发慢请求在一条隧道上多路复用  {"ok":100,"ms":398}
+  ✓ 浏览器断开 SSE,本机那头的订阅随之释放  {"base":1,"open":9,"after":1}
+  ✓ 本机回的 HTML:只能下载 + sandbox + nosniff + 不带 Set-Cookie  {"cd":"attachment","csp":"sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'","setCookie":null}
+  ✓ 本机回的 SVG:只能下载  "attachment"
+  ✓ 本机自己已 sandbox 的页面(agent 产出的 HTML)原样内联  "sandbox allow-scripts"
+  ✓ 浏览器的 cookie / authorization / 伪造头不会转给本机  {"accept":"*/*","accept-language":"*","sec-fetch-mode":"cors","user-agent":"node","accept-encoding":"br, gzip, deflate","x-navi-hub-user":"2a6dfc2bc468"}
+  ✓ 另一个账号只到他自己的本机  "0.3.12-dev.7f3a"
+
+## 隧道:中间层只放行 WebSocket 时的退路
+  local-c 日志:{"t":"2026-12-21T09:16:09.388Z","ev":"dial-failed","transport":"upgrade","error":"HTTP 426 {\"error\":\"这里只接受隧道升级请求\"}"} {"t":"2026-12-21T09:16:09.388Z","ev":"fallback-to-ws"} {"t":"2026-12-21T09:16:09.394Z","ev":"connected","transport":"ws","version":"0.3.11"}
+  ✓ 中间层只放行 WebSocket 时自动退到 WebSocket  {"state":"connected","transport":"ws","since":"2026-12-21T09:16:09.394Z","lastError":null,"connects":1,"at":"2026-12-21T09:16:09.394Z"}
+  ✓ WebSocket 通道上 5MB 上传一致  5242880
+  ✓ WebSocket 通道上 SSE 逐条到达  {"maxDelayMs":3}
+
+## 版本对齐
+  ✓ 开发版:Hub 没有产物时给明确提示页  {"status":503,"title":"你的 Navi 是自己构建的版本"}
+  ✓ 导入被改过的官方包应被拒:拒绝 —— Error: 文件内容与 manifest 不符:index.html
+  ✓ 不加 --allow-unsigned 导入未签名的包应被拒:拒绝 —— Error: 这个包没有发布签名。自己构建的开发版要加 --allow-unsigned 显式导入
+  ✓ 导入开发版 --allow-unsigned:成功 —— {"imported":"0.3.12-dev.7f3a","webHash":"b87fe2a0f204743f7ed5417adc507ec8306d435d350397591a3024b1e6110d6e","signed":false,"already":false,"claims":1}
+  ✓ 开发版:管理员导入后按它发页面  200
+  alice 的本机升级到 0.3.12(发布地址上有):
+  ✓ 本机升到 0.3.12 后 Hub 自动下载并改发新版本页面  [{"status":503,"title":"正在准备 0.3.12 的页面","atMs":7},{"status":200,"title":"Navi 0.3.12","atMs":264}]
+  ✓ 还开着的旧页面要的旧 chunk 仍然发得出  {"oldAsset":"/assets/index-0311.js","status":200}
+  dave 自己构建了前端,却沿用官方版本号 0.3.12(Hub 已有官方 0.3.12):
+  ✓ 同版本号、内容不同:提示是自己构建的版本并给出导入命令  [{"status":503,"title":"你的 Navi 是自己构建的版本","importCmd":true}]
+  ✓ 指纹对不上时不再去发布地址反复下载  {"下载次数变化":0}
+  alice 的本机升级到 0.3.13(发布地址上没有,模拟连不上 GitHub):
+  ✓ 发布地址没有 0.3.13 时,提示页如实说下载失败并给出离线导入命令  [{"status":503,"title":"正在准备 0.3.13 的页面","failedMsg":false,"importCmd":false},{"status":503,"title":"这台 Hub 还没有 0.3.13 的页面","failedMsg":true,"importCmd":true}]
+  ✓ 管理员离线导入 0.3.13(scp 上来后;仓库里有上次中途失败的半成品):成功 —— {"imported":"0.3.13","webHash":"8ee7cd32dbeec5746ee29796a083048e7181f9d378b08236c38868a2c5c21e1c","signed":true,"already":false,"claims":1}
+  ✓ 页面是「Navi 0.3.13」  {"status":200,"title":"Navi 0.3.13"}
+  Hub 现有产物:0.3.13, 0.3.11, 0.3.12, 0.3.12-dev.7f3a(未签名)
+
+## 解绑:撤销要作用到已经连着的隧道
+  ✓ 管理员在服务器上解绑 bob 的本机:成功 —— unbound
+  ✓ 解绑后已连着的隧道当场失效(读不到本机)  {"status":503,"ms":4}
+  ✓ 解绑后也写不进本机  503
+  ✓ Hub 状态显示不在线  false
+  ✓ bob 的本机再拨号被拒(401)
+
+## 隧道:断线、重启、切网、睡眠(心跳 15s,超时 10s;探针每 200ms 问一次 = 有人在用)
+- nginx reload(改配置的日常操作)(持续 3.1s)
+    页面请求:一次也没失败
+    SSE:没断;Hub 判定离线:没有
+    local-a 重连次数变化:0(0 = 隧道没断)
+- nginx 重启(stop 再 start)(持续 2.1s)
+    页面请求:故障后 0.2s 开始失败(ECONNREFUSED),故障结束后 2.4s恢复
+    SSE:故障后 0.0s 断开,故障结束后 4.0s重新连上;Hub 判定离线:故障后 2.3s
+- Hub 进程重启(像 systemd Restart=always,1s 后拉起)
+    页面请求:故障后 0.2s 开始失败(HTTP 502),故障结束后 1.9s恢复
+    SSE:故障后 0.0s 断开,故障结束后 3.0s重新连上;Hub 判定离线:没有
+- 本机网络切换(断网 40s,回来时换了 IP)(持续 40.1s)
+    页面请求:故障后 1.7s 开始失败(TimeoutError),故障结束后 0.1s恢复
+    SSE:故障后 5.7s 断开,故障结束后 1.7s重新连上;Hub 判定离线:故障后 5.7s
+- 本机网络闪断 5s(IP 不变)(持续 5.1s)
+    页面请求:故障后 1.6s 开始失败(TimeoutError),故障结束后 0.9s恢复
+    SSE:故障后 5.1s 断开,故障结束后 2.0s重新连上;Hub 判定离线:故障后 5.6s
+- 本机睡眠 60s 再唤醒(冻结进程 + 期间断网,对端的 FIN 收不到)(持续 60.1s)
+    页面请求:故障后 1.5s 开始失败(TimeoutError),故障结束后 0.5s恢复
+    SSE:故障后 5.7s 断开,故障结束后 1.9s重新连上;Hub 判定离线:故障后 6.2s
+  local-a 睡眠唤醒相关日志:{"t":"2026-12-21T09:17:08.248Z","ev":"ping-timeout"} {"t":"2026-12-21T09:18:37.465Z","ev":"clock-jump","gapMs":60694}
+
+## 空闲长连接:local-c 在 Hub 重启之后一直只有心跳(约 114.9s),期间重连次数 = 0
+
+## 没人在用时 Hub 多久发现本机掉线(只靠心跳,没有请求触发探测)
+  ✓ 12.5s 后判定离线(上限 = 心跳间隔 15s + 超时 10s)
+
+结果:全部通过
