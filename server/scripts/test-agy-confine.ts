@@ -7,7 +7,9 @@
 //   ③ 家目录里 agy 会加载的东西（换着大小写写的、软链接的、别的目录名的）起跑前挪走；拒跑的话什么都不动；
 //   ④ 钩子：越界给原因，不越界不表态；软链接按指着的地方算；自己出错回「拒」；
 //   ⑤ 通用执行器：额外参数放宽不了；没接沙箱的执行器带着只读范围来就拒跑、不起进程；
-//   ⑥ 停在一次被拒的操作上时说清是哪件事，前面说过话也一样；拒掉之后还接着答了的不算。
+//   ⑥ 有操作被拒的一轮：主对话停在那一步就报中断，前面说过话也一样；分不清停没停的只说明有操作被拒，不当失败。同一个
+//      结果，正文走流还是只在 result 里，结论一样；
+//   ⑦ 会话详情里那条恢复命令带上 Bot 自己的会话目录。
 //
 // 跑法：npm -w server run test:agy-confine
 import "./isolated-data.js";
@@ -25,6 +27,7 @@ const { agyConfinedArgs, agyConfinedExtraArgs, agyConfinedSettings, agyStateDir 
 const { agyToolRefusal } = await import("../src/executors/agy-scope-gate.js");
 const { GenericCliExecutor } = await import("../src/executors/generic.js");
 const { antigravitySpec } = await import("../src/executors/catalog/antigravity.js");
+const { resumeCommandFor } = await import("../src/executors/resume.js");
 const { geminiSpec } = await import("../src/executors/catalog/gemini.js");
 
 // 不放系统临时目录：agy 的沙箱默认放开那儿，家目录在里面一律拒跑。`data/` 不入库。
@@ -126,6 +129,12 @@ try {
   const before = readdirSync(root).sort();
   assert.throws(() => agyConfinedArgs({ confine: { ...box, protectedPaths: ["/tmp/x"] }, env, platform }), /没法只读/);
   assert.deepEqual(readdirSync(root).sort(), before, "拒跑的那一次什么都没动");
+  const blocked = { ...box, writeRoot: join(home, ".navi", "beside") };
+  mkdirSync(join(blocked.writeRoot, ".agents"));
+  mkdirSync(join(home, ".navi", ".agy"), { recursive: true });
+  writeFileSync(join(home, ".navi", ".agy", "beside"), "占着位置，配置目录建不出来");
+  assert.throws(() => agyConfinedArgs({ confine: blocked, env, platform }));
+  assert.deepEqual(readdirSync(blocked.writeRoot), [".agents"], "自己的配置写不出来，家目录里的也不动");
   const args = agyConfinedArgs({ confine: box, env, platform });
   assert.deepEqual(readdirSync(root).sort(), [".navi-set-aside", "GEMINI.md"]);
   assert.equal(readdirSync(join(root, ".navi-set-aside")).length, 4, "挪走，不删");
@@ -173,7 +182,8 @@ try {
   const stub = join(stage, "agy-stub.mjs");
   type Step = Record<string, unknown>;
   const step = (update: Step) => ({ event: "step_update", step_update: { conversation_id: "c1", ...update } });
-  const speak = (text: string) => step({ step_type: "agent_response", state: "ACTIVE", text_delta: text });
+  const speak = (text: string, at = 1) => step({ step_type: "agent_response", step_index: at, state: "DONE", text_delta: text });
+  const mute = (at = 1) => step({ step_type: "agent_response", step_index: at, state: "DONE" });
   const refusedRead = [
     step({ step_type: "tool", step_index: 3, state: "ACTIVE", tool_name: "read_file", tool_info: { name: "read_file" } }),
     step({ step_type: "tool", step_index: 3, state: "ERROR", tool_name: "read_file", tool_info: { name: "read_file", error: { message: "denied" } } }),
@@ -198,6 +208,7 @@ process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
       argv: existsSync(said) ? JSON.parse(readFileSync(said, "utf8")) as string[] : null,
       text: events.flatMap((event) => event.kind === "text" ? [event.text] : []).join(""),
       error: events.flatMap((event) => event.kind === "error" ? [event.message] : []).join("\n"),
+      note: events.flatMap((event) => event.kind === "system" ? [event.text] : []).join("\n"),
     };
   };
   if (process.platform === "darwin") {
@@ -216,17 +227,35 @@ process.stdout.write(readFileSync(${JSON.stringify(stream)}, "utf8"));
     const silent = await run(antigravitySpec, undefined, [...refusedRead, end()]);
     assert.match(silent.error, /read_file.*没有回答/);
     assert.doesNotMatch(silent.error, /issue #76/, "不再误报成 stdout 丢了");
-    for (const [why, steps] of [
-      ["正文走流", [speak("我先看看"), ...refusedRead, end("我先看看")]],
-      ["正文只在 result 里", [...refusedRead, end("我先看看")]],
+    const helper = step({ step_type: "subagent", step_index: 2, state: "DONE", subagent_info: { subagents: [{ role: "x" }] } });
+    const failed = (at: number) => step({ step_type: "tool", step_index: at, state: "ERROR", tool_name: "read_file", tool_info: { name: "read_file", error: { message: "x" } } });
+    const said = "我先看看";
+    // 每一种都用两种送法各跑一遍：正文一块块来，或者步骤里没字、全文只在 result 里。
+    for (const [why, stopped, steps] of [
+      ["主对话停在被拒的那一步", true, (talk: typeof speak) => [talk(said, 1), ...refusedRead]],
+      ["一次叫了几个工具，被拒的不是最后一个", true, (talk: typeof speak) => [talk(said, 1), failed(2), step({ step_type: "tool", step_index: 3, state: "DONE", tool_name: "list_dir", tool_info: { name: "list_dir" } })]],
+      ["子智能体被拒，主对话答完了", false, (talk: typeof speak) => [mute(1), helper, talk(said, 3)]],
+      ["自己有一步失败过，之后接着答了", false, (talk: typeof speak) => [mute(1), failed(2), talk(said, 3)]],
+      ["别的对话里的失败步骤", false, (talk: typeof speak) => [talk(said, 1), { event: "step_update", step_update: { ...failed(9).step_update, conversation_id: "c2" } }]],
+      ["流里没有回答这一步，对不上先后", false, (talk: typeof speak) => talk === speak ? [helper, { event: "step_update", step_update: { conversation_id: "c1", step_type: "agent_response", text_delta: said } }] : [helper]],
     ] as const) {
-      const partial = await run(antigravitySpec, undefined, steps);
-      assert.equal(partial.text, "我先看看", `${why}：说过的留着`);
-      assert.match(partial.error, /read_file.*没有说完/, `${why}：不能当成答完了`);
+      for (const [how, talk] of [["正文走流", speak], ["正文只在 result 里", (_: string, at?: number) => mute(at)]] as const) {
+        const got = await run(antigravitySpec, undefined, [...steps(talk as typeof speak), end(said)]);
+        assert.equal(got.text, said, `${why}（${how}）：说过的留着`);
+        if (stopped) assert.match(got.error, /read_file.*没有说完/, `${why}（${how}）：不能当成答完了`);
+        else assert.deepEqual([got.error, /read_file.*被拒/.test(got.note)], ["", true], `${why}（${how}）：不当失败，但要说有操作被拒`);
+        assert.equal(!!got.note, !stopped, `${why}（${how}）：只说一遍`);
+      }
     }
-    const answered = [step({ step_type: "subagent", state: "ACTIVE", subagent_info: { subagents: [{ role: "x" }] } }), speak("那边读不到，结论是这样"), end("那边读不到，结论是这样")];
-    assert.equal((await run(antigravitySpec, undefined, answered)).error, "", "子智能体里被拒、主对话接着答完了的，不是中断");
+    const crashed = await run(antigravitySpec, undefined, [speak(said), { event: "result", result: { conversation_id: "c1", status: "ERROR", error: "额度用完", denied_actions: [{ action: "read_file" }] } }]);
+    assert.match(crashed.error, /额度用完/);
+    assert.equal(crashed.note, "", "已经报了失败，不再另补一句");
   }
+
+  // ⑦ 恢复命令
+  assert.ok(new GenericCliExecutor(antigravitySpec).resumeFields(root, "c1").resumeCommand.includes(`--conversation c1 --gemini_dir ${geminiDir}`));
+  assert.ok(resumeCommandFor("antigravity", root, "c1").includes(`--gemini_dir ${geminiDir}`), "读会话时重算的那条也一样");
+  assert.ok(!resumeCommandFor("antigravity", seen, "c1").includes("--gemini_dir"), "普通任务不变");
   const unsupported = await run(geminiSpec, box);
   assert.equal(unsupported.argv, null, "没接沙箱的执行器不能悄悄不设限地跑起来");
   assert.match(unsupported.error, /没有接只读沙箱/);

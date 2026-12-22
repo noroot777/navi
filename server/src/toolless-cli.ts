@@ -38,7 +38,7 @@ export interface SealedRun {
 /** 起跑层能保证「只能写自己的临时目录」的执行器。 */
 const CONFINABLE = new Set(["claude", "codex", "antigravity"]);
 
-/** agy 的一次性目录放这儿。进程死在半路会留下，隔天的顺手清掉。 */
+/** agy 的一次性目录放这儿。进程死在半路会留下，隔天的顺手清掉，清不掉的下次再清。 */
 const AGY_SCRATCH = join(BOTS_DIR, ".scratch");
 const DAY_MS = 86_400_000;
 
@@ -47,7 +47,7 @@ async function agyScratch(): Promise<string> {
   for (const name of await readdir(AGY_SCRATCH)) {
     const old = join(AGY_SCRATCH, name);
     const { mtimeMs } = await stat(old).catch(() => ({ mtimeMs: Infinity }));
-    if (Date.now() - mtimeMs > DAY_MS) await rm(old, { recursive: true, force: true });
+    if (Date.now() - mtimeMs > DAY_MS) await rm(old, { recursive: true, force: true }).catch(() => {});
   }
   return AGY_SCRATCH;
 }

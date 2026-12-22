@@ -58,9 +58,9 @@ export interface CliSessionSpec {
   resumeArgs?: (sessionId: string) => string[];
   /**
    * 给人复制粘贴的**交互式**恢复命令(不带 `cd` 前缀,resumeFor 会包)。
-   * 缺省 = 会话详情里不给恢复命令,只给一句诚实说明。
+   * 缺省 = 会话详情里不给恢复命令,只给一句诚实说明。`cwd` = 会话的工作目录。
    */
-  interactive?: (sessionId: string) => string;
+  interactive?: (sessionId: string, cwd?: string) => string;
 }
 
 /** 供应商(§5)注入方式。缺省 = 该 CLI 还没接 relay,挂了供应商也走官方账号。 */

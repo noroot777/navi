@@ -1,8 +1,9 @@
 import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
-import { agyConfinedArgs, agyConfinedExtraArgs } from "../agy-confine.js";
+import { existsSync } from "node:fs";
+import { agyChatDir, agyConfinedArgs, agyConfinedExtraArgs } from "../agy-confine.js";
 import { RunTraceRecorder } from "../diagnostics.js";
-import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
+import { forceFinishOnExit, shq, spawnErrorMessage } from "../spawn.js";
 import type { CliParser, CliSpec } from "./types.js";
 
 // ── agy 的 stream-json 事件 ────────────────────────────────────────────────
@@ -21,9 +22,9 @@ interface AgyToolInfo {
 interface AgyStep {
   conversation_id?: string;
   step_index?: number;
-  /** ACTIVE | DONE */
+  /** ACTIVE | DONE | ERROR */
   state?: string;
-  /** user_input | agent_response | tool | checkpoint */
+  /** user_input | agent_response | tool | subagent | checkpoint */
   step_type?: string;
   tool_name?: string;
   text_delta?: string;
@@ -38,8 +39,7 @@ interface AgyResult {
   status?: string;
   response?: string;
   error?: string;
-  /** 要问人、`-p` 下没人批而被拒的操作。主对话里的被拒,那一轮到此为止(status 仍是 SUCCESS,response 是拒之前说过的);
-   *  子智能体里的被拒,主对话照样接着答完(1.6.2 实测)。 */
+  /** 要问人、`-p` 下没人批而被拒的操作,主对话和子智能体的混在一起,不说是谁的(怎么分见 AgyRefusal)。 */
   denied_actions?: { action?: string; display_name?: string }[];
 }
 
@@ -107,6 +107,40 @@ const toolCallOf = (name: string, params: unknown): { name: string; params: unkn
   return { name: `mcp__${ServerName}__${ToolName}`, params: Arguments };
 };
 
+/**
+ * 一轮里有操作被拒之后,这一轮算什么。agy 照样报 SUCCESS、exit 0,`denied_actions` 只说「拒过」,而拒过的两种结果相反
+ * (1.6.2 实测):
+ *   · 主对话自己那一步被拒:整轮当场结束,response 只有拒之前说过的半句;
+ *   · 子智能体那边被拒:主对话可能接着答完,也可能停在「正在等它回报」。流里没有子智能体的步骤,分不出是哪种。
+ *
+ * 所以只认主对话的**步骤序号**:失败的那一步之后再没有回答这一步 = 停在那儿了。正文从哪条路来、分几块都不参与 ——
+ * 拿它推断,同一个结果换一种送法结论就变了。序号对不上(没有步骤、有正文却没见过回答这一步)就不下结论,
+ * 只说明有操作被拒。
+ */
+class AgyRefusal {
+  private denied: string[] = [];
+  private lastReply = -1;
+  private lastFailure = -1;
+
+  /** `main` = 主对话的 id；步骤序号每个对话各排各的。 */
+  step(su: AgyStep, main: string): void {
+    if (typeof su.step_index !== "number" || (su.conversation_id && su.conversation_id !== main)) return;
+    if (su.step_type === "agent_response") this.lastReply = Math.max(this.lastReply, su.step_index);
+    if (su.step_type === "tool" && su.state === "ERROR") this.lastFailure = Math.max(this.lastFailure, su.step_index);
+  }
+
+  result(r: AgyResult): void {
+    this.denied = [...new Set((r.denied_actions ?? []).map((one) => one.action ?? one.display_name ?? "").filter(Boolean))];
+  }
+
+  /** `answered` = 这一轮有没有正文。没拒过给 null。 */
+  verdict(answered: boolean): { stopped: boolean; what: string } | null {
+    if (!this.denied.length) return null;
+    const stopped = !answered || (this.lastReply >= 0 && this.lastFailure > this.lastReply);
+    return { stopped, what: this.denied.join("、") };
+  }
+}
+
 // 惰性 async generator:所有 child.on(...) 都在函数体里注册,第一次迭代才跑。
 // 预检失败时 spawnAgent 给的是「有人监听才报错」的假 child,抢跑的 'error' 会变成
 // 没有监听者的 uncaughtException,任务永远卡 running(见 server/CLAUDE.md)。
@@ -117,19 +151,19 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
   const push = (event: AgentEvent) => ctx.events.push(event);
 
   const trace = new RunTraceRecorder(ctx.trace);
-  let sessionSent = false;
+  let mainId = "";
   let jsonLines = 0; // 一行都没解析出来 = --output-format 多半没生效
   let textChunks = 0;
-  let denied: string[] = [];
-  let saidSinceTool = false; // 最后一次动手之后还说过话 = 没有停在那次动手上
+  const refusal = new AgyRefusal();
   const toolSeen = new Set<number>(); // step_index → 这次工具调用已经记过了
   const toolFailed = new Set<number>();
+  let resultFailed = false;
   let strayTail = ""; // 解析不了的行(升级提示之类),只在兜底报错时用得上
   let stderrTail = "";
 
   const sendSession = (id?: string) => {
-    if (sessionSent || !id) return;
-    sessionSent = true;
+    if (mainId || !id) return;
+    mainId = id;
     push({ kind: "session", cliSessionId: id });
   };
 
@@ -138,10 +172,9 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     sendSession(su.conversation_id);
     // step_type:"user_input" 是 CLI 把我们刚发过去的 prompt 回显一遍,写进时间线
     // 等于把任务正文抄一份进会话记录。其余类型一律照收(未知类型宁可多记)。
-    if (su.step_type === "tool" || su.step_type === "subagent" || su.tool_info || su.subagent_info) saidSinceTool = false;
+    refusal.step(su, mainId);
     if (su.text_delta && su.step_type !== "user_input") {
       textChunks += 1;
-      saidSinceTool = true;
       push({ kind: "text", text: su.text_delta });
     }
     const info = su.tool_info;
@@ -165,7 +198,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
 
   const onResult = (r: AgyResult) => {
     sendSession(r.conversation_id);
-    denied = [...new Set((r.denied_actions ?? []).map((one) => one.action ?? one.display_name ?? "").filter(Boolean))];
+    refusal.result(r);
     // text_delta 没来过(版本差异 / 只在 result 里给全文)时把整段正文补上,
     // 否则用户会看到一个「跑完了但什么都没说」的空回合。
     if (textChunks === 0 && r.response) {
@@ -173,8 +206,10 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
       push({ kind: "text", text: r.response });
     }
     if (lifecycle.stopRequested) return; // 手停(CANCELED/INTERRUPTED)不算故障
-    if (r.status && r.status !== "SUCCESS")
+    if (r.status && r.status !== "SUCCESS") {
+      resultFailed = true; // 这条错误已经说清楚了,收尾时不再另补一句
       push({ kind: "error", message: `${label} 回合以 ${r.status} 结束：${r.error ?? "(CLI 未给出原因)"}` });
+    }
   };
 
   const rl = createInterface({ input: child.stdout! });
@@ -227,6 +262,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
         ? ";stdout 里没有任何 stream-json 事件 —— --output-format stream-json 需要 Antigravity CLI ≥ 1.1.8," +
           "老版本会直接拒掉这个 flag(执行参数在 server/src/executors/catalog/antigravity.ts)"
         : "";
+    const refused = refusal.verdict(textChunks > 0);
     if (o.spawnError) push({ kind: "error", message: o.spawnError });
     else if (o.flushTimeout)
       push({ kind: "error", message: "进程已退出但输出流未正常收尾(疑有残留子进程占用管道),已强制结束本回合" });
@@ -236,10 +272,15 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
         message:
           `${label} 以 exit ${o.exitStatus} 结束${tail ? `：${tail.slice(0, 2000)}` : ",且 stderr 为空"}${flagHint}`,
       });
-    else if (!lifecycle.stopRequested && o.exitStatus === 0 && denied.length && !saidSinceTool)
+    else if (!lifecycle.stopRequested && refused?.stopped)
       push({
         kind: "error",
-        message: `${label} 想做一件没放行的操作（${denied.join("、")}），agy 拒掉之后直接结束了这一轮，${textChunks ? "上面的话没有说完" : "没有回答"}。会话还在，再发一句就能接着聊`,
+        message: `${label} 想做一件没放行的操作（${refused.what}），agy 拒掉之后直接结束了这一轮，${textChunks ? "上面的话没有说完" : "没有回答"}。会话还在，再发一句就能接着聊`,
+      });
+    else if (!lifecycle.stopRequested && refused && !resultFailed)
+      push({
+        kind: "system", level: "notice", aside: true, at: new Date().toISOString(),
+        text: `这一轮有操作没放行（${refused.what}），被拒掉了，上面的回答可能缺了那一块。想让它接着做，再发一句就行`,
       });
     else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0)
       push({
@@ -345,7 +386,11 @@ export const antigravitySpec: CliSpec = {
       // (c) 档:conversation_id 由 agy 自己产生,靠上面 parser 从 init/step_update
       // 带回来。展示用的交互式命令按主 bin 名写;装的是 `agy` 的把命令名换掉即可。
       resumeArgs: (id) => ["--conversation", id],
-      interactive: (id) => `antigravity --conversation ${id}`,
+      // Bot 的会话在它自己那份目录里(agy-confine.ts),不带上就找不到。
+      interactive: (id, cwd) => {
+        const own = cwd ? agyChatDir(cwd) : "";
+        return `antigravity --conversation ${id}${own && existsSync(own) ? ` --gemini_dir ${shq(own)}` : ""}`;
+      },
     },
     parser: agyStreamJsonParser,
   },

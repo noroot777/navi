@@ -48,17 +48,20 @@ export interface AgyConfineOpts {
  */
 export const agyStateDir = (root: string): string => join(dirname(root), ".agy", basename(root));
 
-/** 替换 agy 的固定参数。这一轮保证不了只读就抛，原因原样给用户；抛之前什么都没动过。 */
+/** 对话那一份；一次性调用的是 `sealed`。两种各用一份：压缩上下文跟对话共用家目录，同一份配置会被后起的那个改掉。 */
+export const agyChatDir = (root: string): string => join(agyStateDir(root), "chat");
+
+/** 替换 agy 的固定参数。这一轮保证不了只读就抛，原因原样给用户；抛的时候家目录里的东西都没动过。 */
 export function agyConfinedArgs(opts: AgyConfineOpts): string[] {
   // 沙箱自带哪些可写的地方是逐个系统的事，只在 macOS 上核过。
   if ((opts.platform ?? process.platform) !== "darwin") throw new Error("agy 的只读沙箱只在 macOS 上验证过，请换成 claude 或 codex");
   // 没有回合身份的 navi 调用落到服务端就是本机请求（压缩上下文那种一次性调用），不给。
   const navi = !opts.withoutNaviMcp && !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId];
-  // 两种各用一份：压缩上下文跟对话共用家目录，同一份配置会被后起的那个改掉。
-  const geminiDir = join(agyStateDir(opts.confine.writeRoot), navi ? "chat" : "sealed");
+  const { writeRoot } = opts.confine;
+  const geminiDir = navi ? agyChatDir(writeRoot) : join(agyStateDir(writeRoot), "sealed");
   const { settings, scope } = agyConfinedSettings(opts.confine, { env: opts.env, navi, geminiDir });
-  setAsideStrays(scope.root);
   writeOwnConfig(geminiDir, scope, navi ? { [NAVI_MCP_SERVER_NAME]: naviMcpServer(opts.env) } : {});
+  setAsideStrays(scope.root);
   return [
     "--output-format", "stream-json", "--sandbox",
     // 不接共享的常驻服务：那个进程带的是它自己起来时的环境，回合身份到不了 navi MCP。

@@ -127,7 +127,7 @@ export class GenericCliExecutor implements AgentExecutor {
   }
 
   resumeCommand(cwd: string, sessionId: string): string {
-    const inner = interactiveResumeInner(this.spec, sessionId);
+    const inner = interactiveResumeInner(this.spec, sessionId, cwd);
     // 诚实优先:拼不出可信的恢复命令时给一句说明,而不是一条跑不通(或跑到别家
     // CLI 上、或引用一个不存在的会话)的命令 —— 那种命令会被用户当真复制去执行。
     if (!inner) return unknownResumeNote(this.spec, sessionId);
@@ -213,9 +213,9 @@ export function hasTrustedSessionId(spec: CliSpec): boolean {
 }
 
 /** 可信才给交互式恢复命令(不带 cd 前缀);否则 null,由调用方换成诚实说明。 */
-export function interactiveResumeInner(spec: CliSpec, sessionId: string): string | null {
+export function interactiveResumeInner(spec: CliSpec, sessionId: string, cwd?: string): string | null {
   if (!sessionId || !hasTrustedSessionId(spec)) return null;
-  return spec.exec.session?.interactive?.(sessionId) ?? null;
+  return spec.exec.session?.interactive?.(sessionId, cwd) ?? null;
 }
 
 export function unknownResumeNote(spec: CliSpec | { name: string }, sessionId: string): string {
