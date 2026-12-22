@@ -19,7 +19,7 @@ export async function bootWork(): Promise<AssembledServer> {
       import("./schedules.js"),
       import("./work-api.js").then(({ workApi }) => workApi()),
     ]);
-  const [{ resourceGate }, { botWriteGate, botActionEffects }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }, { requestReceipts }, previewProxy, { mountReviewVideos }, { mountMobilePages }, { guardMonitorHook }] =
+  const [{ resourceGate }, { botWriteGate, botActionEffects }, { personalWriteGate }, { withHandoffActor }, { actorOf, ownerIdOf }, { requestReceipts }, previewProxy, { attachPreviewUpgrades }, { mountReviewVideos }, { mountMobilePages }, { guardMonitorHook }] =
     await Promise.all([
       import("./auth/resource-gate.js"),
       import("./bot/gate.js"),
@@ -28,6 +28,7 @@ export async function bootWork(): Promise<AssembledServer> {
       import("./auth/context.js"),
       import("./request-receipts.js"),
       import("./preview-proxy.js"),
+      import("./preview-proxy-upgrade.js"),
       import("./review-videos.js"),
       import("./spa-serving.js"),
       import("./monitor-hook-failsafe.js"),
@@ -330,7 +331,7 @@ export async function bootWork(): Promise<AssembledServer> {
       mountMobilePages(app);
     },
     spa: mountSpa,
-    upgrades: previewProxy.attachPreviewUpgrades,
+    upgrades: attachPreviewUpgrades,
     async afterListen({ port, fetch, fail }) {
       const { startRuntimeGateway } = await import("./runtime-channel-gateway.js");
       try { await startRuntimeGateway(port); }

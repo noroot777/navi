@@ -26,7 +26,7 @@ const HUB_COMMANDS = new Map<string, HubCommand>([
   ["import-web", { summary: "<包> [--allow-unsigned]  导入一份前端产物（自己构建的要加 --allow-unsigned）", run: lazyWeb("importWeb") }],
   ["fetch-web", { summary: "<x.y.z> [--from <地址>]  预先从发布地址拉取官方前端", run: lazyWeb("fetchWeb") }],
   ["list-web", { summary: "列出产物仓库里的前端和来源", run: lazyWeb("listWeb") }],
-  ["set", { summary: "web-download-base <地址|default>  官方前端改从镜像下载", run: lazyWeb("set") }],
+  ["set", { summary: "web-download-base <地址|default>  官方前端改从镜像下载；preview-url <https://preview.域名|off>  预览用的域名", run: lazyWeb("set") }],
 ]);
 
 export const hubCommandNames = (): string[] => [...HUB_COMMANDS.keys()];

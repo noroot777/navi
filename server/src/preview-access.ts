@@ -5,7 +5,9 @@ import type { Hono } from "hono";
 import type { Actor } from "./auth/context.js";
 import { credentialAlive, onCredentialRevoked, ownerHolderOf } from "./auth/remote-access.js";
 import { boundListeningPort, currentListeningPort } from "./listening-port.js";
+import { hubPrincipalOf } from "./hub-local/principal.js";
 import { REPO_DIR } from "./paths.js";
+import { mintPreviewToken, PREVIEW_GRANT_LIFE_MS, previewMachineOf } from "./preview-token.js";
 import { alive, readAnyPreview } from "./preview-store.js";
 import { previewBase } from "./preview-public.js";
 import { rewritePreviewUrl } from "./preview-proxy-rewrite.js";
@@ -75,19 +77,27 @@ import { LEGACY_SESSION_COOKIE } from "@navi/shared/legacy-names";
  * 光作废还不够 —— 升级完的 WebSocket、流式应答是建连接那一刻核过就一直通着的。所以借着一张
  * grant 活着的连接都登记在它名下（`holdPreviewChannel`），grant 一没当场掐断；没有事件可等的
  * 那些失效（过期、预览换了一代、多人模式下会话没了）由定时那一遍核出来，同样掐。
+ *
+ * ## 经 Hub 打开的（docs/hub.md 第 13 节）
+ *
+ * `hub` 非空 = 这张是经 Hub 隧道来的请求签发的，它名下的 token（nav、content、分叉出去的）都带着这台机器的标识，
+ * 只在经隧道来的请求上有效（preview-proxy.ts `targetOf`）。它背后的凭证是「本机绑着那台 Hub」：每次用之前核绑定还是
+ * 签发时那一条、开关还开着；连接器收回隧道时（解绑、换绑、关开关、转多人、被 Hub 拒、停用过账号）`revokeHubPreviews`
+ * 连根作废。普通掉线不作废：隧道连回来接着用。它没有本机会话，所以 `ownApi` 那一档不成立。
  */
-interface PreviewGrant {
+export interface PreviewGrant {
   taskId: string; gen: string; actor: Actor; expires: number; session?: string; turn?: string; keyHash?: string | null;
   /** 自用模式下签发这张凭证的那件机主凭证（见上面「活不过」一节）；不是凭机主身份开的没有。 */
   holder: string | null;
   /** 借着这张凭证活着的连接，各一个掐断它的函数。 */
   live: Set<() => void>;
   jar: PreviewCookieJar; client: string | null; nav: string; content: string | null; forks: string[];
+  /** 经 Hub 打开的：签发时那条绑定的号，和这台机器写进 token 的标识。直接打开的是 null。见上面「经 Hub 打开的」。 */
+  hub: { bindingId: string | null; machine: string } | null;
   /** 见上面「`/api` 单独走一跳」。null = 这一档不成立，`/api` 跟别的路径一样走被预览的服务。 */
   ownApi: { port: number; jar: PreviewCookieJar } | null;
 }
 const grants = new Map<string, PreviewGrant>();
-const GRANT_LIFE = 8 * 60 * 60_000;
 const GRANT_LIMIT = 1000;
 /** 一张凭证同时留着的分叉上限，多了就回收最早的（见上面的说明）。 */
 export const FORK_LIMIT = 16;
@@ -108,6 +118,11 @@ function dropGrant(token: string): void {
 onCredentialRevoked((holder) => {
   for (const [token, grant] of [...grants]) if (grant.holder === holder) dropGrant(token);
 });
+
+/** 经 Hub 签发的全部作废，借它们活着的连接当场掐断（hub-local/connector.ts 收回隧道时调）。 */
+export function revokeHubPreviews(): void {
+  for (const [token, grant] of [...grants]) if (grant.hub) dropGrant(token);
+}
 
 const CHANNEL_SWEEP_MS = 10_000;
 let channelSweep: ReturnType<typeof setInterval> | null = null;
@@ -149,7 +164,7 @@ export function grantFor(token: string): PreviewGrant | null {
  */
 export function claimGrant(grant: PreviewGrant): string {
   grant.client = randomBytes(16).toString("hex");
-  grant.content = randomBytes(24).toString("hex");
+  grant.content = mintPreviewToken(grant.hub?.machine ?? null);
   grants.set(grant.content, grant);
   return grant.client;
 }
@@ -159,7 +174,7 @@ export function forkGrant(token: string): string | null {
   const grant = grantFor(token);
   if (!grant) return null;
   if (grants.size >= GRANT_LIMIT) dropGrant(grants.keys().next().value!);
-  const next = randomBytes(24).toString("hex");
+  const next = mintPreviewToken(grant.hub?.machine ?? null);
   grants.set(next, { ...grant, jar: new Map(), client: null, nav: next, content: null, forks: [], ownApi: null, live: new Set() });
   grant.forks.push(next);
   while (grant.forks.length > FORK_LIMIT) dropGrant(grant.forks.shift()!);
@@ -194,6 +209,11 @@ export async function canUsePreview(grant: PreviewGrant): Promise<boolean> {
   const { projectOfTask, canSeeProject } = await import("./auth/visibility.js");
   const project = await projectOfTask(grant.taskId);
   if (!project) return false;
+  if (grant.hub) {
+    const { hubBinding } = await import("./hub-local/state.js");
+    const binding = await hubBinding();
+    return !!binding?.enabled && binding.bindingId === grant.hub.bindingId && !(await isMultiUser());
+  }
   // 自用模式：凭机主身份开的，要签发它的那件凭证还在（文件顶部「活不过」一节）。
   if (!(await isMultiUser())) return grant.actor.kind !== "single" || (!!grant.holder && credentialAlive(grant.holder));
   if (grant.actor.kind === "agent") {
@@ -236,12 +256,16 @@ export function mountPreviewOpenRoutes(api: Hono): void {
     const actor = actorOf(c);
     const { getUser } = await import("./auth/store.js");
     const { SESSION_COOKIE, sessionCookieOf } = await import("./auth/middleware.js");
+    const { hubBinding } = await import("./hub-local/state.js");
+    const { localIdentity } = await import("./handoff-identity.js");
+    const viaHub = !!hubPrincipalOf(c.req.raw);
     const grant: PreviewGrant = {
-      taskId, gen: record.gen, actor, expires: Date.now() + GRANT_LIFE,
+      taskId, gen: record.gen, actor, expires: Date.now() + PREVIEW_GRANT_LIFE_MS,
       session: sessionCookieOf(c), turn: requestHeader(c, NAVI_HEADERS.turnToken),
       keyHash: actor.kind === "user" && c.req.header("authorization") ? (await getUser(actor.userId!))?.keyHash : undefined,
       holder: ownerHolderOf(c), live: new Set(),
       jar: new Map(), client: null, nav: "", content: null, forks: [], ownApi: null,
+      hub: viaHub ? { bindingId: (await hubBinding())?.bindingId ?? null, machine: previewMachineOf(localIdentity().fingerprint) } : null,
     };
     if (!(await canUsePreview(grant))) return c.text("预览不存在或无权访问", 404);
     // 被预览的服务自己说了「我的 `/api` 打到这台 navi 上」、说的就是我们此刻绑着的端口、
@@ -249,7 +273,7 @@ export function mountPreviewOpenRoutes(api: Hono): void {
     // 放在**那条路自己的罐子**里。为什么不能放进通用罐子（分支启动的 dev server 会原样收到
     // 它）、为什么不能拿启动方式当证据，见文件顶部。
     const bound = boundListeningPort();
-    if (grant.session && bound !== null && record.hostApi === bound && await previewsOwnRepo(taskId)) {
+    if (!grant.hub && grant.session && bound !== null && record.hostApi === bound && await previewsOwnRepo(taskId)) {
       const jar: PreviewCookieJar = new Map();
       rememberCookie(jar, `${SESSION_COOKIE}=${grant.session}; Path=/`, "/");
       // 被预览的可能是改名之前那一版代码（任务分支还没合进来），它只认旧名的 cookie。
@@ -258,7 +282,7 @@ export function mountPreviewOpenRoutes(api: Hono): void {
     }
     for (const [token, value] of grants) if (value.expires <= Date.now() || readAnyPreview(value.taskId)?.gen !== value.gen) dropGrant(token);
     if (grants.size >= GRANT_LIMIT) dropGrant(grants.keys().next().value!);
-    const token = randomBytes(24).toString("hex");
+    const token = mintPreviewToken(grant.hub?.machine ?? null);
     grant.nav = token;
     grants.set(token, grant);
     c.header("cache-control", "no-store");

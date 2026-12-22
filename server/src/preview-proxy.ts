@@ -1,4 +1,4 @@
-import { request as httpRequest, Agent, type IncomingHttpHeaders, type Server } from "node:http";
+import { request as httpRequest, Agent, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest, Agent as HttpsAgent } from "node:https";
 import { connect } from "node:net";
 import { Readable } from "node:stream";
@@ -8,14 +8,17 @@ import { getCookie } from "hono/cookie";
 import { alive, readAnyPreview } from "./preview-store.js";
 import { previewBase } from "./preview-public.js";
 import { rewritePreviewText, rewritePreviewUrl } from "./preview-proxy-rewrite.js";
-import { connectionOf, forwardedFor, originOfIncoming, requestOrigin } from "./auth/remote-access.js";
+import { connectionOf, forwardedFor, requestOrigin } from "./auth/remote-access.js";
+import { hubPrincipalOf, sessionStillLive, type HubPrincipal } from "./hub-local/principal.js";
 import { grantFor, canUsePreview, claimGrant, forkGrant, holdPreviewChannel } from "./preview-access.js";
-import { addressedElsewhere, INSTANCE_HEADER } from "./instance-binding.js";
-import { isNaviHeaderName, readHeader } from "@navi/shared/http-headers";
+import { forwardsAppAuth } from "./preview-app-auth.js";
+import { hubPreviewOriginOf, parsePreviewPath, previewClaimCookie } from "./preview-token.js";
+import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
+import { isNaviHeaderName } from "@navi/shared/http-headers";
 import { attributeName, cookieAttribute, cookieHeaderFor, defaultPath, rememberCookie, type PreviewCookieJar } from "./preview-cookies.js";
 
-const httpAgent = new Agent({ keepAlive: true });
-const httpsAgent = new HttpsAgent({ keepAlive: true, rejectUnauthorized: false });
+export const httpAgent = new Agent({ keepAlive: true });
+export const httpsAgent = new HttpsAgent({ keepAlive: true, rejectUnauthorized: false });
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"]);
 const LIMIT = 10 * 1024 * 1024;
 const HOSTS = ["127.0.0.1", "::1"];
@@ -28,21 +31,24 @@ const HOSTS = ["127.0.0.1", "::1"];
  * 时，`/api` 本来就是打回本机 navi 的（vite 只是中间转一手），而那条会话绝不能从分支启动的
  * dev server 身上过。判据在 open 那一刻定死（见 preview-access.ts 顶部），这里只按上游路径
  * 分流。
+ *
+ * `hub`：这个请求是经 Hub 隧道来的（hub-local/principal.ts），没有就是直接打到本机的。经 Hub 签发的凭证只在前一种上
+ * 有效，别的只在后一种上有效（docs/hub.md 13.2）：收回隧道就收回了前者全部的用法。
  */
-function targetOf(requestPath: string) {
-  const match = /^\/preview\/([A-Za-z0-9_-]{1,80})\/([a-f0-9]{48})\/([A-Za-z0-9_-]{1,64})(\/.*)?$/.exec(requestPath);
-  if (!match) return null;
-  const grant = grantFor(match[2]);
-  const stored = readAnyPreview(match[1]);
-  if (!grant || grant.taskId !== match[1] || !stored?.proxyToken || stored.gen !== grant.gen) return null;
-  const record = { ...stored, proxyToken: match[2] };
-  const service = record.services?.find((s) => s.id === match[3]);
+export function targetOf(requestPath: string, hub: HubPrincipal | undefined) {
+  const asked = parsePreviewPath(requestPath);
+  if (!asked || (asked.machine !== null) !== !!hub || (hub && !sessionStillLive(hub))) return null;
+  const grant = grantFor(asked.token);
+  const stored = readAnyPreview(asked.taskId);
+  if (!grant || !grant.hub !== !hub || grant.taskId !== asked.taskId || !stored?.proxyToken || stored.gen !== grant.gen) return null;
+  const record = { ...stored, proxyToken: asked.token };
+  const service = record.services?.find((s) => s.id === asked.serviceId);
   if (!service?.url || !service.port || service.status !== "ready" || !alive(service.pid)) return null;
   let target: URL;
   try { target = new URL(service.url); } catch { return null; }
   if (target.protocol !== "http:" && target.protocol !== "https:") return null;
   const startupBase = previewBase(stored, service.id);
-  const suffix = match[4] ?? "/";
+  const suffix = asked.rest ?? "/";
   const path = target.pathname.startsWith(startupBase) ? startupBase + suffix.slice(1) : suffix;
   const ownApi = grant.ownApi && (suffix === "/api" || suffix.startsWith("/api/")) ? grant.ownApi : null;
   return {
@@ -51,44 +57,10 @@ function targetOf(requestPath: string) {
     port: ownApi?.port ?? service.port,
     path: ownApi ? suffix : path,
     suffix,
-    lane: match[2] === grant.nav ? ("nav" as const) : ("content" as const),
+    lane: asked.token === grant.nav ? ("nav" as const) : ("content" as const),
     base: previewBase(record, service.id),
     navBase: previewBase({ ...record, proxyToken: grant.nav }, service.id),
   };
-}
-
-/**
- * 浏览器**自己**会给请求盖上的那几种 `Authorization`：401 质询之后的 Basic/Digest，
- * 企业环境里的 Negotiate/NTLM，以及 `http://user:pass@host/` 这种 URL 带出来的。navi 挂在
- * 一道 Basic 认证的反代后面是常见部署，那串密码是**用户对 navi 这个入口**的凭证，转给被
- * 预览的应用等于把它交出去。代价是被预览的应用自己要用 Basic/Digest 时也走不通（设置页
- * 里如实写着，要用就直连）—— 这个方向上宁可错杀。
- */
-const BROWSER_ATTACHED_AUTH = /^(?:basic|digest|negotiate|ntlm)\b/i;
-
-/**
- * 应用自己的鉴权头能不能转发，判据是**这个请求是不是预览页自己发出来的**，光看 scheme
- * 不行。第 2 轮审查 P1 实测过一条真实的泄漏路径：拿 `Authorization: Bearer <navi 用户 key>`
- * 打 `/api/tasks/:id/preview/open/:svc`（`bearerActor` 本来就支持这种调用形态，
- * `preview-access.ts` 还专门为它记了 keyHash），302 是**同源**跳转，浏览器会把这个头原样
- * 带到 `/preview/…` 上 —— 只看 scheme 就等于把用户的长期 key 交给被预览的应用，它记一行
- * 访问日志就拿到了这个人的整个 navi 账号。
- *
- * 预览页在 opaque origin 里，它运行期发出的每个带鉴权头的请求都盖着 `Origin: null` +
- * `Sec-Fetch-Site: cross-site`（带 `Authorization` 的请求必然是 cors 模式，Origin 一定在）。
- * 上面那条泄漏链是 **navi 自己的页面**发的，盖的是 navi 的 Origin 和 `same-origin`；顶层导航
- * 两个头都没有；curl / 手机端更是一个都没有。这两个头是**浏览器**盖的、页面伪造不了，
- * 所以「两个都对上」才算「这是预览页运行期自己产生的凭证」。
- *
- * **`Sec-Fetch-Site` 缺席时只认 `Origin`。** 它只发给可信来源，明文 http + 局域网 IP 一个
- * 都收不到（同 `forwardedHeaders` 那段），要求它必须等于 `cross-site` 就等于在用户最常见的
- * 部署里**永远不转发** —— 用 `Authorization` 而不是 cookie 的被预览应用，在预览里一律登不上。
- * 放开这一档不动摇上面那条保证，因为拦住泄漏的一直是 `Origin: null` 那一半：navi 自己的页面
- * 盖的是 navi 的 Origin，顶层导航（302 把 key 带过来的那条路）压根没有 Origin，两种都不是
- * `null`。`null` 只有 opaque origin 的文档产生得出来，而那正是「预览页自己发的」。
- */
-function sandboxOriginated(origin: string | undefined, site: string | undefined): boolean {
-  return origin === "null" && (!site || site.toLowerCase() === "cross-site");
 }
 
 /**
@@ -120,7 +92,7 @@ function sandboxOriginated(origin: string | undefined, site: string | undefined)
  * 的来源塞给下游，比两个都不发还糟。「本来没有的头不许凭空造」这条原则仍然管着**别的**头，
  * 这两个是例外，因为它们描述的是「谁发的」，而这件事在这一层已经由 token + grant 判定过了。
  *
- * **改写之前先把原样的 `Origin`/`Sec-Fetch-Site` 留给 `sandboxOriginated` 用**：鉴权头转不
+ * **改写之前先把原样的 `Origin`/`Sec-Fetch-Site` 留给 `forwardsAppAuth` 用**：鉴权头转不
  * 转发全靠这两个头认来源，归一化之后就再也分不出「预览页自己发的」和「navi 页面发的」了。
  *
  * **`client` 非空 = 这个请求不是本机直连进来的，如实盖上 `X-Forwarded-For`（值是我们自己看到的
@@ -130,7 +102,7 @@ function sandboxOriginated(origin: string | undefined, site: string | undefined)
  * 自己的凭证拿到的还多。盖上之后那一跳只认它自己带得出的凭证（`/api` 直连那条路的罐子里是它
  * 的设备凭证，设备被请出去就跟着失效）。本机直连的不盖：机主在自己机器上开预览，照旧。
  */
-function forwardedHeaders(input: Headers | IncomingHttpHeaders, jar: PreviewCookieJar, upstreamPath: string, client: string | null): Record<string, string> {
+export function forwardedHeaders(input: Headers | IncomingHttpHeaders, jar: PreviewCookieJar, upstreamPath: string, client: string | null): Record<string, string> {
   const entries = input instanceof Headers ? [...input.entries()] : Object.entries(input).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v ?? ""]);
   const result: Record<string, string> = {};
   const pick = (name: string) => entries.find(([k]) => k.toLowerCase() === name)?.[1].trim();
@@ -142,7 +114,7 @@ function forwardedHeaders(input: Headers | IncomingHttpHeaders, jar: PreviewCook
   }
   const site = pick("sec-fetch-site");
   const auth = pick("authorization");
-  if (auth && sandboxOriginated(pick("origin"), site) && !BROWSER_ATTACHED_AUTH.test(auth)) result.authorization = auth;
+  if (auth && forwardsAppAuth(auth, pick("origin"), site)) result.authorization = auth;
   result["sec-fetch-site"] = site?.toLowerCase() === "none" ? "none" : "same-origin";
   // 往上游发什么 cookie，**只认罐子**，浏览器带回来的一概不作数。两条理由：
   // ① 在沙箱 opaque origin 下它本来就是空的（见 preview-cookies.ts 开头）；
@@ -180,9 +152,6 @@ function scopedCookie(value: string, base: string, token: string, upstreamPath: 
 /** 预览前缀里「一张凭证」那一层：`/preview/<task>/<token>/`。 */
 const previewGroup = (base: string) => base.split("/").slice(0, 4).join("/") + "/";
 
-/** 认领暗号种在浏览器里的名字。`ashpv_client_` 撞不上改写应用 cookie 的 `ashpv_<48 位十六进制>_`。 */
-const clientCookieName = (token: string) => `ashpv_client_${token}`;
-
 /**
  * 这个请求是不是「浏览器在开一个页面」。只有这种请求才会把我们种的 Lax cookie 带回来：
  * 沙箱文档发出的子资源（脚本、样式、图片、XHR、iframe…）一律按跨站处理，一个 cookie 都不
@@ -203,7 +172,7 @@ function looksLikeNavigation(method: string, header: (name: string) => string | 
   return !header("origin") && (header("accept") ?? "").includes("text/html");
 }
 
-async function loopback(port: number): Promise<string> {
+export async function loopback(port: number): Promise<string> {
   for (const host of HOSTS) {
     const ok = await new Promise<boolean>((resolve) => {
       const socket = connect({ host, port });
@@ -232,12 +201,16 @@ export function mountPreviewProxy(app: Hono): void {
   // 地址里的随机凭证只授予这一代预览；HTML 的 opaque origin 与受限 connect-src 隔离 navi 会话。
   app.all("/preview/*", async (c) => {
     const requested = new URL(c.req.url);
-    const target = targetOf(requested.pathname);
+    // 经 Hub 来的：浏览器眼里的地址是 Hub 的预览域名，不是这一跳的 Host（那是 Hub 写的 `navi-local`）。
+    const hub = hubPrincipalOf(c.req.raw);
+    const hubOrigin = hub ? hubPreviewOriginOf(c.req.header(HUB_FORWARD_HEADERS.previewOrigin)) : null;
+    if (hub && !hubOrigin) return c.text("这台 Hub 没有配预览域名", 404);
+    const target = targetOf(requested.pathname, hub);
     if (!target || !(await canUsePreview(target.grant))) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
     const origin = c.req.header("origin");
-    if (origin && origin !== "null" && origin !== requested.origin) return c.text("预览不接受其它站点的请求", 403);
+    if (origin && origin !== "null" && origin !== (hubOrigin ?? requested.origin)) return c.text("预览不接受其它站点的请求", 403);
     if (!requested.pathname.endsWith("/") && requested.pathname === target.base.slice(0, -1)) return c.redirect(target.base + requested.search, 307);
-    const externalOrigin = c.req.header("x-forwarded-proto") === "https" ? `https://${requested.host}` : requested.origin;
+    const externalOrigin = hubOrigin ?? (c.req.header("x-forwarded-proto") === "https" ? `https://${requested.host}` : requested.origin);
     if (c.req.method === "OPTIONS") {
       const preflight = securityHeaders(externalOrigin, [target.base]);
       const headers = c.req.header("access-control-request-headers");
@@ -257,8 +230,8 @@ export function mountPreviewProxy(app: Hono): void {
       }
       if (target.grant.client === null) {
         const life = Math.max(1, Math.round((target.grant.expires - Date.now()) / 1000));
-        claim = `${clientCookieName(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
-      } else if (getCookie(c, clientCookieName(token)) !== target.grant.client) {
+        claim = `${previewClaimCookie(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
+      } else if (getCookie(c, previewClaimCookie(token)) !== target.grant.client) {
         const forked = forkGrant(token);
         if (!forked) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
         c.header("cache-control", "no-store");
@@ -286,7 +259,7 @@ export function mountPreviewProxy(app: Hono): void {
     const release = holdPreviewChannel(target.grant, () => (client ?? upstream)?.destroy());
     try {
       const hostname = await loopback(target.port);
-      if (!targetOf(requested.pathname)) return c.text("预览已关闭", 404);
+      if (!targetOf(requested.pathname, hub)) return c.text("预览已关闭", 404);
       const headers = forwardedHeaders(c.req.raw.headers, jar, target.path, forwardedFor(requestOrigin(c)));
       headers.host = `localhost:${target.port}`;
       headers.origin = `${target.protocol}//localhost:${target.port}`;
@@ -352,58 +325,5 @@ export function mountPreviewProxy(app: Hono): void {
     } finally {
       if (!streaming) release();
     }
-  });
-}
-
-export function attachPreviewUpgrades(server: Server): void {
-  server.on("upgrade", async (incoming, socket, head) => {
-    if (!incoming.url?.startsWith("/preview/")) {
-      if (server.listenerCount("upgrade") === 1) socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-      return;
-    }
-    // 升级不经过 Hono 那道 instanceBinding，同一个判据在这里再认一次。
-    if (addressedElsewhere(incoming.headers.cookie, readHeader((key) => incoming.headers[key] as string | undefined, INSTANCE_HEADER))) {
-      socket.end("HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n");
-      return;
-    }
-    try {
-      const requested = new URL(incoming.url, `http://${incoming.headers.host ?? "localhost"}`);
-      const target = targetOf(requested.pathname);
-      const origin = incoming.headers.origin;
-      let originMatches = !origin || origin === "null";
-      try { if (origin && origin !== "null") originMatches = new URL(origin).host === incoming.headers.host; } catch { originMatches = false; }
-      if (!target || !originMatches || !(await canUsePreview(target.grant))) { socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); return; }
-      const hostname = await loopback(target.port);
-      if (!targetOf(requested.pathname)) { socket.destroy(); return; }
-      // 罐子只跟着内容 token 走：页面里的 WebSocket 地址是我们改写过的，走的就是内容那条道；
-      // 拿地址栏那串来连的，配一个空罐子（升级请求带不回认领 cookie，验不了它是谁）。
-      const headers = forwardedHeaders(
-        incoming.headers, target.lane === "content" ? target.ownApi?.jar ?? target.grant.jar : new Map(), target.path,
-        forwardedFor(originOfIncoming(incoming)),
-      );
-      headers.host = `localhost:${target.port}`;
-      headers.origin = `${target.protocol}//localhost:${target.port}`;
-      headers.connection = "Upgrade"; headers.upgrade = "websocket";
-      const secure = target.protocol === "https:";
-      const upstream = (secure ? httpsRequest : httpRequest)({ hostname, port: target.port, path: target.path + requested.search, method: "GET", headers, agent: secure ? httpsAgent : httpAgent });
-      upstream.once("upgrade", (response, remote, remoteHead) => {
-        remote.setTimeout(0);
-        const responseHeaders = Object.entries(response.headers).filter(([k]) => ["upgrade", "connection", "sec-websocket-accept", "sec-websocket-protocol", "sec-websocket-extensions"].includes(k));
-        socket.write(`HTTP/1.1 101 Switching Protocols\r\n${responseHeaders.map(([k, v]) => `${k}: ${v}`).join("\r\n")}\r\n\r\n`);
-        if (remoteHead.length) socket.write(remoteHead);
-        if (head.length) remote.write(head);
-        socket.pipe(remote).pipe(socket);
-        socket.on("error", () => remote.destroy()); remote.on("error", () => socket.destroy());
-        socket.on("close", () => remote.destroy()); remote.on("close", () => socket.destroy());
-      });
-      upstream.on("error", () => socket.destroy());
-      upstream.on("response", (res) => { res.resume(); socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"); });
-      upstream.setTimeout(10_000, () => upstream.destroy());
-      socket.once("close", () => upstream.destroy());
-      // 升级完的连接是建连接那一刻核过就一直通着的：登记在凭证名下，凭证一没连同上游那一头一起断
-      // （客户端这头一关，上面几行会把上游带走）。
-      socket.once("close", holdPreviewChannel(target.grant, () => socket.destroy()));
-      upstream.end();
-    } catch { socket.destroy(); }
   });
 }

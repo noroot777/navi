@@ -7,7 +7,7 @@ import { userInfo } from "node:os";
 import { ensureSchema } from "../db/index.js";
 import { invalidateInstanceConfig, instanceConfig } from "../auth/mode.js";
 import { releasePublicKey } from "./release-key.js";
-import { HubSettingError, normalizeDownloadBase, setWebDownloadBase, webDownloadBase } from "./settings.js";
+import { HubSettingError, normalizeDownloadBase, setPreviewUrl, setWebDownloadBase, webDownloadBase } from "./settings.js";
 import { downloadOfficial } from "./web-fetch.js";
 import { WebStore, WebStoreError, hubWebStoreDir, type ImportOutcome } from "./web-store.js";
 import { isOfficialVersion, type HubWebClaim } from "@navi/shared/hub";
@@ -90,11 +90,17 @@ export const listWeb = (args: string[]) => run(async () => {
   return 0;
 }, "用法：navi hub list-web");
 
-const SET_USAGE = "用法：navi hub set web-download-base <地址|default>";
+const SET_USAGE = "用法：navi hub set web-download-base <地址|default>\n      navi hub set preview-url <https://preview.你的域名|off>";
 
 export const set = (args: string[]) => run(async () => {
   const [key, value, ...extra] = args;
-  if (key !== "web-download-base" || value === undefined || extra.length) throw new UsageError("只认 web-download-base");
+  if ((key !== "web-download-base" && key !== "preview-url") || value === undefined || extra.length) throw new UsageError("只认 web-download-base 和 preview-url");
+  if (key === "preview-url") {
+    const saved = await setPreviewUrl(value);
+    console.log(saved ? `预览域名：${saved}。DNS、证书和 nginx 要另外配好，步骤见 docs/hub-deploy.md 第 10 节` : "不提供预览了");
+    console.log("服务跑着也立刻生效；已经打开的页面刷新一次。");
+    return 0;
+  }
   const saved = await setWebDownloadBase(value);
   console.log(saved ? `官方前端改从这里下载：${saved}` : `官方前端改回从缺省地址下载：${await webDownloadBase()}`);
   console.log("服务跑着也立刻生效。");

@@ -8,8 +8,10 @@ import type { Context, Hono } from "hono";
 import { readHubMachine, type HubOfflineBody } from "@navi/shared/hub";
 import { forwardToTunnel } from "./forward.js";
 import { machineError, machineName, pickMachine } from "./machine-pick.js";
-import { routeOfApi } from "./route-split.js";
+import { openPreview } from "./preview-open.js";
+import { isPreviewOpen, routeOfApi } from "./route-split.js";
 import { signedIn } from "./routes.js";
+import { hubPreviewUrl } from "./settings.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 
 async function forwardForUser(c: Context, registry: TunnelRegistry, userId: string): Promise<Response> {
@@ -46,12 +48,14 @@ export function mountForwardedHealth(api: Hono, registry: TunnelRegistry): void 
 export function mountForwardCatchAll(api: Hono, registry: TunnelRegistry): void {
   api.all("*", async (c) => {
     const path = new URL(c.req.url).pathname;
-    const route = routeOfApi(path);
+    const previewOrigin = isPreviewOpen(path) ? await hubPreviewUrl() : "";
+    const route = previewOrigin ? { kind: "forward" as const } : routeOfApi(path);
     if (route.kind === "hub") return c.json({ error: `Hub 上没有 ${c.req.method} ${path} 这个接口` }, 404);
     if (route.kind === "unavailable") return c.json({ error: `经 Hub 访问时不提供：${route.why}`, notViaHub: true }, 403);
     const me = signedIn(c);
     // 身份闸已经把没登录的挡在 401 了；走到这里还认不出人（比如带着回合凭证的 agent），一样不转。
     if (!me) return c.json({ error: "请先登录", needsAuth: true }, 401);
+    if (previewOrigin) return openPreview(c, registry, await pickMachine(me.userId, readHubMachine(new URL(c.req.url).search)), me.userId, previewOrigin);
     return forwardForUser(c, registry, me.userId);
   });
 }

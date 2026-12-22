@@ -12,6 +12,7 @@ import { revokeTunnelsOf } from "./hub/bindings.js";
 import { seedBundledWeb, seedPackagedWebBuilds } from "./hub/bundled-web.js";
 import { mountForwardCatchAll, mountForwardedHealth } from "./hub/forward-routes.js";
 import { setHubPresenceProvider } from "./hub/presence.js";
+import { PreviewHost } from "./hub/preview-host.js";
 import { pageNotViaHub } from "./hub/route-split.js";
 import { mountHubMachineRoutes, mountHubRoutes } from "./hub/routes.js";
 import { webDownloadBase } from "./hub/settings.js";
@@ -49,6 +50,7 @@ export async function bootHub(): Promise<AssembledServer> {
     hubVersion: currentWebBuild()?.version ?? null,
   });
   store.onChange(() => registry.syncAll());
+  const previewHost = new PreviewHost(registry, hubPublicUrl);
   setHubPresenceProvider((userId, machineId) => registry.presence(userId, machineId));
   const fetcher = new OfficialFetcher(store, webDownloadBase);
 
@@ -62,9 +64,10 @@ export async function bootHub(): Promise<AssembledServer> {
   console.log("[navi] Hub：这台只当入口，项目和任务在各人自己的电脑上");
   return {
     api,
+    // 预览域名整个在这里分流出去，后面的一样都碰不到（hub/preview-host.ts）。
     // Hub 自己处理的接口不发 `x-navi-web-hash`：那个头说的是「本机此刻是哪份前端」，由本机自己带、Hub 原样
     // 转（docs/hub.md 5.1 第 4 条）。Hub 自己也盖一份的话，页面会拿 Hub 自带那份去和本机的比，平白提示刷新。
-    outer() {},
+    outer: (app) => previewHost.mount(app),
     wrapAuthGate: (gate) => gate,
     beforeAuth() {},
     afterAuth() {},
@@ -84,7 +87,13 @@ export async function bootHub(): Promise<AssembledServer> {
     },
     upgrades(server) {
       server.on("upgrade", (req, socket, head) => {
-        if (!registry.handleUpgrade(req, socket as import("node:net").Socket, head)) socket.end("HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n");
+        const raw = socket as import("node:net").Socket;
+        void previewHost.handleUpgrade(req, raw, head).then((handled) => {
+          if (!handled && !registry.handleUpgrade(req, raw, head)) raw.end("HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n");
+        }).catch((error) => {
+          console.warn(`[navi] Hub：处理升级请求出错：${(error as Error).message}`);
+          raw.destroy();
+        });
       });
     },
     async afterListen() {

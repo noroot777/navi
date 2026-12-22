@@ -228,6 +228,11 @@ export interface HubTunnelAccount {
   admin: boolean;
   /** 能登录的管理员的名字，给「请管理员（名字）导入」那句话用。 */
   admins: string[];
+  /**
+   * 这条绑定的访问代号：Hub 停用账号时换一个。本机发现它变了，就作废此前经 Hub 签发的预览凭证（docs/hub.md 13.7）——
+   * 停用又恢复的那段时间本机可能一直离线，别处看不出停用过。老 Hub 不带。
+   */
+  epoch?: string;
 }
 
 /** 隧道上 Hub 发给本机的请求带的头：这一条是哪个 Hub 账号发的。本机也只该信「这条隧道绑的是谁」。 */
@@ -235,6 +240,8 @@ export const HUB_FORWARD_HEADERS = {
   userId: "x-navi-hub-user",
   /** encodeURIComponent 过的名字（HTTP 头里放不了任意 Unicode）。 */
   userName: "x-navi-hub-name",
+  /** 预览域名的源（`https://preview.navi.example.com`）。只在打开预览和预览域名上的请求里带（docs/hub.md 第 13 节）。 */
+  previewOrigin: "x-navi-hub-preview-origin",
 } as const;
 
 /** 本机路由 `GET /api/hub/identity`（只认 Hub 来源）：Hub 每次心跳顺带问一次本机此刻的那份前端（5.5）。 */
@@ -286,6 +293,8 @@ export interface HubPresence {
   webOnHub: boolean | null;
   /** Hub 自己的版本，给「这台 Hub 比你的 Navi 旧」那句提示用（5.4）。 */
   hubVersion: string | null;
+  /** 这台 Hub 配没配预览域名。没配时页面不出现预览入口（第 13 节）；老 Hub 不带，按没配算。 */
+  preview?: boolean;
 }
 
 /** `/api/*` 转发时本机不在线：Hub 回 503 带这一段。页面据此在顶上说一句，连回来后自己消失（第 8 节）。 */
@@ -347,6 +356,8 @@ export interface HubSettingsView {
   /** `""` = 用缺省地址。 */
   webDownloadBase: string;
   defaultWebDownloadBase: string;
+  /** 预览域名（只到 origin），`""` = 没配、不提供预览。 */
+  previewUrl: string;
 }
 
 // ── 本机这一侧（docs/hub.md 4.2、5.5、6、8）────────────────────────────────────

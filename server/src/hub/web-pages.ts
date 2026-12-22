@@ -31,6 +31,7 @@ import type { StoredBuild, WebStore } from "./web-store.js";
 import { HTML_TYPE, addressedFile, isAssetPath, noSuchFile, ownAddresses, storedFile } from "./web-files.js";
 import { choosePage, lastMachine, otherMachines, redirectToMachine, rememberMachine, unknownMachinePage, when } from "./web-machine.js";
 import { escapeHtml, messagePage } from "./message-page.js";
+import { hubPreviewUrl } from "./settings.js";
 
 /** 取本机页面文档的超时：页面等不起 —— 取不到就不盖凭据（用户按那几个真人专属开关时会如实 403）。 */
 const BORROW_TIMEOUT_MS = 2_000;
@@ -61,9 +62,10 @@ function scriptHashesOf(webHash: string, html: string): string[] {
   return hashes;
 }
 
-export const pageCsp = (scriptHashes: string[]): string => [
+/** `previewOrigin`：配好的预览域名，工作台要把预览放进 iframe；没配是空串。 */
+export const pageCsp = (scriptHashes: string[], previewOrigin = ""): string => [
   "default-src 'self'", `script-src 'self'${scriptHashes.map((hash) => ` ${hash}`).join("")}`, "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:", "connect-src 'self'", "frame-src 'self'", "object-src 'none'", "base-uri 'none'",
+  "img-src 'self' data: blob: https:", "connect-src 'self'", `frame-src 'self'${previewOrigin ? ` ${previewOrigin}` : ""}`, "object-src 'none'", "base-uri 'none'",
   "form-action 'self'", "frame-ancestors 'none'",
 ].join("; ");
 
@@ -73,9 +75,9 @@ function stampMeta(html: string, name: string, content: string): string {
 }
 
 /** `machine`：这一页属于哪台机器，盖成 meta 给前端认，并记作「上次看的那台」。 */
-function sendIndex(store: WebStore, build: StoredBuild, stamp: { token?: string | null; machine?: BindingRow | null; remember?: boolean } = {}): Response {
+async function sendIndex(store: WebStore, build: StoredBuild, stamp: { token?: string | null; machine?: BindingRow | null; remember?: boolean } = {}): Promise<Response> {
   const html = ownAddresses(readFileSync(store.filePath(build, "index.html"), "utf8"), build);
-  const csp = pageCsp(scriptHashesOf(build.webHash, html));
+  const csp = pageCsp(scriptHashesOf(build.webHash, html), await hubPreviewUrl());
   let body = stampWebHash(html, build.webHash);
   if (stamp.token) body = stampMeta(body, HUMAN_ACTION_TOKEN_META, stamp.token);
   if (stamp.machine) body = stampMeta(body, HUB_MACHINE_META, hubMachineId(stamp.machine.fingerprint));

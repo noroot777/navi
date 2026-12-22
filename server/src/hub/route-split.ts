@@ -10,6 +10,10 @@ const HUB_OWNED = /^\/api\/(?:auth|users|hub)(?:\/|$)/;
 
 type Unavailable = { pattern: RegExp; why: string };
 
+/** 打开任务预览。配了预览域名就提供（preview-open.ts），没配才落到下面的名单里。 */
+const PREVIEW_OPEN = /^\/api\/tasks\/[^/]+\/preview\/open\//;
+export const isPreviewOpen = (path: string): boolean => PREVIEW_OPEN.test(path);
+
 /** 经 Hub 不提供的。`why` 进报错原文。 */
 const NOT_VIA_HUB: Unavailable[] = [
   { pattern: /^\/api\/(?:auth\/pair|remote-access)(?:\/|$)/, why: "本机自己的设备配对和访问密钥只在局域网里用" },
@@ -25,12 +29,12 @@ const NOT_VIA_HUB: Unavailable[] = [
   { pattern: /^\/api\/tasks\/[^/]+\/runtime\/computer\/activate$/, why: "这是在你电脑屏幕上打开东西的接口" },
   { pattern: /^\/api\/llm-providers\/[^/]+\/(?:convert|context-1m)\/v1(?:\/|$)/, why: "这是给本机 CLI 子进程用的中继" },
   { pattern: /^\/api\/hooks\/claude-monitor$/, why: "这是给本机 agent 用的钩子" },
-  { pattern: /^\/api\/tasks\/[^/]+\/preview\/open\//, why: "经 Hub 访问时第一期不提供预览" },
+  { pattern: PREVIEW_OPEN, why: "这台 Hub 没有配预览域名（管理员执行 navi hub set preview-url，见 docs/hub-deploy.md 第 10 节）" },
 ];
 
 /** `/api` 之外经 Hub 不提供的页面路径。页面代码只从 Hub 的产物仓库出，这几条本机的页面一律不转。 */
 const PAGES_NOT_VIA_HUB: Unavailable[] = [
-  { pattern: /^\/preview(?:\/|$)/, why: "经 Hub 访问时第一期不提供预览" },
+  { pattern: /^\/preview(?:\/|$)/, why: "预览不在这个域名上打开，从任务里重新打开" },
   { pattern: /^\/mobile(?:\/|$)/, why: "手机直接用这个网址，或用手机 app 连接 Hub" },
   { pattern: /^\/review(?:\/|$)/, why: "待审视频只在本机上看" },
 ];

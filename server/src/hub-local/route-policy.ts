@@ -3,14 +3,14 @@
 // 一个请求会匹配好几条注册的路由（`use` 挂的中间件、真正的处理函数、`/api/*` 兜底），**每一条都要放才放**：
 // 取最严的那一个，所以中间件挂在哪一类不会把它下面的处理函数放宽。没归类的一条就拒（fail closed）。
 import type { HubLocalPermissions } from "@navi/shared/hub";
-import { ACCEPT, EXECUTORS, FS_BROWSE, HUB_ONLY, NEVER, OPEN, TERMINAL } from "./route-table.js";
+import { ACCEPT, EXECUTORS, FS_BROWSE, HUB_ONLY, NEVER, OPEN, PREVIEW, TERMINAL } from "./route-table.js";
 
-export type HubRouteClass = "open" | "hubOnly" | "never" | keyof HubLocalPermissions;
+export type HubRouteClass = "open" | "hubOnly" | "preview" | "never" | keyof HubLocalPermissions;
 
 const TABLE = new Map<string, HubRouteClass>();
 for (const [cls, routes] of [
   ["open", OPEN], ["terminal", TERMINAL], ["fsBrowse", FS_BROWSE], ["executors", EXECUTORS],
-  ["accept", ACCEPT], ["hubOnly", HUB_ONLY], ["never", NEVER],
+  ["accept", ACCEPT], ["hubOnly", HUB_ONLY], ["preview", PREVIEW], ["never", NEVER],
 ] as const) {
   for (const route of routes) {
     if (TABLE.has(route)) throw new Error(`经 Hub 的路由分类里 ${route} 归了两类`);
@@ -33,13 +33,13 @@ const TOGGLE_REFUSAL: Record<keyof HubLocalPermissions, string> = {
 
 export type HubVerdict = { ok: true } | { ok: false; status: 403 | 409; error: string; reason: string };
 
-const PREVIEW_OPEN = "/api/tasks/:id/preview/open/:serviceId";
-
 export function hubVerdict(input: {
   method: string;
   path: string;
   routes: ReadonlyArray<{ method: string; path: string }>;
   permissions: HubLocalPermissions;
+  /** Hub 随这个请求带来的预览域名（preview-token.ts `hubPreviewOriginOf`），没有是 null。 */
+  previewOrigin?: string | null;
 }): HubVerdict {
   // `/api` 之外只有一条：Hub 发页面前借本机的页面文档，只读出凭据那个 meta（3.4）。本机别的页面一律不转。
   if (!input.path.startsWith("/api/")) {
@@ -55,9 +55,11 @@ export function hubVerdict(input: {
       return { ok: false, status: 403, error: `接口 ${route.method} ${route.path} 还没有归类，经 Hub 一律不收`, reason: "没归类" };
     }
     if (cls === "never") {
-      return route.path === PREVIEW_OPEN
-        ? { ok: false, status: 409, error: "经 Hub 访问时不提供预览（第一期）", reason: "预览" }
-        : { ok: false, status: 403, error: "经 Hub 访问时不提供这个接口（只在这台电脑上用）", reason: "经 Hub 不提供" };
+      return { ok: false, status: 403, error: "经 Hub 访问时不提供这个接口（只在这台电脑上用）", reason: "经 Hub 不提供" };
+    }
+    if (cls === "preview") {
+      if (!input.previewOrigin) return { ok: false, status: 409, error: "这台 Hub 没有配预览域名，经它打不开预览", reason: "没配预览域名" };
+      continue;
     }
     if (cls !== "open" && cls !== "hubOnly" && !input.permissions[cls]) {
       verdict = { ok: false, status: 403, error: TOGGLE_REFUSAL[cls], reason: `开关关着：${cls}` };

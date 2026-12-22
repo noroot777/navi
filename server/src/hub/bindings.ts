@@ -8,7 +8,7 @@
 // 隧道、外加每 2 秒整体拿 activeBindingOf 再核一遍，查不到就断。两条都得有：只靠通知漏掉命令行，只靠
 // 复核网页解绑要等一拍。
 import { randomInt } from "node:crypto";
-import { and, eq, isNull, lt } from "drizzle-orm";
+import { and, eq, isNull, like, lt } from "drizzle-orm";
 import type { HubBindCode, HubBindingView } from "@navi/shared/hub";
 import { db } from "../db/index.js";
 import { hubBindCodes, hubBindings, hubBindingTombstones, users } from "../db/schema.js";
@@ -78,7 +78,7 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
     for (const row of displaced) await tx.delete(hubBindings).where(eq(hubBindings.id, row.id));
     const binding: BindingRow = {
       id: input.bindingId ?? id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
-      boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null,
+      boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null, accessEpoch: "",
     };
     await tx.insert(hubBindings).values(binding);
     return { ok: true, binding, user: { id: user.id, name: user.name }, revoked: displaced.map((row) => row.fingerprint) };
@@ -111,6 +111,16 @@ export async function activeBindingOf(fingerprint: string): Promise<(BindingRow 
   if (!row) return null;
   const user = (await db.select().from(users).where(eq(users.id, row.userId))).at(0);
   return user && user.status !== "suspended" ? { ...row, userName: user.name } : null;
+}
+
+/**
+ * 预览 token 里写的机器标识（preview-token.ts `previewMachineOf`，指纹的前 32 位）对应到哪一条启用中的绑定。那里没有
+ * 登录、在全 Hub 里找，所以不是恰好一条就当没有（docs/hub.md 13.2）。
+ */
+export async function activeBindingByMachine(machine: string): Promise<(BindingRow & { userName: string }) | null> {
+  if (!/^[a-f0-9]{32}$/.test(machine)) return null;
+  const rows = await db.select({ fingerprint: hubBindings.fingerprint }).from(hubBindings).where(like(hubBindings.fingerprint, `${machine}%`));
+  return rows.length === 1 ? activeBindingOf(rows[0]!.fingerprint) : null;
 }
 
 export async function listBindings(filter: { userId?: string } = {}): Promise<HubBindingView[]> {
@@ -198,8 +208,12 @@ function notifyRevoked(fingerprints: string[]): void {
   }
 }
 
-/** 停用账号时：名下每一台本机的隧道都当场断开。绑定留着，恢复账号后照常能连（activeBindingOf 只认没停用的）。 */
+/**
+ * 停用账号时：名下每一台本机的隧道都当场断开。绑定留着，恢复账号后照常能连（activeBindingOf 只认没停用的）；访问代号
+ * 换一个，本机下次连上时据此作废停用之前经 Hub 签发的预览凭证。
+ */
 export async function revokeTunnelsOf(userId: string): Promise<void> {
+  await db.update(hubBindings).set({ accessEpoch: id() }).where(eq(hubBindings.userId, userId));
   const rows = await db.select({ fingerprint: hubBindings.fingerprint }).from(hubBindings).where(eq(hubBindings.userId, userId));
   if (rows.length) notifyRevoked(rows.map((row) => row.fingerprint));
 }

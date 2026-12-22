@@ -20,6 +20,7 @@ import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { isMultiUser } from "../auth/mode.js";
 import { isLocalDirect } from "../auth/remote-access.js";
 import { localIdentity, shortFingerprint } from "../handoff-identity.js";
+import { revokeHubPreviews } from "../preview-access.js";
 import { listHubAudit } from "./audit.js";
 import { hubConnector, reportedWebIdentity } from "./connector.js";
 import { retractHubBinding, runHubCleanups } from "./cleanup.js";
@@ -264,6 +265,8 @@ export function mountHubLocalRoutes(api: Hono): void {
       };
     });
     if (!write.value) return claim && typeof body.enabled === "boolean" ? c.json(await hubConnectionView()) : c.json({ error: "还没绑定 Hub" }, 409);
+    // 关了又马上打开时，sync() 只看得到打开之后的样子：关过就在这里收，之前经 Hub 签发的预览凭证不能活过来。
+    if (disabled) revokeHubPreviews();
     await hubConnector.sync(tightened && !disabled ? { revoke: "收紧了经 Hub 的权限，换一条会话" } : {});
     return c.json(await hubConnectionView());
   });

@@ -73,6 +73,11 @@ export interface AppSettings {
    */
   hubWebDownloadBase: string;
   /**
+   * Hub 的预览域名（`https://preview.navi.example.com`，只到 origin，docs/hub.md 第 13 节）。`""` = 没配，经 Hub 不提供
+   * 预览。只在 Hub 上有意义，对 PATCH /settings 恒拒，走 `/api/hub/settings` 或 `navi hub set preview-url`。
+   */
+  hubPreviewUrl: string;
+  /**
    * 首启向导走完(或被跳过)的那一刻,ISO 时间串;`""` = 还没走完。
    *
    * 个人面的键(PERSONAL_SETTING_KEYS):多人模式下供应商与执行器都是一人一套,
@@ -117,6 +122,7 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   workplace: "server",
   hubPublicUrl: "",
   hubWebDownloadBase: "",
+  hubPreviewUrl: "",
   onboardedAt: "",
   retroExecutorId: "",
   retroModel: "",

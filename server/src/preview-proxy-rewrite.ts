@@ -2,6 +2,7 @@ import type { PreviewRecord } from "./preview-store.js";
 import { previewBase } from "./preview-public.js";
 import { previewAnnotationRuntime } from "./preview-annotation-runtime.js";
 import { neutralizePreviewMetaCsp } from "./preview-meta-csp.js";
+import { PREVIEW_TOKEN } from "./preview-token.js";
 
 export function previewAddressMap(record: PreviewRecord): Array<{ port: number; base: string }> {
   return (record.services ?? []).filter((s) => s.port !== null).map((s) => ({ port: s.port!, base: previewBase(record, s.id) }));
@@ -20,7 +21,7 @@ export function rewritePreviewUrl(value: string, base: string, record: PreviewRe
 }
 
 export function rewritePreviewText(text: string, contentType: string, base: string, record: PreviewRecord, resourcePath = "", navBase = base): string {
-  let rewritten = text.replace(new RegExp(`/preview/${record.taskId}/[a-f0-9]{48}/[A-Za-z0-9_-]+/`, "g"), (value) => rewritePreviewUrl(value, base, record));
+  let rewritten = text.replace(new RegExp(`/preview/${record.taskId}/${PREVIEW_TOKEN}/[A-Za-z0-9_-]+/`, "g"), (value) => rewritePreviewUrl(value, base, record));
   if (resourcePath.endsWith("/@vite/client")) {
     rewritten = rewritten.replace(/(const base(?:\$[\w]+)?\s*=\s*)(["'])([^"']*)\2/g,
       (_all, before: string, _quote: string, value: string) => before + JSON.stringify(rewritePreviewUrl(value || "/", base, record)));

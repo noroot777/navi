@@ -22,6 +22,8 @@ export const hubBindings = sqliteTable(
     lastSeenAt: text("last_seen_at"),
     lastVersion: text("last_version"),
     lastWebHash: text("last_web_hash"),
+    /** 访问代号：停用这个账号时换一个，随握手应答告诉本机，本机据此作废此前经 Hub 签发的预览凭证（docs/hub.md 13.7）。 */
+    accessEpoch: text("access_epoch").notNull().default(""),
   },
   (t) => ({
     fingerprintIdx: uniqueIndex("hub_bindings_fingerprint_idx").on(t.fingerprint),
@@ -89,7 +91,8 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     CREATE TABLE IF NOT EXISTS hub_bindings (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fingerprint TEXT NOT NULL, public_key TEXT NOT NULL,
       machine_name TEXT NOT NULL DEFAULT '', bound_at TEXT NOT NULL,
-      last_seen_at TEXT, last_version TEXT, last_web_hash TEXT
+      last_seen_at TEXT, last_version TEXT, last_web_hash TEXT,
+      access_epoch TEXT NOT NULL DEFAULT ''
     );
     CREATE UNIQUE INDEX IF NOT EXISTS hub_bindings_fingerprint_idx ON hub_bindings (fingerprint);
     CREATE INDEX IF NOT EXISTS hub_bindings_user_idx ON hub_bindings (user_id);
@@ -107,4 +110,6 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS hub_local_audit_at_idx ON hub_local_audit (at);
   `);
+  const columns = (await client.execute("PRAGMA table_info(hub_bindings)")).rows.map((row) => String(row.name));
+  if (!columns.includes("access_epoch")) await client.execute("ALTER TABLE hub_bindings ADD COLUMN access_epoch TEXT NOT NULL DEFAULT ''");
 }

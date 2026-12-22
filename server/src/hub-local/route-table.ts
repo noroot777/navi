@@ -9,8 +9,9 @@
 //  · OPEN：转给本机就照常处理。
 //  · TERMINAL / FS_BROWSE / EXECUTORS / ACCEPT：本机设置 → Hub 里的四个开关（6.4），终端默认关，其余默认开。
 //  · HUB_ONLY：只认 Hub 来源（Hub 经隧道问本机此刻的前端、告诉本机 Hub 上有没有它，5.5）。
+//  · PREVIEW：打开任务预览。Hub 配了预览域名、随请求带来了它才放（docs/hub.md 第 13 节）。
 //  · NEVER：经 Hub 一律不提供（2.2）：账号和登录归 Hub、本机自己的配对和访问密钥、机器之间的接力、本机 CLI
-//    子进程用的中继和钩子、在本机屏幕上打开东西、宿主机维护、预览（第一期）、本机设置 → Hub 自己。
+//    子进程用的中继和钩子、在本机屏幕上打开东西、宿主机维护、本机设置 → Hub 自己。
 
 export const OPEN = [
   "ALL /api/*",
@@ -380,6 +381,10 @@ export const HUB_ONLY = [
   "POST /api/hub/status",
 ] as const;
 
+export const PREVIEW = [
+  "GET /api/tasks/:id/preview/open/:serviceId",
+] as const;
+
 export const NEVER = [
   "GET /api/auth/claim/:token",
   "POST /api/auth/claim/:token",
@@ -422,7 +427,8 @@ export const NEVER = [
   "GET /api/remote-access/requests",
   "POST /api/remote-access/requests/:id/:decision{approve|deny}",
   "POST /api/remote-access/rotate",
-  "ALL /api/open-local",
+  "GET /api/open-local",
+  "POST /api/open-local",
   "POST /api/host/pick-directory",
   "GET /api/ides",
   "GET /api/host",
@@ -473,7 +479,6 @@ export const NEVER = [
   "ALL /api/llm-providers/:id/convert/v1",
   "ALL /api/llm-providers/:id/convert/v1/*",
   "POST /api/hooks/claude-monitor",
-  "GET /api/tasks/:id/preview/open/:serviceId",
   "POST /api/tasks/:id/runtime/computer/activate",
   "GET /api/hub/connection",
   "POST /api/hub/connection",

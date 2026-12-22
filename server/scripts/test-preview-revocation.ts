@@ -35,7 +35,8 @@ const pairing = await import("../src/auth/remote-pairing.js");
 const { recordListeningPort } = await import("../src/listening-port.js");
 const { REPO_DIR } = await import("../src/paths.js");
 const { mountPreviewOpenRoutes, sweepChannels } = await import("../src/preview-access.js");
-const { attachPreviewUpgrades, mountPreviewProxy } = await import("../src/preview-proxy.js");
+const { mountPreviewProxy } = await import("../src/preview-proxy.js");
+const { attachPreviewUpgrades } = await import("../src/preview-proxy-upgrade.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();

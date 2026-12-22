@@ -29,6 +29,7 @@ import { canSignIn, listUsers } from "../auth/store.js";
 import { activeBindingOf, noteBindingSeen, onBindingsRevoked } from "./bindings.js";
 import { tunnelExchange, type TunnelTarget } from "./forward.js";
 import { machineName, pickMachine } from "./machine-pick.js";
+import { hubPreviewUrl } from "./settings.js";
 import { acceptKeyFor, wsDuplex } from "./ws-frames.js";
 
 /** 握手时间戳只收前后 2 分钟（同绑定）。 */
@@ -58,6 +59,11 @@ export type TunnelEntry = TunnelTarget & {
    * `ackedSeq`：本机报来的、它采用的最新一条的号和内容（内容查不到时是 null）。
    */
   status: { seq: number; sent: Map<number, string>; inflight: Set<number>; acked: string | null; ackedSeq: number };
+  /**
+   * 这台本机支不支持经 Hub 预览：它在 HTTP/2 SETTINGS 里声明了扩展 CONNECT（hub-local/connector.ts），旧版本没有。
+   * 连上后的第一个来回就有答案；连接先断了算不支持。
+   */
+  previewable: Promise<boolean>;
   /** 身份问答的先后（refreshIdentity）：发出时取号，只认比已采用的更新的应答。 */
   identity: { seq: number; applied: number };
 };
@@ -71,7 +77,7 @@ export type TunnelRegistryOptions = {
 };
 
 type Handshake =
-  | { ok: true; userId: string; userName: string; fingerprint: string; version: string; webHash: string }
+  | { ok: true; userId: string; userName: string; fingerprint: string; version: string; webHash: string; epoch: string }
   | { ok: false; status: 400 | 401; error: string };
 
 const log = (message: string): void => console.log(`[navi] Hub 隧道：${message}`);
@@ -142,7 +148,7 @@ export class TunnelRegistry {
     const hubVersion = this.options.hubVersion;
     const binding = pick.kind === "ok" ? pick.binding : null;
     const machine = binding ? { id: hubMachineId(binding.fingerprint), name: machineName(binding) } : null;
-    const common = { bound: pick.machines.length > 0, pick: pick.kind, machine, hubVersion };
+    const common = { bound: pick.machines.length > 0, pick: pick.kind, machine, hubVersion, preview: !!(await hubPreviewUrl()) };
     const entry = binding && this.peek(userId, binding.fingerprint);
     if (entry) {
       return {
@@ -173,7 +179,7 @@ export class TunnelRegistry {
         log(`拒绝了一次握手（${transport}）：${checked.error}`);
         return;
       }
-      const account = await accountOf(checked.userId, checked.userName);
+      const account = { ...await accountOf(checked.userId, checked.userName), ...(checked.epoch ? { epoch: checked.epoch } : {}) };
       socket.setNoDelay(true);
       socket.setKeepAlive(true, 15_000);
       const accountHeader = `${HUB_TUNNEL_HEADERS.account}: ${Buffer.from(JSON.stringify(account)).toString("base64url")}\r\n`;
@@ -221,7 +227,7 @@ export class TunnelRegistry {
     const canonical = hubTunnelCanonical({ hubHost: this.options.publicHost, ts, nonce, version, webHash });
     if (!verifyWithPeerKey(publicKey, canonical, signature)) return { ok: false, status: 401, error: "签名验不过（签的 Hub 地址对不上，或者不是这把私钥签的）" };
     this.nonces.set(nonce, now + NONCE_TTL_MS);
-    return { ok: true, userId: binding.userId, userName: binding.userName, fingerprint, version, webHash };
+    return { ok: true, userId: binding.userId, userName: binding.userName, fingerprint, version, webHash, epoch: binding.accessEpoch };
   }
 
   private attach(info: Extract<Handshake, { ok: true }> & { transport: "upgrade" | "ws"; account: HubTunnelAccount }, stream: Duplex): void {
@@ -245,6 +251,10 @@ export class TunnelRegistry {
       lastAck: Date.now(),
       status: { seq: 0, sent: new Map(), inflight: new Set(), acked: null, ackedSeq: 0 },
       identity: { seq: 0, applied: 0 },
+      previewable: new Promise((resolve) => {
+        session.once("remoteSettings", (settings) => resolve(settings.enableConnectProtocol === true));
+        session.once("close", () => resolve(false));
+      }),
       // 有人要用这条隧道、而它已经有一阵没回过话：立刻用短超时探一次。本机睡着或换了网时，浏览器那头
       // 不至于对着一条半死的连接干等一整轮心跳（最长 25 秒）才看到「不在线」。
       suspect: () => { if (Date.now() - entry.lastAck > SUSPECT_AFTER_MS) ping(PROBE_TIMEOUT_MS); },

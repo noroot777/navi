@@ -1016,15 +1016,79 @@ node local.mjs run
 - 本机侧是假 Navi，正式实现是进程内派发到 Hono；
 - 原型没做路由分类、真人动作凭据和页面 CSP 的 hash。
 
-## 13. 预览（第二期，已定案）
+## 13. 预览（第二期，已实现）
 
-- 预览要跑本机 dev server 输出的任意 HTML 和 JS，还要 WebSocket（HMR）。放在 Hub 的主域名下，就违背第 3 节。
-- **定为**用一个**固定的**独立域名 `preview.<域名>`，例如 `preview.navi.example.com`，不按人分子域名（用户 2026-12-21 拍板）。
-  - 路径里带本机已有的预览 token，这个 token 已经按任务、服务和用户授过权（`preview-proxy.ts`）。
-  - Hub 只把这个域名上的请求按 token 归到对应的本机，再经隧道转过去，也走 HTTP/2 的扩展 CONNECT 或单独一条 WebSocket 流。
-  - 这个域名不种 Hub 的登录 cookie，凭 token 访问。
-- 代价：DNS 多一条记录，证书多一个名字，nginx 多一个 server 块，各加一次，以后加人不再动。具体要加什么见 10.7。
-- 第一期不做：`/api/tasks/:id/preview/open/*` 经 Hub 来时本机回 409，界面藏掉预览入口（3.1）。
+预览要跑本机 dev server 输出的任意 HTML 和 JS，还要 WebSocket（热更新）。放在 Hub 的主域名下，就违背第 3 节。所以用一个**固定的**独立域名 `preview.<域名>`，例如 `preview.navi.example.com`，不按人、不按机器分子域名（用户 2026-12-21 拍板）。管理员用 `navi hub set preview-url` 配它；没配就不提供，界面不出现预览入口。
+
+代价：DNS 多一条记录，证书多一个名字，nginx 多一个 server 块，各加一次，以后加人不再动。具体要加什么见 10.7。
+
+代码：Hub 侧 `server/src/hub/preview-host.ts`（域名分流、转发、两道闸、WebSocket）和 `preview-open.ts`（打开预览那一跳）；本机侧 `server/src/preview-access.ts`、`preview-proxy.ts`、`preview-proxy-upgrade.ts`、`hub-local/connector.ts`；两头共用的地址和 token 形状在 `server/src/preview-token.ts`。回归 `test:hub-preview`、`test:hub-preview-guard`。
+
+### 13.1 一次打开
+
+1. 页面打开的还是主域名上的 `/api/tasks/:id/preview/open/:服务?machine=<编号>`，在主域名上认人、挑机器（6.7），转给那台本机。
+2. 本机发一张预览凭证，回 302 到 `/preview/<任务>/<token>/<服务>/`。
+3. Hub 核对这个地址的形状：任务和服务就是请求里的那个、token 写明的机器就是刚才挑的那一台。对得上才改成 `https://preview.<域名>/preview/…` 发给浏览器，对不上回 502。本机不能拿这一跳让主域名把人带到别处去。
+4. 之后全部请求都在预览域名上，凭 token 走：Hub 从 token 里读出是哪台机器，查这台机器此刻还绑在启用中的账号上、隧道连着，就转过去。凭证本身有没有效、能看哪个任务，由本机判。
+
+### 13.2 token 里写明是哪一台
+
+一次预览不止一个 token：地址栏里的 `nav`、只出现在页面内容里的 `content`，另一个浏览器打开同一个地址时还会分叉出新的（`preview-access.ts`）。后两种 Hub 都没有机会从 302 里认到。所以**经 Hub 打开的预览，本机签的每一个 token 都自带机器标识**，Hub 不记表，重启也不丢：
+
+- 形状是 80 位十六进制：前 32 位是机器指纹的前 32 位，后 48 位是随机数。在本机、局域网打开的预览照旧是 48 位。
+- 机器标识只用来找机器，不是凭证；凭证是后面那 48 位（192 bit）随机数。
+- 用 32 位而不是网址里那种 8 位编号（6.7）：那种编号只在登录的这个人名下挑，这里没有登录，要在全 Hub 的绑定里找。8 位只有 32 bit，别人能造出一把同前缀的机器密钥、绑上自己的账号，让你的预览请求找错机器。32 位是 128 bit，造不出来。对应到的绑定不是恰好一条就一律 404。
+- **两种 token 各走各的路**：80 位的只在经隧道来的请求上有效，48 位的只在直连时有效，两边都查。经 Hub 签发的凭证拿到局域网里用不了，反过来也一样，撤销只要管住隧道这一条路。
+
+### 13.3 两个域名各管各的
+
+- 主域名不提供 `/preview/*`；预览域名只认 `/preview/<任务>/<80 位 token>/<服务>/…`，`/api`、Hub 的页面、登录、隧道握手，一律 404。按请求的 `Host` 分，在所有别的处理之前（`boot-hub.ts` 的 `outer` 和 `upgrades`）。
+- 预览域名不种、不读 Hub 的登录 cookie。主域名的登录 cookie 不带 `Domain`，浏览器不会发给子域名；就算有别的 cookie 带过来，Hub 也不往本机转。
+- 两个域名通常**同站**，`SameSite` 在它们之间不起作用，所以另外两样都不靠它：
+  - 预览里的文档被 CSP sandbox 关在不透明源里（13.4），它发给主域名的请求带的是 `Origin: null`、按跨站算，`Lax` 的登录 cookie 不会带上；CSP 的 `connect-src`、`form-action`、`frame-src` 也不放它去主域名。
+  - Hub 在主域名的 `/api/*` 上再拒一道：浏览器盖了 `Sec-Fetch-Site: same-site` 的、不是页面跳转的请求，不论读写都回 403。写请求原来就只收本站发起的（`crossSiteRejection`）。
+- 预览里的页面不能往主域名种 cookie：响应里除了 13.5 那一个以外的 `Set-Cookie` 全部去掉（`preview.navi.example.com` 本来有权写 `Domain=navi.example.com`）；脚本在不透明源里写不了 `document.cookie`。
+
+### 13.4 隔离由 Hub 保证，不指望本机
+
+不同的人共用这个域名，而本机不可信（第 3 节）：一台被人改过的本机可以回任何头。所以预览域名上的每一个响应，**CSP 都由 Hub 整条换成自己的**，本机给的一律丢掉：
+
+- `sandbox` 不带 `allow-same-origin`：每份文档各在各的不透明源里，读不到这个域名上别的预览、存储和 cookie。其余几项和本机预览一致（脚本、表单、弹窗、下载）。
+- `connect-src`、`form-action`、`frame-src` 只放 `https://preview.<域名>/preview/<同一个任务>/`（WebSocket 同），`worker-src 'none'`。收到任务这一级，因为页面里实际用的 `content` token Hub 不知道；别的预览的地址里有猜不到的 token。
+- 不设 `frame-ancestors`：预览要嵌在主域名的工作台里，应用自己也会用 iframe，而嵌着它的页面在不透明源里，`'self'` 和域名都匹配不上，设了应用自己的 iframe 就打不开。能嵌它的人必须先有带 token 的地址。
+- 会影响**整个域名**的响应头去掉：`Clear-Site-Data`、`Strict-Transport-Security`、`Alt-Svc`、`Service-Worker-Allowed`、`NEL`、`Report-To`、`Reporting-Endpoints`、`Accept-CH`、`WWW-Authenticate`（浏览器存下的 Basic 密码按域名算）等。
+- `Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Content-Type-Options: nosniff` 也由 Hub 盖。
+
+### 13.5 只放行一个 cookie
+
+本机靠一个 HttpOnly 的认领 cookie 分辨「还是同一个浏览器」和「另一个浏览器拿到了同一个地址」（`preview-access.ts`）。别的响应头里的 `Set-Cookie` Hub 一律去掉，这一个放行，但不照抄：名字必须是 `ashpv_client_<这次请求的 token>`、值必须是 32 位十六进制，其余属性由 Hub 重写成 `Path=/preview/<任务>/<token>/; HttpOnly; Secure; SameSite=Lax`，没有 `Domain`，寿命最多 8 小时。去程也只带它，浏览器带来的别的 cookie 都不转。
+
+应用自己的 cookie 不经浏览器：本机把它们存在这次预览自己的罐子里（`preview-cookies.ts`），和在本机打开时一样。应用自己的 `Authorization`（比如 Bearer token）只在 `Origin: null` 时转，浏览器自动附带的 Basic 之类不转，判据和本机预览是同一份（`preview-app-auth.ts`）。
+
+### 13.6 WebSocket
+
+走 HTTP/2 的扩展 CONNECT（RFC 8441）：浏览器到 Hub 是普通的 WebSocket 升级，Hub 在隧道上开一条 `:method CONNECT`、`:protocol websocket` 的流，本机再向被预览的服务做一次普通升级。握手里的 `Sec-WebSocket-Accept` 两头各算各的，帧原样透传，子协议和压缩照常协商。
+
+选它而不是另开一条隧道连接：它和普通请求在同一条会话上，机器归属、撤销、背压都是同一套。本机的 HTTP/2 server 在 SETTINGS 里声明支持扩展 CONNECT，这同时就是**「这台本机支持经 Hub 预览」的标志**：没声明的是旧版本，Hub 打开预览时给一页「那台电脑上的 Navi 要升级」，不给打不开的地址。
+
+### 13.7 撤销当场生效
+
+经 Hub 签发的凭证，每次使用本机都现核：绑定还是签发时那一条、「允许经 Hub 访问」开着、还是自用模式、它来的那条隧道会话没被收回。下面几件事一发生，已签发的 token 作废，已经打开的 WebSocket 和流式响应当场断：
+
+| 事件 | 谁断开连接 | 谁让 token 作废 |
+|---|---|---|
+| 本机解绑、换绑、关掉「允许经 Hub 访问」、转成多人模式 | 本机收掉隧道 | 本机作废全部经 Hub 签发的凭证；再打开开关也不会活过来 |
+| 在 Hub 上解绑、换绑到别的账号 | Hub 收掉隧道 | Hub 找不到这台的绑定；本机重连被拒（401）时作废 |
+| 停用账号 | Hub 收掉隧道 | 停用期间 Hub 不放；恢复账号后也不会活过来，见下 |
+| 清掉或换掉预览域名 | Hub 断开预览上的连接（2 秒内） | 新请求按新设置判 |
+
+停用再恢复时，本机可能一直离线、或者还没来得及被拒一次，它自己不知道停用过。所以 Hub 停用账号时给名下每条绑定换一个**访问代号**（`hub_bindings.access_epoch`），随握手应答告诉本机；本机发现代号变了，就作废此前经 Hub 签发的凭证。
+
+**普通掉线、换网、Hub 重启不作废**：凭证在本机，机器标识在 token 里，隧道连回来接着能用。凭证最长 8 小时；在 Hub 上退出登录不会作废它（Hub 不记哪个 token 是谁打开的），要当场收回就用上面几种。
+
+### 13.8 预览的是 Navi 自己
+
+在本机预览 Navi 自己的前端时，代理会替用户带上本机的登录态（`preview-access.ts` 的 `ownApi`）。经 Hub 没有本机会话可带，也不为它把凭证送出去，所以这一档不成立：打开的是未登录的 Navi，工作台上写明这一点。
 
 ## 14. 拆任务（已拍板，待派）
 
