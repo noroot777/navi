@@ -110,6 +110,15 @@ const readTask = async (taskId: string) => (await db.select().from(tasks).where(
  */
 const attempting = new Set<string>();
 
+/**
+ * 占了回合却被开工判定挡住的（前置合不到一起、在等谁解冲突…）→ 当时那一代请求。为判这一下占的锁放掉时，补扫
+ * 跳过它们：局面一点没变，再判还是同一句，判完又放锁、又补扫，就成了 200ms 一轮、停不下来的空转。真回合放锁、
+ * 前置有进展、每分钟兜底照常判。
+ */
+const gated = new Map<string, string | null>();
+/** 正在放的这一把只是为判定占的。监听在放锁那一下同步调用，放完即清。 */
+let releasingGated = false;
+
 /** 一条挂着请求的任务：该起、能起就起。不该起了的了结请求；该起而此刻起不了的原样留着。 */
 export async function releaseLaunch(taskId: string): Promise<void> {
   if (booting) return; // 开机还没接回在跑的回合：此刻数名额会少数，等 startLaunchRequests 那一扫
@@ -158,7 +167,7 @@ export async function releaseLaunch(taskId: string): Promise<void> {
   let handed = false;
   let held: string | null = null; // 这次尝试认领时那一代的代号
   type Claimed = { turn: TurnIdentity; actingUserId: string | null; source: string | null };
-  let outcome: Claimed | "full" | "churn" | "settle" | "regrouped" | null = null;
+  let outcome: Claimed | "full" | "churn" | "settle" | "regrouped" | "gated" | null = null;
   let failure: string | null = null;
   try {
     try {
@@ -178,14 +187,19 @@ export async function releaseLaunch(taskId: string): Promise<void> {
         if (!row || !(await awaitsLaunch(row, current.source))) return "settle";
         if ((row.groupId ?? null) !== (task.groupId ?? null)) return "regrouped";
         if (await taskHoldOf(row)) return null;
-        if (isAcceptingTask(taskId) || await holdForPrerequisitesLocked(taskId, { source: "release", actingUserId: current.actingUserId })) return null;
+        if (isAcceptingTask(taskId)) return null;
+        if (await holdForPrerequisitesLocked(taskId, { source: "release", actingUserId: current.actingUserId })) return "gated";
         return { turn: owned, actingUserId: current.actingUserId, source: current.source };
       });
     } catch (error) {
       if (!owned) throw error; // 还没认领回合：没有放锁补扫的循环，交给调用方记日志、下一次扫描再判
       failure = error instanceof Error ? error.message : String(error);
     } finally {
-      if (owned && (!outcome || typeof outcome === "string")) releaseTurn(taskId, owned);
+      if (outcome === "gated") gated.set(taskId, held);
+      if (owned && (!outcome || typeof outcome === "string")) {
+        releasingGated = outcome === "gated";
+        try { releaseTurn(taskId, owned); } finally { releasingGated = false; }
+      }
     }
     if (failure !== null) return await noteStartFailure(taskId, held, failure);
     if (outcome === "full") return noteHoldup(taskId, "full");
@@ -194,7 +208,7 @@ export async function releaseLaunch(taskId: string): Promise<void> {
       return republishPrerequisiteView([taskId]);
     }
     if (outcome === "regrouped" || outcome === "churn") return sweepSoon();
-    if (!outcome) return;
+    if (!outcome || outcome === "gated") return;
     noteHoldup(taskId, null);
     const { turn, actingUserId, source } = outcome as Claimed;
     try {
@@ -295,6 +309,7 @@ function retryAt(taskId: string, at: string): void {
  */
 const lastHoldup = new Map<string, string | null>();
 function noteHoldup(taskId: string, holdup: "held" | "queue" | "full" | "prerequisites" | "gave-up" | null): void {
+  gated.delete(taskId); // 判出来是别的了（在等名额、等前置，或者起了），之后照常补扫
   if ((lastHoldup.get(taskId) ?? null) === holdup) return;
   if (holdup) lastHoldup.set(taskId, holdup); else lastHoldup.delete(taskId);
   void republishPrerequisiteView([taskId]).catch((error) => console.error(`[navi] 开工等待说明重发失败 task=${taskId}:`, error));
@@ -348,23 +363,29 @@ export async function withdrawLaunchRequest(taskId: string): Promise<WithdrawnLa
  * 全部挂着的请求判一遍。几条一起判：名额在认领那一下当场数，几路同时放行也不会一起越过上限。按挂上的先后
  * （同一刻挂的按建任务先后）发起，先来的先数名额。
  */
-export async function sweepLaunchRequests(): Promise<void> {
+export async function sweepLaunchRequests(skipGated = false): Promise<void> {
   if (dbClient.closed) return; // 进程收尾（测试关库、server 退出）时迟到的那一扫
-  const rows = await db.select({ taskId: taskPrerequisiteLaunches.taskId }).from(taskPrerequisiteLaunches)
+  const rows = await db.select({ taskId: taskPrerequisiteLaunches.taskId, requestId: taskPrerequisiteLaunches.requestId }).from(taskPrerequisiteLaunches)
     .leftJoin(tasks, eq(tasks.id, taskPrerequisiteLaunches.taskId))
     .where(isNotNull(taskPrerequisiteLaunches.requestedAt))
     .orderBy(asc(taskPrerequisiteLaunches.requestedAt), asc(tasks.createdAt), asc(taskPrerequisiteLaunches.taskId));
-  await Promise.all(rows.map(({ taskId }) => releaseLaunch(taskId)
+  // 重新要求过一次的（换了代号）是新的一笔，照判。
+  const due = skipGated ? rows.filter(({ taskId, requestId }) => !gated.has(taskId) || gated.get(taskId) !== requestId) : rows;
+  await Promise.all(due.map(({ taskId }) => releaseLaunch(taskId)
     .catch((error) => { if (!dbClient.closed) console.error(`[navi] 自动开工判定失败 task=${taskId}:`, error); })));
 }
 
 let sweepTimer: NodeJS.Timeout | null = null;
-/** 短暂合并一下再扫：一次放锁、一次结算往往连着好几个事件。 */
-export function sweepSoon(): void {
+let sweepAll = false;
+/** 短暂合并一下再扫：一次放锁、一次结算往往连着好几个事件。合并进来的只要有一个要全扫就全扫。 */
+export function sweepSoon(skipGated = false): void {
+  if (!skipGated) sweepAll = true;
   if (sweepTimer) return;
   sweepTimer = setTimeout(() => {
+    const all = sweepAll;
     sweepTimer = null;
-    void sweepLaunchRequests().catch((error) => console.error("[navi] 自动开工扫描失败:", error));
+    sweepAll = false;
+    void sweepLaunchRequests(!all).catch((error) => console.error("[navi] 自动开工扫描失败:", error));
   }, 200);
   sweepTimer.unref();
 }
@@ -389,4 +410,4 @@ export async function startLaunchRequests(intervalMs = 60_000): Promise<void> {
 }
 
 // 任何一把回合锁放开：名额可能空出来了，被名额挡住的当场补放，不等每分钟那一扫。加载本模块就装上。
-onTurnReleasedAlso(() => sweepSoon());
+onTurnReleasedAlso(() => sweepSoon(releasingGated));

@@ -2,7 +2,7 @@
 //
 //  C1 两条都合适：叫排在后面的那条，只叫一次（两个下游都等它）；下游页面说「正在解和谁的冲突」而不是开不了工；
 //     解完照它上次审查的配置重新审一轮，审过两个下游都自动开工，手里有两边的代码；
-//  C2 叫醒了没解掉：停下来交给用户，再扫多少遍都不再叫；「再解一次」叫一次（连点两下也只有一次），解掉就开工；
+//  C2 叫醒了没解掉：停下来交给用户，再扫多少遍都不再叫；「再解一次」叫一次（连点两下也只有一次），解掉就开工；停着的时候不空转；
 //  C3 解到一半被用户停下：记着是你停的，不再自动叫它；
 //  C4 和目标分支冲突：叫那条前置把目标分支合进来；解完目标分支又动、又撞上：不循环，停下来；
 //  C5 挑谁：后面那条不合适就叫前面那条；一条都不合适就停住说清为什么，合适了自己再来；
@@ -26,6 +26,7 @@ const { reportFreeReviewConclusion } = await import("../src/free-workflow.js");
 const { freeReviewReportPath } = await import("../src/free-review-files.js");
 const { sessionTranscriptPath } = await import("../src/transcript.js");
 const { prerequisiteStart } = await import("../src/prerequisite-start-point.js");
+const { onTurnReleasedAlso } = await import("../src/turn-release.js");
 const { handlePrerequisiteConflict } = await import("../src/prerequisite-conflict.js");
 mountReviewerProfileRoutes(api);
 
@@ -49,6 +50,15 @@ const sweepTwice = async (ids: string[]) => {
     await sweepLaunchRequests();
     await sleep(400);
   }
+};
+let releases = 0;
+onTurnReleasedAlso(() => { releases += 1; });
+/** 停住就真的停着：没有新动静时，不许为了再判一遍反复占锁、放锁（放锁又补扫，曾经 200ms 一轮停不下来）。 */
+const idle = async (what: string) => {
+  await sleep(800); // 前面动静引出来的那一扫先走完
+  const before = releases;
+  await sleep(1_500);
+  assert.equal(releases - before, 0, `${what}：停住期间还在反复判定`);
 };
 /** 一对改了同一个文件的前置，加一个建在它们上面的下游。 */
 async function pair(p: Awaited<ReturnType<typeof project>>, tag = "") {
@@ -131,6 +141,7 @@ try {
     await sweepTwice([a, b]);
     assert.equal(asked(b).length, 1, "同一对只自动叫一次");
     assert.equal(asked(a).length, 0, "也不换另一条去叫");
+    await idle("没解掉、等用户点");
 
     hold(b);
     const path = `/tasks/${d}/prerequisites/resolve-conflict`;
@@ -205,6 +216,7 @@ try {
     assert.equal(refused.blocked, true);
     assert.match(refused.reason ?? "", /合不到一起；没有能自动去解的（.*在等你答复.*）/);
     assert.deepEqual((await view(two.d)).conflict, { files: ["same.txt"], canRetry: false });
+    await idle("几条下游一起停着");
     await db.update(tasks).set({ resumePrompt: null }).where(eq(tasks.id, two.b));
     notePrerequisiteProgress(two.b);
     await until("合适了：自己来", () => asked(two.b).length === 1);

@@ -37,9 +37,9 @@ const MAX_ATTEMPTS = 3;
 const RETRY_AFTER_MS = 20_000;
 export const STOPPED_NOTE = "被你停下了";
 
-/** 这份账动了：它自己那一格重发，前置那一种还要叫等着它的下游重判。 */
+/** 这份账动了：它自己那一格重发，等着它的下游重判（不管哪一种交接，它在解的时候都不能再接别的）。 */
 export async function conflictHandoffChanged(row: ConflictHandoffRow): Promise<void> {
-  if (row.kind === "prerequisite") (await import("./prerequisite-launch.js")).notePrerequisiteProgress(row.taskId);
+  (await import("./prerequisite-launch.js")).notePrerequisiteProgress(row.taskId);
   await republishTaskView([row.taskId]);
   if (row.kind === "target") bus.publish({ type: "task.acceptGate", taskId: row.taskId });
 }
