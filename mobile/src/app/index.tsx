@@ -19,6 +19,7 @@ import {
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { groupLabel } from "@/lib/util";
 import { Pill } from "@/components/ui";
+import { HubOfflineBanner } from "@/components/HubOfflineBanner";
 import { SideDrawer } from "@/components/SideDrawer";
 import { TaskListRow } from "@/components/TaskListRow";
 import { PreviewMoreRow, SectionHeader } from "@/components/TaskSectionHeader";
@@ -227,6 +228,8 @@ function TaskList() {
           <View style={{ flex: 1 }} />
         )}
       </View>
+
+      <HubOfflineBanner style={{ marginBottom: 8 }} />
 
       {/* 视图切换:全部(更新时间倒序) / 按分组;分组视图右侧进入分组管理 */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingBottom: 8 }}>

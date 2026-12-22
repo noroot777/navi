@@ -5,11 +5,11 @@ import { readFile } from "node:fs/promises";
 import { join, extname, normalize, sep } from "node:path";
 import type { Context, Hono } from "hono";
 import { stampHumanActionToken } from "./auth/human-action-token.js";
-import { pageWebHash, stampWebHash } from "./web-build.js";
+import { WEB_ROOT, pageWebHash, stampWebHash } from "./web-build.js";
 import { CODE_DIR } from "./paths.js";
 
-// 路径按代码目录解析，跟 cwd 无关。
-const WEB_DIST = join(CODE_DIR, "web", "dist");
+// 路径按代码目录解析，跟 cwd 无关（WEB_ROOT 缺省就是代码根下的 web/，见 web-build.ts）。
+const WEB_DIST = join(WEB_ROOT, "dist");
 const hasWebBuild = existsSync(join(WEB_DIST, "index.html"));
 
 const MIME: Record<string, string> = {

@@ -1,11 +1,11 @@
-// Hub 的账号 ↔ 本机绑定（docs/hub.md 6.1）。读写都在 hub/bindings.ts。
+// Hub 的账号 ↔ 本机绑定（docs/hub.md 6.1）。读写都在 hub/bindings.ts。文件后半是本机这一侧的两张表。
 //
 // 只有 Hub（多人 + workplace=local）往里写；别的实例恒为空。建表照常建，是为了让 `navi hub …` 管理命令
 // 和服务读同一份 schema，不用分「是不是 Hub」两套。
 //
 // 「一个账号只绑一台本机」（第一期）**写在代码里，不写进索引**：第二期要放开成一个账号绑多台，到时候只改
 // bindMachine 那一处，不用迁移表。指纹上的唯一索引是永久的：一台机器同一时刻只属于一个账号。
-import { index, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
 export const hubBindings = sqliteTable(
@@ -48,6 +48,43 @@ export const hubBindCodes = sqliteTable(
   }),
 );
 
+/**
+ * 本机撤回过的绑定号（墓碑，hub/bindings.ts `unbindInstance`）。撤回和创建可能乱序到达：撤回先到时那一号还不存在，
+ * 只删「此刻有的」管不住之后迟到的创建。记下这一号已经撤回，之后带这一号的绑定一律拒，两边在 Hub 上就有唯一的
+ * 先后。只需留到不可能再有带这一号的请求被收下：绑定请求的签名时间戳 Hub 只收前后 2 分钟，留 1 小时。
+ */
+export const hubBindingTombstones = sqliteTable("hub_binding_tombstones", {
+  bindingId: text("binding_id").primaryKey(),
+  fingerprint: text("fingerprint").notNull(),
+  at: text("at").notNull(),
+});
+
+// ── 本机这一侧（docs/hub.md 6、7）：本机绑了哪台 Hub、权限开关、经 Hub 来的操作留账 ─────────────────────
+// 读写在 hub-local/state.ts、hub-local/audit.ts。只有绑过 Hub 的本机往里写；Hub 自己恒为空。不进预览库
+// （preview-seed.ts 的表名单里没有它们）：预览实例不连 Hub。
+
+/** 一个键一份 JSON（同 im_meta）：`binding`、`cleanups` 两个键（hub-local/state.ts）。 */
+export const hubLocalMeta = sqliteTable("hub_local_meta", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const hubLocalAudit = sqliteTable(
+  "hub_local_audit",
+  {
+    id: text("id").primaryKey(),
+    at: text("at").notNull(),
+    hubUser: text("hub_user").notNull(),
+    method: text("method").notNull(),
+    path: text("path").notNull(),
+    status: integer("status").notNull(),
+    /** 被本机拒掉的原因；放行的是 null。 */
+    denied: text("denied"),
+  },
+  (t) => ({ atIdx: index("hub_local_audit_at_idx").on(t.at) }),
+);
+
 export async function ensureHubSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS hub_bindings (
@@ -63,5 +100,12 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS hub_bind_codes_code_idx ON hub_bind_codes (code_hash);
     CREATE INDEX IF NOT EXISTS hub_bind_codes_user_idx ON hub_bind_codes (user_id);
+    CREATE TABLE IF NOT EXISTS hub_binding_tombstones (binding_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS hub_local_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS hub_local_audit (
+      id TEXT PRIMARY KEY, at TEXT NOT NULL, hub_user TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL,
+      status INTEGER NOT NULL, denied TEXT
+    );
+    CREATE INDEX IF NOT EXISTS hub_local_audit_at_idx ON hub_local_audit (at);
   `);
 }

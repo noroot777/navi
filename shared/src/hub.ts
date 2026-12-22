@@ -40,12 +40,22 @@ export interface HubBindRequest {
   nonce: string;
   signature: string;
   machineName?: string;
+  /**
+   * 这一条绑定的号（Hub 拿它当这条绑定的主键），由本机出发前自己定。应答丢了、本机不知道 Hub 那边绑上没有时，
+   * 本机照样知道「要撤回的是哪一条」，撤回只删这一条，不会误伤之后新绑的。不进签名：它只给这条绑定起名，
+   * 被改了的后果是撤回对不上号、什么也不删。不给由 Hub 生成（命令行、旧客户端）。
+   */
+  bindingId?: string;
 }
+
+/** 绑定的号的形状。 */
+export const HUB_BINDING_ID_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** `POST /_hub/bind` 的应答。 */
 export interface HubBindResult {
   user: { id: string; name: string };
   fingerprint: string;
+  bindingId: string;
 }
 
 /**
@@ -54,6 +64,43 @@ export interface HubBindResult {
  */
 export function hubBindCanonical(input: { hubHost: string; ts: number; nonce: string; code: string }): string {
   return ["navi-hub-bind-v1", input.hubHost, String(input.ts), input.nonce, input.code].join("\n");
+}
+
+/**
+ * `POST /_hub/bind/preview` 的应答：本机拿用户抄来的码先问一句「会绑到谁、管理员是谁」，绑定前那段告知
+ * （6.6）要写出管理员的名字。码不作废，也不需要本机签名：它只回答拿着码的人本来就该知道的事。
+ */
+export interface HubBindPreview {
+  /** Hub 自己配置的公网地址。本机只签用户填的那个地址的主机名，两者对不上就不往下走。 */
+  publicUrl: string;
+  account: { name: string };
+  /** 能登录的管理员的名字。 */
+  admins: string[];
+}
+
+/**
+ * 本机交给 `POST /_hub/unbind`：本机设置里点「断开并解绑」，或者撤回一次没记下的绑定。签名证明是这台机器自己
+ * 要解。只撤 `bindingId` 那一条：它已经不在（解过、被新绑的顶掉）就什么也不删，迟到的撤回不会删掉之后新绑的那条。
+ * 不论删没删到，Hub 都记下「这一号撤回了」，之后迟到的、带这一号的绑定请求一律被拒（答 409）：撤回和创建谁先到
+ * Hub，结局都是这一号没有绑定。
+ */
+export interface HubUnbindRequest {
+  publicKey: string;
+  bindingId: string;
+  ts: number;
+  nonce: string;
+  signature: string;
+}
+
+/** `POST /_hub/unbind` 的应答。`ok` 恒为 true（本机只认它）；`removed`：这一次有没有删掉一条。 */
+export interface HubUnbindResult {
+  ok: true;
+  removed: boolean;
+}
+
+/** 解绑签名覆盖的内容。同绑定，带 Hub 的主机名；时间戳 Hub 只收前后 2 分钟。 */
+export function hubUnbindCanonical(input: { hubHost: string; ts: number; nonce: string; fingerprint: string; bindingId: string }): string {
+  return ["navi-hub-unbind-v2", input.hubHost, String(input.ts), input.nonce, input.fingerprint, input.bindingId].join("\n");
 }
 
 // ── 隧道（docs/hub.md 4.1）────────────────────────────────────────────────────
@@ -215,4 +262,130 @@ export interface HubSettingsView {
   /** `""` = 用缺省地址。 */
   webDownloadBase: string;
   defaultWebDownloadBase: string;
+}
+
+// ── 本机这一侧（docs/hub.md 4.2、5.5、6、8）────────────────────────────────────
+// 本机设置 → Hub 读写的接口都在本机的 `/api/hub/*` 下，只认本机自己发的页面（经 Hub 来的一律不收，Hub 也
+// 不转 `/api/hub/*`）。
+
+/**
+ * 绑定前本机设置页显示的那段话（6.6），用户确认过才能绑。写在这里是为了本机接口和设置页说的是同一句：
+ * 如实告知，不包装成「安全」。
+ */
+export function hubBindNotice(input: { hubUrl: string; admins: string[] }): string {
+  const admins = input.admins.length ? input.admins.join("、") : "（这台 Hub 还没有能登录的管理员）";
+  return `绑定后，这台 Hub 的管理员（${input.hubUrl}，管理员：${admins}）在技术上能以你的身份操作这台电脑上的 Navi，`
+    + "包括让 agent 在你的项目里改代码、跑命令，并能看到经过的所有内容。只绑定你信任的人运营的 Hub。";
+}
+
+/**
+ * 隧道此刻的状态。`off`：没绑定，或者关掉了「允许经 Hub 访问」；`refused`：Hub 拒绝了握手（绑定已失效、时钟
+ * 差太多），原因原文在 `lastError`；`error`：连不上（证书不受信、代理拒绝、网络不通），同样带原文。
+ */
+export type HubTunnelState = "off" | "connecting" | "connected" | "refused" | "error";
+
+/**
+ * 连 Hub 失败落在哪一类（第 9 节）：`cert` 证书不受信（含会解密 TLS 的公司代理换了证书）；`proxy` 坏在代理那一跳
+ * （连不上代理、要认证、不放行、判不出该走哪个代理）；`network` 其余（拒绝连接、域名解析不出、超时、被 Hub 拒）。
+ * 设置页的标题照它写，不笼统说「连不上」。
+ */
+export type HubNetFailureKind = "cert" | "proxy" | "network";
+
+/** 本机能收紧的权限（6.4）。「允许经 Hub 访问」是 `HubConnectionView.enabled`，不在这里。 */
+export interface HubLocalPermissions {
+  /** 终端与常用命令。打开后经 Hub 能在本机执行任意命令，所以默认关。 */
+  terminal: boolean;
+  /** 浏览本机目录（加项目用）。 */
+  fsBrowse: boolean;
+  /** 修改执行器、供应商和 API key。关掉后经 Hub 只能用，不能改。 */
+  executors: boolean;
+  /** 验收、合并、推送。关掉后这些只能在本机上点。 */
+  accept: boolean;
+}
+
+export const DEFAULT_HUB_LOCAL_PERMISSIONS: HubLocalPermissions = { terminal: false, fsBrowse: true, executors: true, accept: true };
+
+/** `/api/health` 的 `instance.hub` 段（第 8 节），只对本机直连回答。没绑定时整段是 null。 */
+export interface HubLocalHealth {
+  url: string;
+  state: HubTunnelState;
+  transport: "upgrade" | "ws" | null;
+  /** 这条隧道连上的时间（ISO）。没连上是 null。 */
+  since: string | null;
+  lastError: string | null;
+  /** `lastError` 落在哪一类，没出错是 null。 */
+  errorKind: HubNetFailureKind | null;
+  /** Hub 上有没有本机此刻这份前端。Hub 还没说过、或者本机刚换了前端 Hub 还没核对是 null。 */
+  webOnHub: boolean | null;
+}
+
+/** `GET /api/hub/connection`：本机设置 → Hub 那一页要的全部。 */
+export interface HubConnectionView {
+  bound: boolean;
+  hubUrl: string | null;
+  /** 绑的是 Hub 上哪个账号、是不是管理员、管理员是谁。握手和状态通知时 Hub 会更新它。 */
+  account: HubTunnelAccount | null;
+  boundAt: string | null;
+  /** 本机的机器身份（绑没绑都有）：Hub 的绑定列表里认的就是它。 */
+  fingerprint: string;
+  shortFingerprint: string;
+  /** 允许经 Hub 访问。关掉 = 断开隧道，不解绑。 */
+  enabled: boolean;
+  permissions: HubLocalPermissions;
+  tunnel: {
+    state: HubTunnelState;
+    transport: "upgrade" | "ws" | null;
+    since: string | null;
+    lastError: string | null;
+    errorKind: HubNetFailureKind | null;
+    /** 正在连的是第几次（连上后归零）、下一次重试在什么时候（ISO）。 */
+    attempt: number;
+    nextRetryAt: string | null;
+    lastDisconnect: { at: string; why: string } | null;
+  };
+  /** 本机此刻这份前端，和 Hub 上有没有它（5.5）。 */
+  web: {
+    version: string | null;
+    webHash: string | null;
+    webOnHub: boolean | null;
+    /** 「导出前端包」存成的文件名，和管理员要跑的那条导入命令。没有构建身份时是 null。 */
+    exportName: string | null;
+    importCommand: string | null;
+  };
+  /**
+   * 飞书深链（第 7 节）。绑定后没填过的自动改成 Hub 的地址；用户自己填过别的，`pending` 为 true，设置页
+   * 先问再改（`POST /api/hub/connection/feishu-link`）。没绑定时是 null。
+   */
+  feishuLink: { current: string | null; hub: string; pending: boolean } | null;
+  /**
+   * Hub 上可能还留着、本机要撤回的绑定（解绑时 Hub 没联系上、绑定的应答丢了、绑定作废了）。本机隔一阵自己重试，
+   * 只撤那一条。`lastError` 是最近一次没撤成的原因。
+   */
+  cleanup: { pending: number; lastError: string | null };
+}
+
+/** `POST /api/hub/connection/preview` 的应答：绑定前给用户看的东西。 */
+export interface HubBindPreviewView {
+  hubUrl: string;
+  preview: HubBindPreview;
+  notice: string;
+}
+
+/** `DELETE /api/hub/connection` 的应答。Hub 没联系上时本机照样解绑、不再连它，Hub 上那条要去 Hub 上解。 */
+export interface HubUnbindOutcome {
+  view: HubConnectionView;
+  hubUnbound: boolean;
+  warning: string | null;
+}
+
+/** 本机留账（6.6）：经 Hub 来的写操作和被拒的请求各一条，`GET /api/hub/audit` 新的在前。 */
+export interface HubAuditEntry {
+  at: string;
+  /** Hub 上的账号名，显示成「经 Hub · 账号名」。 */
+  hubUser: string;
+  method: string;
+  path: string;
+  status: number;
+  /** 被本机的路由分类或权限开关拒掉时的原因；放行的是 null。 */
+  denied: string | null;
 }

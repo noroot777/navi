@@ -1,5 +1,7 @@
 import { setReopenDismissed } from "../preview-workspace/reopenPreference.ts";
+import { usePreviewAvailable } from "../preview-workspace/previewAvailability.ts";
 import { browserPreviewUrl } from "../lib/previewUrl.ts";
+import { httpUrlOnly } from "../lib/safeUrl.ts";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Task } from "@navi/shared";
 import { MagnifyingGlass, MonitorPlay, SpinnerGap, StopCircle, Terminal } from "@phosphor-icons/react";
@@ -38,6 +40,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   // 审查恰好在对话框开着时结束，调轮数那扇一收、派审那扇就会自己弹出来。
   const [reviewOpen, setReviewOpen] = useState<"rounds" | "review" | null>(null);
   const [logOpen, setLogOpen] = useState(false);
+  const previewAvailable = usePreviewAvailable();
   /**
    * 这颗按钮此刻正在做的那件事。**三件事必须分开**：`opening` 是「起预览的请求挂着」
    * （可以取消），`closing` 是「关一个已经起来的预览」，`canceling` 是「取消一次启动」。
@@ -177,7 +180,8 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
         // 收得掉那条刚就绪的记录）。这两种情况下宣告「预览已打开」并弹开新标签页，指的都是
         // 一个此刻并不存在的预览。
         if (owns(taskId, token)) {
-          const url = preview.url ? browserPreviewUrl(preview.url) : null;
+          // 地址是本机给的：只开 http(s)，别的协议（`javascript:` 之类）一律不开（docs/hub.md 3.2）。
+          const url = preview.url ? httpUrlOnly(browserPreviewUrl(preview.url)) : null;
           notify(url ? `预览已打开：${url}` : "预览已打开");
           if (url) window.open(url, "_blank", "noopener,noreferrer");
         }
@@ -229,7 +233,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
           就是「我不等了」，而后端此刻确实收得掉（记录、pid、装依赖的进程都在盘上）。
           审查/验证旁路回合进行中照样可点（previewBlocked 已经把它放过去了）：那种回合
           只读工作区，用户此刻正该自己打开页面看一眼，后端为此同样放行。 */}
-      {(() => {
+      {previewAvailable && (() => {
         const previewLabel = action === "closing" ? "关闭中" : action === "canceling" ? "取消中" : previewStarting ? "启动中·点此取消" : free.state?.preview.running ? "关闭预览" : "打开预览";
         return (
           <button type="button" className={`reply-act is-preview${previewBusy || previewStarting ? " is-busy" : ""}`} data-state={action === "closing" ? "closing" : previewStarting ? "starting" : free.state?.preview.running ? "running" : "idle"} aria-label={previewLabel} aria-pressed={!!free.state?.preview.running} disabled={!taskReady || previewBlocked || locked || action === "canceling" || action === "closing"} onClick={() => void (previewStarting ? cancelPreview() : togglePreview())}>
@@ -238,19 +242,20 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
           </button>
         );
       })()}
-      {free.state?.preview.running && <PreviewServiceLinks key={task.id} services={free.state.preview.services ?? []} url={free.state.preview.url} />}
+      {previewAvailable && free.state?.preview.running && <PreviewServiceLinks key={task.id} services={free.state.preview.services ?? []} url={free.state.preview.url} />}
     </>
   );
   // 日志入口按 hasLog 给，不按 running 给：预览**起不来**的那一次同样留下了日志，
   // 而那正是最需要看它的时候。读日志是只读动作，接力/验收锁死也照给。
   // logArmed 是启动期间的那一档：hasLog 要等这次 POST 回来才翻真，可日志从
   // spawn 之前就在长，最长两分钟。
-  const logItem: IconMenuItem | null = free.state?.preview.hasLog || logArmedHere
+  // 用不了预览的页面（经 Hub）连日志也不给：日志里那几条是打不开的预览地址。
+  const logItem: IconMenuItem | null = previewAvailable && (free.state?.preview.hasLog || logArmedHere)
     ? { label: "预览日志", icon: <Terminal size={15} />, testId: "preview-log-open", onPick: () => setLogOpen(true) }
     : null;
   const dialogs = (
     <>
-      {logOpen && <PreviewLogDialog
+      {previewAvailable && logOpen && <PreviewLogDialog
         taskId={task.id}
         awaitingStart={action === "opening"}
         initialExpanded={(free.state?.preview.services?.length ?? 0) > 1 || (previewStarting && !free.state?.preview.services?.length)}

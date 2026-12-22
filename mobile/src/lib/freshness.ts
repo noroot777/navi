@@ -1,0 +1,52 @@
+// 回来的应答能不能写进当前状态。两条规矩：
+//   · **连接有代次**：换地址、换 key、换连法（直连 ↔ Hub）都开新的一代。上一代发出去的请求回来时一律作废，
+//     不论成功、失败还是「你的 Navi 不在线」—— 不然上一台电脑的项目会盖在新连接上，旧 Hub 的 503 会点亮
+//     新连接的横幅。
+//   · **同一代里按发出的先后**：每类状态（列表数据、本机在不在线）只认比上次写进去的更晚发出的那一个。5 秒的
+//     定时拉取、手动下拉、任务页的轮询会叠在一起，先发后到的旧结果不能盖掉更新的事实。
+// 纯模块（不碰 store、不碰存储），scripts/test-hub-connection.mjs 直接跑它。
+
+export interface RequestTicket {
+  readonly epoch: number;
+  readonly seq: number;
+}
+
+export type StateChannel = "list" | "hub";
+
+let epoch = 0;
+let issued = 0;
+const applied: Record<StateChannel, number> = { list: 0, hub: 0 };
+
+/** 发请求那一刻领一张票。 */
+export function issueTicket(): RequestTicket {
+  issued += 1;
+  return { epoch, seq: issued };
+}
+
+/** 这张票还属于当前这一代连接。 */
+export const isCurrent = (ticket: RequestTicket): boolean => ticket.epoch === epoch;
+
+/**
+ * 拿这张票去写某一类状态：属于当前这一代、而且比上次写进去的发得更晚，才放行并记下；否则这次结果作废。
+ * 同一张票可以写多类（一轮拉取同时写列表和「在线了」）。
+ */
+export function claim(channel: StateChannel, ticket: RequestTicket): boolean {
+  if (ticket.epoch !== epoch || ticket.seq < applied[channel]) return false;
+  applied[channel] = ticket.seq;
+  return true;
+}
+
+/** 换了一个连接：之前发出的票全部作废。 */
+export function nextEpoch(): void {
+  epoch += 1;
+  applied.list = issued;
+  applied.hub = issued;
+}
+
+/** 上一代连接的应答回来了：调用点照失败处理即可，它说的已经不是眼前这一台。 */
+export class StaleConnectionError extends Error {
+  constructor() {
+    super("连接已经换了，这次的结果作废");
+    this.name = "StaleConnectionError";
+  }
+}

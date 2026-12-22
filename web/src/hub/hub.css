@@ -1,0 +1,106 @@
+/* Hub 那几样（docs/hub.md）：页顶那一句、Hub 自己的那几页、绑定码。 */
+
+/* 页顶那一句，和「Navi 已更新」同一副长相（styles/global.css 的 .top-notices）。 */
+.hub-notice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: min(720px, calc(100vw - 32px));
+  padding: 4px 4px 4px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9999px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px color-mix(in oklab, var(--ink) 8%, transparent);
+  color: var(--ink);
+  font-size: var(--t-xs);
+  pointer-events: auto;
+}
+.hub-notice:not(:has(button)) {
+  padding-right: 11px;
+}
+.hub-notice button {
+  flex: none;
+  padding: 1px 9px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--ink);
+  color: var(--panel);
+  font: inherit;
+  font-weight: var(--w-medium);
+  cursor: pointer;
+}
+.hub-notice .hub-notice__close {
+  background: transparent;
+  color: var(--muted);
+}
+
+/* Hub 自己的那几页占满整个窗口（不在工作台里）。 */
+.hub-home {
+  height: 100vh;
+}
+.hub-home a.settings-back {
+  text-decoration: none;
+}
+
+.hub-bind-code__value {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: var(--t-lg);
+  letter-spacing: 0.08em;
+}
+
+/* 设置 → Hub（settings/HubSettings.tsx）。 */
+.hub-error {
+  color: var(--red);
+}
+.hub-bind-notice .ui-choice {
+  margin-top: 6px;
+}
+.hub-key-field {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.hub-key-field > span {
+  font-size: var(--t-xs);
+  font-weight: var(--w-medium);
+}
+.hub-key-field small {
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.hub-command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 4px;
+}
+.hub-command code {
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+/* 留账：一条一行，时间、谁、做了什么、结果。被拒的那几条结果标红。 */
+.hub-audit {
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+}
+.hub-audit li {
+  display: grid;
+  grid-template-columns: 88px minmax(56px, auto) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: baseline;
+  padding: 5px 16px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+.hub-audit code {
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hub-audit li[data-denied="yes"] > span:last-child {
+  color: var(--red);
+}

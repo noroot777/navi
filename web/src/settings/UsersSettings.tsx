@@ -12,6 +12,7 @@
 //    等于开一条账号接管链接(第 5 轮审查 P1)。
 import { useCallback, useEffect, useState } from "react";
 import type { UserRole, UserView } from "@navi/shared";
+import type { HubBindingView } from "@navi/shared/hub";
 import { suggestDirName, suggestGitEmail, userDirNameError, USER_DIR_NAME_HINT } from "@navi/shared/multiuser";
 import { ApiError } from "../lib/apiClient.ts";
 import { userApi } from "../lib/authApi.ts";
@@ -20,6 +21,8 @@ import { Button, TextInput } from "../components/ui.tsx";
 import "./users-settings.css";
 import { Select } from "../components/Select.tsx";
 import { localeDateTime } from "../lib/localeFormat.ts";
+import { seenLabel } from "../lib/pairing.ts";
+import { hubAccountApi } from "../hub/hubApi.ts";
 
 function absoluteInvite(url: string): string {
   return new URL(url, window.location.origin).toString();
@@ -71,6 +74,8 @@ export function UsersSettings({
   const [loading, setLoading] = useState(true);
   const [invite, setInvite] = useState<{ userId: string; url: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  // Hub:每个账号绑的是哪台本机(docs/hub.md 6.1)。管理员在这里能看、能解。
+  const [bindings, setBindings] = useState<HubBindingView[]>([]);
 
   const [name, setName] = useState("");
   const [dirName, setDirName] = useState("");
@@ -88,16 +93,18 @@ export function UsersSettings({
   //
   // 所以判据落在**响应形状**上,不靠 load/refresh 的先后:精简版一律不收,宁可留着上一份
   // 名单,等这一屏自己关掉。
+  const hubWorkplace = state.workplace === "local";
   const load = useCallback(async () => {
     try {
-      const rows = await userApi.list();
+      const [rows, bound] = await Promise.all([userApi.list(), hubWorkplace ? hubAccountApi.bindings() : Promise.resolve([])]);
       if (rows.every(isAdminRow)) setUsers(rows);
+      setBindings(bound);
     } catch (e) {
       notify(e instanceof ApiError ? e.message : "读不出用户列表");
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, hubWorkplace]);
 
   useEffect(() => {
     void load();
@@ -283,6 +290,7 @@ export function UsersSettings({
               user={user}
               self={state.user?.id === user.id}
               hub={hub}
+              binding={bindings.find((row) => row.userId === user.id) ?? null}
               onAct={act}
               onAccount={onAccount}
             />
@@ -303,16 +311,19 @@ function UserRow({
   user,
   self,
   hub,
+  binding,
   onAct,
   onAccount,
 }: {
   user: UserView;
   self: boolean;
   hub: boolean;
+  /** Hub:他绑的那台本机,没绑是 null。 */
+  binding: HubBindingView | null;
   onAct: (label: string, run: () => Promise<unknown>) => Promise<void>;
   onAccount: () => void;
 }) {
-  const [confirming, setConfirming] = useState<"suspend" | "reset" | null>(null);
+  const [confirming, setConfirming] = useState<"suspend" | "reset" | "unbind" | null>(null);
   const [pendingRole, setPendingRole] = useState<UserRole | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
 
@@ -347,6 +358,9 @@ function UserRow({
           {hub ? null : <>目录 <code>{user.dirName}</code></>}
           {!hub && user.gitEmail ? <> · git {user.gitName || user.name} &lt;{user.gitEmail}&gt;</> : null}
           {user.lastActiveAt ? <>{hub ? "" : " · "}最近活跃 {localeDateTime(user.lastActiveAt)}</> : null}
+          {hub ? <>{user.lastActiveAt ? " · " : ""}{binding
+            ? <>本机 {binding.machineName || binding.shortFingerprint}（{binding.lastSeenAt ? `${seenLabel(binding.lastSeenAt)}在线` : "还没连上来过"}）</>
+            : "还没绑本机"}</> : null}
         </div>
       </div>
 
@@ -360,7 +374,7 @@ function UserRow({
           <ConfirmInline
             text={
               pendingRole === "admin"
-                ? `${user.name} 将能管理所有用户、访问这台机器上的任意路径、开终端。`
+                ? hub ? `${user.name} 将能管理所有账号和他们的本机绑定。` : `${user.name} 将能管理所有用户、访问这台机器上的任意路径、开终端。`
                 : "降级后你立刻失去管理员权限，这一屏也随之关上 —— 只能由另一位管理员把你改回来。"
             }
             danger={pendingRole === "member"}
@@ -425,9 +439,24 @@ function UserRow({
                 作废链接
               </Button>
             ) : null}
+            {binding && (confirming === "unbind" ? (
+              <ConfirmInline
+                text="他那台电脑上的 Navi 会当场断开，要再用得拿新的绑定码重新绑。"
+                danger
+                onCancel={() => setConfirming(null)}
+                onConfirm={() => {
+                  setConfirming(null);
+                  void onAct("已解绑", () => hubAccountApi.unbind(binding.fingerprint));
+                }}
+              />
+            ) : (
+              <Button onClick={() => setConfirming("unbind")}>解绑本机</Button>
+            ))}
             {self ? null : confirming === "suspend" ? (
               <ConfirmInline
-                text="会断掉他的登录、停掉他名下在跑/排队的任务、暂停他建的日程。数据全部保留，随时能恢复。"
+                text={hub
+                  ? "会断掉他的登录和他那台本机的连接。绑定和他电脑上的数据都留着，随时能恢复。"
+                  : "会断掉他的登录、停掉他名下在跑/排队的任务、暂停他建的日程。数据全部保留，随时能恢复。"}
                 danger
                 onCancel={() => setConfirming(null)}
                 onConfirm={() => {

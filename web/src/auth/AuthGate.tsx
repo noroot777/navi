@@ -16,11 +16,17 @@ import { LoginPage } from "./LoginPage.tsx";
 import { PairPage, dropPairCode } from "./PairPage.tsx";
 import { ProjectJoinPage } from "./ProjectJoinPage.tsx";
 import { SetupWizard } from "./SetupWizard.tsx";
-import { AuthContext } from "./authContext.ts";
+import { AuthContext, isViaHub } from "./authContext.ts";
+import { HubHome } from "../hub/HubHome.tsx";
+import { setHubView } from "../hub/hubPresence.ts";
 import { AppStateScreen } from "../components/AppStateScreen.tsx";
 
-/** 领取链接与项目加入链接走真实路径,刷新后还在(邮件/群里发的就是这条 URL)。 */
-function routeOf(pathname: string): { kind: "claim" | "join"; token: string } | null {
+/**
+ * 领取链接与项目加入链接走真实路径,刷新后还在(邮件/群里发的就是这条 URL)。`/hub` 是 Hub 自己那几页
+ * (只在经 Hub 打开时有意义,别处一律回工作台)。
+ */
+function routeOf(pathname: string): { kind: "claim" | "join"; token: string } | { kind: "hub" } | null {
+  if (/^\/hub\/?$/.test(pathname)) return { kind: "hub" };
   const claim = /^\/claim\/([^/]+)\/?$/.exec(pathname);
   if (claim) return { kind: "claim", token: decodeURIComponent(claim[1]) };
   const join = /^\/join\/([^/]+)\/?$/.exec(pathname);
@@ -67,6 +73,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  // 经 Hub 打开的页面:本机在不在线、两边版本差多少,交给 hub/hubPresence.ts 盯着(页顶那一句读它)。
+  useEffect(() => {
+    if (state) setHubView(state);
+  }, [state]);
+
   // 已经进得来的设备又扫了一次码:那个码用不上,别让它留在地址栏里被收藏、被转发。
   const admitted = state !== null && !state.needsAccessKey;
   useEffect(() => {
@@ -81,8 +92,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   // 模式固定自用(本机自用模式、Navi.app 起的服务)就没有邀请这回事:领取 / 加入链接一律回工作台。
-  // 领取页因此要等身份状态到了再出(多一个 RTT),否则会先闪一下「领取你的 navi 账号」。
-  const ignoreRoute = route !== null && (state?.localOnly === true || state?.desktopApp === true);
+  // 领取页因此要等身份状态到了再出(多一个 RTT),否则会先闪一下「领取你的 navi 账号」。`/hub` 只在经 Hub 打开时有。
+  const ignoreRoute = route !== null && state !== null
+    && (route.kind === "hub" ? !isViaHub(state) : state.localOnly || state.desktopApp);
   useEffect(() => {
     if (ignoreRoute) {
       window.history.replaceState(null, "", "/");
@@ -138,6 +150,16 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
   if (route?.kind === "join" && !ignoreRoute) return <ProjectJoinPage token={route.token} onDone={leaveRoute} />;
 
+  // 经 Hub 登录了、还没绑本机(或者自己点进 `/hub`):Hub 自己那几页 —— 绑定本机、我的账号、用户。没绑时工作台
+  // 的每个接口都只会被 Hub 回 503,画出来就是一屏错误。
+  if (isViaHub(state) && (!state.hub?.bound || (route?.kind === "hub" && !ignoreRoute))) {
+    return (
+      <AuthContext.Provider value={{ state, refresh }}>
+        <HubHome />
+      </AuthContext.Provider>
+    );
+  }
+
   // 首启向导的后半段(供应商 / 执行器 / 项目)。它在 Provider **里面** —— 那三步都要
   // 读「我是谁」(多人模式下新建项目的路径前缀锁死在自己的目录里),而读 context 的前提
   // 是身份已经确认。前半段(SetupWizard)相反:那时还没确认,所以它在外面。
@@ -150,6 +172,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   }
 
   // 工作台渲染之前把「这一页是谁」交给已读同步（lib/taskReadSync.ts）：此后看的每一眼都当场记在他名下。
-  bindTaskReadsOwner(state.mode === "multi" ? state.user!.id : "");
+  // 经 Hub 打开时工作台的数据来自自用的本机,本机那边认的是机主(owner 是空串),不是 Hub 上的账号。
+  bindTaskReadsOwner(state.mode === "multi" && !isViaHub(state) ? state.user!.id : "");
   return <AuthContext.Provider value={{ state, refresh }}>{children}</AuthContext.Provider>;
 }

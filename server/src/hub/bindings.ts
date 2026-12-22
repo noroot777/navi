@@ -7,10 +7,10 @@
 // 隧道、外加每 2 秒整体拿 activeBindingOf 再核一遍，查不到就断。两条都得有：只靠通知漏掉命令行，只靠
 // 复核网页解绑要等一拍。
 import { randomInt } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, lt } from "drizzle-orm";
 import type { HubBindCode, HubBindingView } from "@navi/shared/hub";
 import { db } from "../db/index.js";
-import { hubBindCodes, hubBindings, users } from "../db/schema.js";
+import { hubBindCodes, hubBindings, hubBindingTombstones, users } from "../db/schema.js";
 import { fingerprintOf, shortFingerprint } from "../handoff-identity.js";
 import { tokenDigest } from "../auth/store.js";
 import { id, now } from "../util.js";
@@ -44,7 +44,7 @@ export async function mintBindCode(userId: string): Promise<HubBindCode> {
 
 export type BindOutcome =
   | { ok: true; binding: BindingRow; user: { id: string; name: string }; revoked: string[] }
-  | { ok: false; status: 400 | 403; error: string };
+  | { ok: false; status: 400 | 403 | 409; error: string };
 
 /**
  * 拿绑定码换一条绑定。调用方已经验过本机签名（hub/routes.ts）。码当场作废，同一事务里：
@@ -52,7 +52,12 @@ export type BindOutcome =
  *  · 这台机器原先挂在别的账号下的那条也拿掉（指纹唯一）。
  * 被拿掉的指纹回在 `revoked` 里，调用方据此断开它们的隧道。
  */
-export async function redeemBindCode(input: { code: string; publicKey: string; machineName: string }): Promise<BindOutcome> {
+/**
+ * `bindingId`：这条绑定的号（主键），本机自己定的（shared/src/hub.ts `HubBindRequest.bindingId`），不给就生成。
+ * 号已经被别的机器的绑定占着就拒：同一台机器重发同一个号，旧的那条先被顶掉，不算占用。这一号本机已经撤回过
+ * （墓碑，`unbindInstance`）也拒：撤回先到、这个创建迟到时，结局是「没绑上」，和本机记下的一致。码不作废。
+ */
+export async function redeemBindCode(input: { code: string; publicKey: string; machineName: string; bindingId?: string }): Promise<BindOutcome> {
   const digest = tokenDigest(normalizeBindCode(input.code));
   const fingerprint = fingerprintOf(input.publicKey);
   return db.transaction(async (tx): Promise<BindOutcome> => {
@@ -62,12 +67,18 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
     }
     const user = (await tx.select().from(users).where(eq(users.id, code.userId))).at(0);
     if (!user || user.status === "suspended") return { ok: false, status: 403, error: "这个绑定码对应的账号已被停用或删除" };
+    if (input.bindingId && (await tx.select().from(hubBindingTombstones).where(eq(hubBindingTombstones.bindingId, input.bindingId))).length) {
+      return { ok: false, status: 409, error: "这一次绑定本机已经撤回了：重新绑定一次" };
+    }
+    const rows = await tx.select().from(hubBindings);
+    const displaced = rows.filter((row) => row.userId === user.id || row.fingerprint === fingerprint);
+    if (input.bindingId && rows.some((row) => row.id === input.bindingId && !displaced.includes(row))) {
+      return { ok: false, status: 409, error: "这个绑定号已经被占用了：重新绑定一次" };
+    }
     await tx.update(hubBindCodes).set({ usedAt: now() }).where(eq(hubBindCodes.id, code.id));
-    const displaced = (await tx.select().from(hubBindings))
-      .filter((row) => row.userId === user.id || row.fingerprint === fingerprint);
     for (const row of displaced) await tx.delete(hubBindings).where(eq(hubBindings.id, row.id));
     const binding: BindingRow = {
-      id: id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
+      id: input.bindingId ?? id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
       boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null,
     };
     await tx.insert(hubBindings).values(binding);
@@ -76,6 +87,20 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
     if (outcome.ok && outcome.revoked.length) notifyRevoked(outcome.revoked);
     return outcome;
   });
+}
+
+/**
+ * 这个码此刻能换到哪个账号的绑定，不作废它（`POST /_hub/bind/preview`）。本机绑定前要给用户看「绑到谁、
+ * 管理员是谁」（6.6）。答复和 redeemBindCode 的判据一致，码不对时说的也是同一句。
+ */
+export async function previewBindCode(code: string): Promise<{ ok: true; user: { id: string; name: string } } | { ok: false; status: 400 | 403; error: string }> {
+  const row = (await db.select().from(hubBindCodes).where(eq(hubBindCodes.codeHash, tokenDigest(normalizeBindCode(code))))).at(0);
+  if (!row || row.usedAt || Date.parse(row.expiresAt) <= Date.now()) {
+    return { ok: false, status: 400, error: `绑定码不对、已经用过或过期了（${BIND_CODE_MINUTES} 分钟有效）。在 Hub 的「我的账号 → 绑定本机」重新拿一个` };
+  }
+  const user = (await db.select().from(users).where(eq(users.id, row.userId))).at(0);
+  if (!user || user.status === "suspended") return { ok: false, status: 403, error: "这个绑定码对应的账号已被停用或删除" };
+  return { ok: true, user: { id: user.id, name: user.name } };
 }
 
 /**
@@ -118,6 +143,28 @@ export async function unbindMachine(fingerprint: string, userId: string): Promis
   const row = (await db.delete(hubBindings)
     .where(and(eq(hubBindings.fingerprint, fingerprint), eq(hubBindings.userId, userId)))
     .returning()).at(0) ?? null;
+  if (row) notifyRevoked([row.fingerprint]);
+  return row;
+}
+
+/** 墓碑留多久：绑定请求的签名时间戳 Hub 只收前后 2 分钟（routes.ts），之后带这一号的请求不可能再被收下。 */
+const TOMBSTONE_MS = 60 * 60_000;
+
+/**
+ * 撤回这台机器的 `bindingId` 那一条（本机发起的解绑和撤回，`POST /_hub/unbind`），并记下「这一号撤回了」（墓碑）。
+ * 删除只按号：它已经不在了（解过、被新绑的顶掉）就什么也不删，迟到的撤回删不到之后新绑的那条。墓碑让之后迟到的、
+ * 带这一号的创建一律被拒（redeemBindCode）。删除、记墓碑在一个事务里，和创建（也在事务里）在 Hub 上就有唯一的先后：
+ * 先建后撤 = 删掉，先撤后建 = 拒掉，结局都是「这一号没有绑定」。回删掉的那条（没有就是 null）。
+ */
+export async function unbindInstance(fingerprint: string, bindingId: string): Promise<BindingRow | null> {
+  const row = await db.transaction(async (tx) => {
+    const removed = (await tx.delete(hubBindings)
+      .where(and(eq(hubBindings.fingerprint, fingerprint), eq(hubBindings.id, bindingId)))
+      .returning()).at(0) ?? null;
+    await tx.delete(hubBindingTombstones).where(lt(hubBindingTombstones.at, new Date(Date.now() - TOMBSTONE_MS).toISOString()));
+    await tx.insert(hubBindingTombstones).values({ bindingId, fingerprint, at: now() }).onConflictDoNothing();
+    return removed;
+  });
   if (row) notifyRevoked([row.fingerprint]);
   return row;
 }

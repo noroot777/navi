@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useIsLocalOnly, useIsMultiUser } from "../auth/authContext.ts";
+import { useIsLocalOnly, useIsMultiUser, useViaHub } from "../auth/authContext.ts";
 import { startPairNotify } from "../lib/pairNotify.ts";
 import { startSystemNotify } from "../lib/systemNotify.ts";
 
@@ -8,7 +8,9 @@ import { startSystemNotify } from "../lib/systemNotify.ts";
  * 挂在登录之后：没登录时连不上事件流。
  */
 export function SystemNotifications() {
-  const pairing = !useIsMultiUser() && !useIsLocalOnly();
+  // 经 Hub 打开时设备配对只在本机上做（docs/hub.md 2.2）。
+  const viaHub = useViaHub();
+  const pairing = !useIsMultiUser() && !useIsLocalOnly() && !viaHub;
   useEffect(() => startSystemNotify(), []);
   useEffect(() => (pairing ? startPairNotify() : undefined), [pairing]);
   return null;

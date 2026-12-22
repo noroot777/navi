@@ -89,6 +89,9 @@ function Body({
   if (file.kind === "image") return <ImageBody src={rawUrl} name={file.name} />;
   if (file.kind === "pdf") {
     // iframe 的无障碍名用 aria-label 而不是 title：原生 title 在这个仓库是受管控的存量。
+    // 不加 `sandbox` 属性：Chrome 对带 sandbox 的 iframe（放开哪几项都一样）一律不起内置的 PDF 查看器，只剩一张
+    // 「打不开」的图（2026-12-22 实测）。隔离靠响应本身：经 Hub 时 Hub 给它盖 `CSP: sandbox` + nosniff，Chrome
+    // 照常渲染（同一次实测）；查看器本身是浏览器的扩展页，碰不到这个页面（docs/hub.md 3.2 第 4 条）。
     return <iframe className="file-viewer__pdf" src={rawUrl} aria-label={`${file.name} 预览`} />;
   }
   if (pageUrl && !showSource) return <PageBody url={pageUrl} path={file.path} />;

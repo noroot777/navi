@@ -9,6 +9,7 @@ import type { MiddlewareHandler } from "hono";
 import { NAVI_HEADERS } from "@navi/shared/http-headers";
 import { sha256Hex } from "@navi/shared/web-build";
 import { WEB_BUILD_MANIFEST_FILE, WEB_HASH_META, isWebHash } from "@navi/shared/web-identity";
+import { clearEnv, readEnv } from "@navi/shared/env-names";
 import { CODE_DIR } from "./data-root.js";
 
 /** `indexSha`：这份构建里 index.html 的 sha256，交页面时拿它认「手里这份文档是不是这次构建的」。 */
@@ -43,8 +44,15 @@ export function webBuildReader(webRoot: string): () => WebBuild | null {
   };
 }
 
+/**
+ * 这台 navi 交出去的前端所在的目录（`dist/` 和 `build-manifest.json` 在它底下），缺省是代码根下的 `web/`。
+ * `NAVI_TEST_WEB_ROOT` 只给回归测试换一份夹具用（test:hub-local：本机把这份前端打包传到 Hub），读完从环境里拿掉。
+ */
+export const WEB_ROOT = readEnv(process.env, "NAVI_TEST_WEB_ROOT") || join(CODE_DIR, "web");
+clearEnv(process.env, "NAVI_TEST_WEB_ROOT");
+
 /** 这台 navi 自己交出去的那份前端。 */
-export const currentWebBuild = webBuildReader(join(CODE_DIR, "web"));
+export const currentWebBuild = webBuildReader(WEB_ROOT);
 
 /**
  * 交出去的这份 index.html 是哪份产物。身份文件和 dist 不是一次写成的：构建开工先删身份、文件一个个

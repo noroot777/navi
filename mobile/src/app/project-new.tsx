@@ -20,8 +20,8 @@ export default function NewProject() {
   const router = useRouter();
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const projects = useStore((s) => s.projects);
-  const setProjects = useStore((s) => s.setProjects);
+  // 只追加这一个：拿打开这一屏时的列表快照整份写回，会盖掉期间刷新进来的变化。
+  const upsertProject = useStore((s) => s.upsertProject);
   const setProjectId = useStore((s) => s.setProjectId);
 
   const [name, setName] = useState("");
@@ -65,7 +65,7 @@ export default function NewProject() {
     setError(null);
     try {
       const created = await api.createProject({ name: name.trim(), repoPath: path || undefined });
-      setProjects([...projects, created]);
+      upsertProject(created);
       setProjectId(created.id);
       router.back();
     } catch (e) {

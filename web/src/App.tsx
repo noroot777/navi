@@ -4,6 +4,7 @@ import { PreviewBadge } from "./components/PreviewBadge.tsx";
 import { ServiceFreezeNotice } from "./components/ServiceFreezeNotice.tsx";
 import { SystemNotifications } from "./components/SystemNotifications.tsx";
 import { WebUpdateNotice } from "./components/WebUpdateNotice.tsx";
+import { HubNotice } from "./hub/HubNotice.tsx";
 import { DraftProvider } from "./lib/DraftStore.tsx";
 import { WorkspaceShell } from "./workspace/WorkspaceShell.tsx";
 import { normalizedWorkspaceUrl } from "./workspace/workspaceHistory.ts";
@@ -30,6 +31,7 @@ export function App() {
       <div className="top-notices">
         <ServiceFreezeNotice />
         <WebUpdateNotice />
+        <HubNotice />
       </div>
       <SystemNotifications />
     </AuthGate>

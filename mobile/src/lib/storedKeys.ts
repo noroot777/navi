@@ -7,6 +7,8 @@
 export const STORED_KEYS = {
   baseURL: { current: "navi.baseURL", legacy: ["ash.baseURL", "harness.baseURL"] },
   apiKey: { current: "navi.apiKey", legacy: ["ash.apiKey"] },
+  // 直连本机还是经 Hub（connection.ts）。改名之后才有，没有旧名；没存过 = 直连。
+  connection: { current: "navi.connection", legacy: [] },
 } as const;
 
 export interface KeyValueStore {

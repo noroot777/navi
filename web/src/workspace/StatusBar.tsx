@@ -22,16 +22,20 @@ export function StatusBar({
   currentProject,
   taskMode,
   canUseTerminal,
+  terminalLocked = null,
   connected,
   terminal,
 }: {
   currentProject: ProjectView | null;
   taskMode: boolean;
   canUseTerminal: boolean;
+  /** 经 Hub 打开、本机没对 Hub 开终端时那颗按钮上的话：按钮还在，灰着，指上去说去哪开（docs/hub.md 6.4）。 */
+  terminalLocked?: string | null;
   connected: boolean;
   terminal: TerminalDock;
 }) {
   const showTerminal = canUseTerminal && !!currentProject;
+  const lockedTip = useHoverTip({ placement: "above" });
   const terminalTip = useHoverTip({ placement: "above" });
   const terminalLabel = `终端（${TERMINAL_SHORTCUT_LABEL}）`;
   return (
@@ -65,6 +69,14 @@ export function StatusBar({
 
           <TerminalTabStrip ariaLabel="状态栏中的终端" dock={terminal} idPrefix="status-terminal-tab" />
         </>
+      )}
+      {!showTerminal && terminalLocked && currentProject && (
+        <div className="status-bar__terminal-control">
+          <button {...lockedTip.anchorProps} type="button" className="status-bar__terminal-toggle" aria-disabled="true" aria-label={terminalLocked}>
+            <TerminalWindow size={15} aria-hidden="true" />
+          </button>
+          <HoverTip at={lockedTip.at}>{terminalLocked}</HoverTip>
+        </div>
       )}
 
       <div className="status-bar__right">
