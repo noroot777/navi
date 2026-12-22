@@ -23,6 +23,6 @@ export function machineLabel(machine: NamedMachine, all: readonly NamedMachine[]
 /** 绑定记录（管理员看的那份）里的那台电脑；机器名可能没报过。 */
 export const bindingMachine = (row: HubBindingView): NamedMachine => ({ id: hubMachineId(row.fingerprint), name: row.machineName.trim() || UNNAMED });
 
-/** 一台不在线的电脑上次什么时候在：「3 小时前在线」。 */
+/** 一台电脑上次什么时候在：「上次在线 3 小时前」。 */
 export const lastOnline = (machine: { lastSeenAt: string | null }): string =>
-  machine.lastSeenAt ? `${seenLabel(machine.lastSeenAt)}在线` : "还没连上来过";
+  machine.lastSeenAt ? `上次在线 ${seenLabel(machine.lastSeenAt)}` : "还没连上来过";

@@ -47,7 +47,8 @@
   white-space: nowrap;
 }
 .machine-menu__row > a:focus-visible { outline-offset: -2px; }
-.machine-menu__row > button { min-width: 0; font-weight: var(--w-medium); }
+/* 正看着的那台点不了，但不是「不可用」：照常的墨色，靠勾分出来。 */
+.machine-menu__row > button { min-width: 0; font-weight: var(--w-medium); opacity: 1; }
 .machine-menu__row > button > svg { margin-left: auto; }
 .machine-menu__name { overflow: hidden; text-overflow: ellipsis; }
 .machine-menu__row code { flex: none; color: var(--muted); font-size: var(--t-xs); }
