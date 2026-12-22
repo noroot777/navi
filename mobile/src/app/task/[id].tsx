@@ -32,7 +32,7 @@ import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
 import { ReplyComposer } from "@/components/ReplyComposer";
 import { HubOfflineBanner } from "@/components/HubOfflineBanner";
-import { SameConnection } from "@/components/SameConnection";
+import { MachinePage } from "@/components/MachinePage";
 import { canArchive } from "@navi/shared";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
 import type { Session, ScheduledMessage, Task } from "@navi/shared";
@@ -48,12 +48,12 @@ const PENDING_POLL_MS = 8000;
 export default function TaskDetailScreen() {
   const theme = useTheme();
   return (
-    <SameConnection>
+    <MachinePage>
       <View style={{ flex: 1, backgroundColor: theme.bg }}>
         <HubOfflineBanner />
         <TaskDetail />
       </View>
-    </SameConnection>
+    </MachinePage>
   );
 }
 
@@ -73,7 +73,7 @@ function TaskDetail() {
   // store, no live stream. `lines` is the parsed, displayable transcript.
   const [lines, setLines] = useState<LogLine[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [draft, setInput] = useDraft<string>("reply", id);
+  const [draft, setInput, holdDraft] = useDraft<string>("reply", id);
   const input = draft ?? "";
   const [commandResult, setCommandResult] = useState<{ taskId: string; text: string } | null>(null);
   const currentTaskId = useRef(id);
@@ -323,16 +323,17 @@ function TaskDetail() {
         Alert.alert("定时发送", "时间必须在将来");
         return;
       }
+      const dropSent = holdDraft();
       try {
         const r = await api.replyTask(id, text, { sendAt: sendAt.toISOString() });
-        setInput("");
+        dropSent();
         if (r?.message) {
           setPending((ps) => [...ps, r.message!].sort((a, b) => a.sendAt.localeCompare(b.sendAt)));
         } else {
           loadPending();
         }
       } catch (e) {
-        if (e instanceof StaleConnectionError && e.delivered) setInput("");
+        if (e instanceof StaleConnectionError && e.delivered) dropSent();
         alertFailure("定时失败", e);
       }
       return;

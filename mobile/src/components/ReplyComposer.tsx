@@ -7,6 +7,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { ScheduledMessage, TaskListItem } from "@navi/shared";
 import { useAndroidKeyboardOverlap, useKeyboardVisible } from "@/lib/keyboard";
 import { fonts, radius, useTheme } from "@/lib/theme";
+import type { DraftUpdate } from "@/lib/useDraft";
 import { DateTimeButton } from "@/components/DateTimeField";
 import { MonitorStrip } from "@/components/MonitorStrip";
 import { PendingMessageTray } from "@/components/PendingMessageTray";
@@ -34,7 +35,7 @@ export function ReplyComposer({
   frozen: boolean;
   dispatchedWorker: boolean;
   bottomInset: number;
-  onInputChange: (next: string) => void;
+  onInputChange: (next: DraftUpdate<string>) => void;
   onSend: (sendAt?: Date) => void;
   onPendingRemoved: (messageId: string) => void;
   onPendingReload: () => void;
@@ -91,7 +92,7 @@ export function ReplyComposer({
         messages={pending}
         onRemoved={onPendingRemoved}
         onReload={onPendingReload}
-        onRestoreText={(restored) => onInputChange(input.trim() ? `${restored}\n\n${input}` : restored)}
+        onRestoreText={(restored) => onInputChange((typed) => (typed?.trim() ? `${restored}\n\n${typed}` : restored))}
       />
 
       <SkillSuggestions

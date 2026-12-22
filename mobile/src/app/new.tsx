@@ -19,7 +19,7 @@ import { holdConnection, StaleConnectionError } from "@/lib/freshness";
 import { useTheme } from "@/lib/theme";
 import { useDraft } from "@/lib/useDraft";
 import { Pill, Button, Input } from "@/components/ui";
-import { SameConnection } from "@/components/SameConnection";
+import { MachinePage } from "@/components/MachinePage";
 import { ScheduleFields } from "@/components/ScheduleFields";
 import { TeamTaskOptions, type ExecutorSelection } from "@/components/TeamTaskOptions";
 import { ExecutionConfig } from "@/components/ExecutionConfig";
@@ -33,7 +33,7 @@ const firstLine = (s: string) =>
   s.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
 
 export default function NewTask() {
-  return <SameConnection><NewTaskForm /></SameConnection>;
+  return <MachinePage><NewTaskForm /></MachinePage>;
 }
 
 function NewTaskForm() {
@@ -48,7 +48,7 @@ function NewTaskForm() {
   const upsertGroup = useStore((s) => s.upsertGroup);
 
   // 写了一半的正文连同选的项目一起留着：离开再回来接着写，不会落到别的项目里。
-  const [draft, setDraft] = useDraft<{ body: string; projectId: string | null }>("new-task", "");
+  const [draft, setDraft, holdDraft] = useDraft<{ body: string; projectId: string | null }>("new-task", "");
   const body = draft?.body ?? "";
   const [projectId, setProjectId] = useState<string | null>(
     draft && projects.some((p) => p.id === draft.projectId) ? draft.projectId : storeProjectId,
@@ -278,6 +278,7 @@ function NewTaskForm() {
     setBusy(true);
     setError(null);
     const here = holdConnection();
+    const dropSent = holdDraft();
     try {
       const team = {
         lead: leadSelection.agentType,
@@ -315,10 +316,10 @@ function NewTaskForm() {
       if (launch === "run") await api.runTask(t.id).catch(() => {});
       else if (launch === "once") await api.setSchedule(t.id, { kind: "once", at: at.toISOString() });
       else if (launch === "cron") await api.setSchedule(t.id, { kind: "cron", cron: cron.trim() });
-      setDraft(undefined);
+      dropSent();
       if (here()) router.replace(`/task/${t.id}`);
     } catch (e) {
-      if (e instanceof StaleConnectionError && e.delivered) setDraft(undefined);
+      if (e instanceof StaleConnectionError && e.delivered) dropSent();
       setError(e instanceof Error ? e.message : String(e));
       setBusy(false);
     }

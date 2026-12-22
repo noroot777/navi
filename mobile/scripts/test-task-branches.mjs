@@ -11,6 +11,7 @@ const esbuild = require("esbuild");
 const mocks = {
   "react-native": `import React from "react";
     export const View = ({children}) => <div>{children}</div>;
+    export const ActivityIndicator = () => null;
     export const Text = ({children}) => <span>{children}</span>;
     export const ScrollView = View;
     export const KeyboardAvoidingView = View;
@@ -39,7 +40,8 @@ const mocks = {
     }`,
   "react-native-safe-area-context": `export const useSafeAreaInsets = () => ({bottom:0});`,
   "@/lib/theme": `export const useTheme = () => ({});`,
-  "@/lib/useDraft": `import {useState} from "react"; export const useDraft = () => useState(undefined);`,
+  "@/lib/useDraft": `import {useState} from "react"; export const useDraft = () => [...useState(undefined), () => () => {}];`,
+  "@/lib/currentMachine": `export const currentMachine = {known: () => true};`,
   "@/lib/util": `export const groupLabel = (group) => group.name;`,
   "@/lib/store": `export const useStore = (select) => select(window.mock.store);`,
   "@/lib/api": `export const api = {
@@ -89,7 +91,7 @@ const bundle = await esbuild.build({
       if (key === "@/lib/useTaskBranches") return {path:repo+"mobile/src/lib/useTaskBranches.ts"};
       if (key === "@/lib/alertFailure") return {path:repo+"mobile/src/lib/alertFailure.ts"};
       if (key === "@/lib/freshness") return {path:repo+"mobile/src/lib/freshness.ts"};
-      if (key === "@/components/SameConnection") return {path:repo+"mobile/src/components/SameConnection.tsx"};
+      if (key === "@/components/MachinePage") return {path:repo+"mobile/src/components/MachinePage.tsx"};
       if (key === "@/lib/constants") return {path:repo+"mobile/src/lib/constants.ts"};
       if (/^react(\/.*)?$/.test(key)) return {path:require.resolve(key)};
     });

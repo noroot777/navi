@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { MAX_QUESTION_ITEMS, type TaskListItem } from "@navi/shared";
@@ -13,6 +13,8 @@ import { useDraft } from "@/lib/useDraft";
 const QUESTION = "#22D3EE";
 const QUESTION_SOFT = "#22D3EE1A";
 const QUESTION_BORDER = "#22D3EE66";
+
+type Answer = { text?: string; items?: string[] };
 
 // ask_question answers remain one text payload. Multi-question UI only helps the
 // user compose that payload without losing the correspondence between questions.
@@ -35,7 +37,6 @@ export function QuestionCard({
   const readOnly = availability === "archived";
   const settling = availability === "settling";
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
   const questionKey = JSON.stringify({
     question: task.question,
     questionOptions: task.questionOptions,
@@ -43,36 +44,34 @@ export function QuestionCard({
   });
 
   // 写了一半的答复挂在「这个任务的这一问」名下：问题换了自然是空的，离开再回来还在。
-  const [answer, setAnswer] = useDraft<{ text?: string; items?: string[] }>("answer", `${task.id}\n${questionKey}`);
-  const draft = answer?.text ?? "";
-  const itemDrafts = answer?.items ?? items.map(() => "");
-  // 发出去的先留在框里给人看，卡片收走时再扔。
-  const answered = useRef(false);
+  const [answer, setAnswer, holdAnswer] = useDraft<Answer>("answer", `${task.id}\n${questionKey}`);
+  // 发出去的那份：草稿已经扔了，卡片收走之前框里照样给人看着。
+  const [sent, setSent] = useState<Answer | null>(null);
+  const shown = sent ?? answer;
+  const draft = shown?.text ?? "";
+  const itemDrafts = shown?.items ?? items.map(() => "");
 
-  useEffect(() => {
-    setSent(false);
-    answered.current = false;
-    return () => { if (answered.current) setAnswer(undefined); };
-  }, [questionKey, setAnswer]);
+  useEffect(() => setSent(null), [questionKey]);
 
   const answerText = isMulti
     ? formatQuestionAnswers(items, itemDrafts)
     : draft.trim();
-  const disabled = availability !== "ready" || sending || sent;
+  const disabled = availability !== "ready" || sending || !!sent;
 
   const send = async () => {
     // Multi-question answers may intentionally leave every item unanswered; the
     // explicit markers still communicate that choice. A single answer cannot be empty.
     if (disabled || (!isMulti && !answerText)) return;
     setSending(true);
+    const dropSent = holdAnswer();
     try {
       await api.answer(task.id, answerText);
       // Do not mutate the task locally. The normal 5s task poll is authoritative
       // and removes this card once question is cleared by the server.
-      setSent(true);
-      answered.current = true;
+      setSent(answer ?? {});
+      dropSent();
     } catch (error) {
-      if (error instanceof StaleConnectionError && error.delivered) setAnswer(undefined);
+      if (error instanceof StaleConnectionError && error.delivered) dropSent();
       alertFailure("答复失败", error);
     } finally {
       setSending(false);

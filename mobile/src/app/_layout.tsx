@@ -17,19 +17,21 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 const LIST_POLL_MS = 5000;
 
 /**
- * 换了一台电脑（人切的，或者当前这台被解绑）：开着的任务、表单都是上一台的，一起收掉，退回列表页。
+ * 换了一台电脑（人切的，或者当前这台被解绑）：开着的任务、表单都是上一台的，一起收掉，退回列表页。直接打开了某一页、
+ * 却得先选一台时同样：选电脑在列表页上。
  * 设置页除外：换地址、换 key 就发生在那里，验完由它自己退。
  */
 function HomeOnSwitch() {
   const router = useRouter();
   const pathname = usePathname();
   const generation = useStore((s) => s.generation);
+  const choosing = useStore((s) => s.choosing !== undefined);
   const seen = useRef(generation);
   useEffect(() => {
-    if (seen.current === generation) return;
+    if (seen.current === generation && !choosing) return;
     seen.current = generation;
     if (pathname !== "/" && pathname !== "/settings") router.dismissTo("/");
-  }, [generation, pathname, router]);
+  }, [choosing, generation, pathname, router]);
   return null;
 }
 

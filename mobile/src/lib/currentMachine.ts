@@ -1,5 +1,6 @@
 // machineSession.ts 接上这个 app 的 store 和存储。
-import { getConnection, rememberedMachine, rememberMachine } from "./config";
+import { getBaseURL, getConnection, rememberedMachine, rememberMachine } from "./config";
+import { draftScope, moveDrafts } from "./drafts";
 import { createMachineSession } from "./machineSession";
 import { useStore } from "./store";
 
@@ -14,4 +15,5 @@ export const currentMachine = createMachineSession({
   reset: (next, lists) => useStore.getState().resetConnection({ ...next, ...lists }),
   remembered: rememberedMachine,
   remember: rememberMachine,
+  identified: (machine) => moveDrafts(draftScope(getBaseURL(), null), draftScope(getBaseURL(), machine.id)),
 });

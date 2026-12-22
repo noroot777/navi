@@ -1,7 +1,7 @@
 // 手机经 Hub、名下有好几台电脑的真界面（docs/hub.md 6.5）。先在仓库根 `npm run build:mobile`，再跑：
 // cd mobile && npm run test:hub-machines-ui
 // 拿 mobile/dist 接一台假 Hub，用 headless Chrome 走：旧连接升级上来（一台 / 多台）、选一台并记住、离线横幅点名并切走、
-// 草稿留在原来那台、切换时旧那台的应答还在路上、开着任务页时被解绑、重名。两台上特意放同一个任务号，串了就看得出来。
+// 草稿留在原来那台、切走又切回来改过之后旧的提交才成功、切换时旧那台的应答还在路上、从某一页直接打开、开着任务页时被解绑、重名。两台上特意放同一个任务号，串了就看得出来。
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { access, mkdir, readFile } from "node:fs/promises";
@@ -35,7 +35,7 @@ const asking = (m) => ({
   ...task(m), id: "t2", title: `${m.id} 上的提问`, status: "paused", endedAt: null, question: "用哪一个端口？", questionOptions: [], questionItems: null,
 });
 
-const hub = { machines: [], seen: [], hold: null, held: 0 };
+const hub = { machines: [], seen: [], hold: null, held: 0, post: null, list: null };
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
   const reply = (status, body) => {
@@ -55,7 +55,7 @@ const server = createServer(async (request, response) => {
     response.writeHead(404).end();
     return;
   }
-  if (url.pathname === "/api/hub/machines") return reply(200, hub.machines);
+  if (url.pathname === "/api/hub/machines") { await hub.list; return reply(200, hub.machines); }
   hub.seen.push(`${request.method} ${url.pathname}${url.search}`);
   const id = url.searchParams.get("machine");
   if (!hub.machines.length) return reply(503, { error: "", hubOffline: true, bound: false, lastSeen: null });
@@ -65,6 +65,11 @@ const server = createServer(async (request, response) => {
   if (!machine.online) return reply(503, { error: "", hubOffline: true, bound: true, lastSeen: { at: machine.lastSeenAt, version: machine.version } });
   if (hub.hold?.id === machine.id) { hub.held += 1; await hub.hold.until; }
   const path = url.pathname;
+  if (request.method === "POST") {
+    await hub.post;
+    return reply(200, path === "/api/tasks" ? { ...task(machine), id: "t9" } : { answered: true, message: null, scheduled: true });
+  }
+  if (path === "/api/agents/detect") return reply(200, [{ type: "codex", bin: "codex", available: true, path: "/bin/codex", version: "1", resident: false }]);
   if (path === "/api/projects") return reply(200, [project(machine)]);
   if (path === "/api/tasks") return reply(200, [task(machine), asking(machine)]);
   if (path === "/api/tasks/t1") return reply(200, task(machine));
@@ -82,7 +87,7 @@ try {
   if (SHOTS) await mkdir(SHOTS, { recursive: true });
   browser = await chromium.launch(await chromeLaunchOptions());
   // 旧版本存下的样子：地址、key、连法，没有「哪一台」。
-  const open = async (machines, extra = {}) => {
+  const open = async (machines, route = "/") => {
     hub.machines = machines;
     hub.seen = [];
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
@@ -91,8 +96,8 @@ try {
     page.on("pageerror", (error) => assert.fail(error.message));
     await page.addInitScript((stored) => {
       for (const [key, value] of Object.entries(stored)) if (localStorage.getItem(key) === null) localStorage.setItem(key, value);
-    }, { "navi.baseURL": origin, "navi.connection": "hub", "navi.apiKey": "navi_old", ...extra });
-    await page.goto(`${origin}${BASE}/`);
+    }, { "navi.baseURL": origin, "navi.connection": "hub", "navi.apiKey": "navi_old" });
+    await page.goto(`${origin}${BASE}${route}`);
     return page;
   };
   const shot = (page, name) => (SHOTS ? page.screenshot({ path: join(SHOTS, `${name}.png`) }) : null);
@@ -107,6 +112,32 @@ try {
     assert.equal(await page.getByRole("button", { name: /^当前电脑/ }).count(), 0, "只有一台：界面和以前一样");
     assert.ok(hub.seen.length && hub.seen.every((line) => line.includes("machine=aaaa1111")), hub.seen.join("\n"));
     await shot(page, "one");
+    await page.context().close();
+  }
+
+  // —— 从「新建任务」直接打开，名单还没回来：先不给写；回来了写下的，离开再打开还在 ——
+  const body = (page) => page.getByPlaceholder("要这个 agent 做什么…").filter({ visible: true }).first();
+  {
+    let answer;
+    hub.list = new Promise((resolve) => { answer = resolve; });
+    const page = await open([MAC], "/new");
+    await page.getByRole("progressbar").first().waitFor();
+    assert.equal(await body(page).count(), 0, "还不知道是哪台：表单不挂");
+    hub.list = null;
+    answer();
+    await body(page).fill("刚打开就写的");
+    assert.ok(hub.seen.some((line) => line.includes("/api/agents/detect?machine=aaaa1111")), "只拉一次的那几样没有白发");
+    await page.evaluate((home) => { history.replaceState(null, "", home); dispatchEvent(new PopStateEvent("popstate")); }, `${BASE}/`);
+    await see(page, "aaaa1111 上的任务");
+    await press(page, "新建任务");
+    await body(page).waitFor();
+    assert.equal(await body(page).inputValue(), "刚打开就写的");
+    await page.context().close();
+  }
+  {
+    const page = await open([MAC, WIN], "/new");
+    await see(page, "选一台电脑");
+    assert.equal(new URL(page.url()).pathname, `${BASE}/`, "得先选：退回列表页去选");
     await page.context().close();
   }
 
@@ -137,9 +168,8 @@ try {
   assert.equal(await answer.inputValue(), "", "整页重开 = 关掉 app：草稿只在内存里");
   await answer.fill("先用 8080");
   await page.goBack();
-  const body = page.getByPlaceholder("要这个 agent 做什么…").filter({ visible: true }).first();
   await press(page, "新建任务");
-  await body.fill("给台式机的新任务");
+  await body(page).fill("给台式机的新任务");
   await page.goBack();
 
   // 写一半回复，这台掉线：横幅点名，就地切到在线的那台。
@@ -161,8 +191,8 @@ try {
   assert.equal(await answer.inputValue(), "", "答复同样");
   await page.goBack();
   await press(page, "新建任务");
-  await body.waitFor();
-  assert.equal(await body.inputValue(), "", "新建也同样");
+  await body(page).waitFor();
+  assert.equal(await body(page).inputValue(), "", "新建也同样");
   await page.goBack();
 
   // 切回去，正好还有应答在路上。
@@ -190,8 +220,52 @@ try {
   assert.equal(await answer.inputValue(), "先用 8080");
   await page.goBack();
   await press(page, "新建任务");
-  await body.waitFor();
-  assert.equal(await body.inputValue(), "给台式机的新任务");
+  await body(page).waitFor();
+  assert.equal(await body(page).inputValue(), "给台式机的新任务");
+
+  // 提交还没回来就切走，切回来改成别的，旧的提交这才成功：后来写的不能被它带走；没改过的照样收掉。
+  const late = async ({ enter, field, submit, text }) => {
+    await enter();
+    let answerNow;
+    hub.post = new Promise((resolve) => { answerNow = resolve; });
+    const posted = page.waitForRequest((r) => r.method() === "POST");
+    await submit();
+    await posted;
+    await page.goBack();
+    await press(page, "当前电脑：台式机，换一台");
+    await press(page, "书房 Mac，在线");
+    await see(page, "aaaa1111 上的任务");
+    await press(page, "当前电脑：书房 Mac，换一台");
+    await press(page, "台式机，在线");
+    await see(page, "bbbb2222 上的任务");
+    await enter();
+    await field().waitFor();
+    if (text) await field().fill(text);
+    const arrived = page.waitForResponse((r) => r.request().method() === "POST");
+    hub.post = null;
+    answerNow();
+    await arrived;
+    await page.waitForTimeout(300);
+    assert.equal(await field().inputValue(), text);
+    await page.goBack();
+  };
+  await page.goBack();
+  const making = {
+    enter: () => press(page, "新建任务"),
+    field: () => body(page),
+    submit: async () => { await press(page, "仅创建"); await press(page, "创建任务"); },
+  };
+  const answering = {
+    enter: () => page.getByText("bbbb2222 上的提问").filter({ visible: true }).first().click(),
+    field: () => answer,
+    submit: () => press(page, "发送答复"),
+  };
+  for (const text of ["切回来以后新写的", ""]) {
+    await late({ ...making, text });
+    await late({ ...answering, text });
+  }
+  await page.getByText("bbbb2222 上的任务").filter({ visible: true }).first().click();
+  await reply(page).waitFor();
 
   // 开着任务页时被解绑：说清是哪台，剩一台也等人选。
   hub.machines = [{ ...MAC, name: "台式机" }, row("cccc3333", "台式机")];

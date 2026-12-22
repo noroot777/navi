@@ -34,6 +34,8 @@ export interface MachineSessionDeps<Lists> {
   reset: (next: Partial<MachineState>, lists?: Lists) => void;
   remembered: () => MachineRef | null;
   remember: (machine: MachineRef) => void;
+  /** 一直没带编号连着的，其实就是这一台：记在「没编号」名下的东西归它。 */
+  identified: (machine: MachineRef) => void;
 }
 
 /** 旧 Hub 对这个地址的答复：没有、不让，或者转给了本机而本机不在线（新 Hub 的列表从不回这个）。 */
@@ -72,7 +74,7 @@ export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
       machines = null;
     }
     if (!claim("machines", ticket)) return;
-    const { machine: current, choosing } = deps.get();
+    const { machine: current, choosing, singleOnly } = deps.get();
     if (!machines) {
       if (!current) deps.set({ singleOnly: true, choosing: undefined });
       return;
@@ -86,6 +88,7 @@ export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
     const same = current && current.id === step.machine.id && current.name === step.machine.name;
     deps.set({ machines, singleOnly: false, choosing: undefined, ...(same ? {} : { machine: step.machine }) });
     if (!same) deps.remember(step.machine);
+    if (singleOnly && !current) deps.identified(step.machine);
   };
 
   return {
@@ -97,6 +100,9 @@ export function createMachineSession<Lists>(deps: MachineSessionDeps<Lists>) {
       if (singleOnly) return null;
       throw new HubMachineError("unspecified");
     },
+
+    /** 知道请求该落到哪台了没有。没有之前，属于某一台的页面都先不挂（MachinePage.tsx）。 */
+    known: (): boolean => !deps.viaHub() || settled(),
 
     /** 名下有好几台时当前这台怎么称呼；只有一台时是 null，界面照旧说「你的 Navi」。 */
     spokenName(): string | null {

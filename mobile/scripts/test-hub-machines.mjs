@@ -7,13 +7,15 @@
 //   · 当前这台被解绑（列表里没了、或请求先撞上 409）：清掉它的东西、说出名字、停下来等人选，剩一台也不自己换；
 //   · 旧版本留下的连接（没有编号）：不用重新登录，一台直接用、多台让人选；还不会分台数的旧 Hub 照旧不带编号；
 //   · 列表、缓存、草稿各归各的那台：切走留下、切回来还在，不出现在另一台上；
+//   · 发成了只扔发出去的那一版草稿，应答来之前又改过的留着；一直没编号连着的认出是哪台以后，草稿跟着归过去；
+//   · 还不知道是哪台之前，属于某一台的页面都不挂；
 //   · 直连本机：地址一个字都不变，也不去问列表。
 process.env.TZ = "Asia/Shanghai";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { HubMachineError, HubOfflineError, hubMachineProblemOf, hubOfflineText } from "../src/lib/connection.ts";
 import { fetchCliCapability, peekCliCapability } from "../src/lib/cliCapability.ts";
-import { draftKey, draftScope, readDraft, subscribeDrafts, writeDraft } from "../src/lib/drafts.ts";
+import { draftKey, draftScope, holdDraft, moveDrafts, readDraft, subscribeDrafts, writeDraft } from "../src/lib/drafts.ts";
 import { claim, connectionCache, holdConnection, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
 import { machineLabel, machineSeenText, parseMachineRecord } from "../src/lib/machines.ts";
 import { createMachineSession } from "../src/lib/machineSession.ts";
@@ -33,7 +35,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 function world({ machines = [], viaHub = true, stored = null, oldHub = false } = {}) {
   const hub = { machines, oldHub, seen: [], hold: null };
   const blank = { machine: null, machines: null, choosing: undefined, singleOnly: false };
-  const phone = { state: { ...blank, tasks: [], offline: null }, stored, resets: 0 };
+  const phone = { state: { ...blank, tasks: [], offline: null }, stored, resets: 0, identified: [] };
 
   const answer = (url) => {
     const { pathname, searchParams } = new URL(url);
@@ -71,6 +73,7 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
       reset: (next, lists) => { phone.resets += 1; phone.state = { ...blank, tasks: [], offline: null, ...next, ...lists }; },
       remembered: () => phone.stored,
       remember: (m) => { phone.stored = { id: m.id, name: m.name }; },
+      identified: (m) => { phone.identified.push(m.id); },
     });
     const deps = { ...wire, machineId: session.requestId, machineName: session.spokenName, onMachineProblem: session.problem };
     phone.session = session;
@@ -102,6 +105,8 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
   const { hub, phone, business } = world({ machines: [MAC] });
   await phone.refresh();
   assert.deepEqual(phone.state.tasks, ["t-aaaa1111"]);
+  assert.equal(phone.session.known(), true);
+  assert.deepEqual(phone.identified, [], "之前页面没挂，没有要归过去的草稿");
   assert.equal(phone.state.choosing, undefined, "只有一台：不用选");
   assert.equal(phone.session.spokenName(), null, "只有一台：界面不提名字");
   assert.deepEqual(business(), ["/api/tasks?machine=aaaa1111"], "编号照带");
@@ -121,7 +126,9 @@ function world({ machines = [], viaHub = true, stored = null, oldHub = false } =
 // —— 多台：先选，选过记住 ——
 {
   const { hub, phone, business } = world({ machines: [MAC, WIN] });
+  assert.equal(phone.session.known(), false, "刚打开、名单没回来：页面先不挂");
   await phone.refresh();
+  assert.equal(phone.session.known(), false, "等人选也一样");
   assert.equal(phone.state.choosing, null, "等人选，没有「刚才那台」");
   assert.equal(phone.state.machines.length, 2);
   assert.deepEqual(business(), [], "没选之前一条业务请求都不发");
@@ -321,6 +328,38 @@ for (const how of ["list", "409"]) {
   assert.equal(readDraft(draftKey(mac, "reply", "t1")), undefined, "清空就是没有");
   assert.equal(told, 3);
   off();
+
+  // 应答晚到：只扔发出去的那一版。改过再改回一样的字也算新写的。
+  const key = draftKey(mac, "new-task", "");
+  let dropSent = holdDraft(key);
+  dropSent();
+  assert.equal(readDraft(key), undefined, "没再动过：发成就扔");
+  for (const later of ["后来新写的", "发出去的"]) {
+    writeDraft(key, "发出去的");
+    dropSent = holdDraft(key);
+    writeDraft(key, "");
+    writeDraft(key, later);
+    dropSent();
+    assert.equal(readDraft(key), later);
+  }
+  writeDraft(key, "");
+  dropSent = holdDraft(key);
+  writeDraft(key, "发的时候还空着，后来才写");
+  dropSent();
+  assert.equal(readDraft(key), "发的时候还空着，后来才写");
+
+  // 认出没编号的就是这一台：写过的归过去，还开着的页面拿旧的归属接着写、接着扔也落在同一份上。
+  const unnamed = draftKey(draftScope("https://old.test", null), "reply", "t1");
+  const named = draftKey(draftScope("https://old.test", MAC.id), "reply", "t1");
+  writeDraft(unnamed, "写了一半");
+  dropSent = holdDraft(unnamed);
+  moveDrafts(draftScope("https://old.test", null), draftScope("https://old.test", MAC.id));
+  assert.equal(readDraft(named), "写了一半");
+  assert.equal(readDraft(draftKey(draftScope("https://old.test", WIN.id), "reply", "t1")), undefined);
+  dropSent();
+  assert.equal(readDraft(named), undefined);
+  writeDraft(unnamed, "接着写");
+  assert.equal(readDraft(named), "接着写");
 }
 
 // —— 旧连接升级：只有地址、key、连法，没有编号 ——
@@ -338,6 +377,14 @@ for (const how of ["list", "409"]) {
   assert.equal(none.phone.state.machine.id, MAC.id, "绑上第一台就自己接上");
 
   // 旧 Hub：没有列表，照旧不带编号；Hub 升级、又绑了第二台之后让人选。
+  const upgraded = world({ machines: [MAC], oldHub: true });
+  await upgraded.phone.refresh();
+  assert.equal(upgraded.phone.session.known(), true, "旧 Hub 只有一台：页面照常挂");
+  upgraded.hub.oldHub = false;
+  await upgraded.phone.refresh();
+  assert.deepEqual(upgraded.phone.identified, [MAC.id], "开着的时候 Hub 升级了：没编号时写的归这一台");
+  assert.equal(upgraded.phone.resets, 0);
+
   const old = world({ machines: [MAC], oldHub: true });
   await old.phone.refresh();
   await old.phone.refresh();
@@ -367,6 +414,7 @@ for (const how of ["list", "409"]) {
   const { hub, phone } = world({ viaHub: false, stored: { id: MAC.id, name: MAC.name } });
   await phone.refresh();
   assert.deepEqual(hub.seen, ["/api/tasks"], "不带编号，不问列表");
+  assert.equal(phone.session.known(), true, "直连：一打开就挂");
   assert.equal(phone.state.machine, null);
 }
 
@@ -395,6 +443,14 @@ assert.match(api, /taskReviewFileUrl:[\s\S]{0,80}withHubMachine\([\s\S]{0,260}ma
 assert.match(src("lib/data.ts"), /refreshAll = [\s\S]{0,40}currentMachine\.refresh\(api\.hubMachines, pullAll\)/);
 assert.match(src("app/_layout.tsx"), /loadHubMachine\(\)\]\);\s*currentMachine\.restore\(\);/, "开屏先读回上次那台，再拉第一轮");
 assert.match(src("lib/config.ts"), /cachedMachine\.hub !== cached\) return null/, "换了 Hub 地址，记着的那台不作数");
+for (const page of ["app/task/[id].tsx", "app/new.tsx", "app/project-new.tsx", "app/groups.tsx"]) {
+  assert.match(src(page), /return \(?\s*<MachinePage>/, `${page}：知道是哪台才挂，换了就收`);
+}
+for (const file of ["app/task/[id].tsx", "app/new.tsx", "components/QuestionCard.tsx"]) {
+  assert.match(src(file), /delivered\) dropSent\(\)/, `${file}：晚到的成功只扔发出去的那一版`);
+}
+assert.match(src("components/ReplyComposer.tsx"), /onRestoreText=\{\(restored\) => onInputChange\(\(typed\) =>/, "撤回晚到：接在此刻的字前面，不拿当时的盖回去");
+assert.match(src("lib/currentMachine.ts"), /identified: \(machine\) => moveDrafts\(/);
 const task = src("app/task/[id].tsx");
 assert.match(task, /useDraft<string>\("reply", id\)/);
 assert.match(task, /taskWorkspace\(id\)[^\n]*\n\s*if \(!here\(\)\) return;/, "删除：问完换了电脑就不往下走");
