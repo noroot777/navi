@@ -1,21 +1,13 @@
-import { useRef, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ArrowSquareOut, Check } from "@phosphor-icons/react";
 import type { HubMachineView } from "@navi/shared/hub";
 import { useFloatingMenu, useMenuKeys } from "../components/floatingMenu.ts";
 import { hubMachine } from "../lib/hubMachine.ts";
-import { seenLabel } from "../lib/pairing.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
-import { leaveTo, machineHome } from "./machineLeave.ts";
-import { machineLabel, twinTag } from "./machineNames.ts";
+import { followMachineLink, machineHome } from "./machineLeave.ts";
+import { lastOnline, machineLabel, twinTag } from "./machineNames.ts";
 import "./machine-switcher.css";
-
-/** 一台不在线的电脑旁边那句：「3 小时前在线」。 */
-export const lastOnline = (machine: Pick<HubMachineView, "lastSeenAt">): string =>
-  machine.lastSeenAt ? `${seenLabel(machine.lastSeenAt)}在线` : "还没连上来过";
-
-/** 不带修饰键的左键：别的点法（Cmd/Ctrl+点击、中键）照浏览器自己的来，开新标签页。 */
-const plainClick = (event: ReactMouseEvent) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
 /**
  * 名下的电脑列出来挑一台。每一台都是真链接，点了在这个标签页换过去；行尾的图标开新标签页，指到这一行才露出来。
@@ -70,9 +62,7 @@ export function MachineMenu({ machines, anchorRef, align = "start", side = "belo
                   aria-label={spoken}
                   onClick={(event) => {
                     onClose();
-                    if (!plainClick(event)) return;
-                    event.preventDefault();
-                    leaveTo(machineHome(machine.id), label);
+                    followMachineLink(event, machine.id, label);
                   }}
                 >
                   {body}

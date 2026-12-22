@@ -18,7 +18,13 @@
 .hub-notice:not(:has(button)) {
   padding-right: 11px;
 }
+/* 屏窄时一句话要折行，胶囊的圆角跟不上两行字。 */
+@media (max-width: 720px) {
+  .hub-notice { padding-block: 6px; border-radius: var(--r-lg); }
+}
 .hub-notice button {
+  overflow: hidden;
+  max-width: 220px;
   flex: none;
   padding: 1px 9px;
   border: 0;
@@ -27,6 +33,8 @@
   color: var(--panel);
   font: inherit;
   font-weight: var(--w-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 .hub-notice .hub-notice__close {
@@ -39,6 +47,28 @@
   height: 100vh;
 }
 .hub-home a.settings-back {
+  text-decoration: none;
+}
+
+/* 「绑定本机」卡上的一台电脑：重名时名字后面跟编号；动作靠右。 */
+.hub-machine-tag {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  font-weight: var(--w-regular);
+}
+.hub-machine-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.hub-machine-actions > span {
+  padding: 0 10px;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+.hub-machine-actions > a {
   text-decoration: none;
 }
 

@@ -304,7 +304,7 @@
     "test:hub-accounts": "tsx scripts/test-hub-accounts.ts",
     "//test:hub-tunnel": "Hub 的隧道与转发（docs/hub.md 第 3、4、8 节）：真 Hub + 用正式拨号原语的假本机。转发、20MB 上传、SSE 与断开释放、100 并发、两个账号各到各的；凭证不转、本机回的 HTML/SVG 只能下载、本机的 CSP 只有真正的 sandbox 才放行；经 Hub 不提供的回清楚的报错；426 后退到 WebSocket；网页解绑（含 GOAWAY 后还有 SSE 在传的会话）、命令行解绑、停用、换绑当场失效；本机冻住 10 秒内标离线、离线页。",
     "test:hub-tunnel": "tsx scripts/test-hub-tunnel.ts",
-    "//test:hub-machines": "一个账号绑几台电脑（docs/hub.md 6.7）：两台同时在线各收各的；没带编号的读写都拒、编号指着别人的或已解绑的也拒、不退回别的机器；机器列表；选机器页与上次那台；两台前端的文件全都同名而内容不同，从入口到懒加载、字体各走各的那一份，老前端说清要升级；重连、离线、换绑、停用、解绑（网页和命令行）互不影响；飞书卡片链接带本机自己的编号，深链填的是别的地址时不带。",
+    "//test:hub-machines": "一个账号绑几台电脑（docs/hub.md 6.7）：两台同时在线各收各的；没带编号的读写都拒、编号指着别人的或已解绑的也拒、不退回别的机器；机器列表；重名和没报名字的带上编号分得清；选机器页与上次那台；两台前端的文件全都同名而内容不同，从入口到懒加载、字体各走各的那一份，老前端说清要升级；重连、离线、换绑、停用、解绑（网页和命令行）互不影响；飞书卡片链接带本机自己的编号，深链填的是别的地址时不带。",
     "test:hub-machines": "tsx scripts/test-hub-machines.ts && tsx scripts/test-hub-machine-link.ts",
     "//test:hub-web-store": "Hub 的前端产物仓库（docs/hub.md 5.2、5.3、5.5）：包打包解包往返；签名验不过、没签名、被改过、多文件、越界路径、链接成员、manifest 不是对象一律拒；8 个进程并发导入、摆着残留目录，发布后一次都没读不到；先当开发版后验签的来源合并；自编译沿用官方版本号下载一次判 mismatch、失败一分钟不重试、发布地址放错包按失败算、首次并发只下一次；自编译 30 天清理、清理与另一进程的导入同锁；随 Hub 安装的前端对不上身份不收。",
     "test:hub-web-store": "tsx scripts/test-hub-web-store.ts",

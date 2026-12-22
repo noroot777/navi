@@ -96,7 +96,7 @@ export function HubSettings({ notify, onOpen }: { notify: Notify; onOpen: (secti
     <header className="settings-heading">
       <div>
         <h1>Hub</h1>
-        <p>绑定一台 Hub 后，在任何网络下用手机或浏览器登录它，用的就是这台电脑上的 Navi。</p>
+        <p>绑定一台 Hub 后，在任何网络下用手机或浏览器登录它，用的就是这台电脑上的 Navi。同一个账号还可以绑别的电脑，登录后随时换着看。</p>
       </div>
     </header>
   );
@@ -147,7 +147,7 @@ export function HubSettings({ notify, onOpen }: { notify: Notify; onOpen: (secti
           <div className="settings-row">
             <div>
               <b>Hub 账号</b>
-              <small>{account ? `${account.name}${account.admin ? " · Hub 管理员" : ""}` : "—"} · 这台电脑的指纹 {view.shortFingerprint}</small>
+              <small>{account ? `${account.name}${account.admin ? " · Hub 管理员" : ""}` : "—"}</small>
             </div>
           </div>
           <div className="settings-row">

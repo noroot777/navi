@@ -1,5 +1,6 @@
 // 名下的电脑怎么称呼（docs/hub.md 6.7）。平时只说名字；同名的不止一台时才带上编号，编号就是网址参数 `machine` 里那个。
 import { hubMachineId, type HubBindingView } from "@navi/shared/hub";
+import { seenLabel } from "../lib/pairing.ts";
 
 export interface NamedMachine {
   id: string;
@@ -21,3 +22,7 @@ export function machineLabel(machine: NamedMachine, all: readonly NamedMachine[]
 
 /** 绑定记录（管理员看的那份）里的那台电脑；机器名可能没报过。 */
 export const bindingMachine = (row: HubBindingView): NamedMachine => ({ id: hubMachineId(row.fingerprint), name: row.machineName.trim() || UNNAMED });
+
+/** 一台不在线的电脑上次什么时候在：「3 小时前在线」。 */
+export const lastOnline = (machine: { lastSeenAt: string | null }): string =>
+  machine.lastSeenAt ? `${seenLabel(machine.lastSeenAt)}在线` : "还没连上来过";

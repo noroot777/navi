@@ -30,7 +30,18 @@ export function pickFrom(machines: BindingRow[], machineId: string | null): Mach
 }
 
 /** 给人看的名字。机器名是本机自报的，可能没报。 */
-export const machineName = (binding: BindingRow): string => binding.machineName.trim() || `电脑 ${shortFingerprint(binding.fingerprint)}`;
+export const machineName = (binding: BindingRow): string => binding.machineName.trim() || "没有名字的电脑";
+
+/** 名下还有别的同名的：名字旁边要带上编号（网址参数 `machine` 里那个），否则 null。 */
+export const twinTag = (binding: BindingRow, machines: BindingRow[]): string | null =>
+  machines.some((row) => row.fingerprint !== binding.fingerprint && machineName(row) === machineName(binding)) ? hubMachineId(binding.fingerprint) : null;
+
+/** 一句话里怎么叫这台上的 Navi：名下只有一台时就是「你的 Navi」。 */
+export function naviOf(binding: BindingRow, machines: BindingRow[]): string {
+  if (machines.length < 2) return "你的 Navi";
+  const tag = twinTag(binding, machines);
+  return `「${machineName(binding)}${tag ? `（${tag}）` : ""}」上的 Navi`;
+}
 
 export function machineError(kind: "unspecified" | "unknown"): HubMachineErrorBody {
   return {

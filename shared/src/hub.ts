@@ -162,7 +162,7 @@ export const HUB_WEB_FILES_PATH = "/_hub/web/";
 export interface HubMachineView {
   /** 放进网址参数 `machine` 的编号。 */
   id: string;
-  /** 给人看的名字：本机自报的机器名，没报就是「电脑 + 短指纹」。会重名，不能拿来当编号。 */
+  /** 给人看的名字：本机自报的机器名，没报就是「没有名字的电脑」。会重名，不能拿来当编号。 */
   name: string;
   /** 完整指纹，解绑接口（`DELETE /api/hub/bindings/:fingerprint`）用它。 */
   fingerprint: string;

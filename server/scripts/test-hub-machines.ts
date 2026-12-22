@@ -6,6 +6,7 @@
 //   · 机器列表接口只列自己的；auth/state 的 hub 段说得出是哪台、挑没挑出来；
 //   · 页面有默认：选机器页（原地址留着、只补编号）→ 打开一台记住它 → 不带编号再来跳过去；编号对不上 404 说清楚；
 //     `//别处` 跳不出站；
+//   · 重名、没报名字的：各处带上编号分得清；不重名的不带；
 //   · 两台前端不一样：页面各发各的、盖着自己的编号，文件全都同名、内容不同，从页面到入口、懒加载、样式里的字体一路
 //     都在自己那一份里；没写明是哪一份又说不清是谁来要的，404 不乱给；
 //   · 老前端（不会带编号）：名下一台照发，多台时说那台要升级；
@@ -69,6 +70,23 @@ try {
     const page = await get("/");
     assert.equal(titleOf(page), "打开哪台电脑？");
     assert.match(page.text, /还没连上来过/);
+    assert.ok(!page.text.includes("<small>"), "不重名就不写编号");
+  }
+
+  // 两台重名、两台没报名字：列表和离线页都带上编号（离线页底下只列别的电脑，也要对着名下全部看重不重名）。
+  {
+    const others = [];
+    for (const [key, name] of [["machines-d", "公司 Mac"], ["machines-e", ""], ["machines-f", " "]] as const) others.push(await bind(hub, hub.adminKey, newMachine(key), name));
+    const [idD, idE, idF] = others.map(hubMachineId) as [string, string, string];
+    assert.deepEqual((await get("/api/hub/machines")).json().map((m: any) => m.name), ["公司 Mac", "家里 PC", "公司 Mac", "没有名字的电脑", "没有名字的电脑"]);
+    const page = await get("/");
+    const listed = (from: Reply) => [...from.text.matchAll(/<li><a [^>]*>([^<]*)(?: <small>([^<]*)<\/small>)?<\/a>/g)].map((m) => [m[1], m[2] ?? null]);
+    assert.deepEqual(listed(page), [["公司 Mac", idA], ["家里 PC", null], ["公司 Mac", idD], ["没有名字的电脑", idE], ["没有名字的电脑", idF]]);
+    const offline = await get(on(idA, "/"));
+    assert.equal(titleOf(offline), `「公司 Mac（${idA}）」上的 Navi 不在线`);
+    assert.deepEqual(listed(offline)[1], ["公司 Mac", idD], "同名的那台单独列在底下也带编号");
+    assert.equal(titleOf(await get(on(idB, "/"))), "「家里 PC」上的 Navi 不在线");
+    for (const fingerprint of others) assert.equal((await http(port, "DELETE", `/api/hub/bindings/${fingerprint}`, { headers: zhang })).status, 200);
   }
 
   const start = (name: string, machine: typeof machineA, one: typeof office) =>

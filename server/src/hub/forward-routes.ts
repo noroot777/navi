@@ -7,7 +7,7 @@
 import type { Context, Hono } from "hono";
 import { readHubMachine, type HubOfflineBody } from "@navi/shared/hub";
 import { forwardToTunnel } from "./forward.js";
-import { machineError, machineName, pickMachine } from "./machine-pick.js";
+import { machineError, naviOf, pickMachine } from "./machine-pick.js";
 import { routeOfApi } from "./route-split.js";
 import { signedIn } from "./routes.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
@@ -22,7 +22,7 @@ async function forwardForUser(c: Context, registry: TunnelRegistry, userId: stri
   const body: HubOfflineBody = {
     error: !binding
       ? "你的账号还没绑定本机：在 Hub 的「我的账号 → 绑定本机」拿一个绑定码，填进自己电脑上 Navi 的「设置 → Hub」"
-      : `${pick.machines.length > 1 ? `「${machineName(binding)}」上的 Navi` : "你的 Navi"} 不在线${lastSeen ? `，上次在线是 ${lastSeen.at}${lastSeen.version ? `（版本 ${lastSeen.version}）` : ""}` : ""}。在${pick.machines.length > 1 ? "那台" : "自己"}电脑上打开 Navi，它会自动连回来`,
+      : `${naviOf(binding, pick.machines)} 不在线${lastSeen ? `，上次在线是 ${lastSeen.at}${lastSeen.version ? `（版本 ${lastSeen.version}）` : ""}` : ""}。在${pick.machines.length > 1 ? "那台" : "自己"}电脑上打开 Navi，它会自动连回来`,
     hubOffline: true,
     bound: !!binding,
     lastSeen,
