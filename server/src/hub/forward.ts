@@ -206,7 +206,7 @@ export async function forwardToTunnel(target: TunnelTarget, request: Request, op
   }
   target.alive();
   const status = Number(head[":status"]);
-  const empty = method === "HEAD" || status === 204 || status === 304;
+  const empty = method === "HEAD" || [204, 205, 304].includes(status);
   if (empty) stream.close();
   return new Response(empty ? null : webBody(stream), { status, headers: (options.guard ?? guardResponseHeaders)(head) });
 }

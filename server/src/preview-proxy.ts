@@ -172,6 +172,17 @@ function looksLikeNavigation(method: string, header: (name: string) => string | 
   return !header("origin") && (header("accept") ?? "").includes("text/html");
 }
 
+/**
+ * 这个请求是不是「把一个页面装进 iframe」（工作台里的预览就是这么开的）。
+ *
+ * 它和顶层导航有两处不同，所以单走一条路，不并进 `looksLikeNavigation`：
+ *  · 这一帧的地址不在地址栏里，没有「内容 token 溜进地址栏」这回事；
+ *  · 沙箱里的文档自己刷新、跳转时算跨站，认领 cookie 带不回来，不能靠它续上会话。
+ * 所以认领之后整帧都待在内容那条道上：刷新、跳转、应用改地址都不离开，会话跟着内容 token 走。
+ * 明文 + 局域网收不到 `Sec-Fetch-*`，认不出来，照旧按上面那条兜底。
+ */
+const loadsFrame = (method: string, dest: string | undefined): boolean => method === "GET" && dest === "iframe";
+
 export async function loopback(port: number): Promise<string> {
   for (const host of HOSTS) {
     const ok = await new Promise<boolean>((resolve) => {
@@ -219,6 +230,18 @@ export function mountPreviewProxy(app: Hono): void {
     }
     const token = target.record.proxyToken!;
     const navigation = looksLikeNavigation(c.req.method, (name) => c.req.header(name));
+    const framed = loadsFrame(c.req.method, c.req.header("sec-fetch-dest"));
+    const claimNow = (): string => {
+      const life = Math.max(1, Math.round((target.grant.expires - Date.now()) / 1000));
+      return `${previewClaimCookie(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
+    };
+    // 装进 iframe 的第一下：没人认领过就由它认领（暗号照样种下，应用从这一帧里弹出的窗口还是同一个客户端），再换到内容
+    // 那条道上。已经有人认领、又拿不出暗号的不换 —— 那是别人复制走的地址，往下走，配空罐子。
+    if (framed && target.lane === "nav" && (target.grant.client === null || getCookie(c, previewClaimCookie(token)) === target.grant.client)) {
+      if (target.grant.client === null) c.header("set-cookie", claimNow());
+      c.header("cache-control", "no-store");
+      return c.redirect(requested.pathname.replace(`/${token}/`, `/${target.grant.content}/`) + requested.search, 302);
+    }
     let claim: string | null = null;
     if (navigation) {
       if (target.lane === "content") {
@@ -229,8 +252,7 @@ export function mountPreviewProxy(app: Hono): void {
         return c.redirect(target.navBase + target.suffix.slice(1) + requested.search, 302);
       }
       if (target.grant.client === null) {
-        const life = Math.max(1, Math.round((target.grant.expires - Date.now()) / 1000));
-        claim = `${previewClaimCookie(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
+        claim = claimNow();
       } else if (getCookie(c, previewClaimCookie(token)) !== target.grant.client) {
         const forked = forkGrant(token);
         if (!forked) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
@@ -312,7 +334,9 @@ export function mountPreviewProxy(app: Hono): void {
         else if (encoding === "deflate") data = inflateSync(data, { maxOutputLength: LIMIT });
         else if (encoding && encoding !== "identity") throw new Error("预览资源使用了不支持的压缩格式");
         result.delete("content-encoding"); result.delete("etag");
-        return new Response(rewritePreviewText(data.toString("utf8"), type, viewBase, view, target.path, target.navBase), { status, headers: result });
+        // 应用自己改地址（pushState）时写哪条道：顶层页面写地址栏那条，iframe 留在内容那条（见 loadsFrame）。
+        const navBase = framed ? viewBase : target.navBase;
+        return new Response(rewritePreviewText(data.toString("utf8"), type, viewBase, view, target.path, navBase), { status, headers: result });
       }
       streaming = true;
       response.once("close", release);

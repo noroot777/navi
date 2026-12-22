@@ -996,7 +996,7 @@ node local.mjs run
 
 代价：DNS 多一条记录，证书多一个名字，nginx 多一个 server 块，各加一次，以后加人不再动。照做的步骤见 hub-deploy.md 第 10 节。
 
-代码：Hub 侧 `server/src/hub/preview-host.ts`（域名分流、转发、两道闸、WebSocket）和 `preview-open.ts`（打开预览那一跳）；本机侧 `server/src/preview-access.ts`、`preview-proxy.ts`、`preview-proxy-upgrade.ts`、`hub-local/connector.ts`；两头共用的地址和 token 形状在 `server/src/preview-token.ts`。回归 `test:hub-preview`（端到端，和本机故意回恶意头的那一份）、web 的 `test:hub-preview-dom`。
+代码：Hub 侧 `server/src/hub/preview-host.ts`（域名分流、转发、两道闸、WebSocket）和 `preview-open.ts`（打开预览那一跳）；本机侧 `server/src/preview-access.ts`、`preview-proxy.ts`、`preview-proxy-upgrade.ts`、`hub-local/connector.ts`；两头共用的地址和 token 形状在 `server/src/preview-token.ts`。回归 `test:hub-preview`（端到端，本机故意回恶意头的一份、真浏览器里内嵌的一份）、web 的 `test:hub-preview-dom`。
 
 ### 13.1 一次打开
 
@@ -1038,6 +1038,8 @@ node local.mjs run
 ### 13.5 只放行一个 cookie
 
 本机靠一个 HttpOnly 的认领 cookie 分辨「还是同一个浏览器」和「另一个浏览器拿到了同一个地址」（`preview-access.ts`）。别的响应头里的 `Set-Cookie` Hub 一律去掉，这一个放行，但不照抄：名字必须是 `ashpv_client_<这次请求的 token>`、值必须是 32 位十六进制，其余属性由 Hub 重写成 `Path=/preview/<任务>/<token>/; HttpOnly; Secure; SameSite=Lax`，没有 `Domain`，寿命最多 8 小时。去程也只带它，浏览器带来的别的 cookie 都不转。
+
+**嵌在工作台里的预览不靠这个 cookie 续会话**：那一帧在沙箱里，它自己刷新、跳转算跨站，`Lax` 的 cookie 带不回来。所以第一次装进 iframe 时（`Sec-Fetch-Dest: iframe`）认领完就换到 `content` 那个地址上，之后刷新、跳转、应用改地址都留在那里，会话跟着 token 走。它没有地址栏，不会被顺手复制出去；真被拿到新窗口打开，照样换回 `nav`，没有暗号的分叉出一份空会话。从预览里弹出来的窗口带着暗号，还是同一个会话。
 
 应用自己的 cookie 不经浏览器：本机把它们存在这次预览自己的罐子里（`preview-cookies.ts`），和在本机打开时一样。应用自己的 `Authorization`（比如 Bearer token）只在 `Origin: null` 时转，浏览器自动附带的 Basic 之类不转，判据和本机预览是同一份（`preview-app-auth.ts`）。
 

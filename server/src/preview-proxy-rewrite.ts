@@ -168,6 +168,7 @@ function previewBrowserBridge(base: string, record: PreviewRecord, navBase: stri
     // 地址栏那一改要落在**地址栏那个 token** 上，不是内容 token：内容 token 是罐子的钥匙，
     // 被 pushState 写进地址栏就等于贴到门上了（见 server/src/preview-access.ts 顶部）。
     // 没认领过的那份页面里两者本来就是同一个，这一步是恒等的。
+    // 装在 iframe 里的那份没有地址栏，navBase 给的就是内容那条道：改完地址再刷新，会话还在。
     const navRoot = ${JSON.stringify(navBase)}.split('/').slice(0, 4).join('/') + '/';
     const toNav = (value) => {
       const target = rewrite(value);

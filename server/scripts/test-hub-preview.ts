@@ -264,6 +264,22 @@ try {
     await assert.rejects(openSocket(a.local.port, `${first.content}ws`, { host: `127.0.0.1:${a.local.port}` }), /升级被拒：403/);
   });
 
+  await check("直接在本机打开、装进 iframe 的：由它认领，换到内容那条道上；没有暗号的 iframe 换不到", async () => {
+    const nav = String((await a.local.call("GET", `/api/tasks/${a.taskId}/preview/open/web`)).headers.location);
+    const frame = (path: string, cookie?: string) => http(a.local.port, "GET", path, { headers: { accept: "text/html", "sec-fetch-dest": "iframe", ...(cookie ? { cookie } : {}) } });
+    const claimed = await frame(`${nav}page?q=1`);
+    assert.equal(claimed.status, 302);
+    const content = String(claimed.headers.location);
+    assert.match(content, new RegExp(`^/preview/${a.taskId}/[a-f0-9]{48}/web/page\\?q=1$`));
+    assert.notEqual(content, `${nav}page?q=1`);
+    assert.equal((await frame(content)).status, 200, "整帧待在内容那条道上，不再跳");
+    const cookie = setCookies(claimed)[0]!.split(";")[0]!;
+    assert.equal((await frame(nav, cookie)).headers.location, content.replace("page?q=1", ""));
+    const stranger = await frame(nav);
+    assert.equal(stranger.status, 200);
+    assert.ok(!stranger.text.includes(content.split("/")[3]!), "别人拿到地址，页面里没有内容那个 token");
+  });
+
   const b = await startSide(hub, "zhang-laptop", hub.adminKey);
   sides.push(b);
   const c = await startSide(hub, "li-desk", hub.memberKey);
