@@ -1,0 +1,71 @@
+/* 换一台电脑（docs/hub.md 6.7）：状态栏最左边那颗键（hub/MachineSwitcher.tsx）和它弹出来的列表（hub/MachineMenu.tsx）。
+   键跟着状态栏走，深浅两种模式下都是深色；列表是普通菜单，长相在 styles/icon-button.css。 */
+.machine-switcher {
+  display: inline-flex;
+  min-width: 0;
+  height: 20px;
+  align-items: center;
+  gap: 5px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.machine-switcher:hover,
+.machine-switcher[aria-expanded="true"] { background: #3d3f4b; color: #ecedf2; }
+.machine-switcher:focus-visible { outline: 2px solid color-mix(in oklab, var(--accent) 78%, white); outline-offset: -2px; }
+.machine-switcher > svg { flex: none; color: #8b8d9b; }
+.machine-switcher > span {
+  overflow: hidden;
+  max-width: 160px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-switcher > code { flex: none; color: #8b8d9b; font-size: 10.5px; }
+
+.machine-menu { max-width: min(340px, calc(100vw - 16px)); }
+.machine-menu__row { display: flex; align-items: center; border-radius: var(--r-sm); }
+.machine-menu__row:hover:not(:has(button)),
+.machine-menu__row:focus-within { background: var(--hover-bg); }
+/* 行里是链接，照菜单里的按钮画；底色归整行，图标露出来时是同一条。 */
+.machine-menu__row > a {
+  display: flex;
+  min-width: 0;
+  height: 30px;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--r-sm);
+  padding: 0 8px;
+  color: var(--ink);
+  font-size: var(--t-sm);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.machine-menu__row > a:focus-visible { outline-offset: -2px; }
+.machine-menu__row > button { min-width: 0; font-weight: var(--w-medium); }
+.machine-menu__row > button > svg { margin-left: auto; }
+.machine-menu__name { overflow: hidden; text-overflow: ellipsis; }
+.machine-menu__row code { flex: none; color: var(--muted); font-size: var(--t-xs); }
+.machine-menu__row small { flex: none; margin-left: auto; padding-left: 8px; color: var(--muted); font-size: var(--t-xs); font-weight: var(--w-regular); }
+.machine-menu__row small + svg { margin-left: 0; }
+.machine-menu__dot { width: 7px; height: 7px; flex: none; border-radius: 99px; background: var(--muted); opacity: .5; }
+.machine-menu__dot.is-on { background: var(--green); opacity: 1; }
+.machine-menu__row > a.machine-menu__tab {
+  width: 28px;
+  flex: none;
+  justify-content: center;
+  padding: 0;
+  color: var(--muted);
+  opacity: 0;
+}
+.machine-menu__row:hover > .machine-menu__tab,
+.machine-menu__tab:focus-visible { opacity: 1; }
+.machine-menu__row > a.machine-menu__tab:hover { color: var(--ink); }
+/* 没有「指到」这回事的屏上一直露着。 */
+@media (hover: none) { .machine-menu__row > a.machine-menu__tab { opacity: 1; } }
+@media (max-width: 720px) { .machine-switcher > span { max-width: 96px; } }

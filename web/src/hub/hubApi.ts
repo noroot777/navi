@@ -3,13 +3,16 @@
 //  · 本机的「设置 → Hub」：连接状态、绑定、解绑、开关、飞书深链那一问、留账、上传 / 导出前端包。只认本机自己
 //    的页面，经 Hub 一律不收（Hub 也不转 `/api/hub/*`）。
 import type {
-  HubAuditEntry, HubBindCode, HubBindingView, HubBindPreviewView, HubConnectionView, HubLocalPermissions, HubUnbindOutcome,
-  HubWebImportResult,
+  HubAuditEntry, HubBindCode, HubBindingView, HubBindPreviewView, HubConnectionView, HubLocalPermissions, HubMachineView,
+  HubUnbindOutcome, HubWebImportResult,
 } from "@navi/shared/hub";
 import { apiError, apiPath, id, json, parseBody, request } from "../lib/apiClient.ts";
 
 export const hubAccountApi = {
   mintBindCode: () => request<HubBindCode>("/hub/bind-code", json("POST")),
+  /** 自己名下的电脑，带此刻在不在线。 */
+  machines: () => request<HubMachineView[]>("/hub/machines"),
+  /** 绑定记录：管理员看到的是全部账号的。 */
   bindings: () => request<HubBindingView[]>("/hub/bindings"),
   unbind: (fingerprint: string) => request<{ ok: true }>(`/hub/bindings/${id(fingerprint)}`, json("DELETE")),
 };

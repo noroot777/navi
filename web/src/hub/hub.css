@@ -104,3 +104,8 @@
 .hub-audit li[data-denied="yes"] > span:last-child {
   color: var(--red);
 }
+
+/* 换一台电脑时「离开就没了」那个确认框里的第三个选择。 */
+.hub-leave-anyway {
+  margin: 12px 0 0 -10px;
+}

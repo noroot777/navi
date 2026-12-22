@@ -5,6 +5,7 @@ import { pageUrl } from "../lib/hubMachine.ts";
 import { AccountSettings } from "../settings/AccountSettings.tsx";
 import { UsersSettings } from "../settings/UsersSettings.tsx";
 import { useToast, WorkspaceToast } from "../workspace/WorkspaceToast.tsx";
+import { MachineLeaveDialog } from "./MachineLeaveDialog.tsx";
 import "./hub.css";
 
 type Section = "account" | "users";
@@ -53,6 +54,7 @@ export function HubHome() {
           {section === "users" && admin && <UsersSettings notify={notify} onAccount={() => setSection("account")} />}
         </div>
       </main>
+      <MachineLeaveDialog />
       <WorkspaceToast toasts={toasts} onDismiss={dismiss} />
     </div>
   );
