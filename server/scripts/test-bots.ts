@@ -9,9 +9,9 @@
 //   ④ 多人模式：Bot 私有（别人当不存在，实例管理员也一样 —— 单条、批量、事件流同一份判据），可见项目以
 //      主人的成员表为上限；转多人时存量 Bot 跟着认领；
 //   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（读是白名单，目录重叠按更具体的说了算；收回下一轮生效）；
-//      换执行器下一轮生效；非 claude / codex 拒；
+//      换执行器下一轮生效；没接沙箱的执行器拒；
 //   ⑥ Bot 派的活不跟 Bot 自己的执行器走；暂停按住自动唤醒，用户自己说话照常。
-// 沙箱本身（真 CLI 里写不出家目录、读不到看不见的项目）靠的是 claude / codex 自己，这里只钉我们交给它们的参数。
+// 沙箱本身（真 CLI 里写不出家目录、读不到看不见的项目）靠的是执行器自己，这里只钉我们交给它们的参数（agy 那份在 test-agy-confine.ts）。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bots
@@ -125,7 +125,7 @@ for (const [input, why] of [
   [{ name: "  " }, "名字不能空"],
   [{ name: "x".repeat(41) }, "名字限 40 字"],
   [{ name: "ok", persona: "x".repeat(801) }, "人设限 800 字"],
-  [{ name: "ok", executor: { agentType: "gemini" } }, "Bot 只能用 claude / codex"],
+  [{ name: "ok", executor: { agentType: "gemini" } }, "Bot 只能用接好沙箱的执行器"],
   [{ name: "ok", avatar: { kind: "upload", file: "nope.png" } }, "上传头像得真存在"],
 ] as const) {
   const reply = await call("/api/bots", "POST", {}, input);

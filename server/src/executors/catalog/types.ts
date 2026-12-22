@@ -4,7 +4,7 @@ import type { ModelEffortMap } from "@navi/shared/cli-presets";
 import type { RunTracePaths } from "../diagnostics.js";
 import type { EventQueue } from "../event-queue.js";
 import type { MarkdownImageAccounting } from "../markdown-image-stream.js";
-import type { AgentExecutor, ExecutorBuildOpts, RelayConfig } from "../types.js";
+import type { AgentExecutor, ExecutorBuildOpts, RelayConfig, RunOpts } from "../types.js";
 
 // ── 智能体目录的单一真相来源 ────────────────────────────────────────────────
 // 一个 CLI 一个 spec 文件,同时喂三条链路:
@@ -142,6 +142,14 @@ export interface CliModelsSpec {
   };
 }
 
+/** 只读回合（`RunOpts.confine`，write-confine.ts）怎么起。缺省 = 这家没接沙箱，带着 `confine` 来的一律拒跑。 */
+export interface CliConfineSpec {
+  /** 替换 `baseArgs`。这一轮保证不了只读就抛，原因原样给用户。 */
+  args: (opts: Pick<RunOpts, "env" | "withoutNaviMcp"> & { confine: NonNullable<RunOpts["confine"]> }) => string[];
+  /** 从 profile / 单次额外参数里只留放宽不了沙箱的。 */
+  extraArgs: (args: readonly string[]) => string[];
+}
+
 /** 非交互一次性运行的命令构造。 */
 export interface CliExecSpec {
   preflight?: (opts: { args: readonly string[]; reasoningEffort?: string; modelEfforts?: ModelEffortMap }) => string | null;
@@ -149,6 +157,7 @@ export interface CliExecSpec {
   subcommand?: string[];
   /** 每次运行都带的固定 flag:非交互 / 自动批准工具 / 输出格式等。 */
   baseArgs?: string[];
+  confine?: CliConfineSpec;
   prompt: CliPromptSpec;
   /** 模型参数。缺省 = 该 CLI 不支持指定模型,profile 上配的 model 只用于展示。 */
   model?: CliValueArgs;

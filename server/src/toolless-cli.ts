@@ -10,6 +10,7 @@
 //  · claude 另外直接关掉全部工具，codex 关不全（工具随版本、插件增减），靠沙箱兜住 —— 实测 codex 0.177.3
 //    被诱导去写家目录、读桌面都是「Operation not permitted」；而且被沙箱拒掉的命令在 exec 的事件流里连一条记录都没有，
 //    「看见工具就作废」那一道对它根本看不见，只能靠这一层；
+//  · agy 也关不全工具，靠沙箱和起跑时那道钩子（executors/agy-confine.ts）；
 //  · 别的执行器给不了这道保证，一律拒跑（报错带上原因，调用方原样交给用户）。
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,11 +34,11 @@ export interface SealedRun {
 }
 
 /** 起跑层能保证「只能写自己的临时目录」的执行器。 */
-const CONFINABLE = new Set(["claude", "codex"]);
+const CONFINABLE = new Set(["claude", "codex", "antigravity"]);
 
 export async function runToollessCli(executor: AgentExecutor, prompt: string, run: SealedRun): Promise<string> {
   if (!CONFINABLE.has(executor.type)) {
-    throw new Error(`${run.label}只能用 claude 或 codex：${executor.label} 没法在起跑时关掉工具、关进沙箱，请在设置里换一个`);
+    throw new Error(`${run.label}只能用 claude、codex 或 antigravity：${executor.label} 没法在起跑时关掉工具、关进沙箱，请在设置里换一个`);
   }
   const env = await runEnvForOwner(run.owner, executor.type);
   const cwd = await mkdtemp(join(tmpdir(), `navi-${run.kind}-`));

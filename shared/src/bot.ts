@@ -5,8 +5,8 @@ import type { RetroDecision, RetroEvent, RetroProjectRef, RetroTaskRef } from ".
 
 export const BOT_NAME_MAX = 40;
 
-/** Bot 自己能用的执行器：只读沙箱只在这两个上接好了（server/src/executors/write-confine.ts）。派出去的任务不受此限。 */
-export const BOT_AGENT_TYPES: readonly AgentType[] = ["claude", "codex"];
+/** Bot 自己能用的执行器：只读沙箱只在这几个上接好了（server/src/executors/write-confine.ts、agy-confine.ts）。派出去的任务不受此限。 */
+export const BOT_AGENT_TYPES: readonly AgentType[] = ["claude", "codex", "antigravity"];
 export const BOT_PERSONA_MAX = 800;
 
 /**

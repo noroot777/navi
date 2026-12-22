@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
+import { agyConfinedArgs, agyConfinedExtraArgs } from "../agy-confine.js";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
 import type { CliParser, CliSpec } from "./types.js";
@@ -37,6 +38,8 @@ interface AgyResult {
   status?: string;
   response?: string;
   error?: string;
+  /** 要问人、`-p` 下没人批而被拒的操作。有它的那一轮到此为止,response 多半是空的(1.6.2 实测)。 */
+  denied_actions?: { action?: string; display_name?: string }[];
 }
 
 interface AgyStreamLine {
@@ -116,6 +119,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
   let sessionSent = false;
   let jsonLines = 0; // 一行都没解析出来 = --output-format 多半没生效
   let textChunks = 0;
+  let denied: string[] = [];
   const toolSeen = new Set<number>(); // step_index → 这次工具调用已经记过了
   const toolFailed = new Set<number>();
   let strayTail = ""; // 解析不了的行(升级提示之类),只在兜底报错时用得上
@@ -157,6 +161,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
 
   const onResult = (r: AgyResult) => {
     sendSession(r.conversation_id);
+    denied = [...new Set((r.denied_actions ?? []).map((one) => one.action ?? one.display_name ?? "").filter(Boolean))];
     // text_delta 没来过(版本差异 / 只在 result 里给全文)时把整段正文补上,
     // 否则用户会看到一个「跑完了但什么都没说」的空回合。
     if (textChunks === 0 && r.response) {
@@ -226,6 +231,11 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
         kind: "error",
         message:
           `${label} 以 exit ${o.exitStatus} 结束${tail ? `：${tail.slice(0, 2000)}` : ",且 stderr 为空"}${flagHint}`,
+      });
+    else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0 && denied.length)
+      push({
+        kind: "error",
+        message: `${label} 想做一件没放行的操作（${denied.join("、")}），agy 拒掉之后直接结束了这一轮、没有回答。会话还在，再发一句就能接着聊`,
       });
     else if (!lifecycle.stopRequested && o.exitStatus === 0 && textChunks === 0)
       push({
@@ -319,6 +329,7 @@ export const antigravitySpec: CliSpec = {
       "--print-timeout",
       "24h",
     ],
+    confine: { args: agyConfinedArgs, extraArgs: agyConfinedExtraArgs },
     // 走 -p 而不是 stdin:文档里它就是「非交互跑一次」的开关,stdin 那条路没有
     // 书面保证,赌错的代价是任务永远卡住。代价:超大 prompt 受 argv 长度上限约束。
     prompt: { via: "flag", flag: "-p" },

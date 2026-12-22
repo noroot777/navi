@@ -93,6 +93,7 @@ export const fooSpec: CliSpec = {
 exec: {
   subcommand: ["run"],                  // 一次性非交互运行的子命令,多数 CLI 没有
   baseArgs: ["--yolo", "--output-format", "json"],  // 每次都带:非交互 / 自动批准 / 输出格式
+  confine: { args, extraArgs },         // 只读回合(Bot)换掉 baseArgs、筛额外参数;缺省 = 没接沙箱,只读回合拒跑
   prompt: { via: "flag", flag: "-p" },  // prompt 怎么传,见下
   model: { flag: "-m" },                // 缺省 = 该 CLI 不支持指定模型
   reasoningEffort: { flag: "--effort" },// 缺省 = 没有这个概念
