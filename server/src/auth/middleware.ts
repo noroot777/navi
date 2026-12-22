@@ -28,6 +28,7 @@ import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { SINGLE_ACTOR, ANONYMOUS_ACTOR, setActor, type Actor } from "./context.js";
 import { imGate } from "./im-actor.js";
+import { hubGate } from "../hub-local/gate.js";
 import { isMultiUser } from "./mode.js";
 import { noteOwnerHolder, ownerProof } from "./remote-access.js";
 import { LOCAL_ONLY, LOCAL_ONLY_REFUSAL } from "../local-only.js";
@@ -46,6 +47,8 @@ export function sessionCookieOf(c: Context): string | undefined {
 const PUBLIC_API_PATHS = new Set([
   // 重启脚本与手机端探针:它们在拿到 key 之前就要判断「这台在不在」。
   "/api/health",
+  // Hub 自己的健康检查(hub/routes.ts),同上。只有 Hub 装配挂这条。
+  "/api/hub/health",
   // 前端的第一次分叉(要不要进向导/登录页)本身不能要求登录。
   "/api/auth/state",
   "/api/auth/login",
@@ -269,6 +272,10 @@ async function cookieActor(c: Context): Promise<Actor | null> {
 export function authGate(): MiddlewareHandler {
   return async (c: Context, next: Next) => {
     const path = new URL(c.req.url).pathname;
+
+    // 经 Hub 隧道进来的请求（身份同样绑在 Request 对象上，见 hub-local/principal.ts），排在最前，理由同下。
+    const hub = await hubGate(c, next);
+    if (hub !== null) return hub;
 
     // 进程内经 IM 通道派发的请求（身份绑在 Request 对象上，外部请求造不出来，见 im-actor.ts）。
     // 必须排在模式判断之前：自用模式那一支会把它落成机主，多人模式那一支会把它落成匿名。

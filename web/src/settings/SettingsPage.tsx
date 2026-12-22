@@ -6,6 +6,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowsLeftRight,
+  Broadcast,
   ChatTeardropDots,
   FolderSimple,
   Keyboard,
@@ -37,12 +38,14 @@ import { WorkflowsSettings } from "./WorkflowsSettings.tsx";
 import { ReviewerProfilesSettings } from "./ReviewerProfilesSettings.tsx";
 import { RuntimeLogSettings } from "./RuntimeLogSettings.tsx";
 import { ShortcutsSettings } from "./ShortcutsSettings.tsx";
-import { useAuth } from "../auth/authContext.ts";
+import { useHasAccount, useIsAccountAdmin, useIsInstanceAdmin, useIsMultiUser, useViaHub } from "../auth/authContext.ts";
+import { HubSettings } from "./HubSettings.tsx";
 import { inDesktopApp } from "../lib/desktopApp.ts";
 import {
   PROJECT_NAV,
   PROJECT_SECTIONS,
   SYSTEM_NAV,
+  type NavGate,
   type NavItem,
   type SettingsSection,
 } from "./sections.ts";
@@ -73,6 +76,7 @@ const NAV_ICONS: Record<SettingsSection, ComponentType<{ size?: number; "aria-hi
   shortcuts: Keyboard,
   "desktop-app": AppWindow,
   feishu: ChatTeardropDots,
+  hub: Broadcast,
   "runtime-log": Pulse,
 };
 
@@ -177,16 +181,20 @@ export function SettingsPage({
   onGroupsChanged: () => void;
   notify: (message: string) => void;
 }) {
-  const { state } = useAuth();
-  const isMulti = state.mode === "multi";
-  const isInstanceAdmin = state.user?.role === "admin";
-  const visible = (items: readonly NavItem[]) =>
-    items.filter((item) =>
-      item.requires === "multiAdmin" ? isMulti && isInstanceAdmin
-        : item.requires === "admin" ? !isMulti || isInstanceAdmin
-          : item.requires === "multi" ? isMulti
-            : item.requires === "desktop" ? inDesktopApp() : true,
-    );
+  const isMulti = useIsMultiUser();
+  const isInstanceAdmin = useIsInstanceAdmin();
+  const hasAccount = useHasAccount();
+  const isAccountAdmin = useIsAccountAdmin();
+  const viaHub = useViaHub();
+  const gateOpen: Record<NavGate, () => boolean> = {
+    multi: () => isMulti,
+    account: () => hasAccount,
+    accountAdmin: () => isAccountAdmin,
+    admin: () => isInstanceAdmin,
+    desktop: inDesktopApp,
+    hubLocal: () => !viaHub && isInstanceAdmin,
+  };
+  const visible = (items: readonly NavItem[]) => items.filter((item) => !item.requires || gateOpen[item.requires]());
   useSettingsAnchor(anchor, section, onAnchorSettled ?? noop);
 
   return (
@@ -224,6 +232,7 @@ export function SettingsPage({
           {section === "shortcuts" && <ShortcutsSettings />}
           {section === "desktop-app" && <DesktopAppSettings />}
           {section === "feishu" && <FeishuSettings notify={notify} />}
+          {section === "hub" && <HubSettings notify={notify} onOpen={onSection} />}
           {section === "runtime-log" && <RuntimeLogSettings notify={notify} />}
           {section === "project" && project && (
             <ProjectSettingsPanel

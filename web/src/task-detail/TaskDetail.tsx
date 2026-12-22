@@ -5,6 +5,7 @@ import type { Group, Task, TaskListItem } from "@navi/shared";
 import { isUserFollowUp } from "@navi/shared";
 import { annotationBatchDisplayText } from "@navi/shared/page-annotation-display";
 import { usePreviewTab } from "../preview-workspace/previewTab.tsx";
+import { useViaHub } from "../auth/authContext.ts";
 import { RuntimeActivityPreview } from "../task-runtime/RuntimeActivityPreview.tsx";
 import { RuntimeAutoOpen } from "../task-runtime/RuntimeAutoOpen.tsx";
 import { PlanModeChip } from "./PlanModeChip.tsx";
@@ -133,6 +134,8 @@ export function TaskDetail({
     task, allTasks, tasksReady, conversation,
   });
   const { inspectors: fileViewInspectors, reveal: fileViewReveal } = useFileViewTab(stackInspectors, fileView, TASK_FILE_TABS);
+  // 经 Hub 打开时第一期不提供预览（本机回 409），这一格不给（docs/hub.md 3.1）。
+  const viaHub = useViaHub();
   const inspectors = usePreviewTab(fileViewInspectors, previewOpen);
   // 等你裁定时回复框顶上那一行（DisputeRulingDock）：选了一档，这一个框就成了那一步。
   // 那一行里「看报告和依据」去审议格那一轮；openTab 只在下面 InspectorHost 的渲染里拿得到，借一个 ref 递上来。
@@ -179,8 +182,8 @@ export function TaskDetail({
       key: note.key, at: note.at, node: <FootnoteLine footnote={note.footnote} placement="standalone" />,
     })),
   ], [allTasks, onOpenTask, task.id, task.dispatchWithdrawals]);
-  // 接力入口:已接力出去的任务在本机是存档,除非那次还悬着(可以撤/重试)。
-  const canHandoff = task.mode === "single" && task.parentId === null && !task.archived && task.queueId == null
+  // 接力入口:已接力出去的任务在本机是存档,除非那次还悬着(可以撤/重试)。经 Hub 打开时机器之间的接力不经 Hub。
+  const canHandoff = !viaHub && task.mode === "single" && task.parentId === null && !task.archived && task.queueId == null
     && (task.handoff?.direction !== "out" || !!task.handoff.pending);
   const handedOut = task.handoff?.direction === "out" && !task.handoff.pending;
   // 选中会话正文后的「添加到对话」：写进这个任务的回复草稿。没有对话框的任务不给这个入口。

@@ -45,6 +45,7 @@ import type { IncomingMessage } from "node:http";
 import type { Plugin, ResolvedConfig } from "vite";
 import { HUMAN_ACTION_TOKEN_META } from "@navi/shared/human-action";
 import { readEnv } from "@navi/shared/env-names";
+import { carriesPageMeta, readPageMeta } from "@navi/shared/page-meta";
 
 /**
  * dev / preview 把 `/api` 代理到哪个后端。凭据要从**同一个实例**取,所以这一份解析由
@@ -59,11 +60,9 @@ export function naviBackendUrl(): string {
 /** 取凭据的超时。页面文档等不起 —— 后端卡住时宁可不盖(开关会如实 403),不要让整个页面打不开。 */
 const TIMEOUT_MS = 2_000;
 
-const metaTag = new RegExp(`<meta\\b[^>]*\\bname=["']${HUMAN_ACTION_TOKEN_META}["'][^>]*>`, "i");
-
 /** 这份文档自己已经带着一份凭据了吗(回归用的 fixture 文档就是这种)—— 带了就不叠第二份。 */
 export function carriesPageToken(html: string): boolean {
-  return metaTag.test(html);
+  return carriesPageMeta(html, HUMAN_ACTION_TOKEN_META);
 }
 
 let lastComplaint: string | null = null;
@@ -88,8 +87,8 @@ async function borrowToken(): Promise<string | null> {
     return null;
   }
   const body = await response.text().catch(() => "");
-  const tag = metaTag.exec(body)?.[0];
-  const token = tag ? /\bcontent=["']([^"']+)["']/i.exec(tag)?.[1]?.trim() : undefined;
+  // 读 meta 的那段和 Hub 向本机借凭据时共用一份(shared/src/page-meta.ts)。
+  const token = readPageMeta(body, HUMAN_ACTION_TOKEN_META);
   if (!token) {
     complain(response.ok
       // 后端起着、却交不出带凭据的文档:几乎只有一种原因 —— 它那边没有 web/dist 可交。

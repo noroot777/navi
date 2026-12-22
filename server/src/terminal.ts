@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import * as pty from "node-pty";
+import type { IPtyForkOptions } from "node-pty";
 import { SERVICE_COMMAND_ID } from "@navi/shared/project-commands";
 import type { TerminalTheme } from "@navi/shared/terminal-themes";
 import { IS_WINDOWS } from "./platform.js";
@@ -23,6 +23,7 @@ import { sampleLaunchClocks, settleLaunchClocks, type LaunchIdentity } from "./t
 import { TerminalWatcher } from "./terminal-session-watch.js";
 import { commandLaunch, interactivePtyEnvironment, ptyEnvironment, shellCommand, terminalSize } from "./terminal-shell.js";
 import { spawnWindowsPty, type TerminalProcess } from "./terminal-pty.js";
+import { nodePty } from "./terminal-pty-module.js";
 import { withTerminalProtocol } from "./terminal-protocol.js";
 import { TerminalCapacity } from "./terminal-capacity.js";
 import { registerShutdownCleanup } from "./shutdown-resources.js";
@@ -150,7 +151,7 @@ export class TerminalSessionManager {
     }
     this.capacity.begin(creation.reservation);
     try {
-      if (!IS_WINDOWS) return this.register(projectId, cwd, options, creation, pty.spawn);
+      if (!IS_WINDOWS) return this.register(projectId, cwd, options, creation, nodePty().spawn);
       const fallback = shellCommand();
       const launch = options.command
         ? commandLaunch(options.command.script, options.shell)
@@ -166,14 +167,15 @@ export class TerminalSessionManager {
 
   create(projectId: string, cwd: string, options: CreateOptions = {}): TerminalSessionInfo {
     if (IS_WINDOWS) throw new Error("Windows 终端需要异步隔离启动，请使用 createAsync");
+    const spawn = nodePty().spawn; // 缺件先报，不占名额
     const creation = this.reserve(projectId, options.command?.id ?? null);
     this.capacity.begin(creation.reservation);
-    try { return this.register(projectId, cwd, options, creation, pty.spawn); }
+    try { return this.register(projectId, cwd, options, creation, spawn); }
     finally { this.releaseCreation(creation); }
   }
 
   private register(projectId: string, cwd: string, options: CreateOptions, creation: TerminalCreation,
-    spawnProcess: (file: string, args: string[], options: pty.IPtyForkOptions) => TerminalProcess): TerminalSessionInfo {
+    spawnProcess: (file: string, args: string[], options: IPtyForkOptions) => TerminalProcess): TerminalSessionInfo {
     this.capacity.validate(creation.reservation);
     // 项目正在删除 / 已删除:拒绝新建(shell 与命令 start 都走这里),否则会成为无主会话。
     this.checkProject(projectId, creation.controller.signal);

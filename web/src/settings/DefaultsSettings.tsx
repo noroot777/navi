@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AppSettings } from "@navi/shared";
 import { DEFAULT_APP_SETTINGS } from "@navi/shared";
 import type { ComposerSendKey } from "@navi/shared";
-import { useIsInstanceAdmin, useIsLocalOnly, useIsMultiUser, useIsSingleOnly } from "../auth/authContext.ts";
+import { useIsInstanceAdmin, useIsLocalOnly, useIsMultiUser, useIsSingleOnly, useViaHub } from "../auth/authContext.ts";
 import { api } from "../lib/api.ts";
 import { ColorThemeCard } from "./ColorThemeCard.tsx";
 import { ComposerSendKeyCard } from "./ComposerSendKeyCard.tsx";
@@ -27,6 +27,9 @@ export function DefaultsSettings({ notify, onOpen }: {
   const localOnly = useIsLocalOnly();
   const singleOnly = useIsSingleOnly();
   const isInstanceAdmin = useIsInstanceAdmin();
+  // 经 Hub 打开：本机的设备配对、访问密钥、机器之间的接力和模式切换都只在这台电脑上做（docs/hub.md 2.2），
+  // 这几张卡不给。
+  const viaHub = useViaHub();
   const canManageInstance = !isMulti || isInstanceAdmin;
 
   useEffect(() => {
@@ -85,12 +88,14 @@ export function DefaultsSettings({ notify, onOpen }: {
       />
       <ColorThemeCard notify={notify} />
       <SystemNotifyCard notify={notify} />
-      <HandoffSettings
-        settings={settings}
-        loading={loading}
-        onSettings={setSettings}
-        notify={notify}
-      />
+      {!viaHub && (
+        <HandoffSettings
+          settings={settings}
+          loading={loading}
+          onSettings={setSettings}
+          notify={notify}
+        />
+      )}
       <RetroExecutorCard
         settings={settings}
         loading={loading}
@@ -107,8 +112,8 @@ export function DefaultsSettings({ notify, onOpen }: {
       />
       {/* 访问密钥是自用模式才有的东西：多人模式下每个人凭自己的 key 进；本机自用模式下
           别的设备连不进来，远程访问没有可做的事。Navi.app 起的服务模式固定自用，没有转多人。 */}
-      {!isMulti && !localOnly && <RemoteAccessCard notify={notify} />}
-      {canManageInstance && !singleOnly && (
+      {!isMulti && !localOnly && !viaHub && <RemoteAccessCard notify={notify} />}
+      {canManageInstance && !singleOnly && !viaHub && (
         <InstanceModeCard
           settings={settings}
           loading={loading}

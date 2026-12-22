@@ -203,7 +203,7 @@ function describe(file: string): string {
   return body ? `PID ${body.pid}，${body.note}，起于 ${body.at}` : "内容读不出来";
 }
 
-function take(file: string, note: string): () => void {
+function take(file: string, note: string, budgetMs: number): () => void {
   const token = randomUUID();
   const body: ClaimBody = {
     pid: process.pid,
@@ -212,7 +212,7 @@ function take(file: string, note: string): () => void {
     at: new Date().toISOString(),
     startedAtMs: Date.now() - Math.round(process.uptime() * 1000),
   };
-  const deadline = Date.now() + BUDGET_MS;
+  const deadline = Date.now() + budgetMs;
   mkdirSync(dirname(file), { recursive: true });
   for (;;) {
     if (atomicCreateWithContent(file, JSON.stringify(body))) {
@@ -239,12 +239,15 @@ function take(file: string, note: string): () => void {
  *
  * `keys` 是这套资源的全部键（库文件路径、runs 目录路径……）；去重并排序之后依次取，
  * **所有角色都必须用同一组键**，否则等于没锁。
+ *
+ * `budgetMs`：拿不到时同步等多久（缺省 3 秒）。给 0 就是只试一次、拿不到立刻抛 `ResourceClaimError` ——
+ * 跑在服务里、不能把事件循环同步卡住的调用方用它，自己异步地隔一会儿再试。
  */
-export function withResourceClaim<T>(keys: readonly string[], note: string, run: () => T): T {
+export function withResourceClaim<T>(keys: readonly string[], note: string, run: () => T, options: { budgetMs?: number } = {}): T {
   const files = [...new Set(keys.flatMap(claimFilesFor))].sort();
   const releases: (() => void)[] = [];
   try {
-    for (const file of files) releases.push(take(file, note));
+    for (const file of files) releases.push(take(file, note, options.budgetMs ?? BUDGET_MS));
     return run();
   } finally {
     for (const release of releases.reverse()) release();

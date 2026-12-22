@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { CaretLeft } from "@phosphor-icons/react";
-import { useIsInstanceAdmin, useIsMultiUser } from "../auth/authContext.ts";
+import { useIsInstanceAdmin, useIsMultiUser, useViaHub } from "../auth/authContext.ts";
+import { HUB_TERMINAL_CLOSED_TIP, useHubTerminalAccess } from "../hub/hubTerminalAccess.ts";
 import type { HandoffTarget, ProjectView, TaskListItem } from "@navi/shared";
 import { outboundHolder } from "@navi/shared/handoff";
 import { api } from "../lib/api.ts";
@@ -119,7 +120,10 @@ export function WorkspaceShell() {
   const [commandsPopSignal, setCommandsPopSignal] = useState(0);
   const isMultiUser = useIsMultiUser();
   const isInstanceAdmin = useIsInstanceAdmin();
-  const canUseTerminal = !isMultiUser || isInstanceAdmin;
+  const viaHub = useViaHub();
+  // 经 Hub 打开时还得本机对 Hub 开了终端（默认关）：没开就不挂终端和常用命令，免得轮询一次被拒一次（hub/hubTerminalAccess.ts）。
+  const hubTerminal = useHubTerminalAccess(viaHub);
+  const canUseTerminal = (!isMultiUser || isInstanceAdmin) && hubTerminal === "open";
   // 项目主仓被切分支/拉取过之后重拉一次 ProjectHealth：侧栏胶囊上的分支名和「有未提交
   // 改动」那颗点都从它来，不跟着刷就会停在操作之前的样子。
   const [gitVersion, setGitVersion] = useState(0);
@@ -532,6 +536,7 @@ export function WorkspaceShell() {
       currentProject={currentProject}
       taskMode={taskMode}
       canUseTerminal={canUseTerminal}
+      terminalLocked={viaHub && hubTerminal === "closed" ? HUB_TERMINAL_CLOSED_TIP : null}
       connected={connected}
       terminal={terminal}
     />
@@ -548,7 +553,8 @@ export function WorkspaceShell() {
   const handoffAlert = (
     <div className="handoff-approval-slot">
       <DevicePairingAlert notify={notify} />
-      <HandoffApprovalAlert notify={notify} onOpenSettings={() => openSettings("defaults")} />
+      {/* 经 Hub 打开时机器之间的接力只在本机上批（docs/hub.md 2.2）。 */}
+      {!viaHub && <HandoffApprovalAlert notify={notify} onOpenSettings={() => openSettings("defaults")} />}
     </div>
   );
   // 底部坞的上半截:横贯整个窗口、和状态栏连成一条,而不是缩在主区卡片里。

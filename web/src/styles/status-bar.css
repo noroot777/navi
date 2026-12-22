@@ -67,6 +67,9 @@
 }
 .status-bar__terminal-toggle:hover { background: #3d3f4b; color: #ecedf2; }
 .status-bar__terminal-toggle[aria-pressed="true"] { color: #ecedf2; }
+/* 经 Hub 打开、本机没对 Hub 开终端：按钮留着、灰着，指上去说去哪开（不响应点击）。 */
+.status-bar__terminal-toggle[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.status-bar__terminal-toggle[aria-disabled="true"]:hover { background: transparent; color: inherit; }
 
 /* 开着的终端:抽屉收起时也摆在这儿,点一下展开到那一个(账本见 workspace/useTerminalDock.ts)。 */
 .status-bar__tabs {

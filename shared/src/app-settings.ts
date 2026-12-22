@@ -10,6 +10,9 @@ import type { AcceptClean } from "./workflow.ts";
  * 前端的单点实现在 `web/src/lib/sendKey.ts`：发送判据和提示文案都从那里取，
  * 每个输入框自己写一遍 `metaKey || ctrlKey` 的话，改了这一档必有几个框跟不上。
  */
+/** 多人模式下大家在哪干活，见 `AppSettings.workplace`。 */
+export type Workplace = "server" | "local";
+
 export const COMPOSER_SEND_KEYS = ["enter", "mod-enter"] as const;
 export type ComposerSendKey = (typeof COMPOSER_SEND_KEYS)[number];
 
@@ -56,6 +59,20 @@ export interface AppSettings {
   rootDir: string;
   sharedHostCli: boolean;
   /**
+   * 多人模式下大家在哪干活（docs/hub.md 2.1）：`server` = 在这台机器上（现有的多人模式），
+   * `local` = 在各自电脑上、这台只当入口（Hub）。只在 `instanceMode === "multi"` 时有意义。
+   * 和 `instanceMode` 一样对 PATCH 恒拒，只由 `navi hub init` 写（server/src/hub/init.ts）。
+   */
+  workplace: Workplace;
+  /** Hub 的公网地址（`https://navi.example.com`，只到 origin），`navi hub init --public-url` 写。 */
+  hubPublicUrl: string;
+  /**
+   * Hub 从哪儿下载官方前端产物（docs/hub.md 5.3）：`<前缀>/v<版本>/navi-web-<版本>.tar.gz`。`""` = 用缺省的
+   * GitHub Release 地址；国内服务器连 GitHub 不稳时改成镜像。只在 Hub 上有意义，对 PATCH /settings 恒拒，
+   * 走 Hub 自己的 `/api/hub/settings` 或 `navi hub set web-download-base`（server/src/hub/settings.ts）。
+   */
+  hubWebDownloadBase: string;
+  /**
    * 首启向导走完(或被跳过)的那一刻,ISO 时间串;`""` = 还没走完。
    *
    * 个人面的键(PERSONAL_SETTING_KEYS):多人模式下供应商与执行器都是一人一套,
@@ -97,6 +114,9 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   instanceMode: "",
   rootDir: "",
   sharedHostCli: false,
+  workplace: "server",
+  hubPublicUrl: "",
+  hubWebDownloadBase: "",
   onboardedAt: "",
   retroExecutorId: "",
   retroModel: "",

@@ -34,6 +34,8 @@ export const NAVI_HEADERS = {
   requestLedger: "x-navi-request-ledger",
   /** 响应头：这是同一个请求号上次记下的那份答复，这次没有再执行。 */
   requestReplayed: "x-navi-request-replayed",
+  /** 响应头：本机此刻 `web/dist` 的指纹。开着的页面拿它和自己文档上的那份比，对不上就提示刷新（web-identity.ts）。 */
+  webHash: "x-navi-web-hash",
 } as const satisfies Record<string, NaviHeaderName>;
 
 /** 同一个头的各代名字，新名在前：`x-navi-turn-token` → `["x-navi-turn-token", "x-ash-turn-token"]`。 */

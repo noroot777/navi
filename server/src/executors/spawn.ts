@@ -85,7 +85,9 @@ export function failedChild(message: string): ChildProcess {
   const child: any = new EventEmitter();
   child.stdout = Readable.from([]);
   child.stderr = Readable.from([]);
-  child.stdin = { write() {}, end() {} };
+  // 调用方会给 stdin 挂 error 监听、写之前问 writable（executors/claude.ts residentFromChild），
+  // 所以它得是个事件源，并如实说自己写不进去。
+  child.stdin = Object.assign(new EventEmitter(), { writable: false, write() { return false; }, end() {} });
   const err: any = new Error(message);
   err.precise = true; // tells spawnErrorMessage to use this message verbatim
   let sent = false;

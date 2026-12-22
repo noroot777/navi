@@ -90,7 +90,22 @@ const SETTING_SPECS = {
     ok: () => false,
     hint: "只能在转多人模式时设定，设定后锁死（一改所有已建项目路径失效）",
   },
-  // 与上面两项相反,这一项**故意可以裸 PATCH**:它不牵扯建人建目录,改一下就生效,
+  // 这两项同理只能由 `navi hub init` 写(hub/init.ts):改成 Hub 要过模式转换那几条规则(2.4),
+  // 改了还得重启才换装配(assembly.ts),都不是一次裸 PATCH 担得起的。
+  workplace: {
+    ok: () => false,
+    hint: "只能通过 navi hub init 设定（docs/hub.md 2.4、10.3）",
+  },
+  hubPublicUrl: {
+    ok: () => false,
+    hint: "只能通过 navi hub init --public-url 设定",
+  },
+  // Hub 自己的设置：本机的 PATCH /settings 管不着它，Hub 上的 /settings 又整段转给各人本机（hub-routes.md）。
+  hubWebDownloadBase: {
+    ok: () => false,
+    hint: "只能在 Hub 上经 /api/hub/settings 或 navi hub set web-download-base 设定",
+  },
+  // 与上面几项相反,这一项**故意可以裸 PATCH**:它不牵扯建人建目录,改一下就生效,
   // 而且是「几个人合买一份订阅」这类团队每隔一阵就要动一次的东西(§八之二)。
   // 它是实例面的键(不在 PERSONAL_SETTING_KEYS 里),所以 personal-settings.ts 天然
   // 只让实例管理员改 —— 不需要在这里再写一道权限。
@@ -111,10 +126,13 @@ const SETTING_SPECS = {
   },
 } satisfies { [K in keyof AppSettings]: { ok: (v: unknown) => boolean; hint: string } };
 
-// 上面两项对 PATCH 永远说不,但读取仍要认得住盘里的值 —— 所以读侧另有一份校验。
+// 上面这几项对 PATCH 永远说不,但读取仍要认得住盘里的值 —— 所以读侧另有一份校验。
 const READ_ONLY_SPECS: Partial<Record<keyof AppSettings, (v: unknown) => boolean>> = {
   instanceMode: (v) => v === "" || v === "single" || v === "multi",
   rootDir: (v) => typeof v === "string" && v.length <= 4096,
+  workplace: (v) => v === "server" || v === "local",
+  hubPublicUrl: (v) => typeof v === "string" && v.length <= 2048,
+  hubWebDownloadBase: (v) => typeof v === "string" && v.length <= 2048,
 };
 
 const SETTING_KEYS = Object.keys(SETTING_SPECS) as (keyof AppSettings)[];
@@ -148,8 +166,9 @@ export async function getAppSettings(connection: Pick<typeof db, "select"> = db)
 }
 
 /**
- * 绕过 PATCH 校验直写一个设置项。**只给 auth/setup 那条路用**(实例模式与根目录):
- * 它俩对外恒拒,但转换向导必须写得进去。别在别处调它。
+ * 绕过 PATCH 校验直写一个设置项。**只给模式转换那两条路用**(auth/setup 的实例模式与根目录、
+ * hub/init.ts 的 workplace 与公网地址),外加 Hub 自己的设置(hub/settings.ts,它有自己的校验和权限):
+ * 它们对外恒拒,但必须写得进去。别在别处调它。
  */
 export async function writeSystemSetting<K extends keyof AppSettings>(
   key: K,

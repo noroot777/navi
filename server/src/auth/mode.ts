@@ -5,10 +5,11 @@
 // server 共用一份库的场景本来就被 singleton.ts 挡死了。
 import { mkdirSync, existsSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type { InstanceMode } from "@navi/shared";
+import type { InstanceMode, Workplace } from "@navi/shared";
 import { userDirNameError } from "@navi/shared/multiuser";
 import { getAppSettings, writeSystemSetting } from "../app-settings.js";
 import { db } from "../db/index.js";
+import { hubBinding, hubBindInFlight } from "../hub-local/state.js";
 import { users } from "../db/schema.js";
 import { expandHome } from "../git.js";
 import { SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "../local-only.js";
@@ -17,21 +18,28 @@ import { setHostCliIsolatedFlag, setMultiUserFlag } from "./multi-flag.js";
 // 「登录得进来」的判据只有 store.ts 那一份 —— 这里和最后管理员保护问的是同一件事。
 import { canSignIn } from "./store.js";
 
-let cached: { mode: InstanceMode | ""; rootDir: string; sharedHostCli: boolean } | null = null;
-// 见 needsSetup:一旦见过能登录的人就不再查库(authGate 每个请求都要问一次)。
-let sawLoginableUser = false;
-
-export async function instanceConfig(): Promise<{
+export type InstanceConfig = {
   mode: InstanceMode | "";
   rootDir: string;
   sharedHostCli: boolean;
-}> {
+  /** 只在 multi 下有意义;别的模式恒为 `server`,所以 `workplace === "local"` 本身就是「这台是 Hub」。 */
+  workplace: Workplace;
+  hubPublicUrl: string;
+};
+
+let cached: InstanceConfig | null = null;
+// 见 needsSetup:一旦见过能登录的人就不再查库(authGate 每个请求都要问一次)。
+let sawLoginableUser = false;
+
+export async function instanceConfig(): Promise<InstanceConfig> {
   if (cached) return cached;
   const settings = await getAppSettings();
   cached = {
     mode: settings.instanceMode,
     rootDir: settings.rootDir,
     sharedHostCli: settings.sharedHostCli,
+    workplace: settings.instanceMode === "multi" ? settings.workplace : "server",
+    hubPublicUrl: settings.hubPublicUrl,
   };
   // spawn 那条同步路径靠这两位判断要不要清出站凭证 / 走谁的配置目录(见 multi-flag.ts)。
   setMultiUserFlag(cached.mode === "multi");
@@ -47,6 +55,14 @@ export function invalidateInstanceConfig(): void {
 /** 多人模式?这是所有闸的总开关。 */
 export async function isMultiUser(): Promise<boolean> {
   return (await instanceConfig()).mode === "multi";
+}
+
+/**
+ * 这台是 Hub 吗(多人 + 在各自电脑上干活,docs/hub.md 2.1)。读的是库里的值;进程按哪套装配起的
+ * 在启动那一刻定(assembly.ts),库被 `navi hub init` 改了要重启才换。
+ */
+export async function isHub(): Promise<boolean> {
+  return (await instanceConfig()).workplace === "local";
 }
 
 /**
@@ -81,11 +97,16 @@ export async function isHostCliShared(): Promise<boolean> {
  *
  * ② 的探测**只在没见过可登录用户时查库**:authGate 每个请求都要问一次,而这一位一旦
  * 为真就再也不会翻回去(登录不了的实例不可能自己长出用户)。见 `sawLoginableUser`。
+ *
+ * **Hub 恒为 false**:Hub 没有网页向导,管理员由 `navi hub init` 建出来、凭打印出的邀请链接领密钥,
+ * 领之前「一个能登录的人都没有」是常态而不是半路崩了。照 ② 把向导放出来,公网上任何人都能抢在
+ * 管理员前面走一遍「补做」,把那个管理员的密钥领走(docs/hub.md 10.3)。Hub 的补救是
+ * `navi hub reset-admin`。
  */
 export async function needsSetup(): Promise<boolean> {
-  const mode = (await instanceConfig()).mode;
+  const { mode, workplace } = await instanceConfig();
   if (mode === "") return true;
-  if (mode !== "multi" || sawLoginableUser) return false;
+  if (mode !== "multi" || workplace === "local" || sawLoginableUser) return false;
   const rows = await db.select({ keyHash: users.keyHash, status: users.status }).from(users);
   sawLoginableUser = rows.some(canSignIn);
   return !sawLoginableUser;
@@ -96,9 +117,20 @@ export async function rootDirOf(): Promise<string> {
 }
 
 /**
+ * 绑着 Hub（或正在绑）的自用实例不能转多人，回拒绝的原话；能转回 null。转换入口要在建目录之前先问它（拒绝就
+ * 一个字都不落盘），`setInstanceMode` 自己再拦一道。
+ */
+export async function hubBlocksMultiUser(): Promise<string | null> {
+  const hub = await hubBinding();
+  if (!hub && !hubBindInFlight()) return null;
+  return `这台 Navi ${hub ? `绑着 Hub ${hub.hubUrl}` : "正在绑定 Hub"}：先在设置 → Hub 里断开并解绑，再转多人`;
+}
+
+/**
  * 写定模式。**只允许 `"" → single`、`"" → multi`、`single → multi`,外加
  * `multi → multi` 的幂等补做**;多人转回自用永不提供(多人数据无法合并回单人,§二)。
- * 本机自用开关(local-only.ts)打开时,一切 `→ multi` 都拒绝。
+ * 本机自用开关(local-only.ts)打开时,一切 `→ multi` 都拒绝。绑着 Hub(或正在绑)的自用实例也拒绝:经 Hub 来的
+ * 请求按机主管理员往下走(hub-local/gate.ts),转了多人它就成了账号名册之外的管理员入口,要先解绑。
  *
  * 之所以要放行 multi→multi:转换中途崩掉的实例(模式已落、管理员没建出来)只能靠
  * 重走一遍向导救回来,而那一遍必然会再写一次同样的模式。根目录仍然锁死,所以这条
@@ -115,12 +147,19 @@ export async function setInstanceMode(
   if (SINGLE_ONLY && mode === "multi") throw Object.assign(new Error(SINGLE_ONLY_REFUSAL), { status: 403 });
   const current = await instanceConfig();
   if (current.mode === "multi" && mode !== "multi") throw new Error("多人模式不能转回自用模式");
+  if (mode === "multi" && current.mode !== "multi") {
+    const blocker = await hubBlocksMultiUser();
+    if (blocker) throw Object.assign(new Error(blocker), { status: 409 });
+  }
   if (mode === "multi") {
     if (current.rootDir && current.rootDir !== rootDir) {
       throw new Error("根目录设定后锁死，不能修改（一改所有已建项目路径失效）");
     }
     await writeSystemSetting("rootDir", rootDir);
     if (sharedHostCli !== undefined) await writeSystemSetting("sharedHostCli", sharedHostCli);
+    // 首次转多人时把「在这台机器上干活」写实:`navi hub init` 崩在半路(workplace 已写、模式还没写)
+    // 留下的 `local`,不能让网页向导这一转把实例悄悄变成 Hub。
+    if (current.mode !== "multi") await writeSystemSetting("workplace", "server");
   }
   await writeSystemSetting("instanceMode", mode);
   invalidateInstanceConfig();

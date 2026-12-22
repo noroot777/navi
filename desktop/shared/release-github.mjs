@@ -190,5 +190,5 @@ export class GitHub {
 }
 
 const HARMLESS_RULES = new Set(["deletion", "non_fast_forward", "required_linear_history"]);
-const CONTENT_TYPES = { ".dmg": "application/x-apple-diskimage", ".zip": "application/zip", ".exe": "application/vnd.microsoft.portable-executable" };
+const CONTENT_TYPES = { ".dmg": "application/x-apple-diskimage", ".zip": "application/zip", ".exe": "application/vnd.microsoft.portable-executable", ".gz": "application/gzip", ".sha256": "text/plain" };
 const encodePath = (path) => path.split("/").map(encodeURIComponent).join("/");

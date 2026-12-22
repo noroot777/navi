@@ -493,17 +493,29 @@ code,
   color: var(--ink);
 }
 
-/* 服务冻着（准备重启 / 换新版服务）时顶部居中那一句。不挡点击：底下的东西照常能点，只是新回合在等。 */
-.service-freeze-notice {
+/* 页顶居中的那几句，同时出现时上下排开。服务冻着（准备重启 / 换新版服务）那一句不挡点击：底下的东西
+   照常能点，只是新回合在等；前端已更新那一句带一个「刷新」，要能点。 */
+.top-notices {
   position: fixed;
   top: 10px;
   left: 50%;
   z-index: 95;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.top-notices:empty {
+  display: none;
+}
+.service-freeze-notice,
+.web-update-notice {
+  display: flex;
   align-items: center;
   gap: 7px;
   padding: 4px 11px;
-  transform: translateX(-50%);
   border: 1px solid var(--line);
   border-radius: 9999px;
   background: var(--panel);
@@ -512,6 +524,21 @@ code,
   font-size: var(--t-xs);
   pointer-events: none;
   user-select: none;
+}
+.web-update-notice {
+  padding-right: 4px;
+  color: var(--ink);
+  pointer-events: auto;
+}
+.web-update-notice button {
+  padding: 1px 9px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--ink);
+  color: var(--panel);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
 }
 .service-freeze-notice i {
   width: 6px;

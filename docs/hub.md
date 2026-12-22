@@ -4,6 +4,7 @@
 
 - 原型：`hub/proto/`。它只是验证用的独立小程序，不接 server 主流程，**不会发布**；正式实现做进 Navi 的 server。在 Linux 容器里的验证记录：`hub/proto/test/last-run.txt`
 - 模板：`hub/templates/nginx-navi.conf`、`hub/templates/navi.service`
+- 部署文档（解包安装、systemd、nginx、首次 init、升级与回滚、第二期预览要加的东西、发布签名密钥）：[hub-deploy.md](hub-deploy.md)
 - 路由盘点表和接口分流表：[hub-routes.md](hub-routes.md)
 
 ## 0. 结论
@@ -21,7 +22,7 @@
   - 开发版只有管理员导入后才能用；
   - 被改过的包、没签名的包都会被拒收。
 - **要改的现有代码比预想的多三处：**
-  1. 前端和 `/api/health` 目前都没有版本号；
+  1. 前端和 `/api/health` 原先都没有版本号（已补上，见 5.1）；
   2. server 启动时会顶层加载 node-pty，没有它就起不来；
   3. 上传文件和工作区原样查看会把 SVG 按同源页面内联返回。这一处**不依赖 Hub，现在就是一个可利用的 XSS**，建议单独先修（见 3.3）。
 - **用户的补充问题：GitHub 打包加 Linux 版本吗？** 要加，加的是 **Navi 的 Linux 服务器版**（`navi-<版本>-linux-x64/arm64.tar.gz`），不是 Linux 桌面版。包里就是 Navi 本身；Hub 只是装好后 `navi hub init` 时的一种设置，不是单独的程序。见第 10、11 节。
@@ -101,6 +102,14 @@
 - 桌面版仍固定自用：`SINGLE_ONLY` 下转 Hub 一律拒绝，转多人本来也拒绝。
 - 桌面版作为**本机**连 Hub 不受影响：隧道是拨出的，见 6.3。
 
+**已实现（第 14 节第 4 条）**：判据是 `server/src/auth/workplace.ts` 的纯函数，写入在 `server/src/hub/init.ts`，入口只有 `navi hub init`。实现时补定的几处：
+
+- 「多人、在服务器上」改成 Hub 时，账号原样留下；`--admin` 写的是已有管理员就沿用他，手上的密钥照旧能用，不另发链接。写的是已有的普通成员就拒绝，不顺手提权。
+- 已经是 Hub、且有能登录的管理员时，再跑 `init` 一律拒绝，指路 `invite` / `reset-admin`。只有「init 崩在半路、管理员还没领密钥」时允许重跑补完（同首启向导的补做）。
+- **网页向导不能建 Hub**。装配在启动时按库里的 `workplace` 定（`assembly.ts`）。在跑着的服务里把实例改成 Hub，会留下一个 work 装配在服务 Hub 的库。所以 Hub 只经命令行建。10.3 的 ssh -L 网页向导只用来建原有的两种模式。
+- **`init` 要求服务停着**。跑着的服务缓存着模式、按启动时的模式装配：一个空的多人实例在跑着时改成 Hub，旧服务照旧收「建项目」，重启成 Hub 后这些项目再也打不开（第 1 轮审查实测）。所以 `init` 拿离线维护那把锁（`server/src/maintenance-lock.ts`，服务启动也认它）：服务在线就拒，并指路 `systemctl stop navi`；拿着锁时服务起不来，两个 `init` 也不会同时进来。判据和写入都在锁里。
+- 同名管理员已被停用时，`init` 不沿用他（有密钥不等于登录得进来），拒绝并指路 `navi hub reset-admin <名字>`。
+
 ## 3. 核心规则：浏览器里只跑 Hub 提供的代码，本机 Navi 只回数据
 
 假设 Hub 把各人本机输出的页面原样转发到同一个域名下：甲的本机返回一段脚本，这段脚本就能在乙的浏览器里，以同一个网站的身份、用乙的登录态做事。所以：
@@ -151,6 +160,12 @@
 3. `web/src/components/MarkdownBody.tsx:317`：图片 `src` 不清洗，外链图片照常加载，会暴露看的人的 IP。经 Hub 时由 Hub 页面的 CSP `img-src` 控制，提议放行 `'self' data: blob: https:`，保持现有行为，只挡掉 `http:` 明文。
 4. PDF 的 iframe（`web/src/files/FileViewer.tsx:92`）没有 `sandbox`。浏览器自带的 PDF 查看器碰不到页面，风险低，但应补上 `sandbox` 属性。
 
+**已实现（第 14 节第 7 条）**，前三处照上面改：协议判据在 `web/src/lib/safeUrl.ts`（`httpUrlOnly`、`imageSrcAllowed`），回归 `web` 的 `test:hub-view`。实现时补定和改掉的几处：
+
+- 第 3 条前端也挡一道：经 Hub 时 `http:` 的图片不发请求，显示成「图片缺失」，不等 CSP 拦下来在控制台报错。直连本机时照旧。
+- 第 2 条的 `linkHandler` 只放行 http(s)，打开时带 `noopener`；原生 `confirm()` 去掉了（web 禁用原生弹层），点链接就是用户的确认。
+- **第 4 条不加，和设计不一致。** 在 Chrome 里实测：iframe 上带 `sandbox` 属性（不论给哪几个 `allow-*`），内置 PDF 查看器一律不渲染，只出一个哭脸页；响应头里的 `Content-Security-Policy: sandbox` 却照常渲染。Hub 已经按 3.4 给 PDF 响应加了 CSP `sandbox`，PDF 文档本身已经落进不透明源，再加 iframe 属性只会让 PDF 打不开。所以 iframe 不加属性，理由写在 `FileViewer.tsx` 那一处的注释里。Firefox、Safari 没测。
+
 ### 3.3 顺带发现、与 Hub 无关、建议单独先修的问题
 
 1. **同源 SVG 的存储型 XSS（现在就存在）。** `/api/uploads/:file`（`server/src/upload-routes.ts:33,115`）和 `/api/tasks/:id/file/raw`（`server/src/file-browser.ts:32`、`file-routes.ts:133`）把 `.svg` 按 `image/svg+xml` 内联返回，没有 CSP，也没有 nosniff。agent（比如被提示词注入）写一个 SVG 并给出链接，用户在新标签打开，里面的脚本就以 Navi 的身份运行。修法和项目头像那条一样：加 `Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'` 和 nosniff。
@@ -167,6 +182,15 @@
   - 取不到就什么都不盖，照 vite 插件的口径：用户按那几个真人专属开关时会如实 403，而不是拿一份编出来的凭据。
   - 这是 Hub 自己在服务端发起的内部请求，不是把本机的页面转给浏览器。浏览器对本机非 `/api` 路径的请求，Hub 一律不转发。
 - **Hub 页面的 CSP。** `web/index.html` 里有 3 段内联脚本。Hub 导入产物时算出它们的 sha256，发页面时把这几个 hash 写进 `script-src`。完整一条是：`default-src 'self'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`。
+
+**已实现（第 14 节第 5 条）**：两道闸在 `server/src/hub/forward.ts`（`forwardableRequestHeaders`、`guardResponseHeaders`），分流在 `hub/route-split.ts`，发页面、CSP 和凭据在 `hub/web-pages.ts`，读 meta 的那段在 `shared/src/page-meta.ts`（vite 插件和 Hub 共用）。回归 `test:hub-tunnel`、`test:hub-web-pages`。实现时补定的几处：
+
+- 「转不转」按**这个账号有没有绑本机**判：没绑的 `/api/*` 回 503 `{ hubOffline: true, bound: false }`，说清去哪绑；Hub 自己的接口（`/api/hub/*`、账号）路由没认领的回 404，不转；hub-routes.md 里「经 Hub 不提供」的回 403 并写明原因。
+- 请求那道闸除了上面那几样，还去掉 hop-by-hop 头和本机内部用的几种凭证头（回合凭证、来源任务、方向令牌、宿主令牌、实例和设置令牌，新旧两代名字都去）。真人动作凭据头照转，本机拿它核对。
+- 没登录、或者登录了还没绑本机的人，看到的是 **Hub 自带的那份前端**（随 Hub 安装的 `web/dist`，启动时收进产物仓库、来源记为「随 Hub 安装」），登录页和「绑定本机」在里面。源码检出没构建过前端时，是一页说明怎么构建。启动时没收进来（还没构建、正在重新构建、仓库锁一直被占着）不固定成「没有」，每 30 秒再试一次，收到就换成登录页，不用重启。
+- PDF 照「一律」加了 `sandbox`。有的浏览器在 sandbox 文档里不渲染内置的 PDF 查看器，那时只能下载；第 7 条前端在真浏览器里核一遍，真不行再定是不是给 PDF 开例外。第 7 条核过了：Chrome 里响应头的 CSP `sandbox` 不妨碍 PDF 渲染，不用开例外；会挡住渲染的是 iframe 上的 `sandbox` 属性（见 3.2）。
+- 借来的凭据不另卡格式，照上面那条按属性转义后盖进去（回归钉了一个带 `<`、`&` 的值）。读 meta 遇到值里有 `>` 会读不出来，那就当没取到，不盖。
+- **「本机自己已经给了 sandbox」照浏览器的 CSP 语法认**（`forward.ts` 的 `opaqueBySandbox`，审查第 1 轮发现）：逗号分开的是几份各自生效的策略，分号分开的是指令，指令名是第一个空白之前那一段、不分大小写，同一份策略里同名指令只认第一条。至少要有一条名字**恰好**是 `sandbox` 的指令，而且哪一份策略的 sandbox 都不带 `allow-same-origin`。原先按「文字里有 sandbox 这个词」认，`sandbox-foo` 这种浏览器不认的指令也会被当成已经隔离，本机的页面就以 Hub 的源跑起来、读得到登录态。认不准就套 Hub 自己的策略。原型 `hub/proto/hub-tunnel.mjs` 里还是旧判据，别照抄回来。
 
 ## 4. 隧道
 
@@ -202,6 +226,18 @@
 - **退避加网卡变化（本机侧）**：重连间隔从 0.5 秒起翻倍，最长 10 秒，加 ±20% 抖动，免得 Hub 重启后所有本机同一刻涌上来。等待期间网卡地址一变就提前醒来重拨。实测网络切换后的恢复时间从 8.2 秒降到 0.3 秒。正式实现里，桌面版可以换成系统的网络变化通知。
 - **睡眠检测（本机侧）**：每 2 秒看一次墙钟，一次跳过 10 秒以上就判断机器刚睡醒，立刻用 3 秒超时探一次。要用墙钟（`Date.now()`）：Linux 和 macOS 的单调时钟在挂起期间都不走，靠定时器迟到判断不出来。
 - **新的顶掉旧的**：同一个账号新连上来，Hub 关掉旧会话。旧会话多半是网络切换后半死的那条。
+
+**Hub 一侧已实现（第 14 节第 5 条）**：接入、心跳、用前探活、撤销在 `server/src/hub/tunnel-registry.ts`，WebSocket 分帧和 `plainDuplex` 在 `hub/ws-frames.ts`，两个坑照抄了。拨号那一下（签名、升级、交给 HTTP/2 server）在 `hub/tunnel-dial.ts`，给本机连接器（第 6 条）用；重连、退避、网卡和睡眠检测归第 6 条。原型的隧道检查改成了回归 `test:hub-tunnel`（真 Hub + 用正式拨号原语的假本机）。实现时补定的几处：
+
+- 握手成功的 101 应答里带 `x-navi-hub-account`（base64url 的 JSON：`{ userId, name, admin, admins }`），5.5 说的「握手时 Hub 回给本机绑的是哪个账号、是不是管理员、管理员是谁」就是它。
+- 拨号时可以另给签名里写的 Hub 主机名（`hubHost`）。只有拨的地址和公网地址不是同一个时才要，比如经一层透明的中间层；Hub 照旧只认它自己配置的公网主机名。
+- 撤销：网页解绑、命令行解绑（另一个进程）、停用账号、换绑，回归里都钉了「已连着的隧道当场失效、再拨被拒」。同一进程里的撤销直接断，别的进程的靠每 2 秒那次复核。
+- **撤销和复核管的是所有还没关掉的会话**，不只是还接新请求的那一条（审查第 1 轮发现）：本机发了 GOAWAY 之后，会话不再接新流，已经开着的 SSE 却照样在传。原先一收到 GOAWAY 就把它从注册表里拿掉，之后的解绑、换绑、停用都找不到它，解绑成功了实时消息还在推。现在它退出「接新请求」那一格，但要等会话真正关掉才退出撤销的范围，心跳也照跑。
+- **「Hub 上有没有你这份前端」的先后由本机守**（审查第 1、2 轮发现；协议在 `shared/src/hub.ts` 的 `HubWebStatus`）：几条通知可能同时在路上，本机处理完成的先后不一定是发出的先后，Hub 超时放弃的一条本机也可能照样处理完 —— 只在 Hub 这一头给回执排序，本机照样会被一条迟到的旧通知改错，Hub 还以为它是对的。所以：
+  - 每条通知带这条隧道会话里的发出序号 `seq`（从 1 起、只增）；
+  - **本机只采用当前这条隧道会话上、比已采用的更大的那一条**，别的（旧会话上迟到的、序号更小的）不改状态；不管采没采用都回 `{ appliedSeq }`，报自己此刻采用的是第几号。第 6 条的本机连接器照这条实现；
+  - Hub 只按本机报回的号认定对方的状态（号只增不减，取见过的最大值），不按「哪一次请求回了 2xx」。而且「本机采用了第 n 号」只在 Hub 之后没再发过更大的号时才等于「本机此刻停在第 n 号上」：发过却没等到下文（失败、超时、回执丢了）的那几条，本机可能已经采用了（审查第 3 轮发现：确认过「有」→「没有」那条被采用但回执丢了 → 状态又回到「有」，按旧确认去重就再也不说了）。所以只有「最后发出的就是本机报回已采用的那一号、内容正是现在要说的」才不发，别的情况都在心跳时用新号把现在的状态重申一遍；换了一份前端、「有没有」却没变（两份 Hub 都有）也要说。「号 → 内容」只留最近 16 条，报回的号查不到内容就当不知道，照样重申。
+- **身份问答按发出先后取号**，迟到的旧身份不把新的盖回去。发页面前去借本机页面文档也先取一个号：借的工夫里已经采用了更新的身份（心跳问到的），这份文档就是迟到的旧的，不认。发哪一份页面、缺了怎么解释，用同一份身份快照。
 
 ### 4.3 原型实测（Linux 容器：Debian 12、nginx 1.22.1、Node 22.24.0、arm64）
 
@@ -268,26 +304,45 @@
 - 浏览器那一侧开 HTTP/2，页面上同时开着的几条 SSE 就不会撞上 HTTP/1.1 每个域名 6 条连接的上限。nginx ≥ 1.25.1 要写成 `http2 on;`，模板注释里写了。
 - 实测 `nginx -s reload` 不会断掉已建立的隧道：老 worker 会一直撑到连接自己结束。
 
+**本机这一侧已实现（第 14 节第 6 条）**，`server/src/hub-local/connector.ts`，照原型 `hub/proto/local.mjs`：
+
+- 心跳每 15 秒一次 PING，10 秒没回判死；退避 0.5 秒起翻倍、最长 10 秒、±20% 抖动；被 Hub 拒（401）最长 60 秒，并落「被拒」状态写着 Hub 给的原因。
+- 睡眠按墙钟判：每 2 秒看一次，一次跳过 10 秒以上就用 3 秒超时立刻探一次。网卡地址变了：等着重拨时提前醒来，连着时同样立刻探一次（原型只做了前一半，换了网旧连接多半已死）。
+- Upgrade 被中间层吃掉（非 401 的失败）就改走 WebSocket，这个进程里对这台 Hub 一直用它。
+- 证书问题单独说成「证书不受信（错误码）」，和「连不上」「域名解析不出来」分开（第 9 节 Windows 那一项）。
+- `/api/health` 的 `instance.hub` 段：`{ url, state, transport, since, lastError, webOnHub }`，没绑定是 `null`；只有本机直连读得到 `instance` 段。
+
 ## 5. 版本对齐
 
 ### 5.1 现状与要补的
 
-现在没有可对齐的版本号：
+实现之前没有可对齐的版本号：
 
 - 前端没有版本常量；
 - `/api/health` 不报版本；
 - `server/package.json` 是 `0.0.0`；
 - 只有桌面壳自己知道版本号（`DesktopAppSettings.tsx:40` 从壳里取）。
 
-提议：
+已实现（第 14 节第 2 条），下面写的是实际做法：
 
 产物身份和运行时元数据要分开：**指纹只描述 `web/dist` 里的文件，不进 `web/dist`**，否则编进去就改了内容、指纹又对不上，是个循环。
 
 1. **构建完成之后**再算身份，写到 `web/dist` **外面**的 `web/build-manifest.json`：`{ version, commit, webHash, files: {路径: sha256} }`。
-   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。算的范围就是 `web/dist` 里的全部文件，没有排除项。原型里的算法是 `hub/proto/web-store.mjs` 的 `webHashOf`。
-   - 前端打包时**不编进**任何指纹。`version` 可以照常编进去（它是构建输入，不是构建结果，不循环），正式发布构建取 release.yml 的 `inputs.version`；源码构建为 `dev+<commit>`。
-2. 本机在隧道握手时报 `version` 和 `webHash`。`/api/health` 的 `instance` 段也加上这两项（只对本机直连回答，照现有口径）。
-3. 页面在**运行时**才知道自己是哪一份：发页面的一方（Hub，或本机自己的 `serveSpa`）在交出 `index.html` 时盖一个 `<meta name="navi-web-hash">`，和盖真人动作凭据是同一个时机、同一种「数据不是代码」的做法（见 3.4）。Hub 转发的每个响应带 `x-navi-local-web-hash`，前端发现两者不一致（本机升级了、页面还开着），就提示「刷新以载入新版本」。
+   - `webHash` = 对「路径 + 文件 sha256」按路径排序后再取一次 sha256，与打包时间、tar 元数据无关。算的范围就是 `web/dist` 里的全部文件，没有排除项。算法在 `shared/src/web-build.ts`，与原型 `hub/proto/web-store.mjs` 的 `webHashOf` 一致（回归里钉了一个固定向量）。Hub 的产物仓库导入时也用这一份。
+   - 由 vite 构建插件 `web/vite/build-manifest.ts` 写，所以任何一次 `vite build` 都会产出它。构建开工先删掉上一份，只有文件全部写完才写新的一份，构建失败就没有身份，不会留一份说错的。（插件写在 `writeBundle`：vite 构建失败时照样调 `closeBundle`，而且不带错误。）
+   - 前端打包时**不编进**任何指纹。`version` 目前也没编进前端（页面用不上）。正式发布构建取 release.yml 的 `inputs.version`（经环境变量 `NAVI_RELEASE_VERSION`）；源码构建为 `dev+<短提交号>`。
+   - 桌面版（mac、Windows）打包时把 `web/build-manifest.json` 和 `web/dist` 一起拷进运行时（`desktop/shared/runtime-bundle.mjs`），缺了它打包直接停。
+2. 本机在隧道握手时报 `version` 和 `webHash`。`/api/health` 的 `instance` 段也加上这两项（只对本机直连回答，照现有口径；没有构建身份时是 `null`）。本机每次用时现读 `web/build-manifest.json`，所以源码检出里重新构建、不重启服务，报的也是新的一份。
+3. 页面在**运行时**才知道自己是哪一份：发页面的一方（Hub，或本机自己的 `serveSpa`）在交出 `index.html` 时盖一个 `<meta name="navi-web-hash">`，和盖真人动作凭据是同一个时机、同一种「数据不是代码」的做法（见 3.4）。
+   - 盖的是**这份文档**的身份，不是此刻磁盘上的身份：构建到一半时身份文件已删、dist 正在改写，读文档和读身份之间也可能换了一代。所以本机按文档字节和身份里记的 `index.html` 的 sha256 比对，对上才盖指纹，对不上或没有身份就盖**空串**。
+   - 空串的意思是「认不出是哪份」，不是「不用比」：之后接口报出任何指纹，页面都算换过版。只有不是 navi 交的文档（vite 开发服务器）才不带这个 meta，不比。Hub 发的页面一律带指纹。
+4. **「刷新」提示（与早先的提议不同，改了）**：早先写的是「Hub 转发的每个响应带 `x-navi-local-web-hash`」。实际做法是**本机自己**给每个 `/api` 响应带 `x-navi-web-hash`（本机此刻的那一份，被闸拒掉的响应也带）。前端比页面 meta 和这个头，不一致（本机升级了、或重新构建了，页面还开着）就在页顶提示「Navi 已更新 · 刷新」，提示出现后一直留到重新加载（后到的旧响应不收回它）；断线重连后主动问一次 `/api/health`。
+   - 为什么改：本机直连和经 Hub 用的是同一套比法，Hub 不用另外加头。Hub 握手时记下的指纹在「重新构建、不重启」后会过时（5.5），本机自己报的不会。
+   - 对 Hub 的要求：第 3 节那道响应头的闸要**原样放行** `x-navi-web-hash`；Hub 自己处理的接口（`/api/hub/*`、账号）不发这个头。前端只看带这个头的响应，所以这几条接口不会触发误报。
+
+**发布时还要保证的一件事（留给第 14 节第 8 条「发布」）**：官方 `navi-web` 包、mac 两个架构的包、Windows 包里的 `web/dist` 必须是**同一份文件**，否则同一个版本号会算出不同的指纹，官方桌面版的用户在 Hub 上就会被当成「自己构建、却沿用了官方版本号」（5.3）。现在 release.yml 的三个构建 job 各自 `npm run build` 一遍前端。同一台机器上同一份源码重复构建，指纹一致（已实测）；跨操作系统没有验证过。另外 `web/dist` 构建时**不清空**（`web/vite/asset-retention.ts` 留着旧分块，给还开着的旧页面懒加载用），旧分块也算进指纹。所以只有从干净检出构建出来的才可复现。稳妥的做法是：前端只构建一次，三个 job 和 `navi-web` 包共用这一份；或者至少在发布前核对几个包里的 `webHash` 是否相同。
+
+**已实现（第 14 节第 8 条），两样都做了**：release.yml 新增 `build-web` job，从干净检出只构建这一次前端，存成本次运行的原包；`build-mac`、`build-win`、`build-linux` 都 `needs: build-web`，下载这一份、逐文件核对后装进自己的检出（`desktop/linux/scripts/cloud-workflow.mjs install-web`），再设 `NAVI_PREBUILT_WEB=1`，`desktop/shared/runtime-bundle.mjs` 的 `buildProducts` 看到它就只构建 shared、server、mcp，不再构建前端。publish 那一步签的 `navi-web` 包也是这一份。合并发布在动任何东西之前再核一遍：两个 dmg 里的、Windows 清单记下的、两个 Linux 包里的前端指纹和 `navi-web` 的必须相同，否则什么都不传（`release-together.mjs` 的 `assertSameWeb`）。跨操作系统能不能复现因此不再要紧。
 
 ### 5.2 Hub 的产物仓库
 
@@ -305,7 +360,7 @@
   - 把备齐的整份 rename 进仓库。rename 顶不掉非空目录，撞上别人刚发布的同一份只会失败，那就算成功；
   - 往已发布的产物里**追加**来源记录，每条一个文件，先写临时文件再 rename，只增不改。
 
-  没有「先看一眼、再删」的步骤，所以并发导入删不掉别人刚发布成功的产物。目录在而标记不在的残留（老版本中途失败、或者人为摆的）也不删，顺延到 `<hash>~1`、`<hash>~2` 这样的固定备用名发布；名字是固定的，并发导入落到同一个名字上，只有一个真发布。实测：8 个进程同时导入、仓库里还摆着残留，另一个进程一直读，发布后一次也没有读不到。
+  没有「先看一眼、再删」的步骤，所以并发导入删不掉别人刚发布成功的产物。唯一的删除（5.5 的清理）和这两种写、以及记使用时间，在同一把跨进程短锁里做（`resource-claim.ts` 那把，`web-store.ts` 的 `exclusive`），各自的判据在锁里重读一遍再动手（审查第 1 轮发现）：rename 只让「搬走」这一下原子，不让「它仍然该删」原子 —— 清理看完一眼、动手之前，另一个进程可能刚给它追加了官方来源，或者刚有浏览器请求过它。锁只持有几毫秒，解包写临时目录、删回收站都在锁外。等锁不同步卡住：服务里只试一次，拿不到就让出事件循环、隔一会儿再试（最多 15 秒），否则命令行导入正占着锁时，页面请求记一下使用时间就会把整个服务卡住。目录在而标记不在的残留（老版本中途失败、或者人为摆的）也不删，顺延到 `<hash>~1`、`<hash>~2` 这样的固定备用名发布；名字是固定的，并发导入落到同一个名字上，只有一个真发布。实测：8 个进程同时导入、仓库里还摆着残留，另一个进程一直读，发布后一次也没有读不到。
 - **来源记录只增不减。** 同一份内容可能先被当作开发版导入、后来又以官方签名包导入。第二次不重复存文件，但要把「验签确认是官方 x.y.z」追加上去，否则「这一版的官方内容在不在」永远看不出来（5.3 会一直停在「正在准备」）。判断某个版本号的官方内容时，认仓库里任何一条验签过的来源，也认这一次实际下载到的内容。
 - **发布签名**用一把专门的 ed25519 密钥：私钥放在发布流水线的 secret 里，公钥编进 Hub。它不能复用 Sparkle 或 Windows 的签名密钥，用途不同，泄露的后果也不同。
 - **发页面的规则：**
@@ -325,7 +380,7 @@
 | 自己构建、却沿用了官方版本号 | 完成的判据是**内容**：官方这一版已经在仓库里（或刚下载下来）、指纹却不是本机要的，就和开发版一样给导入提示，不再反复下载。下载到的包里写的版本号和请求的不一致，按下载失败处理 | 提示页第一次就给出导入命令，发布地址没有再被请求 |
 
 - 下载地址：`https://github.com/noroot777/navi/releases/download/v<ver>/navi-web-<ver>.tar.gz`。Hub 设置里可以改成镜像地址。
-- Linux 服务器版的发布包里预置最近 5 个版本的产物。
+- Linux 服务器版的发布包里预置最近 5 个版本的产物：这一版自己的前端就是包里的 `app/web`（Hub 启动时收进仓库，来源「随 Hub 安装」），另外 `app/web-builds/` 放之前公开发布过的最近 4 个正式版的官方包（构建时从 Release 下载，用这次构建出来的 server 验签）。只取当前这一代发布钥匙签的：碰到退役钥匙（`release-key.ts` 的 `RETIRED_RELEASE_PUBLIC_KEYS`）签的那一份就是到了换钥那条线，它和更早的都不预置，所以换钥后头几版预置得少；哪一代钥匙都验不过、或者文件对不上 manifest 的，构建停下。
 
 ### 5.4 Hub 和各人本机的版本差
 
@@ -333,6 +388,12 @@
 - **定为**：Hub 支持的本机版本区间是 `[Hub 版本往前数 10 个版本, Hub 版本]`。
   - 本机比 Hub 新：页面照发（产物从发布地址拉），但顶部提示「这台 Hub 比你的 Navi 旧，账号相关功能可能不全，请管理员升级 Hub」。
   - 本机比区间还旧：提示升级本机。
+
+**前端已实现（第 14 节第 7 条）**，`web/src/hub/hubVersion.ts`：
+
+- 两个版本号数不出中间隔了几次发布，只能按版本号估。同一条 `x.y` 线上按补丁号之差算；本机在更早的线上时，按 Hub 的补丁号加一算（新线之前至少还有一次发布）。只有**确定**落后超过 10 个才提示升级本机，拿不准的不提示。
+- 自己构建的版本（`dev+…`）没有先后可言，哪边是都不比、不提示。
+- 两种提示都能点「知道了」关掉，这个页面里同一对版本号不再提；刷新后还会出来。本机离线那一句优先，同一时刻只说一句。
 
 ### 5.5 本机设置里的「把这份前端传到 Hub」
 
@@ -368,6 +429,20 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - `/api/health` 的 `hub` 段加 `webOnHub: true | false`，诊断能读到。
 - 官方版本不走这个按钮：Hub 自己去发布地址拉；拉不到时提示页照 5.3 给命令。
 
+**Hub 一侧已实现（第 14 节第 5 条）**：产物包格式在 `server/src/hub/web-bundle.ts`（tar.gz 自己写的，`hub/tar.ts`，不收链接成员），仓库在 `hub/web-store.ts`（数据目录下的 `hub-web/`），下载在 `hub/web-fetch.ts`，上传接口和 Hub 设置在 `hub/web-routes.ts`，命令在 `hub/cli-web-commands.ts`。回归 `test:hub-web-store`（原型 `store-check.mjs`）、`test:hub-web-pages`（原型 `checks.mjs` 里版本对齐那几组）。实现时补定和发现的几处：
+
+- **发布签名的公钥**编在 `hub/release-key.ts`。对应的私钥已经生成，放在开发机仓库之外（`~/.config/navi/hub-web-release-signing.pem`），第 8 条接上了流水线：GitHub Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，绝不进仓库；生成、保管、换钥见 [hub-deploy.md](hub-deploy.md)「发布签名密钥」。环境变量 `NAVI_HUB_RELEASE_PUBKEY` 可以换掉公钥，给回归测试和自己 fork 发布的人用。
+- **下载地址**是 Hub 设置 `hubWebDownloadBase`，空串就是缺省的 GitHub 发布地址。网页上 `GET/PATCH /api/hub/settings`（管理员），命令行 `navi hub set web-download-base <地址|default>`，写的是同一个键，服务跑着也立刻生效。`navi hub fetch-web <版本> --from <地址>` 只这一次从别处拉。
+- **来源记录**带 `source`（发布地址下载 / 命令行导入 / 本机设置上传 / 随 Hub 安装）和 `by`（上传的管理员名字，或者执行命令的系统用户）。`navi hub list-web` 和 `GET /api/hub/web-builds` 都列出来。
+- **留存**：启动时清一次，之后每 6 小时一次。验签过的官方产物和随 Hub 安装的那份永远不清。这一轮没清成（锁一直被占着、磁盘出错）只记一笔，下一轮再清，不拦着 Hub 起来；回收站删到一半失败的，下一轮接着删。
+- **上传**：包体上限 64MB（和 nginx 模板一致）；不带 `Authorization: Bearer` 回 401，带了但不是启用中的管理员回 403，都在读包体之前。
+- **提示页**：「正在准备」3 秒刷新，刚好下载完的那一下 1 秒；下载失败的那一页 60 秒刷新，和不重试的间隔一致；自己构建的那一页 10 秒刷新，管理员传完它自己就换成新页面。
+- **发现并修了一处竞态**：本机重新构建、不重启时，发页面那一刻从页面文档上先认到新指纹，版本号却要等下一句身份问答。拿「新指纹 + 旧版本号」去挑提示页，会把官方新版说成「自己构建、沿用了官方版本号」。现在发页面先等这一句问答补齐版本号再挑。
+- **本机那两条路由**（`GET /api/hub/identity`、`POST /api/hub/status`）是第 6 条的，已实现：本机只采用当前这条隧道会话上号更大的那条通知，回已采用的号；Hub 说的指纹不是本机此刻这份前端时，`webOnHub` 答 `null`（不知道），不沿用旧的答案。本机还没有它们时，Hub 沿用握手时报的身份，状态每次心跳重发一次（一条很小的请求），直到本机报回它采用了。
+- **5.4 的版本差横幅**：Hub 在 `/api/auth/state` 的 `hub` 段报自己的版本（`hubVersion`）和本机报的版本，提示本身归第 7 条前端。
+
+**本机一侧已实现（第 14 节第 6 条）**：打包在 `hub-local/web-pack.ts`，上传在 `hub-local/hub-client.ts`，接口 `POST /api/hub/upload-web`（`{ adminKey }`）、`GET /api/hub/export-web`（附件，响应头 `x-navi-import-command` 带管理员要跑的那条命令），都只认本机直连。Hub 回 403 时本机原样转述，并带上 `hubStatus`。本机前端的位置可以用 `NAVI_TEST_WEB_ROOT` 换掉，只给回归测试用（`web-build.ts`）。
+
 ## 6. 身份
 
 ### 6.1 绑定
@@ -385,6 +460,42 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - 用户在 Hub 的「我的账号」里解绑；
 - 管理员在网页上或服务器命令行里解绑。
 
+**Hub 一侧已实现（第 14 节第 4 条）**，给本机连接器（第 6 条）用：
+
+- 接口形状在 `shared/src/hub.ts`：`HubBindCode`、`HubBindingView`、`HubBindRequest`、`HubBindResult`。签名内容由 `hubBindCanonical` 生成，两边共用。
+- 表在 `server/src/db/schema-hub.ts`：
+  - `hub_bindings`：指纹唯一。「一个账号一台」写在代码里，没写进索引，第二期放开时不用迁移；
+  - `hub_bind_codes`：只存哈希。
+- 读写在 `server/src/hub/bindings.ts`，接口在 `server/src/hub/routes.ts`：
+  - `POST /api/hub/bind-code`；
+  - `GET /api/hub/bindings`：管理员看全部，成员只看自己的；
+  - `DELETE /api/hub/bindings/:指纹`：成员只能解自己的；
+  - `POST /_hub/bind`：本机交码 + 签名，签名时间戳只收前后 2 分钟；
+  - `GET /api/hub/health`：免登录。
+- 绑定码 12 位，按 `XXXX-XXXX-XXXX` 显示，去掉了易看错的字符，抄的时候大小写和分隔符不算数。用过一次即作废；同一个人再要一个，旧的作废。
+- 同一台机器拿另一个账号的码再绑，就从原账号名下挪走：一台机器同一时刻只属于一个账号。
+
+**本机一侧已实现（第 14 节第 6 条）**，代码在 `server/src/hub-local/`，回归 `test:hub-local`。实现时补定和发现的几处：
+
+- **Hub 侧补了两条接口**（`hub/routes.ts`）。原稿第 2 步要在绑定前显示 Hub 地址和管理员名字，第 1 条解绑路径要本机自己解，Hub 原来都没给：
+  - `POST /_hub/bind/preview`：拿码问「会绑到哪个账号、管理员是谁」，码不作废；
+  - `POST /_hub/unbind`：本机用这台机器的私钥签 `navi-hub-unbind-v2\n<Hub 主机名>\n<ts>\n<nonce>\n<指纹>\n<绑定号>`（`hubUnbindCanonical`），只撤那一号并留墓碑，删没删到都答 200 `{ ok: true, removed }`（见下面「绑定号」）。
+- **只签用户填的那个地址的主机名。** 预览时 Hub 会报自己的公网地址，和用户填的对不上就当场 409，写明该填哪个；不拿 Hub 自报的主机名去签，免得一台 Hub 借本机的签名去别的 Hub 用。
+- **只有自用的 Navi 能绑 Hub，而且一直要是自用的。** 经 Hub 来的请求以机主管理员的身份往下走，多人实例里「机主」是谁说不清，转了多人它就成了账号名册之外的管理员入口。所以绑着 Hub、正在绑 Hub 时不让转多人（`auth/mode.ts` 的 `hubBlocksMultiUser`：网页转换和 `navi hub init` 在建目录之前先问它，被拒时一个字都不落盘，`setInstanceMode` 自己再拦一道；先解绑再转）；万一和一次在途的绑定撞上转成了多人，绑定在写下之前再核一次模式，连接器不连、身份闸一律拒；看状态、收紧、解绑这几样多人模式下照样让实例管理员做，不会锁死。
+- **两端靠「绑定号 + 待撤回」收敛**（`hub-local/state.ts` 顶部，`hub-local/cleanup.ts`）。绑定和解绑都要跨一次到 Hub 的网络往返，只在本机这一侧加防线挡不住乱序（审查实测过：旧的解绑迟到，会删掉刚绑上的新绑定；绑定的答复丢了，Hub 上留着一条本机不知道的绑定；撤回先到、拖在路上的创建后到，Hub 上又冒出一条）。所以：
+  - **每条绑定一个号**，本机出发前自己定（`HubBindRequest.bindingId`），Hub 拿它当这条绑定的主键（`hub_bindings.id`，不加列）。本机发起的撤回只撤那一号，已经不在了（解过、被新绑的顶掉）就什么也不删：迟到的撤回删不到之后新绑的那条。
+  - **撤过的号留墓碑**（`hub_binding_tombstones`，留 1 小时：绑定请求的时间戳 Hub 只收前后 2 分钟，过了这段带这一号的请求不可能再被收下）。之后带这一号的绑定请求一律 409、码不作废。删除和记墓碑在一个事务里，创建也在事务里，所以撤回和创建在 Hub 上有唯一的先后：先建后撤 = 删掉，先撤后建 = 拒掉，结局都是「这一号没有绑定」。所以撤回不论删没删到都答 200 `{ ok: true, removed }`，本机只认这个答复才算撤成。号不进绑定签名：它只给这条绑定起名，被改了的后果是撤回对不上号、什么也不删；不给号（命令行、旧客户端）由 Hub 生成。
+  - **待撤回**：出发去绑之前先记一笔「这个号没记成绑定就去 Hub 撤回」，记成绑定的那一下同一个事务里划掉。去 Hub 绑没拿到能用的答复，**不论状态码**（4xx 也可能是中间一层代理回的，请求照样可能到了 Hub）都按「不知道」，当场按号撤一次。解绑时把旧的号记进来再去撤。没撤成的留着，启动时和之后每分钟自动重试，Hub 答了撤成才划掉；签名验不过（401）这类也不丢，原因留在设置页、接着重试；设置页看得到还有几条、最近一次为什么没撤成（`HubConnectionView.cleanup`），点「断开并解绑」也当场再试。按号撤，重试多少次都不会误伤。
+  - **每一笔同一时刻只有一个主人**（`withCleanupScope`）：在途的绑定从记下那一笔到请求结束都占着它，解绑的那一下占着它记进去的那一笔，后台重试只接手没人占着的（和写状态排在同一队里核对「还在、没人占着」再占）。不然后台会把一次还在正常进行的绑定撤掉（审查实测过）。进程重启后一笔都没人占，全归后台。
+  - **占着的一走就放开**：占用只在进程里，占着的人抛错走了却没放开，那一笔就再也没人管、直到重启（审查实测过：解绑写库失败后后台和手动重试都不再动它）。所以占用只有作用域的写法（`withCleanupScope`、`withHubBindClaim`）：在 `work` 里占的，`work` 不论正常返回还是抛错都统一放开，写库、同步、撤回哪一步失败都一样；没占到的那一笔不去撤（`retractHubBinding` 要作用域，只撤自己占着的），留给占着它的那一处。
+  - **绑定代号**（只在进程里）：换上一条新绑定、解绑都加一。本机这一侧跨网络的回写出发时记下代号，回来写时代号变了就不写：绑定作废（再按号撤回）、旧会话的账号信息不落到新绑定上、飞书那一问不答到换过的绑定上。改飞书深链和「这条绑定还在」放在同一次排队里核对，中途解绑了深链也不动。
+  - 同一时刻只许一次绑定在途。在途时点「断开并解绑」就是取消它（首次绑定也一样），回来作废并按号撤回；在途时关掉「允许经 Hub 访问」记在它身上，绑成了也是关着的。
+- **放宽只认本机直连。** 收紧（关掉、关掉某一项）不挑本机上的来源；打开开关、打开「允许经 Hub 访问」只认本机直连，配对的手机也不行。本机设置 → Hub 那几条接口经 Hub 一律不收。
+- **本机解绑**先把本机这一头收掉（当场断开、不再拨），再按号去 Hub 上撤；Hub 那头已经没有这一号也算撤成了（墓碑照记），连不上 Hub 就记进待撤回、自动重试，并如实说「Hub 上的绑定暂时还在」。
+- **Hub 的答复要读得懂才算数**：答复头到了正文没收完、2xx 但不是该有的形状（中间代理回了 HTML）都按「不知道」处理，回 502 写清，不当成功、也不报内部错误。
+- **只有拿到单实例锁的那份进程拨隧道**，预览实例不拨：同一把机器身份同一时刻只能有一条隧道。
+- **经隧道的响应去掉 HTTP/1 的逐跳头**（`Transfer-Encoding`、`Connection` 等）。本机路由照 HTTP/1 写，事件流就带着 `Transfer-Encoding: chunked`，HTTP/2 上带它 Node 当场抛错，经 Hub 的页面一条推送都收不到。
+
 ### 6.2 经 Hub 进本机的请求：一种新的、可收回的凭证类别
 
 - 本机收到隧道上的请求后，以 `{ kind: "hub", userId: 本机机主, hubUserId, hubName }` 的身份做**进程内派发**，直接调用 `app.fetch`。
@@ -396,6 +507,13 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - **路由分类在本机**（权威在本机，因为风险在本机）：
   - 每条路由归到一类：「Hub 来源可用」「Hub 来源默认关、本机可开」「Hub 来源永不可用」，各类包含哪些路由见 2.2。
   - 加一条**回归测试**：枚举 Hono 上注册的全部路由，没归类的就失败。新加路由时不归类就过不了，比在 md 里写规则可靠。
+
+**已实现**：
+- 身份登记在 `hub-local/principal.ts`，闸在 `hub-local/gate.ts`（`authGate` 第一个调它）。actor 是 `{ kind: "hub", userId: 机主, role: "admin" }`，Hub 账号名只用来留账。`requestOrigin` 对 Hub 来源恒报「不是本机直连」：`:authority` 写成 localhost、带 `X-Forwarded-For: 127.0.0.1` 都没用。
+- 收回不只靠断开：每条隧道会话登记在一份「还活着」的名单里，收回时先从名单上拿掉，闸再按名单拒，断开前就到了的请求也进不去。
+- 分类逐条写在 `hub-local/route-table.ts`（按方法 + 路由，不按前缀），判定在 `hub-local/route-policy.ts`：一个请求匹配到的所有路由（中间件也算）取最严的一类；没归类的拒；`/api` 之外只放 `GET /`（Hub 借页面文档，3.4）；预览回 409「经 Hub 访问时不提供预览（第一期）」。Hub 专用的 `GET /api/hub/identity`、`POST /api/hub/status` 别的来源一律 404。
+- 回归 `test:hub-local` 枚举 work 装配那一份 `/api`（`server/src/work-api.ts`，`boot-work.ts` 用的就是它）上注册的全部路由：没归类的、表里已经不存在的都失败。
+- Hub 侧 `route-split.ts` 顺带补了两条不转发的：`/tasks/:id/handoff`（含 preflight，机器之间的接力不经 Hub）和 `/tasks/:id/runtime/computer/activate`（在本机屏幕上操作）。
 
 ### 6.3 桌面版的 NAVI_LOCAL_ONLY
 
@@ -411,11 +529,28 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 | 修改执行器、供应商和 API key | 开 | 关掉后经 Hub 只能用，不能改 |
 | 验收、合并、推送 | 开 | 关掉后这些只能在本机上点 |
 
+**已实现**：开关和绑定一起存在本机库的 `hub_local_meta` 里，改了当场生效。**收紧连已经放进来的请求一起收**：身份闸只在请求进来那一刻核对开关，已经开着的终端输出、事件流不会因为开关变了自己停，所以关掉任何一项都换一条新隧道会话，旧会话上在途的请求随它结束，浏览器那头重连后照新开关核对（换会话的那一下 Hub 上会短暂看到本机不在线，一般不到一秒）。放宽不换会话。经 Hub 打不开时回 403，写明是哪个开关、去本机设置 → Hub 打开。开关管的路由见 `hub-local/route-table.ts` 的 `TERMINAL`、`FS_BROWSE`、`EXECUTORS`、`ACCEPT` 四组。
+
+**前端已实现（第 14 节第 7 条）**：设置 → Hub 在 `web/src/settings/HubSettings.tsx` 和同目录的 `HubBindForm`、`HubWebAction`、`HubAuditCard`、`hubConnectionText`，只在本机直连、自用时出现。Hub 自己的那几页（登录、我的账号里的「绑定本机」、用户列表里各人绑的本机）在 `web/src/hub/`。实现时补定的几处：
+
+- **经 Hub 时「本机」那一半一律按自用、机主答**（`web/src/auth/authContext.ts`）。`/api/auth/state` 由 Hub 回答，模式是多人、角色是这个人在 Hub 上的角色；其余 `/api/*` 都到这个人自己的本机，本机永远是自用，Hub 来源在那边就是机主。所以「是不是多人」「是不是实例管理员」按自用、机主答，只有账号那一块（登录、我的账号、用户）跟 Hub 的角色走。不这样分，Hub 上的普通成员在自己的 Navi 里会被当成别人家的成员，能看的任务也按错的归属人去读。
+- **终端开关先探一下，不靠被拒了再说**（`web/src/hub/hubTerminalAccess.ts`）。经 Hub 时先读一次常用命令（`GET /api/terminal-commands`，和终端同一个开关），403 `hubDenied` 就把底栏的终端按钮置灰，指上去提示「终端没对 Hub 开放：在你电脑上的 Navi 里打开 设置 → Hub →『终端与常用命令』」，常用命令也不再轮询。关着时 5 分钟、页面切回前台时、事件流重连时再探一次，本机那边打开后不用刷新。原因：被拒的请求本机都要记账，常用命令原本每 15 秒读一次，开关关着时操作记录会被它刷满。终端面板里真被拒时，那句原因留在面板的状态行里，不弹 toast。
+- **经 Hub 时藏掉的入口**：预览的全部入口（指正那一格、回复框的「打开预览」和服务链接、预览日志、工作流那一站的「重启预览」，都问 `web/src/preview-workspace/previewAvailability.ts` 这一处）、设备配对的提醒和通知、设置里的「远程访问」「多人模式」「接力」三张卡、接力审批提醒、侧栏的「其他机器」、任务上的接力按钮。接力也藏，是因为它要本机拿自己的地址去连对端，经 Hub 时那个地址是 Hub，对不上。
+
 ### 6.5 登录 Hub 代替逐台手机配对
 
 - 手机浏览器直接打开 Hub 域名登录。
 - 手机 app 的「连接」页加一种「Navi Hub」：填域名和个人密钥，Hub 发一个会话，app 以 `Authorization: Bearer <Hub 会话>` 访问。Hub 认这个头，转发前去掉。
 - 本机原有的配对流程照常可用，只在局域网里用，经 Hub 不提供。
+
+**已实现（第 14 节第 9 条）**，代码在 `mobile/src/lib/connection.ts`、`mobile/src/app/settings.tsx`，回归 `npm --prefix mobile run test:hub-connection`。实现时补定的几处：
+
+- **和上面写的不同：app 不另换会话，直接带个人密钥**（`Authorization: Bearer <个人密钥>`）。Hub 的账号层就是多人模式那一层原样复用（2.1），它本来就认 Bearer 个人密钥（`auth/middleware.ts` 的 `bearerActor`），手机连多人模式的 Navi 一直是这么带的。另发一种会话，app 就要多管一种会过期、要续的凭证，存的位置还是同一处，挡不住多少东西；收回照旧靠「重置 key」和停用账号，Hub 转发前把这个头去掉（第 3 节第 3 条）。
+- 设置里两种连法并列：「直连本机」「连接到 Hub」，存在 `navi.connection`。填的地址探出来是哪一种（`/api/auth/state` 的 `mode=multi` + `workplace=local` 才是 Hub）就切到哪一种；选的和地址对不上时保存被拒，说清该改用哪一种。
+- **Hub 地址只收 https**：key 会经公网发过去。回环、私有网段、Tailscale（100.64/10）、`.local` 上的 http 放过，给自己搭的测试 Hub 用。保存时先**不带 key** 问清地址实际是什么，按实际类型过了这道才发 key；按钮上选的是哪一种不作数（它可以选错，也可能在自动探测回来之前就点了保存），对不上就切过去、key 不发（审查第 1 轮实测：选「直连本机」保存一个 http 的 Hub，key 先发了出去才被拒）。
+- **连接有代次**（`mobile/src/lib/freshness.ts`）：地址、key、连法只经一个写口一起换，换的那一下开新的一代、清掉上一台的项目任务分组。走当前连接的请求只有一个出口（`mobile/src/lib/request.ts`），**正文读完**才核对还是不是这一代，不是就作废、成功失败离线都不交给调用点（只在响应头到达时核对不够，审查第 2 轮实测：头到了、正文还在路上时换了连接，旧电脑上新建的项目在换到 Hub 后冒了出来）；交付后调用点同步写状态，中间插不进别的事件。同一代里列表数据和「本机在不在线」各自只认比上次写进去的更晚发出的那一个，几路拉取叠在一起时旧结果盖不掉新事实（审查第 1 轮实测：换到一个本机离线的 Hub，列表还显示上一台电脑的项目）。
+- **本机不在线**：只认 Hub 回的 503 `{ hubOffline }`（直连的本机还在启动时回的 503 不算），在发请求那一处认出来。列表页和任务页顶上一句「你的 Navi 不在线，上次在线是 12-21 16:07（版本 0.3.12）……」，没绑定时说去哪拿绑定码；侧栏底下写「Navi 不在线」，不是「未连接」；弹窗里也是这一句，不是一段 JSON。下一轮拉取成功就消失，不弹 toast。经 Hub 登录成功、本机此刻不在线，照样算连上。
+- **经 Hub 不提供的入口**：手机上本来就没有终端、预览和在本机屏幕上打开东西；配对、访问密钥只在「直连本机」里出现。团队任务停下后查 computer-use 残留走的是终端那一组开关（默认关），被本机拒时不出提示、也不出强杀按钮。
 
 ### 6.6 信任边界与告知
 
@@ -430,6 +565,8 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - **本机留账**：经 Hub 来的写操作（建任务、回复、验收、改设置、开终端）记进本机的操作记录，标上「经 Hub · 账号名」。机主能看到「什么时候、经 Hub 做了什么」。
 - 本机能收紧的权限见 6.4。最强的一档就是「关掉」，关掉后 Hub 什么也做不了。
 
+**本机留账已实现**：`hub_local_audit` 表（`hub-local/audit.ts`），记经 Hub 来的写操作（POST/PUT/PATCH/DELETE）和被拒的请求，带时间、Hub 账号名、方法、路径、状态码、被拒的原因；只留最近 5000 条。本机设置页读 `GET /api/hub/audit`（经 Hub 不收）。放行的读不记：量太大，也不改本机任何东西。
+
 ## 7. 公网地址与飞书
 
 - **飞书卡片深链和二维码指向 Hub**：**定为**本机绑定 Hub 后，「飞书深链地址」（`im_meta.options.publicBaseUrl`）默认改成 Hub 的地址；用户自己填过的，先问一次再改。卡片链接的形状是 `/?project=…&task=…`（`im/cards.ts:54`），Hub 发的页面认同样的参数，所以两种地址可以互换。
@@ -438,6 +575,8 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - 改不了的老卡片仍指向老地址（Tailscale 或局域网的地址）。只要原来那条访问路径还在，就照常能打开，这件事 Hub 不管、也不破坏。
   - 设置页写明：「改成 Hub 地址后，已发出、飞书不允许再改的老卡片仍指向原地址；原地址停用后，那些老链接会打不开」。
 - 配对二维码（`web/src/lib/pairing.ts:24`）用的是 `location.origin`。经 Hub 访问时不提供配对，所以不受影响。
+
+**已实现**（`hub-local/feishu-link.ts`）：绑定后深链地址没填过的直接改成 Hub 地址，并照常重新渲染已发出的卡片；填过别的地址的不动，连接视图里 `feishuLink.pending` 为真，等用户在设置页答「改」或「不改」（`POST /api/hub/connection/feishu-link`）。**解绑时不改回去**：改回哪个地址说不清（原来的地址可能已经停用），已经指向 Hub 的卡片在 Hub 上登录后照样打得开；要改由用户自己在飞书设置里填。
 
 ### 飞书：Hub 不碰，不做共享机器人
 
@@ -452,6 +591,14 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - 隧道状态：已连接，或者正在连接（第几次、下次重试在几秒后）、被拒（绑定已失效，原因原文）、出错（原因原文，比如证书不受信、代理拒绝）；
   - 通道（Upgrade 或 WebSocket）、连上多久了、最近一次断开的原因。
 - **`/api/health`**：`instance` 段加 `hub: { url, state, transport, since, lastError, webOnHub }`，照现有口径只对本机直连回答。桌面壳和 `npm run diagnose` 都能读到。
+- **Hub 一侧已实现（第 14 节第 5 条）**：离线页在 `server/src/hub/web-pages.ts`，`/api/*` 的 503 在 `hub/forward-routes.ts`，回归 `test:hub-tunnel`。离线时已经开着的页面要懒加载的资源照发（按文件名在全部版本里找）。`/api/auth/state` 加了 `hub` 段（`bound`、`online`、`version`、`webHash`、`lastSeen`、`transport`、`since`、`webOnHub`、`hubVersion`），前端的离线横幅和版本提示读它。
+- **前端已实现（第 14 节第 7 条）**：离线横幅和版本提示是页顶那一句（`web/src/hub/HubNotice.tsx`，和「Navi 已更新」同一个位置），状态在 `web/src/hub/hubPresence.ts`：
+  - 任何 `/api/*` 回 503 `hubOffline` 都把这份状态改成离线，不用等下一次读 `/api/auth/state`；
+  - 离线时每 10 秒读一次 `/api/auth/state`，事件流断着时每 5 秒读一次，连回来就把那一句撤掉；
+  - 事件流每次断开、连回都重问；本机换了版而 Hub 还没收到它的新身份时（经 Hub 转回来的本机响应头上的前端指纹和 Hub 报的对不上），每 10 秒重问直到对上，版本提示跟着换；
+  - 这几处的读都走 `coalescedReader`：定时这类信号只排一次「读完再读」，慢的答复照样采用；只有事件流断开或连回、本机被报不在线才作废在路上的那次。终端开关的探测同样。
+  - Hub 说这个账号已经不绑本机了，那一句改成「这个账号已经不绑本机了」，带一个「刷新」，刷新后看到的是 Hub 自带的前端。
+- **离线时管不了账号，设计漏了**：照上面那条，绑着但本机不在线时 Hub 只发离线页，用户在别处换了电脑、想先解绑或者拿新绑定码就无从下手。补了一页 `/hub`：不论绑没绑、在不在线，都发 Hub 自带的那份前端，里面只有「我的账号」（绑定本机、解绑）和管理员的「用户」；离线页末尾加一句「换了电脑、要解绑：我的账号」链过去。绑着时左上角是「回到我的 Navi」。
 - **本机掉线时通知本人：第一期不做。** 走飞书就要 Hub 持有应用，和上一节的决定冲突。只记一个不占飞书应用额度的办法进待办（第 16 节）。
 
 ## 9. 分期与验收标准
@@ -491,9 +638,46 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 ### 本机客户端的 Windows 行为（单列，第一期必须过）
 
 - 桌面版默认 `NAVI_LOCAL_ONLY` 下能绑定、能连上。
-- **系统代理**：Node 不读 Windows 的系统代理。桌面壳（Tauri）读出系统代理（WinINET 设置或 PAC 的结果）后用环境变量传进去，连接器支持 HTTP CONNECT 代理。走 CONNECT 后，升级请求在 TLS 里面，代理看不到。
+- **系统代理**：Node 不读 Windows 的系统代理，所以要有人替它读。连接器支持 HTTP CONNECT 代理。走 CONNECT 后，升级请求在 TLS 里面，代理看不到。
+  - **实现时改了谁来读（第 14 节第 10 条）**：原定由桌面壳读出系统代理、用环境变量传进 server。这条有漏洞：环境变量在 server 起来的那一刻就定死了，而 server 和壳解绑、一跑好几天（关窗、退壳都不停它），笔记本从公司（走代理）带回家（直连）后，它还拿着公司的代理去拨，要等重启才好；环境变量又是整体优先（`proxy-route.ts`），一旦传进去，server 自己的系统代理读取也被它盖掉。所以改成 **server 自己读、每次拨号前现问**：
+    - 判据和 LLM 转发同一套（`proxy-route.ts`）：用户自己设的 `HTTPS_PROXY` / `NO_PROXY` 优先，其次系统代理（`system-proxy.ts`，Windows 读 WinINET 的 `Internet Settings`，15 秒缓存），本机地址一律直连。壳不往 server 的环境里写代理。
+    - **PAC / 自动检测**：开着时交给系统算 Hub 这一个地址（`windowsProxyForUrl`：.NET 的 `GetSystemWebProxy`，和 WinINET 同一套判法——先自动检测、再 PAC 脚本、最后手动代理和绕过列表），结果按「地址 + 配置 + 网卡」缓存一分钟，换了网或者这次没连上就重问。问不出来不直连，设置页说清。LLM 转发每一跳地址都不同、不能每次等子进程，仍只认手动代理那一档。
+    - 代理只会基本认证（凭据写在代理地址里）。NTLM、Kerberos 这类集成认证不支持，407 时设置页照这句说。
+    - 出站连接只有一份（`server/src/hub/outbound.ts`）：拨隧道和绑定、解绑、上传前端都从这里拿连接，不会出现「绑得上、隧道连不上」的半通。
 - **会解密 TLS 的公司代理**：要信任系统证书库。Node 有 `--use-system-ca`（22.15+、23.8+）；连接失败时，设置页要写清是「证书不受信」，不能笼统说「连不上」。
+  - 实现：连 Hub 的那几条连接认 Node 自带的根证书（含 `NODE_EXTRA_CA_CERTS`）加系统证书库（`tls.getCACertificates("system")`），只作用于 Hub，不改 server 别的出站连接的信任范围。
+  - 系统证书库由一个短命的子进程去读（`server/src/hub/trusted-ca.ts`）：Node 在一个进程里只读它一次、之后一直给同一份，在 server 自己的进程里隔多久再问都是旧的。读到的用五分钟；有一次连接没过证书校验就丢掉，下一次重拨重新读。所以新装的根证书下一次重拨就认，不用重启；撤掉的最迟五分钟后的新连接不再认，已经连着的隧道不会因此断开。
+  - 名单里的系统证书只有这一个来源：server 带着 `--use-system-ca` 启动时，Node 的默认名单混着启动那一刻的系统证书，这部分剔掉，不然撤掉的又会回来。读系统证书库失败的那一次沿用上次读成的（一次都没读成过就不认系统的），不缓存，下一次连接重新读；所以一直读不出来时，撤掉的要等到读成了才不认。
+  - 证书始终按 Hub 地址里的主机核对，经代理时也一样；地址是 IP（v4、v6）时要求证书上写着这个 IP。名字对不上、不在有效期内时，提示里不劝人装根证书。
+  - 连接的时限从问系统该走哪个代理算起，读证书库也算在里面。
+  - 失败分三类（`HubNetFailureKind`）：`cert` 证书不受信、`proxy` 坏在代理那一跳（连不上代理、要认证、不放行、PAC 问不出来）、`network` 其余。设置页那一行的标题照它写「证书不受信」「代理不通」「连不上」，重拨的那几秒也不退回「正在连接」；小字写经的哪个代理（凭据打码）和怎么办；`https://` 的代理自己的证书没过校验时，说的是代理的证书，不说成 Hub 的。回归 `test:hub-proxy`。
 - 睡眠唤醒（Modern Standby 下网卡可能一直在线）、换网、休眠后重连，都要在 Windows 真机（192.168.1.187）上实测。网卡变化检测用 `os.networkInterfaces()` 轮询，在 Windows 上也成立。
+  - **真机实测（2026-12-22）**：小米 Redmi Book 14 2024，Windows 11 家庭版 10.0.26300，Node 22.20.0，插着电，没有提权的会话。被测服务带 `NAVI_LOCAL_ONLY`，由计划任务在用户会话里起；Hub（`https://hub.test`）和「公司代理」（要基本认证、解密 TLS）在局域网另一台机器上。下面的时刻都是测试机时钟（UTC），约每 250 毫秒采样一次，所以耗时有这么大的误差，个别「恢复」因此是负数。最后三行「连上」是隧道自己记的时刻，不是采样来的。
+
+    | 场景 | 命令 | 网络恢复 → 隧道连上 | 耗时 |
+    |---|---|---|---|
+    | 断开 Wi-Fi（两轮，约 2 秒后系统自己又连上） | `netsh wlan disconnect` | 01:58:41.777 → 01:58:42.263；01:59:41.397 → 01:59:41.424 | 0.5 秒；同一拍 |
+    | 再指定连原来的 Wi-Fi（两轮） | `netsh wlan connect name=…` | 01:58:59.526 → 01:59:00.306；01:59:55.504 → 01:59:55.443 | 0.8 秒；同一拍 |
+    | 换到 5G 那个网、再换回来 | 同上 | 02:00:36.161 → 02:00:36.125；02:01:22.739 → 02:01:22.776 | 同一拍；同一拍 |
+    | 断网 150 秒 | `netsh wlan disconnect` 后等着，再连回 | 02:36:59.989 → 02:37:00.180 | 0.2 秒 |
+    | Modern Standby 3 分钟 | 关屏进待机，计划任务唤醒 | 02:06:16.293（Kernel-Power 507）→ 02:06:16.603 | 0.3 秒 |
+    | PAC 下断网再连，修之前（两轮） | 开着 `AutoConfigURL`，断开再连 | 02:21:17.230 → 02:22:19.579；02:22:28.956 → 02:22:29.250 | **62 秒**；0.3 秒 |
+    | PAC 下断网再连，修之后（两轮） | 同上 | 02:30:04.849 → 02:30:05.958；02:31:16.792 → 02:31:21.639 | 1.1 秒；4.8 秒 |
+    | 只在 Windows 证书库里装代理的 CA | 报着「证书不受信」时 `Import-Certificate … Cert:\CurrentUser\CA` | 03:05:20.043（装好）→ 03:05:30.143 | 10.1 秒（等下一次重拨） |
+    | 代理的 CA 只装在「受信任的根证书颁发机构」 | `certutil -user -addstore Root …`（弹窗由人点「是」），再绑定 | 03:35:04.283（绑定）→ 03:35:04.453 | 0.2 秒 |
+    | 休眠 22 分钟 | `shutdown /h`，人按电源键开机、登录 | 03:58:56.325（Kernel-Power 507）→ 03:59:12.347 | 16 秒 |
+
+    - 待机确实停住了进程：系统日志有 Kernel-Power 506 / 507 一对，被测进程有 167.1 秒没有动静。待机那次跑的是修 PAC 缓存之前的代码，走的是写在环境变量里的代理，不经过改动的那一段。
+    - **测出一个问题，已修**：断网那一下 PAC 脚本下载不到，Windows 不报错，而是退回手动代理。这个答案按同一串网卡被缓存一分钟，网回来以后还在用，隧道多断了 62 秒。现在连接一失败就丢掉缓存的答案，下次重拨重新问（`forgetAutoRoute`）。
+    - 服务跑着时改 `AutoConfigURL`，15–23 秒后自己跟上，不用重启。只开系统手动代理时，日志写明来源是「系统代理（Windows）」，连接确实从那个代理出去（测试域名是假的，那个代理连不到，没有走通全程）。
+    - 不装代理的根证书时，绑定预览和隧道状态都说「证书不受信（UNABLE_TO_VERIFY_LEAF_SIGNATURE）」，写明经的哪个代理、要把根证书装到哪里。断网期间说的是「连不上代理」。
+    - **只靠 Windows 证书库**（同一天，没给 `NODE_EXTRA_CA_CERTS`，代理照样解密 TLS）：装之前绑定预览和绑定都失败；装上以后同一个进程没有重启，绑定成功、隧道连上。撤掉八分多钟以后重启 Hub 逼它重拨，报「证书不受信（UNABLE_TO_VERIFY_LEAF_SIGNATURE）」；再装上，10.1 秒后自己恢复。这一轮的测试 CA 装在当前用户的「中间证书颁发机构」里。
+    - **装在「受信任的根证书颁发机构」里也走通了**：换一份新起的服务，CA 只在当前用户的这一处（装的时候 Windows 弹窗，由人点了确认）。装之前绑定预览失败；03:34:52.374 装好，Windows 自己也认它可信；服务没有重启，随后绑定成功、隧道连上。
+    - 装在中间证书那一处也能连，还说明一点：放在「中间证书颁发机构」里的 CA，Windows 自己不当它是可信的根，Node 却当。这是 Node 读系统证书库的做法，`--use-system-ca` 也是这样，影响范围只有连 Hub 的这几条连接。
+    - **休眠是真休眠**：系统日志里 Kernel-Power 42（03:36:26.687 进入）、Kernel-Boot 27 的启动类型 0x2、Kernel-Power 507「Resume from Hibernate」。醒来后被测服务还是原来那个进程，旧连接报 `ECONNABORTED`，重拨一次撞上 `ENETUNREACH`，再下一次连上，没有人动过它；同一台机器上 :4317 的 Navi 也照常应答。
+    - 休眠恢复比待机慢，慢在整台机器刚醒时都卡：Wi-Fi 在 03:58:55.388 就连上了，但采样脚本写一行日志花了 4 秒，被测服务的本机接口到 03:59:10 还在超时。服务日志不带时刻，这 16 秒没法再往下拆。中途假 Hub 重启过一次（03:55，机器还在休眠），不影响恢复耗时。只测了一轮。
+    - 回归 `test:hub-proxy` 在这台机器上也跑通了（Node 22.20.0，20 秒）。
+    - **没测到的**：超过 3 分钟的 Modern Standby。
 - 只有出站连接，不用加防火墙规则。这一点比局域网访问省事。
 
 ## 10. Navi 的 Linux 服务器版（无界面）
@@ -506,10 +690,18 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   navi-<版本>/
     bin/navi             # sh 启动脚本:没设 NAVI_DATA_DIR 时设成 /var/lib/navi,再 exec "$DIR/../runtime/node" "$DIR/../app/server/dist/cli.js" "$@"
     runtime/node         # 自带的 Node（与桌面版同一个 NODE_VERSION，sha256 校验）
+    runtime/lib/         # node 要的 libatomic.so.1（见下面「已实现」）
     app/server/dist  app/shared  app/web/dist
-    web-builds/          # 预置的最近 5 个版本的前端产物（Hub 用法发页面用）
+    app/web-builds/      # 预置的之前几个版本的前端产物（Hub 用法发页面用）
     templates/           # navi.service、nginx-navi.conf
   ```
+
+  **已实现（第 14 节第 8 条）**，打包在 `desktop/linux/scripts/bundle-server.mjs`（`npm run build:linux -- --version x.y.z --arch x64|arm64`），容器冒烟在 `smoke-server.mjs`，部署步骤写在 [hub-deploy.md](hub-deploy.md)。与上面的原稿有两处不同：
+
+  - **`web-builds/` 挪进了 `app/`。** server 认的代码根是 `app/`（`server/dist` 往上两级，`data-root.ts` 的 `CODE_DIR`），Hub 启动时收预置包读的就是 `<代码根>/web-builds`（`hub/bundled-web.ts`）。放在 `app/` 外面就得让 server 认「代码根的上一级」，源码检出里那一级是仓库的父目录，不对。
+  - **多了 `runtime/lib/libatomic.so.1`。** 原稿说「解开就能用」，容器冒烟实测不成立：官方 Linux 版 node（x64、arm64 都是）动态链接 `libatomic.so.1`，最小安装的 Debian 12 里没有，node 直接起不来。包里自带一份，取自 Debian 12 的 `libatomic1` 包（按 sha256 校验，deb.debian.org 取不到时从 snapshot.debian.org 按内容取同一个文件），`bin/navi` 经 `LD_LIBRARY_PATH` 交给 node。它会传给 node 拉起的子进程，正好：server 用 `process.execPath` 再起 node 时也要它。node 自己要求 glibc ≥ 2.28、libstdc++ ≥ GLIBCXX_3.4.21，这两样各发行版的基础系统都有。
+
+  其余照原稿：生产依赖按 `npm ci --omit=dev --omit=optional --ignore-scripts` 装，再拿掉 node-pty（连同只有它用的 node-addon-api）；装完逐个查，有原生模块（`.node`）就停，所以 mac 上也能打两个架构的包，不编译任何东西。tar 的属主记成 root（`sudo tar -x` 解出来不归打包机上的用户）。
 
   启动脚本给数据目录一个缺省值 `/var/lib/navi`，和 systemd 单元里写的是同一个。所以 `navi hub …` 这些管理命令不带 `NAVI_DATA_DIR` 也操作的是服务那份数据，不会因为数据目录默认跟着程序目录走而写到 `/opt` 底下（那里不可写，也不是服务读的那份）。桌面版和源码检出不经过这个脚本，不受影响。
 
@@ -550,6 +742,15 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 | `singleton.ts:526` 调 `lsof` | 失败时已降级为空列表 | 不变 |
 
   正式实现里，`main.ts` 按 `workplace === "local"` 只装配 Hub 需要的那一套，不在每个模块里加判断；`workplace === "server"` 照现在的多人模式装配。
+
+  **已实现（第 14 节第 3 条）**：
+  - 分叉点是 `server/src/assembly.ts` 的 `assemblyOf(mode, workplace)`：多人加 `local` 是 `hub`，其余一律是 `work`。
+  - `boot-work.ts` 是原来 `main.ts` 里的那一整套，顺序不变；`boot-hub.ts` 只挂登录、账号和 health（`routes-core.ts`）。
+  - node-pty 改由 `terminal-pty-module.ts` 在第一次开终端时 `require`。缺了它服务照常起，开终端回 503，并说清是缺终端组件。
+  - `workplace` 字段由第 4 条加进了 `app_settings`，`main.ts` 读 `instanceConfig` 定装配；`NAVI_TEST_WORKPLACE` 开关已删，`test:server-assembly` 改成经 `navi hub init` 建 Hub。
+  - 项目成员和项目邀请的路由（`auth/project-member-routes.ts`）从账号路由里拆了出来，只有 work 装配挂。
+- 原来账号路由在停用账号时要停他的任务，会把整套任务模块间接加载进 Hub。第 4 条已把这一段拆到 `auth/suspend-work.ts`，只有 work 装配挂；Hub 停用账号时改为断开他那台本机的隧道。`test:server-assembly` 钉住 Hub 不加载 `runs.ts`。
+  - Hub 的 `/api/health` 不报 `feishu` 和 `freeze` 两段：Hub 不连飞书，也不走重启冻结。
 - 数据库仍用 `node:sqlite`（内置），没有原生模块。
 
 ### 10.2 只听本机
@@ -557,7 +758,8 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 新增 `NAVI_LISTEN_HOST`，**只决定监听地址**，与 `NAVI_LOCAL_ONLY` 无关。`NAVI_LOCAL_ONLY` 同时关掉远程访问，Hub 不能用它。
 
 - systemd 单元里设 `NAVI_LISTEN_HOST=127.0.0.1`。
-- `main.ts:616` 改成：`hostname = LOCAL_ONLY ? "127.0.0.1" : (NAVI_LISTEN_HOST || 默认)`。读完照例从 env 清掉，同 `local-only.ts`。
+- 实现在 `server/src/listen-host.ts`：`hostname = LOCAL_ONLY ? "127.0.0.1" : (NAVI_LISTEN_HOST || 默认)`。读完照例从 env 清掉，同 `local-only.ts`。
+- 只收 `127.0.0.1` 和 `0.0.0.0`，写成别的拒绝启动，不悄悄退回监听全部网卡。原因：Navi 自己回连自己（给 CLI 的模型中继、MCP 登记、agent 通道、预览的宿主 API）一律走 `127.0.0.1`，监听 `::1` 或某张网卡的地址时这些全连不上。两个都设时以 `NAVI_LOCAL_ONLY` 为准，并打一行警告。
 
 ### 10.3 首次设置不靠网页向导
 
@@ -593,6 +795,17 @@ sudo -u navi /opt/navi/bin/navi hub init --admin 张三 --public-url https://nav
 
   经 sshd 转进来的连接来自 127.0.0.1、`Host` 是 `localhost:14317`、不带转发头，是真正的本机直连。加上令牌，即使 nginx 配错了也抢不走。
 
+**已实现（第 14 节第 4 条）**，在 `server/src/auth/setup-token.ts`，回归测试 `test:hub-accounts`。实现时补定和发现的几处：
+
+- **「Linux 服务器版」的判据是经 `navi serve` 起**（`server/src/server-edition.ts`）。桌面版、源码检出直接起 `dist/index.js`，不受影响，首启向导照旧只认本机直连。
+- 令牌的带法：
+  - 请求头 `x-navi-setup-token`；
+  - 或者浏览器打开 `/?setup=<令牌>`，Navi 会换成一个关掉浏览器就失效的 cookie。页面后续的请求不带参数，靠这个 cookie。
+- 令牌设置成功一次就作废，要再用得重启拿新的。日志里只在还用得上时才打：模式没定，或者多人实例还没有能登录的管理员。
+- **原设计漏了一个同类的洞，已一并堵上**：`init` 之后、管理员领链接之前，库里「一个能登录的人都没有」。现有首启向导把这种状态当成「转换崩在半路」，对匿名开放「补做」那一档（`auth/routes.ts` 的 `resuming`），还会把那个管理员的密钥重新发给来人。经 nginx 缺省配置进来的公网请求在这里也认作本机直连，所以 init 之后照样抢得到管理员。堵法：
+  - Hub 没有网页向导：`needsSetup` 恒为 false，`/auth/setup` 一律回 409，丢了密钥走 `navi hub reset-admin`；
+  - Linux 服务器版上，「补做」那一档同样要令牌（`/auth/setup/preflight` 同理）。这一条管的是 `--workplace server` 的实例。模式定了之后的正常转换（已认出的机主把自用转多人）不要令牌，照常要管理员身份。
+
 ### 10.4 常驻运行
 
 单元模板：`hub/templates/navi.service`（发布包里在 `templates/navi.service`）。它用专用系统用户 `navi`，安装目录 `/opt/navi`，数据目录 `/var/lib/navi`（经 `NAVI_DATA_DIR`），设了 `PORT=4317`、`NAVI_LISTEN_HOST=127.0.0.1`、`Restart=always`，日志进 journald，并开了 `ProtectSystem=strict` 等收紧项。
@@ -625,7 +838,15 @@ navi hub bindings               # 列出 账号 ↔ 本机指纹 ↔ 上次在�
 navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断开
 ```
 
-服务跑着的时候也能直接执行，不用先停服务（和 `navi-admin.mjs` 一样，每次请求都现读库）。
+除了 `init`，服务跑着的时候也能直接执行，不用先停服务（和 `navi-admin.mjs` 一样，每次请求都现读库）。`init` 改的是实例模式，要先停服务，见 2.4。
+
+**已实现（第 14 节第 4 条）**：`init`、`invite`、`reset-admin`、`users`、`bindings`、`unbind`，本体在 `server/src/hub/cli-commands.ts`。实现时补定的几处：
+
+- `invite` 只给已有账号发链接，不建新账号（建账号在网页上）。停用的账号拒绝，先在网页上恢复。
+- `reset-admin [名字]` 不写名字时挑最早建的、没停用的管理员。所有管理员都被停用时，把最早的那个顺带恢复，并且明说（同 `navi-admin.mjs`）。
+- `unbind` 认账号名、完整指纹或至少 8 位的指纹前缀；短指纹的连字符照抄也认。删的时候按「这台机器在这个账号名下」一起作条件：列出来到删之间这台机器被换绑给了别人，就不动它、照实说（网页上解绑同理）。
+- `/auth/recovery-hint` 在 Linux 服务器版和 Hub 上答 `navi hub reset-admin`：包里没有 `scripts/navi-admin.mjs`。
+- **「在线的隧道当场断开」跨进程时要隧道那一层配合**：命令行是另一个进程，通知不到服务。所以第 5 条的隧道每次握手、每次心跳都要拿 `activeBindingOf` 再核一遍，查不到就断。同进程里的解绑（网页上解绑、换绑顶掉旧的、停用账号）另有即时通知 `onBindingsRevoked`。见 `server/src/hub/bindings.ts` 顶部。
 
 ### 10.6 升级与前端产物
 
@@ -693,6 +914,15 @@ navi hub unbind <账号|指纹>      # 解除绑定，在线的隧道当场断�
 - `publish` job（`desktop/shared/release-together.mjs`）把这几个新文件一起放进 Release。Sparkle 和 Windows 的更新通道不受影响。
 - 本机用户没有新东西要装：桌面版和源码检出都只是多了「绑定 Hub」这一项设置。
 
+**已实现（第 14 节第 8 条）**。流程在 `desktop/linux/scripts/cloud-workflow.mjs`（对应 mac、Windows 的同名文件），回归 `scripts/test-linux-release.mjs`、`npm -w server run test:hub-release-bundle`，合并发布那几条在 `scripts/test-release-together.mjs`。实现时补定的几处：
+
+- **前端只构建一次**：新增 `build-web` job，见 5.1 末尾。它也是三类构建 job 的前置。
+- **一个 Release 里的文件**（`release-assets.mjs`）：两个 dmg、Windows 安装包、`navi-<版本>-linux-x64.tar.gz` 与 `.sha256`、arm64 的同样两个、`navi-web-<版本>.tar.gz`，共 8 个。全部在草稿里下回核对过才公开，少一个不公开；公开之后照旧只有 mac、Windows 推更新源，Linux 和前端没有更新源。
+- **签名在 publish 那一步做**，同 mac、Windows：构建 job 拿不到任何 Secret，签的就是这次运行存下的那一份前端。Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，只给签名发布那一步；`release-together.mjs` 一开始就把它从环境里取走，只交给签前端那一份，mac、Windows 的发布子进程拿不到。私钥对不上 `release-key.ts` 的公钥就停。ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
+- **签名那一步不装 npm 依赖、不跑第三方代码**，所以打包另写在 `desktop/shared/web-bundle.mjs`（只用 node 内置模块和 shared 里没有 import 的源码），没有调 server 的 `packWebBundle`。回归钉住两边打出来的字节一模一样，Hub 的导入代码收得下、验得过。
+- **Linux 包的原包和重跑**同 Windows：原包存成 `linux-release-<run id>-<arch>`，重跑沿用；没有原包、而这一版的 Release 已经在时拒绝重封。
+- **容器冒烟**用 `buildpack-deps:bookworm-curl`（Debian 12 加 curl，没有 node、没有 git），按内容摘要钉死。照 [hub-deploy.md](hub-deploy.md) 的步骤：建 `navi` 系统用户、解包到 `/opt`、软链 `/opt/navi`；Hub 那一遍 init（不带 `NAVI_DATA_DIR`，验入口脚本的缺省数据目录）、起服务、`/api/hub/health`、`/api/health` 报的指纹就是包里那份、首页带指纹 meta、`navi hub list-web` 里有「随 Hub 安装」的那份、只听回环；`--workplace server` 那一遍 init 当场说清缺终端组件、起服务、`/api/health`。
+
 ## 12. 原型
 
 - `hub/proto/hub.mjs`：Hub 本体，包括登录、绑定、隧道接入、`/api` 转发、按版本发页面，以及管理命令。
@@ -744,12 +974,12 @@ node local.mjs run
 2. **构建版本身份**：构建完成后算出 `web/build-manifest.json`（放在 `web/dist` 外面）、`/api/health` 报版本和指纹、发页面的一方给 `index.html` 盖指纹 meta（前端不编进指纹，见 5.1）、本机升级后的「刷新」提示。
 3. **server 装配拆分**：node-pty 改成懒加载；`main.ts` 按 workplace 装配；`NAVI_LISTEN_HOST`；`navi` 命令行入口（`server/dist/cli.js`，`navi hub …` 子命令挂在它下面）。
 4. **Hub 账号层**：`workplace` 字段、模式转换规则（2.4）、`navi hub init`（含 `--workplace server` 的缺件检查）、设置令牌、管理命令、`/api/hub/*`。
-5. **Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入（已发布的不改不删、来源只增，5.2）、管理员上传接口 `/api/hub/web-builds`（5.5，只认管理员的个人密钥）、自编译产物的留存（按 30 天没人请求清理）。
-6. **本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段、前端变了就重报指纹、打包上传和导出前端包（5.5）、绑定后改飞书深链地址（第 7 节）。
-7. **前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
-8. **发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
-9. **手机 app**：「连接到 Hub」。
-10. **Windows 本机行为**：系统代理、系统证书、真机实测（9 节单列那一项）。
+5. **（已实现，回归 `test:hub-tunnel`、`test:hub-web-store`、`test:hub-web-pages`）Hub 转发与产物仓库**：接口分流、响应头的闸、页面 CSP、真人动作凭据、离线页、产物下载和导入（已发布的不改不删、来源只增，5.2）、管理员上传接口 `/api/hub/web-builds`（5.5，只认管理员的个人密钥）、自编译产物的留存（按 30 天没人请求清理）。
+6. **（已实现，回归 `test:hub-local`）本机连接器**：绑定（含告知）、隧道、本机路由分类和它的回归测试、权限开关、设置页状态、操作留账、`/api/health` 的 hub 段、前端变了就重报指纹、打包上传和导出前端包（5.5）、绑定后改飞书深链地址（第 7 节）。
+7. **（已实现，回归 `web` 的 `test:hub-view`、`test:hub-web-pages`）前端**：本机设置 → Hub 整页（绑定告知、状态、开关、上传和导出、深链改址的询问）、Hub 离线横幅、版本提示、3.2 的四处加固、经 Hub 时藏掉不提供的入口（预览、配对、终端开关提示）。
+8. **（已实现，回归 `scripts/test-linux-release.mjs`、`test:hub-release-bundle`；部署文档 [hub-deploy.md](hub-deploy.md)）发布**：`build-linux` job 出 Navi 的 Linux 服务器版 `navi-<版本>-linux-x64/arm64.tar.gz`（带 `templates/navi.service`、`nginx-navi.conf`）、`navi-web` 产物包和签名、release-together 带上新文件。
+9. **（已实现，回归 `test:hub-connection`）手机 app**：「连接到 Hub」（6.5）。
+10. **（已实现，回归 `test:hub-proxy`）Windows 本机行为**：系统代理（改成 server 自己读，见第 9 节）、系统证书、真机实测（换网、断网、Modern Standby、休眠、只靠 Windows 证书库连接已测，记录见 9 节单列那一项）。
 
 ## 15. 拍板记录（用户 2026-12-21）
 

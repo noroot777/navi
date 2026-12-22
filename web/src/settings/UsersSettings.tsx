@@ -12,6 +12,7 @@
 //    等于开一条账号接管链接(第 5 轮审查 P1)。
 import { useCallback, useEffect, useState } from "react";
 import type { UserRole, UserView } from "@navi/shared";
+import type { HubBindingView } from "@navi/shared/hub";
 import { suggestDirName, suggestGitEmail, userDirNameError, USER_DIR_NAME_HINT } from "@navi/shared/multiuser";
 import { ApiError } from "../lib/apiClient.ts";
 import { userApi } from "../lib/authApi.ts";
@@ -20,6 +21,8 @@ import { Button, TextInput } from "../components/ui.tsx";
 import "./users-settings.css";
 import { Select } from "../components/Select.tsx";
 import { localeDateTime } from "../lib/localeFormat.ts";
+import { seenLabel } from "../lib/pairing.ts";
+import { hubAccountApi } from "../hub/hubApi.ts";
 
 function absoluteInvite(url: string): string {
   return new URL(url, window.location.origin).toString();
@@ -71,6 +74,8 @@ export function UsersSettings({
   const [loading, setLoading] = useState(true);
   const [invite, setInvite] = useState<{ userId: string; url: string } | null>(null);
   const [adding, setAdding] = useState(false);
+  // Hub:每个账号绑的是哪台本机(docs/hub.md 6.1)。管理员在这里能看、能解。
+  const [bindings, setBindings] = useState<HubBindingView[]>([]);
 
   const [name, setName] = useState("");
   const [dirName, setDirName] = useState("");
@@ -88,16 +93,18 @@ export function UsersSettings({
   //
   // 所以判据落在**响应形状**上,不靠 load/refresh 的先后:精简版一律不收,宁可留着上一份
   // 名单,等这一屏自己关掉。
+  const hubWorkplace = state.workplace === "local";
   const load = useCallback(async () => {
     try {
-      const rows = await userApi.list();
+      const [rows, bound] = await Promise.all([userApi.list(), hubWorkplace ? hubAccountApi.bindings() : Promise.resolve([])]);
       if (rows.every(isAdminRow)) setUsers(rows);
+      setBindings(bound);
     } catch (e) {
       notify(e instanceof ApiError ? e.message : "读不出用户列表");
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, hubWorkplace]);
 
   useEffect(() => {
     void load();
@@ -107,8 +114,10 @@ export function UsersSettings({
     if (!dirTouched) setDirName(name.trim() ? suggestDirName(name) : "");
   }, [name, dirTouched]);
 
+  // Hub:这台上没有每人目录、不替谁提交,账号只有姓名和角色(docs/hub.md 2.1)。
+  const hub = state.workplace === "local";
   // 姓名推不出目录名(中文名必然如此)时当场说清,别等提交后才回一句「目录名必填」。
-  const dirError = dirName
+  const dirError = hub ? null : dirName
     ? userDirNameError(dirName)
     : name.trim() ? "自己填一个英文目录名（中文名推不出来），比如 zhangsan" : null;
 
@@ -125,7 +134,7 @@ export function UsersSettings({
   const create = useCallback(async () => {
     setBusy(true);
     try {
-      const result = await userApi.create({
+      const result = await userApi.create(hub ? { name: name.trim(), role } : {
         name: name.trim(),
         role,
         dirName: dirName.trim(),
@@ -140,7 +149,7 @@ export function UsersSettings({
     } finally {
       setBusy(false);
     }
-  }, [name, role, dirName, gitName, gitEmail, load, notify]);
+  }, [hub, name, role, dirName, gitName, gitEmail, load, notify]);
 
   const act = useCallback(
     async (label: string, run: () => Promise<unknown>) => {
@@ -203,7 +212,7 @@ export function UsersSettings({
       <header className="settings-heading">
         <div>
           <h1>用户</h1>
-          <p>每建一个用户，就在根目录 <code>{state.rootDir ?? "—"}</code> 下面开一个属于他的目录。</p>
+          {hub ? null : <p>每建一个用户，就在根目录 <code>{state.rootDir ?? "—"}</code> 下面开一个属于他的目录。</p>}
         </div>
         {!adding ? <Button variant="primary" onClick={() => setAdding(true)}>添加用户</Button> : null}
       </header>
@@ -222,6 +231,7 @@ export function UsersSettings({
             <span>姓名</span>
             <TextInput autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="李四" />
           </label>
+          {hub ? null : <>
           <label className="users-field">
             <span>目录名</span>
             <TextInput
@@ -248,6 +258,7 @@ export function UsersSettings({
               placeholder={name ? suggestGitEmail(name, dirName) : "lisi@ash.local"}
             />
           </label>
+          </>}
           <label className="users-field">
             <span>实例角色</span>
             <Select
@@ -255,14 +266,14 @@ export function UsersSettings({
               value={role}
               options={[
                 { value: "member", label: ROLE_LABEL.member },
-                { value: "admin", label: ROLE_LABEL.admin, detail: "能管用户、能碰任意路径、能开终端" },
+                { value: "admin", label: ROLE_LABEL.admin, detail: hub ? "能管用户和本机绑定" : "能管用户、能碰任意路径、能开终端" },
               ]}
               onChange={(next) => setRole(asRole(next))}
             />
           </label>
           <div className="users-form-actions">
             <Button variant="ghost" onClick={resetForm}>取消</Button>
-            <Button variant="primary" type="submit" disabled={busy || !name.trim() || !dirName.trim() || !!dirError}>
+            <Button variant="primary" type="submit" disabled={busy || !name.trim() || (!hub && (!dirName.trim() || !!dirError))}>
               {busy ? "正在创建…" : "创建并生成邀请链接"}
             </Button>
           </div>
@@ -278,6 +289,8 @@ export function UsersSettings({
               key={user.id}
               user={user}
               self={state.user?.id === user.id}
+              hub={hub}
+              binding={bindings.find((row) => row.userId === user.id) ?? null}
               onAct={act}
               onAccount={onAccount}
             />
@@ -297,15 +310,20 @@ const STATUS_LABEL: Record<string, string> = {
 function UserRow({
   user,
   self,
+  hub,
+  binding,
   onAct,
   onAccount,
 }: {
   user: UserView;
   self: boolean;
+  hub: boolean;
+  /** Hub:他绑的那台本机,没绑是 null。 */
+  binding: HubBindingView | null;
   onAct: (label: string, run: () => Promise<unknown>) => Promise<void>;
   onAccount: () => void;
 }) {
-  const [confirming, setConfirming] = useState<"suspend" | "reset" | null>(null);
+  const [confirming, setConfirming] = useState<"suspend" | "reset" | "unbind" | null>(null);
   const [pendingRole, setPendingRole] = useState<UserRole | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
 
@@ -337,9 +355,12 @@ function UserRow({
           {user.hasPendingInvite ? <span className="users-tag users-tag--muted">邀请链接有效中</span> : null}
         </div>
         <div className="users-row-meta">
-          目录 <code>{user.dirName}</code>
-          {user.gitEmail ? <> · git {user.gitName || user.name} &lt;{user.gitEmail}&gt;</> : null}
-          {user.lastActiveAt ? <> · 最近活跃 {localeDateTime(user.lastActiveAt)}</> : null}
+          {hub ? null : <>目录 <code>{user.dirName}</code></>}
+          {!hub && user.gitEmail ? <> · git {user.gitName || user.name} &lt;{user.gitEmail}&gt;</> : null}
+          {user.lastActiveAt ? <>{hub ? "" : " · "}最近活跃 {localeDateTime(user.lastActiveAt)}</> : null}
+          {hub ? <>{user.lastActiveAt ? " · " : ""}{binding
+            ? <>本机 {binding.machineName || binding.shortFingerprint}（{binding.lastSeenAt ? `${seenLabel(binding.lastSeenAt)}在线` : "还没连上来过"}）</>
+            : "还没绑本机"}</> : null}
         </div>
       </div>
 
@@ -353,7 +374,7 @@ function UserRow({
           <ConfirmInline
             text={
               pendingRole === "admin"
-                ? `${user.name} 将能管理所有用户、访问这台机器上的任意路径、开终端。`
+                ? hub ? `${user.name} 将能管理所有账号和他们的本机绑定。` : `${user.name} 将能管理所有用户、访问这台机器上的任意路径、开终端。`
                 : "降级后你立刻失去管理员权限，这一屏也随之关上 —— 只能由另一位管理员把你改回来。"
             }
             danger={pendingRole === "member"}
@@ -418,9 +439,24 @@ function UserRow({
                 作废链接
               </Button>
             ) : null}
+            {binding && (confirming === "unbind" ? (
+              <ConfirmInline
+                text="他那台电脑上的 Navi 会当场断开，要再用得拿新的绑定码重新绑。"
+                danger
+                onCancel={() => setConfirming(null)}
+                onConfirm={() => {
+                  setConfirming(null);
+                  void onAct("已解绑", () => hubAccountApi.unbind(binding.fingerprint));
+                }}
+              />
+            ) : (
+              <Button onClick={() => setConfirming("unbind")}>解绑本机</Button>
+            ))}
             {self ? null : confirming === "suspend" ? (
               <ConfirmInline
-                text="会断掉他的登录、停掉他名下在跑/排队的任务、暂停他建的日程。数据全部保留，随时能恢复。"
+                text={hub
+                  ? "会断掉他的登录和他那台本机的连接。绑定和他电脑上的数据都留着，随时能恢复。"
+                  : "会断掉他的登录、停掉他名下在跑/排队的任务、暂停他建的日程。数据全部保留，随时能恢复。"}
                 danger
                 onCancel={() => setConfirming(null)}
                 onConfirm={() => {

@@ -93,6 +93,7 @@ export function verifyBundle(directory, expected) {
   assert.equal(sha256(installer), manifest.sha256, "安装包与保存的原包不同");
   assert.equal(readFileSync(installer).subarray(0, 2).toString("latin1"), "MZ", "安装包不是 Windows 可执行文件");
   assert.match(manifest.runtime ?? "", /^[a-f0-9]{64}$/, "恢复清单里没有自带运行时的 id");
+  assert.match(manifest.webHash ?? "", /^[a-f0-9]{64}$/, "恢复清单里没有前端指纹");
   return { manifest, installer };
 }
 
@@ -110,7 +111,9 @@ export function buildBundle(directory, request, { root = ROOT, build = true } = 
   const name = installerName(request.version);
   copyFileSync(join(out, name), join(payload, name));
   const runtime = JSON.parse(readFileSync(join(out, "Navi", "runtime", ".runtime.json"), "utf8")).id;
-  const manifest = { ...request, runtime, size: statSync(join(payload, name)).size, sha256: sha256(join(payload, name)) };
+  // 前端指纹：合并发布核对各平台装的是不是 build-web 那同一份（docs/hub.md 5.1）。
+  const { webHash } = JSON.parse(readFileSync(join(out, "Navi", "runtime", "web", "build-manifest.json"), "utf8"));
+  const manifest = { ...request, runtime, webHash, size: statSync(join(payload, name)).size, sha256: sha256(join(payload, name)) };
   writeFileSync(join(payload, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return verifyBundle(directory, request).manifest;
 }

@@ -234,6 +234,10 @@
       "types": "./src/context-1m.ts",
       "default": "./src/context-1m.ts"
     },
+    "./hub": {
+      "types": "./src/hub.ts",
+      "default": "./src/hub.ts"
+    },
     "./multiuser": {
       "types": "./src/multiuser.ts",
       "default": "./src/multiuser.ts"
@@ -353,6 +357,18 @@
     "./runtime-log": {
       "types": "./src/runtime-log.ts",
       "default": "./src/runtime-log.ts"
+    },
+    "./web-identity": {
+      "types": "./src/web-identity.ts",
+      "default": "./src/web-identity.ts"
+    },
+    "./page-meta": {
+      "types": "./src/page-meta.ts",
+      "default": "./src/page-meta.ts"
+    },
+    "./web-build": {
+      "types": "./src/web-build.ts",
+      "default": "./src/web-build.ts"
     }
   },
   "scripts": {
