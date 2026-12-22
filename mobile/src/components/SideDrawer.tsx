@@ -34,6 +34,8 @@ export function SideDrawer({ open, setOpen }: { open: boolean; setOpen: (v: bool
   const projectId = useStore((s) => s.projectId);
   const setProjectId = useStore((s) => s.setProjectId);
   const online = useStore((s) => s.online);
+  // 连得上 Hub、但自己那台不在线：不是「未连接」，说清是哪一头不在。
+  const hubOffline = useStore((s) => s.hubOffline !== null);
 
   // 0 = fully closed, 1 = fully open. Drives the panel slide + scrim fade; written
   // directly by the gestures (finger-tracking) and by withTiming on tap open/close.
@@ -234,7 +236,7 @@ export function SideDrawer({ open, setOpen }: { open: boolean; setOpen: (v: bool
 
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: online ? theme.ok : theme.faint }} />
-              <Text style={{ color: theme.faint, fontSize: 12 }}>{online ? "已连接" : "未连接"}</Text>
+              <Text style={{ color: theme.faint, fontSize: 12 }}>{hubOffline ? "Navi 不在线" : online ? "已连接" : "未连接"}</Text>
             </View>
           </View>
         </Animated.View>
