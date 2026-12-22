@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";
-import { annotationBatchPrompt, parseAnnotationBatch, type AnnotationBatch } from "@navi/shared/page-annotation-batch";
+import { annotationBatchPrompt, parseAnnotationBatch, stripPreviewCredentials, type AnnotationBatch } from "@navi/shared/page-annotation-batch";
 import { annotationBatchDisplayText } from "@navi/shared/page-annotation-display";
 
 const child = process.env.NAVI_ANNOTATION_RESTART === "1";
@@ -55,6 +55,9 @@ try {
     };
     const normalized = parseAnnotationBatch(batch);
     assert(!JSON.stringify(normalized).includes(token));
+    for (const bare of [token, "b".repeat(32) + token]) {
+      assert.equal(stripPreviewCredentials(`看 ${bare}。`), "看 [preview credential removed]。", "单独一串也去掉，经 Hub 的那种前面多 32 位");
+    }
     assert.equal(normalized.items[0].context.route, "/settings#tab");
     const prompt = annotationBatchPrompt(normalized);
     assert.equal(annotationBatchDisplayText(prompt), "页面批注 · 1 条\n#1 把按钮加大");

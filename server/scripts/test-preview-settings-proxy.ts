@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import type { Duplex } from "node:stream";
+import { PassThrough, type Duplex } from "node:stream";
 import { tmpdir, homedir } from "node:os";
 import { join, basename } from "node:path";
 import { dirname } from "node:path";
@@ -26,7 +26,7 @@ const { mountProjectRoutes } = await import("../src/project-routes.js");
 const { mountFreePreviewRoutes } = await import("../src/free-workflow-preview.js");
 const { mountPreviewProxy } = await import("../src/preview-proxy.js");
 const { attachPreviewUpgrades } = await import("../src/preview-proxy-upgrade.js");
-const { mountPreviewOpenRoutes, FORK_LIMIT } = await import("../src/preview-access.js");
+const { mountPreviewOpenRoutes, FORK_LIMIT, grantFor } = await import("../src/preview-access.js");
 const { previewState } = await import("../src/preview-public.js");
 const { startPreview, stopPreview, readPreview, beginPreviewStart, endPreviewStart } = await import("../src/preview.js");
 const { lastPreview, readAnyPreview, readPreviewLog, writeRecord } = await import("../src/preview-store.js");
@@ -442,6 +442,15 @@ try {
       try { assert.match(response, /^HTTP\/1.1 404 /); resolve(); } catch (error) { reject(error); }
     });
   });
+  {
+    // 握手还在核对凭证，客户端就走了：不能在凭证名下留一条再也注销不掉的登记。
+    const gone = new PassThrough();
+    const headers = { host: new URL(base).host, upgrade: "websocket", connection: "Upgrade" };
+    server.emit("upgrade", { url: content + "socket", headers, socket: { remoteAddress: "127.0.0.1" } }, gone, Buffer.alloc(0));
+    gone.destroy();
+    await new Promise((done) => setTimeout(done, 500));
+    assert.equal(grantFor(content.split("/")[3]!)!.live.size, 0, "客户端早走了，凭证名下还挂着它的连接");
+  }
   const otherSockets = new Set<Duplex>();
   const otherUpgrade = (incoming: IncomingMessage, socket: Duplex) => {
     if (incoming.url !== "/other-socket") return;

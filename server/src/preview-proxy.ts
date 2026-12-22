@@ -12,6 +12,7 @@ import { connectionOf, forwardedFor, requestOrigin } from "./auth/remote-access.
 import { hubPrincipalOf, sessionStillLive, type HubPrincipal } from "./hub-local/principal.js";
 import { grantFor, canUsePreview, claimGrant, forkGrant, holdPreviewChannel } from "./preview-access.js";
 import { forwardsAppAuth } from "./preview-app-auth.js";
+import { handOver, postedPage, splitTicket, takePosted } from "./preview-proxy-posted.js";
 import { hubPreviewOriginOf, parsePreviewPath, previewClaimCookie } from "./preview-token.js";
 import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
 import { isNaviHeaderName } from "@navi/shared/http-headers";
@@ -164,6 +165,8 @@ const previewGroup = (base: string) => base.split("/").slice(0, 4).join("/") + "
  * `Sec-Fetch-*` 只发给可信来源（明文 + 局域网 IP 收不到），于是只能「有就用，没有就退回
  * Accept + 没有 Origin」。代价是明文下同源 iframe 跟顶层导航长得一模一样，会被当成另一个
  * 客户端分走一张自己的凭证（它本来也带不回 cookie，会话本来就保不住）。
+ *
+ * 用 POST 开的页面不在这里：换道要重走一遍，POST 不能重走，见 preview-proxy-posted.ts。
  */
 function looksLikeNavigation(method: string, header: (name: string) => string | undefined): boolean {
   if (method !== "GET" && method !== "HEAD") return false;
@@ -231,16 +234,24 @@ export function mountPreviewProxy(app: Hono): void {
     const token = target.record.proxyToken!;
     const navigation = looksLikeNavigation(c.req.method, (name) => c.req.header(name));
     const framed = loadsFrame(c.req.method, c.req.header("sec-fetch-dest"));
+    const posted = target.lane === "content" ? postedPage(c.req.method, (name) => c.req.header(name)) : null;
+    const { ticket, search } = splitTicket(requested.search);
+    const known = target.grant.client !== null && getCookie(c, previewClaimCookie(token)) === target.grant.client;
     const claimNow = (): string => {
       const life = Math.max(1, Math.round((target.grant.expires - Date.now()) / 1000));
       return `${previewClaimCookie(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
     };
+    // 来取刚才那个 POST 的应答。地址栏那条道上要带着暗号；内容那条道上 token 本身就是凭据，但顶层页面不许在那条道上取。
+    if (ticket && (target.lane === "nav" ? known : c.req.header("sec-fetch-dest") !== "document")) {
+      const answer = takePosted(ticket, target.grant);
+      if (answer) return answer;
+    }
     // 装进 iframe 的第一下：没人认领过就由它认领（暗号照样种下，应用从这一帧里弹出的窗口还是同一个客户端），再换到内容
     // 那条道上。已经有人认领、又拿不出暗号的不换 —— 那是别人复制走的地址，往下走，配空罐子。
-    if (framed && target.lane === "nav" && (target.grant.client === null || getCookie(c, previewClaimCookie(token)) === target.grant.client)) {
+    if (framed && target.lane === "nav" && (target.grant.client === null || known)) {
       if (target.grant.client === null) c.header("set-cookie", claimNow());
       c.header("cache-control", "no-store");
-      return c.redirect(requested.pathname.replace(`/${token}/`, `/${target.grant.content}/`) + requested.search, 302);
+      return c.redirect(requested.pathname.replace(`/${token}/`, `/${target.grant.content}/`) + search, 302);
     }
     let claim: string | null = null;
     if (navigation) {
@@ -249,15 +260,15 @@ export function mountPreviewProxy(app: Hono): void {
         // 表单跳转之后的那个 GET…），换回地址栏那个 token 再走 —— 否则用户复制出去的那串
         // 又成了钥匙，绕开导航直接发 XHR 的人照样能借走会话。
         c.header("cache-control", "no-store");
-        return c.redirect(target.navBase + target.suffix.slice(1) + requested.search, 302);
+        return c.redirect(target.navBase + target.suffix.slice(1) + search, 302);
       }
       if (target.grant.client === null) {
         claim = claimNow();
-      } else if (getCookie(c, previewClaimCookie(token)) !== target.grant.client) {
+      } else if (!known) {
         const forked = forkGrant(token);
         if (!forked) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
         c.header("cache-control", "no-store");
-        return c.redirect(requested.pathname.replace(`/${token}/`, `/${forked}/`) + requested.search, 302);
+        return c.redirect(requested.pathname.replace(`/${token}/`, `/${forked}/`) + search, 302);
       }
     }
     // 能用罐子的只有两种请求：走内容 token 的（钥匙本身就是凭据），和刚在上面验过客户端的
@@ -271,14 +282,19 @@ export function mountPreviewProxy(app: Hono): void {
     // 页面内容改写到内容 token 上（认领之后才有），Location 留在请求自己这条道上。
     const view = trusted && target.grant.content ? { ...target.record, proxyToken: target.grant.content } : target.record;
     const viewBase = previewBase(view, target.service.id);
-    const safety = securityHeaders(externalOrigin, [target.base, viewBase]);
+    // 用 POST 开的顶层页面最后落在地址栏那条道上，那条道也要放行。
+    const safety = securityHeaders(externalOrigin, posted ? [target.base, viewBase, target.navBase] : [target.base, viewBase]);
+    const rest = target.suffix.slice(1) + search;
+    const deliver = (response: Response): Response =>
+      posted ? handOver(posted, target.grant, response, { nav: target.navBase + rest, content: target.base + rest }, safety) : response;
     // 这一趟借着这张凭证活着：凭证一没（preview-access.ts「活不过」一节）当场掐断 —— 还没等到的应答、
     // 正在往外流的应答（事件流）都跟着断。掐的是客户端那条连接：它一断，上游那一头由下面的 abort
     // 和流的取消带走，和客户端自己走掉是同一条路；进程内派发没有连接可掐，才直接断上游。
     let upstream: { destroy(): void } | null = null;
     let streaming = false;
     const client = connectionOf(c);
-    const release = holdPreviewChannel(target.grant, () => (client ?? upstream)?.destroy());
+    // 扣在手里等人来取的（posted）不掐这条连接：它早就答完了，取走应答的是另一条，断上游才断得到那边。
+    const release = holdPreviewChannel(target.grant, () => (posted ? upstream : client ?? upstream)?.destroy());
     try {
       const hostname = await loopback(target.port);
       if (!targetOf(requested.pathname, hub)) return c.text("预览已关闭", 404);
@@ -289,7 +305,7 @@ export function mountPreviewProxy(app: Hono): void {
       const secure = target.protocol === "https:";
       const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
         const req = (secure ? httpsRequest : httpRequest)({
-          hostname, port: target.port, path: target.path + requested.search, method: c.req.method,
+          hostname, port: target.port, path: target.path + search, method: c.req.method,
           headers, agent: secure ? httpsAgent : httpAgent,
         }, (res) => { req.setTimeout(0); upstream = res; resolve(res); });
         upstream = req;
@@ -334,18 +350,16 @@ export function mountPreviewProxy(app: Hono): void {
         else if (encoding === "deflate") data = inflateSync(data, { maxOutputLength: LIMIT });
         else if (encoding && encoding !== "identity") throw new Error("预览资源使用了不支持的压缩格式");
         result.delete("content-encoding"); result.delete("etag");
-        // 应用自己改地址（pushState）时写哪条道：顶层页面写地址栏那条，iframe 留在内容那条（见 loadsFrame）。
-        const navBase = framed ? viewBase : target.navBase;
-        return new Response(rewritePreviewText(data.toString("utf8"), type, viewBase, view, target.path, navBase), { status, headers: result });
+        return deliver(new Response(rewritePreviewText(data.toString("utf8"), type, viewBase, view, target.path, target.navBase), { status, headers: result }));
       }
       streaming = true;
       response.once("close", release);
-      return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: result });
+      return deliver(new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: result }));
     } catch {
       // 这一趟没把暗号送出去，就别把凭证钉在一个收不到暗号的客户端上 —— 否则它下次导航
       // 会被当成「另一个客户端」分叉走。
       if (claim) target.grant.client = null;
-      return c.text("预览服务无法连接或响应异常，请查看任务的预览日志。", 502);
+      return deliver(c.text("预览服务无法连接或响应异常，请查看任务的预览日志。", 502));
     } finally {
       if (!streaming) release();
     }

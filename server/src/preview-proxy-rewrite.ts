@@ -2,6 +2,7 @@ import type { PreviewRecord } from "./preview-store.js";
 import { previewBase } from "./preview-public.js";
 import { previewAnnotationRuntime } from "./preview-annotation-runtime.js";
 import { neutralizePreviewMetaCsp } from "./preview-meta-csp.js";
+import { POSTED_TICKET } from "./preview-proxy-posted.js";
 import { PREVIEW_TOKEN } from "./preview-token.js";
 
 export function previewAddressMap(record: PreviewRecord): Array<{ port: number; base: string }> {
@@ -168,16 +169,37 @@ function previewBrowserBridge(base: string, record: PreviewRecord, navBase: stri
     // 地址栏那一改要落在**地址栏那个 token** 上，不是内容 token：内容 token 是罐子的钥匙，
     // 被 pushState 写进地址栏就等于贴到门上了（见 server/src/preview-access.ts 顶部）。
     // 没认领过的那份页面里两者本来就是同一个，这一步是恒等的。
-    // 装在 iframe 里的那份没有地址栏，navBase 给的就是内容那条道：改完地址再刷新，会话还在。
-    const navRoot = ${JSON.stringify(navBase)}.split('/').slice(0, 4).join('/') + '/';
+    // 装在 iframe 里的那份没有地址栏，留在内容那条道上：改完地址再刷新，会话还在。是不是装在 iframe 里由页面自己看，
+    // 服务端从请求上看不全（明文 + 局域网收不到 Sec-Fetch-*）。
+    const topLevel = window.top === window.self;
+    const navRoot = topLevel ? ${JSON.stringify(navBase)}.split('/').slice(0, 4).join('/') + '/' : routeRoot;
     const toNav = (value) => {
       const target = rewrite(value);
       const cut = target.indexOf(routeRoot);
       return cut < 0 ? target : target.slice(0, cut) + navRoot + target.slice(cut + routeRoot.length);
     };
+    // 赶在应用自己的脚本之前把地址栏收拾干净：抹掉取 POST 应答用的那张票（preview-proxy-posted.ts）；顶层页面万一还停在
+    // 内容 token 上（浏览器没说自己在开页面），换回来。
+    const href = location.href.replace(${new RegExp(`${POSTED_TICKET}(?=#|$)`)}, '');
+    const shown = topLevel ? toNav(href) : href;
+    if (shown !== location.href) history.replaceState(history.state, '', shown);
     for (const name of ['pushState', 'replaceState']) {
       const original = history[name].bind(history);
       history[name] = function (state, title, url) { return original(state, title, url == null ? url : toNav(url)); };
+    }
+    // 表单没写 action、写的是相对地址、或者是脚本后来才填的，服务端那份文本改不到，按地址栏一解析就落在没有会话的
+    // 那条道上。跳转（GET）带得回认领 cookie，不受影响；POST 带不回，提交之前换到内容那条道。
+    const aim = (form, submitter) => {
+      const own = submitter?.hasAttribute('formaction') ? submitter : form;
+      const name = own === form ? 'action' : 'formaction';
+      const method = submitter?.getAttribute('formmethod') ?? form.getAttribute('method');
+      if (method?.toLowerCase() !== 'post') return;
+      try { own.setAttribute(name, rewrite(new URL(own.getAttribute(name) || location.href, document.baseURI).href)); } catch {}
+    };
+    if (window.HTMLFormElement) {
+      window.addEventListener('submit', (event) => { if (!event.defaultPrevented) aim(event.target, event.submitter); });
+      const submit = HTMLFormElement.prototype.submit;
+      HTMLFormElement.prototype.submit = function () { aim(this, null); return submit.call(this); };
     }
   })();`;
 }

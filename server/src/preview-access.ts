@@ -28,7 +28,9 @@ import { LEGACY_SESSION_COOKIE } from "@navi/shared/legacy-names";
  * preview-cookies.ts 开头），认领 cookie 只在导航请求上验得了 —— 只按「像不像导航」判的话，
  * 拿到地址的人绕开导航直接发 XHR/WebSocket 就照样借走你的会话。改成「钥匙不在地址栏里」
  * 之后，这件事不再取决于我们判得准不准：他手上那串根本开不了罐子。装在 iframe 里的（工作台
- * 里的预览）没有地址栏，认领之后整帧直接走 `content`（preview-proxy.ts 的 loadsFrame）。
+ * 里的预览）没有地址栏，认领之后整帧直接走 `content`（preview-proxy.ts 的 loadsFrame）。用 POST 开出来的页面不能重走
+ * 一遍来换道，应答扣下来到 `nav` 那条道上取（preview-proxy-posted.ts）；经 Hub 时够不着本机，由 Hub 换成不带凭证的
+ * 地址（hub/preview-host.ts）。
  *
  * `client` 是认领这张凭证的客户端暗号：第一个用 `nav` 开页面的客户端认领它（种一个 HttpOnly
  * cookie），之后再有客户端拿同一个地址开页面，就分叉出一张新 grant 配空罐子。`forks` 记着

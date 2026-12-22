@@ -40,6 +40,8 @@ async function relayUpgrade(
   if (!target || !request.originMatches || !(await canUsePreview(target.grant))) return client.refuse(403);
   const hostname = await loopback(target.port);
   if (!targetOf(pathname, request.hub)) { stream.destroy(); return; }
+  // 上面几次等待里客户端已经走了：它的 close 早发过，下面登记的收尾等不到第二次。
+  if (stream.destroyed) return;
   // 罐子只跟着内容 token 走：页面里的 WebSocket 地址是我们改写过的，走的就是内容那条道；
   // 拿地址栏那串来连的，配一个空罐子（升级请求带不回认领 cookie，验不了它是谁）。
   const headers = forwardedHeaders(
