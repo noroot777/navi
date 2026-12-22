@@ -286,7 +286,7 @@ export function AcceptanceControls({ task, onTaskUpdated, notify, block = null, 
             </button>
             <button ref={acceptRef} type="button" className="acc-btn is-primary" aria-expanded={confirming} disabled={acceptDisabled}
               aria-busy={loading || undefined} onClick={() => (confirming ? setLayer(null) : openConfirm())}>
-              {busy ? <i className="acc-spin" aria-hidden="true" /> : reading ? <NaviLoader size={14} className="navi-inverse" /> : <Check size={13} weight="bold" aria-hidden="true" />}{mainLabel}
+              {busy ? <i className="acc-spin" aria-hidden="true" /> : reading ? <NaviLoader size={13} className="navi-inverse" /> : <Check size={13} weight="bold" aria-hidden="true" />}{mainLabel}
             </button>
           </>}
           {trailing}
