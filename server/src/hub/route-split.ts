@@ -21,6 +21,8 @@ const NOT_VIA_HUB: Unavailable[] = [
   { pattern: /^\/api\/(?:host|restart-impact|restart-freeze|runtime-handover)$/, why: "宿主机维护只在本机上做" },
   { pattern: /^\/api\/handoff(?:\/|$)/, why: "机器之间的接力不经 Hub" },
   { pattern: /^\/api\/tasks\/[^/]+\/remote-/, why: "机器之间的接力不经 Hub" },
+  { pattern: /^\/api\/tasks\/[^/]+\/handoff(?:\/preflight)?$/, why: "机器之间的接力不经 Hub" },
+  { pattern: /^\/api\/tasks\/[^/]+\/runtime\/computer\/activate$/, why: "这是在你电脑屏幕上打开东西的接口" },
   { pattern: /^\/api\/llm-providers\/[^/]+\/(?:convert|context-1m)\/v1(?:\/|$)/, why: "这是给本机 CLI 子进程用的中继" },
   { pattern: /^\/api\/hooks\/claude-monitor$/, why: "这是给本机 agent 用的钩子" },
   { pattern: /^\/api\/tasks\/[^/]+\/preview\/open\//, why: "经 Hub 访问时第一期不提供预览" },

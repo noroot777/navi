@@ -1,7 +1,7 @@
 // 本机这一头拨隧道的那一下（docs/hub.md 4.1）：握手、拿到升级好的 socket、交给本机的 HTTP/2 server。
 //
 // 放在这里而不是本机连接器里，是因为握手的两半（这里签、tunnel-registry.ts 验）得是同一份协议。重连、
-// 退避、网卡变化、睡眠检测这些「怎么一直连着」的事归本机连接器（第 14 节第 6 条），它在这一层上面绕圈。
+// 退避、网卡变化、睡眠检测这些「怎么一直连着」的事归本机连接器（hub-local/connector.ts），它在这一层上面绕圈。
 import http from "node:http";
 import https from "node:https";
 import type { Http2Server, Http2Session } from "node:http2";
@@ -36,10 +36,12 @@ export type DialInput = {
 
 /**
  * 拨号失败。`fallback`：多半是中间那一层不放行这种升级（400/404/426/502…），换 WebSocket 试；
- * `refused`：401，身份问题，换通道也没用（绑定已失效，`message` 是 Hub 给的原因原文）。
+ * `refused`：401，身份问题，换通道也没用（绑定已失效，`message` 是 Hub 给的原因原文）。`code`：底层的
+ * 系统或 TLS 错误码（`ECONNREFUSED`、`SELF_SIGNED_CERT_IN_CHAIN`…），本机设置页据此把「证书不受信」和
+ * 「连不上」分开说。
  */
 export class TunnelDialError extends Error {
-  constructor(message: string, readonly fallback: boolean, readonly refused: boolean) {
+  constructor(message: string, readonly fallback: boolean, readonly refused: boolean, readonly code?: string) {
     super(message);
   }
 }
@@ -101,7 +103,7 @@ export function dialHubTunnel(input: DialInput): Promise<DialedTunnel> {
       });
     });
     req.on("timeout", () => req.destroy(new Error("连接超时")));
-    req.on("error", (error) => reject(new TunnelDialError(error.message, false, false)));
+    req.on("error", (error: NodeJS.ErrnoException) => reject(new TunnelDialError(error.message, false, false, error.code)));
     req.end();
   });
 }

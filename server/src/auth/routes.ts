@@ -11,6 +11,7 @@ import { LEGACY_SESSION_COOKIE } from "@navi/shared/legacy-names";
 import {
   ensureHomeDirUnder,
   ensureUserHomeDir,
+  hubBlocksMultiUser,
   instanceConfig,
   isHub,
   isMultiUser,
@@ -251,6 +252,10 @@ export function mountAuthRoutes(api: Hono): void {
     if (body.mode !== "multi") return c.json({ error: "mode 只能是 single 或 multi" }, 400);
     // 排在建目录之前:拒绝就得一个字都不落盘(setInstanceMode 自己也拦,那一道太晚)。
     if (SINGLE_ONLY) return c.json({ error: SINGLE_ONLY_REFUSAL }, 403);
+    if (!resuming) {
+      const hubBlocker = await hubBlocksMultiUser();
+      if (hubBlocker) return c.json({ error: hubBlocker }, 409);
+    }
 
     const adminName = (body.adminName ?? "").trim();
     if (!adminName) return c.json({ error: "管理员姓名必填" }, 400);

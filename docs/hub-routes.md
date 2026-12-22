@@ -12,7 +12,7 @@
 - **转发·默认关**：转发，但本机对 Hub 来源默认拒绝，机主可以在设置里打开（hub.md 6.4）。
 - **不提供**：经 Hub 一律拒绝，回明确的报错。本机按「Hub 来源永不可用」再拒一道。
 
-本机路由分类的权威在本机（hub.md 6.2）：要有一条回归测试枚举全部注册路由，没归类的就失败。下表是给那份分类的初稿。
+本机路由分类的权威在本机（hub.md 6.2）：逐条写在 `server/src/hub-local/route-table.ts`，回归 `test:hub-local` 枚举 work 装配注册的全部路由，没归类的就失败。下表是那份分类的初稿，有出入时以那份表为准。
 
 ## 1. 中间件顺序（main.ts）
 
@@ -47,7 +47,7 @@
 | `/me/cli-env*`、`/me/config/{export,import}` | `auth/personal-routes.ts` | 转发（管的是本机的 CLI） |
 | `/settings`（GET/PATCH） | `routes.ts:205,207` | 转发（本机设置）。Hub 自己的设置走 `/hub/settings` |
 | 新增 `/hub/*`：绑定码、绑定列表、解绑、在线状态、产物列表和导入、Hub 设置、健康检查 | `hub/routes.ts` | **Hub**（浏览器 ↔ Hub 的接口，全部由 Hub 自己处理，不转发）。已有：`POST /hub/bind-code`、`GET /hub/bindings`、`DELETE /hub/bindings/:指纹`、`GET /hub/health`（免登录） |
-| 新增 `POST /_hub/bind`（`/api` 之外） | `hub/routes.ts` | **Hub**。本机连接器交绑定码 + 机器签名换绑定（hub.md 6.1）；身份闸按页面路径放过，凭据在路由里验 |
+| 新增 `POST /_hub/bind`、`POST /_hub/bind/preview`、`POST /_hub/unbind`（`/api` 之外） | `hub/routes.ts` | **Hub**。本机连接器先拿码问「会绑到谁、管理员是谁」（写告知用，码不作废），再交码 + 机器签名换绑定，点「断开并解绑」或撤回一次没记下的绑定时用这台机器的私钥签名、只撤那一个绑定号并留墓碑、之后带这一号的绑定一律拒（hub.md 6.1）；身份闸按页面路径放过，凭据在路由里验 |
 | 新增 `POST /hub/web-builds`（本机设置上传自编译前端，hub.md 5.5） | — | **Hub**。只认 `Authorization: Bearer <管理员个人密钥>`，不认 cookie 会话、不认机器签名；先验密钥再收包体 |
 | 真人动作凭据 | — | 不新开接口。Hub 发页面前，自己经隧道取本机的页面文档 `GET /`，只读出凭据那个 `<meta>`（hub.md 3.4）。这是 Hub 发起的内部请求，浏览器对本机非 `/api` 路径的请求仍一律不转发 |
 
@@ -97,12 +97,13 @@
 | `/review/*` | 不提供 |
 | `/_hub/tunnel`、`/_hub/tunnel-ws` | **Hub**，本机拨入的隧道 |
 
-### 本机新增的 Hub 相关路由（hub.md 5.5）
+### 本机新增的 Hub 相关路由（hub.md 5.5、6）
 
 | 路由 | 谁能调 |
 |---|---|
 | `GET /hub/identity`、`POST /hub/status` | **只认 Hub 来源**：Hub 经隧道取本机当前的版本和指纹、告诉本机「Hub 上有没有这份前端」 |
 | `POST /hub/upload-web`、`GET /hub/export-web` | **只认本机直连**，Hub 来源永不可用：本机设置里的上传（带管理员密钥）和导出前端包 |
+| `GET/POST/PATCH/DELETE /hub/connection`、`POST /hub/connection/preview`、`POST /hub/connection/feishu-link`、`GET /hub/audit` | Hub 来源永不可用：本机设置 → Hub 的连接状态、绑定前预览、绑定、权限开关、断开并解绑、飞书深链那一问、经 Hub 的操作记录。预览和绑定只认本机直连；收紧不挑本机上的来源，放宽（打开开关）只认本机直连 |
 
 ## 3. 返回 HTML、JS、SVG 或任意内容的路由
 
