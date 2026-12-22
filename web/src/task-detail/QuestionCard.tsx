@@ -16,6 +16,7 @@ import {
 import { useAutoGrowTextarea } from "../lib/useAutoGrowTextarea.ts";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
 import { useSendKeyLabels } from "../lib/useComposerSendKey.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { MarkdownBody } from "../components/MarkdownBody.tsx";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { AttachmentPicker, UploadAttachmentList, uploadingLabel, useAttachments } from "./Attachments.tsx";
@@ -84,6 +85,7 @@ export function QuestionCard({ task, onAnswer, attachable = false, collapsed, on
   const sendKeys = useSendKeyLabels();
   const sendTip = useHoverTip({ placement: "above" });
   const uploads = useAttachments();
+  useLeaveHold(!sent && (uploads.attachments.length > 0 || drafts.some((entry) => entry.picked.size > 0 || !!entry.note.trim())), "没提交的答复");
 
   const current = Math.min(index, items.length - 1);
   const item: QuestionItem = items[current]!;

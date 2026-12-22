@@ -15,6 +15,7 @@ import { ScmChangeGroup } from "./ScmChangeGroup.tsx";
 import { ScmCommittedChanges } from "./ScmCommittedChanges.tsx";
 import { ScmPartialBanner, ScmPathLine, ScmWhy } from "./ScmHead.tsx";
 import { useFileListLayout } from "../lib/fileLayout.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { FileLayoutToggle } from "../components/FileLayoutToggle.tsx";
 import { InspectorHeadActions } from "../inspector/headActions.tsx";
 import { InspButton, InspGo, InspNone, InspNote, InspSec } from "../inspector/parts.tsx";
@@ -84,6 +85,7 @@ export function ScmInspector({
 }) {
   const scm = useScmWorkspace(taskId);
   const [message, setMessage] = useState("");
+  useLeaveHold(!!message.trim(), "还没提交的改动说明");
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   // 平铺还是目录树。全局一份偏好，几处文件清单共用（见 `lib/fileLayout.ts`）。

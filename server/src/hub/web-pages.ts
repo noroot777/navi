@@ -23,7 +23,7 @@ import { WEB_HASH_META } from "@navi/shared/web-identity";
 import { stampWebHash } from "../web-build.js";
 import type { BindingRow } from "./bindings.js";
 import { tunnelExchange } from "./forward.js";
-import { machineName, pickMachine } from "./machine-pick.js";
+import { naviOf, pickMachine } from "./machine-pick.js";
 import { signedIn } from "./routes.js";
 import type { TunnelEntry, TunnelRegistry } from "./tunnel-registry.js";
 import type { OfficialFetcher, OfficialState } from "./web-fetch.js";
@@ -113,22 +113,19 @@ async function borrowDocument(entry: TunnelEntry): Promise<{ token: string | nul
 /** Hub 自己那几页的路径（web/src/auth/AuthGate.tsx 认同一条）。 */
 const HUB_PAGE = "hub";
 
-/** 提示页里怎么叫这台机器：名下只有一台时就是「你的 Navi」。 */
-const naviOf = (binding: BindingRow, several: boolean): string => several ? `「${machineName(binding)}」上的 Navi` : "你的 Navi";
-
-function offlinePage(binding: BindingRow, several: boolean, others: string): Response {
+function offlinePage(binding: BindingRow, machines: BindingRow[], others: string): Response {
   // 带上编号：「我的账号」里说的、解绑的就是这一台。
   const account = withHubMachine(`/${HUB_PAGE}`, hubMachineId(binding.fingerprint));
-  const there = several ? "那台" : "自己";
+  const there = machines.length > 1 ? "那台" : "自己";
   const body = binding.lastSeenAt
     ? `上次在线是 ${when(binding.lastSeenAt)}${binding.lastVersion ? `（版本 ${escapeHtml(binding.lastVersion)}）` : ""}。在${there}电脑上打开 Navi，它会自动连回来。`
     : `它还从没连上来过。在${there}电脑上打开 Navi，它会自动连上。`;
-  return messagePage({ title: `${naviOf(binding, several)} 不在线`, body: `<p>${body}换了电脑、要解绑：<a href="${escapeHtml(account)}">我的账号</a>。</p>${others}`, refreshSeconds: 10 });
+  return messagePage({ title: `${naviOf(binding, machines)} 不在线`, body: `<p>${body}换了电脑、要解绑：<a href="${escapeHtml(account)}">我的账号</a>。</p>${others}`, refreshSeconds: 10 });
 }
 
-function upgradePage(binding: BindingRow, version: string, others: string): Response {
+function upgradePage(binding: BindingRow, machines: BindingRow[], version: string, others: string): Response {
   return messagePage({
-    title: `${naviOf(binding, true)} 要升级`,
+    title: `${naviOf(binding, machines)} 要升级`,
     body: `<p>它现在是 ${escapeHtml(version)}，这个版本的页面还不支持一个账号绑多台电脑。在那台电脑上把 Navi 升级到最新版，这一页会自动打开。</p>${others}`,
     refreshSeconds: 10,
   });
@@ -213,7 +210,7 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
     const several = pick.machines.length > 1;
     const others = otherMachines(deps.registry, pick.machines, binding);
     const entry = await deps.registry.online(me.userId, binding.fingerprint);
-    if (!entry) return offlinePage(binding, several, others);
+    if (!entry) return offlinePage(binding, pick.machines, others);
     entry.suspect();
     const ticket = deps.registry.identityTicket(entry);
     const doc = await borrowDocument(entry);
@@ -221,8 +218,8 @@ export function mountHubSpa(app: Hono, deps: HubSpaDeps): void {
     // 发哪一份、缺了怎么解释，用同一份快照：等的工夫里 entry 可能又被心跳改过，两处各读一次会对不上。
     const want = { version: entry.version, webHash: entry.webHash };
     const build = deps.store.resolve(want.webHash);
-    if (!build) return missingPage(deps, want, me.admin, naviOf(binding, several), others);
-    if (several && !machineAware(deps.store, build)) return upgradePage(binding, want.version, others);
+    if (!build) return missingPage(deps, want, me.admin, naviOf(binding, pick.machines), others);
+    if (several && !machineAware(deps.store, build)) return upgradePage(binding, pick.machines, want.version, others);
     return sendIndex(deps.store, build, { token: doc.token, machine: binding, remember: true });
   });
 }

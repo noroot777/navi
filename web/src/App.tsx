@@ -5,6 +5,7 @@ import { ServiceFreezeNotice } from "./components/ServiceFreezeNotice.tsx";
 import { SystemNotifications } from "./components/SystemNotifications.tsx";
 import { WebUpdateNotice } from "./components/WebUpdateNotice.tsx";
 import { HubNotice } from "./hub/HubNotice.tsx";
+import { MachineLeaveDialog } from "./hub/MachineLeaveDialog.tsx";
 import { replacePage } from "./lib/hubMachine.ts";
 import { DraftProvider } from "./lib/DraftStore.tsx";
 import { WorkspaceShell } from "./workspace/WorkspaceShell.tsx";
@@ -34,6 +35,7 @@ export function App() {
         <WebUpdateNotice />
         <HubNotice />
       </div>
+      <MachineLeaveDialog />
       <SystemNotifications />
     </AuthGate>
   );

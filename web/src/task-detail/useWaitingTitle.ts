@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { setTitlePart } from "../lib/pageTitle.ts";
 
 /**
  * 它在等你答复时，标签页标题前面多一个「● 等你答复」：切到别的
@@ -6,9 +7,8 @@ import { useEffect } from "react";
  */
 export function useWaitingTitle(waiting: boolean, taskId: string) {
   useEffect(() => {
-    if (!waiting || typeof document === "undefined") return;
-    const base = document.title;
-    document.title = `● 等你答复 · ${base}`;
-    return () => { document.title = base; };
+    if (!waiting) return;
+    setTitlePart("waiting", "● 等你答复");
+    return () => setTitlePart("waiting", null);
   }, [waiting, taskId]);
 }

@@ -8,6 +8,7 @@ import type { RemoteReturns } from "./useRemoteReturns.ts";
 import { ComposerInput } from "../task-detail/ComposerInput.tsx";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
 import { useSendKeyLabels } from "../lib/useComposerSendKey.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { ConversationFeed } from "../task-detail/ConversationFeed.tsx";
 import { buildConversationItems, type TimelineEntry } from "../task-detail/conversationModel.ts";
@@ -40,6 +41,7 @@ export function RemoteTaskDetail({
   const [settledKey, setSettledKey] = useState<string | null>(null);
   const remoteKey = `${archive.id}\n${target.url}`;
   const [text, setText] = useState("");
+  useLeaveHold(!!text.trim(), "没发出去的回复");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [returnDialog, setReturnDialog] = useState<"normal" | "resume" | null>(null);

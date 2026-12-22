@@ -3,6 +3,7 @@ import type { ChatMember, ChatRoom, ChatSnapshot } from "@navi/shared/chat";
 import { api } from "../lib/api.ts";
 import { apiPath } from "../lib/apiClient.ts";
 import { createClientId } from "../lib/clientId.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import type { UploadAttachment, UploadingFile } from "../task-detail/Attachments.tsx";
 import { attachmentsFromPaths, clearSentDraft, dropSentAttachments, reuseDraft, sentSelections, type ReuseMark, type SentSelection } from "../task-detail/withdrawDraft.ts";
 import { clearSideChatQuote, moveNewSideChatQuote, sideChatMessageBody, stageSideChatQuote, useSideChatQuote } from "./sideChatQuote.ts";
@@ -86,6 +87,7 @@ export function useSideChat(taskId: string) {
   const confirmedMembers = useRef(new Map<string, ChatMember>());
   const attached = useRef(attachments);
   const uploading = useRef(pending);
+  useLeaveHold(pending.length > 0, "正在上传的附件");
   const selectionKey = `navi:side-chat:task:${taskId}`;
   const restoreAttachments = useCallback((scope: string) => {
     const restored = readAttachments(scope);

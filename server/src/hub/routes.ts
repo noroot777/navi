@@ -12,13 +12,13 @@ import type { Context, Hono } from "hono";
 import { createPublicKey } from "node:crypto";
 import {
   HUB_BINDING_ID_PATTERN, HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
-  type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult,
+  type HubBindCodeState, type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult,
 } from "@navi/shared/hub";
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
 import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
 import { canSignIn, listUsers } from "../auth/store.js";
-import { bindingsOfUser, listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindInstance, unbindMachine } from "./bindings.js";
+import { bindCodeState, bindingsOfUser, listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindInstance, unbindMachine } from "./bindings.js";
 import { machineView } from "./machine-pick.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 import { now } from "../util.js";
@@ -34,6 +34,7 @@ export function signedIn(c: Context): { userId: string; admin: boolean } | null 
 }
 
 export function mountHubRoutes(api: Hono, registry: TunnelRegistry, counts: () => { tunnels: number; builds: number }): void {
+  const peek = (userId: string, fingerprint: string) => registry.peek(userId, fingerprint);
   // 免登录（middleware.ts PUBLIC_API_PATHS）：systemd、脚本、nginx 后面的探针拿它判断「这台在不在」。
   // 只答数目，不答任何账号的信息。
   api.get("/hub/health", (c) => c.json({ ok: true, hub: true, ts: now(), ...counts() }));
@@ -44,11 +45,21 @@ export function mountHubRoutes(api: Hono, registry: TunnelRegistry, counts: () =
     return c.json(await mintBindCode(me.userId));
   });
 
+  // 刚拿的那个码绑成了没有、绑的是哪台：页面拿了码就等着问这个。
+  api.get("/hub/bind-code/:id", async (c) => {
+    const me = signedIn(c);
+    if (!me) return c.json({ error: "请先登录" }, 401);
+    const found = await bindCodeState(c.req.param("id"), me.userId);
+    if (!found) return c.json({ error: "没有这个绑定码" }, 404);
+    const state: HubBindCodeState = found.state === "bound" ? { state: "bound", machine: machineView(found.binding, peek) } : { state: found.state };
+    return c.json(state);
+  });
+
   // 我名下的机器（HubMachineView），给网页和手机选机器用。管理员也只看得到自己的：别人的机器他打不开。
   api.get("/hub/machines", async (c) => {
     const me = signedIn(c);
     if (!me) return c.json({ error: "请先登录" }, 401);
-    return c.json((await bindingsOfUser(me.userId)).map((row) => machineView(row, (userId, fingerprint) => registry.peek(userId, fingerprint))));
+    return c.json((await bindingsOfUser(me.userId)).map((row) => machineView(row, peek)));
   });
 
   // 管理员看全部，别人只看自己的。
