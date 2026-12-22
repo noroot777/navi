@@ -7,6 +7,7 @@ import { projectPathOf, scopedTail, separatorOf } from "@/lib/projectPath";
 import { useStore } from "@/lib/store";
 import { useTheme } from "@/lib/theme";
 import { Button, Input } from "@/components/ui";
+import { SameConnection } from "@/components/SameConnection";
 
 // Bottom-sheet form to create a project (name + optional repo path). Opened from
 // the `+` chip at the end of the project bar on the task list. On success we push
@@ -17,6 +18,10 @@ import { Button, Input } from "@/components/ui";
 // 目录名，并默认跟着项目名走 —— 手机上打一条长路径本来就难，打完再吃一个 403 更难。
 // 实例管理员不锁：服务端不钳他，而这一屏没有「换成别的路径」的地方，锁了就没退路。
 export default function NewProject() {
+  return <SameConnection><NewProjectForm /></SameConnection>;
+}
+
+function NewProjectForm() {
   const router = useRouter();
   const theme = useTheme();
   const insets = useSafeAreaInsets();

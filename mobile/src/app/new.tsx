@@ -19,6 +19,7 @@ import { holdConnection, StaleConnectionError } from "@/lib/freshness";
 import { useTheme } from "@/lib/theme";
 import { useDraft } from "@/lib/useDraft";
 import { Pill, Button, Input } from "@/components/ui";
+import { SameConnection } from "@/components/SameConnection";
 import { ScheduleFields } from "@/components/ScheduleFields";
 import { TeamTaskOptions, type ExecutorSelection } from "@/components/TeamTaskOptions";
 import { ExecutionConfig } from "@/components/ExecutionConfig";
@@ -32,6 +33,10 @@ const firstLine = (s: string) =>
   s.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
 
 export default function NewTask() {
+  return <SameConnection><NewTaskForm /></SameConnection>;
+}
+
+function NewTaskForm() {
   const router = useRouter();
   const theme = useTheme();
   const insets = useSafeAreaInsets();

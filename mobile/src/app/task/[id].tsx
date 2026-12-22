@@ -32,6 +32,7 @@ import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
 import { ReplyComposer } from "@/components/ReplyComposer";
 import { HubOfflineBanner } from "@/components/HubOfflineBanner";
+import { SameConnection } from "@/components/SameConnection";
 import { canArchive } from "@navi/shared";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
 import type { Session, ScheduledMessage, Task } from "@navi/shared";
@@ -47,10 +48,12 @@ const PENDING_POLL_MS = 8000;
 export default function TaskDetailScreen() {
   const theme = useTheme();
   return (
-    <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      <HubOfflineBanner />
-      <TaskDetail />
-    </View>
+    <SameConnection>
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <HubOfflineBanner />
+        <TaskDetail />
+      </View>
+    </SameConnection>
   );
 }
 

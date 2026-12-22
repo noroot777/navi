@@ -53,7 +53,8 @@
     "test:markdown-inline": "node --experimental-strip-types scripts/test-markdown-inline.mjs",
     "test:stored-keys": "node --experimental-strip-types scripts/test-stored-keys.mjs",
     "test:hub-connection": "node --experimental-strip-types scripts/test-hub-connection.mjs",
-    "test:hub-machines": "node --experimental-strip-types scripts/test-hub-machines.mjs"
+    "test:hub-machines": "node --experimental-strip-types scripts/test-hub-machines.mjs",
+    "test:hub-machines-ui": "node scripts/test-hub-machines-ui.mjs"
   },
   "private": true
 }

@@ -18,6 +18,7 @@ import { switchConnection } from "./config";
 import type { ConnectionKind } from "./connection";
 import { currentMachine } from "./currentMachine";
 import { claim, issueTicket } from "./freshness";
+import type { MachineRef } from "./machines";
 import { useStore } from "./store";
 
 /** 换一个连接：新的一代当场开始、上一台的缓存当场清掉，之后才等落盘。拉取由调用方接着做。 */
@@ -26,6 +27,12 @@ export async function connectTo(next: { baseURL: string; apiKey: string; kind: C
   useStore.getState().resetConnection();
   currentMachine.forget();
   await saved;
+}
+
+/** 经 Hub 换到另一台电脑，接着拉它的列表。拉不到（它不在线）由列表页顶上那一句说。 */
+export function switchMachine(machine: MachineRef): void {
+  currentMachine.use(machine);
+  refreshAll().catch(() => {});
 }
 
 export const refreshAll = (): Promise<void> => currentMachine.refresh(api.hubMachines, pullAll);

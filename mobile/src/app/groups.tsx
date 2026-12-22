@@ -9,10 +9,15 @@ import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { Button } from "@/components/ui";
+import { SameConnection } from "@/components/SameConnection";
 
 // 分组管理(移植自 web/src/GroupsPanel.tsx):重命名、并行↔串行、看成员数、整组运行/
 // 暂停、删除(成员保留,只解绑)。底部内联新建。分组是临时批容器,无归档概念。
 export default function GroupsScreen() {
+  return <SameConnection><Groups /></SameConnection>;
+}
+
+function Groups() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const projectId = useStore((s) => s.projectId);

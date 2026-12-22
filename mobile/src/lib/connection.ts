@@ -63,13 +63,15 @@ export function formatSeenAt(iso: string, now: Date = new Date()): string | null
   return at.getFullYear() === now.getFullYear() ? day : `${at.getFullYear()}-${day}`;
 }
 
+export const HOW_TO_BIND = "在 Hub 网页的「我的账号 → 绑定本机」拿一个绑定码，填进自己电脑上 Navi 的「设置 → Hub」";
+
 /**
  * 顶上那一句。措辞同 Hub 的离线页（docs/hub.md 第 8 节），时间换成手机本地时区。`name` 只在名下有好几台时给：
  * 那时得说清是哪一台，只有一台就还是「你的 Navi」。
  */
 export function hubOfflineText(body: HubOfflineBody, now: Date = new Date(), name: string | null = null): string {
   if (!body.bound) {
-    return "你的账号还没绑定本机：在 Hub 网页的「我的账号 → 绑定本机」拿一个绑定码，填进自己电脑上 Navi 的「设置 → Hub」";
+    return `你的账号还没绑定本机：${HOW_TO_BIND}`;
   }
   const at = body.lastSeen ? formatSeenAt(body.lastSeen.at, now) : null;
   const version = body.lastSeen?.version ? `（版本 ${body.lastSeen.version}）` : "";

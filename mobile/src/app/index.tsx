@@ -6,6 +6,7 @@ import type { TaskListItem, Group } from "@navi/shared";
 import { workersOf } from "@navi/shared/team";
 import { getBaseURL } from "@/lib/config";
 import { api } from "@/lib/api";
+import { currentMachine } from "@/lib/currentMachine";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
 import {
@@ -20,6 +21,7 @@ import { useTheme, radius, fonts } from "@/lib/theme";
 import { groupLabel } from "@/lib/util";
 import { Pill } from "@/components/ui";
 import { HubOfflineBanner } from "@/components/HubOfflineBanner";
+import { MachineGate } from "@/components/MachineGate";
 import { SideDrawer } from "@/components/SideDrawer";
 import { TaskListRow } from "@/components/TaskListRow";
 import { PreviewMoreRow, SectionHeader } from "@/components/TaskSectionHeader";
@@ -64,7 +66,14 @@ function GroupRunChip({ label, groupName, onPress }: { label: string; groupName:
 
 export default function TaskListScreen() {
   if (!getBaseURL()) return <Redirect href="/settings" />;
-  return <TaskList />;
+  return <CurrentMachineTasks />;
+}
+
+function CurrentMachineTasks() {
+  const choosing = useStore((s) => s.choosing !== undefined);
+  const generation = useStore((s) => s.generation);
+  // 按连接换一份：展开过哪几节、刚点开过哪条，都是上一台的。
+  return choosing ? <MachineGate /> : <TaskList key={generation} />;
 }
 
 function TaskList() {
@@ -85,6 +94,8 @@ function TaskList() {
   // 最近从这张列表点进去的那条任务。它要是正被年龄闸藏着，回来时把那一节顶开一次。
   const [lastOpened, setLastOpened] = useState<string | null>(null);
   const [view, setView] = useState<"all" | "group">("all"); // 列表视图:全部 / 按分组
+  // 经 Hub、名下不止一台时才有：当前这台的名字，点它换一台。
+  const machineName = useStore(() => currentMachine.spokenName());
   const currentProject = projects.find((p) => p.id === projectId) ?? null;
 
   // 整组运行/暂停(乐观更新 paused,随后 refreshAll 同步成员状态)。
@@ -220,6 +231,20 @@ function TaskList() {
           <Ionicons name="menu" size={26} color={theme.ink} />
         </Pressable>
         <Text style={{ color: theme.ink, fontSize: 26, fontFamily: fonts.display }}>Tasks</Text>
+        {machineName ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`当前电脑：${machineName}，换一台`}
+            onPress={() => router.push("/machines")}
+            hitSlop={10}
+            style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 1, maxWidth: "45%" }}
+          >
+            <Text style={{ color: theme.ink, fontSize: 14, fontFamily: fonts.bodyMed, flexShrink: 1 }} numberOfLines={1}>
+              {machineName}
+            </Text>
+            <Ionicons name="chevron-down" size={13} color={theme.muted} />
+          </Pressable>
+        ) : null}
         {currentProject ? (
           <Text style={{ color: theme.muted, fontSize: 14, fontFamily: fonts.mono, flex: 1 }} numberOfLines={1}>
             {currentProject.name}

@@ -89,6 +89,7 @@ const bundle = await esbuild.build({
       if (key === "@/lib/useTaskBranches") return {path:repo+"mobile/src/lib/useTaskBranches.ts"};
       if (key === "@/lib/alertFailure") return {path:repo+"mobile/src/lib/alertFailure.ts"};
       if (key === "@/lib/freshness") return {path:repo+"mobile/src/lib/freshness.ts"};
+      if (key === "@/components/SameConnection") return {path:repo+"mobile/src/components/SameConnection.tsx"};
       if (key === "@/lib/constants") return {path:repo+"mobile/src/lib/constants.ts"};
       if (/^react(\/.*)?$/.test(key)) return {path:require.resolve(key)};
     });

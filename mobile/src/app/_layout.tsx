@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState, View, Text } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useFonts, SpaceGrotesk_500Medium, SpaceGrotesk_700Bold } from "@expo-google-fonts/space-grotesk";
@@ -9,11 +9,29 @@ import { IBMPlexMono_400Regular, IBMPlexMono_500Medium } from "@expo-google-font
 import { loadApiKey, loadBaseURL, loadConnection, loadHubMachine, getBaseURL } from "@/lib/config";
 import { currentMachine } from "@/lib/currentMachine";
 import { refreshAll } from "@/lib/data";
+import { useStore } from "@/lib/store";
 import { useTheme, fonts } from "@/lib/theme";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 // How often the foregrounded app re-pulls the task list + statuses.
 const LIST_POLL_MS = 5000;
+
+/**
+ * 换了一台电脑（人切的，或者当前这台被解绑）：开着的任务、表单都是上一台的，一起收掉，退回列表页。
+ * 设置页除外：换地址、换 key 就发生在那里，验完由它自己退。
+ */
+function HomeOnSwitch() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const generation = useStore((s) => s.generation);
+  const seen = useRef(generation);
+  useEffect(() => {
+    if (seen.current === generation) return;
+    seen.current = generation;
+    if (pathname !== "/" && pathname !== "/settings") router.dismissTo("/");
+  }, [generation, pathname, router]);
+  return null;
+}
 
 export default function RootLayout() {
   const theme = useTheme();
@@ -111,7 +129,18 @@ export default function RootLayout() {
         />
         <Stack.Screen name="task/[id]" options={{ title: "" }} />
         <Stack.Screen name="groups" options={{ title: "分组管理" }} />
+        <Stack.Screen
+          name="machines"
+          options={{
+            title: "换一台电脑",
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.5, 0.9],
+            sheetGrabberVisible: true,
+            sheetCornerRadius: 20,
+          }}
+        />
       </Stack>
+      <HomeOnSwitch />
     </SafeAreaProvider>
     </GestureHandlerRootView>
   );
