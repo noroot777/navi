@@ -2,9 +2,10 @@
 //
 // 服务和 `navi hub bindings / unbind` 管理命令读写的是同一份库，每次都现读，不在进程里缓存。
 //
-// 解绑要让「已经连着的隧道当场断开」。同一个进程里（网页上解绑、换绑顶掉旧的）靠 onBindingsRevoked
-// 的通知；管理命令是另一个进程，通知不到 —— 隧道那一层（第 14 节第 5 条）在每次心跳时拿
-// activeBindingOf 再核一遍，查不到就断。两条都得有：只靠通知漏掉命令行，只靠心跳网页解绑要等一拍。
+// 解绑要让「已经连着的隧道当场断开」。同一个进程里（网页上解绑、换绑顶掉旧的、停用账号）靠
+// onBindingsRevoked 的通知；管理命令是另一个进程，通知不到 —— 隧道那一层（tunnel-registry.ts）每次取用
+// 隧道、外加每 2 秒整体拿 activeBindingOf 再核一遍，查不到就断。两条都得有：只靠通知漏掉命令行，只靠
+// 复核网页解绑要等一拍。
 import { randomInt } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import type { HubBindCode, HubBindingView } from "@navi/shared/hub";
@@ -121,10 +122,18 @@ export async function unbindMachine(fingerprint: string, userId: string): Promis
   return row;
 }
 
-/** 隧道握手、心跳时记一笔「什么时候、哪个版本」（第 14 节第 5 条调）。 */
-export async function noteBindingSeen(fingerprint: string, seen: { version: string; webHash: string }): Promise<void> {
-  await db.update(hubBindings).set({ lastSeenAt: now(), lastVersion: seen.version, lastWebHash: seen.webHash })
+/**
+ * 隧道握手、心跳时记一笔「什么时候、哪个版本」（tunnel-registry.ts）。隧道断了的那一刻再记一笔，时间填
+ * 最后一次听到它回话的那一刻：离线页上那句「上次在线是……」说的就是它。
+ */
+export async function noteBindingSeen(fingerprint: string, seen: { version: string; webHash: string; at?: string }): Promise<void> {
+  await db.update(hubBindings).set({ lastSeenAt: seen.at ?? now(), lastVersion: seen.version, lastWebHash: seen.webHash })
     .where(eq(hubBindings.fingerprint, fingerprint));
+}
+
+/** 这个账号名下的那条绑定（第一期一个账号一台）。 */
+export async function bindingOfUser(userId: string): Promise<BindingRow | null> {
+  return (await db.select().from(hubBindings).where(eq(hubBindings.userId, userId))).at(0) ?? null;
 }
 
 // ── 同进程里的「这几台被解绑了」通知（见文件头）──────────────────────────────

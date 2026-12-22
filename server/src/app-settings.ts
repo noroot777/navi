@@ -100,6 +100,11 @@ const SETTING_SPECS = {
     ok: () => false,
     hint: "只能通过 navi hub init --public-url 设定",
   },
+  // Hub 自己的设置：本机的 PATCH /settings 管不着它，Hub 上的 /settings 又整段转给各人本机（hub-routes.md）。
+  hubWebDownloadBase: {
+    ok: () => false,
+    hint: "只能在 Hub 上经 /api/hub/settings 或 navi hub set web-download-base 设定",
+  },
   // 与上面几项相反,这一项**故意可以裸 PATCH**:它不牵扯建人建目录,改一下就生效,
   // 而且是「几个人合买一份订阅」这类团队每隔一阵就要动一次的东西(§八之二)。
   // 它是实例面的键(不在 PERSONAL_SETTING_KEYS 里),所以 personal-settings.ts 天然
@@ -127,6 +132,7 @@ const READ_ONLY_SPECS: Partial<Record<keyof AppSettings, (v: unknown) => boolean
   rootDir: (v) => typeof v === "string" && v.length <= 4096,
   workplace: (v) => v === "server" || v === "local",
   hubPublicUrl: (v) => typeof v === "string" && v.length <= 2048,
+  hubWebDownloadBase: (v) => typeof v === "string" && v.length <= 2048,
 };
 
 const SETTING_KEYS = Object.keys(SETTING_SPECS) as (keyof AppSettings)[];
@@ -161,7 +167,8 @@ export async function getAppSettings(connection: Pick<typeof db, "select"> = db)
 
 /**
  * 绕过 PATCH 校验直写一个设置项。**只给模式转换那两条路用**(auth/setup 的实例模式与根目录、
- * hub/init.ts 的 workplace 与公网地址):它们对外恒拒,但转换必须写得进去。别在别处调它。
+ * hub/init.ts 的 workplace 与公网地址),外加 Hub 自己的设置(hub/settings.ts,它有自己的校验和权限):
+ * 它们对外恒拒,但必须写得进去。别在别处调它。
  */
 export async function writeSystemSetting<K extends keyof AppSettings>(
   key: K,

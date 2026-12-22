@@ -362,6 +362,10 @@
       "types": "./src/web-identity.ts",
       "default": "./src/web-identity.ts"
     },
+    "./page-meta": {
+      "types": "./src/page-meta.ts",
+      "default": "./src/page-meta.ts"
+    },
     "./web-build": {
       "types": "./src/web-build.ts",
       "default": "./src/web-build.ts"

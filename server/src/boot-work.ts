@@ -6,6 +6,8 @@ import type { Hono } from "hono";
 import type { AssembledServer } from "./assembly.js";
 import { IS_PREVIEW_INSTANCE } from "./preview-instance.js";
 import { singletonLock } from "./startup-lock.js";
+import { mountSpa } from "./spa-serving.js";
+import { webHashHeader } from "./web-build.js";
 
 export async function bootWork(): Promise<AssembledServer> {
   const [{ migrateQueues }, { reconcileInterrupted }, { reattachRunningTasks }, { sweepRunLogs }, schedulesModule, routesModule, stageModule, acceptanceRoutesModule, reviewModule, verifyOverrideModule, previewAccessModule] =
@@ -306,6 +308,10 @@ export async function bootWork(): Promise<AssembledServer> {
     // 身份闸被 `guardMonitorHook` 包着：内置 Monitor 改道 hook 那条路径上，**身份闸自己**抛的
     // 异常（它要查库）也必须收口成一个明确的 deny —— 非 2xx 在 http hook 的契约里等于放行，
     // 而放过去的内置 Monitor 照样活不过这一轮（monitor-hook-failsafe.ts）。
+    // 每个接口响应都带上本机此刻这份前端的指纹，排在各道闸外面，被拒的响应也带（web-build.ts）。
+    outer(app) {
+      app.use("/api/*", webHashHeader());
+    },
     wrapAuthGate: guardMonitorHook,
     beforeAuth(app) {
       // 预览资源凭证在已认证的任务入口签发；资源侧再核对有效期、运行代和项目权限。
@@ -334,6 +340,7 @@ export async function bootWork(): Promise<AssembledServer> {
       mountReviewVideos(app);
       mountMobilePages(app);
     },
+    spa: mountSpa,
     upgrades: previewProxy.attachPreviewUpgrades,
     async afterListen({ port, fetch, fail }) {
       const { startRuntimeGateway } = await import("./runtime-channel-gateway.js");
