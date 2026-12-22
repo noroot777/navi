@@ -1,0 +1,75 @@
+// 走当前连接的请求只有这一个出口（api.ts 的 `call`），它把**整个正文读完**才交给调用点。
+//
+// 发出时领一张票（freshness.ts）；读完那一刻连接已经换了，结果一律作废：成功、失败、离线、断网都不交，调用点
+// 拿到的只有 StaleConnectionError。只在响应头到达时核对不够：头到了、正文还在路上时换了连接，读完的旧结果照样
+// 会被调用点写进新连接的缓存（审查第 2 轮实测：旧电脑上新建的项目在换到 Hub 之后冒了出来）。交付之后调用点
+// 同步写状态，中间插不进别的事件，所以「交付时还是这一代」就是「写进去的是这一代的」。
+//
+// 经 Hub 时本机不在线，Hub 对每一条转发的请求都回 503 `{ hubOffline }`。在这一处认出来：顶上那一句由撞上它的
+// 请求点亮（比上次写进去的发得更晚才算数），调用点拿到的是一句能直接给人看的错，而不是把那段 JSON 当正文用。
+//
+// 不碰 store、不碰存储（由 api.ts 把它们接进来），scripts/test-hub-connection.mjs 拿假 fetch 直接跑它（所以本地
+// import 带 .ts 后缀：node 直接跑源码时不补后缀）。
+import type { HubOfflineBody } from "@navi/shared/hub";
+import { hubOfflineOf, HubOfflineError } from "./connection.ts";
+import { claim, isCurrent, issueTicket, StaleConnectionError } from "./freshness.ts";
+
+/** 后端回了非 2xx。消息优先取服务端写好的那句 `error`，弹窗里直接给人看；`body` 留着给调用点认标记。 */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+  constructor(status: number, message: string, body: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+/** 非 2xx 的应答（正文已经读完）变成给人看的错。 */
+export function failure(status: number, text: string): ApiError {
+  let body: unknown = null;
+  try { body = JSON.parse(text); } catch { /* 不是 JSON：原文照给 */ }
+  const said = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
+  return new ApiError(status, typeof said === "string" && said ? said : `${status} ${text}`, body);
+}
+
+export interface CallDeps {
+  fetch: (url: string, init: RequestInit) => Promise<{ status: number; ok: boolean; text(): Promise<string> }>;
+  /** 当前连接的地址；没配置时抛错。 */
+  base: () => string;
+  authHeader: () => Record<string, string>;
+  onHubOffline: (body: HubOfflineBody) => void;
+}
+
+export function createCall(deps: CallDeps) {
+  return async function call<T = any>(path: string, init?: RequestInit, read: "json" | "text" = "json"): Promise<T> {
+    const ticket = issueTicket();
+    let status: number;
+    let ok: boolean;
+    let text: string;
+    try {
+      const r = await deps.fetch(`${deps.base()}/api${path}`, {
+        ...init,
+        headers: { "content-type": "application/json", ...deps.authHeader(), ...(init?.headers ?? {}) },
+      });
+      ({ status, ok } = r);
+      text = await r.text();
+    } catch (error) {
+      if (!isCurrent(ticket)) throw new StaleConnectionError();
+      throw error;
+    }
+    if (!isCurrent(ticket)) throw new StaleConnectionError();
+    if (status === 503) {
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(text); } catch { /* 不是 Hub 的离线应答 */ }
+      const offline = hubOfflineOf(status, parsed);
+      if (offline) {
+        if (claim("hub", ticket)) deps.onHubOffline(offline);
+        throw new HubOfflineError(offline);
+      }
+    }
+    if (!ok) throw failure(status, text);
+    return (read === "text" ? text : JSON.parse(text)) as T;
+  };
+}
