@@ -34,9 +34,11 @@ function hostnameOf(host: string | undefined): string | null {
 
 const GONE = "预览不存在、已过期或无权访问，请从任务重新打开。";
 const OFFLINE = "跑这个预览的那台电脑不在线。在那台电脑上打开 Navi，等它连回来再刷新。";
-/** 不带凭证的一个地址，见 serve 里的 `lost`。 */
-const LOST_PATH = "/offline";
-const LOST = "跑这个预览的那台电脑连不上。在那台电脑上打开 Navi，等它连回来，再从任务里重新打开预览。";
+/** 不带凭证的几个地址，见 serve 里的 `refuse`。 */
+const AWAY: Record<string, readonly [number, string]> = {
+  "/gone": [404, GONE],
+  "/offline": [503, "跑这个预览的那台电脑连不上。在那台电脑上打开 Navi，等它连回来，再从任务里重新打开预览。"],
+};
 
 /** 浏览器在顶层开一个页面。老浏览器不发 `Sec-Fetch-*`，分不清是不是 iframe，也算。 */
 const opensPage = ({ headers }: Request): boolean =>
@@ -75,23 +77,25 @@ export class PreviewHost {
     const path = parsePreviewPath(url.pathname);
     const say = (status: number, text: string): Response =>
       new Response(text, { status, headers: { "content-type": "text/plain; charset=utf-8", ...previewSafety(origin, path?.taskId ?? null) } });
-    if (url.pathname === LOST_PATH) return say(503, LOST);
-    if (!path?.machine) return say(404, path ? GONE : "这个域名只用来打开任务预览。");
-    const entry = await this.tunnelOf(path);
-    if (entry === "unknown") return say(404, GONE);
-    const headers = previewRequestHeaders(request.headers, path, origin);
-    // 够不着本机时回的那一页会让地址原样留在地址栏里，而这个地址可能写着内容 token（页面里的链接、表单），平时由本机
-    // 换掉（preview-access.ts 顶部）。带着认领暗号的一定是地址栏那个 token，原样留着，连回来刷新就好；不带的分不清，
-    // 就把人带到一个没有凭证的地址上。
-    const lost = (status: number, text: string): Response => opensPage(request) && !headers.cookie
-      ? new Response(null, { status: 303, headers: { ...previewSafety(origin, path.taskId), location: origin + LOST_PATH } })
+    const away = AWAY[url.pathname];
+    if (away) return say(...away);
+    if (!url.pathname.startsWith("/preview/")) return say(404, "这个域名只用来打开任务预览。");
+    const headers = path && previewRequestHeaders(request.headers, path, origin);
+    // Hub 自己回的每一页都会让地址原样留在地址栏里，而这个地址可能写着内容 token（页面里的链接、表单），平时由本机换掉
+    // （preview-access.ts 顶部）。带着认领暗号的一定是地址栏那个 token，原样留着，连回来刷新就好；不带的分不清，就把人带到
+    // 一个没有凭证的地址上。
+    const refuse = (to: "/gone" | "/offline", status: number, text: string): Response => opensPage(request) && !headers?.cookie
+      ? new Response(null, { status: 303, headers: { ...previewSafety(origin, path?.taskId ?? null), location: origin + to } })
       : say(status, text);
-    if (!entry) return lost(503, OFFLINE);
+    if (!headers || !path.machine) return refuse("/gone", 404, GONE);
+    const entry = await this.tunnelOf(path);
+    if (entry === "unknown") return refuse("/gone", 404, GONE);
+    if (!entry) return refuse("/offline", 503, OFFLINE);
     return forwardToTunnel(entry, request, {
       path: url.pathname + url.search,
       headers,
       guard: (raw) => guardPreviewResponse(raw, path, origin),
-      failed: () => lost(502, "转到跑这个预览的那台电脑时连接断了，刷新再试一次。"),
+      failed: () => refuse("/offline", 502, "转到跑这个预览的那台电脑时连接断了，刷新再试一次。"),
       opened: (stream) => this.track(stream, origin),
     });
   }

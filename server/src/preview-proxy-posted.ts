@@ -17,6 +17,9 @@ const AT_END = new RegExp(`${POSTED_TICKET}$`);
 /** 浏览器收到 303 马上就来取；等不来的（关了页面、没收下 cookie）到点就扔。 */
 const KEEP_MS = 60_000;
 
+/** 同时扣着的上限，多了就扔最早的。 */
+const HELD_LIMIT = 100;
+
 const held = new Map<string, { grant: PreviewGrant; response: Response; timer: ReturnType<typeof setTimeout> }>();
 
 /**
@@ -47,8 +50,11 @@ const opensNothing = (response: Response): boolean =>
 export function handOver(kind: "top" | "unsure", grant: PreviewGrant, response: Response, to: { nav: string; content: string }, safety: Record<string, string>): Response {
   if (opensNothing(response)) return response;
   const ticket = randomBytes(16).toString("hex");
-  const timer = setTimeout(() => { void takePosted(ticket, grant)?.body?.cancel().catch(() => {}); }, KEEP_MS);
+  const timer = setTimeout(() => discard(ticket), KEEP_MS);
   timer.unref();
+  // 页面最后落在 `nav` 那条道上，它的 CSP 要两条都放行。
+  for (const [name, value] of Object.entries(safety)) response.headers.set(name, value);
+  if (held.size >= HELD_LIMIT) discard(held.keys().next().value!);
   held.set(ticket, { grant, response, timer });
   const withTicket = (address: string) => `${address}${address.includes("?") ? "&" : "?"}${TICKET}=${ticket}`;
   if (kind === "top") return new Response(null, { status: 303, headers: { ...safety, location: withTicket(to.nav) } });
@@ -56,7 +62,12 @@ export function handOver(kind: "top" | "unsure", grant: PreviewGrant, response: 
   return new Response(`<!doctype html><script>${script.replaceAll("<", "\\u003c")}</script>`, { headers: { ...safety, "content-type": "text/html; charset=utf-8" } });
 }
 
-/** 凭票取走，只有一次。是不是本人由调用方先验过。 */
+function discard(ticket: string): void {
+  const kept = held.get(ticket);
+  if (kept) void takePosted(ticket, kept.grant)?.body?.cancel().catch(() => {});
+}
+
+/** 凭票取走，只有一次。是不是本人、此刻还能不能看，由调用方先验过。 */
 export function takePosted(ticket: string, grant: PreviewGrant): Response | null {
   const kept = held.get(ticket);
   if (!kept || kept.grant !== grant) return null;

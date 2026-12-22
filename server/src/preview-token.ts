@@ -37,6 +37,11 @@ export function parsePreviewPath(pathname: string): PreviewPath | null {
   return { taskId: match[1]!, token, machine: token.length > 48 ? token.slice(0, MACHINE_HEX) : null, serviceId: match[3]!, rest: match[4] };
 }
 
+const TOKEN_IN = new RegExp(`^/preview/[^/]+/(${PREVIEW_TOKEN})(?:/|$)`);
+
+/** 地址里写的 token，不管后面那一段像不像一个服务。 */
+export const previewTokenIn = (pathname: string): string | null => TOKEN_IN.exec(pathname)?.[1] ?? null;
+
 /** 认领暗号（preview-access.ts）种在浏览器里的名字。`ashpv_client_` 撞不上改写应用 cookie 的 `ashpv_<token>_`。 */
 export const previewClaimCookie = (token: string): string => `ashpv_client_${token}`;
 

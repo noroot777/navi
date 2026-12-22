@@ -3,17 +3,17 @@ import { request as httpsRequest, Agent as HttpsAgent } from "node:https";
 import { connect } from "node:net";
 import { Readable } from "node:stream";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { alive, readAnyPreview } from "./preview-store.js";
 import { previewBase } from "./preview-public.js";
 import { rewritePreviewText, rewritePreviewUrl } from "./preview-proxy-rewrite.js";
 import { connectionOf, forwardedFor, requestOrigin } from "./auth/remote-access.js";
 import { hubPrincipalOf, sessionStillLive, type HubPrincipal } from "./hub-local/principal.js";
-import { grantFor, canUsePreview, claimGrant, forkGrant, holdPreviewChannel } from "./preview-access.js";
+import { grantFor, canUsePreview, claimGrant, forkGrant, holdPreviewChannel, type PreviewGrant } from "./preview-access.js";
 import { forwardsAppAuth } from "./preview-app-auth.js";
 import { handOver, postedPage, splitTicket, takePosted } from "./preview-proxy-posted.js";
-import { hubPreviewOriginOf, parsePreviewPath, previewClaimCookie } from "./preview-token.js";
+import { hubPreviewOriginOf, parsePreviewPath, previewClaimCookie, previewTokenIn } from "./preview-token.js";
 import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
 import { isNaviHeaderName } from "@navi/shared/http-headers";
 import { attributeName, cookieAttribute, cookieHeaderFor, defaultPath, rememberCookie, type PreviewCookieJar } from "./preview-cookies.js";
@@ -211,157 +211,189 @@ function securityHeaders(origin: string, bases: readonly string[]): Record<strin
   };
 }
 
+/** 这个请求拿得出认领这张凭证时种下的暗号。暗号只在地址栏那条道上带得回来。 */
+const claimedBy = (c: Context, grant: PreviewGrant): boolean =>
+  grant.client !== null && getCookie(c, previewClaimCookie(grant.nav)) === grant.client;
+
+/** 浏览器眼里的地址。经 Hub 来的是 Hub 的预览域名，不是这一跳的 Host（那是 Hub 写的 `navi-local`）；没配回 null。 */
+function originOf(c: Context): string | null {
+  if (hubPrincipalOf(c.req.raw)) return hubPreviewOriginOf(c.req.header(HUB_FORWARD_HEADERS.previewOrigin));
+  const { host, origin } = new URL(c.req.url);
+  return c.req.header("x-forwarded-proto") === "https" ? `https://${host}` : origin;
+}
+
+/**
+ * 内容 token 是罐子的钥匙，只该活在页面内容里，不能留在顶层页面的地址栏里（preview-access.ts 顶部）：用户复制出去的那串
+ * 就又成了钥匙，绕开导航直接发 XHR 的人照样能借走会话。
+ *
+ * 所以这一层套在代理外面，只看凭证和道，**不看要的是哪个服务、它还在不在、代理回了什么**：同一张凭证管着几个服务，
+ * 点到停掉的那个只得到一句 404，可地址里的钥匙照样开得了还在跑的那个。GET 先换道再说；POST 不能重走，代理回的不论是
+ * 什么都扣下来，到地址栏那条道上取（preview-proxy-posted.ts）。
+ */
 export function mountPreviewProxy(app: Hono): void {
-  // 地址里的随机凭证只授予这一代预览；HTML 的 opaque origin 与受限 connect-src 隔离 navi 会话。
   app.all("/preview/*", async (c) => {
-    const requested = new URL(c.req.url);
-    // 经 Hub 来的：浏览器眼里的地址是 Hub 的预览域名，不是这一跳的 Host（那是 Hub 写的 `navi-local`）。
-    const hub = hubPrincipalOf(c.req.raw);
-    const hubOrigin = hub ? hubPreviewOriginOf(c.req.header(HUB_FORWARD_HEADERS.previewOrigin)) : null;
-    if (hub && !hubOrigin) return c.text("这台 Hub 没有配预览域名", 404);
-    const target = targetOf(requested.pathname, hub);
-    if (!target || !(await canUsePreview(target.grant))) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
-    const origin = c.req.header("origin");
-    if (origin && origin !== "null" && origin !== (hubOrigin ?? requested.origin)) return c.text("预览不接受其它站点的请求", 403);
-    if (!requested.pathname.endsWith("/") && requested.pathname === target.base.slice(0, -1)) return c.redirect(target.base + requested.search, 307);
-    const externalOrigin = hubOrigin ?? (c.req.header("x-forwarded-proto") === "https" ? `https://${requested.host}` : requested.origin);
-    if (c.req.method === "OPTIONS") {
-      const preflight = securityHeaders(externalOrigin, [target.base]);
-      const headers = c.req.header("access-control-request-headers");
-      if (headers) preflight["access-control-allow-headers"] = headers;
-      return new Response(null, { status: 204, headers: preflight });
-    }
-    const token = target.record.proxyToken!;
-    const navigation = looksLikeNavigation(c.req.method, (name) => c.req.header(name));
-    const framed = loadsFrame(c.req.method, c.req.header("sec-fetch-dest"));
-    const posted = target.lane === "content" ? postedPage(c.req.method, (name) => c.req.header(name)) : null;
-    const { ticket, search } = splitTicket(requested.search);
-    const known = target.grant.client !== null && getCookie(c, previewClaimCookie(token)) === target.grant.client;
-    const claimNow = (): string => {
-      const life = Math.max(1, Math.round((target.grant.expires - Date.now()) / 1000));
-      return `${previewClaimCookie(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
-    };
+    const { pathname, search: query } = new URL(c.req.url);
+    const token = previewTokenIn(pathname);
+    const grant = token === null ? null : grantFor(token);
+    if (!token || !grant) return proxy(c, false);
+    const header = (name: string) => c.req.header(name);
+    const inContent = token !== grant.nav;
+    const { ticket, search } = splitTicket(query);
     // 来取刚才那个 POST 的应答。地址栏那条道上要带着暗号；内容那条道上 token 本身就是凭据，但顶层页面不许在那条道上取。
-    if (ticket && (target.lane === "nav" ? known : c.req.header("sec-fetch-dest") !== "document")) {
-      const answer = takePosted(ticket, target.grant);
+    if (ticket && c.req.method === "GET" && !grant.hub === !hubPrincipalOf(c.req.raw)
+      && (inContent ? header("sec-fetch-dest") !== "document" : claimedBy(c, grant)) && await canUsePreview(grant)) {
+      const answer = takePosted(ticket, grant);
       if (answer) return answer;
     }
-    // 装进 iframe 的第一下：没人认领过就由它认领（暗号照样种下，应用从这一帧里弹出的窗口还是同一个客户端），再换到内容
-    // 那条道上。已经有人认领、又拿不出暗号的不换 —— 那是别人复制走的地址，往下走，配空罐子。
-    if (framed && target.lane === "nav" && (target.grant.client === null || known)) {
-      if (target.grant.client === null) c.header("set-cookie", claimNow());
+    if (!inContent) return proxy(c, false);
+    const inNav = pathname.replace(`/${token}`, `/${grant.nav}`) + search;
+    if (looksLikeNavigation(c.req.method, header)) {
       c.header("cache-control", "no-store");
-      return c.redirect(requested.pathname.replace(`/${token}/`, `/${target.grant.content}/`) + search, 302);
+      return c.redirect(inNav, 302);
     }
-    let claim: string | null = null;
-    if (navigation) {
-      if (target.lane === "content") {
-        // 内容 token 是罐子的钥匙，只该活在页面内容里。这一下是它正要落进地址栏（页内跳转、
-        // 表单跳转之后的那个 GET…），换回地址栏那个 token 再走 —— 否则用户复制出去的那串
-        // 又成了钥匙，绕开导航直接发 XHR 的人照样能借走会话。
-        c.header("cache-control", "no-store");
-        return c.redirect(target.navBase + target.suffix.slice(1) + search, 302);
-      }
-      if (target.grant.client === null) {
-        claim = claimNow();
-      } else if (!known) {
-        const forked = forkGrant(token);
-        if (!forked) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
-        c.header("cache-control", "no-store");
-        return c.redirect(requested.pathname.replace(`/${token}/`, `/${forked}/`) + search, 302);
-      }
-    }
-    // 能用罐子的只有两种请求：走内容 token 的（钥匙本身就是凭据），和刚在上面验过客户端的
-    // 那次导航（页面得能拿到自己的会话，上游也常在这一趟才把会话 cookie 种下来 —— 没验过的
-    // 导航在上面就分叉走了，走不到这里）。其余的 —— 地址栏那条道上的 XHR、fetch、SSE、
-    // WebSocket —— 一律配一个空罐子：它们证明不了自己是谁，而地址是可以被复制走的。
-    const trusted = target.lane === "content" || navigation;
-    // 走 `/api` 那一跳的用它自己的罐子（那条 navi 会话只活在那里）；其余照旧。两条道的规矩
-    // 不变：没验过客户端的请求一律配空罐子，`/api` 也不例外。
-    const jar = trusted ? target.ownApi?.jar ?? target.grant.jar : new Map();
-    // 页面内容改写到内容 token 上（认领之后才有），Location 留在请求自己这条道上。
-    const view = trusted && target.grant.content ? { ...target.record, proxyToken: target.grant.content } : target.record;
-    const viewBase = previewBase(view, target.service.id);
-    // 用 POST 开的顶层页面最后落在地址栏那条道上，那条道也要放行。
-    const safety = securityHeaders(externalOrigin, posted ? [target.base, viewBase, target.navBase] : [target.base, viewBase]);
-    const rest = target.suffix.slice(1) + search;
-    const deliver = (response: Response): Response =>
-      posted ? handOver(posted, target.grant, response, { nav: target.navBase + rest, content: target.base + rest }, safety) : response;
-    // 这一趟借着这张凭证活着：凭证一没（preview-access.ts「活不过」一节）当场掐断 —— 还没等到的应答、
-    // 正在往外流的应答（事件流）都跟着断。掐的是客户端那条连接：它一断，上游那一头由下面的 abort
-    // 和流的取消带走，和客户端自己走掉是同一条路；进程内派发没有连接可掐，才直接断上游。
-    let upstream: { destroy(): void } | null = null;
-    let streaming = false;
-    const client = connectionOf(c);
-    // 扣在手里等人来取的（posted）不掐这条连接：它早就答完了，取走应答的是另一条，断上游才断得到那边。
-    const release = holdPreviewChannel(target.grant, () => (posted ? upstream : client ?? upstream)?.destroy());
-    try {
-      const hostname = await loopback(target.port);
-      if (!targetOf(requested.pathname, hub)) return c.text("预览已关闭", 404);
-      const headers = forwardedHeaders(c.req.raw.headers, jar, target.path, forwardedFor(requestOrigin(c)));
-      headers.host = `localhost:${target.port}`;
-      headers.origin = `${target.protocol}//localhost:${target.port}`;
-      headers["x-forwarded-prefix"] = viewBase.slice(0, -1);
-      const secure = target.protocol === "https:";
-      const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
-        const req = (secure ? httpsRequest : httpRequest)({
-          hostname, port: target.port, path: target.path + search, method: c.req.method,
-          headers, agent: secure ? httpsAgent : httpAgent,
-        }, (res) => { req.setTimeout(0); upstream = res; resolve(res); });
-        upstream = req;
-        req.once("error", reject);
-        req.setTimeout(30_000, () => req.destroy(new Error("预览服务响应超时")));
-        const abort = () => req.destroy();
-        c.req.raw.signal.addEventListener("abort", abort, { once: true });
-        req.once("close", () => c.req.raw.signal.removeEventListener("abort", abort));
-        if (c.req.raw.body) Readable.fromWeb(c.req.raw.body as never).on("error", (e) => req.destroy(e)).pipe(req);
-        else req.end();
-      });
-      const result = new Headers();
-      for (const [k, value] of Object.entries(response.headers)) {
-        if (!value || HOP_HEADERS.has(k) || ["set-cookie", "content-security-policy", "content-security-policy-report-only", "content-length", "x-frame-options", "clear-site-data", "service-worker-allowed", "access-control-allow-origin", "access-control-allow-credentials"].includes(k)) continue;
-        result.set(k, Array.isArray(value) ? value.join(", ") : value);
-      }
-      for (const cookie of response.headers["set-cookie"] ?? []) {
-        // 先记进罐子（这是会话能不能活下来的那一份），再改写一份发给浏览器（能收下就收）。
-        rememberCookie(jar, cookie, target.path);
-        const rewritten = scopedCookie(cookie, target.base, token, target.path);
-        if (rewritten) result.append("set-cookie", rewritten);
-      }
-      const location = result.get("location");
-      if (location) result.set("location", rewritePreviewUrl(location, target.base, target.record));
-      const type = result.get("content-type") ?? "";
-      for (const [k, v] of Object.entries(safety)) result.set(k, v);
-      if (claim) result.append("set-cookie", claim);
-      const status = response.statusCode ?? 502;
-      if (c.req.method === "HEAD" || [204, 205, 304].includes(status)) { response.resume(); return new Response(null, { status, headers: result }); }
-      if (/text\/html|(?:javascript|ecmascript)|text\/css/.test(type)) {
-        const chunks: Buffer[] = [];
-        let length = 0;
-        for await (const chunk of response) {
-          length += chunk.length;
-          if (length > LIMIT) { response.destroy(); throw new Error("预览文本资源超过 10 MB"); }
-          chunks.push(Buffer.from(chunk));
-        }
-        let data = Buffer.concat(chunks);
-        const encoding = result.get("content-encoding");
-        if (encoding === "gzip") data = gunzipSync(data, { maxOutputLength: LIMIT });
-        else if (encoding === "br") data = brotliDecompressSync(data, { maxOutputLength: LIMIT });
-        else if (encoding === "deflate") data = inflateSync(data, { maxOutputLength: LIMIT });
-        else if (encoding && encoding !== "identity") throw new Error("预览资源使用了不支持的压缩格式");
-        result.delete("content-encoding"); result.delete("etag");
-        return deliver(new Response(rewritePreviewText(data.toString("utf8"), type, viewBase, view, target.path, target.navBase), { status, headers: result }));
-      }
-      streaming = true;
-      response.once("close", release);
-      return deliver(new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: result }));
-    } catch {
-      // 这一趟没把暗号送出去，就别把凭证钉在一个收不到暗号的客户端上 —— 否则它下次导航
-      // 会被当成「另一个客户端」分叉走。
-      if (claim) target.grant.client = null;
-      return deliver(c.text("预览服务无法连接或响应异常，请查看任务的预览日志。", 502));
-    } finally {
-      if (!streaming) release();
-    }
+    const posted = postedPage(c.req.method, header);
+    if (!posted) return proxy(c, false);
+    const response = await proxy(c, true).catch((error) => {
+      console.error("[navi] 预览代理出错:", error);
+      return c.text("预览出错了，请查看任务的预览日志。", 500);
+    });
+    return handOver(posted, grant, response, { nav: inNav, content: pathname + search }, securityHeaders(originOf(c) ?? "", [pathname, inNav]));
   });
+}
+
+/**
+ * 把请求转给被预览的服务。地址里的随机凭证只授予这一代预览；HTML 的 opaque origin 与受限 connect-src 隔离 navi 会话。
+ * `held`：应答不直接给浏览器，先扣着等它换条连接来取。
+ */
+async function proxy(c: Context, held: boolean): Promise<Response> {
+  const requested = new URL(c.req.url);
+  const hub = hubPrincipalOf(c.req.raw);
+  const externalOrigin = originOf(c);
+  if (!externalOrigin) return c.text("这台 Hub 没有配预览域名", 404);
+  const target = targetOf(requested.pathname, hub);
+  if (!target || !(await canUsePreview(target.grant))) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
+  const origin = c.req.header("origin");
+  if (origin && origin !== "null" && origin !== (hub ? externalOrigin : requested.origin)) return c.text("预览不接受其它站点的请求", 403);
+  if (!requested.pathname.endsWith("/") && requested.pathname === target.base.slice(0, -1)) return c.redirect(target.base + requested.search, 307);
+  if (c.req.method === "OPTIONS") {
+    const preflight = securityHeaders(externalOrigin, [target.base]);
+    const headers = c.req.header("access-control-request-headers");
+    if (headers) preflight["access-control-allow-headers"] = headers;
+    return new Response(null, { status: 204, headers: preflight });
+  }
+  const token = target.record.proxyToken!;
+  const navigation = looksLikeNavigation(c.req.method, (name) => c.req.header(name));
+  const framed = loadsFrame(c.req.method, c.req.header("sec-fetch-dest"));
+  const { search } = splitTicket(requested.search);
+  const known = claimedBy(c, target.grant);
+  const claimNow = (): string => {
+    const life = Math.max(1, Math.round((target.grant.expires - Date.now()) / 1000));
+    return `${previewClaimCookie(token)}=${claimGrant(target.grant)}; Path=${previewGroup(target.base)}; Max-Age=${life}; HttpOnly; SameSite=Lax`;
+  };
+  // 装进 iframe 的第一下：没人认领过就由它认领（暗号照样种下，应用从这一帧里弹出的窗口还是同一个客户端），再换到内容
+  // 那条道上。已经有人认领、又拿不出暗号的不换 —— 那是别人复制走的地址，往下走，配空罐子。
+  if (framed && target.lane === "nav" && (target.grant.client === null || known)) {
+    if (target.grant.client === null) c.header("set-cookie", claimNow());
+    c.header("cache-control", "no-store");
+    return c.redirect(requested.pathname.replace(`/${token}/`, `/${target.grant.content}/`) + search, 302);
+  }
+  let claim: string | null = null;
+  if (navigation) {
+    if (target.grant.client === null) {
+      claim = claimNow();
+    } else if (!known) {
+      const forked = forkGrant(token);
+      if (!forked) return c.text("预览不存在、已过期或无权访问，请从任务重新打开。", 404);
+      c.header("cache-control", "no-store");
+      return c.redirect(requested.pathname.replace(`/${token}/`, `/${forked}/`) + search, 302);
+    }
+  }
+  // 能用罐子的只有两种请求：走内容 token 的（钥匙本身就是凭据），和刚在上面验过客户端的
+  // 那次导航（页面得能拿到自己的会话，上游也常在这一趟才把会话 cookie 种下来 —— 没验过的
+  // 导航在上面就分叉走了，走不到这里）。其余的 —— 地址栏那条道上的 XHR、fetch、SSE、
+  // WebSocket —— 一律配一个空罐子：它们证明不了自己是谁，而地址是可以被复制走的。
+  const trusted = target.lane === "content" || navigation;
+  // 走 `/api` 那一跳的用它自己的罐子（那条 navi 会话只活在那里）；其余照旧。两条道的规矩
+  // 不变：没验过客户端的请求一律配空罐子，`/api` 也不例外。
+  const jar = trusted ? target.ownApi?.jar ?? target.grant.jar : new Map();
+  // 页面内容改写到内容 token 上（认领之后才有），Location 留在请求自己这条道上。
+  const view = trusted && target.grant.content ? { ...target.record, proxyToken: target.grant.content } : target.record;
+  const viewBase = previewBase(view, target.service.id);
+  const safety = securityHeaders(externalOrigin, [target.base, viewBase]);
+  // 这一趟借着这张凭证活着：凭证一没（preview-access.ts「活不过」一节）当场掐断 —— 还没等到的应答、
+  // 正在往外流的应答（事件流）都跟着断。掐的是客户端那条连接：它一断，上游那一头由下面的 abort
+  // 和流的取消带走，和客户端自己走掉是同一条路；进程内派发没有连接可掐，才直接断上游。
+  let upstream: { destroy(): void } | null = null;
+  let streaming = false;
+  const client = connectionOf(c);
+  // 扣着等人来取的不掐这条连接：它早就答完了，取走应答的是另一条，断上游才断得到那边。
+  const release = holdPreviewChannel(target.grant, () => (held ? upstream : client ?? upstream)?.destroy());
+  try {
+    const hostname = await loopback(target.port);
+    if (!targetOf(requested.pathname, hub)) return c.text("预览已关闭", 404);
+    const headers = forwardedHeaders(c.req.raw.headers, jar, target.path, forwardedFor(requestOrigin(c)));
+    headers.host = `localhost:${target.port}`;
+    headers.origin = `${target.protocol}//localhost:${target.port}`;
+    headers["x-forwarded-prefix"] = viewBase.slice(0, -1);
+    const secure = target.protocol === "https:";
+    const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      const req = (secure ? httpsRequest : httpRequest)({
+        hostname, port: target.port, path: target.path + search, method: c.req.method,
+        headers, agent: secure ? httpsAgent : httpAgent,
+      }, (res) => { req.setTimeout(0); upstream = res; resolve(res); });
+      upstream = req;
+      req.once("error", reject);
+      req.setTimeout(30_000, () => req.destroy(new Error("预览服务响应超时")));
+      const abort = () => req.destroy();
+      c.req.raw.signal.addEventListener("abort", abort, { once: true });
+      req.once("close", () => c.req.raw.signal.removeEventListener("abort", abort));
+      if (c.req.raw.body) Readable.fromWeb(c.req.raw.body as never).on("error", (e) => req.destroy(e)).pipe(req);
+      else req.end();
+    });
+    const result = new Headers();
+    for (const [k, value] of Object.entries(response.headers)) {
+      if (!value || HOP_HEADERS.has(k) || ["set-cookie", "content-security-policy", "content-security-policy-report-only", "content-length", "x-frame-options", "clear-site-data", "service-worker-allowed", "access-control-allow-origin", "access-control-allow-credentials"].includes(k)) continue;
+      result.set(k, Array.isArray(value) ? value.join(", ") : value);
+    }
+    for (const cookie of response.headers["set-cookie"] ?? []) {
+      // 先记进罐子（这是会话能不能活下来的那一份），再改写一份发给浏览器（能收下就收）。
+      rememberCookie(jar, cookie, target.path);
+      const rewritten = scopedCookie(cookie, target.base, token, target.path);
+      if (rewritten) result.append("set-cookie", rewritten);
+    }
+    const location = result.get("location");
+    if (location) result.set("location", rewritePreviewUrl(location, target.base, target.record));
+    const type = result.get("content-type") ?? "";
+    for (const [k, v] of Object.entries(safety)) result.set(k, v);
+    if (claim) result.append("set-cookie", claim);
+    const status = response.statusCode ?? 502;
+    if (c.req.method === "HEAD" || [204, 205, 304].includes(status)) { response.resume(); return new Response(null, { status, headers: result }); }
+    if (/text\/html|(?:javascript|ecmascript)|text\/css/.test(type)) {
+      const chunks: Buffer[] = [];
+      let length = 0;
+      for await (const chunk of response) {
+        length += chunk.length;
+        if (length > LIMIT) { response.destroy(); throw new Error("预览文本资源超过 10 MB"); }
+        chunks.push(Buffer.from(chunk));
+      }
+      let data = Buffer.concat(chunks);
+      const encoding = result.get("content-encoding");
+      if (encoding === "gzip") data = gunzipSync(data, { maxOutputLength: LIMIT });
+      else if (encoding === "br") data = brotliDecompressSync(data, { maxOutputLength: LIMIT });
+      else if (encoding === "deflate") data = inflateSync(data, { maxOutputLength: LIMIT });
+      else if (encoding && encoding !== "identity") throw new Error("预览资源使用了不支持的压缩格式");
+      result.delete("content-encoding"); result.delete("etag");
+      return new Response(rewritePreviewText(data.toString("utf8"), type, viewBase, view, target.path, target.navBase), { status, headers: result });
+    }
+    streaming = true;
+    response.once("close", release);
+    return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: result });
+  } catch {
+    // 这一趟没把暗号送出去，就别把凭证钉在一个收不到暗号的客户端上 —— 否则它下次导航
+    // 会被当成「另一个客户端」分叉走。
+    if (claim) target.grant.client = null;
+    return c.text("预览服务无法连接或响应异常，请查看任务的预览日志。", 502);
+  } finally {
+    if (!streaming) release();
+  }
 }

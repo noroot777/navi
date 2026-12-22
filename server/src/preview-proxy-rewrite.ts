@@ -188,16 +188,20 @@ function previewBrowserBridge(base: string, record: PreviewRecord, navBase: stri
       history[name] = function (state, title, url) { return original(state, title, url == null ? url : toNav(url)); };
     }
     // 表单没写 action、写的是相对地址、或者是脚本后来才填的，服务端那份文本改不到，按地址栏一解析就落在没有会话的
-    // 那条道上。跳转（GET）带得回认领 cookie，不受影响；POST 带不回，提交之前换到内容那条道。
+    // 那条道上，或者落到预览前缀外面被 CSP 拦下。提交之前统一换到内容那条道（顶层页面随后由代理换回地址栏那条）。
     const aim = (form, submitter) => {
       const own = submitter?.hasAttribute('formaction') ? submitter : form;
       const name = own === form ? 'action' : 'formaction';
       const method = submitter?.getAttribute('formmethod') ?? form.getAttribute('method');
-      if (method?.toLowerCase() !== 'post') return;
+      if (method?.toLowerCase() === 'dialog') return;
       try { own.setAttribute(name, rewrite(new URL(own.getAttribute(name) || location.href, document.baseURI).href)); } catch {}
     };
     if (window.HTMLFormElement) {
-      window.addEventListener('submit', (event) => { if (!event.defaultPrevented) aim(event.target, event.submitter); });
+      // 捕获和冒泡各来一次：应用可能不让它冒泡上来，也可能在自己的监听器里才填 action。Shadow DOM 里的 submit 出不来，进去听。
+      const listen = (root) => { for (const capture of [true, false]) root.addEventListener('submit', (event) => aim(event.target, event.submitter), capture); };
+      listen(window);
+      const attachShadow = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) { const root = attachShadow.call(this, init); listen(root); return root; };
       const submit = HTMLFormElement.prototype.submit;
       HTMLFormElement.prototype.submit = function () { aim(this, null); return submit.call(this); };
     }

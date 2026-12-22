@@ -3,16 +3,28 @@
 //
 // 内容 token 是会话的钥匙，表单的地址里写的就是它。每一种写法提交完都要：地址栏里不是它；拿地址栏里的地址，没有 cookie 的
 // 另一个浏览器读不到登录会话；应用只收到一次；还登录着，刷新也是，刷新不再提交。
+//
+// 一份预览有几个服务时，它们共用一张凭证：点到、提交到起不来的那个，地址栏里也不能留下还在跑的那个的钥匙。
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { BrowserContext, Frame, Page } from "playwright-core";
 import { onStage, type Entrance } from "./hub-preview-browser-kit.js";
+import type { Sibling } from "./hub-preview-kit.js";
+import { freePort } from "./hub-test-kit.js";
+
+/** 用不了的服务，三种：没起来的、记录里写着在跑而进程没了的、进程在而端口连不上的。 */
+const down: Sibling[] = [
+  { id: "failed", port: await freePort(), status: "failed" },
+  { id: "gone", port: await freePort(), status: "ready", gone: true },
+  { id: "stuck", port: await freePort(), status: "ready" },
+];
 
 /** 每个地址收到过几次 POST，和最后一次的正文。 */
 const posts = new Map<string, { times: number; body: string }>();
 
 const page = (path: string, method: string, who: string) => `<!doctype html><html><head><title>${path}</title><script>window.seenAtBoot = location.href</script></head><body>
-<h1 id="shown">${method} ${path}</h1><p id="who">${who}</p><a id="link" href="/linked">跳转</a></body></html>`;
+<h1 id="shown">${method} ${path}</h1><p id="who">${who}</p><a id="link" href="/linked">跳转</a>${down.map(({ id, port }) => `
+<a id="to-${id}" href="http://127.0.0.1:${port}/dashboard">${id}</a><form id="post-${id}" method="post" action="http://127.0.0.1:${port}/submit"><button>${id}</button></form>`).join("")}</body></html>`;
 const app = createServer((req, res) => {
   const { pathname: path, search } = new URL(req.url!, "http://app");
   const who = req.headers.cookie ?? "没登录";
@@ -39,13 +51,14 @@ const app = createServer((req, res) => {
 });
 
 const tokenOf = (address: string) => new URL(address).pathname.split("/")[3]!;
-type Way = { path: string; enctype?: string; blank?: boolean; relative?: boolean; script?: boolean; text?: string };
+type Way = { path: string; enctype?: string; blank?: boolean; relative?: boolean; script?: boolean; stop?: boolean; shadow?: boolean; text?: string };
 
 /**
  * 在这一页里拼一个表单交出去。地址照写在 HTML 里的那种来（代理改写成页面内容里那条道，跟着 #link 走）；`relative` 写相对
- * 地址，`script` 由脚本现填、用 `form.submit()` 交（不触发 submit 事件），这两种代理改不到。
+ * 地址，`script` 由脚本现填、用 `form.submit()` 交（不触发 submit 事件），这两种代理改不到。`stop` = 应用不让 submit 事件
+ * 冒泡，`shadow` = 表单在 Shadow DOM 里。
  */
-const submit = (where: Page | Frame, way: Way): Promise<void> => where.evaluate(({ path, enctype, blank, relative, script }) => {
+const submit = (where: Page | Frame, way: Way): Promise<void> => where.evaluate(({ path, enctype, blank, relative, script, stop, shadow }) => {
   const form = document.createElement("form");
   form.method = "post";
   const written = document.querySelector<HTMLAnchorElement>("#link")!.href.replace(/linked$/, path.slice(1));
@@ -55,7 +68,12 @@ const submit = (where: Page | Frame, way: Way): Promise<void> => where.evaluate(
   const field = document.createElement("input");
   [field.name, field.value] = ["said", "你好"];
   form.append(field, document.createElement("button"));
-  document.body.append(form);
+  if (stop) form.addEventListener("submit", (event) => event.stopPropagation());
+  if (shadow) {
+    const host = document.createElement("div");
+    host.attachShadow({ mode: "open" }).append(form);
+    document.body.append(host);
+  } else document.body.append(form);
   setTimeout(() => (script ? form.submit() : form.querySelector("button")!.click()));
 }, way);
 
@@ -69,8 +87,8 @@ await onStage(app, async ({ hub, localhost, lan, person, local }) => {
   /** 没有任何 cookie 的另一个浏览器，拿着这个地址：绕开导航直接读接口，和正经打开，都读不到登录会话。 */
   async function keepsOut(address: string, what: string): Promise<void> {
     const stranger = await person(false);
-    const [, , task, token, service] = new URL(address).pathname.split("/");
-    const api = new URL(`/preview/${task}/${token}/${service}/who`, address).href;
+    const [, , task, token] = new URL(address).pathname.split("/");
+    const api = new URL(`/preview/${task}/${token}/web/who`, address).href;
     for (const headers of [{ accept: "application/json" }, { accept: "*/*", origin: "null" }] as Record<string, string>[]) {
       const got = await stranger.request.get(api, { headers }).catch((error: Error) => error.message);
       if (typeof got !== "string") assert.equal(await got.text(), "没登录", `${what}：别的浏览器拿地址栏里的地址读到了登录会话`);
@@ -94,7 +112,7 @@ await onStage(app, async ({ hub, localhost, lan, person, local }) => {
 
     const ways: Way[] = [
       { path: "/plain" }, { path: "/invalid" }, { path: "/broken" }, { path: "/upload", enctype: "multipart/form-data" }, { path: "/tab", blank: true },
-      { path: "/relative", relative: true }, { path: "/scripted", script: true }, { path: "/query?a=1&b=2" }, { path: "/json" },
+      { path: "/relative", relative: true }, { path: "/scripted", script: true }, { path: "/stopped", relative: true, stop: true }, { path: "/shadow", relative: true, shadow: true }, { path: "/query?a=1&b=2" }, { path: "/json" },
       { path: "/slow", text: "说完了" }, { path: "/dies", text: "预览服务无法连接" }, { path: "/moved", text: "GET /landed" },
     ];
     for (const way of ways) {
@@ -127,6 +145,33 @@ await onStage(app, async ({ hub, localhost, lan, person, local }) => {
       assert.equal(posts.get(way.path.split("?")[0]!)!.times, 1, `${what}：刷新又提交了一次`);
       if (popup) await shown.close();
     }
+    await home.goto(address);
+    await home.evaluate(() => {
+      const form = document.createElement("form");
+      form.innerHTML = `<input name="q" value="1"><button formaction="/searched">搜</button>`;
+      document.body.append(form);
+      setTimeout(() => form.querySelector("button")!.click());
+    });
+    await shows(home, "GET /searched?q=1");
+    assert.equal(tokenOf(home.url()), nav);
+
+    for (const { id } of down) for (const kind of ["to", "post"] as const) {
+      const what = `${from.name} ${kind === "to" ? "点到" : "提交到"}用不了的服务（${id}）`;
+      await home.goto(address);
+      await shows(home, "GET /");
+      const way = home.locator(`#${kind}-${id}`);
+      const target = await way.evaluate((el) => (el as HTMLAnchorElement).href || (el as unknown as HTMLFormElement).action);
+      assert.ok(target.includes(`/${content}/${id}/`), `${what}：地址没改写到这份预览里，白测`);
+      await (kind === "to" ? way : way.locator("button")).click();
+      await shows(home, id === "stuck" ? "预览服务无法连接" : "预览不存在");
+      assert.equal(tokenOf(home.url()), nav, `${what}：钥匙进了地址栏`);
+      await keepsOut(home.url(), what);
+    }
+    // 连服务都没写的地址，照样写着钥匙。
+    await home.evaluate((to) => { location.href = to; }, new URL(address).origin + new URL(address).pathname.split("/").slice(0, 3).join("/") + `/${content}/`);
+    await shows(home, "预览不存在");
+    assert.ok(!home.url().includes(content), `${from.name}：没写服务的地址，钥匙留在了地址栏`);
+    console.log(`  ✓ ${from.name}：一份预览里有服务用不了，点过去、提交过去，地址栏里都不是钥匙`);
     console.log(`  ✓ ${from.name}：顶层页面 ${ways.length} 种提交，地址栏里都不是钥匙，只提交一次，刷新还登录着`);
   }
 
@@ -188,5 +233,5 @@ await onStage(app, async ({ hub, localhost, lan, person, local }) => {
   assert.equal(staying.url(), address, "只是掉线时刷新，地址要留着，连回来再刷新就好");
   console.log("  ✓ 掉线时提交、点链接，地址栏里不留凭证；刷新的地址留着");
   console.log("✓ hub-preview-posted");
-});
+}, down);
 process.exit(0);

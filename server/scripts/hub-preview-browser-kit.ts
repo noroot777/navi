@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { chromium, type BrowserContext } from "playwright-core";
 import { chromeLaunchOptions } from "../../web/scripts/chrome-path.mjs";
 import { bindLocal, startLocalNavi, writeWebRoot } from "./hub-local-kit.js";
-import { placePreview, releaseHolders, type App } from "./hub-preview-kit.js";
+import { placePreview, releaseHolders, type App, type Sibling } from "./hub-preview-kit.js";
 import { bearer, cleanup, http, scratch, startHub } from "./hub-test-kit.js";
 
 /** 工作台里那个 iframe 的 sandbox，从源码里读，改了这里跟着变。 */
@@ -60,8 +60,8 @@ export type Stage = {
   person(signedIn: boolean): Promise<BrowserContext>;
 };
 
-/** `app`：被预览的应用，还没监听。跑完 `run` 全部收掉。 */
-export async function onStage(app: Server, run: (stage: Stage) => Promise<void>): Promise<void> {
+/** `app`：被预览的应用，还没监听；`siblings`：同一份预览里的别的服务。跑完 `run` 全部收掉。 */
+export async function onStage(app: Server, run: (stage: Stage) => Promise<void>, siblings: Sibling[] = []): Promise<void> {
   const closers: Array<() => unknown> = [cleanup];
   const serverCloser = (server: Pick<Server, "closeAllConnections" | "close">) => () => { server.closeAllConnections(); server.close(); };
   try {
@@ -82,7 +82,7 @@ export async function onStage(app: Server, run: (stage: Stage) => Promise<void>)
     closers.push(() => browserServer.kill());
     const browser = await chromium.connect(browserServer.wsEndpoint());
 
-    const taskId = await placePreview("browser-local", local, { port: appPort } as App);
+    const taskId = await placePreview("browser-local", local, { port: appPort } as App, siblings);
     const code = (await http(hub.port, "POST", "/api/hub/bind-code", { headers: bearer(hub.adminKey) })).json().code;
     const machine = ((await bindLocal(local, hub.url, code)).fingerprint as string).slice(0, 8);
     await local.waitHub((h) => h?.state === "connected", "隧道连上", 30_000);

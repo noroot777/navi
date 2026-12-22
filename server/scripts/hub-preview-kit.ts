@@ -60,8 +60,11 @@ export async function startApp(marker: string): Promise<App> {
 const holders = new Set<ChildProcess>();
 export const releaseHolders = (): void => { for (const child of holders) child.kill("SIGKILL"); };
 
+/** 同一份预览里的另一个服务。`gone` = 记录里写着在跑，进程其实已经没了。 */
+export type Sibling = { id: string; port: number; status: "ready" | "failed"; gone?: boolean };
+
 /** 在这台本机上建一个任务，摆一份「预览开着」的记录指向 app。回任务号。`pid` 是一个只负责活着的进程：本机停预览时会杀它。 */
-export async function placePreview(label: string, local: LocalNavi, app: App): Promise<string> {
+export async function placePreview(label: string, local: LocalNavi, app: App, siblings: Sibling[] = []): Promise<string> {
   const repo = join(scratch, `${label}-repo`);
   mkdirSync(repo, { recursive: true });
   const project = await local.call("POST", "/api/projects", { name: `${label} 的项目`, repoPath: repo });
@@ -77,7 +80,10 @@ export async function placePreview(label: string, local: LocalNavi, app: App): P
   writeFileSync(join(dir, "preview.json"), JSON.stringify({
     taskId, cmd: "替身", pid: holder.pid, port: app.port, url, proxyToken: "fixture", gen: randomBytes(4).toString("hex"), state: "ready",
     startedAt: new Date().toISOString(), log: "", life: "task",
-    services: [{ id: "web", name: "web", cmd: "替身", pid: holder.pid, port: app.port, url, status: "ready" }],
+    services: [
+      { id: "web", name: "web", cmd: "替身", pid: holder.pid, port: app.port, url, status: "ready" },
+      ...siblings.map(({ id, port, status, gone }) => ({ id, name: id, cmd: "替身", pid: gone || status === "failed" ? 2 ** 30 : holder.pid, port, url: `http://127.0.0.1:${port}/`, status })),
+    ],
   }));
   return taskId;
 }
