@@ -205,7 +205,8 @@ async function readerCases(): Promise<void> {
     const reader = coalescedReader(gate.read, (value) => applied.push(value), { timeoutMs: 40 });
     reader.reload();
     reader.reload();
-    await sleep(80);
+    // 第二次读一发出就放行：它自己也只有 40ms，按固定时长等会撞上它的超时。
+    for (let waited = 0; gate.started() < 2 && waited < 2_000; waited += 5) await sleep(5);
     assert.equal(gate.started(), 2, "超时后排着的那次照常起");
     gate.release(0, "late");
     gate.release(1, "fresh");
