@@ -8,8 +8,15 @@
 import { create } from "zustand";
 import type { ProjectView, TaskListItem, Group } from "@navi/shared";
 import type { HubOfflineBody } from "@navi/shared/hub";
+import type { MachineState } from "./machineSession";
 
-interface State {
+/** 换连接时清掉的那些；经 Hub 换到另一台电脑时，机器这几样由 machineSession 带着新值进来。 */
+const CLEARED = {
+  online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [],
+  machine: null, machines: null, choosing: undefined, singleOnly: false,
+};
+
+interface State extends MachineState {
   online: boolean;
   /** 经 Hub 时 Hub 最近一次回的「你的 Navi 不在线」；连回来（下一轮拉取成功）就清掉。 */
   hubOffline: HubOfflineBody | null;
@@ -17,10 +24,13 @@ interface State {
   projectId: string | null;
   tasks: TaskListItem[];
   groups: Group[];
+  /** 换过几次连接（换地址、换 key、换电脑都算）。页面拿它认出「我是上一台的」。 */
+  generation: number;
 
   setOnline: (b: boolean) => void;
   /** 换了连接：上一台的项目、任务、分组和连接状态一并清掉，不留着冒充新连接的数据。 */
-  resetConnection: () => void;
+  resetConnection: (next?: Partial<MachineState>) => void;
+  setMachineState: (next: Partial<MachineState>) => void;
   setHubOffline: (body: HubOfflineBody | null) => void;
   setProjects: (p: ProjectView[]) => void;
   upsertProject: (p: ProjectView) => void;
@@ -34,15 +44,12 @@ interface State {
 }
 
 export const useStore = create<State>((set) => ({
-  online: false,
-  hubOffline: null,
-  projects: [],
-  projectId: null,
-  tasks: [],
-  groups: [],
+  ...CLEARED,
+  generation: 0,
 
   setOnline: (online) => set({ online }),
-  resetConnection: () => set({ online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [] }),
+  resetConnection: (next) => set((s) => ({ ...CLEARED, ...next, generation: s.generation + 1 })),
+  setMachineState: (next) => set(next),
   setHubOffline: (hubOffline) => set({ hubOffline }),
   setProjects: (projects) => set({ projects }),
   upsertProject: (p) =>

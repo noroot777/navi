@@ -25,13 +25,15 @@ import type {
   TaskReviewInfo,
   ReviewDispatchInput,
 } from "@navi/shared";
+import { withHubMachine, type HubMachineView } from "@navi/shared/hub";
 import type { AuthState, PairClaim, PairTicket } from "@navi/shared/multiuser";
 import type { CliModelCatalog } from "@navi/shared/cli-presets";
 import type { ProjectBranches } from "@navi/shared/task-branch";
 import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
-import { createCall, failure } from "./request";
+import { currentMachine } from "./currentMachine";
+import { createCall, failure, type CallDeps } from "./request";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -138,14 +140,23 @@ const authHeader = (): Record<string, string> => {
 };
 
 // 走当前连接的请求只有这一个出口，读完整个正文、核对过连接还是这一代才交付（request.ts）。
-const call = createCall({
+const deps: CallDeps = {
   fetch: (url, init) => fetch(url, init),
   base,
   authHeader,
+  machineId: currentMachine.requestId,
+  machineName: currentMachine.spokenName,
   onHubOffline: (offline) => useStore.getState().setHubOffline(offline),
-});
+  onMachineProblem: currentMachine.problem,
+};
+const call = createCall(deps);
+// 问 Hub 自己的（名下有哪几台）：不落到哪一台上，还没选好也能问。
+const askHub = createCall({ ...deps, machineId: () => null });
 
 export const api = {
+  /** 经 Hub 时这个账号名下的电脑，先绑的在前。 */
+  hubMachines: (): Promise<HubMachineView[]> => askHub("/hub/machines"),
+
   settings: (): Promise<AppSettings> => call("/settings"),
   patchSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
     call("/settings", { method: "PATCH", body: JSON.stringify(patch) }),
@@ -218,8 +229,11 @@ export const api = {
   dispatchTaskReview: (id: string, input: ReviewDispatchInput): Promise<{ round: number }> =>
     call(`/tasks/${id}/review/dispatch`, { method: "POST", body: JSON.stringify(input) }),
   taskReviewFileUrl: (id: string, round: number, name: string): string =>
-    `${base()}/api/tasks/${encodeURIComponent(id)}/review/file?round=${encodeURIComponent(String(round))}&name=${encodeURIComponent(name)}`,
-  // 截图走 <Image>，绕过了上面的 call()，所以鉴权头得在这儿补一次 —— 别让调用点各自
+    withHubMachine(
+      `${base()}/api/tasks/${encodeURIComponent(id)}/review/file?round=${encodeURIComponent(String(round))}&name=${encodeURIComponent(name)}`,
+      useStore.getState().machine?.id ?? null,
+    ),
+  // 截图走 <Image>，绕过了上面的 call()，所以鉴权头和电脑编号得在这儿补一次 —— 别让调用点各自
   // 再拼一份 Bearer，那是 api key 逻辑的第二个副本。
   taskReviewFileSource: (id: string, round: number, name: string): { uri: string; headers?: Record<string, string> } => ({
     uri: api.taskReviewFileUrl(id, round, name),

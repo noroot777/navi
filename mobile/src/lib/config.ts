@@ -6,6 +6,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { readStoredKey, STORED_KEYS } from "./storedKeys";
 import { isConnectionKind, type ConnectionKind } from "./connection";
 import { nextEpoch } from "./freshness";
+import { parseMachineRecord, type MachineRef } from "./machines";
 
 const KEY = STORED_KEYS.baseURL.current;
 const TOKEN_KEY = STORED_KEYS.apiKey.current;
@@ -17,6 +18,8 @@ let cachedKey: string | null = null;
 // 直连本机还是经 Hub。请求本身不看它（两种发出去一样）：经 Hub 的差别都由 Hub 的应答自己带出来（connection.ts），
 // 这里只记住上次选的是哪种，给设置页用。
 let cachedConnection: ConnectionKind = "direct";
+// 上次经哪个 Hub 看的是哪一台电脑。直连时也留着：换回那个 Hub 时接着用它。
+let cachedMachine: (MachineRef & { hub: string }) | null = null;
 
 const normalize = (url: string) => url.trim().replace(/\/+$/, "");
 
@@ -37,6 +40,25 @@ export async function loadConnection(): Promise<ConnectionKind> {
   const stored = await readStoredKey(AsyncStorage, STORED_KEYS.connection);
   cachedConnection = isConnectionKind(stored) ? stored : "direct";
   return cachedConnection;
+}
+
+export async function loadHubMachine(): Promise<void> {
+  cachedMachine = parseMachineRecord(await readStoredKey(AsyncStorage, STORED_KEYS.hubMachine));
+}
+
+/** 上次在当前这个 Hub 上看的那台；直连、换了别的 Hub、从没选过都是 null。 */
+export function rememberedMachine(): MachineRef | null {
+  if (cachedConnection !== "hub" || !cachedMachine || cachedMachine.hub !== cached) return null;
+  return { id: cachedMachine.id, name: cachedMachine.name };
+}
+
+/** 记住看的是哪一台。内存里当场生效；没写进存储不拦着用，下次打开再选一次而已。 */
+export function rememberMachine(machine: MachineRef): void {
+  if (!cached) return;
+  cachedMachine = { hub: cached, id: machine.id, name: machine.name };
+  AsyncStorage.setItem(STORED_KEYS.hubMachine.current, JSON.stringify(cachedMachine)).catch((error) => {
+    console.warn("[navi] 没记住这次选的电脑", error);
+  });
 }
 
 export async function loadBaseURL(): Promise<string | null> {
