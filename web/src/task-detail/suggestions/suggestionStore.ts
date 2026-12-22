@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { DispatchSuggestionBase } from "@navi/shared/dispatch-suggestion";
 import type { CreateReviewChoice } from "@navi/shared/review-on-create";
+import { registerLeaveCheck } from "../../lib/leaveGuard.ts";
 
 export type SuggestionEdit = {
   title?: string; body?: string; target?: DispatchRunTarget; review?: CreateReviewChoice; base?: DispatchSuggestionBase;
@@ -49,6 +50,8 @@ export function editSuggestion(id: string, patch: SuggestionEdit): void {
   edits.set(id, { ...edits.get(id), ...patch });
   changed();
 }
+
+registerLeaveCheck(() => ([...edits.values()].some((edit) => edit.title !== undefined || edit.body !== undefined) ? "改过、还没派出去的任务" : null));
 
 export const viewOf = (id: string): SuggestionView | null => views.get(id) ?? null;
 export function publishViews(next: SuggestionView[]): void {

@@ -8,6 +8,7 @@ import { neverExitsVerdict } from "@navi/shared/command-never-exits";
 import { END_CONDITION_HINT, parseEndCondition } from "@navi/shared/monitor-end-condition";
 import type { StartMonitorInput } from "./useTaskMonitors.ts";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { InspButton } from "../inspector/parts.tsx";
 
 // **从共享常量推导，不要在这里另列一张表**：写死的那版在时长上限改掉之后整张失真
@@ -75,6 +76,7 @@ export function MonitorComposer({
   const [wake, setWake] = useState<MonitorWakeTarget | null>(null);
   const [ending, setEnding] = useState<"stopWhen" | "untilExpiry" | null>(null);
   const [stopWhen, setStopWhen] = useState("");
+  useLeaveHold(!!(command.trim() || description.trim() || stopWhen.trim()), "没建好的哨兵");
   // 这条命令自己会不会结束 —— 跟服务端那道闸**同一份判据**，所以这里亮出来的选择跟它要的
   // 东西一定对得上（各写一份的话，判据一改就只有一边跟着变，另一边照旧放人去撞 409）。
   const forever = neverExitsVerdict(command);

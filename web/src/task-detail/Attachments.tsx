@@ -12,6 +12,7 @@ import { ImagePreviewGroup, PreviewableImage } from "../components/ImagePreview.
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { api } from "../lib/api.ts";
 import { createClientId } from "../lib/clientId.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { attachmentView } from "./utils.ts";
 
 // 刚上传的附件四样俱全；撤回待发送消息时只有一个路径可以还原（见 withdrawDraft.ts），
@@ -100,6 +101,7 @@ export function useAttachments({
   const attachments = value ?? storedAttachments;
   const pendingFiles = pending ?? storedPending;
   const uploading = pendingFiles.length > 0;
+  useLeaveHold(uploading, "正在上传的附件");
 
   const setAttachments = useCallback((update: SetStateAction<UploadAttachment[]>) => {
     if (controlled) onChange?.(update);

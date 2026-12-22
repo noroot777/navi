@@ -5,6 +5,7 @@ import { CaretRight } from "@phosphor-icons/react";
 import { InspButton, InspRow } from "../../inspector/parts.tsx";
 import { isSendKeyEvent } from "../../lib/sendKey.ts";
 import { useSendKeyLabels } from "../../lib/useComposerSendKey.ts";
+import { useLeaveHold } from "../../lib/leaveGuard.ts";
 import { InspectorPromptContent } from "../InspectorPromptContent.tsx";
 import { formatInstant } from "../utils.ts";
 import { AutoTextarea } from "../../components/AutoTextarea.tsx";
@@ -54,6 +55,7 @@ export function InfoResumePrompt({ value, editable, onSave }: {
   const [saving, setSaving] = useState(false);
   const sendKeys = useSendKeyLabels();
   const text = value.trim();
+  useLeaveHold(editing && draft.trim() !== text, "没保存的续跑指令");
 
   useEffect(() => {
     if (!editing) setDraft(value);

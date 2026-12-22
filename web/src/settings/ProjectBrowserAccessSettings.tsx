@@ -5,6 +5,7 @@ import { Button } from "../components/ui.tsx";
 import { api } from "../lib/api.ts";
 import "./project-browser-access.css";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 
 // 项目「浏览器登录态」授权节。
 //
@@ -31,6 +32,7 @@ export function ProjectBrowserAccessSettings({ project, onUpdated, notify, canMa
   // (粘了整条 URL、写了 localhost)必须当场看得见,不能等保存完才发现少了一条。
   const parsed = normalizeBrowserCdpDomains(text);
   const dirty = parsed.join("\n") !== saved.join("\n");
+  useLeaveHold(dirty, "没保存的设置");
   // 「认不出形状」和「重复/超上限」要分开数:同一个域名写两遍也会让 parsed 变短,
   // 一股脑算成「认不出」等于告诉用户他打错了字,而他并没有。
   const tokens = text.split(/[\s,，、]+/).filter(Boolean);

@@ -3,6 +3,7 @@ import type { TaskListItem } from "@navi/shared";
 import { ARCHIVED_DECISION_HINT, taskInteractionAvailability } from "@navi/shared/task-interaction";
 import { api } from "../lib/api.ts";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { useExecutorGate } from "../task-detail/ExecutorGate.tsx";
 import { AcceptLayer } from "./AcceptLayer.tsx";
 
@@ -31,6 +32,7 @@ export function AcceptReject({ task, anchorRef, onClose, onSent, notify }: {
   notify: (message: string) => void;
 }) {
   const [text, setText] = useState("");
+  useLeaveHold(!!text.trim(), "没发出去的打回意见");
   const [busy, setBusy] = useState(false);
   const confirmExecutorSwap = useExecutorGate();
   const duet = task.mode === "duet";

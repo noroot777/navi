@@ -11,6 +11,7 @@ import { personalCliApi } from "../lib/authApi.ts";
 import { Button } from "../components/ui.tsx";
 import "./personal-cli-settings.css";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 
 export function PersonalCliSettings({ notify }: { notify: (message: string) => void }) {
   const [envs, setEnvs] = useState<PersonalCliEnv[]>([]);
@@ -144,6 +145,7 @@ function CliEnvBlock({
   const [editing, setEditing] = useState<{ name: string; body: string } | null>(null);
   const [memory, setMemory] = useState<string | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
+  useLeaveHold(editing !== null || memory !== null, "没保存的设置");
 
   if (!env.supported) {
     return (

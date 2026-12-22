@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -15,10 +16,14 @@ import type { ReuseMark } from "../task-detail/withdrawDraft.ts";
 import type { ReplyCall } from "../task-detail/replyCall.ts";
 import type { Task } from "@navi/shared";
 import type { ComposerExecutorConfig } from "../composer/executorOverrides.ts";
+import { useAuth } from "../auth/authContext.ts";
+import { forgetKeptDrafts, keepDrafts, keptDrafts } from "./draftKeep.ts";
+import { registerLeaveCheck } from "./leaveGuard.ts";
 
 // 「还没发出去的那份东西」统一放这里：对话框的回复草稿、主工作区新建任务框里的草稿，
 // 都是同一件事 —— 组件卸载（切任务、去设置、开工作回顾）不该把用户敲的字和粘的图弄丢。
-// 存活范围是**这一次会话**（provider 挂在 App 上），刷新页面即清空，跟对话框一致。
+// 存活范围是**这一次会话**（provider 挂在 App 上），刷新页面即清空，跟对话框一致。经 Hub 打开时例外：换一台
+// 电脑看要整页载入，草稿存到这个标签页回到这一台为止（draftKeep.ts）。
 // Draft 对象是**不可变**的:updateDraft 对任何实际变化都返回新对象、没变化保留原
 // 对象引用(见下方判等)。对象引用因此可以当「这份草稿的版本标识」用——异步收尾
 // 拿提交时刻的引用对比此刻的,引用相同 ⇔ 期间任何字段(正文、附件、在途上传、
@@ -91,7 +96,8 @@ export const replyDraftKey = (taskId: string) => `reply:${taskId}`;
 export const composerDraftKey = (projectId: string) => `composer:${projectId}`;
 
 export function DraftProvider({ children }: { children: ReactNode }) {
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const owner = useAuth().state.user?.id ?? "";
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => keptDrafts(owner, nextTextVersion));
   // 异步提交的收尾(发送/创建完成)读「此刻」的草稿,不能用发起那一刻的闭包值:
   // 组件可能早已卸载、草稿可能已被后来打开的面板改写。ref 是权威的那一份:每次改动当场算好
   // 写进 ref 再交给 React 渲染,所以 readDraft 和「判定 + 改写」读到的永远是最新的,不会落在
@@ -148,6 +154,29 @@ export function DraftProvider({ children }: { children: ReactNode }) {
   const afterSend = useCallback(async (key: string) => {
     for (let runs = sends.current.get(key); runs?.size; runs = sends.current.get(key)) await Promise.allSettled([...runs]);
   }, []);
+  // 离开这一页时把草稿存下来（只在经 Hub 看某一台时真的存，draftKeep.ts）。读回来的那份已经在内存里了，存着的
+  // 当场删掉；页面从浏览器的前进后退缓存里原样回来时也一样，草稿还在内存里。
+  useEffect(() => {
+    forgetKeptDrafts();
+    const keep = () => { keepDrafts(owner, draftsRef.current); };
+    const back = (event: PageTransitionEvent) => { if (event.persisted) forgetKeptDrafts(); };
+    window.addEventListener("pagehide", keep);
+    window.addEventListener("pageshow", back);
+    const checks = [
+      () => (Object.values(draftsRef.current).some((draft) => draft.pendingUploads.length) ? "正在上传的附件" : null),
+      () => (sends.current.size ? "正在发出的消息" : null),
+      () => {
+        const lost = keepDrafts(owner, draftsRef.current);
+        forgetKeptDrafts();
+        return lost === "screenshots" ? "圈画的截图" : lost ? "没发出去的草稿" : null;
+      },
+    ].map(registerLeaveCheck);
+    return () => {
+      window.removeEventListener("pagehide", keep);
+      window.removeEventListener("pageshow", back);
+      for (const drop of checks) drop();
+    };
+  }, [owner]);
   const value = useMemo(() => ({ drafts, updateDraft, readDraft, trackSend, afterSend }), [drafts, updateDraft, readDraft, trackSend, afterSend]);
   return <DraftContext.Provider value={value}>{children}</DraftContext.Provider>;
 }

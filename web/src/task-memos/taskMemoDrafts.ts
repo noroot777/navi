@@ -1,5 +1,6 @@
 // 还没保存的那几个字，**以及正在飞的那几发写**。跟 `lib/DraftStore.tsx` 同一条原则：
-// 组件卸载不该把用户敲的字弄丢，存活范围是这一次会话（刷新即清空）。
+// 组件卸载不该把用户敲的字弄丢，存活范围是这一次会话（刷新即清空；经 Hub 换一台电脑看之前由
+// 文件末尾登记的那道检查拦一下问一句）。
 //
 // 备忘这一格尤其吃这条，有两条路都会把面板卸载掉，而且都不是用户按的：
 //  · 激活哪一格由 `stateKey` 推（它含任务 status 和 reviewFocused）—— 任务一跑完、一进
@@ -29,6 +30,7 @@
 import { useCallback, useMemo, useSyncExternalStore, type SetStateAction } from "react";
 import type { UploadingFile } from "../task-detail/Attachments.tsx";
 import { createClientId } from "../lib/clientId.ts";
+import { registerLeaveCheck } from "../lib/leaveGuard.ts";
 
 /**
  * 一个写入位置：`null` = 新建那条，字符串 = 那条备忘。
@@ -251,3 +253,13 @@ export function useTaskMemoDrafts(taskId: string): TaskMemoDrafts {
     failuresOn: (slot: MemoSlot) => entry.failures[keyOf(slot)] ?? NO_FAILURES,
   }), [entry]);
 }
+
+const samePaths = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((path, index) => path === b[index]);
+/** 这一格有没有没存的东西：新建那条写了字或贴了图，已有的那条跟打开时不一样。 */
+const unsaved = (slot: DraftSlot | null, composing: boolean): boolean => !!slot && (composing
+  ? !!slot.text.trim() || slot.attachments.length > 0
+  : slot.text !== slot.base.text || !samePaths(slot.attachments, slot.base.attachments));
+
+registerLeaveCheck(() => ([...entries.values()].some((entry) => unsaved(entry.composing, true)
+  || Object.values(entry.edits).some((slot) => unsaved(slot, false))
+  || entry.pending.size > 0 || Object.keys(entry.uploads).length > 0 || Object.keys(entry.failures).length > 0) ? "没存的备忘" : null));

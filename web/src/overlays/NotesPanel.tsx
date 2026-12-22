@@ -19,6 +19,7 @@ import { attachmentView } from "../task-detail/utils.ts";
 import { filterNotes, NOTE_CONVERSION_FILTERS, type NoteConversionFilter } from "./notesFilter.ts";
 import { uniquePaths, useNoteDrafts } from "./useNoteDrafts.ts";
 import { localeDateTime } from "../lib/localeFormat.ts";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 import { noteTitle as titleOf } from "../lib/noteMention.ts";
 
 const noteTime = (value: number) => localeDateTime(value, "zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -192,6 +193,7 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
     notify,
     onLoaded: (blank) => { setEditing(blank); setPicked(new Set()); uploads.clear(); },
   });
+  useLeaveHold(dirty, "没存上的随手记");
 
   useEffect(() => {
     if (!uploads.attachments.length) return;

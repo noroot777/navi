@@ -8,6 +8,7 @@ import type { DuetGate } from "./duetState.ts";
 import { DuetHandoffBar } from "./DuetHandoff.tsx";
 import { gateAllowsRevision } from "./handoffPolicy.ts";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 
 export function DuetGateControls({
   task,
@@ -34,6 +35,7 @@ export function DuetGateControls({
   const [text, setText] = useState("");
   const [target, setTarget] = useState<"A" | "B" | "both">("both");
   const uploads = useAttachments();
+  useLeaveHold(!!text.trim() || uploads.attachments.length > 0, "没发出去的话");
   const readOnly = taskInteractionAvailability(task) === "archived";
   // 只贴一张图不打字也算数(截图往往就是全部要说的话):文本或附件有一样就能提交。
   const canSubmit = !!text.trim() || uploads.attachments.length > 0;
