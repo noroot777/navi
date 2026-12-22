@@ -25,6 +25,7 @@ import type {
   TaskReviewInfo,
   TaskReviewRound,
 } from "@navi/shared";
+import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { refreshAll } from "@/lib/data";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
@@ -184,7 +185,7 @@ export function TaskReviewPanel({
       await Promise.all([load(true), refreshAll().catch(() => {})]);
       Alert.alert("验证已开始", `第 ${round} 轮就在这个任务的工作目录里跑。`);
     } catch (reason) {
-      Alert.alert("派发失败", reason instanceof Error ? reason.message : String(reason));
+      alertFailure("派发失败", reason);
       await load(true);
     } finally {
       setDispatching(false);

@@ -1,79 +1,56 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { hubMachineId, type HubBindCode, type HubBindingView } from "@navi/shared/hub";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import type { HubBindCode, HubBindCodeState, HubMachineView } from "@navi/shared/hub";
 import { useAuth } from "../auth/authContext.ts";
 import { CopyButton } from "../components/CopyButton.tsx";
 import { Button } from "../components/ui.tsx";
-import { coalescedReader, type CoalescedReader } from "../lib/coalescedReader.ts";
-import { hubMachine, openMachine } from "../lib/hubMachine.ts";
+import { coalescedReader } from "../lib/coalescedReader.ts";
+import { hubMachine } from "../lib/hubMachine.ts";
 import type { Notify } from "../lib/notify.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
-import { HubBoundMachines, selectedBinding } from "./HubBoundMachines.tsx";
+import { HubBoundMachines } from "./HubBoundMachines.tsx";
 import { hubAccountApi } from "./hubApi.ts";
-import { hubPresence, refreshHubPresence, subscribeHubPresence } from "./hubPresence.ts";
+import { forgetHubMachine, hubMachines, reloadHubMachines, subscribeHubMachines } from "./hubMachines.ts";
+import { refreshHubPresence } from "./hubPresence.ts";
 import { shortWhen } from "./hubVersion.ts";
+import { leaveTo, machineHome } from "./machineLeave.ts";
+import { machineLabel } from "./machineNames.ts";
 import "./hub.css";
 
 const POLL_MS = 3_000;
 /** 不在等绑定时，隔这么久刷新一次「在线 / 上次在线」。 */
 const REFRESH_MS = 15_000;
-/** 一次读最多等这么久：比刷新间隔长，慢到错过一次刷新的答复照样采用（coalescedReader）。 */
+/** 比上面两个间隔都长：慢到错过一次的答复照样采用（coalescedReader）。 */
 const READ_TIMEOUT_MS = 45_000;
 
-/** 哪一次绑定：同一台重新绑一次，时间不同就是另一次。 */
-const bindingKey = (row: HubBindingView) => `${row.fingerprint}@${row.boundAt}`;
+/** Hub 自己的那几页（`/hub`、还没绑本机时的 `/`）不是哪一台的工作台。 */
+const watchingMachine = () => (/^\/hub\/?$/.test(window.location.pathname) ? null : hubMachine);
 
 /**
- * Hub 上「我的账号 → 绑定本机」（docs/hub.md 6.1、6.7）：拿一次性绑定码、看绑的电脑、解绑。名下有几台时，这张卡
- * 说的、解绑的是这个页面看的那一台；页面不属于哪一台时列出来挑，挑了才能解绑（HubBoundMachines）。
+ * Hub 上「我的账号 → 绑定本机」（docs/hub.md 6.1、6.7）：名下的电脑一台一行，能打开、能解绑；拿一次性绑定码再绑一台。
  *
- * 拿了码之后每 3 秒看一眼绑定列表：自己电脑上那边一绑成（多出一次拿码前没有的绑定），整页打开新绑的那台。不能只
- * 重问身份就地换成工作台：手上这份页面代码是 Hub 自带的（或者别的电脑的），Hub 给那台电脑发的是它自己那一份
- * （docs/hub.md 5.2）。解绑同理，回到 `/`，由 Hub 开剩下的那台或者它自带的那几页。
+ * 拿了码之后每 3 秒问一次 Hub「这个码绑成了没有」，绑成了就收码；名单里多出来的一台可能是别处刚绑的，不拿它当这个码
+ * 的结果。绑的是头一台时整页打开它，绑码那会儿等的就是这个；名下本来就有别的，只多出一行，手上正看着的不动。整页打开
+ * 而不是重问身份就地换成工作台：手上这份页面代码是 Hub 自带的，Hub 给那台电脑发的是它自己那一份（docs/hub.md 5.2）。
  *
- * 「在线」读 hubPresence 那一份（会随离线、重连更新），不读登录时那份身份状态；卡片挂着时每 15 秒连同绑定记录一起刷新。
- * 绑定记录的每一次读（首屏、重试、定时、等绑定时）都走同一个 coalescedReader：慢的那次照样采用、不会乱序盖掉新的；
- * 解绑做成之后作废在路上的读。
+ * 解绑一律留在这一页，正看着的那台也一样：没存的东西还在眼前，去处由页顶那一句给（HubNotice）。
+ *
+ * 列表和在线状态读 hubMachines 那一份，跟左下角的切换、页顶那一句是同一份；卡片挂着时每 15 秒叫它刷新一次。
  */
 export function HubBindCard({ notify }: { notify: Notify }) {
   const { state } = useAuth();
-  const me = state.user;
-  const presence = useSyncExternalStore(subscribeHubPresence, hubPresence);
-  const [bindings, setBindings] = useState<HubBindingView[] | undefined>(undefined);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [code, setCode] = useState<{ code: HubBindCode; before: string[] } | null>(null);
+  const { machines, error } = useSyncExternalStore(subscribeHubMachines, hubMachines);
+  const [code, setCode] = useState<{ code: HubBindCode; first: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<HubMachineView | null>(null);
+  const [opening, setOpening] = useState<{ id: string; label: string } | null>(null);
 
-  const reader = useRef<CoalescedReader | null>(null);
-
-  // 读失败留一句原因和「重试」在卡上，不只弹一下：还没读到过时整张卡就只剩这一行。
-  useEffect(() => {
-    if (!me) return undefined;
-    const own = coalescedReader(() => hubAccountApi.bindings().then((rows) => rows.filter((row) => row.userId === me.id), (error: unknown) => {
-      setLoadError(error instanceof Error ? error.message : "读不出绑定");
-      throw error;
-    }), (mine) => {
-      setBindings(mine);
-      setLoadError(null);
-    }, { timeoutMs: READ_TIMEOUT_MS });
-    reader.current = own;
-    own.reload();
-    return () => {
-      own.close();
-      reader.current = null;
-    };
-  }, [me]);
-
-  const reload = useCallback(() => reader.current?.reload(), []);
-
-  // 不在等绑定时 15 秒一次（连同在线状态），在等时 3 秒一次。
   useEffect(() => {
     const timer = window.setInterval(() => {
-      reload();
-      if (!code) refreshHubPresence();
-    }, code ? POLL_MS : REFRESH_MS);
+      reloadHubMachines();
+      refreshHubPresence();
+    }, REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [code, reload]);
+  }, []);
 
   // 码过期就收。
   useEffect(() => {
@@ -82,36 +59,65 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     return () => window.clearTimeout(expire);
   }, [code]);
 
-  // 等着那边绑：读到拿码前没有的那次绑定就收码、整页打开那台。
+  // 等着那边绑。绑成了连名单一起读：是不是头一台按此刻的名单算，手上那份可能是旧的。
   useEffect(() => {
-    const added = code && bindings?.find((row) => !code.before.includes(bindingKey(row)));
-    if (!added) return;
-    setCode(null);
-    notify(`已绑定 ${added.machineName || added.shortFingerprint}，正在打开它`);
-    window.setTimeout(() => openMachine(hubMachineId(added.fingerprint)), 800);
-  }, [bindings, code, notify]);
+    const codeId = code?.code.id;
+    if (!codeId) return undefined;
+    const settle = (result: HubBindCodeState, rows: HubMachineView[]) => {
+      if (result.state === "waiting") return;
+      setCode(null);
+      reloadHubMachines();
+      if (result.state === "void") {
+        notify("这个绑定码作废了，要绑再拿一个");
+        return;
+      }
+      refreshHubPresence();
+      const label = machineLabel(result.machine, rows);
+      // 两次读之间那台又被解绑、换绑了别的：名单里剩的不是它，就不去开。
+      const open = code.first && rows.length === 1 && rows[0]!.id === result.machine.id && result.machine.id !== watchingMachine();
+      notify(`已绑定「${label}」${open ? "，正在打开它" : ""}`);
+      if (open) setOpening({ id: result.machine.id, label });
+    };
+    const reader = coalescedReader(async () => {
+      const result = await hubAccountApi.bindCodeState(codeId);
+      return { result, rows: result.state === "bound" ? await hubAccountApi.machines() : [] };
+    }, ({ result, rows }) => settle(result, rows), { timeoutMs: READ_TIMEOUT_MS });
+    const timer = window.setInterval(reader.reload, POLL_MS);
+    return () => {
+      window.clearInterval(timer);
+      reader.close();
+    };
+  }, [code, notify]);
 
-  if (!me) return null;
-  if (bindings === undefined) {
-    return loadError ? (
+  // 让那句「正在打开它」看得见再走；这一会儿里离开了这张卡就不走了。
+  useEffect(() => {
+    if (!opening) return undefined;
+    const timer = window.setTimeout(() => {
+      setOpening(null);
+      leaveTo(machineHome(opening.id), opening.label);
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [opening]);
+
+  if (!state.user) return null;
+  if (machines === null) {
+    return error ? (
       <section className="settings-section">
         <h2>绑定本机</h2>
         <div className="settings-card">
           <div className="settings-row">
-            <div><b>读不出绑定</b><small className="hub-error">{loadError}</small></div>
-            <Button variant="secondary" onClick={reload}>重试</Button>
+            <div><b>读不出绑定</b><small className="hub-error">{error}</small></div>
+            <Button variant="secondary" onClick={reloadHubMachines}>重试</Button>
           </div>
         </div>
       </section>
     ) : null;
   }
 
-  const binding = selectedBinding(bindings, hubMachine);
-
   const mint = async () => {
     setBusy(true);
     try {
-      setCode({ code: await hubAccountApi.mintBindCode(), before: bindings.map(bindingKey) });
+      setCode({ code: await hubAccountApi.mintBindCode(), first: !machines.length });
     } catch (error) {
       notify(error instanceof Error ? error.message : "没拿到绑定码");
     } finally {
@@ -119,40 +125,38 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     }
   };
 
-  const unbind = async () => {
-    if (!binding) return;
-    setConfirming(false);
+  const unbind = async (machine: HubMachineView) => {
+    const label = machineLabel(machine, machines);
+    setConfirming(null);
     setBusy(true);
     try {
-      await hubAccountApi.unbind(binding.fingerprint);
-      reader.current?.invalidate();
-      setBindings((rows) => rows?.filter((row) => row.fingerprint !== binding.fingerprint));
-      notify("已解绑，那台电脑上的 Navi 当场断开");
-      window.setTimeout(() => openMachine(null), 800);
+      await hubAccountApi.unbind(machine.fingerprint);
+      forgetHubMachine(machine.fingerprint);
+      notify(`已解绑「${label}」`);
+      // 解的是这一页自己这台：当场去问，页顶马上说它解绑了、还能去哪。
+      if (machine.id === hubMachine) refreshHubPresence();
     } catch (error) {
       notify(error instanceof Error ? error.message : "解绑失败");
-      reload();
+      reloadHubMachines();
     } finally {
       setBusy(false);
     }
   };
 
-  const online = !!binding && !!presence?.online && presence.machine?.id === hubMachineId(binding.fingerprint);
-
   return (
     <section className="settings-section">
       <h2>绑定本机</h2>
       <div className="settings-card">
-        <HubBoundMachines bindings={bindings} machine={hubMachine} online={online} busy={busy} onUnbind={() => setConfirming(true)} />
+        <HubBoundMachines machines={machines} watching={watchingMachine()} busy={busy} onUnbind={setConfirming} />
         <div className="settings-row">
           <div>
-            <b>{bindings.length ? "再绑一台电脑" : "还没绑定本机"}</b>
+            <b>{machines.length ? "再绑一台电脑" : "还没绑定本机"}</b>
             <small>
               在自己电脑上的 Navi 里打开 设置 → Hub，填这台 Hub 的地址 <code>{window.location.origin}</code> 和绑定码。
-              {bindings.length ? null : "绑好后在这里登录，用的就是那台电脑上的 Navi。"}
+              {machines.length ? null : "绑好后在这里登录，用的就是那台电脑上的 Navi。"}
             </small>
           </div>
-          {!code && <Button variant={bindings.length ? "secondary" : "primary"} disabled={busy} onClick={() => void mint()}>获取绑定码</Button>}
+          {!code && <Button variant={machines.length ? "secondary" : "primary"} disabled={busy} onClick={() => void mint()}>获取绑定码</Button>}
         </div>
         {code ? (
           <div className="settings-row hub-bind-code">
@@ -164,15 +168,15 @@ export function HubBindCard({ notify }: { notify: Notify }) {
           </div>
         ) : null}
       </div>
-      {confirming && binding && (
+      {confirming && (
         <ConfirmDialog
-          title="解绑这台电脑"
-          message={`「${binding.machineName || binding.shortFingerprint}」上的 Navi 会当场断开，之后在这里登录就用不到它了。`}
+          title={`解绑「${machineLabel(confirming, machines)}」`}
+          message="它上面的 Navi 会当场断开，之后在这里登录就用不到它了。那台电脑上的任务和代码都还在。"
           confirmLabel="解绑"
           danger
           busy={busy}
-          onConfirm={() => void unbind()}
-          onClose={() => setConfirming(false)}
+          onConfirm={() => void unbind(confirming)}
+          onClose={() => setConfirming(null)}
         />
       )}
     </section>

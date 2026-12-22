@@ -35,12 +35,26 @@ const formatCode = (code: string): string => code.match(/.{1,4}/g)!.join("-");
 export async function mintBindCode(userId: string): Promise<HubBindCode> {
   const plain = Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join("");
   const expiresAt = new Date(Date.now() + BIND_CODE_MINUTES * 60_000).toISOString();
+  const codeId = id();
   await db.transaction(async (tx) => {
     await tx.update(hubBindCodes).set({ usedAt: now() })
       .where(and(eq(hubBindCodes.userId, userId), isNull(hubBindCodes.usedAt)));
-    await tx.insert(hubBindCodes).values({ id: id(), userId, codeHash: tokenDigest(plain), createdAt: now(), expiresAt, usedAt: null });
+    await tx.insert(hubBindCodes).values({ id: codeId, userId, codeHash: tokenDigest(plain), createdAt: now(), expiresAt, usedAt: null });
   });
-  return { code: formatCode(plain), expiresAt };
+  return { id: codeId, code: formatCode(plain), expiresAt };
+}
+
+/**
+ * 这个码绑成了没有、绑成的是哪一条（shared `HubBindCodeState`）。只认换码那一刻记在码上的绑定号：名单里多出来的一台
+ * 可能是别处刚绑的，说明不了这个码用没用掉。不是这个人的码、没有这个码都是 null。
+ */
+export async function bindCodeState(codeId: string, userId: string): Promise<{ state: "waiting" | "void" } | { state: "bound"; binding: BindingRow } | null> {
+  const code = (await db.select().from(hubBindCodes).where(and(eq(hubBindCodes.id, codeId), eq(hubBindCodes.userId, userId)))).at(0);
+  if (!code) return null;
+  if (!code.usedAt) return { state: Date.parse(code.expiresAt) > Date.now() ? "waiting" : "void" };
+  const binding = code.bindingId
+    ? (await db.select().from(hubBindings).where(and(eq(hubBindings.id, code.bindingId), eq(hubBindings.userId, userId)))).at(0) : undefined;
+  return binding ? { state: "bound", binding } : { state: "void" };
 }
 
 export type BindOutcome =
@@ -74,13 +88,13 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
     if (input.bindingId && rows.some((row) => row.id === input.bindingId && !displaced.includes(row))) {
       return { ok: false, status: 409, error: "这个绑定号已经被占用了：重新绑定一次" };
     }
-    await tx.update(hubBindCodes).set({ usedAt: now() }).where(eq(hubBindCodes.id, code.id));
     for (const row of displaced) await tx.delete(hubBindings).where(eq(hubBindings.id, row.id));
     const binding: BindingRow = {
       id: input.bindingId ?? id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
       boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null, accessEpoch: "",
     };
     await tx.insert(hubBindings).values(binding);
+    await tx.update(hubBindCodes).set({ usedAt: now(), bindingId: binding.id }).where(eq(hubBindCodes.id, code.id));
     return { ok: true, binding, user: { id: user.id, name: user.name }, revoked: displaced.map((row) => row.fingerprint) };
   }).then((outcome) => {
     if (outcome.ok && outcome.revoked.length) notifyRevoked(outcome.revoked);

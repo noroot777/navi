@@ -1,35 +1,32 @@
-import { hubMachineId, withHubMachine, type HubBindingView } from "@navi/shared/hub";
+import type { HubMachineView } from "@navi/shared/hub";
 import { Button } from "../components/ui.tsx";
-import { seenLabel } from "../lib/pairing.ts";
+import { followMachineLink, machineHome } from "./machineLeave.ts";
+import { lastOnline, machineLabel, twinTag } from "./machineNames.ts";
 
-/** 页面指明的那台的绑定。没指明、或者指的那台不在名下是 null —— 不拿别的一台顶上，解绑认的就是它。 */
-export const selectedBinding = (bindings: HubBindingView[], machine: string | null): HubBindingView | null =>
-  bindings.find((row) => hubMachineId(row.fingerprint) === machine) ?? null;
-
-/** 「绑定本机」卡上绑着的电脑：说得清是哪一台就说那一台、可以解绑；说不清就列出来挑一台。 */
-export function HubBoundMachines({ bindings, machine, online, busy, onUnbind }: {
-  bindings: HubBindingView[];
-  machine: string | null;
-  /** 页面指明的那台此刻在不在线。 */
-  online: boolean;
+/** 「绑定本机」卡上绑着的电脑，一台一行：在不在线、打开它、解绑它。 */
+export function HubBoundMachines({ machines, watching, busy, onUnbind }: {
+  machines: HubMachineView[];
+  /** 这一页就是哪台的工作台（那台不用再「打开」）；Hub 自己的那几页是 null。 */
+  watching: string | null;
   busy: boolean;
-  onUnbind: () => void;
+  onUnbind: (machine: HubMachineView) => void;
 }) {
-  const selected = selectedBinding(bindings, machine);
-  return (selected ? [selected] : bindings).map((row) => {
-    const seen = row.lastSeenAt ? `上次在线 ${seenLabel(row.lastSeenAt)}` : "还没连上来过";
+  return machines.map((machine) => {
+    const label = machineLabel(machine, machines);
+    const tag = twinTag(machine, machines);
     return (
-      <div className="settings-row" key={row.fingerprint}>
+      <div className="settings-row" key={machine.fingerprint}>
         <div>
-          <b>{row.machineName || "我的电脑"}</b>
-          <small>
-            {selected && online ? "在线" : seen}
-            {row.lastVersion ? ` · ${row.lastVersion}` : ""} · 指纹 {row.shortFingerprint}
-          </small>
+          <b>{machine.name}{tag && <code className="hub-machine-tag">{tag}</code>}</b>
+          <small>{machine.online ? "在线" : lastOnline(machine)}{machine.version ? ` · ${machine.version}` : ""}</small>
         </div>
-        {selected
-          ? <Button variant="ghost" disabled={busy} onClick={onUnbind}>解绑</Button>
-          : <a className="ui-button ui-button--ghost" href={withHubMachine("/hub", hubMachineId(row.fingerprint))}>选这台</a>}
+        <div className="hub-machine-actions">
+          {machine.id !== watching ? (
+            <a className="ui-button ui-button--ghost" href={machineHome(machine.id)} aria-label={`打开「${label}」`}
+              onClick={(event) => followMachineLink(event, machine.id, label)}>打开</a>
+          ) : machines.length > 1 && <span>正在看</span>}
+          <Button variant="ghost" disabled={busy} aria-label={`解绑「${label}」`} onClick={() => onUnbind(machine)}>解绑</Button>
+        </div>
       </div>
     );
   });

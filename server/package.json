@@ -304,7 +304,7 @@
     "test:hub-accounts": "tsx scripts/test-hub-accounts.ts",
     "//test:hub-tunnel": "Hub 的隧道与转发（docs/hub.md 第 3、4、8 节）：真 Hub + 用正式拨号原语的假本机。转发、20MB 上传、SSE 与断开释放、100 并发、两个账号各到各的；凭证不转、本机回的 HTML/SVG 只能下载、本机的 CSP 只有真正的 sandbox 才放行；经 Hub 不提供的回清楚的报错；426 后退到 WebSocket；网页解绑（含 GOAWAY 后还有 SSE 在传的会话）、命令行解绑、停用、换绑当场失效；本机冻住 10 秒内标离线、离线页。",
     "test:hub-tunnel": "tsx scripts/test-hub-tunnel.ts",
-    "//test:hub-machines": "一个账号绑几台电脑（docs/hub.md 6.7）：两台同时在线各收各的；没带编号的读写都拒、编号指着别人的或已解绑的也拒、不退回别的机器；机器列表；选机器页与上次那台；两台前端的文件全都同名而内容不同，从入口到懒加载、字体各走各的那一份，老前端说清要升级；重连、离线、换绑、停用、解绑（网页和命令行）互不影响；飞书卡片链接带本机自己的编号，深链填的是别的地址时不带。",
+    "//test:hub-machines": "一个账号绑几台电脑（docs/hub.md 6.7）：两台同时在线各收各的；没带编号的读写都拒、编号指着别人的或已解绑的也拒、不退回别的机器；机器列表；重名和没报名字的带上编号分得清；选机器页与上次那台；两台前端的文件全都同名而内容不同，从入口到懒加载、字体各走各的那一份，老前端说清要升级；重连、离线、换绑、停用、解绑（网页和命令行）互不影响；飞书卡片链接带本机自己的编号，深链填的是别的地址时不带。",
     "test:hub-machines": "tsx scripts/test-hub-machines.ts && tsx scripts/test-hub-machine-link.ts",
     "//test:hub-preview": "经 Hub 打开任务预览（docs/hub.md 第 13 节），四份连着跑。端到端（真 Hub + 三台真本机，两个用户）：没配预览域名和第一期一样；navi hub set preview-url 与网页接口的校验、立刻生效、清掉；打开、子资源、应用会话、3MB 上传、分叉出来的 token；WebSocket 双向、子协议、两头收线；流式响应；两个域名各拒对方的路径、同站的别的域名读写不了主域名接口；直接打开的 token 和经 Hub 的不通用；两个用户、同一人两台机器互不串；Hub 重启后已打开的照用；关掉「允许经 Hub 访问」、停用又恢复（含本机全程离线）、Hub 上解绑、换绑、本机解绑、清掉预览域名，各自当场断开 WebSocket 和流、token 不活过来，收紧单项开关不作废。假本机：恶意 CSP、Set-Cookie、整个域名生效的头、跳转地址、WebSocket 应答头都被 Hub 挡住，Hub 的凭证不外交，旧本机和离线说清楚。真浏览器：嵌在工作台 iframe 里的预览登录得上，刷新、改地址后刷新、页内和表单跳转、弹窗、WebSocket 都还登录着，地址被别人拿去坐不进会话。用 POST 开出来的页面（经 Hub、本机、明文局域网）：地址栏里不留会话的钥匙（同一份预览里有服务用不了时也是），不重复提交，不丢登录。",
     "test:hub-preview": "tsx scripts/test-hub-preview.ts && tsx scripts/test-hub-preview-guard.ts && tsx scripts/test-hub-preview-browser.ts && tsx scripts/test-hub-preview-posted.ts",

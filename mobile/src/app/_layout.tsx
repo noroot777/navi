@@ -1,18 +1,39 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState, View, Text } from "react-native";
-import { Stack } from "expo-router";
+import { Stack, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useFonts, SpaceGrotesk_500Medium, SpaceGrotesk_700Bold } from "@expo-google-fonts/space-grotesk";
 import { Inter_400Regular, Inter_500Medium, Inter_600SemiBold } from "@expo-google-fonts/inter";
 import { IBMPlexMono_400Regular, IBMPlexMono_500Medium } from "@expo-google-fonts/ibm-plex-mono";
-import { loadApiKey, loadBaseURL, loadConnection, getBaseURL } from "@/lib/config";
+import { loadApiKey, loadBaseURL, loadConnection, loadHubMachine, getBaseURL } from "@/lib/config";
+import { currentMachine } from "@/lib/currentMachine";
 import { refreshAll } from "@/lib/data";
+import { useStore } from "@/lib/store";
 import { useTheme, fonts } from "@/lib/theme";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
 // How often the foregrounded app re-pulls the task list + statuses.
 const LIST_POLL_MS = 5000;
+
+/**
+ * 换了一台电脑（人切的，或者当前这台被解绑）：开着的任务、表单都是上一台的，一起收掉，退回列表页。直接打开了某一页、
+ * 却得先选一台时同样：选电脑在列表页上。
+ * 设置页除外：换地址、换 key 就发生在那里，验完由它自己退。
+ */
+function HomeOnSwitch() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const generation = useStore((s) => s.generation);
+  const choosing = useStore((s) => s.choosing !== undefined);
+  const seen = useRef(generation);
+  useEffect(() => {
+    if (seen.current === generation && !choosing) return;
+    seen.current = generation;
+    if (pathname !== "/" && pathname !== "/settings") router.dismissTo("/");
+  }, [choosing, generation, pathname, router]);
+  return null;
+}
 
 export default function RootLayout() {
   const theme = useTheme();
@@ -31,7 +52,8 @@ export default function RootLayout() {
     (async () => {
       // key 必须和 baseURL 一起在**第一个请求之前**读进内存:api 层是同步取用的,
       // 晚一步的表现是开屏第一轮拉取整片 401,然后才莫名其妙自己好了。
-      await Promise.all([loadBaseURL(), loadApiKey(), loadConnection()]);
+      await Promise.all([loadBaseURL(), loadApiKey(), loadConnection(), loadHubMachine()]);
+      currentMachine.restore();
       setBooted(true);
     })();
   }, []);
@@ -109,7 +131,18 @@ export default function RootLayout() {
         />
         <Stack.Screen name="task/[id]" options={{ title: "" }} />
         <Stack.Screen name="groups" options={{ title: "分组管理" }} />
+        <Stack.Screen
+          name="machines"
+          options={{
+            title: "换一台电脑",
+            presentation: "formSheet",
+            sheetAllowedDetents: [0.5, 0.9],
+            sheetGrabberVisible: true,
+            sheetCornerRadius: 20,
+          }}
+        />
       </Stack>
+      <HomeOnSwitch />
     </SafeAreaProvider>
     </GestureHandlerRootView>
   );

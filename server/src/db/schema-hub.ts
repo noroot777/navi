@@ -42,6 +42,8 @@ export const hubBindCodes = sqliteTable(
     expiresAt: text("expires_at").notNull(),
     /** 非空 = 已经换成了一条绑定，或者被同一个人新要的码顶掉了。 */
     usedAt: text("used_at"),
+    /** 这个码换来的那条绑定（hub_bindings.id）；没换成、被新码顶掉的是 null。 */
+    bindingId: text("binding_id"),
   },
   (t) => ({
     codeIdx: uniqueIndex("hub_bind_codes_code_idx").on(t.codeHash),
@@ -98,7 +100,7 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS hub_bindings_user_idx ON hub_bindings (user_id);
     CREATE TABLE IF NOT EXISTS hub_bind_codes (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL,
-      created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT
+      created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT, binding_id TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS hub_bind_codes_code_idx ON hub_bind_codes (code_hash);
     CREATE INDEX IF NOT EXISTS hub_bind_codes_user_idx ON hub_bind_codes (user_id);
@@ -110,6 +112,20 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS hub_local_audit_at_idx ON hub_local_audit (at);
   `);
-  const columns = (await client.execute("PRAGMA table_info(hub_bindings)")).rows.map((row) => String(row.name));
-  if (!columns.includes("access_epoch")) await client.execute("ALTER TABLE hub_bindings ADD COLUMN access_epoch TEXT NOT NULL DEFAULT ''");
+  await addColumn(client, "hub_bindings", "access_epoch", "TEXT NOT NULL DEFAULT ''");
+  await addColumn(client, "hub_bind_codes", "binding_id", "TEXT");
+}
+
+/**
+ * 升级时服务和管理命令可能同时在建表：两边都看到没有这一列、都去加，后加的那个会报重名。加失败了再看一眼，列已经在了
+ * 就是别的连接刚加上的；还没有，那是真的出错，照抛。
+ */
+async function addColumn(client: Client, table: string, column: string, definition: string): Promise<void> {
+  const present = async () => (await client.execute(`PRAGMA table_info(${table})`)).rows.some((row) => row.name === column);
+  if (await present()) return;
+  try {
+    await client.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  } catch (error) {
+    if (!(await present())) throw error;
+  }
 }

@@ -116,6 +116,59 @@
   color: var(--muted);
 }
 
+/* Hub：这个人绑着的电脑，一台一行。 */
+.users-machines {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--t-xs);
+  line-height: 1.8;
+}
+
+.users-machines li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.users-machines span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.users-machines code,
+.users-machines small {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+
+.users-machines button {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--red);
+  font: inherit;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.users-machines li:hover button,
+.users-machines button:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .users-machines button {
+    opacity: 1;
+  }
+}
+
 .users-tag {
   padding: 1px 7px;
   border-radius: 999px;

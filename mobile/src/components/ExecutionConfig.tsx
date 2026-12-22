@@ -16,6 +16,7 @@ import {
   peekCliCapability,
   type CliCapability,
 } from "@/lib/cliCapability";
+import { connectionCache } from "@/lib/freshness";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { Button, Input } from "@/components/ui";
 import { SelectSheet, type SelectSheetOption } from "@/components/SelectSheet";
@@ -26,7 +27,7 @@ export type ExecutorSelection = {
 };
 
 type PickerKind = "executor" | "model" | "effort";
-const providerModelCache = new Map<string, string[]>();
+const providerModelCache = connectionCache<string, string[]>();
 
 export function ExecutionConfig({
   role,

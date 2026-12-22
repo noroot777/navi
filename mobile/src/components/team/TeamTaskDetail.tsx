@@ -24,6 +24,7 @@ import {
   teamGroupsOf,
   workersOf,
 } from "@navi/shared/team";
+import { alertFailure } from "@/lib/alertFailure";
 import { api, type TeamCuaStatus } from "@/lib/api";
 import { refreshAll } from "@/lib/data";
 import {
@@ -130,7 +131,7 @@ export function TeamTaskDetail({
     try {
       setInternalGroups(await api.groupsByOwnerTask(task.id));
     } catch (error) {
-      if (showError) Alert.alert("刷新内部组失败", error instanceof Error ? error.message : String(error));
+      if (showError) alertFailure("刷新内部组失败", error);
     }
   }, [task.id]);
 
@@ -148,7 +149,7 @@ export function TeamTaskDetail({
     try {
       setCuaStatus(await api.teamCuaStatus(task.id));
     } catch (error) {
-      if (showError) Alert.alert("检查失败", error instanceof Error ? error.message : String(error));
+      if (showError) alertFailure("检查失败", error);
     } finally {
       setCuaChecking(false);
     }
@@ -167,7 +168,7 @@ export function TeamTaskDetail({
       await api.runTask(task.id);
       await refreshAll();
     } catch (error) {
-      Alert.alert("运行失败", error instanceof Error ? error.message : String(error));
+      alertFailure("运行失败", error);
     } finally {
       setAction(null);
     }
@@ -193,7 +194,7 @@ export function TeamTaskDetail({
               await Promise.all([refreshInternalGroups(true), refreshAll().catch(() => {})]);
               await refreshCuaStatus();
             } catch (error) {
-              Alert.alert("停止失败", error instanceof Error ? error.message : String(error));
+              alertFailure("停止失败", error);
             } finally {
               setAction(null);
             }
@@ -215,7 +216,7 @@ export function TeamTaskDetail({
       setCuaStatus(null);
       await Promise.all([refreshInternalGroups(true), refreshAll()]);
     } catch (error) {
-      Alert.alert("恢复失败", error instanceof Error ? error.message : String(error));
+      alertFailure("恢复失败", error);
     } finally {
       setAction(null);
     }
@@ -235,7 +236,7 @@ export function TeamTaskDetail({
             setCuaStatus({ taskId: task.id, current: result.status, last: current });
             Alert.alert("清理结果", [result.status.message, result.warning].filter(Boolean).join("\n\n"));
           } catch (error) {
-            Alert.alert("清理失败", error instanceof Error ? error.message : String(error));
+            alertFailure("清理失败", error);
           }
         },
       },

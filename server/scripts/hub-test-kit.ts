@@ -184,6 +184,11 @@ export function newMachine(label: string): Machine {
 /** 这个账号拿一个绑定码，这台机器签名交上去。回机器指纹。 */
 export async function bind(hub: Hub, key: string, machine: Machine, machineName = "test"): Promise<string> {
   const { code } = (await http(hub.port, "POST", "/api/hub/bind-code", { headers: bearer(key) })).json();
+  return redeem(hub, code, machine, machineName);
+}
+
+/** 这台机器拿现成的绑定码签名交上去。回机器指纹。 */
+export async function redeem(hub: Hub, code: string, machine: Machine, machineName = "test"): Promise<string> {
   const ts = Date.now();
   const nonce = randomBytes(16).toString("hex");
   const signature = sign(null, Buffer.from(hubBindCanonical({ hubHost: new URL(hub.url).host, ts, nonce, code })), createPrivateKey(machine.privateKeyPem)).toString("base64");

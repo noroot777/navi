@@ -6,7 +6,7 @@ import type { Context } from "hono";
 import { HUB_FORWARD_HEADERS } from "@navi/shared/hub";
 import { parsePreviewPath, previewMachineOf } from "../preview-token.js";
 import { forwardableRequestHeaders, forwardToTunnel } from "./forward.js";
-import { machineError, machineName, type MachinePick } from "./machine-pick.js";
+import { machineError, naviOf, type MachinePick } from "./machine-pick.js";
 import { escapeHtml, messagePage } from "./message-page.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 
@@ -34,7 +34,7 @@ export async function openPreview(c: Context, registry: TunnelRegistry, pick: Ma
   if (pick.kind === "unspecified" || pick.kind === "unknown") return page("打不开预览", machineError(pick.kind).error, 409);
   if (pick.kind === "unbound") return page("打不开预览", "你的账号还没绑定本机。", 409);
   const { binding } = pick;
-  const navi = pick.machines.length > 1 ? `「${machineName(binding)}」上的 Navi` : "你的 Navi";
+  const navi = naviOf(binding, pick.machines);
   const there = pick.machines.length > 1 ? "那台" : "自己";
   const entry = await registry.online(userId, binding.fingerprint);
   if (!entry) return page(`${navi} 不在线`, `预览跑在${there}电脑上。打开那边的 Navi，等它连回来再打开预览。`, 503);

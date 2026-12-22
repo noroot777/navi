@@ -13,6 +13,7 @@ import { workbenchApi } from "./api.ts";
 import { ChangeFileList, type ChangeSource } from "./ChangeFileList.tsx";
 import { DiffView, discardLineGuidance } from "./DiffView.tsx";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
+import { useLeaveHold } from "../lib/leaveGuard.ts";
 
 type Source = ChangeSource;
 const pathsOf = (files: GitFile[]) => [
@@ -58,6 +59,7 @@ export function Changes({
   const [diffError, setDiffError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  useLeaveHold(!!message.trim(), "还没提交的改动说明");
   const [amend, setAmend] = useState(false);
   const clean = gitChangeCount(data.status) === 0 && !data.status.truncated;
   // 只在冲突、中途操作时说一句该去哪儿处理；干净的时候整页只在差异那一栏说一次。

@@ -8,10 +8,12 @@
 // 经 Hub 时本机不在线，Hub 对每一条转发的请求都回 503 `{ hubOffline }`。在这一处认出来：顶上那一句由撞上它的
 // 请求点亮（比上次写进去的发得更晚才算数），调用点拿到的是一句能直接给人看的错，而不是把那段 JSON 当正文用。
 //
+// 经 Hub 时每个请求都带上「看的是哪一台电脑」的编号，也只在这一处加：调用点写的还是原来的路径，漏不掉。
+//
 // 不碰 store、不碰存储（由 api.ts 把它们接进来），scripts/test-hub-connection.mjs 拿假 fetch 直接跑它（所以本地
 // import 带 .ts 后缀：node 直接跑源码时不补后缀）。
-import type { HubOfflineBody } from "@navi/shared/hub";
-import { hubOfflineOf, HubOfflineError } from "./connection.ts";
+import { withHubMachine, type HubOfflineBody } from "@navi/shared/hub";
+import { hubMachineProblemOf, hubOfflineOf, HubMachineError, HubOfflineError, type HubMachineProblem } from "./connection.ts";
 import { claim, isCurrent, issueTicket, StaleConnectionError } from "./freshness.ts";
 
 /** 后端回了非 2xx。消息优先取服务端写好的那句 `error`，弹窗里直接给人看；`body` 留着给调用点认标记。 */
@@ -39,17 +41,24 @@ export interface CallDeps {
   /** 当前连接的地址；没配置时抛错。 */
   base: () => string;
   authHeader: () => Record<string, string>;
+  /** 经 Hub 看的是哪一台的编号；直连、或者 Hub 不分台数时是 null。该选还没选时抛错，请求就不发。 */
+  machineId: () => string | null;
+  /** 离线那一句里要不要点名：名下有好几台时是当前这台的名字，否则 null。 */
+  machineName: () => string | null;
   onHubOffline: (body: HubOfflineBody) => void;
+  /** Hub 说带的编号对不上（解绑了），或者名下有好几台而这一条没带编号。 */
+  onMachineProblem: (problem: HubMachineProblem) => void;
 }
 
 export function createCall(deps: CallDeps) {
   return async function call<T = any>(path: string, init?: RequestInit, read: "json" | "text" = "json"): Promise<T> {
+    const url = withHubMachine(`${deps.base()}/api${path}`, deps.machineId());
     const ticket = issueTicket();
     let status: number;
     let ok: boolean;
     let text: string;
     try {
-      const r = await deps.fetch(`${deps.base()}/api${path}`, {
+      const r = await deps.fetch(url, {
         ...init,
         headers: { "content-type": "application/json", ...deps.authHeader(), ...(init?.headers ?? {}) },
       });
@@ -59,17 +68,23 @@ export function createCall(deps: CallDeps) {
       if (!isCurrent(ticket)) throw new StaleConnectionError();
       throw error;
     }
-    if (!isCurrent(ticket)) throw new StaleConnectionError();
+    if (!isCurrent(ticket)) throw new StaleConnectionError(ok);
     if (status === 503) {
       let parsed: unknown = null;
       try { parsed = JSON.parse(text); } catch { /* 不是 Hub 的离线应答 */ }
       const offline = hubOfflineOf(status, parsed);
       if (offline) {
         if (claim("hub", ticket)) deps.onHubOffline(offline);
-        throw new HubOfflineError(offline);
+        throw new HubOfflineError(offline, deps.machineName());
       }
     }
-    if (!ok) throw failure(status, text);
+    if (!ok) {
+      const error = failure(status, text);
+      const problem = hubMachineProblemOf(status, error.body);
+      if (!problem) throw error;
+      if (claim("machines", ticket)) deps.onMachineProblem(problem);
+      throw new HubMachineError(problem);
+    }
     return (read === "text" ? text : JSON.parse(text)) as T;
   };
 }

@@ -5,10 +5,18 @@
 
 /** `POST /api/hub/bind-code` 的应答：登录 Hub 的人拿去填进本机「设置 → Hub」的一次性码。 */
 export interface HubBindCode {
+  /** 这个码的号，拿它问「绑成了没有」（`GET /api/hub/bind-code/:id`）。旧 Hub 不给。 */
+  id?: string;
   code: string;
   /** ISO 时间。10 分钟有效，用过一次即作废；同一个人再要一个，旧的作废。 */
   expiresAt: string;
 }
+
+/**
+ * `GET /api/hub/bind-code/:id` 的应答，只有拿这个码的人问得到：`waiting` 还等着那边来绑；`bound` 就是这个码换来了
+ * `machine` 这台；`void` 用不了了 —— 过期、又拿了一个新的，或者换来的那条绑定已经不在了。
+ */
+export type HubBindCodeState = { state: "waiting" } | { state: "void" } | { state: "bound"; machine: HubMachineView };
 
 /** 一条「Hub 账号 ↔ 本机」的绑定。一个账号可以绑好几台，一台机器同一时刻只属于一个账号（6.1）。 */
 export interface HubBindingView {
@@ -162,7 +170,7 @@ export const HUB_WEB_FILES_PATH = "/_hub/web/";
 export interface HubMachineView {
   /** 放进网址参数 `machine` 的编号。 */
   id: string;
-  /** 给人看的名字：本机自报的机器名，没报就是「电脑 + 短指纹」。会重名，不能拿来当编号。 */
+  /** 给人看的名字：本机自报的机器名，没报就是「没有名字的电脑」。会重名，不能拿来当编号。 */
   name: string;
   /** 完整指纹，解绑接口（`DELETE /api/hub/bindings/:fingerprint`）用它。 */
   fingerprint: string;
