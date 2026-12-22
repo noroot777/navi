@@ -81,8 +81,8 @@ export async function startLocalNavi(label: string, webRoot: string, { localOnly
     pause: () => child.kill("SIGSTOP"),
     resume: () => child.kill("SIGCONT"),
     async stop() {
-      if (child.exitCode === null) {
-        child.kill("SIGCONT");
+      if (child.exitCode === null && child.signalCode === null) {
+        if (process.platform !== "win32") child.kill("SIGCONT"); // 停着（pause）的收不到 SIGTERM；Windows 没有这个信号
         child.kill("SIGTERM");
         await new Promise((resolve) => child.once("exit", resolve));
       }

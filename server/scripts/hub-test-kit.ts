@@ -148,7 +148,7 @@ export async function startHub(label: string, { publicUrl }: { publicUrl?: strin
   const output: string[] = [];
   let child = await serveHub(label, data, port, output);
   const stop = async () => {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGTERM");
       await new Promise((resolve) => child.once("exit", resolve));
     }
@@ -237,8 +237,8 @@ export function startLocal(input: { hubUrl: string; signHost?: string; machine: 
     pause: () => child.kill("SIGSTOP"),
     resume: () => child.kill("SIGCONT"),
     stop: async () => {
-      if (child.exitCode === null) {
-        child.kill("SIGCONT");
+      if (child.exitCode === null && child.signalCode === null) {
+        if (process.platform !== "win32") child.kill("SIGCONT"); // 停着（pause）的收不到 SIGTERM；Windows 没有这个信号
         child.kill("SIGTERM");
         await new Promise((resolve) => child.once("exit", resolve));
       }
