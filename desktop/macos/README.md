@@ -153,12 +153,13 @@ npm run release -- 0.3.6
 ### 一次性配置
 
 1. 将 `.github/workflows/release.yml` 合入 GitHub 的 `main`，启用 Actions。
-2. 在 `noroot777/navi → Settings → Secrets and variables → Actions` 添加两项 Repository secrets：
+2. 在 `noroot777/navi → Settings → Secrets and variables → Actions` 添加三项 Repository secrets：
 
 | 名称 | 内容与权限 |
 |---|---|
 | `MAC_RELEASE_TOKEN` | fine-grained PAT，仅选择 `navi`、`materials`，Contents: Read and write；上传安装包和更新 appcast 共用这一张。内置 `GITHUB_TOKEN` 不能替代跨仓库写权限。 |
 | `MAC_SPARKLE_PRIVATE_KEY` | 现有 Sparkle 私钥备份文件里的 base64 文本；沿用现有钥匙，不生成新公钥。 |
+| `NAVI_WEB_RELEASE_SIGNING_KEY` | 签前端产物包的私钥，PEM 原文；生成与保管见 [hub-deploy.md](../../docs/hub-deploy.md)「发布签名密钥」。 |
 
 3. 本地准备有 `navi` Actions 读写权限的凭证。查找顺序为 `GH_TOKEN` / `GITHUB_TOKEN` → `gh auth token` → git 的 github.com 凭证，不强制安装 gh。git push 仍使用本地已有的 Git 凭证。
 4. 在 Actions 的 **Release → Run workflow** 选 main，填源码中的版本及完整提交 SHA，先关闭 `publish` 做云端构建演练（两个 Mac 架构和 Windows 都构建、冒烟）。打开 `publish` 才会使用发布 Secret。

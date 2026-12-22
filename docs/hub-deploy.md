@@ -277,6 +277,8 @@ node -e 'console.log(require("node:crypto").createPublicKey(require("node:fs").r
 gh secret set NAVI_WEB_RELEASE_SIGNING_KEY --repo noroot777/navi < ~/.config/navi/hub-web-release-signing.pem
 ```
 
+没装 gh：`pbcopy < ~/.config/navi/hub-web-release-signing.pem`，到 GitHub 仓库的 Settings → Secrets and variables → Actions → New repository secret 粘贴，名字同上。
+
 **核对私钥和编进 Hub 的公钥是一对**（只打印公钥）：
 
 ```
