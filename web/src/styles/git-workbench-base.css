@@ -84,7 +84,7 @@
 /* 领先、落后的数挂在推送、拉取上；键变成实心时数字反过来。 */
 .gwb-design .top-badge {
   font-style: normal; font-size: var(--t-xs); font-weight: var(--w-medium);
-  min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  min-width: calc(18px * var(--font-scale)); height: calc(18px * var(--font-scale)); line-height: calc(18px * var(--font-scale)); text-align: center;
   padding: 0 5px; border-radius: var(--r-full);
   background: var(--action); color: var(--on-action);
 }
@@ -129,7 +129,7 @@
 .gwb-design .nav-badge {
   font-style: normal; margin-left: auto;
   font-size: var(--t-xs); font-weight: var(--w-medium);
-  min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  min-width: calc(18px * var(--font-scale)); height: calc(18px * var(--font-scale)); line-height: calc(18px * var(--font-scale)); text-align: center;
   padding: 0 4px; border-radius: 9999px;
   background: var(--accent-soft); color: var(--accent);
 }
@@ -304,13 +304,13 @@
 }
 .gwb-design .view-head b { font-size: calc(13.5px * var(--font-scale)); font-weight: var(--w-medium); }
 .gwb-design .group-head {
-  display: flex; align-items: center; gap: 7px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px;
   padding: 0 4px 6px;
 }
-.gwb-design .group-head b { font-size: var(--t-xs); font-weight: var(--w-medium); }
+.gwb-design .group-head b { font-size: var(--t-xs); font-weight: var(--w-medium); white-space: nowrap; }
 .gwb-design .group-count {
   font-size: var(--t-xs); font-weight: var(--w-medium);
-  min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  min-width: calc(18px * var(--font-scale)); height: calc(18px * var(--font-scale)); line-height: calc(18px * var(--font-scale)); text-align: center;
   padding: 0 4px; border-radius: 9999px;
   background: var(--overlay); color: var(--muted);
 }

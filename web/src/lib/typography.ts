@@ -15,12 +15,12 @@ export type Typography = Pick<AppSettings, "fontSize" | "uiFont" | "codeFont">;
 
 const STORAGE_KEY = "navi.typography";
 
-/** 缺的、不认识的那几项按出厂算，认得的照收。 */
-function normalize(value: Partial<Typography> | null | undefined): Typography {
+/** 认得的照收；缺的、不认识的那几项用 `fallback` 的。 */
+function normalize(value: Partial<Typography> | null | undefined, fallback: Typography = DEFAULT_APP_SETTINGS): Typography {
   return {
-    fontSize: isFontSize(value?.fontSize) ? value.fontSize : DEFAULT_APP_SETTINGS.fontSize,
-    uiFont: isFontName(value?.uiFont) ? value.uiFont : DEFAULT_APP_SETTINGS.uiFont,
-    codeFont: isFontName(value?.codeFont) ? value.codeFont : DEFAULT_APP_SETTINGS.codeFont,
+    fontSize: isFontSize(value?.fontSize) ? value.fontSize : fallback.fontSize,
+    uiFont: isFontName(value?.uiFont) ? value.uiFont : fallback.uiFont,
+    codeFont: isFontName(value?.codeFont) ? value.codeFont : fallback.codeFont,
   };
 }
 
@@ -56,18 +56,26 @@ const quoted = (name: string) => `"${name}"`;
 
 /** 没选的那一项把变量摘掉，露出 global.css 里的出厂值。 */
 function setVar(name: string, value: string | null): void {
-  const style = document.documentElement.style;
+  const { style } = document.documentElement;
   if (value === null) style.removeProperty(name);
   else style.setProperty(name, value);
 }
 
+/** 现在的字号是出厂的几倍，同 CSS 里的 --font-scale。给用像素数算高度的地方用。 */
+export const fontScaleOf = ({ fontSize }: Typography): number => fontSize / DEFAULT_APP_SETTINGS.fontSize;
+
 function paint(): void {
-  const { fontSize, uiFont, codeFont } = current;
-  const factory = DEFAULT_APP_SETTINGS.fontSize;
-  setVar("--font-scale", fontSize === factory ? null : String(fontSize / factory));
+  const { uiFont, codeFont } = current;
+  const scale = fontScaleOf(current);
+  setVar("--font-scale", scale === 1 ? null : String(scale));
   setVar("--ui-font", uiFont ? quoted(uiFont) : null);
   setVar("--code-font", codeFont ? quoted(codeFont) : null);
-  setVar("--font-features", uiFont || codeFont ? "normal" : null);
+  setVar("--font-features", uiFont ? "normal" : null);
+}
+
+function change(next: Typography): void {
+  current = next;
+  if (inBrowser) paint();
   for (const notify of listeners) notify();
 }
 
@@ -75,15 +83,14 @@ export const typography = (): Typography => current;
 
 /** 学到一份新的偏好（读到设置、或用户刚选完还在保存途中 —— 选完立刻生效，不等往返）。 */
 export function syncTypography(settings: Typography): void {
-  const next = normalize(settings);
+  const next = normalize(settings, current);
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // 存不进去只是下次开页可能先按旧的排一下。
   }
   if (same(next, current)) return;
-  current = next;
-  paint();
+  change(next);
 }
 
 /** 字号或字体变了。给自己量过字宽、行高的地方重新量用。返回退订函数。 */
@@ -106,8 +113,7 @@ if (inBrowser) {
     if (event.key !== STORAGE_KEY) return;
     const next = parse(event.newValue);
     if (same(next, current)) return;
-    current = next;
-    paint();
+    change(next);
   });
   paint();
 }

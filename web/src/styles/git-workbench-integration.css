@@ -188,9 +188,9 @@ section.gwb-rebase-dialog.gwb-design { width: 720px; }
   .gwb-design .topbar > .flex-1 { display: none; }
   .gwb-design .sidenav { width: 46px; padding: 8px 4px; overflow: visible; }
   .gwb-design .nav-item { padding: 0; justify-content: center; position: relative; font-size: 0; gap: 0; }
-  .gwb-design .nav-badge { position: absolute; right: -2px; top: -2px; min-width: 16px; height: 16px; line-height: 16px; font-size: var(--t-xs); padding: 0 2px; }
+  .gwb-design .nav-badge { position: absolute; right: -2px; top: -2px; min-width: calc(16px * var(--font-scale)); height: calc(16px * var(--font-scale)); line-height: calc(16px * var(--font-scale)); font-size: var(--t-xs); padding: 0 2px; }
   .gwb-design .changes-view, .gwb-design .history-view { flex-direction: column; min-height: 0; }
-  .gwb-design .changes-list { width: 100%; max-height: 46%; flex: 0 0 auto; border-right: 0; border-bottom: .5px solid var(--line); padding: 10px; }
+  .gwb-design .changes-list { width: 100%; max-width: none; max-height: 46%; flex: 0 0 auto; border-right: 0; border-bottom: .5px solid var(--line); padding: 10px; }
   .gwb-design .changes-list .commit-box { margin-top: 8px; }
   .gwb-design .history-list { flex: 0 0 40%; border-right: 0; border-bottom: .5px solid var(--line); }
   .gwb-design .gwb-history-resize { display: none; }

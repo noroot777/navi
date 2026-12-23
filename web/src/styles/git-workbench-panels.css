@@ -4,7 +4,7 @@
 .gwb-design .changes-view { display: flex; flex: 1; min-width: 0; }
 .gwb-design .changes-list {
   display: flex; flex-direction: column;
-  width: 340px; flex: 0 0 auto;
+  width: calc(350px * var(--font-scale)); max-width: 45vw; flex: 0 0 auto;
   padding: 12px 10px 12px 14px;
   border-right: .5px solid var(--line);
   overflow-y: auto;
@@ -131,7 +131,7 @@
 .gwb-design .branch-row.is-remote .branch-name b { color: var(--muted); }
 .gwb-design .cur-tag {
   font-style: normal; font-size: var(--t-xs); font-weight: var(--w-medium);
-  padding: 0 5px; height: 16px; line-height: 16px; border-radius: 9999px;
+  padding: 0 5px; height: calc(16px * var(--font-scale)); line-height: calc(16px * var(--font-scale)); border-radius: 9999px;
   background: var(--accent); color: #fff;
 }
 .gwb-design .task-chip {
@@ -173,8 +173,8 @@
 .gwb-design .stash-msg { font-weight: var(--w-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gwb-design .session-chip {
   flex: 0 0 auto;
-  height: 18px; padding: 0 6px; border-radius: 9999px;
-  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: 18px;
+  height: calc(18px * var(--font-scale)); padding: 0 6px; border-radius: 9999px;
+  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: calc(18px * var(--font-scale));
   background: var(--overlay); color: var(--muted);
 }
 .gwb-design .session-chip.is-mine { background: var(--accent-soft); color: var(--accent); }
@@ -224,8 +224,8 @@
 .gwb-design .oplog-row.is-fail { background: color-mix(in oklab, var(--red) 4%, var(--panel)); }
 .gwb-design .oplog-time { flex: 0 0 calc(64px * var(--font-scale)); font-size: var(--t-xs); color: var(--faint); }
 .gwb-design .actor-chip {
-  flex: 0 0 auto; height: 18px; padding: 0 7px; border-radius: 9999px;
-  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: 18px;
+  flex: 0 0 auto; height: calc(18px * var(--font-scale)); padding: 0 7px; border-radius: 9999px;
+  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: calc(18px * var(--font-scale));
 }
 .gwb-design .actor-user { background: var(--accent-soft); color: var(--accent); }
 .gwb-design .actor-agent { background: color-mix(in oklab, var(--cyan) 14%, var(--panel)); color: var(--cyan); }

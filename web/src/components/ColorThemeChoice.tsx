@@ -32,8 +32,9 @@ function useColorThemePick(notify: (message: string) => void) {
   return { preference, pick };
 }
 
-export function ColorThemeChoice({ notify, className }: {
+export function ColorThemeChoice({ notify, disabled, className }: {
   notify: (message: string) => void;
+  disabled: boolean;
   className?: string;
 }) {
   const { preference, pick } = useColorThemePick(notify);
@@ -41,7 +42,7 @@ export function ColorThemeChoice({ notify, className }: {
   return (
     <div className={`ui-tabs color-theme-choice${className ? ` ${className}` : ""}`} {...groupProps} aria-label="配色">
       {COLOR_THEME_CHOICES.map(({ value, label, icon: Icon }) => (
-        <button key={value} type="button" {...itemProps(value)} onClick={() => pick(value)}>
+        <button key={value} type="button" disabled={disabled} {...itemProps(value)} onClick={() => pick(value)}>
           <Icon size={13} aria-hidden="true" />
           {label}
         </button>

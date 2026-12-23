@@ -12,7 +12,7 @@
 .shell-editor__surface { min-width: 0; }
 .shell-editor .cm-editor { height: var(--shell-editor-height); background: var(--canvas); font-size: var(--t-sm); }
 .shell-editor .cm-editor.cm-focused { outline: none; }
-.shell-editor .cm-scroller { overflow: auto; font-family: var(--font-mono); line-height: 21px; }
+.shell-editor .cm-scroller { overflow: auto; font-family: var(--font-mono); line-height: calc(21px * var(--font-scale)); }
 .shell-editor .cm-content { padding: 8px 0; caret-color: var(--ink); }
 .shell-editor .cm-line { padding: 0 12px; }
 .shell-editor .cm-gutters { border-right: 1px solid var(--line); background: var(--raised); color: var(--muted); }
