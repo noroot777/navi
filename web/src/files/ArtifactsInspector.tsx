@@ -2,12 +2,15 @@ import { useEffect, useState } from "react";
 import {
   ArrowClockwise,
   ArrowSquareOut,
+  DownloadSimple,
   File,
   FileVideo,
   Images,
 } from "@phosphor-icons/react";
+import { useViaHub } from "../auth/authContext.ts";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { api, type TaskArtifact } from "../lib/api.ts";
+import { downloadUrl } from "../lib/downloadUrl.ts";
 import { InspectorHeadActions } from "../inspector/index.ts";
 import { InspButton, InspGo, InspNone, InspNote, InspSec, InspTool } from "../inspector/parts.tsx";
 import { formatInstant } from "../task-detail/utils.ts";
@@ -63,9 +66,21 @@ function openLabel(artifact: TaskArtifact) {
 
 /**
  * 交给本机应用打开：网页要完整保真（沙箱里字体、跨源请求都拿不到）、视频要系统播放器时的出口。
+ * 经 Hub 打开时人不在那台电脑前，同一个位置换成下载。
  * 跟打开那一下是**兄弟**不是子元素：套在按钮里浏览器会把它拎出去，点哪儿都变成点了整行。
  */
-function OpenLocally({ taskId, artifact, notify }: { taskId: string; artifact: TaskArtifact; notify: (message: string) => void }) {
+function TakeOut({ taskId, artifact, notify }: { taskId: string; artifact: TaskArtifact; notify: (message: string) => void }) {
+  if (useViaHub()) {
+    return (
+      <InspTool
+        label={`下载 ${artifact.name}`}
+        className="artifacts__open"
+        onClick={() => downloadUrl(api.taskFileDownloadUrl(taskId, artifact.path))}
+      >
+        <DownloadSimple aria-hidden="true" />
+      </InspTool>
+    );
+  }
   return (
     <InspTool
       label={`用本机应用打开 ${artifact.name}`}
@@ -127,7 +142,7 @@ function ThumbItem({ taskId, artifact, reel, active, onOpenFile, notify }: {
         <small className="artifacts__facts">{from ? `${from} · ` : ""}{formatSize(artifact.size)}</small>
       </button>
       <HoverTip at={tip.at}>{artifactTip(artifact)}</HoverTip>
-      <OpenLocally taskId={taskId} artifact={artifact} notify={notify} />
+      <TakeOut taskId={taskId} artifact={artifact} notify={notify} />
     </div>
   );
 }
@@ -158,7 +173,7 @@ function LineItem({ taskId, artifact, reel, active, onOpenFile, notify }: {
         <span className="insp-meta">{formatSize(artifact.size)}</span>
       </button>
       <HoverTip at={tip.at}>{artifactTip(artifact)}</HoverTip>
-      <OpenLocally taskId={taskId} artifact={artifact} notify={notify} />
+      <TakeOut taskId={taskId} artifact={artifact} notify={notify} />
     </li>
   );
 }

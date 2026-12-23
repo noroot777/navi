@@ -188,7 +188,7 @@ try {
   assert(/type\s*=\s*["']module["']/i.test(esmHtml), "有 export 的转不了，只能让它加载失败");
   assert(!esmHtml.includes("<script defer"), "别把带模块语法的也转了——那会变成 SyntaxError");
   const notice = await pagePreviewNotice(repo, "esm/index.html", readFileSync(join(repo, "esm/index.html"), "utf8"));
-  assert(notice && notice.includes("在浏览器中打开"), "跑不全就得当面说，并指向外部打开");
+  assert(notice && notice.includes("模块脚本"), "跑不全就得当面说（去哪儿看完整效果由查看器说：经 Hub 时和直接打开不一样）");
 
   // ── 6. 越界 ───────────────────────────────────────────────────────────────
   for (const bad of ["..%2F..%2Fnavi.db", "web%2Fdist%2F..%2F..%2F..%2Fetc%2Fpasswd"]) {

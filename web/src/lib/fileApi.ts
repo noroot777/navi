@@ -44,6 +44,9 @@ export const fileApi = {
   // 上，画出一张不相干的图。文件树、生成物那几处不传——它们要的就是「退到主仓也让人看」。
   taskFileRawUrl: (taskId: string, path: string, options?: { workspaceOnly?: boolean }): string =>
     apiPath(`/tasks/${id(taskId)}/file/raw?path=${id(path)}${options?.workspaceOnly ? "&workspaceOnly=1" : ""}`),
+  /** 存一份到看页面的这台设备上：回 attachment，不受预览那道大小上限。 */
+  taskFileDownloadUrl: (taskId: string, path: string): string =>
+    apiPath(`/tasks/${id(taskId)}/file/raw?path=${id(path)}&download=1`),
   // 网页产物的预览地址**不在前端拼**：它带着一段预览令牌，由 `taskFile` 随内容一起发下来
   // （见 server/src/task-page.ts 顶部——令牌是放开 ACAO 之后挡住第三方站点的那一道）。
   taskArtifacts: (taskId: string, signal?: AbortSignal): Promise<TaskArtifactsResult> =>

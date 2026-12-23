@@ -8,12 +8,14 @@
 //   · 经 Hub 的请求：照常转给本机，但不算本机直连（health 不带 instance 段）；事件流收得到推送；终端默认关、打开才放；浏览目录关了就拒；
 //     写操作和被拒的请求留账，标 Hub 账号名。
 //   · 附件：Hub 答的身份状态不带目录，经 Hub 问本机拿得到，传上去的图取回来字节不变。
+//   · 任务目录里的文件：正文里提到的认得出来、存得下来（中文名不乱），在那台电脑屏幕上打开的照旧拒；问一次文件在不在不留账。
 //   · 前端：Hub 上没有这份开发版 → health 说没有；非管理员的密钥传不上去；管理员的传上去后 health 改说有；重新构建
 //     （不重启）后 20 秒内又说没有；导出前端包。
 //   · 断线恢复：Hub 重启、本机冻住 12 秒（模拟睡眠）后自动连回来。
 //   · 收回：关掉「允许经 Hub 访问」当场断开、打开又连上；本机解绑当场失效且不再拨；Hub 上解绑后本机落「被拒」。
 //     重新绑定时飞书深链填过别的地址要先问。
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { join } from "node:path";
@@ -166,6 +168,29 @@ try {
     assert.equal(image.headers["content-type"], "image/png");
     assert.equal(image.body.toString("base64"), png);
     assert.equal((await http(hub.port, "GET", "/api/resource-roots")).status, 401, "没登录 Hub 的问不到");
+  });
+
+  await check("任务目录里的文件经 Hub 认得出、下载得了；在那台电脑屏幕上打开的照旧拒", async () => {
+    const repo = join(scratch, "hub-files");
+    mkdirSync(join(repo, "docs"), { recursive: true });
+    writeFileSync(join(repo, "docs", "周报 1.docx"), "docx-bytes");
+    const project = (await local.call("POST", "/api/projects", { name: "文件", repoPath: repo })).json();
+    const task = (await local.call("POST", "/api/tasks", { projectId: project.id, title: "看文件", body: "x" })).json();
+    assert.ok(task.id, JSON.stringify(task));
+    const at = `/api/tasks/${task.id}/file`;
+    const located = await viaHub("POST", `${at}/locate`, { paths: ["docs/周报 1.docx", "docs/没有.md", "/etc/hosts"] });
+    assert.equal(located.status, 200, located.text);
+    assert.deepEqual(located.json().entries, { "docs/周报 1.docx": { path: "docs/周报 1.docx", kind: "file" }, "docs/没有.md": null, "/etc/hosts": null });
+    const saved = await viaHub("GET", `${at}/raw?path=${encodeURIComponent("docs/周报 1.docx")}&download=1`);
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.headers["content-disposition"], `attachment; filename*=UTF-8''${encodeURIComponent("周报 1.docx")}`, "Hub 那道闸不改坏文件名");
+    assert.equal(saved.text, "docx-bytes");
+    for (const [method, path] of [["GET", `${at}/openers?path=docs`], ["POST", `${at}/open`], ["POST", `${at}/reveal`], ["POST", `${at}/open-in-ide`], ["GET", "/api/ides"]] as const) {
+      assert.equal((await viaHub(method, path, method === "POST" ? { path: "docs" } : undefined)).status, 403, `${method} ${path}`);
+    }
+    await sleep(300);
+    const audit = (await local.call("GET", "/api/hub/audit")).json() as any[];
+    assert.ok(!audit.some((e) => e.path.endsWith("/file/locate")), "问一次文件在不在不算操作，不留账");
   });
 
   await check("经 Hub 的事件流收得到推送（HTTP/2 上不许带 HTTP/1 的逐跳头）", async () => {

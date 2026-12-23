@@ -97,8 +97,8 @@ export function guardResponseHeaders(raw: IncomingHttpHeaders): Headers {
   out.set("content-security-policy", FORWARDED_CSP);
   const type = (out.get("content-type") ?? "").toLowerCase();
   if (!INLINE_SAFE.some((re) => re.test(type))) {
-    const name = /filename\*?=([^;]+)/i.exec(out.get("content-disposition") ?? "")?.[1];
-    out.set("content-disposition", name ? `attachment; filename=${name}` : "attachment");
+    // 只换掉开头的类型，后面的参数原样留着：中文名写在 `filename*=UTF-8''…` 里，丢了那个星号名字就成了乱码。
+    out.set("content-disposition", (out.get("content-disposition") ?? "").replace(/^[^;]*/, "attachment"));
   }
   return out;
 }

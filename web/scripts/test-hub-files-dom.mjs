@@ -1,0 +1,206 @@
+// 经 Hub 打开时怎么看任务目录里的文件（docs/hub-routes.md），真浏览器、手机宽度、真 AuthGate，接口打桩：
+//   · 正文里提到的文件点得开；工作区外的本机文件只留字，不画成点了没用的链接；
+//   · 在那台电脑屏幕上打开东西的入口（打开方式、在文件夹中查看、在浏览器中打开、用 IDE 打开、用本机应用打开、
+//     在文件管理器中打开）一颗都没有，也不去问那几条接口；
+//   · 网页和 PDF 能在新标签页占满整屏看，看不了的文件给下载，地址都带机器编号；
+//   · 直接开在本机上：原来的入口一颗不少。
+//
+// 跑法：npm -w web run test:hub-files-dom
+import assert from "node:assert/strict";
+import { launchChrome, startWebServer } from "./dom-stage.mjs";
+
+const MACHINE = "aaaa1111";
+const ROOTS = { uploads: "/Users/someone/data/uploads", runs: ["/Users/someone/data/runs"] };
+const FIXTURE = "/scripts/fixtures/hub-files.html";
+const AT = "2026-12-23T00:00:00.000Z";
+const ROOT = { path: "/tmp/w", branch: "main", gitRepo: true, source: "session" };
+const FILES = {
+  "docs/plan.md": { kind: "text", text: "# 方案\n\n[成片](/Users/someone/Movies/demo.mov)" },
+  "docs/guide.pdf": { kind: "pdf", text: null },
+  "docs/周报.docx": { kind: "binary", text: null },
+  "docs/big.txt": { kind: "text", text: "开头", truncated: true },
+  "site/index.html": { kind: "text", text: "<p>页面</p>", pageUrl: "/api/tasks/T1/page/tok/site/index.html", pageNotice: "多半只是个空壳。" },
+};
+const ON_COMPUTER = /打开方式|在文件夹中查看|在浏览器中打开|IDE|本机应用|文件管理器/;
+const SCREEN_ONLY = /\/file\/(?:openers|open|reveal|open-in-ide)$|\/api\/ides$|\/api\/open-local$/;
+
+const web = await startWebServer();
+let browser;
+try {
+  browser = await launchChrome();
+
+  const open = async ({ viaHub }) => {
+    const stage = { refused: [] };
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    await context.route("**/api/**", (route) => {
+      const url = new URL(route.request().url());
+      const json = (status, body) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+      const base = { needsSetup: false, needsAccessKey: false, needsOnboarding: false, localOnly: false, desktopApp: false, rootDir: null, homeDir: null };
+      if (url.pathname === "/api/auth/state") {
+        return json(200, viaHub ? {
+          ...base, mode: "multi", workplace: "local", user: { id: "u1", name: "张三", role: "admin" }, resourceRoots: null,
+          hub: {
+            bound: true, pick: "ok", machine: { id: MACHINE, name: "公司 Mac" }, online: true, version: "0.6.0", webHash: null, lastSeen: null,
+            transport: "upgrade", since: null, webOnHub: true, hubVersion: "0.6.0",
+          },
+        } : { ...base, mode: "single", workplace: "server", user: null, resourceRoots: ROOTS });
+      }
+      // 绑了几台时，没带编号的请求 Hub 一律 409。
+      if (viaHub && url.searchParams.get("machine") !== MACHINE) return json(409, { error: "没说是哪台电脑", hubMachine: "unspecified" });
+      if (SCREEN_ONLY.test(url.pathname)) {
+        stage.refused.push(url.pathname);
+        return viaHub ? json(403, { error: "经 Hub 访问时不提供" }) : json(200, { apps: [], ides: [], openers: [] });
+      }
+      const path = url.searchParams.get("path") ?? "";
+      if (url.pathname === "/api/resource-roots") return json(200, ROOTS);
+      if (url.pathname.endsWith("/file/locate")) {
+        const { paths } = route.request().postDataJSON();
+        return json(200, { entries: Object.fromEntries(paths.map((one) => {
+          const clean = one.replace(/\/$/, "");
+          return [one, FILES[clean] ? { path: clean, kind: "file" } : clean === "docs" ? { path: "docs", kind: "dir" } : null];
+        })) });
+      }
+      if (url.pathname.endsWith("/file/raw")) {
+        return route.fulfill({ status: 200, contentType: "application/octet-stream", body: "bytes" });
+      }
+      if (url.pathname.includes("/page/")) return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: "<p>整屏的页面</p>" });
+      if (url.pathname.endsWith("/file/overview")) {
+        return json(200, {
+          root: ROOT, target: { path, name: "docs", kind: "dir", size: 0, mtime: AT, absPath: `/tmp/w/${path}`, symlink: false },
+          stats: { files: 4, dirs: 0, bytes: 128, truncated: false }, entries: [],
+          git: { repo: true, tracked: 4, dirty: 0, untracked: 0, untrackedSamples: [], error: null },
+          trash: { available: true, label: "废纸篓", reason: null }, readOnly: null, busy: { running: false, reason: null },
+        });
+      }
+      if (url.pathname.endsWith("/files")) return json(200, { root: ROOT, path: "", entries: [], truncated: false, git: { changes: [], truncated: false, error: null } });
+      if (url.pathname.endsWith("/artifacts")) {
+        const artifact = { path: "docs/周报.docx", name: "周报.docx", dir: "docs", kind: "doc", size: 2048, mtime: AT, origin: "committed", confidence: "exact" };
+        return json(200, { root: ROOT, artifacts: [artifact], truncated: false, since: AT, scope: "worktree", incomplete: [], error: null });
+      }
+      if (url.pathname.endsWith("/file") && FILES[path]) {
+        const { pageUrl = null, pageNotice = null, ...file } = FILES[path];
+        return json(200, { root: ROOT, pageUrl, pageNotice, file: { path, name: path.split("/").pop(), size: 32, mtime: AT, truncated: false, absPath: `/tmp/w/${path}`, ...file } });
+      }
+      return json(404, { error: "没有打桩" });
+    });
+    const page = await context.newPage();
+    await page.goto(`${web.origin}${FIXTURE}${viaHub ? `?machine=${MACHINE}` : ""}`);
+    await page.locator("#message code.task-file-link").first().waitFor();
+
+    const viewer = page.locator("#viewer");
+    /** 点正文里的那一处，等查看器摊出它。 */
+    const show = async (text, name) => {
+      await page.locator("#message").getByText(text, { exact: true }).tap();
+      await viewer.locator(".file-viewer__title b", { hasText: name }).waitFor();
+      await viewer.locator(".file-viewer__state").waitFor({ state: "detached" });
+    };
+    /** 一块里摆出来的全部按钮，连同「更多」里收着的。 */
+    const controls = async (box) => {
+      const read = (keys) => keys.map((key) => key.getAttribute("aria-label") ?? key.textContent.trim());
+      const labels = await box.locator("button").evaluateAll(read);
+      const more = box.getByRole("button", { name: "更多", exact: true });
+      if (await more.count()) {
+        await more.tap();
+        await page.getByRole("menuitem").first().waitFor();
+        labels.push(...await page.getByRole("menuitem").evaluateAll(read));
+        await page.keyboard.press("Escape");
+        await page.getByRole("menuitem").first().waitFor({ state: "detached" });
+      }
+      return labels;
+    };
+    /** 点查看器上的一颗：放不下时它收在「更多」里。 */
+    const press = async (name) => {
+      const inline = viewer.getByRole("button", { name, exact: true });
+      if (await inline.count()) return inline.tap();
+      await viewer.getByRole("button", { name: "更多", exact: true }).tap();
+      await page.getByRole("menuitem", { name, exact: true }).tap();
+    };
+    return { stage, page, context, viewer, show, controls, press };
+  };
+
+  {
+    const { stage, page, context, viewer, show, controls, press } = await open({ viaHub: true });
+    const absent = async (box, where) => {
+      const labels = await controls(box);
+      assert.deepEqual(labels.filter((label) => ON_COMPUTER.test(label)), [], `${where}：不该有只对那台电脑有用的入口`);
+      return labels;
+    };
+    // 下载由浏览器自己去取，不经过打桩：这里认地址，取回来的名字和字节由 server 的 test:task-file-raw、test:hub-local 管。
+    const saved = async (act, path) => {
+      const [download] = await Promise.all([page.waitForEvent("download"), act()]);
+      const url = new URL(download.url());
+      assert.equal(url.pathname, "/api/tasks/T1/file/raw");
+      assert.deepEqual(Object.fromEntries(url.searchParams), { path, download: "1", machine: MACHINE });
+      assert.equal(new URL(page.url()).pathname, FIXTURE, "不离开当前页");
+    };
+
+    await show("docs/plan.md", "plan.md");
+    await viewer.getByRole("heading", { name: "方案" }).waitFor();
+    await viewer.locator(".file-viewer__doc a").waitFor({ state: "detached" });
+    assert.match(await viewer.locator(".file-viewer__doc").innerText(), /成片/, "文档里的也一样：留字，不画成链接");
+    assert.ok((await absent(viewer, "Markdown")).includes("下载"));
+    await saved(() => press("下载"), "docs/plan.md");
+
+    await show("周报", "周报.docx");
+    await absent(viewer, "Word");
+    assert.doesNotMatch(await viewer.innerText(), ON_COMPUTER);
+    await saved(() => viewer.locator(".file-viewer__placeholder").getByRole("button", { name: "下载" }).tap(), "docs/周报.docx");
+
+    await show("日志", "big.txt");
+    assert.doesNotMatch(await viewer.innerText(), ON_COMPUTER);
+    await saved(() => viewer.getByRole("button", { name: "下载全文" }).tap(), "docs/big.txt");
+
+    await show("首页", "index.html");
+    assert.ok((await absent(viewer, "网页")).includes("在新标签页打开"));
+    await viewer.getByText("完整效果要在那台电脑上看").waitFor();
+    const [tab] = await Promise.all([context.waitForEvent("page"), press("在新标签页打开")]);
+    await tab.getByText("整屏的页面").waitFor();
+    assert.equal(new URL(tab.url()).pathname, "/api/tasks/T1/page/tok/site/index.html");
+    assert.equal(new URL(tab.url()).searchParams.get("machine"), MACHINE);
+    await tab.close();
+
+    await show("手册", "guide.pdf");
+    assert.ok((await absent(viewer, "PDF")).includes("在新标签页打开"));
+
+    await show("docs/", "docs");
+    await absent(viewer, "文件夹");
+
+    const side = page.locator("#side");
+    await side.getByText("周报.docx").waitFor();
+    assert.ok((await absent(side, "生成物")).includes("下载 周报.docx"));
+    await saved(() => side.getByRole("button", { name: "下载 周报.docx" }).tap(), "docs/周报.docx");
+    await side.getByRole("button", { name: "换一格" }).tap();
+    await side.getByRole("button", { name: "重新读取文件列表" }).waitFor();
+    await absent(side, "文件树");
+
+    assert.equal(await page.locator("#message a", { hasText: "成片" }).count(), 0, "工作区外的本机文件不画成链接");
+    assert.match(await page.locator("#message").innerText(), /成片在 成片/);
+    assert.deepEqual(stage.refused, [], "经 Hub 不提供的接口一次都没去问");
+    await context.close();
+  }
+
+  {
+    const { page, context, viewer, show, controls } = await open({ viaHub: false });
+    const has = async (box, ...labels) => {
+      const all = await controls(box);
+      for (const label of labels) assert.ok(all.some((one) => one.includes(label)), `直接打开时「${label}」还在：${all}`);
+      return all;
+    };
+    await show("首页", "index.html");
+    assert.ok(!(await has(viewer, "打开方式", "在文件夹中查看", "在浏览器中打开", "下载")).includes("在新标签页打开"));
+    await show("docs/", "docs");
+    await has(viewer, "IDE", "在文件夹中查看");
+    const side = page.locator("#side");
+    await side.getByText("周报.docx").waitFor();
+    await has(side, "用本机应用打开");
+    await side.getByRole("button", { name: "换一格" }).tap();
+    await side.getByRole("button", { name: "重新读取文件列表" }).waitFor();
+    await has(side, "在文件管理器中打开工作目录", "IDE");
+    assert.equal(await page.locator("#message a", { hasText: "成片" }).count(), 1);
+    await context.close();
+  }
+  console.log("✓ hub-files-dom");
+} finally {
+  await browser?.close();
+  await web.close();
+}

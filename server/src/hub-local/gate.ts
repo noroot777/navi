@@ -22,6 +22,8 @@ import { hubVerdict } from "./route-policy.js";
 import { hubBinding } from "./state.js";
 
 const WRITES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+/** 用 POST 只因为一次要问一批路径，什么都不改。会话画到哪问到哪，记下来会把真正的操作从留账里挤出去。 */
+const ASKS = /^\/api\/tasks\/[^/]+\/file\/locate$/;
 
 /** 浏览器经 Hub 带来的凭证一定是伪造的或者漏网的：本机只认「这条隧道绑的是谁」。真人动作凭据照收，本机拿它核对。 */
 const FORBIDDEN_HEADERS = [
@@ -54,5 +56,5 @@ export async function hubGate(c: Context, next: Next): Promise<Response | void |
   if (!verdict.ok) return deny(verdict.status, verdict.error, verdict.reason);
   setActor(c, hubActor(principal));
   await next();
-  if (WRITES.has(method)) noteHubAudit({ hubUser: principal.hubName, method, path, status: c.res.status, denied: null });
+  if (WRITES.has(method) && !ASKS.test(path)) noteHubAudit({ hubUser: principal.hubName, method, path, status: c.res.status, denied: null });
 }

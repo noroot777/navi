@@ -95,6 +95,7 @@
 .file-viewer__audio { width:min(520px,100%); }
 .file-viewer__placeholder { max-width:420px; margin:40px auto; border:1px dashed var(--line2); border-radius:10px; padding:22px; text-align:center; }
 .file-viewer__placeholder b { color:var(--ink); font-size:12px; }
+.file-viewer__placeholder .ui-button { display:flex; margin:12px auto 0; }
 .file-viewer__placeholder p { margin:6px 0 0; color:var(--faint); font-size:var(--t-xs); line-height:1.6; }
 
 /* 摆在右侧面板里时，这条就是那一格的头带：跟面板头带、任务头一样高（44），基线对得上。 */

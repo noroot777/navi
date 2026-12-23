@@ -8,6 +8,7 @@ import {
   Trash,
   Warning,
 } from "@phosphor-icons/react";
+import { useViaHub } from "../auth/authContext.ts";
 import { api, type FileEntryOverview } from "../lib/api.ts";
 import { localeNumber } from "../lib/localeFormat.ts";
 import { useZoomLayer } from "../lib/zoomLayer.tsx";
@@ -48,6 +49,8 @@ export function FolderViewer({
   onClose: () => void;
   notify: (message: string) => void;
 }) {
+  // 经 Hub 打开时人不在那台电脑前：在它屏幕上打开东西的两个入口都不摆。
+  const viaHub = useViaHub();
   const [overview, setOverview] = useState<FileEntryOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -123,13 +126,13 @@ export function FolderViewer({
         }]}
         // 「在文件夹中查看」是在访达里**定位**它（父目录选中），这一颗是把它当工程目录
         // 交给编辑器。两件事，所以分开放。
-        fixed={<OpenInIdeMenu taskId={taskId} path={path} notify={notify} />}
+        fixed={viaHub ? null : <OpenInIdeMenu taskId={taskId} path={path} notify={notify} />}
         menu={[
-          {
+          ...(viaHub ? [] : [{
             label: "在文件夹中查看",
             icon: <FolderOpen size={15} aria-hidden="true" />,
             onPick: () => void reveal(),
-          },
+          }]),
           {
             label: "复制完整路径",
             icon: <Copy size={15} aria-hidden="true" />,

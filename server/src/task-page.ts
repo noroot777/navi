@@ -304,7 +304,7 @@ export async function pagePreviewNotice(
   const plan = await planModuleScripts(rewriteHtml(html, base), workspaceRoot, pageBase, fileDir);
   const blocked = blockedModuleScripts(plan);
   return blocked
-    ? "这个网页要用模块脚本（ES module），沙箱预览里跑不起来，你看到的多半只是个空壳。点「在浏览器中打开」看完整效果。"
+    ? "这个网页要用模块脚本（ES module），沙箱预览里跑不起来，你看到的多半只是个空壳。"
     : null;
 }
 

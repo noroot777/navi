@@ -357,13 +357,13 @@ function parseByteRange(header: string | null | undefined, total: number) {
  * 认 Range 是音视频能用的前提：`<video>` 想拖进度条就得能只取中间一段，Safari 更是
  * 不给 206 就直接不播。所以这里不再只有「整份」一种回法。
  */
-export async function openRawStream(root: WorkspaceRoot, relPath: string, range?: string | null) {
+export async function openRawStream(root: WorkspaceRoot, relPath: string, range?: string | null, download = false) {
   const abs = await resolveInRoot(root.path, relPath);
   const info = await stat(abs).catch(() => null);
   if (!info || info.isDirectory()) throw Object.assign(new Error("文件不存在"), { status: 404 });
   const mime = MIME_BY_EXTENSION[extensionOf(abs)] ?? "application/octet-stream";
-  // 音视频不设上限：字节是流式吐的、不进内存，`<video>` 还会按区间一段段取；成片动辄几百 MB，拦下就是「点开了放不出来」。
-  const streamed = mime.startsWith("video/") || mime.startsWith("audio/");
+  // 音视频和下载不设上限：字节是流式吐的、不进内存，`<video>` 还会按区间一段段取；成片动辄几百 MB，拦下就是「点开了放不出来」。
+  const streamed = download || mime.startsWith("video/") || mime.startsWith("audio/");
   if (!streamed && info.size > MAX_RAW_BYTES) throw Object.assign(new Error("文件过大，无法在线预览"), { status: 413 });
   const window = parseByteRange(range, info.size);
   return {

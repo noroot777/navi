@@ -4,15 +4,19 @@ import {
   CaretRight,
   Code,
   Copy,
+  DownloadSimple,
   FolderOpen,
   GitDiff,
   Globe,
   Trash,
   Warning,
 } from "@phosphor-icons/react";
+import { useViaHub } from "../auth/authContext.ts";
 import { ImageZoomControls } from "../components/ImageZoomControls.tsx";
+import { Button } from "../components/ui.tsx";
 import { useImageZoom } from "../components/useImageZoom.ts";
 import { api, type FileContent } from "../lib/api.ts";
+import { downloadUrl } from "../lib/downloadUrl.ts";
 import { apiUrl } from "../lib/hubMachine.ts";
 import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
@@ -60,7 +64,8 @@ function ImageBody({ src, name }: { src: string; name: string }) {
  *
  * 跑不全的那一类由服务端在 `pageNotice` 里说明（模块脚本在沙箱里加载不了——给它放行
  * 就等于把工作区文件交给页面读）。加上页面在**打包后的 JS 里** `fetch("/api/…")` 这种
- * 改不动的地址，所以头上那颗「在浏览器中打开」是**兜底出口**，不是冗余入口。
+ * 改不动的地址，所以头上那颗「在浏览器中打开」是**兜底出口**，不是冗余入口。经 Hub 打开时没有这个出口：
+ * 那颗换成新标签页，看的还是这条被钉住的地址，图的是手机上占满整屏。
  */
 function PageBody({ url, path }: { url: string; path: string }) {
   return (
@@ -79,12 +84,15 @@ function Body({
   anchor,
   pageUrl,
   showSource,
+  onDownload,
 }: {
   taskId: string;
   file: FileContent;
   anchor: FileAnchor | null;
   pageUrl: string | null;
   showSource: boolean;
+  /** 经 Hub 打开时才有：看不了的文件存到手上这台设备，直接打开时走「打开方式」。 */
+  onDownload: (() => void) | null;
 }) {
   const rawUrl = api.taskFileRawUrl(taskId, file.path);
   if (file.kind === "image") return <ImageBody src={rawUrl} name={file.name} />;
@@ -117,8 +125,10 @@ function Body({
   if (file.kind === "binary") {
     return (
       <div className="file-viewer__placeholder">
-        <b>这是一个二进制文件</b>
-        <p>网页里没法有意义地显示它的内容。用上方的「打开方式」交给本机的应用，或者在文件夹中查看。</p>
+        <b>{onDownload ? "这种文件要下载后打开" : "这是一个二进制文件"}</b>
+        {onDownload
+          ? <Button onClick={onDownload}>下载</Button>
+          : <p>网页里没法有意义地显示它的内容。用上方的「打开方式」交给本机的应用，或者在文件夹中查看。</p>}
       </div>
     );
   }
@@ -190,6 +200,8 @@ export function FileViewer({
   onClose: () => void;
   notify: (message: string) => void;
 }) {
+  // 经 Hub 打开时人不在那台电脑前：在它屏幕上打开东西的入口都不摆，换成在手上这台设备看得到的。
+  const viaHub = useViaHub();
   const [file, setFile] = useState<FileContent | null>(null);
   /** `file` 是按哪个路径取回来的：换文件那一刻屏幕上还是上一份，锚点不能拿去滚它。 */
   const [loadedPath, setLoadedPath] = useState<string | null>(null);
@@ -269,6 +281,13 @@ export function FileViewer({
     }
   };
 
+  /** 占满整屏看：网页、PDF。没有就是 null。 */
+  const tabUrl = !viaHub ? null
+    : pageUrl ? apiUrl(pageUrl)
+    : file?.kind === "pdf" ? api.taskFileRawUrl(taskId, file.path)
+    : null;
+  const download = () => downloadUrl(api.taskFileDownloadUrl(taskId, path));
+
   const reveal = async () => {
     setRevealing(true);
     try {
@@ -330,7 +349,13 @@ export function FileViewer({
           }] : []),
           // 沙箱预览做不到完全保真（打包后的 JS 里 fetch("/api/…") 改不动），所以网页多给
           // 一颗直达按钮，而不是让用户到「打开方式」菜单里翻。
-          ...(pageUrl ? [{
+          ...(tabUrl ? [{
+            key: "tab",
+            label: "在新标签页打开",
+            icon: <Globe size={14} aria-hidden="true" />,
+            onClick: () => void window.open(tabUrl, "_blank", "noopener"),
+          }] : []),
+          ...(pageUrl && !viaHub ? [{
             key: "browser",
             label: "在浏览器中打开",
             icon: <Globe size={14} aria-hidden="true" />,
@@ -344,14 +369,20 @@ export function FileViewer({
             onClick: onOpenDiff,
           }] : []),
         ]}
-        fixed={<OpenWithMenu taskId={taskId} path={path} notify={notify} />}
+        fixed={viaHub ? null : <OpenWithMenu taskId={taskId} path={path} notify={notify} />}
         menu={[
           {
+            label: "下载",
+            icon: <DownloadSimple size={15} aria-hidden="true" />,
+            disabled: !file,
+            onPick: download,
+          },
+          ...(viaHub ? [] : [{
             label: "在文件夹中查看",
             icon: <FolderOpen size={15} aria-hidden="true" />,
             disabled: revealing,
             onPick: () => void reveal(),
-          },
+          }]),
           {
             label: "复制完整路径",
             icon: <Copy size={15} aria-hidden="true" />,
@@ -376,7 +407,8 @@ export function FileViewer({
       {file?.truncated && (
         <p className="file-viewer__notice">
           <Warning size={12} aria-hidden="true" />
-          文件超过 2 MB，只显示了前面一部分。要看全文请用本机应用打开。
+          文件超过 2 MB，只显示了前面一部分。{viaHub ? null : "要看全文请用本机应用打开。"}
+          {viaHub && <button type="button" className="file-viewer__notice-action" onClick={download}>下载全文</button>}
         </p>
       )}
 
@@ -384,15 +416,17 @@ export function FileViewer({
       {pageNotice && !showSource && (
         <p className="file-viewer__notice">
           <Warning size={12} aria-hidden="true" />
-          {pageNotice}
-          <button
-            type="button"
-            className="file-viewer__notice-action"
-            disabled={openingExternally}
-            onClick={() => void openExternally()}
-          >
-            在浏览器中打开
-          </button>
+          {pageNotice}{viaHub ? "完整效果要在那台电脑上看。" : null}
+          {!viaHub && (
+            <button
+              type="button"
+              className="file-viewer__notice-action"
+              disabled={openingExternally}
+              onClick={() => void openExternally()}
+            >
+              在浏览器中打开
+            </button>
+          )}
         </p>
       )}
 
@@ -400,7 +434,7 @@ export function FileViewer({
         {loading && <p className="file-viewer__state"><NaviLoader />正在读取…</p>}
         {error && <p className="file-viewer__state is-error"><Warning size={14} aria-hidden="true" />{error}</p>}
         {!loading && !error && file && (
-          <Body taskId={taskId} file={file} anchor={fileAnchor} pageUrl={pageUrl} showSource={showSource} />
+          <Body taskId={taskId} file={file} anchor={fileAnchor} pageUrl={pageUrl} showSource={showSource} onDownload={viaHub ? download : null} />
         )}
       </div>
       {deletion.dialog}

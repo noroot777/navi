@@ -20,7 +20,7 @@ const NOT_VIA_HUB: Unavailable[] = [
   { pattern: /^\/api\/auth\/project-invite\//, why: "Hub 上没有跨账号共享的项目" },
   { pattern: /^\/api\/projects\/[^/]+\/(?:members|invite)(?:\/|$)/, why: "Hub 上没有跨账号共享的项目" },
   { pattern: /^\/api\/(?:open-local|host\/pick-directory|ides)$/, why: "这是在你电脑屏幕上打开东西的接口" },
-  { pattern: /^\/api\/tasks\/[^/]+\/file\/(?:openers|locate|reveal|open-in-ide|open)$/, why: "这是在你电脑屏幕上打开东西的接口" },
+  { pattern: /^\/api\/tasks\/[^/]+\/file\/(?:openers|reveal|open-in-ide|open)$/, why: "这是在你电脑屏幕上打开东西的接口" },
   { pattern: /^\/api\/(?:navi|ash)-mcp\/host-setup$/, why: "改本机 CLI 的配置要在本机上做" },
   { pattern: /^\/api\/(?:host|restart-impact|restart-freeze|runtime-handover)$/, why: "宿主机维护只在本机上做" },
   { pattern: /^\/api\/handoff(?:\/|$)/, why: "机器之间的接力不经 Hub" },

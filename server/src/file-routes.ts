@@ -127,7 +127,8 @@ export function mountFileRoutes(api: Hono) {
       return c.json({ error: "这个任务自己的工作目录已经不在了" }, 404);
     }
     try {
-      const raw = await openRawStream(root, c.req.query("path") ?? "", c.req.header("range"));
+      const download = c.req.query("download") === "1";
+      const raw = await openRawStream(root, c.req.query("path") ?? "", c.req.header("range"), download);
       return new Response(Readable.toWeb(raw.stream) as ReadableStream, {
         // 206 那一档是音视频能拖进度条的前提（Safari 不给 206 干脆不播）。
         status: raw.range ? 206 : 200,
@@ -138,8 +139,8 @@ export function mountFileRoutes(api: Hono) {
           "content-length": String(raw.size),
           "accept-ranges": "bytes",
           ...(raw.range ? { "content-range": `bytes ${raw.range.start}-${raw.range.end}/${raw.total}` } : {}),
-          // 一律 inline：这个端点只服务预览，不该触发下载。
-          "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(raw.name)}`,
+          // 预览一律 inline；用户点了「下载」才带 `download=1`。
+          "content-disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(raw.name)}`,
           "cache-control": "no-store",
         },
       });
@@ -220,8 +221,8 @@ export function mountFileRoutes(api: Hono) {
       ? await locateEntries(root, paths)
       : Object.fromEntries(paths.map((path) => [path, null]));
     // 工作区外的本机路径（成片常落在 `~/Movies`、素材库）：`/open-local` 打得开的，标成 local，
-    // 点下去交给本机程序。打不开的人（不在本机 / Tailscale）不给，给了也只是一个点了报 403 的链接。
-    if (isTrustedLocalOpenRemote(remoteAddressOf(c))) {
+    // 点下去交给本机程序。打不开的人（不在本机 / Tailscale、经 Hub 来的）不给，给了也只是一个点了报 403 的链接。
+    if (actorOf(c).kind !== "hub" && isTrustedLocalOpenRemote(remoteAddressOf(c))) {
       await Promise.all(paths.map(async (path) => {
         if (entries[path] || !LOCAL_SHAPE.test(path)) return;
         const abs = await resolveOpenableLocalPath(path);

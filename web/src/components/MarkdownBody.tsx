@@ -15,6 +15,7 @@ import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
 import { CodeBlockScope, MarkdownCode, TaskFileLinkBase, useTaskFileHref } from "./TaskFileLink.tsx";
 import { refreshExpiredEvidence, useExpiredEvidence } from "../free-workflow/expiredEvidence.ts";
 import { useLeftDrawer, type LeftDrawerEntry } from "./LeftDrawer.tsx";
+import { useViaHub } from "../auth/authContext.ts";
 import { pageViaHub } from "../hub/hubPresence.ts";
 import { pageUrl } from "../lib/hubMachine.ts";
 import { imageSrcAllowed } from "../lib/safeUrl.ts";
@@ -142,7 +143,10 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     const reportFile = reviewFile !== null && /\.md$/i.test(reviewFile.name);
     const reviewMarkdown = reportFile && latest.current.onReviewReport !== null;
     // 报告没地方读时照它的证据地址另开标签页，不去本机系统里开那份文件（浏览器可能不在那台机器上）。
-    const localOpen = reportFile ? null : localOpenUrl(href);
+    const onDisk = reportFile ? null : localOpenUrl(href);
+    const viaHub = useViaHub();
+    // 经 Hub 打开时人不在那台电脑前，没有「交给本机应用打开」这条路。
+    const localOpen = viaHub ? null : onDisk;
     // 指向图片的链接跟内嵌图走同一个灯箱（也就跟同一条消息里的其它图编在一组，
     // 能左右翻）。按住 ⌘/Ctrl/Shift 或中键仍然是浏览器原来那套「新标签页打开」，
     // 由 PreviewableImageLink 自己让路。
@@ -205,6 +209,9 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
         </a>
       );
     }
+    // 工作区外的本机文件，经 Hub 时哪儿都打不开：只留字，不画成链接。文档里的链接解出来的 `/file/raw` 只是照路径
+    // 拼的地址；走到这里说明问过服务端、工作区里没有它（上面 fileLink 为 null），不算有地方看。
+    if (viaHub && onDisk && (!reviewFile || reviewFile.url.includes("/file/raw?"))) return <span>{props.children}</span>;
     return (
       <a
         {...props}

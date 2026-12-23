@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context, type Next } from "hono";
 import { removeTmpStage } from "./tmp-db.js";
 
 const stage = mkdtempSync(join(tmpdir(), "navi-file-raw-"));
@@ -23,10 +23,11 @@ process.env.NAVI_DB = join(stage, "ash.db");
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 
-const [{ db, ensureSchema }, schema, { mountFileRoutes }] = await Promise.all([
+const [{ db, ensureSchema }, schema, { mountFileRoutes }, { setActor, SINGLE_USER_ID }] = await Promise.all([
   import("../src/db/index.js"),
   import("../src/db/schema.js"),
   import("../src/file-routes.js"),
+  import("../src/auth/context.js"),
 ]);
 const { projects, sessions, tasks } = schema;
 
@@ -93,11 +94,22 @@ try {
   await response.arrayBuffer();
   response = await raw("live", "output/big.png");
   assert.equal(response.status, 413, "非音视频的大文件照旧拒");
+  // 点了「下载」：回 attachment、名字带得过去，也不受预览那道上限。
+  response = await raw("live", "output/big.png", "&download=1");
+  assert.equal(response.status, 200, "下载是流式的，大文件照样给");
+  assert.equal(response.headers.get("content-length"), String(65 * 1024 * 1024));
+  await response.body?.cancel();
+  writeFileSync(join(work, "output", "周报 1.docx"), "docx");
+  response = await raw("live", "output/周报 1.docx", "&download=1");
+  assert.equal(response.headers.get("content-disposition"), `attachment; filename*=UTF-8''${encodeURIComponent("周报 1.docx")}`);
+  assert.equal(await response.text(), "docx");
+  assert.match((await raw("live", "output/shot.txt")).headers.get("content-disposition") ?? "", /^inline;/, "预览照旧不触发下载");
+  assert.equal((await raw("live", "../outside.txt", "&download=1")).status, 400, "下载也出不了工作目录");
 
   // ⑦ locate：工作区外的本机音视频，只对本机 / Tailscale 来源标成 local（点了交给本机播放器）
   mkdirSync(join(home, "Movies"), { recursive: true });
   writeFileSync(join(home, "Movies", "成片.mp4"), "mp4");
-  const locate = (env?: unknown) => api.request("/tasks/live/file/locate", {
+  const locate = (env?: unknown, app = api) => app.request("/tasks/live/file/locate", {
     method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ paths: ["output/shot.txt", "~/Movies/成片.mp4", join(stage, "outside.txt"), "~/Movies/没有.mp4"] }),
   }, env);
@@ -110,6 +122,16 @@ try {
   const remote = (await (await locate({ incoming: { socket: { remoteAddress: "192.168.1.9" } } })).json() as { entries: Record<string, unknown> }).entries;
   assert.equal(remote["~/Movies/成片.mp4"], null, "不在本机 / Tailscale 的来源打不开 open-local，不给它链接");
   assert.equal((await (await locate()).json() as { entries: Record<string, unknown> }).entries["~/Movies/成片.mp4"], null, "问不出来源的按不可信算");
+  // 经 Hub 来的：人不在这台电脑前，来源地址再像本机也不给，也不透露工作区外有什么。
+  const viaHub = new Hono();
+  viaHub.use("*", async (c: Context, next: Next) => {
+    setActor(c, { kind: "hub", userId: SINGLE_USER_ID, role: "admin", name: "经 Hub · 张三" });
+    await next();
+  });
+  mountFileRoutes(viaHub);
+  const fromHub = (await (await locate(local, viaHub)).json() as { entries: Record<string, unknown> }).entries;
+  assert.deepEqual(fromHub["output/shot.txt"], { path: "output/shot.txt", kind: "file" });
+  assert.equal(fromHub["~/Movies/成片.mp4"], null, "经 Hub 时工作区外的一律当没有");
 
   console.log("任务工作目录原始字节(workspaceOnly)回归通过");
 } finally {

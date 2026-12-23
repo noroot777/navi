@@ -67,7 +67,7 @@
   - 本机自己的配对和访问密钥：`/api/auth/pair*`、`/api/remote-access*`
   - 机器之间的接力：`/api/handoff/*`
   - 本机 CLI 子进程调用的接口：LLM 中继 `/api/llm-providers/:id/(convert|context-1m)/*`、agent 钩子 `/api/hooks/claude-monitor`
-  - 「在本机屏幕上打开东西」的接口：`/api/open-local`、`/api/host/pick-directory`、`/api/tasks/:id/file/{open,reveal,open-in-ide,locate,openers}`、`/api/ides`、`/api/navi-mcp/host-setup`
+  - 「在本机屏幕上打开东西」的接口：`/api/open-local`、`/api/host/pick-directory`、`/api/tasks/:id/file/{open,reveal,open-in-ide,openers}`、`/api/ides`、`/api/navi-mcp/host-setup`
   - 宿主机维护：`/api/restart-*`、`/api/runtime-handover`
   - 项目成员和项目邀请
   - 预览：没配预览域名时不提供；配了以后，主域名上只有打开预览那一跳，`/preview/*` 只在预览域名上（第 13 节）
