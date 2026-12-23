@@ -24,11 +24,22 @@ import type { FileAnchor } from "./useFileView.ts";
 import { ViewerBar } from "./ViewerBar.tsx";
 import { NaviLoader } from "../brand/NaviLoader.tsx";
 
-function TextBody({ file }: { file: FileContent }) {
+function TextBody({ file, anchor }: { file: FileContent; anchor: FileAnchor | null }) {
   const lines = useMemo(() => (file.text ?? "").split("\n"), [file.text]);
+  const gutter = useRef<HTMLDivElement>(null);
+  const line = anchor?.line !== undefined && anchor.line <= lines.length ? anchor.line : null;
+  const mark = useRef<HTMLDivElement>(null);
+  // 位置照行号那一格量，不按「行高 × 行数」算：浏览器把每行高度取整过，几百行就差出半行。
+  useEffect(() => {
+    const number = line === null ? null : gutter.current?.children[line - 1] as HTMLElement | undefined;
+    if (!number || !mark.current) return;
+    mark.current.style.top = `${number.offsetTop}px`;
+    number.scrollIntoView({ block: "center" });
+  }, [anchor, line]);
   return (
     <div className="file-viewer__code">
-      <div className="file-viewer__gutter" aria-hidden="true">
+      {line !== null && <div className="file-viewer__line" ref={mark} />}
+      <div className="file-viewer__gutter" aria-hidden="true" ref={gutter}>
         {lines.map((_line, index) => <span key={index}>{index + 1}</span>)}
       </div>
       <pre className="file-viewer__text"><code>{file.text}</code></pre>
@@ -122,7 +133,7 @@ function Body({
       </div>
     );
   }
-  return <TextBody file={file} />;
+  return <TextBody file={file} anchor={anchor} />;
 }
 
 const EDITABLE = "input, textarea, select, [contenteditable='true'], [contenteditable='']";
@@ -173,7 +184,7 @@ export function FileViewer({
 }: {
   taskId: string;
   path: string;
-  /** 正文里的链接指着这份文件的哪一节；渲染完滚过去（只认 Markdown 排版那一面）。 */
+  /** 打开后停在哪一节（Markdown 排版那一面）或哪一行（源码那一面）。 */
   anchor?: FileAnchor | null;
   /**
    * 这份文件是从哪一串里点开的（同一组生成物、同一层文件），按页面上的先后排。给了就能
@@ -206,8 +217,9 @@ export function FileViewer({
   const markdown = file?.kind === "text" && MARKDOWN_PATTERN.test(file.path);
   const [showSource, setShowSource] = useState(false);
   useEffect(() => setShowSource(false), [path]);
-  // 点了一处指着某一节的链接：要的是排版里的那一节，源码那一面没有可滚的标题。
-  useEffect(() => { if (anchor) setShowSource(false); }, [anchor]);
+  // 指着某一节的链接要的是排版里的那一节，源码那一面没有可滚的标题；指着某一行的反过来，
+  // 行号只有源码那一面有。
+  useEffect(() => { if (anchor) setShowSource(anchor.line !== undefined); }, [anchor]);
   const fileAnchor = anchor && anchor.path === path && loadedPath === path ? anchor : null;
   // 换了一份文件就从开头读：滚动容器是同一个元素，不归零就带着上一份的位置。排在 layout
   // 阶段，正文里那次滚到锚点（MarkdownFileBody 的 effect）在它之后。

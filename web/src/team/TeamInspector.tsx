@@ -124,6 +124,7 @@ export const TEAM_INSPECTORS: readonly InspectorDescriptor<TeamInspectorContext>
         taskId={context.task.id}
         activePath={context.fileView.activePath}
         onOpenFile={context.fileView.openFile}
+        onOpenLine={context.fileView.openFileAtLine}
         onOpenFolder={context.fileView.openFolder}
         onOpenDiff={context.fileView.openDiff}
         notify={context.notify}

@@ -54,7 +54,7 @@ const CACHE_TTL_MS = 5_000;
  * `dist` / `build` / `out` / `target` 这些**故意不在**这里 —— 它们多半被 .gitignore 挡着，
  * 现在按「已忽略」排到后面就够了，用户真要引用一份构建产物仍然找得到。
  */
-const SKIP_DIRS = new Set([
+export const SKIP_DIRS = new Set([
   ".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
   ".cache", ".turbo", ".gradle", "Pods", ".DS_Store",
 ]);
@@ -193,7 +193,7 @@ export function forgetFileListing(root: string): void {
   cache.delete(root);
 }
 
-function splitPath(path: string): { name: string; dir: string } {
+export function splitPath(path: string): { name: string; dir: string } {
   const at = path.lastIndexOf("/");
   return at < 0 ? { name: path, dir: "" } : { name: path.slice(at + 1), dir: path.slice(0, at) };
 }
@@ -274,9 +274,19 @@ function directoriesOf(files: string[]): string[] {
 
 export async function searchWorkspaceFiles(
   root: string,
-  options: { gitRepo?: boolean; query?: string; limit?: number } = {},
+  options: {
+    gitRepo?: boolean;
+    query?: string;
+    limit?: number;
+    /** 默认连 .gitignore 挡着的也给（排在最后）；文件面板没开「显示被忽略的」时不要它们。 */
+    includeIgnored?: boolean;
+  } = {},
 ): Promise<SearchResult> {
-  const { files, ignored, truncated } = await listFiles(root, options.gitRepo !== false);
+  const listing = await listFiles(root, options.gitRepo !== false);
+  const { ignored, truncated } = listing;
+  const files = options.includeIgnored === false
+    ? listing.files.filter((path) => !ignored.has(path))
+    : listing.files;
   const limit = Math.min(Math.max(1, options.limit ?? DEFAULT_LIMIT), MAX_LIMIT);
   const query = (options.query ?? "").trim().toLowerCase().replace(/\\/g, "/");
 

@@ -50,7 +50,11 @@ type FileViewState = {
   seq: number;
 };
 
-export type FileAnchor = { path: string; id: string; seq: number };
+/** 要停在哪儿：Markdown 的某一节（`id`），或者全文的某一行（`line`，搜内容点开的）。 */
+export type FileAnchor = { path: string; seq: number } & (
+  | { id: string; line?: undefined }
+  | { line: number; id?: undefined }
+);
 
 const CLOSED: FileViewState = { filePath: null, reel: null, folderPath: null, diff: null, anchor: null, behind: null, zoomed: false, seq: 0 };
 
@@ -77,6 +81,10 @@ export function useFileView(taskId: string) {
       zoomed: current.zoomed,
       seq: current.seq + 1,
     }
+  )), []);
+  /** 打开全文并停在某一行。 */
+  const openFileAtLine = useCallback((path: string, line: number) => setState((current) => (
+    { ...CLOSED, filePath: path, anchor: { path, line, seq: current.seq + 1 }, zoomed: current.zoomed, seq: current.seq + 1 }
   )), []);
   const openFolder = useCallback((path: string) => setState((current) => (
     { filePath: null, reel: null, folderPath: path, diff: null, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
@@ -123,7 +131,7 @@ export function useFileView(taskId: string) {
     reel: state.reel,
     folderPath: state.folderPath,
     diff: state.diff,
-    /** 这份文件要滚到的那一节（正文里的 `plan.md#实现方案` 点开的）。 */
+    /** 这份文件要滚到的那一节或那一行。 */
     anchor: state.anchor,
     /** 文件树和改动列表里该高亮哪一行——摊的是 diff、全文还是文件夹，对它们来说是同一个路径。 */
     activePath: state.filePath ?? state.diff?.path ?? state.folderPath ?? null,
@@ -135,6 +143,7 @@ export function useFileView(taskId: string) {
     seq: state.seq,
     openFile,
     openFileAt,
+    openFileAtLine,
     openFolder,
     openDiff,
     stepFile,

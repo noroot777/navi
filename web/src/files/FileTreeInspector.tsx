@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise,
   ArrowSquareOut,
@@ -6,9 +6,6 @@ import {
   CaretRight,
   Eye,
   EyeSlash,
-  File,
-  FileImage,
-  FilePdf,
   Folder,
   FolderOpen,
   GitBranch,
@@ -17,15 +14,12 @@ import {
 import { api, type FileEntry } from "../lib/api.ts";
 import { OpenInIdeMenu } from "./OpenInIdeMenu.tsx";
 import { InspNote } from "../inspector/parts.tsx";
-import { formatSize, isImageName, ROOT_SOURCE_LABEL, siblingReel, useFileTree } from "./fileModel.ts";
+import { formatSize, ROOT_SOURCE_LABEL, siblingReel, useFileTree } from "./fileModel.ts";
 import { KIND_BADGE, KIND_LABEL, type ScmDiffTarget } from "../scm/scmModel.ts";
 import { fileGitDecorations, type FileGitDecoration } from "./fileGitDecorations.ts";
-
-function FileGlyph({ name }: { name: string }) {
-  if (name.toLowerCase().endsWith(".pdf")) return <FilePdf size={13} aria-hidden="true" />;
-  if (isImageName(name)) return <FileImage size={13} aria-hidden="true" />;
-  return <File size={13} aria-hidden="true" />;
-}
+import { FileGlyph } from "./FileGlyph.tsx";
+import { FileSearchField, FileSearchResults } from "./FileSearch.tsx";
+import { useFileSearch } from "./useFileSearch.ts";
 
 function Level({
   path,
@@ -80,6 +74,7 @@ function Level({
             <div className="file-tree__row-wrap">
               <button
                 type="button"
+                data-path={entry.path}
                 className={`file-tree__row${active ? " is-active" : ""}${entry.ignored ? " is-ignored" : ""}`}
                 data-git-kind={decoration?.kind}
                 aria-label={gitLabel
@@ -146,6 +141,25 @@ function Level({
   );
 }
 
+interface FileTreeInspectorProps {
+  taskId: string;
+  activePath: string | null;
+  /** 第二个参数是同一层里跟它同类的文件（图片一串、其余一串），中间栏据此摊开「上一张 / 下一张」。 */
+  onOpenFile: (path: string, reel?: readonly string[]) => void;
+  /** 搜内容点中一行：打开全文并停在那一行。 */
+  onOpenLine: (path: string, line: number) => void;
+  /** 在中间栏摊开文件夹详情。没接就不显示行尾那颗按钮。 */
+  onOpenFolder?: (path: string) => void;
+  onOpenDiff?: (target: ScmDiffTarget) => void;
+  /** 「交给本机打开」那两颗按钮的回执（成功说打开了哪个，失败把原话端出来）。 */
+  notify: (message: string) => void;
+}
+
+/** 按任务重挂：树展开到哪、搜到哪都是这个任务自己的。 */
+export function FileTreeInspector(props: FileTreeInspectorProps) {
+  return <TaskFileTree key={props.taskId} {...props} />;
+}
+
 /**
  * 任务工作目录的文件树。
  *
@@ -163,32 +177,38 @@ function Level({
  * 头部那两颗「交给本机打开」只对**工作目录本身**：在文件管理器里打开它、用某个 IDE 打开
  * 它。子目录的同类入口在中间栏的文件夹详情里——树里一行 24px，放不下第三颗按钮。
  */
-export function FileTreeInspector({
+function TaskFileTree({
   taskId,
   activePath,
   onOpenFile,
+  onOpenLine,
   onOpenFolder,
   onOpenDiff,
   notify,
-}: {
-  taskId: string;
-  activePath: string | null;
-  /** 第二个参数是同一层里跟它同类的文件（图片一串、其余一串），中间栏据此摊开「上一张 / 下一张」。 */
-  onOpenFile: (path: string, reel?: readonly string[]) => void;
-  /** 在中间栏摊开文件夹详情。没接就不显示行尾那颗按钮。 */
-  onOpenFolder?: (path: string) => void;
-  onOpenDiff?: (target: ScmDiffTarget) => void;
-  /** 「交给本机打开」那两颗按钮的回执（成功说打开了哪个，失败把原话端出来）。 */
-  notify: (message: string) => void;
-}) {
+}: FileTreeInspectorProps) {
   const tree = useFileTree(taskId);
-  const [showIgnored, setShowIgnored] = useState(false);
+  const search = useFileSearch(taskId);
+  const { showIgnored, setShowIgnored } = search;
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchResults = useRef<HTMLDivElement>(null);
+  const treeBody = useRef<HTMLDivElement>(null);
+  /** 搜索里点中的文件夹：回到树里展开它。它的上级还在一层层读，那一行出现了才滚得过去。 */
+  const [locating, setLocating] = useState<string | null>(null);
+  useEffect(() => {
+    if (!locating) return;
+    const row = treeBody.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(locating)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.focus({ preventScroll: true });
+    setLocating(null);
+  }, [locating, tree.children]);
   const [refreshing, setRefreshing] = useState(false);
   const decorations = useMemo(() => fileGitDecorations(tree.git), [tree.git]);
   const rootLabel = useMemo(() => tree.root ? ROOT_SOURCE_LABEL[tree.root.source] : null, [tree.root]);
 
   const refresh = async () => {
     setRefreshing(true);
+    search.rerun();
     try {
       await tree.refresh();
     } finally {
@@ -247,12 +267,33 @@ export function FileTreeInspector({
         </button>
       </header>
 
+      <FileSearchField search={search} input={searchInput} results={searchResults} />
+
       {tree.error && <InspNote tone="bad" icon={<Warning weight="fill" />} role="alert">{tree.error}</InspNote>}
 
       {tree.git?.error && <InspNote tone="warn" role="status">Git 状态读取失败，改动标识暂不可用：{tree.git.error}</InspNote>}
       {tree.git?.truncated && <p className="file-tree__hint file-tree__hint--head">Git 改动过多，部分文件和目录的标识未显示</p>}
 
-      <div className="file-tree__body">
+      {search.active ? (
+        <FileSearchResults
+          search={search}
+          input={searchInput}
+          results={searchResults}
+          gitRepo={!!tree.root?.gitRepo}
+          activePath={activePath}
+          decorations={decorations}
+          onPick={(hit, files) => {
+            const diffTarget = onOpenDiff ? decorations.get(hit.path)?.diff : null;
+            if (hit.kind === "dir") {
+              search.setRaw("");
+              tree.revealPath(`${hit.path}/`);
+              setLocating(hit.path);
+            } else if (diffTarget && onOpenDiff) onOpenDiff(diffTarget);
+            else onOpenFile(hit.path, siblingReel(files, hit.path));
+          }}
+          onOpenLine={onOpenLine}
+        />
+      ) : <div className="file-tree__body" ref={treeBody}>
         <Level
           path=""
           depth={0}
@@ -270,7 +311,7 @@ export function FileTreeInspector({
           onOpenDiff={onOpenDiff}
           decorations={decorations}
         />
-      </div>
+      </div>}
     </div>
   );
 }

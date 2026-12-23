@@ -205,6 +205,19 @@ export type FileSearchResult = {
   more?: boolean;
 };
 
+/** 文件面板里搜内容：命中的文件和它的那几行（见 server/src/file-content-search.ts）。 */
+export type FileContentHit = {
+  path: string;
+  name: string;
+  dir: string;
+  matches: { line: number; text: string }[];
+};
+
+export type FileContentSearchResult = {
+  files: FileContentHit[];
+  truncated: boolean;
+};
+
 export type FileContent = {  path: string;
   name: string;
   size: number;
