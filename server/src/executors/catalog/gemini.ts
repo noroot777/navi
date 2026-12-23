@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
+import { MAX_TOOL_DETAIL, toolDetail } from "../tool-detail.js";
 import type { CliParser, CliSpec } from "./types.js";
 
 // ── gemini 的 stream-json 事件 ─────────────────────────────────────────────
@@ -35,17 +36,10 @@ const EXIT_HINT: Record<number, string> = {
 const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-Z\\-_]/g;
 const stripAnsi = (s: string) => s.replace(ANSI, "");
 
-const MAX_DETAIL = 300;
+/** 没有参数的调用不必留一对空括号。 */
 const detailOf = (params: unknown): string | undefined => {
-  if (params === undefined || params === null) return undefined;
-  let s: string;
-  try {
-    s = JSON.stringify(params) ?? "";
-  } catch {
-    return undefined;
-  }
-  if (!s || s === "{}") return undefined;
-  return s.length > MAX_DETAIL ? `${s.slice(0, MAX_DETAIL)}…` : s;
+  const detail = toolDetail(params);
+  return detail === "{}" ? undefined : detail;
 };
 
 // 惰性 async generator:所有 child.on(...) 都在函数体里注册,第一次迭代才跑。
@@ -102,7 +96,7 @@ const geminiStreamJsonParser: CliParser = async function* (ctx) {
         if (ev.status === "error") {
           const name = (ev.tool_id && toolNames.get(ev.tool_id)) || "tool";
           const why = ev.error?.message ?? ev.output ?? "(CLI 未给出原因)";
-          push({ kind: "tool", name, detail: `失败：${why}`.slice(0, MAX_DETAIL) });
+          push({ kind: "tool", name, detail: `失败：${why}`.slice(0, MAX_TOOL_DETAIL) });
         }
         break;
       case "error":

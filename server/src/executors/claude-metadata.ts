@@ -46,15 +46,6 @@ export function normalizeClaudeCliError(stderr: string): string {
   return unsupported ? claudeEffortUnsupportedMessage() : message;
 }
 
-export const shortJson = (v: unknown) => {
-  try {
-    const s = JSON.stringify(v);
-    return s && s.length > 1500 ? s.slice(0, 1497) + "…" : s;
-  } catch {
-    return undefined;
-  }
-};
-
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 /**
