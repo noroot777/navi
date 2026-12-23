@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import { createTaskFileLocator, type TaskFileTarget } from "./taskFileLocator.ts";
 
@@ -36,12 +36,22 @@ export function useTaskFileTarget(taskId: string | null, path: string | null): T
   return entry?.value;
 }
 
-/** 同上，问的是 `path` 在 `dirs`（近的在前）哪个目录下找得到。`taskId` 为空时不问。 */
+/** 同上，问的是 `path` 在 `dirs`（近的在前）哪个目录下找得到。`dirs` 为空时不问。 */
 export function useTaskFileUnder(taskId: string | null, path: string | null, dirs: readonly string[]): TaskFileTarget | null | undefined {
-  const target = useSyncExternalStore(locator.subscribe, () => (taskId && path ? locator.peekUnder(taskId, path, dirs) : undefined));
-  // 正文还在往外流时每一帧都重新排一次 `dirs`，内容没变就不重挂。
-  const key = dirs.join("\n");
-  useEffect(() => (taskId && path ? locator.watchUnder(taskId, path, dirs) : undefined), [taskId, path, key]);
+  const active = !!taskId && !!path && dirs.length > 0;
+  const target = useSyncExternalStore(locator.subscribe, () => (active ? locator.peekUnder(taskId, path, dirs) : undefined));
+  const watching = useRef<ReturnType<typeof locator.watchUnder> | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const current = locator.watchUnder(taskId, path);
+    watching.current = current;
+    return () => {
+      watching.current = null;
+      current.release();
+    };
+  }, [active, taskId, path]);
+  // 正文每重新解析一次 `dirs` 就是一个新数组，内容没变就不动。
+  useEffect(() => watching.current?.update(dirs), [active, taskId, path, dirs.join("\n")]);
   return target;
 }
 

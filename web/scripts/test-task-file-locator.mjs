@@ -163,8 +163,13 @@ function setup({ visible = () => true } = {}) {
   });
   const dirs = ["useState", "docs", "old"];
   assert.equal(locator.peekUnder("T", "design/a.html", dirs), undefined, "还没问到");
-  const release = locator.watchUnder("T", "design/a.html", dirs);
-  const later = locator.watchUnder("T", "later.md", dirs);
+  const watchUnder = (path) => {
+    const watching = locator.watchUnder("T", path);
+    watching.update(dirs);
+    return watching;
+  };
+  const first = watchUnder("design/a.html");
+  const later = watchUnder("later.md");
   await time.advance(200);
   assert.deepEqual(locator.peekUnder("T", "design/a.html", dirs), { path: "docs/design/a.html", kind: "file" }, "两个目录下都有时认近的");
   assert.equal(locator.peekUnder("T", "later.md", dirs), null, "哪个目录下都没有");
@@ -172,11 +177,39 @@ function setup({ visible = () => true } = {}) {
   disk.set("old/later.md", "file");
   await time.advance(MISS_TTL + SWEEP_MS + 200);
   assert.deepEqual(locator.peekUnder("T", "later.md", dirs), { path: "old/later.md", kind: "file" }, "后来才写出来的也会自己变成可点的");
-  release();
-  later();
-  const asked = calls.length;
+
+  // 不是目录的词问一次就够，拼出来又一直没有的过一阵也不再问（审查第 1 轮：曾经永远轮询）。
+  const missing = watchUnder("req.url");
+  await time.advance(200);
+  const words = calls.filter((path) => path === "useState").length;
+  await time.advance(HIT_TTL * 4);
+  locator.revisit();
+  await time.advance(200);
+  assert.equal(calls.filter((path) => path === "useState").length, words, "普通的词挂上时问一次就够，放着不动、切回页面都不重问");
+  const asked = calls.filter((path) => path === "docs/req.url").length;
+  assert.ok(asked > 1 && asked <= 4, `拼出来的没有就停：问了 ${asked} 次`);
+  missing.release();
+
+  // 正文往外流时换 `dirs`：已经挂着的不重问。
+  calls.length = 0;
+  first.update([...dirs, "newWord"]);
+  await time.advance(200);
+  assert.deepEqual(calls, ["newWord"], "只问新来的那个");
+
+  // 目录没了：拼在它下面的跟着放手，不再问。
+  disk.delete("docs");
+  disk.delete("docs/design/a.html");
+  await time.advance(HIT_TTL + SWEEP_MS + 200);
+  assert.deepEqual(locator.peekUnder("T", "design/a.html", dirs), { path: "old/design/a.html", kind: "file" }, "近的没了认下一个");
+  calls.length = 0;
+  await time.advance(HIT_TTL * 3);
+  assert.ok(!calls.some((path) => path.startsWith("docs")), `删掉的目录和它下面的路径都不再问：${calls}`);
+
+  first.release();
+  later.release();
+  calls.length = 0;
   await time.advance(HIT_TTL * 2);
-  assert.equal(calls.length, asked, "卸下来之后不再问");
+  assert.deepEqual(calls, [], "卸下来之后不再问");
 }
 
 console.log("✓ task file locator: 挂着的路径过期后自己重查（先提到后写出来会变成可点）；失败不改答案且会重试；没人看/后台不问；不存在的退避");

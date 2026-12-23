@@ -89,26 +89,30 @@ export function linkFilePath(href: string | undefined, taskId: string, baseDir =
 /** 写的是相对路径——只有这种才说得上「在哪个目录下」。 */
 export const isRelativePathText = (text: string) => !/^\s*(?:[\\/~]|[A-Za-z]:[\\/]|file:)/i.test(text);
 
+/** 去掉行列号之后的那串字；带着文件名里不会有的字符、或者是命令行开关和网址的，返回 null。 */
+function mentionText(text: string): string | null {
+  const raw = text.trim();
+  if (!raw || raw.length > 400) return null;
+  const path = raw.replace(LINE_SUFFIX, "");
+  if (!path || NOT_PATH.test(path) || path.startsWith("-") || (path.startsWith("~") && !HOME.test(path))) return null;
+  return hasUrlScheme(path) && !DRIVE.test(path) ? null : path;
+}
+
 /**
- * 行内代码里的那串字当目录讲是哪条路径。比 `codeFilePath` 多认一种：光秃秃一个词（`docs`）。
- * 单看它分不出是目录还是标识符，所以不拿它画链接，只在替别的路径找上级目录时问一声。
+ * 行内代码里的那串字当目录讲是哪条路径。不看形状：`docs` 像标识符、`conf.d` 像文件，是不是
+ * 目录都只有服务端答得了。光看 `docs` 这样的词不会把它画成链接，只在替别的路径找上级目录时问。
  */
 export function dirMentionPath(text: string, taskId: string): string | null {
-  const raw = text.trim();
-  // 末尾是扩展名的是文件，下面装不了东西；`.github` 这种点开头的目录、写明了 `/` 的不算。
-  if (/[^/\\]\.[A-Za-z][\w-]{0,9}$/.test(raw.replace(LINE_SUFFIX, ""))) return null;
-  if (/^[\p{L}\p{N}._-]{1,80}$/u.test(raw)) return raw.startsWith("-") ? null : placed(taskId, raw, "");
-  return codeFilePath(raw, taskId);
+  if (/^\s*file:\/\//i.test(text)) return linkFilePath(text, taskId);
+  const path = mentionText(text);
+  return path ? placed(taskId, path, "") : null;
 }
 
 /** 行内代码里的那串字指着工作区里哪条路径（相对的按工作区根解）。 */
 export function codeFilePath(text: string, taskId: string): string | null {
-  const raw = text.trim();
-  if (!raw || raw.length > 400) return null;
-  if (/^file:\/\//i.test(raw)) return linkFilePath(raw, taskId);
-  const path = raw.replace(LINE_SUFFIX, "");
-  if (!path || NOT_PATH.test(path) || path.startsWith("-") || (path.startsWith("~") && !HOME.test(path))) return null;
-  if (hasUrlScheme(path) && !DRIVE.test(path)) return null;
+  if (/^\s*file:\/\//i.test(text)) return text.length > 400 ? null : linkFilePath(text, taskId);
+  const path = mentionText(text);
+  if (!path) return null;
   // 形状：带目录分隔符，或者末尾是个扩展名（`package.json`、`AGENTS.md`）。
   if (!/[/\\]/.test(path) && !EXTENSION.test(path)) return null;
   return placed(taskId, path, "");

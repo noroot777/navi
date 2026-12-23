@@ -83,10 +83,11 @@ for (const [text, expected] of [
   [".github", ".github"],
   ["文档", "文档"],
   ["/srv/shared/docs", "/srv/shared/docs"],
-  // 文件下面装不了东西；命令、网址不是目录。
-  ["docs/plan.md", null],
-  ["a.ts:12", null],
-  ["npm run build", null],
+  // 名字里带点号、空格、括号的目录：长得像文件或命令也照问，是不是目录由服务端答（审查第 1 轮）。
+  ["docs/v2.beta", "docs/v2.beta"],
+  ["conf.d", "conf.d"],
+  ["design docs", "design docs"],
+  ["docs(v2)", "docs(v2)"],
   ["--flag", null],
   ["https://example.com/docs", null],
 ]) assert.equal(dirMentionPath(text, TASK), expected, `当目录讲：${text}`);
@@ -99,7 +100,7 @@ for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) asse
   const el = (tagName, children, properties = {}) => ({ type: "element", tagName, properties, children });
   const code = (value) => el("code", [text(value)]);
   const target = code("design/a.html");
-  const inLink = code("b.ts");
+  const inLink = code("--b");
   const fenced = code("vendor");
   rehypeMentions()({
     type: "root",
@@ -112,7 +113,7 @@ for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) asse
   assert.deepEqual(
     mentionedDirPaths(mentionsOf(target), TASK, ""),
     ["near", "far", "after"],
-    "前文里最近的排最前，后文垫底，重复的只算一次；代码块里的、网址、文件都不算",
+    "前文里最近的排最前，后文垫底，重复的只算一次；代码块里的、网址都不算",
   );
   assert.deepEqual(
     mentionedDirPaths(mentionsOf(target), TASK, null),
@@ -121,6 +122,11 @@ for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) asse
   );
   assert.equal(mentionsOf(inLink), undefined, "链接里的代码已有去处，不替它另找");
   assert.equal(mentionsOf(fenced), undefined);
+
+  // 夹在中间的词再多，也不许把真提到的目录挤掉（审查第 1 轮）。
+  const last = code("plans/b.md");
+  rehypeMentions()({ type: "root", children: [code("docs"), ...Array.from({ length: 500 }, (_, i) => code(`field_${i}`)), last] });
+  assert.ok(mentionedDirPaths(mentionsOf(last), TASK, "").includes("docs"));
 }
 
 console.log("✓ file link target: 行内代码按工作区根、链接按文档目录摆正；行列号去掉；命令/网址/越界一条不送去问");

@@ -9,6 +9,8 @@
 //   • 「有」五分钟复核一次（文件可能被删了）；
 //   • 「没有」先 20 秒、再按次数翻倍，封顶两分钟：长会话里那几十处 `fileView.openFile`
 //     一类永远不会存在，不该每 20 秒整批再问一遍；
+//   • 替别的路径找上级目录时顺带问的（`watchUnder`），连着几次「没有」就不再自动重查，
+//     见 PATIENCE；
 //   • 请求失败（断网、服务端重启）不改答案，只把下次重查排在 20 秒后——一次抖动不该把已经
 //     点得开的链接变回普通文字；
 //   • 缓存满了只清没人在看的那些。
@@ -33,8 +35,13 @@ const BATCH_WINDOW = 30;
 /** 跟服务端 `MAX_LOCATE_PATHS` 同一个数：多了就拆成几批。 */
 const BATCH_SIZE = 200;
 const MAX_KNOWN = 5000;
-/** 一条路径最多到几个目录下找：再远的目录跟它多半没关系，每多一个就多问一条。 */
-const MAX_PARENTS = 6;
+/**
+ * 挂着的路径连着答几次「没有」之后不再自动重查。正文自己写着的那条（`shown`）一直查；它附近的词
+ * 是不是目录（`dir`）问一次就够——`useState` 不会变成目录，写成路径的目录自己就有一处 `shown`；
+ * 拼出来的（`nested`）多等一会儿，文件可能刚要写出来。之后哪条正文再提到同一条路径，会重新问。
+ */
+const PATIENCE = { shown: Number.POSITIVE_INFINITY, nested: 4, dir: 1 };
+type Interest = keyof typeof PATIENCE;
 
 type Timers = {
   setTimeout: (callback: () => void, ms: number) => number;
@@ -51,8 +58,8 @@ export function createTaskFileLocator({ locate, now = Date.now, timers, visible 
   const known = new Map<string, Known>();
   const queued = new Map<string, Set<string>>();
   const inflight = new Map<string, Promise<void>>();
-  /** 此刻有几处正文挂着这条路径（key → 次数 + 拆开的 taskId/path）。 */
-  const watched = new Map<string, { taskId: string; path: string; count: number }>();
+  /** 此刻有几处正文挂着这条路径、各为了什么（key → 次数 + 拆开的 taskId/path）。 */
+  const watched = new Map<string, { taskId: string; path: string; counts: Record<Interest, number> }>();
   const listeners = new Set<() => void>();
   let flushTimer = 0;
   let sweepTimer = 0;
@@ -108,27 +115,34 @@ export function createTaskFileLocator({ locate, now = Date.now, timers, visible 
     if (!flushTimer) flushTimer = timers.setTimeout(flush, BATCH_WINDOW);
   }
 
+  function recheck() {
+    for (const [key, { taskId, path, counts }] of watched) {
+      const interest = counts.shown ? "shown" : counts.nested ? "nested" : "dir";
+      if ((known.get(key)?.misses ?? 0) < PATIENCE[interest]) want(taskId, path);
+    }
+  }
+
   /** 把有人在看、又已经过期的那些排进下一批。 */
   function sweep() {
     sweepTimer = 0;
     if (!watched.size) return;
-    if (visible()) for (const { taskId, path } of watched.values()) want(taskId, path);
+    if (visible()) recheck();
     sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
   }
 
   const peek = (taskId: string, path: string) => known.get(keyOf(taskId, path));
 
   /** 一处正文挂上这条路径：马上问（没答案或过期时），之后过期了自动重查，直到它卸下来。 */
-  function watch(taskId: string, path: string) {
+  function watch(taskId: string, path: string, interest: Interest) {
     const key = keyOf(taskId, path);
-    const current = watched.get(key);
-    if (current) current.count += 1;
-    else watched.set(key, { taskId, path, count: 1 });
+    const entry = watched.get(key) ?? { taskId, path, counts: { shown: 0, nested: 0, dir: 0 } };
+    entry.counts[interest] += 1;
+    watched.set(key, entry);
     want(taskId, path);
     if (!sweepTimer) sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
     return () => {
-      const entry = watched.get(key);
-      if (entry && --entry.count <= 0) watched.delete(key);
+      entry.counts[interest] -= 1;
+      if (!entry.counts.shown && !entry.counts.nested && !entry.counts.dir) watched.delete(key);
     };
   }
 
@@ -137,12 +151,10 @@ export function createTaskFileLocator({ locate, now = Date.now, timers, visible 
     const paths = new Set<string>();
     for (const dir of dirs) {
       const entry = peek(taskId, dir);
-      if (!entry) return { paths: [...paths], settled: false };
-      if (entry.value?.kind !== "dir") continue;
-      paths.add(`${entry.value.path.replace(/[\\/]+$/, "")}/${path}`);
-      if (paths.size >= MAX_PARENTS) break;
+      if (!entry) return { paths, settled: false };
+      if (entry.value?.kind === "dir") paths.add(`${entry.value.path.replace(/[\\/]+$/, "")}/${path}`);
     }
-    return { paths: [...paths], settled: true };
+    return { paths, settled: true };
   }
 
   return {
@@ -151,7 +163,7 @@ export function createTaskFileLocator({ locate, now = Date.now, timers, visible 
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    watch,
+    watch: (taskId: string, path: string) => watch(taskId, path, "shown"),
     /** `path` 在 `dirs`（近的在前）哪个目录下找得到；`null` = 都没有，`undefined` = 还没问全。 */
     peekUnder(taskId: string, path: string, dirs: readonly string[]): TaskFileTarget | null | undefined {
       const { paths, settled } = under(taskId, path, dirs);
@@ -162,23 +174,39 @@ export function createTaskFileLocator({ locate, now = Date.now, timers, visible 
       }
       return settled ? null : undefined;
     },
-    /** 分两步问：先问 `dirs` 哪些真是目录，答案到了再问 `path` 在不在它们下面。 */
-    watchUnder(taskId: string, path: string, dirs: readonly string[]) {
-      const releases = new Map<string, () => void>();
-      const hold = (target: string) => {
-        if (!releases.has(target)) releases.set(target, watch(taskId, target));
+    /**
+     * 分两步问：先问 `dirs` 哪些真是目录，答案到了再问 `path` 在不在它们下面。正文还在往外流时
+     * `dirs` 一直在长，用 `update` 换：只挂新来的、放掉不再需要的（目录没了，拼在它下面的也跟着放）。
+     */
+    watchUnder(taskId: string, path: string) {
+      let dirs: readonly string[] = [];
+      const holding = { dir: new Map<string, () => void>(), nested: new Map<string, () => void>() };
+      const hold = (interest: "dir" | "nested", wanted: ReadonlySet<string>) => {
+        const held = holding[interest];
+        for (const target of wanted) if (!held.has(target)) held.set(target, watch(taskId, target, interest));
+        for (const [target, release] of held) {
+          if (wanted.has(target)) continue;
+          held.delete(target);
+          release();
+        }
       };
-      const follow = () => under(taskId, path, dirs).paths.forEach(hold);
-      dirs.forEach(hold);
-      follow();
+      const follow = () => hold("nested", under(taskId, path, dirs).paths);
       listeners.add(follow);
-      return () => {
-        listeners.delete(follow);
-        for (const release of releases.values()) release();
+      return {
+        update(next: readonly string[]) {
+          dirs = next;
+          hold("dir", new Set(dirs));
+          follow();
+        },
+        release() {
+          listeners.delete(follow);
+          hold("dir", new Set());
+          hold("nested", new Set());
+        },
       };
     },
     /** 页面从后台切回来：不等下一次巡检。 */
-    revisit: () => { if (visible()) for (const { taskId, path } of watched.values()) want(taskId, path); },
+    revisit: () => { if (visible()) recheck(); },
     /** 点下去的那一刻还没问到时用：不等攒批，马上问。 */
     async locateNow(taskId: string, path: string): Promise<TaskFileTarget | null> {
       const key = keyOf(taskId, path);

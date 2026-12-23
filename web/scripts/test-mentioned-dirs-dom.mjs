@@ -11,6 +11,9 @@ const DISK = {
   docs: "dir",
   [`docs/${DESIGN}`]: "file",
   [`docs/${PLAN}`]: "file",
+  "docs/v2.beta": "dir",
+  [`docs/v2.beta/${DESIGN}`]: "file",
+  [`docs/v2.beta/${PLAN}`]: "file",
   "README.md": "file",
   "docs/README.md": "file",
 };
@@ -53,8 +56,15 @@ try {
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/scripts/fixtures/mentioned-dirs.html`);
 
   const code = (message, text) => page.locator(`.${message} li code`, { hasText: text });
-  for (const message of ["linked", "plain", "after"]) {
-    for (const [text, path] of [[DESIGN, `docs/${DESIGN}`], [PLAN, `docs/${PLAN}`], ["README.md", "README.md"]]) {
+  for (const [message, dir] of [
+    ["linked", "docs"],
+    ["plain", "docs"],
+    ["after", "docs"],
+    ["crowded", "docs"],
+    ["crowdedByLinks", "docs"],
+    ["dotted", "docs/v2.beta"],
+  ]) {
+    for (const [text, path] of [[DESIGN, `${dir}/${DESIGN}`], [PLAN, `${dir}/${PLAN}`], ["README.md", "README.md"]]) {
       await page.locator(`.${message} li code[role=link]`, { hasText: text }).click();
       assert.equal(await page.locator("output").textContent(), path, `${message}：点 ${text}`);
     }

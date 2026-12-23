@@ -19,9 +19,6 @@ type Mention = { text: string } | { href: string };
 /** 这份正文里的全部行内代码和链接（按出现顺序，各处共用同一个数组），以及自己是第几个。 */
 export type Mentions = { all: readonly Mention[]; at: number };
 
-/** 往外找到这么多个就停：一份长正文里能有上百处行内代码，隔得太远的也说不上「在它下面」。 */
-const MAX_DIRS = 40;
-
 const textOf = (node: HastNode): string => (
   node.type === "text" ? node.value ?? "" : (node.children ?? []).map(textOf).join("")
 );
@@ -51,15 +48,29 @@ export const mentionsOf = (node: unknown): Mentions | undefined => (
   (node as HastNode | undefined)?.data?.mentions as Mentions | undefined
 );
 
-/** 该到哪些目录下找：前文里最近的排最前，前文没有再看后文（「……都在 `docs` 下」写在末尾的）。 */
+/** 同一次解析里各处共用一份 `all`，每条提及摆成路径也就只算一遍。 */
+const placedMentions = new WeakMap<readonly Mention[], { key: string; paths: (string | null)[] }>();
+
+function pathsOf(all: readonly Mention[], taskId: string, baseDir: string | null) {
+  const key = `${taskId}\n${baseDir}`;
+  const cached = placedMentions.get(all);
+  if (cached?.key === key) return cached.paths;
+  const paths = all.map((mention) => {
+    if ("text" in mention) return dirMentionPath(mention.text, taskId);
+    return baseDir === null && isDocumentRelative(mention.href) ? null : linkFilePath(mention.href, taskId, baseDir ?? "");
+  });
+  placedMentions.set(all, { key, paths });
+  return paths;
+}
+
+/**
+ * 该到哪些目录下找：前文里最近的排最前，前文没有再看后文（「……都在 `docs` 下」写在末尾的）。
+ *
+ * 不限个数、也不替服务端猜哪个不是目录：夹在中间的字段名和文件名再多，也不能把真提到的那个
+ * 目录挤掉。它们问过一次就不再问（lib/taskFileLocator.ts 的 `PATIENCE`）。
+ */
 export function mentionedDirPaths({ all, at }: Mentions, taskId: string, baseDir: string | null): string[] {
-  const dirs = new Set<string>();
-  for (const mention of [...all.slice(0, at).reverse(), ...all.slice(at + 1)]) {
-    const path = "text" in mention
-      ? dirMentionPath(mention.text, taskId)
-      : baseDir === null && isDocumentRelative(mention.href) ? null : linkFilePath(mention.href, taskId, baseDir ?? "");
-    if (path) dirs.add(path);
-    if (dirs.size >= MAX_DIRS) break;
-  }
-  return [...dirs];
+  const paths = pathsOf(all, taskId, baseDir);
+  const nearest = [...paths.slice(0, at).reverse(), ...paths.slice(at + 1)];
+  return [...new Set(nearest.filter((path): path is string => path !== null))];
 }
