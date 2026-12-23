@@ -39,9 +39,12 @@ export function OpenWithMenu({
   taskId,
   path,
   notify,
+  blocked = null,
 }: {
   taskId: string;
   path: string;
+  /** 此刻用不了的原因（onComputerOnly.ts）：键置灰，点了只说这一句。 */
+  blocked?: string | null;
   notify: (message: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -106,10 +109,12 @@ export function OpenWithMenu({
         ref={trigger}
         size="sm"
         label="打开方式"
-        tip="用本机的应用打开"
+        tip={blocked ?? "用本机的应用打开"}
+        aria-disabled={blocked ? true : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
+          if (blocked) { notify(blocked); return; }
           const next = !open;
           setOpen(next);
           if (next) probeOnce();

@@ -22,6 +22,7 @@ import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
 import { formatSize, isImageName } from "./fileModel.ts";
 import { MARKDOWN_PATTERN, MarkdownFileBody } from "./MarkdownFileBody.tsx";
+import { useOnComputerOnly } from "./onComputerOnly.ts";
 import { OpenWithMenu } from "./OpenWithMenu.tsx";
 import { useDeleteEntry } from "./useDeleteEntry.tsx";
 import type { FileAnchor } from "./useFileView.ts";
@@ -200,8 +201,9 @@ export function FileViewer({
   onClose: () => void;
   notify: (message: string) => void;
 }) {
-  // 经 Hub 打开时人不在那台电脑前：在它屏幕上打开东西的入口都不摆，换成在手上这台设备看得到的。
+  // 经 Hub 打开时人不在那台电脑前：在它屏幕上打开东西的入口置灰，另给在手上这台设备看得到的。
   const viaHub = useViaHub();
+  const blocked = useOnComputerOnly();
   const [file, setFile] = useState<FileContent | null>(null);
   /** `file` 是按哪个路径取回来的：换文件那一刻屏幕上还是上一份，锚点不能拿去滚它。 */
   const [loadedPath, setLoadedPath] = useState<string | null>(null);
@@ -339,6 +341,13 @@ export function FileViewer({
           },
         } : null}
         actions={[
+          // 排在看源码前面：手机上头带放不下时先收后面的，整屏看得留在外面。
+          ...(tabUrl ? [{
+            key: "tab",
+            label: "在新标签页打开",
+            icon: <Globe size={14} aria-hidden="true" />,
+            onClick: () => void window.open(tabUrl, "_blank", "noopener"),
+          }] : []),
           ...(pageUrl || markdown ? [{
             key: "source",
             label: "看源码",
@@ -349,12 +358,6 @@ export function FileViewer({
           }] : []),
           // 沙箱预览做不到完全保真（打包后的 JS 里 fetch("/api/…") 改不动），所以网页多给
           // 一颗直达按钮，而不是让用户到「打开方式」菜单里翻。
-          ...(tabUrl ? [{
-            key: "tab",
-            label: "在新标签页打开",
-            icon: <Globe size={14} aria-hidden="true" />,
-            onClick: () => void window.open(tabUrl, "_blank", "noopener"),
-          }] : []),
           ...(pageUrl && !viaHub ? [{
             key: "browser",
             label: "在浏览器中打开",
@@ -369,7 +372,7 @@ export function FileViewer({
             onClick: onOpenDiff,
           }] : []),
         ]}
-        fixed={viaHub ? null : <OpenWithMenu taskId={taskId} path={path} notify={notify} />}
+        fixed={<OpenWithMenu taskId={taskId} path={path} notify={notify} blocked={blocked} />}
         menu={[
           {
             label: "下载",
@@ -377,12 +380,13 @@ export function FileViewer({
             disabled: !file,
             onPick: download,
           },
-          ...(viaHub ? [] : [{
+          {
             label: "在文件夹中查看",
             icon: <FolderOpen size={15} aria-hidden="true" />,
             disabled: revealing,
-            onPick: () => void reveal(),
-          }]),
+            blocked: !!blocked,
+            onPick: () => (blocked ? notify(blocked) : void reveal()),
+          },
           {
             label: "复制完整路径",
             icon: <Copy size={15} aria-hidden="true" />,

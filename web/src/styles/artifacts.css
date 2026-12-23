@@ -44,7 +44,7 @@
 .artifacts__name { display: block; }
 .artifacts__facts { color: var(--muted); font-size: var(--t-xs); }
 
-/* 一行一条：名字、（还没提交的）来源、大小。「用本机应用打开」指到才出，换掉右边的大小。 */
+/* 一行一条：名字、（还没提交的）来源、大小。「用本机应用打开」（经 Hub 时是下载）指到才出，换掉右边的大小。 */
 .artifacts__list { margin: 0; padding: 0; list-style: none; }
 .artifacts__file { position: relative; }
 .artifacts__line > .insp-cut { flex: 0 1 auto; }
@@ -71,4 +71,6 @@
 @media (hover: none) {
   .artifacts__open.insp-tool { opacity: 1; }
   .artifacts__file .insp-meta { visibility: visible; }
+  /* 键一直在，大小往左让，不叠在一起。 */
+  .artifacts__file > .artifacts__line { padding-right: 32px; }
 }

@@ -11,6 +11,8 @@ export type IconMenuItem = {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
+  /** 置灰但点得到：此刻做不了，`onPick` 只说为什么。 */
+  blocked?: boolean;
   testId?: string;
   onPick: () => void;
 };
@@ -74,6 +76,7 @@ export function IconMenu({ label = "更多", items, placement, size = "sm", alig
               role="menuitem"
               className={item.danger ? "is-danger" : undefined}
               disabled={item.disabled}
+              aria-disabled={item.blocked ? true : undefined}
               data-testid={item.testId}
               onClick={() => { setOpen(false); item.onPick(); }}
             >

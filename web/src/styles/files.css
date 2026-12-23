@@ -9,10 +9,10 @@
 .file-tree__where small { display:block; overflow:hidden; margin-top:1px; color:var(--muted); font-size:var(--t-xs); text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
 /* 头上那几颗跟别的格面板头上的小图标钮同一个样子（.insp-tool）：不描边，指到才垫底色 */
 .file-tree__action { display:inline-grid; width:24px; height:24px; flex:0 0 24px; place-items:center; border:0; border-radius:var(--r-sm); background:transparent; padding:0; color:var(--muted); transition:background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
-.file-tree__action:hover:not(:disabled),
+.file-tree__action:hover:not(:disabled, [aria-disabled="true"]),
 .file-tree__action[aria-expanded="true"],
 .file-tree__action[aria-pressed="true"] { background:var(--hover-bg); color:var(--ink); }
-.file-tree__action:disabled { cursor:default; opacity:.45; }
+.file-tree__action:is(:disabled, [aria-disabled="true"]) { cursor:default; opacity:.45; }
 .file-tree__action:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .file-tree__action > svg { width:14px; height:14px; }
 

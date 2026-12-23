@@ -14,8 +14,8 @@ import {
   GitBranch,
   Warning,
 } from "@phosphor-icons/react";
-import { useViaHub } from "../auth/authContext.ts";
 import { api, type FileEntry } from "../lib/api.ts";
+import { useOnComputerOnly } from "./onComputerOnly.ts";
 import { OpenInIdeMenu } from "./OpenInIdeMenu.tsx";
 import { InspNote } from "../inspector/parts.tsx";
 import { formatSize, isImageName, ROOT_SOURCE_LABEL, siblingReel, useFileTree } from "./fileModel.ts";
@@ -197,8 +197,7 @@ export function FileTreeInspector({
     }
   };
 
-  // 经 Hub 打开时人不在那台电脑前：在它屏幕上打开工作目录的两颗都不摆。
-  const viaHub = useViaHub();
+  const blocked = useOnComputerOnly();
   // 「在本机打开这个工作目录」。路径传空串就是根——服务端那边 `resolveTarget("")` 解析
   // 出来的正是工作目录本身，前端不用（也不该）自己拼绝对路径。
   const openInFileManager = async () => {
@@ -220,20 +219,17 @@ export function FileTreeInspector({
           </b>
           <small>{tree.root ? `${rootLabel} · ${tree.root.path}` : "正在解析工作目录…"}</small>
         </div>
-        {!viaHub && (
-          <>
-            <button
-              type="button"
-              className="file-tree__action"
-              aria-label="在文件管理器中打开工作目录"
-              disabled={!tree.root}
-              onClick={() => void openInFileManager()}
-            >
-              <FolderOpen size={13} aria-hidden="true" />
-            </button>
-            <OpenInIdeMenu taskId={taskId} path="" notify={notify} variant="rail" />
-          </>
-        )}
+        <button
+          type="button"
+          className="file-tree__action"
+          aria-label="在文件管理器中打开工作目录"
+          aria-disabled={blocked ? true : undefined}
+          disabled={!tree.root}
+          onClick={() => (blocked ? notify(blocked) : void openInFileManager())}
+        >
+          <FolderOpen size={13} aria-hidden="true" />
+        </button>
+        <OpenInIdeMenu taskId={taskId} path="" notify={notify} variant="rail" blocked={blocked} />
         <button
           type="button"
           className="file-tree__action"

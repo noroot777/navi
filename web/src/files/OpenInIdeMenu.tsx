@@ -50,6 +50,7 @@ export function OpenInIdeMenu({
   path,
   notify,
   variant = "bar",
+  blocked = null,
 }: {
   taskId: string;
   /** 工作区内的相对路径；空字符串就是工作目录本身。 */
@@ -57,6 +58,8 @@ export function OpenInIdeMenu({
   notify: (message: string) => void;
   /** `rail` 给文件树头部那排方钮（菜单以整条头部为锚），`bar` 给「查看」那一格的头带。 */
   variant?: "rail" | "bar";
+  /** 此刻用不了的原因（onComputerOnly.ts）：键置灰，点了只说这一句。 */
+  blocked?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<ProbeState>({ status: "idle" });
@@ -134,6 +137,7 @@ export function OpenInIdeMenu({
   });
 
   const toggle = () => {
+    if (blocked) { notify(blocked); return; }
     const next = !open;
     setOpen(next);
     if (next) probeOnce();
@@ -181,6 +185,7 @@ export function OpenInIdeMenu({
           className="file-tree__action"
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-disabled={blocked ? true : undefined}
           aria-label="用编程 IDE 打开这个文件夹"
           onClick={toggle}
         >
@@ -191,6 +196,8 @@ export function OpenInIdeMenu({
           ref={trigger}
           size="sm"
           label="用 IDE 打开"
+          tip={blocked ?? undefined}
+          aria-disabled={blocked ? true : undefined}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={toggle}

@@ -23,9 +23,11 @@ const TEXT = [
 function Workspace() {
   const view = useFileView(TASK);
   const [side, setSide] = useState<"artifacts" | "tree">("artifacts");
-  const notify = () => undefined;
+  const [notice, setNotice] = useState("");
+  const notify = (message: string) => { setNotice(""); setTimeout(() => setNotice(message)); };
   return (
     <main style={{ display: "flex", flexDirection: "column", height: "100dvh" }}>
+      <output id="notice" style={{ position: "fixed", bottom: 0 }}>{notice}</output>
       <section id="message" style={{ padding: 16 }}>
         <TaskFileLinks taskId={TASK} onOpenFile={view.openFileAt} onOpenFolder={view.openFolder} onOpenError={notify}>
           <MarkdownBody text={TEXT} />

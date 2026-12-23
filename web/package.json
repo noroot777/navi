@@ -49,7 +49,7 @@
     "test:hub-machines-dom": "node scripts/test-hub-machines-dom.mjs",
     "//test:hub-attachments-dom": "经 Hub 打开时会话里的图（手机宽度）：身份状态是 Hub 答的、不带附件目录，目录问本机；贴的附件、正文里的图、审查证据都画得出来、点得开，地址带机器编号；刚传上去的预览也是；问不到目录时说清原因、可重试，老服务没有这条接口时工作台照常进。",
     "test:hub-attachments-dom": "node scripts/test-hub-attachments-dom.mjs",
-    "//test:hub-files-dom": "经 Hub 打开时怎么看任务目录里的文件（手机宽度）：正文里提到的点得开，网页和 PDF 能开新标签页，看不了的给下载；只在那台电脑屏幕上有用的入口一颗都没有，直接打开时一颗不少。真浏览器、真 AuthGate，接口打桩。",
+    "//test:hub-files-dom": "经 Hub 打开时怎么看任务目录里的文件（手机宽度）：正文里提到的点得开，网页和 PDF 能开新标签页，看不了的给下载；只在那台电脑屏幕上有用的入口置灰、点了说为什么，直接打开时都点得动。真浏览器、真 AuthGate，接口打桩。",
     "test:hub-files-dom": "node scripts/test-hub-files-dom.mjs",
     "//test:hub-preview-dom": "经 Hub 打开时的预览入口（docs/hub.md 第 13 节）：跟着 Hub 配没配预览域名出没；本机直连起的那份不给打不开的链接、改成重开；链接和内嵌页面带机器编号；预览 Navi 自己时说未登录；手机宽度可用。",
     "test:hub-preview-dom": "node scripts/test-hub-preview-dom.mjs",

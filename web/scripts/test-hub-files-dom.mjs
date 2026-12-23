@@ -1,9 +1,9 @@
 // 经 Hub 打开时怎么看任务目录里的文件（docs/hub-routes.md），真浏览器、手机宽度、真 AuthGate，接口打桩：
 //   · 正文里提到的文件点得开；工作区外的本机文件只留字，不画成点了没用的链接；
-//   · 在那台电脑屏幕上打开东西的入口（打开方式、在文件夹中查看、在浏览器中打开、用 IDE 打开、用本机应用打开、
-//     在文件管理器中打开）一颗都没有，也不去问那几条接口；
+//   · 在那台电脑屏幕上打开东西的入口（打开方式、在文件夹中查看、用 IDE 打开、在文件管理器中打开）置灰，点了说为什么，
+//     不去问那几条接口；「在浏览器中打开」「用本机应用打开」原位换成新标签页和下载；
 //   · 网页和 PDF 能在新标签页占满整屏看，看不了的文件给下载，地址都带机器编号；
-//   · 直接开在本机上：原来的入口一颗不少。
+//   · 直接开在本机上：原来的入口一颗不少，都点得动。
 //
 // 跑法：npm -w web run test:hub-files-dom
 import assert from "node:assert/strict";
@@ -22,6 +22,7 @@ const FILES = {
   "site/index.html": { kind: "text", text: "<p>页面</p>", pageUrl: "/api/tasks/T1/page/tok/site/index.html", pageNotice: "多半只是个空壳。" },
 };
 const ON_COMPUTER = /打开方式|在文件夹中查看|在浏览器中打开|IDE|本机应用|文件管理器/;
+const WHY = "经 Hub 打开时用不了，要在那台电脑上点";
 const SCREEN_ONLY = /\/file\/(?:openers|open|reveal|open-in-ide)$|\/api\/ides$|\/api\/open-local$/;
 
 const web = await startWebServer();
@@ -94,9 +95,12 @@ try {
       await viewer.locator(".file-viewer__title b", { hasText: name }).waitFor();
       await viewer.locator(".file-viewer__state").waitFor({ state: "detached" });
     };
-    /** 一块里摆出来的全部按钮，连同「更多」里收着的。 */
+    /** 一块里摆出来的全部按钮，连同「更多」里收着的；置灰的名字前带「灰:」。 */
     const controls = async (box) => {
-      const read = (keys) => keys.map((key) => key.getAttribute("aria-label") ?? key.textContent.trim());
+      const read = (keys) => keys.map((key) => {
+        const grey = key.getAttribute("aria-disabled") === "true" && Number(getComputedStyle(key).opacity) < 0.6;
+        return `${grey ? "灰:" : ""}${key.getAttribute("aria-label") ?? key.textContent.trim()}`;
+      });
       const labels = await box.locator("button").evaluateAll(read);
       const more = box.getByRole("button", { name: "更多", exact: true });
       if (await more.count()) {
@@ -108,23 +112,38 @@ try {
       }
       return labels;
     };
+    /** 照手指点那个位置：灰着的键 playwright 的 tap 会一直等它变可用。 */
+    const touch = async (key) => {
+      const box = await key.boundingBox();
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    };
     /** 点查看器上的一颗：放不下时它收在「更多」里。 */
     const press = async (name) => {
       const inline = viewer.getByRole("button", { name, exact: true });
-      if (await inline.count()) return inline.tap();
+      if (await inline.count()) return touch(inline);
       await viewer.getByRole("button", { name: "更多", exact: true }).tap();
-      await page.getByRole("menuitem", { name, exact: true }).tap();
+      const item = page.getByRole("menuitem", { name, exact: true });
+      await item.waitFor();
+      await touch(item);
     };
-    return { stage, page, context, viewer, show, controls, press };
+    return { stage, page, context, viewer, show, controls, press, touch };
   };
 
   {
-    const { stage, page, context, viewer, show, controls, press } = await open({ viaHub: true });
-    const absent = async (box, where) => {
+    const { stage, page, context, viewer, show, controls, press, touch } = await open({ viaHub: true });
+    /** 只在那台电脑屏幕上有用的入口恰好是这几颗，全都灰着。 */
+    const greyed = async (box, where, expected) => {
       const labels = await controls(box);
-      assert.deepEqual(labels.filter((label) => ON_COMPUTER.test(label)), [], `${where}：不该有只对那台电脑有用的入口`);
+      assert.deepEqual(labels.filter((label) => ON_COMPUTER.test(label)), expected.map((label) => `灰:${label}`), where);
       return labels;
     };
+    /** 点了只说为什么。 */
+    const explains = async (act) => {
+      await page.locator("#notice").evaluate((node) => { node.textContent = ""; });
+      await act();
+      await page.waitForFunction((why) => document.querySelector("#notice").textContent === why, WHY);
+    };
+    const FILE_KEYS = ["打开方式", "在文件夹中查看"];
     // 下载由浏览器自己去取，不经过打桩：这里认地址，取回来的名字和字节由 server 的 test:task-file-raw、test:hub-local 管。
     const saved = async (act, path) => {
       const [download] = await Promise.all([page.waitForEvent("download"), act()]);
@@ -138,11 +157,14 @@ try {
     await viewer.getByRole("heading", { name: "方案" }).waitFor();
     await viewer.locator(".file-viewer__doc a").waitFor({ state: "detached" });
     assert.match(await viewer.locator(".file-viewer__doc").innerText(), /成片/, "文档里的也一样：留字，不画成链接");
-    assert.ok((await absent(viewer, "Markdown")).includes("下载"));
+    assert.ok((await greyed(viewer, "Markdown", FILE_KEYS)).includes("下载"));
+    await explains(() => press("打开方式"));
+    assert.equal(await page.getByRole("menu").count(), 0, "灰着的「打开方式」不弹菜单");
+    await explains(() => press("在文件夹中查看"));
     await saved(() => press("下载"), "docs/plan.md");
 
     await show("周报", "周报.docx");
-    await absent(viewer, "Word");
+    await greyed(viewer, "Word", FILE_KEYS);
     assert.doesNotMatch(await viewer.innerText(), ON_COMPUTER);
     await saved(() => viewer.locator(".file-viewer__placeholder").getByRole("button", { name: "下载" }).tap(), "docs/周报.docx");
 
@@ -151,7 +173,8 @@ try {
     await saved(() => viewer.getByRole("button", { name: "下载全文" }).tap(), "docs/big.txt");
 
     await show("首页", "index.html");
-    assert.ok((await absent(viewer, "网页")).includes("在新标签页打开"));
+    assert.ok((await greyed(viewer, "网页", FILE_KEYS)).includes("在新标签页打开"));
+    assert.equal(await viewer.getByRole("button", { name: "在新标签页打开" }).count(), 1, "手机宽度下整屏看摆在外面");
     await viewer.getByText("完整效果要在那台电脑上看").waitFor();
     const [tab] = await Promise.all([context.waitForEvent("page"), press("在新标签页打开")]);
     await tab.getByText("整屏的页面").waitFor();
@@ -160,18 +183,26 @@ try {
     await tab.close();
 
     await show("手册", "guide.pdf");
-    assert.ok((await absent(viewer, "PDF")).includes("在新标签页打开"));
+    assert.ok((await greyed(viewer, "PDF", FILE_KEYS)).includes("在新标签页打开"));
 
     await show("docs/", "docs");
-    await absent(viewer, "文件夹");
+    await greyed(viewer, "文件夹", ["用 IDE 打开", "在文件夹中查看"]);
+    await explains(() => press("用 IDE 打开"));
+    await explains(() => press("在文件夹中查看"));
 
     const side = page.locator("#side");
     await side.getByText("周报.docx").waitFor();
-    assert.ok((await absent(side, "生成物")).includes("下载 周报.docx"));
+    assert.ok((await greyed(side, "生成物", [])).includes("下载 周报.docx"));
     await saved(() => side.getByRole("button", { name: "下载 周报.docx" }).tap(), "docs/周报.docx");
+    const size = await side.locator(".artifacts__file .insp-meta").boundingBox();
+    const key = await side.getByRole("button", { name: "下载 周报.docx" }).boundingBox();
+    assert.ok(size.x + size.width <= key.x, "触屏上下载键和文件大小不叠在一起");
     await side.getByRole("button", { name: "换一格" }).tap();
     await side.getByRole("button", { name: "重新读取文件列表" }).waitFor();
-    await absent(side, "文件树");
+    const TREE_KEYS = ["在文件管理器中打开工作目录", "用编程 IDE 打开这个文件夹"];
+    await side.locator(".file-tree__where small", { hasText: "/tmp/w" }).waitFor();
+    await greyed(side, "文件树", TREE_KEYS);
+    for (const name of TREE_KEYS) await explains(() => touch(side.getByRole("button", { name })));
 
     assert.equal(await page.locator("#message a", { hasText: "成片" }).count(), 0, "工作区外的本机文件不画成链接");
     assert.match(await page.locator("#message").innerText(), /成片在 成片/);
@@ -183,6 +214,7 @@ try {
     const { page, context, viewer, show, controls } = await open({ viaHub: false });
     const has = async (box, ...labels) => {
       const all = await controls(box);
+      assert.deepEqual(all.filter((one) => one.startsWith("灰:")), [], "直接打开时没有一颗是灰的");
       for (const label of labels) assert.ok(all.some((one) => one.includes(label)), `直接打开时「${label}」还在：${all}`);
       return all;
     };
