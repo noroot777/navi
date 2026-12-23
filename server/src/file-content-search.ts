@@ -43,7 +43,9 @@ function snippetOf(line: string, needle: string): string {
   const text = line.trim();
   const at = Math.max(0, text.toLowerCase().indexOf(needle));
   if (at <= LEAD_CHARS) return text.slice(0, SNIPPET_CHARS);
-  return `…${text.slice(at - LEAD_CHARS, at - LEAD_CHARS + SNIPPET_CHARS)}`;
+  // 从词的开头截，别留半个单词；这一段里没有空白（中文、压缩过的代码）就照字数截。
+  const start = at - LEAD_CHARS + text.slice(at - LEAD_CHARS, at).search(/\s/) + 1;
+  return `…${text.slice(start, start + SNIPPET_CHARS)}`;
 }
 
 type Found = Map<string, ContentMatch[]>;

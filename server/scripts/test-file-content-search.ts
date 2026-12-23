@@ -64,6 +64,9 @@ try {
   const wide = (await inRepo("needlewide")).files[0]!.matches[0]!.text;
   assert.ok(wide.length <= 201 && wide.slice(0, 40).includes("needlewide"), wide);
 
+  put(repo, "word.ts", "export const wordy = 1;\n");
+  assert.equal((await inRepo("wordy")).files[0]!.matches[0]!.text, "…const wordy = 1;", "从词的开头截");
+
   // ── 没有命中、空查询都是空表，不是错误 ──
   assert.deepEqual(await inRepo("绝对没有这几个字"), { files: [], truncated: false });
   assert.deepEqual(await inRepo("  "), { files: [], truncated: false });
