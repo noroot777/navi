@@ -46,6 +46,7 @@ import { syncHostCliPolicy } from "./hostCliPolicy.ts";
 import { syncComposerSendKey } from "./sendKey.ts";
 import { syncColorTheme } from "./theme.ts";
 import { syncSidebarLayout } from "./sidebarLayout.ts";
+import { syncTypography } from "./typography.ts";
 
 type SettingKey = keyof AppSettings;
 
@@ -54,6 +55,7 @@ let writeSeq = 0;
 let unsettledWrites = 0;
 /** 已被服务端确认过的那一份。在途的选择不写进来。 */
 let latest: AppSettings | null = null;
+const readyListeners = new Set<() => void>();
 /** 每个字段最近一次被「写」拍定时的写序号;没被写拍过的字段不在表里。 */
 const writtenAt = new Map<SettingKey, number>();
 /** 排着队还没落地的目标值:界面显示和按键行为都跟它走(卡片上写的是「改完立刻生效」)。 */
@@ -168,6 +170,7 @@ function publish(): void {
   // 配色同「发送键」:纯前端语义，在途的选择立刻生效，保存失败时随下一次 publish 退回。
   syncColorTheme(shown.colorTheme);
   syncSidebarLayout(shown.sidebarLayout);
+  syncTypography(shown);
 }
 
 /** 这几个字段还有没有排着队、没落地的写。 */
@@ -195,8 +198,16 @@ export function confirmedSettings(): AppSettings | null {
   return latest;
 }
 
+/** 第一份设置到手时叫一次。返回退订函数。 */
+export function onSettingsReady(listener: () => void): () => void {
+  readyListeners.add(listener);
+  return () => readyListeners.delete(listener);
+}
+
 function apply(settings: AppSettings): AppSettings {
+  const first = latest === null;
   latest = settings;
   publish();
+  if (first) for (const notify of readyListeners) notify();
   return settings;
 }

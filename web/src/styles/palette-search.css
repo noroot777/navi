@@ -30,7 +30,7 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--t-xs);
   line-height: 1.9;
 }
 
@@ -58,7 +58,7 @@
   gap: 12px;
   padding: 12px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 
 @media (max-width: 700px) {

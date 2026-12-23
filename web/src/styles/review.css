@@ -51,12 +51,12 @@
 .single-review-empty { display:grid; min-height:140px; place-items:center; border:1px dashed var(--line2); border-radius:8px; background:var(--panel); padding:18px; color:var(--muted); font-size:var(--t-xs); text-align:center; }
 .single-review-diff .single-review-empty { border:0; border-radius:0; }
 .single-review-code { max-height:620px; overflow:auto; background:var(--canvas); font-family:var(--font-mono); font-size:var(--t-xs); line-height:1.55; }
-.single-review-line { display:grid; min-width:max-content; grid-template-columns:46px 46px minmax(520px,1fr); }
+.single-review-line { display:grid; min-width:max-content; grid-template-columns:calc(46px * var(--font-scale)) calc(46px * var(--font-scale)) minmax(520px,1fr); }
 .single-review-line > span { position:sticky; z-index:1; left:0; border-right:1px solid var(--line); background:var(--raised); padding:0 7px; color:var(--faint); text-align:right; user-select:none; }
-.single-review-line > .single-review-new { left:46px; }
+.single-review-line > .single-review-new { left:calc(46px * var(--font-scale)); }
 .single-review-line > code { display:block; padding:0 10px; color:var(--muted); white-space:pre; }
 /* 整份 diff 只有一侧（新文件 / 删掉的文件）时只留一列行号，见 DiffBody 的 gutterColumns。 */
-.single-review-code.is-one-gutter .single-review-line { grid-template-columns:46px minmax(520px,1fr); }
+.single-review-code.is-one-gutter .single-review-line { grid-template-columns:calc(46px * var(--font-scale)) minmax(520px,1fr); }
 .single-review-code.is-one-gutter .single-review-line > span { left:0; }
 /* 行号栏一直画到底：diff 比框矮时（撑满「查看」那一格的单文件 diff），最后一行下面不会
    只剩正文的底色、行号栏突然断掉。画在滚动框自己的背景上，跟 sticky 的行号栏一样不随
@@ -81,7 +81,7 @@
    宽度就是容器宽、两栏对半分，长行在格子里折行（下面的 pre-wrap）而不是把整块顶宽：
    一条 300 字符的行足以让两栏都撑到一屏宽，右栏整个被挤出可视区，得横着滚才看得见新
    代码——并排的意义正是「左右对着看」，滚没了就不如单栏。 */
-.single-review-split-grid { display:grid; grid-template-columns:46px minmax(200px,1fr) 46px minmax(200px,1fr); min-width:0; }
+.single-review-split-grid { display:grid; grid-template-columns:calc(46px * var(--font-scale)) minmax(200px,1fr) calc(46px * var(--font-scale)) minmax(200px,1fr); min-width:0; }
 .single-review-code.is-split .single-review-line.is-pair { grid-column:1/-1; grid-template-columns:subgrid; min-width:0; }
 .single-review-code.is-split .single-review-side { display:grid; min-width:0; grid-template-columns:subgrid; }
 .single-review-code.is-split .single-review-side:first-child { grid-column:1/3; }

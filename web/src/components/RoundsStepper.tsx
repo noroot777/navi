@@ -3,10 +3,11 @@ import { Minus, Plus } from "@phosphor-icons/react";
 import "../styles/rounds-stepper.css";
 
 /**
- * 轮数步进器：[−] n [+]。派审对话框里的「失败后自动复审几轮」、审查进行中的「最多几轮」、
- * 回复框旁那颗派审键都用这一颗，形状和读法只有一份。
+ * 步进器：[−] n [+]。派审对话框里的「失败后自动复审几轮」、审查进行中的「最多几轮」、
+ * 回复框旁那颗派审键、设置里的字号都用这一颗，形状和读法只有一份。
  *
- * 两颗键的名字是「{label}少一轮 / {label}多一轮」，读屏一听就知道在调哪一个数。到了边界那颗
+ * 两颗键的名字缺省是「{label}少一轮 / {label}多一轮」，读屏一听就知道在调哪一个数；数的不是轮数时用
+ * `words` 换掉后半截。到了边界那颗
  * 键会灰掉，焦点要是正停在它上面就挪到另一颗，免得键盘一下子掉回 body。
  */
 export function RoundsStepper({
@@ -14,6 +15,7 @@ export function RoundsStepper({
   min = 0,
   max,
   label,
+  words = { less: "少一轮", more: "多一轮" },
   disabled = false,
   className = "",
   onChange,
@@ -23,6 +25,7 @@ export function RoundsStepper({
   max: number;
   /** 这个数叫什么（读屏和两颗键的名字都从它来），如「自动复审」「最多轮数」。 */
   label: string;
+  words?: { less: string; more: string };
   disabled?: boolean;
   className?: string;
   onChange: (value: number) => void;
@@ -48,11 +51,11 @@ export function RoundsStepper({
         step(event.key === "ArrowUp" ? 1 : -1);
       }}
     >
-      <button ref={less} type="button" aria-label={`${label}少一轮`} disabled={disabled || value <= min} onClick={() => step(-1)}>
+      <button ref={less} type="button" aria-label={`${label}${words.less}`} disabled={disabled || value <= min} onClick={() => step(-1)}>
         <Minus aria-hidden="true" />
       </button>
       <output aria-live="polite">{value}</output>
-      <button ref={more} type="button" aria-label={`${label}多一轮`} disabled={disabled || value >= max} onClick={() => step(1)}>
+      <button ref={more} type="button" aria-label={`${label}${words.more}`} disabled={disabled || value >= max} onClick={() => step(1)}>
         <Plus aria-hidden="true" />
       </button>
     </span>

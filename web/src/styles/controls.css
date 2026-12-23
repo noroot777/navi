@@ -8,7 +8,7 @@
   border-radius: 8px;
   padding: 0 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: var(--w-medium);
                                                     
                                                  
@@ -86,7 +86,7 @@
   width: 28px;
   border-radius: 9999px;
   padding: 0;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale));
 }
 
 .ui-button--danger {
@@ -117,7 +117,7 @@ header:hover .task-pin,
   border-radius: 8px;
   background: var(--panel);
   padding: 0 12px;
-  font-size: 13px;
+  font-size: var(--t-sm);
   transition: border-color 150ms ease-out, opacity 150ms ease-out;
 }
 
@@ -149,7 +149,7 @@ header:hover .task-pin,
   background: transparent;
   padding: 0 8px;
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--t-sm);
   text-align: left;
 }
 
@@ -198,7 +198,7 @@ header:hover .task-pin,
   background: transparent;
   padding: 0 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: var(--w-medium);
 }
 
@@ -395,7 +395,7 @@ header:hover .task-pin,
   border-right: 1px solid var(--line2);
   padding-right: 7px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
   white-space: nowrap;
   text-overflow: ellipsis;
 }

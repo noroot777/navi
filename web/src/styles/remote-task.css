@@ -11,8 +11,8 @@
 .remote-task-route.is-offline b,
 .remote-task-route.is-offline > svg { color: var(--red); }
 .remote-task-reply .task-reply-actions > span { margin-left: auto; }
-.remote-return-error { display: grid; gap: 7px; margin: 12px 14px; border: 1px solid color-mix(in oklab, var(--red) 30%, var(--line)); border-radius: 8px; background: color-mix(in oklab, var(--red) 5%, var(--panel)); padding: 12px; color: var(--red); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-.remote-return-progress { display: grid; gap: 7px; margin: 12px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--raised); padding: 12px; color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.remote-return-error { display: grid; gap: 7px; margin: 12px 14px; border: 1px solid color-mix(in oklab, var(--red) 30%, var(--line)); border-radius: 8px; background: color-mix(in oklab, var(--red) 5%, var(--panel)); padding: 12px; color: var(--red); font-size: var(--t-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.remote-return-progress { display: grid; gap: 7px; margin: 12px 14px; border: 1px solid var(--line2); border-radius: 8px; background: var(--raised); padding: 12px; color: var(--muted); font-size: var(--t-xs); line-height: 1.6; overflow-wrap: anywhere; }
 .remote-return-error p, .remote-return-progress p { margin: 0; white-space: pre-wrap; }
 .remote-return-error p:last-of-type { color: var(--muted); }
 .remote-return-actions { display: flex; flex-wrap: wrap; gap: 8px; }

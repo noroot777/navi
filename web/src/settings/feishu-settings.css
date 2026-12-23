@@ -87,7 +87,7 @@
 
 .feishu-facts > div {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr);
+  grid-template-columns: calc(128px * var(--font-scale)) minmax(0, 1fr);
   gap: 12px;
   font-size: var(--t-xs);
 }
@@ -168,7 +168,7 @@
 
 .feishu-levels > div {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr) auto;
+  grid-template-columns: calc(128px * var(--font-scale)) minmax(0, 1fr) auto;
   align-items: baseline;
   gap: 12px;
   border-radius: 7px;

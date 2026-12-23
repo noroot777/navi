@@ -8,7 +8,7 @@
 }
 
 .quick-create-fields.is-group {
-  grid-template-columns: minmax(0, 1fr) 120px;
+  grid-template-columns: minmax(0, 1fr) calc(120px * var(--font-scale));
 }
 
 .quick-create-fields label {
@@ -29,7 +29,7 @@
   border-radius: 8px;
   background: var(--canvas);
   padding: 0 9px;
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 
 .quick-create-fields .create-project-health {
@@ -60,7 +60,7 @@
   background: transparent;
   padding: 6px 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
   cursor: pointer;
 }
 

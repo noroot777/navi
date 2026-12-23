@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
+import { toolDetail } from "../tool-detail.js";
 import { relayApi } from "../../llm.js";
 import type { CliParser, CliParserContext, CliSpec } from "./types.js";
 
@@ -110,7 +111,7 @@ async function* qwenEvents(ctx: CliParserContext): AsyncIterable<AgentEvent> {
         } else if (block?.type === "thinking") {
           if (typeof block.thinking === "string" && block.thinking) push({ kind: "thinking", text: block.thinking });
         } else if (block?.type === "tool_use") {
-          push({ kind: "tool", name: String(block.name ?? "tool"), detail: shortJson(block.input) });
+          push({ kind: "tool", name: String(block.name ?? "tool"), detail: toolDetail(block.input) });
         }
       }
       if (hadText) push({ kind: "text", text: "\n\n" }); // 段落分隔,实时与刷新后一致
@@ -167,16 +168,6 @@ async function* qwenEvents(ctx: CliParserContext): AsyncIterable<AgentEvent> {
 
   yield* ctx.events.drain();
 }
-
-const shortJson = (v: unknown): string | undefined => {
-  if (v === undefined || v === null) return undefined;
-  try {
-    const s = typeof v === "string" ? v : JSON.stringify(v);
-    return s.length > 300 ? `${s.slice(0, 300)}…` : s;
-  } catch {
-    return undefined;
-  }
-};
 
 // 检测字段原样来自旧 detect.ts 的 KNOWN_CLIS。执行部分**本机未实测**(没装 CLI),
 // 但已按官方仓库 main 分支的 yargs 定义逐项核对过,依据写在 notes 里。

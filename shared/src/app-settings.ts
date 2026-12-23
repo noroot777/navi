@@ -32,6 +32,22 @@ export type ColorTheme = (typeof COLOR_THEMES)[number];
 export const SIDEBAR_LAYOUTS = ["rail", "single"] as const;
 export type SidebarLayout = (typeof SIDEBAR_LAYOUTS)[number];
 
+/**
+ * 界面字号（正文的像素数）。全站字号按它和出厂值（DEFAULT_APP_SETTINGS.fontSize）的比例一起放大缩小，
+ * 前端的单点实现在 `web/src/lib/typography.ts`。
+ */
+export const FONT_SIZE_MIN = 11;
+export const FONT_SIZE_MAX = 18;
+export const isFontSize = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= FONT_SIZE_MIN && value <= FONT_SIZE_MAX;
+
+/**
+ * 一款字体的名字；`""` = 出厂那一款。它会被套上引号写进 CSS，所以不许带引号、反斜杠和控制字符；
+ * 逗号也不许：带逗号的是一串字体，整串套上引号哪一款都认不出来。
+ */
+export const isFontName = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 100 && value.trim() === value && !/["'\\,;{}\p{Cc}]/u.test(value);
+
 export interface AppSettings {
   defaultWorkflowId: string;
   skillRefreshSeconds: number;
@@ -49,6 +65,9 @@ export interface AppSettings {
   composerSendKey: ComposerSendKey;
   colorTheme: ColorTheme;
   sidebarLayout: SidebarLayout;
+  fontSize: number;
+  uiFont: string;
+  codeFont: string;
   /**
    * 项目切换下拉里的先后（拖动排出来的），项目 id 按顺序排。个人面的键：每个人按自己的习惯排，
    * 互不影响。没出现在这里的项目（新建的、排序之后才看得见的）接在后面，保持创建先后。
@@ -115,6 +134,9 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
   composerSendKey: "enter",
   colorTheme: "system",
   sidebarLayout: "rail",
+  fontSize: 13,
+  uiFont: "",
+  codeFont: "",
   projectOrder: [],
   instanceMode: "",
   rootDir: "",

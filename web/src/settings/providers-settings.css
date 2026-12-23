@@ -519,7 +519,7 @@
 .providers-card .provider-form-grid > label.is-wide,
 .providers-card .provider-protocol-pick,
 .providers-card .provider-model-field {
-  grid-template-columns: 128px minmax(0, 1fr);
+  grid-template-columns: calc(128px * var(--font-scale)) minmax(0, 1fr);
   align-items: center;
   column-gap: 28px;
   row-gap: 5px;

@@ -6,6 +6,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { api, ApiError } from "../lib/api.ts";
 import { httpUrlOnly } from "../lib/safeUrl.ts";
+import { useTypography, withCodeFont } from "../lib/typography.ts";
 import { TerminalTabStrip } from "./TerminalTabStrip.tsx";
 import type { ProjectTerminalTab } from "./terminalTabs.ts";
 import type { TerminalDock } from "./useTerminalDock.ts";
@@ -16,6 +17,7 @@ import { onTerminalUserInput } from "./terminalUserInput.ts";
 import { terminalScreenView } from "./terminalScreenView.ts";
 
 const TERMINAL_HEIGHT_KEY = "navi:terminal-height";
+const TERMINAL_FONTS = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
 const DEFAULT_HEIGHT = 280;
 const MIN_HEIGHT = 170;
 const MAX_HEIGHT = 560;
@@ -83,6 +85,7 @@ function TerminalPane({
   const [exitCode, setExitCode] = useState<number>();
   const [screenError, setScreenError] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const { codeFont } = useTypography();
   const themeRef = useRef(appearance.theme);
   themeRef.current = appearance.theme;
   // 已经有会话的 tab(attach 来的,或自己建完回填了 sessionId)一挂上就能收发;只有全新的
@@ -111,7 +114,7 @@ function TerminalPane({
     const terminal = new Terminal({
       cursorBlink: true,
       cursorStyle: "block",
-      fontFamily: 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace',
+      fontFamily: withCodeFont(TERMINAL_FONTS),
       fontSize: appearance.fontSize,
       lineHeight: 1.25,
       scrollback: TERMINAL_SCROLLBACK,
@@ -254,8 +257,9 @@ function TerminalPane({
     const terminal = terminalRef.current;
     if (!terminal) return;
     terminal.options.fontSize = appearance.fontSize;
+    terminal.options.fontFamily = withCodeFont(TERMINAL_FONTS);
     if (active) measureRef.current?.();
-  }, [appearance, active]);
+  }, [appearance, active, codeFont]);
 
   useEffect(() => {
     if (!active || !establishedId) return;

@@ -13,7 +13,7 @@
 //   catalog 那几家在工具报错时会再补一条同名事件,detail 以「失败：」开头
 // 认不出的工具一律「调用 <工具名>」,后面跟上能挑出来的那个值 —— 宁可说得笨,不能把它弄丢。
 import { isNaviMcpServerName } from "@navi/shared/mcp";
-import { paramKey, paramOf, shortenPath, traceSummary, unwrapToolCall, type ExecutionEvent } from "./executionTrace.ts";
+import { paramKey, paramOf, salvageFields, shortenPath, traceSummary, unwrapToolCall, type ExecutionEvent } from "./executionTrace.ts";
 
 /** 摘要里分得开的那几类;其余的(调用 MCP、记待办、看目录……)都算 other,摘要里并成「另有 N 步」。 */
 export type StepKind = "read" | "search" | "edit" | "write" | "run" | "web" | "dispatch" | "wait" | "other";
@@ -168,14 +168,16 @@ function parseDetail(event: ExecutionEvent): Parsed {
       if (Array.isArray(parsed)) return { list: parsed, raw: JSON.stringify(parsed, null, 2) };
     } catch {
       if (detail.startsWith("{")) {
-        const input: Record<string, unknown> = {};
-        for (const match of detail.matchAll(/"([\w$.-]+)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false)/g)) {
-          try { input[match[1]!] ??= JSON.parse(match[2]!); } catch { input[match[1]!] ??= match[2]; }
-        }
+        const input = salvageFields(detail);
         // 截断的原文照原样给:pretty 一份半截 JSON 没有意义,也骗人。一对都没捞到也不能退成
         // 纯文本 —— 那样 `{"Content":"xxx…` 会被当成文件名、命令去展示和计数。
         // (`{ ls; }` 这种 shell 命令不以 `{"` 开头,仍走下面的纯文本。)
         if (Object.keys(input).length || /^\{\s*"/.test(detail)) return { input, raw: detail, truncated: true };
+      }
+      // codex 的改动清单 `[{path, kind, diff}, …]`:diff 占满上限时只剩前几个文件的路径。
+      if (/^\[\s*\{\s*"/.test(detail)) {
+        const list = [...detail.matchAll(/"path"\s*:\s*"(?:[^"\\]|\\.)*"/g)].map((match) => salvageFields(match[0]));
+        return { list, raw: detail, truncated: true };
       }
     }
   }
@@ -303,8 +305,9 @@ function phrase(
     object,
     short: clip(parts.short ?? object, 48),
     mono: parts.mono ?? false,
-    // 参数被截断、对象没取到:说清楚是没传全,别让人以为它什么都没碰。
-    tail: parts.tail || (!object && parsed.truncated ? "参数被截断" : undefined),
+    // 参数被截断、对象没取到:说清楚是没记全,别让人以为它什么都没碰。other 那类(停在检查点、
+    // 记待办)动词本身就是一句完整的话,本来就可以没有对象。
+    tail: parts.tail || (kind !== "other" && !object && parsed.truncated ? "参数被截断" : undefined),
     files: parts.files ?? [],
     fields: saidInline ? [] : fields,
     raw: sameAsField ? undefined : parsed.raw,
@@ -364,7 +367,9 @@ export function describeTool(raw: ExecutionEvent): StepPhrase {
     const patchText = !parsed.input && !parsed.list && files.length && parsed.text !== files[0];
     return phrase(real, FORMS[real], {
       object: first ? shortenPath(first) : "", short: first ? baseName(first) : "", mono: true,
-      tail: files.length > 1 ? `等 ${files.length} 个文件` : "", files,
+      tail: files.length > 1 ? `等 ${files.length} 个文件` : "",
+      // 清单被截断时后面还有没有别的文件说不准:认得出的照样显示,不拿去数「改了几个文件」。
+      files: parsed.list && parsed.truncated ? [] : files,
       ...(patchText ? { fields: [["文件", files.join("\n")]] as [string, string][] } : {}),
     }, parsed, "文件");
   }

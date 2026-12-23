@@ -43,7 +43,7 @@
   background: transparent;
   padding: 0 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
   text-align: left;
 }
 .run-target-seg--agent { flex: 0 1 auto; }
@@ -91,7 +91,7 @@
   flex: 0 1 auto;
   overflow: hidden;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: var(--w-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -131,7 +131,7 @@
   border-radius: 0;
   background: transparent;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--t-xs);
   /* 档位名只有一两个字，不参与压缩：挤的时候让智能体和模型两段去省略，别把它压成竖排。 */
   flex: 0 0 auto;
   white-space: nowrap;
@@ -183,7 +183,7 @@
   background: var(--panel);
   padding: 0 8px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 .effort-picker.is-chip .effort-picker-trigger {
   height: 24px;
@@ -245,7 +245,7 @@
 }
 .effort-picker-panel > button:disabled { opacity: 0.55; cursor: not-allowed; }
 .effort-picker-panel > button:hover:not(:disabled) { background: var(--sel-bg); }
-.effort-picker-panel > button > b { color: var(--ink); font-size: 12px; font-weight: var(--w-medium); }
+.effort-picker-panel > button > b { color: var(--ink); font-size: var(--t-xs); font-weight: var(--w-medium); }
 .effort-picker-panel > button > span {
   min-width: 0;
   flex: 1;

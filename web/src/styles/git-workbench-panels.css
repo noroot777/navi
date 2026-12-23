@@ -4,7 +4,7 @@
 .gwb-design .changes-view { display: flex; flex: 1; min-width: 0; }
 .gwb-design .changes-list {
   display: flex; flex-direction: column;
-  width: 340px; flex: 0 0 auto;
+  width: calc(350px * var(--font-scale)); max-width: 45vw; flex: 0 0 auto;
   padding: 12px 10px 12px 14px;
   border-right: .5px solid var(--line);
   overflow-y: auto;
@@ -13,7 +13,7 @@
 .gwb-design .file-row {
   display: flex; align-items: center; gap: 7px;
   width: 100%; height: 28px; padding: 0 8px;
-  font-size: 12px; text-align: left;
+  font-size: var(--t-xs); text-align: left;
 }
 .gwb-design .file-row .file-name {
   flex: 1; min-width: 0;
@@ -36,7 +36,7 @@
 }
 .gwb-design .commit-input {
   width: 100%; border: none; resize: none;
-  background: none; font-size: 12px; line-height: 1.5;
+  background: none; font-size: var(--t-xs); line-height: 1.5;
   min-height: 54px; padding: 0;
 }
 .gwb-design .commit-box:has(.commit-input:focus-visible) { box-shadow: var(--surface-shadow), 0 0 0 1px var(--focus-soft); }
@@ -67,7 +67,7 @@
 .gwb-design .commit-row {
   display: flex; align-items: center; gap: 8px;
   width: 100%; height: 34px; padding: 0 8px 0 4px;
-  font-size: 12px; text-align: left; border-radius: 8px;
+  font-size: var(--t-xs); text-align: left; border-radius: 8px;
 }
 .gwb-design .graph-cell { flex: 0 0 auto; height: 34px; }
 .gwb-design .graph-cell svg { display: block; }
@@ -87,7 +87,7 @@
 .gwb-design .ref-chip.is-tag { background: color-mix(in oklab, var(--amber) 16%, var(--panel)); color: var(--amber); }
 .gwb-design .ref-chip.is-task { background: color-mix(in oklab, var(--cyan) 14%, var(--panel)); color: var(--cyan); }
 .gwb-design .commit-author { flex: 0 0 auto; font-size: var(--t-xs); color: var(--muted); }
-.gwb-design .commit-time { flex: 0 0 62px; text-align: right; font-size: var(--t-xs); color: var(--faint); }
+.gwb-design .commit-time { flex: 0 0 calc(62px * var(--font-scale)); text-align: right; font-size: var(--t-xs); color: var(--faint); }
 .gwb-design .row-menu { opacity: 0; }
 .gwb-design .commit-row:hover .row-menu { opacity: 1; }
 
@@ -103,7 +103,7 @@
   padding: 1px 7px; border-radius: 9999px;
   background: var(--overlay); color: var(--muted);
 }
-.gwb-design .detail-msg { font-size: 13px; font-weight: var(--w-medium); padding-right: 30px; }
+.gwb-design .detail-msg { font-size: var(--t-sm); font-weight: var(--w-medium); padding-right: 30px; }
 .gwb-design .detail-meta {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   font-size: var(--t-xs); color: var(--muted);
@@ -112,7 +112,7 @@
 .gwb-design .detail-file { margin-bottom: 16px; }
 .gwb-design .detail-file-head {
   display: flex; align-items: center; gap: 7px;
-  padding: 0 2px 6px; font-size: 12px;
+  padding: 0 2px 6px; font-size: var(--t-xs);
 }
 
 /* ================= 分支 ================= */
@@ -120,7 +120,7 @@
 .gwb-design .branch-row {
   display: flex; align-items: center; gap: 9px;
   min-height: 32px; padding: 2px 9px;
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 .gwb-design .branch-row .branch-name {
   display: inline-flex; align-items: center; gap: 6px;
@@ -131,7 +131,7 @@
 .gwb-design .branch-row.is-remote .branch-name b { color: var(--muted); }
 .gwb-design .cur-tag {
   font-style: normal; font-size: var(--t-xs); font-weight: var(--w-medium);
-  padding: 0 5px; height: 16px; line-height: 16px; border-radius: 9999px;
+  padding: 0 5px; height: calc(16px * var(--font-scale)); line-height: calc(16px * var(--font-scale)); border-radius: 9999px;
   background: var(--accent); color: #fff;
 }
 .gwb-design .task-chip {
@@ -167,14 +167,14 @@
 .gwb-design .stash-row {
   display: flex; align-items: center; gap: 9px;
   width: 100%; min-height: 38px; padding: 4px 12px;
-  font-size: 12px; text-align: left; border-radius: 0;
+  font-size: var(--t-xs); text-align: left; border-radius: 0;
 }
 .gwb-design .stash-index { font-size: var(--t-xs); color: var(--faint); flex: 0 0 auto; }
 .gwb-design .stash-msg { font-weight: var(--w-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gwb-design .session-chip {
   flex: 0 0 auto;
-  height: 18px; padding: 0 6px; border-radius: 9999px;
-  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: 18px;
+  height: calc(18px * var(--font-scale)); padding: 0 6px; border-radius: 9999px;
+  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: calc(18px * var(--font-scale));
   background: var(--overlay); color: var(--muted);
 }
 .gwb-design .session-chip.is-mine { background: var(--accent-soft); color: var(--accent); }
@@ -191,7 +191,7 @@
 .gwb-design .wt-card.is-main { background: color-mix(in oklab, var(--accent) 4%, var(--panel)); }
 .gwb-design .wt-head { display: flex; align-items: center; gap: 8px; }
 .gwb-design .wt-icon { color: var(--accent); display: inline-flex; }
-.gwb-design .wt-path { font-family: var(--font-mono); font-size: 12px; font-weight: var(--w-medium); }
+.gwb-design .wt-path { font-family: var(--font-mono); font-size: var(--t-xs); font-weight: var(--w-medium); }
 .gwb-design .wt-dirty { font-size: var(--t-xs); color: var(--muted); }
 .gwb-design .wt-dirty.is-dirty { color: var(--amber); font-weight: var(--w-medium); }
 .gwb-design .wt-meta { display: flex; align-items: center; gap: 9px; font-size: var(--t-xs); color: var(--muted); flex-wrap: wrap; }
@@ -205,7 +205,7 @@
   box-shadow: var(--surface-shadow), 0 0 0 .5px var(--line);
 }
 .gwb-design .lock-card.is-held { background: color-mix(in oklab, var(--amber) 7%, var(--panel)); }
-.gwb-design .lock-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; margin-bottom: 4px; }
+.gwb-design .lock-head { display: flex; align-items: center; gap: 7px; font-size: calc(12.5px * var(--font-scale)); margin-bottom: 4px; }
 .gwb-design .lock-line { margin: 0; font-size: var(--t-xs); color: var(--muted); }
 .gwb-design .lock-line.is-busy { color: var(--amber); font-weight: var(--w-medium); display: flex; align-items: center; gap: 6px; }
 .gwb-design .lock-dot {
@@ -222,16 +222,16 @@
   box-shadow: var(--surface-shadow), 0 0 0 .5px var(--line);
 }
 .gwb-design .oplog-row.is-fail { background: color-mix(in oklab, var(--red) 4%, var(--panel)); }
-.gwb-design .oplog-time { flex: 0 0 64px; font-size: var(--t-xs); color: var(--faint); }
+.gwb-design .oplog-time { flex: 0 0 calc(64px * var(--font-scale)); font-size: var(--t-xs); color: var(--faint); }
 .gwb-design .actor-chip {
-  flex: 0 0 auto; height: 18px; padding: 0 7px; border-radius: 9999px;
-  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: 18px;
+  flex: 0 0 auto; height: calc(18px * var(--font-scale)); padding: 0 7px; border-radius: 9999px;
+  font-size: var(--t-xs); font-weight: var(--w-medium); line-height: calc(18px * var(--font-scale));
 }
 .gwb-design .actor-user { background: var(--accent-soft); color: var(--accent); }
 .gwb-design .actor-agent { background: color-mix(in oklab, var(--cyan) 14%, var(--panel)); color: var(--cyan); }
 .gwb-design .actor-accept { background: var(--green-bg); color: var(--green); }
 .gwb-design .oplog-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.gwb-design .oplog-main b { font-size: 12px; font-weight: var(--w-medium); }
+.gwb-design .oplog-main b { font-size: var(--t-xs); font-weight: var(--w-medium); }
 .gwb-design .oplog-cmd { font-size: var(--t-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gwb-design .oplog-result { flex: 0 0 auto; font-size: var(--t-xs); font-weight: var(--w-medium); }
 .gwb-design .oplog-result.is-ok { color: var(--green); }

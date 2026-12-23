@@ -25,7 +25,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.machine-switcher > code { flex: none; color: #8b8d9b; font-size: 10.5px; }
+.machine-switcher > code { flex: none; color: #8b8d9b; font-size: calc(10.5px * var(--font-scale)); }
 
 .machine-menu { max-width: min(340px, calc(100vw - 16px)); }
 .machine-menu__row { display: flex; align-items: center; border-radius: var(--r-sm); }

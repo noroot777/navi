@@ -84,7 +84,7 @@
   overflow: hidden;
   white-space: nowrap;
   color: color-mix(in oklab, var(--ink) 52%, var(--muted));
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: var(--w-regular);
   -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - var(--title-fade)), transparent);
   mask-image: linear-gradient(90deg, #000 calc(100% - var(--title-fade)), transparent);
@@ -176,7 +176,7 @@
    knowledge-base 另一档），整列读起来全是锯齿。定宽后标题左边缘齐平，扫得动。 */
 .workspace-sidebar.is-spread .workspace-task-project small {
   max-width: none;
-  flex: 0 0 76px;
+  flex: 0 0 calc(76px * var(--font-scale));
 }
 
 .workspace-task-meta {
@@ -281,7 +281,7 @@
 
 .workspace-task-row--child .workspace-task-title {
   color: color-mix(in oklab, var(--muted) 82%, var(--faint));
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 
 .workspace-task-row-wrap.is-selected .workspace-task-row--child .workspace-task-title {
@@ -331,7 +331,7 @@
   margin-left: 22px;
   padding: 0 8px 0 1px;
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--t-xs);
   text-align: left;
 }
 

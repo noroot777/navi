@@ -129,7 +129,7 @@
   padding: 0 8px;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--t-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -194,6 +194,6 @@
   background: var(--canvas);
   padding: 7px 9px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--t-xs);
   line-height: 1.5;
 }

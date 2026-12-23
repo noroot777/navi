@@ -387,7 +387,7 @@
 .inspector-placeholder strong {
   overflow: hidden;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: var(--w-medium);
   text-overflow: ellipsis;
   white-space: nowrap;

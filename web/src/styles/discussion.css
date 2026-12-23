@@ -3,9 +3,9 @@
    轮数那一段（ReplyDiscussSegments）。只用主题变量，浅色深色同一套。 */
 
 /* 左列写的是执行器名，比「审查者」长：放宽一些，再长就截断（整句在读屏名里）。 */
-.debate-overview.is-named .debate-row { grid-template-columns: 64px minmax(0, 1fr) 22px; }
+.debate-overview.is-named .debate-row { grid-template-columns: calc(64px * var(--font-scale)) minmax(0, 1fr) 22px; }
 .debate-overview.is-named .debate-row-who { overflow: hidden; text-overflow: ellipsis; }
-.dispute-part .debate-overview.is-named .debate-row { grid-template-columns: 56px minmax(0, 1fr) 0; }
+.dispute-part .debate-overview.is-named .debate-row { grid-template-columns: calc(56px * var(--font-scale)) minmax(0, 1fr) 0; }
 
 /* 「审议」格里那一场讨论的话题：最多三行，多了截断（全文就是会话里讨论气泡上方你发的那一句）。 */
 .talk-topic {

@@ -56,7 +56,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   font-weight: var(--w-medium);
 }
 
@@ -165,7 +165,7 @@
 
 .workspace-empty-state h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: calc(20px * var(--font-scale));
   font-weight: var(--w-strong);
   letter-spacing: -0.025em;
 }
@@ -174,7 +174,7 @@
   max-width: 390px;
   margin: 8px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 
 .workspace-empty-action {
@@ -209,7 +209,7 @@
 
 .workspace-task-placeholder h1 {
   margin: 13px 0 16px;
-  font-size: clamp(24px, 3vw, 36px);
+  font-size: calc(clamp(24px, 3vw, 36px) * var(--font-scale));
   font-weight: var(--w-strong);
   letter-spacing: -0.045em;
   line-height: 1.15;
@@ -223,7 +223,7 @@
   -webkit-line-clamp: 8;
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.75;
   white-space: pre-wrap;
 }
@@ -369,7 +369,7 @@
   background: transparent;
   padding: 0 12px;
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: var(--w-medium);
   text-align: left;
 }

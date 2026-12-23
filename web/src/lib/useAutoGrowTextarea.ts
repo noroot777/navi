@@ -1,4 +1,5 @@
 import { useLayoutEffect, type RefObject } from "react";
+import { onTypographyChange } from "./typography.ts";
 
 /** 自动撑高最多撑到几行,再多就在框内滚动。 */
 const DEFAULT_MAX_LINES = 12;
@@ -78,8 +79,12 @@ export function useAutoGrowTextarea(
     };
 
     apply();
-    // 上限跟着窗口走,窗口一变就重算。
+    // 上限跟着窗口走,行高跟着字号走,哪个变了都重算。
     window.addEventListener("resize", apply);
-    return () => window.removeEventListener("resize", apply);
+    const offTypography = onTypographyChange(apply);
+    return () => {
+      window.removeEventListener("resize", apply);
+      offTypography();
+    };
   }, [ref, value, floor, maxLines]);
 }

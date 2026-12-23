@@ -6,6 +6,6 @@
   padding: 0 6px;
   color: color-mix(in oklab, var(--amber) 62%, var(--ink));
   font-size: var(--t-xs);
-  line-height: 18px;
+  line-height: calc(18px * var(--font-scale));
   white-space: nowrap;
 }

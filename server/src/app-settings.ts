@@ -1,11 +1,13 @@
 import type { AppSettings } from "@navi/shared";
-import { COLOR_THEMES, COMPOSER_SEND_KEYS, DEFAULT_APP_SETTINGS, SIDEBAR_LAYOUTS } from "@navi/shared";
+import { COLOR_THEMES, COMPOSER_SEND_KEYS, DEFAULT_APP_SETTINGS, FONT_SIZE_MAX, FONT_SIZE_MIN, isFontName, isFontSize, SIDEBAR_LAYOUTS } from "@navi/shared";
 import { RETRO_MODES } from "@navi/shared/retro";
 import { ACCEPT_CLEAN } from "@navi/shared/workflow";
 import { sql } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { MAX_BODY_MB } from "./handoff-body.js";
 import { appSettings, retroMeta } from "./db/schema.js";
+
+const FONT_NAME_HINT = "必须是一款字体的名字（不带引号、逗号、分号、反斜杠、花括号和换行，首尾没有空格，最多 100 字；空 = 默认字体）";
 
 // 加一个全局设置项**只改这一张表**：读取归一、PATCH 校验、报错文案全从这里派生。
 // `satisfies` 保证漏登记一个字段就编译不过 —— 以前三处逐字段 if 是三份得同时想起来改
@@ -65,6 +67,10 @@ const SETTING_SPECS = {
     ok: (v: unknown) => typeof v === "string" && (SIDEBAR_LAYOUTS as readonly string[]).includes(v),
     hint: `必须是 ${SIDEBAR_LAYOUTS.join(" / ")} 之一（窄栏 / 单栏）`,
   },
+  // 字号与字体。个人面的键：同一台机器上两个人各看各的。
+  fontSize: { ok: isFontSize, hint: `必须是 ${FONT_SIZE_MIN}~${FONT_SIZE_MAX} 之间的整数像素` },
+  uiFont: { ok: isFontName, hint: FONT_NAME_HINT },
+  codeFont: { ok: isFontName, hint: FONT_NAME_HINT },
   // 项目切换下拉里的先后。个人面的键。上限远高于实际项目数，只防一条请求塞爆一行。
   projectOrder: {
     ok: (v: unknown) => Array.isArray(v) && v.length <= 2000

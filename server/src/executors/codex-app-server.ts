@@ -36,6 +36,7 @@ import { CodexNaviMcpStatus } from "./navi-mcp-confirm.js";
 import { CodexPlanStream } from "./codex-plan.js";
 import { codexTurnSandboxPolicy } from "./write-confine.js";
 import { textInput, threadParams } from "./codex-app-server-params.js";
+import { toolDetail } from "./tool-detail.js";
 /** 一个 app-server 进程承载一个单飞回合，收尾归档后关闭；配置仍来自用户本机。 */
 export function openCodexAppServer(opts: CodexAppServerOpts): RunHandle {
   const child = opts.startProcess?.()
@@ -255,10 +256,10 @@ export function openCodexAppServer(opts: CodexAppServerOpts): RunHandle {
   const handleItemStarted = (item: any) => {
     for (const activity of codexNativeWork(item)) push(activity);
     if (item?.type === "commandExecution") push({ kind: "tool", name: "exec", detail: short(item.command) });
-    else if (item?.type === "fileChange") push({ kind: "tool", name: "edit", detail: short(item.changes) });
-    else if (item?.type === "mcpToolCall") push({ kind: "tool", name: `${item.server}/${item.tool}`, detail: short(item.arguments) });
+    else if (item?.type === "fileChange") push({ kind: "tool", name: "edit", detail: toolDetail(item.changes) });
+    else if (item?.type === "mcpToolCall") push({ kind: "tool", name: `${item.server}/${item.tool}`, detail: toolDetail(item.arguments) });
     else if (item?.type === "dynamicToolCall") push(nativeWork.call(item.tool, item.arguments, item.id)
-      ?? { kind: "tool", name: item.tool, detail: short(item.arguments) });
+      ?? { kind: "tool", name: item.tool, detail: toolDetail(item.arguments) });
     else if (item?.type === "imageGeneration") push({ kind: "tool", name: "image_gen", detail: short(item.revisedPrompt) });
   };
   const handleItemCompleted = (item: any) => {
