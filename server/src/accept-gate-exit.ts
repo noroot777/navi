@@ -172,7 +172,9 @@ export function watchGateExit(opts: { logPath: string; pid: number; startedAt: s
   const handle = setInterval(() => {
     if (done || busy) return;
     busy = true;
-    void look().finally(() => { busy = false; });
+    void look()
+      .catch((error) => console.error(`[navi] 查门禁退出失败，下一拍再查 pid=${opts.pid}:`, error))
+      .finally(() => { busy = false; });
   }, EXIT_POLL_MS);
   handle.unref?.();
   return { stop: () => { done = true; clearInterval(handle); } };

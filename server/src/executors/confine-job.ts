@@ -208,10 +208,17 @@ function jobConfinement(name: string, reopened: boolean): Confinement {
   let asked = false;
   /** 已经请求圈住的那个号。**同一个号再 enroll 一次是空操作**(接口说的幂等就是这个)。 */
   let heldPid: number | null = null;
-  /** 这一轮已经等过一次了。**等第二次毫无意义**:守圈进程要么起来了、要么已经死了。 */
+  /** 这一轮已经**等完**一次了。**等第二次毫无意义**:守圈进程要么起来了、要么已经死了。 */
   let settledOnce = false;
   /** 整圈的刀已经下成了。Windows 只有一档刀,所以这件事一旦成立就不必再下第二次。 */
   let terminated = false;
+  /**
+   * 正在等的那一次、正在下的那一刀。停止任务和收尾会同时用这个圈(`killChild` 不等结果,CLI 一退
+   * `cleanupAfterRun` 紧跟着就来),所以「只做一次」要的是**大家等同一次做完**,不是「有人开始做了就跳过」——
+   * 跳过的那个会在圈建起来之前去读,把 `err:open:2` 认成「没建起来」。
+   */
+  let settling: Promise<void> | null = null;
+  let terminating: Promise<number> | null = null;
   /**
    * 把「圈到底建起来没有」问实:只在**本进程请求过**、而就绪信号还没出现时才等。
    *
@@ -221,22 +228,25 @@ function jobConfinement(name: string, reopened: boolean): Confinement {
    */
   const settleHeld = (): void => {
     if (held || reopened || !asked || settledOnce) return;
-    settledOnce = true;
     for (let waited = 0; waited < HELD_WAIT_MS; waited += 50) {
-      if (existsSync(ready)) { held = true; return; }
-      if (holderDead()) return;                     // 守圈的那个进程没了,再等也等不出来
+      if (existsSync(ready)) { held = true; break; }
+      if (holderDead()) break;                      // 守圈的那个进程没了,再等也等不出来
       sleepSync(50);
     }
+    settledOnce = true;
   };
-  /** 同上,等的时候不占事件循环。跟同步版共用「整轮至多等一次」那个标记。 */
+  /** 同上,等的时候不占事件循环。同时来的几个等同一次;等完了跟同步版共用「整轮至多等一次」那个标记。 */
   const settleHeldAsync = async (): Promise<void> => {
     if (held || reopened || !asked || settledOnce) return;
-    settledOnce = true;
-    for (let waited = 0; waited < HELD_WAIT_MS; waited += 50) {
-      if (existsSync(ready)) { held = true; return; }
-      if (holderDead()) return;
-      await new Promise((r) => { setTimeout(r, 50); });   // 不 unref:事件循环里只剩它时 unref 掉的 timer 不保活
-    }
+    settling ??= (async () => {
+      for (let waited = 0; waited < HELD_WAIT_MS; waited += 50) {
+        if (existsSync(ready)) { held = true; break; }
+        if (holderDead()) break;
+        await new Promise((r) => { setTimeout(r, 50); });   // 不 unref:事件循环里只剩它时 unref 掉的 timer 不保活
+      }
+      settledOnce = true;
+    })();
+    await settling;
   };
   /**
    * 读数里「不是成员名单」的那几种答案怎么解释 —— 同步/异步两版共用一份,口径漂不了。
@@ -316,11 +326,14 @@ function jobConfinement(name: string, reopened: boolean): Confinement {
     },
     async killAllAsync(): Promise<number> {
       if (terminated) return 0;                     // 口径同 killAll
-      await settleHeldAsync();
-      const out = (await powerShell(jobScript(name, "terminate"), 15_000)).trim();
-      if (!/(^|\n)ok\s*$/.test(out)) return -1;
-      terminated = true;
-      return 1;
+      terminating ??= (async () => {
+        await settleHeldAsync();
+        const out = (await powerShell(jobScript(name, "terminate"), 15_000)).trim();
+        if (!/(^|\n)ok\s*$/.test(out)) return -1;   // 没成就不记账,下一刀还得真下
+        terminated = true;
+        return 1;
+      })().finally(() => { terminating = null; });
+      return terminating;
     },
     dispose(): void {
       // 判空成功之后才会走到这里(见 kill.ts)。把句柄交还给守圈进程 —— 不交还的话这台

@@ -248,9 +248,10 @@ export class ClaudeMonitorTrace {
     }, done);
   }
 
-  /** 流自带的那份还在问：`runOrigin` 先等它；问不出来（或者其实没给）再走 `freezeOrigin` 那条退路。 */
+  /** 流自带的那份还在问：`runOrigin` 先等它；问不出来（或者其实没给）就走 `freezeOrigin` 那条退路。 */
   private awaitOrigin(origin: Promise<MonitorRunOrigin>): void {
-    const done = () => { this.originFreeze = null; };
+    // 没给出凭据就**当场**退回去冻会话行,不拖到落库那一刻(理由见 `freezeOrigin`)。
+    const done = () => { this.originFreeze = null; this.freezeOrigin(); };
     this.originFreeze = origin.then((found) => {
       if (hasRunOrigin(found)) this.origin = { ...found };
       done();
