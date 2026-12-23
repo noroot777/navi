@@ -1,5 +1,6 @@
 import { ColorThemeChoice } from "../components/ColorThemeChoice.tsx";
 import { SidebarLayoutChoice } from "./SidebarLayoutChoice.tsx";
+import { TypographyRows } from "./TypographyRows.tsx";
 
 // 设置页里的「外观」一块。个人面(PERSONAL_SETTING_KEYS):同一台机器上两个人各看各的。
 // 侧栏最底下那一行还有一颗同样的开关(ColorThemeMenu),两处是同一份偏好。
@@ -16,6 +17,7 @@ export function ColorThemeCard({ notify }: { notify: (message: string) => void }
           </div>
           <ColorThemeChoice notify={notify} />
         </div>
+        <TypographyRows notify={notify} />
         <div className="settings-row">
           <div>
             <b>侧栏布局</b>

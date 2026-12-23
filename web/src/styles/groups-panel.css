@@ -46,7 +46,7 @@
 }
 
 .groups-panel-heading b {
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: var(--w-strong);
 }
 

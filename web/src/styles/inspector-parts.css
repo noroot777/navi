@@ -36,7 +36,7 @@
 /* 键值行：标签一列（最多四个字），值一列，一种字号、一种行高 */
 .insp-kv {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-columns: calc(56px * var(--font-scale)) minmax(0, 1fr);
   gap: 0 12px;
   margin: 0;
 }

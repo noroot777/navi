@@ -58,7 +58,7 @@
 .task-confirm-dialog > .task-confirm-header > div { display: grid; min-width: 0; gap: 4px; }
 .task-confirm-dialog > .task-confirm-header small { color: var(--muted); font: var(--w-medium) var(--t-xs)/1 var(--font-mono); letter-spacing: .13em; }
 .task-confirm-dialog > .task-confirm-header:has(> span.is-danger) small { color: var(--red); }
-.task-confirm-dialog > .task-confirm-header h2 { overflow: hidden; margin: 0; font-size: 20px; font-weight: var(--w-strong); letter-spacing: -.035em; text-overflow: ellipsis; white-space: nowrap; }
+.task-confirm-dialog > .task-confirm-header h2 { overflow: hidden; margin: 0; font-size: calc(20px * var(--font-scale)); font-weight: var(--w-strong); letter-spacing: -.035em; text-overflow: ellipsis; white-space: nowrap; }
 
 .task-confirm-dialog > .task-confirm-header > button {
   display: grid;
@@ -72,7 +72,7 @@
 }
 
 .task-confirm-dialog > .task-confirm-header > button:hover:not(:disabled) { background: var(--overlay); color: var(--ink); }
-.task-confirm-dialog > .task-confirm-message { margin: 15px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.task-confirm-dialog > .task-confirm-message { margin: 15px 0 0; color: var(--muted); font-size: calc(12.5px * var(--font-scale)); line-height: 1.7; }
 
 .task-confirm-dialog:not(.handoff-dialog) > footer {
   display: flex;
@@ -136,7 +136,7 @@
 }
 
 .create-project-mode > span:last-child { display: grid; min-width: 0; gap: 3px; }
-.create-project-mode b { color: var(--ink); font-size: 12.5px; font-weight: var(--w-medium); }
+.create-project-mode b { color: var(--ink); font-size: calc(12.5px * var(--font-scale)); font-weight: var(--w-medium); }
 .create-project-mode small { color: var(--muted); font-size: var(--t-xs); line-height: 1.45; }
 .create-project-mode:hover:not(:disabled) { border-color: color-mix(in oklab, var(--ink) 35%, var(--line)); box-shadow: 0 8px 22px rgb(35 37 48 / 6%); transform: translateY(-1px); }
 
@@ -173,21 +173,21 @@
 .notes-panel > header,
 .groups-panel > header { min-height: 56px; padding-inline: 18px 14px; }
 .notes-panel > header b,
-.groups-panel-heading b { font-size: 14px; letter-spacing: -.015em; }
+.groups-panel-heading b { font-size: var(--t-md); letter-spacing: -.015em; }
 .groups-panel-icon { width: 34px; height: 34px; flex-basis: 34px; border-radius: 11px; }
 .groups-panel-body { padding: 22px; }
 
 .free-review-dialog { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-radius: 22px; }
 .free-review-dialog > header { min-height: 76px; grid-template-columns: 42px minmax(0, 1fr) 32px; padding: 13px 18px; }
 .free-review-dialog > header > span { width: 42px; height: 42px; border-radius: 13px; }
-.free-review-dialog h2 { font-size: 18px; letter-spacing: -.03em; }
+.free-review-dialog h2 { font-size: calc(18px * var(--font-scale)); letter-spacing: -.03em; }
 .free-review-dialog > header p { margin-top: 4px; font-size: var(--t-xs); }
 .free-review-dialog-body { min-height: 0; max-height: none; }
 .free-review-dialog > footer { min-height: 58px; align-items: center; padding: 11px 18px; }
 .free-review-dialog > footer button { height: 36px; border-radius: 10px; padding-inline: 15px; font-weight: var(--w-medium); }
 
 .duet-handoff-modal { border-radius: 20px; padding: 21px; }
-.duet-handoff-modal h2 { font-size: 18px; letter-spacing: -.03em; }
+.duet-handoff-modal h2 { font-size: calc(18px * var(--font-scale)); letter-spacing: -.03em; }
 .duet-handoff-modal > header > span { width: 42px; height: 42px; border-radius: 13px; }
 .duet-handoff-modal footer button { height: 36px; border-radius: 10px; padding-inline: 14px; font-weight: var(--w-medium); }
 .duet-handoff-modal { width: min(600px, calc(100vw - 32px)); }
@@ -206,7 +206,7 @@
   .task-confirm-dialog:not(.handoff-dialog) { width: min(100%, calc(100vw - 20px)); max-height: calc(100dvh - 20px); border-radius: 18px; padding: 18px; }
   .task-confirm-dialog > .task-confirm-header { grid-template-columns: 40px minmax(0, 1fr) 32px; gap: 10px; }
   .task-confirm-dialog > .task-confirm-header > span { width: 40px; height: 40px; border-radius: 12px; }
-  .task-confirm-dialog > .task-confirm-header h2 { font-size: 18px; }
+  .task-confirm-dialog > .task-confirm-header h2 { font-size: calc(18px * var(--font-scale)); }
   .create-project-modes,
   .create-project-row,
   .quick-create-fields.is-group { grid-template-columns: 1fr; }

@@ -17,7 +17,7 @@
   border-radius: 6px;
   background: var(--tone-bg);
   color: var(--tone-ink);
-  font-size: var(--t-xs);
+  font-size: 12px;
   font-weight: var(--w-medium);
   line-height: 1;
 }
@@ -67,7 +67,7 @@
   height: 17px;
   flex-basis: 17px;
   border-radius: 5px;
-  font-size: var(--t-xs);
+  font-size: 12px;
 }
 
 .workspace-project-avatar--large {

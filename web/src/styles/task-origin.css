@@ -72,7 +72,7 @@
   color: var(--ink);
   background: color-mix(in oklab, var(--ink) 10%, transparent);
   font-size: var(--t-xs);
-  line-height: 16px;
+  line-height: calc(16px * var(--font-scale));
   white-space: nowrap;
 }
 .task-origin-bar > button {

@@ -10,7 +10,7 @@
 
 .dtree-root {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--t-xs);
   line-height: 1.6;
   color: var(--muted);
   word-break: break-all;
@@ -65,7 +65,7 @@
   border: 0;
   background: none;
   color: inherit;
-  font-size: 13px;
+  font-size: var(--t-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -96,7 +96,7 @@
 .dtree-selected {
   flex: 1;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--muted);
   word-break: break-all;
 }

@@ -24,7 +24,7 @@
   background: var(--panel);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 12px;
+  font-size: var(--t-xs);
   box-shadow: 0 24px 80px rgb(20 22 30 / 25%);
 }
 .annotation-dialog button {
@@ -37,7 +37,7 @@
   background: var(--panel);
   padding: 7px 10px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 .annotation-dialog button:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
 .annotation-dialog button:disabled { cursor: default; opacity: .5; }
@@ -47,7 +47,7 @@
 .annotation-dialog button[aria-pressed="true"] { border-color: var(--ink); background: var(--sel-bg); color: var(--ink); }
 .annotation-header { display: flex; flex-shrink: 0; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding: 14px 20px; }
 .annotation-header > svg { color: var(--muted); }
-.annotation-header h2 { margin: 0; font-size: 18px; font-weight: var(--w-strong); }
+.annotation-header h2 { margin: 0; font-size: calc(18px * var(--font-scale)); font-weight: var(--w-strong); }
 .annotation-header p { margin: 3px 0 0; color: var(--muted); font-size: var(--t-xs); }
 .annotation-header > button { margin-left: auto; border: 0; }
 .annotation-source-info { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); padding: 8px 16px; color: var(--muted); font-size: var(--t-xs); }
@@ -66,22 +66,22 @@
 .annotation-sheet > canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 .annotation-notes { overflow-y: auto; border-left: 1px solid var(--line); padding: 16px; }
 .annotation-notes-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
-.annotation-notes h3 { margin: 0; font-size: 13px; }
+.annotation-notes h3 { margin: 0; font-size: var(--t-sm); }
 .annotation-notes-heading > span { color: var(--muted); font: var(--t-xs) var(--font-mono); }
-.annotation-empty { margin: 10px 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.annotation-empty { margin: 10px 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.7; }
 .annotation-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .annotation-dialog .annotation-note-select { width: 100%; justify-content: flex-start; gap: 9px; padding: 9px; text-align: left; }
 .annotation-note-select > b { display: grid; width: 24px; height: 24px; flex-shrink: 0; place-items: center; border-radius: 50%; color: #fff; font: var(--w-medium) var(--t-xs) var(--font-mono); }
 .annotation-note-select > span { display: grid; min-width: 0; gap: 3px; }
 .annotation-note-select strong,
 .annotation-note-select small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.annotation-note-select strong { font-size: 12px; font-weight: var(--w-medium); }
+.annotation-note-select strong { font-size: var(--t-xs); font-weight: var(--w-medium); }
 .annotation-note-select small { color: var(--muted); font-size: var(--t-xs); }
 .annotation-note-fields { display: grid; gap: 12px; border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
 .annotation-position { margin: 0; color: var(--muted); font: var(--t-xs)/1.6 var(--font-mono); }
 .annotation-note-fields label { display: grid; gap: 6px; color: var(--muted); font-size: var(--t-xs); }
 .annotation-note-fields input,
-.annotation-note-fields textarea { width: 100%; border: 1px solid var(--line2); border-radius: 7px; background: var(--canvas); padding: 8px; color: var(--ink); font: 12px/1.5 var(--font-sans); }
+.annotation-note-fields textarea { width: 100%; border: 1px solid var(--line2); border-radius: 7px; background: var(--canvas); padding: 8px; color: var(--ink); font: var(--t-xs)/1.5 var(--font-sans); }
 .annotation-note-fields textarea { resize: none; min-height: 80px; }
 .annotation-dialog .annotation-delete { justify-self: start; border: 0; color: var(--red); }
 .annotation-reply-preview { flex-shrink: 0; border-top: 1px solid var(--line); padding: 8px 16px; color: var(--muted); font-size: var(--t-xs); }
@@ -97,9 +97,9 @@
 .annotation-source-picker { min-height: 0; flex: 1; overflow-y: auto; padding: 24px; }
 .annotation-upload-area { display: flex; min-height: 230px; flex-direction: column; align-items: center; justify-content: center; gap: 10px; border: 1px dashed var(--line2); border-radius: 12px; background: var(--canvas); padding: 24px; }
 .annotation-upload-area > svg { color: var(--muted); }
-.annotation-upload-area h3 { margin: 0; font-size: 16px; }
+.annotation-upload-area h3 { margin: 0; font-size: calc(16px * var(--font-scale)); }
 .annotation-upload-area p { margin: 0 0 4px; color: var(--muted); }
-.annotation-source-picker > h3 { margin: 24px 0 12px; font-size: 13px; }
+.annotation-source-picker > h3 { margin: 24px 0 12px; font-size: var(--t-sm); }
 .annotation-source-picker > h3 > span { margin-left: 4px; color: var(--muted); font: var(--t-xs) var(--font-mono); }
 .annotation-source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 12px; }
 .annotation-source-grid > button { min-width: 0; flex-direction: column; overflow: hidden; }

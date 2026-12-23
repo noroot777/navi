@@ -52,7 +52,7 @@
   padding: 0 12px;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--t-sm);
   text-align: left;
   vertical-align: middle;
   cursor: pointer;
@@ -149,7 +149,7 @@
   padding: 0 8px 0 14px;
 }
 
-.bot-side-head > b { font-size: 13px; font-weight: var(--w-strong); }
+.bot-side-head > b { font-size: var(--t-sm); font-weight: var(--w-strong); }
 .bot-side-count { flex: 1; color: var(--faint); font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
 
 .bot-side-body {
@@ -171,7 +171,7 @@
   padding: 5px 9px;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--t-sm);
   resize: vertical;
 }
 
@@ -228,7 +228,7 @@
 
 /* 记忆 */
 .bot-memory-add { position: relative; }
-.bot-memory-length { position: absolute; top: 8px; right: 9px; color: var(--faint); font-size: 11px; pointer-events: none; }
+.bot-memory-length { position: absolute; top: 8px; right: 9px; color: var(--faint); font-size: calc(11px * var(--font-scale)); pointer-events: none; }
 .bot-memory-length.is-over { color: var(--red); }
 
 .bot-memory-item,
@@ -251,7 +251,7 @@
   padding: 0;
   color: var(--ink);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.55;
   text-align: left;
   overflow-wrap: anywhere;
@@ -278,7 +278,7 @@ button.bot-memory-text:hover { text-decoration: underline; text-decoration-color
 .bot-memory-change.is-undone { opacity: .55; }
 .bot-memory-change-head { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: var(--t-xs); }
 .bot-memory-change-head > .bot-text-button { margin-left: auto; }
-.bot-memory-diff { display: flex; flex-direction: column; gap: 2px; font-size: 13px; line-height: 1.5; }
+.bot-memory-diff { display: flex; flex-direction: column; gap: 2px; font-size: var(--t-sm); line-height: 1.5; }
 .bot-memory-diff del { color: var(--faint); }
 .bot-memory-diff ins { text-decoration: none; }
 .bot-memory-reason { color: var(--muted); font-size: var(--t-xs); }
@@ -288,8 +288,8 @@ button.bot-memory-text:hover { text-decoration: underline; text-decoration-color
 .bot-schedule.is-paused .bot-schedule-when,
 .bot-schedule.is-paused .bot-schedule-message { color: var(--faint); }
 .bot-schedule.is-editing { gap: 8px; background: var(--hover-bg); }
-.bot-schedule-when { font-size: 13px; font-weight: var(--w-medium); }
-.bot-schedule-message { color: var(--muted); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.bot-schedule-when { font-size: var(--t-sm); font-weight: var(--w-medium); }
+.bot-schedule-message { color: var(--muted); font-size: var(--t-sm); line-height: 1.5; overflow-wrap: anywhere; }
 .bot-schedule-next { color: var(--faint); font-size: var(--t-xs); }
 .bot-schedule-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--muted); font-size: var(--t-xs); }
 
@@ -335,7 +335,7 @@ button.bot-memory-text:hover { text-decoration: underline; text-decoration-color
 .bot-search-hit:disabled { cursor: default; }
 .bot-search-meta { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: var(--t-xs); }
 .bot-search-folded { border-radius: var(--r-sm); background: var(--overlay); padding: 0 5px; }
-.bot-search-snippet { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.bot-search-snippet { font-size: var(--t-sm); line-height: 1.5; overflow-wrap: anywhere; }
 
 /* ── 新建与设置 ── */
 .bot-avatar-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -373,7 +373,7 @@ button.bot-memory-text:hover { text-decoration: underline; text-decoration-color
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--t-sm);
 }
 
 .quick-create-fields label.bot-check > input { width: auto; height: auto; margin: 0; }

@@ -107,9 +107,14 @@
 @import "./window-shell.css";
 
 @theme {
-  --font-sans: "Inter Variable", "Inter", "SF Pro Display", -apple-system,
+  /* 排在最前的那一款由用户选（lib/typography.ts），没选时就是后面这一串自己的头一款；
+     选的字体里没有的字、这台设备上没装的字体，照旧落回后面这一串。 */
+  --font-sans: var(--ui-font), "Inter Variable", "Inter", "SF Pro Display", -apple-system,
     BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --font-mono: var(--code-font), ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Tailwind 自己的两档字号（text-xs / text-sm）也跟着用户选的字号走。 */
+  --text-xs: calc(0.75rem * var(--font-scale));
+  --text-sm: calc(0.875rem * var(--font-scale));
 
   --color-chrome: lch(94.44% 0.5 282);
   --color-canvas: lch(97.94% 0.5 282);
@@ -183,12 +188,19 @@
 
   /* 尺子。各面的字号、字重、圆角、动效只从这里取。
      名字用短前缀（--t- / --w- / --r-），不用 --text- / --radius-：那两个是 Tailwind 的
-     主题命名空间，同名会把 rounded-sm、text-xs 这些工具类一起改掉。 */
-  --t-xs: 12px;
-  --t-sm: 13px;
-  --t-md: 14px;
-  --t-lg: 17px;
-  --t-xl: 22px;
+     主题命名空间，同名会把 rounded-sm、text-xs 这些工具类一起改掉。
+     各档写的是出厂字号（正文 13px）时的大小，乘上 --font-scale 才是实际大小 —— 那个比例由
+     lib/typography.ts 按用户选的字号拨。画在固定大小格子里的字（项目头像、压在图标角上的数、对话框水印）不跟着变。 */
+  --font-scale: 1;
+  --ui-font: "Inter Variable";
+  --code-font: ui-monospace;
+  /* 只认 Inter 的字形变体；换了字体，同样的编号在别家是别的意思，得关掉。 */
+  --font-features: "cv11", "ss01";
+  --t-xs: calc(12px * var(--font-scale));
+  --t-sm: calc(13px * var(--font-scale));
+  --t-md: calc(14px * var(--font-scale));
+  --t-lg: calc(17px * var(--font-scale));
+  --t-xl: calc(22px * var(--font-scale));
   /* 苹方真有的三款：中文落不到 450、550、650 上——450 排成中黑，550 往上全是中粗。 */
   --w-regular: 400;
   --w-medium: 500;
@@ -308,13 +320,13 @@ body {
   background: var(--chrome);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: var(--w-regular);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
-  font-feature-settings: "cv11", "ss01";
+  font-feature-settings: var(--font-features);
 }
 
 button,

@@ -52,9 +52,9 @@
 
 /* —— 一场辩论的概览：一段一行，左边写谁，右边是那一句；点它，抽屉停在这一段 —— */
 .debate-overview { display: grid; margin: 0; padding: 0; list-style: none; }
-.debate-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 22px; gap: 10px; padding: 4px 0; animation: reply-dock-in var(--dur-2) var(--ease-out) backwards; }
+.debate-row { display: grid; grid-template-columns: calc(44px * var(--font-scale)) minmax(0, 1fr) 22px; gap: 10px; padding: 4px 0; animation: reply-dock-in var(--dur-2) var(--ease-out) backwards; }
 .debate-row > div { min-width: 0; }
-.debate-row-who { color: var(--faint); font-size: var(--t-xs); line-height: 21px; white-space: nowrap; }
+.debate-row-who { color: var(--faint); font-size: var(--t-xs); line-height: calc(21px * var(--font-scale)); white-space: nowrap; }
 .debate-row-gist {
   display: block;
   width: 100%;
@@ -114,7 +114,7 @@ button.debate-row-gist:focus-visible { outline: 2px solid var(--focus-ring); out
 .dispute-part > header i { margin-left: 8px; color: var(--faint); font-style: normal; font-weight: 400; font-variant-numeric: tabular-nums; }
 .dispute-part-gist { margin: 4px 0 0; color: var(--ink); font-size: var(--t-xs); line-height: 1.7; overflow-wrap: anywhere; }
 .dispute-part > .folded-prose { margin-top: 6px; }
-.dispute-part .debate-row { grid-template-columns: 40px minmax(0, 1fr) 22px; gap: 8px; }
+.dispute-part .debate-row { grid-template-columns: calc(40px * var(--font-scale)) minmax(0, 1fr) 22px; gap: 8px; }
 .dispute-part .debate-row-gist { font-size: var(--t-xs); }
 .dispute-part-link {
   display: inline-flex;
@@ -133,7 +133,7 @@ button.debate-row-gist:focus-visible { outline: 2px solid var(--focus-ring); out
 .dispute-part-link:hover { color: var(--ink); }
 
 @media (max-width: 760px) {
-  .debate-row { grid-template-columns: 40px minmax(0, 1fr) 22px; gap: 8px; }
+  .debate-row { grid-template-columns: calc(40px * var(--font-scale)) minmax(0, 1fr) 22px; gap: 8px; }
 }
 :root[data-motion="reduce"] .debate-row { animation: none; }
 @media (prefers-reduced-motion: reduce) {

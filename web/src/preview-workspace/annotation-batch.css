@@ -1,4 +1,4 @@
-.annotation-batch-panel { display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--line); font-size: 12px; }
+.annotation-batch-panel { display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--line); font-size: var(--t-xs); }
 .annotation-batch-panel p { margin: 0; line-height: 1.6; }
 .annotation-batch-panel small { display: block; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
 .annotation-batch-paste { padding: 10px; border: 1px dashed var(--line); border-radius: 6px; }

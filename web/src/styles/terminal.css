@@ -74,10 +74,10 @@
 .terminal-appearance__toggle:hover, .terminal-appearance__toggle[aria-expanded="true"] { background: #353b49; color: #f2f5fa; }
 .terminal-appearance__panel { position: absolute; z-index: 6; right: 0; bottom: calc(100% + 8px); width: 228px; padding: 12px; border: 1px solid #424959; border-radius: 10px; background: #232731; color: #d8dee9; box-shadow: 0 8px 30px #0005; }
 .terminal-appearance__themes { display: flex; gap: 8px; }
-.terminal-appearance__panel button { flex: 1; border: 1px solid transparent; border-radius: 5px; padding: 4px; background: transparent; color: inherit; font-size: 12px; cursor: pointer; }
+.terminal-appearance__panel button { flex: 1; border: 1px solid transparent; border-radius: 5px; padding: 4px; background: transparent; color: inherit; font-size: var(--t-xs); cursor: pointer; }
 .terminal-appearance__panel button[aria-pressed="true"] { border-color: #8caaee; background: #8caaee1a; }
 .terminal-appearance__panel button:hover { background: #ffffff12; }
-.terminal-appearance__themes span { display: grid; place-items: center; height: 40px; margin-bottom: 5px; border: 1px solid #ffffff18; border-radius: 3px; font: 16px ui-monospace, monospace; }
+.terminal-appearance__themes span { display: grid; place-items: center; height: 40px; margin-bottom: 5px; border: 1px solid #ffffff18; border-radius: 3px; font: calc(16px * var(--font-scale)) var(--font-mono); }
 .terminal-appearance__sizes { display: flex; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #ffffff12; }
 .terminal-appearance button:focus-visible { outline: 2px solid #8caaee; outline-offset: 2px; }
 

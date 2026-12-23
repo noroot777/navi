@@ -178,7 +178,7 @@
 .insp-ctx__row {
   display: grid;
   min-height: 24px;
-  grid-template-columns: 8px minmax(0, 1fr) 52px 48px;
+  grid-template-columns: 8px minmax(0, 1fr) calc(52px * var(--font-scale)) calc(48px * var(--font-scale));
   align-items: center;
   gap: 0 8px;
 }

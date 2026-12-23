@@ -11,6 +11,7 @@ const SEPARATORS = [":", "."] as const;
 export const SHARED_KEYS: ReadonlySet<string> = new Set([
   "navi.colorTheme", // index.html 的内联脚本直接读它
   "navi.sidebarLayout",
+  "navi.typography",
   "navi:sidebar-width",
   "navi:sidebar-collapsed",
   "navi:diff-layout",

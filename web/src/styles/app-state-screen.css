@@ -34,7 +34,7 @@
 
 .app-state-screen h1 {
   margin: 0;
-  font-size: 22px;
+  font-size: var(--t-xl);
   font-weight: var(--w-strong);
   line-height: 1.4;
 }
@@ -42,7 +42,7 @@
 .app-state-screen__detail {
   width: 100%;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.65;
 }
 

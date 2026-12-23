@@ -164,7 +164,7 @@
 
 .agent-profile-override-shadows {
   color: var(--muted);
-  font-family: var(--mono, ui-monospace, monospace);
+  font-family: var(--font-mono);
   font-size: var(--t-xs);
 }
 
