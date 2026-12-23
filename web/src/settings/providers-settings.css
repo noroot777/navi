@@ -42,6 +42,7 @@
    子组件上的 `.is-wide` 在单列下也仍然对（1 / -1 就是那一列）。 */
 .provider-form-grid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
 

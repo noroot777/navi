@@ -1,5 +1,5 @@
 import type { ProjectView } from "@navi/shared";
-import { Check, FolderPlus } from "@phosphor-icons/react";
+import { Check, Plus } from "@phosphor-icons/react";
 import { Button } from "../components/ui.tsx";
 import { ProjectAvatar } from "../workspace/ProjectAvatar.tsx";
 
@@ -18,49 +18,47 @@ export function ProjectStep({ projects, selectedId, onSelect, onCreate }: {
   onSelect: (projectId: string) => void;
   onCreate: () => void;
 }) {
-  return (
-    <>
-      {!!projects.length && (
-        <ul className="onboarding-rows onboarding-rows--pick">
-          {projects.map((project) => {
-            const picked = project.id === selectedId;
-            return (
-              <li key={project.id}>
-                <button
-                  type="button"
-                  className={`onboarding-pick${picked ? " is-on" : ""}`}
-                  aria-pressed={picked}
-                  onClick={() => onSelect(project.id)}
-                >
-                  <ProjectAvatar project={project} size="large" />
-                  {/* 文案块用 div 而不是 span:行里第一个孩子(项目头像)本身就是 span,
-                      按标签选中「那一块」会连头像一起选上,把它从 18px 方块拉成一整条。 */}
-                  <div>
-                    <b>{project.name}</b>
-                    <small>{project.repoPath}</small>
-                  </div>
-                  {picked && <Check size={14} weight="bold" aria-hidden="true" />}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+  // 一个项目都没有时,这一站整块就是「建第一个」:光秃秃一颗按钮躺在空白里,看不出这一站要干什么。
+  if (!projects.length) {
+    return (
+      <div className="onboarding-empty">
+        <b>还没有项目</b>
+        <p>选一个本地目录，或者从远端克隆一个仓库。</p>
+        <Button variant="primary" onClick={onCreate}>新建项目</Button>
+      </div>
+    );
+  }
 
-      {/* 一个项目都没有时,这一站整块就是「建第一个」:光秃秃一颗按钮躺在空白里,看不出这一站要干什么。 */}
-      {projects.length ? (
-        <Button className="onboarding-add" onClick={onCreate}>
-          <FolderPlus size={13} weight="bold" aria-hidden="true" />
+  return (
+    <ul className="onboarding-rows onboarding-rows--pick">
+      {projects.map((project) => {
+        const picked = project.id === selectedId;
+        return (
+          <li key={project.id}>
+            <button
+              type="button"
+              className={`onboarding-pick${picked ? " is-on" : ""}`}
+              aria-pressed={picked}
+              onClick={() => onSelect(project.id)}
+            >
+              <ProjectAvatar project={project} size="large" />
+              {/* 文案块用 div 而不是 span:行里第一个孩子(项目头像)本身就是 span,
+                  按标签选中「那一块」会连头像一起选上,把它从 18px 方块拉成一整条。 */}
+              <div>
+                <b>{project.name}</b>
+                <small>{project.repoPath}</small>
+              </div>
+              {picked && <Check size={14} weight="bold" aria-hidden="true" />}
+            </button>
+          </li>
+        );
+      })}
+      <li className="onboarding-rows-action">
+        <button type="button" onClick={onCreate}>
+          <Plus size={14} aria-hidden="true" />
           新建项目
-        </Button>
-      ) : (
-        <div className="onboarding-empty">
-          <span className="onboarding-empty-icon" aria-hidden="true"><FolderPlus size={20} /></span>
-          <b>还没有项目</b>
-          <p>选一个本地目录，或者从远端克隆一个仓库。</p>
-          <Button variant="primary" onClick={onCreate}>新建项目</Button>
-        </div>
-      )}
-    </>
+        </button>
+      </li>
+    </ul>
   );
 }

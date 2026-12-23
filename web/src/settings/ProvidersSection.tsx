@@ -225,12 +225,16 @@ function ProtocolChoice({
  */
 export function ProviderForm({
   provider,
+  essentials = false,
   onCancel,
   onSaved,
   notify,
 }: {
   provider?: LlmProvider;
-  onCancel: () => void;
+  /** 只问接通它必需的几项,模型列表来源和 1M 声明不出现(取缺省值,之后在设置里改)。首启向导用。 */
+  essentials?: boolean;
+  /** 不给 = 没有「取消」:表单就是这一屏本身,没有可以退回去的地方。 */
+  onCancel?: () => void;
   onSaved: () => Promise<void>;
   notify: (message: string) => void;
 }) {
@@ -363,7 +367,7 @@ export function ProviderForm({
               catalog={catalog}
               onModelChange={(model) => set("model", model)}
             />
-            <ProviderPinnedModels
+            {!essentials && <ProviderPinnedModels
               providerId={provider?.id}
               protocol={draft.protocol}
               baseUrl={draft.baseUrl}
@@ -374,8 +378,8 @@ export function ProviderForm({
               pinned={draft.pinnedModels}
               onModeChange={(mode) => set("modelListMode", mode)}
               onPinnedChange={(models) => set("pinnedModels", models)}
-            />
-            {draft.protocol === "anthropic" && (
+            />}
+            {!essentials && draft.protocol === "anthropic" && (
               <ProviderContext1mModels
                 providerId={provider?.id}
                 defaultModel={draft.model}
@@ -389,7 +393,7 @@ export function ProviderForm({
         )}
       </div>
       <div className="provider-form-actions">
-        <Button variant="ghost" disabled={saving} onClick={onCancel}>取消</Button>
+        {onCancel && <Button variant="ghost" disabled={saving} onClick={onCancel}>取消</Button>}
         <Button
           variant="primary"
           disabled={saving || !draft.protocol || !draft.name.trim() || !draft.baseUrl.trim()}

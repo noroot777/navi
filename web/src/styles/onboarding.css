@@ -159,6 +159,7 @@ button.onboarding-rail-step:hover:not(.is-on),
 
 /* 右边:抬头和底栏钉住,中间那段装不下时自己滚 —— 「下一步」永远在原处,不用往下找。 */
 .onboarding-main {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -185,6 +186,16 @@ button.onboarding-rail-step:hover:not(.is-on),
   color: var(--muted);
 }
 
+/* 提示浮在抬头上面那段留白里。它缺省贴着窗口右下角(workspace.css),在这一屏那正好压住
+   「下一步」。 */
+.onboarding-main > .workspace-toasts {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  bottom: auto;
+  max-width: calc(100% - 40px);
+}
+
 .onboarding-body {
   flex: 1;
   min-height: 0;
@@ -195,6 +206,12 @@ button.onboarding-rail-step:hover:not(.is-on),
   overflow: auto;
 }
 
+/* 装不下就滚,不许压扁:这一栏是 flex 列,带 overflow: hidden 的清单没有最小高度,内容一多会被
+   挤成一条线(注册好的执行器就这么看不见过),按钮也会矮一截。 */
+.onboarding-body > * {
+  flex: none;
+}
+
 .onboarding-muted {
   margin: 0;
   font-size: var(--t-sm);
@@ -202,55 +219,32 @@ button.onboarding-rail-step:hover:not(.is-on),
   color: var(--muted);
 }
 
-/* 三步共用的那张「已经有什么」清单:供应商、执行器、项目各自一行。
-   列宽靠内容自己撑(头像 / 文案 / 右侧状态),所以不画表头 —— 一行里读得出来的东西
+/* 三步共用的那张清单:供应商、执行器、项目各自一行,最后一行是「再加一个 / 重新检测」。
+   列宽靠内容自己撑(标 / 文案 / 右侧状态),所以不画表头 —— 一行里读得出来的东西
    不需要在上面再标一遍。 */
 .onboarding-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
   margin: 0;
   padding: 0;
   list-style: none;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--r-lg);
   overflow: hidden;
-  background: var(--line);
 }
 
 .onboarding-rows > li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  background: var(--panel);
+  gap: 0 12px;
+  min-height: 48px;
+  padding: 9px 14px;
 }
 
-/* 「注册出来了,但派不动」的理由:独占一行(flex-basis 100%)摆在那条执行器下面,
-   挤在右侧状态位里会被省略号吃掉,而这句话的全文才是用户要照着做的下一步。 */
-.onboarding-blocked {
-  flex-basis: 100%;
-  margin: 0;
-  font-size: var(--t-xs);
-  line-height: 1.5;
-  color: var(--amber);
-  /* 补不上 navi MCP 时原因里带着要手工加的那段配置，换行得留着才抄得走。 */
-  white-space: pre-wrap;
+.onboarding-rows > li + li {
+  border-top: 1px solid var(--line);
 }
 
-/* 初读失败的那几份:就地说清少了什么,并给一颗重试 —— 退成空列表会让用户以为
-   自己什么都没配过。 */
-.onboarding-retry {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  font-size: var(--t-sm);
-  color: var(--amber);
-}
-
-.onboarding-rows > li > div {
+.onboarding-rows > li > div:where(:not(.ui-dropdown)) {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -259,8 +253,12 @@ button.onboarding-rail-step:hover:not(.is-on),
 }
 
 .onboarding-rows b {
+  overflow: hidden;
   font-size: var(--t-sm);
+  font-weight: var(--w-medium);
   color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .onboarding-rows small {
@@ -271,18 +269,112 @@ button.onboarding-rail-step:hover:not(.is-on),
   white-space: nowrap;
 }
 
-.onboarding-default {
+/* 清单的最后一行就是它的动作,不在清单外面再摆一颗按钮。 */
+.onboarding-rows > .onboarding-rows-action {
+  min-height: 0;
+  padding: 0;
+}
+
+.onboarding-rows-action > button {
   display: flex;
+  width: 100%;
+  height: 40px;
   align-items: center;
-  gap: 4px;
-  flex: none;
-  font-size: var(--t-xs);
+  gap: 15px;
+  border: 0;
+  background: none;
+  padding: 0 17px;
   color: var(--muted);
+  font-size: var(--t-sm);
+  white-space: nowrap;
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.onboarding-rows-action > button:hover:not(:disabled) {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+/* 清单裁圆角,向外画的焦点框会被一起裁掉。 */
+.onboarding-rows > li > button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ---------- 执行器那一行:标、名字和版本、供应商、注册没注册 ---------- */
+.onboarding-agent-icon {
+  flex: none;
+  color: var(--ink);
+}
+
+/* 名字和版本同一行:版本只是顺带认一眼,不值得再占一行。
+   放不下时它自己落到名字下面,名字不截。 */
+.onboarding-rows > li > .onboarding-agent-name {
+  flex-flow: row wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+
+/* 右边这一格三种样子等宽、右对齐:注册前后行高不变,上下几行的右缘也对得齐。 */
+.onboarding-register,
+.onboarding-registered,
+.onboarding-needs-upgrade {
+  min-width: 64px;
+  flex: none;
+  white-space: nowrap;
+}
+
+.onboarding-register {
+  color: var(--ink);
+}
+
+.onboarding-registered,
+.onboarding-needs-upgrade {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  color: var(--green);
+  font-size: var(--t-xs);
+}
+
+.onboarding-needs-upgrade {
+  color: var(--amber);
 }
 
 .onboarding-provider-pick {
   flex: none;
-  width: 168px;
+  width: 156px;
+}
+
+/* 「注册出来了,但派不动」「得先升级」的理由:独占一行(flex-basis 100%)、跟名字左对齐,
+   挤在右侧状态位里会被省略号吃掉,而这句话的全文才是用户要照着做的下一步。 */
+.onboarding-blocked,
+.onboarding-row-note {
+  min-width: 0;
+  flex-basis: 100%;
+  margin: 2px 0 3px;
+  padding-left: 32px;
+  font-size: var(--t-xs);
+  line-height: 1.55;
+  color: var(--amber);
+  overflow-wrap: anywhere;
+  /* 补不上 navi MCP 时原因里带着要手工加的那段配置，换行得留着才抄得走。 */
+  white-space: pre-wrap;
+}
+
+.onboarding-row-note {
+  color: var(--muted);
+}
+
+/* 没读出来 / 没检测成的那几份:就地说清,退成空列表会让用户以为自己什么都没配过。 */
+.onboarding-retry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: var(--t-sm);
+  color: var(--amber);
 }
 
 /* 项目那一步整行可点(选中它),所以行本身就是按钮,不再另画单选框。 */
@@ -290,12 +382,18 @@ button.onboarding-rail-step:hover:not(.is-on),
   padding: 0;
 }
 
+/* 项目头像比智能体的标大一圈,末行的图标和字跟着它对齐。 */
+.onboarding-rows--pick > .onboarding-rows-action > button {
+  gap: 20px;
+  padding-inline: 22px;
+}
+
 .onboarding-pick {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border: 0;
   background: none;
   color: var(--ink);
@@ -312,17 +410,8 @@ button.onboarding-rail-step:hover:not(.is-on),
   flex: 1;
 }
 
-.onboarding-pick b {
-  font-size: var(--t-sm);
-}
-
 .onboarding-pick small {
-  font-size: var(--t-xs);
-  color: var(--muted);
   font-family: var(--font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .onboarding-pick:hover {
@@ -330,12 +419,7 @@ button.onboarding-rail-step:hover:not(.is-on),
 }
 
 .onboarding-pick.is-on {
-  background: color-mix(in oklab, var(--ink) 9%, var(--panel));
-  box-shadow: inset 2px 0 0 var(--ink);
-}
-
-.onboarding-add {
-  align-self: flex-start;
+  background: color-mix(in oklab, var(--ink) 6%, var(--panel));
 }
 
 .onboarding-foot {
@@ -354,13 +438,20 @@ button.onboarding-rail-step:hover:not(.is-on),
   gap: 8px;
 }
 
+/* 这一屏的主路,比行里那些按钮大一档。 */
+.onboarding-actions .ui-button {
+  height: 34px;
+  padding: 0 16px;
+  font-size: var(--t-sm);
+}
+
 /* 「跳过」随时能按:字用正文的墨色。照幽灵键默认的淡字,旁边那颗「下一步」没配好时也是淡字,
    两颗看上去都像点不了。 */
 .onboarding-actions .ui-button--ghost:not(:disabled) {
   color: var(--ink);
 }
 
-/* 项目那一站一个都没有时:整块就是「建第一个」。 */
+/* 这一站一个都没有时:整块就是「建第一个」/「去装一个」。 */
 .onboarding-empty {
   display: flex;
   flex-direction: column;
@@ -370,17 +461,6 @@ button.onboarding-rail-step:hover:not(.is-on),
   border: 1px dashed var(--line2);
   border-radius: 12px;
   text-align: center;
-}
-
-.onboarding-empty-icon {
-  display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 6px;
-  border-radius: 10px;
-  background: var(--raised);
-  color: var(--muted);
 }
 
 .onboarding-empty b {
@@ -394,20 +474,32 @@ button.onboarding-rail-step:hover:not(.is-on),
   color: var(--muted);
 }
 
-/* 供应商表单与本地 CLI 检测结果是设置页那两份原件(样式在 providers-settings.css /
-   executors-settings.css,已由 global.css 统一引入)。它们在设置页里躺在
-   `.settings-card` 上,那张卡自带内边距和底色;这里直接躺在向导卡上,所以把那两层
-   补出来,否则表单会贴着卡片边缘、检测网格的分隔线会断在空气里。 */
-.onboarding-body .provider-form,
-.onboarding-body .agent-detection-results {
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--raised);
+/* 供应商表单是设置页那份原件(样式在 providers-settings.css / agents-settings.css,已由 global.css
+   统一引入)。这里它就是这一屏的正文,直接躺在卡片上:不再套一层框,控件比设置页高一档。 */
+.onboarding-body .provider-form {
+  gap: 18px;
+  border: 0;
+  padding: 0 1px;
 }
 
-/* 窄屏(手机浏览器):左栏收成顶上一条,只留标识和导轨。 */
-@media (max-width: 760px) {
+.onboarding-body .provider-form-grid {
+  gap: 14px;
+}
+
+.onboarding-body .provider-form-grid label,
+.onboarding-body .provider-protocol-pick,
+.onboarding-body .provider-model-field {
+  gap: 6px;
+}
+
+.onboarding-body .provider-form-grid :is(input, .ui-select-trigger, .ui-button),
+.onboarding-body .provider-form-actions .ui-button {
+  height: 32px;
+}
+
+/* 窄屏(手机浏览器、拖窄的窗口):左栏收成顶上一条,只留标识和导轨。860 = 左栏 340 之外右边
+   还放得下「默认模型 + 两颗按钮」那一行;window-shell.css 里让红绿灯那条用同一个断点。 */
+@media (max-width: 860px) {
   .onboarding-shell {
     padding: 0;
   }
@@ -462,6 +554,11 @@ button.onboarding-rail-step:hover:not(.is-on),
   }
 
   .onboarding-provider-pick {
-    width: 128px;
+    width: 120px;
+  }
+
+  /* 手机上这一行最挤:状态字不再占等宽的位,省出来的给名字。 */
+  .onboarding-registered {
+    min-width: 0;
   }
 }

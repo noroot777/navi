@@ -320,20 +320,6 @@
   padding: 10px 12px;
 }
 
-/* CLI 的首字母小方块（执行器卡头、首启向导）。只是认人用的记号，不着品牌色。 */
-.settings-agent-avatar {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex: none;
-  place-items: center;
-  align-self: center;
-  border-radius: var(--r-sm);
-  background: var(--overlay);
-  color: var(--muted);
-  font: var(--w-medium) var(--t-xs) / 1 var(--font-mono);
-}
-
 .settings-agent-copy {
   display: grid;
   align-self: center;
@@ -467,6 +453,7 @@
   padding: 0 10px;
   color: var(--ink);
   font-size: var(--t-xs);
+  white-space: nowrap;
   box-shadow: var(--control-shadow);
   transition: box-shadow var(--dur-1) var(--ease-out);
 }

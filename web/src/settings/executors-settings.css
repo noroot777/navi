@@ -1,6 +1,5 @@
 /* 执行器页（设置 → 执行器）。一种 CLI 一张卡：卡头一行 → 一张表 →（claude 才有的）模型目录
-   收成卡底一行。没有彩条、没有卡套卡；颜色只留给状态（默认那颗星、警告行）。
-   「本地已安装」那张卡（AgentDetectionResults）首启向导也复用，向导里的差异在 onboarding.css。 */
+   收成卡底一行。没有彩条、没有卡套卡；颜色只留给状态（默认那颗星、警告行）。 */
 
 /* 一摞卡片。下面那张表「窄了就横向滚动」的判据挂在这儿：按**卡片自己的宽度**判（容器查询），
    不能按视口 —— 卡片宽度是工作区布局给的（侧栏 + 内边距），1000px 视口下卡片只有 700 出头，
@@ -447,6 +446,9 @@
   font-size: var(--t-xs);
   white-space: nowrap;
 }
+
+/* 带一段话的那一格独占整行：塞在半宽的格子里会折成七八行，把同一行的邻居也撑高。 */
+.settings-cli-grid article:has(.settings-cli-version-warning, .settings-cli-note) { grid-column: 1 / -1; }
 
 .settings-cli-grid .settings-cli-version-warning {
   overflow: visible;

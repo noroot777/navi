@@ -7,8 +7,8 @@
 // 目录里跑),按顺序问一遍比留三处空状态各喊一句都准。
 //
 // 每一步都**可以空着过**:CLI 自带订阅账号的人不需要供应商,这台机器还没装 CLI 的人
-// 注册不出执行器。所以每一站都有一颗「跳过」;「下一步」只在这一站真配好了才亮 —— 两颗键
-// 意思不重叠,点哪颗都知道自己做了什么。真正的闸在工作台原有的位置上(派任务时的执行器闸、
+// 注册不出执行器。所以没配好的站有一颗「跳过」;「下一步」只在这一站真配好了才亮,那时「跳过」
+// 就收起来 —— 两颗键去的是同一个地方,同时能按只会让人多想一下。真正的闸在工作台原有的位置上(派任务时的执行器闸、
 // 建任务时的项目闸)。
 //
 // 版式和 mac app 首启那一屏(desktop/macos/Sources/FirstRunView.swift)是同一张脸:左边一栏
@@ -108,8 +108,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => Promise<boolean> }) {
     setProviders(await api.llmProviders());
   }, []);
 
-  /** `withProject`:跳过最后一站时不带项目进去,工作台照常落到它自己的默认项目。 */
-  const finish = async (withProject: boolean) => {
+  const finish = async () => {
     setFinishing(true);
     try {
       // 用户表过态的凭据。写不进去就别往下走 —— 否则下次刷新向导又回来,而他以为自己
@@ -122,7 +121,7 @@ export function FirstRunWizard({ onDone }: { onDone: () => Promise<boolean> }) {
     }
     // 刚挑的那个项目写进 URL:工作台的初始项目就是从 query 里读的(readUrlSelection),
     // 不写的话它会自己落到列表第一个,用户这一下就白点了。
-    if (withProject && projectId) replacePage(`/?project=${encodeURIComponent(projectId)}`);
+    if (projectId) replacePage(`/?project=${encodeURIComponent(projectId)}`);
     // 表态已经存下了,这一下只差「重新确认身份」。它失败就把按钮还给用户再按一次 ——
     // 把回执丢掉的那一版会永久停在「正在进入…」上,服务恢复了也动不了(见 authContext)。
     if (!(await onDone())) {
@@ -139,8 +138,8 @@ export function FirstRunWizard({ onDone }: { onDone: () => Promise<boolean> }) {
   const pending = last
     ? FIRST_RUN_STEPS.map((candidate) => stepGap(candidate, settled)).filter((gap): gap is string => !!gap)
     : [];
-  const advance = (withThisStep: boolean) => {
-    if (last) void finish(withThisStep);
+  const advance = () => {
+    if (last) void finish();
     else setStep(FIRST_RUN_STEPS[index + 1]);
   };
   const { title, hint } = headlineOf(step, isolated);
@@ -220,14 +219,19 @@ export function FirstRunWizard({ onDone }: { onDone: () => Promise<boolean> }) {
               {pending.length ? `${pending.join("；")}，之后可以在设置里补。` : ""}
             </p>
             <div className="onboarding-actions">
-              <Button variant="ghost" disabled={loading || finishing} onClick={() => advance(false)}>
-                跳过
-              </Button>
-              <Button variant="primary" disabled={loading || finishing || !ready} onClick={() => advance(true)}>
+              {!ready && (
+                <Button variant="ghost" disabled={loading || finishing} onClick={advance}>
+                  跳过
+                </Button>
+              )}
+              <Button variant="primary" disabled={loading || finishing || !ready} onClick={advance}>
                 {last ? (finishing ? "正在进入…" : "进入 Navi") : "下一步"}
               </Button>
             </div>
           </footer>
+          {/* 提示挂在右栏里、排在抬头上方(样式见 onboarding.css):它缺省贴着窗口右下角,
+              而那正是「下一步」的位置。 */}
+          <WorkspaceToast toasts={toasts} onDismiss={dismiss} />
         </section>
       </div>
 
@@ -243,8 +247,6 @@ export function FirstRunWizard({ onDone }: { onDone: () => Promise<boolean> }) {
           }}
         />
       )}
-
-      <WorkspaceToast toasts={toasts} onDismiss={dismiss} />
     </div>
   );
 }
