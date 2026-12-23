@@ -242,7 +242,7 @@
     "test:created-task-merge": "node --experimental-strip-types scripts/test-created-task-merge.mjs",
     "test:inspector-queue": "node scripts/test-inspector-queue.mjs",
     "test:conflict-look": "node --experimental-strip-types scripts/test-conflict-look.mjs",
-    "//test:conflict-line-dom": "会话最后那一行说冲突：和目标分支的（看文件、让它解、正在解决、没送到 / 没解掉）、前置合不到一起的（正在解和谁的、再解一次）。",
+    "//test:conflict-line-dom": "会话最后那一行说冲突：和目标分支的（看文件、解决、正在解决、没送到 / 没解掉）、前置合不到一起的（正在解和谁的、再解一次）。",
     "test:conflict-line-dom": "node scripts/test-conflict-line-dom.mjs",
     "test:inspector-prerequisites": "node scripts/test-inspector-prerequisites.mjs",
     "//test:conversation-inputs": "会话左侧输入导航的纯逻辑:哪些话算「我说的」(原始需求打头,哨兵/审查打回/答复不算)、刻度间距与放大、读到哪一条、Q 的目标摞(看不见的不认、后挂的优先)。",

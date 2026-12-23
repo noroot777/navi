@@ -44,7 +44,7 @@ export async function taskBranchHead(repo: string, taskId: string): Promise<stri
 
 /**
  * 这一按会真的合并的、等着验收的任务。中途关口、只打标签、在项目目录里干活的都不在内。标不标、算不算、
- * 接不接「让它解」都问这一份。
+ * 接不接「解决」都问这一份。
  */
 export function awaitsMerge(task: TaskRepo["task"]): boolean {
   if (task.status !== "done" || task.archived || !task.useWorktree || task.reviewOf) return false;

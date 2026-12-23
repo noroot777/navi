@@ -1,12 +1,12 @@
 // 会话最后那一行：做完了、还没验收，和目标分支有冲突。没有冲突就没有这一行，解掉了它自己消失。
-// 点那句话看冲突文件；「让它解」把冲突交给这条任务，之后这一行改说正在解决（刷新之后照旧）。
+// 点那句话看冲突文件；「解决」把冲突交给这条任务，之后这一行改说正在解决（刷新之后照旧）。
 import { useId, useState, type ReactNode } from "react";
 import type { TaskMergeConflict } from "@navi/shared/merge-conflict";
 import { CheckAction, FileList } from "../acceptance/CheckRow.tsx";
 import { conflictLastTry, conflictProgress } from "../lib/conflictCopy.ts";
 import "./conflict-line.css";
 
-/** 两处「让它解」各自的动作：这条任务自己的、它在等的那几条前置的。 */
+/** 两处「解决」各自的动作：这条任务自己的、它在等的那几条前置的。 */
 export type ConflictActions = { resolve: () => Promise<void>; retry: () => Promise<void> };
 
 /** 点一下铺开冲突文件的那句话。 */
@@ -37,7 +37,7 @@ export function ConflictLine({ conflict, onResolve }: { conflict: TaskMergeConfl
     <div className="live-strip conflict-line" role="status">
       <ConflictFiles files={conflict.conflictFiles}><span className="is-attn">和 {conflict.targetBranch} 有冲突</span></ConflictFiles>
       {last && <span>{last}</span>}
-      {onResolve && <ConflictAction onAct={onResolve}>让它解</ConflictAction>}
+      {onResolve && <ConflictAction onAct={onResolve}>解决</ConflictAction>}
     </div>
   );
 }

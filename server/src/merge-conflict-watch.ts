@@ -96,7 +96,7 @@ async function scan(projectId?: string): Promise<void> {
   }
 }
 
-/** 立刻重判这一条（用户点「让它解」之前、解完一轮之后）。不在等验收、或分支没了返回 null。 */
+/** 立刻重判这一条（用户点「解决」之前、解完一轮之后）。不在等验收、或分支没了返回 null。 */
 export async function refreshMergeCheck(taskId: string): Promise<MergeCheck | null> {
   const found = await taskRepo(taskId);
   if (!found || !awaitsMerge(found.task)) return null;

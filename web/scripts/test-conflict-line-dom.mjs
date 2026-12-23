@@ -3,7 +3,7 @@ import { launchChrome, startWebServer } from "./dom-stage.mjs";
 import { waitUntil } from "./wait-until.mjs";
 
 // 会话最后那一行说冲突（task-detail/ConflictLine.tsx、PrerequisiteWait.tsx）：
-// - 和目标分支有冲突：说和谁、点开看文件、「让它解」；按下去到答复之前按不了第二下；被拒时说出服务端那句；
+// - 和目标分支有冲突：说和谁、点开看文件、「解决」；按下去到答复之前按不了第二下；被拒时说出服务端那句；
 //   交出去之后改说「正在解决冲突」、收起键；没送到 / 没解掉说原因、键还在；只读视图只说不给键；
 // - 前置合不到一起：正在解时说「正在解和谁的冲突，解完审过会自动开工」，名字点得过去；解过一次没成才有「再解一次」。
 const web = await startWebServer();
@@ -26,7 +26,7 @@ try {
   await page.waitForFunction(() => typeof window.pushStage === "function");
   const push = (stage) => page.evaluate((next) => window.pushStage(next), stage);
   const line = page.locator(".conflict-line");
-  const solve = page.getByRole("button", { name: "让它解", exact: true });
+  const solve = page.getByRole("button", { name: "解决", exact: true });
   const conflict = (handoff) => ({ targetBranch: "main", conflictFiles: ["src/a.ts", "src/b.ts"], handoff: handoff ? { at: "2026-12-22T00:00:00Z", note: null, ...handoff } : null });
 
   assert.equal(await line.count(), 0, "没有冲突：什么都不显示");

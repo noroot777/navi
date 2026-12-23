@@ -20,7 +20,7 @@
 //    门禁状态读不出来（GET 503）时主按钮 disabled、那一行写「状态读不出来」带「重试」，点重试
 //    读到之后才放开 —— **读失败不放行**（「没读到」不等于「没在跑」）。
 // ⑯ 和目标分支有冲突那一行是红的，但**不禁用主按钮**（取消「运行」= 这次跳过，本来就不判基准）；后台标出来的、
-//    合并预览挡下的、点了验收撞上的都只有这一行。「让它解」直达 POST merge-conflict/handoff，之后跟着任务快照改口。
+//    合并预览挡下的、点了验收撞上的都只有这一行。「解决」直达 POST merge-conflict/handoff，之后跟着任务快照改口。
 // ⑰ 「推送」那一勾：推得了才画，默认跟上一次，勾上 = 发层里显示的那个目的地（含推送地址），取消「提交」就收起，读不出来不放行；
 //    开着的时候别的页面记下了新的「勾没勾」（task.acceptGate），没动过那一勾就跟着换默认。
 import assert from "node:assert/strict";
@@ -387,7 +387,7 @@ export async function testAcceptGateConfirm({ open, run }) {
     await page.close();
   }
 
-  // ⑯ 和目标分支有冲突：前提列里只有一行、不拦主按钮；让它解之后跟着任务快照改口，冲突没了这一行就没了。
+  // ⑯ 和目标分支有冲突：前提列里只有一行、不拦主按钮；点「解决」之后跟着任务快照改口，冲突没了这一行就没了。
   {
     const issue = { reason: "merge_conflict", targetBranch: "main", conflictFiles: ["a.ts"] };
     const { page, store } = await open({ gate: { command: "./kb.sh test full", running: null, latest: null, basis: null,
@@ -397,7 +397,7 @@ export async function testAcceptGateConfirm({ open, run }) {
     const push = (handoff) => page.evaluate((mergeConflict) => window.pushDeskTask(mergeConflict ? { mergeConflict } : {}),
       handoff === undefined ? null : { targetBranch: "main", conflictFiles: ["a.ts"], handoff: handoff && { at: "2026-11-14T10:00:00Z", note: null, ...handoff } });
     const row = checkRow(page, "conflict");
-    const solve = row.getByRole("button", { name: "让它解", exact: true });
+    const solve = row.getByRole("button", { name: "解决", exact: true });
     await assertTone(row, "block"); // 任务那一格还没算到：照门禁先看见的说
     await push(null);
     assert.equal(await row.count(), 1, "门禁与任务那一格说的是同一份冲突：只有一行");
@@ -413,7 +413,7 @@ export async function testAcceptGateConfirm({ open, run }) {
     assert.equal(await layer.getByText("会撞冲突").count(), 0);
     await layer.getByRole("button", { name: "取消", exact: true }).click();
     await solve.click();
-    await waitUntil(() => store.conflictHandoffs === 1, "让它解发出 merge-conflict/handoff");
+    await waitUntil(() => store.conflictHandoffs === 1, "点「解决」发出 merge-conflict/handoff");
     assert.equal(store.accepts.length, 0);
 
     // 照服务端报回的结局说：排着 / 正在解决收起按钮；没送到、那一轮没解掉都能再点。

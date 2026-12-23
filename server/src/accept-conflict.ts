@@ -11,7 +11,7 @@ export type { RemoteConflictTip } from "./conflict-prompt.js";
 // 会 abort 并如实报告(绝不强合),而没人去解冲突,任务就永远停在 awaiting_acceptance。
 // 这里把来源任务叫醒,让它在**自己的分支**上把目标分支合进来解掉,解完用户再点验收
 // 就退化成 fast-forward,仍然走原来那条确定性后端路径。还没点验收、用户看到冲突标记自己
-// 点「让它解」的(merge-conflict-handoff.ts)走的是同一份交接。
+// 点「解决」的(merge-conflict-handoff.ts)走的是同一份交接。
 export type ConflictHandoff = { notified: boolean; message: string };
 
 // 交接分两步:验收锁**内**只登记(handOffConflict),真正的唤醒等锁释放之后才发
