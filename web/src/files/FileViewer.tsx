@@ -14,6 +14,7 @@ import { ImageZoomControls } from "../components/ImageZoomControls.tsx";
 import { useImageZoom } from "../components/useImageZoom.ts";
 import { api, type FileContent } from "../lib/api.ts";
 import { apiUrl } from "../lib/hubMachine.ts";
+import { useTypography } from "../lib/typography.ts";
 import { useZoomLayer } from "../lib/zoomLayer.tsx";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
 import { formatSize, isImageName } from "./fileModel.ts";
@@ -29,11 +30,13 @@ function TextBody({ file, anchor }: { file: FileContent; anchor: FileAnchor | nu
   const gutter = useRef<HTMLDivElement>(null);
   const line = anchor?.line !== undefined && anchor.line <= lines.length ? anchor.line : null;
   const mark = useRef<HTMLDivElement>(null);
+  const typography = useTypography();
   // 位置照行号那一格量，不按「行高 × 行数」算：浏览器把每行高度取整过，几百行就差出半行。
+  // 开着文件时改了字号、字体，行高跟着变，要重新量。
   useLayoutEffect(() => {
     const number = line === null ? null : gutter.current?.children[line - 1] as HTMLElement | undefined;
     if (number && mark.current) mark.current.style.top = `${number.offsetTop}px`;
-  }, [line]);
+  }, [line, typography]);
   // 滚动留在 effect 里：外层换文件时会在 layout 阶段把滚动位置归零。
   useEffect(() => {
     if (line !== null) gutter.current?.children[line - 1]?.scrollIntoView({ block: "center" });

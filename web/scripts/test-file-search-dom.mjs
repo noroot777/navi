@@ -145,6 +145,22 @@ try {
   });
   assert(covered.scrolled > 500, "这一行没长到要横向滚，下面的断言就没意义");
   assert(covered.left && covered.right, "横向滚到行尾，那一行的底色没了");
+  // 开着文件时改了字号（另一个标签页里改的也会同步过来），底色还得在那一行上
+  const setFontSize = (fontSize) => page.evaluate((size) => {
+    const newValue = JSON.stringify({ fontSize: size });
+    window.dispatchEvent(new StorageEvent("storage", { key: "navi.typography", newValue }));
+  }, fontSize);
+  const markOnLine = (line) => page.evaluate((index) => {
+    const mark = document.querySelector(".file-viewer__line").getBoundingClientRect();
+    const number = document.querySelector(".file-viewer__gutter").children[index - 1].getBoundingClientRect();
+    return { off: Math.abs(mark.top - number.top), height: number.height };
+  }, line);
+  const factoryLine = await markOnLine(300);
+  await setFontSize(18);
+  await waitUntil(async () => (await markOnLine(300)).height > factoryLine.height * 1.2, { message: "字号没有变大" });
+  await waitUntil(async () => (await markOnLine(300)).off < 2, { message: "改了字号，底色没跟到那一行" });
+  await setFontSize(13);
+  await waitUntil(async () => (await markOnLine(300)).off < 2, { message: "字号改回来，底色没跟回那一行" });
   await closeViewer();
   await page.locator(".file-search__line").nth(2).click();
   await openedIs("README.md");
