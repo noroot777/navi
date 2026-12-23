@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { onTypographyChange } from "../lib/typography.ts";
 
 /** 字占对话框多大:留白靠这个数控制。 */
 const FILL = 0.8;
@@ -65,8 +66,11 @@ export function AgentPlate({ name }: { name: string }) {
       if (alive) apply();
     });
 
+    const offTypography = onTypographyChange(apply);
+
     return () => {
       alive = false;
+      offTypography();
       observer.disconnect();
     };
   }, [name]);

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { agyChatDir, agyConfinedArgs, agyConfinedExtraArgs } from "../agy-confine.js";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, shq, spawnErrorMessage } from "../spawn.js";
+import { MAX_TOOL_DETAIL, toolDetail } from "../tool-detail.js";
 import type { CliParser, CliSpec } from "./types.js";
 
 // ── agy 的 stream-json 事件 ────────────────────────────────────────────────
@@ -55,43 +56,10 @@ interface AgyStreamLine {
 const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b[@-Z\\-_]/g;
 const stripAnsi = (s: string) => s.replace(ANSI, "");
 
-// 跟 claude 的 shortJson 同一个上限:前端按参数挑「读了哪个文件、跑了哪条命令」。
-//
-// 超长时收短的只能是正文,**文件身份(路径)一个字都不能动**:前端拿路径说「改了哪个文件」、
-// 按路径数「改了几个文件」,路径被裁成同一截前缀,两个文件就被当成一个(审查第 2 轮:深目录 +
-// 满是换行的正文,路径和正文按同一个长度一起被裁)。所以:
-//   · 路径类字段(键名以 path / file / dir / uri / url / cwd 结尾,任意层级)原样保留;
-//   · 其余字符串逐级收短,量的是转义后的长度(满是换行的正文转义后翻倍);
-//   · 收到底还放不下(成百上千项的数组)才整串截 —— 截出来的半截 JSON 前端只认引号闭合的
-//     完整字段,路径要么完整、要么认不出,不会是一截前缀。
-const MAX_DETAIL = 1500;
-const MIN_VALUE = 16;
-const isIdentityKey = (key: string) => /(path|file|dir|directory|uri|url|cwd)s?$/.test(key.toLowerCase().replace(/[^a-z]/g, ""));
-const clipBodies = (value: unknown, cap: number, key = ""): unknown => {
-  if (typeof value === "string") {
-    if (isIdentityKey(key) || JSON.stringify(value).length <= cap) return value;
-    let end = cap;
-    while (end > 0 && JSON.stringify(value.slice(0, end)).length > cap) end = Math.floor(end / 2);
-    return `${value.slice(0, end)}…`;
-  }
-  // 数组里的元素归属于数组那个键:`Paths: [...]` 里的每一项都是路径。
-  if (Array.isArray(value)) return value.map((item) => clipBodies(item, cap, key));
-  if (value && typeof value === "object")
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, clipBodies(item, cap, name)]));
-  return value;
-};
+/** 没有参数的调用不必留一对空括号。 */
 const detailOf = (params: unknown): string | undefined => {
-  if (params === undefined || params === null) return undefined;
-  let s: string;
-  try {
-    s = JSON.stringify(params) ?? "";
-    for (let cap = MAX_DETAIL; s.length > MAX_DETAIL && cap >= MIN_VALUE; cap = Math.floor(cap / 2))
-      s = JSON.stringify(clipBodies(params, cap)) ?? "";
-  } catch {
-    return undefined;
-  }
-  if (!s || s === "{}") return undefined;
-  return s.length > MAX_DETAIL ? `${s.slice(0, MAX_DETAIL)}…` : s;
+  const detail = toolDetail(params);
+  return detail === "{}" ? undefined : detail;
 };
 
 /**
@@ -192,7 +160,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     if (info?.error && (idx === null || !toolFailed.has(idx))) {
       if (idx !== null) toolFailed.add(idx);
       const why = info.error.message ?? info.error.type ?? "(CLI 未给出原因)";
-      push({ kind: "tool", name, detail: `失败：${why}`.slice(0, MAX_DETAIL) });
+      push({ kind: "tool", name, detail: `失败：${why}`.slice(0, MAX_TOOL_DETAIL) });
     }
   };
 

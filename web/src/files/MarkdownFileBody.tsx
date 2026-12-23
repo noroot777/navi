@@ -23,7 +23,7 @@ export function MarkdownFileBody({ taskId, file, anchor = null }: {
   const root = useRef<HTMLDivElement>(null);
   // 正文是同步渲染的，effect 跑的时候标题已经在 DOM 里了。找不到那一节就停在开头。
   useEffect(() => {
-    if (anchor && root.current) scrollToAnchor(root.current, anchor.id);
+    if (anchor?.id !== undefined && root.current) scrollToAnchor(root.current, anchor.id);
   }, [anchor]);
   const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
   const resolveFile = useMemo((): MarkdownFileResolver => (destination) => {

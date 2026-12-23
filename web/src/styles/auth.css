@@ -45,26 +45,26 @@
 
 .auth-card h1 {
   margin: 0;
-  font-size: 20px;
+  font-size: calc(20px * var(--font-scale));
   font-weight: var(--w-strong);
 }
 
 .auth-card h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--t-lg);
   font-weight: var(--w-strong);
 }
 
 .auth-note {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.65;
   color: var(--muted);
 }
 
 .auth-error {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.6;
   color: var(--red);
 }
@@ -79,7 +79,7 @@
   padding: 0;
   border: 0;
   background: none;
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -93,7 +93,7 @@
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   color: var(--muted);
 }
@@ -110,14 +110,14 @@
   background: var(--raised);
   border: 1px solid var(--line);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   white-space: pre-wrap;
   word-break: break-all;
   user-select: all;
 }
 
 .auth-key-value {
-  font-size: 14px;
+  font-size: var(--t-md);
   line-height: 1.7;
   color: var(--ink);
 }
@@ -137,7 +137,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--t-sm);
   color: var(--muted);
   cursor: pointer;
 }
@@ -146,14 +146,14 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--t-sm);
 }
 .auth-field > span {
   font-weight: var(--w-medium);
 }
 
 .auth-field small {
-  font-size: 12px;
+  font-size: var(--t-xs);
   line-height: 1.6;
   color: var(--muted);
 }
@@ -175,7 +175,7 @@
   border-radius: 10px;
   border: 1px solid color-mix(in oklab, var(--amber) 30%, var(--line));
   background: color-mix(in oklab, var(--amber) 8%, var(--panel));
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   color: var(--muted);
 }
@@ -213,11 +213,11 @@
 }
 
 .auth-choice b {
-  font-size: 14px;
+  font-size: var(--t-md);
 }
 
 .auth-choice span {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   color: var(--muted);
 }
@@ -276,12 +276,12 @@
 }
 
 .host-cli-option b {
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale));
   color: var(--ink);
 }
 
 .host-cli-option small {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   line-height: 1.7;
   color: var(--muted);
 }
@@ -291,7 +291,7 @@
   align-self: center;
   padding: 6px 0 2px;
   font-family: var(--font-mono);
-  font-size: 40px;
+  font-size: calc(40px * var(--font-scale));
   font-weight: var(--w-strong);
   letter-spacing: 0.28em;
   /* 字距加在每个字后面，最后一个字后的那一截会把整串数字挤偏。 */

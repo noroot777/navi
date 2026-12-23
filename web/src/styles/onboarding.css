@@ -70,14 +70,14 @@
 
 .onboarding-brand b {
   margin-top: 22px;
-  font-size: 30px;
+  font-size: calc(30px * var(--font-scale));
   font-weight: var(--w-strong);
   line-height: 1.2;
 }
 
 .onboarding-brand p {
   margin: 7px 0 0;
-  font-size: 14px;
+  font-size: var(--t-md);
   line-height: 1.6;
   color: rgb(255 255 255 / 62%);
 }
@@ -99,7 +99,7 @@
   background: none;
   color: rgb(255 255 255 / 45%);
   font-size: var(--t-sm);
-  line-height: 18px;
+  line-height: calc(18px * var(--font-scale));
   text-align: left;
   cursor: pointer;
   transition: color var(--dur-1) var(--ease-out);

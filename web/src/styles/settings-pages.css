@@ -84,7 +84,7 @@
 .settings-secret {
   min-width: 0;
   color: var(--muted);
-  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-family: var(--font-mono);
   font-size: var(--t-xs);
   overflow-wrap: anywhere;
   user-select: all;

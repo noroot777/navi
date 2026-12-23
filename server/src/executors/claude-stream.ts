@@ -24,13 +24,14 @@ import { runOriginOfChild } from "../claude-monitor-origin.js";
 import { consumedEvents, holdSince, startsTurn } from "./claude-recovery.js";
 import type { ConsumedOutput } from "./types.js";
 import { claudeRetryMessage, claudeRetryModel, isClaudeRetry } from "./claude-retry-notice.js";
-import { normalizeClaudeCliError, shortJson, claudeContextUsed, claudeContextWindow, claudeUsage } from "./claude-metadata.js";
+import { normalizeClaudeCliError, claudeContextUsed, claudeContextWindow, claudeUsage } from "./claude-metadata.js";
 import { ClaudeRequestTimer } from "./request-timing.js";
 import { claudeNaviMcpProblem } from "./navi-mcp-confirm.js";
 import type { ClaudeNaviMcpInjection } from "./navi-mcp-inject.js";
 import { claudeApiStatus, modelFailureOf } from "./model-failure.js";
 import { PLAN_HANDOFF_TOOLS } from "./claude-plan-gate.js";
 import { claudeDrafting } from "./claude-drafting.js";
+import { toolDetail } from "./tool-detail.js";
 
 // resident 非空 = 常驻模式:`result` 行只代表「一个回合说完了」(→ turnEnd),
 // 流要一直开着;只有进程真的没了才 done。
@@ -397,7 +398,7 @@ async function* claudeStreamEvents(
           // 交计划、提问由权限闸换成计划卡 / 答题卡，这一步本身不再画成一次（被拒的）工具调用。
           if (resident?.planGate && PLAN_HANDOFF_TOOLS.has(block.name)) continue;
           push(nativeWork.call(block.name, block.input, block.id)
-            ?? { kind: "tool", name: block.name, detail: shortJson(block.input) });
+            ?? { kind: "tool", name: block.name, detail: toolDetail(block.input) });
           writeLedger.toolUse(block.name, block.input, block.id);
         }
       }

@@ -93,7 +93,7 @@
 }
 
 .hub-bind-code__value {
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: var(--t-lg);
   letter-spacing: 0.08em;
 }
@@ -138,7 +138,7 @@
 }
 .hub-audit li {
   display: grid;
-  grid-template-columns: 88px minmax(56px, auto) minmax(0, 1fr) auto;
+  grid-template-columns: calc(88px * var(--font-scale)) minmax(56px, auto) minmax(0, 1fr) auto;
   gap: 12px;
   align-items: baseline;
   padding: 5px 16px;

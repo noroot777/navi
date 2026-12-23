@@ -8,6 +8,7 @@ import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { tags } from "@lezer/highlight";
 import { MAX_PREVIEW_SCRIPT_LENGTH } from "@navi/shared/preview";
 import { localeNumber } from "../lib/localeFormat.ts";
+import { fontScaleOf, useTypography } from "../lib/typography.ts";
 import "./shell-script-editor.css";
 
 // 项目里所有「写一段 shell 脚本」的编辑面：预览启动脚本（ProjectPreviewSettings）和常用
@@ -19,6 +20,7 @@ import "./shell-script-editor.css";
 //             所以自动换行折出来的行也算数。
 //   手动   —— 用户拖过底边之后，高度就钉在他拖到的位置（存 localStorage，按 heightKey 分开
 //             记），双击底边条恢复自适应。拖动优先于自适应：手动调过之后不该再被内容顶动。
+/** 出厂字号下一行的高度，跟 shell-script-editor.css 同一个数。 */
 const LINE_HEIGHT = 21;
 const CONTENT_PADDING = 16;
 const MAX_DRAG_HEIGHT = 900;
@@ -86,17 +88,19 @@ export function ShellScriptEditor({
   wrap: boolean;
   onWrapChange: (wrap: boolean) => void;
 }) {
+  const typography = useTypography();
+  const lineHeight = LINE_HEIGHT * fontScaleOf(typography);
   const container = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const options = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const [limitReached, setLimitReached] = useState(false);
-  const [contentHeight, setContentHeight] = useState(minRows * LINE_HEIGHT + CONTENT_PADDING);
+  const [contentHeight, setContentHeight] = useState(minRows * lineHeight + CONTENT_PADDING);
   const [dragged, setDragged] = useState<number | null>(() => readStoredHeight(heightKey));
   onChangeRef.current = onChange;
 
-  const minHeight = minRows * LINE_HEIGHT + CONTENT_PADDING;
-  const maxHeight = Math.max(minHeight, maxRows * LINE_HEIGHT + CONTENT_PADDING);
+  const minHeight = minRows * lineHeight + CONTENT_PADDING;
+  const maxHeight = Math.max(minHeight, maxRows * lineHeight + CONTENT_PADDING);
   const height = dragged ?? Math.min(Math.max(contentHeight, minHeight), maxHeight);
   const heightRef = useRef(height);
   heightRef.current = height;
@@ -157,6 +161,9 @@ export function ShellScriptEditor({
     }
   }, [value]);
 
+  // 字号、字体在别的标签页里改了：行高变了，CodeMirror 自己不知道，叫它重新量。
+  useLayoutEffect(() => { view.current?.requestMeasure(); }, [typography]);
+
   // ── 底边条 = 拖拽把手 ──────────────────────────────────────────────────
   const drag = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null);
   const clampHeight = useCallback(
@@ -180,7 +187,7 @@ export function ShellScriptEditor({
     writeStoredHeight(heightKey, heightRef.current);
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const step = event.key === "ArrowDown" ? LINE_HEIGHT : event.key === "ArrowUp" ? -LINE_HEIGHT : 0;
+    const step = event.key === "ArrowDown" ? lineHeight : event.key === "ArrowUp" ? -lineHeight : 0;
     if (step) {
       event.preventDefault();
       const next = clampHeight(heightRef.current + step);

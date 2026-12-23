@@ -15,7 +15,8 @@ import { deleteEntry, readEntryOverview, type DeleteMode } from "./file-delete.j
 import { trashCapability, TrashUnavailableError } from "./file-trash.js";
 import { openWithApp, probeOpeners, revealInFileManager } from "./openers/index.js";
 import { openInIde, probeIdes } from "./openers/ide.js";
-import { listWorkspaceDir, searchWorkspaceFiles } from "./file-search.js";
+import { searchFileContents } from "./file-content-search.js";
+import { forgetFileListing, listWorkspaceDir, searchWorkspaceFiles } from "./file-search.js";
 import { readFileGitStatus } from "./file-git-status.js";
 import { readTaskArtifacts } from "./task-artifacts.js";
 import { isTrustedLocalOpenRemote, resolveOpenableLocalPath } from "./local-open-routes.js";
@@ -191,11 +192,14 @@ export function mountFileRoutes(api: Hono) {
     try {
       // `dir` = 树里展开某一层；`q` = 全局搜。两条同源（共用枚举缓存），只是取法不同。
       const dir = c.req.query("dir");
+      // 用户点了刷新：要的就是此刻磁盘上的样子，不能再给几秒前那份。
+      if (c.req.query("refresh") === "1") forgetFileListing(root.path);
       const found = dir === undefined
         ? await searchWorkspaceFiles(root.path, {
           gitRepo: root.gitRepo,
           query: c.req.query("q") ?? "",
           limit: Number(c.req.query("limit")) || undefined,
+          includeIgnored: c.req.query("ignored") !== "0",
         })
         : await listWorkspaceDir(root.path, {
           gitRepo: root.gitRepo,
@@ -203,6 +207,22 @@ export function mountFileRoutes(api: Hono) {
           limit: Number(c.req.query("limit")) || undefined,
         });
       return c.json({ root: publicRoot(root), ...found });
+    } catch (error) {
+      return c.json({ error: messageOf(error) }, statusOf(error) as 400);
+    }
+  });
+
+  // 文件面板里搜内容。边打边搜，所以对方一走（又敲了一个字）就停。
+  api.get("/tasks/:id/file-content-search", async (c) => {
+    const root = await rootFor(c.req.param("id"));
+    if (!root) return c.json({ files: [], truncated: false });
+    try {
+      return c.json(await searchFileContents(root.path, {
+        gitRepo: root.gitRepo,
+        query: c.req.query("q") ?? "",
+        includeIgnored: c.req.query("ignored") === "1",
+        signal: c.req.raw.signal,
+      }));
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);
     }
@@ -360,6 +380,7 @@ export function mountFileRoutes(api: Hono) {
         try {
           return await deleteEntry(context.root, body.path ?? "", mode);
         } finally {
+          forgetFileListing(context.root.path);
           release?.();
         }
       }));

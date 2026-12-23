@@ -10,6 +10,7 @@
 import type {
   FileDeleteResult,
   FileEntryOverview,
+  FileContentSearchResult,
   FileListing,
   FileSearchResult,
   IdeLaunchStatus,
@@ -28,6 +29,17 @@ export const fileApi = {
   // （worktree 里改的文件才是用户要引用的那些），新建任务只能按项目仓库本身。
   taskFileSearch: (taskId: string, query: string, signal?: AbortSignal): Promise<FileSearchResult> =>
     request(`/tasks/${id(taskId)}/file-search?q=${id(query)}`, { signal }),
+  // 文件面板那一格的搜索。`ignored` 跟着面板上「显示被忽略的文件」那颗开关走。
+  // `refresh` = 别拿服务端缓存着的那份文件名单，重新扫一遍。
+  searchTaskTree: (
+    taskId: string,
+    query: string,
+    options: { ignored: boolean; refresh: boolean },
+    signal?: AbortSignal,
+  ): Promise<FileSearchResult> =>
+    request(`/tasks/${id(taskId)}/file-search?q=${id(query)}&limit=80&ignored=${options.ignored ? 1 : 0}${options.refresh ? "&refresh=1" : ""}`, { signal }),
+  searchTaskFileContents: (taskId: string, query: string, ignored: boolean, signal?: AbortSignal): Promise<FileContentSearchResult> =>
+    request(`/tasks/${id(taskId)}/file-content-search?q=${id(query)}&ignored=${ignored ? 1 : 0}`, { signal }),
   projectFileSearch: (projectId: string, query: string, signal?: AbortSignal): Promise<FileSearchResult> =>
     request(`/projects/${id(projectId)}/file-search?q=${id(query)}`, { signal }),
   // 树里展开一层。`dir=""` 就是仓库根，所以参数一律要带上，不能因为空就省掉。

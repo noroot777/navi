@@ -12,7 +12,7 @@
   background: var(--chrome);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: var(--w-regular);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -55,14 +55,14 @@
   background: var(--accent); color: #fff;
 }
 .gwb-design .repo-name { display: flex; flex-direction: column; line-height: 1.2; }
-.gwb-design .repo-name b { font-size: 12.5px; font-weight: var(--w-medium); }
+.gwb-design .repo-name b { font-size: calc(12.5px * var(--font-scale)); font-weight: var(--w-medium); }
 .gwb-design .repo-name i { font-style: normal; font-size: var(--t-xs); color: var(--muted); font-family: var(--font-mono); }
 
 .gwb-design .branch-pill {
   display: inline-flex; align-items: center; gap: 6px;
   height: 28px; padding: 0 10px; border-radius: 8px;
   background: var(--panel); box-shadow: var(--control-shadow);
-  font-size: 12px;
+  font-size: var(--t-xs);
 }
 .gwb-design .branch-pill:hover { box-shadow: var(--control-hover-shadow); }
 .gwb-design .branch-pill b { font-weight: var(--w-medium); font-family: var(--font-mono); font-size: var(--t-xs); }
@@ -73,7 +73,7 @@
   display: inline-flex; align-items: center; gap: 5px;
   height: 28px; padding: 0 10px; border-radius: 8px;
   background: var(--panel); box-shadow: var(--control-shadow);
-  font-size: 12px; font-weight: var(--w-medium); color: var(--muted);
+  font-size: var(--t-xs); font-weight: var(--w-medium); color: var(--muted);
   transition: box-shadow 150ms ease-out, background 150ms ease-out;
 }
 .gwb-design .top-btn:hover { box-shadow: var(--control-hover-shadow); color: var(--ink); }
@@ -84,7 +84,7 @@
 /* 领先、落后的数挂在推送、拉取上；键变成实心时数字反过来。 */
 .gwb-design .top-badge {
   font-style: normal; font-size: var(--t-xs); font-weight: var(--w-medium);
-  min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  min-width: calc(18px * var(--font-scale)); height: calc(18px * var(--font-scale)); line-height: calc(18px * var(--font-scale)); text-align: center;
   padding: 0 5px; border-radius: var(--r-full);
   background: var(--action); color: var(--on-action);
 }
@@ -101,7 +101,7 @@
 .gwb-design #opbanner { flex: 0 0 auto; }
 .gwb-design .banner {
   display: flex; align-items: center; gap: 8px;
-  padding: 7px 14px; font-size: 12px;
+  padding: 7px 14px; font-size: var(--t-xs);
   border-bottom: .5px solid var(--line);
 }
 .gwb-design .banner b { font-weight: var(--w-medium); }
@@ -122,14 +122,14 @@
 .gwb-design .nav-item {
   display: flex; align-items: center; gap: 8px;
   height: 30px; padding: 0 9px;
-  font-size: 12.5px; font-weight: var(--w-medium); color: var(--muted);
+  font-size: calc(12.5px * var(--font-scale)); font-weight: var(--w-medium); color: var(--muted);
   text-align: left;
 }
 .gwb-design .nav-item.is-selected { color: var(--ink); font-weight: var(--w-medium); }
 .gwb-design .nav-badge {
   font-style: normal; margin-left: auto;
   font-size: var(--t-xs); font-weight: var(--w-medium);
-  min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  min-width: calc(18px * var(--font-scale)); height: calc(18px * var(--font-scale)); line-height: calc(18px * var(--font-scale)); text-align: center;
   padding: 0 4px; border-radius: 9999px;
   background: var(--accent-soft); color: var(--accent);
 }
@@ -141,7 +141,7 @@
   display: inline-flex; align-items: center; gap: 5px;
   height: 28px; padding: 0 12px; border-radius: 8px;
   background: var(--panel); box-shadow: var(--control-shadow);
-  font-size: 12px; font-weight: var(--w-medium); white-space: nowrap;
+  font-size: var(--t-xs); font-weight: var(--w-medium); white-space: nowrap;
   transition: background 150ms ease-out, box-shadow 150ms ease-out;
 }
 .gwb-design .ui-btn:hover { box-shadow: var(--control-hover-shadow); }
@@ -171,7 +171,7 @@
 .gwb-design .ui-input {
   width: 100%; height: 28px; padding: 0 9px;
   border: 1px solid var(--line2); border-radius: 7px;
-  background: var(--panel); font-size: 12px;
+  background: var(--panel); font-size: var(--t-xs);
 }
 
 /* ---------- 菜单 ---------- */
@@ -184,7 +184,7 @@
 .gwb-design .menu-item {
   display: flex; align-items: center; gap: 8px;
   width: 100%; height: 28px; padding: 0 8px;
-  border-radius: 6px; font-size: 12px; text-align: left;
+  border-radius: 6px; font-size: var(--t-xs); text-align: left;
   color: var(--ink);
 }
 .gwb-design .menu-item:hover { background: var(--hover-bg); }
@@ -208,18 +208,18 @@
 .gwb-design .modal-wide { width: 720px; }
 .gwb-design .modal-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 16px 8px; font-size: 13px;
+  padding: 12px 16px 8px; font-size: var(--t-sm);
 }
 .gwb-design .modal-foot {
   display: flex; justify-content: flex-end; gap: 8px;
   padding: 10px 16px 14px;
 }
 .gwb-design .confirm-body { padding: 2px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 9px; }
-.gwb-design .confirm-text { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.gwb-design .confirm-text { margin: 0; font-size: calc(12.5px * var(--font-scale)); color: var(--muted); overflow-wrap: anywhere; }
 .gwb-design .confirm-warn {
   display: flex; align-items: center; gap: 6px;
   padding: 7px 10px; border-radius: 8px;
-  font-size: 12px; font-weight: var(--w-medium);
+  font-size: var(--t-xs); font-weight: var(--w-medium);
 }
 .gwb-design .confirm-warn.tone-danger, .gwb-design .confirm-warn.tone-grave { background: var(--red-bg); color: var(--red); }
 .gwb-design .confirm-safety {
@@ -232,7 +232,7 @@
   background: var(--raised); font-size: var(--t-xs);
 }
 .gwb-design .radio-col { display: flex; flex-direction: column; gap: 6px; }
-.gwb-design .radio-row { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.gwb-design .radio-row { display: flex; align-items: center; gap: 7px; font-size: var(--t-xs); color: var(--muted); cursor: pointer; }
 .gwb-design .amend-toggle { display: flex; align-items: center; gap: 6px; font-size: var(--t-xs); color: var(--muted); cursor: pointer; }
 
 /* ---------- toast ---------- */
@@ -243,7 +243,7 @@
 .gwb-design .toast {
   max-width: 380px; padding: 9px 13px;
   border-radius: 9px; background: var(--ink); color: var(--panel);
-  font-size: 12px; opacity: 0; transform: translateY(6px);
+  font-size: var(--t-xs); opacity: 0; transform: translateY(6px);
   transition: opacity 200ms ease-out, transform 200ms ease-out;
 }
 .gwb-design .toast.is-on { opacity: 1; transform: none; }
@@ -265,7 +265,7 @@
 .gwb-design .diff-lines { font-family: var(--font-mono); font-size: var(--t-xs); line-height: 1.6; }
 .gwb-design .diff-line { display: flex; }
 .gwb-design .diff-no {
-  flex: 0 0 34px; text-align: right; padding-right: 6px;
+  flex: 0 0 calc(34px * var(--font-scale)); text-align: right; padding-right: 6px;
   background: var(--raised); color: var(--faint); user-select: none;
   border-right: .5px solid var(--line); font-size: var(--t-xs);
 }
@@ -296,21 +296,21 @@
 .gwb-design .stat-del { font-style: normal; color: var(--red); }
 .gwb-design .empty-hint {
   margin: auto; display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 40px 0; color: var(--faint); font-size: 12px; text-align: center;
+  padding: 40px 0; color: var(--faint); font-size: var(--t-xs); text-align: center;
 }
 .gwb-design .view-head {
   display: flex; align-items: center; gap: 8px;
   margin: 2px 0 12px;
 }
-.gwb-design .view-head b { font-size: 13.5px; font-weight: var(--w-medium); }
+.gwb-design .view-head b { font-size: calc(13.5px * var(--font-scale)); font-weight: var(--w-medium); }
 .gwb-design .group-head {
-  display: flex; align-items: center; gap: 7px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px;
   padding: 0 4px 6px;
 }
-.gwb-design .group-head b { font-size: var(--t-xs); font-weight: var(--w-medium); }
+.gwb-design .group-head b { font-size: var(--t-xs); font-weight: var(--w-medium); white-space: nowrap; }
 .gwb-design .group-count {
   font-size: var(--t-xs); font-weight: var(--w-medium);
-  min-width: 18px; height: 18px; line-height: 18px; text-align: center;
+  min-width: calc(18px * var(--font-scale)); height: calc(18px * var(--font-scale)); line-height: calc(18px * var(--font-scale)); text-align: center;
   padding: 0 4px; border-radius: 9999px;
   background: var(--overlay); color: var(--muted);
 }

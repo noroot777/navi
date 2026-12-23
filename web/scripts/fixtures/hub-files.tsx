@@ -58,7 +58,7 @@ function Workspace() {
         <button type="button" onClick={() => setComputer(true)}>看电脑操作</button>
         {side === "artifacts"
           ? <ArtifactsInspector taskId={TASK} activePath={view.activePath} onOpenFile={view.openFile} notify={notify} />
-          : <FileTreeInspector taskId={TASK} activePath={view.activePath} onOpenFile={view.openFile} notify={notify} />}
+          : <FileTreeInspector taskId={TASK} activePath={view.activePath} onOpenFile={view.openFile} onOpenLine={view.openFileAtLine} notify={notify} />}
       </section>
     </main>
   );

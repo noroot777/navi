@@ -60,7 +60,7 @@
   flex: 1;
   border: 0;
   background: transparent;
-  font-size: 14px;
+  font-size: var(--t-md);
 }
 
 .palette-input kbd,
@@ -133,7 +133,7 @@
 
 .palette-row b {
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--t-xs);
   font-weight: var(--w-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -282,7 +282,7 @@
 }
 
 .notes-panel > header b {
-  font-size: 13px;
+  font-size: var(--t-sm);
   font-weight: var(--w-strong);
 }
 
@@ -326,7 +326,7 @@
 
 .notes-list-tools {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 74px 28px;
+  grid-template-columns: minmax(0, 1fr) calc(74px * var(--font-scale)) 28px;
   gap: 5px;
   border-bottom: 1px solid var(--line);
   padding: 8px;
@@ -564,7 +564,7 @@
   border: 0;
   background: transparent;
   padding: 18px 20px;
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.8;
 }
 
@@ -587,7 +587,7 @@
 
 .note-editor-preview .task-markdown {
   color: var(--ink);
-  font-size: 13px;
+  font-size: var(--t-sm);
   line-height: 1.8;
 }
 

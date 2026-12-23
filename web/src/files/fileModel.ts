@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError } from "../lib/apiClient.ts";
 import { api, type FileEntry, type FileGitStatus, type FileWorkspaceRoot } from "../lib/api.ts";
 
 export const ROOT_SOURCE_LABEL: Record<FileWorkspaceRoot["source"], string> = {
@@ -66,7 +67,7 @@ export function fileTreeChanged(taskId: string): void {
   for (const listener of treeListeners.get(taskId) ?? []) listener();
 }
 
-function subscribeFileTree(taskId: string, listener: () => void): () => void {
+export function subscribeFileTree(taskId: string, listener: () => void): () => void {
   const set = treeListeners.get(taskId) ?? new Set();
   set.add(listener);
   treeListeners.set(taskId, set);
@@ -101,11 +102,12 @@ export function useFileTree(taskId: string) {
   const loaded = useRef(new Set<string>());
   const generation = useRef(0);
   const requests = useRef(new Map<string, number>());
+  /** 每一层最近那一趟读取，读完就摘掉。定位文件夹时要等它们都落地。 */
+  const inflight = useRef(new Map<string, Promise<void>>());
   const expandedRef = useRef<ReadonlySet<string>>(expanded);
   expandedRef.current = expanded;
 
-  const load = useCallback(async (path: string, force = false) => {
-    if (!force && loaded.current.has(path)) return;
+  const read = useCallback(async (path: string) => {
     const epoch = generation.current;
     const ticket = (requests.current.get(path) ?? 0) + 1;
     requests.current.set(path, ticket);
@@ -129,12 +131,27 @@ export function useFileTree(taskId: string) {
     } catch (reason) {
       if (!current()) return;
       loaded.current.delete(path);
+      // 这个目录已经不在了（被删、换了分支）：收起来就是如实反映。留在展开名单里，每次刷新都会
+      // 再去读它、再报一次错，而用户没有任何办法把它收掉。
+      if (path !== "" && reason instanceof ApiError && reason.status === 404) {
+        setExpanded((current) => withRemoved(current, path));
+        return;
+      }
       setErrors((current) => ({ ...current, [path]: messageOf(reason) }));
       if (path === "") setGit(null);
     } finally {
       if (current()) setBusy((current) => withRemoved(current, path));
     }
   }, [taskId]);
+
+  const load = useCallback((path: string, force = false): Promise<void> => {
+    if (!force && loaded.current.has(path)) return inflight.current.get(path) ?? Promise.resolve();
+    const run = read(path).finally(() => {
+      if (inflight.current.get(path) === run) inflight.current.delete(path);
+    });
+    inflight.current.set(path, run);
+    return run;
+  }, [read]);
 
   useEffect(() => {
     generation.current += 1;
@@ -189,13 +206,15 @@ export function useFileTree(taskId: string) {
     children,
     expanded,
     busy,
-    error: Object.values(errors).join("；") || null,
+    // 只报还摊着的那几层：收起来的层不会再读，它的错误也就没有机会被下一次成功抹掉。
+    error: Object.entries(errors).filter(([path]) => path === "" || expanded.has(path))
+      .map(([, message]) => message).join("；") || null,
     truncated,
     git,
     refresh,
     toggle,
-    /** 展开到某个文件所在的目录（用于「在文件树中定位」）。 */
-    revealPath: useCallback((path: string) => {
+    /** 展开到某个文件所在的目录（用于「在文件树中定位」）。一路上的每一层都读完（或读失败）才返回。 */
+    revealPath: useCallback(async (path: string) => {
       const segments = path.split("/").slice(0, -1);
       let prefix = "";
       const dirs: string[] = [];
@@ -208,7 +227,10 @@ export function useFileTree(taskId: string) {
         for (const dir of dirs) next.add(dir);
         return next;
       });
-      for (const dir of dirs) void load(dir);
+      for (const dir of ["", ...dirs]) {
+        // 等的时候 5 秒轮询可能又起了一趟、把这一趟顶掉，要等到最后那一趟。
+        for (let run: Promise<void> | undefined = load(dir); run; run = inflight.current.get(dir)) await run;
+      }
     }, [load]),
   };
 }

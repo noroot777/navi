@@ -2,9 +2,9 @@
 //
 // 折叠块展开后要**直接看见执行了什么**(命令、读的文件、搜的词),而不是一排
 // 「Bash」「Read」还得再点一次才知道。难点在于 detail 的形状随执行器而异:
-//   claude/qwen/qoder → JSON.stringify(tool_use.input),超 1500 字会被截断成半截 JSON
+//   claude/qwen/qoder → JSON.stringify(tool_use.input);老记录超 1500 字会被截断成半截 JSON
 //   codex             → 命令原文 / 文件路径(纯文本)
-// 所以先按工具名挑字段,JSON 解析失败(截断)时退回正则取值,再退回首行文本。
+// 所以先按工具名挑字段,JSON 解析失败(截断)时从半截里捞字段,再退回首行文本。
 import { NAVI_MCP_SERVER_NAMES } from "@navi/shared/mcp";
 import { isVisibleExecutionEvent } from "@navi/shared/native-work";
 import type { NativeWorkEvent } from "@navi/shared";
@@ -141,22 +141,27 @@ function pickFromObject(input: Record<string, unknown>, tool: string): string {
   return "";
 }
 
-/** 半截 JSON(detail 被执行器截断过)也要能取到值:正则扫 "key": "value"。 */
-function pickFromBrokenJson(raw: string, tool: string): string {
-  for (const key of [...(KEYS_BY_TOOL[tool] ?? []), ...GENERIC_KEYS]) {
-    // 键名同样不分大小写、不分 _:agy 的 `"CommandLine"` 要对得上 `command_line`。
-    const match = new RegExp(`"${key.replace(/_/g, "_?")}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`, "i").exec(raw);
-    if (!match) continue;
-    let value: string;
-    try {
-      value = JSON.parse(`"${match[1]}"`);
-    } catch {
-      value = match[1];
-    }
-    const text = stringify(value, key);
-    if (text) return clip(text);
+/** 执行器截断时补在末尾的记号。 */
+const CUT_MARK = /(?:\n?…(?:（内容已截断）)?|\.\.\.)$/;
+
+/**
+ * 从半截 JSON 对象里捞字段:闭合的值原样取;最后那个没闭合的字符串取到断口为止,以「…」收尾 ——
+ * 一条带 heredoc 的长命令占满了整个上限时,它的开头就是仅有的线索。
+ */
+export function salvageFields(raw: string): Record<string, unknown> {
+  const input: Record<string, unknown> = {};
+  for (const match of raw.matchAll(/"([\w$.-]+)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false)/g)) {
+    try { input[match[1]!] ??= JSON.parse(match[2]!); } catch { input[match[1]!] ??= match[2]; }
   }
-  return "";
+  const open = /"([\w$.-]+)"\s*:\s*"((?:[^"\\]|\\.)*\\?)$/.exec(raw.replace(CUT_MARK, ""));
+  if (open) {
+    // 断口可能落在转义中间(`\`、`\u4f`):只留完整的那一段。
+    const whole = /^(?:[^"\\]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*/.exec(open[2]!)![0];
+    let text: string;
+    try { text = JSON.parse(`"${whole}"`) as string; } catch { text = whole; }
+    if (text) input[open[1]!] ??= `${text}…`;
+  }
+  return input;
 }
 
 /** 一行执行事件的行内摘要;拿不出更好的就返回空串(此时只显示工具名)。 */
@@ -173,7 +178,7 @@ export function traceSummary(raw: ExecutionEvent): string {
       // 挑不出人话就宁可留空(只显示工具名),别把一串 JSON 塞进行内 —— 想看的人点开就是。
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return pickFromObject(parsed as Record<string, unknown>, tool);
     } catch {
-      const picked = pickFromBrokenJson(detail, tool);
+      const picked = pickFromObject(salvageFields(detail), tool);
       if (picked) return picked;
     }
   }

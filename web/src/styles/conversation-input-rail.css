@@ -99,7 +99,7 @@
   overscroll-behavior: contain;
   margin: 0;
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--t-xs);
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
@@ -153,7 +153,7 @@
   background: transparent;
   padding: 6px 8px 6px 6px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--t-xs);
   line-height: 1.5;
   text-align: left;
   /* 浏览器默认给按钮设了 text-shadow: none，那圈柔光得让它接着继承。 */

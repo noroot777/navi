@@ -1,0 +1,28 @@
+/* 文件面板的搜索（files/FileSearch.tsx）。结果行沿用文件树那一套 .file-tree__row。 */
+
+.file-search { display:flex; flex:0 0 auto; align-items:center; gap:6px; margin:0 12px 6px; border:1px solid var(--line2); border-radius:var(--r-md); background:var(--overlay); padding:0 4px 0 8px; color:var(--faint); }
+.file-search:focus-within { border-color:var(--focus-soft); }
+.file-search > svg { flex:0 0 auto; }
+.file-search input { width:100%; min-width:0; height:28px; border:0; outline:0; background:transparent; color:var(--ink); font-size:var(--t-xs); }
+.file-search input::placeholder { color:var(--muted); }
+.file-search button { display:grid; width:20px; height:20px; flex:0 0 20px; place-items:center; border:0; border-radius:var(--r-sm); background:transparent; padding:0; color:var(--muted); }
+.file-search button:hover { background:var(--hover-bg); color:var(--ink); }
+
+.file-search__results { padding-inline:6px; }
+.file-search__results > .file-tree__hint { padding:2px 10px; }
+.file-search__results > .insp-note { margin:4px 6px; }
+.file-search__results .file-tree__row { padding-left:10px; }
+.file-search__results mark { border-radius:2px; background:color-mix(in oklab,var(--accent) 28%,transparent); color:inherit; }
+/* 名字先占地方，剩下的给所在目录；目录放不下时省略开头，留住离文件最近的那几层。 */
+.file-search__path { display:flex; min-width:0; flex:1; align-items:baseline; gap:6px; }
+.file-search__path > .file-tree__name { flex:0 1 auto; color:var(--ink); }
+.file-search__dir { min-width:0; flex:1 9999 0; overflow:hidden; color:var(--faint); font-size:var(--t-xs); direction:rtl; text-align:left; text-overflow:ellipsis; white-space:nowrap; }
+
+.file-search__group + .file-search__group { margin-top:6px; }
+.file-search__file { display:flex; min-height:24px; align-items:center; gap:5px; padding:0 8px 0 10px; }
+.file-search__line { display:flex; width:100%; min-height:22px; align-items:baseline; gap:8px; border:0; border-radius:5px; background:transparent; padding:2px 8px 2px 10px; text-align:left; font-family:var(--font-mono); font-size:var(--t-xs); }
+.file-search__line:hover { background:var(--raised); }
+.file-search__line > span { min-width:4ch; flex:0 0 auto; color:var(--faint); font-variant-numeric:tabular-nums; text-align:right; }
+.file-search__line > code { min-width:0; flex:1; overflow:hidden; color:var(--muted); font:inherit; text-overflow:ellipsis; white-space:pre; }
+.file-search__results :is(.file-tree__row, .file-search__line):focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
+.file-search__more { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; margin-top:12px; }

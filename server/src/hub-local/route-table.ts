@@ -138,6 +138,7 @@ export const OPEN = [
   "GET /api/tasks/:id/duet",
   "GET /api/tasks/:id/executor-preflight",
   "GET /api/tasks/:id/file",
+  "GET /api/tasks/:id/file-content-search",
   "GET /api/tasks/:id/file-search",
   "GET /api/tasks/:id/file/overview",
   "GET /api/tasks/:id/file/raw",

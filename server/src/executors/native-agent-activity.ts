@@ -3,6 +3,7 @@ import { codexErrorEvent } from "./codex-error-event.js";
 import { codexTurnError } from "./model-failure.js";
 import { claudeRetryMessage, claudeRetryModel, isClaudeRetry } from "./claude-retry-notice.js";
 import { codexChangeWrites, codexCommandCwd } from "./tool-writes.js";
+import { toolDetail } from "./tool-detail.js";
 
 export function childActivity(id: string, event: NativeAgentActivity): AgentEvent {
   return { kind: "tool", name: "Agent", nativeWork: { type: "activity", id, event, at: new Date().toISOString() } };
@@ -34,10 +35,10 @@ export class CodexChildActivity {
       if (p.delta) push({ kind: "thinking", text: p.delta });
     } else if (method === "item/started") {
       if (item?.type === "commandExecution") push({ kind: "tool", name: "exec", detail: short(item.command) });
-      else if (item?.type === "fileChange") push({ kind: "tool", name: "edit", detail: short(item.changes) });
-      else if (item?.type === "mcpToolCall") push({ kind: "tool", name: `${item.server}/${item.tool}`, detail: short(item.arguments) });
-      else if (item?.type === "dynamicToolCall") push({ kind: "tool", name: item.tool, detail: short(item.arguments) });
-      else if (item?.type === "webSearch") push({ kind: "tool", name: "WebSearch", detail: short(item.query ?? item.action) });
+      else if (item?.type === "fileChange") push({ kind: "tool", name: "edit", detail: toolDetail(item.changes) });
+      else if (item?.type === "mcpToolCall") push({ kind: "tool", name: `${item.server}/${item.tool}`, detail: toolDetail(item.arguments) });
+      else if (item?.type === "dynamicToolCall") push({ kind: "tool", name: item.tool, detail: toolDetail(item.arguments) });
+      else if (item?.type === "webSearch") push({ kind: "tool", name: "WebSearch", detail: toolDetail(item.query ?? item.action) });
       else if (item?.type === "imageGeneration") push({ kind: "tool", name: "image_gen", detail: short(item.revisedPrompt) });
     } else if (method === "item/completed") {
       // 子线程写到的位置同样算这个任务的，直接放在顶层（不包进子智能体活动）；只认做完了的
@@ -114,7 +115,7 @@ export class ClaudeChildActivity {
           if (text && !streamed?.has(block.type)) push({ kind: block.type, text });
         } else if (block.type === "tool_use") {
           this.tools.set(`${id}:${block.id}`, block.name);
-          push({ kind: "tool", name: block.name, detail: short(block.input) });
+          push({ kind: "tool", name: block.name, detail: toolDetail(block.input) });
         }
       }
       if (ev.message?.content?.some((block: any) => block.type === "text")) push({ kind: "text", text: "\n\n" });

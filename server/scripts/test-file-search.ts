@@ -147,6 +147,28 @@ try {
   // 尾随斜杠、反斜杠都当同一个目录（前端的 token 是用户边打边给的，什么样都有）
   assert.deepEqual(paths((await listWorkspaceDir(repo, { dir: "src/" })).hits), paths(srcLevel.hits));
 
+  // ── 9. 已跟踪、但磁盘上没有了的（删了还没 git rm）不算工作区里的文件 ──────────
+  mkdirSync(join(repo, "gone-dir"), { recursive: true });
+  writeFileSync(join(repo, "gone-dir", "inner.ts"), "export {};\n");
+  writeFileSync(join(repo, "gone-single.ts"), "export {};\n");
+  mkdirSync(join(repo, "Pods"), { recursive: true });
+  writeFileSync(join(repo, "Pods", "gone-kept.ts"), "export {};\n");
+  execFileSync("git", ["-C", repo, "add", "gone-dir", "gone-single.ts", "Pods"]);
+  forgetFileListing(repo);
+  assert.deepEqual(
+    paths((await searchWorkspaceFiles(repo, { query: "gone-" })).hits).sort(),
+    ["Pods/gone-kept.ts", "gone-dir", "gone-dir/inner.ts", "gone-single.ts"],
+  );
+  rmSync(join(repo, "gone-dir"), { recursive: true });
+  rmSync(join(repo, "gone-single.ts"));
+  forgetFileListing(repo);
+  assert.deepEqual(
+    paths((await searchWorkspaceFiles(repo, { query: "gone-" })).hits),
+    ["Pods/gone-kept.ts"],
+    "删掉的文件和它派生的目录都不该再出现；自己不扫、但真在磁盘上的照留",
+  );
+  assert.ok(!paths((await listWorkspaceDir(repo, { dir: "" })).hits).includes("gone-dir"), "树形浏览同样不给");
+
   console.log("file-search: ok");
 } finally {
   rmSync(stage, { recursive: true, force: true });

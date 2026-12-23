@@ -26,7 +26,7 @@ const todos = JSON.stringify({ todos: [
 ] });
 assert.equal(traceSummary(tool("TodoWrite", todos)), "接入辩论表面（共 2 项）");
 
-// 执行器把超长 input 截断过(claude 的 shortJson 到 1500 字加省略号),
+// 老记录里执行器把超长 input 整串截断过(到 1500 字加省略号),
 // 半截 JSON 解析必然失败 —— 仍要能取出命令,不能退回空白。
 const truncated = `{"command":"grep -rn \\"ExecutionDetails\\" web/src","descripti`;
 assert.equal(traceSummary(tool("Bash", truncated)), 'grep -rn "ExecutionDetails" web/src');
@@ -129,6 +129,25 @@ assert.equal(
   "认得出的同一文件去重,认不出的不算进文件数",
 );
 assert.equal(pastSummary([brokenWrite, brokenEdit]), "做了 2 步");
+// 带 heredoc 的长命令占满整个上限、引号没闭合(claude 老记录):照样说得出命令的开头,不能只剩「参数被截断」。
+const heredoc = JSON.stringify({ command: `cat > /tmp/fix.py <<'EOF'\nprint("${"x".repeat(3000)}")\nEOF`, description: "改字号" });
+const cutBash = tool("Bash", `${heredoc.slice(0, 1497)}…`);
+assert.deepEqual([describeTool(cutBash).object, describeTool(cutBash).tail, describeTool(cutBash).mono], ["cat > /tmp/fix.py <<'EOF' …", undefined, true]);
+assert.ok(traceSummary(cutBash).startsWith("cat > /tmp/fix.py <<'EOF' print("));
+// 断口落在转义中间(反斜杠、半个 \u):丢掉残缺的那一截,别的不受影响。子智能体那边的截断记号带说明。
+for (const [cutAt, mark] of [["echo a\\", "…"], ["echo a\\u4f", "…"], ["echo a", "\n…（内容已截断）"], ["echo a", "..."], ["echo a", ""]])
+  assert.equal(describeTool(tool("Bash", `{"command":"${cutAt}${mark}`)).object, "echo a…", JSON.stringify([cutAt, mark]));
+// 断在键名上、值都闭合:不多造一个字段。
+assert.deepEqual(describeTool(tool("Bash", '{"command":"ls -la","descripti…')).fields, [["命令", "ls -la"]]);
+// 本来就没有对象的那几种说法(停在检查点),参数再长也不冒出「参数被截断」。
+const cutPause = tool("mcp__navi__pause_task", `{"taskId":"t1","directionToken":"d","resumePrompt":"${"继续".repeat(700)}…`);
+assert.equal(describeTool(cutPause).tail, undefined);
+// 没闭合的路径只是一截前缀,不能当文件身份。
+assert.deepEqual(describeTool(tool("Edit", '{"old_string":"a","file_path":"/repo/src/al…')).files, []);
+// codex 的改动清单被 diff 占满:认得出的文件照样显示,但后面可能还有别的文件,不拿去计数。
+const cutChanges = tool("edit", `${JSON.stringify([{ path: "/repo/a.ts", kind: { type: "update" }, diff: "d".repeat(3000) }]).slice(0, 1497)}…`);
+assert.deepEqual([describeTool(cutChanges).verb, describeTool(cutChanges).object, describeTool(cutChanges).files], ["改", "/repo/a.ts", []]);
+
 // 被收短过的路径(以「…」收尾)不能当文件身份:两个不同文件裁成同一截前缀会被数成一个。
 const clippedA = tool("edit_file", JSON.stringify({ Path: "/repo/nested/nested/al…" }));
 assert.deepEqual(describeTool(clippedA).files, []);

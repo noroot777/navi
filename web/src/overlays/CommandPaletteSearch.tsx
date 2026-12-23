@@ -17,7 +17,7 @@ const FIELD_LABEL: Record<SearchHit["field"], string | null> = {
 // 「你搜的就是这个任务」的标识。命中按 id 时钉在最前面(见 CommandPalette),
 // 但标识挂在行本身:同一个前缀撞上两条任务时,第二条也得看得出来它是 id 命中。
 function IdMatchBadge() {
-  return <span className="shrink-0 rounded bg-ink/10 px-1 text-[length:var(--t-xs)] font-medium leading-4 text-ink">就是这个任务</span>;
+  return <span className="shrink-0 rounded bg-ink/10 px-1 text-[length:var(--t-xs)] font-medium leading-[calc(16px*var(--font-scale))] text-ink">就是这个任务</span>;
 }
 
 function isIdMatch(hit: SearchHit) {
@@ -64,7 +64,7 @@ export function SearchPreview({ hit, query, onOpen, tasks = [] }: { hit: SearchH
   if (!hit) {
     return (
       <aside className="palette-preview grid place-items-center px-8 text-center">
-        <p className="m-0 max-w-[220px] p-0 text-xs leading-5 text-faint">选择一条结果查看命中内容</p>
+        <p className="m-0 max-w-[220px] p-0 text-xs leading-[calc(20px*var(--font-scale))] text-faint">选择一条结果查看命中内容</p>
       </aside>
     );
   }
@@ -79,11 +79,11 @@ export function SearchPreview({ hit, query, onOpen, tasks = [] }: { hit: SearchH
             {hit.kind === "task" ? <SearchStatus hit={hit} /> : <NotePencil size={16} className="text-muted" />}
           </span>
           <div className="min-w-0 flex-1">
-            <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-medium leading-5 text-ink">
+            <h2 className="flex min-w-0 items-center gap-1.5 text-sm font-medium leading-[calc(20px*var(--font-scale))] text-ink">
               <span className="min-w-0"><SearchTaskTitle hit={hit} query={query} tasks={tasks} /></span>
               {isIdMatch(hit) && <IdMatchBadge />}
             </h2>
-            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[length:var(--t-xs)] leading-4 text-faint">
+            <div className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[length:var(--t-xs)] leading-[calc(16px*var(--font-scale))] text-faint">
               {hit.kind === "task" && <><span className="font-mono text-muted"><Highlight text={hit.id} query={query} /></span><span aria-hidden="true">·</span></>}
               <span>{hit.projectName ?? "未知项目"}</span><span aria-hidden="true">·</span>
               <span>更新于 {formatInstant(hit.updatedAt)}</span>
@@ -143,15 +143,15 @@ export function SearchHitRow({
         {hit.kind === "task" && hit.archived && <span className="shrink-0 rounded bg-overlay px-1 text-[length:var(--t-xs)] text-faint">已归档</span>}
         {hit.kind === "note" && hit.taskCount > 0 && <span className="shrink-0 rounded bg-overlay px-1 text-[length:var(--t-xs)] text-faint">已转 {hit.taskCount} 个任务</span>}
       </span>
-      <span className="palette-hit-meta flex w-full min-w-0 items-center gap-1.5 pl-[23px] text-[length:var(--t-xs)] leading-4 text-faint">
+      <span className="palette-hit-meta flex w-full min-w-0 items-center gap-1.5 pl-[23px] text-[length:var(--t-xs)] leading-[calc(16px*var(--font-scale))] text-faint">
         {hit.projectName && <><span className="truncate">{hit.projectName}</span><span aria-hidden="true">·</span></>}
         {hit.kind === "task" && <><span className="font-mono text-[length:var(--t-xs)] text-muted"><Highlight text={hit.id} query={query} /></span><span aria-hidden="true">·</span></>}
         <span>更新于 {formatInstant(hit.updatedAt)}</span>
       </span>
       {hit.snippet && (
         <span className="flex w-full min-w-0 items-center gap-1.5 pl-[23px]">
-          {fieldChip && <span className="shrink-0 rounded bg-overlay px-1 text-[length:var(--t-xs)] leading-4 text-faint">{fieldChip}</span>}
-          <span className="palette-hit-snippet min-w-0 text-[length:var(--t-xs)] leading-4 text-muted"><Highlight text={hit.snippet} query={query} /></span>
+          {fieldChip && <span className="shrink-0 rounded bg-overlay px-1 text-[length:var(--t-xs)] leading-[calc(16px*var(--font-scale))] text-faint">{fieldChip}</span>}
+          <span className="palette-hit-snippet min-w-0 text-[length:var(--t-xs)] leading-[calc(16px*var(--font-scale))] text-muted"><Highlight text={hit.snippet} query={query} /></span>
         </span>
       )}
     </button>

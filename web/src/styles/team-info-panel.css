@@ -39,7 +39,7 @@
 }
 
 .inspector-host__content > .team-timeline .team-gantt-row {
-  grid-template-columns: 94px minmax(0, 1fr);
+  grid-template-columns: calc(94px * var(--font-scale)) minmax(0, 1fr);
   gap: 7px;
 }
 

@@ -121,6 +121,7 @@ export const TASK_INSPECTORS: readonly InspectorDescriptor<TaskInspectorContext>
         taskId={context.task.id}
         activePath={context.fileView.activePath}
         onOpenFile={context.fileView.openFile}
+        onOpenLine={context.fileView.openFileAtLine}
         onOpenFolder={context.fileView.openFolder}
         onOpenDiff={context.fileView.openDiff}
         notify={context.notify}

@@ -62,7 +62,7 @@
 
 .wf-plate h4 {
   margin: 6px 0 0;
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--font-scale));
   font-weight: 560;
   line-height: 1.35;
   color: var(--ink);
@@ -90,7 +90,7 @@
   width: 21px;
   height: 21px;
   border-radius: 6px;
-  font-size: 11px;
+  font-size: calc(11px * var(--font-scale));
   color: var(--faint);
 }
 .wf-ops button:hover:not(:disabled) { background: var(--hover-bg); color: var(--ink); }
@@ -170,14 +170,14 @@
 .wf-rail-empty {
   padding: 26px 16px;
   text-align: center;
-  font-size: 13px;
+  font-size: var(--t-sm);
   color: var(--faint);
 }
 .wf-add-first {
   margin-left: 8px;
   padding: 5px 12px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--ink);
   background: var(--panel);
   box-shadow: var(--control-shadow);
@@ -251,7 +251,7 @@
 /* 紧一档时字和内边距跟着收 —— 只收下限不收字号的话，站是塞进去了，chip 却全成了
    省略号，等于用「看得见几站」换掉了「看得清每站是什么」。 */
 .wf-rail[data-dense="yes"] .wf-plate { padding-bottom: 8px; }
-.wf-rail[data-dense="yes"] .wf-plate h4 { margin-top: 5px; font-size: 12.5px; }
+.wf-rail[data-dense="yes"] .wf-plate h4 { margin-top: 5px; font-size: calc(12.5px * var(--font-scale)); }
 .wf-rail[data-dense="yes"] .wf-body { padding: 10px 3px 0; gap: 3px; }
 .wf-rail[data-dense="yes"] .wf-chip,
 .wf-rail[data-dense="yes"] .wf-failchip { padding: 3px 7px; }
@@ -319,7 +319,7 @@
 .wf-pop-option {
   padding: 6px 9px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--ink);
   text-align: left;
   white-space: nowrap;
@@ -352,7 +352,7 @@
   gap: 12px;
   padding: 6px 9px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   color: var(--muted);
   text-align: left;
 }
@@ -402,7 +402,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--muted);
 }
 .wf-pop-row > span { flex: none; min-width: 62px; }
@@ -414,7 +414,7 @@
   min-height: 34px;
   padding: 6px 8px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   font-family: inherit;
   color: var(--ink);
   background: var(--raised);
@@ -461,7 +461,7 @@
   gap: 5px;
   padding: 6px 11px;
   border-radius: 8px 8px 0 0;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   font-weight: var(--w-medium);
   white-space: nowrap;
   color: var(--muted);
@@ -481,7 +481,7 @@
   font-size: var(--t-xs);
   font-style: normal;
   font-weight: var(--w-medium);
-  line-height: 15px;
+  line-height: calc(15px * var(--font-scale));
   color: var(--muted);
   background: var(--raised);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -500,7 +500,7 @@
   margin-left: 6px;
   padding: 6px 11px;
   border-radius: 8px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--font-scale));
   white-space: nowrap;
   color: var(--muted);
 }
@@ -526,8 +526,8 @@
   background: transparent;
   outline-offset: -2px;
 }
-.wf-lib-title { font-size: 16px; font-weight: var(--w-medium); color: var(--ink); }
-.wf-lib-desc { font-size: 12.5px; color: var(--muted); }
+.wf-lib-title { font-size: calc(16px * var(--font-scale)); font-weight: var(--w-medium); color: var(--ink); }
+.wf-lib-desc { font-size: calc(12.5px * var(--font-scale)); color: var(--muted); }
 .wf-lib-desc::placeholder { color: var(--faint); }
 .wf-lib-title:hover,
 .wf-lib-desc:hover { background: var(--raised); }
@@ -539,7 +539,7 @@
   gap: 4px;
   padding: 4px 10px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--muted);
   background: var(--panel);
   box-shadow: var(--control-shadow);
@@ -554,7 +554,7 @@
 .wf-deny {
   padding: 8px 12px;
   border-radius: 10px;
-  font-size: 12px;
+  font-size: var(--t-xs);
   color: var(--red);
   background: color-mix(in oklab, var(--red) 7%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--red) 20%, transparent);

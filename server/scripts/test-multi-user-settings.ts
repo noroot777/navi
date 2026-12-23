@@ -78,6 +78,13 @@ const bobActor = actorOf(bob);
   assert.equal((await personal.settingsFor(alice.id)).colorTheme, "dark");
   assert.equal((await personal.settingsFor(bob.id)).colorTheme, "system", "没写过的人落回出厂默认(跟随系统)");
   assert.equal((await appSettings.getAppSettings()).colorTheme, "system", "个人面不该写进全局那份");
+
+  // 字号和字体同样是个人面。
+  await personal.patchSettingsFor(aliceActor, { fontSize: 16, uiFont: "PingFang SC", codeFont: "Menlo" });
+  const { fontSize, uiFont, codeFont } = await personal.settingsFor(alice.id);
+  assert.deepEqual({ fontSize, uiFont, codeFont }, { fontSize: 16, uiFont: "PingFang SC", codeFont: "Menlo" });
+  assert.equal((await personal.settingsFor(bob.id)).fontSize, 13, "没写过的人落回出厂字号");
+  assert.equal((await appSettings.getAppSettings()).uiFont, "", "个人面不该写进全局那份");
 }
 
 // ── ② 实例面要管理员;接力目标机另走一条路 ────────────────────────────────
@@ -107,6 +114,14 @@ const bobActor = actorOf(bob);
   );
   assert.throws(() => appSettings.parseAppSettingsPatch({ colorTheme: "auto" }), /colorTheme/);
   assert.deepEqual(appSettings.parseAppSettingsPatch({ colorTheme: "light" }), { colorTheme: "light" });
+  for (const fontSize of [10, 19, 13.5, "13"]) {
+    assert.throws(() => appSettings.parseAppSettingsPatch({ fontSize }), /fontSize/);
+  }
+  // 字体名会被套上引号写进 CSS：能提前收掉引号的、一整串的都不收。
+  for (const uiFont of ['a";}', "a\\", "Menlo, monospace", " Menlo", "x".repeat(101)]) {
+    assert.throws(() => appSettings.parseAppSettingsPatch({ uiFont }), /uiFont/);
+  }
+  assert.deepEqual(appSettings.parseAppSettingsPatch({ codeFont: "霞鹜文楷等宽" }), { codeFont: "霞鹜文楷等宽" });
 }
 
 // ── ④ 读侧:认不出的值等同没写过 ──────────────────────────────────────────
