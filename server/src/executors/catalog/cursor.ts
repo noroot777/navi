@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
+import { toolDetail } from "../tool-detail.js";
 import type { CliParser, CliParserContext, CliSpec } from "./types.js";
 
 // 检测字段原样来自旧 detect.ts 的 KNOWN_CLIS。执行部分按 2026-07-30 官方文档校准,
@@ -209,7 +210,7 @@ function toolInfo(toolCall: unknown): { name?: string; detail?: string; failed?:
   if (!isRecord(toolCall)) return {};
   const fn = toolCall.function;
   if (isRecord(fn)) {
-    return { name: typeof fn.name === "string" ? fn.name : "tool", detail: clip(String(fn.arguments ?? "")) || undefined };
+    return { name: typeof fn.name === "string" ? fn.name : "tool", detail: toolDetail(fn.arguments) || undefined };
   }
   for (const [key, value] of Object.entries(toolCall)) {
     if (!key.endsWith("ToolCall") || !isRecord(value)) continue;
@@ -229,11 +230,7 @@ function summarize(value: unknown): string | undefined {
     const v = value[k];
     if (typeof v === "string" && v) return clip(v);
   }
-  try {
-    return clip(JSON.stringify(value));
-  } catch {
-    return undefined;
-  }
+  return toolDetail(value);
 }
 
 function clip(s: string): string {

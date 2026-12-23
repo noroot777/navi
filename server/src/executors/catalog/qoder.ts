@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
+import { toolDetail } from "../tool-detail.js";
 import type { CliParser, CliParserContext, CliSpec } from "./types.js";
 
 // ── Qoder CLI 的 stream-json 解析 ───────────────────────────────────────────
@@ -103,7 +104,7 @@ async function* qoderEvents(ctx: CliParserContext): AsyncIterable<AgentEvent> {
         } else if (block?.type === "thinking") {
           if (typeof block.thinking === "string" && block.thinking) push({ kind: "thinking", text: block.thinking });
         } else if (block?.type === "tool_use") {
-          push({ kind: "tool", name: String(block.name ?? "tool"), detail: shortJson(block.input) });
+          push({ kind: "tool", name: String(block.name ?? "tool"), detail: toolDetail(block.input) });
         }
       }
       if (hadText) push({ kind: "text", text: "\n\n" }); // 段落分隔,实时与刷新后一致
@@ -161,16 +162,6 @@ async function* qoderEvents(ctx: CliParserContext): AsyncIterable<AgentEvent> {
 
   yield* ctx.events.drain();
 }
-
-const shortJson = (v: unknown): string | undefined => {
-  if (v === undefined || v === null) return undefined;
-  try {
-    const s = typeof v === "string" ? v : JSON.stringify(v);
-    return s.length > 300 ? `${s.slice(0, 300)}…` : s;
-  } catch {
-    return undefined;
-  }
-};
 
 // 检测字段原样来自旧 detect.ts 的 KNOWN_CLIS(bin 名另有实证,见下)。执行部分
 // **本机未实测**(没装 CLI),但已按 npm 包 1.1.8 的 bundle 逐项核对,依据在 notes。

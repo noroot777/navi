@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import type { AgentEvent } from "@navi/shared";
 import { RunTraceRecorder } from "../diagnostics.js";
 import { forceFinishOnExit, spawnErrorMessage } from "../spawn.js";
+import { toolDetail } from "../tool-detail.js";
 import { kimiEffortPreflight, parseKimiModels } from "../kimi-models.js";
 import type { CliParser, CliParserContext, CliSpec } from "./types.js";
 
@@ -64,7 +65,7 @@ async function* kimiEvents(ctx: CliParserContext): AsyncIterable<AgentEvent> {
           push({
             kind: "tool",
             name: String(call?.function?.name ?? "tool"),
-            detail: shortDetail(call?.function?.arguments),
+            detail: toolDetail(call?.function?.arguments),
           });
         }
       }
@@ -114,16 +115,6 @@ async function* kimiEvents(ctx: CliParserContext): AsyncIterable<AgentEvent> {
 
   yield* ctx.events.drain();
 }
-
-const shortDetail = (value: unknown): string | undefined => {
-  if (value === undefined || value === null) return undefined;
-  try {
-    const text = typeof value === "string" ? value : JSON.stringify(value);
-    return text.length > 500 ? `${text.slice(0, 500)}...` : text;
-  } catch {
-    return undefined;
-  }
-};
 
 export const kimiSpec: CliSpec = {
   key: "kimi",

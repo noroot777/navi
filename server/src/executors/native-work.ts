@@ -1,6 +1,7 @@
 import type { AgentEvent, NativeWorkEvent, NativeWorkStatus } from "@navi/shared";
 import { nativeWorkStatus as nativeStatus } from "@navi/shared/native-work";
 import { ClaudeChildActivity, childActivity } from "./native-agent-activity.js";
+import { toolDetail } from "./tool-detail.js";
 
 const names = new Set(["agent", "task", "taskcreate", "taskupdate", "taskget", "tasklist", "taskoutput", "taskstop", "todowrite", "update_plan",
   "spawn_agent", "wait", "wait_agent", "send_input", "send_message", "close_agent", "resume_agent", "followup_task", "interrupt_agent", "list_agents"]);
@@ -34,7 +35,7 @@ export class NativeWorkTrace {
     if (typeof parsed === "string") { try { parsed = JSON.parse(parsed); } catch { parsed = { message: parsed }; } }
     const fields = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
     const inputFields = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, typeof value === "string" ? clip(value) : value]));
-    return { ...event(name, { type: "call", id: callId, parentId, name, input: inputFields }), detail: text(fields).slice(0, 1500) } as AgentEvent;
+    return { ...event(name, { type: "call", id: callId, parentId, name, input: inputFields }), detail: toolDetail(fields) } as AgentEvent;
   }
 
   result(id: string, result: unknown, failed = false): AgentEvent | null {
