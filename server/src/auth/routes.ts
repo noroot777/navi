@@ -2,7 +2,7 @@
 // 前端要先问「现在是什么模式、我登没登」才知道该渲染哪一屏。
 import type { Context, Hono } from "hono";
 import { deleteCookie, setCookie } from "hono/cookie";
-import type { AuthState, InviteInfo, ResourceRoots, UserRole } from "@navi/shared";
+import type { AuthState, InviteInfo, UserRole } from "@navi/shared";
 import { dirNameFromNameHint, suggestDirName, suggestGitEmail, userDirNameError } from "@navi/shared/multiuser";
 import { hostname } from "node:os";
 import { actorOf, authErrorResponse, isAccountHolder, requireAdmin } from "./context.js";
@@ -37,7 +37,7 @@ import {
 } from "./store.js";
 import { DESKTOP_APP, LOCAL_ONLY, LOCAL_ONLY_REFUSAL, SINGLE_ONLY, SINGLE_ONLY_REFUSAL } from "../local-only.js";
 import { needsOnboarding } from "../onboarding.js";
-import { RUNS_DIR, RUNS_FALLBACK_DIR, UPLOADS_DIR } from "../paths.js";
+import { RESOURCE_ROOTS } from "../resource-roots.js";
 import { connectionOf, deviceByToken, enrollDevice, peerAddress, remoteKeyMatches, removeDevice } from "./remote-access.js";
 import { mountRemoteAccessRoutes } from "./remote-access-routes.js";
 import { deviceName } from "./remote-pairing.js";
@@ -63,11 +63,6 @@ function issueSessionCookie(c: Context, token: string): void {
     maxAge: 30 * 86_400,
   });
 }
-
-const RESOURCE_ROOTS: ResourceRoots = {
-  uploads: UPLOADS_DIR,
-  runs: RUNS_FALLBACK_DIR ? [RUNS_DIR, RUNS_FALLBACK_DIR] : [RUNS_DIR],
-};
 
 async function stateFor(c: Context): Promise<AuthState> {
   const config = await instanceConfig();
@@ -105,6 +100,7 @@ async function stateFor(c: Context): Promise<AuthState> {
       needsOnboarding: false,
       localOnly: LOCAL_ONLY,
       desktopApp: DESKTOP_APP,
+      // 附件和证据在各人的本机上，前端去问本机（resource-roots.ts）。
       resourceRoots: null,
       ...(user ? { hub: await hubPresenceOf(user.id, readHubMachine(new URL(c.req.url).search)) } : {}),
     };

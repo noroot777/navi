@@ -7,6 +7,7 @@
 //     /api/health 的 hub 段报状态；飞书深链没填过的改成 Hub 的地址。
 //   · 经 Hub 的请求：照常转给本机，但不算本机直连（health 不带 instance 段）；事件流收得到推送；终端默认关、打开才放；浏览目录关了就拒；
 //     写操作和被拒的请求留账，标 Hub 账号名。
+//   · 附件：Hub 答的身份状态不带目录，经 Hub 问本机拿得到，传上去的图取回来字节不变。
 //   · 前端：Hub 上没有这份开发版 → health 说没有；非管理员的密钥传不上去；管理员的传上去后 health 改说有；重新构建
 //     （不重启）后 20 秒内又说没有；导出前端包。
 //   · 断线恢复：Hub 重启、本机冻住 12 秒（模拟睡眠）后自动连回来。
@@ -15,6 +16,7 @@
 import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
 import { createPrivateKey, randomBytes, sign } from "node:crypto";
+import { join } from "node:path";
 import { hubBindCanonical, hubUnbindCanonical } from "@navi/shared/hub";
 import { fingerprintOf } from "../src/handoff-identity.js";
 import { bearer, cleanup, http, newMachine, scratch, sleep, sse, startHub } from "./hub-test-kit.js";
@@ -149,6 +151,21 @@ try {
     assert.equal(health.headers["x-navi-web-hash"], firstBuild.webHash);
     const projects = await viaHub("GET", "/api/projects");
     assert.equal(projects.status, 200, projects.text);
+  });
+
+  await check("附件的图经 Hub 取得到：身份状态是 Hub 答的、不带目录，目录由本机自己报，字节原样到", async () => {
+    assert.equal((await viaHub("GET", "/api/auth/state")).json().resourceRoots, null);
+    const roots = await viaHub("GET", "/api/resource-roots");
+    assert.equal(roots.status, 200, roots.text);
+    assert.deepEqual(roots.json(), (await local.call("GET", "/api/auth/state")).json().resourceRoots, "和直接打开时是同一份");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const uploaded = (await viaHub("POST", "/api/uploads", { dataUrl: `data:image/png;base64,${png}`, name: "手机拍的.png" })).json();
+    assert.equal(uploaded.path, join(roots.json().uploads, uploaded.id), "消息里记的路径就在报来的目录直下");
+    const image = await viaHub("GET", uploaded.url);
+    assert.equal(image.status, 200, image.text);
+    assert.equal(image.headers["content-type"], "image/png");
+    assert.equal(image.body.toString("base64"), png);
+    assert.equal((await http(hub.port, "GET", "/api/resource-roots")).status, 401, "没登录 Hub 的问不到");
   });
 
   await check("经 Hub 的事件流收得到推送（HTTP/2 上不许带 HTTP/1 的逐跳头）", async () => {

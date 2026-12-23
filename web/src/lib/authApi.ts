@@ -15,6 +15,7 @@ import type {
   ProjectMemberView,
   ProjectRole,
   RemoteAccessView,
+  ResourceRoots,
   UserRole,
   UserView,
 } from "@navi/shared";
@@ -39,6 +40,8 @@ export const authApi = {
   // 首屏那一次优先吃 index.html 预热好的结果(authProbe.ts):省掉「bundle 跑起来之后
   // 才开始问」的那一个 RTT。预热只兑现一次,之后每一次都是真请求。
   state: async () => (await takeAuthProbe()) ?? (await request<AuthState>("/auth/state")),
+  /** 经 Hub 打开时才要问:身份状态是 Hub 答的,附件和证据的目录在本机上。 */
+  resourceRoots: () => request<ResourceRoots>("/resource-roots"),
 
   // 自用模式下粘的是访问密钥,那边没有 users 行,所以 user 为 null。
   login: (key: string) => request<{ user: UserView | null }>("/auth/login", json("POST", { key })),

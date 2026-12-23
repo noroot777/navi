@@ -102,7 +102,8 @@ export interface AuthState {
    * 这台实例真实的资源目录(上传附件、验证证据),给不进来的人是 null。数据根可以在任何地方
    * (mac 版在 `~/Library/Application Support/…`,NAVI_DATA_DIR 能指到别处),前端凭它判断消息里
    * 的一条磁盘路径是不是本实例的附件/证据 —— 路径长什么样证明不了它属于谁。这些路径本来就
-   * 写在进得来的人看得到的消息里,答给他们不多暴露什么。
+   * 写在进得来的人看得到的消息里,答给他们不多暴露什么。Hub 上恒为 null:目录在各人的本机上,
+   * 前端经 Hub 向本机要(`GET /api/resource-roots`)。
    */
   resourceRoots?: ResourceRoots | null;
   /** 只在 Hub 上、登录了的人才有：他那台本机在不在线、Hub 上有没有它那份前端（docs/hub.md 第 8 节）。 */

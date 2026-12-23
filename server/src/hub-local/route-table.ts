@@ -104,6 +104,7 @@ export const OPEN = [
   "GET /api/projects/:id/preview/assist",
   "GET /api/projects/:id/preview/detect",
   "GET /api/queues/:queueId",
+  "GET /api/resource-roots",
   "GET /api/retro/decisions",
   "GET /api/retro/events",
   "GET /api/retro/status",

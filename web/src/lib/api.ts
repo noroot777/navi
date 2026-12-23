@@ -45,6 +45,7 @@ import type { WorkflowDef, WorkflowItem } from "@navi/shared/workflow";
 import type { CliHostEnv } from "@navi/shared/cli-overrides";
 import type { CliModelCatalog } from "@navi/shared/cli-presets";
 import { ApiError, apiError, apiPath, id, json, parseBody, postWithProgress, request } from "./apiClient.ts";
+import { apiUrl } from "./hubMachine.ts";
 import { readSettings, writeSettings } from "./settingsSync.ts";
 import { llmApi } from "./apiLlm.ts";
 import { monitorApi } from "./apiMonitors.ts";
@@ -537,7 +538,8 @@ export const api = {
     name: string,
     options?: { onProgress?: (fraction: number) => void; signal?: AbortSignal },
   ): Promise<{ id: string; path: string; url: string; name: string; kind: AttachmentKind }> =>
-    postWithProgress("/uploads", { dataUrl, name }, options),
+    postWithProgress<{ id: string; path: string; url: string; name: string; kind: AttachmentKind }>("/uploads", { dataUrl, name }, options)
+      .then((uploaded) => ({ ...uploaded, url: apiUrl(uploaded.url) })),
 
   agents: (): Promise<AgentExecutorProfile[]> => request("/agents"),
   detectAgents: (): Promise<

@@ -5,7 +5,7 @@
 // 自用模式下在 navi 所在的那台机器上打开,这一层**整体透明**:直接渲染 children,不多一个
 // DOM 节点。从别的设备打开时先过配对那一屏(`needsAccessKey`)。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { AuthState } from "@navi/shared";
+import type { AuthState, ResourceRoots } from "@navi/shared";
 import { authApi } from "../lib/authApi.ts";
 import { pageUrl, replacePage } from "../lib/hubMachine.ts";
 import { setResourceRoots } from "../lib/resourceRoots.ts";
@@ -33,6 +33,22 @@ function routeOf(pathname: string): { kind: "claim" | "join"; token: string } | 
   const join = /^\/join\/([^/]+)\/?$/.exec(pathname);
   if (join) return { kind: "join", token: decodeURIComponent(join[1]) };
   return null;
+}
+
+/**
+ * 附件和证据放在哪个目录。直接打开时随身份状态来;经 Hub 打开时状态是 Hub 答的,目录得问工作台那台本机
+ * (`/hub` 那几页和还没落到哪一台时用不上)。问不到就抛:少了它,会话里的图会一张都不出来又不说为什么。
+ */
+async function resourceRootsOf(state: AuthState): Promise<ResourceRoots | null> {
+  if (!isViaHub(state)) return state.resourceRoots ?? null;
+  if (!state.user || state.hub?.pick !== "ok" || routeOf(window.location.pathname)?.kind === "hub") return null;
+  try {
+    return await authApi.resourceRoots();
+  } catch (e) {
+    // 前端先换了新的、本机服务还没重启:老服务没有这条接口,工作台照常进。
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {
@@ -63,7 +79,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       }
       signedOut.current = !next.user;
       // 工作台只在拿到状态之后才渲染,所以附件/证据的同步判定一开画就认得本实例的目录。
-      setResourceRoots(next.resourceRoots);
+      setResourceRoots(await resourceRootsOf(next));
       setState(next);
       setError(null);
       return true;
