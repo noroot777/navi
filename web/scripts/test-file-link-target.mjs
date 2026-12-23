@@ -4,7 +4,8 @@
 // 这一层只管形状，「有没有这个文件」由服务端答（lib/taskFileLocate.ts）。所以这里要钉住的是
 // 两头：真写着文件的那几种写法都能摆出同一条相对路径；命令、标识符、网址一条都不送去问。
 import assert from "node:assert/strict";
-import { codeFilePath, isLocalFileHref, linkFilePath } from "../src/components/fileLinkTarget.ts";
+import { codeFilePath, dirMentionPath, isLocalFileHref, isRelativePathText, linkFilePath } from "../src/components/fileLinkTarget.ts";
+import { mentionedDirPaths, mentionsOf, rehypeMentions } from "../src/components/mentionedDirs.ts";
 
 const TASK = "HFqtMKPd0e8Y";
 
@@ -72,6 +73,54 @@ for (const url of ["file:///Users/a/x.md", "FILE:///tmp/a.md", "C:\\work\\a.md",
 }
 for (const url of ["javascript:alert(1)", "data:text/html,x", "vbscript:x", "https://example.com/a.md", "docs/a.md", "/Users/a/x.md"]) {
   assert.equal(isLocalFileHref(url), false, `不归这条放行：${url}`);
+}
+
+// ── 正文提到的目录：根上找不到的相对路径到它们下面找（「文件都在 `docs` 下：`design/a.html`」）──────
+for (const [text, expected] of [
+  ["docs", "docs"],
+  ["docs/", "docs"],
+  ["./docs/plans", "docs/plans"],
+  [".github", ".github"],
+  ["文档", "文档"],
+  ["/srv/shared/docs", "/srv/shared/docs"],
+  // 文件下面装不了东西；命令、网址不是目录。
+  ["docs/plan.md", null],
+  ["a.ts:12", null],
+  ["npm run build", null],
+  ["--flag", null],
+  ["https://example.com/docs", null],
+]) assert.equal(dirMentionPath(text, TASK), expected, `当目录讲：${text}`);
+
+for (const text of ["design/a.html", "./a.md", "a.md"]) assert.equal(isRelativePathText(text), true, text);
+for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) assert.equal(isRelativePathText(text), false, text);
+
+{
+  const text = (value) => ({ type: "text", value });
+  const el = (tagName, children, properties = {}) => ({ type: "element", tagName, properties, children });
+  const code = (value) => el("code", [text(value)]);
+  const target = code("design/a.html");
+  const inLink = code("b.ts");
+  const fenced = code("vendor");
+  rehypeMentions()({
+    type: "root",
+    children: [
+      el("p", [code("far"), el("a", [text("文档目录")], { href: "near/" }), el("a", [inLink], { href: "https://example.com/b.ts" })]),
+      el("pre", [fenced]),
+      el("ul", [el("li", [target]), el("li", [code("after")]), el("li", [code("far")])]),
+    ],
+  });
+  assert.deepEqual(
+    mentionedDirPaths(mentionsOf(target), TASK, ""),
+    ["near", "far", "after"],
+    "前文里最近的排最前，后文垫底，重复的只算一次；代码块里的、网址、文件都不算",
+  );
+  assert.deepEqual(
+    mentionedDirPaths(mentionsOf(target), TASK, null),
+    ["far", "after"],
+    "文档的相对链接不归工作区解时（审查报告），链接不当目录用",
+  );
+  assert.equal(mentionsOf(inLink), undefined, "链接里的代码已有去处，不替它另找");
+  assert.equal(mentionsOf(fenced), undefined);
 }
 
 console.log("✓ file link target: 行内代码按工作区根、链接按文档目录摆正；行列号去掉；命令/网址/越界一条不送去问");

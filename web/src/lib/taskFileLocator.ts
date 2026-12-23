@@ -33,6 +33,8 @@ const BATCH_WINDOW = 30;
 /** 跟服务端 `MAX_LOCATE_PATHS` 同一个数：多了就拆成几批。 */
 const BATCH_SIZE = 200;
 const MAX_KNOWN = 5000;
+/** 一条路径最多到几个目录下找：再远的目录跟它多半没关系，每多一个就多问一条。 */
+const MAX_PARENTS = 6;
 
 type Timers = {
   setTimeout: (callback: () => void, ms: number) => number;
@@ -114,23 +116,65 @@ export function createTaskFileLocator({ locate, now = Date.now, timers, visible 
     sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
   }
 
+  const peek = (taskId: string, path: string) => known.get(keyOf(taskId, path));
+
+  /** 一处正文挂上这条路径：马上问（没答案或过期时），之后过期了自动重查，直到它卸下来。 */
+  function watch(taskId: string, path: string) {
+    const key = keyOf(taskId, path);
+    const current = watched.get(key);
+    if (current) current.count += 1;
+    else watched.set(key, { taskId, path, count: 1 });
+    want(taskId, path);
+    if (!sweepTimer) sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
+    return () => {
+      const entry = watched.get(key);
+      if (entry && --entry.count <= 0) watched.delete(key);
+    };
+  }
+
+  /** `path` 接在 `dirs` 里真是目录的那几个后面。遇到还没问到的就停：更近的没定，不往远处找。 */
+  function under(taskId: string, path: string, dirs: readonly string[]) {
+    const paths = new Set<string>();
+    for (const dir of dirs) {
+      const entry = peek(taskId, dir);
+      if (!entry) return { paths: [...paths], settled: false };
+      if (entry.value?.kind !== "dir") continue;
+      paths.add(`${entry.value.path.replace(/[\\/]+$/, "")}/${path}`);
+      if (paths.size >= MAX_PARENTS) break;
+    }
+    return { paths: [...paths], settled: true };
+  }
+
   return {
-    peek: (taskId: string, path: string) => known.get(keyOf(taskId, path)),
+    peek,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    /** 一处正文挂上这条路径：马上问（没答案或过期时），之后过期了自动重查，直到它卸下来。 */
-    watch(taskId: string, path: string) {
-      const key = keyOf(taskId, path);
-      const current = watched.get(key);
-      if (current) current.count += 1;
-      else watched.set(key, { taskId, path, count: 1 });
-      want(taskId, path);
-      if (!sweepTimer) sweepTimer = timers.setTimeout(sweep, SWEEP_MS);
+    watch,
+    /** `path` 在 `dirs`（近的在前）哪个目录下找得到；`null` = 都没有，`undefined` = 还没问全。 */
+    peekUnder(taskId: string, path: string, dirs: readonly string[]): TaskFileTarget | null | undefined {
+      const { paths, settled } = under(taskId, path, dirs);
+      for (const candidate of paths) {
+        const entry = peek(taskId, candidate);
+        if (!entry) return undefined;
+        if (entry.value) return entry.value;
+      }
+      return settled ? null : undefined;
+    },
+    /** 分两步问：先问 `dirs` 哪些真是目录，答案到了再问 `path` 在不在它们下面。 */
+    watchUnder(taskId: string, path: string, dirs: readonly string[]) {
+      const releases = new Map<string, () => void>();
+      const hold = (target: string) => {
+        if (!releases.has(target)) releases.set(target, watch(taskId, target));
+      };
+      const follow = () => under(taskId, path, dirs).paths.forEach(hold);
+      dirs.forEach(hold);
+      follow();
+      listeners.add(follow);
       return () => {
-        const entry = watched.get(key);
-        if (entry && --entry.count <= 0) watched.delete(key);
+        listeners.delete(follow);
+        for (const release of releases.values()) release();
       };
     },
     /** 页面从后台切回来：不等下一次巡检。 */

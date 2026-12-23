@@ -6,7 +6,8 @@ import { destinationFilePath, hasUrlScheme, isNetworkDestination } from "@navi/s
 //
 // 两种来源的相对路径基准不同，是 Markdown 自己的口径：
 //   • 链接 `[名字](目的地)` 相对**这份文档所在的目录**（方案文档里的 `[返回目录](../README.md)`）；
-//   • 行内代码 `server/src/a.ts:12` 是人写给人看的「仓库里的位置」，一律相对工作区根。
+//   • 行内代码 `server/src/a.ts:12` 是人写给人看的「仓库里的位置」，先按工作区根解；根上没有
+//     再到同一份正文提到过的目录下找（mentionedDirs.ts）。
 // 对话正文没有文档目录，两者都落在根上。
 
 /** 末尾的行列号：`a.ts:12`、`a.ts:12:5`、`a.ts:12-20`、`a.ts#L12-L20`。打开的是整份文件。 */
@@ -85,7 +86,22 @@ export function linkFilePath(href: string | undefined, taskId: string, baseDir =
   return path ? placed(taskId, path, baseDir) : null;
 }
 
-/** 行内代码里的那串字指着工作区里哪条路径（一律相对工作区根）。 */
+/** 写的是相对路径——只有这种才说得上「在哪个目录下」。 */
+export const isRelativePathText = (text: string) => !/^\s*(?:[\\/~]|[A-Za-z]:[\\/]|file:)/i.test(text);
+
+/**
+ * 行内代码里的那串字当目录讲是哪条路径。比 `codeFilePath` 多认一种：光秃秃一个词（`docs`）。
+ * 单看它分不出是目录还是标识符，所以不拿它画链接，只在替别的路径找上级目录时问一声。
+ */
+export function dirMentionPath(text: string, taskId: string): string | null {
+  const raw = text.trim();
+  // 末尾是扩展名的是文件，下面装不了东西；`.github` 这种点开头的目录、写明了 `/` 的不算。
+  if (/[^/\\]\.[A-Za-z][\w-]{0,9}$/.test(raw.replace(LINE_SUFFIX, ""))) return null;
+  if (/^[\p{L}\p{N}._-]{1,80}$/u.test(raw)) return raw.startsWith("-") ? null : placed(taskId, raw, "");
+  return codeFilePath(raw, taskId);
+}
+
+/** 行内代码里的那串字指着工作区里哪条路径（相对的按工作区根解）。 */
 export function codeFilePath(text: string, taskId: string): string | null {
   const raw = text.trim();
   if (!raw || raw.length > 400) return null;

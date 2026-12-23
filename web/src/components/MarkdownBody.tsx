@@ -9,6 +9,7 @@ import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./Ima
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
 import { remarkTaskRefs, taskRefOf, TaskRefNode } from "./markdownTaskRefs.tsx";
+import { mentionsOf, rehypeMentions } from "./mentionedDirs.ts";
 import { anchorScopeProps, followInDocumentAnchor, inDocumentAnchor, rehypeAnchors } from "./markdownAnchors.ts";
 import { destinationFilePath } from "@navi/shared/markdown-images";
 import { isAudioPath, isVideoPath } from "../task-detail/utils.ts";
@@ -275,7 +276,7 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
       </div>
     ),
     pre: ({ node, children }) => <CodeBlockScope><CodeBlock node={node}>{children}</CodeBlock></CodeBlockScope>,
-    code: ({ children, className }) => <MarkdownCode className={className}>{children}</MarkdownCode>,
+    code: ({ node, children, className }) => <MarkdownCode className={className} mentions={mentionsOf(node)}>{children}</MarkdownCode>,
     // `div` 在这个应用里只可能是 markdownLayout 插的标记(没装 rehype-raw,正文里的
     // 裸 HTML 一个字都不解析),所以认标记之后原样兜底就够了。
     div: ({ node, children, ...props }) => {
@@ -317,6 +318,7 @@ function MarkdownDocument({ text, resolveFile, layout, onReviewReport, onActionE
       ...(layout
         ? [rehypeMarkdownLayout(layout), ...(layout.fresh ? [rehypeFreshText(layout.fresh.marks, layout.fresh.now)] : [])]
         : []),
+      rehypeMentions,
       // 排最后：分区按脚注的原始 id 认，见 rehypeAnchors。
       rehypeAnchors(scope),
     ],

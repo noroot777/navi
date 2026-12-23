@@ -8,8 +8,9 @@ import {
   type ReactNode,
 } from "react";
 import { FileText, Folder } from "@phosphor-icons/react";
-import { locateTaskFile, useTaskFileTarget, type TaskFileTarget } from "../lib/taskFileLocate.ts";
-import { codeFilePath, linkFilePath } from "./fileLinkTarget.ts";
+import { locateTaskFile, useTaskFileTarget, useTaskFileUnder, type TaskFileTarget } from "../lib/taskFileLocate.ts";
+import { codeFilePath, isRelativePathText, linkFilePath } from "./fileLinkTarget.ts";
+import { mentionedDirPaths, type Mentions } from "./mentionedDirs.ts";
 import { fileLinkAnchor } from "./markdownAnchors.ts";
 import { isDocumentRelative, isLocalOpenHref, openLocalPath } from "./markdownPolicy.ts";
 
@@ -89,11 +90,23 @@ export function CodeBlockScope({ children }: { children: ReactNode }) {
  * 用 `role="link"` 的 `<code>` 而不是 `<button>`：路径常常是要拖选复制的，按钮里的字拖不动。
  * 所以点下去先看是不是在选字——选了一段就不打开。
  */
-export function MarkdownCode({ className, children }: { className?: string; children: ReactNode }) {
+export function MarkdownCode({ className, mentions, children }: {
+  className?: string;
+  /** 它在正文里的前后文：工作区根上没有这条路径时，到那里提到的目录下找（见 mentionedDirs）。 */
+  mentions?: Mentions;
+  children: ReactNode;
+}) {
   const links = useContext(FileLinksContext);
   const inBlock = useContext(InCodeBlock);
   const path = links && !inBlock && typeof children === "string" ? codeFilePath(children, links.taskId) : null;
-  const target = useTaskFileTarget(path ? links!.taskId : null, path);
+  const atRoot = useTaskFileTarget(path ? links!.taskId : null, path);
+  const elsewhere = atRoot === null && !!mentions && isRelativePathText(children as string);
+  const dirs = useMemo(
+    () => (elsewhere ? mentionedDirPaths(mentions!, links!.taskId, links!.baseDir) : []),
+    [elsewhere, mentions, links],
+  );
+  const nested = useTaskFileUnder(elsewhere ? links!.taskId : null, path, dirs);
+  const target = atRoot ?? nested;
   if (!links || !target) return <code className={className}>{children}</code>;
   const open = () => links.open(target);
   return (

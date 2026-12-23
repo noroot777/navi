@@ -148,4 +148,35 @@ function setup({ visible = () => true } = {}) {
   assert.equal(await s.locator.locateNow("T", "nope.md"), null);
 }
 
+// ── 到提到过的目录下找：先问哪些真是目录，再问文件在不在它们下面 ─────────────────────────────
+{
+  const time = fakeTimers();
+  const disk = new Map([["docs", "dir"], ["old", "dir"], ["docs/design/a.html", "file"], ["old/design/a.html", "file"]]);
+  const calls = [];
+  const locator = createTaskFileLocator({
+    now: time.now,
+    timers: time.timers,
+    locate: async (_taskId, paths) => {
+      calls.push(...paths);
+      return Object.fromEntries(paths.map((path) => [path, disk.has(path) ? { path, kind: disk.get(path) } : null]));
+    },
+  });
+  const dirs = ["useState", "docs", "old"];
+  assert.equal(locator.peekUnder("T", "design/a.html", dirs), undefined, "还没问到");
+  const release = locator.watchUnder("T", "design/a.html", dirs);
+  const later = locator.watchUnder("T", "later.md", dirs);
+  await time.advance(200);
+  assert.deepEqual(locator.peekUnder("T", "design/a.html", dirs), { path: "docs/design/a.html", kind: "file" }, "两个目录下都有时认近的");
+  assert.equal(locator.peekUnder("T", "later.md", dirs), null, "哪个目录下都没有");
+  assert.ok(!calls.includes("useState/design/a.html"), "不是目录的不往下拼");
+  disk.set("old/later.md", "file");
+  await time.advance(MISS_TTL + SWEEP_MS + 200);
+  assert.deepEqual(locator.peekUnder("T", "later.md", dirs), { path: "old/later.md", kind: "file" }, "后来才写出来的也会自己变成可点的");
+  release();
+  later();
+  const asked = calls.length;
+  await time.advance(HIT_TTL * 2);
+  assert.equal(calls.length, asked, "卸下来之后不再问");
+}
+
 console.log("✓ task file locator: 挂着的路径过期后自己重查（先提到后写出来会变成可点）；失败不改答案且会重试；没人看/后台不问；不存在的退避");

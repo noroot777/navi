@@ -36,5 +36,14 @@ export function useTaskFileTarget(taskId: string | null, path: string | null): T
   return entry?.value;
 }
 
+/** 同上，问的是 `path` 在 `dirs`（近的在前）哪个目录下找得到。`taskId` 为空时不问。 */
+export function useTaskFileUnder(taskId: string | null, path: string | null, dirs: readonly string[]): TaskFileTarget | null | undefined {
+  const target = useSyncExternalStore(locator.subscribe, () => (taskId && path ? locator.peekUnder(taskId, path, dirs) : undefined));
+  // 正文还在往外流时每一帧都重新排一次 `dirs`，内容没变就不重挂。
+  const key = dirs.join("\n");
+  useEffect(() => (taskId && path ? locator.watchUnder(taskId, path, dirs) : undefined), [taskId, path, key]);
+  return target;
+}
+
 /** 点下去的那一刻还没问到时用：不等攒批，马上问。 */
 export const locateTaskFile = (taskId: string, path: string) => locator.locateNow(taskId, path);
