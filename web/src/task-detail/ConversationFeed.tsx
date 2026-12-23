@@ -311,7 +311,7 @@ export function ConversationFeed({
   onOpenMonitorPanel?: (monitorId: string | null) => void;
   /** 「在等前置」那一行点名字时打开那条任务。 */
   onOpenTask?: (taskId: string) => void;
-  /** 「和 main 有冲突」旁的「让它解」、前置合不到一起时的「再解一次」。不给就只说不给键（只读视图）。 */
+  /** 「和 main 有冲突」旁的「解决」、前置合不到一起时的「再解一次」。不给就只说不给键（只读视图）。 */
   conflictActions?: ConflictActions;
   /** 此刻能「继续本轮审查」的那一轮和那个动作（审查格主按钮同一份）。不给 = 尾注上不挂。 */
   reviewRetry?: ReviewRetryAction | null;

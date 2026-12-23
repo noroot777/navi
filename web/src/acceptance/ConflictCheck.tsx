@@ -33,6 +33,6 @@ export function ConflictCheck({ task, conflict, disabled, notify }: {
     <CheckRow check="conflict" tone="block" text={<>和 <code>{conflict.targetBranch}</code> 有冲突</>}
       state={conflictLastTry(conflict) ?? (conflict.conflictFiles.length ? `${conflict.conflictFiles.length} 个文件` : null)}
       detail={files}
-      tools={<CheckAction disabled={disabled} busy={busy} onClick={() => void resolve()}>让它解</CheckAction>} />
+      tools={<CheckAction disabled={disabled} busy={busy} onClick={() => void resolve()}>解决</CheckAction>} />
   );
 }

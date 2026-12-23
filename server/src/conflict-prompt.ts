@@ -1,4 +1,4 @@
-// 叫任务解冲突的那句话。三种来路（验收撞上、用户点了「让它解」、下游要开工而几条前置合不到一起）只有「为什么
+// 叫任务解冲突的那句话。三种来路（验收撞上、用户点了「解决」、下游要开工而几条前置合不到一起）只有「为什么
 // 叫你」和「合谁」不同，怎么解、什么不许动、拿不准怎么办是同一份。
 //
 // 句首那个【…需要你解冲突】和「冲突文件：」「请你来解决：」几行是会话里那张卡认的（web systemNoticeModel.ts）。
@@ -19,7 +19,7 @@ const ASK = `如果冲突需要产品决策（两边改动语义打架、你判�
   `半合并状态（冲突标记还在、索引是 UU）留在那里会绊倒后续的任何一步：下一轮 agent 在冲突态里开工、` +
   `验收清理时 \`git worktree remove\` 因工作区脏而失败。`;
 
-/** 和要合入的分支冲突。`preview` = 验收前预演撞上的；`asked` = 还没验收，用户看到冲突标记点了「让它解」。 */
+/** 和要合入的分支冲突。`preview` = 验收前预演撞上的；`asked` = 还没验收，用户看到冲突标记点了「解决」。 */
 export function targetConflictPrompt(p: {
   sourceBranch: string; targetBranch: string; conflictFiles: string[];
   preview?: boolean; asked?: boolean; remote?: RemoteConflictTip;

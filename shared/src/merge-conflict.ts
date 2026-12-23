@@ -23,7 +23,7 @@ export interface TaskMergeConflict {
   handoff: ConflictHandoffView | null;
 }
 
-/** 已经交给它、正在办：界面收起「让它解」，改说「正在解决」。 */
+/** 已经交给它、正在办：界面收起「解决」，改说「正在解决」。 */
 export function conflictInHand(conflict: TaskMergeConflict | null | undefined): boolean {
   return conflict?.handoff?.state === "queued" || conflict?.handoff?.state === "working";
 }

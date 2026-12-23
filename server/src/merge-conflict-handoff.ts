@@ -1,4 +1,4 @@
-// 用户在冲突标记旁点「让它解」：把和目标分支的冲突交给任务自己解。走的是验收撞冲突那**同一份交接**
+// 用户在冲突标记旁点「解决」：把和目标分支的冲突交给任务自己解。走的是验收撞冲突那**同一份交接**
 // （accept-conflict.ts），只是不用先点一次验收。只有这一按会叫醒它，后台算出冲突只做标记。
 import type { Hono } from "hono";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";

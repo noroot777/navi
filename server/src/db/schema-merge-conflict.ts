@@ -15,7 +15,7 @@ export type ConflictParty = { kind: "task" | "target"; id: string; name: string;
  * 一次交接一行，永久留着：「同一对只自动叫醒一次」「重启后不重复叫醒」都靠它。
  *
  * - `id` 同时是投递凭据：随那句话落进会话（用户回合的 eventKey），重启后拿它查送没送到。
- * - `kind`：target = 和要合入的分支冲突（验收撞上的、用户点了「让它解」的）；prerequisite = 下游要开工、
+ * - `kind`：target = 和要合入的分支冲突（验收撞上的、用户点了「解决」的）；prerequisite = 下游要开工、
  *   几条前置合不到一起。
  * - `sourceCommit` = 交接那一刻它自己的分支头；`others` = 另外几方和各自的提交；`files` = 冲突文件。
  * - `phase`：queued 排着 / delivering 正在投递 / delivered 收下了、在解 / review_due 解完了、欠一轮重新审查；
