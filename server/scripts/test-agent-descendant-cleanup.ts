@@ -1,9 +1,14 @@
 // 一次性 agent 正常退出后,它用 `&` / `start /b` 留下的后台后代也必须被收掉。
 // Windows 是本测试的关键平台:父进程死后 ParentProcessId 仍保留旧 pid,只要 RunHandle
 // 还没丢,cleanupAfterRun 就能从这个已死根继续遍历。POSIX 同一用例靠继承 fd 追踪。
+//
+// 另外钉住收尾**不占事件循环**:平台给了异步的圈定读数/下刀(Windows 每问一次要起 PowerShell),
+// 收尾和停止都只走异步那一版 —— 同步版在 Windows 上每个回合会让整个 server 停几秒,页面和壳的探活都没答复。
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { isPidAlive, killTree } from "../src/platform.js";
+import { killChild } from "../src/executors/kill.js";
+import { registerConfinement, type Confinement } from "../src/executors/kernel-confine.js";
 import { cleanupAfterRun, spawnAgent } from "../src/executors/spawn.js";
 
 process.env.NAVI_TEST_AGENT_BIN = process.execPath;
@@ -39,4 +44,31 @@ try {
   console.log("agent descendant cleanup ok");
 } finally {
   if (isPidAlive(grandchildPid)) killTree(grandchildPid, "SIGKILL");
+}
+
+{
+  const calls: string[] = [];
+  const sync = (): never => { throw new Error("走了同步那一版"); };
+  const confine: Confinement = {
+    id: "fixture", enroll: () => true, preExecEnv: () => null, dispose: () => {},
+    read: sync, killAll: sync,
+    readAsync: async () => { calls.push("read"); return { kind: "absent", why: "夹具" }; },
+    killAllAsync: async (sig) => { calls.push(sig); return 1; },
+  };
+  const quick = spawnAgent(process.cwd(), process.execPath, ["-e", ""], "");
+  registerConfinement(quick, confine);
+  quick.stdout?.resume();
+  await once(quick, "close");
+  await cleanupAfterRun(quick);
+  assert.deepEqual(calls, ["read", "SIGTERM", "SIGKILL", "read"], "下刀前读一次、两刀、收尾后再读一次");
+
+  calls.length = 0;
+  const live = spawnAgent(process.cwd(), process.execPath, ["-e", grandchildCode], "");
+  registerConfinement(live, confine);
+  live.stdout?.resume();
+  const closed = once(live, "close");
+  killChild(live);
+  await closed;
+  assert.equal(calls[0], "SIGTERM");
+  console.log("cleanup keeps the event loop free ok");
 }

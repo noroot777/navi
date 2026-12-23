@@ -28,7 +28,8 @@ import { gateAbortPath, gateConfinement, gateExitPath, gateGoPath, readGateLaunc
 import { isSameGateProcess, type GateExit } from "./accept-gate-process.js";
 import { gateTakeoverUnavailable } from "./accept-gate-confinement.js";
 import { gateTimeoutMs } from "./accept-gate-watch.js";
-import { inspectProcessSync, isPidAlive } from "./platform.js";
+import { isPidAlive } from "./platform.js";
+import { processStartedAt } from "./proc.js";
 
 /** 接管期间多久问一次「它退了没有」。只看一个文件在不在 + 一次进程身份，不在热路径。 */
 const EXIT_POLL_MS = 1_000;
@@ -158,19 +159,20 @@ export function watchGateExit(opts: { logPath: string; pid: number; startedAt: s
   const launch = readGateLaunch(opts.logPath);
   const confinement = launch ? gateConfinement(opts.logPath, launch) : null;
   if (confinement?.resume) void confinement.resume().catch(opts.onResumeFailed);
-  const handle = setInterval(() => {
-    if (done || busy) return;
+  const look = async (): Promise<void> => {
     let exit = readGateExit(opts.logPath, opts.pid);
     if (!exit) {
-      const current = isPidAlive(opts.pid) ? inspectProcessSync(opts.pid) : null;
-      if (isPidAlive(opts.pid) && (!current?.startedAt || current.startedAt === opts.startedAt)) return;
+      const startedAt = isPidAlive(opts.pid) ? await processStartedAt(opts.pid) : null;
+      if (done) return;
+      if (isPidAlive(opts.pid) && (!startedAt || startedAt === opts.startedAt)) return;
       exit = readGateExit(opts.logPath, opts.pid);
     }
+    if (await opts.onExit(exit).catch(() => false)) { done = true; clearInterval(handle); }
+  };
+  const handle = setInterval(() => {
+    if (done || busy) return;
     busy = true;
-    void opts.onExit(exit).catch(() => false).then((settled) => {
-      busy = false;
-      if (settled) { done = true; clearInterval(handle); }
-    });
+    void look().finally(() => { busy = false; });
   }, EXIT_POLL_MS);
   handle.unref?.();
   return { stop: () => { done = true; clearInterval(handle); } };

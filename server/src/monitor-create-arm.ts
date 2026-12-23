@@ -18,7 +18,7 @@ import { monitors, regressionEvidence, tasks } from "./db/schema.js";
 import { freeReviewEvidenceDir } from "./free-review-files.js";
 import { CALLER_EXPIRED, isReviewSourceActive, REVIEW_SOURCE_GONE } from "./monitor-session.js";
 import type { Row } from "./monitors.js";
-import { inspectProcess } from "./proc.js";
+import { processStartedAt } from "./proc.js";
 
 const detail = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -32,7 +32,7 @@ const detail = (e: unknown): string => (e instanceof Error ? e.message : String(
  */
 export async function completeIdentity(pid: number): Promise<string | null> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const startedAt = inspectProcess(pid)?.startedAt ?? null;
+    const startedAt = await processStartedAt(pid);
     if (startedAt) return startedAt;
     if (attempt < 2) await new Promise((r) => setTimeout(r, 60));
   }

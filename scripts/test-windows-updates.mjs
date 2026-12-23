@@ -3,6 +3,7 @@
 //   · 查和下都有期限：壳不回话、或者一直收不到字节（不看百分比 —— 没有总长度的下载照样在报心跳）就叫壳收掉那一趟；
 //   · 取消（用户点的、过了期限的）由壳裁决：它说收掉了才放开状态、页面回来；它说已经在装，就照实摆「正在安装」；
 //     请求号带着这一代控制器的标识；
+//   · 没下下来（连不上、断了、停滞）：说人话，给「再试一次」「用浏览器下载」「以后再说」；重试时进度从头计；
 //   · 记不下「跳过」只说一声；换运行时、改访问设置、下更新三件事互斥（controller.mjs 的 occupied）。
 // 壳那一侧（Rust，src/update.rs）的裁决靠交叉编译和真机演练核对，这里按它的协议扮演壳。
 import assert from "node:assert/strict";
@@ -13,7 +14,8 @@ import { claimScratch, reclaimScratch } from "../desktop/shared/scratch.mjs";
 import { loadConfig } from "../desktop/windows/launcher/config.mjs";
 import { createController } from "../desktop/windows/launcher/controller.mjs";
 import { readSettings } from "../desktop/windows/launcher/settings.mjs";
-import { createUpdates } from "../desktop/windows/launcher/updates.mjs";
+import { createUpdates, installerURL } from "../desktop/windows/launcher/updates.mjs";
+import { assetURL, readConfig } from "../desktop/windows/scripts/release-state.mjs";
 
 reclaimScratch(tmpdir(), "navi-windows-updates-");
 const temporary = realpathSync(claimScratch(tmpdir(), "navi-windows-updates-"));
@@ -108,7 +110,11 @@ try {
       ui: {
         log: () => {}, done: () => { ui.done += 1; },
         progress: (version, progress, cancel) => { ui.screens.push(progress); ui.cancel = cancel; },
-        ask: async (title, detail, buttons) => { ui.asked.push({ title, detail, buttons }); return ui.answer; },
+        ask: async (title, detail, buttons) => {
+          if (title === "更新没下下来") { ui.alerts.push({ title, detail }); return 2; }
+          ui.asked.push({ title, detail, buttons });
+          return ui.answer;
+        },
         alert: async (title, detail) => { ui.alerts.push({ title, detail }); },
       },
     });
@@ -143,7 +149,7 @@ try {
     await sleep(20);
     assert.equal(ui.done, 0, "壳没裁决之前页面不回来");
     updates.receive({ type: "updateCancelResult", id: streaming.id, outcome: "cancelled" });
-    assert.match((await alerted("更新没装上")).detail, /秒没有收到数据/, "停了才按失败收场");
+    assert.match((await alerted("更新没下下来")).detail, /秒没有收到数据/, "停了才按失败收场");
     assert.equal(ui.done, 1);
     assert.equal(updates.installing, null);
 
@@ -224,6 +230,53 @@ try {
     assert.match((await alerted("现在不能更新")).detail, /正在切换到新版服务/);
     assert.ok(!sent.some((message) => message.type === "updateInstall" && !message.taken), "别处占着窗口时不下更新");
     console.log("✓ 查更新、下更新有期限；停滞按收到的字节算；取消等壳裁决（收掉了才回来、在装就照实摆）；请求号分代；记不下跳过只说一声；别处占着时不下");
+  }
+
+  // ── 没下下来：壳自己重试时进度从头计；都不行就给三条路，不把英文报错甩给用户 ─────────────────
+  {
+    const cfg = loadConfig({ LOCALAPPDATA: join(temporary, "updates-network"), NAVI_WIN_VERSION: "0.0.1" }, process.platform);
+    const sent = [];
+    const ui = { asked: [], alerts: [], screens: [], logs: [], opened: [], answers: [] };
+    const updates = createUpdates({
+      cfg, enabled: true, timing: { first: 10_000 }, send: (message) => sent.push(message),
+      ui: {
+        log: (line) => ui.logs.push(line), done: () => {}, open: (url) => ui.opened.push(url), progress: (version, progress) => ui.screens.push(progress),
+        ask: async (title, detail, buttons) => { ui.asked.push({ title, detail, buttons }); return ui.answers.shift(); },
+        alert: async (title, detail) => { ui.alerts.push({ title, detail }); },
+      },
+    });
+    const next = (type) => waitFor(type, () => sent.find((message) => message.type === type && !message.taken)).then((message) => { message.taken = true; return message; });
+    const raw = "error sending request for url (https://github.com/x)：client error (Connect)";
+
+    updates.checkNow();
+    updates.receive({ type: "updateResult", id: (await next("updateCheck")).id, error: raw, network: true });
+    const unreachable = await waitFor("查不了", () => ui.alerts.at(-1));
+    assert.match(unreachable.detail, /连不上 GitHub/);
+    assert.doesNotMatch(unreachable.detail, /error sending/);
+
+    ui.answers = [0, 0, 1];
+    updates.checkNow();
+    updates.receive({ type: "updateResult", id: (await next("updateCheck")).id, version: "0.0.2" });
+    const first = await next("updateInstall");
+    updates.receive({ type: "updateProgress", id: first.id, received: 4096, percent: 40 });
+    updates.receive({ type: "updateProgress", id: first.id, received: 0, retry: 1 });
+    assert.deepEqual(ui.screens.at(-1), { phase: "downloading", percent: null, received: 0, retry: 1 }, "从头再下：百分比不留着上一次的");
+    updates.receive({ type: "updateResult", id: first.id, error: raw, network: true });
+    const second = await next("updateInstall");
+    assert.equal(second.version, "0.0.2", "「再试一次」接着装同一版，不用重新查");
+    const offer = ui.asked.at(-1);
+    assert.deepEqual(offer.buttons, ["再试一次", "用浏览器下载", "以后再说"], "关掉对话框按最后一个算");
+    assert.match(offer.detail, /连不上 GitHub[\s\S]*照常能用/);
+    assert.doesNotMatch(offer.detail, /error sending/);
+    assert.ok(ui.logs.some((line) => line.includes(raw)), "原话留在日志里");
+    updates.receive({ type: "updateResult", id: second.id, error: raw, network: true });
+    await waitFor("浏览器打开安装包", () => ui.opened.length === 1);
+    assert.equal(ui.opened[0], installerURL("0.0.2"));
+    const release = readConfig(new URL("../desktop/windows/release.json", import.meta.url).pathname);
+    assert.equal(installerURL("1.2.3"), assetURL(release, "1.2.3"), "和发版时传的是同一个地址");
+    assert.equal(ui.alerts.length, 1, "没下下来不再另弹「更新没装上」");
+    assert.equal(updates.installing, null);
+    console.log("✓ 没下下来：重试从头计进度；说人话、给再试一次 / 用浏览器下载 / 以后再说，原话进日志");
   }
 
   // ── 最终期限哪个阶段都消耗不掉：过了总时限叫壳收掉，壳说已经在装、之后一直没结局，余量用完照样收场 ────

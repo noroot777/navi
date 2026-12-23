@@ -39,7 +39,7 @@ import {
 } from "./cleanup-result.js";
 import { provenGone } from "./cleanup-result.js";
 // 内核圈定那台设备(cgroup v2 / Job Object)。它只报读数,判定仍在 cleanup-result.ts。
-import { confinementOf, type ConfineRead, type Confinement } from "./kernel-confine.js";
+import { confinementOf, killConfined, readConfined, type ConfineRead, type Confinement } from "./kernel-confine.js";
 // 交接那一段路住在 cleanup-handoff.ts:它对持久层只借类型 + 按需加载(那一层会拉起整个 db
 // 层),所以从这里过去也不长出静态依赖。
 import { handOffCleanupDebt } from "./cleanup-handoff.js";
@@ -147,17 +147,17 @@ async function finalResidue(child: ChildProcess): Promise<CleanupResult> {
  *
  * 读不出来 / 没有圈 ⇒ 什么都不加,读数原样往上传(由 `confinedResidue` 分档)。
  */
-function confineOwn(
+async function confineOwn(
   owed: OpenLedger, confine: Confinement | null, why: string,
-): ConfineRead | null {
+): Promise<ConfineRead | null> {
   if (!confine) return null;
-  const read = confine.read();
+  const read = await readConfined(confine);
   if (read.kind === "members") owed.own(read.members, why);
   return read;
 }
 
 /** 收尾之后那一次读数(判空就用这一份)。 */
-const confineSettle = (owed: OpenLedger, confine: Confinement | null): ConfineRead | null =>
+const confineSettle = (owed: OpenLedger, confine: Confinement | null): Promise<ConfineRead | null> =>
   confineOwn(owed, confine, "收尾之后内核圈定下仍在册的成员");
 
 /**
@@ -468,7 +468,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   owed.add(unitOpen(first.unit, "记号认下的本次运行成员"));
   // 圈里的成员**在下刀之前就入账**:认下那一刻起就是一份责任(同记号那一台的理由)。
   // 这里不因为「它马上要被杀掉」就省掉这一步 —— 杀没杀成由后面的读数说,不由这里猜。
-  const confinedBefore = confineOwn(owed, confine, "下刀之前内核圈定认下的成员");
+  const confinedBefore = await confineOwn(owed, confine, "下刀之前内核圈定认下的成员");
   /**
    * 三条出路共用的收尾读数。**记号与两个运行专属文件都在这里重新问一次** ——
    * 上一版把 `first.unit` / `second.unit`(下刀**之前**那次取证)当成最终结论往上传,于是
@@ -511,7 +511,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
       residue: await finalResidue(child),
       // **收尾之后才读这个集合**(同 `finalResidue` 的理由):下刀之前那次读数说明不了
       // 下刀之后的事。读到的成员一并入账,它们是内核证明过归属的号。
-      confine: confineSettle(owed, confine),
+      confine: await confineSettle(owed, confine),
     };
   };
   const targets = new Set(first.hit);
@@ -524,7 +524,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   }
   // **整圈也挨这一刀**。归属已经由内核证明,所以这一刀不需要先过一遍身份判据 —— 那几台
   // 设备的判据是为「只有一个号、证不出归属」那种情形准备的。圈是空的就是空操作。
-  confine?.killAll("SIGTERM");
+  if (confine) await killConfined(confine, "SIGTERM");
   // **圈里的成员一并进等待名单,整圈的补刀也不许挂在 `targets` 上**(第 1 轮审查 F1)。
   // `targets` 只装旧那几台设备点到的号,而圈里认下的**恰恰是它们看不见的那一类**(三条
   // 线索全断,正是这台设备存在的理由)。上一版两件事都挂在 `targets` 上:它们一个都没点
@@ -541,11 +541,11 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 整圈的 SIGKILL **无条件补一刀**,不为「省这一刀」再读一次圈:它本身是一次写入
   // (`cgroup.kill` / `TerminateJobObject`),圈空了就是空操作,而在 Windows 上读一次圈比
   // 下这一刀贵得多(见 confine-job.ts 顶部的实测)。重复下刀那边自己记了幂等。
-  const finishRing = (): void => { confine?.killAll("SIGKILL"); };
-  if (!waitOn.length) { finishRing(); return settle(first.answered, []); }
+  const finishRing = async (): Promise<void> => { if (confine) await killConfined(confine, "SIGKILL"); };
+  if (!waitOn.length) { await finishRing(); return settle(first.answered, []); }
 
   const stubborn = (await waitForGone(waitOn, 2000)).map((one) => one.pid);
-  if (!stubborn.length) { finishRing(); return settle(first.answered, []); }
+  if (!stubborn.length) { await finishRing(); return settle(first.answered, []); }
   // **圈成员的最终存亡由圈自己回答**(`settle` 里收尾之后那次读数 → `confinedResidue`),
   // 不把它们的裸号再丢回进程表问一遍:集合成员关系是内核维护的,一个复用了同一个号的无关
   // 进程**不可能**出现在那份读数里,而按号问就会(第 2 轮审查 F1)。读数答不出来时它们
@@ -562,7 +562,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // ⇒ 号换了主人,一刀不发。
   // 整圈的 SIGKILL 走 `cgroup.kill`:一次写入原子地带走整棵子树,连「读到号 → 发信号」
   // 之间那条号被复用的缝都没有(Windows 那边是 `TerminateJobObject`,同样是整圈一次)。
-  finishRing();
+  await finishRing();
   const second = await killEscapees(child, "SIGKILL");
   faults.push(...second.faults.filter((f) => !faults.includes(f)));
   owed.add(second.open);                          // 第二次扫描点的名同样只增不减
@@ -611,12 +611,16 @@ export function killChild(child: ChildProcess): void {
   signal("SIGTERM");
   void killEscapees(child, "SIGTERM").catch(() => {});
   // 整圈一起:stop 的语义就是全家结束,而内核圈定是唯一一台「全家」答得准的设备。
-  confinementOf(child)?.killAll("SIGTERM");
+  const ring = (sig: NodeJS.Signals) => {
+    const confine = confinementOf(child);
+    if (confine) void killConfined(confine, sig).catch(() => {});
+  };
+  ring("SIGTERM");
   const t = setTimeout(() => {
     signal("SIGKILL");
     // 无论 CLI 死没死透,逃逸者一律补 SIGKILL —— stop 的语义就是全家结束。
     void killEscapees(child, "SIGKILL").catch(() => {});
-    confinementOf(child)?.killAll("SIGKILL");
+    ring("SIGKILL");
   }, 2000);
   // Don't keep the event loop alive just for the fallback timer.
   (t as { unref?: () => void }).unref?.();

@@ -166,9 +166,10 @@ export class ClaudeMonitorTrace {
    * 一律传**：它由 child 自己给出（`runOriginOfChild`），不经过任何会被下一轮覆盖的列。不传
    * 就退到「构造那一刻查一次会话并冻住」那条路（见 `freezeOrigin`）。
    */
-  constructor(cliSessionId?: string, origin?: MonitorRunOrigin) {
+  constructor(cliSessionId?: string, origin?: MonitorRunOrigin | Promise<MonitorRunOrigin>) {
     // 流自带的最硬：这条 stdout 就是那个进程写的。两样都空 = 其实没给（合成的失败 child）。
-    if (hasRunOrigin(origin)) this.origin = { ...origin! };
+    if (origin instanceof Promise) this.awaitOrigin(origin);
+    else if (hasRunOrigin(origin)) this.origin = { ...origin! };
     if (cliSessionId) {
       this.cliSessionId = cliSessionId;
       this.startReclaim();
@@ -243,6 +244,15 @@ export class ClaudeMonitorTrace {
         this.origin ??= runOriginOfSession(home);
         this.taskId ??= home.taskId;
       }
+      done();
+    }, done);
+  }
+
+  /** 流自带的那份还在问：`runOrigin` 先等它；问不出来（或者其实没给）再走 `freezeOrigin` 那条退路。 */
+  private awaitOrigin(origin: Promise<MonitorRunOrigin>): void {
+    const done = () => { this.originFreeze = null; };
+    this.originFreeze = origin.then((found) => {
+      if (hasRunOrigin(found)) this.origin = { ...found };
       done();
     }, done);
   }

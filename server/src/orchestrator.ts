@@ -30,7 +30,7 @@ import { resolveExecutorWithProfile } from "./executors/index.js";
 import { dispatchRejection, executorOwnerScope, noteExecutorDowngrade } from "./auth/dispatch-gate.js";
 import type { RunHandle } from "./executors/types.js";
 import { detachedPathsFor } from "./executors/detached.js";
-import { inspectProcess } from "./proc.js";
+import { processStartedAt } from "./proc.js";
 import { RUNS_DIR } from "./paths.js";
 import { DeliveryCrossingUnwritable, recordDeliveryCrossing } from "./delivery-crossing.js";
 import { createTurnInputSettlement } from "./turn-input-settlement.js";
@@ -472,6 +472,7 @@ export async function continueTask(
     // inheriting the task's worktree/branch from its first session.
     let cliSessionId = cliResume ? prev!.cliSessionId! : handle.sessionId;
     const runningHandle = handle;
+    const agentStartedAt = runningHandle.detached ? await processStartedAt(runningHandle.detached.pid) : null;
     const persistRunner = async (store: Pick<typeof db, "insert" | "update">) => {
       if (resuming) {
         // New turn on the same session row: mark it live (clear the prior turn's
@@ -510,7 +511,7 @@ export async function continueTask(
             // 这一轮的解绑线索。**必须整组刷新**:沿用上一轮的 pid/offset 会让重启
             // 去接一个早就没了的进程,或者从上一轮的字节位置读这一轮的新文件。
             agentPid: runningHandle.detached?.pid ?? null,
-            agentStartedAt: runningHandle.detached ? inspectProcess(runningHandle.detached.pid)?.startedAt ?? null : null,
+            agentStartedAt,
             agentOutPath: runningHandle.detached ? detach.out : null,
             agentErrPath: runningHandle.detached ? detach.err : null,
             agentRcPath: runningHandle.detached ? detach.rc : null,
@@ -545,7 +546,7 @@ export async function continueTask(
           activeMs: 0,
           exitStatus: null,
           agentPid: runningHandle.detached?.pid ?? null,
-          agentStartedAt: runningHandle.detached ? inspectProcess(runningHandle.detached.pid)?.startedAt ?? null : null,
+          agentStartedAt,
           agentOutPath: runningHandle.detached ? detach.out : null,
           agentErrPath: runningHandle.detached ? detach.err : null,
           agentRcPath: runningHandle.detached ? detach.rc : null,

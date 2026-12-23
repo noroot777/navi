@@ -26,7 +26,7 @@
 import { eq } from "drizzle-orm";
 import { db, dbClient } from "./db/index.js";
 import { sessions } from "./db/schema.js";
-import { inspectProcess } from "./proc.js";
+import { processStartedAt } from "./proc.js";
 
 /** 一条流的来源身份。**一经绑定不再改**（见文件头）。 */
 export type MonitorRunOrigin = {
@@ -53,15 +53,16 @@ export const hasRunOrigin = (origin: MonitorRunOrigin | null | undefined): boole
  * 是同一件事。
  *
  * 启动时刻**在这里就读**（进程刚起来、必然还在），不留到落库那一刻：那时它可能已经退出，
- * `inspectProcess` 返回 null，代次凭据就只剩一个会被复用的 pid。
+ * 查到的是 null，代次凭据就只剩一个会被复用的 pid。问是异步的（Windows 上要一两秒），所以交出去的是
+ * 一份**已经在问**的凭据，`ClaudeMonitorTrace` 落库前等它。
  */
-export function runOriginOfChild(
+export async function runOriginOfChild(
   child: { pid?: number | null; naviPaths?: { out?: string } } | null | undefined,
-): MonitorRunOrigin {
+): Promise<MonitorRunOrigin> {
   const pid = child?.pid ?? null;
   return {
     pid,
-    pidStartedAt: pid ? inspectProcess(pid)?.startedAt ?? null : null,
+    pidStartedAt: pid ? await processStartedAt(pid) : null,
     runPath: child?.naviPaths?.out ?? "",
   };
 }

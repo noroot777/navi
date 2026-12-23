@@ -1,6 +1,7 @@
 // Windows 桌面壳里控制器和壳之间那一来一回（desktop/windows/launcher/controller.mjs，在 mac 上也跑）：
 // 假壳收消息、按剧本回 started / report / action / link / menu / dialogResult；起服务和探活换成可编排的假的。
-// 覆盖首启 → 全新开始 → 认人 → 带实例号载页 → 页面表态；navi:// 在窗口里换路由或交给浏览器；页面在时端口换了人就撤页；
+// 覆盖首启 → 全新开始 → 认人 → 带实例号载页 → 页面表态；navi:// 在窗口里换路由或交给浏览器；页面在时端口换了人、没人听了就撤页，
+// 只是没答上（服务一时卡住）连着多少次都不动页面；
 // 服务重起过换实例号重载；等不到页面表态时给持久说明；第一次发布时说要等几分钟；端口被占着；「允许其他设备访问」先问再重启、
 // 点头之后名单变了要重问、凭冻结之下的快照停（冻不了、续不上都不停）；页面内换了地址，浏览器入口和重载都跟着它；窗口端口认不出时说清楚、不空转。
 import assert from "node:assert/strict";
@@ -169,6 +170,33 @@ try {
     assert.equal(h.controller.state.resumeURL, `${h.cfg.windowURL}/?project=p1#x`, "认回来之后回到原来的路由");
     h.controller.stop();
     console.log("✓ 页面在时端口换了人：先撤页再认人，被占着时说清楚、记着路由");
+  }
+
+  // ── 服务一时卡住：探活连着没答上，页面不动、不去起服务；答出来换了实例才重载，没人听了才撤 ──────
+  {
+    const h = harness("stalled");
+    h.controller.start();
+    await h.present();
+    const before = { ensured: h.ensured, screens: h.of("screen").length, loads: h.of("load").length };
+    const untouched = (what) => assert.deepEqual({ ensured: h.ensured, screens: h.of("screen").length, loads: h.of("load").length }, before, what);
+    h.window = { kind: "unreachable", reason: "超时没有答复" };
+    await h.waitFor("连着 6 次没答上", () => h.controller.state.unreachable >= 6);
+    untouched("没答上不盖「正在启动」、不重载、不去起服务");
+    h.window = { kind: "navi", instance: h.instance("one") };
+    await h.waitFor("又答上了", () => h.controller.state.unreachable === 0);
+    untouched("还是同一份：当什么都没发生");
+
+    h.window = { kind: "unreachable", reason: "超时没有答复" };
+    await h.waitFor("又没答上", () => h.controller.state.unreachable >= 4);
+    h.window = { kind: "navi", instance: h.instance("two") };
+    await h.waitFor("换实例号重载", () => h.last("load").cookie?.value === "two");
+    assert.equal(h.of("screen").length, before.screens, "卡住期间服务重起过：原地重载，不盖那一屏");
+
+    h.window = { kind: "down" };
+    await h.waitFor("没人听了：撤页、去起服务", () => h.ensured > before.ensured);
+    assert.ok(h.of("screen").some((m) => m.screen.kind === "blank"));
+    h.controller.stop();
+    console.log("✓ 服务一时卡住不动页面；答出来换了实例才重载，端口没人听了才撤页去起服务");
   }
 
   // ── 页面载进来却迟迟不表态：持久说明，「仍然显示页面」再载一次 ───────────────────

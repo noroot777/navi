@@ -151,6 +151,12 @@ export type Confinement = {
   dispose(): void;
 };
 
+/** 读一次成员、整圈下一刀,**不占事件循环**:平台给了异步版就用它,没给的本来就不起进程。 */
+export const readConfined = async (confine: Confinement): Promise<ConfineRead> =>
+  confine.readAsync ? confine.readAsync() : confine.read();
+export const killConfined = async (confine: Confinement, sig: NodeJS.Signals): Promise<number> =>
+  confine.killAllAsync ? confine.killAllAsync(sig) : confine.killAll(sig);
+
 /**
  * 这台设备在**这台机器**上弃权的理由(给披露面用)。`null` = 没弃权。
  *

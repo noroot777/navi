@@ -62,6 +62,7 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
     busy: () => occupied(),
     ui: {
       log, ask: (...args) => ask(...args), alert: (...args) => alert(...args), done: () => loadHome(),
+      open: (url) => send({ type: "openExternal", url }),
       progress: (version, progress, cancel) => showInstalling(...downloadScreen(version, progress), cancel ? [{ id: "cancelUpdate", title: "取消", run: cancel }] : []),
     },
   });
@@ -79,9 +80,10 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
   }
 
   /** 下载更新那一屏：下载中（有总长度报百分比，没有就报收到多少）/ 正在取消 / 已经在装。 */
-  function downloadScreen(version, { phase, percent, received }) {
+  function downloadScreen(version, { phase, percent, received, retry }) {
     if (phase === "installing") return [`正在安装 Navi ${version}`, "已经下完、验过签，正在交给安装程序，这一步取消不了。装完 Navi 会自己重新打开。"];
     if (phase === "cancelling") return [`正在取消下载 Navi ${version}`, "等下载停下来就回到工作区。"];
+    if (retry && !received) return [`正在下载 Navi ${version}`, `连接断了，正在重试（第 ${retry} 次）。`];
     const done = Number.isFinite(percent) ? `${percent}%，` : received ? `已收到 ${(received / 1024 / 1024).toFixed(1)} MB，` : "";
     return [`正在下载 Navi ${version}`, `${done}下完自动安装，Navi 会自己重新打开。在跑的服务和任务都不停。`];
   }
@@ -272,13 +274,19 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
     if (state.guard !== timer) return;
     state.guardProbing = false;
     if (result.kind === "unreachable") {
-      // 服务忙时连续几秒答不出探活，一个超时不能证明端口换了人。
+      // 没答上（超时、半路断了）说明端口上有人、只是这会儿答不上来 —— 连着多少次都证明不了换了人。页面留着：
+      // 慢的请求、断了的 SSE 由页面自己等、自己重连（web/src/lib/events.ts）。换没换人等它下一次答出来再认（同 mac）。
       state.unreachable += 1;
-      if (state.unreachable < 3) return;
+      if (state.unreachable === 1) log(`探活没答上（${result.reason}），页面留着`);
+      return;
     }
-    const instance = ours(result, cfg);
-    if (!instance) return instanceLost();
+    if (state.unreachable) log(`探活又有结果了，之前连着 ${state.unreachable} 次没答上`);
     state.unreachable = 0;
+    const instance = ours(result, cfg);
+    if (!instance) {
+      log(`撤页面：${result.kind === "navi" ? mismatch(result.instance, cfg) : result.kind === "down" ? "窗口端口没有程序在听了" : result.what}`);
+      return instanceLost();
+    }
     // 还是自己那份，但服务重起过（实例号换了）：页面手上的旧实例号会被拒，换上新的重载一遍。
     if (instance.id !== state.bound) {
       observe(instance);

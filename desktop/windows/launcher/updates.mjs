@@ -12,6 +12,8 @@
 // 整趟只有一个最终期限（t.install，再加 t.settle 的余量），哪个阶段都消耗不掉它：到点还在下就叫壳收掉，再到余量用完
 // 不管停在哪个阶段都收场。收场分两种说法：壳认过的结局（没装上 / 取消了）和结果不明（壳没答、或者停在「正在安装」
 // —— 安装程序可能还在跑；壳在它结束前不会开始第二次安装）。
+// 连不上 GitHub 是最常见的失败：壳自己先重试几次（update.rs），还不行就问「再试一次」「用浏览器下载」「以后再说」。浏览器
+// 那条路不经验签，所以地址按版本号自己拼到官方 Release，不用更新清单里写的那个。
 // 别处占着窗口那一屏（换运行时、按新设置重启服务，controller.mjs 的 occupied）时不下。
 import { randomBytes } from "node:crypto";
 import { readSettings, writeSettings } from "./settings.mjs";
@@ -23,6 +25,12 @@ export const INSTALL_LIMIT_MS = 16 * 60_000;
 export const STALL_LIMIT_MS = 90_000;
 export const CANCEL_REPLY_MS = 15_000;
 export const SETTLE_GRACE_MS = 30_000;
+
+/** 官方 Release 里这一版安装包的地址（仓库、tag、文件名同 release.json 与 release-state.mjs，回归里对着核）。 */
+export const installerURL = (version) => {
+  const v = encodeURIComponent(version);
+  return `https://github.com/noroot777/navi/releases/download/v${v}/Navi-${v}-x64-setup.exe`;
+};
 
 export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UPDATES === "1", busy = () => null, timing = {} }) {
   const t = { first: FIRST_CHECK_MS, interval: INTERVAL_MS, check: CHECK_LIMIT_MS, install: INSTALL_LIMIT_MS, stall: STALL_LIMIT_MS, cancelReply: CANCEL_REPLY_MS, settle: SETTLE_GRACE_MS, ...timing };
@@ -69,7 +77,8 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
       const found = await request({ type: "updateCheck" }, t.check).done;
       if (found.error) {
         ui.log(`检查更新失败：${found.error}`);
-        if (manual) await ui.alert("检查更新没成功", `${found.error}\n\n过一会儿再试；网络通了也会每 6 小时自动查一次。`);
+        const why = found.network ? "连不上 GitHub，检查一下网络或系统代理。" : found.error;
+        if (manual) await ui.alert("检查更新没成功", `${why}\n\n过一会儿再试；网络通了也会每 6 小时自动查一次。`);
         return;
       }
       if (!found.version) {
@@ -102,7 +111,7 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
     const other = busy();
     if (other) return void await ui.alert("现在不能更新", `${other}，等它完了再从托盘菜单「检查更新…」更新。`);
     state.installing = version;
-    const download = { ...request({ type: "updateInstall", version }), version, received: 0, percent: null, phase: "downloading", stall: null, reply: null, aborting: null };
+    const download = { ...request({ type: "updateInstall", version }), version, received: 0, percent: null, retry: 0, phase: "downloading", stall: null, reply: null, aborting: null };
     state.download = download;
     // 最终期限：到点还在下就叫壳收掉（它裁决），余量用完不管停在哪儿都收场。两个计时器只在收场时清。
     const limit = setTimeout(() => abandon("下载超过了时限"), t.install);
@@ -126,7 +135,15 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
       return void await ui.alert("更新结果不明", `${result.error}\n\n安装程序可能还在运行，装完 Navi 会自己重新打开；它结束之前不会开始第二次安装。一直没有动静的话，可以从托盘菜单「检查更新…」再试。`);
     }
     ui.log(`更新到 ${version} 没装上：${result.error}`);
+    if (result.network) return offerOtherWays(version, result.stalled ? result.error : "连不上 GitHub，安装包没下下来");
     await ui.alert("更新没装上", `${result.error || "原因不明"}\n\n现在的版本照常能用，可以稍后从托盘菜单「检查更新…」再试。`);
+  }
+
+  /** 下不下来（连不上、断了、一直没有数据）：给两条接着走的路。 */
+  async function offerOtherWays(version, why) {
+    const choice = await ui.ask("更新没下下来", `${why}。现在的版本照常能用。`, ["再试一次", "用浏览器下载", "以后再说"]);
+    if (choice === 0) return install(version);
+    if (choice === 1) ui.open(installerURL(version));
   }
 
   /** 照现在的阶段画那一屏；还在下的时候顺带重新计「没进展」的时。 */
@@ -140,6 +157,7 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
       phase: download.aborting ? "cancelling" : download.phase,
       percent: download.percent,
       received: download.received,
+      retry: download.retry,
     }, download.phase === "downloading" && !download.aborting ? cancel : null);
   }
 
@@ -167,7 +185,7 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
 
   function decided(download, outcome) {
     const { why, user } = download.aborting ?? {};
-    if (outcome === "cancelled") return download.settle({ error: why, cancelled: user });
+    if (outcome === "cancelled") return download.settle({ error: why, cancelled: user, network: !user, stalled: true });
     if (outcome === "installing") return installing(download);
     clearTimeout(download.reply);
     download.aborting = null;
@@ -180,6 +198,7 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
     const current = download && message.id === download.id;
     if (message.type === "updateProgress") {
       if (!current) return;
+      if (Number.isFinite(message.retry)) Object.assign(download, { retry: message.retry, percent: null });
       if (Number.isFinite(message.received)) download.received = message.received;
       if (Number.isFinite(message.percent)) download.percent = message.percent;
       return message.installing ? installing(download) : beat();

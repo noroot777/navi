@@ -143,13 +143,13 @@ async function main(): Promise<void> {
     await f.nextGeneration();
     // 生产路径就是这么取的：从 child 上读 pid 和那组落盘路径（见 runOriginOfChild）。
     const child = { pid: f.gen1.pid, naviPaths: { out: f.oldRun } };
-    const origin = runOriginOfChild(child);
+    const origin = await runOriginOfChild(child);
     check(origin.pid === f.gen1.pid && origin.runPath === f.oldRun
       && origin.pidStartedAt === f.gen1.startedAt, "②child 上就能取到完整来源身份",
       JSON.stringify(origin));
-    check(runOriginOfChild({ pid: f.gen2.pid }).runPath === "",
+    check((await runOriginOfChild({ pid: f.gen2.pid })).runPath === "",
       "②没有落盘文件的流（Windows / 常驻）只有 pid，不编一个 run 文件");
-    const trace = new ClaudeMonitorTrace(f.cli, origin);
+    const trace = new ClaudeMonitorTrace(f.cli, runOriginOfChild(child));
     trace.toolUse("Monitor", f.call.message.content[0]!.input, f.toolUseId);
     trace.event(f.started);
     await trace.finishAll();

@@ -24,7 +24,7 @@ import { resolveExecutorWithProfile } from "./executors/index.js";
 import { dispatchRejection, executorOwnerScope, noteExecutorDowngrade } from "./auth/dispatch-gate.js";
 import type { RunHandle } from "./executors/types.js";
 import { detachedPathsFor } from "./executors/detached.js";
-import { inspectProcess } from "./proc.js";
+import { processStartedAt } from "./proc.js";
 import { RUNS_DIR } from "./paths.js";
 import { writeTurn, runTracePaths } from "./transcript.js";
 import { startTeam } from "./team/session.js";
@@ -331,7 +331,7 @@ async function runHeldTask(
       // 重启后靠这几个字段找回并接管它。pid 为空 = 这一轮没走 detached
       //（预检失败），那就是老语义：重启即中断。
       agentPid: handle.detached?.pid ?? null,
-      agentStartedAt: handle.detached ? inspectProcess(handle.detached.pid)?.startedAt ?? null : null,
+      agentStartedAt: handle.detached ? await processStartedAt(handle.detached.pid) : null,
       agentOutPath: handle.detached ? detach.out : null,
       agentErrPath: handle.detached ? detach.err : null,
       agentRcPath: handle.detached ? detach.rc : null,

@@ -13,7 +13,7 @@
 // 折成布尔的那一份(`isSameProcess`)只是它的投影,给只需要是/否的两个老使用方用 ——
 // 谁都不许在投影之外再补一次查询,理由见 `processIdentity` 的注释。
 import { liveMonitorUnitsSync } from "./monitor-unit-scan.js";
-import { inspectProcessSync, isPidRunning, processElapsedSecondsSync } from "./platform.js";
+import { inspectProcessSync, inspectProcessesAsync, isPidRunning, IS_WINDOWS, processElapsedSecondsSync } from "./platform.js";
 import type { ProcessMember } from "./process-generation.js";
 
 export type ProcessInfo = {
@@ -48,6 +48,15 @@ export function inspectProcess(pid: number): ProcessInfo | null {
     startedAtMs: raw.startedAt ? parseStartedAt(raw.startedAt) : null,
     command: raw.command,
   };
+}
+
+/**
+ * 只问启动时刻,**不占事件循环**。Windows 上这一问要起 PowerShell(实测 1~1.7 秒),同步问会让整个
+ * server 停在那里:每个回合开头都问一次,页面的请求、SSE、壳的探活跟着一起没有答复。
+ */
+export async function processStartedAt(pid: number): Promise<string | null> {
+  if (!IS_WINDOWS) return inspectProcess(pid)?.startedAt ?? null;
+  return (await inspectProcessesAsync([pid])).get(pid)?.startedAt ?? null;
 }
 
 /**
