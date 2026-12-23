@@ -107,6 +107,7 @@ final class WindowChrome: NSObject, WKScriptMessageHandler {
     controller.removeAllUserScripts()
     controller.addUserScript(WKUserScript(
       source: Self.pageScript + apply, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    controller.addUserScript(HistorySwipe.frameScript)
     webView.evaluateJavaScript(apply)
   }
 

@@ -11,6 +11,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
   private(set) var welcoming = false
   var downloads: [ObjectIdentifier: DownloadTransaction] = [:]
   private var chrome: WindowChrome?
+  private let historySwipe: HistorySwipe
   var computerPreview: ComputerPreviewBridge?
   private var notifications: SystemNotificationBridge?
   private var appBridge: AppBridge?
@@ -48,8 +49,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     config.applicationNameForUserAgent = "Version/26.0 Safari/605.1.15 NaviMac/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")"
     config.preferences.isElementFullscreenEnabled = true
 
-    webView = NaviWebView(frame: .zero, configuration: config)
-    webView.allowsBackForwardNavigationGestures = true
+    let page = NaviWebView(frame: .zero, configuration: config)
+    webView = page
+    let swipe = HistorySwipe(webView: page)
+    historySwipe = swipe
+    page.interceptSwipe = { [weak swipe] event in swipe?.handle(event) ?? false }
     webView.allowsMagnification = true
     // 出问题时 Safari「开发」菜单里能直接挂上检查器。
     webView.isInspectable = true
@@ -111,6 +115,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
       ])
     }
+    container.addSubview(historySwipe.indicator, positioned: .above, relativeTo: webView)
     offlineView.isHidden = true
     return container
   }

@@ -201,6 +201,7 @@ func runWindowChromeProbe() -> Never {
   probeFirstClickInBackgroundWindow(app, spin: spin)
   runMouseGestureProbe(app, spin: spin)
   runMouseButtonsProbe(app, spin: spin)
+  runHistorySwipeProbe(spin: spin)
 
   print("PASS: window chrome")
   exit(0)
