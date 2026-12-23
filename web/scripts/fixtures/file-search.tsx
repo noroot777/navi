@@ -1,4 +1,4 @@
-import { StrictMode, type CSSProperties } from "react";
+import { StrictMode, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { FileTreeInspector } from "../../src/files/FileTreeInspector.tsx";
 import { FileViewer } from "../../src/files/FileViewer.tsx";
@@ -11,9 +11,11 @@ const TASK_ID = "task-1";
 // 二选一地渲染，关掉查看才回来——搜索的现场活不活得过这一趟只有这样才测得出。
 function Fixture() {
   const view = useFileView(TASK_ID);
+  const [toast, setToast] = useState("");
   return (
     <aside className="inspector-host" style={{ "--inspector-width": "340px", height: 560, flexDirection: "column", marginLeft: 0 } as CSSProperties}>
       <output data-testid="opened">{view.diff ? `diff:${view.diff.path}` : view.filePath ?? ""}</output>
+      <output data-testid="toast">{toast}</output>
       {view.filePath ? (
         <FileViewer
           taskId={TASK_ID}
@@ -33,7 +35,7 @@ function Fixture() {
           onOpenFile={view.openFile}
           onOpenLine={view.openFileAtLine}
           onOpenDiff={view.openDiff}
-          notify={() => undefined}
+          notify={setToast}
         />
       )}
     </aside>

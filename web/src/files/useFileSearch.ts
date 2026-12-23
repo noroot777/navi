@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type FileContentHit, type FileSearchHit } from "../lib/api.ts";
+import { subscribeFileTree } from "./fileModel.ts";
 
 const NAME_DEBOUNCE_MS = 120;
 /** 搜内容要把整个工作区扫一遍，多等一会儿，别每个字都扫。 */
@@ -58,7 +59,9 @@ export function useFileSearch(taskId: string) {
   const [showIgnored, setShowIgnored] = useState(memory.showIgnored);
   const [result, setResult] = useState(memory.result);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);
+  // 要求过几次「重新读」、结果跟上了几次。没跟上时屏幕上的是旧的，这一趟也不许吃服务端缓存。
   const [round, setRound] = useState(0);
+  const [doneRound, setDoneRound] = useState(0);
 
   const { mode, needle } = parseFileQuery(raw);
   const active = needle !== "";
@@ -77,12 +80,13 @@ export function useFileSearch(taskId: string) {
     const timer = setTimeout(async () => {
       try {
         const next: FileSearchResult = mode === "name"
-          ? await api.searchTaskTree(taskId, needle, showIgnored, signal)
+          ? await api.searchTaskTree(taskId, needle, { ignored: showIgnored, refresh: round !== doneRound }, signal)
             .then((found) => ({ key, needle, mode, hits: found.hits, more: found.more === true || found.truncated }))
           : await api.searchTaskFileContents(taskId, needle, showIgnored, signal)
             .then((found) => ({ key, needle, mode, files: found.files, more: found.truncated }));
         if (signal.aborted) return;
         setResult(next);
+        setDoneRound(round);
         setFailure(null);
       } catch (reason) {
         // 中止不是失败：又敲了一个字，这一趟本来就作废。
@@ -93,7 +97,11 @@ export function useFileSearch(taskId: string) {
       clearTimeout(timer);
       controller.abort();
     };
+    // doneRound 不进依赖：它是这一趟的结果，进来就会自己把自己再叫一遍。
   }, [active, key, mode, needle, round, showIgnored, taskId]);
+
+  const rerun = useCallback(() => setRound((current) => current + 1), []);
+  useEffect(() => subscribeFileTree(taskId, rerun), [rerun, taskId]);
 
   const error = active && failure?.key === key ? failure.message : null;
   return {
@@ -106,10 +114,10 @@ export function useFileSearch(taskId: string) {
     showIgnored,
     setShowIgnored,
     result: active && !error && result?.mode === mode ? result : null,
-    settled: result?.key === key,
+    settled: result?.key === key && round === doneRound,
     error,
     /** 同一个查询再搜一遍（面板头上那颗刷新）。 */
-    rerun: useCallback(() => setRound((current) => current + 1), []),
+    rerun,
   };
 }
 

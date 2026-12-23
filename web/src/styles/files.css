@@ -72,7 +72,8 @@
 .file-viewer__state { display:flex; align-items:center; gap:6px; margin:18px; color:var(--muted); font-size:var(--t-xs); }
 .file-viewer__state.is-error { color:var(--red); }
 
-.file-viewer__code { position:relative; display:flex; min-height:0; flex:1; align-items:flex-start; background:var(--panel); }
+/* 宽度随最长的一行撑开：定位那一行的底色按它铺，横向滚到行尾也还在。 */
+.file-viewer__code { position:relative; display:flex; width:max-content; min-width:100%; min-height:0; flex:1; align-items:flex-start; background:var(--panel); }
 .file-viewer__gutter { position:sticky; left:0; display:flex; flex:0 0 auto; flex-direction:column; border-right:.5px solid var(--line); background:var(--panel); padding:12px 8px 24px; color:var(--faint); font-family:var(--font-mono); font-size:var(--t-xs); line-height:1.6; text-align:right; user-select:none; }
 /* 搜内容点开的那一行；top 由 FileViewer 照行号量出来。 */
 .file-viewer__line { position:absolute; right:0; left:0; height:1.6em; background:color-mix(in oklab,var(--accent) 16%,transparent); font-size:var(--t-xs); pointer-events:none; }

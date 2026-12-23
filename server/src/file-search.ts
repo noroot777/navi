@@ -18,7 +18,7 @@
 // 枚举结果按根目录缓存几秒：`@` 是边打边搜，不缓存的话每敲一个字母就重扫一遍整棵树，
 // 大仓库上那是每次上百毫秒，而文件列表在几秒内几乎不会变。
 import { spawn } from "node:child_process";
-import { readdir } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 /** 一条候选。`path` 一律是相对根目录、posix 分隔符的相对路径。 */
@@ -157,6 +157,28 @@ async function walk(root: string): Promise<Scan> {
   return { files, truncated };
 }
 
+/**
+ * git 名单里磁盘上已经没有的那些：删了还没 `git rm` 的、sparse checkout 没检出的。索引记的
+ * 是「提交时有什么」，不是「现在有什么」，照单全收就会搜出点不开的文件，还派生出不存在的目录。
+ * 只问自己没扫到的那些，平时就零星几条；只有确定不在了才剔除，读不了的（没权限）照留。
+ */
+async function missingOf(root: string, paths: string[]): Promise<Set<string>> {
+  const missing = new Set<string>();
+  let next = 0;
+  await Promise.all(Array.from({ length: 32 }, async () => {
+    while (next < paths.length) {
+      const path = paths[next++]!;
+      try {
+        await lstat(join(root, path));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") missing.add(path);
+      }
+    }
+  }));
+  return missing;
+}
+
 async function listFiles(root: string, gitRepo: boolean): Promise<Listing> {
   const hit = cache.get(root);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.value;
@@ -169,6 +191,8 @@ async function listFiles(root: string, gitRepo: boolean): Promise<Listing> {
     // git 报了、自己却扫不到的也留着（SKIP_DIRS 里被 tracked 的文件就是这种），它们是
     // 正经源码，不该因为目录名撞上黑名单就消失。
     const visible = new Set(fromGit?.files ?? []);
+    const onDisk = new Set(walked.files);
+    for (const path of await missingOf(root, [...visible].filter((path) => !onDisk.has(path)))) visible.delete(path);
     const files = [...visible];
     const ignored = new Set<string>();
     for (const path of walked.files) {
@@ -188,7 +212,7 @@ async function listFiles(root: string, gitRepo: boolean): Promise<Listing> {
   return value;
 }
 
-/** 枚举缓存作废（工作区被删/换了地方时调用方主动清）。 */
+/** 枚举缓存作废（工作区被删/换了地方、删了文件、用户点了刷新时调用方主动清）。 */
 export function forgetFileListing(root: string): void {
   cache.delete(root);
 }

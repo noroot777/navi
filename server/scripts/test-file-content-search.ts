@@ -66,6 +66,8 @@ try {
 
   put(repo, "word.ts", "export const wordy = 1;\n");
   assert.equal((await inRepo("wordy")).files[0]!.matches[0]!.text, "…const wordy = 1;", "从词的开头截");
+  put(repo, "fold.txt", `${"İ".repeat(30)}foldword\n`);
+  assert.equal((await inRepo("foldword")).files[0]!.matches[0]!.text, `…${"İ".repeat(12)}foldword`, "转小写会变长的字不能把下标带歪");
 
   // ── 没有命中、空查询都是空表，不是错误 ──
   assert.deepEqual(await inRepo("绝对没有这几个字"), { files: [], truncated: false });

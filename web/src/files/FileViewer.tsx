@@ -30,11 +30,13 @@ function TextBody({ file, anchor }: { file: FileContent; anchor: FileAnchor | nu
   const line = anchor?.line !== undefined && anchor.line <= lines.length ? anchor.line : null;
   const mark = useRef<HTMLDivElement>(null);
   // 位置照行号那一格量，不按「行高 × 行数」算：浏览器把每行高度取整过，几百行就差出半行。
-  useEffect(() => {
+  useLayoutEffect(() => {
     const number = line === null ? null : gutter.current?.children[line - 1] as HTMLElement | undefined;
-    if (!number || !mark.current) return;
-    mark.current.style.top = `${number.offsetTop}px`;
-    number.scrollIntoView({ block: "center" });
+    if (number && mark.current) mark.current.style.top = `${number.offsetTop}px`;
+  }, [line]);
+  // 滚动留在 effect 里：外层换文件时会在 layout 阶段把滚动位置归零。
+  useEffect(() => {
+    if (line !== null) gutter.current?.children[line - 1]?.scrollIntoView({ block: "center" });
   }, [anchor, line]);
   return (
     <div className="file-viewer__code">

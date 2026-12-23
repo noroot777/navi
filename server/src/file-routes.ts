@@ -191,6 +191,8 @@ export function mountFileRoutes(api: Hono) {
     try {
       // `dir` = 树里展开某一层；`q` = 全局搜。两条同源（共用枚举缓存），只是取法不同。
       const dir = c.req.query("dir");
+      // 用户点了刷新：要的就是此刻磁盘上的样子，不能再给几秒前那份。
+      if (c.req.query("refresh") === "1") forgetFileListing(root.path);
       const found = dir === undefined
         ? await searchWorkspaceFiles(root.path, {
           gitRepo: root.gitRepo,

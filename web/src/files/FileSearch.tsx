@@ -24,6 +24,8 @@ export function FileSearchField({ search, input, results }: {
   const enterFor = useRef<string | null>(null);
   const openFirst = () => results.current?.querySelector<HTMLButtonElement>(ROW)?.click();
   useEffect(() => {
+    // 这一趟失败了，那下回车就作废：之后刷新成功时不该突然打开一个文件。
+    if (search.error) enterFor.current = null;
     if (!search.settled || enterFor.current === null) return;
     const wanted = enterFor.current === search.raw;
     enterFor.current = null;

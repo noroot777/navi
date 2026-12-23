@@ -192,16 +192,30 @@ function TaskFileTree({
   const searchInput = useRef<HTMLInputElement>(null);
   const searchResults = useRef<HTMLDivElement>(null);
   const treeBody = useRef<HTMLDivElement>(null);
-  /** 搜索里点中的文件夹：回到树里展开它。它的上级还在一层层读，那一行出现了才滚得过去。 */
-  const [locating, setLocating] = useState<string | null>(null);
+  /**
+   * 搜索里点中的文件夹：回到树里展开它。它的上级还在一层层读，那一行出现了才滚得过去；
+   * `read` = 一路都读完了，这时还没有就是真没有，到此为止——不能一直等着，过后某次刷新
+   * 让它冒出来时把人的滚动位置和焦点抢走。
+   */
+  const [locating, setLocating] = useState<{ path: string; read: boolean } | null>(null);
+  const locate = (path: string) => {
+    const target = { path, read: false };
+    search.setRaw("");
+    setLocating(target);
+    void tree.revealPath(`${path}/`).then(() => {
+      setLocating((current) => (current === target ? { path, read: true } : current));
+    });
+  };
   useEffect(() => {
     if (!locating) return;
-    const row = treeBody.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(locating)}"]`);
-    if (!row) return;
-    row.scrollIntoView({ block: "center" });
-    row.focus({ preventScroll: true });
+    const row = treeBody.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(locating.path)}"]`);
+    if (row) {
+      row.scrollIntoView({ block: "center" });
+      row.focus({ preventScroll: true });
+    } else if (!locating.read && !search.active) return;
+    else if (!search.active) notify(`文件树里没有找到 ${locating.path}`);
     setLocating(null);
-  }, [locating, tree.children]);
+  }, [locating, notify, search.active, tree.children]);
   const [refreshing, setRefreshing] = useState(false);
   const decorations = useMemo(() => fileGitDecorations(tree.git), [tree.git]);
   const rootLabel = useMemo(() => tree.root ? ROOT_SOURCE_LABEL[tree.root.source] : null, [tree.root]);
@@ -284,11 +298,8 @@ function TaskFileTree({
           decorations={decorations}
           onPick={(hit, files) => {
             const diffTarget = onOpenDiff ? decorations.get(hit.path)?.diff : null;
-            if (hit.kind === "dir") {
-              search.setRaw("");
-              tree.revealPath(`${hit.path}/`);
-              setLocating(hit.path);
-            } else if (diffTarget && onOpenDiff) onOpenDiff(diffTarget);
+            if (hit.kind === "dir") locate(hit.path);
+            else if (diffTarget && onOpenDiff) onOpenDiff(diffTarget);
             else onOpenFile(hit.path, siblingReel(files, hit.path));
           }}
           onOpenLine={onOpenLine}

@@ -39,13 +39,13 @@ const MAX_LINE_CHARS = 8 * 1024 * 1024;
 const LEAD_CHARS = 12;
 const SNIPPET_CHARS = 200;
 
-function snippetOf(line: string, needle: string): string {
+function snippetOf(line: string, needle: RegExp): string {
   const text = line.trim();
-  const at = Math.max(0, text.toLowerCase().indexOf(needle));
+  const at = Math.max(0, text.search(needle));
   if (at <= LEAD_CHARS) return text.slice(0, SNIPPET_CHARS);
   // 从词的开头截，别留半个单词；这一段里没有空白（中文、压缩过的代码）就照字数截。
   const start = at - LEAD_CHARS + text.slice(at - LEAD_CHARS, at).search(/\s/) + 1;
-  return `…${text.slice(start, start + SNIPPET_CHARS)}`;
+  return `…${text.slice(start, start + SNIPPET_CHARS).trimStart()}`;
 }
 
 type Found = Map<string, ContentMatch[]>;
@@ -54,7 +54,8 @@ type Found = Map<string, ContentMatch[]>;
 function grep(root: string, flags: string[], query: string, signal: AbortSignal): Promise<{ found: Found; truncated: boolean }> {
   return new Promise((done, fail) => {
     const found: Found = new Map();
-    const needle = query.toLowerCase();
+    // 在原文上找而不是先转小写：有的字转完长度会变，下标就错位了。
+    const needle = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
     let truncated = false;
     let total = 0;
     let rest = "";

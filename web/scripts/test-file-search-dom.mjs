@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { launchChrome, startWebServer } from "./dom-stage.mjs";
-import { waitUntil } from "./wait-until.mjs";
+import { settlePage, waitUntil } from "./wait-until.mjs";
 
 // 文件面板的搜索（files/FileSearch.tsx）。钉的是用户一路用下来会撞上的几件事：
 // ① 两种搜法：默认搜文件名，`?` / 全角 `？` 开头搜内容，被忽略的跟着面板那颗开关走；
 // ② 敲完立刻回车：等这一次的结果到了再开第一条，不能打开屏幕上还留着的上一批；
 // ③ 点中内容里的一行，全文停在那一行（Markdown 也翻到源码）；
 // ④ 去「查看」再回来，查询、结果和滚动位置都在；
-// ⑤ 点中文件夹回到树里展开并定位它；方向键、Esc 走得通。
+// ⑤ 点中文件夹回到树里展开并定位它；方向键、Esc 走得通；
+// ⑥ 那个文件夹其实已经没了：说一声就完，不留消不掉的报错，之后也不突然抢焦点；
+// ⑦ 刷新要的是磁盘上此刻的样子；失败那次按下的回车不能留到刷新成功后才生效。
 
 const web = await startWebServer();
 const entry = (path, kind = "file") => ({
@@ -26,9 +28,11 @@ const names = {
   api: [hit("src/api.ts"), hit("src/apiClient.ts")],
   readme: [hit("README.md")],
   deep: [hit("src/deep", "dir")],
+  gone: [hit("gone", "dir")],
   many: Array.from({ length: 80 }, (_, index) => hit(`many/file-${index}.ts`)),
 };
-const text = Array.from({ length: 400 }, (_, index) => `line ${index + 1}`).join("\n");
+// 第 300 行很长：命中在行尾时要横向滚过去看。
+const text = Array.from({ length: 400 }, (_, index) => `line ${index + 1}${index === 299 ? " x".repeat(400) : ""}`).join("\n");
 
 let browser;
 try {
@@ -38,11 +42,15 @@ try {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   const searches = [];
   let hold = null;
+  let failNames = false;
+  const treeReads = [];
   await page.route("**/api/tasks/**", async (route) => {
     const url = new URL(route.request().url());
     const query = Object.fromEntries(url.searchParams);
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (url.pathname.endsWith("/files")) {
+      treeReads.push(query.path);
+      if (!levels[query.path]) return json({ error: "文件不存在" }, 404);
       return json({
         root: { path: "/tmp/search", branch: "main", gitRepo: true, source: "session" },
         path: query.path,
@@ -54,6 +62,7 @@ try {
     if (url.pathname.endsWith("/file-search")) {
       searches.push({ mode: "name", ...query });
       if (hold) await hold;
+      if (failNames) return json({ error: "搜不了" }, 500);
       return json({ root: null, mode: "search", hits: names[query.q] ?? [], truncated: false, more: query.q === "many" }).catch(() => undefined);
     }
     if (url.pathname.endsWith("/file-content-search")) {
@@ -127,6 +136,15 @@ try {
   await page.locator(".file-search__line").first().click();
   await openedIs("src/api.ts");
   await lineVisible(300);
+  const covered = await page.evaluate(() => {
+    const body = document.querySelector(".file-viewer__body");
+    body.scrollLeft = body.scrollWidth;
+    const mark = document.querySelector(".file-viewer__line").getBoundingClientRect();
+    const box = body.getBoundingClientRect();
+    return { scrolled: body.scrollLeft, left: mark.left <= box.left, right: mark.right >= box.left + body.clientWidth - 1 };
+  });
+  assert(covered.scrolled > 500, "这一行没长到要横向滚，下面的断言就没意义");
+  assert(covered.left && covered.right, "横向滚到行尾，那一行的底色没了");
   await closeViewer();
   await page.locator(".file-search__line").nth(2).click();
   await openedIs("README.md");
@@ -183,6 +201,40 @@ try {
   await page.locator('[data-path="src/deep/inner.ts"]').waitFor();
   await waitUntil(() => folder.evaluate((node) => node === document.activeElement), { message: "没有定位到那个文件夹" });
   assert.equal(await input.inputValue(), "");
+
+  // ⑥ 搜得到、其实已经没了的文件夹
+  await input.fill("gone");
+  await page.locator("[data-search-row]", { hasText: "gone" }).click();
+  await page.getByTestId("toast").filter({ hasText: "文件树里没有找到 gone" }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0, "留下了一条报错");
+  // 之后它又出现了：不许再去读它、不许把焦点抢过去
+  treeReads.length = 0;
+  levels[""].push(entry("gone", "dir"));
+  levels.gone = [];
+  await input.focus();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator('[data-path="gone"]').waitFor();
+  await settlePage(page);
+  assert.equal(treeReads.includes("gone"), false, "收起来的文件夹还在被反复读取");
+  assert.equal(await input.evaluate((node) => node === document.activeElement), true, "焦点被早就放弃的定位抢走了");
+
+  // ⑦ 刷新
+  await input.fill("brandnew");
+  await page.getByText("没有找到“brandnew”").waitFor();
+  assert.equal(searches.at(-1).refresh, undefined, "平时打字不该让服务端每次重扫");
+  names.brandnew = [hit("brandnew.ts")];
+  await page.getByRole("button", { name: "重新读取文件列表" }).click();
+  await rows.first().waitFor();
+  assert.equal(searches.at(-1).refresh, "1");
+  failNames = true;
+  await input.fill("readme");
+  await input.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "搜不了" }).waitFor();
+  failNames = false;
+  await page.getByRole("button", { name: "重新读取文件列表" }).click();
+  await rows.first().waitFor();
+  await settlePage(page);
+  assert.equal(await opened.innerText(), "", "刷新成功后自己打开了一个文件");
 
   assert.deepEqual(pageErrors, []);
   console.log("file search: ok");
