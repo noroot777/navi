@@ -22,7 +22,7 @@ import { isTrustedLocalOpenRemote, resolveOpenableLocalPath } from "./local-open
 import { actorOf } from "./auth/context.js";
 import { visibleProjectIds } from "./auth/visibility.js";
 import { watchTaskWrites } from "./task-writes.js";
-import { pagePreviewNotice, taskPageUrlFor } from "./task-page.js";
+import { pageMachineOf, pagePreviewNotice, taskPageUrlFor } from "./task-page.js";
 import { IS_PREVIEW_INSTANCE, previewRefusal } from "./preview-instance.js";
 import { withRepoLock } from "./repo-lock.js";
 import { inertContentHeaders } from "./inert-content.js";
@@ -105,7 +105,7 @@ export function mountFileRoutes(api: Hono) {
       // 网页的预览地址由服务端随内容一起发：它带着一段预览令牌，前端猜不出也不该自己拼
       // （令牌是挡住第三方站点的那一道，见 task-page.ts 顶部）。`pageNotice` 是同一趟里
       // 把「这份网页在沙箱里跑不全」说清楚——沙箱不发脚本 ACAO，模块脚本跑不起来。
-      const pageUrl = taskPageUrlFor(taskId, file.path);
+      const pageUrl = taskPageUrlFor(taskId, file.path, pageMachineOf(c.req.raw));
       const pageNotice = pageUrl && file.text !== null
         ? await pagePreviewNotice(root.path, file.path, file.text)
         : null;

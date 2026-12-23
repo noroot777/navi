@@ -1,5 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { isVisibleExecutionEvent } from "../lib/executionTrace.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import type { AgentContentSegment } from "../task-detail/conversationModel.ts";
 import { awaitingUpstream, segmentHasVisibleContent } from "../task-detail/conversationSegments.ts";
 import { MessageAttachments } from "../task-detail/Attachments.tsx";
@@ -84,9 +85,10 @@ export function AgentTurnBody({
 }) {
   const draftingNow = running && drafting ? drafting : null;
   const drafted = !!draftingNow;
+  const roots = useResourceRoots();
   const turn = useMemo(
     () => turnDocument(segments, { live: running, taskId }),
-    [segments, running, taskId],
+    [segments, running, taskId, roots],
   );
   // 此刻还卡在上游等回话?判据连理由住在 awaitingUpstream;跟 main 路径同口径,先滤掉
   // 画不出东西的段再取末段(重建那一路 markSegmentsAwaiting 落的就是最后一个可见段)。

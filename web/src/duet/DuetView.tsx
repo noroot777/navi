@@ -29,6 +29,7 @@ import { ScheduleControl } from "../components/ScheduleControl.tsx";
 import { OriginTaskBar, TaskCreationBadge } from "../components/TaskOrigin.tsx";
 import { TaskStatusDot } from "../components/TaskStatusDot.tsx";
 import { api } from "../lib/api.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { toggleArchive } from "../lib/archive.ts";
 import { blocker, refreshTaskActions, shown, useTaskActions } from "../lib/useTaskActions.ts";
 import { IconButton } from "../components/IconButton.tsx";
@@ -89,6 +90,7 @@ function TurnBubble({
   /** 讨论者引用的本机图片按这个任务的工作目录取（见 markdownPolicy 的 taskFileResolver）。 */
   taskId: string;
 }) {
+  useResourceRoots();
   const newRound = turn.round !== previousRound;
   if (turn.speaker === "user") {
     // 这一轮可能是「一句话 + 一张截图」:正文里那段附件清单要还原成缩略图,而不是把本地路径原样念给用户看。

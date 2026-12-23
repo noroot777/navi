@@ -15,7 +15,7 @@ const FIXTURE = "/scripts/fixtures/hub-files.html";
 const AT = "2026-12-23T00:00:00.000Z";
 const ROOT = { path: "/tmp/w", branch: "main", gitRepo: true, source: "session" };
 const FILES = {
-  "docs/plan.md": { kind: "text", text: "# 方案\n\n[成片](/Users/someone/Movies/demo.mov)" },
+  "docs/plan.md": { kind: "text", text: "# 方案\n\n[成片](/Users/someone/Movies/demo.mov)、[外面的笔记](/Users/someone/notes/outside.md)、[外面的图](/Users/someone/notes/outside.png)\n\n[手册](guide.pdf)" },
   "docs/guide.pdf": { kind: "pdf", text: null },
   "docs/周报.docx": { kind: "binary", text: null },
   "docs/big.txt": { kind: "text", text: "开头", truncated: true },
@@ -23,7 +23,7 @@ const FILES = {
 };
 const ON_COMPUTER = /打开方式|在文件夹中查看|在浏览器中打开|IDE|本机应用|文件管理器/;
 const WHY = "经 Hub 打开时用不了，要在那台电脑上点";
-const SCREEN_ONLY = /\/file\/(?:openers|open|reveal|open-in-ide)$|\/api\/ides$|\/api\/open-local$/;
+const SCREEN_ONLY = /\/file\/(?:openers|open|reveal|open-in-ide)$|\/api\/ides$|\/api\/open-local$|\/runtime\/computer\/activate$/;
 
 const web = await startWebServer();
 let browser;
@@ -31,9 +31,9 @@ try {
   browser = await launchChrome();
 
   const open = async ({ viaHub }) => {
-    const stage = { refused: [] };
+    const stage = { refused: [], hold: null };
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
-    await context.route("**/api/**", (route) => {
+    await context.route("**/api/**", async (route) => {
       const url = new URL(route.request().url());
       const json = (status, body) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
       const base = { needsSetup: false, needsAccessKey: false, needsOnboarding: false, localOnly: false, desktopApp: false, rootDir: null, homeDir: null };
@@ -57,7 +57,7 @@ try {
       if (url.pathname.endsWith("/file/locate")) {
         const { paths } = route.request().postDataJSON();
         return json(200, { entries: Object.fromEntries(paths.map((one) => {
-          const clean = one.replace(/\/$/, "");
+          const clean = one.replace(/\/$/, "").replace("/tmp/w/", "");
           return [one, FILES[clean] ? { path: clean, kind: "file" } : clean === "docs" ? { path: "docs", kind: "dir" } : null];
         })) });
       }
@@ -79,6 +79,7 @@ try {
         return json(200, { root: ROOT, artifacts: [artifact], truncated: false, since: AT, scope: "worktree", incomplete: [], error: null });
       }
       if (url.pathname.endsWith("/file") && FILES[path]) {
+        await stage.hold;
         const { pageUrl = null, pageNotice = null, ...file } = FILES[path];
         return json(200, { root: ROOT, pageUrl, pageNotice, file: { path, name: path.split("/").pop(), size: 32, mtime: AT, truncated: false, absPath: `/tmp/w/${path}`, ...file } });
       }
@@ -155,8 +156,9 @@ try {
 
     await show("docs/plan.md", "plan.md");
     await viewer.getByRole("heading", { name: "方案" }).waitFor();
-    await viewer.locator(".file-viewer__doc a").waitFor({ state: "detached" });
-    assert.match(await viewer.locator(".file-viewer__doc").innerText(), /成片/, "文档里的也一样：留字，不画成链接");
+    await page.waitForFunction(() => document.querySelectorAll(".file-viewer__doc a").length === 1);
+    assert.equal(await viewer.locator(".file-viewer__doc a").innerText(), "手册", "同目录下的照样点得开");
+    assert.match(await viewer.locator(".file-viewer__doc").innerText(), /成片、外面的笔记、外面的图/, "文档里的也一样：留字，不画成链接，.md 和图片也不例外");
     assert.ok((await greyed(viewer, "Markdown", FILE_KEYS)).includes("下载"));
     await explains(() => press("打开方式"));
     assert.equal(await page.getByRole("menu").count(), 0, "灰着的「打开方式」不弹菜单");
@@ -182,6 +184,14 @@ try {
     assert.equal(new URL(tab.url()).searchParams.get("machine"), MACHINE);
     await tab.close();
 
+    // 下一份还没取回来的那一会儿，手里是上一份的地址：不能拿它给「在新标签页打开」。
+    let release;
+    stage.hold = new Promise((resolve) => { release = resolve; });
+    await page.locator("#message").getByText("手册", { exact: true }).tap();
+    await viewer.getByRole("button", { name: "在新标签页打开" }).waitFor({ state: "detached" });
+    assert.equal(await viewer.getByText("完整效果要在那台电脑上看").count(), 0);
+    stage.hold = null;
+    release();
     await show("手册", "guide.pdf");
     assert.ok((await greyed(viewer, "PDF", FILE_KEYS)).includes("在新标签页打开"));
 
@@ -202,10 +212,24 @@ try {
     const TREE_KEYS = ["在文件管理器中打开工作目录", "用编程 IDE 打开这个文件夹"];
     await side.locator(".file-tree__where small", { hasText: "/tmp/w" }).waitFor();
     await greyed(side, "文件树", TREE_KEYS);
-    for (const name of TREE_KEYS) await explains(() => touch(side.getByRole("button", { name })));
+    for (const name of TREE_KEYS) {
+      await explains(() => touch(side.getByRole("button", { name })));
+      await side.getByRole("button", { name }).hover({ force: true });
+      await page.locator('[role="tooltip"]', { hasText: WHY }).waitFor();
+      await page.mouse.move(0, 0);
+      await page.locator('[role="tooltip"]').waitFor({ state: "detached" });
+    }
 
-    assert.equal(await page.locator("#message a", { hasText: "成片" }).count(), 0, "工作区外的本机文件不画成链接");
-    assert.match(await page.locator("#message").innerText(), /成片在 成片/);
+    assert.equal(await page.locator("#message a", { hasText: /成片|外面/ }).count(), 0, "工作区外的本机文件不画成链接");
+    assert.match(await page.locator("#message").innerText(), /成片在 成片，记录在 外面的笔记/);
+    assert.deepEqual(await page.locator("#discussion a").allInnerTexts(), ["那份方案"], "讨论里也一样：工作区里的点得开，外面的只留字");
+    assert.match(await page.locator("#discussion").innerText(), /外面的笔记、外面的表/);
+    await page.getByRole("button", { name: "看电脑操作" }).tap();
+    const target = page.locator("#computer").getByRole("button", { name: "切到正在操作的应用" });
+    assert.equal(await target.getAttribute("aria-disabled"), "true");
+    await touch(target);
+    await page.locator("#computer").getByText(WHY).waitFor();
+
     assert.deepEqual(stage.refused, [], "经 Hub 不提供的接口一次都没去问");
     await context.close();
   }
@@ -228,7 +252,11 @@ try {
     await side.getByRole("button", { name: "换一格" }).tap();
     await side.getByRole("button", { name: "重新读取文件列表" }).waitFor();
     await has(side, "在文件管理器中打开工作目录", "IDE");
-    assert.equal(await page.locator("#message a", { hasText: "成片" }).count(), 1);
+    assert.equal(await page.locator("#message a", { hasText: /成片|外面/ }).count(), 2);
+    await show("docs/plan.md", "plan.md");
+    const asked = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/open-local");
+    await viewer.getByRole("link", { name: "外面的笔记" }).tap();
+    assert.match((await asked).url() + ((await asked).postData() ?? ""), /outside\.md/, "直接打开时，文档里工作区外的 .md 交给本机应用打开");
     await context.close();
   }
   console.log("✓ hub-files-dom");

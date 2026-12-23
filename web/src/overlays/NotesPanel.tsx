@@ -20,6 +20,7 @@ import { filterNotes, NOTE_CONVERSION_FILTERS, type NoteConversionFilter } from 
 import { uniquePaths, useNoteDrafts } from "./useNoteDrafts.ts";
 import { localeDateTime } from "../lib/localeFormat.ts";
 import { useLeaveHold } from "../lib/leaveGuard.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { noteTitle as titleOf } from "../lib/noteMention.ts";
 
 const noteTime = (value: number) => localeDateTime(value, "zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -180,6 +181,7 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
   const [editing, setEditing] = useState(true);
   const movable = useMovableNotesPanel();
   const uploads = useAttachments();
+  useResourceRoots();
   // 草稿、落盘、删除全归这一层：它只留 rows 和 draft 两份真相，其余（脏不脏、存没存上、
   // 当前选中哪条）一律推导。见 useNoteDrafts.ts 顶部那段说明。
   // 逐项取出来用：返回的函数都是稳定身份，可以直接写进 effect 依赖。

@@ -15,6 +15,8 @@ const LEGACY_RUNS = /^(?:[A-Za-z]:)?(?:\/.*)?\/data\/runs\/(.+)$/;
 export type ReviewFileTarget = {
   name: string;
   url: string;
+  /** 地址是照路径拼的，那个任务的工作区里有没有它还得问服务端（lib/taskFileLocate.ts）。证据、附件没有这一项。 */
+  unverified?: { taskId: string; path: string };
 };
 
 // 坏转义原样留着：允许哪些文件名、路径安不安全，权威在服务端，不在这里。
@@ -259,6 +261,7 @@ export function taskFileResolver(taskId: string): MarkdownFileResolver {
       name: path.split(/[/\\]/).pop() || path,
       // 只认任务自己那个工作目录：退到项目主仓会解到同名的**另一个**文件上（见 fileApi）。
       url: api.taskFileRawUrl(taskId, path, { workspaceOnly: true }),
+      unverified: { taskId, path },
     };
   };
 }

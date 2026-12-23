@@ -15,6 +15,7 @@ import {
   Warning,
 } from "@phosphor-icons/react";
 import { api, type FileEntry } from "../lib/api.ts";
+import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { useOnComputerOnly } from "./onComputerOnly.ts";
 import { OpenInIdeMenu } from "./OpenInIdeMenu.tsx";
 import { InspNote } from "../inspector/parts.tsx";
@@ -198,6 +199,7 @@ export function FileTreeInspector({
   };
 
   const blocked = useOnComputerOnly();
+  const blockedTip = useHoverTip();
   // 「在本机打开这个工作目录」。路径传空串就是根——服务端那边 `resolveTarget("")` 解析
   // 出来的正是工作目录本身，前端不用（也不该）自己拼绝对路径。
   const openInFileManager = async () => {
@@ -226,9 +228,11 @@ export function FileTreeInspector({
           aria-disabled={blocked ? true : undefined}
           disabled={!tree.root}
           onClick={() => (blocked ? notify(blocked) : void openInFileManager())}
+          {...blockedTip.anchorProps}
         >
           <FolderOpen size={13} aria-hidden="true" />
         </button>
+        {blocked && <HoverTip at={blockedTip.at}>{blocked}</HoverTip>}
         <OpenInIdeMenu taskId={taskId} path="" notify={notify} variant="rail" blocked={blocked} />
         <button
           type="button"

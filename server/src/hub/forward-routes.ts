@@ -5,7 +5,8 @@
 // 转发的判据是「这个账号绑没绑本机、隧道此刻在不在」，不是「这台实例是不是 Hub」（2.3：只保留这一个接口，
 // 真要做混用时代码路径不用重写）。本机不在线回 503 + `hubOffline`，页面顶上据此说一句、连回来后自己消失。
 import type { Context, Hono } from "hono";
-import { readHubMachine, type HubOfflineBody } from "@navi/shared/hub";
+import { hubMachineId, readHubMachine, type HubOfflineBody } from "@navi/shared/hub";
+import { parseHubPagePath } from "../page-token.js";
 import { forwardToTunnel } from "./forward.js";
 import { machineError, naviOf, pickMachine } from "./machine-pick.js";
 import { openPreview } from "./preview-open.js";
@@ -14,8 +15,15 @@ import { signedIn } from "./routes.js";
 import { hubPreviewUrl } from "./settings.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 
+/** 请求指明的机器编号。任务做出来的网页（page-host.ts）自己的链接里没有 `?machine=`，机器写在地址的令牌里。 */
+function machineAsked(c: Context): string | null {
+  const url = new URL(c.req.url);
+  const page = parseHubPagePath(url.pathname);
+  return page ? hubMachineId(page.machine) : readHubMachine(url.search);
+}
+
 async function forwardForUser(c: Context, registry: TunnelRegistry, userId: string): Promise<Response> {
-  const pick = await pickMachine(userId, readHubMachine(new URL(c.req.url).search));
+  const pick = await pickMachine(userId, machineAsked(c));
   if (pick.kind === "unspecified" || pick.kind === "unknown") return c.json(machineError(pick.kind), 409);
   const binding = pick.kind === "ok" ? pick.binding : null;
   const entry = binding && await registry.online(userId, binding.fingerprint);

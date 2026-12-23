@@ -283,8 +283,8 @@ export function FileViewer({
     }
   };
 
-  /** 占满整屏看：网页、PDF。没有就是 null。 */
-  const tabUrl = !viaHub ? null
+  /** 占满整屏看：网页、PDF。没有就是 null；换文件那一刻手里还是上一份的地址，也不给。 */
+  const tabUrl = !viaHub || loadedPath !== path ? null
     : pageUrl ? apiUrl(pageUrl)
     : file?.kind === "pdf" ? api.taskFileRawUrl(taskId, file.path)
     : null;
@@ -417,7 +417,7 @@ export function FileViewer({
       )}
 
       {/* 跑不全的网页当面说清楚，并把外部打开摆在话旁边——不让用户对着一个空壳猜是不是坏了。 */}
-      {pageNotice && !showSource && (
+      {pageNotice && loadedPath === path && !showSource && (
         <p className="file-viewer__notice">
           <Warning size={12} aria-hidden="true" />
           {pageNotice}{viaHub ? "完整效果要在那台电脑上看。" : null}

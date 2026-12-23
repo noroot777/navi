@@ -18,6 +18,8 @@ import { useLeftDrawer, type LeftDrawerEntry } from "./LeftDrawer.tsx";
 import { useViaHub } from "../auth/authContext.ts";
 import { pageViaHub } from "../hub/hubPresence.ts";
 import { pageUrl } from "../lib/hubMachine.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
+import { useTaskFileTarget } from "../lib/taskFileLocate.ts";
 import { imageSrcAllowed } from "../lib/safeUrl.ts";
 import {
   insertIndexOf,
@@ -139,7 +141,12 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     // 正文里提到的一条任务（`[[task:<id>]]`，见 markdownTaskRefs）：由宿主画成卡片。
     const taskRef = taskRefOf(href);
     const fileLink = useTaskFileHref(evidence || taskRef ? undefined : href);
-    const reviewFile = evidence ?? resolveFile(href ?? "") ?? null;
+    // 写的是磁盘路径、问过了工作区里没有它：照路径拼的那个地址取不到东西，不算有地方看，按工作区外的本机文件处理。
+    const resolved = evidence ? null : resolveFile(href ?? "");
+    const claimed = resolved?.unverified && localOpenUrl(href) ? resolved.unverified : null;
+    const found = useTaskFileTarget(claimed?.taskId ?? null, claimed?.path ?? null);
+    const outside = claimed !== null && (found === null || !!found?.local);
+    const reviewFile = evidence ?? (outside ? null : resolved);
     const reportFile = reviewFile !== null && /\.md$/i.test(reviewFile.name);
     const reviewMarkdown = reportFile && latest.current.onReviewReport !== null;
     // 报告没地方读时照它的证据地址另开标签页，不去本机系统里开那份文件（浏览器可能不在那台机器上）。
@@ -150,7 +157,7 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     // 指向图片的链接跟内嵌图走同一个灯箱（也就跟同一条消息里的其它图编在一组，
     // 能左右翻）。按住 ⌘/Ctrl/Shift 或中键仍然是浏览器原来那套「新标签页打开」，
     // 由 PreviewableImageLink 自己让路。
-    const image = imagePreviewTarget(href, resolveFile);
+    const image = imagePreviewTarget(href, outside ? undefined : resolveFile);
     const expired = useExpiredEvidence(image?.url);
     if (taskRef) return <TaskRefNode taskId={taskRef} />;
     // 文内锚点（目录、脚注角标与回跳）：在这一份文档里跳过去，不交给浏览器——那条兜底是
@@ -209,9 +216,8 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
         </a>
       );
     }
-    // 工作区外的本机文件，经 Hub 时哪儿都打不开：只留字，不画成链接。文档里的链接解出来的 `/file/raw` 只是照路径
-    // 拼的地址；走到这里说明问过服务端、工作区里没有它（上面 fileLink 为 null），不算有地方看。
-    if (viaHub && onDisk && (!reviewFile || reviewFile.url.includes("/file/raw?"))) return <span>{props.children}</span>;
+    // 工作区外的本机文件，经 Hub 时哪儿都打不开：只留字，不画成链接。
+    if (viaHub && onDisk && !reviewFile) return <span>{props.children}</span>;
     return (
       <a
         {...props}
@@ -300,6 +306,7 @@ function MarkdownDocument({ text, resolveFile, layout, onReviewReport, onActionE
    * 下一条事件到达就自己折回去了;图片的「再试一次」同理。所以每次渲染的新值走 ref 取,
    * 组件表本身只建一次。
    */
+  useResourceRoots();
   const latest = useRef({ resolveFile, layout, onReviewReport, onActionError });
   latest.current = { resolveFile, layout, onReviewReport, onActionError };
   const components = useMemo(() => markdownComponents(latest), []);

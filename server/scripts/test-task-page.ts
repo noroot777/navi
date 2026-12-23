@@ -97,7 +97,7 @@ try {
   assert(rewritten.includes("url(/api/tasks/T/page/tok/web/dist/assets/bg.png)"), "<style> 里的 url() 也要改写");
 
   // ── 2. 令牌 ───────────────────────────────────────────────────────────────
-  const base = taskPageBase(TASK_ID);
+  const base = taskPageBase(TASK_ID, null);
   const token = base.slice(base.lastIndexOf("/") + 1);
   assert(token.length >= 20, "令牌得有足够熵，别是个短串");
   assert.equal((await get(`/api/tasks/${TASK_ID}/page/wrongtoken00000000000/web/dist/index.html`)).status, 403);
@@ -196,11 +196,54 @@ try {
   }
 
   // ── 7. 只有网页才给预览入口 ────────────────────────────────────────────────
-  assert.equal(taskPageUrlFor(TASK_ID, "web/dist/index.html"), `${base}/web/dist/index.html`);
-  assert.equal(taskPageUrlFor(TASK_ID, "out/a.png"), null, "图片不走网页预览那条");
-  assert.equal(taskPageUrlFor(TASK_ID, "readme.md"), null);
+  assert.equal(taskPageUrlFor(TASK_ID, "web/dist/index.html", null), `${base}/web/dist/index.html`);
+  assert.equal(taskPageUrlFor(TASK_ID, "out/a.png", null), null, "图片不走网页预览那条");
+  assert.equal(taskPageUrlFor(TASK_ID, "readme.md", null), null);
 
-  console.log("✓ task page: 根路径改写(两种站点根布局)、脚本一律不发 ACAO(只给字体)、模块脚本转普通脚本+转不了要提醒、令牌按任务、越界拒绝");
+  // ── 8. 经 Hub 打开的令牌（page-token.ts，docs/hub.md 3.5）─────────────────────
+  // 网页的子资源不带登录 cookie，Hub 只能凭地址放行，所以这一种要写明机器、有期限、能收回，和直连的互不相认。
+  const { pageMachineOf } = await import("../src/task-page.js");
+  const { bindHubPrincipal } = await import("../src/hub-local/principal.js");
+  const { mintPageToken, pageTokenValid, parseHubPagePath } = await import("../src/page-token.js");
+  const { revokeHubPreviews } = await import("../src/preview-access.js");
+  const viaHub = (path: string) => {
+    const request = new Request(`http://navi-local${path}`);
+    bindHubPrincipal(request, { hubUserId: "u", hubName: "测试", session: {} as never });
+    return request;
+  };
+  const machine = pageMachineOf(viaHub("/"))!;
+  assert.match(machine, /^[a-f0-9]{32}$/);
+  assert.equal(pageMachineOf(new Request("http://navi-local/")), null);
+  const hubBase = taskPageBase(TASK_ID, machine);
+  const hubPage = `${hubBase}/web/dist/index.html`;
+  assert.deepEqual(parseHubPagePath(hubPage), { machine, file: "web/dist/index.html" }, "Hub 从地址里认得出机器");
+  assert.equal(parseHubPagePath(`${base}/web/dist/index.html`), null, "直连的短令牌（老版本机发的也是它）不归 Hub 免登录转");
+  assert.equal(taskPageBase(TASK_ID, machine), hubBase, "同一个小时里重新读文件，地址不变，开着的网页不重载");
+
+  const hubReply = await app.request(viaHub(hubPage));
+  assert.equal(hubReply.status, 200);
+  assert.equal(hubReply.headers.get("referrer-policy"), "no-referrer", "令牌在地址里，不能随 Referer 带给外站");
+  const hubHtml = await hubReply.text();
+  assert(hubHtml.includes(`${hubBase}/web/dist/assets/index-def.css`), "页面里的地址用打开它的那个令牌");
+  assert(!hubHtml.includes(base), "不能混进直连的令牌");
+  assert.equal((await get(hubPage)).status, 403, "经 Hub 签的，直连不认");
+  assert.equal((await app.request(viaHub(`${base}/web/dist/index.html`))).status, 403, "直连签的，经 Hub 不认");
+
+  const hubPageToken = hubBase.slice(hubBase.lastIndexOf("/") + 1);
+  const hour = 60 * 60_000;
+  assert.equal(pageTokenValid("OtherTask001", hubPageToken, machine), false, "只对签发时那个任务有效");
+  assert.equal(pageTokenValid(TASK_ID, hubPageToken, "0".repeat(32)), false, "只对签发时那台机器有效");
+  assert.equal(pageTokenValid(TASK_ID, hubPageToken, machine, Date.now() + 6.9 * hour), true);
+  assert.equal(pageTokenValid(TASK_ID, hubPageToken, machine, Date.now() + 8 * hour), false, "最长 8 小时");
+  const longer = `${machine}ffffffff${hubPageToken.slice(40)}`;
+  assert.equal(pageTokenValid(TASK_ID, longer, machine), false, "过期时间改不了");
+
+  revokeHubPreviews();
+  assert.equal((await app.request(viaHub(hubPage))).status, 403, "隧道被收回，之前签的当场作废");
+  assert.equal(pageTokenValid(TASK_ID, mintPageToken(TASK_ID, machine), machine), true, "之后新签的照用");
+  assert.equal((await get(`${base}/web/dist/index.html`)).status, 200, "直连的不受影响");
+
+  console.log("✓ task page: 根路径改写(两种站点根布局)、脚本一律不发 ACAO(只给字体)、模块脚本转普通脚本+转不了要提醒、令牌按任务、越界拒绝、经 Hub 的令牌写明机器+限时+可收回+和直连互不相认");
 } finally {
   await releaseTmpDb();
   rmSync(stage, { recursive: true, force: true });

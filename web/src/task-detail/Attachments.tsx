@@ -13,6 +13,7 @@ import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { api } from "../lib/api.ts";
 import { createClientId } from "../lib/clientId.ts";
 import { useLeaveHold } from "../lib/leaveGuard.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { attachmentView } from "./utils.ts";
 
 // 刚上传的附件四样俱全；撤回待发送消息时只有一个路径可以还原（见 withdrawDraft.ts），
@@ -306,6 +307,7 @@ export function MessageAttachments({
 }: {
   paths: string[];
 }) {
+  useResourceRoots();
   const unique = [...new Set(paths.map((path) => path.trim()).filter(Boolean))];
   if (!unique.length) return null;
   return (

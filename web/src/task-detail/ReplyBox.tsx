@@ -20,6 +20,7 @@ import { useCliModelCatalog } from "../lib/cliModelCatalog.ts";
 import { executorProfileFor, registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { useReplyLayout } from "./useReplyLayout.ts";
 import { isSendKeyEvent } from "../lib/sendKey.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { AttachmentPicker, UploadAttachmentList, uploadingLabel, useAttachments } from "./Attachments.tsx";
 import { SlashMenu } from "../components/SlashMenu.tsx";
 import { InputMentionMenu } from "../components/MentionMenu.tsx";
@@ -215,6 +216,7 @@ export function ReplyBox({
   // 之后选模型）在下面逐个按 covering 让开。由宿主开着的那两层顺手关上，收起时不再自己弹回来。
   const takeover = useQuestionTakeover(onAnswer && !suggestion.holdsQuestion ? task : null);
   // 计划定稿后的「实施此计划？」也照这套占住回复框（PlanReadyCard.tsx）；有题在问、框被别的事接管时让开。
+  useResourceRoots();
   const planTakeover = usePlanTakeover(task.id, takeover.card || take ? null : readyPlanFor(task, conversationItems ?? []));
   const covering = takeover.covering || planTakeover.covering;
   useEffect(() => {

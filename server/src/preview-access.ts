@@ -6,6 +6,7 @@ import type { Actor } from "./auth/context.js";
 import { credentialAlive, onCredentialRevoked, ownerHolderOf } from "./auth/remote-access.js";
 import { boundListeningPort, currentListeningPort } from "./listening-port.js";
 import { hubPrincipalOf } from "./hub-local/principal.js";
+import { revokeHubPageTokens } from "./page-token.js";
 import { REPO_DIR } from "./paths.js";
 import { mintPreviewToken, PREVIEW_GRANT_LIFE_MS, previewMachineOf } from "./preview-token.js";
 import { alive, readAnyPreview } from "./preview-store.js";
@@ -122,8 +123,9 @@ onCredentialRevoked((holder) => {
   for (const [token, grant] of [...grants]) if (grant.holder === holder) dropGrant(token);
 });
 
-/** 经 Hub 签发的全部作废，借它们活着的连接当场掐断（hub-local/connector.ts 收回隧道时调）。 */
+/** 经 Hub 签发的全部作废（连同网页产物的地址），借它们活着的连接当场掐断（hub-local/connector.ts 收回隧道时调）。 */
 export function revokeHubPreviews(): void {
+  revokeHubPageTokens();
   for (const [token, grant] of [...grants]) if (grant.hub) dropGrant(token);
 }
 

@@ -1,10 +1,13 @@
 import { Readable } from "node:stream";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { Hono } from "hono";
 import { resolveInRoot, taskFileRoot } from "./file-browser.js";
+import { localIdentity } from "./handoff-identity.js";
+import { hubPrincipalOf } from "./hub-local/principal.js";
+import { mintPageToken, pageTokenValid } from "./page-token.js";
+import { previewMachineOf } from "./preview-token.js";
 
 // 在 navi 里直接看任务做出来的**网页**。
 //
@@ -34,7 +37,7 @@ import { resolveInRoot, taskFileRoot } from "./file-browser.js";
 // `ACAO: null` 会匹配**任何**不透明源的请求者——攻击者在自己站上开一个 sandbox iframe
 // 就能造出 `Origin: null`。所以路径里带一段令牌（进程级随机密钥对 taskId 做 HMAC）：
 // 地址由服务端随文件内容一起发给前端，猜不出也枚举不动。重启换密钥，前端下次读文件时
-// 自然拿到新的。
+// 自然拿到新的。经 Hub 打开的另有一种，形状和寿命都不一样，见 page-token.ts。
 //
 // ## 但页面读不到工作区，靠的不是令牌，是「压根不发 ACAO」
 //
@@ -101,30 +104,23 @@ const MAX_PAGE_BYTES = 64 * 1024 * 1024;
 const MAX_REWRITE_BYTES = 8 * 1024 * 1024;
 const PAGE_EXTENSIONS = new Set([".html", ".htm"]);
 
-// 进程级密钥：重启即失效。预览地址本来就是每次读文件时现拿的，不需要跨重启稳定。
-const TOKEN_SECRET = randomBytes(32);
-
-function pageToken(taskId: string): string {
-  return createHmac("sha256", TOKEN_SECRET).update(taskId).digest("base64url").slice(0, 22);
-}
-
-function tokenMatches(taskId: string, candidate: string): boolean {
-  const expected = Buffer.from(pageToken(taskId));
-  const given = Buffer.from(candidate);
-  return expected.length === given.length && timingSafeEqual(expected, given);
-}
-
 const encodePath = (path: string) => path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
 
-/** 这个任务的预览根地址（不含尾斜杠）。前端拿它拼 iframe 的 src。 */
-export function taskPageBase(taskId: string): string {
-  return `/api/tasks/${encodeURIComponent(taskId)}/page/${pageToken(taskId)}`;
+const pageBaseOf = (taskId: string, token: string): string => `/api/tasks/${encodeURIComponent(taskId)}/page/${token}`;
+
+/** 这次请求经 Hub 来的话，写进令牌的机器标识；直接来的是 null。 */
+export const pageMachineOf = (request: Request): string | null =>
+  hubPrincipalOf(request) ? previewMachineOf(localIdentity().fingerprint) : null;
+
+/** 这个任务的预览根地址（不含尾斜杠）。`machine` 见 pageMachineOf。 */
+export function taskPageBase(taskId: string, machine: string | null): string {
+  return pageBaseOf(taskId, mintPageToken(taskId, machine));
 }
 
-/** 某个 html 的预览地址。不是网页就返回 null——调用方据此决定给不给渲染入口。 */
-export function taskPageUrlFor(taskId: string, relPath: string): string | null {
+/** 某个 html 的预览地址，前端拿它当 iframe 的 src。不是网页就返回 null——调用方据此决定给不给渲染入口。 */
+export function taskPageUrlFor(taskId: string, relPath: string, machine: string | null): string | null {
   return PAGE_EXTENSIONS.has(extname(relPath).toLowerCase())
-    ? `${taskPageBase(taskId)}/${encodePath(relPath)}`
+    ? `${taskPageBase(taskId, machine)}/${encodePath(relPath)}`
     : null;
 }
 
@@ -308,11 +304,12 @@ export async function pagePreviewNotice(
     : null;
 }
 
-export function mountTaskPageRoutes(api: Hono): void {  api.get("/tasks/:id/page/:token/*", async (c) => {
+export function mountTaskPageRoutes(api: Hono): void {
+  api.get("/tasks/:id/page/:token/*", async (c) => {
     const taskId = c.req.param("id");
     const token = c.req.param("token");
     // 先验令牌，再碰磁盘：没令牌的请求连「这个任务在不在」都不该问出来。
-    if (!tokenMatches(taskId, token)) return c.text("预览地址已失效，重新打开这个文件", 403);
+    if (!pageTokenValid(taskId, token, pageMachineOf(c.req.raw))) return c.text("预览地址已失效，重新打开这个文件", 403);
 
     const root = await taskFileRoot(taskId);
     if (!root) return c.text("这个任务还没有可浏览的工作目录", 404);
@@ -341,6 +338,8 @@ export function mountTaskPageRoutes(api: Hono): void {  api.get("/tasks/:id/page
         // 页面是 agent 随时在重写的，缓存住等于给用户看上一版。
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
+        // 令牌就写在地址里，页面引用外站资源时别把它带过去。
+        "referrer-policy": "no-referrer",
       };
       // 只对不透明源放行（沙箱 iframe 的 Origin 字面量就是 `null`），且**绝不回显**真实
       // 来源——带着自己源的普通网站一律拿不到 ACAO，照常被 CORS 拦下。再按请求目的收一道：
@@ -361,7 +360,8 @@ export function mountTaskPageRoutes(api: Hono): void {  api.get("/tasks/:id/page
           fileDir,
           rootSegments(text, isPage ? HTML_ROOT_REF : CSS_ROOT_REF),
         );
-        const pageBase = taskPageBase(taskId);
+        // 用这次请求自己的令牌，不重新签：页面里的地址不会比打开它的那个活得更久。
+        const pageBase = pageBaseOf(taskId, token);
         const base = `${pageBase}${siteRoot ? `/${encodePath(siteRoot)}` : ""}`;
         if (!isPage) return new Response(rewriteCss(text, base), { headers });
         const rewritten = rewriteHtml(text, base);

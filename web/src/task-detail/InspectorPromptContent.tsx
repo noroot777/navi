@@ -1,4 +1,5 @@
 import { PreviewableImageLink } from "../components/ImagePreview.tsx";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { attachmentView, parseAttachmentText } from "./utils.ts";
 
 export function InspectorPromptContent({
@@ -10,6 +11,7 @@ export function InspectorPromptContent({
   attachments?: string[];
   emptyText: string;
 }) {
+  useResourceRoots();
   const parsed = parseAttachmentText(text);
   const paths = [...new Set([...parsed.paths, ...attachments].map((path) => path.trim()).filter(Boolean))];
   const body = parsed.body || (!paths.length ? emptyText : "");

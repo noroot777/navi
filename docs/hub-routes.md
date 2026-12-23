@@ -111,7 +111,7 @@
 | 路由 | 位置 | 本机现状（类型 / CD / nosniff / CSP） | 经 Hub |
 |---|---|---|---|
 | `ALL /preview/:task/:token48/:svc/*` | `preview-proxy.ts:233` | 上游自己的类型，HTML/JS/CSS 会被改写；**nosniff 有**；**CSP sandbox allow-scripts…** 有；去掉上游的 CSP、XFO 和 Set-Cookie | 主域名不提供。预览域名上 CSP 由 Hub 整条换掉，Set-Cookie 只放认领那一个（hub.md 13.4、13.5） |
-| `/tasks/:id/page/:token/*` | `task-page.ts:293` | 按扩展名（含 html、js、svg）；nosniff 有；CSP `sandbox allow-scripts allow-forms allow-popups allow-modals` | 原样（本机已 sandbox，Hub 那道闸放行） |
+| `/tasks/:id/page/:token/*` | `task-page.ts:307` | 按扩展名（含 html、js、svg）；nosniff 有；CSP `sandbox allow-scripts allow-forms allow-popups allow-modals` | 原样（本机已 sandbox，Hub 那道闸放行）。页面引用的样式、脚本、图片、字体凭地址里的令牌免登录，其余照旧要登录（`hub/page-host.ts`，hub.md 3.5） |
 | `/tasks/:id/file/raw` | `file-routes.ts:116-145`、`file-browser.ts:28-38` | 按扩展名，**SVG 内联**；CD 为 inline，带 `download=1` 时为 attachment；**没有 nosniff，没有 CSP** | Hub：SVG 只能下载，位图、PDF 和音视频内联。本机：补 CSP 和 nosniff（hub.md 3.3） |
 | `/uploads/:file` | `upload-routes.ts:112-123` | 同上，**SVG 内联**，没有 nosniff 和 CSP | 同上 |
 | `/projects/:id/avatar-image` | `project-avatar.ts:132-158` | svg/png/…；nosniff 有；CSP `default-src 'none'; style-src 'unsafe-inline'; sandbox` | 原样 |

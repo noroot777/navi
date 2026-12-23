@@ -8,6 +8,7 @@ import { CheckSquare, Paperclip } from "@phosphor-icons/react";
 import { TASK_MEMO_MAX_LEN } from "@navi/shared/task-memo";
 import { InspButton, InspTool } from "../inspector/parts.tsx";
 import { isModEnterEvent } from "../lib/sendKey.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { AutoTextarea } from "../components/AutoTextarea.tsx";
 import { UploadAttachmentList, useAttachments, type UploadAttachment } from "../task-detail/Attachments.tsx";
 import { attachmentView } from "../task-detail/utils.ts";
@@ -40,6 +41,7 @@ export function MemoEditor({ taskId, slot, draft, disabled, rows, placeholder, t
   onSave: () => void;
   onCancel: () => void;
 }) {
+  useResourceRoots();
   const input = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const { uploadsOn, failuresOn } = useTaskMemoDrafts(taskId);

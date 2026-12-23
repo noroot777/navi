@@ -4,6 +4,7 @@ import { ArrowsClockwise, Code } from "@phosphor-icons/react";
 import { useFloatingMenu, useMenuKeys } from "../components/floatingMenu.ts";
 import { IconButton } from "../components/IconButton.tsx";
 import { Menu, MenuItem, MenuSeparator } from "../components/ui.tsx";
+import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { api, type IdeApp, type IdeProbe } from "../lib/api.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
 import { rememberIde, useLastIde } from "./idePreference.ts";
@@ -62,6 +63,7 @@ export function OpenInIdeMenu({
   blocked?: string | null;
 }) {
   const [open, setOpen] = useState(false);
+  const blockedTip = useHoverTip();
   const [state, setState] = useState<ProbeState>({ status: "idle" });
   // 两份菜单（文件树头部、文件夹详情）共享同一个偏好，谁那边选过了另一份也跟着变。
   const last = useLastIde();
@@ -161,15 +163,15 @@ export function OpenInIdeMenu({
           那次再起一次；探到了的人刚装上新 IDE，由 refresh 作废服务端那半分钟缓存。 */}
       {state.status !== "idle" && (
         <>
-          <MenuSeparator />
-          <MenuItem onClick={() => probeOnce(true)}>
-            <span className="file-openwith__app">
-              <b>
-                <ArrowsClockwise size={11} aria-hidden="true" />
-                {state.status === "error" ? "重试" : state.status === "loading" ? "重新探测" : "重新探测本机 IDE"}
-              </b>
-            </span>
-          </MenuItem>
+            <MenuSeparator />
+            <MenuItem onClick={() => probeOnce(true)}>
+              <span className="file-openwith__app">
+                <b>
+                  <ArrowsClockwise size={11} aria-hidden="true" />
+                  {state.status === "error" ? "重试" : state.status === "loading" ? "重新探测" : "重新探测本机 IDE"}
+                </b>
+              </span>
+            </MenuItem>
         </>
       )}
     </Menu>
@@ -179,6 +181,7 @@ export function OpenInIdeMenu({
     // `is-rail` 让菜单改以整条头部为锚（窄面板里定宽右对齐会被削边，见 files.css）。
     <div className={`file-ide${variant === "rail" ? " is-rail" : ""}`} ref={root}>
       {variant === "rail" ? (
+        <>
         <button
           ref={trigger}
           type="button"
@@ -188,9 +191,12 @@ export function OpenInIdeMenu({
           aria-disabled={blocked ? true : undefined}
           aria-label="用编程 IDE 打开这个文件夹"
           onClick={toggle}
+          {...blockedTip.anchorProps}
         >
           <Code size={13} aria-hidden="true" />
         </button>
+        {blocked && <HoverTip at={blockedTip.at}>{blocked}</HoverTip>}
+        </>
       ) : (
         <IconButton
           ref={trigger}

@@ -41,7 +41,7 @@ const AWAY: Record<string, readonly [number, string]> = {
 };
 
 /** 浏览器在顶层开一个页面。老浏览器不发 `Sec-Fetch-*`，分不清是不是 iframe，也算。 */
-const opensPage = ({ headers }: Request): boolean =>
+export const opensPage = ({ headers }: Request): boolean =>
   (headers.get("sec-fetch-dest") ?? (headers.get("upgrade-insecure-requests") === "1" ? "document" : "")) === "document";
 
 export class PreviewHost {

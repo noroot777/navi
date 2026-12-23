@@ -13,6 +13,7 @@ import { ImagePreviewGroup, PreviewableImage } from "../components/ImagePreview.
 import { attachmentView, formatInstant } from "../task-detail/utils.ts";
 import { MemoEditor } from "./MemoEditor.tsx";
 import type { TaskMemoContent } from "../lib/apiTaskMemos.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import type { MemoDraft, MemoEditDraft } from "./taskMemoDrafts.ts";
 
 /** 折起来时露几行。再少就看不出这条在说什么，再多就等于没折。 */
@@ -160,6 +161,7 @@ export function TaskMemoCard({ taskId, memo, busy, highlight, draft, onDraft, on
  * 压成回复框里那种 54px 的小方块就认不出画的是什么了。非图片的文件只留一个名字。
  */
 function MemoAttachments({ paths }: { paths: readonly string[] }) {
+  useResourceRoots();
   if (!paths.length) return null;
   return (
     <ImagePreviewGroup>

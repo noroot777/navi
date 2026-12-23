@@ -8,6 +8,7 @@ import { taskFileResolver } from "../components/markdownPolicy.ts";
 import type { NativeWorkItem } from "./nativeWorkModel.ts";
 import { NATIVE_WORK_NO_ASSIGNMENT } from "./nativeWorkModel.ts";
 import { nativeAgentSegments } from "./nativeAgentSegments.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { turnImageMarkdown } from "./turnImages.ts";
 import { segmentContentSize } from "./conversationContentSize.ts";
 import { NativeWorkHeadline } from "./NativeWorkMeta.tsx";
@@ -23,6 +24,7 @@ export function NativeAgentConversation({ row, taskId, statusLabel, error, onRet
   const scroll = useRef<HTMLDivElement>(null);
   const segments = useMemo(() => nativeAgentSegments(row.activity ?? []), [row.activity]);
   const resolveFile = useMemo(() => taskFileResolver(taskId), [taskId]);
+  const roots = useResourceRoots();
   const running = row.status === "running";
   const pending = row.status === "pending";
   const finalResult = segments.length > 0 && (row.status === "completed" || row.status === "failed")
@@ -33,15 +35,15 @@ export function NativeAgentConversation({ row, taskId, statusLabel, error, onRet
   // live 档),不比从前差(审查第 8 轮 R2 同类漏口:这三处原先只会读当前文件)。
   const messageBody = useMemo(
     () => (row.message ? turnImageMarkdown(row.message, row.messageImages, taskId) : null),
-    [row.message, row.messageImages, taskId],
+    [row.message, row.messageImages, taskId, roots],
   );
   const resultBody = useMemo(
     () => (row.result ? turnImageMarkdown(row.result, row.resultImages, taskId) : null),
-    [row.result, row.resultImages, taskId],
+    [row.result, row.resultImages, taskId, roots],
   );
   const finalResultBody = useMemo(
     () => (finalResult ? turnImageMarkdown(finalResult, row.resultImages, taskId) : null),
-    [finalResult, row.resultImages, taskId],
+    [finalResult, row.resultImages, taskId, roots],
   );
   /* 这一屏到底显示了多少字。两条规矩:
      ① 按**归一化之后**的 segments 算,不按原始 activity 条数 —— 同一个附件被重复通知时

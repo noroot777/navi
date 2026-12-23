@@ -28,7 +28,7 @@ export function MarkdownFileBody({ taskId, file, anchor = null }: {
   const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
   const resolveFile = useMemo((): MarkdownFileResolver => (destination) => {
     const path = linkFilePath(destination, taskId, dir);
-    return path ? { name: path.split("/").pop() || path, url: api.taskFileRawUrl(taskId, path) } : null;
+    return path ? { name: path.split("/").pop() || path, url: api.taskFileRawUrl(taskId, path), unverified: { taskId, path } } : null;
   }, [taskId, dir]);
   return (
     <div className="file-viewer__doc" ref={root}>

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } 
 import { CaretDown, CaretUp, Desktop, X } from "@phosphor-icons/react";
 import type { ComputerUseFrame } from "@navi/shared/task-runtime";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
+import { useOnComputerOnly } from "../files/onComputerOnly.ts";
+import { useResourceRoots } from "../lib/resourceRoots.ts";
 import { attachmentView } from "../task-detail/utils.ts";
 import type { TaskRuntime } from "./useTaskRuntime.ts";
 import { runtimeApi } from "./runtimeApi.ts";
@@ -42,17 +44,20 @@ function ComputerSurface({ taskId, frame, onEnded, onAspectRatio }: {
 }) {
   const live = useComputerLivePreview(taskId, frame);
   const tip = useHoverTip({ placement: "left" });
+  const blocked = useOnComputerOnly();
   const [failed, setFailed] = useState("");
   const [activating, setActivating] = useState(false);
   const [error, setError] = useState("");
+  useResourceRoots();
   const image = attachmentView(frame.path);
   useEffect(() => { if (live.ended) onEnded(); }, [live.ended, onEnded]);
   if (!image.url || !image.image) return null;
   if (live.ended) return null;
   return <>
     <button type="button" className="runtime-computer-target" aria-label="切到正在操作的应用"
-      aria-disabled={!frame.target || activating} {...tip.anchorProps}
+      aria-disabled={!!blocked || !frame.target || activating} {...tip.anchorProps}
       onClick={() => {
+        if (blocked) { setError(blocked); return; }
         if (!frame.target || activating) return;
         setActivating(true); setError("");
         void runtimeApi.activateComputer(taskId, frame).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
@@ -61,7 +66,7 @@ function ComputerSurface({ taskId, frame, onEnded, onAspectRatio }: {
       <img src={live.source || image.url} alt={live.source ? "电脑操作实时画面" : "电脑操作的最近截图"} onError={() => setFailed(frame.path)}
         onLoad={({ currentTarget }) => { if (currentTarget.naturalHeight) onAspectRatio(currentTarget.naturalWidth / currentTarget.naturalHeight); }} />
     </button>
-    <HoverTip at={tip.at}>{frame.target ? `切到${frame.target.name}` : "未取得目标应用，无法切换"}</HoverTip>
+    <HoverTip at={tip.at}>{blocked ?? (frame.target ? `切到${frame.target.name}` : "未取得目标应用，无法切换")}</HoverTip>
     {!live.source && failed === frame.path && <p role="alert">截图暂时无法加载</p>}
     {live.error && <p role="status">{live.error}
       {live.permission ? <button type="button" onClick={live.requestPermission}>允许实时画面</button>

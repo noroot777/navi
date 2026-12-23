@@ -11,6 +11,7 @@ import { currentWebBuild } from "./web-build.js";
 import { revokeTunnelsOf } from "./hub/bindings.js";
 import { seedBundledWeb, seedPackagedWebBuilds } from "./hub/bundled-web.js";
 import { mountForwardCatchAll, mountForwardedHealth } from "./hub/forward-routes.js";
+import { mountPageHost } from "./hub/page-host.js";
 import { setHubPresenceProvider } from "./hub/presence.js";
 import { PreviewHost } from "./hub/preview-host.js";
 import { pageNotViaHub } from "./hub/route-split.js";
@@ -67,7 +68,10 @@ export async function bootHub(): Promise<AssembledServer> {
     // 预览域名整个在这里分流出去，后面的一样都碰不到（hub/preview-host.ts）。
     // Hub 自己处理的接口不发 `x-navi-web-hash`：那个头说的是「本机此刻是哪份前端」，由本机自己带、Hub 原样
     // 转（docs/hub.md 5.1 第 4 条）。Hub 自己也盖一份的话，页面会拿 Hub 自带那份去和本机的比，平白提示刷新。
-    outer: (app) => previewHost.mount(app),
+    outer: (app) => {
+      previewHost.mount(app);
+      mountPageHost(app, registry);
+    },
     wrapAuthGate: (gate) => gate,
     beforeAuth() {},
     afterAuth() {},
