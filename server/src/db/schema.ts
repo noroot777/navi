@@ -1,4 +1,4 @@
-import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { ProjectPreviewConfig } from "@navi/shared/preview";
 import type { ProjectCommandsConfig } from "@navi/shared/project-commands";
 import type { ProjectAvatar } from "@navi/shared/project-avatar";
@@ -590,6 +590,16 @@ export const uploads = sqliteTable("uploads", {
   createdAt: text("created_at").notNull(),
 });
 
+// 附件**还交给了**哪些任务。`uploads.taskId` 只记它最初归哪条任务;带着它去别的任务(Bot 派活、代答,
+// 拿旧附件建任务或回复)在这里各记一行,原归属不动。读权限和接力打包两边都认(`uploads.ts` handUploads)。
+export const uploadRefs = sqliteTable("upload_refs", {
+  file: text("file").notNull(),
+  taskId: text("task_id").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.file, t.taskId] }),
+  byTask: index("upload_refs_task_idx").on(t.taskId),
+}));
 
 export const taskBranchReceipts = sqliteTable("task_branch_receipts", {
   id: text("id").primaryKey(),

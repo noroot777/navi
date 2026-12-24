@@ -19,6 +19,9 @@ import { questionWaitOrigin } from "./task-wait-ownership.js";
 import type { QuestionRecord } from "@navi/shared/questions";
 import type { TaskRow } from "./task-store.js";
 import { botAnswerLedger } from "./bot/ledger.js";
+import { botHandover } from "./bot/files.js";
+import { botOfActor } from "./bot/registry.js";
+import { bindUploadsToTask, handableUploads, handUploads } from "./uploads.js";
 
 export type TaskAnswerBody = QuestionAnswerInput & { answer?: string; attachments?: string[] };
 
@@ -32,8 +35,6 @@ export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBo
     return c.json({ error: "attachments 必须是路径数组" }, 400);
   }
   if (b.questionOccurrence !== undefined && typeof b.questionOccurrence !== "string") return c.json({ error: "questionOccurrence 必须是文本" }, 400);
-  // 附件随答复一起进那一轮（与回复同一条路：投递时拼进提示词、文件归到这个任务）。
-  const attachments = b.attachments?.length ? { attachments: b.attachments } : {};
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return c.json({ error: "not found" }, 404);
   const availability = questionAnswerAvailability(task);
@@ -51,7 +52,13 @@ export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBo
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, error instanceof TypeError ? 400 : 409);
   }
-  const delivered = await deliverAnswer(c, task, record, attachments);
+  // 附件随答复一起进那一轮（与回复同一条路）：投递时拼进提示词，文件在认领那一笔里交给这个任务。Bot 只能转它收到过的。
+  const actor = actorOf(c);
+  const bot = await botOfActor(actor);
+  const given = bot ? await botHandover(bot, record.reply, b.attachments)
+    : { paths: b.attachments ?? [], names: await handableUploads(actor, b.attachments) };
+  if ("error" in given) return c.json({ error: given.error }, 400);
+  const delivered = await deliverAnswer(c, task, record, { attachments: given.paths, handed: given.names });
   return c.json(delivered.body, delivered.status);
 }
 
@@ -71,9 +78,10 @@ export async function answerRouteFor(task: TaskRow) {
   return { origin, route, sideways };
 }
 
-/** 认领这一问并把答复送进提问的那条会话。 */
+/** 认领这一问并把答复送进提问的那条会话。`handed` = 附件里核过、可以交给这条任务的那几份（uploads.ts）。 */
 export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionRecord, options: {
   attachments?: string[];
+  handed?: string[];
 } = {}): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
   const taskId = task.id;
   const attachments = options.attachments?.length ? { attachments: options.attachments } : {};
@@ -91,6 +99,8 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
     reviewQueued = await queueReviewAnswer(transaction, task,
       pendingMessageRow({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id }));
     await botLedger?.(transaction, record);
+    if (options.attachments?.length) await bindUploadsToTask(options.attachments, taskId, acting, transaction);
+    await handUploads(options.handed ?? [], taskId, transaction);
   };
   try {
     if (!await claimQuestionAnswer(task, record, onClaim)) {

@@ -14,7 +14,7 @@ import { notePrerequisiteProgress } from "./prerequisite-launch.js";
 import { publishPendingMessages } from "./pending-messages.js";
 import { republishWaitsOf } from "./pending-wait.js";
 import { closeQueueGap } from "./queues.js";
-import { acceptGateRuns, freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, groups, monitors, noteTasks, projects, queueItems, schedules, scheduledMessages, sessionTurns, sessions, taskMemos, taskNotices, taskReads, taskWrites, tasks, teamInbound, taskBranchReceipts, taskDiskCleanups } from "./db/schema.js";
+import { acceptGateRuns, freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, groups, monitors, noteTasks, projects, queueItems, schedules, scheduledMessages, sessionTurns, sessions, taskMemos, taskNotices, taskReads, taskWrites, tasks, teamInbound, taskBranchReceipts, taskDiskCleanups, uploadRefs } from "./db/schema.js";
 import { beginTaskRevocation, settleTaskRevocation } from "./claude-monitor-revoked.js";
 import { stopMonitorsForTask } from "./monitor-reclaim.js";
 import { stopAcceptGatesForTask } from "./accept-gate.js";
@@ -123,6 +123,7 @@ async function deleteTaskRows(taskId: string): Promise<void> {
     // 之后的登记在同一个 batch 里就看不到这个前置、落不下来(pending-after.ts 文件头)。
     latchWaitersOnDelete(taskId),
     db.delete(taskBranchReceipts).where(eq(taskBranchReceipts.taskId, taskId)),
+    db.delete(uploadRefs).where(eq(uploadRefs.taskId, taskId)),
     // 被挡回的用户操作:不删就是一堆指着已删任务、再也打不开的孤儿行。
     db.delete(taskNotices).where(eq(taskNotices.taskId, taskId)),
     // 它写过的位置(生成物面板的并发裁决用):任务没了就没人再问。

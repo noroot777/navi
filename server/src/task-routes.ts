@@ -22,7 +22,7 @@ import { TeamAcceptingError } from "./team-admission.js";
 import { advanceQueueInBackground } from "./scheduler.js";
 import { setTaskStatus } from "./status.js";
 import { createTasks, enrichTasks, publishTaskUpdated, toTaskListItem } from "./task-store.js";
-import { bindUploadsToTask } from "./uploads.js";
+import { attachUploads } from "./uploads.js";
 import { duetTopicText } from "./duet/user-message.js";
 import { attachmentsPrompt, id, now, taskBody } from "./util.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
@@ -356,7 +356,7 @@ api.post("/tasks", async (c) => {
     advanceQueueInBackground(b.appendToQueue);
   }
   // 附件跟着任务走进项目轴:同项目的人在会话里看得见这张图,就该读得到它(uploads.ts)。
-  // 只认「还没归属」或「本来就是我的」文件 —— 否则把别人私有随手记的附件路径写进
+  // 只认动手的这个人自己读得到的 —— 否则把别人私有随手记的附件路径写进
   // attachments 就能给它敞开一条项目轴的读路。
   //
   // 这里问的是**这次请求的人**,不是上面那个 taskOwner:附件是随请求体上来的,能不能
@@ -364,7 +364,7 @@ api.post("/tasks", async (c) => {
   // 分家(taskOwner 继承父任务,§八),按 taskOwner 判会把上传者本人挡在门外 ——
   // Bob 给 Alice 的任务开一条子任务、附上自己刚传的图,正文里写着路径却谁都打不开
   // (第 5 轮审查 P2)。归属决定执行环境,授权看操作人,两个问题两个答案。
-  await bindUploadsToTask(b.attachments, taskId, ownerIdOf(actorOf(c)));
+  await attachUploads(actorOf(c), b.attachments, taskId);
   return c.json(created!, 201);
 });
 

@@ -273,6 +273,11 @@ export async function ensureSchema() {
     CREATE TABLE IF NOT EXISTS uploads (
       file TEXT PRIMARY KEY, owner_user_id TEXT, task_id TEXT, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS upload_refs (
+      file TEXT NOT NULL, task_id TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY (file, task_id)
+    );
+    CREATE INDEX IF NOT EXISTS upload_refs_task_idx ON upload_refs (task_id);
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY, name TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'member', dir_name TEXT NOT NULL,

@@ -23,6 +23,7 @@ import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { handoffBlockReason } from "../handoff-guard.js";
 import { releaseTurn } from "../runs.js";
+import { attachUploads } from "../uploads.js";
 import { lastOpenedGateVersion } from "./gate-version.js";
 import { resolveGate } from "./gates.js";
 import { acquireDuetTurn, resumeAtGate } from "./index.js";
@@ -78,6 +79,7 @@ export function mountDuetGateRoutes(api: Hono): void {
     if (typeof action === "string") return c.json({ error: action }, 400);
     const t = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
     if (t?.archived) return c.json({ error: "讨论已归档，先取消归档再继续", archived: true }, 409);
+    if (t && "attachments" in action) await attachUploads(actorOf(c), action.attachments, taskId);
 
     // ① 讨论正在等这扇门。
     const resolved = resolveGate(taskId, action, expectedVersion);

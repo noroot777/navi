@@ -6,7 +6,7 @@ import { actorOf, ownerIdOf } from "./auth/context.js";
 import { db } from "./db/index.js";
 import { tasks } from "./db/schema.js";
 import { UPLOADS_DIR } from "./paths.js";
-import { bindUploadsToTask, canReadUpload, uploadFileName } from "./uploads.js";
+import { attachUploads, canReadUpload, uploadFileName } from "./uploads.js";
 import { AnnotationConflict, getAnnotationBatch, listAnnotationBatches, saveAnnotationBatch, submitAnnotationBatch } from "./page-annotation-store.js";
 import { deliverPendingMessages } from "./pending-messages.js";
 import { annotationReviewStatus, saveAnnotationDecision } from "./page-annotation-review.js";
@@ -47,7 +47,7 @@ export function mountPageAnnotationRoutes(api: Hono): void {
       for (const path of paths) {
         if (path !== join(UPLOADS_DIR, uploadFileName(path)) || !(await canReadUpload(actorOf(c), path))) return c.json({ error: "附件不存在或不可访问" }, 404);
       }
-      await bindUploadsToTask(paths, batch.taskId, ownerIdOf(actorOf(c)));
+      await attachUploads(actorOf(c), paths, batch.taskId);
       return c.json(await saveAnnotationBatch(batch, body.revision, ownerIdOf(actorOf(c))));
     } catch (reason) {
       return c.json({ error: reason instanceof Error ? reason.message : "保存失败" }, reason instanceof AnnotationConflict ? 409 : 400);

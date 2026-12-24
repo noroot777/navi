@@ -20,6 +20,7 @@ import { replyWithAnnotationBatch } from "./page-annotation-routes.js";
 import { taskCliCommand } from "./task-cli-command.js";
 import { botContextCommand } from "./bot/context-routes.js";
 import { appendTaskTimeline, alertLine } from "./task-timeline.js";
+import { attachUploads } from "./uploads.js";
 
 export type TaskReplyBody = {
   text?: string;
@@ -94,6 +95,8 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
   // Bot 对话里的 /compact、/clear 由 Navi 自己的上下文管理接下（bot/context-routes.ts）。
   const botCommand = await botContextCommand(taskId, { text: b.text, attachments: b.attachments, deferred: !!(b.sendAt || b.afterTaskId) });
   if (botCommand) return c.json(botCommand.body, botCommand.status);
+  // 在这里而不是投递时：能不能把别处的附件交给这条任务，要问发话的这个人（uploads.ts）。
+  await attachUploads(actorOf(c), b.attachments, taskId);
   try {
     const command = await taskCliCommand(c, r, b);
     if (command) return command;

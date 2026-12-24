@@ -8,7 +8,8 @@
 // 所以文件得有个能查的归属。判据两条,与库里其它面同一套口径:
 //   · 个人面 —— 上传者本人恒可读(`ownerUserId`);
 //   · 项目轴 —— 附到某个任务上的文件,那个任务看得见的人都可读(`taskId`)。
-//     共享项目里的会话是给全体成员看的,里面的图当然也是。
+//     共享项目里的会话是给全体成员看的,里面的图当然也是。交给了几条任务就几条都算
+//     (`upload_refs`,handUploads):把附件带进一条任务,就是要那条任务里的人和智能体看见它。
 //
 // **没有登记行**的文件按「无主资产」处置:只有实例管理员可读 —— 与 `auth/owned.ts` 对
 // `ownerUserId IS NULL` 的处置逐字一致。存量文件由转多人时的 `claimExistingUploads`
@@ -16,22 +17,25 @@
 // 失败方向是拒绝而不是放行。
 //
 // 自用模式下**整条判据透明**:一律放行,与本功能上线前逐字节一致。
+import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
-import { tasks, uploads } from "./db/schema.js";
+import { tasks, uploadRefs, uploads } from "./db/schema.js";
 import { UPLOADS_DIR } from "./paths.js";
 import { scanUploadNames, scanUploadRuns } from "./handoff-uploads.js";
 import type { Actor } from "./auth/context.js";
-import { ANONYMOUS_ACTOR, isAccountHolder, isAdminActor } from "./auth/context.js";
+import { ANONYMOUS_ACTOR, isAccountHolder, isAdminActor, isHumanPrincipal, ownerIdOf } from "./auth/context.js";
 import { isMultiUser } from "./auth/mode.js";
 import { getUser } from "./auth/store.js";
 import { visibleTaskIds } from "./auth/visibility.js";
 import { now } from "./util.js";
 import type { AgentEvent } from "@navi/shared";
 import type { SessionTraceEvent } from "./transcript.js";
+
+type UploadStore = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** 路径 / URL 段 → UPLOADS_DIR 下的文件名。Windows 的反斜杠也归一。 */
 export const uploadFileName = (pathOrName: string): string =>
@@ -113,17 +117,22 @@ export async function registerUpload(
  * 后面 —— 「这段文本到哪里为止」在文本层不可判定,沿那条路修了三轮都是补丁(推演见
  * `collectUploads`)。归属这件事这张表本来就记着,而且比正文全:agent 落的图、讨论回合的
  * 图压根不在正文里,靠 `backfillArtifactUploads` / `watchAgentUploads` 登记进来。
+ *
+ * 归它的(`uploads.taskId`)和别处交给它的(`upload_refs`)都算。
  */
 export async function taskUploadNames(taskId: string): Promise<string[]> {
   if (!taskId) return [];
-  const rows = await db.select({ file: uploads.file }).from(uploads).where(eq(uploads.taskId, taskId));
-  return rows.map((row) => row.file);
+  const [owned, handed] = await Promise.all([
+    db.select({ file: uploads.file }).from(uploads).where(eq(uploads.taskId, taskId)),
+    db.select({ file: uploadRefs.file }).from(uploadRefs).where(eq(uploadRefs.taskId, taskId)),
+  ]);
+  return [...new Set([...owned, ...handed].map((row) => row.file))];
 }
 
 /**
  * 本机对这批名字的既有登记情况,接力落地拿它决定撞名时改名还是复用(handoff-uploads.ts)。
  *   · `registered` —— 有登记行的名字。文件被删、行还在的也算撞名。
- *   · `boundToTask` —— 登记行**已经就挂在这条接力任务上**。只有这一档可以复用本机
+ *   · `boundToTask` —— **已经就挂在这条接力任务上**(归它的,或交给过它的)。只有这一档可以复用本机
  *     那份字节:授权面与「新写一份再登记给这条任务」完全等价(接力移回的常态)。
  * 其余撞名一律改名落地 —— 「字节一样」不代表「这条任务的人读得到」:本机那份可能是
  * 某人的私有附件、或挂在一条导入方看不见的任务上,复用就等于让附件可读性取决于一条
@@ -136,9 +145,10 @@ export async function localUploadNames(
   const registered = new Set<string>();
   const boundToTask = new Set<string>();
   if (!names.length) return { registered, boundToTask };
+  const held = new Set(await taskUploadNames(taskId));
   for (const row of await db.select().from(uploads).where(inArray(uploads.file, names))) {
     registered.add(row.file);
-    if (row.taskId === taskId) boundToTask.add(row.file);
+    if (held.has(row.file)) boundToTask.add(row.file);
   }
   return { registered, boundToTask };
 }
@@ -171,7 +181,7 @@ export async function bindUploadsToTask(
   taskId: string,
   actorUserId: string | null,
   /** 跟建任务同一笔事务时传进来（派出挂在回复框顶上的活，dispatch-suggestion-launch.ts）。 */
-  store: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0] = db,
+  store: UploadStore = db,
 ): Promise<void> {
   const names = [...new Set((paths ?? []).map(uploadNameOf).filter((name): name is string => !!name))];
   if (!names.length) return;
@@ -181,6 +191,46 @@ export async function bindUploadsToTask(
     if (row.ownerUserId && row.ownerUserId !== actorUserId) continue;
     await store.update(uploads).set({ taskId }).where(eq(uploads.file, row.file));
   }
+}
+
+/**
+ * 这个人能把其中哪几份交给别的任务(给文件名)。交出去之后目标任务看得见的人都读得到,所以先问:
+ *   · 人 —— 自己读得到的就能转交,同 `readableUploads`:他本来就能下载下来再传一遍;
+ *   · 回合凭证 —— 多人模式下只认**它那条任务手里**的。它带的 userId 是任务 owner 的,按「owner 读得到」
+ *     放行的话,共享任务里任何人都能指使它把 owner 的私有附件敞开给整个项目(同 repairUploadClaim)。
+ *     Bot 另有自己的名单(bot/files.ts botHandover)。
+ * 接力代理进来的请求没有本机身份,readableUploads 按未登录处置,一份都交不出去。
+ */
+export async function handableUploads(actor: Actor, paths: string[] | undefined): Promise<string[]> {
+  const names = [...new Set((paths ?? []).map(uploadNameOf).filter((name): name is string => !!name))];
+  if (!names.length) return [];
+  const held = !isHumanPrincipal(actor) && await isMultiUser() ? new Set(await taskUploadNames(actor.taskId ?? "")) : null;
+  const readable = await readableUploads(ownerIdOf(actor));
+  const out: string[] = [];
+  for (const name of names) {
+    if (held ? !held.has(name) : !(await readable(name))) continue;
+    if (existsSync(join(UPLOADS_DIR, name))) out.push(name);
+  }
+  return out;
+}
+
+/**
+ * 把这几份交给一条任务:原归属不动,给它记一条引用(已经归它的不用记)。
+ * **这里不问权限**,名单要先过 `handableUploads` 或 `botHandover`。
+ */
+export async function handUploads(names: string[], taskId: string, store: UploadStore = db): Promise<void> {
+  if (!names.length) return;
+  const own = new Set((await store.select({ file: uploads.file }).from(uploads)
+    .where(and(inArray(uploads.file, names), eq(uploads.taskId, taskId)))).map((row) => row.file));
+  const rows = names.filter((file) => !own.has(file)).map((file) => ({ file, taskId, createdAt: now() }));
+  if (rows.length) await store.insert(uploadRefs).values(rows).onConflictDoNothing();
+}
+
+/** 请求里带着附件的入口统一走这一句:还没归属的归这条任务,已经归了别处的记一条引用。 */
+export async function attachUploads(actor: Actor, paths: string[] | undefined, taskId: string): Promise<void> {
+  if (!paths?.length) return;
+  await bindUploadsToTask(paths, taskId, ownerIdOf(actor));
+  await handUploads(await handableUploads(actor, paths), taskId);
 }
 
 /**
@@ -317,8 +367,9 @@ export async function canReadUpload(actor: Actor, file: string): Promise<boolean
   const row = (await db.select().from(uploads).where(eq(uploads.file, name))).at(0);
   if (!row) return isAdminActor(actor);
   if (row.ownerUserId ? row.ownerUserId === actor.userId : isAdminActor(actor)) return true;
-  if (row.taskId) return (await visibleTaskIds(actor, [row.taskId])).length > 0;
-  return false;
+  const handed = await db.select({ taskId: uploadRefs.taskId }).from(uploadRefs).where(eq(uploadRefs.file, name));
+  const holders = [...(row.taskId ? [row.taskId] : []), ...handed.map((ref) => ref.taskId)];
+  return (await visibleTaskIds(actor, holders)).length > 0;
 }
 
 /**
