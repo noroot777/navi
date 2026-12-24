@@ -195,13 +195,13 @@ export async function runTurn(args: {
   const rowId = reuseRowId ?? id();
   let turnStart = "";
   let waiting = false;
-  const { handle, lastWord } = await launchTurn(taskId, args.launch, (waitMs) => {
+  const { handle, lastWord } = await launchTurn(taskId, args.launch, (waitMs, why) => {
     // 等着再送的这段时间,页面上要看得见在等什么:先把这一轮的气泡开出来,真起跑时接着用同一个(duetState.ts)。
     waiting = true;
     recordTurnStart({ type: "duet.progress", taskId, round, speaker, phase: "start", startedAt: turnStart });
     recordTurnDiagnostic({
       type: "agent.event", taskId, sessionId: rowId, role,
-      event: { kind: "error", message: resendingNote(waitMs), level: "notice", affectsTurn: false },
+      event: { kind: "error", message: resendingNote(waitMs, why), level: "notice", affectsTurn: false },
     });
   }, () => {
     turnStart = nextTurnStart(rowId);
@@ -221,9 +221,14 @@ export async function runTurn(args: {
   }).catch((error: unknown) => {
     // 等着再送的时候停下的(或者再起没起来):开出来的那个气泡得有个交代,刷新后也看得见那句话还留着。
     if (waiting) {
+      const notice = undeliveredNote("refused");
+      const at = now();
       try {
-        appendRow(taskId, { ...args.extra, round, speaker, text: "", raised: false, agrees: false, notice: undeliveredNote("refused"), startedAt: turnStart, at: now() });
+        appendRow(taskId, { ...args.extra, round, speaker, text: "", raised: false, agrees: false, notice, startedAt: turnStart, at });
       } catch { /* best effort */ }
+      // 开着的页面跟刷新后看到的是同一个收尾。
+      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: notice, at } });
+      bus.publish({ type: "duet.progress", taskId, round, speaker, phase: "end", at, startedAt: turnStart });
     }
     throw error;
   });

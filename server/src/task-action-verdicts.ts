@@ -50,6 +50,8 @@ export type ActionFacts = ArchiveActivity & {
   checkpointBlock: string | null;
   /** 挂着还没兑现的开工请求（等前置站齐 / 等同组名额 / 等放开，launch-request.ts）：停止能撤回它。 */
   prerequisiteRequest?: boolean;
+  /** 讨论被重启打断、没人点也会自己接着谈（duet/pending-note.ts）。 */
+  resumesByItself?: boolean;
   /**
    * 团队任务才有：名下每个执行者的状态、它所在的那一批（分组）有没有被停下，以及有没有一句收下了还没送到的话会把
    * 团队叫起来（team/halt-boundary.ts）。停止全组看整个团队。
@@ -166,15 +168,16 @@ export function primaryAction(f: ActionFacts): PrimaryAction | null {
 }
 
 /**
- * 停止（`POST /tasks/:id/stop`）。三样有一样就有东西可停：待启动的队列运行请求（撤销它）、活着的
- * 进程（杀掉）、状态还停在 running / queued（进程已丢或还没 spawn，直接落 canceled）。
+ * 停止（`POST /tasks/:id/stop`）。四样有一样就有东西可停：待启动的队列运行请求（撤销它）、活着的
+ * 进程（杀掉）、状态还停在 running / queued（进程已丢或还没 spawn，直接落 canceled）、
+ * 重启打断的讨论正等着自己接着谈（duet/pending-note.ts，同样落 canceled）。
  */
 export function stopVerdict(f: ActionFacts): Verdict {
   const { task } = f;
   const request = task.queueAdvanceRequest;
   const pendingAdvance = !!request && request.resumePromptGeneration === task.resumePromptGeneration
     && ["paused", "backlog", "queued", "running"].includes(task.status);
-  if (pendingAdvance || f.prerequisiteRequest || f.liveProcess || live(task.status)) return OK;
+  if (pendingAdvance || f.prerequisiteRequest || f.liveProcess || f.resumesByItself || live(task.status)) return OK;
   return hide("任务没有在运行的进程可停止", { status: task.status });
 }
 

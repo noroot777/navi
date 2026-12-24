@@ -9,6 +9,7 @@
 import type { StopSettle } from "../runs.js";
 import { CanceledRun, discardStartingRun, isCanceling, markStopped, takeStartFreeze, trackRun } from "../runs.js";
 import type { InputAcceptance, RunHandle } from "../executors/types.js";
+import { isExecutionNotice } from "../session-notice.js";
 import { awaitTurnInput, lastWordOnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
@@ -32,19 +33,19 @@ export const undeliveredNote = (word: Exclude<InputAcceptance, "accepted">): str
   ? "讨论者没有收到你刚才说的那句话，不会再自动送。它还留着：重试，或者再说一句，都会一起送过去。"
   : "说不清讨论者收没收到你刚才说的那句话，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
 
-export const resendingNote = (waitMs: number): string =>
-  `讨论者没有收到你刚才说的那句话，${waitMs < 1_000 ? "马上" : waitMs < 60_000 ? `${waitMs / 1_000} 秒后` : `${waitMs / 60_000} 分钟后`}再送。不想等就点停止，它会留着。`;
+export const resendingNote = (waitMs: number, why: string): string =>
+  `讨论者没有收到你刚才说的那句话${why ? `（${why}）` : ""}，${waitMs < 1_000 ? "马上" : waitMs < 60_000 ? `${waitMs / 1_000} 秒后` : `${waitMs / 60_000} 分钟后`}再送。不想等就点停止，它会留着。`;
 
 /**
  * 讨论的每一次发言都从这里起跑，停没停只在这里定论（同单飞那条路，turn-freeze.ts）：先取持久事实（最后一个 await），再同步
  * 消费起跑撤回标记 —— 两轮之间没有句柄可杀时，停止、分组暂停、「全部停下」留下的只有它。标记转成停止标记再抛：开场两位
  * 并行起跑，撤回的是这一场，不是先读到标记的那一位。`start` 里不能有 await：停止请求落进那个窗口就既杀不到也拦不住。
  *
- * `waiting` = 明确没收下、`waitMs` 之后再送，在开始等之前调。返回的 `lastWord` 是「最后再问一次收没收下」，给这一轮失败收尾时用；
+ * `waiting` = 明确没收下、`waitMs` 之后再送，在开始等之前调，`why` 是执行器说的原因。返回的 `lastWord` 是「最后再问一次收没收下」，给这一轮失败收尾时用；
  * 不带话的发言没有。
  */
 export async function launchTurn(
-  taskId: string, launch: TurnLaunch | undefined, waiting: (waitMs: number) => void, start: () => RunHandle,
+  taskId: string, launch: TurnLaunch | undefined, waiting: (waitMs: number, why: string) => void, start: () => RunHandle,
 ): Promise<{ handle: RunHandle; lastWord?: () => Promise<InputAcceptance> }> {
   for (let tries = 0; ; tries++) {
     await launch?.asking?.();
@@ -71,15 +72,28 @@ export async function launchTurn(
       const lastWord = await confirmDelivery(taskId, handle, launch.delivered);
       const waitMs = RESEND_MS[tries];
       if (lastWord.soFar() !== "refused" || waitMs === undefined || isCanceling(taskId)) return { handle, lastWord: lastWord.ask };
+      const why = await refusalReason(handle);
       discardStartingRun(taskId, handle);
       await launch.unasked?.();
-      waiting(waitMs);
+      waiting(waitMs, why);
       await waitToResend(taskId, waitMs);
     } catch (error) {
       discardStartingRun(taskId, handle);
       throw error;
     }
   }
+}
+
+/** 被拒收的那一次，执行器自己说的原因：登录失效、配置不对这类要人去修的，等着再送的时候就得看得见。有界地等，没说就是空的。 */
+async function refusalReason(handle: RunHandle): Promise<string> {
+  const said: string[] = [];
+  const read = (async () => {
+    for await (const event of handle.events) if (event.kind === "error" && !isExecutionNotice(event)) said.push(event.message.trim());
+  })().catch(() => { /* 说到哪算哪 */ });
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([read, new Promise<void>((resolve) => { timer = setTimeout(resolve, 1_000); })]);
+  clearTimeout(timer);
+  return said.filter(Boolean).join("；");
 }
 
 function withdrawIfStopped(taskId: string, held: StopSettle | null = null): void {

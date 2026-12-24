@@ -10,15 +10,16 @@
 // 只有一种例外：收下之后一轮都还没收过、进程就没了 —— 那是被打断的一轮，开机接着谈（resumePendingNotes）。收下之后被停下、
 // 被按住的不接（noteResumeHold），意见原样留着。进程死在「拿去问了、回执还没记下」当中的，说不清收没收到：告诉用户，由他定。
 import { and, eq, isNotNull, sql } from "drizzle-orm";
-import type { GateAction } from "@navi/shared";
+import type { GateAction, TaskStatus } from "@navi/shared";
 import { db, dbClient } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { handoffBlockReason } from "../handoff-guard.js";
-import { turnFreezeReason } from "../turn-freeze.js";
+import { freezeFacts, turnFreezeReason } from "../turn-freeze.js";
 import { handUploads, type HandableUploads } from "../uploads.js";
 import { id, now } from "../util.js";
 import { heard, resumeHeardLines } from "./heard-lines.js";
 import { appendUnsureTurn } from "./timeline.js";
+import { readRows } from "./transcript-file.js";
 
 export type GateNoteAction = Extract<GateAction, { kind: "inject" | "ask" }>;
 export interface PendingNote {
@@ -100,57 +101,87 @@ export async function endAsking(taskId: string): Promise<void> {
     .catch((error) => console.warn(`[navi] 讨论 ${taskId} 没谈成的那句没记下来:`, error));
 }
 
+/** 停在这几样上的才接着谈。 */
+export const RESUMABLE: TaskStatus[] = ["awaiting_review", "done", "failed"];
+
+/** 没人点，它也会自己接着谈：收下之后还没有哪一轮收过，也没人按着它。停止键认它（task-actions.ts）。 */
+export async function resumesByItself(task: typeof tasks.$inferSelect): Promise<boolean> {
+  if (!task.duetPendingNote || task.archived) return false;
+  const note = JSON.parse(task.duetPendingNote) as PendingNote;
+  if (note.asked) return false;
+  try { if (heard(task.id, note.id)) return false; } catch { /* 记录读不了：恢复者还在等它读得成 */ }
+  return !await noteResumeHold(task.id, true);
+}
+
 /**
  * 这场讨论此刻不许自己接着谈的原因；null = 可以。占着回合锁问，按持久事实当场读：占到锁时一次，
  * CLI 起跑前最后一次（turn.ts）。
  * 停在闸口、或已经收口的才接着谈：停下的（canceled）是人说了别跑，排着的（backlog）等轮到它，验收过的不再动。按没按住跟队列、
- * 定时同一份判据（task-hold.ts）；接力出去的在那一头谈。`turnFreezeReason` 会消费撤回标记，排在最后。
+ * 定时同一份判据（task-hold.ts）；接力出去的在那一头谈。`turnFreezeReason` 会消费撤回标记，排在最后；
+ * `peek` = 没占着锁、只看持久事实，不碰别人的标记。
  */
-export async function noteResumeHold(taskId: string): Promise<string | null> {
+export async function noteResumeHold(taskId: string, peek = false): Promise<string | null> {
   const task = (await db.select({ status: tasks.status, stage: tasks.stage, handoff: tasks.handoff }).from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return "任务已删除";
-  if (!["awaiting_review", "done", "failed"].includes(task.status)) return `讨论停在 ${task.status}`;
+  if (!RESUMABLE.includes(task.status as TaskStatus)) return `讨论停在 ${task.status}`;
   if (task.stage === "accepted" || task.stage === "merged") return "讨论已经验收";
-  return handoffBlockReason(task.handoff) ?? (await turnFreezeReason(taskId, true))?.reason ?? null;
+  return handoffBlockReason(task.handoff) ?? (await (peek ? freezeFacts : turnFreezeReason)(taskId, true))?.reason ?? null;
 }
 
 const UNSURE_NOTE = "服务在这句话送给讨论者的当中断开了，说不清讨论者收没收到，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
 
-async function resumeNote(taskId: string): Promise<void> {
+// 接手之前的那几步（占锁、读库、读记录）都可能一时不成。发出去不等于有人接手，所以每一场都有一个恢复者一直看着它，
+// 直到有了着落：一个回合真的接手了（之后收成什么样是那一轮的事）；或者用户停下、按住了它；或者它已经在等用户定。
+const LOOK_AGAIN_MS = [1_000, 5_000, 30_000];
+const lookAgain = (tries: number, look: (tries: number) => void): void => {
+  if (!dbClient.closed) setTimeout(() => look(tries + 1), LOOK_AGAIN_MS[Math.min(tries, LOOK_AGAIN_MS.length - 1)]!).unref();
+};
+
+/** 从不抛。只等到「要不要接着谈」有了结论，不等谈完：一场要谈到收尾才回来，不能一场等一场。 */
+async function recoverNote(taskId: string, tries = 0): Promise<void> {
+  if (dbClient.closed) return;
+  const again = (error?: unknown) => {
+    if (error && !dbClient.closed) console.error(`[navi] 讨论 ${taskId} 收下的意见这一下没能接着谈，隔一会儿再看:`, error);
+    lookAgain(tries, (next) => void recoverNote(taskId, next));
+  };
+  let action: GateNoteAction | null;
+  try { action = await noteToResume(taskId); } catch (error) { return again(error); }
+  if (!action) return;
+  const { resumeAtGate } = await import("./index.js");
+  // 谈哪一句、准不准跑，占到锁之后按当时的事实定。没接手又没人按着它（锁正忙、正在验收）= 晚点再看；别的回合收了会把它记成等用户定。
+  void resumeAtGate(taskId, action, { automatic: true })
+    .then(async (taken) => { if (!taken && !await noteResumeHold(taskId, true)) again(); })
+    .catch(again);
+}
+
+/** 这一场此刻要不要由开机恢复接着谈；null = 有着落了。 */
+async function noteToResume(taskId: string): Promise<GateNoteAction | null> {
   const stored = await storedNote(taskId);
   const note = owedNote(taskId, stored);
   if (!note) {
     if (stored) await settleGateNote(taskId, (JSON.parse(stored) as PendingNote).id);
-    return;
+    return null;
   }
-  if (note.asked) {
-    if (note.asked === "ended" || note.askedBy === PROCESS) return; // 等用户定；这个进程正在问
+  if (!note.asked) return note.action;
+  if (note.asked === "ended" || note.askedBy === PROCESS) return null; // 等用户定；这个进程正在问
+  // 先说再记：记那一笔没成会重来，说过的不说第二遍。
+  if (readRows(taskId).at(-1)?.error !== UNSURE_NOTE) {
     appendUnsureTurn(taskId, note.action.kind === "ask" && note.action.target === "B" ? "B" : "A", UNSURE_NOTE, now());
-    await db.update(tasks).set({ duetPendingNote: sql`json_set(${tasks.duetPendingNote}, '$.asked', 'ended')` }).where(isNote(taskId, note.id));
-    return;
   }
-  const { resumeAtGate } = await import("./index.js");
-  // 不等它谈完：一场要谈到收尾才回来，不能一场等一场。准不准跑、谈哪一句，占到锁之后按当时的事实定。
-  void resumeAtGate(taskId, note.action, { automatic: true })
-    .catch((error) => console.error(`[navi] 讨论 ${taskId} 收下的意见没能接着谈:`, error));
+  await db.update(tasks).set({ duetPendingNote: sql`json_set(${tasks.duetPendingNote}, '$.asked', 'ended')` }).where(isNote(taskId, note.id));
+  return null;
 }
 
-const BOOT_RETRY_MS = [1_000, 5_000, 30_000];
-
-/**
- * 开机：收下了、还没有哪一轮收过的，接着谈下去；停着的、等用户定的留着（见文件头）。只在开机走这一趟；库或讨论记录那一下
- * 没读成的隔一会儿再看，看几次为止 —— 已经接上的那些这时都不再是「还没有哪一轮收过」。
- */
+/** 只在开机走这一趟：收下了、还没有哪一轮收过的，接着谈下去；停着的、等用户定的留着（见文件头）。从不抛。 */
 export async function resumePendingNotes(tries = 0): Promise<void> {
   if (dbClient.closed) return;
+  let owed: { id: string }[];
   try {
     await resumeHeardLines();
-    const owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false)));
-    const missed = (await Promise.allSettled(owed.map(({ id: taskId }) => resumeNote(taskId)))).filter((one) => one.status === "rejected");
-    if (missed.length) throw new AggregateError(missed.map((one) => one.reason));
+    owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false)));
   } catch (error) {
-    console.error("[navi] 讨论里收下的意见有的没能接着谈:", error);
-    const wait = BOOT_RETRY_MS[tries];
-    if (wait !== undefined) setTimeout(() => void resumePendingNotes(tries + 1), wait).unref();
+    console.error("[navi] 讨论里收下的意见没能清点，隔一会儿再来:", error);
+    return lookAgain(tries, (next) => void resumePendingNotes(next));
   }
+  await Promise.all(owed.map(({ id: taskId }) => recoverNote(taskId)));
 }

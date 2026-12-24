@@ -23,6 +23,7 @@ import {
 } from "./task-action-verdicts.js";
 import { readRetryTurnFacts, retryTurnRejection, retryTurnTaskRejection } from "./task-retry-turn.js";
 import { startTaskActionsFeed } from "./task-actions-feed.js";
+import { resumesByItself } from "./duet/pending-note.js";
 import { wakingMessages } from "./team/halt-boundary.js";
 
 type TaskRow = typeof tasks.$inferSelect;
@@ -60,6 +61,7 @@ export async function readActionFacts(row: TaskRow, actor?: Actor): Promise<Acti
     prerequisiteRequest: (row.status === "backlog" || row.status === "paused") && !!(await db.select({ at: taskPrerequisiteLaunches.requestedAt })
       .from(taskPrerequisiteLaunches).where(eq(taskPrerequisiteLaunches.taskId, row.id))).at(0)?.at,
     team,
+    resumesByItself: row.mode === "duet" && await resumesByItself(row),
     dispatchBelow: isDispatcher(row) ? await readDispatchBelow(row.id, actor) : undefined,
   };
 }

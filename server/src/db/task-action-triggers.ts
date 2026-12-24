@@ -18,6 +18,7 @@ const TASK_COLUMNS = [
   "status", "archived", "stage", "mode", "workflow_mode", "group_id", "parent_id", "review_of", "handoff",
   "question", "resume_prompt", "resume_prompt_generation", "verify_round", "queue_advance_request",
   "agent_type", "executor_id", "follow_up_from", "title", "dispatched_by",
+  "duet_pending_note",
 ];
 /** 会话行上判据会读的列（重跑上一回合认的是最近那条会话怎么收的尾、用的哪个执行器）。 */
 const SESSION_COLUMNS = [

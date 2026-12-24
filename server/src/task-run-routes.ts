@@ -12,6 +12,7 @@ import { db } from "./db/index.js";
 import { isAcceptingTask } from "./acceptance-lock.js";
 import { queueItems, scheduledMessages, tasks } from "./db/schema.js";
 import { resumeDuet, runDuet } from "./duet/index.js";
+import { resumesByItself } from "./duet/pending-note.js";
 import { readDuetTurns } from "./duet/transcript-reads.js";
 import { mountDuetGateRoutes } from "./duet/gate-route.js";
 import { runTask } from "./orchestrator.js";
@@ -255,8 +256,10 @@ api.post("/tasks/:id/stop", async (c) => {
     return c.json(await stopStartingTurn(taskId));
   }
   if (stopTask(taskId)) return c.json({ stopped: true });
-  if (r.status === "queued" || r.status === "running") {
+  if (r.status === "queued" || r.status === "running" || (r.mode === "duet" && await resumesByItself(r))) {
     await setTaskStatus(taskId, "canceled");
+    // 写状态的这一下里它刚好把进程起来了:有得杀就杀,下面那张标记只拦得住还没起的。
+    if (stopTask(taskId)) return c.json({ stopped: true });
     // 杀不到进程 ≠ 没有东西在起跑:回合可能已占位、CLI 还没 spawn(status 还停在占位
     // 的 queued)。那一档既没有句柄可杀、也不会被状态写入拦住,所以补一个起跑冻结标记,
     // 由 spawn 前的最后一道闸消费 —— 与 pauseGroup 同一口径(scheduler.ts)。不补的话

@@ -1,12 +1,10 @@
 import { normalizeDuetConfig } from "@navi/shared/duet";
 import { parseAttachmentText } from "@navi/shared/attachments";
 import { eq } from "drizzle-orm";
-import type { DuetConfig, DuetConsensusBy, GateAction, TaskStatus } from "@navi/shared";
+import type { DuetConfig, DuetConsensusBy, GateAction } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks, projects, sessions } from "../db/schema.js";
-import { bus } from "../bus.js";
-import { id } from "../util.js";
-import { setTaskStatus } from "../status.js";
+import { id, now } from "../util.js";
 import { takeCanceled, CanceledRun, claimOwnTurnWhenReady as claimOwnTurn, reclaimTurn, releaseTurn } from "../runs.js";
 import type { TurnIdentity } from "../runs.js";
 import { isAcceptingTask } from "../acceptance-lock.js";
@@ -17,12 +15,13 @@ import type { AgentExecutor } from "../executors/types.js";
 import * as P from "./prompts.js";
 import { askNote } from "./asking.js";
 import { unrecordedLines, withUnrecorded } from "./heard-lines.js";
-import { endAsking, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
+import { noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
-import { recordGateEvent } from "./timeline.js";
+import { failDuet, resumeRunning, setStatus, settle, settleFailed } from "./settle.js";
+import { appendUnsureTurn, recordGateEvent } from "./timeline.js";
 import { readRows, rewriteRows } from "./transcript-file.js";
 import type { TurnLaunch } from "./launch.js";
 import { runTurn, type Turn } from "./turn.js";
@@ -57,24 +56,6 @@ export async function acquireDuetTurn(taskId: string, turnHeld?: TurnIdentity | 
     releaseTurn(taskId, turn);
     throw error;
   }
-}
-
-async function setStatus(taskId: string, status: TaskStatus, opts?: { completion?: boolean }) {
-  await setTaskStatus(taskId, status, opts);
-}
-
-// 一场跑着的讨论怎么收,都从这两个口子落,而且都在还占着回合锁的时候:只认「它此刻还在跑」。用户这当中按了停(落成
-// canceled),迟到的失败、完成、等裁决都盖不过去。
-const LIVE: TaskStatus[] = ["running", "awaiting_review"];
-
-async function settle(taskId: string, status: "done" | "awaiting_review", opts?: { completion?: boolean }): Promise<void> {
-  if (!await setTaskStatus(taskId, status, { ...opts, expectStatus: LIVE })) throw new CanceledRun();
-}
-
-/** 失败。人说的那句还没送到的,从此等用户定(pending-note.ts):先记它再落位,进程断在两笔之间,开机也不会自己去问。 */
-async function settleFailed(taskId: string, live = true): Promise<void> {
-  await endAsking(taskId);
-  await setTaskStatus(taskId, "failed", live ? { expectStatus: LIVE } : {});
 }
 
 // A turn is unusable if the CLI errored, exited non-zero, or (for voices)
@@ -420,26 +401,6 @@ export async function resumeDuet(
   return true;
 }
 
-/** `live` = 这一轮已经把讨论落成「在跑」了。从不抛:收尾没写成只能留给重启后的对账。 */
-async function failDuet(taskId: string, err: unknown, live: boolean): Promise<void> {
-  try {
-    // A manual stop unwinds here as CanceledRun → settle as canceled, not failed.
-    if (err instanceof CanceledRun) {
-      takeCanceled(taskId);
-      await endAsking(taskId);
-      await setStatus(taskId, "canceled");
-      return;
-    }
-    bus.publish({
-      type: "agent.event", taskId, sessionId: "", role: "voiceA",
-      event: { kind: "error", message: String(err instanceof Error ? err.message : err) },
-    });
-    await settleFailed(taskId, live);
-  } catch (error) {
-    console.error(`[navi] 讨论 ${taskId} 没能收尾:`, error);
-  }
-}
-
 // Auto-generate a short list-friendly title from the topic — the duet analog of
 // a single task's auto-title. Runs concurrently with round 1 (it doesn't block the
 // duet) and is best-effort: on any failure the provisional title simply stays.
@@ -544,7 +505,7 @@ export async function resumeAtGate(
     try { closing = await lastOpenedGateVersion(taskId); } catch { /* 读不了就不带版本,跟老记录一样 */ }
     const reopen = async () => {
       recordGateEvent({ type: "duet.gate", taskId, gate: "G1", open: false, ...(closing ? { version: closing } : {}) });
-      await setStatus(taskId, "running");
+      await (opts.automatic ? resumeRunning(taskId) : setStatus(taskId, "running"));
       live = true;
     };
     // 人点的当场就进「在跑」(停止按钮认它);系统自己接着谈的等 CLI 真起来才动:起跑前被停下、按住时,门、状态、
@@ -562,6 +523,9 @@ export async function resumeAtGate(
     await finishDiscussion(ctx);
   } catch (err) {
     if (!began && err instanceof CanceledRun) { takeCanceled(taskId); return false; } // 起跑前撤回:什么都没动过
+    if (!began) { // 没人点、也没有哪一行发言可看:失败在哪、那句话还在不在,得留一行
+      try { appendUnsureTurn(taskId, action.kind === "ask" && action.target === "B" ? "B" : "A", `服务重启后没能接着谈你刚才说的那句话：${err instanceof Error ? err.message : String(err)}。它还留着：重试，或者再说一句，都会一起送过去。`, now()); } catch (error) { console.error(`[navi] 讨论 ${taskId} 没能接着谈,那一行也没写成:`, error); }
+    }
     await failDuet(taskId, err, live);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张

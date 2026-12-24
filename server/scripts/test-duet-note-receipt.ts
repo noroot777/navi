@@ -11,7 +11,8 @@
 //   ⑥ 连库也写不进去、进程又没了:说不清收没收到,开机不自己重问,说给用户听,由他定;
 //   ⑦ 明确拒收的在这一轮里接着送:连上了恰好一遍;越隔越久,到头了按失败收;等着的时候一直是在跑,停止、暂停当场拦得住,
 //      停下之后谁也不会再把它叫起来;起跑失败、被拒收都不把以前说不清的那一次变成没问过;
-//   ⑧ 收下的话还在补进记录时刷新页面:看得见,补上了也只有一条。
+//   ⑧ 收下的话还在补进记录时刷新页面:看得见,补上了也只有一条;
+//   ⑨ 重启打断的那一句:恢复途中哪一步一时不成,都有人接着看,直到有回合接手、用户停下它,或者轮到用户定。
 //
 // 跑法(自带临时库,执行器是假的):npm -w server run test:duet-gate-version(排在它后面)
 import assert from "node:assert/strict";
@@ -58,6 +59,7 @@ try {
   let next: Script = fine;
   let heard: string[] = []; // 讨论者真的收到的输入
   let asked: string[] = []; // 起过的每一轮拿去的输入,答没答出来都算
+  const { bus } = await import("../src/bus.js");
   let down = false; // 连不上:每一轮都明确拒收
   const run = (opts: { prompt: string }) => {
     const { receipt, answers, lastsMs = 1, onRun }: Script = down ? { receipt: async () => "refused", answers: false } : next;
@@ -70,7 +72,7 @@ try {
       events: (async function* () {
         await new Promise((resolve) => setTimeout(resolve, lastsMs));
         if (answers) yield { kind: "text", text: "说完了\n[可收敛]\n与对方一致：是\n结论：可行" };
-        else yield { kind: "error", message: "连不上" };
+        else yield { kind: "error", message: "登录失效了" };
         yield { kind: "done", exitStatus: answers ? 0 : 1 };
       })(),
       kill() {}, cleanup: async () => ({ kind: "empty" }),
@@ -428,7 +430,17 @@ try {
       const { going } = await parked("stop-button");
       const actions = await (await full.request("/tasks/stop-button/actions")).json() as { stop: { ok: boolean } };
       assert.equal(actions.stop.ok, true, "等着的时候停止按钮在");
+      assert.ok(rows("stop-button").some((row) => (row as { event?: { message?: string } }).event?.message?.includes("（登录失效了）")), "等着的时候看得见为什么没送到");
+      const live: string[] = [];
+      const off = bus.subscribe((event) => {
+        if ((event as { taskId?: string }).taskId !== "stop-button") return;
+        if (event.type === "duet.progress") live.push(event.phase);
+        if (event.type === "agent.event" && event.event.kind === "system") live.push(event.event.text);
+        if (event.type === "task.status") live.push(event.status);
+      });
       await stays("stop-button", async () => assert.equal((await post("stop-button", "stop")).status, 200), going, "canceled");
+      off();
+      assert.ok(live.some((one) => one.includes("它还留着")) && live.includes("end"), "开着的页面也收到这一轮的收尾");
       await resumeDuet("stop-button");
       assert.deepEqual([said("stop-button"), await pendingGateNote("stop-button"), await status("stop-button")], [["补风险"], null, "done"], "停下之后人点重试,照样送到");
     }
@@ -494,24 +506,95 @@ try {
       assert.deepEqual([asked.length, (await pendingGateNote(id))?.asked], [before, "ended"], id);
     }
 
-    // 收下之后一轮都没收过、进程就没了:开机接着谈;那一下库没读成,隔一会儿再看。
-    {
-      const id = "boot-retry";
-      await seed(id);
-      await acceptGateNote(id, { kind: "inject", text: "补风险" }, null, [] as never);
-      const execute = dbClient.execute.bind(dbClient);
-      let broke = false;
+    console.log("✓ 明确拒收的在这一轮里接着送:连上了恰好一遍;等着的时候停止、暂停当场拦得住;一轮收了谁也不再把它叫起来");
+  }
+
+  // ── ⑨ 重启打断的那一句,有着落之前一直有人管 ──────────────────────────────
+  {
+    const execute = dbClient.execute.bind(dbClient);
+    const query = (statement: Parameters<typeof execute>[0]) => typeof statement === "string" ? statement : statement.sql;
+    /** 恢复途中 `hit` 的那几下读不出来;给了 `id` 就只认读这一场的,别的讨论不受影响。 */
+    const failing = (hit: (sql: string) => boolean, times: number, id?: string) => {
+      const seen = { broke: 0 };
       (dbClient as { execute: typeof execute }).execute = async (statement) => {
-        if (!broke && typeof statement !== "string" && /"duet_pending_note" is not null/i.test(statement.sql)) { broke = true; throw new Error("读不出来"); }
+        if (seen.broke < times && hit(query(statement)) && (!id || JSON.stringify(statement).includes(`"${id}"`))) { seen.broke++; throw new Error("一时读不出来"); }
         return execute(statement);
       };
-      try { await resumePendingNotes(); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
-      assert.ok(broke);
-      await until(async () => await status(id) === "done", "开机那一下没读成,就没人接着谈了");
-      await rest(id);
-      assert.deepEqual([said(id), await pendingGateNote(id)], [["补风险"], null]);
+      return seen;
+    };
+    const mend = () => { (dbClient as { execute: typeof execute }).execute = execute; };
+    const interrupted = async (id: string) => { await seed(id); await acceptGateNote(id, { kind: "inject", text: "补风险" }, null, [] as never); asked = []; };
+    const picked = async (id: string) => {
+      await until(async () => await status(id) === "done" && !isTurnClaimed(id), `${id}:没人接着谈了`);
+      assert.deepEqual([said(id), await pendingGateNote(id), times("补风险")], [["补风险"], null, 2], `${id}:恰好一遍`);
+    };
+    const stoppable = async (id: string) => ((await (await full.request(`/tasks/${id}/actions`)).json()) as { stop: { ok: boolean } }).stop.ok;
+
+    for (const [id, hit, count] of [
+      ["boot-list", (sql) => /"duet_pending_note" is not null/i.test(sql), 2],
+      ["boot-look", (sql) => /^select "duet_pending_note" from "tasks" where/i.test(sql), 1],
+      ["boot-claim", (sql) => /^select "archived" from "tasks"/i.test(sql), 2],
+    ] as [string, (sql: string) => boolean, number][]) {
+      await interrupted(id);
+      const seen = failing(hit, count, id === "boot-list" ? undefined : id);
+      try {
+        await resumePendingNotes();
+        await until(() => seen.broke === count, `${id}:前提,故障没有落在那一步`);
+        await picked(id);
+      } finally { mend(); }
     }
-    console.log("✓ 明确拒收的在这一轮里接着送:连上了恰好一遍;等着的时候停止、暂停当场拦得住;一轮收了谁也不再把它叫起来");
+
+    // 锁正忙:让开了再接。用户自己的那一轮占着的话,它收了就由用户定,不再抢着谈。
+    await interrupted("boot-busy");
+    const { claimOwnTurn, releaseTurn } = await import("../src/turn-lock.js");
+    const other = claimOwnTurn("boot-busy", "duet")!;
+    await resumePendingNotes();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(asked.length, 0);
+    releaseTurn("boot-busy", other);
+    await picked("boot-busy");
+
+    // 还没接上的时候用户按停止:有得停,停了就不再接。
+    await interrupted("boot-stop");
+    failing((sql) => /^select "archived" from "tasks"/i.test(sql), 1, "boot-stop");
+    try {
+      await resumePendingNotes();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.equal(await stoppable("boot-stop"), true, "会自己接着谈,就停得了");
+      assert.equal((await full.request("/tasks/boot-stop/stop", { method: "POST" })).status, 200);
+      await new Promise((resolve) => setTimeout(resolve, 1_300));
+      await resumePendingNotes();
+      await rest("boot-stop");
+      assert.deepEqual([await status("boot-stop"), asked.length, (await pendingGateNote("boot-stop"))?.action.text, await stoppable("boot-stop")], ["canceled", 0, "补风险", false]);
+    } finally { mend(); }
+
+    // CLI 刚起来、「在跑」还没落下的那一下按停止:盖不过去。
+    await interrupted("boot-stop-late");
+    let pressed: Promise<Response> | null = null;
+    next = { answers: true, lastsMs: 50, onRun: () => { pressed = Promise.resolve(full.request("/tasks/boot-stop-late/stop", { method: "POST" })); } };
+    await resumePendingNotes();
+    await until(() => !!pressed, "没有起来");
+    assert.equal((await pressed!).status, 200);
+    await rest("boot-stop-late");
+    await until(async () => await status("boot-stop-late") === "canceled", "停了又被盖回去");
+    assert.ok(asked.length <= 1, "停了之后没有再起");
+
+    // 停止已经写成、却没杀到正在起的进程:讨论不把它盖回「在跑」。
+    await interrupted("boot-stop-written");
+    next = { answers: true, lastsMs: 50, onRun: () => { void execute("update tasks set status = 'canceled' where id = 'boot-stop-written'"); } };
+    await resumePendingNotes();
+    await until(() => asked.length > 0, "没有起来");
+    await rest("boot-stop-written");
+    assert.deepEqual([await status("boot-stop-written"), asked.length], ["canceled", 1]);
+
+    // 占到锁、却没能起来:这一轮已经收了,留一行说清楚,等用户定。
+    await interrupted("boot-no-start");
+    next = { answers: false, onRun: () => { throw new Error("找不到命令"); } };
+    await resumePendingNotes();
+    await rest("boot-no-start");
+    assert.deepEqual([await status("boot-no-start"), (await pendingGateNote("boot-no-start"))?.asked, await stoppable("boot-no-start")], ["failed", "ended", false]);
+    assert.match((rows("boot-no-start").at(-1) as { error?: string }).error ?? "", /找不到命令。它还留着/);
+    console.log("✓ 重启打断的那一句:清点、查看、占锁哪一步一时不成都接得上,恰好一遍;还没接上时也停得了");
   }
 
   // ── ⑧ 补写没写成的时候刷新页面 ────────────────────────────────────────────
