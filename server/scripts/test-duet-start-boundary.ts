@@ -4,7 +4,8 @@
 // 每次都要求「停完那一刻之后一个执行器都不起」。漏掉哪个窗口,对应那一步就红。
 //   ① 开机接着谈收下的意见 × 分组暂停 / 上面那条「全部停下」:没起来就什么都没动过(状态、门、意见、讨论记录);
 //   ② 人点的回炉、全新开场 × 分组暂停 / 停止按钮:停在两轮之间(没有进程可杀)也不再起下一轮,没谈的意见还欠着;
-//   ③ 停在门上时暂停过分组,人再点就是明确接着来,旧标记不作数;
+//   ③ 人在闸口上说一句(门开着 / 重启后门没了 / 讨论已经收口) × 分组暂停 / 「全部停下」:从请求进来那一刻数起,占门占锁之前、
+//      意见正在落库、落完还没放门,停在哪一步都算「点了之后才停的」;反过来先停后点就是明确接着来,旧标记不作数;
 //   ④ 执行器起不来:意见不算谈过,还欠着。
 //
 // 跑法(自带临时库,执行器是假的):npm -w server run test:duet-gate-version(排在它后面)
@@ -23,7 +24,8 @@ let failure: unknown = null;
 try {
   const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
   const { groups, projects, tasks } = await import("../src/db/schema.js");
-  const { openGateVersion, resolveGate } = await import("../src/duet/gates.js");
+  const { mountDuetGateRoutes } = await import("../src/duet/gate-route.js");
+  const { openGateVersion } = await import("../src/duet/gates.js");
   const { resumeAtGate, runDuet } = await import("../src/duet/index.js");
   const { acceptGateNote, pendingGateNote } = await import("../src/duet/pending-note.js");
   const { holdDispatched } = await import("../src/dispatch-hold.js");
@@ -39,6 +41,7 @@ try {
   await db.insert(projects).values({ id: "p", name: "duet start", repoPath: root, apiKeys: null, createdAt: at });
   const api = new Hono();
   mountTaskRunRoutes(api);
+  mountDuetGateRoutes(api);
 
   // ── 假执行器:起来记一笔,过一拍说完;被杀就当场收场 ─────────────────────────────
   let started = 0;
@@ -84,24 +87,36 @@ try {
   // 停止按钮只在它认「有东西在跑」时才答应;没答应的不算停过。
   const stopButton: Stop = { name: "停止", press: async (id) => (await api.request(`/tasks/${id}/stop`, { method: "POST" })).status === 200 };
 
-  /** 占着锁期间的第 `step` 次读写之前按停;0 = 不按,只数步数。返回停完那一刻已经起了几个。 */
-  const attempt = async (id: string, start: () => Promise<unknown>, step: number, stop?: Stop) => {
+  /** 占着锁期间(`whole` = 从一开始)的第 `step` 次读写之前、事务提交之后按停;0 = 不按,只数步数。返回停完那一刻已经起了几个。 */
+  const attempt = async (id: string, start: () => Promise<unknown>, step: number, stop?: Stop, whole = false) => {
+    const client = dbClient as { execute: typeof dbClient.execute; transaction: typeof dbClient.transaction };
     const execute = dbClient.execute.bind(dbClient);
+    const transaction = dbClient.transaction.bind(dbClient);
     const before = started;
     let steps = 0;
     let stopping = false;
     let atStop: number | null = null;
-    (dbClient as { execute: typeof execute }).execute = async (statement) => {
-      if (!stopping && isTurnClaimed(id) && ++steps === step && stop) {
-        stopping = true;
-        if (await stop.press(id) !== false) atStop = started - before;
-        stopping = false;
-      }
-      return execute(statement);
+    const tick = async () => {
+      if (stopping || !(whole || isTurnClaimed(id)) || ++steps !== step || !stop) return;
+      stopping = true;
+      if (await stop.press(id) !== false) atStop = started - before;
+      stopping = false;
     };
+    client.execute = (async (statement: Parameters<typeof execute>[0]) => { await tick(); return execute(statement); }) as typeof execute;
+    client.transaction = (async (mode: Parameters<typeof transaction>[0]) => {
+      await tick();
+      const opened = await transaction(mode);
+      const commit = opened.commit.bind(opened);
+      opened.commit = async () => { await commit(); await tick(); };
+      return opened;
+    }) as typeof transaction;
+    const atRest = () => !isTurnClaimed(id) || openGateVersion(id) !== null;
     let returned: unknown;
-    try { returned = await start(); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
-    for (let i = 0; i < 200 && isTurnClaimed(id); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    try {
+      returned = await start();
+      if (whole) for (let i = 0; i < 200 && !atRest(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    } finally { Object.assign(client, { execute, transaction }); }
+    for (let i = 0; i < 200 && !atRest(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
     await new Promise((resolve) => setTimeout(resolve, 10)); // failDuet 的落位是不等的
     return { steps, atStop, started: started - before, returned };
   };
@@ -151,26 +166,50 @@ try {
     }
   }
 
-  // ── ③ 停在门上时暂停过分组 ────────────────────────────────────────────────
-  {
-    await seed("parked", "on");
-    await acceptGateNote("parked", note, null, [] as never);
-    const until = async (ready: () => boolean | Promise<boolean>, what: string) => {
-      for (let i = 0; i < 600; i++) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 5)); }
-      assert.fail(what);
-    };
-    const running = resumeAtGate("parked", note);
-    await until(() => openGateVersion("parked") !== null, "没有走到门上");
-    await pauseGroup("g-parked");
-    const before = started;
-    const again = await acceptGateNote("parked", { kind: "inject", text: "再看一遍" }, null, [] as never);
-    assert.equal(resolveGate("parked", again).ok, true);
-    await until(() => started > before && openGateVersion("parked") !== null, "人在门上点了,却被之前的暂停撤回");
-    assert.deepEqual([said("parked"), await pendingGateNote("parked")], [2, null]);
-    resolveGate("parked", { kind: "approve" });
-    await running;
-    assert.equal((await row("parked")).status, "done");
-    console.log("✓ 停在门上时暂停过分组:人再点就接着谈");
+  // ── ③ 人在闸口上说一句 ────────────────────────────────────────────────────
+  const say = async (id: string) => (await api.request(`/tasks/${id}/gate`, { method: "POST", body: JSON.stringify(note) })).status;
+  const gatePaths = [
+    { name: "门开着", prepare: async (id: string) => {
+      await seed(id, "on");
+      void runDuet(id);
+      for (let i = 0; i < 600 && openGateVersion(id) === null; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+      assert.notEqual(openGateVersion(id), null, "前提:讨论停在门上");
+    } },
+    { name: "重启后门没了", prepare: (id: string) => seed(id) },
+    { name: "讨论已经收口", prepare: async (id: string) => { await seed(id); await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, id)); } },
+  ];
+  for (const path of gatePaths) {
+    const prepare = async () => { const id = `g${serial++}`; await path.prepare(id); return id; };
+    const dry = await prepare();
+    const full = await attempt(dry, () => say(dry), 0, undefined, true);
+    assert.ok(full.started >= 2 && full.steps > 10, `${path.name}:前提,不按停时真的谈起来了`);
+    assert.deepEqual([said(dry), await pendingGateNote(dry)], [1, null], path.name);
+    for (const stop of [groupPause, holdAll]) {
+      let refused = 0;
+      let withdrawn = 0;
+      for (let step = 1; step <= full.steps; step++) {
+        const id = await prepare();
+        const before = await row(id);
+        const result = await attempt(id, () => say(id), step, stop, true);
+        if (result.atStop === null) continue;
+        const where = `${path.name} × ${stop.name} @ 第 ${step} 步`;
+        assert.equal(result.started, result.atStop, `${where}:停完之后又起了 ${result.started - result.atStop} 个执行器`);
+        if (result.returned === 409) {
+          refused += 1;
+          assert.deepEqual([(await row(id)).status, await pendingGateNote(id), said(id), result.started], [before.status, null, 0, 0], `${where}:没收下就什么都没动过`);
+          if (path.name === "门开着") assert.notEqual(openGateVersion(id), null, `${where}:门接着等`);
+          continue;
+        }
+        if (result.started === 0) withdrawn += 1;
+        assert.equal(!!await pendingGateNote(id), said(id) === 0, `${where}:收下了,没送到就还欠着`);
+      }
+      assert.ok(refused > 0 && withdrawn > 0, `${path.name} × ${stop.name}:前提,停落在了收下之前(${refused})和收下之后、起跑之前(${withdrawn})`);
+      const id = await prepare();
+      await stop.press(id);
+      const after = await attempt(id, () => say(id), 0, undefined, true);
+      assert.ok(after.started >= 2 && said(id) === 1, `${path.name} × ${stop.name}:先停后点是明确接着来,却没谈`);
+      console.log(`✓ ${path.name} × ${stop.name}:点了之后逐个时刻按停都拦得住(${refused} 个没收下、${withdrawn} 个收下后撤回);先停后点照常谈`);
+    }
   }
 
   // ── ④ 执行器起不来 ────────────────────────────────────────────────────────

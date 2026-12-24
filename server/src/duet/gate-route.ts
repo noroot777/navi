@@ -22,6 +22,7 @@ import { actorOf, ownerIdOf } from "../auth/context.js";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { handoffBlockReason } from "../handoff-guard.js";
+import { currentPauseGeneration, pausedSince } from "../pause-generation.js";
 import { releaseTurn } from "../runs.js";
 import { handableUploads } from "../uploads.js";
 import { lastOpenedGateVersion } from "./gate-version.js";
@@ -67,11 +68,15 @@ function expectedVersionOf(raw: unknown): number | undefined | null {
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 ? raw : null;
 }
 
+const PAUSED = "刚才这一下之后，讨论被暂停了，这句话没有收下；要接着谈就再发一次";
 const STALE = "这扇闸口已经不是你看到的那一扇了（讨论已经往下走了，或已在别处处理），刷新后再看";
 
 export function mountDuetGateRoutes(api: Hono): void {
   api.post("/tasks/:id/gate", async (c) => {
     const taskId = c.req.param("id");
+    // 人点的这一下能盖过在它之前按的暂停，盖不过之后的：先记下点的时刻。占到门或回合锁之前按的由 pausedAfter 挡在门外，
+    // 占到之后按的会打下撤回标记，由起跑那道边界接住（turn.ts）。放行、打回不起发言，不问。
+    const asked = currentPauseGeneration();
     const body = await c.req.json<unknown>().catch(() => null);
     if (!body || typeof body !== "object") return c.json({ error: "请求体不是合法的 JSON 对象" }, 400);
     const expectedVersion = expectedVersionOf((body as { expectedVersion?: unknown }).expectedVersion);
@@ -92,9 +97,12 @@ export function mountDuetGateRoutes(api: Hono): void {
       }
     };
     const t = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
+    const speaks = action.kind === "inject" || action.kind === "ask";
+    const pausedAfter = () => speaks && !!t && pausedSince(t, asked);
     if (t?.archived) return c.json({ error: "讨论已归档，先取消归档再继续", archived: true }, 409);
 
     // ① 讨论正在等这扇门。
+    if (pausedAfter()) return c.json({ error: PAUSED, paused: true }, 409);
     const gate = takeGate(taskId, expectedVersion);
     if (gate.ok) {
       gate.open(await accept(gate.putBack));
@@ -130,6 +138,10 @@ export function mountDuetGateRoutes(api: Hono): void {
         releaseTurn(taskId, turn);
         return c.json({ error: "任务正在验收（含发布尾段），结束后再处理裁决", status: t.status }, 409);
       }
+      if (pausedAfter()) {
+        releaseTurn(taskId, turn);
+        return c.json({ error: PAUSED, paused: true }, 409);
+      }
       void resumeAtGate(taskId, await accept(() => releaseTurn(taskId, turn)), { turnHeld: turn, actingUserId });
       return c.json({ ok: true, resumed: true, ...(expectedVersion !== undefined ? { gateVersion: expectedVersion } : {}) });
     }
@@ -156,6 +168,10 @@ export function mountDuetGateRoutes(api: Hono): void {
       if (isAcceptingTask(taskId)) {
         releaseTurn(taskId, turn);
         return c.json({ error: "讨论正在验收，结束后再提交意见", status: t.status }, 409);
+      }
+      if (pausedAfter()) {
+        releaseTurn(taskId, turn);
+        return c.json({ error: PAUSED, paused: true }, 409);
       }
       void resumeAtGate(taskId, await accept(() => releaseTurn(taskId, turn)), { turnHeld: turn, actingUserId });
       return c.json({ ok: true, resumed: true, revision: true }, 202);

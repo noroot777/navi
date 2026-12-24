@@ -40,6 +40,7 @@ import { clearTurnStall, trackTurnStall, watchTurnSilence, type StallActions } f
 import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.js";
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
+import { confirmDelivery, NOT_DELIVERED_NOTE, type TurnLaunch } from "./launch.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { createTurnTrace } from "./turn-trace.js";
 import { withoutTurnIdentity } from "../turn-identity.js";
@@ -91,16 +92,6 @@ export function reusedSessionPatch(
     // 恢复命令,比留着上一轮那条更糟。
     ...(cliSessionId ? { cliSessionId, ...executor.resumeFields(cwd, cliSessionId) } : {}),
   };
-}
-
-/**
- * 这一轮的 CLI 真起来了才算数的事。
- *   hold  = 起跑前最后一次按持久事实问「还准不准起」(没人点、系统自己接着谈的才带);非 null = 不起。
- *   begun = CLI 起来之后立刻落的那几笔(把人的话写进讨论记录、清账…)。没起来就一笔都不落,抛错 = 这一轮按失败收,进程一并收掉。
- */
-export interface TurnLaunch {
-  hold?: () => Promise<string | null>;
-  begun: () => Promise<void>;
 }
 
 export interface Turn {
@@ -237,7 +228,8 @@ export async function runTurn(args: {
   // 全部出口都在这道 finally 下面:初始化抛、消费抛、收尾写库抛、被停(CanceledRun)、正常
   // return。
   try {
-    await args.launch?.begun();
+    await args.launch?.begun?.();
+    const delivered = args.launch && await confirmDelivery(taskId, handle, args.launch.delivered);
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,
@@ -474,6 +466,11 @@ export async function runTurn(args: {
         type: "agent.event", taskId, sessionId: rowId, role,
         event: { kind: "system", text: note, at: now() },
       });
+    }
+    if (delivered && !delivered() && (exit !== 0 || errorMsg)) { // 答出来了就是收到了
+      noticeMsg = `${noticeMsg ?? ""}\n${NOT_DELIVERED_NOTE}`.trim();
+      out.write("⚠ " + NOT_DELIVERED_NOTE + "\n");
+      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: NOT_DELIVERED_NOTE, at: now() } });
     }
     // 关流放在**所有** out.write 之后。写已 end 的流不是静默丢弃,是 stream 上一个没人听的
     // 'error' 事件('ERR_STREAM_WRITE_AFTER_END'),会当场把整个 server 打崩 —— 而且只在

@@ -1,4 +1,5 @@
 import type { GateAction } from "@navi/shared";
+import { takeStartFreeze } from "../turn-lock.js";
 
 // In-process HITL gate rendezvous. The duet orchestrator awaits
 // a human decision; the API resolves it. Lives in the long-running server.
@@ -34,6 +35,8 @@ export type ResolveGateResult =
 
 /**
  * 占下正在等的那扇门:从这一刻起别的点击碰不到它,占下的人把决定落了库再 `open`;没落成就 `putBack`,门接着等。
+ * 停在门上的这段时间回合锁一直占着，分组暂停这类会打下撤回标记；人点了就是明确接着来，占下的这一刻把那些旧标记作废。
+ * 只能是这一刻：之后才按的停（决定还在落库、门还没放开）打下的是新标记，原样留给起跑那道边界（turn.ts）。
  * `expectedVersion` 缺省 = 老客户端,不核版本,行为与加版本之前一致;带了却对不上就回 `stale`,门原样留着。
  */
 export function takeGate(taskId: string, expectedVersion?: number):
@@ -45,6 +48,7 @@ export function takeGate(taskId: string, expectedVersion?: number):
     return { ok: false, reason: "stale", current: entry.version };
   }
   pending.delete(taskId);
+  takeStartFreeze(taskId);
   return { ok: true, version: entry.version, open: entry.resolve, putBack: () => { pending.set(taskId, entry); } };
 }
 

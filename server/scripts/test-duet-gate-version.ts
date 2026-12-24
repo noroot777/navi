@@ -352,7 +352,7 @@ try {
     await resumePendingNotes();
     await wait(async () => said("owed").length > 0 && await settled("owed"), "开机没有接着谈");
     assert.deepEqual(said("owed"), ["补风险"]);
-    assert.equal(await pendingGateNote("owed"), null, "写进记录就了结");
+    assert.equal(await pendingGateNote("owed"), null, "讨论者收下就了结");
     // 死在「写进了记录、还没清掉」之间:认得出来,不说第二遍。
     await db.update(tasks).set({ duetPendingNote: accepted }).where(eq(tasks.id, "owed"));
     await resumePendingNotes();
@@ -363,8 +363,8 @@ try {
     mkdirSync(transcript("unwritten"), { recursive: true });
     assert.equal((await post("unwritten", { kind: "ask", text: "第一句", target: "A" })).status, 202);
     await wait(() => settled("unwritten"), "写不进记录没有报失败");
-    assert.equal((await pendingGateNote("unwritten"))?.action.text, "第一句");
     rmSync(transcript("unwritten"), { recursive: true });
+    assert.equal((await pendingGateNote("unwritten"))?.action.text, "第一句");
     assert.equal((await post("unwritten", { kind: "inject", text: "第二句" })).status, 202);
     await wait(async () => await pendingGateNote("unwritten") === null && await settled("unwritten"), "欠着的那句没有谈");
     assert.deepEqual(said("unwritten"), ["第一句\n\n第二句"]);
