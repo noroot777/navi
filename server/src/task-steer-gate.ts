@@ -9,6 +9,7 @@ import { parseCliCommand } from "@navi/shared/cli-commands";
 import type { scheduledMessages, tasks } from "./db/schema.js";
 import { isCanceling, planSteerTarget, turnRole } from "./runs.js";
 import { isAcceptingTask } from "./acceptance-lock.js";
+import { botOfTaskNow } from "./bot/registry.js";
 import { nativeCliCommand } from "./skills.js";
 import { isUserAuthoredMessage } from "@navi/shared/scheduled-message-author";
 
@@ -62,13 +63,14 @@ export function steerRefusal(message: MessageRow, task: TaskRow | null, firstUse
   if (message.deliveringSince) return { status: 409, error: "消息正在投递或已被处理，请稍后查看" };
   // 计划回合只走原生引导：硬切再续跑那条路按「执行回合被打断」记账，旁路回合对不上。
   if (plan && !nativeMessageCanSteer(message, plan.agentType)) {
-    return { status: 409, error: "这条要换执行器、模型或是一条 CLI 命令，插不进计划模式这一轮，会等它结束后发送" };
+    return { status: 409, error: "这条要换执行器、模型，是一条 CLI 命令，或给 Bot 带了附件，插不进计划模式这一轮，会等它结束后发送" };
   }
   return null;
 }
 
 /**
  * 这条消息能不能原话插进正在跑的回合（原生引导）。不能的在普通回合里退回硬切再续跑。
+ * 要同步认 Bot 的对话：调用方先 `loadBotIndex()`。
  */
 export function nativeMessageCanSteer(message: MessageRow, agentType: AgentType): boolean {
   // 余下几条是真的做不到，不是保守：换执行器/模型/思考强度都得换进程才生效；审查链的答复
@@ -80,6 +82,8 @@ export function nativeMessageCanSteer(message: MessageRow, agentType: AgentType)
     && !message.reasoningEffort
     && !message.sessionRole
     && !nativeCliCommand(agentType, message.text)
+    // 见下面 steerAttachments：Bot 只读得到起跑时开了口的附件，新带的这几份要新起一轮。
+    && !(botOfTaskNow(message.taskId) && steerAttachments(message)?.length)
     // `/plan …` 要换权限模式或开新回合（plan-turn.ts），插进正在跑的回合里只会变成一句普通话。
     && parseCliCommand(agentType, message.text)?.name !== "plan";
 }
@@ -88,6 +92,7 @@ export function nativeMessageCanSteer(message: MessageRow, agentType: AgentType)
  * 附件在 navi 里就是一段文本：`attachmentsPrompt` 把绝对路径清单拼进 prompt，agent 自己
  * 去 Read。原生引导送的也是同一条文本通道（claude 写一行 user 消息、codex 走 turn/steer），
  * CLI 一侧看不出「这句话带没带附件」，所以带附件不构成降级成 kill + resume 的理由。
+ * 例外是 Bot 的对话：它读得到哪几份在起跑时就写进了沙箱（bot/files.ts），一整轮不变，插进去它也打不开。
  * 只有 attachments 列本身解析不出路径时才退回硬切 —— 那时原生送过去等于把附件丢了。
  */
 export function steerAttachments(message: MessageRow): string[] | null {

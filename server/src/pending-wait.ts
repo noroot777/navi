@@ -9,6 +9,7 @@ import { isUserAuthoredMessage } from "@navi/shared/scheduled-message-author";
 import { db } from "./db/index.js";
 import { queueItems, scheduledMessages, tasks } from "./db/schema.js";
 import type { AfterGate } from "./pending-after.js";
+import { loadBotIndex } from "./bot/registry.js";
 import { deliveryVerdictOf } from "./pending-delivery-facts.js";
 import { isDueForDelivery, pendingExecutionIntent } from "./pending-verdict.js";
 import { publishPendingMessages } from "./pending-messages.js";
@@ -41,6 +42,7 @@ export async function pendingMessagePresence<R extends Row & AfterGate>(taskId: 
   Promise<Array<R & { wait: ScheduledMessageWait | null; steerable: boolean }>> {
   if (!rows.length) return [];
   const t = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0) ?? null;
+  await loadBotIndex(); // steerRefusal 要同步认 Bot 的对话
   const firstUserQueued = rows.find((m) => m.mode === "queued" && isUserAuthoredMessage(m))?.id;
   return Promise.all(rows.map(async (m) => ({
     ...m,

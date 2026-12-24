@@ -7,7 +7,7 @@
 //     改过位置的运行记录 / 上传 / 数据库；
 //   · 点名的：看不见的项目、宿主 CLI 的配置与会话目录（含环境变量改过位置的）。这些多半已经落在上面的整片区域里，
 //     再点一次名，是为了它们落在开口里（项目建在 ~ 上、数据目录在可见的 navi 仓库里）时照样拒。
-//  开口：看得见的项目（只读）、家目录（可写）、git 的全局配置（只读）。
+//  开口：看得见的项目（只读）、家目录（可写）、git 的全局配置和用户发给它的附件（逐份、只读，bot/files.ts）。
 //
 // 可见集跟回合凭证同一份（bot/scope.ts）。每一轮起跑现算，收回从下一轮起生效（executors/write-confine.ts 头部）。
 import { homedir } from "node:os";
@@ -45,8 +45,8 @@ async function baseHiddenPaths(): Promise<string[]> {
   ];
 }
 
-/** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。 */
-export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>): Promise<WriteConfinement> {
+/** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。`attachments` = 用户发给它的附件。 */
+export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, attachments: readonly string[] = []): Promise<WriteConfinement> {
   const [rows, visible, base] = await Promise.all([
     db.select({ id: projects.id, repoPath: projects.repoPath, botId: projects.botId }).from(projects),
     given ?? botVisibleProjectIds(bot),
@@ -62,7 +62,7 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>): 
       ...rows.filter((row) => row.botId && row.botId !== bot.id).map((row) => row.repoPath),
       ...ordinary.filter((row) => !visible.has(row.id)).map((row) => row.repoPath),
     ],
-    readFiles: [join(home, ".gitconfig"), join(home, ".config", "git")],
+    readFiles: [join(home, ".gitconfig"), join(home, ".config", "git"), ...attachments],
   };
 }
 

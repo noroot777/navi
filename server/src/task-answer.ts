@@ -19,8 +19,6 @@ import { questionWaitOrigin } from "./task-wait-ownership.js";
 import type { QuestionRecord } from "@navi/shared/questions";
 import type { TaskRow } from "./task-store.js";
 import { botAnswerLedger } from "./bot/ledger.js";
-import { toUploadPaths } from "./bot/files.js";
-import { botOfActor } from "./bot/registry.js";
 
 export type TaskAnswerBody = QuestionAnswerInput & { answer?: string; attachments?: string[] };
 
@@ -28,12 +26,7 @@ export type TaskAnswerBody = QuestionAnswerInput & { answer?: string; attachment
 export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBody): Promise<Response> {
   const b = body ?? await c.req.json<TaskAnswerBody>().catch(() => ({} as TaskAnswerBody));
   if (b.answer !== undefined && typeof b.answer !== "string") return c.json({ error: "answer 必须是文本" }, 400);
-  // Bot 代答：它手边那几份附件的路径换回上传目录的，同派活的正文（bot/files.ts）。
-  const bot = await botOfActor(actorOf(c));
-  const outward = async <T>(value: T) => bot && typeof value === "string" ? await toUploadPaths(bot, value) : value;
-  if (Array.isArray(b.answers)) b.answers = await Promise.all(b.answers.map(outward));
-  if (Array.isArray(b.attachments)) b.attachments = await Promise.all(b.attachments.map(outward));
-  const answer = ((await outward(b.answer)) ?? "").trim();
+  const answer = (b.answer ?? "").trim();
   if (!answer && b.answers === undefined) return c.json({ error: "answer 不能为空" }, 400);
   if (b.attachments !== undefined && (!Array.isArray(b.attachments) || b.attachments.some((path) => typeof path !== "string"))) {
     return c.json({ error: "attachments 必须是路径数组" }, 400);

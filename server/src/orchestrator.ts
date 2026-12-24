@@ -55,7 +55,7 @@ import { resolvePlanTurn, restorePlanningStart } from "./plan-turn.js";
 import { prepareContinuationEntry } from "./task-continuation-entry.js";
 import { taskStartStatus } from "./task-start-status.js";
 import { invitedTaskBrief } from "./invited-task-brief.js";
-import { botConversation, botTurnFrame, splitBotMention, withBotFiles } from "./bot/turn.js";
+import { botConversation, botTurnFrame, splitBotMention } from "./bot/turn.js";
 import { prepareBotTurn } from "./bot/context-turn.js";
 import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
@@ -343,7 +343,7 @@ export async function continueTask(
     const userTurnText = (contextLost(opts, cliResume) ? opts.contextFallback! : planInput.text) + attachmentsPrompt(opts.attachments);
     // 气泡里记用户做的那一下（「实施此计划」），交给模型的仍是上面这一整句（plan-turn.ts `shown`）。
     const shownTurnText = planInput.shown && !contextLost(opts, cliResume) ? planInput.shown + attachmentsPrompt(opts.attachments) : userTurnText;
-    const promptedUserTurnText = withSkillInvocation({ agentType: agent, cwd, text: await withBotFiles(taskId, userTurnText, opts.byBackend ? [] : [...opts.attachments ?? [], ...opts.contextFallbackPaths ?? []]), userId: runOwner });
+    const promptedUserTurnText = withSkillInvocation({ agentType: agent, cwd, text: userTurnText, userId: runOwner });
     const sharedTeamWorker = !task.useWorktree && (await workerPreambleFor(task)).length > 0;
     // 验证回合（旧的独立审查任务，或这个任务自己身上的就地验证轮）：完成协议的
     // 验收那一句要换掉 —— 这一轮的产出是结论和证据，不是「这个任务可以合并了」。
@@ -373,7 +373,7 @@ export async function continueTask(
     const craft = { freshContext: !cliResume, verifying };
     const sessId = resuming ? prev!.id : id();
     // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts），同时给这条会话行记下回合序号。
-    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible });
+    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible, attachments: opts.byBackend ? [] : opts.attachments });
     const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
     const prompt = nativeCommand
       ? promptedUserTurnText

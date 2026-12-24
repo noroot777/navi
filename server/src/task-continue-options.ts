@@ -135,8 +135,6 @@ export type ContinueTaskOptions = {
    * 却拿不出这一份：没续上就不起跑（turn-session-pick.ts）。缺省 = 输入自带全部意思。
    */
   contextFallback?: string | null;
-  /** `contextFallback` 那份原话自己带的附件（路径已经拼在里面了）。Bot 的对话凭它认出哪些是用户发的（bot/files.ts）。 */
-  contextFallbackPaths?: readonly string[];
   monitorWake?: MonitorWakeData;
   /**
    * 这一轮输入的**投递凭据**:原样落进会话里那条用户回合的 `eventKey`(只在原话落盘的那一处写)。

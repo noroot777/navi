@@ -30,7 +30,8 @@ import { bindUploadsToTask } from "./uploads.js";
 import { isUserAuthoredMessage } from "@navi/shared/scheduled-message-author";
 import { nativeMessageCanSteer, steerAttachments, steerRefusal } from "./task-steer-gate.js";
 import { DIRECTION_PROTOCOL } from "./run-prompts.js";
-import { noteBotSteerTarget, withBotFiles } from "./bot/turn.js";
+import { loadBotIndex } from "./bot/registry.js";
+import { noteBotSteerTarget } from "./bot/turn.js";
 import {
   clearPreviousDirectionState, discardLateDirectionState, restorePreviousCompletionState,
   restorePreviousDirectionState, type PreviousDirectionState,
@@ -156,16 +157,14 @@ async function deliverNativeSteer(
     // 普通投递的这一步在 continueTask 里（上传归属这条任务，多人模式下的可读范围也靠它）；
     // 原生引导绕过了 continueTask，得自己补上，否则同一张图从托盘走和从输入框走归属不一样。
     await bindUploadsToTask(attachments, message.taskId, message.ownerUserId ?? null);
-    // 落盘/展示的那一份和送进 CLI 的那一份必须是同一段文本（差别只有方向身份协议、Bot 的附件路径），
+    // 落盘/展示的那一份和送进 CLI 的那一份必须是同一段文本（差别只有方向身份协议），
     // 否则会话里看到的原话跟 agent 实际收到的对不上。
     const turnText = message.text + attachmentsPrompt(attachments);
-    // Bot 读不到上传目录：送进 CLI 的那一份里，附件路径换成它手边的（bot/files.ts）。
-    const promptText = await withBotFiles(message.taskId, turnText, attachments);
     previous = await clearPreviousDirectionState(message.taskId, false);
     // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（普通投递在 continueTask 里记，这里绕过了它）。
     undoBotTarget = await noteBotSteerTarget(message.taskId, previous.clearedDirectionToken);
     await reservation.deliver(turnText, now(), {
-      promptText: promptText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
+      promptText: turnText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
       ...(message.clientKey ? { clientKeys: [message.clientKey] } : {}),
       beforeSend: reservation.agentType === "claude"
         ? () => discardLateDirectionState(
@@ -270,6 +269,7 @@ export async function steerQueuedMessage(messageId: string, options: { nativeOnl
     ))
     .orderBy(asc(scheduledMessages.sendAt), asc(scheduledMessages.createdAt), asc(scheduledMessages.id)))
     .find(isUserAuthoredMessage);
+  await loadBotIndex(); // 判据要同步认 Bot 的对话
   // 前置条件与托盘出不出这颗键是同一份判据(task-steer-gate.ts)。
   const refused = steerRefusal(message, task, first?.id);
   if (refused) {

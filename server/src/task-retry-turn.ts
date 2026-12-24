@@ -631,7 +631,7 @@ export function mountTaskRetryTurnRoutes(api: Hono): void {
         handoff(continueTask(taskId, RETRY_CARRY_ON_PROMPT, {
           ...route, actingUserId: acting, byBackend: fallback ? fallback.bySystem : true, retryCarryOn: true,
           contextFallback: fallback ? fallback.text + attachmentsPrompt(fallback.paths) : null,
-          ...(fallback ? { contextFallbackPaths: fallback.paths, monitorWake: fallback.monitorWake } : {}),
+          ...(fallback ? { monitorWake: fallback.monitorWake } : {}),
           resumeSessionId: latest.id, turnHeld: turn, freezeGuard: true,
         }), action);
         return c.json({ started: true, mode: "continue" }, 202);
