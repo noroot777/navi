@@ -7,8 +7,8 @@
 //  · 只换交给模型的那一份。对话记录、界面、接力打包认的都还是上传目录的路径，派出去的任务正文里也换回来（`toUploadPaths`）。
 //
 // 哪些算「发给它的」：归属登记在这条对话上的（uploads.ts，写盘和绑定时就认过人）；用户哪一句自己带着、主人又读得到的
-// —— 归属一份文件只记一条任务，先前挂在别处的附件不会改挂过来，所以不能只认归属；还有手边已经有的。话里提到的别的上传
-// 文件不动，照旧读不到。
+// —— 归属一份文件只记一条任务，先前挂在别处的附件不会改挂过来，所以不能只认归属。话里提到的别的上传文件不动，照旧
+// 读不到。家目录里有什么不算凭据：那里归 Bot 写，它摆一个同名的假文件，就能让这里替它把读不到的原件拷过去。
 import { constants } from "node:fs";
 import { copyFile, lstat, mkdir, rename, rm } from "node:fs/promises";
 import { join, sep } from "node:path";
@@ -38,9 +38,10 @@ export async function withBotFiles(taskId: string, text: string, sent: readonly 
   const bot = await botOfTask(taskId);
   if (!bot) return text;
   await catchUp(bot);
+  noteSent(bot, sent);
   const dir = botFilesDir(bot);
   const here = new Set<string>();
-  for (const name of await given(bot, namesIn(text, UPLOADS_DIR), sent)) if (await place(dir, name) === "here") here.add(name);
+  for (const name of await given(bot, namesIn(text, UPLOADS_DIR))) if (await place(dir, name) === "here") here.add(name);
   return swapDir(text, UPLOADS_DIR, dir, here);
 }
 
@@ -57,6 +58,15 @@ export async function toUploadPaths(bot: BotRow, text: string): Promise<string> 
   return swapDir(text, dir, UPLOADS_DIR, back);
 }
 
+/** 用户带给每个 Bot 的附件名：来自对话记录（catchUp）和这之后的每一句，后面的话再提到时凭它认。读不读得到每次另问。 */
+const sentTo = new Map<string, Set<string>>();
+
+function noteSent(bot: BotRow, paths: readonly string[]): void {
+  const names = sentTo.get(bot.id) ?? new Set<string>();
+  for (const name of paths.map(uploadNameOf)) if (name) names.add(name);
+  sentTo.set(bot.id, names);
+}
+
 /** 以前发过的附件已经补齐的 Bot。只记在内存里：重启后再核一遍，盘上留不下「补过了」的假记号。 */
 const caughtUp = new Set<string>();
 
@@ -69,8 +79,9 @@ async function catchUp(bot: BotRow): Promise<void> {
   try {
     const entries = await readConversation(bot.taskId);
     const said = entries.filter((entry) => entry.speaker === "user").map((entry) => entry.text).join("\n");
+    noteSent(bot, sentAttachments(entries));
     let whole = true;
-    for (const name of await given(bot, namesIn(said, UPLOADS_DIR), sentAttachments(entries))) {
+    for (const name of await given(bot, namesIn(said, UPLOADS_DIR))) {
       if (await place(botFilesDir(bot), name) === "failed") whole = false;
     }
     if (whole) caughtUp.add(bot.id);
@@ -80,16 +91,14 @@ async function catchUp(bot: BotRow): Promise<void> {
 }
 
 /** 这几个名字里，哪些是发给这个 Bot 的（文件头）。 */
-async function given(bot: BotRow, names: ReadonlySet<string>, sent: readonly string[]): Promise<string[]> {
+async function given(bot: BotRow, names: ReadonlySet<string>): Promise<string[]> {
   if (!names.size) return [];
   const rows = await db.select({ file: uploads.file, taskId: uploads.taskId }).from(uploads).where(inArray(uploads.file, [...names]));
   const own = new Set(rows.filter((row) => row.taskId === bot.taskId).map((row) => row.file));
-  const attached = new Set(sent.map(uploadNameOf));
+  const sent = sentTo.get(bot.id);
   const readable = await readableUploads(bot.ownerUserId);
   const out: string[] = [];
-  for (const name of names) {
-    if (own.has(name) || (attached.has(name) && await readable(name)) || await isFile(join(botFilesDir(bot), name))) out.push(name);
-  }
+  for (const name of names) if (own.has(name) || (sent?.has(name) && await readable(name))) out.push(name);
   return out;
 }
 

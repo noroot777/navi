@@ -8,6 +8,7 @@
 //   ⑤ 别的任务的附件只在话里提到：不拷、不换；普通任务的话一个字不改；
 //   ⑥ 多人模式：别人的私有附件写进请求也拿不到，主人自己挂在别处的那份拿得到、重建上下文时照样；派活的正文探不出
 //      别人有没有某个文件；
+//      Bot 在家目录里摆同名假文件（连同软链接）也骗不来读不到的原件；
 //   ⑦ `attachments` 被换成软链接：不照着写出去；原文件没了：路径不换；名字只是开头一样的不换；
 //   ⑧ Bot 写给别的任务的（派活的正文、代答）：手边那一份的路径换回上传目录的。
 //
@@ -187,6 +188,9 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   const said = `看看 ${foreign.path}`;
   assert.equal(await withBotFiles(bot.taskId, said), said, "话里提到的别的上传文件不动");
   assert.equal(existsSync(near(foreign.name)), false);
+  writeFileSync(near(foreign.name), "假的");
+  assert.equal(await withBotFiles(bot.taskId, said), said, "手边有同名文件不算发给过它");
+  rmSync(near(foreign.name));
   const plain = `看图${attachmentsPrompt([shot.path])}`;
   assert.equal(await withBotFiles("t-other", plain, [shot.path]), plain, "普通任务照旧读上传目录");
 }
@@ -252,6 +256,16 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   assert.equal(readFileSync(join(botFilesDir(mine), own.name), "utf8"), "mine", "主人自己挂在别处的那份拿得到");
   assert.deepEqual(await taskUploadNames(mine.taskId), [], "归属一条都没动");
   assert.ok((await withBotFiles(mine.taskId, own.path)).includes(botFilesDir(mine)), "之后重建、重试时不再带着附件清单，也还认得");
+  // 家目录归 Bot 写：同名假文件 + 软链接，挪开软链接时不能顺手把真的拷进来。
+  const mineDir = botFilesDir(mine);
+  const decoy = join(mine.homeDir, "decoy");
+  mkdirSync(decoy);
+  writeFileSync(join(decoy, theirs.name), "");
+  rmSync(mineDir, { recursive: true });
+  symlinkSync(decoy, mineDir, process.platform === "win32" ? "junction" : "dir");
+  const lure = await withBotFiles(mine.taskId, `${theirs.path}\n${own.path}`);
+  assert.ok(lure.includes(theirs.path) && lure.includes(join(mineDir, own.name)), lure);
+  assert.deepEqual(readdirSync(mineDir), [own.name], "只有发给它的那一份");
   const guess = [theirs.name, "ZZZZZZZZZZZZ-没有.txt"].map((name) => join(botFilesDir(mine), name)).join("\n");
   assert.equal(await toUploadPaths(mine, guess), guess, "别人有的和谁都没有的一个样");
 }
