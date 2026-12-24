@@ -5,15 +5,15 @@
 // ① 执行者只能**提出**——`dispute_review` 这一路一个任务都不许建（裁定权在用户手上）；
 // ② 没有提出过就不能裁定 deferred（否则它变成谁都能按的免修按钮）；
 // ③ 提出之后链停下来等人：自动复审预约撤掉、任务不被唤醒去修；
-// ④ 裁定之后真的建出一个 **backlog、未起跑**、带着报告路径/证据目录/回链的任务，
-//    而审查结论本身一个字不改；
+// ④ 裁定之后真的建出一个带着报告路径/证据目录/回链的任务，跟派出去的活一样挂着开工请求和默认
+//    审查者的预约（真起跑那一段在 test-review-on-create.ts R8），而审查结论本身一个字不改；
 // ⑤ 修复入口跟着关掉——那几条已经有别的任务在承接，在本任务里再修一遍就是两处各改一版。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { releaseTmpDb } from "./tmp-db.js";
 
 const root = mkdtempSync(join(tmpdir(), "navi-free-review-defer-"));
@@ -36,6 +36,8 @@ try {
     agents, freeReviewRounds, freeReviewRuns, freeWorkflowStates, projects, reviewerProfiles, tasks,
   } = await import("../src/db/schema.js");
   const { createTasks } = await import("../src/task-store.js");
+  const { holdLaunchesForBoot } = await import("../src/launch-request.js");
+  const { launchRecord } = await import("../src/prerequisite-store.js");
   const { claimTurn, releaseTurn } = await import("../src/runs.js");
   const {
     disputeFreeReview, disputeInputOf, disputeResolutionOf, hasDispute, openDisputeOf,
@@ -48,11 +50,12 @@ try {
   const { SETTLED_RULINGS_FILE, settledRulingsOf } = await import("../src/free-review-settled.js");
 
   await ensureSchema();
+  holdLaunchesForBoot(); // 这里只看请求挂没挂上，不真起跑
   const at = new Date().toISOString();
   await db.insert(projects).values({ id: "p", name: "defer", repoPath: repo, createdAt: at });
   await db.insert(agents).values({ id: "ex", name: "codex@test", type: "codex", model: "gpt-test", isDefault: true });
   await db.insert(reviewerProfiles).values({
-    id: "reviewer", name: "逻辑审查者", agentType: "codex", executorId: "ex", createdAt: at, updatedAt: at,
+    id: "reviewer", name: "逻辑审查者", agentType: "codex", executorId: "ex", isDefault: true, createdAt: at, updatedAt: at,
   });
 
   /** 造一个「最近一轮审查未通过、停在等处理」的自由任务。 */
@@ -168,12 +171,20 @@ try {
   assert.equal(await taskCount(), before + 2, "被拒的裁定不许留下任务（只有两条原任务被 seed 出来）");
 
   // ── ④ 用户裁定 deferred：建出 backlog 派生任务，审查结论一个字不改 ──
+  // 裁定、任务、预约、开工请求是同一笔：任何一步写不进去，裁定不算、任务不留，再点一次照样能转。
+  await db.run(sql.raw("CREATE TRIGGER reject_launch BEFORE INSERT ON task_prerequisite_launches BEGIN SELECT RAISE(ABORT, 'injected'); END"));
+  await assert.rejects(resolveFreeReviewDispute("f-defer", "deferred"));
+  await db.run(sql.raw("DROP TRIGGER reject_launch"));
+  assert.equal(await taskCount(), before + 2, "没转成就不留任务");
+  assert.ok(await openDisputeOf("f-defer"), "没转成就还在等裁定");
   const resolved = await resolveFreeReviewDispute("f-defer", "deferred", "这几条连同上一轮那个 helper 一起重写，别只补空值检查。");
   assert.equal(resolved.resolution, "deferred");
   assert.equal(resolved.repairError, null, "转独立任务不发起修复");
   const derived = resolved.deferredTask!;
   assert.ok(derived, "裁定必须回报建出来的那个任务");
-  assert.equal(derived.status, "backlog", "派生任务是待办：起不起、什么时候起由用户决定");
+  assert.ok((await launchRecord(derived.id))?.requestedAt, "建出来就挂着开工请求，不等用户再点一次运行");
+  const reservation = (await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, derived.id))).at(0);
+  assert.deepEqual([reservation?.reviewArmed, reservation?.selectedReviewerId], [true, "reviewer"], "建出来就带默认审查者的预约");
   assert.equal(derived.originTaskId, "f-defer", "回链到原任务");
   assert.equal(derived.parentId, null, "它是独立任务，不是谁的执行者");
   assert.equal(derived.workflowMode, "free");

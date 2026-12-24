@@ -4,7 +4,7 @@
 //
 // 钉住的是这几件事：
 //   · 两条路建出来就在来源名下；来源是团队执行者 / 讨论 / 团队调度台时不记；
-//   · 其余一样没动：来源回链、创建来源、待办不起跑；执行器照来源那条，不问来源「派出去的活交给谁」；
+//   · 其余一样没动：来源回链、创建来源；执行器照来源那条，不问来源「派出去的活交给谁」；
 //   · 认「切出来的」要看是不是系统建的：你或智能体派出去的普通任务同时回链到派它的那条，仍是派出去
 //     的活，照旧拿来源「派出去的活交给谁」的默认值（建任务的接口记不出「系统」这个创建来源）；
 //   · 转出的再转出：一层一层往下收；在来源或更上层按「全部停下」管得到最底下那条；
@@ -33,8 +33,10 @@ const { createPostMergeRepairTask } = await import("../src/post-merge-review.js"
 const { dispatchTree, holdDispatched } = await import("../src/dispatch-hold.js");
 const { dispatchHoldOf, taskHoldOf } = await import("../src/task-hold.js");
 const { createTasks } = await import("../src/task-store.js");
+const { holdLaunchesForBoot } = await import("../src/launch-request.js");
 const { mountTaskRoutes } = await import("../src/task-routes.js");
 await ensureSchema();
+holdLaunchesForBoot(); // 裁定转出建出来就要开工：这里只看收在谁名下，不真起跑
 const api = new Hono();
 mountTaskRoutes(api);
 
@@ -160,7 +162,6 @@ try {
   assert.equal(carved.dispatchedBy, "src", "裁定转出建的任务建出来就在来源名下");
   assert.equal(carved.originTaskId, "src", "来源回链照旧");
   assert.deepEqual(carved.creationOrigin, { kind: "system" }, "创建来源照旧是系统");
-  assert.equal(carved.status, "backlog", "照旧是待办、不起跑");
   assert.equal(carved.parentId ?? null, null);
   assert.equal(carved.mergeTargetBranch, "main", "合入分支照来源");
   assert.equal(carved.title, "src · 承接第 1 轮审查的越界意见", "标题照旧");

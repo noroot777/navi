@@ -9,9 +9,11 @@
 //  R6 回复框顶上那一列（等或不等）：卡上那一格换了人 / 关掉，照这一格；没交就照挂的时候说定的（再缺省是默认）。
 //  R7 任务和预约同一笔：预约写不进去时报错、任务也不留（单建和不串队的批次都是）；解析完、落库前那位审查者被删：
 //     指定的那位 → 整批不建，「默认」→ 按落库那一刻的默认（已经没有了）不带，都不留指向不存在审查者的预约。
+//  R8 裁定「转为独立任务」跟派出去的活一样：带默认审查者的预约、当场起跑，来源那条的分组暂停着也不挡；从被审的
+//     那一版开工，那一版里来源还没合入的代码记着父任务，验收要等来源先合入。
 // 跑：npm -w server run test:review-on-create
 import {
-  api, createTasks, db, freeReviewRounds, freeReviewRuns, freeWorkflowStates, hasStarted, notePrerequisiteProgress, project, request, row,
+  api, branchDependency, commit, createTasks, db, freeReviewRounds, freeReviewRuns, freeWorkflowStates, git, groups, hasStarted, notePrerequisiteProgress, project, request, row,
   setup, sleep, started, step, tasks, teardown, until, arm, review,
 } from "./prerequisite-fixture.js";
 import assert from "node:assert/strict";
@@ -21,6 +23,7 @@ import type { CreateReviewChoice } from "@navi/shared/review-on-create";
 const { reviewerProfiles } = await import("../src/db/schema.js");
 const { mountReviewerProfileRoutes } = await import("../src/reviewer-profiles.js");
 const { reserveFreeReview, cancelFreeReviewReservation } = await import("../src/free-workflow.js");
+const { resolveFreeReviewDispute } = await import("../src/free-review-dispute.js");
 const { resolveCreateReviews, ReviewOnCreateError } = await import("../src/review-on-create.js");
 const { launchedSettings, normalizeSuggestionLaunch } = await import("../src/dispatch-suggestion-input.js");
 const { executorScopeForOwner } = await import("../src/auth/owned-executors.js");
@@ -222,6 +225,35 @@ try {
     const dangling = await db.all<{ n: number }>(sql.raw(
       "SELECT count(*) AS n FROM free_workflow_states s LEFT JOIN reviewer_profiles r ON r.id = s.selected_reviewer_id WHERE s.review_armed = 1 AND s.selected_reviewer_id IS NOT NULL AND r.id IS NULL"));
     assert.equal(dangling[0]?.n, 0, "没有指向不存在审查者的预约");
+  }
+
+  // ── R8 裁定「转为独立任务」：跟派出去的活一样 ──
+  {
+    await request("PATCH", `/reviewer-profiles/${alpha}`, { isDefault: true });
+    const source = await p.task("dispute");
+    const { path } = await p.finish(source);
+    const runId = await review(source, "failed", "failed", {
+      conclusion: "verify_failed", disputeSummary: "该另开任务做", disputeDeferReason: "第 1 条成立，但不属于本任务", disputeAt: new Date().toISOString(),
+    });
+    await db.update(freeReviewRuns).set({ status: "stopped" }).where(eq(freeReviewRuns.id, runId));
+    const reviewed = git(path, "rev-parse", "HEAD");
+    commit(path, "later.txt", "驳回之后又提交的\n");
+    await db.update(groups).set({ paused: true }).where(eq(groups.id, p.group));
+
+    const { deferredTask } = await resolveFreeReviewDispute(source, "deferred");
+    const derived = deferredTask!.id;
+    started.push(derived);
+    const armed = await slot(derived);
+    assert.deepEqual([armed?.reviewArmed, armed?.selectedReviewerId, armed?.reviewRetryLimit], [true, alpha, 3], "带默认审查者的预约");
+    await until("转出的任务当场起跑", () => hasStarted(derived));
+    const landed = await row(derived);
+    assert.equal(landed.dispatchedBy, source);
+    assert.equal(landed.groupId, null, "不进来源的分组：那边暂停着也照样起");
+    assert.equal(landed.worktreeStartCommit, reviewed, "从被审的那一版开工，不是来源此刻的分支头");
+    assert.equal((await branchDependency(landed, p.repo))?.state, "waiting", "来源的代码还没合入：验收得等它");
+    git(p.repo, "merge", "--no-ff", "-m", "accept source", reviewed);
+    assert.equal((await branchDependency(landed, p.repo))?.state, "ready", "来源合入之后就不用等了");
+    await cancelFreeReviewReservation(derived); // 收尾时放它跑完，别再起一轮审查
   }
 
   console.log("review-on-create: ok");
