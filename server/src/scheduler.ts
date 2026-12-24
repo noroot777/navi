@@ -53,7 +53,8 @@ export async function pauseGroup(groupId: string): Promise<void> {
     // status 可能在队列推进/续聊交错时短暂失真；只要有活 handle，先杀进程永远优先。
     if (stopTask(t.id, "paused")) continue;
     if (t.status === "queued") await setTaskStatus(t.id, "backlog");
-    else freezeStartingTurn(t.id, "paused");
+    // 讨论占着执行位、还没起来的,也要它自己撤回:光退回待办拦不住人点的那一次(那一路不按持久事实复查)。
+    if (t.status !== "queued" || t.mode === "duet") freezeStartingTurn(t.id, "paused");
   }
 }
 
@@ -304,6 +305,12 @@ async function advanceQueueAttempt(queueId: string, attempt: QueueAdvanceAttempt
         Promise.all(idle.map((t) => deliverPendingMessages(t.id).catch(() => undefined))),
       );
     }
+    // 停在闸口、收下的意见还没谈的讨论同理:前面的做完了,这一刻才轮到它(duet/pending-note.ts,占位也走 queue-seat.ts)。
+    const owing = members.filter((t) => t.duetPendingNote).map((t) => t.id);
+    if (owing.length) {
+      void import("./duet/pending-note.js").then(({ sweepPendingNotes }) => sweepPendingNotes(owing))
+        .catch((error) => console.error(`[navi] 队列 ${queueId} 里收下的意见没能接着谈(tick 会再来):`, error));
+    }
     return;
   }
 }
@@ -404,7 +411,7 @@ export async function runGroup(groupId: string, attempted?: GroupLaunchRoster): 
   const group = (await db.select().from(groups).where(eq(groups.id, groupId))).at(0);
   if (!group) throw new Error("group not found");
   if (group.paused) return;
-  // 停在闸口的讨论不归队列起（它在等人），可人说过的那句还没谈、被这次暂停按住了的，要跟着接着谈。
+  // 停在闸口的讨论不归队列起（它在等人），可人说过的那句还没谈、被这次暂停按住了的，要跟着接着谈（在队列里的照样要轮到它）。
   void resumeHeldNotes(groupId).catch((error) => console.error(`[scheduler] 分组 ${groupId} 里收下的意见没能接着谈:`, error));
 
   if (group.mode === "serial") {
@@ -437,7 +444,7 @@ export async function runGroup(groupId: string, attempted?: GroupLaunchRoster): 
 async function resumeHeldNotes(groupId: string): Promise<void> {
   const members = await db.select({ id: tasks.id }).from(tasks)
     .where(and(eq(tasks.groupId, groupId), isNotNull(tasks.duetPendingNote)));
-  if (members.length) await (await import("./duet/pending-note.js")).resumePendingNotes(members.map((member) => member.id));
+  if (members.length) await (await import("./duet/pending-note.js")).sweepPendingNotes(members.map((member) => member.id));
 }
 
 export async function runGroupInBackground(groupId: string): Promise<void> {

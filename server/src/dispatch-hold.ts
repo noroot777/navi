@@ -102,7 +102,7 @@ async function settleHold(holderId: string, pendingAt: string): Promise<HoldResu
     .where(eq(tasks.id, holderId))).at(0);
   const hold = { byTaskId: holderId, byTitle: holder?.title ?? "" };
   for (const taskId of tree) {
-    const row = (await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId))).at(0);
+    const row = (await db.select({ status: tasks.status, mode: tasks.mode }).from(tasks).where(eq(tasks.id, taskId))).at(0);
     if (!row) continue;
     const live = isRunning(taskId) || isTurnClaimed(taskId) || row.status === "running" || row.status === "queued";
     if (!live) continue;
@@ -115,6 +115,7 @@ async function settleHold(holderId: string, pendingAt: string): Promise<HoldResu
     if (!stopped && row.status === "queued") {
       await setTaskStatus(taskId, "backlog");
       stopped = true;
+      if (row.mode === "duet") freezeStartingTurn(taskId, "paused", hold); // 理由同 pauseGroup
     }
     if (!stopped) stopped = freezeStartingTurn(taskId, "paused", hold);
     // 到头来什么都没停到（刚好跑完、占着的不是回合）：它不欠这一次。
@@ -155,7 +156,7 @@ export async function releaseDispatched(holderId: string): Promise<HoldResult> {
   // 停着期间挂着的开工请求（分组运行、派活单、前置站齐）原样留着，放开了就照请求起。
   sweepSoon();
   // 讨论停在闸口、收下的意见还没谈的（被这一停按住，或撤回在起跑前）：接着谈。
-  void import("./duet/pending-note.js").then(({ resumePendingNotes }) => resumePendingNotes(tree))
+  void import("./duet/pending-note.js").then(({ sweepPendingNotes }) => sweepPendingNotes(tree))
     .catch((error) => console.error(`[navi] 名下讨论收下的意见没能接着谈 holder=${holderId}:`, error));
   // 停着期间排下的执行型消息（停下之前在跑时用户排的话、答复）照常送：投递那边自己判轮没轮到。
   void import("./pending-messages.js").then(({ deliverPendingMessages }) =>

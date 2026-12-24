@@ -18,7 +18,7 @@ import { closeSessionTurns, freshTurnFields, nextTurnStart, openTurn, primeTurnS
 import { sessions } from "../db/schema.js";
 import { bus } from "../bus.js";
 import { id, now } from "../util.js";
-import { adoptRun, trackRun, untrackRun, discardStartingRun, isCanceling, markStopped, peekStopped, takeStartFreeze, CanceledRun } from "../runs.js";
+import { adoptRun, trackRun, untrackRun, discardStartingRun, isCanceling, peekStopped, CanceledRun } from "../runs.js";
 import type { AgentExecutor } from "../executors/types.js";
 import {
   LOST_SESSION_PATCH,
@@ -40,7 +40,7 @@ import { clearTurnStall, trackTurnStall, watchTurnSilence, type StallActions } f
 import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.js";
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
-import { confirmDelivery, NOT_DELIVERED_NOTE, type TurnLaunch } from "./launch.js";
+import { confirmDelivery, NOT_DELIVERED_NOTE, refuseIfStopped, type TurnLaunch } from "./launch.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { createTurnTrace } from "./turn-trace.js";
 import { withoutTurnIdentity } from "../turn-identity.js";
@@ -190,13 +190,8 @@ export async function runTurn(args: {
   // 复用同一行会话之前把库里用过的最晚起点接回水位（理由同 orchestrator,见
   // session-turns.ts 的 primeTurnStarts）。必须排在下面那条「不再有 await」之前。
   if (reuseRowId) await primeTurnStarts(reuseRowId);
-  // 讨论的每一次发言都从这里起跑,停没停只在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),
-  // 再同步消费起跑撤回标记 —— 两轮之间没有句柄可杀时,停止、分组暂停、「全部停下」留下的只有它。标记转成停止
-  // 标记再抛:开场两位并行起跑,撤回的是这一场,不是先读到标记的那一位。
-  const held = await args.launch?.hold?.();
-  const freeze = takeStartFreeze(taskId) ?? held;
-  if (freeze) markStopped(taskId, freeze);
-  if (isCanceling(taskId)) throw new CanceledRun();
+  // 讨论的每一次发言都从这里起跑,停没停在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),再同步判。
+  refuseIfStopped(taskId, await args.launch?.hold?.() ?? null);
   // 会话行 id 先定下来（纯 `id()`,不碰库、不 await,所以不破坏「这一句之后到 run 之间全同步」
   // 那条不变量）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
   const rowId = reuseRowId ?? id();

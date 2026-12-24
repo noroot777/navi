@@ -1,0 +1,209 @@
+// 没人点、系统自己接着谈的那句意见（duet/pending-note.ts startOwed），跟别的自动起跑守同一套次序。
+//
+//   ① 串行分组继续：队列里前面有没做完的，后面几场欠着的意见都等着；前面的一做完就轮到下一场，一次只有一场在谈；
+//   ② 开机、接着跑、调度 tick 这几个入口同样；轮不到的那句留着，轮到了由 tick 接上，收了口的也一样；
+//   ③ 同组名额满了不起，腾出来再起；
+//   ④ 占着队列执行位、还没起来时按了暂停：回到「等你裁决」，不是待办；放开后接着谈；
+//   ⑤ 人点了运行、占着执行位还没起来时按了暂停：回到待办，当没起过；放开后照常起。
+//
+// 跑法（自带临时库，执行器是假的）：npm -w server run test:duet-gate-version（排在它后面）
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import { releaseTmpDb } from "./tmp-db.js";
+
+const root = mkdtempSync(join(tmpdir(), "navi-duet-held-notes-"));
+process.env.NAVI_DB = join(root, "navi.db");
+process.env.NAVI_RUNS_DIR = join(root, "runs");
+
+let failure: unknown = null;
+try {
+  const { db, ensureSchema } = await import("../src/db/index.js");
+  const { groups, projects, queueItems, tasks } = await import("../src/db/schema.js");
+  const { holdDispatched, releaseDispatched } = await import("../src/dispatch-hold.js");
+  const { pendingGateNote, resumePendingNotes } = await import("../src/duet/pending-note.js");
+  const { ClaudeExecutor } = await import("../src/executors/claude.js");
+  const { CodexExecutor } = await import("../src/executors/codex.js");
+  const { mountGroupRoutes } = await import("../src/group-routes.js");
+  const { startLaunchRequests } = await import("../src/launch-request.js");
+  const { claimOwnTurn, isTurnClaimed, releaseTurn } = await import("../src/runs.js");
+  const { tick } = await import("../src/schedules.js");
+  const { mountTaskRunRoutes } = await import("../src/task-run-routes.js");
+  const { Hono } = await import("hono");
+
+  await ensureSchema();
+  await startLaunchRequests();
+  const at = new Date().toISOString();
+  await db.insert(projects).values({ id: "p", name: "duet held notes", repoPath: root, apiKeys: null, createdAt: at });
+  const api = new Hono();
+  mountTaskRunRoutes(api);
+  mountGroupRoutes(api);
+
+  // ── 假执行器：`preparing` 不空时，起跑停在准备这一步等它 ───────────────────────
+  let preparing: Promise<void> | null = null;
+  let started = 0;
+  for (const executor of [ClaudeExecutor, CodexExecutor]) {
+    executor.prototype.prepareResume = (async () => { await preparing; }) as never;
+    executor.prototype.run = (() => {
+      const sessionId = `fake-${++started}`;
+      return {
+        sessionId, commandLine: "fake",
+        events: (async function* () {
+          await new Promise((resolve) => setTimeout(resolve, 4));
+          yield { kind: "text", text: "说完了\n[可收敛]\n与对方一致：是\n结论：可行" };
+          yield { kind: "done", exitStatus: 0 };
+        })(),
+        kill() {}, cleanup: async () => ({ kind: "empty" }),
+      };
+    }) as never;
+  }
+
+  type Member = { id: string; status: string; owes?: boolean; body?: object };
+  const transcript = (id: string) => join(root, "runs", id, "transcript.jsonl");
+  const opening = ["A", "B"].map((speaker) => `${JSON.stringify({ round: 1, speaker, text: "方案", raised: true, agrees: true, exit: 0 })}\n`).join("");
+  const seed = async (group: string, mode: "serial" | "parallel", members: Member[]) => {
+    await db.insert(groups).values({ id: group, projectId: "p", name: group, mode, paused: false, createdAt: at } as never);
+    const common = { projectId: "p", body: "", useWorktree: false, autoTitle: false, createdAt: at, updatedAt: at };
+    await db.insert(tasks).values({ ...common, id: `boss-${group}`, title: "派活的", mode: "single", status: "done", agentType: "claude" } as never);
+    for (const [position, member] of members.entries()) {
+      await db.insert(tasks).values({
+        ...common, id: member.id, groupId: group, dispatchedBy: `boss-${group}`, title: member.id, mode: "duet", status: member.status,
+        duet: JSON.stringify({ topic: member.id, voiceA: "claude", voiceB: "codex", gateG1: "off", maxRounds: 2 }),
+        duetPendingNote: member.owes ? JSON.stringify({ id: `note-${member.id}`, action: { kind: "inject", text: "补风险" }, actingUserId: null }) : null,
+        ...member.body,
+      } as never);
+      if (mode === "serial") await db.insert(queueItems).values({ queueId: `q-${group}`, taskId: member.id, position, createdAt: at } as never);
+      mkdirSync(join(root, "runs", member.id), { recursive: true });
+      writeFileSync(transcript(member.id), member.owes ? opening : "");
+    }
+  };
+  const row = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id)))[0]!;
+  const until = async (ready: () => boolean | Promise<boolean>, what: string) => {
+    for (let i = 0; i < 800; i++) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 5)); }
+    assert.fail(`等不到：${what}`);
+  };
+  const done = (id: string) => until(async () => !isTurnClaimed(id) && (await row(id)).status === "done", `${id} 走完`);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+  const post = async (path: string) => {
+    const response = await api.request(path, { method: "POST" });
+    assert.ok(response.ok, `${path} → ${response.status} ${await response.clone().text()}`);
+  };
+  /** 这场讨论这一次谈了多久：第一句开口到最后一句说完。 */
+  const span = (id: string) => {
+    const said = readFileSync(transcript(id), "utf8").split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { startedAt?: string; at?: string; text?: string }).filter((one) => one.startedAt && one.at && one.text);
+    return [said[0]!.startedAt!, said.at(-1)!.at!] as const;
+  };
+  const inTurn = (ids: string[], where: string) => {
+    for (let i = 1; i < ids.length; i++) assert.ok(span(ids[i - 1]!)[1] <= span(ids[i]!)[0], `${where}：${ids[i - 1]} 谈完才轮到 ${ids[i]}`);
+  };
+  const waits = async (id: string, status: string, where: string) =>
+    assert.deepEqual([(await row(id)).status, !!await pendingGateNote(id), isTurnClaimed(id)], [status, true, false], `${where}：${id} 还没轮到，那句留着`);
+
+  // ── ① 串行分组继续 ────────────────────────────────────────────────────────
+  {
+    const line = [{ id: "s1", status: "backlog" }, { id: "s2", status: "awaiting_review", owes: true }, { id: "s3", status: "awaiting_review", owes: true }, { id: "s4", status: "backlog" }];
+    await seed("s", "serial", line);
+    await post("/groups/s/pause");
+    await post("/groups/s/run");
+    for (const { id } of line) await done(id);
+    inTurn(line.map(({ id }) => id), "串行分组继续");
+    assert.deepEqual([await pendingGateNote("s2"), await pendingGateNote("s3")], [null, null]);
+    // 队首就欠着：后面的也不许抢。
+    const head = [{ id: "h1", status: "awaiting_review", owes: true }, { id: "h2", status: "awaiting_review", owes: true }, { id: "h3", status: "backlog" }];
+    await seed("h", "serial", head);
+    await post("/groups/h/pause");
+    await post("/groups/h/run");
+    for (const { id } of head) await done(id);
+    inTurn(head.map(({ id }) => id), "队首欠着");
+    console.log("✓ 串行分组继续：欠着的意见按队列先后，一场谈完才轮到下一场");
+  }
+
+  // ── ② 别的入口 ────────────────────────────────────────────────────────────
+  {
+    const entries: [string, (group: string) => Promise<unknown>][] = [
+      ["开机", () => resumePendingNotes()],
+      ["接着跑", async (group) => { await holdDispatched(`boss-${group}`); await releaseDispatched(`boss-${group}`); }],
+      ["tick", () => tick()],
+    ];
+    for (const [at, [how, enter]] of entries.entries()) {
+      const group = `e${at}`;
+      const [first, second, closed] = [`${group}a`, `${group}b`, `${group}c`];
+      // 前面那条在等人答复：不会自己动，后面两场都轮不到。
+      await seed(group, "serial", [
+        { id: first, status: "paused", body: { question: "选哪个" } },
+        { id: second, status: "awaiting_review", owes: true }, { id: closed, status: "done", owes: true },
+      ]);
+      await enter(group);
+      await settle();
+      await waits(second, "awaiting_review", how);
+      await waits(closed, "done", how);
+      await db.update(tasks).set({ status: "done", question: null }).where(eq(tasks.id, first));
+      await tick();
+      await done(second);
+      assert.equal(await pendingGateNote(second), null, `${how}：轮到了就谈`);
+      await tick();
+      await settle();
+      await until(() => !isTurnClaimed(closed), closed);
+      if (how === "开机") {
+        assert.equal(await pendingGateNote(closed), null, "收了口的：开机时没轮到，轮到了照样接着谈");
+        inTurn([second, closed], how);
+      } else await waits(closed, "done", `${how}（收了口的只有开机才自己接着谈）`);
+      await db.update(tasks).set({ duetPendingNote: null }).where(eq(tasks.id, closed));
+    }
+    console.log("✓ 开机、接着跑、tick：没轮到的都留着，前面的做完由 tick 接上");
+  }
+
+  // ── ③ 名额 ────────────────────────────────────────────────────────────────
+  {
+    const busy = ["n1", "n2", "n3", "n4"];
+    await seed("n", "parallel", [...busy.map((id) => ({ id, status: "paused" })), { id: "n5", status: "awaiting_review", owes: true }]);
+    const turns = busy.map((id) => [id, claimOwnTurn(id, "single")!] as const);
+    await tick();
+    await settle();
+    await waits("n5", "awaiting_review", "同组满了");
+    for (const [id, turn] of turns) releaseTurn(id, turn);
+    await tick();
+    await done("n5");
+    console.log("✓ 同组名额满了不起，腾出来由 tick 接上");
+  }
+
+  // ── ④⑤ 占着执行位时按暂停 ──────────────────────────────────────────────────
+  for (const [how, member, enter] of [
+    ["补谈", { id: "k1", status: "awaiting_review", owes: true }, () => tick()],
+    ["人点运行", { id: "k2", status: "backlog" }, () => post("/tasks/k2/run")],
+  ] as const) {
+    const { id } = member;
+    await seed(`g-${id}`, "serial", [member]);
+    let go = () => {};
+    preparing = new Promise<void>((resolve) => { go = resolve; });
+    const before = started;
+    const entering = enter();
+    await until(async () => isTurnClaimed(id) && ["queued", "running"].includes((await row(id)).status), `${how}：占到执行位`);
+    await settle();
+    await post(`/groups/g-${id}/pause`);
+    go();
+    preparing = null;
+    await entering;
+    await until(() => !isTurnClaimed(id), `${how}：撤回`);
+    await settle();
+    const now = await row(id);
+    assert.deepEqual([now.status, now.startedAt, now.duetRun, started - before], [member.status, null, null, 0], `${how}：回到原来的等待状态，当没起过`);
+    await post(`/groups/g-${id}/run`);
+    await done(id);
+    assert.equal(await pendingGateNote(id), null);
+    console.log(`✓ ${how}占着执行位时按了暂停：回到原来的等待状态，放开后照常起`);
+  }
+} catch (error) {
+  failure = error;
+} finally {
+  await releaseTmpDb();
+  rmSync(root, { recursive: true, force: true });
+}
+if (failure) {
+  console.error(failure);
+  process.exit(1);
+}
+process.exit(0);

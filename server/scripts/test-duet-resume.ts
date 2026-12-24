@@ -6,10 +6,11 @@
 //   ② 取消就是取消：这一场到此为止，再运行是新的一场，上一场的轮次、方案不混进来；重新排队也是；
 //   ③ 从没谈过的讨论，排在队列里、放在并行组里都起得来（以前自动起跑一律报错）；
 //   ④ 停在门上、收下的意见被这次暂停按住的：分组继续、接着跑放开之后接着谈；
-//   ⑤ 暂停之后又说了一句：先把没说完的补齐，再谈这句；
+//   ⑤ 暂停之后又说了一句（注入、只问一方）：先把说到一半的那一轮补齐，再谈这句；
 //   ⑥ 接着谈直接走到门上（一个执行器都不用起）：起它的那一头当场就得到回执，不干等到有人裁决；
-//   ⑦ 加记号之前的老记录：重试照旧重来最后那一轮；已经走到头的不当成「停下处」；
-//   ⑧ 读讨论记录给界面的那一路看不到开始 / 收口的记号。
+//   ⑦ 加边界之前的老记录：重试照旧重来最后那一轮；已经走到头的不当成「停下处」；
+//   ⑧ 边界跟状态同一笔落库：开场那一笔写不进去就一个执行器都不起；收口那一笔写不进去就还没收口，重试接得上、不重说；
+//      写坏过一次之后再开的一场，不跟上一场混。
 //
 // 走真实的路由、队列推进、分组运行，只把「起一个 CLI」换成假的。
 // 跑法（自带临时库）：npm -w server run test:duet-gate-version（排在它后面）
@@ -26,12 +27,11 @@ process.env.NAVI_RUNS_DIR = join(root, "runs");
 
 let failure: unknown = null;
 try {
-  const { db, ensureSchema } = await import("../src/db/index.js");
+  const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
   const { groups, projects, queueItems, tasks } = await import("../src/db/schema.js");
   const { openGateVersion } = await import("../src/duet/gates.js");
   const { resumeDuet } = await import("../src/duet/index.js");
   const { pendingGateNote } = await import("../src/duet/pending-note.js");
-  const { readDuetTurns } = await import("../src/duet/transcript-reads.js");
   const { mountDispatchHoldRoutes } = await import("../src/dispatch-hold-routes.js");
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
@@ -261,21 +261,26 @@ try {
   console.log("✓ 停在门上、欠着一句被按住：放开之后接着谈");
 
   // ── ⑤ 暂停之后又说了一句 ──────────────────────────────────────────────────
-  {
-    await seed("chime", {});
-    hangOn = "B1";
-    await post("/tasks/chime/run");
-    await until(() => order().length === 2, "开场");
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    await post("/groups/g-chime/pause");
-    await resting("chime", "paused", "开场停下");
-    calls = [];
-    hangOn = null;
-    await post("/tasks/chime/gate", { kind: "inject", text: NOTE });
-    await resting("chime", "done", "说了一句之后");
-    assert.deepEqual([order(), said("chime")], [["B1", "A2(意见)", "B2(意见)", "合稿"], [NOTE]]);
-    console.log("✓ 暂停之后又说了一句：先补齐没说完的，再谈这句");
+  for (const [hang, first] of [["B1", ["B1"]], ["A2", ["A2", "B2"]], ["B2", ["B2"]]] as const) {
+    for (const ask of [false, true]) {
+      const id = `chime${n++}`;
+      const where = `停在 ${hang}、${ask ? "只问 B" : "注入"}`;
+      await seed(id, {});
+      hangOn = hang;
+      await post(`/tasks/${id}/run`);
+      await until(() => order().includes(hang), where);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      await post(`/groups/g-${id}/pause`);
+      await resting(id, "paused", where);
+      calls = [];
+      hangOn = null;
+      await post(`/tasks/${id}/gate`, ask ? { kind: "ask", text: NOTE, target: "B" } : { kind: "inject", text: NOTE });
+      await resting(id, "done", where);
+      const round = hang === "B1" ? 2 : 3;
+      assert.deepEqual([order(), said(id)], [[...first, ...(ask ? [] : [`A${round}(意见)`]), `B${round}(意见)`, "合稿"], [NOTE]], where);
+    }
   }
+  console.log("✓ 暂停之后又说了一句：先补齐说到一半的那一轮，再谈这句");
 
   // ── ⑥ 直接走到门上 ────────────────────────────────────────────────────────
   {
@@ -322,10 +327,57 @@ try {
     console.log("✓ 老记录：重试照旧重来最后一轮，走到头的重新开一场");
   }
 
-  // ── ⑧ 界面那一路 ──────────────────────────────────────────────────────────
-  assert.ok(readFileSync(transcript("new-parallel"), "utf8").includes('"duet.run"'), "前提：记录里有开始和收口的记号");
-  assert.ok((await readDuetTurns("new-parallel")).every((turn) => turn.type !== "duet.run"), "界面读到的没有这两行");
-  console.log("✓ 开始和收口的记号不进界面");
+  // ── ⑧ 边界写不进库 ────────────────────────────────────────────────────────
+  {
+    const run = async (id: string) => JSON.parse((await db.select().from(tasks).where(eq(tasks.id, id)))[0]!.duetRun ?? "null") as { from: number; ended: boolean } | null;
+    const refuse = (when: string) => dbClient.execute(`CREATE TRIGGER run_fail BEFORE UPDATE OF duet_run ON tasks WHEN ${when} BEGIN SELECT RAISE(ABORT, '写不进去'); END`);
+    const mend = () => dbClient.execute("DROP TRIGGER run_fail");
+    await seed("fault");
+    hangOn = "合稿";
+    await post("/tasks/fault/run");
+    await until(() => order().includes("合稿"), "第一场说到合稿");
+    await post("/tasks/fault/stop");
+    await resting("fault", "canceled", "第一场取消");
+    const first = await run("fault");
+    assert.equal(first?.ended, true, "取消就是收口");
+    calls = [];
+    hangOn = null;
+    await refuse("NEW.duet_run IS NOT OLD.duet_run");
+    await api.request("/tasks/fault/run", { method: "POST" });
+    await resting("fault", "failed", "开场那一笔写不进去");
+    assert.deepEqual([order(), await run("fault")], [[], first], "开场没记下就一个执行器都不起，上一场的边界原样");
+    await mend();
+    // 第二场：停在第 2 轮再继续，接的是这一场；收口那一笔写不进去，就还没收口。
+    hangOn = "A2";
+    await post("/tasks/fault/run");
+    await until(() => order().includes("A2"), "第二场");
+    await post("/groups/g-fault/pause");
+    await resting("fault", "paused", "第二场停下");
+    calls = [];
+    hangOn = null;
+    await refuse("json_extract(NEW.duet_run, '$.ended')");
+    await post("/groups/g-fault/run");
+    await resting("fault", "failed", "收口那一笔写不进去");
+    assert.deepEqual([order(), (await run("fault"))?.ended], [["A2", "B2", "合稿"], false], "谈完了，只是没收成口");
+    await mend();
+    calls = [];
+    await post("/tasks/fault/retry");
+    await resting("fault", "done", "重试收口");
+    assert.deepEqual([order(), (await run("fault"))?.ended], [[], true], "不重说，把口收了");
+    // 取消那一笔一时写不进去：占着锁再试，不留一个没人管的「运行中」。
+    await seed("late");
+    hangOn = "A2";
+    await post("/tasks/late/run");
+    await until(() => order().includes("A2"), "说到第 2 轮");
+    await refuse("json_extract(NEW.duet_run, '$.ended')");
+    await post("/tasks/late/stop");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.ok(isTurnClaimed("late"), "还没收成口就不放锁");
+    await mend();
+    await resting("late", "canceled", "缓过来就收口");
+    assert.equal((await run("late"))?.ended, true);
+    console.log("✓ 边界写不进库：开不了场就不起，收不了口就还没收口，两场不混");
+  }
 } catch (error) {
   failure = error;
 } finally {

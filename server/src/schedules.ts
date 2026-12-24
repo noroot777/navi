@@ -8,7 +8,7 @@ import { schedules, tasks } from "./db/schema.js";
 import { taskHoldOf } from "./task-hold.js";
 import { runTask } from "./orchestrator.js";
 import { runDuet } from "./duet/index.js";
-import { resumePendingNotes } from "./duet/pending-note.js";
+import { resumePendingNotes, sweepPendingNotes } from "./duet/pending-note.js";
 import { SCHEDULER_STARTED } from "./log-signals.js";
 import { deliverPendingMessages, reclaimStaleDeliveries } from "./pending-messages.js";
 import { restoreFollowUpAnswers } from "./legacy-answer-intent.js";
@@ -153,6 +153,8 @@ export async function tick() {
   // 按了「全部停下」、中途出错没停完的:接着停完(dispatch-hold.ts)。排在兑现欠账之前,停完记下的账同一趟就能兑现。
   await sweepPendingHolds().catch((error) => console.error("[navi] 没停完的「全部停下」巡检出错:", error));
   await sweepOwedStarts().catch((error) => console.error("[navi] 欠着的起跑巡检出错:", error));
+  // 讨论闸口上收下、那一刻没轮到(前面的没完、名额满、正忙)的意见:轮到了就接着谈(duet/pending-note.ts)。
+  await sweepPendingNotes().catch((error) => console.error("[navi] 讨论欠着的意见巡检出错:", error));
 }
 
 // Catch-up on startup: missed one-shots (at < now, never fired) fire once via the

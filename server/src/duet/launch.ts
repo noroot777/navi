@@ -5,7 +5,7 @@
 // 后两件不是一回事：`run()` 返回只证明进程在，codex 的输入是之后才走协议送出去的，可能被明确拒收，也可能说不上来
 // （三档见 turn-input-acceptance.ts，待发送消息同一份回执）。人说的那句话只有到了 delivered 才算谈过。
 import type { InputAcceptance, RunHandle } from "../executors/types.js";
-import type { StopSettle } from "../runs.js";
+import { CanceledRun, isCanceling, markStopped, takeStartFreeze, type StopSettle } from "../runs.js";
 import { awaitTurnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
@@ -14,6 +14,17 @@ export interface TurnLaunch {
   begun?: () => Promise<void>;
   /** 只在确认收下时调，至多做成一次。 */
   delivered?: () => Promise<void>;
+}
+
+/**
+ * 这一场此刻被停了没有：停了就抛，收场照停的那一下落位（index.ts failDuet）。**同步**：CLI 起跑、开门、收口这几步都不能在
+ * 问完之后再隔一个 await，那期间按下的停就漏过去了。`held` = 刚查回来的持久事实（没人点的起跑才查）。
+ * 停在两轮之间没有进程可杀，留下的只有起跑撤回标记；转成停止标记再抛，并行的另一位也认得到，撤回的是这一场。
+ */
+export function refuseIfStopped(taskId: string, held: StopSettle | null = null): void {
+  const freeze = takeStartFreeze(taskId) ?? held;
+  if (freeze) markStopped(taskId, freeze);
+  if (isCanceling(taskId)) throw new CanceledRun();
 }
 
 /** 一轮说完仍没确认收下：写进那一轮的提示里，刷新后也看得见那句话没丢。 */
