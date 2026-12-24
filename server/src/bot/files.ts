@@ -6,57 +6,80 @@
 //    项目里时，claude 的 deny 又会把里面的开口一起压死；对话越长名单也越长。
 //  · 只换交给模型的那一份。对话记录、界面、接力打包认的都还是上传目录的路径，派出去的任务正文里也换回来（`toUploadPaths`）。
 //
-// 哪些算「发给它的」：归属登记在这条对话上的（uploads.ts，写盘和绑定时就认过人），加上这一句自己带着、主人又读得到的
-// （先前挂在别的任务上的附件）。话里提到的别的上传文件不动，照旧读不到。
+// 哪些算「发给它的」：归属登记在这条对话上的（uploads.ts，写盘和绑定时就认过人）；用户哪一句自己带着、主人又读得到的
+// —— 归属一份文件只记一条任务，先前挂在别处的附件不会改挂过来，所以不能只认归属；还有手边已经有的。话里提到的别的上传
+// 文件不动，照旧读不到。
 import { constants } from "node:fs";
-import { copyFile, lstat, mkdir, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, lstat, mkdir, rename, rm } from "node:fs/promises";
+import { join, sep } from "node:path";
 import { inArray } from "drizzle-orm";
+import { parseAttachmentText } from "@navi/shared/attachments";
 import { db } from "../db/index.js";
 import { uploads } from "../db/schema.js";
-import { scanUploadNames } from "../handoff-uploads.js";
+import { jsonEscaped } from "../handoff-uploads.js";
 import { UPLOADS_DIR } from "../paths.js";
+import { UPLOAD_NAME_RUN } from "../upload-names.js";
 import { readableUploads, uploadNameOf } from "../uploads.js";
 import { id } from "../util.js";
-import { readConversation } from "./context-record.js";
+import { readConversation, type ConversationEntry } from "./context-record.js";
 import { botOfTask, type BotRow } from "./registry.js";
 
 export const botFilesDir = (bot: Pick<BotRow, "homeDir">): string => join(bot.homeDir, "attachments");
 
+/** 用户在这几段对话里带过的附件（只认附件块，不认正文里随口写的路径）。 */
+export const sentAttachments = (entries: readonly ConversationEntry[]): string[] =>
+  entries.filter((entry) => entry.speaker === "user").flatMap((entry) => parseAttachmentText(entry.text).paths);
+
 /**
  * 要交给模型的一段话：里面提到的、发给这个 Bot 的附件放到它手边，路径换成那一份。不是 Bot 的对话原样返回。
- * `sent` = 这一句自己带的附件。放不过去的（原文件没了、磁盘满）路径不换，记一行日志。
+ * `sent` = 用户在这段话里带的附件。放不过去的（原文件没了、磁盘满）路径不换，记一行日志。
  */
 export async function withBotFiles(taskId: string, text: string, sent: readonly string[] = []): Promise<string> {
   const bot = await botOfTask(taskId);
   if (!bot) return text;
+  await catchUp(bot);
   const dir = botFilesDir(bot);
-  const mentioned = scanUploadNames(text);
-  const names = new Set(mentioned);
-  // 头一回放文件：以前发过的一起补上。续上的 CLI 会话里它们还写着上传目录的路径，Bot 按文件名来这里找（context-view.ts）。
-  if (!(await statOf(dir))) {
-    for (const entry of await readConversation(taskId)) {
-      if (entry.speaker === "user") for (const name of scanUploadNames(entry.text)) names.add(name);
-    }
-    await mkdir(dir, { recursive: true });
-  }
-  let out = text;
-  for (const name of await given(bot, names, sent)) {
-    if (await place(dir, name) && mentioned.has(name)) out = out.replaceAll(join(UPLOADS_DIR, name), join(dir, name));
-  }
-  return out;
+  const here = new Set<string>();
+  for (const name of await given(bot, namesIn(text, UPLOADS_DIR), sent)) if (await place(dir, name) === "here") here.add(name);
+  return swapDir(text, UPLOADS_DIR, dir, here);
 }
 
-/** Bot 写给别的任务看的话：它手边那一份的路径换回上传目录的，任务才不会指着 Bot 的家目录（删 Bot 时一起没）。 */
+/**
+ * Bot 写给别的任务看的话（派活的正文、代答）：它手边那一份的路径换回上传目录的，任务才不会指着 Bot 的家目录（删 Bot 时
+ * 一起没）。先问主人读不读得到、再碰盘：名字是 Bot 写的，换没换不能变成「别人有没有这个文件」的答案（同 upload-routes.ts
+ * 没权限与不存在回同一句话）。
+ */
 export async function toUploadPaths(bot: BotRow, text: string): Promise<string> {
   const dir = botFilesDir(bot);
-  let out = text;
-  for (const name of scanUploadNames(text, dir)) {
-    if (await statOf(join(UPLOADS_DIR, name))) out = out.replaceAll(join(dir, name), join(UPLOADS_DIR, name));
-  }
-  return out;
+  const readable = await readableUploads(bot.ownerUserId);
+  const back = new Set<string>();
+  for (const name of namesIn(text, dir)) if (await readable(name) && await isFile(join(UPLOADS_DIR, name))) back.add(name);
+  return swapDir(text, dir, UPLOADS_DIR, back);
 }
 
+/** 以前发过的附件已经补齐的 Bot。只记在内存里：重启后再核一遍，盘上留不下「补过了」的假记号。 */
+const caughtUp = new Set<string>();
+
+/**
+ * 以前发过的附件补到它手边（升级前发的、上次没放成的）：续上的 CLI 会话里它们还写着上传目录的路径，Bot 按文件名来这里
+ * 找（context-view.ts）。有一份没放成就不算补齐，下一轮再来；补不成不拦这一轮。
+ */
+async function catchUp(bot: BotRow): Promise<void> {
+  if (caughtUp.has(bot.id)) return;
+  try {
+    const entries = await readConversation(bot.taskId);
+    const said = entries.filter((entry) => entry.speaker === "user").map((entry) => entry.text).join("\n");
+    let whole = true;
+    for (const name of await given(bot, namesIn(said, UPLOADS_DIR), sentAttachments(entries))) {
+      if (await place(botFilesDir(bot), name) === "failed") whole = false;
+    }
+    if (whole) caughtUp.add(bot.id);
+  } catch (error) {
+    console.warn(`[navi] Bot ${bot.id} 以前的附件没补上，下一轮再试:`, error);
+  }
+}
+
+/** 这几个名字里，哪些是发给这个 Bot 的（文件头）。 */
 async function given(bot: BotRow, names: ReadonlySet<string>, sent: readonly string[]): Promise<string[]> {
   if (!names.size) return [];
   const rows = await db.select({ file: uploads.file, taskId: uploads.taskId }).from(uploads).where(inArray(uploads.file, [...names]));
@@ -64,24 +87,64 @@ async function given(bot: BotRow, names: ReadonlySet<string>, sent: readonly str
   const attached = new Set(sent.map(uploadNameOf));
   const readable = await readableUploads(bot.ownerUserId);
   const out: string[] = [];
-  for (const name of names) if (own.has(name) || (attached.has(name) && await readable(name))) out.push(name);
+  for (const name of names) {
+    if (own.has(name) || (attached.has(name) && await readable(name)) || await isFile(join(botFilesDir(bot), name))) out.push(name);
+  }
   return out;
 }
 
 const statOf = (path: string) => lstat(path).catch(() => null);
+const isFile = async (path: string) => !!(await statOf(path))?.isFile();
 
-/** 放一份过去（已经有了就不动）。返回它在不在那里。 */
-async function place(dir: string, name: string): Promise<boolean> {
+/** 放一份过去（已经有了就不动）。`gone` = 原文件没了，再试也没用；`failed` = 这一次没放成。 */
+async function place(dir: string, name: string): Promise<"here" | "gone" | "failed"> {
+  const part = join(dir, `.${id()}.part`);
   try {
     // 家目录归 Bot 写，这里在沙箱外面：`attachments` 要是被换成了软链接，照着写就写到别处去了。
     const at = await statOf(dir);
     if (at && !at.isDirectory()) await rename(dir, `${dir}-${id()}`);
+    if (await isFile(join(dir, name))) return "here";
+    if (!(await isFile(join(UPLOADS_DIR, name)))) {
+      console.warn(`[navi] 附件 ${name} 的原文件没了，给不了 Bot`);
+      return "gone";
+    }
     await mkdir(dir, { recursive: true });
-    await copyFile(join(UPLOADS_DIR, name), join(dir, name), constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    return true;
+    // 拷完整了才挂上正式的名字：拷到一半断了，留下的半截不会被当成有了。
+    await copyFile(join(UPLOADS_DIR, name), part, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    await rename(part, join(dir, name));
+    return "here";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return true;
     console.warn(`[navi] 附件 ${name} 没能放到 Bot 手边:`, error);
-    return false;
+    await rm(part, { force: true }).catch(() => undefined);
+    return "failed";
   }
+}
+
+/** 一个目录在文本里的几种写法：原样、JSON 转义过的、（Windows）正斜杠的。POSIX 下是同一种。 */
+const spellings = (dir: string): string[] => {
+  const raw = dir + sep;
+  return [raw, jsonEscaped(raw), raw.replaceAll("\\", "/")];
+};
+
+function namesIn(text: string, dir: string): Set<string> {
+  const names = new Set<string>();
+  for (const prefix of new Set(spellings(dir))) {
+    for (const rest of text.split(prefix).slice(1)) {
+      const name = UPLOAD_NAME_RUN.exec(rest)?.[0];
+      if (name) names.add(name);
+    }
+  }
+  return names;
+}
+
+/** 名单上的文件，目录从 `from` 换成 `to`。按整个文件名认：名字只是开头一样的不动。 */
+function swapDir(text: string, from: string, to: string, names: ReadonlySet<string>): string {
+  if (!names.size) return text;
+  const target = spellings(to);
+  let out = text;
+  for (const [index, prefix] of spellings(from).entries()) {
+    const [head, ...rest] = out.split(prefix);
+    out = head + rest.map((part) => (names.has(UPLOAD_NAME_RUN.exec(part)?.[0] ?? "") ? target[index] : prefix) + part).join("");
+  }
+  return out;
 }

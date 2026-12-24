@@ -4,18 +4,19 @@
 //   ① 上传 → 回复 → 起跑（真 HTTP 路由、假 CLI）：CLI 收到的路径在家目录里、内容一致；对话记录里仍是上传目录的路径；
 //   ② 插进正在跑的那一轮（原生引导）同样；
 //   ③ 新起的上下文里，较早消息带的附件也换成手边那一份；
-//   ④ 升级前发过的附件头一回一并补上；
+//   ④ 以前发过的附件一并补上：先前挂在别的任务上的、没有登记的也算；`attachments` 被占名、上一次没放成都不会从此不补；
 //   ⑤ 别的任务的附件只在话里提到：不拷、不换；普通任务的话一个字不改；
-//   ⑥ 多人模式：别人的私有附件写进请求也拿不到，主人自己挂在别处的那份拿得到；
-//   ⑦ `attachments` 被换成软链接：不照着写出去；原文件没了：路径不换；
-//   ⑧ 派活的正文里，手边那一份的路径换回上传目录的。
+//   ⑥ 多人模式：别人的私有附件写进请求也拿不到，主人自己挂在别处的那份拿得到、重建上下文时照样；派活的正文探不出
+//      别人有没有某个文件；
+//   ⑦ `attachments` 被换成软链接：不照着写出去；原文件没了：路径不换；名字只是开头一样的不换；
+//   ⑧ Bot 写给别的任务的（派活的正文、代答）：手边那一份的路径换回上传目录的。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bot-files
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
 import { installFakeClaude, settleFakeClaudes } from "./scheduled-messages-fixture.js";
 
@@ -31,7 +32,7 @@ const inputLog = join(stage, "input.log");
 process.env.NAVI_TEST_LEAD_LOG = inputLog;
 
 const { db, ensureSchema } = await import("../src/db/index.js");
-const { projects, scheduledMessages, sessions, tasks } = await import("../src/db/schema.js");
+const { projects, scheduledMessages, sessions, tasks, uploads } = await import("../src/db/schema.js");
 const { eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
 const store = await import("../src/auth/store.js");
@@ -42,6 +43,7 @@ const { botFilesDir, toUploadPaths, withBotFiles } = await import("../src/bot/fi
 const { botById } = await import("../src/bot/registry.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
 const { pendingMessageRow } = await import("../src/pending-messages.js");
+const { questionOccurrenceOf } = await import("../src/task-wait-ownership.js");
 const { registerUpload, taskUploadNames } = await import("../src/uploads.js");
 const { steerQueuedMessage } = await import("../src/task-steer.js");
 const { sessionTranscriptPath } = await import("../src/transcript.js");
@@ -134,11 +136,48 @@ const shot = await upload("截图 1.png", "图的字节");
   assert.ok(frame.brief.includes(dir), "设定里说清文件在哪，续上的旧会话按文件名找得到");
 }
 
-// ── ④ 升级前发过的一并补上 ────────────────────────────────────────────────
+// ── ④ 以前发过的一并补上 ──────────────────────────────────────────────────
+/** 一个对话里已经有一句「用户带着这几份附件」的 Bot，还没放过任何文件（刚升级上来的样子）。 */
+const botWithPast = async (name: string, paths: string[]) => {
+  const past = await makeBot(name);
+  const sessionId = `s-${past.id}`;
+  await db.insert(sessions).values({ id: sessionId, taskId: past.taskId, role: "single", agentType: "claude", executor: "claude", startedAt: at } as never);
+  const file = sessionTranscriptPath(past.taskId, sessionId);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `\x1e${JSON.stringify({ t: "user", agent: "claude", text: `以前发的${attachmentsPrompt(paths)}`, at, turnStartedAt: at })}\n`);
+  return past;
+};
+const elsewhere = await upload("别处用过.png", "elsewhere");
+await registerUpload(elsewhere.name, { taskId: "t-other" });
 {
-  rmSync(dir, { recursive: true });
-  assert.equal(await withBotFiles(bot.taskId, "再读一次刚才那张图"), "再读一次刚才那张图");
-  assert.equal(readFileSync(near(shot.name), "utf8"), "图的字节");
+  // 归属挂在别的任务上的、压根没有登记行的，都是用户亲手发给它的。
+  const unlisted = "AAAAAAAAAAAA-没登记.txt";
+  writeFileSync(join(UPLOADS_DIR, unlisted), "unlisted");
+  const past = await botWithPast("存量", [elsewhere.path, join(UPLOADS_DIR, unlisted)]);
+  // 名字先被占了：挪开，照补。
+  const outside = join(stage, "taken");
+  mkdirSync(outside);
+  symlinkSync(outside, botFilesDir(past), process.platform === "win32" ? "junction" : "dir");
+  assert.equal(await withBotFiles(past.taskId, "再读一次刚才那张图"), "再读一次刚才那张图");
+  assert.equal(readFileSync(join(botFilesDir(past), elsewhere.name), "utf8"), "elsewhere");
+  assert.equal(readFileSync(join(botFilesDir(past), unlisted), "utf8"), "unlisted");
+  assert.deepEqual(readdirSync(outside), []);
+  assert.deepEqual(readdirSync(botFilesDir(past)).filter((name) => name.endsWith(".part")), [], "不留半截");
+  // 重建上下文：那一句带的附件换成手边的，手边那份被删了也照样。
+  rmSync(botFilesDir(past), { recursive: true });
+  const frame = await botTurnFrame(past, "codex", { fresh: true, sessionId: "s-rebuild", turnToken: "tok2" });
+  assert.ok(frame.history.includes(join(botFilesDir(past), elsewhere.name)) && !frame.history.includes(UPLOADS_DIR), frame.history);
+  assert.ok(existsSync(join(botFilesDir(past), elsewhere.name)));
+}
+if (process.platform !== "win32" && process.getuid?.() !== 0) {
+  // 这一次写不进去：不拦这一轮，也不当成补过了。
+  const past = await botWithPast("写不进去", [elsewhere.path]);
+  chmodSync(past.homeDir, 0o500);
+  assert.equal(await withBotFiles(past.taskId, "在吗"), "在吗");
+  chmodSync(past.homeDir, 0o700);
+  assert.equal(existsSync(botFilesDir(past)), false);
+  await withBotFiles(past.taskId, "在吗");
+  assert.ok(existsSync(join(botFilesDir(past), elsewhere.name)), "下一轮补上");
 }
 
 // ── ⑤ 别的任务的附件、普通任务 ────────────────────────────────────────────
@@ -167,12 +206,30 @@ const shot = await upload("截图 1.png", "图的字节");
   await registerUpload(gone.name, { taskId: bot.taskId });
   rmSync(gone.path);
   assert.equal(await withBotFiles(bot.taskId, gone.path), gone.path, "放不过去就不换，不指一个不存在的地方");
+
+  const longer = `${shot.path}.bak`;
+  assert.equal(await withBotFiles(bot.taskId, `${shot.path}\n${longer}`), `${near(shot.name)}\n${longer}`, "名字只是开头一样的不换");
 }
 
-// ── ⑧ 派活的正文 ──────────────────────────────────────────────────────────
+// ── ⑧ 写给别的任务的 ──────────────────────────────────────────────────────
 {
   const body = `按这张图修：\n- ${near(shot.name)}\n- ${near("没有这个.png")}`;
   assert.equal(await toUploadPaths(bot, body), `按这张图修：\n- ${shot.path}\n- ${near("没有这个.png")}`);
+
+  // 代答走真路由，以 Bot 的回合凭证：记下来、送过去的都是上传目录的路径。
+  const asking = { id: "t-ask", projectId: "p", title: "要截图", body: "", status: "paused", mode: "single", agentType: "claude",
+    question: "截图发我", dispatchedBy: bot.taskId, createdAt: at, updatedAt: at };
+  await db.insert(tasks).values(asking as never);
+  const row = (await db.select().from(tasks).where(eq(tasks.id, asking.id)))[0]!;
+  await db.update(tasks).set({ status: "running", activeTurnToken: "turn-answer" }).where(eq(tasks.id, bot.taskId));
+  const answered = await call(`/api/tasks/${asking.id}/answer`, "POST",
+    { answer: `用户发的截图：${near(shot.name)}`, questionOccurrence: questionOccurrenceOf(row) },
+    { "x-navi-source-task-id": bot.taskId, "x-navi-turn-token": "turn-answer" }) as unknown as { record: { answer: string; reply: string } };
+  assert.equal(answered.record.answer, `用户发的截图：${shot.path}`);
+  assert.ok(!answered.record.reply.includes(dir), answered.record.reply);
+  await waitFor("提问的任务收到答复", () => readFileSync(inputLog, "utf8").includes(`用户发的截图：${shot.path}`));
+  await waitFor("它收口", () => !runs.isRunning(asking.id) && !runs.isTurnClaimed(asking.id));
+  await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
 }
 
 // ── ⑥ 多人模式 ────────────────────────────────────────────────────────────
@@ -189,12 +246,14 @@ const shot = await upload("截图 1.png", "图的字节");
   const theirs = await upload("bob 的.txt", "private", bob);
   const own = await upload("alice 的.txt", "mine", alice);
   await db.insert(tasks).values({ id: "t-alice", projectId: "p", title: "x", body: "", status: "done", createdAt: at, updatedAt: at } as never);
-  const { uploads } = await import("../src/db/schema.js");
   await db.update(uploads).set({ taskId: "t-alice" }).where(eq(uploads.file, own.name));
   const text = await withBotFiles(mine.taskId, attachmentsPrompt([theirs.path, own.path]), [theirs.path, own.path]);
   assert.ok(text.includes(theirs.path) && !existsSync(join(botFilesDir(mine), theirs.name)), "别人的私有附件拿不到");
   assert.equal(readFileSync(join(botFilesDir(mine), own.name), "utf8"), "mine", "主人自己挂在别处的那份拿得到");
   assert.deepEqual(await taskUploadNames(mine.taskId), [], "归属一条都没动");
+  assert.ok((await withBotFiles(mine.taskId, own.path)).includes(botFilesDir(mine)), "之后重建、重试时不再带着附件清单，也还认得");
+  const guess = [theirs.name, "ZZZZZZZZZZZZ-没有.txt"].map((name) => join(botFilesDir(mine), name)).join("\n");
+  assert.equal(await toUploadPaths(mine, guess), guess, "别人有的和谁都没有的一个样");
 }
 
 console.log("bot files ok");

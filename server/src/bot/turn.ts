@@ -22,7 +22,7 @@ import { memoryText } from "./memory-prompt.js";
 import { markSeen } from "./memory-store.js";
 import { readConversation } from "./context-record.js";
 import { botStanding, conversationLayers, standingRefresh } from "./context-view.js";
-import { withBotFiles } from "./files.js";
+import { sentAttachments, withBotFiles } from "./files.js";
 import { afterCut, claimTurnSeq, latestCut, missesConversation, recordSeed, seedOf, standingHash } from "./context-store.js";
 
 export { withBotFiles };
@@ -97,7 +97,8 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   if (turn.fresh) {
     const [entries, cut] = await Promise.all([readConversation(current.taskId), latestCut(current.id)]);
     return {
-      ...base, brief: standing, history: await withBotFiles(current.taskId, conversationLayers(cut, afterCut(entries, cut))),
+      ...base, brief: standing,
+      history: await withBotFiles(current.taskId, conversationLayers(cut, afterCut(entries, cut)), sentAttachments(entries)),
       // 记录里的话整份交过去了：进度就是这一轮自己。
       accepted: (sessionId) => recordSeed(current.id, sessionId, { hash, covered: seq, seq }, true),
     };
