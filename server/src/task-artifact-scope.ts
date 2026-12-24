@@ -3,7 +3,7 @@ import { db } from "./db/index.js";
 import { sessions, tasks } from "./db/schema.js";
 import { execFileText as exec } from "./exec.js";
 import type { WorkspaceRoot } from "./file-browser.js";
-import { parseNameStatus } from "./git-diff.js";
+import { parseRawChanges, readRawChanges } from "./git-diff.js";
 import { pathLens, type PathLens } from "./task-artifact-paths.js";
 import { runWindows, type RunWindow } from "./task-artifact-windows.js";
 import { existingTaskWorkspacePath, isolatedWorkspaceOwner } from "./task-workspace.js";
@@ -127,6 +127,8 @@ export interface CommitEvidence {
   exact: boolean;
   /** 这次提交新建了它。 */
   added: boolean;
+  /** 这次提交落下的内容（见 git-diff.ts `ChangedPath.blob`）。 */
+  blob: string | null;
 }
 
 /**
@@ -152,8 +154,8 @@ export async function committedInWindows(
       ...(Number.isFinite(window.end) ? [`--until=${new Date(window.end).toISOString()}`] : []),
     ]);
     for (const { hash, at, files } of found) {
-      for (const { path, added } of files) {
-        const evidence = { hash, at, exact: !window.approx, added };
+      for (const { path, added, blob } of files) {
+        const evidence = { hash, at, exact: !window.approx, added, blob };
         const list = commits.get(path);
         if (list) list.push(evidence);
         else commits.set(path, [evidence]);
@@ -171,13 +173,10 @@ export async function committedInWindows(
 
 async function commitsBetween(root: string, range: string[]) {
   // 0x01 打头标出每个提交，路径里不会有它；路径走 `-z`，带引号、换行的文件名才原样出来。
-  const { stdout } = await exec("git", [
-    "--no-optional-locks", "-C", root, "log", ...range,
-    `--max-count=${MAX_WINDOW_COMMITS}`, "--name-status", "-M", "-z", "--format=%x01%H %ct",
-  ], { maxBuffer: 16 * 1024 * 1024 });
-  return stdout.split("\x01").slice(1).map((chunk) => {
+  const output = await readRawChanges(root, "log", [...range, `--max-count=${MAX_WINDOW_COMMITS}`, "--format=%x01%H %ct"]);
+  return output.split("\x01").slice(1).map((chunk) => {
     const [header, ...fields] = chunk.split("\0");
     const [hash, seconds] = header!.split(" ");
-    return { hash: hash!, at: Number(seconds) * 1000, files: parseNameStatus(fields) };
+    return { hash: hash!, at: Number(seconds) * 1000, files: parseRawChanges(fields) };
   });
 }

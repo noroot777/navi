@@ -106,18 +106,36 @@ function fileDiffUnavailable(path: string, origPath: string | null, reason: stri
 export interface ChangedPath {
   path: string;
   added: boolean;
+  /**
+   * 改完那一版的内容编号，删掉的是全零。编号记在树里，内容对象本身丢了也读得到。
+   * null = 编号记的不是文件内容（符号链接、子模块），没法拿磁盘上的文件去比。
+   */
+  blob: string | null;
 }
 
-/** `--name-status -z` 的输出（已按 NUL 切开）→ 动过的文件。改名占三段，取新名字。 */
-export function parseNameStatus(fields: readonly string[]): ChangedPath[] {
+/**
+ * 问 `git diff` / `git log`「动过哪些路径、各自落成什么内容」，输出按 NUL 切开后交给 `parseRawChanges`。
+ * 认「改了名又改了几行」要读内容，缺一个内容对象整条命令就失败；那时只认内容没变的改名，不用读。
+ */
+export async function readRawChanges(repo: string, command: "diff" | "log", args: readonly string[]): Promise<string> {
+  const read = (renames: string) => exec(
+    "git",
+    ["--no-optional-locks", "-C", repo, command, "--raw", "--no-abbrev", renames, "-z", ...args],
+    { maxBuffer: 64 * 1024 * 1024 }, // 一行约两百字节，几万个文件的提交也要装得下
+  );
+  return (await read("-M").catch(() => read("-M100%"))).stdout;
+}
+
+/** `readRawChanges` 的输出（已按 NUL 切开）→ 动过的文件。改名占三段，取新名字。 */
+export function parseRawChanges(fields: readonly string[]): ChangedPath[] {
   const changed: ChangedPath[] = [];
   for (let index = 0; index < fields.length;) {
-    // `git log` 会在每个提交的第一个状态字母前面多插一个换行。
-    const status = /^\n?([A-Z])\d*$/.exec(fields[index++]!)?.[1];
+    // `git log` 会在每个提交的第一条前面多插一个换行。
+    const [, mode, blob, status] = /^\n?:\d+ (\d+) [\da-f]+ ([\da-f]+) ([A-Z])\d*$/.exec(fields[index++]!) ?? [];
     if (!status) continue;
     if (status === "R" || status === "C") index += 1;
     const path = fields[index++];
-    if (path) changed.push({ path, added: status === "A" });
+    if (path) changed.push({ path, added: status === "A", blob: mode === "120000" || mode === "160000" ? null : blob! });
   }
   return changed;
 }
@@ -127,27 +145,22 @@ export interface ChangedPaths {
   paths: string[];
   /** `paths` 里新建出来的那些。 */
   added: Set<string>;
-  /** 这些改动落成的那一版（提交号）：要核「磁盘上这份是不是它那一版」就跟这里比。 */
-  head?: string;
+  /** `paths` 各自落成的内容（见 `ChangedPath.blob`）：核「磁盘上这份是不是它那一版」就跟这里比。 */
+  blobs: Map<string, string | null>;
   reason?: string;
 }
 
 async function changedPathsBetween(repo: string, base: string, head: string): Promise<ChangedPaths> {
-  const { stdout } = await exec(
-    "git",
-    ["-C", repo, "diff", "--name-status", "-M", "-z", base, head],
-    { maxBuffer: 16 * 1024 * 1024 },
-  );
-  const changed = parseNameStatus(stdout.split("\0"));
+  const changed = parseRawChanges((await readRawChanges(repo, "diff", [base, head])).split("\0"));
   return {
     available: true,
     paths: changed.map(({ path }) => path),
     added: new Set(changed.filter(({ added }) => added).map(({ path }) => path)),
-    head,
+    blobs: new Map(changed.map(({ path, blob }) => [path, blob])),
   };
 }
 
-const noChangedPaths = (reason: string): ChangedPaths => ({ available: false, paths: [], added: new Set(), reason });
+const noChangedPaths = (reason: string): ChangedPaths => ({ available: false, paths: [], added: new Set(), blobs: new Map(), reason });
 
 /**
  * 「这条任务自己动过哪些文件」，只要路径、不读内容——生成物面板每隔几秒问一次，用不着整份 diff。

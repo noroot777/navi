@@ -50,11 +50,12 @@ export function telltaleDirs(items: readonly TaskArtifact[]): Map<string, string
   return dirs;
 }
 
+const versionOf = ({ revised, unverified }: TaskArtifact) =>
+  (revised ? "后来又改过" : unverified ? "当前版本无法核对" : null);
+
 /** 名字后面那几个字：只写跟「它做的、已经提交」不一样的地方。 */
 export function stateOf(artifact: TaskArtifact): string | null {
-  if (artifact.revised) return "后来又改过";
-  if (artifact.unverified) return "当前版本无法核对";
-  return { working: "未提交", committed: null, ignored: "未跟踪" }[artifact.origin];
+  return versionOf(artifact) ?? { working: "未提交", committed: null, ignored: "未跟踪" }[artifact.origin];
 }
 
 /** 拿不准归属的那几条，为什么拿不准。老服务端没给 `doubt` 的按最早那一种解释。 */
@@ -72,7 +73,9 @@ function doubtText({ confidence, doubt, alongside, unverified }: TaskArtifact): 
 /** 指上去才看的：什么状态、在哪个目录、什么时候生成的；拿不准的再加一句为什么。 */
 export function artifactFacts(artifact: TaskArtifact): string[] {
   const origin = { working: "未提交", committed: "已提交", ignored: "未纳入版本管理" }[artifact.origin];
-  const where = [origin, artifact.dir || "工作目录根", formatInstant(artifact.mtime)].filter(Boolean).join(" · ");
+  // 拿不准的那几条，下面那句「为什么」里已经说到版本了。
+  const version = artifact.confidence === "exact" ? versionOf(artifact) : null;
+  const where = [origin, version, artifact.dir || "工作目录根", formatInstant(artifact.mtime)].filter(Boolean).join(" · ");
   return [where, doubtText(artifact)].filter((line): line is string => !!line);
 }
 

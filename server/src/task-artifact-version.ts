@@ -1,28 +1,24 @@
 import { execFileText as exec } from "./exec.js";
 import type { CommitEvidence } from "./task-artifact-scope.js";
 
-// 「这条路径它改过」不等于「磁盘上这份是它那一版」，而面板点开的是磁盘上这份。这里拿 blob 核：
-//   - 任务分支（或验收时冻结的那一版）里的 blob 跟磁盘上这份一不一样；
-//   - 运行区间里那几次提交，哪一次落下的 blob 就是磁盘上这份。不按日期推「最晚那次」：合并提交
-//     默认不列路径，提交日期也可以回拨。
-// 磁盘上这份用 `hash-object` 算，会按 `.gitattributes` 做同样的换行处理，内容一样就一定相等。
+// 「它动过这个文件」不等于「磁盘上现在这份是它那一版」：之后可能被人提交改过、合并时解成了别人
+// 那一版（合并提交默认不列路径），提交日期也可以回拨。所以拿内容比。
+//
+// 它那一版的内容编号跟着路径一起从 git 读来（git-diff.ts `readRawChanges`），这里不再回头去问：再问
+// 一次就多一种失败，而「没问到」很容易被当成「不一样」。磁盘这一头读不出来，才是 `unknown`。
 
-/** `unknown` = 读不出来（转换过滤器起不来、文件名带换行）。不等于一致，也不等于不一致，要一路带到界面上。 */
-export type BranchVersionCheck = "match" | "mismatch" | "unknown";
+/** `unknown` = 比不了（转换过滤器起不来、它那一版不是普通文件）。不等于一致，也不等于不一致，要一路带到界面上。 */
+export type VersionCheck = "match" | "mismatch" | "unknown";
 
-/** 一次 cat-file / hash-object 最多核这么多条；批量失败时退回逐条核，挑出读不出来的那几条。 */
+/** 一次 hash-object 最多核这么多条；批量失败时退回逐条核，挑出读不出来的那几条。 */
 const BATCH = 256;
 
-/** 带换行的路径塞不进逐行协议。 */
-const lineSafe = (path: string) => !/[\r\n]/.test(path);
-
-/** 磁盘上这些文件各自的 blob，读不出来的没有这一项。一个坏文件会让整批失败，那时逐条再算。 */
-async function diskBlobs(rootPath: string, paths: readonly string[]): Promise<Map<string, string>> {
+/** 磁盘上这些文件各自的内容编号，读不出来的没有这一项。 */
+async function diskBlobs(rootPath: string, paths: readonly string[], flags: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const hash = async (batch: readonly string[]) => {
-    const { stdout } = await exec("git", ["--no-optional-locks", "-C", rootPath, "hash-object", "--stdin-paths"], {
-      input: batch.map((path) => `${path}\n`).join(""),
-      maxBuffer: 16 * 1024 * 1024,
+  const hash = async (batch: readonly string[], args: readonly string[], input?: string) => {
+    const { stdout } = await exec("git", ["--no-optional-locks", "-C", rootPath, "hash-object", ...flags, ...args], {
+      input, maxBuffer: 16 * 1024 * 1024,
     });
     const ids = stdout.split("\n");
     batch.forEach((path, index) => {
@@ -30,91 +26,64 @@ async function diskBlobs(rootPath: string, paths: readonly string[]): Promise<Ma
       if (id) out.set(path, id);
     });
   };
-  const safe = paths.filter(lineSafe);
-  for (let at = 0; at < safe.length; at += BATCH) {
-    const batch = safe.slice(at, at + BATCH);
+  const alone = async (path: string) => hash([path], ["--", path]).catch(() => {});
+  // 带换行的路径塞不进逐行协议，单独核。
+  const lines = paths.filter((path) => !/[\r\n]/.test(path));
+  for (const path of paths) if (/[\r\n]/.test(path)) await alone(path);
+  for (let at = 0; at < lines.length; at += BATCH) {
+    const batch = lines.slice(at, at + BATCH);
     try {
-      await hash(batch);
+      await hash(batch, ["--stdin-paths"], batch.map((path) => `${path}\n`).join(""));
     } catch {
-      for (const path of batch) await hash([path]).catch(() => {});
+      for (const path of batch) await alone(path);
     }
   }
   return out;
 }
 
-/**
- * `<提交或分支>:<仓库内路径>` 这些对象各自的 blob（不是文件、不存在的就是 null）。整条命令失败返回 null。
- */
-async function treeBlobs(rootPath: string, specs: readonly string[]): Promise<(string | null)[] | null> {
-  const out: (string | null)[] = [];
-  try {
-    for (let at = 0; at < specs.length; at += BATCH) {
-      const batch = specs.slice(at, at + BATCH);
-      const { stdout } = await exec("git", ["--no-optional-locks", "-C", rootPath, "cat-file", "--batch-check=%(objectname) %(objecttype)"], {
-        input: batch.map((spec) => `${spec}\n`).join(""),
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      const lines = stdout.split("\n");
-      batch.forEach((_, index) => {
-        const [id, type] = (lines[index] ?? "").split(" ");
-        out.push(type === "blob" && id ? id : null);
-      });
-    }
-    return out;
-  } catch {
-    return null;
-  }
+/** 每条路径：磁盘上这份对上了 `known` 里的哪一个编号（返回那个编号），或者都不是、比不了。 */
+async function matchDisk(
+  rootPath: string,
+  known: ReadonlyMap<string, readonly (string | null)[]>,
+): Promise<Map<string, { blob: string } | "mismatch" | "unknown">> {
+  const paths = [...known.keys()];
+  // 先按 `.gitattributes` 转换过再比，对不上的再拿原始字节比一次：过滤器坏了、换行规则是提交之后
+  // 才加的，转换后的编号都会变，而文件一个字节没动。
+  const converted = await diskBlobs(rootPath, paths, []);
+  const hits = (ids: ReadonlyMap<string, string>, path: string) => known.get(path)!.includes(ids.get(path) ?? "");
+  const raw = await diskBlobs(rootPath, paths.filter((path) => !hits(converted, path)), ["--no-filters"]);
+  return new Map(paths.map((path): [string, { blob: string } | "mismatch" | "unknown"] => {
+    const ids = [converted, raw].find((candidate) => hits(candidate, path));
+    if (ids) return [path, { blob: ids.get(path)! }];
+    return [path, converted.has(path) && !known.get(path)!.includes(null) ? "mismatch" : "unknown"];
+  }));
 }
 
-/**
- * `relPaths`（相对工作区根）里每一条：磁盘上这份是不是 `ref`（分支或提交）里那一版。
- * `prefix` 是工作区根在仓库里的相对位置。`ref` 里没有这个文件算 `mismatch`，读不出来算 `unknown`。
- */
+/** 磁盘上这份是不是任务分支（或验收快照）落成的那一版。`blobs` 的键相对工作区根。 */
 export async function checkBranchVersions(
   rootPath: string,
-  prefix: string,
-  ref: string,
-  relPaths: readonly string[],
-): Promise<Map<string, BranchVersionCheck>> {
-  const paths = relPaths.filter(lineSafe);
-  const [disk, blobs] = await Promise.all([
-    diskBlobs(rootPath, paths),
-    treeBlobs(rootPath, paths.map((path) => `${ref}:${prefix}${path}`)),
-  ]);
-  const out = new Map<string, BranchVersionCheck>(relPaths.map((path) => [path, "unknown"]));
-  paths.forEach((path, index) => {
-    const onDisk = disk.get(path);
-    if (onDisk && blobs) out.set(path, blobs[index] === onDisk ? "match" : "mismatch");
-  });
-  return out;
+  blobs: ReadonlyMap<string, string | null>,
+): Promise<Map<string, VersionCheck>> {
+  const matched = await matchDisk(rootPath, new Map([...blobs].map(([path, blob]) => [path, [blob]])));
+  return new Map([...matched].map(([path, hit]) => [path, typeof hit === "string" ? hit : "match"]));
 }
 
-/** 磁盘上这份是哪一次提交落下的；都对不上是 `mismatch`，读不出来是 `unknown`。 */
+/** 磁盘上这份是哪一次提交落下的；都对不上是 `mismatch`，比不了是 `unknown`。 */
 export type CommitVersionCheck = CommitEvidence | "mismatch" | "unknown";
 
 /**
- * 每条路径：动过它的那几次提交里，落下的 blob 就是磁盘上这份的那一次。
+ * 每条路径：动过它的那几次提交里，落下的内容就是磁盘上这份的那一次。
  * 有好几次落下同一份内容时，精确区间里的优先，同档里取最晚的。
  */
 export async function checkCommitVersions(
   rootPath: string,
-  prefix: string,
   candidates: ReadonlyMap<string, readonly CommitEvidence[]>,
 ): Promise<Map<string, CommitVersionCheck>> {
-  const out = new Map<string, CommitVersionCheck>([...candidates.keys()].map((path) => [path, "unknown"]));
-  const paths = [...candidates.keys()].filter(lineSafe);
-  if (!paths.length) return out;
-  const pairs = paths.flatMap((path) => candidates.get(path)!.map((commit) => ({ path, commit })));
-  const [disk, blobs] = await Promise.all([
-    diskBlobs(rootPath, paths),
-    treeBlobs(rootPath, pairs.map(({ path, commit }) => `${commit.hash}:${prefix}${path}`)),
-  ]);
-  if (!blobs) return out;
-  for (const path of paths) if (disk.has(path)) out.set(path, "mismatch");
-  pairs.forEach(({ path, commit }, index) => {
-    if (!disk.has(path) || blobs[index] !== disk.get(path)) return;
-    const seen = out.get(path)!;
-    if (typeof seen === "string" || (commit.exact !== seen.exact ? commit.exact : commit.at > seen.at)) out.set(path, commit);
-  });
-  return out;
+  const matched = await matchDisk(rootPath, new Map([...candidates].map(([path, commits]) => [path, commits.map(({ blob }) => blob)])));
+  return new Map([...matched].map(([path, hit]): [string, CommitVersionCheck] => {
+    if (typeof hit === "string") return [path, hit];
+    const landed = candidates.get(path)!.filter(({ blob }) => blob === hit.blob);
+    return [path, landed.reduce((best, commit) => (
+      (commit.exact !== best.exact ? commit.exact : commit.at > best.at) ? commit : best))];
+  }));
 }

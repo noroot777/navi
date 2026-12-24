@@ -12,7 +12,7 @@ import { pathLens } from "./task-artifact-paths.js";
 import { concurrentRivals, type Rivals } from "./task-artifact-rivals.js";
 import { kindOf, scanIgnoredArtifacts, type ArtifactKind } from "./task-artifact-scan.js";
 import { committedInWindows, resolveArtifactScope, type CommitEvidence } from "./task-artifact-scope.js";
-import { checkBranchVersions, checkCommitVersions, type BranchVersionCheck, type CommitVersionCheck } from "./task-artifact-version.js";
+import { checkBranchVersions, checkCommitVersions, type CommitVersionCheck, type VersionCheck } from "./task-artifact-version.js";
 import { windowHit } from "./task-artifact-windows.js";
 import { CHANGE_SCOPE_FAILURE_TEXT } from "./task-change-scope.js";
 
@@ -199,7 +199,7 @@ export async function readTaskArtifacts(
   const scope = await resolveArtifactScope(task, root, lens);
   const { exclusive, owners } = scope;
   const project = (await db.select().from(projects).where(eq(projects.id, task.projectId))).at(0);
-  let changed: ChangedPaths = { available: false, paths: [], added: new Set() };
+  let changed: ChangedPaths = { available: false, paths: [], added: new Set(), blobs: new Map() };
   let settled = false;
   if (root.gitRepo && project?.repoPath) {
     changed = await taskBranchChangedPaths(project.repoPath, task);
@@ -232,15 +232,14 @@ export async function readTaskArtifacts(
 
   // 磁盘上这份是不是它那一版。独占目录里磁盘上这份就是它的，不用核。
   const [verdicts, versions, landed] = exclusive
-    ? [new Map<string, DirectVerdict>(), new Map<string, BranchVersionCheck>(), new Map<string, CommitVersionCheck>()]
+    ? [new Map<string, DirectVerdict>(), new Map<string, VersionCheck>(), new Map<string, CommitVersionCheck>()]
     : await Promise.all([
       Promise.all(files.map(async ({ path }) => [path, await direct?.judge(path) ?? null] as const)).then((pairs) => new Map(pairs)),
-      changed.head
-        ? checkBranchVersions(root.path, prefix, changed.head, files.filter(({ clue }) => clue.proven).map(({ path }) => path))
-        : new Map<string, BranchVersionCheck>(),
-      // 有未提交改动的不核：现在这一版不是任何一次提交落下的。
-      checkCommitVersions(root.path, prefix, new Map(files
-        .filter(({ clue }) => clue.commits.length && !clue.origins.has("working"))
+      checkBranchVersions(root.path, new Map(files
+        .filter(({ clue }) => clue.proven)
+        .map(({ path }) => [path, changed.blobs.get(prefix + path) ?? null]))),
+      checkCommitVersions(root.path, new Map(files
+        .filter(({ clue }) => clue.commits.length)
         .map(({ path, clue }) => [path, clue.commits]))),
     ]);
 
@@ -266,14 +265,17 @@ export async function readTaskArtifacts(
       if (clue.commits.length || windowHit(mtime, windows)) claimed += 1;
       return null;
     }
-    // 只剩时间可问。现在这一版落下的时刻：对得上的那次提交，否则就是 mtime。
+    // 只剩时间可问。现在这一版落下的时刻：对得上的那次提交；没有提交动过它、或者还有没提交的改动，
+    // 才看 mtime（提交过又对不上的，mtime 是检出、合并留下的，不说明什么）。
     const version = landed.get(path);
-    if (version === "mismatch") return { doubt: "version" };
-    if (version === "unknown") return { doubt: "version", unverified: true };
-    const commit = version;
-    const hit = commit ? (commit.exact ? "exact" : "approx") : windowHit(mtime, windows);
-    // 它动过这个文件，可现在这份是在它的区间外面落下的：不从清单上抹掉，也不冒充是它那一版。
-    if (!hit) return clue.commits.length || written.has(path) ? { doubt: "version" } : null;
+    const commit = typeof version === "object" ? version : null;
+    const byTime = !clue.commits.length || clue.origins.has("working") ? windowHit(mtime, windows) : null;
+    const hit = commit ? (commit.exact ? "exact" : "approx") : byTime;
+    if (!hit) {
+      // 它动过这个文件，可现在这份对不上它那一版：不从清单上抹掉，也不冒充。
+      if (!clue.commits.length && !written.has(path)) return null;
+      return version === "unknown" || verdict === "unread" ? { doubt: "version", unverified: true } : { doubt: "version" };
+    }
     if (hit === "approx") return { doubt: "estimated" };
     const present = [...new Set(rivals?.at(commit?.at ?? mtime).map(nameRival))];
     return present.length ? { doubt: "concurrent", alongside: present } : { doubt: "timed" };

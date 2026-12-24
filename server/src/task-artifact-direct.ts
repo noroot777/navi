@@ -12,8 +12,8 @@ import type { PathLens } from "./task-artifact-paths.js";
 //
 // 命令写出来的文件（渲染的视频、截图）没有这条证据：执行器只报命令在哪个目录跑，不报写了哪些文件。
 
-/** 这份文件按亲手写下的记录归谁。null = 没有谁的记录对得上（交给其余线索）。 */
-export type DirectVerdict = "mine" | "theirs" | "contested" | null;
+/** 这份文件按亲手写下的记录归谁。null = 没有谁的记录对得上（交给其余线索），`unread` = 有记录但磁盘上这份读不出来。 */
+export type DirectVerdict = "mine" | "theirs" | "contested" | "unread" | null;
 
 export interface DirectEvidence {
   /** 本任务（及其归属链）亲手写过的产物，相对工作区根、posix 分隔符。 */
@@ -64,7 +64,7 @@ export async function directEvidence(
       const entry = byPath.get(relPath);
       if (!entry) return null;
       const disk = await fileDigest(join(root.path, relPath));
-      if (!disk) return null;
+      if (!disk) return "unread";
       const mine = entry.own.has(disk);
       const theirs = entry.others.has(disk);
       if (mine && theirs) return "contested";

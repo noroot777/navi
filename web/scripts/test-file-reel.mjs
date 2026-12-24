@@ -145,6 +145,13 @@ try {
   assert.match(await page.locator("section[aria-label='改过的']").innerText(), /README\.md[\s\S]*后来又改过[\s\S]*规格\.md[\s\S]*当前版本无法核对/);
   assert.equal(await page.locator(".artifacts__group > .insp-sec").last().innerText().then((text) => /改过的/.test(text)), true);
 
+  // 版本状态不只写在名字后面：读屏名称和悬浮说明里也得有，那几个字会被长名字挤成省略号。
+  assert.match(await card("README.md").getAttribute("aria-label"), /后来又改过/);
+  assert.match(await card("规格.md").getAttribute("aria-label"), /当前版本无法核对/);
+  await card("规格.md").hover();
+  await page.locator(".ui-hover-tip").filter({ hasText: "已提交 · 当前版本无法核对 · docs" }).waitFor();
+  await page.mouse.move(0, 0);
+
   // 拿不准的、清单为什么可能不准：都折成一行，点开才看。
   const fold = (name) => page.locator(".artifacts__fold > .insp-go").filter({ hasText: name });
   assert.equal(await card("报告.pdf").count(), 0);
