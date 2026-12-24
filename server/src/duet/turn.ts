@@ -41,6 +41,7 @@ import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.j
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
 import { confirmDelivery, NOT_DELIVERED_NOTE, refuseIfStopped, type TurnLaunch } from "./launch.js";
+import { noteStarted } from "./pending-note.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { createTurnTrace } from "./turn-trace.js";
 import { withoutTurnIdentity } from "../turn-identity.js";
@@ -210,6 +211,7 @@ export async function runTurn(args: {
     env: withoutTurnIdentity({ ...runEnv }),
   });
   trackRun(taskId, handle);
+  noteStarted(taskId);
   let cliId = handle.sessionId;
 
   // **从这里到函数末尾是这一轮两样登记的作用域** —— 执行器句柄（上面那句 `trackRun`）与

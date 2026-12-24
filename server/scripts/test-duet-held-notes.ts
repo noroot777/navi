@@ -5,6 +5,7 @@
 //   ③ 同组名额满了不起，腾出来再起；
 //   ④ 占着队列执行位、还没起来时按了暂停：回到「等你裁决」，不是待办；放开后接着谈；
 //   ⑤ 人点了运行、占着执行位还没起来时按了暂停：回到待办，当没起过；放开后照常起。
+//   ⑥ 收了口的（完成、失败）开机补谈，占到了锁、还没开工就被按住：放开后照样接着谈，不管从哪儿放开；真的谈过、没谈成的不自己再来。
 //
 // 跑法（自带临时库，执行器是假的）：npm -w server run test:duet-gate-version（排在它后面）
 import assert from "node:assert/strict";
@@ -44,6 +45,7 @@ try {
   // ── 假执行器：`preparing` 不空时，起跑停在准备这一步等它 ───────────────────────
   let preparing: Promise<void> | null = null;
   let started = 0;
+  let broken = false;
   for (const executor of [ClaudeExecutor, CodexExecutor]) {
     executor.prototype.prepareResume = (async () => { await preparing; }) as never;
     executor.prototype.run = (() => {
@@ -53,7 +55,7 @@ try {
         events: (async function* () {
           await new Promise((resolve) => setTimeout(resolve, 4));
           yield { kind: "text", text: "说完了\n[可收敛]\n与对方一致：是\n结论：可行" };
-          yield { kind: "done", exitStatus: 0 };
+          yield { kind: "done", exitStatus: broken ? 1 : 0 };
         })(),
         kill() {}, cleanup: async () => ({ kind: "empty" }),
       };
@@ -195,6 +197,57 @@ try {
     await done(id);
     assert.equal(await pendingGateNote(id), null);
     console.log(`✓ ${how}占着执行位时按了暂停：回到原来的等待状态，放开后照常起`);
+  }
+
+  // ── ⑥ 收了口的，开工前被按住 ──────────────────────────────────────────────
+  {
+    const holds = [
+      ["分组继续", (group: string) => post(`/groups/${group}/pause`), (group: string) => post(`/groups/${group}/run`)],
+      ["接着跑", (group: string) => holdDispatched(`boss-${group}`), (group: string) => releaseDispatched(`boss-${group}`)],
+      ["tick", (group: string) => post(`/groups/${group}/pause`), async (group: string) => {
+        await db.update(groups).set({ paused: false }).where(eq(groups.id, group));
+        await tick();
+      }],
+    ] as const;
+    let n = 0;
+    for (const [how, hold, release] of holds) for (const status of ["done", "failed"]) for (const mode of ["parallel", "serial"] as const) for (const early of [false, true]) {
+      const group = `w${n++}`;
+      const id = `${group}a`;
+      const where = `${how} × ${status} × ${mode} × ${early ? "开机时就按着" : "占到锁之后才按"}`;
+      await seed(group, mode, [{ id, status, owes: true }]);
+      const before = started;
+      if (early) {
+        await hold(group);
+        await resumePendingNotes();
+      } else {
+        let go = () => {};
+        preparing = new Promise<void>((resolve) => { go = resolve; });
+        await resumePendingNotes();
+        await until(() => isTurnClaimed(id), `${where}：占到锁`);
+        await settle();
+        await hold(group);
+        go();
+        preparing = null;
+        await until(() => !isTurnClaimed(id), `${where}：撤回`);
+        await settle();
+      }
+      await waits(id, status, where);
+      assert.equal(started, before, `${where}：没开工`);
+      await release(group);
+      await until(async () => await pendingGateNote(id) === null, `${where}：放开后接着谈`);
+      await done(id);
+    }
+    // 真的起来过、没谈成：等人重试，巡检不反复再起。
+    await seed("x", "parallel", [{ id: "xa", status: "done", owes: true }]);
+    broken = true;
+    await resumePendingNotes();
+    await until(async () => !isTurnClaimed("xa") && (await row("xa")).status === "failed", "补谈没成");
+    await db.update(tasks).set({ duetPendingNote: JSON.stringify({ id: "again", action: { kind: "inject", text: "补风险" }, actingUserId: null }) }).where(eq(tasks.id, "xa"));
+    const before = started;
+    await tick();
+    await settle();
+    assert.equal(started, before, "没谈成的不自己再来");
+    console.log("✓ 收了口的开工前被按住：三种放开都接着谈；谈过没成的等人重试");
   }
 } catch (error) {
   failure = error;

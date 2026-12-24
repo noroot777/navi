@@ -102,21 +102,21 @@ async function heldBack(taskId: string, seated: boolean): Promise<string | null>
 }
 
 /**
- * 开机要接着谈、当时没轮到的：收了口的（完成、失败）只有开机才自己接着谈，光看库里的状态，分不出它是在等轮到，还是补谈过、
- * 又没谈成的（那种等人重试）。进程没了不用记，下次开机会重新来认。
+ * 开机要接着谈、还没真的谈起来的：收了口的（完成、失败）只有开机才自己接着谈，光看库里的状态，分不出它是在等着谈，还是补谈过、
+ * 又没谈成的（那种等人重试）。没轮到、被按住、占到了锁却在开工前撤回，都还在等。进程没了不用记，下次开机会重新来认。
  */
-const waitingTurn = new Set<string>();
-/** 有一次起跑占到了这场讨论（不管谁起的）：不再算没轮到。 */
-export const noteTurnTaken = (taskId: string): void => { waitingTurn.delete(taskId); };
+const waitingStart = new Set<string>();
+/** 这场讨论真的有一句起来了（turn.ts，不管谁起的），或者没起来、已经按失败了结（run-state.ts）。 */
+export const noteStarted = (taskId: string): void => { waitingStart.delete(taskId); };
 
 /** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。 */
 export async function resumePendingNotes(): Promise<void> {
   for (const task of await owing()) await startOwed(task, true);
 }
 
-/** 停在闸口、还欠着一句的，和开机时没轮到的：现在轮得到就接着谈。`within` = 只看这几条。 */
+/** 停在闸口、还欠着一句的，和开机时没谈起来的：现在轮得到就接着谈。`within` = 只看这几条。 */
 export async function sweepPendingNotes(within?: string[]): Promise<void> {
-  for (const task of await owing(or(eq(tasks.status, "awaiting_review"), inArray(tasks.id, [...waitingTurn])), within)) await startOwed(task);
+  for (const task of await owing(or(eq(tasks.status, "awaiting_review"), inArray(tasks.id, [...waitingStart])), within)) await startOwed(task);
 }
 
 type Owing = { id: string; groupId: string | null };
@@ -129,10 +129,10 @@ function owing(which?: SQL, within?: string[]): Promise<Owing[]> {
 /** 起一条欠着的。返回时要么已经占到回合（谈多久不等），要么这一次没轮到。 */
 async function startOwed({ id: taskId, groupId }: Owing, boot = false): Promise<void> {
   try {
-    if (isTurnClaimed(taskId)) return;
     if (!await pendingGateNote(taskId)) return void (boot && await settleGateNote(taskId)); // 谈过了，只是账没清
+    if (isTurnClaimed(taskId)) return;
+    if (boot) waitingStart.add(taskId);
     if (await heldBack(taskId, false)) return;
-    if (boot) waitingTurn.add(taskId);
     if ((await queueBlockers(taskId)).length) return;
     const claim = await claimLaunchTurn(taskId, groupId);
     if (!claim.ok) return;

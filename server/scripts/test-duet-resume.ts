@@ -11,6 +11,7 @@
 //   ⑦ 加边界之前的老记录：重试照旧重来最后那一轮；已经走到头的不当成「停下处」；
 //   ⑧ 边界跟状态同一笔落库：开场那一笔写不进去就一个执行器都不起；收口那一笔写不进去就还没收口，重试接得上、不重说；
 //      写坏过一次之后再开的一场，不跟上一场混。
+//   ⑨ 收场那一笔写不进去、等着重试的时候又按了停：照最新的停法落，答应过的「已取消」不会被旧的盖回去；回合已经换了人就不写。
 //
 // 走真实的路由、队列推进、分组运行，只把「起一个 CLI」换成假的。
 // 跑法（自带临时库）：npm -w server run test:duet-gate-version（排在它后面）
@@ -37,7 +38,7 @@ try {
   const { CodexExecutor } = await import("../src/executors/codex.js");
   const { mountGroupRoutes } = await import("../src/group-routes.js");
   const { startLaunchRequests } = await import("../src/launch-request.js");
-  const { isTurnClaimed } = await import("../src/runs.js");
+  const { claimOwnTurn, isTurnClaimed, releaseTurn, turnIdentity } = await import("../src/runs.js");
   const { mountTaskRunRoutes } = await import("../src/task-run-routes.js");
   const { waitForStartReceipt } = await import("../src/task-start-receipt.js");
   const { Hono } = await import("hono");
@@ -55,6 +56,8 @@ try {
   type Call = { who: string; prompt: string; resumed?: string; text: string };
   let calls: Call[] = [];
   let hangOn: string | null = null;
+  let failOn: string | null = null;
+  let preparing: Promise<void> | null = null; // 不空时，起跑停在准备这一步等它
   let serial = 0;
   const label = (side: "A" | "B", prompt: string) => {
     if (prompt.includes("请你把这场讨论")) return "合稿";
@@ -74,13 +77,14 @@ try {
         yield { kind: "text", text: hangs ? "说到一半" : call.text };
         // 有的 CLI 被停时照样按 0 收场，留下半截正文：只看退出码会把它当成说完了。
         if (hangs) await killed; else await new Promise((resolve) => setTimeout(resolve, 2));
-        yield { kind: "done", exitStatus: 0 };
+        yield { kind: "done", exitStatus: failOn === who ? 1 : 0 };
       })(),
       kill: () => end(), cleanup: async () => ({ kind: "empty" }),
     };
   };
   ClaudeExecutor.prototype.run = fake("A") as never;
   CodexExecutor.prototype.run = fake("B") as never;
+  for (const executor of [ClaudeExecutor, CodexExecutor]) executor.prototype.prepareResume = (async () => { await preparing; }) as never;
 
   const transcript = (id: string) => join(root, "runs", id, "transcript.jsonl");
   const said = (id: string) => readFileSync(transcript(id), "utf8").split("\n").filter(Boolean)
@@ -115,6 +119,7 @@ try {
     }
     calls = [];
     hangOn = null;
+    failOn = null;
   };
   const order = () => calls.map((call) => call.who);
 
@@ -377,6 +382,67 @@ try {
     await resting("late", "canceled", "缓过来就收口");
     assert.equal((await run("late"))?.ended, true);
     console.log("✓ 边界写不进库：开不了场就不起，收不了口就还没收口，两场不混");
+  }
+
+  // ── ⑨ 收场重试期间又按了停 ────────────────────────────────────────────────
+  {
+    // 每一种都先让收场那一笔写不进去，等它真的撞上了再动手。
+    const stuck = [
+      { name: "没开工就暂停、放回待办", writes: "backlog", enter: async (id: string) => {
+        let go = () => {};
+        preparing = new Promise<void>((resolve) => { go = resolve; });
+        void post(`/tasks/${id}/run`); // 它等到收场才答
+        await until(async () => await status(id) === "running", "进了场、还没起来");
+        await post(`/groups/g-${id}/pause`);
+        go();
+        preparing = null;
+      } },
+      { name: "说到一半暂停", writes: "paused", enter: async (id: string) => {
+        hangOn = "A2";
+        await post(`/tasks/${id}/run`);
+        await until(() => order().includes("A2"), "说到第 2 轮");
+        await post(`/groups/g-${id}/pause`);
+      } },
+      { name: "有一位说失败了", writes: "failed", enter: async (id: string) => { failOn = "A2"; void post(`/tasks/${id}/run`); } },
+    ];
+    const jammed = async (id: string, writes: string, enter: (id: string) => Promise<unknown>) => {
+      await dbClient.execute(`CREATE TRIGGER settle_fail BEFORE UPDATE OF status ON tasks WHEN NEW.id = '${id}' AND NEW.status = '${writes}' BEGIN SELECT RAISE(ABORT, '收场写不进去'); END`);
+      let hit = false;
+      const complain = console.error;
+      console.error = (...said: unknown[]) => { if (String(said[0]).includes("收场状态没落进库")) hit = true; else complain(...said); };
+      await enter(id);
+      await until(() => hit, `${id}：收场那一笔撞上了`);
+      return async () => { console.error = complain; await dbClient.execute("DROP TRIGGER settle_fail"); };
+    };
+    for (const { name, writes, enter } of stuck) {
+      const id = `jam-${writes}`;
+      await seed(id);
+      const mend = await jammed(id, writes, enter);
+      const stopping = post(`/tasks/${id}/stop`);
+      await until(async () => await status(id) === "canceled", `${name}：停止答应了`);
+      await mend();
+      await stopping;
+      await until(() => !isTurnClaimed(id), name);
+      const row = (await db.select().from(tasks).where(eq(tasks.id, id)))[0]!;
+      assert.deepEqual([row.status, JSON.parse(row.duetRun!).ended], ["canceled", true], `${name}：之后按的停止作数，这一场也收了口`);
+    }
+    {
+      const failing = stuck[2]!;
+      await seed("jam-later");
+      const mend = await jammed("jam-later", failing.writes, failing.enter);
+      await post("/groups/g-jam-later/pause");
+      await mend();
+      await resting("jam-later", "paused", "失败收场等重试时按了暂停");
+      await seed("jam-lost");
+      const mendLost = await jammed("jam-lost", failing.writes, failing.enter);
+      releaseTurn("jam-lost", turnIdentity("jam-lost")!); // 人工放开，另一轮占上
+      const next = claimOwnTurn("jam-lost", "duet")!;
+      await mendLost();
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+      assert.deepEqual([await status("jam-lost"), turnIdentity("jam-lost")?.seq], ["running", next.seq], "回合换了人：旧的那一次不写、不还别人的锁");
+      releaseTurn("jam-lost", next);
+    }
+    console.log("✓ 收场写不进去、重试期间又按停：照最新的停法落；回合换了人就不写");
   }
 } catch (error) {
   failure = error;
