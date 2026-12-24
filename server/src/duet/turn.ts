@@ -40,7 +40,7 @@ import { clearTurnStall, trackTurnStall, watchTurnSilence, type StallActions } f
 import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.js";
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
-import { confirmDelivery, NOT_DELIVERED_NOTE, type TurnLaunch } from "./launch.js";
+import { confirmDelivery, undeliveredNote, type TurnLaunch } from "./launch.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { appendRow } from "./transcript-file.js";
 import { createTurnTrace } from "./turn-trace.js";
@@ -235,10 +235,10 @@ export async function runTurn(args: {
     } catch (error) {
       // 输入可能已经交出去了：先收掉进程（没落定的回执跟着落定），再按回执记下讨论者收没收到，不当成没问过。
       try { handle.kill(); } catch { /* 已经退了 */ }
-      if (args.launch) await confirmDelivery(taskId, handle, args.launch.delivered);
+      if (args.launch) await confirmDelivery(taskId, handle, args.launch);
       throw error;
     }
-    const delivered = args.launch && await confirmDelivery(taskId, handle, args.launch.delivered);
+    const lastWord = args.launch && await confirmDelivery(taskId, handle, args.launch);
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,
@@ -476,10 +476,12 @@ export async function runTurn(args: {
         event: { kind: "system", text: note, at: now() },
       });
     }
-    if (delivered && !delivered() && (exit !== 0 || errorMsg)) { // 答出来了就是收到了
-      noticeMsg = `${noticeMsg ?? ""}\n${NOT_DELIVERED_NOTE}`.trim();
-      out.write("⚠ " + NOT_DELIVERED_NOTE + "\n");
-      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: NOT_DELIVERED_NOTE, at: now() } });
+    const word = lastWord && (exit !== 0 || errorMsg) ? await lastWord() : "accepted"; // 答出来了就是收到了
+    if (word !== "accepted") {
+      const note = undeliveredNote(word);
+      noticeMsg = `${noticeMsg ?? ""}\n${note}`.trim();
+      out.write("⚠ " + note + "\n");
+      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: note, at: now() } });
     }
     // 关流放在**所有** out.write 之后。写已 end 的流不是静默丢弃,是 stream 上一个没人听的
     // 'error' 事件('ERR_STREAM_WRITE_AFTER_END'),会当场把整个 server 打崩 —— 而且只在
@@ -526,7 +528,7 @@ export async function runTurn(args: {
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
     try {
-      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
+      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, undelivered: word === "refused" || undefined, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
     } catch {
       /* best effort */
     }

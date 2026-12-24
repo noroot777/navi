@@ -5,7 +5,7 @@
 // 从这一刻起谁都不再当它欠着（pending-note.ts owedNote），记录按这个次序补：
 //   写进 transcript.jsonl —— 完整的那一行带着这句话的 id，本身就是凭据（只写进半截的不算，transcript-file.ts）；
 //   写不进去 → 跟「不再欠」同一笔落进 tasks.duet_heard_lines，重启也认得，补到写成为止；
-//   两边都写不进去 → 留在 held 里按退避接着补。这时进程再没了，还有起跑前盖的那个记号（pending-note.ts markAsked）：
+//   两边都写不进去 → 留在 held 里按退避接着补。这时进程再没了，还有起跑前盖的那个记号（pending-note.ts markAsking）：
 //     开机不当成没送到自己重问，交给人定。
 import { eq, isNotNull } from "drizzle-orm";
 import { bus } from "../bus.js";
@@ -95,8 +95,8 @@ export function withUnrecorded(rows: any[], pending: readonly UserLine[]): any[]
   return [...rows, ...pending.filter((line) => !has.has(line.noteId))];
 }
 
-/** 开机：上一个进程没补完的接着补。 */
+/** 库里还记着没补完的接着补（上一个进程留下的，或者写成了却没划掉的）；这个进程手上正补着的不插手。 */
 export async function resumeHeardLines(): Promise<void> {
   const rows = await db.select({ id: tasks.id, lines: tasks.duetHeardLines }).from(tasks).where(isNotNull(tasks.duetHeardLines));
-  for (const row of rows) for (const line of linesOf(row.lines)) await settle(row.id, line, 1);
+  for (const row of rows) for (const line of linesOf(row.lines)) if (!held.get(row.id)?.has(line.noteId)) await settle(row.id, line, 1);
 }

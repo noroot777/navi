@@ -15,13 +15,14 @@ import { taskWorkspace } from "../task-workspace.js";
 import { resolveExecutorWithProfile } from "../executors/index.js";
 import type { AgentExecutor } from "../executors/types.js";
 import * as P from "./prompts.js";
-import { recordUserTurn, unrecordedLines, withUnrecorded } from "./heard-lines.js";
-import { markAsked, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
+import { askNote } from "./asking.js";
+import { unrecordedLines, withUnrecorded } from "./heard-lines.js";
+import { noteResumeHold, pendingGateNote, retryOwedNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
-import { recordGateEvent } from "./timeline.js";
+import { dropUndelivered, recordGateEvent, withoutUndelivered } from "./timeline.js";
 import { readRows, rewriteRows } from "./transcript-file.js";
 import type { TurnLaunch } from "./launch.js";
 import { runTurn, type Turn } from "./turn.js";
@@ -412,7 +413,9 @@ function failDuet(taskId: string, err: unknown) {
     type: "agent.event", taskId, sessionId: "", role: "voiceA",
     event: { kind: "error", message: String(err instanceof Error ? err.message : err) },
   });
-  void setStatus(taskId, "failed");
+  // 人的话还欠着就接着送(确证没收下的、压根没起来的)。排在落位之后:准不准自己起跑要看状态。
+  void setStatus(taskId, "failed").then(() => retryOwedNote(taskId))
+    .catch((error) => console.error(`[navi] 讨论 ${taskId} 失败之后的收尾没做完:`, error));
 }
 
 // Auto-generate a short list-friendly title from the topic — the duet analog of
@@ -495,7 +498,8 @@ export async function resumeAtGate(
 
     // 记录读不了会往外抛（这一轮记失败、报出原因），不当成「没有讨论记录」从第一轮失忆地续谈。
     const pending = await unrecordedLines(taskId);
-    const rows = withUnrecorded(readRows(taskId), pending);
+    const all = withUnrecorded(readRows(taskId), pending);
+    const rows = opts.automatic ? withoutUndelivered(all) : all; // 自己重送是重来那一轮,不是又开一轮
     const lastOf = (sp: string) => [...rows].reverse().find((r) => !r.type && r.speaker === sp);
     const ra = lastOf("A");
     const rb = lastOf("B");
@@ -517,6 +521,7 @@ export async function resumeAtGate(
     let closing = 0;
     try { closing = await lastOpenedGateVersion(taskId); } catch { /* 读不了就不带版本,跟老记录一样 */ }
     const reopen = async () => {
+      if (opts.automatic) dropUndelivered(taskId);
       recordGateEvent({ type: "duet.gate", taskId, gate: "G1", open: false, ...(closing ? { version: closing } : {}) });
       await setStatus(taskId, "running");
     };
@@ -582,26 +587,16 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
   // 附件(截图/文件)跟着人的这句话走:时间线上的气泡和讨论者拿到的 prompt 都带上它们,
   // 讨论者按路径自己 Read。成稿单点在 gateUserMessage。
   const message = gateUserMessage(text, attachments);
-  const note = await pendingGateNote(ctx.taskId);
-  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结(写不成由 heard-lines.ts 补,不连累这一轮)。
-  // 起跑前被停下、被按住,没起来,或者被拒收,
-  // 它还欠着,下一次接着谈(pending-note.ts)。排在发言开始那一行之前,时间线上仍是先看到人的话。
   const recovery = ctx.recovery;
-  const round = ctx.round;
-  let told = false;
-  const launch: TurnLaunch = {
-    asking: note ? () => markAsked(ctx.taskId, note.id, "now") : undefined,
+  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结;没收下、说不上来各自怎么记在 asking.ts。
+  // 排在发言开始那一行之前,时间线上仍是先看到人的话。
+  const { launch, close } = await askNote(ctx.taskId, { round: ctx.round, text: message, kind, target: tgt }, {
     hold: recovery?.hold,
     begun: async () => {
       ctx.recovery = undefined;
       await recovery?.begun?.();
     },
-    delivered: async () => {
-      if (told) return;
-      told = true;
-      await recordUserTurn(ctx.taskId, { round, text: message, kind, target: tgt, noteId: note?.id });
-    },
-  };
+  });
   const prompt = kind === "inject" ? P.injectFeedback(message, ctx.round) : P.question(message, ctx.round);
   // 提问=澄清,不该打回已达成的收敛/结论(继承既有状态);注入=回炉重议,允许双方改判(不继承)。
   const inhA = kind === "ask" ? { raised: ctx.raisedA, agrees: ctx.agreesA, conclusion: ctx.conclusionA } : undefined;
@@ -623,8 +618,7 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
       await launch.delivered();
     }
   } finally {
-    // 这一轮有了结局、那句仍没确认收下:明明白白还欠着,不是「说不清」。
-    if (note && !told) await markAsked(ctx.taskId, note.id, null).catch((error) => console.warn(`[navi] 讨论 ${ctx.taskId} 没送到的那句没记回去:`, error));
+    await close();
   }
   ctx.lastUserNote = { text: message, target: tgt };
 }

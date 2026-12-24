@@ -153,6 +153,8 @@ export async function tick() {
   // 按了「全部停下」、中途出错没停完的:接着停完(dispatch-hold.ts)。排在兑现欠账之前,停完记下的账同一趟就能兑现。
   await sweepPendingHolds().catch((error) => console.error("[navi] 没停完的「全部停下」巡检出错:", error));
   await sweepOwedStarts().catch((error) => console.error("[navi] 欠着的起跑巡检出错:", error));
+  // 讨论闸口上收下、讨论者还没收到的意见:没人排着重送的由这里接住(duet/pending-note.ts)。
+  await resumePendingNotes(false).catch((error) => console.error("[navi] 讨论里欠着的意见巡检出错:", error));
 }
 
 // Catch-up on startup: missed one-shots (at < now, never fired) fire once via the

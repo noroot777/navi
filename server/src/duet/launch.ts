@@ -6,7 +6,7 @@
 // begun 和 delivered 不是一回事：`run()` 返回只证明进程在，codex 的输入是之后才走协议送出去的，可能被明确拒收，也可能说不上来
 // （三档见 turn-input-acceptance.ts，待发送消息同一份回执）。人说的那句话只有到了 delivered 才算谈过。
 import type { InputAcceptance, RunHandle } from "../executors/types.js";
-import { awaitTurnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
+import { awaitTurnInput, lastWordOnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
   /** 抛错 = 这一轮不起。 */
@@ -16,25 +16,34 @@ export interface TurnLaunch {
   begun?: () => Promise<void>;
   /** 只在确认收下时调，至多一次。收下了就是定论：本地记录没写成由它自己补（heard-lines.ts），不许抛出来让这一轮算失败。 */
   delivered: () => Promise<void>;
+  /** 只在**确证没收下**时调，至多一次；可能迟到，那一轮早就结束了。两个都没调过 = 说不上来，跟没收下是两回事。 */
+  refused: () => Promise<void>;
 }
 
-/** 一轮说完仍没确认收下：写进那一轮的提示里，刷新后也看得见那句话没丢。 */
-export const NOT_DELIVERED_NOTE = "没能确认讨论者收到了你刚才说的那句话，它还留着：重试，或者再说一句，都会一起送过去。";
+/** 一轮失败、人的那句话没确认收下：写进那一轮的提示里，刷新后也看得见它没丢、接下来会怎样。 */
+export const undeliveredNote = (word: Exclude<InputAcceptance, "accepted">): string => word === "refused"
+  ? "讨论者没有收到你刚才说的那句话。它还留着，会自动再送；也可以现在就重试。"
+  : "说不清讨论者收没收到你刚才说的那句话，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
 
 /**
- * 有界地等这一轮的回执，收下了就做 `delivered`；拒收、说不上来都不做，迟到的确认到了再补。
- * 等在消费输出之前：人的那句话要排在这一轮发言的开始行前面。交回来的是「此刻算不算收下了」这一问（结论会迟到）。
+ * 有界地等这一轮的回执，按三档分别交给 `delivered` / `refused`；说不上来的两个都不调，迟到的结论到了再补。
+ * 等在消费输出之前：人的那句话要排在这一轮发言的开始行前面。交回来的是「最后再问一次是哪一档」，给那一轮失败收尾时用。
  */
-export async function confirmDelivery(taskId: string, handle: Pick<RunHandle, "inputAccepted">, delivered: () => Promise<void>): Promise<() => boolean> {
-  let done = false;
+export async function confirmDelivery(
+  taskId: string, handle: Pick<RunHandle, "inputAccepted">, launch: Pick<TurnLaunch, "delivered" | "refused">,
+): Promise<() => Promise<InputAcceptance>> {
+  let word: InputAcceptance = "unknown";
   const settle = async (acceptance: InputAcceptance) => {
-    if (acceptance !== "accepted" || done) return;
-    done = true;
-    await delivered();
+    if (word !== "unknown" || acceptance === "unknown") return;
+    word = acceptance;
+    await (acceptance === "accepted" ? launch.delivered() : launch.refused());
   };
   const acceptance = await awaitTurnInput(handle);
   logTurnInputAcceptance(acceptance, `讨论 ${taskId}`);
   await settle(acceptance);
   if (acceptance === "unknown") settleLateTurnInput(handle, `讨论 ${taskId}`, settle);
-  return () => done;
+  return async () => {
+    await settle(await lastWordOnInput(handle.inputAccepted, word));
+    return word;
+  };
 }
