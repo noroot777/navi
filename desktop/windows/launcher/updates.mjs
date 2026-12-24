@@ -15,6 +15,8 @@
 // 连不上 GitHub 是最常见的失败：壳自己先重试几次（update.rs），还不行就问「再试一次」「用浏览器下载」「以后再说」。浏览器
 // 那条路不经验签，所以地址按版本号自己拼到官方 Release，不用更新清单里写的那个。
 // 别处占着窗口那一屏（换运行时、按新设置重启服务，controller.mjs 的 occupied）时不下。
+// 手动点的每一下都有着落：自动检查正查到一半，那一趟就改按手动的算、查完说结果；上一趟的对话框还开着（可能压在别的窗口
+// 后面），就把它提到前面来。
 import { randomBytes } from "node:crypto";
 import { readSettings, writeSettings } from "./settings.mjs";
 
@@ -34,7 +36,7 @@ export const installerURL = (version) => {
 
 export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UPDATES === "1", busy = () => null, timing = {} }) {
   const t = { first: FIRST_CHECK_MS, interval: INTERVAL_MS, check: CHECK_LIMIT_MS, install: INSTALL_LIMIT_MS, stall: STALL_LIMIT_MS, cancelReply: CANCEL_REPLY_MS, settle: SETTLE_GRACE_MS, ...timing };
-  const state = { serial: 0, generation: randomBytes(4).toString("hex"), pending: new Map(), timer: null, busy: false, checking: false, installing: null, download: null };
+  const state = { serial: 0, generation: randomBytes(4).toString("hex"), pending: new Map(), timer: null, busy: false, manual: false, checking: false, installing: null, download: null };
 
   /** 发给壳、等它回话；给了 limitMs，到了还没回就按 { error, timedOut } 收场。返回 { id, done, settle }。 */
   function request(message, limitMs = null) {
@@ -50,7 +52,8 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
       };
       state.pending.set(id, settle);
     });
-    send({ ...message, id });
+    try { send({ ...message, id }); }
+    catch (error) { settle({ error: `没能交给窗口去办：${error.message}` }); }
     return { id, done, settle };
   }
 
@@ -77,12 +80,18 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
       if (manual) await ui.alert("正在更新", detail);
       return;
     }
-    if (state.busy) return;
+    if (state.busy) {
+      if (manual && state.checking) state.manual = true;
+      else if (manual) ui.frontDialog?.();
+      return;
+    }
     state.busy = true;
+    state.manual = manual;
     try {
       setChecking(true);
       const found = await request({ type: "updateCheck" }, t.check).done;
       setChecking(false);
+      manual = state.manual;
       if (found.error) {
         ui.log(`检查更新失败：${found.error}`);
         const why = found.network ? "连不上 GitHub，检查一下网络或系统代理。" : found.error;

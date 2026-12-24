@@ -7,6 +7,7 @@
 //   { type: "route", route }                   页面在着时原地换路由（推一条历史、发一次 popstate，同 web 的 navigation.ts）
 //   { type: "reload" } { type: "window", size } { type: "front" } { type: "openExternal", url } { type: "openPath", path }
 //   { type: "dialog", id, title, detail, buttons }  弹原生对话框，壳回 { type: "dialogResult", id, index }
+//   { type: "dialogFront" }                    把还开着的那个原生对话框提到前面来
 //   { type: "menu", remote, login, switch }    托盘菜单里两个勾此刻的样子，和「切换到新版服务…」在不在（handover.mjs）
 //   { type: "appState", state }                同一份状态交给页面（设置 → 桌面应用，web/src/lib/desktopApp.ts）
 //   { type: "updateCheck" | "updateInstall" | "updateCancel" }   查、装、取消更新（updates.mjs，壳回 updateResult / updateProgress / updateCancelResult）
@@ -62,6 +63,7 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
     busy: () => occupied(),
     ui: {
       log, ask: (...args) => ask(...args), alert: (...args) => alert(...args), done: () => loadHome(), checking: () => pushAppState(),
+      frontDialog: () => send({ type: "dialogFront" }),
       open: (url) => send({ type: "openExternal", url }),
       progress: (version, progress, cancel) => showInstalling(...downloadScreen(version, progress), cancel ? [{ id: "cancelUpdate", title: "取消", run: cancel }] : []),
     },

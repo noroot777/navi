@@ -1,5 +1,6 @@
 // Windows 桌面版查更新、下更新（desktop/windows/launcher/updates.mjs，和它在 controller.mjs 里的接线；在 mac 上也跑）：
 //   · 手动查报「已是最新」/失败原因；查到新版问三个选项，跳过的那一版自动检查不再问；装的时候盖上进度，失败了说清楚、页面回来；
+//   · 手动点的每一下都有着落：自动检查查到一半时点的，查完照样说结果；对话框还开着时点的，把它提到前面来；
 //   · 查和下都有期限：壳不回话、或者一直收不到字节（不看百分比 —— 没有总长度的下载照样在报心跳）就叫壳收掉那一趟；
 //   · 取消（用户点的、过了期限的）由壳裁决：它说收掉了才放开状态、页面回来；它说已经在装，就照实摆「正在安装」；
 //     请求号带着这一代控制器的标识；
@@ -97,6 +98,49 @@ try {
     console.log("✓ 查更新：已是最新 / 失败说原因；三个选项，跳过的自动检查不再问；装时盖进度，失败了说清楚、页面回来");
   }
 
+  // ── 手动点的每一下都有着落 ────────────────────────────────────────────────
+  {
+    const cfg = loadConfig({ LOCALAPPDATA: join(temporary, "updates-clicks"), NAVI_WIN_VERSION: "0.0.1" }, process.platform);
+    const sent = [];
+    const ui = { alerts: [], fronted: 0, close: null, broken: false };
+    const updates = createUpdates({
+      cfg, enabled: true, timing: { first: 5, interval: 10_000 },
+      send: (message) => { if (ui.broken) throw new Error("管子断了"); sent.push(message); },
+      ui: {
+        log: () => {}, frontDialog: () => { ui.fronted += 1; },
+        ask: () => new Promise((resolve) => { ui.close = () => resolve(2); }),
+        alert: async (title) => { ui.alerts.push(title); },
+      },
+    });
+    const answer = (body) => updates.receive({ type: "updateResult", id: sent.at(-1).id, ...body });
+
+    updates.start();
+    await waitFor("自动检查", () => sent.length === 1);
+    updates.checkNow();
+    assert.equal(sent.length, 1, "正在查：不另查一趟");
+    answer({ version: null });
+    await waitFor("自动检查查到一半时点的，查完说结果", () => ui.alerts.includes("已经是最新版"));
+    updates.stop();
+
+    await sleep(5);
+    updates.checkNow();
+    assert.equal(sent.length, 2);
+    answer({ version: "0.0.2" });
+    await waitFor("问更不更新", () => ui.close);
+    assert.equal(updates.checking, false);
+    assert.equal(ui.fronted, 0);
+    updates.checkNow();
+    assert.equal(ui.fronted, 1, "对话框还开着：提到前面来");
+    assert.equal(sent.length, 2);
+    ui.close();
+    await sleep(5);
+
+    ui.broken = true;
+    updates.checkNow();
+    await waitFor("请求没发出去，说出来", () => ui.alerts.includes("检查更新没成功"));
+    assert.equal(updates.checking, false, "请求没发出去：不一直停在「正在检查…」");
+    console.log("✓ 手动点的每一下都有着落：自动检查查到一半、对话框还开着、请求没发出去");
+  }
 
   // ── 期限、心跳、壳裁决的取消、请求号分代；记不下跳过不崩；别处占着窗口时不下 ─────
   {

@@ -369,6 +369,33 @@ pub fn dialog(app: &AppHandle, message: &Value) -> i64 {
   }
 }
 
+/// 把还开着的原生对话框提到前面来：弹它时主窗口藏着就没有父窗口，会被别的窗口压住。
+pub fn front_dialog(app: &AppHandle) {
+  // 主窗口最小化时，它名下的对话框跟着一起不见。
+  if let Some(window) = main_window(app).filter(|window| window.is_minimized().unwrap_or(false)) {
+    let _ = window.unminimize();
+  }
+  #[cfg(windows)]
+  unsafe {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow};
+    // 系统对话框的窗口类名是固定的 #32770；从上往下数，第一个就是最上面那个。
+    unsafe extern "system" fn raise(hwnd: HWND, _: LPARAM) -> BOOL {
+      let mut owner = 0;
+      let mut class = [0u16; 16];
+      GetWindowThreadProcessId(hwnd, Some(&mut owner));
+      let length = GetClassNameW(hwnd, &mut class) as usize;
+      if owner != std::process::id() || !IsWindowVisible(hwnd).as_bool() || String::from_utf16_lossy(&class[..length]) != "#32770" {
+        return true.into();
+      }
+      let _ = SetForegroundWindow(hwnd);
+      false.into()
+    }
+    let _ = EnumWindows(Some(raise), LPARAM(0));
+  }
+}
+
 // ── 页面与本地那一屏调的几条命令 ────────────────────────────────────────────
 
 #[tauri::command]

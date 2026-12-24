@@ -5,8 +5,11 @@
 //    （web/src/styles/window-shell.css）。页面没有 navi-window-chrome 那行 meta 就是不会让位：撤掉按钮、
 //    报 titlebar，壳换回系统标题栏。
 //  · 页面要告诉壳的事经 `page_report` 交回去。壳自己的那一屏（ui/index.html）只用得到窗口按钮这一半。
+//
+// 只归主框架：WebView2 把它塞进每一个 iframe（wry 的 for_main_frame_only 在 Windows 上不起作用），任务预览、文件预览里
+// 那一页不是壳的页面，两件事都不该有（同 mac 的 forMainFrameOnly）。
 (() => {
-  if (window.__naviShellReport) return;
+  if (window !== window.top || window.__naviShellReport) return;
   window.__naviShellReport = true;
   const local = location.hostname === "tauri.localhost";
   const post = (kind) => { try { window.__TAURI_INTERNALS__.invoke("page_report", { kind }); } catch {} };

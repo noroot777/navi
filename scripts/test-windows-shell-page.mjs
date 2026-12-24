@@ -2,6 +2,7 @@
 //   · 左上角三颗窗口按钮各报各的，按它们不让输入框失焦；最大化后换成「还原」；页面拿到让位的两个长度；
 //   · 标题栏那一条的空白处能拖、双击放大，按钮、盖在上面的菜单、那一条以下都不算；页面用 --window-drag 能改；
 //   · 没有 navi-window-chrome 那行 meta 的文档：撤掉按钮、不留位、报 titlebar，点顶上也不拖；
+//   · 页面里的 iframe（WebView2 照样塞进去）：不画按钮、不当自己在壳里、不碰 History，也不替主页面报东西；
 //   · 壳自己那一屏（tauri.localhost）只有窗口按钮这一半，不报尺寸和地址。
 // 按钮真按下去窗口怎么动、窗口开多大要在 Windows 上跑 desktop/windows/scripts/shell-check.mjs。
 import assert from "node:assert/strict";
@@ -78,6 +79,30 @@ try {
     assert.deepEqual(await drag(page, 500, 10), []);
     await page.close();
     console.log("✓ 不认约定的页面退回系统标题栏");
+  }
+
+  {
+    const page = await browser.newPage({ viewport: { width: 800, height: 500 } });
+    await page.addInitScript(`window.__posts = []; window.__nativePush = History.prototype.pushState; window.__TAURI_INTERNALS__ = { invoke: (name, args) => { window.__posts.push(args.kind ?? name); } };`);
+    await page.addInitScript(script);
+    await page.route("**/*", (route) => {
+      const inner = route.request().url().includes("/inner");
+      const head = `<!doctype html><html data-window-size="work"><head>${META}</head>`;
+      return route.fulfill({ contentType: "text/html; charset=utf-8", body: inner ? `${head}<body>${BODY}</body></html>` : `${head}<body><iframe src="/inner" width="600" height="300"></iframe></body></html>` });
+    });
+    await page.goto("http://navi.test/");
+    const inside = await page.frames()[1].evaluate(() => {
+      const native = History.prototype.pushState === window.__nativePush;
+      history.pushState(null, "", "/inner?x=1");
+      return {
+        native, posts: window.__posts, controls: Boolean(document.querySelector("#navi-window-controls")), shell: document.documentElement.dataset.windowShell ?? null,
+        app: typeof window.__naviApp, notify: typeof window.__naviNotify, titlebar: document.documentElement.style.getPropertyValue("--window-titlebar-height"),
+      };
+    });
+    assert.deepEqual(inside, { native: true, posts: [], controls: false, shell: null, app: "undefined", notify: "undefined", titlebar: "" });
+    assert.equal(await page.locator("#navi-window-controls").count(), 1, "主页面照常有按钮");
+    await page.close();
+    console.log("✓ 页面里的 iframe 不当自己在壳里");
   }
 
   {
