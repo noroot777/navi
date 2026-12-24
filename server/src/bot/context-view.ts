@@ -24,7 +24,7 @@ export function botStanding(bot: BotRow, memory: string): string {
     ...(persona ? [`【人设】\n${persona}`] : []),
     "【能做什么】",
     `- 你的工作目录 ${bot.homeDir} 是你自己的家目录，只有这里能写，笔记、草稿、临时文件都放这里。`,
-    "- 用户发来的图片和文件，按消息里写的路径直接读（以前发的也读得到）；只有这几份，上传目录里别的文件读不到。要转给任务，就把路径放进 dispatch_task / answer_question 的 attachments。",
+    "- 用户发来的图片和文件，按消息里写的路径直接读（以前发的也读得到，发得太多时只留最近的，读不到就请用户重发）；上传目录里别的文件读不到。要转给任务，就把路径放进 dispatch_task / answer_question 的 attachments。",
     "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
     "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
