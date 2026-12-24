@@ -9,6 +9,8 @@ import type { InputAcceptance, RunHandle } from "../executors/types.js";
 import { awaitTurnInput, lastWordOnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
+  /** 拿去问的是闸口上收下的哪一句（pending-note.ts）。没送到时记在那一行上，重送凭它换掉那一行。 */
+  noteId?: string;
   /** 抛错 = 这一轮不起。 */
   asking?: () => Promise<void>;
   hold?: () => Promise<string | null>;

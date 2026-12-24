@@ -5,13 +5,14 @@
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
 //   了结 = 讨论者确认收下了它（launch.ts 的回执）：写进讨论记录、清掉，写不成的由 heard-lines.ts 补，不再当它欠着。
 //          起跑前被停下、被拒收、说不上来，都还欠着。
-// 没了结的由谁接着办：确证没送到的自己接着送 —— 失败之后按退避（retryOwedNote），漏掉的由调度每趟、开机各扫一遍
-// （resumePendingNotes）；这场讨论下一次走到收尾时也会补上（重试、重跑，index.ts finishDiscussion）。
+// 它此刻处在哪一步、下一次什么时候送，全在这一列里，每一步都是一笔认 id 的条件写；内存里不另记一份，哪条失败路径也不用
+// 自己去安排下一次（bookResend）。没了结的由谁接着办：确证没送到的，调度每趟、开机照这一列自己接着送（resumePendingNotes）；
+// 这场讨论下一次走到收尾时也会补上（重试、重跑，index.ts finishDiscussion）。
 // 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
 // 意见原样留着，放开了才接着谈；人重试、重跑或再说一句时一起谈。
 // 说不清讨论者收没收到的（那一轮断了却没有回执，或者进程死在「拿去问了、回执还没记下」当中，asked）：不自己再问一遍，
 // 告诉用户，由他重试或再说一句。那一轮失败、没答，都不等于没收到（asking.ts）。
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql, type SQL } from "drizzle-orm";
 import type { GateAction } from "@navi/shared";
 import { db, dbClient } from "../db/index.js";
 import { tasks } from "../db/schema.js";
@@ -30,6 +31,8 @@ export interface PendingNote {
   asked?: "now" | "unsure";
   /** 是哪一次问的（newAttempt）：上一个进程死在当中的才由恢复去告诉用户；迟到的结论只改得动自己那一次的记号。 */
   askedBy?: string;
+  /** 自己接着送的账：送过几次、下一次最早什么时候（毫秒）。没有 = 还没自己送过，随时可以。 */
+  resend?: { tries: number; at: number };
 }
 
 function owedNote(taskId: string, raw: string | null | undefined): PendingNote | null {
@@ -81,28 +84,56 @@ let attempts = 0;
 /** 「拿它去问」这一次的编号，认得出是哪个进程的哪一次（asking.ts）。 */
 export const newAttempt = (): string => `${PROCESS}:${++attempts}`;
 
-const markAs = (asked: NonNullable<PendingNote["asked"]>, attempt?: string) =>
-  ({ duetPendingNote: sql`json_set(${tasks.duetPendingNote}, '$.asked', ${asked}${attempt ? sql`, '$.askedBy', ${attempt}` : sql``})` });
+// 每重送一次都真起一个 CLI、任务亮一次「在跑」，所以越隔越久。
+const RESEND_MS = [200, 1_000, 3_000, 30_000, 120_000, 600_000, 1_800_000];
+const resendWait = (tries: number): number => RESEND_MS[Math.min(tries, RESEND_MS.length - 1)]!;
+const resendOf = (tries: number) => sql`'$.resend', json(${JSON.stringify({ tries, at: Date.now() + resendWait(tries) })})`;
+const notePatch = (patch: SQL) => ({ duetPendingNote: patch });
 
-/** 马上要拿它去问了：进程死在回执落下之前时，重启后认得出「说不清问没问到」。 */
-export async function markAsking(taskId: string, noteId: string, attempt: string): Promise<void> {
-  await db.update(tasks).set(markAs("now", attempt)).where(isNote(taskId, noteId));
+/** 马上要拿它去问了：进程死在回执落下之前时，重启后认得出「说不清问没问到」。人点的那一次重新从头数重送。 */
+export async function markAsking(taskId: string, noteId: string, attempt: string, automatic: boolean): Promise<void> {
+  const base = automatic ? sql`${tasks.duetPendingNote}` : sql`json_remove(${tasks.duetPendingNote}, '$.resend')`;
+  await db.update(tasks).set(notePatch(sql`json_set(${base}, '$.asked', 'now', '$.askedBy', ${attempt})`)).where(isNote(taskId, noteId));
 }
 
 /**
- * `attempt` 那一次有了结局、没有确认收下：`unsure` = 说不上来，留给用户定；否则就是没问过，接着送。
+ * 自己要送这一次了：**动手之前**先把再下一次排好。这一次不管断在哪一步（没备好、起不来、进程没了、哪个出口忘了说），
+ * 下一次都已经在库里，不靠每条失败路径各自记得去排。
+ */
+export async function bookResend(taskId: string, note: PendingNote): Promise<void> {
+  await db.update(tasks).set(notePatch(sql`json_set(${tasks.duetPendingNote}, ${resendOf((note.resend?.tries ?? 0) + 1)})`)).where(isNote(taskId, note.id));
+}
+
+/** 起跑前被停下、按住：没送就不算送过一次，退回排它之前的样子。 */
+export async function unbookResend(taskId: string, note: PendingNote): Promise<void> {
+  await db.update(tasks).set(notePatch(note.resend
+    ? sql`json_set(${tasks.duetPendingNote}, '$.resend', json(${JSON.stringify(note.resend)}))`
+    : sql`json_remove(${tasks.duetPendingNote}, '$.resend')`)).where(isNote(taskId, note.id));
+}
+
+/**
+ * `attempt` 那一次有了结局、没有确认收下：`unsure` = 说不上来，留给用户定；否则就是没问过，从此刻起隔一段再送。
  * 从不抛，写不成一直补：记号停在「正在问」的话，这句话在这个进程里再没人管。
  */
-export async function closeAsking(taskId: string, noteId: string, attempt: string, unsure: boolean, tries = 0): Promise<void> {
+export async function closeAsking(taskId: string, note: PendingNote, attempt: string, unsure: boolean, tries = 0): Promise<void> {
   if (dbClient.closed) return;
+  const sent = note.resend?.tries ?? 0;
   try {
-    await db.update(tasks).set(unsure ? markAs("unsure") : { duetPendingNote: sql`json_remove(${tasks.duetPendingNote}, '$.asked', '$.askedBy')` })
-      .where(and(isNote(taskId, noteId), sql`json_extract(${tasks.duetPendingNote}, '$.askedBy') = ${attempt}`));
-    if (!unsure) await retryOwedNote(taskId);
+    const closed = await db.update(tasks).set(notePatch(unsure
+      ? sql`json_remove(json_set(${tasks.duetPendingNote}, '$.asked', 'unsure'), '$.resend')`
+      : sql`json_set(json_remove(${tasks.duetPendingNote}, '$.asked', '$.askedBy'), ${resendOf(sent)})`))
+      .where(and(isNote(taskId, note.id), sql`json_extract(${tasks.duetPendingNote}, '$.askedBy') = ${attempt}`))
+      .returning({ id: tasks.id });
+    if (closed.length && !unsure) wakeResend(taskId, resendWait(sent));
   } catch (error) {
     console.warn(`[navi] 讨论 ${taskId} 没确认送到的那句没记回去，接着补:`, error);
-    setTimeout(() => void closeAsking(taskId, noteId, attempt, unsure, tries + 1), Math.min(200 * 2 ** Math.min(tries, 8), 30_000)).unref();
+    setTimeout(() => void closeAsking(taskId, note, attempt, unsure, tries + 1), Math.min(200 * 2 ** Math.min(tries, 8), 30_000)).unref();
   }
+}
+
+/** 短的那几档等不到调度那一趟，到点自己来看一眼。只是叫醒：该不该送照库里写的来，丢了、叫重了都不碍事。 */
+function wakeResend(taskId: string, wait: number): void {
+  if (wait < 30_000) setTimeout(() => void resumeNote(taskId, false), wait + 5).unref();
 }
 
 /**
@@ -122,51 +153,23 @@ export async function noteResumeHold(taskId: string, peek = false): Promise<stri
 
 const UNSURE_NOTE = "服务在这句话送给讨论者的当中断开了，说不清讨论者收没收到，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
 
-// 每重送一次都真起一个 CLI、任务亮一次「在跑」，所以越隔越久。只记在内存里：重启过就当场再试。
-const RETRY_MS = [200, 1_000, 3_000, 30_000, 120_000, 600_000, 1_800_000];
-const retries = new Map<string, { noteId: string; tries: number; at: number; timer: NodeJS.Timeout }>();
-
-function forgetRetry(taskId: string): void {
-  clearTimeout(retries.get(taskId)?.timer);
-  retries.delete(taskId);
-}
-
-/** 欠着的那句确证没送到：按退避排下一次。已经排上的、说不清收没收到的、不欠了的都不排。 */
-export async function retryOwedNote(taskId: string): Promise<void> {
-  if (dbClient.closed) return;
-  const note = await pendingGateNote(taskId);
-  if (!note || note.asked) return forgetRetry(taskId);
-  const last = retries.get(taskId);
-  const same = last?.noteId === note.id;
-  if (same && last.at > Date.now()) return;
-  const tries = same ? last.tries + 1 : 0;
-  const wait = RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]!;
-  forgetRetry(taskId);
-  const timer = setTimeout(() => void resumeNote(taskId, false), wait);
-  timer.unref();
-  retries.set(taskId, { noteId: note.id, tries, at: Date.now() + wait, timer });
-  console.warn(`[navi] 讨论 ${taskId} 收下的意见没送到讨论者，${wait}ms 后再送（第 ${tries + 1} 次）`);
-}
-
-/** 接着谈这一场欠着的那句。`boot` = 开机头一趟，不看退避。从不抛。 */
+/** 接着谈这一场欠着的那句。`boot` = 开机头一趟，不等下一次的点。从不抛。 */
 async function resumeNote(taskId: string, boot: boolean): Promise<void> {
   if (dbClient.closed) return;
   try {
     const stored = await storedNote(taskId);
     const note = owedNote(taskId, stored);
     if (!note) {
-      forgetRetry(taskId);
       if (stored) await settleGateNote(taskId, (JSON.parse(stored) as PendingNote).id);
       return;
     }
     if (note.asked) {
       if (note.asked === "unsure" || note.askedBy?.startsWith(`${PROCESS}:`)) return; // 已经说过了；这个进程正在问
       appendUnsureTurn(taskId, note.action.kind === "ask" && note.action.target === "B" ? "B" : "A", UNSURE_NOTE, now());
-      await db.update(tasks).set(markAs("unsure")).where(isNote(taskId, note.id));
+      await db.update(tasks).set(notePatch(sql`json_set(${tasks.duetPendingNote}, '$.asked', 'unsure')`)).where(isNote(taskId, note.id));
       return;
     }
-    const last = retries.get(taskId);
-    if (!boot && last?.noteId === note.id && last.at > Date.now()) return;
+    if (!boot && note.resend && note.resend.at > Date.now()) return;
     // 停着的、正忙的先放着，下一趟再看。准不准跑占到锁之后还要再认一次，这里先看一眼只为不白占一下锁。
     if (isTurnClaimed(taskId) || await noteResumeHold(taskId, true)) return;
     const { resumeAtGate } = await import("./index.js");
@@ -179,8 +182,7 @@ async function resumeNote(taskId: string, boot: boolean): Promise<void> {
 }
 
 /**
- * 收下了、讨论者还没收到的，接着谈下去；停着的、说不清收没收到的留着（见文件头）。开机一趟、之后调度每趟都来（schedules.ts）：
- * 失败之后的重送有自己的计时，这里接住的是没人排的 —— 开机那一下没读成、当时正忙、停着的后来放开了。
+ * 收下了、讨论者还没收到的，接着谈下去；停着的、说不清收没收到的留着（见文件头）。开机一趟、之后调度每趟都来（schedules.ts）。
  */
 export async function resumePendingNotes(boot = true): Promise<void> {
   await resumeHeardLines().catch((error) => console.error("[navi] 讨论者收下的话没能接着补进记录:", error));

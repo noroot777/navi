@@ -528,7 +528,7 @@ export async function runTurn(args: {
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
     try {
-      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, undelivered: word === "refused" || undefined, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
+      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, undelivered: word === "refused" ? args.launch?.noteId : undefined, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
     } catch {
       /* best effort */
     }

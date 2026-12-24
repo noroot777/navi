@@ -17,7 +17,7 @@ import type { AgentExecutor } from "../executors/types.js";
 import * as P from "./prompts.js";
 import { askNote } from "./asking.js";
 import { unrecordedLines, withUnrecorded } from "./heard-lines.js";
-import { noteResumeHold, pendingGateNote, retryOwedNote, settleGateNote } from "./pending-note.js";
+import { bookResend, noteResumeHold, pendingGateNote, settleGateNote, unbookResend, type PendingNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
@@ -413,9 +413,7 @@ function failDuet(taskId: string, err: unknown) {
     type: "agent.event", taskId, sessionId: "", role: "voiceA",
     event: { kind: "error", message: String(err instanceof Error ? err.message : err) },
   });
-  // 人的话还欠着就接着送(确证没收下的、压根没起来的)。排在落位之后:准不准自己起跑要看状态。
-  void setStatus(taskId, "failed").then(() => retryOwedNote(taskId))
-    .catch((error) => console.error(`[navi] 讨论 ${taskId} 失败之后的收尾没做完:`, error));
+  void setStatus(taskId, "failed");
 }
 
 // Auto-generate a short list-friendly title from the topic — the duet analog of
@@ -481,11 +479,14 @@ export async function resumeAtGate(
   const turn = await acquireDuetTurn(taskId, opts.turnHeld, opts.automatic);
   if (!turn) return false;
   let began = !opts.automatic;
+  let resending: PendingNote | null = null;
   try {
     if (opts.automatic) {
       // 从扫到它到占住锁之间,这句可能已经谈完、或跟人刚说的并成了一句:谈的是此刻还欠着的,不是扫到时的那一份。
       const owed = await pendingGateNote(taskId);
       if (!owed || owed.asked) return false;
+      await bookResend(taskId, owed);
+      resending = owed;
       action = owed.action;
       opts = { ...opts, actingUserId: owed.actingUserId };
     }
@@ -499,7 +500,7 @@ export async function resumeAtGate(
     // 记录读不了会往外抛（这一轮记失败、报出原因），不当成「没有讨论记录」从第一轮失忆地续谈。
     const pending = await unrecordedLines(taskId);
     const all = withUnrecorded(readRows(taskId), pending);
-    const rows = opts.automatic ? withoutUndelivered(all) : all; // 自己重送是重来那一轮,不是又开一轮
+    const rows = resending ? withoutUndelivered(all, resending.id) : all; // 自己重送是重来那一轮,不是又开一轮
     const lastOf = (sp: string) => [...rows].reverse().find((r) => !r.type && r.speaker === sp);
     const ra = lastOf("A");
     const rb = lastOf("B");
@@ -521,7 +522,7 @@ export async function resumeAtGate(
     let closing = 0;
     try { closing = await lastOpenedGateVersion(taskId); } catch { /* 读不了就不带版本,跟老记录一样 */ }
     const reopen = async () => {
-      if (opts.automatic) dropUndelivered(taskId);
+      if (resending) dropUndelivered(taskId, resending.id);
       recordGateEvent({ type: "duet.gate", taskId, gate: "G1", open: false, ...(closing ? { version: closing } : {}) });
       await setStatus(taskId, "running");
     };
@@ -539,7 +540,11 @@ export async function resumeAtGate(
     await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);
     await finishDiscussion(ctx);
   } catch (err) {
-    if (!began && err instanceof CanceledRun) { takeCanceled(taskId); return false; } // 起跑前撤回:什么都没动过
+    if (!began && err instanceof CanceledRun) { // 起跑前撤回:什么都没动过
+      takeCanceled(taskId);
+      if (resending) await unbookResend(taskId, resending).catch((error) => console.warn(`[navi] 讨论 ${taskId} 撤回的那次重送没退回去,晚一会儿再送:`, error));
+      return false;
+    }
     failDuet(taskId, err);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张

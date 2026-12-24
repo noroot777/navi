@@ -78,12 +78,12 @@ try {
   for (const executor of [ClaudeExecutor, CodexExecutor]) executor.prototype.run = run as never;
 
   // 重送的计时由用例来拨:不然 200ms 一到它自己就跑了,前后两步对不上。
-  const resends: { wait: number; fire: () => void }[] = [];
+  const resends: { fire: () => void }[] = [];
   const realTimeout = globalThis.setTimeout;
   let real = false;
   globalThis.setTimeout = ((run: () => void, wait: number, ...rest: unknown[]) => {
-    if (real || !new Error().stack?.includes("retryOwedNote")) return (realTimeout as (...args: unknown[]) => unknown)(run, wait, ...rest);
-    resends.push({ wait, fire: run });
+    if (real || !new Error().stack?.includes("wakeResend")) return (realTimeout as (...args: unknown[]) => unknown)(run, wait, ...rest);
+    resends.push({ fire: run });
     return realTimeout(() => {}, 0);
   }) as never;
 
@@ -393,17 +393,16 @@ try {
     const clock = Date.now;
     let ahead = 0; // 时钟往前拨了多少
     Date.now = () => clock() + ahead;
+    const due = async (id: string) => (await pendingGateNote(id))!.resend!.at;
     for (let i = 0; i < 8; i++) {
-      assert.equal(resends.length, 1, `第 ${i + 1} 次失败后恰好排了一次`);
-      const { wait, fire } = resends.pop()!;
+      const wait = Math.round((await due("resend-backoff") - Date.now()) / 100) * 100;
       waits.push(wait);
       const before = asked.length;
       await resumePendingNotes(false);
       await rest("resend-backoff");
       assert.equal(asked.length, before, "没到点不跑");
-      ahead += wait + 1;
-      fire();
-      await until(() => resends.length === 1 && !isTurnClaimed("resend-backoff"), "没有接着排");
+      ahead += wait + 100;
+      await resumePendingNotes(false);
       await rest("resend-backoff");
       assert.deepEqual([asked.length, failures("resend-backoff"), said("resend-backoff")], [before + 1, 1, []], "多送一次,时间线上仍是一行");
     }
@@ -412,6 +411,26 @@ try {
     down = false;
     await resumePendingNotes(); // 重启:当场再试,不等退避
     await delivered("resend-backoff", "重启后当场送到");
+
+    // 还没走到问那一步就断了(工作区、项目读不出来):下一次早排好了,不会一趟接一趟地撞,也不会没人管。
+    await seed("resend-early");
+    await acceptGateNote("resend-early", { kind: "inject", text: "补风险" }, null, [] as never);
+    asked = [];
+    let broke = 0;
+    const execute = dbClient.execute.bind(dbClient);
+    (dbClient as { execute: typeof execute }).execute = async (statement) => {
+      if (isTurnClaimed("resend-early") && typeof statement !== "string" && /from "projects"/i.test(statement.sql)) { broke++; throw new Error("读不出来"); }
+      return execute(statement);
+    };
+    try {
+      for (let i = 0; i < 2; i++) { await resumePendingNotes(false); await rest("resend-early"); }
+    } finally { (dbClient as { execute: typeof execute }).execute = execute; }
+    const early = (await pendingGateNote("resend-early"))!;
+    assert.deepEqual([broke, asked.length, await status("resend-early"), early.asked, early.resend?.tries], [1, 0, "failed", undefined, 1]);
+    assert.ok(early.resend!.at > Date.now());
+    await pause(early.resend!.at - Date.now() + 5);
+    await resumePendingNotes(false);
+    await delivered("resend-early", "读得出来之后送到");
 
     // 计时漏了(没读成、当时正忙):调度那一趟接住。
     await refuse("resend-tick");
@@ -443,6 +462,25 @@ try {
       await rest(id);
       assert.deepEqual([asked.length, (await pendingGateNote(id))?.action.text], [before, "补风险"], `${id}:停着不送,意见还在`);
       await db.run(lift);
+      await tick();
+      await delivered(id, "放开了就送到");
+    }
+
+    // 排好了、正要起跑时才按的暂停:这一次不算送过,那一列原样退回。
+    for (const [id, resend] of [["held-first", undefined], ["held-later", { tries: 3, at: 1 }]] as const) {
+      await seed(id);
+      await acceptGateNote(id, { kind: "inject", text: "补风险" }, null, [] as never);
+      await db.update(tasks).set({ groupId: "g", duetPendingNote: JSON.stringify({ ...await pendingGateNote(id), resend }) }).where(eq(tasks.id, id));
+      const untouched = (await columns(id)).note;
+      asked = [];
+      let paused = false;
+      (dbClient as { execute: typeof execute }).execute = async (statement) => {
+        if (!paused && isTurnClaimed(id) && typeof statement !== "string" && /from "projects"/i.test(statement.sql)) { paused = true; await db.run(sql`UPDATE groups SET paused = 1`); }
+        return execute(statement);
+      };
+      try { await resumePendingNotes(false); await rest(id); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
+      assert.deepEqual([paused, asked.length, (await columns(id)).note, await status(id)], [true, 0, untouched, "awaiting_review"], id);
+      await db.run(sql`UPDATE groups SET paused = 0`);
       await tick();
       await delivered(id, "放开了就送到");
     }
