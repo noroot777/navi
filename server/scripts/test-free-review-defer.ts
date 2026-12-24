@@ -192,6 +192,7 @@ try {
   // 串前缀，真正区分它们的那半截被挤到省略号之后（用户 2026-09-30 反馈）。
   assert.equal(derived.title, "原任务 f-defer · 承接第 1 轮审查的越界意见",
     "派生任务标题必须是「原任务名 · 缘由」，不是「缘由：原任务名」");
+  assert.equal(derived.autoTitle, true, "那只是临时名：说不出要做什么，开工时由接手的智能体照正文起正式的");
   assert.equal(derived.agentType, "codex", "执行器配置继承原任务");
   assert.equal(derived.mergeTargetBranch, "main", "最终合入目标继承原任务，与开工起点各算各的");
   assert.equal(derived.worktreeBase, reviewedCommit,

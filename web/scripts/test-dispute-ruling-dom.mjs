@@ -173,7 +173,7 @@ try {
   assert.deepEqual(requests[1], { task: "t-resolve", kind: "dispute/resolution", body: { resolution: "deferred", note: "这几条连同那个 helper 一起重写。", target: { runId: "run-1", round: 1 } } });
   release();
   await resolve.locator(".reply-dock-row").waitFor({ state: "detached" });
-  assert.deepEqual(await page.evaluate(() => window.__notices_resolve), ["已转为独立任务：原任务 · 承接第 1 轮审查的越界意见，已开工"]);
+  assert.deepEqual(await page.evaluate(() => window.__notices_resolve), ["已转为独立任务，已开工"]);
   assert.equal(await page.getByRole("dialog").count(), 0, "不弹确认框");
   assert.equal(await textarea("resolve").inputValue(), "", "交完了，框回到平常的样子");
 

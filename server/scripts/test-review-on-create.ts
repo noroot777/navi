@@ -13,7 +13,7 @@
 //     那一版开工，那一版里来源还没合入的代码记着父任务，验收要等来源先合入。
 // 跑：npm -w server run test:review-on-create
 import {
-  api, branchDependency, commit, createTasks, db, freeReviewRounds, freeReviewRuns, freeWorkflowStates, git, groups, hasStarted, notePrerequisiteProgress, project, request, row,
+  api, branchDependency, commit, createTasks, db, freeReviewRounds, freeReviewRuns, freeWorkflowStates, git, groups, hasStarted, inputsOf, notePrerequisiteProgress, project, request, row,
   setup, sleep, started, step, tasks, teardown, until, arm, review,
 } from "./prerequisite-fixture.js";
 import assert from "node:assert/strict";
@@ -246,6 +246,7 @@ try {
     const armed = await slot(derived);
     assert.deepEqual([armed?.reviewArmed, armed?.selectedReviewerId, armed?.reviewRetryLimit], [true, alpha, 3], "带默认审查者的预约");
     await until("转出的任务当场起跑", () => hasStarted(derived));
+    assert.match(inputsOf(derived)[0]!.input, /第一行只输出：标题/, "开工时自己起名，列表里看得出是做什么的");
     const landed = await row(derived);
     assert.equal(landed.dispatchedBy, source);
     assert.equal(landed.groupId, null, "不进来源的分组：那边暂停着也照样起");

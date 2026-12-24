@@ -45,6 +45,10 @@ function baseOf(round: ReviewRoundRow): string | null {
   return round.reviewedCommit ?? null;
 }
 
+/**
+ * 只是个临时名：它说得出从哪来，说不出要做什么。正式的名字由接手的智能体开工时照正文起（`autoTitle`，同回复框里
+ * 「派出去」）—— 那几条具体是什么只写在执行者那段长篇依据里，截开头当标题截到的多半是「第 1 条成立，但…」。
+ */
 function titleOf(source: TaskRow, round: number): string {
   return derivedTaskTitle(source.title, `承接第 ${round} 轮审查的越界意见`);
 }
@@ -132,7 +136,7 @@ export async function deferOpenDispute(
         ownerUserId: source.ownerUserId, // 派生任务继承源任务的归属(§八)
         model: source.model,
         reasoningEffort: source.reasoningEffort,
-        autoTitle: false,
+        autoTitle: true,
         createdAt: at,
         updatedAt: at,
         useWorktree: source.useWorktree,
@@ -174,8 +178,8 @@ export async function deferOpenDispute(
     const row = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0)!;
     const created = (await enrichTasks([row]))[0]!;
     await appendTaskTimeline(source.id,
-      receiptLine(`你裁定把第 ${round.round} 轮里超出本任务边界的那几条意见转成独立任务：` +
-      `${created.title}（${created.id}），已派出去开工。` +
+      receiptLine(`你裁定把第 ${round.round} 轮里超出本任务边界的那几条意见转成独立任务` +
+      `（${created.id}），已派出去开工。` +
       "这一轮不再要求本任务照它修复；审查报告与证据原样保留，审查结论本身不改写。" +
       (note ? `你写下的裁定要点已随任务带过去。` : "")));
     bus.publish({ type: "task.review", taskId: source.id });
