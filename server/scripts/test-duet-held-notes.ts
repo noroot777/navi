@@ -7,6 +7,7 @@
 //   ⑤ 人点了运行、占着执行位还没起来时按了暂停：回到待办，当没起过；放开后照常起。
 //   ⑥ 收了口的（完成、失败）开机补谈，占到了锁、还没开工就被按住：放开后照样接着谈，不管从哪儿放开；真的谈过、没谈成的不自己再来。
 //   ⑦ 开机那一趟没办成（正被占着、记录读不了、查库出错），以及起跑途中任何一次读写库出错：好了之后由 tick 接上，要么记失败，不会没人管。
+//   ⑧ 几趟巡检叠在一起：查出来之后停在哪一步，别的那趟谈过、记了失败的都不再起；这个进程里交代过的，晚到的开机那一趟也不碰。
 //
 // 跑法（自带临时库，执行器是假的）：npm -w server run test:duet-gate-version（排在它后面）
 import assert from "node:assert/strict";
@@ -25,7 +26,8 @@ try {
   const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
   const { groups, projects, queueItems, tasks } = await import("../src/db/schema.js");
   const { holdDispatched, releaseDispatched } = await import("../src/dispatch-hold.js");
-  const { acceptGateNote, pendingGateNote, resumePendingNotes } = await import("../src/duet/pending-note.js");
+  const { acceptGateNote, forgetHandledNotes, pendingGateNote, sweepPendingNotes } = await import("../src/duet/pending-note.js");
+  const resumePendingNotes = () => { forgetHandledNotes(); return sweepPendingNotes(); }; // 重启之后的那一趟
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
   const { mountGroupRoutes } = await import("../src/group-routes.js");
@@ -314,6 +316,55 @@ try {
       if (seen < at) { assert.ok(at > 10, "前提：真的一步步坏过"); break; }
     }
     console.log(`✓ 开机那一趟没办成的，好了由 tick 接上；起跑途中逐次弄坏：${[...ends].map(([end, count]) => `${end} ${count} 次`).join("、")}`);
+  }
+
+  // ── ⑧ 几趟巡检叠在一起 ────────────────────────────────────────────────────
+  {
+    const execute = dbClient.execute.bind(dbClient) as (statement: unknown) => Promise<unknown>;
+    const patch = (run: typeof execute) => { (dbClient as unknown as { execute: typeof execute }).execute = run; };
+    broken = true; // 起来就没谈成：那句还欠着，等人重试
+    let steps = 0;
+    for (const mode of ["parallel", "serial"] as const) for (let at = 1; ; at++) {
+      const id = `o-${mode}-${at}`;
+      await seed(`g-${id}`, mode, [{ id, status: "done", owes: true }]);
+      const before = started;
+      let [seen, release, held] = [0, () => {}, false];
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      // 早的那一趟停在它的第 at 次读写库上（还没占到回合的那一段），晚的那一趟从头跑到尾。
+      patch(async (statement) => {
+        if (!held && !isTurnClaimed(id) && ++seen === at) { held = true; await gate; }
+        return execute(statement);
+      });
+      const older = sweepPendingNotes([id]);
+      await Promise.race([older, until(() => held, `${id}：停住`)]);
+      if (!held) { // 占到回合之前的每一步都停过了
+        patch(execute);
+        await until(async () => !isTurnClaimed(id) && (await row(id)).status === "failed", id);
+        assert.ok(at > 3, "前提：真的一步步停过");
+        break;
+      }
+      await sweepPendingNotes([id]);
+      await until(async () => started > before && !isTurnClaimed(id) && (await row(id)).status === "failed", `${id}：晚的那一趟谈过、没成`);
+      const ran = started;
+      await db.update(tasks).set({ duetPendingNote: JSON.stringify({ id: `left-${id}`, action: { kind: "inject", text: "补风险" }, actingUserId: null }) }).where(eq(tasks.id, id));
+      release();
+      await older;
+      patch(execute);
+      await settle();
+      await waits(id, "failed", `${id}：早的那一趟放开之后`);
+      assert.equal(started, ran, `${id}：早的那一趟不再起一次`);
+      steps++;
+    }
+    // 开机那一趟来得晚，人已经在这个进程里说过、没谈成。
+    await seed("late", "parallel", [{ id: "late-boot", status: "failed" }]);
+    await acceptGateNote("late-boot", { kind: "inject", text: "补风险" }, null, [] as never);
+    const before = started;
+    await sweepPendingNotes();
+    await settle();
+    await waits("late-boot", "failed", "晚到的开机那一趟");
+    assert.equal(started, before);
+    broken = false;
+    console.log(`✓ 几趟巡检叠在一起：在占到回合之前的 ${steps} 处各停过一次，谈过没成的都不再自己起`);
   }
 } catch (error) {
   failure = error;

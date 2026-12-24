@@ -27,7 +27,8 @@ try {
   const { mountDuetGateRoutes } = await import("../src/duet/gate-route.js");
   const { resumeDuet } = await import("../src/duet/index.js");
   const { NOT_DELIVERED_NOTE } = await import("../src/duet/launch.js");
-  const { acceptGateNote, pendingGateNote, resumePendingNotes, settleGateNote } = await import("../src/duet/pending-note.js");
+  const { acceptGateNote, forgetHandledNotes, pendingGateNote, settleGateNote, sweepPendingNotes } = await import("../src/duet/pending-note.js");
+  const resumePendingNotes = () => { forgetHandledNotes(); return sweepPendingNotes(); }; // 重启之后的那一趟
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
   const { isTurnClaimed } = await import("../src/runs.js");

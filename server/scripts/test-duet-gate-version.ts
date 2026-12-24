@@ -319,7 +319,8 @@ try {
 
   // ── ⑧ 收下的意见先落库 ───────────────────────────────────────────────────
   {
-    const { pendingGateNote, resumePendingNotes } = await import("../src/duet/pending-note.js");
+    const { forgetHandledNotes, pendingGateNote, sweepPendingNotes } = await import("../src/duet/pending-note.js");
+    const resumePendingNotes = () => { forgetHandledNotes(); return sweepPendingNotes(); }; // 重启之后的那一趟
     const wait = async (ready: () => boolean | Promise<boolean>, what: string) => {
       for (let i = 0; i < 400; i++) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
       assert.fail(what);

@@ -8,7 +8,7 @@ import { schedules, tasks } from "./db/schema.js";
 import { taskHoldOf } from "./task-hold.js";
 import { runTask } from "./orchestrator.js";
 import { runDuet } from "./duet/index.js";
-import { resumePendingNotes, sweepPendingNotes } from "./duet/pending-note.js";
+import { sweepPendingNotes } from "./duet/pending-note.js";
 import { SCHEDULER_STARTED } from "./log-signals.js";
 import { deliverPendingMessages, reclaimStaleDeliveries } from "./pending-messages.js";
 import { restoreFollowUpAnswers } from "./legacy-answer-intent.js";
@@ -170,8 +170,8 @@ export function startScheduler(intervalMs = 30_000) {
     .then(() => restoreFollowUpAnswers())
     .catch((err) => console.error("[navi] restoreFollowUpAnswers failed:", err))
     // 讨论闸口上收下、上一个进程没来得及谈的那句意见，接着谈（duet/pending-note.ts）。
-    .then(() => resumePendingNotes())
-    .catch((err) => console.error("[navi] resumePendingNotes failed:", err))
+    .then(() => sweepPendingNotes())
+    .catch((err) => console.error("[navi] sweepPendingNotes failed:", err))
     .then(() => tick());
   setInterval(() => void tick(), intervalMs);
   console.log(SCHEDULER_STARTED);

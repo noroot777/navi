@@ -4,7 +4,7 @@
 // 之间没了，或记录那一下没写成，人说的话和随它交出去的附件就只剩一半。所以：
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
 //   了结 = 讨论者确认收下了它（launch.ts 的回执），这时才写进讨论记录、清掉。起跑前被停下、被拒收、说不上来，都还欠着。
-// 没了结的由谁接着办：开机（resumePendingNotes），按住它的那边放开、它所在的队列空出来、调度 tick（sweepPendingNotes）；
+// 没了结的由谁接着办：开机、按住它的那边放开、它所在的队列空出来、调度 tick，都来问同一句（sweepPendingNotes）；
 // 这场讨论下一次走到收尾（重试、继续、重跑都会，index.ts finishDiscussion）。没人点的这几种都从 startOwed 一处起跑：跟别的
 // 自动起跑一样要轮得到它（前面的没完、同队有人在跑、同组名额满了都不起），轮不到就留在库里等下一次来问。
 // 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
@@ -12,7 +12,7 @@
 // 记录里那一行带着这句话的 id，它才是「谈过了」的凭据：清掉那一笔没写成，读的时候照样认得出来（recorded），不说第二遍。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { GateAction, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
@@ -21,7 +21,7 @@ import { handoffBlockReason } from "../handoff-guard.js";
 import { claimLaunchTurn } from "../launch-capacity.js";
 import { seatThenStart } from "../queue-seat.js";
 import { queueBlockers } from "../queues.js";
-import { isTurnClaimed } from "../runs.js";
+import { isTurnClaimed, releaseTurn } from "../runs.js";
 import { setTaskStatus } from "../status.js";
 import { freezeFacts, takeFreeze } from "../turn-freeze.js";
 import { handUploads, type HandableUploads } from "../uploads.js";
@@ -111,27 +111,32 @@ async function heldBack(taskId: string, seated: boolean): Promise<string | null>
  *
  * 记的是「交代过」，不是「还在等」：没记上的一律还欠着。开机那一次查库失败、记录读不了、正被占着、没轮到、被按住、开工前
  * 撤回，哪一步停下都不用登记，下一次来问自然还在。反过来记，就得保证每个中途退出的地方都先登记过，漏一处那句就再没人管。
+ * 进程起来时是空的，之后只加不清：开机那一趟排在几步补偿后面，轮到它之前，人可能已经说过话、谈过一轮。
  */
 const handledHere = new Set<string>();
 export const noteStarted = (taskId: string): void => { handledHere.add(taskId); };
 
-/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。这一趟没办成的，之后每一次来问都会再办。 */
-export async function resumePendingNotes(): Promise<void> {
-  handledHere.clear();
-  await sweepPendingNotes();
+/** 只给测试用：同一个进程里模拟重启。 */
+export const forgetHandledNotes = (): void => { handledHere.clear(); };
+
+type Owing = { id: string; groupId: string | null; note: string | null };
+
+/** 此刻该由系统接着谈的：停在闸口的，和收了口、这个进程还没交代过的。`within` = 只看这几条。 */
+async function owing(within?: string[]): Promise<Owing[]> {
+  const rows = await db.select({ id: tasks.id, groupId: tasks.groupId, note: tasks.duetPendingNote, status: tasks.status }).from(tasks).where(and(
+    isNotNull(tasks.duetPendingNote), eq(tasks.archived, false), within && inArray(tasks.id, within),
+    inArray(tasks.status, ["awaiting_review", "done", "failed"]),
+  ));
+  return rows.filter((task) => task.status === "awaiting_review" || !handledHere.has(task.id));
 }
 
-/** 还欠着一句的：停在闸口的，和收了口、这个进程还没交代过的。现在轮得到就接着谈。`within` = 只看这几条。 */
+/** 欠着的现在轮得到就接着谈；停着的留着（见文件头）。这一趟没办成的，之后每一次来问都会再办。 */
 export async function sweepPendingNotes(within?: string[]): Promise<void> {
-  const owing = await db.select({ id: tasks.id, groupId: tasks.groupId, note: tasks.duetPendingNote }).from(tasks).where(and(
-    isNotNull(tasks.duetPendingNote), eq(tasks.archived, false), within && inArray(tasks.id, within),
-    or(eq(tasks.status, "awaiting_review"), and(inArray(tasks.status, ["done", "failed"]), notInArray(tasks.id, [...handledHere]))),
-  ));
-  for (const task of owing) await startOwed(task);
+  for (const task of await owing(within)) await startOwed(task);
 }
 
 /** 起一条欠着的。返回时要么已经占到回合（谈多久不等），要么这一次没轮到。 */
-async function startOwed({ id: taskId, groupId, note }: { id: string; groupId: string | null; note: string | null }): Promise<void> {
+async function startOwed({ id: taskId, groupId, note }: Owing): Promise<void> {
   try {
     if (isTurnClaimed(taskId)) return;
     if (!owedNote(taskId, note)) return void await settleGateNote(taskId, (JSON.parse(note!) as PendingNote).id); // 谈过了，只是账没清
@@ -139,6 +144,10 @@ async function startOwed({ id: taskId, groupId, note }: { id: string; groupId: s
     if ((await queueBlockers(taskId)).length) return;
     const claim = await claimLaunchTurn(taskId, groupId);
     if (!claim.ok) return;
+    // 几趟巡检会叠在一起：从查出来到占到回合隔着好几步，别的那趟可能已经谈过、记了失败。占住之后没人再改得动，按此刻的重认一次。
+    let still = false;
+    try { still = (await owing([taskId])).length > 0; } finally { if (!still) releaseTurn(taskId, claim.turn); }
+    if (!still) return;
     void seatThenStart(taskId, claim.turn, async (seat) => {
       const said = await pendingGateNote(taskId); // 占到之前可能又收下了一句、并在了一起
       if (!said) return;
