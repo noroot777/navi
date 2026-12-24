@@ -136,17 +136,25 @@ try {
   touchAt("output/nested/深一层.png", after);
   write("旧图.tmp.png");                        // 单文件被忽略（不是整个目录）
   touchAt("旧图.tmp.png", after);
-  // 机器自己留下的：前端打包目录、Xcode 中间物和应用包、点开头的工具缓存。认目录里的标志，不认
-  // 名字——手写的站点同样叫 dist、同样有 index.html，就得列出来。
+  // 机器自己留下的：声明了打包器的包旁边那个打包目录、Xcode 中间物和应用包、工具缓存。来源确凿才
+  // 整棵不要；只是长得像的（脚本名像带指纹、目录叫 xx.app、点开头、跟中间物同一层）都得列出来。
+  write("output/web/package.json", JSON.stringify({ devDependencies: { vite: "^7" } }));
   write("output/web/dist/index.html", "<script src=/assets/index-DWhcOdT5.js>");
   write("output/web/dist/assets/index-DWhcOdT5.js", "1");
   write("output/web/dist/favicon.svg", "<svg/>");
   write("output/ios/Intermediates.noindex/AppIcon.png");
   write("output/ios/Products/Debug/Demo.app/AppIcon.png");
+  write("output/ios/成片截图.png");
+  write("output/mac/Demo.app/Contents/Resources/icon.png");
+  write("output/py/venv3.11/pyvenv.cfg", "home = /usr/bin");
+  write("output/py/venv3.11/share/logo.png");
+  write("output/py/env/环境示意.png");
   write("output/film/.thumbnails/0001.jpg");
+  write("output/film/.drafts/封面.png");
+  write("output/film/sample.app/封面.png");
   write("output/site/dist/index.html", "<script src=assets/app.js>");
   write("output/site/dist/assets/app.js", "1");
-  write("output/site/dist/assets/slides-20261224.js", "1");
+  write("output/site/dist/assets/app-MyScript2026.js", "1");
   write("node_modules/pkg/logo.png");          // 依赖树，永远不进
   touchAt("node_modules/pkg/logo.png", after);
   result = await read();
@@ -156,10 +164,18 @@ try {
   assert.equal(originOf(result, "output/上一轮.png"), null, "任务开跑之前就在的，不是这一趟的产物");
   assert.equal(originOf(result, "node_modules/pkg/logo.png"), null, "依赖树里的图一张都不进");
   assert.deepEqual(
-    result.artifacts.map((a) => a.path).filter((path) => /^output\/(web|ios|film|site)\//.test(path)),
-    ["output/site/dist/index.html"],
-    "打包产物、编译中间物、工具缓存整个不要；手写的站点照列",
+    result.artifacts.map((a) => a.path).filter((path) => /^output\/(web|ios|mac|py|film|site)\//.test(path)).sort(),
+    ["output/film/.drafts/封面.png", "output/film/sample.app/封面.png", "output/ios/成片截图.png", "output/py/env/环境示意.png", "output/site/dist/index.html"].sort(),
+    "打包产物、编译中间物、工具缓存整个不要；只是长得像的一个都不能丢",
   );
+
+  // 不是 git 仓库时整棵树自己走，同一条规矩：手写的网页不能因为脚本名像带指纹就没了。
+  const { scanIgnoredArtifacts } = await import("../src/task-artifact-scan.js");
+  const plain = join(stage, "plain");
+  writeIn(plain, "site/dist/index.html", "<script src=assets/app-MyScript2026.js>");
+  writeIn(plain, "site/dist/assets/app-MyScript2026.js", "document.body.append('handwritten')");
+  writeIn(plain, "site/dist/封面.png");
+  assert.deepEqual([...(await scanIgnoredArtifacts(plain, false, [])).paths].sort(), ["site/dist/index.html", "site/dist/封面.png"].sort());
 
   // ── 分类、排序、元信息 ────────────────────────────────────────────────────
   assert.equal(result.artifacts.find((a) => a.path === "out/页面.html")?.kind, "page");

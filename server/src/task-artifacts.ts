@@ -12,8 +12,9 @@ import { pathLens } from "./task-artifact-paths.js";
 import { concurrentRivals, type Rivals } from "./task-artifact-rivals.js";
 import { kindOf, scanIgnoredArtifacts, type ArtifactKind } from "./task-artifact-scan.js";
 import { committedInWindows, resolveArtifactScope, type CommitEvidence } from "./task-artifact-scope.js";
-import { checkBranchVersions, matchCommitVersions } from "./task-artifact-version.js";
+import { checkBranchVersions, checkCommitVersions, type BranchVersionCheck, type CommitVersionCheck } from "./task-artifact-version.js";
 import { windowHit } from "./task-artifact-windows.js";
+import { CHANGE_SCOPE_FAILURE_TEXT } from "./task-change-scope.js";
 
 // 「这个任务做出来的、值得看一眼的东西」——图片、网页、音视频、PDF、文档。先从各处把线索攒齐
 // （`gatherClues`），再逐条下结论（`readTaskArtifacts` 里的 `judge`）。
@@ -65,6 +66,8 @@ export interface TaskArtifact {
   edited?: true;
   /** 是它做的，但磁盘上现在这份后来又被改过。 */
   revised?: true;
+  /** 核对不了磁盘上现在这份是不是它那一版。 */
+  unverified?: true;
 }
 
 export interface TaskArtifactsResult {
@@ -109,6 +112,16 @@ async function ignoredAmong(rootPath: string, paths: readonly string[]): Promise
 /** 工作区根在仓库里的相对位置：git 报的路径出自仓库根，而工作区可以是仓库的某个子目录。 */
 const prefixOf = (rootPath: string) => exec("git", ["-C", rootPath, "rev-parse", "--show-prefix"])
   .then(({ stdout }) => stdout.replace(/\r?\n$/, ""), () => "");
+
+/** 有记录可比、却没读成的原因；本来就没有任务分支、没有验收记录的不算失败，返回 null。 */
+function whyUnread(reason: string | undefined): string | null {
+  switch (reason) {
+    case undefined: case "not_git_repo": case "no_own_workspace": case "source_branch_missing": case "no_accepted_snapshot":
+      return null;
+    case "task_diff_unreadable": return "读不出任务分支的改动";
+    default: return CHANGE_SCOPE_FAILURE_TEXT[reason as keyof typeof CHANGE_SCOPE_FAILURE_TEXT] ?? "读不出任务的提交";
+  }
+}
 
 /** 从 git 状态、提交、文件系统三处把候选路径和它们的线索攒齐。 */
 async function gatherClues(root: WorkspaceRoot, prefix: string, sources: {
@@ -165,7 +178,7 @@ async function gatherClues(root: WorkspaceRoot, prefix: string, sources: {
   return clues;
 }
 
-type Verdict = Pick<TaskArtifact, "doubt" | "alongside" | "revised">;
+type Verdict = Pick<TaskArtifact, "doubt" | "alongside" | "revised" | "unverified">;
 
 export async function readTaskArtifacts(
   taskId: string,
@@ -193,7 +206,9 @@ export async function readTaskArtifacts(
     if (!changed.available) {
       const accepted = await acceptedChangedPaths(project.repoPath, task);
       settled = accepted.available;
+      const unread = whyUnread(changed.reason) ?? whyUnread(accepted.reason);
       if (settled) changed = accepted;
+      else if (unread) incomplete.push(`${unread}，已提交的只能按运行时间找`);
     }
   }
   const windows = settled ? scope.windows.filter((window) => !window.approx) : scope.windows;
@@ -217,14 +232,14 @@ export async function readTaskArtifacts(
 
   // 磁盘上这份是不是它那一版。独占目录里磁盘上这份就是它的，不用核。
   const [verdicts, versions, landed] = exclusive
-    ? [new Map<string, DirectVerdict>(), new Map<string, string>(), new Map<string, CommitEvidence>()]
+    ? [new Map<string, DirectVerdict>(), new Map<string, BranchVersionCheck>(), new Map<string, CommitVersionCheck>()]
     : await Promise.all([
       Promise.all(files.map(async ({ path }) => [path, await direct?.judge(path) ?? null] as const)).then((pairs) => new Map(pairs)),
       changed.head
         ? checkBranchVersions(root.path, prefix, changed.head, files.filter(({ clue }) => clue.proven).map(({ path }) => path))
-        : new Map<string, string>(),
+        : new Map<string, BranchVersionCheck>(),
       // 有未提交改动的不核：现在这一版不是任何一次提交落下的。
-      matchCommitVersions(root.path, prefix, new Map(files
+      checkCommitVersions(root.path, prefix, new Map(files
         .filter(({ clue }) => clue.commits.length && !clue.origins.has("working"))
         .map(({ path, clue }) => [path, clue.commits]))),
     ]);
@@ -240,7 +255,11 @@ export async function readTaskArtifacts(
   const judge = ({ path, clue, mtime }: (typeof files)[number]): Verdict | null => {
     const verdict = verdicts.get(path);
     if (exclusive || verdict === "mine") return {};
-    if (clue.proven) return versions.get(path) === "mismatch" ? { revised: true } : {};
+    if (clue.proven) {
+      const version = versions.get(path);
+      if (version === "match") return {};
+      return version === "mismatch" ? { revised: true } : { unverified: true };
+    }
     if (verdict === "contested") return { doubt: "contested" };
     if (verdict === "theirs") {
       // 只数本来会列进来的：本来就不沾的，说「没列」只是添乱。
@@ -248,8 +267,10 @@ export async function readTaskArtifacts(
       return null;
     }
     // 只剩时间可问。现在这一版落下的时刻：对得上的那次提交，否则就是 mtime。
-    const commit = landed.get(path);
-    if (clue.commits.length && !commit && !clue.origins.has("working")) return { doubt: "version" };
+    const version = landed.get(path);
+    if (version === "mismatch") return { doubt: "version" };
+    if (version === "unknown") return { doubt: "version", unverified: true };
+    const commit = version;
     const hit = commit ? (commit.exact ? "exact" : "approx") : windowHit(mtime, windows);
     // 它动过这个文件，可现在这份是在它的区间外面落下的：不从清单上抹掉，也不冒充是它那一版。
     if (!hit) return clue.commits.length || written.has(path) ? { doubt: "version" } : null;

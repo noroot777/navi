@@ -7,6 +7,7 @@ import type { CommitEvidence } from "./task-artifact-scope.js";
 //     默认不列路径，提交日期也可以回拨。
 // 磁盘上这份用 `hash-object` 算，会按 `.gitattributes` 做同样的换行处理，内容一样就一定相等。
 
+/** `unknown` = 读不出来（转换过滤器起不来、文件名带换行）。不等于一致，也不等于不一致，要一路带到界面上。 */
 export type BranchVersionCheck = "match" | "mismatch" | "unknown";
 
 /** 一次 cat-file / hash-object 最多核这么多条；批量失败时退回逐条核，挑出读不出来的那几条。 */
@@ -88,28 +89,32 @@ export async function checkBranchVersions(
   return out;
 }
 
+/** 磁盘上这份是哪一次提交落下的；都对不上是 `mismatch`，读不出来是 `unknown`。 */
+export type CommitVersionCheck = CommitEvidence | "mismatch" | "unknown";
+
 /**
- * 每条路径：动过它的那几次提交里，落下的 blob 就是磁盘上这份的那一次；一次都对不上的没有这一项。
+ * 每条路径：动过它的那几次提交里，落下的 blob 就是磁盘上这份的那一次。
  * 有好几次落下同一份内容时，精确区间里的优先，同档里取最晚的。
  */
-export async function matchCommitVersions(
+export async function checkCommitVersions(
   rootPath: string,
   prefix: string,
   candidates: ReadonlyMap<string, readonly CommitEvidence[]>,
-): Promise<Map<string, CommitEvidence>> {
-  const matched = new Map<string, CommitEvidence>();
+): Promise<Map<string, CommitVersionCheck>> {
+  const out = new Map<string, CommitVersionCheck>([...candidates.keys()].map((path) => [path, "unknown"]));
   const paths = [...candidates.keys()].filter(lineSafe);
-  if (!paths.length) return matched;
+  if (!paths.length) return out;
   const pairs = paths.flatMap((path) => candidates.get(path)!.map((commit) => ({ path, commit })));
   const [disk, blobs] = await Promise.all([
     diskBlobs(rootPath, paths),
     treeBlobs(rootPath, pairs.map(({ path, commit }) => `${commit.hash}:${prefix}${path}`)),
   ]);
+  if (!blobs) return out;
+  for (const path of paths) if (disk.has(path)) out.set(path, "mismatch");
   pairs.forEach(({ path, commit }, index) => {
-    const blob = blobs?.[index];
-    if (!blob || blob !== disk.get(path)) return;
-    const seen = matched.get(path);
-    if (!seen || (commit.exact !== seen.exact ? commit.exact : commit.at > seen.at)) matched.set(path, commit);
+    if (!disk.has(path) || blobs[index] !== disk.get(path)) return;
+    const seen = out.get(path)!;
+    if (typeof seen === "string" || (commit.exact !== seen.exact ? commit.exact : commit.at > seen.at)) out.set(path, commit);
   });
-  return matched;
+  return out;
 }

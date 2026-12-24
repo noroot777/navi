@@ -84,7 +84,7 @@ try {
       if (!hit) return null;
       return hit.confidence === "exact" ? (hit.revised ? "revised" : "exact") : hit.doubt ?? "approx";
     };
-    return { repo, git, put, commit, read, conf };
+    return { root, repo, git, put, commit, read, conf };
   };
 
   // ── 1. 两个任务同时在主分支上提交 ───────────────────────────────────────────
@@ -238,9 +238,34 @@ try {
     "合入的那几个都是确定的，新建和改过分得开；同一段时间里别人的东西一个都不混进来",
   );
   assert.deepEqual(settled.incomplete, [], "交付了什么有记录可查，没什么「算不准」可说");
+  // 核对不了 ≠ 一致：转换过滤器起不来、文件名带换行时，照样是它做的，但要说一声核对不了。
+  done.git(["config", "filter.broken.clean", "false"]);
+  done.git(["config", "filter.broken.required", "true"]);
+  done.put(".git/info/attributes", "*.md filter=broken\n");
+  const blind = Object.fromEntries((await done.read("Accepted0010")).artifacts.map((a) => [a.path, a]));
+  assert.deepEqual([blind["out/方案.md"]?.confidence, blind["out/方案.md"]?.unverified, blind["out/方案.md"]?.revised], ["exact", true, undefined]);
+  assert.equal(blind["out/海报.png"]?.unverified, undefined, "一个核对不了的不连累同批别的");
+  // 按时间找到的提交同一条规矩：不能把「核对不了」说成「不是它那一版」。
+  await runTask("BlindShare12", S7, minutes(S7, 100), done.repo, "done");
+  // 这时 `git status` 自己也读不成，面板另有一句 error，所以不走上面那个要求没有 error 的 `read`。
+  const blindShare = await readTaskArtifacts("BlindShare12", done.root, null);
+  assert.ok(blindShare.error?.includes("读工作区改动失败"));
+  const shared = blindShare.artifacts.find((a) => a.path === "out/方案.md");
+  assert.deepEqual([shared?.doubt, shared?.unverified], ["version", true]);
+  done.put(".git/info/attributes", "");
+  const odd = "out/换\n行.html";
+  done.commit(odd, "<p>odd</p>", minutes(S7, 95));
+  await runTask("OddName00013", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: head() });
+  assert.equal((await done.read("OddName00013")).artifacts.find((a) => a.path === odd)?.unverified, true);
+
+  // 有验收记录却读不出来：退回按时间找，但原因要说。
+  await runTask("LostSnap0014", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: "0".repeat(39) + "1" });
+  assert.ok((await done.read("LostSnap0014")).incomplete.some((note) => note.includes("无法读取验收时保存的提交")));
+
   // 对照：没有验收快照的同一条任务，只能退回按时间猜。
   await runTask("NoRecord0011", S7, minutes(S7, 30), join(done.repo, ".worktrees", "NoRecord0011"), "done", { ...accepted, acceptedMergeCommit: null });
   assert.equal(await done.conf("NoRecord0011", "output/别人渲染的.png"), "estimated");
+  assert.ok(!(await done.read("NoRecord0011")).incomplete.some((note) => note.includes("无法读取")), "本来就没有记录，不是读取失败");
 
   console.log("✓ task artifacts(git): 按时间找到的提交都是候选（同时在跑的点名）；内容不是它那一版的标「后来被改过」；分支证明核版本；亲手写下的直接认；验收之后按冻结的那一段认");
 } finally {

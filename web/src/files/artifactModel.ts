@@ -53,16 +53,17 @@ export function telltaleDirs(items: readonly TaskArtifact[]): Map<string, string
 /** 名字后面那几个字：只写跟「它做的、已经提交」不一样的地方。 */
 export function stateOf(artifact: TaskArtifact): string | null {
   if (artifact.revised) return "后来又改过";
+  if (artifact.unverified) return "当前版本无法核对";
   return { working: "未提交", committed: null, ignored: "未跟踪" }[artifact.origin];
 }
 
 /** 拿不准归属的那几条，为什么拿不准。老服务端没给 `doubt` 的按最早那一种解释。 */
-function doubtText({ confidence, doubt, alongside }: TaskArtifact): string | null {
+function doubtText({ confidence, doubt, alongside, unverified }: TaskArtifact): string | null {
   if (confidence !== "approx") return null;
   switch (doubt) {
     case "concurrent": return `做出来的那一刻 ${alongside?.join("、") || "别的任务"} 也在跑，分不出是谁做的`;
     case "timed": return "多半是命令生成的，只有时间对得上";
-    case "version": return "它动过这个文件，但现在这份不是它那一版";
+    case "version": return `它动过这个文件，但${unverified ? "核对不了现在这份是不是" : "现在这份不是"}它那一版`;
     case "contested": return "别的任务也写过一模一样的内容";
     default: return "那段时间的运行记录不全，时间是估的";
   }

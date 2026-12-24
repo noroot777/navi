@@ -362,6 +362,8 @@ export type TaskArtifact = {
   edited?: true;
   /** 是它做的，但磁盘上现在这份后来又被改过。 */
   revised?: true;
+  /** 核对不了磁盘上现在这份是不是它那一版。 */
+  unverified?: true;
 };
 
 export type TaskArtifactsResult = {

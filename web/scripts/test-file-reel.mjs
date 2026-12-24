@@ -52,6 +52,7 @@ artifacts.push(
   artifact("clips/抖音/配音.mp3", "audio"),
   artifact("clips/小红书/配音.mp3", "audio"),
   { ...artifact("docs/README.md", "doc"), origin: "committed", edited: true, revised: true },
+  { ...artifact("docs/规格.md", "doc"), origin: "committed", edited: true, unverified: true },
   { ...artifact("out/报告.pdf", "pdf"), confidence: "approx", doubt: "concurrent", alongside: ["另一条任务"] },
 );
 
@@ -131,7 +132,7 @@ try {
   // 生成物面板的版式：图片和视频出缩略图，其余（这里是网页）一行一条——名字、大小；
   // 还没提交的多两个字「未跟踪」，已提交的不写；目录和时间不常驻，指上去才看。
   assert.equal(await page.locator(".artifacts__thumb-card").count(), 4, "三张图 + 一段视频出缩略图");
-  assert.equal(await page.locator(".artifacts__line").count(), 5, "两个网页、两份音频、一份文档，一行一条");
+  assert.equal(await page.locator(".artifacts__line").count(), 6, "两个网页、两份音频、两份文档，一行一条");
   assert.match(await card("first.html").innerText(), /first\.html[\s\S]*未跟踪[\s\S]*2(\.0)? KB/);
   assert.doesNotMatch(await card("two.png").innerText(), /未跟踪|未提交|已提交/, "已提交的不写来源");
   assert.doesNotMatch(await page.locator(".artifacts").innerText(), /pages|shots|2026/, "目录和时间不常驻");
@@ -141,7 +142,7 @@ try {
 
   // 同名的两份带上分得清彼此的那一层目录；改过的旧文件单独一节，排在新做的后面。
   assert.match(await page.locator("section[aria-label='音频']").innerText(), /抖音[\s\S]*小红书/);
-  assert.match(await page.locator("section[aria-label='改过的']").innerText(), /README\.md[\s\S]*后来又改过/);
+  assert.match(await page.locator("section[aria-label='改过的']").innerText(), /README\.md[\s\S]*后来又改过[\s\S]*规格\.md[\s\S]*当前版本无法核对/);
   assert.equal(await page.locator(".artifacts__group > .insp-sec").last().innerText().then((text) => /改过的/.test(text)), true);
 
   // 拿不准的、清单为什么可能不准：都折成一行，点开才看。
