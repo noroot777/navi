@@ -4,13 +4,13 @@
 //   ① 上传 → 回复 → 起跑（真 HTTP 路由、假 CLI）：CLI 收到的路径在家目录里、内容一致；对话记录里仍是上传目录的路径；
 //   ② 插进正在跑的那一轮（原生引导）同样；
 //   ③ 新起的上下文里，较早消息带的附件也换成手边那一份；
-//   ④ 以前发过的附件一并补上：先前挂在别的任务上的、没有登记的也算；`attachments` 被占名、上一次没放成都不会从此不补；
+//   ④ 以前发过的附件一并补上：先前挂在别的任务上的、没有登记的也算；`attachments` 被占名、没放成（以前的、刚发的）都不会从此不补；
 //   ⑤ 别的任务的附件只在话里提到：不拷、不换；普通任务的话一个字不改；
 //   ⑥ 多人模式：别人的私有附件写进请求也拿不到，主人自己挂在别处的那份拿得到、重建上下文时照样；派活的正文探不出
 //      别人有没有某个文件；
 //      Bot 在家目录里摆同名假文件（连同软链接）也骗不来读不到的原件；
 //   ⑦ `attachments` 被换成软链接：不照着写出去；原文件没了：路径不换；名字只是开头一样的不换；
-//   ⑧ Bot 写给别的任务的（派活的正文、代答）：手边那一份的路径换回上传目录的。
+//   ⑧ Bot 写给别的任务的（派活的正文、代答）：手边那一份的路径换回上传目录的，后面紧跟着说明文字也认得出。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:bot-files
@@ -41,6 +41,7 @@ const { Hono } = await import("hono");
 const { authGate } = await import("../src/auth/middleware.js");
 const { UPLOADS_DIR } = await import("../src/paths.js");
 const { botFilesDir, toUploadPaths, withBotFiles } = await import("../src/bot/files.js");
+const { scanUploadNames } = await import("../src/handoff-uploads.js");
 const { botById } = await import("../src/bot/registry.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
 const { pendingMessageRow } = await import("../src/pending-messages.js");
@@ -179,6 +180,15 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   assert.equal(existsSync(botFilesDir(past)), false);
   await withBotFiles(past.taskId, "在吗");
   assert.ok(existsSync(join(botFilesDir(past), elsewhere.name)), "下一轮补上");
+
+  // 以前的都补齐了，新发的这一份没放成：接着聊（不再带附件）也补得上。
+  const next = await upload("新的.txt", "next");
+  chmodSync(botFilesDir(past), 0o500);
+  const missed = await withBotFiles(past.taskId, `看${attachmentsPrompt([next.path])}`, [next.path]);
+  assert.ok(missed.includes(next.path), "没放成就不换");
+  chmodSync(botFilesDir(past), 0o700);
+  await withBotFiles(past.taskId, "继续看上一份");
+  assert.equal(readFileSync(join(botFilesDir(past), next.name), "utf8"), "next");
 }
 
 // ── ⑤ 别的任务的附件、普通任务 ────────────────────────────────────────────
@@ -220,6 +230,15 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   const body = `按这张图修：\n- ${near(shot.name)}\n- ${near("没有这个.png")}`;
   assert.equal(await toUploadPaths(bot, body), `按这张图修：\n- ${shot.path}\n- ${near("没有这个.png")}`);
 
+  // 路径后面紧跟着说明、句号：照样认得出是哪个文件。
+  for (const [after, gap] of [["修改", " "], ["里的按钮。", " "], [".", " "], ["_这张", " "], ["。a.txt", ""], [" 修改", ""]]) {
+    const out = await toUploadPaths(bot, `根据${near(shot.name)}${after}`);
+    assert.equal(out, `根据${shot.path}${gap}${after}`);
+    assert.deepEqual([...scanUploadNames(out)], [shot.name], "接力打包按整截名字找得到它");
+    assert.equal(await withBotFiles(bot.taskId, `根据${shot.path}${after}`), `根据${near(shot.name)}${gap}${after}`);
+  }
+  assert.equal(await toUploadPaths(bot, `${near(shot.name)}.bak`), `${near(shot.name)}.bak`);
+
   // 代答走真路由，以 Bot 的回合凭证：记下来、送过去的都是上传目录的路径。
   const asking = { id: "t-ask", projectId: "p", title: "要截图", body: "", status: "paused", mode: "single", agentType: "claude",
     question: "截图发我", dispatchedBy: bot.taskId, createdAt: at, updatedAt: at };
@@ -227,11 +246,11 @@ if (process.platform !== "win32" && process.getuid?.() !== 0) {
   const row = (await db.select().from(tasks).where(eq(tasks.id, asking.id)))[0]!;
   await db.update(tasks).set({ status: "running", activeTurnToken: "turn-answer" }).where(eq(tasks.id, bot.taskId));
   const answered = await call(`/api/tasks/${asking.id}/answer`, "POST",
-    { answer: `用户发的截图：${near(shot.name)}`, questionOccurrence: questionOccurrenceOf(row) },
+    { answer: `用户发的截图：${near(shot.name)}照着改`, questionOccurrence: questionOccurrenceOf(row) },
     { "x-navi-source-task-id": bot.taskId, "x-navi-turn-token": "turn-answer" }) as unknown as { record: { answer: string; reply: string } };
-  assert.equal(answered.record.answer, `用户发的截图：${shot.path}`);
+  assert.equal(answered.record.answer, `用户发的截图：${shot.path} 照着改`);
   assert.ok(!answered.record.reply.includes(dir), answered.record.reply);
-  await waitFor("提问的任务收到答复", () => readFileSync(inputLog, "utf8").includes(`用户发的截图：${shot.path}`));
+  await waitFor("提问的任务收到答复", () => readFileSync(inputLog, "utf8").includes(`用户发的截图：${shot.path} 照着改`));
   await waitFor("它收口", () => !runs.isRunning(asking.id) && !runs.isTurnClaimed(asking.id));
   await db.update(tasks).set({ status: "done", activeTurnToken: null }).where(eq(tasks.id, bot.taskId));
 }
