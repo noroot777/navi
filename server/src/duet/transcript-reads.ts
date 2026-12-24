@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TurnImageRef } from "@navi/shared";
 import { RUNS_DIR } from "../paths.js";
+import { RUN_MARK } from "./record.js";
 import { readableRunPath } from "../transcript.js";
 import { backfillArtifactUploads } from "../uploads.js";
 
@@ -24,7 +25,9 @@ export async function readDuetTurns(taskId: string): Promise<PersistedTurn[]> {
   let turns: PersistedTurn[];
   try {
     const raw = await readFile(readableRunPath(join(RUNS_DIR, taskId, "transcript.jsonl")), "utf8");
-    turns = raw.split("\n").filter(Boolean).map((line) => JSON.parse(line) as PersistedTurn).map(normalizeType);
+    // 「一场从这儿开始 / 到这儿收口」是给接着谈认的（record.ts），时间线上没有东西要画。
+    turns = raw.split("\n").filter(Boolean).map((line) => JSON.parse(line) as PersistedTurn).map(normalizeType)
+      .filter((turn) => turn?.type !== RUN_MARK);
   } catch {
     return [];
   }

@@ -10,7 +10,7 @@ import {
   type PersistedDuetEntry,
 } from "./duetState.ts";
 
-const REFRESH_STATUSES = new Set<TaskStatus>(["awaiting_review", "done", "failed", "canceled"]);
+const REFRESH_STATUSES = new Set<TaskStatus>(["awaiting_review", "paused", "done", "failed", "canceled"]);
 
 function mergePersisted(persisted: DuetState, live: DuetState): DuetState {
   const liveKeys = new Set(live.turns.map((turn) => `${turn.round}:${turn.speaker}`));

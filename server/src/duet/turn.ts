@@ -194,7 +194,7 @@ export async function runTurn(args: {
   // 再同步消费起跑撤回标记 —— 两轮之间没有句柄可杀时,停止、分组暂停、「全部停下」留下的只有它。标记转成停止
   // 标记再抛:开场两位并行起跑,撤回的是这一场,不是先读到标记的那一位。
   const held = await args.launch?.hold?.();
-  const freeze = takeStartFreeze(taskId) ?? (held ? "paused" : null);
+  const freeze = takeStartFreeze(taskId) ?? held;
   if (freeze) markStopped(taskId, freeze);
   if (isCanceling(taskId)) throw new CanceledRun();
   // 会话行 id 先定下来（纯 `id()`,不碰库、不 await,所以不破坏「这一句之后到 run 之间全同步」
@@ -229,7 +229,7 @@ export async function runTurn(args: {
   // return。
   try {
     await args.launch?.begun?.();
-    const delivered = args.launch && await confirmDelivery(taskId, handle, args.launch.delivered);
+    const delivered = args.launch?.delivered && await confirmDelivery(taskId, handle, args.launch.delivered);
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,
@@ -282,6 +282,8 @@ export async function runTurn(args: {
 
     let text = "";
     let exit = 0;
+    // 说到一半被停的：退出码认不出来（有的 CLI 被停时照样按 0 收场），在消费结束那一刻记下。
+    let cut = false;
     let errorMsg: string | undefined;
     let noticeMsg = versionReplacementNotice;
     // CLI 否认过这条会话，或 Codex stderr 证明 thread 已 poisoned 吗（见
@@ -426,6 +428,7 @@ export async function runTurn(args: {
         }
       }
     } finally {
+      cut = isCanceling(taskId);
       untrackRun(taskId, handle);
       clearSessionWaiting(rowId, handle); // 这一轮的消费结束了,等待状态跟着撤(见 session-waiting.ts)
       clearTurnStall(rowId, handle);
@@ -516,17 +519,18 @@ export async function runTurn(args: {
     clearStallFailure(rowId, turnStart);
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
+    // `exit` / `cut` 是给「从停下处接着谈」认的（record.ts）：光看正文，说到一半的跟说完的长得一样。
     try {
       appendFileSync(
         join(runDir, "transcript.jsonl"),
-        JSON.stringify({ ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined }) + "\n",
+        JSON.stringify({ ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, exit, ...(cut ? { cut } : {}), notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined }) + "\n",
       );
     } catch {
       /* best effort */
     }
     bus.publish({ type: "duet.progress", taskId, round, speaker, phase: "end", raisedHand: raised, at: endIso, startedAt: turnStart, durationMs });
-    // A manual stop killed this turn's subprocess → unwind to canceled (the top of
-    // each entry point catches CanceledRun).
+    // A manual stop killed this turn's subprocess → unwind (the top of each entry point
+    // catches CanceledRun and settles as paused / canceled).
     if (isCanceling(taskId)) throw new CanceledRun();
     // cliId 清成空串,调用方的 `resumeCliId: ... || undefined` 就会退化成「开新会话」——
     // 本次运行的后续轮次也不会再拿这个死 id 去 --resume。

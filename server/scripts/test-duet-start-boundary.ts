@@ -3,10 +3,11 @@
 // 一轮发言从占锁到 CLI 起来隔着几十次读写。这里不挑时刻:先空跑一遍数出有多少步,再让停止依次落在每一步上,
 // 每次都要求「停完那一刻之后一个执行器都不起」。漏掉哪个窗口,对应那一步就红。
 //   ① 开机接着谈收下的意见 × 分组暂停 / 上面那条「全部停下」:没起来就什么都没动过(状态、门、意见、讨论记录);
-//   ② 人点的回炉、全新开场 × 分组暂停 / 停止按钮:停在两轮之间(没有进程可杀)也不再起下一轮,没谈的意见还欠着;
+//   ② 人点的回炉、全新开场、分组继续这类没人点的接着谈 × 分组暂停 / 停止按钮 / 「全部停下」:停在两轮之间(没有进程可杀)也不再起下一轮,没谈的意见还欠着;
 //   ③ 人在闸口上说一句(门开着 / 重启后门没了 / 讨论已经收口) × 分组暂停 / 「全部停下」:从请求进来那一刻数起,占门占锁之前、
 //      意见正在落库、落完还没放门,停在哪一步都算「点了之后才停的」;反过来先停后点就是明确接着来,旧标记不作数;
 //   ④ 执行器起不来:意见不算谈过,还欠着。
+// 停下之后记的是停的那一下:暂停落「已暂停」,停止落「已取消」——混成一样的话,分组继续会把它当成已让位的跳过去。
 //
 // 跑法(自带临时库,执行器是假的):npm -w server run test:duet-gate-version(排在它后面)
 import assert from "node:assert/strict";
@@ -33,6 +34,7 @@ try {
   const { CodexExecutor } = await import("../src/executors/codex.js");
   const { isTurnClaimed } = await import("../src/runs.js");
   const { pauseGroup } = await import("../src/scheduler.js");
+  const { resumeOrRunTask } = await import("../src/task-resume.js");
   const { mountTaskRunRoutes } = await import("../src/task-run-routes.js");
   const { Hono } = await import("hono");
 
@@ -117,7 +119,6 @@ try {
       if (whole) for (let i = 0; i < 200 && !atRest(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
     } finally { Object.assign(client, { execute, transaction }); }
     for (let i = 0; i < 200 && !atRest(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
-    await new Promise((resolve) => setTimeout(resolve, 10)); // failDuet 的落位是不等的
     return { steps, atStop, started: started - before, returned };
   };
 
@@ -126,6 +127,7 @@ try {
     { name: "开机接着谈", owes: true, automatic: true, stops: [groupPause, holdAll], start: (id: string) => resumeAtGate(id, note, { automatic: true }) },
     { name: "人点的回炉", owes: true, automatic: false, stops: [groupPause, stopButton], start: (id: string) => resumeAtGate(id, note) },
     { name: "全新开场", owes: false, automatic: false, stops: [groupPause, stopButton], start: (id: string) => runDuet(id) },
+    { name: "没人点的接着谈", owes: false, automatic: false, stops: [groupPause, holdAll], start: (id: string) => resumeOrRunTask(id, { origin: "auto", reason: "group" }) },
   ];
   let serial = 0;
   for (const path of paths) {
@@ -152,6 +154,12 @@ try {
         const where = `${path.name} × ${stop.name} @ 第 ${step} 步`;
         assert.equal(result.started, result.atStop, `${where}:停完之后又起了 ${result.started - result.atStop} 个执行器`);
         if (path.owes) assert.equal(!!await pendingGateNote(id), said(id) === 0, `${where}:没写进记录就还欠着,写了就了结`);
+        const settled = (await row(id)).status;
+        const wants = stop === stopButton ? "canceled" : "paused";
+        if (settled !== wants && !(path.automatic && result.started === 0)) {
+          assert.deepEqual([settled, result.started], ["done", full.started], `${where}:落成了 ${settled},该是 ${wants}(说完之后才按的除外)`);
+        }
+        if (stop === holdAll && settled === "paused") assert.equal((await row(id)).holdOwedBy, `boss-${id}`, `${where}:「接着跑」要认得出它欠一次起跑`);
         if (result.started > 0) continue;
         beforeStart += 1;
         if (path.owes) assert.equal(said(id), 0, `${where}:一个都没起来,意见不算谈过`);
@@ -201,6 +209,10 @@ try {
           continue;
         }
         if (result.started === 0) withdrawn += 1;
+        const settled = (await row(id)).status;
+        if (settled !== "paused") {
+          assert.ok(result.started === full.started && ["done", "awaiting_review"].includes(settled), `${where}:落成了 ${settled},该是 paused(说完之后才按的除外)`);
+        }
         assert.equal(!!await pendingGateNote(id), said(id) === 0, `${where}:收下了,没送到就还欠着`);
       }
       assert.ok(refused > 0 && withdrawn > 0, `${path.name} × ${stop.name}:前提,停落在了收下之前(${refused})和收下之后、起跑之前(${withdrawn})`);

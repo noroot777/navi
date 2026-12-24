@@ -11,7 +11,7 @@ import { forceKillCuaService, lastCuaResidualStatus, refreshCuaResidualStatus } 
 import { db } from "./db/index.js";
 import { isAcceptingTask } from "./acceptance-lock.js";
 import { queueItems, scheduledMessages, tasks } from "./db/schema.js";
-import { resumeDuet, runDuet } from "./duet/index.js";
+import { runDuet } from "./duet/index.js";
 import { readDuetTurns } from "./duet/transcript-reads.js";
 import { mountDuetGateRoutes } from "./duet/gate-route.js";
 import { runTask } from "./orchestrator.js";
@@ -161,9 +161,10 @@ api.post("/tasks/:id/run", async (c) => {
   if (stale) return c.json(await noted(taskId, "运行", { error: STALE_FAILURE, stale: true, status: stale.status ?? r.status }), 409);
   // 起跑占位 + 启动:认领队列执行占位后才真正拉起(见 seatThenStart 顶注)。
   const acting = ownerIdOf(actorOf(c));
+  // 取消过的讨论再点「运行」是重新开一场；停着、还没谈的从停下处接着（resumeOrRunTask → duet/index.ts resumeDuet）。
   const started = await seatThenStart(taskId, turn, () =>
-    r.mode === "duet"
-      ? runDuet(taskId, { turnHeld: turn, actingUserId: acting })
+    r.mode === "duet" && r.status === "canceled"
+      ? runDuet(taskId, { origin: fromAgent(c) ? "agent" : "user", turnHeld: turn, actingUserId: acting })
       : resumeOrRunTask(taskId, { origin: fromAgent(c) ? "agent" : "user", reason: "run", turnHeld: turn, actingUserId: acting }));
   if (!started.ok) {
     return c.json(await noted(taskId, "运行", { error: queueClaimError(started), blockedBy: started.blockers }), 409);
@@ -226,7 +227,7 @@ api.post("/tasks/:id/fire", async (c) => {
   const firedBy = ownerIdOf(actorOf(c));
   const fired = await seatThenStart(taskId, turn, () =>
     r.mode === "duet"
-      ? runDuet(taskId, { turnHeld: turn, actingUserId: firedBy })
+      ? runDuet(taskId, { origin: "user", turnHeld: turn, actingUserId: firedBy })
       : runTask(taskId, { origin: "user", turnHeld: turn, actingUserId: firedBy })); // 全新一轮,永不 resume
   if (!fired.ok) {
     return c.json(await noted(taskId, "触发新一轮", { error: queueClaimError(fired), blockedBy: fired.blockers }), 409);
@@ -578,7 +579,7 @@ api.post("/scheduled-messages/:mid/send-now", async (c) => {
   return c.json({ released: true });
 });
 
-// Retry a failed duet: re-run only the failed (last) turn, then continue —
+// Retry a failed duet: re-run only what didn't finish, then continue —
 // instead of re-running the whole duet. Single tasks just re-run.
 api.post("/tasks/:id/retry", async (c) => {
   const taskId = c.req.param("id");
@@ -596,7 +597,7 @@ api.post("/tasks/:id/retry", async (c) => {
   if (!turn) {
     return c.json(await noted(taskId, "重试", { error: turnBusyText(taskId, "重试"), status: r.status }), 409);
   }
-  // 占位后镜像检查验收锁:否则 runTask/resumeDuet 撞上验收锁静默 return,202 是谎报。
+  // 占位后镜像检查验收锁:否则 resumeOrRunTask 撞上验收锁静默 return,202 是谎报。
   if (isAcceptingTask(taskId)) {
     releaseTurn(taskId, turn);
     return c.json(await noted(taskId, "重试", { error: "任务正在验收（含发布尾段），结束后再重试", status: r.status }), 409);
@@ -611,9 +612,7 @@ api.post("/tasks/:id/retry", async (c) => {
   // 起跑占位 + 启动,同 /run:失败成员的重试也是一次执行,同队有人在跑/已占位时不得
   // 再起第二个 —— 此前这里连队列检查都没有,是与第 7 轮审查同类的跨入口窗口。
   const started = await seatThenStart(taskId, turn, () =>
-    r.mode === "duet"
-      ? resumeDuet(taskId, { turnHeld: turn, actingUserId: acting })
-      : resumeOrRunTask(taskId, { origin: "user", reason: "retry", turnHeld: turn, actingUserId: acting }));
+    resumeOrRunTask(taskId, { origin: "user", reason: "retry", turnHeld: turn, actingUserId: acting }));
   if (!started.ok) {
     return c.json(await noted(taskId, "重试", { error: queueClaimError(started), blockedBy: started.blockers }), 409);
   }

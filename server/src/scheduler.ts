@@ -1,4 +1,4 @@
-import { eq, asc, inArray } from "drizzle-orm";
+import { and, eq, asc, inArray, isNotNull } from "drizzle-orm";
 import type { TaskStatus } from "@navi/shared";
 import { hasCliGoalHold } from "@navi/shared/cli-commands";
 import { db } from "./db/index.js";
@@ -404,6 +404,8 @@ export async function runGroup(groupId: string, attempted?: GroupLaunchRoster): 
   const group = (await db.select().from(groups).where(eq(groups.id, groupId))).at(0);
   if (!group) throw new Error("group not found");
   if (group.paused) return;
+  // 停在闸口的讨论不归队列起（它在等人），可人说过的那句还没谈、被这次暂停按住了的，要跟着接着谈。
+  void resumeHeldNotes(groupId).catch((error) => console.error(`[scheduler] 分组 ${groupId} 里收下的意见没能接着谈:`, error));
 
   if (group.mode === "serial") {
     // 找该 group 关联的 queue(通过任一 task 反查 queue_items)
@@ -430,6 +432,12 @@ export async function runGroup(groupId: string, attempted?: GroupLaunchRoster): 
 
   // parallel
   await runParallel(groupId, attempted);
+}
+
+async function resumeHeldNotes(groupId: string): Promise<void> {
+  const members = await db.select({ id: tasks.id }).from(tasks)
+    .where(and(eq(tasks.groupId, groupId), isNotNull(tasks.duetPendingNote)));
+  if (members.length) await (await import("./duet/pending-note.js")).resumePendingNotes(members.map((member) => member.id));
 }
 
 export async function runGroupInBackground(groupId: string): Promise<void> {

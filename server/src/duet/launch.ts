@@ -1,18 +1,19 @@
 // 一轮发言起跑时，除了「起 CLI」还要对上的三件事，按先后：
-//   hold      起跑前最后一次按持久事实问「还准不准起」（没人点、系统自己接着谈的才带）；非 null = 不起；
+//   hold      起跑前最后一次按持久事实问「还准不准起」（没人点、系统自己起的才带）；非 null = 不起，这一场照它落位；
 //   begun     CLI 起来了；
-//   delivered 讨论者**收下了**这一轮的输入。
+//   delivered 讨论者**收下了**这一轮的输入（这一轮带着人说的话才问）。
 // 后两件不是一回事：`run()` 返回只证明进程在，codex 的输入是之后才走协议送出去的，可能被明确拒收，也可能说不上来
 // （三档见 turn-input-acceptance.ts，待发送消息同一份回执）。人说的那句话只有到了 delivered 才算谈过。
 import type { InputAcceptance, RunHandle } from "../executors/types.js";
+import type { StopSettle } from "../runs.js";
 import { awaitTurnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
-  hold?: () => Promise<string | null>;
+  hold?: () => Promise<StopSettle | null>;
   /** 抛错 = 这一轮按失败收，进程一并收掉（delivered 同）。 */
   begun?: () => Promise<void>;
   /** 只在确认收下时调，至多做成一次。 */
-  delivered: () => Promise<void>;
+  delivered?: () => Promise<void>;
 }
 
 /** 一轮说完仍没确认收下：写进那一轮的提示里，刷新后也看得见那句话没丢。 */

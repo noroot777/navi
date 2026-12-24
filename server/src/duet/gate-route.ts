@@ -7,7 +7,7 @@
 //   ① 内存里有门(讨论正在 runGate 里等):核版本后交给它;
 //   ② 内存里没门、任务停在 duet 的 awaiting_review(server 重启丢了门):占回合锁后
 //      `resumeAtGate` 从 transcript 重建状态再执行这次动作;
-//   ③ 讨论已经收口(done/failed/canceled)而动作是注入/提问:验收打回,同一对讨论者回炉。
+//   ③ 讨论已经收口(done/failed/canceled)而动作是注入/提问:验收打回,同一对讨论者回炉;停在暂停上的,等于「继续」并先谈这句。
 //
 // `expectedVersion`(可选)= 点按钮的那一侧看到的门版本,理由见 gate-version.ts。不带就是
 // 老客户端,三条路的行为与加版本之前一致。带了它:①对不上回 409 stale、门继续等;②在占锁
@@ -27,7 +27,7 @@ import { releaseTurn } from "../runs.js";
 import { handableUploads } from "../uploads.js";
 import { lastOpenedGateVersion } from "./gate-version.js";
 import { takeGate } from "./gates.js";
-import { acquireDuetTurn, resumeAtGate } from "./index.js";
+import { acquireDuetTurn, resumeAtGate, resumeDuet } from "./index.js";
 import { acceptGateNote } from "./pending-note.js";
 
 /**
@@ -151,7 +151,7 @@ export function mountDuetGateRoutes(api: Hono): void {
 
     // ③ 讨论已经收口后，验收打回仍沿用同一对讨论者和同一份 transcript 回炉；这不是
     // 新开一场讨论，所以复用 gate 的 inject 语义，但只接受会产生新一轮的动作。
-    if (t?.mode === "duet" && ["done", "failed", "canceled"].includes(t.status)
+    if (t?.mode === "duet" && ["done", "failed", "canceled", "paused"].includes(t.status)
       && (action.kind === "inject" || action.kind === "ask")) {
       if (t.stage === "accepted" || t.stage === "merged") {
         return c.json({ error: "讨论已经验收完成；如需继续，请先新开一轮讨论", stage: t.stage }, 409);
@@ -173,7 +173,9 @@ export function mountDuetGateRoutes(api: Hono): void {
         releaseTurn(taskId, turn);
         return c.json({ error: PAUSED, paused: true }, 409);
       }
-      void resumeAtGate(taskId, await accept(() => releaseTurn(taskId, turn)), { turnHeld: turn, actingUserId });
+      const said = await accept(() => releaseTurn(taskId, turn));
+      // 暂停可能停在半轮上:先把没说完的补齐再谈这句(它已经落了库,接着谈的那一路自己会取)。
+      void (t.status === "paused" ? resumeDuet(taskId, { turnHeld: turn, actingUserId }) : resumeAtGate(taskId, said, { turnHeld: turn, actingUserId }));
       return c.json({ ok: true, resumed: true, revision: true }, 202);
     }
     return c.json({ error: "no open gate for this task" }, 409);

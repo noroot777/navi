@@ -154,6 +154,9 @@ export async function releaseDispatched(holderId: string): Promise<HoldResult> {
   for (const { id } of owed) await honorOwedStart(id);
   // 停着期间挂着的开工请求（分组运行、派活单、前置站齐）原样留着，放开了就照请求起。
   sweepSoon();
+  // 讨论停在闸口、收下的意见还没谈的（被这一停按住，或撤回在起跑前）：接着谈。
+  void import("./duet/pending-note.js").then(({ resumePendingNotes }) => resumePendingNotes(tree))
+    .catch((error) => console.error(`[navi] 名下讨论收下的意见没能接着谈 holder=${holderId}:`, error));
   // 停着期间排下的执行型消息（停下之前在跑时用户排的话、答复）照常送：投递那边自己判轮没轮到。
   void import("./pending-messages.js").then(({ deliverPendingMessages }) =>
     Promise.all(tree.map((taskId) => deliverPendingMessages(taskId).catch(() => undefined))));
@@ -170,7 +173,7 @@ async function settleAnnouncements(holderId: string, tree: readonly string[]): P
  * 兑现一笔欠账：按住它的那条已经不停着、它此刻接得上，就去起它。起不来就留着账，下一次再来 ——
  * 销账只在它真起跑或落终态那一刻（status.ts 经 holdOwedPatch）。
  *
- * 接得上 = 没归档、普通任务、停在 paused（不是在等答复、等 CLI 目标、等哨兵）或 backlog，也没被
+ * 接得上 = 没归档、不是团队调度台、停在 paused（不是在等答复、等 CLI 目标、等哨兵）或 backlog，也没被
  * 别处按住（分组暂停 / 另一条派活的按着：那边放开时由那边起它）。在队列里的，只在轮到它时推那条
  * 队列（原顺序不乱）；不在的照分组运行拉起成员的做法从原会话续。
  */
@@ -219,7 +222,7 @@ export async function sweepOwedStarts(): Promise<void> {
 }
 
 async function canResume(row: TaskRow): Promise<boolean> {
-  if (row.archived || row.mode !== "single") return false;
+  if (row.archived || row.mode === "team") return false;
   if (row.status === "backlog") return true;
   if (row.status !== "paused" || row.question || hasCliGoalHold(row.cliState)) return false;
   return !(await heldByMonitors(row.id));

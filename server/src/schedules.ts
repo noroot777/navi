@@ -79,7 +79,7 @@ async function fire(taskId: string): Promise<boolean> {
   // 双跑,且班次被消费)。被挡同样不消费班次:once 保持 enabled、不写 lastRunAt,
   // 前项结束后的下一个 tick 再试。seatThenStart 会给启动挂收尾,起跑失败按守卫回滚占位。
   const started = await seatThenStart(taskId, turn, () =>
-    t.mode === "duet" ? runDuet(taskId, { turnHeld: turn }) : runTask(taskId, { origin: "auto", turnHeld: turn }));
+    t.mode === "duet" ? runDuet(taskId, { origin: "auto", turnHeld: turn }) : runTask(taskId, { origin: "auto", turnHeld: turn }));
   if (!started.ok) {
     return false;
   }

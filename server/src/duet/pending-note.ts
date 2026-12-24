@@ -4,13 +4,14 @@
 // 之间没了，或记录那一下没写成，人说的话和随它交出去的附件就只剩一半。所以：
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
 //   了结 = 讨论者确认收下了它（launch.ts 的回执），这时才写进讨论记录、清掉。起跑前被停下、被拒收、说不上来，都还欠着。
-// 没了结的由谁接着办：开机（resumePendingNotes）；这场讨论下一次走到收尾（重试、重跑都会，index.ts finishDiscussion）。
+// 没了结的由谁接着办：开机，和按住它的那边放开时（分组继续、接着跑）—— 都是 resumePendingNotes；这场讨论下一次走到
+// 收尾（重试、继续、重跑都会，index.ts finishDiscussion）。
 // 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
 // 意见原样留着，等人重试、重跑或再说一句时一起谈。
 // 记录里那一行带着这句话的 id，它才是「谈过了」的凭据：清掉那一笔没写成，读的时候照样认得出来（recorded），不说第二遍。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { GateAction } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
@@ -87,9 +88,13 @@ export async function noteResumeHold(taskId: string): Promise<string | null> {
   return handoffBlockReason(task.handoff) ?? (await turnFreezeReason(taskId, true))?.reason ?? null;
 }
 
-/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。 */
-export async function resumePendingNotes(): Promise<void> {
-  const owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false)));
+/**
+ * 上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。`within` = 只看这几条（分组继续、接着跑放开的
+ * 那些），而且只管停在闸口的：别的状态由那边自己起，或者本来就不是被这次按住的。不带 = 开机，全看。
+ */
+export async function resumePendingNotes(within?: string[]): Promise<void> {
+  const owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false),
+    within ? and(inArray(tasks.id, within), eq(tasks.status, "awaiting_review")) : undefined));
   for (const { id: taskId } of owed) {
     try {
       const note = await pendingGateNote(taskId);
