@@ -9,6 +9,8 @@ import { TaskContentShown } from "../lib/taskViewing.ts";
 import { useConversation } from "../lib/useConversation.ts";
 import { useSkills } from "../lib/useSkills.ts";
 import { blocker, shown, useTaskActions } from "../lib/useTaskActions.ts";
+import { endedMonitorIds, trayMonitors } from "../monitors/monitorTray.ts";
+import { useTaskMonitors } from "../monitors/useTaskMonitors.ts";
 import { TaskRefNode, TaskRefProvider } from "../components/markdownTaskRefs.tsx";
 import { ConversationFeed } from "../task-detail/ConversationFeed.tsx";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
@@ -19,6 +21,7 @@ import { BotAvatar } from "./BotAvatar.tsx";
 import { BotFeedContext, type BotFeed } from "./botFeedContext.ts";
 import { BotCutLine, BotMemoryLine, botInputRow, wakeReports } from "./botFeedParts.tsx";
 import { botReplySend } from "./botReplySend.ts";
+import type { MonitorSpot } from "./BotMonitorPanel.tsx";
 import { BotSidePanel } from "./BotSidePanel.tsx";
 import type { BotPanelKind } from "./BotSidebarPanel.tsx";
 import { BotTaskCard, useTaskLookup } from "./BotTaskCard.tsx";
@@ -76,6 +79,14 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
   useMarkBotRead(task.id, conversation.shownThrough);
   const actions = useTaskActions(task.id);
   const memoryTurns = useBotMemoryTurns(bot.id);
+  const monitors = useTaskMonitors(task.id);
+  const live = useMemo(() => trayMonitors(monitors.monitors), [monitors.monitors]);
+  const ended = useMemo(() => endedMonitorIds(monitors.monitors, monitors.listed), [monitors.monitors, monitors.listed]);
+  const [monitorSpot, setMonitorSpot] = useState<MonitorSpot | null>(null);
+  const openMonitors = (monitorId: string | null) => {
+    setMonitorSpot(monitorId ? { monitorId } : null);
+    onPanel("monitors");
+  };
   const skills = useSkills({ agentType: task.agentType, projectId: task.projectId, enabled: true });
   const [contextDialog, setContextDialog] = useState<"compact" | "clear" | null>(null);
 
@@ -155,6 +166,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
                 error={conversation.error}
                 bodyReady={conversation.ready}
                 historyReady={conversation.transcriptReady}
+                onOpenMonitorPanel={openMonitors}
                 onOpenTask={(taskId) => { const found = lookup(taskId); if (found) onOpenTask(found); }}
               />
             )}
@@ -165,6 +177,17 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
           tasks={allTasks}
           hasConversation
           conversationItems={conversation.items}
+          monitors={{
+            live,
+            ended,
+            running: busy,
+            reviewArmed: false,
+            onOpen: openMonitors,
+            onStop: async (monitor) => {
+              try { await api.stopMonitor(monitor.id, `用户在回复框上方点了「${busy ? "停掉" : "不等了"}」`); }
+              catch (reason) { notify(reason instanceof Error ? reason.message : String(reason)); }
+            },
+          }}
           skills={skills.skills}
           askCopy={ASK_COPY}
           standingTypes={BOT_AGENT_TYPES}
@@ -182,7 +205,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
           ]}
         />
       </div>
-      {panel && <BotSidePanel bot={bot} panel={panel} onClose={() => onPanel(null)} onJump={jump} notify={notify} />}
+      {panel && <BotSidePanel bot={bot} panel={panel} monitors={monitors} monitorSpot={monitorSpot} onClose={() => onPanel(null)} onJump={jump} notify={notify} />}
       {contextDialog && <ContextDialog kind={contextDialog} onClose={() => setContextDialog(null)} onRun={runContext} />}
     </section>
   );

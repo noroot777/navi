@@ -5,7 +5,7 @@
 //      派出去的任务留着；
 //   ② 隐藏：项目列表、任务列表、搜索、分组都看不见它；对话任务删不掉、归档不了，隐藏项目改不了删不了；
 //   ③ Bot 的回合凭证：只看得见它勾的项目（自用模式下也收窄，事件流同样），写一律 403，只有自己对话上的
-//      回合动作放行；服务端代跑（哨兵、托管服务）在创建层就拒；隐藏项目里不能另建任务；
+//      回合动作放行；托管服务在创建层就拒（哨兵套了沙箱可以挂，见 test-bot-monitor.ts）；隐藏项目里不能另建任务；
 //   ④ 多人模式：Bot 私有（别人当不存在，实例管理员也一样 —— 单条、批量、事件流同一份判据），可见项目以
 //      主人的成员表为上限；转多人时存量 Bot 跟着认领；
 //   ⑤ 回合：每一轮都按续聊结算；读写沙箱的参数与设置（读是白名单，目录重叠按更具体的说了算；收回下一轮生效）；
@@ -38,11 +38,10 @@ const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { personalWriteGate } = await import("../src/auth/personal-gate.js");
 const { botWriteGate, BOT_READ_ONLY } = await import("../src/bot/gate.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
-const { botById, BOT_AGENT_REFUSAL, BOT_PROJECT_TASK_REFUSAL, BOT_SPAWN_REFUSAL } = await import("../src/bot/registry.js");
+const { botById, BOT_AGENT_REFUSAL, BOT_PROJECT_TASK_REFUSAL, BOT_SERVICE_REFUSAL } = await import("../src/bot/registry.js");
 const { makeEventFilter } = await import("../src/auth/event-filter.js");
 const { claimExistingDataFor } = await import("../src/auth/conversion.js");
 const { createTasks } = await import("../src/task-store.js");
-const { startMonitor } = await import("../src/monitor-create.js");
 const { startDevelopmentService } = await import("../src/task-runtime-service.js");
 const { taskHoldOf } = await import("../src/task-hold.js");
 const { freezeFacts } = await import("../src/turn-freeze.js");
@@ -225,8 +224,8 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     ["/api/projects", "POST", { name: "x", repoPath: repoB }],
     [`/api/tasks/${bot.taskId}`, "PATCH", { title: "改自己" }],
     [`/api/bots/${bot.id}`, "PATCH", { name: "改自己" }],
-    // 服务端代跑的进程不在 Bot 的沙箱里：自己对话上的哨兵、托管服务也不行。
-    [`/api/tasks/${bot.taskId}/monitors`, "POST", { command: "touch x" }],
+    // 别的任务上的哨兵不行；托管服务不在 Bot 的沙箱里，自己对话上也不行。
+    ["/api/tasks/t-a/monitors", "POST", { command: "touch x" }],
     [`/api/tasks/${bot.taskId}/runtime/service`, "POST", { command: "touch x" }],
   ] as const) {
     const reply = await call(path, method, AS_BOT, body);
@@ -236,16 +235,14 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   // 自己对话上的回合动作放行（结果由路由按状态定，闸不拦）。
   const own = await call(`/api/tasks/${bot.taskId}/complete`, "POST", AS_BOT, {});
   assert.notEqual(own.body.error, BOT_READ_ONLY, `自己的交卷不该被只读闸拦：${own.text}`);
-  // 不带续跑指令的检查点由路由自己拒（400），只验闸放行；不挂真哨兵 —— 它退出会唤醒对话、真拉起 agent。
+  // 不带续跑指令的检查点由路由自己拒（400），只验闸放行；挂哨兵在 test-bot-monitor.ts。
   const ownPause = await call(`/api/tasks/${bot.taskId}/pause`, "POST", AS_BOT, {});
   assert.notEqual(ownPause.body.error, BOT_READ_ONLY, `自己的检查点不该被只读闸拦：${ownPause.text}`);
   assert.notEqual((await call(`/api/bots/${bot.id}`, "GET", AS_BOT)).status, 200, "回合凭证不是主人本人");
   await endTurn(bot.taskId);
 
-  // 代跑的创建层自己也拒（CLI 钩子改道、以后新加的入口都走这里），在起进程之前。
-  const monitor = await startMonitor({ taskId: bot.taskId, command: "touch x" } as never);
-  assert.deepEqual(monitor, { ok: false, status: 409, error: BOT_SPAWN_REFUSAL });
-  await assert.rejects(startDevelopmentService(bot.taskId, { command: "touch x" }, async () => {}), new RegExp(BOT_SPAWN_REFUSAL.slice(0, 12)));
+  // 托管服务的创建层自己也拒（以后新加的入口都走这里），在起进程之前。
+  await assert.rejects(startDevelopmentService(bot.taskId, { command: "touch x" }, async () => {}), new RegExp(BOT_SERVICE_REFUSAL.slice(0, 12)));
 }
 
 // ── ⑤ 回合：续聊结算、框架、沙箱参数 ──────────────────────────────────────

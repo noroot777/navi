@@ -60,6 +60,17 @@ export function monitorsBrief(monitors: readonly TaskMonitor[], running: boolean
 }
 
 /**
+ * 回复框上方那块里还在盯的哨兵（MonitorTrayRow）：两种来源都列、navi 的排前面。navi 那几个才会把任务
+ * 叫醒 —— claude 内置 Monitor 的只读投影就算还显示 running 也唤不醒任何人（它的通知只注回那条已经
+ * 结束的会话）。但内置那几个也不能当不存在：agent 明明在对话里说了「已挂监听」，那一行要替它说清
+ * 那句话到底成不成立。
+ */
+export function trayMonitors(monitors: readonly TaskMonitor[]): TaskMonitor[] {
+  const running = monitors.filter((monitor) => monitor.status === "running");
+  return [...running.filter((monitor) => monitor.kind === "ash"), ...running.filter((monitor) => monitor.kind !== "ash")];
+}
+
+/**
  * 读到了明确终态的那几个哨兵（排队里它们送来的结果据此画「已结束」）。列表还没读成功过（刚进来、
  * 切任务、首次读失败）就一个都不算：列表里没有它，不等于它停了。
  */

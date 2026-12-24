@@ -79,9 +79,10 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
     ? await monitorEventSourceState(m.origin)
     : undefined;
   const reviewBlocked = await reviewDeliveryBlocked(reviewDeliveryFrom(m), m.taskId);
-  const botPaused = t != null && botAutoWake(m) && !!(await botOfTask(t.id))?.paused;
+  const bot = t != null ? await botOfTask(t.id) : null;
+  const botPaused = !!bot?.paused && botAutoWake(m);
   const prerequisiteWait = needQueueCheck ? await awaitingPrerequisites(m.taskId) : false;
-  const judged = deliveryVerdict(m, t ? { ...t, queueBlocked, groupPaused, dispatchHeld: !!dispatchHold, monitorSource, reviewBlocked, botPaused,
+  const judged = deliveryVerdict(m, t ? { ...t, queueBlocked, groupPaused, dispatchHeld: !!dispatchHold, monitorSource, reviewBlocked, botPaused, conversation: !!bot,
     reviewUncertain: t.waitOwnership?.start?.phase === "uncertain" } : null, at);
   // 讨论只挡「送」：取消（任务没了、来源失效）照旧当场取消。托盘的等待说明也要它（任务在跑时同样在等讨论）。
   const discussing = t?.mode === "single" && await discussionHolds(m.taskId);

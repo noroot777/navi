@@ -12,10 +12,10 @@ export { BOT_AGENT_TYPES } from "@navi/shared/bot";
 export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude、codex 或 antigravity：只读沙箱只在这几个执行器上接好了。";
 
 /**
- * 服务端代跑（哨兵、托管服务）不在执行器沙箱里，Bot 的只读管不到那些进程：在创建层一律拒掉。
- * 哨兵由 monitor-create.ts `startMonitor`、托管服务由 task-runtime-service.ts `startDevelopmentService` 判。
+ * 托管服务由 Navi 代跑，不在 Bot 的只读沙箱里，在创建层就拒（task-runtime-service.ts `startDevelopmentService`）。
+ * 同样由 Navi 代跑的哨兵套了沙箱，可以起（bot/monitor.ts）。
  */
-export const BOT_SPAWN_REFUSAL = "Bot 不能让 Navi 代跑命令（哨兵、托管服务）：那些进程不在 Bot 的只读沙箱里。要跑命令就在自己的回合里跑，或者派一条任务。";
+export const BOT_SERVICE_REFUSAL = "Bot 不能起托管服务：那个进程不在 Bot 的只读沙箱里。要起预览就派一条任务。";
 
 /** Bot 的隐藏项目里只有对话那一条任务（bot/store.ts）。task-store.ts `createTasks` 在共同写入层守着。 */
 export const BOT_PROJECT_TASK_REFUSAL = "这是 Bot 的隐藏项目，里面只有它的对话，不能另建任务。";

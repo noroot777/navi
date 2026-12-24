@@ -53,7 +53,7 @@ import { appendTaskTimeline, alertLine } from "./task-timeline.js";
 import { handUploads, type HandableUploads } from "./uploads.js";
 import { dispatchPendingMessage } from "./pending-dispatch.js";
 import { pendingMessageOrder } from "./pending-monitor-batch.js";
-import { loadBotIndex } from "./bot/registry.js";
+import { botOfTask, loadBotIndex } from "./bot/registry.js";
 import { hasPendingDeliveryRecovery } from "./pending-delivery-recovery.js";
 import { insertAfterMessage, withAfterGates, type AfterGate } from "./pending-after.js";
 import { forgetDeliveryCrossing } from "./delivery-crossing.js";
@@ -676,7 +676,7 @@ export async function hasDeliverablePendingMessages(taskId: string, at = new Dat
     if (monitorIdFromOrigin(m.origin) !== null) {
       const source = await monitorEventSourceState(m.origin);
       if (source === "stale") continue;
-      if (monitorBlockedReason(task, { activeReview: source === "live" }) !== null) continue;
+      if (monitorBlockedReason(task, { activeReview: source === "live", conversation: !!await botOfTask(taskId) }) !== null) continue;
     }
     return true;
   }

@@ -64,7 +64,9 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { confinedShellLaunch } from "./executors/command-confine.js";
 import { agentBaseEnv } from "./executors/spawn.js";
+import type { WriteConfinement } from "./executors/write-confine.js";
 import { invalidateMonitorUnitScan, seedMonitorUnitEnv } from "./monitor-unit-scan.js";
 import { IS_WINDOWS, killTree, userShellLaunch } from "./platform.js";
 import { RUNS_DIR } from "./paths.js";
@@ -198,8 +200,11 @@ export type SpawnedMonitor = {
 const GATE_PREFIX = "IFS= read -r __navi_go <&3 || exit 97; exec 3<&-; ";
 
 export function spawnMonitor(
-  /** `unitToken` = 这一次创建独有的资源记号(见文件头)。缺省只出现在测试台子上。 */
-  opts: { command: string; cwd: string; logPath: string; unitToken?: string | null },
+  /**
+   * `unitToken` = 这一次创建独有的资源记号(见文件头)。缺省只出现在测试台子上。
+   * `confine` = 整条命令关进系统沙箱(Bot 的哨兵,bot/monitor.ts);放行闸那段前缀也在沙箱里,pid 还是同一个。
+   */
+  opts: { command: string; cwd: string; logPath: string; unitToken?: string | null; confine?: WriteConfinement | null },
 ): SpawnedMonitor | { error: string } {
   // 工作目录先自己判一句。它失效是**最常见**的一种失败（项目目录被移走、旧任务的
   // worktree 被清掉），而 `spawn` 对坏 cwd 的报错是**异步**的：那条路在下面要靠两道
@@ -225,17 +230,20 @@ export function spawnMonitor(
     // 闸只装在 POSIX 那一侧（见文件头）。拼在**命令前面**而不是包一层括号：用户的命令原样
     // 跟在后面，它自己的引号、换行、`&&` 的语义一个字都不变。
     const gated = !IS_WINDOWS;
-    const launch = userShellLaunch(gated ? `${GATE_PREFIX}${opts.command}` : opts.command);
+    const command = gated ? `${GATE_PREFIX}${opts.command}` : opts.command;
+    const confined = opts.confine ? confinedShellLaunch(command, opts.confine, opts.logPath) : null;
+    const launch = confined ?? userShellLaunch(command);
+    const env = { ...agentBaseEnv(), ...confined?.env };
     // stdin 给 ignore 而不是继承：哨兵命令不该有机会去读 navi 的标准输入（闸走的是 fd 3，
     // 所以用户的命令拿到的 stdin 仍然是 /dev/null）。
     // stdout/stderr 都指向同一个 fd —— 合流是刻意的，命令自己报的错也该成为事件。
     const child = spawn(launch.file, launch.args, {
       cwd: opts.cwd,
       // 记号跟着环境走 —— 这是整棵树唯一的身份凭证(见文件头)。
-      env: opts.unitToken ? seedMonitorUnitEnv(agentBaseEnv(), opts.unitToken) : agentBaseEnv(),
+      env: opts.unitToken ? seedMonitorUnitEnv(env, opts.unitToken) : env,
       detached: true,
       stdio: gated ? ["ignore", fd, fd, "pipe"] : ["ignore", fd, fd],
-      ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true as const } : {}),
+      ...("windowsVerbatimArguments" in launch && launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true as const } : {}),
     });
     // **结局只发生一次,所以这里把它存下来,而不是等订阅者来了再听。**
     //

@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { TaskStatus } from "@navi/shared";
 import { db } from "./db/index.js";
+import { botOfTask } from "./bot/registry.js";
 import { tasks, sessions } from "./db/schema.js";
 import { bus } from "./bus.js";
 import { stopPreviewOnRerun } from "./preview.js";
@@ -235,7 +236,8 @@ async function writeTaskStatus(
   // 一类非终态,只在终态分支撤的话,那一轮会把这个任务的创建挡到闩过期为止。撤销幂等。
   releaseTerminalLanding(taskId);
   recordTaskStatus(cur, status);
-  if (TERMINAL.includes(status)) {
+  // Bot 的对话每一轮都落回 done,那不是结束:它挂着的哨兵接着盯(shared `monitorBlockedReason` 的 conversation)。
+  if (TERMINAL.includes(status) && !await botOfTask(taskId)) {
     // 任务自己结束了,它名下的哨兵一并停掉。哨兵唯一的出口就是「唤醒这个任务」,任务都
     // 结束了还留着它,只会在某个深夜把一个已经 done 的任务重新叫起来跑一轮。要让哨兵
     // 继续盯,这一轮该用 pause_task 收尾而不是 complete_task —— 这句判据同时写在 MCP

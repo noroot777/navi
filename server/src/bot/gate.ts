@@ -3,7 +3,7 @@
 // 文件系统那一层由执行器沙箱管（executors/write-confine.ts），这里管的是另一条路：Bot 的回合凭证经 Navi MCP
 // 打 HTTP。读一律放行（能读到什么由可见性裁，auth/visibility.ts）；写只认下面这几件，别的任务、项目、分组、
 // 队列一律 403：
-//   · 它自己那条对话上、回合本身要用的（交卷、留检查点、提问、「记住」、撤自己的定时消息），外加 CLI 钩子的回调；
+//   · 它自己那条对话上、回合本身要用的（交卷、留检查点、提问、「记住」、挂和停自己的哨兵、撤自己的定时消息），外加 CLI 钩子的回调；
 //   · Bot 专用的接口（/api/bot-turn/…：派活、查账本，bot/turn-routes.ts 自己认身份）；
 //   · 它**自己派出去的**任务上的两件（§4），都要带上回报里那件事的身份，提交时核对 —— 凭的是读到的那一回，排队期间
 //     它已经换成了新的一回，动作就落不到新的那一回上：
@@ -15,7 +15,8 @@
 //   · 代答的账在答复认领的那一笔事务里记（task-answer.ts → bot/ledger.ts `botAnswerLedger`）；
 //   · 「同一条最多重派一次」在回放那一层之后（`botActionEffects`，main.ts 挂在 requestReceipts 后面）：回放直接交回
 //     上一次的答复，走不到它。
-// 哨兵和托管服务不在名单里：那是 Navi 代跑的进程，不在沙箱里（创建层另有一道，bot/registry.ts BOT_SPAWN_REFUSAL）。
+// 哨兵由 Navi 代跑，创建层给它套上跟 Bot 同一份范围的沙箱（bot/monitor.ts）。托管服务不在名单里：它要开端口、写项目，
+// 套不进那个沙箱（创建层另有一道，bot/registry.ts BOT_SERVICE_REFUSAL）。
 //
 // 用白名单而不是黑名单：普通任务的 MCP 工具（验收、改派、动队列、改任务）对 Bot 全都是越权，
 // 黑名单会在下一个新工具上漏掉。
@@ -30,9 +31,9 @@ import { failureVersionOf } from "../task-result-version.js";
 import { releaseRetry, reserveRetry } from "./ledger.js";
 
 /** 自己那条对话上允许的写（`/api/tasks/<自己>/<这一段>…`）。 */
-const OWN_TASK_ACTIONS = new Set(["complete", "pause", "ask", "bot-memory"]);
-/** 挂在任务下面、按自己项目认的全局 id 集合：自己托盘里的消息。 */
-const OWN_RESOURCE_KINDS = new Set(["scheduled-messages"]);
+const OWN_TASK_ACTIONS = new Set(["complete", "pause", "ask", "bot-memory", "monitors"]);
+/** 挂在任务下面、按自己项目认的全局 id 集合：自己的哨兵、自己托盘里的消息。 */
+const OWN_RESOURCE_KINDS = new Set(["monitors", "scheduled-messages"]);
 /** Bot 专用接口的前缀（bot/turn-routes.ts）。 */
 export const BOT_TURN_PREFIX = "/api/bot-turn/";
 

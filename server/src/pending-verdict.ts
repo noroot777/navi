@@ -58,6 +58,8 @@ export type DeliveryTaskView = {
   monitorSource?: MonitorSourceState;
   /** 这条是自动唤醒(`botAutoWake`)、而任务是一个已暂停 Bot 的对话(bots.paused,持久事实)。 */
   botPaused?: boolean;
+  /** 这是一个 Bot 的对话:停在 done 是「这句答完了」,哨兵结果照样叫醒它(shared `monitorBlockedReason`)。 */
+  conversation?: boolean;
 };
 export type DeliveryMessageView = {
   mode: string;
@@ -122,7 +124,7 @@ export function deliveryVerdict(
     // 来源失效先判,且不看任务状态(见 `monitorSource` 的注释)。
     if (task.monitorSource === "stale")
       return { action: "cancel", reason: "起这个哨兵的那次审查已经结束，它的事件不再唤醒任务" };
-    if (monitorBlockedReason(task, { activeReview: task.monitorSource === "live" }) !== null)
+    if (monitorBlockedReason(task, { activeReview: task.monitorSource === "live", conversation: task.conversation }) !== null)
       return message.turnReturnedAt
         ? { action: "wait" }
         : { action: "cancel", reason: "任务已经结束，这条哨兵事件不再唤醒它" };

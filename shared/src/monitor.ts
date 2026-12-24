@@ -510,13 +510,16 @@ export function monitorSweepingStatus(status: string): boolean {
  * 不上（2026-10-16 实测：于是它退而求其次用了活不过这一回合的内置 Monitor）。服务端由
  * `monitorTaskGate` 在被状态拦下来时才查一次库填进来。**归档不吃这条豁免**：任务都被收走
  * 了，审查链也没有续下去的地方。
+ *
+ * `conversation` = Bot 的对话（server/src/bot/turn.ts ①）：它每一轮都回到 done，那是「这句答完了」，不是这条任务
+ * 结束了，挂着的哨兵照样要把它叫醒。落成 done 时也就不收哨兵（server/src/status.ts）。
  */
 export function monitorBlockedReason(
   task: { status: string; archived?: boolean | null },
-  opts?: { activeReview?: boolean },
+  opts?: { activeReview?: boolean; conversation?: boolean },
 ): string | null {
   if (task.archived) return "任务已归档，不能再挂哨兵";
-  if (MONITOR_BLOCKING_STATUSES.has(task.status) && !opts?.activeReview)
+  if (MONITOR_BLOCKING_STATUSES.has(task.status) && !opts?.activeReview && !opts?.conversation)
     return "任务已经结束，哨兵的输出不会再唤醒它——要盯新的活，先让这个任务重新跑起来";
   return null;
 }

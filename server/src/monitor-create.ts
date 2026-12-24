@@ -70,7 +70,8 @@ import { holdCompletionForNewMonitor, terminalLandingInFlight } from "./task-com
 import { appendTaskTimeline, noticeLine } from "./task-timeline.js";
 import { id } from "./util.js";
 import { prepareRegressionCommand } from "./regression-checks.js";
-import { BOT_SPAWN_REFUSAL, botOfTask } from "./bot/registry.js";
+import { BOT_MONITOR_NOTE, BOT_MONITOR_UNAVAILABLE, botMonitorConfinement } from "./bot/monitor.js";
+import { botOfTask } from "./bot/registry.js";
 
 export type StartMonitorInput = {
   taskId: string;
@@ -153,9 +154,13 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
   // 也没有到期定时器，谁都停不掉（第 1 轮审查复现：HTTP 500 + 一个无主的 shell 还活着）。
   const command = text(input.command);
   if (!command) return { ok: false, status: 400, error: "command 不能为空" };
-  if (await botOfTask(input.taskId)) return { ok: false, status: 409, error: BOT_SPAWN_REFUSAL };
   if (input.regression !== undefined && typeof input.regression !== "boolean")
     return { ok: false, status: 400, error: "regression 必须是 true/false" };
+  // Bot 的对话上：命令进沙箱，谁来挂都一样（它自己、用户在界面上）。套不上就不起。
+  const bot = await botOfTask(input.taskId);
+  const confine = bot && await botMonitorConfinement(bot);
+  if (bot && !confine) return { ok: false, status: 409, error: BOT_MONITOR_UNAVAILABLE };
+  if (bot && input.regression) return { ok: false, status: 409, error: "Bot 的对话不是任务，没有回归测试可登记" };
   if (input.regression && (input.stopWhen || input.untilExpiry))
     return { ok: false, status: 400, error: "回归记录必须等原始测试命令正常退出，不能使用 stopWhen 或 untilExpiry" };
   if (input.description !== undefined && input.description !== null && text(input.description) === null)
@@ -345,7 +350,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
     // 还占着每个任务 4 个的名额(第 8 轮审查 F3 的同类项)。
     let spawned: ReturnType<typeof spawnMonitor>;
     try {
-      spawned = spawnMonitor({ command: launchedCommand, cwd, logPath, unitToken });
+      spawned = spawnMonitor({ command: launchedCommand, cwd, logPath, unitToken, confine });
     } catch (e) {
       // 起不起来都一样要**落定**这一行:它是在起进程之前就插进去的,没人会来接管它
       // (没有 attach、没有到期定时器)。删不掉就排重试,不是记一行日志就算完(F3)。
@@ -432,7 +437,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
       const held = await holdCompletionForNewMonitor(row.taskId, row.description);
       // 「核不了的那一环」那句提示跟它拼在一起回出去（见上面的 `advice`）:两句都是对着**这
       // 一次创建**说的落位变化,调用方读结果的那一眼就该看到。
-      const notice = [held, advice].filter((n): n is string => !!n).join("");
+      const notice = [held, bot ? BOT_MONITOR_NOTE : null, advice].filter((n): n is string => !!n).join("");
       return { ok: true, monitor: toTaskMonitor(row), ...(notice ? { notice } : {}) };
     } catch (e) {
       // 交接已经完成 ⇒ 这个进程归运行时了,这里再去收它反而是抢它的东西:原样抛出去。

@@ -6,6 +6,7 @@
 // ④ 里的工具只剩一句「这一轮用过什么」：Navi 只记了调用，没记返回的内容（trace 的口径），重建出来的上下文
 // 天然就是瘦身过的样子 —— 「工具返回的大段结果几轮后只留一句」靠的就是这个，不改任何落盘的东西。
 import { botTaskRef } from "@navi/shared/bot";
+import { commandSandboxAvailable } from "../executors/command-confine.js";
 import { MEMORY_RULES } from "./memory-prompt.js";
 import type { BotRow } from "./registry.js";
 import type { CutRow } from "./context-store.js";
@@ -26,7 +27,10 @@ export function botStanding(bot: BotRow, memory: string): string {
     `- 你的工作目录 ${bot.homeDir} 是你自己的家目录，只有这里能写，笔记、草稿、临时文件都放这里。`,
     "- 用户发来的图片和文件，按消息里写的路径直接读（以前发的也读得到，发得太多时只留最近的，读不到就请用户重发）；上传目录里别的文件读不到。要转给任务，就把路径放进 dispatch_task / answer_question 的 attachments。",
     "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
-    "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
+    commandSandboxAvailable()
+      ? `- 要等一件几分钟到一小时的事（日志里出现某句话、你自己跑的一批活跑完），用 start_monitor 挂哨兵（taskId 填 ${bot.taskId}）：命令在跟你一样的只读沙箱里跑，只能写家目录、不通网络。`
+        + "挂好就照常把话说完、直接结束这一轮，不用 pause_task；有结果 Navi 会在这条对话里叫醒你。要联网盯的（网页、CI）用自己的定时，或者派一条任务。不能起托管服务。"
+      : "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
     "- 问「哪天干了什么」先分清问的是谁：问「你干了什么」查 read_bot_ledger（你自己的账本：派了什么、哪条完成 / 失败、代答了什么、定时运行）；问「我 / 我们干了什么」查 read_work_retro（用户的工作回顾，跨你看得见的项目）。回顾那天还没整理完时它退回当天的任务列表，回答里要照实说「回顾还没整理完，以下按任务列」。",
     `- 回答里提到任务一律写成 ${botTaskRef("任务id")}（例如 ${botTaskRef("WwILu6kdmiS7")}），界面会把它画成可点的任务卡片（标题、状态、项目都在卡片上，不用再另写一遍）；别把任务 id 写成普通文字或链接。`,

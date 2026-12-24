@@ -9,7 +9,8 @@ import { useBotDispatched, useBotLastLine } from "./useBotData.ts";
 // 窄栏选中一个 Bot 时右边那一栏（docs/bots.md §7，样机 bot-sidebar/v3）：顶上头像、名字、「…」设置；
 // 工具条 = 搜索对话 / 工作回顾 / 记忆 / 定时；第一行是对话（写着最后一句），下面按天列它派过的任务。
 
-export type BotPanelKind = "search" | "memory" | "schedules";
+/** monitors 不在工具条上：从回复框上方那一行、会话里那一行点进去。 */
+export type BotPanelKind = "search" | "memory" | "schedules" | "monitors";
 
 /** 侧栏那一行里的最后一句：任务引用换成任务名，空白并成一个。 */
 export function lineText(text: string, titleOf: (taskId: string) => string | undefined): string {

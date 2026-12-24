@@ -24,7 +24,8 @@
 // 正在跑的这一轮照旧读完，下一轮按新的范围起；要立刻生效由用户自己停掉这一轮（用户 2026-12-14 拍板）。
 //
 // Navi 自己的 MCP 服务不在沙箱里（由 CLI 直接拉起），它走回合凭证，项目可见性由服务端按同一份设置裁
-// （auth/visibility.ts）。服务端代跑的进程（哨兵、托管服务）也不在沙箱里，所以 Bot 一律不许起（bot/registry.ts）。
+// （auth/visibility.ts）。服务端代跑的进程也不在执行器的沙箱里：哨兵另套一层同样范围的系统沙箱（command-confine.ts），
+// 托管服务 Bot 不许起（bot/registry.ts）。
 import { expandHome } from "../git.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
 

@@ -33,6 +33,7 @@
 // 三截都答不出来时**一律不静默当执行者**:要么由调用方显式指定唤醒目标,要么拒绝这次创建。
 import { and, eq } from "drizzle-orm";
 import { MONITOR_WAKE_TARGETS, OWN_MONITOR_KIND, monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
+import { botOfTask } from "./bot/registry.js";
 import { isTaskRevoked } from "./claude-monitor-revoked.js";
 import { db, dbClient } from "./db/index.js";
 import { freeReviewRuns, monitors, regressionEvidence } from "./db/schema.js";
@@ -213,7 +214,7 @@ export async function monitorSourceGate(
   if (isTaskRevoked(task.id)) {
     return { blocked: TASK_REVOKED, role: null, reviewRun: null, reviewRound: null };
   }
-  const blocked = monitorBlockedReason(task);
+  const blocked = monitorBlockedReason(task, { conversation: !!await botOfTask(task.id) });
   // 归档不吃审查豁免(任务都收柜子了,审查链也没有续下去的地方),也就不必查任何东西。
   if (task.archived) return { blocked, role: null, reviewRun: null, reviewRound: null };
   // 核验没过 ⇒ 这次调用不属于任何人。**不许退回默认**:那正是「未知静默变成执行者」。
@@ -334,7 +335,8 @@ export async function monitorWakeGate(
       ? null
       : REVIEW_FINISHED;
   }
-  return monitorBlockedReason(task);                 // 执行者挂的:照终态老规矩
+  // 执行者挂的:照终态老规矩(Bot 的对话没有终态)。
+  return monitorBlockedReason(task, { conversation: !!await botOfTask(task.id) });
 }
 
 /** 这个任务上**正在进行**的那次自由工作流审查（`reviewing` 是持久状态）与它的轮次。 */

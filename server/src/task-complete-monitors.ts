@@ -70,6 +70,7 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { monitorEventTally } from "@navi/shared/monitor-silence";
 import { OWN_MONITOR_KIND, monitorIdFromOrigin } from "@navi/shared/monitor";
+import { botOfTask } from "./bot/registry.js";
 import { db } from "./db/index.js";
 import { monitorLogBytes } from "./monitors.js";
 import { monitors, sessions } from "./db/schema.js";
@@ -184,6 +185,8 @@ type Blocking = { live: MonitorFacts[]; unread: { label: string }[]; inflight: M
 
 async function blockingSets(taskId: string): Promise<Blocking> {
   const out: Blocking = { live: [], unread: [], inflight: [], handed: [] };
+  // Bot 的对话落回 done 不收哨兵（status.ts），也就没有会被这次落位毁掉的东西：不拦，也不改成检查点暂停。
+  if (await botOfTask(taskId)) return out;
   for (const r of await unsettledMonitorResponsibility(db, taskId)) {
     if (await sparedByReview({ sourceReviewRun: r.reviewRun, sourceReviewRound: r.reviewRound,
       sourceReviewGeneration: r.reviewGeneration })) continue;

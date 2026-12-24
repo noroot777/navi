@@ -16,8 +16,8 @@ export type TrayMonitors = {
   ended: ReadonlySet<string>;
   /** 任务此刻在跑一轮（或排着队要跑）：哨兵是这一轮里挂上的，不是在「等」它。 */
   running: boolean;
-  /** agent 用 `pause_task` 留下的续跑交代；在等的时候照抄进说明。 */
-  resumePrompt: string | null;
+  /** agent 用 `pause_task` 留下的续跑交代；在等的时候照抄进说明。Bot 的对话没有这回事，不传。 */
+  resumePrompt?: string | null;
   /** 这个任务上有一条已预约、还没开跑的审查。 */
   reviewArmed: boolean;
   onOpen: (monitorId: string) => void;
@@ -95,7 +95,8 @@ function MonitorNote({ monitor, monitors }: { monitor: TaskMonitor; monitors: Tr
       : <p>
         有事件时会把{session}重新叫醒。
         {/* 交代原文照抄：它是 agent 对自己说的话，用户要判断的恰恰是「醒了之后它会接着做什么」。 */}
-        {resumePrompt ? <> 等到以后：<q>{resumePrompt}</q></> : <> 这一轮没留下续跑交代，醒来时它只会收到事件正文。</>}
+        {resumePrompt ? <> 等到以后：<q>{resumePrompt}</q></>
+          : resumePrompt === null && <> 这一轮没留下续跑交代，醒来时它只会收到事件正文。</>}
         {reviewArmed && <> 已预约的审查会等这件事落地、任务续跑结束之后再开始。</>}
       </p>}
     {unclaimed && <p className="is-stuck">

@@ -3,19 +3,24 @@ import type { BotHistoryHit, BotView } from "@navi/shared/bot";
 import { X } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
 import type { Notify } from "../lib/notify.ts";
+import type { TaskMonitorsState } from "../monitors/useTaskMonitors.ts";
 import { formatInstant } from "../task-detail/utils.ts";
 import { BotMemoryPanel } from "./BotMemoryPanel.tsx";
+import { BotMonitorPanel, type MonitorSpot } from "./BotMonitorPanel.tsx";
 import { BotSchedulePanel } from "./BotSchedulePanel.tsx";
 import type { BotPanelKind } from "./BotSidebarPanel.tsx";
 import type { ConversationSpot } from "./conversationJump.ts";
 
-// 对话旁边那一栏：侧栏工具条上的搜索对话 / 记忆 / 定时点开在这里（docs/bots.md §3、§5），对话照旧在左边看得见。
+// 对话旁边那一栏：侧栏工具条上的搜索对话 / 记忆 / 定时点开在这里（docs/bots.md §3、§5），
+// 哨兵从对话里那一行点进来；对话照旧在左边看得见。
 
-const TITLES: Record<BotPanelKind, string> = { search: "搜索对话", memory: "记忆", schedules: "定时" };
+const TITLES: Record<BotPanelKind, string> = { search: "搜索对话", memory: "记忆", schedules: "定时", monitors: "哨兵" };
 
-export function BotSidePanel({ bot, panel, onClose, onJump, notify }: {
+export function BotSidePanel({ bot, panel, monitors, monitorSpot, onClose, onJump, notify }: {
   bot: BotView;
   panel: BotPanelKind;
+  monitors: TaskMonitorsState;
+  monitorSpot: MonitorSpot | null;
   onClose: () => void;
   onJump: (spot: ConversationSpot) => void;
   notify: Notify;
@@ -31,6 +36,7 @@ export function BotSidePanel({ bot, panel, onClose, onJump, notify }: {
       </header>
       {panel === "memory" && <BotMemoryPanel key={bot.id} bot={bot} onCount={setCount} onJump={onJump} notify={notify} />}
       {panel === "schedules" && <BotSchedulePanel key={bot.id} bot={bot} notify={notify} />}
+      {panel === "monitors" && <BotMonitorPanel key={bot.id} monitors={monitors} spot={monitorSpot} />}
       {panel === "search" && <BotSearch key={bot.id} bot={bot} onJump={onJump} />}
     </aside>
   );
