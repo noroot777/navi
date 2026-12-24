@@ -52,7 +52,7 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
 
   init(webView: WKWebView, origin: URL, local: Bool,
        hasPermission: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
-       askPermission: @escaping @MainActor () -> Void = ComputerPreviewBridge.requestPermission,
+       askPermission: @escaping @MainActor () -> Void = { ScreenRecordingAccess.shared.ask() },
        makeCapture: @escaping () -> ComputerPreviewCapturing = { ComputerPreviewStream() }) {
     self.webView = webView; self.origin = origin; self.local = local
     self.hasPermission = hasPermission; self.askPermission = askPermission; self.makeCapture = makeCapture
@@ -173,9 +173,58 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
   }
 
   private static let deliver = "window.dispatchEvent(new CustomEvent('navi:computer-preview', {detail: payload}));"
-  private static func requestPermission() {
-    if !CGPreflightScreenCaptureAccess(), !CGRequestScreenCaptureAccess(),
-       let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+}
+
+/// 向系统要录屏权限。
+///
+/// 系统把授权记在授权那一刻的签名上。0.4.1 及以前的签名每一版都变（见 scripts/sign-app.sh），那时留下的
+/// 记录在系统设置里开关仍开着，对现在这一版却不作数；有它占着，系统既不再弹窗，拨开关也看不出要拨什么。
+/// 所以没有权限时先清掉这个包标识的旧记录再要。每次打开 app 只清一次：再往后的记录就是这一版自己的了。
+@MainActor
+final class ScreenRecordingAccess {
+  static let shared = ScreenRecordingAccess()
+  private let granted: () -> Bool
+  private let request: () -> Bool
+  private let forget: () async -> Void
+  private let openSettings: @MainActor () -> Void
+  private var forgotten = false
+  private var asking = false
+
+  init(granted: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+       request: @escaping () -> Bool = { CGRequestScreenCaptureAccess() },
+       forget: @escaping () async -> Void = ScreenRecordingAccess.forgetRecord,
+       openSettings: @escaping @MainActor () -> Void = ScreenRecordingAccess.openPrivacySettings) {
+    self.granted = granted; self.request = request; self.forget = forget; self.openSettings = openSettings
+  }
+
+  func ask() {
+    guard !asking, !granted() else { return }
+    asking = true
+    Task {
+      defer { asking = false }
+      if !forgotten {
+        forgotten = true
+        await forget()
+      }
+      if !request() { openSettings() }
+    }
+  }
+
+  private static func forgetRecord() async {
+    guard let id = Bundle.main.bundleIdentifier else { return }
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      let reset = Process()
+      reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+      reset.arguments = ["reset", "ScreenCapture", id]
+      reset.standardOutput = FileHandle.nullDevice
+      reset.standardError = FileHandle.nullDevice
+      reset.terminationHandler = { _ in done.resume() }
+      do { try reset.run() } catch { reset.terminationHandler = nil; done.resume() }
+    }
+  }
+
+  private static func openPrivacySettings() {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
       NSWorkspace.shared.open(url)
     }
   }

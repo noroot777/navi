@@ -67,7 +67,7 @@ const build = spawnSync("swiftc", ["-swift-version", "5", "-target", "arm64-appl
 assert.equal(build.status, 0, build.stderr);
 
 /** 一份空壳 Navi.app（或改名前的 Ash.app）：版本、要不要一打开就查更新、看哪份 appcast；更新配置同 build.sh。 */
-function makeApp(dir, version, { check, name = "Navi", id = bundleId, feed = feedURL }) {
+function makeApp(dir, version, { check, name = "Navi", id = bundleId, feed = feedURL, stable = false }) {
   const app = join(dir, `${name}.app`);
   mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
   mkdirSync(join(app, "Contents/Frameworks"), { recursive: true });
@@ -93,7 +93,9 @@ function makeApp(dir, version, { check, name = "Navi", id = bundleId, feed = fee
   <key>ProbeLog</key><string>${log}</string>
   ${check ? "<key>ProbeCheck</key><true/>" : ""}
 </dict></plist>`);
-  assert.equal(spawnSync("codesign", ["--force", "--sign", "-", app]).status, 0);
+  // 已装的旧版是默认的 ad-hoc 签名（要求 = 那一版的 cdhash），新版的要求是包标识：两种都用得上。
+  const signed = stable ? spawnSync("bash", [join(mac, "scripts/sign-app.sh"), app], { encoding: "utf8" }) : spawnSync("codesign", ["--force", "--sign", "-", app], { encoding: "utf8" });
+  assert.equal(signed.status, 0, signed.stderr);
   bundles.push(app);
   return app;
 }
@@ -128,7 +130,7 @@ async function runOnce(installed, feed, { until }) {
 
 try {
   const staging = join(temporary, "new");
-  const fresh = makeApp(staging, "20000101.0002", { check: false });
+  const fresh = makeApp(staging, "20000101.0002", { check: false, stable: true });
   const good = join(temporary, "feed-good");
   const release = spawnSync(process.execPath, [join(mac, "scripts/release.mjs"), "--local", good, "--app", fresh, "--ed-key-file", keyFile, "--notes", "新版"],
     { encoding: "utf8", env: { ...cleanEnv, NAVI_MAC_RELEASE_ARTIFACTS: join(temporary, "artifacts") } });

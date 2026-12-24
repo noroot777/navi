@@ -48,8 +48,33 @@ private final class SyntheticCapture: NSObject, ComputerPreviewCapturing {
   func stop() { stopped = true; timer?.invalidate(); timer = nil }
 }
 
+/// 旧版本留下的授权记录：开关开着、对这一版不作数，占着位置时系统不再弹窗。
+@MainActor
+private func staleGrantIsReplaced() {
+  var steps: [String] = []
+  var stale = true
+  var allowed = false
+  let access = ScreenRecordingAccess(granted: { allowed },
+    request: { steps.append(stale ? "request-ignored" : "request-prompts"); return false },
+    forget: { steps.append("forget"); stale = false },
+    openSettings: { steps.append("settings") })
+  access.ask(); access.ask()
+  until { steps.last == "settings" }
+  require(steps == ["forget", "request-prompts", "settings"], "a stale record is cleared before asking, once per click burst: \(steps)")
+  steps = []
+  access.ask()
+  until { steps.last == "settings" }
+  require(steps == ["request-prompts", "settings"], "this version's own record is never cleared: \(steps)")
+  steps = []; allowed = true
+  access.ask()
+  RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+  require(steps.isEmpty, "nothing is touched once access is granted: \(steps)")
+  print("PASS screen recording access: a record left by an earlier signature is replaced, a valid one is left alone")
+}
+
 @MainActor
 private func run() {
+  staleGrantIsReplaced()
   let origin = URL(string: CommandLine.arguments[1])!
   let application = NSApplication.shared
   application.setActivationPolicy(.accessory)
