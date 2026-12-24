@@ -133,7 +133,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
 
   return (
     <section className="bot-page" aria-label={bot.name}>
-      <div className="bot-page-main task-detail-main">
+      <div className="bot-page-main task-detail-main" data-swipe-area>
         {header}
         <TaskRefProvider render={card}>
           <BotFeedContext.Provider value={feed}>

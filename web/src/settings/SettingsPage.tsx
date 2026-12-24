@@ -221,7 +221,7 @@ export function SettingsPage({
         </nav>
       </aside>
 
-      <main className="settings-main">
+      <main className="settings-main" data-swipe-area>
         <div className="settings-content" data-wide={WIDE_SECTIONS.includes(section) ? "yes" : "no"}>
           {section === "providers" && <ProvidersSettings notify={notify} onOpen={onSection} />}
           {section === "executors" && <ExecutorsSettings notify={notify} />}
