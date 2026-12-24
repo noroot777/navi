@@ -161,7 +161,11 @@ export async function deferOpenDispute(
         onCommitted: () => { committed = true; },
       });
     } catch (error) {
-      if (!committed) throw error;
+      if (!committed) {
+        // 同一条连接上的读看得见没提交的裁定：中间若有人读到过「已裁定」，这一声让面板和列表都追回来。
+        bus.publish({ type: "task.review", taskId: source.id });
+        throw error;
+      }
       console.error(`[navi] 已转成独立任务，读回或广播时出错 ${taskId}:`, error);
     }
     // 不等下一次扫描，当场催一下；没起成有退避重试（launch-request.ts）。
