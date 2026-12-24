@@ -46,7 +46,7 @@ Navi 管的不是某一个 AI 编程工具，而是管这些工具怎么干活�
    ```bash
    xattr -dr com.apple.quarantine /Applications/Navi.app
    ```
-4. 以后从菜单「Navi → 检查更新…」升级。
+4. 以后到「设置 → 关于与更新」升级。
 
 > 装过旧版 **Ash.app** 的：Navi 首次打开会自动接管 Ash 的设置和数据，细节见 [desktop/macos/README.md](desktop/macos/README.md#从-ashapp-升级)。
 

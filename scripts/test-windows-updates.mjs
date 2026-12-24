@@ -320,9 +320,12 @@ try {
     });
     const next = (test, what) => waitFor(what, () => sent.find((message) => !message.taken && test(message))).then((message) => { message.taken = true; return message; });
     controller.start();
-    controller.receive({ type: "menu", id: "checkUpdates" });
-    const check = await next((message) => message.type === "updateCheck", "updateCheck");
+    const page = () => sent.filter((message) => message.type === "appState").at(-1)?.state;
+    controller.receive({ type: "report", kind: "app:checkUpdates" });
+    const check = await next((message) => message.type === "updateCheck", "设置页上点的 updateCheck");
+    assert.equal(page().checking, true, "查的时候页面上写着「正在检查…」");
     controller.receive({ type: "updateResult", id: check.id, version: null });
+    await waitFor("查完页面恢复", () => page().checking === false);
     const latest = await next((message) => message.type === "dialog" && message.title === "已经是最新版", "已是最新的对话框");
     controller.receive({ type: "dialogResult", id: latest.id, index: 0 });
     await waitFor("菜单", () => sent.find((message) => message.type === "menu"));

@@ -1,6 +1,6 @@
 // 什么时候查更新、问不问、装不装（对应 mac 的 Updater.swift；查、下、验签、交给安装包在壳里，见 shell/src/update.rs）。
 //
-// 带更新源的构建（NAVI_WIN_UPDATES=1）起来 1 分钟后查一次，之后每 6 小时一次；托盘「检查更新…」随时查。
+// 带更新源的构建（NAVI_WIN_UPDATES=1）起来 1 分钟后查一次，之后每 6 小时一次；托盘和设置页「关于与更新」的「检查更新…」随时查。
 // 查到新版就问用户：「现在更新」「跳过这一版」「以后再说」（关掉对话框按最后一个算）（记在 settings.json 的 skippedVersion，自动检查不再问它，
 // 手动检查照样摆出来）。点了「现在更新」窗口盖上下载进度，下完壳把安装包交给系统、自己退出，安装包装完重开 Navi。
 // 换的只是壳：服务和 agent 不停，新壳起来后再按 handover.mjs 换到新运行时。
@@ -34,7 +34,7 @@ export const installerURL = (version) => {
 
 export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UPDATES === "1", busy = () => null, timing = {} }) {
   const t = { first: FIRST_CHECK_MS, interval: INTERVAL_MS, check: CHECK_LIMIT_MS, install: INSTALL_LIMIT_MS, stall: STALL_LIMIT_MS, cancelReply: CANCEL_REPLY_MS, settle: SETTLE_GRACE_MS, ...timing };
-  const state = { serial: 0, generation: randomBytes(4).toString("hex"), pending: new Map(), timer: null, busy: false, installing: null, download: null };
+  const state = { serial: 0, generation: randomBytes(4).toString("hex"), pending: new Map(), timer: null, busy: false, checking: false, installing: null, download: null };
 
   /** 发给壳、等它回话；给了 limitMs，到了还没回就按 { error, timedOut } 收场。返回 { id, done, settle }。 */
   function request(message, limitMs = null) {
@@ -59,6 +59,12 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
     state.timer = setTimeout(() => { void check({ manual: false }).finally(() => schedule(t.interval)); }, delay);
   }
 
+  /** 查的那一阵（连不上时要好几十秒）设置页上的按钮写着「正在检查…」。 */
+  function setChecking(checking) {
+    state.checking = checking;
+    ui.checking?.();
+  }
+
   async function check({ manual }) {
     if (!enabled) {
       if (manual) await ui.alert("这一版不自动更新", "这份 Navi 没带更新源（开发时的便携版）。装正式的安装包才会自动更新。");
@@ -74,7 +80,9 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
     if (state.busy) return;
     state.busy = true;
     try {
+      setChecking(true);
       const found = await request({ type: "updateCheck" }, t.check).done;
+      setChecking(false);
       if (found.error) {
         ui.log(`检查更新失败：${found.error}`);
         const why = found.network ? "连不上 GitHub，检查一下网络或系统代理。" : found.error;
@@ -109,7 +117,7 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
 
   async function install(version) {
     const other = busy();
-    if (other) return void await ui.alert("现在不能更新", `${other}，等它完了再从托盘菜单「检查更新…」更新。`);
+    if (other) return void await ui.alert("现在不能更新", `${other}，等它完了再到「设置 → 关于与更新」更新。`);
     state.installing = version;
     const download = { ...request({ type: "updateInstall", version }), version, received: 0, percent: null, retry: 0, phase: "downloading", stall: null, reply: null, aborting: null };
     state.download = download;
@@ -132,11 +140,11 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
     if (result.cancelled) return ui.log(`取消了更新到 ${version}`);
     if (result.unknown) {
       ui.log(`更新到 ${version} 结果不明：${result.error}`);
-      return void await ui.alert("更新结果不明", `${result.error}\n\n安装程序可能还在运行，装完 Navi 会自己重新打开；它结束之前不会开始第二次安装。一直没有动静的话，可以从托盘菜单「检查更新…」再试。`);
+      return void await ui.alert("更新结果不明", `${result.error}\n\n安装程序可能还在运行，装完 Navi 会自己重新打开；它结束之前不会开始第二次安装。一直没有动静的话，可以到「设置 → 关于与更新」再试。`);
     }
     ui.log(`更新到 ${version} 没装上：${result.error}`);
     if (result.network) return offerOtherWays(version, result.stalled ? result.error : "连不上 GitHub，安装包没下下来");
-    await ui.alert("更新没装上", `${result.error || "原因不明"}\n\n现在的版本照常能用，可以稍后从托盘菜单「检查更新…」再试。`);
+    await ui.alert("更新没装上", `${result.error || "原因不明"}\n\n现在的版本照常能用，可以稍后到「设置 → 关于与更新」再试。`);
   }
 
   /** 下不下来（连不上、断了、一直没有数据）：给两条接着走的路。 */
@@ -213,6 +221,8 @@ export function createUpdates({ cfg, send, ui, enabled = process.env.NAVI_WIN_UP
     checkNow: () => void check({ manual: true }),
     receive,
     cancel,
+    /** 正在查有没有新版。 */
+    get checking() { return state.checking; },
     get installing() { return state.installing; },
     /** 在更新的那一趟：{ version, phase: downloading | installing }，没有是 null。 */
     get stage() { return state.download ? { version: state.download.version, phase: state.download.phase } : null; },

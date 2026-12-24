@@ -139,7 +139,7 @@ node desktop/windows/scripts/make-icon.mjs   # 标改了才要：在 mac 上重�
 
 ## 自更新
 
-Tauri updater（`tauri-plugin-updater`，`shell/src/update.rs`）。托盘「检查更新…」，另外起来 1 分钟后查一次、之后每 6 小时一次（`launcher/updates.mjs`）。两个公开仓库，都在 `release.json`：
+Tauri updater（`tauri-plugin-updater`，`shell/src/update.rs`）。「设置 → 关于与更新」或托盘「检查更新…」，另外起来 1 分钟后查一次、之后每 6 小时一次（`launcher/updates.mjs`）。两个公开仓库，都在 `release.json`：
 
 - **安装包**在 [noroot777/navi](https://github.com/noroot777/navi) 的 Release `v<版本>` 上（和 mac 的 dmg 同一个 Release），`Navi-<版本>-x64-setup.exe`。新用户下载安装的、更新用的是同一个文件。
 - **更新清单**是素材库 [noroot777/materials](https://github.com/noroot777/materials) 的 `navi/win/latest.json`（Tauri 的静态 JSON：版本、说明、日期、`windows-x86_64` 的地址和签名），壳里编的是它在 raw.githubusercontent 上的地址。

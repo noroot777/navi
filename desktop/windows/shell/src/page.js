@@ -131,7 +131,7 @@
 
   // 系统通知的入口（web/src/lib/systemNotify.ts 认它；mac 壳那边是 webkit.messageHandlers.naviNotify）。
   window.__naviNotify = (notice) => { try { window.__TAURI_INTERNALS__.invoke("page_notify", { notice }); } catch {} };
-  // 设置页「桌面应用」那一节（web/src/lib/desktopApp.ts）点的托盘菜单项，借 page_report 交给控制器；状态由控制器经
+  // 设置页「桌面应用」「关于与更新」两节（web/src/lib/desktopApp.ts）点的托盘菜单项，借 page_report 交给控制器；状态由控制器经
   // app_state 推回 __naviAppState。
   window.__naviApp = (action) => post("app:" + action);
   // 监听挂在 document 上、带 subtree，<html> 晚到也收得到；文档读完时再补报一次当前值，防它在监听生效之前就写好了。
