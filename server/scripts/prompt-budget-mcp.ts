@@ -44,7 +44,8 @@ export const MCP_TOOL_BUDGETS: Record<string, number> = {
   "mcp/resolve_project": 250,
   "mcp/run_group": 320,
   // 2026-11-15 +10：有前置没站稳时回 waiting 的那半句。
-  "mcp/run_task": 350,
+  // 2026-12-24 +200（540 实测）：补记早先加的 `expectedFailure` —— Bot 重派带上那一次失败的身份，当时漏改这里。
+  "mcp/run_task": 550,
   // 「怎么登记回归」的机制住在这里而不在每轮前言（见 mcp/src/tools/monitor.ts 文件头）：
   // 一份工具说明换掉每一轮都重发一遍，所以它大得有理由，但仍然要有个顶。
   "mcp/start_monitor": 5100,
