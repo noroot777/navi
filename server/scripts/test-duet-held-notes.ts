@@ -6,10 +6,11 @@
 //   ④ 占着队列执行位、还没起来时按了暂停：回到「等你裁决」，不是待办；放开后接着谈；
 //   ⑤ 人点了运行、占着执行位还没起来时按了暂停：回到待办，当没起过；放开后照常起。
 //   ⑥ 收了口的（完成、失败）开机补谈，占到了锁、还没开工就被按住：放开后照样接着谈，不管从哪儿放开；真的谈过、没谈成的不自己再来。
+//   ⑦ 开机那一趟没办成（正被占着、记录读不了、查库出错），以及起跑途中任何一次读写库出错：好了之后由 tick 接上，要么记失败，不会没人管。
 //
 // 跑法（自带临时库，执行器是假的）：npm -w server run test:duet-gate-version（排在它后面）
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -21,15 +22,15 @@ process.env.NAVI_RUNS_DIR = join(root, "runs");
 
 let failure: unknown = null;
 try {
-  const { db, ensureSchema } = await import("../src/db/index.js");
+  const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
   const { groups, projects, queueItems, tasks } = await import("../src/db/schema.js");
   const { holdDispatched, releaseDispatched } = await import("../src/dispatch-hold.js");
-  const { pendingGateNote, resumePendingNotes } = await import("../src/duet/pending-note.js");
+  const { acceptGateNote, pendingGateNote, resumePendingNotes } = await import("../src/duet/pending-note.js");
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
   const { mountGroupRoutes } = await import("../src/group-routes.js");
   const { startLaunchRequests } = await import("../src/launch-request.js");
-  const { claimOwnTurn, isTurnClaimed, releaseTurn } = await import("../src/runs.js");
+  const { claimOwnTurn, claimWorkspaceTurn, isTurnClaimed, releaseTurn } = await import("../src/runs.js");
   const { tick } = await import("../src/schedules.js");
   const { mountTaskRunRoutes } = await import("../src/task-run-routes.js");
   const { Hono } = await import("hono");
@@ -136,8 +137,9 @@ try {
       // 前面那条在等人答复：不会自己动，后面两场都轮不到。
       await seed(group, "serial", [
         { id: first, status: "paused", body: { question: "选哪个" } },
-        { id: second, status: "awaiting_review", owes: true }, { id: closed, status: "done", owes: true },
+        { id: second, status: "awaiting_review", owes: true }, { id: closed, status: "done", owes: how === "开机" },
       ]);
+      if (how !== "开机") await acceptGateNote(closed, { kind: "inject", text: "补风险" }, null, [] as never); // 这个进程里收下的
       await enter(group);
       await settle();
       await waits(second, "awaiting_review", how);
@@ -248,6 +250,70 @@ try {
     await settle();
     assert.equal(started, before, "没谈成的不自己再来");
     console.log("✓ 收了口的开工前被按住：三种放开都接着谈；谈过没成的等人重试");
+    broken = false;
+    await db.update(tasks).set({ duetPendingNote: null }).where(eq(tasks.id, "xa"));
+  }
+
+  // ── ⑦ 开机那一趟没办成 ────────────────────────────────────────────────────
+  {
+    const execute = dbClient.execute.bind(dbClient) as (statement: unknown) => Promise<unknown>;
+    const intercept = (before: (sql: string) => void) => {
+      (dbClient as unknown as { execute: typeof execute }).execute = async (statement) => {
+        before(typeof statement === "string" ? statement : (statement as { sql: string }).sql);
+        return execute(statement);
+      };
+      return () => { (dbClient as unknown as { execute: typeof execute }).execute = execute; };
+    };
+    const trouble: [string, (id: string) => () => void][] = [
+      ["工作区正被占着", (id) => claimWorkspaceTurn([id])!],
+      ["记录读不了", (id) => {
+        renameSync(transcript(id), `${transcript(id)}.bak`);
+        mkdirSync(transcript(id));
+        return () => { rmSync(transcript(id), { recursive: true }); renameSync(`${transcript(id)}.bak`, transcript(id)); };
+      }],
+      ["查库出错", () => intercept((sql) => { if (/from "tasks".*"duet_pending_note" is not null/i.test(sql)) throw new Error("读不出来"); })],
+    ];
+    let n = 0;
+    for (const [what, begin] of trouble) for (const status of ["done", "failed"]) for (const mode of ["parallel", "serial"] as const) {
+      const id = `b${n++}`;
+      const where = `${what} × ${status} × ${mode}`;
+      await seed(`g-${id}`, mode, [{ id, status, owes: true }]);
+      const before = started;
+      const over = begin(id);
+      await resumePendingNotes().catch(() => {});
+      await tick();
+      await settle();
+      over();
+      assert.deepEqual([started, (await row(id)).status, !!await pendingGateNote(id)], [before, status, true], `${where}：先留着`);
+      await tick();
+      await until(async () => await pendingGateNote(id) === null, `${where}：好了就接着谈`);
+      await done(id);
+    }
+
+    // 从开机查库到 CLI 起来，每一次读写库轮流坏一回：只许两种下场，接着谈成了，或者明明白白记成失败（那句还在）。
+    const ends = new Map<string, number>();
+    for (const mode of ["parallel", "serial"] as const) for (let at = 1; ; at++) {
+      const id = `${mode}-${at}`;
+      await seed(`g-${id}`, mode, [{ id, status: "done", owes: true }]);
+      const before = started;
+      let seen = 0;
+      const over = intercept(() => { if (started === before && ++seen === at) throw new Error(`第 ${at} 次读写库坏了`); });
+      await resumePendingNotes().catch(() => {});
+      await settle();
+      await until(() => !isTurnClaimed(id), `${id}：第一趟走完`);
+      over();
+      await tick();
+      let end = "";
+      await until(async () => {
+        const [now, owes] = [(await row(id)).status, !!await pendingGateNote(id)];
+        end = isTurnClaimed(id) ? "" : now === "done" && !owes ? "谈成了" : now === "failed" && owes ? "记了失败" : "";
+        return !!end;
+      }, `${id}：那句没人管了`);
+      ends.set(end, (ends.get(end) ?? 0) + 1);
+      await db.update(tasks).set({ duetPendingNote: null }).where(eq(tasks.id, id));
+      if (seen < at) { assert.ok(at > 10, "前提：真的一步步坏过"); break; }
+    }
+    console.log(`✓ 开机那一趟没办成的，好了由 tick 接上；起跑途中逐次弄坏：${[...ends].map(([end, count]) => `${end} ${count} 次`).join("、")}`);
   }
 } catch (error) {
   failure = error;

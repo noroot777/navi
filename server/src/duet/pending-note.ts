@@ -12,7 +12,7 @@
 // 记录里那一行带着这句话的 id，它才是「谈过了」的凭据：清掉那一笔没写成，读的时候照样认得出来（recorded），不说第二遍。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, notInArray, or, sql } from "drizzle-orm";
 import type { GateAction, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
@@ -58,15 +58,19 @@ function joined(owed: GateNoteAction, next: GateNoteAction): GateNoteAction {
  * 跟这句话同一笔落库。
  */
 export async function acceptGateNote(taskId: string, said: GateNoteAction, actingUserId: string | null, handed: HandableUploads): Promise<GateNoteAction> {
-  return db.transaction(async (transaction) => {
+  let first = false;
+  const action = await db.transaction(async (transaction) => {
     const row = (await transaction.select({ note: tasks.duetPendingNote }).from(tasks).where(eq(tasks.id, taskId))).at(0);
     const owed = owedNote(taskId, row?.note);
+    first = !owed;
     const action = owed ? joined(owed.action, said) : said;
     await transaction.update(tasks).set({ duetPendingNote: JSON.stringify({ id: id(), action, actingUserId } satisfies PendingNote) })
       .where(eq(tasks.id, taskId));
     await handUploads(handed, taskId, transaction);
     return action;
   }, { behavior: "immediate" });
+  if (first) handledHere.add(taskId); // 说这句的人就在跟前，由他这一下起跑；并进上一个进程那句的，照那句算
+  return action;
 }
 
 export async function pendingGateNote(taskId: string): Promise<PendingNote | null> {
@@ -102,36 +106,35 @@ async function heldBack(taskId: string, seated: boolean): Promise<string | null>
 }
 
 /**
- * 开机要接着谈、还没真的谈起来的：收了口的（完成、失败）只有开机才自己接着谈，光看库里的状态，分不出它是在等着谈，还是补谈过、
- * 又没谈成的（那种等人重试）。没轮到、被按住、占到了锁却在开工前撤回，都还在等。进程没了不用记，下次开机会重新来认。
+ * 哪些讨论的意见，这个进程已经有过交代：真的有一句起来了（turn.ts，不管谁起的）、没起来已经按失败了结（run-state.ts），
+ * 或者就是在这个进程里收下的。收了口的（完成、失败）只替上一个进程接着谈，有过交代的等人重试，光看库里的状态分不出这两种。
+ *
+ * 记的是「交代过」，不是「还在等」：没记上的一律还欠着。开机那一次查库失败、记录读不了、正被占着、没轮到、被按住、开工前
+ * 撤回，哪一步停下都不用登记，下一次来问自然还在。反过来记，就得保证每个中途退出的地方都先登记过，漏一处那句就再没人管。
  */
-const waitingStart = new Set<string>();
-/** 这场讨论真的有一句起来了（turn.ts，不管谁起的），或者没起来、已经按失败了结（run-state.ts）。 */
-export const noteStarted = (taskId: string): void => { waitingStart.delete(taskId); };
+const handledHere = new Set<string>();
+export const noteStarted = (taskId: string): void => { handledHere.add(taskId); };
 
-/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。 */
+/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。这一趟没办成的，之后每一次来问都会再办。 */
 export async function resumePendingNotes(): Promise<void> {
-  for (const task of await owing()) await startOwed(task, true);
+  handledHere.clear();
+  await sweepPendingNotes();
 }
 
-/** 停在闸口、还欠着一句的，和开机时没谈起来的：现在轮得到就接着谈。`within` = 只看这几条。 */
+/** 还欠着一句的：停在闸口的，和收了口、这个进程还没交代过的。现在轮得到就接着谈。`within` = 只看这几条。 */
 export async function sweepPendingNotes(within?: string[]): Promise<void> {
-  for (const task of await owing(or(eq(tasks.status, "awaiting_review"), inArray(tasks.id, [...waitingStart])), within)) await startOwed(task);
-}
-
-type Owing = { id: string; groupId: string | null };
-
-function owing(which?: SQL, within?: string[]): Promise<Owing[]> {
-  return db.select({ id: tasks.id, groupId: tasks.groupId }).from(tasks)
-    .where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false), which, within && inArray(tasks.id, within)));
+  const owing = await db.select({ id: tasks.id, groupId: tasks.groupId, note: tasks.duetPendingNote }).from(tasks).where(and(
+    isNotNull(tasks.duetPendingNote), eq(tasks.archived, false), within && inArray(tasks.id, within),
+    or(eq(tasks.status, "awaiting_review"), and(inArray(tasks.status, ["done", "failed"]), notInArray(tasks.id, [...handledHere]))),
+  ));
+  for (const task of owing) await startOwed(task);
 }
 
 /** 起一条欠着的。返回时要么已经占到回合（谈多久不等），要么这一次没轮到。 */
-async function startOwed({ id: taskId, groupId }: Owing, boot = false): Promise<void> {
+async function startOwed({ id: taskId, groupId, note }: { id: string; groupId: string | null; note: string | null }): Promise<void> {
   try {
-    if (!await pendingGateNote(taskId)) return void (boot && await settleGateNote(taskId)); // 谈过了，只是账没清
     if (isTurnClaimed(taskId)) return;
-    if (boot) waitingStart.add(taskId);
+    if (!owedNote(taskId, note)) return void await settleGateNote(taskId, (JSON.parse(note!) as PendingNote).id); // 谈过了，只是账没清
     if (await heldBack(taskId, false)) return;
     if ((await queueBlockers(taskId)).length) return;
     const claim = await claimLaunchTurn(taskId, groupId);
