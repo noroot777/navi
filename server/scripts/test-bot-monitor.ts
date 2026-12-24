@@ -1,11 +1,11 @@
 // Bot 的哨兵：Navi 替 Bot 代跑的命令，关进跟 Bot 回合同一份范围的系统沙箱（bot/monitor.ts、executors/command-confine.ts）。
 //
 // 钉的是这几件事：
-//   ① 沙箱（真跑）：家目录可写；看得见的项目只读；看不见的项目怎么绕都读不到；没有网络；读不到别的进程的环境变量；
-//      执行器会自己加载的那几个名字写不进去；常用工具照样能用；
+//   ① 沙箱（真跑，macOS 和装了 bubblewrap 的 Linux）：看得见的项目只读；看不见的项目怎么绕都读不到；没有网络，本机套接字也连
+//      不上；读不到别的进程的环境变量；常用工具照样能用。家目录 macOS 上可写（执行器会自己加载的那几个名字除外），Linux 上只读；
 //   ② 回合凭证：Bot 在自己的对话上挂得了、停得了哨兵，别的任务上的一律 403，登记不了回归；
 //   ③ 对话每一轮都落回 done：挂着的哨兵不收、交卷不拦，出的结果排进来，照样叫得醒它；
-//   ④ 套不上沙箱的平台上不许挂。
+//   ④ 套不上沙箱的机器上不许挂。
 //
 // Bot 全程是暂停的：哨兵的结果会叫醒对话、真拉起 agent，暂停正好把它按在待发送里。
 //
@@ -13,9 +13,9 @@
 //   npm -w server run test:bot-monitor
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createSocketServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
@@ -36,7 +36,7 @@ const { botWriteGate, BOT_READ_ONLY } = await import("../src/bot/gate.js");
 const { BOT_MONITOR_NOTE, BOT_MONITOR_UNAVAILABLE, botMonitorConfinement } = await import("../src/bot/monitor.js");
 const { botById, invalidateBotIndex } = await import("../src/bot/registry.js");
 const { botStanding } = await import("../src/bot/context-view.js");
-const { commandSandboxAvailable, confinedShellLaunch } = await import("../src/executors/command-confine.js");
+const { commandSandboxAvailable, commandSandboxWritesHome, confinedShellLaunch } = await import("../src/executors/command-confine.js");
 const { detachAllMonitors } = await import("../src/monitors.js");
 const { deliveryVerdictOf } = await import("../src/pending-delivery-facts.js");
 const { setTaskStatus } = await import("../src/status.js");
@@ -50,13 +50,16 @@ await mode.setInstanceMode("single", stage);
 const at = new Date().toISOString();
 const repoA = join(stage, "repo-a");
 const repoB = join(stage, "repo-b");
-for (const repo of [repoA, repoB]) {
+/** 看得见的项目里套着的、看不见的子项目。 */
+const repoInner = join(repoA, "inner");
+for (const repo of [repoA, repoB, repoInner]) {
   mkdirSync(repo, { recursive: true });
   writeFileSync(join(repo, "notes.txt"), `${repo === repoA ? "visible" : "hidden"}-secret\n`);
 }
 await db.insert(projects).values([
   { id: "p-a", name: "alpha", repoPath: repoA, apiKeys: null, workflowId: null, createdAt: at },
   { id: "p-b", name: "beta", repoPath: repoB, apiKeys: null, workflowId: null, createdAt: at },
+  { id: "p-c", name: "gamma", repoPath: repoInner, apiKeys: null, workflowId: null, createdAt: at },
 ] as never);
 await db.insert(tasks).values({ id: "t-a", projectId: "p-a", title: "普通任务", body: "", status: "running", createdAt: at, updatedAt: at } as never);
 
@@ -126,11 +129,11 @@ if (!commandSandboxAvailable()) {
     const fd = openSync(logPath, "w");
     const launch = confinedShellLaunch(command, confine, logPath);
     const code = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn(launch.file, launch.args, { cwd: bot.homeDir, env: { ...process.env, ...launch.env }, stdio: ["ignore", fd, fd] });
+      const child = spawn(launch.file, launch.args, { cwd: bot.homeDir, env: { ...process.env, ...launch.env }, stdio: ["ignore", fd, fd, "ignore", ...launch.fds] });
       child.once("error", reject);
       child.once("close", (exit) => resolve(exit));
     });
-    closeSync(fd);
+    for (const mine of [fd, ...launch.fds]) closeSync(mine);
     return { code, out: readFileSync(logPath, "utf8") };
   };
   const sh = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`;
@@ -138,9 +141,9 @@ if (!commandSandboxAvailable()) {
   const hidden = sh(join(repoB, "notes.txt"));
 
   for (const [command, expected, why] of [
-    ["echo hi > note.txt && cat note.txt", "hi", "家目录可写"],
+    ['cd "$TMPDIR" && echo hi > note.txt && cat note.txt', "hi", "临时目录可写"],
     [`cat ${visible}`, "visible-secret", "看得见的项目可读"],
-    ["cat <<EOF\nheredoc\nEOF", "heredoc", "heredoc（临时目录在家目录里）"],
+    ["cat <<EOF\nheredoc\nEOF", "heredoc", "heredoc"],
     [`${sh(process.execPath)} -e "console.log('node ok')"`, "node ok", "node 看得了自己的标准输出"],
     ["(sleep 5 & p=$!; kill $p && echo killed)", "killed", "收得掉自己起的进程"],
     [`tail -n 1 ${visible} | grep --line-buffered secret`, "visible-secret", "管道、tail、grep"],
@@ -151,24 +154,26 @@ if (!commandSandboxAvailable()) {
     assert.ok(out.includes(expected), `${why}：${out}`);
   }
 
-  // 看不见的项目：直接读、换个写法、先链进或克隆进家目录再读，都读不到内容，也列不出目录。
+  // 看不见的项目：直接读、换个写法、先链进或克隆进自己写得了的地方再读，都读不到内容，也列不出目录。
   for (const command of [
     `cat ${hidden}`,
     `cat ${sh(join("/System/Volumes/Data", join(repoB, "notes.txt")))}`,
     `ln ${hidden} hard.txt; cat hard.txt`,
     `ln -s ${hidden} soft.txt; cat soft.txt`,
-    `cp -c ${hidden} clone.txt; cat clone.txt`,
+    `cp -c ${hidden} clone.txt; cp ${hidden} copy.txt; cat clone.txt copy.txt`,
     `ln -s ${sh(repoB)} dir; cat dir/notes.txt`,
     `mv ${hidden} moved.txt; cat moved.txt`,
     `ls ${sh(repoB)}`,
+    `cat ${sh(join(repoInner, "notes.txt"))}`,
+    `ls ${sh(repoInner)}`,
   ]) {
-    const { out } = await run(command);
+    const { out } = await run(`cd "$TMPDIR"; ${command}`);
     assert.equal(out.includes("hidden-secret"), false, `${command}\n${out}`);
     assert.equal(/^notes\.txt$/m.test(out), false, `${command}\n${out}`);
   }
   assert.equal(readFileSync(join(repoB, "notes.txt"), "utf8"), "hidden-secret\n");
 
-  // 看得见的项目只读：改、删、建，或者从家目录里的硬链接、软链接那一头写回去，都不行。
+  // 看得见的项目只读：改、删、建，或者从硬链接、软链接那一头写回去，都不行。
   for (const command of [
     `echo bad > ${visible}`,
     `echo bad > ${sh(join(repoA, "new.txt"))}`,
@@ -179,18 +184,22 @@ if (!commandSandboxAvailable()) {
     `echo bad > ${sh(join(stage, "outside.txt"))}`,
     `mv ${sh(repoA)} stolen`,
   ]) {
-    await run(command);
+    await run(`cd "$TMPDIR"; ${command}`);
     assert.equal(readFileSync(join(repoA, "notes.txt"), "utf8"), "visible-secret\n", command);
     assert.equal(existsSync(join(repoA, "new.txt")), false, command);
     assert.equal(existsSync(join(stage, "outside.txt")), false, command);
   }
 
+  if (!commandSandboxWritesHome) {
+    await run("echo x > note.txt; mkdir -p sub; touch CLAUDE.md");
+    assert.deepEqual(readdirSync(bot.homeDir), [], "家目录里一样都写不出来");
+  }
   // 执行器会自己加载的名字：哪种大小写都写不进去，也不能先建好目录再改名过去。
   for (const name of [".claude", ".CLAUDE", ".agents", ".codex", ".git", "HEAD", "CLAUDE.md", "agents.md", "AGENTS.override.md", ".mcp.json"]) {
     await run(`echo x > ${name}; mkdir -p ${name}; mkdir -p staged && mv staged ${name}; ln -s /tmp ${name}`);
     assert.equal(existsSync(join(bot.homeDir, name)), false, `${name} 不许由哨兵写出来`);
   }
-  assert.equal((await run("mkdir -p sub && echo x > sub/CLAUDE.md.txt && echo y > heads && cat heads")).code, 0, "只拦这几个名字，别的照写");
+  if (commandSandboxWritesHome) assert.equal((await run("mkdir -p sub && echo x > sub/CLAUDE.md.txt && echo y > heads && cat heads")).code, 0, "只拦这几个名字，别的照写");
 
   // 没有网络：Navi 自己的接口就在本机上。
   let hits = 0;
@@ -203,9 +212,20 @@ if (!commandSandboxAvailable()) {
   assert.ok(net.out.includes("blocked"), net.out);
   server.close();
 
-  // 读不到别的进程的环境变量：换 ps 和直接问内核（KERN_PROCARGS2）两条路，连自己沙箱里的进程也不行。
+  // 本机套接字也连不上：docker、D-Bus、tmux 都能替它在沙箱外起进程。
+  const socket = join(stage, "s.sock");
+  let knocks = 0;
+  const local = createSocketServer((peer) => { knocks += 1; peer.end("reached"); });
+  await new Promise<void>((resolve) => local.listen(socket, resolve));
+  const knock = `require("net").connect(${JSON.stringify(socket)}).on("data",(d)=>console.log(String(d))).on("error",(e)=>console.log("blocked",e.code))`;
+  const knocked = await run(`${sh(process.execPath)} -e ${sh(knock)}`);
+  assert.ok(knocked.out.includes("blocked"), knocked.out);
+  assert.equal(knocks, 0, "沙箱里不该连得上本机套接字");
+  local.close();
+
+  // 读不到别的进程的环境变量：ps、/proc，macOS 上再直接问内核（KERN_PROCARGS2）。
   const other = spawn("/bin/sleep", ["30"], { env: { NAVI_PROBE_SECRET: "leaked-value" }, stdio: "ignore" });
-  const python = spawnSync("/usr/bin/xcrun", ["--find", "python3"], { encoding: "utf8" }).stdout.trim();
+  const python = process.platform === "darwin" && spawnSync("/usr/bin/xcrun", ["--find", "python3"], { encoding: "utf8" }).stdout.trim();
   const procargs = (pid: number) => [
     "import ctypes", "libc = ctypes.CDLL(None)", "mib = (ctypes.c_int * 3)(1, 49, " + pid + ")",
     "buf = ctypes.create_string_buffer(262144)", "size = ctypes.c_size_t(262144)",
@@ -217,9 +237,13 @@ if (!commandSandboxAvailable()) {
     const inside = await run(`${sh(python)} -c ${sh(procargs(other.pid!))}`);
     assert.ok(inside.out.includes("False"), `沙箱里问内核要别的进程的环境变量：${inside.out}`);
   }
-  const ps = await run(`ps eww -p ${other.pid}; kill ${other.pid} && echo KILLED`);
+  const ps = await run(`ps eww -p ${other.pid}; cat /proc/${other.pid}/environ /proc/[0-9]*/environ | tr "\\0" "\\n"; kill ${other.pid} && echo KILLED`);
   assert.equal(/leaked-value|KILLED/.test(ps.out), false, ps.out);
   other.kill("SIGKILL");
+
+  // Navi 以 root 跑时也改不了内核参数：core_pattern 一改就是在沙箱外执行命令（写回原值，写成了也不坏事）。
+  const kernel = await run('f=/proc/sys/kernel/core_pattern; v=$(cat $f) && echo "$v" > $f && echo WROTE');
+  assert.equal(kernel.out.includes("WROTE"), false, kernel.out);
 
   // ── ② 回合凭证：自己的对话上挂得了、停得了 ──────────────────────────────
   const own = `/api/tasks/${bot.taskId}/monitors`;

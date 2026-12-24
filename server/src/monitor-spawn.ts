@@ -64,7 +64,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { confinedShellLaunch } from "./executors/command-confine.js";
+import { confinedShellLaunch, type ConfinedLaunch } from "./executors/command-confine.js";
 import { agentBaseEnv } from "./executors/spawn.js";
 import type { WriteConfinement } from "./executors/write-confine.js";
 import { invalidateMonitorUnitScan, seedMonitorUnitEnv } from "./monitor-unit-scan.js";
@@ -226,12 +226,13 @@ export function spawnMonitor(
   } catch (e) {
     return { error: `建不了哨兵日志文件 ${opts.logPath}：${e instanceof Error ? e.message : String(e)}` };
   }
+  let confined: ConfinedLaunch | null = null;
   try {
     // 闸只装在 POSIX 那一侧（见文件头）。拼在**命令前面**而不是包一层括号：用户的命令原样
     // 跟在后面，它自己的引号、换行、`&&` 的语义一个字都不变。
     const gated = !IS_WINDOWS;
     const command = gated ? `${GATE_PREFIX}${opts.command}` : opts.command;
-    const confined = opts.confine ? confinedShellLaunch(command, opts.confine, opts.logPath) : null;
+    confined = opts.confine ? confinedShellLaunch(command, opts.confine, opts.logPath) : null;
     const launch = confined ?? userShellLaunch(command);
     const env = { ...agentBaseEnv(), ...confined?.env };
     // stdin 给 ignore 而不是继承：哨兵命令不该有机会去读 navi 的标准输入（闸走的是 fd 3，
@@ -242,7 +243,7 @@ export function spawnMonitor(
       // 记号跟着环境走 —— 这是整棵树唯一的身份凭证(见文件头)。
       env: opts.unitToken ? seedMonitorUnitEnv(env, opts.unitToken) : env,
       detached: true,
-      stdio: gated ? ["ignore", fd, fd, "pipe"] : ["ignore", fd, fd],
+      stdio: gated ? ["ignore", fd, fd, "pipe", ...confined?.fds ?? []] : ["ignore", fd, fd],
       ...("windowsVerbatimArguments" in launch && launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true as const } : {}),
     });
     // **结局只发生一次,所以这里把它存下来,而不是等订阅者来了再听。**
@@ -357,7 +358,7 @@ export function spawnMonitor(
     return { error: `哨兵起不来：${e instanceof Error ? e.message : String(e)}` };
   } finally {
     // 父进程立刻交还 fd：子进程已经各自持有一份复制品，留着只会在日志被删后拖住 inode。
-    try { closeSync(fd); } catch { /* 已经关了 */ }
+    for (const mine of [fd, ...confined?.fds ?? []]) { try { closeSync(mine); } catch { /* 已经关了 */ } }
   }
 }
 

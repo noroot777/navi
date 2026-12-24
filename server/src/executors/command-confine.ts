@@ -1,7 +1,9 @@
 // 把一条 shell 命令套进系统沙箱：跟 Bot 的回合同一份范围（write-confine.ts 的三层），给 Navi 替 Bot 代跑的命令用（哨兵，
 // monitor-spawn.ts）。那些进程不在执行器的沙箱里，不套这一层就等于给 Bot 开了一条绕过只读的路。
 //
-// 只在 macOS 上有（系统自带的 sandbox-exec）。别的平台上没有验证过的同等手段，一律拒跑（失败即关闭）。
+// macOS 用系统自带的 sandbox-exec，规则在这个文件里；Linux 用 bubblewrap（command-confine-linux.ts）。Windows 上一律拒跑
+// （失败即关闭）：在真机上试过 AppContainer，读写和网络都关得住，但读得到哪里是靠往目录上加权限定的 —— 得改用户项目目录的
+// 权限，而且看得见的项目里套着的看不见的子项目，加了拒绝项也照样读得到。
 //
 // 规则默认全拒，只放行跑命令要用的那几样。几处容易想当然的，都是在 macOS 27 上试出来的（test-bot-monitor.ts 逐条真跑）：
 //  · 后写的规则说了算，不看谁更具体。所以按路径从短到长写，里层的自然盖住外层。
@@ -14,13 +16,18 @@
 //    `setAsideStrays`）挡不住它。
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { bubblewrapLaunch, bubblewrapWorks } from "./command-confine-linux.js";
 import { realPath } from "./agy-scope-gate.js";
 import { readScope, type WriteConfinement } from "./write-confine.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /** 这台机器上套不套得了。 */
-export const commandSandboxAvailable = (): boolean => process.platform === "darwin" && existsSync(SANDBOX_EXEC);
+export const commandSandboxAvailable = (): boolean =>
+  process.platform === "darwin" ? existsSync(SANDBOX_EXEC) : process.platform === "linux" && bubblewrapWorks();
+
+/** 沙箱里家目录写不写得了：Linux 那份连家目录也是只读的。 */
+export const commandSandboxWritesHome = process.platform === "darwin";
 
 /** 执行器的配置、钩子、规则文件；`.git` 和 `HEAD` 是因为 CLI 会在工作目录里跑 git，仓库配置里能写要执行的命令。 */
 const LOCKED = [
@@ -73,19 +80,25 @@ export function sandboxProfile(confine: WriteConfinement, logPath: string): stri
   ].join("\n");
 }
 
-export type ConfinedLaunch = { file: string; args: string[]; env: Record<string, string> };
+export type ConfinedLaunch = {
+  file: string; args: string[]; env: Record<string, string>;
+  /** 要递给子进程的描述符，从 4 号排起；起完由调用方关掉。 */
+  fds: number[];
+};
 
 /**
  * 替换 `userShellLaunch`。不走登录 shell：用户的 `.profile` 读不到，每次开头都会多一行报错，那一行就会把 Bot 叫醒；
  * PATH 由 `agentBaseEnv` 补好了。系统临时目录不可写，换成家目录里的一个（shell 的 heredoc 都要用它）。
  */
 export function confinedShellLaunch(command: string, confine: WriteConfinement, logPath: string): ConfinedLaunch {
-  if (!commandSandboxAvailable()) throw new Error("这个平台上没有验证过的系统沙箱，这条命令不能替 Bot 跑");
+  if (!commandSandboxAvailable()) throw new Error("这台机器上没有能用的系统沙箱，这条命令不能替 Bot 跑");
+  if (process.platform === "linux") return bubblewrapLaunch(command, confine);
   const tmp = join(confine.writeRoot, ".tmp");
   mkdirSync(tmp, { recursive: true });
   return {
     file: SANDBOX_EXEC,
     args: ["-p", sandboxProfile(confine, logPath), "/bin/sh", "-c", command],
     env: { TMPDIR: tmp, TMP: tmp, TEMP: tmp },
+    fds: [],
   };
 }
