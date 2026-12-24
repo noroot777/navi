@@ -20,17 +20,21 @@ const hasSelectionIn = (element: Element) => {
  *
  * 换一条随手记时由调用方换 key 重挂，这里不必分辨手上的位置是哪一条的。
  */
-export function NoteBody({ body, editing, onEditing, onChange, onPaste }: {
+export function NoteBody({ body: stored, editing, onEditing, onChange, onPaste }: {
   body: string;
   editing: boolean;
   onEditing: (editing: boolean) => void;
   onChange: (body: string) => void;
   onPaste: ClipboardEventHandler<HTMLTextAreaElement>;
 }) {
+  // 接口存进来的正文可能带 Windows 换行，textarea 一律当成 \n：两边的位置得按同一份数。
+  const body = stored.replace(/\r\n?/g, "\n");
   const previewRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const spotRef = useRef<Spot | null>(null);
   const clearingRef = useRef(false);
+  /** 进编辑的那一下压着的词。连着点第二下、第三下时按它选，见 onMultiClick。 */
+  const clickedRef = useRef<{ offset: number; word: [number, number] | null } | null>(null);
 
   const sourceMap = () => {
     const rendered = previewRef.current?.querySelector(".task-markdown");
@@ -64,7 +68,29 @@ export function NoteBody({ body, editing, onEditing, onChange, onPaste }: {
     if (clearingRef.current || hasSelectionIn(event.currentTarget)) return;
     const map = sourceMap();
     const offset = map?.offsetAt(event.clientX, event.clientY) ?? 0;
+    clickedRef.current = { offset, word: map?.wordAt(event.clientX, event.clientY) ?? null };
     startAt({ offset, y: map?.centerOf(offset) ?? null });
+  };
+
+  // 双击选词、三击选行：第一下已经把字换成了原文，排版不同，指针底下早不是刚才那个词了。所以后面几下
+  // 不看指针现在压着什么，按第一下点的那个字来选。
+  const onMultiClick = (event: MouseEvent<HTMLTextAreaElement>) => {
+    const clicked = clickedRef.current;
+    if (event.detail < 2 || !clicked) {
+      clickedRef.current = null;
+      return;
+    }
+    event.preventDefault();
+    const textarea = event.currentTarget;
+    if (event.detail === 2) {
+      if (clicked.word) textarea.setSelectionRange(...clicked.word);
+      return;
+    }
+    const lineEnd = textarea.value.indexOf("\n", clicked.offset);
+    textarea.setSelectionRange(
+      textarea.value.lastIndexOf("\n", clicked.offset - 1) + 1,
+      lineEnd < 0 ? textarea.value.length : lineEnd,
+    );
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -94,7 +120,7 @@ export function NoteBody({ body, editing, onEditing, onChange, onPaste }: {
   };
 
   if (editing) {
-    return <textarea ref={textareaRef} value={body} onChange={(event) => onChange(event.target.value)} onPaste={onPaste} onBlur={(event) => onBlur(event.currentTarget)} placeholder="记下临时想法、路径、验证清单…" />;
+    return <textarea ref={textareaRef} value={body} onChange={(event) => onChange(event.target.value)} onPaste={onPaste} onMouseDown={onMultiClick} onBlur={(event) => onBlur(event.currentTarget)} placeholder="记下临时想法、路径、验证清单…" />;
   }
   return (
     <div
@@ -107,7 +133,7 @@ export function NoteBody({ body, editing, onEditing, onChange, onPaste }: {
       onClick={onClick}
       onKeyDown={onKeyDown}
     >
-      {body ? <MarkdownBody text={body} sourceRanges /> : <p className="note-editor-placeholder">点击继续编辑随手记</p>}
+      {body ? <MarkdownBody text={body} sourceMap /> : <p className="note-editor-placeholder">点击继续编辑随手记</p>}
     </div>
   );
 }

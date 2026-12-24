@@ -260,7 +260,7 @@
     "test:notes-empty-body": "node scripts/test-notes-empty-body.mjs",
     "test:notes-delete-race": "node scripts/test-notes-delete-race.mjs",
     "test:notes-load-race": "node scripts/test-notes-load-race.mjs",
-    "//test:notes-caret": "随手记正文点哪儿改哪儿：各种 Markdown 写法下光标都落在点的那个字上、那一行在屏幕上不动；失焦画回去也不动；拖选、双击能直接复制；切走窗口再回来还在编辑。",
+    "//test:notes-caret": "随手记正文点哪儿改哪儿：各种 Markdown 写法下光标都落在点的那个字上、那一行在屏幕上不动；失焦画回去也不动；拖选、双击、三击能直接复制；围栏语言名、反引号、实体里有一样的字也不认错；一大段没有换行的字滚到后面切走也不跳；切走窗口再回来还在编辑。",
     "test:notes-caret": "node scripts/test-notes-caret.mjs",
     "test:duet-upload": "node scripts/test-duet-upload.mjs && node scripts/test-duet-archive.mjs",
     "test:workflow-rail": "node --experimental-strip-types scripts/test-workflow-rail.mjs",

@@ -4,7 +4,7 @@ import { createContext, useContext, type ReactNode } from "react";
 // （docs/bots.md §6）。解析时把它换成一个指向 `navi-task:<id>` 的链接节点 —— 在语法树上换，不改原文，正文里执行步骤
 // 按原文偏移摆的位置（markdownLayout）不受影响；链接怎么画由宿主给（TaskRefProvider），没给的地方只写任务号。
 
-const TASK_REF = /\[\[task:([A-Za-z0-9_-]{1,64})\]\]/g;
+export const TASK_REF = /\[\[task:([A-Za-z0-9_-]{1,64})\]\]/g;
 const SCHEME = "navi-task:";
 
 type MarkdownNode = { type: string; value?: string; url?: string; children?: MarkdownNode[] };

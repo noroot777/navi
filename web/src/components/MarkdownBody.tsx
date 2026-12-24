@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import type { ReviewConclusion } from "@navi/shared";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { rehypeFreshText } from "./freshText.ts";
-import { rehypeSourceRange } from "./markdownSourceMap.ts";
+import { remarkSourceMap } from "./markdownSourceMap.ts";
 import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./ImagePreview.tsx";
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
@@ -277,7 +277,7 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
       </div>
     ),
     pre: ({ node, children }) => <CodeBlockScope><CodeBlock node={node}>{children}</CodeBlock></CodeBlockScope>,
-    code: ({ node, children, className }) => <MarkdownCode className={className} mentions={mentionsOf(node)}>{children}</MarkdownCode>,
+    code: ({ node, children, className }) => <MarkdownCode className={className} mentions={mentionsOf(node)} sourceMap={node?.properties.dataSourceMap as string | undefined}>{children}</MarkdownCode>,
     // `div` 在这个应用里只可能是 markdownLayout 插的标记(没装 rehype-raw,正文里的
     // 裸 HTML 一个字都不解析),所以认标记之后原样兜底就够了。
     div: ({ node, children, ...props }) => {
@@ -291,14 +291,14 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
   };
 }
 
-function MarkdownDocument({ text, resolveFile, layout, sourceRanges = false, onReviewReport, onActionError }: {
+function MarkdownDocument({ text, resolveFile, layout, sourceMap = false, onReviewReport, onActionError }: {
   text: string;
   /** 这份正文里的相对路径按哪儿解（见 markdownPolicy 的 MarkdownFileResolver）。 */
   resolveFile?: MarkdownFileResolver;
   /** 执行步骤 / 折叠块怎么摆进这一次解析的结果里（见 markdownLayout）。 */
   layout?: MarkdownLayout;
-  /** 把每个元素在原文里的起止写到 DOM 上（见 markdownSourceMap）。 */
-  sourceRanges?: boolean;
+  /** 把每个字在原文里的位置写到 DOM 上（见 markdownSourceMap）。 */
+  sourceMap?: boolean;
   onReviewReport: ReviewReportOpener;
   onActionError: (message: string | null) => void;
 }) {
@@ -321,17 +321,16 @@ function MarkdownDocument({ text, resolveFile, layout, sourceRanges = false, onR
       ...(layout
         ? [rehypeMarkdownLayout(layout), ...(layout.fresh ? [rehypeFreshText(layout.fresh.marks, layout.fresh.now)] : [])]
         : []),
-      ...(sourceRanges ? [rehypeSourceRange] : []),
       rehypeMentions,
       // 排最后：分区按脚注的原始 id 认，见 rehypeAnchors。
       rehypeAnchors(scope),
     ],
-    [layout, scope, sourceRanges],
+    [layout, scope],
   );
   return (
     <div className="task-markdown" {...anchorScopeProps(scope)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkSoftBreaks, remarkTaskRefs]}
+        remarkPlugins={[remarkGfm, ...(sourceMap ? [remarkSourceMap] : []), remarkSoftBreaks, remarkTaskRefs]}
         rehypePlugins={rehypePlugins}
         components={components}
         // 图片地址**原样交给我们自己判**:react-markdown 默认会把它不认的协议整个清空,
@@ -663,7 +662,7 @@ function useReviewReportOpener(): ReviewReportOpener {
   return useMemo(() => (open ? (target: ReviewFileTarget) => open(reviewReportFileEntry(target)) : null), [open]);
 }
 
-export function MarkdownBody({ text, resolveFile, layout, sourceRanges }: {
+export function MarkdownBody({ text, resolveFile, layout, sourceMap }: {
   text: string;
   resolveFile?: MarkdownFileResolver;
   /**
@@ -672,13 +671,13 @@ export function MarkdownBody({ text, resolveFile, layout, sourceRanges }: {
    */
   layout?: MarkdownLayout;
   /** 要在渲染好的字和原文之间换位置时给上（随手记点哪儿改哪儿，见 markdownSourceMap）。 */
-  sourceRanges?: boolean;
+  sourceMap?: boolean;
 }) {
   const openReport = useReviewReportOpener();
   const [actionError, setActionError] = useState<string | null>(null);
   return (
     <ImagePreviewGroup>
-      <MarkdownDocument text={text} resolveFile={resolveFile} layout={layout} sourceRanges={sourceRanges} onReviewReport={openReport} onActionError={setActionError} />
+      <MarkdownDocument text={text} resolveFile={resolveFile} layout={layout} sourceMap={sourceMap} onReviewReport={openReport} onActionError={setActionError} />
       {actionError && <p className="markdown-action-error" role="status">本地文件打开失败：{actionError}</p>}
     </ImagePreviewGroup>
   );
