@@ -57,6 +57,8 @@ import type { Lead } from "./session-types.js";
 import { createSessionConsumer } from "./session-consumer.js";
 import { sendToLead } from "./lead-delivery.js";
 import { noteToLead } from "./lead-note.js";
+import { forgetOpenFailure, reportOpenFailure, TeamOpenHalted } from "./open-failure.js";
+import { markHalted, saidBeforeHalt } from "./halt-boundary.js";
 import { waitServiceThaw } from "../runtime-handover-state.js";
 import { cliConfigDirColumn, runEnvForTask, sessionCliConfigDir, sessionResumableHere } from "../auth/run-env.js";
 import { HOST_CLI_SWITCH_SESSION_NOTE } from "@navi/shared/multiuser";
@@ -77,8 +79,11 @@ const WORKSPACE_GONE_NOTE = (cwd: string) =>
   `〔系统〕检测到调度台的工作目录 ${cwd} 已不存在(worktree 被删除),当前进程已无法继续执行命令,先收掉它。这条消息会用同一个 CLI 会话重新接回:能恢复的会原样恢复,恢复不了则会新建一个空目录并明确告知。`;
 
 type Kind = "user" | "inbound" | "start";
-/** 用户那句话的来源；`onSent` = 它写进进程的那一刻叫一声：在这之后抛出来的错都不许再当「没送出去」。 */
-type Origin = UserTurnOrigin & { onSent?: () => void };
+/**
+ * 用户那句话的来源。`onSent` = 它写进进程的那一刻叫一声：在这之后抛出来的错都不许再当「没送出去」。
+ * `messageIds` = 它在待发送里是哪几行：开台、写进进程之前凭它问一次是不是停之前说的（halt-boundary.ts）。
+ */
+type Origin = UserTurnOrigin & { onSent?: () => void; messageIds?: readonly string[] };
 
 const leads = new Map<string, Lead>();
 /**
@@ -97,13 +102,6 @@ const leads = new Map<string, Lead>();
  */
 type Opening = { halted: boolean; /** 进程起来了，首条消息已经交出去。 */ started: boolean; promise: Promise<Lead> };
 const opening = new Map<string, Opening>();
-
-/** 开台途中被「停止全组」撤回 —— 这不是失败,是用户的停止真的生效了。停没停只认那次开台的 `halted`,不看它最后是怎么断的。 */
-class TeamOpenHalted extends Undeliverable {
-  constructor() {
-    super("开台途中被「停止全组」撤回");
-  }
-}
 
 export function teamIsLive(taskId: string): boolean {
   return leads.has(taskId) || opening.has(taskId);
@@ -165,6 +163,9 @@ export async function startTeam(taskId: string): Promise<void> {
 // 「停止全组」:调度台进程 + 所有执行者一起停。执行者走分组暂停(落 paused,占住
 // 队列位置,恢复分组时从原会话续跑);调度台落 idle(待命,会话留着)。
 export async function haltTeam(taskId: string): Promise<void> {
+  // 停到哪儿为止先落库，再去看哪台在线、哪台正在开：这样一句还没走到开台的旧话，要么被下面看见，要么自己开台前读得到章。
+  // 盖章没写成也照样停人，最后把失败抛出去 —— 停之前的话这时还拦不住，不能答「停好了」。
+  const halted = await markHalted(taskId).then((ids) => ({ ids, error: null }), (error: unknown) => ({ ids: [] as string[], error }));
   const lead = leads.get(taskId);
   if (lead) {
     lead.closing = "halt";
@@ -187,8 +188,10 @@ export async function haltTeam(taskId: string): Promise<void> {
   const owned = await db.select().from(groups).where(eq(groups.ownerTaskId, taskId));
   for (const g of owned) await pauseGroup(g.id);
   if (!lead) await setTaskStatus(taskId, "idle");
-  // 停之前说的、没送成还在等重投的那几句也到此为止:留着的话,下一次重投又把团队开起来。
-  await (await import("../pending-delivery-recovery.js")).cancelRedeliveries(taskId, "你按了「停止全组」");
+  if (halted.error) throw halted.error;
+  // 章已经落了库，这里只是不让用户等到下一次扫描才看见它们了结。
+  await (await import("../pending-delivery-recovery.js")).cancelHalted(halted.ids)
+    .catch((error) => console.warn(`[navi] 停之前的话没能当场了结(${taskId})，下一次扫描接着办:`, error));
 }
 
 // ── 投递 ────────────────────────────────────────────────────────────────────
@@ -249,9 +252,9 @@ async function deliver(
       let sent = false;
       try {
         await open(taskId, text, kind, { ...origin, onSent: () => { sent = true; origin.onSent?.(); } });
-        openFailureTold.delete(taskId);
+        forgetOpenFailure(taskId);
       } catch (err) {
-        await reportOpenFailure(taskId, err, { retrying: throwOnOpenFailure && !sent, lost: sent && kind === "user" ? text : "" });
+        await reportOpenFailure(taskId, err, { retrying: throwOnOpenFailure && !sent, lost: sent && kind === "user" ? text : "", live: () => teamIsLive(taskId) });
         if (throwOnOpenFailure) throw err;
       }
       return true;
@@ -260,6 +263,8 @@ async function deliver(
       lead = await inflight.promise; // 别开第二个进程:等它开完,这条按普通消息送
       if (inflight.halted) throw new TeamOpenHalted(); // 进程已经起来才停的:那一台正在收尾,这句也是停之前说的
     } catch (error) {
+      // 搭上的那一台是替一句停之前的话开的，停的不是这一句：自己重新开。
+      if (error instanceof TeamOpenHalted && !inflight.halted) return deliver(taskId, text, kind, throwOnOpenFailure, origin);
       const err = inflight.halted ? new TeamOpenHalted() : error;
       // 发起 open 的那条消息负责记录失败；待发送消息还要把失败传回投递那一层，
       // 由它决定退回重投还是了结(undeliverable.ts)。
@@ -301,35 +306,6 @@ export async function leadTypeOf(taskId: string): Promise<AgentType> {
     /* 脏数据按默认执行器算 */
   }
   return TEAM_DEFAULTS.lead;
-}
-
-// 开台失败:原因照上面的通道写回去,状态落回 idle —— 团队没有终态,开不起来就是待命。
-//
-// `retrying` = 那句话还在待发送里、会自己重投:同一个原因只说一遍,不然故障不恢复时每次重投都往会话里
-// 添一条一模一样的。`lost` = 进程起来过、话已经交出去了才失败:不会再投第二遍,会话里又可能没记上,原文留在这儿。
-const openFailureTold = new Map<string, string>();
-//
-// 只管说明,不影响这次开台怎么了结:说明自己写不成就记日志,绝不往外抛 —— 抛出去会顶掉原来那个错,
-// 投递那一层就分不清是用户停的还是一时故障(停了的团队会自己又开起来)。
-async function reportOpenFailure(taskId: string, err: unknown, { retrying, lost }: { retrying: boolean; lost: string }): Promise<void> {
-  const halted = err instanceof TeamOpenHalted;
-  // 撤回之后用户可能已经另发一句、新的一台正在起。那时「团队保持待命」是假话,状态更不能
-  // 被盖回 idle —— 用户看到的会是「刚发的指令跑起来了,界面却写着待命」。这一档索性什么都
-  // 不说:noteToLead 写的是**最近一条**调度台会话,也就是刚开那条,一句关于上一次开台的红色
-  // 说明插进去只会读成「新指令一上来就出错了」。停止本身在当时已经可见(状态落了 idle),
-  // 之后变回运行中是用户自己发的那句话的结果。
-  if (halted && teamIsLive(taskId)) return;
-  // 被用户停止撤回的那一种照着「启动失败」报,会让他以为自己点坏了什么。
-  const why = `调度台启动失败：${err instanceof Error ? err.message : String(err)}`;
-  const again = retrying && !(err instanceof Undeliverable);
-  if (!again || openFailureTold.get(taskId) !== why) {
-    const told = await noteToLead(taskId, halted
-      ? "这次开台在启动调度台进程之前被「停止全组」撤回了，团队保持待命。"
-      : `${why}${again ? "。这句话留在待发送里，会自动重试。" : lost ? `\n原文：${lost}` : ""}`);
-    if (again && told) openFailureTold.set(taskId, why);
-  }
-  if (teamIsLive(taskId)) return; // 写说明这段时间里新的一台起来了,同上:别动它的状态
-  await setTaskStatus(taskId, "idle").catch((error) => console.error(`[navi] 开台失败后写回待命没成(${taskId}):`, error));
 }
 
 function open(taskId: string, text: string, kind: Kind, origin: Origin): Promise<Lead> {
@@ -381,6 +357,8 @@ async function strandedByHalt(taskId: string, text: string, kind: Kind): Promise
  */
 async function push(lead: Lead, text: string, kind: Kind, origin: Origin = {}): Promise<boolean> {
   if (!text.trim()) return true;
+  // 停之前的话不送给停之后新开的那一台,也不送进正在停的这一台;没送进去,收口那一头认得出章,当场了结。
+  if (origin.messageIds?.length && (await saidBeforeHalt(origin.messageIds) || lead.closing === "halt")) return false;
   clearIdle(lead);
   if (kind === "user") {
     const promptedText = withSkillInvocation({ agentType: lead.agentType, cwd: lead.cwd, text, userId: lead.ownerUserId });
@@ -507,6 +485,8 @@ async function openLead(taskId: string, rawText: string, kind: Kind, cell: Openi
   if (resuming) await primeTurnStarts(prev!.id);
   // 正文图片的身份种子(读 trace,异步):放在同步段之前,同 orchestrator 那条路。
   const imageSeed = resuming ? await loadMarkdownImageSeed(taskId, prev!.id) : undefined;
+  // 这句话是停之前说的、那时还没登记成开台：停止没有 cell 可标，只有它自己那一行的章。
+  if (origin.messageIds?.length && await saidBeforeHalt(origin.messageIds)) throw new TeamOpenHalted();
   // 开台前的最后一道闸:这一句之后到 openResident 之间不再有 await。上面那几个 await
   // 期间可能来过「停止全组」,那时这台调度台还没出生、谁也杀不到它,停止只落在这一次开台
   // 的 cell.halted 上 —— 不在这里消费掉,就会把用户已经停下的团队又拉起来。服务准备重启时也在这里等(restart-freeze.ts)。

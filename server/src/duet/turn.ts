@@ -193,6 +193,7 @@ export async function runTurn(args: {
   // 讨论的每一次发言都从这里起跑,停没停只在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),
   // 再同步消费起跑撤回标记 —— 两轮之间没有句柄可杀时,停止、分组暂停、「全部停下」留下的只有它。标记转成停止
   // 标记再抛:开场两位并行起跑,撤回的是这一场,不是先读到标记的那一位。
+  await args.launch?.asking?.();
   const held = await args.launch?.hold?.();
   const freeze = takeStartFreeze(taskId) ?? (held ? "paused" : null);
   if (freeze) markStopped(taskId, freeze);
@@ -228,7 +229,14 @@ export async function runTurn(args: {
   // 全部出口都在这道 finally 下面:初始化抛、消费抛、收尾写库抛、被停(CanceledRun)、正常
   // return。
   try {
-    await args.launch?.begun?.();
+    try {
+      await args.launch?.begun?.();
+    } catch (error) {
+      // 输入可能已经交出去了：先收掉进程（没落定的回执跟着落定），再按回执记下讨论者收没收到，不当成没问过。
+      try { handle.kill(); } catch { /* 已经退了 */ }
+      if (args.launch) await confirmDelivery(taskId, handle, args.launch.delivered);
+      throw error;
+    }
     const delivered = args.launch && await confirmDelivery(taskId, handle, args.launch.delivered);
     if (!reuseRowId) {
       await db.insert(sessions).values({

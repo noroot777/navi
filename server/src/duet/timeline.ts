@@ -1,30 +1,8 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerEvent } from "@navi/shared";
 import { bus } from "../bus.js";
 import { RUNS_DIR } from "../paths.js";
-import { now } from "../util.js";
-
-export function recordUserTurn(
-  taskId: string,
-  round: number,
-  text: string,
-  kind: "inject" | "ask",
-  target?: "A" | "B",
-  /** 这句话在 pending-note.ts 里的身份：写进这一行才算了结，所以写不进去往外抛。 */
-  noteId?: string,
-) {
-  const at = now();
-  try {
-    appendFileSync(
-      join(RUNS_DIR, taskId, "transcript.jsonl"),
-      JSON.stringify({ round, speaker: "user", text, at, target, kind, noteId }) + "\n",
-    );
-  } catch (error) {
-    if (noteId) throw error;
-  }
-  bus.publish({ type: "duet.user", taskId, round, text, at, target, kind });
-}
 
 export function recordGateEvent(event: Extract<ServerEvent, { type: "duet.gate" }>) {
   try {
@@ -71,4 +49,13 @@ export function recordTurnDiagnostic(event: Extract<ServerEvent, { type: "agent.
     /* best effort:落不下就退回「只有实时那一路」,不该掀翻正在跑的回合 */
   }
   bus.publish(event);
+}
+
+/** 上一个进程死在问讨论者的当中，那一轮没留下发言行：补一行失败的，用户刷新后看得见、也重试得到。写不成往外抛。 */
+export function appendUnsureTurn(taskId: string, speaker: "A" | "B", error: string, at: string): void {
+  const path = join(RUNS_DIR, taskId, "transcript.jsonl");
+  const rounds = readFileSync(path, "utf8").split("\n").flatMap((line) => {
+    try { const row = JSON.parse(line) as { speaker?: string; round?: number }; return row.speaker === "A" || row.speaker === "B" ? [row.round ?? 0] : []; } catch { return []; }
+  });
+  appendFileSync(path, `\n${JSON.stringify({ round: Math.max(0, ...rounds) + 1, speaker, text: "", raised: false, agrees: false, error, at })}\n`);
 }

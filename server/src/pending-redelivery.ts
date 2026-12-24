@@ -33,11 +33,6 @@ export function retryBlocked(messageId: string, at: number): boolean {
   return (nextRetryAt.get(messageId) ?? 0) > at;
 }
 
-/** 送过一次没送成、正等着下一次的。 */
-export function awaitingRedelivery(messageId: string): boolean {
-  return redeliveryAttempts.has(messageId);
-}
-
 /** 消息送达/取消了,把重投的账一并清掉(pending-messages 的 forget 流程调)。 */
 export function forgetRedelivery(messageId: string): void {
   redeliveryAttempts.delete(messageId);

@@ -1,17 +1,20 @@
-// 一轮发言起跑时，除了「起 CLI」还要对上的三件事，按先后：
+// 一轮发言起跑时，除了「起 CLI」还要对上的四件事，按先后：
+//   asking    马上要拿人说的那句话去问了：先留个记号，进程死在回执落下之前时，重启后认得出「说不清问没问到」；
 //   hold      起跑前最后一次按持久事实问「还准不准起」（没人点、系统自己接着谈的才带）；非 null = 不起；
 //   begun     CLI 起来了；
 //   delivered 讨论者**收下了**这一轮的输入。
-// 后两件不是一回事：`run()` 返回只证明进程在，codex 的输入是之后才走协议送出去的，可能被明确拒收，也可能说不上来
+// begun 和 delivered 不是一回事：`run()` 返回只证明进程在，codex 的输入是之后才走协议送出去的，可能被明确拒收，也可能说不上来
 // （三档见 turn-input-acceptance.ts，待发送消息同一份回执）。人说的那句话只有到了 delivered 才算谈过。
 import type { InputAcceptance, RunHandle } from "../executors/types.js";
 import { awaitTurnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
+  /** 抛错 = 这一轮不起。 */
+  asking?: () => Promise<void>;
   hold?: () => Promise<string | null>;
-  /** 抛错 = 这一轮按失败收，进程一并收掉（delivered 同）。 */
+  /** 抛错 = 这一轮按失败收，进程一并收掉；收没收下照样问清楚。 */
   begun?: () => Promise<void>;
-  /** 只在确认收下时调，至多做成一次。 */
+  /** 只在确认收下时调，至多一次。收下了就是定论：本地记录没写成由它自己补（heard-lines.ts），不许抛出来让这一轮算失败。 */
   delivered: () => Promise<void>;
 }
 
@@ -26,8 +29,8 @@ export async function confirmDelivery(taskId: string, handle: Pick<RunHandle, "i
   let done = false;
   const settle = async (acceptance: InputAcceptance) => {
     if (acceptance !== "accepted" || done) return;
-    await delivered();
     done = true;
+    await delivered();
   };
   const acceptance = await awaitTurnInput(handle);
   logTurnInputAcceptance(acceptance, `讨论 ${taskId}`);

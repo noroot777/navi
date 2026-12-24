@@ -206,7 +206,7 @@ export function contextAround(output: string, index: number | null): { before: C
 // ── 讨论（duet）的时间线 ─────────────────────────────────────────────────────
 //
 // 讨论里我插的话（注入意见、提问）不写进任何一条会话 .md，只落在讨论自己的 transcript.jsonl 上
-// （server/src/duet/timeline.ts 的 recordUserTurn）。一行一条：我插的话是 `speaker: "user"`，两位讨论者
+// （server/src/duet/heard-lines.ts 的 recordUserTurn）。一行一条：我插的话是 `speaker: "user"`，两位讨论者
 // 的整轮发言是 `speaker: "A" | "B" | …`，另有闸口、进度、诊断几种带 `type` 的行，跟对话无关。
 
 type DuetRow = { speaker: string; text: string; at: string | null };

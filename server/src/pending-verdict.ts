@@ -70,7 +70,10 @@ export type DeliveryMessageView = {
   turnReturnedAt?: string | null;
   /** 哨兵输出那一批等「结束」并进来的期限(monitor-events.ts `pushToTask`);没读这一列的视同没有。 */
   mergeHoldUntil?: string | null;
+  /** 「停止全组」盖的章(team/halt-boundary.ts);没读这一列的视同没有。 */
+  haltedAt?: string | null;
 };
+export const HALTED_REASON = "你按了「停止全组」";
 export type DeliveryVerdict =
   | { action: "deliver" }
   | { action: "wait" }
@@ -107,6 +110,7 @@ export function deliveryVerdict(
 ): DeliveryVerdict {
   if (!task) return { action: "cancel", reason: "任务不存在" };
   if (task.archived) return { action: "cancel", reason: "任务已归档" };
+  if (message.haltedAt) return { action: "cancel", reason: HALTED_REASON };
   if (task.reviewBlocked) return { action: "cancel", reason: task.reviewBlocked };
   if (task.reviewUncertain) return { action: "wait" };
   if (task.mode !== "single" && task.mode !== "team")

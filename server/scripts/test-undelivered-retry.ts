@@ -5,7 +5,8 @@
 //   ② 搭着别人那次开台等的那句，开台失败时一样退回；
 //   ③ 再送也没用的（执行器不能常驻、调度台不在线时的原生命令）当场了结，原文和理由留在会话里；
 //   ④ 用户按了「停止全组」：停之前说的都了结，不会自己又把团队拉起来 —— 开台途中的、搭着等的、正等着重投的都算；
-//      说明写不写得成、开台最后是怎么断的，都不改变这个结局；
+//      说明写不写得成、开台最后是怎么断的，都不改变这个结局；停到哪儿为止记在每句话自己那一行上，重启过、还在收口、
+//      还没走到开台的都认得，只剩一句等着重投的话也停得了；停之后说的、没到点的、哨兵的结果照旧；
 //   ⑤ 进程起来过、话已经交出去了才出错：不投第二遍，原文留在会话里；
 //   ⑥ 普通任务的回复、让位交接、提问答复起跑前抛错：一样退回，恢复后送到一次。
 //
@@ -37,7 +38,10 @@ const { ClaudeExecutor } = await import("../src/executors/claude.js");
 const { sessionTranscriptPath } = await import("../src/transcript.js");
 const { taskUploadNames } = await import("../src/uploads.js");
 const { deliverPendingMessages, enqueueMessage, handDuePendingMessageToRun } = await import("../src/pending-messages.js");
-const { haltTeam, teamIsLive } = await import("../src/team/session.js");
+const { forgetRedelivery } = await import("../src/pending-redelivery.js");
+const { deliverAccepted } = await import("../src/reply-now.js");
+const { enqueueInbound, pendingInbound } = await import("../src/team/inbound-queue.js");
+const { haltTeam, resumeLeadAfterAcceptance, teamIsLive } = await import("../src/team/session.js");
 const { isRunning, isTurnClaimed } = await import("../src/runs.js");
 const { api } = await import("../src/routes.js");
 await ensureSchema();
@@ -239,6 +243,110 @@ console.log("④ 按了停止全组");
   assert.deepEqual((await rowsOf("t-halt-retry")).map((row) => [row.text, row.status]).sort(), [["明天再说的", "pending"], ["等着重投的", "canceled"]].sort());
   assert.deepEqual([opens, teamIsLive("t-halt-retry")], [before, false]);
   assert.match(said(), /原文：等着重投的/);
+
+  // 上面那几种都在同一个进程里、那句话的重投账还在。下面的不靠它。
+  const statuses = async (id: string) => Object.fromEntries((await rowsOf(id)).map((row) => [row.text, row.status]));
+  const halt = async (id: string) => (await api.request(`/tasks/${id}/team/halt`, { method: "POST" })).status;
+  const quiet = async (id: string, opened: number) => {
+    await deliverPendingMessages(id);
+    await pause(400);
+    assert.deepEqual([opens, teamIsLive(id)], [opened, false], `${id}：停了又自己开起来`);
+  };
+  {
+    // 重启过：重投的账没了，名下也没有执行者，只剩这一句。
+    const { said } = await team("t-halt-restart");
+    openFault = "连接暂时不可用";
+    await post("/tasks/t-halt-restart/reply", { text: "重启前说的" });
+    await until(() => waiting("t-halt-restart", "重启前说的"), "没有退回待发送");
+    forgetRedelivery((await rowsOf("t-halt-restart"))[0]!.id);
+    await enqueueMessage({ taskId: "t-halt-restart", text: "哨兵的结果", origin: "monitor:m1" });
+    openFault = null;
+    const opened = opens;
+    assert.equal(await halt("t-halt-restart"), 200, "有话等着把它叫起来，就停得了");
+    assert.deepEqual([(await statuses("t-halt-restart"))["重启前说的"], (await rowsOf("t-halt-restart")).find((row) => row.origin)?.haltedAt], ["canceled", null], "哨兵的结果不归它管");
+    await db.delete(scheduledMessages).where(eq(scheduledMessages.origin, "monitor:m1"));
+    await quiet("t-halt-restart", opened);
+    assert.match(said(), /原文：重启前说的/);
+    assert.equal(await halt("t-halt-restart"), 409, "没有要停的了");
+    await post("/tasks/t-halt-restart/reply", { text: "停之后说的" });
+    await until(async () => (await statuses("t-halt-restart"))["停之后说的"] === "sent", "停之后说的照常送");
+    await haltTeam("t-halt-restart");
+  }
+  {
+    // 没送成、正在收口（租约还没还掉）的那一段停。
+    const { said } = await team("t-halt-returning");
+    openFault = "连接暂时不可用";
+    await dbClient.execute(`CREATE TRIGGER lease_fail BEFORE UPDATE ON scheduled_messages
+      WHEN OLD.delivering_since IS NOT NULL AND NEW.delivering_since IS NULL BEGIN SELECT RAISE(ABORT, '写不进去'); END`);
+    const tried = opens;
+    await post("/tasks/t-halt-returning/reply", { text: "正在收口的" });
+    await until(() => opens > tried, "没有试着开台");
+    await pause(100);
+    assert.equal(await halt("t-halt-returning"), 200);
+    openFault = null;
+    const opened = opens;
+    await dbClient.execute("DROP TRIGGER lease_fail");
+    await until(async () => (await statuses("t-halt-returning"))["正在收口的"] === "canceled", "收口之后没有了结");
+    await quiet("t-halt-returning", opened);
+    // 盖了章、还没了结就重启：扫描认章，不等退避。
+    const stamped = await enqueueMessage({ taskId: "t-halt-returning", text: "盖了章没了结的" });
+    await db.update(scheduledMessages).set({ haltedAt: at }).where(eq(scheduledMessages.id, stamped.id));
+    await quiet("t-halt-returning", opened);
+    assert.equal((await statuses("t-halt-returning"))["盖了章没了结的"], "canceled");
+    assert.match(said(), /你按了「停止全组」\\n原文：盖了章没了结的/);
+  }
+  {
+    // 停的那一刻它已经收下、还没走到开台；停之后说的那句搭上了它那次开台，也不能跟着没了。
+    await team("t-halt-early");
+    const early = await enqueueMessage({ taskId: "t-halt-early", text: "还没走到开台的", leased: true });
+    await haltTeam("t-halt-early");
+    let go = () => {};
+    held = false;
+    hold = new Promise((resolve) => { go = resolve; });
+    deliverAccepted(early, {}, { team: true });
+    await until(() => held, "没有走到开台途中");
+    await post("/tasks/t-halt-early/reply", { text: "停之后搭上的" });
+    await pause(50);
+    hold = null; go();
+    await until(async () => (await rowsOf("t-halt-early")).every((row) => row.status !== "pending"), "没有了结");
+    assert.deepEqual(await statuses("t-halt-early"), { "还没走到开台的": "canceled", "停之后搭上的": "sent" });
+    // 新的一台已经在线：停之前的话也不送进去。
+    const again = await enqueueMessage({ taskId: "t-halt-early", text: "晚到的旧话", leased: true });
+    await db.update(scheduledMessages).set({ haltedAt: at }).where(eq(scheduledMessages.id, again.id));
+    deliverAccepted(again, {}, { team: true });
+    await until(async () => (await statuses("t-halt-early"))["晚到的旧话"] === "canceled", "没有了结");
+    assert.deepEqual([heardTimes("还没走到开台的"), heardTimes("晚到的旧话"), heardTimes("停之后搭上的")], [0, 0, 1]);
+    await haltTeam("t-halt-early");
+  }
+  {
+    // 停到哪儿为止没记成：不答「停好了」，还能再按。
+    await team("t-halt-unmarked");
+    openFault = "连接暂时不可用";
+    await post("/tasks/t-halt-unmarked/reply", { text: "拦不住的" });
+    await until(() => waiting("t-halt-unmarked", "拦不住的"), "没有退回待发送");
+    await dbClient.execute("CREATE TRIGGER mark_fail BEFORE UPDATE OF halted_at ON scheduled_messages WHEN NEW.halted_at IS NOT NULL BEGIN SELECT RAISE(ABORT, '写不进去'); END");
+    assert.equal(await halt("t-halt-unmarked"), 500);
+    await dbClient.execute("DROP TRIGGER mark_fail");
+    assert.equal(await halt("t-halt-unmarked"), 200);
+    openFault = null;
+    const opened = opens;
+    assert.equal((await statuses("t-halt-unmarked"))["拦不住的"], "canceled");
+    await quiet("t-halt-unmarked", opened);
+  }
+  {
+    // 停的时候还排着的执行者汇报：留给下一台认领，但不为它们自己开一台；停之后来的照旧。
+    await team("t-halt-inbound");
+    await enqueueInbound("t-halt-inbound", "停之前的汇报");
+    await haltTeam("t-halt-inbound");
+    const opened = opens;
+    await resumeLeadAfterAcceptance("t-halt-inbound");
+    await quiet("t-halt-inbound", opened);
+    assert.deepEqual((await pendingInbound("t-halt-inbound")).map((row) => row.text), ["停之前的汇报"]);
+    await enqueueInbound("t-halt-inbound", "停之后的汇报");
+    await resumeLeadAfterAcceptance("t-halt-inbound");
+    await until(() => heardTimes("停之前的汇报") === 1 && heardTimes("停之后的汇报") === 1, "停之后的汇报没有送到");
+    await haltTeam("t-halt-inbound");
+  }
 
   // 会话文件写不进去（异步报错）：服务不能跟着倒，话照样留着重投。
   await team("t-note-file");

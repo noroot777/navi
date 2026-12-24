@@ -340,6 +340,17 @@ async function seedCrashedSession(taskId: string): Promise<string> {
   const halted = await actionsOf("team-halt");
   assert.ok(!halted.stop.ok && halted.stop.hidden, "所有批次都停下了不再出停止全组");
   await assertRefused(halted.stop, "/tasks/team-halt/team/halt");
+  // 有一句收下了还没送到的话会把团队叫起来:停得了。没到点的定时消息、哨兵的结果不算。
+  const message = (id: string, more: Partial<typeof scheduledMessages.$inferInsert> = {}) => db.insert(scheduledMessages).values({
+    id, taskId: "team-halt", text: id, attachments: "[]", mode: "queued", sendAt: stamp, status: "pending", createdAt: stamp, ...more });
+  await message("halt-later", { mode: "timed", sendAt: new Date(Date.now() + 86_400_000).toISOString() });
+  await message("halt-monitor", { origin: "monitor:m" });
+  assert.ok(!(await actionsOf("team-halt")).stop.ok);
+  await expectStale("team-halt", () => message("halt-waking"), "收下一句等着送的话");
+  assert.ok((await actionsOf("team-halt")).stop.ok, "还有话会把团队叫起来，就停得了");
+  await expectStale("team-halt", () => db.update(scheduledMessages).set({ haltedAt: stamp }).where(eq(scheduledMessages.id, "halt-waking")), "那句话被停下了");
+  assert.ok(!(await actionsOf("team-halt")).stop.ok);
+  await db.delete(scheduledMessages).where(eq(scheduledMessages.taskId, "team-halt"));
   // 删掉团队的一个空分组:分组行没了,它所属的团队照样收到失效(边在删行那一刻记下)。
   await db.insert(groups).values({ id: "g-team-empty", projectId: "p1", name: "空批次", mode: "parallel", paused: true,
     ownerTaskId: "team-halt", createdAt: stamp });

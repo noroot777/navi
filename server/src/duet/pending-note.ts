@@ -3,39 +3,33 @@
 // 门只在内存里（gates.ts），讨论记录是文件，跟库都不在一笔事务里。只凭「门开了」就答「收下了」的话，进程在两者
 // 之间没了，或记录那一下没写成，人说的话和随它交出去的附件就只剩一半。所以：
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
-//   了结 = 讨论者确认收下了它（launch.ts 的回执），这时才写进讨论记录、清掉。起跑前被停下、被拒收、说不上来，都还欠着。
+//   了结 = 讨论者确认收下了它（launch.ts 的回执）：写进讨论记录、清掉，写不成的由 heard-lines.ts 补，不再当它欠着。
+//          起跑前被停下、被拒收、说不上来，都还欠着。
 // 没了结的由谁接着办：开机（resumePendingNotes）；这场讨论下一次走到收尾（重试、重跑都会，index.ts finishDiscussion）。
 // 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
 // 意见原样留着，等人重试、重跑或再说一句时一起谈。
-// 记录里那一行带着这句话的 id，它才是「谈过了」的凭据：清掉那一笔没写成，读的时候照样认得出来（recorded），不说第二遍。
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+// 死在「拿去问了、回执还没记下」当中的，说不清讨论者收没收到（asked）：开机不自己再问一遍，告诉用户，由他重试或再说一句。
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { GateAction } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
-import { RUNS_DIR } from "../paths.js";
 import { handoffBlockReason } from "../handoff-guard.js";
 import { turnFreezeReason } from "../turn-freeze.js";
 import { handUploads, type HandableUploads } from "../uploads.js";
-import { id } from "../util.js";
+import { id, now } from "../util.js";
+import { heard, resumeHeardLines } from "./heard-lines.js";
+import { appendUnsureTurn } from "./timeline.js";
 
 export type GateNoteAction = Extract<GateAction, { kind: "inject" | "ask" }>;
-export interface PendingNote { id: string; action: GateNoteAction; actingUserId: string | null }
-
-/** 已经写进讨论记录 = 讨论者收下过。读不了往外抛：当成「没写过」就会再说一遍。 */
-function recorded(taskId: string, noteId: string): boolean {
-  try {
-    return readFileSync(join(RUNS_DIR, taskId, "transcript.jsonl"), "utf8").includes(`"noteId":"${noteId}"`);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
+export interface PendingNote {
+  id: string; action: GateNoteAction; actingUserId: string | null;
+  /** `now` = 正拿它去问讨论者，回执还没落定；`unsure` = 上一个进程死在这当中，已经告诉用户、等他定。 */
+  asked?: "now" | "unsure";
 }
 
 function owedNote(taskId: string, raw: string | null | undefined): PendingNote | null {
   const note = raw ? JSON.parse(raw) as PendingNote : null;
-  return note && !recorded(taskId, note.id) ? note : null;
+  return note && !heard(taskId, note.id) ? note : null;
 }
 
 /** 上一句收下了还没谈（那一轮没送到讨论者手里就断了）：两句并成一句一起谈，哪句都不丢。 */
@@ -67,10 +61,16 @@ export async function pendingGateNote(taskId: string): Promise<PendingNote | nul
   return owedNote(taskId, row?.note);
 }
 
-/** `noteId` 那一句谈过了；不带 = 用户不等它、直接收了这场讨论。迟到的确认只清自己那一句，不碰后来又收下的。 */
-export async function settleGateNote(taskId: string, noteId?: string): Promise<void> {
-  await db.update(tasks).set({ duetPendingNote: null })
-    .where(and(eq(tasks.id, taskId), noteId ? sql`json_extract(${tasks.duetPendingNote}, '$.id') = ${noteId}` : undefined));
+/** 这句话不用再谈了：谈过了，或者用户不等它、直接收了这场讨论。 */
+export async function settleGateNote(taskId: string): Promise<void> {
+  await db.update(tasks).set({ duetPendingNote: null }).where(eq(tasks.id, taskId));
+}
+
+/** 只动 `noteId` 那一句：等回执的当中用户可能又说了一句，那是另一条。`null` = 问过了、没送到，还欠着。 */
+export async function markAsked(taskId: string, noteId: string, asked: PendingNote["asked"] | null): Promise<void> {
+  const note = tasks.duetPendingNote;
+  await db.update(tasks).set({ duetPendingNote: asked ? sql`json_set(${note}, '$.asked', ${asked})` : sql`json_remove(${note}, '$.asked')` })
+    .where(and(eq(tasks.id, taskId), sql`json_extract(${note}, '$.id') = ${noteId}`));
 }
 
 /**
@@ -87,14 +87,21 @@ export async function noteResumeHold(taskId: string): Promise<string | null> {
   return handoffBlockReason(task.handoff) ?? (await turnFreezeReason(taskId, true))?.reason ?? null;
 }
 
-/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的留着（见文件头）。 */
+const UNSURE_NOTE = "服务在这句话送给讨论者的当中断开了，说不清讨论者收没收到，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
+
+/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的、说不清收没收到的留着（见文件头）。 */
 export async function resumePendingNotes(): Promise<void> {
+  await resumeHeardLines().catch((error) => console.error("[navi] 讨论者收下的话没能接着补进记录:", error));
   const owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false)));
   for (const { id: taskId } of owed) {
     try {
       const note = await pendingGateNote(taskId);
       if (!note) await settleGateNote(taskId);
-      else void (await import("./index.js")).resumeAtGate(taskId, note.action, { actingUserId: note.actingUserId, automatic: true })
+      else if (note.asked) {
+        if (note.asked === "unsure") continue; // 已经说过了
+        appendUnsureTurn(taskId, note.action.kind === "ask" && note.action.target === "B" ? "B" : "A", UNSURE_NOTE, now());
+        await markAsked(taskId, note.id, "unsure");
+      } else void (await import("./index.js")).resumeAtGate(taskId, note.action, { actingUserId: note.actingUserId, automatic: true })
         .then((resumed) => { if (!resumed) console.log(`[navi] 讨论 ${taskId} 停着或正忙，收下的意见先留着`); })
         .catch((error) => console.error(`[navi] 讨论 ${taskId} 收下的意见没能接着谈:`, error));
     } catch (error) {

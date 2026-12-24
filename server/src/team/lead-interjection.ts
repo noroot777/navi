@@ -45,6 +45,7 @@ export async function deliverLeadInterjection(
       bySystem: opts.byBackend,
       monitorWake: opts.monitorWake,
       throwOnOpenFailure: opts.throwOnTeamUnavailable,
+      messageIds: opts.pendingMessageIds,
       onSent: () => { sent = true; },
     });
     if (!delivered) return false;

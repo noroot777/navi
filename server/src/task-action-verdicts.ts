@@ -50,8 +50,11 @@ export type ActionFacts = ArchiveActivity & {
   checkpointBlock: string | null;
   /** 挂着还没兑现的开工请求（等前置站齐 / 等同组名额 / 等放开，launch-request.ts）：停止能撤回它。 */
   prerequisiteRequest?: boolean;
-  /** 团队任务才有：名下每个执行者的状态、它所在的那一批（分组）有没有被停下。停止全组看整个团队。 */
-  team: { workers: { status: string; groupPaused: boolean }[] } | null;
+  /**
+   * 团队任务才有：名下每个执行者的状态、它所在的那一批（分组）有没有被停下，以及有没有一句收下了还没送到的话会把
+   * 团队叫起来（team/halt-boundary.ts）。停止全组看整个团队。
+   */
+  team: { workers: { status: string; groupPaused: boolean }[]; waking: boolean } | null;
   /** 派出去的子孙里还没归档的（dispatch-archive.ts）：归档时整棵一起冻结。不是派活人时缺省。 */
   dispatchBelow?: DispatchBelow[];
 };
@@ -184,7 +187,7 @@ const workerNeedsStop = (worker: { status: string; groupPaused: boolean }) =>
 
 /**
  * 停止全组（`POST /tasks/:id/team/halt`；团队任务的「停止」就是它）。判的是整个团队此刻**还有没有
- * 要停的**：调度台在说话，或者还有哪个执行者 `workerNeedsStop`。按一批一批看，不按「有没有哪一批
+ * 要停的**：调度台在说话，或者还有哪个执行者 `workerNeedsStop`，或者有一句话正等着把它叫起来。按一批一批看，不按「有没有哪一批
  * 被停下」看 —— 只停下其中一批时，别的批次照样在跑、在排队，停止全组还得在（第 2 轮审查 F1）。
  * 恢复全组是团队壳自己的事，两颗键可以同时在。
  */
@@ -192,9 +195,9 @@ export function teamHaltVerdict(f: ActionFacts): Verdict {
   const { task, team } = f;
   if (task.mode !== "team" || !team) return hide("只有团队任务能停止全组", { mode: task.mode });
   if (task.archived) return hide("团队已归档");
-  if (teamNeverStarted(task.status as TaskStatus)) return hide("团队还没开工，没有东西可停", { status: task.status });
+  if (!team.waking && teamNeverStarted(task.status as TaskStatus)) return hide("团队还没开工，没有东西可停", { status: task.status });
   const leadLive = task.status === "running" || f.liveProcess;
-  if (!leadLive && !team.workers.some(workerNeedsStop)) {
+  if (!leadLive && !team.waking && !team.workers.some(workerNeedsStop)) {
     return hide("调度台和执行者都没有还要停的（在跑的、还会被拉起来的都没有）", { status: task.status });
   }
   return OK;

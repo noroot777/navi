@@ -24,7 +24,9 @@ export async function readDuetTurns(taskId: string): Promise<PersistedTurn[]> {
   let turns: PersistedTurn[];
   try {
     const raw = await readFile(readableRunPath(join(RUNS_DIR, taskId, "transcript.jsonl")), "utf8");
-    turns = raw.split("\n").filter(Boolean).map((line) => JSON.parse(line) as PersistedTurn).map(normalizeType);
+    // 写到一半断掉的那一行跳过,不连累整份(同 gate-version.ts、duet/index.ts)。
+    turns = raw.split("\n").filter(Boolean)
+      .flatMap((line) => { try { return [normalizeType(JSON.parse(line) as PersistedTurn)]; } catch { return []; } });
   } catch {
     return [];
   }

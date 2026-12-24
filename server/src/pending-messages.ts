@@ -168,6 +168,7 @@ export function pendingMessageRow(input: {
     turnHandoff: null,
     turnReturnedAt: null,
     mergeHoldUntil: input.mergeHoldUntil ?? null,
+    haltedAt: null,
   };
 }
 
@@ -208,13 +209,17 @@ function forgetDeliveryBookkeeping(messageId: string): void {
 // **只还自己那一次**(./delivery-fence.ts):传进来的必须是领取那一刻的行。上一版只按 id 写,
 // 第一次投递迟到的补偿能把第二次已被收下的投递的租约清掉 —— 同一条消息执行两遍
 // (第 1 轮自由审查 F1,端到端实测)。
-export async function abortDelivery(message: Row | Row[]): Promise<void> {
+//
+// 返回还掉的里面已经被「停止全组」盖了章的那几条:送的途中才停的,还回来就该了结,不再重投。
+export async function abortDelivery(message: Row | Row[]): Promise<string[]> {
   const messages = Array.isArray(message) ? message : [message];
-  if (!messages.length) return;
-  await db
+  if (!messages.length) return [];
+  const released = await db
     .update(scheduledMessages)
     .set({ deliveringSince: null })
-    .where(and(leasesHeldBy(messages), eq(scheduledMessages.status, "pending")));
+    .where(and(leasesHeldBy(messages), eq(scheduledMessages.status, "pending")))
+    .returning({ id: scheduledMessages.id, haltedAt: scheduledMessages.haltedAt });
+  return released.filter((row) => row.haltedAt).map((row) => row.id);
 }
 
 export async function cancelPendingMessage(message: Row, reason: string, label = pendingMessageLabel(message.mode)): Promise<void> {
@@ -419,7 +424,8 @@ async function scanPendingMessages(taskId?: string): Promise<void> {
       // 下一次允许重试的时刻没到就不碰:退避只写在重投定时器上管不住别的触发源 ——
       // 失败结算钩子、队列唤醒触发的扫描会绕过它,形成「失败→结算唤醒→再失败」的
       // 自激循环(第 6 轮审查:目录不修复时 2 秒 24 次失败)。
-      if (retryBlocked(m.id, at.getTime())) continue;
+      // 退避管的是「再送一次」;已经停掉的只差了结,不等。
+      if (!m.haltedAt && retryBlocked(m.id, at.getTime())) continue;
       const t = (await db.select().from(tasks).where(eq(tasks.id, m.taskId))).at(0) ?? null;
       const execution = pendingExecutionIntent(m, t);
       if (execution !== m.execution) {

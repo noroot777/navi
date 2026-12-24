@@ -71,8 +71,9 @@ const TRIGGERS = [
   watch("free_review_rounds", roundTask),
   watch("free_review_debates", onTask),
   watch("free_workflow_states", onTask),
-  // 续跑交代的账本（启动类动作的 checkpointBlock）：交接、归还、租约、接管都落在这几列上。
-  watch("scheduled_messages", onTask, changed(["task_id", "status", "checkpoint_taken", "delivering_since", "delivering_owner", "origin"])),
+  // 续跑交代的账本（启动类动作的 checkpointBlock）：交接、归还、租约、接管都落在这几列上。收下还没送到的话有没有
+  // 会把团队叫起来的（停止全组）也看它们。
+  watch("scheduled_messages", onTask, changed(["task_id", "status", "checkpoint_taken", "delivering_since", "delivering_owner", "origin", "halted_at"])),
   // 挂着还没兑现的开工请求时能停（撤回那一笔请求）：task-actions.ts readActionFacts 的 prerequisiteRequest。
   watch("task_prerequisite_launches", onTask, changed(["requested_at"])),
   watch("monitors", onTask, changed(["task_id", "status"])),

@@ -1,7 +1,7 @@
 // 调度台的「待送执行者消息」托盘:持久队列(team_inbound,见 inbound-queue.ts)之上那层
 // **进程内**的收发纪律 —— 换台认领、忙时排队、落库失败的退路。从 session.ts 拆出(文件
 // 700 行闸),语义原样;reportLeadFailure 住在 session-consumer 里,由 session.ts 注入。
-import { enqueueInbound, pendingInbound, type PendingInbound } from "./inbound-queue.js";
+import { enqueueInbound, owesWake, pendingInbound, type PendingInbound } from "./inbound-queue.js";
 import { now } from "../util.js";
 import type { Lead } from "./session-types.js";
 
@@ -108,9 +108,9 @@ export function createPendingInbox(report: (lead: Lead, text: string, at?: strin
     lead.pending = [];
   }
 
-  /** 这条任务名下有没有还没送进调度台的消息（库里的队列，加上落库失败留在这里的那几条）。 */
+  /** 这条任务名下有没有欠着唤醒的消息（库里的队列，加上落库失败留在这里的那几条）。 */
   async function hasPending(taskId: string): Promise<boolean> {
-    return !!unqueuedFallback.get(taskId)?.length || (await pendingInbound(taskId)).length > 0;
+    return !!unqueuedFallback.get(taskId)?.length || await owesWake(taskId);
   }
 
   return { adoptInbound, queueInbound, flushUnqueued, releasePending, stashUnqueued, hasPending };

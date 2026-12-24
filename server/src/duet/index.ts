@@ -18,12 +18,13 @@ import { resolveExecutorWithProfile } from "../executors/index.js";
 import type { AgentExecutor } from "../executors/types.js";
 import { RUNS_DIR } from "../paths.js";
 import * as P from "./prompts.js";
-import { noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
+import { recordUserTurn, unrecordedLines } from "./heard-lines.js";
+import { markAsked, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
-import { recordGateEvent, recordUserTurn } from "./timeline.js";
+import { recordGateEvent } from "./timeline.js";
 import type { TurnLaunch } from "./launch.js";
 import { runTurn, type Turn } from "./turn.js";
 import { dispatchRejection, executorOwnerScope, noteExecutorDowngrade } from "../auth/dispatch-gate.js";
@@ -302,16 +303,21 @@ export async function resumeDuet(
     const sA = latest("voiceA");
     const sB = latest("voiceB");
 
+    // 人说的那句没送到讨论者手里:重试要重来的是它,不是上一轮发言。没答成的那一行照样撤掉,答成了的留着。
+    const owed = await pendingGateNote(taskId);
+    const missing = await unrecordedLines(taskId);
+    // 从读到写回之间不许有 await:这当中补进来的那一行(heard-lines.ts)会被写回盖掉。
     const tpath = join(RUNS_DIR, taskId, "transcript.jsonl");
     let rows: any[] = [];
-    try { rows = readFileSync(tpath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none */ }
+    try { // 写到一半断掉的那一行跳过,同 resumeAtGate
+      rows = readFileSync(tpath, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+    } catch { /* none */ }
+    rows.push(...missing);
     const failedIndex = rows.findLastIndex((row) =>
       !row.type && ["A", "B", "impl", "review"].includes(row.speaker));
     // 交棒也要把「这次是谁点的」带过去,否则 fresh 那一路又静默退回任务归属人。
     if (failedIndex < 0) { handedOff = true; void runDuet(taskId, { turnHeld: turn, actingUserId: opts.actingUserId }); return true; } // no completed turn → fresh
     const failedTurn = rows[failedIndex];
-    // 人说的那句没送到讨论者手里:重试要重来的是它,不是上一轮发言。没答成的那一行照样撤掉,答成了的留着。
-    const owed = await pendingGateNote(taskId);
     if (!owed || failedTurn.error || !failedTurn.text?.trim()) rows.splice(failedIndex, 1); // drop the failed turn; it will be re-run
     writeFileSync(tpath, rows.length ? rows.map((r) => JSON.stringify(r)).join("\n") + "\n" : "");
 
@@ -494,6 +500,7 @@ export async function resumeAtGate(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     const rows: any[] = raw.split("\n").filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+    rows.push(...await unrecordedLines(taskId));
     const lastOf = (sp: string) => [...rows].reverse().find((r) => !r.type && r.speaker === sp);
     const ra = lastOf("A");
     const rb = lastOf("B");
@@ -578,12 +585,14 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
   // 讨论者按路径自己 Read。成稿单点在 gateUserMessage。
   const message = gateUserMessage(text, attachments);
   const note = await pendingGateNote(ctx.taskId);
-  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结。起跑前被停下、被按住,没起来,或者被拒收,
+  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结(写不成由 heard-lines.ts 补,不连累这一轮)。
+  // 起跑前被停下、被按住,没起来,或者被拒收,
   // 它还欠着,下一次接着谈(pending-note.ts)。排在发言开始那一行之前,时间线上仍是先看到人的话。
   const recovery = ctx.recovery;
   const round = ctx.round;
   let told = false;
   const launch: TurnLaunch = {
+    asking: note ? () => markAsked(ctx.taskId, note.id, "now") : undefined,
     hold: recovery?.hold,
     begun: async () => {
       ctx.recovery = undefined;
@@ -591,10 +600,8 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
     },
     delivered: async () => {
       if (told) return;
-      recordUserTurn(ctx.taskId, round, message, kind, tgt, note?.id);
       told = true;
-      // 记录里那一行就是凭据,这一笔没写成不影响结论,也不该连累这一轮。
-      if (note) await settleGateNote(ctx.taskId, note.id).catch((error) => console.warn(`[navi] 讨论 ${ctx.taskId} 谈过的那句没清掉:`, error));
+      await recordUserTurn(ctx.taskId, { round, text: message, kind, target: tgt, noteId: note?.id });
     },
   };
   const prompt = kind === "inject" ? P.injectFeedback(message, ctx.round) : P.question(message, ctx.round);
@@ -604,17 +611,22 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
   // 回炉轮跟正常轮一样要有失败检查:失败的回合文本是空的/错的,吞下去会让任务
   // 带着垃圾状态继续合稿、重开 gate,甚至被批准完成。抛出去由外层 failDuet 落
   // failed(错误行已在 transcript,用户可重试)。
-  if (tgt !== "B") {
-    const at = await runTurn({ taskId: ctx.taskId, role: "voiceA", speaker: "A", round: ctx.round, executor: ctx.exA, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.A.rowId, resumeCliId: ctx.A.cliId || undefined, inherit: inhA, launch });
-    if (failed(at)) throw new Error(`讨论者 A 在回炉轮失败${at.error ? `：${at.error}` : ""}`);
-    applyTurn(ctx, "A", at);
-    await launch.delivered(); // 答出来了就是收到了,哪怕回执一直没落定
-  }
-  if (tgt !== "A") {
-    const bt = await runTurn({ taskId: ctx.taskId, role: "voiceB", speaker: "B", round: ctx.round, executor: ctx.exB, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.B.rowId, resumeCliId: ctx.B.cliId || undefined, inherit: inhB, launch: tgt === "B" ? launch : undefined });
-    if (failed(bt)) throw new Error(`讨论者 B 在回炉轮失败${bt.error ? `：${bt.error}` : ""}`);
-    applyTurn(ctx, "B", bt);
-    await launch.delivered();
+  try {
+    if (tgt !== "B") {
+      const at = await runTurn({ taskId: ctx.taskId, role: "voiceA", speaker: "A", round: ctx.round, executor: ctx.exA, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.A.rowId, resumeCliId: ctx.A.cliId || undefined, inherit: inhA, launch });
+      if (failed(at)) throw new Error(`讨论者 A 在回炉轮失败${at.error ? `：${at.error}` : ""}`);
+      applyTurn(ctx, "A", at);
+      await launch.delivered(); // 答出来了就是收到了,哪怕回执一直没落定
+    }
+    if (tgt !== "A") {
+      const bt = await runTurn({ taskId: ctx.taskId, role: "voiceB", speaker: "B", round: ctx.round, executor: ctx.exB, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.B.rowId, resumeCliId: ctx.B.cliId || undefined, inherit: inhB, launch: tgt === "B" ? launch : undefined });
+      if (failed(bt)) throw new Error(`讨论者 B 在回炉轮失败${bt.error ? `：${bt.error}` : ""}`);
+      applyTurn(ctx, "B", bt);
+      await launch.delivered();
+    }
+  } finally {
+    // 这一轮有了结局、那句仍没确认收下:明明白白还欠着,不是「说不清」。
+    if (note && !told) await markAsked(ctx.taskId, note.id, null).catch((error) => console.warn(`[navi] 讨论 ${ctx.taskId} 没送到的那句没记回去:`, error));
   }
   ctx.lastUserNote = { text: message, target: tgt };
 }
