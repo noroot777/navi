@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ServerEvent } from "@navi/shared";
 import { bus } from "../bus.js";
 import { RUNS_DIR } from "../paths.js";
-import { appendRow, readRows, rewriteRows } from "./transcript-file.js";
+import { appendRow, readRows } from "./transcript-file.js";
 
 export function recordGateEvent(event: Extract<ServerEvent, { type: "duet.gate" }>) {
   try {
@@ -53,20 +53,4 @@ export function recordTurnDiagnostic(event: Extract<ServerEvent, { type: "agent.
 export function appendUnsureTurn(taskId: string, speaker: "A" | "B", error: string, at: string): void {
   const rounds = readRows(taskId).flatMap((row) => row?.speaker === "A" || row?.speaker === "B" ? [row.round ?? 0] : []);
   appendRow(taskId, { round: Math.max(0, ...rounds) + 1, speaker, text: "", raised: false, agrees: false, error, at });
-}
-
-/** 这一句没送到讨论者手里的那几次（turn.ts 记的 `undelivered`）不算发言。 */
-export function withoutUndelivered(rows: any[], noteId: string): any[] {
-  return rows.filter((row) => row?.undelivered !== noteId);
-}
-
-/** 同一句话自己重送时，上一次没送到的那一行换成这一次的：连不上的那段时间里，时间线上只留一行，不越攒越长。 */
-export function dropUndelivered(taskId: string, noteId: string): void {
-  try {
-    const rows = readRows(taskId);
-    const kept = withoutUndelivered(rows, noteId);
-    if (kept.length !== rows.length) rewriteRows(taskId, kept);
-  } catch (error) {
-    console.warn(`[navi] 讨论 ${taskId} 上一次没送到的那一行没换掉:`, error);
-  }
 }

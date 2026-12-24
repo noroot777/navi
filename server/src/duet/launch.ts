@@ -1,51 +1,122 @@
-// 一轮发言起跑时，除了「起 CLI」还要对上的四件事，按先后：
-//   asking    马上要拿人说的那句话去问了：先留个记号，进程死在回执落下之前时，重启后认得出「说不清问没问到」；
-//   hold      起跑前最后一次按持久事实问「还准不准起」（没人点、系统自己接着谈的才带）；非 null = 不起；
-//   begun     CLI 起来了；
-//   delivered 讨论者**收下了**这一轮的输入。
-// begun 和 delivered 不是一回事：`run()` 返回只证明进程在，codex 的输入是之后才走协议送出去的，可能被明确拒收，也可能说不上来
-// （三档见 turn-input-acceptance.ts，待发送消息同一份回执）。人说的那句话只有到了 delivered 才算谈过。
+// 一轮发言怎么起跑，拿着人说的那句话去问时怎么送到。
+//
+// 送没送到只看回执（三档见 turn-input-acceptance.ts，待发送消息同一份）：`run()` 返回只证明进程在，codex 的输入是之后才走
+// 协议送出去的，可能被明确拒收，也可能说不上来。人说的那句话只有确认收下了才算谈过。
+//
+// 明确拒收的接着送，而且**就在这一轮里送**：任务一直是「在跑」，回合锁一直占着，停止、分组暂停、归档、验收都照常对着一场
+// 在跑的讨论起作用，隔一会儿再试的那段空当里也一样（waitToResend）。这一轮收了就不再有谁会把它叫起来 —— 放到这一轮之外
+// 去重送的话，一场已经停下的讨论随时会自己动，上面每一样都得再为它立一道边界。说不上来的不重送：再问就可能是第二遍。
+import type { StopSettle } from "../runs.js";
+import { CanceledRun, discardStartingRun, isCanceling, markStopped, takeStartFreeze, trackRun } from "../runs.js";
 import type { InputAcceptance, RunHandle } from "../executors/types.js";
 import { awaitTurnInput, lastWordOnInput, logTurnInputAcceptance, settleLateTurnInput } from "../turn-input-acceptance.js";
 
 export interface TurnLaunch {
-  /** 拿去问的是闸口上收下的哪一句（pending-note.ts）。没送到时记在那一行上，重送凭它换掉那一行。 */
-  noteId?: string;
-  /** 抛错 = 这一轮不起。 */
+  /** 马上要拿那句话去问了：先留个记号，进程死在回执落下之前时，重启后认得出「说不清问没问到」。抛错 = 不起。 */
   asking?: () => Promise<void>;
+  /** 起跑前最后一次按持久事实问「还准不准起」（没人点、开机自己接着谈的才带）；非 null = 不起。 */
   hold?: () => Promise<string | null>;
-  /** 抛错 = 这一轮按失败收，进程一并收掉；收没收下照样问清楚。 */
+  /** CLI 起来了。抛错 = 这一轮按失败收，进程一并收掉；收没收下照样问清楚。 */
   begun?: () => Promise<void>;
-  /** 只在确认收下时调，至多一次。收下了就是定论：本地记录没写成由它自己补（heard-lines.ts），不许抛出来让这一轮算失败。 */
+  /** 只在确认收下时调，至多一次，可能迟到。收下了就是定论：本地记录没写成由它自己补（heard-lines.ts），不许抛出来让这一轮算失败。 */
   delivered: () => Promise<void>;
-  /** 只在**确证没收下**时调，至多一次；可能迟到，那一轮早就结束了。两个都没调过 = 说不上来，跟没收下是两回事。 */
-  refused: () => Promise<void>;
+  /** 这一次确证没问到：没起来、起跑前被停下，或者明确拒收。`asking` 留的记号退回去。 */
+  unasked?: () => Promise<void>;
 }
 
-/** 一轮失败、人的那句话没确认收下：写进那一轮的提示里，刷新后也看得见它没丢、接下来会怎样。 */
+// 越隔越久，合起来大约半小时；到头了这一轮按失败收，留给用户。
+const RESEND_MS = [200, 1_000, 3_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 600_000];
+
+/** 一轮失败、人的那句话没确认收下：写进那一轮的提示里，刷新后也看得见它没丢、接下来怎么办。 */
 export const undeliveredNote = (word: Exclude<InputAcceptance, "accepted">): string => word === "refused"
-  ? "讨论者没有收到你刚才说的那句话。它还留着，会自动再送；也可以现在就重试。"
+  ? "讨论者没有收到你刚才说的那句话，不会再自动送。它还留着：重试，或者再说一句，都会一起送过去。"
   : "说不清讨论者收没收到你刚才说的那句话，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
 
+export const resendingNote = (waitMs: number): string =>
+  `讨论者没有收到你刚才说的那句话，${waitMs < 1_000 ? "马上" : waitMs < 60_000 ? `${waitMs / 1_000} 秒后` : `${waitMs / 60_000} 分钟后`}再送。不想等就点停止，它会留着。`;
+
 /**
- * 有界地等这一轮的回执，按三档分别交给 `delivered` / `refused`；说不上来的两个都不调，迟到的结论到了再补。
- * 等在消费输出之前：人的那句话要排在这一轮发言的开始行前面。交回来的是「最后再问一次是哪一档」，给那一轮失败收尾时用。
+ * 讨论的每一次发言都从这里起跑，停没停只在这里定论（同单飞那条路，turn-freeze.ts）：先取持久事实（最后一个 await），再同步
+ * 消费起跑撤回标记 —— 两轮之间没有句柄可杀时，停止、分组暂停、「全部停下」留下的只有它。标记转成停止标记再抛：开场两位
+ * 并行起跑，撤回的是这一场，不是先读到标记的那一位。`start` 里不能有 await：停止请求落进那个窗口就既杀不到也拦不住。
+ *
+ * `waiting` = 明确没收下、`waitMs` 之后再送，在开始等之前调。返回的 `lastWord` 是「最后再问一次收没收下」，给这一轮失败收尾时用；
+ * 不带话的发言没有。
  */
-export async function confirmDelivery(
-  taskId: string, handle: Pick<RunHandle, "inputAccepted">, launch: Pick<TurnLaunch, "delivered" | "refused">,
-): Promise<() => Promise<InputAcceptance>> {
+export async function launchTurn(
+  taskId: string, launch: TurnLaunch | undefined, waiting: (waitMs: number) => void, start: () => RunHandle,
+): Promise<{ handle: RunHandle; lastWord?: () => Promise<InputAcceptance> }> {
+  for (let tries = 0; ; tries++) {
+    await launch?.asking?.();
+    const held = await launch?.hold?.();
+    let handle: RunHandle;
+    try {
+      withdrawIfStopped(taskId, held ? "paused" : null);
+      handle = start();
+    } catch (error) {
+      await launch?.unasked?.();
+      throw error;
+    }
+    trackRun(taskId, handle);
+    if (!launch) return { handle };
+    try {
+      try {
+        await launch.begun?.();
+      } catch (error) {
+        // 输入可能已经交出去了：先收掉进程（没落定的回执跟着落定），再按回执记下讨论者收没收到，不当成没问过。
+        try { handle.kill(); } catch { /* 已经退了 */ }
+        await confirmDelivery(taskId, handle, launch.delivered);
+        throw error;
+      }
+      const lastWord = await confirmDelivery(taskId, handle, launch.delivered);
+      const waitMs = RESEND_MS[tries];
+      if (lastWord.soFar() !== "refused" || waitMs === undefined || isCanceling(taskId)) return { handle, lastWord: lastWord.ask };
+      discardStartingRun(taskId, handle);
+      await launch.unasked?.();
+      waiting(waitMs);
+      await waitToResend(taskId, waitMs);
+    } catch (error) {
+      discardStartingRun(taskId, handle);
+      throw error;
+    }
+  }
+}
+
+function withdrawIfStopped(taskId: string, held: StopSettle | null = null): void {
+  const freeze = takeStartFreeze(taskId) ?? held;
+  if (freeze) markStopped(taskId, freeze);
+  if (isCanceling(taskId)) throw new CanceledRun();
+}
+
+/** 等到再送的点。这当中没有进程可杀，停止、暂停留下的是撤回标记：一直看着它，不等到点才认。 */
+async function waitToResend(taskId: string, waitMs: number): Promise<void> {
+  for (const until = Date.now() + waitMs; ;) {
+    withdrawIfStopped(taskId);
+    const left = until - Date.now();
+    if (left <= 0) return;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 100)));
+  }
+}
+
+/** 有界地等这一轮的回执。收下了（迟到的也算）就调 `delivered`。等在消费输出之前：人的那句话要排在这一轮发言的开始行前面。 */
+async function confirmDelivery(
+  taskId: string, handle: Pick<RunHandle, "inputAccepted">, delivered: () => Promise<void>,
+): Promise<{ soFar: () => InputAcceptance; ask: () => Promise<InputAcceptance> }> {
   let word: InputAcceptance = "unknown";
   const settle = async (acceptance: InputAcceptance) => {
     if (word !== "unknown" || acceptance === "unknown") return;
     word = acceptance;
-    await (acceptance === "accepted" ? launch.delivered() : launch.refused());
+    if (word === "accepted") await delivered();
   };
   const acceptance = await awaitTurnInput(handle);
   logTurnInputAcceptance(acceptance, `讨论 ${taskId}`);
   await settle(acceptance);
   if (acceptance === "unknown") settleLateTurnInput(handle, `讨论 ${taskId}`, settle);
-  return async () => {
-    await settle(await lastWordOnInput(handle.inputAccepted, word));
-    return word;
+  return {
+    soFar: () => word,
+    ask: async () => {
+      await settle(await lastWordOnInput(handle.inputAccepted, word));
+      return word;
+    },
   };
 }

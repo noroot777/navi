@@ -17,12 +17,12 @@ import type { AgentExecutor } from "../executors/types.js";
 import * as P from "./prompts.js";
 import { askNote } from "./asking.js";
 import { unrecordedLines, withUnrecorded } from "./heard-lines.js";
-import { bookResend, noteResumeHold, pendingGateNote, settleGateNote, unbookResend, type PendingNote } from "./pending-note.js";
+import { endAsking, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
-import { dropUndelivered, recordGateEvent, withoutUndelivered } from "./timeline.js";
+import { recordGateEvent } from "./timeline.js";
 import { readRows, rewriteRows } from "./transcript-file.js";
 import type { TurnLaunch } from "./launch.js";
 import { runTurn, type Turn } from "./turn.js";
@@ -61,6 +61,20 @@ export async function acquireDuetTurn(taskId: string, turnHeld?: TurnIdentity | 
 
 async function setStatus(taskId: string, status: TaskStatus, opts?: { completion?: boolean }) {
   await setTaskStatus(taskId, status, opts);
+}
+
+// 一场跑着的讨论怎么收,都从这两个口子落,而且都在还占着回合锁的时候:只认「它此刻还在跑」。用户这当中按了停(落成
+// canceled),迟到的失败、完成、等裁决都盖不过去。
+const LIVE: TaskStatus[] = ["running", "awaiting_review"];
+
+async function settle(taskId: string, status: "done" | "awaiting_review", opts?: { completion?: boolean }): Promise<void> {
+  if (!await setTaskStatus(taskId, status, { ...opts, expectStatus: LIVE })) throw new CanceledRun();
+}
+
+/** 失败。人说的那句还没送到的,从此等用户定(pending-note.ts):先记它再落位,进程断在两笔之间,开机也不会自己去问。 */
+async function settleFailed(taskId: string, live = true): Promise<void> {
+  await endAsking(taskId);
+  await setTaskStatus(taskId, "failed", live ? { expectStatus: LIVE } : {});
 }
 
 // A turn is unusable if the CLI errored, exited non-zero, or (for voices)
@@ -237,10 +251,12 @@ export async function runDuet(
 ): Promise<boolean> {
   const turn = await acquireDuetTurn(taskId, opts.turnHeld);
   if (!turn) return false;
+  let live = false;
   try {
     const base = await loadBase(taskId, opts.actingUserId);
     const { cfg, exA, exB, cwd, runOwner } = base;
     await setStatus(taskId, "running");
+    live = true;
     // 与 single 的 fresh run 对齐:已验收任务被重跑(Cron 到点 / fire),旧「已验收」
     // 牌子当场摘掉——新一版讨论不能躲在旧牌子下继续。
     await reopenAcceptedStage(taskId);
@@ -255,7 +271,7 @@ export async function runDuet(
       runTurn({ taskId, role: "voiceB", speaker: "B", round: 1, executor: exB, prompt: P.opening(cfg.topic, cwd), cwd, runOwner }),
     ]);
     const [a, b] = opening.map((turn) => { if (turn.status === "rejected") throw turn.reason; return turn.value; }) as [Turn, Turn];
-    if (failed(a) || failed(b)) { await setStatus(taskId, "failed"); return true; }
+    if (failed(a) || failed(b)) { await settleFailed(taskId); return true; }
 
     const ctx: Ctx = {
       taskId, cfg, exA, exB, cwd, cap: base.cap, runOwner,
@@ -267,7 +283,7 @@ export async function runDuet(
     if (!(await runRebuttalLoop(ctx))) return true;
     await finishDiscussion(ctx);
   } catch (err) {
-    failDuet(taskId, err);
+    await failDuet(taskId, err, live);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
@@ -292,6 +308,7 @@ export async function resumeDuet(
   if (!turn) return false;
   // 交棒给 runDuet 时由它释放:两边都释放会把**下一次**运行占的锁误删。
   let handedOff = false;
+  let live = false;
   try {
     const base = await loadBase(taskId, opts.actingUserId);
     const { cfg, exA, exB, cwd, runOwner } = base;
@@ -331,6 +348,7 @@ export async function resumeDuet(
       lastUserNote: lastUserNoteOf(rows),
     };
     await setStatus(taskId, "running");
+    live = true;
     if (owed) {
       ctx.round = Math.max(1, ...rows.filter((r) => r.speaker === "A" || r.speaker === "B").map((r) => r.round));
       await finishDiscussion(ctx); // 一进去先补欠着的那句
@@ -340,7 +358,7 @@ export async function resumeDuet(
     if (failedTurn.speaker !== "A" && failedTurn.speaker !== "B") {
       // A retired code-writing turn failed. The discussion itself is already a
       // valid /duet result, so retrying the historical task now settles it there.
-      await setStatus(taskId, "done", { completion: true });
+      await settle(taskId, "done", { completion: true });
       return true;
     }
 
@@ -372,7 +390,7 @@ export async function resumeDuet(
     };
 
     const t1 = await re(sp, R);
-    if (failed(t1)) { await setStatus(taskId, "failed"); return true; }
+    if (failed(t1)) { await settleFailed(taskId); return true; }
     applyTurn(ctx, sp, t1);
     // A failed mid-round → B of the same round may still need to run. 补跑口径与
     // reDiscuss 对齐:inject/双向 ask 双方都要跑(不看 canSettle);定向介入只跑
@@ -381,7 +399,7 @@ export async function resumeDuet(
       && (gateNote ? !gateNote.target : !canSettle(ctx));
     if (needB) {
       const t2 = await re("B", R);
-      if (failed(t2)) { await setStatus(taskId, "failed"); return true; }
+      if (failed(t2)) { await settleFailed(taskId); return true; }
       applyTurn(ctx, "B", t2);
     }
     ctx.round = R;
@@ -389,7 +407,7 @@ export async function resumeDuet(
     if (!(await runRebuttalLoop(ctx))) return true;
     await finishDiscussion(ctx);
   } catch (err) {
-    failDuet(taskId, err);
+    await failDuet(taskId, err, live);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
@@ -402,18 +420,24 @@ export async function resumeDuet(
   return true;
 }
 
-function failDuet(taskId: string, err: unknown) {
-  // A manual stop unwinds here as CanceledRun → settle as canceled, not failed.
-  if (err instanceof CanceledRun) {
-    takeCanceled(taskId);
-    void setStatus(taskId, "canceled");
-    return;
+/** `live` = 这一轮已经把讨论落成「在跑」了。从不抛:收尾没写成只能留给重启后的对账。 */
+async function failDuet(taskId: string, err: unknown, live: boolean): Promise<void> {
+  try {
+    // A manual stop unwinds here as CanceledRun → settle as canceled, not failed.
+    if (err instanceof CanceledRun) {
+      takeCanceled(taskId);
+      await endAsking(taskId);
+      await setStatus(taskId, "canceled");
+      return;
+    }
+    bus.publish({
+      type: "agent.event", taskId, sessionId: "", role: "voiceA",
+      event: { kind: "error", message: String(err instanceof Error ? err.message : err) },
+    });
+    await settleFailed(taskId, live);
+  } catch (error) {
+    console.error(`[navi] 讨论 ${taskId} 没能收尾:`, error);
   }
-  bus.publish({
-    type: "agent.event", taskId, sessionId: "", role: "voiceA",
-    event: { kind: "error", message: String(err instanceof Error ? err.message : err) },
-  });
-  void setStatus(taskId, "failed");
 }
 
 // Auto-generate a short list-friendly title from the topic — the duet analog of
@@ -479,14 +503,12 @@ export async function resumeAtGate(
   const turn = await acquireDuetTurn(taskId, opts.turnHeld, opts.automatic);
   if (!turn) return false;
   let began = !opts.automatic;
-  let resending: PendingNote | null = null;
+  let live = false;
   try {
     if (opts.automatic) {
       // 从扫到它到占住锁之间,这句可能已经谈完、或跟人刚说的并成了一句:谈的是此刻还欠着的,不是扫到时的那一份。
       const owed = await pendingGateNote(taskId);
       if (!owed || owed.asked) return false;
-      await bookResend(taskId, owed);
-      resending = owed;
       action = owed.action;
       opts = { ...opts, actingUserId: owed.actingUserId };
     }
@@ -499,8 +521,7 @@ export async function resumeAtGate(
 
     // 记录读不了会往外抛（这一轮记失败、报出原因），不当成「没有讨论记录」从第一轮失忆地续谈。
     const pending = await unrecordedLines(taskId);
-    const all = withUnrecorded(readRows(taskId), pending);
-    const rows = resending ? withoutUndelivered(all, resending.id) : all; // 自己重送是重来那一轮,不是又开一轮
+    const rows = withUnrecorded(readRows(taskId), pending);
     const lastOf = (sp: string) => [...rows].reverse().find((r) => !r.type && r.speaker === sp);
     const ra = lastOf("A");
     const rb = lastOf("B");
@@ -522,9 +543,9 @@ export async function resumeAtGate(
     let closing = 0;
     try { closing = await lastOpenedGateVersion(taskId); } catch { /* 读不了就不带版本,跟老记录一样 */ }
     const reopen = async () => {
-      if (resending) dropUndelivered(taskId, resending.id);
       recordGateEvent({ type: "duet.gate", taskId, gate: "G1", open: false, ...(closing ? { version: closing } : {}) });
       await setStatus(taskId, "running");
+      live = true;
     };
     // 人点的当场就进「在跑」(停止按钮认它);系统自己接着谈的等 CLI 真起来才动:起跑前被停下、按住时,门、状态、
     // 意见全在原处,没有东西要往回改。
@@ -536,16 +557,12 @@ export async function resumeAtGate(
       if (waived) await settleGateNote(taskId, waived.id);
     }
     if (action.kind === "reject") { await setStatus(taskId, "canceled"); return true; }
-    if (action.kind === "approve") { await setStatus(taskId, "done", { completion: true }); return true; }
+    if (action.kind === "approve") { await settle(taskId, "done", { completion: true }); return true; }
     await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);
     await finishDiscussion(ctx);
   } catch (err) {
-    if (!began && err instanceof CanceledRun) { // 起跑前撤回:什么都没动过
-      takeCanceled(taskId);
-      if (resending) await unbookResend(taskId, resending).catch((error) => console.warn(`[navi] 讨论 ${taskId} 撤回的那次重送没退回去,晚一会儿再送:`, error));
-      return false;
-    }
-    failDuet(taskId, err);
+    if (!began && err instanceof CanceledRun) { takeCanceled(taskId); return false; } // 起跑前撤回:什么都没动过
+    await failDuet(taskId, err, live);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
@@ -568,14 +585,14 @@ async function runRebuttalLoop(ctx: Ctx): Promise<boolean> {
       taskId, role: "voiceA", speaker: "A", round: ctx.round, executor: exA, runOwner: ctx.runOwner,
       prompt: P.evolve(ctx.lastB, ctx.round), cwd, rowId: ctx.A.rowId, resumeCliId: ctx.A.cliId || undefined,
     });
-    if (failed(at)) { await setStatus(taskId, "failed"); return false; }
+    if (failed(at)) { await settleFailed(taskId); return false; }
     applyTurn(ctx, "A", at);
     if (canSettle(ctx)) break;
     const bt = await runTurn({
       taskId, role: "voiceB", speaker: "B", round: ctx.round, executor: exB, runOwner: ctx.runOwner,
       prompt: P.evolve(ctx.lastA, ctx.round), cwd, rowId: ctx.B.rowId, resumeCliId: ctx.B.cliId || undefined,
     });
-    if (failed(bt)) { await setStatus(taskId, "failed"); return false; }
+    if (failed(bt)) { await settleFailed(taskId); return false; }
     applyTurn(ctx, "B", bt);
   }
   return true;
@@ -593,9 +610,9 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
   // 讨论者按路径自己 Read。成稿单点在 gateUserMessage。
   const message = gateUserMessage(text, attachments);
   const recovery = ctx.recovery;
-  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结;没收下、说不上来各自怎么记在 asking.ts。
+  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结(asking.ts);明确没收下的在这一轮里接着送(launch.ts)。
   // 排在发言开始那一行之前,时间线上仍是先看到人的话。
-  const { launch, close } = await askNote(ctx.taskId, { round: ctx.round, text: message, kind, target: tgt }, {
+  const launch: TurnLaunch = await askNote(ctx.taskId, { round: ctx.round, text: message, kind, target: tgt }, {
     hold: recovery?.hold,
     begun: async () => {
       ctx.recovery = undefined;
@@ -609,21 +626,17 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
   // 回炉轮跟正常轮一样要有失败检查:失败的回合文本是空的/错的,吞下去会让任务
   // 带着垃圾状态继续合稿、重开 gate,甚至被批准完成。抛出去由外层 failDuet 落
   // failed(错误行已在 transcript,用户可重试)。
-  try {
-    if (tgt !== "B") {
-      const at = await runTurn({ taskId: ctx.taskId, role: "voiceA", speaker: "A", round: ctx.round, executor: ctx.exA, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.A.rowId, resumeCliId: ctx.A.cliId || undefined, inherit: inhA, launch });
-      if (failed(at)) throw new Error(`讨论者 A 在回炉轮失败${at.error ? `：${at.error}` : ""}`);
-      applyTurn(ctx, "A", at);
-      await launch.delivered(); // 答出来了就是收到了,哪怕回执一直没落定
-    }
-    if (tgt !== "A") {
-      const bt = await runTurn({ taskId: ctx.taskId, role: "voiceB", speaker: "B", round: ctx.round, executor: ctx.exB, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.B.rowId, resumeCliId: ctx.B.cliId || undefined, inherit: inhB, launch: tgt === "B" ? launch : undefined });
-      if (failed(bt)) throw new Error(`讨论者 B 在回炉轮失败${bt.error ? `：${bt.error}` : ""}`);
-      applyTurn(ctx, "B", bt);
-      await launch.delivered();
-    }
-  } finally {
-    await close();
+  if (tgt !== "B") {
+    const at = await runTurn({ taskId: ctx.taskId, role: "voiceA", speaker: "A", round: ctx.round, executor: ctx.exA, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.A.rowId, resumeCliId: ctx.A.cliId || undefined, inherit: inhA, launch });
+    if (failed(at)) throw new Error(`讨论者 A 在回炉轮失败${at.error ? `：${at.error}` : ""}`);
+    applyTurn(ctx, "A", at);
+    await launch.delivered(); // 答出来了就是收到了,哪怕回执一直没落定
+  }
+  if (tgt !== "A") {
+    const bt = await runTurn({ taskId: ctx.taskId, role: "voiceB", speaker: "B", round: ctx.round, executor: ctx.exB, runOwner: ctx.runOwner, prompt, cwd: ctx.cwd, rowId: ctx.B.rowId, resumeCliId: ctx.B.cliId || undefined, inherit: inhB, launch: tgt === "B" ? launch : undefined });
+    if (failed(bt)) throw new Error(`讨论者 B 在回炉轮失败${bt.error ? `：${bt.error}` : ""}`);
+    applyTurn(ctx, "B", bt);
+    await launch.delivered();
   }
   ctx.lastUserNote = { text: message, target: tgt };
 }
@@ -649,7 +662,7 @@ async function finishDiscussion(ctx: Ctx): Promise<void> {
     }));
     if (!approved) return void (await setStatus(taskId, "canceled"));
   }
-  await setStatus(taskId, "done", { completion: true }); // 讨论结束,共同方案(合稿)即是产出
+  await settle(taskId, "done", { completion: true }); // 讨论结束,共同方案(合稿)即是产出
 }
 
 // Open a HITL gate and act on the human's decision; loops on inject/ask. The
@@ -667,7 +680,7 @@ async function runGate(
     // 这扇门摆给人看的方案跟号一起落库:飞书卡片按号去取正文,不从 transcript 里「最近一次开门」借。
     const info = getInfo?.();
     const version = await nextGateVersion(taskId, info ?? null);
-    await setStatus(taskId, "awaiting_review");
+    await settle(taskId, "awaiting_review");
     // 先登记门、再记开门事件:收到开门事件的那一侧(界面、飞书)马上就可能来点,这时门必须已经在等了。
     const decision = waitForGate(taskId, version);
     recordGateEvent({

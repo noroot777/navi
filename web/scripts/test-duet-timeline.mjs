@@ -45,6 +45,21 @@ assert.deepEqual(merged.turns[0].events, [{ kind: "tool", label: "exec", detail:
 const legacy = rebuildDuetState([start, { round: 1, speaker: "A", text: "旧回合", at: "2026-08-06T01:02:00.000Z" }]);
 assert.deepEqual(legacy.turns[0].events, []);
 
+// 没连上讨论者时气泡先开着等,人的话等对方收下才落进来:实时和刷新都排在它前面,重送起来了还是同一个气泡。
+{
+  const waiting = agent({ kind: "error", message: "3 秒后再送", level: "notice" });
+  const said = { type: "duet.user", taskId: "t1", round: 1, text: "补风险", at: "2026-08-06T01:03:00.000Z" };
+  const again = { ...start, startedAt: "2026-08-06T01:03:01.000Z" };
+  const live = [start, waiting, start, waiting, said, again].reduce(applyDuetEvent, emptyDuet());
+  assert.deepEqual(live.turns.map((turn) => turn.speaker), ["user", "A"]);
+  assert.equal(live.turns[1].awaiting, true);
+  assert.equal(live.turns[1].events.length, 2);
+  const stored = [start, waiting, start, waiting, { round: 1, speaker: "user", text: "补风险", at: said.at }, again];
+  assert.deepEqual(rebuildDuetState(stored).turns.map((turn) => [turn.speaker, turn.done]), [["user", true], ["A", false]]);
+  const answered = rebuildDuetState([...stored, { round: 1, speaker: "A", text: "好", at: said.at }]);
+  assert.deepEqual(answered.turns.map((turn) => [turn.speaker, turn.text]), [["user", "补风险"], ["A", "好"]]);
+}
+
 // 用户干预(注入意见/提问)也是一条回合,只是没有执行过程。
 const withUser = applyDuetEvent(emptyDuet(), { type: "duet.user", taskId: "t1", round: 2, text: "看这张图", at: "2026-08-06T01:05:00.000Z", target: "A" });
 assert.equal(withUser.turns[0].speaker, "user");

@@ -18,7 +18,7 @@ import { closeSessionTurns, freshTurnFields, nextTurnStart, openTurn, primeTurnS
 import { sessions } from "../db/schema.js";
 import { bus } from "../bus.js";
 import { id, now } from "../util.js";
-import { adoptRun, trackRun, untrackRun, discardStartingRun, isCanceling, markStopped, peekStopped, takeStartFreeze, CanceledRun } from "../runs.js";
+import { adoptRun, untrackRun, discardStartingRun, isCanceling, peekStopped, CanceledRun } from "../runs.js";
 import type { AgentExecutor } from "../executors/types.js";
 import {
   LOST_SESSION_PATCH,
@@ -40,7 +40,7 @@ import { clearTurnStall, trackTurnStall, watchTurnSilence, type StallActions } f
 import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.js";
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
-import { confirmDelivery, undeliveredNote, type TurnLaunch } from "./launch.js";
+import { launchTurn, resendingNote, undeliveredNote, type TurnLaunch } from "./launch.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { appendRow } from "./transcript-file.js";
 import { createTurnTrace } from "./turn-trace.js";
@@ -191,32 +191,42 @@ export async function runTurn(args: {
   // 复用同一行会话之前把库里用过的最晚起点接回水位（理由同 orchestrator,见
   // session-turns.ts 的 primeTurnStarts）。必须排在下面那条「不再有 await」之前。
   if (reuseRowId) await primeTurnStarts(reuseRowId);
-  // 讨论的每一次发言都从这里起跑,停没停只在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),
-  // 再同步消费起跑撤回标记 —— 两轮之间没有句柄可杀时,停止、分组暂停、「全部停下」留下的只有它。标记转成停止
-  // 标记再抛:开场两位并行起跑,撤回的是这一场,不是先读到标记的那一位。
-  await args.launch?.asking?.();
-  const held = await args.launch?.hold?.();
-  const freeze = takeStartFreeze(taskId) ?? (held ? "paused" : null);
-  if (freeze) markStopped(taskId, freeze);
-  if (isCanceling(taskId)) throw new CanceledRun();
-  // 会话行 id 先定下来（纯 `id()`,不碰库、不 await,所以不破坏「这一句之后到 run 之间全同步」
-  // 那条不变量）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
+  // 会话行 id 先定下来（纯 `id()`,不碰库、不 await）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
   const rowId = reuseRowId ?? id();
-  const turnStart = nextTurnStart(rowId);
-  const handle = executor.run({
-    prompt,
-    cwd,
-    sessionId: resumeCliId || undefined,
-    // 个人 CLI 配置目录 + git 署名(§八)。
-    // **不给讨论者回合身份,并且要确保它是真的没有**:讨论者没有完成协议,duet 的结算
-    // 由这条流水线自己做,凭空发一个没登记进 tasks.activeTurnToken 的令牌只会让每个
-    // 消费者都拒收。但「不设」不等于「没有」—— 子进程默认继承 server 自己的环境,
-    // 而 navi 从一个 navi 任务里启动时那几个变量是有值的(实测:duet 的假 CLI 收到了
-    // **另一个任务**的 NAVI_TASK_ID)。借来的身份比没有身份更糟,所以显式清掉 ——
-    // 清哪几个由 `withoutTurnIdentity` 一处说了算(别在这里自己列名字)。
-    env: withoutTurnIdentity({ ...runEnv }),
+  let turnStart = "";
+  let waiting = false;
+  const { handle, lastWord } = await launchTurn(taskId, args.launch, (waitMs) => {
+    // 等着再送的这段时间,页面上要看得见在等什么:先把这一轮的气泡开出来,真起跑时接着用同一个(duetState.ts)。
+    waiting = true;
+    recordTurnStart({ type: "duet.progress", taskId, round, speaker, phase: "start", startedAt: turnStart });
+    recordTurnDiagnostic({
+      type: "agent.event", taskId, sessionId: rowId, role,
+      event: { kind: "error", message: resendingNote(waitMs), level: "notice", affectsTurn: false },
+    });
+  }, () => {
+    turnStart = nextTurnStart(rowId);
+    return executor.run({
+      prompt,
+      cwd,
+      sessionId: resumeCliId || undefined,
+      // 个人 CLI 配置目录 + git 署名(§八)。
+      // **不给讨论者回合身份,并且要确保它是真的没有**:讨论者没有完成协议,duet 的结算
+      // 由这条流水线自己做,凭空发一个没登记进 tasks.activeTurnToken 的令牌只会让每个
+      // 消费者都拒收。但「不设」不等于「没有」—— 子进程默认继承 server 自己的环境,
+      // 而 navi 从一个 navi 任务里启动时那几个变量是有值的(实测:duet 的假 CLI 收到了
+      // **另一个任务**的 NAVI_TASK_ID)。借来的身份比没有身份更糟,所以显式清掉 ——
+      // 清哪几个由 `withoutTurnIdentity` 一处说了算(别在这里自己列名字)。
+      env: withoutTurnIdentity({ ...runEnv }),
+    });
+  }).catch((error: unknown) => {
+    // 等着再送的时候停下的(或者再起没起来):开出来的那个气泡得有个交代,刷新后也看得见那句话还留着。
+    if (waiting) {
+      try {
+        appendRow(taskId, { ...args.extra, round, speaker, text: "", raised: false, agrees: false, notice: undeliveredNote("refused"), startedAt: turnStart, at: now() });
+      } catch { /* best effort */ }
+    }
+    throw error;
   });
-  trackRun(taskId, handle);
   let cliId = handle.sessionId;
 
   // **从这里到函数末尾是这一轮两样登记的作用域** —— 执行器句柄（上面那句 `trackRun`）与
@@ -230,15 +240,6 @@ export async function runTurn(args: {
   // 全部出口都在这道 finally 下面:初始化抛、消费抛、收尾写库抛、被停(CanceledRun)、正常
   // return。
   try {
-    try {
-      await args.launch?.begun?.();
-    } catch (error) {
-      // 输入可能已经交出去了：先收掉进程（没落定的回执跟着落定），再按回执记下讨论者收没收到，不当成没问过。
-      try { handle.kill(); } catch { /* 已经退了 */ }
-      if (args.launch) await confirmDelivery(taskId, handle, args.launch);
-      throw error;
-    }
-    const lastWord = args.launch && await confirmDelivery(taskId, handle, args.launch);
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,
@@ -528,7 +529,7 @@ export async function runTurn(args: {
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
     try {
-      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, undelivered: word === "refused" ? args.launch?.noteId : undefined, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
+      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
     } catch {
       /* best effort */
     }

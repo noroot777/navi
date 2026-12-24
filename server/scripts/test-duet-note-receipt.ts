@@ -2,15 +2,15 @@
 // 不认进程起来了。codex 的输入是进程起来之后才送的,送不进去的那一轮进程照样起过。
 //
 //   ① 明确拒收、说不上来:那句还欠着,没写进记录,失败的那一轮上写着它没丢;重试、再说一句都接得上,恰好谈一遍。
-//      自己接着送的只有明确拒收的;说不上来的,重启、调度、退避到点都不再问,留给用户;
+//      一轮收了就停在等用户定:重启、调度都不会再把它叫起来;
 //   ② 回执迟到:等不到就先按没收下,迟到的确认来了照样了结;答出来了也算收到;
 //   ③ 写进了记录、欠账那一笔却没清掉:认得出谈过,不说第二遍,也不连累这一轮;
 //   ④ 迟到的确认、开机那一趟都只动自己那一句,不碰后来又收下的,也不把这个进程正在问的当成上一个进程断在当中;
 //   ⑤ 收下了、讨论记录却写不进去:照样是谈过了 —— 这一轮不算失败,重试、重启、再说一句都不拿它再问一遍,那一行事后补上;
 //      只写进半截的一行不算写成,也不连累接在它后面的;
 //   ⑥ 连库也写不进去、进程又没了:说不清收没收到,开机不自己重问,说给用户听,由他定;
-//   ⑦ 明确拒收的自己接着送:连上了就送到,恰好一遍;一直连不上就越隔越久、时间线上只留一行;停着、归档、验收过的不动,
-//      放开了才送;迟到的拒收也算数,但只改得动它自己那一次;
+//   ⑦ 明确拒收的在这一轮里接着送:连上了恰好一遍;越隔越久,到头了按失败收;等着的时候一直是在跑,停止、暂停当场拦得住,
+//      停下之后谁也不会再把它叫起来;起跑失败、被拒收都不把以前说不清的那一次变成没问过;
 //   ⑧ 收下的话还在补进记录时刷新页面:看得见,补上了也只有一条。
 //
 // 跑法(自带临时库,执行器是假的):npm -w server run test:duet-gate-version(排在它后面)
@@ -42,7 +42,8 @@ try {
   const { tick } = await import("../src/schedules.js");
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
-  const { isTurnClaimed } = await import("../src/runs.js");
+  const { isRunning, isTurnClaimed } = await import("../src/runs.js");
+  const { api: full } = await import("../src/routes.js");
   const { Hono } = await import("hono");
 
   await ensureSchema();
@@ -77,15 +78,10 @@ try {
   };
   for (const executor of [ClaudeExecutor, CodexExecutor]) executor.prototype.run = run as never;
 
-  // 重送的计时由用例来拨:不然 200ms 一到它自己就跑了,前后两步对不上。
-  const resends: { fire: () => void }[] = [];
-  const realTimeout = globalThis.setTimeout;
-  let real = false;
-  globalThis.setTimeout = ((run: () => void, wait: number, ...rest: unknown[]) => {
-    if (real || !new Error().stack?.includes("wakeResend")) return (realTimeout as (...args: unknown[]) => unknown)(run, wait, ...rest);
-    resends.push({ fire: run });
-    return realTimeout(() => {}, 0);
-  }) as never;
+  // 等着再送的那几拍按真实时长走要半小时:把时钟往前拨,一拍等的多久从提示里读。
+  const clock = Date.now;
+  let ahead = 0;
+  Date.now = () => clock() + ahead;
 
   const transcript = (id: string) => join(root, "runs", id, "transcript.jsonl");
   const rows = (id: string) => readFileSync(transcript(id), "utf8").split("\n").filter(Boolean)
@@ -94,7 +90,7 @@ try {
   const status = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id)))[0]!.status;
   const rest = async (id: string) => {
     // 连着几下都没占着才算歇下:自己接着谈的那一趟,占锁排在几步查库之后。
-    for (let i = 0, quiet = 0; i < 900 && quiet < 4; i++) { quiet = isTurnClaimed(id) ? 0 : quiet + 1; await new Promise((resolve) => setTimeout(resolve, 5)); }
+    for (let i = 0, quiet = 0; i < 3_000 && quiet < 4; i++) { quiet = isTurnClaimed(id) ? 0 : quiet + 1; await new Promise((resolve) => setTimeout(resolve, 5)); }
     await new Promise((resolve) => setTimeout(resolve, 15)); // failDuet 的落位是不等的
   };
   const seed = async (id: string) => {
@@ -105,6 +101,13 @@ try {
     } as never);
     mkdirSync(join(root, "runs", id), { recursive: true });
     writeFileSync(transcript(id), ["A", "B"].map((speaker) => JSON.stringify({ round: 1, speaker, text: "[可收敛]", raised: true, agrees: true })).join("\n") + "\n");
+  };
+  /** 一直连不上,直到这一轮自己收:每一拍都把时钟拨到点。返回起过几次、每拍说等多久。 */
+  const refusedToTheEnd = async (id: string, go: () => Promise<unknown>) => {
+    down = true;
+    let over = false;
+    const ticking = (async () => { while (!over) { ahead += 700_000; await new Promise((resolve) => setTimeout(resolve, 20)); } })();
+    try { await go(); await rest(id); } finally { over = true; down = false; await ticking; }
   };
   const say = async (id: string, text: string) => {
     const response = await api.request(`/tasks/${id}/gate`, { method: "POST", body: JSON.stringify({ kind: "inject", text }) });
@@ -122,21 +125,21 @@ try {
     for (const [how, expected, recover] of recoveries) {
       const id = `${receipt}-${how}`;
       await seed(id);
-      next = { receipt: async () => receipt, answers: false };
-      await say(id, "补风险");
+      if (receipt === "refused") await refusedToTheEnd(id, () => say(id, "补风险"));
+      else { next = { receipt: async () => receipt, answers: false }; await say(id, "补风险"); }
       assert.deepEqual([await status(id), said(id), (await pendingGateNote(id))?.action.text], ["failed", [], "补风险"], `${id}:没送到就还欠着`);
       assert.ok(rows(id).some((row) => row.speaker === "A" && row.notice?.includes(undeliveredNote(receipt))), `${id}:失败那一轮上看得见它没丢`);
       heard = [];
-      if (how === "重启" && receipt === "unknown") {
+      if (how === "重启") {
         asked = [];
         for (const again of [() => resumePendingNotes(), () => tick(), () => resumePendingNotes()]) { await again(); await rest(id); }
-        assert.deepEqual([asked, (await pendingGateNote(id))?.asked, await status(id)], [[], "unsure", "failed"], `${id}:说不清的不自己再问`);
-        // 人点了重试、执行器却没起来:这一次没问成,头一次仍说不清,照样留给用户。
-        resends.length = 0;
+        assert.deepEqual([asked, (await pendingGateNote(id))?.asked, await status(id)], [[], "ended", "failed"], `${id}:收了的讨论谁也不再把它叫起来`);
+        // 人点了重试、执行器却没起来:这一次没问成,照样留给用户。
         next = { answers: false, onRun: () => { throw new Error("起不来"); } };
         await resumeDuet(id);
+        await resumePendingNotes();
         await rest(id);
-        assert.deepEqual([(await pendingGateNote(id))?.asked, resends.length], ["unsure", 0], id);
+        assert.deepEqual([(await pendingGateNote(id))?.asked, asked.length], ["ended", 1], id);
         continue;
       }
       await recover(id);
@@ -148,7 +151,7 @@ try {
       assert.ok(starts.at(-1)! > spoken, `${id}:人的话排在这一轮发言前面`);
     }
   }
-  console.log("✓ 拒收、说不上来:那句还欠着、看得见;人来接都接得上,恰好一遍;说不上来的重启、调度都不自己再问");
+  console.log("✓ 拒收、说不上来:那句还欠着、看得见;人来接都接得上,恰好一遍;重启、调度都不再把它叫起来");
 
   // ── ② 回执迟到 ────────────────────────────────────────────────────────────
   {
@@ -370,169 +373,145 @@ try {
     console.log("✓ 两边都写不进去、进程又没了:开机不自己重问,用户看得见,由他定");
   }
 
-  // ── ⑦ 明确拒收的自己接着送 ────────────────────────────────────────────────
+  // ── ⑦ 明确拒收的在这一轮里接着送 ──────────────────────────────────────────
   {
-    const pause = (ms: number) => new Promise((resolve) => realTimeout(resolve, ms));
-    const refuse = async (id: string) => { await seed(id); resends.length = 0; asked = []; down = true; await say(id, "补风险"); down = false; };
+    const waits = (id: string) => rows(id).flatMap((row) => {
+      const message = (row as { event?: { message?: string } }).event?.message ?? "";
+      return /再送/.test(message) ? [message.match(/，(.+?)(后)?再送/)![1]] : [];
+    });
     const failures = (id: string) => rows(id).filter((row) => row.speaker === "A" && row.notice).length;
-    const delivered = async (id: string, what: string) => {
-      await until(async () => !isTurnClaimed(id) && await status(id) === "done", `${id}:${what}`);
-      assert.deepEqual([said(id), await pendingGateNote(id), failures(id)], [["补风险"], null, 0], `${id}:${what}`);
+    const post = async (id: string, path: string) => (await full.request(`/tasks/${id}/${path}`, { method: "POST" }));
+    /** 说一句、连不上,停在等第三次再送(3 秒)的空当里。 */
+    const parked = async (id: string) => {
+      await seed(id);
+      asked = [];
+      down = true;
+      const going = say(id, "补风险");
+      await until(() => waits(id).length === 3, `${id}:没有等着再送`);
+      assert.deepEqual([await status(id), isTurnClaimed(id), isRunning(id)], ["running", true, false], `${id}:等着的时候是在跑,手上没有进程`);
+      assert.equal((await pendingGateNote(id))?.asked, undefined, `${id}:明确没问到,这时进程没了,开机接着谈`);
+      return { going };
     };
-
-    real = true;
-    await refuse("resend-timer");
-    await delivered("resend-timer", "连上了,没有人点也没有重启,自己送到");
-    assert.equal(times("补风险"), 3, "拒收一次、送到一次(A、B 各听一遍)");
-    real = false;
-
-    // 一直连不上:越隔越久;到点之前调度扫到也不抢跑;时间线上只留最后那一行。
-    await refuse("resend-backoff");
-    down = true;
-    const waits: number[] = [];
-    const clock = Date.now;
-    let ahead = 0; // 时钟往前拨了多少
-    Date.now = () => clock() + ahead;
-    const due = async (id: string) => (await pendingGateNote(id))!.resend!.at;
-    for (let i = 0; i < 8; i++) {
-      const wait = Math.round((await due("resend-backoff") - Date.now()) / 100) * 100;
-      waits.push(wait);
+    /** 停下之后:连上了、调度扫了、重启了,一次都不再起。 */
+    const stays = async (id: string, press: () => Promise<unknown>, going: Promise<unknown>, landed: string) => {
+      const began = clock();
+      await press();
+      await going;
+      assert.ok(clock() - began < 1_500, `${id}:等到了点才停下`);
+      down = false;
       const before = asked.length;
-      await resumePendingNotes(false);
-      await rest("resend-backoff");
-      assert.equal(asked.length, before, "没到点不跑");
-      ahead += wait + 100;
-      await resumePendingNotes(false);
-      await rest("resend-backoff");
-      assert.deepEqual([asked.length, failures("resend-backoff"), said("resend-backoff")], [before + 1, 1, []], "多送一次,时间线上仍是一行");
-    }
-    Date.now = clock;
-    assert.deepEqual(waits, [200, 1_000, 3_000, 30_000, 120_000, 600_000, 1_800_000, 1_800_000]);
-    down = false;
-    await resumePendingNotes(); // 重启:当场再试,不等退避
-    await delivered("resend-backoff", "重启后当场送到");
-
-    // 还没走到问那一步就断了(工作区、项目读不出来):下一次早排好了,不会一趟接一趟地撞,也不会没人管。
-    await seed("resend-early");
-    await acceptGateNote("resend-early", { kind: "inject", text: "补风险" }, null, [] as never);
-    asked = [];
-    let broke = 0;
-    const execute = dbClient.execute.bind(dbClient);
-    (dbClient as { execute: typeof execute }).execute = async (statement) => {
-      if (isTurnClaimed("resend-early") && typeof statement !== "string" && /from "projects"/i.test(statement.sql)) { broke++; throw new Error("读不出来"); }
-      return execute(statement);
-    };
-    try {
-      for (let i = 0; i < 2; i++) { await resumePendingNotes(false); await rest("resend-early"); }
-    } finally { (dbClient as { execute: typeof execute }).execute = execute; }
-    const early = (await pendingGateNote("resend-early"))!;
-    assert.deepEqual([broke, asked.length, await status("resend-early"), early.asked, early.resend?.tries], [1, 0, "failed", undefined, 1]);
-    assert.ok(early.resend!.at > Date.now());
-    await pause(early.resend!.at - Date.now() + 5);
-    await resumePendingNotes(false);
-    await delivered("resend-early", "读得出来之后送到");
-
-    // 计时漏了(没读成、当时正忙):调度那一趟接住。
-    await refuse("resend-tick");
-    await pause(230);
-    await tick();
-    await delivered("resend-tick", "调度接住");
-    await tick();
-    await rest("resend-tick");
-    assert.equal(times("补风险"), 3, "送到了就不再送");
-
-    // 停着的一步不动,放开了才送。
-    const { groups } = await import("../src/db/schema.js");
-    const { sql } = await import("drizzle-orm");
-    await db.insert(groups).values({ id: "g", projectId: "p", name: "组", mode: "parallel", paused: false, createdAt: at } as never);
-    for (const [how, hold, lift] of [
-      ["暂停", sql`UPDATE groups SET paused = 1`, sql`UPDATE groups SET paused = 0`],
-      ["归档", sql`UPDATE tasks SET archived = 1 WHERE id = 'hold-归档'`, sql`UPDATE tasks SET archived = 0 WHERE id = 'hold-归档'`],
-      ["验收", sql`UPDATE tasks SET stage = 'accepted' WHERE id = 'hold-验收'`, sql`UPDATE tasks SET stage = NULL WHERE id = 'hold-验收'`],
-      ["停下", sql`UPDATE tasks SET status = 'canceled' WHERE id = 'hold-停下'`, sql`UPDATE tasks SET status = 'failed' WHERE id = 'hold-停下'`],
-    ] as const) {
-      const id = `hold-${how}`;
-      await refuse(id);
-      await db.update(tasks).set({ groupId: "g" }).where(eq(tasks.id, id));
-      await db.run(hold);
-      const before = asked.length;
-      await pause(230);
-      resends.pop()!.fire();
       await tick();
+      await resumePendingNotes();
       await rest(id);
-      assert.deepEqual([asked.length, (await pendingGateNote(id))?.action.text], [before, "补风险"], `${id}:停着不送,意见还在`);
-      await db.run(lift);
-      await tick();
-      await delivered(id, "放开了就送到");
+      assert.deepEqual([asked.length, await status(id), said(id), (await pendingGateNote(id))?.action.text, (await pendingGateNote(id))?.asked, failures(id)],
+        [before, landed, [], "补风险", "ended", 1], `${id}:停下了就不再自己动,那句还留着、刷新看得见`);
+    };
+
+    await seed("resend");
+    asked = [];
+    down = true;
+    const going = say("resend", "补风险");
+    await until(() => waits("resend").length === 2, "没有接着送");
+    down = false;
+    await going;
+    assert.deepEqual([await status("resend"), said("resend"), await pendingGateNote("resend"), times("补风险"), failures("resend")],
+      ["done", ["补风险"], null, 4, 0], "连上了就送到:拒收两次,A、B 各听一遍,不留失败的发言");
+
+    await seed("resend-end");
+    asked = [];
+    await refusedToTheEnd("resend-end", () => say("resend-end", "补风险"));
+    assert.deepEqual([waits("resend-end"), asked.length, failures("resend-end"), await status("resend-end")],
+      [["马上", "1 秒", "3 秒", "10 秒", "30 秒", "1 分钟", "2 分钟", "5 分钟", "10 分钟", "10 分钟"], 11, 1, "failed"]);
+    assert.equal((await full.request("/tasks/resend-end/stop", { method: "POST" })).status, 409, "收了就没有东西可停,也没有东西会再起");
+
+    {
+      const { going } = await parked("stop-button");
+      const actions = await (await full.request("/tasks/stop-button/actions")).json() as { stop: { ok: boolean } };
+      assert.equal(actions.stop.ok, true, "等着的时候停止按钮在");
+      await stays("stop-button", async () => assert.equal((await post("stop-button", "stop")).status, 200), going, "canceled");
+      await resumeDuet("stop-button");
+      assert.deepEqual([said("stop-button"), await pendingGateNote("stop-button"), await status("stop-button")], [["补风险"], null, "done"], "停下之后人点重试,照样送到");
+    }
+    {
+      const { groups } = await import("../src/db/schema.js");
+      const { pauseGroup } = await import("../src/scheduler.js");
+      await db.insert(groups).values({ id: "g", projectId: "p", name: "组", mode: "parallel", paused: false, createdAt: at } as never);
+      const { going } = await parked("group-pause");
+      await db.update(tasks).set({ groupId: "g" }).where(eq(tasks.id, "group-pause"));
+      await stays("group-pause", () => pauseGroup("g"), going, "canceled"); // 暂停落成什么另有任务在改,这里只钉不再自己动
     }
 
-    // 排好了、正要起跑时才按的暂停:这一次不算送过,那一列原样退回。
-    for (const [id, resend] of [["held-first", undefined], ["held-later", { tries: 3, at: 1 }]] as const) {
+    // 失败正在落位的时候按停止:停止答应了,迟到的失败盖不过去,也没有谁再把它叫起来。
+    {
+      const id = "stop-vs-failure";
+      await seed(id);
+      asked = [];
+      next = { receipt: async () => "unknown", answers: false };
+      const execute = dbClient.execute.bind(dbClient);
+      let stopped: Promise<Response> | null = null;
+      (dbClient as { execute: typeof execute }).execute = async (statement) => {
+        // endAsking 是失败收尾的头一笔:停止就按在它和落位之间。
+        const result = await execute(statement);
+        if (!stopped && typeof statement !== "string" && /\$\.asked', 'ended'/.test(statement.sql) && !isRunning(id)) {
+          stopped = post(id, "stop");
+          await until(async () => (await execute({ sql: "SELECT status FROM tasks WHERE id = ?", args: [id] })).rows[0]!.status === "canceled", "停止没有落位");
+        }
+        return result;
+      };
+      try { await say(id, "补风险"); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
+      assert.ok(stopped, "前提:停止按在了收尾当中");
+      assert.equal((await (stopped as Promise<Response>)).status, 200);
+      const before = asked.length;
+      await tick();
+      await resumePendingNotes();
+      await rest(id);
+      assert.deepEqual([await status(id), asked.length], ["canceled", before]);
+    }
+
+    // 上一个进程死在问的当中,开机还没扫到,人先点了重试:这一次没起来、或者被拒收,都证明不了上一次没送到。
+    for (const how of ["起不来", "被拒收"] as const) {
+      const id = `crashed-${how}`;
       await seed(id);
       await acceptGateNote(id, { kind: "inject", text: "补风险" }, null, [] as never);
-      await db.update(tasks).set({ groupId: "g", duetPendingNote: JSON.stringify({ ...await pendingGateNote(id), resend }) }).where(eq(tasks.id, id));
-      const untouched = (await columns(id)).note;
+      await db.update(tasks).set({ status: "failed", duetPendingNote: JSON.stringify({ ...await pendingGateNote(id), asked: "now", askedBy: "上一个进程" }) }).where(eq(tasks.id, id));
       asked = [];
-      let paused = false;
-      (dbClient as { execute: typeof execute }).execute = async (statement) => {
-        if (!paused && isTurnClaimed(id) && typeof statement !== "string" && /from "projects"/i.test(statement.sql)) { paused = true; await db.run(sql`UPDATE groups SET paused = 1`); }
-        return execute(statement);
-      };
-      try { await resumePendingNotes(false); await rest(id); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
-      assert.deepEqual([paused, asked.length, (await columns(id)).note, await status(id)], [true, 0, untouched, "awaiting_review"], id);
-      await db.run(sql`UPDATE groups SET paused = 0`);
+      if (how === "起不来") {
+        next = { answers: false, onRun: () => { throw new Error("起不来"); } };
+        await resumeDuet(id);
+      } else {
+        down = true;
+        const going = resumeDuet(id);
+        await until(() => waits(id).length === 3, "没有等着再送");
+        assert.equal((await pendingGateNote(id))?.asked, "ended", "等着的当中进程没了,开机也不自己去问");
+        await post(id, "stop");
+        await going;
+        down = false;
+      }
+      const before = asked.length;
+      await resumePendingNotes();
       await tick();
-      await delivered(id, "放开了就送到");
+      await rest(id);
+      assert.deepEqual([asked.length, (await pendingGateNote(id))?.asked], [before, "ended"], id);
     }
 
-    // 拒收来得比那一轮还晚:先按说不清留着,定论到了就接着送。
-    await seed("late-refused");
-    resends.length = 0;
-    let refuseNow!: (word: InputAcceptance) => void;
-    next = { receipt: () => new Promise((resolve) => { refuseNow = resolve; }), answers: false };
-    const speaking = say("late-refused", "补风险");
-    await until(async () => (await pendingGateNote("late-refused"))?.asked === "unsure", "没有按说不清留着");
-    await speaking;
-    assert.equal(resends.length, 0, "说不清的不排重送");
-    refuseNow("refused");
-    await until(() => resends.length === 1, "迟到的拒收没有接着送");
-    await pause(230);
-    resends.pop()!.fire();
-    await until(async () => await status("late-refused") === "done" && !isTurnClaimed("late-refused"), "没有送到");
-    assert.deepEqual([said("late-refused"), await pendingGateNote("late-refused")], [["补风险"], null]);
-
-    // 用户等不及又问了一次、也说不清:头一次迟到的拒收改不动第二次的结论。
-    await seed("stale-refused");
-    resends.length = 0;
-    const settles: ((word: InputAcceptance) => void)[] = [];
-    const vague = (): Script => ({ receipt: () => new Promise((resolve) => { settles.push(resolve); }), answers: false });
-    const vagueRound = async (go: () => Promise<unknown>, nth: number) => {
-      next = vague();
-      const going = go();
-      await until(() => settles.length === nth, "没有起这一轮");
-      await going;
-      await until(async () => !isTurnClaimed("stale-refused") && (await pendingGateNote("stale-refused"))?.asked === "unsure", "没有按说不清留着");
-    };
-    await vagueRound(() => say("stale-refused", "补风险"), 1);
-    await vagueRound(() => resumeDuet("stale-refused"), 2);
-    settles[0]!("refused");
-    await pause(60);
-    assert.deepEqual([(await pendingGateNote("stale-refused"))?.asked, resends.length], ["unsure", 0]);
-    settles[1]!("refused");
-    await until(() => resends.length === 1, "第二次自己的拒收照样算数");
-
-    // 记回「没问过」那一笔没写成:补到写成为止,不会没人管。
-    await seed("close-fails");
-    resends.length = 0;
-    await dbClient.execute(`CREATE TRIGGER close_fail BEFORE UPDATE OF duet_pending_note ON tasks WHEN json_extract(OLD.duet_pending_note, '$.asked') = 'now' BEGIN SELECT RAISE(ABORT, '写不进去'); END`);
-    down = true;
-    await say("close-fails", "补风险");
-    down = false;
-    assert.deepEqual([resends.length, (await pendingGateNote("close-fails"))?.asked], [0, "now"], "前提:没写成");
-    await dbClient.execute("DROP TRIGGER close_fail");
-    await until(() => resends.length === 1, "写得进去之后没有接着送");
-    assert.equal((await pendingGateNote("close-fails"))?.asked, undefined);
-    console.log("✓ 明确拒收的自己接着送:连上了恰好一遍;越隔越久、只留一行;停着的不动,放开了才送;迟到的拒收只管自己那一次");
+    // 收下之后一轮都没收过、进程就没了:开机接着谈;那一下库没读成,隔一会儿再看。
+    {
+      const id = "boot-retry";
+      await seed(id);
+      await acceptGateNote(id, { kind: "inject", text: "补风险" }, null, [] as never);
+      const execute = dbClient.execute.bind(dbClient);
+      let broke = false;
+      (dbClient as { execute: typeof execute }).execute = async (statement) => {
+        if (!broke && typeof statement !== "string" && /"duet_pending_note" is not null/i.test(statement.sql)) { broke = true; throw new Error("读不出来"); }
+        return execute(statement);
+      };
+      try { await resumePendingNotes(); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
+      assert.ok(broke);
+      await until(async () => await status(id) === "done", "开机那一下没读成,就没人接着谈了");
+      await rest(id);
+      assert.deepEqual([said(id), await pendingGateNote(id)], [["补风险"], null]);
+    }
+    console.log("✓ 明确拒收的在这一轮里接着送:连上了恰好一遍;等着的时候停止、暂停当场拦得住;一轮收了谁也不再把它叫起来");
   }
 
   // ── ⑧ 补写没写成的时候刷新页面 ────────────────────────────────────────────
