@@ -89,6 +89,16 @@ $w = Top ${Number(pid)}
 if ($w) { @{ name = $w.Current.Name; hwnd = $w.Current.NativeWindowHandle; offscreen = $w.Current.IsOffscreen } } else { $null }`);
 }
 
+// 窗口有没有整扇落在屏幕可用区（去掉任务栏）里：开得比屏幕大时，顶边连同窗口按钮会被推到屏幕外。
+function placeOf(pid) {
+  return runPowerShell(`${UIA}
+Add-Type -AssemblyName System.Windows.Forms
+$r = (Top ${Number(pid)}).Current.BoundingRectangle
+$a = [Windows.Forms.Screen]::FromPoint((New-Object Drawing.Point ([int]($r.X + $r.Width / 2)), ([int]($r.Y + $r.Height / 2)))).WorkingArea
+@{ window = @($r.Left, $r.Top, $r.Right, $r.Bottom); area = @($a.Left, $a.Top, $a.Right, $a.Bottom)
+   inside = ($r.Left -ge $a.Left - 2 -and $r.Top -ge $a.Top - 2 -and $r.Right -le $a.Right + 2 -and $r.Bottom -le $a.Bottom + 2) }`);
+}
+
 function pressButton(pid, prefix) {
   return runPowerShell(`${UIA}
 $w = Top ${Number(pid)}
@@ -98,13 +108,6 @@ foreach ($b in $buttons) {
   if ($b.Current.Name.StartsWith(${psq(prefix)})) { $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); return 'pressed' }
 }
 'no-button:' + (($buttons | ForEach-Object { $_.Current.Name }) -join '|')`, { timeoutMs: 30_000 });
-}
-
-function closeWindow(pid) {
-  return runPowerShell(`${UIA}
-$w = Top ${Number(pid)}
-if (-not $w) { return 'no-window' }
-$w.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close(); 'closed'`);
 }
 
 // 经 WebView2 的调试端口（CDP）问页面：它在哪、有没有 Tauri 的 IPC、页面认没认约定、试着报一次的结果。
@@ -310,9 +313,17 @@ try {
   pass("页面载进来了，并经 IPC 报回（页面那一份能力生效）");
   note(`窗口标题：${windowOf(shellPid)?.name}`);
 
-  // 6. 关窗：窗口收进托盘，壳和服务都还在
-  check(closeWindow(shellPid) === "closed", "按元素关窗");
-  await sleep(2000);
+  // 6. 关窗（左上角那颗，shell/src/page.js 画的）：窗口收进托盘，壳和服务都还在
+  {
+    const place = placeOf(shellPid);
+    check(place.inside, "窗口整扇在屏幕可用区里", JSON.stringify(place));
+  }
+  // 同上面「全新开始」：无障碍树晚一步时第一下可能找不到按钮，隔一会儿再按。
+  const { hwnd } = windowOf(shellPid);
+  const closed = await waitFor("左上角的关闭按钮", 30_000, () => pressButton(shellPid, "关闭窗口") === "pressed");
+  check(closed, "按左上角的「关闭窗口」");
+  // 收起后按进程号还找得到壳的别的顶层窗口（没名字的那几个），所以认句柄。
+  await waitFor("窗口收起", 10_000, () => windowOf(shellPid)?.hwnd !== hwnd);
   check(alive(shellPid), "关窗后壳还在（收进托盘）");
   check((await health(port))?.instance?.pid === serverPid, "关窗后服务照常应答");
 

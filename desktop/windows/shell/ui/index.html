@@ -49,6 +49,8 @@
 
   /* 首启：左边是 Navi 和首次配置要走的几站，右边问数据从哪来 */
   #first { height: 100%; display: grid; grid-template-columns: 340px 1fr; background: var(--panel); }
+  /* 左上角的窗口按钮（src/page.js）落在黑底上。 */
+  :root:has(#first:not([hidden])) { --window-controls-ink: #fff; }
   #first .brand { background: var(--brand); color: #fff; padding: 56px 40px 40px; display: flex; flex-direction: column; justify-content: space-between; }
   #first .brand img { width: 44px; height: 44px; margin-bottom: 22px; display: block; }
   #first .brand .name { font-size: 30px; font-weight: 600; line-height: 1.2; margin-bottom: 10px; }
