@@ -10,11 +10,16 @@ export function hasPendingDeliveryRecovery(taskId: string): boolean {
   return !!recovering.get(taskId)?.size;
 }
 
+/**
+ * 一次没送成的投递的收口：`refused` 里点了名的了结并把理由告诉用户，其余连同取走的续跑交代一起归还、按退避重投。
+ * 收口自己也可能撞上写库失败，那就一直补到落盘为止 —— 留着租约不放，那条消息就再也没人领。
+ */
 export async function recoverPendingDelivery(
   messages: Row[],
   refused: Map<string, string>,
   checkpoints: { restore: () => Promise<void> }[],
   reason: string,
+  opts: { label?: string; onReleased?: () => void } = {},
 ): Promise<void> {
   const anchor = messages[0]!;
   const task = recovering.get(anchor.taskId) ?? new Set<symbol>();
@@ -37,12 +42,13 @@ export async function recoverPendingDelivery(
     }
     try {
       for (const [messageId, why] of cancellations) {
-        await cancelPendingMessage(messages.find((message) => message.id === messageId)!, why);
+        await cancelPendingMessage(messages.find((message) => message.id === messageId)!, why, opts.label);
         cancellations.delete(messageId);
       }
       if (!released) {
         await abortDelivery(retry);
         released = true;
+        if (retry.length) opts.onReleased?.();
       }
       while (receipts.length) {
         await receipts.at(-1)!.restore();

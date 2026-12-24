@@ -42,7 +42,7 @@ import { taskStartStatus } from "./task-start-status.js";
 import { isTurnClaimed, releaseTurn, turnSourceReview, whenTurnIdle } from "./runs.js";
 import type { TurnIdentity, TurnSource } from "./runs.js";
 import { forgetStalled, forgetTiming, markDue, noteBusyAgain, noteDeliveryTiming, noteStalledPending, pendingMessageLabel, settleBusyAgain } from "./pending-delivery-timing.js";
-import { forgetRedelivery, retryBlocked, scheduleRedelivery } from "./pending-redelivery.js";
+import { forgetRedelivery, retryBlocked } from "./pending-redelivery.js";
 import { deliveryInFlight, holdInFlight } from "./pending-in-flight.js";
 import { monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
 import { monitorEventSourceState } from "./monitor-session.js";
@@ -54,7 +54,7 @@ import { handUploads, type HandableUploads } from "./uploads.js";
 import { dispatchPendingMessage } from "./pending-dispatch.js";
 import { pendingMessageOrder } from "./pending-monitor-batch.js";
 import { loadBotIndex } from "./bot/registry.js";
-import { hasPendingDeliveryRecovery } from "./pending-delivery-recovery.js";
+import { hasPendingDeliveryRecovery, recoverPendingDelivery } from "./pending-delivery-recovery.js";
 import { insertAfterMessage, withAfterGates, type AfterGate } from "./pending-after.js";
 import { forgetDeliveryCrossing } from "./delivery-crossing.js";
 import { endNotOwed, endOwedOrigins, finishingNow } from "./monitor-end-owed.js";
@@ -588,11 +588,9 @@ export async function handDuePendingMessageToRun(
       // 这条路由调用方在回合空着时拉起,没有「等回合退干净」一段,两个时间点同值。
       noteDeliveryTiming(taskId, { dueAt, busyMs, queuedAt, idleAt: queuedAt, at: sentAt });
     },
-    onReturn: async (why) => {
-      await abortDelivery(claimed);
-      scheduleRedelivery(due, why);
-    },
+    onReturn: (why) => giveBack(why),
   });
+  const giveBack = (why: string) => recoverPendingDelivery([claimed], new Map(), [], why);
   try {
     const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0) ?? null;
     const execution = pendingExecutionIntent({ ...due, execution: true }, task && { ...task, status: taskStartStatus(task) });
@@ -624,16 +622,17 @@ export async function handDuePendingMessageToRun(
       // 判据只看协议定论:accepted 一次都不授权归还(第 2 轮自由审查 F1)。
       // 起跑异常被 continueTask 内部吸收(结算 failed 后返回 true)时必须归还租约,
       // 否则恢复后的重试与扫描(都只看无租约的 pending 行)永远绕开这条消息。
-      await abortDelivery(claimed);
+      await giveBack(started ? "回合起跑失败，原文退回待发送" : "回合被其它执行抢占或工作区正被验收占用");
       lease.callerReturned(); // 这一次我已经还了:租约那条补偿到此了结,不许再醒来碰这一行
-      scheduleRedelivery(due, started ? "回合起跑失败，原文退回待发送" : "回合被其它执行抢占或工作区正被验收占用");
     }
     return true;
   } catch (error) {
     if (!lease.callerMustReturn()) return true; // 已进会话之后才炸的是运行事故,不是未送达
     if (!handedOff && opts.turnHeld) releaseTurn(taskId, opts.turnHeld);
     const detail = error instanceof Error ? error.message : String(error);
-    await cancelPendingMessage(due, `续跑失败：${detail}`).catch(() => {});
+    // 抛错只说明这一次没送成,原话留着重投(同 pending-dispatch.ts)。
+    await giveBack(`还没送达就出错了，原文退回待发送：${detail}`);
+    lease.callerReturned();
     return true;
   } finally {
     release();

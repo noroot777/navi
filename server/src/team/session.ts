@@ -36,7 +36,6 @@ import { bindTurnSource, freshTurnFields, nextTurnStart, openTurn, primeTurnStar
 import { holdTurn } from "./lead-turns.js";
 import { db } from "../db/index.js";
 import { tasks, projects, sessions, groups } from "../db/schema.js";
-import { bus } from "../bus.js";
 import { id, now, attachmentsPrompt } from "../util.js";
 import { setTaskStatus } from "../status.js";
 import { trackRun, discardStartingRun, heldForAcceptance, stopTask } from "../runs.js";
@@ -46,7 +45,7 @@ import { taskWorkspace } from "../task-workspace.js";
 import { resolveExecutorFor } from "../executors/index.js";
 import { LOST_SESSION_PATCH } from "../executors/session-lost.js";
 import { RUNS_DIR } from "../paths.js";
-import { appendSessionTrace, writeRunError } from "../transcript.js";
+import { Undeliverable } from "../undeliverable.js";
 import { isMonitorWakeTurn, recordUserConversationTurn, type UserTurnOrigin } from "../conversation-turn.js";
 import { LEAD_AFTER_ACCEPTANCE, LEAD_PREAMBLE, LEAD_NUDGE, LEAD_RESUMED, LEAD_WORKSPACE_RESET, leadFirstMessage } from "./prompts.js";
 import { withSkillInvocation, nativeCliCommand } from "../skills.js";
@@ -57,6 +56,7 @@ import { createPendingInbox } from "./pending-inbox.js";
 import type { Lead } from "./session-types.js";
 import { createSessionConsumer } from "./session-consumer.js";
 import { sendToLead } from "./lead-delivery.js";
+import { noteToLead } from "./lead-note.js";
 import { waitServiceThaw } from "../runtime-handover-state.js";
 import { cliConfigDirColumn, runEnvForTask, sessionCliConfigDir, sessionResumableHere } from "../auth/run-env.js";
 import { HOST_CLI_SWITCH_SESSION_NOTE } from "@navi/shared/multiuser";
@@ -77,6 +77,8 @@ const WORKSPACE_GONE_NOTE = (cwd: string) =>
   `〔系统〕检测到调度台的工作目录 ${cwd} 已不存在(worktree 被删除),当前进程已无法继续执行命令,先收掉它。这条消息会用同一个 CLI 会话重新接回:能恢复的会原样恢复,恢复不了则会新建一个空目录并明确告知。`;
 
 type Kind = "user" | "inbound" | "start";
+/** 用户那句话的来源；`onSent` = 它写进进程的那一刻叫一声：在这之后抛出来的错都不许再当「没送出去」。 */
+type Origin = UserTurnOrigin & { onSent?: () => void };
 
 const leads = new Map<string, Lead>();
 /**
@@ -97,10 +99,9 @@ type Opening = { halted: boolean; promise: Promise<Lead> };
 const opening = new Map<string, Opening>();
 
 /** 开台在起进程前被「停止全组」撤回 —— 这不是失败,是用户的停止真的生效了。 */
-class TeamOpenHalted extends Error {
+class TeamOpenHalted extends Undeliverable {
   constructor() {
     super("开台在启动调度台进程之前被「停止全组」撤回");
-    this.name = "TeamOpenHalted";
   }
 }
 
@@ -141,7 +142,7 @@ export async function resumeLeadAfterAcceptance(taskId: string): Promise<void> {
 export async function deliverToLead(
   taskId: string,
   text: string,
-  opts: UserTurnOrigin & { attachments?: string[]; throwOnOpenFailure?: boolean } = {},
+  opts: Origin & { attachments?: string[]; throwOnOpenFailure?: boolean } = {},
 ): Promise<boolean> {
   return deliver(taskId, text + attachmentsPrompt(opts.attachments), "user", opts.throwOnOpenFailure, opts);
 }
@@ -197,7 +198,7 @@ async function deliver(
   text: string,
   kind: Kind,
   throwOnOpenFailure = false,
-  origin: UserTurnOrigin = {},
+  origin: Origin = {},
 ): Promise<boolean> {
   let lead = leads.get(taskId);
   // 进程还活着,但它脚下的目录已经没了 —— 典型情形:调度者按用户吩咐删掉了自己
@@ -231,9 +232,9 @@ async function deliver(
           `这类 CLI 原生命令必须是消息的第一个字才生效，而接回调度台时前面一定会带上唤醒前言。` +
           `请先随便说一句普通消息把调度者接回来，再单独发 /${native}。`;
         await noteToLead(taskId, why);
-        // 定时/排队消息还要把「送不出去」传回 scheduler:它得让那条 pending 明确落
-        // canceled 并把原文写回时间线,而不是留在托盘里每个 tick 被重新拒绝一次。
-        if (throwOnOpenFailure) throw new Error(why);
+        // 待发送消息还要把「送不出去」传回投递那一层:重投多少次都是同一个结局,那条
+        // pending 得明确落 canceled 并把原文写回时间线。
+        if (throwOnOpenFailure) throw new Undeliverable(why);
         return false;
       }
       // 团队正在验收：开台就是一个新回合，改的正是验收要合的那份工作目录（team-acceptance-hold.ts）。查在
@@ -241,12 +242,14 @@ async function deliver(
       if (heldForAcceptance(taskId)) return await deferredByAcceptance(taskId, text, kind);
       // 开台失败(典型:worktree 建不出来)不能静默 —— 路由是 void 调用的,抛出去
       // 只会变成被兜底吞掉的 unhandledRejection,用户什么都看不到。
-      // 这一档仍算「接管了」(true):失败原因已经如实写进会话,消息本身是随开台一起
-      // 送出去的,退回队列重试只会把同一份错误再演一遍。
+      // 有待发送那一行兜着的(throwOnOpenFailure)把错抛回投递那一层,由它退回重投;没有的
+      // 仍算「接管了」(true):失败原因已经如实写进会话,这里没有别的地方可退。
+      let sent = false;
       try {
-        await open(taskId, text, kind, origin);
+        await open(taskId, text, kind, { ...origin, onSent: () => { sent = true; origin.onSent?.(); } });
+        openFailureTold.delete(taskId);
       } catch (err) {
-        await reportOpenFailure(taskId, err);
+        await reportOpenFailure(taskId, err, { retrying: throwOnOpenFailure && !sent, lost: sent && kind === "user" ? text : "" });
         if (throwOnOpenFailure) throw err;
       }
       return true;
@@ -254,8 +257,8 @@ async function deliver(
     try {
       lead = await inflight.promise; // 别开第二个进程:等它开完,这条按普通消息送
     } catch (err) {
-      // 发起 open 的那条消息负责记录失败；定时消息还要把失败传回 scheduler，
-      // 让 pending 明确落 canceled，而不是到点后静默消失。
+      // 发起 open 的那条消息负责记录失败；待发送消息还要把失败传回投递那一层，
+      // 由它决定退回重投还是了结(undeliverable.ts)。
       if (throwOnOpenFailure) throw err;
       // 这台开台在起进程前被「停止全组」撤回了:它一个字都没送出去,而这条消息并不是发起
       // 它的那一条(那条的原因由 reportOpenFailure 写回会话)。绝不能顺手报送达 —— 上层据此
@@ -296,31 +299,12 @@ export async function leadTypeOf(taskId: string): Promise<AgentType> {
   return TEAM_DEFAULTS.lead;
 }
 
-// 没有进程可送的时候,把一条系统说明写进最近一条调度台会话的 .md(刷新后仍可见)
-// 并广播(实时可见)—— 只弹一个 toast 不算数,用户刷新后必须还看得见发生过什么。
-async function noteToLead(taskId: string, message: string): Promise<void> {
-  const last = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))
-    .filter((s) => s.role === "lead")
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-    .at(0);
-  if (last) {
-    const out = createWriteStream(join(RUNS_DIR, taskId, `${last.id}.md`), { flags: "a" });
-    writeRunError(out, message);
-    out.end();
-    appendSessionTrace(taskId, last.id, last.turnStartedAt ?? last.startedAt, { kind: "error", message });
-  }
-  bus.publish({
-    type: "agent.event",
-    taskId,
-    sessionId: last?.id ?? "",
-    role: "lead",
-    agentType: (last?.agentType as AgentType) ?? "claude",
-    event: { kind: "error", message },
-  });
-}
-
 // 开台失败:原因照上面的通道写回去,状态落回 idle —— 团队没有终态,开不起来就是待命。
-async function reportOpenFailure(taskId: string, err: unknown): Promise<void> {
+//
+// `retrying` = 那句话还在待发送里、会自己重投:同一个原因只说一遍,不然故障不恢复时每次重投都往会话里
+// 添一条一模一样的。`lost` = 进程起来过、话已经交出去了才失败:不会再投第二遍,会话里又可能没记上,原文留在这儿。
+const openFailureTold = new Map<string, string>();
+async function reportOpenFailure(taskId: string, err: unknown, { retrying, lost }: { retrying: boolean; lost: string }): Promise<void> {
   const halted = err instanceof TeamOpenHalted;
   // 撤回之后用户可能已经另发一句、新的一台正在起。那时「团队保持待命」是假话,状态更不能
   // 被盖回 idle —— 用户看到的会是「刚发的指令跑起来了,界面却写着待命」。这一档索性什么都
@@ -329,14 +313,17 @@ async function reportOpenFailure(taskId: string, err: unknown): Promise<void> {
   // 之后变回运行中是用户自己发的那句话的结果。
   if (halted && teamIsLive(taskId)) return;
   // 被用户停止撤回的那一种照着「启动失败」报,会让他以为自己点坏了什么。
-  await noteToLead(taskId, halted
+  const why = `调度台启动失败：${err instanceof Error ? err.message : String(err)}`;
+  const again = retrying && !(err instanceof Undeliverable);
+  if (!again || openFailureTold.get(taskId) !== why) await noteToLead(taskId, halted
     ? "这次开台在启动调度台进程之前被「停止全组」撤回了，团队保持待命。"
-    : `调度台启动失败：${err instanceof Error ? err.message : String(err)}`);
+    : `${why}${again ? "。这句话留在待发送里，会自动重试。" : lost ? `\n原文：${lost}` : ""}`);
+  if (again) openFailureTold.set(taskId, why);
   if (teamIsLive(taskId)) return; // 写说明这段时间里新的一台起来了,同上:别动它的状态
   await setTaskStatus(taskId, "idle");
 }
 
-function open(taskId: string, text: string, kind: Kind, origin: UserTurnOrigin): Promise<Lead> {
+function open(taskId: string, text: string, kind: Kind, origin: Origin): Promise<Lead> {
   const cell = { halted: false } as Opening;
   cell.promise = openLead(taskId, text, kind, cell, origin).finally(() => {
     // 只摘自己那条:被 haltTeam 撤回之后,opening 里可能已经换成了后来那一台。
@@ -381,7 +368,7 @@ async function strandedByHalt(taskId: string, text: string, kind: Kind): Promise
  * 执行者汇报(inbound)被拒仍算 true:它有自己的持久待送队列接着(见 queueInbound),
  * 已经被接住了,不需要上层再管第二遍。
  */
-async function push(lead: Lead, text: string, kind: Kind, origin: UserTurnOrigin = {}): Promise<boolean> {
+async function push(lead: Lead, text: string, kind: Kind, origin: Origin = {}): Promise<boolean> {
   if (!text.trim()) return true;
   clearIdle(lead);
   if (kind === "user") {
@@ -400,6 +387,7 @@ async function push(lead: Lead, text: string, kind: Kind, origin: UserTurnOrigin
         : "这条消息没能送进调度台进程 —— 它正在收尾。这一句留在待发送托盘里,等下一台调度台接手时自动补送。", at);
       return false;
     }
+    origin.onSent?.();
     if (interrupted) recordSystemTurn(lead, INTERRUPT_NOTE, at);
     recordUserConversationTurn({ taskId: lead.taskId, sessionId: lead.sessId, role: "lead", agentType: lead.agentType, out: lead.out, text, at, ...origin });
     // 回合身份用**投递口那一刻**的（`turnAt`）：`sendToLead` 收下消息时就按它持有住了,这里
@@ -436,7 +424,7 @@ async function push(lead: Lead, text: string, kind: Kind, origin: UserTurnOrigin
 }
 
 // ── 开台 / 接回 ─────────────────────────────────────────────────────────────
-async function openLead(taskId: string, rawText: string, kind: Kind, cell: Opening, origin: UserTurnOrigin): Promise<Lead> {
+async function openLead(taskId: string, rawText: string, kind: Kind, cell: Opening, origin: Origin): Promise<Lead> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) throw new Error("task not found");
   if (task.mode !== "team") throw new Error("不是团队任务");
@@ -450,7 +438,7 @@ async function openLead(taskId: string, rawText: string, kind: Kind, cell: Openi
     reasoningEffort: task.reasoningEffort || cfg.leadReasoningEffort,
   });
   const openResident = ex.openResident?.bind(ex);
-  if (!openResident) throw new Error(`执行器 ${ex.label} 不支持常驻会话,不能当团队调度者`);
+  if (!openResident) throw new Undeliverable(`执行器 ${ex.label} 不支持常驻会话,不能当团队调度者`);
 
   // 默认仍在项目目录；显式 opt-in 时复用普通任务的 worktree 创建/复用路径。
   // 默认执行者会通过 taskWorkspace 继承这里得到的同一个目录。
@@ -530,6 +518,7 @@ async function openLead(taskId: string, rawText: string, kind: Kind, cell: Openi
     env: runEnv,
     images: markdownImageAccounting(taskId, sessId, () => liveLead?.turnStart ?? turnStart, imageSeed),
   });
+  origin.onSent?.(); // 首条消息随 spawn 交出去了
   trackRun(taskId, handle);
   // **从这里到 `attachLead` 是一段没有主人的窗口**:句柄已经登记在册(登记必须早于落库,
   // 停止按钮才能在底下这几个 await 期间工作,见 runs.ts 的 `bindNativeSteer`),而注销它的

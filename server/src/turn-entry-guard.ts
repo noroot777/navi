@@ -218,11 +218,9 @@ export async function enterLeadDelivery(input: {
       blocked = await pendingCheckpointBlockReason(taskId, input.pendingMessageIds)
         ?? await wakeGuard?.() ?? null;
     } catch (error) {
-      // 读失败 ≠ 调度台收不下,这两者在团队那一侧的后果差了一个数量级:投递的 catch 是
-      // 按「调度台不可用」**无条件取消**消息的,把异常甩给它就等于一次数据库抖动永久
-      // 销毁一条进展 —— 哨兵的读取游标早就推过去了,同一行不会再生成第二次(第 6 轮
-      // 审查实测:只拒一次资格 SELECT,消息当场 canceled,恢复并等过冷却也不再补送)。
-      // 所以照单飞那侧的同一口径:这一轮先不起、**不填拒绝理由**,调用方据此归还租约、
+      // 读失败 ≠ 这条不该送:哨兵的读取游标早就推过去了,同一行不会再生成第二次(第 6 轮
+      // 审查实测:只拒一次资格 SELECT,消息就被取消,恢复之后也不再补送)。
+      // 照单飞那侧的同一口径:这一轮先不起、**不填拒绝理由**,调用方据此归还租约、
       // 把消息留在托盘里重投。
       console.error(`[navi] 起跑前的资格检查读失败 task=${taskId}:`, error);
       blocked = "读不到这个任务此刻的状态";
