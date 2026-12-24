@@ -28,7 +28,7 @@ pub struct Shell {
   pub page: Mutex<window::Page>,
   pub menu: Mutex<Option<tray::Items>>,
   /// 最近一次查到、还没装的那一版（src/update.rs）。
-  pub update: Mutex<Option<tauri_plugin_updater::Update>>,
+  pub update: Mutex<Option<update::Found>>,
   /// 在下（或在装）的那一趟：取消和下完去装在这里裁决（src/update.rs）。
   pub download: Mutex<Option<update::Download>>,
 }

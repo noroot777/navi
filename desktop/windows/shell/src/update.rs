@@ -16,10 +16,10 @@
 // 「取消」和「下完去装」由这里裁决，同一把锁、按请求号认人（Download）：先到的那一个算数，另一个照着结果走。控制器
 // 只凭 updateCancelResult 下结论，不凭「我发过取消」。控制器没了（stdin 断了）在下的那一趟也收掉，没人等它的结果。
 //
-// 连 GitHub 常常断在建连接、握手那一下，隔几秒再连就通：没下下来的先重试（RETRY_AFTER），都不行才回 error。error 带着整串
-// 原因（reqwest 自己那一句只说「发请求出错」，为什么在它的 source 里），系统代理由插件的默认特性 system-proxy 管。
+// 连 GitHub 常常断在建连接、握手那一下：没下下来的先重试（RETRY_AFTER），每次换一条路（系统代理、环境变量里的代理，见
+// route.rs），都不行才回 error。error 带着走的哪条路和整串原因（reqwest 自己那一句只说「发请求出错」，为什么在它的 source 里）。
 //
-// 每一步都有头：查一次最多 30 秒，下载（连重试在内）最多 15 分钟、最多 300 MB（安装包几十 MB，超了按坏了的源算），到了就断、
+// 每一步都有头：查一次每条路最多 25 秒（最多两条，控制器等 60 秒），下载（连重试在内）最多 15 分钟、最多 300 MB（安装包几十 MB，超了按坏了的源算），到了就断、
 // 回一条 updateResult error，控制器那边放开状态、页面回来。
 //
 // 装的时候插件把安装包交给系统（/UPDATE /P /R：不再问、装完重新打开 Navi）就让壳退出。换的只是安装目录里的壳和
@@ -30,17 +30,26 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::AppHandle;
-use tauri_plugin_updater::{Error, UpdaterExt};
+use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 use crate::controller::Shell;
+use crate::route::Routes;
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(25);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// 连上了却这么久没来一个字节，也算断了：换条路从头再下（控制器一分半没进展才收掉整趟）。
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// 没下下来时隔多久再试；试完这几次还不行才算没下下来。
 const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
 const MAX_BYTES: u64 = 300 * 1024 * 1024;
 const BEAT: Duration = Duration::from_secs(1);
+
+/// 查到、还没装的那一版。routes 和 update 里的客户端是同一份：换了路，下一次下载就走新的那条。
+pub struct Found {
+  update: Update,
+  routes: Arc<Routes>,
+}
 
 /// 在下（或在装）的那一趟。
 pub struct Download {
@@ -63,23 +72,33 @@ pub fn configured(app: &AppHandle) -> bool {
 pub fn check(app: &AppHandle, shell: &Arc<Shell>, id: Value) {
   let (app, shell) = (app.clone(), shell.clone());
   tauri::async_runtime::spawn(async move {
-    // 建连接的时限跟着查到的那一版走，下载时也用它（Update 带着同一份 configure_client）。
-    let builder = app.updater_builder().timeout(CHECK_TIMEOUT).configure_client(|client| client.connect_timeout(CONNECT_TIMEOUT));
-    let found = match builder.build() {
-      Ok(updater) => updater.check().await,
-      Err(error) => Err(error),
+    let routes = Arc::new(Routes::detect());
+    let mut failures = Vec::new();
+    let found = loop {
+      let result = check_once(&app, &routes).await;
+      let Err(error) = &result else { break result };
+      failures.push(format!("{}：{}", routes.name(), explain(error)));
+      if !is_network(error) || failures.len() >= routes.len() { break result; }
+      routes.next();
     };
     let reply = match found {
       Ok(Some(update)) => {
         let reply = json!({ "type": "updateResult", "id": id, "version": update.version, "notes": update.body, "current": update.current_version });
-        *shell.update.lock().unwrap() = Some(update);
+        *shell.update.lock().unwrap() = Some(Found { update, routes });
         reply
       }
       Ok(None) => json!({ "type": "updateResult", "id": id, "version": null }),
-      Err(error) => json!({ "type": "updateResult", "id": id, "error": explain(&error), "network": is_network(&error) }),
+      Err(error) => json!({ "type": "updateResult", "id": id, "error": failures.join("；"), "network": is_network(&error) }),
     };
     shell.send(reply);
   });
+}
+
+async fn check_once(app: &AppHandle, routes: &Arc<Routes>) -> Result<Option<Update>, Error> {
+  let routes = routes.clone();
+  // 走哪条路、建连接和读的时限跟着查到的那一版走，下载时也用它们（Update 带着同一份 configure_client）。
+  let builder = app.updater_builder().timeout(CHECK_TIMEOUT).configure_client(move |client| routes.apply(client).connect_timeout(CONNECT_TIMEOUT).read_timeout(READ_TIMEOUT));
+  builder.build()?.check().await
 }
 
 /// 错在网络上（连不上、断了、对方答了个错误状态），不是包本身有问题：值得再试、也值得换条路下。
@@ -104,8 +123,8 @@ fn explain(error: &Error) -> String {
 
 pub fn install(shell: &Arc<Shell>, id: Value, version: &str) {
   // 留着不取走：没下下来用户点「再试一次」，还是装这一版。
-  let pending = shell.update.lock().unwrap().clone().filter(|update| update.version == version);
-  let Some(mut update) = pending else {
+  let pending = shell.update.lock().unwrap().as_ref().filter(|found| found.update.version == version).map(|found| (found.update.clone(), found.routes.clone()));
+  let Some((mut update, routes)) = pending else {
     return shell.send(json!({ "type": "updateResult", "id": id, "error": format!("没有待装的 {version}，先检查一次更新。") }));
   };
   // 锁一直攥到登记好这一趟：worker 下完来认人时，登记一定已经在了。
@@ -116,11 +135,14 @@ pub fn install(shell: &Arc<Shell>, id: Value, version: &str) {
   let (worker, mine) = (shell.clone(), id.clone());
   let handle = tauri::async_runtime::spawn(async move {
     let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
+    let mut failures = Vec::new();
     let mut retries = RETRY_AFTER.iter().enumerate();
     let downloaded = loop {
       update.timeout = Some(deadline.saturating_duration_since(Instant::now()));
       let result = update.download(progress(&worker, &mine), || {}).await;
       if !result.as_ref().is_err_and(is_network) { break result; }
+      failures.push(format!("{}：{}", routes.name(), explain(result.as_ref().err().unwrap())));
+      routes.next();
       let Some((index, after)) = retries.next().filter(|(_, after)| Instant::now() + **after < deadline) else { break result };
       worker.send(json!({ "type": "updateProgress", "id": mine, "received": 0, "retry": index + 1 }));
       tokio::time::sleep(*after).await;
@@ -137,7 +159,8 @@ pub fn install(shell: &Arc<Shell>, id: Value, version: &str) {
           slot.as_mut().unwrap().installing = true;
           Ok(bytes)
         }
-        Err(error) => Err((explain(&error), is_network(&error))),
+        Err(error) if is_network(&error) => Err((failures.join("；"), true)),
+        Err(error) => Err((explain(&error), false)),
       }
     };
     let (error, network) = match failed {

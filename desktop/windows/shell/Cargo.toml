@@ -19,12 +19,15 @@ tauri = { version = "=2.12.7", features = ["tray-icon", "custom-protocol"] }
 tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-dialog = "=2.8.4"
 tauri-plugin-updater = "=2.14.1"
+# 只为给插件的客户端指代理（src/route.rs）：和插件用同一个版本，特性也由它开。
+reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
+windows-registry = "0.6"
 windows = { version = "0.62", features = [
   "Data_Xml_Dom",
   "Foundation",

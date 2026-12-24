@@ -9,6 +9,7 @@ mod controller;
 mod health;
 mod notify;
 mod paths;
+mod route;
 #[cfg(windows)]
 mod spawn;
 mod tray;
