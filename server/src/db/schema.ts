@@ -250,6 +250,8 @@ export const tasks = sqliteTable("tasks", {
   duetGateVersion: integer("duet_gate_version"),
   /** 上面那扇门开门时摆给人看的方案(JSON,duet/gate-version.ts 的 GateShown),和版本号同一条语句写。 */
   duetGateShown: text("duet_gate_shown"),
+  /** 闸口上已经收下、还没写进讨论记录的那句意见(JSON,理由见 duet/pending-note.ts)。空 = 没有欠着的。 */
+  duetPendingNote: text("duet_pending_note"),
   /** 这条线最近一次走到「等我点头」时领的关口身份，和游标同一条语句写，理由见 task-human-gate.ts。空 = 加列之后没走到过关口。 */
   humanGateId: text("human_gate_id"),
   baseUpdateIntent: text("base_update_intent"),

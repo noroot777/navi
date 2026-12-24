@@ -25,8 +25,9 @@ import { handoffBlockReason } from "../handoff-guard.js";
 import { releaseTurn } from "../runs.js";
 import { handableUploads } from "../uploads.js";
 import { lastOpenedGateVersion } from "./gate-version.js";
-import { resolveGate, type GateDecision } from "./gates.js";
+import { takeGate } from "./gates.js";
 import { acquireDuetTurn, resumeAtGate } from "./index.js";
+import { acceptGateNote } from "./pending-note.js";
 
 /**
  * 请求体里的动作 → 一个形状确定的 GateAction;不合法返回错误文案。
@@ -75,18 +76,31 @@ export function mountDuetGateRoutes(api: Hono): void {
     if (!body || typeof body !== "object") return c.json({ error: "请求体不是合法的 JSON 对象" }, 400);
     const expectedVersion = expectedVersionOf((body as { expectedVersion?: unknown }).expectedVersion);
     if (expectedVersion === null) return c.json({ error: "expectedVersion 必须是正整数" }, 400);
-    const parsed = gateActionOf(body);
-    if (typeof parsed === "string") return c.json({ error: parsed }, 400);
-    // 附件跟着这个动作走，讨论真的收下这句话时才交给任务（duet/index.ts reDiscuss）。
-    const action: GateDecision = "attachments" in parsed
-      ? { ...parsed, handed: await handableUploads(actorOf(c), parsed.attachments) } : parsed;
+    const action = gateActionOf(body);
+    if (typeof action === "string") return c.json({ error: action }, 400);
+    const actingUserId = ownerIdOf(actorOf(c));
+    const handed = await handableUploads(actorOf(c), "attachments" in action ? action.attachments : undefined);
+    // 三条路都先收下、再动手：意见连同附件落了库才放门、才答请求（pending-note.ts）。放行和打回没有话要留，
+    // 中断了门还停在原处，重新点就是。没收成就把占着的门或回合锁交回去。
+    const accept = async (giveBack: () => void): Promise<GateAction> => {
+      if (action.kind !== "inject" && action.kind !== "ask") return action;
+      try {
+        return await acceptGateNote(taskId, action, actingUserId, handed);
+      } catch (error) {
+        giveBack();
+        throw error;
+      }
+    };
     const t = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
     if (t?.archived) return c.json({ error: "讨论已归档，先取消归档再继续", archived: true }, 409);
 
     // ① 讨论正在等这扇门。
-    const resolved = resolveGate(taskId, action, expectedVersion);
-    if (resolved.ok) return c.json({ ok: true, gateVersion: resolved.version });
-    if (resolved.reason === "stale") return c.json({ error: STALE, stale: true, gateVersion: resolved.current }, 409);
+    const gate = takeGate(taskId, expectedVersion);
+    if (gate.ok) {
+      gate.open(await accept(gate.putBack));
+      return c.json({ ok: true, gateVersion: gate.version });
+    }
+    if (gate.reason === "stale") return c.json({ error: STALE, stale: true, gateVersion: gate.current }, 409);
 
     // ② No in-memory gate (e.g. the server restarted). If the task is still awaiting
     // a decision, resume the duet from the gate and apply the action.
@@ -116,7 +130,7 @@ export function mountDuetGateRoutes(api: Hono): void {
         releaseTurn(taskId, turn);
         return c.json({ error: "任务正在验收（含发布尾段），结束后再处理裁决", status: t.status }, 409);
       }
-      void resumeAtGate(taskId, action, { turnHeld: turn, actingUserId: ownerIdOf(actorOf(c)) });
+      void resumeAtGate(taskId, await accept(() => releaseTurn(taskId, turn)), { turnHeld: turn, actingUserId });
       return c.json({ ok: true, resumed: true, ...(expectedVersion !== undefined ? { gateVersion: expectedVersion } : {}) });
     }
 
@@ -143,7 +157,7 @@ export function mountDuetGateRoutes(api: Hono): void {
         releaseTurn(taskId, turn);
         return c.json({ error: "讨论正在验收，结束后再提交意见", status: t.status }, 409);
       }
-      void resumeAtGate(taskId, action, { turnHeld: turn, actingUserId: ownerIdOf(actorOf(c)) });
+      void resumeAtGate(taskId, await accept(() => releaseTurn(taskId, turn)), { turnHeld: turn, actingUserId });
       return c.json({ ok: true, resumed: true, revision: true }, 202);
     }
     return c.json({ error: "no open gate for this task" }, 409);

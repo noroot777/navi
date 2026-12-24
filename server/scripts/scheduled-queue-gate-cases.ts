@@ -5,7 +5,7 @@
 // handoff 那份都顶到 700 行上限。这一组问的是**队列认领对自动/半自动入口的覆盖**,
 // 跟「消息怎么排队投递」「让位交接谁当首轮输入」都是不同的边界。
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { HandoffCaseContext } from "./scheduled-handoff-cases.js";
 
 export async function runQueueGateCases(ctx: HandoffCaseContext): Promise<void> {
@@ -264,7 +264,7 @@ export async function runQueueGateCases(ctx: HandoffCaseContext): Promise<void> 
   assert.equal(await taskStatusOf(iB), "backlog", "追问不得把后项放行(第 2 轮审查:错误放行后项)");
   assert.equal((await db.select().from(sessions).where(eq(sessions.taskId, iB))).length, 0, "后项不得开任何回合");
   assert.equal(
-    (await db.select().from(scheduledMessages).where(eq(scheduledMessages.taskId, iA))).length,
+    (await db.select().from(scheduledMessages).where(and(eq(scheduledMessages.taskId, iA), eq(scheduledMessages.status, "pending")))).length,
     0, "追问不该被暂存成托盘消息",
   );
   console.log("✓ 队列内 checkpoint 追问:保持暂停与继续指令,后项不被放行");
@@ -303,7 +303,7 @@ export async function runQueueGateCases(ctx: HandoffCaseContext): Promise<void> 
     "有阻挡的追问同样不得吞掉继续指令",
   );
   assert.equal(
-    (await db.select().from(scheduledMessages).where(eq(scheduledMessages.taskId, iD))).length,
+    (await db.select().from(scheduledMessages).where(and(eq(scheduledMessages.taskId, iD), eq(scheduledMessages.status, "pending")))).length,
     0, "追问不得落成执行型待发送消息",
   );
   // 前项让位 → 队列推进用继续指令续跑 iD:检查点只被真正的执行消费。

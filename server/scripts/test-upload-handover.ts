@@ -11,13 +11,15 @@
 //      拿不走 owner 别处的私有附件（还没归属的也一样，建任务、回复、代答各走一遍）；它自己传的交得出去；
 //      没有本机身份的（接力代理）一份都交不出去；
 //   ⑥ 操作被拒绝就一份都不交（过期的闸口、没写主题的讨论、带附件的 /compact、撞了版本的批注、要等的任务刚没了），
-//      收下了就一定交（直接起跑的回复、讨论、闸口意见、批注、等任务完成的消息）。
+//      收下了就一定交（直接起跑的回复、讨论、闸口意见、批注、等任务完成的消息）；
+//   ⑦ 送给团队调度台的话先收下再送：附件写不进库就一个字都不送、什么都不留；送到了附件一定在；
+//      收下之后进程没了，开机补送，附件早就在。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:upload-handover
 import "./isolated-data.js";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
@@ -29,8 +31,8 @@ process.env.NAVI_RUNS_DIR = join(stage, "runs");
 process.env.NAVI_UPLOADS_DIR = join(stage, "uploads");
 requireTmpDb("test-upload-handover");
 
-const { db, ensureSchema } = await import("../src/db/index.js");
-const { projects, queueItems, sessions, tasks, uploadRefs, uploads } = await import("../src/db/schema.js");
+const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
+const { projects, queueItems, scheduledMessages, sessions, tasks, uploadRefs, uploads } = await import("../src/db/schema.js");
 const { eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
 const store = await import("../src/auth/store.js");
@@ -49,7 +51,8 @@ const { sessionTranscriptPath } = await import("../src/transcript.js");
 const { handableUploads, localUploadNames, readableUploads, registerUpload, taskUploadNames } = await import("../src/uploads.js");
 const { attachmentsPrompt } = await import("../src/util.js");
 const { waitForGate } = await import("../src/duet/gates.js");
-const { enqueueMessage } = await import("../src/pending-messages.js");
+const { deliverPendingMessages, enqueueMessage, reclaimStaleDeliveries } = await import("../src/pending-messages.js");
+const { attachLead, teamIsLive } = await import("../src/team/session.js");
 const { isTurnClaimed } = await import("../src/runs.js");
 const { api } = await import("../src/routes.js");
 
@@ -249,6 +252,59 @@ let handedTask = "";
   await nothing("t-after", "要等的任务刚没了");
   await later("t-first");
   await everything("t-after", "等任务完成的消息");
+}
+
+// ── ⑦ 团队：先收下再送 ────────────────────────────────────────────────────
+{
+  await db.insert(tasks).values({
+    id: "t-team", projectId: "p", title: "团队", body: "", mode: "team", status: "idle", agentType: "codex",
+    team: JSON.stringify({ lead: "codex", worker: "codex" }), createdAt: at, updatedAt: at,
+  } as never);
+  await db.insert(sessions).values({ id: "s-lead", taskId: "t-team", role: "lead", agentType: "codex", executor: "codex", cwd: stage, startedAt: at } as never);
+  mkdirSync(join(stage, "runs", "t-team"), { recursive: true });
+  const heard: string[] = [];
+  let hangUp = () => {};
+  const ended = new Promise<void>((resolve) => { hangUp = resolve; });
+  // 真调度台只换掉进程那一头：收下就记一笔。
+  attachLead({
+    taskId: "t-team", sessId: "s-lead", cliSessionId: "c", agentType: "codex", ownerUserId: null, executorId: null, model: null, reasoningEffort: null, cwd: stage,
+    handle: {
+      sessionId: "c", commandLine: "", events: (async function* () { await ended; yield { kind: "turnEnd" }; yield { kind: "done", exitStatus: 0 }; })(),
+      send: (text: string) => { heard.push(text); return true; },
+      interrupt() {}, dropSession() {}, close: () => hangUp(), kill: () => hangUp(), cleanup: async () => ({ kind: "empty" }),
+    },
+    out: createWriteStream(join(stage, "runs", "t-team", "s-lead.md"), { flags: "a" }), busy: false, turnStart: null, pending: [], notices: [],
+    pendingCredential: null, wantedStatus: null, statusTimer: null, retired: false, holder: "h", idleTimer: null, closing: null,
+  } as never);
+  const rows = () => db.select().from(scheduledMessages).where(eq(scheduledMessages.taskId, "t-team"));
+  const until = async (ready: () => Promise<boolean>, what: string) => {
+    for (let i = 0; i < 400; i++) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
+    assert.fail(what);
+  };
+  const file = await upload("给团队.txt");
+  const say = (text: string) => call("/api/tasks/t-team/reply", "POST", {}, { text, attachments: [file.path] });
+
+  await dbClient.execute("CREATE TRIGGER handover_fail BEFORE UPDATE ON uploads WHEN NEW.task_id = 't-team' BEGIN SELECT RAISE(ABORT, '存不下'); END");
+  assert.equal((await say("第一次")).status, 500, "没收下就如实说没收下");
+  await dbClient.execute("DROP TRIGGER handover_fail");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([heard, await rows(), await taskUploadNames("t-team")], [[], [], []], "没收下的一个字都不送");
+
+  assert.equal((await say("第二次")).status, 202);
+  assert.deepEqual(await taskUploadNames("t-team"), [file.name], "答「发出去了」的时候附件已经在");
+  await until(async () => heard.length === 1 && (await rows())[0]?.status === "sent", "没有送进调度台");
+  assert.ok(heard[0]!.includes("第二次") && heard[0]!.includes(file.path));
+
+  const next = await upload("再给团队.txt");
+  await enqueueMessage({ taskId: "t-team", text: "第三次", attachments: [next.path], handed: await handableUploads(SINGLE_ACTOR, [next.path]), ownerUserId: null, leased: true });
+  await deliverPendingMessages("t-team");
+  assert.equal(heard.length, 1, "正在当场送的那一句，扫描不来抢");
+  await reclaimStaleDeliveries();
+  await deliverPendingMessages("t-team");
+  await until(async () => heard.length === 2 && (await rows()).every((row) => row.status === "sent"), "开机没有补送");
+  assert.deepEqual((await taskUploadNames("t-team")).sort(), [file.name, next.name].sort());
+  hangUp();
+  await until(async () => !teamIsLive("t-team"), "调度台没有收场");
 }
 
 // ── ⑤ 多人模式 ────────────────────────────────────────────────────────────

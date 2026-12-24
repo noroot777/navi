@@ -72,7 +72,6 @@ import {
 import { baseFallbackNote } from "./base-fallback-notice.js";
 import { launchFields } from "./usage.js";
 import { failureAttemptStart } from "./task-result-version.js";
-import { handUploads } from "./uploads.js";
 
 // 这一回合的**调用契约**(连 ResumeReason 一起)住在 task-continue-options.ts；这里原样
 // 再导出，调用方（task-resume、runs 那几处）不用跟着改导入路径。
@@ -135,9 +134,7 @@ export async function continueTask(
   // 团队任务(§Team):插话直接写进常驻调度台的 stdin —— 整条在 team/lead-interjection.ts。
   // 团队插话没送达同样是退避(调度台不在线/正忙),不是锁被抢走。
   if (head?.mode === "team") {
-    if (!await deliverLeadInterjection(taskId, userText, opts)) return decline("backoff");
-    if (opts.handed?.length) await db.transaction((transaction) => handUploads(opts.handed, taskId, transaction), { behavior: "immediate" });
-    return true;
+    return await deliverLeadInterjection(taskId, userText, opts) || decline("backoff");
   }
   // 起跑前的那串闸（接力存档 / 回合占位 / 验收互斥 / 唤醒资格）收在一处，见
   // turn-entry-guard.ts 的文件头：它们共享的不变量是「从占住位到交给下面那个大 try
@@ -240,8 +237,6 @@ export async function continueTask(
         // 方向身份那几列同 task-run.ts:走 `turnDirectionStart`,世代跟着这一次起跑一起前进。
         .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), ...failureAttemptStart(followUpFrom), updatedAt: now() })
         .where(eq(tasks.id, taskId));
-      // 从这里起这句话就是任务的了：后面起不来，原话也会留在会话里（turn-failure.ts）。
-      await handUploads(opts.handed, taskId, transaction);
       return reviewStart;
     }, { behavior: "immediate" });
     // 令牌落库的同一处把它绑到这一轮的运行时身份上:来源核验要的是「库里的令牌」和

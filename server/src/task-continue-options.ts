@@ -3,7 +3,6 @@ import type { ReviewStartReceipt } from "./review-start-withdrawal.js";
 import type { AgentType } from "@navi/shared";
 import type { MonitorWakeData } from "@navi/shared/monitor-wake";
 import type { TurnIdentity, TurnSource } from "./runs.js";
-import type { HandableUploads } from "./uploads.js";
 
 // Why a task is being (re)started — labels the resume (it rides on the 〔系统〕 record,
 // see @navi/shared/system-resume); all reasons behave the same (resume if there's a
@@ -74,8 +73,6 @@ export type ContinueTaskOptions = {
   model?: string | null;
   reasoningEffort?: string | null;
   attachments?: string[];
-  /** `attachments` 里核过、可以交给这条任务的那几份(uploads.ts)。这一轮占住、收下这句话的那一笔里交过去。 */
-  handed?: HandableUploads;
   system?: ResumeReason;
   /**
    * 「执行意图」与「输入来源」分开表示(第 xNb655YqYzcA 链第 4 轮):这一回合是
