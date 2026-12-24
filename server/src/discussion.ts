@@ -38,6 +38,7 @@ import {
   statementOf, talkOrphaned, talkTurnsOf, type TalkRow, type TalkTurnRow,
 } from "./talk/segments.js";
 import { alertLine, appendTaskTimeline, noticeLine } from "./task-timeline.js";
+import { handUploads, type HandableUploads } from "./uploads.js";
 import { id, now } from "./util.js";
 
 type TaskRow = typeof tasks.$inferSelect;
@@ -211,7 +212,7 @@ export const attachmentsIn = (value: unknown): string[] =>
 export async function startDiscussion(
   taskId: string,
   input: { topic?: unknown; attachments?: unknown; rounds?: unknown; guests?: unknown },
-  opts: { holdTurn?: boolean } = {},
+  opts: { holdTurn?: boolean; handed?: HandableUploads } = {},
 ): Promise<{ discussionId: string }> {
   const topic = typeof input.topic === "string" ? input.topic.trim() : "";
   if (!topic) throw new Error("先写下要讨论什么");
@@ -249,7 +250,10 @@ export async function startDiscussion(
         topic, participants: JSON.stringify(order), attachments: JSON.stringify(attachments), background: JSON.stringify(background),
         startedAt: at, updatedAt: at, finishedAt: null,
       };
-      await db.insert(freeReviewDebates).values(talk);
+      await db.transaction(async (transaction) => {
+        await transaction.insert(freeReviewDebates).values(talk);
+        await handUploads(opts.handed, taskId, transaction);
+      }, { behavior: "immediate" });
       const row = { verdict: null, outcome: null, endedNote: null, ...talk } as TalkRow;
       // 落库之后的每一步都在推进护栏里：出了错这一场记成断了（气泡上写为什么），不留一场没人说话的讨论占着任务。
       await advance(row, async () => {

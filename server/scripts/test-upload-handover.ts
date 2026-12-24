@@ -1,4 +1,4 @@
-// 一份附件交给另一条任务（uploads.ts handUploads / attachUploads、bot/files.ts botHandover）。
+// 一份附件交给另一条任务（uploads.ts handUploads、bot/files.ts botHandover）。
 //
 // 上传的文件只归一条任务，带着它去别的任务要另记一条引用：接力靠它认出要带走哪几份，多人模式靠它让那条任务里的人打得开。
 // 钉的是：
@@ -8,7 +8,10 @@
 //   ③ 用户拿已经归了别处的附件建任务、回复，新任务也有它；
 //   ④ 接力移回时，交给过这条任务的那份算「本来就在它上面」；删任务连引用一起删；
 //   ⑤ 多人模式：Bot 转交后同项目的人打得开、项目外的打不开；自己读不到的交不出去；任务的回合凭证只交得出自己手里的，
-//      拿不走 owner 别处的私有附件；没有本机身份的（接力代理）一份都交不出去。
+//      拿不走 owner 别处的私有附件（还没归属的也一样，建任务、回复、代答各走一遍）；它自己传的交得出去；
+//      没有本机身份的（接力代理）一份都交不出去；
+//   ⑥ 操作被拒绝就一份都不交（过期的闸口、没写主题的讨论、带附件的 /compact、撞了版本的批注、要等的任务刚没了），
+//      收下了就一定交（直接起跑的回复、讨论、闸口意见、批注、等任务完成的消息）。
 //
 // 跑法（自带临时库）：
 //   npm -w server run test:upload-handover
@@ -27,7 +30,7 @@ process.env.NAVI_UPLOADS_DIR = join(stage, "uploads");
 requireTmpDb("test-upload-handover");
 
 const { db, ensureSchema } = await import("../src/db/index.js");
-const { projects, queueItems, sessions, tasks, uploadRefs } = await import("../src/db/schema.js");
+const { projects, queueItems, sessions, tasks, uploadRefs, uploads } = await import("../src/db/schema.js");
 const { eq } = await import("drizzle-orm");
 const mode = await import("../src/auth/mode.js");
 const store = await import("../src/auth/store.js");
@@ -45,6 +48,9 @@ const { setTaskQuestion } = await import("../src/task-question.js");
 const { sessionTranscriptPath } = await import("../src/transcript.js");
 const { handableUploads, localUploadNames, readableUploads, registerUpload, taskUploadNames } = await import("../src/uploads.js");
 const { attachmentsPrompt } = await import("../src/util.js");
+const { waitForGate } = await import("../src/duet/gates.js");
+const { enqueueMessage } = await import("../src/pending-messages.js");
+const { isTurnClaimed } = await import("../src/runs.js");
 const { api } = await import("../src/routes.js");
 
 await ensureSchema();
@@ -168,6 +174,83 @@ let handedTask = "";
   assert.deepEqual(await db.select().from(uploadRefs).where(eq(uploadRefs.taskId, "t-home")), []);
 }
 
+// ── ⑥ 被拒绝的不交，收下的必交 ────────────────────────────────────────────
+{
+  const add = (id: string, more: Record<string, unknown> = {}) => db.insert(tasks).values({
+    id, projectId: "p", title: id, body: "", mode: "single", agentType: "claude", status: "done", createdAt: at, updatedAt: at, ...more,
+  } as never);
+  // 归了别处的（要记引用）和还没归属的（要改归属）各一份：两种写入都得跟着操作的成败走。
+  const fresh = await upload("还没归属.txt");
+  const files = [original.path, fresh.path];
+  const names = [original.name, fresh.name].sort();
+  const loose = async () => (await db.select().from(uploads).where(eq(uploads.file, fresh.name)))[0]!.taskId === null;
+  const release = () => db.update(uploads).set({ taskId: null }).where(eq(uploads.file, fresh.name));
+  const nothing = async (id: string, label: string) => {
+    assert.deepEqual(await taskUploadNames(id), [], `${label}：不留引用`);
+    assert.ok(await loose(), `${label}：不改归属`);
+  };
+  const everything = async (id: string, label: string) => {
+    for (let i = 0; i < 200 && ((await taskUploadNames(id)).length < 2 || isTurnClaimed(id)); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual((await taskUploadNames(id)).sort(), names, `${label}：全交过去`);
+    await release();
+  };
+
+  const duet = JSON.stringify({ voiceA: "claude", voiceB: "claude", topic: "聊聊", gateG1: "on" });
+  await add("t-gate", { mode: "duet", duet, status: "awaiting_review" });
+  void waitForGate("t-gate", 2);
+  const stale = await call("/api/tasks/t-gate/gate", "POST", {}, { kind: "inject", text: "看这份", attachments: files, expectedVersion: 1 });
+  assert.equal(stale.status, 409, stale.text);
+  await nothing("t-gate", "过期的闸口");
+  await add("t-gate-ok", { mode: "duet", duet, status: "awaiting_review" });
+  const injected = await call("/api/tasks/t-gate-ok/gate", "POST", {}, { kind: "inject", text: "看这份", attachments: files });
+  assert.equal(injected.status, 200, injected.text);
+  await everything("t-gate-ok", "闸口意见");
+
+  await add("t-talk", { workflowMode: "free" });
+  assert.equal((await call("/api/tasks/t-talk/discussions", "POST", {}, { topic: " ", attachments: files })).status, 409);
+  await nothing("t-talk", "没写主题的讨论");
+  const talk = await call("/api/tasks/t-talk/discussions", "POST", {}, { topic: "聊聊", rounds: 1, attachments: files, guests: [{ agentType: "codex" }] });
+  assert.equal(talk.status, 201, talk.text);
+  await everything("t-talk", "讨论");
+
+  await add("t-reply");
+  assert.equal((await call("/api/tasks/t-reply/reply", "POST", {}, { text: "/compact", attachments: files })).status, 409);
+  await nothing("t-reply", "带附件的 /compact");
+  // 这里起不了真执行器（测试进程一律拦下），原话仍留在会话里，附件跟着它算交过了。
+  const replied = await call("/api/tasks/t-reply/reply", "POST", {}, { text: "看这份", attachments: files });
+  assert.equal(replied.status, 202, replied.text);
+  await everything("t-reply", "直接起跑的回复");
+
+  await add("t-note");
+  const batch = (comment: string) => ({
+    id: "batch", taskId: "t-note", createdAt: Date.now(), gen: "g", serviceId: "web",
+    items: [{
+      id: "pa-1", number: 1, tool: "pin", documentId: "d", gen: "g", serviceId: "web", comment, points: [{ x: 1, y: 1 }], element: null,
+      context: { route: "/", scroll: { x: 0, y: 0 }, viewport: { width: 1000, height: 700, scale: 1 }, capturedAt: 1_800_000_000_000 },
+    }],
+    evidence: files.map((path, index) => ({ id: `e${index}`, annotationId: "pa-1", source: "user-paste", capturedAt: 1_800_000_000_000, missing: [], path })),
+  });
+  const save = (comment: string, revision: number, evidence = true) => call("/api/tasks/t-note/annotation-batches/batch", "PUT", {}, {
+    revision, batch: { ...batch(comment), ...(evidence ? {} : { evidence: [] }) },
+  });
+  assert.equal((await save("第一版", 1, false)).status, 200);
+  assert.equal((await save("另一个标签页", 1)).status, 409);
+  await nothing("t-note", "撞了版本的批注");
+  const noted = await save("第二版", 2);
+  assert.equal(noted.status, 200, noted.text);
+  await everything("t-note", "批注");
+
+  await add("t-after");
+  await add("t-first", { status: "running" });
+  const later = async (afterTaskId: string) => enqueueMessage({
+    taskId: "t-after", text: "看这份", attachments: files, handed: await handableUploads(SINGLE_ACTOR, files), mode: "after", afterTaskId, ownerUserId: null,
+  });
+  await assert.rejects(later("t-gone"));
+  await nothing("t-after", "要等的任务刚没了");
+  await later("t-first");
+  await everything("t-after", "等任务完成的消息");
+}
+
 // ── ⑤ 多人模式 ────────────────────────────────────────────────────────────
 {
   const root = join(stage, "root");
@@ -200,6 +283,37 @@ let handedTask = "";
   // alice 的任务在跑，谁都能跟它说话：它的凭证带着 alice 的身份，但只交得出这条任务手里的。
   const agent = { kind: "agent", userId: alice.id, role: "member", taskId: shared, name: "agent" } as const;
   assert.deepEqual(await handableUploads(agent, [shown.path, secret.path]), [shown.name]);
+  // 真拿它的凭证走一遍：owner 刚传、还没归属的那份最容易漏 —— 引用不给记，归属也不能改给它。
+  const loose = await upload("alice 刚传的.txt", alice.headers);
+  await db.update(tasks).set({ status: "running", activeTurnToken: "turn-shared" }).where(eq(tasks.id, shared));
+  const as = { "x-navi-source-task-id": shared, "x-navi-turn-token": "turn-shared" };
+  const own = await upload("智能体自己传的.txt", as);
+  assert.deepEqual((await taskUploadNames(shared)).sort(), [shown.name, own.name].sort(), "它传的当场归它那条任务");
+  const paths = [shown.path, secret.path, loose.path, own.path];
+  const allowed = [shown.name, own.name].sort();
+  const child = await call("/api/tasks", "POST", as, { projectId: "p", title: "子任务", body: "看", attachments: paths });
+  assert.equal(child.status, 201, child.text);
+  assert.deepEqual((await taskUploadNames(String(child.json.id))).sort(), allowed, "建任务");
+  const target = async (id: string, more: Record<string, unknown> = {}) => db.insert(tasks).values({
+    id, projectId: "p", title: id, body: "", mode: "single", agentType: "claude", status: "done", ownerUserId: alice.id, createdAt: at, updatedAt: at, ...more,
+  } as never);
+  await target("t-told");
+  const told = await call("/api/tasks/t-told/reply", "POST", as, { text: "看", attachments: paths, sendAt: new Date(Date.now() + 3_600_000).toISOString() });
+  assert.equal(told.status, 202, told.text);
+  assert.deepEqual((await taskUploadNames("t-told")).sort(), allowed, "回复");
+  await target("t-asked", { status: "paused" });
+  await db.insert(queueItems).values({ taskId: "t-asked", queueId: "q", position: 5, createdAt: at } as never); // 前面的还在跑，答复只排着
+  await setTaskQuestion({ taskId: "t-asked", question: "哪份？" });
+  await db.update(tasks).set({ status: "paused" }).where(eq(tasks.id, "t-asked"));
+  const answered = await call("/api/tasks/t-asked/answer", "POST", as, { answer: "看", attachments: paths, questionOccurrence: questionOccurrenceOf(await taskRow("t-asked")) });
+  assert.equal(answered.status, 200, answered.text);
+  assert.deepEqual((await taskUploadNames("t-asked")).sort(), allowed, "代答");
+  assert.deepEqual([await open(loose, alice), await open(loose, bob), await open(own, bob)], [200, 404, 200]);
+
+  // 人自己交刚传的那份照旧归过去。
+  const byAlice = await call("/api/tasks", "POST", alice.headers, { projectId: "p", title: "alice 自己建", body: "看", attachments: [loose.path] });
+  assert.deepEqual(await taskUploadNames(String(byAlice.json.id)), [loose.name]);
+  assert.equal(await open(loose, bob), 200);
   assert.deepEqual(await handableUploads(SINGLE_ACTOR, [shown.path, secret.path]), [], "接力代理没有本机身份");
 }
 

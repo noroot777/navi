@@ -19,7 +19,7 @@
 // 自用模式下**整条判据透明**:一律放行,与本功能上线前逐字节一致。
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { basename, join } from "node:path";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
@@ -35,7 +35,7 @@ import { now } from "./util.js";
 import type { AgentEvent } from "@navi/shared";
 import type { SessionTraceEvent } from "./transcript.js";
 
-type UploadStore = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
+type UploadTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** 路径 / URL 段 → UPLOADS_DIR 下的文件名。Windows 的反斜杠也归一。 */
 export const uploadFileName = (pathOrName: string): string =>
@@ -81,7 +81,7 @@ export async function registerUpload(
   const existing = (await db.select().from(uploads).where(eq(uploads.file, name))).at(0);
   // 这一次自己插进去的那行已经带着归属了,下面算出来的 patch 自然是空的。
   if (!existing) return;
-  // 只补空位:已经有归属的行不许被后来的写入改掉(见 bindUploadsToTask 的越权推演)。
+  // 只补空位:已经有归属的行不许被后来的写入改掉(见 handableUploads 的越权推演)。
   // **补 taskId 同样是在改授权面** —— 给别人的私有文件补一条任务 id,等于把它敞开给
   // 那条任务看得见的所有人。所以补空位也要先认人:行是无主的,或者本来就是这次声明
   // 的这个人的。接力导入曾借这一句把同名的私有行挂到接力任务上(第 5 轮审查 P1)。
@@ -161,77 +161,58 @@ export async function registerUploads(
   for (const file of files) await registerUpload(file, fields);
 }
 
-/**
- * 把一批附件挂到某个任务上 —— 附件跟着任务走进项目轴,同项目的人就看得见了。
- *
- * **只改已有的登记行,一行都不新建。** 这条边界是判据的一半:
- *   · 附件路径是请求体里带来的,谁都能把别人的附件写进自己任务的 attachments,
- *     所以只认「还没挂任务」且「无主或本来就是我的」那些行;
- *   · 没有登记行的文件是**失败关闭**那一档(只有实例管理员读得到)。这里若顺手补一行,
- *     等于给出一条「引用即认领」的路:随便写一个 uploads 目录里已存在、但登记漏了的
- *     文件名(上传写盘后崩在登记前、或哪条写盘路径忘了登记),就把它变成自己的、
- *     还顺带敞开给整个项目 —— 第 4 轮审查实测过这条路。
- *
- * 登记只发生在**刚写下这些字节**的地方(`registerUpload` / `registerUploads`:上传接口、
- * 接力落地、agent 产出的图),以及转多人时的一次性认领。要救回失联的文件走那条管理员
- * 路径,不走普通用户的任务写入。
- */
-export async function bindUploadsToTask(
-  paths: string[] | undefined,
-  taskId: string,
-  actorUserId: string | null,
-  /** 跟建任务同一笔事务时传进来（派出挂在回复框顶上的活，dispatch-suggestion-launch.ts）。 */
-  store: UploadStore = db,
-): Promise<void> {
-  const names = [...new Set((paths ?? []).map(uploadNameOf).filter((name): name is string => !!name))];
-  if (!names.length) return;
-  const rows = await store.select().from(uploads).where(inArray(uploads.file, names));
-  for (const row of rows) {
-    if (row.taskId) continue;
-    if (row.ownerUserId && row.ownerUserId !== actorUserId) continue;
-    await store.update(uploads).set({ taskId }).where(eq(uploads.file, row.file));
-  }
-}
+declare const granted: unique symbol;
+/** 已经按发起人核过、可以交给别的任务的附件名。只有 `handableUploads` 和 `botHandover` 给得出来，请求里的路径直接传不进 `handUploads`。 */
+export type HandableUploads = readonly string[] & { readonly [granted]: true };
 
 /**
- * 这个人能把其中哪几份交给别的任务(给文件名)。交出去之后目标任务看得见的人都读得到,所以先问:
- *   · 人 —— 自己读得到的就能转交,同 `readableUploads`:他本来就能下载下来再传一遍;
- *   · 回合凭证 —— 多人模式下只认**它那条任务手里**的。它带的 userId 是任务 owner 的,按「owner 读得到」
- *     放行的话,共享任务里任何人都能指使它把 owner 的私有附件敞开给整个项目(同 repairUploadClaim)。
- *     Bot 另有自己的名单(bot/files.ts botHandover)。
+ * 发起人能把其中哪几份交给别的任务。交出去之后目标任务看得见的人都读得到 —— 不管是头一回归属(改 `taskId`)
+ * 还是再记一条引用,后果一样,所以两种写入共用这一份名单:
+ *   · 人 —— 自己读得到的就能转交,同 `readableUploads`:他本来就能下载下来再传一遍。路径是请求体里带来的,
+ *     别人的私有附件、没有登记行的文件(只有实例管理员读得到)写进来都不算数,引用一次不等于认领;
+ *   · 回合凭证 —— 多人模式下只认**它那条任务手里**的(智能体自己传的在上传那一刻就归它的任务,upload-routes.ts)。
+ *     它带的 userId 是任务 owner 的,按「owner 读得到」放行的话,共享任务里任何人都能指使它把 owner 的私有附件
+ *     敞开给整个项目(同 repairUploadClaim)。Bot 另有自己的名单(bot/files.ts botHandover)。
  * 接力代理进来的请求没有本机身份,readableUploads 按未登录处置,一份都交不出去。
+ *
+ * 只有请求入口知道发起人是谁,所以在那里核好、把名单传到落库的地方;投递、续跑这些后端触发的路径只带着原文,不再改归属。
  */
-export async function handableUploads(actor: Actor, paths: string[] | undefined): Promise<string[]> {
+export async function handableUploads(actor: Actor, paths: string[] | undefined): Promise<HandableUploads> {
   const names = [...new Set((paths ?? []).map(uploadNameOf).filter((name): name is string => !!name))];
-  if (!names.length) return [];
-  const held = !isHumanPrincipal(actor) && await isMultiUser() ? new Set(await taskUploadNames(actor.taskId ?? "")) : null;
-  const readable = await readableUploads(ownerIdOf(actor));
   const out: string[] = [];
-  for (const name of names) {
-    if (held ? !held.has(name) : !(await readable(name))) continue;
-    if (existsSync(join(UPLOADS_DIR, name))) out.push(name);
+  if (names.length) {
+    const held = !isHumanPrincipal(actor) && await isMultiUser() ? new Set(await taskUploadNames(actor.taskId ?? "")) : null;
+    const readable = await readableUploads(ownerIdOf(actor));
+    for (const name of names) {
+      if ((held ? held.has(name) : await readable(name)) && existsSync(join(UPLOADS_DIR, name))) out.push(name);
+    }
   }
-  return out;
+  return out as readonly string[] as HandableUploads;
 }
 
 /**
- * 把这几份交给一条任务:原归属不动,给它记一条引用(已经归它的不用记)。
- * **这里不问权限**,名单要先过 `handableUploads` 或 `botHandover`。
+ * 把这几份交给一条任务:还没归属的归它,归了别处的原归属不动、给它记一条引用。`when` = 同一批里前面那句写成了才交。
  */
-export async function handUploads(names: string[], taskId: string, store: UploadStore = db): Promise<void> {
-  if (!names.length) return;
-  const own = new Set((await store.select({ file: uploads.file }).from(uploads)
-    .where(and(inArray(uploads.file, names), eq(uploads.taskId, taskId)))).map((row) => row.file));
-  const rows = names.filter((file) => !own.has(file)).map((file) => ({ file, taskId, createdAt: now() }));
-  if (rows.length) await store.insert(uploadRefs).values(rows).onConflictDoNothing();
+export function handoverStatements(files: HandableUploads, taskId: string, when: SQL = sql`1`): SQL[] {
+  if (!files.length) return [];
+  const names = sql`(select value from json_each(${JSON.stringify(files)}))`;
+  return [
+    sql`update uploads set task_id = ${taskId} where file in ${names} and task_id is null and ${when}`,
+    sql`insert or ignore into upload_refs (file, task_id, created_at)
+      select value, ${taskId}, ${now()} from json_each(${JSON.stringify(files)})
+      where not exists (select 1 from uploads where file = value and task_id = ${taskId}) and ${when}`,
+  ];
 }
 
-/** 请求里带着附件的入口统一走这一句:还没归属的归这条任务,已经归了别处的记一条引用。 */
-export async function attachUploads(actor: Actor, paths: string[] | undefined, taskId: string): Promise<void> {
-  if (!paths?.length) return;
-  await bindUploadsToTask(paths, taskId, ownerIdOf(actor));
-  await handUploads(await handableUploads(actor, paths), taskId);
+/**
+ * 同上。**跟「任务收下了这句话 / 这条任务建好了」同一笔事务**(所以只收事务):操作被拒绝就不能留下引用 —— 接力会照着
+ * 引用把文件带走;操作成了也不能漏。
+ */
+export async function handUploads(files: HandableUploads | undefined, taskId: string, transaction: UploadTransaction): Promise<void> {
+  for (const statement of handoverStatements(files ?? NO_UPLOADS, taskId)) await transaction.run(statement);
 }
+
+const NO_UPLOADS = [] as readonly string[] as HandableUploads;
 
 /**
  * **可信产物**里记着的那几张图,归属补齐(可重入)。
@@ -247,7 +228,7 @@ export async function attachUploads(actor: Actor, paths: string[] | undefined, t
  *
  * **路径只能来自服务端自己写下的产物清单**(讨论回合的 `images`、会话 trace 的 attachment
  * 事件),信任级别跟广播口那一道完全相同。正文里的路径一个都不认,那是「引用即认领」那条
- * 路(推演见 `bindUploadsToTask`);这里再经 `uploadNameOf` 核一遍它真落在 uploads 目录直
+ * 路(推演见 `handableUploads`);这里再经 `uploadNameOf` 核一遍它真落在 uploads 目录直
  * 下,`registerUpload` 本身又只补空位,所以这一道夺不走任何归属。
  */
 export async function backfillArtifactUploads(

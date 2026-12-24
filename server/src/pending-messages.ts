@@ -50,7 +50,7 @@ import type { MonitorWakeData } from "@navi/shared/monitor-wake";
 import { deliveryOptions, isDueForDelivery, pendingExecutionIntent } from "./pending-verdict.js";
 import { deliveryVerdictOf } from "./pending-delivery-facts.js";
 import { appendTaskTimeline, alertLine } from "./task-timeline.js";
-import { bindUploadsToTask } from "./uploads.js";
+import { handUploads, type HandableUploads } from "./uploads.js";
 import { dispatchPendingMessage } from "./pending-dispatch.js";
 import { pendingMessageOrder } from "./pending-monitor-batch.js";
 import { loadBotIndex } from "./bot/registry.js";
@@ -171,14 +171,16 @@ export function pendingMessageRow(input: {
   };
 }
 
-export async function enqueueMessage(input: Parameters<typeof pendingMessageRow>[0]): Promise<Row> {
+// `handed` = 附件里核过、可以交给这条任务的那几份(uploads.ts):跟消息同一笔落库,没排下就不交。
+export async function enqueueMessage(input: Parameters<typeof pendingMessageRow>[0] & { handed?: HandableUploads }): Promise<Row> {
   let row = pendingMessageRow(input);
   // 等前置任务的那种:依赖的有效性与基线跟插入同一个 batch(pending-after.ts)。
-  if (row.mode === "after" && row.afterTaskId) row = await insertAfterMessage(row);
+  if (row.mode === "after" && row.afterTaskId) row = await insertAfterMessage(row, input.handed);
+  else if (input.handed?.length) await db.transaction(async (transaction) => {
+    await transaction.insert(scheduledMessages).values(row);
+    await handUploads(input.handed, row.taskId, transaction);
+  }, { behavior: "immediate" });
   else await db.insert(scheduledMessages).values(row);
-  // 附件在**入队这一刻**挂到任务上(uploads.ts):这里才知道是谁发的,投递时那条路
-  // 是后端触发的、没有发起人,认不出「这个文件本来就是我的」。
-  await bindUploadsToTask(input.attachments, row.taskId, row.ownerUserId);
   publishPendingMessages(row.taskId);
   return row;
 }

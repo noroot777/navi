@@ -25,7 +25,7 @@ import { createTasks } from "../task-store.js";
 import { ReviewOnCreateError } from "../review-on-create.js";
 import { requestLaunch, sweepLaunchRequests } from "../launch-request.js";
 import { attachmentsPrompt, id, now, taskBody } from "../util.js";
-import { bindUploadsToTask, handUploads } from "../uploads.js";
+import { handUploads } from "../uploads.js";
 import { botHandover } from "./files.js";
 import type { BotRow } from "./registry.js";
 import { botInputTarget } from "./turn-target.js";
@@ -94,8 +94,7 @@ export async function dispatchFromBot(bot: BotRow, input: BotDispatchInput): Pro
     }], undefined, undefined, [], [], {
       // 开工请求跟任务同一笔落库（同「派出去」，dispatch-suggestion-launch.ts）：进程死在中间也不会留下一条没人起的任务。
       after: async (transaction) => {
-        await bindUploadsToTask(files.paths, taskId, bot.ownerUserId, transaction);
-        await handUploads(files.names, taskId, transaction);
+        await handUploads(files.handed, taskId, transaction);
         await requestLaunch([taskId], { source: "run", actingUserId: bot.ownerUserId }, transaction);
         await recordBotLedger({ botId: bot.id, kind: "dispatched", taskId, projectId, summary: `在「${project.name}」派了「${title}」`, at }, transaction);
       },

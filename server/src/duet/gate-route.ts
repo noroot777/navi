@@ -23,9 +23,9 @@ import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { handoffBlockReason } from "../handoff-guard.js";
 import { releaseTurn } from "../runs.js";
-import { attachUploads } from "../uploads.js";
+import { handableUploads } from "../uploads.js";
 import { lastOpenedGateVersion } from "./gate-version.js";
-import { resolveGate } from "./gates.js";
+import { resolveGate, type GateDecision } from "./gates.js";
 import { acquireDuetTurn, resumeAtGate } from "./index.js";
 
 /**
@@ -75,11 +75,13 @@ export function mountDuetGateRoutes(api: Hono): void {
     if (!body || typeof body !== "object") return c.json({ error: "请求体不是合法的 JSON 对象" }, 400);
     const expectedVersion = expectedVersionOf((body as { expectedVersion?: unknown }).expectedVersion);
     if (expectedVersion === null) return c.json({ error: "expectedVersion 必须是正整数" }, 400);
-    const action = gateActionOf(body);
-    if (typeof action === "string") return c.json({ error: action }, 400);
+    const parsed = gateActionOf(body);
+    if (typeof parsed === "string") return c.json({ error: parsed }, 400);
+    // 附件跟着这个动作走，讨论真的收下这句话时才交给任务（duet/index.ts reDiscuss）。
+    const action: GateDecision = "attachments" in parsed
+      ? { ...parsed, handed: await handableUploads(actorOf(c), parsed.attachments) } : parsed;
     const t = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
     if (t?.archived) return c.json({ error: "讨论已归档，先取消归档再继续", archived: true }, 409);
-    if (t && "attachments" in action) await attachUploads(actorOf(c), action.attachments, taskId);
 
     // ① 讨论正在等这扇门。
     const resolved = resolveGate(taskId, action, expectedVersion);

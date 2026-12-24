@@ -3,7 +3,7 @@ import { normalizeDuetConfig } from "@navi/shared/duet";
 import { parseAttachmentText } from "@navi/shared/attachments";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import type { DuetConfig, DuetConsensusBy, GateAction, TaskStatus } from "@navi/shared";
+import type { DuetConfig, DuetConsensusBy, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks, projects, sessions } from "../db/schema.js";
 import { bus } from "../bus.js";
@@ -18,7 +18,8 @@ import { resolveExecutorWithProfile } from "../executors/index.js";
 import type { AgentExecutor } from "../executors/types.js";
 import { RUNS_DIR } from "../paths.js";
 import * as P from "./prompts.js";
-import { waitForGate } from "./gates.js";
+import { handUploads, type HandableUploads } from "../uploads.js";
+import { waitForGate, type GateDecision } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
@@ -457,7 +458,7 @@ async function genDuetTitle(
 // applies the human's gate action, so the gate keeps working across restarts.
 export async function resumeAtGate(
   taskId: string,
-  action: GateAction,
+  action: GateDecision,
   opts: { turnHeld?: TurnIdentity | null; actingUserId?: string | null } = {},
 ): Promise<boolean> {
   // 占不到 = 确有回合在跑(活着的 duet 停在闸口时也占着这把锁,那种情况 resolveGate
@@ -504,7 +505,7 @@ export async function resumeAtGate(
 
     if (action.kind === "reject") { await setStatus(taskId, "canceled"); return true; }
     if (action.kind === "approve") { await setStatus(taskId, "done", { completion: true }); return true; }
-    await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);
+    await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments, action.handed);
     await finishDiscussion(ctx);
   } catch (err) {
     failDuet(taskId, err);
@@ -548,12 +549,13 @@ async function runRebuttalLoop(ctx: Ctx): Promise<boolean> {
 // at a single voice: only that side runs, the other keeps its state untouched
 // (so a directed clarification can't knock the opponent off an already-raised
 // hand). inject always re-runs BOTH — 回炉 means both reconsider.
-async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?: "A" | "B", attachments?: string[]) {
+async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?: "A" | "B", attachments?: string[], handed?: HandableUploads) {
   ctx.round++;
   const tgt = kind === "ask" ? target : undefined; // inject ignores target
   // 附件(截图/文件)跟着人的这句话走:时间线上的气泡和讨论者拿到的 prompt 都带上它们,
   // 讨论者按路径自己 Read。成稿单点在 gateUserMessage。
   const message = gateUserMessage(text, attachments);
+  if (handed?.length) await db.transaction((transaction) => handUploads(handed, ctx.taskId, transaction), { behavior: "immediate" });
   recordUserTurn(ctx.taskId, ctx.round, message, kind, tgt); // the human's words land in the timeline first
   const prompt = kind === "inject" ? P.injectFeedback(message, ctx.round) : P.question(message, ctx.round);
   // 提问=澄清,不该打回已达成的收敛/结论(继承既有状态);注入=回炉重议,允许双方改判(不继承)。
@@ -582,8 +584,8 @@ async function finishDiscussion(ctx: Ctx): Promise<void> {
   const { taskId, cfg } = ctx;
   await synthesizePlan(ctx); // 先合稿再开门:gate 上用户拍板的依据就是这份方案
   if (cfg.gateG1 === "on") {
-    const approved = await runGate(taskId, async (k, t, target, files) => {
-      await reDiscuss(ctx, k, t, target, files);
+    const approved = await runGate(taskId, async (k, t, target, files, handed) => {
+      await reDiscuss(ctx, k, t, target, files, handed);
       await synthesizePlan(ctx); // 回炉/澄清后方案已过时,重新合稿再开门
     }, () => ({
       consensus: isConsensus(ctx),
@@ -602,7 +604,7 @@ async function finishDiscussion(ctx: Ctx): Promise<void> {
 // re-discussion changed things).
 async function runGate(
   taskId: string,
-  reAction: (kind: "inject" | "ask", text: string, target?: "A" | "B", attachments?: string[]) => Promise<void>,
+  reAction: (kind: "inject" | "ask", text: string, target?: "A" | "B", attachments?: string[], handed?: HandableUploads) => Promise<void>,
   getInfo?: () => { consensus: boolean; consensusBy?: DuetConsensusBy; conclusionA: string | null; conclusionB: string | null },
 ): Promise<boolean> {
   while (true) {
@@ -626,6 +628,6 @@ async function runGate(
     }
     if (action.kind === "reject") return false;
     await setStatus(taskId, "running");
-    await reAction(action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);
+    await reAction(action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments, action.handed);
   }
 }

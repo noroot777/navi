@@ -10,7 +10,7 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { parseAttachmentText } from "@navi/shared/attachments";
 import { UPLOADS_DIR } from "../paths.js";
-import { readableUploads, uploadFileName, uploadNameOf } from "../uploads.js";
+import { readableUploads, uploadFileName, uploadNameOf, type HandableUploads } from "../uploads.js";
 import { readConversation, type ConversationEntry } from "./context-record.js";
 import type { BotRow } from "./registry.js";
 
@@ -49,7 +49,7 @@ export async function botAttachments(bot: BotRow, entries: readonly Conversation
  * `text` = 它写给那条任务的话。里面写到了发给它的附件、却没放进 `attachments` 的退回去让它补：只写在话里的文件，
  * 任务没有它的归属，别的成员打不开，接力到别的机器也不会带过去。
  */
-export async function botHandover(bot: BotRow, text: string, attachments: unknown): Promise<{ paths: string[]; names: string[] } | { error: string }> {
+export async function botHandover(bot: BotRow, text: string, attachments: unknown): Promise<{ paths: string[]; handed: HandableUploads } | { error: string }> {
   if (attachments !== undefined && (!Array.isArray(attachments) || attachments.some((path) => typeof path !== "string"))) {
     return { error: "attachments 必须是路径数组" };
   }
@@ -71,5 +71,5 @@ export async function botHandover(bot: BotRow, text: string, attachments: unknow
     if (!paths.has(path)) missing.push(path);
   }
   if (missing.length) return { error: `正文里写到了附件，要同时放进 attachments，文件才会交给那条任务：${missing.join("、")}` };
-  return { paths: [...paths], names: [...paths].map(uploadFileName) };
+  return { paths: [...paths], handed: [...paths].map(uploadFileName) as readonly string[] as HandableUploads };
 }

@@ -1,4 +1,5 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import type { AnnotationBatch, AnnotationBatchRecord } from "@navi/shared/page-annotation-batch";
 import { annotationBatchPrompt } from "@navi/shared/page-annotation-batch";
 import { db, dbClient } from "./db/index.js";
@@ -6,6 +7,7 @@ import { pageAnnotationBatches as batches } from "./db/schema-page-annotation.js
 import { scheduledMessages } from "./db/schema.js";
 import { pendingMessageRow, publishPendingMessages } from "./pending-messages.js";
 import { annotationReviewStatus, readAnnotationReview } from "./page-annotation-review.js";
+import { handoverStatements, type HandableUploads } from "./uploads.js";
 import { now } from "./util.js";
 
 type Row = typeof batches.$inferSelect;
@@ -40,18 +42,24 @@ export async function listAnnotationBatches(taskId: string): Promise<AnnotationB
   return Promise.all(rows.map(view));
 }
 
-export async function saveAnnotationBatch(batch: AnnotationBatch, revision: number, ownerUserId: string | null): Promise<AnnotationBatchRecord> {
+/** `handed` = 证据截图里核过、可以交给这条任务的那几份：这一版真的存下了才交（uploads.ts）。 */
+export async function saveAnnotationBatch(batch: AnnotationBatch, revision: number, ownerUserId: string | null, handed?: HandableUploads): Promise<AnnotationBatchRecord> {
   const payload = JSON.stringify(batch);
   const old = (await db.select().from(batches).where(eq(batches.id, batch.id)))[0];
   if (old && (old.taskId !== batch.taskId || old.ownerUserId !== ownerUserId)) throw new AnnotationConflict("批次属于另一任务或用户");
   if (old?.payload === payload && old.revision === revision) return view(old);
   if (old?.messageId) throw new AnnotationConflict("此批次已经确认投递，请创建新批次");
   if (revision !== (old?.revision ?? 0) + 1) throw new AnnotationConflict("草稿版本已变化，请重新打开批次后继续");
+  const saved = sql`exists (select 1 from page_annotation_batches where id = ${batch.id} and task_id = ${batch.taskId} and revision = ${revision} and payload = ${payload})`;
+  const handover = (handed ? handoverStatements(handed, batch.taskId, saved) : []).map((statement) => {
+    const query = new SQLiteSyncDialect().sqlToQuery(statement);
+    return { sql: query.sql, args: query.params as (string | null)[] };
+  });
   const [changed] = await dbClient.atomicBatch([{ sql: `
       INSERT INTO page_annotation_batches (id, task_id, owner_user_id, payload, revision, saved_at) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, revision = excluded.revision, saved_at = excluded.saved_at
       WHERE task_id = ? AND owner_user_id IS ? AND revision = ? AND message_id IS NULL RETURNING id`,
-    args: [batch.id, batch.taskId, ownerUserId, payload, revision, now(), batch.taskId, ownerUserId, revision - 1] }]);
+    args: [batch.id, batch.taskId, ownerUserId, payload, revision, now(), batch.taskId, ownerUserId, revision - 1] }, ...handover]);
   if (!changed.rows.length) {
     const current = await getAnnotationBatch(batch.taskId, batch.id);
     if (current?.revision === revision && JSON.stringify(current.batch) === payload) return current;

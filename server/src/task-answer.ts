@@ -21,7 +21,7 @@ import type { TaskRow } from "./task-store.js";
 import { botAnswerLedger } from "./bot/ledger.js";
 import { botHandover } from "./bot/files.js";
 import { botOfActor } from "./bot/registry.js";
-import { bindUploadsToTask, handableUploads, handUploads } from "./uploads.js";
+import { handableUploads, handUploads, type HandableUploads } from "./uploads.js";
 
 export type TaskAnswerBody = QuestionAnswerInput & { answer?: string; attachments?: string[] };
 
@@ -56,9 +56,9 @@ export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBo
   const actor = actorOf(c);
   const bot = await botOfActor(actor);
   const given = bot ? await botHandover(bot, record.reply, b.attachments)
-    : { paths: b.attachments ?? [], names: await handableUploads(actor, b.attachments) };
+    : { paths: b.attachments ?? [], handed: await handableUploads(actor, b.attachments) };
   if ("error" in given) return c.json({ error: given.error }, 400);
-  const delivered = await deliverAnswer(c, task, record, { attachments: given.paths, handed: given.names });
+  const delivered = await deliverAnswer(c, task, record, { attachments: given.paths, handed: given.handed });
   return c.json(delivered.body, delivered.status);
 }
 
@@ -81,7 +81,7 @@ export async function answerRouteFor(task: TaskRow) {
 /** 认领这一问并把答复送进提问的那条会话。`handed` = 附件里核过、可以交给这条任务的那几份（uploads.ts）。 */
 export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionRecord, options: {
   attachments?: string[];
-  handed?: string[];
+  handed?: HandableUploads;
 } = {}): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
   const taskId = task.id;
   const attachments = options.attachments?.length ? { attachments: options.attachments } : {};
@@ -99,8 +99,7 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
     reviewQueued = await queueReviewAnswer(transaction, task,
       pendingMessageRow({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id }));
     await botLedger?.(transaction, record);
-    if (options.attachments?.length) await bindUploadsToTask(options.attachments, taskId, acting, transaction);
-    await handUploads(options.handed ?? [], taskId, transaction);
+    await handUploads(options.handed, taskId, transaction);
   };
   try {
     if (!await claimQuestionAnswer(task, record, onClaim)) {

@@ -191,7 +191,7 @@ async function importValidated(
   // 落地的附件归这条被接过来的任务(uploads.ts):不登记的话它们在多人模式下是
   // 「无主资产」,只有实例管理员打得开 —— 接力过来的会话里那些图就全打不开了。
   // 这里是**登记**而不是绑定:字节就是上面这一句刚写下的,所以有资格建登记行 ——
-  // bindUploadsToTask 只改已有的行,它挡的是「引用一个没登记的文件就算认领」。
+  // handUploads 只动核过权限的名单,它挡的是「引用一个没登记的文件就算认领」。
   // 只登记 fresh 的那些:撞名复用的那份是本机原主的东西,归属一动不动。
   await registerUploads(writtenUploads.filter((u) => u.fresh).map((u) => u.name), { taskId: m.task.id });
   const rewrites = buildUploadRewrites(writtenUploads);

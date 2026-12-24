@@ -10,7 +10,7 @@ import { tasks, projects, sessions } from "./db/schema.js";
 import { id, now, attachmentsPrompt } from "./util.js";
 import { closeTaskTurns, freshTurnFields, nextTurnStart, openTurn, primeTurnStarts, resumedTurnFields } from "./session-turns.js";
 import { forgetHeldTrigger } from "./free-review-reservations.js";
-import { contextLost, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
+import { contextLost, declineOnce, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
 import { setTaskStatus } from "./status.js";
 import { heldFollowUpTaken, turnFollowUpFrom } from "./follow-up-held.js";
 import { trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
@@ -72,6 +72,7 @@ import {
 import { baseFallbackNote } from "./base-fallback-notice.js";
 import { launchFields } from "./usage.js";
 import { failureAttemptStart } from "./task-result-version.js";
+import { handUploads } from "./uploads.js";
 
 // 这一回合的**调用契约**(连 ResumeReason 一起)住在 task-continue-options.ts；这里原样
 // 再导出，调用方（task-resume、runs 那几处）不用跟着改导入路径。
@@ -110,22 +111,7 @@ export async function continueTask(
   // 任务的执行,也不是「新指令」。这一轮必须当旁路回合(下面的 sideTurn),否则「压一下
   // 上下文」既会被打成 failed,也会顺手把已验收的牌子摘掉——旁路回合不拍工作目录快照,
   // 没有任何基线能把摘掉的牌子挂回去,压一次就永久丢掉一次验收。
-  /**
-   * **这一轮没起跑的原因,只报一次** —— 返回 false 的每一条出路都要配一个(契约与四个档位
-   * 见 `TurnStartDecline`)。压成一个光秃秃的 false 的代价在第 1 轮审查问题 2 实测过:锁被
-   * 别的执行合法接走(瞬时、确证一个字节都没动)和用户撤回在调用方眼里一样,于是一次瞬时
-   * 争用就让整轮审查落了终态。
-   *
-   * 只报一次是因为 `enterTurn` 那边也会报它自己那一档:两边共用这一个闸门,不会报两声。
-   */
-  let declined = false;
-  const decline = (reason: TurnStartDecline): false => {
-    if (!declined) {
-      declined = true;
-      try { opts.onDecline?.(reason); } catch (error) { console.error(`[navi] 起跑未成的原因上报失败 task=${taskId}:`, error); }
-    }
-    return false;
-  };
+  const decline = declineOnce(taskId, opts.onDecline);
   // Bot 的对话上 @ 的执行器给派出去的活，不换 Bot 自己（bot/turn.ts ④）。
   const botMention = await splitBotMention(taskId, opts);
   opts = botMention.opts;
@@ -149,7 +135,9 @@ export async function continueTask(
   // 团队任务(§Team):插话直接写进常驻调度台的 stdin —— 整条在 team/lead-interjection.ts。
   // 团队插话没送达同样是退避(调度台不在线/正忙),不是锁被抢走。
   if (head?.mode === "team") {
-    return await deliverLeadInterjection(taskId, userText, opts) || decline("backoff");
+    if (!await deliverLeadInterjection(taskId, userText, opts)) return decline("backoff");
+    if (opts.handed?.length) await db.transaction((transaction) => handUploads(opts.handed, taskId, transaction), { behavior: "immediate" });
+    return true;
   }
   // 起跑前的那串闸（接力存档 / 回合占位 / 验收互斥 / 唤醒资格）收在一处，见
   // turn-entry-guard.ts 的文件头：它们共享的不变量是「从占住位到交给下面那个大 try
@@ -252,6 +240,8 @@ export async function continueTask(
         // 方向身份那几列同 task-run.ts:走 `turnDirectionStart`,世代跟着这一次起跑一起前进。
         .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), ...failureAttemptStart(followUpFrom), updatedAt: now() })
         .where(eq(tasks.id, taskId));
+      // 从这里起这句话就是任务的了：后面起不来，原话也会留在会话里（turn-failure.ts）。
+      await handUploads(opts.handed, taskId, transaction);
       return reviewStart;
     }, { behavior: "immediate" });
     // 令牌落库的同一处把它绑到这一轮的运行时身份上:来源核验要的是「库里的令牌」和

@@ -19,7 +19,7 @@ import { republishPrerequisiteView } from "./prerequisite-view.js";
 import { requestLaunch, sweepLaunchRequests } from "./launch-request.js";
 import { requestTaskCreationOrigin } from "./task-creation-origin.js";
 import { createTasks, type TaskRow } from "./task-store.js";
-import { bindUploadsToTask, handableUploads, handUploads } from "./uploads.js";
+import { handableUploads, handUploads } from "./uploads.js";
 import { readSuggestions, scopedKey } from "./dispatch-suggestion.js";
 import { launchedSettings, serialOrderConflict, type LaunchRequest } from "./dispatch-suggestion-input.js";
 import { proposedTarget, targetLabeler } from "./dispatch-suggestion-wait.js";
@@ -131,7 +131,6 @@ export async function launchSuggestions(
         await requestLaunch(serial ? ids.slice(0, 1) : ids, { source: "run", actingUserId: owner }, transaction);
         // 贴的图归给新任务（选中一件派时才有图；已经归了别处的记一条引用）：跟建任务同一笔，写不进去整笔不落、那一件原样还在。
         // 问的是点「派出去」的这个人手里有没有这几张（uploads.ts）。
-        if (launch.attachments.length) await bindUploadsToTask(launch.attachments, ids[0]!, owner, transaction);
         await handUploads(handed, ids[0]!, transaction);
       },
       onCommitted: () => { committed = true; },

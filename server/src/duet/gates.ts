@@ -1,4 +1,8 @@
 import type { GateAction } from "@navi/shared";
+import type { HandableUploads } from "../uploads.js";
+
+/** 用户的裁决，带上附件里核过、可以交给这条任务的那几份（uploads.ts）。 */
+export type GateDecision = GateAction & { handed?: HandableUploads };
 
 // In-process HITL gate rendezvous. The duet orchestrator awaits
 // a human decision; the API resolves it. Lives in the long-running server.
@@ -9,10 +13,10 @@ import type { GateAction } from "@navi/shared";
 // 消息、另一个标签页)。只按 taskId 找门的话,第 N 扇门的卡片会把第 N+1 扇门放行掉——
 // 放行的是一份用户没读过的方案。所以调用方可以带上它看到的版本,对不上就拒,**门继续等**:
 // 过时的点击不该把一扇真正开着的门关掉。
-type PendingGate = { version: number; resolve: (a: GateAction) => void };
+type PendingGate = { version: number; resolve: (a: GateDecision) => void };
 const pending = new Map<string, PendingGate>();
 
-export function waitForGate(taskId: string, version: number): Promise<GateAction> {
+export function waitForGate(taskId: string, version: number): Promise<GateDecision> {
   return new Promise((resolve) => {
     const entry: PendingGate = {
       version,
@@ -35,7 +39,7 @@ export type ResolveGateResult =
  * 把用户的决定交给正在等的那扇门。`expectedVersion` 缺省 = 老客户端,不核版本,行为与
  * 加版本之前一致;带了却对不上就回 `stale`,门原样留着。
  */
-export function resolveGate(taskId: string, action: GateAction, expectedVersion?: number): ResolveGateResult {
+export function resolveGate(taskId: string, action: GateDecision, expectedVersion?: number): ResolveGateResult {
   const entry = pending.get(taskId);
   if (!entry) return { ok: false, reason: "none" };
   if (expectedVersion !== undefined && expectedVersion !== entry.version) {

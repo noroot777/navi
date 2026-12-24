@@ -20,7 +20,7 @@ import { replyWithAnnotationBatch } from "./page-annotation-routes.js";
 import { taskCliCommand } from "./task-cli-command.js";
 import { botContextCommand } from "./bot/context-routes.js";
 import { appendTaskTimeline, alertLine } from "./task-timeline.js";
-import { attachUploads } from "./uploads.js";
+import { handableUploads } from "./uploads.js";
 
 export type TaskReplyBody = {
   text?: string;
@@ -95,14 +95,14 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
   // Bot 对话里的 /compact、/clear 由 Navi 自己的上下文管理接下（bot/context-routes.ts）。
   const botCommand = await botContextCommand(taskId, { text: b.text, attachments: b.attachments, deferred: !!(b.sendAt || b.afterTaskId) });
   if (botCommand) return c.json(botCommand.body, botCommand.status);
-  // 在这里而不是投递时：能不能把别处的附件交给这条任务，要问发话的这个人（uploads.ts）。
-  await attachUploads(actorOf(c), b.attachments, taskId);
   try {
     const command = await taskCliCommand(c, r, b);
     if (command) return command;
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error), started: false }, 409);
   }
+  // 能不能把附件交给这条任务，要问发话的这个人，所以在这里核；真正交过去跟这句话落库同一笔（uploads.ts）。
+  const handed = await handableUploads(actorOf(c), b.attachments);
 
   // 讨论的两段之间回合是空的、状态也不是 running，照常直送就会插进去被当成讨论的一段（discussion.ts）：
   // 讨论没说完（连同合稿）之前，这句话跟任务在跑时一样排着，说完自动发出。
@@ -134,6 +134,7 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
         taskId,
         text: (b.text ?? "").trim(),
         attachments: b.attachments,
+        handed,
         agent: b.agent ?? null,
         executorId: b.executorId ?? null,
         model: b.model?.trim() || null,
@@ -158,6 +159,7 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
 
   const route = {
     attachments: b.attachments,
+    handed,
     agent: b.agent,
     executorId: b.executorId ?? null,
     model: b.model?.trim() || null,

@@ -137,7 +137,7 @@ try {
   const yes = async (): Promise<boolean> => true;
 
   // ① 挂在这条任务上的照常带走 —— 哪怕正文里路径后面粘着中文、一个标点都没有。这是
-  //    真实入口:attachmentsPrompt 写进正文的附件由 bindUploadsToTask 挂上这条任务。
+  //    真实入口:attachmentsPrompt 写进正文的附件由 handUploads 交给这条任务。
   //    粘连的那几档会多一句交代(整段本身不是文件名),路径那一截照样改写 —— **失败方向
   //    是多说一句话**。拿「以已带走的名字开头就跳过」抵扣这句话的代价见 ⑥。
   for (const tail of ["的要求完成作业", "的要求按v1.2版本完成作业", "的第2.1节", "。", ""]) {
