@@ -12,6 +12,8 @@ import { settlePage } from "./wait-until.mjs";
 // ③ 方向键只在图片上接管：文本/网页那一屏横向滚得动，抢了键就等于把人家的滚动掰坏了，
 //    所以那儿只留按钮；在输入框里打字更不许翻；
 // ④ 一组只有一个的时候整组控件都不出现（「1 / 1」和两颗点不动的箭头是噪音）。
+//
+// 顺带钉生成物面板自己的版式：同名的分得清、改过的旧文件不混在新做的里、拿不准的折起来。
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const web = await startWebServer();
@@ -45,6 +47,13 @@ const artifacts = [
 ];
 // 有一张已经提交了：名字后面不写来源，只有还没提交的才多两个字。
 artifacts[1].origin = "committed";
+// 同名的两份音频，开工前就有、只是改过的一份文档，和一份拿不准归属的 PDF。
+artifacts.push(
+  artifact("clips/抖音/配音.mp3", "audio"),
+  artifact("clips/小红书/配音.mp3", "audio"),
+  { ...artifact("docs/README.md", "doc"), origin: "committed", edited: true, revised: true },
+  { ...artifact("out/报告.pdf", "pdf"), confidence: "approx", doubt: "concurrent", alongside: ["另一条任务"] },
+);
 
 // 文件树那一层：图片和文本混着摆，正是审查里翻出类别的那种目录。
 const entry = (path) => ({
@@ -79,7 +88,7 @@ try {
         truncated: false,
         since: "2026-09-28T01:00:00.000Z",
         scope: "shared",
-        incomplete: [],
+        incomplete: ["工作目录太大，只扫了一部分"],
         error: null,
       });
     }
@@ -122,13 +131,31 @@ try {
   // 生成物面板的版式：图片和视频出缩略图，其余（这里是网页）一行一条——名字、大小；
   // 还没提交的多两个字「未跟踪」，已提交的不写；目录和时间不常驻，指上去才看。
   assert.equal(await page.locator(".artifacts__thumb-card").count(), 4, "三张图 + 一段视频出缩略图");
-  assert.equal(await page.locator(".artifacts__line").count(), 2, "网页一行一条");
+  assert.equal(await page.locator(".artifacts__line").count(), 5, "两个网页、两份音频、一份文档，一行一条");
   assert.match(await card("first.html").innerText(), /first\.html[\s\S]*未跟踪[\s\S]*2(\.0)? KB/);
   assert.doesNotMatch(await card("two.png").innerText(), /未跟踪|未提交|已提交/, "已提交的不写来源");
   assert.doesNotMatch(await page.locator(".artifacts").innerText(), /pages|shots|2026/, "目录和时间不常驻");
   await card("first.html").hover();
   await page.locator(".ui-hover-tip").filter({ hasText: "未纳入版本管理 · pages" }).waitFor();
   await page.mouse.move(0, 0);
+
+  // 同名的两份带上分得清彼此的那一层目录；改过的旧文件单独一节，排在新做的后面。
+  assert.match(await page.locator("section[aria-label='音频']").innerText(), /抖音[\s\S]*小红书/);
+  assert.match(await page.locator("section[aria-label='改过的']").innerText(), /README\.md[\s\S]*后来又改过/);
+  assert.equal(await page.locator(".artifacts__group > .insp-sec").last().innerText().then((text) => /改过的/.test(text)), true);
+
+  // 拿不准的、清单为什么可能不准：都折成一行，点开才看。
+  const fold = (name) => page.locator(".artifacts__fold > .insp-go").filter({ hasText: name });
+  assert.equal(await card("报告.pdf").count(), 0);
+  assert.equal(await page.getByText("只扫了一部分").count(), 0);
+  await fold("拿不准归属的").click();
+  await card("报告.pdf").hover();
+  await page.locator(".ui-hover-tip").filter({ hasText: "另一条任务 也在跑" }).waitFor();
+  await page.mouse.move(0, 0);
+  await fold("拿不准归属的").click();
+  await fold("清单可能不准").click();
+  await page.getByText("只扫了一部分").waitFor();
+  await fold("清单可能不准").click();
 
   // 从中间那一张点进去：计数按它在组里的位置，不是从 1 开始数。
   await card("two.png").click();
