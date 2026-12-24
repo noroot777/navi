@@ -1,169 +1,188 @@
 // 渲染好的 Markdown 和它的原文之间，按字对应的那张表。给「点哪儿就从哪儿接着改」用：读的是渲染后的字，
-// 改的是带记号的原文，两边差着 `#`、`**`、转义、实体这些，光有 DOM 位置换不出原文位置。
+// 改的是带记号的原文，两边差着 `#`、`**`、转义、实体、引用前缀、展开的制表符，光有 DOM 位置换不出原文位置。
 //
-// 表在解析时就做好、随文字带到 DOM 上（remarkSourceMap 写 `data-source-map`），用的时候只读（readSourceMap）。
-// 不在用的时候拿渲染后的字回原文里找：同一个字在围栏的语言名、反引号、`&amp;` 里都可能出现，找到了也不能
-// 说明就是它；是哪一处只有解析那一刻知道。
+// 位置取自 micromark 自己的记号流：哪个字从原文哪儿来，是分词器读到它的那一刻记下的，这里不拿渲染后的字
+// 回头去猜。三步，都在解析这一次里做完：
+//   · remarkSourceOffsets（最前）给每段文字记上位置，拼不出一模一样的字就不记；
+//   · 中间拆文字的插件用 sliceText，字和位置一起切；
+//   · remarkSourceMap（最后）写到 DOM 上，readSourceMap 只读。
 
-import { TASK_REF } from "./markdownTaskRefs.tsx";
+import { parse, postprocess, preprocess } from "micromark";
+import { gfm } from "micromark-extension-gfm";
+import { decodeString } from "micromark-util-decode-string";
+import type { MarkdownNode } from "./markdownText.ts";
 
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  children?: MarkdownNode[];
-  data?: { hName?: string; hProperties?: Record<string, unknown> };
-  position?: { start?: { offset?: number }; end?: { offset?: number } };
+type TokenizerEvent = ReturnType<typeof postprocess>[number];
+
+/** 每种节点的字由哪些记号拼成（同 mdast-util-from-markdown 的编译表）。 */
+const TOKENS: Record<string, Set<string>> = {
+  text: new Set([
+    "data", "characterEscapeValue", "characterReference", "lineEnding", "autolinkProtocol", "autolinkEmail",
+    "literalAutolinkHttp", "literalAutolinkWww", "literalAutolinkEmail",
+  ]),
+  inlineCode: new Set(["codeTextData", "lineEnding"]),
+  code: new Set(["codeFlowValue", "lineEnding"]),
+  html: new Set(["htmlFlowData", "htmlTextData", "lineEnding"]),
 };
+const READ = new Set(Object.values(TOKENS).flatMap((types) => [...types]));
 
-/** 每个字在原文里的位置，末尾多一项：最后一个字之后。 */
-type Offsets = number[];
+/** 分词器读出来的一个字：占原文的 [start, end)。 */
+type Char = { value: string; start: number; end: number; token: string };
 
-const REFERENCE = /^&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z\d]{1,31});/i;
-const ESCAPE = /^\\[!-/:-@[-`{-~]/;
-
-/** 一个字符引用解出来几个字；不认识的名字按原文显示，回 0。 */
-function referenceLength(reference: string): number {
-  const decoder = document.createElement("textarea");
-  decoder.innerHTML = reference;
-  const decoded = decoder.value;
-  return decoded.endsWith(";") && !/^&(?:semi|#0*59|#x0*3b);$/i.test(reference) ? 0 : decoded.length;
-}
-
-/** 折行处原文比值多出来的：上一行行尾的空白，下一行的缩进和引用记号。 */
-function skipLinePrefix(raw: string, at: number, next: string | undefined): number {
-  let index = at;
-  while (index < raw.length && raw[index] !== next && " \t>".includes(raw[index]!)) index += 1;
-  return index;
-}
-
-/** 行内文字：值是原文去掉转义、解开实体、收掉折行缩进之后的样子，照同样的规则走一遍。 */
-function inlineOffsets(raw: string, value: string, start: number, decode: boolean): Offsets {
-  const literal = !decode || raw === value;
-  const offsets: Offsets = [];
-  let at = 0;
-  while (offsets.length < value.length && at < raw.length) {
-    const char = value[offsets.length]!;
-    if (!literal && ESCAPE.test(raw.slice(at, at + 2))) {
-      offsets.push(start + at);
-      at += 2;
-      continue;
-    }
-    const reference = literal ? undefined : REFERENCE.exec(raw.slice(at, at + 40))?.[0];
-    const decoded = reference ? referenceLength(reference) : 0;
-    if (reference && decoded) {
-      for (let index = 0; index < decoded; index += 1) offsets.push(start + at);
-      at += reference.length;
-      continue;
-    }
-    // 行内代码里的换行在值里是空格。
-    if (raw[at] === "\n") {
-      offsets.push(start + at);
-      at = skipLinePrefix(raw, at + 1, value[offsets.length]);
-      continue;
-    }
-    if (raw[at] === char) offsets.push(start + at);
-    at += 1;
+/** 一个记号读出来的字。制表符按列展开时，补出来的空格不占原文。 */
+function charsOf(token: TokenizerEvent[1], context: TokenizerEvent[2]): Char[] {
+  const start = token.start.offset;
+  const end = token.end.offset;
+  // 转义、实体整个算一个字：光标不能落到记号中间。
+  if (token.type === "characterEscapeValue") {
+    return [{ value: context.sliceSerialize(token), start: start - 1, end, token: token.type }];
   }
-  while (offsets.length <= value.length) offsets.push(start + at);
-  return offsets;
-}
-
-/** 整块的字（代码块、HTML）：每行的值就是原文那行去掉缩进和引用记号，从行尾对齐。 */
-function blockOffsets(raw: string, value: string, start: number, skipLines: number): Offsets {
-  const rawLines = raw.split("\n");
-  const offsets: Offsets = [];
-  let lineStart = start;
-  rawLines.slice(0, skipLines).forEach((line) => { lineStart += line.length + 1; });
-  value.split("\n").forEach((line, index) => {
-    const rawLine = rawLines[index + skipLines] ?? "";
-    const from = lineStart + Math.max(0, rawLine.length - line.length);
-    // 多推一项：这一行的换行符，最后一行则是末尾那一项。
-    for (let char = 0; char <= line.length; char += 1) offsets.push(from + char);
-    lineStart += rawLine.length + 1;
-  });
-  return offsets;
-}
-
-function offsetsOf(node: MarkdownNode, source: string): Offsets | null {
-  const start = node.position?.start?.offset;
-  const end = node.position?.end?.offset;
-  const { value } = node;
-  if (start === undefined || end === undefined || value === undefined) return null;
-  const raw = source.slice(start, end);
-  if (node.type === "code") return blockOffsets(raw, value, start, /^(?:`{3}|~{3})/.test(raw) ? 1 : 0);
-  if (node.type === "html") return blockOffsets(raw, value, start, 0);
-  if (node.type === "text") return inlineOffsets(raw, value, start, true);
-  // 行内代码：去掉两头的反引号；两头各有一个空格时那一对也不算内容。
-  const fence = /^`+/.exec(raw)![0].length;
-  const inner = raw.slice(fence, raw.length - fence);
-  const padded = /^[ \n]/.test(inner) && /[ \n]$/.test(inner) && inner.trim() !== "";
-  const pad = padded ? 1 : 0;
-  return inlineOffsets(inner.slice(pad, inner.length - pad), value, start + fence + pad, false);
-}
-
-/** 只记不连续的地方：`第几个字:原文位置`。 */
-const encode = (offsets: Offsets) => offsets
-  .flatMap((at, index) => (index && at === offsets[index - 1]! + 1 ? [] : [`${index}:${at}`]))
-  .join(" ");
-
-const wrap = (node: MarkdownNode, offsets: Offsets): MarkdownNode => ({
-  type: "sourceText",
-  data: { hName: "span", hProperties: { dataSourceMap: encode(offsets) } },
-  children: [node],
-});
-
-/** 任务引用画出来只有任务号，单独成一段，前后的字才各对各的。 */
-function wrapText(node: MarkdownNode, offsets: Offsets): MarkdownNode[] {
-  const value = node.value!;
-  const pieces: MarkdownNode[] = [];
-  const add = (from: number, to: number, hidden = 0) => {
-    if (to > from) pieces.push(wrap({ type: "text", value: value.slice(from, to) }, offsets.slice(from + hidden, to + 1)));
+  if (token.type === "characterReference") {
+    return decodeString(context.sliceSerialize(token)).split("").map((value) => ({ value, start, end, token: token.type }));
+  }
+  const chars: Char[] = [];
+  let at = start;
+  const add = (value: string, width: number) => {
+    chars.push({ value, start: at, end: at + width, token: token.type });
+    at += width;
   };
-  let last = 0;
-  for (const match of value.matchAll(TASK_REF)) {
-    add(last, match.index);
-    last = match.index + match[0].length;
-    add(match.index, last, match[0].indexOf(match[1]!));
+  let afterTab = false;
+  for (const chunk of context.sliceStream(token)) {
+    // 制表符占的其余几列：跟在制表符后面的已经算在它里面，单独露头的画成空格。
+    if (chunk === -1 && afterTab) continue;
+    if (typeof chunk === "string") for (let index = 0; index < chunk.length; index += 1) add(chunk[index]!, 1);
+    else if (chunk === -2) add("\t", 1);
+    else if (chunk === -1) add(" ", 0);
+    else if (chunk !== null) add(chunk < 0 ? "\n" : String.fromCharCode(chunk), 1);
+    afterTab = chunk === -2;
   }
-  add(last, value.length);
-  return pieces;
+  return chars;
 }
 
-/** 必须排在会拆文字的插件（软换行、任务引用）前面：拆过之后的字就没有原文位置了。 */
-export const remarkSourceMap = () => (tree: MarkdownNode, file: { toString(): string }): void => {
+function readChars(source: string): Char[] {
+  const events = postprocess(parse({ extensions: [gfm()] }).document().write(preprocess()(source, undefined, true)));
+  return events.flatMap(([kind, token, context]) => (
+    kind === "exit" && READ.has(token.type) ? charsOf(token, context) : []
+  ));
+}
+
+const joined = (chars: Char[]) => chars.map((char) => char.value).join("");
+
+/** 编译时在拼好的字上又动的那几下：代码块去掉头尾的换行，表格里的行内代码把 `\|` 还原成 `|`。 */
+function compiled(node: MarkdownNode, chars: Char[], source: string): Char[] {
+  if (node.type === "code") {
+    const fenced = "`~".includes(source[node.position!.start.offset!]!);
+    const from = fenced && chars[0]?.value === "\n" ? 1 : 0;
+    return chars.slice(from, chars.length > from && chars.at(-1)!.value === "\n" ? -1 : undefined);
+  }
+  if (node.type === "inlineCode" && joined(chars) !== node.value) {
+    return chars.filter((char, index) => char.value !== "\\" || chars[index + 1]?.value !== "|");
+  }
+  return chars;
+}
+
+function record(leaves: MarkdownNode[], chars: Char[]): void {
+  if (!chars.length || joined(chars) !== leaves.map((leaf) => leaf.value).join("")) return;
+  let from = 0;
+  for (const leaf of leaves) {
+    const own = chars.slice(from, from + leaf.value!.length);
+    from += own.length;
+    if (own.length) leaf.data = { ...leaf.data, offsets: [...own.map((char) => char.start), own.at(-1)!.end] };
+  }
+}
+
+const textLeaves = (node: MarkdownNode): MarkdownNode[] => (
+  node.type === "text" ? [node] : (node.children ?? []).flatMap(textLeaves)
+);
+
+/** 必须排在会拆文字的插件前面：它按节点在原文里的起止去取字。 */
+export const remarkSourceOffsets = () => (tree: MarkdownNode, file: { toString(): string }): void => {
   const source = String(file);
-  const visit = (node: MarkdownNode): void => {
-    node.children = node.children?.flatMap((child) => {
-      const offsets = offsetsOf(child, source);
-      if (!offsets) {
+  const chars = readChars(source);
+  const between = (type: string, start: number, end: number) => {
+    let low = 0;
+    for (let high = chars.length; low < high;) {
+      const middle = (low + high) >> 1;
+      if (chars[middle]!.start < start) low = middle + 1;
+      else high = middle;
+    }
+    const found: Char[] = [];
+    for (; low < chars.length && chars[low]!.start < end; low += 1) {
+      if (TOKENS[type]!.has(chars[low]!.token)) found.push(chars[low]!);
+    }
+    return found;
+  };
+  const visit = (parent: MarkdownNode) => {
+    const children = parent.children ?? [];
+    for (let index = 0; index < children.length; index += 1) {
+      const child = children[index]!;
+      if (child.position) {
+        if (child.type in TOKENS) {
+          record([child], compiled(child, between(child.type, child.position.start.offset!, child.position.end.offset!), source));
+        }
         visit(child);
-        return [child];
+        continue;
       }
-      if (child.type === "text") return wrapText(child, offsets);
-      if (child.type === "html") return [wrap(child, offsets)];
-      child.data = { ...child.data, hProperties: { ...child.data?.hProperties, dataSourceMap: encode(offsets) } };
-      return [child];
-    });
+      // 补认出来的网址、邮箱把一段文字拆成了几个不带位置的节点：它们合起来就是前后两个节点之间的那些字。
+      const from = index;
+      while (index + 1 < children.length && !children[index + 1]!.position) index += 1;
+      const start = children[from - 1]?.position?.end.offset ?? parent.position?.start.offset;
+      const end = children[index + 1]?.position?.start.offset ?? parent.position?.end.offset;
+      if (start !== undefined && end !== undefined) {
+        record(children.slice(from, index + 1).flatMap(textLeaves), between("text", start, end));
+      }
+    }
   };
   visit(tree);
 };
 
-/** 一段文字和它每个字在原文里的位置。 */
-type Run = { node: Text; offsets: Offsets };
+/** 只记不连续的地方：`第几个字:原文位置`。 */
+const encode = (offsets: number[]) => offsets
+  .flatMap((at, index) => (index && at === offsets[index - 1]! + 1 ? [] : [`${index}:${at}`]))
+  .join(" ");
+
+/** 必须排在最后：写下去的是拆完之后每一段的位置。 */
+export const remarkSourceMap = () => function write(node: MarkdownNode): void {
+  node.children = node.children?.map((child, index) => {
+    write(child);
+    let { value = "", data } = child;
+    if (!data?.offsets) return child;
+    let { offsets } = data;
+    if (child.type !== "text" && child.type !== "html") {
+      child.data = { ...data, hProperties: { ...data.hProperties, dataSourceMap: encode(offsets) } };
+      return child;
+    }
+    // 换行后面的空白，转成 HTML 时会去掉。
+    if (node.children![index - 1]?.type === "break") {
+      const blank = /^[ \t]*/.exec(value)![0].length;
+      value = value.slice(blank);
+      offsets = offsets.slice(blank);
+    }
+    return {
+      type: "sourceText",
+      data: { hName: "span", hProperties: { dataSourceMap: encode(offsets) } },
+      children: [{ ...child, value }],
+    };
+  });
+};
+
+/** 画出来的一段文字，和它每个字在原文里的位置。 */
+type Run = { node: Text; offsets: number[] };
 
 function readRuns(root: Element): Run[] {
   const runs: Run[] = [];
   for (const element of root.querySelectorAll<HTMLElement>("[data-source-map]")) {
     const pieces = element.dataset.sourceMap!.split(" ").map((piece) => piece.split(":").map(Number) as [number, number]);
-    const offsetOf = (index: number) => {
-      const [from, at] = pieces.findLast((piece) => piece[0] <= index)!;
-      return at + index - from;
-    };
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     for (let index = 0; walker.nextNode();) {
       const node = walker.currentNode as Text;
-      const from = index;
-      runs.push({ node, offsets: Array.from({ length: node.length + 1 }, (_, char) => offsetOf(from + char)) });
+      runs.push({
+        node,
+        offsets: Array.from({ length: node.length + 1 }, (_, char) => {
+          const [from, at] = pieces.findLast((piece) => piece[0] <= index + char)!;
+          return at + index + char - from;
+        }),
+      });
       index += node.length;
     }
   }
@@ -177,13 +196,6 @@ function caretFromPoint(x: number, y: number): { node: Node; offset: number } | 
   }
   const range = document.caretRangeFromPoint?.(x, y);
   return range ? { node: range.startContainer, offset: range.startOffset } : null;
-}
-
-function rectOf(node: Text, char: number): DOMRect {
-  const range = document.createRange();
-  range.setStart(node, char);
-  range.setEnd(node, char + 1);
-  return range.getBoundingClientRect();
 }
 
 export function readSourceMap(root: Element, source: string) {
@@ -201,39 +213,44 @@ export function readSourceMap(root: Element, source: string) {
       const before = runs.findLast((item) => item.node.compareDocumentPosition(caret.node) & Node.DOCUMENT_POSITION_FOLLOWING);
       return before?.offsets.at(-1) ?? 0;
     },
-    /** 屏幕上这一点压着的那个词，在原文里的起止；没压着字时是 null。 */
-    wordAt(x: number, y: number): [number, number] | null {
-      const caret = caretFromPoint(x, y);
-      const run = runs.find((item) => item.node === caret?.node);
-      if (!caret || !run) return null;
-      // 光标落在离得近的那条字缝上，压着的字可能在缝的左边。
-      const char = [caret.offset - 1, caret.offset].find((index) => {
-        if (index < 0 || index >= run.node.length) return false;
-        const rect = rectOf(run.node, index);
-        return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-      });
-      if (char === undefined) return null;
-      const word = new Intl.Segmenter(undefined, { granularity: "word" }).segment(run.node.data).containing(char)!;
-      return [run.offsets[word.index]!, run.offsets[word.index + word.segment.length]!];
-    },
-    /** 原文这个位置画在屏幕上哪个高度（那一行的正中）；一个字都没画出来时是 null。 */
-    centerOf(offset: number): number | null {
+    /**
+     * 光标停在原文这个位置时，画在屏幕上哪儿；一个字都没画出来时是 null。
+     * 折行处同一个位置有两个画法（上一行行尾、下一行行首），`nearY` 说要靠近哪一行。
+     */
+    caretAt(offset: number, nearY?: number): { left: number; top: number; height: number } | null {
       const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
       const nextBreak = source.indexOf("\n", offset);
       const lineEnd = nextBreak < 0 ? source.length : nextBreak;
-      let best: { node: Text; char: number; cost: number } | null = null;
+      type Spot = { node: Text; char: number; cost: number };
+      let before: Spot | null = null;
+      let after: Spot | null = null;
       for (const { node, offsets } of runs) {
         for (let char = 0; char < node.length; char += 1) {
-          if (!node.data[char]!.trim()) continue;
+          if (node.data[char] === "\n") continue;
           const at = offsets[char]!;
-          // 先认同一行的字：光标停在行尾、行首记号前面时，隔着换行的邻居可能更近，却是另一行。
-          const cost = Math.abs(at - offset) + (at >= lineStart && at <= lineEnd ? 0 : source.length);
-          if (!best || cost < best.cost) best = { node, char, cost };
+          // 先认同一行的字：停在行尾、行首记号前面时，隔着换行的邻居可能更近，却是另一行。
+          const cost = (at < offset ? offset - at - 1 : at - offset) + (at >= lineStart && at <= lineEnd ? 0 : source.length);
+          if (at < offset) {
+            if (!before || cost < before.cost) before = { node, char, cost };
+            // 展开制表符补出来的空格和它后面那个字同一个位置，光标贴着字。
+          } else if (!after || cost <= after.cost) after = { node, char, cost };
         }
       }
-      if (!best) return null;
-      const rect = rectOf(best.node, best.char);
-      return rect.top + rect.height / 2;
+      const rectOf = (spot: Spot | null) => {
+        if (!spot) return null;
+        const range = document.createRange();
+        range.setStart(spot.node, spot.char);
+        range.setEnd(spot.node, spot.char + 1);
+        return range.getBoundingClientRect();
+      };
+      const left = rectOf(before);
+      const right = rectOf(after);
+      const { cost: leftCost = Infinity } = (before ?? {}) as Partial<Spot>;
+      const { cost: rightCost = Infinity } = (after ?? {}) as Partial<Spot>;
+      const onLeft = leftCost < rightCost || (leftCost === rightCost && nearY !== undefined
+        && !!left && !!right && nearY <= left.bottom && nearY < right.top);
+      const rect = onLeft ? left : right;
+      return rect && { left: onLeft ? rect.right : rect.left, top: rect.top, height: rect.height };
     },
   };
 }

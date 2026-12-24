@@ -1,0 +1,54 @@
+/* 随手记正文（overlays/NoteBody.tsx）。 */
+.note-body {
+  display: grid;
+  min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.note-body > textarea,
+.note-editor-preview {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  padding: 18px 20px;
+  font-size: var(--t-sm);
+  line-height: 1.8;
+}
+
+.note-body > textarea {
+  line-height: 1.5;
+  resize: none;
+}
+
+/* 光标停在渲染好的字上时，接键盘的仍是它，只是看不见、不挡鼠标。 */
+.note-body > textarea.is-behind {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.note-editor-preview {
+  position: relative;
+  overflow-y: auto;
+  outline: 0;
+  cursor: text;
+}
+
+.note-caret {
+  position: absolute;
+  width: 1px;
+  background: var(--ink);
+  pointer-events: none;
+  animation: note-caret-blink 1.1s steps(1) infinite;
+}
+
+@keyframes note-caret-blink {
+  50% { opacity: 0; }
+}
+
+.note-editor-preview .task-markdown {
+  color: var(--ink);
+  font-size: var(--t-sm);
+  line-height: 1.8;
+}

@@ -5,7 +5,7 @@ import remarkGfm from "remark-gfm";
 import type { ReviewConclusion } from "@navi/shared";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { rehypeFreshText } from "./freshText.ts";
-import { remarkSourceMap } from "./markdownSourceMap.ts";
+import { remarkSourceMap, remarkSourceOffsets } from "./markdownSourceMap.ts";
 import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./ImagePreview.tsx";
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
@@ -161,7 +161,7 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
     // 由 PreviewableImageLink 自己让路。
     const image = imagePreviewTarget(href, outside ? undefined : resolveFile);
     const expired = useExpiredEvidence(image?.url);
-    if (taskRef) return <TaskRefNode taskId={taskRef} />;
+    if (taskRef) return <TaskRefNode taskId={taskRef}>{props.children}</TaskRefNode>;
     // 文内锚点（目录、脚注角标与回跳）：在这一份文档里跳过去，不交给浏览器——那条兜底是
     // 新开一页（mac 壳里是原地整页重载），文档就没了。见 markdownAnchors。
     const anchor = inDocumentAnchor(href);
@@ -291,6 +291,8 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
   };
 }
 
+const SOURCE_MAPPED = [remarkGfm, remarkSourceOffsets, remarkSoftBreaks, remarkTaskRefs, remarkSourceMap];
+
 function MarkdownDocument({ text, resolveFile, layout, sourceMap = false, onReviewReport, onActionError }: {
   text: string;
   /** 这份正文里的相对路径按哪儿解（见 markdownPolicy 的 MarkdownFileResolver）。 */
@@ -330,7 +332,7 @@ function MarkdownDocument({ text, resolveFile, layout, sourceMap = false, onRevi
   return (
     <div className="task-markdown" {...anchorScopeProps(scope)}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, ...(sourceMap ? [remarkSourceMap] : []), remarkSoftBreaks, remarkTaskRefs]}
+        remarkPlugins={sourceMap ? SOURCE_MAPPED : [remarkGfm, remarkSoftBreaks, remarkTaskRefs]}
         rehypePlugins={rehypePlugins}
         components={components}
         // 图片地址**原样交给我们自己判**:react-markdown 默认会把它不认的协议整个清空,
