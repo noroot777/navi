@@ -61,6 +61,7 @@ try {
   const head = git("rev-parse", "HEAD");
 
   await ensureSchema();
+  (await import("../src/launch-request.js")).holdLaunchesForBoot(); // 转出的任务建出来就要开工，这里不真起跑
   const at = new Date().toISOString();
   await db.insert(projects).values({ id: "p", name: "target", repoPath: repo, createdAt: at });
   await db.insert(agents).values({ id: "ex", name: "codex@test", type: "codex", model: "gpt-test", isDefault: true });

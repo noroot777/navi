@@ -9,6 +9,7 @@ import {
   Broadcast,
   ChatTeardropDots,
   FolderSimple,
+  Info,
   Keyboard,
   PlugsConnected,
   Pulse,
@@ -21,6 +22,7 @@ import {
   UsersThree,
 } from "@phosphor-icons/react";
 import { WorkflowIcon } from "../components/WorkflowIcon.tsx";
+import { AboutSettings } from "./AboutSettings.tsx";
 import { AccountSettings } from "./AccountSettings.tsx";
 import { ArchiveSettings } from "./ArchiveSettings.tsx";
 import { ConfigTransferSettings } from "./ConfigTransferSettings.tsx";
@@ -75,6 +77,7 @@ const NAV_ICONS: Record<SettingsSection, ComponentType<{ size?: number; "aria-hi
   defaults: SlidersHorizontal,
   shortcuts: Keyboard,
   "desktop-app": AppWindow,
+  about: Info,
   feishu: ChatTeardropDots,
   hub: Broadcast,
   "runtime-log": Pulse,
@@ -218,7 +221,7 @@ export function SettingsPage({
         </nav>
       </aside>
 
-      <main className="settings-main">
+      <main className="settings-main" data-swipe-area>
         <div className="settings-content" data-wide={WIDE_SECTIONS.includes(section) ? "yes" : "no"}>
           {section === "providers" && <ProvidersSettings notify={notify} onOpen={onSection} />}
           {section === "executors" && <ExecutorsSettings notify={notify} />}
@@ -231,6 +234,7 @@ export function SettingsPage({
           {section === "defaults" && <DefaultsSettings notify={notify} onOpen={onSection} />}
           {section === "shortcuts" && <ShortcutsSettings />}
           {section === "desktop-app" && <DesktopAppSettings />}
+          {section === "about" && <AboutSettings />}
           {section === "feishu" && <FeishuSettings notify={notify} />}
           {section === "hub" && <HubSettings notify={notify} onOpen={onSection} />}
           {section === "runtime-log" && <RuntimeLogSettings notify={notify} />}

@@ -192,7 +192,7 @@ export const freeReviewRounds = sqliteTable(
     // 方案做」，这一列就是它的出口；upheld 时整段拼进修复提示，并在措辞里声明它压过
     // 报告——裁定人是用户，报告只是审查者的一份判断。
     disputeResolutionNote: text("dispute_resolution_note"),
-    // deferred 裁定建出的那个 backlog 派生任务；非空即幂等返回同一任务（同 repair_task_id）。
+    // deferred 裁定建出的那个派生任务；非空即幂等返回同一任务（同 repair_task_id）。
     disputeDeferredTaskId: text("dispute_deferred_task_id"),
     // 非空 = 驳回还没裁定时，**用户自己**又派了一轮新的工作区审查（或重跑了一条更新的链），
     // 这条驳回不再等裁定。它不是裁定（resolution 仍为 null，不冒充用户签了哪一档），只记

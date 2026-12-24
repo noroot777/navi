@@ -2,7 +2,7 @@
 //
 // 磁盘满、进程被杀都可能让一行只落下一半。「写进去了」因此只有一个意思 —— 盘上有**完整解析得出来**的那一行；字节里出现过
 // 它的编号不算。半截的那一行读的时候跳过，写的时候隔开：下一条另起一行，不接在它后面跟着一起坏掉。
-import { appendFileSync, closeSync, fstatSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { RUNS_DIR } from "../paths.js";
 
@@ -36,11 +36,4 @@ export function readRows(taskId: string): any[] {
     throw error;
   }
   return raw.split("\n").filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
-}
-
-/** 整份换掉：先写旁边再改名，写到一半不会把原来那份毁了。 */
-export function rewriteRows(taskId: string, rows: readonly unknown[]): void {
-  const path = transcriptPath(taskId);
-  writeFileSync(`${path}.tmp`, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
-  renameSync(`${path}.tmp`, path);
 }

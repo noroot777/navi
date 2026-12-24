@@ -41,7 +41,7 @@ export const RESOLUTIONS = {
   },
   deferred: {
     button: "转为独立任务",
-    tip: "都对，但不该在这个任务里改 —— 新建一个待办任务（不会自动开跑），把这几条连同第 {round} 轮的报告和截图带过去。"
+    tip: "都对，但不该在这个任务里改 —— 另开一个任务马上去改，把这几条连同第 {round} 轮的报告和截图带过去。"
       + "这个任务这一轮就到这儿：它已经改好的那部分还没审过，想继续就再派一轮审查。",
     placeholder: "要交代给新任务的话（选填）：会写进新任务的描述里",
     send: "建任务并转走这几条",
@@ -72,11 +72,11 @@ export function exchangesText(exchanges: number): string {
 export function resolvedText(
   kind: DisputeResolutionKind,
   round: number,
-  result: { deferredTask: { title: string } | null; repairError: string | null },
+  result: { repairError: string | null },
   wrote: boolean,
 ): string {
   if (kind === "withdrawn") return `这一轮不用改了：第 ${round} 轮那条意见作废，审查记录原样保留`;
-  if (kind === "deferred") return result.deferredTask ? `已转为独立任务：${result.deferredTask.title}（待办，未起跑）` : "已转为独立任务";
+  if (kind === "deferred") return "已转为独立任务，已开工";
   return result.repairError
     ? `已让它接着改，但发起修复失败：${result.repairError}`
     : `已让它接着改：按${wrote ? "你写的要点和" : ""}第 ${round} 轮报告发起修复`;

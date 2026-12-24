@@ -15,12 +15,12 @@ import { awaitTurnInput, lastWordOnInput, logTurnInputAcceptance, settleLateTurn
 export interface TurnLaunch {
   /** 马上要拿那句话去问了：先留个记号，进程死在回执落下之前时，重启后认得出「说不清问没问到」。抛错 = 不起。 */
   asking?: () => Promise<void>;
-  /** 起跑前最后一次按持久事实问「还准不准起」（没人点、开机自己接着谈的才带）；非 null = 不起。 */
-  hold?: () => Promise<string | null>;
+  /** 起跑前最后一次按持久事实问「还准不准起」（没人点、系统自己起的才带）；非 null = 不起，这一场照它落位。 */
+  hold?: () => Promise<StopSettle | null>;
   /** CLI 起来了。抛错 = 这一轮按失败收，进程一并收掉；收没收下照样问清楚。 */
   begun?: () => Promise<void>;
-  /** 只在确认收下时调，至多一次，可能迟到。收下了就是定论：本地记录没写成由它自己补（heard-lines.ts），不许抛出来让这一轮算失败。 */
-  delivered: () => Promise<void>;
+  /** 这一轮带着人说的话才有。只在确认收下时调，至多一次，可能迟到。收下了就是定论：本地记录没写成由它自己补（heard-lines.ts），不许抛出来让这一轮算失败。 */
+  delivered?: () => Promise<void>;
   /** 这一次确证没问到：没起来、起跑前被停下，或者明确拒收。`asking` 留的记号退回去。 */
   unasked?: () => Promise<void>;
 }
@@ -37,9 +37,19 @@ export const resendingNote = (waitMs: number, why: string): string =>
   `讨论者没有收到你刚才说的那句话${why ? `（${why}）` : ""}，${waitMs < 1_000 ? "马上" : waitMs < 60_000 ? `${waitMs / 1_000} 秒后` : `${waitMs / 60_000} 分钟后`}再送。不想等就点停止，它会留着。`;
 
 /**
- * 讨论的每一次发言都从这里起跑，停没停只在这里定论（同单飞那条路，turn-freeze.ts）：先取持久事实（最后一个 await），再同步
- * 消费起跑撤回标记 —— 两轮之间没有句柄可杀时，停止、分组暂停、「全部停下」留下的只有它。标记转成停止标记再抛：开场两位
- * 并行起跑，撤回的是这一场，不是先读到标记的那一位。`start` 里不能有 await：停止请求落进那个窗口就既杀不到也拦不住。
+ * 这一场此刻被停了没有：停了就抛，收场照停的那一下落位（run-state.ts failDuet）。**同步**：CLI 起跑、开门、收口这几步都不能在
+ * 问完之后再隔一个 await，那期间按下的停就漏过去了。`held` = 刚查回来的持久事实（没人点的起跑才查）。
+ * 停在两轮之间没有进程可杀，留下的只有起跑撤回标记；转成停止标记再抛，并行的另一位也认得到，撤回的是这一场。
+ */
+export function refuseIfStopped(taskId: string, held: StopSettle | null = null): void {
+  const freeze = takeStartFreeze(taskId) ?? held;
+  if (freeze) markStopped(taskId, freeze);
+  if (isCanceling(taskId)) throw new CanceledRun();
+}
+
+/**
+ * 讨论的每一次发言都从这里起跑，停没停在这里定论（同单飞那条路，turn-freeze.ts）：先取持久事实（最后一个 await），再同步判。
+ * `start` 里不能有 await：停止请求落进那个窗口就既杀不到也拦不住。
  *
  * `waiting` = 明确没收下、`waitMs` 之后再送，在开始等之前调，`why` 是执行器说的原因。返回的 `lastWord` 是「最后再问一次收没收下」，给这一轮失败收尾时用；
  * 不带话的发言没有。
@@ -51,8 +61,8 @@ export async function launchTurn(
     await launch?.asking?.();
     let handle: RunHandle;
     try {
-      const held = await launch?.hold?.();
-      withdrawIfStopped(taskId, held ? "paused" : null);
+      const held = await launch?.hold?.() ?? null;
+      refuseIfStopped(taskId, held);
       handle = start();
     } catch (error) {
       await launch?.unasked?.();
@@ -60,16 +70,18 @@ export async function launchTurn(
     }
     trackRun(taskId, handle);
     if (!launch) return { handle };
+    const { delivered } = launch;
     try {
       try {
         await launch.begun?.();
       } catch (error) {
         // 输入可能已经交出去了：先收掉进程（没落定的回执跟着落定），再按回执记下讨论者收没收到，不当成没问过。
         try { handle.kill(); } catch { /* 已经退了 */ }
-        await confirmDelivery(taskId, handle, launch.delivered);
+        if (delivered) await confirmDelivery(taskId, handle, delivered);
         throw error;
       }
-      const lastWord = await confirmDelivery(taskId, handle, launch.delivered);
+      if (!delivered) return { handle };
+      const lastWord = await confirmDelivery(taskId, handle, delivered);
       const waitMs = RESEND_MS[tries];
       if (lastWord.soFar() !== "refused" || waitMs === undefined || isCanceling(taskId)) return { handle, lastWord: lastWord.ask };
       const why = await refusalReason(handle);
@@ -96,16 +108,10 @@ async function refusalReason(handle: RunHandle): Promise<string> {
   return said.filter(Boolean).join("；");
 }
 
-function withdrawIfStopped(taskId: string, held: StopSettle | null = null): void {
-  const freeze = takeStartFreeze(taskId) ?? held;
-  if (freeze) markStopped(taskId, freeze);
-  if (isCanceling(taskId)) throw new CanceledRun();
-}
-
 /** 等到再送的点。这当中没有进程可杀，停止、暂停留下的是撤回标记：一直看着它，不等到点才认。 */
 async function waitToResend(taskId: string, waitMs: number): Promise<void> {
   for (const until = Date.now() + waitMs; ;) {
-    withdrawIfStopped(taskId);
+    refuseIfStopped(taskId);
     const left = until - Date.now();
     if (left <= 0) return;
     await new Promise((resolve) => setTimeout(resolve, Math.min(left, 100)));

@@ -7,12 +7,15 @@
 //   2. 「它的提交动过这条路径」不等于「现在这份是它那一版」：之后被人提交改过、合并时解成了别人
 //      那一版、回拨了日期的提交换了内容、同一条路径先在精确区间后在估出来的区间各提交一次——
 //      都不能当成确定；
-//   3. 任务分支差异只替分支那一版作保；
-//   4. 亲手写下且一字未变的，在 git 仓库里一样直接认。
+//   3. 任务分支差异证明文件是它做的；磁盘上这份不是分支那一版时另标「后来又改过」；
+//   4. 亲手写下且一字未变的，在 git 仓库里一样直接认；
+//   5. 比不了（过滤器坏了、不是普通文件）是「核对不了」，历史里那份内容对象丢了照样比得出来——
+//      都不能说成「后来又改过」；
+//   6. 验收后 worktree 和分支都清理了，按验收时冻结的那一段认，不再拿估出来的时间去猜。
 // 跑：npm -w server run test:task-artifacts-evidence
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { releaseTmpDb, requireTmpDb } from "./tmp-db.js";
@@ -28,7 +31,6 @@ try {
   const { projects, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
   const { recordTaskWrites } = await import("../src/task-writes.js");
   const { readTaskArtifacts } = await import("../src/task-artifacts.js");
-  const { checkBranchVersions } = await import("../src/task-artifact-version.js");
   const { contentDigest } = await import("../src/file-digest.js");
   const iso = (at: Date) => at.toISOString();
   const minutes = (base: Date, n: number) => new Date(base.getTime() + n * 60 * 1000);
@@ -73,13 +75,23 @@ try {
     };
     await db.insert(projects).values({ id: name, name, repoPath: repo, createdAt: iso(T) });
     const root = { path: repo, branch: "main", gitRepo: true, source: "repo" as const, repo, projectId: name };
-    const conf = async (id: string, rel: string) => {
+    const read = async (id: string) => {
       const got = await readTaskArtifacts(id, root, null);
       assert.equal(got.error, null, `${id} 读得通：${got.error}`);
-      const hit = got.artifacts.find((artifact) => artifact.path === rel);
-      return hit ? (hit.confidence === "exact" ? "exact" : hit.doubt ?? "approx") : null;
+      return got;
     };
-    return { repo, git, put, commit, conf };
+    const conf = async (id: string, rel: string) => {
+      const hit = (await read(id)).artifacts.find((artifact) => artifact.path === rel);
+      if (!hit) return null;
+      const state = hit.confidence === "exact" ? (hit.revised ? "revised" : "exact") : hit.doubt ?? "approx";
+      return hit.unverified ? `${state}?` : state;
+    };
+    /** 只删这份内容对象，提交和树都留着。 */
+    const dropBlob = (spec: string) => {
+      const id = String(git(["rev-parse", spec])).trim();
+      rmSync(join(repo, ".git/objects", id.slice(0, 2), id.slice(2)));
+    };
+    return { root, repo, git, put, commit, read, conf, dropBlob };
   };
 
   // ── 1. 两个任务同时在主分支上提交 ───────────────────────────────────────────
@@ -97,6 +109,11 @@ try {
   assert.equal(await both.conf("GitB00000002", "a/out.png"), "concurrent");
   assert.equal(await both.conf("GitB00000002", "b/late.png"), "timed", "A 收工之后只有 B 在跑：不点名，仍是候选");
   assert.equal(await both.conf("GitA00000001", "b/late.png"), null);
+  // 文件名里什么字节都可能有，提交日志里照样原样认出来。
+  for (const name of ["b/r\x01p.html", "b/\n:换行.html", 'b/"引号".html']) {
+    both.commit(name, name, minutes(S0, 46));
+    assert.equal(await both.conf("GitB00000002", name), "timed", JSON.stringify(name));
+  }
   assert.equal(await both.conf("GitA00000001", "a/早.png"), "concurrent", "现在这份是两边都在时改出来的未提交版本：按改动那一刻认");
 
   // ── 2. 「动过这条路径」不等于「现在这份是它那一版」 ──────────────────────────
@@ -152,15 +169,24 @@ try {
   assert.equal(await mix.conf("MixA00000006", "c/z.html"), "estimated", "磁盘上是估出来的区间里那次提交落下的");
   mix.commit("c/y.html", "only exact", minutes(S4, 6));
   assert.equal(await mix.conf("MixA00000006", "c/y.html"), "timed", "对照：磁盘上就是精确区间里那一版——不是「后来被改过」也不是「时间是估的」");
+  // 别人后来提交过一版，又有人把它改回来、还没提交：现在这份仍是它那一版。
+  mix.commit("c/x.html", "mine", minutes(S4, 7));
+  mix.commit("c/x.html", "theirs", minutes(S4, 60));
+  mix.put("c/x.html", "mine");
+  assert.equal(await mix.conf("MixA00000006", "c/x.html"), "timed");
+  mix.dropBlob("HEAD:c/y.html");
+  assert.equal(await mix.conf("MixA00000006", "c/y.html"), "timed", "那次提交的内容对象丢了，编号还在：不能说成不是它那一版");
 
-  // ── 3. 任务分支差异只替分支那一版作保 ───────────────────────────────────────
+  // ── 3. 任务分支差异：文件是它做的，内容核不上另说 ─────────────────────────────
   // 任务的 worktree 清理掉了、分支还在，面板退回主仓展示。主仓里这条路径后来被提交成了另一版。
   const S5 = sceneAt(5);
   const branch = await gitRepoAt("branchrepo");
   branch.commit("README.md", "base", minutes(S5, -10));
+  branch.commit("a/旧稿.html", "<p>an old draft</p>", minutes(S5, -9));
   branch.git(["checkout", "-q", "-b", "navi/Branch00"]);
   branch.put("a/report.html", "<p>A version</p>");
   branch.put("a/keep.png", "keep");
+  branch.git(["rm", "-q", "a/旧稿.html"]);
   branch.git(["add", "."]);
   branch.git(["commit", "-q", "-m", "A"]);
   branch.git(["checkout", "-q", "main"]);
@@ -170,12 +196,13 @@ try {
   branch.git(["commit", "-q", "-m", "B"], minutes(S5, -5));
   await runTask("Branch000007", S5, minutes(S5, 30), branch.repo, "branchrepo", { mergeTargetBranch: "main" });
   assert.equal(await branch.conf("Branch000007", "a/keep.png"), "exact", "磁盘上这份就是分支那一版：分支证明照旧成立");
-  assert.equal(await branch.conf("Branch000007", "a/report.html"), "version", "磁盘上是别人提交的另一版：内容对不上就不能算确定");
-  // 三态，且一个读不出来的（不存在）不连累同批的其它文件。
-  assert.deepEqual(
-    Object.fromEntries(await checkBranchVersions(branch.repo, "", "navi/Branch00", ["a/keep.png", "a/report.html", "a/gone.png"])),
-    { "a/keep.png": "match", "a/report.html": "mismatch", "a/gone.png": "unknown" },
-  );
+  assert.equal(await branch.conf("Branch000007", "a/report.html"), "revised", "它的分支上有这份报告，磁盘上却是别人提交的另一版：是它做的，后来又改过");
+  // 同一段里删过文件时，认改名要读新文件的内容；读不到也不能让整段都读不出来。
+  // 历史里那份内容对象丢了（仓库损坏、浅取）：编号还记在树里，一样比得出来。
+  branch.dropBlob("navi/Branch00:a/keep.png");
+  branch.dropBlob("navi/Branch00:a/report.html");
+  assert.equal(await branch.conf("Branch000007", "a/keep.png"), "exact");
+  assert.equal(await branch.conf("Branch000007", "a/report.html"), "revised");
 
   // ── 4. 亲手写下的，在 git 仓库里一样直接认 ───────────────────────────────────
   // 两个任务同时在跑，A 亲手写了一份网页并提交：提交那一刻 B 在场，但内容就是 A 写下的那份。
@@ -190,8 +217,111 @@ try {
   hand.git(["commit", "-q", "-m", "site"], minutes(S6, 12));
   assert.equal(await hand.conf("HandA0000008", "site/index.html"), "exact", "亲手写下、一字未变：不问那一刻还有谁");
   assert.equal(await hand.conf("HandB0000009", "site/index.html"), null, "现在这份正是 A 亲手写下的：B 那边不列");
+  // 仓库里本来就有、写过一遍又跟原来一样的：是它写的，但不是它新做的。
+  const S6b = sceneAt(8);
+  hand.commit("site/旧说明.md", "same", minutes(S6b, -30));
+  await runTask("HandC0000016", S6b, minutes(S6b, 40), hand.repo, "hand");
+  const old = join(hand.repo, "site/旧说明.md");
+  await recordTaskWrites("HandC0000016", "s-HandC0000016", { kind: "writes", paths: [old], digests: { [old]: contentDigest("same")! } }, iso(minutes(S6b, 10)));
+  const kept = (await hand.read("HandC0000016")).artifacts.find((a) => a.path === "site/旧说明.md");
+  assert.deepEqual([kept?.confidence, kept?.edited], ["exact", true]);
 
-  console.log("✓ task artifacts(git): 按时间找到的提交都是候选（同时在跑的点名）；内容不是它那一版的标「后来被改过」；分支证明核版本；亲手写下的直接认");
+  // ── 5. 验收之后：按冻结的那一段认 ─────────────────────────────────────────────
+  // worktree 和分支随验收清理，面板退到主仓展示；会话的工作目录已经不在了，区间全是估出来的。
+  // 同一段时间里另一个任务也往主仓提交、也往被忽略的目录里写。
+  const S7 = sceneAt(7);
+  const done = await gitRepoAt("done");
+  done.put(".gitignore", "output/\n");
+  done.put("README.md", "base");
+  done.put("旧图.png", "old");
+  done.git(["add", "."]);
+  done.git(["commit", "-q", "-m", "base"], minutes(S7, -60));
+  const head = () => String(done.git(["rev-parse", "HEAD"])).trim();
+  const base = head();
+  done.git(["checkout", "-q", "-b", "navi/Accepted"]);
+  done.put("README.md", "base\n+ 一行说明");
+  done.put("out/海报.png", "poster");
+  done.put("out/方案.md", "plan");
+  done.git(["mv", "旧图.png", "改名.png"]);
+  done.git(["add", "."]);
+  done.git(["commit", "-q", "-m", "任务做的"], minutes(S7, 5));
+  done.git(["checkout", "-q", "main"]);
+  done.git(["merge", "-q", "--no-ff", "--no-edit", "navi/Accepted"], minutes(S7, 20));
+  const merged = head();
+  done.git(["branch", "-q", "-D", "navi/Accepted"]);
+  done.commit("other/别人的.png", "someone else", minutes(S7, 10));
+  done.put("output/别人渲染的.png", "render");
+  utimesSync(join(done.repo, "output/别人渲染的.png"), minutes(S7, 10), minutes(S7, 10));
+  done.commit("out/方案.md", "plan, revised later", minutes(S7, 90));
+  const accepted = { useWorktree: true, stage: "accepted", mergeTargetBranch: "main", acceptedBaseCommit: base, acceptedMergeCommit: merged } as const;
+  const gone = join(done.repo, ".worktrees", "Accepted0010");
+  await runTask("Accepted0010", S7, minutes(S7, 30), gone, "done", accepted);
+  const settled = await done.read("Accepted0010");
+  assert.deepEqual(
+    Object.fromEntries(settled.artifacts.map((a) => [a.path, [a.confidence, a.edited ?? false, a.revised ?? false]])),
+    {
+      "README.md": ["exact", true, false],
+      "out/海报.png": ["exact", false, false],
+      "out/方案.md": ["exact", false, true],
+      "改名.png": ["exact", true, false],
+    },
+    "合入的那几个都是确定的，新建和改过分得开；同一段时间里别人的东西一个都不混进来",
+  );
+  assert.deepEqual(settled.incomplete, [], "交付了什么有记录可查，没什么「算不准」可说");
+  // 核对不了 ≠ 一致，也 ≠ 不一致：转换过滤器起不来、内容又跟原来的字节对不上，照样是它做的，
+  // 但要说一声核对不了。字节一个没动的不受过滤器影响。
+  done.git(["config", "filter.broken.clean", "false"]);
+  done.git(["config", "filter.broken.required", "true"]);
+  done.put(".git/info/attributes", "*.md filter=broken\n");
+  const blind = Object.fromEntries((await done.read("Accepted0010")).artifacts.map((a) => [a.path, a]));
+  assert.deepEqual([blind["out/方案.md"]?.confidence, blind["out/方案.md"]?.unverified, blind["out/方案.md"]?.revised], ["exact", true, undefined]);
+  assert.equal(blind["out/海报.png"]?.unverified, undefined, "一个核对不了的不连累同批别的");
+  assert.deepEqual([blind["README.md"]?.unverified, blind["README.md"]?.revised], [undefined, undefined], "字节跟它那一版一样，不用过滤器也认得出来");
+  // 按时间找到的提交同一条规矩：不能把「核对不了」说成「不是它那一版」。
+  await runTask("BlindShare12", S7, minutes(S7, 30), done.repo, "done", { mergeTargetBranch: null });
+  // 这时 `git status` 自己也读不成，面板另有一句 error，所以不走上面那个要求没有 error 的 `read`。
+  const blindShare = await readTaskArtifacts("BlindShare12", done.root, null);
+  assert.ok(blindShare.error?.includes("读工作区改动失败"));
+  const shared = blindShare.artifacts.find((a) => a.path === "out/方案.md");
+  assert.deepEqual([shared?.doubt, shared?.unverified], ["version", true]);
+  done.put(".git/info/attributes", "");
+  const odd = "out/换\n行.html";
+  done.commit(odd, "<p>odd</p>", minutes(S7, 95));
+  await runTask("OddName00013", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: head() });
+  assert.equal(await done.conf("OddName00013", odd), "exact", "文件名带换行也核得了");
+  // 换行规则是提交之后才加的：转换后的编号变了，文件没动过。
+  done.commit("out/换行.html", "<p>\r\n</p>", minutes(S7, 96));
+  done.put(".git/info/attributes", "*.html text eol=lf\n");
+  // 符号链接在 git 里记的是指向哪儿，不是文件内容。
+  symlinkSync("海报.png", join(done.repo, "out/封面.png"));
+  done.git(["add", "out/封面.png"]);
+  done.git(["commit", "-q", "-m", "link"], minutes(S7, 97));
+  done.dropBlob(`${merged}:out/海报.png`);
+  await runTask("Blobs0000015", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: head() });
+  assert.deepEqual(
+    [await done.conf("Blobs0000015", "out/换行.html"), await done.conf("Blobs0000015", "out/封面.png"), await done.conf("Blobs0000015", "out/海报.png")],
+    ["exact", "exact?", "exact"],
+    "没改过的一个都不许说成「后来又改过」",
+  );
+  done.put(".git/info/attributes", "");
+  // 双引号开头的名字：不能去读引号里那个名字的文件，把别人的内容当成它的。
+  done.put("plain", "original");
+  done.commit('"plain".html', "original", minutes(S7, 98));
+  await runTask("Quoted000017", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: head() });
+  assert.equal(await done.conf("Quoted000017", '"plain".html'), "exact");
+  done.put('"plain".html', "changed");
+  assert.equal(await done.conf("Quoted000017", '"plain".html'), "revised");
+
+  // 有验收记录却读不出来：退回按时间找，但原因要说。
+  await runTask("LostSnap0014", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: "0".repeat(39) + "1" });
+  assert.ok((await done.read("LostSnap0014")).incomplete.some((note) => note.includes("无法读取验收时保存的提交")));
+
+  // 对照：没有验收快照的同一条任务，只能退回按时间猜。
+  await runTask("NoRecord0011", S7, minutes(S7, 30), join(done.repo, ".worktrees", "NoRecord0011"), "done", { ...accepted, acceptedMergeCommit: null });
+  assert.equal(await done.conf("NoRecord0011", "output/别人渲染的.png"), "estimated");
+  assert.ok(!(await done.read("NoRecord0011")).incomplete.some((note) => note.includes("无法读取")), "本来就没有记录，不是读取失败");
+
+  console.log("✓ task artifacts(git): 按时间找到的提交都是候选（同时在跑的点名）；内容不是它那一版的标「后来被改过」；分支证明核版本；亲手写下的直接认；验收之后按冻结的那一段认");
 } finally {
   await releaseTmpDb();
   rmSync(stage, { recursive: true, force: true });

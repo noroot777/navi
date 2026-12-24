@@ -110,6 +110,13 @@ export async function initializeBranchPlan(row: typeof tasks.$inferInsert & { id
   }
 }
 
+async function recordedParent(row: typeof tasks.$inferInsert): Promise<BranchTask | undefined> {
+  if (!row.baseTaskId) return undefined;
+  return (await db.select().from(tasks).where(and(
+    eq(tasks.id, row.baseTaskId), eq(tasks.projectId, row.projectId), eq(tasks.useWorktree, true),
+  ))).at(0);
+}
+
 async function planBranch(row: typeof tasks.$inferInsert & { id: string }, repo: string, effects: BranchPlanSideEffects): Promise<void> {
   if (!row.useWorktree || row.reviewOf || row.worktreeStartCommit || row.stage === "accepted" || row.stage === "merged") return;
   const explicitTarget = row.mergeTargetBranch?.trim();
@@ -123,7 +130,8 @@ async function planBranch(row: typeof tasks.$inferInsert & { id: string }, repo:
     // 团队默认隔离执行者在各自起跑时从共享分支开叉，串行后续执行者能看到领队的新提交。
     if (lead?.projectId === row.projectId && lead.mode === "team") return;
   }
-  if (base) parent ??= await branchOwner(repo, row.projectId, base);
+  // 起点写成提交号时，从分支名认不出它是谁的代码：建的人直接记了父任务就照记的（裁定转出的任务，free-review-defer.ts）。
+  if (base) parent = await branchOwner(repo, row.projectId, base) ?? await recordedParent(row);
   // 从远端分支开工：先把那一条拉到远端此刻的样子再冻结，否则钉住的是本地上次 fetch 时那一版。
   // 调用方持着仓库锁（task-store.ts），拉取和冻结在同一段里。
   // 导入的历史任务（落库就是终态）是在别的机器上开的工：不联网、不建分支，起点交给运行时。

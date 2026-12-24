@@ -99,7 +99,7 @@ final class UpdateGate {
             epoch += 1
             stopPolling()
             phase = .blocked
-            report("新版启动失败，已恢复旧服务和迁移前数据库。自动切换已暂停；请从菜单重试切换新版服务。\n\n\(pause.reason)")
+            report("新版启动失败，已恢复旧服务和迁移前数据库。自动切换已暂停；请到「设置 → 关于与更新」重试。\n\n\(pause.reason)")
           }
           return
         }
@@ -131,7 +131,7 @@ final class UpdateGate {
       stopPolling()
       phase = .blocked
     }
-    report("新版启动失败，已恢复旧服务和迁移前数据库。自动切换已暂停；可以继续使用旧服务，从菜单重试切换新版服务。\n\n\(reason)")
+    report("新版启动失败，已恢复旧服务和迁移前数据库。自动切换已暂停；可以继续使用旧服务，到「设置 → 关于与更新」重试。\n\n\(reason)")
   }
 
   /// 用户要退出，而退出时 Sparkle 会把下好的更新装上：同一道闸，多一个「取消」。

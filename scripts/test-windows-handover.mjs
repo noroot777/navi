@@ -585,6 +585,27 @@ try {
     console.log("✓ 壳在切换途中退出：等这一趟做完，旧服务交出去了就把新版起起来再退；起不来留纸条、下次打开说给用户；没在切换就直接退");
   }
 
+  // ── 设置页「关于与更新」：等着换的时候页面上也有这颗按钮，点了先问会打断谁 ────────
+  {
+    const r = rig("settings-page");
+    r.impact = { runtimeHandover: { blocked: [], target: COMPAT }, shutdown: { resources: [{ kind: "terminal", id: "s1", label: "ping -t" }] } };
+    const sent = [];
+    const controller = createController({
+      cfg: r.cfg, updatesEnabled: false, send: (message) => sent.push(message),
+      launcher: { isInitialized: () => true, approveFreshStart() {}, ensureRunning: async () => ({ kind: "ready", instance: r.health.instance }) },
+      loginItem: { isEnabled: () => false, setEnabled() {}, reconcileAtLaunch: () => "skipped" },
+      timing: { poll: 10_000, handover: 15, updates: { first: 10_000 } },
+      overrides: { handover: r.overrides, probeWindow: async () => ({ kind: "down" }) },
+    });
+    controller.start();
+    await waitFor("页面上多出那颗按钮", () => sent.filter((message) => message.type === "appState").at(-1)?.state.pendingUpdate === "切换到新版服务…");
+    controller.receive({ type: "report", kind: "app:resumeUpdate" });
+    const asked = await waitFor("先问", () => sent.find((message) => message.type === "dialog"));
+    assert.match(asked.detail, /会打断[\s\S]*ping -t/);
+    assert.ok(!r.calls.some((call) => call.startsWith("stop")), "没点头不停服务");
+    controller.stop();
+    console.log("✓ 设置页「关于与更新」：等着换到新版服务时有同一颗按钮，点了先问会打断谁");
+  }
 } finally {
   reclaimScratch(tmpdir(), "navi-windows-handover-");
 }

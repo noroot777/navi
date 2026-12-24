@@ -4,9 +4,9 @@
 // 什么时候停、用户怎么裁），这里讲的是**派生任务长什么样**（开工起点、body 里带什么、
 // 回链挂在哪）。两件事各有各的判据，挤在一处会让那份状态机注释被建任务的细节淹掉。
 //
-// 形状照 `post-merge-review.ts` 的 `createPostMergeRepairTask`：同样是「一轮审查未通过
-// → 建一个 backlog 派生任务承接」，同样用 `createTasks`、同样 `originTaskId` 回链、
-// 同样在 run/round 上记下 taskId 做幂等。差别只在**开工起点怎么选**，见下面 baseOf。
+// 建出来之后跟派出去的活（dispatch-suggestion-launch.ts）一个待遇：带默认审查者的预约、当场开工、
+// 不进来源那条的分组。用户在裁定里选这一档，就是在派活。跟派出去不同的只有三样：正文和开工起点
+// 由那一轮审查定，执行器照来源那条（task-dispatch.ts）。
 import type { Task } from "@navi/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import { bus } from "./bus.js";
@@ -15,6 +15,7 @@ import { derivedTaskTitle } from "./derived-task-title.js";
 import { freeReviewRounds, tasks } from "./db/schema.js";
 import { freeReviewEvidenceDir, freeReviewReportPath } from "./free-review-files.js";
 import { releaseFreeWorkflowAction, tryAcquireFreeWorkflowAction } from "./free-workflow-lock.js";
+import { requestLaunch, sweepLaunchRequests } from "./launch-request.js";
 import { carvedOutUnder } from "./task-dispatch.js";
 import { appendTaskTimeline, receiptLine } from "./task-timeline.js";
 import { createTasks, enrichTasks } from "./task-store.js";
@@ -27,8 +28,8 @@ type TaskRow = typeof tasks.$inferSelect;
  * 派生任务的开工起点：**被审查的那一版代码的 commit**（`round.reviewedCommit`）。
  *
  * 三个候选里为什么是它：
- * - 分支名 `navi/xxxxxxxx`：原任务一旦验收，worktree 会被删、分支被 `git branch -d`。
- *   这个任务是 backlog、可能几周后才起跑，那时 base 已经悬空。
+ * - 分支名 `navi/xxxxxxxx`：钉住的是裁定那一刻的分支头，执行者驳回前后可能又提交过，
+ *   已经不是报告里说的那一版。
  * - 缺省（跟随目标分支最新）：这几条意见是对着**那一版**代码提的，从别处开工连复现
  *   都做不到，接手的人第一件事就是怀疑报告写错了。
  * - `reviewedCommit`：不可变；原任务验收合并后它仍在目标分支的历史里可达。
@@ -36,11 +37,18 @@ type TaskRow = typeof tasks.$inferSelect;
  * 取不到（老数据没有锚点）时退回缺省而不是猜一个：猜错的 base 比没有 base 更难查。
  * `mergeTargetBranch` 另外继承原任务的最终目标，所以「从哪开工」和「往哪合」是两件
  * 独立的事，冻结前者不会把后者也钉死在旧分支上。
+ *
+ * 那一版里带着原任务还没合入的代码，而提交号认不出是谁的分支，所以另把原任务记成父任务
+ * （`baseTaskId`）：派生任务先做完时，验收会等原任务先合入，不会把它没验收的改动一起带进去。
  */
 function baseOf(round: ReviewRoundRow): string | null {
   return round.reviewedCommit ?? null;
 }
 
+/**
+ * 只是个临时名：它说得出从哪来，说不出要做什么。正式的名字由接手的智能体开工时照正文起（`autoTitle`，同回复框里
+ * 「派出去」）—— 那几条具体是什么只写在执行者那段长篇依据里，截开头当标题截到的多半是「第 1 条成立，但…」。
+ */
 function titleOf(source: TaskRow, round: number): string {
   return derivedTaskTitle(source.title, `承接第 ${round} 轮审查的越界意见`);
 }
@@ -73,14 +81,12 @@ function bodyOf(
 }
 
 /**
- * 把一条「等着裁定、且执行者提了转出」的驳回落成 `deferred` + 一个 backlog 派生任务。
+ * 把一条「等着裁定、且执行者提了转出」的驳回落成 `deferred` + 一个派生任务，当场开工。
  *
- * 顺序是**先占裁定、再建任务、建失败就把裁定退回去**，而不是 upheld 那种「裁定先落账、
- * 副作用失败只记一笔」：upheld 的副作用（发修复消息）在面板上有第二个入口能补，这里
- * 没有——留下一条写着「已转独立任务」却没有任务的记录，比让用户重点一次糟得多。
- *
- * 先占裁定而不是先建任务，是为了并发：占住之后再建，最坏结果是「裁定被退回、没有任务」；
- * 反过来先建再占，CAS 输掉的那一路会留下一个没人回链的孤儿任务。
+ * 裁定、任务、审查预约、开工请求**同一笔事务**落库，而不是 upheld 那种「裁定先落账、副作用
+ * 失败只记一笔」：upheld 的副作用（发修复消息）在面板上有第二个入口能补，这里没有——留下
+ * 一条写着「已转独立任务」却没有任务的记录，比让用户重点一次糟得多。反过来也一样：任务已经
+ * 在跑、裁定却退回去了，再点一次就是两个任务改同一处。
  */
 export async function deferOpenDispute(
   source: TaskRow,
@@ -108,25 +114,19 @@ export async function deferOpenDispute(
     }
 
     const at = now();
-    const claimed = await db.update(freeReviewRounds)
-      .set({ disputeResolution: "deferred", disputeResolvedAt: at, disputeResolutionNote: note })
-      .where(and(eq(freeReviewRounds.id, round.id), isNull(freeReviewRounds.disputeResolution)))
-      .returning({ id: freeReviewRounds.id });
-    if (!claimed.length) throw new DisputeStaleError("这一轮驳回已经被裁定过了");
-
-    let created: Task;
+    const taskId = id();
+    const base = baseOf(round);
+    let committed = false;
     try {
       // 从原任务里切出来的，就收在原任务下面（task-dispatch.ts）。
-      const rows = await createTasks([carvedOutUnder(source, {
-        id: id(),
+      await createTasks([carvedOutUnder(source, {
+        id: taskId,
         projectId: source.projectId,
-        groupId: source.groupId,
+        groupId: null,
         parentId: null,
         title: titleOf(source, round.round),
         body: bodyOf(source, run, round, deferReason, note),
         mode: "single",
-        // backlog 且不起跑：这是一条**计划**，起不起、什么时候起由用户决定。裁定的
-        // 意思是「这几条不在本任务里修」，不是「现在立刻开一个新回合去修」。
         status: "backlog",
         labels: source.labels,
         dependsOn: "[]",
@@ -136,36 +136,50 @@ export async function deferOpenDispute(
         ownerUserId: source.ownerUserId, // 派生任务继承源任务的归属(§八)
         model: source.model,
         reasoningEffort: source.reasoningEffort,
-        autoTitle: false,
+        autoTitle: true,
         createdAt: at,
         updatedAt: at,
         useWorktree: source.useWorktree,
-        worktreeBase: baseOf(round),
+        worktreeBase: base,
+        baseTaskId: base ? source.id : null,
         mergeTargetBranch: source.mergeTargetBranch,
         originTaskId: source.id,
-        // 仍是 free：这条出路本身就是 free 链缺的那个终止条件，换 workflowMode 解决
-        // 不了什么——而且 backlog 任务身上一条审查链都没有，审查只在用户显式派审时才
-        // 开始，所以它不会自己转起来。preset 更不行：那需要一份工作流步骤配置，硬塞
-        // 过去只会建出一个跑不起来的任务。
         workflowMode: "free",
-      })]);
-      created = rows[0]!;
-      if (!created) throw new Error("派生任务创建失败");
+        review: "default",
+      })], undefined, undefined, [], [], {
+        before: async (transaction) => {
+          const claimed = await transaction.update(freeReviewRounds)
+            .set({
+              disputeResolution: "deferred", disputeResolvedAt: at, disputeResolutionNote: note,
+              disputeDeferredTaskId: taskId,
+            })
+            .where(and(
+              eq(freeReviewRounds.id, round.id),
+              isNull(freeReviewRounds.disputeResolution),
+              isNull(freeReviewRounds.disputeSupersededAt),
+            ))
+            .returning({ id: freeReviewRounds.id });
+          if (!claimed.length) throw new DisputeStaleError("这一轮驳回已经被裁定过了");
+        },
+        after: (transaction) => requestLaunch([taskId], { source: "run", actingUserId: source.ownerUserId }, transaction),
+        onCommitted: () => { committed = true; },
+      });
     } catch (error) {
-      await db.update(freeReviewRounds)
-        .set({ disputeResolution: null, disputeResolvedAt: null, disputeResolutionNote: null })
-        .where(eq(freeReviewRounds.id, round.id));
-      // 回滚也是「等你裁定」又变了一次：中间若有人读到过「已裁定」，这一声让面板和列表都追回来。
-      bus.publish({ type: "task.review", taskId: source.id });
-      throw error;
+      if (!committed) {
+        // 同一条连接上的读看得见没提交的裁定：中间若有人读到过「已裁定」，这一声让面板和列表都追回来。
+        bus.publish({ type: "task.review", taskId: source.id });
+        throw error;
+      }
+      console.error(`[navi] 已转成独立任务，读回或广播时出错 ${taskId}:`, error);
     }
+    // 不等下一次扫描，当场催一下；没起成有退避重试（launch-request.ts）。
+    void sweepLaunchRequests().catch((error) => console.error(`[navi] 转出的任务 ${taskId} 催起跑出错:`, error));
 
-    await db.update(freeReviewRounds)
-      .set({ disputeDeferredTaskId: created.id })
-      .where(eq(freeReviewRounds.id, round.id));
+    const row = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0)!;
+    const created = (await enrichTasks([row]))[0]!;
     await appendTaskTimeline(source.id,
-      receiptLine(`你裁定把第 ${round.round} 轮里超出本任务边界的那几条意见转成独立任务：` +
-      `${created.title}（${created.id}，待办、未起跑）。` +
+      receiptLine(`你裁定把第 ${round.round} 轮里超出本任务边界的那几条意见转成独立任务` +
+      `（${created.id}），已派出去开工。` +
       "这一轮不再要求本任务照它修复；审查报告与证据原样保留，审查结论本身不改写。" +
       (note ? `你写下的裁定要点已随任务带过去。` : "")));
     bus.publish({ type: "task.review", taskId: source.id });

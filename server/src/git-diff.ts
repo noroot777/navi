@@ -102,34 +102,94 @@ function fileDiffUnavailable(path: string, origPath: string | null, reason: stri
   return { available: false, path, origPath, diff: "", truncated: false, limitBytes, binary: false, reason };
 }
 
+/** 动过的一个文件；`added` = 这段改动里新建出来的（改名、改内容都不算）。 */
+export interface ChangedPath {
+  path: string;
+  added: boolean;
+  /**
+   * 改完那一版的内容编号，删掉的是全零。编号记在树里，内容对象本身丢了也读得到。
+   * null = 编号记的不是文件内容（符号链接、子模块），没法拿磁盘上的文件去比。
+   */
+  blob: string | null;
+}
+
 /**
- * 只要「这条任务自己动过哪些文件」的**路径**，不读内容。
+ * 问 `git diff` / `git log`「动过哪些路径、各自落成什么内容」。`--format` 打出来的那一段原样夹在中间
+ * （字符串）。文件名里什么字节都可能有，所以只按 NUL 切，哪一段是路径由它前面那条记录说了算。
  *
- * 产物面板要的就是这一句：它只想知道有没有新出来一张图，不关心图里改了哪几个字节，
- * 而 `taskBranchDiff` 会顺带把整份 diff 文本读出来（默认上限 1 MB）——面板每隔几秒问
- * 一次，那是白读。口径仍走 `taskChangeScope`，跟清单、单文件 diff 同源。
- *
- * 已删除的路径照样在结果里：调用方随后要 stat 它们（要 size/mtime），那一步自然会把
- * 磁盘上已经没有的滤掉，这里不必重复判一次。
+ * 认「改了名又改了几行」要读内容，缺一个内容对象整条命令就失败；那时只认内容没变的改名，不用读。
  */
-export async function taskBranchChangedPaths(
-  repoPath: string,
-  task: ChangeScopeTask,
-): Promise<{ available: boolean; paths: string[]; reason?: string; sourceBranch?: string }> {
+export async function readRawChanges(
+  repo: string,
+  command: "diff" | "log",
+  args: readonly string[],
+): Promise<(ChangedPath | string)[]> {
+  const read = (renames: string) => exec(
+    "git",
+    ["--no-optional-locks", "-C", repo, command, "--raw", "--no-abbrev", renames, "-z", ...args],
+    { maxBuffer: 64 * 1024 * 1024 }, // 一行约两百字节，几万个文件的提交也要装得下
+  );
+  const fields = (await read("-M").catch(() => read("-M100%"))).stdout.split("\0");
+  const records: (ChangedPath | string)[] = [];
+  for (let index = 0; index < fields.length;) {
+    const field = fields[index++]!;
+    // `git log` 会在每个提交的第一条前面多插一个换行。
+    const [, mode, blob, status] = /^\n?:\d+ (\d+) [\da-f]+ ([\da-f]+) ([A-Z])\d*$/.exec(field) ?? [];
+    if (!status) {
+      if (field) records.push(field);
+      continue;
+    }
+    if (status === "R" || status === "C") index += 1; // 改名占三段，取新名字
+    const path = fields[index++];
+    if (path) records.push({ path, added: status === "A", blob: mode === "120000" || mode === "160000" ? null : blob! });
+  }
+  return records;
+}
+
+export interface ChangedPaths {
+  available: boolean;
+  paths: string[];
+  /** `paths` 里新建出来的那些。 */
+  added: Set<string>;
+  /** `paths` 各自落成的内容（见 `ChangedPath.blob`）：核「磁盘上这份是不是它那一版」就跟这里比。 */
+  blobs: Map<string, string | null>;
+  reason?: string;
+}
+
+async function changedPathsBetween(repo: string, base: string, head: string): Promise<ChangedPaths> {
+  const changed = (await readRawChanges(repo, "diff", [base, head])).filter((record) => typeof record !== "string");
+  return {
+    available: true,
+    paths: changed.map(({ path }) => path),
+    added: new Set(changed.filter(({ added }) => added).map(({ path }) => path)),
+    blobs: new Map(changed.map(({ path, blob }) => [path, blob])),
+  };
+}
+
+const noChangedPaths = (reason: string): ChangedPaths => ({ available: false, paths: [], added: new Set(), blobs: new Map(), reason });
+
+/**
+ * 「这条任务自己动过哪些文件」，只要路径、不读内容——生成物面板每隔几秒问一次，用不着整份 diff。
+ * 口径走 `taskChangeScope`，跟清单、单文件 diff 同源。已删除的也在里面，由调用方 stat 时滤掉。
+ */
+export async function taskBranchChangedPaths(repoPath: string, task: ChangeScopeTask): Promise<ChangedPaths> {
   const repo = expandHome(repoPath);
   const scope = await taskChangeScope(repo, task);
-  if (!scope.ok) return { available: false, paths: [], reason: scope.reason };
-  try {
-    const { stdout } = await exec(
-      "git",
-      ["-C", repo, "diff", "--name-only", "-z", scope.base, scope.head],
-      { maxBuffer: 16 * 1024 * 1024 },
-    );
-    // 分支名一并交回：调用方要拿分支末端那份内容跟磁盘上现在这份比（task-artifact-version.ts）。
-    return { available: true, paths: stdout.split("\0").filter(Boolean), sourceBranch: scope.sourceBranch };
-  } catch {
-    return { available: false, paths: [], reason: "task_diff_unreadable" };
+  if (!scope.ok) return noChangedPaths(scope.reason);
+  return changedPathsBetween(repo, scope.base, scope.head).catch(() => noChangedPaths("task_diff_unreadable"));
+}
+
+/** 同一个问题，验收之后问：任务分支已经清理，读验收时冻结的那一段（合入前 → 合入后）。 */
+export async function acceptedChangedPaths(
+  repoPath: string,
+  task: { stage?: string | null; acceptedBaseCommit?: string | null; acceptedMergeCommit?: string | null },
+): Promise<ChangedPaths> {
+  const { acceptedBaseCommit: base, acceptedMergeCommit: head } = task;
+  if ((task.stage !== "merged" && task.stage !== "accepted") || !base || !head || base === head) {
+    return noChangedPaths("no_accepted_snapshot");
   }
+  return changedPathsBetween(expandHome(repoPath), base, head)
+    .catch(() => noChangedPaths("accepted_snapshot_unreadable"));
 }
 
 /**

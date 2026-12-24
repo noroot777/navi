@@ -137,12 +137,11 @@ $SPARKLE_KEYS
 PLIST
 
 # node 保留 nodejs.org 的官方签名；node-pty 是本机现编的（链接器已给 ad-hoc 签名），再按 ad-hoc
-# 签一遍，最后封整个 app。
+# 签一遍，最后封整个 app（签名身份怎么跨版本不变，见 scripts/sign-app.sh）。
 find "$APP/Contents/Resources/app/node_modules/node-pty/build/Release" -type f \( -name '*.node' -o -name spawn-helper \) \
   -exec codesign --force --sign - {} + 2>/dev/null
 node "$HERE/../shared/runtime-store.mjs" seal "$APP/Contents/Resources/app" >/dev/null
-codesign --force --sign - "$APP" 2>/dev/null
-codesign --verify --deep --strict "$APP"
+bash "$HERE/scripts/sign-app.sh" "$APP"
 echo "✓ ${APP}（${VERSION} / ${BUILD_NUMBER}）"
 [[ -n "$ED_KEY" ]] || echo "  （release.json 里还没有 EdDSA 公钥：这一份不带自更新）"
 

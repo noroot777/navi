@@ -76,10 +76,11 @@ node desktop/windows/scripts/make-icon.mjs   # 标改了才要：在 mac 上重�
 | LoginService | `launcher/login-item.mjs` |
 | RemoteAccessSwitch | `controller.mjs` 的 toggleRemote + `launcher/restart.mjs`（停服务复用 `scripts/platform.mjs`） |
 | SystemNotifications | `shell/src/notify.rs`（页面经 `page_notify` 交来，WinRT toast；来源是安装包给开始菜单快捷方式登记的 AppUserModelID，便携版没有快捷方式、弹不出来；点了当成一条 navi:// 链接交给控制器） |
+| WindowChrome | `shell/src/page.js`（画按钮、认拖动）+ `shell/src/window.rs` 的 chrome |
 | Updater（Sparkle） | `launcher/updates.mjs`（什么时候查、问不问）+ `shell/src/update.rs`（tauri-plugin-updater） |
 | UpdateGate 的换服务 | `launcher/handover.mjs`、`launcher/db-backup.mjs` |
 
-本地那一屏（`http://tauri.localhost/`）和页面（`http://127.0.0.1:<窗口端口>`）是同一个 WebView 里的两份文档：盖一屏就是导航回本地页，所以撤页是真的撤——页面连同它的轮询、SSE 一起没了。本地页拿得到 `shell_screen` / `shell_action`；页面只在载它的时候按窗口端口现加一份能力，只许调 `page_report`（报尺寸、报脚本没载进来）和 `page_notify`（弹系统通知）。cookie `navi_instance` 由壳在导航前写上，UA 末尾留 `NaviWin/<版本>`（web 的首启向导据此知道数据那一站已经在壳里走过了）。
+本地那一屏（`http://tauri.localhost/`）和页面（`http://127.0.0.1:<窗口端口>`）是同一个 WebView 里的两份文档：盖一屏就是导航回本地页，所以撤页是真的撤——页面连同它的轮询、SSE 一起没了。本地页拿得到 `shell_screen` / `shell_action`；页面只在载它的时候按窗口端口现加一份能力，只许调 `page_report`（窗口按钮和拖动、报尺寸、报脚本没载进来）和 `page_notify`（弹系统通知）。cookie `navi_instance` 由壳在导航前写上，UA 末尾留 `NaviWin/<版本>`（web 的首启向导据此知道数据那一站已经在壳里走过了）。
 
 ### 服务怎么起
 
@@ -111,9 +112,17 @@ node desktop/windows/scripts/make-icon.mjs   # 标改了才要：在 mac 上重�
 
 第二次打开 `Navi.exe`（带不带 `navi://` 链接）都交给已经开着的那一份、自己退出（tauri-plugin-single-instance）。链接规则同 mac：只认 `project` / `task` / 指纹 / 指着同一任务的 `fallback`，指纹对上在窗口里原地换路由，对不上交给浏览器。`navi://` 由安装包登记（见「安装包」）。
 
+### 窗口按钮在左上角
+
+和 mac 同一套排法：没有系统标题栏，内容铺到窗口顶，关闭、最小化、最大化在左上角。放右上角要么单占一行，要么压住主区顶栏右侧的按钮；左上角那块页面本来就给 mac 的红绿灯留着（`web/src/styles/window-shell.css`），Windows 壳只是填上同样的两个长度。按钮由壳画进文档里而不是由 web 画：壳自己那一屏、连着旧版服务时的页面也得关得掉。没有 `navi-window-chrome` 那行 meta 的文档不会让位，换回系统标题栏。
+
+系统标题栏里带的两样没有了：指着「最大化」弹出的贴靠布局，右键标题栏的系统菜单。拖到屏幕边贴靠、拖边框改大小、双击标题栏照常。
+
+窗口按 1440×900 开，屏幕可用区放不下就收到可用区那么大（`window.rs` 的 `fit`）。
+
 ### 验证
 
-`scripts/test-windows-shell.mjs`、`test-windows-shell-controller.mjs`（mac 上跑，挂在 `test:accept-scripts`）：配置、认人、链接、登录项、服务环境、启动锁、维护标记；假运行时真发布、真拉起；控制器和壳之间的整套来回。真窗口、Job、注册表、4317 被占要在 Windows 上跑 `scripts/shell-check.mjs`（`remote-smoke.mjs --shell` 送过去）：首启按元素点「全新开始」→ 认人 → 页面经 IPC 表态 → 按元素关窗后壳和服务都在 → 第二次打开带链接时单实例转交、指纹对上在窗口里换到那一页、页面报回的地址和页面上的一致 → 强杀壳后服务还是同一个进程 → 再打开接上、不另起 → `--start-server` → 默认端口 4317 被别的 Navi 占着时说清楚、不碰它；另外验启动锁跨进程互斥、注册表 PATH 找得到并跑得起 claude 和 codex（`.cmd` 垫片经 cmd）、Run 项读写、`--spawn-detached` 在三种 Job 处境下的行为。
+`scripts/test-windows-shell.mjs`、`test-windows-shell-controller.mjs`、`test-windows-shell-page.mjs`（mac 上跑，挂在 `test:accept-scripts`）：窗口按钮和拖动；配置、认人、链接、登录项、服务环境、启动锁、维护标记；假运行时真发布、真拉起；控制器和壳之间的整套来回。真窗口、Job、注册表、4317 被占要在 Windows 上跑 `scripts/shell-check.mjs`（`remote-smoke.mjs --shell` 送过去）：首启按元素点「全新开始」→ 认人 → 页面经 IPC 表态 → 窗口整扇在屏幕可用区里、按左上角的关闭后壳和服务都在 → 第二次打开带链接时单实例转交、指纹对上在窗口里换到那一页、页面报回的地址和页面上的一致 → 强杀壳后服务还是同一个进程 → 再打开接上、不另起 → `--start-server` → 默认端口 4317 被别的 Navi 占着时说清楚、不碰它；另外验启动锁跨进程互斥、注册表 PATH 找得到并跑得起 claude 和 codex（`.cmd` 垫片经 cmd）、Run 项读写、`--spawn-detached` 在三种 Job 处境下的行为。
 
 ## 安装包
 
@@ -130,7 +139,7 @@ node desktop/windows/scripts/make-icon.mjs   # 标改了才要：在 mac 上重�
 
 ## 自更新
 
-Tauri updater（`tauri-plugin-updater`，`shell/src/update.rs`）。托盘「检查更新…」，另外起来 1 分钟后查一次、之后每 6 小时一次（`launcher/updates.mjs`）。两个公开仓库，都在 `release.json`：
+Tauri updater（`tauri-plugin-updater`，`shell/src/update.rs`）。「设置 → 关于与更新」或托盘「检查更新…」，另外起来 1 分钟后查一次、之后每 6 小时一次（`launcher/updates.mjs`）。两个公开仓库，都在 `release.json`：
 
 - **安装包**在 [noroot777/navi](https://github.com/noroot777/navi) 的 Release `v<版本>` 上（和 mac 的 dmg 同一个 Release），`Navi-<版本>-x64-setup.exe`。新用户下载安装的、更新用的是同一个文件。
 - **更新清单**是素材库 [noroot777/materials](https://github.com/noroot777/materials) 的 `navi/win/latest.json`（Tauri 的静态 JSON：版本、说明、日期、`windows-x86_64` 的地址和签名），壳里编的是它在 raw.githubusercontent 上的地址。

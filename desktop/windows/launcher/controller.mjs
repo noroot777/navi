@@ -7,6 +7,7 @@
 //   { type: "route", route }                   页面在着时原地换路由（推一条历史、发一次 popstate，同 web 的 navigation.ts）
 //   { type: "reload" } { type: "window", size } { type: "front" } { type: "openExternal", url } { type: "openPath", path }
 //   { type: "dialog", id, title, detail, buttons }  弹原生对话框，壳回 { type: "dialogResult", id, index }
+//   { type: "dialogFront" }                    把还开着的那个原生对话框提到前面来
 //   { type: "menu", remote, login, switch }    托盘菜单里两个勾此刻的样子，和「切换到新版服务…」在不在（handover.mjs）
 //   { type: "appState", state }                同一份状态交给页面（设置 → 桌面应用，web/src/lib/desktopApp.ts）
 //   { type: "updateCheck" | "updateInstall" | "updateCancel" }   查、装、取消更新（updates.mjs，壳回 updateResult / updateProgress / updateCancelResult）
@@ -61,7 +62,8 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
     cfg, send, enabled: updatesOn, timing: t.updates,
     busy: () => occupied(),
     ui: {
-      log, ask: (...args) => ask(...args), alert: (...args) => alert(...args), done: () => loadHome(),
+      log, ask: (...args) => ask(...args), alert: (...args) => alert(...args), done: () => loadHome(), checking: () => pushAppState(),
+      frontDialog: () => send({ type: "dialogFront" }),
       open: (url) => send({ type: "openExternal", url }),
       progress: (version, progress, cancel) => showInstalling(...downloadScreen(version, progress), cancel ? [{ id: "cancelUpdate", title: "取消", run: cancel }] : []),
     },
@@ -440,7 +442,7 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
     pushAppState();
   }
 
-  /** 设置页「桌面应用」那一节画的状态（形状对着 web/src/lib/desktopApp.ts 的 DesktopAppState）。页面不在时壳那边是空调用。 */
+  /** 设置页「桌面应用」「关于与更新」两节画的状态（形状对着 web/src/lib/desktopApp.ts 的 DesktopAppState）。页面不在时壳那边是空调用。 */
   function pushAppState() {
     send({
       type: "appState",
@@ -449,6 +451,10 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
         version: cfg.version,
         local: cfg.isLocal,
         updates: updatesOn,
+        checking: updates.checking,
+        pendingUpdate: handover.menu().visible ? handover.menu().title : null,
+        dataDir: cfg.isLocal ? cfg.dataDir : null,
+        service: cfg.baseURL,
         login: { checked: loginEnabled === true, enabled: Boolean(cfg.shellExe) && loginEnabled !== null },
         remote: { checked: allowsOtherDevices(cfg), enabled: cfg.isLocal && !state.remoteBusy, pending: networkPending() },
         mcp: false,
@@ -456,12 +462,13 @@ export function createController({ cfg, send, launcher, loginItem, log = () => {
     });
   }
 
-  /** 设置页那一节点的：和托盘菜单同一组动作，只放这几样（页面不该借这条路换服务、开浏览器）。 */
+  /** 设置页那两节点的：和托盘菜单同一组动作，只放这几样。换到新版服务要打断谁时，那边自己弹原生的确认。 */
   const appActions = {
     state: pushAppState,
     toggleLogin: () => void toggleLogin(),
     toggleRemote: () => void toggleRemote(),
     checkUpdates: () => updates.checkNow(),
+    resumeUpdate: () => handover.reconsider(),
     revealLogs: openLogs,
   };
 

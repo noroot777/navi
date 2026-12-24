@@ -3,6 +3,7 @@ import { api } from "../lib/api.ts";
 import { apiUrl } from "../lib/hubMachine.ts";
 import { instanceRunsPath } from "../lib/resourceRoots.ts";
 import { attachmentView, isImagePath } from "../task-detail/utils.ts";
+import { sliceText, type MarkdownNode } from "./markdownText.ts";
 
 // 名字那一段允许带子目录（`shots/a.png`）：证据接口服务得了它（evidence-path.ts）。`..`
 // 由 reviewFileTarget 里的 PARENT_SEGMENT 挡，不塞进正则 —— 正则里表达它既难读又易漏。
@@ -477,20 +478,16 @@ export async function openLocalPath(href: string): Promise<void> {
   }
 }
 
-type MarkdownNode = {
-  type: string;
-  value?: string;
-  children?: MarkdownNode[];
-};
-
 function hardenSoftBreaks(node: MarkdownNode): void {
   if (!node.children) return;
   const children: MarkdownNode[] = [];
   for (const child of node.children) {
     if (child.type === "text" && child.value?.includes("\n")) {
+      let from = 0;
       child.value.split("\n").forEach((part, index) => {
         if (index) children.push({ type: "break" });
-        if (part) children.push({ type: "text", value: part });
+        if (part) children.push(sliceText(child, from, from + part.length));
+        from += part.length + 1;
       });
       continue;
     }

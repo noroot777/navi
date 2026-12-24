@@ -557,45 +557,6 @@
   font-size: var(--t-xs);
 }
 
-.note-editor > textarea,
-.note-editor-preview {
-  width: 100%;
-  min-height: 0;
-  border: 0;
-  background: transparent;
-  padding: 18px 20px;
-  font-size: var(--t-sm);
-  line-height: 1.8;
-}
-
-.note-editor > textarea {
-  line-height: 1.5;
-  resize: none;
-}
-
-.note-editor-preview {
-  overflow-y: auto;
-  cursor: text;
-}
-
-/* 编辑区铺满整格，环会框住整块读成一个框（打字时的 textarea 已由全局规则去环）；
-   预览只在键盘移入时才算聚焦，用一层极淡的底标出。 */
-.note-editor-preview:focus-visible {
-  outline: 0;
-  background: color-mix(in oklab, var(--ink) 3%, transparent);
-}
-
-.note-editor-preview .task-markdown {
-  color: var(--ink);
-  font-size: var(--t-sm);
-  line-height: 1.8;
-}
-
-.note-editor-placeholder {
-  margin: 0;
-  color: var(--faint);
-}
-
 .note-attachments {
   display: flex;
   flex-wrap: wrap;

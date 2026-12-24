@@ -43,7 +43,9 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
   private var capture: ComputerPreviewCapturing?
   private var captureGeneration: UUID?
   private let hasPermission: () -> Bool
-  private let askPermission: @MainActor () -> Void
+  private let askPermission: @MainActor () async -> String?
+  /// 上一次要权限没办成的原因；页面重连、刷新后仍要看得到，所以记在这里，由 run 每轮带上。
+  private var permissionProblem: String?
   private let makeCapture: () -> ComputerPreviewCapturing
   private var heartbeat = Date.distantPast
   private var validated = Date.distantPast
@@ -52,7 +54,7 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
 
   init(webView: WKWebView, origin: URL, local: Bool,
        hasPermission: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
-       askPermission: @escaping @MainActor () -> Void = ComputerPreviewBridge.requestPermission,
+       askPermission: @escaping @MainActor () async -> String? = { await ScreenRecordingAccess.shared.ask() },
        makeCapture: @escaping () -> ComputerPreviewCapturing = { ComputerPreviewStream() }) {
     self.webView = webView; self.origin = origin; self.local = local
     self.hasPermission = hasPermission; self.askPermission = askPermission; self.makeCapture = makeCapture
@@ -80,7 +82,11 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
     if action == "stop", body["id"] as? String == request?.id { stop(); return }
     if action == "heartbeat", body["id"] as? String == request?.id { heartbeat = Date(); return }
     if action == "permission", body["id"] as? String == request?.id {
-      askPermission()
+      Task { [weak self] in
+        guard let ask = self?.askPermission else { return }
+        let problem = await ask()
+        self?.permissionProblem = problem
+      }
       return
     }
     guard action == "start", let next = ComputerPreviewRequest(body) else { return }
@@ -98,7 +104,7 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
         validated = Date()
         if !hasPermission() {
           capture?.stop(); capture = nil; captureGeneration = nil
-          publish(current, ["state": "permission", "error": "允许 Navi 录制屏幕后，才能连续显示操作画面"])
+          publish(current, ["state": "permission", "error": permissionProblem ?? "允许 Navi 录制屏幕后，才能连续显示操作画面"])
         } else if target != previous || capture == nil {
           capture?.stop()
           let stream = makeCapture()
@@ -173,9 +179,74 @@ final class ComputerPreviewBridge: NSObject, WKScriptMessageHandler {
   }
 
   private static let deliver = "window.dispatchEvent(new CustomEvent('navi:computer-preview', {detail: payload}));"
-  private static func requestPermission() {
-    if !CGPreflightScreenCaptureAccess(), !CGRequestScreenCaptureAccess(),
-       let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+}
+
+/// 向系统要录屏权限。
+///
+/// 系统把授权记在授权那一刻的签名上。0.4.1 及以前的签名每一版都变（见 scripts/sign-app.sh），那时留下的
+/// 记录在系统设置里开关仍开着，对现在这一版却不作数；有它占着，系统既不再弹窗，拨开关也看不出要拨什么。
+/// 所以没有权限时先清掉这个包标识的旧记录再要。每次打开 app 只清成一次：再往后的记录就是这一版自己的了；
+/// 没清成不算数，下次点还会再清。
+@MainActor
+final class ScreenRecordingAccess {
+  static let shared = ScreenRecordingAccess()
+  static let forgetFailed = "旧的录屏授权没能清掉，请再点一次；仍不行就在系统设置里删掉 Navi 再重新添加"
+  private let granted: () -> Bool
+  private let request: () -> Bool
+  private let forget: () async -> Bool
+  private let openSettings: @MainActor () -> Void
+  private var forgotten = false
+  private var asking: Task<String?, Never>?
+
+  init(granted: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
+       request: @escaping () -> Bool = { CGRequestScreenCaptureAccess() },
+       forget: @escaping () async -> Bool = ScreenRecordingAccess.forgetRecord,
+       openSettings: @escaping @MainActor () -> Void = ScreenRecordingAccess.openPrivacySettings) {
+    self.granted = granted; self.request = request; self.forget = forget; self.openSettings = openSettings
+  }
+
+  /// 返回没办成的原因；nil = 已有权限，或已经向系统要了。正在要的时候再点，等同一次的结果。
+  func ask() async -> String? {
+    if let asking { return await asking.value }
+    if granted() { return nil }
+    let task = Task { () -> String? in
+      if !forgotten { forgotten = await forget() }
+      if !request() { openSettings() }
+      return forgotten ? nil : Self.forgetFailed
+    }
+    asking = task
+    defer { asking = nil }
+    return await task.value
+  }
+
+  private static func forgetRecord() async -> Bool {
+    // 没有包标识（裸可执行文件）就没有按包标识记的授权可清。
+    guard let id = Bundle.main.bundleIdentifier else { return true }
+    return await succeeds("/usr/bin/tccutil", ["reset", "ScreenCapture", id], within: 5)
+  }
+
+  /// 命令在时限内正常退出且退出码为 0。到点杀掉：隐私服务卡住时不能让按钮一直没反应。
+  nonisolated static func succeeds(_ command: String, _ arguments: [String], within seconds: TimeInterval) async -> Bool {
+    await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: command)
+      process.arguments = arguments
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      process.terminationHandler = { done.resume(returning: $0.terminationReason == .exit && $0.terminationStatus == 0) }
+      do { try process.run() } catch {
+        process.terminationHandler = nil
+        done.resume(returning: false)
+        return
+      }
+      DispatchQueue.global().asyncAfter(deadline: .now() + seconds) {
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+      }
+    }
+  }
+
+  private static func openPrivacySettings() {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
       NSWorkspace.shared.open(url)
     }
   }

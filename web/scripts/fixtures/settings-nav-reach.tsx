@@ -1,5 +1,6 @@
 // 设置页铺满一屏（同工作区里的接法：外壳 100% 高，文档本身不滚），导航条目取最多的那一档：多人模式的实例管理员，
-// 又装在桌面壳里（多出「桌面应用」）。断言在 test-settings-nav-reach.mjs。
+// 又装在桌面壳里（多出「桌面应用」「关于与更新」）。断言在 test-settings-nav-reach.mjs 和 test-about-settings.mjs
+// （后者经 window.__shell 换壳报的状态、看页面点了什么）。
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AuthState, ProjectView } from "@navi/shared";
@@ -10,11 +11,23 @@ import { SettingsPage } from "../../src/settings/SettingsPage.tsx";
 import type { SettingsSection } from "../../src/settings/sections.ts";
 
 // 桌面壳的入口（mac 那种），状态立刻回。
-Object.assign(window, {
-  webkit: { messageHandlers: { naviApp: { postMessage: () => setTimeout(() => (window as unknown as { __naviAppState?: (s: unknown) => void }).__naviAppState?.({
+const shell = {
+  actions: [] as string[],
+  state: {
     platform: "mac", version: "0.0.0", local: true, updates: false,
     login: { checked: false, enabled: true }, remote: { checked: false, enabled: true, pending: false }, mcp: true,
-  }), 0) } } },
+  } as Record<string, unknown>,
+  push(patch: Record<string, unknown> = {}) {
+    Object.assign(shell.state, patch);
+    (window as unknown as { __naviAppState?: (s: unknown) => void }).__naviAppState?.({ ...shell.state });
+  },
+};
+Object.assign(window, {
+  __shell: shell,
+  webkit: { messageHandlers: { naviApp: { postMessage: ({ action }: { action: string }) => {
+    if (action !== "state") shell.actions.push(action);
+    setTimeout(() => shell.push(), 0);
+  } } } },
 });
 
 const realFetch = window.fetch.bind(window);

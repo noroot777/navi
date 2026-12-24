@@ -254,6 +254,8 @@ export const tasks = sqliteTable("tasks", {
   duetPendingNote: text("duet_pending_note"),
   /** 讨论者已经收下、讨论记录却没写成的那几句(JSON 数组,duet/heard-lines.ts),补写成了就清掉。空 = 没有。 */
   duetHeardLines: text("duet_heard_lines"),
+  /** 眼下这一场讨论从记录的哪儿开始、收口了没有(JSON,理由见 duet/record.ts)。空 = 加列之后没开过场。 */
+  duetRun: text("duet_run"),
   /** 这条线最近一次走到「等我点头」时领的关口身份，和游标同一条语句写，理由见 task-human-gate.ts。空 = 加列之后没走到过关口。 */
   humanGateId: text("human_gate_id"),
   baseUpdateIntent: text("base_update_intent"),

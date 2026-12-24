@@ -49,7 +49,52 @@ private final class SyntheticCapture: NSObject, ComputerPreviewCapturing {
 }
 
 @MainActor
+private func wait<T>(_ operation: @escaping @MainActor () async -> T) -> T {
+  var value: T?
+  Task { @MainActor in value = await operation() }
+  until { value != nil }
+  return value!
+}
+
+/// 旧版本留下的授权记录：开关开着、对这一版不作数，占着位置时系统不再弹窗。
+@MainActor
+private func staleGrantIsReplaced() {
+  var steps: [String] = []
+  var stale = true
+  var clears = false
+  var allowed = false
+  let access = ScreenRecordingAccess(granted: { allowed },
+    request: { steps.append(stale ? "request-ignored" : "request-prompts"); return false },
+    forget: { steps.append("forget"); if clears { stale = false }; return clears },
+    openSettings: { steps.append("settings") })
+  require(wait { await access.ask() } == ScreenRecordingAccess.forgetFailed, "a failed clear is reported")
+  require(steps == ["forget", "request-ignored", "settings"], "a failed clear still leads to the settings: \(steps)")
+  steps = []; clears = true
+  let both = wait { () -> [String?] in
+    async let first = access.ask()
+    async let second = access.ask()
+    return await [first, second]
+  }
+  require(both == [nil, nil], "the retry succeeds: \(both)")
+  require(steps == ["forget", "request-prompts", "settings"], "a failed clear is retried, and clicks in flight share one attempt: \(steps)")
+  steps = []
+  require(wait { await access.ask() } == nil, "asking again is fine")
+  require(steps == ["request-prompts", "settings"], "this version's own record is never cleared: \(steps)")
+  steps = []; allowed = true
+  require(wait { await access.ask() } == nil && steps.isEmpty, "nothing is touched once access is granted: \(steps)")
+
+  let succeeds = ScreenRecordingAccess.succeeds
+  require(wait { await succeeds("/usr/bin/true", [], 5) }, "exit 0 is success")
+  require(!wait { await succeeds("/usr/bin/false", [], 5) }, "a non-zero exit is a failure")
+  require(!wait { await succeeds("/nonexistent/tccutil", [], 5) }, "a command that cannot start is a failure")
+  let started = Date()
+  require(!wait { await succeeds("/bin/sleep", ["30"], 0.3) } && Date().timeIntervalSince(started) < 5, "a stuck command is ended and is a failure")
+  print("PASS screen recording access: a record left by an earlier signature is replaced, a failed or stuck clear is reported and retried, a valid record is left alone")
+}
+
+@MainActor
 private func run() {
+  staleGrantIsReplaced()
   let origin = URL(string: CommandLine.arguments[1])!
   let application = NSApplication.shared
   application.setActivationPolicy(.accessory)
@@ -62,9 +107,10 @@ private func run() {
   window.isReleasedWhenClosed = false
   window.contentView = view
   var allowed = false
+  var problem: String? = "clear failed"
   var streams: [SyntheticCapture] = []
   let bridge = ComputerPreviewBridge(webView: view, origin: origin, local: true, hasPermission: { allowed },
-    askPermission: { allowed = true }, makeCapture: {
+    askPermission: { if problem == nil { allowed = true }; return problem }, makeCapture: {
       let stream = SyntheticCapture(); streams.append(stream); return stream
     })
   let cookie = HTTPCookie(properties: [.domain: "127.0.0.1", .path: "/", .name: "preview_probe", .value: "known-instance"])!
@@ -73,11 +119,15 @@ private func run() {
   until { cookieReady }
   view.load(URLRequest(url: origin))
   until { !view.isLoading && view.url == origin }
-  _ = javascript(view, "window.framesSeen=[]; window.states=[]; window.addEventListener('navi:computer-preview', event => {states.push(event.detail.state); if(event.detail.image)framesSeen.push(event.detail.image)});")
+  _ = javascript(view, "window.framesSeen=[]; window.states=[]; window.errors=[]; window.addEventListener('navi:computer-preview', event => {states.push(event.detail.state); errors.push(event.detail.error); if(event.detail.image)framesSeen.push(event.detail.image)});")
   let payload = "{id:'first',taskId:'task',sessionId:'session',turnStartedAt:'turn'}"
   _ = javascript(view, "window.webkit.messageHandlers.naviComputerPreview.postMessage({...\(payload),action:'start'});window.beat=setInterval(()=>window.webkit.messageHandlers.naviComputerPreview.postMessage({id:'first',action:'heartbeat'}),500)")
   until { (javascript(view, "states.includes('permission')") as? Bool) == true }
   require(streams.isEmpty, "no capture before permission")
+  _ = javascript(view, "window.webkit.messageHandlers.naviComputerPreview.postMessage({id:'first',action:'permission'})")
+  until { (javascript(view, "errors.at(-1) === 'clear failed' && states.at(-1) === 'permission'") as? Bool) == true }
+  require(streams.isEmpty, "the page is told why, and can ask again")
+  problem = nil
   _ = javascript(view, "window.webkit.messageHandlers.naviComputerPreview.postMessage({id:'first',action:'permission'})")
   until { (javascript(view, "framesSeen.length") as? Int ?? 0) >= 4 }
   require(streams.count == 1, "one stream per target")

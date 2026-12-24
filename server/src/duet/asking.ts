@@ -7,8 +7,8 @@ import type { TurnLaunch } from "./launch.js";
 import { markAsking, pendingGateNote, unmarkAsking } from "./pending-note.js";
 
 export async function askNote(
-  taskId: string, said: Pick<UserLine, "round" | "text" | "kind" | "target">, edge: Pick<TurnLaunch, "hold" | "begun">,
-): Promise<TurnLaunch> {
+  taskId: string, said: Pick<UserLine, "round" | "text" | "kind" | "target">, edge: Pick<TurnLaunch, "hold" | "begun"> = {},
+): Promise<TurnLaunch & { delivered: () => Promise<void> }> {
   const note = await pendingGateNote(taskId);
   let begun = false;
   let told = false;

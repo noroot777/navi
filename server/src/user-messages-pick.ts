@@ -6,6 +6,7 @@ import { parseAttachmentText } from "@navi/shared/attachments";
 import { annotationBatchDisplayText } from "@navi/shared/page-annotation-display";
 import { parseSessionSpans } from "@navi/shared/session-output";
 import type { UserMessage } from "@navi/shared/user-messages";
+import { inOrder } from "./duet/said-order.js";
 
 /** 列表里一条最多带多少字：右边那栏读全文用，再长的没人在这里读完，也不该为它撑大响应。 */
 export const MESSAGE_TEXT_CAP = 4000;
@@ -209,7 +210,7 @@ export function contextAround(output: string, index: number | null): { before: C
 // （server/src/duet/heard-lines.ts 的 recordUserTurn）。一行一条：我插的话是 `speaker: "user"`，两位讨论者
 // 的整轮发言是 `speaker: "A" | "B" | …`，另有闸口、进度、诊断几种带 `type` 的行，跟对话无关。
 
-type DuetRow = { speaker: string; text: string; at: string | null };
+type DuetRow = { speaker: string; round: unknown; text: string; at: string | null };
 
 function duetRows(raw: string): DuetRow[] {
   const rows: DuetRow[] = [];
@@ -218,11 +219,11 @@ function duetRows(raw: string): DuetRow[] {
     let row: unknown;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || typeof row !== "object") continue;
-    const { type, speaker, text, at } = row as Record<string, unknown>;
+    const { type, speaker, round, text, at } = row as Record<string, unknown>;
     if (type !== undefined || typeof speaker !== "string") continue;
-    rows.push({ speaker, text: typeof text === "string" ? text : "", at: typeof at === "string" ? at : null });
+    rows.push({ speaker, round, text: typeof text === "string" ? text : "", at: typeof at === "string" ? at : null });
   }
-  return rows;
+  return inOrder(rows);
 }
 
 /**

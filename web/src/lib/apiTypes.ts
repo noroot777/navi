@@ -339,28 +339,9 @@ export type IdeProbe = {
 export type IdeLaunchStatus = "opened" | "launching";
 
 // ── 生成物（产物面板）────────────────────────────────────────────────────────
-// 「这个任务做出来了什么可以直接看的东西」。判据、三路线索和它们各自的可信区间都在服务端
-// `task-artifacts.ts` 顶部，这里只是它的形状。
+// 每一项什么意思、怎么判的在服务端 `task-artifacts.ts`，这里只是它的形状。
 
 export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc";
-/** 这份产物是从哪条线索认出来的：还没提交 / 已提交在任务分支上 / 被 .gitignore 挡着。 */
-export type ArtifactOrigin = "working" | "committed" | "ignored";
-
-/**
- * **这一条**的归属有多硬（判据在服务端 `task-artifacts.ts` 顶部）。
- *
- * - `exact` —— 确定：有直接证据（目录独占、亲手写下且一字未变、任务分支那一版）；
- * - `approx` —— 候选：拿不准，原因见 `doubt`。
- *
- * 整份清单那一档（`ArtifactScopeKind`）说的是「这个目录是不是它独占的」,这一列说的是
- * 「**这一个**文件凭什么算它的」。
- */
-export type ArtifactConfidence = "exact" | "approx";
-/**
- * 候选为什么拿不准：只落在估出来的时间段里 / 只按时间认、那一刻还有别的任务在跑 / 只按时间认
- * （多半是命令生成的）/ 它动过但现在这份已经不是它那一版 / 别的任务写下过一模一样的内容。
- */
-export type ArtifactDoubt = "estimated" | "concurrent" | "timed" | "version" | "contested";
 
 export type TaskArtifact = {
   /** 相对工作区根、posix 分隔符——跟文件树、文件查看器同一个主键。 */
@@ -370,34 +351,29 @@ export type TaskArtifact = {
   kind: ArtifactKind;
   size: number;
   mtime: string | null;
-  origin: ArtifactOrigin;
-  confidence: ArtifactConfidence;
-  /** 候选为什么拿不准；老服务端不给这一项。 */
-  doubt?: ArtifactDoubt;
+  /** 还没提交 / 已提交 / 被 .gitignore 挡着。 */
+  origin: "working" | "committed" | "ignored";
+  /** `approx` = 拿不准是不是它做的，原因见 `doubt`。 */
+  confidence: "exact" | "approx";
+  doubt?: "estimated" | "concurrent" | "timed" | "version" | "contested";
   /** `doubt=concurrent` 时，那一刻也在跑的任务标题。 */
   alongside?: string[];
+  /** 开工前就有、它只是改过。 */
+  edited?: true;
+  /** 是它做的，但磁盘上现在这份后来又被改过。 */
+  revised?: true;
+  /** 核对不了磁盘上现在这份是不是它那一版。 */
+  unverified?: true;
 };
-
-/**
- * 归属是怎么成立的：
- * - `exclusive` —— 工作区是这个任务（或它跟随的那个任务）独占的 worktree，目录本身就是
- *   证据，清单是**确定的**；
- * - `shared` —— 共享主仓，同一个目录先后乃至同时跑过别的任务，只能按「它在跑的那几段
- *   时间」认，清单是**候选**。界面必须把这点说出来，否则用户会把候选当确定。
- */
-export type ArtifactScopeKind = "exclusive" | "shared";
 
 export type TaskArtifactsResult = {
   /** 任务还没有工作目录时为 null——那是「还没有产物」，不是错误。 */
   root: FileWorkspaceRoot | null;
   artifacts: TaskArtifact[];
   truncated: boolean;
-  /**
-   * 任务第一次开跑的时刻；界面只用它判「跑过没有」。真正的判据是**任务在跑的那几段**
-   * 的并集（共享工作区）或目录独占（worktree），判据本体在服务端 `task-artifact-scope.ts`。
-   */
+  /** 任务第一次开跑的时刻；界面只用它判「跑过没有」。 */
   since: string | null;
-  scope: ArtifactScopeKind;
+  scope: "exclusive" | "shared";
   /** 清单**可能不全**的原因（预算用满、目录读不动…）。空数组 = 读全了。 */
   incomplete: string[];
   /** 某一路线索读失败了。另外两路通常还有东西，所以不当致命错误。 */

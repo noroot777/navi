@@ -41,6 +41,7 @@ import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.j
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
 import { launchTurn, resendingNote, undeliveredNote, type TurnLaunch } from "./launch.js";
+import { noteStarted } from "./pending-note.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { appendRow } from "./transcript-file.js";
 import { createTurnTrace } from "./turn-trace.js";
@@ -205,7 +206,7 @@ export async function runTurn(args: {
     });
   }, () => {
     turnStart = nextTurnStart(rowId);
-    return executor.run({
+    const run = executor.run({
       prompt,
       cwd,
       sessionId: resumeCliId || undefined,
@@ -218,6 +219,8 @@ export async function runTurn(args: {
       // 清哪几个由 `withoutTurnIdentity` 一处说了算(别在这里自己列名字)。
       env: withoutTurnIdentity({ ...runEnv }),
     });
+    noteStarted(taskId);
+    return run;
   }).catch((error: unknown) => {
     // 等着再送的时候停下的(或者再起没起来):开出来的那个气泡得有个交代,刷新后也看得见那句话还留着。
     if (waiting) {
@@ -297,6 +300,8 @@ export async function runTurn(args: {
 
     let text = "";
     let exit = 0;
+    // 说到一半被停的：退出码认不出来（有的 CLI 被停时照样按 0 收场），在消费结束那一刻记下。
+    let cut = false;
     let errorMsg: string | undefined;
     let noticeMsg = versionReplacementNotice;
     // CLI 否认过这条会话，或 Codex stderr 证明 thread 已 poisoned 吗（见
@@ -441,6 +446,7 @@ export async function runTurn(args: {
         }
       }
     } finally {
+      cut = isCanceling(taskId);
       untrackRun(taskId, handle);
       clearSessionWaiting(rowId, handle); // 这一轮的消费结束了,等待状态跟着撤(见 session-waiting.ts)
       clearTurnStall(rowId, handle);
@@ -533,14 +539,15 @@ export async function runTurn(args: {
     clearStallFailure(rowId, turnStart);
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
+    // `exit` / `cut` 是给「从停下处接着谈」认的（record.ts）：光看正文，说到一半的跟说完的长得一样。
     try {
-      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
+      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, exit, ...(cut ? { cut } : {}), notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
     } catch {
       /* best effort */
     }
     bus.publish({ type: "duet.progress", taskId, round, speaker, phase: "end", raisedHand: raised, at: endIso, startedAt: turnStart, durationMs });
-    // A manual stop killed this turn's subprocess → unwind to canceled (the top of
-    // each entry point catches CanceledRun).
+    // A manual stop killed this turn's subprocess → unwind (the top of each entry point
+    // catches CanceledRun and settles as paused / canceled).
     if (isCanceling(taskId)) throw new CanceledRun();
     // cliId 清成空串,调用方的 `resumeCliId: ... || undefined` 就会退化成「开新会话」——
     // 本次运行的后续轮次也不会再拿这个死 id 去 --resume。

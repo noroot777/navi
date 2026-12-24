@@ -3,7 +3,9 @@ import { join } from "node:path";
 import type { ServerEvent } from "@navi/shared";
 import { bus } from "../bus.js";
 import { RUNS_DIR } from "../paths.js";
-import { appendRow, readRows } from "./transcript-file.js";
+import { now } from "../util.js";
+import { currentRun, lastRound, readRecord } from "./record.js";
+import { appendRow } from "./transcript-file.js";
 
 export function recordGateEvent(event: Extract<ServerEvent, { type: "duet.gate" }>) {
   try {
@@ -49,8 +51,8 @@ export function recordTurnDiagnostic(event: Extract<ServerEvent, { type: "agent.
   bus.publish(event);
 }
 
-/** 上一个进程死在问讨论者的当中，那一轮没留下发言行：补一行失败的，用户刷新后看得见、也重试得到。写不成往外抛。 */
-export function appendUnsureTurn(taskId: string, speaker: "A" | "B", error: string, at: string): void {
-  const rounds = readRows(taskId).flatMap((row) => row?.speaker === "A" || row?.speaker === "B" ? [row.round ?? 0] : []);
-  appendRow(taskId, { round: Math.max(0, ...rounds) + 1, speaker, text: "", raised: false, agrees: false, error, at });
+/** 人说的那句没有哪一轮说得出它的下场（进程死在问的当中，或者没能接着谈）：补一行失败的，刷新后看得见。写不成往外抛。 */
+export async function appendUnheardTurn(taskId: string, speaker: "A" | "B", error: string): Promise<void> {
+  const { rows } = readRecord(taskId, await currentRun(taskId));
+  appendRow(taskId, { round: lastRound(rows) + 1, speaker, text: "", raised: false, agrees: false, forNote: true, error, at: now() });
 }

@@ -26,6 +26,7 @@ try {
   const { disputeOpenSettled } = await import("../src/dispute-open-sync.js");
   const { bus } = await import("../src/bus.js");
   await ensureSchema();
+  (await import("../src/launch-request.js")).holdLaunchesForBoot(); // 转出的任务建出来就要开工，这里不真起跑
 
   const at = new Date().toISOString();
   await db.insert(projects).values({ id: "p", name: "p", repoPath: root, createdAt: at });

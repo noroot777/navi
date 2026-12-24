@@ -48,6 +48,7 @@ try {
   const { releaseHeldReservations, releaseReservationAfterRuling } = await import("../src/free-review-ruling-release.js");
 
   await ensureSchema();
+  (await import("../src/launch-request.js")).holdLaunchesForBoot(); // 转出的任务建出来就要开工，这里不真起跑
   const at = new Date().toISOString();
   await db.insert(projects).values({ id: "p", name: "gate", repoPath: root, createdAt: at });
   await db.insert(agents).values({ id: "ex", name: "codex@test", type: "codex", model: "gpt-test", isDefault: true });

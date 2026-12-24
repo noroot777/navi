@@ -1,22 +1,13 @@
 // 「设置 → 桌面应用」：mac app 的应用菜单、Windows app 的托盘菜单里那几项，在这里也能点。点的是壳里同一段
 // 代码（lib/desktopApp.ts），确认框、重启服务这些照旧由壳弹原生的；这里只照壳推来的状态画。
-import { useEffect, useState } from "react";
 import { Button, Toggle } from "../components/ui.tsx";
-import { desktopPlatform, inDesktopApp, sendDesktopApp, watchDesktopApp, type DesktopAppState } from "../lib/desktopApp.ts";
+import { desktopPlatform, inDesktopApp, sendDesktopApp } from "../lib/desktopApp.ts";
+import { useDesktopApp } from "./useDesktopApp.tsx";
 
 export function DesktopAppSettings() {
-  const [app, setApp] = useState<DesktopAppState | null>(null);
-  const [fresh, setFresh] = useState(false);
-  const [silent, setSilent] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => watchDesktopApp((state, answered) => {
-    setApp(state);
-    setFresh(answered);
-    if (answered) setSilent(false);
-  }, () => setSilent(true)), [attempt]);
+  const { app, fresh, notice } = useDesktopApp();
   const mac = desktopPlatform() === "mac";
-  // 浏览器里拿着 `?settings=desktop-app` 的链接进来：导航里没有这一节，这里说清为什么是空的。
-  if (!inDesktopApp()) return <div className="settings-empty">在 Navi 的 mac 或 Windows 应用里打开才有这一节。</div>;
+  if (!inDesktopApp()) return notice;
 
   return (
     <>
@@ -26,23 +17,10 @@ export function DesktopAppSettings() {
           <p>{mac ? "和应用菜单「Navi」里的是同一份。" : "和托盘菜单里的是同一份。"}</p>
         </div>
       </header>
-      {silent && (
-        <div className="settings-empty">
-          <p>应用没有回应，拿不到这几项现在的状态。</p>
-          <Button variant="secondary" onClick={() => { setSilent(false); setAttempt((n) => n + 1); }}>重试</Button>
-        </div>
-      )}
+      {notice}
       {app && (
         <section className="settings-section">
           <div className="settings-card">
-            <div className="settings-row">
-              <div>
-                <b>Navi {app.version}</b>
-              </div>
-              {app.updates && (
-                <Button variant="secondary" onClick={() => sendDesktopApp("checkUpdates")}>检查更新…</Button>
-              )}
-            </div>
             <div className="settings-row">
               <div>
                 <b>登录时启动 Navi 服务</b>

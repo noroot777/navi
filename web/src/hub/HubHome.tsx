@@ -53,7 +53,7 @@ export function HubHome() {
           </div>
         </nav>
       </aside>
-      <main className="settings-main">
+      <main className="settings-main" data-swipe-area>
         <div className="settings-content">
           {section === "account" && <AccountSettings notify={notify} />}
           {section === "users" && admin && <UsersSettings notify={notify} onAccount={() => setSection("account")} />}

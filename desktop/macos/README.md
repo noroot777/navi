@@ -8,7 +8,7 @@ npm run build:mac                       # 只构建 → desktop/macos/build/Navi
 bash desktop/macos/build.sh --dmg       # 另出一份拖拽安装的 build/Navi.dmg（与发版同一个格式）
 ```
 
-构建要 Xcode 命令行工具（`swiftc`、编 node-pty 的 clang）和本机的 node/npm，按当前 Node 的架构生成 Apple 芯片（arm64）或 Intel（x64）安装包。最低 macOS 14，ad-hoc 签名。`NAVI_MAC_ARCH=arm64|x64` 可显式指定，但要与构建用的 Node 架构一致；Node、原生依赖缓存和 Swift 目标随架构切换，不做混合架构打包。
+构建要 Xcode 命令行工具（`swiftc`、编 node-pty 的 clang）和本机的 node/npm，按当前 Node 的架构生成 Apple 芯片（arm64）或 Intel（x64）安装包。最低 macOS 14，ad-hoc 签名（签名要求写成包标识，录屏等系统授权跨版本有效，见 `scripts/sign-app.sh`）。`NAVI_MAC_ARCH=arm64|x64` 可显式指定，但要与构建用的 Node 架构一致；Node、原生依赖缓存和 Swift 目标随架构切换，不做混合架构打包。
 
 ## 包里有什么
 
@@ -59,12 +59,12 @@ app 注册了 `navi://`（`build.sh` 写进 Info.plist）。`navi://open?project
 
 ## 自更新
 
-用 [Sparkle](https://sparkle-project.org) 2（版本和 sha256 钉在 `scripts/sparkle.mjs`，框架原样放进 `Contents/Frameworks`）。菜单「Navi → 检查更新…」，另外每 6 小时自己查一次。两个公开仓库，都在 `release.json` 里配：
+用 [Sparkle](https://sparkle-project.org) 2（版本和 sha256 钉在 `scripts/sparkle.mjs`，框架原样放进 `Contents/Frameworks`）。「设置 → 关于与更新」或菜单「Navi → 检查更新…」，另外每 6 小时自己查一次。两个公开仓库，都在 `release.json` 里配：
 
 - **安装包**在 [noroot777/navi](https://github.com/noroot777/navi)（`releaseRepo`；GitHub 上要先从 noroot777/ash 改名过来，没改名时发版脚本会拦下、不去新建）：每个版本一个 Release（tag `v<版本>`），Apple 芯片版 `Navi-<版本>.dmg`、Intel 版 `Navi-<版本>-intel.dmg` 和 Windows 安装包都在里面；0.3.5 及以前的 `navi-mac-v<版本>` / `navi-mac-intel-v<版本>` 和含构建号的包及链接不变。只出 dmg：新用户下载安装的、Sparkle 更新用的是同一个文件。
 - **appcast** 在素材库 [noroot777/materials](https://github.com/noroot777/materials)（`feedRepo`）的 `navi/mac/appcast.xml`，app 的 `SUFeedURL` 是它在 raw.githubusercontent 上的那份；每一版的下载地址指向 noroot777/navi 那个 Release 上的 dmg。改名前的 Ash.app 看的是同一个仓库里的 `ash/mac/appcast.xml`（`legacyAppcastPath`）：每次发版那一份换成一条「仅通知」的条目，见「从 Ash.app 升级」。
 
-**只靠 EdDSA 签名校验**：app 是 ad-hoc 签名，没有能跨版本延续的 Apple 签名身份，而 Sparkle 的规则是「Apple 签名身份和 EdDSA 密钥至少一样不变」。所以 Info.plist 里的 `SUPublicEDKey` **永远不能换**，换了已装的 app 就再也装不上新版。appcast 本身也签（`SURequireSignedFeed`），dmg 先验签再挂载（`SUVerifyUpdateBeforeExtraction`）：被改过的 dmg 或 appcast 一律拒装。公钥由 `build.sh` 从 `release.json` 写进 Info.plist；还没配公钥的构建不带更新源，菜单里也没有「检查更新…」。
+**只靠 EdDSA 签名校验**：app 是 ad-hoc 签名，没有能证明出处的 Apple 签名身份（签名要求里只有包标识，谁都能写），而 Sparkle 的规则是「Apple 签名身份和 EdDSA 密钥至少一样不变」。所以 Info.plist 里的 `SUPublicEDKey` **永远不能换**，换了已装的 app 就再也装不上新版。appcast 本身也签（`SURequireSignedFeed`），dmg 先验签再挂载（`SUVerifyUpdateBeforeExtraction`）：被改过的 dmg 或 appcast 一律拒装。公钥由 `build.sh` 从 `release.json` 写进 Info.plist；还没配公钥的构建不带更新源，菜单里也没有「检查更新…」。
 
 dmg 的格式（`scripts/make-dmg.sh`，按 Sparkle 2.10.1 的源码核对过）：UDZO 只读压缩镜像，不带许可协议；卷里是 `Navi.app`、指向 `/Applications` 的软链和 Finder 布局（`dmg/DS_Store`，由 `scripts/make-dmg-layout.py` 生成后入库，出包时不用 Finder）。Sparkle 挂载时跳过软链和隐藏文件、只拷出 app，再按已装那份的文件名（`Navi.app`）或包标识认出新版，所以卷里的名字固定是 `Navi.app`。dmg 不签：Sparkle 对 dmg 的「Apple 签名兜底」只认 Developer ID，ad-hoc 的 app 没有 team，这条兜底永远走不通，验签失败就是拒装。
 
@@ -295,7 +295,7 @@ NAVI_URL=http://127.0.0.1:14977 NAVI_DATA_DIR=/tmp/navi-try HOME=/tmp/navi-home 
 | `scripts/bundle-users.sh` | 还有哪些进程在用某个 .app（按真实文件身份认） |
 | `Sources/NaviConfig.swift` | 连哪台、自带运行时在哪、数据和日志放哪 |
 | `Sources/NaviWebView.swift` | 后台首击；鼠标按键手势按序交给输入法与 WebKit |
-| `Sources/HistorySwipe.swift` | 触摸板双指横扫后退 / 前进：页面不动，边上滑出一颗箭头 |
+| `Sources/HistorySwipe.swift` | 触摸板双指横扫后退 / 前进：页面不动，正文（页面用 `data-swipe-area` 标出来）的边上滑出一颗箭头 |
 | `Sources/MouseButtons.swift` | 页面事件里「哪几个键按着」只认本 app 见过的按下，系统卡住的键不作数 |
 | `Sources/LegacyIdentity.swift` | 改名前的 Ash.app 怎么交班：设置、网页数据、登录项接过来，旧包让位 |
 | `Sources/NaviHealth.swift` | 「端口上是谁」的唯一判据（数据根、自带代码、app 标记、窗口专用端口） |

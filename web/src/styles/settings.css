@@ -140,6 +140,38 @@
   color: var(--muted);
 }
 
+/* 「关于与更新」的抬头：应用图标、名字、版本，右边是检查更新。 */
+.settings-about {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.settings-about > div { flex: 1; min-width: 0; }
+
+.settings-about h1,
+.settings-about p { margin: 0; }
+
+.settings-about h1 { font-size: var(--t-lg); font-weight: var(--w-strong); line-height: 28px; }
+
+.settings-about p,
+.settings-about small { color: var(--muted); }
+
+.settings-about p { user-select: text; }
+
+.settings-about-mark {
+  display: grid;
+  width: 60px;
+  height: 60px;
+  flex: none;
+  place-items: center;
+  border-radius: 14px;
+}
+
+.settings-about + .settings-section .settings-row > b { flex: none; }
+.settings-about + .settings-section .settings-row > span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+
 /* 项目列表最近一次没读到、这一屏可能不是最新的：贴着标题说。 */
 .settings-stale {
   margin: -16px 0 24px;
