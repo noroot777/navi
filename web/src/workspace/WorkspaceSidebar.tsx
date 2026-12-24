@@ -32,6 +32,7 @@ export function WorkspaceSidebar({
   selectedRemoteTaskId,
   collapsed,
   spread,
+  isContent,
   width,
   onWidthChange,
   onProject,
@@ -76,6 +77,8 @@ export function WorkspaceSidebar({
   selectedRemoteTaskId: string | null;
   collapsed: boolean;
   spread: SidebarSpread;
+  /** 主区此刻没摆出来（铺开、窄屏只摆列表），这一栏就是正文。 */
+  isContent: boolean;
   width: number;
   onWidthChange: (width: number) => void;
   onProject: (projectId: string) => void;
@@ -203,7 +206,7 @@ export function WorkspaceSidebar({
   return (
     <>
     {!single && rail()}
-    <aside className={`workspace-sidebar${single ? " workspace-sidebar--single" : ""}${spread.laidOut ? " is-spread" : ""}${spread.open ? " is-spread-open" : ""}`} aria-label={single ? "Bot 与全部项目" : bot ? bot.name : taskMode ? TASK_MODE_LABEL : currentProject?.name ?? "项目"}>
+    <aside className={`workspace-sidebar${single ? " workspace-sidebar--single" : ""}${spread.laidOut ? " is-spread" : ""}${spread.open ? " is-spread-open" : ""}`} aria-label={single ? "Bot 与全部项目" : bot ? bot.name : taskMode ? TASK_MODE_LABEL : currentProject?.name ?? "项目"} data-swipe-area={isContent ? "" : undefined}>
       {content}
       {/* 分支胶囊跟着当前项目走（单栏里就是选中任务所在的项目）；单栏和任务模式里不止一个项目，胶囊上连名字一起写。 */}
       <SidebarBottom

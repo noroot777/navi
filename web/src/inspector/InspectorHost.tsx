@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -11,6 +12,7 @@ import {
 } from "react";
 import { Sidebar, SidebarSimple, X } from "@phosphor-icons/react";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
+import { TaskContentShown } from "../lib/taskViewing.ts";
 import { useNarrowScreen } from "../lib/useNarrowScreen.ts";
 import { InspectorHeadSlotProvider } from "./headActions.tsx";
 import { InspectorRail } from "./InspectorRail.tsx";
@@ -99,6 +101,7 @@ function InspectorHostState<Context>({
   const [state, setState] = useState(() => readState(storageKey, descriptors, defaultVisible, tabPolicy));
   const pendingEntry = useRef(tabPolicy?.entryReady === false);
   const [resizing, setResizing] = useState(false);
+  const contentShown = useContext(TaskContentShown);
   /** 头带中段那块动作位的真实节点，交给当前面板 portal 用（见 headActions.tsx）。 */
   const [headSlot, setHeadSlot] = useState<HTMLDivElement | null>(null);
   const descriptorById = useMemo(
@@ -376,7 +379,7 @@ function InspectorHostState<Context>({
 
   return (
     <div className="inspector-layout">
-      <div className="inspector-layout__main">
+      <div className="inspector-layout__main" data-swipe-area={contentShown ? "" : undefined}>
         {children({ visible: panelVisible, toggle, openTab, toggleButton })}
       </div>
       {/* 有保活的格时整栏收起也不卸，只藏：卸掉 aside 就把里面那份活现场一起卸了。 */}

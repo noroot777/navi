@@ -1,12 +1,13 @@
 import AppKit
 import WebKit
 
-/// 触摸板双指横扫 = 后退 / 前进。页面一动不动，只从那一侧的边上跟着手滑出一颗箭头，划过了松手才走。
+/// 触摸板双指横扫 = 后退 / 前进。页面一动不动，只从正文那一侧的边上跟着手滑出一颗箭头，划过了松手才走。
 ///
 /// WebKit 自带的那套（allowsBackForwardNavigationGestures）是给上一页拍张照、把当前整页推开，露出底下的照片，
 /// 没有只关动画的开关；Navi 的页面是铺满一屏的外壳，后退常常只换其中一块，整窗跟着平移就很突兀。所以不用它，
 /// 手势在这里认。起止取自 NSEvent 的 phase（页面里的 wheel 事件没有）；横着划的时候页面自己有没有东西要滚，
 /// 只有页面知道，手指一落下就问一次。
+/// 正文在哪也一并问来：页面用 `data-swipe-area` 标出它，箭头贴着它的左右边，不压在两旁的侧栏上；没标的页面按整扇窗算。
 final class HistorySwipe: NSObject, WKScriptMessageHandler {
   enum Direction { case back, forward }
 
@@ -31,6 +32,13 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
     var allowed: Set<Direction>?
     var direction: Direction?
     var releasedAt: TimeInterval?
+    /// 正文的左右边（webView 里的点），nil = 页面没标。
+    var area: ClosedRange<CGFloat>?
+  }
+
+  private struct Answer {
+    var directions: Set<Direction> = []
+    var area: ClosedRange<CGFloat>?
   }
 
   let indicator = HistorySwipeIndicator()
@@ -90,9 +98,10 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
           webView.canGoBack || webView.canGoForward else { return }
     let started = Gesture()
     gesture = started
-    askPage(at: webView.convert(event.locationInWindow, from: nil)) { [weak self] allowed in
+    askPage(at: webView.convert(event.locationInWindow, from: nil)) { [weak self] answer in
       guard let self, self.gesture === started else { return }
-      started.allowed = allowed
+      started.allowed = answer.directions
+      started.area = answer.area
       self.update(started)
       if let releasedAt = started.releasedAt { self.settle(started, at: releasedAt) }
     }
@@ -123,7 +132,7 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
       claimed = true
     }
     guard let direction = gesture.direction else { return }
-    indicator.track(direction, progress: distance(gesture, direction) / Self.commitment, dark: isPageDark)
+    indicator.track(direction, progress: distance(gesture, direction) / Self.commitment, in: gesture.area, dark: isPageDark)
   }
 
   private func release(_ event: NSEvent) {
@@ -174,15 +183,18 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
   private static let world = WKContentWorld.world(name: "NaviHistorySwipe")
 
   /// 指针底下，页面肯把哪几个方向让出来。答不上来（脚本出错、页面没了）按都不让算。
-  private func askPage(at point: NSPoint, then reply: @escaping (Set<Direction>) -> Void) {
+  private func askPage(at point: NSPoint, then reply: @escaping (Answer) -> Void) {
     guard let webView else { return }
     let scale = max(webView.pageZoom * webView.magnification, 0.1)
     ask(in: nil, ["x": point.x / scale, "y": point.y / scale, "within": NSNull()]) { [weak self] outer in
-      guard let index = outer["frame"] as? Int else { return reply(Self.directions(outer)) }
-      guard let self, let frame = self.hoveredFrame else { return reply([]) }
+      var answer = Answer(directions: Self.directions(outer))
+      if let edges = outer["area"] as? [Double], edges.count == 2, edges[0] <= edges[1] { answer.area = edges[0] * scale...edges[1] * scale }
+      guard let index = outer["frame"] as? Int else { return reply(answer) }
+      guard let self, let frame = self.hoveredFrame else { return reply(Answer()) }
       self.ask(in: frame, ["x": NSNull(), "y": NSNull(), "within": index]) { inner in
         // 内嵌页面里再套一层、又没报上来的，看不见就不动。
-        reply(inner["frame"] is Int ? [] : Self.directions(outer).intersection(Self.directions(inner)))
+        answer.directions.formIntersection(inner["frame"] is Int ? [] : Self.directions(inner))
+        reply(answer)
       }
     }
   }
@@ -220,6 +232,8 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
   ///  · 横向滚得动、又声明了 overscroll-behavior 的 —— 它说了滚到头也不往外传；
   ///  · 自己处理滚轮的（看图时滚轮是缩放）：看紧跟着的那一下有没有被 preventDefault。
   /// 捏合放大时 elementFromPoint 和 innerWidth 都已经按看得见的那一块算，整页的宽度要取 clientWidth。
+  /// area：正文的左右边。标了几处取最里面摆出来的（开着右侧面板时，它左边那一块才是正文）。它再窄也还是正文，
+  /// 换成外面那块就把侧栏包进来了；放不放得下由画箭头的那边迁就。
   /// frame / within：内嵌页面是 window 里的第几个，跨源也读得到，用来对上「外层指着的」和「正在答的」是同一个。
   private static let question = """
     const view = window.visualViewport;
@@ -251,26 +265,88 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
       if (position > 1 || style.overscrollBehaviorX !== "auto") left = true;
       if (position < range - 1 || style.overscrollBehaviorX !== "auto") right = true;
     }
+    // 赶在等滚轮之前量：放大时划到头，页面会先弹出去一点。
+    const content = [...document.querySelectorAll("[data-swipe-area]")].filter((node) => node.getClientRects().length).pop()?.getBoundingClientRect();
+    const area = content ? [content.left, content.right].map((edge) => Math.min(Math.max(edge, 0), innerWidth)) : null;
     const taken = frame === null && !(left && right) && await new Promise((resolve) => {
       addEventListener("wheel", (event) => setTimeout(() => resolve(event.defaultPrevented)), { capture: true, passive: true, once: true });
       setTimeout(() => resolve(false), 100);
     });
-    return { back: !left && !taken, forward: !right && !taken, frame };
+    return { back: !left && !taken, forward: !right && !taken, frame, area };
     """
 }
 
-/// 贴着边滑出来的那颗圆箭头；划够了变成实心。只画，不接任何事件。
+/// 贴着正文的边滑出来的那颗圆箭头；划够了变成实心。只画，不接任何事件。
+/// 这一层本身铺满正文那一段、裁掉伸到外面的部分：箭头从正文边上露出来，不从旁边的侧栏上滑过去。
 final class HistorySwipeIndicator: NSView {
-  private static let size: CGFloat = 36
   private static let inset: CGFloat = 14
 
   private(set) var direction = HistorySwipe.Direction.back
-  private(set) var armed = false
   private(set) var isShown = false
+  let arrow = HistorySwipeArrow()
+  var armed: Bool { arrow.armed }
+
+  init() {
+    super.init(frame: .zero)
+    isHidden = true
+    wantsLayer = true
+    clipsToBounds = true
+    addSubview(arrow)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  override func isAccessibilityElement() -> Bool { false }
+
+  /// area = 正文的左右边，nil 按整扇窗算。
+  func track(_ direction: HistorySwipe.Direction, progress: CGFloat, in area: ClosedRange<CGFloat>?, dark: Bool) {
+    guard let host = superview else { return }
+    isShown = true
+    self.direction = direction
+    appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    let area = area ?? 0...host.bounds.width
+    frame = NSRect(x: area.lowerBound, y: 0, width: area.upperBound - area.lowerBound, height: host.bounds.height)
+    isHidden = false
+    arrow.show(direction, armed: progress >= 1)
+    place(min(progress, 1), animated: false)
+  }
+
+  func dismiss(committed: Bool) {
+    guard isShown else { return }
+    isShown = false
+    arrow.show(direction, armed: committed)
+    // 走了就在原地淡掉，没走就缩回边上。
+    place(committed ? 1 : 0, animated: true)
+  }
+
+  private func place(_ progress: CGFloat, animated: Bool) {
+    let size = HistorySwipeArrow.size
+    // 正文窄到放不下整段留白时往里收，箭头停在正中，不伸到另一边的侧栏上。
+    let inset = min(Self.inset, max(0, (bounds.width - size) / 2))
+    let travel = (size + inset) * progress - size
+    let origin = NSPoint(x: direction == .back ? travel : bounds.width - size - travel,
+                         y: ((bounds.height - size) / 2).rounded())
+    // 时长 0 也走动画通道：上一次收回还没放完时，直接设值会被它接着改。
+    NSAnimationContext.runAnimationGroup({ context in
+      context.duration = animated ? 0.2 : 0
+      arrow.animator().setFrameOrigin(origin)
+      arrow.animator().alphaValue = animated ? 0 : min(1, progress * 2)
+    }, completionHandler: { [weak self] in
+      guard let self, !self.isShown else { return }
+      self.isHidden = true
+    })
+  }
+}
+
+final class HistorySwipeArrow: NSView {
+  static let size: CGFloat = 36
+
+  private var direction = HistorySwipe.Direction.back
+  private(set) var armed = false
 
   init() {
     super.init(frame: NSRect(x: 0, y: 0, width: Self.size, height: Self.size))
-    isHidden = true
     wantsLayer = true
     let shadow = NSShadow()
     shadow.shadowColor = NSColor.black.withAlphaComponent(0.18)
@@ -282,42 +358,12 @@ final class HistorySwipeIndicator: NSView {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-  override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func isAccessibilityElement() -> Bool { false }
 
-  func track(_ direction: HistorySwipe.Direction, progress: CGFloat, dark: Bool) {
-    isShown = true
+  func show(_ direction: HistorySwipe.Direction, armed: Bool) {
     self.direction = direction
-    armed = progress >= 1
-    appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-    isHidden = false
-    place(min(progress, 1), animated: false)
+    self.armed = armed
     needsDisplay = true
-  }
-
-  func dismiss(committed: Bool) {
-    guard isShown else { return }
-    isShown = false
-    armed = committed
-    needsDisplay = true
-    // 走了就在原地淡掉，没走就缩回边上。
-    place(committed ? 1 : 0, animated: true)
-  }
-
-  private func place(_ progress: CGFloat, animated: Bool) {
-    guard let host = superview else { return }
-    let travel = (Self.size + Self.inset) * progress - Self.size
-    let origin = NSPoint(x: direction == .back ? travel : host.bounds.width - Self.size - travel,
-                         y: ((host.bounds.height - Self.size) / 2).rounded())
-    // 时长 0 也走动画通道：上一次收回还没放完时，直接设值会被它接着改。
-    NSAnimationContext.runAnimationGroup({ context in
-      context.duration = animated ? 0.2 : 0
-      animator().setFrameOrigin(origin)
-      animator().alphaValue = animated ? 0 : min(1, progress * 2)
-    }, completionHandler: { [weak self] in
-      guard let self, !self.isShown else { return }
-      self.isHidden = true
-    })
   }
 
   override func draw(_ dirtyRect: NSRect) {

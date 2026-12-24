@@ -1,10 +1,11 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ProjectView, Task, TaskListItem } from "@navi/shared";
 import { BOT_AGENT_TYPES, BOT_COMPACT_FOCUS_MAX, splitBotTaskRefs, type BotView } from "@navi/shared/bot";
 import type { TimelineNotice } from "@navi/shared/timeline-notice";
 import { Broom, Stack } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
 import type { Notify } from "../lib/notify.ts";
+import { TaskContentShown } from "../lib/taskViewing.ts";
 import { useConversation } from "../lib/useConversation.ts";
 import { useSkills } from "../lib/useSkills.ts";
 import { blocker, shown, useTaskActions } from "../lib/useTaskActions.ts";
@@ -69,6 +70,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
   onBotUpdated: (bot: BotView) => void;
   notify: Notify;
 }) {
+  const contentShown = useContext(TaskContentShown);
   const conversation = useConversation(task.id);
   // 看到了第几轮认正文自己摆到的那一轮（布局收没收起、页面在不在前台由 hook 自己看）。
   useMarkBotRead(task.id, conversation.shownThrough);
@@ -133,7 +135,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
 
   return (
     <section className="bot-page" aria-label={bot.name}>
-      <div className="bot-page-main task-detail-main">
+      <div className="bot-page-main task-detail-main" data-swipe-area={contentShown ? "" : undefined}>
         {header}
         <TaskRefProvider render={card}>
           <BotFeedContext.Provider value={feed}>

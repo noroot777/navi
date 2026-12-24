@@ -52,6 +52,7 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
     <div id="canvas" style="top:200px">canvas</div>
     <iframe id="frame" sandbox="allow-scripts" style="top:240px" srcdoc="<style>body{margin:0}</style>
       <div style='width:300px;height:40px;overflow-x:auto;float:left'><p style='width:900px;margin:0;height:20px'>wide</p></div>plain"></iframe>
+    <main data-swipe-area style="position:absolute;top:0;bottom:0;left:120px;right:0;pointer-events:none"><p id="inner" style="margin:0 90px 0 0">text</p></main>
     <div id="menu" style="top:280px"><p style="height:200px">tall</p></div>
     <script>canvas.addEventListener('wheel',event=>event.preventDefault(),{passive:false})</script>
     """), forURLScheme: "swipe-probe")
@@ -106,6 +107,11 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
     scroll(0, 0, end, at: point)
   }
   func page() -> String { js("location.hash") }
+  /// 箭头在窗口里的左右边。
+  func arrow() -> (left: CGFloat, right: CGFloat) {
+    let box = container.convert(swipe.indicator.arrow.bounds, from: swipe.indicator.arrow)
+    return (box.minX, box.maxX)
+  }
   func settled(_ expected: String, _ message: String) { eventually("\(message) (at \(page()))") { page() == expected } }
   func stays(_ expected: String, _ message: String) {
     spin(0.35)
@@ -122,23 +128,66 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
 
   // 页面一动不动，只有箭头跟着手走；够远变实心，松手才走。
   var seen: (shown: Bool, armed: Bool, x: CGFloat) = (false, false, 0)
-  drag(12, steps: 5, end: .ended) { seen = (swipe.indicator.isShown, swipe.indicator.armed, swipe.indicator.frame.minX) }
+  drag(12, steps: 5, end: .ended) { seen = (swipe.indicator.isShown, swipe.indicator.armed, arrow().left) }
   require(seen.shown && !seen.armed, "a short pull shows an outlined arrow (\(seen))")
   stays("#c", "letting go early stays on this page")
   drag(12, steps: 10) {
-    seen = (swipe.indicator.isShown, swipe.indicator.armed, swipe.indicator.frame.minX)
+    seen = (swipe.indicator.isShown, swipe.indicator.armed, arrow().left)
     require(webView.frame == container.bounds && page() == "#c", "the page neither moves nor navigates while the fingers are down")
   }
-  require(seen.shown && seen.armed && seen.x == 14, "a full pull arms the arrow at the left edge (\(seen))")
+  require(seen.shown && seen.armed && seen.x == 134, "a full pull arms the arrow at the left edge of the content, clear of the sidebar (\(seen))")
   settled("#b", "releasing a full pull goes back")
   scroll(-30, 0, .none, momentum: 1, at: (320, 110))
   spin(0.1)
   require(js("strip.scrollLeft") == "0", "momentum after the swipe does not scroll the page it landed on")
-  drag(-12, steps: 10) { seen = (swipe.indicator.isShown, swipe.indicator.armed, swipe.indicator.frame.maxX) }
-  require(seen.armed && seen.x == 626, "going forward pulls the arrow from the right edge (\(seen))")
+  drag(-12, steps: 10) { seen = (swipe.indicator.isShown, swipe.indicator.armed, arrow().right) }
+  require(seen.armed && seen.x == 626, "going forward pulls the arrow from the right edge of the content (\(seen))")
   settled("#c", "the opposite swipe goes forward")
   drag(-12, steps: 10)
   stays("#c", "nothing ahead, nothing happens")
+
+  // 右边开着面板：正文是里面那一块，向右的箭头停在面板左边。
+  func arrowAt(_ step: Int32) -> (left: CGFloat, right: CGFloat) {
+    var place: (left: CGFloat, right: CGFloat) = (0, 0)
+    drag(step, steps: 10) { place = arrow() }
+    return place
+  }
+  _ = js("inner.dataset.swipeArea=''")
+  var place = arrowAt(12)
+  require(place.left == 134, "the inner area shares the left edge (\(place))")
+  settled("#b", "back with a panel open")
+  place = arrowAt(-12)
+  require(place.right == 536, "the forward arrow stays clear of a right-hand panel (\(place))")
+  settled("#c", "forward with a panel open")
+  // 面板把正文挤得很窄：正文还是那一块，不能换成把面板也包进来的外层。
+  for (width, right) in [(95, 201), (44, 160)] as [(Int, CGFloat)] {
+    _ = js("inner.style.width='\(width)px'")
+    place = arrowAt(12)
+    require(place.left >= 120 && place.right <= 120 + CGFloat(width), "the back arrow fits a \(width)px content area (\(place))")
+    settled("#b", "back with \(width)px of content")
+    place = arrowAt(-12)
+    require(place.right == right, "the forward arrow stays inside a \(width)px content area (\(place))")
+    settled("#c", "forward with \(width)px of content")
+  }
+  _ = js("inner.style.width='0px'")
+  drag(12, steps: 10) { require(swipe.indicator.frame.width == 0, "content squeezed to nothing draws nothing over the panel (\(swipe.indicator.frame))") }
+  settled("#b", "back with no room for content")
+  drag(-12, steps: 10)
+  settled("#c", "forward with no room for content")
+  _ = js("inner.style.display='none'")
+  place = arrowAt(12)
+  settled("#b", "back with the inner area hidden")
+  place = arrowAt(-12)
+  require(place.right == 626, "a hidden area does not count (\(place))")
+  settled("#c", "forward with the inner area hidden")
+  // 没标正文的页面：贴着窗口的边。
+  _ = js("inner.remove();const kept=document.querySelector('main');delete kept.dataset.swipeArea")
+  place = arrowAt(12)
+  require(place.left == 14, "a page that marks nothing falls back to the window edge (\(place))")
+  settled("#b", "back on an unmarked page")
+  drag(-12, steps: 10)
+  settled("#c", "forward on an unmarked page")
+  _ = js("document.querySelector('main').dataset.swipeArea=''")
 
   drag(12, steps: 10, end: .cancelled)
   stays("#c", "a cancelled gesture does not navigate")
@@ -219,7 +268,9 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   stays("#b", "hit testing follows the panned viewport")
   _ = js("strip.scrollLeft=0")
   spin(0.2)
-  drag(-12, steps: 10, at: (500, 100))
+  // 画面从 320 起，左栏已经在外面，正文铺满整扇窗。
+  drag(-12, steps: 10, at: (500, 100)) { place = arrow() }
+  require(place.right == 626, "the arrow follows the visible part of a zoomed page (\(place))")
   settled("#c", "a zoomed page at its right edge lets the swipe through")
   webView.setMagnification(1, centeredAt: .zero)
   eventually("back to normal size") { js("visualViewport.scale") == "1" }
@@ -268,13 +319,13 @@ private func shoot(_ indicator: HistorySwipeIndicator, to path: String) {
       let (dark, armed) = look
       (dark ? NSColor(white: 0.08, alpha: 1) : NSColor(white: 0.94, alpha: 1)).setFill()
       NSRect(x: index * 60, y: 0, width: 60, height: 60).fill()
-      indicator.track(armed ? .forward : .back, progress: armed ? 1 : 0.7, dark: dark)
+      indicator.track(armed ? .forward : .back, progress: armed ? 1 : 0.7, in: nil, dark: dark)
       let shot = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 108, pixelsHigh: 108, bitsPerSample: 8, samplesPerPixel: 4,
         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-      shot.size = indicator.bounds.size
+      shot.size = indicator.arrow.bounds.size
       let context = NSGraphicsContext(bitmapImageRep: shot)!
-      indicator.displayIfNeeded()
-      indicator.layer!.render(in: context.cgContext)
+      indicator.arrow.displayIfNeeded()
+      indicator.arrow.layer!.render(in: context.cgContext)
       shot.draw(in: NSRect(x: index * 60 + 12, y: 12, width: 36, height: 36), from: .zero, operation: .sourceOver, fraction: 1,
         respectFlipped: false, hints: nil)
     }
