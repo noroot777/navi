@@ -1,10 +1,13 @@
-/** mdast 里的一段文字。`offsets` 是每个字在原文里的位置（末尾多一项：最后一个字之后），见 markdownSourceMap。 */
+/**
+ * mdast 里的一段文字。`offsets` 是每个字在原文里的位置（末尾多一项：最后一个字之后），见 markdownSourceMap；
+ * `range` 是插件自己认出来的节点（没有 position）连记号占的那一截。
+ */
 export type MarkdownNode = {
   type: string;
   value?: string;
   url?: string;
   children?: MarkdownNode[];
-  data?: { hName?: string; hProperties?: Record<string, unknown>; offsets?: number[] };
+  data?: { hName?: string; hProperties?: Record<string, unknown>; offsets?: number[]; range?: [number, number] };
   position?: { start: { offset?: number }; end: { offset?: number } };
 };
 

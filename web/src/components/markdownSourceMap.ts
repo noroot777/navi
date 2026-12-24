@@ -151,10 +151,15 @@ const span = (properties: Record<string, string>, child: MarkdownNode): Markdown
   { type: "sourceText", data: { hName: "span", hProperties: properties }, children: [child] }
 );
 
+const OBJECTS = new Set(["image", "imageReference", "footnoteReference"]);
+
 /** 必须排在最后：写下去的是拆完之后每一段的位置。 */
 export const remarkSourceMap = () => function write(node: MarkdownNode): void {
   node.children = node.children?.map((child, index) => {
     write(child);
+    const { start, end } = child.position ?? {};
+    // 图片、脚注角标没有字，选没选中看整个。
+    if (OBJECTS.has(child.type) && start && end) return span({ dataSourceObject: `${start.offset}:${end.offset}` }, child);
     return writeOffsets(node, child, index);
   });
 };
@@ -243,6 +248,8 @@ function isLeftward(node: Text, from: number, to: number): boolean {
 
 export type CaretBox = { left: number; top: number; height: number };
 
+type Picked = { node: Node; span: Span };
+
 type Glyph = { run: Run; char: number; box: DOMRect };
 
 /** 跟这个位置画在同一行上的那些字。 */
@@ -302,13 +309,21 @@ export function readSourceMap(root: Element, source: string) {
     isLive: () => runs.every(({ node }) => root.contains(node)),
     /** 屏幕上选中的这一段是原文里的哪几段；里面没有一个来自原文的字时是 null。 */
     selectionOf(range: Range): SourceSelection | null {
-      const spans = runs.flatMap(({ node, offsets }): Span[] => {
+      const texts = runs.flatMap(({ node, offsets }): Picked[] => {
         if (!range.intersectsNode(node)) return [];
         const from = offsets[node === range.startContainer ? range.startOffset : 0]!;
         const to = offsets[node === range.endContainer ? range.endOffset : node.length]!;
-        return from < to ? [[from, to]] : [];
+        return from < to ? [{ node, span: [from, to] }] : [];
       });
-      return spans[0] ? { spans, first: spans[0] } : null;
+      const objects = [...root.querySelectorAll<HTMLElement>("[data-source-object]")].flatMap((node): Picked[] => {
+        // 整个在里面才算：选区只是挨着它，不算选中了它。
+        const whole = document.createRange();
+        whole.selectNodeContents(node);
+        const inside = range.compareBoundaryPoints(Range.START_TO_START, whole) <= 0 && range.compareBoundaryPoints(Range.END_TO_END, whole) >= 0;
+        return inside ? [{ node, span: node.dataset.sourceObject!.split(":").map(Number) as Span }] : [];
+      });
+      const picked = [...texts, ...objects].sort((a, b) => (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+      return picked[0] ? { spans: picked.map(({ span }) => span), first: picked[0].span } : null;
     },
     /**
      * 点在屏幕上这一点，光标落在原文第几个字、画在哪儿。

@@ -1,253 +1,311 @@
 // 在渲染好的正文上选中一段，打字、删除、粘贴时原文该怎么改。
 //
-// 屏幕上连着的一段，在原文里不一定连着：脚注画在文末、写在中间；链接的定义压根不画出来；选到一半的粗体，
-// 另一半还要靠那对 `**`。把它压成「从第几个字到第几个字」交给输入框，夹在中间没选中的就一起没了。所以按语法树
-// 算：**只动选中的字，没选中的一个不少，留下来的记号仍然成对。**
+// 屏幕上连着的一段，在原文里不一定连着；删掉几个字，剩下的记号也不一定还认得出来。哪种写法挨着哪种写法会坏，
+// 列不完，所以不靠列举担保，而是**改完重新解析一遍对账**（keepsRest）：没选中的每一样东西都还在，套着的样式没变，
+// 没有多出来一个记号被画成字。对不上就换一种改法；都不行就不改，由调用方亮出原文让人自己来。
+//
+// 怎么改是在语法树上算的（makeRun）：选中的拿掉，新写的字放在选区开头，剩下的照原文抄回去，样式的记号重新套上。
 
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
-import { gfm } from "micromark-extension-gfm";
-import { remarkSourceOffsets, type SourceSelection, type Span } from "./markdownSourceMap.ts";
-import type { MarkdownNode } from "./markdownText.ts";
+import { readMarkdown, type Atom, type Frame, type Inline, type Leaf, type Mark } from "./markdownModel.ts";
+import type { SourceSelection } from "./markdownSourceMap.ts";
 
 /** 把 [from, to) 换成 `insert`，光标停在 `caret`。 */
 export type SourceEdit = { from: number; to: number; insert: string; caret: number };
 
-type Mark = { type: string; from: number; to: number; open: Span; close: Span; loose: boolean };
+type Typed = { kind: "typed"; text: string };
+type Item = Atom | Typed | { kind: "gap" } | (Omit<Mark, "children"> & { children: Item[]; touched: boolean });
+type MarkItem = Extract<Item, { kind: "mark" }>;
+/** 写回去的一截：`at` 是它在原来的原文里的位置，新写的字和重新套上的记号没有。 */
+type Piece = { text: string; at: number | null; typed?: boolean };
 
-/** 整块都选中了的代码块、表格、脚注。 */
-type Solid = { type: string; range: Span };
+/** 一处改动：几块并成一块，[from, to) 换成 `items`。 */
+type Run = { from: number; to: number; leaf: Leaf; items: Item[] };
 
-/** 靠两边挨着什么字才算数的记号：挨着空白、标点就可能不成对。 */
-const FLANKED = new Set(["strong", "emphasis", "delete"]);
-const MARKED = new Set([...FLANKED, "link", "linkReference", "inlineCode"]);
-
-const isBlank = (char: string) => !char || /\s/.test(char);
-const isPunctuation = (char: string) => /[\p{P}\p{S}]/u.test(char);
-
-/** 记号的内侧、外侧各挨着这个字时，还认不认（CommonMark 的 flanking 规则）。 */
-const holds = (marker: string, inside: string, outside: string) => {
-  if (isBlank(inside)) return false;
-  if (marker === "_") return isBlank(outside) || isPunctuation(outside);
-  return !isPunctuation(inside) || isBlank(outside) || isPunctuation(outside);
+/** 同一处改动的几种写法，前面的对不上才用后面的。 */
+type Style = {
+  /** 新写的字不跟着套样式。 */
+  bare?: boolean;
+  /** 一块开头剩下的空白不要了：画不出来，留着却会改了列表的缩进。 */
+  trim?: boolean;
+  /** 里侧是标点、图片、代码的样式紧贴着外面的字就不认：外面空一格。 */
+  spaced?: boolean;
+  /** 整块都空了就连块一起拿掉（列表项、引用）。 */
+  drop?: boolean;
+  /** 新写的字里的记号都当普通字。 */
+  literal?: boolean;
 };
 
-function parseSource(source: string) {
-  const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }) as MarkdownNode;
-  remarkSourceOffsets()(tree, { toString: () => source });
-  return tree;
-}
+const PUNCTUATION = /[!-/:-@[-`{-~]/;
+/** 靠两边挨着什么字才算数的记号：里侧不能是空白。 */
+const FLANKED = new Set(["strong", "emphasis", "delete"]);
+const isMark = (item: Item | undefined): item is MarkItem => item?.kind === "mark";
 
-const rangeOf = (node: MarkdownNode): Span | null => (
-  node.position ? [node.position.start.offset!, node.position.end.offset!] : null
-);
-
-function markOf(node: MarkdownNode & { referenceType?: string }): Mark | null {
-  const range = rangeOf(node);
-  if (!range || !MARKED.has(node.type)) return null;
-  const [from, to] = range;
-  const inner = node.type === "inlineCode"
-    ? node.data?.offsets && [node.data.offsets[0]!, node.data.offsets.at(-1)!]
-    : node.children?.length && [node.children[0]!.position?.start.offset ?? from, node.children.at(-1)!.position?.end.offset ?? to];
-  if (!inner) return null;
-  // 只写了名字的引用链接，名字改一半就对不上定义了。
-  const loose = node.type === "linkReference" && node.referenceType !== "full";
-  return { type: node.type, from, to, open: [from, inner[0]!], close: [inner[1]!, to], loose };
-}
-
-export function replaceSelection(source: string, { spans, first }: SourceSelection, text: string): SourceEdit {
-  const tree = parseSource(source);
-  const picked = new Uint8Array(source.length + 1);
-  for (const [from, to] of spans) picked.fill(1, from, to);
-  // 看得见却没选中的字（连同不画出来的链接定义）；`left[i]` 是前 i 个里有几个。
-  const kept = new Uint8Array(source.length + 1);
-  const nodes: { node: MarkdownNode & { identifier?: string }; range: Span }[] = [];
-  const marks: Mark[] = [];
-  const collect = (node: MarkdownNode) => {
-    const range = rangeOf(node);
-    const offsets = node.data?.offsets;
-    if (offsets) for (let at = offsets[0]!; at < offsets.at(-1)!; at += 1) if (!picked[at]) kept[at] = 1;
-    if (range && node.type === "definition") kept.fill(1, ...range);
-    node.children?.forEach(collect);
-    if (range) nodes.push({ node, range });
-    const mark = markOf(node);
-    if (mark) marks.push(mark);
-  };
-  collect(tree);
-  // 段内的换行画成 <br>，不算选中的字；前后两个字都选中了，它就在选区里。
-  let within = false;
-  let breaks: number[] = [];
-  for (let at = 0; at < source.length; at += 1) {
-    if (kept[at] && source[at] === "\n") breaks.push(at);
-    else if (kept[at] || picked[at]) {
-      if (within && picked[at]) for (const lineEnd of breaks) [picked[lineEnd], kept[lineEnd]] = [1, 0];
-      within = !!picked[at];
-      breaks = [];
+export function replaceSelection(source: string, selection: SourceSelection, text: string): SourceEdit | null {
+  const { leaves, atoms } = readMarkdown(source);
+  const picked = pickedAtoms(source, atoms, selection);
+  const under = (at: number) => atoms.find((atom) => picked.has(atom) && atom.from <= at && atom.to > at);
+  const home = under(selection.first[0]) ?? selection.spans.map(([from]) => under(from)).find(Boolean);
+  if (!home) return null;
+  const kept = atoms.filter((atom) => !picked.has(atom));
+  const attempt = (written: string, style: Style) => {
+    const runs = collectRuns(source, leaves, picked, home, written, style);
+    // 删掉前面的字，后面的标点可能变成了记号（`a - b` 删掉 a）：哪个变了就给哪个加反斜杠。
+    const escaped = new Set<number>();
+    for (let round = 0; round < 6; round += 1) {
+      const result = write(source, runs, home, escaped);
+      const lost = keepsRest(result, kept, runs);
+      if (lost === true) return result.edit;
+      const next = lost && kept.slice(kept.indexOf(lost), kept.indexOf(lost) + 12)
+        .find((atom) => atom.leaf === lost.leaf && PUNCTUATION.test(source[atom.from]!) && atom.value === source[atom.from] && !escaped.has(atom.from));
+      if (!next) return null;
+      escaped.add(next.from);
     }
+    return null;
+  };
+  const styles: Style[] = [
+    {}, { drop: true }, { trim: true }, { trim: true, spaced: true }, ...(text ? [{ trim: true, bare: true }] : []),
+    ...(text.length > 1 ? [{ trim: true, literal: true }, { trim: true, literal: true, spaced: true }] : []),
+  ];
+  for (const style of styles) {
+    const edit = attempt(text, style);
+    if (edit) return edit;
   }
-  const left = new Uint32Array(source.length + 2);
-  for (let at = 0; at <= source.length; at += 1) left[at + 1] = left[at]! + kept[at]!;
-  const isWhole = ([from, to]: Span) => left[to] === left[from];
-  const touched = ([from, to]: Span) => picked.subarray(from, to).includes(1);
-
-  // 代码块、表格的格子、脚注：只选了一部分时，里外不能并成一段，各删各的。
-  const cell = new Uint32Array(source.length + 1);
-  const solid: Solid[] = [];
-  const isolate = (range: Span) => cell.fill(range[0] + 1, ...range);
-  for (const { node, range } of nodes) {
-    if (!["code", "table", "footnoteDefinition"].includes(node.type) || !touched(range)) continue;
-    if (node.type !== "footnoteDefinition" && isWhole(range)) solid.push({ type: node.type, range });
-    else if (node.type !== "table") isolate(range);
-    else node.children!.flatMap((row) => row.children ?? []).map(rangeOf).forEach((range) => range && isolate(range));
-  }
-
-  const groups: Span[] = [];
-  let open = false;
-  for (let at = 0; at < source.length; at += 1) {
-    if (kept[at]) open = false;
-    if (!picked[at]) continue;
-    const last = groups.at(-1);
-    if (open && last && cell[last[0]] === cell[at]) last[1] = at + 1;
-    else groups.push([at, at + 1]);
-    open = true;
-  }
-
-  // 脚注的字全选了，正文里还引着它的：定义留个空的，不然引用变成一串方括号。
-  const isCited = (identifier?: string) => nodes.some(({ node, range: [from, to] }) => (
-    node.type === "footnoteReference" && node.identifier === identifier && !groups.some((group) => group[0] <= from && group[1] >= to)
-  ));
-  for (const { node, range } of nodes) {
-    if (node.type === "footnoteDefinition" && touched(range) && isWhole(range) && !isCited(node.identifier)) solid.push({ type: node.type, range });
-  }
-
-  const home = Math.max(0, groups.findIndex(([from, to]) => first[0] >= from && first[0] < to));
-  const edits = groups.map((group, index) => editGroup(source, group, marks, solid, isWhole, index === home ? text : ""));
-  let insert = "";
-  let caret = 0;
-  const from = edits[0]!.from;
-  edits.forEach((edit, index) => {
-    if (index) insert += source.slice(edits[index - 1]!.to, edit.from);
-    if (index === home) caret = from + insert.length + edit.caret;
-    insert += edit.insert;
-  });
-  return { from, to: edits.at(-1)!.to, insert, caret };
+  // 敲下的是半个记号（反引号、星号）：它本来就要改变后面的样子，另一半还没敲。别处照样不能坏。
+  if (text.length !== 1 || !PUNCTUATION.test(text)) return null;
+  const neutral = attempt("x", {});
+  return neutral && { ...neutral, insert: neutral.insert.slice(0, neutral.caret - neutral.from - 1) + text + neutral.insert.slice(neutral.caret - neutral.from) };
 }
 
-/** 一段连着的：中间全删，两头跨着的记号补齐。`caret` 从 `insert` 开头算起。 */
-function editGroup(source: string, [start, end]: Span, marks: Mark[], solid: Solid[], isWhole: (range: Span) => boolean, text: string): SourceEdit {
-  const joins = (left: Mark, right: Mark) => (
-    (FLANKED.has(left.type) || left.type === "inlineCode") && left.type === right.type
-    && source.slice(...left.open) === source.slice(...right.open)
-  );
-  const pairs = (mark: Mark, inside: string, outside: string) => (
-    !mark.loose && (!FLANKED.has(mark.type) || holds(source[mark.from]!, inside, outside))
-  );
-  let from = start;
-  let to = end;
-  // 整个选中的：选区还伸到它外面，记号跟着走；正好就是它，删除时跟着走，换成别的字时留着，还是粗体。
-  for (const mark of marks) {
-    if (mark.to <= from || mark.from >= to || !isWhole([mark.from, mark.to])) continue;
-    if (mark.from < from && mark.to > to && text && !mark.loose) continue;
-    from = Math.min(from, mark.from);
-    to = Math.max(to, mark.to);
+function pickedAtoms(source: string, atoms: Atom[], { spans }: SourceSelection): Set<Atom> {
+  const covered = new Uint8Array(source.length + 1);
+  for (const [from, to] of spans) covered.fill(1, from, to);
+  const picked = new Set<Atom>();
+  let within = false;
+  let between: Atom[] = [];
+  for (const atom of atoms) {
+    if (atom.kind === "between") {
+      between.push(atom);
+      continue;
+    }
+    const inside = atom.kind !== "fixed" && covered.subarray(atom.from, atom.to).includes(1);
+    if (inside) picked.add(atom);
+    // 自己选不中的，两边都选中了就在里面；中间隔着链接定义也算。
+    if (atom.kind === "fixed") continue;
+    if (inside && within) for (const each of between) picked.add(each);
+    within = inside;
+    between = [];
   }
-  for (const { type, range: [solidFrom, solidTo] } of solid) {
-    if (solidTo <= from || solidFrom >= to) continue;
-    // 代码块里的字换成别的，还是代码块；表格一个格子都不剩，就没有表格了。
-    if (solidFrom < from && solidTo > to && text && type === "code") continue;
-    from = Math.min(from, solidFrom);
-    to = Math.max(to, solidTo);
-  }
+  return picked;
+}
 
-  // 选到了换行：下一行开头的引用号、缩进是跟着这个换行来的。
-  if (source[to - 1] === "\n") to += /^[ \t>]*/.exec(source.slice(to))![0].length;
+function collectRuns(source: string, leaves: Leaf[], picked: Set<Atom>, home: Atom, text: string, style: Style): Run[] {
+  const keyOf = ({ type, from }: Frame) => `${type}:${from}`;
+  // 里面还有东西留着的；正文里还引着的脚注也算，定义留个空的，不然引用变成一串方括号。
+  const staying = new Set<string>();
+  const cited = new Set(leaves.flatMap((leaf) => leaf.atoms).filter((atom) => !picked.has(atom)).map((atom) => atom.value));
+  for (const leaf of leaves) {
+    const stays = leaf.type !== "note" && leaf.atoms.some((atom) => !picked.has(atom));
+    for (const frame of leaf.frames) if (stays || cited.has(`footnoteReference:${frame.id}`)) staying.add(keyOf(frame));
+  }
+  // 格子空了还是格子，只跟着整张表走。
+  const removed = (frame: Frame) => frame.type !== "tableCell" && !staying.has(keyOf(frame));
 
-  for (const mark of marks) {
-    if (text || !FLANKED.has(mark.type) || mark.from >= from || mark.to <= to) continue;
-    // 删到贴着记号里侧、记号认不出来了（`**粗 体**` 删掉「体」）：当成跨着它的来补。
-    if (from === mark.open[1] && !holds(source[mark.from]!, source[to]!, source[mark.from - 1] ?? "")) from = mark.from;
-    else if (to === mark.close[0] && !holds(source[mark.from]!, source[from - 1]!, source[mark.to] ?? "")) to = mark.to;
-  }
-  // 两头是同一种样式（`**a** **b**` 删掉空格）：记号贴在一起就不成对了，把挨着的也算进来，下面并成一段。
-  const before = marks.findLast((mark) => mark.from < from && (mark.to === from ? !text : mark.to > from && mark.to <= to));
-  const after = marks.findLast((mark) => mark.to > to && mark.from >= from && mark.from <= to);
-  if (before && after && joins(before, after)) {
-    if (before.to === from) from = before.close[0];
-    if (after.from === to) to = after.open[1];
-  }
-
-  const around = marks.filter((mark) => mark.loose && mark.from < from && mark.to > to);
-  // 只选了一部分的：左边跨着的补收尾（从里到外），右边跨着的补开头（从外到里）。marks 是先里后外。
-  let closing = marks.filter((mark) => mark.from < from && mark.to > from && mark.to <= to);
-  let opening = marks.filter((mark) => mark.from >= from && mark.from < to && mark.to > to).reverse();
-  // 样式跨不过空行：贴进来好几段的，写在两边的记号中间，不写进样式里。
-  const apart = closing.length > 0 && /\n[ \t]*\n/.test(text);
-  let head = apart ? "" : text;
-  let tail = "";
-  // 记号里侧不能是空白：挪到外侧去。
-  let space = "";
-  if (closing.some((mark) => FLANKED.has(mark.type))) {
-    space = /\s*$/.exec(head || source.slice(closing[0]!.open[1], from))![0];
-    if (head) head = head.slice(0, head.length - space.length);
-    else from -= space.length;
-  }
-  if (apart) space += text;
-  // 刚写的字有一截挪到了记号外面，光标跟着过去。
-  const outside = space.length;
-  if (opening.some((mark) => FLANKED.has(mark.type))) {
-    const blank = /^\s*/.exec(source.slice(to, opening.at(-1)!.close[0]))![0];
-    space += blank;
-    to += blank.length;
-  }
-
-  // 收尾紧跟着同一种样式的开头：不收也不开，本来就是一段。
-  while (!space && closing.length && opening.length && joins(closing.at(-1)!, opening[0]!)) {
-    closing = closing.slice(0, -1);
-    opening = opening.slice(1);
-  }
-
-  // 补了也不成对的（夹在标点和字中间）就整个去掉这层样式，不留半对星号。去掉一层，挨着的字就变了，得重看。
-  const dropClose = around.slice();
-  const dropOpen = around.slice();
-  for (let settled = false; !settled;) {
-    const inner = head.at(-1) ?? source[from - 1] ?? "";
-    const nextTo = space[0] ?? (opening.length ? source[opening[0]!.from]! : source[to] ?? "");
-    const previousTo = space.at(-1) ?? (closing.length ? source[closing.at(-1)!.to - 1]! : inner);
-    // 里侧是更里一层的记号，没有就是正文；外侧同理。
-    const badClose = closing.find((mark, index) => !pairs(
-      mark,
-      index ? source[closing[index - 1]!.to - 1]! : inner,
-      closing[index + 1] ? source[closing[index + 1]!.close[0]]! : nextTo,
-    ));
-    const badOpen = opening.find((mark, index) => !pairs(
-      mark,
-      opening[index + 1] ? source[opening[index + 1]!.from]! : source[to] ?? "",
-      index ? source[opening[index - 1]!.open[1] - 1]! : previousTo,
-    ));
-    settled = !badClose && !badOpen;
-    if (badClose) dropClose.push(badClose);
-    if (badOpen) dropOpen.push(badOpen);
-    closing = closing.filter((mark) => mark !== badClose);
-    opening = opening.filter((mark) => mark !== badOpen);
-  }
-  const without = (range: Span, holes: Span[]) => holes
-    .sort((a, b) => b[0] - a[0])
-    .reduce((result, [holeFrom, holeTo]) => result.slice(0, holeFrom - range[0]) + result.slice(holeTo - range[0]), source.slice(...range));
-  if (dropClose.length) {
-    const outer = Math.min(...dropClose.map((mark) => mark.from));
-    head = without([outer, from], dropClose.map((mark) => mark.open)) + head;
-    from = outer;
-  }
-  if (dropOpen.length) {
-    const outer = Math.max(...dropOpen.map((mark) => mark.to));
-    tail = without([to, outer], dropOpen.map((mark) => mark.close));
-    to = outer;
-  }
-  const written = head + closing.map((mark) => source.slice(...mark.close)).join("");
-  return {
-    from,
-    to,
-    insert: written + space + opening.map((mark) => source.slice(...mark.open)).join("") + tail,
-    caret: text && outside ? written.length + outside : head.length,
+  const runs: Run[] = [];
+  let open: { zone: string; leaves: Leaf[] } | null = null;
+  const close = () => {
+    if (open) runs.push(makeRun(source, open.leaves, picked, home, text, style, removed));
+    open = null;
   };
+  for (const leaf of leaves) {
+    const solid = leaf.atoms.filter((atom) => atom.kind !== "fixed");
+    if (!leaf.atoms.length || leaf.type === "note") continue;
+    // 代码块、格子、留着的脚注各是一块，里外不并；整个选中的就跟外面的连着。
+    const table = leaf.frames.find(({ type }) => type === "table");
+    const zone = leaf.frames.filter((frame) => !removed(frame) && !(frame.type === "tableCell" && removed(table!))).map(keyOf).join("/");
+    if (!solid.length || !picked.has(solid[0]!) || (open && open.zone !== zone)) close();
+    if (!solid.some((atom) => picked.has(atom))) continue;
+    open ??= { zone, leaves: [] };
+    open.leaves.push(leaf);
+    if (!picked.has(solid.at(-1)!)) close();
+  }
+  close();
+  return runs;
+}
+
+function makeRun(source: string, leaves: Leaf[], picked: Set<Atom>, home: Atom, text: string, style: Style, removed: (frame: Frame) => boolean): Run {
+  const [first, last] = [leaves[0]!, leaves.at(-1)!];
+  const inCell = first.type === "tableCell" && !first.frames.some(removed);
+  // 格子里不能换行，竖线是格子的边。
+  let written = inCell ? text.replace(/\n+/g, " ").replace(/\|/g, "\\|") : text;
+  // 另起的行还在这一块里：前面带上它的引用号，列表、脚注的记号换成一样宽的缩进。
+  const lead = source.slice(source.lastIndexOf("\n", first.from - 1) + 1, first.from)
+    .replace(/\[\^[^\]]*\]:\s*$/, "    ").replace(/(\[[ xX]\]\s+|#+\s+)$/, "").replace(/[^\s>]/g, " ");
+  if (!inCell) written = written.replace(/\n/g, `\n${lead}`).replace(/[ \t]+(?=\n)/g, "");
+  if (style.literal) written = written.replace(/\\?[!-/:-@[-`{-~]/g, (char) => (char.length > 1 ? char : `\\${char}`));
+
+  const prune = (items: Inline[]): Item[] => items.flatMap((item): Item[] => {
+    if (item.kind !== "mark") return !picked.has(item) ? [item] : item === home && text ? [{ kind: "typed", text: written }] : [];
+    const children = prune(item.children);
+    const touched = children.length !== item.children.length || children.some((child, index) => child !== item.children[index] && (!isMark(child) || child.touched));
+    // 字就是地址的，改了字就只剩字。
+    if (item.self && touched) return children;
+    return children.length ? [{ ...item, children, touched }] : [];
+  });
+  const items = tidy(leaves.flatMap((leaf) => prune(leaf.content)), style);
+  if (style.trim && first.type !== "code" && first.type !== "html") while (items[0] && isBlank(items[0])) items.shift();
+
+  const bound = (leaf: Leaf) => {
+    const frame = leaf.frames.find(removed);
+    // 只选了代码块里的字、换成别的，还是代码块。
+    const whole = frame && !(leaves.length === 1 && leaf.type === "code" && text) ? [frame.from, frame.to] as const : null;
+    // `标题\n===` 的字没了，底下那道线会变成别的东西。
+    const bare = leaves.length === 1 && !items.length && leaf.type === "heading" && leaf.outer[0] === leaf.from ? leaf.outer : null;
+    return whole ?? bare ?? [leaf.from, leaf.to] as const;
+  };
+  let [from, to] = [bound(first)[0], bound(last)[1]];
+  if (style.drop && !items.length && first.frames.every(removed)) {
+    from = source.lastIndexOf("\n", from - 1) + 1;
+    to = source.indexOf("\n", to) + 1 || source.length;
+  }
+  return { from, to, leaf: first, items };
+}
+
+/** 新套上去的记号要成对：贴在一起的同一种样式并成一段，里侧的空白让到外面，分成几段的字不套样式。 */
+function tidy(items: Item[], style: Style): Item[] {
+  const joined: Item[] = [];
+  for (const item of items) {
+    const last = joined.at(-1);
+    // 中间拿掉了东西才贴到一起的；原来就挨着的不动。
+    if (isMark(item) && isMark(last) && last.key === item.key && (FLANKED.has(item.type) || item.type === "inlineCode") && last.to !== item.from) {
+      joined[joined.length - 1] = { ...last, to: item.to, close: last.type === "inlineCode" ? item.close : last.open, children: [...last.children, ...item.children], touched: true };
+    } else joined.push(item);
+  }
+  return joined.flatMap((item, index): Item[] => {
+    if (!isMark(item)) return [item];
+    const children = tidy(item.children, style);
+    const wrap = (part: Item[]): Item[] => (part.length ? [{ ...item, children: part, touched: true }] : []);
+    const outside = children.findIndex((child) => child.kind === "typed" && (style.bare || /\n[ \t]*\n/.test(child.text)));
+    if (outside >= 0) {
+      return tidy([...wrap(children.slice(0, outside)), children[outside]!, ...wrap(children.slice(outside + 1))], { ...style, bare: false });
+    }
+    if (!FLANKED.has(item.type)) return [{ ...item, children }];
+    const [before, inner, after] = item.touched ? trimEdges(children) : [[], children, []];
+    if (!inner.length) return [...before, ...after];
+    const gap = (beside: Item[], edge: string, outer: string): Item[] => (
+      style.spaced && !beside.length && isWord(outer) && (item.open.startsWith("_") || !isWord(edge)) ? [{ kind: "gap" }] : []
+    );
+    return [
+      ...before, ...gap(before, textOf(inner[0]).slice(0, 1), textOf(joined[index - 1]).slice(-1)),
+      { ...item, children: inner },
+      ...gap(after, textOf(inner.at(-1)).slice(-1), textOf(joined[index + 1]).slice(0, 1)), ...after,
+    ];
+  });
+}
+
+const textOf = (item: Item | undefined) => (item?.kind === "typed" ? item.text : item?.kind === "text" ? item.value : "");
+/** 紧贴着样式记号的是不是一个字：空白、标点、别的记号都不是。 */
+const isWord = (char: string) => /[^\s\p{P}\p{S}]/u.test(char);
+
+/** 两头的空白让到外面。 */
+function trimEdges(items: Item[]): [Item[], Item[], Item[]] {
+  const flat = items.flatMap((item): Item[] => (item.kind === "typed" ? item.text.split(/(^\s+|\s+$)/).filter(Boolean).map((text) => ({ kind: "typed", text })) : [item]));
+  const isLoose = (item: Item) => (item.kind === "typed" ? !item.text.trim() : isBlank(item));
+  let from = 0;
+  let to = flat.length;
+  while (from < to && isLoose(flat[from]!)) from += 1;
+  while (to > from && isLoose(flat[to - 1]!)) to -= 1;
+  return [flat.slice(0, from), flat.slice(from, to), flat.slice(to)];
+}
+
+type Written = { edit: SourceEdit; result: string; origin: (at: number) => number | null | "typed" };
+
+function write(source: string, runs: Run[], home: Atom, escaped: Set<number>): Written {
+  const pieces: Piece[] = [];
+  const emit = (items: Item[]) => {
+    for (const item of items) {
+      if (item.kind === "typed") pieces.push({ text: item.text, at: null, typed: true });
+      else if (item.kind === "gap") pieces.push({ text: " ", at: null });
+      else if (item.kind !== "mark") pieces.push({ text: (escaped.has(item.from) ? "\\" : "") + source.slice(item.from, item.to), at: item.from });
+      else if (item.touched && item.type === "inlineCode") {
+        const [fence, pad] = fenceFor(item.children.map((child) => ("from" in child ? source.slice(child.from, child.to) : "text" in child ? child.text : "")).join(""));
+        pieces.push({ text: fence + pad, at: null });
+        emit(item.children);
+        pieces.push({ text: pad + fence, at: null });
+      } else {
+        pieces.push({ text: item.open, at: null });
+        emit(item.children);
+        pieces.push({ text: (item.touched && item.renamed) || item.close, at: null });
+      }
+    }
+  };
+  let last = runs[0]!.from;
+  let caretPiece = -1;
+  for (const run of runs) {
+    pieces.push({ text: source.slice(last, run.from), at: last });
+    const begin = pieces.length;
+    emit(run.items);
+    if (home.from >= run.from && home.from < run.to) {
+      caretPiece = begin - 1;
+      const typed = pieces.findLastIndex((piece) => piece.typed);
+      for (let index = begin; index < pieces.length; index += 1) if (pieces[index]!.at !== null && pieces[index]!.at! < home.from) caretPiece = index;
+      if (typed >= 0) caretPiece = typed;
+    }
+    last = run.to;
+  }
+  const from = runs[0]!.from;
+  const insert = pieces.map((piece) => piece.text).join("");
+  const caret = from + pieces.slice(0, caretPiece + 1).reduce((length, piece) => length + piece.text.length, 0);
+  const starts: number[] = [];
+  pieces.reduce((at, piece) => (starts.push(at), at + piece.text.length), from);
+  const origin = (at: number) => {
+    if (at < from) return at;
+    if (at >= from + insert.length) return at - insert.length - from + last;
+    let low = 0;
+    for (let high = pieces.length; high - low > 1;) {
+      const middle = (low + high) >> 1;
+      if (starts[middle]! <= at) low = middle;
+      else high = middle;
+    }
+    const piece = pieces[low]!;
+    return piece.typed ? "typed" : piece.at === null ? null : piece.at + at - starts[low]!;
+  };
+  return { edit: { from, to: last, insert, caret }, result: source.slice(0, from) + insert + source.slice(last), origin };
+}
+
+/** 行内代码两头的反引号要比里面的都长；里面顶头就是反引号、或两头都是空格的，隔一个空格。 */
+function fenceFor(content: string): [string, string] {
+  const runs = new Set((content.match(/`+/g) ?? []).map((run) => run.length));
+  let length = 1;
+  while (runs.has(length)) length += 1;
+  return ["`".repeat(length), /^`|`$|^ .*[^ ].* $/s.test(content) ? " " : ""];
+}
+
+const isBlank = (atom: Item) => "value" in atom && atom.kind !== "object" && atom.kind !== "fixed" && !atom.value.trim();
+const isolated = (leaf: Leaf) => leaf.frames.map(({ type }) => type).join("/");
+
+/** 重新解析，没选中的是不是一样不少、样式照旧；不是就给出头一个对不上的，多出来了东西给 null。 */
+function keepsRest({ result, origin }: Written, kept: Atom[], runs: Run[]): true | Atom | null {
+  const boxes = kept.filter((atom) => atom.leaf.type === "checkbox");
+  // 待办的字删光了，`[ ]` 就画成了字：Markdown 里空的待办只能这么写。
+  const inBox = (at: number) => boxes.some((box) => at >= box.from && at < box.to);
+  // 整个拿掉的脚注，定义也不留。
+  const isDropped = ({ leaf, from }: Atom) => leaf.type === "note" && runs.some((run) => from >= run.from && from < run.to);
+  const left = kept.filter((atom) => !isBlank(atom) && atom.leaf.type !== "checkbox" && !isDropped(atom));
+  const touched = new Set(runs.map((run) => run.leaf));
+  const inRun = (leaf: Leaf) => touched.has(leaf) || runs.some((run) => leaf.from >= run.from && leaf.to <= run.to);
+  // 上一级（列表项）选进去删掉了的，自己往外挪一级。
+  const lostParent = (leaf: Leaf) => leaf.parents.some((from) => runs.some((run) => from > run.from && from < run.to));
+  let index = 0;
+  for (const atom of readMarkdown(result).atoms) {
+    if (isBlank(atom) || atom.leaf.type === "checkbox") continue;
+    const at = origin(atom.from);
+    if (at === "typed" || (at !== null && inBox(at))) continue;
+    const expected = left[index];
+    if (at === null || !expected) return expected ?? null;
+    if (at !== expected.from || atom.value !== expected.value) return expected;
+    if (atom.marks.join() !== expected.marks.join() || isolated(atom.leaf) !== isolated(expected.leaf)) return expected;
+    if (!inRun(expected.leaf) && !lostParent(expected.leaf) && atom.leaf.path !== expected.leaf.path) return expected;
+    index += 1;
+  }
+  return index === left.length || left[index]!;
 }

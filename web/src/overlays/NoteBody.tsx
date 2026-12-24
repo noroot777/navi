@@ -197,7 +197,10 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
     if (showsSource || !source) return false;
     // 下面改原文也会触发 beforeinput：先放下，免得又绕回来。
     restingRef.current = { ...resting, picked: null };
-    apply(replaceSelection(body, source, text));
+    const edit = replaceSelection(body, source, text);
+    // 改了就会碰坏没选中的：一个字不动，亮出原文和选区，由人自己来。
+    if (edit) apply(edit);
+    else reveal();
     return true;
   };
   const replacePickedRef = useRef(replacePicked);
@@ -218,26 +221,29 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
     return () => textarea.removeEventListener("beforeinput", onBeforeInput);
   }, []);
 
-  /** 选着字开始组字：输入法自己把起止之间整段换掉了，组完再把没选中的补回来。 */
+  /**
+   * 选着字组字：输入法自己把起止之间整段换掉，拦不住。组字期间的样子只在输入框里，不往外报；组完撤掉它那一下，
+   * 再按选中的那几段一次改好 —— 撤销、重做、保存见到的都只有改之前和改好的。
+   */
   const composingRef = useRef<{ before: string; start: number; end: number; source: SourceSelection } | null>(null);
+  const [composing, setComposing] = useState<string | null>(null);
   const onCompositionStart = () => {
     const resting = restingRef.current;
     const source = resting?.picked?.source;
     composingRef.current = !showsSource && source ? { before: body, start: resting.start, end: resting.end, source } : null;
   };
   const onCompositionEnd = (textarea: HTMLTextAreaElement) => {
-    const composing = composingRef.current;
-    composingRef.current = null;
-    if (!composing) return;
-    const { before, start, end, source } = composing;
+    if (!composingRef.current) return;
+    const { before, start, end, source } = composingRef.current;
     const text = textarea.value.slice(start, textarea.value.length - (before.length - end));
-    if (textarea.value !== before.slice(0, start) + text + before.slice(end)) return;
-    const edit = replaceSelection(before, source, text);
-    const from = Math.min(start, edit.from);
-    const to = Math.max(end, edit.to);
-    const insert = before.slice(from, edit.from) + edit.insert + before.slice(edit.to, to);
-    const composedTo = to - end + start + text.length;
-    if (insert !== textarea.value.slice(from, composedTo)) apply({ from, to: composedTo, insert, caret: edit.caret });
+    const edit = text ? replaceSelection(before, source, text) : null;
+    document.execCommand("undo");
+    composingRef.current = null;
+    setComposing(null);
+    // 浏览器没撤回去的，整篇写回来。
+    if (textarea.value !== before) apply({ from: 0, to: textarea.value.length, insert: before, caret: start });
+    if (edit) apply(edit);
+    else textarea.setSelectionRange(start, end);
   };
 
   const onMouseDown = (event: MouseEvent<HTMLDivElement>) => {
@@ -326,9 +332,13 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
         ref={textareaRef}
         className={showsSource ? undefined : "is-behind"}
         aria-label="随手记正文"
-        value={body}
+        value={composing ?? body}
         placeholder="记下临时想法、路径、验证清单…"
-        onChange={(event) => { reveal(); onChange(event.target.value); }}
+        onChange={({ target: { value } }) => {
+          reveal();
+          if (composingRef.current) setComposing(value);
+          else onChange(value);
+        }}
         onSelect={({ currentTarget: { selectionStart, selectionEnd } }) => {
           const resting = restingRef.current;
           if (resting && (selectionStart !== resting.start || selectionEnd !== resting.end)) reveal();

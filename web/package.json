@@ -262,7 +262,7 @@
     "test:notes-load-race": "node scripts/test-notes-load-race.mjs",
     "//test:notes-caret": "随手记正文鼠标从不换界面、动了键盘才换：点哪儿光标画在哪儿（从右往左的字也是），一打字就地换成原文、那一行不动，焦点离开画回去也不动；双击、三击、拖选、Shift 扩选都是浏览器自己的选择，选中的就是接下来打字、删除、剪切、粘贴要动的那一段，复制拿到看见的字；每个画出来的字都对得上原文；输入法不被打断；几万个实体的长笔记点一下不卡。",
     "test:notes-caret": "node scripts/test-notes-caret.mjs",
-    "//test:markdown-edit": "选着渲染好的字改原文：只动选中的字，没选中的（脚注、链接定义、半截样式、代码块外壳、表格）留着，记号仍成对；一篇样本上任意起止都删一遍、换一遍，重新解析对账。",
+    "//test:markdown-edit": "选着渲染好的字改原文：只动选中的，没选中的（字、图片、角标、链接定义、半截样式、代码块外壳、表格）留着，样式照旧、记号不露出来；一篇样本上任意起止、外加随机拼的正文，都跟真的画出来的 HTML 对账。",
     "test:markdown-edit": "tsx scripts/test-markdown-edit.ts",
     "test:duet-upload": "node scripts/test-duet-upload.mjs && node scripts/test-duet-archive.mjs",
     "test:workflow-rail": "node --experimental-strip-types scripts/test-workflow-rail.mjs",

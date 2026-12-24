@@ -60,7 +60,7 @@ const RTL = "双向标题\n\nשלום עולם סוף\n\nend";
 /** 只有一个字母、一个词中间换了样式、数字和标点夹在中间：旁边的字说明不了它往哪边写。 */
 const RTL_EDGES = "单字标题\n\nש\n\n**ב**לום\n\nד 12 (ה) tail";
 /** 屏幕上连着、原文里不连着：脚注写在中间，画在文末。 */
-const SPLIT = "# 分家标题\n\nStart[^a] end.\n\nMIDDLE important.\n\n[^a]: DEFNOTE\n\nbefore **boldword** after\n\nTAIL KEEP";
+const SPLIT = "# 分家标题\n\nStart[^a] end.\n\nMIDDLE important.\n\n[^a]: DEFNOTE\n\nbefore **boldword** after\n\nTAIL KEEP\n\n**![图](/pic.png)picword** tail";
 const DENSE = `稠密标题\n\n${"a&amp;".repeat(30000)}`;
 
 const web = await startWebServer();
@@ -81,6 +81,9 @@ try {
     const listed = new URL(request.url()).pathname === "/api/notes" ? rows : [];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(saved || listed) });
   });
+  await page.route("**/pic.png", (route) => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><rect width="30" height="30" fill="red"/></svg>',
+  }));
   await page.goto(`${web.origin}/scripts/fixtures/notes-panel.html`);
 
   const preview = page.locator(".note-editor-preview");
@@ -382,6 +385,8 @@ try {
   await open(/分家标题/, "TAIL KEEP");
   /** 从一个词的一头拖到另一个词的一头；`back` 是从后往前拖。 */
   const dragWords = async (first, last, back = false) => {
+    // 图片载好之前还会把后面的字往下推。
+    await page.waitForFunction(() => document.querySelector(".note-editor-preview img")?.naturalWidth);
     const [a, b] = [await wordBox(first), await wordBox(last, false)];
     const ends = [[a.left, a.middle], [b.left + b.width, b.middle]];
     const [start, end] = back ? ends.toReversed() : ends;
@@ -397,11 +402,13 @@ try {
     await preview.waitFor({ state: "detached" });
     assert.equal(await editor.inputValue(), expected, message);
     await page.keyboard.press("ControlOrMeta+z");
-    if (await editor.inputValue() !== SPLIT) await page.keyboard.press("ControlOrMeta+z");
-    assert.equal(await editor.inputValue(), SPLIT, `${message}，撤销就回来`);
+    assert.equal(await editor.inputValue(), SPLIT, `${message}，撤销一次就回来`);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    assert.equal(await editor.inputValue(), expected, `${message}，重做一次就是改好的`);
+    await page.keyboard.press("ControlOrMeta+z");
     await leave();
   };
-  const middleGone = (text) => `# 分家标题\n\nStart[^a] end.\n\n${text}\n\n[^a]: DEFNOTE\n\n`;
+  const middleGone = (text) => `# 分家标题\n\nStart[^a] end.\n\n${text}\n\n[^a]: DEFNOTE\n\n\n\n**![图](/pic.png)picword** tail`;
   const compose = (text) => async () => {
     await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
     await cdp.send("Input.insertText", { text });
@@ -419,6 +426,23 @@ try {
   await copied();
   await reworks("before", "bold", press("ControlOrMeta+v"), halfBold("before bold"), "粘贴换掉半截粗体也一样");
   await reworks("boldword", "boldword", press("Backspace"), SPLIT.replace("**boldword**", ""), "粗体整个删掉，不剩空记号");
+  // 图片没选中就留着；连图片一起选中的才一起删。
+  await reworks("picword", "picword", press("Backspace"), SPLIT.replace("picword", ""), "删掉图片旁边的字，图片还在");
+  await reworks("picword", "tail", compose("你"), SPLIT.replace("picword** tail", "你**"), "组字也留着图片");
+  await dragWords("KEEP", "picword");
+  await page.keyboard.press("Backspace");
+  assert.equal(await editor.inputValue(), SPLIT.replace("KEEP\n\n**![图](/pic.png)picword**", ""), "图片在选区里，一起删掉");
+  await editor.fill(SPLIT);
+  await leave();
+  // 组字时还没定的样子不往外报。
+  await dragWords("before", "bold");
+  await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+  await page.waitForTimeout(900);
+  assert.equal(rows.find(({ id }) => id === "note-split").body, SPLIT, "组字中途不保存");
+  await cdp.send("Input.insertText", { text: "你" });
+  assert.equal(await editor.inputValue(), halfBold("你"));
+  await editor.fill(SPLIT);
+  await leave();
   // 接着打的字跟在刚打的后面。
   await dragWords("before", "bold");
   await page.keyboard.type("XYZ");

@@ -22,7 +22,11 @@ function linkTaskRefs(node: MarkdownNode): void {
       if (match.index > last) children.push(sliceText(child, last, match.index));
       last = match.index + match[0].length;
       const id = match.index + match[0].indexOf(match[1]!);
-      children.push({ type: "link", url: `${SCHEME}${match[1]}`, children: [sliceText(child, id, id + match[1]!.length)] });
+      const offsets = child.data?.offsets;
+      children.push({
+        type: "link", url: `${SCHEME}${match[1]}`, children: [sliceText(child, id, id + match[1]!.length)],
+        ...(offsets && { data: { range: [offsets[match.index]!, offsets[last]!] } }),
+      });
     }
     if (last < child.value.length) children.push(sliceText(child, last, child.value.length));
   }
