@@ -11,7 +11,8 @@ import { afterFrames, animationsSettled, settlePage } from "./wait-until.mjs";
 // ⑥ 每个画出来的字都对得上原文，不管隔着什么记号、引用前缀、制表符、Windows 换行；
 // ⑦ 一大段没有换行的字滚到后面再切走，看着的那几个字还在原处；
 // ⑧ 输入法从第一个字母起就在输入框里；
-// ⑨ 从右往左的字，光标也画在点的那条边上；⑩ 几万个实体的长笔记，点一下不卡。
+// ⑨ 从右往左的字，光标也画在点的那条边上；⑩ 几万个实体的长笔记，点一下不卡；
+// ⑪ 屏幕上连着、原文里不连着的一段（隔着脚注、只选了半截粗体），打字、删除、剪切、粘贴、组字都只动选中的字。
 const filler = (from) => Array.from({ length: 30 }, (_, index) => `填充段落 ${from + index}，凑够一屏以上的高度。`).join("\n\n");
 const BODY = [
   "# 开头标题", filler(0),
@@ -56,6 +57,10 @@ const LONG = Array.from({ length: 400 }, (_, index) => `片段${String(index).pa
 
 const PICK = "# 选区标题\n\nalpha beta gamma delta\n\n前文 Type**Script** 后文 **wholebold** 尾\n\nlast paragraph";
 const RTL = "双向标题\n\nשלום עולם סוף\n\nend";
+/** 只有一个字母、一个词中间换了样式、数字和标点夹在中间：旁边的字说明不了它往哪边写。 */
+const RTL_EDGES = "单字标题\n\nש\n\n**ב**לום\n\nד 12 (ה) tail";
+/** 屏幕上连着、原文里不连着：脚注写在中间，画在文末。 */
+const SPLIT = "# 分家标题\n\nStart[^a] end.\n\nMIDDLE important.\n\n[^a]: DEFNOTE\n\nbefore **boldword** after\n\nTAIL KEEP";
 const DENSE = `稠密标题\n\n${"a&amp;".repeat(30000)}`;
 
 const web = await startWebServer();
@@ -66,7 +71,8 @@ try {
   const note = (id, body, updatedAt) => ({ id, projectId: "p1", body, attachments: [], taskLinks: [], createdAt: 1756000000000, updatedAt });
   const rows = [note("note-a", BODY, 1756000002000), note("note-b", `# 另一条\n\n${filler(200)}`, 1756000001000),
     note("note-tricky", TRICKY, 1756000000900), note("note-crlf", "# 回车\r\n\r\n第一行\r\n第二行 crlfword 尾巴", 1756000000800), note("note-long", LONG, 1756000000700),
-    note("note-pick", PICK, 1756000000600), note("note-rtl", RTL, 1756000000500), note("note-dense", DENSE, 1756000000400)];
+    note("note-pick", PICK, 1756000000600), note("note-rtl", RTL, 1756000000500), note("note-dense", DENSE, 1756000000400),
+    note("note-split", SPLIT, 1756000000300), note("note-rtl-edges", RTL_EDGES, 1756000000200)];
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const id = /^\/api\/notes\/(.+)$/.exec(new URL(request.url()).pathname)?.[1];
@@ -312,11 +318,9 @@ try {
   await edits("gamma", press("ControlOrMeta+x"), PICK.replace("gamma", ""), "剪切也删掉它");
   await edits("Script", press("Backspace"), PICK.replace("Type**Script**", ""), "跨粗体的词整个删掉，不剩半对记号");
   await edits("wholebold", () => page.keyboard.type("Z"), PICK.replace("wholebold", "Z"), "只选了粗体里的字，换完还是粗体");
-  await edits("gamma", () => editor.evaluate((textarea) => {
-    // 真剪贴板在无头环境里不一定有；浏览器粘贴落到 textarea 上就是这一下。
-    if (document.activeElement !== textarea) throw new Error("粘贴会落在别处");
-    document.execCommand("insertText", false, "贴进来的");
-  }), PICK.replace("gamma", "贴进来的"), "粘贴换掉的就是它");
+  await pick("beta");
+  await copied();
+  await edits("gamma", press("ControlOrMeta+v"), PICK.replace("gamma", "beta"), "粘贴换掉的就是它");
   await pick("gamma");
   await page.keyboard.press("ArrowRight");
   await preview.waitFor({ state: "detached" });
@@ -374,6 +378,63 @@ try {
   await editor.fill(PICK);
   await leave();
 
+  // ⑪ 屏幕上连着的一段，原文里不一定连着：只动选中的字，没选中的留着，剩下的半截样式还是那个样式。
+  await open(/分家标题/, "TAIL KEEP");
+  /** 从一个词的一头拖到另一个词的一头；`back` 是从后往前拖。 */
+  const dragWords = async (first, last, back = false) => {
+    const [a, b] = [await wordBox(first), await wordBox(last, false)];
+    const ends = [[a.left, a.middle], [b.left + b.width, b.middle]];
+    const [start, end] = back ? ends.toReversed() : ends;
+    await page.mouse.move(...start);
+    await page.mouse.down();
+    await page.mouse.move(...end, { steps: 6 });
+    await page.mouse.up();
+    await afterFrames(page);
+  };
+  const reworks = async (first, last, act, expected, message) => {
+    await dragWords(first, last);
+    await act();
+    await preview.waitFor({ state: "detached" });
+    assert.equal(await editor.inputValue(), expected, message);
+    await page.keyboard.press("ControlOrMeta+z");
+    if (await editor.inputValue() !== SPLIT) await page.keyboard.press("ControlOrMeta+z");
+    assert.equal(await editor.inputValue(), SPLIT, `${message}，撤销就回来`);
+    await leave();
+  };
+  const middleGone = (text) => `# 分家标题\n\nStart[^a] end.\n\n${text}\n\n[^a]: DEFNOTE\n\n`;
+  const compose = (text) => async () => {
+    await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+    await cdp.send("Input.insertText", { text });
+  };
+  await reworks("MIDDLE", "KEEP", press("Backspace"), middleGone(""), "没选中的脚注留着");
+  await reworks("MIDDLE", "KEEP", press("ControlOrMeta+x"), middleGone(""), "剪切也留着脚注");
+  await reworks("MIDDLE", "KEEP", () => page.keyboard.type("Z"), middleGone("Z"), "打字也留着脚注");
+  await reworks("MIDDLE", "KEEP", compose("你"), middleGone("你"), "组字也留着脚注");
+  const halfBold = (text) => SPLIT.replace("before **bold", `${text}**`);
+  await reworks("before", "bold", press("Backspace"), halfBold(""), "粗体选了一半，剩下的还是粗体");
+  await reworks("before", "bold", press("ControlOrMeta+x"), halfBold(""), "剪切半截粗体也一样");
+  await reworks("before", "bold", () => page.keyboard.type("Z"), halfBold("Z"), "打字换掉半截粗体也一样");
+  await reworks("before", "bold", compose("你"), halfBold("你"), "组字换掉半截粗体也一样");
+  await dragWords("before", "bold");
+  await copied();
+  await reworks("before", "bold", press("ControlOrMeta+v"), halfBold("before bold"), "粘贴换掉半截粗体也一样");
+  await reworks("boldword", "boldword", press("Backspace"), SPLIT.replace("**boldword**", ""), "粗体整个删掉，不剩空记号");
+  // 接着打的字跟在刚打的后面。
+  await dragWords("before", "bold");
+  await page.keyboard.type("XYZ");
+  assert.equal(await editor.inputValue(), halfBold("XYZ"), "接着打的字跟在后面");
+  await editor.fill(SPLIT);
+  await leave();
+  // 从后往前拖出来的，按 Shift 接着扩，动的是前面那头。
+  await dragWords("important", "important", true);
+  assert.equal(await selected(), "important");
+  const further = await wordBox("MIDDLE", false);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(further.left, further.middle);
+  await page.keyboard.up("Shift");
+  assert.equal(await selected(), "MIDDLE important", "反着拖的，起点还在后面那头");
+  await leave();
+
   // ⑨ 从右往左的字：点哪个字的哪条边，光标就画在哪条边上。
   await open(/双向标题/, "end");
   for (const [index, side] of [[0, "right"], [3, "left"], [5, "right"], [12, "left"]]) {
@@ -389,6 +450,19 @@ try {
     near((await drawn.boundingBox()).x, edge.x, `第 ${index} 个字的 ${side} 边`);
     // 从右往左写：右边是字前，左边是字后。
     assert.equal((await caret()).start, RTL.indexOf("ש") + index + (side === "left" ? 1 : 0), `第 ${index} 个字的 ${side} 边，字插在那儿`);
+  }
+  await leave();
+
+  await open(/单字标题/, "tail");
+  for (const [letter, leftward] of [["ש", true], ["ב", true], ["ל", true], ["ד", true], ["2", false], ["ה", true], ["t", false]]) {
+    for (const side of ["left", "right"]) {
+      const box = await wordBox(letter);
+      const edge = side === "left" ? box.left : box.left + box.width;
+      await page.mouse.click(edge + (side === "left" ? 1 : -1), box.middle);
+      near((await drawn.boundingBox()).x, edge, `「${letter}」的 ${side} 边`);
+      const after = (side === "left") === leftward;
+      assert.equal((await caret()).start, RTL_EDGES.indexOf(letter) + (after ? 1 : 0), `点「${letter}」的 ${side} 边，字插在它${after ? "后" : "前"}面`);
+    }
   }
   await leave();
 

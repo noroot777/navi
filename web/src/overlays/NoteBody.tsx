@@ -1,18 +1,30 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ClipboardEventHandler, type KeyboardEvent, type MouseEvent } from "react";
 import { MarkdownBody } from "../components/MarkdownBody.tsx";
-import { readSourceMap, type CaretBox, type SourceMap } from "../components/markdownSourceMap.ts";
+import { replaceSelection, type SourceEdit } from "../components/markdownEdit.ts";
+import { readSourceMap, type CaretBox, type SourceMap, type SourceSelection } from "../components/markdownSourceMap.ts";
 import { writeRichCopy } from "../lib/richCopy.ts";
 import { textareaLayout } from "../lib/textareaLayout.ts";
 
 /** 停在原文第几个字，那一行在屏幕上多高（行的正中；看不见时是 null）。 */
 type Spot = { offset: number; y: number | null };
 
-/** 停在渲染好的字上的光标或选区：在原文的起止；选着字时再加上屏幕上选中的那一段。 */
-type Resting = { start: number; end: number; picked: { range: Range; text: string } | null };
+/** 屏幕上选中的那一段；`backward` 是从后往前拖出来的，`source` 是它在原文里的各段（全选时不用分）。 */
+type Picked = { range: Range; text: string; backward: boolean; source: SourceSelection | null };
+
+/** 停在渲染好的字上的光标或选区：在原文的起止；选着字时再加上屏幕上的那一段。 */
+type Resting = { start: number; end: number; picked: Picked | null };
 
 /** 选区由 textarea 拿着时，屏幕上选中的那段字靠它显示（styles/note-body.css）。 */
 const PICKED = "note-picked";
 const canPaint = () => typeof Highlight !== "undefined" && !!CSS.highlights;
+
+/** 交给浏览器选着，哪头是起点照旧：接着按 Shift 扩选，动的是另一头。 */
+const select = (selection: Selection, range: Range, backward: boolean) => {
+  const from = [range.startContainer, range.startOffset] as const;
+  const to = [range.endContainer, range.endOffset] as const;
+  if (backward) selection.setBaseAndExtent(...to, ...from);
+  else selection.setBaseAndExtent(...from, ...to);
+};
 
 /**
  * 随手记正文：看到的是渲染好的，点哪儿光标就在哪儿，一打字就地换成原文接着写，焦点离开再画回去。
@@ -22,6 +34,7 @@ const canPaint = () => typeof Highlight !== "undefined" && !!CSS.highlights;
  *
  * **手势一停，光标或选区就交给垫在后面、看不见的 textarea。** 屏幕上看到的光标、选中的字，就是接下来打字、
  * 删除、粘贴、组字要动的那一处；渲染好的字上只是把它画出来。
+ * 选中的一段在原文里不一定连着，改的时候按语法树算（markdownEdit.ts），不是把起止之间的都换掉。
  * textarea 一直是同一个：输入法从第一个字母起就在它里面，换成原文只是让它露出来。
  *
  * 露出来和收回去时，光标那一行在屏幕上不动。换一条随手记时由调用方换 key 重挂。
@@ -76,11 +89,11 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
   useEffect(() => () => { if (canPaint()) CSS.highlights.delete(PICKED); }, []);
 
   /** 光标或选区交给 textarea，屏幕上照样画着。 */
-  const rest = (start: number, end: number, picked: Resting["picked"], known?: CaretBox | null) => {
+  const rest = (start: number, end: number, picked: Picked | null, known?: CaretBox | null) => {
     const textarea = textareaRef.current!;
     restingRef.current = { start, end, picked };
     textarea.focus({ preventScroll: true });
-    textarea.setSelectionRange(start, end);
+    textarea.setSelectionRange(start, end, picked?.backward ? "backward" : "forward");
     clearDrawn();
     if (picked && canPaint()) CSS.highlights.set(PICKED, new Highlight(picked.range));
     drawCaret(known);
@@ -98,9 +111,13 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
     if (range.compareBoundaryPoints(Range.END_TO_END, whole) > 0) range.setEnd(whole.endContainer, whole.endOffset);
     const source = sourceMap()?.selectionOf(range);
     if (!source) return;
-    selection.removeAllRanges();
-    selection.addRange(range);
-    rest(...source, { range, text: selection.toString() });
+    const anchor = document.createRange();
+    anchor.setStart(selection.anchorNode!, selection.anchorOffset);
+    const backward = anchor.compareBoundaryPoints(Range.START_TO_START, selection.getRangeAt(0)) > 0;
+    select(selection, range, backward);
+    const start = Math.min(...source.spans.map(([from]) => from));
+    const end = Math.max(...source.spans.map(([, to]) => to));
+    rest(start, end, { range, text: selection.toString(), backward, source });
   };
 
   /** 全选只选正文，不带上旁边的列表；原文里一个记号都不剩下。 */
@@ -109,7 +126,7 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
     const content = previewRef.current?.querySelector(".task-markdown");
     if (!selection || !content) return;
     selection.selectAllChildren(content);
-    rest(0, body.length, { range: selection.getRangeAt(0).cloneRange(), text: selection.toString() });
+    rest(0, body.length, { range: selection.getRangeAt(0).cloneRange(), text: selection.toString(), backward: false, source: null });
   };
 
   // 面板变宽变窄会重新折行。
@@ -164,6 +181,65 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
     setEditing(true);
   };
 
+  /** 当成在输入框里亲手改的：能撤销，也照样报 onChange。 */
+  const apply = ({ from, to, insert, caret }: SourceEdit) => {
+    const textarea = textareaRef.current!;
+    textarea.setSelectionRange(from, to);
+    if (insert) document.execCommand("insertText", false, insert);
+    else document.execCommand("delete");
+    textarea.setSelectionRange(caret, caret);
+  };
+
+  /** 选着渲染好的字时，打字、删除、粘贴、剪切都从这儿改；不归它管的（没选着、全选）返回 false。 */
+  const replacePicked = (text: string) => {
+    const resting = restingRef.current;
+    const source = resting?.picked?.source;
+    if (showsSource || !source) return false;
+    // 下面改原文也会触发 beforeinput：先放下，免得又绕回来。
+    restingRef.current = { ...resting, picked: null };
+    apply(replaceSelection(body, source, text));
+    return true;
+  };
+  const replacePickedRef = useRef(replacePicked);
+  replacePickedRef.current = replacePicked;
+
+  useEffect(() => {
+    const textarea = textareaRef.current!;
+    // React 的 onBeforeInput 不带 inputType，也不报删除。
+    const onBeforeInput = (event: InputEvent) => {
+      // 组字拦不住，等它组完再算（onCompositionEnd）。
+      if (event.isComposing || !event.cancelable || !/^(insert|delete)/.test(event.inputType)) return;
+      const text = /^insert(LineBreak|Paragraph)$/.test(event.inputType)
+        ? "\n"
+        : event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+      if (replacePickedRef.current(text.replace(/\r\n?/g, "\n"))) event.preventDefault();
+    };
+    textarea.addEventListener("beforeinput", onBeforeInput);
+    return () => textarea.removeEventListener("beforeinput", onBeforeInput);
+  }, []);
+
+  /** 选着字开始组字：输入法自己把起止之间整段换掉了，组完再把没选中的补回来。 */
+  const composingRef = useRef<{ before: string; start: number; end: number; source: SourceSelection } | null>(null);
+  const onCompositionStart = () => {
+    const resting = restingRef.current;
+    const source = resting?.picked?.source;
+    composingRef.current = !showsSource && source ? { before: body, start: resting.start, end: resting.end, source } : null;
+  };
+  const onCompositionEnd = (textarea: HTMLTextAreaElement) => {
+    const composing = composingRef.current;
+    composingRef.current = null;
+    if (!composing) return;
+    const { before, start, end, source } = composing;
+    const text = textarea.value.slice(start, textarea.value.length - (before.length - end));
+    if (textarea.value !== before.slice(0, start) + text + before.slice(end)) return;
+    const edit = replaceSelection(before, source, text);
+    const from = Math.min(start, edit.from);
+    const to = Math.max(end, edit.to);
+    const insert = before.slice(from, edit.from) + edit.insert + before.slice(edit.to, to);
+    const composedTo = to - end + start + text.length;
+    if (insert !== textarea.value.slice(from, composedTo)) apply({ from, to: composedTo, insert, caret: edit.caret });
+  };
+
   const onMouseDown = (event: MouseEvent<HTMLDivElement>) => {
     const selection = window.getSelection();
     const resting = restingRef.current;
@@ -172,10 +248,7 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
     // 点在选中的字上要等 click 之后才取消，那一刻看着还像选着。
     const continues = event.shiftKey || event.ctrlKey || event.button !== 0;
     if (!continues) selection?.removeAllRanges();
-    else if (from) {
-      selection?.removeAllRanges();
-      selection?.addRange(from);
-    }
+    else if (selection && from) select(selection, from, !!resting.picked?.backward);
     // 拖到正文外面才松手的，正文收不到 click。
     if (event.button !== 0) return;
     window.addEventListener("mouseup", ({ target }) => {
@@ -262,9 +335,10 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
         }}
         onKeyDown={onKeyDown}
         onCopy={onCopy}
-        // 剪掉走 execCommand：跟手删一样能撤销，也照样报 onChange。
-        onCut={(event) => { if (onCopy(event)) document.execCommand("delete"); }}
+        onCut={(event) => { if (onCopy(event) && !replacePicked("")) document.execCommand("delete"); }}
         onPaste={onPaste}
+        onCompositionStart={onCompositionStart}
+        onCompositionEnd={(event) => onCompositionEnd(event.currentTarget)}
         onFocus={(event) => onFocus(event.currentTarget)}
         onBlur={(event) => onBlur(event.currentTarget)}
       />
