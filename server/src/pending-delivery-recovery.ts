@@ -1,10 +1,24 @@
-import { dbClient } from "./db/index.js";
-import { abortDelivery, cancelPendingMessage } from "./pending-messages.js";
-import { scheduleRedelivery } from "./pending-redelivery.js";
-import type { scheduledMessages } from "./db/schema.js";
+import { and, eq } from "drizzle-orm";
+import { monitorIdFromOrigin } from "@navi/shared/monitor";
+import { db, dbClient } from "./db/index.js";
+import { abortDelivery, beginDelivery, cancelPendingMessage } from "./pending-messages.js";
+import { awaitingRedelivery, scheduleRedelivery } from "./pending-redelivery.js";
+import { scheduledMessages } from "./db/schema.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
 const recovering = new Map<string, Set<symbol>>();
+
+/** 用户把任务停下了：没送成、正等着重投的那几句不再送，原文留在会话里。还没到点的定时消息、哨兵的结果照旧留着。 */
+export async function cancelRedeliveries(taskId: string, reason: string): Promise<void> {
+  const rows = await db.select().from(scheduledMessages)
+    .where(and(eq(scheduledMessages.taskId, taskId), eq(scheduledMessages.status, "pending")));
+  for (const row of rows) {
+    if (monitorIdFromOrigin(row.origin) !== null || !awaitingRedelivery(row.id)) continue;
+    // 先领下来再取消：领不下来 = 正在被送，扫过去就是在改别人手里那一行。
+    const claimed = await beginDelivery(row.id);
+    if (claimed) await recoverPendingDelivery([claimed], new Map([[claimed.id, reason]]), [], reason);
+  }
+}
 
 export function hasPendingDeliveryRecovery(taskId: string): boolean {
   return !!recovering.get(taskId)?.size;

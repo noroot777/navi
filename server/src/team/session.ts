@@ -95,13 +95,13 @@ const leads = new Map<string, Lead>();
  * 标记必须挂在**这一次**开台上,不能是一个按 taskId 的全局 Set:停止之后用户另发一句就会
  * 开出新的一台,全局标记会被那台误消费,等于用户的新指令刚起步就被上一次的停止撤回。
  */
-type Opening = { halted: boolean; promise: Promise<Lead> };
+type Opening = { halted: boolean; /** 进程起来了，首条消息已经交出去。 */ started: boolean; promise: Promise<Lead> };
 const opening = new Map<string, Opening>();
 
-/** 开台在起进程前被「停止全组」撤回 —— 这不是失败,是用户的停止真的生效了。 */
+/** 开台途中被「停止全组」撤回 —— 这不是失败,是用户的停止真的生效了。停没停只认那次开台的 `halted`,不看它最后是怎么断的。 */
 class TeamOpenHalted extends Undeliverable {
   constructor() {
-    super("开台在启动调度台进程之前被「停止全组」撤回");
+    super("开台途中被「停止全组」撤回");
   }
 }
 
@@ -187,6 +187,8 @@ export async function haltTeam(taskId: string): Promise<void> {
   const owned = await db.select().from(groups).where(eq(groups.ownerTaskId, taskId));
   for (const g of owned) await pauseGroup(g.id);
   if (!lead) await setTaskStatus(taskId, "idle");
+  // 停之前说的、没送成还在等重投的那几句也到此为止:留着的话,下一次重投又把团队开起来。
+  await (await import("../pending-delivery-recovery.js")).cancelRedeliveries(taskId, "你按了「停止全组」");
 }
 
 // ── 投递 ────────────────────────────────────────────────────────────────────
@@ -256,7 +258,9 @@ async function deliver(
     }
     try {
       lead = await inflight.promise; // 别开第二个进程:等它开完,这条按普通消息送
-    } catch (err) {
+      if (inflight.halted) throw new TeamOpenHalted(); // 进程已经起来才停的:那一台正在收尾,这句也是停之前说的
+    } catch (error) {
+      const err = inflight.halted ? new TeamOpenHalted() : error;
       // 发起 open 的那条消息负责记录失败；待发送消息还要把失败传回投递那一层，
       // 由它决定退回重投还是了结(undeliverable.ts)。
       if (throwOnOpenFailure) throw err;
@@ -304,6 +308,9 @@ export async function leadTypeOf(taskId: string): Promise<AgentType> {
 // `retrying` = 那句话还在待发送里、会自己重投:同一个原因只说一遍,不然故障不恢复时每次重投都往会话里
 // 添一条一模一样的。`lost` = 进程起来过、话已经交出去了才失败:不会再投第二遍,会话里又可能没记上,原文留在这儿。
 const openFailureTold = new Map<string, string>();
+//
+// 只管说明,不影响这次开台怎么了结:说明自己写不成就记日志,绝不往外抛 —— 抛出去会顶掉原来那个错,
+// 投递那一层就分不清是用户停的还是一时故障(停了的团队会自己又开起来)。
 async function reportOpenFailure(taskId: string, err: unknown, { retrying, lost }: { retrying: boolean; lost: string }): Promise<void> {
   const halted = err instanceof TeamOpenHalted;
   // 撤回之后用户可能已经另发一句、新的一台正在起。那时「团队保持待命」是假话,状态更不能
@@ -315,17 +322,21 @@ async function reportOpenFailure(taskId: string, err: unknown, { retrying, lost 
   // 被用户停止撤回的那一种照着「启动失败」报,会让他以为自己点坏了什么。
   const why = `调度台启动失败：${err instanceof Error ? err.message : String(err)}`;
   const again = retrying && !(err instanceof Undeliverable);
-  if (!again || openFailureTold.get(taskId) !== why) await noteToLead(taskId, halted
-    ? "这次开台在启动调度台进程之前被「停止全组」撤回了，团队保持待命。"
-    : `${why}${again ? "。这句话留在待发送里，会自动重试。" : lost ? `\n原文：${lost}` : ""}`);
-  if (again) openFailureTold.set(taskId, why);
+  if (!again || openFailureTold.get(taskId) !== why) {
+    const told = await noteToLead(taskId, halted
+      ? "这次开台在启动调度台进程之前被「停止全组」撤回了，团队保持待命。"
+      : `${why}${again ? "。这句话留在待发送里，会自动重试。" : lost ? `\n原文：${lost}` : ""}`);
+    if (again && told) openFailureTold.set(taskId, why);
+  }
   if (teamIsLive(taskId)) return; // 写说明这段时间里新的一台起来了,同上:别动它的状态
-  await setTaskStatus(taskId, "idle");
+  await setTaskStatus(taskId, "idle").catch((error) => console.error(`[navi] 开台失败后写回待命没成(${taskId}):`, error));
 }
 
 function open(taskId: string, text: string, kind: Kind, origin: Origin): Promise<Lead> {
-  const cell = { halted: false } as Opening;
-  cell.promise = openLead(taskId, text, kind, cell, origin).finally(() => {
+  const cell = { halted: false, started: false } as Opening;
+  cell.promise = openLead(taskId, text, kind, cell, origin).catch((error) => {
+    throw cell.halted && !cell.started ? new TeamOpenHalted() : error;
+  }).finally(() => {
     // 只摘自己那条:被 haltTeam 撤回之后,opening 里可能已经换成了后来那一台。
     if (opening.get(taskId) === cell) opening.delete(taskId);
   });
@@ -518,7 +529,8 @@ async function openLead(taskId: string, rawText: string, kind: Kind, cell: Openi
     env: runEnv,
     images: markdownImageAccounting(taskId, sessId, () => liveLead?.turnStart ?? turnStart, imageSeed),
   });
-  origin.onSent?.(); // 首条消息随 spawn 交出去了
+  cell.started = true; // 首条消息随 spawn 交出去了
+  origin.onSent?.();
   trackRun(taskId, handle);
   // **从这里到 `attachLead` 是一段没有主人的窗口**:句柄已经登记在册(登记必须早于落库,
   // 停止按钮才能在底下这几个 await 期间工作,见 runs.ts 的 `bindNativeSteer`),而注销它的
