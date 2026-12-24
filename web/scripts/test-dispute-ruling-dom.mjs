@@ -89,7 +89,7 @@ try {
 
   // ① 指到一颗：什么时候该点它、按下去会怎样，浮在上面，不常驻。
   await open.getByRole("button", { name: "转为独立任务" }).hover();
-  await page.getByRole("tooltip").filter({ hasText: /新建一个待办任务（不会自动开跑）[\s\S]*还没审过，想继续就再派一轮审查/ }).waitFor();
+  await page.getByRole("tooltip").filter({ hasText: /另开一个任务马上去改[\s\S]*还没审过，想继续就再派一轮审查/ }).waitFor();
   // 键盘走进来同样浮出，读屏念得到。
   await page.mouse.move(0, 0);
   await open.getByRole("button", { name: "让它接着改" }).focus();
@@ -173,7 +173,7 @@ try {
   assert.deepEqual(requests[1], { task: "t-resolve", kind: "dispute/resolution", body: { resolution: "deferred", note: "这几条连同那个 helper 一起重写。", target: { runId: "run-1", round: 1 } } });
   release();
   await resolve.locator(".reply-dock-row").waitFor({ state: "detached" });
-  assert.deepEqual(await page.evaluate(() => window.__notices_resolve), ["已转为独立任务：原任务 · 承接第 1 轮审查的越界意见（待办，未起跑）"]);
+  assert.deepEqual(await page.evaluate(() => window.__notices_resolve), ["已转为独立任务，已开工"]);
   assert.equal(await page.getByRole("dialog").count(), 0, "不弹确认框");
   assert.equal(await textarea("resolve").inputValue(), "", "交完了，框回到平常的样子");
 

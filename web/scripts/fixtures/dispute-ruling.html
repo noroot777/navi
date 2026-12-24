@@ -6,7 +6,8 @@
     <title>Dispute ruling regression</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- 页面本身不滚（body 裁着），这里一屏放不下，自己滚。 -->
+    <div id="root" style="height: 100vh; overflow-y: auto"></div>
     <script type="module" src="/scripts/fixtures/dispute-ruling.tsx"></script>
   </body>
 </html>
