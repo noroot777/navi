@@ -16,8 +16,9 @@
 //    写进记录的恰好一遍;写不进记录就不算了结;没了结时又来一句,两句并着谈;收下之后被停下、按住、接力走的,
 //    开机不自己跑起来、意见留着,人再动手时一起谈。
 //
-// 一个执行器都不起:NAVI_RUNS_DIR 指向临时目录(executors/spawn.ts 的 guardAgentSpawn 据此
-// 拦住一切 spawn),走到的动作只有「放行」,它在 resumeAtGate 里只结算、不跑讨论者。
+// 一个真执行器都不起:NAVI_RUNS_DIR 指向临时目录(executors/spawn.ts 的 guardAgentSpawn 据此
+// 拦住一切 spawn),⑧ 之前走到的动作只有「放行」,它在 resumeAtGate 里只结算、不跑讨论者;⑧ 换上一起来就失败的
+// 假执行器。停止、暂停落在起跑途中的每一个时刻,在 test-duet-start-boundary.ts。
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -325,7 +326,15 @@ try {
     };
     const said = (id: string) => readFileSync(transcript(id), "utf8").split("\n").filter(Boolean)
       .map((line) => JSON.parse(line) as { speaker?: string; text?: string }).filter((row) => row.speaker === "user").map((row) => row.text);
-    const settled = async (id: string) => !isTurnClaimed(id) && await statusOf(id) === "failed"; // 这里起不了执行器，谈到那一步必然失败
+    const settled = async (id: string) => !isTurnClaimed(id) && await statusOf(id) === "failed"; // 假执行器一起来就失败，谈到那一步必然失败
+    const { ClaudeExecutor } = await import("../src/executors/claude.js");
+    const { CodexExecutor } = await import("../src/executors/codex.js");
+    for (const executor of [ClaudeExecutor, CodexExecutor]) {
+      executor.prototype.run = (() => ({
+        sessionId: "fake", commandLine: "fake", events: (async function* () { yield { kind: "done", exitStatus: 1 }; })(),
+        kill() {}, cleanup: async () => ({ kind: "empty" }),
+      })) as never;
+    }
     await duetTask("owed", "awaiting_review");
     writeTranscript("owed", [{ round: 1, speaker: "A", text: "甲" }, { round: 1, speaker: "B", text: "乙" }]);
 

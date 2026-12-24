@@ -18,7 +18,7 @@ import { closeSessionTurns, freshTurnFields, nextTurnStart, openTurn, primeTurnS
 import { sessions } from "../db/schema.js";
 import { bus } from "../bus.js";
 import { id, now } from "../util.js";
-import { adoptRun, trackRun, untrackRun, discardStartingRun, isCanceling, peekStopped, CanceledRun } from "../runs.js";
+import { adoptRun, trackRun, untrackRun, discardStartingRun, isCanceling, markStopped, peekStopped, takeStartFreeze, CanceledRun } from "../runs.js";
 import type { AgentExecutor } from "../executors/types.js";
 import {
   LOST_SESSION_PATCH,
@@ -93,6 +93,16 @@ export function reusedSessionPatch(
   };
 }
 
+/**
+ * 这一轮的 CLI 真起来了才算数的事。
+ *   hold  = 起跑前最后一次按持久事实问「还准不准起」(没人点、系统自己接着谈的才带);非 null = 不起。
+ *   begun = CLI 起来之后立刻落的那几笔(把人的话写进讨论记录、清账…)。没起来就一笔都不落,抛错 = 这一轮按失败收,进程一并收掉。
+ */
+export interface TurnLaunch {
+  hold?: () => Promise<string | null>;
+  begun: () => Promise<void>;
+}
+
 export interface Turn {
   rowId: string;
   cliId: string;
@@ -136,6 +146,7 @@ export async function runTurn(args: {
   // 附加进 transcript 行的元数据(如合稿轮的 stop 标签),读取端靠它区分
   // 「已收敛的共同方案」与「未共识的决策文档」。
   extra?: Record<string, unknown>;
+  launch?: TurnLaunch;
 }): Promise<Turn> {
   const { taskId, role, speaker, round, executor, prompt, cwd } = args;
   // A stop requested between turns: don't even spawn the next one.
@@ -188,7 +199,12 @@ export async function runTurn(args: {
   // 复用同一行会话之前把库里用过的最晚起点接回水位（理由同 orchestrator,见
   // session-turns.ts 的 primeTurnStarts）。必须排在下面那条「不再有 await」之前。
   if (reuseRowId) await primeTurnStarts(reuseRowId);
-  // 版本读取与持久说明之间有 await；这期间收到停止请求也不能再起下一轮。
+  // 讨论的每一次发言都从这里起跑,停没停只在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),
+  // 再同步消费起跑撤回标记 —— 两轮之间没有句柄可杀时,停止、分组暂停、「全部停下」留下的只有它。标记转成停止
+  // 标记再抛:开场两位并行起跑,撤回的是这一场,不是先读到标记的那一位。
+  const held = await args.launch?.hold?.();
+  const freeze = takeStartFreeze(taskId) ?? (held ? "paused" : null);
+  if (freeze) markStopped(taskId, freeze);
   if (isCanceling(taskId)) throw new CanceledRun();
   // 会话行 id 先定下来（纯 `id()`,不碰库、不 await,所以不破坏「这一句之后到 run 之间全同步」
   // 那条不变量）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
@@ -221,6 +237,7 @@ export async function runTurn(args: {
   // 全部出口都在这道 finally 下面:初始化抛、消费抛、收尾写库抛、被停(CanceledRun)、正常
   // return。
   try {
+    await args.launch?.begun();
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,

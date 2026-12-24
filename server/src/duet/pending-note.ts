@@ -3,7 +3,7 @@
 // 门只在内存里（gates.ts），讨论记录是文件，跟库都不在一笔事务里。只凭「门开了」就答「收下了」的话，进程在两者
 // 之间没了，或记录那一下没写成，人说的话和随它交出去的附件就只剩一半。所以：
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
-//   了结 = 它写进了讨论记录（gate 回炉的第一步，index.ts reDiscuss），这时才清掉。
+//   了结 = 回炉那一轮的 CLI 真起来了、它写进了讨论记录（index.ts reDiscuss），这时才清掉。起跑前被停下就还欠着。
 // 没了结的由谁接着办：开机（resumePendingNotes）；这场讨论下一次走到收尾（重试、重跑都会，index.ts finishDiscussion）。
 // 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
 // 意见原样留着，等人重试、重跑或再说一句时一起谈。
@@ -57,7 +57,8 @@ export async function settleGateNote(taskId: string): Promise<void> {
 }
 
 /**
- * 这场讨论此刻不许自己接着谈的原因；null = 可以。占着回合锁问（index.ts resumeAtGate），按持久事实当场读。
+ * 这场讨论此刻不许自己接着谈的原因；null = 可以。占着回合锁问，按持久事实当场读：占到锁时一次，
+ * CLI 起跑前最后一次（turn.ts）。
  * 停在闸口、或已经收口的才接着谈：停下的（canceled）是人说了别跑，排着的（backlog）等轮到它，验收过的不再动。按没按住跟队列、
  * 定时同一份判据（task-hold.ts）；接力出去的在那一头谈。`turnFreezeReason` 会消费撤回标记，排在最后。
  */
