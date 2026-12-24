@@ -104,9 +104,17 @@ export async function endAsking(taskId: string): Promise<void> {
 /** 停在这几样上的才接着谈。 */
 export const RESUMABLE: TaskStatus[] = ["awaiting_review", "done", "failed"];
 
-/** 没人点，它也会自己接着谈：收下之后还没有哪一轮收过，也没人按着它。停止键认它（task-actions.ts）。 */
+// 开机恢复已经占住回合、还没落成「在跑」的那几场。这一段里欠账标成了「正在问」，状态和进程都还没有，从哪一样都推不出它
+// 活着，所以由接手的那一轮自己登记（index.ts resumeAtGate）：占到锁登记，落成「在跑」或者收了就划掉。
+const takingOver = new Set<string>();
+export const beginTakeover = (taskId: string): void => { takingOver.add(taskId); };
+export const endTakeover = (taskId: string): void => { takingOver.delete(taskId); };
+
+/** 没人点，它也会自己接着谈：正在接手的，或者收下之后还没有哪一轮收过、也没人按着它的。停止键认它（task-actions.ts）。 */
 export async function resumesByItself(task: typeof tasks.$inferSelect): Promise<boolean> {
-  if (!task.duetPendingNote || task.archived) return false;
+  if (task.archived || !RESUMABLE.includes(task.status as TaskStatus)) return false;
+  if (takingOver.has(task.id)) return true;
+  if (!task.duetPendingNote) return false;
   const note = JSON.parse(task.duetPendingNote) as PendingNote;
   if (note.asked) return false;
   try { if (heard(task.id, note.id)) return false; } catch { /* 记录读不了：恢复者还在等它读得成 */ }

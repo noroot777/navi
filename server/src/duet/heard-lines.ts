@@ -12,7 +12,7 @@ import { bus } from "../bus.js";
 import { db, dbClient } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { now } from "../util.js";
-import { appendRow, readRows } from "./transcript-file.js";
+import { appendRow, readRows, rewriteRows } from "./transcript-file.js";
 
 export interface UserLine { round: number; speaker: "user"; text: string; at: string; target?: "A" | "B"; kind: "inject" | "ask"; noteId?: string }
 type HeardLine = UserLine & { noteId: string };
@@ -22,6 +22,28 @@ const held = new Map<string, Map<string, HeardLine>>();
 /** 讨论记录里有这一句完整的一行 = 讨论者收下过。读不了往外抛：当成「没写过」就会再说一遍。 */
 function recorded(taskId: string, noteId: string): boolean {
   return readRows(taskId).some((row) => row?.speaker === "user" && row.noteId === noteId);
+}
+
+/**
+ * 人说的这一句排在哪儿：它起的那一轮的发言前面。回执迟到、补写晚了，那一轮可能已经答完落盘；接在末尾就成了先答后问，
+ * 而且谁按次序读这份记录谁就跟着错（「我说过的话」取回复、重试取最后一句）。重新开场后轮次从 1 重来，只在最后那一场里找。
+ */
+function placed(rows: readonly any[], line: UserLine): any[] {
+  let at = rows.length;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row?.type || typeof row?.round !== "number") continue; // 开门、起跑这些不是发言
+    if (row.round < line.round) break;
+    if (row.round === line.round && row.speaker !== "user") at = index;
+  }
+  return [...rows.slice(0, at), line, ...rows.slice(at)];
+}
+
+/** 从读到写回之间不许有 await：别处落的行会被盖掉。 */
+function write(taskId: string, line: UserLine): void {
+  const rows = placed(readRows(taskId), line);
+  if (rows.at(-1) === line) appendRow(taskId, line);
+  else rewriteRows(taskId, rows);
 }
 
 /** 讨论者收下过这一句。 */
@@ -56,7 +78,7 @@ async function settle(taskId: string, line: HeardLine, tries: number): Promise<v
   if (dbClient.closed) return;
   held.set(taskId, (held.get(taskId) ?? new Map<string, HeardLine>()).set(line.noteId, line));
   try {
-    if (!recorded(taskId, line.noteId)) appendRow(taskId, line);
+    if (!recorded(taskId, line.noteId)) write(taskId, line);
   } catch (error) {
     const exists = await persist(taskId, line, true).catch((failure) => {
       console.warn(`[navi] 讨论 ${taskId} 收下的那句也没能记进库里:`, failure);
@@ -79,7 +101,7 @@ export async function recordUserTurn(taskId: string, said: Omit<UserLine, "speak
   const line: UserLine = { round, speaker: "user", text, at: now(), target, kind, noteId };
   bus.publish({ type: "duet.user", taskId, round, text, at: line.at, target, kind });
   if (noteId) return settle(taskId, { ...line, noteId }, 0);
-  try { appendRow(taskId, line); } catch { /* best effort */ }
+  try { write(taskId, line); } catch { /* best effort */ }
 }
 
 /** 收下了、还在补进讨论记录的。这当中可能刚好补上，跟记录合到一起时用 withUnrecorded 去重。 */
@@ -92,7 +114,7 @@ export async function unrecordedLines(taskId: string): Promise<UserLine[]> {
 /** 从记录重建讨论时要连还没补上的一起算，不然那一轮就不知道人说过什么。先取 `pending` 再读记录：反过来会漏掉当中补上的。 */
 export function withUnrecorded(rows: any[], pending: readonly UserLine[]): any[] {
   const has = new Set(rows.flatMap((row) => row?.noteId ? [row.noteId] : []));
-  return [...rows, ...pending.filter((line) => !has.has(line.noteId))];
+  return pending.filter((line) => !has.has(line.noteId)).reduce(placed, rows);
 }
 
 /** 库里还记着没补完的接着补（上一个进程留下的，或者写成了却没划掉的）；这个进程手上正补着的不插手。 */

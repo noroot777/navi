@@ -49,9 +49,9 @@ export async function launchTurn(
 ): Promise<{ handle: RunHandle; lastWord?: () => Promise<InputAcceptance> }> {
   for (let tries = 0; ; tries++) {
     await launch?.asking?.();
-    const held = await launch?.hold?.();
     let handle: RunHandle;
     try {
+      const held = await launch?.hold?.();
       withdrawIfStopped(taskId, held ? "paused" : null);
       handle = start();
     } catch (error) {

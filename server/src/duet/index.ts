@@ -1,7 +1,7 @@
 import { normalizeDuetConfig } from "@navi/shared/duet";
 import { parseAttachmentText } from "@navi/shared/attachments";
 import { eq } from "drizzle-orm";
-import type { DuetConfig, DuetConsensusBy, GateAction } from "@navi/shared";
+import type { DuetConfig, DuetConsensusBy, GateAction, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks, projects, sessions } from "../db/schema.js";
 import { id, now } from "../util.js";
@@ -15,7 +15,7 @@ import type { AgentExecutor } from "../executors/types.js";
 import * as P from "./prompts.js";
 import { askNote } from "./asking.js";
 import { unrecordedLines, withUnrecorded } from "./heard-lines.js";
-import { noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
+import { beginTakeover, endTakeover, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
@@ -43,15 +43,20 @@ import { registerShutdownCleanup } from "../shutdown-resources.js";
 // (本轮审查 F1,理由在 turn-lock.ts 的 `endOwnTurn`)。
 // `automatic` = 没有人点、系统自己接着谈的(开机补谈收下的意见):占到锁之后再认一次停没停、按没按住。
 export async function acquireDuetTurn(taskId: string, turnHeld?: TurnIdentity | null, automatic = false): Promise<TurnIdentity | null> {
+  return (await enterDuetTurn(taskId, turnHeld, automatic))?.turn ?? null;
+}
+
+/** 同上,连占到回合那一刻讨论停在哪儿一起交出来:起跑前失败时据此认出当中有没有被停下(settle.ts)。 */
+async function enterDuetTurn(taskId: string, turnHeld?: TurnIdentity | null, automatic = false): Promise<{ turn: TurnIdentity; from?: TaskStatus } | null> {
   const turn = turnHeld ? reclaimTurn(taskId, turnHeld, "duet") : await claimOwnTurn(taskId, "duet");
   if (!turn) return null;
   try {
-    const task = (await db.select({ archived: tasks.archived }).from(tasks).where(eq(tasks.id, taskId))).at(0);
+    const task = (await db.select({ archived: tasks.archived, status: tasks.status }).from(tasks).where(eq(tasks.id, taskId))).at(0);
     if (task?.archived || (automatic && await noteResumeHold(taskId)) || isAcceptingTask(taskId)) {
       releaseTurn(taskId, turn);
       return null;
     }
-    return turn;
+    return { turn, from: task?.status as TaskStatus | undefined };
   } catch (error) {
     releaseTurn(taskId, turn);
     throw error;
@@ -230,8 +235,9 @@ export async function runDuet(
   taskId: string,
   opts: { turnHeld?: TurnIdentity | null; actingUserId?: string | null } = {},
 ): Promise<boolean> {
-  const turn = await acquireDuetTurn(taskId, opts.turnHeld);
-  if (!turn) return false;
+  const entered = await enterDuetTurn(taskId, opts.turnHeld);
+  if (!entered) return false;
+  const { turn } = entered;
   let live = false;
   try {
     const base = await loadBase(taskId, opts.actingUserId);
@@ -264,12 +270,12 @@ export async function runDuet(
     if (!(await runRebuttalLoop(ctx))) return true;
     await finishDiscussion(ctx);
   } catch (err) {
-    await failDuet(taskId, err, live);
+    await failDuet(taskId, err, live ? undefined : entered.from);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
     // 那里,于是 `seatThenStart` 回 409「任务未通过启动检查,尚未启动,请稍后重试」:两头都
-    // 不对,而且重试多少次都是同一句。「一步都没跑」那一种在上面 `if (!turn) return false`
+    // 不对,而且重试多少次都是同一句。「一步都没跑」那一种在上面 `if (!entered) return false`
     // 就分走了,走到这儿的每条出路都已经结算过。
     acknowledgeTaskStart(taskId);
     releaseTurn(taskId, turn);
@@ -285,8 +291,9 @@ export async function resumeDuet(
   taskId: string,
   opts: { turnHeld?: TurnIdentity | null; actingUserId?: string | null } = {},
 ): Promise<boolean> {
-  const turn = await acquireDuetTurn(taskId, opts.turnHeld);
-  if (!turn) return false;
+  const entered = await enterDuetTurn(taskId, opts.turnHeld);
+  if (!entered) return false;
+  const { turn } = entered;
   // 交棒给 runDuet 时由它释放:两边都释放会把**下一次**运行占的锁误删。
   let handedOff = false;
   let live = false;
@@ -388,12 +395,12 @@ export async function resumeDuet(
     if (!(await runRebuttalLoop(ctx))) return true;
     await finishDiscussion(ctx);
   } catch (err) {
-    await failDuet(taskId, err, live);
+    await failDuet(taskId, err, live ? undefined : entered.from);
   } finally {
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
     // 那里,于是 `seatThenStart` 回 409「任务未通过启动检查,尚未启动,请稍后重试」:两头都
-    // 不对,而且重试多少次都是同一句。「一步都没跑」那一种在上面 `if (!turn) return false`
+    // 不对,而且重试多少次都是同一句。「一步都没跑」那一种在上面 `if (!entered) return false`
     // 就分走了,走到这儿的每条出路都已经结算过。
     acknowledgeTaskStart(taskId);
     if (!handedOff) releaseTurn(taskId, turn);
@@ -461,8 +468,10 @@ export async function resumeAtGate(
 ): Promise<boolean> {
   // 占不到 = 确有回合在跑(活着的 duet 停在闸口时也占着这把锁,那种情况 resolveGate
   // 已经就地处理了,根本走不到这儿)。
-  const turn = await acquireDuetTurn(taskId, opts.turnHeld, opts.automatic);
-  if (!turn) return false;
+  const entered = await enterDuetTurn(taskId, opts.turnHeld, opts.automatic);
+  if (!entered) return false;
+  const { turn } = entered;
+  if (opts.automatic) beginTakeover(taskId);
   let began = !opts.automatic;
   let live = false;
   try {
@@ -507,6 +516,7 @@ export async function resumeAtGate(
       recordGateEvent({ type: "duet.gate", taskId, gate: "G1", open: false, ...(closing ? { version: closing } : {}) });
       await (opts.automatic ? resumeRunning(taskId) : setStatus(taskId, "running"));
       live = true;
+      endTakeover(taskId);
     };
     // 人点的当场就进「在跑」(停止按钮认它);系统自己接着谈的等 CLI 真起来才动:起跑前被停下、按住时,门、状态、
     // 意见全在原处,没有东西要往回改。
@@ -522,16 +532,18 @@ export async function resumeAtGate(
     await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);
     await finishDiscussion(ctx);
   } catch (err) {
-    if (!began && err instanceof CanceledRun) { takeCanceled(taskId); return false; } // 起跑前撤回:什么都没动过
+    // 起跑前撤回:什么都没动过。停下、按住和准备时出错撞在一起的,照撤回算,不再报一次失败。
+    if (!began && (err instanceof CanceledRun || await noteResumeHold(taskId).catch(() => null))) { takeCanceled(taskId); return false; }
     if (!began) { // 没人点、也没有哪一行发言可看:失败在哪、那句话还在不在,得留一行
       try { appendUnsureTurn(taskId, action.kind === "ask" && action.target === "B" ? "B" : "A", `服务重启后没能接着谈你刚才说的那句话：${err instanceof Error ? err.message : String(err)}。它还留着：重试，或者再说一句，都会一起送过去。`, now()); } catch (error) { console.error(`[navi] 讨论 ${taskId} 没能接着谈,那一行也没写成:`, error); }
     }
-    await failDuet(taskId, err, live);
+    await failDuet(taskId, err, live ? undefined : entered.from);
   } finally {
+    if (opts.automatic) endTakeover(taskId);
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
     // 那里,于是 `seatThenStart` 回 409「任务未通过启动检查,尚未启动,请稍后重试」:两头都
-    // 不对,而且重试多少次都是同一句。「一步都没跑」那一种在上面 `if (!turn) return false`
+    // 不对,而且重试多少次都是同一句。「一步都没跑」那一种在上面 `if (!entered) return false`
     // 就分走了,走到这儿的每条出路都已经结算过。
     acknowledgeTaskStart(taskId);
     releaseTurn(taskId, turn);

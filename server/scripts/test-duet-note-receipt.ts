@@ -34,7 +34,7 @@ try {
   const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
   const { projects, tasks } = await import("../src/db/schema.js");
   const { mountDuetGateRoutes } = await import("../src/duet/gate-route.js");
-  const { resumeDuet } = await import("../src/duet/index.js");
+  const { resumeAtGate, resumeDuet } = await import("../src/duet/index.js");
   const { undeliveredNote } = await import("../src/duet/launch.js");
   const { acceptGateNote, pendingGateNote, resumePendingNotes, settleGateNote } = await import("../src/duet/pending-note.js");
   const { recordUserTurn, unrecordedLines, withUnrecorded } = await import("../src/duet/heard-lines.js");
@@ -339,7 +339,25 @@ try {
     await resumeDuet(id);
     assert.deepEqual([said(id), await status(id)], [["补风险"], "done"]);
   }
-  console.log("✓ 半截的一行不算写成,也不连累下一条;补写和重试撞上只留一条");
+  {
+    // 那一轮答完了,人的话才补上:记录里、还没补上时读出来的,都排在它起的那一轮前面;重新开场前的同一轮不算。
+    const id = "late-line";
+    await seed(id);
+    const spoke = (round: number, speaker: string, text: string) => JSON.stringify({ round, speaker, text });
+    appendFileSync(transcript(id), [
+      spoke(2, "A", "上一场"), spoke(1, "A", "重开 A"), spoke(1, "B", "重开 B"),
+      JSON.stringify({ type: "duet.progress", round: 2, speaker: "A", phase: "start" }), spoke(2, "A", "答"), spoke(2, "synthesis", "方案"), spoke(3, "A", "再答"),
+    ].join("\n") + "\n");
+    const line = { round: 2, speaker: "user" as const, text: "问", at, kind: "inject" as const, noteId: "late-note" };
+    const order = ["[可收敛]", "[可收敛]", "上一场", "重开 A", "重开 B", "问", "答", "方案", "再答"];
+    const texts = (list: { text?: string }[]) => list.flatMap((row) => row.text ?? []);
+    assert.deepEqual(texts(withUnrecorded(readRows(id), [line])), order, "还没补上");
+    await recordUserTurn(id, line);
+    assert.deepEqual([texts(rows(id)), texts(await readDuetTurns(id) as { text?: string }[])], [order, order], "补上了");
+    await recordUserTurn(id, { ...line, round: 4, text: "又问", noteId: "next-note" });
+    assert.equal(rows(id).at(-1)!.text, "又问", "新起的一轮照旧接在末尾");
+  }
+  console.log("✓ 半截的一行不算写成,也不连累下一条;补写和重试撞上只留一条;补得晚也排在回答前面");
 
   // ── ⑥ 两边都写不进去 ──────────────────────────────────────────────────────
   {
@@ -533,7 +551,7 @@ try {
     for (const [id, hit, count] of [
       ["boot-list", (sql) => /"duet_pending_note" is not null/i.test(sql), 2],
       ["boot-look", (sql) => /^select "duet_pending_note" from "tasks" where/i.test(sql), 1],
-      ["boot-claim", (sql) => /^select "archived" from "tasks"/i.test(sql), 2],
+      ["boot-claim", (sql) => /^select "archived", "status" from "tasks"/i.test(sql), 2],
     ] as [string, (sql: string) => boolean, number][]) {
       await interrupted(id);
       const seen = failing(hit, count, id === "boot-list" ? undefined : id);
@@ -556,7 +574,7 @@ try {
 
     // 还没接上的时候用户按停止:有得停,停了就不再接。
     await interrupted("boot-stop");
-    failing((sql) => /^select "archived" from "tasks"/i.test(sql), 1, "boot-stop");
+    failing((sql) => /^select "archived", "status" from "tasks"/i.test(sql), 1, "boot-stop");
     try {
       await resumePendingNotes();
       await new Promise((resolve) => setTimeout(resolve, 60));
@@ -586,6 +604,52 @@ try {
     await until(() => asked.length > 0, "没有起来");
     await rest("boot-stop-written");
     assert.deepEqual([await status("boot-stop-written"), asked.length], ["canceled", 1]);
+
+    // 接手了、CLI 还没起来:从占住回合到落成「在跑」,哪一步都停得了,停了就不再起。
+    /** 恢复走到 `hit` 那一步时停住,用户按停止并且已经写成,这才往下走;`breaks` = 那一步本身接着还出错。 */
+    const stopAt = async (id: string, hit: (sql: string) => boolean, go: () => Promise<unknown>, breaks = false) => {
+      let offered: boolean | null = null;
+      let stop: Promise<Response> | null = null;
+      (dbClient as { execute: typeof execute }).execute = async (statement) => {
+        if (stop || offered !== null || !hit(query(statement))) return execute(statement);
+        offered = false;
+        const result = await execute(statement);
+        offered = await stoppable(id);
+        stop = Promise.resolve(full.request(`/tasks/${id}/stop`, { method: "POST" }));
+        await until(async () => (await execute(`select status from tasks where id = '${id}'`)).rows[0]!.status === "canceled", `${id}:停止没写成`);
+        if (breaks) throw new Error("一时读不出来");
+        return result;
+      };
+      try {
+        await go();
+        await until(() => !!stop, `${id}:前提,没有走到那一步`);
+        assert.deepEqual([offered, (await stop!).status], [true, 200], `${id}:停止入口一直在`);
+        await rest(id);
+      } finally { mend(); }
+      assert.deepEqual([await status(id), asked.length, (await pendingGateNote(id))?.action.text, await stoppable(id)], ["canceled", 0, "补风险", false], id);
+    };
+    const project = (sql: string) => /^select .* from "projects" where/i.test(sql);
+    await interrupted("stop-asking");
+    await stopAt("stop-asking", (sql) => /json_set.*'\$\.asked', 'now'/.test(sql), resumePendingNotes);
+    await interrupted("stop-loading");
+    await stopAt("stop-loading", project, resumePendingNotes);
+    // 停下和准备时出错撞在一起:停了就是停了,不落成失败,也不另报一次「没能接着谈」。
+    await interrupted("stop-broken");
+    await stopAt("stop-broken", project, resumePendingNotes, true);
+    assert.ok(!rows("stop-broken").some((row) => (row as { error?: string }).error), "没有多出一行失败");
+    await interrupted("stop-broken-late");
+    let marked = false;
+    await stopAt("stop-broken-late", (sql) => { marked ||= /json_set.*'\$\.asked', 'now'/.test(sql); return marked && /^select "status", "stage", "handoff"/i.test(sql); }, resumePendingNotes, true);
+    assert.equal((await pendingGateNote("stop-broken-late"))?.asked, undefined, "压根没起来,就不留「正在问」");
+    await interrupted("stop-broken-manual");
+    await stopAt("stop-broken-manual", project, () => resumeAtGate("stop-broken-manual", { kind: "inject", text: "补风险" }), true);
+
+    // 接手之后停在门口等人裁决的,是一场正常的讨论,没有东西可停。
+    await interrupted("boot-gate");
+    await db.update(tasks).set({ duet: JSON.stringify({ ...JSON.parse((await db.select().from(tasks).where(eq(tasks.id, "boot-gate")))[0]!.duet!), gateG1: "on" }) }).where(eq(tasks.id, "boot-gate"));
+    await resumePendingNotes();
+    await until(async () => await status("boot-gate") === "awaiting_review" && rows("boot-gate").some((row) => (row as { open?: boolean }).open), "没有走到门口");
+    assert.equal(await stoppable("boot-gate"), false);
 
     // 占到锁、却没能起来:这一轮已经收了,留一行说清楚,等用户定。
     await interrupted("boot-no-start");

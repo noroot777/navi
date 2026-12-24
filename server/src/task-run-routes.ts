@@ -12,7 +12,6 @@ import { db } from "./db/index.js";
 import { isAcceptingTask } from "./acceptance-lock.js";
 import { queueItems, scheduledMessages, tasks } from "./db/schema.js";
 import { resumeDuet, runDuet } from "./duet/index.js";
-import { resumesByItself } from "./duet/pending-note.js";
 import { readDuetTurns } from "./duet/transcript-reads.js";
 import { mountDuetGateRoutes } from "./duet/gate-route.js";
 import { runTask } from "./orchestrator.js";
@@ -244,7 +243,8 @@ api.post("/tasks/:id/stop", async (c) => {
   const r = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!r) return c.json({ error: "not found" }, 404);
   // 有没有东西可停：判据见 stopVerdict（回复框、讨论页、命令面板那颗停止读同一份）。
-  const verdict = stopVerdict(await readActionFacts(r));
+  const facts = await readActionFacts(r);
+  const verdict = stopVerdict(facts);
   if (!verdict.ok) return refuse(c, taskId, "停止", verdict);
   await haltConflictHandoff(taskId); // 正被叫去解冲突的：你停下的，不再自动叫它
   if (await cancelQueueAdvance(taskId)) return c.json({ stopped: true, note: "已撤销待启动的队列运行请求" });
@@ -256,7 +256,7 @@ api.post("/tasks/:id/stop", async (c) => {
     return c.json(await stopStartingTurn(taskId));
   }
   if (stopTask(taskId)) return c.json({ stopped: true });
-  if (r.status === "queued" || r.status === "running" || (r.mode === "duet" && await resumesByItself(r))) {
+  if (r.status === "queued" || r.status === "running" || facts.resumesByItself) {
     await setTaskStatus(taskId, "canceled");
     // 写状态的这一下里它刚好把进程起来了:有得杀就杀,下面那张标记只拦得住还没起的。
     if (stopTask(taskId)) return c.json({ stopped: true });

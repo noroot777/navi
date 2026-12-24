@@ -58,6 +58,12 @@ assert.deepEqual(legacy.turns[0].events, []);
   assert.deepEqual(rebuildDuetState(stored).turns.map((turn) => [turn.speaker, turn.done]), [["user", true], ["A", false]]);
   const answered = rebuildDuetState([...stored, { round: 1, speaker: "A", text: "好", at: said.at }]);
   assert.deepEqual(answered.turns.map((turn) => [turn.speaker, turn.text]), [["user", "补风险"], ["A", "好"]]);
+  // 答完了才收到(回执迟到、补写晚了):照样排在它起的那一轮前面;重新开场前的同一轮不算。
+  const row = (round, speaker, text) => ({ round, speaker, text });
+  const late = [row(1, "A", "a1"), row(2, "A", "上一场"), row(1, "A", "重开"), row(2, "A", "答"), row(2, "synthesis", "方案"), row(3, "A", "再答")];
+  const order = ["a1", "上一场", "重开", "问", "答", "方案", "再答"];
+  assert.deepEqual(rebuildDuetState([...late, row(2, "user", "问")]).turns.map((turn) => turn.text), order);
+  assert.deepEqual(applyDuetEvent(rebuildDuetState(late), { ...said, round: 2, text: "问" }).turns.map((turn) => turn.text), order);
 }
 
 // 用户干预(注入意见/提问)也是一条回合,只是没有执行过程。

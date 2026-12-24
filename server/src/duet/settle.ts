@@ -17,10 +17,13 @@ export async function settle(taskId: string, status: "done" | "awaiting_review",
   if (!await setTaskStatus(taskId, status, { ...opts, expectStatus: LIVE })) throw new CanceledRun();
 }
 
-/** 失败。人说的那句还没送到的,从此等用户定(pending-note.ts):先记它再落位,进程断在两笔之间,开机也不会自己去问。 */
-export async function settleFailed(taskId: string, live = true): Promise<void> {
+/**
+ * 失败。人说的那句还没送到的,从此等用户定(pending-note.ts):先记它再落位,进程断在两笔之间,开机也不会自己去问。
+ * `from` = 这一轮还没落成「在跑」,占到回合时停在哪儿:停在那儿没动过的才落失败,这当中被停下的不盖。
+ */
+export async function settleFailed(taskId: string, from?: TaskStatus): Promise<void> {
   await endAsking(taskId);
-  await setTaskStatus(taskId, "failed", live ? { expectStatus: LIVE } : {});
+  await setTaskStatus(taskId, "failed", { expectStatus: from ? [from, "running"] : LIVE });
 }
 
 /** 没人点、开机自己接着谈的：CLI 起来了才落「在跑」。这当中用户按了停（落成 canceled），就不盖过去。 */
@@ -28,8 +31,8 @@ export async function resumeRunning(taskId: string): Promise<void> {
   if (!await setTaskStatus(taskId, "running", { expectStatus: RESUMABLE })) throw new CanceledRun();
 }
 
-/** `live` = 这一轮已经把讨论落成「在跑」了。从不抛:收尾没写成只能留给重启后的对账。 */
-export async function failDuet(taskId: string, err: unknown, live: boolean): Promise<void> {
+/** `from` 见 settleFailed。从不抛:收尾没写成只能留给重启后的对账。 */
+export async function failDuet(taskId: string, err: unknown, from?: TaskStatus): Promise<void> {
   try {
     // A manual stop unwinds here as CanceledRun → settle as canceled, not failed.
     if (err instanceof CanceledRun) {
@@ -42,7 +45,7 @@ export async function failDuet(taskId: string, err: unknown, live: boolean): Pro
       type: "agent.event", taskId, sessionId: "", role: "voiceA",
       event: { kind: "error", message: String(err instanceof Error ? err.message : err) },
     });
-    await settleFailed(taskId, live);
+    await settleFailed(taskId, from);
   } catch (error) {
     console.error(`[navi] 讨论 ${taskId} 没能收尾:`, error);
   }

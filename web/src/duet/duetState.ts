@@ -79,12 +79,15 @@ function isPersistedAgentEvent(entry: PersistedDuetEntry): entry is Extract<Serv
 }
 
 /**
- * 人插的话放在同一轮还没说完的发言前面：讨论者那边没连上时，那个气泡先开出来等着，人的话要等对方确认收下才落进记录
- * （服务端 duet/launch.ts），先后跟直接送到的那一种一样。
+ * 人插的话放在它起的那一轮的发言前面，不管那几句说没说完：它要等对方确认收下才到（服务端 duet/launch.ts），那时气泡可能
+ * 先开出来等着、也可能已经答完了。重新开场后轮次从 1 重来，只在最后那一场里找（服务端落盘同一条规则，duet/heard-lines.ts）。
  */
 function withUserTurn(turns: DuetTurn[], said: DuetTurn): DuetTurn[] {
-  const at = turns.findIndex((turn) => turn.round === said.round && !turn.done);
-  return at < 0 ? [...turns, said] : turns.toSpliced(at, 0, said);
+  let at = turns.length;
+  for (let index = turns.length - 1; index >= 0 && turns[index]!.round >= said.round; index -= 1) {
+    if (turns[index]!.round === said.round && turns[index]!.speaker !== "user") at = index;
+  }
+  return turns.toSpliced(at, 0, said);
 }
 
 function speakerOf(role: string): DuetSpeaker {

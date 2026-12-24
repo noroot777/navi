@@ -170,7 +170,7 @@ export function primaryAction(f: ActionFacts): PrimaryAction | null {
 /**
  * 停止（`POST /tasks/:id/stop`）。四样有一样就有东西可停：待启动的队列运行请求（撤销它）、活着的
  * 进程（杀掉）、状态还停在 running / queued（进程已丢或还没 spawn，直接落 canceled）、
- * 重启打断的讨论正等着自己接着谈（duet/pending-note.ts，同样落 canceled）。
+ * 重启打断的讨论正等着、或者正在自己接着谈（duet/pending-note.ts，同样落 canceled）。
  */
 export function stopVerdict(f: ActionFacts): Verdict {
   const { task } = f;
