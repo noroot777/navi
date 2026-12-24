@@ -25,7 +25,11 @@ export interface PendingNote {
   id: string; action: GateNoteAction; actingUserId: string | null;
   /** `now` = 正拿它去问讨论者，回执还没落定；`unsure` = 上一个进程死在这当中，已经告诉用户、等他定。 */
   asked?: "now" | "unsure";
+  /** 盖 `now` 的是哪个进程：开机要告诉用户的是**上一个**进程死在当中的，不是这个进程正在问的。 */
+  askedBy?: string;
 }
+
+const PROCESS = id();
 
 function owedNote(taskId: string, raw: string | null | undefined): PendingNote | null {
   const note = raw ? JSON.parse(raw) as PendingNote : null;
@@ -56,21 +60,26 @@ export async function acceptGateNote(taskId: string, said: GateNoteAction, actin
   }, { behavior: "immediate" });
 }
 
+const storedNote = async (taskId: string) =>
+  (await db.select({ note: tasks.duetPendingNote }).from(tasks).where(eq(tasks.id, taskId))).at(0)?.note;
+
 export async function pendingGateNote(taskId: string): Promise<PendingNote | null> {
-  const row = (await db.select({ note: tasks.duetPendingNote }).from(tasks).where(eq(tasks.id, taskId))).at(0);
-  return owedNote(taskId, row?.note);
+  return owedNote(taskId, await storedNote(taskId));
 }
+
+// 下面两笔都从「先读到的那一句」出发，写的时候那一列可能已经换成后来收下的另一句：一律按 noteId 认，对不上就什么都不动。
+const isNote = (taskId: string, noteId: string) => and(eq(tasks.id, taskId), sql`json_extract(${tasks.duetPendingNote}, '$.id') = ${noteId}`);
 
 /** 这句话不用再谈了：谈过了，或者用户不等它、直接收了这场讨论。 */
-export async function settleGateNote(taskId: string): Promise<void> {
-  await db.update(tasks).set({ duetPendingNote: null }).where(eq(tasks.id, taskId));
+export async function settleGateNote(taskId: string, noteId: string): Promise<void> {
+  await db.update(tasks).set({ duetPendingNote: null }).where(isNote(taskId, noteId));
 }
 
-/** 只动 `noteId` 那一句：等回执的当中用户可能又说了一句，那是另一条。`null` = 问过了、没送到，还欠着。 */
+/** `null` = 问过了、没送到，还欠着。 */
 export async function markAsked(taskId: string, noteId: string, asked: PendingNote["asked"] | null): Promise<void> {
   const note = tasks.duetPendingNote;
-  await db.update(tasks).set({ duetPendingNote: asked ? sql`json_set(${note}, '$.asked', ${asked})` : sql`json_remove(${note}, '$.asked')` })
-    .where(and(eq(tasks.id, taskId), sql`json_extract(${note}, '$.id') = ${noteId}`));
+  await db.update(tasks).set({ duetPendingNote: asked ? sql`json_set(${note}, '$.asked', ${asked}, '$.askedBy', ${PROCESS})` : sql`json_remove(${note}, '$.asked', '$.askedBy')` })
+    .where(isNote(taskId, noteId));
 }
 
 /**
@@ -89,16 +98,18 @@ export async function noteResumeHold(taskId: string): Promise<string | null> {
 
 const UNSURE_NOTE = "服务在这句话送给讨论者的当中断开了，说不清讨论者收没收到，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
 
-/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的、说不清收没收到的留着（见文件头）。 */
+/** 开机：上一个进程收下、讨论者还没收到的，接着谈下去；停着的、说不清收没收到的留着（见文件头）。接口这时已经在收新的话了。 */
 export async function resumePendingNotes(): Promise<void> {
   await resumeHeardLines().catch((error) => console.error("[navi] 讨论者收下的话没能接着补进记录:", error));
   const owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false)));
   for (const { id: taskId } of owed) {
     try {
-      const note = await pendingGateNote(taskId);
-      if (!note) await settleGateNote(taskId);
-      else if (note.asked) {
-        if (note.asked === "unsure") continue; // 已经说过了
+      const stored = await storedNote(taskId);
+      const note = owedNote(taskId, stored);
+      if (!note) {
+        if (stored) await settleGateNote(taskId, (JSON.parse(stored) as PendingNote).id);
+      } else if (note.asked) {
+        if (note.asked === "unsure" || note.askedBy === PROCESS) continue; // 已经说过了；这个进程正在问
         appendUnsureTurn(taskId, note.action.kind === "ask" && note.action.target === "B" ? "B" : "A", UNSURE_NOTE, now());
         await markAsked(taskId, note.id, "unsure");
       } else void (await import("./index.js")).resumeAtGate(taskId, note.action, { actingUserId: note.actingUserId, automatic: true })

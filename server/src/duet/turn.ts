@@ -7,7 +7,7 @@
  * `Turn`。
  */
 
-import { mkdirSync, createWriteStream, appendFileSync } from "node:fs";
+import { mkdirSync, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { eq, sql } from "drizzle-orm";
@@ -42,6 +42,7 @@ import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
 import { confirmDelivery, NOT_DELIVERED_NOTE, type TurnLaunch } from "./launch.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
+import { appendRow } from "./transcript-file.js";
 import { createTurnTrace } from "./turn-trace.js";
 import { withoutTurnIdentity } from "../turn-identity.js";
 
@@ -525,10 +526,7 @@ export async function runTurn(args: {
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
     try {
-      appendFileSync(
-        join(runDir, "transcript.jsonl"),
-        JSON.stringify({ ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined }) + "\n",
-      );
+      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
     } catch {
       /* best effort */
     }

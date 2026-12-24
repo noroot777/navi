@@ -2,6 +2,7 @@
 // **进程内**的收发纪律 —— 换台认领、忙时排队、落库失败的退路。从 session.ts 拆出(文件
 // 700 行闸),语义原样;reportLeadFailure 住在 session-consumer 里,由 session.ts 注入。
 import { enqueueInbound, owesWake, pendingInbound, type PendingInbound } from "./inbound-queue.js";
+import { isHalting } from "./halt-boundary.js";
 import { now } from "../util.js";
 import type { Lead } from "./session-types.js";
 
@@ -9,16 +10,22 @@ export function createPendingInbox(report: (lead: Lead, text: string, at?: strin
   // 落库失败时的**最后一档**:没能写进 team_inbound 的入站消息只剩这一份内存副本。换台时
   // 跟着它走(releasePending → adoptInbound),server 一重启就真没了 —— 但那是数据库当时
   // 拒收的直接后果,总好过当场丢掉还一声不吭(2026-08-26 第 13 轮审查)。
-  const unqueuedFallback = new Map<string, string[]>();
+  // `halted` 同库里那一列:停止全组之前的,留给下一台认领,不再为它开一台。
+  const unqueuedFallback = new Map<string, { text: string; halted: boolean }[]>();
+  const fallBack = (taskId: string, texts: string[], halted: boolean) => {
+    if (texts.length) unqueuedFallback.set(taskId, [...(unqueuedFallback.get(taskId) ?? []), ...texts.map((text) => ({ text, halted }))]);
+  };
+  /** 这台手上的汇报是不是停止全组之前的。 */
+  const saidBeforeStop = (lead: Lead) => lead.closing === "halt" || isHalting(lead.taskId);
 
-  /** 没有在线调度台时的兜底入口:写持久队列,写不进去退最后一档(strandedByHalt 用)。 */
-  async function stashUnqueued(taskId: string, text: string): Promise<void> {
+  /** 没有在线调度台时的兜底入口:写持久队列,写不进去退最后一档。 */
+  async function stashUnqueued(taskId: string, text: string, halted: boolean): Promise<void> {
     try {
-      await enqueueInbound(taskId, text);
+      await enqueueInbound(taskId, text, halted);
     } catch (error) {
       // 跟 queueInbound 同一口径:写不进去也别当场丢掉,退回进程内的最后一档(见 adoptInbound)。
       console.error(`[navi] team enqueueInbound(${taskId}) failed:`, error);
-      unqueuedFallback.set(taskId, [...(unqueuedFallback.get(taskId) ?? []), text]);
+      fallBack(taskId, [text], halted);
     }
   }
 
@@ -50,7 +57,7 @@ export function createPendingInbox(report: (lead: Lead, text: string, at?: strin
     lead.pending.unshift(
       ...rows.filter((r) => !have.has(r.seq)),
       // 落库失败过的排在有 seq 的之后 —— 它们没有序号,精确的先后早在写库被拒时就丢了。
-      ...fallback.map((text) => ({ seq: null, text })),
+      ...fallback.map(({ text }) => ({ seq: null, text })),
     );
   }
 
@@ -67,7 +74,7 @@ export function createPendingInbox(report: (lead: Lead, text: string, at?: strin
    */
   async function queueInbound(lead: Lead, text: string, at = now()): Promise<PendingInbound> {
     try {
-      return await enqueueInbound(lead.taskId, text);
+      return await enqueueInbound(lead.taskId, text, saidBeforeStop(lead));
     } catch (error) {
       console.error(`[navi] team enqueueInbound(${lead.taskId}) failed:`, error);
       report(
@@ -85,7 +92,7 @@ export function createPendingInbox(report: (lead: Lead, text: string, at?: strin
     for (const message of lead.pending) {
       if (message.seq !== null) continue;
       try {
-        message.seq = (await enqueueInbound(lead.taskId, message.text)).seq;
+        message.seq = (await enqueueInbound(lead.taskId, message.text, saidBeforeStop(lead))).seq;
       } catch {
         // 还写不进去。第一次已经如实报过了,别每个回合再刷一遍屏 —— 内存副本还在,照样送。
         return;
@@ -101,17 +108,19 @@ export function createPendingInbox(report: (lead: Lead, text: string, at?: strin
    * 合并投递,不清就是同一条汇报朝一个已经被杀的 handle 再送一遍,送「成」了还会把行删掉。
    */
   function releasePending(lead: Lead): void {
-    const unqueued = lead.pending.filter((m) => m.seq === null).map((m) => m.text);
-    if (unqueued.length) {
-      unqueuedFallback.set(lead.taskId, [...(unqueuedFallback.get(lead.taskId) ?? []), ...unqueued]);
-    }
+    fallBack(lead.taskId, lead.pending.filter((m) => m.seq === null).map((m) => m.text), saidBeforeStop(lead));
     lead.pending = [];
   }
 
   /** 这条任务名下有没有欠着唤醒的消息（库里的队列，加上落库失败留在这里的那几条）。 */
   async function hasPending(taskId: string): Promise<boolean> {
-    return !!unqueuedFallback.get(taskId)?.length || await owesWake(taskId);
+    return !!unqueuedFallback.get(taskId)?.some((message) => !message.halted) || await owesWake(taskId);
   }
 
-  return { adoptInbound, queueInbound, flushUnqueued, releasePending, stashUnqueued, hasPending };
+  /** 停止全组:没落库的那几条跟库里的一样盖章(halt-boundary.ts markHalted)。 */
+  function hushUnqueued(taskId: string): void {
+    for (const message of unqueuedFallback.get(taskId) ?? []) message.halted = true;
+  }
+
+  return { adoptInbound, queueInbound, flushUnqueued, releasePending, stashUnqueued, hasPending, hushUnqueued };
 }

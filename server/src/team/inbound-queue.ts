@@ -18,11 +18,11 @@ export interface PendingInbound {
   text: string;
 }
 
-/** 排进待送队列。返回值带着 seq —— 调用方得拿它才能在真送出去之后销账。 */
-export async function enqueueInbound(taskId: string, text: string): Promise<{ seq: number; text: string }> {
+/** 排进待送队列。返回值带着 seq —— 调用方得拿它才能在真送出去之后销账。`halted` = 停止全组之前的，不欠唤醒（owesWake）。 */
+export async function enqueueInbound(taskId: string, text: string, halted = false): Promise<{ seq: number; text: string }> {
   const [row] = await db
     .insert(teamInbound)
-    .values({ taskId, text, createdAt: now() })
+    .values({ taskId, text, createdAt: now(), haltedAt: halted ? now() : null })
     .returning({ seq: teamInbound.seq, text: teamInbound.text });
   return row;
 }

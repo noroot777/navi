@@ -7,6 +7,7 @@
 //   ④ 用户按了「停止全组」：停之前说的都了结，不会自己又把团队拉起来 —— 开台途中的、搭着等的、正等着重投的都算；
 //      说明写不写得成、开台最后是怎么断的，都不改变这个结局；停到哪儿为止记在每句话自己那一行上，重启过、还在收口、
 //      还没走到开台的都认得，只剩一句等着重投的话也停得了；停之后说的、没到点的、哨兵的结果照旧；
+//      已经排到在线那一台门口、正等着轮到自己的也一样：停过的那一台什么都不再收，执行者的汇报留给下一台；
 //   ⑤ 进程起来过、话已经交出去了才出错：不投第二遍，原文留在会话里；
 //   ⑥ 普通任务的回复、让位交接、提问答复起跑前抛错：一样退回，恢复后送到一次。
 //
@@ -14,7 +15,7 @@
 //   npm -w server run test:undelivered-retry
 import "./isolated-data.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { installFakeClaude, settleFakeClaudes } from "./scheduled-messages-fixture.js";
@@ -41,7 +42,9 @@ const { deliverPendingMessages, enqueueMessage, handDuePendingMessageToRun } = a
 const { forgetRedelivery } = await import("../src/pending-redelivery.js");
 const { deliverAccepted } = await import("../src/reply-now.js");
 const { enqueueInbound, pendingInbound } = await import("../src/team/inbound-queue.js");
-const { haltTeam, resumeLeadAfterAcceptance, teamIsLive } = await import("../src/team/session.js");
+const { notifyTeamLead } = await import("../src/team/inbox.js");
+const { haltTeam, resumeLeadAfterAcceptance, sendInbound, teamIsLive } = await import("../src/team/session.js");
+const { releaseServiceFreeze, reserveServiceFreeze } = await import("../src/runtime-handover-state.js");
 const { isRunning, isTurnClaimed } = await import("../src/runs.js");
 const { api } = await import("../src/routes.js");
 await ensureSchema();
@@ -65,6 +68,8 @@ const waiting = async (taskId: string, text: string) => {
   const row = (await rowsOf(taskId)).find((item) => item.text.includes(text));
   return row?.status === "pending" && !row.deliveringSince;
 };
+/** 冻住服务，返回解冻：投递口写进进程之前要等它，拿来当「排在门口」的那段等待。 */
+const freeze = () => { const lease = reserveServiceFreeze("restart", 60_000)!; return () => { releaseServiceFreeze(lease.token); }; };
 const allSent = async (taskId: string) => (await rowsOf(taskId)).every((row) => row.status === "sent");
 
 // ── 团队：只换掉「起进程」那一下 ──────────────────────────────────────────
@@ -346,6 +351,64 @@ console.log("④ 按了停止全组");
     await resumeLeadAfterAcceptance("t-halt-inbound");
     await until(() => heardTimes("停之前的汇报") === 1 && heardTimes("停之后的汇报") === 1, "停之后的汇报没有送到");
     await haltTeam("t-halt-inbound");
+  }
+
+  {
+    // 已经排到在线那一台门口、正等着轮到自己（这里拿服务冻住当那段等待）：停完再放行，一句都不许写进去。
+    await team("t-halt-queued");
+    await post("/tasks/t-halt-queued/reply", { text: "先开起来" });
+    await until(() => allSent("t-halt-queued"), "没有开起来");
+    await pause(50);
+    const thaw = freeze();
+    const report = sendInbound("t-halt-queued", "排着的汇报");
+    await post("/tasks/t-halt-queued/reply", { text: "排在门口的" });
+    await pause(100);
+    assert.equal(await halt("t-halt-queued"), 200);
+    const opened = opens;
+    thaw();
+    await report;
+    await until(async () => (await statuses("t-halt-queued"))["排在门口的"] === "canceled", "没有了结");
+    await quiet("t-halt-queued", opened);
+    assert.deepEqual([heardTimes("排在门口的"), heardTimes("排着的汇报")], [0, 0], "停完了还往那一台里写");
+    const notes = readdirSync(join(stage, "runs", "t-halt-queued")).filter((file) => file.endsWith(".md"))
+      .map((file) => readFileSync(join(stage, "runs", "t-halt-queued", file), "utf8")).join("");
+    assert.match(notes, /原文：排在门口的/);
+    assert.doesNotMatch(notes, /没能送进调度台进程/, "是用户停的，不说成没送进去");
+    await resumeLeadAfterAcceptance("t-halt-queued");
+    await quiet("t-halt-queued", opened);
+    assert.deepEqual((await pendingInbound("t-halt-queued")).map((row) => row.text), ["排着的汇报"], "汇报留给下一台");
+  }
+  {
+    // 停的那一刻执行者的汇报正在拼、库里还没有它的行；落库失败、只剩内存那一份的也算。停完都不为它们开台。
+    await team("t-halt-midreport");
+    const execute = dbClient.execute.bind(dbClient);
+    let halted = false;
+    (dbClient as { execute: typeof execute }).execute = async (statement) => {
+      if (!halted) { halted = true; await haltTeam("t-halt-midreport"); } // 拼到一半，整次停止都做完了
+      return execute(statement);
+    };
+    const before = opens;
+    await notifyTeamLead({ id: "w", title: "执行者", parentId: "t-halt-midreport", reportBack: true } as never, "done");
+    (dbClient as { execute: typeof execute }).execute = execute;
+    assert.ok(halted);
+    await resumeLeadAfterAcceptance("t-halt-midreport");
+    await quiet("t-halt-midreport", before);
+    assert.equal((await pendingInbound("t-halt-midreport")).length, 1, "汇报留给下一台");
+    await team("t-halt-memory");
+    const failed = opens;
+    openFault = "连接暂时不可用";
+    await dbClient.execute("CREATE TRIGGER inbound_fail BEFORE INSERT ON team_inbound BEGIN SELECT RAISE(ABORT, '写不进去'); END");
+    await sendInbound("t-halt-memory", "只在内存里的汇报");
+    assert.equal(opens, failed + 1, "前提：试着开过");
+    await dbClient.execute("DROP TRIGGER inbound_fail");
+    openFault = null;
+    await haltTeam("t-halt-memory");
+    const opened = opens;
+    await resumeLeadAfterAcceptance("t-halt-memory");
+    await quiet("t-halt-memory", opened);
+    await post("/tasks/t-halt-memory/reply", { text: "用户自己接着说" });
+    await until(() => heardTimes("只在内存里的汇报") === 1, "下一台没有认领");
+    await haltTeam("t-halt-memory");
   }
 
   // 会话文件写不进去（异步报错）：服务不能跟着倒，话照样留着重投。

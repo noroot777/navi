@@ -58,7 +58,7 @@ import { createSessionConsumer } from "./session-consumer.js";
 import { sendToLead } from "./lead-delivery.js";
 import { noteToLead } from "./lead-note.js";
 import { forgetOpenFailure, reportOpenFailure, TeamOpenHalted } from "./open-failure.js";
-import { markHalted, saidBeforeHalt } from "./halt-boundary.js";
+import { beginHalt, haltedSince, haltMark, markHalted, saidBeforeHalt } from "./halt-boundary.js";
 import { waitServiceThaw } from "../runtime-handover-state.js";
 import { cliConfigDirColumn, runEnvForTask, sessionCliConfigDir, sessionResumableHere } from "../auth/run-env.js";
 import { HOST_CLI_SWITCH_SESSION_NOTE } from "@navi/shared/multiuser";
@@ -82,8 +82,9 @@ type Kind = "user" | "inbound" | "start";
 /**
  * 用户那句话的来源。`onSent` = 它写进进程的那一刻叫一声：在这之后抛出来的错都不许再当「没送出去」。
  * `messageIds` = 它在待发送里是哪几行：开台、写进进程之前凭它问一次是不是停之前说的（halt-boundary.ts）。
+ * `mark` = 执行者汇报没有行，凭它拼之前记下的那个数问同一件事。
  */
-type Origin = UserTurnOrigin & { onSent?: () => void; messageIds?: readonly string[] };
+type Origin = UserTurnOrigin & { onSent?: () => void; messageIds?: readonly string[]; mark?: number };
 
 const leads = new Map<string, Lead>();
 /**
@@ -121,6 +122,7 @@ export function teamLeadBusy(taskId: string): boolean {
  * 交给 deliver 收掉它、重新开台（同 deliver 里「脚下的目录没了」那一段）。
  */
 export async function resumeLeadAfterAcceptance(taskId: string): Promise<void> {
+  const mark = haltMark(taskId);
   const lead = leads.get(taskId);
   if (lead && !lead.closing && existsSync(lead.cwd)) {
     if (lead.busy || !lead.pending.length) return; // 忙着的那台回合收尾时自己会合并送
@@ -130,7 +132,7 @@ export async function resumeLeadAfterAcceptance(taskId: string): Promise<void> {
     return;
   }
   if (lead?.closing) return; // 正在收尾的那台关掉时自己会把队列交给下一台
-  if (await hasPending(taskId)) await deliver(taskId, LEAD_AFTER_ACCEPTANCE, "inbound");
+  if (await hasPending(taskId)) await deliver(taskId, LEAD_AFTER_ACCEPTANCE, "inbound", false, { mark });
 }
 
 // 用户插话(continueTask 顶部分流过来)。
@@ -146,8 +148,8 @@ export async function deliverToLead(
 }
 
 // 执行者汇报/提问,以及 navi 自己的唤醒语(inbox.ts 用)。
-export async function sendInbound(taskId: string, text: string): Promise<void> {
-  await deliver(taskId, text, "inbound");
+export async function sendInbound(taskId: string, text: string, mark = haltMark(taskId)): Promise<void> {
+  await deliver(taskId, text, "inbound", false, { mark });
 }
 
 // 开台:第一次运行装前言+目标;已有历史会话则 --resume 接回(用 LEAD_NUDGE
@@ -163,6 +165,12 @@ export async function startTeam(taskId: string): Promise<void> {
 // 「停止全组」:调度台进程 + 所有执行者一起停。执行者走分组暂停(落 paused,占住
 // 队列位置,恢复分组时从原会话续跑);调度台落 idle(待命,会话留着)。
 export async function haltTeam(taskId: string): Promise<void> {
+  const done = beginHalt(taskId);
+  try { await stopEveryone(taskId); } finally { done(); }
+}
+
+async function stopEveryone(taskId: string): Promise<void> {
+  hushUnqueued(taskId);
   // 停到哪儿为止先落库，再去看哪台在线、哪台正在开：这样一句还没走到开台的旧话，要么被下面看见，要么自己开台前读得到章。
   // 盖章没写成也照样停人，最后把失败抛出去 —— 停之前的话这时还拦不住，不能答「停好了」。
   const halted = await markHalted(taskId).then((ids) => ({ ids, error: null }), (error: unknown) => ({ ids: [] as string[], error }));
@@ -242,6 +250,11 @@ async function deliver(
         if (throwOnOpenFailure) throw new Undeliverable(why);
         return false;
       }
+      // 停之前（或正停着的时候）干完活的汇报，走到这儿团队已经停了：留给下一台，不为它自己开一台。
+      if (kind === "inbound" && haltedSince(taskId, origin.mark ?? haltMark(taskId))) {
+        await keepReport(taskId, text, true);
+        return true;
+      }
       // 团队正在验收：开台就是一个新回合，改的正是验收要合的那份工作目录（team-acceptance-hold.ts）。查在
       // 这儿、和下面的 open 之间不隔 await：验收那边先占后查「开台中」，两边总有一边看得见另一边。
       if (heldForAcceptance(taskId)) return await deferredByAcceptance(taskId, text, kind);
@@ -256,6 +269,7 @@ async function deliver(
       } catch (err) {
         await reportOpenFailure(taskId, err, { retrying: throwOnOpenFailure && !sent, lost: sent && kind === "user" ? text : "", live: () => teamIsLive(taskId) });
         if (throwOnOpenFailure) throw err;
+        if (kind === "inbound" && !sent) await keepReport(taskId, text, err instanceof TeamOpenHalted);
       }
       return true;
     }
@@ -273,6 +287,7 @@ async function deliver(
       // 它的那一条(那条的原因由 reportOpenFailure 写回会话)。绝不能顺手报送达 —— 上层据此
       // 标 sent,用户的话就凭空蒸发。
       if (err instanceof TeamOpenHalted) return await strandedByHalt(taskId, text, kind);
+      if (kind === "inbound") await keepReport(taskId, text, false);
       return true;
     }
   }
@@ -289,10 +304,13 @@ async function deferredByAcceptance(taskId: string, text: string, kind: Kind): P
     return false;
   }
   if (kind !== "inbound" || !text.trim()) return false;
-  if (text === LEAD_NUDGE) return true;
-  // 补开台那一句撞上了下一次验收：消息还在库里，那一次验收结束再补。
-  if (text !== LEAD_AFTER_ACCEPTANCE) await stashUnqueued(taskId, text);
+  await keepReport(taskId, text, false);
   return true;
+}
+
+// 执行者的汇报没送进去：进持久待送队列等下一台认领。navi 自己那两句唤醒语不排，它们只是「来看看」，该看的都在库里。
+async function keepReport(taskId: string, text: string, halted: boolean): Promise<void> {
+  if (text.trim() && text !== LEAD_NUDGE && text !== LEAD_AFTER_ACCEPTANCE) await stashUnqueued(taskId, text, halted);
 }
 
 // 调度台此刻不在线时,配置里写的是哪种 CLI(判定 `/compact` 这类原生命令要用)。
@@ -339,7 +357,7 @@ async function strandedByHalt(taskId: string, text: string, kind: Kind): Promise
   if (lead) return push(lead, text, kind);
   // 走到这里 = 这个任务此刻没有任何在线的调度台,库里这一行一定会被下一台的 adoptInbound
   // 读到(它排在开台之前);写不进去由托盘退最后一档(pending-inbox.ts)。
-  await stashUnqueued(taskId, text);
+  await keepReport(taskId, text, true);
   return true;
 }
 
@@ -358,7 +376,7 @@ async function strandedByHalt(taskId: string, text: string, kind: Kind): Promise
 async function push(lead: Lead, text: string, kind: Kind, origin: Origin = {}): Promise<boolean> {
   if (!text.trim()) return true;
   // 停之前的话不送给停之后新开的那一台,也不送进正在停的这一台;没送进去,收口那一头认得出章,当场了结。
-  if (origin.messageIds?.length && (await saidBeforeHalt(origin.messageIds) || lead.closing === "halt")) return false;
+  if (origin.messageIds?.length && await saidBeforeHalt(origin.messageIds)) return false;
   clearIdle(lead);
   if (kind === "user") {
     const promptedText = withSkillInvocation({ agentType: lead.agentType, cwd: lead.cwd, text, userId: lead.ownerUserId });
@@ -371,6 +389,7 @@ async function push(lead: Lead, text: string, kind: Kind, origin: Origin = {}): 
     // 根本没收到。被拒时只留失败说明:原文还在待发送托盘里,用户看得见也等得到。
     const { sent, interrupted, at: turnAt, refused } = await sendToLead(lead, promptedText, { steer: true, monitorWake: isMonitorWakeTurn(origin) });
     if (!sent) {
+      if (lead.closing === "halt") return false; // 停止自己说过了；停之前的由收口那一头了结，停之后的留着重投
       reportLeadFailure(lead, refused === "accepting"
         ? "团队正在验收：这一句留在待发送托盘里，验收结束后自动补送。"
         : "这条消息没能送进调度台进程 —— 它正在收尾。这一句留在待发送托盘里,等下一台调度台接手时自动补送。", at);
@@ -402,7 +421,7 @@ async function push(lead: Lead, text: string, kind: Kind, origin: Origin = {}): 
     // 唤醒语本身不排队：它只是「来看看」，验收结束会补一次（resumeLeadAfterAcceptance 送的是攒着的汇报）。
     if (delivery.refused === "accepting" && text === LEAD_NUDGE) return true;
     lead.pending.push(await queueInbound(lead, text, at));
-    reportLeadFailure(lead, delivery.refused === "accepting"
+    if (lead.closing !== "halt") reportLeadFailure(lead, delivery.refused === "accepting"
       ? "团队正在验收：执行者消息先排进待送队列，验收结束后送进调度台。"
       : "执行者消息没能送进调度台进程(它正在收尾),先排进待送队列交给下一台接手的调度台。", at);
     return true;
@@ -594,7 +613,9 @@ async function openLead(taskId: string, rawText: string, kind: Kind, cell: Openi
       retired: false,
       holder,
       idleTimer: null,
-      closing: null,
+      // 进程起来了、还没挂上线的那一段里按的停：haltTeam 那时看不到这台，停没停记在 cell 上。
+      closing: cell.halted ? "halt" : null,
+      closingSaidRotated: cell.halted,
     };
     // 首轮的来源在开放消费之前绑上:attachLead 一开放,首轮用量就可能先于开始行到
     //（见 session-turns.ts「回合来源」）。
@@ -652,7 +673,7 @@ export function attachLead(lead: Lead): void {
 // ── 事件消费 ──// ── 事件消费 ────────────────────────────────────────────────────────────────
 // 待送托盘与消费者互相引用(adoptInbound 要 reportLeadFailure 报失败,consume 要
 // adoptInbound 认领):托盘先建、失败上报晚绑定 —— 两边都只在运行时才互相调用。
-const { adoptInbound, queueInbound, flushUnqueued, releasePending, stashUnqueued, hasPending } =
+const { adoptInbound, queueInbound, flushUnqueued, releasePending, stashUnqueued, hasPending, hushUnqueued } =
   createPendingInbox((lead, text, at) => reportLeadFailure(lead, text, at));
 // 消费者**懒建**:这个模块身处一个真实的导入环里(team/lead-status → status →
 // task-complete → monitors → monitor-consume → monitor-events → pending-messages →

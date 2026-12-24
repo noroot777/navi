@@ -3,37 +3,25 @@
 // 「收下了」是定论，写不写得进讨论记录是本地欠账，两件事分开（同 delivery-lease.ts 的 conclusion / owed）。混在一起的话，
 // 记录那一下没写成就会让这一轮白说、让这句话看上去还欠着，恢复之后又拿同一句话去问一遍。所以定论一出就记在 held 里，
 // 从这一刻起谁都不再当它欠着（pending-note.ts owedNote），记录按这个次序补：
-//   写进 transcript.jsonl —— 那一行带着这句话的 id，本身就是凭据；
+//   写进 transcript.jsonl —— 完整的那一行带着这句话的 id，本身就是凭据（只写进半截的不算，transcript-file.ts）；
 //   写不进去 → 跟「不再欠」同一笔落进 tasks.duet_heard_lines，重启也认得，补到写成为止；
 //   两边都写不进去 → 留在 held 里按退避接着补。这时进程再没了，还有起跑前盖的那个记号（pending-note.ts markAsked）：
 //     开机不当成没送到自己重问，交给人定。
-import { appendFileSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { eq, isNotNull } from "drizzle-orm";
 import { bus } from "../bus.js";
 import { db, dbClient } from "../db/index.js";
 import { tasks } from "../db/schema.js";
-import { RUNS_DIR } from "../paths.js";
 import { now } from "../util.js";
+import { appendRow, readRows } from "./transcript-file.js";
 
 export interface UserLine { round: number; speaker: "user"; text: string; at: string; target?: "A" | "B"; kind: "inject" | "ask"; noteId?: string }
 type HeardLine = UserLine & { noteId: string };
 
 const held = new Map<string, Map<string, HeardLine>>();
 
-const transcript = (taskId: string) => join(RUNS_DIR, taskId, "transcript.jsonl");
-/** `again` = 不是头一回写：上一次可能写到一半，另起一行，别接在半截后面。 */
-const append = (taskId: string, line: UserLine, again = false) =>
-  appendFileSync(transcript(taskId), `${again ? "\n" : ""}${JSON.stringify(line)}\n`);
-
-/** 已经写进讨论记录 = 讨论者收下过。读不了往外抛：当成「没写过」就会再说一遍。 */
+/** 讨论记录里有这一句完整的一行 = 讨论者收下过。读不了往外抛：当成「没写过」就会再说一遍。 */
 function recorded(taskId: string, noteId: string): boolean {
-  try {
-    return readFileSync(transcript(taskId), "utf8").includes(`"noteId":"${noteId}"`);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
+  return readRows(taskId).some((row) => row?.speaker === "user" && row.noteId === noteId);
 }
 
 /** 讨论者收下过这一句。 */
@@ -68,7 +56,7 @@ async function settle(taskId: string, line: HeardLine, tries: number): Promise<v
   if (dbClient.closed) return;
   held.set(taskId, (held.get(taskId) ?? new Map<string, HeardLine>()).set(line.noteId, line));
   try {
-    if (!recorded(taskId, line.noteId)) append(taskId, line, tries > 0);
+    if (!recorded(taskId, line.noteId)) appendRow(taskId, line);
   } catch (error) {
     const exists = await persist(taskId, line, true).catch((failure) => {
       console.warn(`[navi] 讨论 ${taskId} 收下的那句也没能记进库里:`, failure);
@@ -91,14 +79,20 @@ export async function recordUserTurn(taskId: string, said: Omit<UserLine, "speak
   const line: UserLine = { round, speaker: "user", text, at: now(), target, kind, noteId };
   bus.publish({ type: "duet.user", taskId, round, text, at: line.at, target, kind });
   if (noteId) return settle(taskId, { ...line, noteId }, 0);
-  try { append(taskId, line); } catch { /* best effort */ }
+  try { appendRow(taskId, line); } catch { /* best effort */ }
 }
 
-/** 收下了、讨论记录里还没有的：从记录重建讨论时要连它们一起算，不然那一轮就不知道人说过什么。 */
+/** 收下了、还在补进讨论记录的。这当中可能刚好补上，跟记录合到一起时用 withUnrecorded 去重。 */
 export async function unrecordedLines(taskId: string): Promise<UserLine[]> {
   const row = (await db.select({ lines: tasks.duetHeardLines }).from(tasks).where(eq(tasks.id, taskId))).at(0);
   const lines = new Map([...linesOf(row?.lines).map((line) => [line.noteId, line] as const), ...(held.get(taskId) ?? [])]);
-  return [...lines.values()].filter((line) => !recorded(taskId, line.noteId));
+  return [...lines.values()];
+}
+
+/** 从记录重建讨论时要连还没补上的一起算，不然那一轮就不知道人说过什么。先取 `pending` 再读记录：反过来会漏掉当中补上的。 */
+export function withUnrecorded(rows: any[], pending: readonly UserLine[]): any[] {
+  const has = new Set(rows.flatMap((row) => row?.noteId ? [row.noteId] : []));
+  return [...rows, ...pending.filter((line) => !has.has(line.noteId))];
 }
 
 /** 开机：上一个进程没补完的接着补。 */

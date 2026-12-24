@@ -1,7 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { normalizeDuetConfig } from "@navi/shared/duet";
 import { parseAttachmentText } from "@navi/shared/attachments";
-import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import type { DuetConfig, DuetConsensusBy, GateAction, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
@@ -16,15 +14,15 @@ import { reopenAcceptedStage } from "../task-stage.js";
 import { taskWorkspace } from "../task-workspace.js";
 import { resolveExecutorWithProfile } from "../executors/index.js";
 import type { AgentExecutor } from "../executors/types.js";
-import { RUNS_DIR } from "../paths.js";
 import * as P from "./prompts.js";
-import { recordUserTurn, unrecordedLines } from "./heard-lines.js";
+import { recordUserTurn, unrecordedLines, withUnrecorded } from "./heard-lines.js";
 import { markAsked, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
 import { recordGateEvent } from "./timeline.js";
+import { readRows, rewriteRows } from "./transcript-file.js";
 import type { TurnLaunch } from "./launch.js";
 import { runTurn, type Turn } from "./turn.js";
 import { dispatchRejection, executorOwnerScope, noteExecutorDowngrade } from "../auth/dispatch-gate.js";
@@ -305,21 +303,16 @@ export async function resumeDuet(
 
     // 人说的那句没送到讨论者手里:重试要重来的是它,不是上一轮发言。没答成的那一行照样撤掉,答成了的留着。
     const owed = await pendingGateNote(taskId);
-    const missing = await unrecordedLines(taskId);
+    const pending = await unrecordedLines(taskId);
     // 从读到写回之间不许有 await:这当中补进来的那一行(heard-lines.ts)会被写回盖掉。
-    const tpath = join(RUNS_DIR, taskId, "transcript.jsonl");
-    let rows: any[] = [];
-    try { // 写到一半断掉的那一行跳过,同 resumeAtGate
-      rows = readFileSync(tpath, "utf8").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
-    } catch { /* none */ }
-    rows.push(...missing);
+    const rows = withUnrecorded(readRows(taskId), pending);
     const failedIndex = rows.findLastIndex((row) =>
       !row.type && ["A", "B", "impl", "review"].includes(row.speaker));
     // 交棒也要把「这次是谁点的」带过去,否则 fresh 那一路又静默退回任务归属人。
     if (failedIndex < 0) { handedOff = true; void runDuet(taskId, { turnHeld: turn, actingUserId: opts.actingUserId }); return true; } // no completed turn → fresh
     const failedTurn = rows[failedIndex];
     if (!owed || failedTurn.error || !failedTurn.text?.trim()) rows.splice(failedIndex, 1); // drop the failed turn; it will be re-run
-    writeFileSync(tpath, rows.length ? rows.map((r) => JSON.stringify(r)).join("\n") + "\n" : "");
+    rewriteRows(taskId, rows);
 
     const lastOf = (sp: string) => [...rows].reverse().find((r) => !r.type && r.speaker === sp);
     const ra = lastOf("A");
@@ -486,6 +479,13 @@ export async function resumeAtGate(
   if (!turn) return false;
   let began = !opts.automatic;
   try {
+    if (opts.automatic) {
+      // 从扫到它到占住锁之间,这句可能已经谈完、或跟人刚说的并成了一句:谈的是此刻还欠着的,不是扫到时的那一份。
+      const owed = await pendingGateNote(taskId);
+      if (!owed || owed.asked) return false;
+      action = owed.action;
+      opts = { ...opts, actingUserId: owed.actingUserId };
+    }
     const base = await loadBase(taskId, opts.actingUserId);
     const sess = await db.select().from(sessions).where(eq(sessions.taskId, taskId));
     const latest = (role: string) =>
@@ -493,14 +493,9 @@ export async function resumeAtGate(
     const sA = latest("voiceA");
     const sB = latest("voiceB");
 
-    // 没有这份文件 = 还没有讨论记录；别的读错往外抛（这一轮记失败、报出原因），不当成「没有讨论记录」从第一轮
-    // 失忆地续谈。坏的那一行（追加写到一半被杀）跳过，跟 gate-version.ts 读开门行一个口径，不连累整份。
-    let raw = "";
-    try { raw = readFileSync(join(RUNS_DIR, taskId, "transcript.jsonl"), "utf8"); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    const rows: any[] = raw.split("\n").filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
-    rows.push(...await unrecordedLines(taskId));
+    // 记录读不了会往外抛（这一轮记失败、报出原因），不当成「没有讨论记录」从第一轮失忆地续谈。
+    const pending = await unrecordedLines(taskId);
+    const rows = withUnrecorded(readRows(taskId), pending);
     const lastOf = (sp: string) => [...rows].reverse().find((r) => !r.type && r.speaker === sp);
     const ra = lastOf("A");
     const rb = lastOf("B");
@@ -530,7 +525,10 @@ export async function resumeAtGate(
     if (opts.automatic) ctx.recovery = { hold: () => noteResumeHold(taskId), begun: () => { began = true; return reopen(); } };
     else await reopen();
 
-    if (action.kind === "reject" || action.kind === "approve") await settleGateNote(taskId);
+    if (action.kind === "reject" || action.kind === "approve") {
+      const waived = await pendingGateNote(taskId); // 用户不等它、直接收了这场讨论
+      if (waived) await settleGateNote(taskId, waived.id);
+    }
     if (action.kind === "reject") { await setStatus(taskId, "canceled"); return true; }
     if (action.kind === "approve") { await setStatus(taskId, "done", { completion: true }); return true; }
     await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);

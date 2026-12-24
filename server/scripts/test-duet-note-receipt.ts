@@ -4,13 +4,14 @@
 //   ① 明确拒收、说不上来:那句还欠着,没写进记录,失败的那一轮上写着它没丢;重试、重启、再说一句,三条路都接得上,恰好谈一遍;
 //   ② 回执迟到:等不到就先按没收下,迟到的确认来了照样了结;答出来了也算收到;
 //   ③ 写进了记录、欠账那一笔却没清掉:认得出谈过,不说第二遍,也不连累这一轮;
-//   ④ 迟到的确认只清自己那一句,不碰后来又收下的;
+//   ④ 迟到的确认、开机那一趟都只动自己那一句,不碰后来又收下的,也不把这个进程正在问的当成上一个进程断在当中;
 //   ⑤ 收下了、讨论记录却写不进去:照样是谈过了 —— 这一轮不算失败,重试、重启、再说一句都不拿它再问一遍,那一行事后补上;
+//      只写进半截的一行不算写成,也不连累接在它后面的;
 //   ⑥ 连库也写不进去、进程又没了:说不清收没收到,开机不自己重问,说给用户听,由他定。
 //
 // 跑法(自带临时库,执行器是假的):npm -w server run test:duet-gate-version(排在它后面)
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -30,7 +31,8 @@ try {
   const { resumeDuet } = await import("../src/duet/index.js");
   const { NOT_DELIVERED_NOTE } = await import("../src/duet/launch.js");
   const { acceptGateNote, pendingGateNote, resumePendingNotes, settleGateNote } = await import("../src/duet/pending-note.js");
-  const { recordUserTurn } = await import("../src/duet/heard-lines.js");
+  const { recordUserTurn, unrecordedLines, withUnrecorded } = await import("../src/duet/heard-lines.js");
+  const { readRows } = await import("../src/duet/transcript-file.js");
   const { readDuetTurns } = await import("../src/duet/transcript-reads.js");
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
@@ -159,9 +161,51 @@ try {
     await acceptGateNote("newer", { kind: "inject", text: "第二句" }, null, [] as never);
     await recordUserTurn("newer", { round: 2, text: "第一句", kind: "inject", noteId: first.id });
     assert.equal((await pendingGateNote("newer"))?.action.text, "第一句\n\n第二句");
-    await settleGateNote("newer");
+    await settleGateNote("newer", first.id);
+    const second = (await pendingGateNote("newer"))!;
+    assert.equal(second.action.text, "第一句\n\n第二句", "清的是第一句,不是此刻那一列");
+    await settleGateNote("newer", second.id);
     assert.equal(await pendingGateNote("newer"), null);
-    console.log("✓ 迟到的确认不碰后来收下的");
+
+    // 开机那一趟扫到之后、动手之前,接口刚收下一句新的(服务这时已经在应答了)。
+    const during = async (hit: (sql: string, args: unknown[]) => boolean, accept: () => Promise<unknown>, run: () => Promise<unknown>) => {
+      const execute = dbClient.execute.bind(dbClient);
+      let done = false;
+      (dbClient as { execute: typeof execute }).execute = async (statement) => {
+        if (!done && typeof statement !== "string" && hit(statement.sql, statement.args as unknown[])) { done = true; await accept(); }
+        return execute(statement);
+      };
+      try { await run(); } finally { (dbClient as { execute: typeof execute }).execute = execute; }
+      assert.ok(done, "前提:真的插在了那一步之前");
+    };
+    const accept = (id: string, text: string) => acceptGateNote(id, { kind: "inject", text }, null, [] as never);
+
+    // 旧的那句早谈过了、只差清账:清账前收下的新话不能被一起清掉。
+    await seed("boot-clears");
+    await accept("boot-clears", "谈过的");
+    const old = (await pendingGateNote("boot-clears"))!;
+    appendFileSync(transcript("boot-clears"), `${JSON.stringify({ round: 2, speaker: "user", text: "谈过的", kind: "inject", noteId: old.id })}\n`);
+    await during((sql, args) => /update "tasks" set "duet_pending_note" = \?/i.test(sql) && args[0] === null, () => accept("boot-clears", "刚收下的"), () => resumePendingNotes());
+    assert.equal((await pendingGateNote("boot-clears"))?.action.text, "刚收下的");
+    await settleGateNote("boot-clears", (await pendingGateNote("boot-clears"))!.id);
+
+    // 旧的那句还欠着:占住锁之前跟新的并成了一句,谈的是并好的那句,恰好一遍。
+    await seed("boot-joins");
+    await accept("boot-joins", "先收下的");
+    asked = [];
+    await during((sql) => /"archived"/.test(sql) && /where "tasks"\."id" = \?/.test(sql), () => accept("boot-joins", "刚收下的"), () => resumePendingNotes().then(() => rest("boot-joins")));
+    assert.deepEqual([said("boot-joins"), await pendingGateNote("boot-joins")], [["先收下的\n\n刚收下的"], null]);
+
+    // 这个进程正拿它去问:不是上一个进程死在当中,别说「服务断开了」。
+    await seed("boot-live");
+    next = { answers: true, lastsMs: 60, receipt: () => new Promise((resolve) => setTimeout(() => resolve("accepted"), 30)) };
+    const live = say("boot-live", "正在问的");
+    for (let i = 0; i < 400 && (await pendingGateNote("boot-live"))?.asked !== "now"; i++) await new Promise((resolve) => setTimeout(resolve, 1));
+    assert.equal((await pendingGateNote("boot-live"))?.asked, "now", "前提:正在问");
+    await resumePendingNotes();
+    await live;
+    assert.deepEqual([rows("boot-live").some((row) => (row as { error?: string }).error), said("boot-live"), await status("boot-live")], [false, ["正在问的"], "done"]);
+    console.log("✓ 迟到的确认、开机那一趟都只动自己那一句,不碰后来收下的");
   }
 
   // ── ⑤ 收下了,讨论记录写不进去 ─────────────────────────────────────────────
@@ -232,6 +276,36 @@ try {
   }
   console.log("✓ 收下了、讨论记录写不进去:注入、问一边、问双方、迟到的确认都不再问第二遍,那一行事后补上");
 
+  // 一行只写进去半截:带着编号也不算写成了,完整的那份照样补上;谁写半截都不连累下一条。
+  for (const cut of [1, 12]) {
+    const id = `torn-${cut}`;
+    await seed(id);
+    const line = { round: 2, speaker: "user", text: "补风险", at, kind: "ask", target: "A", noteId: `torn-note-${cut}`, tail: "............" };
+    appendFileSync(transcript(id), JSON.stringify(line).slice(0, -cut));
+    await db.update(tasks).set({ duetHeardLines: JSON.stringify([line]) }).where(eq(tasks.id, id));
+    await resumePendingNotes();
+    assert.deepEqual([(await readDuetTurns(id) as { text?: string }[]).map((row) => row.text), (await columns(id)).lines], [["[可收敛]", "[可收敛]", "补风险"], null], id);
+    appendFileSync(transcript(id), '{"round":3,"speaker":"A","te');
+    await say(id, "再看成本");
+    const texts = (await readDuetTurns(id) as { speaker?: string; text?: string }[]).filter((row) => row.speaker === "user").map((row) => row.text);
+    assert.deepEqual([texts, await status(id)], [["补风险", "再看成本"], "done"], `${id}:接在别人半截后面也读得出来`);
+  }
+  {
+    // 重试取走「还没补上的」之后、读记录之前,补写刚好写成了:合到一起只算一条。
+    const id = "merged-once";
+    await seed(id);
+    const line = { round: 2, speaker: "user" as const, text: "补风险", at, kind: "inject" as const, noteId: "merged-note" };
+    appendFileSync(transcript(id), `${JSON.stringify({ round: 2, speaker: "A", text: "", error: "断了" })}\n`);
+    await db.update(tasks).set({ duetHeardLines: JSON.stringify([line]), status: "failed" }).where(eq(tasks.id, id));
+    const pending = await unrecordedLines(id);
+    assert.equal(pending.length, 1, "前提:取到的时候还没补上");
+    appendFileSync(transcript(id), `${JSON.stringify(line)}\n`);
+    assert.equal(withUnrecorded(readRows(id), pending).filter((row) => row.noteId === "merged-note").length, 1);
+    await resumeDuet(id);
+    assert.deepEqual([said(id), await status(id)], [["补风险"], "done"]);
+  }
+  console.log("✓ 半截的一行不算写成,也不连累下一条;补写和重试撞上只留一条");
+
   // ── ⑥ 两边都写不进去 ──────────────────────────────────────────────────────
   {
     const id = "both";
@@ -251,7 +325,7 @@ try {
     for (const how of ["重试", "再说一句"] as const) {
       const dead = `both-dead-${how}`;
       await seed(dead);
-      await db.update(tasks).set({ duetPendingNote: left.replace(/"id":"[^"]+"/, `"id":"${dead}"`), status: "failed" }).where(eq(tasks.id, dead));
+      await db.update(tasks).set({ duetPendingNote: left.replace(/"id":"[^"]+"/, `"id":"${dead}"`).replace(/"askedBy":"[^"]+"/, '"askedBy":"上一个进程"'), status: "failed" }).where(eq(tasks.id, dead));
       asked = [];
       await resumePendingNotes();
       await rest(dead);
