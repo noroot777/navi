@@ -8,6 +8,7 @@
 //     瘦身判断在 bot/context-turn.ts。
 //  ③ **只读沙箱**：只能写家目录、只能读看得见的项目（范围 bot/confine.ts，落地 executors/write-confine.ts）。只有 claude / codex / agy 接好了，别的执行器直接拒跑，
 //     不能因为用户在对话里 @ 了别的智能体就绕开只读。
+//     用户发来的图片和文件在它手边放一份，交给它的话里写的是那一份的路径（bot/files.ts）。
 //  ④ **@ 不换 Bot 自己**：用户这句话里 @ 的执行器是给这句话引出的任务的（docs/bots.md §2），Bot 照旧用自己的执行器回答。
 //     起跑前从这一轮的参数里摘出来（`splitBotMention`），按这一句的方向身份记下（bot/turn-target.ts），派活时凭身份取（bot/dispatch.ts）。
 import type { AgentType } from "@navi/shared";
@@ -21,7 +22,10 @@ import { memoryText } from "./memory-prompt.js";
 import { markSeen } from "./memory-store.js";
 import { readConversation } from "./context-record.js";
 import { botStanding, conversationLayers, standingRefresh } from "./context-view.js";
+import { withBotFiles } from "./files.js";
 import { afterCut, claimTurnSeq, latestCut, missesConversation, recordSeed, seedOf, standingHash } from "./context-store.js";
+
+export { withBotFiles };
 
 export interface BotTurnFrame {
   bot: BotRow;
@@ -93,7 +97,7 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   if (turn.fresh) {
     const [entries, cut] = await Promise.all([readConversation(current.taskId), latestCut(current.id)]);
     return {
-      ...base, brief: standing, history: conversationLayers(cut, afterCut(entries, cut)),
+      ...base, brief: standing, history: await withBotFiles(current.taskId, conversationLayers(cut, afterCut(entries, cut))),
       // 记录里的话整份交过去了：进度就是这一轮自己。
       accepted: (sessionId) => recordSeed(current.id, sessionId, { hash, covered: seq, seq }, true),
     };

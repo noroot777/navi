@@ -23,6 +23,7 @@ import { createTasks } from "../task-store.js";
 import { ReviewOnCreateError } from "../review-on-create.js";
 import { requestLaunch, sweepLaunchRequests } from "../launch-request.js";
 import { id, now, taskBody } from "../util.js";
+import { toUploadPaths } from "./files.js";
 import type { BotRow } from "./registry.js";
 import { botInputTarget } from "./turn-target.js";
 import { botVisibleProjectIds } from "./scope.js";
@@ -76,7 +77,7 @@ export async function dispatchFromBot(bot: BotRow, input: BotDispatchInput): Pro
   const at = now();
   try {
     await createTasks([{
-      id: taskId, projectId, title, body: taskBody(body, taskId), mode: "single", workflowMode: "free",
+      id: taskId, projectId, title, body: taskBody(await toUploadPaths(bot, body), taskId), mode: "single", workflowMode: "free",
       status: "backlog", labels: "[]", dependsOn: "[]", resumeDependsOn: "[]", autoTitle: false,
       agentType: target?.agentType ?? null, executorId: target?.executorId ?? null,
       model: target?.model ?? null, reasoningEffort: target?.reasoningEffort ?? null,
