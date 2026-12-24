@@ -41,6 +41,8 @@ export async function recoverFailedTurnStart(input: {
   /** 后端代写的续跑(system)不把输入当用户原话交代。 */
   systemTurn: boolean;
   undeliveredText: string;
+  /** 原话还在待发送里(这一轮是从那儿投递的)。 */
+  undeliveredHeld: boolean;
   resumeSessionId?: string;
   stopped: StopSettle | null;
   baseFallback: Workspace["baseFallback"];
@@ -55,6 +57,7 @@ export async function recoverFailedTurnStart(input: {
   await reportTurnFailure({
     taskId, message: input.message, role: sessionRole, agentType,
     undelivered: input.spawned || input.systemTurn ? undefined : input.undeliveredText,
+    held: input.undeliveredHeld,
     target: { sessionId: input.resumeSessionId, agentType, role: sessionRole },
   });
   await reconcileTurnBaseline(taskId, false).catch(() => undefined);

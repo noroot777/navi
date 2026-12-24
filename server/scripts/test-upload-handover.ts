@@ -263,6 +263,7 @@ let handedTask = "";
   await db.insert(sessions).values({ id: "s-lead", taskId: "t-team", role: "lead", agentType: "codex", executor: "codex", cwd: stage, startedAt: at } as never);
   mkdirSync(join(stage, "runs", "t-team"), { recursive: true });
   const heard: string[] = [];
+  let deaf = false;
   let hangUp = () => {};
   const ended = new Promise<void>((resolve) => { hangUp = resolve; });
   // 真调度台只换掉进程那一头：收下就记一笔。
@@ -270,7 +271,7 @@ let handedTask = "";
     taskId: "t-team", sessId: "s-lead", cliSessionId: "c", agentType: "codex", ownerUserId: null, executorId: null, model: null, reasoningEffort: null, cwd: stage,
     handle: {
       sessionId: "c", commandLine: "", events: (async function* () { await ended; yield { kind: "turnEnd" }; yield { kind: "done", exitStatus: 0 }; })(),
-      send: (text: string) => { heard.push(text); return true; },
+      send: (text: string) => { if (deaf) return false; heard.push(text); return true; },
       interrupt() {}, dropSession() {}, close: () => hangUp(), kill: () => hangUp(), cleanup: async () => ({ kind: "empty" }),
     },
     out: createWriteStream(join(stage, "runs", "t-team", "s-lead.md"), { flags: "a" }), busy: false, turnStart: null, pending: [], notices: [],
@@ -295,14 +296,26 @@ let handedTask = "";
   await until(async () => heard.length === 1 && (await rows())[0]?.status === "sent", "没有送进调度台");
   assert.ok(heard[0]!.includes("第二次") && heard[0]!.includes(file.path));
 
+  // 调度台没收下：不记成已发送，退回待发送，收得下了自己补上，附件一直在。
+  deaf = true;
+  const retried = await upload("没收下的.txt");
+  assert.equal((await call("/api/tasks/t-team/reply", "POST", {}, { text: "没收下", attachments: [retried.path] })).status, 202);
+  const missed = async () => (await rows()).find((row) => row.text === "没收下")!;
+  await until(async () => !(await missed()).deliveringSince, "没有退回待发送");
+  assert.deepEqual([(await missed()).status, heard.length], ["pending", 1]);
+  deaf = false;
+  await until(async () => (await missed()).status === "sent", "收得下了却没有补送");
+  assert.equal(heard.length, 2);
+  assert.ok(heard[1]!.includes(retried.path) && (await taskUploadNames("t-team")).includes(retried.name));
+
   const next = await upload("再给团队.txt");
   await enqueueMessage({ taskId: "t-team", text: "第三次", attachments: [next.path], handed: await handableUploads(SINGLE_ACTOR, [next.path]), ownerUserId: null, leased: true });
   await deliverPendingMessages("t-team");
-  assert.equal(heard.length, 1, "正在当场送的那一句，扫描不来抢");
+  assert.equal(heard.length, 2, "正在当场送的那一句，扫描不来抢");
   await reclaimStaleDeliveries();
   await deliverPendingMessages("t-team");
-  await until(async () => heard.length === 2 && (await rows()).every((row) => row.status === "sent"), "开机没有补送");
-  assert.deepEqual((await taskUploadNames("t-team")).sort(), [file.name, next.name].sort());
+  await until(async () => heard.length === 3 && (await rows()).every((row) => row.status === "sent"), "开机没有补送");
+  assert.deepEqual((await taskUploadNames("t-team")).sort(), [file.name, retried.name, next.name].sort());
   hangUp();
   await until(async () => !teamIsLive("t-team"), "调度台没有收场");
 }

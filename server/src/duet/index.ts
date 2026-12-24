@@ -18,7 +18,7 @@ import { resolveExecutorWithProfile } from "../executors/index.js";
 import type { AgentExecutor } from "../executors/types.js";
 import { RUNS_DIR } from "../paths.js";
 import * as P from "./prompts.js";
-import { pendingGateNote, settleGateNote } from "./pending-note.js";
+import { noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
@@ -41,12 +41,13 @@ import { registerShutdownCleanup } from "../shutdown-resources.js";
 // 返回**取得的那把锁的身份**:null = 一步都没跑,调用方据此回 409 / 不消费调度班次。
 // 身份要一路带到 finally 的释放点 —— 按任务 id 还锁会撤掉人工放开之后那一轮的互斥
 // (本轮审查 F1,理由在 turn-lock.ts 的 `endOwnTurn`)。
-export async function acquireDuetTurn(taskId: string, turnHeld?: TurnIdentity | null): Promise<TurnIdentity | null> {
+// `automatic` = 没有人点、系统自己接着谈的(开机补谈收下的意见):占到锁之后再认一次停没停、按没按住。
+export async function acquireDuetTurn(taskId: string, turnHeld?: TurnIdentity | null, automatic = false): Promise<TurnIdentity | null> {
   const turn = turnHeld ? reclaimTurn(taskId, turnHeld, "duet") : await claimOwnTurn(taskId, "duet");
   if (!turn) return null;
   try {
     const task = (await db.select({ archived: tasks.archived }).from(tasks).where(eq(tasks.id, taskId))).at(0);
-    if (task?.archived || isAcceptingTask(taskId)) {
+    if (task?.archived || (automatic && await noteResumeHold(taskId)) || isAcceptingTask(taskId)) {
       releaseTurn(taskId, turn);
       return null;
     }
@@ -459,11 +460,11 @@ async function genDuetTitle(
 export async function resumeAtGate(
   taskId: string,
   action: GateAction,
-  opts: { turnHeld?: TurnIdentity | null; actingUserId?: string | null } = {},
+  opts: { turnHeld?: TurnIdentity | null; actingUserId?: string | null; automatic?: boolean } = {},
 ): Promise<boolean> {
   // 占不到 = 确有回合在跑(活着的 duet 停在闸口时也占着这把锁,那种情况 resolveGate
   // 已经就地处理了,根本走不到这儿)。
-  const turn = await acquireDuetTurn(taskId, opts.turnHeld);
+  const turn = await acquireDuetTurn(taskId, opts.turnHeld, opts.automatic);
   if (!turn) return false;
   try {
     const base = await loadBase(taskId, opts.actingUserId);
@@ -497,6 +498,8 @@ export async function resumeAtGate(
       planRound: lastPlanRound(rows),
       lastUserNote: lastUserNoteOf(rows),
     };
+    // 占锁那次之后隔着备工作区、读记录一串 await:这期间停下、按住的,动任何东西之前在这里接住。
+    if (opts.automatic && await noteResumeHold(taskId)) return false;
     // 关门那一行带上被关的那扇门的版本,和开门行配成一对(重启后内存里的门没了,版本取最近一次发出去的号)。
     let closing = 0;
     try { closing = await lastOpenedGateVersion(taskId); } catch { /* 读不了就不带版本,跟老记录一样 */ }

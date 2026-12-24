@@ -33,7 +33,9 @@ export async function runReplyWakeCases(ctx: HandoffCaseContext): Promise<void> 
   assert.equal(reply.status, 202);
   const pendingRow = async () => (await db.select().from(scheduledMessages)
     .where(eq(scheduledMessages.taskId, taskId))).at(0);
-  await waitFor(async () => (await pendingRow())?.status === "pending", "锁还占着时这条回复应该原话入队");
+  // 回复一落库就在当场那一次投递手里(reply-now.ts);被锁挡回要把租约还掉,才算真的排着、扫描领得走。
+  await waitFor(async () => { const row = await pendingRow(); return row?.status === "pending" && !row.deliveringSince; },
+    "锁还占着时这条回复应该原话入队");
   assert.equal((await db.select().from(sessions).where(eq(sessions.taskId, taskId))).length, 0,
     "锁还占着就不该起下一轮");
 

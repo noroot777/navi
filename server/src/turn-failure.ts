@@ -58,6 +58,8 @@ export async function reportTurnFailure(opts: {
    * agent 手里了。
    */
   undelivered?: string;
+  /** `undelivered` 那句话还在待发送里，会自己重投：不叫人重发。 */
+  held?: boolean;
   /**
    * 这条交代属于**哪一位**。任务里可以有多条会话（用户 @ 谁就多一条），按默认的「最新
    * 会话」投递会让被 @ 的那位一片空白、另一位的时间线里冒出不属于它的失败。
@@ -69,5 +71,5 @@ export async function reportTurnFailure(opts: {
     type: "agent.event", taskId, sessionId: opts.target?.sessionId ?? "", role, agentType,
     event: { kind: "error", message },
   });
-  await appendTaskTimeline(taskId, alertLine(TURN_FAILED_TO_START(message, opts.undelivered)), opts.target);
+  await appendTaskTimeline(taskId, alertLine(TURN_FAILED_TO_START(message, opts.undelivered, opts.held)), opts.target);
 }

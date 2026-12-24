@@ -5,6 +5,8 @@
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
 //   了结 = 它写进了讨论记录（gate 回炉的第一步，index.ts reDiscuss），这时才清掉。
 // 没了结的由谁接着办：开机（resumePendingNotes）；这场讨论下一次走到收尾（重试、重跑都会，index.ts finishDiscussion）。
+// 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
+// 意见原样留着，等人重试、重跑或再说一句时一起谈。
 // 写进记录和清掉之间也有一道缝，记录那一行带着这句话的 id，开机时凭它认出「已经写过」，不再说第二遍。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +15,8 @@ import type { GateAction } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
 import { RUNS_DIR } from "../paths.js";
+import { handoffBlockReason } from "../handoff-guard.js";
+import { turnFreezeReason } from "../turn-freeze.js";
 import { handUploads, type HandableUploads } from "../uploads.js";
 import { id } from "../util.js";
 
@@ -52,7 +56,20 @@ export async function settleGateNote(taskId: string): Promise<void> {
   await db.update(tasks).set({ duetPendingNote: null }).where(eq(tasks.id, taskId));
 }
 
-/** 开机：上一个进程收下、还没写进讨论记录的，接着谈下去。 */
+/**
+ * 这场讨论此刻不许自己接着谈的原因；null = 可以。占着回合锁问（index.ts resumeAtGate），按持久事实当场读。
+ * 停在闸口、或已经收口的才接着谈：停下的（canceled）是人说了别跑，排着的（backlog）等轮到它，验收过的不再动。按没按住跟队列、
+ * 定时同一份判据（task-hold.ts）；接力出去的在那一头谈。`turnFreezeReason` 会消费撤回标记，排在最后。
+ */
+export async function noteResumeHold(taskId: string): Promise<string | null> {
+  const task = (await db.select({ status: tasks.status, stage: tasks.stage, handoff: tasks.handoff }).from(tasks).where(eq(tasks.id, taskId))).at(0);
+  if (!task) return "任务已删除";
+  if (!["awaiting_review", "done", "failed"].includes(task.status)) return `讨论停在 ${task.status}`;
+  if (task.stage === "accepted" || task.stage === "merged") return "讨论已经验收";
+  return handoffBlockReason(task.handoff) ?? (await turnFreezeReason(taskId, true))?.reason ?? null;
+}
+
+/** 开机：上一个进程收下、还没写进讨论记录的，接着谈下去；停着的留着（见文件头）。 */
 export async function resumePendingNotes(): Promise<void> {
   const owed = await db.select({ id: tasks.id }).from(tasks).where(and(isNotNull(tasks.duetPendingNote), eq(tasks.archived, false)));
   for (const { id: taskId } of owed) {
@@ -61,7 +78,9 @@ export async function resumePendingNotes(): Promise<void> {
       if (!note) continue;
       const transcript = join(RUNS_DIR, taskId, "transcript.jsonl");
       if (existsSync(transcript) && readFileSync(transcript, "utf8").includes(`"noteId":"${note.id}"`)) await settleGateNote(taskId);
-      else void (await import("./index.js")).resumeAtGate(taskId, note.action, { actingUserId: note.actingUserId });
+      else void (await import("./index.js")).resumeAtGate(taskId, note.action, { actingUserId: note.actingUserId, automatic: true })
+        .then((resumed) => { if (!resumed) console.log(`[navi] 讨论 ${taskId} 停着或正忙，收下的意见先留着`); })
+        .catch((error) => console.error(`[navi] 讨论 ${taskId} 收下的意见没能接着谈:`, error));
     } catch (error) {
       console.error(`[navi] 讨论 ${taskId} 收下的意见没能接着谈:`, error);
     }

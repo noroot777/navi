@@ -665,6 +665,7 @@ export async function continueTask(
       goalStartFrom,
       systemTurn: !!opts.system,
       undeliveredText: userText + attachmentsPrompt(opts.attachments),
+      undeliveredHeld: !!opts.pendingMessageIds?.length,
       resumeSessionId: opts.resumeSessionId,
       stopped, baseFallback, baseFallbackTold,
     });

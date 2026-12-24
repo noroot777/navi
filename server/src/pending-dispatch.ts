@@ -1,6 +1,6 @@
 import { continueTask } from "./orchestrator.js";
 import { createDeliveryLease } from "./delivery-lease.js";
-import { abortDelivery, cancelPendingMessage, markSent } from "./pending-messages.js";
+import { abortDelivery, cancelPendingMessage, markSent, publishPendingMessages } from "./pending-messages.js";
 import { beginPendingBatch, batchMonitorWake } from "./pending-monitor-batch.js";
 import { recoverPendingDelivery } from "./pending-delivery-recovery.js";
 import { monitorIdFromOrigin } from "@navi/shared/monitor";
@@ -10,6 +10,7 @@ import { monitorWakeCheckpoint } from "./monitor-session.js";
 import { noteDeliveryTiming } from "./pending-delivery-timing.js";
 import type { scheduledMessages } from "./db/schema.js";
 import type { QueueSeat } from "./queue-seat.js";
+import type { ContinueTaskOptions } from "./task-continue-options.js";
 import { botWakeDeliveryText, botWakeScope } from "./bot/wake.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
@@ -24,6 +25,11 @@ export async function dispatchPendingMessage(
     onClaim?: () => void;
     /** 摘掉这一次的「在途」标记(pending-in-flight.ts):回合起来了、或这一次投递收场,先到先摘。 */
     release?: () => void;
+    /**
+     * 当场就送的回复(reply-now.ts):`message` 落库时就带着租约,不用再领;这一次按发话那一刻的参数起跑。
+     * 退回之后它就是一条普通的待发送,重投按行里存的参数走(deliveryOptions)。
+     */
+    immediate?: ContinueTaskOptions;
   },
 ): Promise<void> {
   const refused = new Map<string, string>();
@@ -37,6 +43,8 @@ export async function dispatchPendingMessage(
       return;
     }
     await abortDelivery(claimed);
+    // 当场送的那一行落下时没吱过声(enqueueMessage 的 leased):退回来这一刻托盘才多出它。
+    if (context.immediate) publishPendingMessages(message.taskId);
     const at = Date.now();
     for (const current of claimed) scheduleRedelivery(current, reason, at);
   };
@@ -55,7 +63,7 @@ export async function dispatchPendingMessage(
     onReturn: async (why) => { await retry(why); },
   });
   try {
-    claimed = await beginPendingBatch(message);
+    claimed = context.immediate ? [message] : await beginPendingBatch(message);
     if (!claimed.length) return;
     context.onClaim?.();
     const texts: string[] = [];
@@ -74,13 +82,13 @@ export async function dispatchPendingMessage(
     }
     const guards = claimed.map((current) => ({ current, guard: monitorWakeGuard(current) }));
     const started = await continueTask(message.taskId, texts.join("\n\n"), {
-      ...deliveryOptions(claimed[0]!),
+      ...(context.immediate ?? deliveryOptions(claimed[0]!)),
       ...(botVisible ? { botVisible } : {}),
       pendingMessageIds: claimed.map((current) => current.id),
       // 合并成一回合的几条里有几条答复，就记几条（删这一回合时一并清掉它们的问答记录）。
       answerIds: claimed.flatMap((current) => current.answerId ? [current.answerId] : []),
-      // 同上：合进来的几条各自的凭据都记下，发话的一方按它认回自己那一句。
-      clientKeys: claimed.flatMap((current) => current.clientKey ? [current.clientKey] : []),
+      // 同上：合进来的几条各自的凭据都记下，发话的一方按它认回自己那一句。当场送的那句凭据在 immediate.clientKey 里。
+      ...(context.immediate ? {} : { clientKeys: claimed.flatMap((current) => current.clientKey ? [current.clientKey] : []) }),
       monitorWake: batchMonitorWake(claimed, checkpoints.map((checkpoint) => checkpoint.checkpoint)),
       ...(guards.some(({ guard }) => guard) ? {
         wakeGuard: async () => {
@@ -130,7 +138,8 @@ export async function dispatchPendingMessage(
       return;
     }
     for (const current of claimed) {
-      await cancelPendingMessage(current, `${context.team ? "调度台不可用" : "续跑失败"}：${detail}`).catch(() => {});
+      await cancelPendingMessage(current, `${context.team ? "调度台不可用" : "续跑失败"}：${detail}`,
+        context.immediate ? "这句话" : undefined).catch(() => {});
     }
     lease.callerReturned();
   } finally {

@@ -194,9 +194,9 @@ export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBo
     const claim = await claimQueueSeat(taskId);
     if (!claim.ok) return stash();
     // 回合被别的执行抢占:原话退回托盘,仍按执行型等队列位置,不按续聊放行。
-    await sendReplyNow({ ...message, execution: true }, options, claim.seat);
+    await sendReplyNow({ ...message, execution: true }, options, { seat: claim.seat });
     return c.json({ started: true }, 202);
   }
-  await sendReplyNow(message, options);
+  await sendReplyNow(message, options, { team: isTeam });
   return c.json({ started: true }, 202);
 }
