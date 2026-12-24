@@ -90,10 +90,12 @@ export function CodeBlockScope({ children }: { children: ReactNode }) {
  * 用 `role="link"` 的 `<code>` 而不是 `<button>`：路径常常是要拖选复制的，按钮里的字拖不动。
  * 所以点下去先看是不是在选字——选了一段就不打开。
  */
-export function MarkdownCode({ className, mentions, children }: {
+export function MarkdownCode({ className, mentions, sourceMap, children }: {
   className?: string;
   /** 它在正文里的前后文：工作区根上没有这条路径时，到那里提到的目录下找（见 mentionedDirs）。 */
   mentions?: Mentions;
+  /** 里面的字在原文里的位置（见 markdownSourceMap）。 */
+  sourceMap?: string;
   children: ReactNode;
 }) {
   const links = useContext(FileLinksContext);
@@ -107,11 +109,12 @@ export function MarkdownCode({ className, mentions, children }: {
   );
   const nested = useTaskFileUnder(elsewhere ? links!.taskId : null, path, dirs);
   const target = atRoot ?? nested;
-  if (!links || !target) return <code className={className}>{children}</code>;
+  if (!links || !target) return <code className={className} data-source-map={sourceMap}>{children}</code>;
   const open = () => links.open(target);
   return (
     <code
       className={`task-file-link${className ? ` ${className}` : ""}`}
+      data-source-map={sourceMap}
       role="link"
       tabIndex={0}
       onClick={(event: MouseEvent) => {

@@ -87,6 +87,7 @@
 @import "./handoff-settings.css";
 @import "./remote-task.css";
 @import "./overlays.css";
+@import "./note-body.css";
 @import "./quick-create.css";
 @import "./groups-panel.css";
 @import "./composer.css";
