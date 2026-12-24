@@ -434,6 +434,18 @@ try {
   assert.equal(await editor.inputValue(), SPLIT.replace("KEEP\n\n**![图](/pic.png)picword**", ""), "图片在选区里，一起删掉");
   await editor.fill(SPLIT);
   await leave();
+  // 单敲一个反引号：旁边落单的那个不许跟它配上对，把没选中的图片吃进去。
+  await editor.fill(`${SPLIT}\n\nfoo ![图](/pic.png)\` bartail`);
+  await leave();
+  const pictures = await preview.locator("img").count();
+  await dragWords("foo", "foo");
+  await page.keyboard.type("`");
+  await leave();
+  assert.equal(await preview.locator("img").count(), pictures, "敲一个反引号，图片还在");
+  await clickAt("bartail");
+  await page.keyboard.type("x");
+  await editor.fill(SPLIT);
+  await leave();
   // 组字时还没定的样子不往外报。
   await dragWords("before", "bold");
   await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });

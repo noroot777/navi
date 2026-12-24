@@ -17,7 +17,11 @@ import type { MarkdownNode } from "./markdownText.ts";
  * · between：换行、分隔线、待办的勾，屏幕上选不中它自己，两边都选中了它才算在里面；
  * · fixed：链接定义、没字的脚注，不画出来，选不到，永远留着。
  */
-export type Atom = { kind: "text" | "object" | "between" | "fixed"; value: string; from: number; to: number; marks: string[]; leaf: Leaf };
+export type Atom = {
+  kind: "text" | "object" | "between" | "fixed"; value: string; from: number; to: number; marks: string[]; leaf: Leaf;
+  /** 在一个「字就是地址」的链接里：那个链接占的那一截。 */
+  address?: [number, number];
+};
 
 /** 两头带记号的行内写法。`self`：字就是地址（`<https://…>`、任务引用），改了字就不再是它。 */
 export type Mark = {
@@ -57,16 +61,16 @@ export function readMarkdown(source: string): { leaves: Leaf[]; atoms: Atom[] } 
   const readLeaf = (node: Node, type: string, range: [number, number], path: string, parents: number[], frames: Frame[]) => {
     const leaf: Leaf = { type, from: range[0], to: range[1], outer: range, path, parents, frames, content: [], atoms: [] };
     leaves.push(leaf);
-    const atom = (kind: Atom["kind"], value: string, from: number, to: number, marks: string[]): Atom => {
-      const made = { kind, value, from, to, marks, leaf };
+    const atom = (kind: Atom["kind"], value: string, from: number, to: number, marks: string[], address?: [number, number]): Atom => {
+      const made = { kind, value, from, to, marks, leaf, address };
       leaf.atoms.push(made);
       return made;
     };
-    const chars = (from: Node, marks: string[]): Atom[] => {
+    const chars = (from: Node, marks: string[], address?: [number, number]): Atom[] => {
       const { value = "", data } = from;
       const offsets = data?.offsets;
       // 对不上原文的字动不了，整段当一样东西留着。
-      if (!offsets) return value ? [atom("fixed", value, startOf(from), endOf(from), marks)] : [];
+      if (!offsets) return value ? [atom("fixed", value, startOf(from), endOf(from), marks, address)] : [];
       const made: Atom[] = [];
       let pending = "";
       for (let index = 0; index < value.length; index += 1) {
@@ -79,13 +83,13 @@ export function readMarkdown(source: string): { leaves: Leaf[]; atoms: Atom[] } 
         if (value[index] === "|" && source[start - 1] === "\\" && made.length) made.at(-1)!.to = start -= 1;
         if (source[end - 1] === "\\" && value[index + 1] === "|" && end - start > 1) end -= 1;
         const kind = pending === "\n" && type !== "code" && type !== "html" ? "between" : "text";
-        made.push(atom(kind, pending, start, end, marks));
+        made.push(atom(kind, pending, start, end, marks, address));
         pending = "";
       }
       return made;
     };
-    const inline = (parent: Node, marks: string[]): Inline[] => parent.children!.flatMap((child, index): Inline[] => {
-      if (child.type === "text" || child.type === "html") return chars(child, marks);
+    const inline = (parent: Node, marks: string[], address?: [number, number]): Inline[] => parent.children!.flatMap((child, index): Inline[] => {
+      if (child.type === "text" || child.type === "html") return chars(child, marks, address);
       const from = child.data?.range?.[0] ?? startOf(child);
       const to = child.data?.range?.[1] ?? endOf(child);
       // 硬换行带着下一行开头的引用号、缩进。
@@ -96,11 +100,12 @@ export function readMarkdown(source: string): { leaves: Leaf[]; atoms: Atom[] } 
       const code = child.type === "inlineCode";
       const isLink = child.type === "link" || child.type === "linkReference";
       const self = child.type === "link" && source[from] !== "[" || !!child.data?.range;
-      // 光写着的网址：没有记号，就是字。
-      if (self && source[from] !== "<" && !child.data?.range) return inline(child, marks);
       const key = isLink ? `link:${child.url ?? `#${child.identifier}`}` : child.type;
-      const inside = self ? marks : [...marks, key].sort();
-      const children = code ? chars(child, inside) : inline(child, inside);
+      const inside = [...marks, key].sort();
+      const own: [number, number] | undefined = self ? [from, to] : address;
+      const children = code ? chars(child, inside) : inline(child, inside, own);
+      // 光写着的网址：没有记号，就是字。
+      if (self && source[from] !== "<" && !child.data?.range) return children;
       if (!children.length) return [atom("object", key, from, to, marks)];
       const inner = code ? [startOf({ ...child, position: undefined }), endOf({ ...child, position: undefined })] : [startOf(child.children![0]!), endOf(child.children!.at(-1)!)];
       // 只写了名字的引用链接，名字一改就对不上定义：改的时候把定义的名字另写出来。

@@ -18,8 +18,8 @@ type MarkItem = Extract<Item, { kind: "mark" }>;
 /** 写回去的一截：`at` 是它在原来的原文里的位置，新写的字和重新套上的记号没有。 */
 type Piece = { text: string; at: number | null; typed?: boolean };
 
-/** 一处改动：几块并成一块，[from, to) 换成 `items`。 */
-type Run = { from: number; to: number; leaf: Leaf; items: Item[] };
+/** 一处改动：几块并成一块，[from, to) 换成 `items`；`whole` 是连块的外壳一起换掉了。 */
+type Run = { from: number; to: number; leaf: Leaf; items: Item[]; whole: boolean };
 
 /** 同一处改动的几种写法，前面的对不上才用后面的。 */
 type Style = {
@@ -47,13 +47,14 @@ export function replaceSelection(source: string, selection: SourceSelection, tex
   const home = under(selection.first[0]) ?? selection.spans.map(([from]) => under(from)).find(Boolean);
   if (!home) return null;
   const kept = atoms.filter((atom) => !picked.has(atom));
-  const attempt = (written: string, style: Style) => {
-    const runs = collectRuns(source, leaves, picked, home, written, style);
+  // 只有这一个出口，交出去的就是对过账的那一份。
+  const attempt = (style: Style) => {
+    const runs = collectRuns(source, leaves, picked, home, text, style);
     // 删掉前面的字，后面的标点可能变成了记号（`a - b` 删掉 a）：哪个变了就给哪个加反斜杠。
     const escaped = new Set<number>();
     for (let round = 0; round < 6; round += 1) {
       const result = write(source, runs, home, escaped);
-      const lost = keepsRest(result, kept, runs);
+      const lost = keepsRest(result, kept, [...picked], runs);
       if (lost === true) return result.edit;
       const next = lost && kept.slice(kept.indexOf(lost), kept.indexOf(lost) + 12)
         .find((atom) => atom.leaf === lost.leaf && PUNCTUATION.test(source[atom.from]!) && atom.value === source[atom.from] && !escaped.has(atom.from));
@@ -63,17 +64,13 @@ export function replaceSelection(source: string, selection: SourceSelection, tex
     return null;
   };
   const styles: Style[] = [
-    {}, { drop: true }, { trim: true }, { trim: true, spaced: true }, ...(text ? [{ trim: true, bare: true }] : []),
-    ...(text.length > 1 ? [{ trim: true, literal: true }, { trim: true, literal: true, spaced: true }] : []),
+    {}, { drop: true }, { trim: true }, { trim: true, spaced: true }, ...(text ? [{ trim: true, bare: true }, { trim: true, literal: true }, { trim: true, literal: true, spaced: true }] : []),
   ];
   for (const style of styles) {
-    const edit = attempt(text, style);
+    const edit = attempt(style);
     if (edit) return edit;
   }
-  // 敲下的是半个记号（反引号、星号）：它本来就要改变后面的样子，另一半还没敲。别处照样不能坏。
-  if (text.length !== 1 || !PUNCTUATION.test(text)) return null;
-  const neutral = attempt("x", {});
-  return neutral && { ...neutral, insert: neutral.insert.slice(0, neutral.caret - neutral.from - 1) + text + neutral.insert.slice(neutral.caret - neutral.from) };
+  return null;
 }
 
 function pickedAtoms(source: string, atoms: Atom[], { spans }: SourceSelection): Set<Atom> {
@@ -167,7 +164,7 @@ function makeRun(source: string, leaves: Leaf[], picked: Set<Atom>, home: Atom, 
     from = source.lastIndexOf("\n", from - 1) + 1;
     to = source.indexOf("\n", to) + 1 || source.length;
   }
-  return { from, to, leaf: first, items };
+  return { from, to, leaf: first, items, whole: from !== first.from };
 }
 
 /** 新套上去的记号要成对：贴在一起的同一种样式并成一段，里侧的空白让到外面，分成几段的字不套样式。 */
@@ -181,6 +178,10 @@ function tidy(items: Item[], style: Style): Item[] {
     } else joined.push(item);
   }
   return joined.flatMap((item, index): Item[] => {
+    const last = joined[index - 1];
+    // 网址后面贴上字，就都算成网址了；前面贴上字，就不认了。
+    if (style.spaced && last && (addressOf(last) || addressOf(item)) && !("to" in last && "from" in item && last.to === item.from)
+      && !isBlank(last) && !isBlank(item)) return [{ kind: "gap" }, item];
     if (!isMark(item)) return [item];
     const children = tidy(item.children, style);
     const wrap = (part: Item[]): Item[] => (part.length ? [{ ...item, children: part, touched: true }] : []);
@@ -202,6 +203,7 @@ function tidy(items: Item[], style: Style): Item[] {
   });
 }
 
+const addressOf = (item: Item) => (item.kind === "text" ? item.address : isMark(item) && item.self);
 const textOf = (item: Item | undefined) => (item?.kind === "typed" ? item.text : item?.kind === "text" ? item.value : "");
 /** 紧贴着样式记号的是不是一个字：空白、标点、别的记号都不是。 */
 const isWord = (char: string) => /[^\s\p{P}\p{S}]/u.test(char);
@@ -284,17 +286,17 @@ const isBlank = (atom: Item) => "value" in atom && atom.kind !== "object" && ato
 const isolated = (leaf: Leaf) => leaf.frames.map(({ type }) => type).join("/");
 
 /** 重新解析，没选中的是不是一样不少、样式照旧；不是就给出头一个对不上的，多出来了东西给 null。 */
-function keepsRest({ result, origin }: Written, kept: Atom[], runs: Run[]): true | Atom | null {
+function keepsRest({ result, origin }: Written, kept: Atom[], picked: Atom[], runs: Run[]): true | Atom | null {
   const boxes = kept.filter((atom) => atom.leaf.type === "checkbox");
   // 待办的字删光了，`[ ]` 就画成了字：Markdown 里空的待办只能这么写。
   const inBox = (at: number) => boxes.some((box) => at >= box.from && at < box.to);
   // 整个拿掉的脚注，定义也不留。
   const isDropped = ({ leaf, from }: Atom) => leaf.type === "note" && runs.some((run) => from >= run.from && from < run.to);
   const left = kept.filter((atom) => !isBlank(atom) && atom.leaf.type !== "checkbox" && !isDropped(atom));
-  const touched = new Set(runs.map((run) => run.leaf));
-  const inRun = (leaf: Leaf) => touched.has(leaf) || runs.some((run) => leaf.from >= run.from && leaf.to <= run.to);
+  const runOf = (leaf: Leaf) => runs.find((run) => run.leaf === leaf || (leaf.from >= run.from && leaf.to <= run.to));
   // 上一级（列表项）选进去删掉了的，自己往外挪一级。
   const lostParent = (leaf: Leaf) => leaf.parents.some((from) => runs.some((run) => from > run.from && from < run.to));
+  const cut = ([from, to]: [number, number]) => picked.some((atom) => atom.from >= from && atom.to <= to);
   let index = 0;
   for (const atom of readMarkdown(result).atoms) {
     if (isBlank(atom) || atom.leaf.type === "checkbox") continue;
@@ -303,8 +305,15 @@ function keepsRest({ result, origin }: Written, kept: Atom[], runs: Run[]): true
     const expected = left[index];
     if (at === null || !expected) return expected ?? null;
     if (at !== expected.from || atom.value !== expected.value) return expected;
-    if (atom.marks.join() !== expected.marks.join() || isolated(atom.leaf) !== isolated(expected.leaf)) return expected;
-    if (!inRun(expected.leaf) && !lostParent(expected.leaf) && atom.leaf.path !== expected.leaf.path) return expected;
+    // 网址自己被改了一截，它就不再是原来那个网址；没碰它的还得是。
+    const { address } = expected;
+    const edited = address && runs.some((run) => run.from < address[1] && run.to > address[0]) && cut(address);
+    const marks = (of: Atom) => (edited ? of.marks.filter((mark) => !mark.startsWith("link:")) : of.marks).join();
+    if (marks(atom) !== marks(expected) || isolated(atom.leaf) !== isolated(expected.leaf)) return expected;
+    // 接到前一块后面的跟着前一块；前一块整个没了的，自己是什么还是什么。
+    const run = runOf(expected.leaf);
+    const path = run && !run.whole ? run.leaf.path : expected.leaf.path;
+    if (!run?.whole && !lostParent(expected.leaf) && atom.leaf.path !== path) return expected;
     index += 1;
   }
   return index === left.length || left[index]!;
