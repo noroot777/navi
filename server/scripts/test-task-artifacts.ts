@@ -136,6 +136,17 @@ try {
   touchAt("output/nested/深一层.png", after);
   write("旧图.tmp.png");                        // 单文件被忽略（不是整个目录）
   touchAt("旧图.tmp.png", after);
+  // 机器自己留下的：前端打包目录、Xcode 中间物和应用包、点开头的工具缓存。认目录里的标志，不认
+  // 名字——手写的站点同样叫 dist、同样有 index.html，就得列出来。
+  write("output/web/dist/index.html", "<script src=/assets/index-DWhcOdT5.js>");
+  write("output/web/dist/assets/index-DWhcOdT5.js", "1");
+  write("output/web/dist/favicon.svg", "<svg/>");
+  write("output/ios/Intermediates.noindex/AppIcon.png");
+  write("output/ios/Products/Debug/Demo.app/AppIcon.png");
+  write("output/film/.thumbnails/0001.jpg");
+  write("output/site/dist/index.html", "<script src=assets/app.js>");
+  write("output/site/dist/assets/app.js", "1");
+  write("output/site/dist/assets/slides-20261224.js", "1");
   write("node_modules/pkg/logo.png");          // 依赖树，永远不进
   touchAt("node_modules/pkg/logo.png", after);
   result = await read();
@@ -144,19 +155,25 @@ try {
   assert.equal(originOf(result, "旧图.tmp.png"), "ignored", "按模式忽略的单个文件也要认");
   assert.equal(originOf(result, "output/上一轮.png"), null, "任务开跑之前就在的，不是这一趟的产物");
   assert.equal(originOf(result, "node_modules/pkg/logo.png"), null, "依赖树里的图一张都不进");
+  assert.deepEqual(
+    result.artifacts.map((a) => a.path).filter((path) => /^output\/(web|ios|film|site)\//.test(path)),
+    ["output/site/dist/index.html"],
+    "打包产物、编译中间物、工具缓存整个不要；手写的站点照列",
+  );
 
   // ── 分类、排序、元信息 ────────────────────────────────────────────────────
   assert.equal(result.artifacts.find((a) => a.path === "out/页面.html")?.kind, "page");
   assert.equal(result.artifacts.find((a) => a.path === "out/海报.png")?.kind, "image");
   assert.equal(result.artifacts.find((a) => a.path === "out/海报.png")?.dir, "out");
   assert.equal(result.artifacts.find((a) => a.path === "out/海报.png")?.size, png.length * 2);
-  // 这个 fixture 跑在项目主仓上（不是独占 worktree）,而它那条会话没有逐回合记录,所以按时间
-  // 认的那几条只能是候选。任务分支的差异只替**分支那一版**作保：`out/页面.html` 磁盘上就是
-  // 分支那一版,确定；`out/海报.png` 提交之后又被改过、还没提交,现在这份不是分支那一版,
-  // 是谁改的只剩时间可问——跟别的按时间认的一样落候选。
-  assert.equal(confOf(result, "out/海报.png"), "approx",
-    "分支提交只证明分支那一版是它的,之后没提交的改动不沾这份证明");
-  assert.equal(confOf(result, "out/页面.html"), "exact", "磁盘上就是分支那一版");
+  // 这个 fixture 跑在项目主仓上（不是独占 worktree），它那条会话也没有逐回合记录，所以按时间认的
+  // 只能是候选。任务分支的差异能证明文件是它做的；磁盘上那份提交之后又被改过，另标一句。
+  const poster = result.artifacts.find((a) => a.path === "out/海报.png");
+  assert.equal(poster?.confidence, "exact", "它的分支上有这张图：是它做的");
+  assert.equal(poster?.revised, true, "磁盘上这份已经不是分支那一版：得说出来");
+  const pageItem = result.artifacts.find((a) => a.path === "out/页面.html");
+  assert.equal(pageItem?.confidence, "exact", "磁盘上就是分支那一版");
+  assert.equal(pageItem?.revised, undefined);
   assert.equal(confOf(result, "output/渲染.png"), "approx",
     "被忽略的那一档只有「在这个目录里 + 时间对得上」一条线索,而这段区间是估出来的");
   assert.equal(confOf(result, "out/草稿.png"), "approx");

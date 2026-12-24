@@ -7,16 +7,11 @@ import type { PathLens } from "./task-artifact-paths.js";
 import { workspaceRunOwners, type ArtifactScope, type ArtifactTask } from "./task-artifact-scope.js";
 import { runWindows, withinWindows, type RunWindow } from "./task-artifact-windows.js";
 
-// 「那一刻还有哪些别的任务在跑」——共享目录上只靠时间认的那些候选（命令渲染的视频、截图），卡片上
-// 照实说一句「当时 X 也在跑」。
+// 「那一刻还有哪些别的任务在跑」——共享目录上只靠时间认的候选，提示里照实说一句「当时 X 也在跑」。
 //
-// **只用来说明，不参与判定**：只靠时间认的在共享目录上一律是候选（task-artifacts.ts 顶部），这里
-// 找不全也不会让谁变成确定——任务能起 navi 管不到的进程，「没找到别人」本来就证明不了「没有别人」。
-// 所以核对有上限（`MAX_RIVALS`）、读失败也只是少说一句。
-//
-// 问的是整台机器上的全部任务，不只是跟这个目录沾边的：命令写到哪儿记不下来，别的项目里的任务
-// 照样能用一条脚本把东西生成到这里。标题给不给看，按查看者的权限另算（task-artifacts.ts 的
-// `nameRival`）。
+// **只用来说明，不参与判定**，所以核对有上限、读失败也只是少说一句。问的是整台机器上的全部任务：
+// 命令写到哪儿记不下来，别的项目里的任务照样能把东西生成到这里。标题给不给看按查看者的权限另算
+// （task-artifacts.ts 的 `nameRival`）。
 
 /** 最多核对这么多个（每个都要算一遍运行区间），按最近活动先留。超出的那些卡片上就不点名了。 */
 const MAX_RIVALS = 48;
@@ -88,14 +83,14 @@ async function collaborators(candidates: string[], ownerIds: readonly string[], 
 
 const NOBODY: Rivals = { at: () => [], titles: new Map() };
 
-/** 共享目录上这次查询的「同时在跑的别的任务」。目录独占、没跑过的，用不着问。 */
+/** 共享目录上这次查询的「同时在跑的别的任务」。没有区间要解释的，用不着问。 */
 export async function concurrentRivals(
   task: ArtifactTask,
-  scope: ArtifactScope,
+  scope: Pick<ArtifactScope, "owners" | "windows">,
   root: WorkspaceRoot,
   lens: PathLens,
 ): Promise<Rivals> {
-  if (scope.exclusive || !scope.windows.length) return NOBODY;
+  if (!scope.windows.length) return NOBODY;
   const ownerIds = scope.owners.map((owner) => owner.id);
   const candidates = await rivalCandidates(task, scope.windows);
   const excluded = await collaborators(candidates, ownerIds, task.id);

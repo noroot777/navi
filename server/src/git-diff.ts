@@ -102,34 +102,75 @@ function fileDiffUnavailable(path: string, origPath: string | null, reason: stri
   return { available: false, path, origPath, diff: "", truncated: false, limitBytes, binary: false, reason };
 }
 
+/** 动过的一个文件；`added` = 这段改动里新建出来的（改名、改内容都不算）。 */
+export interface ChangedPath {
+  path: string;
+  added: boolean;
+}
+
+/** `--name-status -z` 的输出（已按 NUL 切开）→ 动过的文件。改名占三段，取新名字。 */
+export function parseNameStatus(fields: readonly string[]): ChangedPath[] {
+  const changed: ChangedPath[] = [];
+  for (let index = 0; index < fields.length;) {
+    // `git log` 会在每个提交的第一个状态字母前面多插一个换行。
+    const status = /^\n?([A-Z])\d*$/.exec(fields[index++]!)?.[1];
+    if (!status) continue;
+    if (status === "R" || status === "C") index += 1;
+    const path = fields[index++];
+    if (path) changed.push({ path, added: status === "A" });
+  }
+  return changed;
+}
+
+export interface ChangedPaths {
+  available: boolean;
+  paths: string[];
+  /** `paths` 里新建出来的那些。 */
+  added: Set<string>;
+  /** 这些改动落成的那一版（提交号）：要核「磁盘上这份是不是它那一版」就跟这里比。 */
+  head?: string;
+  reason?: string;
+}
+
+async function changedPathsBetween(repo: string, base: string, head: string): Promise<ChangedPaths> {
+  const { stdout } = await exec(
+    "git",
+    ["-C", repo, "diff", "--name-status", "-M", "-z", base, head],
+    { maxBuffer: 16 * 1024 * 1024 },
+  );
+  const changed = parseNameStatus(stdout.split("\0"));
+  return {
+    available: true,
+    paths: changed.map(({ path }) => path),
+    added: new Set(changed.filter(({ added }) => added).map(({ path }) => path)),
+    head,
+  };
+}
+
+const noChangedPaths = (reason: string): ChangedPaths => ({ available: false, paths: [], added: new Set(), reason });
+
 /**
- * 只要「这条任务自己动过哪些文件」的**路径**，不读内容。
- *
- * 产物面板要的就是这一句：它只想知道有没有新出来一张图，不关心图里改了哪几个字节，
- * 而 `taskBranchDiff` 会顺带把整份 diff 文本读出来（默认上限 1 MB）——面板每隔几秒问
- * 一次，那是白读。口径仍走 `taskChangeScope`，跟清单、单文件 diff 同源。
- *
- * 已删除的路径照样在结果里：调用方随后要 stat 它们（要 size/mtime），那一步自然会把
- * 磁盘上已经没有的滤掉，这里不必重复判一次。
+ * 「这条任务自己动过哪些文件」，只要路径、不读内容——生成物面板每隔几秒问一次，用不着整份 diff。
+ * 口径走 `taskChangeScope`，跟清单、单文件 diff 同源。已删除的也在里面，由调用方 stat 时滤掉。
  */
-export async function taskBranchChangedPaths(
-  repoPath: string,
-  task: ChangeScopeTask,
-): Promise<{ available: boolean; paths: string[]; reason?: string; sourceBranch?: string }> {
+export async function taskBranchChangedPaths(repoPath: string, task: ChangeScopeTask): Promise<ChangedPaths> {
   const repo = expandHome(repoPath);
   const scope = await taskChangeScope(repo, task);
-  if (!scope.ok) return { available: false, paths: [], reason: scope.reason };
-  try {
-    const { stdout } = await exec(
-      "git",
-      ["-C", repo, "diff", "--name-only", "-z", scope.base, scope.head],
-      { maxBuffer: 16 * 1024 * 1024 },
-    );
-    // 分支名一并交回：调用方要拿分支末端那份内容跟磁盘上现在这份比（task-artifact-version.ts）。
-    return { available: true, paths: stdout.split("\0").filter(Boolean), sourceBranch: scope.sourceBranch };
-  } catch {
-    return { available: false, paths: [], reason: "task_diff_unreadable" };
+  if (!scope.ok) return noChangedPaths(scope.reason);
+  return changedPathsBetween(repo, scope.base, scope.head).catch(() => noChangedPaths("task_diff_unreadable"));
+}
+
+/** 同一个问题，验收之后问：任务分支已经清理，读验收时冻结的那一段（合入前 → 合入后）。 */
+export async function acceptedChangedPaths(
+  repoPath: string,
+  task: { stage?: string | null; acceptedBaseCommit?: string | null; acceptedMergeCommit?: string | null },
+): Promise<ChangedPaths> {
+  const { acceptedBaseCommit: base, acceptedMergeCommit: head } = task;
+  if ((task.stage !== "merged" && task.stage !== "accepted") || !base || !head || base === head) {
+    return noChangedPaths("no_accepted_snapshot");
   }
+  return changedPathsBetween(expandHome(repoPath), base, head)
+    .catch(() => noChangedPaths("accepted_snapshot_unreadable"));
 }
 
 /**
