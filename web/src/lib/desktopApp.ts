@@ -1,10 +1,10 @@
-// 桌面壳（mac app、Windows app）自己的那几个开关：设置页「桌面应用」一节和应用菜单 / 托盘菜单是同一份，
+// 桌面壳（mac app、Windows app）自己的那几项：设置页「桌面应用」「关于与更新」两节和应用菜单 / 托盘菜单是同一份，
 // 两边点的都是壳里同一段代码，状态也只在壳里有一份。
 //
 // 页面 → 壳：
 //   · mac：`webkit.messageHandlers.naviApp.postMessage({ action })`（desktop/macos/Sources/AppBridge.swift）
-//   · Windows：`__naviApp(action)`，壳在每份文档开头注入（desktop/windows/shell/src/window.rs PAGE_SCRIPT），
-//     经 page_report 交给控制器（desktop/windows/launcher/controller.mjs 的 appAction）
+//   · Windows：`__naviApp(action)`，壳在每份文档开头注入（desktop/windows/shell/src/window.rs page.js），
+//     经 page_report 交给控制器（desktop/windows/launcher/controller.mjs 的 appActions）
 // 壳 → 页面：两边都调 `__naviAppState(state)`。页面开口要（action "state"），菜单上点了、远程开关切到一半也推。
 // 动作本身没有回执：切「允许其他设备访问」要弹原生确认框、还要重启服务，结果只能等壳推回来的状态说。
 
@@ -15,6 +15,13 @@ export interface DesktopAppState {
   local: boolean;
   /** 这份构建带不带更新源（开发构建不带）。 */
   updates: boolean;
+  /** 正在查有没有新版。只有 Windows 壳报：mac 上 Sparkle 自己弹「正在检查」的窗口。 */
+  checking?: boolean;
+  /** 更新还差最后一步（新版服务等着换上、下好的更新等着装）时是那颗按钮上的字，没有是 null。菜单上同名那一项就是它。 */
+  pendingUpdate?: string | null;
+  /** 数据放在哪、服务在哪个地址。上面这三样比壳老的版本不报。 */
+  dataDir?: string | null;
+  service?: string;
   login: { checked: boolean; enabled: boolean };
   /** pending：在跑的服务没按这个勾起，点它就是按勾重启。 */
   remote: { checked: boolean; enabled: boolean; pending: boolean };
@@ -22,7 +29,7 @@ export interface DesktopAppState {
   mcp: boolean;
 }
 
-export type DesktopAppAction = "state" | "toggleLogin" | "toggleRemote" | "checkUpdates" | "checkMcp" | "revealLogs";
+export type DesktopAppAction = "state" | "toggleLogin" | "toggleRemote" | "checkUpdates" | "resumeUpdate" | "checkMcp" | "revealLogs";
 
 type ShellWindow = Window & {
   webkit?: { messageHandlers?: { naviApp?: { postMessage: (message: { action: DesktopAppAction }) => void } } };

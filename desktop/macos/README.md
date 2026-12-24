@@ -59,7 +59,7 @@ app 注册了 `navi://`（`build.sh` 写进 Info.plist）。`navi://open?project
 
 ## 自更新
 
-用 [Sparkle](https://sparkle-project.org) 2（版本和 sha256 钉在 `scripts/sparkle.mjs`，框架原样放进 `Contents/Frameworks`）。菜单「Navi → 检查更新…」，另外每 6 小时自己查一次。两个公开仓库，都在 `release.json` 里配：
+用 [Sparkle](https://sparkle-project.org) 2（版本和 sha256 钉在 `scripts/sparkle.mjs`，框架原样放进 `Contents/Frameworks`）。「设置 → 关于与更新」或菜单「Navi → 检查更新…」，另外每 6 小时自己查一次。两个公开仓库，都在 `release.json` 里配：
 
 - **安装包**在 [noroot777/navi](https://github.com/noroot777/navi)（`releaseRepo`；GitHub 上要先从 noroot777/ash 改名过来，没改名时发版脚本会拦下、不去新建）：每个版本一个 Release（tag `v<版本>`），Apple 芯片版 `Navi-<版本>.dmg`、Intel 版 `Navi-<版本>-intel.dmg` 和 Windows 安装包都在里面；0.3.5 及以前的 `navi-mac-v<版本>` / `navi-mac-intel-v<版本>` 和含构建号的包及链接不变。只出 dmg：新用户下载安装的、Sparkle 更新用的是同一个文件。
 - **appcast** 在素材库 [noroot777/materials](https://github.com/noroot777/materials)（`feedRepo`）的 `navi/mac/appcast.xml`，app 的 `SUFeedURL` 是它在 raw.githubusercontent 上的那份；每一版的下载地址指向 noroot777/navi 那个 Release 上的 dmg。改名前的 Ash.app 看的是同一个仓库里的 `ash/mac/appcast.xml`（`legacyAppcastPath`）：每次发版那一份换成一条「仅通知」的条目，见「从 Ash.app 升级」。

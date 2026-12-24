@@ -20,6 +20,7 @@ export type SettingsSection =
   | "defaults"
   | "shortcuts"
   | "desktop-app"
+  | "about"
   | "feishu"
   | "hub"
   | "runtime-log";
@@ -59,6 +60,7 @@ export const SYSTEM_NAV: readonly NavItem[] = [
   { id: "shortcuts", label: "快捷键" },
   { id: "desktop-app", label: "桌面应用", requires: "desktop" },
   { id: "runtime-log", label: "运行日志", requires: "admin" },
+  { id: "about", label: "关于与更新", requires: "desktop" },
 ];
 
 // 两份清单都从**完整**的 NAV 推,不受 requires 影响:URL 里带着 `?settings=users`

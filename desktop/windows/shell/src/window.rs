@@ -1,16 +1,18 @@
 // 唯一的主窗口（对应 mac 的 BrowserWindowController 里画的那一半）：一个铺满的 WebView2，有时载着 navi 的页面，
 // 有时是壳自己的那一屏（ui/index.html：正在启动、端口被占、首启……）。画哪一屏、载哪个地址都由控制器定。
 //
-// 和页面的约定照 mac 的 WindowChrome：页面写在 <html data-window-size="setup|work"> 上的那一屏要多大的窗、脚本没载成，
-// 由 PAGE_SCRIPT 经 `page_report` 交回来（页面内换了地址也报）；不认这套约定的文档（没有 navi-window-chrome 那行 meta）读完 <head> 报 titlebar。
+// 和页面的约定照 mac 的 WindowChrome：没有系统标题栏，窗口按钮由 PAGE_SCRIPT（src/page.js）画在页面左上角；页面写在
+// <html data-window-size="setup|work"> 上的那一屏要多大的窗、脚本没载成，经 `page_report` 交回来（页面内换了地址也报）；
+// 不认这套约定的文档（没有 navi-window-chrome 那行 meta）读完 <head> 报 titlebar，换回系统标题栏。
 // 页面那一份能调的只有 `page_report` 和 `page_notify`（弹系统通知，src/notify.rs）：权限在载页面时按窗口专用端口现加
 // （ensure_page_capability），本地那一屏的按钮它碰不到。
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 use crate::controller::{self, Shell};
@@ -29,46 +31,7 @@ pub struct Page {
   granted: HashSet<String>,
 }
 
-const PAGE_SCRIPT: &str = r#"(() => {
-  if (location.hostname === "tauri.localhost" || window.__naviShellReport) return;
-  window.__naviShellReport = true;
-  const post = (kind) => { try { window.__TAURI_INTERNALS__.invoke("page_report", { kind }); } catch {} };
-  // 系统通知的入口（web/src/lib/systemNotify.ts 认它；mac 壳那边是 webkit.messageHandlers.naviNotify）。
-  window.__naviNotify = (notice) => { try { window.__TAURI_INTERNALS__.invoke("page_notify", { notice }); } catch {} };
-  // 设置页「桌面应用」那一节（web/src/lib/desktopApp.ts）点的托盘菜单项，借 page_report 交给控制器；状态由控制器经
-  // app_state 推回 __naviAppState。
-  window.__naviApp = (action) => post("app:" + action);
-  // WebView2 在文档刚建出来时就跑这段，那一刻 <html> 还没有（documentElement 是 null）：监听挂在 document 上、
-  // 带 subtree，<html> 晚到也收得到；文档读完时再补报一次当前值，防它在监听生效之前就写好了。
-  // 告诉页面它装在 Windows 的壳里（同 mac 壳写 "mac"）：首启的小窗里两栏卡片铺满整扇窗（web/src/styles/window-shell.css）。
-  const mark = () => { if (document.documentElement) document.documentElement.dataset.windowShell = "windows"; return Boolean(document.documentElement); };
-  if (!mark()) new MutationObserver((_, observer) => { if (mark()) observer.disconnect(); }).observe(document, { childList: true });
-  let reported = null;
-  const report = () => {
-    const size = document.documentElement?.dataset.windowSize;
-    if (size && size !== reported) { reported = size; post("size:" + size); }
-  };
-  const declare = () => {
-    if (!document.querySelector("meta[name='navi-window-chrome'][content='overlay'], meta[name='ash-window-chrome'][content='overlay']")) post("titlebar");
-    report();
-  };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", declare, { once: true });
-  else declare();
-  new MutationObserver(report).observe(document, { attributes: true, attributeFilter: ["data-window-size"], subtree: true });
-  // 页面内换地址（切项目、切任务、进设置都走 History API，深链的 route 也是 pushState）不重载文档，壳的「开始载入」
-  // 看不到：每换一次报一次当前地址，「在浏览器中打开」、服务重起后重载、断线后接回都要从用户此刻在看的那一页接着。
-  let href = null;
-  const where = () => { if (location.href !== href) { href = location.href; post("url:" + href); } };
-  for (const name of ["pushState", "replaceState"]) {
-    const original = History.prototype[name];
-    History.prototype[name] = function (...args) { const result = original.apply(this, args); where(); return result; };
-  }
-  window.addEventListener("popstate", where);
-  window.addEventListener("hashchange", where);
-  window.addEventListener("error", (event) => {
-    if (event.target instanceof HTMLScriptElement) post("broken:" + (event.target.src || "inline"));
-  }, true);
-})();"#;
+const PAGE_SCRIPT: &str = include_str!("page.js");
 
 pub fn create(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
   let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -76,7 +39,9 @@ pub fn create(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
     .inner_size(WORK.0, WORK.1)
     .min_inner_size(720.0, 480.0)
     .visible(false)
+    .decorations(false)
     .center()
+    .prevent_overflow()
     .background_color(tauri::window::Color(0xEF, 0xEF, 0xF0, 0xFF))
     .initialization_script(PAGE_SCRIPT)
     .on_navigation({
@@ -113,12 +78,21 @@ pub fn create(app: &AppHandle, shell: &Arc<Shell>) -> tauri::Result<()> {
   let window = builder.build()?;
   append_user_agent(&window);
   let handle = window.clone();
-  window.on_window_event(move |event| {
+  let maximized = AtomicBool::new(false);
+  window.on_window_event(move |event| match event {
     // 关窗不退出：navi 是常驻的工作台，像邮件、Slack 那样点托盘图标就回来；托盘里「退出 Navi」才是真退出。
-    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+    tauri::WindowEvent::CloseRequested { api, .. } => {
       api.prevent_close();
       let _ = handle.hide();
     }
+    // Win+↑、拖到屏幕顶也会最大化，不只是那颗按钮：按窗口此刻的样子推给页面。
+    tauri::WindowEvent::Resized(_) => {
+      let now = handle.is_maximized().unwrap_or(false);
+      if maximized.swap(now, Ordering::Relaxed) != now {
+        push_maximized(&handle);
+      }
+    }
+    _ => {}
   });
   Ok(())
 }
@@ -240,9 +214,75 @@ pub fn size(app: &AppHandle, size: &str) {
   let Some(window) = main_window(app) else { return };
   let (width, height) = if size == "setup" { SETUP } else { WORK };
   let _ = window.unmaximize();
-  let _ = window.set_size(LogicalSize::new(width, height));
-  let _ = window.center();
+  fit(&window, LogicalSize::new(width, height));
   reveal(app);
+}
+
+/// 开成这么大、摆在屏幕可用区（去掉任务栏）正中；放不下就收到可用区那么大。不收的话窗口比屏幕高，居中时顶边
+/// 被推到屏幕外，窗口按钮跟着看不见（1440×900 的窗在 2880×1800、200% 缩放的屏上正是这样）。
+fn fit(window: &WebviewWindow, size: LogicalSize<f64>) {
+  let monitor = window.current_monitor().ok().flatten().or_else(|| window.primary_monitor().ok().flatten());
+  let (Some(monitor), Ok(outer), Ok(inner)) = (monitor, window.outer_size(), window.inner_size()) else {
+    let _ = window.set_size(size);
+    let _ = window.center();
+    return;
+  };
+  let area = monitor.work_area();
+  let size: PhysicalSize<u32> = size.to_physical(monitor.scale_factor());
+  // 量出来的是内容区，外面还有一圈看不见的拉伸边。
+  let (frame_width, frame_height) = (outer.width.saturating_sub(inner.width), outer.height.saturating_sub(inner.height));
+  let width = size.width.min(area.size.width.saturating_sub(frame_width));
+  let height = size.height.min(area.size.height.saturating_sub(frame_height));
+  let _ = window.set_size(PhysicalSize::new(width, height));
+  let _ = window.set_position(PhysicalPosition::new(
+    area.position.x + (area.size.width as i32 - (width + frame_width) as i32) / 2,
+    area.position.y + (area.size.height as i32 - (height + frame_height) as i32) / 2,
+  ));
+}
+
+/// 窗口按钮、拖窗口、标题栏归谁画：壳自己办的那几样，返回 true 就不再转给控制器。
+fn chrome(app: &AppHandle, kind: &str) -> bool {
+  let Some(window) = main_window(app) else { return false };
+  match kind {
+    "overlay" | "titlebar" => {
+      let native = kind == "titlebar";
+      if window.is_decorated().unwrap_or(native) != native {
+        let _ = window.set_decorations(native);
+      }
+      push_maximized(&window);
+      // titlebar 控制器也要：它把这当成「页面画出来了、按工作窗开」。
+      return !native;
+    }
+    "window:close" => { let _ = window.close(); }
+    "window:minimize" => { let _ = window.minimize(); }
+    "window:zoom" => {
+      let _ = if window.is_maximized().unwrap_or(false) { window.unmaximize() } else { window.maximize() };
+    }
+    "window:drag" => {
+      // 消息到的时候手可能已经松了；这时再开始拖，窗口会粘在指针上直到下一次点击。
+      if primary_button_down() { let _ = window.start_dragging(); }
+    }
+    _ => return false,
+  }
+  true
+}
+
+fn push_maximized(window: &WebviewWindow) {
+  let maximized = window.is_maximized().unwrap_or(false);
+  let _ = window.eval(format!("window.__naviWindowMaximized && window.__naviWindowMaximized({maximized})"));
+}
+
+fn primary_button_down() -> bool {
+  #[cfg(windows)]
+  unsafe {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // GetAsyncKeyState 问的是物理键：左右键对调过的，主键是右边那颗。
+    let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+    GetAsyncKeyState(key.0 as i32) < 0
+  }
+  #[cfg(not(windows))]
+  true
 }
 
 /// 第一次画出东西时才把窗口亮出来（建窗时是藏着的：免得先闪一扇大窗再缩成首启的小窗）。
@@ -329,6 +369,33 @@ pub fn dialog(app: &AppHandle, message: &Value) -> i64 {
   }
 }
 
+/// 把还开着的原生对话框提到前面来：弹它时主窗口藏着就没有父窗口，会被别的窗口压住。
+pub fn front_dialog(app: &AppHandle) {
+  // 主窗口最小化时，它名下的对话框跟着一起不见。
+  if let Some(window) = main_window(app).filter(|window| window.is_minimized().unwrap_or(false)) {
+    let _ = window.unminimize();
+  }
+  #[cfg(windows)]
+  unsafe {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow};
+    // 系统对话框的窗口类名是固定的 #32770；从上往下数，第一个就是最上面那个。
+    unsafe extern "system" fn raise(hwnd: HWND, _: LPARAM) -> BOOL {
+      let mut owner = 0;
+      let mut class = [0u16; 16];
+      GetWindowThreadProcessId(hwnd, Some(&mut owner));
+      let length = GetClassNameW(hwnd, &mut class) as usize;
+      if owner != std::process::id() || !IsWindowVisible(hwnd).as_bool() || String::from_utf16_lossy(&class[..length]) != "#32770" {
+        return true.into();
+      }
+      let _ = SetForegroundWindow(hwnd);
+      false.into()
+    }
+    let _ = EnumWindows(Some(raise), LPARAM(0));
+  }
+}
+
 // ── 页面与本地那一屏调的几条命令 ────────────────────────────────────────────
 
 #[tauri::command]
@@ -343,7 +410,7 @@ pub fn shell_action(app: AppHandle, id: String) {
 
 #[tauri::command]
 pub fn page_report(app: AppHandle, kind: String) {
-  if kind.len() <= 8192 {
+  if !chrome(&app, &kind) && kind.len() <= 8192 {
     controller::state(&app).send(json!({ "type": "report", "kind": kind }));
   }
 }

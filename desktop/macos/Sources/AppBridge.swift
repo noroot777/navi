@@ -1,7 +1,7 @@
 import AppKit
 import WebKit
 
-/// 设置页「桌面应用」那一节（web/src/settings/DesktopAppSettings.tsx）的入口：应用菜单「Navi」里那几项，
+/// 设置页「桌面应用」「关于与更新」两节（web/src/settings/DesktopAppSettings.tsx、AboutSettings.tsx）的入口：应用菜单「Navi」里那几项，
 /// 页面经 `webkit.messageHandlers.naviApp.postMessage({ action })` 也能点。状态只在壳里有一份，变了就经
 /// `__naviAppState(state)` 推给页面（菜单上点的也推）。只收自家页面主框架发的。
 ///

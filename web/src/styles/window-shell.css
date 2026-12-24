@@ -1,5 +1,6 @@
-/* 装进原生窗口（macOS app）时的排法。壳那一半、两边的约定都写在
-   desktop/macos/Sources/WindowChrome.swift：壳把红绿灯浮在页面左上角，并在 <html> 上给出
+/* 装进原生窗口（mac、Windows 的桌面 app）时的排法。壳那一半、两边的约定写在
+   desktop/macos/Sources/WindowChrome.swift；Windows 的在 desktop/windows/shell/src/page.js，窗口按钮同样放左上角，
+   下面说的「红绿灯」也是它。壳把红绿灯浮在页面左上角，并在 <html> 上给出
    --window-titlebar-height（红绿灯那一条多高）、--window-controls-width（它占掉左边多宽）。
    浏览器里这两个变量不存在，下面全部按 0 算，等于没有这份文件。 */
 
@@ -57,8 +58,7 @@
 
 /* 首次配置（AuthGate 在 <html> 上写 data-window-size="setup"）时壳开的是一扇正好装下向导的小窗：
    两栏卡片就是整扇窗，不在窗里再摆一张带边框的卡 —— 小窗四周再留一圈灰边，剩下的只是局促。
-   左栏的黑底一直顶到窗口顶，红绿灯浮在它上面，和原生首启那一屏一模一样；空白处照常能拖窗口。
-   Windows 的壳（desktop/windows/shell/src/window.rs）写的是 data-window-shell="windows"，标题栏是系统的，同样铺满。 */
+   左栏的黑底一直顶到窗口顶，红绿灯浮在它上面，和原生首启那一屏一模一样；空白处照常能拖窗口。 */
 :root[data-window-shell][data-window-size="setup"] .onboarding-shell {
   padding: 0;
   place-items: stretch;
@@ -73,9 +73,12 @@
   box-shadow: none;
 }
 
+/* Windows 的窗口按钮跟着页面的字色走，落在左栏的黑底上要反白（mac 的红绿灯自带颜色）。 */
+:root[data-window-size="setup"]:has(.onboarding-aside) { --window-controls-ink: #fff; }
+
 /* 窄窗下左栏收成顶上一条，标识正好落在红绿灯底下：往右让出红绿灯那一块。 */
 @media (max-width: 860px) {
-  :root[data-window-shell="mac"] .onboarding-aside {
+  :root[data-window-shell] .onboarding-aside {
     padding-left: max(16px, var(--window-controls-width, 0px));
   }
 }

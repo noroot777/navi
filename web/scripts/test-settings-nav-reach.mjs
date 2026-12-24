@@ -18,7 +18,7 @@ try {
   for (const height of [480, 360]) {
     await page.setViewportSize({ width: 1000, height });
     const names = await page.locator(".settings-sidebar nav button").allTextContents();
-    assert.ok(names.includes("用户") && names.includes("桌面应用") && names.includes("运行日志"), `导航条目取的是最多那一档：${names}`);
+    assert.ok(names.includes("用户") && names.includes("桌面应用") && names.includes("运行日志") && names.includes("关于与更新"), `导航条目取的是最多那一档：${names}`);
     for (const name of names) {
       const item = page.locator(".settings-sidebar nav button", { hasText: name }).first();
       await item.scrollIntoViewIfNeeded();

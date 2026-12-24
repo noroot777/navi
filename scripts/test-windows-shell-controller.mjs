@@ -432,6 +432,7 @@ try {
     assert.equal(shown.local, true);
     assert.deepEqual(shown.remote, { checked: false, enabled: true, pending: false });
     assert.deepEqual(shown.login, { checked: false, enabled: true });
+    assert.deepEqual([shown.checking, shown.pendingUpdate, shown.dataDir, shown.service], [false, null, h.cfg.dataDir, h.cfg.baseURL]);
 
     h.receive({ type: "report", kind: "app:toggleRemote" });
     assert.equal(h.last("appState").state.remote.enabled, false, "切换途中页面上也点不动");
@@ -442,8 +443,8 @@ try {
     h.receive({ type: "report", kind: "app:revealLogs" });
     assert.equal(h.last("openPath").path, h.cfg.logsDir);
     const before = h.sent.length;
-    for (const id of ["openInBrowser", "switchRuntime", "reload", "constructor", "__proto__"]) h.receive({ type: "report", kind: `app:${id}` });
-    assert.equal(h.sent.length, before, "托盘里别的项（开浏览器、换服务、重载）页面点不到");
+    for (const id of ["openInBrowser", "resumeUpdate", "switchRuntime", "reload", "constructor", "__proto__"]) h.receive({ type: "report", kind: `app:${id}` });
+    assert.equal(h.sent.length, before, "没有等着换的服务时「切换」什么都不做；托盘里别的项（开浏览器、重载）页面点不到");
     h.controller.stop();
     console.log("✓ 设置页「桌面应用」：页面点的是托盘同一组动作、只放那几样，状态随托盘一起推回页面");
   }
