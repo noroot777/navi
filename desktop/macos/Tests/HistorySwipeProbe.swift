@@ -159,6 +159,21 @@ func runHistorySwipeProbe(spin: (TimeInterval) -> Void) {
   place = arrowAt(-12)
   require(place.right == 536, "the forward arrow stays clear of a right-hand panel (\(place))")
   settled("#c", "forward with a panel open")
+  // 面板把正文挤得很窄：正文还是那一块，不能换成把面板也包进来的外层。
+  for (width, right) in [(95, 201), (44, 160)] as [(Int, CGFloat)] {
+    _ = js("inner.style.width='\(width)px'")
+    place = arrowAt(12)
+    require(place.left >= 120 && place.right <= 120 + CGFloat(width), "the back arrow fits a \(width)px content area (\(place))")
+    settled("#b", "back with \(width)px of content")
+    place = arrowAt(-12)
+    require(place.right == right, "the forward arrow stays inside a \(width)px content area (\(place))")
+    settled("#c", "forward with \(width)px of content")
+  }
+  _ = js("inner.style.width='0px'")
+  drag(12, steps: 10) { require(swipe.indicator.frame.width == 0, "content squeezed to nothing draws nothing over the panel (\(swipe.indicator.frame))") }
+  settled("#b", "back with no room for content")
+  drag(-12, steps: 10)
+  settled("#c", "forward with no room for content")
   _ = js("inner.style.display='none'")
   place = arrowAt(12)
   settled("#b", "back with the inner area hidden")

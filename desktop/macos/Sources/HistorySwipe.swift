@@ -188,7 +188,7 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
     let scale = max(webView.pageZoom * webView.magnification, 0.1)
     ask(in: nil, ["x": point.x / scale, "y": point.y / scale, "within": NSNull()]) { [weak self] outer in
       var answer = Answer(directions: Self.directions(outer))
-      if let edges = outer["area"] as? [Double], edges.count == 2, edges[0] < edges[1] { answer.area = edges[0] * scale...edges[1] * scale }
+      if let edges = outer["area"] as? [Double], edges.count == 2, edges[0] <= edges[1] { answer.area = edges[0] * scale...edges[1] * scale }
       guard let index = outer["frame"] as? Int else { return reply(answer) }
       guard let self, let frame = self.hoveredFrame else { return reply(Answer()) }
       self.ask(in: frame, ["x": NSNull(), "y": NSNull(), "within": index]) { inner in
@@ -232,7 +232,8 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
   ///  · 横向滚得动、又声明了 overscroll-behavior 的 —— 它说了滚到头也不往外传；
   ///  · 自己处理滚轮的（看图时滚轮是缩放）：看紧跟着的那一下有没有被 preventDefault。
   /// 捏合放大时 elementFromPoint 和 innerWidth 都已经按看得见的那一块算，整页的宽度要取 clientWidth。
-  /// area：正文的左右边。标了几处取最里面看得见的（开着右侧面板时，它左边那一块才是正文），窄到放不下箭头的不算。
+  /// area：正文的左右边。标了几处取最里面摆出来的（开着右侧面板时，它左边那一块才是正文）。它再窄也还是正文，
+  /// 换成外面那块就把侧栏包进来了；放不放得下由画箭头的那边迁就。
   /// frame / within：内嵌页面是 window 里的第几个，跨源也读得到，用来对上「外层指着的」和「正在答的」是同一个。
   private static let question = """
     const view = window.visualViewport;
@@ -265,8 +266,8 @@ final class HistorySwipe: NSObject, WKScriptMessageHandler {
       if (position < range - 1 || style.overscrollBehaviorX !== "auto") right = true;
     }
     // 赶在等滚轮之前量：放大时划到头，页面会先弹出去一点。
-    const area = [...document.querySelectorAll("[data-swipe-area]")].map((node) => node.getBoundingClientRect())
-      .map((box) => [Math.max(box.left, 0), Math.min(box.right, innerWidth)]).filter(([from, to]) => to - from >= 120).pop() ?? null;
+    const content = [...document.querySelectorAll("[data-swipe-area]")].filter((node) => node.getClientRects().length).pop()?.getBoundingClientRect();
+    const area = content ? [content.left, content.right].map((edge) => Math.min(Math.max(edge, 0), innerWidth)) : null;
     const taken = frame === null && !(left && right) && await new Promise((resolve) => {
       addEventListener("wheel", (event) => setTimeout(() => resolve(event.defaultPrevented)), { capture: true, passive: true, once: true });
       setTimeout(() => resolve(false), 100);
@@ -321,7 +322,9 @@ final class HistorySwipeIndicator: NSView {
 
   private func place(_ progress: CGFloat, animated: Bool) {
     let size = HistorySwipeArrow.size
-    let travel = (size + Self.inset) * progress - size
+    // 正文窄到放不下整段留白时往里收，箭头停在正中，不伸到另一边的侧栏上。
+    let inset = min(Self.inset, max(0, (bounds.width - size) / 2))
+    let travel = (size + inset) * progress - size
     let origin = NSPoint(x: direction == .back ? travel : bounds.width - size - travel,
                          y: ((bounds.height - size) / 2).rounded())
     // 时长 0 也走动画通道：上一次收回还没放完时，直接设值会被它接着改。
