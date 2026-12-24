@@ -394,6 +394,82 @@ console.log("⑦ 没配退避就用默认那张表,空段不许读成 0ms(第 1 
   check(attempts === 1, `存储一抖不会变成毫秒级连发(120ms 内 ${attempts} 次)`);
 }
 
+console.log("⑧ 当场发出去的回复:跟排着的走同一套回执,没确认收下就不许记成已发送");
+{
+  // 真 `/reply` 处理器 → reply-now.ts → 假 codex。普通续聊(任务已完成)和执行型(停在检查点外的 paused)两条
+  // 分支都走一遍。上一版:回合起来了就落 sent,拒收、说不清的那句从此没人补。
+  const { Hono } = await import("hono");
+  const { SINGLE_ACTOR, setActor } = await import("../src/auth/context.js");
+  const { bus } = await import("../src/bus.js");
+  const { isTurnClaimed, stopTask } = await import("../src/runs.js");
+  const { replyToTask } = await import("../src/task-reply.js");
+  const app = new Hono();
+  app.use("*", async (c, next) => { setActor(c, SINGLE_ACTOR); await next(); });
+  app.post("/tasks/:id/reply", (c) => replyToTask(c, c.req.param("id")));
+
+  for (const [branch, status] of [["续聊", "done"], ["执行型", "paused"]] as const) {
+    const say = async (kind: string) => {
+      const taskId = `t-now-${kind}-${status}`;
+      await seedTask(taskId, `当场回复:${kind}`);
+      await db.update(tasks).set({ status }).where(eq(tasks.id, taskId));
+      resetTurnStarts(fakeBin);
+      const sent = await app.request(`/tasks/${taskId}/reply`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "perform-operation-once" }),
+      });
+      const row = async () => (await db.select().from(scheduledMessages).where(eq(scheduledMessages.taskId, taskId))).at(0)!;
+      const until = async (ready: (now: Awaited<ReturnType<typeof row>>) => boolean) => {
+        for (let i = 0; i < 400 && !ready(await row()); i += 1) await sleep(25);
+        return row();
+      };
+      const idle = async () => { for (let i = 0; i < 400 && isTurnClaimed(taskId); i += 1) await sleep(25); };
+      return { taskId, http: sent.status, row, until, idle };
+    };
+
+    codexMode(fakeBin, "accept");
+    const good = await say("accept");
+    const sentRow = await good.until((now) => now.status === "sent");
+    await good.idle();
+    check(good.http === 202 && sentRow.status === "sent" && turnStarts(fakeBin) === 1, `${branch}:明确收下 → 记成已发送,只跑一遍`);
+
+    codexMode(fakeBin, "refuse");
+    let announced = 0;
+    const off = bus.subscribe((event) => { if (event.type === "task.pendingMessages" && event.taskId === `t-now-refuse-${status}`) announced += 1; });
+    const refused = await say("refuse");
+    const back = await refused.until((now) => !now.deliveringSince);
+    await sleep(50); // 离第一次重投(200ms)还远:数到的都是退回这一段的
+    off();
+    check(announced >= 1, `${branch}:退回托盘时吱了声,界面看得到它还没送到`);
+    check(back.status === "pending" && !back.sentAt && !back.deliveringSince, `${branch}:明确拒收 → 回到待发送(status=${back.status}, sentAt=${back.sentAt ?? "无"})`);
+    codexMode(fakeBin, "accept"); // 连接恢复:退避到点自己补上,不用人重发
+    const redelivered = await refused.until((now) => now.status === "sent");
+    await refused.idle();
+    check(redelivered.status === "sent" && turnStarts(fakeBin) === 1, `${branch}:恢复之后自动补送,智能体恰好收到一遍(${turnStarts(fakeBin)})`);
+
+    process.env.NAVI_TURN_INPUT_ACK_MS = "600";
+    codexMode(fakeBin, "stall");
+    const unsure = await say("stall");
+    for (let i = 0; i < 200 && !turnStarts(fakeBin); i += 1) await sleep(25);
+    await sleep(1_200); // 有界等待已经到期:这一刻的定论是 unknown
+    const inflight = await unsure.row();
+    check(inflight.status === "pending" && !!inflight.deliveringSince && turnStarts(fakeBin) === 1,
+      `${branch}:说不清收没收下 → 留在途,既不记已发送也不重送(status=${inflight.status}, 租约=${inflight.deliveringSince ? "在" : "没了"})`);
+    stopTask(unsure.taskId);
+    await unsure.idle();
+    await db.delete(scheduledMessages).where(eq(scheduledMessages.taskId, unsure.taskId));
+
+    codexMode(fakeBin, "resume-silent"); // 先说不清,两秒半后断线 → 迟到的明确拒收
+    const late = await say("late");
+    await sleep(1_200);
+    const waiting = await late.row();
+    check(waiting.status === "pending" && !!waiting.deliveringSince, `${branch}:前提,定论没来之前租约在`);
+    codexMode(fakeBin, "accept");
+    const done = await late.until((now) => now.status === "sent");
+    await late.idle();
+    check(done.status === "sent" && turnStarts(fakeBin) === 1, `${branch}:迟到的拒收照样退回重投,恰好送到一遍(${turnStarts(fakeBin)})`);
+    process.env.NAVI_TURN_INPUT_ACK_MS = "5000";
+  }
+}
+
 if (originalPath === undefined) delete process.env.PATH;
 else process.env.PATH = originalPath;
 

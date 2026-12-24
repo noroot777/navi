@@ -12,7 +12,7 @@ import {
 } from "./free-workflow.js";
 import { startFreeReviewDebate, submitDebateStatement } from "./free-review-debate.js";
 import { RedactRefusal } from "./conversation-redact.js";
-import { startDiscussion, submitDiscussionStatement } from "./discussion.js";
+import { attachmentsIn, startDiscussion, submitDiscussionStatement } from "./discussion.js";
 import { deleteDiscussion } from "./discussion-delete.js";
 import { activeTalkOf } from "./talk/segments.js";
 import { adjustFreeReviewRounds } from "./free-review-rounds.js";
@@ -33,6 +33,7 @@ import { handoffBlockReasonById } from "./handoff-guard.js";
 import { createPostMergeRepairTask, startPostMergeReview } from "./post-merge-review.js";
 import { evidenceHeaders } from "./evidence-path.js";
 import { actorOf } from "./auth/context.js";
+import { handableUploads } from "./uploads.js";
 import { NAVI_HEADERS, requestHeader } from "./request-headers.js";
 
 const errorBody = (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) });
@@ -193,7 +194,8 @@ export function mountFreeWorkflowRoutes(api: Hono): void {
     try {
       type StartBody = { topic?: unknown; attachments?: unknown; rounds?: unknown; guests?: unknown };
       const body = await c.req.json<StartBody>().catch(() => ({} as StartBody));
-      const started = await startDiscussion(c.req.param("id"), body, { holdTurn: true });
+      const handed = await handableUploads(actorOf(c), attachmentsIn(body.attachments));
+      const started = await startDiscussion(c.req.param("id"), body, { holdTurn: true, handed });
       return c.json({ ...started, state: await freeWorkflowState(c.req.param("id")) }, 201);
     } catch (error) { return c.json(await noted(c.req.param("id"), "开始讨论", errorBody(error)), 409); }
   });

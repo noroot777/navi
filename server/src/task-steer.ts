@@ -26,7 +26,6 @@ import { setTaskStatus } from "./status.js";
 import { appendTaskTimeline, alertLine, receiptLine } from "./task-timeline.js";
 import { reconcileTurnBaseline } from "./turn-baseline.js";
 import { attachmentsPrompt, now } from "./util.js";
-import { bindUploadsToTask } from "./uploads.js";
 import { isUserAuthoredMessage } from "@navi/shared/scheduled-message-author";
 import { nativeMessageCanSteer, steerAttachments, steerRefusal } from "./task-steer-gate.js";
 import { DIRECTION_PROTOCOL } from "./run-prompts.js";
@@ -154,9 +153,6 @@ async function deliverNativeSteer(
     // 后面的归还/确认都凭领取那一刻的租约值证明「还是我这一次」(delivery-fence.ts)。
     Object.assign(message, leased);
     const attachments = steerAttachments(message) ?? [];
-    // 普通投递的这一步在 continueTask 里（上传归属这条任务，多人模式下的可读范围也靠它）；
-    // 原生引导绕过了 continueTask，得自己补上，否则同一张图从托盘走和从输入框走归属不一样。
-    await bindUploadsToTask(attachments, message.taskId, message.ownerUserId ?? null);
     // 落盘/展示的那一份和送进 CLI 的那一份必须是同一段文本（差别只有方向身份协议），
     // 否则会话里看到的原话跟 agent 实际收到的对不上。
     const turnText = message.text + attachmentsPrompt(attachments);

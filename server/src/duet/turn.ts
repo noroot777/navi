@@ -40,6 +40,8 @@ import { clearTurnStall, trackTurnStall, watchTurnSilence, type StallActions } f
 import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.js";
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
+import { confirmDelivery, NOT_DELIVERED_NOTE, refuseIfStopped, type TurnLaunch } from "./launch.js";
+import { noteStarted } from "./pending-note.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
 import { createTurnTrace } from "./turn-trace.js";
 import { withoutTurnIdentity } from "../turn-identity.js";
@@ -136,6 +138,7 @@ export async function runTurn(args: {
   // 附加进 transcript 行的元数据(如合稿轮的 stop 标签),读取端靠它区分
   // 「已收敛的共同方案」与「未共识的决策文档」。
   extra?: Record<string, unknown>;
+  launch?: TurnLaunch;
 }): Promise<Turn> {
   const { taskId, role, speaker, round, executor, prompt, cwd } = args;
   // A stop requested between turns: don't even spawn the next one.
@@ -188,8 +191,8 @@ export async function runTurn(args: {
   // 复用同一行会话之前把库里用过的最晚起点接回水位（理由同 orchestrator,见
   // session-turns.ts 的 primeTurnStarts）。必须排在下面那条「不再有 await」之前。
   if (reuseRowId) await primeTurnStarts(reuseRowId);
-  // 版本读取与持久说明之间有 await；这期间收到停止请求也不能再起下一轮。
-  if (isCanceling(taskId)) throw new CanceledRun();
+  // 讨论的每一次发言都从这里起跑,停没停在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),再同步判。
+  refuseIfStopped(taskId, await args.launch?.hold?.() ?? null);
   // 会话行 id 先定下来（纯 `id()`,不碰库、不 await,所以不破坏「这一句之后到 run 之间全同步」
   // 那条不变量）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
   const rowId = reuseRowId ?? id();
@@ -208,6 +211,7 @@ export async function runTurn(args: {
     env: withoutTurnIdentity({ ...runEnv }),
   });
   trackRun(taskId, handle);
+  noteStarted(taskId);
   let cliId = handle.sessionId;
 
   // **从这里到函数末尾是这一轮两样登记的作用域** —— 执行器句柄（上面那句 `trackRun`）与
@@ -221,6 +225,8 @@ export async function runTurn(args: {
   // 全部出口都在这道 finally 下面:初始化抛、消费抛、收尾写库抛、被停(CanceledRun)、正常
   // return。
   try {
+    await args.launch?.begun?.();
+    const delivered = args.launch?.delivered && await confirmDelivery(taskId, handle, args.launch.delivered);
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,
@@ -273,6 +279,8 @@ export async function runTurn(args: {
 
     let text = "";
     let exit = 0;
+    // 说到一半被停的：退出码认不出来（有的 CLI 被停时照样按 0 收场），在消费结束那一刻记下。
+    let cut = false;
     let errorMsg: string | undefined;
     let noticeMsg = versionReplacementNotice;
     // CLI 否认过这条会话，或 Codex stderr 证明 thread 已 poisoned 吗（见
@@ -417,6 +425,7 @@ export async function runTurn(args: {
         }
       }
     } finally {
+      cut = isCanceling(taskId);
       untrackRun(taskId, handle);
       clearSessionWaiting(rowId, handle); // 这一轮的消费结束了,等待状态跟着撤(见 session-waiting.ts)
       clearTurnStall(rowId, handle);
@@ -457,6 +466,11 @@ export async function runTurn(args: {
         type: "agent.event", taskId, sessionId: rowId, role,
         event: { kind: "system", text: note, at: now() },
       });
+    }
+    if (delivered && !delivered() && (exit !== 0 || errorMsg)) { // 答出来了就是收到了
+      noticeMsg = `${noticeMsg ?? ""}\n${NOT_DELIVERED_NOTE}`.trim();
+      out.write("⚠ " + NOT_DELIVERED_NOTE + "\n");
+      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: NOT_DELIVERED_NOTE, at: now() } });
     }
     // 关流放在**所有** out.write 之后。写已 end 的流不是静默丢弃,是 stream 上一个没人听的
     // 'error' 事件('ERR_STREAM_WRITE_AFTER_END'),会当场把整个 server 打崩 —— 而且只在
@@ -502,17 +516,18 @@ export async function runTurn(args: {
     clearStallFailure(rowId, turnStart);
     // Persist the turn so a reloaded duet can rebuild its timeline (no live
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
+    // `exit` / `cut` 是给「从停下处接着谈」认的（record.ts）：光看正文，说到一半的跟说完的长得一样。
     try {
       appendFileSync(
         join(runDir, "transcript.jsonl"),
-        JSON.stringify({ ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined }) + "\n",
+        JSON.stringify({ ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, exit, ...(cut ? { cut } : {}), notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined }) + "\n",
       );
     } catch {
       /* best effort */
     }
     bus.publish({ type: "duet.progress", taskId, round, speaker, phase: "end", raisedHand: raised, at: endIso, startedAt: turnStart, durationMs });
-    // A manual stop killed this turn's subprocess → unwind to canceled (the top of
-    // each entry point catches CanceledRun).
+    // A manual stop killed this turn's subprocess → unwind (the top of each entry point
+    // catches CanceledRun and settles as paused / canceled).
     if (isCanceling(taskId)) throw new CanceledRun();
     // cliId 清成空串,调用方的 `resumeCliId: ... || undefined` 就会退化成「开新会话」——
     // 本次运行的后续轮次也不会再拿这个死 id 去 --resume。

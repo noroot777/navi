@@ -38,6 +38,7 @@ import {
   statementOf, talkOrphaned, talkTurnsOf, type TalkRow, type TalkTurnRow,
 } from "./talk/segments.js";
 import { alertLine, appendTaskTimeline, noticeLine } from "./task-timeline.js";
+import { handUploads, type HandableUploads } from "./uploads.js";
 import { id, now } from "./util.js";
 
 type TaskRow = typeof tasks.$inferSelect;
@@ -201,6 +202,9 @@ async function failDiscussion(talk: TalkRow, turn: TalkTurnRow | null, reason: s
   flushPendingWhenTurnIdle(talk.taskId);
 }
 
+export const attachmentsIn = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && !!item) : [];
+
 /**
  * 用户在回复框里按「开始讨论」。跟派审、辩论同级的原子互斥（占位身份 dispatch）：只查 DB status 挡不住
  * 「普通回合已 claim、status 还没落 running」那段窗口。
@@ -208,14 +212,13 @@ async function failDiscussion(talk: TalkRow, turn: TalkTurnRow | null, reason: s
 export async function startDiscussion(
   taskId: string,
   input: { topic?: unknown; attachments?: unknown; rounds?: unknown; guests?: unknown },
-  opts: { holdTurn?: boolean } = {},
+  opts: { holdTurn?: boolean; handed?: HandableUploads } = {},
 ): Promise<{ discussionId: string }> {
   const topic = typeof input.topic === "string" ? input.topic.trim() : "";
   if (!topic) throw new Error("先写下要讨论什么");
   const rounds = discussionRoundsOf(input.rounds);
   if (!rounds) throw new Error("来回几轮只能是 1、2、3 轮或谈拢为止");
-  const attachments = Array.isArray(input.attachments)
-    ? input.attachments.filter((item): item is string => typeof item === "string" && !!item) : [];
+  const attachments = attachmentsIn(input.attachments);
   // 占到的那把锁的身份一路带到 finally（同辩论：按任务 id 还锁会撤掉后来者那把，见 turn-lock.ts）。
   const turnHold = opts.holdTurn ? await claimOwnTurn(taskId, "dispatch") : null;
   if (opts.holdTurn && !turnHold) throw new Error("任务回合正在进行，结束后再开讨论");
@@ -247,7 +250,10 @@ export async function startDiscussion(
         topic, participants: JSON.stringify(order), attachments: JSON.stringify(attachments), background: JSON.stringify(background),
         startedAt: at, updatedAt: at, finishedAt: null,
       };
-      await db.insert(freeReviewDebates).values(talk);
+      await db.transaction(async (transaction) => {
+        await transaction.insert(freeReviewDebates).values(talk);
+        await handUploads(opts.handed, taskId, transaction);
+      }, { behavior: "immediate" });
       const row = { verdict: null, outcome: null, endedNote: null, ...talk } as TalkRow;
       // 落库之后的每一步都在推进护栏里：出了错这一场记成断了（气泡上写为什么），不留一场没人说话的讨论占着任务。
       await advance(row, async () => {

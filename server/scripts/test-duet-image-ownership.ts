@@ -154,7 +154,7 @@ try {
     JSON.stringify({
       type: "debate.turn", round: 1, speaker: "duetA", text: `方案一的样子:\n\n![图](${legacy})`,
       // 正文里还提了另一个 uploads 文件,但**回合清单里没有它** —— 正文路径一个都不认,
-      // 不然就是一条「引用即认领」的路(bindUploadsToTask 的注释里有这条推演)。
+      // 不然就是一条「引用即认领」的路(handableUploads 的注释里有这条推演)。
       images: [
         { path: legacy, source: "output/legacy.png", ref: 0 },
         { path: privateShot, source: "output/private.png", ref: 1 },

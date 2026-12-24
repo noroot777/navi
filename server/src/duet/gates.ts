@@ -1,8 +1,10 @@
 import type { GateAction } from "@navi/shared";
+import { takeStartFreeze } from "../turn-lock.js";
 
 // In-process HITL gate rendezvous. The duet orchestrator awaits
 // a human decision; the API resolves it. Lives in the long-running server.
-// (M4: in-memory only — a server restart abandons an open gate. Acceptable for now.)
+// The gate itself is in-memory: a restart drops it and `resumeAtGate` picks it up from the
+// transcript. What the human said is not — it is stored before the gate opens (pending-note.ts).
 //
 // 每扇门带一个版本号(这场讨论第几次开门,`gate-version.ts` 发号)。为什么:一场讨论会
 // 反复开门(注入/提问 → 重新合稿 → 再开一扇),而点按钮的那张卡片可能早就过时了(飞书
@@ -32,17 +34,30 @@ export type ResolveGateResult =
   | { ok: false; reason: "stale"; current: number };
 
 /**
- * 把用户的决定交给正在等的那扇门。`expectedVersion` 缺省 = 老客户端,不核版本,行为与
- * 加版本之前一致;带了却对不上就回 `stale`,门原样留着。
+ * 占下正在等的那扇门:从这一刻起别的点击碰不到它,占下的人把决定落了库再 `open`;没落成就 `putBack`,门接着等。
+ * 停在门上的这段时间回合锁一直占着，分组暂停这类会打下撤回标记；人点了就是明确接着来，占下的这一刻把那些旧标记作废。
+ * 只能是这一刻：之后才按的停（决定还在落库、门还没放开）打下的是新标记，原样留给起跑那道边界（turn.ts）。
+ * `expectedVersion` 缺省 = 老客户端,不核版本,行为与加版本之前一致;带了却对不上就回 `stale`,门原样留着。
  */
-export function resolveGate(taskId: string, action: GateAction, expectedVersion?: number): ResolveGateResult {
+export function takeGate(taskId: string, expectedVersion?: number):
+  | Extract<ResolveGateResult, { ok: false }>
+  | { ok: true; version: number; open: (action: GateAction) => void; putBack: () => void } {
   const entry = pending.get(taskId);
   if (!entry) return { ok: false, reason: "none" };
   if (expectedVersion !== undefined && expectedVersion !== entry.version) {
     return { ok: false, reason: "stale", current: entry.version };
   }
-  entry.resolve(action);
-  return { ok: true, version: entry.version };
+  pending.delete(taskId);
+  takeStartFreeze(taskId);
+  return { ok: true, version: entry.version, open: entry.resolve, putBack: () => { pending.set(taskId, entry); } };
+}
+
+/** 占下就开,给没有东西要先落库的决定。 */
+export function resolveGate(taskId: string, action: GateAction, expectedVersion?: number): ResolveGateResult {
+  const gate = takeGate(taskId, expectedVersion);
+  if (!gate.ok) return gate;
+  gate.open(action);
+  return { ok: true, version: gate.version };
 }
 
 export function hasOpenGate(taskId: string): boolean {

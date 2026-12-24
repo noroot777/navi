@@ -3,7 +3,8 @@
 export const MCP_TOOL_BUDGETS: Record<string, number> = {
   // 字段说明按 **SDK 真正发出去的那份 JSON Schema** 量（见采样器 `toolTexts`）。
   "mcp/accept_task": 1750,
-  "mcp/answer_question": 600,
+  // 2026-12-24 +50（585 → 642 实测）：多一个 `attachments`，代答时把附件一起交过去（uploads.ts handUploads）。
+  "mcp/answer_question": 650,
   "mcp/ask_question": 1750,
   // 2026-11-20 -200（实测 2624 → 2066）：`defaults` 直接复用 tasks[] 的字段实例（序列化成 `$ref`），
   // 不再自带一份「默认 xxx」说明；默认带审查、远端起点这两项功能加进来的那几句也压紧了。
@@ -43,7 +44,8 @@ export const MCP_TOOL_BUDGETS: Record<string, number> = {
   "mcp/resolve_project": 250,
   "mcp/run_group": 320,
   // 2026-11-15 +10：有前置没站稳时回 waiting 的那半句。
-  "mcp/run_task": 350,
+  // 2026-12-24 +200（540 实测）：补记早先加的 `expectedFailure` —— Bot 重派带上那一次失败的身份，当时漏改这里。
+  "mcp/run_task": 550,
   // 「怎么登记回归」的机制住在这里而不在每轮前言（见 mcp/src/tools/monitor.ts 文件头）：
   // 一份工具说明换掉每一轮都重发一遍，所以它大得有理由，但仍然要有个顶。
   "mcp/start_monitor": 5100,

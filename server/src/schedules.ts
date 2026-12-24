@@ -8,6 +8,7 @@ import { schedules, tasks } from "./db/schema.js";
 import { taskHoldOf } from "./task-hold.js";
 import { runTask } from "./orchestrator.js";
 import { runDuet } from "./duet/index.js";
+import { sweepPendingNotes } from "./duet/pending-note.js";
 import { SCHEDULER_STARTED } from "./log-signals.js";
 import { deliverPendingMessages, reclaimStaleDeliveries } from "./pending-messages.js";
 import { restoreFollowUpAnswers } from "./legacy-answer-intent.js";
@@ -78,7 +79,7 @@ async function fire(taskId: string): Promise<boolean> {
   // 双跑,且班次被消费)。被挡同样不消费班次:once 保持 enabled、不写 lastRunAt,
   // 前项结束后的下一个 tick 再试。seatThenStart 会给启动挂收尾,起跑失败按守卫回滚占位。
   const started = await seatThenStart(taskId, turn, () =>
-    t.mode === "duet" ? runDuet(taskId, { turnHeld: turn }) : runTask(taskId, { origin: "auto", turnHeld: turn }));
+    t.mode === "duet" ? runDuet(taskId, { origin: "auto", turnHeld: turn }) : runTask(taskId, { origin: "auto", turnHeld: turn }));
   if (!started.ok) {
     return false;
   }
@@ -152,6 +153,8 @@ export async function tick() {
   // 按了「全部停下」、中途出错没停完的:接着停完(dispatch-hold.ts)。排在兑现欠账之前,停完记下的账同一趟就能兑现。
   await sweepPendingHolds().catch((error) => console.error("[navi] 没停完的「全部停下」巡检出错:", error));
   await sweepOwedStarts().catch((error) => console.error("[navi] 欠着的起跑巡检出错:", error));
+  // 讨论闸口上收下、那一刻没轮到(前面的没完、名额满、正忙)的意见:轮到了就接着谈(duet/pending-note.ts)。
+  await sweepPendingNotes().catch((error) => console.error("[navi] 讨论欠着的意见巡检出错:", error));
 }
 
 // Catch-up on startup: missed one-shots (at < now, never fired) fire once via the
@@ -166,6 +169,9 @@ export function startScheduler(intervalMs = 30_000) {
     .catch((err) => console.error("[navi] reclaimStaleDeliveries failed:", err))
     .then(() => restoreFollowUpAnswers())
     .catch((err) => console.error("[navi] restoreFollowUpAnswers failed:", err))
+    // 讨论闸口上收下、上一个进程没来得及谈的那句意见，接着谈（duet/pending-note.ts）。
+    .then(() => sweepPendingNotes())
+    .catch((err) => console.error("[navi] sweepPendingNotes failed:", err))
     .then(() => tick());
   setInterval(() => void tick(), intervalMs);
   console.log(SCHEDULER_STARTED);

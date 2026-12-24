@@ -33,6 +33,7 @@ import type { TaskStatus } from "@navi/shared";
 import { TASK_STATUS_LABELS } from "@navi/shared";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
+import { handoverStatements, type HandableUploads } from "./uploads.js";
 
 type AfterTaskFacts = {
   id: string;
@@ -108,12 +109,15 @@ export class AfterTargetGoneError extends Error {}
  */
 export async function insertAfterMessage<R extends typeof scheduledMessages.$inferInsert & { id: string; taskId: string; afterTaskId: string | null }>(
   row: R,
+  /** 随它交给任务的附件(uploads.ts):只在消息真的留下时交。 */
+  handed?: HandableUploads,
 ): Promise<typeof scheduledMessages.$inferSelect> {
   const [inserted, dropped] = await db.batch([
     db.insert(scheduledMessages).values({ ...row, ...afterDependencyValues(row.afterTaskId!, row.taskId) }).returning(),
     db.delete(scheduledMessages)
       .where(and(eq(scheduledMessages.id, row.id), isNull(scheduledMessages.afterTaskId)))
       .returning({ id: scheduledMessages.id }),
+    ...(handed?.length ? handoverStatements(handed, row.taskId, sql`exists (select 1 from scheduled_messages where id = ${row.id})`).map((statement) => db.run(statement)) : []),
   ]);
   if (dropped.length) throw new AfterTargetGoneError("要等的任务刚被删除或已不可等，消息没有排下");
   return inserted[0]!;

@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, basename, extname } from "node:path";
 import { maxBytesFor, attachmentKind } from "@navi/shared";
 import { UPLOADS_DIR } from "./paths.js";
-import { actorOf, ownerIdOf } from "./auth/context.js";
+import { actorOf, isHumanPrincipal, ownerIdOf } from "./auth/context.js";
 import { canReadUpload, registerUpload, repairUploadClaim, watchAgentUploads } from "./uploads.js";
 import { newUploadName, sanitizeUploadName } from "./upload-names.js";
 import { inertContentHeaders } from "./inert-content.js";
@@ -74,7 +74,9 @@ export function mountUploadRoutes(api: Hono): void {
     writeFileSync(join(UPLOADS_DIR, file), bytes);
     // 谁上传的就归谁(§八)。目录是扁平的、文件名就是全部信息,不登记这一句的话
     // 「谁能读它」在多人模式下无从判起 —— 判据见 uploads.ts。
-    await registerUpload(file, { ownerUserId: ownerIdOf(actorOf(c)) });
+    // 智能体在自己回合里传的当场就归它那条任务:它转交附件只认任务手里的(uploads.ts handableUploads)。
+    const actor = actorOf(c);
+    await registerUpload(file, { ownerUserId: ownerIdOf(actor), taskId: isHumanPrincipal(actor) ? null : actor.taskId });
     return c.json({
       id: file,
       path: join(UPLOADS_DIR, file),

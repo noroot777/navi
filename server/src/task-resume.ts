@@ -6,6 +6,7 @@ import type { InputAcceptance } from "./executors/types.js";
 import { lastWordOnInput } from "./turn-input-acceptance.js";
 import { db } from "./db/index.js";
 import { sessions, tasks } from "./db/schema.js";
+import { resumeDuet } from "./duet/index.js";
 import { continueTask, runTask, type ResumeReason } from "./orchestrator.js";
 import { handDuePendingMessageToRun } from "./pending-messages.js";
 import { RESUME_PROMPT } from "./run-prompts.js";
@@ -65,7 +66,12 @@ async function resumeOrRunClaimedTask(taskId: string, opts: ResumeOptions): Prom
   // 没占锁时仍会查,见 handDuePendingMessageToRun)。
   const freezeGuard: FreezeGuard | undefined = opts.origin === "user" ? undefined : startGuard(opts.origin);
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
-  if (!task || task.mode !== "single") return runTask(taskId, { turnHeld: opts.turnHeld, origin: opts.origin, actingUserId: acting }); // duets/missing → unchanged path
+  // 讨论有自己的「停下处」（讨论记录，不是一条 CLI 会话）：从那儿接着谈，没谈过就新开一场。
+  if (task?.mode === "duet") {
+    await resumeDuet(taskId, { turnHeld: opts.turnHeld, origin: opts.origin, actingUserId: acting });
+    return;
+  }
+  if (!task || task.mode !== "single") return runTask(taskId, { turnHeld: opts.turnHeld, origin: opts.origin, actingUserId: acting }); // missing → unchanged path
   // 检查点续跑：resumePrompt 当 user 消息回灌同一会话，先清空避免再次 settle 时又认成
   // paused（调度器会先标 queued，不能只看 paused）。reviewing run 挂着 = 中断的是审查
   // 回合：续跑必须带回 reviewer 身份与配置，否则以 single 恢复实现会话，审查链收不了尾。

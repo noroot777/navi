@@ -100,6 +100,12 @@ try {
     assert.match(md, /没有送达/, "要明说这句话没送到 agent 手里");
     assert.match(md, /看下这张图/, "原文要还给用户");
     assert.match(md, /uploaded-image\.png/, "附件路径同样要还回去，否则等于把附件吞了");
+
+    // 从待发送里投递的那一句还在原处、会自己重投：叫人重发就是让同一句送两遍。
+    await continueTask("t-attachment", "排着的这一句", { agent: "codex", pendingMessageIds: ["m-held"], ...FAILING });
+    const held = transcript("t-attachment", "s-only").slice(md.length);
+    assert.match(held, /还没有送达.*留在待发送里，会自动再试/);
+    assert.doesNotMatch(held, /可以重发/);
   }
 
   // ── ② 说明要写进被 @ 的那位的会话 ──────────────────────────────────────────

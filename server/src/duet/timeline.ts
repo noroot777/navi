@@ -11,15 +11,17 @@ export function recordUserTurn(
   text: string,
   kind: "inject" | "ask",
   target?: "A" | "B",
+  /** 这句话在 pending-note.ts 里的身份：写进这一行才算了结，所以写不进去往外抛。 */
+  noteId?: string,
 ) {
   const at = now();
   try {
     appendFileSync(
       join(RUNS_DIR, taskId, "transcript.jsonl"),
-      JSON.stringify({ round, speaker: "user", text, at, target, kind }) + "\n",
+      JSON.stringify({ round, speaker: "user", text, at, target, kind, noteId }) + "\n",
     );
-  } catch {
-    /* best effort */
+  } catch (error) {
+    if (noteId) throw error;
   }
   bus.publish({ type: "duet.user", taskId, round, text, at, target, kind });
 }

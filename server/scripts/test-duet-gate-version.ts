@@ -12,9 +12,13 @@
 // ⑥ currentGateVersion(给飞书判断「此刻开着第几版」):内存里的门 > 重启后的门 > null;
 // ⑦ shownAtGate(飞书卡片按卡上的版本取正文):库里那份和版本同一条语句写,开门行没写进文件也取得到;
 //    取的是**这一扇**的,不拿最近一次开门的顶上;老讨论按开门序号认;下一扇门领号时不带方案就清空。
+// ⑧ 收下的意见先落库再放门(duet/pending-note.ts):落不下来门接着等、请求如实失败;收下之后进程没了,开机接着谈,
+//    写进记录的恰好一遍;写不进记录就不算了结;没了结时又来一句,两句并着谈;收下之后被停下、按住、接力走的,
+//    开机不自己跑起来、意见留着,人再动手时一起谈。
 //
-// 一个执行器都不起:NAVI_RUNS_DIR 指向临时目录(executors/spawn.ts 的 guardAgentSpawn 据此
-// 拦住一切 spawn),走到的动作只有「放行」,它在 resumeAtGate 里只结算、不跑讨论者。
+// 一个真执行器都不起:NAVI_RUNS_DIR 指向临时目录(executors/spawn.ts 的 guardAgentSpawn 据此
+// 拦住一切 spawn),⑧ 之前走到的动作只有「放行」,它在 resumeAtGate 里只结算、不跑讨论者;⑧ 换上一起来就失败的
+// 假执行器。停止、暂停落在起跑途中的每一个时刻,在 test-duet-start-boundary.ts。
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +33,7 @@ process.env.NAVI_RUNS_DIR = join(root, "runs");
 
 let failure: unknown = null;
 try {
-  const { db, ensureSchema } = await import("../src/db/index.js");
+  const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
   const { projects, tasks } = await import("../src/db/schema.js");
   const { openGateVersion, resolveGate, waitForGate } = await import("../src/duet/gates.js");
   const { currentGateVersion, lastOpenedGateVersion, nextGateVersion, shownAtGate } = await import("../src/duet/gate-version.js");
@@ -81,6 +85,7 @@ try {
   assert.deepEqual(await legacyClient, { kind: "reject" });
 
   // 同一件事走路由:stale 回 409 并告诉对方现在是第几版,门还在;对上版本才交给讨论。
+  await duetTask("route-live", "running");
   const routed = waitForGate("route-live", 2);
   const stale = await post("route-live", { kind: "approve", expectedVersion: 1 });
   assert.equal(stale.status, 409);
@@ -312,6 +317,117 @@ try {
     assert.equal(readFileSync(transcript(taskId), "utf8"), beforeTranscript);
   }
 
+  // ── ⑧ 收下的意见先落库 ───────────────────────────────────────────────────
+  {
+    const { forgetHandledNotes, pendingGateNote, sweepPendingNotes } = await import("../src/duet/pending-note.js");
+    const resumePendingNotes = () => { forgetHandledNotes(); return sweepPendingNotes(); }; // 重启之后的那一趟
+    const wait = async (ready: () => boolean | Promise<boolean>, what: string) => {
+      for (let i = 0; i < 400; i++) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
+      assert.fail(what);
+    };
+    const said = (id: string) => readFileSync(transcript(id), "utf8").split("\n").filter(Boolean)
+      .map((line) => JSON.parse(line) as { speaker?: string; text?: string }).filter((row) => row.speaker === "user").map((row) => row.text);
+    const settled = async (id: string) => !isTurnClaimed(id) && await statusOf(id) === "failed"; // 假执行器一起来就失败，谈到那一步必然失败
+    const { ClaudeExecutor } = await import("../src/executors/claude.js");
+    const { CodexExecutor } = await import("../src/executors/codex.js");
+    for (const executor of [ClaudeExecutor, CodexExecutor]) {
+      executor.prototype.run = (() => ({
+        sessionId: "fake", commandLine: "fake", events: (async function* () { yield { kind: "done", exitStatus: 1 }; })(),
+        kill() {}, cleanup: async () => ({ kind: "empty" }),
+      })) as never;
+    }
+    await duetTask("owed", "awaiting_review");
+    writeTranscript("owed", [{ round: 1, speaker: "A", text: "甲" }, { round: 1, speaker: "B", text: "乙" }]);
+
+    let opened = false;
+    void waitForGate("owed", 1).then(() => { opened = true; });
+    await dbClient.execute("CREATE TRIGGER note_fail BEFORE UPDATE OF duet_pending_note ON tasks BEGIN SELECT RAISE(ABORT, '存不下'); END");
+    assert.equal((await api.request("/tasks/owed/gate", { method: "POST", body: JSON.stringify({ kind: "inject", text: "补风险", expectedVersion: 1 }) })).status, 500);
+    await dbClient.execute("DROP TRIGGER note_fail");
+    assert.deepEqual([opened, openGateVersion("owed"), await pendingGateNote("owed")], [false, 1, null], "没收成:门接着等,什么都没留下");
+
+    // 门放开了,讨论那一头却再也没有动静 = 进程死在写进记录之前。
+    assert.equal((await post("owed", { kind: "inject", text: "补风险", expectedVersion: 1 })).status, 200);
+    assert.deepEqual(said("owed"), []);
+    const accepted = (await db.select({ note: tasks.duetPendingNote }).from(tasks).where(eq(tasks.id, "owed")))[0]!.note;
+    await resumePendingNotes();
+    await wait(async () => said("owed").length > 0 && await settled("owed"), "开机没有接着谈");
+    assert.deepEqual(said("owed"), ["补风险"]);
+    assert.equal(await pendingGateNote("owed"), null, "讨论者收下就了结");
+    // 死在「写进了记录、还没清掉」之间:认得出来,不说第二遍。
+    await db.update(tasks).set({ duetPendingNote: accepted }).where(eq(tasks.id, "owed"));
+    await resumePendingNotes();
+    assert.deepEqual([said("owed"), await pendingGateNote("owed"), isTurnClaimed("owed")], [["补风险"], null, false]);
+
+    // 写不进记录(这里拿一个目录占住文件名):不算了结,再来一句时一起谈。
+    await duetTask("unwritten", "done");
+    mkdirSync(transcript("unwritten"), { recursive: true });
+    assert.equal((await post("unwritten", { kind: "ask", text: "第一句", target: "A" })).status, 202);
+    await wait(() => settled("unwritten"), "写不进记录没有报失败");
+    rmSync(transcript("unwritten"), { recursive: true });
+    assert.equal((await pendingGateNote("unwritten"))?.action.text, "第一句");
+    assert.equal((await post("unwritten", { kind: "inject", text: "第二句" })).status, 202);
+    await wait(async () => await pendingGateNote("unwritten") === null && await settled("unwritten"), "欠着的那句没有谈");
+    assert.deepEqual(said("unwritten"), ["第一句\n\n第二句"]);
+
+    // 欠着意见不等于准它自己跑:收下之后停下的、按住的、接力走的、验收过的,开机一步不动,意见原样留着。
+    const { groups } = await import("../src/db/schema.js");
+    const { freezeStartingTurn } = await import("../src/turn-lock.js");
+    await db.insert(groups).values({ id: "g-held", projectId: "p", name: "停着的组", mode: "parallel", paused: true, createdAt: at } as never);
+    await duetTask("boss", "done");
+    await db.update(tasks).set({ dispatchHoldAt: at }).where(eq(tasks.id, "boss"));
+    const stops: [string, Partial<typeof tasks.$inferInsert>][] = [
+      ["stopped", { status: "canceled" }],
+      ["group-paused", { groupId: "g-held" }],
+      ["dispatch-held", { status: "failed", dispatchedBy: "boss" }],
+      ["handed-off", { handoff: JSON.stringify({ direction: "out", peerName: "另一台" }) }],
+      ["waiting-turn", { status: "backlog" }],
+      ["accepted", { status: "done", stage: "accepted" }],
+    ];
+    const opening = [{ round: 1, speaker: "A", text: "甲" }, { round: 1, speaker: "B", text: "乙" }];
+    for (const [id, stop] of stops) {
+      await duetTask(id, "awaiting_review");
+      writeTranscript(id, opening);
+      await db.update(tasks).set({ ...stop, duetPendingNote: accepted }).where(eq(tasks.id, id));
+    }
+    const rowsOf = async () => (await db.select().from(tasks)).filter((row) => stops.some(([id]) => id === row.id));
+    const beforeBoot = await rowsOf();
+    await resumePendingNotes();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.deepEqual(await rowsOf(), beforeBoot, "停着的讨论开机一个字段都不动,意见还在");
+    for (const [id] of stops) assert.deepEqual([said(id), isTurnClaimed(id)], [[], false], `${id}:没有自己跑起来,锁也还了`);
+
+    // 占到锁、备工作区那段时间里才按停的,同样接得住:分组就在这一段里暂停(库里那份事实)或打上撤回标记。
+    for (const [id, stopNow] of [
+      ["late-paused", async () => { await db.update(tasks).set({ groupId: "g-held" }).where(eq(tasks.id, "late-paused")); }],
+      ["late-stopped", async () => { assert.equal(freezeStartingTurn("late-stopped", "canceled"), true); }],
+    ] as const) {
+      await duetTask(id, "awaiting_review");
+      writeTranscript(id, opening);
+      await db.update(tasks).set({ duetPendingNote: accepted }).where(eq(tasks.id, id));
+      const execute = dbClient.execute.bind(dbClient);
+      let landed = false;
+      (dbClient as { execute: typeof execute }).execute = async (statement) => {
+        // 建项目上下文(loadBase)读 projects 时,占锁那次核对已经过了。
+        if (!landed && isTurnClaimed(id) && typeof statement !== "string" && /from "projects"/i.test(statement.sql)) { landed = true; await stopNow(); }
+        return execute(statement);
+      };
+      try {
+        assert.equal(await resumeAtGate(id, { kind: "inject", text: "补风险" }, { automatic: true }), false, id);
+      } finally {
+        (dbClient as { execute: typeof execute }).execute = execute;
+      }
+      assert.ok(landed, `${id}:前提,停确实落在占锁之后`);
+      assert.deepEqual([said(id), await statusOf(id), isTurnClaimed(id), !!await pendingGateNote(id)], [[], "awaiting_review", false, true], id);
+    }
+
+    // 人再动手就是明确恢复:停着的那句和新说的一起谈,恰好一遍。
+    assert.equal((await post("stopped", { kind: "inject", text: "接着谈" })).status, 202);
+    await wait(async () => said("stopped").length > 0 && await settled("stopped"), "明确恢复之后没有接着谈");
+    assert.deepEqual([said("stopped"), await pendingGateNote("stopped")], [["补风险\n\n接着谈"], null]);
+  }
+
+  console.log("✓ 闸口意见:先落库再放门,落不下就不放;中断了接着谈,恰好一遍;没谈成的不丢;停着、按住的不自己跑起来");
   console.log("✓ 闸口版本:旧卡点不中新门、门继续等;不带版本的老客户端照旧");
   console.log("✓ 版本在库里领(老讨论按 transcript 垫底、开门行写丢再重启也不重号、领不到就抛);重启补救 stale 不占锁,对上版本照常续、关门行带版本");
   console.log("✓ 已结束的讨论不被旧卡拉起;请求体非法一律 400;currentGateVersion 三档;卡片正文按版本取、取不到不借");

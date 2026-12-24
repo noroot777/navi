@@ -22,7 +22,7 @@ import { TeamAcceptingError } from "./team-admission.js";
 import { advanceQueueInBackground } from "./scheduler.js";
 import { setTaskStatus } from "./status.js";
 import { createTasks, enrichTasks, publishTaskUpdated, toTaskListItem } from "./task-store.js";
-import { bindUploadsToTask } from "./uploads.js";
+import { handableUploads, handUploads } from "./uploads.js";
 import { duetTopicText } from "./duet/user-message.js";
 import { attachmentsPrompt, id, now, taskBody } from "./util.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
@@ -332,13 +332,29 @@ api.post("/tasks", async (c) => {
   if ((await visibleTaskIds(actorOf(c), prerequisiteIds)).length !== prerequisiteIds.length) {
     return c.json({ error: "前置任务不存在" }, 404);
   }
+  // 附件跟着任务走进项目轴:同项目的人在会话里看得见这张图,就该读得到它(uploads.ts)。
+  // 只认动手的这个人自己读得到的 —— 否则把别人私有随手记的附件路径写进
+  // attachments 就能给它敞开一条项目轴的读路。
+  //
+  // 这里问的是**这次请求的人**,不是上面那个 taskOwner:附件是随请求体上来的,能不能
+  // 拿它换一个项目轴的读路,得看点「创建」的这只手里有没有它。两者在建派生任务时会
+  // 分家(taskOwner 继承父任务,§八),按 taskOwner 判会把上传者本人挡在门外 ——
+  // Bob 给 Alice 的任务开一条子任务、附上自己刚传的图,正文里写着路径却谁都打不开
+  // (第 5 轮审查 P2)。归属决定执行环境,授权看操作人,两个问题两个答案。
+  const handed = await handableUploads(actorOf(c), b.attachments);
+  const joinQueue = b.appendToQueue ? joinQueueOnCreate(b.appendToQueue, [taskId], { existing: true }) : undefined;
   let created: Task | undefined;
   try {
     // 上面那几句只是早点拒:隔着建任务的整段 await,队列可能已经没了、成员可能换了组。任务行与
     // 队尾那一项同一笔事务在链上落库并重验(createTasks 的 `atomic.after`),不合法就整笔不落。
     [created] = await createTasks([row], undefined, undefined, [b.reviewOf],
       prerequisiteIds.map((prerequisiteId) => ({ taskId, prerequisiteId })),
-      b.appendToQueue ? { after: joinQueueOnCreate(b.appendToQueue, [taskId], { existing: true }) } : undefined);
+      joinQueue || handed.length ? {
+        after: async (transaction) => {
+          await joinQueue?.(transaction);
+          await handUploads(handed, taskId, transaction);
+        },
+      } : undefined);
   } catch (error) {
     if (error instanceof CliCommandValidationError || error instanceof QueueJoinRefused || error instanceof ReviewOnCreateError) {
       return c.json({ error: error.message }, 400);
@@ -355,16 +371,6 @@ api.post("/tasks", async (c) => {
     // 追加到队尾后立刻推进:若前序全 done,新 task 应立刻起跑
     advanceQueueInBackground(b.appendToQueue);
   }
-  // 附件跟着任务走进项目轴:同项目的人在会话里看得见这张图,就该读得到它(uploads.ts)。
-  // 只认「还没归属」或「本来就是我的」文件 —— 否则把别人私有随手记的附件路径写进
-  // attachments 就能给它敞开一条项目轴的读路。
-  //
-  // 这里问的是**这次请求的人**,不是上面那个 taskOwner:附件是随请求体上来的,能不能
-  // 拿它换一个项目轴的读路,得看点「创建」的这只手里有没有它。两者在建派生任务时会
-  // 分家(taskOwner 继承父任务,§八),按 taskOwner 判会把上传者本人挡在门外 ——
-  // Bob 给 Alice 的任务开一条子任务、附上自己刚传的图,正文里写着路径却谁都打不开
-  // (第 5 轮审查 P2)。归属决定执行环境,授权看操作人,两个问题两个答案。
-  await bindUploadsToTask(b.attachments, taskId, ownerIdOf(actorOf(c)));
   return c.json(created!, 201);
 });
 

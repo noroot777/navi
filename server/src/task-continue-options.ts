@@ -268,3 +268,22 @@ export type ContinueTaskOptions = {
   onDecline?: (reason: TurnStartDecline) => void;
   throwOnTeamUnavailable?: boolean;
 };
+
+/**
+ * **这一轮没起跑的原因,只报一次** —— continueTask 返回 false 的每一条出路都要配一个(契约与四个档位
+ * 见 `TurnStartDecline`)。压成一个光秃秃的 false 的代价在第 1 轮审查问题 2 实测过:锁被
+ * 别的执行合法接走(瞬时、确证一个字节都没动)和用户撤回在调用方眼里一样,于是一次瞬时
+ * 争用就让整轮审查落了终态。
+ *
+ * 只报一次是因为 `enterTurn` 那边也会报它自己那一档:两边共用这一个闸门,不会报两声。
+ */
+export function declineOnce(taskId: string, onDecline?: (reason: TurnStartDecline) => void): (reason: TurnStartDecline) => false {
+  let declined = false;
+  return (reason) => {
+    if (!declined) {
+      declined = true;
+      try { onDecline?.(reason); } catch (error) { console.error(`[navi] 起跑未成的原因上报失败 task=${taskId}:`, error); }
+    }
+    return false;
+  };
+}

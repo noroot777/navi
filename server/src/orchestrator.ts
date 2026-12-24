@@ -10,7 +10,7 @@ import { tasks, projects, sessions } from "./db/schema.js";
 import { id, now, attachmentsPrompt } from "./util.js";
 import { closeTaskTurns, freshTurnFields, nextTurnStart, openTurn, primeTurnStarts, resumedTurnFields } from "./session-turns.js";
 import { forgetHeldTrigger } from "./free-review-reservations.js";
-import { contextLost, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
+import { contextLost, declineOnce, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
 import { setTaskStatus } from "./status.js";
 import { heldFollowUpTaken, turnFollowUpFrom } from "./follow-up-held.js";
 import { trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
@@ -110,22 +110,7 @@ export async function continueTask(
   // 任务的执行,也不是「新指令」。这一轮必须当旁路回合(下面的 sideTurn),否则「压一下
   // 上下文」既会被打成 failed,也会顺手把已验收的牌子摘掉——旁路回合不拍工作目录快照,
   // 没有任何基线能把摘掉的牌子挂回去,压一次就永久丢掉一次验收。
-  /**
-   * **这一轮没起跑的原因,只报一次** —— 返回 false 的每一条出路都要配一个(契约与四个档位
-   * 见 `TurnStartDecline`)。压成一个光秃秃的 false 的代价在第 1 轮审查问题 2 实测过:锁被
-   * 别的执行合法接走(瞬时、确证一个字节都没动)和用户撤回在调用方眼里一样,于是一次瞬时
-   * 争用就让整轮审查落了终态。
-   *
-   * 只报一次是因为 `enterTurn` 那边也会报它自己那一档:两边共用这一个闸门,不会报两声。
-   */
-  let declined = false;
-  const decline = (reason: TurnStartDecline): false => {
-    if (!declined) {
-      declined = true;
-      try { opts.onDecline?.(reason); } catch (error) { console.error(`[navi] 起跑未成的原因上报失败 task=${taskId}:`, error); }
-    }
-    return false;
-  };
+  const decline = declineOnce(taskId, opts.onDecline);
   // Bot 的对话上 @ 的执行器给派出去的活，不换 Bot 自己（bot/turn.ts ④）。
   const botMention = await splitBotMention(taskId, opts);
   opts = botMention.opts;
@@ -680,6 +665,7 @@ export async function continueTask(
       goalStartFrom,
       systemTurn: !!opts.system,
       undeliveredText: userText + attachmentsPrompt(opts.attachments),
+      undeliveredHeld: !!opts.pendingMessageIds?.length,
       resumeSessionId: opts.resumeSessionId,
       stopped, baseFallback, baseFallbackTold,
     });

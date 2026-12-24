@@ -190,6 +190,9 @@ export const WORKSPACE_BASE_FALLBACK_MARKER = (
 // appendTaskTimeline 落进会话，所以不带 〔系统〕 前缀（那是 writeTurn 直写那条路的写法）。
 // 真人发的话一并附上原文：它一个字都没送到 agent 那儿，会话里也不会有它的气泡，不写下来
 // 就真的凭空消失了 —— 这正是「发出去没反应」的现场。
-export const TURN_FAILED_TO_START = (reason: string, text?: string) =>
+// `held` = 这句话还在待发送里（投递那一头会自己重投，pending-dispatch.ts）：别让人重发，发了就是两遍。
+export const TURN_FAILED_TO_START = (reason: string, text?: string, held = false) =>
   `这一轮没能起跑：${reason}` +
-  (text ? `\n\n你刚发的这条消息**没有送达** agent，原文如下，修好后可以重发：\n\n${text}` : "");
+  (!text ? ""
+    : held ? "\n\n这条消息**还没有送达** agent，留在待发送里，会自动再试；不想发了就在那里取消。"
+    : `\n\n你刚发的这条消息**没有送达** agent，原文如下，修好后可以重发：\n\n${text}`);
