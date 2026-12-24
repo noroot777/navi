@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import type { ReviewConclusion } from "@navi/shared";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { rehypeFreshText } from "./freshText.ts";
+import { rehypeSourceRange } from "./markdownSourceMap.ts";
 import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./ImagePreview.tsx";
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
@@ -290,12 +291,14 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
   };
 }
 
-function MarkdownDocument({ text, resolveFile, layout, onReviewReport, onActionError }: {
+function MarkdownDocument({ text, resolveFile, layout, sourceRanges = false, onReviewReport, onActionError }: {
   text: string;
   /** 这份正文里的相对路径按哪儿解（见 markdownPolicy 的 MarkdownFileResolver）。 */
   resolveFile?: MarkdownFileResolver;
   /** 执行步骤 / 折叠块怎么摆进这一次解析的结果里（见 markdownLayout）。 */
   layout?: MarkdownLayout;
+  /** 把每个元素在原文里的起止写到 DOM 上（见 markdownSourceMap）。 */
+  sourceRanges?: boolean;
   onReviewReport: ReviewReportOpener;
   onActionError: (message: string | null) => void;
 }) {
@@ -318,11 +321,12 @@ function MarkdownDocument({ text, resolveFile, layout, onReviewReport, onActionE
       ...(layout
         ? [rehypeMarkdownLayout(layout), ...(layout.fresh ? [rehypeFreshText(layout.fresh.marks, layout.fresh.now)] : [])]
         : []),
+      ...(sourceRanges ? [rehypeSourceRange] : []),
       rehypeMentions,
       // 排最后：分区按脚注的原始 id 认，见 rehypeAnchors。
       rehypeAnchors(scope),
     ],
-    [layout, scope],
+    [layout, scope, sourceRanges],
   );
   return (
     <div className="task-markdown" {...anchorScopeProps(scope)}>
@@ -659,7 +663,7 @@ function useReviewReportOpener(): ReviewReportOpener {
   return useMemo(() => (open ? (target: ReviewFileTarget) => open(reviewReportFileEntry(target)) : null), [open]);
 }
 
-export function MarkdownBody({ text, resolveFile, layout }: {
+export function MarkdownBody({ text, resolveFile, layout, sourceRanges }: {
   text: string;
   resolveFile?: MarkdownFileResolver;
   /**
@@ -667,12 +671,14 @@ export function MarkdownBody({ text, resolveFile, layout }: {
    * 分段只决定「这一步画在哪两个块之间」,不再各自过一遍渲染器。
    */
   layout?: MarkdownLayout;
+  /** 要在渲染好的字和原文之间换位置时给上（随手记点哪儿改哪儿，见 markdownSourceMap）。 */
+  sourceRanges?: boolean;
 }) {
   const openReport = useReviewReportOpener();
   const [actionError, setActionError] = useState<string | null>(null);
   return (
     <ImagePreviewGroup>
-      <MarkdownDocument text={text} resolveFile={resolveFile} layout={layout} onReviewReport={openReport} onActionError={setActionError} />
+      <MarkdownDocument text={text} resolveFile={resolveFile} layout={layout} sourceRanges={sourceRanges} onReviewReport={openReport} onActionError={setActionError} />
       {actionError && <p className="markdown-action-error" role="status">本地文件打开失败：{actionError}</p>}
     </ImagePreviewGroup>
   );

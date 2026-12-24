@@ -10,12 +10,12 @@ import {
 import type { Note, ProjectView } from "@navi/shared";
 import { ArrowSquareOut, CheckCircle, CornersIn, CornersOut, File, MagnifyingGlass, NotePencil, Plus, Trash, X } from "@phosphor-icons/react";
 import { ImagePreviewGroup, PreviewableImage } from "../components/ImagePreview.tsx";
-import { MarkdownBody } from "../components/MarkdownBody.tsx";
 import { Dropdown } from "../components/Dropdown.tsx";
 import { Button } from "../components/ui.tsx";
 import { AttachmentPicker, UploadAttachmentList, uploadingLabel, useAttachments } from "../task-detail/Attachments.tsx";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { attachmentView } from "../task-detail/utils.ts";
+import { NoteBody } from "./NoteBody.tsx";
 import { filterNotes, NOTE_CONVERSION_FILTERS, type NoteConversionFilter } from "./notesFilter.ts";
 import { uniquePaths, useNoteDrafts } from "./useNoteDrafts.ts";
 import { localeDateTime } from "../lib/localeFormat.ts";
@@ -179,6 +179,10 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
   const [query, setQuery] = useState("");
   const [conversionFilter, setConversionFilter] = useState<NoteConversionFilter>("all");
   const [editing, setEditing] = useState(true);
+  // 换过几次内容。正文拿它当 key：换一条就从头挂一份，上一条的滚动位置和光标不跟过来。
+  // 不能用随手记的 id —— 新写的那条存上时才拿到 id，那一下人还在打字。
+  const [opened, setOpened] = useState(0);
+  const show = (edit: boolean) => { setEditing(edit); setOpened((count) => count + 1); };
   const movable = useMovableNotesPanel();
   const uploads = useAttachments();
   useResourceRoots();
@@ -193,7 +197,7 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
     listAll: !!projects,
     initialNoteId,
     notify,
-    onLoaded: (blank) => { setEditing(blank); setPicked(new Set()); uploads.clear(); },
+    onLoaded: (blank) => { if (!blank) show(false); else setEditing(true); setPicked(new Set()); uploads.clear(); },
   });
   useLeaveHold(dirty, "没存上的随手记");
 
@@ -279,12 +283,12 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
   };
   const select = (note: Note) => afterUploads(async () => {
     if (!await openNote(note.id)) return;
-    setEditing(false);
+    show(false);
     uploads.clear();
   });
   const create = () => afterUploads(async () => {
     if (!await openNew()) return;
-    setEditing(true);
+    show(true);
     setQuery("");
     setConversionFilter("all");
     uploads.clear();
@@ -297,7 +301,7 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
         next.delete(deleted);
         return next;
       });
-      setEditing(blank);
+      show(blank);
       uploads.clear();
     });
   };
@@ -379,27 +383,7 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
                 </section>
               ) : null}
             </div>
-            {editing ? (
-              <textarea autoFocus value={draft.body} onChange={(event) => edit((current) => ({ ...current, body: event.target.value }))} onPaste={uploads.onPaste} onBlur={() => setEditing(false)} placeholder="记下临时想法、路径、验证清单…" />
-            ) : (
-              <div
-                className="note-editor-preview"
-                role="textbox"
-                tabIndex={0}
-                aria-label="随手记正文，点击编辑"
-                onClick={(event) => {
-                  if ((event.target as Element).closest("a, button, [role='button']")) return;
-                  setEditing(true);
-                }}
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-                  event.preventDefault();
-                  setEditing(true);
-                }}
-              >
-                {draft.body ? <MarkdownBody text={draft.body} /> : <p className="note-editor-placeholder">点击继续编辑随手记</p>}
-              </div>
-            )}
+            <NoteBody key={opened} body={draft.body} editing={editing} onEditing={setEditing} onChange={(body) => edit((current) => ({ ...current, body }))} onPaste={uploads.onPaste} />
             <ImagePreviewGroup isolated>
               <div className="note-attachments">
                 {draft.attachments.map((path) => { const view = attachmentView(path); return <div key={path}>{view.image && view.url ? <PreviewableImage src={view.url} alt={view.name} /> : <span><File size={16} />{view.name}</span>}<button type="button" onClick={() => edit((current) => ({ ...current, attachments: current.attachments.filter((item) => item !== path) }))} aria-label={`移除 ${view.name}`}><X size={11} /></button></div>; })}
@@ -418,7 +402,7 @@ export function NotesPanel({ project, projects, initialNoteId, onClose, onTask, 
           <span>{picked.size ? `已选择 ${picked.size} 条 · 将按列表顺序合并`
             : deferred ? `${uploadingLabel(uploads.pending)} · 传完就保存并继续（不想等就取消上传）`
               : uploads.uploading ? `${uploadingLabel(uploads.pending)} · 传完自动附到这条随手记`
-                : `${saveStatus} · 正文失焦后显示 Markdown`}</span>
+                : saveStatus}</span>
           <div className="notes-footer-actions">
             <AttachmentPicker addFiles={uploads.addFiles} disabled={deleting} />
             {active && <Button variant="danger" disabled={deleting} onClick={() => afterUploads(askDelete)}><Trash size={13} />删除</Button>}
