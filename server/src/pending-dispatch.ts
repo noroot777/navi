@@ -1,6 +1,6 @@
 import { continueTask } from "./orchestrator.js";
 import { createDeliveryLease } from "./delivery-lease.js";
-import { abortDelivery, cancelPendingMessage, markSent, publishPendingMessages } from "./pending-messages.js";
+import { markSent, publishPendingMessages } from "./pending-messages.js";
 import { beginPendingBatch, batchMonitorWake } from "./pending-monitor-batch.js";
 import { recoverPendingDelivery } from "./pending-delivery-recovery.js";
 import { monitorIdFromOrigin } from "@navi/shared/monitor";
@@ -9,6 +9,7 @@ import { deliveryOptions, monitorWakeGuard } from "./pending-verdict.js";
 import { monitorWakeCheckpoint } from "./monitor-session.js";
 import { noteDeliveryTiming } from "./pending-delivery-timing.js";
 import type { scheduledMessages } from "./db/schema.js";
+import { Undeliverable } from "./undeliverable.js";
 import type { QueueSeat } from "./queue-seat.js";
 import type { ContinueTaskOptions } from "./task-continue-options.js";
 import { botWakeDeliveryText, botWakeScope } from "./bot/wake.js";
@@ -37,17 +38,11 @@ export async function dispatchPendingMessage(
   let claimed: Row[] = [];
   const idleAt = Date.now();
   const monitor = monitorIdFromOrigin(message.origin) !== null;
-  const retry = async (reason: string) => {
-    if (monitor) {
-      await recoverPendingDelivery(claimed, refused, checkpoints, reason);
-      return;
-    }
-    await abortDelivery(claimed);
+  const retry = (reason: string) => recoverPendingDelivery(claimed, refused, checkpoints, reason, context.immediate ? {
+    label: "这句话",
     // 当场送的那一行落下时没吱过声(enqueueMessage 的 leased):退回来这一刻托盘才多出它。
-    if (context.immediate) publishPendingMessages(message.taskId);
-    const at = Date.now();
-    for (const current of claimed) scheduleRedelivery(current, reason, at);
-  };
+    onReleased: () => publishPendingMessages(message.taskId),
+  } : {});
   // 在途租约:三档回执怎么处置这张租约、迟到的那一次怎么收口,统一在 ./delivery-lease.ts
   // (三个投递入口各写一遍就会各漏一处 —— 那正是第 2 轮自由审查 F3)。
   // `callerMustReturn()` 取代了原来那个 `delivered` 布尔:它答的是「这张租约该不该由我归还并
@@ -60,7 +55,7 @@ export async function dispatchPendingMessage(
       await markSent(claimed);
       noteDeliveryTiming(message.taskId, { ...context.spans, idleAt, at: Date.now() });
     },
-    onReturn: async (why) => { await retry(why); },
+    onReturn: retry,
   });
   try {
     claimed = context.immediate ? [message] : await beginPendingBatch(message);
@@ -106,14 +101,7 @@ export async function dispatchPendingMessage(
       onInputSettled: (acceptance) => lease.settle(acceptance).finally(() => context.release?.()),
     });
     if (lease.callerMustReturn()) {
-      if (!monitor) {
-        for (const current of claimed) {
-          const reason = refused.get(current.id);
-          if (reason) await cancelPendingMessage(current, reason);
-        }
-        claimed = claimed.filter((current) => !refused.has(current.id));
-      }
-      if (claimed.length) await retry(lease.acceptance() === "refused"
+      await retry(lease.acceptance() === "refused"
         // 确证拒收:说清是协议层拒了,别拿「起跑失败」盖过去(租约那边也在补同一笔,幂等)。
         ? "协议层明确拒收：回合输入一个字都没写出去，原文退回待发送"
         : context.team
@@ -132,20 +120,16 @@ export async function dispatchPendingMessage(
     }
     const detail = error instanceof Error ? error.message : String(error);
     if (!claimed.length) scheduleRedelivery(message, `领取待发送消息失败：${detail}`);
-    else if (monitor) {
-      await retry(`续跑尚未送达，原文退回待发送：${detail}`);
-      lease.callerReturned();
-      return;
-    }
-    for (const current of claimed) {
-      await cancelPendingMessage(current, `${context.team ? "调度台不可用" : "续跑失败"}：${detail}`,
-        context.immediate ? "这句话" : undefined).catch(() => {});
+    else {
+      // 抛错只说明这一次没送成：这句话已经收下，留着重投。只有抛的人确知再送也没用（undeliverable.ts）才了结；
+      // 哨兵的结果不会再生成第二份，一律留着。
+      if (!monitor && error instanceof Undeliverable) {
+        for (const current of claimed) refused.set(current.id, `${context.team ? "调度台不可用" : "续跑失败"}：${detail}`);
+      }
+      await retry(`还没送达就出错了，原文退回待发送：${detail}`);
     }
     lease.callerReturned();
   } finally {
-    if (lease.callerMustReturn() && !monitor) {
-      for (const checkpoint of checkpoints.reverse()) await checkpoint.restore().catch(() => {});
-    }
     context.release?.();
     // 落了 queued 的占位只在落空时回滚(送达后由结算覆盖);不在队列的那一份「正在起跑」凭证无论成败都交回。
     if (context.seat && (lease.callerMustReturn() || !context.seat.holdsQueued)) await context.seat.release();

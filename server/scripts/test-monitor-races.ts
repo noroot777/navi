@@ -117,7 +117,7 @@ import {
 
   // 投递链路两处发送都必须用抢到的那一行，不能用调用方手里的快照。
   const deliverySrc = readSource(join(HERE, "../src/pending-dispatch.ts"));
-  assert.ok(deliverySrc.includes("texts.push(checkpoint?.text ?? current.text)"));
+  assert.match(deliverySrc, /texts\.push\(checkpoint\?\.text \?\? .*current\.text\)/);
   assert.equal(
     /continueTask\((?:message|m)\.taskId, (?:message|m)\.text/.test(deliverySrc),
     false,
@@ -337,9 +337,9 @@ import {
   );
   assert.ok(dispatchSrc.includes("guard: monitorWakeGuard(current)"));
   assert.ok(dispatchSrc.includes("wakeGuard: async () =>"));
-  assert.ok(dispatchSrc.includes("const reason = refused.get(current.id)"));
+  assert.ok(dispatchSrc.includes("if (reason) refused.set(current.id, reason)"));
   assert.ok(
-    dispatchSrc.includes("if (reason) await cancelPendingMessage(current, reason)"),
+    dispatchSrc.includes("recoverPendingDelivery(claimed, refused, checkpoints"),
     "被终态挡下的不能 abortDelivery 退回托盘重投——那是一条永远送不出去的消息",
   );
   console.log("✓ 抢到租约不等于已送达：等回合期间任务被标完成，运行入口上再挡一道");

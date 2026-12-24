@@ -15,6 +15,8 @@ import type { QueueSeat } from "./queue-seat.js";
 import type { scheduledMessages } from "./db/schema.js";
 import type { ContinueTaskOptions } from "./task-continue-options.js";
 
+type Row = typeof scheduledMessages.$inferSelect;
+
 /**
  * 返回时这句话已经收下；投递在后台接着走。`options` = 这一次起跑的参数。
  * `seat` = 替它占下的队列执行位，用完由投递那一段还；`team` = 送给常驻调度台。
@@ -24,13 +26,18 @@ export async function sendReplyNow(
   options: ContinueTaskOptions,
   { seat, team }: { seat?: QueueSeat; team?: boolean } = {},
 ): Promise<void> {
-  let row: typeof scheduledMessages.$inferSelect;
+  let row: Row;
   try {
     row = await enqueueMessage({ ...message, leased: true });
   } catch (error) {
     await seat?.release();
     throw error;
   }
+  deliverAccepted(row, options, { seat, team });
+}
+
+/** 已经带着租约落了库的那一行，当场送出去（答复跟认领那一问同一笔落库，见 task-answer.ts）。 */
+export function deliverAccepted(row: Row, options: ContinueTaskOptions, { seat, team }: { seat?: QueueSeat; team?: boolean } = {}): void {
   const at = Date.now();
   void dispatchPendingMessage(row, { spans: { dueAt: at, busyMs: 0, queuedAt: at }, seat, team, immediate: options })
     .catch((error) => console.error(`[navi] 回复投递 ${row.taskId} 异常:`, error));

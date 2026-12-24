@@ -19,7 +19,7 @@ import { freezeFacts, startGuard, type StartOrigin } from "../turn-freeze.js";
 import { oweQueueAdvance } from "../turn-release.js";
 import { lastOpenedGateVersion } from "./gate-version.js";
 import { refuseIfStopped, type TurnLaunch } from "./launch.js";
-import { noteResumeHold, noteStarted, pendingGateNote } from "./pending-note.js";
+import { endAsking, noteResumeHold, noteStarted, pendingGateNote } from "./pending-note.js";
 import { currentRun, hasStopPoint, readRecord, storeRun, type DuetRun } from "./record.js";
 
 // duet 的所有权与 single 共用 runs.ts 那把单飞锁。这里原来是个模块内的 `running`
@@ -82,9 +82,15 @@ export async function beginAttempt(taskId: string, turn: TurnIdentity): Promise<
   };
 }
 
+/** 这一次起跑之后按的停止，会当场把状态写成已取消：进场不盖过去。 */
+const NOT_CANCELED: TaskStatus[] = ["backlog", "queued", "paused", "running", "awaiting_review", "done", "failed"];
+
 /** 进场。`run` = 这一场的边界（新开的，或者收口之后又重新谈起来的）；不带 = 还是原来那一场，边界不动。 */
 export async function enterRun(taskId: string, attempt: Attempt, run?: DuetRun): Promise<void> {
-  if (!await setTaskStatus(taskId, "running", run ? { alsoInTx: storeRun(taskId, run) } : undefined)) throw new CanceledRun();
+  const entered = await setTaskStatus(taskId, "running", {
+    ...(attempt.status === "canceled" ? {} : { expectStatus: NOT_CANCELED }), ...(run ? { alsoInTx: storeRun(taskId, run) } : {}),
+  });
+  if (!entered) throw new CanceledRun();
   attempt.entered = true;
 }
 
@@ -155,8 +161,12 @@ const SETTLE_RETRY_MS = [200, 1000];
  *
  * 等着重试的时候人还能再按停,而停止按钮会当场把状态写成已取消、答应下来。所以每一次写都重新认:停法以最新的为准(取消压过
  * 暂停,不回头),事务里再核一遍;状态只从这一次起跑自己留下的那几种往下走,不是了就是别人改过。
+ *
+ * 人说的那句还没送到的,一轮收了就等用户定(pending-note.ts endAsking);先记它再落位,进程断在两笔之间,开机也不会自己去问。
+ * 还没开工就被暂停撤回的不算收过一轮。`unsaid` = 这一次就是来谈那句话的:没进场就失败,已经收口的那一场重新算没谈完(重试
+ * 接着谈它,不从头再谈一场);`tell` = 没人点、也没有哪一行发言可看,失败前留一行。
  */
-export async function failDuet(taskId: string, err: unknown, turn: TurnIdentity, was: Attempt | null): Promise<void> {
+export async function failDuet(taskId: string, err: unknown, turn: TurnIdentity, was: Attempt | null, unsaid?: { tell?: () => Promise<void> }): Promise<void> {
   let stopped: StopSettle | null = null;
   const heed = () => {
     const pressed = takeStopped(taskId) ?? takeStartFreeze(taskId);
@@ -164,22 +174,34 @@ export async function failDuet(taskId: string, err: unknown, turn: TurnIdentity,
     return stopped;
   };
   // 没进场的:起跑前那一种,排着的被暂停会退回待办,进场那一笔也可能写成了才抛。连起跑前都没读到的,只避开已取消。
-  const from: TaskStatus[] = !was ? ["backlog", "queued", "paused", "running", "awaiting_review", "done", "failed"]
+  const from: TaskStatus[] = !was ? NOT_CANCELED
     : was.entered ? ["running", "awaiting_review"] : [was.status, "backlog", "running"];
   const settle = async (stop: StopSettle | null) => {
     const still = () => {
       if (turnIdentity(taskId)?.seq !== turn.seq) throw new LostTurn();
       if (heed() !== stop) throw new Superseded();
     };
-    const land: Land = async (status, also) => {
-      if (await setTaskStatus(taskId, status, { expectStatus: from, alsoInTx: async (tx) => { still(); await also?.(tx); } })) return;
-      // 停止按钮先写状态、后留标记:标记还没到,状态已经说明了。别的不合就是这一笔上次其实写进去了。
+    // 停止按钮先写状态、后留标记:标记还没到,状态已经说明了。
+    const heedStatus = async () => {
       const now = (await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId))).at(0)?.status;
       if (now === "canceled") { stopped = "canceled"; throw new Superseded(); }
     };
+    const land: Land = async (status, also) => {
+      if (await setTaskStatus(taskId, status, { expectStatus: from, alsoInTx: async (tx) => { still(); await also?.(tx); } })) return;
+      await heedStatus(); // 别的不合就是这一笔上次其实写进去了
+    };
+    if (stop === "paused" && was && !was.begun) return putBack(taskId, was, land);
+    still();
+    await endAsking(taskId);
     if (stop === "canceled" || (!stop && err instanceof CanceledRun)) return cancelRun(taskId, still);
-    if (stop === "paused") return was && !was.begun ? putBack(taskId, was, land) : land("paused");
-    await land("failed");
+    if (stop === "paused") return land("paused");
+    if (unsaid?.tell && !was?.begun) {
+      await heedStatus();
+      await unsaid.tell().catch((error) => console.error(`[navi] 讨论 ${taskId} 没能接着谈,那一行也没写成:`, error));
+      unsaid.tell = undefined;
+    }
+    const closed = unsaid && !was?.entered && was?.run?.ended ? was.run : null;
+    await land("failed", closed ? storeRun(taskId, { ...closed, ended: false }) : undefined);
     noteStarted(taskId); // 没起来也是一次了结:等人重试,不由巡检反复再起
   };
   if (!heed() && !(err instanceof CanceledRun) && !(err instanceof FailedTurn)) {

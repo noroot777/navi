@@ -434,7 +434,7 @@ async function deliverPendingNow(lead: Lead): Promise<boolean> {
     await beginTurn(lead, delivery.at ?? undefined);
     return true;
   }
-  reportLeadFailure(lead, delivery.refused === "accepting"
+  if (lead.closing !== "halt") reportLeadFailure(lead, delivery.refused === "accepting"
     ? "团队正在验收：攒着的执行者汇报先留在待送队列里，验收结束后送进调度台。"
     : "攒着的执行者汇报没能送进调度台进程(它正在收尾),先留在待送队列里交给下一台接手的调度台。", at);
   return false;

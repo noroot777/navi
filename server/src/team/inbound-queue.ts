@@ -6,7 +6,7 @@
 // 为什么不是内存:前两版修复分别用「搬给新 lead」和「模块级托盘 Map」接住了换台和关台,
 // 重启那一种接不住 —— 新进程的 Map 是空的,而落回 idle 的团队任务开机时不会被唤醒
 // (task-reconcile.ts 只叫醒当时还 running/queued 的),消息就永久消失了。
-import { asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { teamInbound } from "../db/schema.js";
 import { now } from "../util.js";
@@ -18,11 +18,11 @@ export interface PendingInbound {
   text: string;
 }
 
-/** 排进待送队列。返回值带着 seq —— 调用方得拿它才能在真送出去之后销账。 */
-export async function enqueueInbound(taskId: string, text: string): Promise<{ seq: number; text: string }> {
+/** 排进待送队列。返回值带着 seq —— 调用方得拿它才能在真送出去之后销账。`halted` = 停止全组之前的，不欠唤醒（owesWake）。 */
+export async function enqueueInbound(taskId: string, text: string, halted = false): Promise<{ seq: number; text: string }> {
   const [row] = await db
     .insert(teamInbound)
-    .values({ taskId, text, createdAt: now() })
+    .values({ taskId, text, createdAt: now(), haltedAt: halted ? now() : null })
     .returning({ seq: teamInbound.seq, text: teamInbound.text });
   return row;
 }
@@ -34,6 +34,12 @@ export function pendingInbound(taskId: string): Promise<{ seq: number; text: str
     .from(teamInbound)
     .where(eq(teamInbound.taskId, taskId))
     .orderBy(asc(teamInbound.seq));
+}
+
+/** 有没有还欠着一次唤醒的：「停止全组」那一刻排着的不算，它们等用户自己再开台（halt-boundary.ts）。 */
+export async function owesWake(taskId: string): Promise<boolean> {
+  return (await db.select({ seq: teamInbound.seq }).from(teamInbound)
+    .where(and(eq(teamInbound.taskId, taskId), isNull(teamInbound.haltedAt))).limit(1)).length > 0;
 }
 
 /** 销账。**只在进程明确收下之后调** —— 早一步删,这条消息就再也没人送得出去了。 */

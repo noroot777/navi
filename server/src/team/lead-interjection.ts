@@ -30,6 +30,10 @@ export async function deliverLeadInterjection(
     pendingMessageIds: opts.pendingMessageIds,
   });
   if (!releaseLead) return false;
+  let sent = false;
+  const settle = async () => {
+    try { await opts.onInputSettled?.("accepted"); } catch { /* 记账失败不拖累这一轮 */ }
+  };
   try {
     // 调度台明确拒收(离线时收到 `/compact` 这类原生命令,拼上唤醒前言就不再是命令;
     // 或者进程正在收尾、stdin 已经关了)时,这一句**一个字都没送出去** —— 绝不能顺手
@@ -41,15 +45,19 @@ export async function deliverLeadInterjection(
       bySystem: opts.byBackend,
       monitorWake: opts.monitorWake,
       throwOnOpenFailure: opts.throwOnTeamUnavailable,
+      messageIds: opts.pendingMessageIds,
+      onSent: () => { sent = true; },
     });
     if (!delivered) return false;
     // 走到这里 = `deliverToLead` 报了真 = 那句话确实写进了调度台的 stdin。**这就是这条链的
     // 协议回执**(单飞那边要等 `inputAccepted`,是因为 codex 的回合输入在 spawn 之后才发;团队
     // 这边 send 自己就报成败),所以如实给 `accepted`。拒收那一档在上面就 return false 了。
-    if (opts.onInputSettled) {
-      try { await opts.onInputSettled("accepted"); } catch { /* 记账失败不拖累这一轮 */ }
-    }
+    await settle();
     return true;
+  } catch (error) {
+    // 话已经写进进程、之后的记录才出错：照样是收下了。不说的话上层会当成没送出去再投一遍。
+    if (sent) await settle();
+    throw error;
   } finally {
     releaseLead();
   }

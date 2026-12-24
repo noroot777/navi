@@ -3,12 +3,14 @@ import { questionAnswerAvailability, type QuestionAnswerInput } from "@navi/shar
 import type { Context } from "hono";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
-import { tasks } from "./db/schema.js";
+import { scheduledMessages, tasks } from "./db/schema.js";
 import { freeReviewResumeOptions } from "./free-workflow.js";
 import { handoffBlockReason } from "./handoff-guard.js";
-import { continueTask } from "./orchestrator.js";
-import { enqueueMessage, pendingMessageRow, publishPendingMessages, deliverPendingMessages, flushPendingWhenTurnIdle } from "./pending-messages.js";
-import { claimQueueSeat } from "./queue-seat.js";
+import { mintLeaseStamp } from "./delivery-fence.js";
+import { recoverPendingDelivery } from "./pending-delivery-recovery.js";
+import { pendingMessageRow, publishPendingMessages, deliverPendingMessages } from "./pending-messages.js";
+import { claimQueueSeat, type QueueSeatClaim } from "./queue-seat.js";
+import { deliverAccepted } from "./reply-now.js";
 import { askingAgentFor } from "./task-question.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
 import { claimQuestionAnswer, prepareQuestionRecord } from "./task-question-record.js";
@@ -87,17 +89,20 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   const attachments = options.attachments?.length ? { attachments: options.attachments } : {};
   const { route, sideways } = await answerRouteFor(task);
   const answerText = record.reply;
-  // 这条答复的身份跟着原话走（排队的那一路在 answer_id 列上），落进会话那条用户回合：删除消息与
-  // 问答卡都按它认记录，不按原文猜（两次都答「可以」时原文一模一样）。
-  const answerIds = [record.id];
   // 答复也是真人回合:共享项目里给别人的任务答疑,烧的是**我**的 key(§八)。
   const acting = ownerIdOf(actorOf(c));
   let reviewQueued = false;
+  const execution = task.mode === "single" && !sideways;
+  // 答复连同附件跟认领那一问同一笔落库，再当场送（reply-now.ts）：问题清掉了、话却没落下的话，它就再也没人送。
+  // 身份在 answer_id 列上，投递时落进会话那条用户回合：删除消息与问答卡都按它认记录，不按原文猜（两次都答
+  // 「可以」时原文一模一样）。
+  const message = pendingMessageRow({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id });
+  const accepted = { ...message, execution, deliveringSince: mintLeaseStamp() };
   // 派这条任务的 Bot 来答的：「代答」这笔账跟认领同一笔提交（bot/ledger.ts），没认领上不记、请求重试回放也不记第二遍。
   const botLedger = await botAnswerLedger(actorOf(c), task);
   const onClaim = async (transaction: ConclusionTransaction) => {
-    reviewQueued = await queueReviewAnswer(transaction, task,
-      pendingMessageRow({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id }));
+    reviewQueued = await queueReviewAnswer(transaction, task, message);
+    if (!reviewQueued) await transaction.insert(scheduledMessages).values(accepted);
     await botLedger?.(transaction, record);
     await handUploads(options.handed, taskId, transaction);
   };
@@ -122,9 +127,9 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   // paused 的提问任务,答复续跑**是任务的执行回合**(selectNextInQueue 对 paused+question
   // 停队等它,它占着队列位置),必须过共用的队列认领(queue-seat.ts)——此前这里直接
   // continueTask,B 自身空闲就续跑成功,同队前项还在跑也拦不住(第 8 轮审查拦验收 2:
-  // 页面发送答复后两任务并跑)。被挡时答复**不丢**:claimQuestionAnswer 已把记录持久化
-  // 进历史,这里再落一条执行型待发送消息进托盘(带执行器路由与发送者身份),页面由托盘
-  // 表达「等前项结束」;轮到时让位交接/补投扫描把它作为首轮输入送进 asker 会话,恰好一次。
+  // 页面发送答复后两任务并跑)。被挡时答复**不丢**:认领那一笔里落下的那一行放开租约
+  // 就是一条执行型待发送消息(带执行器路由与发送者身份),页面由托盘表达
+  // 「等前项结束」;轮到时让位交接/补投扫描把它作为首轮输入送进 asker 会话,恰好一次。
   // team 调度台常驻、不进队列,保持原路直送。
   //
   // **不是任务执行的答复不占位**,两类:
@@ -136,35 +141,19 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   // 的执行回合,停止会把原任务结算成 canceled、没交卷会结算成 failed(第 9 轮审查:队列中已完成
   // 任务答复审查提问后 stop,任务从 done 变 canceled);同队有人在跑时则认领失败、答复暂存成
   // 执行型,要等整条队列跑完(2026-11-13 现场)。不在队列的终态任务认领直接放行,从没出过事。
-  if (task.mode === "single" && !sideways) {
-    const claim = await claimQueueSeat(taskId);
-    if (!claim.ok) {
-      await enqueueMessage({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, execution: true, answerId: record.id });
-      return { status: 200, body: { answered: true, resumed: false, queued: true, blockedBy: claim.blockers, record } };
-    }
-    const seat = claim.seat;
-    let stashed = false;
-    void continueTask(taskId, answerText, { ...attachments, ...route, actingUserId: acting, answerIds })
-      .then(async (started) => {
-        if (started) return;
-        // 回合被别的执行抢占:原话退回托盘,仍按执行型等队列位置,不按终态续聊放行。
-        await enqueueMessage({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, execution: true, answerId: record.id });
-        stashed = true;
-      })
-      .catch((err) => console.error(`[navi] 答复续跑 ${taskId} 异常:`, err))
-      .finally(async () => {
-        if (seat) await seat.release().catch((err) => console.error(`[navi] 答复续跑 ${taskId} 释放执行位失败:`, err));
-        // 占着回合的多半是**还在收尾**的提问那一轮(状态已落 paused、锁还没放):它放锁时会扫到这一行。
-        // 先放执行位再扫:扫描要重新认领它(同 task-reply.ts)。
-        if (stashed) flushPendingWhenTurnIdle(taskId);
-      });
+  const start = { ...attachments, ...route, actingUserId: acting };
+  if (!execution) {
+    deliverAccepted(accepted, start, { team: task.mode === "team" });
     return { status: 200, body: { answered: true, resumed: true, record } };
   }
-  void continueTask(taskId, answerText, { ...attachments, ...route, actingUserId: acting, answerIds }).then(async (started) => {
-    if (started) return;
-    // 退回托盘的这一条同样不是执行型:轮到它时仍是续聊,不等队列。
-    await enqueueMessage({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id });
-    flushPendingWhenTurnIdle(taskId);
-  });
+  // 答复已经收下，认领读写失败也只是晚一点送，不当成请求失败。
+  const claim = await claimQueueSeat(taskId).catch((error: unknown): QueueSeatClaim =>
+    ({ ok: false, transient: true, blockers: [`队列占位读写失败：${error instanceof Error ? error.message : String(error)}`] }));
+  if (!claim.ok) {
+    await recoverPendingDelivery([accepted], new Map(), [], `还没轮到它：${claim.blockers.join("；")}`,
+      { onReleased: () => publishPendingMessages(taskId) });
+    return { status: 200, body: { answered: true, resumed: false, queued: true, blockedBy: claim.blockers, record } };
+  }
+  deliverAccepted(accepted, start, { seat: claim.seat });
   return { status: 200, body: { answered: true, resumed: true, record } };
 }

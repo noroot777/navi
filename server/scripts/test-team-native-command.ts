@@ -26,6 +26,7 @@ try {
   const { db, ensureSchema } = await import("../src/db/index.js");
   const { projects, tasks } = await import("../src/db/schema.js");
   const { deliverToLead, teamIsLive } = await import("../src/team/session.js");
+  const { Undeliverable } = await import("../src/undeliverable.js");
   const { eq } = await import("drizzle-orm");
   await ensureSchema();
 
@@ -73,8 +74,8 @@ try {
   assert.equal(await deliverToLead("team-offline", "/compact"), false, "明确拒收要返回 false");
   await assert.rejects(
     () => deliverToLead("team-offline", "/compact", { throwOnOpenFailure: true }),
-    /compact/,
-    "定时/排队消息要能拿到「送不出去」这个失败,才好落成 canceled",
+    (error) => error instanceof Undeliverable && /compact/.test(error.message),
+    "定时/排队消息要能拿到「再送也没用」这个失败,才好落成 canceled 而不是一直重投",
   );
 
   const { continueTask } = await import("../src/orchestrator.js");

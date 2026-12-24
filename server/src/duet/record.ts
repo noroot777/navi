@@ -16,10 +16,12 @@ import { tasks } from "../db/schema.js";
 import { RUNS_DIR } from "../paths.js";
 import type { StatusTxWriter } from "../status.js";
 import { now } from "../util.js";
+import { inOrder } from "./said-order.js";
 
 export type Voice = "A" | "B";
 export interface DuetRow {
   type?: string;
+  at?: string;
   open?: boolean;
   speaker?: string;
   round?: number;
@@ -87,7 +89,9 @@ function readRun(taskId: string, run: DuetRun | null): { head: Buffer; lines: { 
   const lines = raw.subarray(from).toString("utf8").split("\n").filter(Boolean).map((line) => {
     try {
       const row = JSON.parse(line) as DuetRow | null;
-      return { line, row: row && typeof row === "object" ? row : null };
+      // 上一场收下、这一场开了才补写成的那句（heard-lines.ts）：落在这一段里，说的是上一场。
+      const earlier = !!run?.since && row?.speaker === "user" && !!row.at && row.at < run.since;
+      return { line, row: row && typeof row === "object" && !earlier ? row : null };
     } catch { return { line, row: null }; }
   });
   return { head: raw.subarray(0, from), lines };
@@ -99,7 +103,7 @@ const isVoice = (row: DuetRow) => spoke(row, "A") || spoke(row, "B");
 const roundOf = (row: DuetRow) => typeof row.round === "number" ? row.round : 0;
 
 export function readRecord(taskId: string, run: DuetRun | null): DuetRecord {
-  const rows = readRun(taskId, run).lines.flatMap(({ row }) => row ? [row] : []);
+  const rows = inOrder(readRun(taskId, run).lines.flatMap(({ row }) => row ? [row] : []));
   const last = rows.at(-1);
   return {
     rows, since: run?.since ?? null, ended: !!run?.ended,

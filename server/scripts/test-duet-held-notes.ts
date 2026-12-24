@@ -8,6 +8,7 @@
 //   ⑥ 收了口的（完成、失败）开机补谈，占到了锁、还没开工就被按住：放开后照样接着谈，不管从哪儿放开；真的谈过、没谈成的不自己再来。
 //   ⑦ 开机那一趟没办成（正被占着、记录读不了、查库出错），以及起跑途中任何一次读写库出错：好了之后由 tick 接上，要么记失败，不会没人管。
 //   ⑧ 几趟巡检叠在一起：查出来之后停在哪一步，别的那趟谈过、记了失败的都不再起；这个进程里交代过的，晚到的开机那一趟也不碰。
+//   ⑨ 已经有一轮问过、没确认收下的（等用户定）：哪个入口都不再自己问；上一个进程死在问的当中的，说一声、停着，也只说一声。
 //
 // 跑法（自带临时库，执行器是假的）：npm -w server run test:duet-gate-version（排在它后面）
 import assert from "node:assert/strict";
@@ -365,6 +366,30 @@ try {
     assert.equal(started, before);
     broken = false;
     console.log(`✓ 几趟巡检叠在一起：在占到回合之前的 ${steps} 处各停过一次，谈过没成的都不再自己起`);
+  }
+
+  // ── ⑨ 问过、没确认收下的 ──────────────────────────────────────────────────
+  {
+    let n = 0;
+    for (const asked of ["ended", "now"] as const) for (const status of ["awaiting_review", "failed", "done"]) for (const mode of ["parallel", "serial"] as const) {
+      const id = `q${n++}`;
+      const where = `${asked} × ${status} × ${mode}`;
+      const note = { id: `note-${id}`, action: { kind: "inject", text: "补风险" }, actingUserId: null, asked, askedBy: "上一个进程" };
+      await seed(`g-${id}`, mode, [{ id, status, owes: true, body: { duetPendingNote: JSON.stringify(note) } }]);
+      await resumePendingNotes();
+      await tick();
+      await holdDispatched(`boss-g-${id}`);
+      await releaseDispatched(`boss-g-${id}`);
+      await post(`/groups/g-${id}/pause`);
+      await post(`/groups/g-${id}/run`);
+      await resumePendingNotes();
+      await settle();
+      await waits(id, status, where);
+      const added = readFileSync(transcript(id), "utf8").split("\n").filter(Boolean).slice(2);
+      assert.deepEqual([(await pendingGateNote(id))!.asked, added.length], ["ended", asked === "now" ? 1 : 0], where);
+      if (asked === "now") assert.match(added[0]!, /说不清讨论者收没收到/, where);
+    }
+    console.log("✓ 问过、没确认收下的等用户定：开机、tick、接着跑、分组继续都不再自己问");
   }
 } catch (error) {
   failure = error;

@@ -10,6 +10,7 @@ import type { TurnImageRef } from "@navi/shared";
 import { RUNS_DIR } from "../paths.js";
 import { readableRunPath } from "../transcript.js";
 import { backfillArtifactUploads } from "../uploads.js";
+import { unrecordedLines, withUnrecorded } from "./heard-lines.js";
 
 type PersistedTurn = { type?: unknown; images?: TurnImageRef[] };
 
@@ -21,13 +22,16 @@ function normalizeType(turn: PersistedTurn): PersistedTurn {
 }
 
 export async function readDuetTurns(taskId: string): Promise<PersistedTurn[]> {
-  let turns: PersistedTurn[];
+  // 讨论者收下了、还在补进记录的那几句也算上：补上之前刷新，也看得见自己说过什么。先取它再读记录（heard-lines.ts）。
+  const pending = await unrecordedLines(taskId).catch(() => []);
+  let turns: PersistedTurn[] = [];
   try {
     const raw = await readFile(readableRunPath(join(RUNS_DIR, taskId, "transcript.jsonl")), "utf8");
-    turns = raw.split("\n").filter(Boolean).map((line) => JSON.parse(line) as PersistedTurn).map(normalizeType);
-  } catch {
-    return [];
-  }
+    // 写到一半断掉的那一行跳过,不连累整份(同 gate-version.ts、duet/index.ts)。
+    turns = raw.split("\n").filter(Boolean)
+      .flatMap((line) => { try { return [normalizeType(JSON.parse(line) as PersistedTurn)]; } catch { return []; } });
+  } catch { /* 读不了就只剩下面补的 */ }
+  turns = withUnrecorded(turns, pending);
   // 回合自己记下的那份清单(`images[].path`)—— 正文里的路径一个都不认。
   await backfillArtifactUploads(
     taskId,

@@ -32,7 +32,7 @@ try {
   const { groups, projects, queueItems, tasks } = await import("../src/db/schema.js");
   const { openGateVersion } = await import("../src/duet/gates.js");
   const { resumeDuet } = await import("../src/duet/index.js");
-  const { pendingGateNote } = await import("../src/duet/pending-note.js");
+  const { pendingGateNote, sweepPendingNotes } = await import("../src/duet/pending-note.js");
   const { mountDispatchHoldRoutes } = await import("../src/dispatch-hold-routes.js");
   const { ClaudeExecutor } = await import("../src/executors/claude.js");
   const { CodexExecutor } = await import("../src/executors/codex.js");
@@ -57,6 +57,7 @@ try {
   let calls: Call[] = [];
   let hangOn: string | null = null;
   let failOn: string | null = null;
+  let refuseOn: string | null = null; // 这一句每次都送不进去
   let preparing: Promise<void> | null = null; // 不空时，起跑停在准备这一步等它
   let serial = 0;
   const label = (side: "A" | "B", prompt: string) => {
@@ -73,6 +74,7 @@ try {
     const killed = new Promise<void>((resolve) => { end = resolve; });
     return {
       sessionId: opts.sessionId ?? `cli-${side}-${serial}`, commandLine: "fake",
+      ...(refuseOn === who ? { inputAccepted: Promise.resolve("refused") } : {}),
       events: (async function* () {
         yield { kind: "text", text: hangs ? "说到一半" : call.text };
         // 有的 CLI 被停时照样按 0 收场，留下半截正文：只看退出码会把它当成说完了。
@@ -120,6 +122,7 @@ try {
     calls = [];
     hangOn = null;
     failOn = null;
+    refuseOn = null;
   };
   const order = () => calls.map((call) => call.who);
 
@@ -203,7 +206,31 @@ try {
     await post(`/tasks/${id}/gate`, { kind: "approve" });
     await resting(id, "done", way.name);
   }
-  console.log("✓ 收下了还没送到就停：四种继续都补上那一句，恰好一遍");
+  // 送不进去、正等着再送的时候停：手上没有进程，照样当场停下；这当中没有谁再送，继续之后补上。
+  for (const way of ways) {
+    const id = `resend${n++}`;
+    await seed(id, { mode: way.mode, gateG1: "on" });
+    await post(`/tasks/${id}/run`);
+    await atGate(id, way.name);
+    calls = [];
+    refuseOn = "A3(意见)";
+    await post(`/tasks/${id}/gate`, { kind: "inject", text: NOTE });
+    await until(() => order().length === 2, `${way.name}：没有接着送`);
+    await way.pause(id);
+    await resting(id, "paused", `${way.name}：等着再送`);
+    const tried = order().length;
+    await sweepPendingNotes();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual([order().length, said(id), !!await pendingGateNote(id)], [tried, [], true], `${way.name}：停着就不再送，那句留着`);
+    calls = [];
+    refuseOn = null;
+    await way.go(id);
+    await atGate(id, `${way.name}：补谈`);
+    assert.deepEqual([order(), said(id), await pendingGateNote(id)], [["A3(意见)", "B3(意见)", "合稿"], [NOTE], null], `${way.name}：等着再送时停的，补上恰好一遍`);
+    await post(`/tasks/${id}/gate`, { kind: "approve" });
+    await resting(id, "done", way.name);
+  }
+  console.log("✓ 收下了还没送到就停、等着再送时停：四种继续都补上那一句，恰好一遍");
 
   // ── ② 取消就是取消 ────────────────────────────────────────────────────────
   for (const [how, again] of [

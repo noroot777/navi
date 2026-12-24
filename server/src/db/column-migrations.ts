@@ -132,6 +132,9 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE scheduled_messages ADD COLUMN turn_handoff TEXT",
   // 发话的一方给这一句的凭据（见 schema-schedules.ts）。存量行 NULL = 没给。
   "ALTER TABLE scheduled_messages ADD COLUMN client_key TEXT",
+  // 「停止全组」管到哪些话为止（team/halt-boundary.ts）。存量行 NULL = 没被停过。
+  "ALTER TABLE scheduled_messages ADD COLUMN halted_at TEXT",
+  "ALTER TABLE team_inbound ADD COLUMN halted_at TEXT",
   "ALTER TABLE handoff_local_peer_keys ADD COLUMN peer_fp TEXT",
   "ALTER TABLE user_handoff_targets ADD COLUMN peer_key_fp TEXT",
   "ALTER TABLE tasks ADD COLUMN started_at TEXT",
@@ -348,6 +351,8 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE tasks ADD COLUMN duet_gate_shown TEXT",
   // 闸口上收下、还没写进讨论记录的那句意见(duet/pending-note.ts)。
   "ALTER TABLE tasks ADD COLUMN duet_pending_note TEXT",
+  // 讨论者收下了、讨论记录里还没有的那几句(duet/heard-lines.ts)。
+  "ALTER TABLE tasks ADD COLUMN duet_heard_lines TEXT",
   // 眼下这一场讨论的边界(duet/record.ts)。存量行为空,读侧把整份记录当一场。
   "ALTER TABLE tasks ADD COLUMN duet_run TEXT",
   // 「等我点头」的关口身份(见 db/schema.ts 同名列)。存量行为空 = 按「不在关口上」认,已经发出去的待验收卡照旧有效。

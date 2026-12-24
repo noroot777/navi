@@ -9,6 +9,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
+import { haltMark } from "./halt-boundary.js";
 import { sendInbound } from "./session.js";
 import { INBOUND_DONE, INBOUND_FAILED, INBOUND_QUESTION } from "./prompts.js";
 
@@ -23,6 +24,7 @@ export async function notifyTeamLead(
 ): Promise<void> {
   if (!worker.parentId) return; // 不是谁的执行者
   if (kind === "done" && !worker.reportBack) return; // 静默完成
+  const mark = haltMark(worker.parentId); // 下面读库这段时间里可能按了停止全组
   const lead = (await db.select().from(tasks).where(eq(tasks.id, worker.parentId))).at(0);
   if (!lead || lead.mode !== "team" || lead.archived) return;
 
@@ -33,7 +35,7 @@ export async function notifyTeamLead(
       : kind === "done"
         ? INBOUND_DONE(ref)
         : INBOUND_FAILED(ref, kind === "failed_unconfirmed", outputHint);
-  await sendInbound(lead.id, text);
+  await sendInbound(lead.id, text, mark);
 }
 
 // 执行者提问时把多问题和候选答案完整列出来，调度者才能一次把相关决策都答完。

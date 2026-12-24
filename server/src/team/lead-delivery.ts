@@ -12,11 +12,12 @@ import type { Lead } from "./session-types.js";
  * 一次投递的结果。
  *
  * `interrupted` 只对用户插话有意义:时间线上那句「已打断」靠它。
+ * `refused` = 投递口自己没往进程里写:团队正在验收,或者这一台正在停、正在收、已经被换掉。
  * `at` = 收下这条消息的那一刻,也就是**它开起来的那个回合的身份**(没收下就是 null)。调用方
  * 必须拿它去 `beginTurn`,不能自己再取一次 `now()` —— 那会是**另一个**身份,于是同一轮在活动
  * 册上登记两个起点,其中一个谁都不会来收。
  */
-export type LeadDelivery = { sent: boolean; interrupted: boolean; at: string | null; refused?: "accepting" };
+export type LeadDelivery = { sent: boolean; interrupted: boolean; at: string | null; refused?: "accepting" | "closing" };
 
 /**
  * 把一条消息交给这台调度台的进程,**返回它收下了没有**(见 ResidentHandle.send)。
@@ -40,6 +41,9 @@ export async function sendToLead(lead: Lead, text: string, opts: { steer?: boole
       // 服务冻着（准备重启，见 restart-freeze.ts）：送进去就是一个新回合，不在刚给出去的影响快照里。
       // 等它解冻再送 —— 链本来就串行，后面的消息跟着等，顺序不乱；等完到写 stdin 之间没有 await。
       await waitServiceThaw();
+      // 这一台停了、在收、被换掉了:入口问过的「停没停」隔着上面的排队和解冻,到这儿可能已经过期,所以在最后一个
+      // await 之后再问一次,所有来源共用。不能指望进程自己拒收:kill 只是发了信号,stdin 这时多半还写得进去。
+      if (lead.closing || lead.retired) return { sent: false, interrupted: false, at: null, refused: "closing" };
       // 团队正在验收(team-acceptance-hold.ts):送进去就是一个新回合,改的正是验收要合的那份工作目录。
       // 挡在这儿而不是入口:这是写 stdin 之前最后一个同步点,入口查完到这里隔着排队和 await。没收下照常按
       // 「没送出去」交回去(用户的话回托盘、执行者汇报进待送队列),验收结束补送。

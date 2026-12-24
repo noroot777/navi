@@ -78,6 +78,18 @@ function isPersistedAgentEvent(entry: PersistedDuetEntry): entry is Extract<Serv
   return (entry as { type?: string }).type === "agent.event";
 }
 
+/**
+ * 人插的话放在它起的那一轮的发言前面，不管那几句说没说完：它要等对方确认收下才到（服务端 duet/launch.ts），那时气泡可能
+ * 先开出来等着、也可能已经答完了。重新开场后轮次从 1 重来，只在最后那一场里找（服务端落盘同一条规则，duet/heard-lines.ts）。
+ */
+function withUserTurn(turns: DuetTurn[], said: DuetTurn): DuetTurn[] {
+  let at = turns.length;
+  for (let index = turns.length - 1; index >= 0 && turns[index]!.round >= said.round; index -= 1) {
+    if (turns[index]!.round === said.round && turns[index]!.speaker !== "user") at = index;
+  }
+  return turns.toSpliced(at, 0, said);
+}
+
 function speakerOf(role: string): DuetSpeaker {
   if (role === "voiceB") return "B";
   if (role === "implementer") return "impl";
@@ -144,7 +156,7 @@ export function applyDuetEvent(state: DuetState, event: ServerEvent): DuetState 
   if (event.type === "duet.user") {
     return {
       ...state,
-      turns: [...state.turns, {
+      turns: withUserTurn(state.turns, {
         round: event.round,
         speaker: "user",
         text: event.text,
@@ -154,7 +166,7 @@ export function applyDuetEvent(state: DuetState, event: ServerEvent): DuetState 
         done: true,
         at: event.at,
         target: event.target,
-      }],
+      }),
     };
   }
   if (event.type === "agent.event") {
@@ -208,6 +220,10 @@ export function rebuildDuetState(entries: PersistedDuetEntry[]): DuetState {
     else if (isPersistedAgentEvent(entry)) state = applyDuetEvent(state, entry);
     else {
       const completed: DuetTurn = { ...entry, raised: !!entry.raised, events: entry.events ?? [], awaiting: false, done: true };
+      if (completed.speaker === "user") {
+        state = { ...state, turns: withUserTurn(state.turns, completed) };
+        continue;
+      }
       const turns = [...state.turns];
       let replaced = false;
       for (let index = turns.length - 1; index >= 0; index -= 1) {

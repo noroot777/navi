@@ -11,15 +11,17 @@ import { taskWorkspace } from "../task-workspace.js";
 import { resolveExecutorWithProfile } from "../executors/index.js";
 import type { AgentExecutor } from "../executors/types.js";
 import * as P from "./prompts.js";
-import { noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
+import { askNote } from "./asking.js";
+import { wholeRecord } from "./heard-lines.js";
+import { beginTakeover, endTakeover, noteResumeHold, pendingGateNote, settleGateNote } from "./pending-note.js";
 import { waitForGate } from "./gates.js";
 import { lastOpenedGateVersion, nextGateVersion } from "./gate-version.js";
 import { gateUserMessage } from "./user-message.js";
 import { canSettleDuet as canSettle, duetConsensusBy as consensusBy, isDuetConsensus as isConsensus } from "./settlement.js";
-import { recordGateEvent, recordUserTurn } from "./timeline.js";
+import { appendUnheardTurn, recordGateEvent } from "./timeline.js";
 import { refuseIfStopped, type TurnLaunch } from "./launch.js";
 import {
-  dropUnfinished, freshRun, hasStopPoint, lastPlanRound, lastRound, lastSaid, lastSpoken, lastUserNote, readRecord, resumePoint,
+  dropUnfinished, freshRun, hasStopPoint, lastPlanRound, lastRound, lastSaid, lastSpoken, lastUserNote, resumePoint,
   settledRows, type DuetRecord, type Voice,
 } from "./record.js";
 import { acquireDuetTurn, beginAttempt, cancelRun, completeRun, enterRun, FailedTurn, failDuet, holdOf, openGate, type Attempt } from "./run-state.js";
@@ -78,17 +80,15 @@ function applyTurn(ctx: Ctx, sp: "A" | "B", t: Turn) {
   }
 }
 
-/** 这一次起跑带的那几笔；`delivered` = 这一轮带着人说的话，讨论者收下了才算谈过。 */
-function launchOf(ctx: Ctx, delivered?: TurnLaunch["delivered"]): TurnLaunch | undefined {
+/** 这一次起跑带的那几笔；开工之后就没有了。 */
+function launchOf(ctx: Ctx): Pick<TurnLaunch, "hold" | "begun"> | undefined {
   const start = ctx.start;
-  if (!start && !delivered) return undefined;
-  return {
-    hold: start?.hold,
+  return start && {
+    hold: start.hold,
     begun: async () => {
       ctx.start = undefined;
-      await start?.begun();
+      await start.begun();
     },
-    delivered,
   };
 }
 
@@ -299,7 +299,7 @@ export async function resumeDuet(taskId: string, opts: RunOptions = {}): Promise
   let attempt: Attempt | null = null;
   try {
     const was = attempt = await beginAttempt(taskId, turn);
-    const found = readRecord(taskId, was.run);
+    const found = await wholeRecord(taskId, was.run);
     const owed = await pendingGateNote(taskId);
     if (!hasStopPoint(found, !!owed)) {
       handedOff = true;
@@ -369,6 +369,7 @@ export async function resumeAtGate(
   // 已经就地处理了,根本走不到这儿)。
   const turn = await acquireDuetTurn(taskId, opts.turnHeld, opts.automatic ? { seated: !!opts.seated } : null);
   if (!turn) return false;
+  if (opts.automatic) beginTakeover(taskId);
   let attempt: Attempt | null = null;
   try {
     const was = attempt = await beginAttempt(taskId, turn);
@@ -376,7 +377,7 @@ export async function resumeAtGate(
     const base = await loadBase(taskId, opts.actingUserId);
     const { run } = was;
     // 读不了记录往外抛（这一轮记失败、报出原因），不从第一轮失忆地续谈（record.ts）。
-    const ctx = await ctxFromRecord(taskId, base, readRecord(taskId, run));
+    const ctx = await ctxFromRecord(taskId, base, await wholeRecord(taskId, run));
     // 关门那一行带上被关的那扇门的版本,和开门行配成一对(重启后内存里的门没了,版本取最近一次发出去的号)。
     let closing = 0;
     try { closing = await lastOpenedGateVersion(taskId); } catch { /* 读不了就不带版本,跟老记录一样 */ }
@@ -386,18 +387,23 @@ export async function resumeAtGate(
     };
     // 人点的当场就进「在跑」(停止按钮认它);系统自己接着谈的等 CLI 真起来才动:起跑前被停下、按住时,门、状态、
     // 意见全在原处,没有东西要往回改。
-    if (opts.automatic) ctx.start = { hold: async () => await noteResumeHold(taskId, opts.seated) ? "paused" : null, begun: () => { was.begun = true; return reopen(); } };
+    if (opts.automatic) ctx.start = { hold: async () => await noteResumeHold(taskId, opts.seated) ? "paused" : null, begun: async () => { was.begun = true; await reopen(); endTakeover(taskId); } };
     else await reopen();
 
-    if (action.kind === "reject" || action.kind === "approve") await settleGateNote(taskId);
+    if (action.kind === "reject" || action.kind === "approve") {
+      const waived = await pendingGateNote(taskId); // 用户不等它、直接收了这场讨论
+      if (waived) await settleGateNote(taskId, waived.id);
+    }
     if (action.kind === "reject") { await cancelRun(taskId); return true; }
     if (action.kind === "approve") { await completeRun(taskId, { decided: true }); return true; }
     await reDiscuss(ctx, action.kind, action.text, action.kind === "ask" ? action.target : undefined, action.attachments);
     await finishDiscussion(ctx);
   } catch (err) {
     if (attempt && !attempt.begun && err instanceof CanceledRun) { takeStopped(taskId); return false; } // 起跑前撤回:什么都没动过
-    await failDuet(taskId, err, turn, attempt);
+    const tell = () => appendUnheardTurn(taskId, action.kind === "ask" && action.target === "B" ? "B" : "A", `没能接着谈你刚才说的那句话：${err instanceof Error ? err.message : String(err)}。它还留着：重试，或者再说一句，都会一起送过去。`);
+    await failDuet(taskId, err, turn, attempt, { tell: opts.automatic ? tell : undefined });
   } finally {
+    if (opts.automatic) endTakeover(taskId);
     // 这一轮已经给出结论(成败都落进了任务状态),对调用方就是「真的启动过」—— 把那张
     // 启动回执补上。它平时由 `trackRun` 发,而 duet 在一个进程都没起就被闸拦下时压根走不到
     // 那里,于是 `seatThenStart` 回 409「任务未通过启动检查,尚未启动,请稍后重试」:两头都
@@ -434,19 +440,10 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
   // 附件(截图/文件)跟着人的这句话走:时间线上的气泡和讨论者拿到的 prompt 都带上它们,
   // 讨论者按路径自己 Read。成稿单点在 gateUserMessage。
   const message = gateUserMessage(text, attachments);
-  const note = await pendingGateNote(ctx.taskId);
-  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结。起跑前被停下、被按住,没起来,或者被拒收,
-  // 它还欠着,下一次接着谈(pending-note.ts)。排在发言开始那一行之前,时间线上仍是先看到人的话。
+  // 人的这句话跟第一位的发言一起落:讨论者确认收下了才写进记录、才算了结(asking.ts);明确没收下的在这一轮里接着送(launch.ts)。
+  // 排在发言开始那一行之前,时间线上仍是先看到人的话。
   const round = ctx.round;
-  let told = false;
-  const delivered = async () => {
-    if (told) return;
-    recordUserTurn(ctx.taskId, round, message, kind, tgt, note?.id);
-    told = true;
-    // 记录里那一行就是凭据,这一笔没写成不影响结论,也不该连累这一轮。
-    if (note) await settleGateNote(ctx.taskId, note.id).catch((error) => console.warn(`[navi] 讨论 ${ctx.taskId} 谈过的那句没清掉:`, error));
-  };
-  const launch = launchOf(ctx, delivered);
+  const launch = await askNote(ctx.taskId, { round, text: message, kind, target: tgt }, launchOf(ctx));
   const prompt = kind === "inject" ? P.injectFeedback(message, ctx.round) : P.question(message, ctx.round);
   // 回炉轮跟正常轮一样要有失败检查:失败的回合文本是空的/错的,吞下去会让任务
   // 带着垃圾状态继续合稿、重开 gate,甚至被批准完成。抛出去由外层 failDuet 落
@@ -455,13 +452,13 @@ async function reDiscuss(ctx: Ctx, kind: "inject" | "ask", text: string, target?
     const at = await speak(ctx, "A", round, prompt, { ask: kind === "ask", launch, extra: { forNote: true } });
     if (failed(at)) throw new Error(`讨论者 A 在回炉轮失败${at.error ? `：${at.error}` : ""}`);
     applyTurn(ctx, "A", at);
-    await delivered(); // 答出来了就是收到了,哪怕回执一直没落定
+    await launch.delivered(); // 答出来了就是收到了,哪怕回执一直没落定
   }
   if (tgt !== "A") {
     const bt = await speak(ctx, "B", round, prompt, { ask: kind === "ask", launch: tgt === "B" ? launch : undefined, extra: { forNote: true } });
     if (failed(bt)) throw new Error(`讨论者 B 在回炉轮失败${bt.error ? `：${bt.error}` : ""}`);
     applyTurn(ctx, "B", bt);
-    await delivered();
+    await launch.delivered();
   }
   ctx.lastUserNote = { text: message, target: tgt };
 }

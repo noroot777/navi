@@ -3,20 +3,19 @@
 // 门只在内存里（gates.ts），讨论记录是文件，跟库都不在一笔事务里。只凭「门开了」就答「收下了」的话，进程在两者
 // 之间没了，或记录那一下没写成，人说的话和随它交出去的附件就只剩一半。所以：
 //   收下 = 这句话连同附件的归属写进库（acceptGateNote，一笔事务），然后才放门、才答请求；
-//   了结 = 讨论者确认收下了它（launch.ts 的回执），这时才写进讨论记录、清掉。起跑前被停下、被拒收、说不上来，都还欠着。
-// 没了结的由谁接着办：开机、按住它的那边放开、它所在的队列空出来、调度 tick，都来问同一句（sweepPendingNotes）；
-// 这场讨论下一次走到收尾（重试、继续、重跑都会，index.ts finishDiscussion）。没人点的这几种都从 startOwed 一处起跑：跟别的
-// 自动起跑一样要轮得到它（前面的没完、同队有人在跑、同组名额满了都不起），轮不到就留在库里等下一次来问。
-// 欠着的是「这句话没谈」，不是「准你自己跑起来」：开机接着谈是没人点的起跑，收下之后被停下、被按住的（noteResumeHold）
-// 意见原样留着，等人重试、重跑或再说一句时一起谈。
-// 记录里那一行带着这句话的 id，它才是「谈过了」的凭据：清掉那一笔没写成，读的时候照样认得出来（recorded），不说第二遍。
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+//   了结 = 讨论者确认收下了它（launch.ts 的回执）：写进讨论记录、清掉，写不成的由 heard-lines.ts 补，不再当它欠着。
+//
+// 明确没送到的接着送，是**那一轮自己**的事（launch.ts）。一轮收了还没了结，就停在「等用户定」（endAsking）：重试、继续、重跑、
+// 再说一句时一起谈（index.ts finishDiscussion），此外没有谁会再把一场收了的讨论叫起来。
+// 收下之后还没有哪一轮收过的（进程没了、开工前被按住又放开），由系统接着办：开机、按住它的那边放开、它所在的队列空出来、
+// 调度 tick，都来问同一句（sweepPendingNotes），从 startOwed 一处起跑：跟别的自动起跑一样要轮得到它（前面的没完、同队有人
+// 在跑、同组名额满了都不起），轮不到就留在库里等下一次来问。欠着的是「这句话没谈」，不是「准你自己跑起来」：收下之后被停下、
+// 被按住的（noteResumeHold）意见原样留着。
+// 进程死在「拿去问了、回执还没记下」当中的，说不清收没收到：告诉用户，由他定，不自动再问一遍。
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { GateAction, TaskStatus } from "@navi/shared";
 import { db } from "../db/index.js";
 import { tasks } from "../db/schema.js";
-import { RUNS_DIR } from "../paths.js";
 import { handoffBlockReason } from "../handoff-guard.js";
 import { claimLaunchTurn } from "../launch-capacity.js";
 import { seatThenStart } from "../queue-seat.js";
@@ -26,23 +25,25 @@ import { setTaskStatus } from "../status.js";
 import { freezeFacts, takeFreeze } from "../turn-freeze.js";
 import { handUploads, type HandableUploads } from "../uploads.js";
 import { id } from "../util.js";
+import { heard, resumeHeardLines } from "./heard-lines.js";
+import { appendUnheardTurn } from "./timeline.js";
+import { readRows } from "./transcript-file.js";
 
 export type GateNoteAction = Extract<GateAction, { kind: "inject" | "ask" }>;
-export interface PendingNote { id: string; action: GateNoteAction; actingUserId: string | null }
-
-/** 已经写进讨论记录 = 讨论者收下过。读不了往外抛：当成「没写过」就会再说一遍。 */
-function recorded(taskId: string, noteId: string): boolean {
-  try {
-    return readFileSync(join(RUNS_DIR, taskId, "transcript.jsonl"), "utf8").includes(`"noteId":"${noteId}"`);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
+export interface PendingNote {
+  id: string; action: GateNoteAction; actingUserId: string | null;
+  /**
+   * 没有 = 收下之后还没有哪一轮收过；`now` = 正拿它去问讨论者，回执还没落定；`ended` = 问它的那一轮已经收了、没确认收下，等用户定。
+   * 只往后走：`ended` 之后不会再变回「没问过」。
+   */
+  asked?: "now" | "ended";
+  /** 盖 `now` 的是哪个进程：开机要告诉用户的是**上一个**进程死在当中的，不是这个进程正在问的。 */
+  askedBy?: string;
 }
 
 function owedNote(taskId: string, raw: string | null | undefined): PendingNote | null {
   const note = raw ? JSON.parse(raw) as PendingNote : null;
-  return note && !recorded(taskId, note.id) ? note : null;
+  return note && !heard(taskId, note.id) ? note : null;
 }
 
 /** 上一句收下了还没谈（那一轮没送到讨论者手里就断了）：两句并成一句一起谈，哪句都不丢。 */
@@ -78,10 +79,36 @@ export async function pendingGateNote(taskId: string): Promise<PendingNote | nul
   return owedNote(taskId, row?.note);
 }
 
-/** `noteId` 那一句谈过了；不带 = 用户不等它、直接收了这场讨论。迟到的确认只清自己那一句，不碰后来又收下的。 */
-export async function settleGateNote(taskId: string, noteId?: string): Promise<void> {
-  await db.update(tasks).set({ duetPendingNote: null })
-    .where(and(eq(tasks.id, taskId), noteId ? sql`json_extract(${tasks.duetPendingNote}, '$.id') = ${noteId}` : undefined));
+// 下面几笔都从「先读到的那一句」出发，写的时候那一列可能已经换成后来收下的另一句：一律按 noteId 认，对不上就什么都不动。
+const isNote = (taskId: string, noteId: string) => and(eq(tasks.id, taskId), sql`json_extract(${tasks.duetPendingNote}, '$.id') = ${noteId}`);
+
+/** 这句话不用再谈了：谈过了，或者用户不等它、直接收了这场讨论。 */
+export async function settleGateNote(taskId: string, noteId: string): Promise<void> {
+  await db.update(tasks).set({ duetPendingNote: null }).where(isNote(taskId, noteId));
+}
+
+const PROCESS = id();
+
+/** 马上要拿它去问了。 */
+export async function markAsking(taskId: string, note: PendingNote): Promise<void> {
+  await db.update(tasks).set({ duetPendingNote: sql`json_set(${tasks.duetPendingNote}, '$.asked', 'now', '$.askedBy', ${PROCESS})` }).where(isNote(taskId, note.id));
+}
+
+/**
+ * 这一次明确没问到，退回问之前那一笔：`note` 是问之前读到的。之前那一次本来就说不清的，照样说不清。
+ * 写不成就停在 `now`：没有谁会自己去问它，开机也只当成说不清。
+ */
+export async function unmarkAsking(taskId: string, note: PendingNote): Promise<void> {
+  const back = note.asked ? sql`json_set(${tasks.duetPendingNote}, '$.asked', 'ended')` : sql`json_remove(${tasks.duetPendingNote}, '$.asked', '$.askedBy')`;
+  await db.update(tasks).set({ duetPendingNote: back }).where(isNote(taskId, note.id))
+    .catch((error) => console.warn(`[navi] 讨论 ${taskId} 没送到的那句没记回去:`, error));
+}
+
+/** 一轮收了：还欠着的那句从此等用户定。占着回合锁调：收下新话也要先占到这把锁，盖不着它。 */
+export async function endAsking(taskId: string): Promise<void> {
+  await db.update(tasks).set({ duetPendingNote: sql`json_set(${tasks.duetPendingNote}, '$.asked', 'ended')` })
+    .where(and(eq(tasks.id, taskId), isNotNull(tasks.duetPendingNote)))
+    .catch((error) => console.warn(`[navi] 讨论 ${taskId} 没谈成的那句没记下来:`, error));
 }
 
 /**
@@ -100,7 +127,7 @@ export async function noteResumeHold(taskId: string, seated = false): Promise<st
 async function heldBack(taskId: string, seated: boolean): Promise<string | null> {
   const task = (await db.select({ status: tasks.status, stage: tasks.stage, handoff: tasks.handoff }).from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return "任务已删除";
-  if (!["awaiting_review", "done", "failed", ...(seated ? ["queued"] : [])].includes(task.status)) return `讨论停在 ${task.status}`;
+  if (![...RESUMABLE, ...(seated ? ["queued"] : [])].includes(task.status)) return `讨论停在 ${task.status}`;
   if (task.stage === "accepted" || task.stage === "merged") return "讨论已经验收";
   return handoffBlockReason(task.handoff) ?? (await freezeFacts(taskId, true))?.reason ?? null;
 }
@@ -116,30 +143,70 @@ async function heldBack(taskId: string, seated: boolean): Promise<string | null>
 const handledHere = new Set<string>();
 export const noteStarted = (taskId: string): void => { handledHere.add(taskId); };
 
+// 系统已经占住回合、还没落成「在跑」的那几场。这一段里欠账标成了「正在问」，状态和进程都还没有，从哪一样都推不出它活着，
+// 所以由接手的那一轮自己登记（index.ts resumeAtGate）：占到锁登记，落成「在跑」或者收了就划掉。
+const takingOver = new Set<string>();
+export const beginTakeover = (taskId: string): void => { takingOver.add(taskId); };
+export const endTakeover = (taskId: string): void => { takingOver.delete(taskId); };
+
+/** 没人点，它也会自己接着谈：正在接手的，或者还等着轮到它、也没人按着的。停止键认它（task-actions.ts）。 */
+export async function resumesByItself(task: typeof tasks.$inferSelect): Promise<boolean> {
+  if (task.archived || !RESUMABLE.includes(task.status)) return false;
+  if (takingOver.has(task.id)) return true;
+  if (!sweepable({ id: task.id, status: task.status, note: task.duetPendingNote })) return false;
+  const note = JSON.parse(task.duetPendingNote!) as PendingNote;
+  if (note.asked) return false; // 上一个进程问到一半的：巡检只会来告诉用户
+  try { if (heard(task.id, note.id)) return false; } catch { /* 记录读不了：读得成了还会接着谈 */ }
+  return !await heldBack(task.id, false);
+}
+
 /** 只给测试用：同一个进程里模拟重启。 */
 export const forgetHandledNotes = (): void => { handledHere.clear(); };
 
 type Owing = { id: string; groupId: string | null; note: string | null };
 
-/** 此刻该由系统接着谈的：停在闸口的，和收了口、这个进程还没交代过的。`within` = 只看这几条。 */
+/** 停在这几样上的才接着谈。 */
+const RESUMABLE = ["awaiting_review", "done", "failed"];
+
+/** 这一句还归系统管：停在闸口的，和收了口、这个进程还没交代过的；已经收过一轮的等用户定，这个进程正在问的不插手。 */
+function sweepable(task: { id: string; status: string; note: string | null }): boolean {
+  if (!task.note || !(task.status === "awaiting_review" || !handledHere.has(task.id))) return false;
+  const { asked, askedBy } = JSON.parse(task.note) as PendingNote;
+  return !asked || (asked === "now" && askedBy !== PROCESS);
+}
+
+/** 此刻该由系统来管的（sweepable）。`within` = 只看这几条。 */
 async function owing(within?: string[]): Promise<Owing[]> {
   const rows = await db.select({ id: tasks.id, groupId: tasks.groupId, note: tasks.duetPendingNote, status: tasks.status }).from(tasks).where(and(
     isNotNull(tasks.duetPendingNote), eq(tasks.archived, false), within && inArray(tasks.id, within),
-    inArray(tasks.status, ["awaiting_review", "done", "failed"]),
+    inArray(tasks.status, RESUMABLE as TaskStatus[]),
   ));
-  return rows.filter((task) => task.status === "awaiting_review" || !handledHere.has(task.id));
+  return rows.filter(sweepable);
 }
 
 /** 欠着的现在轮得到就接着谈；停着的留着（见文件头）。这一趟没办成的，之后每一次来问都会再办。 */
 export async function sweepPendingNotes(within?: string[]): Promise<void> {
+  if (!within) await resumeHeardLines().catch((error) => console.error("[navi] 讨论里收下的话没能清点，下一趟再来:", error));
   for (const task of await owing(within)) await startOwed(task);
+}
+
+const UNSURE_NOTE = "服务在这句话送给讨论者的当中断开了，说不清讨论者收没收到，没有自动再问一遍。它还留着：重试，或者再说一句，都会一起送过去。";
+
+/** 上一个进程死在问它的当中：告诉用户，由他定。先说再记：记那一笔没成会重来，说过的不说第二遍。 */
+async function tellUnsure(taskId: string, note: PendingNote): Promise<void> {
+  if (readRows(taskId).at(-1)?.error !== UNSURE_NOTE) {
+    await appendUnheardTurn(taskId, note.action.kind === "ask" && note.action.target === "B" ? "B" : "A", UNSURE_NOTE);
+  }
+  await db.update(tasks).set({ duetPendingNote: sql`json_set(${tasks.duetPendingNote}, '$.asked', 'ended')` }).where(isNote(taskId, note.id));
 }
 
 /** 起一条欠着的。返回时要么已经占到回合（谈多久不等），要么这一次没轮到。 */
 async function startOwed({ id: taskId, groupId, note }: Owing): Promise<void> {
   try {
     if (isTurnClaimed(taskId)) return;
-    if (!owedNote(taskId, note)) return void await settleGateNote(taskId, (JSON.parse(note!) as PendingNote).id); // 谈过了，只是账没清
+    const owed = owedNote(taskId, note);
+    if (!owed) return void await settleGateNote(taskId, (JSON.parse(note!) as PendingNote).id); // 谈过了，只是账没清
+    if (owed.asked) return void await tellUnsure(taskId, owed);
     if (await heldBack(taskId, false)) return;
     if ((await queueBlockers(taskId)).length) return;
     const claim = await claimLaunchTurn(taskId, groupId);

@@ -1,36 +1,16 @@
-import { appendFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerEvent } from "@navi/shared";
 import { bus } from "../bus.js";
 import { RUNS_DIR } from "../paths.js";
 import { now } from "../util.js";
-
-export function recordUserTurn(
-  taskId: string,
-  round: number,
-  text: string,
-  kind: "inject" | "ask",
-  target?: "A" | "B",
-  /** 这句话在 pending-note.ts 里的身份：写进这一行才算了结，所以写不进去往外抛。 */
-  noteId?: string,
-) {
-  const at = now();
-  try {
-    appendFileSync(
-      join(RUNS_DIR, taskId, "transcript.jsonl"),
-      JSON.stringify({ round, speaker: "user", text, at, target, kind, noteId }) + "\n",
-    );
-  } catch (error) {
-    if (noteId) throw error;
-  }
-  bus.publish({ type: "duet.user", taskId, round, text, at, target, kind });
-}
+import { currentRun, lastRound, readRecord } from "./record.js";
+import { appendRow } from "./transcript-file.js";
 
 export function recordGateEvent(event: Extract<ServerEvent, { type: "duet.gate" }>) {
   try {
-    const runDir = join(RUNS_DIR, event.taskId);
-    mkdirSync(runDir, { recursive: true });
-    appendFileSync(join(runDir, "transcript.jsonl"), JSON.stringify(event) + "\n");
+    mkdirSync(join(RUNS_DIR, event.taskId), { recursive: true });
+    appendRow(event.taskId, event);
   } catch {
     /* best effort */
   }
@@ -39,9 +19,8 @@ export function recordGateEvent(event: Extract<ServerEvent, { type: "duet.gate" 
 
 export function recordTurnStart(event: Extract<ServerEvent, { type: "duet.progress" }> & { phase: "start" }) {
   try {
-    const runDir = join(RUNS_DIR, event.taskId);
-    mkdirSync(runDir, { recursive: true });
-    appendFileSync(join(runDir, "transcript.jsonl"), JSON.stringify(event) + "\n");
+    mkdirSync(join(RUNS_DIR, event.taskId), { recursive: true });
+    appendRow(event.taskId, event);
   } catch {
     /* best effort */
   }
@@ -64,11 +43,16 @@ export function recordTurnStart(event: Extract<ServerEvent, { type: "duet.progre
  */
 export function recordTurnDiagnostic(event: Extract<ServerEvent, { type: "agent.event" }>) {
   try {
-    const runDir = join(RUNS_DIR, event.taskId);
-    mkdirSync(runDir, { recursive: true });
-    appendFileSync(join(runDir, "transcript.jsonl"), JSON.stringify(event) + "\n");
+    mkdirSync(join(RUNS_DIR, event.taskId), { recursive: true });
+    appendRow(event.taskId, event);
   } catch {
     /* best effort:落不下就退回「只有实时那一路」,不该掀翻正在跑的回合 */
   }
   bus.publish(event);
+}
+
+/** 人说的那句没有哪一轮说得出它的下场（进程死在问的当中，或者没能接着谈）：补一行失败的，刷新后看得见。写不成往外抛。 */
+export async function appendUnheardTurn(taskId: string, speaker: "A" | "B", error: string): Promise<void> {
+  const { rows } = readRecord(taskId, await currentRun(taskId));
+  appendRow(taskId, { round: lastRound(rows) + 1, speaker, text: "", raised: false, agrees: false, forNote: true, error, at: now() });
 }

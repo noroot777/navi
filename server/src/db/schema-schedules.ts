@@ -136,4 +136,7 @@ export const scheduledMessages = sqliteTable("scheduled_messages", {
   turnReturnedAt: text("turn_returned_at"),
   // 哨兵输出那一批在这一刻之前不投递，等紧跟着的「结束」并进来（monitor-events.ts `pushToTask`）。
   mergeHoldUntil: text("merge_hold_until"),
+  // 按下「停止全组」那一刻这一句已经该送了、还没送到（team/halt-boundary.ts）。非空 = 不许再替它开台；正在送的那一次
+  // 要是送到了照常记 sent，否则取消。
+  haltedAt: text("halted_at"),
 });

@@ -42,7 +42,7 @@ import { taskStartStatus } from "./task-start-status.js";
 import { isTurnClaimed, releaseTurn, turnSourceReview, whenTurnIdle } from "./runs.js";
 import type { TurnIdentity, TurnSource } from "./runs.js";
 import { forgetStalled, forgetTiming, markDue, noteBusyAgain, noteDeliveryTiming, noteStalledPending, pendingMessageLabel, settleBusyAgain } from "./pending-delivery-timing.js";
-import { forgetRedelivery, retryBlocked, scheduleRedelivery } from "./pending-redelivery.js";
+import { forgetRedelivery, retryBlocked } from "./pending-redelivery.js";
 import { deliveryInFlight, holdInFlight } from "./pending-in-flight.js";
 import { monitorBlockedReason, monitorIdFromOrigin } from "@navi/shared/monitor";
 import { monitorEventSourceState } from "./monitor-session.js";
@@ -54,7 +54,7 @@ import { handUploads, type HandableUploads } from "./uploads.js";
 import { dispatchPendingMessage } from "./pending-dispatch.js";
 import { pendingMessageOrder } from "./pending-monitor-batch.js";
 import { botOfTask, loadBotIndex } from "./bot/registry.js";
-import { hasPendingDeliveryRecovery } from "./pending-delivery-recovery.js";
+import { hasPendingDeliveryRecovery, recoverPendingDelivery } from "./pending-delivery-recovery.js";
 import { insertAfterMessage, withAfterGates, type AfterGate } from "./pending-after.js";
 import { forgetDeliveryCrossing } from "./delivery-crossing.js";
 import { endNotOwed, endOwedOrigins, finishingNow } from "./monitor-end-owed.js";
@@ -168,6 +168,7 @@ export function pendingMessageRow(input: {
     turnHandoff: null,
     turnReturnedAt: null,
     mergeHoldUntil: input.mergeHoldUntil ?? null,
+    haltedAt: null,
   };
 }
 
@@ -208,13 +209,17 @@ function forgetDeliveryBookkeeping(messageId: string): void {
 // **只还自己那一次**(./delivery-fence.ts):传进来的必须是领取那一刻的行。上一版只按 id 写,
 // 第一次投递迟到的补偿能把第二次已被收下的投递的租约清掉 —— 同一条消息执行两遍
 // (第 1 轮自由审查 F1,端到端实测)。
-export async function abortDelivery(message: Row | Row[]): Promise<void> {
+//
+// 返回还掉的里面已经被「停止全组」盖了章的那几条:送的途中才停的,还回来就该了结,不再重投。
+export async function abortDelivery(message: Row | Row[]): Promise<string[]> {
   const messages = Array.isArray(message) ? message : [message];
-  if (!messages.length) return;
-  await db
+  if (!messages.length) return [];
+  const released = await db
     .update(scheduledMessages)
     .set({ deliveringSince: null })
-    .where(and(leasesHeldBy(messages), eq(scheduledMessages.status, "pending")));
+    .where(and(leasesHeldBy(messages), eq(scheduledMessages.status, "pending")))
+    .returning({ id: scheduledMessages.id, haltedAt: scheduledMessages.haltedAt });
+  return released.filter((row) => row.haltedAt).map((row) => row.id);
 }
 
 export async function cancelPendingMessage(message: Row, reason: string, label = pendingMessageLabel(message.mode)): Promise<void> {
@@ -419,7 +424,8 @@ async function scanPendingMessages(taskId?: string): Promise<void> {
       // 下一次允许重试的时刻没到就不碰:退避只写在重投定时器上管不住别的触发源 ——
       // 失败结算钩子、队列唤醒触发的扫描会绕过它,形成「失败→结算唤醒→再失败」的
       // 自激循环(第 6 轮审查:目录不修复时 2 秒 24 次失败)。
-      if (retryBlocked(m.id, at.getTime())) continue;
+      // 退避管的是「再送一次」;已经停掉的只差了结,不等。
+      if (!m.haltedAt && retryBlocked(m.id, at.getTime())) continue;
       const t = (await db.select().from(tasks).where(eq(tasks.id, m.taskId))).at(0) ?? null;
       const execution = pendingExecutionIntent(m, t);
       if (execution !== m.execution) {
@@ -588,11 +594,9 @@ export async function handDuePendingMessageToRun(
       // 这条路由调用方在回合空着时拉起,没有「等回合退干净」一段,两个时间点同值。
       noteDeliveryTiming(taskId, { dueAt, busyMs, queuedAt, idleAt: queuedAt, at: sentAt });
     },
-    onReturn: async (why) => {
-      await abortDelivery(claimed);
-      scheduleRedelivery(due, why);
-    },
+    onReturn: (why) => giveBack(why),
   });
+  const giveBack = (why: string) => recoverPendingDelivery([claimed], new Map(), [], why);
   try {
     const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0) ?? null;
     const execution = pendingExecutionIntent({ ...due, execution: true }, task && { ...task, status: taskStartStatus(task) });
@@ -624,16 +628,17 @@ export async function handDuePendingMessageToRun(
       // 判据只看协议定论:accepted 一次都不授权归还(第 2 轮自由审查 F1)。
       // 起跑异常被 continueTask 内部吸收(结算 failed 后返回 true)时必须归还租约,
       // 否则恢复后的重试与扫描(都只看无租约的 pending 行)永远绕开这条消息。
-      await abortDelivery(claimed);
+      await giveBack(started ? "回合起跑失败，原文退回待发送" : "回合被其它执行抢占或工作区正被验收占用");
       lease.callerReturned(); // 这一次我已经还了:租约那条补偿到此了结,不许再醒来碰这一行
-      scheduleRedelivery(due, started ? "回合起跑失败，原文退回待发送" : "回合被其它执行抢占或工作区正被验收占用");
     }
     return true;
   } catch (error) {
     if (!lease.callerMustReturn()) return true; // 已进会话之后才炸的是运行事故,不是未送达
     if (!handedOff && opts.turnHeld) releaseTurn(taskId, opts.turnHeld);
     const detail = error instanceof Error ? error.message : String(error);
-    await cancelPendingMessage(due, `续跑失败：${detail}`).catch(() => {});
+    // 抛错只说明这一次没送成,原话留着重投(同 pending-dispatch.ts)。
+    await giveBack(`还没送达就出错了，原文退回待发送：${detail}`);
+    lease.callerReturned();
     return true;
   } finally {
     release();

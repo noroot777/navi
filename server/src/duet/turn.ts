@@ -7,7 +7,7 @@
  * `Turn`。
  */
 
-import { mkdirSync, createWriteStream, appendFileSync } from "node:fs";
+import { mkdirSync, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { eq, sql } from "drizzle-orm";
@@ -18,7 +18,7 @@ import { closeSessionTurns, freshTurnFields, nextTurnStart, openTurn, primeTurnS
 import { sessions } from "../db/schema.js";
 import { bus } from "../bus.js";
 import { id, now } from "../util.js";
-import { adoptRun, trackRun, untrackRun, discardStartingRun, isCanceling, peekStopped, CanceledRun } from "../runs.js";
+import { adoptRun, untrackRun, discardStartingRun, isCanceling, peekStopped, CanceledRun } from "../runs.js";
 import type { AgentExecutor } from "../executors/types.js";
 import {
   LOST_SESSION_PATCH,
@@ -40,9 +40,10 @@ import { clearTurnStall, trackTurnStall, watchTurnSilence, type StallActions } f
 import { clearSessionStalled, markSessionStalled } from "../session-stall-flag.js";
 import { clearStallFailure } from "../turn-stall-verdict.js";
 import { cliConfigDirColumn, runEnvForOwner, sessionResumableHere } from "../auth/run-env.js";
-import { confirmDelivery, NOT_DELIVERED_NOTE, refuseIfStopped, type TurnLaunch } from "./launch.js";
+import { launchTurn, resendingNote, undeliveredNote, type TurnLaunch } from "./launch.js";
 import { noteStarted } from "./pending-note.js";
 import { recordTurnDiagnostic, recordTurnStart } from "./timeline.js";
+import { appendRow } from "./transcript-file.js";
 import { createTurnTrace } from "./turn-trace.js";
 import { withoutTurnIdentity } from "../turn-identity.js";
 
@@ -191,27 +192,49 @@ export async function runTurn(args: {
   // 复用同一行会话之前把库里用过的最晚起点接回水位（理由同 orchestrator,见
   // session-turns.ts 的 primeTurnStarts）。必须排在下面那条「不再有 await」之前。
   if (reuseRowId) await primeTurnStarts(reuseRowId);
-  // 讨论的每一次发言都从这里起跑,停没停在这里定论(同单飞那条路,turn-freeze.ts):先取持久事实(最后一个 await),再同步判。
-  refuseIfStopped(taskId, await args.launch?.hold?.() ?? null);
-  // 会话行 id 先定下来（纯 `id()`,不碰库、不 await,所以不破坏「这一句之后到 run 之间全同步」
-  // 那条不变量）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
+  // 会话行 id 先定下来（纯 `id()`,不碰库、不 await）：起点要按它从身份层分配,见 session-turns.ts 的 nextTurnStart。
   const rowId = reuseRowId ?? id();
-  const turnStart = nextTurnStart(rowId);
-  const handle = executor.run({
-    prompt,
-    cwd,
-    sessionId: resumeCliId || undefined,
-    // 个人 CLI 配置目录 + git 署名(§八)。
-    // **不给讨论者回合身份,并且要确保它是真的没有**:讨论者没有完成协议,duet 的结算
-    // 由这条流水线自己做,凭空发一个没登记进 tasks.activeTurnToken 的令牌只会让每个
-    // 消费者都拒收。但「不设」不等于「没有」—— 子进程默认继承 server 自己的环境,
-    // 而 navi 从一个 navi 任务里启动时那几个变量是有值的(实测:duet 的假 CLI 收到了
-    // **另一个任务**的 NAVI_TASK_ID)。借来的身份比没有身份更糟,所以显式清掉 ——
-    // 清哪几个由 `withoutTurnIdentity` 一处说了算(别在这里自己列名字)。
-    env: withoutTurnIdentity({ ...runEnv }),
+  let turnStart = "";
+  let waiting = false;
+  const { handle, lastWord } = await launchTurn(taskId, args.launch, (waitMs, why) => {
+    // 等着再送的这段时间,页面上要看得见在等什么:先把这一轮的气泡开出来,真起跑时接着用同一个(duetState.ts)。
+    waiting = true;
+    recordTurnStart({ type: "duet.progress", taskId, round, speaker, phase: "start", startedAt: turnStart });
+    recordTurnDiagnostic({
+      type: "agent.event", taskId, sessionId: rowId, role,
+      event: { kind: "error", message: resendingNote(waitMs, why), level: "notice", affectsTurn: false },
+    });
+  }, () => {
+    turnStart = nextTurnStart(rowId);
+    const run = executor.run({
+      prompt,
+      cwd,
+      sessionId: resumeCliId || undefined,
+      // 个人 CLI 配置目录 + git 署名(§八)。
+      // **不给讨论者回合身份,并且要确保它是真的没有**:讨论者没有完成协议,duet 的结算
+      // 由这条流水线自己做,凭空发一个没登记进 tasks.activeTurnToken 的令牌只会让每个
+      // 消费者都拒收。但「不设」不等于「没有」—— 子进程默认继承 server 自己的环境,
+      // 而 navi 从一个 navi 任务里启动时那几个变量是有值的(实测:duet 的假 CLI 收到了
+      // **另一个任务**的 NAVI_TASK_ID)。借来的身份比没有身份更糟,所以显式清掉 ——
+      // 清哪几个由 `withoutTurnIdentity` 一处说了算(别在这里自己列名字)。
+      env: withoutTurnIdentity({ ...runEnv }),
+    });
+    noteStarted(taskId);
+    return run;
+  }).catch((error: unknown) => {
+    // 等着再送的时候停下的(或者再起没起来):开出来的那个气泡得有个交代,刷新后也看得见那句话还留着。
+    if (waiting) {
+      const notice = undeliveredNote("refused");
+      const at = now();
+      try {
+        appendRow(taskId, { ...args.extra, round, speaker, text: "", raised: false, agrees: false, notice, startedAt: turnStart, at });
+      } catch { /* best effort */ }
+      // 开着的页面跟刷新后看到的是同一个收尾。
+      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: notice, at } });
+      bus.publish({ type: "duet.progress", taskId, round, speaker, phase: "end", at, startedAt: turnStart });
+    }
+    throw error;
   });
-  trackRun(taskId, handle);
-  noteStarted(taskId);
   let cliId = handle.sessionId;
 
   // **从这里到函数末尾是这一轮两样登记的作用域** —— 执行器句柄（上面那句 `trackRun`）与
@@ -225,8 +248,6 @@ export async function runTurn(args: {
   // 全部出口都在这道 finally 下面:初始化抛、消费抛、收尾写库抛、被停(CanceledRun)、正常
   // return。
   try {
-    await args.launch?.begun?.();
-    const delivered = args.launch?.delivered && await confirmDelivery(taskId, handle, args.launch.delivered);
     if (!reuseRowId) {
       await db.insert(sessions).values({
         id: rowId,
@@ -467,10 +488,12 @@ export async function runTurn(args: {
         event: { kind: "system", text: note, at: now() },
       });
     }
-    if (delivered && !delivered() && (exit !== 0 || errorMsg)) { // 答出来了就是收到了
-      noticeMsg = `${noticeMsg ?? ""}\n${NOT_DELIVERED_NOTE}`.trim();
-      out.write("⚠ " + NOT_DELIVERED_NOTE + "\n");
-      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: NOT_DELIVERED_NOTE, at: now() } });
+    const word = lastWord && (exit !== 0 || errorMsg) ? await lastWord() : "accepted"; // 答出来了就是收到了
+    if (word !== "accepted") {
+      const note = undeliveredNote(word);
+      noticeMsg = `${noticeMsg ?? ""}\n${note}`.trim();
+      out.write("⚠ " + note + "\n");
+      bus.publish({ type: "agent.event", taskId, sessionId: rowId, role, event: { kind: "system", text: note, at: now() } });
     }
     // 关流放在**所有** out.write 之后。写已 end 的流不是静默丢弃,是 stream 上一个没人听的
     // 'error' 事件('ERR_STREAM_WRITE_AFTER_END'),会当场把整个 server 打崩 —— 而且只在
@@ -518,10 +541,7 @@ export async function runTurn(args: {
     // events). Includes errors and non-fatal notices so reload preserves the same meaning as live SSE.
     // `exit` / `cut` 是给「从停下处接着谈」认的（record.ts）：光看正文，说到一半的跟说完的长得一样。
     try {
-      appendFileSync(
-        join(runDir, "transcript.jsonl"),
-        JSON.stringify({ ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, exit, ...(cut ? { cut } : {}), notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined }) + "\n",
-      );
+      appendRow(taskId, { ...args.extra, round, speaker, text, raised, agrees, conclusion, error: errorMsg, exit, ...(cut ? { cut } : {}), notice: noticeMsg, startedAt: turnStart, at: endIso, durationMs, events: trace, images: images.length ? images : undefined });
     } catch {
       /* best effort */
     }
