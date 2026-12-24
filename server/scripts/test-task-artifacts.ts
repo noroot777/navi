@@ -127,6 +127,13 @@ try {
     "既提交过又刚改过时报最靠近当下的那一档",
   );
 
+  // 没提交的源码再多，也不能把排在后面的产物挤没（逐条画出来的面板只读前 2000 条）。
+  for (let index = 0; index < 2000; index += 1) write(`many/${index}.txt`, "x");
+  write("zz-result.html", "<p>done</p>");
+  assert.equal(originOf(await read(), "zz-result.html"), "working");
+  rmSync(join(repo, "many"), { recursive: true });
+  rmSync(join(repo, "zz-result.html"));
+
   // ── 被 .gitignore 挡着 ────────────────────────────────────────────────────
   write("output/渲染.png");
   touchAt("output/渲染.png", after);

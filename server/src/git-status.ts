@@ -98,8 +98,11 @@ function kindOf(code: string): ScmChangeKind {
  * 一个文件可以**同时**落在 staged 和 unstaged 里（`MM` = 暂存了一版、之后又改了），
  * 这是 git 的真实状态，不是重复项：VSCode 也是两边都显示。合并成一条会让「暂存后
  * 又改了什么」这件事彻底看不见。
+ *
+ * `limit` 是给逐条画出来的面板封顶的；读完还要自己再筛的调用方传 `Infinity`，否则要找的那几条
+ * 可能正好排在上限后面。
  */
-export function parseStatusV2(output: string): Omit<ScmStatus, "operation"> {
+export function parseStatusV2(output: string, limit = MAX_ENTRIES): Omit<ScmStatus, "operation"> {
   const branch: ScmBranchInfo = {
     head: null, detached: false, oid: null, upstream: null, ahead: null, behind: null,
   };
@@ -135,7 +138,7 @@ export function parseStatusV2(output: string): Omit<ScmStatus, "operation"> {
 
     const type = line[0];
     if (type !== "1" && type !== "2" && type !== "u" && type !== "?") continue;
-    if (count >= MAX_ENTRIES) {
+    if (count >= limit) {
       truncated = true;
       // 重命名记录后面还跟着一个原路径 token，跳过它，否则它会被当成下一条记录。
       if (type === "2") i += 1;

@@ -10,32 +10,39 @@ import type { CommitEvidence } from "./task-artifact-scope.js";
 /** `unknown` = 比不了（转换过滤器起不来、它那一版不是普通文件）。不等于一致，也不等于不一致，要一路带到界面上。 */
 export type VersionCheck = "match" | "mismatch" | "unknown";
 
-/** 一次 hash-object 最多核这么多条；批量失败时退回逐条核，挑出读不出来的那几条。 */
+/** 一条 hash-object 最多核这么多个、路径加起来最多这么长（Windows 的命令行上限是三万多个字符）。 */
 const BATCH = 256;
+const BATCH_CHARS = 24_000;
 
-/** 磁盘上这些文件各自的内容编号，读不出来的没有这一项。 */
+/**
+ * 磁盘上这些文件各自的内容编号，读不出来的没有这一项。
+ *
+ * 路径走参数，不走 `--stdin-paths`：那边按行读，还把双引号开头的当成转义过的名字，`"a".html` 会被
+ * 读成另一个文件 `a`，而且照样报成功。
+ */
 async function diskBlobs(rootPath: string, paths: readonly string[], flags: readonly string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const hash = async (batch: readonly string[], args: readonly string[], input?: string) => {
-    const { stdout } = await exec("git", ["--no-optional-locks", "-C", rootPath, "hash-object", ...flags, ...args], {
-      input, maxBuffer: 16 * 1024 * 1024,
-    });
+  const hash = async (batch: readonly string[]) => {
+    const { stdout } = await exec("git", ["--no-optional-locks", "-C", rootPath, "hash-object", ...flags, "--", ...batch]);
     const ids = stdout.split("\n");
-    batch.forEach((path, index) => {
-      const id = ids[index]?.trim();
-      if (id) out.set(path, id);
-    });
+    batch.forEach((path, index) => out.set(path, ids[index]!.trim()));
   };
-  const alone = async (path: string) => hash([path], ["--", path]).catch(() => {});
-  // 带换行的路径塞不进逐行协议，单独核。
-  const lines = paths.filter((path) => !/[\r\n]/.test(path));
-  for (const path of paths) if (/[\r\n]/.test(path)) await alone(path);
-  for (let at = 0; at < lines.length; at += BATCH) {
-    const batch = lines.slice(at, at + BATCH);
+  const batches: string[][] = [];
+  let room = 0;
+  for (const path of paths) {
+    if (room < path.length || batches.at(-1)!.length >= BATCH) {
+      batches.push([]);
+      room = BATCH_CHARS;
+    }
+    batches.at(-1)!.push(path);
+    room -= path.length + 3; // 空格和引号
+  }
+  for (const batch of batches) {
     try {
-      await hash(batch, ["--stdin-paths"], batch.map((path) => `${path}\n`).join(""));
+      await hash(batch);
     } catch {
-      for (const path of batch) await alone(path);
+      // 一个坏文件会让整批失败：逐条再核，挑出读不出来的那几条。
+      for (const path of batch) await hash([path]).catch(() => {});
     }
   }
   return out;

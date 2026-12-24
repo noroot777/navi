@@ -114,30 +114,36 @@ export interface ChangedPath {
 }
 
 /**
- * 问 `git diff` / `git log`「动过哪些路径、各自落成什么内容」，输出按 NUL 切开后交给 `parseRawChanges`。
+ * 问 `git diff` / `git log`「动过哪些路径、各自落成什么内容」。`--format` 打出来的那一段原样夹在中间
+ * （字符串）。文件名里什么字节都可能有，所以只按 NUL 切，哪一段是路径由它前面那条记录说了算。
+ *
  * 认「改了名又改了几行」要读内容，缺一个内容对象整条命令就失败；那时只认内容没变的改名，不用读。
  */
-export async function readRawChanges(repo: string, command: "diff" | "log", args: readonly string[]): Promise<string> {
+export async function readRawChanges(
+  repo: string,
+  command: "diff" | "log",
+  args: readonly string[],
+): Promise<(ChangedPath | string)[]> {
   const read = (renames: string) => exec(
     "git",
     ["--no-optional-locks", "-C", repo, command, "--raw", "--no-abbrev", renames, "-z", ...args],
     { maxBuffer: 64 * 1024 * 1024 }, // 一行约两百字节，几万个文件的提交也要装得下
   );
-  return (await read("-M").catch(() => read("-M100%"))).stdout;
-}
-
-/** `readRawChanges` 的输出（已按 NUL 切开）→ 动过的文件。改名占三段，取新名字。 */
-export function parseRawChanges(fields: readonly string[]): ChangedPath[] {
-  const changed: ChangedPath[] = [];
+  const fields = (await read("-M").catch(() => read("-M100%"))).stdout.split("\0");
+  const records: (ChangedPath | string)[] = [];
   for (let index = 0; index < fields.length;) {
+    const field = fields[index++]!;
     // `git log` 会在每个提交的第一条前面多插一个换行。
-    const [, mode, blob, status] = /^\n?:\d+ (\d+) [\da-f]+ ([\da-f]+) ([A-Z])\d*$/.exec(fields[index++]!) ?? [];
-    if (!status) continue;
-    if (status === "R" || status === "C") index += 1;
+    const [, mode, blob, status] = /^\n?:\d+ (\d+) [\da-f]+ ([\da-f]+) ([A-Z])\d*$/.exec(field) ?? [];
+    if (!status) {
+      if (field) records.push(field);
+      continue;
+    }
+    if (status === "R" || status === "C") index += 1; // 改名占三段，取新名字
     const path = fields[index++];
-    if (path) changed.push({ path, added: status === "A", blob: mode === "120000" || mode === "160000" ? null : blob! });
+    if (path) records.push({ path, added: status === "A", blob: mode === "120000" || mode === "160000" ? null : blob! });
   }
-  return changed;
+  return records;
 }
 
 export interface ChangedPaths {
@@ -151,7 +157,7 @@ export interface ChangedPaths {
 }
 
 async function changedPathsBetween(repo: string, base: string, head: string): Promise<ChangedPaths> {
-  const changed = parseRawChanges((await readRawChanges(repo, "diff", [base, head])).split("\0"));
+  const changed = (await readRawChanges(repo, "diff", [base, head])).filter((record) => typeof record !== "string");
   return {
     available: true,
     paths: changed.map(({ path }) => path),

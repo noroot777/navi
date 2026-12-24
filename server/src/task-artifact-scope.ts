@@ -3,7 +3,7 @@ import { db } from "./db/index.js";
 import { sessions, tasks } from "./db/schema.js";
 import { execFileText as exec } from "./exec.js";
 import type { WorkspaceRoot } from "./file-browser.js";
-import { parseRawChanges, readRawChanges } from "./git-diff.js";
+import { readRawChanges, type ChangedPath } from "./git-diff.js";
 import { pathLens, type PathLens } from "./task-artifact-paths.js";
 import { runWindows, type RunWindow } from "./task-artifact-windows.js";
 import { existingTaskWorkspacePath, isolatedWorkspaceOwner } from "./task-workspace.js";
@@ -172,11 +172,14 @@ export async function committedInWindows(
 }
 
 async function commitsBetween(root: string, range: string[]) {
-  // 0x01 打头标出每个提交，路径里不会有它；路径走 `-z`，带引号、换行的文件名才原样出来。
-  const output = await readRawChanges(root, "log", [...range, `--max-count=${MAX_WINDOW_COMMITS}`, "--format=%x01%H %ct"]);
-  return output.split("\x01").slice(1).map((chunk) => {
-    const [header, ...fields] = chunk.split("\0");
-    const [hash, seconds] = header!.split(" ");
-    return { hash: hash!, at: Number(seconds) * 1000, files: parseRawChanges(fields) };
-  });
+  const commits: { hash: string; at: number; files: ChangedPath[] }[] = [];
+  // `log.showSignature` 打开时会在提交前面插一段验签文字，关掉。
+  const args = [...range, `--max-count=${MAX_WINDOW_COMMITS}`, "--no-show-signature", "--format=%H %ct"];
+  for (const record of await readRawChanges(root, "log", args)) {
+    if (typeof record === "string") {
+      const [hash, seconds] = record.split(" ");
+      commits.push({ hash: hash!, at: Number(seconds) * 1000, files: [] });
+    } else commits.at(-1)?.files.push(record);
+  }
+  return commits;
 }

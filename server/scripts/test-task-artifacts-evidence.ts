@@ -109,6 +109,11 @@ try {
   assert.equal(await both.conf("GitB00000002", "a/out.png"), "concurrent");
   assert.equal(await both.conf("GitB00000002", "b/late.png"), "timed", "A 收工之后只有 B 在跑：不点名，仍是候选");
   assert.equal(await both.conf("GitA00000001", "b/late.png"), null);
+  // 文件名里什么字节都可能有，提交日志里照样原样认出来。
+  for (const name of ["b/r\x01p.html", "b/\n:换行.html", 'b/"引号".html']) {
+    both.commit(name, name, minutes(S0, 46));
+    assert.equal(await both.conf("GitB00000002", name), "timed", JSON.stringify(name));
+  }
   assert.equal(await both.conf("GitA00000001", "a/早.png"), "concurrent", "现在这份是两边都在时改出来的未提交版本：按改动那一刻认");
 
   // ── 2. 「动过这条路径」不等于「现在这份是它那一版」 ──────────────────────────
@@ -212,6 +217,14 @@ try {
   hand.git(["commit", "-q", "-m", "site"], minutes(S6, 12));
   assert.equal(await hand.conf("HandA0000008", "site/index.html"), "exact", "亲手写下、一字未变：不问那一刻还有谁");
   assert.equal(await hand.conf("HandB0000009", "site/index.html"), null, "现在这份正是 A 亲手写下的：B 那边不列");
+  // 仓库里本来就有、写过一遍又跟原来一样的：是它写的，但不是它新做的。
+  const S6b = sceneAt(8);
+  hand.commit("site/旧说明.md", "same", minutes(S6b, -30));
+  await runTask("HandC0000016", S6b, minutes(S6b, 40), hand.repo, "hand");
+  const old = join(hand.repo, "site/旧说明.md");
+  await recordTaskWrites("HandC0000016", "s-HandC0000016", { kind: "writes", paths: [old], digests: { [old]: contentDigest("same")! } }, iso(minutes(S6b, 10)));
+  const kept = (await hand.read("HandC0000016")).artifacts.find((a) => a.path === "site/旧说明.md");
+  assert.deepEqual([kept?.confidence, kept?.edited], ["exact", true]);
 
   // ── 5. 验收之后：按冻结的那一段认 ─────────────────────────────────────────────
   // worktree 和分支随验收清理，面板退到主仓展示；会话的工作目录已经不在了，区间全是估出来的。
@@ -291,6 +304,13 @@ try {
     "没改过的一个都不许说成「后来又改过」",
   );
   done.put(".git/info/attributes", "");
+  // 双引号开头的名字：不能去读引号里那个名字的文件，把别人的内容当成它的。
+  done.put("plain", "original");
+  done.commit('"plain".html', "original", minutes(S7, 98));
+  await runTask("Quoted000017", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: head() });
+  assert.equal(await done.conf("Quoted000017", '"plain".html'), "exact");
+  done.put('"plain".html', "changed");
+  assert.equal(await done.conf("Quoted000017", '"plain".html'), "revised");
 
   // 有验收记录却读不出来：退回按时间找，但原因要说。
   await runTask("LostSnap0014", S7, minutes(S7, 30), gone, "done", { ...accepted, acceptedMergeCommit: "0".repeat(39) + "1" });

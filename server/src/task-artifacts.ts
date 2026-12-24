@@ -128,7 +128,7 @@ async function gatherClues(root: WorkspaceRoot, prefix: string, sources: {
   /** 任务分支（或验收快照）动过的文件，`available=false` = 没有可比的。 */
   changed: ChangedPaths;
   windows: Parameters<typeof committedInWindows>[1];
-  /** 工作区状态、被忽略的文件自己不带归属，先得有「在这个目录里干过活」这一条才读。 */
+  /** 工作区状态、被忽略的文件自己不带归属，先得有「在这个目录里干过活」这一条才算数。 */
   worked: boolean;
   written: readonly string[];
   focus: readonly string[];
@@ -140,13 +140,16 @@ async function gatherClues(root: WorkspaceRoot, prefix: string, sources: {
     clue.origins.add(origin);
     clues.set(path, { ...clue, ...evidence, fresh: clue.fresh || fresh });
   };
+  const written = new Set(sources.written);
   const relocate = (path: string) => (path.startsWith(prefix) ? path.slice(prefix.length) : null);
 
-  if (root.gitRepo && sources.worked) {
+  if (root.gitRepo && (sources.worked || written.size)) {
     await attempt("读工作区改动", async () => {
-      const status = await readFileGitStatus(root.path);
+      // 不设上限：里面大半是源码，先截断再挑产物，要找的那几个可能正好在后面。
+      const status = await readFileGitStatus(root.path, Infinity);
       if (status.error) throw new Error(status.error);
       for (const { path, kind } of status.changes) {
+        if (!sources.worked && !written.has(path)) continue;
         if (kind !== "deleted") remember(path, "working", kind === "added" || kind === "untracked");
       }
     }, undefined);
@@ -172,9 +175,10 @@ async function gatherClues(root: WorkspaceRoot, prefix: string, sources: {
     }, undefined);
   }
   // 亲手写下的不靠上面几路找：扫描有预算、按时间筛，而这条证据两样都不吃。
-  const unseen = sources.written.filter((path) => !clues.has(path));
+  const unseen = [...written].filter((path) => !clues.has(path));
   const ignored = root.gitRepo ? await ignoredAmong(root.path, unseen) : new Set(unseen);
-  for (const path of unseen) remember(path, ignored.has(path) ? "ignored" : "committed", true);
+  // 没被忽略、也没有改动：仓库里本来就有它，写过之后又跟原来一样。
+  for (const path of unseen) remember(path, ignored.has(path) ? "ignored" : "committed", ignored.has(path));
   return clues;
 }
 
