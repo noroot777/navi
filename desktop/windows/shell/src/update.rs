@@ -45,7 +45,7 @@ const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(
 const MAX_BYTES: u64 = 300 * 1024 * 1024;
 const BEAT: Duration = Duration::from_secs(1);
 
-/// 查到、还没装的那一版。routes 和 update 里的客户端是同一份：换了路，下一次下载就走新的那条。
+/// 查到、还没装的那一版。routes 和 update 里的客户端是同一份：换了路、重读了设置，下一次下载就照新的走。
 pub struct Found {
   update: Update,
   routes: Arc<Routes>,
@@ -102,8 +102,9 @@ async fn check_once(app: &AppHandle, routes: &Arc<Routes>) -> Result<Option<Upda
 }
 
 /// 错在网络上（连不上、断了、对方答了个错误状态），不是包本身有问题：值得再试、也值得换条路下。
+/// 对方答了错误状态（限流的 429、代理的 502），下载时插件报 Network，查清单时报的是 ReleaseNotFound。
 fn is_network(error: &Error) -> bool {
-  matches!(error, Error::Reqwest(_) | Error::Network(_))
+  matches!(error, Error::Reqwest(_) | Error::Network(_) | Error::ReleaseNotFound)
 }
 
 /// 这个错连同它的来由，一层接一层。
@@ -138,6 +139,7 @@ pub fn install(shell: &Arc<Shell>, id: Value, version: &str) {
     let mut failures = Vec::new();
     let mut retries = RETRY_AFTER.iter().enumerate();
     let downloaded = loop {
+      routes.refresh();
       update.timeout = Some(deadline.saturating_duration_since(Instant::now()));
       let result = update.download(progress(&worker, &mine), || {}).await;
       if !result.as_ref().is_err_and(is_network) { break result; }
