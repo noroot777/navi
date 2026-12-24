@@ -1,18 +1,27 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ClipboardEventHandler, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ClipboardEventHandler, type KeyboardEvent, type MouseEvent } from "react";
 import { MarkdownBody } from "../components/MarkdownBody.tsx";
-import { readSourceMap } from "../components/markdownSourceMap.ts";
+import { readSourceMap, type CaretBox, type SourceMap } from "../components/markdownSourceMap.ts";
+import { writeRichCopy } from "../lib/richCopy.ts";
 import { textareaLayout } from "../lib/textareaLayout.ts";
 
 /** 停在原文第几个字，那一行在屏幕上多高（行的正中；看不见时是 null）。 */
 type Spot = { offset: number; y: number | null };
 
+/** 停在渲染好的字上的光标或选区：在原文的起止；选着字时再加上屏幕上选中的那一段。 */
+type Resting = { start: number; end: number; picked: { range: Range; text: string } | null };
+
+/** 选区由 textarea 拿着时，屏幕上选中的那段字靠它显示（styles/note-body.css）。 */
+const PICKED = "note-picked";
+const canPaint = () => typeof Highlight !== "undefined" && !!CSS.highlights;
+
 /**
  * 随手记正文：看到的是渲染好的，点哪儿光标就在哪儿，一打字就地换成原文接着写，焦点离开再画回去。
  *
  * **鼠标从不换界面，动了键盘才换。** 单击、双击、三击、按住拖着扩选是一串连着的手势，中途把底下的字换成
- * 排版不同的原文，后面几下就都落在别的字上。所以点一下只放光标：焦点进了垫在后面、看不见的 textarea，
- * 光标画在渲染好的字上；选词、选段、复制整个交给浏览器。
+ * 排版不同的原文，后面几下就都落在别的字上。选到哪儿整个由浏览器说了算。
  *
+ * **手势一停，光标或选区就交给垫在后面、看不见的 textarea。** 屏幕上看到的光标、选中的字，就是接下来打字、
+ * 删除、粘贴、组字要动的那一处；渲染好的字上只是把它画出来。
  * textarea 一直是同一个：输入法从第一个字母起就在它里面，换成原文只是让它露出来。
  *
  * 露出来和收回去时，光标那一行在屏幕上不动。换一条随手记时由调用方换 key 重挂。
@@ -32,25 +41,76 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
   const previewRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const caretRef = useRef<HTMLSpanElement>(null);
-  /** 光标停在渲染好的字上时，它在原文的位置；焦点不在这儿时是 null。 */
-  const restingRef = useRef<number | null>(null);
+  /** 焦点不在这儿时是 null。 */
+  const restingRef = useRef<Resting | null>(null);
   const spotRef = useRef<Spot | null>(null);
-  const [caret, setCaret] = useState<{ left: number; top: number; height: number } | null>(null);
+  const [caret, setCaret] = useState<CaretBox | null>(null);
 
+  const mapRef = useRef<{ rendered: Element; body: string; map: SourceMap } | null>(null);
   const sourceMap = useCallback(() => {
     const rendered = previewRef.current?.querySelector(".task-markdown");
-    return rendered ? readSourceMap(rendered, body) : null;
+    if (!rendered) return null;
+    const cached = mapRef.current;
+    if (cached?.rendered === rendered && cached.body === body && cached.map.isLive()) return cached.map;
+    const map = readSourceMap(rendered, body);
+    mapRef.current = { rendered, body, map };
+    return map;
   }, [body]);
+  // 挪一下光标不重新解析整篇。
+  const rendered = useMemo(() => <MarkdownBody text={body} sourceMap />, [body]);
 
   /** 把光标画在渲染好的字上。 */
-  const drawCaret = useCallback((nearY?: number) => {
+  const drawCaret = useCallback((known?: CaretBox | null) => {
     const preview = previewRef.current;
-    const offset = restingRef.current;
-    if (!preview || offset === null) return;
-    const at = sourceMap()?.caretAt(offset, nearY);
+    const resting = restingRef.current;
+    if (!preview || !resting || resting.picked) return;
+    const at = known ?? sourceMap()?.caretAt(resting.start);
     const area = preview.getBoundingClientRect();
     setCaret(at ? { left: at.left - area.left + preview.scrollLeft, top: at.top - area.top + preview.scrollTop, height: at.height } : null);
   }, [sourceMap]);
+
+  const clearDrawn = () => {
+    setCaret(null);
+    if (canPaint()) CSS.highlights.delete(PICKED);
+  };
+  useEffect(() => () => { if (canPaint()) CSS.highlights.delete(PICKED); }, []);
+
+  /** 光标或选区交给 textarea，屏幕上照样画着。 */
+  const rest = (start: number, end: number, picked: Resting["picked"], known?: CaretBox | null) => {
+    const textarea = textareaRef.current!;
+    restingRef.current = { start, end, picked };
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(start, end);
+    clearDrawn();
+    if (picked && canPaint()) CSS.highlights.set(PICKED, new Highlight(picked.range));
+    drawCaret(known);
+  };
+
+  /** 浏览器选好的那一段交给 textarea。拖到正文外面去的只算正文里的那一截。 */
+  const restOnSelection = () => {
+    const selection = window.getSelection();
+    const content = previewRef.current?.querySelector(".task-markdown");
+    if (!selection || selection.isCollapsed || !content) return;
+    const range = selection.getRangeAt(0).cloneRange();
+    const whole = document.createRange();
+    whole.selectNodeContents(content);
+    if (range.compareBoundaryPoints(Range.START_TO_START, whole) < 0) range.setStart(whole.startContainer, whole.startOffset);
+    if (range.compareBoundaryPoints(Range.END_TO_END, whole) > 0) range.setEnd(whole.endContainer, whole.endOffset);
+    const source = sourceMap()?.selectionOf(range);
+    if (!source) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    rest(...source, { range, text: selection.toString() });
+  };
+
+  /** 全选只选正文，不带上旁边的列表；原文里一个记号都不剩下。 */
+  const restOnAll = () => {
+    const selection = window.getSelection();
+    const content = previewRef.current?.querySelector(".task-markdown");
+    if (!selection || !content) return;
+    selection.selectAllChildren(content);
+    rest(0, body.length, { range: selection.getRangeAt(0).cloneRange(), text: selection.toString() });
+  };
 
   // 面板变宽变窄会重新折行。
   useEffect(() => {
@@ -93,54 +153,85 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
   const reveal = () => {
     if (editing) return;
     const preview = previewRef.current;
-    if (preview && restingRef.current !== null) {
+    const resting = restingRef.current;
+    if (preview && resting) {
       const area = preview.getBoundingClientRect();
-      const line = caretRef.current?.getBoundingClientRect();
+      const line = caretRef.current?.getBoundingClientRect() ?? sourceMap()?.caretAt(resting.start);
       const y = line ? line.top + line.height / 2 : null;
-      spotRef.current = { offset: restingRef.current, y: y !== null && y > area.top && y < area.bottom ? y : null };
+      spotRef.current = { offset: resting.start, y: y !== null && y > area.top && y < area.bottom ? y : null };
     }
-    setCaret(null);
+    clearDrawn();
     setEditing(true);
   };
 
-  const onClick = (event: MouseEvent<HTMLDivElement>) => {
-    if ((event.target as Element).closest("a, button, [role='button'], [role='link']")) return;
-    // 选着字：是要复制，焦点别动。
-    if (!window.getSelection()?.isCollapsed) return;
-    const textarea = textareaRef.current!;
-    const offset = sourceMap()?.offsetAt(event.clientX, event.clientY) ?? body.length;
-    restingRef.current = offset;
-    textarea.setSelectionRange(offset, offset);
-    textarea.focus({ preventScroll: true });
-    drawCaret(event.clientY);
+  const onMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    const selection = window.getSelection();
+    const resting = restingRef.current;
+    const from = resting && (resting.picked?.range ?? sourceMap()?.rangeAt(resting.start));
+    // 按住 Shift 扩选、右键复制接着刚才那一段（或光标），先还给浏览器；别的都是重新选，旧的先清掉 —— 留着的话，
+    // 点在选中的字上要等 click 之后才取消，那一刻看着还像选着。
+    const continues = event.shiftKey || event.ctrlKey || event.button !== 0;
+    if (!continues) selection?.removeAllRanges();
+    else if (from) {
+      selection?.removeAllRanges();
+      selection?.addRange(from);
+    }
+    // 拖到正文外面才松手的，正文收不到 click。
+    if (event.button !== 0) return;
+    window.addEventListener("mouseup", ({ target }) => {
+      if (!previewRef.current?.contains(target as Node) && canPaint()) restOnSelection();
+    }, { once: true });
   };
 
-  // 选过字、焦点停在正文上时全选：只选正文，不带上旁边的列表。
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "a") return;
+  const onClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!window.getSelection()?.isCollapsed) {
+      // 画不出选中的字就先留给浏览器，等动了键盘再交（onKeyDown）。
+      if (canPaint()) restOnSelection();
+      return;
+    }
+    if ((event.target as Element).closest("a, button, [role='button'], [role='link']")) return;
+    const { offset, at } = sourceMap()?.pointAt(event.clientX, event.clientY) ?? { offset: body.length, at: null };
+    rest(offset, offset, null, at);
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (showsSource) return;
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      restOnAll();
+      return;
+    }
+    // 选区还在浏览器手上（右键菜单关掉之后）：这一下按键的结果落进 textarea 之前先交过去。
+    if (event.target === textareaRef.current || ["Meta", "Control", "Alt", "Shift", "Escape", "Tab"].includes(event.key)) return;
+    restOnSelection();
+  };
+
+  /** 选着渲染好的字时，复制的是看到的样子，不是原文。 */
+  const onCopy = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const picked = restingRef.current?.picked;
+    if (showsSource || !picked) return false;
     event.preventDefault();
-    window.getSelection()?.selectAllChildren(event.currentTarget);
+    writeRichCopy(event.clipboardData, picked.range, picked.text);
+    return true;
   };
 
   /** 键盘 Tab 进来的：光标停在上次的位置，看不见就滚过去。 */
   const onFocus = (textarea: HTMLTextAreaElement) => {
     // 点进来的已经放好了；切去别的窗口再回来的，也还停在原处。
-    if (showsSource || restingRef.current !== null) return;
+    if (showsSource || restingRef.current) return;
     const offset = textarea.selectionStart;
-    restingRef.current = offset;
-    textarea.setSelectionRange(offset, offset);
+    rest(offset, offset, null);
     const preview = previewRef.current!;
     const area = preview.getBoundingClientRect();
     const at = sourceMap()?.caretAt(offset);
     if (at && (at.top < area.top || at.top + at.height > area.bottom)) preview.scrollTop += at.top - (area.top + area.height / 2);
-    drawCaret();
   };
 
   const onBlur = (textarea: HTMLTextAreaElement) => {
     // 切去别的窗口再回来，焦点还在这儿：接着写，不收起来。
     if (document.activeElement === textarea) return;
     restingRef.current = null;
-    setCaret(null);
+    clearDrawn();
     if (!editing) return;
     const offset = textarea.selectionStart;
     const { center, top } = textareaLayout(textarea, offset);
@@ -153,8 +244,8 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
   return (
     <div className="note-body">
       {!showsSource && (
-        <div ref={previewRef} className="note-editor-preview" tabIndex={-1} onClick={onClick} onKeyDown={onKeyDown}>
-          <MarkdownBody text={body} sourceMap />
+        <div ref={previewRef} className="note-editor-preview" tabIndex={-1} onMouseDown={onMouseDown} onClick={onClick} onKeyDown={onKeyDown}>
+          {rendered}
           {caret && <span ref={caretRef} className="note-caret" style={caret} aria-hidden="true" />}
         </div>
       )}
@@ -167,8 +258,12 @@ export function NoteBody({ body: stored, startEditing, onChange, onPaste }: {
         onChange={(event) => { reveal(); onChange(event.target.value); }}
         onSelect={({ currentTarget: { selectionStart, selectionEnd } }) => {
           const resting = restingRef.current;
-          if (resting !== null && (selectionStart !== resting || selectionEnd !== resting)) reveal();
+          if (resting && (selectionStart !== resting.start || selectionEnd !== resting.end)) reveal();
         }}
+        onKeyDown={onKeyDown}
+        onCopy={onCopy}
+        // 剪掉走 execCommand：跟手删一样能撤销，也照样报 onChange。
+        onCut={(event) => { if (onCopy(event)) document.execCommand("delete"); }}
         onPaste={onPaste}
         onFocus={(event) => onFocus(event.currentTarget)}
         onBlur={(event) => onBlur(event.currentTarget)}

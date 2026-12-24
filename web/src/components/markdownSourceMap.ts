@@ -141,30 +141,39 @@ const encode = (offsets: number[]) => offsets
   .flatMap((at, index) => (index && at === offsets[index - 1]! + 1 ? [] : [`${index}:${at}`]))
   .join(" ");
 
+const span = (properties: Record<string, string>, child: MarkdownNode): MarkdownNode => (
+  { type: "sourceText", data: { hName: "span", hProperties: properties }, children: [child] }
+);
+
+/** 两头带记号的行内写法。整个选中时，连记号一起算进原文选区，删掉才不会剩下半对 `**`。 */
+const MARKED = new Set(["strong", "emphasis", "delete", "link", "linkReference", "inlineCode"]);
+
 /** 必须排在最后：写下去的是拆完之后每一段的位置。 */
 export const remarkSourceMap = () => function write(node: MarkdownNode): void {
   node.children = node.children?.map((child, index) => {
     write(child);
-    let { value = "", data } = child;
-    if (!data?.offsets) return child;
-    let { offsets } = data;
-    if (child.type !== "text" && child.type !== "html") {
-      child.data = { ...data, hProperties: { ...data.hProperties, dataSourceMap: encode(offsets) } };
-      return child;
-    }
-    // 换行后面的空白，转成 HTML 时会去掉。
-    if (node.children![index - 1]?.type === "break") {
-      const blank = /^[ \t]*/.exec(value)![0].length;
-      value = value.slice(blank);
-      offsets = offsets.slice(blank);
-    }
-    return {
-      type: "sourceText",
-      data: { hName: "span", hProperties: { dataSourceMap: encode(offsets) } },
-      children: [{ ...child, value }],
-    };
+    const mapped = writeOffsets(node, child, index);
+    const { start, end } = child.position ?? {};
+    return MARKED.has(child.type) && start && end ? span({ dataSourceRange: `${start.offset}:${end.offset}` }, mapped) : mapped;
   });
 };
+
+function writeOffsets(node: MarkdownNode, child: MarkdownNode, index: number): MarkdownNode {
+  let { value = "", data } = child;
+  if (!data?.offsets) return child;
+  let { offsets } = data;
+  if (child.type !== "text" && child.type !== "html") {
+    child.data = { ...data, hProperties: { ...data.hProperties, dataSourceMap: encode(offsets) } };
+    return child;
+  }
+  // 换行后面的空白，转成 HTML 时会去掉。
+  if (node.children![index - 1]?.type === "break") {
+    const blank = /^[ \t]*/.exec(value)![0].length;
+    value = value.slice(blank);
+    offsets = offsets.slice(blank);
+  }
+  return span({ dataSourceMap: encode(offsets) }, { ...child, value });
+}
 
 /** 画出来的一段文字，和它每个字在原文里的位置。 */
 type Run = { node: Text; offsets: number[] };
@@ -174,15 +183,16 @@ function readRuns(root: Element): Run[] {
   for (const element of root.querySelectorAll<HTMLElement>("[data-source-map]")) {
     const pieces = element.dataset.sourceMap!.split(" ").map((piece) => piece.split(":").map(Number) as [number, number]);
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    // 字和断点都是从前往后排的，并着走一遍就够。
+    let piece = 0;
+    const offsetOf = (index: number) => {
+      while (piece + 1 < pieces.length && pieces[piece + 1]![0] <= index) piece += 1;
+      return pieces[piece]![1] + index - pieces[piece]![0];
+    };
     for (let index = 0; walker.nextNode();) {
       const node = walker.currentNode as Text;
-      runs.push({
-        node,
-        offsets: Array.from({ length: node.length + 1 }, (_, char) => {
-          const [from, at] = pieces.findLast((piece) => piece[0] <= index + char)!;
-          return at + index + char - from;
-        }),
-      });
+      const from = index;
+      runs.push({ node, offsets: Array.from({ length: node.length + 1 }, (_, char) => offsetOf(from + char)) });
       index += node.length;
     }
   }
@@ -198,59 +208,158 @@ function caretFromPoint(x: number, y: number): { node: Node; offset: number } | 
   return range ? { node: range.startContainer, offset: range.startOffset } : null;
 }
 
+const rectOf = (node: Text, from: number, to: number): DOMRect => {
+  const range = document.createRange();
+  range.setStart(node, from);
+  range.setEnd(node, to);
+  return range.getBoundingClientRect();
+};
+
+export type CaretBox = { left: number; top: number; height: number };
+
+type Glyph = { run: Run; char: number; box: DOMRect };
+
+/** 跟这个位置画在同一行上的那些字。 */
+function rowAround(runs: Run[], index: number, offset: number, y: number): Glyph[] {
+  const collect = (step: 1 | -1, row: Glyph[], line: DOMRect | null) => {
+    let char = step > 0 ? offset : offset - 1;
+    for (let at = index; at >= 0 && at < runs.length; at += step) {
+      const run = runs[at]!;
+      if (at !== index) char = step > 0 ? 0 : run.node.length - 1;
+      for (; char >= 0 && char < run.node.length; char += step) {
+        if (run.node.data[char] === "\n") continue;
+        const box = rectOf(run.node, char, char + 1);
+        if (!box.height) continue;
+        const middle = box.top + box.height / 2;
+        line ??= box;
+        if (middle < line.top || middle > line.bottom) return row;
+        row.push({ run, char, box });
+      }
+    }
+    return row;
+  };
+  // 折行处前后两个字分在两行上，取指针压着的那一行。
+  const [before, after] = [collect(-1, [], null), collect(1, [], null)];
+  const away = (row: Glyph[]) => (row[0] ? Math.max(row[0].box.top - y, y - row[0].box.bottom, 0) : Infinity);
+  if (!before[0] || !after[0]) return [...before, ...after];
+  const middle = after[0].box.top + after[0].box.height / 2;
+  if (middle >= before[0].box.top && middle <= before[0].box.bottom) return [...before, ...after];
+  return away(before) < away(after) ? before : after;
+}
+
+export type SourceMap = ReturnType<typeof readSourceMap>;
+
+/** 整份展开一次，同一份正文、同一批 DOM 上反复查。 */
 export function readSourceMap(root: Element, source: string) {
   const runs = readRuns(root);
+  /** 离原文这个位置最近的那个画出来的字；`after` 说它在这个位置后面还是前面。 */
+  const glyphAt = (offset: number): { node: Text; char: number; after: boolean } | null => {
+    const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
+    const nextBreak = source.indexOf("\n", offset);
+    const lineEnd = nextBreak < 0 ? source.length : nextBreak;
+    let best: { node: Text; char: number; cost: number; after: boolean } | null = null;
+    for (const { node, offsets } of runs) {
+      for (let char = 0; char < node.length; char += 1) {
+        if (node.data[char] === "\n") continue;
+        const at = offsets[char]!;
+        const after = at >= offset;
+        // 先认同一行的字：停在行尾、行首记号前面时，隔着换行的邻居可能更近，却是另一行。
+        const cost = (after ? at - offset : offset - at - 1) + (at >= lineStart && at <= lineEnd ? 0 : source.length);
+        // 一样近时取后面的字；展开制表符补出来的空格和它后面那个字同一个位置，光标贴着字。
+        if (!best || cost < best.cost || (after && cost === best.cost)) best = { node, char, cost, after };
+      }
+    }
+    return best;
+  };
   return {
-    /** 屏幕上这一点落在原文的第几个字；点在正文下面的空白里就是文末。 */
-    offsetAt(x: number, y: number): number {
-      const last = root.lastElementChild;
-      if (!last || y > last.getBoundingClientRect().bottom) return source.length;
-      const caret = caretFromPoint(x, y);
-      if (!caret) return source.length;
-      const run = runs.find((item) => item.node === caret.node);
-      if (run) return run.offsets[caret.offset]!;
-      // 点在不是原文的东西上（空列表项、脚注角标）：接在它前面那段字后面。
-      const before = runs.findLast((item) => item.node.compareDocumentPosition(caret.node) & Node.DOCUMENT_POSITION_FOLLOWING);
-      return before?.offsets.at(-1) ?? 0;
-    },
-    /**
-     * 光标停在原文这个位置时，画在屏幕上哪儿；一个字都没画出来时是 null。
-     * 折行处同一个位置有两个画法（上一行行尾、下一行行首），`nearY` 说要靠近哪一行。
-     */
-    caretAt(offset: number, nearY?: number): { left: number; top: number; height: number } | null {
-      const lineStart = source.lastIndexOf("\n", offset - 1) + 1;
-      const nextBreak = source.indexOf("\n", offset);
-      const lineEnd = nextBreak < 0 ? source.length : nextBreak;
-      type Spot = { node: Text; char: number; cost: number };
-      let before: Spot | null = null;
-      let after: Spot | null = null;
+    /** 展开时的那些文字节点还在不在页面上。 */
+    isLive: () => runs.every(({ node }) => root.contains(node)),
+    /** 屏幕上选中的这一段是原文的哪一段；里面没有一个来自原文的字时是 null。 */
+    selectionOf(range: Range): [number, number] | null {
+      let first: { node: Text; at: number } | null = null;
+      let last: { node: Text; at: number } | null = null;
       for (const { node, offsets } of runs) {
-        for (let char = 0; char < node.length; char += 1) {
-          if (node.data[char] === "\n") continue;
-          const at = offsets[char]!;
-          // 先认同一行的字：停在行尾、行首记号前面时，隔着换行的邻居可能更近，却是另一行。
-          const cost = (at < offset ? offset - at - 1 : at - offset) + (at >= lineStart && at <= lineEnd ? 0 : source.length);
-          if (at < offset) {
-            if (!before || cost < before.cost) before = { node, char, cost };
-            // 展开制表符补出来的空格和它后面那个字同一个位置，光标贴着字。
-          } else if (!after || cost <= after.cost) after = { node, char, cost };
+        if (!range.intersectsNode(node)) continue;
+        const from = node === range.startContainer ? range.startOffset : 0;
+        const to = node === range.endContainer ? range.endOffset : node.length;
+        if (from >= to) continue;
+        if (!first || offsets[from]! < first.at) first = { node, at: offsets[from]! };
+        if (!last || offsets[to]! > last.at) last = { node, at: offsets[to]! };
+      }
+      if (!first || !last) return null;
+      let [start, end] = [first.at, last.at];
+      // 整个选中、两头又不止它的那几处，记号跟着算进去；夹在中间的本来就在里面，只看两头。
+      // 只选中了里面的字（哪怕是全部）时记号留着，改完还是粗体。
+      for (const edge of [first, last]) {
+        for (let element = edge.node.parentElement; element && element !== root; element = element.parentElement) {
+          const holder = element;
+          if (!holder.dataset.sourceRange) continue;
+          const own = runs.filter(({ node }) => holder.contains(node));
+          const inner = [own[0]!.offsets[0]!, own.at(-1)!.offsets.at(-1)!] as const;
+          if (first.at > inner[0] || last.at < inner[1] || (first.at === inner[0] && last.at === inner[1])) continue;
+          const [from, to] = holder.dataset.sourceRange.split(":").map(Number) as [number, number];
+          start = Math.min(start, from);
+          end = Math.max(end, to);
         }
       }
-      const rectOf = (spot: Spot | null) => {
-        if (!spot) return null;
-        const range = document.createRange();
-        range.setStart(spot.node, spot.char);
-        range.setEnd(spot.node, spot.char + 1);
-        return range.getBoundingClientRect();
+      return [start, end];
+    },
+    /**
+     * 点在屏幕上这一点，光标落在原文第几个字、画在哪儿。
+     *
+     * 从那一行里离指针最近的字出发，两件事一起定：靠哪条边就画在哪条边，再按这个字往哪边写算它是字前还是
+     * 字后。不拿浏览器给的位置倒推画法 —— 从右往左的字、折行处，一个位置有两个画法，倒推会画到行的另一头。
+     */
+    pointAt(x: number, y: number): { offset: number; at: CaretBox | null } {
+      const last = root.lastElementChild;
+      const end = { offset: source.length, at: null };
+      if (!last || y > last.getBoundingClientRect().bottom) return end;
+      const caret = caretFromPoint(x, y);
+      if (!caret) return end;
+      const index = runs.findIndex((run) => run.node === caret.node);
+      if (index < 0) {
+        // 点在不是原文的东西上（空列表项、脚注角标）：接在它前面那段字后面。
+        const before = runs.findLast((run) => run.node.compareDocumentPosition(caret.node) & Node.DOCUMENT_POSITION_FOLLOWING);
+        return { offset: before?.offsets.at(-1) ?? 0, at: null };
+      }
+      const row = rowAround(runs, index, caret.offset, y);
+      const apart = (box: DOMRect) => Math.max(box.left - x, x - box.right, 0);
+      const hit = row.reduce<Glyph | null>((best, glyph) => (!best || apart(glyph.box) < apart(best.box) ? glyph : best), null);
+      if (!hit) return { offset: runs[index]!.offsets[caret.offset]!, at: null };
+      const { node, offsets } = hit.run;
+      // 表情、带附加符号的字由好几个码位拼成，不从中间断开。
+      const { index: from, segment } = new Intl.Segmenter().segment(node.data).containing(hit.char)!;
+      const to = from + segment.length;
+      const box = rectOf(node, from, to);
+      // WebKit 给的字框往外取整，相邻两个会叠上一个像素。
+      const touches = (left: number, right: number) => Math.abs(left - right) < 1.5;
+      const next = row.find((glyph) => glyph.run === hit.run && glyph.char === to);
+      const previous = row.find((glyph) => glyph.run === hit.run && glyph.char === from - 1);
+      const leftward = (!!next && touches(next.box.right, box.left)) || (!!previous && touches(previous.box.left, box.right));
+      const onLeft = x < (box.left + box.right) / 2;
+      return {
+        offset: offsets[onLeft === leftward ? to : from]!,
+        at: { left: onLeft ? box.left : box.right, top: box.top, height: box.height },
       };
-      const left = rectOf(before);
-      const right = rectOf(after);
-      const { cost: leftCost = Infinity } = (before ?? {}) as Partial<Spot>;
-      const { cost: rightCost = Infinity } = (after ?? {}) as Partial<Spot>;
-      const onLeft = leftCost < rightCost || (leftCost === rightCost && nearY !== undefined
-        && !!left && !!right && nearY <= left.bottom && nearY < right.top);
-      const rect = onLeft ? left : right;
-      return rect && { left: onLeft ? rect.right : rect.left, top: rect.top, height: rect.height };
+    },
+    /** 光标停在原文这个位置时，画在屏幕上哪儿；一个字都没画出来时是 null。 */
+    caretAt(offset: number): CaretBox | null {
+      const glyph = glyphAt(offset);
+      if (!glyph) return null;
+      const { node, char, after } = glyph;
+      const box = rectOf(node, char, char + 1);
+      // 字往哪边写由浏览器说：折叠的选区就画在光标该在的那条边上。
+      const edge = after ? char : char + 1;
+      const collapsed = rectOf(node, edge, edge);
+      return { left: collapsed.height ? collapsed.left : after ? box.left : box.right, top: box.top, height: box.height };
+    },
+    /** 光标停在原文这个位置时，对应渲染好的字里的哪一处。 */
+    rangeAt(offset: number): Range | null {
+      const glyph = glyphAt(offset);
+      if (!glyph) return null;
+      const range = document.createRange();
+      range.setStart(glyph.node, glyph.after ? glyph.char : glyph.char + 1);
+      return range;
     },
   };
 }

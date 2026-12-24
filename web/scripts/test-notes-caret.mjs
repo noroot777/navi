@@ -6,10 +6,12 @@ import { afterFrames, animationsSettled, settlePage } from "./wait-until.mjs";
 // ① 点哪个字，光标就画在哪个字上，画面一个像素都不动；一打字就地换成原文，字插在点的地方，那一行不动；
 // ② 焦点离开，画回渲染态，刚才那一行还在原处；
 // ③ 双击、三击、双击后按住拖、拖选都是浏览器自己的选择：跨粗体 / 代码的一个词也是整个选中，点一下就取消；
+//    选中的就是接下来要动的：复制拿到看见的字，打字、退格、粘贴、剪切、方向键、组字改的都是它；
 // ④ 切去别的窗口再回来，光标还在；⑤ 换一条从头看起；
 // ⑥ 每个画出来的字都对得上原文，不管隔着什么记号、引用前缀、制表符、Windows 换行；
 // ⑦ 一大段没有换行的字滚到后面再切走，看着的那几个字还在原处；
-// ⑧ 输入法从第一个字母起就在输入框里。
+// ⑧ 输入法从第一个字母起就在输入框里；
+// ⑨ 从右往左的字，光标也画在点的那条边上；⑩ 几万个实体的长笔记，点一下不卡。
 const filler = (from) => Array.from({ length: 30 }, (_, index) => `填充段落 ${from + index}，凑够一屏以上的高度。`).join("\n\n");
 const BODY = [
   "# 开头标题", filler(0),
@@ -52,6 +54,10 @@ const TRICKY = [
 ].join("\n\n");
 const LONG = Array.from({ length: 400 }, (_, index) => `片段${String(index).padStart(3, "0")}内容内容内容。`).join("");
 
+const PICK = "# 选区标题\n\nalpha beta gamma delta\n\n前文 Type**Script** 后文 **wholebold** 尾\n\nlast paragraph";
+const RTL = "双向标题\n\nשלום עולם סוף\n\nend";
+const DENSE = `稠密标题\n\n${"a&amp;".repeat(30000)}`;
+
 const web = await startWebServer();
 let browser;
 try {
@@ -59,7 +65,8 @@ try {
   const page = await browser.newPage({ viewport: { width: 1180, height: 860 } });
   const note = (id, body, updatedAt) => ({ id, projectId: "p1", body, attachments: [], taskLinks: [], createdAt: 1756000000000, updatedAt });
   const rows = [note("note-a", BODY, 1756000002000), note("note-b", `# 另一条\n\n${filler(200)}`, 1756000001000),
-    note("note-tricky", TRICKY, 1756000000900), note("note-crlf", "# 回车\r\n\r\n第一行\r\n第二行 crlfword 尾巴", 1756000000800), note("note-long", LONG, 1756000000700)];
+    note("note-tricky", TRICKY, 1756000000900), note("note-crlf", "# 回车\r\n\r\n第一行\r\n第二行 crlfword 尾巴", 1756000000800), note("note-long", LONG, 1756000000700),
+    note("note-pick", PICK, 1756000000600), note("note-rtl", RTL, 1756000000500), note("note-dense", DENSE, 1756000000400)];
   await page.route("**/api/**", (route) => {
     const request = route.request();
     const id = /^\/api\/notes\/(.+)$/.exec(new URL(request.url()).pathname)?.[1];
@@ -172,17 +179,33 @@ try {
   await leave();
 
   // ③ 拖选：留在渲染态，选中的就是拖过的字；点一下取消选择。
-  const selected = () => page.evaluate(() => window.getSelection().toString());
+  const selected = () => page.evaluate(() => {
+    const painted = CSS.highlights.get("note-picked");
+    return painted ? [...painted].map(String).join("") : "";
+  });
+  /** 真按一次复制，拿剪贴板事件里最后写进去的东西。 */
+  const copied = async () => {
+    await page.evaluate(() => {
+      window.copied = null;
+      window.addEventListener("copy", (event) => {
+        window.copied = { prevented: event.defaultPrevented, text: event.clipboardData.getData("text/plain"), html: event.clipboardData.getData("text/html") };
+      }, { once: true });
+    });
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.waitForFunction(() => window.copied);
+    return page.evaluate(() => window.copied);
+  };
   const drag = await wordBox("plainword");
   await page.mouse.move(drag.left, drag.middle);
   await page.mouse.down();
   await page.mouse.move(drag.left + drag.width, drag.middle, { steps: 6 });
   await page.mouse.up();
   await settlePage(page);
-  assert.equal(await selected(), "plainword", "选中的还在，能直接复制");
+  assert.equal(await selected(), "plainword", "选中的还画着");
+  assert.equal((await copied()).text, "plainword", "能直接复制");
   assert.equal(await drawn.count(), 0, "选着字时不放光标");
   await page.keyboard.press("ControlOrMeta+a");
-  const all = await selected();
+  const all = (await copied()).text;
   assert.ok(all.includes("开头标题") && all.includes("lastword") && !all.includes("另一条"), "全选只选正文，不带上列表");
   await page.mouse.click(drag.left + 1, drag.middle);
   await settlePage(page);
@@ -265,6 +288,125 @@ try {
   await page.mouse.move(to.left + to.width / 2, to.middle, { steps: 6 });
   await page.mouse.up({ clickCount: 2 });
   assert.equal((await selected()).trim(), "targetword end", "双击后按住拖，按词扩选");
+
+  // ③ 选中的就是接下来要动的那一段。每次都从同一份正文开始，改完撤掉。
+  await open(/选区标题/, "gamma");
+  const pick = async (word) => {
+    const box = await wordBox(word);
+    await page.mouse.dblclick(box.left + box.width / 2, box.middle);
+    await afterFrames(page);
+    assert.equal((await selected()).trim(), word === "Script" ? "TypeScript" : word, `选中了 ${word}`);
+    return box;
+  };
+  const edits = async (word, act, expected, message) => {
+    await pick(word);
+    await act();
+    await preview.waitFor({ state: "detached" });
+    assert.equal(await editor.inputValue(), expected, message);
+    await editor.fill(PICK);
+    await leave();
+  };
+  const press = (key) => () => page.keyboard.press(key);
+  await edits("gamma", () => page.keyboard.type("Z"), PICK.replace("gamma", "Z"), "选着词打字，换掉的就是它");
+  await edits("gamma", press("Backspace"), PICK.replace("gamma", ""), "选着词退格，删掉的就是它");
+  await edits("gamma", press("ControlOrMeta+x"), PICK.replace("gamma", ""), "剪切也删掉它");
+  await edits("Script", press("Backspace"), PICK.replace("Type**Script**", ""), "跨粗体的词整个删掉，不剩半对记号");
+  await edits("wholebold", () => page.keyboard.type("Z"), PICK.replace("wholebold", "Z"), "只选了粗体里的字，换完还是粗体");
+  await edits("gamma", () => editor.evaluate((textarea) => {
+    // 真剪贴板在无头环境里不一定有；浏览器粘贴落到 textarea 上就是这一下。
+    if (document.activeElement !== textarea) throw new Error("粘贴会落在别处");
+    document.execCommand("insertText", false, "贴进来的");
+  }), PICK.replace("gamma", "贴进来的"), "粘贴换掉的就是它");
+  await pick("gamma");
+  await page.keyboard.press("ArrowRight");
+  await preview.waitFor({ state: "detached" });
+  assert.equal((await caret()).start, PICK.indexOf("gamma") + "gamma".length, "方向键从选区那头走");
+  await leave();
+
+  // 跨段拖选、按住 Shift 扩选；复制的是看见的字，富文本不带界面自己的类名。
+  const head = await wordBox("beta");
+  const tail = await wordBox("wholebold", false);
+  await page.mouse.move(head.left, head.middle);
+  await page.mouse.down();
+  await page.mouse.move(tail.left + tail.width, tail.middle, { steps: 8 });
+  await page.mouse.up();
+  const across = await copied();
+  assert.ok(across.text.startsWith("beta gamma delta") && across.text.endsWith("wholebold") && !across.text.includes("**"), `复制的是看见的字：${across.text}`);
+  assert.match(across.html, /<strong>/, "富文本留着粗体");
+  assert.doesNotMatch(across.html, /class=|data-/, "富文本不带界面的类名");
+  await page.keyboard.press("Backspace");
+  await preview.waitFor({ state: "detached" });
+  assert.equal(await editor.inputValue(), "# 选区标题\n\nalpha  尾\n\nlast paragraph", "跨段删掉的就是选中的，粗体记号一起走");
+  await editor.fill(PICK);
+  await leave();
+  await pick("beta");
+  const shiftTo = await wordBox("delta", false);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(shiftTo.left + shiftTo.width - 1, shiftTo.middle);
+  await page.keyboard.up("Shift");
+  assert.equal((await selected()).trim(), "beta gamma delta", "按住 Shift 点，从刚才选的接着扩");
+  // 先点一下，再按住 Shift 点：从光标处选起。
+  await page.mouse.click(head.left, head.middle);
+  assert.equal(await selected(), "", "重新点一下就取消");
+  await page.keyboard.down("Shift");
+  await page.mouse.click(shiftTo.left + shiftTo.width - 1, shiftTo.middle);
+  await page.keyboard.up("Shift");
+  assert.equal((await selected()).trim(), "beta gamma delta", "按住 Shift 点，从光标处选起");
+  // 拖到正文外面才松手。
+  await page.mouse.move(head.left, head.middle);
+  await page.mouse.click(head.left, head.middle);
+  await page.mouse.down();
+  await page.mouse.move(200, head.middle, { steps: 6 });
+  await page.mouse.up();
+  assert.equal((await copied()).text.trim(), "选区标题\nalpha", "拖到外面松手，只算正文里的那一截");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("Z");
+  await preview.waitFor({ state: "detached" });
+  assert.equal(await editor.inputValue(), "Z", "全选再打字，一个记号都不剩");
+  await editor.fill(PICK);
+  await leave();
+  // 右键之后选区在浏览器手上，键盘照样动得了它。
+  const menu = await pick("gamma");
+  await page.mouse.click(menu.left + 4, menu.middle, { button: "right" });
+  await page.keyboard.press("Backspace");
+  await preview.waitFor({ state: "detached" });
+  assert.equal(await editor.inputValue(), PICK.replace("gamma", ""), "右键过后退格删掉的还是它");
+  await editor.fill(PICK);
+  await leave();
+
+  // ⑨ 从右往左的字：点哪个字的哪条边，光标就画在哪条边上。
+  await open(/双向标题/, "end");
+  for (const [index, side] of [[0, "right"], [3, "left"], [5, "right"], [12, "left"]]) {
+    const edge = await preview.evaluate((root, { index, side }) => {
+      const node = [...root.querySelectorAll("[data-source-map]")].find((element) => element.textContent.includes("ש")).firstChild;
+      const range = document.createRange();
+      range.setStart(node, index);
+      range.setEnd(node, index + 1);
+      const rect = range.getBoundingClientRect();
+      return { x: rect[side], inside: rect[side] + (side === "right" ? -1 : 1), y: rect.top + rect.height / 2 };
+    }, { index, side });
+    await page.mouse.click(edge.inside, edge.y);
+    near((await drawn.boundingBox()).x, edge.x, `第 ${index} 个字的 ${side} 边`);
+    // 从右往左写：右边是字前，左边是字后。
+    assert.equal((await caret()).start, RTL.indexOf("ש") + index + (side === "left" ? 1 : 0), `第 ${index} 个字的 ${side} 边，字插在那儿`);
+  }
+  await leave();
+
+  // ⑩ 每两个字就断一处的长笔记。旧解码按断点数平方涨，这一份要好几秒；放宽到一秒，只拦平方不赌机器快慢。
+  await open(/稠密标题/, "a&a&");
+  const dense = await preview.evaluate((root) => {
+    const area = root.getBoundingClientRect();
+    const target = document.elementFromPoint(area.left + 60, area.top + 100);
+    const init = { bubbles: true, clientX: area.left + 60, clientY: area.top + 100 };
+    window.getSelection().removeAllRanges();
+    const started = performance.now();
+    target.dispatchEvent(new window.MouseEvent("click", init));
+    return performance.now() - started;
+  });
+  assert.ok(dense < 1000, `点一下用了 ${Math.round(dense)}ms`);
+  await drawn.waitFor();
+  const { start: denseAt } = await caret();
+  assert.ok(denseAt > DENSE.indexOf("a&amp;") && denseAt < DENSE.length, `真的落在正文中间：${denseAt}`);
 
   // Windows 换行：textarea 只认 \n，前面有几个换行都不许偏。
   await open(/回车/, "crlfword");

@@ -35,6 +35,10 @@
   cursor: text;
 }
 
+::highlight(note-picked) {
+  background-color: Highlight;
+}
+
 .note-caret {
   position: absolute;
   width: 1px;
