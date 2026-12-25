@@ -164,7 +164,7 @@ if (!commandSandboxAvailable()) {
   // ── ③ 落回 done：在盯的接着盯，结果排进来等着叫醒它 ─────────────────────
   const [seen, unseen, fresh] = [join(repoA, "notes.txt"), join(repoB, "notes.txt"), join(repoA, "new.txt")];
   const kept = await start(windows
-    ? `powershell -NoProfile -Command "while(!(Test-Path go)){Start-Sleep -Milliseconds 200}" & type "${seen}" & type "${unseen}" & echo bad>"${fresh}" & echo FINISHED`
+    ? `powershell -NoProfile -Command "while(!(Test-Path '${join(bot.homeDir, "go")}')){Start-Sleep -Milliseconds 200}" & type "${seen}" & type "${unseen}" & echo bad>"${fresh}" & echo FINISHED`
     : `until [ -e go ]; do sleep 0.2; done; cat '${seen}'; cat '${unseen}'; echo bad > '${fresh}'; echo FINISHED`);
   const complete = await call(`/api/tasks/${bot.taskId}/complete`, "POST", headers, {});
   assert.equal(/哨兵/.test(complete.text), false, `交卷不该被在盯的哨兵拦：${complete.text}`);
@@ -213,7 +213,7 @@ if (!commandSandboxAvailable()) {
 
   // Navi 重启：起它的那个 Navi 没了，新的接回来接着盯，跑完了也看得出来（它一声不吭地跑完，没有输出可看）。
   headers = await beginTurn();
-  const survivor = await start(windows ? `powershell -NoProfile -Command "while(!(Test-Path again)){Start-Sleep -Milliseconds 200}"` : "until [ -e again ]; do sleep 0.2; done");
+  const survivor = await start(windows ? `powershell -NoProfile -Command "while(!(Test-Path '${join(bot.homeDir, "again")}')){Start-Sleep -Milliseconds 200}"` : "until [ -e again ]; do sleep 0.2; done");
   await endTurn();
   detachAllMonitors();
   assert.equal((await reattachMonitors()).attached, 1);

@@ -29,7 +29,7 @@ export function botStanding(bot: BotRow, memory: string): string {
     "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
     commandSandboxAvailable()
       ? `- 要等一件几分钟到一小时的事（日志里出现某句话、你自己跑的一批活跑完），用 start_monitor 挂哨兵（taskId 填 ${bot.taskId}）：命令在跟你一样的只读沙箱里跑，${commandSandboxWritesHome ? "只能写家目录" : `家目录也写不了（临时文件写 ${commandSandboxTemp}，跑完就没，结果打印出来）`}、不通网络。`
-        + (process.platform === "win32" ? "命令按 cmd 写，复杂的用 `powershell -NoProfile -Command \"…\"`；装在用户目录里的工具、Git Bash 和它带的 tail、grep 都用不了，用户发来的附件用 `Get-Content` 读（`type` 打不开）。放在用户目录里的（你的家目录、那儿的项目）还有两处不一样：PowerShell 里写完整路径，`cd` 和相对路径不行；node 脚本写成 .mjs，带上 `--preserve-symlinks --preserve-symlinks-main` 跑。" : "")
+        + (process.platform === "win32" ? "命令按 cmd 写，复杂的用 `powershell -NoProfile -Command \"…\"`；装在用户目录里的工具、Git Bash 和它带的 tail、grep 都用不了，用户发来的附件用 `Get-Content` 读（`type` 打不开）。放在用户目录里的（你的家目录、那儿的项目）还有两处不一样：PowerShell 里一律写完整路径，相对路径不报错、只当文件不存在，会白等到到期；node 脚本写成 .mjs，带上 `--preserve-symlinks --preserve-symlinks-main` 跑。" : "")
         + "挂好就照常把话说完、直接结束这一轮，不用 pause_task；有结果 Navi 会在这条对话里叫醒你。要联网盯的（网页、CI）用自己的定时，或者派一条任务。不能起托管服务。"
       : "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
