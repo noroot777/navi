@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
-import type { ConfineStage, Ran } from "./bot-monitor-stage.js";
+import { NODE_FLAGS, type ConfineStage, type Ran } from "./bot-monitor-stage.js";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const waitFor = async (label: string, probe: () => boolean, timeoutMs = 20_000) => {
@@ -45,7 +45,7 @@ export async function runWindowsCases({ stage, home, visible, hidden, inner, run
 
   // ── 常用工具 ──────────────────────────────────────────────────────────────
   writeFileSync(join(visible, "package.json"), "{}");
-  writeFileSync(join(visible, "real.js"), 'const fs = require("fs"); console.log("node file", fs.readFileSync(fs.realpathSync(__dirname) + "/notes.txt", "utf8"));');
+  writeFileSync(join(visible, "real.js"), 'const fs = require("fs"); console.log("node file", fs.readFileSync(fs.realpathSync.native(__dirname) + "/notes.txt", "utf8"));');
   const git = (...args: string[]) => assert.equal(spawnSync("git", ["-C", visible, ...args], { windowsHide: true }).status, 0, `台子自己的 git ${args[0]}`);
   git("init", "-q");
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first-commit");
@@ -56,7 +56,7 @@ export async function runWindowsCases({ stage, home, visible, hidden, inner, run
     ["echo hi>%TEMP%\\note.txt && type %TEMP%\\note.txt", "hi", "临时目录可写"],
     [`powershell -NoProfile -Command "(Get-Content '${seen}') + ' from ps'"`, "visible-secret from ps", "PowerShell"],
     [`node -e "console.log('node ok')"`, "node ok", "node"],
-    [`node "${join(visible, "real.js")}"`, "node file visible-secret", "node 跑脚本文件，解析得了真实路径"],
+    [`node ${NODE_FLAGS} "${join(visible, "real.js")}"`, "node file visible-secret", "node 跑脚本文件"],
     [`git -C "${visible}" log --oneline`, "first-commit", "git"],
     ["curl --version", "curl", "curl"],
   ] as const) {

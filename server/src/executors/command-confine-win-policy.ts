@@ -3,18 +3,17 @@
 // 跟 macOS 那份反过来：容器默认什么都读不到，只有 Windows 和 Program Files 这类系统目录本来就放给所有应用容器。所以别的盘
 // 不用点名拒，装在系统目录以外的工具反而要点名放（toolDirs）。
 //
+// 拒读区一律整片明着拒，开口写在里面：不看目录现在的权限，也不列里面有什么。「没写进名单的本来就读不到」靠不住 —— 单独放给了
+// 所有应用容器的（Program Files 那样，或者用户自己放的）就读得到，而且谁都能在命令跑到一半时再放。写不进名单的就不许挂
+// （deniable）。代价只落在拒读区里面的开口上（用户目录里的项目、Bot 的家目录）：外面那几级目录连属性都看不了，PowerShell 进不去
+// （完整路径照样用），node 要带 `--preserve-symlinks` 和 `--preserve-symlinks-main` 才跑得了脚本。告诉 Bot 的在 bot/context-view.ts。
+//
 // 几处容易想当然的，都是在 Windows 11 26300 上试出来的：
 //  · 越具体的路径越算数，跟先后无关；放行和拒绝写了同一个路径按拒绝算，所以先把相同的去掉。
-//  · 按路径管，不按文件管：跑到一半新建、删了重建、改名搬进来的，都照这份范围算。
-//  · 没写进名单的目录归它自己的权限管：没有专门放给应用容器的，里面现有的、以后新建的（权限跟着它走）都读不到，只看得见
-//    通往开口的那几级目录的属性。放给了的（Program Files 那样）就全读得到，非得明着拒不可。
-//  · 明着拒了的目录，权限又没放给应用容器的，连属性都看不了：node 解析脚本的真实路径、PowerShell 进目录时走到它就停了。
-//    所以开口外面的每一层看它自己的权限定，两种写法正好互补（around）。
-//  · 拒绝项的上一级都不存在（盘没插、目录还没建）时，整份策略建不起来，还会留下一个空的容器目录（deniable）。
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+//  · 按路径管，不按文件管：跑到一半新建、删了重建、改名搬进来的、改了权限的，都照这份范围算。
+//  · 拒绝项的上一级都不存在（目录还没建）时，整份策略建不起来，往上收到存在的那层；盘没接上就没得收了。
+import { existsSync } from "node:fs";
+import { basename, dirname, isAbsolute } from "node:path";
 import { splitPathList } from "../platform.js";
 import { realPath, within } from "./agy-scope-gate.js";
 import { isDir } from "./spawn.js";
@@ -23,8 +22,6 @@ import { readScope, type WriteConfinement } from "./write-confine.js";
 /** 所有人的用户目录。只补在这一份里：Bot 自己那一轮的名单会交给执行器的沙箱，有的是拿改目录权限来实现的，不该动到这一层。 */
 const USERS = `${process.env.SystemDrive ?? "C:"}\\Users`;
 
-const ICACLS = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe");
-
 export type WindowsScope = { readable: string[]; denied: string[] };
 
 /** readScope 把盘根写成了 `D:`，那在 Windows 上是「D 盘的当前目录」。 */
@@ -32,58 +29,13 @@ const real = (path: string) => realPath(/^[a-z]:$/i.test(path) ? `${path}\\` : p
 /** 不分大小写地去重：Windows 上是同一个目录。 */
 const distinct = (paths: string[]) => [...new Map(paths.map((path) => [path.toLowerCase(), path])).values()];
 
-/** 写得进策略的拒绝项：上一级不存在就往上收到第一级不存在的那层；盘不在、网络路径（容器不通网络）就不用写。 */
+/** 写得进策略的拒绝项：上一级不存在就往上收到第一级不存在的那层。网络路径不用写，容器不通网络。 */
 function deniable(path: string): string | null {
   if (path.startsWith("\\\\")) return null;
   const parent = dirname(path);
-  if (parent === path) return existsSync(path) ? path : null;
-  return existsSync(parent) ? path : deniable(parent);
-}
-
-/** 权限里有没有一条是放给「所有应用容器」（含受限的那种）的。没有权限表等于放给所有人。 */
-const shared = (sddl: string | undefined) => !sddl || !/D:/.test(sddl) || /NO_ACCESS_CONTROL/.test(sddl)
-  || /\([XOZ]?A;[^()]*;(AC|S-1-15-2-1|S-1-15-2-2)[;)]/i.test(sddl);
-
-/**
- * 一批目录、文件的权限（名字小写 → SDDL）。icacls 导出的是「一行名字、一行权限」，跟系统语言无关；读不出的那几个不在里面。
- * 带上 `\\?\` 才读得到名叫 `nul` 的文件（在 Git Bash 里写 `>nul` 就会落下一个），它又没法点名拒。
- */
-function permissions(target: string): Map<string, string> {
-  const stage = mkdtempSync(join(tmpdir(), "navi-confine-"));
-  try {
-    const saved = join(stage, "acl");
-    spawnSync(ICACLS, [`\\\\?\\${target}`, "/save", saved, "/c", "/q"], { stdio: "ignore", timeout: 20_000, windowsHide: true });
-    const lines = existsSync(saved) ? readFileSync(saved, "utf16le").replace(/^\ufeff/, "").split(/\r?\n/) : [];
-    return new Map(lines.flatMap((line, index) => index % 2 ? [[lines[index - 1]!.toLowerCase(), line] as const] : []));
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
-}
-
-/**
- * 拒读区里开了口子：开口外面的每一层，权限放给了应用容器的（或者读不出来的）明着拒，把现在和以后的都盖住；没放给的不写，
- * 它本来就读不到 —— 里面现有的目录、单独放给了应用容器的文件照样逐个点名拒。落在别的开口里的那种，外面那层放行会一直管下来，
- * 只能明着拒。目录联接不用列，顺着它走到的地方按那边的真实路径算。
- *
- * 管不到的只剩一种：命令跑起来之后，有人在这几层里新放了一个东西、又专门把它放给所有应用容器。
- */
-function around(path: string, opens: string[], done: Set<string>, known?: Map<string, string>): string[] {
-  if (opens.some((open) => within(open, path)) || !opens.some((open) => within(path, open))) return [path];
-  if (done.has(path.toLowerCase())) return []; // 拒读项互相套着，外面那项已经带出来了
-  done.add(path.toLowerCase());
-  if (shared((known ?? permissions(path)).get(basename(path).toLowerCase()))) return [path];
-  try {
-    const entries = readdirSync(path, { withFileTypes: true });
-    const inside = permissions(join(path, "*"));
-    return entries.flatMap((entry) => {
-      const child = join(path, entry.name);
-      if (opens.some((open) => within(open, child))) return [];
-      if (entry.isDirectory()) return around(child, opens, done, inside);
-      return entry.isFile() && shared(inside.get(entry.name.toLowerCase())) ? [child] : [];
-    });
-  } catch {
-    return [path];
-  }
+  if (parent !== path) return existsSync(parent) ? path : deniable(parent);
+  if (existsSync(path)) return path;
+  throw new Error(`有不该让 Bot 读到的目录在 ${path} 上，而这个盘现在没接上，挡不住它中途接上来，所以没有挂。接上它，或者把放在那儿的项目从 Navi 里移走，再挂`);
 }
 
 /**
@@ -100,15 +52,14 @@ function toolDirs(pathList: string, known: string[], denied: string[]): string[]
 
 export function windowsScope(confine: WriteConfinement, pathList: string): WindowsScope {
   const scope = readScope(confine);
-  const opens = distinct([scope.root, ...scope.dirs, ...scope.files].map(real).filter((path) => isAbsolute(path)));
+  // 已经不在了的开口不写：拒读项可能正好收到它那一层。
+  const opens = distinct([scope.root, ...scope.dirs, ...scope.files].map(real).filter((path) => isAbsolute(path) && existsSync(path)));
   const open = new Set(opens.map((path) => path.toLowerCase()));
   const denied = distinct([USERS, ...scope.denied].map(real).map(deniable).filter((path): path is string => !!path))
     .filter((path) => !open.has(path.toLowerCase()));
   const refused = new Set(denied.map((path) => path.toLowerCase()));
   const tools = toolDirs(pathList, [...opens, ...denied], denied).filter((path) => !refused.has(path.toLowerCase()));
-  const readable = distinct([...opens, ...tools]);
-  const done = new Set<string>();
-  return { readable, denied: distinct(denied.flatMap((path) => around(path, readable, done))) };
+  return { readable: distinct([...opens, ...tools]), denied };
 }
 
 /**

@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { confinedShellLaunch } from "../src/executors/command-confine.js";
 import type { WriteConfinement } from "../src/executors/write-confine.js";
 
+/** Windows 上，拒读区里面的脚本要带着这两个参数跑（command-confine-win-policy.ts 文件头）。 */
+export const NODE_FLAGS = "--preserve-symlinks --preserve-symlinks-main";
+
 export type Ran = { code: number | null; out: string };
 export type Running = { pid: number; done: Promise<Ran>; output: () => string };
 export type ConfineStage = {

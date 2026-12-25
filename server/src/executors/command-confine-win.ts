@@ -28,7 +28,7 @@ import { dirname, join } from "node:path";
 import { encodePowerShellCommand, userShellLaunch } from "../platform.js";
 import { realPath } from "./agy-scope-gate.js";
 import type { ConfinedLaunch } from "./command-confine.js";
-import { LAUNCHER, UNSUPPORTED } from "./command-confine-win-launcher.js";
+import { LAUNCHER, LEFTOVER, UNSUPPORTED } from "./command-confine-win-launcher.js";
 import { securityPolicy, windowsScope, type WindowsScope } from "./command-confine-win-policy.js";
 import { agentBaseEnv } from "./spawn.js";
 import type { WriteConfinement } from "./write-confine.js";
@@ -38,7 +38,7 @@ const HOST = `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinu
 $job=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))|ConvertFrom-Json
 Add-Type -TypeDefinition $job.launcher
 $env:NAVI_COMMAND=$job.typed
-exit [NaviConfine]::Run([Convert]::FromBase64String($job.policy),$job.command)`;
+exit [NaviConfine]::Run([Convert]::FromBase64String($job.policy),$job.command,$job.tell)`;
 
 /** node 中转：等到完整的一行才往下走，读到一半就断（Navi 没了）等于没放行。 */
 const RELAY = `let line = "";
@@ -66,8 +66,8 @@ function commandLine(command: string): string {
     : [`"${file}"`, ...args].join(" ");
 }
 
-function launch(command: string, scope: WindowsScope): ConfinedLaunch {
-  const job = { launcher: LAUNCHER, policy: securityPolicy(scope).toString("base64"), command: commandLine(command), typed: command };
+function launch(command: string, scope: WindowsScope, tell = false): ConfinedLaunch {
+  const job = { launcher: LAUNCHER, policy: securityPolicy(scope).toString("base64"), command: commandLine(command), typed: command, tell };
   return {
     file: process.execPath,
     args: ["-e", RELAY, POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(HOST)],
@@ -92,13 +92,16 @@ function probe(): { problem: string | null; again: boolean } {
     mkdirSync(shut);
     writeFileSync(join(stage, "a.txt"), "open-here");
     writeFileSync(join(shut, "a.txt"), "shut-here");
-    const { file, args, env, input } = launch(`type "${join(stage, "a.txt")}" & type "${join(shut, "a.txt")}"`, { readable: [stage], denied: [shut] });
+    const { file, args, env, input } = launch(`type "${join(stage, "a.txt")}" & type "${join(shut, "a.txt")}" & echo all-tried`, { readable: [stage], denied: [shut] }, true);
     const { status, stdout, stderr, error } = spawnSync(file, args, {
       cwd: stage, env: { ...agentBaseEnv(), ...env }, input, encoding: "utf8", timeout: 20_000, windowsHide: true,
     });
     if (status === UNSUPPORTED) return { problem: TOO_OLD, again: false };
     if (stdout?.includes("shut-here")) return { problem: "这台 Windows 的系统沙箱起得来，但该拒读的没拦住。", again: false };
-    if (stdout?.includes("open-here")) return { problem: null, again: false };
+    const left = (stderr ?? "").split(/\r?\n/).find((line) => line.startsWith(LEFTOVER));
+    if (left) console.warn(`[navi] ${left}，下次挂哨兵时再收`);
+    // 走到最后一句才算试完：半路被杀的，没漏读也可能只是还没试到。
+    if (status === 0 && stdout.includes("open-here") && stdout.includes("all-tried")) return { problem: null, again: false };
     const said = (stderr ?? "").trim().split(/\r?\n/)[0] || error?.message || `退出码 ${status}`;
     return { problem: `系统沙箱这次没起来（${said.slice(0, 300)}），过一阵会自动再试。`, again: true };
   } finally {

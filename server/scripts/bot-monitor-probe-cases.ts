@@ -29,14 +29,23 @@ export async function runProbeCases(): Promise<void> {
     assert.ok(securityEnvironmentProblem());
     assert.equal(runs(), 2, "第二次隔两分钟");
     later(1);
-    answers("echo open-here");
+    answers("echo open-here; kill -9 $$");
+    assert.ok(securityEnvironmentProblem(), "试到一半被杀的不算能用");
+    assert.equal(runs(), 3);
+    later(4);
+    answers("echo open-here; echo all-tried; echo '上次的沙箱身份没收掉; sandbox.x' >&2");
+    const warn = console.warn;
+    const warned: string[] = [];
+    console.warn = (line: string) => warned.push(line);
     assert.equal(securityEnvironmentProblem(), null, "好了就能用");
+    console.warn = warn;
+    assert.ok(warned.some((line) => line.includes("sandbox.x")), "没收掉的说得出来");
     later(24 * 60);
     answers("exit 1");
     assert.equal(securityEnvironmentProblem(), null);
-    assert.equal(runs(), 3, "能用的只看一次");
+    assert.equal(runs(), 4, "能用的只看一次");
 
-    for (const [label, reply, said] of [["old", "exit 78", "24H2"], ["leaky", "echo open-here; echo shut-here", "没拦住"]] as const) {
+    for (const [label, reply, said] of [["old", "exit 78", "24H2"], ["leaky", "echo open-here; echo shut-here; echo all-tried", "没拦住"]] as const) {
       const fresh = await import(`../src/executors/command-confine-win.js?${label}`) as typeof import("../src/executors/command-confine-win.js");
       answers(reply);
       const before = runs();
