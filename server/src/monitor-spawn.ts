@@ -26,6 +26,8 @@
 // **win32 没有这道闸**：`cmd.exe` 里没有可靠的「从第 3 号句柄读一行」写法，硬凑出来的
 // `for /l` + `if exist` 轮询要把用户命令嵌进括号里（命令里一个 `)` 就炸）。那一侧只保留
 // 「先落行、再 spawn、再回填 pid」的顺序。**未在 Windows 真机验证**（约定见根 AGENTS.md）。
+// 关进沙箱的那种（Bot 的哨兵）是例外：它外面本来就有一层起动器，闸装在起动器的标准输入上，要跑的命令就是放行时写进去的
+// 那一行（executors/command-confine-win.ts），两边一样牢。
 //
 // ── 身份边条：**pid 在任何一次 await 之前就已经在盘上**（第 9 轮审查 F3）────────────
 //
@@ -186,7 +188,7 @@ export type SpawnedMonitor = {
   waitExit: (deadlineMs: number) => Promise<boolean>;
   /**
    * **让用户的命令开工**。只有身份已经落库的那条路径才许调（见文件头的放行闸）。
-   * win32 上是空操作：那一侧没有闸，命令在 spawn 的那一刻就已经在跑了。
+   * win32 上不进沙箱的那种是空操作：没有闸，命令在 spawn 的那一刻就已经在跑了。
    */
   release: () => void;
   /**
@@ -195,6 +197,9 @@ export type SpawnedMonitor = {
    */
   abandon: () => void;
 };
+
+/** 闸在几号描述符上：沙箱的起动器自己从标准输入领命令，其余是下面那段壳前缀读的 3 号。 */
+const gateFd = (confined: ConfinedLaunch | null): 0 | 3 => confined?.input === undefined ? 3 : 0;
 
 /** 放行闸的那段壳前缀：先从 fd 3 读一行，读不到（navi 没了）就退出，绝不执行用户的命令。 */
 const GATE_PREFIX = "IFS= read -r __navi_go <&3 || exit 97; exec 3<&-; ";
@@ -228,11 +233,11 @@ export function spawnMonitor(
   }
   let confined: ConfinedLaunch | null = null;
   try {
-    // 闸只装在 POSIX 那一侧（见文件头）。拼在**命令前面**而不是包一层括号：用户的命令原样
+    // 闸装在 POSIX 那一侧，以及 win32 上进沙箱的那种（见文件头）。前缀拼在**命令前面**而不是包一层括号：用户的命令原样
     // 跟在后面，它自己的引号、换行、`&&` 的语义一个字都不变。
-    const gated = !IS_WINDOWS;
-    const command = gated ? `${GATE_PREFIX}${opts.command}` : opts.command;
+    const command = IS_WINDOWS ? opts.command : `${GATE_PREFIX}${opts.command}`;
     confined = opts.confine ? confinedShellLaunch(command, opts.confine, opts.logPath) : null;
+    const gated = !IS_WINDOWS || confined?.input !== undefined;
     const launch = confined ?? userShellLaunch(command);
     const env = { ...agentBaseEnv(), ...confined?.env };
     // stdin 给 ignore 而不是继承：哨兵命令不该有机会去读 navi 的标准输入（闸走的是 fd 3，
@@ -243,7 +248,7 @@ export function spawnMonitor(
       // 记号跟着环境走 —— 这是整棵树唯一的身份凭证(见文件头)。
       env: opts.unitToken ? seedMonitorUnitEnv(env, opts.unitToken) : env,
       detached: true,
-      stdio: gated ? ["ignore", fd, fd, "pipe", ...confined?.fds ?? []] : ["ignore", fd, fd],
+      stdio: !gated ? ["ignore", fd, fd] : gateFd(confined) === 0 ? ["pipe", fd, fd] : ["ignore", fd, fd, "pipe", ...confined?.fds ?? []],
       ...("windowsVerbatimArguments" in launch && launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true as const } : {}),
     });
     // **结局只发生一次,所以这里把它存下来,而不是等订阅者来了再听。**
@@ -302,7 +307,8 @@ export function spawnMonitor(
     const gate = (child.stdio as Array<{
       write?: (chunk: string) => void; end?: () => void; destroy?: () => void; unref?: () => void;
       on?: (event: string, cb: (e: unknown) => void) => void;
-    } | null>)[3];
+    } | null>)[gateFd(confined)];
+    const go = confined?.input ?? "go\n";
     gate?.unref?.();
     // 写端是一个 socket:对端先死时 EPIPE 是**'error' 事件**,不是 `write()` 的同步异常 ——
     // 没人听就会升级成 uncaughtException。壳先退了只说明「没放行成」,不该把 navi 带走。
@@ -311,12 +317,12 @@ export function spawnMonitor(
       pid: child.pid,
       recoverable: handoverRecoverable({ gated, identitySaved }),
       release: () => {
-        if (!gate?.write) return;      // win32：没有闸，命令早就在跑了
+        if (!gate?.write) return;      // win32 上不进沙箱的：没有闸，命令早就在跑了
         // **先记下「放行过」,再去写**:写失败只说明这一次没放行成功,而那一刻命令是否已经
         // 开工我们并不知道(对端可能刚好读到了那一行就死了)。记在前面 = 宁可按「可能开工过」
         // 保守处理,也不把一条可能有后代的命令当成「什么都没起」(第 11 轮审查 F1-B)。
         released = true;
-        try { gate.write("go\n"); gate.end?.(); } catch { /* 它已经没了：那就是没放行 */ }
+        try { gate.write(go); gate.end?.(); } catch { /* 它已经没了：那就是没放行 */ }
       },
       abandon: () => {
         // 关掉写端 = 壳那边读到 EOF = 它在 exec 之前就退出。调用方仍会补一刀兜底。

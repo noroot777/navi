@@ -14,6 +14,7 @@ import type { BotRow } from "./registry.js";
 
 export const BOT_MONITOR_UNAVAILABLE = "这台机器上 Bot 不能挂哨兵：哨兵的命令由 Navi 代跑，得先能把它关进跟 Bot 一样的只读沙箱。"
   + (process.platform === "linux" ? "这台 Linux 上 bubblewrap（bwrap）起不来：没装，或者系统不许普通用户建用户命名空间。" : "")
+  + (process.platform === "win32" ? "这台 Windows 还没有要用的系统沙箱：要 Windows 11 24H2 以上，并装过 2026 年 8 月之后的系统更新。" : "")
   + "要跑的命令在自己这一轮里跑完，或者派一条任务。";
 
 /** 挂上之后告诉 Bot 怎么收这一轮：工具说明里那句「用 pause_task 收尾」是说给普通任务的。 */

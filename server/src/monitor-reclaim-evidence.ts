@@ -75,6 +75,7 @@
 // 所以这一层把两档分开:`ours`(真实环境项)签发下刀凭证;`suspected`(只看见文字)只授权
 // 「不许说已经没了」。macOS 上因此**少了一项能力**:跨重启认回「甩掉进程组、但还带着记号的
 // 后代」做不到了 —— 那一档照实落 `suspected`:留责任、留身份、如实说证不出,不下刀。
+import { isSealedUnit } from "./monitor-unit-scan.js";
 import { IS_WINDOWS, isPidAlive, isProcessGroupAlive, killOne, killTree } from "./platform.js";
 import { occupantStartedAfter, processIdentity, processUnitEvidence } from "./proc.js";
 import {
@@ -391,6 +392,8 @@ export function reclaimEvidence(
     return { state: "suspected", markVerdict, members: [] };
   }
   if (evidence.verdict === "unprovable") {
+    // 整组关在作业对象里的：根没了，系统已经把剩下的都结束了。
+    if (isSealedUnit(unit.unitToken)) return { state: "traceless", markVerdict, members: [] };
     // 存量行(没有记号)在 POSIX 上还剩进程组这一条线索:组空了也只是「线索到此为止」。
     if (!unit.unitToken && !IS_WINDOWS) {
       return {

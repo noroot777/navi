@@ -57,6 +57,8 @@ import { monitors, projects, sessions, tasks } from "./db/schema.js";
 import { isTaskRevoked } from "./claude-monitor-revoked.js";
 import { monitorSourceGate, type MonitorCaller } from "./monitor-session.js";
 import { monitorLogPath, spawnMonitor } from "./monitor-spawn.js";
+import { sealedUnitToken } from "./monitor-unit-scan.js";
+import { IS_WINDOWS } from "./platform.js";
 import {
   abandonRegistration, abortRegistration, settleIntent,
 } from "./monitor-create-abort.js";
@@ -259,7 +261,8 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
     // `MONITOR_UNIT_ENV`)。生成在**插意图行之前**,所以它跟 pid 不一样 —— 从第一条语句起就
     // 已经落库、跨重启认得回来,而不是靠事后回填。归属与整项退出这两问都只认它
     // (第 12 轮审查 F1:命令原文不是凭证)。
-    const unitToken = `${monitorId}.${id()}`;
+    const ownToken = `${monitorId}.${id()}`;
+    const unitToken = confine && IS_WINDOWS ? sealedUnitToken(ownToken) : ownToken;
     const timeoutMs = normalizeMonitorTimeout(input.timeoutMs ?? (input.regression ? MONITOR_MAX_TIMEOUT_MS : undefined));
     const startedAt = new Date();
     const intent: Row = {
