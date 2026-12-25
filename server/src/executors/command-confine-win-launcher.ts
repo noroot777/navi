@@ -10,10 +10,12 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 public static class NaviConfine {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup {
     public int size; public string reserved, desktop, title; public int x, y, width, height, columns, rows, fill, flags;
@@ -96,9 +98,9 @@ public static class NaviConfine {
     return Encoding.Unicode.GetBytes(string.Concat(entries) + "\0");
   }
 
-  // 系统给每次运行建一个身份（%LOCALAPPDATA%\Packages 里一个 sandbox.* 目录，外加注册表里的登记），跑完由系统收走。可是建到
-  // 一半失败时它不收，也不说建的是哪个；停电也会留下。所以自己认：登记是在这个进程里做的，目录的「所属组」取自进程令牌，建的
-  // 时候把它换成 Mark，别的程序建的就不会混进来；还在用的那些，起它的进程各拿着一个同名的事件。
+  // 系统给每次运行建一个身份（注册表里登记，%LOCALAPPDATA%\Packages 里一个 sandbox.* 目录），跑完由系统收走。可是建到一半失败时
+  // 它不收，也不说建的是哪个；停电也会留下。所以自己认：登记是在这个进程里做的，那一项的「所属组」取自进程令牌，建的时候把它
+  // 换成 Mark，别的程序建的就不会混进来；还在用的那些，起它的进程各拿着一个同名的事件。
   // 于是「有 Mark、没人拿着」的就是 Navi 留下的，谁先看到谁收。看和建都在同一把锁里，不会把别人刚建好的收走。
   const string Mark = "S-1-5-11"; // 已登录的用户：每个令牌里都有，没有人拿它当自己的所属组
   static readonly string Ours = "Global\\navi-confine-" + WindowsIdentity.GetCurrent().User.Value;
@@ -107,11 +109,16 @@ public static class NaviConfine {
 
   static List<string> Identities() {
     List<string> found = new List<string>();
-    string all = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Packages");
-    foreach (string dir in Directory.GetDirectories(all, "sandbox.*")) {
-      try {
-        if (Directory.GetAccessControl(dir, AccessControlSections.Group).GetGroup(typeof(SecurityIdentifier)).Value == Mark) found.Add(Path.GetFileName(dir));
-      } catch (IOException) { } catch (UnauthorizedAccessException) { } // 正好在被系统收走
+    using (RegistryKey all = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage")) {
+      if (all == null) return found;
+      foreach (string name in all.GetSubKeyNames()) {
+        if (!name.StartsWith("sandbox.", StringComparison.OrdinalIgnoreCase)) continue;
+        try {
+          using (RegistryKey one = all.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions)) {
+            if (one != null && one.GetAccessControl(AccessControlSections.Group).GetGroup(typeof(SecurityIdentifier)).Value == Mark) found.Add(name);
+          }
+        } catch (IOException) { } catch (SecurityException) { } catch (UnauthorizedAccessException) { } // 正好在被系统收走
+      }
     }
     return found;
   }
