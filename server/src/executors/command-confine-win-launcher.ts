@@ -2,8 +2,6 @@
 
 /** 这台 Windows 没有这套沙箱时的退出码；别的原因没起来是 1。 */
 export const UNSUPPORTED = 78;
-/** 沙箱起来了，但上一次留下的身份没收掉：这一行以它开头。 */
-export const LEFTOVER = "上次的沙箱身份没收掉";
 
 export const LAUNCHER = String.raw`
 using System;
@@ -12,13 +10,11 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32;
-using Microsoft.Win32.SafeHandles;
 public static class NaviConfine {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup {
     public int size; public string reserved, desktop, title; public int x, y, width, height, columns, rows, fill, flags;
@@ -51,7 +47,11 @@ public static class NaviConfine {
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr buffer, int size, out int used);
   [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, int revision, out IntPtr descriptor, IntPtr size);
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int kind, ref IntPtr value, int size);
-  [DllImport("advapi32.dll")] static extern int RegQueryInfoKeyW(SafeRegistryHandle key, IntPtr a, IntPtr b, IntPtr c, IntPtr d, IntPtr e, IntPtr f, IntPtr g, IntPtr h, IntPtr i, IntPtr j, out long written);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool LogonUserW(string user, string domain, string password, int kind, int provider, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool ImpersonateLoggedOnUser(IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool RevertToSelf();
+  [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetUserProfileDirectoryW(IntPtr token, StringBuilder path, ref int size);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateWindowStationW(string name, uint flags, uint access, ref Security security);
   [DllImport("user32.dll", SetLastError = true)] static extern IntPtr GetProcessWindowStation();
   [DllImport("user32.dll", SetLastError = true)] static extern bool SetProcessWindowStation(IntPtr station);
@@ -107,87 +107,107 @@ public static class NaviConfine {
     return Encoding.Unicode.GetBytes(string.Concat(entries) + "\0");
   }
 
-  // 系统给每次运行建一个身份（注册表里登记，%LOCALAPPDATA%\Packages 里一个 sandbox.* 目录），跑完由系统收走。可是建到一半失败时
-  // 它不收，也不说建的是哪个；停电也会留下。所以自己记账（Book），**只删账上有名字的**，别的一个不碰：
-  //  · 建成了的：从进程自己的令牌里问出名字，记上。
-  //  · 没建成的：建之前先记下「现在要建了、已有这些」，失败后只有一个对得上才记到账上、收走 —— 之前没有、就在这一段时间里
-  //    冒出来、所属组是 Mark（登记那一项的所属组取自进程令牌，建的那一刻换成它）。对得上的不止一个就说不清是谁的，都留着。
-  //  · 建到一半启动器没了：那条「现在要建了」还在，下一次起的时候照同样的办法认。
-  // 在用的那些，起它的进程各拿着一个同名的事件。看、建、记都在同一把锁里。
-  const string Book = @"Software\Navi\Sandboxes", Pending = "pending";
+  // 系统给每次运行建一个身份（注册表里登记，本机应用数据的 Packages 里一个 sandbox.* 目录），跑完由系统收走。可是建到一半失败时
+  // 它不收，也不说建的是哪个；停电会留下；临时目录里有文件正被别的程序占着，就只删掉登记、剩下目录。
+  // 所以每次运行先找系统领一个记号：新开一次登录会话（没有凭据，也不碰网络），它的会话 SID 是系统现发的，跟别的会话都不重。
+  // 顶着它去建，登记和目录的所属组就都是这个 SID，建成、没建成都一样。记号在建之前先记到账上（Book），**只删所属组在账上的**：
+  // 是谁建的由系统写在东西上，不靠时间、不靠「刚好多出来一个」去猜。两处都干净了才销账。
+  // 在用的那些，起它的进程各拿着一个跟记号同名的事件。收、领、建都在同一把锁里。
+  const string Book = @"Software\Navi\Sandboxes";
   const string Storage = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage";
-  const string Mappings = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings";
-  const string Mark = "S-1-5-11"; // 已登录的用户：每个令牌里都有，平常没有程序拿它当自己的所属组
   static readonly string Ours = "Global\\navi-confine-" + WindowsIdentity.GetCurrent().User.Value;
   static EventWaitHandle alive; // 拿到这个进程结束
   static bool absent;
 
-  static List<string> Identities() {
-    using (RegistryKey all = Registry.CurrentUser.OpenSubKey(Storage))
-      return all == null ? new List<string>() : new List<string>(all.GetSubKeyNames()).FindAll(name => name.StartsWith("sandbox.", StringComparison.OrdinalIgnoreCase));
+  /** 系统放身份目录的地方。照账号的实际位置找：环境变量里的用户目录可以是换过的，系统不看它。 */
+  static string Packages() {
+    IntPtr token; Need(OpenProcessToken(new IntPtr(-1), 8, out token), "own token");
+    int size = 1024; StringBuilder profile = new StringBuilder(size); Need(GetUserProfileDirectoryW(token, profile, ref size), "own profile");
+    return Path.Combine(profile.ToString(), @"AppData\Local\Packages");
   }
 
-  static bool Exists(string identity) {
-    using (RegistryKey one = Registry.CurrentUser.OpenSubKey(Storage + "\\" + identity)) return one != null;
-  }
+  static string Group(ObjectSecurity security) { return security.GetGroup(typeof(SecurityIdentifier)).Value; }
 
-  /** 所属组是 Mark、登记时间落在这一段里。 */
-  static bool Fits(string identity, long from, long until) {
-    try {
-      using (RegistryKey one = Registry.CurrentUser.OpenSubKey(Storage + "\\" + identity, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadKey)) {
-        long at;
-        return one != null && one.GetAccessControl(AccessControlSections.Group).GetGroup(typeof(SecurityIdentifier)).Value == Mark
-          && RegQueryInfoKeyW(one.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out at) == 0
-          && at >= from && at <= until;
+  /** 登记（folders = 目录）里所属组是这个记号的。还在、却看不出所属组的记进 unclear。 */
+  static List<string> Marked(string mark, bool folders, ref string unclear) {
+    List<string> found = new List<string>(); string packages = folders ? Packages() : null;
+    using (RegistryKey all = Registry.CurrentUser.OpenSubKey(Storage)) {
+      string[] names = folders ? Directory.Exists(packages) ? Directory.GetDirectories(packages, "sandbox.*") : new string[0] : all == null ? new string[0] : all.GetSubKeyNames();
+      foreach (string path in names) {
+        string name = Path.GetFileName(path);
+        if (!name.StartsWith("sandbox.", StringComparison.OrdinalIgnoreCase)) continue;
+        try {
+          if (folders) { if (Group(Directory.GetAccessControl(path, AccessControlSections.Group)) == mark) found.Add(name); }
+          else using (RegistryKey one = all.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions))
+            if (one != null && Group(one.GetAccessControl(AccessControlSections.Group)) == mark) found.Add(name);
+        } catch (Exception problem) {
+          bool there = folders; // 正好在被系统收走的不算
+          if (folders) there = Directory.Exists(path); else try { using (RegistryKey one = all.OpenSubKey(name)) there = one != null; } catch (Exception) { there = true; }
+          if (there) unclear += "; " + name + " unreadable (" + problem.Message + ")";
+        }
       }
-    } catch (IOException) { return false; } catch (SecurityException) { return false; } catch (UnauthorizedAccessException) { return false; } // 正好在被系统收走
+    }
+    return found;
   }
 
-  static bool InUse(string identity) {
-    try { EventWaitHandle.OpenExisting(Ours + "-" + identity, EventWaitHandleRights.Synchronize).Close(); return true; }
+  /** 收掉这个记号的，返回没收干净的；空的就是两处都没有了。 */
+  static string Collect(string mark) {
+    string ignored = "", left = "";
+    List<string> names = Marked(mark, false, ref ignored); names.AddRange(Marked(mark, true, ref ignored));
+    Dictionary<string, int> results = new Dictionary<string, int>();
+    foreach (string name in names) if (!results.ContainsKey(name)) results[name] = DeleteAppContainerProfile(name);
+    names = Marked(mark, false, ref left); names.AddRange(Marked(mark, true, ref left));
+    foreach (string name in names) { int result; results.TryGetValue(name, out result); left += "; " + name + " not removed (0x" + result.ToString("x") + ")"; }
+    return left;
+  }
+
+  static bool InUse(string mark) {
+    try { EventWaitHandle.OpenExisting(Ours + "-" + mark, EventWaitHandleRights.Synchronize).Close(); return true; }
     catch (WaitHandleCannotBeOpenedException) { return false; }
     catch (UnauthorizedAccessException) { return true; }
   }
 
-  /** 把没建成的那一个认到账上，销掉「现在要建了」。 */
-  static void Claim(RegistryKey book, long until) {
-    string[] pending = book.GetValue(Pending) as string[];
-    if (pending == null) return;
-    long from = long.Parse(pending[0]);
-    List<string> before = new List<string>(pending), found = Identities().FindAll(name => !before.Contains(name) && Fits(name, from, Math.Min(until, from + 100000000L))); // 十秒
-    if (found.Count == 1) book.SetValue(found[0], "");
-    book.DeleteValue(Pending, false);
-  }
-
-  /** 收掉账上没人在用的；收不掉的留在账上，下次再收。返回收不掉的那几个。 */
+  /** 收掉账上没人在用的；没收干净的留在账上，下次再收。返回没收干净的那些。 */
   static string Sweep(RegistryKey book) {
     string left = "";
-    foreach (string identity in book.GetValueNames()) {
-      if (identity == Pending || InUse(identity)) continue;
-      int result = Exists(identity) ? DeleteAppContainerProfile(identity) : 0;
-      if (!Exists(identity)) book.DeleteValue(identity, false);
-      else left += "; " + identity + " not removed (0x" + result.ToString("x") + ")";
+    foreach (string mark in book.GetValueNames()) {
+      if (InUse(mark)) continue;
+      string kept = Collect(mark);
+      if (kept == "") book.DeleteValue(mark, false); else left += kept;
     }
     return left;
   }
 
-  static IntPtr Create(byte[] policy) {
-    IntPtr environment, token, usual = Marshal.AllocHGlobal(1024), mark = Marshal.AllocHGlobal(68); int used, result;
-    byte[] sid = new byte[68]; new SecurityIdentifier(Mark).GetBinaryForm(sid, 0); Marshal.Copy(sid, 0, mark, 68);
-    Need(OpenProcessToken(new IntPtr(-1), 0x88, out token), "own token");
-    Need(GetTokenInformation(token, 5, usual, 1024, out used), "own group");
-    IntPtr group = Marshal.ReadIntPtr(usual);
-    Need(SetTokenInformation(token, 5, ref mark, IntPtr.Size), "mark");
+  /** 领一个记号：新会话的令牌，所属组已经换成它自己的会话 SID。 */
+  static IntPtr Session(out string mark) {
+    IntPtr token, buffer = Marshal.AllocHGlobal(1024); int used;
+    Need(LogonUserW("navi-sandbox", ".", "none", 9, 3, out token), "session"); // 9：照当前用户再开一个会话；名字只会出现在系统的登录记录里
+    Need(GetTokenInformation(token, 28, buffer, 1024, out used) && Marshal.ReadInt32(buffer) > 0, "session identity");
+    IntPtr sid = Marshal.ReadIntPtr(buffer, IntPtr.Size);
+    mark = new SecurityIdentifier(sid).Value;
+    Need(SetTokenInformation(token, 5, ref sid, IntPtr.Size), "session group");
+    return token;
+  }
+
+  static IntPtr Create(byte[] policy, IntPtr session) {
+    IntPtr environment; int result;
+    Need(ImpersonateLoggedOnUser(session), "enter session");
     try { result = CreateProcessSecurityEnvironment(policy, (uint)policy.Length, 0, out environment); }
-    finally { SetTokenInformation(token, 5, ref group, IntPtr.Size); }
+    finally { if (!RevertToSelf()) Environment.FailFast("leave session"); }
     absent = result == 0x78 || result == unchecked((int)0x80070078) || result == unchecked((int)0x80004001); // 有这个接口，但没开
     if (result != 0) Fail(result, "security environment");
     return environment;
   }
 
-  static int Launch(byte[] policy, string command, bool tell) {
+  /** 建成了的，记号得真的写在两处上：哪天系统改了做法，宁可不跑，也不留下认不出来的。 */
+  static void Traceable(string mark) {
+    string unclear = "";
+    if (Marked(mark, false, ref unclear).Count == 0 || Marked(mark, true, ref unclear).Count == 0) throw new Exception("identity not marked" + unclear);
+  }
+
+  static int Launch(byte[] policy, string command, string notes) {
     IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero), environment = IntPtr.Zero; Need(job != IntPtr.Zero, "job");
-    string identity = null, left = "";
+    string mark, left = "";
     MutexSecurity rules = new MutexSecurity(); bool fresh;
     rules.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Allow));
     using (RegistryKey book = Registry.CurrentUser.CreateSubKey(Book))
@@ -195,26 +215,27 @@ public static class NaviConfine {
       try { if (!turn.WaitOne(15000)) throw new Exception("another sandbox is still being set up"); } catch (AbandonedMutexException) { }
       Child child = new Child();
       try {
-        Claim(book, long.MaxValue);
         left = Sweep(book);
-        List<string> note = Identities(); note.Insert(0, DateTime.UtcNow.ToFileTimeUtc().ToString());
-        book.SetValue(Pending, note.ToArray(), RegistryValueKind.MultiString);
-        environment = Create(policy);
-        child = Start(environment, job, command, out identity);
-        alive = new EventWaitHandle(false, EventResetMode.ManualReset, Ours + "-" + identity);
-        book.SetValue(identity, "");
-        book.DeleteValue(Pending, false);
+        IntPtr session = Session(out mark);
+        alive = new EventWaitHandle(false, EventResetMode.ManualReset, Ours + "-" + mark);
+        book.SetValue(mark, "");
+        environment = Create(policy, session);
+        CloseHandle(session);
+        Traceable(mark);
+        child = Start(environment, job, command);
       } catch (Exception problem) {
         TerminateJobObject(job, 1);
         if (child.process != IntPtr.Zero) TerminateProcess(child.process, 1);
         if (environment != IntPtr.Zero) CloseProcessSecurityEnvironment(environment);
         if (alive != null) alive.Close();
-        Claim(book, DateTime.UtcNow.ToFileTimeUtc());
         left = Sweep(book);
         if (problem is TypeLoadException) throw;
         throw new Exception(problem.Message + left, problem);
-      } finally { turn.ReleaseMutex(); }
-      if (tell && left != "") Say("${LEFTOVER}" + left);
+      } finally {
+        // 没收干净的写给 Navi 去记日志。不从输出走：哨兵的输出每多一行都会叫醒 Bot。写不成也不要紧，账上还在，下次还会说。
+        try { if (left != "") File.AppendAllText(notes, left.Substring(2) + "\n"); } catch (Exception) { }
+        turn.ReleaseMutex();
+      }
       try {
         Need(ResumeThread(child.thread) != 0xffffffff, "resume");
         WaitForSingleObject(child.process, 0xffffffff);
@@ -223,13 +244,16 @@ public static class NaviConfine {
       } finally {
         TerminateJobObject(job, 1);
         CloseProcessSecurityEnvironment(environment);
-        if (!Exists(identity)) book.DeleteValue(identity, false);
+        try {
+          string kept = "";
+          if (Marked(mark, false, ref kept).Count + Marked(mark, true, ref kept).Count == 0 && kept == "") book.DeleteValue(mark, false);
+        } catch (Exception) { } // 账上还在，下次再收；命令的退出码不能因此变
       }
     }
   }
 
   /** 起出来是挂起的：进了作业对象、桌面也建好了，才轮得到它跑第一条指令。 */
-  static Child Start(IntPtr environment, IntPtr job, string command, out string identity) {
+  static Child Start(IntPtr environment, IntPtr job, string command) {
     JobLimits limits = new JobLimits(); limits.flags = 0x2000; // 句柄一关就全部结束
     Need(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)), "job limits");
     Security inherit = new Security(); inherit.size = Marshal.SizeOf(inherit); inherit.inherit = 1;
@@ -252,10 +276,7 @@ public static class NaviConfine {
     Need(CreateProcessW(null, new StringBuilder(command), IntPtr.Zero, IntPtr.Zero, true, 0x08080404, Inherited(), null, ref startup, out child), "start");
     try {
       Need(AssignProcessToJobObject(job, child.process), "enter job");
-      string sid = Container(child.process);
-      Desktop(place, desktop, sid);
-      using (RegistryKey entry = Registry.CurrentUser.OpenSubKey(Mappings + "\\" + sid)) identity = entry == null ? null : entry.GetValue("Moniker") as string;
-      if (identity == null) throw new Exception("identity");
+      Desktop(place, desktop, Container(child.process));
     } catch { TerminateProcess(child.process, 1); throw; }
     return child;
   }
@@ -265,9 +286,9 @@ public static class NaviConfine {
     Console.OpenStandardError().Write(text, 0, text.Length);
   }
 
-  /** tell = 顺带说出上次没收掉的身份。只有试跑那一次要：哨兵的输出每多一行都会叫醒 Bot。 */
-  public static int Run(byte[] policy, string command, bool tell) {
-    try { return Launch(policy, command, tell); }
+  /** notes = 没收干净的身份写到哪个文件里。 */
+  public static int Run(byte[] policy, string command, string notes) {
+    try { return Launch(policy, command, notes); }
     catch (Exception problem) {
       Say("沙箱没起来 " + problem.Message);
       return absent || problem is TypeLoadException ? ${UNSUPPORTED} : 1;

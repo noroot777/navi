@@ -1,7 +1,8 @@
 // test-bot-monitor.ts 里「这台 Windows 套不套得上」的判断（executors/command-confine-win.ts）：一时没起来的说得出原因、隔一阵
 // 再试，一次比一次隔得久；确定不支持的、确定能用的只看一次。PowerShell 换成一个假的，所以在 macOS、Linux 上跑。
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 export async function runProbeCases(): Promise<void> {
@@ -33,13 +34,14 @@ export async function runProbeCases(): Promise<void> {
     assert.ok(securityEnvironmentProblem(), "试到一半被杀的不算能用");
     assert.equal(runs(), 3);
     later(4);
-    answers("echo open-here; echo all-tried; echo '上次的沙箱身份没收掉; sandbox.x' >&2");
+    answers("echo open-here; echo all-tried; echo 'sandbox.x not removed' >'" + join(tmpdir(), "navi-sandbox-left.txt") + "'");
     const warn = console.warn;
     const warned: string[] = [];
     console.warn = (line: string) => warned.push(line);
     assert.equal(securityEnvironmentProblem(), null, "好了就能用");
     console.warn = warn;
     assert.ok(warned.some((line) => line.includes("sandbox.x")), "没收掉的说得出来");
+    assert.equal(existsSync(join(tmpdir(), "navi-sandbox-left.txt")), false, "说过就不再说");
     later(24 * 60);
     answers("exit 1");
     assert.equal(securityEnvironmentProblem(), null);

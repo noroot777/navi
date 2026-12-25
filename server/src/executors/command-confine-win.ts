@@ -22,13 +22,13 @@
 //  · Git Bash 和它带的 tail、grep 起不来：它要在系统的公共命名区里建东西。替它建好的话，用户自己开着的 Git Bash 用的是同一份。
 //  · 注册表里当前用户那一支读得到（写不了），关不掉。
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { encodePowerShellCommand, userShellLaunch } from "../platform.js";
 import { realPath } from "./agy-scope-gate.js";
 import type { ConfinedLaunch } from "./command-confine.js";
-import { LAUNCHER, LEFTOVER, UNSUPPORTED } from "./command-confine-win-launcher.js";
+import { LAUNCHER, UNSUPPORTED } from "./command-confine-win-launcher.js";
 import { securityPolicy, windowsScope, type WindowsScope } from "./command-confine-win-policy.js";
 import { agentBaseEnv } from "./spawn.js";
 import type { WriteConfinement } from "./write-confine.js";
@@ -38,7 +38,7 @@ const HOST = `$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinu
 $job=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))|ConvertFrom-Json
 Add-Type -TypeDefinition $job.launcher
 $env:NAVI_COMMAND=$job.typed
-exit [NaviConfine]::Run([Convert]::FromBase64String($job.policy),$job.command,$job.tell)`;
+exit [NaviConfine]::Run([Convert]::FromBase64String($job.policy),$job.command,$job.notes)`;
 
 /** node 中转：等到完整的一行才往下走，读到一半就断（Navi 没了）等于没放行。 */
 const RELAY = `let line = "";
@@ -66,8 +66,21 @@ function commandLine(command: string): string {
     : [`"${file}"`, ...args].join(" ");
 }
 
-function launch(command: string, scope: WindowsScope, tell = false): ConfinedLaunch {
-  const job = { launcher: LAUNCHER, policy: securityPolicy(scope).toString("base64"), command: commandLine(command), typed: command, tell };
+/** 启动器把没收干净的运行身份写在这里：它活得比 Navi 久，输出又是哨兵的，只能隔着文件说。 */
+const NOTES = join(tmpdir(), "navi-sandbox-left.txt");
+
+function logLeftovers(): void {
+  if (!existsSync(NOTES)) return;
+  const taken = `${NOTES}.${process.pid}`;
+  try {
+    renameSync(NOTES, taken); // 先挪走再读，启动器这时候接着写也丢不了
+    for (const line of new Set(readFileSync(taken, "utf8").split("\n").filter(Boolean))) console.warn(`[navi] 有沙箱身份没收干净，下次挂哨兵时再收：${line}`);
+    rmSync(taken);
+  } catch { /* 正被另一头占着，下次再读 */ }
+}
+
+function launch(command: string, scope: WindowsScope): ConfinedLaunch {
+  const job = { launcher: LAUNCHER, policy: securityPolicy(scope).toString("base64"), command: commandLine(command), typed: command, notes: NOTES };
   return {
     file: process.execPath,
     args: ["-e", RELAY, POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(HOST)],
@@ -92,19 +105,18 @@ function probe(): { problem: string | null; again: boolean } {
     mkdirSync(shut);
     writeFileSync(join(stage, "a.txt"), "open-here");
     writeFileSync(join(shut, "a.txt"), "shut-here");
-    const { file, args, env, input } = launch(`type "${join(stage, "a.txt")}" & type "${join(shut, "a.txt")}" & echo all-tried`, { readable: [stage], denied: [shut] }, true);
+    const { file, args, env, input } = launch(`type "${join(stage, "a.txt")}" & type "${join(shut, "a.txt")}" & echo all-tried`, { readable: [stage], denied: [shut] });
     const { status, stdout, stderr, error } = spawnSync(file, args, {
       cwd: stage, env: { ...agentBaseEnv(), ...env }, input, encoding: "utf8", timeout: 20_000, windowsHide: true,
     });
     if (status === UNSUPPORTED) return { problem: TOO_OLD, again: false };
     if (stdout?.includes("shut-here")) return { problem: "这台 Windows 的系统沙箱起得来，但该拒读的没拦住。", again: false };
-    const left = (stderr ?? "").split(/\r?\n/).find((line) => line.startsWith(LEFTOVER));
-    if (left) console.warn(`[navi] ${left}，下次挂哨兵时再收`);
     // 走到最后一句才算试完：半路被杀的，没漏读也可能只是还没试到。
     if (status === 0 && stdout.includes("open-here") && stdout.includes("all-tried")) return { problem: null, again: false };
     const said = (stderr ?? "").trim().split(/\r?\n/)[0] || error?.message || `退出码 ${status}`;
     return { problem: `系统沙箱这次没起来（${said.slice(0, 300)}），过一阵会自动再试。`, again: true };
   } finally {
+    logLeftovers();
     rmSync(stage, { recursive: true, force: true });
   }
 }
@@ -119,5 +131,7 @@ export function securityEnvironmentProblem(): string | null {
 }
 
 export function securityEnvironmentLaunch(command: string, confine: WriteConfinement): ConfinedLaunch {
-  return launch(command, windowsScope(confine, agentBaseEnv().PATH ?? ""));
+  const launched = launch(command, windowsScope(confine, agentBaseEnv().PATH ?? ""));
+  setTimeout(logLeftovers, 30_000).unref(); // 起它的人这就去起；没等到就重启了的，下次试跑时读到
+  return launched;
 }
