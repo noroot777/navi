@@ -132,11 +132,14 @@ export function inspectProcess(pid: number): ProcessInfo | null {
 //   Windows: "C:\Program Files\nodejs\node.exe" C:\Users\example\navi\server\dist\index.js
 // 所以路径分隔符两种都认,可执行名允许 `.exe` 和前置引号。宁可放宽也不能收窄 ——
 // 认不出来的后果是「把活着的 server 判成陈旧锁然后覆盖掉」,那就双实例了。
+//
+// 起服务的入口有两个:index.js,和 Linux 服务器版的 `cli.js serve`(cli.ts)。cli.js 后面跟别的子命令
+// (`hub …`)是管理命令:它们也开着库,但不是服务,所以 cli.js 必须连着 serve 一起认。
 export function isNaviServerCommand(command: string | null) {
   if (!command) return false;
   return (
     /(?:^|[\s"'])(?:[^\s"']*[\\/])?(?:node|tsx)(?:\.exe|\.cmd)?(?:[\s"']|$)/i.test(command) &&
-    /(?:server[\\/])?(?:dist|src)[\\/]index\.(?:js|ts)\b/i.test(command)
+    /(?:server[\\/])?(?:dist|src)[\\/](?:index\.(?:js|ts)\b|cli\.(?:js|ts)["']?\s+["']?serve(?:["'\s]|$))/i.test(command)
   );
 }
 

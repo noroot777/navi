@@ -7,10 +7,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { migrateLegacyDbFiles } from "../src/db/path.js";
 import { killPidsCommand } from "../src/platform.js";
-import { singletonLockFileForDb } from "../src/singleton.js";
+import { singletonLockFileForDb, singletonLockFilesForDb } from "../src/singleton.js";
+import { isNaviServerCommand } from "../src/singleton-lock-file.js";
 import {
   exitLedgerFileForDb,
   findExitByRunId,
@@ -27,6 +28,8 @@ import {
 const serverRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const singletonUrl = pathToFileURL(join(serverRoot, "dist/singleton.js")).href;
 const POSIX = process.platform !== "win32";
+/** Linux 服务器版的 `navi serve`(desktop/linux/bin/navi exec 的就是它)。 */
+const CLI_SERVE = ["dist/cli.js", "serve"];
 
 type StartedServer = {
   child: ChildProcessWithoutNullStreams;
@@ -39,7 +42,9 @@ async function main() {
   console.log(`[singleton-test] temp root: ${root}`);
 
   try {
+    testServerCommandShapes();
     await testSameDbRejected(root);
+    await testCliServeRejected(root);
     await testDifferentDbsAllowed(root);
     await testStaleLockOverwritten(root);
     await testResidualWithoutExitRecord(root);
@@ -109,6 +114,69 @@ async function testSameDbRejected(root: string) {
     console.log(indentBlock(output.trim()));
   } finally {
     await second.stop();
+    await first.stop();
+  }
+}
+
+function testServerCommandShapes() {
+  const services = [
+    "/opt/homebrew/bin/node /Users/example/navi/server/dist/index.js",
+    String.raw`"C:\Program Files\nodejs\node.exe" C:\navi\server\dist\index.js`,
+    "/opt/navi-0.4.6/runtime/node /opt/navi-0.4.6/app/server/dist/cli.js serve",
+    "node --import file:///navi/node_modules/tsx/dist/esm/index.mjs src/cli.ts serve",
+    String.raw`"C:\Program Files\nodejs\node.exe" "C:\my navi\server\dist\cli.js" serve`,
+  ];
+  const others = [
+    "/opt/navi/runtime/node /opt/navi/app/server/dist/cli.js",
+    "/opt/navi/runtime/node /opt/navi/app/server/dist/cli.js help",
+    "/opt/navi/runtime/node /opt/navi/app/server/dist/cli.js hub users",
+    "/opt/navi/runtime/node /opt/navi/app/server/dist/cli.js hub invite serve",
+    "/opt/navi/runtime/node /opt/navi/app/server/dist/cli.js program-trial 4242",
+    "/opt/navi/runtime/node /opt/navi/app/server/dist/cli.js server",
+    "node src/cli.ts hub init --workplace server",
+    "node /navi/server/dist/import-snapshot-cli.js serve",
+  ];
+  for (const command of services) assert.equal(isNaviServerCommand(command), true, `应认作服务:${command}`);
+  for (const command of others) assert.equal(isNaviServerCommand(command), false, `不该认作服务:${command}`);
+  console.log("[singleton-test] 两个服务入口都认得,管理命令不算服务");
+}
+
+/** `navi serve` 起的服务握着锁时,两个入口再起都要被拒,它的锁不动;锁文件被删了也还有 lsof 那道网。 */
+async function testCliServeRejected(root: string) {
+  const db = join(root, "cli-serve.db");
+  const first = await startServer(await freePort(), db, /server on/, "NAVI_DB", CLI_SERVE);
+  const owners = () => singletonLockFilesForDb(db).map((file) => {
+    const { pid, token } = JSON.parse(readFileSync(file, "utf8")) as { pid: number; token: string };
+    return { pid, token };
+  });
+  const rejected = async (entry: string[], why: RegExp) => {
+    const second = spawnServer(await freePort(), db, "NAVI_DB", entry);
+    try {
+      const exit = await waitForExit(second.child);
+      assert.equal(exit.code, 1, `${entry.join(" ")} 应被拒:\n${second.output()}`);
+      assert.match(second.output(), why);
+      assert.match(second.output(), new RegExp(`PID: ${first.child.pid}\\b`), "要报出占着库的是谁");
+      assert.doesNotMatch(second.output(), /stale singleton lock/, "活着的持有者不许判成陈旧锁");
+    } finally {
+      await second.stop();
+    }
+  };
+  try {
+    const before = owners();
+    assert.ok(before.every(({ pid }) => pid === first.child.pid), "锁应归第一个服务");
+    for (const entry of [CLI_SERVE, ["dist/index.js"]]) {
+      await rejected(entry, /already owned by another live Navi server/);
+      assert.deepEqual(owners(), before, "被拒的那个不许动第一个的锁");
+    }
+    if (POSIX && !spawnSync("lsof", ["-v"]).error) {
+      for (const file of singletonLockFilesForDb(db)) rmSync(file);
+      await rejected(CLI_SERVE, /already open in another live Navi process/);
+    } else {
+      console.log("[singleton-test] 没有 lsof:跳过「锁文件被删」那一段");
+    }
+    assert.equal(first.child.exitCode, null, "第一个服务应一直在跑");
+    console.log("[singleton-test] navi serve 在跑时,再起的都被拒,锁没动");
+  } finally {
     await first.stop();
   }
 }
@@ -512,13 +580,13 @@ function readLedger(db: string): ExitRecord[] {
   });
 }
 
-function spawnServer(port: number, db: string, dbEnv = "NAVI_DB"): StartedServer {
+function spawnServer(port: number, db: string, dbEnv = "NAVI_DB", entry = ["dist/index.js"]): StartedServer {
   const chunks: string[] = [];
   const env = { ...process.env, PORT: String(port), NAVI_ALLOW_MULTI: "" };
   delete env.NAVI_DB;
   delete env.HARNESS_DB;
   env[dbEnv] = db;
-  const child = spawn(process.execPath, ["dist/index.js"], {
+  const child = spawn(process.execPath, entry, {
     cwd: serverRoot,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -538,8 +606,8 @@ function spawnServer(port: number, db: string, dbEnv = "NAVI_DB"): StartedServer
   };
 }
 
-async function startServer(port: number, db: string, ready = /server on/, dbEnv = "NAVI_DB") {
-  const server = spawnServer(port, db, dbEnv);
+async function startServer(port: number, db: string, ready = /server on/, dbEnv = "NAVI_DB", entry?: string[]) {
+  const server = spawnServer(port, db, dbEnv, entry);
   await waitForOutput(server, ready);
   return server;
 }
