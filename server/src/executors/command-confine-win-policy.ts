@@ -6,10 +6,14 @@
 // 几处容易想当然的，都是在 Windows 11 26300 上试出来的：
 //  · 越具体的路径越算数，跟先后无关；放行和拒绝写了同一个路径按拒绝算，所以先把相同的去掉。
 //  · 按路径管，不按文件管：跑到一半新建、删了重建、改名搬进来的，都照这份范围算。
-//  · 明着拒了的目录连属性都看不了，node 解析脚本的真实路径时走到它就停了。所以开口外面的那几层不写成拒，改拒它们里面
-//    别的东西（around）；没写进名单的目录只看得见属性，列不出内容。
+//  · 没写进名单的目录归它自己的权限管：没有专门放给应用容器的，里面现有的、以后新建的（权限跟着它走）都读不到，只看得见
+//    通往开口的那几级目录的属性。放给了的（Program Files 那样）就全读得到，非得明着拒不可。
+//  · 明着拒了的目录，权限又没放给应用容器的，连属性都看不了：node 解析脚本的真实路径、PowerShell 进目录时走到它就停了。
+//    所以开口外面的每一层看它自己的权限定，两种写法正好互补（around）。
 //  · 拒绝项的上一级都不存在（盘没插、目录还没建）时，整份策略建不起来，还会留下一个空的容器目录（deniable）。
-import { existsSync, readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { splitPathList } from "../platform.js";
 import { realPath, within } from "./agy-scope-gate.js";
@@ -18,6 +22,8 @@ import { readScope, type WriteConfinement } from "./write-confine.js";
 
 /** 所有人的用户目录。只补在这一份里：Bot 自己那一轮的名单会交给执行器的沙箱，有的是拿改目录权限来实现的，不该动到这一层。 */
 const USERS = `${process.env.SystemDrive ?? "C:"}\\Users`;
+
+const ICACLS = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe");
 
 export type WindowsScope = { readable: string[]; denied: string[] };
 
@@ -34,17 +40,46 @@ function deniable(path: string): string | null {
   return existsSync(parent) ? path : deniable(parent);
 }
 
+/** 权限里有没有一条是放给「所有应用容器」（含受限的那种）的。没有权限表等于放给所有人。 */
+const shared = (sddl: string | undefined) => !sddl || !/D:/.test(sddl) || /NO_ACCESS_CONTROL/.test(sddl)
+  || /\([XOZ]?A;[^()]*;(AC|S-1-15-2-1|S-1-15-2-2)[;)]/i.test(sddl);
+
 /**
- * 拒读区里开了口子：开口外面的每一层换成「除了通往开口的那几个，里面的目录全拒」。没点名的本来就读不到，点名是防着单独
- * 放给了所有应用容器的目录。文件不列：系统会把名单上的逐个打开，碰上被独占的（NTUSER.DAT）整份就建不起来。目录联接也不用列，
- * 顺着它走到的地方按那边的真实路径算。
+ * 一批目录、文件的权限（名字小写 → SDDL）。icacls 导出的是「一行名字、一行权限」，跟系统语言无关；读不出的那几个不在里面。
+ * 带上 `\\?\` 才读得到名叫 `nul` 的文件（在 Git Bash 里写 `>nul` 就会落下一个），它又没法点名拒。
  */
-function around(path: string, opens: string[]): string[] {
-  if (opens.some((open) => within(open, path)) || !opens.some((open) => within(path, open))) return [path];
+function permissions(target: string): Map<string, string> {
+  const stage = mkdtempSync(join(tmpdir(), "navi-confine-"));
   try {
-    return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((entry) => {
+    const saved = join(stage, "acl");
+    spawnSync(ICACLS, [`\\\\?\\${target}`, "/save", saved, "/c", "/q"], { stdio: "ignore", timeout: 20_000, windowsHide: true });
+    const lines = existsSync(saved) ? readFileSync(saved, "utf16le").replace(/^\ufeff/, "").split(/\r?\n/) : [];
+    return new Map(lines.flatMap((line, index) => index % 2 ? [[lines[index - 1]!.toLowerCase(), line] as const] : []));
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 拒读区里开了口子：开口外面的每一层，权限放给了应用容器的（或者读不出来的）明着拒，把现在和以后的都盖住；没放给的不写，
+ * 它本来就读不到 —— 里面现有的目录、单独放给了应用容器的文件照样逐个点名拒。落在别的开口里的那种，外面那层放行会一直管下来，
+ * 只能明着拒。目录联接不用列，顺着它走到的地方按那边的真实路径算。
+ *
+ * 管不到的只剩一种：命令跑起来之后，有人在这几层里新放了一个东西、又专门把它放给所有应用容器。
+ */
+function around(path: string, opens: string[], done: Set<string>, known?: Map<string, string>): string[] {
+  if (opens.some((open) => within(open, path)) || !opens.some((open) => within(path, open))) return [path];
+  if (done.has(path.toLowerCase())) return []; // 拒读项互相套着，外面那项已经带出来了
+  done.add(path.toLowerCase());
+  if (shared((known ?? permissions(path)).get(basename(path).toLowerCase()))) return [path];
+  try {
+    const entries = readdirSync(path, { withFileTypes: true });
+    const inside = permissions(join(path, "*"));
+    return entries.flatMap((entry) => {
       const child = join(path, entry.name);
-      return opens.some((open) => within(open, child)) ? [] : around(child, opens);
+      if (opens.some((open) => within(open, child))) return [];
+      if (entry.isDirectory()) return around(child, opens, done, inside);
+      return entry.isFile() && shared(inside.get(entry.name.toLowerCase())) ? [child] : [];
     });
   } catch {
     return [path];
@@ -72,7 +107,8 @@ export function windowsScope(confine: WriteConfinement, pathList: string): Windo
   const refused = new Set(denied.map((path) => path.toLowerCase()));
   const tools = toolDirs(pathList, [...opens, ...denied], denied).filter((path) => !refused.has(path.toLowerCase()));
   const readable = distinct([...opens, ...tools]);
-  return { readable, denied: distinct(denied.flatMap((path) => around(path, readable))) };
+  const done = new Set<string>();
+  return { readable, denied: distinct(denied.flatMap((path) => around(path, readable, done))) };
 }
 
 /**

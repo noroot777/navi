@@ -72,7 +72,7 @@ import { holdCompletionForNewMonitor, terminalLandingInFlight } from "./task-com
 import { appendTaskTimeline, noticeLine } from "./task-timeline.js";
 import { id } from "./util.js";
 import { prepareRegressionCommand } from "./regression-checks.js";
-import { BOT_MONITOR_NOTE, BOT_MONITOR_UNAVAILABLE, botMonitorConfinement } from "./bot/monitor.js";
+import { BOT_MONITOR_NOTE, botMonitorConfinement, botMonitorUnavailable } from "./bot/monitor.js";
 import { botOfTask } from "./bot/registry.js";
 
 export type StartMonitorInput = {
@@ -161,7 +161,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
   // Bot 的对话上：命令进沙箱，谁来挂都一样（它自己、用户在界面上）。套不上就不起。
   const bot = await botOfTask(input.taskId);
   const confine = bot && await botMonitorConfinement(bot);
-  if (bot && !confine) return { ok: false, status: 409, error: BOT_MONITOR_UNAVAILABLE };
+  if (bot && !confine) return { ok: false, status: 409, error: botMonitorUnavailable() };
   if (bot && input.regression) return { ok: false, status: 409, error: "Bot 的对话不是任务，没有回归测试可登记" };
   if (input.regression && (input.stopWhen || input.untilExpiry))
     return { ok: false, status: 400, error: "回归记录必须等原始测试命令正常退出，不能使用 stopWhen 或 untilExpiry" };

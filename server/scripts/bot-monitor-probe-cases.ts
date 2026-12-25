@@ -1,0 +1,51 @@
+// test-bot-monitor.ts 里「这台 Windows 套不套得上」的判断（executors/command-confine-win.ts）：一时没起来的说得出原因、隔一阵
+// 再试，一次比一次隔得久；确定不支持的、确定能用的只看一次。PowerShell 换成一个假的，所以在 macOS、Linux 上跑。
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+export async function runProbeCases(): Promise<void> {
+  const powershell = join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const log = join(process.env.SystemRoot!, "runs");
+  mkdirSync(dirname(powershell), { recursive: true });
+  /** 下一次起它时怎么反应。 */
+  const answers = (body: string) => writeFileSync(powershell, `#!/bin/sh\necho run >>'${log}'\n${body}\n`, { mode: 0o755 });
+  const runs = () => readFileSync(log, "utf8").split("\n").length - 1;
+  const now = Date.now;
+  let ahead = 0;
+  Date.now = () => now() + ahead;
+  const later = (minutes: number) => { ahead += minutes * 60_000 + 1_000; };
+  try {
+    const { securityEnvironmentProblem } = await import("../src/executors/command-confine-win.js");
+    answers("echo 'Add-Type : out of memory' >&2; exit 1");
+    const first = securityEnvironmentProblem()!;
+    assert.ok(first.includes("out of memory") && !first.includes("24H2"), first);
+    assert.equal(securityEnvironmentProblem(), first);
+    assert.equal(runs(), 1, "刚试过，不接着试");
+    later(1);
+    assert.ok(securityEnvironmentProblem());
+    assert.equal(runs(), 2, "过一分钟再试");
+    later(1);
+    assert.ok(securityEnvironmentProblem());
+    assert.equal(runs(), 2, "第二次隔两分钟");
+    later(1);
+    answers("echo open-here");
+    assert.equal(securityEnvironmentProblem(), null, "好了就能用");
+    later(24 * 60);
+    answers("exit 1");
+    assert.equal(securityEnvironmentProblem(), null);
+    assert.equal(runs(), 3, "能用的只看一次");
+
+    for (const [label, reply, said] of [["old", "exit 78", "24H2"], ["leaky", "echo open-here; echo shut-here", "没拦住"]] as const) {
+      const fresh = await import(`../src/executors/command-confine-win.js?${label}`) as typeof import("../src/executors/command-confine-win.js");
+      answers(reply);
+      const before = runs();
+      assert.ok(fresh.securityEnvironmentProblem()?.includes(said), label);
+      later(24 * 60);
+      assert.ok(fresh.securityEnvironmentProblem()?.includes(said), label);
+      assert.equal(runs(), before + 1, `${label}：定论不用再试`);
+    }
+  } finally {
+    Date.now = now;
+  }
+}

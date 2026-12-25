@@ -5,7 +5,7 @@
 //      不上；读不到别的进程的环境变量；常用工具照样能用。家目录 macOS 上可写（执行器会自己加载的那几个名字除外），Linux 和 Windows 上只读；
 //   ② 回合凭证：Bot 在自己的对话上挂得了、停得了哨兵，别的任务上的一律 403，登记不了回归；
 //   ③ 对话每一轮都落回 done：挂着的哨兵不收、交卷不拦，出的结果排进来，照样叫得醒它；
-//   ④ 套不上沙箱的机器上不许挂。
+//   ④ 套不上沙箱的机器上不许挂；Windows 上分得清「不支持」和「这次没起来」（bot-monitor-probe-cases.ts）。
 //
 // Bot 全程是暂停的：哨兵的结果会叫醒对话、真拉起 agent，暂停正好把它按在待发送里。
 //
@@ -20,6 +20,7 @@ import { removeTmpStage, requireTmpDb } from "./tmp-db.js";
 const stage = mkdtempSync(join(tmpdir(), "navi-bot-monitor-"));
 process.env.NAVI_DB ||= join(stage, "bots.db");
 process.env.NAVI_BOTS_DIR = join(stage, "bots");
+if (process.platform !== "win32") process.env.SystemRoot = join(stage, "windows");
 requireTmpDb("test-bot-monitor");
 
 const { db, ensureSchema } = await import("../src/db/index.js");
@@ -30,7 +31,7 @@ const { Hono } = await import("hono");
 const { authGate } = await import("../src/auth/middleware.js");
 const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { botWriteGate, BOT_READ_ONLY } = await import("../src/bot/gate.js");
-const { BOT_MONITOR_NOTE, BOT_MONITOR_UNAVAILABLE, botMonitorConfinement } = await import("../src/bot/monitor.js");
+const { BOT_MONITOR_NOTE, botMonitorConfinement, botMonitorUnavailable } = await import("../src/bot/monitor.js");
 const { botById, invalidateBotIndex } = await import("../src/bot/registry.js");
 const { botStanding } = await import("../src/bot/context-view.js");
 const { commandSandboxAvailable, commandSandboxWritesHome } = await import("../src/executors/command-confine.js");
@@ -111,12 +112,14 @@ const until = async (label: string, probe: () => Promise<boolean> | boolean, tim
 const monitorRow = async (id: string) => (await db.select().from(monitors).where(eq(monitors.id, id)))[0]!;
 const started: number[] = [];
 
+if (process.platform !== "win32") await (await import("./bot-monitor-probe-cases.js")).runProbeCases();
+
 if (!commandSandboxAvailable()) {
   // ── ④ 套不上就不起 ──────────────────────────────────────────────────────
   assert.equal(await botMonitorConfinement(row), null);
   const refused = await call(`/api/tasks/${bot.taskId}/monitors`, "POST", await beginTurn(), { command: "echo x" });
   assert.equal(refused.status, 409, refused.text);
-  assert.equal(refused.body.error, BOT_MONITOR_UNAVAILABLE);
+  assert.equal(refused.body.error, botMonitorUnavailable());
   assert.equal((await db.select().from(monitors)).length, 0);
   assert.ok(botStanding(row, "").includes("不能让 Navi 替你在后台跑命令"));
   await endTurn();
@@ -124,7 +127,10 @@ if (!commandSandboxAvailable()) {
   // ── ① 沙箱：每一条都真跑 ────────────────────────────────────────────────
   const confine = (await botMonitorConfinement(row))!;
   const cases = { stage, home: bot.homeDir, visible: repoA, hidden: repoB, inner: repoInner, writesHome: commandSandboxWritesHome, ...confinedRunner(confine, stage, bot.homeDir) };
-  if (process.platform === "win32") await (await import("./bot-monitor-win-cases.js")).runWindowsCases(cases);
+  if (process.platform === "win32") {
+    await (await import("./bot-monitor-win-scope-cases.js")).runWindowsScopeCases(cases);
+    await (await import("./bot-monitor-win-cases.js")).runWindowsCases(cases);
+  }
   else await (await import("./bot-monitor-posix-cases.js")).runPosixCases(cases);
 
   // ── ② 回合凭证：自己的对话上挂得了、停得了 ──────────────────────────────

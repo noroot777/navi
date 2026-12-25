@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bubblewrapLaunch, bubblewrapWorks } from "./command-confine-linux.js";
-import { securityEnvironmentLaunch, securityEnvironmentWorks } from "./command-confine-win.js";
+import { securityEnvironmentLaunch, securityEnvironmentProblem } from "./command-confine-win.js";
 import { realPath } from "./agy-scope-gate.js";
 import { readScope, type WriteConfinement } from "./write-confine.js";
 
@@ -27,9 +27,15 @@ export function commandSandboxAvailable(): boolean {
   switch (process.platform) {
     case "darwin": return existsSync(SANDBOX_EXEC);
     case "linux": return bubblewrapWorks();
-    case "win32": return securityEnvironmentWorks();
+    case "win32": return !securityEnvironmentProblem();
     default: return false;
   }
+}
+
+/** 套不了的时候，这台机器上具体是哪里不行。 */
+export function commandSandboxProblem(): string {
+  if (process.platform === "win32") return securityEnvironmentProblem() ?? "";
+  return process.platform === "linux" ? "这台 Linux 上 bubblewrap（bwrap）起不来：没装，或者系统不许普通用户建用户命名空间。" : "";
 }
 
 /** 沙箱里家目录写不写得了：Linux 和 Windows 那两份连家目录也是只读的。 */
