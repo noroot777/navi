@@ -26,7 +26,7 @@ export interface HubBindingView {
   fingerprint: string;
   /** 给人看的短指纹，同 `shortFingerprint`。 */
   shortFingerprint: string;
-  /** 本机自报的机器名，只给人认，不参与任何判定。 */
+  /** 给人看的名字：机主起的，没起就是本机自报的机器名（可能是空的）。只给人认，不参与任何判定。 */
   machineName: string;
   boundAt: string;
   /** 隧道最近一次握手或心跳的时间；从没连上过是 null。由隧道那一层写（第 14 节第 5 条）。 */
@@ -170,9 +170,11 @@ export const HUB_WEB_FILES_PATH = "/_hub/web/";
 export interface HubMachineView {
   /** 放进网址参数 `machine` 的编号。 */
   id: string;
-  /** 给人看的名字：本机自报的机器名，没报就是「没有名字的电脑」。会重名，不能拿来当编号。 */
+  /** 给人看的名字：机主起的（`PATCH /api/hub/bindings/:fingerprint`），没起就是 `reportedName`。会重名，不能拿来当编号。 */
   name: string;
-  /** 完整指纹，解绑接口（`DELETE /api/hub/bindings/:fingerprint`）用它。 */
+  /** 不起名时的叫法：本机自报的机器名，没报就是「没有名字的电脑」。旧 Hub 不给，它也改不了名。 */
+  reportedName?: string;
+  /** 完整指纹，改名和解绑接口（`PATCH`、`DELETE /api/hub/bindings/:fingerprint`）用它。 */
   fingerprint: string;
   shortFingerprint: string;
   online: boolean;
@@ -181,6 +183,14 @@ export interface HubMachineView {
   /** 在线时是它此刻的版本，不在线时是最后一次在线时报的；从没连上过是 null。 */
   version: string | null;
   boundAt: string;
+}
+
+/** 起的名字最长多少个字。 */
+export const HUB_MACHINE_NAME_MAX = 60;
+
+/** `PATCH /api/hub/bindings/:fingerprint`：给自己名下的一台起名，空串 = 用回本机自报的机器名。应答是改后的 `HubMachineView`。 */
+export interface HubMachineRename {
+  name: string;
 }
 
 /** 一个请求落到名下哪一台：`ok` 挑出来了；`unspecified` 名下不止一台而没带编号；`unknown` 编号不在名下。 */

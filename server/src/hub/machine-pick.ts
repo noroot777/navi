@@ -8,7 +8,7 @@
 //    是哪一种 —— 编号不是凭证，不替人确认「这台绑在别人名下」。
 import { hubMachineId, type HubMachineErrorBody, type HubMachineView } from "@navi/shared/hub";
 import { shortFingerprint } from "../handoff-identity.js";
-import { bindingsOfUser, type BindingRow } from "./bindings.js";
+import { bindingName, bindingsOfUser, type BindingRow } from "./bindings.js";
 import type { TunnelEntry } from "./tunnel-registry.js";
 
 /** `machines` 是名下全部（先绑的在前），给「有哪几台可以选」用。 */
@@ -29,8 +29,10 @@ export function pickFrom(machines: BindingRow[], machineId: string | null): Mach
   return matched.length === 1 ? { kind: "ok", binding: matched[0]!, machines } : { kind: "unknown", machines };
 }
 
-/** 给人看的名字。机器名是本机自报的，可能没报。 */
-export const machineName = (binding: BindingRow): string => binding.machineName.trim() || "没有名字的电脑";
+const UNNAMED = "没有名字的电脑";
+
+/** 给人看的名字。可能既没起过、本机也没报。 */
+export const machineName = (binding: BindingRow): string => bindingName(binding) || UNNAMED;
 
 /** 名下还有别的同名的：名字旁边要带上编号（网址参数 `machine` 里那个），否则 null。 */
 export const twinTag = (binding: BindingRow, machines: BindingRow[]): string | null =>
@@ -58,6 +60,7 @@ export function machineView(binding: BindingRow, peek: (userId: string, fingerpr
   return {
     id: hubMachineId(binding.fingerprint),
     name: machineName(binding),
+    reportedName: binding.machineName.trim() || UNNAMED,
     fingerprint: binding.fingerprint,
     shortFingerprint: shortFingerprint(binding.fingerprint),
     online: !!entry,

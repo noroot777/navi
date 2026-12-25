@@ -1,9 +1,9 @@
 // Hub 相关的两组接口（shared/src/hub.ts 是形状）：
-//  · Hub 自己的（浏览器 ↔ Hub）：绑定码、绑定列表、解绑。只在经 Hub 打开的页面上用。
+//  · Hub 自己的（浏览器 ↔ Hub）：绑定码、绑定列表、改名、解绑。只在经 Hub 打开的页面上用。
 //  · 本机的「设置 → Hub」：连接状态、绑定、解绑、开关、飞书深链那一问、留账、上传 / 导出前端包。只认本机自己
 //    的页面，经 Hub 一律不收（Hub 也不转 `/api/hub/*`）。
 import type {
-  HubAuditEntry, HubBindCode, HubBindCodeState, HubBindingView, HubBindPreviewView, HubConnectionView, HubLocalPermissions, HubMachineView,
+  HubAuditEntry, HubBindCode, HubBindCodeState, HubBindingView, HubBindPreviewView, HubConnectionView, HubLocalPermissions, HubMachineRename, HubMachineView,
   HubUnbindOutcome, HubWebImportResult,
 } from "@navi/shared/hub";
 import { apiError, apiPath, id, json, parseBody, request } from "../lib/apiClient.ts";
@@ -16,6 +16,8 @@ export const hubAccountApi = {
   machines: () => request<HubMachineView[]>("/hub/machines"),
   /** 绑定记录：管理员看到的是全部账号的。 */
   bindings: () => request<HubBindingView[]>("/hub/bindings"),
+  /** 给自己名下的一台起名；空串 = 用回电脑自己的名字。 */
+  rename: (fingerprint: string, name: string) => request<HubMachineView>(`/hub/bindings/${id(fingerprint)}`, json("PATCH", { name } satisfies HubMachineRename)),
   unbind: (fingerprint: string) => request<{ ok: true }>(`/hub/bindings/${id(fingerprint)}`, json("DELETE")),
 };
 

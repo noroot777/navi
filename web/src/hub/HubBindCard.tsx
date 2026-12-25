@@ -9,7 +9,7 @@ import type { Notify } from "../lib/notify.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { HubBoundMachines } from "./HubBoundMachines.tsx";
 import { hubAccountApi } from "./hubApi.ts";
-import { forgetHubMachine, hubMachines, reloadHubMachines, subscribeHubMachines } from "./hubMachines.ts";
+import { adoptHubMachine, forgetHubMachine, hubMachines, reloadHubMachines, subscribeHubMachines } from "./hubMachines.ts";
 import { refreshHubPresence } from "./hubPresence.ts";
 import { shortWhen } from "./hubVersion.ts";
 import { leaveTo, machineHome } from "./machineLeave.ts";
@@ -26,7 +26,7 @@ const READ_TIMEOUT_MS = 45_000;
 const watchingMachine = () => (/^\/hub\/?$/.test(window.location.pathname) ? null : hubMachine);
 
 /**
- * Hub 上「我的账号 → 绑定本机」（docs/hub.md 6.1、6.7）：名下的电脑一台一行，能打开、能解绑；拿一次性绑定码再绑一台。
+ * Hub 上「我的账号 → 绑定本机」（docs/hub.md 6.1、6.7）：名下的电脑一台一行，能改名、能打开、能解绑；拿一次性绑定码再绑一台。
  *
  * 拿了码之后每 3 秒问一次 Hub「这个码绑成了没有」，绑成了就收码；名单里多出来的一台可能是别处刚绑的，不拿它当这个码
  * 的结果。绑的是头一台时整页打开它，绑码那会儿等的就是这个；名下本来就有别的，只多出一行，手上正看着的不动。整页打开
@@ -125,6 +125,17 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     }
   };
 
+  const rename = async (machine: HubMachineView, name: string) => {
+    try {
+      adoptHubMachine(await hubAccountApi.rename(machine.fingerprint, name));
+      return true;
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "没改成");
+      reloadHubMachines();
+      return false;
+    }
+  };
+
   const unbind = async (machine: HubMachineView) => {
     const label = machineLabel(machine, machines);
     setConfirming(null);
@@ -147,7 +158,7 @@ export function HubBindCard({ notify }: { notify: Notify }) {
     <section className="settings-section">
       <h2>绑定本机</h2>
       <div className="settings-card">
-        <HubBoundMachines machines={machines} watching={watchingMachine()} busy={busy} onUnbind={setConfirming} />
+        <HubBoundMachines machines={machines} watching={watchingMachine()} busy={busy} onRename={rename} onUnbind={setConfirming} />
         <div className="settings-row">
           <div>
             <b>{machines.length ? "再绑一台电脑" : "还没绑定本机"}</b>

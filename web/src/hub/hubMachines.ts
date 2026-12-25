@@ -61,6 +61,13 @@ export function forgetHubMachine(fingerprint: string): void {
   reloadHubMachines();
 }
 
+/** 刚改了一台的名字：当场换上，改名之前发出的读作废。 */
+export function adoptHubMachine(row: HubMachineView): void {
+  reader.invalidate();
+  if (view.machines) set(build(view.machines.map((one) => (one.fingerprint === row.fingerprint ? row : one)), view.error));
+  reloadHubMachines();
+}
+
 subscribeHubPresence(() => {
   const had = presence;
   presence = hubPresence();

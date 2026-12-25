@@ -1,6 +1,6 @@
 // Hub 自己的接口（docs/hub.md 6.1、hub-routes.md「新增 /hub/*」）。只有 Hub 装配挂（boot-hub.ts）。
 //
-//  · 浏览器 ↔ Hub：`/api/hub/*`。绑定码、名下的机器、绑定列表、解绑、健康检查。照常过身份闸。产物仓库和 Hub 设置在
+//  · 浏览器 ↔ Hub：`/api/hub/*`。绑定码、名下的机器、绑定列表、改名、解绑、健康检查。照常过身份闸。产物仓库和 Hub 设置在
 //    web-routes.ts。
 //  · 本机 ↔ Hub：`/_hub/bind`、`/_hub/bind/preview`、`/_hub/unbind`。本机连接器（server/src/hub-local/）拿
 //    用户抄过去的绑定码先问「会绑到谁」、再换绑定，点「断开并解绑」时自己来解。它们不在 `/api` 下，身份闸把它们
@@ -11,14 +11,14 @@
 import type { Context, Hono } from "hono";
 import { createPublicKey } from "node:crypto";
 import {
-  HUB_BINDING_ID_PATTERN, HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
+  HUB_BINDING_ID_PATTERN, HUB_MACHINE_NAME_MAX, HUB_TUNNEL_PATH, HUB_TUNNEL_WS_PATH, hubBindCanonical, hubUnbindCanonical,
   type HubBindCodeState, type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult,
 } from "@navi/shared/hub";
 import { actorOf, isAccountHolder, isAdminActor } from "../auth/context.js";
 import { instanceConfig } from "../auth/mode.js";
 import { fingerprintOf, verifyWithPeerKey } from "../handoff-identity.js";
 import { canSignIn, listUsers } from "../auth/store.js";
-import { bindCodeState, bindingsOfUser, listBindings, mintBindCode, previewBindCode, redeemBindCode, unbindInstance, unbindMachine } from "./bindings.js";
+import { bindCodeState, bindingsOfUser, listBindings, mintBindCode, previewBindCode, redeemBindCode, renameMachine, unbindInstance, unbindMachine } from "./bindings.js";
 import { machineView } from "./machine-pick.js";
 import type { TunnelRegistry } from "./tunnel-registry.js";
 import { now } from "../util.js";
@@ -67,6 +67,18 @@ export function mountHubRoutes(api: Hono, registry: TunnelRegistry, counts: () =
     const me = signedIn(c);
     if (!me) return c.json({ error: "请先登录" }, 401);
     return c.json(await listBindings(me.admin ? {} : { userId: me.userId }));
+  });
+
+  // 只改自己名下的，管理员也一样：名字是机主自己认电脑用的。
+  api.patch("/hub/bindings/:fingerprint", async (c) => {
+    const me = signedIn(c);
+    if (!me) return c.json({ error: "请先登录" }, 401);
+    const body: unknown = await c.req.json().catch(() => null);
+    if (!isObject(body) || typeof body.name !== "string") return c.json({ error: "要给 name（空串 = 用回电脑自己的名字）" }, 400);
+    const name = body.name.replace(/[\s\p{Cc}]+/gu, " ").trim();
+    if (name.length > HUB_MACHINE_NAME_MAX) return c.json({ error: `名字最长 ${HUB_MACHINE_NAME_MAX} 个字` }, 400);
+    const row = await renameMachine(c.req.param("fingerprint").toLowerCase(), me.userId, name);
+    return row ? c.json(machineView(row, peek)) : c.json({ error: "没有这条绑定" }, 404);
   });
 
   api.delete("/hub/bindings/:fingerprint", async (c) => {
