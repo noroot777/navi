@@ -946,7 +946,13 @@ navi hub unbind <账号|机器编号|指纹>  # 解除一台本机的绑定，�
 
 ### 10.6 升级与前端产物
 
-- **Linux 上没有自动更新。**
+- **管理员在网页上点一下更新**（`/hub` →「Hub 程序」，`server/src/hub/program-*.ts`、`desktop/linux/bin/navi`，回归 `test:hub-program-update`、`test:hub-program-dom`）。不会自己更新，要人点。
+  - **不要 root。** 服务以 `navi` 用户跑，只写得了数据目录，网页也不该拿到更多。所以新版本装在 `<数据目录>/program/versions/`，`/opt` 不动；Hub 写好「下次用哪一版」就自己退出，systemd 拉起 `/opt/navi/bin/navi`，它转去起新版本。现有的 systemd 单元不用改。代价：程序文件归 `navi` 用户可写，不像 `/opt` 那份只读；能以 `navi` 身份写文件的人本来就握着这台 Hub 的库。入口脚本因此不让别的用户（尤其 root）执行那里的程序。
+  - **只装官方发布的、比现在新的。** `.sig` 用发布签名那把钥匙签「文件名 + sha256」，文件名带版本和架构，拿旧包顶替也验不过。最新是哪一版问发布地址旁边的 `/releases/latest`，镜像答不出就问 GitHub。验签之后还要核对包里写的版本、用包里的 node 跑一次 `navi --help`，不过就停在原来的版本，不重启。
+  - **起不来自动退回。** 换过去之前用 `VACUUM INTO` 留一份库（新版本可能改表，旧版本不保证认得）。新版本 `/api/hub/health` 答得了才算站住；崩了、或者 90 秒还答不了就停掉重来，两次都不成，由入口脚本退回原来的版本和那份库。这一步必须在入口脚本里做：新版本起不来时，没有别的代码能跑。
+  - **手动装的优先。** 更新时记下了 `/opt/navi` 当时指着哪一版，之后那里换了别的，网页装的那份就不用了，起好后删掉。
+  - 不是发布包装的、自己构建的（`dev+…`）、不由 systemd 启动的（退出后没人拉起）不给更新，页面上说明为什么。
+- **Linux 上没有自动更新，手动更新照旧：**
   - **压缩包安装**：解开新版本，改 `/opt/navi` 软链，然后 `sudo systemctl restart navi`。回滚就是把软链指回去。
   - **源码检出**（不推荐用于服务器）：`npm run upgrade` 照常可用。但它依赖 git 和 npm，这和「服务器不装 git」矛盾，所以只适合本来就有 git 的服务器。
 - **各版本前端产物**：
@@ -987,8 +993,8 @@ navi hub unbind <账号|机器编号|指纹>  # 解除一台本机的绑定，�
 **已实现（第 14 节第 8 条）**。流程在 `desktop/linux/scripts/cloud-workflow.mjs`（对应 mac、Windows 的同名文件），回归 `scripts/test-linux-release.mjs`、`npm -w server run test:hub-release-bundle`，合并发布那几条在 `scripts/test-release-together.mjs`。实现时补定的几处：
 
 - **前端只构建一次**：新增 `build-web` job，见 5.1 末尾。它也是三类构建 job 的前置。
-- **一个 Release 里的文件**（`release-assets.mjs`）：两个 dmg、Windows 安装包、`navi-<版本>-linux-x64.tar.gz` 与 `.sha256`、arm64 的同样两个、`navi-web-<版本>.tar.gz`，共 8 个。全部在草稿里下回核对过才公开，少一个不公开；公开之后照旧只有 mac、Windows 推更新源，Linux 和前端没有更新源。
-- **签名在 publish 那一步做**，同 mac、Windows：构建 job 拿不到任何 Secret，签的就是这次运行存下的那一份前端。Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，只给签名发布那一步；`release-together.mjs` 一开始就把它从环境里取走，只交给签前端那一份，mac、Windows 的发布子进程拿不到。私钥对不上 `release-key.ts` 的公钥就停。ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
+- **一个 Release 里的文件**（`release-assets.mjs`）：两个 dmg、Windows 安装包、`navi-<版本>-linux-x64.tar.gz` 与 `.sha256`、arm64 的同样两个、`navi-web-<版本>.tar.gz`、两个 Linux 包各一个 `.sig`（10.6），共 10 个。全部在草稿里下回核对过才公开，少一个不公开；公开之后照旧只有 mac、Windows 推更新源，Linux 和前端没有更新源。
+- **签名在 publish 那一步做**，同 mac、Windows：构建 job 拿不到任何 Secret，签的就是这次运行存下的那一份前端。Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，只给签名发布那一步；`release-together.mjs` 一开始就把它从环境里取走，只交给签前端和 Linux 包的那几份，mac、Windows 的发布子进程拿不到。私钥对不上 `release-key.ts` 的公钥就停。ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
 - **签名那一步不装 npm 依赖、不跑第三方代码**，所以打包另写在 `desktop/shared/web-bundle.mjs`（只用 node 内置模块和 shared 里没有 import 的源码），没有调 server 的 `packWebBundle`。回归钉住两边打出来的字节一模一样，Hub 的导入代码收得下、验得过。
 - **Linux 包的原包和重跑**同 Windows：原包存成 `linux-release-<run id>-<arch>`，重跑沿用；没有原包、而这一版的 Release 已经在时拒绝重封。
 - **容器冒烟**用 `buildpack-deps:bookworm-curl`（Debian 12 加 curl，没有 node、没有 git），按内容摘要钉死。照 [hub-deploy.md](hub-deploy.md) 的步骤：建 `navi` 系统用户、解包到 `/opt`、软链 `/opt/navi`；Hub 那一遍 init（不带 `NAVI_DATA_DIR`，验入口脚本的缺省数据目录）、起服务、`/api/hub/health`、`/api/health` 报的指纹就是包里那份、首页带指纹 meta、`navi hub list-web` 里有「随 Hub 安装」的那份、只听回环；`--workplace server` 那一遍 init 当场说清缺终端组件、起服务、`/api/health`。

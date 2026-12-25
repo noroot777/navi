@@ -148,7 +148,8 @@
 }
 
 /* 设置 → Hub（settings/HubSettings.tsx）。 */
-.hub-error {
+.hub-error,
+.settings-row small.hub-error {
   color: var(--red);
 }
 .hub-bind-notice .ui-choice {

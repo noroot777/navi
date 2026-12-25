@@ -11,7 +11,7 @@ import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { WEB_BUNDLE_FILES_DIR, WEB_BUNDLE_MANIFEST, WEB_BUNDLE_SIGNATURE, webManifestCanonical } from "../../shared/src/hub.ts";
+import { WEB_BUNDLE_FILES_DIR, WEB_BUNDLE_MANIFEST, WEB_BUNDLE_SIGNATURE, serverPackageCanonical, webManifestCanonical } from "../../shared/src/hub.ts";
 import { sha256Hex, webBuildManifest, webHashOf } from "../../shared/src/web-build.ts";
 
 export { webBundleName } from "./release-assets.mjs";
@@ -96,6 +96,23 @@ export function releasePublicKeyOf(privateKeyPem) {
   return createPublicKey(key).export({ type: "spki", format: "der" }).toString("base64");
 }
 
+/** 发布签名私钥，先核对它和编进 Hub 的公钥是一对。 */
+function releaseSigner(privateKeyPem, expectedPublicKey) {
+  if (releasePublicKeyOf(privateKeyPem) !== expectedPublicKey) {
+    throw new Error("发布签名私钥和编进 Hub 的公钥（server/src/hub/release-key.ts）不是一对：用这把签出来的包每台 Hub 都会拒收。核对 NAVI_WEB_RELEASE_SIGNING_KEY");
+  }
+  return (text) => {
+    const signature = sign(null, Buffer.from(text), createPrivateKey(privateKeyPem));
+    const check = createPublicKey({ key: Buffer.from(expectedPublicKey, "base64"), format: "der", type: "spki" });
+    if (!verify(null, Buffer.from(text), check, signature)) throw new Error("签出来的签名自己都验不过");
+    return signature.toString("base64");
+  };
+}
+
+/** Linux 服务器版那个包的 `.sig`：签的是文件名和 sha256，内容是 base64 的 ed25519 签名加一个换行。重跑一字不差。 */
+export const serverPackageSignature = ({ name, sha256, privateKeyPem, expectedPublicKey }) =>
+  `${releaseSigner(privateKeyPem, expectedPublicKey)(serverPackageCanonical(name, sha256))}\n`;
+
 /**
  * 签名并打出官方包。私钥对应的公钥必须就是编进 Hub 的那一把（`expectedPublicKey`）：拿错了钥匙签出来的包，
  * 每台 Hub 都会当成「被改过」拒收，宁可在发布前停下。ed25519 签名是确定的，同一份前端、同一把钥匙重跑签出
@@ -103,13 +120,6 @@ export function releasePublicKeyOf(privateKeyPem) {
  */
 export function signedWebBundle({ web, version, privateKeyPem, expectedPublicKey }) {
   const manifest = verifiedWebBuild(web, { version });
-  const publicKey = releasePublicKeyOf(privateKeyPem);
-  if (publicKey !== expectedPublicKey) {
-    throw new Error("发布签名私钥和编进 Hub 的公钥（server/src/hub/release-key.ts）不是一对：用这把签出来的包每台 Hub 都会拒收。核对 NAVI_WEB_RELEASE_SIGNING_KEY");
-  }
-  const manifestJson = JSON.stringify(manifest);
-  const signature = sign(null, Buffer.from(webManifestCanonical(manifestJson)), createPrivateKey(privateKeyPem)).toString("base64");
-  const check = createPublicKey({ key: Buffer.from(expectedPublicKey, "base64"), format: "der", type: "spki" });
-  if (!verify(null, Buffer.from(webManifestCanonical(manifestJson)), check, Buffer.from(signature, "base64"))) throw new Error("签出来的签名自己都验不过");
+  const signature = releaseSigner(privateKeyPem, expectedPublicKey)(webManifestCanonical(JSON.stringify(manifest)));
   return { bundle: packWebBundle({ dist: join(web, "dist"), manifest, signature }), manifest };
 }

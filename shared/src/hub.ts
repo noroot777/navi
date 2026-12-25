@@ -333,6 +333,12 @@ export const WEB_BUNDLE_FILES_DIR = "files";
 /** 发布签名覆盖的内容：manifest.json 的原始字节前面加一行用途。改格式就把版本号一起改掉。 */
 export const webManifestCanonical = (manifestJson: string): string => `navi-web-manifest-v1\n${manifestJson}`;
 
+/**
+ * Linux 服务器版的包（`navi-<版本>-linux-<架构>.tar.gz`）发布签名覆盖的内容，签名放在同名的 `.sig` 里。文件名带着版本和
+ * 架构，拿别的版本、别的架构的包来顶替也验不过。用的是前端产物那把发布钥匙，第一行的用途不同，两种签名不能互换。
+ */
+export const serverPackageCanonical = (name: string, sha256: string): string => `navi-linux-server-v1\n${name}\n${sha256}\n`;
+
 /** 一份产物是怎么进的仓库。 */
 export type HubWebSource = "download" | "cli" | "upload" | "bundled";
 
@@ -366,6 +372,26 @@ export interface HubWebImportResult {
   build: HubWebBuildView;
   /** 仓库里本来就有这份内容，这次只是追加了来源记录。 */
   already: boolean;
+}
+
+/**
+ * `GET /api/hub/program`（只有管理员）：Hub 程序自己是哪一版、能不能更新、正在更新到哪一步（docs/hub.md 10.6）。
+ * `POST /api/hub/program/update` 开始更新到 `latest`，应答也是它。
+ */
+export interface HubProgramView {
+  /** 正在跑的是哪一版；自己构建的是 `dev+…`，说不出是 null。 */
+  version: string | null;
+  /** 发布地址上最新的官方版本；这次没查到是 null，原因在 `checkError`。 */
+  latest: string | null;
+  checkError: string | null;
+  /** 这台装的方式不支持在网页上更新时，为什么；支持是 null。 */
+  blocked: string | null;
+  /** `latest` 比正在跑的新、这台也支持更新。 */
+  canUpdate: boolean;
+  /** 正在进行的那次更新。 */
+  update: { version: string; phase: "downloading" | "installing" | "restarting"; received: number; total: number } | null;
+  /** 最近一次没更新成的；之后更新成了就没有了。 */
+  failure: { version: string; error: string; at: string } | null;
 }
 
 /** `GET/PATCH /api/hub/settings`（只有管理员）。 */

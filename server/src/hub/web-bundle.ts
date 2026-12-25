@@ -82,14 +82,18 @@ export function readWebBundle(gz: Buffer): WebBundle {
   return { manifestJson, manifest, signature, files };
 }
 
-export function verifyRelease(publicKeyB64: string, manifestJson: string, signature: string): boolean {
+/** 发布签名（ed25519，公钥是 SPKI DER 的 base64）签的是不是这段内容。 */
+export function verifySigned(publicKeyB64: string, canonical: string, signature: string): boolean {
   try {
     const key = createPublicKey({ key: Buffer.from(publicKeyB64, "base64"), format: "der", type: "spki" });
-    return verify(null, Buffer.from(webManifestCanonical(manifestJson)), key, Buffer.from(signature, "base64"));
+    return verify(null, Buffer.from(canonical), key, Buffer.from(signature, "base64"));
   } catch {
     return false;
   }
 }
+
+export const verifyRelease = (publicKeyB64: string, manifestJson: string, signature: string): boolean =>
+  verifySigned(publicKeyB64, webManifestCanonical(manifestJson), signature);
 
 /**
  * 逐项核对，全部通过才算这份包可以发布：签名（没有签名就要调用方显式 allowUnsigned）、不许多文件少文件、

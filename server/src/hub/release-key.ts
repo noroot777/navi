@@ -1,10 +1,11 @@
-// 前端产物的发布签名公钥（docs/hub.md 5.2）。
+// 前端产物和 Linux 服务器版的发布签名公钥（docs/hub.md 5.2、10.6）。
 //
 // 一把专门的 ed25519 密钥：私钥只在发布流水线的 secret 里（`NAVI_WEB_RELEASE_SIGNING_KEY`，release.yml 的
 // publish 那一步打 `navi-web-<版本>.tar.gz` 时签 manifest.json，见 desktop/linux/scripts/cloud-workflow.mjs 的
-// publishBundle；生成、保管、换钥见 docs/hub-deploy.md「发布签名密钥」），公钥编在这里。它不复用 Sparkle 或
+// publishBundle；生成、保管、换钥见 docs/hub-deploy.md「发布签名密钥」），公钥编在这里。Linux 服务器版的 `.sig`
+// 也是它签的，Hub 在网页上更新自己时验（program-package.ts）。它不复用 Sparkle 或
 // Windows 的签名密钥：用途不同，泄露的后果也不同 —— 这把一丢，拿到它的人能让每台 Hub 把他的代码当成官方
-// 前端发给所有浏览器，所以换钥就是改这一行（旧的挪进下面的退役清单）、发一版 Hub。
+// 前端发给所有浏览器、把 Hub 更新成他的程序，所以换钥就是改这一行（旧的挪进下面的退役清单）、发一版 Hub。
 //
 // `NAVI_HUB_RELEASE_PUBKEY` 能换掉它，给回归测试和自己出发布包的人用（SPKI DER 的 base64）。能改 Hub 进程
 // 环境变量的人本来就拥有这台 Hub，给他一个开关不削弱任何东西。

@@ -1,12 +1,12 @@
 // 合并发布：一个版本一个 Release（tag <tagPrefix><版本>，即 v0.3.6），里面是 Apple 芯片 dmg、Intel dmg、Windows 安装包、
-// 两个架构的 Linux 服务器版（各带 .sha256）和前端产物包 navi-web-<版本>.tar.gz（release-assets.mjs）。
+// 两个架构的 Linux 服务器版（各带 .sha256 和 .sig）和前端产物包 navi-web-<版本>.tar.gz（release-assets.mjs）。
 // .github/workflows/release.yml 的 publish job（macOS runner：dmg 的 Sparkle 签名和 codesign/hdiutil 核对要在 mac 上做）调：
 //
 //   locate    每份原包都要在这次运行里存过（构建 job 的恢复产物）：按 NAVI_RELEASE_DIR 分目录写好 request.json，输出产物 id
 //   restore   原包解开并核对（大小、sha256、app 内容摘要），再核对各平台装的前端是不是 build-web 那同一份（webHash）
 //   publish   ① 没有这一版的 Release 就建草稿（标题、说明是各平台合起来的）
-//             ② 每份各自签名、传进草稿、经 API 下回核对（mac、Windows 是各平台 release.mjs --stage；前端产物包在这一步
-//                用它自己那把发布签名私钥签，Linux 服务器版不签、附 .sha256）
+//             ② 每份各自签名、传进草稿、经 API 下回核对（mac、Windows 是各平台 release.mjs --stage；前端产物包和
+//                Linux 服务器版的 .sig 在这一步用发布签名私钥签）
 //             ③ 都在草稿里了才公开，核对 tag 打在构建提交上
 //             ④ mac、Windows 推自己的更新源（两份 Mac appcast、Windows latest.json；release.mjs --finish），一个没推成
 //                不挡另一个。Linux 和前端没有更新源，只核对公开后的 Release 上有它们
@@ -41,7 +41,7 @@ export const PARTS = [
   { key: "web", label: "前端产物包", flow: linux, dir: linux.partDirectory("web"), env: { NAVI_LINUX_PART: "web" } },
 ];
 
-/** 前端产物包的发布签名私钥：只交给前端那一份，mac、Windows 的发布子进程环境里没有它。 */
+/** 发布签名私钥：只交给前端产物包和 Linux 服务器版那几份，mac、Windows 的发布子进程环境里没有它。 */
 const WEB_SIGNING_KEY = "NAVI_WEB_RELEASE_SIGNING_KEY";
 
 const partEnv = (part, env) => ({ ...env, ...part.env, NAVI_RELEASE_DIR: join(env.RUNNER_TEMP, part.dir) });
@@ -106,7 +106,7 @@ export function assertSameWeb(hashes) {
 }
 
 export async function publish({ env = process.env, root = ROOT, github = new GitHub(env.GH_TOKEN), stage, finish, say = console.log } = {}) {
-  // 先把前端的签名私钥从环境里取走：mac、Windows 的发布会把这份环境交给子进程。
+  // 先把发布签名私钥从环境里取走：mac、Windows 的发布会把这份环境交给子进程。
   const signingKey = env[WEB_SIGNING_KEY];
   delete env[WEB_SIGNING_KEY];
   const requests = PARTS.map((part) => request(part, env));
@@ -116,7 +116,7 @@ export async function publish({ env = process.env, root = ROOT, github = new Git
   const [{ version, source, publish: publishing }] = requests;
   assert.equal(publishing, true, "演练不执行公开发布");
   const plan = releasePlan(version, { root });
-  const options = (part, mode) => ({ env, mode, ...(part.key === "web" ? { signingKey } : {}) });
+  const options = (part, mode) => ({ env, mode, ...(part.flow === linux ? { signingKey } : {}) });
   stage ??= (part) => part.flow.publishBundle(join(env.RUNNER_TEMP, part.dir), request(part, env), options(part, "stage"));
   finish ??= (part) => part.flow.publishBundle(join(env.RUNNER_TEMP, part.dir), request(part, env), options(part, "finish"));
 
@@ -131,7 +131,7 @@ export async function publish({ env = process.env, root = ROOT, github = new Git
 
   // ② 每份进草稿
   for (const part of PARTS) {
-    say(`▶ ${part.label}：${part.key.startsWith("linux_") ? "" : "签名、"}传进草稿并核对`);
+    say(`▶ ${part.label}：签名、传进草稿并核对`);
     await stage(part);
   }
 
@@ -168,7 +168,7 @@ async function releaseNotes(github, config, version, source, root) {
 }
 
 export function releaseBody(version, notes, plan) {
-  const [arm, intel, setup, linuxX64, linuxX64Sum, linuxArm64, linuxArm64Sum, web] = plan.assets;
+  const [arm, intel, setup, linuxX64, linuxX64Sum, linuxArm64, linuxArm64Sum, web, linuxX64Sig, linuxArm64Sig] = plan.assets;
   return [
     notes,
     "",
@@ -177,7 +177,7 @@ export function releaseBody(version, notes, plan) {
     `- **Mac · Apple 芯片（M 系列）**：${arm}`,
     `- **Mac · Intel**：${intel}`,
     `- **Windows（x64）**：${setup}`,
-    `- **Linux 服务器版（无界面，多人模式 / Hub 用）**：${linuxX64}、${linuxArm64}（校验文件 ${linuxX64Sum}、${linuxArm64Sum}）`,
+    `- **Linux 服务器版（无界面，多人模式 / Hub 用）**：${linuxX64}、${linuxArm64}（校验文件 ${linuxX64Sum}、${linuxArm64Sum}；${linuxX64Sig}、${linuxArm64Sig} 给 Hub 在网页上更新自己时验签）`,
     `- **前端产物包**：${web}（Hub 按版本自动下载；连不上 GitHub 时手动导入）`,
     "",
     "Mac：打开 dmg，把 Navi 拖进「应用程序」；要求 macOS 14+，两种芯片的包不能混用。第一次打开被系统拦住时的处理见 "

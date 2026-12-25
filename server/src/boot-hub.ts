@@ -14,6 +14,7 @@ import { mountForwardCatchAll, mountForwardedHealth } from "./hub/forward-routes
 import { mountPageHost } from "./hub/page-host.js";
 import { setHubPresenceProvider } from "./hub/presence.js";
 import { PreviewHost } from "./hub/preview-host.js";
+import { ProgramUpdater, mountHubProgramRoutes } from "./hub/program-update.js";
 import { pageNotViaHub } from "./hub/route-split.js";
 import { mountHubMachineRoutes, mountHubRoutes } from "./hub/routes.js";
 import { webDownloadBase } from "./hub/settings.js";
@@ -61,6 +62,8 @@ export async function bootHub(): Promise<AssembledServer> {
   mountCoreRoutes(api, { onSuspend: async (userId) => { await revokeTunnelsOf(userId); return {}; } });
   mountHubRoutes(api, registry, () => ({ tunnels: registry.count(), builds: store.list().length }));
   mountHubWebRoutes(api, store);
+  const program = new ProgramUpdater(webDownloadBase);
+  mountHubProgramRoutes(api, program);
   mountForwardCatchAll(api, registry);
   console.log("[navi] Hub：这台只当入口，项目和任务在各人自己的电脑上");
   return {
@@ -100,7 +103,8 @@ export async function bootHub(): Promise<AssembledServer> {
         });
       });
     },
-    async afterListen() {
+    async afterListen({ fetch }) {
+      program.settleWhenHealthy(async () => (await fetch(new Request("http://127.0.0.1/api/hub/health"))).ok);
       await seedPackagedWebBuilds(store);
       // 清理可以晚一点：这一次没清成（仓库锁一直被占着、磁盘出错）只记一笔，下一轮再清，不拦着 Hub 起来。
       const prune = async () => {
