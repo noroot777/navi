@@ -8,14 +8,14 @@
 // 那个进程活着，就是上一次启动还没有结果，别的启动一律不许往下走。
 import { chmodSync, copyFileSync, renameSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { resolveNaviDbFile } from "../db/path.js";
-import { MaintenanceLockError, NaviOnlineError, acquireMaintenanceLocks } from "../maintenance-lock.js";
+import { SQLITE_SUFFIXES, resolveNaviDbFile } from "../db/path.js";
+import { MaintenanceLockError, NaviOnlineError, acquireMaintenanceLocks, liveMaintenanceHolderForAny } from "../maintenance-lock.js";
 import { registerNaviPresence } from "../navi-presence.js";
 import { RUNS_DIR } from "../paths.js";
 import { isPidAlive } from "../platform.js";
 import { inspectProcess } from "../proc.js";
 import { ResourceClaimError, resourceKeysFor, withResourceClaim } from "../resource-claim.js";
-import { PROGRAM_BASE, ProgramFiles, type Trial } from "./program-files.js";
+import { PROGRAM_BASE, ProgramFiles, ProgramStateError, type Trial } from "./program-files.js";
 
 /** 起不来的试几次就退回。 */
 const MAX_TRIES = 2;
@@ -31,7 +31,23 @@ function stillStarting({ pid, startedAtMs }: Trial, self: number): boolean {
   return now === null || startedAtMs === null || Math.abs(now - startedAtMs) <= START_TIME_TOLERANCE_MS;
 }
 
-/** 库的完整一份，连同还没并进去的 -wal。写好才改成正式的名字。 */
+/** `what` 这份库是完好的，不是就抛。 */
+function assertIntact(db: string, what: string): void {
+  let said: unknown;
+  try {
+    const opened = new DatabaseSync(db);
+    try {
+      said = Object.values(opened.prepare("PRAGMA quick_check(1)").get() ?? {})[0];
+    } finally {
+      opened.close();
+    }
+  } catch (error) {
+    said = (error as Error).message;
+  }
+  if (said !== "ok") throw new Error(`${what}是坏的（${String(said)}）`);
+}
+
+/** 库的完整一份，连同还在日志里、没并进去的。写好、验过是完好的，才改成正式的名字。 */
 function backUp(db: string, copy: string): void {
   const part = `${copy}.part`;
   rmSync(part, { force: true });
@@ -39,6 +55,7 @@ function backUp(db: string, copy: string): void {
   try {
     source.prepare("VACUUM INTO ?").run(part);
     chmodSync(part, 0o600);
+    assertIntact(part, "备份出来的那份");
     renameSync(part, copy);
   } catch (error) {
     // 多半是盘满了：半份留着，连「退回去」那几个小文件都写不下。
@@ -49,11 +66,19 @@ function backUp(db: string, copy: string): void {
   }
 }
 
+/**
+ * 用备份换掉库。被换掉的那份留下的日志要先清掉：新版本写到一半崩了会留下它，配上换进来的主文件，SQLite 一打开就照着它
+ * 改，库就坏了。备份先验过再动现在这份；换好再验一遍，哪一步不成都抛，trial 和备份
+ * 留着，下次启动从头再来。
+ */
 function restore(db: string, copy: string): void {
   const next = `${db}.restoring`;
+  for (const suffix of SQLITE_SUFFIXES) rmSync(`${next}${suffix}`, { force: true });
   copyFileSync(copy, next);
-  for (const suffix of ["-wal", "-shm"]) rmSync(`${db}${suffix}`, { force: true });
+  assertIntact(next, `更新前的数据备份 ${copy} `);
+  for (const suffix of SQLITE_SUFFIXES) rmSync(`${db}${suffix}`, { force: true });
   renameSync(next, db);
+  assertIntact(db, `换回来的库 ${db} `);
 }
 
 /** 锁里做的那一段。回 false = 上一次启动还没有结果，再等等。 */
@@ -97,7 +122,10 @@ export async function runProgramTrial(self: number, files = new ProgramFiles()):
         lock.release();
       }
     } catch (error) {
-      if (!(error instanceof NaviOnlineError || error instanceof MaintenanceLockError || error instanceof ResourceClaimError)) throw error;
+      if (!(error instanceof NaviOnlineError || error instanceof MaintenanceLockError || error instanceof ResourceClaimError)) {
+        console.error(`[navi] Hub 没有启动：${(error as Error).message}`);
+        return 1;
+      }
       busy = error.message;
     }
     if (Date.now() > deadline) {
@@ -116,10 +144,20 @@ export async function withDbInUse(run: () => Promise<number>): Promise<number> {
   if (!PROGRAM_BASE) return run();
   const files = new ProgramFiles();
   const keys = resourceKeysFor(resolveNaviDbFile(), RUNS_DIR);
-  const presence = withResourceClaim(keys, "navi 管理命令", () =>
-    files.trial(PROGRAM_BASE) ? null : registerNaviPresence(keys, { port: null, mode: "shared" }));
-  if (!presence) {
-    console.error("Hub 正在更新，等它起来再执行");
+  let presence;
+  try {
+    presence = withResourceClaim(keys, "navi 管理命令", () => {
+      if (files.trial(PROGRAM_BASE)) return "Hub 正在更新，等它起来再执行";
+      const holder = liveMaintenanceHolderForAny(keys)?.holder;
+      if (holder) return `另一个维护命令正在用这份数据，等它结束再执行：${holder.note}（PID ${holder.pid}）`;
+      return registerNaviPresence(keys, { port: null, mode: "shared" });
+    });
+  } catch (error) {
+    if (!(error instanceof ProgramStateError)) throw error;
+    presence = error.message;
+  }
+  if (typeof presence === "string") {
+    console.error(presence);
     return 1;
   }
   try {

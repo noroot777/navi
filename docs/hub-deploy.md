@@ -132,6 +132,7 @@ sudo certbot renew --dry-run                              # 续期走得通（ce
 - 服务器上这一版自己得带着这个功能，所以更早的 Hub 要先照下面手动更新一次。
 - 网页更新不动 `/opt`，新版本在 `/var/lib/navi/program/` 里。更新过之后，管理命令只能用 `sudo -u navi` 跑，用 root 直接跑会被拒。
 - 之后又照下面在 `/opt` 手动换了版本，以手动装的为准。
+- 服务起不来、`journalctl -u navi` 里说「更新记录 … 读不出来 / 写的不对 / 用不了」：多半是 `/var/lib/navi/program` 的属主或权限被改过，`sudo chown -R navi:navi /var/lib/navi/program` 再启动。还不行就停掉服务，照下面在 `/opt` 装上最新版，把那个目录挪开（`sudo mv /var/lib/navi/program /var/lib/navi/program.bad`），再启动。先别删它，`rollback/db` 可能是更新前的数据。
 
 **手动更新**（没有自动更新；不是用 systemd 跑的、自己构建的版本只能这样）。新版本解到旁边，改软链，重启：
 

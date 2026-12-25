@@ -4,6 +4,8 @@
 //   · 更新成功：版本换了、登录和账号都在、旧版本清掉，接着能再更新一次；
 //   · 没有签名、签名不对、包里不是这一版、跑不起来：停在原来的版本，原因留得住；
 //   · 换过去之后起不来 / 卡住：自动退回，库也退回；旧服务退出前答应过的写入一样不丢，新版本站住之前不放请求进来；
+//   · 新版本写库写到一半被杀，留下没收尾的日志：退回之后库是完好的；备份坏了就停着，不拿坏库起旧版本；
+//   · 更新记录读不出、写坏了、指着的那一版不见了：不起、不退回 /opt 那一版、不删版本，修好了接着用；
 //   · 新版本还在起的时候又有人启动、又有人跑管理命令：都拦下，不算次数、不动库；管理命令正跑着就等它完再备份；
 //   · 备份不了、目录写不进、下到一半被重启：停在原来的版本，说得出原因，还能再点；
 //   · 之后在 /opt 手动装了别的版本：听手动装的；
@@ -13,7 +15,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, sign } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -22,14 +24,17 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { serverPackageCanonical, type HubProgramView } from "@navi/shared/hub";
 import { webBuildManifest } from "@navi/shared/web-build";
+import { acquireMaintenanceLocks } from "../src/maintenance-lock.js";
+import { ProgramFiles } from "../src/hub/program-files.js";
+import { resourceKeysFor } from "../src/resource-claim.js";
 import { bearer, cleanup, freePort, http, makeDist, releaseKey, releasePublicKey, scratch, sleep } from "./hub-test-kit.js";
 
 const launcher = fileURLToPath(new URL("../../desktop/linux/bin/navi", import.meta.url));
 const cliSource = new URL("../src/cli.ts", import.meta.url).href;
 const tsxApi = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
 
-/** 包里那份 cli.js 起服务时怎么样：照常、一起来就崩、起来了但一直不听端口。后两种先动一下库，看退不退得回去。 */
-type Temper = "good" | "crash" | "hang" | "broken";
+/** 包里那份 cli.js 起服务时怎么样：照常、一起来就崩、写库写到一半被杀、起来了但一直不听端口。后三种先动一下库，看退不退得回去。 */
+type Temper = "good" | "crash" | "torn" | "hang" | "broken";
 const spoil = `
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(process.env.NAVI_DB);
@@ -39,6 +44,15 @@ const onServe: Record<Temper, string> = {
   good: "",
   broken: "",
   crash: `if (process.argv[2] === "serve") {${spoil}\n  console.error("新版本崩了"); process.exit(1); }`,
+  // 缓存只留几页，没提交的改动就会先写进主文件，-journal 里是改之前的样子。
+  torn: `if (process.argv[2] === "serve") {${spoil}
+    const torn = new DatabaseSync(process.env.NAVI_DB);
+    torn.exec("PRAGMA cache_size=5; BEGIN IMMEDIATE; UPDATE users SET name = 'x'; CREATE TABLE torn (v TEXT)");
+    const put = torn.prepare("INSERT INTO torn VALUES (?)");
+    for (let i = 0; i < 100; i += 1) put.run("x".repeat(100_000));
+    const { statSync } = await import("node:fs");
+    console.error("新版本写到一半被杀，日志 " + (statSync(process.env.NAVI_DB + "-journal").size > 0 ? "留下了" : "是空的"));
+    process.kill(process.pid, "SIGKILL"); await new Promise(() => {}); }`,
   hang: `if (process.argv[2] === "serve") {${spoil}\n  console.error("新版本卡住了"); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); await new Promise(() => {}); }`,
 };
 
@@ -239,6 +253,10 @@ try {
     const db = new DatabaseSync(env.NAVI_DB!, { readOnly: true });
     try { return db.prepare("SELECT name FROM sqlite_master WHERE name = 'from_the_future'").all().length; } finally { db.close(); }
   };
+  const integrity = () => {
+    const db = new DatabaseSync(env.NAVI_DB!, { readOnly: true });
+    try { return Object.values(db.prepare("PRAGMA integrity_check").get()!)[0]; } finally { db.close(); }
+  };
   let users = 2;
   /** 新版本卡在半路时来捣乱：再启动两次、跑管理命令。都不许动次数和库。 */
   const meddle = async (version: string) => {
@@ -255,7 +273,7 @@ try {
     env.NAVI_PROGRAM_TRIAL_SECONDS = "1";
     service!.kill("SIGKILL");
   };
-  for (const [version, temper] of [["1.4.0", "crash"], ["1.4.1", "hang"]] as const) {
+  for (const [version, temper] of [["1.3.9", "torn"], ["1.4.0", "crash"], ["1.4.1", "hang"]] as const) {
     release(version, { temper });
     await freshLookup();
     if (temper === "hang") env.NAVI_PROGRAM_TRIAL_SECONDS = "600";
@@ -271,11 +289,12 @@ try {
     assert.match(back.failure!.error, /没能起来，已经退回原来的版本和更新前的数据/);
     assert.equal(back.failure!.version, version);
     delete env.NAVI_PROGRAM_TRIAL_SECONDS;
-    assert.match(log, temper === "crash" ? /新版本崩了/ : /新版本卡住了/);
+    assert.match(log, { torn: /新版本写到一半被杀，日志 留下了/, crash: /新版本崩了/, hang: /新版本卡住了/ }[temper]);
     const now = await view();
     assert.equal(now.version, "1.2.0");
     assert.equal(now.canUpdate, true, "还能再试");
     assert.equal(tables(), 0, "新版本动过的库换回来了");
+    assert.equal(integrity(), "ok", "换回来的库是完好的");
     assert.deepEqual(readdirSync(program("versions")), ["1.2.0"]);
     assert.equal((await http(port, "GET", "/api/users", { headers: bearer(key) })).json().length, users, "旧服务最后答应的那次也在");
   }
@@ -329,6 +348,64 @@ try {
   busy.kill("SIGTERM");
   await ended;
   assert.equal((await until("换到 1.5.0", (now) => now.version === "1.5.0")).failure, null);
+
+  // ── 更新记录读不出、写坏了：不起、什么都不动，修好了接着用 ────────────────────────────────
+  await systemctlStop();
+  const current = readFileSync(program("current"), "utf8");
+  const refuses = (what: string, pattern: RegExp, commands = [["serve"], ["hub", "users"]]) => {
+    for (const args of commands) {
+      const reply = command(...args);
+      assert.equal(reply.status, 1, `${what}：navi ${args.join(" ")} 不许往下走\n${reply.stdout}${reply.stderr}`);
+      assert.match(reply.stderr, pattern, what);
+      assert.doesNotMatch(reply.stdout + reply.stderr, /server on/, what);
+    }
+  };
+  /** 弄坏、看它拒绝、再修好。 */
+  const locked = (path: string, pattern: RegExp) => {
+    chmodSync(path, 0o000);
+    refuses(`${path} 读不出`, pattern);
+    chmodSync(path, 0o700);
+  };
+  locked(data, /进不去/);
+  locked(program(), /读不进去/);
+  locked(program("current"), /current 读不出来/);
+  for (const bad of ["", "只有一行\n", current.replace("1.5.0", "../x"), `${current}多一行\n`]) {
+    writeFileSync(program("current"), bad);
+    refuses(`current 是 ${JSON.stringify(bad)}`, /current 写的不对/);
+    assert.throws(() => new ProgramFiles(program()).tidy(realpathSync(join(opt, "navi"))), /写的不对/);
+  }
+  writeFileSync(program("current"), current);
+  renameSync(program("versions", "1.5.0"), program("away"));
+  refuses("那一版不见了", /1\.5\.0 用不了/);
+  renameSync(program("away"), program("versions", "1.5.0"));
+
+  writeFileSync(program("trial"), "1.5.0 0 0 0\n");
+  chmodSync(program("trial"), 0o000);
+  refuses("trial 读不出", /trial 读不出来/, [["serve"]]);
+  chmodSync(program("trial"), 0o600);
+  writeFileSync(program("trial"), "1.5.0 两次\n");
+  refuses("trial 写坏了", /trial 写的不对/, [["serve"]]);
+  assert.ok(!existsSync(program("rollback")), "没有备份、没有退回");
+  // 该退回了，备份却是坏的：现在这份库不动，记录都留着。
+  writeFileSync(program("trial"), "1.5.0 2 0 0\n");
+  mkdirSync(program("rollback"));
+  writeFileSync(program("rollback", "db"), "不是库".repeat(1000));
+  const untouched = readFileSync(env.NAVI_DB!);
+  refuses("备份坏了", /更新前的数据备份 .* 是坏的/, [["serve"]]);
+  assert.ok(readFileSync(env.NAVI_DB!).equals(untouched));
+  assert.equal(readFileSync(program("trial"), "utf8"), "1.5.0 2 0 0\n");
+  assert.equal(readFileSync(program("current"), "utf8"), current);
+  rmSync(program("rollback"), { recursive: true });
+  rmSync(program("trial"));
+
+  const lock = acquireMaintenanceLocks(resourceKeysFor(env.NAVI_DB!, join(data, "runs")), "测试里的维护");
+  refuses("别的维护命令正握着库", /另一个维护命令正在用这份数据.*测试里的维护/, [["hub", "users"]]);
+  lock.release();
+
+  assert.deepEqual(readdirSync(program("versions")), ["1.5.0"], "一个版本都没删");
+  systemctlStart();
+  assert.equal((await until("修好之后照常起来", () => true)).version, "1.5.0");
+  assert.equal((await http(port, "GET", "/api/users", { headers: bearer(key) })).json().length, users);
 
   // ── 手动装的优先，网页装的那份收掉 ───────────────────────────────────────────────
   await systemctlStop();

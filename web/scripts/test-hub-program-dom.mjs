@@ -1,7 +1,7 @@
 // 管理员在 `/hub` 更新 Hub 程序（docs/hub.md 10.6），真浏览器、真组件，Hub 的接口打桩：
 //   · 只有管理员看得到；有新版本才有「更新」，点了先确认；
 //   · 下载进度、安装、重启一步步说；重启那几秒问不到不算出错；换成新版本了整页重新载入，网络慢到一次应答要十几秒也认；
-//   · 没换成的说原因，还能再点；查不到最新版能重试；这台不支持时说为什么、不给按钮；
+//   · 没换成的说原因，还能再点，刚退回来还没查过时不说成已是最新；查不到最新版能重试；这台不支持时说为什么、不给按钮；
 //   · 别人先点了：说一声，跟着显示进度；手机宽度不横向溢出。
 //
 // 跑法：npm -w web run test:hub-program-dom
@@ -18,7 +18,7 @@ try {
   browser = await launchChrome();
 
   const open = async (program, { role = "admin", viewport = { width: 1280, height: 800 } } = {}) => {
-    const hub = { program, down: false, slowMs: 0, reads: 0, polls: 0, presses: [], onPress: () => [202, (hub.program = step("downloading"))] };
+    const hub = { program, down: false, slowMs: 0, cold: false, reads: 0, polls: 0, presses: [], onPress: () => [202, (hub.program = step("downloading"))] };
     const context = await browser.newContext({ viewport });
     const errors = [];
     context.on("weberror", (error) => errors.push(error.error().message));
@@ -37,7 +37,9 @@ try {
         hub.reads += 1;
         if (searchParams.get("check") === "0") hub.polls += 1;
         if (hub.slowMs) await new Promise((resolve) => setTimeout(resolve, hub.slowMs));
-        return hub.down ? route.fulfill({ status: 502, contentType: "text/html", body: "<h1>502 Bad Gateway</h1>" }) : json(200, hub.program);
+        if (hub.down) return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>502 Bad Gateway</h1>" });
+        // 刚重启的 Hub 还没查过最新是哪一版，盯进度的那种问法也不让它去查。
+        return json(200, hub.cold && searchParams.get("check") === "0" ? { ...hub.program, latest: null, canUpdate: false } : hub.program);
       }
       if (pathname === "/api/hub/program/update") {
         hub.presses.push(route.request().postDataJSON());
@@ -111,18 +113,31 @@ try {
     await context.close();
   }
 
-  // ── 没换成：说原因，不重新载入，还能再点 ─────────────────────────────────────────────
-  {
+  // ── 没换成：说原因，不重新载入，还能再点。退回来的 Hub 还没查过最新版，不许说成「已经是最新版」 ────────────────────
+  for (const checkError of [null, "连不上 github.com：超时"]) {
     const { hub, page, context } = await open(step("restarting"));
     await says(page, "正在重启");
     hub.down = true;
     const reads = hub.reads;
     await waitUntil(() => hub.reads > reads + 1);
-    hub.program = { ...base, failure: { version: "0.5.1", error: "0.5.1 没能起来，已经退回 0.5.0，数据也换回了更新前的", at: new Date().toISOString() } };
+    await card(page).evaluate((element) => {
+      window.said = [];
+      new MutationObserver(() => window.said.push(element.innerText)).observe(element, { childList: true, subtree: true, characterData: true });
+    });
+    hub.cold = true;
+    const found = { ...base, failure: { version: "0.5.1", error: "0.5.1 没能起来，已经退回 0.5.0，数据也换回了更新前的", at: new Date().toISOString() } };
+    hub.program = checkError ? { ...found, latest: null, canUpdate: false, checkError } : found;
     hub.down = false;
     await says(page, "上次没更新成：0.5.1 没能起来，已经退回 0.5.0");
+    if (checkError) {
+      await says(page, checkError);
+      hub.program = found;
+      await card(page).getByRole("button", { name: "重试" }).click();
+    }
+    await says(page, "可以更新到 0.5.1");
     await shot(page, "failed");
     assert.equal(await card(page).getByRole("button", { name: "更新", exact: true }).count(), 1);
+    assert.deepEqual((await page.evaluate(() => window.said)).filter((text) => text.includes("已经是最新版")), []);
     await context.close();
   }
 

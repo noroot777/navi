@@ -381,12 +381,12 @@ export interface HubWebImportResult {
 export interface HubProgramView {
   /** 正在跑的是哪一版；自己构建的是 `dev+…`，说不出是 null。 */
   version: string | null;
-  /** 发布地址上最新的官方版本；这次没查到是 null，原因在 `checkError`。 */
+  /** 发布地址上最新的官方版本。null = 不知道：查了没查到（原因在 `checkError`），或者还没查过（`checkError` 也是 null）。 */
   latest: string | null;
   checkError: string | null;
   /** 这台装的方式不支持在网页上更新时，为什么；支持是 null。 */
   blocked: string | null;
-  /** `latest` 比正在跑的新、这台也支持更新。 */
+  /** `latest` 比正在跑的新、这台也支持更新。`latest` 是 null 时的 false 不等于已是最新。 */
   canUpdate: boolean;
   /** 正在进行的那次更新。 */
   update: { version: string; phase: "downloading" | "installing" | "restarting"; received: number; total: number } | null;

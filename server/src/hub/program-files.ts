@@ -10,8 +10,9 @@
 //
 // current 和 trial 启动脚本 desktop/linux/bin/navi 也读。处理 trial、备份、退回的一直是 /opt 里装着的那一版，网页更新
 // 换不掉它：这里改了格式，已经装好的 Hub 上的那一份不会跟着变。
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { constants, accessSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { isOfficialVersion } from "@navi/shared/hub";
 import { DATA_DIR } from "../paths.js";
 
 /** `/opt` 里装着的那一版的真实路径。不是经那份脚本起的是空串。 */
@@ -19,6 +20,17 @@ export const PROGRAM_BASE = process.env.NAVI_PROGRAM_BASE ?? "";
 
 /** `version` 对不上 current 的不作数：换到一半、退到一半停下的。`pid` 是最近一次试它的进程（启动脚本自己，exec 之后就是那个服务）。 */
 export type Trial = { version: string; tries: number; pid: number; startedAtMs: number | null };
+
+/**
+ * 更新记录在，但读不出、写的不对，或者指着的那一版不见了。这时起哪一版、要不要备份、哪些能删都说不准：一律停下，不当成
+ * 「没更新过」。只有文件确实不存在（ENOENT）、或者记着的 /opt 那一版已经换过，才算没有。
+ */
+export class ProgramStateError extends Error {
+  constructor(file: string, why: string) {
+    super(`更新记录 ${file} ${why}。修好它再启动；修不好就在 /opt 装上最新版，再把 ${dirname(file)} 挪开（先别删，里面可能有更新前的数据）`);
+  }
+}
+
 export type ProgramFailure = { version: string; error: string; at: string };
 
 export class ProgramFiles {
@@ -55,10 +67,11 @@ export class ProgramFiles {
    */
   switchTo(name: string, base: string): void {
     const rollback = join(this.dir, "rollback");
+    const before = this.current(base) && this.read("current");
     rmSync(join(this.dir, "trial"), { force: true });
     rmSync(rollback, { recursive: true, force: true });
     mkdirSync(rollback, { mode: 0o700 });
-    if (this.current(base)) copyFileSync(join(this.dir, "current"), join(rollback, "current"));
+    if (before) writeFileSync(join(rollback, "current"), before, { mode: 0o600 });
     rmSync(join(this.dir, "failed"), { force: true });
     this.setTrial({ version: name, tries: 0, pid: 0, startedAtMs: null });
     this.write("current", `${base}\n${name}\n`);
@@ -66,14 +79,16 @@ export class ProgramFiles {
 
   /** current 那一版还在试的话，试过几次、最近一次是哪个进程。 */
   trial(base: string): Trial | null {
-    const [version, ...numbers] = this.read("trial")?.split(" ") ?? [];
-    if (!version || version !== this.current(base)) return null;
-    const [tries, pid, startedAtMs] = numbers.map(Number);
-    return { version, tries: tries || 0, pid: pid || 0, startedAtMs: startedAtMs || null };
+    const text = this.read("trial");
+    if (text === null) return null;
+    const [, version, tries, pid, startedAtMs] = /^(\S+) (\d+) (\d+) (\d+)$/.exec(text) ?? [];
+    if (!version) throw new ProgramStateError(join(this.dir, "trial"), "写的不对");
+    if (version !== this.current(base)) return null;
+    return { version, tries: Number(tries), pid: Number(pid), startedAtMs: Number(startedAtMs) || null };
   }
 
   setTrial({ version, tries, pid, startedAtMs }: Trial): void {
-    this.write("trial", `${version} ${tries} ${pid} ${startedAtMs ?? 0}\n`);
+    this.write("trial", `${version} ${tries} ${pid} ${Math.round(startedAtMs ?? 0)}\n`);
   }
 
   /** 换之前的库，备份在这里。 */
@@ -83,17 +98,27 @@ export class ProgramFiles {
 
   /** 不用 `version` 了，退回换之前的那一版，写下为什么。 */
   rollBack(version: string, why: string): void {
+    const before = this.read(join("rollback", "current"));
     this.write("failed", `${version}\n${why}\n`);
-    const before = join(this.dir, "rollback", "current");
-    if (existsSync(before)) this.write("current", readFileSync(before, "utf8"));
+    if (before !== null) this.write("current", `${before}\n`);
     else rmSync(join(this.dir, "current"), { force: true });
     rmSync(join(this.dir, "trial"), { force: true });
   }
 
   /** 网页更新过来的话，现在用的是 versions/ 下的哪一个。之后又在 /opt 手动装了别的版本，这份就不作数。 */
   current(base: string): string | null {
-    const [on, name] = this.read("current")?.split("\n") ?? [];
-    return on === base && name && existsSync(join(this.versions, name)) ? name : null;
+    const text = this.read("current");
+    if (text === null) return null;
+    const file = join(this.dir, "current");
+    const [on, name, ...more] = text.split("\n");
+    if (!on || !name || more.length || !isOfficialVersion(name)) throw new ProgramStateError(file, "写的不对");
+    if (on !== base) return null;
+    try {
+      accessSync(join(this.versions, name, "bin", "navi"), constants.X_OK);
+    } catch (error) {
+      throw new ProgramStateError(file, `指着的 ${name} 用不了（${(error as NodeJS.ErrnoException).code}）`);
+    }
+    return name;
   }
 
   /** 服务起好了：这一版站住了，从此不再退回。删不掉 trial 就抛：留着它，启动脚本会把开始收写入的服务退回去。 */
@@ -103,9 +128,9 @@ export class ProgramFiles {
 
   /** 站住之后，旧版本和换之前的库都用不上了。 */
   tidy(base: string): void {
+    const keep = this.current(base);
     rmSync(join(this.dir, "rollback"), { recursive: true, force: true });
     this.clearStaging();
-    const keep = this.current(base);
     if (!existsSync(this.versions)) return;
     for (const name of readdirSync(this.versions)) if (name !== keep) rmSync(join(this.versions, name), { recursive: true, force: true });
   }
@@ -120,10 +145,12 @@ export class ProgramFiles {
     rmSync(join(this.dir, "failed"), { force: true });
   }
 
+  /** 只是给人看的，读不出不拦着服务起来。 */
   failure(): ProgramFailure | null {
     try {
       return JSON.parse(this.read("failure.json") ?? "null") as ProgramFailure | null;
-    } catch {
+    } catch (error) {
+      console.error(`[navi] Hub：读不出上次没更新成的原因：${(error as Error).message}`);
       return null;
     }
   }
@@ -142,10 +169,13 @@ export class ProgramFiles {
   }
 
   private read(name: string): string | null {
+    const file = join(this.dir, name);
     try {
-      return readFileSync(join(this.dir, name), "utf8").trim();
-    } catch {
-      return null;
+      return readFileSync(file, "utf8").trim();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT") return null;
+      throw new ProgramStateError(file, `读不出来（${code}）`);
     }
   }
 }

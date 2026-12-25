@@ -47,7 +47,7 @@
     "test:hub-machine": "tsx --import ./scripts/ignore-css-hooks.mjs scripts/test-hub-machine.ts",
     "//test:hub-machines-dom": "名下有几台电脑时的界面（docs/hub.md 6.7、第 8 节）：两台起才有切换入口，换过去是整页、落在首页，新标签页打开这一页不动；标题带机器名、重名才带编号；切走再回来草稿还在、离开会丢东西先问；当前这台不在线（别的在线 / 全离线）、被解绑（还有别的 / 一台不剩）说清是哪台、给去处；绑定卡逐台列、逐台解绑，绑头一台直接打开、再绑只多一行；点名字就地改名；手机宽度不溢出。",
     "test:hub-machines-dom": "node scripts/test-hub-machines-dom.mjs",
-    "//test:hub-program-dom": "管理员在 /hub 更新 Hub 程序（docs/hub.md 10.6）：只有管理员看得到；先确认；下载、安装、重启一步步说，重启时问不到不算出错，换成新版本整页重新载入，网络慢也认；没成的说原因、能再点；查不到能重试；不支持的说为什么；手机宽度不溢出。",
+    "//test:hub-program-dom": "管理员在 /hub 更新 Hub 程序（docs/hub.md 10.6）：只有管理员看得到；先确认；下载、安装、重启一步步说，重启时问不到不算出错，换成新版本整页重新载入，网络慢也认；没成的说原因、能再点，刚退回来还没查过时不说成已是最新；查不到能重试；不支持的说为什么；手机宽度不溢出。",
     "test:hub-program-dom": "node scripts/test-hub-program-dom.mjs",
     "//test:hub-attachments-dom": "经 Hub 打开时会话里的图（手机宽度）：身份状态是 Hub 答的、不带附件目录，目录问本机；贴的附件、正文里的图、审查证据都画得出来、点得开，地址带机器编号；刚传上去的预览也是；问不到目录时说清原因、可重试，老服务没有这条接口时工作台照常进。",
     "test:hub-attachments-dom": "node scripts/test-hub-attachments-dom.mjs",

@@ -64,6 +64,8 @@ export function HubProgramCard({ notify }: { notify: Notify }) {
       }
       setLost(false);
       setView(next);
+      // 停下来了、版本没变：没换成。盯进度的答复不带最新是哪一版，补查一次才知道还能不能再点。
+      if (!next.update) void read();
     }, { timeoutMs: READ_TIMEOUT_MS });
     const timer = window.setInterval(() => {
       const silent = Date.now() - answered;
@@ -75,7 +77,7 @@ export function HubProgramCard({ notify }: { notify: Notify }) {
       window.clearInterval(timer);
       reader.close();
     };
-  }, [updating]);
+  }, [updating, read]);
 
   const start = async (version: string) => {
     setConfirming(false);
@@ -88,7 +90,8 @@ export function HubProgramCard({ notify }: { notify: Notify }) {
     }
   };
 
-  const problem = error ?? view?.checkError ?? null;
+  const unknown = view && !view.blocked && view.latest === null ? "还不知道有没有新版本" : null;
+  const problem = error ?? view?.checkError ?? unknown;
   return (
     <section className="settings-section">
       <h2>Hub 程序</h2>
