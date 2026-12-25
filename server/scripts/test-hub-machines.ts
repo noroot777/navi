@@ -7,6 +7,7 @@
 //   · 页面有默认：选机器页（原地址留着、只补编号）→ 打开一台记住它 → 不带编号再来跳过去；编号对不上 404 说清楚；
 //     `//别处` 跳不出站；
 //   · 一个绑定码绑成了没有只看它自己：别处先绑好的、换了新码的、绑完又解的都不算，别人问不到；
+//   · 改名：各处跟着换，清空用回电脑自己报的；只有机主能改；同一个人重绑名字还在，换了账号不带过去；
 //   · 旧库升级：服务和管理命令同时补列，两边都成；真的加不上照样报错；
 //   · 重名、没报名字的：各处带上编号分得清；不重名的不带；
 //   · 两台前端不一样：页面各发各的、盖着自己的编号，文件全都同名、内容不同，从页面到入口、懒加载、样式里的字体一路
@@ -38,9 +39,11 @@ const dropsSince = (local: Local, since: number): number => local.events.filter(
 const titleOf = (page: Reply): string => /<title>([^<]*)<\/title>/.exec(page.text)?.[1] ?? "";
 const linksOf = (page: Reply): string[] => [...page.text.matchAll(/<li><a href="([^"]+)"/g)].map((m) => m[1]!.replaceAll("&amp;", "&"));
 
-// ── 旧库升级：几个连接同时补 hub_bind_codes.binding_id ─────────────────────────────
+// ── 旧库升级：几个连接同时补列 ─────────────────────────────
 {
-  const OLD = "CREATE TABLE hub_bind_codes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT)";
+  const OLD = "CREATE TABLE hub_bind_codes (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_hash TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);"
+    + "CREATE TABLE hub_bindings (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fingerprint TEXT NOT NULL, public_key TEXT NOT NULL, machine_name TEXT NOT NULL DEFAULT '', bound_at TEXT NOT NULL, last_seen_at TEXT, last_version TEXT, last_web_hash TEXT);"
+    + "INSERT INTO hub_bindings (id, user_id, fingerprint, public_key, machine_name, bound_at) VALUES ('b1', 'u1', 'f1', 'k1', '公司 Mac', '2026-12-20')";
   const dir = mkdtempSync(join(tmpdir(), "navi-hub-schema-"));
   const open = (name: string) => createClient({ url: join(dir, name) });
   const clients = [open("old.db"), open("old.db"), open("old.db")];
@@ -50,6 +53,8 @@ const linksOf = (page: Reply): string[] => [...page.text.matchAll(/<li><a href="
     await Promise.all(clients.map(ensureHubSchema));
     const columns = (await clients[0]!.execute("PRAGMA table_info(hub_bind_codes)")).rows.map((row) => row.name);
     assert.equal(columns.filter((name) => name === "binding_id").length, 1);
+    const kept = (await clients[0]!.execute("SELECT machine_name, custom_name FROM hub_bindings")).rows[0]!;
+    assert.deepEqual([kept.machine_name, kept.custom_name], ["公司 Mac", ""], "已经绑着的还叫原来的名字");
 
     await broken.executeMultiple(OLD);
     const failing = {
@@ -122,6 +127,37 @@ try {
     assert.deepEqual(listed(offline)[1], ["公司 Mac", idD], "同名的那台单独列在底下也带编号");
     assert.equal(titleOf(await get(on(idB, "/"))), "「家里 PC」上的 Navi 不在线");
     for (const fingerprint of others) assert.equal((await http(port, "DELETE", `/api/hub/bindings/${fingerprint}`, { headers: zhang })).status, 200);
+  }
+
+  // 改名：列表、页面、管理员的绑定记录、命令行都换成新名字；清空用回自己报的。
+  {
+    const machine = newMachine("machines-rename");
+    const print = await bind(hub, hub.adminKey, machine, "192.168.1.99");
+    const rename = (name: unknown, who = zhang) => http(port, "PATCH", `/api/hub/bindings/${print}`, { headers: who, body: { name } });
+    const shown = async (key = zhang) => (await get("/api/hub/machines", key)).json().find((m: any) => m.fingerprint === print);
+    const renamed = await rename("  书房的\n MacBook  ");
+    assert.equal(renamed.status, 200, renamed.text);
+    assert.deepEqual([renamed.json().name, renamed.json().reportedName], ["书房的 MacBook", "192.168.1.99"]);
+    assert.equal((await shown()).name, "书房的 MacBook");
+    assert.equal(titleOf(await get(on(hubMachineId(print), "/"))), "「书房的 MacBook」上的 Navi 不在线");
+    assert.equal((await get(on(hubMachineId(print), "/api/auth/state"))).json().hub.machine.name, "书房的 MacBook");
+    assert.equal((await get("/api/hub/bindings")).json().find((b: any) => b.fingerprint === print).machineName, "书房的 MacBook");
+    assert.ok(navi(data, ["hub", "bindings"]).out.includes("书房的 MacBook"));
+
+    assert.equal((await rename("李四改的", li)).status, 404, "别人的改不了，也不说它在不在");
+    for (const bad of [undefined, 3, "长".repeat(61)]) assert.equal((await rename(bad)).status, 400);
+    assert.equal((await rename("公司 Mac")).status, 200, "可以重名，靠编号分");
+    assert.match((await get("/")).text, new RegExp(`公司 Mac <small>${hubMachineId(print)}</small>`));
+    assert.equal((await rename("书房的 MacBook")).status, 200);
+
+    await bind(hub, hub.adminKey, machine, "fjhdeMac-mini.local");
+    assert.deepEqual([(await shown()).name, (await shown()).reportedName], ["书房的 MacBook", "fjhdeMac-mini.local"], "同一个人重绑，名字还在");
+    assert.equal((await rename(" ")).json().name, "fjhdeMac-mini.local", "清空用回电脑自己报的");
+    assert.equal((await rename("书房的 MacBook")).status, 200);
+    await bind(hub, hub.memberKey, machine, "fjhdeMac-mini.local");
+    assert.equal((await shown(li)).name, "fjhdeMac-mini.local", "换了账号，前一个人起的名字不带过去");
+    assert.equal((await rename("张三改的")).status, 404, "不在自己名下了，管理员也改不了");
+    assert.equal((await http(port, "DELETE", `/api/hub/bindings/${print}`, { headers: li })).status, 200);
   }
 
   // 绑定码绑成了没有，只认这个码自己换来的那一条：名下多出来的一台可能是拿别的码绑的。
@@ -429,7 +465,7 @@ try {
     assert.equal(dropsSince(localB, again), 0, "剩下那台没断过");
   }
 
-  console.log("✓ hub-machines：两台各到各的、接口不猜、机器列表、选一台与上次那台、前端各发各的、老前端要升级、重连/离线/停用/换绑/解绑互不影响、命令行指明是哪台");
+  console.log("✓ hub-machines：两台各到各的、接口不猜、机器列表、选一台与上次那台、改名、前端各发各的、老前端要升级、重连/离线/停用/换绑/解绑互不影响、命令行指明是哪台");
 } finally {
   await hub?.stop();
   cleanup();

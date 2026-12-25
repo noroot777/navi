@@ -17,13 +17,16 @@ export const DB_MOVED_MARKER = "NAVI-DB-MOVED";
 /** 改名迁移的账本，就放在数据目录里。它在 = 上次迁移没做完，服务不起（见 chooseDbFileIn）。 */
 export const DB_RENAME_JOURNAL = `${DB_FILE_NAME}.renaming`;
 
+/** SQLite 自己放在库旁边的（各种日志模式都算上）。它们只配得上写它们时的那份主文件。 */
+export const SQLITE_SUFFIXES = ["-wal", "-shm", "-journal"];
+
 /**
  * 跟着库文件名走的文件（`${库}${后缀}`）：SQLite 自己的 -wal/-shm/-journal，退出账本、卡死判定账本（各带一份轮转
  * 出来的 `.1`），接力身份、远程访问密钥、飞书配置。改库名要带着它们走；改过去的那个名字下它们一个都不能先有 ——
  * 剩着的 -wal 会被 SQLite 重放进改过去的库，剩着的身份、密钥会被当成这份库的。`scripts/db-file.mjs` 有同一份。
  */
 export const DB_CARRIED_SUFFIXES = [
-  "-wal", "-shm", "-journal",
+  ...SQLITE_SUFFIXES,
   ".exits.jsonl", ".exits.jsonl.1", ".stall-verdicts.jsonl", ".stall-verdicts.jsonl.1",
   ".identity.json", ".remote-access.json", ".feishu.json",
 ];

@@ -5,6 +5,7 @@
 //   · 页顶那一句：当前这台离线（另一台在线 / 全都离线）、当前这台被解绑（还有别的 / 一台不剩）各说各的、各给去处；
 //   · 「绑定本机」卡：逐台列、解绑前说清是哪台、解哪台都留在这一页；绑第一台直接打开它（离开会丢东西照样先问），再绑
 //     一台只多一行；别处绑的电脑不算这个码绑成了；
+//   · 改名：点名字就地改，回车 / 点别处存，Esc、没改都不存，清空用回电脑自己的名字，没存成字还在；旧 Hub 不给改；
 //   · 浏览器不让存东西：草稿存不下，换一台之前先问；
 //   · 手机宽度下不横向溢出。
 //
@@ -17,7 +18,7 @@ const web = await startWebServer();
 const [A, B, C, D] = ["aaaa1111", "bbbb2222", "cccc3333", "dddd4444"];
 const seen = new Date(Date.now() - 3 * 3_600_000).toISOString();
 const machine = (id, name, patch = {}) => ({
-  id, name, fingerprint: id.padEnd(64, "0"), shortFingerprint: "ABCD-EFGH-ABCD-EFGH-ABCD", online: true, lastSeenAt: seen, version: "0.6.0", boundAt: "2026-12-20T00:00:00Z", ...patch,
+  id, name, reportedName: name, fingerprint: id.padEnd(64, "0"), shortFingerprint: "ABCD-EFGH-ABCD-EFGH-ABCD", online: true, lastSeenAt: seen, version: "0.6.0", boundAt: "2026-12-20T00:00:00Z", ...patch,
 });
 const FIXTURE = "/scripts/fixtures/hub-machines.html";
 
@@ -27,7 +28,7 @@ try {
 
   /** 开一个浏览器身份：`hub.machines` 就是 Hub 那边的账本，改了下一次读就变。 */
   const open = async (machines, options = {}) => {
-    const hub = { machines, viaHub: options.viaHub ?? true, reads: 0, code: { state: "waiting" } };
+    const hub = { machines, viaHub: options.viaHub ?? true, reads: 0, code: { state: "waiting" }, renames: [], refuse: false };
     const context = await browser.newContext({ viewport: options.viewport ?? { width: 1280, height: 720 } });
     if (options.noStorage) {
       await context.addInitScript(() => Object.defineProperty(window, "sessionStorage", { get() { throw new DOMException("denied", "SecurityError"); } }));
@@ -54,6 +55,15 @@ try {
       if (url.pathname === "/api/hub/machines") { hub.reads += 1; return json(200, hub.machines); }
       if (url.pathname === "/api/hub/bind-code") return json(200, { id: "c1", code: "ABCD-2345", expiresAt: new Date(Date.now() + 600_000).toISOString() });
       if (url.pathname === "/api/hub/bind-code/c1") return json(200, hub.code);
+      if (url.pathname.startsWith("/api/hub/bindings/") && route.request().method() === "PATCH") {
+        const { name } = route.request().postDataJSON();
+        hub.renames.push(name);
+        if (hub.refuse) return json(500, { error: "Hub 忙" });
+        const row = hub.machines.find((one) => one.fingerprint === url.pathname.split("/").at(-1));
+        const next = { ...row, name: name || row.reportedName };
+        hub.machines = hub.machines.map((one) => (one === row ? next : one));
+        return json(200, next);
+      }
       if (url.pathname.startsWith("/api/hub/bindings/") && route.request().method() === "DELETE") {
         hub.machines = hub.machines.filter((one) => one.fingerprint !== url.pathname.split("/").at(-1));
         return json(200, { ok: true });
@@ -261,6 +271,52 @@ try {
     assert.equal((await page.evaluate(() => window.__notes)).at(-1), "这个绑定码作废了，要绑再拿一个");
     await context.close();
   }
+  // ── 改名 ─────────────────────────────────────────────────────────────────────
+  {
+    const { hub, page, context } = await open([machine(A, "192.168.1.99"), machine(B, "家里 PC"), machine(C, "老 Hub 上的", { reportedName: undefined })], { query: `?card&machine=${A}` });
+    const named = (name) => page.getByRole("button", { name: `给「${name}」改名` });
+    const field = page.locator(".hub-machine-name-input");
+    await named("192.168.1.99").waitFor();
+    assert.equal(await named("老 Hub 上的").count(), 0, "Hub 不会改名就不给入口");
+    const height = (name) => page.locator(".settings-row", { hasText: name }).first().evaluate((node) => node.getBoundingClientRect().height);
+    const before = await height("在线 · 0.6.0");
+    await named("192.168.1.99").click();
+    assert.equal(await field.evaluate((node) => node === document.activeElement && node.selectionEnd - node.selectionStart), "192.168.1.99".length, "一点开就整个选中");
+    assert.equal(await height("在线 · 0.6.0"), before, "改的时候这一行不跳");
+    await page.keyboard.type("书房的 MacBook");
+    // 输入法选词的那一下回车不算存。
+    await field.evaluate((node) => node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true })));
+    await settlePage(page);
+    assert.deepEqual(hub.renames, []);
+    await page.keyboard.press("Enter");
+    await named("书房的 MacBook").waitFor();
+    assert.equal(await page.title(), "书房的 MacBook · Navi", "标签页标题跟着换");
+    assert.ok(await named("书房的 MacBook").evaluate((node) => node === document.activeElement), "焦点回到名字上");
+
+    await named("书房的 MacBook").click();
+    await page.keyboard.type("不要了");
+    await page.keyboard.press("Escape");
+    await named("书房的 MacBook").click();
+    await page.keyboard.press("Enter");
+    await named("书房的 MacBook").waitFor();
+    assert.deepEqual(hub.renames, ["书房的 MacBook"], "Esc、没改都不存");
+
+    hub.refuse = true;
+    await named("家里 PC").click();
+    await page.keyboard.type("客厅 PC");
+    await page.getByLabel("任务说明").click();
+    await waitUntil(async () => (await page.evaluate(() => window.__notes)).includes("Hub 忙"));
+    assert.equal(await field.inputValue(), "客厅 PC", "没存成，写的字还在");
+    hub.refuse = false;
+    await field.press("Enter");
+    await named("客厅 PC").waitFor();
+    await named("客厅 PC").click();
+    await field.fill("");
+    await page.getByLabel("任务说明").click();
+    await named("家里 PC").waitFor();
+    assert.deepEqual(hub.renames, ["书房的 MacBook", "客厅 PC", "客厅 PC", ""], "清空、点别处：用回电脑自己的名字，一次一条");
+    await context.close();
+  }
   {
     const { hub, page, context } = await open([], { query: "?card" });
     await page.getByText("还没绑定本机").waitFor();
@@ -321,7 +377,7 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= 390));
     await context.close();
   }
-  console.log("✓ hub-machines-dom：切换入口、标题、草稿跨页、离开前先问、不在线和被解绑的去处、绑定卡逐台、重名带编号、手机宽度");
+  console.log("✓ hub-machines-dom：切换入口、标题、草稿跨页、离开前先问、不在线和被解绑的去处、绑定卡逐台、改名、重名带编号、手机宽度");
 } finally {
   await browser?.close();
   await web.close();

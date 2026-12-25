@@ -23,12 +23,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { sourceVersion as macSourceVersion, readConfig } from "../../macos/scripts/release-state.mjs";
 import { sourceVersion as winSourceVersion } from "../../windows/scripts/release-state.mjs";
-import { releaseTag } from "../../shared/release-assets.mjs";
+import { linuxSignatureName, releaseTag } from "../../shared/release-assets.mjs";
 import { GitHub } from "../../shared/release-github.mjs";
 import { putOnRelease } from "../../shared/release-publish.mjs";
 import { assertVersion, compareVersions, runName } from "../../shared/release-version.mjs";
 import { buildProducts } from "../../shared/runtime-bundle.mjs";
-import { signedWebBundle, verifiedWebBuild, webBundleName } from "../../shared/web-bundle.mjs";
+import { serverPackageSignature, signedWebBundle, verifiedWebBuild, webBundleName } from "../../shared/web-bundle.mjs";
 import { OFFICIAL_RELEASE_PUBLIC_KEY, RETIRED_RELEASE_PUBLIC_KEYS } from "../../../server/src/hub/release-key.ts";
 import { ABSENT, REQUIRED_ENTRIES, bundleServer, serverPackageName, serverPackageRoot } from "./bundle-server.mjs";
 
@@ -248,7 +248,7 @@ export const verifyBundle = (directory, request) => (request.part === "web" ? ve
 // ── 合并发布（release-together.mjs 的 stage / finish）────────────────────────
 
 /**
- * 把这一份放进这一版的 Release。前端在 stage 时才签：私钥只在发布那一步的 `signingKey` 里，签好的包写进
+ * 把这一份放进这一版的 Release。前端的包、Linux 服务器版的 `.sig` 都在这一步才签：私钥只在发布那一步的 `signingKey` 里，签出来的写进
  * 0600 的临时目录、传完即删；ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
  */
 export async function publishBundle(directory, request, { env = process.env, mode, signingKey, root = ROOT, github = new GitHub(env.GH_TOKEN), releasePublicKey = OFFICIAL_RELEASE_PUBLIC_KEY } = {}) {
@@ -256,19 +256,20 @@ export async function publishBundle(directory, request, { env = process.env, mod
   assert.ok(mode === "stage" || mode === "finish", "只经合并发布放进 Release（stage / finish）");
   const repo = readConfig(join(root, "desktop/macos/release.json")).releaseRepo;
   const put = (file) => putOnRelease(github, { releaseRepo: repo }, { tag: releaseTag(request.version), commit: request.source, file, length: statSync(file).size, mode });
-  if (request.part !== "web") {
-    for (const file of verifyLinux(directory, request).files) await put(file);
-    return;
-  }
-  const { web } = verifyWeb(directory, request);
-  if (!signingKey?.trim()) throw new Error("缺少 NAVI_WEB_RELEASE_SIGNING_KEY Secret（前端产物包的发布签名私钥，见 docs/hub-deploy.md「发布签名密钥」）");
+  const linux = request.part === "web" ? null : verifyLinux(directory, request);
+  const web = linux ? null : verifyWeb(directory, request).web;
+  if (!signingKey?.trim()) throw new Error("缺少 NAVI_WEB_RELEASE_SIGNING_KEY Secret（前端产物包和 Linux 服务器版的发布签名私钥，见 docs/hub-deploy.md「发布签名密钥」）");
+  const key = { privateKeyPem: signingKey.trim(), expectedPublicKey: releasePublicKey };
   const scratch = join(env.RUNNER_TEMP ?? directory, "navi-web-signing");
   mkdirSync(scratch, { recursive: true, mode: 0o700 });
   try {
-    const { bundle } = signedWebBundle({ web, version: request.version, privateKeyPem: signingKey.trim(), expectedPublicKey: releasePublicKey });
-    const file = join(scratch, webBundleName(request.version));
-    writeFileSync(file, bundle, { mode: 0o600 });
-    await put(file);
+    const name = linux ? linuxSignatureName(request.version, request.part) : webBundleName(request.version);
+    const signed = linux
+      ? serverPackageSignature({ name: serverPackageName(request.version, request.part), sha256: linux.manifest.sha256, ...key })
+      : signedWebBundle({ web, version: request.version, ...key }).bundle;
+    const file = join(scratch, name);
+    writeFileSync(file, signed, { mode: 0o600 });
+    for (const each of [...(linux?.files ?? []), file]) await put(each);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

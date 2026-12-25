@@ -127,7 +127,14 @@ sudo certbot renew --dry-run                              # 续期走得通（ce
 
 ## 7. 升级
 
-Linux 上没有自动更新。新版本解到旁边，改软链，重启：
+**在网页上更新**：管理员打开 `https://<域名>/hub`，「我的账号」里的「Hub 程序」有新版本时会有「更新」按钮。Hub 自己下载、验签、重启，页面断开几秒；新版本起不来会自动退回原来的版本和数据，原因写在那张卡上。机制见 [hub.md](hub.md) 10.6。
+
+- 服务器上这一版自己得带着这个功能，所以更早的 Hub 要先照下面手动更新一次。
+- 网页更新不动 `/opt`，新版本在 `/var/lib/navi/program/` 里。更新过之后，管理命令只能用 `sudo -u navi` 跑，用 root 直接跑会被拒。
+- 之后又照下面在 `/opt` 手动换了版本，以手动装的为准。
+- 服务起不来、`journalctl -u navi` 里说「更新记录 … 读不出来 / 写的不对 / 用不了」：多半是 `/var/lib/navi/program` 的属主或权限被改过，`sudo chown -R navi:navi /var/lib/navi/program` 再启动。还不行就停掉服务，照下面在 `/opt` 装上最新版，把那个目录挪开（`sudo mv /var/lib/navi/program /var/lib/navi/program.bad`），再启动。先别删它，`rollback/db` 可能是更新前的数据。
+
+**手动更新**（没有自动更新；不是用 systemd 跑的、自己构建的版本只能这样）。新版本解到旁边，改软链，重启：
 
 ```
 sha256sum -c navi-0.4.1-linux-x64.tar.gz.sha256
@@ -159,6 +166,8 @@ curl -s http://127.0.0.1:4317/api/health               # 版本应当是 0.4.1
 - `navi hub list-web` 列出 Hub 上已有的前端和来源。
 
 ## 8. 回滚
+
+（在网页上更新过、想退回 `/opt` 里装着的那一版：停服务，`sudo rm -rf /var/lib/navi/program`，再启动。库不会跟着退，要退就用备份。）
 
 把软链指回旧版本，重启：
 
@@ -252,11 +261,11 @@ curl -s https://preview.你的域名/                          # 应当是：这
 
 ## 发布签名密钥（只和发布 Navi 的人有关）
 
-Hub 只发带官方签名的前端产物包（`navi-web-<版本>.tar.gz`，hub.md 5.2）。签它的是一把**专门的 ed25519 密钥**，不复用 Sparkle 或 Windows 的签名密钥：这把一丢，拿到它的人能让每台 Hub 把他的代码当成官方前端发给所有浏览器。
+Hub 只发带官方签名的前端产物包（`navi-web-<版本>.tar.gz`，hub.md 5.2），在网页上更新自己时也只装带官方签名的 Linux 服务器版（`.tar.gz.sig`，hub.md 10.6）。签它们的是同一把**专门的 ed25519 密钥**，不复用 Sparkle 或 Windows 的签名密钥：这把一丢，拿到它的人能让每台 Hub 把他的代码当成官方前端发给所有浏览器，还能让 Hub 更新成他的程序（要先骗过下载地址）。
 
 - **公钥**编在 `server/src/hub/release-key.ts`（`OFFICIAL_RELEASE_PUBLIC_KEY`），随 Hub 发出去。
 - **私钥**只放两处：
-  1. 发布流水线的 GitHub Secret `NAVI_WEB_RELEASE_SIGNING_KEY`（PKCS#8 PEM 原文）。`release.yml` 里只有 publish job 的签名发布那一步拿得到它；`desktop/shared/release-together.mjs` 一开始就把它从环境里取走，只交给签前端产物包那一份，mac、Windows 的发布子进程拿不到；签好的包写进 0600 的临时目录，传完即删。
+  1. 发布流水线的 GitHub Secret `NAVI_WEB_RELEASE_SIGNING_KEY`（PKCS#8 PEM 原文）。`release.yml` 里只有 publish job 的签名发布那一步拿得到它；`desktop/shared/release-together.mjs` 一开始就把它从环境里取走，只交给签前端产物包和 Linux 服务器版那几份，mac、Windows 的发布子进程拿不到；签好的包写进 0600 的临时目录，传完即删。
   2. 一份离线备份（密码管理器，或者开发机上仓库之外的 `~/.config/navi/hub-web-release-signing.pem`，权限 0600）。**绝不进仓库、任务说明、日志。**
 
 **生成**（只在第一次、或者换钥时做）：
@@ -301,6 +310,6 @@ console.log(releasePublicKeyOf(readFileSync(process.env.HOME + "/.config/navi/hu
 
 代价要知道：
 
-- 还没升级的 Hub 只认旧公钥，拿不到新版本的官方前端（提示页会给离线导入命令）；所以要尽快让各 Hub 升级。
+- 还没升级的 Hub 只认旧公钥，拿不到新版本的官方前端（提示页会给离线导入命令），也不能在网页上更新，只能手动更新；所以要尽快让各 Hub 升级。
 - 升级后的 Hub 不再认旧钥匙签的历史版本。还在用这些旧版本的本机，管理员得用 `navi hub import-web --allow-unsigned` 导入，或者让大家升级本机。
 - 泄露期间别人签出来的包，在升级到新公钥之前的 Hub 上照样能过：这正是要尽快换钥、尽快升级 Hub 的原因。

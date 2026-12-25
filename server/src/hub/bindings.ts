@@ -18,6 +18,9 @@ import { id, now } from "../util.js";
 
 export type BindingRow = typeof hubBindings.$inferSelect;
 
+/** 这台电脑叫什么：机主起的名字优先，没起用本机自报的；都没有是空串。 */
+export const bindingName = (row: BindingRow): string => row.customName || row.machineName.trim();
+
 /** 绑定码 10 分钟有效（6.1）。 */
 export const BIND_CODE_MINUTES = 10;
 
@@ -64,7 +67,7 @@ export type BindOutcome =
 /**
  * 拿绑定码换一条绑定。调用方已经验过本机签名（hub/routes.ts）。码当场作废，同一事务里把这台机器原先那条
  * 拿掉（指纹唯一：同一个账号重绑，或者原先挂在别的账号名下）；这个账号名下别的机器不动。拿掉的指纹回在
- * `revoked` 里，隧道那一层据此断开它的旧连接。
+ * `revoked` 里，隧道那一层据此断开它的旧连接。同一个账号重绑，起过的名字跟着留下；换了账号不带过去。
  *
  * `bindingId`：这条绑定的号（主键），本机自己定的（shared/src/hub.ts `HubBindRequest.bindingId`），不给就生成。
  * 号已经被别的机器的绑定占着就拒：同一台机器重发同一个号，旧的那条先被顶掉，不算占用。这一号本机已经撤回过
@@ -91,6 +94,7 @@ export async function redeemBindCode(input: { code: string; publicKey: string; m
     for (const row of displaced) await tx.delete(hubBindings).where(eq(hubBindings.id, row.id));
     const binding: BindingRow = {
       id: input.bindingId ?? id(), userId: user.id, fingerprint, publicKey: input.publicKey, machineName: input.machineName.slice(0, 120),
+      customName: displaced.find((row) => row.userId === user.id)?.customName ?? "",
       boundAt: now(), lastSeenAt: null, lastVersion: null, lastWebHash: null, accessEpoch: "",
     };
     await tx.insert(hubBindings).values(binding);
@@ -148,7 +152,7 @@ export async function listBindings(filter: { userId?: string } = {}): Promise<Hu
       userName: names.get(row.userId) ?? "（账号已不在）",
       fingerprint: row.fingerprint,
       shortFingerprint: shortFingerprint(row.fingerprint),
-      machineName: row.machineName,
+      machineName: bindingName(row),
       boundAt: row.boundAt,
       lastSeenAt: row.lastSeenAt,
       lastVersion: row.lastVersion,
@@ -168,6 +172,13 @@ export async function unbindMachine(fingerprint: string, userId: string): Promis
     .returning()).at(0) ?? null;
   if (row) notifyRevoked([row.fingerprint]);
   return row;
+}
+
+/** 给「这台机器在这个账号名下」的那一条起名，空串 = 用回本机自报的。回改后的那条，对不上是 null。 */
+export async function renameMachine(fingerprint: string, userId: string, name: string): Promise<BindingRow | null> {
+  return (await db.update(hubBindings).set({ customName: name })
+    .where(and(eq(hubBindings.fingerprint, fingerprint), eq(hubBindings.userId, userId)))
+    .returning()).at(0) ?? null;
 }
 
 /** 墓碑留多久：绑定请求的签名时间戳 Hub 只收前后 2 分钟（routes.ts），之后带这一号的请求不可能再被收下。 */

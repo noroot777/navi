@@ -14,6 +14,7 @@ import { mountForwardCatchAll, mountForwardedHealth } from "./hub/forward-routes
 import { mountPageHost } from "./hub/page-host.js";
 import { setHubPresenceProvider } from "./hub/presence.js";
 import { PreviewHost } from "./hub/preview-host.js";
+import { ProgramUpdater, mountHubProgramRoutes } from "./hub/program-update.js";
 import { pageNotViaHub } from "./hub/route-split.js";
 import { mountHubMachineRoutes, mountHubRoutes } from "./hub/routes.js";
 import { webDownloadBase } from "./hub/settings.js";
@@ -61,6 +62,8 @@ export async function bootHub(): Promise<AssembledServer> {
   mountCoreRoutes(api, { onSuspend: async (userId) => { await revokeTunnelsOf(userId); return {}; } });
   mountHubRoutes(api, registry, () => ({ tunnels: registry.count(), builds: store.list().length }));
   mountHubWebRoutes(api, store);
+  const program = new ProgramUpdater(webDownloadBase);
+  mountHubProgramRoutes(api, program);
   mountForwardCatchAll(api, registry);
   console.log("[navi] Hub：这台只当入口，项目和任务在各人自己的电脑上");
   return {
@@ -113,6 +116,8 @@ export async function bootHub(): Promise<AssembledServer> {
       };
       void prune();
       setInterval(() => void prune(), PRUNE_EVERY_MS).unref();
+      // 排在最后：这个函数一返回，main.ts 就放请求进来。
+      program.settle();
     },
   };
 }

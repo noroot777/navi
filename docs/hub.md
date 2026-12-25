@@ -491,6 +491,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
   - `GET /api/hub/bind-code/:id`：自己拿的那个码绑成了没有、绑的是哪台（换码时把绑定的号记在码上，`hub_bind_codes.binding_id`）；
   - `GET /api/hub/bindings`：管理员看全部，成员只看自己的；
   - `GET /api/hub/machines`：登录的这个人名下的机器（6.7）；
+  - `PATCH /api/hub/bindings/:指纹`：给自己名下的一台起名，空串用回本机自报的；管理员也只能改自己的；
   - `DELETE /api/hub/bindings/:指纹`：成员只能解自己的；
   - `POST /_hub/bind`：本机交码 + 签名，签名时间戳只收前后 2 分钟；
   - `GET /api/hub/health`：免登录。
@@ -641,7 +642,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - 隧道按机器登记，同一台新连上来只顶它自己的旧连接；解绑一台只断那一台，停用账号断名下全部。
 - `GET /api/hub/machines` 列出登录的这个人名下的机器（编号、名字、指纹、在线与否、上次在线、版本），先绑的在前。管理员也只看到自己的；看全部用 `GET /api/hub/bindings`。
 - 几台的前端版本可以不同，各发各的；文件怎么认属于哪一份见 5.2。
-- **「我的账号」（`/hub`）把名下的电脑逐台列出**：在线与否、版本，各有「打开」「解绑」，解绑前写明是哪一台。解哪一台都留在这一页：没存的东西还在眼前。解的是正看着的那台，页顶说它已经解绑、给出能去的地方。绑成一台认的是这个码自己的结果（`GET /api/hub/bind-code/:id`），名单里多出来的一台可能是别处绑的；绑的是头一台时自动打开它，同样先过下面离开前的那一问。管理员的用户列表里，每个人绑的几台也逐台列、逐台解。
+- **「我的账号」（`/hub`）把名下的电脑逐台列出**：在线与否、版本，各有「打开」「解绑」，解绑前写明是哪一台。点名字就地改名：起的名字存在 Hub 上（`hub_bindings.custom_name`），网页、手机、Hub 自己的几页、命令行一起换；清空用回本机自报的机器名；同一个账号重绑留着，解绑或换了账号就没了。旧 Hub 的名单不带 `reportedName`，页面据此不给改。解哪一台都留在这一页：没存的东西还在眼前。解的是正看着的那台，页顶说它已经解绑、给出能去的地方。绑成一台认的是这个码自己的结果（`GET /api/hub/bind-code/:id`），名单里多出来的一台可能是别处绑的；绑的是头一台时自动打开它，同样先过下面离开前的那一问。管理员的用户列表里，每个人绑的几台也逐台列、逐台解。
 - 一台都没绑的账号，带不带编号都回「还没绑定本机」：没有可选的机器，要做的事只有去绑。
 - 飞书卡片链接带发卡那台的编号（第 7 节）；命令行按编号指明一台（10.5）。
 
@@ -945,7 +946,18 @@ navi hub unbind <账号|机器编号|指纹>  # 解除一台本机的绑定，�
 
 ### 10.6 升级与前端产物
 
-- **Linux 上没有自动更新。**
+- **管理员在网页上点一下更新**（`/hub` →「Hub 程序」，`server/src/hub/program-*.ts`、`desktop/linux/bin/navi`，回归 `test:hub-program-update`、`test:hub-program-dom`）。不会自己更新，要人点。
+  - **不要 root。** 服务以 `navi` 用户跑，只写得了数据目录，网页也不该拿到更多。所以新版本装在 `<数据目录>/program/versions/`，`/opt` 不动；Hub 写好「下次用哪一版」就自己退出，systemd 拉起 `/opt/navi/bin/navi`，它转去起新版本。现有的 systemd 单元不用改。代价：程序文件归 `navi` 用户可写，不像 `/opt` 那份只读；能以 `navi` 身份写文件的人本来就握着这台 Hub 的库。入口脚本因此不让别的用户（尤其 root）执行那里的程序。
+  - **只装官方发布的、比现在新的。** `.sig` 用发布签名那把钥匙签「文件名 + sha256」，文件名带版本和架构，拿旧包顶替也验不过。最新是哪一版问发布地址旁边的 `/releases/latest`，镜像答不出就问 GitHub。验签之后还要核对包里写的版本、用包里的 node 跑一次 `navi --help`，不过就停在原来的版本，不重启。
+  - **起不来自动退回。** 新版本全部初始化完、在听端口了才算站住；崩了、或者 90 秒还没站住就停掉重来，两次都不成就退回原来的版本，连同换之前的库（新版本可能改表，旧版本不保证认得）。
+  - **退回不丢已经答应的写入。** 库只在没人写的时候备份：旧服务退出之后、新版本第一次起之前。新版本站住之前不放任何请求进来（main.ts 的启动闸），站住了就不再退回，所以退掉的那段时间里没有谁存过东西。`navi hub …` 直接写库，跑的时候在库上登记，备份等它完；正在试新版本时不许跑。备份不了就不换。
+  - **备份、数次数、退回由 `/opt` 那一版的 node 做**（`navi program-trial`，`server/src/hub/program-launch.ts`）：新版本起不来时能跑的只有它。全程握着离线维护那把锁，和服务启动抢的是同一把；锁放开到新版本在库上登记之间，靠记下的 pid 认出「上一次启动还没有结果」，重复启动的等 20 秒还是这样就不起，不算次数、不碰库。
+  - **换回来的库验过才用。** 新版本可能写到一半被杀，留下没收尾的日志（`-journal`、`-wal`），它只配得上那时的主文件，换库时一起清掉。备份写好时、换上之前、换好之后各查一遍是不是完好；哪一步不成就停着不起，备份和记录都留着，下次启动从头再来。
+  - **更新记录说不清就不起。** `program/` 里的记录在、但读不出、写坏了、或者指着的那一版不见了，不当成「没更新过」：那会拿 `/opt` 里的旧程序去开新版本改过的库，还可能跳过备份、删掉正在用的那一版。只有文件确实不存在、或者之后手动换过 `/opt`，才算没有。怎么恢复见 [hub-deploy.md](hub-deploy.md) 第 7 节。
+  - **没更新成都说得出原因。** 开始时就先记下「中途重启、没换过去」，换成了才作废，所以下载到一半 Hub 被重启也有交代。页面盯进度用 `?check=0`，不去问外网最新是哪一版；停下来了再完整问一次，没查到之前不说「已经是最新版」。
+  - **手动装的优先。** 更新时记下了 `/opt/navi` 当时指着哪一版，之后那里换了别的，网页装的那份就不用了，起好后删掉。
+  - 不是发布包装的、自己构建的（`dev+…`）、不由 systemd 启动的（退出后没人拉起）不给更新，页面上说明为什么。
+- **Linux 上没有自动更新，手动更新照旧：**
   - **压缩包安装**：解开新版本，改 `/opt/navi` 软链，然后 `sudo systemctl restart navi`。回滚就是把软链指回去。
   - **源码检出**（不推荐用于服务器）：`npm run upgrade` 照常可用。但它依赖 git 和 npm，这和「服务器不装 git」矛盾，所以只适合本来就有 git 的服务器。
 - **各版本前端产物**：
@@ -986,8 +998,8 @@ navi hub unbind <账号|机器编号|指纹>  # 解除一台本机的绑定，�
 **已实现（第 14 节第 8 条）**。流程在 `desktop/linux/scripts/cloud-workflow.mjs`（对应 mac、Windows 的同名文件），回归 `scripts/test-linux-release.mjs`、`npm -w server run test:hub-release-bundle`，合并发布那几条在 `scripts/test-release-together.mjs`。实现时补定的几处：
 
 - **前端只构建一次**：新增 `build-web` job，见 5.1 末尾。它也是三类构建 job 的前置。
-- **一个 Release 里的文件**（`release-assets.mjs`）：两个 dmg、Windows 安装包、`navi-<版本>-linux-x64.tar.gz` 与 `.sha256`、arm64 的同样两个、`navi-web-<版本>.tar.gz`，共 8 个。全部在草稿里下回核对过才公开，少一个不公开；公开之后照旧只有 mac、Windows 推更新源，Linux 和前端没有更新源。
-- **签名在 publish 那一步做**，同 mac、Windows：构建 job 拿不到任何 Secret，签的就是这次运行存下的那一份前端。Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，只给签名发布那一步；`release-together.mjs` 一开始就把它从环境里取走，只交给签前端那一份，mac、Windows 的发布子进程拿不到。私钥对不上 `release-key.ts` 的公钥就停。ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
+- **一个 Release 里的文件**（`release-assets.mjs`）：两个 dmg、Windows 安装包、`navi-<版本>-linux-x64.tar.gz` 与 `.sha256`、arm64 的同样两个、`navi-web-<版本>.tar.gz`、两个 Linux 包各一个 `.sig`（10.6），共 10 个。全部在草稿里下回核对过才公开，少一个不公开；公开之后照旧只有 mac、Windows 推更新源，Linux 和前端没有更新源。
+- **签名在 publish 那一步做**，同 mac、Windows：构建 job 拿不到任何 Secret，签的就是这次运行存下的那一份前端。Secret 叫 `NAVI_WEB_RELEASE_SIGNING_KEY`，只给签名发布那一步；`release-together.mjs` 一开始就把它从环境里取走，只交给签前端和 Linux 包的那几份，mac、Windows 的发布子进程拿不到。私钥对不上 `release-key.ts` 的公钥就停。ed25519 签名是确定的，重跑签出来一字不差，草稿里已有的那份照样核对得上。
 - **签名那一步不装 npm 依赖、不跑第三方代码**，所以打包另写在 `desktop/shared/web-bundle.mjs`（只用 node 内置模块和 shared 里没有 import 的源码），没有调 server 的 `packWebBundle`。回归钉住两边打出来的字节一模一样，Hub 的导入代码收得下、验得过。
 - **Linux 包的原包和重跑**同 Windows：原包存成 `linux-release-<run id>-<arch>`，重跑沿用；没有原包、而这一版的 Release 已经在时拒绝重封。
 - **容器冒烟**用 `buildpack-deps:bookworm-curl`（Debian 12 加 curl，没有 node、没有 git），按内容摘要钉死。照 [hub-deploy.md](hub-deploy.md) 的步骤：建 `navi` 系统用户、解包到 `/opt`、软链 `/opt/navi`；Hub 那一遍 init（不带 `NAVI_DATA_DIR`，验入口脚本的缺省数据目录）、起服务、`/api/hub/health`、`/api/health` 报的指纹就是包里那份、首页带指纹 meta、`navi hub list-web` 里有「随 Hub 安装」的那份、只听回环；`--workplace server` 那一遍 init 当场说清缺终端组件、起服务、`/api/health`。

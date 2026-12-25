@@ -48,5 +48,7 @@ export async function runHubCommand(args: string[]): Promise<number> {
     console.error(`navi hub 不认识的命令：${name}\n\n${usage()}`);
     return 2;
   }
-  return command.run(rest);
+  if (name === "init") return command.run(rest);
+  const { withDbInUse } = await import("./hub/program-launch.js");
+  return withDbInUse(() => command.run(rest));
 }

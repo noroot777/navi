@@ -8,7 +8,7 @@
 //   · 发布：前端在 stage 才签，私钥不对、没给都停，签好的临时文件用完即删，重跑签出来一字不差；Linux 两个文件一起进草稿
 //   · 合并发布前核对各平台装的是同一份前端
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { releaseAssets } from "../desktop/shared/release-assets.mjs";
 import { assertSameWeb } from "../desktop/shared/release-together.mjs";
 import { runName } from "../desktop/shared/release-version.mjs";
 import { releasePublicKeyOf, verifiedWebBuild } from "../desktop/shared/web-bundle.mjs";
+import { serverPackageCanonical } from "../shared/src/hub.ts";
 import { webBuildManifest } from "../shared/src/web-build.ts";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -147,6 +148,7 @@ try {
     for (const step of ["hub init --admin admin --public-url", "--workplace server", "/api/hub/health", "/api/health", "list-web", "sha256sum -c"]) assert.ok(script.includes(step), `冒烟要走 ${step}`);
     assert.deepEqual(releaseAssets("0.4.0").slice(3), [
       "navi-0.4.0-linux-x64.tar.gz", "navi-0.4.0-linux-x64.tar.gz.sha256", "navi-0.4.0-linux-arm64.tar.gz", "navi-0.4.0-linux-arm64.tar.gz.sha256", "navi-web-0.4.0.tar.gz",
+      "navi-0.4.0-linux-x64.tar.gz.sig", "navi-0.4.0-linux-arm64.tar.gz.sig",
     ], "包名不带 hub：两种多人用法都用这一个");
     console.log("✓ 打包辅助：.deb 里取 data.tar.xz、tar 属主记成 root、原生模块查得出来；冒烟脚本只认包名、语法通过、两种 init 都走；Release 文件名");
   }
@@ -310,7 +312,7 @@ try {
     console.log("✓ 预置之前发布的前端：比这一版旧的最近几个正式版，每份都过验签、版本号对得上；退役钥匙签的那份起往前都不预置，哪一代都验不过就停");
   }
 
-  // ── 发布：前端在 stage 才签，Linux 两个文件一起进草稿 ────────────────────
+  // ── 发布：前端包和 Linux 的 .sig 在 stage 才签，Linux 三个文件一起进草稿 ────────────────────
   {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const pem = privateKey.export({ type: "pkcs8", format: "pem" });
@@ -330,10 +332,19 @@ try {
     assert.ok(!existsSync(join(signingRunner, "navi-web-signing")), "签好的包传完即删");
     await publishBundle(webDir, webRequest, { ...options, signingKey: pem });
     assert.deepEqual(github.state.uploads, ["navi-web-0.4.0.tar.gz"], "重跑签出来一字不差，草稿里那份核对得上、不重传");
-    await publishBundle(linuxDir, linuxRequest, options);
-    assert.deepEqual(github.state.uploads.slice(1), ["navi-0.4.0-linux-arm64.tar.gz", "navi-0.4.0-linux-arm64.tar.gz.sha256"]);
+    await assert.rejects(publishBundle(linuxDir, linuxRequest, options), /NAVI_WEB_RELEASE_SIGNING_KEY/);
+    assert.equal(github.state.uploads.length, 1, "没给钥匙：Linux 包也一个都不传");
+    await publishBundle(linuxDir, linuxRequest, { ...options, signingKey: pem });
+    await publishBundle(linuxDir, linuxRequest, { ...options, signingKey: pem });
+    const [pack, sum, sig] = ["", ".sha256", ".sig"].map((suffix) => `navi-0.4.0-linux-arm64.tar.gz${suffix}`);
+    assert.deepEqual(github.state.uploads.slice(1), [pack, sum, sig], "包、校验文件、签名一起进草稿，重跑不重传");
+    const uploaded = (name) => github.state.releases[0].assets.find((asset) => asset.name === name).bytes;
+    // Hub 更新自己时就是这样验的（server/src/hub/program-package.ts）。
+    const signs = (name) => verify(null, Buffer.from(serverPackageCanonical(name, sha256(uploaded(pack)))), publicKey, Buffer.from(uploaded(sig).toString().trim(), "base64"));
+    assert.ok(signs(pack), "Hub 验得过");
+    assert.ok(!signs(pack.replace("0.4.0", "0.4.1")), "换个版本号就验不过");
     await assert.rejects(publishBundle(linuxDir, linuxRequest, { ...options, mode: undefined }), /只经合并发布/);
-    console.log("✓ 发布：前端在 stage 才签，钥匙不对或没给就停、临时文件用完即删、重跑一字不差；Linux 包和 .sha256 一起进草稿；不走单平台入口");
+    console.log("✓ 发布：在 stage 才签，钥匙不对或没给就停、临时文件用完即删、重跑一字不差；Linux 包、.sha256 和 Hub 验得过的 .sig 一起进草稿；不走单平台入口");
   }
 
   // ── 合并发布前核对各平台是同一份前端 ────────────────────────────────────

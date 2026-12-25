@@ -16,7 +16,10 @@ export const hubBindings = sqliteTable(
     fingerprint: text("fingerprint").notNull(),
     /** 公钥本体（SPKI DER 的 base64）：隧道握手时拿它验签。 */
     publicKey: text("public_key").notNull(),
+    /** 本机绑定时自报的机器名。 */
     machineName: text("machine_name").notNull().default(""),
+    /** 机主在 Hub 上起的名字，空串 = 没起、用上面那个。 */
+    customName: text("custom_name").notNull().default(""),
     boundAt: text("bound_at").notNull(),
     // 下面三列由隧道那一层在握手、心跳时写（第 14 节第 5 条）。
     lastSeenAt: text("last_seen_at"),
@@ -92,7 +95,7 @@ export async function ensureHubSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS hub_bindings (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fingerprint TEXT NOT NULL, public_key TEXT NOT NULL,
-      machine_name TEXT NOT NULL DEFAULT '', bound_at TEXT NOT NULL,
+      machine_name TEXT NOT NULL DEFAULT '', custom_name TEXT NOT NULL DEFAULT '', bound_at TEXT NOT NULL,
       last_seen_at TEXT, last_version TEXT, last_web_hash TEXT,
       access_epoch TEXT NOT NULL DEFAULT ''
     );
@@ -113,6 +116,7 @@ export async function ensureHubSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS hub_local_audit_at_idx ON hub_local_audit (at);
   `);
   await addColumn(client, "hub_bindings", "access_epoch", "TEXT NOT NULL DEFAULT ''");
+  await addColumn(client, "hub_bindings", "custom_name", "TEXT NOT NULL DEFAULT ''");
   await addColumn(client, "hub_bind_codes", "binding_id", "TEXT");
 }
 

@@ -70,9 +70,58 @@
 /* Hub 的地址是一整串，窄处让它从中间断开，别压到右边的按钮上。 */
 .settings-row small > code { overflow-wrap: anywhere; }
 
-/* 「绑定本机」卡上的一台电脑：重名时名字后面跟编号；动作靠右。 */
+/* 「绑定本机」卡上的一台电脑：名字点了就地改，铅笔指到这一行才出；重名时名字后面跟编号；动作靠右。 */
+.hub-machine-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+/* 底色和输入框往外撑 6px，字跟下面那行仍对齐；上下的撑出去不占行高，改名时这一行不跳。 */
+.hub-machine-name,
+.hub-machine-name-input {
+  min-width: 0;
+  min-height: 24px;
+  margin: -3px -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink);
+}
+.hub-machine-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  cursor: text;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.hub-machine-name:hover { background: var(--hover-bg); }
+.hub-machine-name > b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.hub-machine-name > svg {
+  flex: none;
+  color: var(--muted);
+  opacity: 0;
+}
+.settings-row:hover .hub-machine-name > svg,
+.hub-machine-name:focus-visible > svg {
+  opacity: 1;
+}
+@media (hover: none) { .hub-machine-name > svg { opacity: 1; } }
+.hub-machine-name-input {
+  width: 280px;
+  max-width: calc(100% + 6px);
+  margin-right: 0;
+  background: var(--panel);
+  box-shadow: var(--control-shadow);
+  font-size: var(--t-sm);
+  font-weight: var(--w-medium);
+}
 .hub-machine-tag {
-  margin-left: 6px;
   color: var(--muted);
   font-size: var(--t-xs);
   font-weight: var(--w-regular);
@@ -99,7 +148,8 @@
 }
 
 /* 设置 → Hub（settings/HubSettings.tsx）。 */
-.hub-error {
+.hub-error,
+.settings-row small.hub-error {
   color: var(--red);
 }
 .hub-bind-notice .ui-choice {

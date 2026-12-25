@@ -55,7 +55,7 @@ export const WEB_RUNTIME_EVENTS = [
 export type WebRuntimeEvent = (typeof WEB_RUNTIME_EVENTS)[number];
 
 /** 页面整页重载是谁发起的（`page.reload.reason`）。 */
-export const WEB_RELOAD_REASONS = ["identity", "account", "remote-access", "error-screen", "load-failure", "reclaim"] as const;
+export const WEB_RELOAD_REASONS = ["identity", "account", "remote-access", "error-screen", "load-failure", "reclaim", "hub-update"] as const;
 
 export const NAV_TYPES = ["navigate", "reload", "back_forward", "prerender"] as const;
 export const SHELLS = ["mac", "win", "browser"] as const;

@@ -10,11 +10,80 @@
 #
 # 先把自己解析到真实路径：经 /opt/navi 软链、或者从 /usr/local/bin 软链过来起的，用的都是软链此刻指着的那一版
 # 的 node 和代码，跑起来之后再切软链也不会换掉脚下的代码。
+#
+# 在网页上更新过的 Hub（docs/hub.md 10.6），新版本在 <数据目录>/program/versions/ 里，这里转去起它。program/ 里有哪些
+# 文件见 server/src/hub/program-files.ts。新版本还没站住时（有 trial），先用这一版跑 `navi program-trial`：备份、数试过几次、
+# 起不来就退回，见 server/src/hub/program-launch.ts。
 set -eu
 self=$(readlink -f -- "$0")
 root=$(dirname -- "$(dirname -- "$self")")
 : "${NAVI_DATA_DIR:=/var/lib/navi}"
 export NAVI_DATA_DIR
+
+run_node() {
+  LD_LIBRARY_PATH="$root/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$root/runtime/node" "$root/app/server/dist/cli.js" "$@"
+}
+
+# current 指着的那一版的目录；没在网页上更新过、或者之后又手动装了别的版本，是空的。记录在却读不出、写的不对、指着的那一版
+# 不见了，都不当成没有：起错版本会拿旧程序去开新版本改过的库。
+updated_root() {
+  target=
+  if [ ! -e "$program" ] && [ ! -L "$program" ]; then return 0; fi
+  if [ ! -r "$program" ] || [ ! -x "$program" ]; then unclear "读不进去（要用运行 Hub 的那个用户执行）"; fi
+  if [ ! -e "$program/current" ] && [ ! -L "$program/current" ]; then return 0; fi
+  [ -r "$program/current" ] || unclear "里的 current 读不出来"
+  base=
+  version=
+  { read -r base && read -r version && ! read -r rest; } < "$program/current" || unclear "里的 current 写的不对"
+  case "$version" in "" | *[!0-9.]*) unclear "里的 current 写的不对" ;; esac
+  [ "$base" = "$root" ] || return 0
+  [ -x "$program/versions/$version/bin/navi" ] || unclear "里的 $version 用不了"
+  target="$program/versions/$version"
+}
+
+unclear() {
+  echo "[navi] 没有启动：更新记录 $program $1。修好它再启动；修不好就在 /opt 装上最新版，再把 $program 挪开（先别删，里面可能有更新前的数据）" >&2
+  exit 1
+}
+
+if [ -z "${NAVI_PROGRAM_BASE:-}" ]; then
+  export NAVI_PROGRAM_BASE="$root"
+  program="$NAVI_DATA_DIR/program"
+  # 数据目录进不去时，底下有没有更新记录看不出来。
+  case "${1:-}" in serve | hub)
+    if [ -e "$NAVI_DATA_DIR" ] && [ ! -x "$NAVI_DATA_DIR" ]; then
+      echo "[navi] 数据目录 $NAVI_DATA_DIR 进不去，要用运行 Hub 的那个用户执行" >&2
+      exit 1
+    fi ;;
+  esac
+  updated_root
+  if [ -n "$target" ]; then
+    # 那里的文件归 navi 用户，它能改；别的用户（尤其是 root）不能照着执行。
+    if [ ! -O "$program/current" ]; then
+      echo "这台 Hub 的程序在 $target，要用运行它的那个用户执行：sudo -u navi $0 $*" >&2
+      exit 1
+    fi
+    if [ -e "$program/trial" ] || [ -L "$program/trial" ]; then
+      if [ "${1:-}" != serve ]; then
+        echo "Hub 正在更新，等它起来再执行" >&2
+        exit 1
+      fi
+      run_node program-trial $$ || exit 1
+      updated_root
+      if [ -n "$target" ] && [ -e "$program/trial" ]; then
+        trial=$(cat "$program/trial") || unclear "里的 trial 读不出来"
+        # 起得来但一直没好（没崩、也没开始服务）：到点停掉，由 systemd 再起一次。exec 之后 $$ 就是那个服务。
+        (
+          stuck() { [ -e "$program/trial" ] && [ "$(cat "$program/trial" || echo "$trial")" = "$trial" ]; }
+          sleep "${NAVI_PROGRAM_TRIAL_SECONDS:-90}"
+          if stuck; then kill -TERM $$; sleep 10; if stuck; then kill -KILL $$; fi; fi
+        ) 2>/dev/null &
+      fi
+    fi
+    if [ -n "$target" ]; then exec "$target/bin/navi" "$@"; fi
+  fi
+fi
+
 LD_LIBRARY_PATH="$root/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LD_LIBRARY_PATH
 exec "$root/runtime/node" "$root/app/server/dist/cli.js" "$@"

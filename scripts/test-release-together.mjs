@@ -101,7 +101,7 @@ try {
       return putOnRelease(github, config, { tag: "v0.3.6", commit: COMMIT, file: path, length: statSync(path).size, name: "n", body: "b", mode });
     };
     for (const name of releasePlan("0.3.6").assets) {
-      await assert.rejects(put(name), /Release v0\.3\.6 是这一版 8 个包共用的，只由合并发布公开[\s\S]*什么都还没传/);
+      await assert.rejects(put(name), /Release v0\.3\.6 是这一版 10 个包共用的，只由合并发布公开[\s\S]*什么都还没传/);
     }
     assert.deepEqual(github.state.calls, [], "上传前就拒：不建草稿、不传包、不公开");
     // 草稿里已经有合并发布 stage 过的包：single 照样不碰
@@ -142,7 +142,7 @@ try {
     assert.deepEqual(plan.assets, [
       "Navi-0.3.6.dmg", "Navi-0.3.6-intel.dmg", "Navi-0.3.6-x64-setup.exe",
       "navi-0.3.6-linux-x64.tar.gz", "navi-0.3.6-linux-x64.tar.gz.sha256", "navi-0.3.6-linux-arm64.tar.gz", "navi-0.3.6-linux-arm64.tar.gz.sha256",
-      "navi-web-0.3.6.tar.gz",
+      "navi-web-0.3.6.tar.gz", "navi-0.3.6-linux-x64.tar.gz.sig", "navi-0.3.6-linux-arm64.tar.gz.sig",
     ]);
     const root = join(temporary, "mismatch");
     mkdirSync(join(root, "desktop/macos"), { recursive: true });
@@ -174,8 +174,8 @@ try {
       mkdirSync(join(runner, part.dir), { recursive: true });
       writeFileSync(join(runner, part.dir, "request.json"), JSON.stringify(request));
     }
-    // 每份原包放进 Release 的文件：mac、Windows、前端各一个，Linux 两个架构各两个（包和 .sha256）。
-    const assetsOf = { mac_arm64: [0], mac_x64: [1], win: [2], linux_x64: [3, 4], linux_arm64: [5, 6], web: [7] };
+    // 每份原包放进 Release 的文件：mac、Windows、前端各一个，Linux 两个架构各三个（包、.sha256 和 .sig）。
+    const assetsOf = { mac_arm64: [0], mac_x64: [1], win: [2], linux_x64: [3, 4, 8], linux_arm64: [5, 6, 9], web: [7] };
     assert.deepEqual(PARTS.map((part) => part.key), Object.keys(assetsOf));
     const files = Object.fromEntries(PARTS.map((part) => [part.key, assetsOf[part.key].map((index) => file(releasePlan("0.3.6", { root }).assets[index], `bytes of ${part.key} ${index}`))]));
     const scenario = ({ tagElsewhere } = {}) => {
@@ -213,10 +213,10 @@ try {
     await first.run();
     assert.equal(first.github.state.releases.length, 1, "重跑沿用同一个草稿");
     assert.equal(first.github.state.releases[0].draft, false, "都在了才公开");
-    assert.deepEqual(first.github.state.releases[0].assets.map((asset) => asset.name), releasePlan("0.3.6", { root }).assets, "一个 Release 里所有文件");
+    assert.deepEqual(first.github.state.releases[0].assets.map((asset) => asset.name).sort(), [...releasePlan("0.3.6", { root }).assets].sort(), "一个 Release 里所有文件");
     assert.deepEqual(first.finished, PARTS.map((part) => part.key));
 
-    for (const [key, absent] of [["win", /还缺 Navi-0\.3\.6-x64-setup\.exe：没有公开/], ["linux_arm64", /还缺 navi-0\.3\.6-linux-arm64\.tar\.gz、navi-0\.3\.6-linux-arm64\.tar\.gz\.sha256：没有公开/], ["web", /还缺 navi-web-0\.3\.6\.tar\.gz：没有公开/]]) {
+    for (const [key, absent] of [["win", /还缺 Navi-0\.3\.6-x64-setup\.exe：没有公开/], ["linux_arm64", /还缺 navi-0\.3\.6-linux-arm64\.tar\.gz、navi-0\.3\.6-linux-arm64\.tar\.gz\.sha256、navi-0\.3\.6-linux-arm64\.tar\.gz\.sig：没有公开/], ["web", /还缺 navi-web-0\.3\.6\.tar\.gz：没有公开/]]) {
       const missing = scenario();
       missing.skipStage = key;
       await assert.rejects(missing.run(), absent);
@@ -231,7 +231,7 @@ try {
     feeds.failFinish = null;
     await feeds.run();
     assert.equal(published(feeds), 1, "重跑不重复公开");
-    assert.equal(feeds.github.state.calls.filter((call) => call.startsWith("upload")).length, 8, "重跑不重传");
+    assert.equal(feeds.github.state.calls.filter((call) => call.startsWith("upload")).length, 10, "重跑不重传");
 
     const moved = scenario({ tagElsewhere: "e".repeat(40) });
     await assert.rejects(moved.run(), /tag 指着 e{40}/);

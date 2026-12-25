@@ -32,7 +32,7 @@ async function readCapped(request: Request): Promise<Buffer | null> {
   return Buffer.concat(chunks);
 }
 
-function requireAdmin(c: Context): Response | null {
+export function requireAdmin(c: Context): Response | null {
   const me = signedIn(c);
   if (!me) return c.json({ error: "请先登录" }, 401);
   if (!me.admin) return c.json({ error: "只有 Hub 管理员能看和改这一项" }, 403);
