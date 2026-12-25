@@ -9,7 +9,8 @@ import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { hubAccountApi } from "./hubApi.ts";
 
 const POLL_MS = 1_500;
-const READ_TIMEOUT_MS = 10_000;
+/** 网络慢时一次答复要很久，慢到的照样采用（coalescedReader）。 */
+const READ_TIMEOUT_MS = 45_000;
 /** 断开这么久还没回来，才说可能出事了：起不来自动退回要试两次，每次最多等 100 秒。 */
 const LOST_MS = 5 * 60_000;
 
@@ -54,7 +55,7 @@ export function HubProgramCard({ notify }: { notify: Notify }) {
   useEffect(() => {
     if (!updating) return undefined;
     let answered = Date.now();
-    const reader = coalescedReader(hubAccountApi.program, (next) => {
+    const reader = coalescedReader(hubAccountApi.programProgress, (next) => {
       answered = Date.now();
       if (next.version !== opened.current) {
         reportPageReload("hub-update");

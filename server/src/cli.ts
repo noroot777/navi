@@ -24,6 +24,10 @@ switch (command) {
   case "hub":
     process.exitCode = await runHubCommand(rest);
     break;
+  // 启动脚本 bin/navi 自己用的，不列在用法里。
+  case "program-trial":
+    process.exitCode = await (await import("./hub/program-launch.js")).runProgramTrial(Number(rest[0]));
+    break;
   case undefined:
   case "help":
   case "-h":

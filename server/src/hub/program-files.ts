@@ -1,7 +1,15 @@
 // Hub 在网页上更新自己时落在盘上的那几个文件（docs/hub.md 10.6）：`<数据目录>/program/`。
 //
-// 读它们、决定起哪一版、起不来时退回去的是启动脚本 desktop/linux/bin/navi，格式说明也在那里。用的是 /opt 里装着的那
-// 一份脚本，网页更新换不掉它：这里改了格式，已经装好的 Hub 上的脚本不会跟着变。
+//   current         两行：更新时 /opt 里装的那一版的真实路径、现在用 versions/ 下的哪一个。第一行和此刻 /opt 里的对不上，
+//                   就是之后又手动装了别的版本，听手动装的
+//   versions/       网页上装的那几版
+//   trial           current 那一版还没证明自己起得来（program-launch.ts）。服务起好后由它自己删掉
+//   rollback/       退回去要的：current（换之前的那份，没有就是退回 /opt 里的）、db（换之前的库）
+//   failed          退回来之后写下是哪一版、为什么
+//   failure.json    给网页看的「上次没更新成」
+//
+// current 和 trial 启动脚本 desktop/linux/bin/navi 也读。处理 trial、备份、退回的一直是 /opt 里装着的那一版，网页更新
+// 换不掉它：这里改了格式，已经装好的 Hub 上的那一份不会跟着变。
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "../paths.js";
@@ -9,6 +17,8 @@ import { DATA_DIR } from "../paths.js";
 /** `/opt` 里装着的那一版的真实路径。不是经那份脚本起的是空串。 */
 export const PROGRAM_BASE = process.env.NAVI_PROGRAM_BASE ?? "";
 
+/** `version` 对不上 current 的不作数：换到一半、退到一半停下的。`pid` 是最近一次试它的进程（启动脚本自己，exec 之后就是那个服务）。 */
+export type Trial = { version: string; tries: number; pid: number; startedAtMs: number | null };
 export type ProgramFailure = { version: string; error: string; at: string };
 
 export class ProgramFiles {
@@ -40,21 +50,44 @@ export class ProgramFiles {
   }
 
   /**
-   * 下次启动改用 versions/ 下的 `name`。先把退路备齐，再写 trial，最后才换 current：停在哪一步，下次起来的要么还是
-   * 现在这一版，要么是带着完整退路的新版本。
+   * 下次启动改用 versions/ 下的 `name`。先写 trial，最后才换 current：停在哪一步，下次起来的要么还是现在这一版，要么是
+   * 还在试的新版本。库不在这里备份：这时服务还在收写入，备份要等它退出（program-launch.ts）。
    */
-  switchTo(name: string, base: string, db: { path: string; copy: string }): void {
+  switchTo(name: string, base: string): void {
     const rollback = join(this.dir, "rollback");
     rmSync(join(this.dir, "trial"), { force: true });
     rmSync(rollback, { recursive: true, force: true });
     mkdirSync(rollback, { mode: 0o700 });
-    renameSync(db.copy, join(rollback, "db"));
-    writeFileSync(join(rollback, "db-path"), `${db.path}\n`);
     if (this.current(base)) copyFileSync(join(this.dir, "current"), join(rollback, "current"));
     rmSync(join(this.dir, "failed"), { force: true });
-    writeFileSync(join(this.dir, "trial"), "0\n");
-    writeFileSync(join(this.dir, "current.next"), `${base}\n${name}\n`);
-    renameSync(join(this.dir, "current.next"), join(this.dir, "current"));
+    this.setTrial({ version: name, tries: 0, pid: 0, startedAtMs: null });
+    this.write("current", `${base}\n${name}\n`);
+  }
+
+  /** current 那一版还在试的话，试过几次、最近一次是哪个进程。 */
+  trial(base: string): Trial | null {
+    const [version, ...numbers] = this.read("trial")?.split(" ") ?? [];
+    if (!version || version !== this.current(base)) return null;
+    const [tries, pid, startedAtMs] = numbers.map(Number);
+    return { version, tries: tries || 0, pid: pid || 0, startedAtMs: startedAtMs || null };
+  }
+
+  setTrial({ version, tries, pid, startedAtMs }: Trial): void {
+    this.write("trial", `${version} ${tries} ${pid} ${startedAtMs ?? 0}\n`);
+  }
+
+  /** 换之前的库，备份在这里。 */
+  get dbCopy(): string {
+    return join(this.dir, "rollback", "db");
+  }
+
+  /** 不用 `version` 了，退回换之前的那一版，写下为什么。 */
+  rollBack(version: string, why: string): void {
+    this.write("failed", `${version}\n${why}\n`);
+    const before = join(this.dir, "rollback", "current");
+    if (existsSync(before)) this.write("current", readFileSync(before, "utf8"));
+    else rmSync(join(this.dir, "current"), { force: true });
+    rmSync(join(this.dir, "trial"), { force: true });
   }
 
   /** 网页更新过来的话，现在用的是 versions/ 下的哪一个。之后又在 /opt 手动装了别的版本，这份就不作数。 */
@@ -63,9 +96,13 @@ export class ProgramFiles {
     return on === base && name && existsSync(join(this.versions, name)) ? name : null;
   }
 
-  /** 服务起好了：这一版站住了，不再退回。旧版本和换之前的库都用不上了。 */
-  confirm(base: string): void {
+  /** 服务起好了：这一版站住了，从此不再退回。删不掉 trial 就抛：留着它，启动脚本会把开始收写入的服务退回去。 */
+  confirm(): void {
     rmSync(join(this.dir, "trial"), { force: true });
+  }
+
+  /** 站住之后，旧版本和换之前的库都用不上了。 */
+  tidy(base: string): void {
     rmSync(join(this.dir, "rollback"), { recursive: true, force: true });
     this.clearStaging();
     const keep = this.current(base);
@@ -73,11 +110,14 @@ export class ProgramFiles {
     for (const name of readdirSync(this.versions)) if (name !== keep) rmSync(join(this.versions, name), { recursive: true, force: true });
   }
 
-  /** 启动脚本退回来时留下的：哪一版没起来。读完就删，由调用方记成 failure。 */
-  takeRolledBack(): string | null {
-    const name = this.read("failed");
+  /** 上次是退回来的：哪一版、为什么。 */
+  rolledBack(): { version: string; why: string } | null {
+    const [version, why] = this.read("failed")?.split("\n") ?? [];
+    return version ? { version, why: why ?? "" } : null;
+  }
+
+  clearRolledBack(): void {
     rmSync(join(this.dir, "failed"), { force: true });
-    return name || null;
   }
 
   failure(): ProgramFailure | null {
@@ -89,10 +129,16 @@ export class ProgramFiles {
   }
 
   setFailure(failure: ProgramFailure | null): void {
-    const file = join(this.dir, "failure.json");
-    if (!failure) return rmSync(file, { force: true });
+    if (!failure) return rmSync(join(this.dir, "failure.json"), { force: true });
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    writeFileSync(file, JSON.stringify(failure));
+    this.write("failure.json", JSON.stringify(failure));
+  }
+
+  /** 写好再换上去：断电也不会留下半截的。 */
+  private write(name: string, text: string): void {
+    const next = join(this.dir, `${name}.next`);
+    writeFileSync(next, text, { mode: 0o600 });
+    renameSync(next, join(this.dir, name));
   }
 
   private read(name: string): string | null {

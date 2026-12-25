@@ -3,7 +3,9 @@
 //   · 查最新版、只有管理员能看能点、重复点、版本对不上；
 //   · 更新成功：版本换了、登录和账号都在、旧版本清掉，接着能再更新一次；
 //   · 没有签名、签名不对、包里不是这一版、跑不起来：停在原来的版本，原因留得住；
-//   · 换过去之后起不来 / 卡住：自动退回，库也退回；
+//   · 换过去之后起不来 / 卡住：自动退回，库也退回；旧服务退出前答应过的写入一样不丢，新版本站住之前不放请求进来；
+//   · 新版本还在起的时候又有人启动、又有人跑管理命令：都拦下，不算次数、不动库；管理命令正跑着就等它完再备份；
+//   · 备份不了、目录写不进、下到一半被重启：停在原来的版本，说得出原因，还能再点；
 //   · 之后在 /opt 手动装了别的版本：听手动装的；
 //   · 不是从发布包装的、自己构建的、不在 systemd 下：说明为什么不能更新。
 //
@@ -65,12 +67,15 @@ await import(${JSON.stringify(cliSource)});
 const files = new Map<string, Buffer>();
 let latest = "1.0.0";
 let lookupFails = false;
+/** 这些地址只答一个头，之后一直不给数据。 */
+const stalled = new Set<string>();
 const site = createServer((req, res) => {
   if (req.url === "/releases/latest") {
     if (lookupFails) return void res.writeHead(503).end();
     return void res.writeHead(302, { location: `http://127.0.0.1/releases/tag/v${latest}` }).end();
   }
   const body = files.get(req.url!);
+  if (stalled.has(req.url!)) return void res.writeHead(200, { "content-length": 1000 }).write("x");
   if (!body) return void res.writeHead(404).end();
   res.writeHead(200, { "content-length": body.length }).end(body);
 });
@@ -93,6 +98,10 @@ function release(version: string, { temper = "good", claims, signing = "ok" }: {
   if (signing !== "none") files.set(`/releases/download/v${version}/${name}.sig`, Buffer.from(`${signature}\n`));
   latest = version;
 }
+
+/** 发布地址上的前端包，永远下不完：让 `navi hub fetch-web` 一直跑着。 */
+const endlessWeb = "/releases/download/v9.9.9/navi-web-9.9.9.tar.gz";
+stalled.add(endlessWeb);
 
 // ── 替 systemd：`/opt/navi` 软链、退出就再起 ──────────────────────────────────────
 const opt = join(scratch, "opt");
@@ -152,10 +161,6 @@ async function until(what: string, ready: (view: HubProgramView) => boolean, tim
     await sleep(100);
   }
 }
-/** 服务答得出来之后一小会儿才把上次更新留下的收完。 */
-async function settled(): Promise<void> {
-  for (let i = 0; existsSync(program("trial")) || existsSync(program("rollback")); i += 1) { assert.ok(i < 100, `一直没收：\n${log.slice(-4000)}`); await sleep(50); }
-}
 const program = (...path: string[]) => join(data, "program", ...path);
 /** 点更新，等它停下来（没换成）。 */
 async function failsWith(version: string, pattern: RegExp): Promise<void> {
@@ -166,7 +171,7 @@ async function failsWith(version: string, pattern: RegExp): Promise<void> {
   assert.equal(now.failure!.version, version);
 }
 /** 查到的最新版本管 10 分钟：测试里换了一版，重启一次让它重查。 */
-async function freshLookup(): Promise<void> { await systemctlStop(); systemctlStart(); await until("重启好", () => true); await sleep(500); }
+async function freshLookup(): Promise<void> { await systemctlStop(); systemctlStart(); await until("重启好", () => true); }
 
 try {
   linkTo(layOut(opt, "1.0.0"));
@@ -195,9 +200,8 @@ try {
   assert.deepEqual([one.status, two.status].sort(), [202, 409], "同时点两下只开一次工");
   assert.equal((one.status === 202 ? one : two).json().update.version, "1.1.0");
   await until("换到 1.1.0", (now) => now.version === "1.1.0");
-  await settled();
   assert.equal(readFileSync(program("current"), "utf8"), `${realpathSync(join(opt, "navi"))}\n1.1.0\n`);
-  for (const left of ["trial", "rollback", "staging", "failed"]) assert.ok(!existsSync(program(left)), `站住之后 ${left} 收掉了`);
+  for (const left of ["trial", "rollback", "staging", "failed"]) assert.ok(!existsSync(program(left)), `${left} 在放请求进来之前就收掉了`);
   assert.equal((await http(port, "GET", "/api/users", { headers: bearer(key) })).json().length, 2, "账号都在");
   assert.match(command("hub", "list-web").stderr, /命令用的是 1\.1\.0/, "管理命令也跟着用新版本");
 
@@ -205,7 +209,6 @@ try {
   await freshLookup();
   assert.equal((await press("1.2.0")).status, 202);
   await until("换到 1.2.0", (now) => now.version === "1.2.0");
-  await settled();
   assert.deepEqual(readdirSync(program("versions")), ["1.2.0"], "旧版本清掉");
 
   // ── 没装成的：停在原来的版本，服务没重启过，原因重启后还在 ───────────────────────────────
@@ -236,11 +239,37 @@ try {
     const db = new DatabaseSync(env.NAVI_DB!, { readOnly: true });
     try { return db.prepare("SELECT name FROM sqlite_master WHERE name = 'from_the_future'").all().length; } finally { db.close(); }
   };
+  let users = 2;
+  /** 新版本卡在半路时来捣乱：再启动两次、跑管理命令。都不许动次数和库。 */
+  const meddle = async (version: string) => {
+    for (let i = 0; !log.includes("新版本卡住了"); i += 1) { assert.ok(i < 300, log.slice(-4000)); await sleep(100); }
+    const trial = readFileSync(program("trial"), "utf8");
+    assert.match(trial, new RegExp(`^${version} 1 ${service!.pid} `));
+    const again = () => new Promise<number | null>((resolve) => spawn(join(opt, "navi", "bin", "navi"), ["serve"], { env, stdio: "ignore" }).on("exit", resolve));
+    assert.deepEqual(await Promise.all([again(), again()]), [1, 1], "上一次启动还没有结果，再启动的不许起");
+    assert.equal(readFileSync(program("trial"), "utf8"), trial, "不算次数");
+    assert.equal(tables(), 1, "没有趁它还活着换掉库");
+    const refused = command("hub", "users");
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /正在更新/);
+    env.NAVI_PROGRAM_TRIAL_SECONDS = "1";
+    service!.kill("SIGKILL");
+  };
   for (const [version, temper] of [["1.4.0", "crash"], ["1.4.1", "hang"]] as const) {
     release(version, { temper });
     await freshLookup();
-    if (temper === "hang") env.NAVI_PROGRAM_TRIAL_SECONDS = "1";
-    await failsWith(version, /没能起来，已经退回 1\.2\.0/);
+    if (temper === "hang") env.NAVI_PROGRAM_TRIAL_SECONDS = "600";
+    assert.equal((await until(`查到 ${version}`, (one) => one.canUpdate)).latest, version);
+    assert.equal((await press(version)).status, 202);
+    await until("就要重启", (one) => one.update?.phase === "restarting");
+    // 已经定了要换、旧服务还没退出：这时答应的写入，退回之后还得在。
+    const late = await http(port, "POST", "/api/users", { headers: bearer(key), body: { name: `王五${version}` } });
+    assert.equal(late.status, 201, late.text);
+    users += 1;
+    if (temper === "hang") await meddle(version);
+    const back = await until(`${version} 退回`, (one) => !!one.failure && !one.update);
+    assert.match(back.failure!.error, /没能起来，已经退回原来的版本和更新前的数据/);
+    assert.equal(back.failure!.version, version);
     delete env.NAVI_PROGRAM_TRIAL_SECONDS;
     assert.match(log, temper === "crash" ? /新版本崩了/ : /新版本卡住了/);
     const now = await view();
@@ -248,13 +277,57 @@ try {
     assert.equal(now.canUpdate, true, "还能再试");
     assert.equal(tables(), 0, "新版本动过的库换回来了");
     assert.deepEqual(readdirSync(program("versions")), ["1.2.0"]);
-    assert.equal((await http(port, "GET", "/api/users", { headers: bearer(key) })).json().length, 2);
+    assert.equal((await http(port, "GET", "/api/users", { headers: bearer(key) })).json().length, users, "旧服务最后答应的那次也在");
   }
+
+  // ── 换过去之前备份不了：不换 ─────────────────────────────────────────────────────
+  release("1.4.2");
+  await freshLookup();
+  assert.equal((await press("1.4.2")).status, 202);
+  await until("就要重启", (one) => one.update?.phase === "restarting");
+  chmodSync(program("rollback"), 0o500);
+  const noCopy = await until("1.4.2 没换", (one) => !!one.failure && !one.update);
+  assert.match(noCopy.failure!.error, /没有换到 1\.4\.2：备份不了数据/);
+  assert.equal(noCopy.version, "1.2.0");
+  chmodSync(program("rollback"), 0o700);
+
+  // ── 目录写不进：说得出原因，修好了马上能再点 ─────────────────────────────────────────
+  release("1.4.3");
+  await freshLookup();
+  await until("查到 1.4.3", (now) => now.canUpdate);
+  chmodSync(program(), 0o500);
+  assert.equal((await press("1.4.3")).status, 202);
+  assert.match((await until("写不进", (now) => !!now.failure && !now.update)).failure!.error, /更新中断：EACCES/);
+  chmodSync(program(), 0o700);
+
+  // ── 下到一半 Hub 被重启：起来后说得出 ───────────────────────────────────────────────
+  const slow = `/releases/download/v1.4.3/navi-1.4.3-linux-${process.arch}.tar.gz`;
+  stalled.add(slow);
+  assert.equal((await press("1.4.3")).status, 202, "上次写不进之后没卡在「正在更新」");
+  await until("开始下载", (now) => !!now.update?.received);
+  await freshLookup();
+  const cut = await view();
+  assert.match(cut.failure!.error, /中途重启/);
+  assert.equal(cut.version, "1.2.0");
+  assert.equal(cut.canUpdate, true);
+  stalled.delete(slow);
 
   // ── 失败过之后更新成了：原因收掉 ────────────────────────────────────────────────
   release("1.5.0");
   await freshLookup();
+  await until("查到 1.5.0", (now) => now.latest === "1.5.0");
+  // 顺带：一条管理命令正跑着，备份等它完。
+  const busy = spawn(join(opt, "navi", "bin", "navi"), ["hub", "fetch-web", "9.9.9"], { env, stdio: "ignore" });
+  const ended = new Promise((resolve) => busy.once("exit", resolve));
+  const online = () => readdirSync(data).some((name) => name.includes(`.navi-online.${busy.pid}.`));
+  for (let i = 0; !online(); i += 1) { assert.ok(i < 100, "管理命令没有在库上登记"); await sleep(100); }
   assert.equal((await press("1.5.0")).status, 202);
+  await until("就要重启", (one) => one.update?.phase === "restarting");
+  await sleep(6_000);
+  assert.match(readFileSync(program("trial"), "utf8"), /^1\.5\.0 0 /, "管理命令还在写库，没有开始试");
+  assert.ok(!existsSync(program("rollback", "db")), "也没有备份");
+  busy.kill("SIGTERM");
+  await ended;
   assert.equal((await until("换到 1.5.0", (now) => now.version === "1.5.0")).failure, null);
 
   // ── 手动装的优先，网页装的那份收掉 ───────────────────────────────────────────────
@@ -262,7 +335,6 @@ try {
   linkTo(layOut(opt, "1.6.0"));
   systemctlStart();
   await until("手动装的 1.6.0", (now) => now.version === "1.6.0");
-  await sleep(500);
   assert.deepEqual(readdirSync(program("versions")), []);
 
   // ── 不支持的几种 ────────────────────────────────────────────────────────────

@@ -103,8 +103,7 @@ export async function bootHub(): Promise<AssembledServer> {
         });
       });
     },
-    async afterListen({ fetch }) {
-      program.settleWhenHealthy(async () => (await fetch(new Request("http://127.0.0.1/api/hub/health"))).ok);
+    async afterListen() {
       await seedPackagedWebBuilds(store);
       // 清理可以晚一点：这一次没清成（仓库锁一直被占着、磁盘出错）只记一笔，下一轮再清，不拦着 Hub 起来。
       const prune = async () => {
@@ -117,6 +116,8 @@ export async function bootHub(): Promise<AssembledServer> {
       };
       void prune();
       setInterval(() => void prune(), PRUNE_EVERY_MS).unref();
+      // 排在最后：这个函数一返回，main.ts 就放请求进来。
+      program.settle();
     },
   };
 }

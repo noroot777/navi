@@ -21,6 +21,8 @@ export const hubAccountApi = {
   unbind: (fingerprint: string) => request<{ ok: true }>(`/hub/bindings/${id(fingerprint)}`, json("DELETE")),
   /** Hub 程序自己的版本和更新，只有管理员。 */
   program: () => request<HubProgramView>("/hub/program"),
+  /** 同上，不去问最新是哪一版：盯着更新进度时用。 */
+  programProgress: () => request<HubProgramView>("/hub/program?check=0"),
   updateProgram: (version: string) => request<HubProgramView>("/hub/program/update", json("POST", { version })),
 };
 

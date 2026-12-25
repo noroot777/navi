@@ -1,6 +1,6 @@
 // 管理员在 `/hub` 更新 Hub 程序（docs/hub.md 10.6），真浏览器、真组件，Hub 的接口打桩：
 //   · 只有管理员看得到；有新版本才有「更新」，点了先确认；
-//   · 下载进度、安装、重启一步步说；重启那几秒问不到不算出错；换成新版本了整页重新载入；
+//   · 下载进度、安装、重启一步步说；重启那几秒问不到不算出错；换成新版本了整页重新载入，网络慢到一次应答要十几秒也认；
 //   · 没换成的说原因，还能再点；查不到最新版能重试；这台不支持时说为什么、不给按钮；
 //   · 别人先点了：说一声，跟着显示进度；手机宽度不横向溢出。
 //
@@ -18,12 +18,12 @@ try {
   browser = await launchChrome();
 
   const open = async (program, { role = "admin", viewport = { width: 1280, height: 800 } } = {}) => {
-    const hub = { program, down: false, reads: 0, presses: [], onPress: () => [202, (hub.program = step("downloading"))] };
+    const hub = { program, down: false, slowMs: 0, reads: 0, polls: 0, presses: [], onPress: () => [202, (hub.program = step("downloading"))] };
     const context = await browser.newContext({ viewport });
     const errors = [];
     context.on("weberror", (error) => errors.push(error.error().message));
-    await context.route("**/api/**", (route) => {
-      const { pathname } = new URL(route.request().url());
+    await context.route("**/api/**", async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
       const json = (status, body) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
       if (pathname === "/api/auth/state") {
         return json(200, {
@@ -35,6 +35,8 @@ try {
       if (pathname === "/api/hub/machines") return json(200, []);
       if (pathname === "/api/hub/program") {
         hub.reads += 1;
+        if (searchParams.get("check") === "0") hub.polls += 1;
+        if (hub.slowMs) await new Promise((resolve) => setTimeout(resolve, hub.slowMs));
         return hub.down ? route.fulfill({ status: 502, contentType: "text/html", body: "<h1>502 Bad Gateway</h1>" }) : json(200, hub.program);
       }
       if (pathname === "/api/hub/program/update") {
@@ -67,6 +69,7 @@ try {
   {
     const { hub, page, context, errors } = await open(base);
     await says(page, "可以更新到 0.5.1");
+    hub.firstReads = hub.reads;
     await shot(page, "available");
     const button = card(page).getByRole("button", { name: "更新", exact: true });
     await button.click();
@@ -85,6 +88,7 @@ try {
     await shot(page, "downloading");
     hub.program = step("installing", 100, 100);
     await says(page, "正在安装");
+    assert.equal(hub.polls, hub.reads - hub.firstReads, "盯进度时不去查最新版");
     hub.down = true;
     await says(page, "正在重启");
     assert.equal(await card(page).locator(".hub-error").count(), 0, "重启时问不到不算出错");
@@ -95,6 +99,15 @@ try {
     await says(page, "已经是最新版");
     assert.equal(await card(page).getByRole("button").count(), 0);
     assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ── 每次应答都要 12 秒：照样认出换成了 ───────────────────────────────────────────────
+  {
+    const { hub, page, context } = await open(step("restarting"));
+    hub.slowMs = 12_000;
+    hub.program = { ...base, version: "0.5.1", canUpdate: false };
+    await page.waitForEvent("load", { timeout: 40_000 });
     await context.close();
   }
 

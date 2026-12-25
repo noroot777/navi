@@ -11,36 +11,17 @@
 # 先把自己解析到真实路径：经 /opt/navi 软链、或者从 /usr/local/bin 软链过来起的，用的都是软链此刻指着的那一版
 # 的 node 和代码，跑起来之后再切软链也不会换掉脚下的代码。
 #
-# 在网页上更新过的 Hub（docs/hub.md 10.6），新版本在 <数据目录>/program/versions/ 里，这里转去起它。这几个文件由
-# server/src/hub/program-files.ts 写，两边的约定改了，装在 /opt 的旧入口不会跟着变：
-#   current          两行：更新时 /opt 里装的那一版的真实路径、现在用 versions/ 下的哪一个。第一行和这一份对不上，就是
-#                    之后又手动装了别的版本，听手动装的
-#   trial            这一版还没证明自己起得来，里面是已经试过几次。服务起好后由它自己删掉
-#   rollback/        退回去要的：current（换之前的那份，没有就是退回 /opt 里的）、db-path、db（换之前的库）
-#   failed           退回来之后写下是哪一版没起来
+# 在网页上更新过的 Hub（docs/hub.md 10.6），新版本在 <数据目录>/program/versions/ 里，这里转去起它。program/ 里有哪些
+# 文件见 server/src/hub/program-files.ts。新版本还没站住时（有 trial），先用这一版跑 `navi program-trial`：备份、数试过几次、
+# 起不来就退回，见 server/src/hub/program-launch.ts。
 set -eu
 self=$(readlink -f -- "$0")
 root=$(dirname -- "$(dirname -- "$self")")
 : "${NAVI_DATA_DIR:=/var/lib/navi}"
 export NAVI_DATA_DIR
 
-# 退回换之前的那一版，连同那时的库：新版本可能改过表，旧版本不保证认得。trial 最后才删，中途断了下次从头再来一遍。
-roll_back() {
-  if [ -f "$program/rollback/db" ]; then
-    db=$(cat "$program/rollback/db-path")
-    cp -- "$program/rollback/db" "$db.restoring"
-    rm -f -- "$db-wal" "$db-shm"
-    mv -f -- "$db.restoring" "$db"
-  fi
-  printf '%s\n' "$version" > "$program/failed"
-  if [ -f "$program/rollback/current" ]; then
-    cp -- "$program/rollback/current" "$program/current.next"
-    mv -f -- "$program/current.next" "$program/current"
-  else
-    rm -f -- "$program/current"
-  fi
-  rm -f -- "$program/trial"
-  echo "[navi] $version 没起来，已退回更新前的版本和数据" >&2
+run_node() {
+  LD_LIBRARY_PATH="$root/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$root/runtime/node" "$root/app/server/dist/cli.js" "$@"
 }
 
 # current 指着的那一版的目录；不该用它时是空的。
@@ -61,17 +42,18 @@ if [ -z "${NAVI_PROGRAM_BASE:-}" ]; then
       echo "这台 Hub 的程序在 $target，要用运行它的那个用户执行：sudo -u navi $0 $*" >&2
       exit 1
     fi
-    if [ "${1:-}" = serve ] && [ -f "$program/trial" ]; then
-      tries=$(cat "$program/trial")
-      if [ "$tries" -ge 2 ]; then
-        roll_back
-        updated_root
-      else
-        tries=$((tries + 1))
-        echo "$tries" > "$program/trial"
+    if [ -f "$program/trial" ]; then
+      if [ "${1:-}" != serve ]; then
+        echo "Hub 正在更新，等它起来再执行" >&2
+        exit 1
+      fi
+      run_node program-trial $$ || exit 1
+      updated_root
+      trial=$(cat "$program/trial" 2>/dev/null) || trial=
+      if [ -n "$target" ] && [ -n "$trial" ]; then
         # 起得来但一直没好（没崩、也没开始服务）：到点停掉，由 systemd 再起一次。exec 之后 $$ 就是那个服务。
         (
-          stuck() { [ "$(cat "$program/trial" 2>/dev/null)" = "$tries" ]; }
+          stuck() { [ "$(cat "$program/trial" 2>/dev/null)" = "$trial" ]; }
           sleep "${NAVI_PROGRAM_TRIAL_SECONDS:-90}"
           if stuck; then kill -TERM $$; sleep 10; if stuck; then kill -KILL $$; fi; fi
         ) 2>/dev/null &

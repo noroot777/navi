@@ -1,24 +1,20 @@
 // Hub 在网页上更新自己（docs/hub.md 10.6）：管理员在 `/hub` 点一下，下载官方包、验签、换过去、重启。
 //
-//  · `GET /api/hub/program`：正在跑哪一版、最新是哪一版、更新到哪一步、上次为什么没成。
+//  · `GET /api/hub/program`：正在跑哪一版、最新是哪一版、更新到哪一步、上次为什么没成。`?check=0`：不去问最新是哪一版，
+//    页面盯着更新进度时用，不让外网快慢耽误它知道换好了没有。
 //  · `POST /api/hub/program/update {version}`：开始更新。应答时只是开工，进度看上面那个。
 //
-// 不需要 root，也不碰 `/opt`：新版本放在自己的数据目录里，自己退出，由 systemd 拉起来时启动脚本转去起它，起不来由
-// 启动脚本退回去（desktop/linux/bin/navi，文件约定见 program-files.ts）。所以换过去之后这个进程管不了的事都在那边。
-import { chmodSync } from "node:fs";
-import { join } from "node:path";
+// 不需要 root，也不碰 `/opt`：新版本放在自己的数据目录里，自己退出，由 systemd 拉起来时启动脚本转去起它。备份库、
+// 起不来时退回去，都要等这个进程退出之后才能做，在 program-launch.ts。
 import type { Hono } from "hono";
 import { isOfficialVersion, type HubProgramView } from "@navi/shared/hub";
 import { actorOf } from "../auth/context.js";
-import { dbClient } from "../db/index.js";
-import { resolveNaviDbFile } from "../db/path.js";
 import { currentWebBuild } from "../web-build.js";
-import { PROGRAM_BASE, ProgramFiles } from "./program-files.js";
+import { PROGRAM_BASE, ProgramFiles, type ProgramFailure } from "./program-files.js";
 import { ProgramError, downloadPackage, latestVersion, unpackProgram } from "./program-package.js";
 import { releasePublicKey } from "./release-key.js";
 import { requireAdmin } from "./web-routes.js";
 
-const HEALTH_EVERY_MS = 200;
 const LATEST_FRESH_MS = 10 * 60_000;
 /** 换好之后等这么久再退出：让开着的页面问到一次「正在重启」。 */
 const EXIT_AFTER_MS = 2_000;
@@ -46,64 +42,63 @@ export class ProgramUpdater {
   private latest: { version: string; at: number } | null = null;
   private lookup: Promise<string | null> | null = null;
   private update: HubProgramView["update"] = null;
-  /** 上次更新留下的收好了没有。没收好之前不开始下一次：收拾时会清掉下一次正在用的文件。 */
-  private settled = false;
+  /** 盘上那份的底：写不进盘时页面照样看得到原因。 */
+  private failure: ProgramFailure | null = this.files.failure();
 
   constructor(private readonly base: () => Promise<string>) {}
 
-  /** 启动时调一次。接口真的答得了了（启动闸放开）才算起好；一直答不了，启动脚本到点会退回去。 */
-  settleWhenHealthy(healthy: () => Promise<boolean>): void {
+  /**
+   * 服务全起好了、马上要放请求进来时调一次：这一版站住了，从此不再退回。必须在放请求之前：放进来之后存下的东西，退回时
+   * 会跟着库一起没了。站不住（抛错）就不能开门。
+   */
+  settle(): void {
     if (!PROGRAM_BASE) return;
-    const timer = setInterval(() => void healthy().then((ok) => {
-      if (!ok || this.settled) return;
-      clearInterval(timer);
-      this.settled = true;
-      this.settle();
-    }, () => {}), HEALTH_EVERY_MS);
-    timer.unref();
-  }
-
-  /** 服务起好了：这一版站住了；要是启动脚本退回来的，把哪一版没起来记下。 */
-  private settle(): void {
-    try {
-      const rolledBack = this.files.takeRolledBack();
-      this.files.confirm(PROGRAM_BASE);
-      if (rolledBack) this.fail(rolledBack, `${rolledBack} 没能起来，已经退回 ${this.version}，数据也换回了更新前的`);
-      const failure = this.files.failure();
-      if (failure && this.version && isOfficialVersion(this.version) && !newer(failure.version, this.version)) this.files.setFailure(null);
-    } catch (error) {
-      console.error(`[navi] Hub：没能收好上次更新留下的文件：${(error as Error).message}`);
+    this.files.confirm();
+    // 下面这些没收成不影响服务，下次启动再收。
+    const attempt = (what: string, run: () => void) => {
+      try { run(); } catch (error) { console.error(`[navi] Hub：${what}：${(error as Error).message}`); }
+    };
+    attempt("读不出上次更新的结果", () => {
+      const back = this.files.rolledBack();
+      if (back) this.fail(back.version, back.why);
+      this.files.clearRolledBack();
+    });
+    const { failure, version } = this;
+    if (failure && version && isOfficialVersion(version) && !newer(failure.version, version)) {
+      this.failure = null;
+      attempt("删不掉上次没更新成的记录", () => this.files.setFailure(null));
     }
+    attempt("没能清掉旧版本", () => this.files.tidy(PROGRAM_BASE));
   }
 
-  async view(): Promise<HubProgramView> {
-    const checkError = this.blocked || this.update ? null : await this.check();
+  async view({ check = true } = {}): Promise<HubProgramView> {
+    const checkError = this.blocked || this.update || !check ? null : await this.check();
     const latest = this.latest?.version ?? null;
     return {
       version: this.version, latest, checkError, blocked: this.blocked,
       canUpdate: !this.blocked && !!latest && newer(latest, this.version!),
-      update: this.update, failure: this.files.failure(),
+      update: this.update, failure: this.update ? null : this.failure,
     };
   }
 
   /** 开始更新；不能开始就回为什么。 */
   start(version: string, by: string): string | null {
     if (this.blocked) return this.blocked;
-    if (!this.settled) return "Hub 刚起来，过几秒再点";
     if (this.update) return `正在更新到 ${this.update.version}`;
     if (version !== this.latest?.version || !newer(version, this.version!)) return "最新版本变了，刷新页面再更新";
     this.update = { version, phase: "downloading", received: 0, total: 0 };
-    this.files.setFailure(null);
     console.log(`[navi] Hub：${by} 在网页上更新到 ${version}（现在是 ${this.version}）`);
     void this.run(version).catch((error) => {
       this.update = null;
-      this.files.clearStaging();
       this.fail(version, error instanceof ProgramError ? error.message : `更新中断：${(error as Error).message}`);
+      try { this.files.clearStaging(); } catch { /* 下次更新、下次启动都会再清 */ }
     });
     return null;
   }
 
   private async run(version: string): Promise<void> {
+    // 先记成没更新成：下载、安装到一半 Hub 被重启了，起来后还说得出上次怎么了。换成新版本就作废（settle）。
+    this.files.setFailure({ version, error: `更新到 ${version} 时 Hub 中途重启了，没有换过去`, at: new Date().toISOString() });
     this.files.freshStaging();
     const file = await downloadPackage({
       base: await this.base(), version, dir: this.files.staging, publicKey: releasePublicKey(),
@@ -112,10 +107,7 @@ export class ProgramUpdater {
     const { received, total } = this.update!;
     this.update = { version, phase: "installing", received, total };
     this.files.install(await unpackProgram(file, version, this.files.staging), version);
-    const copy = join(this.files.staging, "db");
-    await dbClient.execute({ sql: "VACUUM INTO ?", args: [copy] });
-    chmodSync(copy, 0o600);
-    this.files.switchTo(version, PROGRAM_BASE, { path: resolveNaviDbFile(), copy });
+    this.files.switchTo(version, PROGRAM_BASE);
     this.update = { version, phase: "restarting", received, total };
     console.log(`[navi] Hub：${version} 装好了，重启换过去`);
     setTimeout(() => process.kill(process.pid, "SIGTERM"), EXIT_AFTER_MS);
@@ -123,7 +115,12 @@ export class ProgramUpdater {
 
   private fail(version: string, error: string): void {
     console.error(`[navi] Hub：没能更新到 ${version}：${error}`);
-    this.files.setFailure({ version, error, at: new Date().toISOString() });
+    this.failure = { version, error, at: new Date().toISOString() };
+    try {
+      this.files.setFailure(this.failure);
+    } catch (reason) {
+      console.error(`[navi] Hub：这次的原因没能存下来，重启后就看不到了：${(reason as Error).message}`);
+    }
   }
 
   /** 看最新是哪一版，回查不到的原因。查到的管 10 分钟；查不到的不记，再问就再查。 */
@@ -144,7 +141,7 @@ export class ProgramUpdater {
 }
 
 export function mountHubProgramRoutes(api: Hono, updater: ProgramUpdater): void {
-  api.get("/hub/program", async (c) => requireAdmin(c) ?? c.json(await updater.view()));
+  api.get("/hub/program", async (c) => requireAdmin(c) ?? c.json(await updater.view({ check: c.req.query("check") !== "0" })));
 
   api.post("/hub/program/update", async (c) => {
     const refused = requireAdmin(c);
