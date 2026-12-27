@@ -15,7 +15,6 @@
 //
 // 下面几处都是在 Windows 11 26300 上试出来的（test-monitor-windows.ts 在真机上逐条跑）。
 import { WINDOWS_WRAP_SUFFIX } from "./executors/detached-win-wrap.js";
-import { callsKeyboardTimeout } from "./monitor-cmd-timeout.js";
 import { userShellLaunch } from "./platform.js";
 
 /** 读到一半就断（Navi 没了，或者这次不放行）等于没放行：97 跟 POSIX 那道闸同一个数。 */
@@ -40,12 +39,6 @@ export function windowsMonitorLaunch(command: string, logPath: string): RelayedL
   const { file, args, windowsVerbatimArguments: viaCmd } = userShellLaunch(command);
   if (viaCmd && command.length > CMD_MAX) {
     return { error: `命令太长（${command.length} 个字符）：Windows 的 cmd 一行最多约 ${CMD_MAX} 个，把它写进脚本文件再挂` };
-  }
-  if (viaCmd && callsKeyboardTimeout(command)) {
-    return {
-      error: "timeout 在哨兵里等不了：它要从键盘读，哨兵的命令没有键盘，会立刻退出。"
-        + "换成 ping -n <秒数+1> 127.0.0.1 >nul，或者 powershell -NoProfile -Command \"Start-Sleep <秒数>\"",
-    };
   }
   // cmd 只在自己起来的时候看一眼代码页，所以先由外面那个把控制台换成 UTF-8，再起一个跑命令，不然中文进日志是乱码。
   // 命令经环境变量递给里面那个：外面这个展开它的时候已经解析完了，`&`、引号、`%` 一个都不会被它先吃掉。
