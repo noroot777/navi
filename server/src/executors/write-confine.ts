@@ -17,6 +17,7 @@
 //  · codex：权限配置档（`default_permissions` + `[permissions.<档>.filesystem]`）：根只读、①none、②read / 家目录 write、
 //    ③none，最具体的那条生效；`/tmp`、`$TMPDIR` 不可写；网络不通；审批策略 never = 沙箱拒了就是拒了。exec 走 `-c`，
 //    app-server 走线程参数的 `config`（线程和回合不再单传 sandbox，免得盖掉配置档）。
+// 目录名里的通配字符两边都要转义，各有各的写法（claude-paths.ts、codex-paths.ts）。
 // 两边都把执行器 profile 里能把沙箱改回去的参数摘掉（同计划回合的 planSafeExtraArgs）。
 // agy 的规则语义不一样（拒压过一切、要问人就断轮），单独在 agy-confine.ts。
 //
@@ -27,7 +28,9 @@
 // （auth/visibility.ts）。服务端代跑的进程也不在执行器的沙箱里：哨兵另套一层同样范围的系统沙箱（command-confine.ts），
 // 托管服务 Bot 不许起（bot/registry.ts）。
 import { expandHome } from "../git.js";
+import { claudeRuleExact, claudeRulePath, claudeSandboxFilesystem } from "./claude-paths.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
+import { codexFilesystem, codexWorkspaceRoots, type CodexFilesystem } from "./codex-paths.js";
 
 export interface WriteConfinement {
   /** 唯一可写的目录（Bot 的家目录，也是这一回合的 cwd）。 */
@@ -40,7 +43,9 @@ export interface WriteConfinement {
   readFiles?: string[];
 }
 
-const norm = (value: string) => expandHome(value).replace(/\\/g, "/").replace(/\/+$/, "");
+/** 反斜杠只在 Windows 上是分隔符，别处是名字的一部分。 */
+const slashed = (path: string) => process.platform !== "win32" && path.startsWith("/") ? path : path.replace(/\\/g, "/");
+const norm = (value: string) => slashed(expandHome(value)).replace(/\/+$/, "");
 const uniq = (paths: readonly string[]) => [...new Set(paths.map(norm).filter(Boolean))];
 
 /** 这一回合读得到的范围：开口（目录、文件）和拒读（已去掉跟开口完全相同的那几项）。 */
@@ -65,10 +70,10 @@ export const CLAUDE_CONFINED_ARGS = ["--permission-mode", "acceptEdits"] as cons
 // 不在这里：只按开口放行（claudeConfinedSettings）。`mcp__navi` = Navi 自己的全部工具（服务端按回合凭证再裁一遍）。
 const CLAUDE_ALLOWED = ["mcp__navi", "WebFetch", "WebSearch", "TodoWrite", "Task"];
 
-const claudeRule = (tool: "Edit" | "Read", path: string) => `${tool}(/${path}/**)`;
+const claudeRule = (tool: "Edit" | "Read", path: string) => `${tool}(/${claudeRulePath(path)}/**)`;
 
 /** claude 的 `--settings` 片段。调用方把它压在别的设置**之后**合并（同名键以这里为准）。 */
-export function claudeConfinedSettings(confine: WriteConfinement): Record<string, unknown> {
+export function claudeConfinedSettings(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): Record<string, unknown> {
   const scope = readScope(confine);
   const carved = carveOuts(scope);
   // 跟家目录有包含关系的不进拒写名单：deny 压过一切，列进去家目录也写不成了。那几个仍由 acceptEdits 那一层挡着。
@@ -79,14 +84,14 @@ export function claudeConfinedSettings(confine: WriteConfinement): Record<string
       defaultMode: "acceptEdits",
       allow: [
         ...CLAUDE_ALLOWED,
-        ...[scope.root, ...scope.dirs].map((path) => claudeRule("Read", path)),
-        ...scope.files.map((path) => `Read(/${path})`),
+        ...[scope.root, ...scope.dirs].filter(claudeRuleExact).map((path) => claudeRule("Read", path)),
+        ...scope.files.filter(claudeRuleExact).map((path) => `Read(/${claudeRulePath(path)})`),
       ],
       deny: [...noEdit.map((path) => claudeRule("Edit", path)), ...carved.map((path) => claudeRule("Read", path))],
     },
     sandbox: {
       enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
-      filesystem: { denyRead: scope.denied, allowRead: [scope.root, ...scope.dirs, ...scope.files] },
+      filesystem: claudeSandboxFilesystem({ opens: [scope.root, ...scope.dirs, ...scope.files], denied: scope.denied }, platform),
     },
   };
 }
@@ -109,23 +114,33 @@ const codexWideningKey = (key: string) => /sandbox|approval|permission/i.test(ke
 /** Navi 给 Bot 回合起的那个权限配置档的名字。 */
 export const CODEX_BOT_PERMISSIONS = "navi_bot";
 
-/** codex 权限配置档里的文件系统表：根只读、拒读的 none、开口 read、家目录 write（最具体的路径优先）。 */
-export function codexBotFilesystem(confine: WriteConfinement): Record<string, "read" | "write" | "none"> {
-  const scope = readScope(confine);
-  const table: Record<string, "read" | "write" | "none"> = { ":minimal": "read", "/": "read" };
-  for (const path of scope.denied) table[path] = "none";
-  for (const path of [...scope.dirs, ...scope.files]) table[path] = "read";
-  table[scope.root] = "write";
-  return table;
+/** codex 权限配置档里的文件系统表。 */
+export function codexBotFilesystem(confine: WriteConfinement): CodexFilesystem {
+  const { root, dirs, files, denied } = readScope(confine);
+  return codexFilesystem({ root, opens: [...dirs, ...files], denied });
 }
+
+/** 整个权限配置档。 */
+function codexBotPermissions(confine: WriteConfinement): Record<string, unknown> {
+  const { dirs, files } = readScope(confine);
+  const roots = codexWorkspaceRoots([...dirs, ...files]);
+  return {
+    filesystem: codexBotFilesystem(confine),
+    ...(roots.length ? { workspace_roots: Object.fromEntries(roots.map((path) => [path, true])) } : {}),
+  };
+}
+
+/** `-c` 的值按 TOML 读；内联表的键一律加引号。 */
+const toml = (value: unknown): string => typeof value === "object" && value !== null
+  ? `{${Object.entries(value).map(([key, one]) => `${JSON.stringify(key)}=${toml(one)}`).join(",")}}`
+  : JSON.stringify(value);
 
 /** codex exec：替换 `--dangerously-bypass-approvals-and-sandbox`。 */
 export function codexConfinedExecArgs(confine: WriteConfinement): string[] {
-  const table = Object.entries(codexBotFilesystem(confine)).map(([path, access]) => `${JSON.stringify(path)}=${JSON.stringify(access)}`);
   return [
     "-c", 'approval_policy="never"',
     "-c", `default_permissions=${JSON.stringify(CODEX_BOT_PERMISSIONS)}`,
-    "-c", `permissions.${CODEX_BOT_PERMISSIONS}.filesystem={${table.join(",")}}`,
+    ...Object.entries(codexBotPermissions(confine)).flatMap(([key, table]) => ["-c", `permissions.${CODEX_BOT_PERMISSIONS}.${key}=${toml(table)}`]),
   ];
 }
 
@@ -149,7 +164,7 @@ export function codexConfinedExtraArgs(args: readonly string[]): string[] {
 /** codex app-server：`thread/start|resume|fork` 的沙箱参数。只读回合不传 sandbox，改由 `config` 选配置档。 */
 export const codexThreadSandbox = (confine?: WriteConfinement): Record<string, unknown> =>
   confine
-    ? { config: { default_permissions: CODEX_BOT_PERMISSIONS, permissions: { [CODEX_BOT_PERMISSIONS]: { filesystem: codexBotFilesystem(confine) } } } }
+    ? { config: { default_permissions: CODEX_BOT_PERMISSIONS, permissions: { [CODEX_BOT_PERMISSIONS]: codexBotPermissions(confine) } } }
     : { sandbox: "danger-full-access" };
 
 /** codex app-server：`turn/start` 的 `sandboxPolicy`。只读回合不传（传了会盖掉线程选的配置档）。 */

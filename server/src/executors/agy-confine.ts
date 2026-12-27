@@ -90,8 +90,8 @@ export function agyConfinedExtraArgs(args: readonly string[]): string[] {
 
 /** 规则里既写原样路径、也写解开软链接之后的（macOS 的 /tmp、/var）。 */
 const spellings = (path: string) => [...new Set([path, realPath(path)])];
-/** 规则语法里有别的意思的字符：写进去匹配的就不是这个路径了。 */
-const unwritable = (path: string) => /[*?[\]{}()\n]/.test(path);
+/** 规则写不出来的：带 `*` 的那条拒读，命令沙箱当没有。别的符号（括号、`?` …）都按字面认，1.6.4 上逐个试过。 */
+const unwritable = (path: string) => /[*\n]/.test(path);
 
 // 包不包含按解开软链接之后的比：临时目录一处写 /var、一处写 /private/var。
 const holds = (outer: string, inner: string) => within(realPath(outer), realPath(inner));
@@ -142,7 +142,7 @@ export function agyConfinedSettings(
   const outside = [
     ...dirs, ...files, ...selfOpen,
     geminiDir, join(dirname(geminiDir), "memory"), ...AGY_OPEN.map((name) => join(agyData, name)),
-    // 旁支里规则写不出来的（名字带括号之类）跳过：自带可写的已经点过名，剩下的本来就写不了。
+    // 旁支里规则写不出来的跳过：自带可写的已经点过名，剩下的本来就写不了。
     ...besides(root, home).filter((path) => !unwritable(path) && !holdsOpening(path)),
   ].filter((path) => !holds(path, root));
 

@@ -335,6 +335,42 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.deepEqual(confine.codexTurnSandboxPolicy(box), {}, "回合不传 sandboxPolicy，免得盖掉线程的配置档");
   assert.deepEqual(confine.codexTurnSandboxPolicy(), { sandboxPolicy: { type: "dangerFullAccess" } });
 
+  // 目录名带通配字符：规则、沙箱、codex 各有各的写法，写错了就对不上、漏读。真 CLI 的表现见 claude-paths.ts、codex-paths.ts。
+  if (process.platform !== "win32") {
+    const odd = {
+      writeRoot: "/U/me/bots/b1",
+      protectedPaths: ["/U/vis", "/U/[bv] (1)", "/U/[hp]/kid", "/U/a]b", "/U/q?v", "/U/s*v"],
+      hiddenPaths: ["/U", "/U/vis/[sec]", "/U/vis/plain", "/U/vis/w*q?", "/U/vis/b\\k[1]", "/U/[bv] (1)/x", "/U/[hp]", "/U/a]b/x", "/opt/[o]/p"],
+    };
+    type Claude = { permissions: { allow: string[]; deny: string[] }; sandbox: { filesystem: { denyRead: string[]; allowRead: string[] } } };
+    const mac = confine.claudeConfinedSettings(odd, "darwin") as Claude;
+    const has = (list: string[], wanted: string[]) => { for (const one of wanted) assert.ok(list.includes(one), `${one}：${list.join("  ")}`); };
+    has(mac.permissions.allow, ["Read(//U/vis/**)", "Read(//U/\\\\[bv] \\(1\\)/**)", "Read(//U/a]b/**)", "Read(//U/s\\\\*v/**)"]);
+    assert.equal(mac.permissions.allow.some((rule) => rule.includes("q?v")), false, "`?` 转义不了，放行会连邻居一起放");
+    for (const tool of ["Read", "Edit"]) has(mac.permissions.deny, [`${tool}(//U/vis/\\\\[sec]/**)`, `${tool}(//U/vis/plain/**)`, `${tool}(//U/vis/w\\\\*q?/**)`, `${tool}(//U/vis/b\\\\\\\\k\\\\[1]/**)`]);
+    has(mac.sandbox.filesystem.denyRead, ["/U", "/U/vis/plain", "/U/vis/[[]sec]", "/U/vis/w?q?", "/U/vis/b\\k[[]1]", "/U/[[]bv] (1)/x", "/U/a]b/x"]);
+    has(mac.sandbox.filesystem.denyRead, ["/U/[[x]hp]"]);
+    has(mac.sandbox.filesystem.allowRead, ["/U/vis", "/U/[[]bv] (1)", "/U/[[]bv] (1)/**/*", "/U/[[]hp]/kid/**/*", "/[U]/a]b", "/[U]/a]b/**/*"]);
+    assert.equal(mac.sandbox.filesystem.allowRead.some((path) => /q\?v|s.v/.test(path)), false, "没有精确写法的不放行");
+    // claude 拿放行里的字符组换成 x 的样本去对拒读，对上了就给放行让路：落在开口里的拒读一条都不能对上。
+    const sample = (path: string) => path.replace(/\[[^\]]*\]|[*?]+/g, "x");
+    assert.deepEqual(["/U/[[]bv] (1)/**/*", "/[U]/a]b/**/*", "/U/[[]hp]/kid"].map(sample), ["/U/xbv] (1)/x/x", "/x/a]b/x/x", "/U/xhp]/kid"]);
+
+    const linux = (confine.claudeConfinedSettings(odd, "linux") as Claude).sandbox.filesystem;
+    assert.equal(linux.denyRead.some((path) => /[*?[\]]/.test(path)), false, `Linux 上通配写法的拒读会整条作废，只写确切路径：${linux.denyRead.join("  ")}`);
+    has(linux.denyRead, ["/U", "/U/vis", "/opt"]);
+    assert.deepEqual(linux.allowRead, ["/U/me/bots/b1", "/U/[[]hp]/kid"], "把它包在里面的开口收回，别的照开");
+
+    const codex = confine.codexBotFilesystem(odd);
+    for (const path of ["/U/vis/[[]sec]", "/U/vis/w[*]q[?]", "/U/vis/b?k[[]1]", "/U/[[]bv] (1)/x", "/opt/[[]o]/p"]) assert.deepEqual([codex[path], codex[`${path}/**`]], ["none", "none"], path);
+    assert.equal(codex["/U/vis/plain"], "none");
+    assert.equal(Object.keys(codex).some((path) => path.includes("hp]")), false, "外面已经整片拒掉的不写：通配写法的拒读压过一切，里面的开口会开不了");
+    assert.deepEqual(codex[":workspace_roots"], { ".": "read" });
+    const profile = (confine.codexThreadSandbox(odd) as { config: { permissions: { navi_bot: { workspace_roots: unknown } } } }).config.permissions.navi_bot;
+    assert.deepEqual(profile.workspace_roots, { "/U/[bv] (1)": true, "/U/[hp]/kid": true, "/U/a]b": true, "/U/q?v": true, "/U/s*v": true }, "放行的带通配字符进不了文件系统表");
+    assert.ok(confine.codexConfinedExecArgs(odd).some((arg) => arg.startsWith('permissions.navi_bot.workspace_roots={"/U/[bv] (1)"=true')));
+    assert.equal(":workspace_roots" in table, false, "名字普通的不加");
+  }
 }
 
 // ── 改设置：换执行器下一轮生效；派活默认 ─────────────────────────────────
