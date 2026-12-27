@@ -17,6 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTmpStage, requireTmpDb } from "./tmp-db.js";
 
+if (process.argv[2] === "host") await (await import("./bot-monitor-win-restart-cases.js")).hostMonitors(process.argv[3]!);
+
 const stage = mkdtempSync(join(tmpdir(), "navi-bot-monitor-"));
 process.env.NAVI_DB ||= join(stage, "bots.db");
 process.env.NAVI_BOTS_DIR = join(stage, "bots");
@@ -131,6 +133,7 @@ if (!commandSandboxAvailable()) {
   if (process.platform === "win32") {
     await (await import("./bot-monitor-win-scope-cases.js")).runWindowsScopeCases(cases);
     await (await import("./bot-monitor-win-cases.js")).runWindowsCases(cases);
+    await (await import("./bot-monitor-win-restart-cases.js")).runWindowsRestartCases(cases, confine);
   }
   else await (await import("./bot-monitor-posix-cases.js")).runPosixCases(cases);
 

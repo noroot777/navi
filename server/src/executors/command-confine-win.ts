@@ -14,7 +14,8 @@
 //  · 收它就收掉整棵树：中转没了 PowerShell 跟着没，PowerShell 手里的作业对象一关，沙箱里的进程（含脱离了父子关系的）
 //    全被系统结束，容器和它的临时目录也由系统删掉；
 //  · 退出码一层层原样传回来；
-//  · 命令从标准输入递进去，读到完整的一行才开工 —— 放行闸就在这里（monitor-spawn.ts），也免得命令和范围出现在进程列表里。
+//  · 命令从标准输入递进去，读到完整的一行才开工 —— 放行闸就在这里（monitor-spawn.ts），也免得命令和范围出现在进程列表里；
+//  · 命令行里带着脱离壳的记号，重启脚本和桌面版停服务时按它认人、整棵绕开（跟普通哨兵一样，见 monitor-spawn-win.ts）。
 //
 // 几处容易想当然的，都是在 Windows 11 26300 上试出来的（test-bot-monitor.ts 逐条真跑）：
 //  · 容器自己不挡截屏。单独给一个桌面也不够（它打得开用户那个桌面），得连窗口站一起换掉。
@@ -31,6 +32,7 @@ import { realPath } from "./agy-scope-gate.js";
 import type { ConfinedLaunch } from "./command-confine.js";
 import { LAUNCHER, UNSUPPORTED } from "./command-confine-win-launcher.js";
 import { securityPolicy, windowsScope, type WindowsScope } from "./command-confine-win-policy.js";
+import { WINDOWS_WRAP_SUFFIX } from "./detached-win-wrap.js";
 import { agentBaseEnv } from "./spawn.js";
 import type { WriteConfinement } from "./write-confine.js";
 
@@ -41,11 +43,11 @@ Add-Type -TypeDefinition $job.launcher
 $env:NAVI_COMMAND=$job.typed
 exit [NaviConfine]::Run([Convert]::FromBase64String($job.policy),$job.command,$job.notes)`;
 
-/** node 中转：等到完整的一行才往下走，读到一半就断（Navi 没了）等于没放行。 */
+/** node 中转：等到完整的一行才往下走，读到一半就断（Navi 没了）等于没放行。第一个参数只是记号，后面的才是要起的程序。 */
 const RELAY = `let line = "";
 process.stdin.setEncoding("utf8").on("data", (part) => { line += part; }).on("end", () => {
   if (!line.endsWith("\\n")) process.exit(97);
-  const [file, ...args] = process.argv.slice(1);
+  const [file, ...args] = process.argv.slice(2);
   const host = require("node:child_process").spawn(file, args, { stdio: ["pipe", "inherit", "inherit"], windowsHide: true });
   host.on("error", (error) => { console.error(error.message); process.exit(1); });
   host.on("exit", (code) => process.exit(code ?? 1));
@@ -90,12 +92,13 @@ function watchLeftovers(): void {
   watching ??= setInterval(logLeftovers, 30_000).unref();
 }
 
-function launch(command: string, scope: WindowsScope): ConfinedLaunch {
+/** `mark` 只出现在中转的命令行里，给停服务的那一头认人用。 */
+function launch(command: string, scope: WindowsScope, mark: string): ConfinedLaunch {
   mkdirSync(DATA_DIR, { recursive: true });
   const job = { launcher: LAUNCHER, policy: securityPolicy(scope).toString("base64"), command: commandLine(command), typed: command, notes: NOTES };
   return {
     file: process.execPath,
-    args: ["-e", RELAY, POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(HOST)],
+    args: ["-e", RELAY, mark, POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(HOST)],
     env: { PATH: `${agentBaseEnv().PATH ?? ""};${dirname(process.execPath)}` },
     fds: [],
     input: `${Buffer.from(JSON.stringify(job), "utf8").toString("base64")}\n`,
@@ -117,7 +120,7 @@ function probe(): { problem: string | null; again: boolean } {
     mkdirSync(shut);
     writeFileSync(join(stage, "a.txt"), "open-here");
     writeFileSync(join(shut, "a.txt"), "shut-here");
-    const { file, args, env, input } = launch(`type "${join(stage, "a.txt")}" & type "${join(shut, "a.txt")}" & echo all-tried`, { readable: [stage], denied: [shut] });
+    const { file, args, env, input } = launch(`type "${join(stage, "a.txt")}" & type "${join(shut, "a.txt")}" & echo all-tried`, { readable: [stage], denied: [shut] }, "probe");
     const { status, stdout, stderr, error } = spawnSync(file, args, {
       cwd: stage, env: { ...agentBaseEnv(), ...env }, input, encoding: "utf8", timeout: 20_000, windowsHide: true,
     });
@@ -143,7 +146,7 @@ export function securityEnvironmentProblem(): string | null {
   return problem;
 }
 
-export function securityEnvironmentLaunch(command: string, confine: WriteConfinement): ConfinedLaunch {
+export function securityEnvironmentLaunch(command: string, confine: WriteConfinement, logPath: string): ConfinedLaunch {
   watchLeftovers();
-  return launch(command, windowsScope(confine, agentBaseEnv().PATH ?? ""));
+  return launch(command, windowsScope(confine, agentBaseEnv().PATH ?? ""), `${logPath}${WINDOWS_WRAP_SUFFIX}`);
 }
