@@ -72,7 +72,7 @@ import {
   confirmTraceless, isTracelessState, killProvenUnit, reclaimState,
   shootProvenUnitNow, stateNote, type MonitorUnit, type ReclaimState,
 } from "./monitor-reclaim-evidence.js";
-import { adoptSpawnIdentity } from "./monitor-adopt.js";
+import { adoptSpawnIdentity, startedBehindGate } from "./monitor-adopt.js";
 import { authorizeRecoveredIdentity } from "./monitor-identity-authz.js";
 import { clearSpawnIdentity, readSpawnIdentity } from "./monitor-spawn.js";
 import { now } from "./util.js";
@@ -414,7 +414,7 @@ async function completeIdentity(m: {
  * `closed`。
  */
 async function adoptIntentPid(m: {
-  id: string; command: string; unitToken: string | null; logPath?: string | null;
+  id: string; command: string; unitToken: string | null; logPath?: string | null; spawnGated: boolean | null;
 }): Promise<number | "none" | "held"> {
   if (!m.logPath) return "none";   // claude 的投影行:没有边条、没有记号,也没有责任
   const adopted = await adoptSpawnIdentity({
@@ -424,8 +424,8 @@ async function adoptIntentPid(m: {
   if (pid !== undefined) return pid;
   // **没拿到落点时,出路按「为什么没拿到」分**(第 20 轮审查 F1):
   //  · 边条这一刻读不出来 ⇒ `held`:什么都没证明,这条创建意图只能原样留着;
-  //  · 边条确实不在 ⇒ 放行闸证明命令没开工 ⇒ 真的没有责任。
-  return adopted.refusal === "unreadable-identity" ? "held" : "none";
+  //  · 边条确实不在 ⇒ 放行闸证明命令没开工 ⇒ 真的没有责任;没有闸的旧行同样算 `held`。
+  return adopted.refusal === "unreadable-identity" || !startedBehindGate(m) ? "held" : "none";
 }
 
 export async function reclaimMonitorProcess(
@@ -435,6 +435,8 @@ export async function reclaimMonitorProcess(
     unitToken: string | null;
     /** 身份边条就在它旁边:身份不全时靠它补全(见 `completeIdentity`)。 */
     logPath?: string | null;
+    /** pid 还空着时能不能说「没开工」(见 `startedBehindGate`)。 */
+    spawnGated: boolean | null;
   },
   reason: string,
 ): Promise<ReclaimOutcome> {

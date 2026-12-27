@@ -59,11 +59,20 @@ function launchShape() {
   assert.ok(!("error" in script));
   assert.match(JSON.parse(script.input).file, /powershell|pwsh/i, "ps1 照旧交给 PowerShell");
 
-  for (const bad of ["timeout /t 5 >nul", "if not exist x (timeout.exe /T 10 /nobreak)", "a & timeout /nobreak /t 3"]) {
+  for (const bad of [
+    "timeout /t 5 >nul", "timeout 5", "timeout /t -1", "timeout /t 5 <con", "timeout /t:5 >nul 2>&1", "if not exist x (timeout.exe /T 10 /nobreak)", "a & timeout /nobreak /t 3",
+    String.raw`"C:\Windows\System32\timeout.exe" /t 5`, "echo x&&@timeout /t %N%", 'if "a b"=="%X%" timeout /t 5', "if errorlevel 1 call timeout /t 5",
+    "for /l %i in (0,0,1) do @(if exist done.txt (exit 0) else (timeout /t 5 >nul))", `for /f "tokens=1" %i in ('dir /b') do timeout /t 2 & echo %i`,
+  ]) {
     const refused = windowsMonitorLaunch(bad, log);
     assert.ok("error" in refused && /ping -n/.test(refused.error), `要拒掉并给出换法：${bad}`);
   }
-  for (const fine of ["findstr timeout x.log", 'bash -c "timeout 5 npm test"']) assert.ok(!("error" in windowsMonitorLaunch(fine, log)), fine);
+  // 只是提到这几个字、或者自己留了退路的，都不是在等键盘。
+  for (const fine of [
+    "findstr timeout x.log", 'bash -c "timeout 5 npm test"', `node -e "console.log('timeout /t 5')"`, 'findstr /C:"timeout /t 5" app.log',
+    "echo timeout /t 5", "echo a ^& timeout /t 5", "echo (x) timeout /t 5", "rem x & timeout /t 5", "timeout 5 npm test", "timeout /?", "npm run timeout 5",
+    "node --timeout /t 5", "timeout /t 5 >nul 2>nul || ping -n 6 127.0.0.1 >nul", "for %i in (timeout /t 5) do echo %i", "echo a\ntimeout /t 5",
+  ]) assert.ok(!("error" in windowsMonitorLaunch(fine, log)), fine);
   const long = windowsMonitorLaunch("x".repeat(8_001), log);
   assert.ok("error" in long && /太长/.test(long.error), "cmd 装不下的不许起：它会什么都不跑还退 0");
   console.log("✓ 起法：命令原样、不上命令行；等键盘的和装不下的当场拒");
@@ -126,6 +135,9 @@ async function onWindows() {
     [`type "日志.txt" | findstr hit`, 0, "hit 命中\n"],
     [`powershell -NoProfile -Command "Write-Output 'ps 你好'"`, 0, "ps 你好\n"],
     [`powershell -NoProfile -Command "Get-Item 不存在的"`, 1, /不存在的/],
+    [`node -e "console.log('timeout /t 5')"`, 0, "timeout /t 5\n"],
+    [`echo 等 timeout /t 5 >> "等.txt" & findstr /C:"timeout /t 5" "等.txt"`, 0, /^等 timeout \/t 5 *\n$/],
+    ["timeout /t 1 >nul 2>nul || echo 退路", 0, "退路\n"],
     ["npm --version", 0, /^\d+\.\d+\.\d+\n$/],
     ["npm run hi", 0, /\nnpm 你好\n$/],
     ["echo 你好", 0, "你好\n"],

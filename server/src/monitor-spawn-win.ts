@@ -15,6 +15,7 @@
 //
 // 下面几处都是在 Windows 11 26300 上试出来的（test-monitor-windows.ts 在真机上逐条跑）。
 import { WINDOWS_WRAP_SUFFIX } from "./executors/detached-win-wrap.js";
+import { callsKeyboardTimeout } from "./monitor-cmd-timeout.js";
 import { userShellLaunch } from "./platform.js";
 
 /** 读到一半就断（Navi 没了，或者这次不放行）等于没放行：97 跟 POSIX 那道闸同一个数。 */
@@ -32,9 +33,6 @@ process.stdin.setEncoding("utf8").on("data", (part) => { line += part; }).on("en
 /** cmd 一行最多 8191 个字符，外面套的那层要占掉几十个。再长时外层展开成空的，什么都不跑还退 0。 */
 const CMD_MAX = 8_000;
 
-/** `timeout /t` 要从键盘读，标准输入不是键盘就当场退出 —— 拿它隔几秒看一次的循环会变成空转。 */
-const KEYBOARD_WAIT = /\btimeout(?:\.exe)?\s+(?:\/nobreak\s+)?\/t\s*:?\d/i;
-
 /** `input` 是放行时写进中转标准输入的那一行。 */
 export type RelayedLaunch = { file: string; args: string[]; input: string };
 
@@ -43,9 +41,9 @@ export function windowsMonitorLaunch(command: string, logPath: string): RelayedL
   if (viaCmd && command.length > CMD_MAX) {
     return { error: `命令太长（${command.length} 个字符）：Windows 的 cmd 一行最多约 ${CMD_MAX} 个，把它写进脚本文件再挂` };
   }
-  if (viaCmd && KEYBOARD_WAIT.test(command)) {
+  if (viaCmd && callsKeyboardTimeout(command)) {
     return {
-      error: "timeout /t 在哨兵里等不了：它要从键盘读，哨兵的命令没有键盘，会立刻退出。"
+      error: "timeout 在哨兵里等不了：它要从键盘读，哨兵的命令没有键盘，会立刻退出。"
         + "换成 ping -n <秒数+1> 127.0.0.1 >nul，或者 powershell -NoProfile -Command \"Start-Sleep <秒数>\"",
     };
   }

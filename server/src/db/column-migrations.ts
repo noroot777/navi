@@ -104,6 +104,8 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE monitors ADD COLUMN hit_line TEXT",
   // 收尾已经开始的时刻(见 schema-monitors.ts 的 finishing_since)。存量行 NULL = 没开始过收尾。
   "ALTER TABLE monitors ADD COLUMN finishing_since TEXT",
+  // 命令是不是在放行闸后面起的(见 schema-monitors.ts 的 spawn_gated)。存量行 NULL = 当初没记,按平台读。
+  "ALTER TABLE monitors ADD COLUMN spawn_gated INTEGER",
   "ALTER TABLE monitor_reclaim_debts ADD COLUMN unit_token TEXT",
   // 「线索追到这里为止」的戳。**不是销账**:整项退出在当前平台证不出,所以行留着只盖戳
   // (见 schema-monitors.ts 的 closed_at、第 13 轮审查 F1-B)。存量行 NULL = 还在追。

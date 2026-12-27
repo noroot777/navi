@@ -7,6 +7,7 @@ import { db } from "./db/index.js";
 import { monitors } from "./db/schema.js";
 import { authorizeRecoveredIdentity } from "./monitor-identity-authz.js";
 import { readSpawnIdentity, type SpawnIdentity } from "./monitor-spawn.js";
+import { IS_WINDOWS } from "./platform.js";
 import { processStartedNear } from "./proc.js";
 
 /**
@@ -16,13 +17,21 @@ import { processStartedNear } from "./proc.js";
  */
 export type AdoptSubject = { id: string; logPath: string; unitToken: string | null; command: string };
 
+/**
+ * **这条命令当初停在放行闸后面吗** —— 「pid 还空着 ⇒ 命令没开工」这句话的唯一凭据。
+ *
+ * 旧版本写的行没有这一列:POSIX 一直有闸,Windows 那时没有。接回、停止、删除和开机清扫都问这一份。
+ */
+export const startedBehindGate = (m: { spawnGated: boolean | null }): boolean => m.spawnGated ?? !IS_WINDOWS;
+
 /** 认下来的身份。启动时刻可能为空 —— 那一档的出路见下面的 `unqueryable`。 */
 export type AdoptIdentity = { pid: number; pidStartedAt: string | null };
 
 /**
  * 认不下来的**事实分档**(第 20 轮审查 F1)。`settled` 只答「当初那个壳还在不在」这半句,
  * 答不出结局的那几档必须让调用方分得清是**哪一种**答不出来:
- *  · `no-identity` —— 边条确实不在。这等于放行闸证明了命令没开工(没回填 pid 就不会放行);
+ *  · `no-identity` —— 边条确实不在。有闸的那次创建等于证明了命令没开工(没回填 pid 就不会放行);没有闸的
+ *    旧行只说明线索被删了,出路由调用方按 `startedBehindGate` 挑;
  *  · `unreadable-identity` —— 边条在那儿、这一刻读不出来(EIO / 内容坏了)。**不是事实**:
  *    不许据此声称没开工,也不许据此声称没有责任;
  *  · `disproved` / `different` —— 那个号不是它(反证 / 现在是另一个进程):壳一定不在了;
@@ -51,10 +60,11 @@ export type AdoptOutcome =
  * 判据跟回收层的 `adoptIntentPid` 同源(第 20 轮审查 F1),所以只写一次:
  *  · 读到边条、或者**这一刻读不出来** ⇒ 结局没确认,还得再问一遍;
  *  · 边条确实不在 ⇒ 放行闸证明命令压根没开工(边条一旦认领成功或确认退出就被
- *    `clearSpawnIdentity` 撤掉,所以「不在」正好圈住那些已经有结论的行)。
+ *    `clearSpawnIdentity` 撤掉,所以「不在」正好圈住那些已经有结论的行);没有闸的旧行不许
+ *    把「不在」读成「没有责任」。
  */
-export function intentStillOpen(logPath: string): boolean {
-  return readSpawnIdentity(logPath).kind !== "absent";
+export function intentStillOpen(m: { logPath: string; spawnGated: boolean | null }): boolean {
+  return readSpawnIdentity(m.logPath).kind !== "absent" || !startedBehindGate(m);
 }
 
 /**

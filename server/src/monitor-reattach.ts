@@ -26,7 +26,7 @@ import { db, dbClient } from "./db/index.js";
 import type { HandoffSweep } from "./monitor-handoff-retry.js";
 import { monitors, tasks } from "./db/schema.js";
 import {
-  adoptSpawnIdentity, clearPendingIntentNote, notePendingIntent, type AdoptOutcome,
+  adoptSpawnIdentity, clearPendingIntentNote, notePendingIntent, startedBehindGate, type AdoptOutcome,
 } from "./monitor-adopt.js";
 import { reclaimMonitorProcess, settleReclaim, type ReclaimVerdict } from "./monitor-reclaim-debts.js";
 import { reclaimState, type ReclaimState } from "./monitor-reclaim-evidence.js";
@@ -149,8 +149,8 @@ async function recoverOne(stored: Row): Promise<"attached" | "lost" | "pending" 
     // `processIdentity` 一次快照里)。
     // **pid 是空的**:那是创建协议留下的意图行 —— 身份先落库、进程后起、pid 回填(见
     // monitor-create.ts 文件头)。重启后还能看见它,说明 navi 恰好死在「落了身份」和「回填
-    // pid」之间。命令从未开工 —— 它停在放行闸前等 navi 写一行,navi 一死写端就关了,壳读到 EOF
-    // 在 exec 之前自己退掉(exit 97)。所以认不下来时这条行可以干净地判掉。
+    // pid」之间。有放行闸的那次创建,命令从未开工 —— 它停在闸前等 navi 写一行,navi 一死写端就关了,
+    // 壳读到 EOF 在 exec 之前自己退掉(exit 97)。认不下来时怎么判见 `writeOffIntent`。
     if (!row.pid) {
       const adopted = await adoptSpawnIdentity(row);
       // 认不下来的几种事实由 `adoptSpawnIdentity` 带回来(`why` / `settled` / `candidate` /
@@ -242,13 +242,29 @@ async function takeOver(row: Row): Promise<"attached" | "lost" | "ended"> {
 /**
  * `settled` 那一支:**当初那个壳一定不在了**(没留边条 / 反证过 / 那个号现在是另一个进程)。
  *
- * 放行闸证明命令压根没开工 ⇒ 干净判掉,顺手把边条作废 —— 留着它只会让后面的层拿一个已经被
- * 反证的号去记一笔永远收不掉的责任。
+ * 接下来怎么说,看这一行当初有没有闸(`startedBehindGate`):
+ *  · 有 ⇒ 命令压根没开工,干净判掉,顺手把边条作废 —— 留着它只会让后面的层拿一个已经被反证的
+ *    号去记一笔永远收不掉的责任;
+ *  · 没有(Windows 上旧版本写的行)⇒ 壳派生的命令可能还在跑,而边条上那个号是**唯一的落点
+ *    线索** ⇒ 边条留着,责任照记(候选号拿不到启动时刻,所以只记责任、不下刀)。
  */
 async function writeOffIntent(row: Row, adopted: AdoptRefused): Promise<void> {
-  clearSpawnIdentity(row.logPath);
+  if (startedBehindGate(row)) {
+    clearSpawnIdentity(row.logPath);
+    await finishOffline(row, "lost",
+      `server 重启后判定它没有真正开工：起进程时没来得及记下 pid${adopted.why}，命令停在放行闸前面就退了`);
+    return;
+  }
+  let owing = "";
+  if (adopted.candidate) {
+    const outcome = await reclaimMonitorProcess(
+      { ...row, pid: adopted.candidate.pid, pidStartedAt: null },
+      "server 重启后只认得出身份边条上那个号",
+    );
+    owing = owingNote(await settleReclaim(outcome, 0));
+  }
   await finishOffline(row, "lost",
-    `server 重启后判定它没有真正开工：起进程时没来得及记下 pid${adopted.why}，命令停在放行闸前面就退了`);
+    `server 重启后认不回它了：起进程时没来得及记下 pid${adopted.why}，它是旧版本起的、没有放行闸，当初那个壳已经不在、但它派生的命令可能还在后台跑着（日志路径见这一行）${owing}`);
 }
 
 // ── 待认领意图的恢复梯子 ────────────────────────────────────────────────────

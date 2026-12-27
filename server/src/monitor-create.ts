@@ -273,6 +273,8 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
       stopWhen: input.stopWhen?.trim() || null,
       // 还没开始跑,自然一行都没命中过（这一列的语义见 schema-monitors.ts 的 `hitLine`）。
       hitLine: null, finishingSince: null,
+      // 两边平台都有闸了(monitor-spawn.ts);重启后「pid 还空着 = 没开工」这句话凭的就是它。
+      spawnGated: true,
       // **同一个瞬间**算两列：分别取 Date.now() 会差 1ms，而对外那个到期时刻是
       // `started_at + timeout_ms` 现算的（见 toTaskMonitor），差值会变成「库里写的」与
       // 「卡片显示的」不一致。
