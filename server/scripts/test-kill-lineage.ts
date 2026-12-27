@@ -42,7 +42,7 @@ const shimDir = join(home, "bin");
 /** 下刀那一刻号上真正的那一代(`pid\t启动时刻`);没写的就是表上那一行。用来摆「查完之后换了主人」。 */
 const nowPath = join(home, "now.tsv");
 const brokenPath = join(home, "powershell-broken");
-/** 有这个文件时,整树那一刀只结束根、答「底下没查全」。 */
+/** 有这个文件时,整树那一刀只结束根,过文件里写的毫秒数再答「底下没查全」。 */
 const partialPath = join(home, "tree-partial");
 const taskkillLog = join(home, "taskkill.log");
 process.env.NAVI_DB = join(home, "ash.db");
@@ -66,6 +66,9 @@ if (!NATIVE_WINDOWS) {
     "if (!script) process.exit(0);",
     `const broken = fs.existsSync(${JSON.stringify(brokenPath)}) && fs.readFileSync(${JSON.stringify(brokenPath)}, 'utf8');`,
     "if (broken === 'hang') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500);",
+    "const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);",
+    "const cut = broken === 'after' && script.match(/KillTree\\((\\d+)/);",
+    "if (cut) { process.kill(Number(cut[1]), 'SIGKILL'); nap(350); }",
     "if (broken !== false) process.exit(1);",
     "const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };",
     `const lines = fs.readFileSync(${JSON.stringify(tablePath)}, 'utf8').split('\\n').filter((l) => l.trim());`,
@@ -73,11 +76,14 @@ if (!NATIVE_WINDOWS) {
     "const kills = [...script.matchAll(/\\[NaviKill\\]::Kill(?:Tree)?\\((\\d+), (\\d+)\\)/g)];",
     `const now = fs.existsSync(${JSON.stringify(nowPath)}) ? fs.readFileSync(${JSON.stringify(nowPath)}, 'utf8').split('\\n') : [];`,
     `const torn = fs.existsSync(${JSON.stringify(partialPath)});`,
+    `const lag = torn ? Number(fs.readFileSync(${JSON.stringify(partialPath)}, 'utf8')) : 0;`,
     "for (const [, pid, born] of kills) {",
+    "  if (!alive(Number(pid))) { console.log(pid + ' unopened'); continue; }",
     "  const at = (now.find((l) => l.split('\\t')[0] === pid)?.split('\\t')[1])",
     "    ?? lines.find((l) => l.split('\\t')[0] === pid)?.split('\\t')[2];",
     "  const same = at && BigInt(Date.parse(at)) * 10000n + 116444736000000000n === BigInt(born);",
     "  if (same) try { process.kill(Number(pid), 'SIGKILL'); } catch {}",
+    "  if (same && lag) nap(lag);",
     "  console.log(pid + (!same ? ' changed' : torn ? ' partial' : ' hit'));",
     "}",
     "if (kills.length) process.exit(0);",
@@ -107,9 +113,10 @@ if (!NATIVE_WINDOWS) {
 }
 
 const { siftLineage } = await import("../src/executors/lineage.js");
-const { observeRootLife, registerRootLife, rootStand } = await import("../src/executors/root-life.js");
+const { observeRootLife, registerRootLife, rootGeneration, rootStand } = await import("../src/executors/root-life.js");
 const { collectEscapees, killEscapees } = await import("../src/executors/escapees.js");
 const { cleanupAfterRun, killByPid, killChild } = await import("../src/executors/kill.js");
+const { treeFault } = await import("../src/executors/root-kill.js");
 const { markAdoptedChild } = await import("../src/executors/child-identity.js");
 const { processGenerationsAsync, tableFromRows } = await import("../src/process-generation.js");
 const { fileTimeOf, killSameGeneration, killTreeOfGeneration } = await import("../src/process-kill-win.js");
@@ -507,28 +514,48 @@ if (!NATIVE_WINDOWS) {
     } finally { rmSync(brokenPath); }
   });
 
-  await check("根结束了、底下没收全:清理不许答「收干净了」", async () => {
-    writeFileSync(partialPath, "");
-    try {
-      for (const how of ["own", "adopted", "handle"] as const) {
+  await check("根结束了、底下没确认收完(答没收全 / 断在中间没答复 / 很晚才答):清理都不许答「收干净了」", async () => {
+    const modes = [["partial", partialPath, "0"], ["after", brokenPath, "after"], ["late", partialPath, "3500"]] as const;
+    for (const [mode, flag, value] of modes) {
+      for (const how of ["own", "adopted", "pid"] as const) {
         const own = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
         const pid = own.pid!;
+        registerRootLife(own, Date.now());
         const startedAt = iso(Date.now());
         spawned.push(pid);
         rows.push({ pid, ppid: process.pid, startedAt });
         putTable();
+        await rootGeneration(own);                 // 起跑时查过的那一份,故障之前就在手里
         const child = how === "own" ? own : adoptedRoot(pid, startedAt);
-        if (how === "handle") {                    // 停止那一刀先走完,收尾是之后另来的一次
-          killChild(child);
-          await awaitGone(pid, "根");
-          await wait(200);
-        }
+        writeFileSync(flag, value);
+        try {
+          if (how === "pid") killByPid(pid, startedAt, { child });
+          else killChild(child);
+          await awaitGone(pid, `${mode}/${how}:根`);
+          if (mode === "after") await wait(500);
+        } finally { rmSync(flag); }
+        // PowerShell 这时已经好了,别的线索也都没有异常:只剩那一刀欠着的账说得出这件事。
         const result = await cleanupAfterRun(child);
-        assert.match(JSON.stringify(result), /没查全/, `${how}:${JSON.stringify(result)}`);
-        assert.notEqual(result.kind, "empty", how);
-        await awaitGone(pid, "根");
+        assert.match(JSON.stringify(result), /没有确认全部结束/, `${mode}/${how}:${JSON.stringify(result)}`);
+        assert.notEqual(result.kind, "empty", `${mode}/${how}`);
       }
-    } finally { rmSync(partialPath); }
+    }
+  });
+
+  await check("断过一刀、之后从活着的根收完了整棵:账销掉,不留假的欠账", async () => {
+    const pid = sleeper();
+    const startedAt = iso(Date.now());
+    rows.push({ pid, ppid: 1, startedAt });
+    putTable();
+    const child = adoptedRoot(pid, startedAt);
+    writeFileSync(brokenPath, "fail");
+    try {
+      killByPid(pid, startedAt, { child });
+      await wait(500);
+    } finally { rmSync(brokenPath); }
+    assert.notEqual(await treeFault(child), null, "没答复的那一刀没记账");
+    await awaitGone(pid, "两秒后那次重试:根");
+    assert.equal(await treeFault(child), null);
   });
 
   // ── F1:活根整树 + 深层边 ────────────────────────────────────────────────

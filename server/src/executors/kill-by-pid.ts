@@ -7,12 +7,13 @@
 // 依赖方向照旧是单向的:它只用 platform / proc / 哨兵那边共用的身份判据,不反过来被 kill.ts
 // 以外的人依赖。使用方照旧 `import { killByPid } from "./kill.js"`(那边原样转出去)。
 import { execFileSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { IS_WINDOWS, isPidAlive, killTree } from "../platform.js";
 import { processGroupMembersSync } from "../process-generation.js";
 import { canShoot, killProvenUnit, reclaimState, refutesRoot } from "../monitor-reclaim-evidence.js";
-import { TREE_NOT_WHOLE, killTreeOfGeneration } from "../process-kill-win.js";
 import { signalMembers } from "./escapees.js";
+import { TREE_NOT_WHOLE, endTree } from "./root-kill.js";
 
 // 只有 pid 时的击杀(重启后接管的 agent 走这条 —— ChildProcess 句柄随上一个
 // server 进程一起没了,追踪 fd 的 WeakMap 也没了)。
@@ -24,13 +25,13 @@ export function killByPid(
   startedAt?: string | null,
   proof?: {
     unitToken?: string | null; outPath?: string | null;
-    /** 根结束了、底下没收全时叫一声,由手里有句柄的那一边把它记进收尾的结论(只有 Windows 会叫)。 */
-    onIncomplete?: (why: string) => void;
+    /** 收尾要用的那个句柄:Windows 上这一刀收没收完整棵,记在它名下(见 root-kill.ts)。 */
+    child?: ChildProcess;
   },
 ): void {
   if (!Number.isInteger(pid) || pid <= 1) return;
   if (IS_WINDOWS) {
-    void killOnHandle(pid, startedAt ?? null, proof?.onIncomplete).catch(() => {});
+    void killOnHandle(pid, startedAt ?? null, proof?.child).catch(() => {});
     return;
   }
   const unit = { unitToken: proof?.unitToken ?? null };
@@ -113,19 +114,18 @@ export function killByPid(
 
 /**
  * Windows 上的那一条:启动时刻带 7 位小数,本身就认得出一代,所以上面那几级证据都用不着,在句柄上核完就
- * 动手(process-kill-win.ts)。没答出来时两秒后再试一次。
+ * 动手(process-kill-win.ts)。没答出来、它又还在时,两秒后再试一次。
  */
 async function killOnHandle(
-  pid: number, startedAt: string | null, onIncomplete?: (why: string) => void,
+  pid: number, startedAt: string | null, child?: ChildProcess,
 ): Promise<void> {
-  const shoot = () => killTreeOfGeneration({ pid, gen: `t:${startedAt}` });
+  const shoot = () => endTree(child, { pid, gen: `t:${startedAt}` });
   let verdict = await shoot();
   if (verdict === null && isPidAlive(pid)) {
     await sleep(2000, undefined, { ref: false });
     verdict = await shoot();
   }
-  if (verdict === "partial") {
-    onIncomplete?.(TREE_NOT_WHOLE);
+  if (verdict === "partial" || (verdict === null && !isPidAlive(pid))) {
     console.warn(`[navi] pid=${pid} 已结束,但${TREE_NOT_WHOLE}`);
     return;
   }

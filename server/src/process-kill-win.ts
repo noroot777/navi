@@ -76,18 +76,18 @@ public static class NaviKill {
       if (born < expected || born - expected > 9) return "changed";
       if (!tree) { TerminateProcess(h, 1); return "hit"; }
       var ours = new Dictionary<uint, long>(); ours[pid] = born;
-      bool whole = Gather(ours, held);
+      bool whole = Gather(ours, held), early = !Running(h);
       for (int done = 0; done < held.Count; ) {
         for (; done < held.Count; done++) whole &= End(held[done]);
         whole &= Gather(ours, held);
       }
-      return whole ? "hit" : "partial";
+      return !whole ? "partial" : early ? "gone" : "hit";
     } finally { foreach (IntPtr one in held) CloseHandle(one); }
   }
+  static bool Running(IntPtr h) { uint code; return !GetExitCodeProcess(h, out code) || code == 259; }
   static bool End(IntPtr h) {
-    uint code;
     for (int i = 0; i < 50; i++) {
-      if (TerminateProcess(h, 1) || (GetExitCodeProcess(h, out code) && code != 259)) return true;
+      if (TerminateProcess(h, 1) || !Running(h)) return true;
       System.Threading.Thread.Sleep(20);
     }
     return false;
@@ -123,11 +123,12 @@ public static class NaviKill {
   }
 }`;
 
-/** `partial` 的说法,进清理结论和日志。 */
-export const TREE_NOT_WHOLE = "它名下的子进程没查全或没收全";
-
-/** `hit` 核对得上、动过手(整树:全都收掉了);`partial` 根动过手、底下没查全或没收全;`changed` 号上已经是别人;`unopened`/`unread` 没这个进程、或者不让碰。 */
-export type KillVerdict = "hit" | "partial" | "changed" | "unopened" | "unread";
+/**
+ * `hit` 核对得上、动过手(整树:找全的时候根还在,全都收掉了);`gone` 是它,但找全之前根就已经退了,接在根
+ * 下面的可能漏看;`partial` 根动过手、底下没查全或没收全;`changed` 号上已经是别人;`unopened`/`unread`
+ * 没这个进程、或者不让碰。最后三种一刀没发。
+ */
+export type KillVerdict = "hit" | "gone" | "partial" | "changed" | "unopened" | "unread";
 
 async function run(op: "Kill" | "KillTree", members: readonly ProcessMember[]): Promise<Map<number, KillVerdict> | null> {
   const calls = members.flatMap((m) => {
@@ -139,7 +140,7 @@ async function run(op: "Kill" | "KillTree", members: readonly ProcessMember[]): 
     "$ErrorActionPreference='Stop'", `Add-Type -TypeDefinition @'${KILL_CSHARP}\n'@`, ...calls,
   ].join("\n"), 10_000);
   return out === null ? null
-    : new Map([...out.matchAll(/^(\d+) (hit|partial|changed|unopened|unread)\s*$/gm)].map((m) => [Number(m[1]), m[2] as KillVerdict]));
+    : new Map([...out.matchAll(/^(\d+) (hit|gone|partial|changed|unopened|unread)\s*$/gm)].map((m) => [Number(m[1]), m[2] as KillVerdict]));
 }
 
 /**
@@ -152,7 +153,10 @@ export async function killSameGeneration(members: readonly ProcessMember[]): Pro
   return [...await run("Kill", members) ?? []].flatMap(([pid, verdict]) => verdict === "hit" ? [pid] : []);
 }
 
-/** 根连同它名下整棵树(见文件头)。`null` = 没答出来(PowerShell 起不来 / 代次认不出),一刀没发。 */
+/**
+ * 根连同它名下整棵树(见文件头)。`null` = 没收到答复:PowerShell 可能压根没起来,也可能已经结束了根、
+ * 做到一半才断的,两者从这里分不出来 —— 由 executors/root-kill.ts 那本账按「没收完」接着。
+ */
 export async function killTreeOfGeneration(root: ProcessMember): Promise<KillVerdict | null> {
   return (await run("KillTree", [root]))?.get(root.pid) ?? null;
 }

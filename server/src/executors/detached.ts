@@ -26,7 +26,6 @@ import {
   openTrackFd, registerTrackFd, shareTrackFdRegistration, shareChildIdentity, markAdoptedChild,
   killChild, killByPid, pidRunStillAlive, spawnAgent,
 } from "./spawn.js";
-import { noteRootFault } from "./root-kill.js";
 import { registerRootLife, shareRootLife } from "./root-life.js";
 import {
   adoptUnitToken, registerRunOutPath, registerUnitToken, seedUnitToken,
@@ -400,7 +399,7 @@ export function reattachDetachedAgent(opts: {
     kill: () => killByPid(opts.pid, opts.startedAt, {
       unitToken: opts.unitToken,
       outPath: opts.paths.out,
-      onIncomplete: (why) => noteRootFault(child, why),
+      child,
     }),
     // 注:这个合成品的 exitCode/signalCode 由下面的轮询补写,不是内核答案,所以它的身份
     // 由 markAdoptedChild 单独声明(见函数尾部)——cleanup 这条路不经过上面这个 kill。

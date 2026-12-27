@@ -27,7 +27,7 @@ import { processStartedAt, type UnitEvidence } from "../proc.js";
 import { askGenerations, type GenerationAsk } from "../process-generation.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
 import { runOutPathOf, unitTokenOf } from "./unit-token.js";
-import { killRoot, rootFaultOf } from "./root-kill.js";
+import { killRoot, treeFault } from "./root-kill.js";
 import { adoptedIdentityOf, askAdopted, childKillAuthorized, childStillOurs } from "./child-identity.js";
 import {
   fileHoldersAnswerable, probeFileHolders, releaseTrackEvidence, trackPathOf,
@@ -496,6 +496,8 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
     // 平台边界如实记在这里:**这一问只覆盖「还留着三条线索中任意一条」的后代** —— 收尾窗口里
     // 新起、又同时 `env -i` 洗掉记号、close 掉继承 fd、`setsid` 脱离进程树的那种,在当前平台上
     // 跟一个陌生进程读不出任何差别(`closed_at` 那段注释说的就是这条边界)。
+    // 还在途的那一刀先等它落地,这次扫描才是「动完手之后」的事实。
+    await treeFault(child);
     const final = await collectEscapees(child);
     const stillUp = runningPids(final.targets.map((m) => m.pid));
     const live = final.targets.filter((m) => stillUp.has(m.pid));
@@ -509,8 +511,9 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
     // 收尾不会因为中途出现过一次瞬时空洞、或者某个后代正常退出过,而平白押一笔债。
     const ask = await owed.ask();
     const left = owed.left(ask);
-    // 对根那几刀(含更早点停止时的)没把整棵收全:中间层退了,上面这次扫描就看不见更底下的,空名单不作数。
-    const torn = rootFaultOf(child);
+    // 对根那几刀(含更早点停止时的)没有答复说整棵都收掉了:中间层一退,上面这次扫描就看不见更底下的,
+    // 空名单不作数。根退没退不在这里参与判断。
+    const torn = await treeFault(child);
     return {
       ask,
       answered: answered && final.answered && !torn,
