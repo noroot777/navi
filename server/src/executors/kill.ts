@@ -6,6 +6,7 @@
 //   child-identity.ts   「这个号此刻还是不是它」—— 无依赖,三方共用
 //   track-evidence.ts   追踪 fd / 「谁还握着它」三档 / 租约 / 启动期清扫
 //   root-life.ts        根这一代的存活区间(登记在创建那一刻,只有确证退出能封上界)
+//   root-kill.ts        对根下的每一刀(Windows 上核代次和终止在同一个句柄上)
 //   lineage.ts          从拓扑生成可击杀目标:逐边核父代
 //   escapees.ts         逃逸后代的枚举与下刀(根落点 → 逐边核 → 名单)
 //   kernel-confine.ts   **内核圈定**:cgroup v2 / Job Object 维护的确定集合(+ confine-job.ts)
@@ -21,11 +22,12 @@
 //
 // 老使用方照旧从 `spawn.js` / `kill.js` import:下面把各层的导出原样转出去。
 import type { ChildProcess } from "node:child_process";
-import { killTree, runningPids } from "../platform.js";
-import { processStartedAt, type ProcessInfo, type UnitEvidence } from "../proc.js";
+import { runningPids } from "../platform.js";
+import { processStartedAt, type UnitEvidence } from "../proc.js";
 import { askGenerations, type GenerationAsk } from "../process-generation.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
 import { runOutPathOf, unitTokenOf } from "./unit-token.js";
+import { killRoot } from "./root-kill.js";
 import { adoptedIdentityOf, askAdopted, childKillAuthorized, childStillOurs } from "./child-identity.js";
 import {
   fileHoldersAnswerable, probeFileHolders, releaseTrackEvidence, trackPathOf,
@@ -529,10 +531,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 判据与 killChild 同一条:以前这里问的是 `isPidAlive`,那只能证明「有人占着这个号」——
   // 根进程先退出、号被复用之后,它指向的已经是别人(第 1 轮审查 F2)。根进程已退出就只扫
   // 后代,一刀都不往那个号上发。
-  if (child.pid && childKillAuthorized(child, await askAdopted(child))) {
-    targets.add(child.pid);
-    killTree(child.pid, "SIGTERM");
-  }
+  if (child.pid && await killRoot(child, "SIGTERM")) targets.add(child.pid);
   // **整圈也挨这一刀**。归属已经由内核证明,所以这一刀不需要先过一遍身份判据 —— 那几台
   // 设备的判据是为「只有一个号、证不出归属」那种情形准备的。圈是空的就是空操作。
   if (confine) await killConfined(confine, "SIGTERM");
@@ -563,8 +562,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 照旧留在账本上(`confineOwn` 下刀之前就入了账),所以这条路上一份责任都不会少。
   const killed: CleanupOpen[] = [];
   // 等的这 2 秒里根进程可能自己退了,号随时会被复用 —— 补刀前按同一判据再确认一次。
-  if (child.pid && stubborn.includes(child.pid) && childKillAuthorized(child, await askAdopted(child))) {
-    killTree(child.pid, "SIGKILL");
+  if (child.pid && stubborn.includes(child.pid) && await killRoot(child, "SIGKILL")) {
     killed.push({ pid: child.pid, gen: null, why: "这次运行的根,补过刀" });
   }
   // 后代的补刀**按账上那份身份事实**:这 2 秒里它们正被 SIGTERM 催着退出,有的会顺手把
@@ -596,31 +594,25 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
 // ②killEscapees 按继承 fd / 已确认的根反查逃出进程组的后代(nohup 孤儿等),各自按代次
 // 复核后处理;③2s 后对残存者(含期间新逃逸的、以及中途把 fd 关掉的)统一补 SIGKILL。
 //
-// **Windows 上第①层换成 `taskkill /T /F`,而且没有「优雅」这一档。** Windows 只有
+// **Windows 上第①层换成在句柄上核过代次的整树强杀(root-kill.ts),而且没有「优雅」这一档。** Windows 只有
 // GUI 窗口收得到 WM_CLOSE,控制台程序不吃;Ctrl+C 只能发给同一个控制台组,而 agent
 // 是 DETACHED_PROCESS 起的(没有控制台)。所以第一发就是强杀,CLI 没有落盘/收尾的
 // 机会 —— 这是平台限制,如实记在这里。第②层退化成纯 ppid 树遍历(见 killEscapees),
 // 第③层仍在(确认死透)。
 export function killChild(child: ChildProcess): void {
   if (typeof child.kill !== "function") return;
-  const shoot = (sig: NodeJS.Signals, info?: ProcessInfo | null) => {
-    // 身份先于信号:已经 reap 过的号可能已经是别人的了(判据见 childKillAuthorized)。
-    if (!childKillAuthorized(child, info)) return;
+  const signal = (sig: NodeJS.Signals) => {
+    // 身份先于信号:已经 reap 过的号可能已经是别人的了(判据见 root-kill.ts)。
     if (child.pid) {
-      killTree(child.pid, sig);
+      void killRoot(child, sig).catch(() => {});
       return;
     }
+    if (!childKillAuthorized(child)) return;
     try {
       child.kill(sig);
     } catch {
       /* already gone */
     }
-  };
-  // 只有 Windows 上接回来的那种要等一问;其余都在这一步里当场发出去。
-  const signal = (sig: NodeJS.Signals) => {
-    const asked = askAdopted(child);
-    if (asked) void asked.then((info) => shoot(sig, info)).catch(() => {});
-    else shoot(sig);
   };
   // **先发根信号、再异步进 killEscapees** 这个顺序本身没问题,但它要求「活着才取得到」的
   // 那份证据在**这之前**就已经到手:快退出的根赶在第一次快照之前就没了(第 17 轮审查 F3

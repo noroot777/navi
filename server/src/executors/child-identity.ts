@@ -67,6 +67,12 @@ export function askAdopted(child: ChildProcess): Promise<ProcessInfo | null> | u
   return adopted ? inspectProcessAsync(adopted.pid) : undefined;
 }
 
+/** 自己 spawn 的那个真进程(合成句柄给它背后那份);接回来的给 `null`。 */
+export function ownProcessOf(child: ChildProcess): ChildProcess | null {
+  const identity = childIdentities.get(child);
+  return identity ? identity.kind === "real" ? identity.source : null : child;
+}
+
 const ownExitState = (child: ChildProcess): boolean => child.exitCode === null && child.signalCode === null;
 
 /**

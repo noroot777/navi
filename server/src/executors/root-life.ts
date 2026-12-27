@@ -36,14 +36,15 @@
 // 了;Windows 上又读不到别人的环境块(记号这一问结构性 `unprovable`),所以 `childKillAuthorized`
 // 永远答不出 ours。那一档如实退化成「留债、不下刀」。
 import type { ChildProcess } from "node:child_process";
-import { isPidAlive } from "../platform.js";
-import type { ProcessInfo } from "../proc.js";
+import { IS_WINDOWS, isPidAlive } from "../platform.js";
+import { processStartedAt, type ProcessInfo } from "../proc.js";
 import {
-  sameGenerationSource,
+  processGenerationsAsync, sameGenerationSource,
   type ProcessGeneration, type ProcessTableSnapshot,
 } from "../process-generation.js";
 import { genResolutionMs, genStartedAtMs } from "../process-subtrees.js";
-import { childKillAuthorized, childStillOurs } from "./child-identity.js";
+import { adoptedIdentityOf, childKillAuthorized, childStillOurs } from "./child-identity.js";
+import { fileTimeOf } from "../process-kill-win.js";
 import type { LineageStand } from "./lineage.js";
 
 type RootLife = {
@@ -59,6 +60,8 @@ type RootLife = {
 // 合成句柄与真进程共享**同一个对象**(不是拷贝):两边任一处更新都看得见,而且不必让每个
 // 创建入口记得把更新转发一遍。
 const rootLives = new WeakMap<ChildProcess, RootLife>();
+/** 还没退的那些,按号找(内核在它退之前不会把号给别人)。 */
+const livePids = new Map<number, RootLife>();
 
 /**
  * **创建那一刻**登记这一代的下界(四个 spawn 入口各一处)。
@@ -73,6 +76,7 @@ export function registerRootLife(child: ChildProcess, bornAtMs: number): void {
   // 最紧的那份上界:`exit` 是内核 reap 的那一刻。句柄是刚出厂的,所以这个监听一定挂得上
   // (上一版把登记放在清扫时,那时句柄可能早就退了 —— Node 不会补发 `exit`)。
   if (typeof child.once === "function") {
+    livePids.set(life.pid, life);
     child.once("exit", () => closeRootLife(life));
   }
 }
@@ -83,9 +87,45 @@ export function shareRootLife(source: ChildProcess, target: ChildProcess): void 
   if (life) rootLives.set(target, life);
 }
 
+/**
+ * 刚起的这一轮是什么时候起的(要落库,重启后靠它认人)。答案顺手记给这一代:Windows 上停止时要拿代次去核,
+ * 现查一次得多等半秒。查完它还没退,读到的才是它。
+ */
+export async function runStartedAt(pid: number): Promise<string | null> {
+  const life = livePids.get(pid);
+  const startedAt = await processStartedAt(pid);
+  if (IS_WINDOWS && startedAt && life && life.exitedAt === null) life.gen ??= `t:${startedAt}`;
+  return startedAt;
+}
+
+/**
+ * **根这一代的代次**,Windows 上对根下刀时交给句柄去核的那一份(见 root-kill.ts)。
+ *
+ * `ours: false` ⇒ 不许下刀:自己 spawn 的已经退了;或者接回来的当初没记下能认出一代的启动时刻。
+ * 接回来的只用接管时记下的那一份,不现查 —— 现查到的可能是号的新主人。自己 spawn 的先用表上读到过的,
+ * 没有才现查,查完再确认一次它还没退:前后都是它,中间读到的才是它。
+ */
+export async function rootGeneration(
+  child: ChildProcess,
+): Promise<{ gen: ProcessGeneration | null; ours: boolean }> {
+  const adopted = adoptedIdentityOf(child);
+  if (adopted) {
+    const gen: ProcessGeneration = `t:${adopted.startedAt}`;
+    return fileTimeOf(gen) === null ? { gen: null, ours: false } : { gen, ours: true };
+  }
+  if (!childStillOurs(child)) return { gen: null, ours: false };
+  const life = rootLives.get(child);
+  if (life?.gen) return { gen: life.gen, ours: true };
+  const gen = (await processGenerationsAsync([child.pid!])).get(child.pid!) ?? null;
+  if (!childStillOurs(child)) return { gen: null, ours: false };
+  if (life && gen) life.gen ??= gen;
+  return { gen, ours: true };
+}
+
 /** 上界只在这里写,而且只接**正面**退出证据(见②)。写过一次就不再改。 */
 function closeRootLife(life: RootLife): void {
   if (life.exitedAt === null) life.exitedAt = Date.now();
+  if (livePids.get(life.pid) === life) livePids.delete(life.pid);
 }
 
 /**

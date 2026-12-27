@@ -114,9 +114,12 @@ try {
   }
 } finally {
   const { killByPid } = await import("../src/executors/kill.js");
+  const { isPidAlive } = await import("../src/platform.js");
   for (const child of fixtures) { child.stdin?.destroy(); if (child.exitCode === null) child.kill(); }
   for (const writer of writers) killByPid(writer.pid, writer.startedAt);
-  await sleep(500);
+  // 停止是异步的,而 Windows 不许删还有进程开着的文件:等它们真退了再删。
+  const left = () => [...fixtures.map((child) => child.pid!), ...writers.map((writer) => writer.pid)].filter(isPidAlive);
+  for (let i = 0; i < 100 && left().length; i += 1) await sleep(100);
   clearInterval(keepAlive);
   rmSync(root, { recursive: true, force: true });
 }

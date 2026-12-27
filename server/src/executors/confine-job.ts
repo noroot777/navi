@@ -58,7 +58,7 @@
 // 唯一一台能把「还有成员活着」正面证出来的设备。
 //
 // 刀只有一档也是平台本来的样子:`TerminateJobObject` 没有「优雅」这一说,而 Windows 上
-// 既有的第一刀本来就是 `taskkill /T /F`(见 kill.ts 的 `killChild`),所以这里把 TERM 和
+// 既有的第一刀本来就是 整树强杀(见 root-kill.ts),所以这里把 TERM 和
 // KILL 都映射到它,不新增任何破坏性。
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";

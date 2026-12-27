@@ -7,9 +7,11 @@
 // 依赖方向照旧是单向的:它只用 platform / proc / 哨兵那边共用的身份判据,不反过来被 kill.ts
 // 以外的人依赖。使用方照旧 `import { killByPid } from "./kill.js"`(那边原样转出去)。
 import { execFileSync } from "node:child_process";
-import { IS_WINDOWS, killTree } from "../platform.js";
+import { setTimeout as sleep } from "node:timers/promises";
+import { IS_WINDOWS, isPidAlive, killTree } from "../platform.js";
 import { processGroupMembersSync } from "../process-generation.js";
 import { canShoot, killProvenUnit, reclaimState, refutesRoot } from "../monitor-reclaim-evidence.js";
+import { killTreeOfGeneration } from "../process-kill-win.js";
 import { signalMembers } from "./escapees.js";
 
 // 只有 pid 时的击杀(重启后接管的 agent 走这条 —— ChildProcess 句柄随上一个
@@ -23,6 +25,10 @@ export function killByPid(
   proof?: { unitToken?: string | null; outPath?: string | null },
 ): void {
   if (!Number.isInteger(pid) || pid <= 1) return;
+  if (IS_WINDOWS) {
+    void killOnHandle(pid, startedAt ?? null).catch(() => {});
+    return;
+  }
   const unit = { unitToken: proof?.unitToken ?? null };
   // ① 记号那一问。判档这一次只为分流;**下刀本身不吃这份快照** —— killProvenUnit 自己
   // `fresh` 取证,授权不跨出它那个同步段(理由见那边第 13/14 轮审查那几段注释)。
@@ -99,6 +105,23 @@ export function killByPid(
     + `输出文件${proof?.outPath ? "上没有它的 stdout" : "未提供"}),`
     + "按「证不出就不下刀」处理:没有发送任何信号",
   );
+}
+
+/**
+ * Windows 上的那一条:启动时刻带 7 位小数,本身就认得出一代,所以上面那几级证据都用不着,在句柄上核完就
+ * 动手(process-kill-win.ts)。没答出来时两秒后再试一次。
+ */
+async function killOnHandle(pid: number, startedAt: string | null): Promise<void> {
+  const shoot = () => killTreeOfGeneration({ pid, gen: `t:${startedAt}` });
+  let verdict = await shoot();
+  if (verdict === null && isPidAlive(pid)) {
+    await sleep(2000, undefined, { ref: false });
+    verdict = await shoot();
+  }
+  if (verdict === "hit" || !isPidAlive(pid)) return;
+  console.warn(`[navi] pid=${pid} 没有结束:${verdict === "changed"
+    ? "这个号上现在是另一个进程(记录在案的启动时刻对不上)"
+    : `没能核对它是不是这一次运行(记录在案的启动时刻 ${startedAt ?? "没有"},结果 ${verdict ?? "没答出来"})`}`);
 }
 
 /**

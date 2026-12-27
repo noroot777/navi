@@ -30,7 +30,7 @@ import { resolveExecutorWithProfile } from "./executors/index.js";
 import { dispatchRejection, executorOwnerScope, noteExecutorDowngrade } from "./auth/dispatch-gate.js";
 import type { RunHandle } from "./executors/types.js";
 import { detachedPathsFor } from "./executors/detached.js";
-import { processStartedAt } from "./proc.js";
+import { runStartedAt } from "./executors/root-life.js";
 import { RUNS_DIR } from "./paths.js";
 import { DeliveryCrossingUnwritable, recordDeliveryCrossing } from "./delivery-crossing.js";
 import { createTurnInputSettlement } from "./turn-input-settlement.js";
@@ -457,7 +457,7 @@ export async function continueTask(
     // inheriting the task's worktree/branch from its first session.
     let cliSessionId = cliResume ? prev!.cliSessionId! : handle.sessionId;
     const runningHandle = handle;
-    const agentStartedAt = runningHandle.detached ? await processStartedAt(runningHandle.detached.pid) : null;
+    const agentStartedAt = runningHandle.detached ? await runStartedAt(runningHandle.detached.pid) : null;
     const persistRunner = async (store: Pick<typeof db, "insert" | "update">) => {
       if (resuming) {
         // New turn on the same session row: mark it live (clear the prior turn's
