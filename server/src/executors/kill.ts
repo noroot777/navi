@@ -27,7 +27,7 @@ import { processStartedAt, type UnitEvidence } from "../proc.js";
 import { askGenerations, type GenerationAsk } from "../process-generation.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
 import { runOutPathOf, unitTokenOf } from "./unit-token.js";
-import { killRoot } from "./root-kill.js";
+import { killRoot, rootFaultOf } from "./root-kill.js";
 import { adoptedIdentityOf, askAdopted, childKillAuthorized, childStillOurs } from "./child-identity.js";
 import {
   fileHoldersAnswerable, probeFileHolders, releaseTrackEvidence, trackPathOf,
@@ -509,10 +509,12 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
     // 收尾不会因为中途出现过一次瞬时空洞、或者某个后代正常退出过,而平白押一笔债。
     const ask = await owed.ask();
     const left = owed.left(ask);
+    // 对根那几刀(含更早点停止时的)没把整棵收全:中间层退了,上面这次扫描就看不见更底下的,空名单不作数。
+    const torn = rootFaultOf(child);
     return {
       ask,
-      answered: answered && final.answered,
-      faults: [...faults, ...final.faults.filter((f) => !faults.includes(f))],
+      answered: answered && final.answered && !torn,
+      faults: [...new Set([...faults, ...final.faults, ...torn ? [torn] : []])],
       open: left,
       // 残存者两份并起来:这一轮朝它开过刀还活着的,以及收尾之后这次扫描新认下来的活成员。
       // **「不敢下刀」的那些不进这里**:这一档的说法是「下过刀仍活着」,把没下过刀的算进来

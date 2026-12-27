@@ -14,7 +14,12 @@
 // **整棵树也一样**(`KillTree`,给根用)。`taskkill /T` 只认号:根那一代得先在别处核过,核完到它打开目标
 // 之间号照样能换主人。这里从核过的根往下走,每一层都先拿住句柄,再在那个句柄上问「你父亲是几号、你什么
 // 时候起的」。父亲的句柄还握着,它的号从它出生到现在就只属于它;所以父号对得上、又比父亲晚起的,一定是
-// 它生的,不会是号的上一任留下的。先结束父亲再找孩子,找到没有新的为止,中途派生的也跑不掉。
+// 它生的,不会是号的上一任留下的。
+//
+// **先把整棵找全、句柄都拿在手里,再动手**。中间那一层常常父亲一退自己也跟着退,它一退,底下那个就再也
+// 接不回来了 —— 边找边杀等于自己把路拆掉。动完手再找一遍,补上这期间新派生的,到没有新的为止。有一步
+// 没问出来(列不出进程、打不开、读不到父号)就答 `partial`,不冒充整棵都收掉了。正在退的那种系统会拒绝
+// 终止、退出码又还没写上,所以 `End` 会等它一小会儿,不把它算成没收掉。
 //
 // 权限只要「终止 + 查基本信息」(同 taskkill)。.NET 的 `Process.Kill()` 要的是全部权限,真机上有几个
 // 进程因此打不开,而只要这两项就打得开。
@@ -46,10 +51,11 @@ public static class NaviKill {
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetProcessTimes(IntPtr h, out long born, out long exited, out long kernel, out long user);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr h, uint code);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
   [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int kind, [Out] IntPtr[] info, int size, out int used);
   [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool Process32FirstW(IntPtr snap, ref Entry e);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool Process32NextW(IntPtr snap, ref Entry e);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32FirstW(IntPtr snap, ref Entry e);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool Process32NextW(IntPtr snap, ref Entry e);
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] struct Entry {
     public uint size, usage, pid; public IntPtr heap; public uint module, threads, parent; public int priority; public uint flags;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string file;
@@ -68,40 +74,60 @@ public static class NaviKill {
       long born;
       if (!Born(h, out born)) return "unread";
       if (born < expected || born - expected > 9) return "changed";
-      TerminateProcess(h, 1);
-      if (tree) Descend(pid, born, held);
-      return "hit";
+      if (!tree) { TerminateProcess(h, 1); return "hit"; }
+      var ours = new Dictionary<uint, long>(); ours[pid] = born;
+      bool whole = Gather(ours, held);
+      for (int done = 0; done < held.Count; ) {
+        for (; done < held.Count; done++) whole &= End(held[done]);
+        whole &= Gather(ours, held);
+      }
+      return whole ? "hit" : "partial";
     } finally { foreach (IntPtr one in held) CloseHandle(one); }
   }
-  static void Descend(uint root, long rootBorn, List<IntPtr> held) {
-    var ours = new Dictionary<uint, long>(); ours[root] = rootBorn;
+  static bool End(IntPtr h) {
+    uint code;
+    for (int i = 0; i < 50; i++) {
+      if (TerminateProcess(h, 1) || (GetExitCodeProcess(h, out code) && code != 259)) return true;
+      System.Threading.Thread.Sleep(20);
+    }
+    return false;
+  }
+  static bool Gather(Dictionary<uint, long> ours, List<IntPtr> held) {
+    bool whole = true;
     for (bool more = true; more; ) {
       more = false;
-      foreach (uint pid in Candidates(ours)) {
+      var candidates = Candidates(ours);
+      if (candidates == null) return false;
+      foreach (uint pid in candidates) {
         IntPtr h = OpenProcess(0x1001, false, pid);
-        if (h == IntPtr.Zero) continue;
+        if (h == IntPtr.Zero) { if (Marshal.GetLastWin32Error() != 87) whole = false; continue; }
         long born, parentBorn; int used; var info = new IntPtr[6];
-        if (Born(h, out born) && NtQueryInformationProcess(h, 0, info, 6 * IntPtr.Size, out used) == 0
-            && ours.TryGetValue((uint)info[5].ToInt64(), out parentBorn) && born > parentBorn) {
-          held.Add(h); ours[pid] = born; TerminateProcess(h, 1); more = true;
-        } else CloseHandle(h);
+        bool read = Born(h, out born) && NtQueryInformationProcess(h, 0, info, 6 * IntPtr.Size, out used) == 0;
+        if (read && ours.TryGetValue((uint)info[5].ToInt64(), out parentBorn) && born > parentBorn) {
+          held.Add(h); ours[pid] = born; more = true;
+        } else { CloseHandle(h); if (!read) whole = false; }
       }
     }
+    return whole;
   }
   static List<uint> Candidates(Dictionary<uint, long> ours) {
-    var found = new List<uint>();
     IntPtr snap = CreateToolhelp32Snapshot(2, 0);
-    if (snap == new IntPtr(-1)) return found;
-    var e = new Entry(); e.size = (uint)Marshal.SizeOf(typeof(Entry));
-    for (bool ok = Process32FirstW(snap, ref e); ok; ok = Process32NextW(snap, ref e))
-      if (ours.ContainsKey(e.parent) && !ours.ContainsKey(e.pid)) found.Add(e.pid);
-    CloseHandle(snap);
-    return found;
+    if (snap == new IntPtr(-1)) return null;
+    try {
+      var found = new List<uint>();
+      var e = new Entry(); e.size = (uint)Marshal.SizeOf(typeof(Entry));
+      for (bool ok = Process32FirstW(snap, ref e); ok; ok = Process32NextW(snap, ref e))
+        if (ours.ContainsKey(e.parent) && !ours.ContainsKey(e.pid)) found.Add(e.pid);
+      return Marshal.GetLastWin32Error() == 18 ? found : null;
+    } finally { CloseHandle(snap); }
   }
 }`;
 
-/** `hit` 核对得上、动过手;`changed` 号上已经是别人;`unopened`/`unread` 没这个进程、或者不让碰。 */
-export type KillVerdict = "hit" | "changed" | "unopened" | "unread";
+/** `partial` 的说法,进清理结论和日志。 */
+export const TREE_NOT_WHOLE = "它名下的子进程没查全或没收全";
+
+/** `hit` 核对得上、动过手(整树:全都收掉了);`partial` 根动过手、底下没查全或没收全;`changed` 号上已经是别人;`unopened`/`unread` 没这个进程、或者不让碰。 */
+export type KillVerdict = "hit" | "partial" | "changed" | "unopened" | "unread";
 
 async function run(op: "Kill" | "KillTree", members: readonly ProcessMember[]): Promise<Map<number, KillVerdict> | null> {
   const calls = members.flatMap((m) => {
@@ -113,7 +139,7 @@ async function run(op: "Kill" | "KillTree", members: readonly ProcessMember[]): 
     "$ErrorActionPreference='Stop'", `Add-Type -TypeDefinition @'${KILL_CSHARP}\n'@`, ...calls,
   ].join("\n"), 10_000);
   return out === null ? null
-    : new Map([...out.matchAll(/^(\d+) (hit|changed|unopened|unread)\s*$/gm)].map((m) => [Number(m[1]), m[2] as KillVerdict]));
+    : new Map([...out.matchAll(/^(\d+) (hit|partial|changed|unopened|unread)\s*$/gm)].map((m) => [Number(m[1]), m[2] as KillVerdict]));
 }
 
 /**

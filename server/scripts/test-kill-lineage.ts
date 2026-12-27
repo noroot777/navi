@@ -42,6 +42,8 @@ const shimDir = join(home, "bin");
 /** 下刀那一刻号上真正的那一代(`pid\t启动时刻`);没写的就是表上那一行。用来摆「查完之后换了主人」。 */
 const nowPath = join(home, "now.tsv");
 const brokenPath = join(home, "powershell-broken");
+/** 有这个文件时,整树那一刀只结束根、答「底下没查全」。 */
+const partialPath = join(home, "tree-partial");
 const taskkillLog = join(home, "taskkill.log");
 process.env.NAVI_DB = join(home, "ash.db");
 // 下面当执行器起的只有这一个：本机上是 shim 目录里那个指向 node 的 `node.exe`。
@@ -49,8 +51,8 @@ process.env.NAVI_TEST_AGENT_BIN = NATIVE_WINDOWS ? process.execPath : shimDir;
 
 // ── 夹具:三个可执行文件 ──────────────────────────────────────────────────────
 // 进程表那一问走**真实的系统工具边界**(`platform.ts` 的 `runPowerShell` / `powerShellSync`
-// 都把脚本写进标准输入),单进程查询和「按代次下刀」走同一个出口。`taskkill` 也摆一个,只为记下有没有人用它:
-// 它只认号、不认代次,这几条路上一次都不该出现。
+// 都把脚本写进标准输入),单进程查询和「按代次下刀」走同一个出口。`taskkill` 也摆一个:真的连子孙一起结束,
+// 并记下谁用过它 —— 它只认号、不认代次,只有「PowerShell 用不了、句柄又在自己手里」那一条路该出现。
 //
 // 表里**有哪几行是夹具给的,哪一行还活着是内核答的**:shim 每次都按 `kill -0` 过滤一遍。
 // 这一点很要紧 —— 不然「下过刀之后它退了没有」这一问会被一张静态表骗过去。
@@ -62,18 +64,21 @@ if (!NATIVE_WINDOWS) {
     "const fs = require('node:fs');",
     "const script = fs.readFileSync(0, 'utf8');",
     "if (!script) process.exit(0);",
-    `if (fs.existsSync(${JSON.stringify(brokenPath)})) process.exit(1);`,
+    `const broken = fs.existsSync(${JSON.stringify(brokenPath)}) && fs.readFileSync(${JSON.stringify(brokenPath)}, 'utf8');`,
+    "if (broken === 'hang') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4500);",
+    "if (broken !== false) process.exit(1);",
     "const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };",
     `const lines = fs.readFileSync(${JSON.stringify(tablePath)}, 'utf8').split('\\n').filter((l) => l.trim());`,
     // 按代次下刀那一问:表上那一行的启动时刻换成 FILETIME,跟交进来的那个对得上才关。
     "const kills = [...script.matchAll(/\\[NaviKill\\]::Kill(?:Tree)?\\((\\d+), (\\d+)\\)/g)];",
     `const now = fs.existsSync(${JSON.stringify(nowPath)}) ? fs.readFileSync(${JSON.stringify(nowPath)}, 'utf8').split('\\n') : [];`,
+    `const torn = fs.existsSync(${JSON.stringify(partialPath)});`,
     "for (const [, pid, born] of kills) {",
     "  const at = (now.find((l) => l.split('\\t')[0] === pid)?.split('\\t')[1])",
     "    ?? lines.find((l) => l.split('\\t')[0] === pid)?.split('\\t')[2];",
     "  const same = at && BigInt(Date.parse(at)) * 10000n + 116444736000000000n === BigInt(born);",
     "  if (same) try { process.kill(Number(pid), 'SIGKILL'); } catch {}",
-    "  console.log(pid + (same ? ' hit' : ' changed'));",
+    "  console.log(pid + (!same ? ' changed' : torn ? ' partial' : ' hit'));",
     "}",
     "if (kills.length) process.exit(0);",
     "for (const line of lines) {",
@@ -89,7 +94,8 @@ if (!NATIVE_WINDOWS) {
     `echo "$@" >> '${taskkillLog}'`,
     'pid=""',
     'while [ $# -gt 0 ]; do if [ "$1" = "/PID" ]; then pid="$2"; fi; shift; done',
-    '[ -n "$pid" ] && kill -9 "$pid" 2>/dev/null',
+    'tree() { for kid in $(pgrep -P "$1"); do tree "$kid"; done; echo "$1"; }',
+    '[ -n "$pid" ] && kill -9 $(tree "$pid") 2>/dev/null',
     "exit 0",
   ].join("\n"));
   chmodSync(taskkill, 0o755);
@@ -361,6 +367,14 @@ function sleeper(): number {
   return proc.pid!;
 }
 
+/** 重启之后接回来的根:手里没有句柄,只有当初记下的启动时刻。 */
+function adoptedRoot(pid: number, startedAt: string): ChildProcess {
+  const adopted: any = new EventEmitter();
+  Object.assign(adopted, { pid, exitCode: null, signalCode: null, kill: () => true });
+  markAdoptedChild(adopted, pid, startedAt);
+  return adopted;
+}
+
 async function awaitGone(pid: number, what: string): Promise<void> {
   for (let i = 0; i < 200 && isPidAlive(pid); i += 1) await wait(25);
   assert.equal(isPidAlive(pid), false, `${what}没退`);
@@ -433,9 +447,7 @@ if (!NATIVE_WINDOWS) {
       const startedAt = iso(Date.now());
       rows.push({ pid, ppid: 1, startedAt });
       putTable();
-      const adopted: any = new EventEmitter();
-      Object.assign(adopted, { pid, exitCode: null, signalCode: null, kill: () => true });
-      markAdoptedChild(adopted, pid, startedAt);
+      const adopted = adoptedRoot(pid, startedAt);
       const blocking = await syncPowerShellCalls(async () => {
         if (how === "cleanup") await cleanupAfterRun(adopted);
         else if (how === "stop") killChild(adopted);
@@ -453,9 +465,7 @@ if (!NATIVE_WINDOWS) {
       rows.push({ pid, ppid: 1, startedAt: recorded });       // 进程表上读到的一直是旧那一代
       putTable();
       writeFileSync(nowPath, `${pid}\t${iso(Date.now())}\n`);
-      const adopted: any = new EventEmitter();
-      Object.assign(adopted, { pid, exitCode: null, signalCode: null, kill: () => true });
-      markAdoptedChild(adopted, pid, recorded);
+      const adopted = adoptedRoot(pid, recorded);
       if (how === "cleanup") await cleanupAfterRun(adopted);
       else if (how === "stop") killChild(adopted);
       else killByPid(pid, recorded);
@@ -468,14 +478,57 @@ if (!NATIVE_WINDOWS) {
     putTable();
   });
 
-  await check("PowerShell 用不了:自己起的那个仍然停得掉(Node 握着它的句柄)", async () => {
-    const own = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
-    spawned.push(own.pid!);
-    writeFileSync(brokenPath, "");
+  await check("PowerShell 报错或卡住:自己起的那个仍然连后代一起停得掉(Node 握着它的句柄)", async () => {
+    for (const how of ["fail", "hang"]) {
+      const own = spawn(process.execPath, ["-e", "const c=require('node:child_process').spawn(process.execPath,"
+        + "['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore'});console.log(c.pid);setInterval(()=>{},1000)"],
+      { stdio: ["ignore", "pipe", "ignore"] });
+      const [said] = await once(own.stdout!, "data");
+      const kid = Number(String(said));
+      spawned.push(own.pid!, kid);
+      writeFileSync(brokenPath, how);
+      try {
+        killChild(own);
+        await awaitGone(own.pid!, `${how}:自己起的进程`);
+        await awaitGone(kid, `${how}:它的后代`);
+      } finally { rmSync(brokenPath); }
+      assert.equal(readFileSync(taskkillLog, "utf8").trim(), `/PID ${own.pid} /T /F`);
+      rmSync(taskkillLog);
+    }
+  });
+
+  await check("PowerShell 用不了:接回来的那种一刀不发,责任留着", async () => {
+    const pid = sleeper();
+    const adopted = adoptedRoot(pid, iso(Date.now()));
+    writeFileSync(brokenPath, "fail");
     try {
-      killChild(own);
-      await awaitGone(own.pid!, "自己起的进程");
+      assert.notEqual((await cleanupAfterRun(adopted)).kind, "empty");
+      assert.equal(isPidAlive(pid), true, "没有句柄也没核过代次,却动了手");
     } finally { rmSync(brokenPath); }
+  });
+
+  await check("根结束了、底下没收全:清理不许答「收干净了」", async () => {
+    writeFileSync(partialPath, "");
+    try {
+      for (const how of ["own", "adopted", "handle"] as const) {
+        const own = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+        const pid = own.pid!;
+        const startedAt = iso(Date.now());
+        spawned.push(pid);
+        rows.push({ pid, ppid: process.pid, startedAt });
+        putTable();
+        const child = how === "own" ? own : adoptedRoot(pid, startedAt);
+        if (how === "handle") {                    // 停止那一刀先走完,收尾是之后另来的一次
+          killChild(child);
+          await awaitGone(pid, "根");
+          await wait(200);
+        }
+        const result = await cleanupAfterRun(child);
+        assert.match(JSON.stringify(result), /没查全/, `${how}:${JSON.stringify(result)}`);
+        assert.notEqual(result.kind, "empty", how);
+        await awaitGone(pid, "根");
+      }
+    } finally { rmSync(partialPath); }
   });
 
   // ── F1:活根整树 + 深层边 ────────────────────────────────────────────────
@@ -507,7 +560,7 @@ if (!NATIVE_WINDOWS) {
     run.letExit();
   });
 
-  await check("上面每一条路都没用过只认号的 taskkill", () => {
+  await check("其余每一条路都没用过只认号的 taskkill", () => {
     assert.equal(existsSync(taskkillLog) ? readFileSync(taskkillLog, "utf8") : "", "");
   });
 }
@@ -557,9 +610,7 @@ if (NATIVE_WINDOWS) {
       const startedAt = (await processGenerationsAsync([top.pid!])).get(top.pid!)!.slice(2);
       const stale = iso(Date.now() - 60_000);
       const shoot = async (at: string): Promise<void> => {
-        const adopted: any = new EventEmitter();
-        Object.assign(adopted, { pid: top.pid, exitCode: null, signalCode: null, kill: () => true });
-        markAdoptedChild(adopted, top.pid!, at);
+        const adopted = adoptedRoot(top.pid!, at);
         if (how === "tree") {
           assert.equal(await killTreeOfGeneration({ pid: top.pid!, gen: `t:${at}` }), at === stale ? "changed" : "hit");
         } else if (how === "stop") killChild(adopted);
@@ -575,6 +626,9 @@ if (NATIVE_WINDOWS) {
       assert.deepEqual(blocking, [], how);
     }
   });
+
+  const { winTreeCases } = await import("./win-tree-cases.js");
+  await winTreeCases({ home, spawned, check, awaitGone });
 }
 
 for (const pid of spawned) { try { if (isPidAlive(pid)) process.kill(pid, "SIGKILL"); } catch { /* 已经没了 */ } }

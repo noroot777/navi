@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { IS_WINDOWS, isPidAlive, killTree } from "../platform.js";
 import { processGroupMembersSync } from "../process-generation.js";
 import { canShoot, killProvenUnit, reclaimState, refutesRoot } from "../monitor-reclaim-evidence.js";
-import { killTreeOfGeneration } from "../process-kill-win.js";
+import { TREE_NOT_WHOLE, killTreeOfGeneration } from "../process-kill-win.js";
 import { signalMembers } from "./escapees.js";
 
 // 只有 pid 时的击杀(重启后接管的 agent 走这条 —— ChildProcess 句柄随上一个
@@ -22,11 +22,15 @@ import { signalMembers } from "./escapees.js";
 export function killByPid(
   pid: number,
   startedAt?: string | null,
-  proof?: { unitToken?: string | null; outPath?: string | null },
+  proof?: {
+    unitToken?: string | null; outPath?: string | null;
+    /** 根结束了、底下没收全时叫一声,由手里有句柄的那一边把它记进收尾的结论(只有 Windows 会叫)。 */
+    onIncomplete?: (why: string) => void;
+  },
 ): void {
   if (!Number.isInteger(pid) || pid <= 1) return;
   if (IS_WINDOWS) {
-    void killOnHandle(pid, startedAt ?? null).catch(() => {});
+    void killOnHandle(pid, startedAt ?? null, proof?.onIncomplete).catch(() => {});
     return;
   }
   const unit = { unitToken: proof?.unitToken ?? null };
@@ -111,12 +115,19 @@ export function killByPid(
  * Windows 上的那一条:启动时刻带 7 位小数,本身就认得出一代,所以上面那几级证据都用不着,在句柄上核完就
  * 动手(process-kill-win.ts)。没答出来时两秒后再试一次。
  */
-async function killOnHandle(pid: number, startedAt: string | null): Promise<void> {
+async function killOnHandle(
+  pid: number, startedAt: string | null, onIncomplete?: (why: string) => void,
+): Promise<void> {
   const shoot = () => killTreeOfGeneration({ pid, gen: `t:${startedAt}` });
   let verdict = await shoot();
   if (verdict === null && isPidAlive(pid)) {
     await sleep(2000, undefined, { ref: false });
     verdict = await shoot();
+  }
+  if (verdict === "partial") {
+    onIncomplete?.(TREE_NOT_WHOLE);
+    console.warn(`[navi] pid=${pid} 已结束,但${TREE_NOT_WHOLE}`);
+    return;
   }
   if (verdict === "hit" || !isPidAlive(pid)) return;
   console.warn(`[navi] pid=${pid} 没有结束:${verdict === "changed"
