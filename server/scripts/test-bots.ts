@@ -38,7 +38,7 @@ const { resourceGate } = await import("../src/auth/resource-gate.js");
 const { personalWriteGate } = await import("../src/auth/personal-gate.js");
 const { botWriteGate, BOT_READ_ONLY } = await import("../src/bot/gate.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
-const { botById, BOT_AGENT_REFUSAL, BOT_PROJECT_TASK_REFUSAL, BOT_SERVICE_REFUSAL } = await import("../src/bot/registry.js");
+const { botAgentRefusal, botById, BOT_AGENT_REFUSAL, BOT_PROJECT_TASK_REFUSAL, BOT_SERVICE_REFUSAL } = await import("../src/bot/registry.js");
 const { makeEventFilter } = await import("../src/auth/event-filter.js");
 const { claimExistingDataFor } = await import("../src/auth/conversion.js");
 const { createTasks } = await import("../src/task-store.js");
@@ -334,6 +334,28 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.deepEqual(confine.codexThreadSandbox(), { sandbox: "danger-full-access" }, "普通任务不变");
   assert.deepEqual(confine.codexTurnSandboxPolicy(box), {}, "回合不传 sandboxPolicy，免得盖掉线程的配置档");
   assert.deepEqual(confine.codexTurnSandboxPolicy(), { sandboxPolicy: { type: "dangerFullAccess" } });
+
+  // Windows：规则写法、大小写、方括号、文件本身；命令行工具整个关掉；不传会改目录权限的沙箱。真 CLI 的行为见 claudeWindowsSettings。
+  const win = confine.claudeConfinedSettings({
+    writeRoot: "C:\\Users\\me\\.navi\\bots\\b1",
+    protectedPaths: ["D:\\Work\\Vis\\", "D:\\hid\\[kid]", "C:\\Users\\me\\.navi\\bots\\b1"],
+    hiddenPaths: ["C:\\Users\\me", "D:\\hid", "d:\\work\\vis\\INNER", "D:\\Work\\Vis\\[sec]", "d:\\WORK\\vis", "D:\\Work\\Vis\\navi.db"],
+    readFiles: ["C:\\Users\\me\\.gitconfig"],
+  }, "win32") as { permissions: { allow: string[]; deny: string[] }; sandbox: unknown };
+  for (const rule of ["Read(//d/Work/Vis/**)", "Read(//d/hid/\\[kid]/**)", "Read(//c/Users/me/.navi/bots/b1/**)", "Read(//c/Users/me/.gitconfig)"]) {
+    assert.ok(win.permissions.allow.includes(rule), `${rule}：${win.permissions.allow.join()}`);
+  }
+  for (const rule of ["Bash", "PowerShell", "Edit(//d/Work/Vis/**)", "Read(//d/work/vis/INNER/**)", "Edit(//d/work/vis/INNER/**)", "Read(//d/Work/Vis/\\[sec]/**)", "Read(//d/Work/Vis/navi.db)"]) {
+    assert.ok(win.permissions.deny.includes(rule), `${rule}：${win.permissions.deny.join()}`);
+  }
+  assert.equal(win.permissions.deny.some((rule) => /^\w+\(\/\/d\/(hid|WORK\/vis)(\/\*\*)?\)$/.test(rule) || rule.startsWith("Read(//c/") || rule.includes("bots/b1")), false,
+    `整片的拒读区、只差大小写的可见项目、家目录都不进 deny：${win.permissions.deny.join()}`);
+  assert.deepEqual(win.sandbox, { enabled: false });
+  assert.throws(() => confine.codexBotFilesystem(box, "win32"), /权限/, "codex 在 Windows 上靠改目录权限挡读取，不许起");
+  assert.equal(botAgentRefusal("claude", "win32"), null);
+  assert.match(botAgentRefusal("codex", "win32") ?? "", /codex 在 Windows 上不能当 Bot/);
+  assert.match(botAgentRefusal("antigravity", "win32") ?? "", /只能用 claude/);
+  assert.equal(botAgentRefusal("codex", "darwin"), null);
 
 }
 

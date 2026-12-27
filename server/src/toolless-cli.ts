@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runEnvForOwner } from "./auth/run-env.js";
 import { sealedConfinement } from "./bot/confine.js";
+import { botAgentRefusal } from "./bot/registry.js";
 import type { AgentExecutor } from "./executors/types.js";
 import { BOTS_DIR } from "./paths.js";
 import { runToolless } from "./toolless-run.js";
@@ -56,6 +57,8 @@ export async function runToollessCli(executor: AgentExecutor, prompt: string, ru
   if (!CONFINABLE.has(executor.type)) {
     throw new Error(`${run.label}只能用 claude、codex 或 antigravity：${executor.label} 没法在起跑时关掉工具、关进沙箱，请在设置里换一个`);
   }
+  const refusal = botAgentRefusal(executor.type);
+  if (refusal) throw new Error(`${run.label}没跑：${refusal}`);
   const env = await runEnvForOwner(run.owner, executor.type);
   const base = await mkdtemp(join(executor.type === "antigravity" ? await agyScratch() : tmpdir(), `navi-${run.kind}-`));
   // 再套一层：agy 自己的数据放在家目录旁边（agyStateDir），要跟着一起删。

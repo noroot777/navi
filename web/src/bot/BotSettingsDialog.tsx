@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import type { Project } from "@navi/shared";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
-import { BOT_AGENT_TYPES, BOT_NAME_MAX, BOT_PERSONA_MAX, type BotAvatar, type BotPatchInput, type BotView } from "@navi/shared/bot";
+import { botAgentTypes, BOT_NAME_MAX, BOT_PERSONA_MAX, type BotAvatar, type BotPatchInput, type BotView } from "@navi/shared/bot";
 import { GearSix, Trash } from "@phosphor-icons/react";
 import { ExecutorPickerField } from "../composer/ExecutorPickerField.tsx";
 import { api } from "../lib/api.ts";
 import { executorValue, parseExecutorValue, registeredAgentTypes } from "../lib/agentAvailability.ts";
+import { useHostInfo } from "../lib/useHostInfo.ts";
 import { ConfirmDialog } from "../task-detail/ConfirmDialog.tsx";
 import { useExecutorCatalog } from "../workflow/executorCatalog.ts";
 import { BotAvatarPicker } from "./BotAvatarPicker.tsx";
@@ -45,8 +46,9 @@ export function BotSettingsDialog({ bot, projects, onClose, onSaved, onDeleted, 
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const types = registeredAgentTypes(profiles);
-  const ownProfiles = useMemo(() => profiles.filter((profile) => BOT_AGENT_TYPES.includes(profile.type)), [profiles]);
-  const ownTypes = types.filter((type) => BOT_AGENT_TYPES.includes(type));
+  const usable = botAgentTypes(useHostInfo()?.platform);
+  const ownProfiles = useMemo(() => profiles.filter((profile) => usable.includes(profile.type)), [profiles, usable]);
+  const ownTypes = types.filter((type) => usable.includes(type));
   const projectList = projects;
 
   const targetOf = (run: Run): DispatchRunTarget | null => {

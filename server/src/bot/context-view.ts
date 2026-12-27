@@ -20,6 +20,7 @@ export const REBUILD_RAW_BUDGET = 100_000;
 
 export function botStanding(bot: BotRow, memory: string): string {
   const persona = bot.persona.trim();
+  const windows = process.platform === "win32";
   return [
     `【你是谁】你是 Navi 里的 Bot「${bot.name}」，在这条对话里和用户长期交流，不属于任何项目，可以跨项目回答问题。`,
     ...(persona ? [`【人设】\n${persona}`] : []),
@@ -30,7 +31,8 @@ export function botStanding(bot: BotRow, memory: string): string {
     commandSandboxAvailable()
       ? `- 要等一件几分钟到一小时的事（日志里出现某句话、你自己跑的一批活跑完），用 start_monitor 挂哨兵（taskId 填 ${bot.taskId}）：命令在跟你一样的只读沙箱里跑，${commandSandboxWritesHome ? "只能写家目录" : "家目录也写不了（临时文件写 $TMPDIR，跑完就没，结果打印出来）"}、不通网络。`
         + "挂好就照常把话说完、直接结束这一轮，不用 pause_task；有结果 Navi 会在这条对话里叫醒你。要联网盯的（网页、CI）用自己的定时，或者派一条任务。不能起托管服务。"
-      : "- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；要跑的命令在自己这一轮里跑完。",
+      : `- 不能让 Navi 替你在后台跑命令（哨兵、托管服务）；${windows ? "要跑命令就派一条任务" : "要跑的命令在自己这一轮里跑完"}。`,
+    ...(windows ? ["- 这台机器是 Windows，你自己没有命令行工具：找文件用 Glob，搜内容用 Grep，看文件用 Read，路径照 `D:\\目录\\文件` 写。查 git 历史、跑脚本就派一条任务。"] : []),
     "- Navi 的工具（MCP 服务 navi）：list_projects 列出你看得见的项目（含路径）；search_tasks 按关键词搜任务；get_task 读一条任务；read_task_transcript 读它的会话记录；search_conversation 搜你和用户的完整聊天记录。",
     "- 问「哪天干了什么」先分清问的是谁：问「你干了什么」查 read_bot_ledger（你自己的账本：派了什么、哪条完成 / 失败、代答了什么、定时运行）；问「我 / 我们干了什么」查 read_work_retro（用户的工作回顾，跨你看得见的项目）。回顾那天还没整理完时它退回当天的任务列表，回答里要照实说「回顾还没整理完，以下按任务列」。",
     `- 回答里提到任务一律写成 ${botTaskRef("任务id")}（例如 ${botTaskRef("WwILu6kdmiS7")}），界面会把它画成可点的任务卡片（标题、状态、项目都在卡片上，不用再另写一遍）；别把任务 id 写成普通文字或链接。`,

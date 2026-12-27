@@ -9,7 +9,7 @@ import { PRESET_CONVERSION_CLOSED, TASK_MODES, createWorkflowMode, workflowModeM
 import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import type { Hono } from "hono";
 import { db } from "./db/index.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, BOT_PROJECT_TASK_REFUSAL, botOfProject, botOfTask, withoutBotProjects } from "./bot/registry.js";
+import { BOT_PROJECT_TASK_REFUSAL, botAgentRefusal, botOfProject, botOfTask, withoutBotProjects } from "./bot/registry.js";
 import { queueItems, tasks } from "./db/schema.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { QueueJoinRefused, groupMoveRefusal, joinQueueOnCreate } from "./queue-membership-guard.js";
@@ -522,7 +522,8 @@ api.patch("/tasks/:id", async (c) => {
   const executorChanged = !sameExecutor(beforeExecutor, afterExecutor);
   const finalType = afterExecutor.agentType;
   // Bot 的对话只能用接好了只读沙箱的执行器(bot/turn.ts)。
-  if (executorChanged && finalType && !BOT_AGENT_TYPES.includes(finalType) && await botOfTask(existing.id)) return c.json({ error: BOT_AGENT_REFUSAL }, 400);
+  const botRefusal = executorChanged && finalType ? botAgentRefusal(finalType) : null;
+  if (botRefusal && await botOfTask(existing.id)) return c.json({ error: botRefusal }, 400);
   // 胶囊可以直接给执行器自带的 Astra 选「持续」。校验用实际模型，存储仍保留跟随关系。
   const profile = selectedExecutorProfile(afterExecutor, scope.rows);
   const effortModel = effectiveModel(patchedOverrides.model, profile?.model, profile?.providerModel);
