@@ -1,11 +1,12 @@
-// disk-survey.ts 起的子进程：stdin 收一份路径，每问出一条就往 stdout 写一行。卡住了由那边杀掉。
+// disk-survey.ts 起的子进程：stdin 收一份路径，每问出一条就往 stdout 写一行。卡住了由那边杀掉；核不清的不说，那边按没核过算。
 import { readFileSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import type { SurveyInput, SurveyLine } from "./disk-survey.js";
-import { tailsInside, type FileId } from "./file-identity.js";
+import { lineage, parentOf, tailsInside, type FileId } from "./file-identity.js";
 
 /** 光一个盘符说的是那个盘的当前目录，不是根。 */
 const rooted = (path: string) => /^[a-z]:$/i.test(path) ? `${path}/` : path;
+const isDrive = (path: string) => /^[a-z]:/i.test(path);
 
 const once = <T>(ask: (path: string) => Promise<T>) => {
   const asked = new Map<string, Promise<T>>();
@@ -15,31 +16,51 @@ const once = <T>(ask: (path: string) => Promise<T>) => {
   };
 };
 
-const real = once(async (path): Promise<string> => {
+const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+const statOf = once(async (path) => {
+  try {
+    return await stat(rooted(path), { bigint: true });
+  } catch (error) {
+    if (!missing(error)) return null;
+    // 名字还在、只是通不到东西（联接指着没接上的盘）的，不算没有。
+    return lstat(rooted(path)).then(() => null, (gone) => missing(gone) ? "absent" as const : null);
+  }
+});
+/** 真实位置；问不出来是 null。还不存在的，解到存在的那一层。 */
+const real = once(async (path): Promise<string | null> => {
   try {
     return (await realpath(rooted(path))).replace(/\\/g, "/").replace(/(?<=[^/])\/+$/, "");
   } catch {
-    // 还不存在的，解到存在的那一层。
-    const at = path.lastIndexOf("/");
-    return at > 0 && !/^\/\/[^/]*\/?[^/]*$/.test(path) ? `${await real(path.slice(0, at))}${path.slice(at)}` : path;
+    const up = await statOf(path) === "absent" ? parentOf(path) : null;
+    const at = up && await real(up);
+    return at ? at + path.slice(up.length) : null;
   }
 });
-const statOf = once((path) => stat(rooted(path), { bigint: true }).catch(() => null));
 const idOf = async (path: string): Promise<FileId> => {
   const found = await statOf(path);
-  return found?.ino ? { dev: found.dev, ino: found.ino } : null;
+  if (!found || found === "absent") return found;
+  // 本机的盘不给编号（FAT 的根就是 0）也算答了：它换哪个名字问都是 0，不会是有编号的那一个。网络上的换个协议可能就有了。
+  if (!found.ino && !(isDrive(path) && isDrive(await real(path) ?? ""))) return null;
+  return { dev: found.dev, ino: found.ino };
 };
 
 const say = (line: SurveyLine) => process.stdout.write(`${JSON.stringify(line)}\n`);
 const { opens, hidden, others } = JSON.parse(readFileSync(0, "utf8")) as SurveyInput;
 // 盘符开头的先问：网络上的再多，也占不着本地盘的份。
 const localFirst = (paths: string[]) => [...new Set(paths)].sort((a, b) => Number(a.startsWith("//")) - Number(b.startsWith("//")));
-for (const path of localFirst([...opens, ...others, ...hidden])) {
-  void Promise.all([real(path), statOf(path)]).then(([at, found]) => say({ path, real: at, there: !!found, numbered: !!found?.ino }));
-}
-for (const open of localFirst(opens)) for (const one of localFirst(hidden)) {
-  void (async () => {
-    const tails = await Promise.all([one, await real(one)].map((path) => tailsInside(open, path, idOf)));
+for (const path of localFirst([...opens, ...others])) void (async () => {
+  const found = await statOf(path);
+  const there = !!found && found !== "absent";
+  say({ path, real: await real(path), there, numbered: there && !!found.ino });
+})();
+for (const one of localFirst(hidden)) void (async () => {
+  const named = await lineage(one, idOf);
+  const at = named && await real(one);
+  const placed = at && await lineage(at, idOf);
+  if (!placed) return;
+  say({ path: one, real: at, there: true, numbered: true });
+  for (const open of opens) void (async () => {
+    const tails = await Promise.all([named, placed].map((levels) => tailsInside(open, levels, idOf)));
     say({ open, hidden: one, tails: [...new Set(tails.flat())] });
   })();
-}
+})();

@@ -402,28 +402,38 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   }
   assert.equal(asks("Write", { file_path: "\\\\nas\\work\\Vis\\a.md" }) || asks("Bash", { command: "ls" }), false, "只答读，别的不表态");
 
-  const { tailsInside } = await import("../src/executors/file-identity.js");
-  const ids: Record<string, [number, number]> = {
-    "//pc/d$/x": [1, 70], "D:/x": [1, 70], "//nas/a/x": [2, 90], "//nas/a/x/in": [2, 91], "//nas/b/home/x": [3, 90], "//nas/b/home/x/in": [3, 91],
-    "C:/y": [4, 90], "C:/y/in": [4, 92], "D:": [1, 5], "D:/work": [1, 60], "//nas/root": [6, 5],
+  const { lineage, tailsInside } = await import("../src/executors/file-identity.js");
+  // 没写的是「确实没有」；null 是答不上来。
+  const ids: Record<string, [number, number] | null> = {
+    "//pc/d$": [1, 5], "//pc/d$/x": [1, 70], "//pc/d$/x/in": [1, 71], "D:": [1, 5], "D:/x": [1, 70], "D:/x/in": [1, 71], "D:/work": [1, 60],
+    "//nas/a": [2, 80], "//nas/a/x": [2, 90], "//nas/a/x/in": [2, 91], "//nas/b": [3, 81], "//nas/b/home": [3, 82], "//nas/b/home/x": [3, 90], "//nas/b/home/x/in": [3, 91],
+    "C:": [4, 5], "C:/y": [4, 90], "C:/y/in": [4, 92], "//nas/root": [6, 5], "//off/s": null, "D:/locked": null, "D:/locked/x": [1, 72],
   };
-  const idOf = async (path: string) => ids[path] ? { dev: BigInt(ids[path][0]), ino: BigInt(ids[path][1]) } : null;
-  assert.deepEqual(await tailsInside("//pc/d$/x", "D:/x/in/deep", idOf), ["/in/deep"], "本地写法登记的，认得出套在共享写法的项目里");
-  assert.deepEqual(await tailsInside("D:/x", "//pc/d$/x/in", idOf), ["/in"], "反过来也认得出");
-  assert.deepEqual(await tailsInside("//nas/a/x", "//nas/b/home/x/in", idOf), ["/in"], "两个共享各报各的卷号：里面那个编号也对得上才算");
-  assert.deepEqual(await tailsInside("//nas/a/x", "C:/y/in", idOf), [], "别的卷上编号碰巧一样的不算");
-  assert.deepEqual(await tailsInside("//nas/root", "D:/work", idOf), [], "卷的根目录编号都一样，不算一处");
-  assert.deepEqual(await tailsInside("//pc/d$/x", "D:/x", idOf), [], "同一个目录登记了两次，看得见的说了算");
+  const idOf = async (path: string) => { const id = ids[path]; return id ? { dev: BigInt(id[0]), ino: BigInt(id[1]) } : id === null ? null : "absent" as const; };
+  const tails = async (open: string, hidden: string) => tailsInside(open, (await lineage(hidden, idOf))!, idOf);
+  assert.deepEqual(await tails("//pc/d$/x", "D:/x/in/deep"), ["/in/deep"], "本地写法登记的，认得出套在共享写法的项目里");
+  assert.deepEqual(await tails("D:/x", "//pc/d$/x/in"), ["/in"], "反过来也认得出");
+  assert.deepEqual(await tails("//nas/a/x", "//nas/b/home/x/in"), ["/in"], "两个共享各报各的卷号：里面那个编号也对得上才算");
+  assert.deepEqual(await tails("//nas/a/x", "//nas/b/home/x/new"), ["/new"], "里面那个还不存在、没得对：宁可多拒");
+  assert.deepEqual(await tails("//nas/a/x", "C:/y/in"), [], "别的卷上编号碰巧一样的不算");
+  assert.deepEqual(await tails("//nas/root", "D:/work"), [], "卷的根目录编号都一样，不算一处");
+  assert.deepEqual(await tails("//pc/d$/x", "D:/x"), [], "同一个目录登记了两次，看得见的说了算");
+  assert.ok(await lineage("D:/gone/x", idOf), "盘在、目录没了，算核清了");
+  for (const path of ["//off/s/x", "E:/x", "//gone/s/x", "D:/locked/x"]) assert.equal(await lineage(path, idOf), null, `${path}：主机不通、盘没接上、中间有一层问不出来，都不算核清`);
 
   const disk = await import("../src/executors/disk-survey.js");
-  const at = (path: string, there = true, numbered = there, where = path) => ({ path, real: where, there, numbered });
-  const found = disk.readSurvey({ opens: ["//nas/a", "Z:/m", "//nas/gone", "//pc/x", "//dav/x", "D:/l", "//slow/x"], hidden: ["D:/h", "//nas/h"], others: [] }, [
-    at("//nas/a"), at("Z:/m", true, true, "//pc/m"), at("//nas/gone", false), at("//pc/x"), at("//dav/x", true, false), at("D:/l", true, false), at("D:/h"),
-    { open: "Z:/m", hidden: "D:/h", tails: ["/in"] }, { open: "//pc/x", hidden: "D:/h", tails: [] }, { open: "//nas/a", hidden: "D:/h", tails: [] },
-  ], "没回应");
-  assert.deepEqual(found.alsoHidden, ["Z:/m/in", "//pc/m/in"], "登记的写法和真实路径两种都拒");
-  assert.deepEqual(found.shut.map(({ path }) => path), ["//nas/a", "//nas/gone", "//dav/x", "//slow/x"], "同一台主机上有隐藏目录没比完的也不放行；本地盘照旧");
-  assert.match(`${found.shut[0]!.why}${found.shut[3]!.why}`, /没法确认.*没回应/);
+  const at = (path: string, there = true, numbered = there, where: string | null = path) => ({ path, real: where, there, numbered });
+  const opens = ["//nas/a", "Z:/m", "//nas/gone", "//dav/x", "D:/ram", "//slow/x", "D:/l"];
+  const clear = (hidden: string) => opens.map((open) => ({ open, hidden, tails: open === "Z:/m" ? ["/in"] : [] }));
+  const answers = [at("//nas/a"), at("Z:/m", true, true, "//pc/m"), at("//nas/gone", false), at("//dav/x", true, false), at("D:/ram", true, true, null), at("D:/l")];
+  const whole = disk.readSurvey({ opens, hidden: ["D:/h", "//far/h"], others: [] }, [...answers, ...clear("D:/h"), ...clear("//far/h")], "没回应");
+  assert.deepEqual(whole.alsoHidden, ["Z:/m/in", "//pc/m/in"], "登记的写法和真实路径两种都拒");
+  assert.deepEqual(whole.shut.map(({ path }) => path), ["//nas/gone", "//dav/x", "D:/ram", "//slow/x"], "打不开、没编号、真实位置问不出来、没答的不放行");
+  assert.match(whole.shut[3]!.why, /没回应/);
+  const part = disk.readSurvey({ opens, hidden: ["D:/h", "//far/h/secret-name"], others: [] }, [...answers, ...clear("D:/h")], "没回应");
+  assert.deepEqual(part.shut.map(({ path }) => path), opens, "有一个隐藏目录没核清就都不放行：别的主机上的、本地盘上的项目也一样");
+  assert.ok(part.shut.at(-1)!.why.includes("//far 上") && !JSON.stringify(part.shut).includes("secret-name"), "只说在哪台主机上，不把看不见的项目告诉 Bot");
+  assert.deepEqual(disk.readSurvey({ opens: ["D:/l", "D:/k"], hidden: ["D:/h"], others: [] }, [at("D:/l"), at("D:/k"), { open: "D:/l", hidden: "D:/h", tails: [] }], "").shut.map(({ path }) => path), ["D:/k"], "核到哪个放行哪个");
   const [dirA, linkA] = [join(stage, "survey", "a"), join(stage, "survey-link")];
   mkdirSync(join(dirA, "in"), { recursive: true });
   symlinkSync(join(stage, "survey"), linkA);

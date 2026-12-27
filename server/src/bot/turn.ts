@@ -119,7 +119,9 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
 /** 看得见却读不到的项目：不说的话，它会把「被拒了」当成没有权限，或者编一个内容出来。 */
 function shutNote({ disk }: WriteConfinement): string {
   if (!disk?.shut.length) return "";
-  return `\n\n【这一轮读不到的项目】\n${disk.shut.map(({ path, why }) => `- ${path}：${why}`).join("\n")}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
+  const reasons = [...new Set(disk.shut.map(({ why }) => why))];
+  const lines = reasons.map((why) => `- ${disk.shut.filter((one) => one.why === why).map(({ path }) => path).join("、")}：${why}`);
+  return `\n\n【这一轮读不到的项目】\n${lines.join("\n")}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";
