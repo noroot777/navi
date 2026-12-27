@@ -27,10 +27,9 @@
 // （auth/visibility.ts）。服务端代跑的进程也不在执行器的沙箱里：哨兵另套一层同样范围的系统沙箱（command-confine.ts），
 // 托管服务 Bot 不许起（bot/registry.ts）。
 import { expandHome } from "../git.js";
-import { realPath } from "./agy-scope-gate.js";
-import { fileIds, hiddenUnderOtherNames, networkReadHook, onNetwork } from "./claude-network-gate.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
-import { siteOf } from "./network-reach.js";
+import { readGateHook } from "./claude-read-gate.js";
+import { surveyDisk, type DiskSurvey } from "./disk-survey.js";
 
 export interface WriteConfinement {
   /** 唯一可写的目录（Bot 的家目录，也是这一回合的 cwd）。 */
@@ -41,12 +40,22 @@ export interface WriteConfinement {
   hiddenPaths: string[];
   /** 开口：拒读区里单独放行、只读的文件（git 的全局配置，没有它 git 直接报错退出；用户发给 Bot 的附件）。 */
   readFiles?: string[];
-  /** Windows：上面这些路径里连不上的主机和盘（network-reach.ts）。碰一下要等很久，起跑时一概不碰。 */
-  unreachable?: string[];
+  /** Windows：上面这些路径在盘上的情况（withDiskSurvey）。没有它，claude 除了家目录什么都读不到。 */
+  disk?: DiskSurvey;
 }
 
 const norm = (value: string) => expandHome(value).replace(/\\/g, "/").replace(/\/+$/, "");
 const uniq = (paths: readonly string[]) => [...new Set(paths.map(norm).filter(Boolean))];
+
+/** 范围列全之后、起跑之前过一道：Windows 上把要到盘上问的先问好。别的系统不用。 */
+export async function withDiskSurvey(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): Promise<WriteConfinement> {
+  if (platform !== "win32") return confine;
+  const opens = uniq(confine.protectedPaths);
+  // 一个开口都没有，也就没有「套在里面的」要认。
+  return { ...confine, disk: await surveyDisk({
+    opens, hidden: opens.length ? uniq(confine.hiddenPaths) : [], others: uniq([confine.writeRoot, ...confine.readFiles ?? []]),
+  }) };
+}
 
 export interface ReadScope { root: string; dirs: string[]; files: string[]; denied: string[] }
 
@@ -119,24 +128,20 @@ const windowsRulePath = (path: string) =>
  *    逐个文件比拒读规则，大小写、共享路径、`\\?\`、短名、联接都绕不过去。
  *  · **不传 `sandbox`**。claude 的 Windows 沙箱眼下没开放，看它自带的程序，做法跟 codex 那边一样（codexBotFilesystem），是往目录上加拒绝
  *    权限、给不存在的路径建占位目录。拒读名单里有整个用户目录，哪天开放了就会改到用户原有的权限。
- *  · **项目在网络共享上的，另加一道钩子替人答话**：规则放行了 claude 也还要问（claude-network-gate.ts）。
+ *  · **另加一道钩子替人答话**：共享里的、名字像短名的，规则放行了 claude 也还要问（claude-read-gate.ts）。
  */
 function claudeWindowsSettings(confine: WriteConfinement): Record<string, unknown> {
-  const down = new Set(confine.unreachable);
-  const reachable = (path: string) => !down.has(siteOf(path) ?? "");
+  // 盘上的事都由子进程问过了（disk-survey.ts），这里不碰盘。没问到的开口不放行。
+  const disk = confine.disk ?? { real: {}, alsoHidden: [], shut: uniq(confine.protectedPaths).map((path) => ({ path, why: "" })) };
+  const shut = new Set(disk.shut.map(({ path }) => path));
   // 登记的写法和解开联接之后的真实路径都写上：放行要两种都对得上，拒读得按真实位置才认得出它落在哪个开口里。
-  const spellings = (paths: readonly string[]) => paths.flatMap((path) => reachable(path) ? [path, realPath(expandHome(path))] : [path]);
-  const listed = readScope({
-    writeRoot: confine.writeRoot, protectedPaths: spellings([confine.writeRoot, ...confine.protectedPaths]),
-    hiddenPaths: spellings(confine.hiddenPaths), readFiles: spellings(confine.readFiles ?? []),
-  }, "win32");
-  const idOnDisk = fileIds();
-  const idOf = (path: string) => reachable(path) ? idOnDisk(path) : null;
-  const scope = { ...listed, denied: [...listed.denied, ...hiddenUnderOtherNames([listed.root, ...listed.dirs], listed.denied, idOf)] };
-  const carved = carveOuts(scope, "win32");
-  // 认不出编号的（连不上，或者文件系统不给）不放行：没法确认里面套没套看不见的子项目。
-  const network = [scope.root, ...scope.dirs, ...scope.files].filter((path) => idOf(path) && onNetwork(path));
+  const spellings = (paths: readonly string[]) => uniq(paths).flatMap((path) => [path, disk.real[path] ?? path]);
   const homes = spellings([confine.writeRoot]);
+  const scope = readScope({
+    writeRoot: confine.writeRoot, protectedPaths: [...homes, ...spellings(uniq(confine.protectedPaths).filter((path) => !shut.has(path)))],
+    hiddenPaths: [...spellings(confine.hiddenPaths), ...disk.alsoHidden], readFiles: spellings(confine.readFiles ?? []),
+  }, "win32");
+  const carved = carveOuts(scope, "win32");
   const noEdit = [...scope.dirs, ...carved]
     .filter((path) => !homes.some((home) => isWithin(home, path, "win32") || isWithin(path, home, "win32")));
   // 拒的可能是文件也可能是目录：`x/**` 只管里面的东西，管不到 x 自己。
@@ -152,7 +157,7 @@ function claudeWindowsSettings(confine: WriteConfinement): Record<string, unknow
       deny: [...CLAUDE_SHELLS, ...noEdit.flatMap((path) => rules("Edit", path)), ...carved.flatMap((path) => rules("Read", path))],
     },
     sandbox: { enabled: false },
-    ...(network.length ? { hooks: networkReadHook({ open: network, denied: carved }) } : {}),
+    hooks: readGateHook({ open: [scope.root, ...scope.dirs, ...scope.files], denied: carved }),
   };
 }
 

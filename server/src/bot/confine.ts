@@ -15,8 +15,7 @@ import { join } from "node:path";
 import { db } from "../db/index.js";
 import { projects } from "../db/schema.js";
 import { resolveNaviDbFile } from "../db/path.js";
-import { unreachableSites } from "../executors/network-reach.js";
-import type { WriteConfinement } from "../executors/write-confine.js";
+import { withDiskSurvey, type WriteConfinement } from "../executors/write-confine.js";
 import { isMultiUser, rootDirOf } from "../auth/mode.js";
 import { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } from "../paths.js";
 import type { BotRow } from "./registry.js";
@@ -46,11 +45,6 @@ async function baseHiddenPaths(): Promise<string[]> {
   ];
 }
 
-async function withReach(confine: WriteConfinement): Promise<WriteConfinement> {
-  if (process.platform !== "win32") return confine;
-  return { ...confine, unreachable: await unreachableSites([confine.writeRoot, ...confine.protectedPaths, ...confine.hiddenPaths, ...confine.readFiles ?? []]) };
-}
-
 /** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。`attachments` = 用户发给它的附件。 */
 export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, attachments: readonly string[] = []): Promise<WriteConfinement> {
   const [rows, visible, base] = await Promise.all([
@@ -60,7 +54,7 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
   ]);
   const ordinary = rows.filter((row) => !row.botId);
   const home = homedir();
-  return withReach({
+  return withDiskSurvey({
     writeRoot: bot.homeDir,
     protectedPaths: ordinary.filter((row) => visible.has(row.id)).map((row) => row.repoPath),
     hiddenPaths: [
@@ -78,5 +72,5 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
  */
 export async function sealedConfinement(writeRoot: string): Promise<WriteConfinement> {
   const [rows, base] = await Promise.all([db.select({ repoPath: projects.repoPath }).from(projects), baseHiddenPaths()]);
-  return withReach({ writeRoot, protectedPaths: [], hiddenPaths: [...base, ...rows.map((row) => row.repoPath)] });
+  return withDiskSurvey({ writeRoot, protectedPaths: [], hiddenPaths: [...base, ...rows.map((row) => row.repoPath)] });
 }

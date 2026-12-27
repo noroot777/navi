@@ -16,7 +16,7 @@
 // 跑法（自带临时库）：
 //   npm -w server run test:bots
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
@@ -340,7 +340,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     writeRoot: "C:\\Users\\me\\.navi\\bots\\b1",
     protectedPaths: ["D:\\Work\\Vis\\", "D:\\hid\\[kid]", "C:\\Users\\me\\.navi\\bots\\b1"],
     hiddenPaths: ["C:\\Users\\me", "D:\\hid", "d:\\work\\vis\\INNER", "D:\\Work\\Vis\\[sec]", "d:\\WORK\\vis", "D:\\Work\\Vis\\navi.db"],
-    readFiles: ["C:\\Users\\me\\.gitconfig"],
+    readFiles: ["C:\\Users\\me\\.gitconfig"], disk: { real: {}, alsoHidden: [], shut: [] },
   }, "win32") as { permissions: { allow: string[]; deny: string[] }; sandbox: unknown };
   for (const rule of ["Read(//d/Work/Vis/**)", "Read(//d/hid/\\[kid]/**)", "Read(//c/Users/me/.navi/bots/b1/**)", "Read(//c/Users/me/.gitconfig)"]) {
     assert.ok(win.permissions.allow.includes(rule), `${rule}：${win.permissions.allow.join()}`);
@@ -357,47 +357,82 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.match(botAgentRefusal("antigravity", "win32") ?? "", /只能用 claude/);
   assert.equal(botAgentRefusal("codex", "darwin"), null);
 
-  // 项目在网络共享上（真机表现见 claude-network-gate.ts 头部）：规则写法、替人答话的那道钩子、换了写法登记的隐藏子项目。
-  const gate = await import("../src/executors/claude-network-gate.js");
-  const share = confine.claudeConfinedSettings({
-    writeRoot: "C:\\Users\\me\\.navi\\bots\\b1", protectedPaths: ["\\\\nas\\work\\Vis"], hiddenPaths: ["C:\\Users\\me", "\\\\NAS\\work\\vis\\Inner"],
-  }, "win32") as { permissions: { allow: string[]; deny: string[] }; hooks?: unknown };
+  // Windows 上盘上的事：替人答读取询问的那道钩子（真机表现见 claude-read-gate.ts 头部）、起跑前的查盘（disk-survey.ts）。
+  const drives = {
+    writeRoot: "C:\\Users\\me\\.navi\\bots\\b1", protectedPaths: ["\\\\nas\\work\\Vis", "Z:\\dead"], hiddenPaths: ["C:\\Users\\me", "\\\\NAS\\work\\vis\\Inner", "Y:\\Vis\\Two"],
+  };
+  type WindowsSettings = { permissions: { allow: string[]; deny: string[] }; hooks: { PermissionRequest: { hooks: { args: string[] }[] }[] } };
+  const scopeOf = (settings: WindowsSettings) => JSON.parse(Buffer.from(settings.hooks.PermissionRequest[0]!.hooks[0]!.args.at(-1)!, "base64").toString()) as { open: string[]; denied: string[] };
+  const share = confine.claudeConfinedSettings({ ...drives, disk: {
+    real: { "//nas/work/Vis": "//nas/work/Vis" }, alsoHidden: ["//nas/work/Vis/Two"], shut: [{ path: "Z:/dead", why: "x" }],
+  } }, "win32") as WindowsSettings;
   assert.ok(share.permissions.allow.includes("Read(//nas/work/Vis/**)"), share.permissions.allow.join());
-  assert.ok(share.permissions.deny.includes("Read(//NAS/work/vis/Inner/**)"), share.permissions.deny.join());
-  const reach = await import("../src/executors/network-reach.js");
-  assert.deepEqual(await reach.unreachableSites(["\\\\NAS\\a\\x", "//nas/b", "Z:\\x", "D:\\y", "\\\\wsl$\\Ubuntu\\x", "relative"], async (site) => site === "d:"), ["//nas", "z:"], "按主机和盘各探一次，WSL 不探");
-  assert.equal(share.hooks, undefined, "连不上的共享不放行：没法确认里面套没套看不见的子项目");
-  assert.equal("hooks" in win, false, "都在本地盘上就不加钩子");
+  assert.equal(share.permissions.allow.some((rule) => rule.includes("dead")), false, "读不到的项目不放行");
+  for (const rule of ["Read(//NAS/work/vis/Inner/**)", "Read(//nas/work/Vis/Two/**)"]) assert.ok(share.permissions.deny.includes(rule), share.permissions.deny.join());
+  assert.deepEqual(scopeOf(share), { open: ["C:/Users/me/.navi/bots/b1", "//nas/work/Vis"], denied: ["//NAS/work/vis/Inner", "//nas/work/Vis/Two"] });
+  assert.deepEqual(scopeOf(confine.claudeConfinedSettings(drives, "win32") as WindowsSettings).open, ["C:/Users/me/.navi/bots/b1"], "没查过盘就只剩家目录");
   assert.equal("hooks" in confine.claudeConfinedSettings(box, "darwin"), false, "macOS 不加钩子");
+  assert.equal(await confine.withDiskSurvey(box, "darwin"), box, "macOS 不查盘");
 
-  const shares = { open: ["//nas/work/Vis", "Z:/Vis", "//nas/up/a.txt"], denied: ["//nas/work/vis/Inner", "Z:/Vis/Inner"] };
-  const real = (path: string) => path.replace(/^z:/i, "//nas/work").replace("/Vis/jout", "/other").replace(/\/jin\b/, "/Inner");
-  const asks = (tool: string, input: Record<string, unknown>, cwd = "C:\\b1") => gate.networkReadAllowed(shares, { tool_name: tool, tool_input: input, cwd }, real);
-  for (const path of ["\\\\nas\\work\\Vis\\a.md", "//NAS/WORK/vis/sub/a.md", "z:\\vis\\a.md", "\\\\nas\\up\\a.txt", "\\\\nas\\work\\Vis"]) assert.ok(asks("Read", { file_path: path }), path);
+  const gate = await import("../src/executors/claude-read-gate.js");
+  const shares = { open: ["//nas/work/Vis", "Z:/Vis", "//nas/up/a.txt"], denied: ["//nas/work/vis/Inner", "Z:/Vis/Inner", "//nas/work/Vis/pk/In", "Z:/Vis/pk/In"] };
+  // 盘上：jin → Inner，jout → 外面，jpk → pk（里面套着 In），jsub → sub；INNER~1 是 Inner 的短名；nope 开头的不存在。
+  const real = (path: string) => /\/nope/.test(path) ? null : path.replace(/^z:/i, "//nas/work").replace(/\/jout\b/, "/../other").replace("/Vis/../other", "/other")
+    .replace(/\/(jin|INNER~1)\b/, "/Inner").replace(/\/jpk\b/, "/pk").replace(/\/jsub\b/, "/sub");
+  const asks = (tool: string, input: Record<string, unknown>, cwd = "C:\\b1") => gate.readAllowed(shares, { tool_name: tool, tool_input: input, cwd }, real);
+  for (const path of [
+    "\\\\nas\\work\\Vis\\a.md", "//NAS/WORK/vis/sub/a.md", "z:\\vis\\a.md", "\\\\nas\\up\\a.txt", "\\\\nas\\work\\Vis",
+    "Z:\\Vis\\note~1.md", "\\\\nas\\work\\Vis\\back~2024\\a..b.md", "Z:\\Vis\\a...b.md", "Z:\\Vis\\x\\..\\a.md", "Z:\\Vis\\jsub\\a.md", "Z:\\Vis\\nope.md",
+  ]) assert.ok(asks("Read", { file_path: path }), path);
   for (const path of [
     "\\\\nas\\work\\Vis\\INNER\\a.md", "Z:\\Vis\\Inner", "\\\\nas\\work\\Vis2\\a.md", "\\\\nas\\work", "\\\\other\\work\\Vis\\a.md", "D:\\Vis\\a.md", "a.md",
     "\\\\nas\\work\\Vis\\x\\..\\Inner\\a.md", "\\\\nas\\work\\Vis\\Inner.\\a.md", "\\\\nas\\work\\Vis\\Inner \\a.md", "\\\\nas\\work\\Vis\\INNER~1\\a.md",
-    "\\\\nas\\work\\Vis\\a.md::$DATA", "\\\\?\\UNC\\nas\\work\\Vis\\a.md", "\\\\.\\Z:\\Vis\\a.md", "Z:\\Vis\\jin\\a.md", "Z:\\Vis\\jout\\a.md",
+    "\\\\nas\\work\\Vis\\a.md::$DATA", "\\\\?\\UNC\\nas\\work\\Vis\\a.md", "\\\\.\\Z:\\Vis\\a.md", "Z:\\Vis\\jin\\a.md", "Z:\\Vis\\jout\\a.md", "Z:\\Vis\\nope~1.md",
   ]) assert.equal(asks("Read", { file_path: path }), false, path);
-  assert.ok(asks("Grep", { pattern: "x", path: "\\\\nas\\work\\Vis" }) && asks("Grep", { pattern: "x" }, "\\\\nas\\work\\Vis"));
+  assert.ok(asks("Grep", { pattern: "x", path: "\\\\nas\\work\\Vis" }) && asks("Grep", { pattern: "x" }, "\\\\nas\\work\\Vis") && asks("Grep", { pattern: "x", path: "Z:\\Vis\\jsub" }));
   assert.equal(asks("Grep", { pattern: "x" }) || asks("Grep", { pattern: "x", path: "\\\\nas\\work" }), false);
-  assert.ok(asks("Glob", { pattern: "**/*.md", path: "Z:\\Vis" }) && asks("Glob", { pattern: "\\\\nas\\work\\Vis\\**\\*.md" }) && asks("Glob", { pattern: "Z:/Vis/{a,b}/*" }));
-  for (const input of [{ pattern: "//nas/work/*/a" }, { pattern: "../*", path: "Z:\\Vis" }, { pattern: "Z:/Vis/*/../../other/*" }, { pattern: "//nas/work/Vis/Inner/*" }, { pattern: "//nas/other/*", path: "Z:\\Vis" }]) {
+  assert.ok(asks("Read", { file_path: "Z:\\Vis\\jpk\\a.md" }));
+  assert.equal(asks("Grep", { pattern: "x", path: "Z:\\Vis\\jpk" }) || asks("Glob", { pattern: "\\\\nas\\work\\Vis\\jpk\\**\\*" }), false, "经联接搜一个里面还套着拒读项的目录：拒读规则对不上搜出来的路径");
+  for (const input of [
+    { pattern: "**/*.md", path: "Z:\\Vis" }, { pattern: "\\\\nas\\work\\Vis\\**\\*.md" }, { pattern: "Z:/Vis/{a,b}/*" }, { pattern: "a..b*", path: "Z:\\Vis" },
+    { pattern: "Z:/Vis/a..b/*.md" }, { pattern: "Z:/Vis/a(1)!/*" }, { pattern: "Z:/Vis/back~2/*" }, { pattern: "Z:/Vis/a.md" },
+  ]) assert.ok(asks("Glob", input), JSON.stringify(input));
+  for (const input of [{ pattern: "//nas/work/*/a" }, { pattern: "../*", path: "Z:\\Vis" }, { pattern: "Z:/Vis/*/../../other/*" }, { pattern: "//nas/work/Vis/Inner/*" }, { pattern: "//nas/other/*", path: "Z:\\Vis" }, { pattern: "Z:/*" }]) {
     assert.equal(asks("Glob", input), false, JSON.stringify(input));
   }
   assert.equal(asks("Write", { file_path: "\\\\nas\\work\\Vis\\a.md" }) || asks("Bash", { command: "ls" }), false, "只答读，别的不表态");
 
+  const { tailsInside } = await import("../src/executors/file-identity.js");
   const ids: Record<string, [number, number]> = {
-    "//pc/d$/x": [1, 70], "D:/x": [1, 70], "D:": [1, 5], "//nas/a/x": [2, 90], "//nas/b/home/x": [3, 90], "C:/y": [4, 90], "//nas/root": [6, 5],
+    "//pc/d$/x": [1, 70], "D:/x": [1, 70], "//nas/a/x": [2, 90], "//nas/a/x/in": [2, 91], "//nas/b/home/x": [3, 90], "//nas/b/home/x/in": [3, 91],
+    "C:/y": [4, 90], "C:/y/in": [4, 92], "D:": [1, 5], "D:/work": [1, 60], "//nas/root": [6, 5],
   };
-  const idOf = (path: string) => ids[path] ? { dev: BigInt(ids[path][0]), ino: BigInt(ids[path][1]) } : null;
-  const under = (opens: string[], hidden: string[]) => gate.hiddenUnderOtherNames(opens, hidden, idOf, (path) => path.startsWith("//"));
-  assert.deepEqual(under(["//pc/d$/x"], ["D:/x/in/deep"]), ["//pc/d$/x/in/deep"], "本地写法登记的，认得出套在共享写法的项目里");
-  assert.deepEqual(under(["D:/x"], ["//pc/d$/x/in"]), ["D:/x/in"], "反过来也认得出");
-  assert.deepEqual(under(["//nas/a/x"], ["//nas/b/home/x/in", "C:/y/in"]), ["//nas/a/x/in"], "两个共享各报各的卷号也认得出；本地盘上编号碰巧一样的不算");
-  assert.deepEqual(under(["//nas/root"], ["D:/work"]), [], "卷的根目录编号都一样，卷号不同就不是一处");
-  assert.deepEqual(under(["//pc/d$/x"], ["D:/x"]), [], "同一个目录登记了两次，看得见的说了算");
+  const idOf = async (path: string) => ids[path] ? { dev: BigInt(ids[path][0]), ino: BigInt(ids[path][1]) } : null;
+  assert.deepEqual(await tailsInside("//pc/d$/x", "D:/x/in/deep", idOf), ["/in/deep"], "本地写法登记的，认得出套在共享写法的项目里");
+  assert.deepEqual(await tailsInside("D:/x", "//pc/d$/x/in", idOf), ["/in"], "反过来也认得出");
+  assert.deepEqual(await tailsInside("//nas/a/x", "//nas/b/home/x/in", idOf), ["/in"], "两个共享各报各的卷号：里面那个编号也对得上才算");
+  assert.deepEqual(await tailsInside("//nas/a/x", "C:/y/in", idOf), [], "别的卷上编号碰巧一样的不算");
+  assert.deepEqual(await tailsInside("//nas/root", "D:/work", idOf), [], "卷的根目录编号都一样，不算一处");
+  assert.deepEqual(await tailsInside("//pc/d$/x", "D:/x", idOf), [], "同一个目录登记了两次，看得见的说了算");
 
+  const disk = await import("../src/executors/disk-survey.js");
+  const at = (path: string, there = true, numbered = there, where = path) => ({ path, real: where, there, numbered });
+  const found = disk.readSurvey({ opens: ["//nas/a", "Z:/m", "//nas/gone", "//pc/x", "//dav/x", "D:/l", "//slow/x"], hidden: ["D:/h", "//nas/h"], others: [] }, [
+    at("//nas/a"), at("Z:/m", true, true, "//pc/m"), at("//nas/gone", false), at("//pc/x"), at("//dav/x", true, false), at("D:/l", true, false), at("D:/h"),
+    { open: "Z:/m", hidden: "D:/h", tails: ["/in"] }, { open: "//pc/x", hidden: "D:/h", tails: [] }, { open: "//nas/a", hidden: "D:/h", tails: [] },
+  ], "没回应");
+  assert.deepEqual(found.alsoHidden, ["Z:/m/in", "//pc/m/in"], "登记的写法和真实路径两种都拒");
+  assert.deepEqual(found.shut.map(({ path }) => path), ["//nas/a", "//nas/gone", "//dav/x", "//slow/x"], "同一台主机上有隐藏目录没比完的也不放行；本地盘照旧");
+  assert.match(`${found.shut[0]!.why}${found.shut[3]!.why}`, /没法确认.*没回应/);
+  const [dirA, linkA] = [join(stage, "survey", "a"), join(stage, "survey-link")];
+  mkdirSync(join(dirA, "in"), { recursive: true });
+  symlinkSync(join(stage, "survey"), linkA);
+  const live = await disk.surveyDisk({ opens: [join(linkA, "a"), join(stage, "survey", "nope")], hidden: [join(dirA, "in")], others: [] }, 20_000);
+  assert.equal(live.real[join(linkA, "a")], realpathSync(dirA), "真起子进程，联接解得开");
+  assert.deepEqual(live.shut.map(({ path }) => path), [join(stage, "survey", "nope")]);
+  const began = Date.now();
+  const late = await disk.surveyDisk({ opens: [dirA], hidden: [], others: [] }, 1);
+  assert.ok(Date.now() - began < 1500 && /秒没有回应/.test(late.shut[0]!.why), "到点就走，不等子进程");
 }
 
 // ── 改设置：换执行器下一轮生效；派活默认 ─────────────────────────────────

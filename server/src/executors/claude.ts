@@ -200,7 +200,7 @@ export class ClaudeExecutor implements AgentExecutor {
     const base = this.settingsPayload(cwd, model, this.relay?.apiKey, crossTurn, host);
     // 只读沙箱压在最后：同名键以它为准（用户覆盖项里的 permissions / sandbox 开不了口子）。
     const confined = confine && claudeConfinedSettings(confine);
-    // 钩子是例外：两边管的不是同一件事（Monitor 改道、网络项目放行），合起来。
+    // 钩子是例外：两边管的不是同一件事（Monitor 改道、替人答读取的询问），合起来。
     const settings = confined ? { ...base, ...confined, ...(confined.hooks ? { hooks: { ...(base?.hooks as object | undefined), ...confined.hooks } } : {}) } : base;
     if (!settings) return { arg: null, cleanup: () => {} };
     if (!this.relay) return { arg: JSON.stringify(settings), cleanup: () => {} };
