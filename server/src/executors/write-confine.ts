@@ -28,7 +28,9 @@
 // 托管服务 Bot 不许起（bot/registry.ts）。
 import { expandHome } from "../git.js";
 import { realPath } from "./agy-scope-gate.js";
+import { fileIds, hiddenUnderOtherNames, networkReadHook, onNetwork } from "./claude-network-gate.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
+import { siteOf } from "./network-reach.js";
 
 export interface WriteConfinement {
   /** 唯一可写的目录（Bot 的家目录，也是这一回合的 cwd）。 */
@@ -39,6 +41,8 @@ export interface WriteConfinement {
   hiddenPaths: string[];
   /** 开口：拒读区里单独放行、只读的文件（git 的全局配置，没有它 git 直接报错退出；用户发给 Bot 的附件）。 */
   readFiles?: string[];
+  /** Windows：上面这些路径里连不上的主机和盘（network-reach.ts）。碰一下要等很久，起跑时一概不碰。 */
+  unreachable?: string[];
 }
 
 const norm = (value: string) => expandHome(value).replace(/\\/g, "/").replace(/\/+$/, "");
@@ -101,12 +105,12 @@ export function claudeConfinedSettings(confine: WriteConfinement, platform: Node
   };
 }
 
-/** 规则里的 Windows 路径：claude 先把 `D:\\x` 换成 `/d/x` 再比，不分大小写。规则是 gitignore 的写法，目录名里的 `[` 要转义。 */
+/**
+ * 规则里的 Windows 路径：claude 先把 `D:\x` 换成 `/d/x` 再比，共享路径 `\\主机\共享` 本来就是两个斜杠开头，都不分大小写。
+ * 规则是 gitignore 的写法，目录名里的 `[` 要转义。
+ */
 const windowsRulePath = (path: string) =>
-  `/${path.replace(/^([a-z]):/i, (_match, drive: string) => `/${drive.toLowerCase()}`)}`.replaceAll("[", "\\[");
-
-/** 登记的写法和解开联接之后的真实路径都写上：放行要两种都对得上，拒读得按真实位置才认得出它落在哪个开口里。 */
-const spellings = (paths: readonly string[]) => paths.flatMap((path) => [path, realPath(expandHome(path))]);
+  path.replace(/^([a-z]):/i, (_match, drive: string) => `//${drive.toLowerCase()}`).replaceAll("[", "\\[");
 
 /**
  * Windows 上的那一份（claude 2.1.292，真机逐条试过）：
@@ -115,13 +119,23 @@ const spellings = (paths: readonly string[]) => paths.flatMap((path) => [path, r
  *    逐个文件比拒读规则，大小写、共享路径、`\\?\`、短名、联接都绕不过去。
  *  · **不传 `sandbox`**。claude 的 Windows 沙箱眼下没开放，看它自带的程序，做法跟 codex 那边一样（codexBotFilesystem），是往目录上加拒绝
  *    权限、给不存在的路径建占位目录。拒读名单里有整个用户目录，哪天开放了就会改到用户原有的权限。
+ *  · **项目在网络共享上的，另加一道钩子替人答话**：规则放行了 claude 也还要问（claude-network-gate.ts）。
  */
 function claudeWindowsSettings(confine: WriteConfinement): Record<string, unknown> {
-  const scope = readScope({
+  const down = new Set(confine.unreachable);
+  const reachable = (path: string) => !down.has(siteOf(path) ?? "");
+  // 登记的写法和解开联接之后的真实路径都写上：放行要两种都对得上，拒读得按真实位置才认得出它落在哪个开口里。
+  const spellings = (paths: readonly string[]) => paths.flatMap((path) => reachable(path) ? [path, realPath(expandHome(path))] : [path]);
+  const listed = readScope({
     writeRoot: confine.writeRoot, protectedPaths: spellings([confine.writeRoot, ...confine.protectedPaths]),
     hiddenPaths: spellings(confine.hiddenPaths), readFiles: spellings(confine.readFiles ?? []),
   }, "win32");
+  const idOnDisk = fileIds();
+  const idOf = (path: string) => reachable(path) ? idOnDisk(path) : null;
+  const scope = { ...listed, denied: [...listed.denied, ...hiddenUnderOtherNames([listed.root, ...listed.dirs], listed.denied, idOf)] };
   const carved = carveOuts(scope, "win32");
+  // 认不出编号的（连不上，或者文件系统不给）不放行：没法确认里面套没套看不见的子项目。
+  const network = [scope.root, ...scope.dirs, ...scope.files].filter((path) => idOf(path) && onNetwork(path));
   const homes = spellings([confine.writeRoot]);
   const noEdit = [...scope.dirs, ...carved]
     .filter((path) => !homes.some((home) => isWithin(home, path, "win32") || isWithin(path, home, "win32")));
@@ -138,6 +152,7 @@ function claudeWindowsSettings(confine: WriteConfinement): Record<string, unknow
       deny: [...CLAUDE_SHELLS, ...noEdit.flatMap((path) => rules("Edit", path)), ...carved.flatMap((path) => rules("Read", path))],
     },
     sandbox: { enabled: false },
+    ...(network.length ? { hooks: networkReadHook({ open: network, denied: carved }) } : {}),
   };
 }
 

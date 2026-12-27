@@ -199,7 +199,9 @@ export class ClaudeExecutor implements AgentExecutor {
   private runtimeSettings(cwd: string, host: CliHostEnv, model?: string, crossTurn = false, confine?: WriteConfinement): RuntimeSettings {
     const base = this.settingsPayload(cwd, model, this.relay?.apiKey, crossTurn, host);
     // 只读沙箱压在最后：同名键以它为准（用户覆盖项里的 permissions / sandbox 开不了口子）。
-    const settings = confine ? { ...base, ...claudeConfinedSettings(confine) } : base;
+    const confined = confine && claudeConfinedSettings(confine);
+    // 钩子是例外：两边管的不是同一件事（Monitor 改道、网络项目放行），合起来。
+    const settings = confined ? { ...base, ...confined, ...(confined.hooks ? { hooks: { ...(base?.hooks as object | undefined), ...confined.hooks } } : {}) } : base;
     if (!settings) return { arg: null, cleanup: () => {} };
     if (!this.relay) return { arg: JSON.stringify(settings), cleanup: () => {} };
     const path = join(tmpdir(), `${RUNTIME_SETTINGS_PREFIX}${process.pid}-${randomUUID()}.json`);
