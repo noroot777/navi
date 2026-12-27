@@ -6,14 +6,14 @@
 //
 // 醒来那一头不用另写：Bot 的对话停在 done 是「这句答完了」，哨兵结果照样叫得醒它（shared `monitorBlockedReason`）。
 import type { WriteConfinement } from "../executors/write-confine.js";
-import { commandSandboxAvailable } from "../executors/command-confine.js";
+import { commandSandboxAvailable, commandSandboxProblem } from "../executors/command-confine.js";
 import { botConfinement } from "./confine.js";
 import { readConversation } from "./context-record.js";
 import { botAttachments } from "./files.js";
 import type { BotRow } from "./registry.js";
 
-export const BOT_MONITOR_UNAVAILABLE = "这台机器上 Bot 不能挂哨兵：哨兵的命令由 Navi 代跑，得先能把它关进跟 Bot 一样的只读沙箱。"
-  + (process.platform === "linux" ? "这台 Linux 上 bubblewrap（bwrap）起不来：没装，或者系统不许普通用户建用户命名空间。" : "")
+export const botMonitorUnavailable = () => "这台机器上 Bot 不能挂哨兵：哨兵的命令由 Navi 代跑，得先能把它关进跟 Bot 一样的只读沙箱。"
+  + commandSandboxProblem()
   + "要跑的命令在自己这一轮里跑完，或者派一条任务。";
 
 /** 挂上之后告诉 Bot 怎么收这一轮：工具说明里那句「用 pause_task 收尾」是说给普通任务的。 */

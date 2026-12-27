@@ -23,8 +23,9 @@
 //   · 放行之后 ⇒ 身份早已在库里，照旧由接回/债表那一圈兜。
 // 壳是我们自己拼的一行 `sh`，不会 trap 信号，所以不放行时那一刀必中。
 //
-// **Windows 上闸在中转的标准输入上**（monitor-spawn-win.ts）：那边本来就要多起一层 node，它读到完整的一行
-// 才起用户的命令，要跑的命令就是那一行。读不到就退 97，跟 POSIX 那边一样。
+// **Windows 上闸在中转的标准输入上**：那边本来就要多起一层 node，它读到完整的一行才起用户的命令，要跑的命令就是
+// 那一行，读不到就退 97，跟 POSIX 那边一样。普通哨兵的中转在 monitor-spawn-win.ts，关进沙箱的（Bot 的哨兵）在
+// executors/command-confine-win.ts。
 //
 // ── 身份边条：**pid 在任何一次 await 之前就已经在盘上**（第 9 轮审查 F3）────────────
 //
@@ -197,11 +198,13 @@ export function spawnMonitor(
   try {
     // POSIX 的闸拼在**命令前面**而不是包一层括号：用户的命令原样跟在后面，它自己的引号、换行、`&&` 的语义一个字
     // 都不变。
-    const command = `${GATE_PREFIX}${opts.command}`;
+    const command = IS_WINDOWS ? opts.command : `${GATE_PREFIX}${opts.command}`;
     confined = opts.confine ? confinedShellLaunch(command, opts.confine, opts.logPath) : null;
-    const relayed = IS_WINDOWS ? windowsMonitorLaunch(opts.command, opts.logPath) : null;
+    const relayed = IS_WINDOWS && !confined ? windowsMonitorLaunch(command, opts.logPath) : null;
     if (relayed && "error" in relayed) return relayed;
     const launch = confined ?? relayed ?? userShellLaunch(command);
+    // 有它：命令从标准输入领，闸就在 0 号上（Windows）；没有：壳前缀从 3 号读一行。
+    const input = confined?.input ?? relayed?.input;
     const env = { ...agentBaseEnv(), ...confined?.env };
     // 用户的命令拿到的 stdin 两边都是空设备，不是继承来的：它不该有机会去读 navi 的标准输入，也读不到闸（POSIX 上闸走
     // fd 3，Windows 上中转起命令时另给一个）。
@@ -211,7 +214,7 @@ export function spawnMonitor(
       // 记号跟着环境走 —— 这是整棵树唯一的身份凭证(见文件头)。
       env: opts.unitToken ? seedMonitorUnitEnv(env, opts.unitToken) : env,
       detached: true,
-      stdio: relayed ? ["pipe", fd, fd] : ["ignore", fd, fd, "pipe", ...confined?.fds ?? []],
+      stdio: input === undefined ? ["ignore", fd, fd, "pipe", ...confined?.fds ?? []] : ["pipe", fd, fd],
     });
     // **结局只发生一次,所以这里把它存下来,而不是等订阅者来了再听。**
     //
@@ -263,7 +266,7 @@ export function spawnMonitor(
     const gate = (child.stdio as Array<{
       write?: (chunk: string) => void; end?: () => void; destroy?: () => void; unref?: () => void;
       on?: (event: string, cb: (e: unknown) => void) => void;
-    } | null>)[relayed ? 0 : 3];
+    } | null>)[input === undefined ? 3 : 0];
     gate?.unref?.();
     // 写端是一个 socket:对端先死时 EPIPE 是**'error' 事件**,不是 `write()` 的同步异常 ——
     // 没人听就会升级成 uncaughtException。壳先退了只说明「没放行成」,不该把 navi 带走。
@@ -276,7 +279,7 @@ export function spawnMonitor(
         // 开工我们并不知道(对端可能刚好读到了那一行就死了)。记在前面 = 宁可按「可能开工过」
         // 保守处理,也不把一条可能有后代的命令当成「什么都没起」(第 11 轮审查 F1-B)。
         released = true;
-        try { gate.write(relayed?.input ?? "go\n"); gate.end?.(); } catch { /* 它已经没了：那就是没放行 */ }
+        try { gate.write(input ?? "go\n"); gate.end?.(); } catch { /* 它已经没了：那就是没放行 */ }
       },
       abandon: () => {
         // 关掉写端 = 壳那边读到 EOF = 它在 exec 之前就退出。调用方仍会补一刀兜底。

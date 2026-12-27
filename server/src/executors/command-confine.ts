@@ -1,11 +1,10 @@
 // 把一条 shell 命令套进系统沙箱：跟 Bot 的回合同一份范围（write-confine.ts 的三层），给 Navi 替 Bot 代跑的命令用（哨兵，
 // monitor-spawn.ts）。那些进程不在执行器的沙箱里，不套这一层就等于给 Bot 开了一条绕过只读的路。
 //
-// macOS 用系统自带的 sandbox-exec，规则在这个文件里；Linux 用 bubblewrap（command-confine-linux.ts）。Windows 上一律拒跑
-// （失败即关闭）：在真机上试过 AppContainer，读写和网络都关得住，但读得到哪里是靠往目录上加权限定的 —— 得改用户项目目录的
-// 权限，而且看得见的项目里套着的看不见的子项目，加了拒绝项也照样读得到。
+// macOS 用系统自带的 sandbox-exec，规则在这个文件里；Linux 用 bubblewrap（command-confine-linux.ts）；Windows 用系统自带的
+// 进程安全环境（command-confine-win.ts）。哪一种都是先真的能用才算数，用不了就一律拒跑（失败即关闭）。
 //
-// 规则默认全拒，只放行跑命令要用的那几样。几处容易想当然的，都是在 macOS 27 上试出来的（test-bot-monitor.ts 逐条真跑）：
+// macOS 的规则默认全拒，只放行跑命令要用的那几样。几处容易想当然的，都是在 macOS 27 上试出来的（test-bot-monitor.ts 逐条真跑）：
 //  · 后写的规则说了算，不看谁更具体。所以按路径从短到长写，里层的自然盖住外层。
 //  · 比的是解开软链接、按盘上大小写写的真实路径，规则里写别的写法等于没写。
 //  · 不通网络：Navi 自己的接口在本机上，自用模式下不带凭证就是主人；docker 之类的本机套接字也能替它改项目。
@@ -17,17 +16,32 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bubblewrapLaunch, bubblewrapWorks } from "./command-confine-linux.js";
+import { securityEnvironmentLaunch, securityEnvironmentProblem } from "./command-confine-win.js";
 import { realPath } from "./agy-scope-gate.js";
 import { readScope, type WriteConfinement } from "./write-confine.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
 /** 这台机器上套不套得了。 */
-export const commandSandboxAvailable = (): boolean =>
-  process.platform === "darwin" ? existsSync(SANDBOX_EXEC) : process.platform === "linux" && bubblewrapWorks();
+export function commandSandboxAvailable(): boolean {
+  switch (process.platform) {
+    case "darwin": return existsSync(SANDBOX_EXEC);
+    case "linux": return bubblewrapWorks();
+    case "win32": return !securityEnvironmentProblem();
+    default: return false;
+  }
+}
 
-/** 沙箱里家目录写不写得了：Linux 那份连家目录也是只读的。 */
+/** 套不了的时候，这台机器上具体是哪里不行。 */
+export function commandSandboxProblem(): string {
+  if (process.platform === "win32") return securityEnvironmentProblem() ?? "";
+  return process.platform === "linux" ? "这台 Linux 上 bubblewrap（bwrap）起不来：没装，或者系统不许普通用户建用户命名空间。" : "";
+}
+
+/** 沙箱里家目录写不写得了：Linux 和 Windows 那两份连家目录也是只读的。 */
 export const commandSandboxWritesHome = process.platform === "darwin";
+/** 家目录写不了的时候，临时文件写哪（那条命令里的写法）。 */
+export const commandSandboxTemp = process.platform === "win32" ? "%TEMP%" : "$TMPDIR";
 
 /** 执行器的配置、钩子、规则文件；`.git` 和 `HEAD` 是因为 CLI 会在工作目录里跑 git，仓库配置里能写要执行的命令。 */
 const LOCKED = [
@@ -84,6 +98,8 @@ export type ConfinedLaunch = {
   file: string; args: string[]; env: Record<string, string>;
   /** 要递给子进程的描述符，从 4 号排起；起完由调用方关掉。 */
   fds: number[];
+  /** 有它：命令不在参数里，起来的进程要从标准输入读到这一行才开工（Windows）。 */
+  input?: string;
 };
 
 /**
@@ -93,6 +109,7 @@ export type ConfinedLaunch = {
 export function confinedShellLaunch(command: string, confine: WriteConfinement, logPath: string): ConfinedLaunch {
   if (!commandSandboxAvailable()) throw new Error("这台机器上没有能用的系统沙箱，这条命令不能替 Bot 跑");
   if (process.platform === "linux") return bubblewrapLaunch(command, confine);
+  if (process.platform === "win32") return securityEnvironmentLaunch(command, confine);
   const tmp = join(confine.writeRoot, ".tmp");
   mkdirSync(tmp, { recursive: true });
   return {

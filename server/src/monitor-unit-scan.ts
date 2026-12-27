@@ -67,6 +67,14 @@ export const MONITOR_UNIT_ENV = "NAVI_MONITOR_UNIT";
 const MONITOR_UNIT_ENV_NAMES = envNameGenerations(MONITOR_UNIT_ENV);
 
 /**
+ * 整组关在系统的作业对象里、根一退就全部被系统结束的那种（Windows 上进沙箱的哨兵，executors/command-confine-win.ts）：写在
+ * 记号里，重启之后也认得出来。那边读不到别的进程的环境，不写这一笔的话，根退了也永远说不出「没了」。
+ */
+const SEALED = "sealed.";
+export const sealedUnitToken = (token: string): string => `${SEALED}${token}`;
+export const isSealedUnit = (token: string | null): boolean => !!token?.startsWith(SEALED);
+
+/**
  * 往一份环境里种记号：唯一的写入口，智能体（`seedUnitToken`）和哨兵（`monitor-spawn.ts`）都走这里。
  *
  * 擦旧名不是洁癖：读侧「各代任一个都算这个单元」只有在**每个进程身上最多一份有效记号**时才成立。

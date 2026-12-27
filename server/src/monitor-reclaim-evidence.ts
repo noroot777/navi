@@ -77,7 +77,7 @@
 // 「不许说已经没了」。macOS 上因此**少了一项能力**:跨重启认回「甩掉进程组、但还带着记号的
 // 后代」做不到了 —— 那一档照实落 `suspected`:留责任、留身份、如实说证不出,不下刀。
 import { IS_WINDOWS, isPidAlive, isProcessGroupAlive, killOne, killTree } from "./platform.js";
-import { monitorUnitAnswerable } from "./monitor-unit-scan.js";
+import { isSealedUnit, monitorUnitAnswerable } from "./monitor-unit-scan.js";
 import { occupantStartedAfter, processIdentity, processUnitEvidence } from "./proc.js";
 import {
   processGroupMembersSync, stillSameGeneration, type ProcessMember,
@@ -395,10 +395,12 @@ export function reclaimEvidence(
     return { state: "suspected", markVerdict, members: [] };
   }
   if (evidence.verdict === "unprovable") {
-    // 这台机器读不到别的进程的环境块(win32)⇒ 这一问重试一万次也是同一个答案,而根退没退是
-    // 系统明确答的。能追的线索就这一条,已经追空 —— 照 `unknown` 等下去,跑完的命令会一直
-    // 显示在盯、责任也永远销不掉。根名下另起的后台进程照旧证不出,措辞见 `stateNote`。
-    if (!monitorUnitAnswerable()) return { state: "traceless", markVerdict, members: [] };
+    // 两种现场都是根一退就没有线索可追了:
+    //  · 整组关在作业对象里的(Windows 上 Bot 的哨兵):根没了,系统已经把剩下的都结束了;
+    //  · 这台机器读不到别的进程的环境块(win32)⇒ 这一问重试一万次也是同一个答案,而根退没退是
+    //    系统明确答的。照 `unknown` 等下去,跑完的命令会一直显示在盯、责任也永远销不掉。根名下
+    //    另起的后台进程照旧证不出,措辞见 `stateNote`。
+    if (isSealedUnit(unit.unitToken) || !monitorUnitAnswerable()) return { state: "traceless", markVerdict, members: [] };
     // 存量行(没有记号)在 POSIX 上还剩进程组这一条线索:组空了也只是「线索到此为止」。
     if (!unit.unitToken) {
       return {
