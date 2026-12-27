@@ -34,7 +34,6 @@ import { monitorWakeGate } from "./monitor-session.js";
 import { clearSpawnIdentity } from "./monitor-spawn.js";
 import { attach, ensureSupervised, finish, finishOffline, isNaviKind, serialize, type Row }
   from "./monitors.js";
-import { IS_WINDOWS } from "./platform.js";
 import { clearFinishing } from "./monitor-end-owed.js";
 
 /**
@@ -150,12 +149,8 @@ async function recoverOne(stored: Row): Promise<"attached" | "lost" | "pending" 
     // `processIdentity` 一次快照里)。
     // **pid 是空的**:那是创建协议留下的意图行 —— 身份先落库、进程后起、pid 回填(见
     // monitor-create.ts 文件头)。重启后还能看见它,说明 navi 恰好死在「落了身份」和「回填
-    // pid」之间。这一档**既不能按「线索追空」一笔带过,也不能冒充已经收干净**:
-    //  · POSIX:命令从未开工 —— 它停在放行闸前等 navi 写一个字节,navi 一死写端就关了,壳
-    //    读到 EOF 在 exec 之前自己退掉(exit 97)。所以这条行可以干净地判掉。
-    //  · win32:那一侧没有闸(`cmd.exe` 里没有可靠的「从第 3 号句柄读一行」写法),命令可能
-    //    已经在跑,而我们手里没有任何 pid 可以去认它 —— 照实说成「认不回来」。**未在
-    //    Windows 真机验证**(根 AGENTS.md)。
+    // pid」之间。命令从未开工 —— 它停在放行闸前等 navi 写一行,navi 一死写端就关了,壳读到 EOF
+    // 在 exec 之前自己退掉(exit 97)。所以认不下来时这条行可以干净地判掉。
     if (!row.pid) {
       const adopted = await adoptSpawnIdentity(row);
       // 认不下来的几种事实由 `adoptSpawnIdentity` 带回来(`why` / `settled` / `candidate` /
@@ -247,27 +242,13 @@ async function takeOver(row: Row): Promise<"attached" | "lost" | "ended"> {
 /**
  * `settled` 那一支:**当初那个壳一定不在了**(没留边条 / 反证过 / 那个号现在是另一个进程)。
  *
- * 这一档 **win32 与 POSIX 的事实不同**,措辞和责任都跟着分开:
- *  · POSIX:放行闸证明命令压根没开工 ⇒ 干净判掉,顺手把边条作废 —— 留着它只会让后面的层拿
- *    一个已经被反证的号去记一笔永远收不掉的责任;
- *  · win32:那一侧没有闸,壳派生的命令可能还在跑,而边条上那个号是**唯一的落点线索** ⇒ 责任
- *    照记(候选号拿不到启动时刻,所以落在 `unverifiable` 档:记责任、不下刀)。**未在 Windows
- *    真机验证**(根 AGENTS.md)。
+ * 放行闸证明命令压根没开工 ⇒ 干净判掉,顺手把边条作废 —— 留着它只会让后面的层拿一个已经被
+ * 反证的号去记一笔永远收不掉的责任。
  */
 async function writeOffIntent(row: Row, adopted: AdoptRefused): Promise<void> {
-  let owing = "";
-  if (IS_WINDOWS && adopted.candidate) {
-    const outcome = await reclaimMonitorProcess(
-      { ...row, pid: adopted.candidate.pid, pidStartedAt: null },
-      "server 重启后只认得出身份边条上那个号",
-    );
-    owing = owingNote(await settleReclaim(outcome, 0));
-  } else if (!IS_WINDOWS) {
-    clearSpawnIdentity(row.logPath);
-  }
-  await finishOffline(row, "lost", (IS_WINDOWS
-    ? `server 重启后认不回它了：起进程时没来得及记下 pid${adopted.why}，这台机器上没有放行闸，当初那个壳已经不在、但它派生的命令可能还在后台跑着（日志路径见这一行）`
-    : `server 重启后判定它没有真正开工：起进程时没来得及记下 pid${adopted.why}，命令停在放行闸前面就退了`) + owing);
+  clearSpawnIdentity(row.logPath);
+  await finishOffline(row, "lost",
+    `server 重启后判定它没有真正开工：起进程时没来得及记下 pid${adopted.why}，命令停在放行闸前面就退了`);
 }
 
 // ── 待认领意图的恢复梯子 ────────────────────────────────────────────────────

@@ -7,7 +7,6 @@ import { db } from "./db/index.js";
 import { monitors } from "./db/schema.js";
 import { authorizeRecoveredIdentity } from "./monitor-identity-authz.js";
 import { readSpawnIdentity, type SpawnIdentity } from "./monitor-spawn.js";
-import { IS_WINDOWS } from "./platform.js";
 import { processStartedNear } from "./proc.js";
 
 /**
@@ -23,10 +22,7 @@ export type AdoptIdentity = { pid: number; pidStartedAt: string | null };
 /**
  * 认不下来的**事实分档**(第 20 轮审查 F1)。`settled` 只答「当初那个壳还在不在」这半句,
  * 答不出结局的那几档必须让调用方分得清是**哪一种**答不出来:
- *  · `no-identity` —— 边条确实不在。POSIX 上这等于放行闸证明了命令没开工;win32 没有闸,
- *    那一侧的创建窗口不许在「两条线索都没有」时留下行(见 monitor-spawn 的
- *    `handoverRecoverable`:第 10 轮审查 F2-C 就地拒掉了这次创建),所以这一档在那边只可能
- *    是边条被外力删了 —— 两边的出路不同,由调用方按平台挑;
+ *  · `no-identity` —— 边条确实不在。这等于放行闸证明了命令没开工(没回填 pid 就不会放行);
  *  · `unreadable-identity` —— 边条在那儿、这一刻读不出来(EIO / 内容坏了)。**不是事实**:
  *    不许据此声称没开工,也不许据此声称没有责任;
  *  · `disproved` / `different` —— 那个号不是它(反证 / 现在是另一个进程):壳一定不在了;
@@ -54,21 +50,19 @@ export type AdoptOutcome =
  *
  * 判据跟回收层的 `adoptIntentPid` 同源(第 20 轮审查 F1),所以只写一次:
  *  · 读到边条、或者**这一刻读不出来** ⇒ 结局没确认,还得再问一遍;
- *  · 边条确实不在 ⇒ POSIX 的放行闸证明命令压根没开工(边条一旦认领成功或确认退出就被
- *    `clearSpawnIdentity` 撤掉,所以「不在」正好圈住那些已经有结论的行);win32 没有闸,
- *    那一侧照旧不许把「不在」读成「没有责任」。
+ *  · 边条确实不在 ⇒ 放行闸证明命令压根没开工(边条一旦认领成功或确认退出就被
+ *    `clearSpawnIdentity` 撤掉,所以「不在」正好圈住那些已经有结论的行)。
  */
 export function intentStillOpen(logPath: string): boolean {
-  return readSpawnIdentity(logPath).kind !== "absent" || IS_WINDOWS;
+  return readSpawnIdentity(logPath).kind !== "absent";
 }
 
 /**
  * **pid 还空着的那一行:拿身份边条把它认回来**(第 9 轮审查 F3)。
  *
  * 边条是 `spawn` 一返回就同步写下的 `{pid, 那一刻}`(见 monitor-spawn.ts 文件头):navi 恰好
- * 死在「落了身份」和「回填 pid」之间时,库里只剩一行没有 pid 的记录 —— 而 win32 那一侧没有
- * 放行闸,命令可能已经在跑。上一版到这里只能说一句「认不回来」,留下 id、命令、日志路径,
- * 却**没有任何能用来定位那个进程的身份**(审查原话)。
+ * 死在「落了身份」和「回填 pid」之间时,库里只剩一行没有 pid 的记录。上一版到这里只能说一句
+ * 「认不回来」,留下 id、命令、日志路径,却**没有任何能用来定位那个进程的身份**(审查原话)。
  *
  * 认的判据是**代次**,不是存在性:`processStartedNear` 比的是「这个号上的进程是不是大约在
  * 那一刻起来的」。三档各有出路:

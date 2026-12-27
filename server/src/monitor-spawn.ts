@@ -23,16 +23,14 @@
 //   · 放行之后 ⇒ 身份早已在库里，照旧由接回/债表那一圈兜。
 // 壳是我们自己拼的一行 `sh`，不会 trap 信号，所以不放行时那一刀必中。
 //
-// **win32 没有这道闸**：`cmd.exe` 里没有可靠的「从第 3 号句柄读一行」写法，硬凑出来的
-// `for /l` + `if exist` 轮询要把用户命令嵌进括号里（命令里一个 `)` 就炸）。那一侧只保留
-// 「先落行、再 spawn、再回填 pid」的顺序。**未在 Windows 真机验证**（约定见根 AGENTS.md）。
+// **Windows 上闸在中转的标准输入上**（monitor-spawn-win.ts）：那边本来就要多起一层 node，它读到完整的一行
+// 才起用户的命令，要跑的命令就是那一行。读不到就退 97，跟 POSIX 那边一样。
 //
 // ── 身份边条：**pid 在任何一次 await 之前就已经在盘上**（第 9 轮审查 F3）────────────
 //
-// 闸管得住「命令什么时候开工」，管不住「navi 死在 spawn 和回填 pid 之间」这一档的 win32：
-// 那一侧命令已经在跑，而库里那行 pid 还空着 —— 重启只剩一条没有 pid 的行，说明、命令文字、
-// 日志路径都在，却**没有任何能用来找回那个进程的身份**（审查原话：「留下 id、命令和日志
-// 路径，不等于留下了能定位原进程的持久身份」）。
+// 闸管得住「命令什么时候开工」，但 navi 死在 spawn 和回填 pid 之间时，库里只剩一条没有 pid 的行：
+// 说明、命令文字、日志路径都在，却**没有任何能用来找回那个进程的身份**（审查原话：「留下 id、命令和
+// 日志路径，不等于留下了能定位原进程的持久身份」）。
 //
 // 所以 `spawn` 一返回就**同步**把 `{pid, 这一刻}` 写到 `<日志>.spawn.json`：中间一个 await
 // 都没有，所以除了硬崩在这几行里，这份身份一定比命令的第一个字节先落盘。重启那一侧
@@ -40,8 +38,7 @@
 // （ps 的启动时刻 vs 这个锚，±2 秒），不是退化成「这个号上有人」。认下来就把 pid 回填进
 // 行里，这条哨兵从此跟正常接回的一样能停、能收、能记责任。
 //
-// 它在 POSIX 上是多余的（闸已经保证命令没开工），但**代码一份、两边同一条路**：平台差异
-// 只剩「有没有闸」这一处，不再多出一条只有 Windows 走的恢复分支。
+// 有闸在，它是第二份凭据：写不下来不致命（命令还没开工，撒手即无残留），只出声。
 //
 // ── 资源单位的身份:**这一次创建独有的一条记号,种在环境里**(第 12 轮审查 F1)────────
 //
@@ -53,14 +50,6 @@
 // (`processUnitEvidence`),扫描在 monitor-unit-scan.ts(`liveMonitorUnitsSync`)。
 // **它答得有多实分两档**(真实环境项 / 只有展示文本),见那边的 `UnitProofGrade`:
 // 只有前一档能签发下刀凭证。
-//
-// ── 交接必须可恢复，否则这次创建就该拒（第 10 轮审查 F2-C）────────────────────────
-//
-// 上面两件事（闸、边条）各自会失败，而**失败的后果取决于另一件在不在**：边条写不下来时，
-// POSIX 还有闸兜着（命令没开工，撒手即无残留）；win32 两样都没有时，命令可能已经在后台跑
-// 着，而重启后没有任何东西能定位它。所以「这次交接可不可恢复」是一个要**显式回答**的问题
-// （`handoverRecoverable`），答不出是就拒这次创建 —— 带着一个找不回来的进程放行，等于把
-// 「以后谁都收不掉它」写进系统。判据住在这一层（只有这里知道闸装没装、边条写没写成）。
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -68,6 +57,7 @@ import { confinedShellLaunch, type ConfinedLaunch } from "./executors/command-co
 import { agentBaseEnv } from "./executors/spawn.js";
 import type { WriteConfinement } from "./executors/write-confine.js";
 import { invalidateMonitorUnitScan, seedMonitorUnitEnv } from "./monitor-unit-scan.js";
+import { windowsMonitorLaunch } from "./monitor-spawn-win.js";
 import { IS_WINDOWS, killTree, userShellLaunch } from "./platform.js";
 import { RUNS_DIR } from "./paths.js";
 
@@ -81,20 +71,6 @@ export const monitorSpawnIdentityPath = (logPath: string): string => `${logPath}
 
 /** 边条里记的那两样：**这次 spawn 的 pid**，和 spawn 返回的那一刻（时间锚，见文件头）。 */
 export type SpawnIdentity = { pid: number; spawnedAtMs: number };
-
-/**
- * **这一次交接可不可恢复** —— navi 要是在「回填 pid」之前整个没了,还有没有东西能定位那个进程。
- *
- * 两条路任一条成立就够:
- *  · `gated` —— 装了放行闸(POSIX):命令还没开工,navi 一死写端就关、壳在 exec 之前自退,
- *    不存在需要定位的残留;
- *  · `identitySaved` —— 身份边条落盘了:命令可能已经开工,但重启后按代次认得回来。
- *
- * 两条都不成立(win32 + 边条写失败)⇒ 命令可能在后台跑着而我们手里什么都没有。这一档只有一个
- * 正确答案:**拒这次创建**(第 10 轮审查 F2-C)。
- */
-export const handoverRecoverable = (p: { gated: boolean; identitySaved: boolean }): boolean =>
-  p.gated || p.identitySaved;
 
 /**
  * 读边条这一问的**三档**(第 20 轮审查 F1)。
@@ -150,11 +126,6 @@ export function clearSpawnIdentity(logPath: string): void {
 
 export type SpawnedMonitor = {
   pid: number;
-  /**
-   * **这一次交接可不可恢复**(`handoverRecoverable` 的结论)。false = 命令可能已经开工,而
-   * navi 要是现在没了就再没有东西能定位它 —— 创建层必须据此拒掉这次创建(第 10 轮审查 F2-C)。
-   */
-  recoverable: boolean;
   /** 命令自己跑完时回调一次（仅限本进程起的那次；跨 server 重启接回来的拿不到）。 */
   onExit: (cb: (code: number | null) => void) => void;
   /**
@@ -166,10 +137,7 @@ export type SpawnedMonitor = {
    */
   kill: () => void;
   /**
-   * **这条命令有没有可能已经开工了。**
-   *
-   * true 的两种来由:① 已经放行(`release()` 调过);② 这一侧**没有闸**(win32)—— 那里命令在
-   * `spawn` 返回之前就可能跑起来了。
+   * **这条命令有没有可能已经开工了**(= `release()` 调过)。
    *
    * 它回答的是一个资源问题:**根进程退出算不算整项资源退出**。命令从未开工 ⇒ 壳底下什么都
    * 没有,根的 `exit` 就是全部;开工过 ⇒ 它可能已经派生了后台进程,那些进程不随根退出而消失,
@@ -184,19 +152,16 @@ export type SpawnedMonitor = {
    * 返回 false = 这个期限内没等到,调用方照旧落回收责任。
    */
   waitExit: (deadlineMs: number) => Promise<boolean>;
-  /**
-   * **让用户的命令开工**。只有身份已经落库的那条路径才许调（见文件头的放行闸）。
-   * win32 上是空操作：那一侧没有闸，命令在 spawn 的那一刻就已经在跑了。
-   */
+  /** **让用户的命令开工**。只有身份已经落库的那条路径才许调（见文件头的放行闸）。 */
   release: () => void;
   /**
    * **这次不放行**：关掉写端让壳自己退出（它还没 exec 用户的命令），调用方随后照旧走回收圈
-   * 兜一刀。POSIX 上这意味着用户的命令一行都没跑过。
+   * 兜一刀。用户的命令一行都没跑过。
    */
   abandon: () => void;
 };
 
-/** 放行闸的那段壳前缀：先从 fd 3 读一行，读不到（navi 没了）就退出，绝不执行用户的命令。 */
+/** POSIX 上放行闸的那段壳前缀：先从 fd 3 读一行，读不到（navi 没了）就退出，绝不执行用户的命令。 */
 const GATE_PREFIX = "IFS= read -r __navi_go <&3 || exit 97; exec 3<&-; ";
 
 export function spawnMonitor(
@@ -222,29 +187,31 @@ export function spawnMonitor(
     // 任务 4 个的名额,只能等人手动清(第 8 轮审查 F3 的同类项)。这一层的契约是
     // **要么返回句柄、要么返回一句话**,不抛。
     mkdirSync(dirname(opts.logPath), { recursive: true });
-    fd = openSync(opts.logPath, "a");
+    // Windows 上不用追加方式开：那种句柄 Git Bash 和它带的 tail、grep 写不进去，一声不吭地丢光输出。日志每次都是新的，
+    // 整棵树又共用这一个句柄的写位置，互相盖不掉。
+    fd = openSync(opts.logPath, IS_WINDOWS ? "w" : "a");
   } catch (e) {
     return { error: `建不了哨兵日志文件 ${opts.logPath}：${e instanceof Error ? e.message : String(e)}` };
   }
   let confined: ConfinedLaunch | null = null;
   try {
-    // 闸只装在 POSIX 那一侧（见文件头）。拼在**命令前面**而不是包一层括号：用户的命令原样
-    // 跟在后面，它自己的引号、换行、`&&` 的语义一个字都不变。
-    const gated = !IS_WINDOWS;
-    const command = gated ? `${GATE_PREFIX}${opts.command}` : opts.command;
+    // POSIX 的闸拼在**命令前面**而不是包一层括号：用户的命令原样跟在后面，它自己的引号、换行、`&&` 的语义一个字
+    // 都不变。
+    const command = `${GATE_PREFIX}${opts.command}`;
     confined = opts.confine ? confinedShellLaunch(command, opts.confine, opts.logPath) : null;
-    const launch = confined ?? userShellLaunch(command);
+    const relayed = IS_WINDOWS ? windowsMonitorLaunch(opts.command, opts.logPath) : null;
+    if (relayed && "error" in relayed) return relayed;
+    const launch = confined ?? relayed ?? userShellLaunch(command);
     const env = { ...agentBaseEnv(), ...confined?.env };
-    // stdin 给 ignore 而不是继承：哨兵命令不该有机会去读 navi 的标准输入（闸走的是 fd 3，
-    // 所以用户的命令拿到的 stdin 仍然是 /dev/null）。
+    // 用户的命令拿到的 stdin 两边都是空设备，不是继承来的：它不该有机会去读 navi 的标准输入，也读不到闸（POSIX 上闸走
+    // fd 3，Windows 上中转起命令时另给一个）。
     // stdout/stderr 都指向同一个 fd —— 合流是刻意的，命令自己报的错也该成为事件。
     const child = spawn(launch.file, launch.args, {
       cwd: opts.cwd,
       // 记号跟着环境走 —— 这是整棵树唯一的身份凭证(见文件头)。
       env: opts.unitToken ? seedMonitorUnitEnv(env, opts.unitToken) : env,
       detached: true,
-      stdio: gated ? ["ignore", fd, fd, "pipe", ...confined?.fds ?? []] : ["ignore", fd, fd],
-      ...("windowsVerbatimArguments" in launch && launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true as const } : {}),
+      stdio: relayed ? ["pipe", fd, fd] : ["ignore", fd, fd, "pipe", ...confined?.fds ?? []],
     });
     // **结局只发生一次,所以这里把它存下来,而不是等订阅者来了再听。**
     //
@@ -258,9 +225,7 @@ export function spawnMonitor(
     //    于是一条已经死掉的哨兵在库里和界面上都写着 running,一直挂到约定的时长到期才收尾
     //    (第 8 轮审查 F3 实测 `alive=false` 而 `row.status=running`)。放行闸管的是「用户的
     //    命令什么时候开工」,证明不了「这个 ChildProcess 还活着」。
-    // 放行过没有 —— `gated` 为假时(win32)命令在这一刻之前就可能已经跑起来了,所以那一侧
-    // 从头就算「可能开工过」(见 `commandMayHaveStarted`)。
-    let released = !gated;
+    let released = false;
     let settled: { code: number | null } | null = null;
     // **多订阅者**:运行时(`attach`)订一个,创建期撤销那条路要等退出确认(`waitExit`)也订一个。
     // 上一版只存一个 subscriber,后挂的会把前一个顶掉 —— 两条路同时在场时必然丢一个。
@@ -285,16 +250,12 @@ export function spawnMonitor(
     invalidateMonitorUnitScan();
     // **身份边条:这里到 return 之间一个 await 都没有**(见文件头)。写失败不致命 —— 它是
     // 「库还没写进去」那一档的兜底,所以只出声,不把一次正常创建搞失败。
-    let identitySaved = false;
     try {
       writeFileSync(
         monitorSpawnIdentityPath(opts.logPath),
         JSON.stringify({ pid: child.pid, spawnedAtMs: Date.now() } satisfies SpawnIdentity),
       );
-      identitySaved = true;
     } catch (e) {
-      // 写失败**不一定**致命:有闸的那一侧命令还没开工。致不致命由 `handoverRecoverable` 判,
-      // 创建层据此决定放行还是拒(第 10 轮审查 F2-C)。
       console.error(`[navi] 哨兵身份边条写不下来 ${monitorSpawnIdentityPath(opts.logPath)}:`, e);
     }
     // 闸的写端：**也要 unref**，不然 navi 的事件循环会被这个 pipe 吊着不退（`child.unref()`
@@ -302,21 +263,20 @@ export function spawnMonitor(
     const gate = (child.stdio as Array<{
       write?: (chunk: string) => void; end?: () => void; destroy?: () => void; unref?: () => void;
       on?: (event: string, cb: (e: unknown) => void) => void;
-    } | null>)[3];
+    } | null>)[relayed ? 0 : 3];
     gate?.unref?.();
     // 写端是一个 socket:对端先死时 EPIPE 是**'error' 事件**,不是 `write()` 的同步异常 ——
     // 没人听就会升级成 uncaughtException。壳先退了只说明「没放行成」,不该把 navi 带走。
     gate?.on?.("error", () => { /* 壳已经没了 = 这次没放行,调用方照旧走回收圈 */ });
     return {
       pid: child.pid,
-      recoverable: handoverRecoverable({ gated, identitySaved }),
       release: () => {
-        if (!gate?.write) return;      // win32：没有闸，命令早就在跑了
+        if (!gate?.write) return;
         // **先记下「放行过」,再去写**:写失败只说明这一次没放行成功,而那一刻命令是否已经
         // 开工我们并不知道(对端可能刚好读到了那一行就死了)。记在前面 = 宁可按「可能开工过」
         // 保守处理,也不把一条可能有后代的命令当成「什么都没起」(第 11 轮审查 F1-B)。
         released = true;
-        try { gate.write("go\n"); gate.end?.(); } catch { /* 它已经没了：那就是没放行 */ }
+        try { gate.write(relayed?.input ?? "go\n"); gate.end?.(); } catch { /* 它已经没了：那就是没放行 */ }
       },
       abandon: () => {
         // 关掉写端 = 壳那边读到 EOF = 它在 exec 之前就退出。调用方仍会补一刀兜底。
@@ -333,7 +293,7 @@ export function spawnMonitor(
         // **要覆盖它派生的后代,不能只打根进程**:根进程退出不证明这条命令结束了
         // (第 10 轮审查 F2-C)。`killTree` 两边各走各的 —— POSIX 打组信号(组号就是 pid,
         // 因为壳是 `detached` 的),win32 打 `taskkill /T` 那棵树(跟 navi 收 agent 进程树用的
-        // 是同一个函数)。**win32 这一侧未在真机验证**(根 AGENTS.md:那台机器现在连不上)。
+        // 是同一个函数)。
         // 所有权在这里由**句柄**证明,不必去问 ps 的启动时刻(第 9 轮审查 F3)。
         //
         // **根已经退了就不在这里下刀**:那时组号(POSIX)或那个 pid(win32)随时可能被复用,
@@ -342,7 +302,8 @@ export function spawnMonitor(
         // 调用方也不许据此判收干净(第 11 轮审查 F1-A/F1-B、第 12 轮 F1 同一条判据)。
         if (settled) return;
         try { killTree(child.pid!, "SIGKILL"); } catch { /* 已经空了 */ }
-        try { child.kill("SIGKILL"); } catch { /* 它已经没了 */ }
+        // win32 上不补这一刀:`taskkill` 是另起的进程,等它开始数后代时根已经被这一刀结束了,后代就都漏掉。
+        if (!IS_WINDOWS) try { child.kill("SIGKILL"); } catch { /* 它已经没了 */ }
       },
       waitExit: (deadlineMs: number) => new Promise<boolean>((resolve) => {
         if (settled) { resolve(true); return; }
