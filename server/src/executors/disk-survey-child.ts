@@ -1,8 +1,8 @@
-// disk-survey.ts 起的子进程：stdin 收一份路径，每问出一条就往 stdout 写一行。卡住了由那边杀掉；核不清的不说，那边按没核过算。
+// disk-survey.ts 起的子进程：stdin 收一份路径，每问出一条就往 stdout 写一行。卡住了由那边杀掉；核不清的不说，那边按没核清算。
 import { readFileSync } from "node:fs";
 import { lstat, realpath, stat } from "node:fs/promises";
 import type { SurveyInput, SurveyLine } from "./disk-survey.js";
-import { lineage, parentOf, tailsInside, type FileId } from "./file-identity.js";
+import { lineage, parentOf, tailsInside, type FileId, type Lineage } from "./file-identity.js";
 
 /** 光一个盘符说的是那个盘的当前目录，不是根。 */
 const rooted = (path: string) => /^[a-z]:$/i.test(path) ? `${path}/` : path;
@@ -41,7 +41,7 @@ const idOf = async (path: string): Promise<FileId> => {
   if (!found || found === "absent") return found;
   // 本机的盘不给编号（FAT 的根就是 0）也算答了：它换哪个名字问都是 0，不会是有编号的那一个。网络上的换个协议可能就有了。
   if (!found.ino && !(isDrive(path) && isDrive(await real(path) ?? ""))) return null;
-  return { dev: found.dev, ino: found.ino };
+  return { dev: found.dev, ino: found.ino, born: found.birthtimeNs, changed: found.mtimeNs };
 };
 
 const say = (line: SurveyLine) => process.stdout.write(`${JSON.stringify(line)}\n`);
@@ -53,6 +53,12 @@ for (const path of localFirst([...opens, ...others])) void (async () => {
   const there = !!found && found !== "absent";
   say({ path, real: await real(path), there, numbered: there && !!found.ino });
 })();
+/** 项目真实位置的那一串；上面有哪层问不出来，就只有它自己。 */
+const placeOf = once(async (open): Promise<Lineage | null> => {
+  const at = await real(open);
+  const id = at && await idOf(at);
+  return id ? await lineage(at, idOf) ?? [{ at, id }] : null;
+});
 for (const one of localFirst(hidden)) void (async () => {
   const named = await lineage(one, idOf);
   const at = named && await real(one);
@@ -60,7 +66,7 @@ for (const one of localFirst(hidden)) void (async () => {
   if (!placed) return;
   say({ path: one, real: at, there: true, numbered: true });
   for (const open of opens) void (async () => {
-    const tails = await Promise.all([named, placed].map((levels) => tailsInside(open, levels, idOf)));
-    say({ open, hidden: one, tails: [...new Set(tails.flat())] });
+    const place = await placeOf(open);
+    if (place) say({ open, hidden: one, tails: await tailsInside(place, { named, placed }, idOf) });
   })();
 })();

@@ -403,21 +403,38 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(asks("Write", { file_path: "\\\\nas\\work\\Vis\\a.md" }) || asks("Bash", { command: "ls" }), false, "只答读，别的不表态");
 
   const { lineage, tailsInside } = await import("../src/executors/file-identity.js");
-  // 没写的是「确实没有」；null 是答不上来。
-  const ids: Record<string, [number, number] | null> = {
-    "//pc/d$": [1, 5], "//pc/d$/x": [1, 70], "//pc/d$/x/in": [1, 71], "D:": [1, 5], "D:/x": [1, 70], "D:/x/in": [1, 71], "D:/work": [1, 60],
-    "//nas/a": [2, 80], "//nas/a/x": [2, 90], "//nas/a/x/in": [2, 91], "//nas/b": [3, 81], "//nas/b/home": [3, 82], "//nas/b/home/x": [3, 90], "//nas/b/home/x/in": [3, 91],
-    "C:": [4, 5], "C:/y": [4, 90], "C:/y/in": [4, 92], "//nas/root": [6, 5], "//off/s": null, "D:/locked": null, "D:/locked/x": [1, 72],
+  // 盘上：[卷, 编号, 时间]，没写时间就按编号来。没列的是「确实没有」；null 是答不上来。//pc 就是这台电脑自己，//vm 是另编了一套号、
+  // 转手把 D: 开出来的（虚拟机、WSL 那种）；//pc/deep 的根开在 D:/x/sub 上。
+  const ids: Record<string, [number, number, number?] | null> = {
+    "//pc/d$": [1, 5], "//pc/d$/x": [1, 70], "//pc/d$/x/in": [1, 71], "D:": [1, 5], "D:/x": [1, 70], "D:/x/in": [1, 71], "D:/work": [1, 60], "D:/x/.cfg": [1, 73],
+    "//pc/deep": [1, 75], "//pc/deep/in": [1, 76], "//vm/d": [9, 905, 5], "//vm/d/x": [9, 970, 70], "//vm/d/x/in": [9, 971, 71], "//vm/d/x/dark": null,
+    "C:": [4, 5], "C:/y": [4, 90], "C:/y/in": [4, 92], "C:/me": [4, 93], "C:/me/.cfg": [4, 94],
+    "//nas/a": [2, 80], "//nas/a/x": [2, 90], "//nas/a/x/.cfg": [2, 95], "//nas/b": [3, 81], "//nas/b/z": [3, 82], "W:": [3, 81], "W:/z": [3, 82], "//off/s": null, "D:/locked": null, "D:/locked/x": [1, 72],
   };
-  const idOf = async (path: string) => { const id = ids[path]; return id ? { dev: BigInt(id[0]), ino: BigInt(id[1]) } : id === null ? null : "absent" as const; };
-  const tails = async (open: string, hidden: string) => tailsInside(open, (await lineage(hidden, idOf))!, idOf);
+  const idOf = async (path: string) => {
+    const id = ids[path];
+    if (!id) return id === null ? null : "absent" as const;
+    const time = BigInt(id[2] ?? id[1]) * 10_000_000_000n;
+    return { dev: BigInt(id[0]), ino: BigInt(id[1]), born: time, changed: time };
+  };
+  const tails = async (open: string, hidden: string, real = hidden) => tailsInside((await lineage(open, idOf))!, { named: (await lineage(hidden, idOf))!, placed: (await lineage(real, idOf))! }, idOf);
   assert.deepEqual(await tails("//pc/d$/x", "D:/x/in/deep"), ["/in/deep"], "本地写法登记的，认得出套在共享写法的项目里");
   assert.deepEqual(await tails("D:/x", "//pc/d$/x/in"), ["/in"], "反过来也认得出");
-  assert.deepEqual(await tails("//nas/a/x", "//nas/b/home/x/in"), ["/in"], "两个共享各报各的卷号：里面那个编号也对得上才算");
-  assert.deepEqual(await tails("//nas/a/x", "//nas/b/home/x/new"), ["/new"], "里面那个还不存在、没得对：宁可多拒");
-  assert.deepEqual(await tails("//nas/a/x", "C:/y/in"), [], "别的卷上编号碰巧一样的不算");
-  assert.deepEqual(await tails("//nas/root", "D:/work"), [], "卷的根目录编号都一样，不算一处");
+  assert.deepEqual(await tails("D:/x", "D:/x/in"), ["/in"]);
+  assert.deepEqual(await tails("//vm/d/x", "D:/x/in"), ["/in"], "对面另编了一套号：同一段走过去建的时间对得上");
+  assert.deepEqual(await tails("D:/x", "//vm/d/x/in"), ["/in"], "反过来也一样");
+  assert.deepEqual(await tails("//vm/d/x", "D:/x/dark"), ["/dark"], "对面那一个问不出来：宁可多拒");
+  // 确认不在里面的几种凭据。
+  assert.deepEqual(await tails("D:/x", "C:/me/.cfg"), [], "本机两个卷：名字一样也不是一处");
+  assert.deepEqual(await tails("//nas/a/x", "C:/me/.cfg"), [], "本机的往上问到了卷的根；项目里同名的那个是另一个");
+  assert.deepEqual(await tails("//nas/a/x", "C:/y/in"), [], "编号碰巧一样，走过去没有那一段");
+  assert.deepEqual(await tails("D:/x", "//nas/b/z"), [], "不在同一个卷上");
+  assert.deepEqual(await tails("D:/x", "//pc/d$/work"), [], "共享的根就在项目上面，一层不缺");
   assert.deepEqual(await tails("//pc/d$/x", "D:/x"), [], "同一个目录登记了两次，看得见的说了算");
+  // 没有凭据的不能当成不在里面。
+  assert.equal(await tails("D:/x", "//pc/deep/in"), null, "自己开的共享，根开在哪儿看不出来");
+  for (const hidden of ["//nas/b/z", "//nas/a/x/.cfg", "//pc/d$/work"]) assert.equal(await tails("//nas/a/x", hidden), null, `两头都在网络上：${hidden}`);
+  assert.equal(await tails("//nas/a/x", "W:/z", "//nas/b/z"), null, "映射成盘符的也算在网络上");
   assert.ok(await lineage("D:/gone/x", idOf), "盘在、目录没了，算核清了");
   for (const path of ["//off/s/x", "E:/x", "//gone/s/x", "D:/locked/x"]) assert.equal(await lineage(path, idOf), null, `${path}：主机不通、盘没接上、中间有一层问不出来，都不算核清`);
 
@@ -433,6 +450,11 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   const part = disk.readSurvey({ opens, hidden: ["D:/h", "//far/h/secret-name"], others: [] }, [...answers, ...clear("D:/h")], "没回应");
   assert.deepEqual(part.shut.map(({ path }) => path), opens, "有一个隐藏目录没核清就都不放行：别的主机上的、本地盘上的项目也一样");
   assert.ok(part.shut.at(-1)!.why.includes("//far 上") && !JSON.stringify(part.shut).includes("secret-name"), "只说在哪台主机上，不把看不见的项目告诉 Bot");
+  const murky = disk.readSurvey({ opens: ["//nas/a", "D:/l"], hidden: ["//far/h/secret-name", "//pc/h/secret-name"], others: [] }, [
+    at("//nas/a"), at("D:/l"), ...["//nas/a", "D:/l"].map((open) => ({ open, hidden: "//far/h/secret-name", tails: open === "D:/l" ? [] : null })), ...["//nas/a", "D:/l"].map((open) => ({ open, hidden: "//pc/h/secret-name", tails: null })),
+  ], "没回应");
+  assert.deepEqual(murky.shut.map(({ path }) => path), ["//nas/a", "D:/l"], "问全了也说不准的，不能当成核清了");
+  assert.ok(/也在网络上（\/\/far、\/\/pc）/.test(murky.shut[0]!.why) && /登记在 \/\/pc 上/.test(murky.shut[1]!.why) && !JSON.stringify(murky.shut).includes("secret-name"), JSON.stringify(murky.shut));
   assert.deepEqual(disk.readSurvey({ opens: ["D:/l", "D:/k"], hidden: ["D:/h"], others: [] }, [at("D:/l"), at("D:/k"), { open: "D:/l", hidden: "D:/h", tails: [] }], "").shut.map(({ path }) => path), ["D:/k"], "核到哪个放行哪个");
   const [dirA, linkA] = [join(stage, "survey", "a"), join(stage, "survey-link")];
   mkdirSync(join(dirA, "in"), { recursive: true });

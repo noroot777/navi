@@ -4,8 +4,9 @@
 // 问**：主线程一等整个 Navi 就停，放进 node 的异步文件调用也会把那几个文件线程占光。全交给一个子进程（disk-survey-child.ts），
 // 到点就杀。
 //
-// 一个项目要开放，得跟**每一个**隐藏目录都核过、确认了套没套在它里面。差一个没核清（主机不通、盘没接上、到点了），这一轮就
-// 不给读，并告诉 Bot 为什么：在不在同一台主机、是不是本地盘都不能替它作证，同一个目录换个主机名、换个盘符照样通得到。
+// 一个项目要开放，得跟**每一个**隐藏目录的关系都有准话：套在里面的单独拒掉，不在里面的要有凭据（file-identity.ts
+// `tailsInside`）。差一个说不准（主机不通、盘没接上、到点了，或者两头都在网络上、本来就核不出来），这一轮就不给读，并告诉
+// Bot 为什么。
 import { spawn } from "node:child_process";
 import { selfEntry } from "./self-entry.js";
 
@@ -18,8 +19,8 @@ export interface SurveyInput { opens: string[]; hidden: string[]; others: string
 export type SurveyLine =
   /** 这个路径的真实位置（问不出来是 null）；`there` = 确实在盘上，`numbered` = 文件系统给了编号。 */
   | { path: string; real: string | null; there: boolean; numbered: boolean }
-  /** `hidden` 在不在 `open` 里核清了；在的话给出它在里面的那一段。核不清的没有这一行。 */
-  | { open: string; hidden: string; tails: string[] };
+  /** `hidden` 在不在 `open` 里：在的话给出它在里面的那一段，确认不在是空的，两头都答了还是说不准是 null。 */
+  | { open: string; hidden: string; tails: string[] | null };
 
 export interface DiskSurvey {
   /** 路径 → 真实位置。没问出来的不在里面。 */
@@ -37,7 +38,9 @@ const siteOf = (path: string) => /^(\/\/[^/]+|[a-z]:)/i.exec(path)?.[0].toLowerC
 export function readSurvey(input: SurveyInput, lines: readonly SurveyLine[], silent: string): DiskSurvey {
   const real: Record<string, string> = {};
   const answered = new Map<string, { there: boolean; known: boolean }>();
-  const compared = new Set<string>();
+  /** 有准话的，和问全了也说不准的。都没有的是没答上来。 */
+  const settled = new Set<string>();
+  const unknowable = new Set<string>();
   const alsoHidden = new Set<string>();
   const pair = (open: string, hidden: string) => `${open}\n${hidden}`;
   for (const line of lines) if ("path" in line) {
@@ -45,8 +48,8 @@ export function readSurvey(input: SurveyInput, lines: readonly SurveyLine[], sil
     answered.set(line.path, { there: line.there, known: line.numbered && line.real !== null });
   }
   for (const line of lines) if ("open" in line) {
-    compared.add(pair(line.open, line.hidden));
-    for (const tail of line.tails) for (const open of [line.open, real[line.open] ?? line.open]) alsoHidden.add(open + tail);
+    (line.tails ? settled : unknowable).add(pair(line.open, line.hidden));
+    for (const tail of line.tails ?? []) for (const open of [line.open, real[line.open] ?? line.open]) alsoHidden.add(open + tail);
   }
   const shut = input.opens.flatMap((open) => {
     const answer = answered.get(open);
@@ -54,8 +57,14 @@ export function readSurvey(input: SurveyInput, lines: readonly SurveyLine[], sil
     if (!answer.there) return [{ path: open, why: "打不开，可能不在了或者连不上" }];
     if (!answer.known) return [{ path: open, why: "那边的文件系统说不清它的真实位置或者编号，没法确认里面哪些不该看" }];
     // 只说在哪个盘、哪台主机上：是什么项目不该让 Bot 知道。
-    const unsure = [...new Set(input.hidden.filter((hidden) => !compared.has(pair(open, hidden))).map(siteOf))];
-    return unsure.length ? [{ path: open, why: `有不给你看的目录在 ${unsure.join("、")} 上，那边没接上、没有回应或者问不清楚，没法确认它们是不是套在这里面。接上它，或者把放在那儿的项目从 Navi 里移走，就能读了` }] : [];
+    const sites = (wanted: (key: string) => boolean) => [...new Set(input.hidden.filter((hidden) => wanted(pair(open, hidden))).map(siteOf))].join("、");
+    const silentSites = sites((key) => !settled.has(key) && !unknowable.has(key));
+    if (silentSites) return [{ path: open, why: `有不给你看的目录在 ${silentSites} 上，那边没接上、没有回应或者问不清楚，没法确认它们是不是套在这里面。接上它，或者把放在那儿的项目从 Navi 里移走，就能读了` }];
+    const murky = sites((key) => unknowable.has(key));
+    if (!murky) return [];
+    return [{ path: open, why: real[open]!.startsWith("//")
+      ? `它在网络上，而有不给你看的目录也在网络上（${murky}）。网络上的目录能换着名字互相套着，从这台电脑上核不出来。让你也看得见那些项目，或者把它们从 Navi 里移走，就能读了`
+      : `有不给你看的目录登记在 ${murky} 上，那是这台电脑自己开的共享，核不出它是不是套在这里面。把那个项目改成用本机路径登记，就能读了` }];
   });
   return { real, alsoHidden: [...alsoHidden], shut };
 }

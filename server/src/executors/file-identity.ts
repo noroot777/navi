@@ -1,5 +1,7 @@
+/** 盘上的编号，加上建的和改的时间（纳秒）。 */
+export interface Known { dev: bigint; ino: bigint; born: bigint; changed: bigint }
 /** 问一个路径是盘上哪一个，三种答复：编号；确实没有；答不上来（盘没接上、主机不通、没权限、联接断了、不给编号）是 null。 */
-export type FileId = { dev: bigint; ino: bigint } | "absent" | null;
+export type FileId = Known | "absent" | null;
 type IdOf = (path: string) => Promise<FileId>;
 /** 一个路径从自己到所在盘（共享）的根，每一层的编号。 */
 export type Lineage = { at: string; id: Exclude<FileId, null> }[];
@@ -23,28 +25,44 @@ export async function lineage(path: string, idOf: IdOf): Promise<Lineage | null>
   return levels;
 }
 
+const onNetwork = (path: string) => path.startsWith("//");
+const SECOND = 1_000_000_000n;
+/** 两头报的卷号不一样时，像不像同一个：编号、建的时间、改的时间有一样对得上就算像。 */
+const alike = (a: Known, b: Known) => a.ino === b.ino || a.born / SECOND === b.born / SECOND || a.changed / SECOND === b.changed / SECOND;
+
 /**
- * `levels` 说的那个路径套在 `open` 里的话，给出它在里面的那一段。同一个目录在 Windows 上能有好几个名字（`D:\x`、
- * `\\主机\d$\x`、映射盘、换一个共享名），解开真实路径也归不到一处，只有盘上的编号是同一个。
+ * 隐藏目录跟开放的项目是什么关系，三种答复：套在里面（给出它在里面的那一段）；确认不在里面（空的）；**说不准是 null**，
+ * 调用方得当成不能开放。`open` 是项目真实位置的那一串，`named`、`placed` 是隐藏目录登记的写法和真实位置的。
  *
- * 编号只在一个卷里不重样，而有的文件服务器每个共享各报一个卷号。卷号对不上时再核一步：从 `open` 那边走同一段过去，
- * 那里没有，或者是另一个，才算不是一处。
- *
- * 认不出来的一种：隐藏目录登记在另一个共享上，而那个共享的根本身就开在 `open` 里面。根再往上是哪儿，服务器不说。
+ * 同一个目录在 Windows 上能有好几个名字（`D:\x`、`\\主机\d$\x`、映射盘、换一个共享名），解开真实路径也归不到一处，要靠盘上
+ * 的编号认。「确认不在里面」得有凭据：
+ *  · 隐藏目录在本机的盘上：往上问到了卷的根，一层不缺，哪一层都不是这个项目，就是不在里面。
+ *  · 隐藏目录在网络上、项目在本机：不在同一个卷上；或者它那个共享的根就在项目的上面，这样也是一层不缺。
+ *  · 两头都在网络上：没有凭据。共享的根再往上是哪儿、里面有没有通到别处的链接，服务器都不说。
  */
-export async function tailsInside(open: string, levels: Lineage, idOf: IdOf): Promise<string[]> {
-  const top = await idOf(open);
-  if (!top || top === "absent") return [];
-  const [self, ...above] = levels;
-  const tails: string[] = [];
-  for (const { at, id } of above) {
-    if (id === "absent" || id.ino !== top.ino) continue;
+export async function tailsInside(open: Lineage, { named, placed }: { named: Lineage; placed: Lineage }, idOf: IdOf): Promise<string[] | null> {
+  const { at: root, id: top } = open[0]!;
+  const far = onNetwork(placed[0]!.at);
+  if (top === "absent" || (far && onNetwork(root))) return null;
+  const tails = new Set<string>();
+  let pinned = false;
+  for (const [self, ...above] of [named, placed]) for (const { at, id } of above) {
+    if (id === "absent") continue;
     const tail = self!.at.slice(at.length);
-    if (id.dev !== top.dev && self!.id !== "absent") {
-      const there = await idOf(open + tail);
-      if (there === "absent" || (there && there.ino !== self!.id.ino)) continue;
+    if (id.dev === top.dev) {
+      if (id.ino === top.ino) { tails.add(tail); pinned = true; }
+      continue;
     }
-    tails.push(tail);
+    // 本机两个不同的卷。
+    if (!far && !onNetwork(root)) continue;
+    // 有一头在网络上：对面可能另编了一套号。真套在里面的话，从项目那边走同一段过去就是它。
+    const there = await idOf(root + tail);
+    const same = there === "absent" || self!.id === "absent" ? there === self!.id && alike(top, id) : there && alike(there, self!.id);
+    if (!there || same) tails.add(tail);
   }
-  return tails;
+  const share = placed.at(-1)!.id;
+  const nearest = placed.map(({ id }) => id).find((id) => id !== "absent");
+  const elsewhere = !!nearest && nearest.dev !== top.dev;
+  const above = open.some(({ id }) => id !== "absent" && share !== "absent" && id.dev === share.dev && id.ino === share.ino);
+  return !far || pinned || elsewhere || above ? [...tails] : null;
 }
