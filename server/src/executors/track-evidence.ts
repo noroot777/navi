@@ -11,7 +11,7 @@ import { openSync, closeSync, existsSync, readdirSync, unlinkSync } from "node:f
 import { join } from "node:path";
 import { IS_WINDOWS, isPidAlive } from "../platform.js";
 import { processUnitEvidence } from "../proc.js";
-import { childStillOurs } from "./child-identity.js";
+import { askAdopted, childStillOurs } from "./child-identity.js";
 import { unitTokenOf } from "./unit-token.js";
 import { LEGACY_TRACK_FILE_PREFIX } from "@navi/shared/legacy-names";
 
@@ -388,7 +388,7 @@ async function recheckLease(path: string): Promise<void> {
   }
   // 没人握着了:清扫方扫完过、或者根进程已经不在(句柄被 GC 掉同理)⇒ 这个文件再也
   // 问不出东西,删。都不成立就是「还在跑、只是这一轮没有逃逸者」⇒ 留着等它。
-  if (!lease.released && child && childStillOurs(child)) {
+  if (!lease.released && child && childStillOurs(child, await askAdopted(child))) {
     armRecheck(path, TRACK_RECHECK_MS);
     return;
   }

@@ -224,10 +224,34 @@ export function startedAtOfGeneration(pid: number, gen: ProcessGeneration): Gene
  * 都得用它。自己写一句 `current !== stored` 会把**跨坐标系**的不等(`j:` 节拍数 vs `t:` 文本)
  * 当成换主 —— 第 9 轮审查 F1-C 实测过那一下:同一个号还活着,责任被核销掉了。
  */
-export function currentGeneration(
+export const currentGeneration: GenerationAsk = (pid, gen) =>
+  judgeGeneration(pid, gen, processGenerationSync(pid));
+
+/** `currentGeneration` 这一问的形状:现问的、或者 `askGenerations` 事先问好的,判据都是同一份。 */
+export type GenerationAsk = (
   pid: number, gen: ProcessGeneration,
-): { outcome: "proven" } | { outcome: "changed" } | { outcome: "unqueryable" } {
-  const current = processGenerationSync(pid);
+) => { outcome: "proven" } | { outcome: "changed" } | { outcome: "unqueryable" };
+
+/**
+ * **这一批号,一次异步问完**,交回一个跟 `currentGeneration` 同形的答法。给收尾那条路用:Windows 上
+ * 现问一个号要停住整个服务约半秒,而收尾一次要问好几遍。POSIX 上就是 `currentGeneration` 本身。
+ *
+ * 答案是**问的那一刻**的,所以它的用处有边界:
+ *  · 「号换了主人」「那一代已经退了」——问到过就永远成立,晚一点用不会错;
+ *  · 「还是那一代」——只说明问的那一刻是。当归属证据的复核可以(它本来就是「快照之后又核过一次」),
+ *    **不能拿它授权按号下刀**:Windows 上下刀走 process-kill-win.ts,在句柄上自己核。
+ */
+export async function askGenerations(
+  members: readonly { pid: number; gen: ProcessGeneration | null }[],
+): Promise<GenerationAsk> {
+  if (!IS_WINDOWS) return currentGeneration;
+  const gens = await processGenerationsAsync(members.filter((m) => m.gen).map((m) => m.pid));
+  return (pid, gen) => judgeGeneration(pid, gen, gens.get(pid) ?? null);
+}
+
+function judgeGeneration(
+  pid: number, gen: ProcessGeneration, current: ProcessGeneration | null,
+): ReturnType<GenerationAsk> {
   // 问不出来有两种:那一代已经不在这个号上了(进程没了)是**反证**;它还活着、只是这一刻
   // 读不出代次(ps 不可用)只能算「问不出来」。
   if (current === null) return isPidAlive(pid) ? { outcome: "unqueryable" } : { outcome: "changed" };
@@ -302,7 +326,12 @@ function groupViaPs(pgid: number): ProcessMember[] | null {
   return members;
 }
 
-/** 这个号此刻还是不是记下那个事实时的那一代 —— **每一刀之前都要问这一句**。 */
+/**
+ * 这个号此刻还是不是记下那个事实时的那一代 —— **每一刀之前都要问这一句**。
+ *
+ * 同步是为了让「问」和「发信号」挨在一起,中间不隔 `await`。这只在 POSIX 上换得来;Windows 上的
+ * 理由和做法见 process-kill-win.ts。
+ */
 export const stillSameGeneration = (member: ProcessMember): boolean =>
   processGenerationSync(member.pid) === member.gen;
 

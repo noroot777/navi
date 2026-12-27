@@ -349,6 +349,8 @@ export async function bootWork(): Promise<AssembledServer> {
       } else {
         try {
           schedulesModule.startScheduler();
+          void import("./executors/confine-job.js").then(({ warmJobHolder }) => warmJobHolder())
+            .catch((error) => console.error("[navi] PowerShell 预热失败:", error));
           void import("./executors/model-probe.js")
             .then(({ startClaudeModelRefreshLoop }) => startClaudeModelRefreshLoop())
             .catch((error) => console.error("[navi] Claude 模型目录定时检查启动失败:", error));

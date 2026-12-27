@@ -65,7 +65,9 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { IS_WINDOWS, powerShell, powerShellSync } from "../platform.js";
+import {
+  IS_WINDOWS, encodePowerShellCommand, powerShell, powerShellSync, warmPowerShell, type PowerShellLaunch,
+} from "../platform.js";
 import { processGenerationsAsync, processGenerationsSync } from "../process-generation.js";
 import type { ConfineMember, ConfineRead, Confinement } from "./kernel-confine.js";
 import { FROZEN_AGENT_UNIT_PREFIX, FROZEN_CONFINE_TMP_DIR } from "@navi/shared/legacy-names";
@@ -125,14 +127,26 @@ export function reopenJobConfinement(id: string): Confinement | null {
  */
 let shared: { proc: ChildProcess; dead: boolean } | null = null;
 
+/** 守圈进程的命令行。它的标准输入要留给 `Serve()` 收请求,所以脚本仍在命令行上 —— 好在每次都一样。 */
+const holderLaunch = (): PowerShellLaunch => ({
+  file: "powershell",
+  args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellCommand(serveScript())],
+});
+
+/**
+ * 服务起来之后先把守圈那条命令行跑一遍(标准输入是空的,它编译完就退),头一次起它的那半秒于是不落在
+ * 第一个回合开头。为什么头一次贵、为什么这样就能付掉,见 powershell-run.ts 顶部。
+ */
+export function warmJobHolder(): void {
+  if (IS_WINDOWS) warmPowerShell([holderLaunch()]);
+}
+
 function sharedHolder(): { proc: ChildProcess; dead: boolean } | null {
   if (shared && !shared.dead) return shared;
   shared = null;
   try {
-    const proc = spawn("powershell", [
-      "-NoProfile", "-NonInteractive", "-EncodedCommand",
-      Buffer.from(serveScript(), "utf16le").toString("base64"),
-    ], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    const { file, args } = holderLaunch();
+    const proc = spawn(file, args, { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     // **监听先挂,再判号**。PATH 里没有 `powershell` 时 `spawn` 不抛:它返回一个没有 pid 的
     // 句柄,然后在下一个 tick 发 `error`(ENOENT)。上一版在那之前就 `return null` 了,
     // 于是那个事件没有监听器 —— node 把它升级成未捕获异常,**整个 server 当场退出**,而
@@ -399,7 +413,7 @@ const psq = (s: string): string => `'${s.replace(/'/g, "''")}'`;
 const addType = `Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString(`
   + `[Convert]::FromBase64String(${psq(Buffer.from(jobCsharp(), "utf8").toString("base64"))})))`;
 
-/** 查/杀这两个一次性动作。走 `-EncodedCommand`,所以命令里不存在引号转义问题。 */
+/** 查/杀这两个一次性动作。脚本从标准输入递过去(powershell-run.ts),所以没有命令行转义问题。 */
 function jobScript(name: string, op: "list" | "terminate"): string {
   return [
     "$ErrorActionPreference='Stop'",

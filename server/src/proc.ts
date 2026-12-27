@@ -40,24 +40,27 @@ function parseStartedAt(raw: string): number | null {
 // (那会让 navi 一直等一个永远不会有输出的进程)。
 export function inspectProcess(pid: number): ProcessInfo | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  const raw = inspectProcessSync(pid);
-  if (!raw) return null;
-  return {
-    pid,
-    startedAt: raw.startedAt,
-    startedAtMs: raw.startedAt ? parseStartedAt(raw.startedAt) : null,
-    command: raw.command,
-  };
+  return infoOf(pid, inspectProcessSync(pid));
 }
 
+const infoOf = (
+  pid: number, raw: { startedAt: string | null; command: string | null } | null | undefined,
+): ProcessInfo | null => raw
+  ? { pid, startedAt: raw.startedAt, startedAtMs: raw.startedAt ? parseStartedAt(raw.startedAt) : null, command: raw.command }
+  : null;
+
 /**
- * 只问启动时刻,**不占事件循环**。Windows 上这一问要起 PowerShell(实测 1~1.7 秒),同步问会让整个
- * server 停在那里:每个回合开头都问一次,页面的请求、SSE、壳的探活跟着一起没有答复。
+ * 同上,**不占事件循环**。Windows 上这一问要起 PowerShell(约半秒),同步问会让整个 server 停在那里:
+ * 页面的请求、SSE、壳的探活跟着一起没有答复。POSIX 上就是上面那一份。
  */
-export async function processStartedAt(pid: number): Promise<string | null> {
-  if (!IS_WINDOWS) return inspectProcess(pid)?.startedAt ?? null;
-  return (await inspectProcessesAsync([pid])).get(pid)?.startedAt ?? null;
+export async function inspectProcessAsync(pid: number): Promise<ProcessInfo | null> {
+  if (!IS_WINDOWS) return inspectProcess(pid);
+  return infoOf(pid, (await inspectProcessesAsync([pid])).get(pid));
 }
+
+/** 只要启动时刻的那一种问法。 */
+export const processStartedAt = async (pid: number): Promise<string | null> =>
+  (await inspectProcessAsync(pid))?.startedAt ?? null;
 
 /**
  * 「这个 pid 还是当初那个进程吗」的四种答案。**「问不出来」和「无从比对」各占一档**:
@@ -88,9 +91,12 @@ export type ProcessIdentity = "same" | "different" | "unverifiable" | "unqueryab
  * - 任何一侧还原不出时间戳 ⇒ 这一次**比不出来**(`unqueryable`),不许写成 `different`。
  *
  * ps 的 lstart 精度是秒,所以对得上的判据是精确相等。
+ *
+ * `info` = 已经异步读好的那份快照(`inspectProcessAsync`);不给就当场同步读一次。
  */
-export function processIdentity(pid: number, expectedStartedAt?: string | null): ProcessIdentity {
-  const info = inspectProcess(pid);
+export function processIdentity(
+  pid: number, expectedStartedAt?: string | null, info: ProcessInfo | null = inspectProcess(pid),
+): ProcessIdentity {
   if (!info) return "unqueryable";
   if (!expectedStartedAt) return "unverifiable";
   if (info.startedAt === expectedStartedAt) return "same";
@@ -128,8 +134,10 @@ export function occupantStartedAfter(pid: number, instantMs: number): boolean {
  */
 export type RunningIdentity = ProcessIdentity | "exited";
 
-export function runningIdentity(pid: number, expectedStartedAt?: string | null): RunningIdentity {
-  const verdict = processIdentity(pid, expectedStartedAt);
+export function runningIdentity(
+  pid: number, expectedStartedAt?: string | null, info?: ProcessInfo | null,
+): RunningIdentity {
+  const verdict = processIdentity(pid, expectedStartedAt, info);
   // 只有「号上还有东西」那两档需要再问一次:`different` 已经是反证,`unqueryable` 连身份
   // 都没答出来,再加一问也变不出证据来。
   if (verdict !== "same" && verdict !== "unverifiable") return verdict;
@@ -145,8 +153,10 @@ export function runningIdentity(pid: number, expectedStartedAt?: string | null):
  * **要区分「不是」「问不出来」「无从比对」的调用方必须直接用 `processIdentity`**(哨兵的
  * 跨代回收就是),不要在这个布尔外面自己补第二次查询。
  */
-export function isSameProcess(pid: number, expectedStartedAt?: string | null): boolean {
-  const verdict = processIdentity(pid, expectedStartedAt);
+export function isSameProcess(
+  pid: number, expectedStartedAt?: string | null, info?: ProcessInfo | null,
+): boolean {
+  const verdict = processIdentity(pid, expectedStartedAt, info);
   return verdict === "same" || verdict === "unverifiable";
 }
 

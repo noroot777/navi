@@ -40,7 +40,7 @@
 // 但可以「追到这里为止」(收档:停止自动重试、保留记录与定位线索)。
 import { isPidAlive, isPidRunning } from "../platform.js";
 import type { UnitEvidence } from "../proc.js";
-import { currentGeneration } from "../process-generation.js";
+import { askGenerations, currentGeneration, type GenerationAsk } from "../process-generation.js";
 import { holderMayOwn, holderScanFault, type HolderProbe } from "./track-evidence.js";
 import type { ConfineRead } from "./kernel-confine.js";
 
@@ -97,8 +97,10 @@ declare const PROVEN_EMPTY: unique symbol;
  * 所以「手里攥着没排除掉的号却答空」不再是一条要人记住的规矩,而是一件**做不到**的事。
  * 这也是为什么它必须收一个参数:调用方没有「不交名单」这个选项,真没有就显式交空数组。
  */
-export function sweptClean(open: readonly CleanupOpen[]): CleanupResult {
-  const { left } = dischargeOpen(open);
+export function sweptClean(
+  open: readonly CleanupOpen[], ask: GenerationAsk = currentGeneration,
+): CleanupResult {
+  const { left } = dischargeOpen(open, ask);
   return left.length
     ? { kind: "unknown", detail: `还有排除不掉的号:${describeOpen(left)}`, open: left }
     : PROVEN;
@@ -165,10 +167,15 @@ export function joinOpen(...lists: readonly (readonly CleanupOpen[])[]): Cleanup
  * 退回 `ps` 读出 `t:` 文本,字符串当然不等 —— 上一版据此宣布「号换了主人」把责任核销掉了,
  * 而同一个号还活着)。三态判据全仓只有一份(`process-generation.ts` 的 `currentGeneration`),
  * 这里直接用它:只有 `changed` 算退出证据,`unqueryable` 是「这一次没核成」。
+ *
+ * `ask` = 代次这一问由谁来答。能 `await` 的调用方交一份 `askGenerations` 事先问好的,免得 Windows 上
+ * 每核一条停半秒;早一点问只会少核销、不会多核销(理由见那边)。
  */
-export function dischargeOpen(open: readonly CleanupOpen[]): { left: CleanupOpen[]; gone: CleanupOpen[] } {
+export function dischargeOpen(
+  open: readonly CleanupOpen[], ask: GenerationAsk = currentGeneration,
+): { left: CleanupOpen[]; gone: CleanupOpen[] } {
   const left: CleanupOpen[] = [], gone: CleanupOpen[] = [];
-  for (const one of open) (provenGone(one) ? gone : left).push(one);
+  for (const one of open) (provenGone(one, ask) ? gone : left).push(one);
   return { left, gone };
 }
 
@@ -191,8 +198,10 @@ export type OpenLedger = {
   add(open: readonly CleanupOpen[]): void;
   /** **已确认属于本次运行**的成员:从认下那一刻起就是一份责任,直到有它的退出证据。 */
   own(members: readonly { pid: number; gen: string | null }[], why: string): void;
+  /** 把账上这几条的代次一次问好(见 `dischargeOpen` 的 `ask`)。 */
+  ask(): Promise<GenerationAsk>;
   /** 核销一遍,还欠着的那几条。 */
-  left(): CleanupOpen[];
+  left(ask?: GenerationAsk): CleanupOpen[];
   /** 这本账这一刻的结论:欠干净了 ⇒ `empty`,还欠着 ⇒ `unknown` 带名单(见 `sweptClean`)。 */
   verdict(): CleanupResult;
 };
@@ -223,7 +232,8 @@ export function openLedger(): OpenLedger {
     own: (members, why) => {
       ledger.add(members.map((m) => ({ pid: m.pid, gen: m.gen, why })));
     },
-    left: () => dischargeOpen(all).left,
+    ask: () => askGenerations(all),
+    left: (ask) => dischargeOpen(all, ask).left,
     verdict: () => sweptClean(all),
   };
   return ledger;
@@ -236,7 +246,7 @@ export function openLedger(): OpenLedger {
  * 这一下(整圈一刀全杀掉、号同时空出一批,第 2 轮审查 F1)。两处共用这一份,判据只有一个
  * 落点:**号上没有在跑的进程**,或者**同一坐标系里换了代**(号换了主人 ⇒ 当初那个一定没了)。
  */
-export function provenGone(one: CleanupOpen): boolean {
+export function provenGone(one: CleanupOpen, ask: GenerationAsk = currentGeneration): boolean {
   if (!Number.isInteger(one.pid) || one.pid <= 1) return true;   // 记歪的号核不动,也追不动
   // **僵尸算退出证据**(`isPidRunning` 而不是 `isPidAlive`):它已经 exit 过了,不会再写
   // 一行、也收不到信号 —— 那正是这一问要的「它退了」。判据因此更利而不是更松,理由写在
@@ -244,7 +254,7 @@ export function provenGone(one: CleanupOpen): boolean {
   // 整圈杀掉、没人收割」的后代恰好落在僵尸这一档上,旧那几台设备点名的号都是活的。
   if (!isPidRunning(one.pid)) return true;
   if (!one.gen) return false;                     // 当初没记代次 ⇒ 只能等它退出
-  return currentGeneration(one.pid, one.gen).outcome === "changed";
+  return ask(one.pid, one.gen).outcome === "changed";
 }
 
 /** 几份结论身上的名单并起来(胜出那一档之外的也要并,见 `mergeCleanupResults`)。 */

@@ -2,6 +2,7 @@
 //   · 圈还没建起来,几个一起来的读/下刀都等到建好再动手,不把「还没建好」认成「没建起来」;
 //   · 同时来的几刀合成一刀;那一刀没成,下一刀照样真下。
 // 在 POSIX 上跑:平台伪造成 win32,PATH 上放一个假 PowerShell(守圈进程晚一会儿才就绪、每一刀要一会儿)。
+// 守圈进程的脚本在命令行上(它的标准输入要留着收指令),读和下刀的脚本从标准输入来。
 // 真 Job Object 的行为由 test:kernel-confine 在 Windows 上验。
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,8 +22,8 @@ const failOnce = join(root, "fail-once");
 mkdirSync(bin);
 const fake = `#!${process.execPath}
 const fs = require("node:fs"), path = require("node:path");
-const at = process.argv.indexOf("-EncodedCommand");
-const script = at < 0 ? "" : Buffer.from(process.argv[at + 1], "base64").toString("utf16le");
+const holder = process.argv.includes("-EncodedCommand");
+const script = holder ? "" : fs.readFileSync(0, "utf8");
 const note = (line) => fs.appendFileSync(${JSON.stringify(calls)}, line + "\\n");
 const ready = (name) => fs.existsSync(path.join(${JSON.stringify(join(root, FROZEN_CONFINE_TMP_DIR))}, name.replace(/[^A-Za-z0-9._-]/g, "_") + ".ready"));
 const asked = /\\[NaviJob\\]::(List|Terminate)\\('([^']+)'\\)/.exec(script);
@@ -35,7 +36,7 @@ if (asked) {
     if (fs.existsSync(${JSON.stringify(failOnce)})) { fs.rmSync(${JSON.stringify(failOnce)}); return console.log("err:terminate:5"); }
     console.log("ok");
   }, 150);
-} else if (at >= 0) {
+} else if (holder) {
   setTimeout(() => require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
     const [op, , , base] = line.split("\\t");
     if (op === "hold") fs.writeFileSync(base + ".ready", "held");

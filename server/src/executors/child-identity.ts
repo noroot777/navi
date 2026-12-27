@@ -4,8 +4,8 @@
 // 而那三摊各自都在往 700 行上限靠;更要紧的是**依赖方向**:判据不许反过来依赖它们中的
 // 任何一个,否则「租约复核要问身份、身份要问租约」就成了环。
 import type { ChildProcess } from "node:child_process";
-import { isPidRunning } from "../platform.js";
-import { runningIdentity } from "../proc.js";
+import { IS_WINDOWS, isPidRunning } from "../platform.js";
+import { inspectProcessAsync, runningIdentity, type ProcessInfo } from "../proc.js";
 import { canShoot, reclaimState } from "../monitor-reclaim-evidence.js";
 import { unitTokenOf } from "./unit-token.js";
 
@@ -58,6 +58,15 @@ export function adoptedIdentityOf(child: ChildProcess): { pid: number; startedAt
   return identity?.kind === "adopted" ? { pid: identity.pid, startedAt: identity.startedAt } : null;
 }
 
+/**
+ * Windows 上接回来的那个号此刻的读数,**先异步问好**,再交给下面两问(同 `processIdentity` 的 `info`)。
+ * 其余情形给 `undefined`,那两问照旧当场自己答:自己 spawn 的不用查进程表,POSIX 上一次 `ps` 几毫秒。
+ */
+export function askAdopted(child: ChildProcess): Promise<ProcessInfo | null> | undefined {
+  const adopted = IS_WINDOWS ? adoptedIdentityOf(child) : null;
+  return adopted ? inspectProcessAsync(adopted.pid) : undefined;
+}
+
 const ownExitState = (child: ChildProcess): boolean => child.exitCode === null && child.signalCode === null;
 
 /**
@@ -69,11 +78,11 @@ const ownExitState = (child: ChildProcess): boolean => child.exitCode === null &
  * 必有一种:要么拿探活档去下刀(杀到别人),要么拿授权档去判存活 —— 后者会让「证不出」
  * 走向**删掉还有用的证据**,正是 F2 要堵的那个出口。
  */
-export function childStillOurs(child: ChildProcess): boolean {
+export function childStillOurs(child: ChildProcess, info?: ProcessInfo | null): boolean {
   const identity = childIdentities.get(child);
   if (!identity) return ownExitState(child);
   if (identity.kind === "real") return ownExitState(identity.source);
-  return pidRunStillAlive(identity.pid, identity.startedAt) !== "gone";
+  return pidRunStillAlive(identity.pid, identity.startedAt, info) !== "gone";
 }
 
 /**
@@ -83,11 +92,11 @@ export function childStillOurs(child: ChildProcess): boolean {
  * 照旧。接回来的号只有 pid + 启动时刻,POSIX 上那是粗档 —— 归属要问共用那一层:记号,
  * 或者这一次运行独有的输出文件(见 `killByPid` 的两级证据)。
  */
-export function childKillAuthorized(child: ChildProcess): boolean {
+export function childKillAuthorized(child: ChildProcess, info?: ProcessInfo | null): boolean {
   const identity = childIdentities.get(child);
   if (!identity) return ownExitState(child);
   if (identity.kind === "real") return ownExitState(identity.source);
-  return canShoot(reclaimState(identity.pid, identity.startedAt, { unitToken: unitTokenOf(child) }));
+  return canShoot(reclaimState(identity.pid, identity.startedAt, { unitToken: unitTokenOf(child) }, info));
 }
 
 // ── 只有 pid 时的归属:判据不在这里,在共用的那一层 ─────────────────────────────
@@ -121,10 +130,14 @@ export function childKillAuthorized(child: ChildProcess): boolean {
  * 「这不是你的」洗回通过。探活和授权是两个问题:这里只答「它还在不在」,敢不敢下刀由
  * `reclaimEvidence` 按记号独立判(见上面那段)。「组长刚退、忽略 TERM 的后代还在组里」那个
  * 真实现场由 killProvenUnit 的两秒复核收掉,不需要这边垫一张票。
+ *
+ * `info` 同 `processIdentity`:轮询那条路把读数异步取好了再交进来。
  */
-export function pidRunStillAlive(pid: number, startedAt: string | null): "alive" | "gone" | "unknown" {
+export function pidRunStillAlive(
+  pid: number, startedAt: string | null, info?: ProcessInfo | null,
+): "alive" | "gone" | "unknown" {
   if (!Number.isInteger(pid) || pid <= 1) return "gone";
-  switch (runningIdentity(pid, startedAt)) {
+  switch (runningIdentity(pid, startedAt, info)) {
     // `unverifiable` = 调用方当初没记启动时刻,这一问只能退化成存在性检查 —— 老使用方
     // (拿锁、接管)要的本来就是存在性(第 2 轮审查 F1)。
     case "same": case "unverifiable": return "alive";

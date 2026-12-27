@@ -20,7 +20,7 @@ import { recordRuntimeChannels } from "../runtime-agent-channels.js";
 import type { ChildProcess } from "node:child_process";
 import { closeSync, createWriteStream, openSync, existsSync } from "node:fs";
 import { IS_WINDOWS } from "../platform.js";
-import { isSameProcess } from "../proc.js";
+import { inspectProcessAsync, isSameProcess } from "../proc.js";
 import {
   shq, resolveBin, agentBaseEnv, failedChild, guardAgentSpawn,
   openTrackFd, registerTrackFd, shareTrackFdRegistration, shareChildIdentity, markAdoptedChild,
@@ -387,7 +387,8 @@ export function reattachDetachedAgent(opts: {
     // 普通一次性 detached 没有可重连 stdin，仍是 null；原生引导回合从约定路径重开 writer
     // （POSIX 重开 FIFO，Windows 连回壳守着的具名管道 —— 两边同一个契约，见 detached-win.ts）。
     stdin: IS_WINDOWS
-      ? reopenWindowsControlStdin(opts.paths, () => isSameProcess(opts.pid, opts.startedAt))
+      ? reopenWindowsControlStdin(opts.paths, async () =>
+        isSameProcess(opts.pid, opts.startedAt, await inspectProcessAsync(opts.pid)))
       : existsSync(controlPath(opts.paths)) ? fifoWriter(controlPath(opts.paths)) : null,
     // 把启动时间**和记号**一起交给 killByPid:接管这一刻核对过的身份,到真要杀它时隔着整段
     // 回合,那个号可能已经换了主人,所以发信号前要按同一判据再核一次(第 1 轮审查 F2)。
@@ -406,10 +407,15 @@ export function reattachDetachedAgent(opts: {
       // 「这个号上有人吗」。`kill(pid,0)` 那一问在号被别人接手之后永远答「活着」,于是
       // 退出回调再也不触发:事件流不结束、任务卡在 running、停止按钮也没用(而身份闸又
       // 正确地拒绝对新主人下刀,所以连「杀掉它」这条退路都没有)——第 3 轮审查 F1。
-      const t = setInterval(() => {
+      let asking = false;
+      const t = setInterval(async () => {
+        if (asking) return;                       // Windows 上问一次比这个间隔还长,别叠着问
+        asking = true;
+        const info = await inspectProcessAsync(opts.pid);
+        asking = false;
         // 走的是击杀那条路同一份身份读数(`pidRunStillAlive`):它每答一次「还是它」都记在
         // 册上,随后的补刀据此才敢对一个刚空下来的组号发信号。
-        if (pidRunStillAlive(opts.pid, opts.startedAt) !== "gone") return;
+        if (pidRunStillAlive(opts.pid, opts.startedAt, info) !== "gone") return;
         clearInterval(t);
         setTimeout(() => {
           cb(readExitCode(opts.paths.rc));

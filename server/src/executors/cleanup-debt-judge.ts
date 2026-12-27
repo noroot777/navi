@@ -19,7 +19,10 @@
 //  ① 设备不存在就**不发言**(返回 `null`),不许交一张「已经空了」的证书;
 //  ② 「这一次查询失败」和「这台机器/这一行永远答不了」要分开 —— 前者该重试,后者该收档。
 import { isPidRunning } from "../platform.js";
-import { processUnitEvidence, runningIdentity, type UnitEvidence } from "../proc.js";
+import {
+  inspectProcessAsync, processUnitEvidence, runningIdentity, type ProcessInfo, type UnitEvidence,
+} from "../proc.js";
+import { askGenerations, type GenerationAsk } from "../process-generation.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
 import { agentCleanupDebts } from "../db/schema.js";
 import { describeEvidence } from "./escapees.js";
@@ -89,13 +92,15 @@ export async function judgeDebtRow(
   const marked = isMarked(row.unitToken);
   const after = processUnitEvidence(marked ? row.unitToken : null, { fresh: true });
   const clues = await probeDebtPaths(row);
-  const root = rootResidue(row);
+  const root = rootResidue(row, row.rootPid ? await inspectProcessAsync(row.rootPid) : null);
   const marker = markerResidue(after, marked);
   const paths = pathResidue(clues);
   // `extraOpen` = **还只在内存里、没落到这一行上的那几个名**(待投清单上扛着的那几笔)。
   // 不把它们并进来就会出现:行上看不见那个号 ⇒ 判空成立 ⇒ 删行,而待投清单随后被一起
   // 清掉,那个活后代的唯一责任就两边都不在了(第 9 轮审查 F1-B 的同一条链)。
-  const held = openResidue(row.openMembers, extraOpen);
+  const stored = parseOpenMembers(row.openMembers);
+  const ask = await askGenerations([...(stored === "broken" ? [] : stored), ...extraOpen]);
+  const held = openResidue(row.openMembers, extraOpen, ask);
   const answers: ClueAnswer[] = [{ subject: "root", answer: root }];
   for (const answer of [marker, paths, ...held.answers]) {
     if (answer) answers.push({ subject: "descendants", answer });
@@ -129,7 +134,7 @@ export async function judgeDebtRow(
  * 它是一份会自己消解的责任,不是那种「重试一万次也是同一句」的弃权(第 3 轮审查 N2)。
  */
 export function openResidue(
-  stored: string | null, extraOpen: readonly CleanupOpen[] = [],
+  stored: string | null, extraOpen: readonly CleanupOpen[] = [], ask?: GenerationAsk,
 ): { ledger: CleanupResult; answers: CleanupResult[]; retriable: boolean } {
   const parsed = parseOpenMembers(stored);
   // **坏字段不吞掉手上还握着的有效身份**(第 10 轮审查 F1-C):这里是**两件事**,所以发
@@ -152,7 +157,7 @@ export function openResidue(
   if (!all.length) return { ledger, answers: [], retriable: false };
   // **核销判据与即时清理共用一份**(`dischargeOpen`):只有「号上没人」和「同一坐标系里换了
   // 代」算退出证据,跨坐标系的不等不算(第 9 轮审查 F1-C)。
-  const { left } = dischargeOpen(all);
+  const { left } = dischargeOpen(all, ask);
   if (!left.length) return { ledger, answers: [sweptClean([])], retriable: false };
   return {
     ledger,
@@ -218,12 +223,12 @@ export const serializeOpenMembers = (open: readonly CleanupOpen[]): string | nul
  *                     (那份时刻不会再长出来)⇒ 这一问没有证据来源,不是「没有残留」;
  *  · `unqueryable`  ⇒ 这一刻 ps 失败。号上没人 ⇒ 当初那个一定退了;号上有人 ⇒ 留着重试。
  */
-function rootResidue(row: DebtRow): CleanupResult {
+function rootResidue(row: DebtRow, info: ProcessInfo | null): CleanupResult {
   const pid = row.rootPid;
   if (!pid || !Number.isInteger(pid) || pid <= 1) {
     return { kind: "silent", why: "这一行没记下根进程的号,核验不了它退没退", open: [] };
   }
-  switch (runningIdentity(pid, row.rootStartedAt)) {
+  switch (runningIdentity(pid, row.rootStartedAt, info)) {
     case "same":
       // 根这一问的身份就是行上那两列(号 + 启动时刻),它自己跨得过重启,不必再进后代名单。
       return { kind: "remaining", detail: `根进程 ${pid} 还活着(启动时刻对得上)`, open: [] };

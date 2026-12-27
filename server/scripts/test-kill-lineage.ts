@@ -24,14 +24,16 @@
 //  ④ 原生 Windows 的同一条生产路径,**零注入**:真表、真 `taskkill`、真后代。只在 win32 跑。
 import assert from "node:assert/strict";
 import type { ProcessTableSnapshot } from "../src/process-generation.js";
-import { spawn, type ChildProcess } from "node:child_process";
+import childProcess, { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { once } from "node:events";
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 
 const NATIVE_WINDOWS = process.platform === "win32";
 const home = mkdtempSync(join(tmpdir(), "navi-kill-lineage-"));
@@ -43,7 +45,7 @@ process.env.NAVI_TEST_AGENT_BIN = NATIVE_WINDOWS ? process.execPath : shimDir;
 
 // ── 夹具:三个可执行文件 ──────────────────────────────────────────────────────
 // 进程表那一问走**真实的系统工具边界**(`platform.ts` 的 `runPowerShell` / `powerShellSync`
-// 都是 `-EncodedCommand`),单进程查询走同一个出口,击杀走 `taskkill`。
+// 都把脚本写进标准输入),单进程查询和「按代次下刀」走同一个出口,整树击杀走 `taskkill`。
 //
 // 表里**有哪几行是夹具给的,哪一行还活着是内核答的**:shim 每次都按 `kill -0` 过滤一遍。
 // 这一点很要紧 —— 不然「下过刀之后它退了没有」这一问会被一张静态表骗过去。
@@ -53,10 +55,20 @@ if (!NATIVE_WINDOWS) {
   writeFileSync(pwsh, [
     `#!${process.execPath}`,
     "const fs = require('node:fs');",
-    "if (!process.argv.includes('-EncodedCommand')) process.exit(0);",
+    "const script = fs.readFileSync(0, 'utf8');",
+    "if (!script) process.exit(0);",
     "const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };",
-    `for (const line of fs.readFileSync(${JSON.stringify(tablePath)}, 'utf8').split('\\n')) {`,
-    "  if (!line.trim()) continue;",
+    `const lines = fs.readFileSync(${JSON.stringify(tablePath)}, 'utf8').split('\\n').filter((l) => l.trim());`,
+    // 按代次下刀那一问:表上那一行的启动时刻换成 FILETIME,跟交进来的那个对得上才关。
+    "const kills = [...script.matchAll(/\\[NaviKill\\]::Kill\\((\\d+), (\\d+)\\)/g)];",
+    "for (const [, pid, born] of kills) {",
+    "  const at = lines.find((l) => l.split('\\t')[0] === pid)?.split('\\t')[2];",
+    "  const same = at && BigInt(Date.parse(at)) * 10000n + 116444736000000000n === BigInt(born);",
+    "  if (same) try { process.kill(Number(pid), 'SIGKILL'); } catch {}",
+    "  console.log(pid + (same ? ' hit' : ' changed'));",
+    "}",
+    "if (kills.length) process.exit(0);",
+    "for (const line of lines) {",
     "  if (alive(Number(line.split('\\t')[0]))) console.log(line);",
     "}",
   ].join("\n"));
@@ -82,9 +94,10 @@ if (!NATIVE_WINDOWS) {
 const { siftLineage } = await import("../src/executors/lineage.js");
 const { observeRootLife, registerRootLife, rootStand } = await import("../src/executors/root-life.js");
 const { collectEscapees, killEscapees } = await import("../src/executors/escapees.js");
-const { cleanupAfterRun } = await import("../src/executors/kill.js");
+const { cleanupAfterRun, killChild } = await import("../src/executors/kill.js");
 const { markAdoptedChild } = await import("../src/executors/child-identity.js");
-const { tableFromRows } = await import("../src/process-generation.js");
+const { processGenerationsAsync, tableFromRows } = await import("../src/process-generation.js");
+const { fileTimeOf, killSameGeneration } = await import("../src/process-kill-win.js");
 const { spawnForRun } = await import("../src/executors/detached.js");
 const { isPidAlive } = await import("../src/platform.js");
 const { dbClient, ensureSchema } = await import("../src/db/index.js");
@@ -94,7 +107,8 @@ const { dbClient, ensureSchema } = await import("../src/db/index.js");
 await ensureSchema();
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const iso = (ms: number) => new Date(ms).toISOString();
+/** 真 PowerShell 的 `ToString('o')` 固定带 7 位小数。 */
+const iso = (ms: number) => new Date(ms).toISOString().replace("Z", "0000Z");
 const spawned: number[] = [];
 
 let failures = 0;
@@ -102,6 +116,19 @@ const check = async (name: string, fn: () => void | Promise<void>): Promise<void
   try { await fn(); console.log(`   ✓ ${name}`); }
   catch (e: any) { failures += 1; console.error(`   ✗ ${name}\n     ${e?.message}`); }
 };
+
+/** 跑一段,数它**同步**起了几次 PowerShell —— 每一次都让整个服务停约半秒。 */
+async function syncPowerShellCalls(run: () => Promise<unknown>): Promise<string[]> {
+  const original = childProcess.execFileSync;
+  const seen: string[] = [];
+  const probe = mock.method(childProcess, "execFileSync", (file: string, ...rest: any[]) => {
+    if (/^(pwsh|powershell)\.exe$/i.test(file)) seen.push(new Error().stack?.split("\n").slice(3, 9).join("\n") ?? file);
+    return (original as (...args: any[]) => any)(file, ...rest);
+  });
+  syncBuiltinESMExports();
+  try { await run(); } finally { probe.mock.restore(); syncBuiltinESMExports(); }
+  return seen;
+}
 
 type Row = { pid: number; ppid: number | null; startedAt: string | null };
 const tableOf = (rows: Row[]): ProcessTableSnapshot =>
@@ -183,6 +210,17 @@ const tableOf = (rows: Row[]): ProcessTableSnapshot =>
       siftLineage(fine, 400, fineStand, { kernelReparents: false }).get(401), "foreign",
       "毫秒精度的读数被 ±2 秒的放水盖过去了",
     );
+  });
+}
+
+{
+  console.log("①' 代次换成系统时刻(按代次下刀要比的那个数)");
+  await check("7 位小数一位不丢;认不出的一律不给(⇒ 不下刀)", () => {
+    assert.equal(fileTimeOf("t:1970-01-01T00:00:00.0000001Z"), 116_444_736_000_000_001n);
+    assert.equal(fileTimeOf("t:2026-12-27T07:52:17.3421239Z"), 134_428_315_373_421_239n);
+    for (const gen of ["j:98765", "t:Sun Dec 27 07:52:17 2026", "t:2026-12-27T07:52:17Z", "t:"]) {
+      assert.equal(fileTimeOf(gen), null, gen);
+    }
   });
 }
 
@@ -337,7 +375,9 @@ if (!NATIVE_WINDOWS) {
     run.letExit();
     await ended;
     await awaitGone(run.rootPid, "根");
-    const result = await cleanupAfterRun(run.child);
+    let result = {} as Awaited<ReturnType<typeof cleanupAfterRun>>;
+    const blocking = await syncPowerShellCalls(async () => { result = await cleanupAfterRun(run.child); });
+    assert.deepEqual(blocking, [], "收尾里又同步起了 PowerShell");
     await awaitGone(writerPid, "逃逸后代");
     const settled = readFileSync(run.beat, "utf8").length;
     await wait(250);
@@ -376,6 +416,36 @@ if (!NATIVE_WINDOWS) {
     const result = await cleanupAfterRun(run.child);
     await awaitGone(writerPid, "逃逸后代");
     assert.equal(result.kind, "empty", `清理没答空:${JSON.stringify(result)}`);
+  });
+
+  await check("重启后接回的根:收尾、停止都不同步起 PowerShell,根照样收得掉", async () => {
+    for (const how of ["cleanup", "stop"] as const) {
+      const pid = sleeper();
+      const startedAt = iso(Date.now());
+      rows.push({ pid, ppid: 1, startedAt });
+      putTable();
+      const adopted: any = new EventEmitter();
+      Object.assign(adopted, { pid, exitCode: null, signalCode: null, kill: () => true });
+      markAdoptedChild(adopted, pid, startedAt);
+      const blocking = await syncPowerShellCalls(async () => {
+        if (how === "cleanup") await cleanupAfterRun(adopted);
+        else killChild(adopted);
+        await awaitGone(pid, `接回的根(${how})`);
+      });
+      assert.deepEqual(blocking, [], how);
+    }
+  });
+
+  await check("接回的号已经换了主人:停止一刀不发", async () => {
+    const pid = sleeper();
+    rows.push({ pid, ppid: 1, startedAt: iso(Date.now()) });
+    putTable();
+    const adopted: any = new EventEmitter();
+    Object.assign(adopted, { pid, exitCode: null, signalCode: null, kill: () => true });
+    markAdoptedChild(adopted, pid, iso(Date.now() - 60_000));
+    killChild(adopted);
+    await wait(2_800);                             // 盖过 2 秒那次补刀
+    assert.equal(isPidAlive(pid), true, "把接手这个号的进程关掉了");
   });
 
   // ── F1:活根整树 + 深层边 ────────────────────────────────────────────────
@@ -419,9 +489,23 @@ if (NATIVE_WINDOWS) {
     run.letExit();
     await ended;
     await awaitGone(run.rootPid, "根");
-    const result = await cleanupAfterRun(run.child);
+    let result = {} as Awaited<ReturnType<typeof cleanupAfterRun>>;
+    const blocking = await syncPowerShellCalls(async () => { result = await cleanupAfterRun(run.child); });
+    assert.deepEqual(blocking, [], "收尾里又同步起了 PowerShell");
     await awaitGone(writerPid, "逃逸后代");
     assert.equal(result.kind, "empty", `清理没答空:${JSON.stringify(result)}`);
+  });
+
+  await check("按代次下刀:差 1 微秒也不动手,对得上才关", async () => {
+    const [kept, killed] = [sleeper(), sleeper()];
+    const gens = await processGenerationsAsync([kept, killed]);
+    const other = gens.get(kept)!.replace(/(\d{6})(\d)Z$/, (_, us, last) => `${String((Number(us) + 1) % 1e6).padStart(6, "0")}${last}Z`);
+    const hit = await killSameGeneration([
+      { pid: kept, gen: other }, { pid: killed, gen: gens.get(killed)! },
+    ]);
+    assert.deepEqual(hit, [killed]);
+    await awaitGone(killed, "代次对得上的那个");
+    assert.equal(isPidAlive(kept), true, "代次对不上的被关掉了");
   });
 }
 

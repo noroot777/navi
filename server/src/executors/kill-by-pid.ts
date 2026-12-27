@@ -81,13 +81,13 @@ export function killByPid(
       // 那一刻即便文件那一问还说得通,也只说明有人握着这个文件,不说明这个号还是当初那个。
       if (refutesRoot(reclaimState(pid, startedAt ?? null, unit))) {
         console.warn(`[navi] pid=${pid} 在这两秒里换了主人(记录在案的启动时刻对不上),补刀取消`);
-        signalMembers(held.filter((m) => m.pid !== pid), "SIGKILL");
+        void signalMembers(held.filter((m) => m.pid !== pid), "SIGKILL");
         return;
       }
       if (outPathProvesRoot(pid, proof?.outPath ?? null)) killTree(pid, "SIGKILL");
       // 再把第一刀那会儿记下的成员补上:**代次没变才打**(变了就是号换了主人)。
       // 这一下不要求根现在还活着 —— 第一刀本来就是来结束它的。
-      signalMembers(held.filter((m) => m.pid !== pid), "SIGKILL");
+      void signalMembers(held.filter((m) => m.pid !== pid), "SIGKILL");
     }, 2000);
     (t as { unref?: () => void }).unref?.();
     return;

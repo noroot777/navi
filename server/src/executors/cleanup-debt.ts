@@ -583,11 +583,11 @@ async function pushDebtLocked(key: string): Promise<SweepVerdict> {
   if (marked && opening.verdict === "ours") {
     owed.add(unitOpen(opening, "记号认下、这一轮朝它开过刀的成员"));
     // 自带归属证明 + 同源代次 ⇒ 这一档敢下刀。`signalMembers` 每一刀之前重核代次。
-    signalMembers(opening.members, "SIGTERM");
+    await signalMembers(opening.members, "SIGTERM");
     await new Promise((r) => { const t = setTimeout(r, 2000); (t as { unref?: () => void }).unref?.(); });
     const again = processUnitEvidence(marked ? key : null, { fresh: true });
     owed.add(unitOpen(again, "记号认下、这一轮朝它开过刀的成员"));
-    if (again.verdict === "ours") signalMembers(again.members, "SIGKILL");
+    if (again.verdict === "ours") await signalMembers(again.members, "SIGKILL");
   }
 
   // **记号与路径都在(可能的)下刀之后才取证**:下刀前那次读数说明不了下刀后的事。

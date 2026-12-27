@@ -27,19 +27,21 @@
 
 import type { ChildProcess } from "node:child_process";
 import { statSync } from "node:fs";
-import { isPidAlive, killOne } from "../platform.js";
-import { processUnitEvidence, type UnitEvidence } from "../proc.js";
+import { IS_WINDOWS, isPidAlive, killOne } from "../platform.js";
+import { processUnitEvidence, type ProcessInfo, type UnitEvidence } from "../proc.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
 import {
-  processTableSnapshot, stillSameGeneration,
-  type ProcessGeneration, type ProcessMember, type ProcessTableSnapshot,
+  askGenerations, processTableSnapshot, stillSameGeneration,
+  type GenerationAsk, type ProcessGeneration, type ProcessMember, type ProcessTableSnapshot,
 } from "../process-generation.js";
+import { killSameGeneration } from "../process-kill-win.js";
 import {
   earliestStartMs, genResolutionMs, genStartedAtMs, subtreesOf, unresolvedTopology,
   type ProcessSubtree,
 } from "../process-subtrees.js";
 import { siftLineage, type LineageStand } from "./lineage.js";
 import { observeRootLife, rootStand } from "./root-life.js";
+import { askAdopted } from "./child-identity.js";
 import { windowsExecutionRoot } from "./windows-run-evidence.js";
 import { joinOpen, unitOpen, type CleanupOpen } from "./cleanup-result.js";
 import { runOutPathOf, unitTokenOf } from "./unit-token.js";
@@ -105,11 +107,15 @@ function escapeeTargets(child: ChildProcess, fresh: readonly ProcessMember[]): P
  * `collectEscapees` 的授权复核):根被反证之后,它的后代自己的代次照样相等 —— 拿这一核当
  * 归属用,等于把「这个号还是刚才那个进程」偷换成「这个进程属于本任务」(本轮审查 F1)。
  * 所以进到这里的名单必须**已经**过了根授权那一关。
+ *
+ * POSIX 上在返回之前就已经全部发完(中间没有 `await`,不等它也行);Windows 上「核 + 下刀」是在
+ * 同一个进程句柄上做的,见 process-kill-win.ts。
  */
-export function signalMembers(members: readonly ProcessMember[], sig: NodeJS.Signals): number[] {
+export async function signalMembers(members: readonly ProcessMember[], sig: NodeJS.Signals): Promise<number[]> {
+  const targets = members.filter((m) => m.pid > 1 && m.pid !== process.pid);
+  if (IS_WINDOWS) return await killSameGeneration(targets);
   const hit: number[] = [];
-  for (const member of members) {
-    if (member.pid <= 1 || member.pid === process.pid) continue;
+  for (const member of targets) {
     if (!stillSameGeneration(member)) continue;
     killOne(member.pid, sig);
     hit.push(member.pid);
@@ -325,7 +331,8 @@ export async function collectEscapees(child: ChildProcess): Promise<EscapeeSweep
     faults.push("追踪文件持有者的访问模式问不出来(没法把只读看客和真后代分开)");
   }
   const seeds: RootSeed[] = owners.map((h) => ({ pid: h.pid, authority: "track-fd" as const }));
-  if (child.pid && treeRootUsable(child, table)) seeds.push({ pid: child.pid, authority: "handle" });
+  const adopted = await askAdopted(child);
+  if (child.pid && treeRootUsable(child, table, adopted)) seeds.push({ pid: child.pid, authority: "handle" });
   else if (child.pid) reportUnattributableTree(child.pid);
   const execution = windowsExecutionRoot(child, table);
   if (execution.fault) faults.push(execution.fault);
@@ -359,9 +366,12 @@ export async function collectEscapees(child: ChildProcess): Promise<EscapeeSweep
   // 整体错位,后面的树拿的是别人的授权依据,独立的真实成员被静默过滤掉(第 2 轮审查 F3)。
   const trees = subtreesOf(table, seeds);
 
+  // 归属线索到这里已经全部取完,所以这一问的时刻仍然满足「线索之后再核一次」(见上面那段的③)。
+  const ask = await askGenerations(trees.flatMap((tree) => tree.root ?? []));
+
   const targets = new Map<number, ProcessMember>();
   for (const tree of trees) {
-    const stand = rootStandOf(tree.source, tree, { child, table, provenUnit });
+    const stand = rootStandOf(tree.source, tree, { child, table, provenUnit, ask, adopted });
     if (!stand) {
       // **根自己在表上、却核验不了那一代**:既认不下来(不敢扩这棵树)也否不掉(它可能正是
       // 我们在找的那个)。如实记一笔「没问清楚」,别让它跟「这个号已经退场」同一个待遇
@@ -455,10 +465,12 @@ function rootStandOf(
   ctx: {
     child: ChildProcess; table: ProcessTableSnapshot;
     provenUnit: Map<number, ProcessGeneration>;
+    ask: GenerationAsk;
+    adopted?: ProcessInfo | null;
   },
 ): LineageStand | null {
   // 快照那一刻它在表上,现在换代了 ⇒ 这个号已经是别人,它名下那棵树是人家的子进程。
-  if (tree.root && !stillSameGeneration(tree.root)) return null;
+  if (tree.root && ctx.ask(tree.root.pid, tree.root.gen).outcome !== "proven") return null;
   // 线索认下的那两档,根**一定在这一次读数里**(线索与快照同一刻复核过)⇒ 落点就是表上
   // 那一行:上界开着(它还活着,还能继续生孩子),下界是它那一代的启动时刻。
   const liveOnTable = (): LineageStand | null => tree.root
@@ -475,7 +487,7 @@ function rootStandOf(
       return ctx.provenUnit.get(seed.pid) === tree.root?.gen ? liveOnTable() : null;
     case "handle": {
       // 句柄那一档同样在快照之后判(上一版判在 await 之前,拿到的是过期通行证)。
-      const stand = rootStand(ctx.child, ctx.table);
+      const stand = rootStand(ctx.child, ctx.table, ctx.adopted);
       return stand.state === "unknown" ? null : stand;
     }
     case "execution":
@@ -493,8 +505,10 @@ function rootStandOf(
  * 空的。Windows 上它是唯一的防线 —— 那边退出后仍保留的 `ParentProcessId` 是找回孤儿的唯一
  * 手段(见本文件顶部),而父号没有代次,「这个号现在没人占」证明不了归属。
  */
-export function treeRootUsable(child: ChildProcess, table: ProcessTableSnapshot): boolean {
-  return rootStand(child, table).state !== "unknown";
+export function treeRootUsable(
+  child: ChildProcess, table: ProcessTableSnapshot, info?: ProcessInfo | null,
+): boolean {
+  return rootStand(child, table, info).state !== "unknown";
 }
 
 /** 取证 + 记账 + 下刀。返回这一轮的结论(调用方要用 `answered` 决定能不能放手证据)。 */
@@ -503,7 +517,7 @@ export async function killEscapees(
 ): Promise<EscapeeSweep & { hit: number[] }> {
   const sweep = await collectEscapees(child);
   rememberEscapees(child, sweep.targets);
-  return { ...sweep, hit: signalMembers(escapeeTargets(child, sweep.targets), sig) };
+  return { ...sweep, hit: await signalMembers(escapeeTargets(child, sweep.targets), sig) };
 }
 
 /** 账上这一刻还剩哪些(补刀与残留披露都看它)。 */

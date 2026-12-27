@@ -261,7 +261,7 @@ try {
     writeRecord({ taskId: s.task.id, pid: child.pid!, cmd: "unidentified live preview", life: "manual", log: "", startedAt: new Date().toISOString(), port: null, url: null });
     let hideIdentity = true;
     let denyKill = true;
-    const inspecting = (file: string, args: string[]) => file === "ps" || (/^(pwsh|powershell)\.exe$/i.test(file) && args.includes("-EncodedCommand"));
+    const inspecting = (file: string, args: string[]) => file === "ps" || (/^(pwsh|powershell)\.exe$/i.test(file) && args.includes("-Command"));
     const originalExec = childProcess.execFile;
     const originalSync = childProcess.execFileSync;
     const originalKill = process.kill.bind(process);

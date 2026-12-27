@@ -37,6 +37,7 @@
 // 永远答不出 ours。那一档如实退化成「留债、不下刀」。
 import type { ChildProcess } from "node:child_process";
 import { isPidAlive } from "../platform.js";
+import type { ProcessInfo } from "../proc.js";
 import {
   sameGenerationSource,
   type ProcessGeneration, type ProcessTableSnapshot,
@@ -116,14 +117,18 @@ export function observeRootLife(child: ChildProcess, table: ProcessTableSnapshot
  * 表上那一行**就是我们记下的那一代**。前者在表读不到那一行时也成立 —— 那时下界退回登记
  * 那一刻(`from` 可能给不出同坐标系的值,于是在没有内核重父的平台上整棵树只能判 `murky`,
  * 那是对的:确实证不出)。
+ *
+ * `info` 见 `askAdopted`。
  */
 export type RootStand = LineageStand | { state: "unknown" };
 
-export function rootStand(child: ChildProcess, table: ProcessTableSnapshot): RootStand {
+export function rootStand(
+  child: ChildProcess, table: ProcessTableSnapshot, info?: ProcessInfo | null,
+): RootStand {
   const life = rootLives.get(child);
   const pid = life?.pid ?? child.pid ?? 0;
   const seen = pid ? table.gens.get(pid) : undefined;
-  if (childKillAuthorized(child) || (life?.gen != null && seen === life.gen)) {
+  if (childKillAuthorized(child, info) || (life?.gen != null && seen === life.gen)) {
     return seen
       ? { state: "live", from: genStartedAtMs(seen), fromRes: genResolutionMs(seen) }
       // 表上没读到那一行、内核却说还是它:下界退回登记那一刻(`Date.now()` 与表上的墙上

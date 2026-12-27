@@ -77,7 +77,7 @@
 // 后代」做不到了 —— 那一档照实落 `suspected`:留责任、留身份、如实说证不出,不下刀。
 import { isSealedUnit } from "./monitor-unit-scan.js";
 import { IS_WINDOWS, isPidAlive, isProcessGroupAlive, killOne, killTree } from "./platform.js";
-import { occupantStartedAfter, processIdentity, processUnitEvidence } from "./proc.js";
+import { occupantStartedAfter, processIdentity, processUnitEvidence, type ProcessInfo } from "./proc.js";
 import {
   processGroupMembersSync, stillSameGeneration, type ProcessMember,
 } from "./process-generation.js";
@@ -211,9 +211,9 @@ function rootSuperseded(pid: number, mark: MarkVerdict, startedByMs: number | nu
  * `unverifiable`(当初没记启动时刻)**单独传上去**,不许折进 `ours`:见 `ReclaimState` 那一档。
  */
 function identityOf(
-  pid: number, recorded: string | null,
+  pid: number, recorded: string | null, info?: ProcessInfo | null,
 ): "ours" | "theirs" | "unverifiable" | "unqueryable" {
-  const verdict = processIdentity(pid, recorded);
+  const verdict = processIdentity(pid, recorded, info);
   if (verdict === "same") return "ours";
   if (verdict === "different") return "theirs";
   return verdict === "unverifiable" ? "unverifiable" : "unqueryable";
@@ -271,8 +271,10 @@ export const recordedGrade = (recorded: string): RecordedGrade =>
  * 「不是它」(`theirs`)、「没记启动时刻」(`unverifiable`)、「ps 问不出来」(`unqueryable`)
  * 三档原样传上去,一个字都没动。
  */
-function stateOfLiveRoot(pid: number, recorded: string | null, mark: MarkVerdict): ReclaimState {
-  const who = identityOf(pid, recorded);
+function stateOfLiveRoot(
+  pid: number, recorded: string | null, mark: MarkVerdict, info?: ProcessInfo | null,
+): ReclaimState {
+  const who = identityOf(pid, recorded, info);
   if (who !== "ours" || !recorded) return stateOfIdentity(who);
   if (recordedGrade(recorded) === "exclusive") return "ours-alive";
   return mark === "suspected" ? "ours-alive" : "unverifiable";
@@ -353,9 +355,12 @@ export type ReclaimEvidence = {
  * `fresh` = 这次取证要用来发信号:授权必须是当代的,不许来自 400ms 的旧快照
  * (第 13 轮审查 F1-C)。**要发信号的调用方不要自己拿这个函数的结果去发** —— 用
  * `killProvenUnit` / `shootProvenUnitNow`,它们自己取证,证据不出同步段。
+ *
+ * `info` = 根那个号已经异步读好的快照(同 `processIdentity`);不给就当场同步读。
  */
 export function reclaimEvidence(
-  pid: number, pidStartedAt: string | null, unit: MonitorUnit, opts: { fresh?: boolean } = {},
+  pid: number, pidStartedAt: string | null, unit: MonitorUnit,
+  opts: { fresh?: boolean; info?: ProcessInfo | null } = {},
 ): ReclaimEvidence {
   const evidence = processUnitEvidence(unit.unitToken, opts);
   const markVerdict = evidence.verdict;
@@ -368,7 +373,7 @@ export function reclaimEvidence(
   // 根还活着。**「这个号上有进程、而且启动时刻原文相等」不等于排他地证明了归属**:判据收在
   // `stateOfLiveRoot`(第 19 轮审查 F1),粗档要记号那一问给第二份独立证据。
   if (isPidAlive(pid)) {
-    const state = stateOfLiveRoot(pid, pidStartedAt, markVerdict);
+    const state = stateOfLiveRoot(pid, pidStartedAt, markVerdict, opts.info);
     // **备忘里的一次失败不配当否决票**:判档吃的是最多 400ms 的旧快照(见上面 `fresh` 那段),
     // 而 `unprovable` 的意思是「这一问自己没答出来」—— 把它当成「没有第二份证据」就等于让一次
     // 失败的查询否决一次该做的回收(实测:删除那一圈恰好在 ps 不可用期间扫了一次,紧随其后的
@@ -409,8 +414,10 @@ export function reclaimEvidence(
 }
 
 /** 只问档位的那些调用方(探活、过滤、日志)用这个投影;要下刀的用下面那两个入口。 */
-export function reclaimState(pid: number, pidStartedAt: string | null, unit: MonitorUnit): ReclaimState {
-  return reclaimEvidence(pid, pidStartedAt, unit).state;
+export function reclaimState(
+  pid: number, pidStartedAt: string | null, unit: MonitorUnit, info?: ProcessInfo | null,
+): ReclaimState {
+  return reclaimEvidence(pid, pidStartedAt, unit, { info }).state;
 }
 
 /**

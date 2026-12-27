@@ -21,6 +21,9 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { IS_WINDOWS } from "./platform-os.js";
 import { join } from "node:path";
+import {
+  encodePowerShellCommand, powerShell, powerShellExe, powerShellSync, runPowerShell,
+} from "./powershell-run.js";
 import { powerShellScriptInvocation } from "./powershell-script.js";
 
 // 「这是哪个操作系统」住在 platform-os.ts(叶子模块,打断本文件与 platform-paths.ts
@@ -44,40 +47,11 @@ export function expandHome(p: string | null | undefined): string {
   return p;
 }
 
-// ── PowerShell 调用 ────────────────────────────────────────────────────────
-// 脚本一律走 -EncodedCommand(UTF-16LE + base64):PowerShell 的引号规则跟 cmd 的
-// 引号规则叠在一起是个雷区,编码传参把整片雷区绕开 —— 脚本里可以随便用引号、
-// 反引号、`$`,不需要任何转义。
-
-let cachedShell: string | null | undefined;
-
-/** 本机可用的 PowerShell:优先 PowerShell 7(pwsh),回退 Windows PowerShell 5.1。 */
-function powerShellExe(): string | null {
-  if (cachedShell !== undefined) return cachedShell;
-  cachedShell = null;
-  for (const candidate of ["pwsh.exe", "powershell.exe"]) {
-    try {
-      execFileSync(candidate, ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
-        stdio: "ignore",
-        timeout: 10_000,
-        windowsHide: true,
-      });
-      cachedShell = candidate;
-      break;
-    } catch {
-      /* 试下一个 */
-    }
-  }
-  return cachedShell;
-}
-
-/**
- * `-EncodedCommand` 的载荷。导出是因为不止这个文件要跑 PowerShell —— dir-picker.ts 得自己
- * 挑 exe（GUI 对话框要 STA，候选顺序跟这里相反），但编码规则只该有一份。
- */
-export function encodePowerShellCommand(script: string): string {
-  return Buffer.from(script, "utf16le").toString("base64");
-}
+// ── PowerShell 调用:怎么跑住在 powershell-run.ts,从这里原样转出 ─────────────────
+export {
+  encodePowerShellCommand, powerShell, powerShellExe, powerShellSync, warmPowerShell,
+  type PowerShellLaunch,
+} from "./powershell-run.js";
 
 /**
  * POSIX 沿用登录 sh；Windows 普通命令沿用 cmd，保留 npm/批处理/&& 的兼容性。
@@ -108,49 +82,6 @@ export function userShellLaunch(command: string): {
     args: ["/d", "/s", "/c", `"${command}"`],
     windowsVerbatimArguments: true,
   };
-}
-
-const encodeCommand = encodePowerShellCommand;
-
-/** 同步跑一段 PowerShell,拿 stdout。失败(含 PowerShell 不可用)一律空串。 */
-export function powerShellSync(script: string, timeoutMs = 10_000): string {
-  const exe = powerShellExe();
-  if (!exe) return "";
-  try {
-    return execFileSync(exe, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand(script)], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: timeoutMs,
-      maxBuffer: 16 << 20,
-      windowsHide: true,
-    });
-  } catch {
-    return "";
-  }
-}
-
-/** 异步版本。同样「失败即空串」——系统探测拿不到不该拖垮调用方。 */
-export const powerShell = async (script: string, timeoutMs = 10_000): Promise<string> =>
-  (await runPowerShell(script, timeoutMs)) ?? "";
-
-/**
- * 同上,但**分得出「它跑完了」和「它出错了」**(`null` = 没答出来)。
- *
- * 需要这一支是因为「出错 + 吐了半截」和「跑完了、就这些」在 `powerShell` 那一支里长得一模
- * 一样,而两者的后果相反:诊断用途拿半截也比没有好,而**进程表**那一路的缺席会被读成「这个
- * 进程不在树上」—— 半截表于是等于把没扫到的后代宣布成不存在(第 5 轮审查 F1 的同一个类)。
- */
-function runPowerShell(script: string, timeoutMs: number): Promise<string | null> {
-  const exe = powerShellExe();
-  if (!exe) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    execFile(
-      exe,
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodeCommand(script)],
-      { timeout: timeoutMs, maxBuffer: 16 << 20, windowsHide: true },
-      (err, stdout) => resolve(err ? null : stdout || ""),
-    );
-  });
 }
 
 // ── 进程表 ────────────────────────────────────────────────────────────────
@@ -314,8 +245,8 @@ export async function findProcessesReferencingPath(path: string, timeoutMs = 300
 export function inspectProcessSync(pid: number): { startedAt: string | null; command: string | null } | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (IS_WINDOWS) {
-    // PowerShell 冷启动是百毫秒量级。这条只在「拿锁 / 重启接管」这类低频路径上跑,
-    // 不在热路径 —— 真挪到热路径前先测一次。要问一批号用 `inspectProcessesSync`。
+    // 一次约半秒,期间整个服务停着。回合收尾和轮询因此走的是 `inspectProcessesAsync`,留在这一支上的是
+    // 「拿锁 / 重启接管」这类低频路径。
     return inspectProcessesSync([pid]).get(pid) ?? null;
   }
   try {
@@ -490,6 +421,9 @@ export const isPidRunning = (pid: number): boolean => runningPids([pid]).has(pid
  * 逐个问,于是给前 8 个成员取代次就要 8 次冷启动,第 1 轮审查 F4;改成一次问完之后,代次
  * 对**所有**成员都拿得到,而成本是一次)。
  *
+ * 号上已经没有进程的先划掉(`isPidAlive`,不起进程):它们本来就不会出现在进程表里,而收尾时
+ * 问到的多半正是这种。
+ *
  * 过滤串不能无限长,所以名单超过 `FILTER_MAX` 就不过滤、整张表拉回来自己挑 —— 整表那一问
  * 跟过滤那一问是同一次冷启动,只是多传些行回来。
  */
@@ -499,7 +433,10 @@ export function inspectProcessesSync(
   const found = new Map<number, { startedAt: string | null; command: string | null }>();
   const want = [...new Set(pids)].filter((pid) => Number.isInteger(pid) && pid > 0);
   if (!want.length) return found;
-  if (IS_WINDOWS) return pickWindowsRows(want, powerShellSync(windowsInspectScript(want)));
+  if (IS_WINDOWS) {
+    const present = want.filter(isPidAlive);
+    return present.length ? pickWindowsRows(present, powerShellSync(windowsInspectScript(present))) : found;
+  }
   // POSIX:`ps` 一次收下整份名单。字段顺序与单号那一问一致(`lstart` 定宽 24 列在前)。
   let out: string;
   try {
@@ -528,8 +465,11 @@ export async function inspectProcessesAsync(
   pids: readonly number[],
 ): Promise<Map<number, { startedAt: string | null; command: string | null }>> {
   const want = [...new Set(pids)].filter((pid) => Number.isInteger(pid) && pid > 0);
-  if (!IS_WINDOWS || !want.length) return inspectProcessesSync(want);
-  return pickWindowsRows(want, await powerShell(windowsInspectScript(want)));
+  if (!IS_WINDOWS) return inspectProcessesSync(want);
+  const present = want.filter(isPidAlive);
+  return present.length
+    ? pickWindowsRows(present, await powerShell(windowsInspectScript(present)))
+    : new Map();
 }
 
 /** 名单不长就让 CIM 按号过滤(一次冷启动少传很多行),长了整表拉回来自己挑。 */

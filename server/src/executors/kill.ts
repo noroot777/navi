@@ -22,10 +22,11 @@
 // 老使用方照旧从 `spawn.js` / `kill.js` import:下面把各层的导出原样转出去。
 import type { ChildProcess } from "node:child_process";
 import { killTree, runningPids } from "../platform.js";
-import { inspectProcess, type UnitEvidence } from "../proc.js";
+import { processStartedAt, type ProcessInfo, type UnitEvidence } from "../proc.js";
+import { askGenerations, type GenerationAsk } from "../process-generation.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
 import { runOutPathOf, unitTokenOf } from "./unit-token.js";
-import { adoptedIdentityOf, childKillAuthorized, childStillOurs } from "./child-identity.js";
+import { adoptedIdentityOf, askAdopted, childKillAuthorized, childStillOurs } from "./child-identity.js";
 import {
   fileHoldersAnswerable, probeFileHolders, releaseTrackEvidence, trackPathOf,
 } from "./track-evidence.js";
@@ -98,7 +99,8 @@ async function waitForGone(
     await wait(50);
     left = stillRunningOf(left);
   }
-  return left.filter((one) => !provenGone(one));
+  const ask = await askGenerations(left);
+  return left.filter((one) => !provenGone(one, ask));
 }
 
 const stillRunningOf = (who: readonly CleanupOpen[]): CleanupOpen[] => {
@@ -183,7 +185,7 @@ export async function cleanupAfterRun(child: ChildProcess): Promise<CleanupResul
     // 「放弃过」,再调一次直接返回。线索只在这里拿得到(句柄在手),所以责任也只能在这里
     // 交出去:先记一笔「这一轮没问出结果」,再把异常原样抛给调用方。
     await handOffCleanupDebt({
-      ...rootClues(child),
+      ...await rootClues(child),
       unitToken: unitTokenOf(child),
       trackPath: trackPathOf(child),
       outPath: runOutPathOf(child),
@@ -221,7 +223,7 @@ async function sweepAndJudge(child: ChildProcess): Promise<CleanupResult> {
   // 结算要做,而这件事必须活得比它们都久 —— 见 cleanup-debt.ts 顶部)。
   // **没有记号也要试着记**(升级前建的老会话行):键退回路径线索,见 `debtKey`。
   const noted = await handOffCleanupDebt({
-    ...rootClues(child),
+    ...await rootClues(child),
     unitToken: token,
     trackPath: trackPathOf(child),
     outPath: runOutPathOf(child),
@@ -267,8 +269,9 @@ async function sweepAndJudge(child: ChildProcess): Promise<CleanupResult> {
  *  · 接回来的号 —— 用接管时核下来的那一代(`adoptedIdentityOf`),这一刻不许再现查;
  *  · 自己 spawn 的孩子 —— 只有「这个号此刻还是它」(内核权威答案)时现查才算它的代次,
  *    已经 reap 掉就记 null,让下一次清扫如实走到「没记启动时刻、核验不了」那一档(弃权收档)。
+ *    现查是异步的,所以**查完再确认一次**它还没退:前后都是它,中间读到的才是它。
  */
-function rootClues(child: ChildProcess): { rootPid: number | null; rootStartedAt: string | null } {
+async function rootClues(child: ChildProcess): Promise<{ rootPid: number | null; rootStartedAt: string | null }> {
   // 每一问都单独兜住:这个函数有一半调用点在 catch 里(异常往上抛之前先把责任交出去),
   // 它自己再抛一次,交接那一步就整个没了 —— 句柄读属性是会抛的(合成句柄、Proxy 包装),
   // 而「问不出来」在这里有现成的如实答法:留空。`test:cleanup-debt` 第 12 组钉的是这一点。
@@ -276,8 +279,9 @@ function rootClues(child: ChildProcess): { rootPid: number | null; rootStartedAt
   if (adopted) return { rootPid: adopted.pid, rootStartedAt: adopted.startedAt };
   const pid = tryAsk(() => child.pid ?? null);
   if (!pid) return { rootPid: null, rootStartedAt: null };
-  const stillOurs = tryAsk(() => childStillOurs(child));
-  return { rootPid: pid, rootStartedAt: stillOurs ? inspectProcess(pid)?.startedAt ?? null : null };
+  const stillOurs = () => tryAsk(() => childStillOurs(child));
+  const startedAt = stillOurs() ? await processStartedAt(pid).catch(() => null) : null;
+  return { rootPid: pid, rootStartedAt: startedAt && stillOurs() ? startedAt : null };
 }
 
 /** 问不出来就答 null(含「这一问本身抛了」):落账用得上的线索从不值得为它丢掉一笔责任。 */
@@ -292,6 +296,8 @@ type SweepOutcome = {
   faults: string[];
   /** 点名了、却排除不掉的号(见 `EscapeeSweep.open`):跟着责任落库,销账要逐个核过它们。 */
   open: CleanupOpen[];
+  /** `open` 是拿这一份代次核销剩下的;判定那一步再过核销时沿用它。 */
+  ask: GenerationAsk;
   /** 记号那一问最后一次的结论。 */
   unit: UnitEvidence;
   /** 补刀之后仍然活着的号。 */
@@ -424,7 +430,7 @@ function judgeCleanup(sweep: SweepOutcome, token: string | null): CleanupResult 
         ? { kind: "unknown", detail: reasons.join(";") || "有一问没答出来", open }
         // 名单空了才答得出空来 —— 这一句不再是这里的 if,而是 `sweptClean` 的签名
         // (手上有名单就合不出 `empty`,见 cleanup-result.ts 的闸一)。
-        : sweptClean(open),
+        : sweptClean(open, sweep.ask),
   });
   return judgeByClues(clues);
 }
@@ -444,7 +450,10 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   const first = await killEscapees(child, "SIGTERM");
   // 两档问的是两件事(见 child-identity.ts):探活档说「那个号上还有东西」,授权档说
   // 「敢不敢碰」。两句都成立时这一轮就既杀不掉、也不许自称收干净。
-  const lingers = (): boolean => !!child.pid && childStillOurs(child) && !childKillAuthorized(child);
+  const lingers = async (): Promise<boolean> => {
+    const info = await askAdopted(child);
+    return !!child.pid && childStillOurs(child, info) && !childKillAuthorized(child, info);
+  };
   const faults = [...first.faults];
   /**
    * **这一次清理「还欠谁」的那本账**(第 9 轮审查 F1-A、第 10 轮审查 F1-A)。
@@ -496,8 +505,10 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
     owed.own(ledgerOf(child), "本次运行认下过的后代,这一刻的视野里不一定看得见");
     // 账本自己核销一遍:确证退了的(号上没人 / 同一坐标系里换了代)就地消解 —— 所以正常
     // 收尾不会因为中途出现过一次瞬时空洞、或者某个后代正常退出过,而平白押一笔债。
-    const left = owed.left();
+    const ask = await owed.ask();
+    const left = owed.left(ask);
     return {
+      ask,
       answered: answered && final.answered,
       faults: [...faults, ...final.faults.filter((f) => !faults.includes(f))],
       open: left,
@@ -506,7 +517,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
       // 等于让 detail 说假话。它们的责任由上面那本账背着(`open`),一个都不会少。
       survivors: [...new Set([...survivors, ...live.map((m) => m.pid)])],
       // 根那一问只看**朝它开过刀之后**还在不在,跟新扫到的后代无关,所以用原来那份名单。
-      rootProof: rootProofOf(child, survivors, lingers()),
+      rootProof: rootProofOf(child, survivors, await lingers()),
       unit: final.unit,
       residue: await finalResidue(child),
       // **收尾之后才读这个集合**(同 `finalResidue` 的理由):下刀之前那次读数说明不了
@@ -518,7 +529,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 判据与 killChild 同一条:以前这里问的是 `isPidAlive`,那只能证明「有人占着这个号」——
   // 根进程先退出、号被复用之后,它指向的已经是别人(第 1 轮审查 F2)。根进程已退出就只扫
   // 后代,一刀都不往那个号上发。
-  if (child.pid && childKillAuthorized(child)) {
+  if (child.pid && childKillAuthorized(child, await askAdopted(child))) {
     targets.add(child.pid);
     killTree(child.pid, "SIGTERM");
   }
@@ -552,7 +563,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 照旧留在账本上(`confineOwn` 下刀之前就入了账),所以这条路上一份责任都不会少。
   const killed: CleanupOpen[] = [];
   // 等的这 2 秒里根进程可能自己退了,号随时会被复用 —— 补刀前按同一判据再确认一次。
-  if (child.pid && stubborn.includes(child.pid) && childKillAuthorized(child)) {
+  if (child.pid && stubborn.includes(child.pid) && childKillAuthorized(child, await askAdopted(child))) {
     killTree(child.pid, "SIGKILL");
     killed.push({ pid: child.pid, gen: null, why: "这次运行的根,补过刀" });
   }
@@ -592,9 +603,9 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
 // 第③层仍在(确认死透)。
 export function killChild(child: ChildProcess): void {
   if (typeof child.kill !== "function") return;
-  const signal = (sig: NodeJS.Signals) => {
+  const shoot = (sig: NodeJS.Signals, info?: ProcessInfo | null) => {
     // 身份先于信号:已经 reap 过的号可能已经是别人的了(判据见 childKillAuthorized)。
-    if (!childKillAuthorized(child)) return;
+    if (!childKillAuthorized(child, info)) return;
     if (child.pid) {
       killTree(child.pid, sig);
       return;
@@ -604,6 +615,12 @@ export function killChild(child: ChildProcess): void {
     } catch {
       /* already gone */
     }
+  };
+  // 只有 Windows 上接回来的那种要等一问;其余都在这一步里当场发出去。
+  const signal = (sig: NodeJS.Signals) => {
+    const asked = askAdopted(child);
+    if (asked) void asked.then((info) => shoot(sig, info)).catch(() => {});
+    else shoot(sig);
   };
   // **先发根信号、再异步进 killEscapees** 这个顺序本身没问题,但它要求「活着才取得到」的
   // 那份证据在**这之前**就已经到手:快退出的根赶在第一次快照之前就没了(第 17 轮审查 F3

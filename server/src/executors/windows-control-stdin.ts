@@ -6,7 +6,7 @@ import type { DetachedPaths } from "./detached-child.js";
 import { windowsWrapPaths } from "./detached-win-wrap.js";
 
 export function reopenWindowsControlStdin(
-  paths: DetachedPaths, stillOurs: () => boolean,
+  paths: DetachedPaths, stillOurs: () => boolean | Promise<boolean>,
 ): ChildProcess["stdin"] {
   const wrap = windowsWrapPaths(paths);
   if (existsSync(wrap.state)) {
@@ -26,11 +26,12 @@ export function reopenWindowsControlStdin(
       };
       pendingWrite = finish;
       const deadline = Date.now() + 30_000;
-      const connect = () => {
+      const connect = async () => {
         timer = null;
         if (writer.destroyed) return finish(new Error("输入连接已关闭"));
         if (socket && !socket.destroyed) return socket.write(chunk, encoding, finish);
-        if (!stillOurs()) return finish(new Error("原执行进程已经退出或换代"));
+        if (!await stillOurs()) return finish(new Error("原执行进程已经退出或换代"));
+        if (writer.destroyed) return finish(new Error("输入连接已关闭"));
         try {
           if (existsSync(wrap.state)) {
             const state = JSON.parse(readFileSync(wrap.state, "utf8"));
@@ -55,7 +56,7 @@ export function reopenWindowsControlStdin(
           connection.write(chunk, encoding, finish);
         });
       };
-      connect();
+      void connect();
     },
     final(callback) { socket?.end(); callback(); },
     destroy(error, callback) {
