@@ -109,10 +109,12 @@ public static class NaviConfine {
 
   // 系统给每次运行建一个身份（注册表里登记，本机应用数据的 Packages 里一个 sandbox.* 目录），跑完由系统收走。可是建到一半失败时
   // 它不收，也不说建的是哪个；停电会留下；临时目录里有文件正被别的程序占着，就只删掉登记、剩下目录。
-  // 所以每次运行先找系统领一个记号：新开一次登录会话（没有凭据，也不碰网络），它的会话 SID 是系统现发的，跟别的会话都不重。
-  // 顶着它去建，登记和目录的所属组就都是这个 SID，建成、没建成都一样。记号在建之前先记到账上（Book），**只删所属组在账上的**：
-  // 是谁建的由系统写在东西上，不靠时间、不靠「刚好多出来一个」去猜。两处都干净了才销账。
-  // 在用的那些，起它的进程各拿着一个跟记号同名的事件。收、领、建都在同一把锁里。
+  // 所以自己记账（Book，每次运行一条），**只删说得清是自己建的**，说得清的只有两种：
+  //  · 账上有它的名字。名字里那段 GUID 是系统现取的，不会再有第二个，重启多少次都作数。建成了立刻就记。
+  //  · 还没来得及记名字的，看记号：每次运行新开一个登录会话（没有凭据，也不碰网络），顶着它去建，登记和目录的所属组就都是这个
+  //    会话的 SID，没建成的也一样。但这个 SID 只在这一次开机里不重，所以账上同时记着是哪一次（Epoch），过了就不能凭它删。
+  // 剩下一种：正好在建的那一下停电，名字没记上、开机又换了。留着不动，每次都报出来。
+  // 两处都确实没有了才销账，查不出来的算还在。在用的那些，起它的进程各拿着一个以这条账命名的事件。收、领、建都在同一把锁里。
   const string Book = @"Software\Navi\Sandboxes";
   const string Storage = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage";
   static readonly string Ours = "Global\\navi-confine-" + WindowsIdentity.GetCurrent().User.Value;
@@ -128,53 +130,86 @@ public static class NaviConfine {
 
   static string Group(ObjectSecurity security) { return security.GetGroup(typeof(SecurityIdentifier)).Value; }
 
-  /** 登记（folders = 目录）里所属组是这个记号的。还在、却看不出所属组的记进 unclear。 */
-  static List<string> Marked(string mark, bool folders, ref string unclear) {
-    List<string> found = new List<string>(); string packages = folders ? Packages() : null;
-    using (RegistryKey all = Registry.CurrentUser.OpenSubKey(Storage)) {
-      string[] names = folders ? Directory.Exists(packages) ? Directory.GetDirectories(packages, "sandbox.*") : new string[0] : all == null ? new string[0] : all.GetSubKeyNames();
-      foreach (string path in names) {
-        string name = Path.GetFileName(path);
-        if (!name.StartsWith("sandbox.", StringComparison.OrdinalIgnoreCase)) continue;
-        try {
-          if (folders) { if (Group(Directory.GetAccessControl(path, AccessControlSections.Group)) == mark) found.Add(name); }
-          else using (RegistryKey one = all.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions))
-            if (one != null && Group(one.GetAccessControl(AccessControlSections.Group)) == mark) found.Add(name);
-        } catch (Exception problem) {
-          bool there = folders; // 正好在被系统收走的不算
-          if (folders) there = Directory.Exists(path); else try { using (RegistryKey one = all.OpenSubKey(name)) there = one != null; } catch (Exception) { there = true; }
-          if (there) unclear += "; " + name + " unreadable (" + problem.Message + ")";
-        }
-      }
+  /** 这一次开机。放在易失的注册表项里：电脑重启（或者用户注销）系统就把它抹掉，下次现取一个新的。 */
+  static string Epoch(RegistryKey book) {
+    using (RegistryKey key = book.CreateSubKey("epoch", RegistryKeyPermissionCheck.ReadWriteSubTree, RegistryOptions.Volatile)) {
+      string id = key.GetValue("id") as string;
+      if (id == null) key.SetValue("id", id = Guid.NewGuid().ToString("N"));
+      return id;
     }
-    return found;
   }
 
-  /** 收掉这个记号的，返回没收干净的；空的就是两处都没有了。 */
-  static string Collect(string mark) {
-    string ignored = "", left = "";
-    List<string> names = Marked(mark, false, ref ignored); names.AddRange(Marked(mark, true, ref ignored));
-    Dictionary<string, int> results = new Dictionary<string, int>();
-    foreach (string name in names) if (!results.ContainsKey(name)) results[name] = DeleteAppContainerProfile(name);
-    names = Marked(mark, false, ref left); names.AddRange(Marked(mark, true, ref left));
-    foreach (string name in names) { int result; results.TryGetValue(name, out result); left += "; " + name + " not removed (0x" + result.ToString("x") + ")"; }
+  static void Record(RegistryKey book, string run, string epoch, string mark, List<string> names) {
+    List<string> entry = new List<string>(new string[] { epoch, mark }); entry.AddRange(names);
+    book.SetValue(run, entry.ToArray(), RegistryValueKind.MultiString);
+    book.Flush(); // 停电也得在
+  }
+
+  /** 这个身份还剩哪处，空的就是都没有了。查不出来的说明白，不当没有。 */
+  static string Remains(string name) {
+    string left = "";
+    try { using (RegistryKey one = Registry.CurrentUser.OpenSubKey(Storage + "\\" + name)) if (one != null) left += " registration"; }
+    catch (Exception problem) { left += " registration unreadable (" + problem.Message + ")"; }
+    try { File.GetAttributes(Path.Combine(Packages(), name)); left += " folder"; }
+    catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
+    catch (Exception problem) { left += " folder unreadable (" + problem.Message + ")"; }
     return left;
   }
 
-  static bool InUse(string mark) {
-    try { EventWaitHandle.OpenExisting(Ours + "-" + mark, EventWaitHandleRights.Synchronize).Close(); return true; }
+  /** 登记（folders = 目录）里所属组是这个记号的。看不出来的记进 unclear。 */
+  static List<string> Marked(string mark, bool folders, ref string unclear) {
+    List<string> found = new List<string>(); string packages = Packages();
+    try {
+      using (RegistryKey all = Registry.CurrentUser.OpenSubKey(Storage)) {
+        string[] names = folders ? Directory.GetDirectories(packages) : all == null ? new string[0] : all.GetSubKeyNames();
+        foreach (string path in names) {
+          string name = Path.GetFileName(path);
+          if (!name.StartsWith("sandbox.", StringComparison.OrdinalIgnoreCase)) continue;
+          try {
+            if (folders) { if (Group(Directory.GetAccessControl(path, AccessControlSections.Group)) == mark) found.Add(name); }
+            else using (RegistryKey one = all.OpenSubKey(name, RegistryKeyPermissionCheck.ReadSubTree, RegistryRights.ReadPermissions))
+              if (one != null && Group(one.GetAccessControl(AccessControlSections.Group)) == mark) found.Add(name);
+          } catch (Exception problem) {
+            if (Remains(name) != "") unclear += "; " + name + " unreadable (" + problem.Message + ")"; // 正好在被系统收走的不算
+          }
+        }
+      }
+    } catch (DirectoryNotFoundException) { }
+    catch (Exception problem) { unclear += "; " + (folders ? packages : "registrations") + " unreadable (" + problem.Message + ")"; }
+    return found;
+  }
+
+  /** 收掉这条账上的，收干净了就销账；返回没收干净的。 */
+  static string Collect(RegistryKey book, string run, string epoch) {
+    string[] entry = book.GetValue(run) as string[];
+    if (entry == null || entry.Length < 2) return "; record " + run + " unreadable";
+    string left = "";
+    List<string> names = new List<string>(entry); names.RemoveRange(0, 2);
+    if (names.Count == 0) {
+      names = Marked(entry[1], false, ref left);
+      foreach (string name in Marked(entry[1], true, ref left)) if (!names.Contains(name)) names.Add(name);
+      if (names.Count > 0 && entry[0] != epoch) return left + "; " + string.Join(", ", names) + " may be ours from before a restart, kept";
+      if (names.Count > 0) Record(book, run, epoch, entry[1], names);
+    }
+    foreach (string name in names) {
+      int result = Remains(name) == "" ? 0 : DeleteAppContainerProfile(name);
+      string still = Remains(name);
+      if (still != "") left += "; " + name + " not removed (0x" + result.ToString("x") + "):" + still;
+    }
+    if (left == "") book.DeleteValue(run, false);
+    return left;
+  }
+
+  static bool InUse(string run) {
+    try { EventWaitHandle.OpenExisting(Ours + "-" + run, EventWaitHandleRights.Synchronize).Close(); return true; }
     catch (WaitHandleCannotBeOpenedException) { return false; }
     catch (UnauthorizedAccessException) { return true; }
   }
 
   /** 收掉账上没人在用的；没收干净的留在账上，下次再收。返回没收干净的那些。 */
-  static string Sweep(RegistryKey book) {
+  static string Sweep(RegistryKey book, string epoch) {
     string left = "";
-    foreach (string mark in book.GetValueNames()) {
-      if (InUse(mark)) continue;
-      string kept = Collect(mark);
-      if (kept == "") book.DeleteValue(mark, false); else left += kept;
-    }
+    foreach (string run in book.GetValueNames()) if (!InUse(run)) left += Collect(book, run, epoch);
     return left;
   }
 
@@ -199,15 +234,17 @@ public static class NaviConfine {
     return environment;
   }
 
-  /** 建成了的，记号得真的写在两处上：哪天系统改了做法，宁可不跑，也不留下认不出来的。 */
-  static void Traceable(string mark) {
+  /** 建成了的叫什么。记号得真的写在两处上：哪天系统改了做法，宁可不跑，也不留下认不出来的。 */
+  static string Named(string mark) {
     string unclear = "";
-    if (Marked(mark, false, ref unclear).Count == 0 || Marked(mark, true, ref unclear).Count == 0) throw new Exception("identity not marked" + unclear);
+    List<string> registered = Marked(mark, false, ref unclear), folders = Marked(mark, true, ref unclear);
+    if (registered.Count != 1 || folders.Count != 1 || registered[0] != folders[0]) throw new Exception("identity not marked" + unclear);
+    return registered[0];
   }
 
   static int Launch(byte[] policy, string command, string notes) {
     IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero), environment = IntPtr.Zero; Need(job != IntPtr.Zero, "job");
-    string mark, left = "";
+    string run = Guid.NewGuid().ToString("N"), epoch = null, mark, name, left = "";
     MutexSecurity rules = new MutexSecurity(); bool fresh;
     rules.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Allow));
     using (RegistryKey book = Registry.CurrentUser.CreateSubKey(Book))
@@ -215,20 +252,22 @@ public static class NaviConfine {
       try { if (!turn.WaitOne(15000)) throw new Exception("another sandbox is still being set up"); } catch (AbandonedMutexException) { }
       Child child = new Child();
       try {
-        left = Sweep(book);
+        epoch = Epoch(book);
+        left = Sweep(book, epoch);
         IntPtr session = Session(out mark);
-        alive = new EventWaitHandle(false, EventResetMode.ManualReset, Ours + "-" + mark);
-        book.SetValue(mark, "");
+        alive = new EventWaitHandle(false, EventResetMode.ManualReset, Ours + "-" + run);
+        Record(book, run, epoch, mark, new List<string>());
         environment = Create(policy, session);
         CloseHandle(session);
-        Traceable(mark);
+        name = Named(mark);
+        Record(book, run, epoch, mark, new List<string>(new string[] { name }));
         child = Start(environment, job, command);
       } catch (Exception problem) {
         TerminateJobObject(job, 1);
         if (child.process != IntPtr.Zero) TerminateProcess(child.process, 1);
         if (environment != IntPtr.Zero) CloseProcessSecurityEnvironment(environment);
         if (alive != null) alive.Close();
-        left = Sweep(book);
+        if (epoch != null) left = Sweep(book, epoch);
         if (problem is TypeLoadException) throw;
         throw new Exception(problem.Message + left, problem);
       } finally {
@@ -244,10 +283,7 @@ public static class NaviConfine {
       } finally {
         TerminateJobObject(job, 1);
         CloseProcessSecurityEnvironment(environment);
-        try {
-          string kept = "";
-          if (Marked(mark, false, ref kept).Count + Marked(mark, true, ref kept).Count == 0 && kept == "") book.DeleteValue(mark, false);
-        } catch (Exception) { } // 账上还在，下次再收；命令的退出码不能因此变
+        try { if (Remains(name) == "") book.DeleteValue(run, false); } catch (Exception) { } // 账上还在，下次再收；命令的退出码不能因此变
       }
     }
   }

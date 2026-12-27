@@ -25,6 +25,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DATA_DIR } from "../paths.js";
 import { encodePowerShellCommand, userShellLaunch } from "../platform.js";
 import { realPath } from "./agy-scope-gate.js";
 import type { ConfinedLaunch } from "./command-confine.js";
@@ -67,19 +68,30 @@ function commandLine(command: string): string {
 }
 
 /** 启动器把没收干净的运行身份写在这里：它活得比 Navi 久，输出又是哨兵的，只能隔着文件说。 */
-const NOTES = join(tmpdir(), "navi-sandbox-left.txt");
+const NOTES = join(DATA_DIR, "sandbox-left.txt");
+let watching: NodeJS.Timeout | undefined;
 
 function logLeftovers(): void {
-  if (!existsSync(NOTES)) return;
-  const taken = `${NOTES}.${process.pid}`;
+  const taken = `${NOTES}.reading`;
   try {
-    renameSync(NOTES, taken); // 先挪走再读，启动器这时候接着写也丢不了
-    for (const line of new Set(readFileSync(taken, "utf8").split("\n").filter(Boolean))) console.warn(`[navi] 有沙箱身份没收干净，下次挂哨兵时再收：${line}`);
+    // 先挪走再读，启动器这时候接着写也丢不了；上次挪走了没读成的，这次先读它。
+    if (!existsSync(taken)) {
+      if (!existsSync(NOTES)) return;
+      renameSync(NOTES, taken);
+    }
+    const lines = new Set(readFileSync(taken, "utf8").split("\n").filter(Boolean));
     rmSync(taken);
-  } catch { /* 正被另一头占着，下次再读 */ }
+    for (const line of lines) console.warn(`[navi] 有沙箱身份没收干净，账上还记着：${line}`);
+  } catch { /* 正被占着、读不了，下一趟再来 */ }
+}
+
+/** 启动器什么时候写说不准（要排队、要编译），用过沙箱之后就一直隔一阵看一眼。 */
+function watchLeftovers(): void {
+  watching ??= setInterval(logLeftovers, 30_000).unref();
 }
 
 function launch(command: string, scope: WindowsScope): ConfinedLaunch {
+  mkdirSync(DATA_DIR, { recursive: true });
   const job = { launcher: LAUNCHER, policy: securityPolicy(scope).toString("base64"), command: commandLine(command), typed: command, notes: NOTES };
   return {
     file: process.execPath,
@@ -123,6 +135,7 @@ function probe(): { problem: string | null; again: boolean } {
 
 /** 套不上的原因，能用就是 null。一时没起来的隔一阵再试，一次比一次隔得久：每次都要占住半秒，最坏二十秒。 */
 export function securityEnvironmentProblem(): string | null {
+  watchLeftovers();
   if (probed && (probed.retryAt === undefined || Date.now() < probed.retryAt)) return probed.problem;
   const { problem, again } = probe();
   const waited = again ? Math.min((probed?.waited ?? RETRY_FIRST / 2) * 2, RETRY_LONGEST) : undefined;
@@ -131,7 +144,6 @@ export function securityEnvironmentProblem(): string | null {
 }
 
 export function securityEnvironmentLaunch(command: string, confine: WriteConfinement): ConfinedLaunch {
-  const launched = launch(command, windowsScope(confine, agentBaseEnv().PATH ?? ""));
-  setTimeout(logLeftovers, 30_000).unref(); // 起它的人这就去起；没等到就重启了的，下次试跑时读到
-  return launched;
+  watchLeftovers();
+  return launch(command, windowsScope(confine, agentBaseEnv().PATH ?? ""));
 }

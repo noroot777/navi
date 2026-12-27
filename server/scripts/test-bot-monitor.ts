@@ -20,6 +20,7 @@ import { removeTmpStage, requireTmpDb } from "./tmp-db.js";
 const stage = mkdtempSync(join(tmpdir(), "navi-bot-monitor-"));
 process.env.NAVI_DB ||= join(stage, "bots.db");
 process.env.NAVI_BOTS_DIR = join(stage, "bots");
+process.env.NAVI_DATA_DIR = join(stage, "data");
 if (process.platform !== "win32") process.env.SystemRoot = join(stage, "windows");
 requireTmpDb("test-bot-monitor");
 

@@ -85,6 +85,9 @@ async function openings({ stage, home }: ConfineStage): Promise<void> {
   assert.throws(() => confinedShellLaunch("echo x", { writeRoot: home, protectedPaths: [], hiddenPaths: [`${missing}:\\work\\hidden`] }, "x"), new RegExp(`${missing}:.*没接上`));
 }
 
+/** 接在启动器后面：测试直接调它里面的那几步。 */
+const OWN = 'static object Own(string name, params object[] given) { return typeof(NaviConfine).GetMethod(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, given); }';
+
 /**
  * 建 `count` 个注定失败的环境（拒读项的上一级不存在），留下它们登记过的身份。`kind`：
  *  · crash = 用启动器自己那几步，领了记号、记了账、建到一半就被杀；
@@ -97,12 +100,15 @@ public static class Left {
   [DllImport("processmodel.dll")] static extern int CreateProcessSecurityEnvironment(byte[] policy, uint size, uint flags, out IntPtr environment);
   [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
   [DllImport("advapi32.dll")] static extern bool SetTokenInformation(IntPtr token, int kind, ref IntPtr value, int size);
-  static object Own(string name, params object[] given) { return typeof(NaviConfine).GetMethod(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, given); }
+  ${OWN}
   public static void Go(byte[] policy, string kind, int count) {
     IntPtr token, group = Marshal.AllocHGlobal(68), environment;
     if (kind == "crash" || kind == "session") {
       object[] mark = new object[1]; object session = Own("Session", mark);
-      if (kind == "crash") Registry.CurrentUser.CreateSubKey(@"Software\\Navi\\Sandboxes").SetValue((string)mark[0], "");
+      if (kind == "crash") {
+        RegistryKey book = Registry.CurrentUser.CreateSubKey(@"Software\\Navi\\Sandboxes");
+        Own("Record", book, Guid.NewGuid().ToString("N"), Own("Epoch", book), mark[0], new List<string>());
+      }
       for (int i = 0; i < count; i++) try { Own("Create", policy, session); } catch (System.Reflection.TargetInvocationException) { }
       if (kind == "crash") System.Diagnostics.Process.GetCurrentProcess().Kill();
       return;
@@ -163,10 +169,60 @@ async function leftovers({ stage, home, run, begin }: ConfineStage): Promise<voi
     assert.deepEqual(identities().filter((name) => mine.includes(name)), [], "上一次留下的，这一次收走");
     for (const name of others) assert.ok(identities().includes(name), `别人的不碰：${name}`);
 
-    // 跑完时临时目录里有文件正被占着：系统只删得掉登记，目录还在。照样记得，平常挂的那种也说得出来，放开之后收走。
+    // 电脑重启过（那个易失的项没了）：记号可能已经发给了别人。只有记号对得上的不碰，说出来，账也留着；账上有名字的照收。
+    const restarted = () => powershell(`Remove-Item ${BOOK}\\epoch`);
+    const records = () => booked().split(" ").filter((run) => run && !beforeRestart.includes(run));
+    // 系统不许在易失的项里建普通的子项，拿这个认它确实是易失的（重启后系统自己抹掉）。
+    assert.equal(powershell(`try { [void][Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Navi\\Sandboxes\\epoch', $true).CreateSubKey('x'); 'plain' } catch { 'volatile' }`), "volatile");
+    const beforeRestart = booked().split(" ");
     const warn = console.warn;
     const warned: string[] = [];
     console.warn = (line: string) => { warned.push(line); };
+    const [lost] = leaveBehind("crash", 1, doomed, stage);
+    others.push(lost!);
+    const [record, ...more] = records();
+    assert.ok(record && !more.length, booked());
+    restarted();
+    assert.ok((await run("echo next")).out.includes("next"));
+    assert.ok(identities().includes(lost!), "说不清是谁的，不碰");
+    await until(() => warned.some((line) => line.includes(lost!)), () => `说不清是谁的进日志：${warned}`, 40);
+    assert.deepEqual(records(), [record], "责任留在账上，后来的运行不盖掉它");
+    powershell(`Set-ItemProperty ${BOOK} ${record} -Type MultiString -Value (@((Get-Item ${BOOK}).GetValue('${record}')) + '${lost}')`);
+    restarted();
+    assert.ok((await run("echo next")).out.includes("next"));
+    assert.equal(identities().includes(lost!), false, "账上有名字的，重启过也收得走");
+    assert.deepEqual(records(), []);
+
+    // 查不出来的算还在：目录和它外面那层都不让看（换成台子里的一个，不动用户真的那个），账不能销。
+    const closed = join(stage, "closed");
+    mkdirSync(join(closed, "sandbox.unseen"), { recursive: true });
+    const elsewhere = LAUNCHER.replace('@"AppData\\Local\\Packages"', () => `@"${closed}"`);
+    assert.notEqual(elsewhere, LAUNCHER);
+    const unseen = put(join(stage, "unseen.cs"), `${elsewhere}
+public static class Unseen {
+  ${OWN}
+  public static string Go(string name) {
+    RegistryKey book = Registry.CurrentUser.CreateSubKey(@"Software\\Navi\\Unseen"); string epoch = (string)Own("Epoch", book); List<string> names = new List<string>();
+    if (name != "") names.Add(name);
+    Own("Record", book, "one", epoch, "S-1-5-5-0-1", names);
+    return Own("Collect", book, "one", epoch) + " | kept=" + (book.GetValue("one") != null);
+  }
+}`);
+    const collect = (name: string) => powershell(`Add-Type -TypeDefinition ([IO.File]::ReadAllText('${unseen}')); [Unseen]::Go('${name}'); Remove-Item HKCU:\\Software\\Navi\\Unseen -Recurse`);
+    const deny = (path: string, how: string) => assert.equal(spawnSync("icacls", [path, ...how.split(" ")], { windowsHide: true }).status, 0);
+    try {
+      for (const path of [join(closed, "sandbox.unseen"), closed]) deny(path, "/deny *S-1-1-0:(RD,RA,REA,RC)");
+      for (const name of ["sandbox.unseen", ""]) {
+        const said = collect(name);
+        assert.ok(said.includes("unreadable") && said.includes("kept=True"), `查不出来不销账（${name || "没记名字"}）：${said}`);
+      }
+    } finally {
+      for (const path of [closed, join(closed, "sandbox.unseen")]) deny(path, "/remove:d *S-1-1-0");
+    }
+    rmSync(join(closed, "sandbox.unseen"), { recursive: true });
+    for (const name of ["sandbox.unseen", ""]) assert.equal(collect(name), "| kept=False", "看得见、确实没有的才销");
+
+    // 跑完时临时目录里有文件正被占着：系统只删得掉登记，目录还在。照样记得，平常挂的那种也说得出来，放开之后收走。
     const busy = begin(`echo x>%TEMP%\\held.txt & echo at=%TEMP%= & powershell -NoProfile -Command "Start-Sleep 8"`);
     await until(() => /at=.+=/.test(busy.output()), busy.output);
     const held = join(/at=(.+?)=/.exec(busy.output())![1]!, "held.txt");
@@ -185,10 +241,10 @@ async function leftovers({ stage, home, run, begin }: ConfineStage): Promise<voi
     } finally {
       holder.stdin.end("\n");
       await new Promise((resolve) => holder.once("exit", resolve));
-      console.warn = warn;
     }
     assert.ok((await run("echo next")).out.includes("next"));
     assert.equal(identities().includes(stuck), false, "放开之后收走");
+    console.warn = warn;
 
     const { out } = await neighbour.done;
     assert.ok(out.includes("mine"), `正在跑的那个没被收走：${out}`);

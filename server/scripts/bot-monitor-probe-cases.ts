@@ -1,8 +1,7 @@
 // test-bot-monitor.ts 里「这台 Windows 套不套得上」的判断（executors/command-confine-win.ts）：一时没起来的说得出原因、隔一阵
 // 再试，一次比一次隔得久；确定不支持的、确定能用的只看一次。PowerShell 换成一个假的，所以在 macOS、Linux 上跑。
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export async function runProbeCases(): Promise<void> {
@@ -12,11 +11,16 @@ export async function runProbeCases(): Promise<void> {
   /** 下一次起它时怎么反应。 */
   const answers = (body: string) => writeFileSync(powershell, `#!/bin/sh\necho run >>'${log}'\n${body}\n`, { mode: 0o755 });
   const runs = () => readFileSync(log, "utf8").split("\n").length - 1;
+  const { DATA_DIR } = await import("../src/paths.js");
+  const left = join(DATA_DIR, "sandbox-left.txt");
+  const every = globalThis.setInterval;
+  let look = () => {};
   const now = Date.now;
   let ahead = 0;
   Date.now = () => now() + ahead;
   const later = (minutes: number) => { ahead += minutes * 60_000 + 1_000; };
   try {
+    globalThis.setInterval = ((run: () => void) => { look = run; return { unref() { return this; } }; }) as never;
     const { securityEnvironmentProblem } = await import("../src/executors/command-confine-win.js");
     answers("echo 'Add-Type : out of memory' >&2; exit 1");
     const first = securityEnvironmentProblem()!;
@@ -34,14 +38,25 @@ export async function runProbeCases(): Promise<void> {
     assert.ok(securityEnvironmentProblem(), "试到一半被杀的不算能用");
     assert.equal(runs(), 3);
     later(4);
-    answers("echo open-here; echo all-tried; echo 'sandbox.x not removed' >'" + join(tmpdir(), "navi-sandbox-left.txt") + "'");
+    answers("echo open-here; echo all-tried; echo 'sandbox.x not removed' >'" + left + "'");
     const warn = console.warn;
     const warned: string[] = [];
     console.warn = (line: string) => warned.push(line);
     assert.equal(securityEnvironmentProblem(), null, "好了就能用");
-    console.warn = warn;
     assert.ok(warned.some((line) => line.includes("sandbox.x")), "没收掉的说得出来");
-    assert.equal(existsSync(join(tmpdir(), "navi-sandbox-left.txt")), false, "说过就不再说");
+    assert.equal(existsSync(left), false, "说过就不再说");
+
+    // 试跑早就过了才写来的，也有人看；挪走之后读不了的，下一趟接着读，这中间又写来的也不丢。
+    writeFileSync(`${left}.reading`, "sandbox.stuck\n", { mode: 0o000 });
+    writeFileSync(left, "sandbox.late\n");
+    look();
+    assert.equal(warned.length, 1);
+    chmodSync(`${left}.reading`, 0o600);
+    look();
+    look();
+    look();
+    assert.deepEqual(warned.slice(1).map((line) => /sandbox\.\w+/.exec(line)![0]), ["sandbox.stuck", "sandbox.late"]);
+    console.warn = warn;
     later(24 * 60);
     answers("exit 1");
     assert.equal(securityEnvironmentProblem(), null);
@@ -58,5 +73,6 @@ export async function runProbeCases(): Promise<void> {
     }
   } finally {
     Date.now = now;
+    globalThis.setInterval = every;
   }
 }
