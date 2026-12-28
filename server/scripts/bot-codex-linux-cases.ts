@@ -29,7 +29,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
     return { confine, filesystem, read: pick("read"), none: pick("none"), write: pick("write"), roots: Object.keys(workspace_roots ?? {}).map((path) => path.slice(at("home/").length)).sort() };
   };
 
-  const shutIn = ({ confine }: { confine: Parameters<typeof codexShut>[0] }) => codexShut(confine, "linux").map(({ path }) => path.slice(at("home/").length)).sort();
+  const shutIn = ({ confine }: { confine: Parameters<typeof codexShut>[0] }) => codexShut(confine, "linux").filter(({ path }) => path.startsWith(base)).map(({ path }) => path.slice(at("home/").length)).sort();
 
   const plain = plan(["vis"]);
   assert.equal("/" in plain.filesystem, false, "根写了 read，里面的开口就挂不回来");
@@ -85,7 +85,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   const left = shutIn(many);
   assert.ok(left.length > 0 && many.read.length > 100 && many.read[0] === ".gitconfig", "先放少不了的");
   assert.deepEqual([...many.read.slice(1), ...left].sort(), [...names].sort());
-  assert.match(unreadableLines(codexShut(many.confine, "linux")), new RegExp(`等 ${left.length} 处：`), "上千处不全写出来");
+  assert.match(unreadableLines(codexShut(many.confine, "linux")), / 等 \d+ 处：/, "上千处不全写出来");
   assert.ok(Object.keys(many.filesystem).includes("/usr"), "系统目录在项目前面");
 
   for (let i = 0; i < 1500; i++) writeFileSync(at(`home/vis/sub/${i}`), "");
@@ -93,7 +93,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   const crowded = plan(["vis/sub", "vis/in"], ["vis/sub/[sec]"]);
   assert.deepEqual(crowded.read, [".gitconfig", "vis/in"], "列不下的不开，别的照开");
   assert.deepEqual(shutIn(crowded), ["vis/sub"], "并且说得出是哪个项目");
-  assert.deepEqual([codexShut(crowded.confine, "darwin"), codexShut(plain.confine, "linux")], [[], []]);
+  assert.deepEqual([codexShut(crowded.confine, "darwin"), shutIn(plain)], [[], []]);
 
   // codex 自己的程序：问它在哪，整个安装目录放进来。
   mkdirSync(at("home/cx/bin"), { recursive: true });

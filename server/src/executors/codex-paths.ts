@@ -88,7 +88,8 @@ function linuxTable(scope: Scope): Plan {
 
   const mounts = new Map<string, string[]>();
   const skipped = new Map<string, string>();
-  const detours: (() => void)[] = [];
+  /** 等项目都放完了再放的。 */
+  const later: (() => void)[] = [];
   let left = TABLE_BUDGET - entrySize(root);
   const pay = (paths: readonly string[]): boolean => {
     const cost = paths.reduce((sum, path) => sum + entrySize(path), 0);
@@ -127,11 +128,14 @@ function linuxTable(scope: Scope): Plan {
       const target = resolved(join(real, name));
       if (typeof target !== "string") { if (target) skipped.set(at, `软链接解不开（${target.problem}）`); }
       else if (!hidden(target)) inner.push([at, target]);
-      // 指到藏着的地方去的软链接：那里面还有看得见的，只露出那几处。各自另有一条能走的路，额度紧就先放别的。
-      else if (target !== join(real, name)) for (const one of reads) if (holds(target, one)) detours.push(() => mount(join(at, relative(target, one)), one, chain));
+      // 指到藏着的地方去的软链接：那里面还有看得见的，只露出那几处。各自另有一条能走的路，往后放。
+      else if (target !== join(real, name)) for (const one of reads) if (holds(target, one)) later.push(() => mount(join(at, relative(target, one)), one, chain));
     }
     if (!pay(inner.map(([at]) => at))) { skipped.set(path, FULL); return; }
-    for (const [at, target] of inner) mount(at, target, chain, true);
+    for (const [at, target] of inner) {
+      // 系统目录里还要往深处拆的（临时目录能有上千项），别抢在项目前面把额度用掉。
+      if (real === "/" && !cover(at, target)) later.push(() => mount(at, target, chain, true)); else mount(at, target, chain, true);
+    }
   };
   // 先放少了就起不来的（附件、git 配置、codex 自己的程序、系统目录），再放整个挂得上的项目，最后才是要拆开的。
   const spellings = (paths: readonly string[]) => paths.flatMap((path) => [...new Set([realPath(path), path])].map((one) => [one, realPath(path)] as const));
@@ -141,7 +145,7 @@ function linuxTable(scope: Scope): Plan {
   const dirs = spellings(scope.dirs).sort(([a], [b]) => a.length - b.length);
   const [plain, split] = [dirs.filter((one) => cover(...one)), dirs.filter((one) => !cover(...one))];
   for (const [path, real] of [...plain, ...split]) mount(path, real);
-  for (const detour of detours) detour();
+  for (const rest of later) rest();
 
   const covered = (path: string) => dirname(path) !== path && shown(dirname(path));
   const kept = [...mounts].filter(([path]) => !covered(path));
