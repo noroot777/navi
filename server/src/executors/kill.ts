@@ -22,7 +22,7 @@
 //
 // 老使用方照旧从 `spawn.js` / `kill.js` import:下面把各层的导出原样转出去。
 import type { ChildProcess } from "node:child_process";
-import { runningPids } from "../platform.js";
+import { IS_WINDOWS, runningPids } from "../platform.js";
 import { processStartedAt, type UnitEvidence } from "../proc.js";
 import { askGenerations, type GenerationAsk } from "../process-generation.js";
 import { monitorUnitAnswerable } from "../monitor-unit-scan.js";
@@ -449,6 +449,8 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 它罩得住「三条线索全断」的那一类后代(`env -i` + close 掉继承 fd + `setsid`),
   // 而那正是其它几台设备结构性看不见的那一种。
   const confine = confinementOf(child);
+  // Windows 上根那一刀排在最前:它要从活着的根找全整棵,先动后代会把根弄退(同 killChild 的 `strike`)。
+  const struck = IS_WINDOWS && await killRoot(child, "SIGTERM");
   const first = await killEscapees(child, "SIGTERM");
   // 两档问的是两件事(见 child-identity.ts):探活档说「那个号上还有东西」,授权档说
   // 「敢不敢碰」。两句都成立时这一轮就既杀不掉、也不许自称收干净。
@@ -536,7 +538,7 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
   // 判据与 killChild 同一条:以前这里问的是 `isPidAlive`,那只能证明「有人占着这个号」——
   // 根进程先退出、号被复用之后,它指向的已经是别人(第 1 轮审查 F2)。根进程已退出就只扫
   // 后代,一刀都不往那个号上发。
-  if (child.pid && await killRoot(child, "SIGTERM")) targets.add(child.pid);
+  if (child.pid && (IS_WINDOWS ? struck : await killRoot(child, "SIGTERM"))) targets.add(child.pid);
   // **整圈也挨这一刀**。归属已经由内核证明,所以这一刀不需要先过一遍身份判据 —— 那几台
   // 设备的判据是为「只有一个号、证不出归属」那种情形准备的。圈是空的就是空操作。
   if (confine) await killConfined(confine, "SIGTERM");
@@ -606,10 +608,10 @@ async function sweepAfterRun(child: ChildProcess): Promise<SweepOutcome> {
 // 第③层仍在(确认死透)。
 export function killChild(child: ChildProcess): void {
   if (typeof child.kill !== "function") return;
-  const signal = (sig: NodeJS.Signals) => {
+  const signal = async (sig: NodeJS.Signals): Promise<void> => {
     // 身份先于信号:已经 reap 过的号可能已经是别人的了(判据见 root-kill.ts)。
     if (child.pid) {
-      void killRoot(child, sig).catch(() => {});
+      await killRoot(child, sig).catch(() => {});
       return;
     }
     if (!childKillAuthorized(child)) return;
@@ -622,20 +624,22 @@ export function killChild(child: ChildProcess): void {
   // **先发根信号、再异步进 killEscapees** 这个顺序本身没问题,但它要求「活着才取得到」的
   // 那份证据在**这之前**就已经到手:快退出的根赶在第一次快照之前就没了(第 17 轮审查 F3
   // 点的那个对称出口)。根这一代的存活区间因此登记在创建那一刻,不在这里取(root-life.ts)。
-  signal("SIGTERM");
-  void killEscapees(child, "SIGTERM").catch(() => {});
-  // 整圈一起:stop 的语义就是全家结束,而内核圈定是唯一一台「全家」答得准的设备。
-  const ring = (sig: NodeJS.Signals) => {
-    const confine = confinementOf(child);
-    if (confine) void killConfined(confine, sig).catch(() => {});
+  const strike = (sig: NodeJS.Signals): void => {
+    const rest = (): void => {
+      // 无论 CLI 死没死透,逃逸者一律处理 —— stop 的语义就是全家结束。
+      void killEscapees(child, sig).catch(() => {});
+      // 整圈一起:内核圈定是唯一一台「全家」答得准的设备。
+      const confine = confinementOf(child);
+      if (confine) void killConfined(confine, sig).catch(() => {});
+    };
+    const root = signal(sig);
+    // Windows 上那一刀要从**活着的根**找全整棵(root-kill.ts)。另外两路并着跑会先把根弄退,
+    // 它就只能答「说不准」,平白欠一笔。那一刀自己有时限,不会一直压着后面两路。
+    if (IS_WINDOWS) void root.then(rest);
+    else rest();
   };
-  ring("SIGTERM");
-  const t = setTimeout(() => {
-    signal("SIGKILL");
-    // 无论 CLI 死没死透,逃逸者一律补 SIGKILL —— stop 的语义就是全家结束。
-    void killEscapees(child, "SIGKILL").catch(() => {});
-    ring("SIGKILL");
-  }, 2000);
+  strike("SIGTERM");
+  const t = setTimeout(() => strike("SIGKILL"), 2000);
   // Don't keep the event loop alive just for the fallback timer.
   (t as { unref?: () => void }).unref?.();
 }
