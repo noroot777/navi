@@ -18,9 +18,9 @@
 import { mkdirSync, lstatSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { NAVI_MCP_SERVER_NAME, NAVI_TURN_IDENTITY_ENV } from "@navi/shared/mcp";
 import { realPath, within, type AgyScope } from "./agy-scope-gate.js";
+import { selfEntry } from "./self-entry.js";
 import { naviMcpServer } from "./navi-mcp-inject.js";
 import { shq } from "./spawn.js";
 import { readScope, type WriteConfinement } from "./write-confine.js";
@@ -212,10 +212,7 @@ function writeOwnConfig(geminiDir: string, scope: AgyScope, mcpServers: Record<s
   write("config.json", { plugins: { swarm: { enabled: false } } });
 }
 
-/** agy 用 `sh -c` 跑它。源码直跑（tsx）时把加载器参数一起带上。 */
+/** agy 用 `sh -c` 跑它。 */
 function hookCommand(scope: AgyScope): string {
-  const source = import.meta.url.endsWith(".ts");
-  const entry = fileURLToPath(new URL(source ? "./agy-scope-hook.ts" : "./agy-scope-hook.js", import.meta.url));
-  const loader = source ? process.execArgv.filter((arg) => !arg.startsWith("--inspect")) : [];
-  return [process.execPath, ...loader, entry, Buffer.from(JSON.stringify(scope)).toString("base64")].map(shq).join(" ");
+  return [...selfEntry(import.meta.url, "agy-scope-hook"), Buffer.from(JSON.stringify(scope)).toString("base64")].map(shq).join(" ");
 }

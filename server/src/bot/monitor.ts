@@ -6,8 +6,9 @@
 //
 // 醒来那一头不用另写：Bot 的对话停在 done 是「这句答完了」，哨兵结果照样叫得醒它（shared `monitorBlockedReason`）。
 import type { WriteConfinement } from "../executors/write-confine.js";
-import { commandSandboxAvailable, commandSandboxProblem } from "../executors/command-confine.js";
-import { botConfinement } from "./confine.js";
+import { commandSandboxAsks, commandSandboxAvailable, commandSandboxProblem } from "../executors/command-confine.js";
+import { windowsUnreadable } from "../executors/command-confine-win-policy.js";
+import { botConfinement, unreadableLines } from "./confine.js";
 import { readConversation } from "./context-record.js";
 import { botAttachments } from "./files.js";
 import type { BotRow } from "./registry.js";
@@ -19,7 +20,14 @@ export const botMonitorUnavailable = () => "这台机器上 Bot 不能挂哨兵�
 /** 挂上之后告诉 Bot 怎么收这一轮：工具说明里那句「用 pause_task 收尾」是说给普通任务的。 */
 export const BOT_MONITOR_NOTE = "这是你和用户的对话：挂好就照常把话说完、直接结束这一轮，不用 pause_task。有结果 Navi 会在这条对话里叫醒你。";
 
-export async function botMonitorConfinement(bot: BotRow): Promise<WriteConfinement | null> {
+/** 这一个哨兵读不到的项目也在挂的时候说：不说的话，它会一直等一份根本读不到的日志。 */
+export function botMonitorNote(confine: WriteConfinement): string {
+  const shut = windowsUnreadable(confine);
+  return shut.length ? `${BOT_MONITOR_NOTE}\n这个哨兵读不到下面这些项目，要盯的在里面就停掉它，照实告诉用户原因：\n${unreadableLines(shut)}\n` : BOT_MONITOR_NOTE;
+}
+
+/** `cwd` = 命令要在哪儿跑：Bot 指的可能是个连不上的目录，跟范围一起先问好。 */
+export async function botMonitorConfinement(bot: BotRow, cwd?: string | null): Promise<WriteConfinement | null> {
   if (!commandSandboxAvailable()) return null;
-  return botConfinement(bot, undefined, await botAttachments(bot, await readConversation(bot.taskId)));
+  return botConfinement(bot, undefined, await botAttachments(bot, await readConversation(bot.taskId)), [...commandSandboxAsks(), ...cwd ? [cwd] : []]);
 }
