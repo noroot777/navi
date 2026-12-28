@@ -301,7 +301,7 @@ export function spawnDetachedAgent(
 // **常驻会话不要用它** —— 双向单飞走下面的 spawnControllableForRun。
 //
 // **Windows 也走落盘**(detached-win.ts),只是实现不同:那边不套 shell(直接把两个文件描述符
-// 当 stdout/stderr 交给 CLI),而是套一层按次生成的 node 壳来写退出码、守 stdin。所以两个
+// 当 stdout/stderr 交给 CLI),而是套一层 node 壳来写退出码、守 stdin。所以两个
 // 平台的契约现在**逐字相同** ——「给了 detach 路径就有 pid + 落盘输出 + 退出码 + 可接管 +
 // 可重连 stdin」,reattach.ts 那边因此也不再按平台短路。实现差异逐条写在 detached-win.ts
 // 顶部。

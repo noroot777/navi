@@ -7,10 +7,11 @@ import { join } from "node:path";
 
 const root = mkdtempSync(join(tmpdir(), "navi-windows-detached-"));
 process.env.NAVI_DB = join(root, "test.db");
+process.env.NAVI_DATA_DIR = join(root, "data");
 process.env.NAVI_TEST_AGENT_BIN = process.execPath;
 process.env.NAVI_KERNEL_CONFINE = "0";
 const { detachedPathsFor, spawnForRun, spawnControllableForRun, reattachDetachedAgent } = await import("../src/executors/detached.js");
-const { windowsWrapPaths } = await import("../src/executors/detached-win-wrap.js");
+const { WINDOWS_WRAP_SUFFIX, windowsWrapPaths } = await import("../src/executors/detached-win-wrap.js");
 const { registerWindowsOwnership, windowsExecutionRoot } = await import("../src/executors/windows-run-evidence.js");
 const { tableFromRows } = await import("../src/process-generation.js");
 const { reopenWindowsControlStdin } = await import("../src/executors/windows-control-stdin.js");
@@ -59,6 +60,44 @@ try {
   }));
   failed.destroy();
   console.log("✓ 持久归属证据核对外壳身份,普通回合不伪造输入能力");
+
+  // 壳的命令行每一轮必须一字不差(变一个字,Windows 就要重新查一遍,navi 停住几百毫秒),而参数得原样到 CLI。
+  // 壳是一段普通 node,这一节在哪个平台上都真跑。
+  {
+    const { spawnWindowsDetachedAgent } = await import("../src/executors/detached-win.js");
+    const { inspectProcess } = await import("../src/proc.js");
+    const go = join(root, "echo.exit");
+    const echo = `console.log(JSON.stringify({ args: process.argv.slice(1), launch: process.env.NAVI_LAUNCH ?? null }));setInterval(()=>{if(require("node:fs").existsSync(${JSON.stringify(go)}))process.exit(7)},50);`;
+    const commands: Array<string | null | undefined> = [];
+    const runs = [["第一轮", 'a "b" c\\', "", "两\n行"], ["第二轮", "--session-id", "x".repeat(3000)]].map((args, i) => {
+      const paths = detachedPathsFor(root, `echo-${i}`, "T0");
+      const child = spawnWindowsDetachedAgent(root, process.execPath, ["-e", echo, "--", ...args], "", paths);
+      fixtures.push(child as ChildProcess);
+      child.stdout?.resume(); child.stderr?.resume();
+      return { args, paths, child, closed: once(child, "close") };
+    });
+    for (const { args, paths, child } of runs) {
+      await wait(() => readFileSync(paths.out, "utf8").endsWith("\n"));
+      assert.deepEqual(JSON.parse(readFileSync(paths.out, "utf8")), { args, launch: null });
+      assert.equal(existsSync(windowsWrapPaths(paths).launch), false, "参数文件由壳读完就删");
+      commands.push(inspectProcess(child.pid!)?.command);
+    }
+    assert.ok(commands[0]?.includes(WINDOWS_WRAP_SUFFIX), `重启靠这个记号认壳:${commands[0]}`);
+    assert.equal(commands[1], commands[0]);
+    writeFileSync(go, "go");
+    for (const { paths, closed } of runs) { await closed; assert.equal(readFileSync(paths.rc, "utf8"), "7"); }
+
+    // 参数长到系统不收:以前当场抛给 navi,现在由壳如实记下,也不留「归属没确认」的尾巴。
+    const long = detachedPathsFor(root, "too-long", "T0");
+    const failed = spawnWindowsDetachedAgent(root, process.execPath, ["-e", "", "x".repeat(4 << 20)], "", long);
+    fixtures.push(failed as ChildProcess);
+    failed.stdout?.resume(); failed.stderr?.resume();
+    await once(failed, "close");
+    assert.equal(readFileSync(long.rc, "utf8"), "127");
+    assert.match(readFileSync(long.err, "utf8"), /\[navi-wrap\] 起不来/);
+    assert.deepEqual(windowsExecutionRoot(failed as ChildProcess, table), {});
+    console.log("✓ 壳的命令行每轮一字不差,参数原样到 CLI、参数文件读完就删,起不来时如实记下");
+  }
 
   if (process.platform === "win32") {
     const { cleanupAfterRun } = await import("../src/executors/kill.js");

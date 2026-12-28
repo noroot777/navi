@@ -19,12 +19,26 @@
 //     原样转手。代价是一个常驻 node(约 35–45 MB),换来的是跟 POSIX 一字不差的契约。
 //     navi 自己就是 node,所以没有新依赖;CLI 里有一半(claude)本来也是 node。
 //
-// 壳的源码按次写进运行目录(`<rc><WINDOWS_WRAP_SUFFIX>`),而不是打进 dist 或塞进 `node -e`:
-// 前者在 `tsx` 跑源码的开发态下不存在,后者会把两千字的脚本原样挂进进程命令行。`.cjs` 后缀
-// 是为了不受最近那个 package.json 的 `type` 影响。
+// 壳的源码落在数据根底下(`windowsWrapScript`),而不是打进 dist 或塞进 `node -e`:前者在 `tsx`
+// 跑源码的开发态下不存在,后者会把两千字的脚本原样挂进进程命令行。`.cjs` 后缀是为了不受最近
+// 那个 package.json 的 `type` 影响。
+//
+// ── 壳的命令行每一轮都是同一条 `node <壳>`,要跑什么写在文件里 ─────────────────────
+//
+// Windows 创建进程时先把命令行交给杀毒软件查,查完 `CreateProcess` 才返回,这一段占着 navi 的
+// 事件循环(异步 `spawn` 也躲不掉,同 powershell-run.ts 顶部)。CLI 的参数以前跟在壳后面,里头有
+// 会话号、运行目录,每轮都是没见过的。真机(2026-12-28,Defender)上起壳那一下:
+//
+//   · 带着 claude 的整串参数:每轮 390~460 毫秒;
+//   · 只有壳的路径:全新的进程里头一次 5~11 毫秒,第二次起 2~6 毫秒 —— 所以不用另外预热。
+//
+// 参数于是走 `<rc>.launch.json`。CLI 自己那条命令行照旧要查,停的是壳,不是 navi。
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { DetachedPaths } from "./detached-child.js";
+import { DATA_DIR } from "../paths.js";
 import { FROZEN_WINDOWS_AGENT_WRAP_SUFFIX, FROZEN_WINDOWS_STDIN_PIPE_PREFIX } from "@navi/shared/legacy-names";
 
 /**
@@ -38,9 +52,9 @@ import { FROZEN_WINDOWS_AGENT_WRAP_SUFFIX, FROZEN_WINDOWS_STDIN_PIPE_PREFIX } fr
  */
 export const WINDOWS_WRAP_SUFFIX = FROZEN_WINDOWS_AGENT_WRAP_SUFFIX;
 
-/** 壳用到的三个派生路径。都从 rc 派生,所以不往 DB 加列(跟 POSIX 的 FIFO 同一套做法)。 */
+/** 壳用到的几个派生路径。都从 rc 派生,所以不往 DB 加列(跟 POSIX 的 FIFO 同一套做法)。 */
 export function windowsWrapPaths(paths: DetachedPaths): {
-  script: string;
+  launch: string;
   pipeMarker: string;
   pipeName: string;
   state: string;
@@ -50,7 +64,7 @@ export function windowsWrapPaths(paths: DetachedPaths): {
   // rc 路径恰好两样都满足:它带着 sessionId 和回合起点。
   const id = createHash("sha1").update(paths.rc).digest("hex").slice(0, 20);
   return {
-    script: `${paths.rc}${WINDOWS_WRAP_SUFFIX}`,
+    launch: `${paths.rc}.launch.json`,
     // 存在性判定走**文件**而不是管道本身:`existsSync` 对 `\\.\pipe\…` 的行为跨 Node 版本
     // 不好保证,而这个文件由壳自己在收尾时删掉 —— 它在 = 管道还有人守着。
     pipeMarker: `${paths.rc}.stdin.pipe`,
@@ -60,9 +74,11 @@ export function windowsWrapPaths(paths: DetachedPaths): {
   };
 }
 
+/** 这一轮要跑什么(`NAVI_LAUNCH` 指着的那个文件)。里头是整串参数,壳读完就删。 */
+export type WindowsWrapLaunch = { file: string; args: string[]; verbatim: boolean };
+
 /**
- * 壳的源码。约定全部走环境变量,**命令行只有程序和它自己的参数** ——
- * `node <壳> <program> <args…>`。
+ * 壳的源码。约定走环境变量,要跑的程序和参数走 `NAVI_LAUNCH` 指着的文件(见文件头)。
  *
  * 几个不显眼但必须这么写的地方:
  *  · 壳自己的 stdout/stderr 不回 navi(回了就又多一条「navi 一死就 EPIPE」的绑定),
@@ -73,7 +89,7 @@ export function windowsWrapPaths(paths: DetachedPaths): {
  */
 export const WINDOWS_WRAP_SOURCE = String.raw`
 const { spawn } = require("node:child_process");
-const { appendFileSync, closeSync, openSync, renameSync, unlinkSync, writeFileSync } = require("node:fs");
+const { appendFileSync, closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } = require("node:fs");
 const net = require("node:net");
 
 const OUT = process.env.NAVI_OUT;
@@ -84,7 +100,8 @@ const MARKER = process.env.NAVI_IN_MARKER || "";
 const KEEP = process.env.NAVI_KEEP_STDIN === "1";
 const STATE = process.env.NAVI_STDIN_STATE;
 const OWNERSHIP = process.env.NAVI_OWNERSHIP;
-const [file, ...args] = process.argv.slice(2);
+const LAUNCH = process.env.NAVI_LAUNCH;
+delete process.env.NAVI_LAUNCH; // 只说给壳听:CLI 和它的后代不该拿到一个已经删掉的路径
 
 const gripe = (msg) => { try { appendFileSync(ERR, "[navi-wrap] " + msg + "\n"); } catch { /* 盘满 */ } };
 const persist = (path, value) => {
@@ -96,22 +113,34 @@ const state = (status, error) => {
   catch (e) { gripe("写输入状态失败:" + e.message); }
 };
 
+// CLI 压根没起来:明说「没有执行进程」,收尾才不会一直等一份永远补不上的归属证据。
+const quit = (rc, msg) => {
+  gripe(msg);
+  try { persist(OWNERSHIP, { status: "none" }); } catch { /* 盘满 */ }
+  try { writeFileSync(RC, String(rc)); } catch { /* 盘满 */ }
+  process.exit(rc);
+};
+
+let launch;
+try { launch = JSON.parse(readFileSync(LAUNCH, "utf8")); }
+catch (e) { quit(126, "读不到要跑的命令:" + e.message); }
+try { unlinkSync(LAUNCH); } catch { /* 正被杀毒软件占着:留着不碍事,不值得为它不跑 */ }
+
 let out, err;
 try {
   out = openSync(OUT, "a");
   err = openSync(ERR, "a");
-} catch (e) {
-  gripe("打不开输出文件:" + e.message);
-  try { writeFileSync(RC, "126"); } catch { /* 同上 */ }
-  process.exit(126);
-}
+} catch (e) { quit(126, "打不开输出文件:" + e.message); }
 
 const from = Date.now();
-const child = spawn(file, args, {
-  stdio: ["pipe", out, err],
-  windowsHide: true,
-  windowsVerbatimArguments: process.env.NAVI_VERBATIM === "1",
-});
+let child;
+try {
+  child = spawn(launch.file, launch.args, {
+    stdio: ["pipe", out, err],
+    windowsHide: true,
+    windowsVerbatimArguments: launch.verbatim,
+  });
+} catch (e) { quit(127, "起不来:" + e.message); } // 参数太长之类是当场抛的,不走下面的 error 事件
 const ownership = { wrapperPid: process.pid, pid: child.pid, from, bornBefore: Date.now(), exitedAt: null };
 try { persist(OWNERSHIP, ownership); }
 catch (e) { gripe("写执行进程归属失败:" + e.message); child.kill(); process.exit(126); }
@@ -155,3 +184,21 @@ const finish = (rc) => {
 child.on("error", (e) => { gripe("起不来:" + e.message); finish(127); });
 child.on("exit", (code, signal) => finish(code === null || code === undefined ? (signal ? 1 : 0) : code));
 `;
+
+const wrapScript = join(DATA_DIR, "agent-wrap",
+  `${createHash("sha1").update(WINDOWS_WRAP_SOURCE).digest("hex").slice(0, 12)}${WINDOWS_WRAP_SUFFIX}`);
+
+/**
+ * 壳脚本在哪(没有就写一份)。路径里带着源码的摘要:同一版 navi 每一轮都是同一个路径,换了版本就换
+ * 一个文件 —— 不会改到别的版本正要读的那一份。写不进去就抛,调用方如实报起不来。
+ */
+export function windowsWrapScript(): string {
+  try {
+    if (readFileSync(wrapScript, "utf8") === WINDOWS_WRAP_SOURCE) return wrapScript;
+  } catch { /* 还没写过 */ }
+  mkdirSync(dirname(wrapScript), { recursive: true });
+  const partial = `${wrapScript}.${randomUUID()}.tmp`;
+  writeFileSync(partial, WINDOWS_WRAP_SOURCE);
+  renameSync(partial, wrapScript);
+  return wrapScript;
+}

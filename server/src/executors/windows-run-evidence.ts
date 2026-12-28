@@ -21,6 +21,7 @@ export function windowsExecutionRoot(child: ChildProcess, table: ProcessTableSna
   if (!path) return {};
   try {
     const value = JSON.parse(readFileSync(path, "utf8"));
+    if (value.status === "none") return {};        // 壳说了:CLI 没起来
     if (value.wrapperPid !== child.pid || !Number.isInteger(value.pid) || value.pid <= 1
       || !Number.isFinite(value.from) || !Number.isFinite(value.bornBefore)
       || value.bornBefore < value.from) throw new Error("执行进程归属证据尚未就绪或无效");

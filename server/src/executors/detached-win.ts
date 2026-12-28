@@ -13,8 +13,8 @@
 // ── 退出码与可重连 stdin:套一层壳,跟 POSIX 同一个契约 ──────────────────────────
 //
 // 落盘输出不需要壳,但另外两件事只有「一个活过 navi 的进程」做得到:rc 得由观察到退出的那个
-// 人写,stdin 得有个不随 navi 消失的持有者。所以这边也套一层 —— 不是 shell,是一个按次生成
-// 的 node 壳(`detached-win-wrap.ts`,那边写着为什么不用 cmd.exe / PowerShell、以及代价)。
+// 人写,stdin 得有个不随 navi 消失的持有者。所以这边也套一层 —— 不是 shell,是一个 node 壳
+// (`detached-win-wrap.ts`,那边写着为什么不用 cmd.exe / PowerShell、以及代价)。
 //
 // 于是两个平台的契约逐字相同:**pid + 落盘输出 + 退出码 + 可接管 + 可重连 stdin**。
 // 差别只剩实现细节 —— 那边是 `/bin/sh` + FIFO,这边是 node 壳 + 具名管道。
@@ -46,11 +46,11 @@
 
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { closeSync, existsSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import {
   makeDetachedChild, readExitCode, type DetachedChild, type DetachedPaths,
 } from "./detached-child.js";
-import { WINDOWS_WRAP_SOURCE, windowsWrapPaths } from "./detached-win-wrap.js";
+import { windowsWrapPaths, windowsWrapScript, type WindowsWrapLaunch } from "./detached-win-wrap.js";
 import {
   agentBaseEnv, failedChild, guardAgentSpawn, isDir, killChild, openTrackFd, registerTrackFd,
   resolveLaunch, shareChildIdentity, shareTrackFdRegistration,
@@ -104,17 +104,22 @@ export function spawnWindowsDetachedAgent(
     return failedChild(`打开错误输出文件失败：${paths.err}（${e instanceof Error ? e.message : String(e)}）`);
   }
 
-  // 壳的源码按次落盘。写不出来就**不要退回「直起 CLI」** —— 那是一条看起来能跑、却悄悄
+  // 壳和要跑的命令都得先落盘。写不出来就**不要退回「直起 CLI」** —— 那是一条看起来能跑、却悄悄
   // 丢掉退出码和可重连 stdin 的路,而调用方无从分辨。如实失败。
   const wrap = windowsWrapPaths(paths);
+  const launch: WindowsWrapLaunch = {
+    file: plan.file, args: plan.args, verbatim: !!plan.windowsVerbatimArguments,
+  };
+  let script: string;
   try {
-    writeFileSync(wrap.script, WINDOWS_WRAP_SOURCE);
+    script = windowsWrapScript();
+    writeFileSync(wrap.launch, JSON.stringify(launch));
     writeFileSync(wrap.state, JSON.stringify({ supported: !!opts?.keepStdin, status: "pending" }));
     writeFileSync(wrap.ownership, JSON.stringify({ status: "pending" }));
   } catch (e) {
     try { closeSync(outFd); } catch { /* ignore */ }
     try { closeSync(errFd); } catch { /* ignore */ }
-    return failedChild(`写入运行外壳失败：${wrap.script}（${e instanceof Error ? e.message : String(e)}）`);
+    return failedChild(`写入运行外壳失败：${wrap.launch}（${e instanceof Error ? e.message : String(e)}）`);
   }
   try { if (existsSync(wrap.pipeMarker)) unlinkSync(wrap.pipeMarker); } catch { /* 上一轮的残留 */ }
 
@@ -125,7 +130,7 @@ export function spawnWindowsDetachedAgent(
     NAVI_OUT: paths.out,
     NAVI_ERR: paths.err,
     NAVI_RC: paths.rc,
-    NAVI_VERBATIM: plan.windowsVerbatimArguments ? "1" : "0",
+    NAVI_LAUNCH: wrap.launch,
     NAVI_KEEP_STDIN: opts?.keepStdin ? "1" : "0",
     NAVI_IN: opts?.keepStdin ? wrap.pipeName : undefined,
     NAVI_IN_MARKER: opts?.keepStdin ? wrap.pipeMarker : undefined,
@@ -145,9 +150,9 @@ export function spawnWindowsDetachedAgent(
     ? ["pipe", outFd, errFd]
     : ["pipe", outFd, errFd, track.fd];
   const bornAt = Date.now();                      // 理由见 spawn.ts 里同一句
-  // 壳拿 `node <wrap.cjs> <program> <args…>`:程序和参数照旧逐个过内核,不拼命令行,
-  // 所以 `windowsVerbatimArguments` 这类规则留给壳里那次 spawn 处理(走 NAVI_VERBATIM)。
-  const real = spawn(process.execPath, [wrap.script, plan.file, ...plan.args], {
+  // 命令行上只有壳的路径,多一个字都不行(见 detached-win-wrap.ts 文件头):程序、参数和
+  // `windowsVerbatimArguments` 都在 `wrap.launch` 里,由壳里那次 spawn 逐个交给内核。
+  const real = spawn(process.execPath, [script], {
     cwd,
     stdio,
     env,
@@ -192,7 +197,10 @@ export function spawnWindowsDetachedAgent(
   real.stdin?.write(input);
   if (!opts?.keepStdin) real.stdin?.end();
   // 没跑起来的运行:圈已在上面 dispose 过(enroll 不可能成功),这里只负责如实报错。
-  if (!real.pid) return failedChild(`起不来:${bin}`);
+  if (!real.pid) {
+    rmSync(wrap.launch, { force: true });         // 平时由壳读完删掉
+    return failedChild(`起不来:${bin}`);
+  }
 
   const child = makeDetachedChild({
     pid: real.pid,

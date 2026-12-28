@@ -28,6 +28,7 @@ import { join } from "node:path";
 Object.defineProperty(process, "platform", { value: "win32", configurable: true });
 
 const stage = mkdtempSync(join(tmpdir(), "navi-win-launch-"));
+process.env.NAVI_DATA_DIR = join(stage, "data");   // 第 9 节会写出壳脚本,别落进正式的数据目录
 
 /** npm 在 Windows 上生成的 bin 垫片，原样照抄结构（末行那条脚本路径是重点）。 */
 function npmShim(scriptRel: string): string {
@@ -269,16 +270,16 @@ try {
   // 复刻了一份常量而不是 import server 的。重启那一刀靠这个后缀在进程表里认出「这是一个
   // 活得过 navi 的 agent 壳」并绕开它(第 1 轮审查 F2 的不变量);两边漂了就等于那条不变量
   // 静默失效 —— 名单漏掉的新 agent 会被 taskkill 掉,而没有任何东西会报错。所以钉在这儿。
-  const { WINDOWS_WRAP_SUFFIX, windowsWrapPaths } = await import("../src/executors/detached-win-wrap.js");
+  const { WINDOWS_WRAP_SUFFIX, windowsWrapScript } = await import("../src/executors/detached-win-wrap.js");
   const { WINDOWS_AGENT_WRAP_SUFFIX, agentWrapPids } = await import("../../scripts/platform.mjs");
   assert.equal(WINDOWS_AGENT_WRAP_SUFFIX, WINDOWS_WRAP_SUFFIX,
     "scripts/platform.mjs 与 detached-win-wrap.ts 的壳记号必须一致");
   // 再按真实命令行走一遍:记号认的是**壳脚本的路径出现在命令行里**这件事。
-  const wrapScript = windowsWrapPaths({ out: "o", err: "e", rc: "C:\\runs\\s-T0.agent-rc" }).script;
+  const wrapScript = windowsWrapScript();
   assert.ok(wrapScript.endsWith(WINDOWS_WRAP_SUFFIX), "壳文件名必须带记号");
   assert.deepEqual(
     agentWrapPids([
-      { pid: 11, ppid: 1, command: `"C:\\Program Files\\nodejs\\node.exe" "${wrapScript}" "claude" "-p"` },
+      { pid: 11, ppid: 1, command: `"C:\\Program Files\\nodejs\\node.exe" "${wrapScript}"` },
       { pid: 12, ppid: 11, command: '"C:\\Program Files\\nodejs\\node.exe" "C:\\cli\\claude.js" "-p"' },
       { pid: 13, ppid: 1, command: "" },
       { pid: 14, ppid: 1, command: null as unknown as string },
