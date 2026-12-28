@@ -92,7 +92,7 @@ async function stopMonitorsForTaskLocked(
       // 资源记号:归属与整项退出都只认它(见 monitor-reclaim-evidence 的 `MonitorUnit`)。
       unitToken: monitors.unitToken,
       // 身份边条就在它旁边:pid 还空着的创建意图行靠它认领(见 `reclaimMonitorProcess`)。
-      logPath: monitors.logPath,
+      logPath: monitors.logPath, spawnGated: monitors.spawnGated,
       sourceReviewRun: monitors.sourceReviewRun, sourceReviewRound: monitors.sourceReviewRound,
       sourceReviewGeneration: monitors.sourceReviewGeneration,
     })
@@ -150,6 +150,8 @@ type MonitorRow = {
   pid: number | null; pidStartedAt: string | null; command: string; unitToken: string | null;
   /** 身份边条的落点。pid 还空着时它是唯一的线索(第 19 轮审查 F2)。 */
   logPath: string;
+  /** pid 还空着时能不能说「没开工」(见 `startedBehindGate`)。 */
+  spawnGated: boolean | null;
 };
 
 /** 停一条。返回「这一刀发出去了吗」;回收责任那一圈在 `finish` 里面(见文件头第 ④ 条)。 */
@@ -317,7 +319,7 @@ export async function stopMonitorsForReviewRun(
         // 资源记号:归属与整项退出都只认它(见 monitor-reclaim-evidence 的 `MonitorUnit`)。
         unitToken: monitors.unitToken,
         // 身份边条就在它旁边:pid 还空着的创建意图行靠它认领(见 `reclaimMonitorProcess`)。
-        logPath: monitors.logPath,
+        logPath: monitors.logPath, spawnGated: monitors.spawnGated,
       })
       .from(monitors)
       .where(and(
@@ -368,7 +370,7 @@ export async function reclaimUnconfirmedStops(): Promise<number> {
       // 资源记号:归属与整项退出都只认它(见 monitor-reclaim-evidence 的 `MonitorUnit`)。
       unitToken: monitors.unitToken,
       // 身份边条就在它旁边:pid 还空着的创建意图行靠它认领(见 `reclaimMonitorProcess`)。
-      logPath: monitors.logPath,
+      logPath: monitors.logPath, spawnGated: monitors.spawnGated,
     })
     .from(monitors)
     .where(and(isNaviKind, ne(monitors.status, "running")));
@@ -379,7 +381,7 @@ export async function reclaimUnconfirmedStops(): Promise<number> {
   // 同源,**读不出来也算没确认**(第 20 轮审查 F1:上一版这里一个 `!== null` 把 EIO 读成
   // 「没有边条」,于是这一类行连开机这一问都捞不到)。
   const live = rows.filter((r) => (r.pid === null
-    ? intentStillOpen(r.logPath)
+    ? intentStillOpen(r)
     : !isTracelessState(reclaimState(r.pid, r.pidStartedAt, r))));
   if (!live.length) return 0;
   console.error(`[navi] 开机发现 ${live.length} 条「停了但退出从没被确认」的哨兵（进程组还活着，`

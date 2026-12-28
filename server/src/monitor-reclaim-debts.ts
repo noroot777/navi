@@ -72,8 +72,7 @@ import {
   confirmTraceless, isTracelessState, killProvenUnit, reclaimState,
   shootProvenUnitNow, stateNote, type MonitorUnit, type ReclaimState,
 } from "./monitor-reclaim-evidence.js";
-import { IS_WINDOWS } from "./platform.js";
-import { adoptSpawnIdentity } from "./monitor-adopt.js";
+import { adoptSpawnIdentity, startedBehindGate } from "./monitor-adopt.js";
 import { authorizeRecoveredIdentity } from "./monitor-identity-authz.js";
 import { clearSpawnIdentity, readSpawnIdentity } from "./monitor-spawn.js";
 import { now } from "./util.js";
@@ -415,7 +414,7 @@ async function completeIdentity(m: {
  * `closed`。
  */
 async function adoptIntentPid(m: {
-  id: string; command: string; unitToken: string | null; logPath?: string | null;
+  id: string; command: string; unitToken: string | null; logPath?: string | null; spawnGated: boolean | null;
 }): Promise<number | "none" | "held"> {
   if (!m.logPath) return "none";   // claude 的投影行:没有边条、没有记号,也没有责任
   const adopted = await adoptSpawnIdentity({
@@ -425,11 +424,8 @@ async function adoptIntentPid(m: {
   if (pid !== undefined) return pid;
   // **没拿到落点时,出路按「为什么没拿到」分**(第 20 轮审查 F1):
   //  · 边条这一刻读不出来 ⇒ `held`:什么都没证明,这条创建意图只能原样留着;
-  //  · 边条确实不在 ⇒ POSIX 的放行闸证明命令没开工 ⇒ 真的没有责任;win32 没有闸,那一侧
-  //    一行活着的意图行本来一定带着边条(创建窗口在两条线索都没有时就地拒了这次创建,见
-  //    `handoverRecoverable`),所以这一档在那边只可能是边条被外力删了 —— 手里没有任何落点,
-  //    照旧不许声称「没有责任」。**未在 Windows 真机验证**(根 AGENTS.md)。
-  return adopted.refusal === "unreadable-identity" || IS_WINDOWS ? "held" : "none";
+  //  · 边条确实不在 ⇒ 放行闸证明命令没开工 ⇒ 真的没有责任;没有闸的旧行同样算 `held`。
+  return adopted.refusal === "unreadable-identity" || !startedBehindGate(m) ? "held" : "none";
 }
 
 export async function reclaimMonitorProcess(
@@ -439,6 +435,8 @@ export async function reclaimMonitorProcess(
     unitToken: string | null;
     /** 身份边条就在它旁边:身份不全时靠它补全(见 `completeIdentity`)。 */
     logPath?: string | null;
+    /** pid 还空着时能不能说「没开工」(见 `startedBehindGate`)。 */
+    spawnGated: boolean | null;
   },
   reason: string,
 ): Promise<ReclaimOutcome> {
@@ -656,7 +654,7 @@ async function settleDebt(monitorId: string): Promise<boolean> {
   //  · `not-ours` —— 这个号现在是别人的,而剩下的线索(记号、原进程组)还有一问没答成「空」。
   //    都答成空的那一种已经在上面按 `superseded` 收掉了(见 evidence 的 `rootSuperseded`);
   //  · `unverifiable` —— 当初没记启动时刻,这个号上现在有人也证不出是不是它(第 9 轮 F3);
-  //  · `unknown` —— 记号这一问自己没答出来(win32 读不到别的进程的环境块、或者 ps 失败),
+  //  · `unknown` —— 记号这一问自己没答出来(ps 失败),
   //    而根也已经不在:什么都不许声称。
   // 杀错人不可逆,而丢掉这一笔就等于再也没人知道这件事。留着,每次开机再问一遍 —— 账上
   // 写清楚是哪一种不确定,别让人事后分不出来。

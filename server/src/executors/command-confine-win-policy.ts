@@ -12,54 +12,96 @@
 //  · 越具体的路径越算数，跟先后无关；放行和拒绝写了同一个路径按拒绝算，所以先把相同的去掉。
 //  · 按路径管，不按文件管：跑到一半新建、删了重建、改名搬进来的、改了权限的，都照这份范围算。
 //  · 拒绝项的上一级都不存在（目录还没建）时，整份策略建不起来，往上收到存在的那层；盘没接上就没得收了。
-import { existsSync } from "node:fs";
-import { basename, dirname, isAbsolute } from "node:path";
-import { splitPathList } from "../platform.js";
-import { realPath, within } from "./agy-scope-gate.js";
-import { isDir } from "./spawn.js";
-import { readScope, type WriteConfinement } from "./write-confine.js";
+//  · **网络路径一律不进名单**，映射成盘符的也算。别的主机上的，写不写都是「Network access is denied」；主机连不上时，写进
+//    开口要等 21 秒，写进拒绝项整份建不起来。这台电脑自己开的共享写进开口倒是读得到，可是套在里面的隐藏目录按本机写法拒
+//    不住，所以也不写，让用户改用本机路径登记。
+//
+// 路径可能在网络上，这里又在 Navi 的主线程里，所以**一次都不碰盘**：要问的列在 commandAsks，由 disk-survey.ts 先问好，这里只照
+// 答案算。没答上来的开口、工具目录不放行；没答上来的隐藏目录是盘符开头的，说不清以后读不读得到，就不许挂。写成网络路径的
+// 隐藏目录没答上来，容器自己碰不到它；它万一是本机某处的另一个名字，那一头已经把所有项目都关上了（DiskSurvey.shut）。
+import { win32 } from "node:path";
+import type { DiskSurvey } from "./disk-survey.js";
+import { norm, readScope, type WriteConfinement } from "./write-confine.js";
 
 /** 所有人的用户目录。只补在这一份里：Bot 自己那一轮的名单会交给执行器的沙箱，有的是拿改目录权限来实现的，不该动到这一层。 */
 const USERS = `${process.env.SystemDrive ?? "C:"}\\Users`;
+const NODE_DIR = win32.dirname(process.execPath);
 
 export type WindowsScope = { readable: string[]; denied: string[] };
 
-/** readScope 把盘根写成了 `D:`，那在 Windows 上是「D 盘的当前目录」。 */
-const real = (path: string) => realPath(/^[a-z]:$/i.test(path) ? `${path}\\` : path);
+/** 查盘那边用斜杠，光一个盘符是盘根；策略里要反斜杠，`D:` 说的是「D 盘的当前目录」。 */
+const native = (path: string) => (/^[a-z]:$/i.test(path) ? `${path}/` : path).replace(/\//g, "\\");
+const isLocal = (path: string | undefined): path is string => !!path && /^[a-z]:/i.test(path);
 /** 不分大小写地去重：Windows 上是同一个目录。 */
 const distinct = (paths: string[]) => [...new Map(paths.map((path) => [path.toLowerCase(), path])).values()];
+const inside = (root: string, path: string) => {
+  const rest = win32.relative(root, path);
+  return !/^\.\.(\\|$)/.test(rest) && !win32.isAbsolute(rest);
+};
+const isRoot = (path: string) => win32.dirname(path) === path;
 
-/** 写得进策略的拒绝项：上一级不存在就往上收到第一级不存在的那层。网络路径不用写，容器不通网络。 */
-function deniable(path: string): string | null {
-  if (path.startsWith("\\\\")) return null;
-  const parent = dirname(path);
-  if (parent !== path) return existsSync(parent) ? path : deniable(parent);
-  if (existsSync(path)) return path;
-  throw new Error(`有不该让 Bot 读到的目录在 ${path} 上，而这个盘现在没接上，挡不住它中途接上来，所以没有挂。接上它，或者把放在那儿的项目从 Navi 里移走，再挂`);
+const pathDirs = (pathList: string) => pathList.split(";").map((entry) => entry.trim()).filter((entry) => /^[a-z]:[\\/]/i.test(entry));
+/** 范围以外还要到盘上问的。 */
+export const commandAsks = (pathList: string): string[] => [USERS, NODE_DIR, ...pathDirs(pathList)];
+
+/** 确实在本机盘上的那个目录或文件的真实位置。 */
+function found(disk: DiskSurvey, path: string, kind?: "dir"): string[] {
+  const [key, what] = [disk.real[norm(path)], disk.kind[norm(path)]];
+  return isLocal(key) && what && (!kind || what === kind) ? [native(key)] : [];
+}
+
+/** 一处拒读写在哪；不用写的（在网络上）是空的。 */
+function deniable(disk: DiskSurvey, path: string): string[] {
+  const edge = disk.edge[path];
+  if (edge) return isLocal(edge) ? [native(edge)] : [];
+  if (path.startsWith("//")) return [];
+  throw new Error(`有不该让 Bot 读到的目录在 ${path.slice(0, 2)} 盘上，而那边现在没接上、没有回应或者问不清楚，挡不住它中途接上来，所以没有挂。过一会儿再试；还是不行就接上它，或者把放在那儿的项目从 Navi 里移走`);
 }
 
 /**
  * PATH 上、又不在拒读区里的工具目录。`bin` 这类子目录连上一级一起放（工具的库在旁边），除非上一级里有 Navi 认得的东西 ——
  * 那多半是放项目的地方。装在用户目录里的照样读不到，跟 macOS 一样；只有 Navi 自己用的 node 例外，Windows 上没有别的趁手的脚本工具。
+ * `shut` = 这一次不放行的项目：跟它有包含关系的一概不放。
  */
-function toolDirs(pathList: string, known: string[], denied: string[]): string[] {
-  const dirs = splitPathList(pathList).filter((entry) => /^[a-z]:[\\/]/i.test(entry) && isDir(entry)).map(real)
-    .filter((dir) => dirname(dir) !== dir && !denied.some((root) => within(root, dir)));
-  const homes = dirs.filter((dir) => /^(bin|cmd|scripts)$/i.test(basename(dir))).map((dir) => dirname(dir))
-    .filter((dir) => dirname(dir) !== dir && !known.some((path) => within(dir, path)));
-  return [...dirs, ...homes, real(dirname(process.execPath))];
+function toolDirs(disk: DiskSurvey, pathList: string, opens: string[], denied: string[], shut: string[]): string[] {
+  const usable = (dir: string) => !isRoot(dir) && !shut.some((path) => inside(path, dir) || inside(dir, path));
+  const dirs = pathDirs(pathList).flatMap((entry) => found(disk, entry, "dir"))
+    .filter((dir) => usable(dir) && !denied.some((root) => inside(root, dir)));
+  const homes = dirs.filter((dir) => /^(bin|cmd|scripts)$/i.test(win32.basename(dir))).map((dir) => win32.dirname(dir))
+    .filter((dir) => usable(dir) && ![...opens, ...denied].some((path) => inside(dir, path)));
+  return [...dirs, ...homes, ...found(disk, NODE_DIR, "dir")];
 }
 
 export function windowsScope(confine: WriteConfinement, pathList: string): WindowsScope {
-  const scope = readScope(confine);
+  const { disk } = confine;
+  if (!disk) throw new Error("还没查过这些路径在盘上的情况，不能挂");
+  const scope = readScope(confine, "win32");
+  const shut = new Set(disk.shut.map(({ path }) => path));
   // 已经不在了的开口不写：拒读项可能正好收到它那一层。
-  const opens = distinct([scope.root, ...scope.dirs, ...scope.files].map(real).filter((path) => isAbsolute(path) && existsSync(path)));
+  const opens = distinct([scope.root, ...scope.dirs.filter((path) => !shut.has(path)), ...scope.files].flatMap((path) => found(disk, path)));
   const open = new Set(opens.map((path) => path.toLowerCase()));
-  const denied = distinct([USERS, ...scope.denied].map(real).map(deniable).filter((path): path is string => !!path))
+  const [users] = found(disk, USERS, "dir");
+  if (!users) throw new Error(`没能查看 ${USERS} 在盘上的情况，拒读写不进去，所以没有挂。过一会儿再试`);
+  const denied = distinct([users, ...scope.denied.flatMap((path) => deniable(disk, path)), ...disk.inside.filter(isLocal).map(native)])
     .filter((path) => !open.has(path.toLowerCase()));
   const refused = new Set(denied.map((path) => path.toLowerCase()));
-  const tools = toolDirs(pathList, [...opens, ...denied], denied).filter((path) => !refused.has(path.toLowerCase()));
+  const tools = toolDirs(disk, pathList, opens, denied, [...shut].map((path) => native(disk.real[path] ?? path))).filter((path) => !refused.has(path.toLowerCase()));
   return { readable: distinct([...opens, ...tools]), denied };
+}
+
+/** 看得见、哨兵却读不到的项目和原因：跟 Bot 自己那一轮一样的，加上在网络上的。 */
+export function windowsUnreadable({ protectedPaths, disk }: WriteConfinement): DiskSurvey["shut"] {
+  if (!disk) return [];
+  const shut = new Set(disk.shut.map(({ path }) => path));
+  const far = [...new Set(protectedPaths.map(norm))].filter((path) => !shut.has(path) && !isLocal(disk.real[path]));
+  return [...disk.shut, ...far.map((path) => ({ path, why: "它在网络上（或者登记的是共享路径），哨兵的沙箱不通网络。在这台电脑上的话，改成用本机路径登记就能读" }))];
+}
+
+/** 哨兵的工作目录用不了的原因。 */
+export function windowsCwdProblem({ disk }: WriteConfinement, cwd: string): string | null {
+  const at = disk?.real[norm(cwd)];
+  if (disk?.kind[norm(cwd)] !== "dir") return `哨兵的工作目录不在了，或者连不上：${cwd}`;
+  return isLocal(at) ? null : `哨兵的工作目录在网络上，它的沙箱不通网络：${cwd}`;
 }
 
 /**

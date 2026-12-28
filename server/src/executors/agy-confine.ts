@@ -18,9 +18,9 @@
 import { mkdirSync, lstatSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { NAVI_MCP_SERVER_NAME, NAVI_TURN_IDENTITY_ENV } from "@navi/shared/mcp";
 import { realPath, within, type AgyScope } from "./agy-scope-gate.js";
+import { selfEntry } from "./self-entry.js";
 import { naviMcpServer } from "./navi-mcp-inject.js";
 import { shq } from "./spawn.js";
 import { readScope, type WriteConfinement } from "./write-confine.js";
@@ -90,8 +90,8 @@ export function agyConfinedExtraArgs(args: readonly string[]): string[] {
 
 /** 规则里既写原样路径、也写解开软链接之后的（macOS 的 /tmp、/var）。 */
 const spellings = (path: string) => [...new Set([path, realPath(path)])];
-/** 规则语法里有别的意思的字符：写进去匹配的就不是这个路径了。 */
-const unwritable = (path: string) => /[*?[\]{}()\n]/.test(path);
+/** 规则写不出来的：带 `*` 的那条拒读，命令沙箱当没有。别的符号（括号、`?` …）都按字面认，1.6.4 上逐个试过。 */
+const unwritable = (path: string) => /[*\n]/.test(path);
 
 // 包不包含按解开软链接之后的比：临时目录一处写 /var、一处写 /private/var。
 const holds = (outer: string, inner: string) => within(realPath(outer), realPath(inner));
@@ -142,7 +142,7 @@ export function agyConfinedSettings(
   const outside = [
     ...dirs, ...files, ...selfOpen,
     geminiDir, join(dirname(geminiDir), "memory"), ...AGY_OPEN.map((name) => join(agyData, name)),
-    // 旁支里规则写不出来的（名字带括号之类）跳过：自带可写的已经点过名，剩下的本来就写不了。
+    // 旁支里规则写不出来的跳过：自带可写的已经点过名，剩下的本来就写不了。
     ...besides(root, home).filter((path) => !unwritable(path) && !holdsOpening(path)),
   ].filter((path) => !holds(path, root));
 
@@ -212,10 +212,7 @@ function writeOwnConfig(geminiDir: string, scope: AgyScope, mcpServers: Record<s
   write("config.json", { plugins: { swarm: { enabled: false } } });
 }
 
-/** agy 用 `sh -c` 跑它。源码直跑（tsx）时把加载器参数一起带上。 */
+/** agy 用 `sh -c` 跑它。 */
 function hookCommand(scope: AgyScope): string {
-  const source = import.meta.url.endsWith(".ts");
-  const entry = fileURLToPath(new URL(source ? "./agy-scope-hook.ts" : "./agy-scope-hook.js", import.meta.url));
-  const loader = source ? process.execArgv.filter((arg) => !arg.startsWith("--inspect")) : [];
-  return [process.execPath, ...loader, entry, Buffer.from(JSON.stringify(scope)).toString("base64")].map(shq).join(" ");
+  return [...selfEntry(import.meta.url, "agy-scope-hook"), Buffer.from(JSON.stringify(scope)).toString("base64")].map(shq).join(" ");
 }

@@ -99,6 +99,14 @@ export const monitors = sqliteTable("monitors", {
    */
   finishingSince: text("finishing_since"),
   /**
+   * **这条命令是不是在放行闸后面起的**(随意图行落库,先于起进程)。NULL = 旧版本写的行。
+   *
+   * 「pid 还空着 ⇒ 命令一个字都没跑过」只对有闸的那次创建成立,而有没有闸是**当初那个版本**的
+   * 事实,现在的程序有闸证明不了旧行也有:Windows 上的旧版本没有闸,navi 死在起进程和回填 pid
+   * 之间时命令可能已经在跑。读法见 monitor-adopt.ts 的 `startedBehindGate`。
+   */
+  spawnGated: integer("spawn_gated", { mode: "boolean" }),
+  /**
    * **约定的结束条件**:哪一行一出现这条哨兵就收工。NULL = 没约定过。
    *
    * 存的是**字样**,不是正则源文:`BUILD OK|FAILED`、`^SWEEP_EXIT=`(语法见 shared 的

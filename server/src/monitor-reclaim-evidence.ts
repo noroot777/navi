@@ -26,7 +26,8 @@
 //   · 问不出来(win32 读不到别的进程的环境块、ps 失败、存量行没有记号)⇒ 退回根自己那一份
 //     代次证据,**而那一份要排他才算授权**(第 19 轮审查 F1:POSIX 的 `ps -o lstart` 只到秒,
 //     同一秒起来的两个进程读数逐字相同 —— 粗档要记号那一问给第二份独立证据,见
-//     `stateOfLiveRoot`);根也退了就什么都不许声称 —— 记责任、留身份、不收档。
+//     `stateOfLiveRoot`);根也退了就什么都不许声称 —— 记责任、留身份、不收档。win32 除外:
+//     那边这一问永远没有答案,线索只有根这一条,根退了就是追空(`traceless`)。
 //
 
 // ── 「证不出整项退出」要照实说(第 13 轮审查 F1-B)──────────────────────────────
@@ -75,7 +76,7 @@
 // 所以这一层把两档分开:`ours`(真实环境项)签发下刀凭证;`suspected`(只看见文字)只授权
 // 「不许说已经没了」。macOS 上因此**少了一项能力**:跨重启认回「甩掉进程组、但还带着记号的
 // 后代」做不到了 —— 那一档照实落 `suspected`:留责任、留身份、如实说证不出,不下刀。
-import { isSealedUnit } from "./monitor-unit-scan.js";
+import { isSealedUnit, monitorUnitAnswerable } from "./monitor-unit-scan.js";
 import { IS_WINDOWS, isPidAlive, isProcessGroupAlive, killOne, killTree } from "./platform.js";
 import { occupantStartedAfter, processIdentity, processUnitEvidence, type ProcessInfo } from "./proc.js";
 import {
@@ -346,8 +347,10 @@ export type ReclaimEvidence = {
  *
  * ③ **根也已经退了** —— 这时才轮到「整项退出」这一问,而它要求**每条线索都答出来**:
  *    · 展示文本里看得见记号(`suspected`)⇒ 证不出谁是我们的,但足以推翻「已经没了」;
- *    · 记号这一问没答出来(win32 读不到别的进程的环境块、ps/`/proc` 失败、存量行没有记号
- *      且组里还有人)⇒ `unknown` / `unverifiable`:什么都不许声称;
+ *    · 记号这一问没答出来(ps/`/proc` 失败、存量行没有记号且组里还有人)⇒ `unknown` /
+ *      `unverifiable`:什么都不许声称;
+ *    · 这台机器根本没有记号这一问(win32 读不到别的进程的环境块)⇒ 线索只有根,根退了就是
+ *      `traceless`;
  *    · 记号找不着、进程组也空了 ⇒ `traceless`。**注意它的含义**:是「线索追到这里为止」,
  *      不是「整项资源退出已证明」—— 后代可以同时清掉环境并自己建组(第 13 轮审查 F1-B 实测)。
  *      所以这一档只允许收档,不允许把责任行删掉(见 `isTracelessState`、`closeReclaimDebt`)。
@@ -397,10 +400,14 @@ export function reclaimEvidence(
     return { state: "suspected", markVerdict, members: [] };
   }
   if (evidence.verdict === "unprovable") {
-    // 整组关在作业对象里的：根没了，系统已经把剩下的都结束了。
-    if (isSealedUnit(unit.unitToken)) return { state: "traceless", markVerdict, members: [] };
+    // 两种现场都是根一退就没有线索可追了:
+    //  · 整组关在作业对象里的(Windows 上 Bot 的哨兵):根没了,系统已经把剩下的都结束了;
+    //  · 这台机器读不到别的进程的环境块(win32)⇒ 这一问重试一万次也是同一个答案,而根退没退是
+    //    系统明确答的。照 `unknown` 等下去,跑完的命令会一直显示在盯、责任也永远销不掉。根名下
+    //    另起的后台进程照旧证不出,措辞见 `stateNote`。
+    if (isSealedUnit(unit.unitToken) || !monitorUnitAnswerable()) return { state: "traceless", markVerdict, members: [] };
     // 存量行(没有记号)在 POSIX 上还剩进程组这一条线索:组空了也只是「线索到此为止」。
-    if (!unit.unitToken && !IS_WINDOWS) {
+    if (!unit.unitToken) {
       return {
         state: isProcessGroupAlive(pid) ? "unverifiable" : "traceless", markVerdict, members: [],
       };
@@ -611,6 +618,8 @@ export async function confirmTraceless(
 
 /** 落在账本上的那句「为什么还没收掉」。按档说清楚,别让人事后分不出是哪一种不确定。 */
 export function stateNote(state: ReclaimState): string {
+  if (state === "traceless" && !monitorUnitAnswerable())
+    return "根已退出 —— 能追的线索到此为止（Windows 读不到别的进程的环境块，它另起的后台进程证不出）";
   if (state === "traceless")
     return "根已退出，记号与原进程组都已空 —— 能追的线索到此为止（整项退出本平台证不出，见 isTracelessState）";
   if (state === "ours-alive") return "还活着";
@@ -626,5 +635,5 @@ export function stateNote(state: ReclaimState): string {
       + "证不出它在哪个进程的真实环境里 —— 所以不敢下刀，也绝不当成已经退出（见 monitor-unit-scan.ts 的 UnitProofGrade）";
   if (state === "unverifiable")
     return "这个号上/这一组里还有进程，但证不出它属于这一次创建（没有资源记号或当初没记下启动时刻，不敢下刀）";
-  return "资源记号这一问答不出来（Windows 读不到别的进程的环境块，或 ps 不可用），判不出归属，也证不出整项退出";
+  return "资源记号这一问答不出来（ps 不可用），判不出归属，也证不出整项退出";
 }

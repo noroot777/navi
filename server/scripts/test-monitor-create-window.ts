@@ -13,9 +13,8 @@
 // ⑩⑫ **身份不全不许开工 / pid 空着的行要能被身份边条按代次认回来**(第 9 轮审查 F3)。
 // ⑪ **来源那一轮过去了就不上膛**(第 9 轮审查 F1):上膛是一条原子语句,它同时证明「行还
 //    running」「还是那一轮」「绑的那次审查还在那一轮上」—— 不是在每个新发现的 await 前补读。
-// ⑬ **交接恢复不了就拒,收进程要收整棵树**(第 10 轮审查 F2-C):闸和身份边条**两样都没有**时,
-//    那条命令可能已经开工而重启后谁都定位不到它 —— 这一档只有「拒」一个正确答案。反过来只少
-//    一样(POSIX 上边条写不下来)不致命,照旧放行,把一次正常创建搞失败同样是错。
+// ⑬ **边条写不下来不致命,收进程要收整棵树**(第 10 轮审查 F2-C):命令还停在闸前面,撒手即无残留,
+//    照旧放行,把一次正常创建搞失败同样是错。
 // ⑮ **根进程退出不等于整项资源退出**(第 12 轮审查 F1-B)。
 // ⑭⑯ **补偿自己失败时也得有人接管**(第 10 轮审查 F3、第 12 轮审查 F3):收尾那几笔读写一样会
 //    抛,而抛出去就连收口一起跳过,留下一条 running、无人接管、也没有重试者的行。
@@ -35,7 +34,7 @@ import {
 import { inspectProcess } from "../src/proc.js";
 import { monitorUnitProofGrade } from "../src/monitor-unit-scan.js";
 
-const { handoverRecoverable, monitorSpawnIdentityPath, spawnMonitor } = await import("../src/monitor-spawn.js");
+const { monitorSpawnIdentityPath, spawnMonitor } = await import("../src/monitor-spawn.js");
 const { abandonRegistration } = await import("../src/monitor-create.js");
 const { beginTaskRevocation, releaseTaskRevocation } = await import("../src/claude-monitor-revoked.js");
 const { reclaimState } = await import("../src/monitor-reclaim-evidence.js");
@@ -330,10 +329,9 @@ function failNextDelete(): { restore: () => void; fired: () => boolean } {
 
 // ── ⑫ **pid 空着的行:身份边条按代次认回来**(第 9 轮审查 F3-B)───────────────────
 //
-// navi 死在「落了身份」和「回填 pid」之间时,库里只剩一行没有 pid 的记录。win32 那一侧没有放行
-// 闸,命令可能已经在跑 —— 而上一版到这里只能说一句「认不回来」:id、命令、日志路径都在,却没有
-// 任何能定位那个进程的身份。现在 `spawn` 一返回就同步写下 `{pid, 这一刻}`,接回那一侧拿它
-// **按代次**认(不是「这个号上有人」就算)。
+// navi 死在「落了身份」和「回填 pid」之间时,库里只剩一行没有 pid 的记录。上一版到这里只能说一句
+// 「认不回来」:id、命令、日志路径都在,却没有任何能定位那个进程的身份。现在 `spawn` 一返回就同步
+// 写下 `{pid, 这一刻}`,接回那一侧拿它**按代次**认(不是「这个号上有人」就算)。
 {
   const taskId = await makeTask();
   const m = marker();
@@ -391,23 +389,11 @@ function failNextDelete(): { restore: () => void; fired: () => boolean } {
   assert.equal(isPidAlive(process.pid), true, "**绝不许去碰那个进程** —— 它不是我们的");
 }
 
-// ── ⑬ **交接要可恢复,收进程要收整棵树**(第 10 轮审查 F2-C)─────────────────────────
-//
-// 「可恢复」是两条路的或:有闸(命令还没开工,撒手即无残留)或者身份边条落了盘(认得回代次)。
-// 两条都没有时命令可能在跑而谁都定位不到它 —— 那一档只有「拒」一个正确答案。
+// ── ⑬ **边条写不下来不致命,收进程要收整棵树**(第 10 轮审查 F2-C)─────────────────────────
 {
-  // 1) 判据本身。它是这一条不变量的全部内容,所以先把真值表钉死。
-  assert.equal(handoverRecoverable({ gated: true, identitySaved: true }), true);
-  assert.equal(handoverRecoverable({ gated: true, identitySaved: false }), true,
-    "有闸 ⇒ 命令还没开工:边条写不下来也没有需要定位的残留");
-  assert.equal(handoverRecoverable({ gated: false, identitySaved: true }), true,
-    "没有闸但记下了代次 ⇒ 重启后按代次认得回来");
-  assert.equal(handoverRecoverable({ gated: false, identitySaved: false }), false,
-    "**两样都没有 ⇒ 命令可能在跑而谁都收不掉它**,这一次创建必须被拒");
-
-  // 2) 边条写不下来是真会发生的一档(盘满、那个路径被占)。POSIX 上闸兜着,所以这一次创建
-  //    照旧该成功 —— 拿一个不致命的失败去毁一次正常创建同样是错。这里把写失败做成确定性的:
-  //    边条要落的那个路径上先摆一个目录,`writeFileSync` 必然 EISDIR。
+  // 1) 边条写不下来是真会发生的一档(盘满、那个路径被占)。闸兜着(命令还没开工,撒手即无残留),
+  //    所以这一次创建照旧该成功 —— 拿一个不致命的失败去毁一次正常创建同样是错。这里把写失败做成
+  //    确定性的:边条要落的那个路径上先摆一个目录,`writeFileSync` 必然 EISDIR。
   const logPath = join(root, `handover-${process.pid}.log`);
   mkdirSync(monitorSpawnIdentityPath(logPath), { recursive: true });
   const token = `navi-handover-probe-${process.pid}`;
@@ -423,18 +409,13 @@ function failNextDelete(): { restore: () => void; fired: () => boolean } {
   if ("error" in spawned) throw new Error(spawned.error);
   assert.equal(statSync(monitorSpawnIdentityPath(logPath)).isDirectory(), true,
     "台子前提:边条那一笔真的写失败了(路径上还是那个目录)");
-  assert.equal(spawned.recoverable, true, "POSIX 上闸恒在 ⇒ 边条写不下来也照旧可恢复,不该拒");
   spawned.release();
   await until("命令照常开工了 —— 边条写失败不致命", async () => existsSync(touched));
   await until("后代也起来了(台子前提)", async () => psCount(token) >= 2);
 
-  // 3) **根进程退出不证明这条命令结束了**:句柄这一刀要覆盖它派生的后代。
+  // 2) **根进程退出不证明这条命令结束了**:句柄这一刀要覆盖它派生的后代。
   spawned.kill();
   await until("**整棵树/整组一起没了**", async () => psCount(token) === 0);
-
-  // win32 那两条 —— 没有闸时边条写失败就拒、`taskkill /T` 收整棵树 —— 在 macOS 上跑不到
-  // (`gated` 恒为真)。所以这里只钉判据和 POSIX 那一面,win32 一侧仍是**未在真机验证**的代码
-  // (根 AGENTS.md:那台机器现在连不上)。
 }
 
 // ── ⑮ **根进程退出不等于整项资源退出**(第 11 轮审查 F1-B)───────────────────────────────
@@ -442,7 +423,7 @@ function failNextDelete(): { restore: () => void; fired: () => boolean } {
 // 句柄只知道**这个 ChildProcess**(壳的根)的结局。命令一旦开工过,它派生的后台进程不随根
 // 退出而消失 —— 而上一版的撤销是「`waitExit` 为真 ⇒ reclaimed」:根先退的那一刻 `kill()` 因为
 // `settled` 直接返回(一刀没发),`waitExit` 却当场报「已回收」,于是登记行和身份边条都被删掉,
-// 那些后代从此没有任何所有权记录。win32 更是常态(那一侧没有闸,③ 之前命令就可能开工)。
+// 那些后代从此没有任何所有权记录。
 //
 // 修在判据这一层:只有「命令从未开工」才敢把根的 exit 当整项资源的证明;开工过的一律交回收圈
 // 按**当前归属证据**处理(整棵树带着的那条资源记号,proc.ts 的 `processUnitEvidence`)——
@@ -556,5 +537,5 @@ function failNextDelete(): { restore: () => void; fired: () => boolean } {
   );
 }
 
-console.log("✓ 创建期：点停与撤销都不放行 / 壳先退了也恰好结算一次 / 起壳之后每个失败出口都有人收尾 / 身份不全不放行 / 来源那一轮过去了就不上膛 / pid 空着的行按代次认回来 / 交接恢复不了才拒、恢复得了就不许拒 / 句柄这一刀收整棵树 / 根退出不等于整项资源退出 / 收口自己失败也有人重试 均受回归保护");
+console.log("✓ 创建期：点停与撤销都不放行 / 壳先退了也恰好结算一次 / 起壳之后每个失败出口都有人收尾 / 身份不全不放行 / 来源那一轮过去了就不上膛 / pid 空着的行按代次认回来 / 边条写不下来照旧放行 / 句柄这一刀收整棵树 / 根退出不等于整项资源退出 / 收口自己失败也有人重试 均受回归保护");
 await teardown();

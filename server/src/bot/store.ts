@@ -25,7 +25,7 @@ import { executorScopeForOwner } from "../auth/owned-executors.js";
 import { canReadUpload } from "../uploads.js";
 import { normalizeTarget } from "../dispatch-suggestion-input.js";
 import { createTasks, publishTaskUpdated } from "../task-store.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, invalidateBotIndex, noteBotCreated, type BotRow } from "./registry.js";
+import { botAgentRefusal, invalidateBotIndex, noteBotCreated, type BotRow } from "./registry.js";
 import { republishWaitsOf } from "../pending-wait.js";
 import { bus } from "../bus.js";
 
@@ -233,6 +233,7 @@ function botTarget(target: ReturnType<typeof normalizeTarget>): DispatchRunTarge
 
 function botExecutor(target: ReturnType<typeof normalizeTarget>): DispatchRunTarget | null {
   const executor = botTarget(target);
-  if (executor && !BOT_AGENT_TYPES.includes(executor.agentType)) throw new BotInputError(BOT_AGENT_REFUSAL);
+  const refusal = executor && botAgentRefusal(executor.agentType);
+  if (refusal) throw new BotInputError(refusal);
   return executor;
 }

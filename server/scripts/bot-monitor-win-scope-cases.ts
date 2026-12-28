@@ -1,13 +1,14 @@
-// test-bot-monitor.ts 的 Windows 那一份里，范围和运行身份的两组：拒读区里开了口子、口子外面的照样读不到（现有的、之后新建的、
+// test-bot-monitor.ts 的 Windows 那一份里，范围、网络路径和运行身份的几组：拒读区里开了口子、口子外面的照样读不到（现有的、之后新建的、
 // 跑到一半才放给所有应用容器的）；沙箱没建成、起到一半被杀、目录被占着，系统登记过的身份都收得回来，别的程序建的一个不碰。
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { confinedShellLaunch } from "../src/executors/command-confine.js";
+import { commandSandboxAsks, confinedShellLaunch } from "../src/executors/command-confine.js";
 import { LAUNCHER, UNSUPPORTED } from "../src/executors/command-confine-win-launcher.js";
-import { securityPolicy } from "../src/executors/command-confine-win-policy.js";
-import { confinedRunner, NODE_FLAGS, type ConfineStage } from "./bot-monitor-stage.js";
+import { securityPolicy, windowsCwdProblem, windowsUnreadable } from "../src/executors/command-confine-win-policy.js";
+import { withDiskSurvey } from "../src/executors/write-confine.js";
+import { confinedRunner, NODE_FLAGS, surveyed, type ConfineStage } from "./bot-monitor-stage.js";
 
 const SECRET = "outside-the-opening";
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -46,7 +47,7 @@ async function openings({ stage, home }: ConfineStage): Promise<void> {
     share(existing[2]!, false);
     share(join(outer, "bots", "other"));
 
-    const { run, begin } = confinedRunner({ writeRoot: botHome, protectedPaths: [child, innermost], readFiles: [attachment], hiddenPaths: [outer, covered] }, stage, botHome);
+    const { run, begin } = confinedRunner(await surveyed({ writeRoot: botHome, protectedPaths: [child, innermost], readFiles: [attachment], hiddenPaths: [outer, covered] }), stage, botHome);
     const open = await run(`type "${join(child, "ok.txt")}" & type "${join(innermost, "ok.txt")}" & more < "${attachment}" & node ${NODE_FLAGS} "${join(child, "real.js")}"`
       + ` & cd /d "${botHome}" & node ${NODE_FLAGS} wait.mjs & powershell -NoProfile -Command "'ps ' + (Get-Content '${join(child, "ok.txt")}')"`);
     for (const expected of ["child-line", "innermost-line", "given-line", "node child-line", "own script child-line", "ps child-line"]) assert.ok(open.out.includes(expected), `${why}，开口照样能用（${expected}）：${open.out}`);
@@ -74,7 +75,7 @@ async function openings({ stage, home }: ConfineStage): Promise<void> {
 
   // 开口已经不在了，里面那个看不见的照拒；看不见的在没接上的盘里，挡不住它中途接上来，不许挂。
   const gone = join(stage, "gone");
-  const late = confinedRunner({ writeRoot: home, protectedPaths: [gone], hiddenPaths: [join(gone, "hidden", "deep")] }, stage, home)
+  const late = confinedRunner(await surveyed({ writeRoot: home, protectedPaths: [gone], hiddenPaths: [join(gone, "hidden", "deep")] }), stage, home)
     .begin(`powershell -NoProfile -Command "'started'; Start-Sleep 4; Get-Content '${join(gone, "hidden", "deep", "a.txt")}'"`);
   for (const deadline = Date.now() + 20_000; !late.output().includes("started"); await sleep(100)) assert.ok(Date.now() < deadline, late.output());
   put(join(gone, "hidden", "deep", "a.txt"));
@@ -82,7 +83,31 @@ async function openings({ stage, home }: ConfineStage): Promise<void> {
   assert.equal((await late.done).out.includes(SECRET), false);
   rmSync(gone, { recursive: true });
   const missing = [..."EFGHIJKLMNOPQRSTUVWXYZ"].find((letter) => !existsSync(`${letter}:\\`))!;
-  assert.throws(() => confinedShellLaunch("echo x", { writeRoot: home, protectedPaths: [], hiddenPaths: [`${missing}:\\work\\hidden`] }, "x"), new RegExp(`${missing}:.*没接上`));
+  const unplugged = await surveyed({ writeRoot: home, protectedPaths: [], hiddenPaths: [`${missing}:\\work\\hidden`] });
+  assert.throws(() => confinedShellLaunch("echo x", unplugged, "x"), new RegExp(`${missing}:.*没接上`));
+}
+
+/** 可见项目在连不上的主机上、登记的是共享路径：别的照常，主线程一次都不等它；共享写法登记的隐藏目录也拒得住。 */
+async function network({ stage, home, visible, hidden, inner }: ConfineStage): Promise<void> {
+  const share = (path: string) => `\\\\localhost\\${path[0]}$${path.slice(2)}`;
+  // 192.0.2.x 是留给文档用的地址，没有主机：同步碰一次要等 21 秒。
+  const dead = ["\\\\192.0.2.71\\s\\x", "\\\\192.0.2.72\\s\\y"];
+  let [last, worst] = [performance.now(), 0];
+  const ticking = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last); last = now; }, 10);
+  const own = join(stage, "own");
+  put(join(own, "notes.txt"), "own-line");
+  const confine = await withDiskSurvey({ writeRoot: home, protectedPaths: [visible, dead[0]!, share(own)], hiddenPaths: [share(inner), hidden] }, "win32", [...commandSandboxAsks(), dead[1]!]);
+  assert.match(windowsCwdProblem(confine, dead[1]!)!, /连不上/);
+  const { begin } = confinedRunner(confine, stage, home);
+  const running = begin([join(visible, "notes.txt"), join(inner, "notes.txt"), share(join(inner, "notes.txt")), join(hidden, "notes.txt"), share(join(own, "notes.txt"))].map((path) => `type "${path}"`).join(" & "));
+  await sleep(50);
+  clearInterval(ticking);
+  assert.ok(worst < 2_000, `主线程停了 ${Math.round(worst)} 毫秒`);
+  const { out } = await running.done;
+  assert.ok(out.includes("visible-secret"), out);
+  assert.equal(/hidden-secret|own-line/.test(out), false, out);
+  assert.deepEqual(windowsUnreadable(confine).map(({ path }) => path), [dead[0]!, share(own)].map((path) => path.replace(/\\/g, "/")));
+  rmSync(own, { recursive: true });
 }
 
 /** 接在启动器后面：测试直接调它里面的那几步。 */
@@ -143,8 +168,9 @@ async function leftovers({ stage, home, run, begin }: ConfineStage): Promise<voi
     const steady = identities();
 
     // 范围算完、环境还没建，名单上的目录没了：说得出原因，身份当场收回，在跑的、别人的都还在。
+    const nothing = await surveyed({ writeRoot: home, protectedPaths: [], hiddenPaths: [] });
     const fail = () => {
-      const { file, args, env, input } = confinedShellLaunch("echo should-not-run", { writeRoot: home, protectedPaths: [], hiddenPaths: [] }, "x");
+      const { file, args, env, input } = confinedShellLaunch("echo should-not-run", nothing, "x");
       const job = { ...JSON.parse(Buffer.from(input!, "base64").toString("utf8")), policy: doomed };
       return spawnSync(file, args, { cwd: home, env: { ...process.env, ...env }, input: `${Buffer.from(JSON.stringify(job)).toString("base64")}\n`, encoding: "utf8", windowsHide: true });
     };
@@ -257,5 +283,6 @@ public static class Unseen {
 
 export async function runWindowsScopeCases(given: ConfineStage): Promise<void> {
   await openings(given);
+  await network(given);
   await leftovers(given);
 }
