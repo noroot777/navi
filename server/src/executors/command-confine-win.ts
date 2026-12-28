@@ -30,7 +30,7 @@ import { encodePowerShellCommand, userShellLaunch } from "../platform.js";
 import { realPath } from "./agy-scope-gate.js";
 import type { ConfinedLaunch } from "./command-confine.js";
 import { LAUNCHER, UNSUPPORTED } from "./command-confine-win-launcher.js";
-import { securityPolicy, windowsScope, type WindowsScope } from "./command-confine-win-policy.js";
+import { commandAsks, securityPolicy, windowsScope, type WindowsScope } from "./command-confine-win-policy.js";
 import { agentBaseEnv } from "./spawn.js";
 import type { WriteConfinement } from "./write-confine.js";
 
@@ -142,6 +142,9 @@ export function securityEnvironmentProblem(): string | null {
   probed = { problem, waited, retryAt: waited && Date.now() + waited };
   return problem;
 }
+
+/** 算范围之前要到盘上问的。跟算的时候同一份 PATH。 */
+export const securityEnvironmentAsks = () => commandAsks(agentBaseEnv().PATH ?? "");
 
 export function securityEnvironmentLaunch(command: string, confine: WriteConfinement): ConfinedLaunch {
   watchLeftovers();

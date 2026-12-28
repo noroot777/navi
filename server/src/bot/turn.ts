@@ -16,7 +16,7 @@ import type { WriteConfinement } from "../executors/write-confine.js";
 import type { ContinueTaskOptions } from "../task-continue-options.js";
 import { botAgentRefusal, botById, botOfTask, type BotRow } from "./registry.js";
 import { dropBotInputTarget, noteBotInputTarget } from "./turn-target.js";
-import { botConfinement } from "./confine.js";
+import { botConfinement, unreadableLines } from "./confine.js";
 import { memoryText } from "./memory-prompt.js";
 import { markSeen } from "./memory-store.js";
 import { readConversation } from "./context-record.js";
@@ -119,9 +119,7 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
 /** 看得见却读不到的项目：不说的话，它会把「被拒了」当成没有权限，或者编一个内容出来。 */
 function shutNote({ disk }: WriteConfinement): string {
   if (!disk?.shut.length) return "";
-  const reasons = [...new Set(disk.shut.map(({ why }) => why))];
-  const lines = reasons.map((why) => `- ${disk.shut.filter((one) => one.why === why).map(({ path }) => path).join("、")}：${why}`);
-  return `\n\n【这一轮读不到的项目】\n${lines.join("\n")}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
+  return `\n\n【这一轮读不到的项目】\n${unreadableLines(disk.shut)}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";

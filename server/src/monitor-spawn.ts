@@ -67,6 +67,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { confinedShellLaunch, type ConfinedLaunch } from "./executors/command-confine.js";
+import { windowsCwdProblem } from "./executors/command-confine-win-policy.js";
 import { agentBaseEnv } from "./executors/spawn.js";
 import type { WriteConfinement } from "./executors/write-confine.js";
 import { invalidateMonitorUnitScan, seedMonitorUnitEnv } from "./monitor-unit-scan.js";
@@ -214,7 +215,11 @@ export function spawnMonitor(
   // 工作目录先自己判一句。它失效是**最常见**的一种失败（项目目录被移走、旧任务的
   // worktree 被清掉），而 `spawn` 对坏 cwd 的报错是**异步**的：那条路在下面要靠两道
   // 防线才接得住，没必要为一个一句话就能判出来的情况去赌那两道。
-  try {
+  // Windows 上关进沙箱的那种已经问过了，不在这里碰：它可能在连不上的主机上，一问整个 Navi 停二十秒。
+  if (IS_WINDOWS && opts.confine) {
+    const problem = windowsCwdProblem(opts.confine, opts.cwd);
+    if (problem) return { error: problem };
+  } else try {
     if (!statSync(opts.cwd).isDirectory()) return { error: `哨兵的工作目录不是一个目录：${opts.cwd}` };
   } catch {
     return { error: `哨兵的工作目录不在了：${opts.cwd}` };

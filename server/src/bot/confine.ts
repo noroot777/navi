@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { db } from "../db/index.js";
 import { projects } from "../db/schema.js";
 import { resolveNaviDbFile } from "../db/path.js";
+import type { DiskSurvey } from "../executors/disk-survey.js";
 import { withDiskSurvey, type WriteConfinement } from "../executors/write-confine.js";
 import { isMultiUser, rootDirOf } from "../auth/mode.js";
 import { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } from "../paths.js";
@@ -45,8 +46,8 @@ async function baseHiddenPaths(): Promise<string[]> {
   ];
 }
 
-/** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。`attachments` = 用户发给它的附件。 */
-export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, attachments: readonly string[] = []): Promise<WriteConfinement> {
+/** `given` = 调用方已经算好的可见集（这一轮送进来的回报按它展开的），不给就现算。`attachments` = 用户发给它的附件。`command` 见 withDiskSurvey。 */
+export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, attachments: readonly string[] = [], command?: readonly string[]): Promise<WriteConfinement> {
   const [rows, visible, base] = await Promise.all([
     db.select({ id: projects.id, repoPath: projects.repoPath, botId: projects.botId }).from(projects),
     given ?? botVisibleProjectIds(bot),
@@ -63,7 +64,13 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
       ...ordinary.filter((row) => !visible.has(row.id)).map((row) => row.repoPath),
     ],
     readFiles: [join(home, ".gitconfig"), join(home, ".config", "git"), ...attachments],
-  });
+  }, process.platform, command);
+}
+
+/** 看得见却读不到的，按原因归到一起，一个原因一行。 */
+export function unreadableLines(shut: DiskSurvey["shut"]): string {
+  const reasons = [...new Set(shut.map(({ why }) => why))];
+  return reasons.map((why) => `- ${shut.filter((one) => one.why === why).map(({ path }) => path).join("、")}：${why}`).join("\n");
 }
 
 /**

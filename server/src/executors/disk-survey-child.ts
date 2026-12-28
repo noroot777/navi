@@ -6,6 +6,8 @@ import { lineage, parentOf, tailsInside, type FileId, type Lineage } from "./fil
 
 /** 光一个盘符说的是那个盘的当前目录，不是根。 */
 const rooted = (path: string) => /^[a-z]:$/i.test(path) ? `${path}/` : path;
+/** 所在的盘或者共享的根。 */
+const siteRoot = (path: string) => /^(\/\/[^/]+\/[^/]+|[a-z]:)/i.exec(path)?.[0] ?? path;
 const isDrive = (path: string) => /^[a-z]:/i.test(path);
 
 const once = <T>(ask: (path: string) => Promise<T>) => {
@@ -51,8 +53,15 @@ const localFirst = (paths: string[]) => [...new Set(paths)].sort((a, b) => Numbe
 for (const path of localFirst([...opens, ...others])) void (async () => {
   const found = await statOf(path);
   const there = !!found && found !== "absent";
-  say({ path, real: await real(path), there, numbered: there && !!found.ino });
+  say({ path, real: await real(path), there, numbered: there && !!found.ino, dir: there && found.isDirectory() });
 })();
+/** 拒读写在哪一层（DiskSurvey.edge）。 */
+const edgeOf = (levels: Lineage) => levels.findLast(({ id }) => id === "absent")?.at ?? levels[0]!.at;
+/** `path` 解开之后的那一层；问不出来就是它自己。 */
+const edgeAt = async (path: string) => {
+  const levels = await lineage(await real(path) ?? path, idOf);
+  return levels ? edgeOf(levels) : path;
+};
 /** 项目真实位置的那一串；上面有哪层问不出来，就只有它自己。 */
 const placeOf = once(async (open): Promise<Lineage | null> => {
   const at = await real(open);
@@ -61,12 +70,18 @@ const placeOf = once(async (open): Promise<Lineage | null> => {
 });
 for (const one of localFirst(hidden)) void (async () => {
   const named = await lineage(one, idOf);
-  const at = named && await real(one);
-  const placed = at && await lineage(at, idOf);
-  if (!placed) return;
-  say({ path: one, real: at, there: true, numbered: true });
+  // 盘或共享的根都没答，就不再问它的真实位置：主机不通时一个共享只卡住一次。
+  const at = named || await statOf(siteRoot(one)) ? await real(one) : null;
+  // 跟项目的关系也许核不清，可在网络上是清楚的：系统沙箱用不着写它。
+  if (at && !isDrive(at)) say({ path: one, real: at, there: true, numbered: true, edge: at });
+  const placed = named && at ? await lineage(at, idOf) : null;
+  if (!named || !at || !placed) return;
+  say({ path: one, real: at, there: true, numbered: true, edge: edgeOf(placed) });
   for (const open of opens) void (async () => {
     const place = await placeOf(open);
-    if (place) say({ open, hidden: one, tails: await tailsInside(place, { named, placed }, idOf) });
+    if (!place) return;
+    const tails = await tailsInside(place, { named, placed }, idOf);
+    const root = place[0]!.at;
+    say({ open, hidden: one, tails, inside: isDrive(root) ? await Promise.all((tails ?? []).map((tail) => edgeAt(root + tail))) : [] });
   })();
 })();

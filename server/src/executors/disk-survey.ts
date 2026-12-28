@@ -17,10 +17,13 @@ export interface SurveyInput { opens: string[]; hidden: string[]; others: string
 
 /** 子进程一行一条，谁先问出来谁先说。 */
 export type SurveyLine =
-  /** 这个路径的真实位置（问不出来是 null）；`there` = 确实在盘上，`numbered` = 文件系统给了编号。 */
-  | { path: string; real: string | null; there: boolean; numbered: boolean }
-  /** `hidden` 在不在 `open` 里：在的话给出它在里面的那一段，确认不在是空的，两头都答了还是说不准是 null。 */
-  | { open: string; hidden: string; tails: string[] | null };
+  /** 这个路径的真实位置（问不出来是 null）；`there` = 确实在盘上，`numbered` = 文件系统给了编号，`edge` 见 DiskSurvey。 */
+  | { path: string; real: string | null; there: boolean; numbered: boolean; dir?: boolean; edge?: string }
+  /**
+   * `hidden` 在不在 `open` 里：在的话给出它在里面的那一段，确认不在是空的，两头都答了还是说不准是 null。
+   * `inside` = 那几段在项目真实位置里的 `edge`，项目在本机的盘上才有。
+   */
+  | { open: string; hidden: string; tails: string[] | null; inside?: string[] };
 
 export interface DiskSurvey {
   /** 路径 → 真实位置。没问出来的不在里面。 */
@@ -29,6 +32,12 @@ export interface DiskSurvey {
   alsoHidden: string[];
   /** 这一轮读不了的开口和原因。 */
   shut: { path: string; why: string }[];
+  /** 确实在盘上的（只记开口和另外问的，不记隐藏目录）。 */
+  kind: Record<string, "dir" | "file">;
+  /** 隐藏目录 → 系统沙箱的拒读写在哪一层：在盘上的就是真实位置，不在的往上收到第一级不存在的那层。核清了的才有。 */
+  edge: Record<string, string>;
+  /** 套在本机项目里的隐藏目录，同样收好了层。 */
+  inside: string[];
 }
 
 /** 网络路径是 `//主机`，盘符是 `z:`。 */
@@ -42,14 +51,20 @@ export function readSurvey(input: SurveyInput, lines: readonly SurveyLine[], sil
   const settled = new Set<string>();
   const unknowable = new Set<string>();
   const alsoHidden = new Set<string>();
+  const kind: DiskSurvey["kind"] = {};
+  const edge: DiskSurvey["edge"] = {};
+  const inside = new Set<string>();
   const pair = (open: string, hidden: string) => `${open}\n${hidden}`;
   for (const line of lines) if ("path" in line) {
     if (line.real !== null) real[line.path] = line.real;
+    if (line.dir !== undefined && line.there) kind[line.path] = line.dir ? "dir" : "file";
+    if (line.edge !== undefined) edge[line.path] = line.edge;
     answered.set(line.path, { there: line.there, known: line.numbered && line.real !== null });
   }
   for (const line of lines) if ("open" in line) {
     (line.tails ? settled : unknowable).add(pair(line.open, line.hidden));
     for (const tail of line.tails ?? []) for (const open of [line.open, real[line.open] ?? line.open]) alsoHidden.add(open + tail);
+    for (const one of line.inside ?? []) inside.add(one);
   }
   const shut = input.opens.flatMap((open) => {
     const answer = answered.get(open);
@@ -66,7 +81,7 @@ export function readSurvey(input: SurveyInput, lines: readonly SurveyLine[], sil
       ? `它在网络上，而有不给你看的目录也在网络上（${murky}）。网络上的目录能换着名字互相套着，从这台电脑上核不出来。让你也看得见那些项目，或者把它们从 Navi 里移走，就能读了`
       : `有不给你看的目录登记在 ${murky} 上，那是这台电脑自己开的共享，核不出它是不是套在这里面。把那个项目改成用本机路径登记，就能读了` }];
   });
-  return { real, alsoHidden: [...alsoHidden], shut };
+  return { real, alsoHidden: [...alsoHidden], shut, kind, edge, inside: [...inside] };
 }
 
 export async function surveyDisk(input: SurveyInput, waitMs = WAIT_MS): Promise<DiskSurvey> {

@@ -72,7 +72,7 @@ import { holdCompletionForNewMonitor, terminalLandingInFlight } from "./task-com
 import { appendTaskTimeline, noticeLine } from "./task-timeline.js";
 import { id } from "./util.js";
 import { prepareRegressionCommand } from "./regression-checks.js";
-import { BOT_MONITOR_NOTE, botMonitorConfinement, botMonitorUnavailable } from "./bot/monitor.js";
+import { botMonitorConfinement, botMonitorNote, botMonitorUnavailable } from "./bot/monitor.js";
 import { botOfTask } from "./bot/registry.js";
 
 export type StartMonitorInput = {
@@ -160,7 +160,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
     return { ok: false, status: 400, error: "regression 必须是 true/false" };
   // Bot 的对话上：命令进沙箱，谁来挂都一样（它自己、用户在界面上）。套不上就不起。
   const bot = await botOfTask(input.taskId);
-  const confine = bot && await botMonitorConfinement(bot);
+  const confine = bot && await botMonitorConfinement(bot, await resolveCwd(input.taskId, text(input.cwd)));
   if (bot && !confine) return { ok: false, status: 409, error: botMonitorUnavailable() };
   if (bot && input.regression) return { ok: false, status: 409, error: "Bot 的对话不是任务，没有回归测试可登记" };
   if (input.regression && (input.stopWhen || input.untilExpiry))
@@ -440,7 +440,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
       const held = await holdCompletionForNewMonitor(row.taskId, row.description);
       // 「核不了的那一环」那句提示跟它拼在一起回出去（见上面的 `advice`）:两句都是对着**这
       // 一次创建**说的落位变化,调用方读结果的那一眼就该看到。
-      const notice = [held, bot ? BOT_MONITOR_NOTE : null, advice].filter((n): n is string => !!n).join("");
+      const notice = [held, confine ? botMonitorNote(confine) : null, advice].filter((n): n is string => !!n).join("");
       return { ok: true, monitor: toTaskMonitor(row), ...(notice ? { notice } : {}) };
     } catch (e) {
       // 交接已经完成 ⇒ 这个进程归运行时了,这里再去收它反而是抢它的东西:原样抛出去。

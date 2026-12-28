@@ -5,7 +5,8 @@
 //      不上；读不到别的进程的环境变量；常用工具照样能用。家目录 macOS 上可写（执行器会自己加载的那几个名字除外），Linux 和 Windows 上只读；
 //   ② 回合凭证：Bot 在自己的对话上挂得了、停得了哨兵，别的任务上的一律 403，登记不了回归；
 //   ③ 对话每一轮都落回 done：挂着的哨兵不收、交卷不拦，出的结果排进来，照样叫得醒它；
-//   ④ 套不上沙箱的机器上不许挂；Windows 上分得清「不支持」和「这次没起来」（bot-monitor-probe-cases.ts）。
+//   ④ 套不上沙箱的机器上不许挂；Windows 上分得清「不支持」和「这次没起来」（bot-monitor-probe-cases.ts）；
+//   ⑤ Windows 上可能在网络上的路径都先交给子进程问，范围照答案算（bot-monitor-win-policy-cases.ts）。
 //
 // Bot 全程是暂停的：哨兵的结果会叫醒对话、真拉起 agent，暂停正好把它按在待发送里。
 //
@@ -114,6 +115,8 @@ const monitorRow = async (id: string) => (await db.select().from(monitors).where
 const started: number[] = [];
 
 if (process.platform !== "win32") await (await import("./bot-monitor-probe-cases.js")).runProbeCases();
+
+(await import("./bot-monitor-win-policy-cases.js")).runWindowsPolicyCases();
 
 if (!commandSandboxAvailable()) {
   // ── ④ 套不上就不起 ──────────────────────────────────────────────────────

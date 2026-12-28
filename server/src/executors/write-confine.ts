@@ -44,16 +44,21 @@ export interface WriteConfinement {
   disk?: DiskSurvey;
 }
 
-const norm = (value: string) => expandHome(value).replace(/\\/g, "/").replace(/\/+$/, "");
+/** 这一份里路径的写法，也是 `disk` 里查东西用的键。 */
+export const norm = (value: string) => expandHome(value).replace(/\\/g, "/").replace(/\/+$/, "");
 const uniq = (paths: readonly string[]) => [...new Set(paths.map(norm).filter(Boolean))];
 
-/** 范围列全之后、起跑之前过一道：Windows 上把要到盘上问的先问好。别的系统不用。 */
-export async function withDiskSurvey(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): Promise<WriteConfinement> {
+/**
+ * 范围列全之后、起跑之前过一道：Windows 上把要到盘上问的先问好。别的系统不用。`command` = 这一份要拿去关一条命令
+ * （command-confine.ts），里面是还要另外问的路径。
+ */
+export async function withDiskSurvey(confine: WriteConfinement, platform: NodeJS.Platform = process.platform, command?: readonly string[]): Promise<WriteConfinement> {
   if (platform !== "win32") return confine;
   const opens = uniq(confine.protectedPaths);
-  // 一个开口都没有，也就没有「套在里面的」要认。
+  // 一个开口都没有，也就没有「套在里面的」要认；关命令的那份名单例外，隐藏目录要一处处写进去拒。
   return { ...confine, disk: await surveyDisk({
-    opens, hidden: opens.length ? uniq(confine.hiddenPaths) : [], others: uniq([confine.writeRoot, ...confine.readFiles ?? []]),
+    opens, hidden: opens.length || command ? uniq(confine.hiddenPaths) : [],
+    others: uniq([confine.writeRoot, ...confine.readFiles ?? [], ...command ?? []]),
   }) };
 }
 
@@ -132,7 +137,7 @@ const windowsRulePath = (path: string) =>
  */
 function claudeWindowsSettings(confine: WriteConfinement): Record<string, unknown> {
   // 盘上的事都由子进程问过了（disk-survey.ts），这里不碰盘。没问到的开口不放行。
-  const disk = confine.disk ?? { real: {}, alsoHidden: [], shut: uniq(confine.protectedPaths).map((path) => ({ path, why: "" })) };
+  const disk: Pick<DiskSurvey, "real" | "alsoHidden" | "shut"> = confine.disk ?? { real: {}, alsoHidden: [], shut: uniq(confine.protectedPaths).map((path) => ({ path, why: "" })) };
   const shut = new Set(disk.shut.map(({ path }) => path));
   // 登记的写法和解开联接之后的真实路径都写上：放行要两种都对得上，拒读得按真实位置才认得出它落在哪个开口里。
   const spellings = (paths: readonly string[]) => uniq(paths).flatMap((path) => [path, disk.real[path] ?? path]);
