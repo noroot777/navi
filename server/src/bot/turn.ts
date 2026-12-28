@@ -14,7 +14,7 @@ import type { AgentType } from "@navi/shared";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
 import type { WriteConfinement } from "../executors/write-confine.js";
 import type { ContinueTaskOptions } from "../task-continue-options.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, botById, botOfTask, type BotRow } from "./registry.js";
+import { botAgentRefusal, botById, botOfTask, type BotRow } from "./registry.js";
 import { dropBotInputTarget, noteBotInputTarget } from "./turn-target.js";
 import { botConfinement } from "./confine.js";
 import { memoryText } from "./memory-prompt.js";
@@ -27,7 +27,7 @@ import { afterCut, claimTurnSeq, latestCut, missesConversation, recordSeed, seed
 export interface BotTurnFrame {
   bot: BotRow;
   confine: WriteConfinement;
-  /** ①② 常驻层：新上下文时整份；续上的会话里只在变了时给新版，没变是空串。 */
+  /** ①② 常驻层：新上下文时整份；续上的会话里只在变了时给新版，没变是空串。这一轮有读不到的项目，接在后面说。 */
   brief: string;
   /** ③④ 压缩摘要 + 最近原话：只有新上下文才有。 */
   history: string;
@@ -81,10 +81,11 @@ export async function noteBotSteerTarget(taskId: string, directionToken: string)
  * `attachments` = 用户这一句带的附件：连同以前发过的，这一轮都读得到（bot/files.ts）。
  * `visible` = 送进来的回报按哪份可见项目展开的（读范围用同一份，见 ContinueTaskOptions.botVisible）。
  * 拼的同时给这条会话行分配回合序号（bot/context-store.ts `claimTurnSeq`），所以只能在回合锁里、真要起跑时调。
- * 执行器不在 BOT_AGENT_TYPES 里直接抛（按起跑失败收口）。
+ * 执行器不能当 Bot（botAgentRefusal）直接抛（按起跑失败收口）。
  */
 export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string; turnToken: string; visible?: ReadonlySet<string>; attachments?: readonly string[] }): Promise<BotTurnFrame> {
-  if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
+  const refusal = botAgentRefusal(agent);
+  if (refusal) throw new Error(refusal);
   const current = (await botById(bot.id)) ?? bot;
   const memory = await memoryText(current.id);
   await markSeen(current.id, turn.turnToken, memory.revision);
@@ -93,11 +94,13 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   const seq = await claimTurnSeq(current.id, turn.sessionId);
   const entries = await readConversation(current.taskId);
   const files = await botAttachments(current, entries, turn.attachments);
-  const base = { bot: current, confine: await botConfinement(current, turn.visible, files), completion: BOT_TURN_NOTE };
+  const confine = await botConfinement(current, turn.visible, files);
+  const base = { bot: current, confine, completion: BOT_TURN_NOTE };
+  const shut = shutNote(confine);
   if (turn.fresh) {
     const cut = await latestCut(current.id);
     return {
-      ...base, brief: standing, history: conversationLayers(cut, afterCut(entries, cut)),
+      ...base, brief: standing + shut, history: conversationLayers(cut, afterCut(entries, cut)),
       // 记录里的话整份交过去了：进度就是这一轮自己。
       accepted: (sessionId) => recordSeed(current.id, sessionId, { hash, covered: seq, seq }, true),
     };
@@ -108,9 +111,17 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   const prior = seed?.coveredSeq ?? 0;
   const covered = await missesConversation(current, turn.sessionId, prior) ? prior : seq;
   return {
-    ...base, brief: seed?.standingHash === hash ? "" : standingRefresh(standing), history: "",
+    ...base, brief: (seed?.standingHash === hash ? "" : standingRefresh(standing)) + shut, history: "",
     accepted: (sessionId) => recordSeed(current.id, sessionId, { hash, covered, seq }, false),
   };
+}
+
+/** 看得见却读不到的项目：不说的话，它会把「被拒了」当成没有权限，或者编一个内容出来。 */
+function shutNote({ disk }: WriteConfinement): string {
+  if (!disk?.shut.length) return "";
+  const reasons = [...new Set(disk.shut.map(({ why }) => why))];
+  const lines = reasons.map((why) => `- ${disk.shut.filter((one) => one.why === why).map(({ path }) => path).join("、")}：${why}`);
+  return `\n\n【这一轮读不到的项目】\n${lines.join("\n")}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";

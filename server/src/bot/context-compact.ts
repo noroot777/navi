@@ -30,7 +30,7 @@ import { resolveExecutorWithProfile } from "../executors/index.js";
 import { executorOwnerScope } from "../auth/dispatch-gate.js";
 import { runEnvForOwner } from "../auth/run-env.js";
 import { runToolless } from "../toolless-run.js";
-import { BOT_AGENT_REFUSAL, BOT_AGENT_TYPES, type BotRow } from "./registry.js";
+import { botAgentRefusal, type BotRow } from "./registry.js";
 import { botConfinement } from "./confine.js";
 import { flushBotMemory } from "./memory-slot.js";
 import { clipTokens, estimateTokens, localMinute, readConversation, renderEntry, type ConversationEntry } from "./context-record.js";
@@ -57,7 +57,8 @@ export type Summarizer = (prompt: string, signal: AbortSignal) => Promise<string
 async function botSummarizer(bot: BotRow): Promise<Summarizer> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, bot.taskId))).at(0);
   const agent = (task?.agentType as AgentType | null) ?? "claude";
-  if (!BOT_AGENT_TYPES.includes(agent)) throw new Error(BOT_AGENT_REFUSAL);
+  const refusal = botAgentRefusal(agent);
+  if (refusal) throw new Error(refusal);
   const { executor } = await resolveExecutorWithProfile({
     executorId: task?.executorId ?? null, type: agent, model: task?.model ?? null, reasoningEffort: task?.reasoningEffort ?? null,
     ...(await executorOwnerScope(bot.ownerUserId)),

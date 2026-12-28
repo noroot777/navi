@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { AppSettings } from "@navi/shared";
+import { botAgentTypes } from "@navi/shared/bot";
 import { ExecutorPickerField } from "../composer/ExecutorPickerField.tsx";
 import { api } from "../lib/api.ts";
 import { confirmedSettings, settingsWithPending, settingsWritesPending, settingsWritesSettled } from "../lib/settingsSync.ts";
 import { executorProfileFor, parseExecutorValue, registeredAgentTypes } from "../lib/agentAvailability.ts";
+import { useHostInfo } from "../lib/useHostInfo.ts";
 import { useExecutorCatalog } from "../workflow/executorCatalog.ts";
 import { RetroModeRow } from "./RetroModeRow.tsx";
 import "./retro-settings.css";
@@ -39,7 +41,10 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
   notify: (message: string) => void;
 }) {
   const catalog = useExecutorCatalog();
-  const types = registeredAgentTypes(catalog.profiles);
+  // 整理跟 Bot 用同一层沙箱，Windows 上能用的也就是那几个（服务端 toolless-cli.ts）。
+  const platform = useHostInfo()?.platform;
+  const usable = platform === "win32" ? catalog.profiles.filter((profile) => botAgentTypes(platform).includes(profile.type)) : catalog.profiles;
+  const types = registeredAgentTypes(usable);
   const [draft, setDraft] = useState(() => draftOf(settingsWithPending(settings)));
   const latest = useRef(draft);
   const show = (next: RetroDraft) => {
@@ -93,7 +98,7 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
               label="回顾由谁整理"
               value={draft.executorId}
               types={types}
-              profiles={catalog.profiles}
+              profiles={usable}
               knownProfiles={catalog.profiles}
               fallbackType="claude"
               override={{ model: draft.model, effort: draft.effort }}

@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { db } from "../db/index.js";
 import { projects } from "../db/schema.js";
 import { resolveNaviDbFile } from "../db/path.js";
-import type { WriteConfinement } from "../executors/write-confine.js";
+import { withDiskSurvey, type WriteConfinement } from "../executors/write-confine.js";
 import { isMultiUser, rootDirOf } from "../auth/mode.js";
 import { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } from "../paths.js";
 import type { BotRow } from "./registry.js";
@@ -54,7 +54,7 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
   ]);
   const ordinary = rows.filter((row) => !row.botId);
   const home = homedir();
-  return {
+  return withDiskSurvey({
     writeRoot: bot.homeDir,
     protectedPaths: ordinary.filter((row) => visible.has(row.id)).map((row) => row.repoPath),
     hiddenPaths: [
@@ -63,7 +63,7 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
       ...ordinary.filter((row) => !visible.has(row.id)).map((row) => row.repoPath),
     ],
     readFiles: [join(home, ".gitconfig"), join(home, ".config", "git"), ...attachments],
-  };
+  });
 }
 
 /**
@@ -72,5 +72,5 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
  */
 export async function sealedConfinement(writeRoot: string): Promise<WriteConfinement> {
   const [rows, base] = await Promise.all([db.select({ repoPath: projects.repoPath }).from(projects), baseHiddenPaths()]);
-  return { writeRoot, protectedPaths: [], hiddenPaths: [...base, ...rows.map((row) => row.repoPath)] };
+  return withDiskSurvey({ writeRoot, protectedPaths: [], hiddenPaths: [...base, ...rows.map((row) => row.repoPath)] });
 }

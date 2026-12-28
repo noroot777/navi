@@ -2,14 +2,23 @@
 //
 // 读得很频繁（每次列项目、列任务、每条 SSE、每个 agent 请求），写只发生在建 / 删 Bot（bot/store.ts），
 // 而且都在本进程里，所以整张表缓存在内存里，写完当场作废。
+import type { AgentType } from "@navi/shared";
+import { botAgentTypes } from "@navi/shared/bot";
 import { isAccountHolder, ownerIdOf, type Actor } from "../auth/context.js";
 import { db } from "../db/index.js";
 import { bots } from "../db/schema.js";
+import { CODEX_WINDOWS_REFUSAL } from "../executors/write-confine.js";
 
 export type BotRow = typeof bots.$inferSelect;
 
-export { BOT_AGENT_TYPES } from "@navi/shared/bot";
 export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude、codex 或 antigravity：只读沙箱只在这几个执行器上接好了。";
+
+/** Bot 自己用这个执行器行不行；不行给原因，行给 null。 */
+export function botAgentRefusal(agent: AgentType, platform: NodeJS.Platform = process.platform): string | null {
+  if (botAgentTypes(platform).includes(agent)) return null;
+  if (platform !== "win32") return BOT_AGENT_REFUSAL;
+  return agent === "codex" ? CODEX_WINDOWS_REFUSAL : "Windows 上 Bot 目前只能用 claude：别的执行器在 Windows 上没有验证过的只读沙箱。";
+}
 
 /**
  * 托管服务由 Navi 代跑，不在 Bot 的只读沙箱里，在创建层就拒（task-runtime-service.ts `startDevelopmentService`）。
