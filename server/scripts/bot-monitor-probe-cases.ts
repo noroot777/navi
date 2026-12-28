@@ -75,7 +75,10 @@ export async function runProbeCases(): Promise<void> {
 
     // 停服务时按命令行里的记号绕开它（真停一次的在 bot-monitor-win-restart-cases.ts）。上面那个假的只认得原样的参数，记号不能混进去。
     const { agentWrapPids } = await import("../../scripts/platform.mjs");
-    const relay = securityEnvironmentLaunch("echo x", { writeRoot: DATA_DIR, protectedPaths: [], readFiles: [], hiddenPaths: [] }, join(DATA_DIR, "monitor-x.log"));
+    const { commandAsks } = await import("../src/executors/command-confine-win-policy.js");
+    const users = commandAsks("")[0]!.replace(/\\/g, "/");
+    const disk = { real: { [users]: users }, kind: { [users]: "dir" as const }, alsoHidden: [], shut: [], edge: {}, inside: [] };
+    const relay = securityEnvironmentLaunch("echo x", { writeRoot: DATA_DIR, protectedPaths: [], readFiles: [], hiddenPaths: [], disk }, join(DATA_DIR, "monitor-x.log"));
     assert.deepEqual(agentWrapPids([{ pid: 7, command: [relay.file, ...relay.args].join(" ") }]), [7]);
   } finally {
     Date.now = now;
