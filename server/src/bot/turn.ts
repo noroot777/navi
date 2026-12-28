@@ -12,6 +12,7 @@
 //     起跑前从这一轮的参数里摘出来（`splitBotMention`），按这一句的方向身份记下（bot/turn-target.ts），派活时凭身份取（bot/dispatch.ts）。
 import type { AgentType } from "@navi/shared";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
+import { codexHome } from "../executors/codex-paths.js";
 import { codexShut, type WriteConfinement } from "../executors/write-confine.js";
 import type { ContinueTaskOptions } from "../task-continue-options.js";
 import { botAgentRefusal, botById, botOfTask, type BotRow } from "./registry.js";
@@ -27,7 +28,7 @@ import { afterCut, claimTurnSeq, latestCut, missesConversation, recordSeed, seed
 export interface BotTurnFrame {
   bot: BotRow;
   confine: WriteConfinement;
-  /** ①② 常驻层：新上下文时整份；续上的会话里只在变了时给新版，没变是空串。这一轮有读不到的项目，接在后面说。 */
+  /** ①② 常驻层：新上下文时整份；续上的会话里只在变了时给新版，没变是空串。这一轮有读不到的地方，接在后面说。 */
   brief: string;
   /** ③④ 压缩摘要 + 最近原话：只有新上下文才有。 */
   history: string;
@@ -80,21 +81,23 @@ export async function noteBotSteerTarget(taskId: string, directionToken: string)
  * 整本带着；续上的会话里要么补了新版、要么指纹没变（它手里那份跟现在一字不差），两种都是现在这一版。
  * `attachments` = 用户这一句带的附件：连同以前发过的，这一轮都读得到（bot/files.ts）。
  * `visible` = 送进来的回报按哪份可见项目展开的（读范围用同一份，见 ContinueTaskOptions.botVisible）。
+ * `prepare` = 这一轮的执行器给读写范围补上它自己要的那几处（AgentExecutor.prepareConfine）。
  * 拼的同时给这条会话行分配回合序号（bot/context-store.ts `claimTurnSeq`），所以只能在回合锁里、真要起跑时调。
  * 执行器不能当 Bot（botAgentRefusal）直接抛（按起跑失败收口）。
  */
-export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string; turnToken: string; visible?: ReadonlySet<string>; attachments?: readonly string[] }): Promise<BotTurnFrame> {
+export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh: boolean; sessionId: string; turnToken: string; visible?: ReadonlySet<string>; attachments?: readonly string[]; prepare?: (confine: WriteConfinement) => Promise<WriteConfinement> }): Promise<BotTurnFrame> {
   const refusal = botAgentRefusal(agent);
   if (refusal) throw new Error(refusal);
   const current = (await botById(bot.id)) ?? bot;
   const memory = await memoryText(current.id);
   await markSeen(current.id, turn.turnToken, memory.revision);
-  const standing = botStanding(current, memory.text);
+  const standing = botStanding(current, memory.text, agent === "codex" ? codexHome(current.homeDir) : undefined);
   const hash = standingHash(standing);
   const seq = await claimTurnSeq(current.id, turn.sessionId);
   const entries = await readConversation(current.taskId);
   const files = await botAttachments(current, entries, turn.attachments);
-  const confine = await botConfinement(current, turn.visible, files);
+  const scope = await botConfinement(current, turn.visible, files);
+  const confine = await turn.prepare?.(scope) ?? scope;
   const base = { bot: current, confine, completion: BOT_TURN_NOTE };
   const shut = shutNote(confine, agent);
   if (turn.fresh) {
@@ -116,11 +119,11 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   };
 }
 
-/** 看得见却读不到的项目：不说的话，它会把「被拒了」当成没有权限，或者编一个内容出来。 */
+/** 看得见却读不到的地方：不说的话，它会把「被拒了」当成没有权限，或者编一个内容出来。 */
 function shutNote(confine: WriteConfinement, agent: AgentType): string {
   const shut = [...confine.disk?.shut ?? [], ...agent === "codex" ? codexShut(confine) : []];
   if (!shut.length) return "";
-  return `\n\n【这一轮读不到的项目】\n${unreadableLines(shut)}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
+  return `\n\n【这一轮读不到的地方】\n${unreadableLines(shut)}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
 }
 
 const BOT_TURN_NOTE = "\n\n(Navi:这是你和用户的对话,不是一条任务。回答完直接结束本轮,不需要调用 complete_task。)";

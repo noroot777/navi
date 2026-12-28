@@ -67,10 +67,17 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
   }, process.platform, command);
 }
 
+/** 一个原因最多点名这么多处：名单长的时候能有上千处，全写出来比用户的话还长。 */
+const UNREADABLE_NAMED = 30;
+
 /** 看得见却读不到的，按原因归到一起，一个原因一行。 */
 export function unreadableLines(shut: DiskSurvey["shut"]): string {
   const reasons = [...new Set(shut.map(({ why }) => why))];
-  return reasons.map((why) => `- ${shut.filter((one) => one.why === why).map(({ path }) => path).join("、")}：${why}`).join("\n");
+  return reasons.map((why) => {
+    const paths = shut.filter((one) => one.why === why).map(({ path }) => path);
+    const rest = paths.length > UNREADABLE_NAMED ? ` 等 ${paths.length} 处` : "";
+    return `- ${paths.slice(0, UNREADABLE_NAMED).join("、")}${rest}：${why}`;
+  }).join("\n");
 }
 
 /**

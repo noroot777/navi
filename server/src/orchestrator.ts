@@ -357,8 +357,13 @@ export async function continueTask(
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
     const sessId = resuming ? prev!.id : id();
+    const runEnv = {
+      ...(await runEnvForOwner(runOwner, agent)),
+      ...turnIdentityEnv({ taskId, turnToken, directionToken }),
+    };
     // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts），同时给这条会话行记下回合序号。
-    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible, attachments: opts.byBackend ? [] : opts.attachments });
+    const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible, attachments: opts.byBackend ? [] : opts.attachments,
+      prepare: async (confine) => await ex.prepareConfine?.(confine, { cwd, env: runEnv }) ?? confine });
     const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
     const prompt = nativeCommand
       ? promptedUserTurnText
@@ -381,10 +386,6 @@ export async function continueTask(
         direction: DIRECTION_PROTOCOL(directionToken),
         reviewReminder,
       });
-    const runEnv = {
-      ...(await runEnvForOwner(runOwner, agent)),
-      ...turnIdentityEnv({ taskId, turnToken, directionToken }),
-    };
     await ex.prepareResume?.({ cwd, sessionId: cliResume ? prev!.cliSessionId! : undefined, env: runEnv, steerable: !!ex.runSteerable });
     const cli = await prepareCliInvocation(task, agent, userText, profileId, runOwner ?? null, { resetPlan, preserveState: preserveCliState });
     // 复用同一行会话之前,先把库里这条会话用过的最晚起点接回分配水位。重启之后水位是空的,

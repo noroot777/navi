@@ -3,9 +3,10 @@
 //
 // 程序在哪问它自己：npm、pnpm、mise 各有各的包装，从命令名往下猜不出来。沙箱里的 PATH 上有一个 codex-linux-sandbox，指着真正
 // 的程序。每次现问（几毫秒到几十毫秒），升级换了位置也跟得上；顺带就知道了这台机器上它的沙箱起不起得来。
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 import { resolveLaunch } from "./bin-resolve.js";
 import { agentBaseEnv, guardAgentSpawn } from "./spawn.js";
 import type { WriteConfinement } from "./write-confine.js";
@@ -17,22 +18,23 @@ const ASK = [
 
 type Ask = { bin: string; cwd: string; env: Record<string, string | undefined> };
 
-function codexProgram({ bin, cwd, env }: Ask): { path: string } | { problem: string } {
+async function codexProgram({ bin, cwd, env }: Ask): Promise<{ path: string } | { problem: string }> {
   const gate = guardAgentSpawn(bin);
   const plan = gate.blocked ? null : resolveLaunch(gate.bin, ASK);
   if (!plan) return { problem: `找不到 ${bin} 命令` };
-  const { status, stdout, stderr, error } = spawnSync(plan.file, plan.args, { cwd, env: { ...agentBaseEnv(), ...env }, encoding: "utf8", timeout: 10_000 });
-  const program = stdout?.trim().split("\n").at(-1) ?? "";
-  if (status !== 0 || !isAbsolute(program)) return { problem: stderr?.trim().split("\n").at(-1) || error?.message || "没有回应" };
+  const { stdout = "", stderr = "", error } = await promisify(execFile)(plan.file, plan.args, { cwd, env: { ...agentBaseEnv(), ...env }, encoding: "utf8", timeout: 10_000 })
+    .then((out) => ({ ...out, error: null }), (failed: Error & { stdout?: string; stderr?: string }) => ({ stdout: failed.stdout, stderr: failed.stderr, error: failed }));
+  const program = stdout.trim().split("\n").at(-1) ?? "";
+  if (error || !isAbsolute(program)) return { problem: stderr.trim().split("\n").at(-1) || error?.message || "没有回应" };
   // 安装目录里还有它带的 rg，它把那一处也放进了 PATH。
   const home = dirname(dirname(program));
   return { path: existsSync(join(home, "codex-package.json")) ? home : program };
 }
 
 /** 把 codex 自己的程序加进读得到的范围。问不出来：`required` = 这一轮要跑命令，直接抛；不用工具的调用照旧跑。 */
-export function withCodexProgram(confine: WriteConfinement, ask: Ask, required: boolean, platform: NodeJS.Platform = process.platform): WriteConfinement {
+export async function withCodexProgram(confine: WriteConfinement, ask: Ask, required: boolean, platform: NodeJS.Platform = process.platform): Promise<WriteConfinement> {
   if (platform !== "linux") return confine;
-  const program = codexProgram(ask);
+  const program = await codexProgram(ask);
   if ("path" in program) return { ...confine, readFiles: [...confine.readFiles ?? [], program.path] };
   if (!required) return confine;
   throw new Error(`codex 在这台 Linux 上不能当 Bot：它的沙箱起不来（${program.problem}）。`

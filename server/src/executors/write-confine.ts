@@ -31,7 +31,7 @@ import { expandHome } from "../git.js";
 import { claudeRuleExact, claudeRulePath, claudeSandboxFilesystem } from "./claude-paths.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
 import { readGateHook } from "./claude-read-gate.js";
-import { codexPermissions, codexSkipped, type CodexFilesystem, type CodexPermissions } from "./codex-paths.js";
+import { codexPermissions, codexSkipped, type CodexFilesystem, type CodexPermissions, type CodexSkipped } from "./codex-paths.js";
 import { surveyDisk, type DiskSurvey } from "./disk-survey.js";
 
 export interface WriteConfinement {
@@ -206,30 +206,33 @@ export const CODEX_ROOT_REFUSAL = "Navi 以 root 身份跑在 Linux 上时，cod
  */
 export function codexBotPermissions(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexPermissions {
   if (platform === "win32") throw new Error(CODEX_WINDOWS_REFUSAL);
-  const { root, dirs, files, denied } = readScope(confine, platform);
-  return codexPermissions({ root, opens: [...dirs, ...files], denied }, platform);
+  return codexPermissions(readScope(confine, platform), platform);
 }
 
 export const codexBotFilesystem = (confine: WriteConfinement, platform?: NodeJS.Platform): CodexFilesystem => codexBotPermissions(confine, platform).filesystem;
 
-/** 看得见、codex 这一轮却读不到的项目和原因。 */
-export function codexShut(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): { path: string; why: string }[] {
-  const { root, dirs, files, denied } = readScope(confine, platform);
-  return codexSkipped({ root, opens: [...dirs, ...files], denied }, platform);
-}
+/** 看得见、codex 这一轮却读不到的地方和原因。 */
+export const codexShut = (confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexSkipped[] => codexSkipped(readScope(confine, platform), platform);
 
 /** `-c` 的值按 TOML 读；内联表的键一律加引号。 */
 const toml = (value: unknown): string => typeof value === "object" && value !== null
   ? `{${Object.entries(value).map(([key, one]) => `${JSON.stringify(key)}=${toml(one)}`).join(",")}}`
   : JSON.stringify(value);
 
+/** Linux 上一个参数连结尾那个 0 最多这么多字节，超了进程起不来，只报一句 `E2BIG`。 */
+const LINUX_ARG_BYTES = 131_072;
+
 /** codex exec：替换 `--dangerously-bypass-approvals-and-sandbox`。 */
-export function codexConfinedExecArgs(confine: WriteConfinement): string[] {
-  return [
+export function codexConfinedExecArgs(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): string[] {
+  const args = [
     "-c", 'approval_policy="never"',
     "-c", `default_permissions=${JSON.stringify(CODEX_BOT_PERMISSIONS)}`,
-    ...Object.entries(codexBotPermissions(confine)).flatMap(([key, table]) => ["-c", `permissions.${CODEX_BOT_PERMISSIONS}.${key}=${toml(table)}`]),
+    ...Object.entries(codexBotPermissions(confine, platform)).flatMap(([key, table]) => ["-c", `permissions.${CODEX_BOT_PERMISSIONS}.${key}=${toml(table)}`]),
   ];
+  if (platform === "linux" && args.some((arg) => Buffer.byteLength(arg) >= LINUX_ARG_BYTES)) {
+    throw new Error("这一轮起不来：要列给 codex 的路径太长，超过了 Linux 一个参数的上限。请少勾几个项目，或者换成 claude。");
+  }
+  return args;
 }
 
 /** codex：额外参数里能把沙箱改回去的摘掉（含 `-c sandbox_mode=…` 一类配置覆盖）。 */

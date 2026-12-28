@@ -29,8 +29,9 @@ import { openCodexAppServer } from "./codex-app-server.js";
 import { readCodexAppServerState } from "./codex-app-server-state.js";
 import { codexTurnError } from "./model-failure.js";
 import { codexChangeWrites, codexCommandCwd } from "./tool-writes.js";
+import { codexHome } from "./codex-paths.js";
 import { withCodexProgram } from "./codex-program.js";
-import { codexConfinedExecArgs, codexConfinedExtraArgs } from "./write-confine.js";
+import { codexConfinedExecArgs, codexConfinedExtraArgs, type WriteConfinement } from "./write-confine.js";
 
 // Drives the real `codex` CLI in non-interactive JSON mode (prompt via stdin, `-`).
 //   first:  codex exec --json --skip-git-repo-check -C <cwd>
@@ -127,14 +128,15 @@ export class CodexExecutor implements AgentExecutor {
     }, opts.sessionId);
   }
 
-  /** 只读回合：把 codex 自己的程序放进读得到的范围。只有任务回合非跑命令不可。 */
-  private confineFor(opts: RunOpts): RunOpts["confine"] {
-    return opts.confine && withCodexProgram(opts.confine, { bin: this.bin, cwd: opts.cwd, env: { ...this.env(), ...opts.env } }, !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId]);
+  /** 把 codex 自己的程序放进读得到的范围。只有任务回合非跑命令不可。 */
+  prepareConfine(confine: WriteConfinement, opts: Pick<RunOpts, "cwd" | "env">): Promise<WriteConfinement> {
+    return withCodexProgram(confine, { bin: this.bin, cwd: opts.cwd, env: { ...this.env(), ...opts.env } }, !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId]);
   }
 
-  run(opts: RunOpts): RunHandle {
+  run(given: RunOpts): RunHandle {
+    const opts = atHome(given);
     const contextNotBeforeMs = Date.now();
-    const args = this.execArgs({ ...opts, confine: this.confineFor(opts) }, opts.sessionId ?? "");
+    const args = this.execArgs(opts, opts.sessionId ?? "");
     const commandLine = redactSecrets(`${this.bin} ${args.join(" ")} <prompt via stdin>`);
     const child = spawnForRun(opts.cwd, this.bin, args, opts.prompt, { ...this.env(), ...opts.env }, opts.detach);
     const lifecycle = { stopRequested: false };
@@ -162,7 +164,8 @@ export class CodexExecutor implements AgentExecutor {
     };
   }
 
-  runSteerable(opts: RunOpts): RunHandle {
+  runSteerable(given: RunOpts): RunHandle {
+    const opts = atHome(given);
     const { args, ignored } = this.appServerArgs(opts);
     // App Server 不认识 exec 专属参数；删掉会改变每一轮的能力（例如 --search）。
     // 这类 profile 保留原 exec 语义，引导按钮沿用上层既有的 kill + resume 降级。
@@ -178,7 +181,7 @@ export class CodexExecutor implements AgentExecutor {
       cliCommand: opts.cliCommand,
       cliState: opts.cliState,
       sessionId: opts.sessionId,
-      confine: this.confineFor(opts),
+      confine: opts.confine,
       withoutNaviMcp: opts.withoutNaviMcp,
       model: opts.model ?? this.model,
       images: opts.images,
@@ -306,6 +309,9 @@ export class CodexExecutor implements AgentExecutor {
     return handle;
   }
 }
+
+/** 只读回合的工作目录就是家目录，要用 codex 认的那个写法。 */
+const atHome = (opts: RunOpts): RunOpts => opts.confine ? { ...opts, cwd: codexHome(opts.cwd) } : opts;
 
 // exec 的 profile 参数里只有 Codex 全局配置项能原样交给 app-server；`--search`、
 // `--output-schema` 之类 exec 专属 flag 不能塞过去，否则整个原生回合启动即退出。

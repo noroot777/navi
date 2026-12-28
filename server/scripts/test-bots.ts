@@ -373,7 +373,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   }
 
   // Linux 上 codex 的表是另一种写法。
-  if (process.platform !== "win32") (await import("./bot-codex-linux-cases.js")).codexLinuxCases(stage);
+  if (process.platform !== "win32") await (await import("./bot-codex-linux-cases.js")).codexLinuxCases(stage);
 
   // Windows：规则写法、大小写、方括号、文件本身；命令行工具整个关掉；不传会改目录权限的沙箱。真 CLI 的行为见 claudeWindowsSettings。
   const win = confine.claudeConfinedSettings({

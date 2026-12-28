@@ -8,41 +8,62 @@ import { realPath, within } from "./agy-scope-gate.js";
 export type CodexFilesystem = Record<string, "read" | "write" | "none" | { ".": "read" }>;
 /** 整个权限配置档。 */
 export type CodexPermissions = { filesystem: CodexFilesystem; workspace_roots?: Record<string, true> };
-type Scope = { root: string; opens: readonly string[]; denied: readonly string[] };
+type Scope = { root: string; dirs: readonly string[]; files: readonly string[]; denied: readonly string[] };
+/** 看得见、这一轮却没能开出来的一处，和原因。 */
+export type CodexSkipped = { path: string; why: string };
+type Plan = { root: string; table: CodexFilesystem; opens: readonly string[]; skipped: CodexSkipped[] };
 
 const isGlob = (path: string) => /[*?[\]]/.test(path);
+const planFor = (scope: Scope, platform: NodeJS.Platform): Plan => platform === "linux" ? linuxTable(scope) : nestedTable(scope);
 
 export function codexPermissions(scope: Scope, platform: NodeJS.Platform): CodexPermissions {
-  const { table, opens } = platform === "linux" ? linuxTable(scope) : nestedTable(scope);
+  const { root, table, opens } = planFor(scope, platform);
   for (const path of opens) if (!isGlob(path)) table[path] = "read";
   const roots = opens.filter(isGlob);
   if (roots.length) table[":workspace_roots"] = { ".": "read" };
-  table[scope.root] = "write";
+  table[root] = "write";
   return { filesystem: table, ...(roots.length ? { workspace_roots: Object.fromEntries(roots.map((path) => [path, true as const])) } : {}) };
 }
 
+/** 看得见、这一轮却没能开出来的（只有 Linux 会有）。 */
+export const codexSkipped = (scope: Scope, platform: NodeJS.Platform): CodexSkipped[] => planFor(scope, platform).skipped;
+
+/**
+ * 家目录在 codex 里用哪个写法。Linux 上它只把解开软链接之后的位置挂成可写，经软链接的写法在沙箱里根本不存在，所以工作目录、
+ * 告诉模型的家目录都用真实位置；原来的写法只能读。
+ */
+export const codexHome = (dir: string, platform: NodeJS.Platform = process.platform): string => platform === "linux" ? realPath(dir) : dir;
+
 /** 根只读、拒读的 none、开口 read、家目录 write（最具体的路径优先）。 */
-function nestedTable({ opens, denied }: Scope): { table: CodexFilesystem; opens: readonly string[] } {
-  const holds = (outer: string, inner: string) => within(realPath(outer), realPath(inner));
+function nestedTable({ root, dirs, files, denied }: Scope): Plan {
+  const opens = [...dirs, ...files];
+  const inside = (outer: string, inner: string) => within(realPath(outer), realPath(inner));
   const table: CodexFilesystem = { ":minimal": "read", "/": "read" };
   const plain = denied.filter((path) => !isGlob(path));
   for (const path of plain) table[path] = "none";
   for (const path of denied.filter(isGlob)) {
     // 通配写法的拒读压过一切，里面的开口也开不了。外面已经整片拒掉的就不必再写。
-    if (!opens.some((open) => holds(open, path)) && plain.some((outer) => holds(outer, path))) continue;
+    if (!opens.some((open) => inside(open, path)) && plain.some((outer) => inside(outer, path))) continue;
     // 反斜杠在这里也是转义符，没有稳当的字面写法，当成任意一个字。
     const exact = realPath(path).replace(/[*?[{}]/g, "[$&]").replaceAll("\\", "?");
     table[exact] = "none";
     table[`${exact}/**`] = "none";
   }
-  return { table, opens };
+  return { root, table, opens, skipped: [] };
 }
 
-/** 整张表写进参数里最多这么长：一个参数超过 128 KB，Linux 就不让起进程了。 */
-const TABLE_BUDGET = 100_000;
-/** 一项占多长：除了路径，codex 往下传时每项还要带几十个字。 */
-const entrySize = (path: string) => Buffer.byteLength(path) + 80;
-const tableSize = (paths: readonly string[]) => paths.reduce((sum, path) => sum + entrySize(path), 0);
+/**
+ * 整张表最多这么长。codex 每起一条命令，都把它写成 JSON、当成一个参数交给自己的沙箱程序，exec 起跑时还要先当一个参数传一遍；
+ * 一个参数到 128 KB，Linux 就不让起进程了。留出来的是它自己要加的几项。
+ */
+const TABLE_BUDGET = 120_000;
+/** 一项在那份 JSON 里占多长：`{"path":{"type":"path","path":"…"},"access":"write"},`。exec 那一遍的写法比它短。 */
+const entrySize = (path: string) => Buffer.byteLength(JSON.stringify(path)) + 50;
+
+const FULL = "要一处处列给 codex 的路径太多，这一轮列不下了";
+const LOOP = "这个软链接绕回了它外面那层目录，里面的东西直接从那层读";
+/** 两边都已经是解开的绝对路径，比字面就够；名单长的时候要比上百万次。 */
+const holds = (outer: string, inner: string) => inner === outer || inner.startsWith(outer === "/" ? "/" : `${outer}/`);
 
 /**
  * Linux 上「更具体的说了算」不成立。codex 把这张表翻成 bubblewrap 的挂载：根是 read 就整盘挂上，再把 none 的一处处盖住；盖住之后
@@ -51,59 +72,96 @@ const tableSize = (paths: readonly string[]) => paths.reduce((sum, path) => sum 
  * 所以根不写 read：它就从空盘开始，只挂列出来的。用户数据区根本不进沙箱，不用拒。none 只剩一种用法：开口里面、自己里面不再有
  * 开口、名字也普通的，整片盖住。别的（隐藏目录里还有开口；名字带通配字符，codex 要到盘上去找，路上有一个目录读不了就整条命令
  * 失败）盖不了，就不整个开外面那层，把它里面的一项项开，跳过要藏的。根目录自己也是这么展开的。一项项开的那几层，这一轮里新建的
- * 东西要到下一轮才看得见；项太多写不下的不开，记在 `skipped` 里。
+ * 东西要到下一轮才看得见。
+ *
+ * 每一项都从同一份额度里扣，放不下的不开；看得见却没开出来的，不管为什么，都带着原因记进 `skipped`。
  */
-function linuxTable(scope: Scope): { table: CodexFilesystem; opens: string[]; skipped: string[] } {
-  const reads = new Set(scope.opens.map(realPath));
-  const open = new Set([realPath(scope.root), ...reads]);
+function linuxTable(scope: Scope): Plan {
+  const root = realPath(scope.root);
+  const reads = new Set([...scope.files, ...scope.dirs].map(realPath));
+  /** 要开的，两种写法都算：软链接本身可能放在藏着的目录里。 */
+  const wanted = [...new Set([...reads, ...scope.files, ...scope.dirs])];
+  const open = new Set([root, ...reads]);
   const denied = new Set(scope.denied.map(realPath).filter((path) => !open.has(path)));
   const hidden = (path: string): boolean => denied.has(path) || (!open.has(path) && dirname(path) !== path && hidden(dirname(path)));
   const holes = [...denied].filter((path) => !hidden(dirname(path)));
 
   const mounts = new Map<string, string[]>();
-  const skipped: string[] = [];
-  let budget = TABLE_BUDGET - tableSize([...scope.opens, ...holes]);
-  /** `path` = 沙箱里露出来的写法，`real` = 盘上的位置；经软链接登记的，两种写法各挂一份，里面要盖的也各盖一份。 */
-  const mount = (path: string, real: string, link = false): void => {
-    const inside = holes.filter((hole) => hole !== real && within(real, hole));
-    const shut = inside.map((hole) => join(path, relative(real, hole)));
-    if (!shut.some(isGlob) && !inside.some((hole) => [...reads].some((one) => within(hole, one)))) { mounts.set(path, shut); return; }
-    // 软链接可能绕成圈，不往里展开。
-    if (link) return;
-    const names = children(real);
-    const cost = tableSize(names.map((name) => join(path, name)));
-    if (cost > budget) { skipped.push(path); return; }
-    budget -= cost;
-    for (const name of names) {
-      const child = join(real, name);
-      const target = resolved(child);
-      if (target && !hidden(target)) mount(join(path, name), target, target !== child);
-    }
+  const skipped = new Map<string, string>();
+  const detours: (() => void)[] = [];
+  let left = TABLE_BUDGET - entrySize(root);
+  const pay = (paths: readonly string[]): boolean => {
+    const cost = paths.reduce((sum, path) => sum + entrySize(path), 0);
+    if (cost > left) return false;
+    left -= cost;
+    return true;
   };
-  if (!hidden("/")) mount("/", "/");
-  for (const path of scope.opens) for (const one of new Set([path, realPath(path)])) mount(one, realPath(path));
-
   // 外面那层整个挂上了，里面的就在里头了；再挂一次，碰上软链接反而没有挂载点。
-  const covered = (path: string): boolean => dirname(path) !== path && (mounts.has(dirname(path)) || covered(dirname(path)));
+  const shown = (path: string): boolean => mounts.has(path) || (dirname(path) !== path && shown(dirname(path)));
+  /** 能整个挂上的：里面要盖的几处。得拆开挂的给 null。 */
+  const cover = (path: string, real: string): string[] | null => {
+    const inside = holes.filter((hole) => hole !== real && holds(real, hole));
+    const shut = inside.map((hole) => join(path, relative(real, hole)));
+    return shut.some(isGlob) || inside.some((hole) => wanted.some((one) => holds(hole, one))) ? null : shut;
+  };
+  /**
+   * `path` = 沙箱里露出来的写法，`real` = 盘上的位置；经软链接到的，每种写法各挂一份，里面要盖的也各盖一份。
+   * `outer` = 正在拆的这几层的真实位置，`paid` = 自己这一项拆外面那层时已经扣过了。
+   */
+  const mount = (path: string, real: string, outer: readonly string[] = [], paid = false): void => {
+    if (shown(path)) return;
+    const shut = cover(path, real);
+    if (shut) {
+      if (pay(paid ? shut : [path, ...shut])) mounts.set(path, shut); else skipped.set(path, FULL);
+      return;
+    }
+    if (outer.includes(real)) { skipped.set(path, LOOP); return; }
+    const names = children(real);
+    if (!Array.isArray(names)) { skipped.set(path, `目录列不出来（${names.problem}）`); return; }
+    // 光名字就放不下的，不必再到盘上一个个解。
+    if (names.length * entrySize(path) > left) { skipped.set(path, FULL); return; }
+    const inner: [path: string, real: string][] = [];
+    const chain = [...outer, real];
+    for (const name of names) {
+      const at = join(path, name);
+      const target = resolved(join(real, name));
+      if (typeof target !== "string") { if (target) skipped.set(at, `软链接解不开（${target.problem}）`); }
+      else if (!hidden(target)) inner.push([at, target]);
+      // 指到藏着的地方去的软链接：那里面还有看得见的，只露出那几处。各自另有一条能走的路，额度紧就先放别的。
+      else if (target !== join(real, name)) for (const one of reads) if (holds(target, one)) detours.push(() => mount(join(at, relative(target, one)), one, chain));
+    }
+    if (!pay(inner.map(([at]) => at))) { skipped.set(path, FULL); return; }
+    for (const [at, target] of inner) mount(at, target, chain, true);
+  };
+  // 先放少了就起不来的（附件、git 配置、codex 自己的程序、系统目录），再放整个挂得上的项目，最后才是要拆开的。
+  const spellings = (paths: readonly string[]) => paths.flatMap((path) => [...new Set([realPath(path), path])].map((one) => [one, realPath(path)] as const));
+  for (const [path, real] of spellings(scope.files)) mount(path, real);
+  if (!hidden("/")) mount("/", "/");
+  if (scope.root !== root) mount(scope.root, root);
+  const dirs = spellings(scope.dirs).sort(([a], [b]) => a.length - b.length);
+  const [plain, split] = [dirs.filter((one) => cover(...one)), dirs.filter((one) => !cover(...one))];
+  for (const [path, real] of [...plain, ...split]) mount(path, real);
+  for (const detour of detours) detour();
+
+  const covered = (path: string) => dirname(path) !== path && shown(dirname(path));
   const kept = [...mounts].filter(([path]) => !covered(path));
   const table: CodexFilesystem = { ":minimal": "read" };
   for (const path of kept.flatMap(([, shut]) => shut)) table[path] = "none";
-  return { table, opens: kept.map(([path]) => path), skipped };
+  return { root, table, opens: kept.map(([path]) => path), skipped: [...skipped].filter(([path]) => !shown(path)).map(([path, why]) => ({ path, why })) };
 }
 
-/** 看得见、这一轮却没能开出来的（只有 Linux 会有）。 */
-export function codexSkipped(scope: Scope, platform: NodeJS.Platform): { path: string; why: string }[] {
-  if (platform !== "linux") return [];
-  const { skipped } = linuxTable(scope);
-  return scope.opens.filter((open) => skipped.some((path) => within(open, path)))
-    .map((path) => ({ path, why: "里面套着看不见的目录，要避开它就得把同一层的一项项列给 codex，项太多，列不下" }));
+type Problem = { problem: string };
+const problemOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? String(error);
+
+/** `/proc`、`/dev` codex 自己挂。 */
+function children(dir: string): string[] | Problem {
+  try { return readdirSync(dir).filter((name) => dir !== "/" || (name !== "proc" && name !== "dev")); } catch (error) { return { problem: problemOf(error) }; }
 }
 
-/** 读不了就当里面什么都没有：不开。`/proc`、`/dev` codex 自己挂。 */
-function children(dir: string): string[] {
-  try { return readdirSync(dir).filter((name) => dir !== "/" || (name !== "proc" && name !== "dev")); } catch { return []; }
-}
-
-function resolved(path: string): string | null {
-  try { return realpathSync.native(path); } catch { return null; }
+/** 断掉的软链接（指着没有的东西、绕着自己转）本来就谁也读不了，给 null。 */
+function resolved(path: string): string | Problem | null {
+  try { return realpathSync.native(path); } catch (error) {
+    const problem = problemOf(error);
+    return ["ENOENT", "ENOTDIR", "ELOOP"].includes(problem) ? null : { problem };
+  }
 }

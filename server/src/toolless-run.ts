@@ -43,14 +43,16 @@ export interface ToollessRun {
 
 export async function runToolless(run: ToollessRun): Promise<string> {
   const { executor, name } = run;
+  const env = withoutTurnIdentity({ ...run.env });
+  const confine = run.confine && (await executor.prepareConfine?.(run.confine, { cwd: run.cwd, env }) ?? run.confine);
   await waitServiceThaw();
   run.signal?.throwIfAborted();
   const handle = executor.run({
     cwd: run.cwd,
     prompt: run.prompt,
     extraArgs: executor.type === "claude" ? NO_TOOLS : undefined,
-    env: withoutTurnIdentity({ ...run.env }),
-    ...(run.confine ? { confine: run.confine } : {}),
+    env,
+    ...(confine ? { confine } : {}),
     ...(run.withoutNaviMcp ? { withoutNaviMcp: true } : {}),
   });
   let timedOut = false;
