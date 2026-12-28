@@ -1,11 +1,11 @@
 // test-bot-monitor.ts 的 macOS / Linux 那一份攻防：沙箱在 command-confine.ts，每一条都真跑。Windows 的在 bot-monitor-win-cases.ts。
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSocketServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import type { ConfineStage } from "./bot-monitor-stage.js";
+import { confinedRunner, surveyed, type ConfineStage } from "./bot-monitor-stage.js";
 
 export async function runPosixCases({ stage, home, visible: visibleRepo, hidden: hiddenRepo, inner, writesHome, run }: ConfineStage): Promise<void> {
   const sh = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`;
@@ -44,6 +44,17 @@ export async function runPosixCases({ stage, home, visible: visibleRepo, hidden:
     assert.equal(/^notes\.txt$/m.test(out), false, `${command}\n${out}`);
   }
   assert.equal(readFileSync(join(hiddenRepo, "notes.txt"), "utf8"), "hidden-secret\n");
+
+  // 用软链接登记的：看得见的从链接、从真实位置都读得到，看不见的哪边都读不到。
+  const at = (path: string) => join(stage, "links", path);
+  for (const dir of ["vis/hid", "real/two", "real/two/in"]) mkdirSync(at(dir), { recursive: true });
+  for (const [dir, text] of [["vis", "visible"], ["vis/hid", "hidden"], ["real/two", "visible"], ["real/two/in", "hidden"]]) writeFileSync(at(`${dir}/notes.txt`), `${text}-secret\n`);
+  for (const [link, to] of [["hid", "vis/hid"], ["two", "hop"], ["hop", "real/two"], ["mid", "real"], ["in", "real/two/in"]]) symlinkSync(at(to!), at(link!));
+  for (const seen of ["two", "mid/two"]) {
+    const linked = confinedRunner(await surveyed({ writeRoot: home, protectedPaths: [at("vis"), at(seen)], hiddenPaths: [at(""), at("hid"), at("in")] }), stage, home);
+    const { out } = await linked.run(["vis", "hid", "vis/hid", seen, "real/two", `${seen}/in`, "real/two/in", "in"].map((dir) => `echo "[${dir}] $(cat ${sh(at(`${dir}/notes.txt`))} 2>/dev/null)"`).join("; "));
+    assert.equal(out, ["[vis] visible-secret", "[hid] ", "[vis/hid] ", `[${seen}] visible-secret`, "[real/two] visible-secret", `[${seen}/in] `, "[real/two/in] ", "[in] "].map((one) => `${one}\n`).join(""));
+  }
 
   // 看得见的项目只读：改、删、建，或者从硬链接、软链接那一头写回去，都不行。
   for (const command of [

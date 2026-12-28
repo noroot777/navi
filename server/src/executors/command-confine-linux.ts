@@ -12,12 +12,11 @@
 //    `/proc/sys` 里的内核参数照样写得进去（`core_pattern` 一改就是在沙箱外以 root 执行命令）。
 //  · 不能带 `--die-with-parent`：哨兵要活过 Navi 重启。
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { realPath } from "./agy-scope-gate.js";
 import type { ConfinedLaunch } from "./command-confine.js";
-import { readScope, type WriteConfinement } from "./write-confine.js";
+import { realIn, spelledScope, type WriteConfinement } from "./write-confine.js";
 
 /** 过滤规则从哪个描述符递进去：0–2 是标准流，3 是放行闸（monitor-spawn.ts）。 */
 const FILTER_FD = 4;
@@ -70,18 +69,18 @@ const BASE = [
   "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--remount-ro", "/proc",
 ];
 
-const kindOf = (path: string): "dir" | "file" | null => {
-  try { return statSync(path).isDirectory() ? "dir" : "file"; } catch { return null; }
-};
 const isInside = (root: string, path: string) => path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
 
-/** 在整盘只读的底上，从外往里一层层盖：拒读的盖成空的，里面看得见的再原样挂回来（只读）。 */
+/** 在整盘只读的底上，从外往里一层层盖：拒读的盖成空的，里面看得见的再原样挂回来（只读），用软链接登记的把那个链接也补上。 */
 export function bubblewrapMounts(confine: WriteConfinement): string[] {
-  const scope = readScope(confine);
-  const opens = new Set([scope.root, ...scope.dirs, ...scope.files].map(realPath));
-  const layers = [
+  const scope = spelledScope(confine);
+  const real = realIn(confine);
+  const spelled = [scope.root, ...scope.dirs, ...scope.files];
+  const opens = new Set(spelled.map(real));
+  const layers: { path: string; open: boolean; to?: string }[] = [
     ...[...opens].map((path) => ({ path, open: true })),
-    ...[...new Set(scope.denied.map(realPath))].filter((path) => !opens.has(path)).map((path) => ({ path, open: false })),
+    ...spelled.filter((path) => !opens.has(path)).map((path) => ({ path, open: true, to: real(path) })),
+    ...[...new Set(scope.denied.map(real))].filter((path) => !opens.has(path)).map((path) => ({ path, open: false })),
   ].sort((a, b) => a.path.length - b.path.length);
   const placed: typeof layers = [{ path: "/", open: true }];
   const mounts: string[] = [];
@@ -89,10 +88,11 @@ export function bubblewrapMounts(confine: WriteConfinement): string[] {
   for (const layer of layers) {
     // 跟外面那一层一个样的不用再盖；拒读的里面更不能盖 —— 挂载点会把看不见的项目叫什么露出来。
     const outer = placed.findLast((one) => isInside(one.path, layer.path))!;
-    const kind = outer.open === layer.open ? null : kindOf(layer.path);
+    const kind = outer.open === layer.open ? null : confine.disk?.kind[layer.path];
     if (!kind) continue;
     placed.push(layer);
-    if (layer.open) mounts.push("--ro-bind", layer.path, layer.path);
+    if (layer.to) mounts.push("--symlink", layer.to, layer.path);
+    else if (layer.open) mounts.push("--ro-bind", layer.path, layer.path);
     else if (kind === "file") mounts.push("--ro-bind", "/dev/null", layer.path);
     else { mounts.push("--tmpfs", layer.path); blanks.push(layer.path); }
   }
