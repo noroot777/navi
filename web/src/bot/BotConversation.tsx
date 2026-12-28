@@ -1,12 +1,13 @@
 import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ProjectView, Task, TaskListItem } from "@navi/shared";
-import { BOT_AGENT_TYPES, BOT_COMPACT_FOCUS_MAX, splitBotTaskRefs, type BotView } from "@navi/shared/bot";
+import { botAgentTypes, BOT_COMPACT_FOCUS_MAX, splitBotTaskRefs, type BotView } from "@navi/shared/bot";
 import type { TimelineNotice } from "@navi/shared/timeline-notice";
 import { Broom, Stack } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
 import type { Notify } from "../lib/notify.ts";
 import { TaskContentShown } from "../lib/taskViewing.ts";
 import { useConversation } from "../lib/useConversation.ts";
+import { useHostInfo } from "../lib/useHostInfo.ts";
 import { useSkills } from "../lib/useSkills.ts";
 import { blocker, shown, useTaskActions } from "../lib/useTaskActions.ts";
 import { endedMonitorIds, trayMonitors } from "../monitors/monitorTray.ts";
@@ -87,6 +88,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
     setMonitorSpot(monitorId ? { monitorId } : null);
     onPanel("monitors");
   };
+  const host = useHostInfo();
   const skills = useSkills({ agentType: task.agentType, projectId: task.projectId, enabled: true });
   const [contextDialog, setContextDialog] = useState<"compact" | "clear" | null>(null);
 
@@ -190,7 +192,7 @@ function BotConversationView({ bot, header, task, projects, allTasks, panel, onP
           }}
           skills={skills.skills}
           askCopy={ASK_COPY}
-          standingTypes={BOT_AGENT_TYPES}
+          standingTypes={botAgentTypes(host?.platform)}
           onSend={botReplySend({ task, conversation, notify })}
           onStop={shown(actions?.stop) ? async () => {
             try { await api.stopTask(task.id); } catch (reason) { notify(reason instanceof Error ? reason.message : String(reason)); }
