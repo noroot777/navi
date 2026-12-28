@@ -29,6 +29,7 @@ import { openCodexAppServer } from "./codex-app-server.js";
 import { readCodexAppServerState } from "./codex-app-server-state.js";
 import { codexTurnError } from "./model-failure.js";
 import { codexChangeWrites, codexCommandCwd } from "./tool-writes.js";
+import { withCodexProgram } from "./codex-program.js";
 import { codexConfinedExecArgs, codexConfinedExtraArgs } from "./write-confine.js";
 
 // Drives the real `codex` CLI in non-interactive JSON mode (prompt via stdin, `-`).
@@ -126,9 +127,14 @@ export class CodexExecutor implements AgentExecutor {
     }, opts.sessionId);
   }
 
+  /** 只读回合：把 codex 自己的程序放进读得到的范围。只有任务回合非跑命令不可。 */
+  private confineFor(opts: RunOpts): RunOpts["confine"] {
+    return opts.confine && withCodexProgram(opts.confine, { bin: this.bin, cwd: opts.cwd, env: { ...this.env(), ...opts.env } }, !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId]);
+  }
+
   run(opts: RunOpts): RunHandle {
     const contextNotBeforeMs = Date.now();
-    const args = this.execArgs(opts, opts.sessionId ?? "");
+    const args = this.execArgs({ ...opts, confine: this.confineFor(opts) }, opts.sessionId ?? "");
     const commandLine = redactSecrets(`${this.bin} ${args.join(" ")} <prompt via stdin>`);
     const child = spawnForRun(opts.cwd, this.bin, args, opts.prompt, { ...this.env(), ...opts.env }, opts.detach);
     const lifecycle = { stopRequested: false };
@@ -172,7 +178,7 @@ export class CodexExecutor implements AgentExecutor {
       cliCommand: opts.cliCommand,
       cliState: opts.cliState,
       sessionId: opts.sessionId,
-      confine: opts.confine,
+      confine: this.confineFor(opts),
       withoutNaviMcp: opts.withoutNaviMcp,
       model: opts.model ?? this.model,
       images: opts.images,

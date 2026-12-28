@@ -16,9 +16,9 @@
 import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { botAgentTypes } from "@navi/shared/bot";
 import { runEnvForOwner } from "./auth/run-env.js";
 import { sealedConfinement } from "./bot/confine.js";
-import { botAgentRefusal } from "./bot/registry.js";
 import type { AgentExecutor } from "./executors/types.js";
 import { BOTS_DIR } from "./paths.js";
 import { runToolless } from "./toolless-run.js";
@@ -57,7 +57,7 @@ export async function runToollessCli(executor: AgentExecutor, prompt: string, ru
   if (!CONFINABLE.has(executor.type)) {
     throw new Error(`${run.label}只能用 claude、codex 或 antigravity：${executor.label} 没法在起跑时关掉工具、关进沙箱，请在设置里换一个`);
   }
-  if (botAgentRefusal(executor.type)) {
+  if (!botAgentTypes(process.platform).includes(executor.type)) {
     throw new Error(`${run.label}在 Windows 上只能用 claude：${executor.label} 在 Windows 上没有能用的只读沙箱，请在设置里换一个`);
   }
   const env = await runEnvForOwner(run.owner, executor.type);

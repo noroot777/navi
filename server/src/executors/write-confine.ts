@@ -15,8 +15,8 @@
 //    读按 `sandbox.filesystem.denyRead / allowRead`（allowRead 在拒读区里开口，开口里更具体的 denyRead 照拒），关掉「出沙箱
 //    重跑」。deny 压过用户自己配的 allow。Windows 上没有这层沙箱，换一份只靠规则的（claudeWindowsSettings）。
 //  · codex：权限配置档（`default_permissions` + `[permissions.<档>.filesystem]`）：根只读、①none、②read / 家目录 write、
-//    ③none，最具体的那条生效；`/tmp`、`$TMPDIR` 不可写；网络不通；审批策略 never = 沙箱拒了就是拒了。exec 走 `-c`，
-//    app-server 走线程参数的 `config`（线程和回合不再单传 sandbox，免得盖掉配置档）。Windows 上不让用（codexBotFilesystem）。
+//    ③none，最具体的那条生效；Linux 上不是这么算的，另有写法（codex-paths.ts `linuxTable`）。`/tmp`、
+//    `$TMPDIR` 不可写；网络不通；审批策略 never = 沙箱拒了就是拒了。exec 走 `-c`，app-server 走线程参数的 `config`（线程和回合不再单传 sandbox，免得盖掉配置档）。Windows 上不让用（codexBotPermissions）。
 // 目录名里的通配字符两边都要转义，各有各的写法（claude-paths.ts、codex-paths.ts；claude 在 Windows 上见 windowsRulePath）。
 // 两边都把执行器 profile 里能把沙箱改回去的参数摘掉（同计划回合的 planSafeExtraArgs）。
 // agy 的规则语义不一样（拒压过一切、要问人就断轮），单独在 agy-confine.ts。
@@ -31,7 +31,7 @@ import { expandHome } from "../git.js";
 import { claudeRuleExact, claudeRulePath, claudeSandboxFilesystem } from "./claude-paths.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
 import { readGateHook } from "./claude-read-gate.js";
-import { codexFilesystem, codexWorkspaceRoots, type CodexFilesystem } from "./codex-paths.js";
+import { codexPermissions, codexSkipped, type CodexFilesystem, type CodexPermissions } from "./codex-paths.js";
 import { surveyDisk, type DiskSurvey } from "./disk-survey.js";
 
 export interface WriteConfinement {
@@ -136,7 +136,7 @@ const windowsRulePath = (path: string) =>
  *  · **命令行工具整个关掉**。那儿没有系统沙箱兜底，claude 只看命令像不像只读的：开口放开之后，`grep -r`、`find`、`ls -R`、带
  *    通配符的 `cat` 指着看得见的项目就直接放行，把套在里面的看不见的子项目一起读出来。文件工具不会：Read、Grep、Glob
  *    逐个文件比拒读规则，大小写、共享路径、`\\?\`、短名、联接都绕不过去。
- *  · **不传 `sandbox`**。claude 的 Windows 沙箱眼下没开放，看它自带的程序，做法跟 codex 那边一样（codexBotFilesystem），是往目录上加拒绝
+ *  · **不传 `sandbox`**。claude 的 Windows 沙箱眼下没开放，看它自带的程序，做法跟 codex 那边一样（codexBotPermissions），是往目录上加拒绝
  *    权限、给不存在的路径建占位目录。拒读名单里有整个用户目录，哪天开放了就会改到用户原有的权限。
  *  · **另加一道钩子替人答话**：共享里的、名字像短名的，规则放行了 claude 也还要问（claude-read-gate.ts）。
  */
@@ -192,28 +192,30 @@ export const CODEX_BOT_PERMISSIONS = "navi_bot";
 export const CODEX_WINDOWS_REFUSAL = "codex 在 Windows 上不能当 Bot：它的沙箱挡读取的办法是往目录上加拒绝权限，会改掉你用户目录里所有文件的权限，"
   + "还会把不存在的文件路径建成文件夹。请换成 claude。";
 
+/** Linux 上以 root 跑 Navi 时。0.177.3 实测：沙箱里的 `/proc` 是可写的，root 改得动 `/proc/sys` 里的内核参数。 */
+export const CODEX_ROOT_REFUSAL = "Navi 以 root 身份跑在 Linux 上时，codex 不能当 Bot：它的沙箱关不住 root，里面的命令改得了系统的内核参数，"
+  + "能借它跳出沙箱去改项目。请换一个普通用户跑 Navi，或者换成 claude。";
+
 /**
- * codex 权限配置档里的文件系统表（写法见 codex-paths.ts）。
+ * codex 的权限配置档（写法见 codex-paths.ts）。
  *
  * Windows 上直接拒，codex 0.149.1 在真机上没有一档能用：
  *  · elevated：给拒读的目录加上能继承的拒绝权限（针对 CodexSandboxUsers 组），底下每个文件都被改到，名单清空之后也撤不掉；
  *    `navi.db-wal` 这种还不存在的路径被建成了目录。
  *  · unelevated、没配沙箱：带着拒读项起不了会话（`cannot enforce deny-read restrictions directly`）。
  */
-export function codexBotFilesystem(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexFilesystem {
+export function codexBotPermissions(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexPermissions {
   if (platform === "win32") throw new Error(CODEX_WINDOWS_REFUSAL);
-  const { root, dirs, files, denied } = readScope(confine);
-  return codexFilesystem({ root, opens: [...dirs, ...files], denied });
+  const { root, dirs, files, denied } = readScope(confine, platform);
+  return codexPermissions({ root, opens: [...dirs, ...files], denied }, platform);
 }
 
-/** 整个权限配置档。 */
-function codexBotPermissions(confine: WriteConfinement): Record<string, unknown> {
-  const { dirs, files } = readScope(confine);
-  const roots = codexWorkspaceRoots([...dirs, ...files]);
-  return {
-    filesystem: codexBotFilesystem(confine),
-    ...(roots.length ? { workspace_roots: Object.fromEntries(roots.map((path) => [path, true])) } : {}),
-  };
+export const codexBotFilesystem = (confine: WriteConfinement, platform?: NodeJS.Platform): CodexFilesystem => codexBotPermissions(confine, platform).filesystem;
+
+/** 看得见、codex 这一轮却读不到的项目和原因。 */
+export function codexShut(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): { path: string; why: string }[] {
+  const { root, dirs, files, denied } = readScope(confine, platform);
+  return codexSkipped({ root, opens: [...dirs, ...files], denied }, platform);
 }
 
 /** `-c` 的值按 TOML 读；内联表的键一律加引号。 */

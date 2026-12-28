@@ -7,14 +7,15 @@ import { botAgentTypes } from "@navi/shared/bot";
 import { isAccountHolder, ownerIdOf, type Actor } from "../auth/context.js";
 import { db } from "../db/index.js";
 import { bots } from "../db/schema.js";
-import { CODEX_WINDOWS_REFUSAL } from "../executors/write-confine.js";
+import { CODEX_ROOT_REFUSAL, CODEX_WINDOWS_REFUSAL } from "../executors/write-confine.js";
 
 export type BotRow = typeof bots.$inferSelect;
 
 export const BOT_AGENT_REFUSAL = "Bot 目前只能用 claude、codex 或 antigravity：只读沙箱只在这几个执行器上接好了。";
 
 /** Bot 自己用这个执行器行不行；不行给原因，行给 null。 */
-export function botAgentRefusal(agent: AgentType, platform: NodeJS.Platform = process.platform): string | null {
+export function botAgentRefusal(agent: AgentType, platform: NodeJS.Platform = process.platform, root = process.getuid?.() === 0): string | null {
+  if (agent === "codex" && platform === "linux" && root) return CODEX_ROOT_REFUSAL;
   if (botAgentTypes(platform).includes(agent)) return null;
   if (platform !== "win32") return BOT_AGENT_REFUSAL;
   return agent === "codex" ? CODEX_WINDOWS_REFUSAL : "Windows 上 Bot 目前只能用 claude：别的执行器在 Windows 上没有验证过的只读沙箱。";

@@ -126,7 +126,7 @@ const shot = await upload("截图 1.png", "图的字节");
   const claude = claudeConfinedSettings(frame.confine) as { permissions: { allow: string[] }; sandbox: { filesystem: { denyRead: string[]; allowRead: string[] } } };
   assert.ok(claude.permissions.allow.includes(`Read(/${shot.path})`) && !claude.permissions.allow.some((rule) => rule.includes(`${UPLOADS_DIR}/**`)));
   assert.ok(claude.sandbox.filesystem.allowRead.includes(shot.path) && claude.sandbox.filesystem.denyRead.includes(UPLOADS_DIR));
-  const codex = codexBotFilesystem(frame.confine);
+  const codex = codexBotFilesystem(frame.confine, "darwin");
   assert.deepEqual([codex[shot.path], codex[UPLOADS_DIR]], ["read", "none"]);
 }
 {

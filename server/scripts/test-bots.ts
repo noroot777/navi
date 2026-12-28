@@ -309,7 +309,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     "--dangerously-skip-permissions", "--settings", "{}", "--add-dir=/", "--setting-sources", "user", "--verbose",
   ]), ["--verbose"], "能把沙箱改回去的 profile 参数全摘掉");
 
-  const table = confine.codexBotFilesystem(box);
+  const table = confine.codexBotFilesystem(box, "darwin");
   assert.equal(table["/"], "read");
   assert.equal(table["/Users"], "none");
   assert.equal(table["/srv/parent"], "none");
@@ -361,7 +361,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     has(linux.denyRead, ["/U", "/U/vis", "/opt"]);
     assert.deepEqual(linux.allowRead, ["/U/me/bots/b1", "/U/[[]hp]/kid"], "把它包在里面的开口收回，别的照开");
 
-    const codex = confine.codexBotFilesystem(odd);
+    const codex = confine.codexBotFilesystem(odd, "darwin");
     for (const path of ["/U/vis/[[]sec]", "/U/vis/w[*]q[?]", "/U/vis/b?k[[]1]", "/U/[[]bv] (1)/x", "/opt/[[]o]/p"]) assert.deepEqual([codex[path], codex[`${path}/**`]], ["none", "none"], path);
     assert.equal(codex["/U/vis/plain"], "none");
     assert.equal(Object.keys(codex).some((path) => path.includes("hp]")), false, "外面已经整片拒掉的不写：通配写法的拒读压过一切，里面的开口会开不了");
@@ -371,6 +371,9 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     assert.ok(confine.codexConfinedExecArgs(odd).some((arg) => arg.startsWith('permissions.navi_bot.workspace_roots={"/U/[bv] (1)"=true')));
     assert.equal(":workspace_roots" in table, false, "名字普通的不加");
   }
+
+  // Linux 上 codex 的表是另一种写法。
+  if (process.platform !== "win32") (await import("./bot-codex-linux-cases.js")).codexLinuxCases(stage);
 
   // Windows：规则写法、大小写、方括号、文件本身；命令行工具整个关掉；不传会改目录权限的沙箱。真 CLI 的行为见 claudeWindowsSettings。
   const win = confine.claudeConfinedSettings({
