@@ -1,5 +1,6 @@
 // test-bot-monitor.ts 里「这台 Windows 套不套得上」的判断（executors/command-confine-win.ts）：一时没起来的说得出原因、隔一阵
-// 再试，一次比一次隔得久；确定不支持的、确定能用的只看一次。PowerShell 换成一个假的，所以在 macOS、Linux 上跑。
+// 再试，一次比一次隔得久；确定不支持的、确定能用的只看一次。还有起它的那条命令行带着停服务时认人的记号。PowerShell 换成一个
+// 假的，所以在 macOS、Linux 上跑。
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -9,7 +10,7 @@ export async function runProbeCases(): Promise<void> {
   const log = join(process.env.SystemRoot!, "runs");
   mkdirSync(dirname(powershell), { recursive: true });
   /** 下一次起它时怎么反应。 */
-  const answers = (body: string) => writeFileSync(powershell, `#!/bin/sh\necho run >>'${log}'\n${body}\n`, { mode: 0o755 });
+  const answers = (body: string) => writeFileSync(powershell, `#!/bin/sh\n[ "$1" = -NoLogo ] || exit 9\necho run >>'${log}'\n${body}\n`, { mode: 0o755 });
   const runs = () => readFileSync(log, "utf8").split("\n").length - 1;
   const { DATA_DIR } = await import("../src/paths.js");
   const left = join(DATA_DIR, "sandbox-left.txt");
@@ -21,7 +22,7 @@ export async function runProbeCases(): Promise<void> {
   const later = (minutes: number) => { ahead += minutes * 60_000 + 1_000; };
   try {
     globalThis.setInterval = ((run: () => void) => { look = run; return { unref() { return this; } }; }) as never;
-    const { securityEnvironmentProblem } = await import("../src/executors/command-confine-win.js");
+    const { securityEnvironmentLaunch, securityEnvironmentProblem } = await import("../src/executors/command-confine-win.js");
     answers("echo 'Add-Type : out of memory' >&2; exit 1");
     const first = securityEnvironmentProblem()!;
     assert.ok(first.includes("out of memory") && !first.includes("24H2"), first);
@@ -71,6 +72,11 @@ export async function runProbeCases(): Promise<void> {
       assert.ok(fresh.securityEnvironmentProblem()?.includes(said), label);
       assert.equal(runs(), before + 1, `${label}：定论不用再试`);
     }
+
+    // 停服务时按命令行里的记号绕开它（真停一次的在 bot-monitor-win-restart-cases.ts）。上面那个假的只认得原样的参数，记号不能混进去。
+    const { agentWrapPids } = await import("../../scripts/platform.mjs");
+    const relay = securityEnvironmentLaunch("echo x", { writeRoot: DATA_DIR, protectedPaths: [], readFiles: [], hiddenPaths: [] }, join(DATA_DIR, "monitor-x.log"));
+    assert.deepEqual(agentWrapPids([{ pid: 7, command: [relay.file, ...relay.args].join(" ") }]), [7]);
   } finally {
     Date.now = now;
     globalThis.setInterval = every;

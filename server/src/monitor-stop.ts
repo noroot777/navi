@@ -121,9 +121,8 @@ export async function stopMonitor(monitorId: string, reason = "被停掉了"): P
       const after = (await db.select().from(monitors).where(eq(monitors.id, monitorId))).at(0);
       return toTaskMonitor(after ?? row);
     }
-    // 已经不是运行态了。**但「卡片上写着停了」不等于那个进程真的没了**:win32 那一侧没有
-    // 放行闸(见 monitor-spawn.ts),① 的取消标记落下时命令可能已经开工。所以这里按**资源
-    // 责任**再核一遍而不是看状态就返回 —— 这正是前几轮反复钉的那条判据。
+    // 已经不是运行态了。**但「卡片上写着停了」不等于那个进程真的没了**,所以这里按**资源责任**
+    // 再核一遍而不是看状态就返回 —— 这正是前几轮反复钉的那条判据。
     // 追空的那一档这里什么都不做:没有落点可打,而**身份还在这一行上**(命令、pid、记号),
     // 没有任何东西正在消失。留档发生在身份真要被销毁的那一刻 —— 删除/归档走的
     // `accountForLiveProcesses`(第 13 轮审查 F1-B,见 monitor-reclaim.ts)。

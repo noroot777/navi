@@ -13,21 +13,12 @@
 // 「以后定时再保存」不构成资源交接,所以这一层不靠它,而是**换顺序**:
 //
 //   ① 先落身份行(pid 还空着 = 创建意图)。落不下去 ⇒ 什么都没起,干净地 409。
-//   ② 起进程 —— 它停在放行闸前面,还没 exec 用户的命令(POSIX,见 monitor-spawn.ts)。
+//   ② 起进程 —— 它停在放行闸前面,还没 exec 用户的命令(见 monitor-spawn.ts)。
 //   ③ 把 pid 补上。补不上 ⇒ **不放行**,命令从未开工;照旧补一刀 + 走回收圈兜底。
 //   ④ 挂上运行时(tail、到期定时器、退出回调)—— 这时它还停在闸前面,必然还活着。
 //   ⑤ 放行。命令从这一刻才开工,而它的身份早在 ① 就落库了。
 //
-// 残余窗口只有一处,**在 win32**:那一侧没有放行闸(`cmd.exe` 里没有可靠的「从第 3 号句柄读
-// 一行」写法),所以 ③ 之前命令可能已经在跑。**但它不再是「找不回来」**:`spawn` 一返回就把
-// `{pid, 这一刻}` 同步写进日志旁边的身份边条(monitor-spawn.ts),重启那一侧拿它按代次认回来
-// (`processStartedNear`,见 monitors.ts 的 `reattachMonitors`)。剩下的差别只有「闸」本身:
-// win32 上命令可能在身份落库之前就开工,**这条差别未在 Windows 真机验证**(约定见根 AGENTS.md)。
-//
-// 而那个边条自己也会写不下来(盘满、目录权限)。两样都没有时,那条命令可能已经开工而**重启后
-// 谁都再也定位不到它** —— 这正是 ① 换顺序要消掉的那一幕,只是从「库」挪到了「闸与边条」。所以
-// 交接可不可恢复由 spawn 层显式答(`handoverRecoverable`),答不出是就**拒这次创建**:就地拿
-// 句柄收掉它、照实说。POSIX 恒有闸,所以这一档只可能在 win32 出现(第 10 轮审查 F2-C)。
+// Windows 走同一套:闸在中转的标准输入上(monitor-spawn-win.ts)。
 //
 // ── 不变量:**起了进程 ⇒ 这段生命周期只有一个出口**(第 9 轮审查 F2)─────────────────
 //
@@ -285,6 +276,8 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
       stopWhen: input.stopWhen?.trim() || null,
       // 还没开始跑,自然一行都没命中过（这一列的语义见 schema-monitors.ts 的 `hitLine`）。
       hitLine: null, finishingSince: null,
+      // 两边平台都有闸了(monitor-spawn.ts);重启后「pid 还空着 = 没开工」这句话凭的就是它。
+      spawnGated: true,
       // **同一个瞬间**算两列：分别取 Date.now() 会差 1ms，而对外那个到期时刻是
       // `started_at + timeout_ms` 现算的（见 toTaskMonitor），差值会变成「库里写的」与
       // 「卡片显示的」不一致。
@@ -345,7 +338,7 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
       return { ok: false, status: 409, error: `哨兵登记失败，那条命令一个字都没开始跑：${detail(e)}` };
     }
 
-    // ② 起进程。POSIX 上它停在放行闸前面，还没 exec 用户的命令。
+    // ② 起进程。它停在放行闸前面，还没 exec 用户的命令。
     //
     // **同步抛出也要收尾**:这一层的契约是「要么给句柄、要么给一句话」(见 monitor-spawn.ts),
     // 但契约靠调用方兜住才算数 —— 漏在外面的话,一个 `mkdirSync` 失败就会带着整个
@@ -375,21 +368,6 @@ export async function startMonitor(input: StartMonitorInput): Promise<StartMonit
     let handed = false;
     let announced = false;    // 时间线上那句「哨兵已起」写出去了吗(失败时要追一句更正)
     try {
-      // ③-0 **交接要可恢复**。闸和身份边条两样都没有时(只可能是 win32 + 边条写失败),这条
-      //      命令可能已经开工,而 navi 这一刻要是没了就再没有东西能定位它 —— 重启枚举的是
-      //      monitors(pid 还空着)和边条(没写成),两边都指不到那个进程。带着这种交接放行等于
-      //      把「以后谁都收不掉它」写进系统,所以拒(第 10 轮审查 F2-C;判据在 spawn 层的
-      //      `handoverRecoverable`)。要收的那个进程由**句柄**证明所有权,不经过 pid 那条路。
-      if (!spawned.recoverable) {
-        // pid 照旧落到那一行上:它是此刻唯一的线索(启动时刻留空 = 如实记「无从比对」)。
-        await noteProcessClue(row, null);
-        return await abandonRegistration(
-          row,
-          "这次开工交接恢复不了（这一侧没有放行闸，身份边条也写不下来），Navi 一重启就再也定位不到它，所以不放行",
-          spawned,
-        );
-      }
-
       // ③ **身份要齐**。只有号没有代次 = 跨代认不回来,也就不许开工(见文件头第三条不变量)。
       const startedAt = await completeIdentity(spawned.pid);
       if (!startedAt) {

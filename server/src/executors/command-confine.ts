@@ -112,7 +112,7 @@ export type ConfinedLaunch = {
 export function confinedShellLaunch(command: string, confine: WriteConfinement, logPath: string): ConfinedLaunch {
   if (!commandSandboxAvailable()) throw new Error("这台机器上没有能用的系统沙箱，这条命令不能替 Bot 跑");
   if (process.platform === "linux") return bubblewrapLaunch(command, confine);
-  if (process.platform === "win32") return securityEnvironmentLaunch(command, confine);
+  if (process.platform === "win32") return securityEnvironmentLaunch(command, confine, logPath);
   const tmp = join(confine.writeRoot, ".tmp");
   mkdirSync(tmp, { recursive: true });
   return {

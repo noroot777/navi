@@ -94,6 +94,8 @@ export function userShellLaunch(command: string): {
   if (powerShellScript) {
     const script = [
       "$ErrorActionPreference = 'Stop'",
+      // 输出不是终端时，进度条会以一大段 XML 落进日志（第一次用到某个模块就有一条）。
+      "$ProgressPreference = 'SilentlyContinue'",
       "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)",
       "$OutputEncoding = [Console]::OutputEncoding",
       powerShellScriptInvocation(command, powerShellScript[1]!, powerShellScript[0].length),
