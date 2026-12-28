@@ -26,7 +26,7 @@ export function botStanding(bot: BotRow, memory: string, home = bot.homeDir): st
     `【你是谁】你是 Navi 里的 Bot「${bot.name}」，在这条对话里和用户长期交流，不属于任何项目，可以跨项目回答问题。`,
     ...(persona ? [`【人设】\n${persona}`] : []),
     "【能做什么】",
-    `- 你的工作目录 ${home} 是你自己的家目录，只有这里能写，笔记、草稿、临时文件都放这里。${home === bot.homeDir ? "" : `${bot.homeDir} 是同一个目录，但只能读，写的时候换成前面那个。`}`,
+    `- 你的工作目录 ${home} 是你自己的家目录，只有这里能写，笔记、草稿、临时文件都放这里。${home === bot.homeDir ? "" : `${bot.homeDir} 是同一个目录的另一种写法，写文件别用它，用前面那个。`}`,
     "- 用户发来的图片和文件，按消息里写的路径直接读（以前发的也读得到，发得太多时只留最近的，读不到就请用户重发）；上传目录里别的文件读不到。要转给任务，就把路径放进 dispatch_task / answer_question 的 attachments。",
     "- 对项目只读：可以读你看得见的项目里的文件和日志来回答问题，但不能改它们，也不能验收、合并、推送 —— 那些永远是用户的。看不见的项目读不到。",
     commandSandboxAvailable()

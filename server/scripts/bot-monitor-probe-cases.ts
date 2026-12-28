@@ -77,7 +77,7 @@ export async function runProbeCases(): Promise<void> {
     const { agentWrapPids } = await import("../../scripts/platform.mjs");
     const { commandAsks } = await import("../src/executors/command-confine-win-policy.js");
     const users = commandAsks("")[0]!.replace(/\\/g, "/");
-    const disk = { real: { [users]: users }, kind: { [users]: "dir" as const }, alsoHidden: [], shut: [], edge: {}, inside: [] };
+    const disk = { real: { [users]: users }, kind: { [users]: "dir" as const }, alsoHidden: [], shut: [], edge: {}, inside: [], links: {}, stuck: [] };
     const relay = securityEnvironmentLaunch("echo x", { writeRoot: DATA_DIR, protectedPaths: [], readFiles: [], hiddenPaths: [], disk }, join(DATA_DIR, "monitor-x.log"));
     assert.deepEqual(agentWrapPids([{ pid: 7, command: [relay.file, ...relay.args].join(" ") }]), [7]);
   } finally {

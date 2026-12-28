@@ -2,13 +2,14 @@
 // 放行的干脆不收，整个起不来。放行改走工作区根目录那张表，那里的路径不按通配理解。0.177.3 上用真 CLI 试出来的。
 import { readdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { realPath, within } from "./agy-scope-gate.js";
+import { within } from "./agy-scope-gate.js";
 
 /** 权限档里的文件系统表：路径 → 权限；`:workspace_roots` 那一项管的是工作区根目录表里的每一处。 */
 export type CodexFilesystem = Record<string, "read" | "write" | "none" | { ".": "read" }>;
 /** 整个权限配置档。 */
 export type CodexPermissions = { filesystem: CodexFilesystem; workspace_roots?: Record<string, true> };
-type Scope = { root: string; dirs: readonly string[]; files: readonly string[]; denied: readonly string[] };
+/** `real` = 上面这些路径的真实位置，起跑前查盘时问好的（disk-survey.ts）；没列的就是它自己。 */
+export type CodexScope = { root: string; dirs: readonly string[]; files: readonly string[]; denied: readonly string[]; real: Record<string, string> };
 /** 看得见、这一轮却没能开出来的一处，和原因。 */
 export type CodexSkipped = { path: string; why: string };
 type Plan = { root: string; table: CodexFilesystem; opens: readonly string[]; skipped: CodexSkipped[] };
@@ -18,8 +19,8 @@ const isGlob = (path: string) => /[*?[\]]/.test(path);
 /** 这一轮给 codex 的范围，三样是同一次看盘得出来的。 */
 export interface CodexPlan {
   /**
-   * 家目录在 codex 里用哪个写法。Linux 上它只把解开软链接之后的位置挂成可写，经软链接的写法在沙箱里根本不存在，所以工作目录、
-   * 告诉模型的家目录都用真实位置；原来的写法只能读。
+   * 家目录在 codex 里用哪个写法。它只放行解开软链接之后的位置，所以工作目录、告诉模型的家目录都用真实位置；原来的写法写不了
+   * （Linux 上还能读）。
    */
   readonly home: string;
   readonly permissions: CodexPermissions;
@@ -27,8 +28,11 @@ export interface CodexPlan {
   readonly skipped: readonly CodexSkipped[];
 }
 
-/** 要到盘上看目录，看两次就可能是两个样子：一轮只算这一次，跟着读写范围走（write-confine.ts `planCodex`）。 */
-export function codexPlan(scope: Scope, platform: NodeJS.Platform): CodexPlan {
+/**
+ * Linux 上要到盘上看目录，看两次就可能是两个样子：一轮只算这一次，跟着读写范围走（write-confine.ts `planCodex`）。盘断着时看一眼
+ * 会一直等，所以那一份在子进程里算（codex-plan-child.ts）。
+ */
+export function codexPlan(scope: CodexScope, platform: NodeJS.Platform): CodexPlan {
   const { root, table, opens, skipped } = platform === "linux" ? linuxTable(scope) : nestedTable(scope);
   for (const path of opens) if (!isGlob(path)) table[path] = "read";
   const roots = opens.filter(isGlob);
@@ -38,18 +42,17 @@ export function codexPlan(scope: Scope, platform: NodeJS.Platform): CodexPlan {
   return { home: root, permissions, skipped };
 }
 
-/** 根只读、拒读的 none、开口 read、家目录 write（最具体的路径优先）。 */
-function nestedTable({ root, dirs, files, denied }: Scope): Plan {
+/** 根只读、拒读的 none、开口 read、家目录 write（最具体的路径优先）。给的都得是解开软链接之后的。 */
+function nestedTable({ root, dirs, files, denied }: CodexScope): Plan {
   const opens = [...dirs, ...files];
-  const inside = (outer: string, inner: string) => within(realPath(outer), realPath(inner));
   const table: CodexFilesystem = { ":minimal": "read", "/": "read" };
   const plain = denied.filter((path) => !isGlob(path));
   for (const path of plain) table[path] = "none";
   for (const path of denied.filter(isGlob)) {
     // 通配写法的拒读压过一切，里面的开口也开不了。外面已经整片拒掉的就不必再写。
-    if (!opens.some((open) => inside(open, path)) && plain.some((outer) => inside(outer, path))) continue;
+    if (!opens.some((open) => within(open, path)) && plain.some((outer) => within(outer, path))) continue;
     // 反斜杠在这里也是转义符，没有稳当的字面写法，当成任意一个字。
-    const exact = realPath(path).replace(/[*?[{}]/g, "[$&]").replaceAll("\\", "?");
+    const exact = path.replace(/[*?[{}]/g, "[$&]").replaceAll("\\", "?");
     table[exact] = "none";
     table[`${exact}/**`] = "none";
   }
@@ -80,13 +83,14 @@ const holds = (outer: string, inner: string) => inner === outer || inner.startsW
  *
  * 每一项都从同一份额度里扣，放不下的不开；看得见却没开出来的，不管为什么，都带着原因记进 `skipped`。
  */
-function linuxTable(scope: Scope): Plan {
-  const root = realPath(scope.root);
-  const reads = new Set([...scope.files, ...scope.dirs].map(realPath));
+function linuxTable(scope: CodexScope): Plan {
+  const realOf = (path: string) => scope.real[path] ?? path;
+  const root = realOf(scope.root);
+  const reads = new Set([...scope.files, ...scope.dirs].map(realOf));
   /** 要开的，两种写法都算：软链接本身可能放在藏着的目录里。 */
   const wanted = [...new Set([...reads, ...scope.files, ...scope.dirs])];
   const open = new Set([root, ...reads]);
-  const denied = new Set(scope.denied.map(realPath).filter((path) => !open.has(path)));
+  const denied = new Set(scope.denied.map(realOf).filter((path) => !open.has(path)));
   const hidden = (path: string): boolean => denied.has(path) || (!open.has(path) && dirname(path) !== path && hidden(dirname(path)));
   const holes = [...denied].filter((path) => !hidden(dirname(path)));
 
@@ -129,6 +133,8 @@ function linuxTable(scope: Scope): Plan {
     const chain = [...outer, real];
     for (const name of names) {
       const at = join(path, name);
+      // 本来就藏着的不去碰：断开的盘多半就在那几处。
+      if (denied.has(join(real, name))) continue;
       const target = resolved(join(real, name));
       if (typeof target !== "string") { if (target) skipped.set(at, `软链接解不开（${target.problem}）`); }
       else if (!hidden(target)) inner.push([at, target]);
@@ -142,7 +148,7 @@ function linuxTable(scope: Scope): Plan {
     }
   };
   // 先放少了就起不来的（附件、git 配置、codex 自己的程序、系统目录），再放整个挂得上的项目，最后才是要拆开的。
-  const spellings = (paths: readonly string[]) => paths.flatMap((path) => [...new Set([realPath(path), path])].map((one) => [one, realPath(path)] as const));
+  const spellings = (paths: readonly string[]) => paths.flatMap((path) => [...new Set([realOf(path), path])].map((one) => [one, realOf(path)] as const));
   for (const [path, real] of spellings(scope.files)) mount(path, real);
   if (!hidden("/")) mount("/", "/");
   if (scope.root !== root) mount(scope.root, root);

@@ -28,11 +28,12 @@
 // （auth/visibility.ts）。服务端代跑的进程也不在执行器的沙箱里：哨兵另套一层同样范围的系统沙箱（command-confine.ts），
 // 托管服务 Bot 不许起（bot/registry.ts）。
 import { expandHome } from "../git.js";
+import { realPath } from "./agy-scope-gate.js";
 import { claudeRuleExact, claudeRulePath, claudeSandboxFilesystem } from "./claude-paths.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
 import { readGateHook } from "./claude-read-gate.js";
-import { codexPlan, type CodexPlan } from "./codex-paths.js";
-import { surveyDisk, type DiskSurvey } from "./disk-survey.js";
+import { codexPlan, type CodexPlan, type CodexScope } from "./codex-paths.js";
+import { askChild, surveyDisk, surveyLinks, type DiskSurvey } from "./disk-survey.js";
 
 export interface WriteConfinement {
   /** 唯一可写的目录（Bot 的家目录，也是这一回合的 cwd）。 */
@@ -43,7 +44,7 @@ export interface WriteConfinement {
   hiddenPaths: string[];
   /** 开口：拒读区里单独放行、只读的文件（git 的全局配置，没有它 git 直接报错退出；用户发给 Bot 的附件）。 */
   readFiles?: string[];
-  /** Windows：上面这些路径在盘上的情况（withDiskSurvey）。没有它，claude 除了家目录什么都读不到。 */
+  /** 上面这些路径在盘上的情况（withDiskSurvey）。没有它，除了家目录什么都读不到。 */
   disk?: DiskSurvey;
   /** codex：上面这些在这一轮里落成的权限表，和没能开出来的（planCodex）。告诉 Bot 的、起跑用的都是这一份。 */
   codex?: CodexPlan;
@@ -56,12 +57,14 @@ export const norm = (value: string) => slashed(expandHome(value)).replace(/\/+$/
 const uniq = (paths: readonly string[]) => [...new Set(paths.map(norm).filter(Boolean))];
 
 /**
- * 范围列全之后、起跑之前过一道：Windows 上把要到盘上问的先问好。别的系统不用。`command` = 这一份要拿去关一条命令
- * （command-confine.ts），里面是还要另外问的路径。
+ * 范围列全之后、起跑之前过一道：把要到盘上问的先问好。`command` = 这一份要拿去关一条命令（command-confine.ts），里面是
+ * 还要另外问的路径。
  */
 export async function withDiskSurvey(confine: WriteConfinement, platform: NodeJS.Platform = process.platform, command?: readonly string[]): Promise<WriteConfinement> {
-  if (platform !== "win32") return confine;
   const opens = uniq(confine.protectedPaths);
+  if (platform !== "win32") {
+    return { ...confine, disk: await surveyLinks({ opens, hidden: uniq(confine.hiddenPaths), others: uniq([confine.writeRoot, ...confine.readFiles ?? []]) }) };
+  }
   // 一个开口都没有，也就没有「套在里面的」要认；关命令的那份名单例外，隐藏目录要一处处写进去拒。
   return { ...confine, disk: await surveyDisk({
     opens, hidden: opens.length || command ? uniq(confine.hiddenPaths) : [],
@@ -82,6 +85,37 @@ export function readScope(confine: WriteConfinement, platform: NodeJS.Platform =
   const open = new Set([root, ...dirs, ...files].map((path) => sameCase(path, platform)));
   return { root, dirs, files, denied: uniq(confine.hiddenPaths).filter((path) => !open.has(sameCase(path, platform))) };
 }
+
+/**
+ * 交给执行器的那一份：登记的写法和解开软链接（联接）之后的真实路径都写上。放行要两种都对得上，拒读得按真实位置才认得出它
+ * 落在哪个开口里；执行器自己遇到指向别处的软链接不替人解。`homes` = 家目录的几种写法，`links` = 拒读区里通到开口的软链接，
+ * 只放行它们自己，不含指着的地方。
+ */
+export function spelledScope(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): ReadScope & { homes: string[]; links: string[] } {
+  // 盘上的事都由子进程问过了（disk-survey.ts），这里不碰盘。没问到的开口不放行。
+  const disk: Pick<DiskSurvey, "real" | "alsoHidden" | "shut" | "links" | "stuck"> = confine.disk ?? { real: {}, alsoHidden: [], links: {}, stuck: [], shut: uniq(confine.protectedPaths).map((path) => ({ path, why: "" })) };
+  const shut = new Set(disk.shut.map(({ path }) => path));
+  const spellings = (paths: readonly string[]) => uniq(paths).flatMap((path) => [path, disk.real[path] ?? path]);
+  const homes = uniq(spellings([confine.writeRoot]));
+  const hidden = spellings(confine.hiddenPaths);
+  const stuck = new Set(disk.stuck);
+  const scope = readScope({
+    writeRoot: confine.writeRoot, protectedPaths: [...homes, ...spellings(uniq(confine.protectedPaths).filter((path) => !shut.has(path)))],
+    // Windows 上没放行就读不到；别处的命令默认读得到用户数据区以外的，要点名拒。
+    hiddenPaths: [...hidden, ...disk.alsoHidden, ...(platform === "win32" ? [] : spellings([...shut]))],
+    // `~/.config/git` 可能就是指向一个看不见的项目的软链接：不能因为它把整个项目放开。
+    readFiles: spellings(confine.readFiles ?? []).filter((path) => !hidden.includes(path) && !stuck.has(path)),
+  }, platform);
+  // 盘断着的那几个，外面已经整片拒掉的就不写：执行器会挨个去解真实路径，一碰就跟着卡住。
+  const opens = [scope.root, ...scope.dirs, ...scope.files];
+  const spare = (path: string) => stuck.has(path) && !opens.some((open) => isWithin(open, path, platform))
+    && scope.denied.some((outer) => !stuck.has(outer) && isWithin(outer, path, platform));
+  const denied = scope.denied.filter((path) => !spare(path));
+  return { ...scope, denied, homes, links: [...new Set(Object.values(disk.links).flat())].filter((link) => denied.some((path) => isWithin(path, link, platform))) };
+}
+
+/** 查过盘的给出真实路径，不再碰盘；没列在范围里的（执行器自己的目录一类，都在本机）就地解。 */
+export const realIn = ({ disk }: WriteConfinement) => (path: string): string => disk?.real[path] ?? realPath(path);
 
 /** 拒读项里落在某个开口之内的（③）：读工具的 deny 规则只列这些 —— 整片的拒读区列进去会把开口一起压死。 */
 function carveOuts(scope: ReadScope, platform: NodeJS.Platform): string[] {
@@ -104,11 +138,11 @@ const claudeRule = (tool: "Edit" | "Read", path: string) => `${tool}(/${claudeRu
 /** claude 的 `--settings` 片段。调用方把它压在别的设置**之后**合并（同名键以这里为准）。 */
 export function claudeConfinedSettings(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): Record<string, unknown> {
   if (platform === "win32") return claudeWindowsSettings(confine);
-  const scope = readScope(confine, platform);
+  const { homes, links, ...scope } = spelledScope(confine, platform);
   const carved = carveOuts(scope, platform);
   // 跟家目录有包含关系的不进拒写名单：deny 压过一切，列进去家目录也写不成了。那几个仍由 acceptEdits 那一层挡着。
   const noEdit = [...new Set([...scope.dirs, ...carved])]
-    .filter((path) => !isWithin(scope.root, path, platform) && !isWithin(path, scope.root, platform));
+    .filter((path) => !homes.some((home) => isWithin(home, path, platform) || isWithin(path, home, platform)));
   return {
     permissions: {
       defaultMode: "acceptEdits",
@@ -121,7 +155,7 @@ export function claudeConfinedSettings(confine: WriteConfinement, platform: Node
     },
     sandbox: {
       enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
-      filesystem: claudeSandboxFilesystem({ opens: [scope.root, ...scope.dirs, ...scope.files], denied: scope.denied }, platform),
+      filesystem: claudeSandboxFilesystem({ opens: [scope.root, ...scope.dirs, ...scope.files], links, denied: scope.denied.filter((path) => !links.includes(path)) }, realIn(confine), platform),
     },
   };
 }
@@ -143,16 +177,7 @@ const windowsRulePath = (path: string) =>
  *  · **另加一道钩子替人答话**：共享里的、名字像短名的，规则放行了 claude 也还要问（claude-read-gate.ts）。
  */
 function claudeWindowsSettings(confine: WriteConfinement): Record<string, unknown> {
-  // 盘上的事都由子进程问过了（disk-survey.ts），这里不碰盘。没问到的开口不放行。
-  const disk: Pick<DiskSurvey, "real" | "alsoHidden" | "shut"> = confine.disk ?? { real: {}, alsoHidden: [], shut: uniq(confine.protectedPaths).map((path) => ({ path, why: "" })) };
-  const shut = new Set(disk.shut.map(({ path }) => path));
-  // 登记的写法和解开联接之后的真实路径都写上：放行要两种都对得上，拒读得按真实位置才认得出它落在哪个开口里。
-  const spellings = (paths: readonly string[]) => uniq(paths).flatMap((path) => [path, disk.real[path] ?? path]);
-  const homes = spellings([confine.writeRoot]);
-  const scope = readScope({
-    writeRoot: confine.writeRoot, protectedPaths: [...homes, ...spellings(uniq(confine.protectedPaths).filter((path) => !shut.has(path)))],
-    hiddenPaths: [...spellings(confine.hiddenPaths), ...disk.alsoHidden], readFiles: spellings(confine.readFiles ?? []),
-  }, "win32");
+  const { homes, ...scope } = spelledScope(confine, "win32");
   const carved = carveOuts(scope, "win32");
   const noEdit = [...scope.dirs, ...carved]
     .filter((path) => !homes.some((home) => isWithin(home, path, "win32") || isWithin(path, home, "win32")));
@@ -206,9 +231,28 @@ export const CODEX_ROOT_REFUSAL = "Navi 以 root 身份跑在 Linux 上时，cod
  *    `navi.db-wal` 这种还不存在的路径被建成了目录。
  *  · unelevated、没配沙箱：带着拒读项起不了会话（`cannot enforce deny-read restrictions directly`）。
  */
-export function planCodex(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): WriteConfinement & { codex: CodexPlan } {
+export async function planCodex(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): Promise<WriteConfinement & { codex: CodexPlan }> {
   if (platform === "win32") throw new Error(CODEX_WINDOWS_REFUSAL);
-  return { ...confine, codex: codexPlan(readScope(confine, platform), platform) };
+  const scope = codexScope(confine, platform);
+  if (platform !== "linux") return { ...confine, codex: codexPlan(scope, platform) };
+  const { lines: [plan], silent } = await askChild<CodexPlan>("codex-plan-child", scope, PLAN_MS);
+  if (!plan) throw new Error(`codex 这一轮起不来：起跑前要看一遍这台机器上有哪些目录，${silent}。可能有哪块盘断开了，接上它或者卸掉它再发一次。`);
+  return { ...confine, codex: plan };
+}
+
+/**
+ * 给 codex 看的范围。放行的写成软链接，codex 自己也会换成它指着的地方；拒读的写成软链接就只拒那个链接：所以只写真实位置。Linux 上
+ * 放行的两种写法都留着，它是一处处挂进去的，换个写法也挂得上。
+ */
+export function codexScope(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexScope {
+  const scope = spelledScope(confine, platform);
+  const real = realIn(confine);
+  const { root, denied } = scope;
+  // 家目录自己的真实位置也在开口里，它另外写成可写的。
+  const [dirs, files] = [scope.dirs, scope.files].map((paths) => paths.filter((path) => real(path) !== real(root)));
+  if (platform === "linux") return { root, dirs, files, denied, real: Object.fromEntries([root, ...dirs, ...files, ...denied].map((path) => [path, real(path)])) };
+  const reals = (paths: readonly string[]) => [...new Set(paths.map(real))];
+  return { root: real(root), dirs: reals(dirs), files: reals(files), denied: reals(denied), real: {} };
 }
 
 /** 没定过就不起，不在这里补算：补出来的跟告诉 Bot 的可能不是一个样子。 */
@@ -221,6 +265,9 @@ export function codexPlanned({ codex }: WriteConfinement): CodexPlan {
 const toml = (value: unknown): string => typeof value === "object" && value !== null
   ? `{${Object.entries(value).map(([key, one]) => `${JSON.stringify(key)}=${toml(one)}`).join(",")}}`
   : JSON.stringify(value);
+
+/** 平常几十毫秒；目录特别多的机器给足时间。 */
+const PLAN_MS = 10_000;
 
 /** Linux 上一个参数连结尾那个 0 最多这么多字节，超了进程起不来，只报一句 `E2BIG`。 */
 const LINUX_ARG_BYTES = 131_072;

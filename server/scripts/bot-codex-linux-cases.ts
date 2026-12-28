@@ -1,4 +1,4 @@
-// Linux 上 codex 当 Bot 的那张表（codex-paths.ts `linuxTable`）、它自己的程序、什么时候不让用。由 test-bots.ts 调。
+// Linux 上 codex 当 Bot 的那张表（codex-paths.ts `linuxTable`）、它自己的程序、什么时候不让用。由 bot-confine-cases.ts 调。
 // 写法是在 Ubuntu 24.04 上拿真 codex 0.177.3 试出来的；这里在哪个系统上都能跑，只认盘上的目录，不起沙箱。
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,6 +8,7 @@ import { botStanding } from "../src/bot/context-view.js";
 import { botAgentRefusal, type BotRow } from "../src/bot/registry.js";
 import { withCodexProgram } from "../src/executors/codex-program.js";
 import { codexConfinedExecArgs, codexThreadSandbox, planCodex, type WriteConfinement } from "../src/executors/write-confine.js";
+import { plannedHere, surveyedHere } from "./surveyed-here.js";
 
 export async function codexLinuxCases(stage: string): Promise<void> {
   const base = join(realpathSync(stage), "codex-linux");
@@ -19,16 +20,16 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   symlinkSync(at("home/bots"), at("home/linkbots"));
   /** `vis` / `hid` 都是 home 里的相对路径。整片 home 总是拒读，跟真实名单一个形状。 */
   const plan = (vis: string[], hid: string[] = [], root = "home/bots/b1") => {
-    const confine = planCodex({
+    const confine = plannedHere(surveyedHere({
       writeRoot: at(root), protectedPaths: vis.map((path) => at(`home/${path}`)), readFiles: [at("home/.gitconfig")],
       hiddenPaths: ["home", "home/bots", "home/.codex", "home/hid", ...hid.map((path) => `home/${path}`)].map(at),
-    }, "linux");
+    }), "linux");
     const { filesystem, workspace_roots } = confine.codex.permissions;
     const pick = (access: string) => Object.keys(filesystem).filter((path) => filesystem[path] === access && path.startsWith(base)).map((path) => path.slice(at("home/").length)).sort();
     return { confine, filesystem, read: pick("read"), none: pick("none"), write: pick("write"), roots: Object.keys(workspace_roots ?? {}).map((path) => path.slice(at("home/").length)).sort() };
   };
 
-  const shutIn = ({ confine }: { confine: ReturnType<typeof planCodex> }) => confine.codex.skipped.filter(({ path }) => path.startsWith(base)).map(({ path }) => path.slice(at("home/").length)).sort();
+  const shutIn = ({ confine }: { confine: ReturnType<typeof plannedHere> }) => confine.codex.skipped.filter(({ path }) => path.startsWith(base)).map(({ path }) => path.slice(at("home/").length)).sort();
 
   const plain = plan(["vis"]);
   assert.equal("/" in plain.filesystem, false, "根写了 read，里面的开口就挂不回来");
@@ -52,10 +53,15 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   const tucked = plan(["vis", "vis/in/away"], ["vis/in"]);
   assert.deepEqual([tucked.read, tucked.none, tucked.roots], [[".gitconfig", "vis/a.txt", "vis/in/away", "vis/sub"], [], ["[bv]"]], "登记的软链接自己放在藏着的目录里，也得走得通");
 
+  // 真起跑时这张表在子进程里算（盘断着会一直等），算出来的一样。
+  const { codex } = await planCodex(tucked.confine, "linux");
+  const ours = (table: object) => Object.entries(table).filter(([path]) => path.startsWith(base));
+  assert.deepEqual([ours(codex.permissions.filesystem), codex.home], [ours(tucked.filesystem), at("home/bots/b1")]);
+
   // 家目录经软链接登记：codex 只让写真实位置，工作目录和告诉模型的家目录跟着用真实位置，原来的写法还读得到。
   const moved = plan(["vis"], [], "home/linkbots/b1");
   assert.deepEqual([moved.write, moved.read], [["bots/b1"], [".gitconfig", "linkbots/b1", "vis"]]);
-  assert.deepEqual([moved.confine.codex.home, planCodex(moved.confine, "darwin").codex.home], [at("home/bots/b1"), at("home/linkbots/b1")]);
+  assert.deepEqual([moved.confine.codex.home, plannedHere(moved.confine, "darwin").codex.home], [at("home/bots/b1"), at("home/bots/b1")]);
   const bot = { name: "b", persona: "", homeDir: at("home/linkbots/b1"), taskId: "t" } as BotRow;
   assert.ok(botStanding(bot, "", at("home/bots/b1")).includes(`工作目录 ${at("home/bots/b1")} `), "照这个写法写得进去");
   assert.equal(botStanding(bot, "", bot.homeDir), botStanding(bot, ""), "两个写法一样就不多说");
@@ -92,7 +98,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   const crowded = plan(["vis/sub", "vis/in"], ["vis/sub/[sec]"]);
   assert.deepEqual(crowded.read, [".gitconfig", "vis/in"], "列不下的不开，别的照开");
   assert.deepEqual(shutIn(crowded), ["vis/sub"], "并且说得出是哪个项目");
-  assert.deepEqual([planCodex(crowded.confine, "darwin").codex.skipped, shutIn(plain)], [[], []]);
+  assert.deepEqual([plannedHere(crowded.confine, "darwin").codex.skipped, shutIn(plain)], [[], []]);
 
   // 告诉 Bot 的和起跑用的是同一份：定下来之后目录里多出再多东西，两边都不变。没定过的不许起，不会悄悄另算一份。
   mkdirSync(at("home/busy/src/[sec]"), { recursive: true });

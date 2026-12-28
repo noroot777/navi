@@ -23,7 +23,7 @@ import { realPath, within, type AgyScope } from "./agy-scope-gate.js";
 import { selfEntry } from "./self-entry.js";
 import { naviMcpServer } from "./navi-mcp-inject.js";
 import { shq } from "./spawn.js";
-import { readScope, type WriteConfinement } from "./write-confine.js";
+import { realIn, spelledScope, type WriteConfinement } from "./write-confine.js";
 
 /** agy 认的几个配置目录名（docs/customization-discovery），加上能带环境变量的 `.gemini`。 */
 const CONFIG_DIRS = [".agents", ".agent", "_agents", "_agent", ".gemini"];
@@ -88,13 +88,8 @@ export function agyConfinedExtraArgs(args: readonly string[]): string[] {
   return kept;
 }
 
-/** 规则里既写原样路径、也写解开软链接之后的（macOS 的 /tmp、/var）。 */
-const spellings = (path: string) => [...new Set([path, realPath(path)])];
 /** 规则写不出来的：带 `*` 的那条拒读，命令沙箱当没有。别的符号（括号、`?` …）都按字面认，1.6.4 上逐个试过。 */
 const unwritable = (path: string) => /[*\n]/.test(path);
-
-// 包不包含按解开软链接之后的比：临时目录一处写 /var、一处写 /private/var。
-const holds = (outer: string, inner: string) => within(realPath(outer), realPath(inner));
 
 /** agy 数据目录里沙箱自带可写的几处：拒上一级压不住，要逐个点名。 */
 const AGY_OPEN = ["browser_recordings", "html_artifacts", "knowledge", "memory", "plugin_data", "scratch", "worktrees"];
@@ -118,7 +113,12 @@ export function agyConfinedSettings(
   confine: WriteConfinement, { env, navi, geminiDir }: { env: SpawnEnv; navi: boolean; geminiDir: string },
 ): { settings: Record<string, unknown>; scope: AgyScope } {
   const home = env.HOME || homedir();
-  const { root, dirs, files, denied } = readScope(confine);
+  const { root, dirs, files, denied } = spelledScope(confine);
+  const real = realIn(confine);
+  // 规则里既写原样路径、也写解开软链接之后的（macOS 的 /tmp、/var）。
+  const spellings = (path: string) => [...new Set([path, real(path)])];
+  // 包不包含按解开软链接之后的比：临时目录一处写 /var、一处写 /private/var。
+  const holds = (outer: string, inner: string) => within(real(outer), real(inner));
   const opens = [root, ...dirs, ...files];
   const holdsOpening = (path: string) => opens.some((open) => holds(path, open));
   const inOpening = (path: string) => opens.some((open) => holds(open, path));

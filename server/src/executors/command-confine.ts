@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { bubblewrapLaunch, bubblewrapWorks } from "./command-confine-linux.js";
 import { securityEnvironmentAsks, securityEnvironmentLaunch, securityEnvironmentProblem } from "./command-confine-win.js";
 import { realPath } from "./agy-scope-gate.js";
-import { readScope, type WriteConfinement } from "./write-confine.js";
+import { realIn, spelledScope, type WriteConfinement } from "./write-confine.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 
@@ -66,18 +66,19 @@ function ancestors(path: string): string[] {
 }
 
 export function sandboxProfile(confine: WriteConfinement, logPath: string): string {
-  const scope = readScope(confine);
-  const root = realPath(scope.root);
-  const readable = [...new Set([...scope.dirs, ...scope.files].map(realPath))].filter((path) => path !== root);
+  const scope = spelledScope(confine);
+  const real = realIn(confine);
+  const root = real(scope.root);
+  const readable = [...new Set([...scope.dirs, ...scope.files].map(real))].filter((path) => path !== root);
   const opens = new Set([root, ...readable]);
-  const denied = [...new Set(scope.denied.map(realPath))].filter((path) => !opens.has(path));
+  const denied = [...new Set(scope.denied.map(real))].filter((path) => !opens.has(path));
   const layers = [
     ...denied.map((path) => ({ path, rule: `(deny file-read* file-write* ${subpath(path)})` })),
     ...readable.map((path) => ({ path, rule: `(allow file-read* ${subpath(path)})(deny file-write* ${subpath(path)})` })),
     { path: root, rule: `(allow file-read* file-write* ${subpath(root)})` },
   ].sort((a, b) => a.path.length - b.path.length);
-  // 通到开口的每一级目录看得见属性（列不出内容）：不少程序会从 `/` 起逐级解析路径。
-  const steps = [...new Set([...opens].flatMap(ancestors))].map((path) => `(literal ${quoted(path)})`);
+  // 通到开口的每一级目录、软链接看得见属性（列不出内容）：不少程序会从 `/` 起逐级解析路径。
+  const steps = [...new Set([...[...opens].flatMap(ancestors), ...scope.links])].map((path) => `(literal ${quoted(path)})`);
   return [
     "(version 1)",
     "(deny default)",

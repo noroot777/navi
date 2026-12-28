@@ -12,11 +12,12 @@
 // 可见集跟回合凭证同一份（bot/scope.ts）。每一轮起跑现算，收回从下一轮起生效（executors/write-confine.ts 头部）。
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { AgentType } from "@navi/shared";
 import { db } from "../db/index.js";
 import { projects } from "../db/schema.js";
 import { resolveNaviDbFile } from "../db/path.js";
 import type { DiskSurvey } from "../executors/disk-survey.js";
-import { withDiskSurvey, type WriteConfinement } from "../executors/write-confine.js";
+import { norm, spelledScope, withDiskSurvey, type WriteConfinement } from "../executors/write-confine.js";
 import { isMultiUser, rootDirOf } from "../auth/mode.js";
 import { BOTS_DIR, DATA_DIR, RUNS_DIR, UPLOADS_DIR } from "../paths.js";
 import type { BotRow } from "./registry.js";
@@ -78,6 +79,19 @@ export function unreadableLines(shut: Readonly<DiskSurvey["shut"]>): string {
     const rest = paths.length > UNREADABLE_NAMED ? ` 等 ${paths.length} 处（没列全，别的地方读不到时多半也在里面）` : "";
     return `- ${paths.slice(0, UNREADABLE_NAMED).join("、")}${rest}：${why}`;
   }).join("\n");
+}
+
+/**
+ * 登记的是软链接的可见项目，命令里只有写真实位置才读得到的，一个一行。那个链接自己在拒读区里：codex 会把放行的路径换成
+ * 真实位置，claude 在 Linux 上把整片换成空的，链接都留不下来。读文件的工具、agy、macOS 上的 claude 两种写法都行；codex 在 Linux
+ * 上两种写法各挂了一份，也不用换。
+ */
+export function relocatedLines(confine: WriteConfinement, agent: AgentType, platform: NodeJS.Platform = process.platform): string {
+  const { disk } = confine;
+  if (!disk || agent !== (platform === "linux" ? "claude" : "codex")) return "";
+  const { dirs, links } = spelledScope(confine, platform);
+  return [...new Set(confine.protectedPaths.map(norm))].filter((path) => dirs.includes(path) && disk.links[path]?.some((link) => links.includes(link)))
+    .map((path) => `- ${path} → ${disk.real[path]}`).join("\n");
 }
 
 /**

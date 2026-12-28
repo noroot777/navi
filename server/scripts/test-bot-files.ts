@@ -12,7 +12,7 @@
 // 跑法（自带临时库）：
 //   npm -w server run test:bot-files
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
@@ -41,8 +41,9 @@ const { Hono } = await import("hono");
 const { authGate } = await import("../src/auth/middleware.js");
 const { UPLOADS_DIR } = await import("../src/paths.js");
 const { BOT_FILES_CHARS, botAttachments } = await import("../src/bot/files.js");
+const { plannedHere, surveyedHere } = await import("./surveyed-here.js");
 const { agyConfinedSettings } = await import("../src/executors/agy-confine.js");
-const { claudeConfinedSettings, planCodex } = await import("../src/executors/write-confine.js");
+const { claudeConfinedSettings } = await import("../src/executors/write-confine.js");
 const { botById } = await import("../src/bot/registry.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
 const { pendingMessageRow } = await import("../src/pending-messages.js");
@@ -126,12 +127,12 @@ const shot = await upload("截图 1.png", "图的字节");
   const claude = claudeConfinedSettings(frame.confine) as { permissions: { allow: string[] }; sandbox: { filesystem: { denyRead: string[]; allowRead: string[] } } };
   assert.ok(claude.permissions.allow.includes(`Read(/${shot.path})`) && !claude.permissions.allow.some((rule) => rule.includes(`${UPLOADS_DIR}/**`)));
   assert.ok(claude.sandbox.filesystem.allowRead.includes(shot.path) && claude.sandbox.filesystem.denyRead.includes(UPLOADS_DIR));
-  const codex = planCodex(frame.confine, "darwin").codex.permissions.filesystem;
-  assert.deepEqual([codex[shot.path], codex[UPLOADS_DIR]], ["read", "none"]);
+  const codex = plannedHere(frame.confine, "darwin").codex.permissions.filesystem;
+  assert.deepEqual([shot.path, UPLOADS_DIR].map((path) => codex[realpathSync(path)]), ["read", "none"]);
 }
 {
   // agy 不肯在临时目录里跑，这里只看规则怎么写，给一份不在临时目录里的范围。
-  const box = { writeRoot: "/opt/navi-x/bots/b", protectedPaths: [], hiddenPaths: ["/opt/navi-x/uploads"], readFiles: ["/opt/navi-x/uploads/a.png"] };
+  const box = surveyedHere({ writeRoot: "/opt/navi-x/bots/b", protectedPaths: [], hiddenPaths: ["/opt/navi-x/uploads"], readFiles: ["/opt/navi-x/uploads/a.png"] });
   const { settings, scope } = agyConfinedSettings(box, { env: { HOME: "/opt/nobody", TMPDIR: "/tmp" }, navi: true, geminiDir: "/opt/navi-x/bots/.agy/b/chat" });
   const rules = settings.permissions as { allow: string[]; deny: string[] };
   assert.ok(rules.allow.includes("read_file(/opt/navi-x/uploads/a.png)") && scope.open.includes("/opt/navi-x/uploads/a.png"));

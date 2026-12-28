@@ -24,6 +24,7 @@ import type { WriteConfinement } from "../src/executors/write-confine.js";
 // 先导 claude 执行器：catalog ↔ executors/claude.ts 的循环依赖（同 test-agy-stream.ts）。
 await import("../src/executors/claude.js");
 const { agyConfinedArgs, agyConfinedExtraArgs, agyConfinedSettings, agyStateDir } = await import("../src/executors/agy-confine.js");
+const { surveyedHere } = await import("./surveyed-here.js");
 const { agyToolRefusal } = await import("../src/executors/agy-scope-gate.js");
 const { GenericCliExecutor } = await import("../src/executors/generic.js");
 const { antigravitySpec } = await import("../src/executors/catalog/antigravity.js");
@@ -45,10 +46,10 @@ for (const dir of [root, otherBot, nested, unseen, join(home, ".navi", "beside")
 writeFileSync(join(seen, "a.txt"), "ok");
 writeFileSync(join(unseen, "s.txt"), "secret");
 writeFileSync(gitconfig, "");
-const box: WriteConfinement = {
+const box = surveyedHere({
   writeRoot: root, protectedPaths: [seen], readFiles: [gitconfig],
   hiddenPaths: [home, join(home, ".navi"), join(home, ".claude"), otherBot, nested, unseen],
-};
+});
 const env = { HOME: home, NAVI_TASK_ID: "t1", NAVI_TURN_TOKEN: "turn-secret" };
 const platform = "darwin" as const;
 
@@ -57,7 +58,7 @@ const permissionsOf = (settings: Record<string, unknown>) => settings.permission
 const settingsIn = (args: readonly string[]) => JSON.parse(args[args.indexOf("--settings") + 1]) as Record<string, unknown>;
 const geminiDir = join(agyStateDir(root), "chat");
 const settingsOf = (over: Partial<WriteConfinement> = {}, navi = true, given: Record<string, string> = env) =>
-  agyConfinedSettings({ ...box, ...over }, { env: given, navi, geminiDir });
+  agyConfinedSettings(surveyedHere({ ...box, ...over }), { env: given, navi, geminiDir });
 
 try {
   // ① 规则
@@ -100,6 +101,16 @@ try {
   }
   for (const other of ["win32", "linux"] as const) assert.throws(() => agyConfinedArgs({ confine: box, env, platform: other }), /macOS/);
 
+  // 用软链接登记的：看得见的、看不见的都两种写法一起写。
+  if (process.platform !== "win32") {
+    symlinkSync(seen, join(home, "seen-link"));
+    symlinkSync(nested, join(home, "nested-link"));
+    const linked = permissionsOf(settingsOf({ protectedPaths: [join(home, "seen-link")], hiddenPaths: [home, join(home, "nested-link")] }).settings);
+    for (const path of [join(home, "seen-link"), seen]) assert.ok(linked.allow.includes(`read_file(${path})`) && linked.deny.includes(`write_file(${path})`), path);
+    for (const path of [join(home, "nested-link"), nested, join(home, "seen-link", "nested")]) assert.ok(linked.deny.includes(`read_file(${path})`), path);
+    for (const name of ["seen-link", "nested-link"]) rmSync(join(home, name));
+  }
+
   // ② 这一轮读的配置
   const mine = (dir: string, name: string) => JSON.parse(readFileSync(join(dir, "config", name), "utf8")) as Record<string, never>;
   mkdirSync(join(home, ".gemini", "config"), { recursive: true });
@@ -131,9 +142,9 @@ try {
   symlinkSync(join(unseen, "s.txt"), join(root, "AGENTS.md"));
   writeFileSync(join(root, "GEMINI.md"), "普通文件留着");
   const before = readdirSync(root).sort();
-  assert.throws(() => agyConfinedArgs({ confine: { ...box, protectedPaths: ["/tmp/x"] }, env, platform }), /没法只读/);
+  assert.throws(() => agyConfinedArgs({ confine: surveyedHere({ ...box, protectedPaths: ["/tmp/x"] }), env, platform }), /没法只读/);
   assert.deepEqual(readdirSync(root).sort(), before, "拒跑的那一次什么都没动");
-  const blocked = { ...box, writeRoot: join(home, ".navi", "beside") };
+  const blocked = surveyedHere({ ...box, writeRoot: join(home, ".navi", "beside") });
   mkdirSync(join(blocked.writeRoot, ".agents"));
   mkdirSync(join(home, ".navi", ".agy"), { recursive: true });
   writeFileSync(join(home, ".navi", ".agy", "beside"), "占着位置，配置目录建不出来");
