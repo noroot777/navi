@@ -39,6 +39,9 @@ const alike = (a: Known, b: Known) => a.ino === b.ino || a.born / SECOND === b.b
  *  · 隐藏目录在本机的盘上：往上问到了卷的根，一层不缺，哪一层都不是这个项目，就是不在里面。
  *  · 隐藏目录在网络上、项目在本机：不在同一个卷上；或者它那个共享的根就在项目的上面，这样也是一层不缺。
  *  · 两头都在网络上：没有凭据。共享的根再往上是哪儿、里面有没有通到别处的链接，服务器都不说。
+ *
+ * 「不在同一个卷上」看的是对面报的卷号。对面要是转手开出来的本机目录、又另编了一套号，共享的根还正好开在项目里面，就认不
+ * 出来。用户知道并接受这一种（docs/bots.md §1，2026-12-28）。
  */
 export async function tailsInside(open: Lineage, { named, placed }: { named: Lineage; placed: Lineage }, idOf: IdOf): Promise<string[] | null> {
   const { at: root, id: top } = open[0]!;
