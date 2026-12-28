@@ -83,7 +83,11 @@ try {
   assert.ok(!deny.some((rule) => rule === `write_file(${root})`));
   assert.ok(!permissionsOf(settingsOf({}, false).settings).allow.some((rule) => rule.startsWith("mcp")), "一次性调用不放行 navi MCP");
   assert.throws(() => settingsOf({ protectedPaths: [home], hiddenPaths: [join(home, ".navi")] }), /包着 Navi 自己的数据/, "开口里包着家目录的拒读项表达不了");
-  assert.throws(() => settingsOf({ protectedPaths: [join(home, "a(b)")] }), /字符/, "规则写不出来的路径不能悄悄漏掉");
+  assert.throws(() => settingsOf({ protectedPaths: [join(home, "a*b")] }), /字符/, "规则写不出来的路径不能悄悄漏掉");
+  assert.throws(() => settingsOf({ hiddenPaths: [join(seen, "x*")] }), /字符/, "看得见的项目里有一处拒不了，就不能跑");
+  const named = permissionsOf(settingsOf({ protectedPaths: [seen, join(home, "[v] (1)")], hiddenPaths: [home, join(seen, "[sec]"), join(home, "[v] (1)", "q?")] }).settings);
+  assert.ok(named.allow.includes(`read_file(${join(home, "[v] (1)")})`), "括号按字面认，原样写");
+  for (const path of [join(seen, "[sec]"), join(home, "[v] (1)", "q?")]) assert.ok(named.deny.includes(`read_file(${path})`), path);
   assert.throws(() => settingsOf({ hiddenPaths: ["/opt/x*"] }), /字符/);
   assert.doesNotThrow(() => settingsOf({ hiddenPaths: [join(home, "x*")] }), "用户目录下的本来就看不见，不为它拒跑");
   for (const inside of ["/tmp/bot", join(tmpdir(), "bot"), join(home, ".cache", "bot"), join(home, "Library", "Caches", "bot")]) {

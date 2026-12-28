@@ -69,6 +69,8 @@ try {
   const closed = once(live, "close");
   killChild(live);
   await closed;
+  // Windows 上整圈排在根那一刀后面(见 kill.ts 的 `strike`),进程关掉时它可能还没轮到。
+  for (let i = 0; i < 200 && !calls.length; i += 1) await new Promise((r) => setTimeout(r, 25));
   assert.equal(calls[0], "SIGTERM");
   console.log("cleanup keeps the event loop free ok");
 }

@@ -1,12 +1,13 @@
-// 原生 Windows 上「整棵收干净」的三类用例,由 test-kill-lineage.ts 的 ④ 调用。
+// 原生 Windows 上「整棵收干净」的四类用例,由 test-kill-lineage.ts 的 ④ 调用。
 //
 // ① **中间那一层盯着父亲,父亲一退它跟着退**。它一退,底下那个的父号就断了 —— 收的时候得在动手之前
 //    就把整棵找全。用 node 摆不出来:它发现父亲没了要等一次轮询,快不过我们;所以现编一个小程序直接等句柄。
 // ② **PowerShell 用不了**(报错退出、卡住不动):自己起的那种仍要连后代一起停掉;
-// ③ **PowerShell 断在中间**(根已经结束、底下的还没动、没有答复):停止不许当成收完了。
+// ③ **PowerShell 断在中间**(根已经结束、底下的还没动、没有答复):停止不许当成收完了;
+// ④ **停止撞上根自己退出**:中间层跟着退,最底下那个再也找不回来 —— 同样不许当成收完了。
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAfterRun, killChild } from "../src/executors/kill.js";
 import { killByPid } from "../src/executors/kill-by-pid.js";
@@ -32,6 +33,11 @@ class Family {
       if (cut.Success) { try { Process.GetProcessById(int.Parse(cut.Groups[1].Value)).Kill(); } catch {} Thread.Sleep(350); }
     }
     if (shell != null) return 1;
+    if (a[0] == "hold") {
+      IntPtr kept = OpenProcess(0x101000, false, uint.Parse(a[2]));
+      File.WriteAllText(Path.Combine(a[1], "held"), "" + kept);
+      Thread.Sleep(Timeout.Infinite);
+    }
     if (a[0] == "root") { File.WriteAllText(Path.Combine(a[1], "middle"), "" + Start("middle \\"" + a[1] + "\\" " + Process.GetCurrentProcess().Id)); }
     if (a[0] == "middle") {
       Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
@@ -41,6 +47,7 @@ class Family {
       WaitForSingleObject(parent, 0xffffffff);
       return 0;
     }
+    if (a[0] == "root") { while (!File.Exists(Path.Combine(a[1], "exit"))) Thread.Sleep(5); return 0; }
     Thread.Sleep(Timeout.Infinite);
     return 0;
   }
@@ -61,6 +68,7 @@ export async function winTreeCases({ home, spawned, check, awaitGone }: Tools): 
     "Add-Type -TypeDefinition ([Console]::In.ReadToEnd()) -OutputType ConsoleApplication -OutputAssembly $env:NAVI_TEST_EXE"],
   { input: SOURCE, env: { ...process.env, NAVI_TEST_EXE: exe }, windowsHide: true });
 
+  const dirs = new Map<number, string>();
   const family = async (): Promise<number[]> => {
     const dir = mkdtempSync(join(home, "family-"));
     const root = spawn(exe, ["root", dir], { stdio: "ignore" });
@@ -69,6 +77,7 @@ export async function winTreeCases({ home, spawned, check, awaitGone }: Tools): 
     const pids = [root.pid!, ...["middle", "leaf"].map((one) => Number(readFileSync(join(dir, one), "utf8")))];
     spawned.push(...pids);
     owned.set(root.pid!, root);
+    dirs.set(root.pid!, dir);
     return pids;
   };
   const owned = new Map<number, ReturnType<typeof spawn>>();
@@ -111,6 +120,29 @@ export async function winTreeCases({ home, spawned, check, awaitGone }: Tools): 
       const result = await cleanupAfterRun(child);
       assert.notEqual(result.kind, "empty", `${how}:后代还在,清理却答收干净了`);
       assert.match(JSON.stringify(result), /没有确认全部结束/, how);
+      process.kill(leaf, "SIGKILL");
+    }
+  });
+
+  await check("停止撞上根自己退出(它的句柄有没有别人占着都一样):欠着,不答收干净", async () => {
+    for (const how of ["stop", "stop-held", "pid", "pid-held"] as const) {
+      const [root, middle, leaf] = await family() as [number, number, number];
+      const child = owned.get(root)!;
+      const dir = dirs.get(root)!;
+      registerRootLife(child, Date.now());
+      const startedAt = (await runStartedAt(root))!;
+      if (how.endsWith("held")) {
+        spawned.push(spawn(exe, ["hold", dir, String(root)], { stdio: "ignore" }).pid!);
+        for (let i = 0; i < 400 && !existsSync(join(dir, "held")); i += 1) await wait(25);
+      }
+      if (how.startsWith("stop")) killChild(child);
+      else killByPid(root, startedAt, { child });
+      writeFileSync(join(dir, "exit"), "");
+      await awaitGone(root, `${how}:根`);
+      await awaitGone(middle, `${how}:中间层`);
+      const result = await cleanupAfterRun(child);
+      assert.equal(isPidAlive(leaf), true, "夹具没摆成:底下那个应该还在");
+      assert.match(JSON.stringify(result), /没有确认全部结束/, `${how}:${JSON.stringify(result)}`);
       process.kill(leaf, "SIGKILL");
     }
   });

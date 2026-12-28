@@ -7,6 +7,9 @@ export const BOT_NAME_MAX = 40;
 
 /** Bot 自己能用的执行器：只读沙箱只在这几个上接好了（server/src/executors/write-confine.ts、agy-confine.ts）。派出去的任务不受此限。 */
 export const BOT_AGENT_TYPES: readonly AgentType[] = ["claude", "codex", "antigravity"];
+const WINDOWS_BOT_AGENT_TYPES: readonly AgentType[] = ["claude"];
+/** 这台机器上 Bot 能用的那几个。`platform` 是跑 Navi 的那台的 `process.platform`；Windows 上只有 claude 关得住（write-confine.ts）。 */
+export const botAgentTypes = (platform: string | undefined): readonly AgentType[] => platform === "win32" ? WINDOWS_BOT_AGENT_TYPES : BOT_AGENT_TYPES;
 export const BOT_PERSONA_MAX = 800;
 
 /**

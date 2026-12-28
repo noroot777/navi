@@ -542,6 +542,27 @@ if (!NATIVE_WINDOWS) {
     }
   });
 
+  await check("动手时还在、查完就自己退了:停止欠着;正常跑完再收尾的不欠", async () => {
+    for (const how of ["cached", "asking", "adopted", "pid", "finished"] as const) {
+      const own = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+      const pid = own.pid!;
+      registerRootLife(own, Date.now());
+      const startedAt = iso(Date.now());
+      spawned.push(pid);
+      rows.push({ pid, ppid: process.pid, startedAt });
+      putTable();
+      if (how !== "asking") await rootGeneration(own);
+      const child = how === "adopted" || how === "pid" ? adoptedRoot(pid, startedAt) : own;
+      if (how === "pid") killByPid(pid, startedAt, { child });
+      else if (how !== "finished") killChild(child);
+      process.kill(pid, "SIGKILL");                // 赶在那段脚本打开它之前
+      await awaitGone(pid, how);
+      const result = await cleanupAfterRun(child);
+      if (how === "finished") assert.equal(result.kind, "empty", JSON.stringify(result));
+      else assert.match(JSON.stringify(result), /没有确认全部结束/, `${how}:${JSON.stringify(result)}`);
+    }
+  });
+
   await check("断过一刀、之后从活着的根收完了整棵:账销掉,不留假的欠账", async () => {
     const pid = sleeper();
     const startedAt = iso(Date.now());

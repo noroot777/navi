@@ -120,16 +120,17 @@ async function killOnHandle(
   pid: number, startedAt: string | null, child?: ChildProcess,
 ): Promise<void> {
   const shoot = () => endTree(child, { pid, gen: `t:${startedAt}` });
+  const standing = isPidAlive(pid);
   let verdict = await shoot();
   if (verdict === null && isPidAlive(pid)) {
     await sleep(2000, undefined, { ref: false });
     verdict = await shoot();
   }
-  if (verdict === "partial" || (verdict === null && !isPidAlive(pid))) {
-    console.warn(`[navi] pid=${pid} 已结束,但${TREE_NOT_WHOLE}`);
+  if (verdict === "hit") return;
+  if (verdict === "partial" || !isPidAlive(pid)) {
+    if (standing) console.warn(`[navi] pid=${pid} 已结束,但${TREE_NOT_WHOLE}`);
     return;
   }
-  if (verdict === "hit" || !isPidAlive(pid)) return;
   console.warn(`[navi] pid=${pid} 没有结束:${verdict === "changed"
     ? "这个号上现在是另一个进程(记录在案的启动时刻对不上)"
     : `没能核对它是不是这一次运行(记录在案的启动时刻 ${startedAt ?? "没有"},结果 ${verdict ?? "没答出来"})`}`);

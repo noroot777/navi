@@ -176,7 +176,7 @@ export async function claudeMonitorHookDecision(
     + "换一套的原因：claude 内置的 Monitor 进程在你自己的进程树里，这一轮一结束就被收走，"
     + "它的通知也只注回这条随之结束的会话 —— 没有任何东西会把这个任务叫醒。"
     + "Navi 哨兵的进程由 Navi 自己起，活得过这一回合，每吐一行就把这个任务唤醒一次。"
-    + (await botOfTask(turn.taskId) ? BOT_MONITOR_NOTE
+    + (await botOfTask(turn.taskId) ? result.notice ?? BOT_MONITOR_NOTE
       : "**所以这一轮请用 `pause_task` 收尾**（resumePrompt 写清被叫醒后该干什么），别干等、也别就这么结束。"),
   );
 }

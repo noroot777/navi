@@ -116,15 +116,15 @@ type SpawnHandle = Pick<SpawnedMonitor, "abandon" | "kill" | "waitExit" | "comma
 /** 拿句柄收掉它、并**等一个真的退出事件**。拿不到就落回 pid 那条回收圈。 */
 async function releaseProcess(row: Row, reason: string, handle?: SpawnHandle): Promise<ReclaimVerdict> {
   if (handle) {
-    // ① 关闸:POSIX 上壳读到 EOF,在 exec 用户命令之前自己退掉;
-    // ② 补一刀:win32 没有闸(命令可能已经在跑),POSIX 上也顺手把壳收干净;
+    // ① 关闸:壳读到 EOF,在 exec 用户命令之前自己退掉;
+    // ② 补一刀:已经放行过的靠它,没放行的也顺手把壳收干净;
     // ③ **等 `exit` 事件** —— 这是最硬的一份退出证明:不查 ps、不比 pid,它是我们自己起的
     //    那个 ChildProcess 的结局本身。于是「ps 不可用」或「身份没记全」都不妨碍这一档。
     handle.abandon();
     handle.kill();
     // **根退了不等于整项资源退了**(第 11 轮审查 F1-B)。`waitExit` 证明的是这个 ChildProcess
-    // (壳的根)走了;命令一旦开工过,它派生的后台进程不随根退出而消失 —— win32 没有闸,
-    // ③ 之前就可能开工,而那一侧 `taskkill /T` 也只在根还活着时走得通那棵树。
+    // (壳的根)走了;命令一旦开工过,它派生的后台进程不随根退出而消失 —— win32 上
+    // `taskkill /T` 也只在根还活着时走得通那棵树。
     //
     // 所以只有「命令从未开工」这一档敢当场说「收干净了」:那时壳底下什么都没有,根的 exit
     // 就是全部 —— **这是整个系统里唯一真的证明过整项不存在的一档**(`reclaimed`,见

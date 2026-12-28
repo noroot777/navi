@@ -2,11 +2,14 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { confinedShellLaunch } from "../src/executors/command-confine.js";
-import type { WriteConfinement } from "../src/executors/write-confine.js";
+import { commandSandboxAsks, confinedShellLaunch } from "../src/executors/command-confine.js";
+import { withDiskSurvey, type WriteConfinement } from "../src/executors/write-confine.js";
 
 /** Windows 上，拒读区里面的脚本要带着这两个参数跑（command-confine-win-policy.ts 文件头）。 */
 export const NODE_FLAGS = "--preserve-symlinks --preserve-symlinks-main";
+
+/** 自己写的一份范围，照生产那样先把盘上的事问好。 */
+export const surveyed = (confine: WriteConfinement) => withDiskSurvey(confine, process.platform, commandSandboxAsks());
 
 export type Ran = { code: number | null; out: string };
 export type Running = { pid: number; done: Promise<Ran>; output: () => string };

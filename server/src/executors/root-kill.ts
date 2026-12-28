@@ -9,15 +9,17 @@
 // `taskkill /T`,跑完之前这个号换不了主人。代价是这期间服务停着(最多 2 秒),只在这种时候付。接回来的手里
 // 没有句柄,这时一刀不发,责任照旧落账。
 //
-// **整棵收没收完,从动手那一刻起就算没收完,只有明确答复才销账**(`endTree` / `treeFault`)。根退了只说明
-// 根退了;没收到答复也不等于没动过手 —— 脚本是先结束根、再结束底下的,断在中间时根已经没了,底下的还在跑。
+// **整棵收没收完:动手时它还在,就从那一刻起算没收完,只有「从活着的根找全、并且都收掉了」这一种答复销账**
+// (`strike` / `treeFault`)。根退了只说明根退了:可能是脚本结束了根、还没动底下的就断了;也可能是动手的
+// 半秒里根自己先退了,中间层跟着退,最底下那个从此找不回来。所以没答复、答了没收全、根先没了,一律欠着。
+// 动手时根已经不在的不算:那是正常跑完,没有哪一刀要对它负责。
 // 两个停止入口(手里有句柄的 `killRoot`、重启后按号的 `killByPid`)记同一本账,收尾读它,读之前先等在途的
-// 那几刀落地(脚本有 10 秒时限,等得到头)。
+// 那几刀落地(查代次和下刀各有 10 秒时限,等得到头)。
 import { execFileSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { IS_WINDOWS, killTree } from "../platform.js";
+import { IS_WINDOWS, isPidAlive, killTree } from "../platform.js";
 import type { ProcessMember } from "../process-generation.js";
-import { fileTimeOf, killTreeOfGeneration, type KillVerdict } from "../process-kill-win.js";
+import { killTreeOfGeneration, type KillVerdict } from "../process-kill-win.js";
 import { childKillAuthorized, childStillOurs, ownProcessOf } from "./child-identity.js";
 import { rootGeneration } from "./root-life.js";
 
@@ -27,11 +29,16 @@ const HANDLE_KILL_MS = 3_000;
 /** 进清理结论和日志的说法。 */
 export const TREE_NOT_WHOLE = "它名下的子进程没有确认全部结束";
 
+/** `exited`:自己起的那个,查代次的工夫里已经退了,刀没发。 */
+type Answer = KillVerdict | "exited" | null;
+
 type TreeBook = {
   /** 发出去了、还没答复。 */
-  open: Set<Promise<KillVerdict | null>>;
-  /** 有一刀断了没答复。之后有一刀从活着的根收完整棵就能销:根最先结束,根还在 ⇒ 断的那刀没动过手。 */
-  lost: boolean;
+  open: Set<Promise<Answer>>;
+  /** 有一刀从活着的根找全并收完了。根从此不在了,之前之后那些没说准的都不用再管。 */
+  whole: boolean;
+  /** 有一刀说不准整棵收没收完。 */
+  unsure: boolean;
   /** 有一刀明确答了没收全。销不掉。 */
   torn: boolean;
 };
@@ -42,35 +49,44 @@ const books = new WeakMap<ChildProcess, TreeBook>();
 function bookOf(child: ChildProcess): TreeBook {
   const key = ownProcessOf(child) ?? child;
   let book = books.get(key);
-  if (!book) books.set(key, book = { open: new Set(), lost: false, torn: false });
+  if (!book) books.set(key, book = { open: new Set(), whole: false, unsure: false, torn: false });
   return book;
 }
 
-function wholeTreeEnded(book: TreeBook): void {
-  book.open.clear();
-  book.lost = false;
+/** 下一刀,并把它记在 `child` 名下。`Record` 写全了每一种答复,多一种就编译不过。 */
+async function strike(child: ChildProcess, pid: number, shoot: () => Promise<Answer>): Promise<Answer> {
+  const book = bookOf(child);
+  const standing = isPidAlive(pid);
+  const shot = shoot();
+  book.open.add(shot);
+  const answer = await shot;
+  book.open.delete(shot);
+  const left: Record<Exclude<Answer, null>, "whole" | "unsure" | "torn" | null> = {
+    hit: "whole",
+    partial: "torn",
+    gone: "unsure",
+    // 这三种一刀没发。动手时它还在 ⇒ 是这半秒里没的(或者不让碰),整棵的下落没人答得出。
+    exited: standing ? "unsure" : null,
+    unopened: standing ? "unsure" : null,
+    unread: standing ? "unsure" : null,
+    changed: null,                                 // 号早就是别人的了,我们那一代不是这一刀的事
+  };
+  const mark = answer === null ? "unsure" : left[answer];
+  if (mark) book[mark] = true;
+  return answer;
 }
 
-/** 核过代次、结束整棵树,并把这一刀记在 `child` 名下。代次认不出时不发,答 `null`、也不记账。 */
-export async function endTree(child: ChildProcess | undefined, root: ProcessMember): Promise<KillVerdict | null> {
-  if (fileTimeOf(root.gen) === null) return null;
-  const shot = killTreeOfGeneration(root);
-  if (!child) return await shot;
-  const book = bookOf(child);
-  book.open.add(shot);
-  const verdict = await shot;
-  const owed = book.open.delete(shot);
-  if (verdict === "hit") wholeTreeEnded(book);
-  else if (verdict === "partial") book.torn = true;
-  else if (verdict === null && owed) book.lost = true;
-  return verdict;
+/** 重启后按号的那一刀。没有 `child` 就没有人来收尾,只答结果。 */
+export async function endTree(child: ChildProcess | undefined, root: ProcessMember): Promise<Answer> {
+  const shoot = () => killTreeOfGeneration(root);
+  return child ? await strike(child, root.pid, shoot) : await shoot();
 }
 
 /** 等在途的都落地,再答「整棵收完了没有」。`null` = 没有欠着的(含从没动过手)。 */
 export async function treeFault(child: ChildProcess): Promise<string | null> {
   const book = bookOf(child);
-  while (book.open.size) await Promise.all(book.open);
-  return book.lost || book.torn ? TREE_NOT_WHOLE : null;
+  while (!book.whole && book.open.size) await Promise.race(book.open);
+  return book.torn || (book.unsure && !book.whole) ? TREE_NOT_WHOLE : null;
 }
 
 /**
@@ -88,24 +104,21 @@ export async function killRoot(child: ChildProcess, sig: NodeJS.Signals): Promis
     return true;
   }
   const own = ownProcessOf(child);
-  const asked = shootOnHandle(child, pid);
-  const verdict = own ? await within(asked, HANDLE_KILL_MS) : await asked;
-  if (verdict === "foreign" || verdict === "changed") return false;
+  const verdict = await within(strike(child, pid, async () => {
+    const { gen, ours } = await rootGeneration(child);
+    if (!ours) return own ? "exited" : "changed";
+    return gen ? await killTreeOfGeneration({ pid, gen }) : null;
+  }), HANDLE_KILL_MS);
+  if (verdict === "exited" || verdict === "changed") return false;
   // 这里问根还在不在,只为决定裸号还敢不敢用;它不在了,欠着的那一笔照样在账上。
   if (verdict === null && own && childStillOurs(own)) {
-    if (taskkillWhileHeld(pid)) wholeTreeEnded(bookOf(child));
+    if (taskkillWhileHeld(pid)) bookOf(child).whole = true;
     else {
       bookOf(child).torn = true;
       try { own.kill("SIGKILL"); } catch { /* 已经退了 */ }
     }
   }
   return true;
-}
-
-async function shootOnHandle(child: ChildProcess, pid: number): Promise<KillVerdict | "foreign" | null> {
-  const { gen, ours } = await rootGeneration(child);
-  if (!ours) return "foreign";
-  return gen ? await endTree(child, { pid, gen }) : null;
 }
 
 function within<T>(asked: Promise<T>, ms: number): Promise<T | null> {
