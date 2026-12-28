@@ -42,7 +42,7 @@ const { authGate } = await import("../src/auth/middleware.js");
 const { UPLOADS_DIR } = await import("../src/paths.js");
 const { BOT_FILES_CHARS, botAttachments } = await import("../src/bot/files.js");
 const { agyConfinedSettings } = await import("../src/executors/agy-confine.js");
-const { claudeConfinedSettings, codexBotFilesystem } = await import("../src/executors/write-confine.js");
+const { claudeConfinedSettings, planCodex } = await import("../src/executors/write-confine.js");
 const { botById } = await import("../src/bot/registry.js");
 const { botTurnFrame } = await import("../src/bot/turn.js");
 const { pendingMessageRow } = await import("../src/pending-messages.js");
@@ -126,7 +126,7 @@ const shot = await upload("截图 1.png", "图的字节");
   const claude = claudeConfinedSettings(frame.confine) as { permissions: { allow: string[] }; sandbox: { filesystem: { denyRead: string[]; allowRead: string[] } } };
   assert.ok(claude.permissions.allow.includes(`Read(/${shot.path})`) && !claude.permissions.allow.some((rule) => rule.includes(`${UPLOADS_DIR}/**`)));
   assert.ok(claude.sandbox.filesystem.allowRead.includes(shot.path) && claude.sandbox.filesystem.denyRead.includes(UPLOADS_DIR));
-  const codex = codexBotFilesystem(frame.confine, "darwin");
+  const codex = planCodex(frame.confine, "darwin").codex.permissions.filesystem;
   assert.deepEqual([codex[shot.path], codex[UPLOADS_DIR]], ["read", "none"]);
 }
 {

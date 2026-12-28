@@ -71,11 +71,11 @@ export async function botConfinement(bot: BotRow, given?: ReadonlySet<string>, a
 const UNREADABLE_NAMED = 30;
 
 /** 看得见却读不到的，按原因归到一起，一个原因一行。 */
-export function unreadableLines(shut: DiskSurvey["shut"]): string {
+export function unreadableLines(shut: Readonly<DiskSurvey["shut"]>): string {
   const reasons = [...new Set(shut.map(({ why }) => why))];
   return reasons.map((why) => {
     const paths = shut.filter((one) => one.why === why).map(({ path }) => path);
-    const rest = paths.length > UNREADABLE_NAMED ? ` 等 ${paths.length} 处` : "";
+    const rest = paths.length > UNREADABLE_NAMED ? ` 等 ${paths.length} 处（没列全，别的地方读不到时多半也在里面）` : "";
     return `- ${paths.slice(0, UNREADABLE_NAMED).join("、")}${rest}：${why}`;
   }).join("\n");
 }

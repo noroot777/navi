@@ -18,7 +18,7 @@ import { clipTokens, estimateTokens, localMinute, renderEntry, type Conversation
  */
 export const REBUILD_RAW_BUDGET = 100_000;
 
-/** `home` = 家目录在这个执行器里能写的那个写法，跟登记的不一样时才给（codex-paths.ts `codexHome`）。 */
+/** `home` = 家目录在这个执行器里能写的那个写法，跟登记的不一样时才给（codex-paths.ts `CodexPlan`）。 */
 export function botStanding(bot: BotRow, memory: string, home = bot.homeDir): string {
   const persona = bot.persona.trim();
   const windows = process.platform === "win32";

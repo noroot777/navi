@@ -29,9 +29,8 @@ import { openCodexAppServer } from "./codex-app-server.js";
 import { readCodexAppServerState } from "./codex-app-server-state.js";
 import { codexTurnError } from "./model-failure.js";
 import { codexChangeWrites, codexCommandCwd } from "./tool-writes.js";
-import { codexHome } from "./codex-paths.js";
 import { withCodexProgram } from "./codex-program.js";
-import { codexConfinedExecArgs, codexConfinedExtraArgs, type WriteConfinement } from "./write-confine.js";
+import { codexConfinedExecArgs, codexConfinedExtraArgs, codexPlanned, planCodex, type WriteConfinement } from "./write-confine.js";
 
 // Drives the real `codex` CLI in non-interactive JSON mode (prompt via stdin, `-`).
 //   first:  codex exec --json --skip-git-repo-check -C <cwd>
@@ -128,9 +127,10 @@ export class CodexExecutor implements AgentExecutor {
     }, opts.sessionId);
   }
 
-  /** 把 codex 自己的程序放进读得到的范围。只有任务回合非跑命令不可。 */
-  prepareConfine(confine: WriteConfinement, opts: Pick<RunOpts, "cwd" | "env">): Promise<WriteConfinement> {
-    return withCodexProgram(confine, { bin: this.bin, cwd: opts.cwd, env: { ...this.env(), ...opts.env } }, !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId]);
+  /** 把 codex 自己的程序放进读得到的范围（只有任务回合非跑命令不可），再把这一轮的权限表定下来。 */
+  async prepareConfine(confine: WriteConfinement, opts: Pick<RunOpts, "cwd" | "env"> & { signal?: AbortSignal }): Promise<WriteConfinement> {
+    const ask = { bin: this.bin, cwd: opts.cwd, env: { ...this.env(), ...opts.env }, signal: opts.signal };
+    return planCodex(await withCodexProgram(confine, ask, !!opts.env?.[NAVI_TURN_IDENTITY_ENV.taskId]));
   }
 
   run(given: RunOpts): RunHandle {
@@ -311,7 +311,7 @@ export class CodexExecutor implements AgentExecutor {
 }
 
 /** 只读回合的工作目录就是家目录，要用 codex 认的那个写法。 */
-const atHome = (opts: RunOpts): RunOpts => opts.confine ? { ...opts, cwd: codexHome(opts.cwd) } : opts;
+const atHome = (opts: RunOpts): RunOpts => opts.confine ? { ...opts, cwd: codexPlanned(opts.confine).home } : opts;
 
 // exec 的 profile 参数里只有 Codex 全局配置项能原样交给 app-server；`--search`、
 // `--output-schema` 之类 exec 专属 flag 不能塞过去，否则整个原生回合启动即退出。

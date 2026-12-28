@@ -12,8 +12,7 @@
 //     起跑前从这一轮的参数里摘出来（`splitBotMention`），按这一句的方向身份记下（bot/turn-target.ts），派活时凭身份取（bot/dispatch.ts）。
 import type { AgentType } from "@navi/shared";
 import type { DispatchRunTarget } from "@navi/shared/dispatch-target";
-import { codexHome } from "../executors/codex-paths.js";
-import { codexShut, type WriteConfinement } from "../executors/write-confine.js";
+import type { WriteConfinement } from "../executors/write-confine.js";
 import type { ContinueTaskOptions } from "../task-continue-options.js";
 import { botAgentRefusal, botById, botOfTask, type BotRow } from "./registry.js";
 import { dropBotInputTarget, noteBotInputTarget } from "./turn-target.js";
@@ -91,15 +90,15 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
   const current = (await botById(bot.id)) ?? bot;
   const memory = await memoryText(current.id);
   await markSeen(current.id, turn.turnToken, memory.revision);
-  const standing = botStanding(current, memory.text, agent === "codex" ? codexHome(current.homeDir) : undefined);
-  const hash = standingHash(standing);
   const seq = await claimTurnSeq(current.id, turn.sessionId);
   const entries = await readConversation(current.taskId);
   const files = await botAttachments(current, entries, turn.attachments);
   const scope = await botConfinement(current, turn.visible, files);
   const confine = await turn.prepare?.(scope) ?? scope;
+  const standing = botStanding(current, memory.text, confine.codex?.home);
+  const hash = standingHash(standing);
   const base = { bot: current, confine, completion: BOT_TURN_NOTE };
-  const shut = shutNote(confine, agent);
+  const shut = shutNote(confine);
   if (turn.fresh) {
     const cut = await latestCut(current.id);
     return {
@@ -120,8 +119,8 @@ export async function botTurnFrame(bot: BotRow, agent: AgentType, turn: { fresh:
 }
 
 /** 看得见却读不到的地方：不说的话，它会把「被拒了」当成没有权限，或者编一个内容出来。 */
-function shutNote(confine: WriteConfinement, agent: AgentType): string {
-  const shut = [...confine.disk?.shut ?? [], ...agent === "codex" ? codexShut(confine) : []];
+function shutNote(confine: WriteConfinement): string {
+  const shut = [...confine.disk?.shut ?? [], ...confine.codex?.skipped ?? []];
   if (!shut.length) return "";
   return `\n\n【这一轮读不到的地方】\n${unreadableLines(shut)}\n用户问到它们时照实说读不到和原因，不要猜里面的内容。\n\n`;
 }

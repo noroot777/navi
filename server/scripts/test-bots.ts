@@ -309,7 +309,8 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     "--dangerously-skip-permissions", "--settings", "{}", "--add-dir=/", "--setting-sources", "user", "--verbose",
   ]), ["--verbose"], "能把沙箱改回去的 profile 参数全摘掉");
 
-  const table = confine.codexBotFilesystem(box, "darwin");
+  const planned = confine.planCodex(box, "darwin");
+  const table = planned.codex.permissions.filesystem;
   assert.equal(table["/"], "read");
   assert.equal(table["/Users"], "none");
   assert.equal(table["/srv/parent"], "none");
@@ -319,7 +320,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(table["/Users/me/.navi/bots"], "none");
   assert.equal(table[box.writeRoot], "write");
   assert.equal(table["/Users/me/.gitconfig"], "read");
-  const exec = confine.codexConfinedExecArgs(box);
+  const exec = confine.codexConfinedExecArgs(planned);
   assert.ok(exec.includes('approval_policy="never"') && exec.includes('default_permissions="navi_bot"'), exec.join(" "));
   assert.ok(exec.some((arg) => arg.startsWith("permissions.navi_bot.filesystem={") && arg.includes('"/srv/parent"="none"')), exec.join(" "));
   assert.equal(exec.some((arg) => arg.includes("sandbox")), false, "不再传 --sandbox：会盖掉配置档");
@@ -330,7 +331,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     "-p", "x", "--profile=x", "-c", "profile=x", "-c", "default_permissions=x", "-c", "permissions.x.filesystem={}",
     "-c", 'model="o3"', "--json",
   ]), ["-c", 'model="o3"', "--json"], "codex 能放宽沙箱的参数与配置覆盖全摘掉，别的留着");
-  assert.deepEqual(confine.codexThreadSandbox(box), { config: { default_permissions: "navi_bot", permissions: { navi_bot: { filesystem: table } } } });
+  assert.deepEqual(confine.codexThreadSandbox(planned), { config: { default_permissions: "navi_bot", permissions: { navi_bot: { filesystem: table } } } });
   assert.deepEqual(confine.codexThreadSandbox(), { sandbox: "danger-full-access" }, "普通任务不变");
   assert.deepEqual(confine.codexTurnSandboxPolicy(box), {}, "回合不传 sandboxPolicy，免得盖掉线程的配置档");
   assert.deepEqual(confine.codexTurnSandboxPolicy(), { sandboxPolicy: { type: "dangerFullAccess" } });
@@ -361,14 +362,15 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
     has(linux.denyRead, ["/U", "/U/vis", "/opt"]);
     assert.deepEqual(linux.allowRead, ["/U/me/bots/b1", "/U/[[]hp]/kid"], "把它包在里面的开口收回，别的照开");
 
-    const codex = confine.codexBotFilesystem(odd, "darwin");
+    const oddPlan = confine.planCodex(odd, "darwin");
+    const codex = oddPlan.codex.permissions.filesystem;
     for (const path of ["/U/vis/[[]sec]", "/U/vis/w[*]q[?]", "/U/vis/b?k[[]1]", "/U/[[]bv] (1)/x", "/opt/[[]o]/p"]) assert.deepEqual([codex[path], codex[`${path}/**`]], ["none", "none"], path);
     assert.equal(codex["/U/vis/plain"], "none");
     assert.equal(Object.keys(codex).some((path) => path.includes("hp]")), false, "外面已经整片拒掉的不写：通配写法的拒读压过一切，里面的开口会开不了");
     assert.deepEqual(codex[":workspace_roots"], { ".": "read" });
-    const profile = (confine.codexThreadSandbox(odd) as { config: { permissions: { navi_bot: { workspace_roots: unknown } } } }).config.permissions.navi_bot;
+    const profile = (confine.codexThreadSandbox(oddPlan) as { config: { permissions: { navi_bot: { workspace_roots: unknown } } } }).config.permissions.navi_bot;
     assert.deepEqual(profile.workspace_roots, { "/U/[bv] (1)": true, "/U/[hp]/kid": true, "/U/a]b": true, "/U/q?v": true, "/U/s*v": true }, "放行的带通配字符进不了文件系统表");
-    assert.ok(confine.codexConfinedExecArgs(odd).some((arg) => arg.startsWith('permissions.navi_bot.workspace_roots={"/U/[bv] (1)"=true')));
+    assert.ok(confine.codexConfinedExecArgs(oddPlan).some((arg) => arg.startsWith('permissions.navi_bot.workspace_roots={"/U/[bv] (1)"=true')));
     assert.equal(":workspace_roots" in table, false, "名字普通的不加");
   }
 
@@ -391,7 +393,7 @@ assert.deepEqual(ids(await call("/api/bots", "GET")), [bot.id]);
   assert.equal(win.permissions.deny.some((rule) => /^\w+\(\/\/d\/(hid|WORK\/vis)(\/\*\*)?\)$/.test(rule) || rule.startsWith("Read(//c/") || rule.includes("bots/b1")), false,
     `整片的拒读区、只差大小写的可见项目、家目录都不进 deny：${win.permissions.deny.join()}`);
   assert.deepEqual(win.sandbox, { enabled: false });
-  assert.throws(() => confine.codexBotFilesystem(box, "win32"), /权限/, "codex 在 Windows 上靠改目录权限挡读取，不许起");
+  assert.throws(() => confine.planCodex(box, "win32"), /权限/, "codex 在 Windows 上靠改目录权限挡读取，不许起");
   assert.equal(botAgentRefusal("claude", "win32"), null);
   assert.match(botAgentRefusal("codex", "win32") ?? "", /codex 在 Windows 上不能当 Bot/);
   assert.match(botAgentRefusal("antigravity", "win32") ?? "", /只能用 claude/);

@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { unreadableLines } from "../src/bot/confine.js";
 import { botStanding } from "../src/bot/context-view.js";
 import { botAgentRefusal, type BotRow } from "../src/bot/registry.js";
-import { codexHome } from "../src/executors/codex-paths.js";
 import { withCodexProgram } from "../src/executors/codex-program.js";
-import { codexBotPermissions, codexConfinedExecArgs, codexShut } from "../src/executors/write-confine.js";
+import { codexConfinedExecArgs, codexThreadSandbox, planCodex, type WriteConfinement } from "../src/executors/write-confine.js";
 
 export async function codexLinuxCases(stage: string): Promise<void> {
   const base = join(realpathSync(stage), "codex-linux");
@@ -20,16 +19,16 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   symlinkSync(at("home/bots"), at("home/linkbots"));
   /** `vis` / `hid` 都是 home 里的相对路径。整片 home 总是拒读，跟真实名单一个形状。 */
   const plan = (vis: string[], hid: string[] = [], root = "home/bots/b1") => {
-    const confine = {
+    const confine = planCodex({
       writeRoot: at(root), protectedPaths: vis.map((path) => at(`home/${path}`)), readFiles: [at("home/.gitconfig")],
       hiddenPaths: ["home", "home/bots", "home/.codex", "home/hid", ...hid.map((path) => `home/${path}`)].map(at),
-    };
-    const { filesystem, workspace_roots } = codexBotPermissions(confine, "linux");
+    }, "linux");
+    const { filesystem, workspace_roots } = confine.codex.permissions;
     const pick = (access: string) => Object.keys(filesystem).filter((path) => filesystem[path] === access && path.startsWith(base)).map((path) => path.slice(at("home/").length)).sort();
     return { confine, filesystem, read: pick("read"), none: pick("none"), write: pick("write"), roots: Object.keys(workspace_roots ?? {}).map((path) => path.slice(at("home/").length)).sort() };
   };
 
-  const shutIn = ({ confine }: { confine: Parameters<typeof codexShut>[0] }) => codexShut(confine, "linux").filter(({ path }) => path.startsWith(base)).map(({ path }) => path.slice(at("home/").length)).sort();
+  const shutIn = ({ confine }: { confine: ReturnType<typeof planCodex> }) => confine.codex.skipped.filter(({ path }) => path.startsWith(base)).map(({ path }) => path.slice(at("home/").length)).sort();
 
   const plain = plan(["vis"]);
   assert.equal("/" in plain.filesystem, false, "根写了 read，里面的开口就挂不回来");
@@ -56,7 +55,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   // 家目录经软链接登记：codex 只让写真实位置，工作目录和告诉模型的家目录跟着用真实位置，原来的写法还读得到。
   const moved = plan(["vis"], [], "home/linkbots/b1");
   assert.deepEqual([moved.write, moved.read], [["bots/b1"], [".gitconfig", "linkbots/b1", "vis"]]);
-  assert.deepEqual([codexHome(at("home/linkbots/b1"), "linux"), codexHome(at("home/linkbots/b1"), "darwin")], [at("home/bots/b1"), at("home/linkbots/b1")]);
+  assert.deepEqual([moved.confine.codex.home, planCodex(moved.confine, "darwin").codex.home], [at("home/bots/b1"), at("home/linkbots/b1")]);
   const bot = { name: "b", persona: "", homeDir: at("home/linkbots/b1"), taskId: "t" } as BotRow;
   assert.ok(botStanding(bot, "", at("home/bots/b1")).includes(`工作目录 ${at("home/bots/b1")} `), "照这个写法写得进去");
   assert.equal(botStanding(bot, "", bot.homeDir), botStanding(bot, ""), "两个写法一样就不多说");
@@ -73,8 +72,8 @@ export async function codexLinuxCases(stage: string): Promise<void> {
     const web = plan(["web", "deep/kid"], ["web/real/[sec]", "web/shut/[sec]"]);
     assert.deepEqual([web.read, web.none], [[".gitconfig", "deep/kid", "web/alias/a.txt", "web/real/a.txt", "web/todeep/kid"], []], "两条路都读得到，藏着的两条路都没有");
     assert.deepEqual(shutIn(web), ["web/alias/back", "web/real/back", ...process.getuid?.() === 0 ? [] : ["web/shut"]], "断掉的软链接本来就谁也读不了，不提");
-    assert.match(unreadableLines(codexShut(web.confine, "linux")), /back：.*软链接绕回/);
-    if (process.getuid?.()) assert.match(unreadableLines(codexShut(web.confine, "linux")), /shut：目录列不出来（EACCES）/);
+    assert.match(unreadableLines(web.confine.codex.skipped), /back：.*软链接绕回/);
+    if (process.getuid?.()) assert.match(unreadableLines(web.confine.codex.skipped), /shut：目录列不出来（EACCES）/);
   } finally { chmodSync(at("home/web/shut"), 0o755); }
 
   // 名单本身就放不下：能放多少放多少，没放下的一个不漏地说出来，参数永远在上限以内。
@@ -85,7 +84,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   const left = shutIn(many);
   assert.ok(left.length > 0 && many.read.length > 100 && many.read[0] === ".gitconfig", "先放少不了的");
   assert.deepEqual([...many.read.slice(1), ...left].sort(), [...names].sort());
-  assert.match(unreadableLines(codexShut(many.confine, "linux")), / 等 \d+ 处：/, "上千处不全写出来");
+  assert.match(unreadableLines(many.confine.codex.skipped), / 等 \d+ 处（没列全/, "上千处不全写出来");
   assert.ok(Object.keys(many.filesystem).includes("/usr"), "系统目录在项目前面");
 
   for (let i = 0; i < 1500; i++) writeFileSync(at(`home/vis/sub/${i}`), "");
@@ -93,13 +92,27 @@ export async function codexLinuxCases(stage: string): Promise<void> {
   const crowded = plan(["vis/sub", "vis/in"], ["vis/sub/[sec]"]);
   assert.deepEqual(crowded.read, [".gitconfig", "vis/in"], "列不下的不开，别的照开");
   assert.deepEqual(shutIn(crowded), ["vis/sub"], "并且说得出是哪个项目");
-  assert.deepEqual([codexShut(crowded.confine, "darwin"), shutIn(plain)], [[], []]);
+  assert.deepEqual([planCodex(crowded.confine, "darwin").codex.skipped, shutIn(plain)], [[], []]);
+
+  // 告诉 Bot 的和起跑用的是同一份：定下来之后目录里多出再多东西，两边都不变。没定过的不许起，不会悄悄另算一份。
+  mkdirSync(at("home/busy/src/[sec]"), { recursive: true });
+  writeFileSync(at("home/busy/src/readme.txt"), "");
+  const busy = plan(["busy"], ["busy/src/[sec]"]);
+  const start = () => JSON.stringify([codexConfinedExecArgs(busy.confine, "linux"), codexThreadSandbox(busy.confine), busy.confine.codex.skipped]);
+  const before = start();
+  for (let i = 0; i < 1500; i++) writeFileSync(at(`home/busy/src/${i}`), "");
+  assert.equal(start(), before);
+  assert.deepEqual([shutIn(busy), busy.read], [[], [".gitconfig", "busy/src/readme.txt"]], "原来就在的照样读得到");
+  assert.deepEqual(shutIn(plan(["busy"], ["busy/src/[sec]"])), ["busy/src"], "下一轮重新定，放不下就说");
+  const { codex: _, ...unplanned }: WriteConfinement = busy.confine;
+  assert.throws(() => codexConfinedExecArgs(unplanned, "linux"), /还没定下来/);
+  assert.throws(() => codexThreadSandbox(unplanned), /还没定下来/);
 
   // codex 自己的程序：问它在哪，整个安装目录放进来。
   mkdirSync(at("home/cx/bin"), { recursive: true });
   writeFileSync(at("home/cx/codex-package.json"), "{}");
   const cli = (name: string, body: string) => { const file = at(`cli/${name}`); mkdirSync(at("cli"), { recursive: true }); writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o755); return file; };
-  const before = process.env.NAVI_TEST_AGENT_BIN;
+  const binBefore = process.env.NAVI_TEST_AGENT_BIN;
   process.env.NAVI_TEST_AGENT_BIN = at("cli");
   try {
     const ask = (bin: string) => ({ bin, cwd: base, env: {} });
@@ -110,7 +123,7 @@ export async function codexLinuxCases(stage: string): Promise<void> {
     assert.equal(await withCodexProgram(plain.confine, ask(broken), false, "linux"), plain.confine, "不用工具的调用照旧跑");
     assert.equal(await withCodexProgram(plain.confine, ask(broken), true, "darwin"), plain.confine, "macOS 不问");
   } finally {
-    if (before === undefined) delete process.env.NAVI_TEST_AGENT_BIN; else process.env.NAVI_TEST_AGENT_BIN = before;
+    if (binBefore === undefined) delete process.env.NAVI_TEST_AGENT_BIN; else process.env.NAVI_TEST_AGENT_BIN = binBefore;
   }
 
   assert.equal(botAgentRefusal("codex", "linux", false), null);

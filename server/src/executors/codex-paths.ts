@@ -14,25 +14,29 @@ export type CodexSkipped = { path: string; why: string };
 type Plan = { root: string; table: CodexFilesystem; opens: readonly string[]; skipped: CodexSkipped[] };
 
 const isGlob = (path: string) => /[*?[\]]/.test(path);
-const planFor = (scope: Scope, platform: NodeJS.Platform): Plan => platform === "linux" ? linuxTable(scope) : nestedTable(scope);
 
-export function codexPermissions(scope: Scope, platform: NodeJS.Platform): CodexPermissions {
-  const { root, table, opens } = planFor(scope, platform);
+/** 这一轮给 codex 的范围，三样是同一次看盘得出来的。 */
+export interface CodexPlan {
+  /**
+   * 家目录在 codex 里用哪个写法。Linux 上它只把解开软链接之后的位置挂成可写，经软链接的写法在沙箱里根本不存在，所以工作目录、
+   * 告诉模型的家目录都用真实位置；原来的写法只能读。
+   */
+  readonly home: string;
+  readonly permissions: CodexPermissions;
+  /** 看得见、这一轮却没能开出来的（只有 Linux 会有）。 */
+  readonly skipped: readonly CodexSkipped[];
+}
+
+/** 要到盘上看目录，看两次就可能是两个样子：一轮只算这一次，跟着读写范围走（write-confine.ts `planCodex`）。 */
+export function codexPlan(scope: Scope, platform: NodeJS.Platform): CodexPlan {
+  const { root, table, opens, skipped } = platform === "linux" ? linuxTable(scope) : nestedTable(scope);
   for (const path of opens) if (!isGlob(path)) table[path] = "read";
   const roots = opens.filter(isGlob);
   if (roots.length) table[":workspace_roots"] = { ".": "read" };
   table[root] = "write";
-  return { filesystem: table, ...(roots.length ? { workspace_roots: Object.fromEntries(roots.map((path) => [path, true as const])) } : {}) };
+  const permissions = { filesystem: table, ...(roots.length ? { workspace_roots: Object.fromEntries(roots.map((path) => [path, true as const])) } : {}) };
+  return { home: root, permissions, skipped };
 }
-
-/** 看得见、这一轮却没能开出来的（只有 Linux 会有）。 */
-export const codexSkipped = (scope: Scope, platform: NodeJS.Platform): CodexSkipped[] => planFor(scope, platform).skipped;
-
-/**
- * 家目录在 codex 里用哪个写法。Linux 上它只把解开软链接之后的位置挂成可写，经软链接的写法在沙箱里根本不存在，所以工作目录、
- * 告诉模型的家目录都用真实位置；原来的写法只能读。
- */
-export const codexHome = (dir: string, platform: NodeJS.Platform = process.platform): string => platform === "linux" ? realPath(dir) : dir;
 
 /** 根只读、拒读的 none、开口 read、家目录 write（最具体的路径优先）。 */
 function nestedTable({ root, dirs, files, denied }: Scope): Plan {

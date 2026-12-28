@@ -16,7 +16,7 @@
 //    重跑」。deny 压过用户自己配的 allow。Windows 上没有这层沙箱，换一份只靠规则的（claudeWindowsSettings）。
 //  · codex：权限配置档（`default_permissions` + `[permissions.<档>.filesystem]`）：根只读、①none、②read / 家目录 write、
 //    ③none，最具体的那条生效；Linux 上不是这么算的，另有写法（codex-paths.ts `linuxTable`）。`/tmp`、
-//    `$TMPDIR` 不可写；网络不通；审批策略 never = 沙箱拒了就是拒了。exec 走 `-c`，app-server 走线程参数的 `config`（线程和回合不再单传 sandbox，免得盖掉配置档）。Windows 上不让用（codexBotPermissions）。
+//    `$TMPDIR` 不可写；网络不通；审批策略 never = 沙箱拒了就是拒了。exec 走 `-c`，app-server 走线程参数的 `config`（线程和回合不再单传 sandbox，免得盖掉配置档）。Windows 上不让用（planCodex）。
 // 目录名里的通配字符两边都要转义，各有各的写法（claude-paths.ts、codex-paths.ts；claude 在 Windows 上见 windowsRulePath）。
 // 两边都把执行器 profile 里能把沙箱改回去的参数摘掉（同计划回合的 planSafeExtraArgs）。
 // agy 的规则语义不一样（拒压过一切、要问人就断轮），单独在 agy-confine.ts。
@@ -31,7 +31,7 @@ import { expandHome } from "../git.js";
 import { claudeRuleExact, claudeRulePath, claudeSandboxFilesystem } from "./claude-paths.js";
 import { planSafeExtraArgs } from "./claude-plan-gate.js";
 import { readGateHook } from "./claude-read-gate.js";
-import { codexPermissions, codexSkipped, type CodexFilesystem, type CodexPermissions, type CodexSkipped } from "./codex-paths.js";
+import { codexPlan, type CodexPlan } from "./codex-paths.js";
 import { surveyDisk, type DiskSurvey } from "./disk-survey.js";
 
 export interface WriteConfinement {
@@ -45,6 +45,8 @@ export interface WriteConfinement {
   readFiles?: string[];
   /** Windows：上面这些路径在盘上的情况（withDiskSurvey）。没有它，claude 除了家目录什么都读不到。 */
   disk?: DiskSurvey;
+  /** codex：上面这些在这一轮里落成的权限表，和没能开出来的（planCodex）。告诉 Bot 的、起跑用的都是这一份。 */
+  codex?: CodexPlan;
 }
 
 /** 反斜杠只在 Windows 上是分隔符，别处是名字的一部分。 */
@@ -136,7 +138,7 @@ const windowsRulePath = (path: string) =>
  *  · **命令行工具整个关掉**。那儿没有系统沙箱兜底，claude 只看命令像不像只读的：开口放开之后，`grep -r`、`find`、`ls -R`、带
  *    通配符的 `cat` 指着看得见的项目就直接放行，把套在里面的看不见的子项目一起读出来。文件工具不会：Read、Grep、Glob
  *    逐个文件比拒读规则，大小写、共享路径、`\\?\`、短名、联接都绕不过去。
- *  · **不传 `sandbox`**。claude 的 Windows 沙箱眼下没开放，看它自带的程序，做法跟 codex 那边一样（codexBotPermissions），是往目录上加拒绝
+ *  · **不传 `sandbox`**。claude 的 Windows 沙箱眼下没开放，看它自带的程序，做法跟 codex 那边一样（planCodex），是往目录上加拒绝
  *    权限、给不存在的路径建占位目录。拒读名单里有整个用户目录，哪天开放了就会改到用户原有的权限。
  *  · **另加一道钩子替人答话**：共享里的、名字像短名的，规则放行了 claude 也还要问（claude-read-gate.ts）。
  */
@@ -197,22 +199,23 @@ export const CODEX_ROOT_REFUSAL = "Navi 以 root 身份跑在 Linux 上时，cod
   + "能借它跳出沙箱去改项目。请换一个普通用户跑 Navi，或者换成 claude。";
 
 /**
- * codex 的权限配置档（写法见 codex-paths.ts）。
+ * 定下这一轮 codex 的权限配置档（写法见 codex-paths.ts）。拼提示词之前调一次，之后只取它定下的那份（codexPlanned）。
  *
  * Windows 上直接拒，codex 0.149.1 在真机上没有一档能用：
  *  · elevated：给拒读的目录加上能继承的拒绝权限（针对 CodexSandboxUsers 组），底下每个文件都被改到，名单清空之后也撤不掉；
  *    `navi.db-wal` 这种还不存在的路径被建成了目录。
  *  · unelevated、没配沙箱：带着拒读项起不了会话（`cannot enforce deny-read restrictions directly`）。
  */
-export function codexBotPermissions(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexPermissions {
+export function planCodex(confine: WriteConfinement, platform: NodeJS.Platform = process.platform): WriteConfinement & { codex: CodexPlan } {
   if (platform === "win32") throw new Error(CODEX_WINDOWS_REFUSAL);
-  return codexPermissions(readScope(confine, platform), platform);
+  return { ...confine, codex: codexPlan(readScope(confine, platform), platform) };
 }
 
-export const codexBotFilesystem = (confine: WriteConfinement, platform?: NodeJS.Platform): CodexFilesystem => codexBotPermissions(confine, platform).filesystem;
-
-/** 看得见、codex 这一轮却读不到的地方和原因。 */
-export const codexShut = (confine: WriteConfinement, platform: NodeJS.Platform = process.platform): CodexSkipped[] => codexSkipped(readScope(confine, platform), platform);
+/** 没定过就不起，不在这里补算：补出来的跟告诉 Bot 的可能不是一个样子。 */
+export function codexPlanned({ codex }: WriteConfinement): CodexPlan {
+  if (!codex) throw new Error("codex 的只读范围还没定下来，这一轮不能起跑（prepareConfine 没有调）");
+  return codex;
+}
 
 /** `-c` 的值按 TOML 读；内联表的键一律加引号。 */
 const toml = (value: unknown): string => typeof value === "object" && value !== null
@@ -227,7 +230,7 @@ export function codexConfinedExecArgs(confine: WriteConfinement, platform: NodeJ
   const args = [
     "-c", 'approval_policy="never"',
     "-c", `default_permissions=${JSON.stringify(CODEX_BOT_PERMISSIONS)}`,
-    ...Object.entries(codexBotPermissions(confine, platform)).flatMap(([key, table]) => ["-c", `permissions.${CODEX_BOT_PERMISSIONS}.${key}=${toml(table)}`]),
+    ...Object.entries(codexPlanned(confine).permissions).flatMap(([key, table]) => ["-c", `permissions.${CODEX_BOT_PERMISSIONS}.${key}=${toml(table)}`]),
   ];
   if (platform === "linux" && args.some((arg) => Buffer.byteLength(arg) >= LINUX_ARG_BYTES)) {
     throw new Error("这一轮起不来：要列给 codex 的路径太长，超过了 Linux 一个参数的上限。请少勾几个项目，或者换成 claude。");
@@ -255,7 +258,7 @@ export function codexConfinedExtraArgs(args: readonly string[]): string[] {
 /** codex app-server：`thread/start|resume|fork` 的沙箱参数。只读回合不传 sandbox，改由 `config` 选配置档。 */
 export const codexThreadSandbox = (confine?: WriteConfinement): Record<string, unknown> =>
   confine
-    ? { config: { default_permissions: CODEX_BOT_PERMISSIONS, permissions: { [CODEX_BOT_PERMISSIONS]: codexBotPermissions(confine) } } }
+    ? { config: { default_permissions: CODEX_BOT_PERMISSIONS, permissions: { [CODEX_BOT_PERMISSIONS]: codexPlanned(confine).permissions } } }
     : { sandbox: "danger-full-access" };
 
 /** codex app-server：`turn/start` 的 `sandboxPolicy`。只读回合不传（传了会盖掉线程选的配置档）。 */

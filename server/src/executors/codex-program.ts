@@ -16,13 +16,13 @@ const ASK = [
   "--", "/bin/sh", "-c", 'readlink -f "$(command -v codex-linux-sandbox)"',
 ];
 
-type Ask = { bin: string; cwd: string; env: Record<string, string | undefined> };
+type Ask = { bin: string; cwd: string; env: Record<string, string | undefined>; signal?: AbortSignal };
 
-async function codexProgram({ bin, cwd, env }: Ask): Promise<{ path: string } | { problem: string }> {
+async function codexProgram({ bin, cwd, env, signal }: Ask): Promise<{ path: string } | { problem: string }> {
   const gate = guardAgentSpawn(bin);
   const plan = gate.blocked ? null : resolveLaunch(gate.bin, ASK);
   if (!plan) return { problem: `找不到 ${bin} 命令` };
-  const { stdout = "", stderr = "", error } = await promisify(execFile)(plan.file, plan.args, { cwd, env: { ...agentBaseEnv(), ...env }, encoding: "utf8", timeout: 10_000 })
+  const { stdout = "", stderr = "", error } = await promisify(execFile)(plan.file, plan.args, { cwd, env: { ...agentBaseEnv(), ...env }, encoding: "utf8", timeout: 10_000, signal })
     .then((out) => ({ ...out, error: null }), (failed: Error & { stdout?: string; stderr?: string }) => ({ stdout: failed.stdout, stderr: failed.stderr, error: failed }));
   const program = stdout.trim().split("\n").at(-1) ?? "";
   if (error || !isAbsolute(program)) return { problem: stderr.trim().split("\n").at(-1) || error?.message || "没有回应" };
