@@ -467,8 +467,15 @@ export interface Task {
    * 后台事实：目标分支一动它就可能变，随 `backgroundRevision` 一起刷新（server/src/merge-conflict-watch.ts）。
    */
   mergeConflict?: import("./merge-conflict.ts").TaskMergeConflict;
+  /**
+   * 做完之后别人还在它上面说话：审查、讨论（含意见辩论）、顾问（看完、接下来那一笔还没办也算）；没有时省略。
+   * 期间不说冲突、不接「解决」。后台事实，随 `backgroundRevision` 一起刷新（server/src/aside-turns.ts）。
+   */
+  aside?: TaskAside;
   backgroundRevision?: number;
 }
+
+export type TaskAside = "review" | "talk" | "advice";
 
 /**
  * 任务**列表**行：`Task` 去掉正文和问答历史。

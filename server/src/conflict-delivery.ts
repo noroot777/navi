@@ -6,6 +6,7 @@
 // 投递失败（撤回、启动抛错、协议层拒收）一律写进时间线并记成没送到 —— 这条路径最怕的就是「没人知道它没醒」。
 // 只有「排到时回合被别人先占了」是瞬时的，原样排回去等下一个空闲窗口。
 import { continueWhenIdle } from "./runs.js";
+import { ASIDE_REFUSAL, asideTurns } from "./aside-turns.js";
 import { conflictHandoff, dropConflictHandoff, moveConflictHandoff, type ConflictHandoffRow, type ConflictParty } from "./conflict-ledger.js";
 import { conflictHandoffChanged, settleConflictHandoff, takenIn } from "./conflict-settle.js";
 import { taskBranchHead, taskRepo } from "./merge-conflict-check.js";
@@ -58,6 +59,16 @@ export function deliverConflictHandoff(row: ConflictHandoffRow): void {
 async function claimDelivery(row: ConflictHandoffRow): Promise<string | null> {
   const current = await conflictHandoff(row.id);
   if (current?.phase !== "queued") return "这份冲突交接已经不用送了";
+  // 登记之后按预约开的审查：不插进它中间，记成没送到，审完用户再点。前置那一种登记前已经按同一件事挑过人。
+  const aside = row.kind === "target" ? (await asideTurns([row.taskId])).get(row.taskId) : undefined;
+  if (aside) {
+    const moved = await moveConflictHandoff(row.id, ["queued"], { phase: "failed", note: ASIDE_REFUSAL[aside] });
+    if (moved) {
+      await appendTaskTimeline(row.taskId, alertLine(`冲突交接没有开始：${ASIDE_REFUSAL[aside]}。`));
+      await conflictHandoffChanged(moved);
+    }
+    return ASIDE_REFUSAL[aside];
+  }
   const now = await standingNow(current);
   if (now.stale) {
     if (row.kind === "prerequisite") await dropConflictHandoff(row.id);

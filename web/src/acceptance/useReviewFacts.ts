@@ -1,6 +1,5 @@
 import type { Task, TaskListItem } from "@navi/shared";
 import { freeReviewBlockingLabel, freeReviewView } from "../free-workflow/freeReviewCopy.ts";
-import { discussionLive } from "../free-workflow/discussionModel.ts";
 import { useFreeWorkflowState } from "../free-workflow/useFreeWorkflowState.ts";
 
 export type FactRow = {
@@ -18,8 +17,6 @@ export type ReviewFacts = {
   warning: string | null;
   /** 还在读：主按钮只转圈，不出一行字。 */
   loading: boolean;
-  /** 审查、辩论、讨论或顾问还没说完：接下来多半还要改，先不催用户解冲突（与服务端 aside-turns.ts 同一件事）。 */
-  aside: boolean;
   /** 验收之后「审查这次合并」那颗键的三种说法。 */
   postMergeLabel: string;
 };
@@ -38,7 +35,7 @@ export function useReviewFacts(task: TaskListItem): ReviewFacts {
   const inFlight = task.status === "running" || task.status === "queued";
   const latestPostMerge = free.state?.reviews.find((run) => run.target?.kind === "accepted_merge");
   const postMergeLabel = latestPostMerge?.status === "reviewing" ? "合并审查中" : latestPostMerge ? "再审这次合并" : "审查这次合并";
-  if (settled) return { blocks: [], warning: null, loading: false, aside: false, postMergeLabel };
+  if (settled) return { blocks: [], warning: null, loading: false, postMergeLabel };
   const blocks: FactRow[] = [];
   if (task.verifyRound != null) blocks.push({ key: "verify-round", tone: "live", text: `第 ${task.verifyRound} 轮验证还没出结论` });
   else if (task.question) blocks.push({ key: "question", tone: "block", text: "有待答复的提问" });
@@ -64,8 +61,5 @@ export function useReviewFacts(task: TaskListItem): ReviewFacts {
               ? "认不出审查结论对应的是不是当前代码"
               : null;
   }
-  const aside = !!free.state && (free.state.advices?.some((item) => item.status === "running")
-    || free.state.discussions?.some(discussionLive)
-    || free.state.reviews.some((run) => run.status === "reviewing" || run.rounds.some((round) => round.dispute?.debates.some((debate) => debate.status === "running"))));
-  return { blocks, warning, loading, aside, postMergeLabel };
+  return { blocks, warning, loading, postMergeLabel };
 }

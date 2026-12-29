@@ -41,6 +41,13 @@ export async function activeConflictHandoff(taskId: string): Promise<ConflictHan
     .where(and(eq(conflictHandoffs.taskId, taskId), inArray(conflictHandoffs.phase, ACTIVE_PHASES)))).at(0) ?? null;
 }
 
+export const CONFLICT_QUEUED = "已经交给它解冲突了，还没开始；等它解完再操作";
+
+/** 登记了、还没起跑的那一份：这时起审查、讨论或顾问，两边会抢同一个回合。起跑之后回合锁自己挡得住。 */
+export async function conflictHandoffQueued(taskId: string): Promise<boolean> {
+  return (await activeConflictHandoff(taskId))?.phase === "queued";
+}
+
 export async function activeConflictHandoffs(): Promise<ConflictHandoffRow[]> {
   return db.select().from(conflictHandoffs).where(inArray(conflictHandoffs.phase, ACTIVE_PHASES));
 }

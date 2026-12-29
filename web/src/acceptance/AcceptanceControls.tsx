@@ -141,8 +141,8 @@ export function AcceptanceControls({ task, onTaskUpdated, notify, block = null, 
   const pushDestination = pushRead.view?.destination ?? null;
   const latest = gate.latest;
   const issue = gate.state?.baselineIssue;
-  // 冲突只说一处：任务自己那一格；它还没算到、门禁先看见了的那一小会儿照门禁的。
-  const conflict = task.mergeConflict ?? (issue?.reason === "merge_conflict" && !facts.aside ? { targetBranch: issue.targetBranch, conflictFiles: issue.conflictFiles, handoff: null } : null);
+  // 冲突只说一处：任务自己那一格；它还没算到、门禁先看见了的那一小会儿照门禁的；别人还在它上面说话时哪一份都不说（Task.aside）。
+  const conflict = task.mergeConflict ?? (issue?.reason === "merge_conflict" && !task.aside ? { targetBranch: issue.targetBranch, conflictFiles: issue.conflictFiles, handoff: null } : null);
   // 这一按撞上的冲突已经在那一格里说过了：之后解掉了、那一格没了，这份回执也不再冒出来。
   const conflictSaid = useRef<unknown>(null);
   if (conflict && failure?.reason === "merge_conflict") conflictSaid.current = failure;

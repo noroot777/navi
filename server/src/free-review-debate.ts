@@ -30,6 +30,7 @@ import { MAX_FREE_REVIEW_DEBATE_EXCHANGES } from "@navi/shared/free-workflow";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { bus } from "./bus.js";
 import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
+import { CONFLICT_QUEUED, conflictHandoffQueued } from "./conflict-ledger.js";
 import { db } from "./db/index.js";
 import {
   freeReviewDebates,
@@ -205,6 +206,7 @@ export async function startFreeReviewDebate(
   try {
     if (!tryAcquireFreeWorkflowAction(taskId)) throw new Error("当前已有自由工作流操作正在进行");
     try {
+      if (await conflictHandoffQueued(taskId)) throw new Error(CONFLICT_QUEUED);
       const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
       if (!task) throw new Error("任务不存在");
       if (task.mode !== "single" || task.parentId || task.reviewOf || task.workflowMode !== "free") {

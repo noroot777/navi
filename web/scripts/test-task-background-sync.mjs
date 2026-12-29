@@ -9,12 +9,12 @@ import { mergeTaskSnapshotFields } from "../src/lib/taskSnapshot.ts";
 // 说不出「这一格到底该不该跟着版本号走」。答案是该:它跟另外两格同一个版本号。
 const base = { id: "task", projectId: "project", title: "same", updatedAt: "2026-10-24T00:00:00Z",
   backgroundRevision: 0, acceptGateRunning: false, monitorRunning: false, upstreamStalled: false,
-  disputeOpen: false, prerequisites: undefined };
+  disputeOpen: false, prerequisites: undefined, mergeConflict: undefined, aside: undefined };
 const mergers = [mergeFetchedTasks, (current, incoming) => upsertTask(current, incoming[0]),
   (current, incoming) => mergeCreatedTask(current, incoming[0]),
   (current, incoming) => mergeTaskSnapshot(current, incoming[0])];
 
-for (const field of ["acceptGateRunning", "monitorRunning", "upstreamStalled", "disputeOpen"]) {
+for (const field of ["acceptGateRunning", "monitorRunning", "upstreamStalled", "disputeOpen", "aside"]) {
   const started = { ...base, [field]: true, backgroundRevision: 1 };
   const ended = { ...base, backgroundRevision: 2 };
   for (const merge of mergers) {

@@ -17,6 +17,7 @@
 import type { AgentType } from "@navi/shared";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { bus } from "../bus.js";
+import { CONFLICT_QUEUED, conflictHandoffQueued } from "../conflict-ledger.js";
 import { db } from "../db/index.js";
 import { freeReviewRounds, reviewAdvices, sessions, tasks } from "../db/schema.js";
 import { readExitCode } from "../executors/detached-child.js";
@@ -289,6 +290,7 @@ export async function requestAdvice(taskId: string, userNote: string | null): Pr
   try {
     if (!tryAcquireFreeWorkflowAction(taskId)) throw new Error("这条任务上正有别的操作在进行");
     try {
+      if (await conflictHandoffQueued(taskId)) throw new Error(CONFLICT_QUEUED);
       const task = await taskRow(taskId);
       if (!task) throw new Error("任务不存在");
       const blocked = adviceBlocker(task);
