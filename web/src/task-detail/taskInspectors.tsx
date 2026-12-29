@@ -141,7 +141,8 @@ export const TASK_INSPECTORS: readonly InspectorDescriptor<TaskInspectorContext>
     render: (context) => (
       <ArtifactsInspector
         taskId={context.task.id}
-        activePath={context.fileView.activePath}
+        activePath={context.fileView.filePath}
+        activeOwner={context.fileView.owner}
         onOpenFile={context.fileView.openFile}
         notify={context.notify}
       />

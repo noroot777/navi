@@ -32,7 +32,7 @@ const put = (path: string, text = "x", at = PAST) => {
 try {
   const { db, ensureSchema } = await import("../src/db/index.js");
   await ensureSchema();
-  const { appSettings, projects, sessions, tasks } = await import("../src/db/schema.js");
+  const { appSettings, projects, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
   const { taskFileRoot } = await import("../src/file-browser.js");
   const { readTaskArtifacts } = await import("../src/task-artifacts.js");
   const { parseDeliverables } = await import("../src/task-deliverables.js");
@@ -71,21 +71,24 @@ try {
   for (const path of [
     "out/成片.mp4", "out/封面.png", "out/图.png", "out/周报.docx", "out/字幕.srt", "out/样机.html", "out/报告.md", "out/logo.svg",
     "out/顺口.mp4", "web/index.html", "docs/规范.md", "src/icon.svg", "src/app.ts", "out/带行号.md", "out/空 格.pdf", "out/表.png",
+    "export/data.json", "src/theme.css", "package.json", "export/logs/check.json",
   ]) put(join(shared, path));
   await addTask("Reply");
   say("Reply", [
     "![封面](out/封面.png) 和 [图](out/图.png)，[带空格的](<out/空 格.pdf>)，[源码](src/app.ts)，[第 3 行](out/带行号.md#L3)，[站外](https://example.com/a.png)。",
-    "成片：`out/成片.mp4`，字幕 `out/字幕.srt`。",
+    "成片：`out/成片.mp4`，48 秒，横屏。",
+    "字幕：`out/字幕.srt`。后面可以再调。",
     "- `out/样机.html`\n- **报告**：`out/报告.md`（两页）\n- `out/logo.svg`",
     "| 哪个 | 文件 |\n|---|---|\n| 表 | `out/表.png` |",
-    "文件已保存到 `out/周报.docx`，另外还有 `out/顺口.mp4`。",
+    "[导出的数据](export/data.json)，[改了这里](src/theme.css)，[配置](package.json)，[核对记录](export/logs/check.json)。",
+    "这轮只看了 `out/周报.docx` 和 `out/顺口.mp4`，没有生成任何文件。",
     "改了 `web/index.html` 的标题，按 `docs/规范.md` 来，图标是 `src/icon.svg`；没有的 `out/没有.mp4` 不算。",
     "```\nout/代码块里的.mp4\n```",
     `[打开](http://localhost:4317/api/open-local?path=${encodeURIComponent(join(shared, "out/成片.mp4"))})`,
   ].join("\n\n"));
   assert.deepEqual(await paths("Reply"), [
-    "out/logo.svg", "out/周报.docx", "out/图.png", "out/字幕.srt", "out/封面.png", "out/成片.mp4", "out/报告.md", "out/样机.html", "out/空 格.pdf", "out/表.png", "out/顺口.mp4",
-  ].sort(), "图片、链接、单独摆出来的路径算；一句话里提到的源码、带行号的引用、不存在的、代码块里的不算；同一个文件只一条");
+    "export/data.json", "out/logo.svg", "out/图.png", "out/字幕.srt", "out/封面.png", "out/成片.mp4", "out/报告.md", "out/样机.html", "out/空 格.pdf", "out/表.png",
+  ].sort(), "图片、链接、单独摆出来的路径算，什么类型的链接都算；一句话里提到的、源码配置和日志、带行号的、不存在的、代码块里的不算；同一个文件只一条");
 
   // ── 2. 交付时列的清单 ───────────────────────────────────────────────────────
   for (const path of ["fin/a.mp4", "fin/b.json"]) put(join(shared, path), path);
@@ -109,6 +112,12 @@ try {
   assert.deepEqual((await list("List")).filter((item) => item.path === "fin/a.mp4").map((item) => item.note), ["重新导出"], "同一个文件只留最近那句说明");
   assert.equal((await complete("List", undefined)).body.confirmed, true, "不带清单照常完成");
   assert.equal((await list("List")).length, 3, "这一次没带，不等于把以前的撤了");
+  const many = Array.from({ length: 320 }, (_, index) => ({ path: `many/${index}.txt` }));
+  for (const { path } of many) put(join(shared, path));
+  await addTask("Many");
+  await complete("Many", many);
+  assert.equal((await list("Many")).length, many.length, "交多少列多少");
+
   const published = await (await api.request("/tasks/List")).json() as Record<string, unknown>;
   assert.equal("deliverables" in published, false, "清单只从生成物接口出，不跟着任务到处发");
 
@@ -117,9 +126,10 @@ try {
   put(join(shared, ".worktrees/Other/别人的.png"));
   put(join(stage, "data/runs/Mix/review/round-1/证据.png"));
   put(join(shared, "server/data/runs/Mix/review/round-1/旧证据.png"));
+  put(join(shared, "server/data/runs/Mix/free-review/abc/round-1/旧证据.png"));
   await addTask("Mix");
   await complete("Mix", [{ path: "mix/正片.mp4", note: "成片" }]);
-  say("Mix", `成片：[正片](mix/正片.mp4)\n\n![预览](mix/预览.png)\n\n中间产物：\`mix/中间.mp4\`\n\n![](${shared}/.worktrees/Other/别人的.png) ![](${stage}/data/runs/Mix/review/round-1/证据.png) ![](server/data/runs/Mix/review/round-1/旧证据.png)`);
+  say("Mix", `成片：[正片](mix/正片.mp4)\n\n![预览](mix/预览.png)\n\n中间产物：\`mix/中间.mp4\`\n\n![](${shared}/.worktrees/Other/别人的.png) ![](${stage}/data/runs/Mix/review/round-1/证据.png) ![](server/data/runs/Mix/review/round-1/旧证据.png) ![](server/data/runs/Mix/free-review/abc/round-1/旧证据.png)`);
   await db.insert(sessions).values({ id: "s-review", taskId: "Mix", role: "reviewer", agentType: "codex", executor: "codex", cwd: shared, startedAt: at });
   say("Mix", "![证据](out/图.png)", { session: "s-review" });
   assert.deepEqual((await list("Mix")).map(({ path, note }) => [path, note]).sort(), [["mix/正片.mp4", "成片"], ["mix/预览.png", undefined]],
@@ -127,7 +137,51 @@ try {
   await addTask("Lead", { mode: "team" });
   await addTask("Worker", { parentId: "Lead" });
   await complete("Worker", [{ path: "mix/正片.mp4" }]);
-  assert.deepEqual(await paths("Lead"), ["mix/正片.mp4"], "调度台那一页收的是整队人交的");
+  assert.deepEqual((await list("Lead")).map(({ path, owner }) => [path, owner]), [["mix/正片.mp4", undefined]], "调度台那一页收的是整队人交的；共用一个目录就是同一个文件");
+
+  // 成员各有各的工作目录：同一个相对路径是不同的文件，谁交的就是谁那边的。
+  const desk = join(stage, "desk");
+  const desks = Object.fromEntries(["Ann", "Bob"].map((id) => [id, join(desk, ".worktrees", id)]));
+  await db.insert(projects).values({ id: "d", name: "d", repoPath: desk, createdAt: at });
+  put(join(desk, "out/page.html"), "lead");
+  put(join(desks.Ann!, "out/page.html"), "ann's page");
+  put(join(desks.Bob!, "out/page.html"), "bob's own page");
+  put(join(desks.Bob!, "out/说过.png"));
+  put(join(desk, "out/共享.mp4"));
+  await addTask("Desk", { projectId: "d", mode: "team" }, desk);
+  for (const id of ["Ann", "Bob"]) await addTask(id, { projectId: "d", parentId: "Desk", useWorktree: true }, desks[id]);
+  await complete("Ann", [{ path: "out/page.html", note: "安的" }, { path: join(desk, "out/共享.mp4") }]);
+  await complete("Bob", [{ path: join(desks.Bob!, "out/page.html"), note: "鲍的" }]);
+  say("Desk", `[鲍的图](${desks.Bob}/out/说过.png)`);
+  const team = (items: Awaited<ReturnType<typeof list>>) => items.map(({ path, note, size, state, owner }) => [owner?.taskId, path, note, size, state].join("|")).sort();
+  assert.deepEqual(team(await list("Desk")), [
+    "Ann|out/page.html|安的|10|", "Bob|out/page.html|鲍的|14|", "Bob|out/说过.png||1|", "|out/共享.mp4||1|",
+  ].sort(), "各按各的目录认，打开时知道去谁那边；落在调度台目录里的就是调度台的");
+
+  // 模型直接生成的图（codex 的生图）：正文里没有地址，但就摊在会话里。
+  await addTask("Draw");
+  const turns = [0, 10, 20].map((minute) => new Date(PAST.getTime() + minute * 60_000).toISOString());
+  for (const [index, startedAt] of turns.entries()) await db.insert(sessionTurns).values({ id: `draw-${index}`, sessionId: "s-Draw", taskId: "Draw", startedAt });
+  for (const name of ["aaaaaaaaaaaa-agent-image-1.png", "bbbbbbbbbbbb-agent-image-1.png", "cccccccccccc-agent-image-1.png"]) put(join(stage, "data/uploads", name));
+  put(join(stage, "codex/generated_images/a.png"));
+  put(join(shared, "draw/成品.png"));
+  const trace = (turnStartedAt: string, event: object) => JSON.stringify({ at: turnStartedAt, turnStartedAt, event });
+  put(join(stage, "data/runs/Draw/s-Draw.trace.jsonl"), [
+    // 老记录：没有标记，跟在生图那一步后面；副本和原件说的是同一张，数据目录也搬过家。
+    trace(turns[0]!, { kind: "tool", name: "image_gen" }),
+    trace(turns[0]!, { kind: "attachment", path: "/old/data/uploads/aaaaaaaaaaaa-agent-image-1.png" }),
+    trace(turns[0]!, { kind: "attachment", path: join(stage, "codex/generated_images/a.png") }),
+    trace(turns[0]!, { kind: "tool", name: "browser" }),
+    trace(turns[0]!, { kind: "attachment", path: join(stage, "data/uploads/bbbbbbbbbbbb-agent-image-1.png") }),
+    // 这一回合给了文件：生成的图是做它的素材。
+    trace(turns[1]!, { kind: "attachment", generated: true, path: join(stage, "data/uploads/bbbbbbbbbbbb-agent-image-1.png") }),
+    trace(turns[2]!, { kind: "attachment", generated: true, path: join(stage, "data/uploads/cccccccccccc-agent-image-1.png") }),
+  ].join("\n") + "\n");
+  const turnText = (startedAt: string, seq: number, text: string) => `\n\x1e${JSON.stringify({ t: "agent", seq, turnStartedAt: startedAt, at: startedAt })}\n${text}\n\n\x1e${JSON.stringify({ t: "agentEnd", at: startedAt, seq: seq + 1, turnStartedAt: startedAt })}\n`;
+  put(join(stage, "data/runs/Draw/s-Draw.md"), turnText(turns[0]!, 1, "画好了。") + turnText(turns[1]!, 3, "裁好的在 `draw/成品.png`，可以直接用。\n\n![](draw/成品.png)") + turnText(turns[2]!, 5, "又画了一张。"));
+  assert.deepEqual((await list("Draw")).map(({ name, copy, outside }) => [name, copy, !!outside]), [
+    ["生成的图片 2.png", "cccccccccccc-agent-image-1.png", true], ["成品.png", undefined, false], ["生成的图片 1.png", "aaaaaaaaaaaa-agent-image-1.png", true],
+  ], "没给文件的那几回合，生成的图就是成品；别的工具截的图不算");
 
   // ── 4a. 变了、没了 ──────────────────────────────────────────────────────────
   put(join(shared, "st/交了.html"), "v1");

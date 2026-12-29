@@ -239,6 +239,7 @@ function validTraceEvent(event: unknown): boolean {
       return optionalString(e.path) && optionalString(e.source) && optionalNumber(e.ref)
         && optionalNumber(e.pos)
         && (e.lost === undefined || e.lost === true)
+        && (e.generated === undefined || e.generated === true)
         && (e.path !== undefined || e.source !== undefined);
     case "error":
       return isString(e.message)

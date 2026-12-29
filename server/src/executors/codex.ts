@@ -427,7 +427,7 @@ async function* codexStreamEvents(
         for (const image of toolImageEvents(it.result, seenImages, `${it.server}.${it.tool}`, false, it.arguments)) push(image);
       }
       else if (it.type === "image_generation_call") {
-        for (const path of persistToolResultImages(it.result, seenImages, { allowBareBase64: true })) push({ kind: "attachment", path });
+        for (const path of persistToolResultImages(it.result, seenImages, { allowBareBase64: true })) push({ kind: "attachment", path, generated: true });
       }
     } else if (ev.type === "error") {
       const message = eventErrorMessage(ev) ?? "Codex 返回 error 事件，但没有附带错误说明。";

@@ -14,6 +14,11 @@ import type { ScmDiffTarget } from "../scm/scmModel.ts";
 type FileViewState = {
   filePath: string | null;
   /**
+   * 这份文件（或文件夹）在另一个任务的工作目录里：团队的生成物里点开成员交的那一份，路径是成员
+   * 那边的，读、下载、里面的链接都要去那边。`null` = 就是当前任务的。
+   */
+  owner: string | null;
+  /**
    * 这份文件是从哪一串里点开的（生成物的一组、文件夹或文件树里同一层的文件），按它在
    * 页面上的先后排。有它才翻得了上一张/下一张——看图本来就是一张接一张地看，而点开
    * 那一刻用户眼前是哪一串，只有点它的那个面板知道，所以由调用方随 `openFile` 一起给。
@@ -56,7 +61,7 @@ export type FileAnchor = { path: string; seq: number } & (
   | { line: number; id?: undefined }
 );
 
-const CLOSED: FileViewState = { filePath: null, reel: null, folderPath: null, diff: null, anchor: null, behind: null, zoomed: false, seq: 0 };
+const CLOSED: FileViewState = { filePath: null, owner: null, reel: null, folderPath: null, diff: null, anchor: null, behind: null, zoomed: false, seq: 0 };
 
 export function useFileView(taskId: string) {
   const [state, setState] = useState<FileViewState>(CLOSED);
@@ -65,13 +70,14 @@ export function useFileView(taskId: string) {
 
   // 全部走函数式更新，回调才能一直是同一个引用 —— 调用方会把它们塞进 effect 依赖和
   // inspector 的 context 里。
-  const openFile = useCallback((path: string, reel?: readonly string[]) => setState((current) => (
-    { filePath: path, reel: reel && reel.length > 1 ? reel : null, folderPath: null, diff: null, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
+  const openFile = useCallback((path: string, reel?: readonly string[], owner?: string | null) => setState((current) => (
+    { filePath: path, owner: owner ?? null, reel: reel && reel.length > 1 ? reel : null, folderPath: null, diff: null, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
   )), []);
   /** 正文里的链接点开文件，可能指着其中一节（`anchor`）。已经摊着同一份时不重读，直接滚过去。 */
-  const openFileAt = useCallback((path: string, anchor?: string | null) => setState((current) => (
+  const openFileAt = useCallback((path: string, anchor?: string | null, owner?: string | null) => setState((current) => (
     {
       filePath: path,
+      owner: owner ?? null,
       reel: null,
       folderPath: null,
       diff: null,
@@ -86,11 +92,11 @@ export function useFileView(taskId: string) {
   const openFileAtLine = useCallback((path: string, line: number) => setState((current) => (
     { ...CLOSED, filePath: path, anchor: { path, line, seq: current.seq + 1 }, zoomed: current.zoomed, seq: current.seq + 1 }
   )), []);
-  const openFolder = useCallback((path: string) => setState((current) => (
-    { filePath: null, reel: null, folderPath: path, diff: null, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
+  const openFolder = useCallback((path: string, owner?: string | null) => setState((current) => (
+    { filePath: null, owner: owner ?? null, reel: null, folderPath: path, diff: null, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
   )), []);
   const openDiff = useCallback((target: ScmDiffTarget) => setState((current) => (
-    { filePath: null, reel: null, folderPath: null, diff: target, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
+    { filePath: null, owner: null, reel: null, folderPath: null, diff: target, anchor: null, behind: null, zoomed: current.zoomed, seq: current.seq + 1 }
   )), []);
   /**
    * 在那一串里翻一格（左右箭头、顶栏的两颗按钮）。到头绕回另一端：翻图时「已经是最后
@@ -125,16 +131,20 @@ export function useFileView(taskId: string) {
   const exitZoom = useCallback(() => setState((current) => (current.zoomed ? { ...current, zoomed: false } : current)), []);
   const close = useCallback(() => setState((current) => ({ ...CLOSED, seq: current.seq })), []);
 
+  const path = state.filePath ?? state.diff?.path ?? state.folderPath ?? null;
   return {
     filePath: state.filePath,
+    owner: state.owner,
     /** 当前这份文件所在的那一串（同一组生成物、同一层文件）；只有一个的时候是 null。 */
     reel: state.reel,
     folderPath: state.folderPath,
     diff: state.diff,
     /** 这份文件要滚到的那一节或那一行。 */
     anchor: state.anchor,
-    /** 文件树和改动列表里该高亮哪一行——摊的是 diff、全文还是文件夹，对它们来说是同一个路径。 */
-    activePath: state.filePath ?? state.diff?.path ?? state.folderPath ?? null,
+    /** 摊着的是哪一份。 */
+    path,
+    /** 文件树和改动列表里该高亮哪一行——摊的是 diff、全文还是文件夹，对它们来说是同一个路径。别的任务那边的不高亮。 */
+    activePath: state.owner ? null : path,
     /** 全文视图能不能切回 diff：只有「从 diff 切过来的」那次才有回头路。 */
     canShowDiff: state.behind !== null,
     zoomed: state.zoomed,

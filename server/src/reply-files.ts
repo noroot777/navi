@@ -15,22 +15,29 @@ export type ReplyFile = {
   /** 写的是什么就是什么：绝对路径、`~/…`，或者相对工作目录。 */
   path: string;
   kind: ArtifactKind;
-  /** 只在行内代码里提到，没有给链接也没有贴图。 */
+  /** 用行内代码写的，没有给链接也没有贴图。 */
   mentioned: boolean;
+  /** 只是一句话里提到，不算给。 */
+  aside?: true;
   /** 最后一次提到它的那一回合什么时候说完的；还没说完是 null。 */
   at: string | null;
+  /** 那一回合什么时候开始的；老记录没有。 */
+  turn?: string | null;
   sessionId: string;
 };
 
 /** 能直接交给人的压缩包、表格、字幕、安装包：没有预览，但也是成品。 */
 const HANDOFF_FILE = /\.(?:zip|csv|srt|vtt|epub|dmg|apk|ipa|psd|fig)$/i;
 
-/** 仓库里大把的源码也长这样。行内代码在一句话里提到它，多半是在说改了哪个文件，不是在交成品。 */
-const SOURCE_LIKE = /\.(?:html?|svg|md|markdown)$/i;
-
-export function deliverableKind(path: string): ArtifactKind | null {
-  return kindOf(path) ?? (HANDOFF_FILE.test(path) ? "file" : null);
-}
+/**
+ * 源码、工程配置、日志。给了链接的文件都算交出来，唯独这些不算：回复里链到它们是在指给人看改了哪儿、
+ * 依据在哪儿（线上的回复里，链到源码的比链到成品的多）。日志目录里的一样。
+ */
+const REFERENCE_FILE = new RegExp([
+  "[/\\\\]logs?[/\\\\]",
+  "(?:^|[/\\\\])(?:\\.[^/\\\\]*|(?:docker|make|gem|rake|proc)file[^/\\\\]*|(?:package|package-lock|composer|jsconfig|tsconfig[^/\\\\]*)\\.json)$",
+  "\\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less|py|ipynb|rb|php|go|rs|swift|m|mm|java|kts?|scala|cs|c|cc|cpp|h|hpp|lua|pl|r|dart|ex|exs|zig|sql|graphql|proto|sh|bash|zsh|fish|ps1|bat|cmd|ya?ml|toml|ini|cfg|conf|properties|plist|lock|mod|sum|gradle|cmake|tf|log|diff|patch)$",
+].join("|"), "i");
 
 /** 这一处给的是哪个本机文件；网址、带行号或锚点的引用、不是成品的类型都不算。 */
 function fileOf(ref: MarkdownFileRef): Pick<ReplyFile, "path" | "kind"> | null {
@@ -44,14 +51,13 @@ function fileOf(ref: MarkdownFileRef): Pick<ReplyFile, "path" | "kind"> | null {
     if (isNetworkDestination(raw) || raw.includes("#")) return null;
     path = destinationFilePath(raw);
   } else if (/[\n*{}<>|]/.test(raw)) return null;
-  const kind = deliverableKind(path);
-  if (!kind) return null;
-  if (ref.kind === "code" && !ref.apart && SOURCE_LIKE.test(path)) return null;
-  return { path, kind };
+  const known = kindOf(path) ?? (HANDOFF_FILE.test(path) ? "file" : null);
+  if (known || ref.kind === "code") return known && { path, kind: known };
+  return /\.[A-Za-z][A-Za-z0-9]*$/.test(path) && !REFERENCE_FILE.test(path) ? { path, kind: "file" } : null;
 }
 
 // 面板开着时每几秒问一次，而长会话的正文有上兆字：正文没变就不重新解析，变了也只解析变了的那几段。
-type Parsed = { stamp: string; segments: { text: string; at: string | null; files: Omit<ReplyFile, "at" | "sessionId">[] }[] };
+type Parsed = { stamp: string; segments: { text: string; at: string | null; turn?: string | null; files: Omit<ReplyFile, "at" | "turn" | "sessionId">[] }[] };
 const cache = new Map<string, Parsed>();
 const MAX_CACHED = 64;
 
@@ -74,41 +80,82 @@ async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFil
   let parsed = cache.get(path);
   if (parsed?.stamp !== stamp) {
     const before = new Map(parsed?.segments.map((segment) => [segment.text, segment.files]));
-    const segments = parseSessionOutput(await readFile(path, "utf8")).flatMap((segment) => segment.kind !== "agent" ? [] : [{
+    // 读不了的那一份（权限、刚被删掉）当它没说过，别连累清单和别的会话。
+    const text = await readFile(path, "utf8").catch(() => null);
+    if (text === null) return [];
+    const segments = parseSessionOutput(text).flatMap((segment) => segment.kind !== "agent" ? [] : [{
       text: segment.text,
       at: segment.endedAt ?? null,
+      turn: segment.turnStartedAt,
       files: before.get(segment.text) ?? markdownFileRefs(segment.text).flatMap((ref) => {
         const file = fileOf(ref);
-        return file ? [{ ...file, mentioned: ref.kind === "code" }] : [];
+        return file ? [{ ...file, mentioned: ref.kind === "code", ...(ref.aside ? { aside: ref.aside } : {}) }] : [];
       }),
     }]);
     parsed = remember(cache, path, { stamp, segments });
   }
-  return parsed.segments.flatMap(({ at, files }) => files.map((file) => ({ ...file, at, sessionId })));
+  return parsed.segments.flatMap(({ at, turn, files }) => files.map((file) => ({ ...file, at, turn, sessionId })));
 }
+
+const replySessions = async (taskId: string) => (await db.select({ id: sessions.id }).from(sessions)
+  .where(and(eq(sessions.taskId, taskId), ne(sessions.role, "reviewer"))).orderBy(sessions.startedAt)).map((row) => row.id);
 
 /** 按说出来的先后。同一个文件可能出现好几次，由调用方按真实路径合并。 */
 export async function replyFiles(taskId: string): Promise<ReplyFile[]> {
-  const rows = await db.select({ id: sessions.id }).from(sessions)
-    .where(and(eq(sessions.taskId, taskId), ne(sessions.role, "reviewer"))).orderBy(sessions.startedAt);
-  return (await Promise.all(rows.map(({ id }) => sessionFiles(taskId, id)))).flat();
+  return (await Promise.all((await replySessions(taskId)).map((id) => sessionFiles(taskId, id)))).flat();
 }
 
-const copies = new Map<string, { stamp: string; bySource: Map<string, string> }>();
+/** navi 存下的副本在 uploads 里叫什么；数据目录搬过家，老记录写的是搬家前的位置，按名字认。不是副本给 null。 */
+const copyNameOf = (path: string) => /[/\\]uploads[/\\]([\w-]{12}-[^/\\]+)$/.exec(path)?.[1] ?? null;
 
-/** 正文里贴过的图，说那句话时存下的副本（原文件没了还能看）。没有就是 null。 */
-export async function savedCopy(taskId: string, sessionId: string, source: string): Promise<string | null> {
+/** `copy` 是附件名，`original` 是生图那一头自己存的文件。 */
+export type GeneratedImage = { copy?: string; original?: string; turn: string; at: string };
+type Images = { stamp: string; bySource: Map<string, string>; generated: GeneratedImage[] };
+const images = new Map<string, Images>();
+
+/** 一条会话的执行过程里跟成品有关的两样：正文贴图时存下的副本，和模型直接生成的图。 */
+async function sessionImages(taskId: string, sessionId: string): Promise<Images | null> {
   const path = readableRunPath(sessionTracePath(taskId, sessionId));
   const stamp = await stampOf(path);
   if (!stamp) return null;
-  let known = copies.get(path);
-  if (known?.stamp !== stamp) {
-    const lines = (await readFile(path, "utf8")).split("\n").filter((line) => line.includes('"attachment"') && line.includes('"source"'));
-    const bySource = new Map<string, string>();
-    for (const { event } of parseSessionTraceLines(lines.join("\n")).entries) {
-      if (event.kind === "attachment" && event.source && event.path) bySource.set(destinationFilePath(event.source), event.path);
+  const known = images.get(path);
+  if (known?.stamp === stamp) return known;
+  const text = await readFile(path, "utf8").catch(() => null);
+  if (text === null) return null;
+  const bySource = new Map<string, string>();
+  const generated: GeneratedImage[] = [];
+  // 老记录上没有 `generated`：紧跟在生图那一步后面的就是。
+  let drawing = false;
+  let current: GeneratedImage | null = null;
+  const drew = text.includes('"image_gen"');
+  const lines = text.split("\n").filter((line) => line.includes('"attachment"') || (drew && line.includes('"kind":"tool"')));
+  for (const { event, turnStartedAt, at } of parseSessionTraceLines(lines.join("\n")).entries) {
+    if (event.kind === "tool") {
+      drawing = event.name === "image_gen";
+      current = null;
+    } else if (event.kind === "attachment" && event.path) {
+      const copy = copyNameOf(event.path);
+      if (event.source) { if (copy) bySource.set(destinationFilePath(event.source), copy); }
+      else if (event.generated || drawing) {
+        // 先报 uploads 里的副本、再报原件，说的是同一张；同样的内容再生成一次时只报原件。
+        if (!current || copy || current.original) generated.push(current = { turn: turnStartedAt, at });
+        current[copy ? "copy" : "original"] = copy ?? event.path;
+      }
     }
-    known = remember(copies, path, { stamp, bySource });
   }
-  return known.bySource.get(source) ?? null;
+  return remember(images, path, { stamp, bySource, generated });
+}
+
+/** 正文里贴过的图，说那句话时存下的副本（附件名；原文件没了还能看）。先找这一处所在的会话，再找更早的。 */
+export async function savedCopy(taskId: string, sessionId: string, source: string): Promise<string | null> {
+  for (const id of [sessionId, ...(await replySessions(taskId)).reverse()]) {
+    const copy = (await sessionImages(taskId, id))?.bySource.get(source);
+    if (copy) return copy;
+  }
+  return null;
+}
+
+/** 模型直接生成、当场摊在会话里给用户看的图。 */
+export async function generatedImages(taskId: string): Promise<GeneratedImage[]> {
+  return (await Promise.all((await replySessions(taskId)).map((id) => sessionImages(taskId, id)))).flatMap((found) => found?.generated ?? []);
 }

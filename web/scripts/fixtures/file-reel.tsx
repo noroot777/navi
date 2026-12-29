@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { CSSProperties } from "react";
 import { ArtifactsInspector } from "../../src/files/ArtifactsInspector.tsx";
 import { FileTreeInspector } from "../../src/files/FileTreeInspector.tsx";
-import { FileViewer } from "../../src/files/FileViewer.tsx";
+import { FileViewPane } from "../../src/files/fileViewTab.tsx";
 import { useFileView } from "../../src/files/useFileView.ts";
 import { InspectorNavProvider } from "../../src/inspector/nav.tsx";
 import "../../src/styles/global.css";
@@ -23,14 +23,7 @@ function Fixture() {
       <div className="inspector-layout">
         <div className="inspector-layout__main" id="fixture-main">
           {view.filePath ? (
-            <FileViewer
-              taskId={TASK_ID}
-              path={view.filePath}
-              reel={view.reel}
-              onStep={view.stepFile}
-              onClose={view.close}
-              notify={() => undefined}
-            />
+            <FileViewPane taskId={TASK_ID} view={view} notify={() => undefined} />
           ) : (
             <p data-testid="center-empty" style={{ margin: "auto", color: "var(--faint)" }}>会话</p>
           )}
@@ -45,7 +38,8 @@ function Fixture() {
           <InspectorNavProvider value={{ openTab: setTab, request: null, consume: () => undefined }}>
             <ArtifactsInspector
               taskId={TASK_ID}
-              activePath={view.activePath}
+              activePath={view.filePath}
+              activeOwner={view.owner}
               onOpenFile={view.openFile}
               notify={() => undefined}
             />

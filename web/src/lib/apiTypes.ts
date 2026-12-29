@@ -346,6 +346,8 @@ export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc" 
 export type TaskArtifact = {
   /** 工作目录里的是相对路径——跟文件树、文件查看器同一个主键；外面的是绝对路径。 */
   path: string;
+  /** 在团队某个成员自己的工作目录里：`path` 是那边的，读和打开都要去那边。 */
+  owner?: { taskId: string; title: string };
   name: string;
   dir: string;
   kind: ArtifactKind;

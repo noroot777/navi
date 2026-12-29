@@ -1,28 +1,30 @@
 import { stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, extname, join } from "node:path";
 import { eq } from "drizzle-orm";
-import type { ArtifactKind } from "./artifact-kind.js";
+import { kindOf, type ArtifactKind } from "./artifact-kind.js";
 import { db } from "./db/index.js";
-import { tasks } from "./db/schema.js";
-import { crewOf, deliverablePlacer, type Place } from "./deliverable-paths.js";
+import { sessionTurns, tasks } from "./db/schema.js";
+import { deliverableFinder, type Home, type Place } from "./deliverable-paths.js";
 import { execFileText as exec } from "./exec.js";
 import type { WorkspaceRoot } from "./file-browser.js";
 import { fileDigest } from "./file-digest.js";
 import { resolveOpenableLocalPath } from "./local-open-routes.js";
-import { deliverableKind, replyFiles, savedCopy, type ReplyFile } from "./reply-files.js";
+import { UPLOADS_DIR } from "./paths.js";
+import { generatedImages, replyFiles, savedCopy, type ReplyFile } from "./reply-files.js";
 import { parseDeliverables, type Deliverable } from "./task-deliverables.js";
-import { isolatedWorkspaceOwner } from "./task-workspace.js";
-import { uploadNameOf } from "./uploads.js";
 
 // 「这个任务交出来的成品」。来源只有两个，都是任务自己说的：交付时列的清单（task-deliverables.ts），
 // 和给用户的回复里给出的文件、图片（reply-files.ts）。**不从磁盘上的痕迹去推是谁做的**：命令写出来的
 // 文件没有可靠的归属证据，而忘了说的那一个不出现，是用户接受的代价（2026-12-29）。
 //
-// 只用行内代码提到的路径，是没交清单的任务才拿来补的：交了清单，正文里再提到的多半是在讲源码。
+// 用行内代码写的路径，是没交清单的任务才拿来补的：交了清单，正文里再写到的多半是在讲源码。模型直接
+// 生成的图也算回复的一部分，但只在那一回合没提别的文件时：提了，这些图就是做它的素材。
 
 export interface TaskArtifact {
   /** 工作目录里的是相对路径——跟文件树、文件查看器用的是同一个主键；外面的是绝对路径。 */
   path: string;
+  /** 在团队某个成员自己的工作目录里：`path` 是那边的，打开也要去那边。 */
+  owner?: { taskId: string; title: string };
   name: string;
   dir: string;
   kind: ArtifactKind;
@@ -70,58 +72,93 @@ async function changedSince({ abs, listed, said }: Candidate, info: { size: numb
   if (!listed) return !!said?.at && info.mtime.getTime() > Date.parse(said.at) + SETTLE_MS;
   if (info.size !== listed.size) return true;
   if (info.mtime.toISOString() === listed.mtime) return false;
-  return !listed.digest || await fileDigest(abs) !== listed.digest;
+  // 太大没记指纹的，大小没变就不说它变了：光是修改时间不同，多半是被拷贝过一次。
+  return !!listed.digest && await fileDigest(abs) !== listed.digest;
 }
+
+/** 一个文件都没提、只把生成的图摊在会话里的那几回合：图本身就是交出来的东西。 */
+async function drawnOnly({ task }: Home, replied: readonly ReplyFile[], listed: readonly Deliverable[], taken: Set<string>): Promise<Dated[]> {
+  const images = await generatedImages(task.id);
+  if (!images.length) return [];
+  const turns = (await db.select({ at: sessionTurns.startedAt }).from(sessionTurns).where(eq(sessionTurns.taskId, task.id))).map((row) => row.at).sort();
+  const turnAt = (at: string) => turns.findLast((start) => start <= at);
+  const gave = [...replied.map(({ turn, at }) => ({ turn: turn ?? (at && turnAt(at)), at })), ...listed.map(({ at }) => ({ turn: turnAt(at), at }))];
+  // 认不出是哪一回合给的（老记录），就算它后来给过。
+  const drawn = images.filter(({ turn, original }) => !taken.has(original ?? "")
+    && !gave.some((said) => (said.turn ? said.turn === turn : !said.at || said.at >= turn)));
+  return Promise.all(drawn.map(async ({ copy, original, at }, index): Promise<Dated> => {
+    const stored = copy && join(UPLOADS_DIR, copy);
+    const path = original ?? stored!;
+    const [info, saved] = await Promise.all([stat(path).catch(() => null), stored ? stat(stored).catch(() => null) : null]);
+    const here = info ?? saved;
+    return { at, item: {
+      path, name: `生成的图片${drawn.length > 1 ? ` ${index + 1}` : ""}${extname(path)}`, dir: "", kind: "image",
+      size: here?.size ?? null, mtime: here?.mtime.toISOString() ?? null,
+      ...(here ? {} : { state: "missing" as const }),
+      ...(info ? { outside: { openable: !!await resolveOpenableLocalPath(path) } } : {}),
+      ...(saved ? { copy } : {}),
+    } };
+  }));
+}
+
+type Dated = { at: string; item: TaskArtifact };
 
 /** 按交出来的先后，新的在前。 */
 export async function readTaskArtifacts(taskId: string, root: WorkspaceRoot): Promise<TaskArtifact[]> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return [];
-  const crew = await crewOf(task);
-  const place = await deliverablePlacer(task, root, crew.map((row) => row.id));
+  const { main, homes, locate } = await deliverableFinder(task, root);
   const found = new Map<string, Candidate>();
-  for (const owner of [task, ...crew]) {
-    const listed = parseDeliverables(owner.deliverables);
+  const drawn: Dated[] = [];
+  for (const home of homes) {
+    const writer = home.task.id;
+    const listed = parseDeliverables(home.task.deliverables);
     for (const item of listed) {
-      const where = await place(item.path);
-      if (where) found.set(where.path, { ...where, kind: deliverableKind(item.path) ?? "file", listed: item });
+      const where = await locate(writer, item.path);
+      const known = where && found.get(where.abs);
+      if (where && !(known?.listed && known.listed.at > item.at)) found.set(where.abs, { ...known, ...where, kind: kindOf(item.path) ?? "file", listed: item });
     }
-    for (const said of await replyFiles(owner.id)) {
-      const where = await place(said.path);
+    const replied = await replyFiles(writer);
+    for (const said of replied) {
+      if (said.aside) continue;
+      const where = await locate(writer, said.path);
       if (!where) continue;
-      const known = found.get(where.path);
+      const known = found.get(where.abs);
       if (said.mentioned && listed.length && !known) continue;
-      // 给过链接的，后面再顺口提到也还是给过的。
+      // 给过链接的，后面再用行内代码写到也还是给过的。
       const mentioned = said.mentioned && (known?.said?.mentioned ?? true);
-      found.set(where.path, { ...where, kind: said.kind, ...known, said: { ...said, mentioned, taskId: owner.id } });
+      found.set(where.abs, { ...where, kind: said.kind, ...known, said: { ...said, mentioned, taskId: writer } });
     }
+    drawn.push(...await drawnOnly(home, replied, listed, new Set(found.keys())));
   }
 
   // 有自己工作区的任务，工作区已经不在了：相对路径指的是合并后的那一份，仓库里碰巧同名的不算。
-  const cleaned = root.source === "repo" && root.gitRepo && !!await isolatedWorkspaceOwner(task);
-  const merged = cleaned
-    ? await mergedCopies(root.path, task, [...found.values()].filter((item) => item.own).map((item) => item.path))
-    : null;
-  const artifacts = await Promise.all([...found.values()].map(async (item): Promise<TaskArtifact | null> => {
-    const { path, abs, kind, listed, said, outside, own } = item;
-    const inMerge = merged && own ? merged : null;
+  const merged = new Map(await Promise.all(homes.filter((home) => home.cleaned).map(async (home) => [home, await mergedCopies(
+    home.root.path, home.task, [...found.values()].filter((item) => item.own && item.home === home).map((item) => item.path),
+  )] as const)));
+  const placed = await Promise.all([...found.values()].map(async (item): Promise<Dated | null> => {
+    const { path, abs, kind, listed, said, outside, own, home } = item;
+    const inMerge = own ? merged.get(home) : undefined;
     const info = inMerge && !inMerge.present.has(path) ? null : await stat(abs).catch(() => null);
-    const base: Pick<TaskArtifact, "path" | "name" | "dir" | "kind" | "note" | "copy"> = { path, name: basename(path), dir: path.split(/[/\\]/).slice(0, -1).join("/"), kind, ...(listed?.note ? { note: listed.note } : {}) };
+    const base: Pick<TaskArtifact, "path" | "name" | "dir" | "kind" | "note" | "copy" | "owner"> = {
+      path, name: basename(path), dir: path.split(/[/\\]/).slice(0, -1).join("/"), kind,
+      ...(listed?.note ? { note: listed.note } : {}),
+      ...(!outside && home.base !== main.base ? { owner: { taskId: home.task.id, title: home.task.title } } : {}),
+    };
     const here = info?.isFile() ? info : null;
-    if (!here && !listed && said?.mentioned) return null; // 只是提到、又找不到的，多半本来就不是文件
+    if (!here && !listed && said?.mentioned) return null; // 只是写到、又找不到的，多半本来就不是文件
+    const at = said?.at ?? (said ? "9" : listed!.at);
     const saved = kind === "image" && said && (!here || outside) ? await savedCopy(said.taskId, said.sessionId, said.path) : null;
-    const copy = saved && uploadNameOf(saved);
-    if (copy) base.copy = copy;
-    if (!here) return { ...base, size: null, mtime: null, state: "missing" };
+    if (saved) base.copy = saved;
+    if (!here) return { at, item: { ...base, size: null, mtime: null, state: "missing" } };
     const changed = inMerge ? inMerge.changed.has(path) : await changedSince(item, here);
-    return {
+    return { at, item: {
       ...base,
       size: here.size,
       mtime: here.mtime.toISOString(),
       ...(changed ? { state: "changed" as const } : {}),
       ...(outside ? { outside: { openable: !!await resolveOpenableLocalPath(abs) } } : {}),
-    };
+    } };
   }));
-  const at = (path: string) => found.get(path)!.said?.at ?? found.get(path)!.listed?.at ?? "9";
-  return artifacts.filter((item) => item !== null).sort((a, b) => at(b.path).localeCompare(at(a.path)));
+  return [...placed.filter((entry) => entry !== null), ...drawn].sort((a, b) => b.at.localeCompare(a.at)).map((entry) => entry.item);
 }

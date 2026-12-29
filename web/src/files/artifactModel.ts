@@ -23,11 +23,14 @@ export function groupArtifacts(artifacts: readonly TaskArtifact[]): ArtifactGrou
   })).filter((group) => group.items.length > 0);
 }
 
-/** 同名的那几个，各自带上够分清彼此的那一小段目录（几个平台各一张 `cover.png`）。不重名的没有。 */
-export function telltaleDirs(items: readonly TaskArtifact[]): Map<string, string> {
+/**
+ * 同名的那几个，各自带上够分清彼此的那一小段目录（几个平台各一张 `cover.png`）。不重名的没有。
+ * 目录也一样的（团队里两个人在各自的工作目录交了同一个路径）就写是谁交的。
+ */
+export function telltaleDirs(items: readonly TaskArtifact[]): Map<TaskArtifact, string> {
   const byName = new Map<string, TaskArtifact[]>();
   for (const item of items) byName.set(item.name, [...(byName.get(item.name) ?? []), item]);
-  const dirs = new Map<string, string>();
+  const dirs = new Map<TaskArtifact, string>();
   for (const twins of byName.values()) {
     if (twins.length === 1) continue;
     const tail = (item: TaskArtifact, depth: number) => item.dir.split("/").slice(-depth).join("/");
@@ -36,9 +39,10 @@ export function telltaleDirs(items: readonly TaskArtifact[]): Map<string, string
     for (let depth = 1; left.length && depth <= deepest; depth += 1) {
       const seen = new Map<string, number>();
       for (const item of twins) seen.set(tail(item, depth), (seen.get(tail(item, depth)) ?? 0) + 1);
-      for (const item of left) if (seen.get(tail(item, depth)) === 1 || depth === deepest) dirs.set(item.path, tail(item, depth));
-      left = left.filter((item) => !dirs.has(item.path));
+      for (const item of left) if (seen.get(tail(item, depth)) === 1) dirs.set(item, tail(item, depth));
+      left = left.filter((item) => !dirs.has(item));
     }
+    for (const item of left) dirs.set(item, item.owner?.title ?? item.dir);
   }
   return dirs;
 }
@@ -49,8 +53,8 @@ export const stateOf = ({ state }: TaskArtifact): string | null =>
 
 /** 指上去才看的：完整说明（行里可能截断了）、在哪个目录、多大、什么时候的。 */
 export function artifactFacts(artifact: TaskArtifact): string[] {
-  const { note, dir, size, mtime } = artifact;
-  return [note ?? "", [dir || "工作目录根", size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
+  const { note, dir, size, mtime, owner } = artifact;
+  return [note ?? "", [owner?.title ?? "", dir || (artifact.copy ? "" : "工作目录根"), size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
 }
 
 export function useTaskArtifacts(taskId: string) {

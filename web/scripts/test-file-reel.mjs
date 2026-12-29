@@ -46,6 +46,9 @@ let artifacts = [
   artifact("clips/only.mp4", "video", { note: "成片，横屏" }),
   artifact("clips/抖音/配音.mp3", "audio"),
   artifact("clips/小红书/配音.mp3", "audio"),
+  // 团队里两个人在各自的工作目录交了同一个路径：是两份不同的文件。
+  artifact("docs/方案.md", "doc"),
+  artifact("docs/方案.md", "doc", { owner: { taskId: "member-1", title: "写方案的成员" } }),
   // 工作目录外面的：表格放在本机程序打不开的地方，成片打得开。
   artifact("/Users/someone/Downloads/账单.xlsx", "doc", { outside: { openable: false } }),
   artifact("/Users/someone/Movies/旁白.wav", "audio", { outside: { openable: true } }),
@@ -91,6 +94,10 @@ try {
       return json({ ok: true });
     }
     if (url.pathname.endsWith("/files")) return json(listing);
+    if (url.pathname.endsWith("/file/locate")) {
+      const { paths } = route.request().postDataJSON();
+      return json({ entries: Object.fromEntries(paths.map((path) => [path, { path, kind: "file" }])) });
+    }
     if (url.pathname.endsWith("/file/raw")) {
       return route.fulfill({ status: 200, contentType: "image/png", body: PNG });
     }
@@ -107,7 +114,7 @@ try {
           size: 2048,
           mtime: "2026-09-28T02:00:00.000Z",
           kind: image ? "image" : "text",
-          text: image ? null : `<!doctype html><!-- ${path} -->`,
+          text: image ? null : path.endsWith(".md") ? `${url.pathname.split("/")[3]} 的这一份，[看样机](样机.html)` : `<!doctype html><!-- ${path} -->`,
           truncated: false,
           absPath: `/tmp/file-reel/${path}`,
           mime: image ? "image/png" : "text/html",
@@ -128,7 +135,7 @@ try {
 
   // 生成物面板的版式：图片和视频出缩略图，其余一行一条；说明跟着名字，目录、大小、时间指上去才看。
   assert.equal(await page.locator(".artifacts__thumb-card").count(), 6, "五张图 + 一段视频出缩略图");
-  assert.equal(await page.locator(".artifacts__line").count(), 6, "两个网页、一份表格、三份音频，一行一条");
+  assert.equal(await page.locator(".artifacts__line").count(), 8, "两个网页、两份方案、一份表格、三份音频，一行一条");
   assert.match(await card("first.html").innerText(), /^\s*first\.html\s+首页改版的样机\s*$/);
   assert.match(await card("only.mp4").innerText(), /only\.mp4\s+成片，横屏/);
   assert.match(await card("second.html").innerText(), /后来改过/);
@@ -222,6 +229,18 @@ try {
   assert.equal(await counter.textContent(), "1 / 2", "文本该跟文本一串");
   await page.getByRole("button", { name: "下一个" }).click();
   await page.waitForFunction(() => document.querySelector(".file-viewer__title b")?.textContent === "readme.md");
+
+  // 成员那边的同名文件：写明是谁交的，点开、下一层链接读的都是他那边的那一份。
+  const plans = page.locator(".artifacts__line").filter({ hasText: "方案.md" });
+  assert.match(await plans.nth(1).innerText(), /写方案的成员/);
+  await plans.nth(1).click();
+  await page.locator(".file-viewer").getByText("member-1 的这一份").waitFor();
+  assert.deepEqual(await plans.evaluateAll((rows) => rows.map((row) => row.classList.contains("is-active"))), [false, true]);
+  const followed = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/tasks/member-1/file" && request.url().includes(encodeURIComponent("docs/样机.html")));
+  await page.locator(".file-viewer").getByText("看样机").click();
+  await followed;
+  await plans.nth(0).click();
+  await page.locator(".file-viewer").getByText("task-1 的这一份").waitFor();
 
   // 一件都没有：一句话，和一个去「文件」的入口。
   artifacts = [];

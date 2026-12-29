@@ -132,7 +132,7 @@ export const TEAM_INSPECTORS: readonly InspectorDescriptor<TeamInspectorContext>
     ),
   },
   {
-    // 团队共享调度台的工作目录，所以这一格收的是整队人做出来的东西。
+    // 收的是整队人交出来的东西；成员有自己工作目录的，点开的是他那边的那一份。
     id: "artifacts",
     title: "生成物",
     icon: <Images size={14} />,
@@ -140,7 +140,8 @@ export const TEAM_INSPECTORS: readonly InspectorDescriptor<TeamInspectorContext>
     render: (context) => (
       <ArtifactsInspector
         taskId={context.task.id}
-        activePath={context.fileView.activePath}
+        activePath={context.fileView.filePath}
+        activeOwner={context.fileView.owner}
         onOpenFile={context.fileView.openFile}
         notify={context.notify}
       />
