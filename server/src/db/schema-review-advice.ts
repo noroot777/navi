@@ -52,7 +52,7 @@ export const reviewAdvices = sqliteTable(
     userReply: text("user_reply"),
     /** 用户定了、但这件事的来龙去脉还没随一个正常结束的执行回合交到执行者手上。 */
     briefPending: integer("brief_pending", { mode: "boolean" }).notNull().default(false),
-    /** 结论随修复交接（或直接派给执行者的那一轮）交出去的时刻：交到手上了才要它表态。 */
+    /** 交到执行者手上的时刻：顾问定的，是结论随修复交接（或直接派给它的那一轮）出去，交到手上了才要它表态；用户定的，是来龙去脉附进了哪一轮。 */
     handedAt: text("handed_at"),
     stance: text("stance"),
     stanceSummary: text("stance_summary"),
@@ -94,6 +94,12 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
       created_at TEXT NOT NULL, finished_at TEXT
     );
     CREATE INDEX IF NOT EXISTS review_advices_task_idx ON review_advices (task_id, created_at);
+    -- 早先的版本没有下面这条唯一约束，库里可能留着同一条任务的两次「进行中」：起跑了的优先，其次留新的，其余收掉。
+    UPDATE review_advices SET status = 'superseded', ended_note = '同一条任务上另有一次询问在进行，这一次没有问完',
+      finished_at = COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    WHERE id IN (SELECT id FROM (
+      SELECT id, ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY launched_at IS NULL, created_at DESC, id DESC) AS nth
+      FROM review_advices WHERE status = 'running') WHERE nth > 1);
     CREATE UNIQUE INDEX IF NOT EXISTS review_advices_running_idx ON review_advices (task_id) WHERE status = 'running';
   `);
 }

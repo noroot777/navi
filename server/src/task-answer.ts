@@ -119,6 +119,7 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
     throw error;
   }
   bus.publish({ type: "task.question", taskId, updatedAt: record.answeredAt, question: null, questionOptions: null, questionItems: null, answeredQuestion: record });
+  if (task.workflowMode === "free") bus.publish({ type: "task.review", taskId });
   if (reviewQueued) {
     publishPendingMessages(taskId);
     void deliverPendingMessages(taskId).catch((error) => console.error(`[navi] 审查答复待投递 ${taskId}:`, error));

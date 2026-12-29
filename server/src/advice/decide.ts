@@ -4,7 +4,7 @@
 //  · 没区别 → 顾问定，直接往下走：熔断的发修复，看驳回的记裁定，手动请的派给执行者；用户事后可以推翻。
 //  · 有区别、需求该调整、超出范围 → 把选择题摆给用户，停下来等。
 //  · 判断不了 → 照没有顾问时的流程走。
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { REVIEW_ADVICE_CONCLUSION_LABELS, adviceChoiceText, adviceDecider, adviceQuestionText, type ReviewAdviceConclusion } from "@navi/shared/review-advice";
 import type { FreeReviewDisputeResolution } from "@navi/shared";
 import { bus } from "../bus.js";
@@ -15,7 +15,7 @@ import { setTaskQuestion } from "../task-question.js";
 import { now } from "../util.js";
 import { closeAdvice } from "./run.js";
 import { adviceWorkPrompt } from "./prompts.js";
-import { adviceById, askForRuling, epochOf, moveAdvice, noteAdvice, patchAdvice, takeOwed, type AdviceRow } from "./store.js";
+import { adviceById, askForRuling, epochOf, noteAdvice, patchAdvice, takeOwed, type AdviceRow } from "./store.js";
 
 const settledStage = (stage: string | null) => stage === "accepted" || stage === "merged";
 
@@ -90,23 +90,22 @@ async function retryAsk(adviceId: string, attempt: number): Promise<void> {
 
 /** 选择题摆到任务上：看驳回的走裁定（选项各自对应一档裁定），其余的就是一道普通提问，答了执行者接着干。 */
 async function askUser(row: AdviceRow): Promise<void> {
-  const epoch = await epochOf(row.taskId);
-  if (epoch !== row.resumeEpoch) {
-    await moveAdvice(row.id, "awaiting_user", { status: "superseded", resumeEpoch: null, endedNote: "还没摆给你选，任务已经换了方向" });
-    return;
-  }
-  if (row.trigger === "dispute") await takeOwed(row);
-  else {
+  const owed = and(eq(reviewAdvices.id, row.id), eq(reviewAdvices.status, "awaiting_user"), eq(reviewAdvices.resumeEpoch, row.resumeEpoch!));
+  if (row.trigger === "dispute") {
+    if (await epochOf(row.taskId) === row.resumeEpoch) await takeOwed(row);
+    else await db.update(reviewAdvices).set({ status: "superseded", resumeEpoch: null, endedNote: "还没摆给你选，任务已经换了方向" }).where(owed);
+  } else {
     const question = row.question!;
-    await setTaskQuestion({
+    // 排了一阵才摆得出去的，任务可能已经换了方向、或者有了别的问题：判在写题那一条更新里，不拿先前读到的去盖。
+    const asked = await setTaskQuestion({
       taskId: row.taskId, waitOrigin: "ordinary", question: adviceQuestionText(question), options: question.choices.map(adviceChoiceText),
+      when: and(isNull(tasks.question), eq(tasks.directionEpoch, row.resumeEpoch!)),
       within: async (transaction) => {
-        const taken = await transaction.update(reviewAdvices).set({ resumeEpoch: null }).where(and(
-          eq(reviewAdvices.id, row.id), eq(reviewAdvices.status, "awaiting_user"), eq(reviewAdvices.resumeEpoch, row.resumeEpoch!),
-        )).returning({ id: reviewAdvices.id });
+        const taken = await transaction.update(reviewAdvices).set({ resumeEpoch: null }).where(owed).returning({ id: reviewAdvices.id });
         if (!taken.length) throw new Error("这道题已经摆出去或收掉了");
       },
     });
+    if (!asked) await db.update(reviewAdvices).set({ status: "superseded", resumeEpoch: null, endedNote: "还没摆给你选，任务已经换了方向或有了别的问题" }).where(owed);
   }
   bus.publish({ type: "task.review", taskId: row.taskId });
 }
@@ -162,7 +161,7 @@ async function applyAdvisorRuling(row: AdviceRow): Promise<void> {
     const ruled = round?.disputeRuledBy === "advisor" ? round.disputeResolution as FreeReviewDisputeResolution | null : null;
     // 上一次裁定已经落了库、后面没来得及办（服务断在中间）：不重裁，只把剩下的补完。
     if (ruled) await followRuling(row.taskId, ruled);
-    else await resolveFreeReviewDispute(row.taskId, advisorResolution(row.conclusion), null, target, { reviewAgain: row.repairAfter });
+    else await resolveFreeReviewDispute(row.taskId, advisorResolution(row.conclusion), null, target, { reviewAgain: row.repairAfter, epoch: row.resumeEpoch! });
     if ((ruled ?? advisorResolution(row.conclusion)) === "upheld") {
       try { await dispatchWork(row); } catch (error) { await dropOwed(row, error instanceof Error ? error.message : String(error)); }
       return;

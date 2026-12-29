@@ -85,7 +85,7 @@ export function mountAdviceRoutes(api: Hono, guards: Guards): void {
 
   /** 最近的顾问记录，跨任务：结论、执行者表态、下一轮审查结果都在里面，用来看它准不准。 */
   api.get("/review-advices", async (c) => {
-    const limit = Math.min(500, Math.max(1, Number(c.req.query("limit")) || 100));
+    const limit = Math.min(500, Math.max(1, Math.trunc(Number(c.req.query("limit"))) || 100));
     const asked = await db.selectDistinct({ taskId: reviewAdvices.taskId }).from(reviewAdvices);
     const visible = [...await visibleTaskIds(actorOf(c), asked.map((row) => row.taskId))];
     const shown = await db.select().from(reviewAdvices).where(inArray(reviewAdvices.taskId, visible))

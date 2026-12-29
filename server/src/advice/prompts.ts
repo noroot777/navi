@@ -113,11 +113,18 @@ function userPicked(row: AdviceRow): string {
     + `${question.summary}${listed(question.choices.map(adviceChoiceText))}\n推荐第 ${question.recommended} 个：${question.recommendReason}`;
 }
 
-/** 用户答完那道选择题之后，执行者起跑那一轮附上的来龙去脉（它的会话里没有顾问说过的话）。 */
-export function userDecisionNote(row: AdviceRow, previous: AdviceRow | null): string {
+/** 这段话里已经写着他是怎么定的（按意见修复的交接会带上，见 `repairAdviceSection`）。 */
+export const decisionTold = (row: AdviceRow, text: string): boolean => text.includes(userPicked(row));
+
+/**
+ * 用户答完那道选择题之后，附给执行者的来龙去脉（它的会话里没有顾问说过的话）。`turnText` = 这一轮的正文：多半就是他
+ * 答的那一句；也可能是别的话先起了一轮，或者上次附过、那一轮没正常结束，那就说清是先前定的，连原话一起给。
+ */
+export function userDecisionNote(row: AdviceRow, previous: AdviceRow | null, turnText: string): string {
   const source = row.submission ? row : previous;
   const report = row.runId && row.round !== null ? freeReviewReportPath(row.taskId, row.runId, row.round) : null;
-  return `\n\n(Navi：上面这句是用户被问到下面这件事之后说的。\n${source ? `${adviceBody(source)}\n` : ""}`
+  const said = !!row.userReply && turnText.includes(row.userReply);
+  return `\n\n(Navi：${said ? "上面这句是用户被问到下面这件事之后说的" : `用户先前被问到下面这件事，已经定了，原话是：${row.userReply ?? "（没有留下）"}`}。\n${source ? `${adviceBody(source)}\n` : ""}`
     + (report ? `对应的审查报告：${report}\n` : "") + `${userPicked(row)}\n`
     + `改了代码的话，验证后调 complete_task(taskId="${row.taskId}")。)`;
 }

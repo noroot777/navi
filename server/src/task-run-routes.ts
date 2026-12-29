@@ -21,7 +21,7 @@ import { resumeOrRunTask } from "./task-resume.js";
 import { holdForPrerequisites } from "./prerequisite-gate.js";
 import { withdrawLaunchRequest } from "./launch-request.js";
 import { haltConflictHandoff } from "./conflict-settle.js";
-import { preparePendingCheckpointStart, recoverPendingCheckpoints } from "./pending-checkpoint-recovery.js";
+import { preparePendingCheckpointStart } from "./pending-checkpoint-recovery.js";
 import { cancelQueueAdvance } from "./queue-advance-retry.js";
 import { mountTaskArchiveRoutes } from "./task-archive-routes.js";
 import { confirmTaskComplete } from "./task-complete.js";
@@ -32,6 +32,7 @@ import { mountTaskSteerRoutes } from "./task-steer.js";
 import { mountWorktreeMoveRoutes } from "./task-worktree-move-routes.js";
 import { flushPendingForTask, publishPendingMessages } from "./pending-messages.js";
 import { withAfterGates } from "./pending-after.js";
+import { cancelPendingMessage } from "./pending-cancel.js";
 import { pendingMessagePresence } from "./pending-wait.js";
 import { isOvertaken, queueBlockedText, queueBlockerDetails, repackQueue, tailOrder } from "./queues.js";
 import { queueClaimError, seatThenStart, serializeQueueClaims } from "./queue-seat.js";
@@ -536,32 +537,7 @@ api.get("/tasks/:id/scheduled-messages", async (c) => {
 });
 
 // Cancel a pending scheduled message (by message id).
-api.delete("/scheduled-messages/:mid", async (c) => {
-  const mid = c.req.param("mid");
-  const m = (await db.select().from(scheduledMessages).where(eq(scheduledMessages.id, mid))).at(0);
-  if (!m) return c.json({ error: "not found" }, 404);
-  if (m.status !== "pending") return c.json({ error: "只能取消待发送的消息", status: m.status }, 409);
-  // 投递租约挂着 = 有人**正在**把原话送进会话:此刻「取消成功」是谎报——原文可能已经
-  // 送达并启动了回合,撤不回来(审查实测:cancel 200 而 transcript 已含原文)。取消与
-  // beginDelivery 用同一对条件做 CAS(status=pending AND 租约为空),抢到租约的投递者
-  // 赢;投递失败会把租约还回来,那时再取消不迟。
-  if (m.deliveringSince) {
-    return c.json({ error: "消息正在投递中，无法取消；投递失败会自动回到待发送", status: m.status }, 409);
-  }
-  const canceled = await db.update(scheduledMessages).set({ status: "canceled", deliveringSince: null })
-    .where(and(
-      eq(scheduledMessages.id, mid),
-      eq(scheduledMessages.status, "pending"),
-      isNull(scheduledMessages.deliveringSince),
-    ))
-    .returning({ id: scheduledMessages.id });
-  if (!canceled.length) {
-    return c.json({ error: "消息刚被开始投递或已发送，本次取消未生效" }, 409);
-  }
-  publishPendingMessages(m.taskId);
-  await recoverPendingCheckpoints(m.taskId);
-  return c.json({ canceled: true });
-});
+api.delete("/scheduled-messages/:mid", (c) => cancelPendingMessage(c, c.req.param("mid")));
 
 // 「不等了」:等前置任务的消息改成普通排队消息,本任务一空闲就发。前置任务失败/取消/被删时
 // 托盘靠它给用户一个出口(pending-after.ts 不替用户决定发还是丢)。租约条件同取消:有人

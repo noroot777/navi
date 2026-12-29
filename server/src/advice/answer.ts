@@ -1,24 +1,26 @@
 // 顾问给出判断之后，两个人对它说的话：
 //   · 用户 —— 从选择题里选一个（或者自己写一句）、推翻顾问替他定的；
 //   · 执行者 —— 动手之前表态：采纳 / 部分采纳 / 拒绝。拒绝不停下来，也不回头去问顾问，写清依据和打算就接着修。
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import type { FreeReviewDisputeResolution } from "@navi/shared";
 import { REVIEW_ADVICE_STANCE_LABELS, adviceChoiceText, adviceQuestionText } from "@navi/shared/review-advice";
 import { actorOf, ownerIdOf } from "../auth/context.js";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
-import { freeReviewRounds, reviewAdvices, tasks } from "../db/schema.js";
+import { freeReviewRounds, reviewAdvices, scheduledMessages, tasks } from "../db/schema.js";
 import { consumeFreeReviewReservation, readFreeReviewReservation } from "../free-review-reservations.js";
 import { withRulingGate } from "../free-review-ruling-gate.js";
+import type { ConclusionTransaction } from "../regression-conclusion-commit.js";
 import { turnIdentity, turnRole } from "../runs.js";
 import { answerTask } from "../task-answer.js";
 import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
+import { decideAskedAdvice, decisionIn } from "./asked.js";
 import { stanceOf } from "./input.js";
-import { overturnPrompt, userDecisionNote } from "./prompts.js";
+import { decisionTold, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
-import { ADVICE_BUSY, ADVISOR_ONLY_SUBMITS, adviceById, adviceHolds, adviceTurnActive, advicesOf, moveAdvice, noteAdvice, patchAdvice, type AdviceRow } from "./store.js";
+import { ADVICE_BUSY, ADVISOR_ONLY_SUBMITS, adviceById, adviceHolds, adviceTurnActive, advicesOf, noteAdvice, patchAdvice, type AdviceRow } from "./store.js";
 
 type TaskRow = typeof tasks.$inferSelect;
 
@@ -46,38 +48,31 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
 }
 
 /**
- * 把选的那一项送给执行者。先读任务上的提问、再读这条记录：记录还在等用户，那道提问就是它（asked.ts）；读完之后提问
- * 又换了，答复带着的占用身份对不上，同样落空。提问已经不在任务上（被别的操作撤掉）时，当作用户说的一句话送过去。
+ * 把选的那一项送给执行者，跟「他定了」同一笔落库（asked.ts ②）。提问还在任务上就是答那道提问；读完之后提问又换了，
+ * 答复带着的占用身份对不上，照样落空。提问已经不在任务上（被别的操作撤掉）时，当作用户说的一句话送过去。
  */
 async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<Response> {
-  const stale = () => c.json({ error: "任务上现在问的已经不是这道题，刷新后再看", stale: true }, 409);
+  const stale = () => c.json({ error: "这道题已经不在等你选了，刷新后再看", stale: true }, 409);
   const task = (await db.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0);
-  if ((await adviceById(row.id))?.status !== "awaiting_user") return stale();
+  if (!task) return c.json({ error: "not found" }, 404);
   if (row.resumeEpoch !== null) return c.json({ error: "这道题还没摆出来，稍等几秒再选" }, 409);
-  if (!task?.question) {
-    const { enqueueMessage, flushPendingWhenTurnIdle } = await import("../pending-messages.js");
-    await enqueueMessage({ taskId: row.taskId, text, ownerUserId: ownerIdOf(actorOf(c)) });
-    flushPendingWhenTurnIdle(row.taskId);
-    return c.json({ answered: true, resumed: false, queued: true });
+  if (task.question) {
+    if (task.question !== adviceQuestionText(row.question!)) return stale();
+    return answerTask(c, row.taskId, { answer: text, questionOccurrence: questionOccurrenceOf(task) });
   }
-  if (task.question !== adviceQuestionText(row.question!)) return stale();
-  return answerTask(c, row.taskId, { answer: text, questionOccurrence: questionOccurrenceOf(task) });
-}
-
-/**
- * 一条驳回由用户裁掉了（在哪个表面点的都算），或者被他新派的审查取代：对应那次顾问不再等他。
- * `resolution` 为 null = 被取代。
- */
-export async function noteUserRuling(taskId: string, target: { runId: string; round: number }, resolution: FreeReviewDisputeResolution | null): Promise<void> {
-  for (const row of await advicesOf(taskId)) {
-    if (row.trigger !== "dispute" || row.runId !== target.runId || row.round !== target.round || row.status !== "awaiting_user") continue;
-    if (!resolution) {
-      await moveAdvice(row.id, "awaiting_user", { status: "superseded", endedNote: "还没有定，又派了新一轮审查" });
-      continue;
-    }
-    const at = row.question?.choices.findIndex((choice) => choice.resolution === resolution) ?? -1;
-    await moveAdvice(row.id, "awaiting_user", { status: "decided", decidedBy: "user", decidedAt: now(), chosen: at < 0 ? null : at + 1 });
-  }
+  if (task.archived) return c.json({ error: "任务已归档，先取消归档再选", archived: true }, 409);
+  const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");
+  const sent = await db.transaction(async (transaction) => {
+    const current = (await transaction.select({ question: tasks.question }).from(tasks).where(eq(tasks.id, row.taskId))).at(0);
+    if (!current || current.question || !await decideAskedAdvice(transaction, row.taskId, { text, question: null })) return false;
+    await transaction.insert(scheduledMessages).values(pendingMessageRow({ taskId: row.taskId, text, ownerUserId: ownerIdOf(actorOf(c)) }));
+    return true;
+  }, { behavior: "immediate" });
+  if (!sent) return stale();
+  bus.publish({ type: "task.review", taskId: row.taskId });
+  publishPendingMessages(row.taskId);
+  flushPendingWhenTurnIdle(row.taskId);
+  return c.json({ answered: true, resumed: false, queued: true });
 }
 
 /** 用户推翻顾问定的那个结论。看驳回的改判成他说的那一档；其余的把他的话交给执行者去做。 */
@@ -96,11 +91,20 @@ export async function overturnAdvice(
     if (task.status === "running" || task.status === "queued") throw new Error("任务正在跑，等这一轮结束再改判");
     await reruleDispute(row, input.resolution, input.note);
   } else if (!input.note) throw new Error("写一句你希望怎么做：推翻之后执行者照你这句话改");
-  await patchAdvice(row, { overturnedAt: now(), overturnNote: input.note });
+  const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");
+  // 推翻和发给执行者的那句话同一笔：连点两下只有一次算数，话也只有一句。
+  await db.transaction(async (transaction) => {
+    const overturned = await transaction.update(reviewAdvices).set({ overturnedAt: now(), overturnNote: input.note })
+      .where(and(eq(reviewAdvices.id, row.id), isNull(reviewAdvices.overturnedAt))).returning({ id: reviewAdvices.id });
+    if (!overturned.length) throw new Error("已经推翻过了");
+    if (row.trigger !== "dispute") {
+      await transaction.insert(scheduledMessages).values(pendingMessageRow({ taskId, text: overturnPrompt(row, input.note!), ownerUserId: ownerIdOf(actorOf(c)) }));
+    }
+  }, { behavior: "immediate" });
+  bus.publish({ type: "task.review", taskId });
   await noteAdvice(row, "receipt", `你推翻了顾问的判断${input.note ? `：${input.note}` : "。"}`);
   if (row.trigger !== "dispute") {
-    const { enqueueMessage, flushPendingWhenTurnIdle } = await import("../pending-messages.js");
-    await enqueueMessage({ taskId, text: overturnPrompt(row, input.note!), ownerUserId: ownerIdOf(actorOf(c)) });
+    publishPendingMessages(taskId);
     flushPendingWhenTurnIdle(taskId);
   }
 }
@@ -166,39 +170,53 @@ export async function completionAdviceBlock(taskId: string): Promise<string | nu
 }
 
 /**
- * 执行者要开始一轮了：这一轮的话是不是在回答那道选择题。是的话记下他选了哪个，并交回一段来龙去脉拼到提示末尾
- * —— 顾问的话执行者的会话里没有。上一次附过、那一轮却没正常结束的，再附一次。
+ * 执行者要开始一轮了：用户定过、它还没听说的，把来龙去脉拼到提示末尾 —— 顾问的话执行者的会话里没有。上一次附过、
+ * 那一轮却没正常结束的，再附一次。
  *
- * `superseded` = 这条真人消息会把挂着的那道提问撤掉（没点选项、直接打了一句）。
+ * 多半在这之前就定了（答复认领提问的那一笔，asked.ts ②）。这里才见到的是用户没点选项、直接打的一句：题还摆着、
+ * 被这句顶掉（`superseded`），或者题已经被撤掉。那一句要等执行者确实收下才算数，记账交回给收下那一刻（`decide`）；
+ * 被拒收的，题照样等着他。
  */
-export async function noteUserTurn(task: TaskRow, text: string, turn: { fromUser: boolean; superseded: boolean }): Promise<string> {
+export async function noteUserTurn(task: TaskRow, text: string, turn: { fromUser: boolean; superseded: boolean }): Promise<{
+  note: string; decide?: (transaction: ConclusionTransaction) => Promise<unknown>;
+}> {
   const rows = (await advicesOf(task.id)).filter((row) => row.trigger !== "dispute");
+  const noteOf = (row: AdviceRow) => userDecisionNote(row, rows.find((item) => item.id === row.previousId) ?? null, text);
   const waiting = rows.filter((row) => row.status === "awaiting_user" && row.question && row.resumeEpoch === null).at(-1);
-  const standing = !!waiting && task.question === adviceQuestionText(waiting.question!) && !turn.superseded;
-  const previousOf = (row: AdviceRow) => rows.find((item) => item.id === row.previousId) ?? null;
-  if (!waiting || standing || !turn.fromUser) {
-    const pending = rows.filter((row) => row.briefPending).at(-1);
-    return pending ? userDecisionNote(pending, previousOf(pending)) : "";
+  if (waiting && turn.fromUser && (!task.question || (turn.superseded && task.question === adviceQuestionText(waiting.question!)))) {
+    const decided = { ...waiting, ...decisionIn(waiting.question!, text) };
+    await dropFollowUpReview(decided);
+    return { note: noteOf(decided), decide: (transaction) => decideAskedAdvice(transaction, task.id, { text, question: task.question, told: true }) };
   }
-  const picked = waiting.question!.choices.findIndex((choice) => text.includes(adviceChoiceText(choice)));
-  const decided = await moveAdvice(waiting.id, "awaiting_user", {
-    status: "decided", decidedBy: "user", decidedAt: now(), chosen: picked < 0 ? null : picked + 1,
-    userReply: text.replace(/^【答复】\s*/, "").trim().slice(0, 4_000), briefPending: true,
-  });
-  if (!decided) return "";
-  // 选了到此为止：自动预约上的复审也一并作罢（他自己手存的预约不动，同驳回那一路）。
-  if (picked >= 0 && waiting.question!.choices[picked]!.stop) {
-    const reservation = await readFreeReviewReservation(task.id);
-    if (reservation?.armed && reservation.source === "follow_up") await consumeFreeReviewReservation(task.id, reservation);
-  }
-  return userDecisionNote(decided, previousOf(decided));
+  const pending = rows.filter((row) => row.briefPending).at(-1);
+  // 修复交接里已经写着他选了什么，不再说第二遍。
+  if (!pending || decisionTold(pending, text)) return { note: "" };
+  await db.update(reviewAdvices).set({ handedAt: now() })
+    .where(and(eq(reviewAdvices.taskId, task.id), eq(reviewAdvices.briefPending, true), isNull(reviewAdvices.handedAt)));
+  await dropFollowUpReview(pending);
+  return { note: noteOf(pending) };
 }
 
-/** 执行者一轮收完：来龙去脉算交到了；这一轮里驳回过审查、又设了顾问的，现在去问。 */
+/** 选了到此为止：自动预约上的复审也一并作罢（他自己手存的预约不动，同驳回那一路）。 */
+async function dropFollowUpReview(row: Pick<AdviceRow, "taskId" | "question" | "chosen">): Promise<void> {
+  if (row.chosen === null || !row.question!.choices[row.chosen - 1]?.stop) return;
+  const reservation = await readFreeReviewReservation(row.taskId);
+  if (reservation?.armed && reservation.source === "follow_up") await consumeFreeReviewReservation(row.taskId, reservation);
+}
+
+/** 用户的一句话被正在跑的那一轮当场收下了（原生引导，不另起回合）：同样算他定了，来龙去脉下一轮再附。 */
+export async function noteSteeredReply(taskId: string, text: string): Promise<void> {
+  if (await db.transaction((transaction) => decideAskedAdvice(transaction, taskId, { text, question: null }), { behavior: "immediate" })) {
+    bus.publish({ type: "task.review", taskId });
+  }
+}
+
+/** 执行者一轮收完：这一轮带上的来龙去脉算交到了（跑着的时候用户才定的，留给下一轮）；这一轮里驳回过审查、又设了顾问的，现在去问。 */
 export async function adviceAfterExecutorTurn(taskId: string, role: string, turnOk: boolean): Promise<void> {
   if (role !== "single" || turnRole(taskId) === "side") return;
   if (turnOk) {
-    await db.update(reviewAdvices).set({ briefPending: false }).where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.briefPending, true)));
+    await db.update(reviewAdvices).set({ briefPending: false })
+      .where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.briefPending, true), isNotNull(reviewAdvices.handedAt)));
   }
   await askAboutDispute(taskId, turnOk);
 }

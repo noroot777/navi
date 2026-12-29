@@ -25,6 +25,7 @@ import { tasks } from "./db/schema.js";
 import { bus } from "./bus.js";
 import type { TaskRow } from "./task-store.js";
 import { questionWaitOrigin } from "./task-wait-ownership.js";
+import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { waitingBatchReturned } from "./task-question-record.js";
 import { readSuggestions, sameColumns, serializedSuggestions, waitingBatchOf } from "./dispatch-suggestion.js";
 import { now } from "./util.js";
@@ -43,9 +44,9 @@ export async function supersedableQuestion(task: TaskRow, turn: Turn): Promise<T
 
 /**
  * 撤下 `snapshot` 那一次提问。按整组题面 + 占位 + 答复历史比对着写：这中间被答复过、或者 agent
- * 在这一轮里已经重新问了（哪怕题面一字不差，占位也换了），都一个字不动。
+ * 在这一轮里已经重新问了（哪怕题面一字不差，占位也换了），都一个字不动。`within` = 真撤下时跟着落的那一笔。
  */
-export async function supersedeQuestion(snapshot: TaskRow): Promise<void> {
+export async function supersedeQuestion(snapshot: TaskRow, within?: (transaction: ConclusionTransaction) => Promise<unknown>): Promise<void> {
   const updatedAt = now();
   const cleared = await db.transaction(async (transaction) => {
     const current = (await transaction.select().from(tasks).where(eq(tasks.id, snapshot.id)))[0];
@@ -70,9 +71,18 @@ export async function supersedeQuestion(snapshot: TaskRow): Promise<void> {
         batch ? sameColumns(current) : undefined,
       ))
       .returning({ id: tasks.id });
+    if (updated.length) await within?.(transaction);
     return updated.length > 0;
   }, { behavior: "immediate" });
   if (cleared) bus.publish({ type: "task.question", taskId: snapshot.id, updatedAt, question: null, questionOptions: null, questionItems: null });
+}
+
+/** 真人这一轮的输入确认收下了：撤下它顶掉的那道提问；它同时定下了一件事的（顾问的选择题），跟撤下同一笔落库。 */
+export async function acceptUserTurn(superseded: TaskRow | null, taskId: string,
+  decide?: (transaction: ConclusionTransaction) => Promise<unknown>): Promise<void> {
+  if (superseded) await supersedeQuestion(superseded, decide);
+  else if (decide) await db.transaction(decide, { behavior: "immediate" });
+  if (decide) bus.publish({ type: "task.review", taskId });
 }
 
 const QUOTE_LIMIT = 120;

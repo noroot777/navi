@@ -8,13 +8,12 @@
 // 答复一律走既有的 POST /tasks/:id/answer：清空提问，把答复原样送进这个任务的 CLI
 // 会话。所以工作流的提问也**不需要另开一条决策链路** —— 用户答「重做一次，先修
 // 类型错误」，干活的 agent 就带着这句话接着干；答「先这样，我自己来」，它就停在那儿。
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, type SQL } from "drizzle-orm";
 import { MAX_QUESTION_OPTIONS, MAX_QUESTION_OPTION_LEN } from "@navi/shared";
 import type { AgentType, QuestionItem, SessionRole } from "@navi/shared";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { agents, sessions, tasks } from "./db/schema.js";
-import { supersedeAskedAdvices } from "./advice/asked.js";
 import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { now } from "./util.js";
 import { withReviewAuthority, type ReviewAuthority } from "./review-ownership.js";
@@ -36,6 +35,8 @@ export interface AskInput {
    * 请求号重试时回放它，不再挂第二遍（重挂会把用户可能已经在答的那一问重新摆一次、再记一段等待）。
    */
   effect?: RequestEffect;
+  /** 任务行要满足的前提，跟写提问是同一条更新；不满足就不写、交回 false（顾问的题排了一阵才摆：换了方向、或者已经有别的问题就不盖上去）。 */
+  when?: SQL;
   /** 跟提问同一笔落库的登记；抛出来就整笔不写（顾问把选择题摆出来时，用它认领那一笔欠账）。 */
   within?: (transaction: ConclusionTransaction) => Promise<void>;
 }
@@ -65,7 +66,7 @@ export async function setTaskQuestion(input: AskInput): Promise<boolean> {
             : eq(tasks.activeDirectionToken, currentTurn.directionToken),
       )
     : eq(tasks.id, taskId);
-  let advicesMoved = false;
+  let free = false;
   const updated = await withReviewAuthority(input.reviewAuthority, async (transaction) => {
     if (currentTurn) {
       const slot = (await transaction.select({ question: tasks.question, dispatchSuggestions: tasks.dispatchSuggestions, dispatchPlan: tasks.dispatchPlan })
@@ -80,19 +81,19 @@ export async function setTaskQuestion(input: AskInput): Promise<boolean> {
         dispatchPlan: null,
         updatedAt,
       })
-      .where(where)
+      .where(and(where, input.when))
       .returning({ id: tasks.id });
     if (updated.length) {
-      advicesMoved = await supersedeAskedAdvices(transaction, taskId);
-      await input.within?.(transaction);
       const task = (await transaction.select().from(tasks).where(eq(tasks.id, taskId)))[0]!;
       await recordReviewWait(transaction, task, "question", input.waitOrigin ? { kind: input.waitOrigin } : undefined);
+      await input.within?.(transaction);
+      free = task.workflowMode === "free";
       if (input.effect) await markRequestEffect(transaction, input.effect.request, input.effect.answer);
     }
     return updated;
   });
   if (!updated.length) return false;
-  if (advicesMoved) bus.publish({ type: "task.review", taskId });
+  if (free) bus.publish({ type: "task.review", taskId });
   bus.publish({
     type: "task.question",
     taskId,

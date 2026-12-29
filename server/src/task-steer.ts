@@ -4,6 +4,7 @@
 //
 // 两条硬不变量：① 清旧状态前先预约 steering，数据库失败可撤销；② 原话真正落盘前消息
 // 始终 pending，续送失败先把假 running 拉回真实状态，再归还投递租约。
+import { noteSteeredReply } from "./advice/answer.js";
 import type { TaskStatus } from "@navi/shared";
 import { and, asc, eq } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -173,6 +174,7 @@ async function deliverNativeSteer(
     });
     delivered = true;
     await markSent(message);
+    await noteSteeredReply(message.taskId, message.text).catch((error) => console.error(`[navi] 引导的那句话没记到顾问的题上 ${message.taskId}:`, error));
     return { ok: true, taskId: message.taskId, messageId: message.id };
   } catch (error) {
     const restarted = (error as { nativeSteerRestart?: boolean })?.nativeSteerRestart === true;
