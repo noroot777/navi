@@ -14,7 +14,7 @@
 //
 // 任务又提了新问题（登记新占位的那一笔），摆着的那道就作废。看驳回的走裁定、不占提问：裁定落库的那一笔里了结它
 // （`settleDisputeAdvice`），按那一轮认。
-import { and, eq, exists, gte, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, exists, gte, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { FreeReviewDisputeResolution } from "@navi/shared";
 import { adviceChoiceText, type AdviceQuestion } from "@navi/shared/review-advice";
 import { db } from "../db/index.js";
@@ -90,6 +90,13 @@ export async function reopenAdviceDecision(transaction: ConclusionTransaction, m
   const kept = await transaction.update(reviewAdvices).set({ overturnedAt: null, overturnNote: null, decisionMessageId: null })
     .where(and(eq(reviewAdvices.decisionMessageId, messageId), eq(reviewAdvices.decidedBy, "advisor"))).returning({ id: reviewAdvices.id });
   return reopened.length + kept.length > 0;
+}
+
+/** 用户对顾问那道题的最新决定是不是到此为止，而且是在 `since` 之后定的。看驳回的走裁定，不算。 */
+export async function userStoppedSince(taskId: string, since: string): Promise<boolean> {
+  const row = (await db.select().from(reviewAdvices).where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.status, "decided"),
+    eq(reviewAdvices.decidedBy, "user"), ne(reviewAdvices.trigger, "dispute"))).orderBy(desc(reviewAdvices.decidedAt)).limit(1)).at(0);
+  return !!row?.decidedAt && row.decidedAt >= since && row.chosen !== null && !!row.question?.choices[row.chosen - 1]?.stop;
 }
 
 /** 一条驳回由用户裁掉了（在哪个表面点的都算），对应那次顾问不再等他。`resolution` 为 null = 又派了新一轮审查，被取代。 */

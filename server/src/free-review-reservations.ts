@@ -1,13 +1,14 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import { userStoppedSince } from "./advice/asked.js";
 import { bus } from "./bus.js";
 import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { db } from "./db/index.js";
 import { freeWorkflowStates, type FreeReviewReservationSource } from "./db/schema.js";
 import { withRulingGate } from "./free-review-ruling-gate.js";
 import type { ReviewWaitReason } from "@navi/shared/timeline-notice";
-import { appendTaskTimeline, alertLine, noticeLine } from "./task-timeline.js";
+import { appendTaskTimeline, alertLine, noticeLine, receiptLine } from "./task-timeline.js";
 import { now } from "./util.js";
 
 export type ReservedFreeReview = {
@@ -399,6 +400,16 @@ async function startReservedFreeReviewHeld(
         continue;
       }
       await appendTaskTimeline(taskId, alertLine("审查预约已取消：预约的审查者已不可用。"));
+      return;
+    }
+    // 自动续轮挂上之后，用户在顾问那道题上选了到此为止：不审。只看落了库的决定，送达那一刻的取消
+    // （dropFollowUpReservation）写没写成都一样；他自己手存的、停下之后新挂的不归那个决定管。
+    if (snapshot.source === "follow_up" && await userStoppedSince(taskId, snapshot.updatedAt ?? "")) {
+      if (!(await consumeFreeReviewReservation(taskId, snapshot))) {
+        snapshot = await readFreeReviewReservation(taskId);
+        continue;
+      }
+      await appendTaskTimeline(taskId, receiptLine("你选了到此为止，自动复审已取消。"));
       return;
     }
     const token = await consumeFreeReviewReservation(taskId, snapshot);
