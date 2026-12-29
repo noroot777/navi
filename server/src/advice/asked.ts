@@ -17,7 +17,6 @@
 // （`settleDisputeAdvice`），按那一轮认。
 import { and, desc, eq, exists, gte, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { FreeReviewDisputeResolution } from "@navi/shared";
-import { adviceChoiceText, type AdviceQuestion } from "@navi/shared/review-advice";
 import { db } from "../db/index.js";
 import { reviewAdvices, scheduledMessages } from "../db/schema.js";
 import type { ConclusionTransaction } from "../regression-conclusion-commit.js";
@@ -33,23 +32,12 @@ export async function supersedeAskedAdvices(transaction: ConclusionTransaction, 
 }
 
 /**
- * 用户定了什么。`chosen` = 他点的第几个（从 1 起），null = 没选、自己写的；点选项的地方手里就有编号，直接给。只有一句话
- * 可看的（答题卡、手机、直接打的）不给，由 `decisionIn` 认。
+ * 用户定了什么。`chosen` = 他点的第几个（从 1 起），null = 没点选项、自己写的。只有真点了选项的地方给得出编号；光有一句话
+ * 的（直接打的、手机上填进输入框再发的）一律 null，原话交给执行者去看，不从字里认他选了哪个。
  */
-export type Picked = { text: string; chosen?: number | null };
+export type Picked = { text: string; chosen: number | null };
 
-/**
- * 只有一句话时算他选了哪个：答题卡把勾的那一项原样写成第一行、补的话接在下面，照这个样子认。勾了几项、把选项的话夹在
- * 自己的句子里（多半是在说不要它），都不算选了，只留原话。
- */
-export function decisionIn(question: AdviceQuestion, { text, chosen }: Picked) {
-  const said = text.replace(/^【答复】\s*/, "").trim();
-  const userReply = said.slice(0, 4_000);
-  if (chosen !== undefined) return { chosen, userReply };
-  const lines = question.choices.map((choice) => `\n${adviceChoiceText(choice)}\n`);
-  const ticked = lines.filter((line) => `\n${said}\n`.includes(line));
-  return { chosen: ticked.length === 1 && `\n${said}\n`.startsWith(ticked[0]!) ? lines.indexOf(ticked[0]!) + 1 : null, userReply };
-}
+const decisionOf = ({ text, chosen }: Picked) => ({ chosen, userReply: text.trim().slice(0, 4_000) });
 
 /** `id` 为 null = 没有话要送给执行者，只记决定（halt.ts）。 */
 type Message = Picked & { id: string | null };
@@ -58,7 +46,7 @@ async function decide(transaction: ConclusionTransaction, which: SQL, message: M
   const row = (await transaction.select().from(reviewAdvices).where(which)).at(0);
   if (!row?.question) return null;
   await transaction.update(reviewAdvices).set({
-    status: "decided", decidedBy: "user", decidedAt: now(), ...decisionIn(row.question, message), decisionMessageId: message.id,
+    status: "decided", decidedBy: "user", decidedAt: now(), ...decisionOf(message), decisionMessageId: message.id,
     quiet: message.id === null, briefPending: true, handedAt: null,
   }).where(eq(reviewAdvices.id, row.id));
   return row.taskId;
@@ -72,24 +60,24 @@ export async function decideAdviceBy(transaction: ConclusionTransaction, taskId:
 }
 
 /**
- * 用户没点选项、直接打的一句要送进去了：记下它是冲着摆着的哪一道来的，交回那一道和这句话等于定了什么（落库要等送达，
- * 两处按同一条消息的原文认）。写在摆题之前的（顾问还在看的时候排下的）不是在答它，不记。
+ * 用户没点选项、直接打的一句要送进去了：记下它是冲着摆着的哪一道来的，交回那一道连同他的话（落库要等送达，两处用的是
+ * 同一条消息的原文）。写在摆题之前的（顾问还在看的时候排下的）不是在答它，不记。
  */
 export async function linkAdviceReply(taskId: string, messageId: string): Promise<typeof reviewAdvices.$inferSelect | null> {
   const row = (await db.update(reviewAdvices).set({ decisionMessageId: messageId }).where(and(asked(taskId), exists(
     db.select({ one: sql`1` }).from(scheduledMessages).where(and(eq(scheduledMessages.id, messageId),
       or(isNull(reviewAdvices.askedAt), gte(scheduledMessages.createdAt, reviewAdvices.askedAt)))),
   ))).returning()).at(0);
-  if (!row?.question) return null;
+  if (!row) return null;
   const message = (await db.select({ text: scheduledMessages.text }).from(scheduledMessages).where(eq(scheduledMessages.id, messageId))).at(0);
-  return { ...row, ...decisionIn(row.question, { text: message?.text ?? "" }) };
+  return { ...row, ...decisionOf({ text: message?.text ?? "", chosen: null }) };
 }
 
 /** 这几条确认送到了：其中冲着某一道题来的，那一道就此定下来。交回动了哪些任务。 */
 export async function decideDeliveredReplies(transaction: ConclusionTransaction, sent: readonly { id: string; text: string }[]): Promise<string[]> {
   const moved: string[] = [];
   for (const message of sent) {
-    const taskId = await decide(transaction, and(eq(reviewAdvices.decisionMessageId, message.id), eq(reviewAdvices.status, "awaiting_user"))!, message);
+    const taskId = await decide(transaction, and(eq(reviewAdvices.decisionMessageId, message.id), eq(reviewAdvices.status, "awaiting_user"))!, { ...message, chosen: null });
     if (taskId) moved.push(taskId);
   }
   return moved;

@@ -17,6 +17,11 @@ export type QuestionSource = {
 
 export type QuestionAnswerInput = {
   answers?: string[];
+  /**
+   * 每一题点了第几项（从 1 起，没点是空的）。只有真的点了选项的地方才给；选项的话是打出来、贴进来的不给。要凭「他选了
+   * 哪一项」办事的只认它，不从答复的字里认：「勾了它又补一句」和「贴出来说不要它」写出来是一样的。
+   */
+  picked?: number[][];
   questionKey?: string;
   /** 答的是哪一次提问（server 的 questionOccurrenceOf）；同样的题再问一次，旧的身份答不中新的。 */
   questionOccurrence?: string;

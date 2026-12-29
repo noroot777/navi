@@ -45,6 +45,9 @@ type BrowserProxyBody = TaskReplyBody & TaskAnswerBody & {
   ignoreCapabilityGaps?: boolean;
 };
 
+/** 答复里过两台机器的那几样：来源机转出去、任务所在的机器收进来，用的是同一份。 */
+const answerFields = ({ answer, answers, picked, questionKey }: TaskAnswerBody): TaskAnswerBody => ({ answer, answers, picked, questionKey });
+
 function fail(c: Context, error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   const status = error instanceof HandoffError ? error.status : 500;
@@ -358,7 +361,7 @@ export function mountHandoffRemoteRoutes(api: Hono): void {
       const { peer, body } = await signedBody(c);
       if (!body.taskId) throw new HandoffError("缺 taskId", 400);
       await ownedInboundTask(body.taskId, peer.fingerprint, body.transferId);
-      return answerTask(c, body.taskId, { answer: body.answer, answers: body.answers, questionKey: body.questionKey });
+      return answerTask(c, body.taskId, answerFields(body));
     } catch (error) { return fail(c, error); }
   });
 
@@ -428,8 +431,7 @@ export function mountHandoffRemoteRoutes(api: Hono): void {
       const result = await fetchPeer<Record<string, unknown>>(
         `${remote.targetUrl}/api/handoff/proxy/task/answer`,
         { expectedPeerFp: remote.expectedFp, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-          taskId: remote.marker.peerTaskId, transferId: remote.marker.transferId, answer: body.answer,
-          answers: body.answers, questionKey: body.questionKey,
+          taskId: remote.marker.peerTaskId, transferId: remote.marker.transferId, ...answerFields(body),
         }) },
       );
       return c.json(result);

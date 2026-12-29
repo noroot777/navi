@@ -12,11 +12,14 @@
 //   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者；之后另外交代的活照做，后来新挂的
 //     自动复审不受它影响。补了话的、任务没停在终态的照旧送给执行者；落库那一刻已经被别处定掉的，提问原样留着；
 //     和执行者起跑撞在一起时，要么它起跑时就带得上，要么照旧排给它；接力之后「有没有叫醒过」不变；
-//   ⑧ 选了第几个认他点的编号：选项文字互相包含也不会记错；自己写的话里引用了选项，不算选了它；
+//     两个窗口同时点，只记一次，不会拿没占到锁当成有活要送；
+//   ⑧ 选了第几个只认他点的编号：选项文字互相包含也不会记错；光有一句话的（答复框、直接打的、引导进去的），哪怕第一行就是
+//     选项原文，也只当他自己的话；答题卡给的编号对不上题的不收；
 //   ⑨ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
+import { joinQuestionAnswer, questionKey } from "@navi/shared/questions";
 import { adviceChoiceText, adviceQuestionText } from "@navi/shared/review-advice";
 import * as fx from "./advice-fixture.js";
 
@@ -43,6 +46,13 @@ try {
 
   const texts = question().choices.map(adviceChoiceText);
   const choose = (id: string, choice: number) => post(`/tasks/${id}/free-workflow/advice/${id}-a/choose`, { choice });
+  /** 答题卡上勾了第几项、补了什么（web/src/task-detail/QuestionCard.tsx 发的就是这几样）。 */
+  const tick = async (id: string, picked: number[], note = "", path = `/tasks/${id}/answer`) => {
+    const row = await fx.task(id);
+    const source = { question: row.question, questionOptions: JSON.parse(row.questionOptions ?? "[]") as string[] };
+    const answer = joinQuestionAnswer(source.questionOptions, new Set(picked.map((option) => option - 1)), note);
+    return post(path, { answer, answers: [answer], picked: [picked], questionKey: questionKey(source) });
+  };
   const messages = async (id: string) => (await db.select().from(scheduledMessages).where(eq(scheduledMessages.taskId, id)));
   const live = async (id: string) => (await messages(id)).filter((message) => message.status !== "canceled");
   const advice = async (id: string) => (await adviceById(`${id}-a`))!;
@@ -165,7 +175,7 @@ try {
   assert.match(turnsOf("typed-run")[0]!.prompt, /写的是：那就别管草稿了/);
   assert.deepEqual([(await advice("typed-run")).userReply, (await advice("typed-run")).briefPending, (await fx.task("typed-run")).question], ["那就别管草稿了", false, null]);
 
-  // 直接打了「先这样」、第一次被拒收：题照样等着，自动复审也还挂着；重投收下了才一起落。
+  // 直接打的一句、第一次被拒收：题照样等着，自动复审也还挂着；重投收下了才一起落。
   const armed = async (id: string) => (await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, id))).at(0)?.reviewArmed;
   const seen: unknown[] = [];
   await waiting("refused", true, { reviews: [], receipt: async (nth) => {
@@ -174,11 +184,11 @@ try {
     return "accepted";
   } });
   await db.insert(freeWorkflowStates).values({ taskId: "refused", reviewArmed: true, reviewSource: "follow_up", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-  await enqueueMessage({ taskId: "refused", text: texts[2]! }); flushPendingWhenTurnIdle("refused");
+  await enqueueMessage({ taskId: "refused", text: "都别列了" }); flushPendingWhenTurnIdle("refused");
   await until("重投之后定下来", async () => (await advice("refused")).status === "decided");
   await settle("refused");
   assert.deepEqual(seen, [["awaiting_user", null, true]], "拒收那一次什么都没落下");
-  assert.deepEqual([(await advice("refused")).chosen, await armed("refused")], [3, false]);
+  assert.deepEqual([(await advice("refused")).chosen, (await advice("refused")).userReply], [null, "都别列了"]);
 
   // 引导进正在跑的那一轮（task-steer.ts 走的就是这几步）。送达落账写不成时，决定不单独丢：整笔重来。
   await waiting("steered");
@@ -336,7 +346,7 @@ try {
   await settle("quiet");
   assert.deepEqual(await quiet("quiet"), done, "点选项：只记决定");
   await waiting("quiet-card"); await arm("quiet-card");
-  const card = await post("/tasks/quiet-card/answer", { answer: texts[2] });
+  const card = await tick("quiet-card", [3]);
   assert.deepEqual([card.status, card.body.resumed], [200, false]);
   await settle("quiet-card");
   assert.deepEqual(await quiet("quiet-card"), done, "从答题卡答也一样");
@@ -361,7 +371,7 @@ try {
   assert.match(turnsOf("quiet-note")[0]!.prompt, /把标题改短[\s\S]*不要再改代码/);
   await waiting("quiet-paused");
   await db.update(tasks).set({ status: "paused" }).where(eq(tasks.id, "quiet-paused"));
-  assert.equal((await post("/tasks/quiet-paused/answer", { answer: texts[2] })).status, 200);
+  assert.equal((await tick("quiet-paused", [3])).status, 200);
   await settle("quiet-paused");
   assert.equal(turnsOf("quiet-paused").length, 1);
   // 读完之后、落库之前那道题被别处定掉：整笔不算，提问不会被白白收掉。
@@ -393,6 +403,29 @@ try {
   await said("quiet-first", "把标题改短");
   assert.match(turnsOf("quiet-first")[0]!.prompt, /那时定的是到此为止/);
   assert.equal((await advice("quiet-first")).briefPending, false);
+  // 两个窗口同时点：第二个在第一个占着锁、还没落库的时候进来。等它落完，这一个落空，谁也没叫醒执行者。
+  for (const [id, gone] of [["twice", false], ["twice-gone", true]] as const) {
+    await waiting(id); await arm(id);
+    if (gone) await clearQuestion(id);
+    let later: ReturnType<typeof choose> | undefined;
+    db.transaction = (async (...args: Parameters<typeof transact>) => {
+      if (!later) { later = choose(id, 3); await new Promise((resolve) => setTimeout(resolve, 200)); }
+      return transact(...args);
+    }) as typeof db.transaction;
+    const sooner = await choose(id, 3).finally(() => { db.transaction = transact; });
+    assert.deepEqual([sooner.status, (await later!).status], [200, 409], id);
+    await settle(id);
+    assert.deepEqual(await quiet(id), done, id);
+  }
+  // 锁一直被不是执行者的事占着：什么都不记，请他再点。
+  await waiting("occupied");
+  const relay = claimOwnTurn("occupied", "handoff")!;
+  const turnedAway = await choose("occupied", 3);
+  assert.deepEqual([turnedAway.status, (await advice("occupied")).status, (await live("occupied")).length], [409, "awaiting_user", 0]);
+  assert.match(turnedAway.body.error, /过一会儿再选/);
+  releaseTurn("occupied", relay);
+  assert.equal((await choose("occupied", 3)).status, 200);
+  assert.equal((await advice("occupied")).quiet, true);
   // 接力：叫醒过执行者的那一条，到那边不会变成「没叫醒」。
   const { adviceViews } = await import("../src/advice/store.js");
   for (const [id, expected] of [["quiet", true], ["quiet-note", false]] as const) {
@@ -406,8 +439,7 @@ try {
     { label: "保持现状", sees: "页面照旧能用", loses: "草稿暂不显示在首页", stop: true },
     { label: "重做页面", sees: "草稿也能看见", loses: "还要再等一会" },
   ] };
-  const alikeTexts = alike.choices.map(adviceChoiceText);
-  const answers = [["alike", () => choose("alike", 2)], ["alike-card", () => post("/tasks/alike-card/answer", { answer: alikeTexts[1] })]] as const;
+  const answers = [["alike", () => choose("alike", 2)], ["alike-card", () => tick("alike-card", [2])]] as const;
   for (const [id, act] of answers) {
     await waiting(id, false);
     await db.update(reviewAdvices).set({ question: alike }).where(eq(reviewAdvices.id, `${id}-a`));
@@ -416,13 +448,16 @@ try {
     await settle(id);
     assert.deepEqual([(await advice(id)).chosen, (await advice(id)).quiet, turnsOf(id).length], [2, true, 0], id);
   }
+  const rejected = `${texts[2]}\n这个不行，接着改`;
   const quoted = `不要选「${texts[2]}」，我要继续修改。`;
   const free = [
     ["quoted-own", () => write("quoted-own", quoted), quoted],
-    ["quoted-first", () => write("quoted-first", `${texts[2]}\n这个不行，接着改`), `${texts[2]}\n这个不行，接着改`],
-    ["quoted-card", () => post("/tasks/quoted-card/answer", { answer: quoted }), quoted],
-    ["quoted-two", () => post("/tasks/quoted-two/answer", { answer: `${texts[0]}\n${texts[1]}` }), `${texts[0]}\n${texts[1]}`],
-    ["quoted-typed", async () => { await enqueueMessage({ taskId: "quoted-typed", text: quoted }); flushPendingWhenTurnIdle("quoted-typed"); return { status: 200 }; }, quoted],
+    ["quoted-first", () => write("quoted-first", rejected), rejected],
+    ["quoted-card", () => tick("quoted-card", [], rejected), rejected],
+    ["quoted-two", () => tick("quoted-two", [1, 3]), `${texts[0]}\n${texts[2]}`],
+    ["quoted-answer", () => post("/tasks/quoted-answer/answer", { answer: rejected }), rejected],
+    ["quoted-same", () => post("/tasks/quoted-same/answer", { answer: texts[2] }), texts[2]!],
+    ["quoted-typed", async () => { await enqueueMessage({ taskId: "quoted-typed", text: rejected }); flushPendingWhenTurnIdle("quoted-typed"); return { status: 200 }; }, rejected],
   ] as const;
   for (const [id, act, reply] of free) {
     await waiting(id); await arm(id);
@@ -431,12 +466,25 @@ try {
     await settle(id);
     assert.deepEqual([(await advice(id)).chosen, (await advice(id)).userReply], [null, reply], id);
     assert.match(turnsOf(id)[0]!.prompt, /用户没有从选项里选，写的是/, id);
+    assert.ok(!turnsOf(id)[0]!.prompt.includes("也就是到此为止"), id);
   }
+  // 引导进正在跑的那一轮，也一样。
+  await waiting("quoted-steer"); await clearQuestion("quoted-steer");
+  const steering = (await beginDelivery((await enqueueMessage({ taskId: "quoted-steer", text: rejected })).id))!;
+  await linkAdviceReply("quoted-steer", steering.id); await markSent(steering);
+  assert.deepEqual([(await advice("quoted-steer")).status, (await advice("quoted-steer")).chosen, (await advice("quoted-steer")).userReply], ["decided", null, rejected]);
   // 答题卡上勾一项、下面补一句：算选了它，补的话也在。
-  await waiting("card-note");
-  assert.equal((await post("/tasks/card-note/answer", { answer: `${texts[0]}\n标题也改短` })).status, 200);
+  await waiting("card-note"); await arm("card-note");
+  assert.equal((await tick("card-note", [3], "标题也改短")).status, 200);
   await settle("card-note");
-  assert.deepEqual([(await advice("card-note")).chosen, (await advice("card-note")).userReply], [1, `${texts[0]}\n标题也改短`]);
+  assert.deepEqual([(await advice("card-note")).chosen, (await advice("card-note")).userReply, (await advice("card-note")).quiet, await armed("card-note")], [3, `${texts[2]}\n标题也改短`, false, false]);
+  assert.match(turnsOf("card-note")[0]!.prompt, /用户选了：先这样/);
+  // 编号对不上题、没说是哪道题的，不收。
+  await waiting("card-bad");
+  const key = questionKey({ question: (await fx.task("card-bad")).question, questionOptions: texts });
+  for (const picked of [[[4]], [[0]], [[1], [2]], [3], "3"]) assert.equal((await post("/tasks/card-bad/answer", { answer: texts[2], picked, questionKey: key })).status, 400, JSON.stringify(picked));
+  assert.equal((await post("/tasks/card-bad/answer", { answer: texts[2], picked: [[3]] })).status, 400, "没说是哪道题");
+  assert.equal((await advice("card-bad")).status, "awaiting_user");
 
   // ── ⑨ ──
   await dbClient.execute("DROP INDEX review_advices_running_idx");

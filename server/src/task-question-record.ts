@@ -66,6 +66,22 @@ export function prepareQuestionRecord(task: TaskRow, answer: string, input: Ques
   };
 }
 
+/**
+ * 用户点了哪一项（从 1 起）：只有一道题、又恰好只点了一项才算得出，没点、点了几项都是 null。编号说的是他看到的那道题，
+ * 所以得带着题的身份来（对不对得上由 `prepareQuestionRecord` 核）。
+ */
+export function pickedOption(source: QuestionSource, input: QuestionAnswerInput): number | null {
+  const picked = input.picked;
+  if (picked === undefined) return null;
+  const items = questionItems(source);
+  if (input.questionKey === undefined && input.questionOccurrence === undefined) throw new TypeError("picked 要连同 questionKey 或 questionOccurrence 一起给");
+  if (!Array.isArray(picked) || picked.length !== items.length || picked.some((options, index) => !Array.isArray(options)
+    || options.some((option) => !Number.isInteger(option) || option < 1 || option > (items[index]!.options?.length ?? 0)))) {
+    throw new TypeError("picked 要按题给出点了第几项（从 1 起）");
+  }
+  return picked.length === 1 && picked[0]!.length === 1 ? picked[0]![0]! : null;
+}
+
 /** 整行条件写认领这一问：条件写命中才证明答的就是那一问。 */
 export async function claimQuestionAnswer(task: TaskRow, record: QuestionRecord,
   onClaim?: (transaction: ConclusionTransaction) => Promise<void>): Promise<boolean> {

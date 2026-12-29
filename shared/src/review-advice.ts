@@ -176,7 +176,7 @@ export function adviceDecider(input: {
   return input.userImpact.length ? "user" : "advisor";
 }
 
-/** 一个选项写成一句候选答案：提问卡上点它就是这句话，答复也按这句话认回是第几个。 */
+/** 一个选项写成一句候选答案：提问卡上点它就是这句话。 */
 export function adviceChoiceText(choice: AdviceChoice): string {
   const open = (text: string) => text.replace(/[。；;.\s]+$/, "");
   return `${open(choice.label)}。你会看到：${open(choice.sees)}；你会失去：${open(choice.loses)}`;

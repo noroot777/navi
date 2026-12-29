@@ -16,7 +16,7 @@ import { answerTask } from "../task-answer.js";
 import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
 import { decideAdviceBy, linkAdviceReply, type Picked } from "./asked.js";
-import { AdviceMoved, haltQuietly, recordStop } from "./halt.js";
+import { AdviceBusy, AdviceMoved, haltQuietly, recordStop } from "./halt.js";
 import { stanceOf } from "./input.js";
 import { adviceMark, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
@@ -58,7 +58,7 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
  * 的那一次**的身份：题在这之间换过，哪怕题面一样也答不到新题上。提问已经不在任务上（被别的操作撤掉）时，当作用户说
  * 的一句话送过去，照样只定得下他点名的这一条。
  */
-async function answerAdvice(c: Context, row: AdviceRow, picked: Picked & { chosen: number | null }): Promise<Response> {
+async function answerAdvice(c: Context, row: AdviceRow, picked: Picked): Promise<Response> {
   const stale = () => c.json({ error: "这道题已经不在等你选了，刷新后再看", stale: true }, 409);
   const task = (await db.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0);
   if (!task) return c.json({ error: "not found" }, 404);
@@ -78,6 +78,7 @@ async function answerAdvice(c: Context, row: AdviceRow, picked: Picked & { chose
     if (halted) return c.json({ answered: true, resumed: false });
   } catch (error) {
     if (error instanceof AdviceMoved) return stale();
+    if (error instanceof AdviceBusy) return c.json({ error: error.message }, 409);
     throw error;
   }
   const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");

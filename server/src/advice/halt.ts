@@ -5,8 +5,9 @@
 // 补了话的、直接打字说的照旧送给执行者：那可能是新要求。任务没停在终态（队列里停着等答复的）也照旧送：那一问撤掉
 // 之后它得有一轮来收尾，不然队列会把它当成该接着跑的。
 //
-// 记的时候占着回合锁：执行者起跑是先占锁、再读有哪些决定要带上，所以要么它起跑时已经读得到这一条，要么锁占不到、
-// 这句话照旧排给它。不会记下了却没有哪一轮带上。
+// 记的时候占着回合锁：执行者起跑是先占锁、再读有哪些决定要带上，所以要么它起跑时已经读得到这一条，要么它已经占着锁
+// 在干活、这句话照旧排给它。不会记下了却没有哪一轮带上。锁被别的事占着（另一个窗口正在记同一道题、改状态、接力）不等于
+// 有人在干活：等它办完再记，等太久就请用户再点一次，不拿去叫醒执行者。
 import { eq } from "drizzle-orm";
 import { adviceChoiceText } from "@navi/shared/review-advice";
 import { bus } from "../bus.js";
@@ -15,15 +16,33 @@ import { reviewAdvices, tasks } from "../db/schema.js";
 import { dropFollowUpReservation } from "../free-review-reservations.js";
 import { handoffBlockReason } from "../handoff-guard.js";
 import type { ConclusionTransaction } from "../regression-conclusion-commit.js";
-import { claimOwnTurnWhenReady, releaseTurn } from "../runs.js";
+import { claimOwnTurnWhenReady, releaseTurn, turnRole, type TurnIdentity } from "../runs.js";
 import { questionWaitMatches } from "../task-wait-ownership.js";
-import { decideAdviceBy, decisionIn, type Picked } from "./asked.js";
+import { decideAdviceBy, type Picked } from "./asked.js";
 import type { AdviceRow } from "./store.js";
 
 type TaskRow = typeof tasks.$inferSelect;
 
 /** 那道题在读完之后、落库之前被别处定掉了：整笔不算。 */
 export class AdviceMoved extends Error {}
+
+/** 回合锁一直被不是执行者的事占着：什么都没记，请他再点一次。 */
+export class AdviceBusy extends Error {}
+
+const PLACEHOLDER_WAIT_MS = 5_000;
+
+/** 占住回合锁；null = 执行者正在干活（或正要起跑）。 */
+async function claimIdle(taskId: string): Promise<TurnIdentity | null> {
+  const until = Date.now() + PLACEHOLDER_WAIT_MS;
+  for (;;) {
+    const turn = await claimOwnTurnWhenReady(taskId, "status");
+    if (turn) return turn;
+    const role = turnRole(taskId);
+    if (role === "single" || role === "side") return null;
+    if (Date.now() >= until) throw new AdviceBusy("这条任务正在忙别的（比如审查、接力、验收），还没记下，过一会儿再选");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 const settled = (task: TaskRow): boolean => task.mode === "single" && ["done", "failed", "canceled"].includes(task.status);
 
@@ -34,9 +53,8 @@ async function askedOn(task: TaskRow): Promise<AdviceRow | null> {
 }
 
 function stopsHere(row: AdviceRow | null, picked: Picked): boolean {
-  if (row?.status !== "awaiting_user" || !row.question) return false;
-  const { chosen } = decisionIn(row.question, picked);
-  const choice = chosen === null ? undefined : row.question.choices[chosen - 1];
+  if (row?.status !== "awaiting_user" || picked.chosen === null) return false;
+  const choice = row.question?.choices[picked.chosen - 1];
   return !!choice?.stop && adviceChoiceText(choice) === picked.text;
 }
 
@@ -46,7 +64,7 @@ function stopsHere(row: AdviceRow | null, picked: Picked): boolean {
  */
 export async function haltQuietly<T>(task: TaskRow, picked: Picked, row: AdviceRow | null, record: (task: TaskRow) => Promise<T>): Promise<T | null> {
   if (!settled(task) || !stopsHere(row ?? await askedOn(task), picked)) return null;
-  const turn = await claimOwnTurnWhenReady(task.id, "status");
+  const turn = await claimIdle(task.id);
   if (!turn) return null;
   let result: T;
   try {
