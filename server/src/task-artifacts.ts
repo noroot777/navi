@@ -18,8 +18,13 @@ import { parseDeliverables, type Deliverable } from "./task-deliverables.js";
 // 和给用户的回复里给出的文件、图片（reply-files.ts）。**不从磁盘上的痕迹去推是谁做的**：命令写出来的
 // 文件没有可靠的归属证据，而忘了说的那一个不出现，是用户接受的代价（2026-12-29）。
 //
-// 用行内代码写的路径，是没交清单的任务才拿来补的：交了清单，正文里再写到的多半是在讲源码。模型直接
-// 生成的图也算回复的一部分，但只在那一回合没有另外交文件时：交了，这些图就是做它的素材。
+// 用户定下的口径（2026-12-29）：
+//   · 交了清单就以清单为准（团队里各人按各人的清单）：到交清单那一回合为止，回复里给过的链接和图片不再
+//     并进来；之后的回合里新给出的，跟没交清单的任务一样处理。
+//   · 没给链接、只用行内代码单独写了一行的路径，算交给用户的。
+//   · 模型直接画在对话里的图，那一回合另外交了文件就不列：多半是做成品用的草稿。
+//   · 从回复里找文件是尽力而为，多列或漏列几个是用户接受的代价，不为猜得更准再加判断。
+//   · 团队里只保证不打开错的文件，找不到就标「已不在」。
 
 export interface TaskArtifact {
   /** 工作目录里的是相对路径——跟文件树、文件查看器用的是同一个主键；外面的是绝对路径。 */
@@ -82,7 +87,13 @@ async function changedSince({ abs, listed, said }: Candidate, info: { size: numb
   return !!listed.digest && await fileDigest(abs) !== listed.digest;
 }
 
-type Given = { abs: string; mentioned: boolean; turn?: string | null; at: string | null };
+/** 某一刻落在哪一回合里（那一回合什么时候开始的）。老记录的正文上没写，靠它补。 */
+async function turnFinder(taskId: string) {
+  const turns = (await db.select({ at: sessionTurns.startedAt }).from(sessionTurns).where(eq(sessionTurns.taskId, taskId))).map((row) => row.at).sort();
+  return (at: string | null) => (at && turns.findLast((start) => start <= at)) || null;
+}
+
+type Given = { abs: string; mentioned: boolean; turn: string | null; at: string | null };
 
 /**
  * 模型直接生成的图里，算交出来的那些：那一回合没有另外交文件，只把图摊在会话里。`given` 只收面板上会列出来
@@ -91,9 +102,8 @@ type Given = { abs: string; mentioned: boolean; turn?: string | null; at: string
 async function handedImages(taskId: string, given: readonly Given[]): Promise<GeneratedImage[]> {
   const images = await generatedImages(taskId);
   if (!images.length) return [];
-  const turns = (await db.select({ at: sessionTurns.startedAt }).from(sessionTurns).where(eq(sessionTurns.taskId, taskId))).map((row) => row.at).sort();
   const real = await Promise.all(given.map(async ({ abs, mentioned }) => !mentioned || !!await stat(abs).catch(() => null)));
-  const gave = given.filter((_, index) => real[index]).map(({ turn, at }) => ({ turn: turn ?? (at && turns.findLast((start) => start <= at)), at }));
+  const gave = given.filter((_, index) => real[index]);
   // 认不出是哪一回合给的（老记录），就算它后来给过。
   return images.filter(({ turn }) => !gave.some((said) => (said.turn ? said.turn === turn : !said.at || said.at >= turn)));
 }
@@ -113,11 +123,14 @@ export async function readTaskArtifacts(taskId: string, root: WorkspaceRoot): Pr
   for (const home of homes) {
     const writer = home.task.id;
     const listed = parseDeliverables(home.task.deliverables);
+    const turnAt = await turnFinder(writer);
     const given: Given[] = [];
+    const listedAt = listed.map((item) => item.at).sort().at(-1);
+    const settled = (began: string | null | undefined) => !!listedAt && (!began || began <= listedAt);
     for (const item of listed) {
       const where = await locate(writer, item.path);
       if (!where) continue;
-      given.push({ abs: where.abs, mentioned: false, at: item.at });
+      given.push({ abs: where.abs, mentioned: false, turn: turnAt(item.at), at: item.at });
       const known = found.get(where.abs);
       if (!(known?.listed && known.listed.at > item.at)) found.set(where.abs, { ...known, ...where, kind: kindOf(item.path) ?? "file", listed: item });
     }
@@ -125,14 +138,16 @@ export async function readTaskArtifacts(taskId: string, root: WorkspaceRoot): Pr
       if (said.aside) continue;
       const where = await locate(writer, said.path);
       if (!where) continue;
-      given.push({ ...said, abs: where.abs });
+      const turn = said.turn ?? turnAt(said.at);
+      given.push({ ...said, turn, abs: where.abs });
       const known = found.get(where.abs);
-      if (said.mentioned && listed.length && !known) continue;
+      if (settled(turn ?? said.at) && !known) continue;
       // 给过链接的，后面再用行内代码写到也还是给过的。
       const mentioned = said.mentioned && (known?.said?.mentioned ?? true);
       found.set(where.abs, { ...where, kind: said.kind, ...known, said: { ...said, mentioned, taskId: writer } });
     }
     for (const image of await handedImages(writer, given)) {
+      if (settled(image.turn)) continue;
       // 没有原件的，文件就是 uploads 里那一份。
       const abs = join(UPLOADS_DIR, image.copy ?? "");
       const where = (image.original && await locate(writer, image.original)) || (image.copy && { path: abs, abs, outside: true, own: false, home });

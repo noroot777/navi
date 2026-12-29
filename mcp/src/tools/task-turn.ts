@@ -156,7 +156,7 @@ server.registerTool(
       deliverables: z.array(z.object({
         path: z.string().describe("文件路径"),
         note: z.string().optional().describe("一句话:这是什么"),
-      })).optional().describe("做给用户看的成品文件(图片、视频、网页、文档等);代码、中间文件、验证截图不列"),
+      })).optional().describe("做给用户看的成品文件(图片、视频、网页、文档等),列全,给用户看的以它为准;代码、中间文件、验证截图不列"),
     },
   },
   async ({ taskId, directionToken, monitorReceipt, deliverables }) => {

@@ -3,7 +3,7 @@
 // 来源只有两个：任务交付时列的清单，和给用户的回复里给出的文件。钉住：
 //   1. 回复里哪些写法算「给出来的」，哪些只是提到（markdownFileRefs + reply-files）；
 //   2. complete_task 带的清单：记下来、同一个文件只一条、路径错了不拦完成、身份不对不记、断线补录也记；
-//   3. 两个来源合在一起：去重、说明跟着走、交了清单就不再从行内代码里补、别的任务和审查者的不算；
+//   3. 两个来源合在一起：去重、说明跟着走、交了清单就以清单为准（之后新给的照收）、别的任务和审查者的不算；
 //   4. 变了、没了如实标；工作区清掉之后看合并进来的那一份；外面的文件。
 // 跑：npm -w server run test:task-artifacts
 import assert from "node:assert/strict";
@@ -132,8 +132,11 @@ try {
   say("Mix", `成片：[正片](mix/正片.mp4)\n\n![预览](mix/预览.png)\n\n中间产物：\`mix/中间.mp4\`\n\n![](${shared}/.worktrees/Other/别人的.png) ![](${stage}/data/runs/Mix/review/round-1/证据.png) ![](server/data/runs/Mix/review/round-1/旧证据.png) ![](server/data/runs/Mix/free-review/abc/round-1/旧证据.png)`);
   await db.insert(sessions).values({ id: "s-review", taskId: "Mix", role: "reviewer", agentType: "codex", executor: "codex", cwd: shared, startedAt: at });
   say("Mix", "![证据](out/图.png)", { session: "s-review" });
-  assert.deepEqual((await list("Mix")).map(({ path, note }) => [path, note]).sort(), [["mix/正片.mp4", "成片"], ["mix/预览.png", undefined]],
-    "同一个文件只一条、说明留着；链接和图照收；交了清单就不再从行内代码里补；别的任务的、审查者的（数据目录搬家前留下的也一样）不算");
+  const mix = async () => (await list("Mix")).map(({ path, note }) => [path, note]).sort();
+  assert.deepEqual(await mix(), [["mix/正片.mp4", "成片"]], "交了清单就以清单为准，之前的回复里给过的不并进来");
+  await db.update(tasks).set({ deliverables: null }).where(eq(tasks.id, "Mix"));
+  assert.deepEqual(await mix(), [["mix/中间.mp4", undefined], ["mix/正片.mp4", undefined], ["mix/预览.png", undefined]],
+    "没有清单的看回复；同一个文件只一条；别的任务的、审查者的（数据目录搬家前留下的也一样）不算");
   await addTask("Lead", { mode: "team" });
   await addTask("Worker", { parentId: "Lead" });
   await complete("Worker", [{ path: "mix/正片.mp4" }]);
@@ -187,6 +190,13 @@ try {
   assert.deepEqual((await list("Draw")).map(({ name, copy, outside }) => [name, copy, !!outside]), [
     ["生成的图片 2.png", "cccccccccccc-agent-image-1.png", true], ["成品.png", undefined, false], ["生成的图片 1.png", "aaaaaaaaaaaa-agent-image-1.png", true],
   ], "没有另外交文件的那几回合，生成的图就是成品，顺口提到的、找不到的、附件都不影响；同一张只出现一次；同时在跑的截图不算");
+  // 第二回合交了清单：那一回合为止的都以清单为准，之后画的、之后给的照旧。
+  await db.update(tasks).set({ deliverables: JSON.stringify([{ path: "draw/成品.png", note: "成品", size: 1, mtime: at, digest: null, at: new Date(Date.parse(turns[1]!) + 1000).toISOString() }]) }).where(eq(tasks.id, "Draw"));
+  put(join(shared, "draw/补的.csv"));
+  writeFileSync(join(stage, "data/runs/Draw/s-Draw.md"), turnText(turns[0]!, 1, "[初稿](draw/补的.csv)") + turnText(turns[1]!, 3, "过程图：[在这](draw/补的.csv)") + turnText(turns[2]!, 5, "又画了一张。"));
+  assert.deepEqual((await list("Draw")).map(({ name, note }) => [name, note]), [["生成的图片.png", undefined], ["成品.png", "成品"]]);
+  writeFileSync(join(stage, "data/runs/Draw/s-Draw.md"), turnText(turns[2]!, 5, "补的表：`draw/补的.csv`"));
+  assert.deepEqual((await list("Draw")).map(({ name }) => name), ["补的.csv", "成品.png"], "清单之后新给的，跟没交清单时一样处理");
   // 领队生成的图，成员又在回复里给了一次。
   await addTask("DrawLead", { mode: "team" });
   await addTask("DrawMate", { parentId: "DrawLead" });
@@ -205,11 +215,12 @@ try {
   put(join(stage, "data/uploads/abcdefghijkl-删了.png"));
   await addTask("State");
   await complete("State", [{ path: "st/交了.html" }, { path: "st/碰过.html" }]);
-  say("State", "![](st/说过.png) ![](st/删了.png)");
-  writeFileSync(join(stage, "data/runs/State/s-State.trace.jsonl"), `${JSON.stringify({
+  await addTask("Said");
+  say("Said", "![](st/说过.png) ![](st/删了.png)");
+  writeFileSync(join(stage, "data/runs/Said/s-Said.trace.jsonl"), `${JSON.stringify({
     at, turnStartedAt: at, event: { kind: "attachment", source: "st/删了.png", ref: 1, path: join(stage, "data/uploads/abcdefghijkl-删了.png") },
   })}\n`);
-  const states = async () => Object.fromEntries((await list("State")).map((item) => [item.path, [item.state, item.copy].filter(Boolean).join(" ")]));
+  const states = async () => Object.fromEntries([...await list("State"), ...await list("Said")].map((item) => [item.path, [item.state, item.copy].filter(Boolean).join(" ")]));
   assert.deepEqual(await states(), { "st/交了.html": "", "st/碰过.html": "", "st/说过.png": "", "st/删了.png": "" });
   put(join(shared, "st/交了.html"), "v2", new Date());
   put(join(shared, "st/碰过.html"), "same", new Date());
