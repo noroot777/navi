@@ -1,17 +1,24 @@
-// 顾问摆给用户的那道选择题，跟任务上「此刻在问什么」、跟「用户说的那句话」的对应关系。
+// 顾问摆给用户的那道选择题，跟任务上的提问、跟用户说的那句话怎么对上。
 //
-// 两条不变量，都靠同一笔事务成立，不靠事后倒认：
-//  ① 任务上同一时刻只有一道提问。任务又提了新问题（task-wait-ownership.ts 登记新占位的那一笔），顾问那道就作废。
-//     于是「顾问记录还在等用户、任务上也有提问」就等于「问的正是它」，点旧选项答不到新问题上。
-//  ② 用户的话被收下，和「他已经定了」是同一笔。收下有三处：答复认领提问（task-question-record.ts）、提问已被撤掉
-//     之后从选项里选（answer.ts）、直接打的一句被执行者收下（task-question-supersede.ts、task-steer.ts）。所以话已经
-//     收下、执行者还没起跑的那一段里，再选一次只会落空，不会有两句相反的话排在一起。
+// 只认身份，不认文字，也不认「任务上最近的那一条」。一次顾问记录上记着两个：
+//  · `asked_occupancy` —— 摆成了任务上的哪一次提问（task-wait-ownership.ts 每次提问一个随机占位）。题面相同、选项不同
+//    的两道题是两次提问，旧页面上点的选项带着旧的占位，答不到新题上。
+//  · `decision_message_id` —— 哪一条待发送消息在定它。撤回、送达都从消息 id 找回来：用户另发一句一样的话、再撤回，
+//    跟它没有关系。
 //
-// 看驳回的那种走裁定、不占提问：裁定落库的那一笔里了结它（`settleDisputeAdvice`），同一个道理。
-import { and, eq, isNull, ne } from "drizzle-orm";
+// 什么时候算定了：
+//  · 点选项、在问答卡上答 —— 话落库的那一笔就定（`decideAdviceBy`），执行者起没起跑都一样，再选一次只会落空；
+//  · 直接打的一句 —— 起跑时先记下「这句是冲着这道题来的」（`linkAdviceReply`），送达落账（pending-messages.ts
+//    `markSent`）那一笔里才定（`decideDeliveredReplies`）。没送进去的不算；落账没写成会一直重试，决定跟着它走。
+// 还没送出去就撤回的，题回去等他重新选（`reopenAdviceDecision`）。
+//
+// 任务又提了新问题（登记新占位的那一笔），摆着的那道就作废。看驳回的走裁定、不占提问：裁定落库的那一笔里了结它
+// （`settleDisputeAdvice`），按那一轮认。
+import { and, eq, exists, gte, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import type { FreeReviewDisputeResolution } from "@navi/shared";
-import { adviceChoiceText, adviceQuestionText, type AdviceQuestion } from "@navi/shared/review-advice";
-import { reviewAdvices } from "../db/schema.js";
+import { adviceChoiceText, type AdviceQuestion } from "@navi/shared/review-advice";
+import { db } from "../db/index.js";
+import { reviewAdvices, scheduledMessages } from "../db/schema.js";
 import type { ConclusionTransaction } from "../regression-conclusion-commit.js";
 import { now } from "../util.js";
 
@@ -24,43 +31,65 @@ export async function supersedeAskedAdvices(transaction: ConclusionTransaction, 
     .set({ status: "superseded", endedNote: "还没有定，任务又提了一个新问题" }).where(asked(taskId));
 }
 
-/** 用户那句话本身：去掉答复消息前面的标记。 */
-const spoken = (text: string): string => text.replace(/^【答复】\s*/, "").trim().slice(0, 4_000);
-
 /** 这句话等于定了什么：认得出是哪个选项就记第几个，认不出就只留原话。 */
 export function decisionIn(question: AdviceQuestion, text: string) {
-  const said = spoken(text);
+  const said = text.replace(/^【答复】\s*/, "").trim().slice(0, 4_000);
   const texts = question.choices.map(adviceChoiceText);
   const first = texts.findIndex((choice) => said.startsWith(choice));
   const at = first < 0 ? texts.findIndex((choice) => said.includes(choice)) : first;
   return { chosen: at < 0 ? null : at + 1, userReply: said };
 }
 
-/**
- * 用户的这句话收下了：摆着的那道题就此定下来。没有摆着的题、或者已经被别的一句定过了，交回 false。
- * `question` = 这句话答的（或顶掉的）那道提问的题面，不是顾问那道就不算数；null = 提问已经不在任务上。
- * `told` = 来龙去脉已经随这句话一起交给执行者了。
- */
-export async function decideAskedAdvice(transaction: ConclusionTransaction, taskId: string,
-  said: { text: string; question: string | null; told?: boolean }): Promise<boolean> {
-  const row = (await transaction.select().from(reviewAdvices).where(asked(taskId))).at(-1);
-  if (!row?.question || (said.question !== null && said.question !== adviceQuestionText(row.question))) return false;
-  const at = now();
+type Message = { id: string; text: string };
+
+async function decide(transaction: ConclusionTransaction, which: SQL, message: Message): Promise<string | null> {
+  const row = (await transaction.select().from(reviewAdvices).where(which)).at(0);
+  if (!row?.question) return null;
   await transaction.update(reviewAdvices).set({
-    status: "decided", decidedBy: "user", decidedAt: at, ...decisionIn(row.question, said.text), briefPending: true, handedAt: said.told ? at : null,
+    status: "decided", decidedBy: "user", decidedAt: now(), ...decisionIn(row.question, message.text), decisionMessageId: message.id,
+    briefPending: true, handedAt: null,
   }).where(eq(reviewAdvices.id, row.id));
-  return true;
+  return row.taskId;
 }
 
-/** 执行者还没听到，用户就把那句话从待发送里撤回了：题还回去等他重新选。 */
-export async function reopenAdviceDecision(transaction: ConclusionTransaction, taskId: string, withdrawn: string): Promise<boolean> {
+/** 用户点名定了哪一道（点了它的选项），或者答了哪一次提问；`message` 跟着这一笔落库。那一道已经不在等他，交回 false。 */
+export async function decideAdviceBy(transaction: ConclusionTransaction, taskId: string,
+  target: { adviceId: string } | { occupancy: string }, message: Message): Promise<boolean> {
+  return !!await decide(transaction, and(asked(taskId), "adviceId" in target
+    ? eq(reviewAdvices.id, target.adviceId) : eq(reviewAdvices.askedOccupancy, target.occupancy))!, message);
+}
+
+/**
+ * 用户没点选项、直接打的一句要送进去了：记下它是冲着摆着的哪一道来的，交回那一道。写在摆题之前的（顾问还在看的时候
+ * 排下的）不是在答它，不记。
+ */
+export async function linkAdviceReply(taskId: string, messageId: string): Promise<typeof reviewAdvices.$inferSelect | null> {
+  return (await db.update(reviewAdvices).set({ decisionMessageId: messageId }).where(and(asked(taskId), exists(
+    db.select({ one: sql`1` }).from(scheduledMessages).where(and(eq(scheduledMessages.id, messageId),
+      or(isNull(reviewAdvices.askedAt), gte(scheduledMessages.createdAt, reviewAdvices.askedAt)))),
+  ))).returning()).at(0) ?? null;
+}
+
+/** 这几条确认送到了：其中冲着某一道题来的，那一道就此定下来。交回动了哪些任务。 */
+export async function decideDeliveredReplies(transaction: ConclusionTransaction, sent: readonly Message[]): Promise<string[]> {
+  const moved: string[] = [];
+  for (const message of sent) {
+    const taskId = await decide(transaction, and(eq(reviewAdvices.decisionMessageId, message.id), eq(reviewAdvices.status, "awaiting_user"))!, message);
+    if (taskId) moved.push(taskId);
+  }
+  return moved;
+}
+
+/** 那条消息还没送出去就撤回了：是拿它选的（执行者也没从别处听说），题回去等他重新选；是拿它推翻顾问的，就当没推翻过。 */
+export async function reopenAdviceDecision(transaction: ConclusionTransaction, messageId: string): Promise<boolean> {
   const reopened = await transaction.update(reviewAdvices)
-    .set({ status: "awaiting_user", decidedBy: null, decidedAt: null, chosen: null, userReply: null, briefPending: false })
-    .where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.status, "decided"), eq(reviewAdvices.decidedBy, "user"),
-      ne(reviewAdvices.trigger, "dispute"), eq(reviewAdvices.briefPending, true), isNull(reviewAdvices.handedAt),
-      eq(reviewAdvices.userReply, spoken(withdrawn))))
+    .set({ status: "awaiting_user", decidedBy: null, decidedAt: null, chosen: null, userReply: null, decisionMessageId: null, briefPending: false })
+    .where(and(eq(reviewAdvices.decisionMessageId, messageId), eq(reviewAdvices.status, "decided"), eq(reviewAdvices.decidedBy, "user"),
+      eq(reviewAdvices.briefPending, true), isNull(reviewAdvices.handedAt)))
     .returning({ id: reviewAdvices.id });
-  return reopened.length > 0;
+  const kept = await transaction.update(reviewAdvices).set({ overturnedAt: null, overturnNote: null, decisionMessageId: null })
+    .where(and(eq(reviewAdvices.decisionMessageId, messageId), eq(reviewAdvices.decidedBy, "advisor"))).returning({ id: reviewAdvices.id });
+  return reopened.length + kept.length > 0;
 }
 
 /** 一条驳回由用户裁掉了（在哪个表面点的都算），对应那次顾问不再等他。`resolution` 为 null = 又派了新一轮审查，被取代。 */

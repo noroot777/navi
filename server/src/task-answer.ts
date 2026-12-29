@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { questionAnswerAvailability, type QuestionAnswerInput } from "@navi/shared/questions";
 import type { Context } from "hono";
+import { decideAdviceBy } from "./advice/asked.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -17,7 +18,7 @@ import { claimQuestionAnswer, prepareQuestionRecord } from "./task-question-reco
 import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { queueReviewAnswer } from "./review-continuation.js";
 import { ReviewSuperseded } from "./review-ownership.js";
-import { questionWaitOrigin } from "./task-wait-ownership.js";
+import { questionWaitMatches, questionWaitOrigin } from "./task-wait-ownership.js";
 import type { QuestionRecord } from "@navi/shared/questions";
 import type { TaskRow } from "./task-store.js";
 import { botAnswerLedger } from "./bot/ledger.js";
@@ -103,6 +104,8 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   const onClaim = async (transaction: ConclusionTransaction) => {
     reviewQueued = await queueReviewAnswer(transaction, task, message);
     if (!reviewQueued) await transaction.insert(scheduledMessages).values(accepted);
+    // 答的是顾问摆的那道题：他的决定跟这句话同一笔。
+    if (questionWaitMatches(task)) await decideAdviceBy(transaction, taskId, { occupancy: task.waitOwnership!.question!.occupancy }, message);
     await botLedger?.(transaction, record);
     await handUploads(options.handed, taskId, transaction);
   };

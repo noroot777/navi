@@ -11,6 +11,7 @@
 //     (「不信任对端」的那一层)
 //   - handoff-import-free-workflow.ts:审查历史翻译成本机行(机器本地外键重新解析)
 //   - handoff-uploads.ts:上传附件本体与各处文本里的路径改写
+import { relinkDecisions } from "./advice/handoff.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { existsSync } from "node:fs";
 import { importMessageOrigin } from "./handoff-messages.js";
@@ -484,7 +485,7 @@ async function importValidated(
     turnsBaseApprox: false,
   }));
   // 自由工作流的审查历史(翻译成本机行,落库在下面两条路径里各自执行)。
-  const freeWorkflowRows = await buildFreeWorkflowRows(m.task.id, m.freeWorkflow, notes);
+  const freeWorkflowRows = await buildFreeWorkflowRows(m.task.id, m.freeWorkflow, notes, waitOwnership?.question?.occupancy ?? null);
   // 等前置任务的消息:外来的任务 id 不是授权证明,跟本机回复走同一道核验(resolveAfterTarget:
   // 同项目、存在、能完成;导入人对目标项目的权限路由层已核)。核过才按**本机**那个前置定基线 ——
   // 对端的完成计数在这台机器上没有意义;核不过就不绑定(落成「前置不在本机」,托盘给直接发送)。
@@ -532,6 +533,7 @@ async function importValidated(
     deliveringSince: null,
     answerId: msg.answerId ?? null,
   }));
+  relinkDecisions(freeWorkflowRows.advices, messages, messageRows);
 
   if (returning) {
     try {

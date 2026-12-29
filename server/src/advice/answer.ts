@@ -1,24 +1,23 @@
 // 顾问给出判断之后，两个人对它说的话：
 //   · 用户 —— 从选择题里选一个（或者自己写一句）、推翻顾问替他定的；
 //   · 执行者 —— 动手之前表态：采纳 / 部分采纳 / 拒绝。拒绝不停下来，也不回头去问顾问，写清依据和打算就接着修。
-import { and, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import type { FreeReviewDisputeResolution } from "@navi/shared";
-import { REVIEW_ADVICE_STANCE_LABELS, adviceChoiceText, adviceQuestionText } from "@navi/shared/review-advice";
+import { REVIEW_ADVICE_STANCE_LABELS, adviceChoiceText } from "@navi/shared/review-advice";
 import { actorOf, ownerIdOf } from "../auth/context.js";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { freeReviewRounds, reviewAdvices, scheduledMessages, tasks } from "../db/schema.js";
-import { consumeFreeReviewReservation, readFreeReviewReservation } from "../free-review-reservations.js";
+import { dropFollowUpReservation } from "../free-review-reservations.js";
 import { withRulingGate } from "../free-review-ruling-gate.js";
-import type { ConclusionTransaction } from "../regression-conclusion-commit.js";
 import { turnIdentity, turnRole } from "../runs.js";
 import { answerTask } from "../task-answer.js";
 import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
-import { decideAskedAdvice, decisionIn } from "./asked.js";
+import { decideAdviceBy, decisionIn, linkAdviceReply } from "./asked.js";
 import { stanceOf } from "./input.js";
-import { decisionTold, overturnPrompt, userDecisionNote } from "./prompts.js";
+import { adviceMark, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
 import { ADVICE_BUSY, ADVISOR_ONLY_SUBMITS, adviceById, adviceHolds, adviceTurnActive, advicesOf, noteAdvice, patchAdvice, type AdviceRow } from "./store.js";
 
@@ -48,8 +47,9 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
 }
 
 /**
- * 把选的那一项送给执行者，跟「他定了」同一笔落库（asked.ts ②）。提问还在任务上就是答那道提问；读完之后提问又换了，
- * 答复带着的占用身份对不上，照样落空。提问已经不在任务上（被别的操作撤掉）时，当作用户说的一句话送过去。
+ * 把选的那一项送给执行者，跟「他定了」同一笔落库（asked.ts）。提问还在任务上就是答那道提问，带的是**这条记录当初摆成
+ * 的那一次**的身份：题在这之间换过，哪怕题面一样也答不到新题上。提问已经不在任务上（被别的操作撤掉）时，当作用户说
+ * 的一句话送过去，照样只定得下他点名的这一条。
  */
 async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<Response> {
   const stale = () => c.json({ error: "这道题已经不在等你选了，刷新后再看", stale: true }, 409);
@@ -57,15 +57,17 @@ async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<R
   if (!task) return c.json({ error: "not found" }, 404);
   if (row.resumeEpoch !== null) return c.json({ error: "这道题还没摆出来，稍等几秒再选" }, 409);
   if (task.question) {
-    if (task.question !== adviceQuestionText(row.question!)) return stale();
-    return answerTask(c, row.taskId, { answer: text, questionOccurrence: questionOccurrenceOf(task) });
+    const occurrence = `q:${row.askedOccupancy}`;
+    if (questionOccurrenceOf(task) !== occurrence) return stale();
+    return answerTask(c, row.taskId, { answer: text, questionOccurrence: occurrence });
   }
   if (task.archived) return c.json({ error: "任务已归档，先取消归档再选", archived: true }, 409);
   const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");
   const sent = await db.transaction(async (transaction) => {
     const current = (await transaction.select({ question: tasks.question }).from(tasks).where(eq(tasks.id, row.taskId))).at(0);
-    if (!current || current.question || !await decideAskedAdvice(transaction, row.taskId, { text, question: null })) return false;
-    await transaction.insert(scheduledMessages).values(pendingMessageRow({ taskId: row.taskId, text, ownerUserId: ownerIdOf(actorOf(c)) }));
+    const message = pendingMessageRow({ taskId: row.taskId, text, ownerUserId: ownerIdOf(actorOf(c)) });
+    if (!current || current.question || !await decideAdviceBy(transaction, row.taskId, { adviceId: row.id }, message)) return false;
+    await transaction.insert(scheduledMessages).values(message);
     return true;
   }, { behavior: "immediate" });
   if (!sent) return stale();
@@ -93,17 +95,18 @@ export async function overturnAdvice(
   } else if (!input.note) throw new Error("写一句你希望怎么做：推翻之后执行者照你这句话改");
   const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");
   // 推翻和发给执行者的那句话同一笔：连点两下只有一次算数，话也只有一句。
+  const message = row.trigger === "dispute" ? null
+    : pendingMessageRow({ taskId, text: overturnPrompt(row, input.note!), ownerUserId: ownerIdOf(actorOf(c)) });
   await db.transaction(async (transaction) => {
-    const overturned = await transaction.update(reviewAdvices).set({ overturnedAt: now(), overturnNote: input.note })
+    const overturned = await transaction.update(reviewAdvices)
+      .set({ overturnedAt: now(), overturnNote: input.note, decisionMessageId: message?.id ?? null })
       .where(and(eq(reviewAdvices.id, row.id), isNull(reviewAdvices.overturnedAt))).returning({ id: reviewAdvices.id });
     if (!overturned.length) throw new Error("已经推翻过了");
-    if (row.trigger !== "dispute") {
-      await transaction.insert(scheduledMessages).values(pendingMessageRow({ taskId, text: overturnPrompt(row, input.note!), ownerUserId: ownerIdOf(actorOf(c)) }));
-    }
+    if (message) await transaction.insert(scheduledMessages).values(message);
   }, { behavior: "immediate" });
   bus.publish({ type: "task.review", taskId });
   await noteAdvice(row, "receipt", `你推翻了顾问的判断${input.note ? `：${input.note}` : "。"}`);
-  if (row.trigger !== "dispute") {
+  if (message) {
     publishPendingMessages(taskId);
     flushPendingWhenTurnIdle(taskId);
   }
@@ -140,13 +143,13 @@ const awaitingStance = async (taskId: string): Promise<AdviceRow | null> =>
   (await advicesOf(taskId)).filter((row) => row.status === "decided" && row.decidedBy === "advisor"
     && row.handedAt && !row.stance && !row.overturnedAt).at(-1) ?? null;
 
-/** 执行者表态（MCP `respond_advice`）。只认执行者自己的回合。 */
+/** 执行者表态（MCP `respond_advice`）。只认执行者自己的回合；对哪一次判断表态由它点名，编号写在交给它的正文里。 */
 export async function respondAdvice(taskId: string, raw: Record<string, unknown>, caller: { turnToken: string | null }): Promise<{ adviceId: string; stance: string }> {
   const stance = stanceOf(raw);
   const turn = turnIdentity(taskId);
   if (turn?.role !== "single" || (turn.token && turn.token !== caller.turnToken)) throw new Error("只有正在干活的执行者能对顾问的判断表态");
-  const row = await awaitingStance(taskId);
-  if (!row) throw new Error("现在没有等你表态的顾问判断；接着干活就行");
+  const row = await adviceOn(taskId, stance.adviceId);
+  if (row.status !== "decided" || row.decidedBy !== "advisor" || row.overturnedAt) throw new Error("这次判断不等你表态；接着干活就行");
   const written = await db.update(reviewAdvices).set({
     stance: stance.kind, stanceSummary: stance.summary, stanceReason: stance.reason, stancePlan: stance.plan, stanceAt: now(),
   }).where(and(eq(reviewAdvices.id, row.id), isNull(reviewAdvices.stance))).returning({ id: reviewAdvices.id });
@@ -166,49 +169,41 @@ export async function completionAdviceBlock(taskId: string): Promise<string | nu
   const row = await awaitingStance(taskId);
   if (!row || row.stanceRemindedAt) return null;
   await patchAdvice(row, { stanceRemindedAt: now() });
-  return `你还没有对顾问的判断表态：调 respond_advice(taskId="${taskId}", stance="adopt|partial|reject", …) 说清采纳、部分采纳还是拒绝，再确认完成。`;
+  return `你还没有对顾问的判断表态：调 respond_advice(taskId="${taskId}", adviceId="${row.id}", stance="adopt|partial|reject", …) 说清采纳、部分采纳还是拒绝，再确认完成。`;
 }
 
 /**
- * 执行者要开始一轮了：用户定过、它还没听说的，把来龙去脉拼到提示末尾 —— 顾问的话执行者的会话里没有。上一次附过、
- * 那一轮却没正常结束的，再附一次。
+ * 执行者要开始一轮了：这一轮要不要附上「用户被问到什么、定了什么」（顾问的话执行者的会话里没有），这句话是不是冲着
+ * 摆着的那道题来的。`messageId` = 真人发的哪一条；后端代写的、重跑旧回合的没有，它们不是在答题。
  *
- * 多半在这之前就定了（答复认领提问的那一笔，asked.ts ②）。这里才见到的是用户没点选项、直接打的一句：题还摆着、
- * 被这句顶掉（`superseded`），或者题已经被撤掉。那一句要等执行者确实收下才算数，记账交回给收下那一刻（`decide`）；
- * 被拒收的，题照样等着他。
+ *  · `note` —— 拼到提示末尾：用户定过、还没随一个正常结束的回合交到的，逐条附上；直接打的这一句算定了的，也附。
+ *  · `keepsQuestion` —— 题还摆着、这一轮又不是在答它（写在摆题之前就排着的话），那张卡不许被顶掉。
+ *  · `told` —— 输入确认收下那一刻才做：逐条记「交到手上了」，选了到此为止的撤掉自动复审。没收下就什么都没发生。
  */
-export async function noteUserTurn(task: TaskRow, text: string, turn: { fromUser: boolean; superseded: boolean }): Promise<{
-  note: string; decide?: (transaction: ConclusionTransaction) => Promise<unknown>;
+export async function adviceForTurn(task: TaskRow, text: string, messageId: string | undefined): Promise<{
+  note: string; keepsQuestion: boolean; told?: () => Promise<void>;
 }> {
-  const rows = (await advicesOf(task.id)).filter((row) => row.trigger !== "dispute");
-  const noteOf = (row: AdviceRow) => userDecisionNote(row, rows.find((item) => item.id === row.previousId) ?? null, text);
-  const waiting = rows.filter((row) => row.status === "awaiting_user" && row.question && row.resumeEpoch === null).at(-1);
-  if (waiting && turn.fromUser && (!task.question || (turn.superseded && task.question === adviceQuestionText(waiting.question!)))) {
-    const decided = { ...waiting, ...decisionIn(waiting.question!, text) };
-    await dropFollowUpReview(decided);
-    return { note: noteOf(decided), decide: (transaction) => decideAskedAdvice(transaction, task.id, { text, question: task.question, told: true }) };
-  }
-  const pending = rows.filter((row) => row.briefPending).at(-1);
-  // 修复交接里已经写着他选了什么，不再说第二遍。
-  if (!pending || decisionTold(pending, text)) return { note: "" };
-  await db.update(reviewAdvices).set({ handedAt: now() })
-    .where(and(eq(reviewAdvices.taskId, task.id), eq(reviewAdvices.briefPending, true), isNull(reviewAdvices.handedAt)));
-  await dropFollowUpReview(pending);
-  return { note: noteOf(pending) };
+  const reply = messageId ? await linkAdviceReply(task.id, messageId) : null;
+  const rows = await advicesOf(task.id);
+  const written = rows.filter((row) => text.includes(adviceMark(row)));
+  const noted = rows.filter((row) => row.briefPending && !written.includes(row));
+  if (reply) noted.push({ ...reply, ...decisionIn(reply.question!, text) });
+  const note = noted.map((row) => userDecisionNote(row, rows.find((item) => item.id === row.previousId) ?? null, row.decisionMessageId === messageId)).join("");
+  const keepsQuestion = !!task.question && !reply && rows.some((row) => row.status === "awaiting_user" && row.askedOccupancy
+    && questionOccurrenceOf(task) === `q:${row.askedOccupancy}`);
+  if (!written.length && !noted.length) return { note, keepsQuestion };
+  return { note, keepsQuestion, told: () => adviceTold(task.id, [...written, ...noted].map((row) => row.id),
+    noted.filter((row) => row.chosen !== null && row.question!.choices[row.chosen - 1]?.stop).map((row) => row.id)) };
 }
 
-/** 选了到此为止：自动预约上的复审也一并作罢（他自己手存的预约不动，同驳回那一路）。 */
-async function dropFollowUpReview(row: Pick<AdviceRow, "taskId" | "question" | "chosen">): Promise<void> {
-  if (row.chosen === null || !row.question!.choices[row.chosen - 1]?.stop) return;
-  const reservation = await readFreeReviewReservation(row.taskId);
-  if (reservation?.armed && reservation.source === "follow_up") await consumeFreeReviewReservation(row.taskId, reservation);
-}
-
-/** 用户的一句话被正在跑的那一轮当场收下了（原生引导，不另起回合）：同样算他定了，来龙去脉下一轮再附。 */
-export async function noteSteeredReply(taskId: string, text: string): Promise<void> {
-  if (await db.transaction((transaction) => decideAskedAdvice(transaction, taskId, { text, question: null }), { behavior: "immediate" })) {
-    bus.publish({ type: "task.review", taskId });
-  }
+/** 这几条随收下的这一轮交到了。`stops` = 其中用户选了到此为止的：自动预约上的复审同一笔作罢（他自己手存的不动，同驳回那一路）。 */
+async function adviceTold(taskId: string, ids: string[], stops: string[]): Promise<void> {
+  await db.transaction(async (transaction) => {
+    const first = await transaction.update(reviewAdvices).set({ handedAt: now() })
+      .where(and(inArray(reviewAdvices.id, ids), isNull(reviewAdvices.handedAt))).returning({ id: reviewAdvices.id });
+    if (first.some((row) => stops.includes(row.id))) await dropFollowUpReservation(taskId, transaction);
+  }, { behavior: "immediate" });
+  bus.publish({ type: "task.review", taskId });
 }
 
 /** 执行者一轮收完：这一轮带上的来龙去脉算交到了（跑着的时候用户才定的，留给下一轮）；这一轮里驳回过审查、又设了顾问的，现在去问。 */

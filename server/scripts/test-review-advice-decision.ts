@@ -1,13 +1,15 @@
 // 用户对顾问那道题的决定（src/advice/asked.ts）：话收下和「他已经定了」是同一笔，所以一道题只定得下一次。
 //
 //   ① 话已经收下、执行者还没起跑：再选一次、再答一次都落空，待发送里只有一句；
-//   ② 提问已经被撤掉：同时点两个选项只有一个算数；还没发出去就撤回的，题回去等他重新选；
-//   ③ 直接打的一句：执行者确实收下才算数；当场引导进去的也算，来龙去脉下一轮补上；跑着的时候才定的不会被这一轮销掉；
+//   ② 提问已经被撤掉：同时点两个选项只有一个算数；还没发出去就撤回的，题回去等他重新选。认的都是哪一条消息、哪一次
+//     提问：撤回另一条一样的话不影响它，旧题的选项答不到题面一样的新题上；
+//   ③ 直接打的一句：送到了才算数，跟送达同一笔；当场引导进去的也算，来龙去脉下一轮补上；摆题之前就排着的话不算；
+//     跑着的时候才定的不会被这一轮销掉；接力之后关系还在；
 //   ④ 排了一阵才摆的题：换了方向、或者已经有别的问题，就不盖上去；顾问的裁定也不落到换过方向的任务上；
-//   ⑤ 推翻顾问：连点两下只算一次，话也只有一句；
+//   ⑤ 推翻顾问：连点两下只算一次，话也只有一句；没送出去就撤回的，当没推翻过；
 //   ⑥ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { adviceChoiceText, adviceQuestionText } from "@navi/shared/review-advice";
 import * as fx from "./advice-fixture.js";
@@ -15,15 +17,18 @@ import * as fx from "./advice-fixture.js";
 let failure: unknown = null;
 try {
   const { deliverOwed } = await import("../src/advice/decide.js");
-  const { noteSteeredReply, noteUserTurn } = await import("../src/advice/answer.js");
+  const { adviceForTurn } = await import("../src/advice/answer.js");
   const { submittedAdviceOf } = await import("../src/advice/input.js");
+  const { linkAdviceReply } = await import("../src/advice/asked.js");
+  const { collectAdvices, adviceImportRows, relinkDecisions } = await import("../src/advice/handoff.js");
   const { adviceById, adviceValues } = await import("../src/advice/store.js");
   const { dbClient } = await import("../src/db/index.js");
   const { ensureReviewAdviceSchema } = await import("../src/db/schema-review-advice.js");
   const { cancelPendingMessage } = await import("../src/pending-cancel.js");
-  const { enqueueMessage, flushPendingWhenTurnIdle } = await import("../src/pending-messages.js");
+  const { beginDelivery, enqueueMessage, flushPendingWhenTurnIdle, markSent } = await import("../src/pending-messages.js");
   const { claimOwnTurn, releaseTurn } = await import("../src/runs.js");
-  const { acceptUserTurn } = await import("../src/task-question-supersede.js");
+  const { exportHandoffMessages } = await import("../src/handoff-messages.js");
+  const { freeWorkflowStates } = await import("../src/db/schema.js");
   const { setTaskQuestion } = await import("../src/task-question.js");
   const { db, tasks, freeReviewRounds, freeReviewRuns, reviewAdvices, scheduledMessages, settle, seed, review, turnsOf, advices, paper, question, post, timeline } = fx;
 
@@ -39,6 +44,10 @@ try {
     await db.insert(reviewAdvices).values(adviceValues({ id: `${id}-a`, taskId: id, trigger: "manual", status: "awaiting_user", agentType: "opencode",
       epoch: 0, resumeEpoch: (await fx.task(id)).directionEpoch, question: question() }));
     if (asked) await deliverOwed(await advice(id));
+  };
+  const until = async (what: string, ready: () => Promise<boolean>) => {
+    for (let i = 0; i < 400; i++) { if (await ready()) return; await new Promise((resolve) => setTimeout(resolve, 25)); }
+    throw new Error(`等不到：${what}`);
   };
   const said = async (id: string, text: string) => { await enqueueMessage({ taskId: id, text }); flushPendingWhenTurnIdle(id); await settle(id); };
 
@@ -86,32 +95,101 @@ try {
   assert.equal(turnsOf("gone").length, 1);
   assert.ok(turnsOf("gone")[0]!.prompt.includes(`用户选了：${texts[1]}`));
 
+  // 撤回的是另一条一样的话：跟定它的那条消息没有关系。
+  await waiting("twin");
+  const twin = claimOwnTurn("twin", "dispatch")!;
+  assert.equal((await choose("twin", 1)).status, 200);
+  const copy = await enqueueMessage({ taskId: "twin", text: (await live("twin"))[0]!.text });
+  assert.equal((await cancels.request(`/${copy.id}`, { method: "DELETE" })).status, 200);
+  assert.deepEqual([(await advice("twin")).status, (await choose("twin", 2)).status, (await live("twin")).length], ["decided", 409, 1], "决定还在，不会排进第二句相反的话");
+  releaseTurn("twin", twin);
+  flushPendingWhenTurnIdle("twin"); await settle("twin");
+
+  // 点了旧题的选项，请求读完旧记录之后题换成了题面一样、选项不同的另一道：答不到新题上。
+  await waiting("swap");
+  const execute = dbClient.execute.bind(dbClient);
+  let resume = () => {};
+  const paused = new Promise<void>((resolve) => { resume = resolve; });
+  const reached = new Promise<void>((resolve) => {
+    let armed = true;
+    dbClient.execute = (async (input: Parameters<typeof execute>[0]) => {
+      const result = await execute(input);
+      if (armed && typeof input !== "string" && input.sql.includes('from "review_advices"') && (input.args as unknown[]).includes("swap-a")) { armed = false; resolve(); await paused; }
+      return result;
+    }) as typeof execute;
+  });
+  const click = choose("swap", 2);
+  await reached;
+  dbClient.execute = execute;
+  await clearQuestion("swap");
+  const changed = question();
+  changed.choices[1] = { label: "保持现在的样子", sees: "现在列出来的都还在", loses: "后来的成品不会列出来" };
+  await db.insert(reviewAdvices).values(adviceValues({ id: "swap-b", taskId: "swap", trigger: "manual", status: "awaiting_user", agentType: "opencode",
+    epoch: 0, resumeEpoch: (await fx.task("swap")).directionEpoch, question: changed }));
+  await deliverOwed((await adviceById("swap-b"))!);
+  resume();
+  assert.deepEqual([(await click).status, (await advice("swap")).status, (await adviceById("swap-b"))!.status], [409, "superseded", "awaiting_user"]);
+  assert.equal((await fx.task("swap")).question, adviceQuestionText(changed), "新题还等着");
+
   // ── ③ ──
-  await waiting("typed");
-  const asked = await fx.task("typed");
-  const turn = await noteUserTurn(asked, "那就别管草稿了", { fromUser: true, superseded: true });
-  assert.match(turn.note, /写的是：那就别管草稿了/);
-  assert.equal((await advice("typed")).status, "awaiting_user", "还没收下（可能被拒收）：题照样等着");
-  await acceptUserTurn(asked, "typed", turn.decide);
-  assert.deepEqual([(await advice("typed")).status, (await advice("typed")).userReply, (await fx.task("typed")).question], ["decided", "那就别管草稿了", null]);
-  await waiting("typed-late");
-  const before = await fx.task("typed-late");
-  const late = await noteUserTurn(before, "那就别管草稿了", { fromUser: true, superseded: true });
-  assert.equal((await choose("typed-late", 1)).status, 200);
-  await acceptUserTurn(before, "typed-late", late.decide);
-  assert.equal((await advice("typed-late")).chosen, 1, "先收下的那一句算数，迟到的不改它");
-  await settle("typed-late");
   await waiting("typed-run");
   await said("typed-run", "那就别管草稿了");
+  assert.match(turnsOf("typed-run")[0]!.prompt, /写的是：那就别管草稿了/);
   assert.deepEqual([(await advice("typed-run")).userReply, (await advice("typed-run")).briefPending, (await fx.task("typed-run")).question], ["那就别管草稿了", false, null]);
 
+  // 直接打了「先这样」、第一次被拒收：题照样等着，自动复审也还挂着；重投收下了才一起落。
+  const armed = async (id: string) => (await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, id))).at(0)?.reviewArmed;
+  const seen: unknown[] = [];
+  await waiting("refused", true, { reviews: [], receipt: async (nth) => {
+    if (nth === 1) return "refused";
+    seen.push([(await advice("refused")).status, (await advice("refused")).handedAt, await armed("refused")]);
+    return "accepted";
+  } });
+  await db.insert(freeWorkflowStates).values({ taskId: "refused", reviewArmed: true, reviewSource: "follow_up", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  await enqueueMessage({ taskId: "refused", text: texts[2]! }); flushPendingWhenTurnIdle("refused");
+  await until("重投之后定下来", async () => (await advice("refused")).status === "decided");
+  await settle("refused");
+  assert.deepEqual(seen, [["awaiting_user", null, true]], "拒收那一次什么都没落下");
+  assert.deepEqual([(await advice("refused")).chosen, await armed("refused")], [3, false]);
+
+  // 引导进正在跑的那一轮（task-steer.ts 走的就是这几步）。送达落账写不成时，决定不单独丢：整笔重来。
   await waiting("steered");
   await clearQuestion("steered");
-  await noteSteeredReply("steered", "都别列了");
-  assert.equal((await advice("steered")).status, "decided");
+  const steer = (await beginDelivery((await enqueueMessage({ taskId: "steered", text: "都别列了" })).id))!;
+  await linkAdviceReply("steered", steer.id);
+  await db.run(sql.raw("CREATE TRIGGER no_decision BEFORE UPDATE OF status ON review_advices WHEN NEW.task_id = 'steered' BEGIN SELECT RAISE(ABORT, '写不进去'); END"));
+  await assert.rejects(() => markSent(steer));
+  assert.equal((await messages("steered"))[0]!.status, "pending", "没记成决定，也就没记成送达");
+  await db.run(sql.raw("DROP TRIGGER no_decision"));
+  await markSent(steer);
+  assert.deepEqual([(await advice("steered")).status, (await messages("steered"))[0]!.status], ["decided", "sent"]);
   await said("steered", "接着干");
   assert.match(turnsOf("steered")[0]!.prompt, /用户先前被问到下面这件事，已经定了，原话是：都别列了/);
   assert.equal((await advice("steered")).briefPending, false);
+
+  // 顾问还在看的时候就排下的话，不是在答后来摆出来的题：送它，题不动。
+  await seed("earlier", { reviews: [] });
+  const earlier = await enqueueMessage({ taskId: "earlier", text: "把标题改短" });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await db.insert(reviewAdvices).values(adviceValues({ id: "earlier-a", taskId: "earlier", trigger: "manual", status: "awaiting_user", agentType: "opencode",
+    epoch: 0, resumeEpoch: (await fx.task("earlier")).directionEpoch, question: question() }));
+  await deliverOwed(await advice("earlier"));
+  flushPendingWhenTurnIdle("earlier"); await settle("earlier");
+  assert.deepEqual([(await messages("earlier")).find((message) => message.id === earlier.id)!.status, (await advice("earlier")).status, (await fx.task("earlier")).question],
+    ["sent", "awaiting_user", adviceQuestionText(question())]);
+  assert.equal((await choose("earlier", 1)).status, 200);
+  await settle("earlier");
+
+  // 选了还没送出去，别的话先起了一轮、输入却没被收下：不算交到，撤回照样能重新选。
+  await waiting("untold");
+  const lock = claimOwnTurn("untold", "dispatch")!;
+  assert.equal((await choose("untold", 1)).status, 200);
+  const turn = await adviceForTurn(await fx.task("untold"), "先看一眼", undefined);
+  assert.match(turn.note, /用户先前被问到/);
+  assert.equal((await advice("untold")).handedAt, null);
+  assert.equal((await cancels.request(`/${(await live("untold"))[0]!.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await advice("untold")).status, "awaiting_user");
+  releaseTurn("untold", lock);
 
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -123,6 +201,19 @@ try {
   release(); await settle("midway");
   assert.deepEqual(turnsOf("midway").map((item) => item.prompt.includes("用户被问到下面这件事")), [false, true], "跑着的时候才定的，来龙去脉跟着下一轮走");
   assert.equal((await advice("midway")).briefPending, false);
+
+  // 接力：占位和消息 id 到那边都换新的，关系跟着接上。
+  await waiting("move");
+  const [asking] = adviceImportRows("move", await collectAdvices("move"), "", "新的占位");
+  assert.deepEqual([asking!.askedOccupancy, asking!.decisionMessageId], ["新的占位", null]);
+  const moving = claimOwnTurn("move", "dispatch")!;
+  assert.equal((await choose("move", 1)).status, 200);
+  const carried = await exportHandoffMessages((await live("move")).map((message) => message.id));
+  const imported = adviceImportRows("move", await collectAdvices("move"), "", null);
+  relinkDecisions(imported, carried, [{ id: "新的消息" }]);
+  assert.deepEqual([imported[0]!.status, imported[0]!.askedOccupancy, imported[0]!.decisionMessageId], ["decided", null, "新的消息"]);
+  releaseTurn("move", moving);
+  flushPendingWhenTurnIdle("move"); await settle("move");
 
   // ── ④ ──
   await waiting("late-other", false);
@@ -160,8 +251,18 @@ try {
   const overturn = (note: string) => post("/tasks/over/free-workflow/advice/over-a/overturn", { note });
   assert.deepEqual((await Promise.all([overturn("别动列表"), overturn("别动详情")])).map((result) => result.status).sort(), [200, 409]);
   await settle("over");
-  assert.equal((await messages("over")).length, 1);
-  assert.ok((await messages("over"))[0]!.text.includes((await advice("over")).overturnNote!));
+  // 推翻的那句话还没送出去就撤回：当没推翻过。
+  await db.insert(reviewAdvices).values(adviceValues({ id: "over-b", taskId: "over", trigger: "manual", status: "decided", decidedBy: "advisor", agentType: "opencode", epoch: 0,
+    ...submittedAdviceOf(paper(), { dispute: false, canDefer: false }) }));
+  const busy = claimOwnTurn("over", "dispatch")!;
+  assert.equal((await post("/tasks/over/free-workflow/advice/over-b/overturn", { note: "都别动" })).status, 200);
+  const back = (await adviceById("over-b"))!;
+  assert.ok(back.overturnedAt && back.decisionMessageId);
+  assert.equal((await cancels.request(`/${back.decisionMessageId}`, { method: "DELETE" })).status, 200);
+  assert.deepEqual([(await adviceById("over-b"))!.overturnedAt, (await advice("over")).overturnedAt !== null], [null, true]);
+  releaseTurn("over", busy);
+  assert.equal((await live("over")).length, 1);
+  assert.ok((await live("over"))[0]!.text.includes((await advice("over")).overturnNote!));
 
   // ── ⑥ ──
   await dbClient.execute("DROP INDEX review_advices_running_idx");
@@ -171,6 +272,13 @@ try {
   assert.deepEqual((await advices("legacy")).map((item) => [item.id, item.status]), [["ran", "running"], ["stuck", "superseded"], ["stuck-2", "superseded"]], "留下真在跑的那一次");
   assert.ok((await advices("legacy"))[1]!.endedNote && (await advices("legacy"))[1]!.finishedAt);
   await assert.rejects(async () => db.insert(reviewAdvices).values(old("more", null, "2026-12-04T00:00:00.000Z")), /UNIQUE/i);
+  // 更早的库没有记占位那几列：补上之后，摆着的那道照样答得了。
+  await waiting("older");
+  for (const column of ["asked_occupancy", "asked_at", "decision_message_id"]) await dbClient.execute(`ALTER TABLE review_advices DROP COLUMN ${column}`);
+  await ensureReviewAdviceSchema(dbClient);
+  assert.equal((await choose("older", 1)).status, 200);
+  await settle("older");
+
   const listed = await fx.app.request("/review-advices?limit=1.5");
   assert.equal(listed.status, 200);
   assert.equal(((await listed.json()) as { advices: unknown[] }).advices.length, 1);

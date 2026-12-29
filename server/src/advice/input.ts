@@ -106,14 +106,16 @@ export function submittedAdviceOf(raw: Record<string, unknown>, context: { dispu
   return { conclusion: conclusion!, question, submission: { need, unrequested, dissolve, basis, next, sites, alternative, userImpact, summary } };
 }
 
-export type StanceInput = { kind: ReviewAdviceStanceKind; summary: string; reason: string | null; plan: string | null };
+export type StanceInput = { adviceId: string; kind: ReviewAdviceStanceKind; summary: string; reason: string | null; plan: string | null };
 
 export function stanceOf(raw: Record<string, unknown>): StanceInput {
   const kind = REVIEW_ADVICE_STANCES.find((item) => item === raw.stance);
   if (!kind) throw new Error(`stance 只能是 ${REVIEW_ADVICE_STANCES.join(" / ")}`);
+  const adviceId = textOf(raw.adviceId);
+  if (!adviceId) throw new Error("adviceId 必填：写交接里标着的那一个，说清是在对哪一次判断表态");
   const reason = textOf(raw.reason) || null;
   const plan = textOf(raw.plan) || null;
   if (kind !== "adopt" && !reason) throw new Error("部分采纳或拒绝要写 reason：具体依据是什么，指到代码或可复现的步骤");
   if (kind !== "adopt" && !plan) throw new Error("部分采纳或拒绝要写 plan：那你打算怎么改");
-  return { kind, reason, plan, summary: plainSummaryOf(raw.summary, "summary", "用户靠这一句知道你怎么看顾问的判断") };
+  return { adviceId, kind, reason, plan, summary: plainSummaryOf(raw.summary, "summary", "用户靠这一句知道你怎么看顾问的判断") };
 }

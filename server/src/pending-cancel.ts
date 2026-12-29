@@ -28,8 +28,7 @@ export async function cancelPendingMessage(c: Context, mid: string): Promise<Res
         isNull(scheduledMessages.deliveringSince),
       ))
       .returning({ id: scheduledMessages.id });
-    // 撤回的正是他在顾问那道题上选的那句：题跟着回去等他重新选。
-    if (rows.length) reopened = await reopenAdviceDecision(transaction, m.taskId, m.text);
+    if (rows.length) reopened = await reopenAdviceDecision(transaction, mid);
     return rows;
   }, { behavior: "immediate" });
   if (!canceled.length) {

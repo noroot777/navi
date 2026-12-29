@@ -101,7 +101,9 @@ async function askUser(row: AdviceRow): Promise<void> {
       taskId: row.taskId, waitOrigin: "ordinary", question: adviceQuestionText(question), options: question.choices.map(adviceChoiceText),
       when: and(isNull(tasks.question), eq(tasks.directionEpoch, row.resumeEpoch!)),
       within: async (transaction) => {
-        const taken = await transaction.update(reviewAdvices).set({ resumeEpoch: null }).where(owed).returning({ id: reviewAdvices.id });
+        const task = (await transaction.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0)!;
+        const taken = await transaction.update(reviewAdvices)
+          .set({ resumeEpoch: null, askedOccupancy: task.waitOwnership!.question!.occupancy, askedAt: now() }).where(owed).returning({ id: reviewAdvices.id });
         if (!taken.length) throw new Error("这道题已经摆出去或收掉了");
       },
     });
@@ -122,10 +124,7 @@ async function dispatchWork(row: AdviceRow): Promise<void> {
 }
 
 async function workOf(row: AdviceRow): Promise<{ text: string; recurrenceRound?: { runId: string; round: number } }> {
-  if (row.trigger === "manual") {
-    await patchAdvice(row, { handedAt: now() });
-    return { text: adviceWorkPrompt(row) };
-  }
+  if (row.trigger === "manual") return { text: adviceWorkPrompt(row) };
   if (row.trigger === "dispute") {
     const { ruledRepairMessage } = await import("../free-review-manual-repair.js");
     const message = await ruledRepairMessage(row.taskId, { runId: row.runId!, round: row.round! });

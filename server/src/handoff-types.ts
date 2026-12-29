@@ -72,6 +72,8 @@ export interface HandoffMessagePayload {
   createdAt: string;
   // 这条是哪一条问答的答复(问答历史跟着任务一起走,id 两边一致);老源机不带 = 不是答复。
   answerId?: string | null;
+  // 这条是在定哪一次顾问的题（顾问记录跟着任务走，id 两边一致）。
+  decidesAdvice?: string | null;
 }
 
 // 任务的定时计划(schedules 表)。lastRunAt/enabled 原样带走:触发过的一次性计划

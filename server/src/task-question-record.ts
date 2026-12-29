@@ -2,7 +2,6 @@ import { and, eq, isNull } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { formatQuestionAnswers, questionItems, questionKey } from "@navi/shared/questions";
 import type { QuestionAnswerInput, QuestionRecord, QuestionSource } from "@navi/shared/questions";
-import { decideAskedAdvice } from "./advice/asked.js";
 import { db } from "./db/index.js";
 import { tasks } from "./db/schema.js";
 import type { TaskRow } from "./task-store.js";
@@ -100,7 +99,6 @@ export async function claimQuestionAnswerWithin(transaction: ConclusionTransacti
     task.mode === "team" ? undefined : eq(tasks.status, task.status),
   )).returning({ id: tasks.id });
   if (!claimed.length) return false;
-  await decideAskedAdvice(transaction, task.id, { text: record.reply, question: task.question });
   await onClaim?.(transaction);
   return true;
 }

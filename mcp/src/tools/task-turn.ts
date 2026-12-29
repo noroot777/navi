@@ -164,6 +164,7 @@ server.registerTool(
     description: "修复交接里附了顾问的判断时,动手前调一次:采纳、部分采纳还是拒绝。表完态接着修,不停下来等。",
     inputSchema: {
       taskId: z.string(),
+      adviceId: z.string().min(1).describe("交接里标着的那一次顾问记录"),
       stance: z.enum(REVIEW_ADVICE_STANCES),
       summary: z.string().min(1).describe("一句话,写给用户看"),
       reason: z.string().optional().describe("部分采纳 / 拒绝必填:具体依据"),

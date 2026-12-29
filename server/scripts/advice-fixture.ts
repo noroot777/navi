@@ -52,6 +52,8 @@ export type Script = {
   /** 顾问那一轮：交卷，或者什么都不交。不写 = 不该被问到。 */
   advisor?: (turn: Turn, nth: number) => Promise<void>;
   executor?: (turn: Turn, nth: number) => Promise<void>;
+  /** 执行者那一轮的输入回执；不写 = 收下。 */
+  receipt?: (nth: number) => Promise<"accepted" | "refused" | "unknown">;
 };
 const scripts = new Map<string, Script>();
 export const turns: Turn[] = [];
@@ -97,6 +99,7 @@ GenericCliExecutor.prototype.run = function (this: InstanceType<typeof GenericCl
   return {
     sessionId: options.sessionId ?? `fake-${this.type}-${taskId}`,
     commandLine: "fake", kill: () => killed(),
+    ...(who === "executor" && scripts.get(taskId)?.receipt ? { inputAccepted: scripts.get(taskId)!.receipt!(turnsOf(taskId, who).length) } : {}),
     events: (async function* () {
       let failure: unknown = null;
       const how = await Promise.race([act().catch((error) => { failure = error; }), stopped]);

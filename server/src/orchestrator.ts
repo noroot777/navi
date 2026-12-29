@@ -61,8 +61,8 @@ import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
 import { takeResumePrompt } from "./task-resume-prompt.js";
-import { noteUserTurn } from "./advice/answer.js";
-import { acceptUserTurn, questionSupersededNote, supersedableQuestion } from "./task-question-supersede.js";
+import { adviceForTurn } from "./advice/answer.js";
+import { questionSupersededNote, supersedableQuestion, supersedeQuestion } from "./task-question-supersede.js";
 // 每一轮 prompt 上下拼的固定措辞(前言、完成协议、续聊尾巴、工作目录重建告警)。
 import {
   COLLAB_INVITE,
@@ -277,9 +277,10 @@ export async function continueTask(
     }
     // 真人消息会撤下上一轮没答的提问(task-question-supersede.ts),要等计划模式定完旁路身份再判;
     // 撤只在输入**确认送达**之后(拒收、结果不明都留着那道题),任何出口都由回执那一层兑现。
-    const superseded = await supersedableQuestion(task, { system: !!opts.system, byBackend: opts.byBackend, sideTurn });
-    const advice = sideTurn || task.workflowMode !== "free" ? null : await noteUserTurn(task, userText, { fromUser: !opts.system && !opts.byBackend, superseded: !!superseded });
-    if (superseded || advice?.decide) inputSettlement.whenAccepted(() => acceptUserTurn(superseded, taskId, advice?.decide));
+    const advice = sideTurn || task.workflowMode !== "free" ? null : await adviceForTurn(task, userText, !opts.system && !opts.byBackend ? opts.messageIds?.at(-1) : undefined);
+    const superseded = advice?.keepsQuestion ? null : await supersedableQuestion(task, { system: !!opts.system, byBackend: opts.byBackend, sideTurn });
+    if (superseded) inputSettlement.whenAccepted(() => supersedeQuestion(superseded));
+    if (advice?.told) inputSettlement.whenAccepted(advice.told);
     const project = (await db.select().from(projects).where(eq(projects.id, task.projectId))).at(0);
 
     // 这一轮续哪一条会话行(同一位智能体可能有好几条;接不接得上还要看 CLI 配置目录与

@@ -157,6 +157,8 @@ export type ContinueTaskOptions = {
   /** 合进这一轮的几条待发送消息各自带的凭据（scheduled_messages.client_key），原样落进那条用户回合。 */
   clientKeys?: readonly string[];
   pendingMessageIds?: readonly string[];
+  /** 这一轮的输入就是哪几条待发送消息：只用来认「是哪一句」（顾问那道题，advice/asked.ts），不带投递凭据那层意思。 */
+  messageIds?: readonly string[];
   /**
    * 这几条输入的**越线记号是必要凭据**,不是尽力而为的记账。
    *

@@ -45,6 +45,11 @@ export const reviewAdvices = sqliteTable(
     conclusion: text("conclusion"),
     submission: text("submission", { mode: "json" }).$type<ReviewAdviceSubmission>(),
     question: text("question", { mode: "json" }).$type<AdviceQuestion>(),
+    /** 摆成了任务上的哪一次提问（`tasks.wait_ownership` 里那一格的占位），和摆出去的时刻。 */
+    askedOccupancy: text("asked_occupancy"),
+    askedAt: text("asked_at"),
+    /** 用户用哪一条待发送消息定的它，或推翻的它（还在等他时：正往里送、冲着它来的那一句）。撤回与送达按它认（advice/asked.ts）。 */
+    decisionMessageId: text("decision_message_id"),
     submittedAt: text("submitted_at"),
     decidedBy: text("decided_by"),
     decidedAt: text("decided_at"),
@@ -86,7 +91,8 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
       agent_type TEXT, executor_id TEXT, model TEXT, reasoning_effort TEXT,
       epoch INTEGER NOT NULL, launched_at TEXT, deadline_at TEXT,
       repair_after INTEGER NOT NULL DEFAULT 0, resume_epoch INTEGER,
-      conclusion TEXT, submission TEXT, question TEXT, submitted_at TEXT,
+      conclusion TEXT, submission TEXT, question TEXT,
+      asked_occupancy TEXT, asked_at TEXT, decision_message_id TEXT, submitted_at TEXT,
       decided_by TEXT, decided_at TEXT, chosen INTEGER, user_reply TEXT,
       brief_pending INTEGER NOT NULL DEFAULT 0,
       handed_at TEXT, stance TEXT, stance_summary TEXT, stance_reason TEXT, stance_plan TEXT, stance_at TEXT, stance_reminded_at TEXT,
@@ -102,4 +108,12 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
       FROM review_advices WHERE status = 'running') WHERE nth > 1);
     CREATE UNIQUE INDEX IF NOT EXISTS review_advices_running_idx ON review_advices (task_id) WHERE status = 'running';
   `);
+  const columns = new Set((await client.execute("PRAGMA table_info(review_advices)")).rows.map((row) => String(row.name)));
+  for (const column of ["asked_occupancy", "asked_at", "decision_message_id"]) {
+    if (!columns.has(column)) await client.execute(`ALTER TABLE review_advices ADD COLUMN ${column} TEXT`);
+  }
+  // 早先的版本没记摆成了哪一次提问：那时任务上有提问、又有一道在等用户的，两者就是同一道，补上占位。
+  if (!columns.has("asked_occupancy")) await client.execute(`
+    UPDATE review_advices SET asked_occupancy = (SELECT json_extract(t.wait_ownership, '$.question.occupancy') FROM tasks t WHERE t.id = task_id AND t.question IS NOT NULL)
+    WHERE status = 'awaiting_user' AND trigger <> 'dispute' AND resume_epoch IS NULL`);
 }

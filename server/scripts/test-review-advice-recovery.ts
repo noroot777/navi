@@ -99,7 +99,7 @@ try {
     executor: async (turn, nth) => {
       if (nth === 1) return void await turn.call("/free-workflow/review/dispute", { reason: "只在单线程里跑", summary: "这一条我认为不成立。" });
       assert.ok(turn.prompt.includes("respond_advice") && turn.prompt.includes("不能再调 dispute_review"), "说清还能怎么不同意");
-      const told = await turn.call("/free-workflow/advice/respond", { stance: "reject", summary: "先登记会漏掉失败的那些。", reason: "写失败时登记已经在了", plan: "写完再登记" });
+      const told = await turn.call("/free-workflow/advice/respond", { adviceId: turn.prompt.match(/adviceId="([^"]+)"/)![1], stance: "reject", summary: "先登记会漏掉失败的那些。", reason: "写失败时登记已经在了", plan: "写完再登记" });
       assert.equal(told.status, 200, JSON.stringify(told.body));
     },
   });

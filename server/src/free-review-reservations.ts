@@ -2,6 +2,7 @@ import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { bus } from "./bus.js";
+import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { db } from "./db/index.js";
 import { freeWorkflowStates, type FreeReviewReservationSource } from "./db/schema.js";
 import { withRulingGate } from "./free-review-ruling-gate.js";
@@ -183,6 +184,12 @@ export async function consumeFreeReviewReservation(
   if (!consumed.length) return null;
   bus.publish({ type: "task.review", taskId });
   return token;
+}
+
+/** 用户选了到此为止：自动挂上的那条续审预约作罢；他自己手存的不动。 */
+export async function dropFollowUpReservation(taskId: string, transaction: ConclusionTransaction): Promise<void> {
+  await transaction.update(freeWorkflowStates).set({ reviewArmed: false, reviewRunId: null, reviewSource: null, updatedAt: now() })
+    .where(and(eq(freeWorkflowStates.taskId, taskId), eq(freeWorkflowStates.reviewArmed, true), eq(freeWorkflowStates.reviewSource, "follow_up")));
 }
 
 /**

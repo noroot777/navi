@@ -58,13 +58,15 @@ try {
     executor: async (turn, nth) => {
       if (nth !== 2) return;
       blockedOnce = [await completionAdviceBlock("loop"), await completionAdviceBlock("loop")];
-      const vague = await turn.call("/free-workflow/advice/respond", { stance: "reject", summary: "我不同意" });
+      const adviceId = turn.prompt.match(/adviceId="([^"]+)"/)![1]!;
+      assert.match((await turn.call("/free-workflow/advice/respond", { stance: "adopt", summary: "照做。" })).body.error, /adviceId 必填/);
+      const vague = await turn.call("/free-workflow/advice/respond", { adviceId, stance: "reject", summary: "我不同意" });
       assert.match(vague.body.error, /reason/, "拒绝要有依据");
       const said = await turn.call("/free-workflow/advice/respond", {
-        stance: "reject", summary: "另一处走的是另一条路，不会混。", reason: "详情那一处读的是另一份清单", plan: "只改列表那一处",
+        adviceId, stance: "reject", summary: "另一处走的是另一条路，不会混。", reason: "详情那一处读的是另一份清单", plan: "只改列表那一处",
       });
       assert.equal(said.status, 200, JSON.stringify(said.body));
-      assert.equal((await turn.call("/free-workflow/advice/respond", { stance: "adopt", summary: "改主意了" })).status, 409, "只表一次态");
+      assert.equal((await turn.call("/free-workflow/advice/respond", { adviceId, stance: "adopt", summary: "改主意了" })).status, 409, "只表一次态");
     },
   });
   await review("loop");

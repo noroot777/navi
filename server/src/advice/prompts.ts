@@ -73,7 +73,7 @@ function adviceBody(row: AdviceRow): string {
     + (said.alternative ? `\n- 替代做法：${said.alternative}` : "");
 }
 
-const stanceAsk = (taskId: string) => `\n\n**动手之前先表态**：调 respond_advice(taskId="${taskId}", stance="adopt|partial|reject", summary=…, `
+const stanceAsk = (row: AdviceRow) => `\n\n**动手之前先表态**：调 respond_advice(taskId="${row.taskId}", adviceId="${row.id}", stance="adopt|partial|reject", summary=…, `
   + `directionToken="<最新【当前方向身份】token>")。你可以拒绝，但要有具体依据：部分采纳或拒绝时写 reason（依据）和 plan（你打算怎么改）。`
   + `表完态接着修，不用等回应，也不用跟顾问来回争。`;
 
@@ -84,18 +84,18 @@ const stanceAsk = (taskId: string) => `\n\n**动手之前先表态**：调 respo
 export function repairAdviceSection(row: AdviceRow): string {
   const body = row.overturnedAt ? "" : adviceBody(row);
   if (!body) return "";
-  const head = `\n\n【顾问先看过这个问题的方向】\n${body}`;
+  const head = `\n\n【顾问先看过这个问题的方向】（${adviceMark(row)}）\n${body}`;
   // 看驳回、由用户裁的：他的裁定和要点在交接正文里已经有了。
   if (row.trigger === "dispute" && row.decidedBy !== "advisor") return head;
   if (row.decidedBy === null) return `${head}\n它判断不了该怎么定，以上只供参考，照报告修。`;
   if (row.decidedBy === "user") return `${head}\n${userPicked(row)}`;
-  return head + (row.conclusion === "incomplete" ? "\n上面列的位置这一次全部改完。" : "") + (row.stance ? "" : stanceAsk(row.taskId));
+  return head + (row.conclusion === "incomplete" ? "\n上面列的位置这一次全部改完。" : "") + (row.stance ? "" : stanceAsk(row));
 }
 
 /** 手动请顾问、结论是纯技术的：没有修复交接可以搭，直接派给执行者去做。 */
 export function adviceWorkPrompt(row: AdviceRow): string {
-  return `【顾问看过这条任务的方向，需要你调整做法】\n${row.userNote ? `用户请顾问时写的话：${row.userNote}\n\n` : ""}${adviceBody(row)}`
-    + `\n\n这几处选哪种做法，用户用起来没有区别，所以没有拿去问他，由顾问定。${stanceAsk(row.taskId)}`
+  return `【顾问看过这条任务的方向，需要你调整做法】（${adviceMark(row)}）\n${row.userNote ? `用户请顾问时写的话：${row.userNote}\n\n` : ""}${adviceBody(row)}`
+    + `\n\n这几处选哪种做法，用户用起来没有区别，所以没有拿去问他，由顾问定。${stanceAsk(row)}`
     + `\n改完并验证后调 complete_task(taskId="${row.taskId}")。`;
 }
 
@@ -113,17 +113,16 @@ function userPicked(row: AdviceRow): string {
     + `${question.summary}${listed(question.choices.map(adviceChoiceText))}\n推荐第 ${question.recommended} 个：${question.recommendReason}`;
 }
 
-/** 这段话里已经写着他是怎么定的（按意见修复的交接会带上，见 `repairAdviceSection`）。 */
-export const decisionTold = (row: AdviceRow, text: string): boolean => text.includes(userPicked(row));
+/** 交给执行者的正文里标着是哪一次顾问记录：送到了，就按它记「交到手上了」（answer.ts `adviceForTurn`）。 */
+export const adviceMark = (row: Pick<AdviceRow, "id">): string => `顾问记录 ${row.id}`;
 
 /**
- * 用户答完那道选择题之后，附给执行者的来龙去脉（它的会话里没有顾问说过的话）。`turnText` = 这一轮的正文：多半就是他
- * 答的那一句；也可能是别的话先起了一轮，或者上次附过、那一轮没正常结束，那就说清是先前定的，连原话一起给。
+ * 用户答完那道选择题之后，附给执行者的来龙去脉（它的会话里没有顾问说过的话）。`said` = 这一轮的正文就是定它的那一句；
+ * 不是的话（别的话先起了一轮，或者上次附过、那一轮没正常结束），就说清是先前定的，连原话一起给。
  */
-export function userDecisionNote(row: AdviceRow, previous: AdviceRow | null, turnText: string): string {
+export function userDecisionNote(row: AdviceRow, previous: AdviceRow | null, said: boolean): string {
   const source = row.submission ? row : previous;
   const report = row.runId && row.round !== null ? freeReviewReportPath(row.taskId, row.runId, row.round) : null;
-  const said = !!row.userReply && turnText.includes(row.userReply);
   return `\n\n(Navi：${said ? "上面这句是用户被问到下面这件事之后说的" : `用户先前被问到下面这件事，已经定了，原话是：${row.userReply ?? "（没有留下）"}`}。\n${source ? `${adviceBody(source)}\n` : ""}`
     + (report ? `对应的审查报告：${report}\n` : "") + `${userPicked(row)}\n`
     + `改了代码的话，验证后调 complete_task(taskId="${row.taskId}")。)`;
