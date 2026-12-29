@@ -23,25 +23,37 @@ export type Deliverable = {
   at: string;
 };
 
+/** 交过清单这件事本身也要记：一个文件都没列上，也是「交过了」，不能退回去猜回复。 */
+export type DeliverableList = {
+  /** 最近一次交是什么时候。 */
+  at: string;
+  items: Deliverable[];
+};
+
 const MAX_NOTE = 200;
 
-/** 每次交都比上一次晚：同一毫秒里交两次，也得说得清哪次在后。 */
+/** 每次交都比上一次晚：同一毫秒里交两次、重启前后时钟往回拨过，也得说得清哪次在后。 */
 let last = 0;
-const stamp = () => new Date(last = Math.max(Date.now(), last + 1)).toISOString();
+const stampAfter = (before: string | undefined) => {
+  last = Math.max(Date.now(), last + 1);
+  return new Date(Math.max(last, before ? Date.parse(before) + 1 : 0)).toISOString();
+};
 
-export function parseDeliverables(raw: string | null | undefined): Deliverable[] {
-  if (!raw) return [];
+/** 没交过是 null。 */
+export function parseDeliverables(raw: string | null | undefined): DeliverableList | null {
+  if (!raw) return null;
   try {
-    const rows: unknown = JSON.parse(raw);
-    return Array.isArray(rows) ? rows.filter((row): row is Deliverable => typeof row?.path === "string" && typeof row.at === "string") : [];
+    const list = JSON.parse(raw) as { at?: unknown; items?: unknown } | null;
+    if (typeof list?.at !== "string" || !Number.isFinite(Date.parse(list.at)) || !Array.isArray(list.items)) return null;
+    return { at: list.at, items: list.items.filter((row): row is Deliverable => typeof row?.path === "string" && typeof row.at === "string") };
   } catch {
-    return [];
+    return null;
   }
 }
 
-/** 智能体交上来的那一份；形状不对的条目不要。 */
-function requested(input: unknown): { path: string; note: string }[] {
-  if (!Array.isArray(input)) return [];
+/** 智能体交上来的那一份；形状不对的条目不要，这一次没带清单是 null。 */
+function requested(input: unknown): { path: string; note: string }[] | null {
+  if (!Array.isArray(input)) return null;
   return input.flatMap((item: { path?: unknown; note?: unknown } | null) => {
     if (typeof item?.path !== "string" || !item.path.trim()) return [];
     const note = typeof item.note === "string" ? item.note.replace(/\s+/g, " ").trim().slice(0, MAX_NOTE) : "";
@@ -55,12 +67,12 @@ function requested(input: unknown): { path: string; note: string }[] {
  */
 export async function recordDeliverables(taskId: string, input: unknown, where: (SQL | undefined)[]): Promise<string | null> {
   const items = requested(input);
-  if (!items.length) return null;
+  if (!items) return null;
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   const root = task && await taskFileRoot(taskId);
   if (!root) return null;
   const { locate, main } = await deliverableFinder(task, root);
-  const at = stamp();
+  const at = stampAfter(parseDeliverables(task.deliverables)?.at);
   const missing: string[] = [];
   const fresh: Deliverable[] = [];
   for (const { path, note } of items) {
@@ -70,15 +82,14 @@ export async function recordDeliverables(taskId: string, input: unknown, where: 
     if (!info?.isFile()) missing.push(path);
     else fresh.push({ path: spot.home === main ? spot.path : spot.abs, note, size: info.size, mtime: info.mtime.toISOString(), digest: await fileDigest(spot.abs), at });
   }
-  if (fresh.length) {
-    await serialize(`task:${taskId}`, async () => {
-      const row = (await db.select({ deliverables: tasks.deliverables }).from(tasks).where(eq(tasks.id, taskId))).at(0);
-      const kept = new Map(parseDeliverables(row?.deliverables).map((item) => [item.path, item]));
-      // 两次几乎同时交的，看文件花的时间不一样，后交的可能先写进来。
-      for (const item of fresh) if (!(kept.get(item.path)?.at! > item.at)) kept.set(item.path, item);
-      await db.update(tasks).set({ deliverables: JSON.stringify([...kept.values()]) })
-        .where(and(eq(tasks.id, taskId), ...where));
-    });
-  }
+  await serialize(`task:${taskId}`, async () => {
+    const row = (await db.select({ deliverables: tasks.deliverables }).from(tasks).where(eq(tasks.id, taskId))).at(0);
+    const before = parseDeliverables(row?.deliverables);
+    const kept = new Map(before?.items.map((item) => [item.path, item]));
+    // 两次几乎同时交的，看文件花的时间不一样，后交的可能先写进来。
+    for (const item of fresh) if (!(kept.get(item.path)?.at! > item.at)) kept.set(item.path, item);
+    const list: DeliverableList = { at: before && before.at > at ? before.at : at, items: [...kept.values()] };
+    await db.update(tasks).set({ deliverables: JSON.stringify(list) }).where(and(eq(tasks.id, taskId), ...where));
+  });
   return missing.length ? `成品清单里这几个不是现有的文件，没有列上：${missing.join("、")}。改对路径再调一次就会补上。` : null;
 }

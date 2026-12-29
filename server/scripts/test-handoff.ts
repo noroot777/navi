@@ -110,7 +110,7 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
     mode: "single", status: "paused", agentType: "claude",
     useWorktree: true, worktreeBase: "main", workflowMode: "free",
     resumePrompt: "继续:完成第二步",
-    deliverables: JSON.stringify([{ path: "feature.txt", note: "成品", size: 1, mtime: null, digest: null, at: "2026-08-19T08:00:00.000Z" }]),
+    deliverables: JSON.stringify({ at: "2026-08-19T08:00:00.000Z", items: [{ path: "feature.txt", note: "成品", size: 1, mtime: null, digest: null, at: "2026-08-19T08:00:00.000Z" }] }),
     createdAt: "2026-08-19T08:00:00.000Z", updatedAt: "2026-08-19T08:00:00.000Z",
   }]);
   // 定时计划 + 一条引用附件的待发送消息:都该随任务迁移(schedules 按 taskId 查,

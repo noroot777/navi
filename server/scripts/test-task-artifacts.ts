@@ -137,6 +137,47 @@ try {
   await db.update(tasks).set({ deliverables: null }).where(eq(tasks.id, "Mix"));
   assert.deepEqual(await mix(), [["mix/中间.mp4", undefined], ["mix/正片.mp4", undefined], ["mix/预览.png", undefined]],
     "没有清单的看回复；同一个文件只一条；别的任务的、审查者的（数据目录搬家前留下的也一样）不算");
+  // 交过一份空的、或者一个都没列上的，也是交过了。
+  for (const [id, deliverables] of [["Empty", []], ["Lost", [{ path: "mix/没有.mp4" }]]] as const) {
+    await addTask(id);
+    say(id, "草稿：[初稿](mix/正片.mp4) ![](mix/预览.png)");
+    assert.equal((await list(id)).length, 2);
+    await complete(id, undefined);
+    assert.equal((await list(id)).length, 2, "没带清单的不算交过");
+    await complete(id, deliverables);
+    assert.deepEqual(await list(id), [], "不退回去看之前的回复");
+    say(id, "补一份：[正片](mix/正片.mp4)", { end: new Date(Date.now() + 60_000) });
+    assert.deepEqual(await paths(id), ["mix/正片.mp4"], "之后新给的照收");
+  }
+  // 时钟往回拨过：后交的还是后交的。
+  await addTask("Clock");
+  await complete("Clock", [{ path: "mix/正片.mp4", note: "旧" }]);
+  const ahead = parseDeliverables((await db.select({ raw: tasks.deliverables }).from(tasks).where(eq(tasks.id, "Clock"))).at(0)?.raw)!;
+  const future = new Date(Date.now() + 3_600_000).toISOString();
+  await db.update(tasks).set({ deliverables: JSON.stringify({ at: future, items: ahead.items.map((item) => ({ ...item, at: future })) }) }).where(eq(tasks.id, "Clock"));
+  await complete("Clock", [{ path: "mix/正片.mp4", note: "新" }]);
+  assert.deepEqual((await list("Clock")).map((item) => item.note), ["新"]);
+
+  // 外面的图以前贴过旧版，交的是新版：预览只能是交的那一版。
+  const picture = join(stage, "elsewhere/图.png");
+  const uploads = { red: "redredredred-图.png", blue: "blueblueblue-图.png" };
+  for (const [text, name] of Object.entries(uploads)) put(join(stage, "data/uploads", name), text);
+  const pasted = (id: string, ...names: string[]) => put(join(stage, `data/runs/${id}/s-${id}.trace.jsonl`), names.map((name, ref) => JSON.stringify({
+    at, turnStartedAt: at, event: { kind: "attachment", source: picture, ref, path: join(stage, "data/uploads", name) },
+  })).join("\n") + "\n");
+  put(picture, "blue");
+  await addTask("Repaint");
+  pasted("Repaint", uploads.red);
+  say("Repaint", `![](${picture})`);
+  await complete("Repaint", [{ path: picture, note: "蓝色新版" }]);
+  const preview = async () => (await list("Repaint")).map(({ note, copy, state }) => [note, copy, state]);
+  assert.deepEqual(await preview(), [["蓝色新版", undefined, undefined]], "旧版的副本不拿来当预览");
+  pasted("Repaint", uploads.red, uploads.blue);
+  assert.deepEqual(await preview(), [["蓝色新版", uploads.blue, undefined]], "跟交的时候是同一张的才用");
+  put(picture, "green", new Date(Date.now() + 60_000));
+  say("Repaint", `![](${picture})`, { end: new Date(Date.now() + 120_000) });
+  assert.deepEqual(await preview(), [["蓝色新版", uploads.blue, undefined]], "之后又给了一次，按那一次看有没有改过");
+
   await addTask("Lead", { mode: "team" });
   await addTask("Worker", { parentId: "Lead" });
   await complete("Worker", [{ path: "mix/正片.mp4" }]);
@@ -191,7 +232,7 @@ try {
     ["生成的图片 2.png", "cccccccccccc-agent-image-1.png", true], ["成品.png", undefined, false], ["生成的图片 1.png", "aaaaaaaaaaaa-agent-image-1.png", true],
   ], "没有另外交文件的那几回合，生成的图就是成品，顺口提到的、找不到的、附件都不影响；同一张只出现一次；同时在跑的截图不算");
   // 第二回合交了清单：那一回合为止的都以清单为准，之后画的、之后给的照旧。
-  await db.update(tasks).set({ deliverables: JSON.stringify([{ path: "draw/成品.png", note: "成品", size: 1, mtime: at, digest: null, at: new Date(Date.parse(turns[1]!) + 1000).toISOString() }]) }).where(eq(tasks.id, "Draw"));
+  await db.update(tasks).set({ deliverables: JSON.stringify({ at: new Date(Date.parse(turns[1]!) + 1000).toISOString(), items: [{ path: "draw/成品.png", note: "成品", size: 1, mtime: at, digest: null, at: new Date(Date.parse(turns[1]!) + 1000).toISOString() }] }) }).where(eq(tasks.id, "Draw"));
   put(join(shared, "draw/补的.csv"));
   writeFileSync(join(stage, "data/runs/Draw/s-Draw.md"), turnText(turns[0]!, 1, "[初稿](draw/补的.csv)") + turnText(turns[1]!, 3, "过程图：[在这](draw/补的.csv)") + turnText(turns[2]!, 5, "又画了一张。"));
   assert.deepEqual((await list("Draw")).map(({ name, note }) => [name, note]), [["生成的图片.png", undefined], ["成品.png", "成品"]]);
@@ -296,6 +337,38 @@ try {
   await db.update(tasks).set({ acceptedTargetBranch: "later-release" }).where(eq(tasks.id, "Far"));
   assert.deepEqual((await seen()).filter((line) => line.startsWith("Far")), ["Far|docs/Far.html||missing", "Far|docs/合进来.html||missing"], "没合到这个目录里的，不拿这边的旧版冒充");
 
+  // 合并后没提交（验收的 no_commit）、只打了标签、清掉时根本没验收：这边同名的都不是它交的那一份。
+  put(join(repo, "docs/旧页.html"), "仓库里的旧版");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "old page");
+  const pend = async (id: string, into: string | null, fields: (tree: string | null) => Partial<typeof tasks.$inferInsert>) => {
+    const dir = join(repo, ".worktrees", id);
+    git(repo, "worktree", "add", "-q", "-b", `navi/${id}`, dir, "main");
+    put(join(dir, "docs/旧页.html"), `${id} 的新版`);
+    git(dir, "add", "."); git(dir, "commit", "-qm", id);
+    await addTask(id, { projectId: "r", useWorktree: true }, dir);
+    await complete(id, [{ path: "docs/旧页.html" }]);
+    if (into) git(into, "merge", "-q", "--squash", `navi/${id}`);
+    const tree = into && git(into, "write-tree");
+    git(repo, "worktree", "remove", "--force", dir);
+    await db.update(tasks).set(fields(tree)).where(eq(tasks.id, id));
+    return (await list(id)).map((item) => item.state ?? "在");
+  };
+  git(release, "merge", "-q", "--no-edit", "main");
+  const pending = (target: string) => (tree: string | null) => ({ stage: "accepted" as const, acceptedTargetBranch: target, acceptedMergeMethod: "no_commit", acceptedPendingTree: tree });
+  assert.deepEqual(await pend("PendFar", release, pending("later-release")), ["missing"]);
+  assert.deepEqual(await pend("Tagged", null, () => ({ stage: "accepted", acceptedTargetBranch: "main", acceptedMergeMethod: "tagged", acceptedMergeCommit: git(repo, "rev-parse", "HEAD") })), ["missing"]);
+  assert.deepEqual(await pend("Dropped", null, () => ({ stage: null })), ["missing"]);
+  assert.deepEqual(await pend("NoTree", null, () => ({ stage: "accepted", acceptedTargetBranch: "main", acceptedMergeMethod: "no_commit" })), ["missing"], "没提交又没记下内容的，说不准");
+  assert.deepEqual(await pend("NoRecord", null, () => ({ stage: "accepted", acceptedTargetBranch: "later-release" })), ["missing"]);
+  assert.deepEqual(await pend("PendHere", repo, pending("main")), ["在"], "没提交但就躺在这个目录里的，内容一样就是它");
+  git(repo, "reset", "-q", "--hard");
+  assert.deepEqual((await list("PendHere")).map((item) => item.state), ["missing"], "那次合并被丢掉以后，剩下的是旧版");
+  await pend("PendDone", repo, pending("main"));
+  git(repo, "commit", "-qm", "commit it later");
+  await db.update(tasks).set({ acceptedMergeCommit: git(repo, "rev-parse", "HEAD") }).where(eq(tasks.id, "PendDone"));
+  put(join(repo, "docs/旧页.html"), "合进来以后又改");
+  assert.deepEqual((await list("PendDone")).map((item) => item.state), ["changed"], "后来补提交了的，跟平常合并的一样看");
+
   // ── 5. 断线补录 ─────────────────────────────────────────────────────────────
   const { replayUndeliveredMcpCalls } = await import("../src/mcp-handoff.js");
   await addTask("Replay");
@@ -307,8 +380,8 @@ try {
   assert.equal(await replayUndeliveredMcpCalls({ taskId: "Replay", sessId: "s-Replay", turnStart: at, agentType: "codex" }), 1);
   assert.deepEqual((await list("Replay")).map(({ path, note }) => ({ path, note })), [{ path: "fin/a.mp4", note: "成片" }], "确认没送到、事后补录的那一次，清单一起补上");
   const row = (await db.select({ raw: tasks.deliverables }).from(tasks).where(eq(tasks.id, "List"))).at(0);
-  assert.equal(parseDeliverables(row?.raw).length, 3);
-  assert.deepEqual(parseDeliverables("{坏的"), []);
+  assert.equal(parseDeliverables(row?.raw)?.items.length, 3);
+  assert.equal(parseDeliverables("{坏的"), null);
 
   console.log("task artifacts: ok");
 } finally {
