@@ -36,9 +36,12 @@ const artifact = (path, kind, extra = {}, by = "task-1") => ({
 });
 
 /** 成员那份方案是另存下来的：写到的本机文件各是存下的哪一份，服务端给了表；表里没有的就是没存。 */
-const SAVED = { "样机.html": "docs/样机.html", "/r/page.html": ".outside/r/page.html", "file:///r/page.html": ".outside/r/page.html", "docs/c d.html": "docs/c d.html", "a.png": "docs/a.png" };
+const SAVED = {
+  href: { "样机.html": ".workspace/docs/样机.html", "/r/page.html": ".disk/r/page.html", "file:///r/page.html": ".disk/r/page.html", "a.png": ".workspace/docs/a.png" },
+  code: { "docs/c d.html": ".workspace/docs/c d.html", "样机.html": ".workspace/样机.html", "a.png": ".workspace/a.png" },
+};
 const SAVED_DOC = [
-  "member-1 的这一份，[看样机](样机.html)，[绝对的](/r/page.html)，[地址的](file:///r/page.html)，`docs/c d.html`，![图](a.png)，[站外](https://example.com/x)。",
+  "member-1 的这一份，[看样机](样机.html)，[绝对的](/r/page.html)，[地址的](file:///r/page.html)，`docs/c d.html`，`样机.html`，`a.png`，![图](a.png)，[站外](https://example.com/x)。",
   "没存的：[甲](/r/gone.html)，[乙](file:///r/gone.html)，[丙](~/gone.pdf)，[丁](/r/.worktrees/task-1/gone.html)，[戊](/Users/x/gone.html)，[己][ref]，[庚](http://localhost:4317/api/open-local?path=/r/gone.html)，`src/a.ts`，![没存的图](/r/gone.png)，![没存的片](gone.mp4)。",
   "[ref]: C:/gone.html",
 ].join("\n\n");
@@ -110,7 +113,7 @@ try {
           size: 2048,
           mtime: "2026-09-28T02:00:00.000Z",
           kind: image ? "image" : "text",
-          ...(path.includes("/member-1.") ? { links: Object.fromEntries(Object.entries(SAVED).map(([written, rel]) => [written, path.replace("docs/方案.md", rel)])) } : {}),
+          ...(path.includes("/member-1.") ? { links: Object.fromEntries(Object.entries(SAVED).map(([table, rows]) => [table, Object.fromEntries(Object.entries(rows).map(([written, rel]) => [written, path.replace("docs/方案.md", rel)]))])) } : {}),
           text: image ? null : path.includes("/member-1.") && path.endsWith("方案.md") ? SAVED_DOC : path.endsWith("方案.md") ? `${path.split("/")[1].split(".")[0]} 的这一份，[看样机](样机.html)，[出不去](../../../../秘密.md)，写在 \`src/a.ts\`` : `<!doctype html><!-- ${path} -->`,
           truncated: false,
           absPath: `/tmp/file-reel/${path}`,
@@ -239,12 +242,14 @@ try {
   const doc = page.locator(".file-viewer .task-markdown");
   await doc.locator("a", { hasText: "docs/c d.html" }).waitFor();
   assert.deepEqual(await doc.locator("a").evaluateAll((links) => links.map((link) => [link.textContent, decodeURIComponent(link.getAttribute("href"))])), [
-    ["看样机", `${home}docs/样机.html`], ["绝对的", `${home}.outside/r/page.html`], ["地址的", `${home}.outside/r/page.html`], ["docs/c d.html", `${home}docs/c d.html`], ["站外", "https://example.com/x"],
+    ["看样机", `${home}.workspace/docs/样机.html`], ["绝对的", `${home}.disk/r/page.html`], ["地址的", `${home}.disk/r/page.html`], ["docs/c d.html", `${home}.workspace/docs/c d.html`],
+    // 字一样，写成链接的和写成行内代码的是两个文件。
+    ["样机.html", `${home}.workspace/样机.html`], ["a.png", `/api/tasks/task-1/file/raw?path=${home}.workspace/a.png`], ["站外", "https://example.com/x"],
   ]);
   assert.equal(await doc.locator("[role=link]").count(), 0);
   assert.match(await doc.locator("p").nth(1).innerText(), /甲，乙，丙，丁，戊，己，庚，src\/a\.ts，[\s\S]*没存的图[\s\S]*，没存的片。/);
   assert.equal(await doc.locator("img").count(), 1);
-  const followed = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === `${home}.outside/r/page.html`);
+  const followed = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === `${home}.disk/r/page.html`);
   await doc.getByText("绝对的").click();
   await followed;
   assert.equal(await page.locator(".file-viewer__title").innerText().then((text) => /(^|\s)\/r\/page\.html/.test(text)), true);

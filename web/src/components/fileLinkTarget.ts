@@ -1,4 +1,5 @@
 import { splitDelivered } from "@navi/shared/delivered-path";
+import { LINE_SUFFIX } from "@navi/shared/markdown-file-refs";
 import { destinationFilePath, hasUrlScheme, isNetworkDestination } from "@navi/shared/markdown-images";
 
 // 正文里一处「像路径的东西」指的是工作区里哪条路径——只管把字符串摆正，**不判有没有**：
@@ -11,8 +12,6 @@ import { destinationFilePath, hasUrlScheme, isNetworkDestination } from "@navi/s
 //     再到同一份正文提到过的目录下找（mentionedDirs.ts）。
 // 对话正文没有文档目录，两者都落在根上。
 
-/** 末尾的行列号：`a.ts:12`、`a.ts:12:5`、`a.ts:12-20`、`a.ts#L12-L20`。打开的是整份文件。 */
-const LINE_SUFFIX = /(?::\d+(?::\d+)?(?:-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/;
 /** 扩展名得字母开头：`v1.2`、`1.0.3` 不是文件。 */
 const EXTENSION = /\.[A-Za-z][\w-]{0,9}$/;
 /**

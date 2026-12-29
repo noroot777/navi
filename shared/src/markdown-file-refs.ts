@@ -16,6 +16,9 @@ export type MarkdownFileRef = {
   aside?: true;
 };
 
+/** 写在路径末尾的行列号：`a.ts:12`、`a.ts:12:5`、`a.ts:12-20`、`a.ts#L12-L20`。指的是整份文件。 */
+export const LINE_SUFFIX = /(?::\d+(?::\d+)?(?:-\d+)?|#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/;
+
 const LIST_MARK = /^[\s>]*(?:[-*+]|\d+[.)])?\s*(?:\[[ xX]\]\s*)?/;
 /** 紧挨在前面、同样是路径的那几个：`a.mp4`、`b.mp4`。 */
 const EARLIER_CODE = /(?:`[^`]*`[\s*_]*[、,，和与]?[\s*_]*)+$/;

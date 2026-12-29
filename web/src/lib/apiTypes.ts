@@ -227,8 +227,8 @@ export type FileContent = {  path: string;
   truncated: boolean;
   absPath: string;
   mime: string | null;
-  /** 另存的成品文档才有：里面写到的本机文件，各是存下的哪一份（值是文件接口里的地址）；没列的就是没存。 */
-  links?: Record<string, string>;
+  /** 另存的成品文档才有：里面写到的本机文件，各是存下的哪一份（值是文件接口里的地址）；没列的就是没存。`href` 是链接和图片，`code` 是行内代码。 */
+  links?: { href: Record<string, string>; code: Record<string, string> };
 };
 
 /** 读一份文件全文的返回。 */

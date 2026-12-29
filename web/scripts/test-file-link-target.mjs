@@ -139,7 +139,7 @@ for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) asse
   assert.equal(linkFilePath("../../README.md", TASK, `${home}/docs`), null);
   assert.equal(codeFilePath("src/a.ts:3", TASK, home), `${home}/src/a.ts`);
   // 已经是成品的地址：原样，不再当工作区里的路径摆。
-  const outside = ".navi-delivered/mate1.abc123/.outside/r/.worktrees/T/a.html";
+  const outside = ".navi-delivered/mate1.abc123/.disk/r/.worktrees/T/a.html";
   assert.equal(linkFilePath(`${outside.replace("T", TASK)}#节`, TASK), outside.replace("T", TASK));
 }
 

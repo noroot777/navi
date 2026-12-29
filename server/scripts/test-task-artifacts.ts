@@ -8,7 +8,7 @@
 // 跑：npm -w server run test:task-artifacts
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -302,16 +302,18 @@ try {
   assert.deepEqual([await beside(encodeURI("图/一 张.png")), await beside(encodeURI("js里的.webp")), await beside(encodeURI("../别处/外链.html")), await beside(encodeURI("没人引用.png"))], ["空格", "w", "外链", 404]);
   // 文档里写到的本机文件：不管哪种写法，都是存下的那一份；没存的不给，后来改过的、仓库里同名的都不冒充。
   put(join(repo, "live.html"), "后来改写的"); put(join(repo, "demo/页.html"), "仓库里同名的旧样机");
-  const linksOf = async (path: string) => {
-    const { file } = await (await api.request(`/tasks/Wt/file?path=${encodeURIComponent(path)}`)).json() as { file: { links?: Record<string, string> } };
-    return Object.fromEntries(await Promise.all(Object.entries(file.links ?? {}).map(async ([written, to]) => [written, await open("Wt", to)])));
+  const linksOf = async (path: string, id = "Wt") => {
+    const { file } = await (await api.request(`/tasks/${id}/file?path=${encodeURIComponent(path)}`)).json() as { file: { links?: { href: Record<string, string>; code: Record<string, string> } } };
+    const read = async (table: Record<string, string> = {}) => Object.fromEntries(await Promise.all(Object.entries(table).map(async ([written, to]) => [written, await open(id, to)])));
+    return { href: await read(file.links?.href), code: await read(file.links?.code) };
   };
-  assert.deepEqual(await linksOf(card("方案.md")), {
+  const { href, code } = await linksOf(card("方案.md"));
+  assert.deepEqual({ ...href, ...code }, {
     "shots/a b.png": "图", "附件.pdf": "附", "数.csv": "1,2", "附录.md": "![](附录图.png) [再下一份](别的.md)", "demo/页.html": "它做的样机", [`${tree}/demo/绝对.html`]: "绝对路径写的",
     [`file://${encodeURI(`${tree}/demo/绝对.html`)}#a`]: "绝对路径写的", [`${repo}/live.html`]: "交的时候的样子", "../src/app.ts:3": "code",
   });
   const base = card("方案.md").replace(/方案\.md$/, "");
-  assert.deepEqual(await linksOf(`${base}附录.md`), { "附录图.png": "附录的图" }, "附录里的图也存，它再提到的别的文档不存");
+  assert.deepEqual(await linksOf(`${base}附录.md`), { href: { "附录图.png": "附录的图" }, code: {} }, "附录里的图也存，它再提到的别的文档不存");
   assert.equal((await (await api.request("/tasks/State/file?path=" + encodeURIComponent(card("方案.md")))).json() as { file?: unknown }).file, undefined);
   assert.equal(await open("Wt", `${base}别的.md`), 404, "没存的就是没有，不去仓库里找");
   assert.equal(typeof await open("Wt", `${base}../../../../s-Wt.trace.jsonl`), "number", "出不了它那一份");
@@ -335,6 +337,35 @@ try {
   rmSync(join(stage, "elsewhere/站"), { recursive: true });
   assert.equal(await open("Out", (await list("Out"))[0]!.path.replace("站/页/首页.html", "外.pdf")), 404, "数据里写着的磁盘位置不是网页引用的文件");
   assert.equal(await open("Out", (await list("Out"))[0]!.path.replace("页/首页.html", "样式/a.css")), "外面的样式");
+
+  // 同样的字，链接从文档所在的目录算、行内代码从根目录算，是两个文件：各开各的，谁先写到都一样。
+  const same = await worktree("Same");
+  put(join(same, "页.html"), "根目录的"); put(join(same, "docs/页.html"), "同目录的"); put(join(same, "图.png"), "根目录的图"); put(join(same, "docs/图.png"), "同目录的图");
+  put(join(same, "docs/先链接.md"), "[同目录](页.html)，根目录的：`页.html`，`图.png` ![](图.png)"); put(join(same, "docs/后链接.md"), "`页.html#L3`、`页.html`，[同目录][r]\n\n[r]: 页.html");
+  // navi 自己记的东西、外面的文件，跟任务交的重名也各是各的。
+  const shared3 = join(stage, "elsewhere/共用.csv").slice(1);
+  put(join(same, "links.json"), "交的数据"); put(join(same, ".links.json"), "也是交的"); put(join(same, `.disk/${shared3}`), "工作区里的"); put(`/${shared3}`, "外面的");
+  put(join(same, "重名.md"), `[里](.disk/${shared3}) [外](/${shared3}) [数据](links.json)`);
+  await complete("Same", ["docs/先链接.md", "docs/后链接.md", "links.json", ".links.json", "重名.md"].map((path) => ({ path })));
+  git(repo, "worktree", "remove", "--force", same);
+  const sames = Object.fromEntries((await list("Same")).map((item) => [item.name, item]));
+  assert.deepEqual(await linksOf(sames["先链接.md"]!.path, "Same"), { href: { "页.html": "同目录的", "图.png": "同目录的图" }, code: { "页.html": "根目录的", "图.png": "根目录的图" } });
+  assert.deepEqual(await linksOf(sames["后链接.md"]!.path, "Same"), { href: { "页.html": "同目录的" }, code: { "页.html#L3": "根目录的", "页.html": "根目录的" } });
+  assert.deepEqual([await open("Same", sames["links.json"]!.path), await open("Same", sames[".links.json"]!.path)], ["交的数据", "也是交的"]);
+  assert.deepEqual((await linksOf(sames["重名.md"]!.path, "Same")).href, { [`.disk/${shared3}`]: "工作区里的", [`/${shared3}`]: "外面的", "links.json": "交的数据" });
+  // 那张表读不了：说读不了，不把链接悄悄变成文字。
+  const { version } = parseDeliverables((await db.select().from(tasks).where(eq(tasks.id, "Same")))[0]!.deliverables).items.find((item) => item.ref.endsWith("重名.md"))!;
+  unlinkSync(join(stage, "data/runs/Same/delivered", version!.dir!, "links.json"));
+  assert.equal((await api.request(`/tasks/Same/file?path=${encodeURIComponent(sames["重名.md"]!.path)}`)).ok, false);
+
+  // 引用的文件在，却读不了：别的照存，写明没存全；本来就没有的不算。
+  const shut = await worktree("Shut");
+  put(join(shut, "锁着/图.png"), "读不了"); put(join(shut, "好的.png"), "好的"); put(join(shut, "没有的.html"), '<img src="从来没有.png">');
+  put(join(shut, "缺.html"), '<img src="锁着/图.png"><img src="好的.png">');
+  chmodSync(join(shut, "锁着"), 0);
+  assert.match((await complete("Shut", [{ path: "缺.html" }, { path: "没有的.html" }])).body.note ?? "", /只存下了一部分：缺\.html。/);
+  chmodSync(join(shut, "锁着"), 0o755);
+  assert.equal(await open("Shut", (await list("Shut")).find((item) => item.name === "缺.html")!.path.replace("缺.html", "好的.png")), "好的");
 
   // 引用的文件多到存不下：说清楚，不当成存全了。
   const heavy = await worktree("Heavy");
@@ -464,6 +495,17 @@ try {
   say("Bot", `[报告](报告.md) [别人的](${stage}/elsewhere/别人的.md) [仓库的](${repo}/docs/页.html)`);
   assert.deepEqual(await contents("Bot"), { "报告.md": "在|自己的" });
   assert.equal(existsSync(join(stage, "data/runs/Bot/delivered")), false);
+  // 引用到的也一样：它在自己目录里搭一个工作区的样子、写一份提到别处文件的报告和网页、放一个指到外面的链接，都带不进来。
+  const den = join(stage, "bot/.worktrees/Bot");
+  put(join(stage, "elsewhere/秘密/图.svg"), "别的项目的图");
+  put(join(den, "自己的.csv"), "自己的数"); mkdirSync(join(den, "页"));
+  symlinkSync(join(stage, "elsewhere/秘密"), join(den, "页/借道")); symlinkSync(join(stage, "elsewhere/别人的.md"), join(den, "借道.txt"));
+  put(join(den, "报告.md"), `[别人的](${stage}/elsewhere/别人的.md) \`${stage}/elsewhere/秘密/图.svg\` [借道](借道.txt) ![](页/借道/图.svg) [自己的](自己的.csv)`);
+  put(join(den, "页/页.html"), '<img src="借道/图.svg"><a href="../自己的.csv">');
+  assert.match((await complete("Bot", [{ path: join(den, "报告.md") }, { path: join(den, "页/页.html") }, { path: join(den, "借道.txt") }])).body.note ?? "", /只存下了一部分/);
+  const carriedIn = readdirSync(join(stage, "data/runs/Bot/delivered"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name !== "links.json");
+  assert.deepEqual(carriedIn.map((entry) => entry.name).sort(), ["报告.md", "自己的.csv", "自己的.csv", "页.html"].sort());
+  assert.deepEqual(await linksOf((await list("Bot")).find((item) => item.kept && item.name === "报告.md")!.path, "Bot"), { href: { "自己的.csv": "自己的数" }, code: {} });
 
   // 接力到另一台机器：另存的跟着运行目录走；留在项目里的到这边的项目里找；那台机器上别的位置不认。
   const carried = parseDeliverables(rehomeDeliverables(JSON.stringify({ at, items: [

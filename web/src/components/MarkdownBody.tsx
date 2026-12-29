@@ -9,7 +9,7 @@ import { remarkSourceMap, remarkSourceOffsets } from "./markdownSourceMap.ts";
 import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./ImagePreview.tsx";
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
-import { remarkSavedRefs } from "./markdownSavedRefs.ts";
+import { remarkSavedRefs, type SavedLinks } from "./markdownSavedRefs.ts";
 import { remarkTaskRefs, taskRefOf, TaskRefNode } from "./markdownTaskRefs.tsx";
 import { mentionsOf, rehypeMentions } from "./mentionedDirs.ts";
 import { anchorScopeProps, followInDocumentAnchor, inDocumentAnchor, rehypeAnchors } from "./markdownAnchors.ts";
@@ -300,7 +300,7 @@ function MarkdownDocument({ text, resolveFile, layout, savedLinks, sourceMap = f
   resolveFile?: MarkdownFileResolver;
   /** 执行步骤 / 折叠块怎么摆进这一次解析的结果里（见 markdownLayout）。 */
   layout?: MarkdownLayout;
-  savedLinks?: Readonly<Record<string, string>>;
+  savedLinks?: SavedLinks;
   /** 把每个字在原文里的位置写到 DOM 上（见 markdownSourceMap）。 */
   sourceMap?: boolean;
   onReviewReport: ReviewReportOpener;
@@ -675,7 +675,7 @@ export function MarkdownBody({ text, resolveFile, layout, savedLinks, sourceMap 
    */
   layout?: MarkdownLayout;
   /** 另存的成品文档：写到的本机文件各是存下的哪一份（见 markdownSavedRefs）。 */
-  savedLinks?: Readonly<Record<string, string>>;
+  savedLinks?: SavedLinks;
   /** 要在渲染好的字和原文之间换位置时给上（随手记点哪儿改哪儿，见 markdownSourceMap）。 */
   sourceMap?: boolean;
 }) {

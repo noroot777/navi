@@ -125,7 +125,9 @@ export function mountFileRoutes(api: Hono) {
         ? await pagePreviewNotice(root.path, file.path, file.text)
         : null;
       // 另存的文档里写到的本机文件，只认存的时候一起存下的那几个（deliverable-copy.ts）。
-      const links = kept ? Object.fromEntries(Object.entries(await savedLinks(root.path, file.path)).map(([written, rel]) => [written, base + rel])) : undefined;
+      const saved = kept ? await savedLinks(root.path, file.path) : null;
+      const addressed = (table: Record<string, string>) => Object.fromEntries(Object.entries(table).map(([written, rel]) => [written, base + rel]));
+      const links = saved ? { href: addressed(saved.href), code: addressed(saved.code) } : undefined;
       return c.json({ root: publicRoot(root), file: { ...file, path: base + file.path, links }, pageUrl, pageNotice });
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);

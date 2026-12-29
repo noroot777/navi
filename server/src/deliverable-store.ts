@@ -6,7 +6,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { projects, sessions, tasks } from "./db/schema.js";
-import { copyWithRefs, placeOf, type Source } from "./deliverable-copy.js";
+import { copyWithRefs, placeOf, type Place, type Source } from "./deliverable-copy.js";
 import { fileDigest } from "./file-digest.js";
 import { pathLens } from "./path-lens.js";
 import { RUNS_DIR, UPLOADS_DIR } from "./paths.js";
@@ -50,6 +50,7 @@ export type Spot = {
   abs: string;
   /** 它属于哪个目录；都不属于的是空串。 */
   root: string;
+  /** 相对 `root`；不属于哪个目录的是空串。 */
   rel: string;
   inPlace: boolean;
 };
@@ -81,6 +82,9 @@ export async function deliverableSite(task: Task) {
   const { canonical } = pathLens();
   const [project] = await db.select().from(projects).where(eq(projects.id, task.projectId));
   const repo = project?.repoPath ? await canonical(project.repoPath) : null;
+  // Bot 的沙箱只让它读自己的目录和看得见的项目。成品是 navi 替它去读、去存的，所以只收它自己目录里的，引用到的文件
+  // 也一样，不然写一份报告就能把沙箱外的内容带进来。
+  const readable = (abs: string) => !project?.botId || (!!repo && isInsidePath(repo, abs, sep));
   const internal = await Promise.all([UPLOADS_DIR, RUNS_DIR].map(canonical));
   // 仓库自己就在某个任务的工作区里：那一层不是「任务工作区」，是仓库所在的地方。
   const treeOf = (path: string) => {
@@ -99,7 +103,7 @@ export async function deliverableSite(task: Task) {
     const written = expandHome(raw.trim());
     if (!written || written.startsWith("~")) return null;
     const [abs, base] = await Promise.all([canonical(cwd ? resolve(expandHome(cwd), written) : written), cwd ? canonical(cwd) : null]);
-    if (REVIEW_EVIDENCE.test(abs) || internal.some((dir) => isInsidePath(dir, abs, sep))) return null;
+    if (REVIEW_EVIDENCE.test(abs) || !readable(abs) || internal.some((dir) => isInsidePath(dir, abs, sep))) return null;
     const tree = treeOf(abs);
     if (tree) {
       if (!mine.has(tree.id) || !tree.rest) return null;
@@ -113,9 +117,22 @@ export async function deliverableSite(task: Task) {
       const rel = posix(relative(dir, abs));
       return { ref: dir === repo ? `repo:${rel}` : abs, abs, root: dir, rel, inPlace: true };
     }
-    // Bot 的沙箱只让它读自己的目录和看得见的项目；替它把别处的文件存过来，就等于替它开了个口子。
-    return project?.botId ? null : { ref: abs, root: "", ...placeOf(abs, ""), inPlace: false };
+    return { ref: abs, abs, root: "", rel: "", inPlace: false };
   }
+
+  /** 引用到的文件都从 `size` 过一遍才取，能不能读在这里问；主文件在 `spotOf` 里问过了。 */
+  const disk: Source = {
+    async size({ abs }) {
+      const info = await stat(abs).catch((error: NodeJS.ErrnoException) => {
+        if (NO_SUCH_FILE.has(error.code ?? "")) return null;
+        throw error;
+      });
+      if (!info?.isFile()) return null;
+      if (!readable(await canonical(abs))) throw new Error(`不在能读的范围里：${abs}`);
+      return info.size;
+    },
+    take: ({ abs }, dest) => clone(abs, dest),
+  };
 
   /**
    * 定下这一版；文件不在是 null。给了 `lost`（老任务头一次补记），不在时再找它那时候的样子：`lost` 说的那份会话里
@@ -125,22 +142,23 @@ export async function deliverableSite(task: Task) {
     const key = createHash("sha256").update(spot.ref).digest("hex").slice(0, 12);
     const info = await stat(spot.abs).catch(() => null);
     if (info && !info.isFile()) return null;
+    const main = placeOf(spot.abs, spot.root);
     if (info && spot.inPlace) {
-      const { print } = await copyWithRefs(onDisk, spot, spot.root, null).catch(() => ({ print: null }));
+      const { print } = await copyWithRefs(disk, main, spot.root, null).catch(() => ({ print: null }));
       return { key, inPlace: spot.root, path: spot.rel, size: info.size, mtime: info.mtime.toISOString(), digest: await fileDigest(spot.abs), print };
     }
     const copy = !info && lost ? await lost() : null;
-    const source = info ? onDisk : copy ? copySource(copy) : lost && repo ? await mergedSource(repo, spot) : null;
+    const source = info ? disk : copy ? copySource(copy) : lost && repo ? await mergedSource(repo, spot) : null;
     if (!source) return null;
     const home = storeDir(task.id);
     await mkdir(home, { recursive: true });
     const dir = await mkdtemp(join(home, `${key}-`));
     try {
-      const { print, partial } = await copyWithRefs(source, spot, spot.root, dir);
-      const file = join(dir, spot.rel);
+      const { print, partial } = await copyWithRefs(source, main, spot.root, dir);
+      const file = join(dir, main.rel);
       if (info) await utimes(file, info.atime, info.mtime);
       const kept = await stat(file);
-      return { key, dir: basename(dir), path: spot.rel, size: kept.size, mtime: info?.mtime.toISOString() ?? null, digest: await fileDigest(file), print, ...(partial ? { partial: true as const } : {}) };
+      return { key, dir: basename(dir), path: main.rel, size: kept.size, mtime: info?.mtime.toISOString() ?? null, digest: await fileDigest(file), print, ...(partial ? { partial: true as const } : {}) };
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
       throw error;
@@ -152,10 +170,8 @@ export async function deliverableSite(task: Task) {
 /** 支持的文件系统上是克隆，不占地方。 */
 const clone = (from: string, dest: string) => copyFile(from, dest, constants.COPYFILE_FICLONE);
 
-const onDisk: Source = {
-  size: ({ abs }) => stat(abs).then((info) => (info.isFile() ? info.size : null), () => null),
-  take: ({ abs }, dest) => clone(abs, dest),
-};
+/** 从正文里挑出来的一串，本来就不是文件：没有，或者根本不能当文件名。 */
+const NO_SUCH_FILE = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL", "ERR_INVALID_ARG_VALUE"]);
 
 const copySource = (file: string): Source => ({ size: async () => null, take: (_place, dest) => clone(file, dest) });
 
@@ -164,7 +180,7 @@ const git = (repo: string, args: string[]) => new Promise<Buffer>((done, fail) =
 });
 
 /** 老任务：交的时候还没有「存一份」，工作区已经清掉了。它合并进去的那个提交里、确实是它改的那一份才算。 */
-async function mergedSource(repo: string, { ref, rel }: Spot): Promise<Source | null> {
+async function mergedSource(repo: string, { ref, rel, root }: Spot): Promise<Source | null> {
   const [task] = await db.select().from(tasks).where(eq(tasks.id, ref.slice(0, Math.max(0, ref.indexOf(":")))));
   const merge = task?.acceptedMergeCommit;
   if (!merge || task.acceptedMergeMethod === "tagged" || task.acceptedMergeMethod === "no_commit") return null;
@@ -176,8 +192,9 @@ async function mergedSource(repo: string, { ref, rel }: Spot): Promise<Source | 
     const [head, name] = line.split("\t");
     return [name!, Number(head!.trim().split(/\s+/)[3])];
   }));
+  const nameOf = (place: Place) => posix(relative(root, place.abs));
   return sizes.has(rel) ? {
-    size: async (place) => sizes.get(place.rel) ?? null,
-    take: async (place, dest) => writeFile(dest, await git(repo, ["cat-file", "blob", `${merge}:${place.rel}`])),
+    size: async (place) => sizes.get(nameOf(place)) ?? null,
+    take: async (place, dest) => writeFile(dest, await git(repo, ["cat-file", "blob", `${merge}:${nameOf(place)}`])),
   } : null;
 }

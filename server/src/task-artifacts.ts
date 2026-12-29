@@ -178,11 +178,11 @@ export async function readTaskArtifacts(taskId: string): Promise<TaskArtifact[]>
   const shown = await Promise.all(items.map(async ({ item, writer }): Promise<TaskArtifact> => {
     const { ref, abs, kind, note, version } = item;
     const nth = drawn.findIndex((one) => one.item === item);
-    const rest = version?.path ?? (/^[\w-]{2,}:/.test(ref) ? ref.slice(ref.indexOf(":") + 1) : basename(abs));
+    const rest = /^[\w-]{2,}:/.test(ref) ? ref.slice(ref.indexOf(":") + 1) : basename(abs);
     const here = version && await onDisk(join(versionRoot(writer.id, version), version.path));
     const state = !here ? "missing" as const : await changedSince(item) ? "changed" as const : null;
     return {
-      path: deliveredPath(writer.id, version?.key ?? "none", version ? rest : abs.replace(/^[/\\]+/, "")),
+      path: deliveredPath(writer.id, version?.key ?? "none", version ? version.path : abs.replace(/^[/\\]+/, "")),
       name: nth < 0 ? basename(rest) : `生成的图片${drawn.length > 1 ? ` ${drawn.length - nth}` : ""}${extname(rest)}`,
       dir: nth >= 0 ? "" : ref === abs ? dirname(abs) : rest.split("/").slice(0, -1).join("/"),
       kind, size: here ? version!.size : null, mtime: here ? version!.mtime ?? item.at : null,
