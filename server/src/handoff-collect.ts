@@ -18,6 +18,7 @@ import { withRepoLock } from "./repo-lock.js";
 import { DATA_DIR, RUNS_DIR } from "./paths.js";
 import { findRollout, rolloutExportPath } from "./executors/codex-rollout.js";
 import { sessionCliConfigDir } from "./auth/run-env.js";
+import { DELIVERED_DIR } from "./deliverable-store.js";
 import { HandoffError, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MB } from "./handoff-types.js";
 import { isTextRel } from "./handoff-uploads.js";
 import type {
@@ -166,10 +167,14 @@ export async function collectSessionFiles(
   return { files, found, notes };
 }
 
+/** 存下来的成品最多带这么多：几段成片叠在一起会顶破对方的载荷上限，整次接力都过不去。没带的在那边标「已不在」。 */
+const MAX_DELIVERED_BYTES = 80 * MB;
+
 async function enumerateRunArtifacts(taskId: string, notes: string[]): Promise<{ abs: string; rel: string }[]> {
   const root = join(RUNS_DIR, taskId);
   if (!existsSync(root)) return [];
   const out: { abs: string; rel: string }[] = [];
+  let delivered = 0;
   const walk = async (dir: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       // 门禁那一摊只放行「一份日志」的那组文件（原始输出 + .notes/.scene 诊断附件）,
@@ -187,7 +192,15 @@ async function enumerateRunArtifacts(taskId: string, notes: string[]): Promise<{
         notes.push(`会话产物 ${entry.name} ${Math.round(size / MB)}MB 超限,跳过`);
         continue;
       }
-      out.push({ abs, rel: relative(root, abs).split(sep).join("/") });
+      const rel = relative(root, abs).split(sep).join("/");
+      if (rel.startsWith(`${DELIVERED_DIR}/`)) {
+        if (delivered + size > MAX_DELIVERED_BYTES) {
+          notes.push(`成品 ${entry.name} ${Math.round(size / MB)}MB 没有带过去:这个任务的成品加起来太大`);
+          continue;
+        }
+        delivered += size;
+      }
+      out.push({ abs, rel });
     }
   };
   await walk(root);

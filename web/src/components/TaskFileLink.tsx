@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { FileText, Folder } from "@phosphor-icons/react";
+import { splitDelivered } from "@navi/shared/delivered-path";
 import { locateTaskFile, useTaskFileTarget, useTaskFileUnder, type TaskFileTarget } from "../lib/taskFileLocate.ts";
 import { codeFilePath, deliveredHome, isRelativePathText, linkFilePath } from "./fileLinkTarget.ts";
 import { mentionedDirPaths, type Mentions } from "./mentionedDirs.ts";
@@ -102,7 +103,7 @@ export function MarkdownCode({ className, mentions, sourceMap, children }: {
   const inBlock = useContext(InCodeBlock);
   // 成员交的文档里写的位置，是他那个工作目录里的：在这边的工作区里找，找到的是碰巧同名的。
   const home = deliveredHome(links?.baseDir ?? null);
-  const root = home.startsWith(`.navi-delivered/${links?.taskId}.`) ? "" : home;
+  const root = splitDelivered(`${home}/.`)?.taskId === links?.taskId ? "" : home;
   const path = links && !inBlock && typeof children === "string" ? codeFilePath(children, links.taskId, root) : null;
   const atRoot = useTaskFileTarget(path ? links!.taskId : null, path);
   const elsewhere = atRoot === null && !root && !!mentions && isRelativePathText(children as string);

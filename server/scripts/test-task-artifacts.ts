@@ -312,6 +312,12 @@ try {
   rmSync(join(stage, "gone"), { recursive: true });
   assert.deepEqual(await contents("Gone"), { "在里面.pdf": "missing|", [join(stage, "elsewhere/外.pdf")]: "在|外面的" });
 
+  // 外面几个目录里各放一份同样的封面：是几份。
+  await addTask("Covers");
+  for (const name of ["抖音", "小红书"]) put(join(stage, `covers/${name}/cover.png`), "同一张");
+  await complete("Covers", ["抖音", "小红书"].map((name) => ({ path: join(stage, `covers/${name}/cover.png`) })));
+  assert.equal((await list("Covers")).length, 2);
+
   // 每一回合说完就收，不等人打开面板：工作区随时会清掉。再给一次，换成新的那一份。
   const { bus } = await import("../src/bus.js");
   const fresh = await worktree("Fresh");

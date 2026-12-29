@@ -57,8 +57,9 @@ const REVIEW_EVIDENCE = /[/\\]runs[/\\][^/\\]+[/\\](?:free-)?review[/\\]/;
 const WORKTREE = /^(.*[/\\]\.worktrees[/\\]([^/\\]+))(?:[/\\](.+))?$/;
 
 const posix = (path: string) => path.split(sep).join("/");
-const STORE = "delivered";
-const storeDir = (taskId: string) => join(RUNS_DIR, taskId, STORE);
+/** 存在任务运行目录里的哪一层。 */
+export const DELIVERED_DIR = "delivered";
+const storeDir = (taskId: string) => join(RUNS_DIR, taskId, DELIVERED_DIR);
 
 /** 那一版在磁盘上的目录。 */
 export const versionRoot = (taskId: string, { inPlace, key }: Version) => inPlace ?? readableRunPath(join(storeDir(taskId), key));

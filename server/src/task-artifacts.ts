@@ -167,11 +167,12 @@ export async function readTaskArtifacts(taskId: string): Promise<TaskArtifact[]>
     .filter(({ item }) => item.version || !item.mentioned) // 只是写到、又找不到的，多半本来就不是文件
     .sort((a, b) => b.item.at.localeCompare(a.item.at));
   // 两个人交的是同一个文件，只列最近那一次。成员的活合进调度台之后，那边再提一次也还是它。
-  const seen = new Set<string>();
-  const items = all.filter(({ item: { ref, version } }) => {
-    const names = [ref, ...(version?.digest ? [`${version.path}\n${version.digest}`] : [])];
-    const twin = names.some((name) => seen.has(name));
-    names.forEach((name) => seen.add(name));
+  const seen: typeof all = [];
+  const items = all.filter((one) => {
+    const { ref, version } = one.item;
+    const twin = seen.some(({ item, writer }) => item.ref === ref || (writer !== one.writer && !!version?.digest
+      && item.version?.digest === version.digest && item.version.path === version.path));
+    if (!twin) seen.push(one);
     return !twin;
   });
   const drawn = items.filter(({ item }) => item.drawn);
