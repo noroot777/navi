@@ -363,6 +363,8 @@ async function disputeFreeReviewHeld(
   // 上一轮迟到的调用，而它占着的那一段正要开一轮新审查。
   if (role === "dispatch") throw new Error("审查正在派发，当前没有正在进行的执行回合，驳回已拒收");
   if (!role) throw new Error("当前没有正在进行的执行回合，驳回已拒收（迟到或误投的调用不落账）");
+  // 顾问、讨论、辩论这些旁路回合：说话的不是改代码的那一方，替执行者驳回会凭空多出一条等裁定（以及一次没人去起的顾问询问）。
+  if (role !== "single") throw new Error("这一回合不是执行者的回合，驳回只能由执行者自己发起");
   const run = await latestWorkspaceRun(taskId);
   if (!run || run.status !== "stopped") throw new Error("最近一轮审查没有停在未通过状态，没有可驳回的意见");
   const round = await currentRoundOf(run);
@@ -472,6 +474,12 @@ async function releaseHeldReservation(taskId: string): Promise<void> {
   }
 }
 
+/** 裁定落账之后跟着要办的（发修复除外）。重复办没有副作用：顾问裁完服务断了，重启照着再走一遍。 */
+export async function followRuling(taskId: string, resolution: FreeReviewDisputeResolution): Promise<void> {
+  if (resolution !== "upheld") await releaseHeldReservation(taskId);
+  await noteRulingSettled(taskId);
+}
+
 /** 用户裁定收场（这一轮不用改了 / 转为独立任务）也是审查链走完的一种：建在它上面的任务重判一遍（prerequisite-launch.ts）。 */
 async function noteRulingSettled(taskId: string): Promise<void> {
   const { notePrerequisiteProgress } = await import("./prerequisite-launch.js");
@@ -579,8 +587,7 @@ export async function resolveFreeReviewDispute(
     const { deferOpenDispute } = await import("./free-review-defer.js");
     const deferredTask = await deferOpenDispute(task, open, note);
     await noteUserRuling(taskId, { runId: open.run.id, round: open.round.round }, resolution);
-    await releaseHeldReservation(taskId);
-    await noteRulingSettled(taskId);
+    await followRuling(taskId, resolution);
     return { resolution, repairError: null, deferredTask };
   }
 
@@ -618,16 +625,16 @@ export async function resolveFreeReviewDispute(
     // 时间线只放摘要，全文留在那一轮的审查记录里（时间线不是正文的第二个家）。
     + (note ? `你写下的裁定要点：${summarize(note)}` : "")));
   bus.publish({ type: "task.review", taskId });
-  if (resolution === "withdrawn") await releaseHeldReservation(taskId);
-  await noteRulingSettled(taskId);
+  await followRuling(taskId, resolution);
 
   let repairError: string | null = null;
-  if (resolution === "upheld") {
+  // 顾问裁的修复由它自己那一笔欠账去发（advice/decide.ts）：发出去之前服务断了，重启还能接着补。
+  if (resolution === "upheld" && !advisor) {
     try {
       const { startManualFreeReviewRepair } = await import("./free-review-manual-repair.js");
       // 目标原样交下去：修复只按用户刚裁定的这一轮来（校验、报告、要点都取它）。
       await startManualFreeReviewRepair(taskId, {
-        holdTurn: true, target: { runId: open.run.id, round: open.round.round }, byAdvisor: by === "advisor",
+        holdTurn: true, target: { runId: open.run.id, round: open.round.round },
       });
     } catch (error) {
       repairError = error instanceof Error ? error.message : String(error);

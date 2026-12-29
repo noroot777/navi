@@ -76,6 +76,7 @@ export function submittedAdviceOf(raw: Record<string, unknown>, context: { dispu
   if (conclusion === "wrong_approach" && !alternative) problems.push("结论是做法不对时 alternative 必填：换成什么做法");
   const impacts = structured(raw.userImpact);
   const given = Array.isArray(impacts) ? impacts : [];
+  if (!Array.isArray(impacts)) problems.push("userImpact 必填：用户用起来有没有区别，没有就给空数组");
   const userImpact = REVIEW_ADVICE_IMPACTS.filter((item) => given.includes(item)) as ReviewAdviceImpact[];
   if (given.some((item) => !(REVIEW_ADVICE_IMPACTS as readonly unknown[]).includes(item))) {
     problems.push(`userImpact 只能是 ${REVIEW_ADVICE_IMPACTS.join(" / ")}，没有区别就给空数组`);

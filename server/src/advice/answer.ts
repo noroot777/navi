@@ -13,6 +13,7 @@ import { consumeFreeReviewReservation, readFreeReviewReservation } from "../free
 import { withRulingGate } from "../free-review-ruling-gate.js";
 import { turnIdentity, turnRole } from "../runs.js";
 import { answerTask } from "../task-answer.js";
+import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
 import { stanceOf } from "./input.js";
 import { overturnPrompt, userDecisionNote } from "./prompts.js";
@@ -36,12 +37,31 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
   if (!choice) return c.json({ error: `choice 要是 1–${row.question.choices.length} 里的一个` }, 400);
   const note = typeof input.note === "string" ? input.note.trim() : "";
   const text = adviceChoiceText(choice) + (note ? `\n${note}` : "");
-  if (row.trigger !== "dispute") return answerTask(c, taskId, { answer: text });
+  if (row.trigger !== "dispute") return answerAdvice(c, row, text);
   const { resolveFreeReviewDispute } = await import("../free-review-dispute.js");
   const result = await resolveFreeReviewDispute(taskId, choice.resolution!, text, { runId: row.runId!, round: row.round! });
   // 几个选项可能对应同一档裁定，按档认不出是哪一个：这里照他真点的那一个记。
   await patchAdvice(row, { chosen: index, userReply: note || null });
   return c.json(result);
+}
+
+/**
+ * 把选的那一项送给执行者。先读任务上的提问、再读这条记录：记录还在等用户，那道提问就是它（asked.ts）；读完之后提问
+ * 又换了，答复带着的占用身份对不上，同样落空。提问已经不在任务上（被别的操作撤掉）时，当作用户说的一句话送过去。
+ */
+async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<Response> {
+  const stale = () => c.json({ error: "任务上现在问的已经不是这道题，刷新后再看", stale: true }, 409);
+  const task = (await db.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0);
+  if ((await adviceById(row.id))?.status !== "awaiting_user") return stale();
+  if (row.resumeEpoch !== null) return c.json({ error: "这道题还没摆出来，稍等几秒再选" }, 409);
+  if (!task?.question) {
+    const { enqueueMessage, flushPendingWhenTurnIdle } = await import("../pending-messages.js");
+    await enqueueMessage({ taskId: row.taskId, text, ownerUserId: ownerIdOf(actorOf(c)) });
+    flushPendingWhenTurnIdle(row.taskId);
+    return c.json({ answered: true, resumed: false, queued: true });
+  }
+  if (task.question !== adviceQuestionText(row.question!)) return stale();
+  return answerTask(c, row.taskId, { answer: text, questionOccurrence: questionOccurrenceOf(task) });
 }
 
 /**
@@ -111,9 +131,9 @@ async function reruleDispute(row: AdviceRow, resolution: FreeReviewDisputeResolu
   });
 }
 
-/** 交到执行者手上、顾问定的、还没表过态的那一次（最近一条）。 */
+/** 交到执行者手上、顾问定的、还没表过态的那一次（最近一条）。看驳回的也算：审查意见裁过了，顾问给的做法照样可以不认。 */
 const awaitingStance = async (taskId: string): Promise<AdviceRow | null> =>
-  (await advicesOf(taskId)).filter((row) => row.trigger !== "dispute" && row.status === "decided" && row.decidedBy === "advisor"
+  (await advicesOf(taskId)).filter((row) => row.status === "decided" && row.decidedBy === "advisor"
     && row.handedAt && !row.stance && !row.overturnedAt).at(-1) ?? null;
 
 /** 执行者表态（MCP `respond_advice`）。只认执行者自己的回合。 */

@@ -1,6 +1,7 @@
 // 顾问那两张表：谁来当顾问（按归属人一条），和每次看方向的记录（@navi/shared/review-advice）。
 // 建表跟表定义放同一个文件，理由同 schema-free-workflow.ts；整份由 schema.ts 再导出。
-import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { AdviceQuestion, ReviewAdviceSubmission } from "@navi/shared/review-advice";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -39,7 +40,7 @@ export const reviewAdvices = sqliteTable(
     deadlineAt: text("deadline_at"),
     /** 问完要不要自己把这一轮的修复接着发出去（自动复审还有轮数时）。 */
     repairAfter: integer("repair_after", { mode: "boolean" }).notNull().default(false),
-    /** 非空 = 问完之后有一笔还没起跑的活（修复，或按顾问的判断重做），起跑前核任务还停在这个方向世代。 */
+    /** 非空 = 问完之后有一笔还没办完的事（发修复、记裁定、把选择题摆给用户），办之前核任务还停在这个方向世代。 */
     resumeEpoch: integer("resume_epoch"),
     conclusion: text("conclusion"),
     submission: text("submission", { mode: "json" }).$type<ReviewAdviceSubmission>(),
@@ -66,7 +67,11 @@ export const reviewAdvices = sqliteTable(
     createdAt: text("created_at").notNull(),
     finishedAt: text("finished_at"),
   },
-  (t) => ({ taskIdx: index("review_advices_task_idx").on(t.taskId, t.createdAt) }),
+  (t) => ({
+    taskIdx: index("review_advices_task_idx").on(t.taskId, t.createdAt),
+    /** 一条任务同一时刻至多一次询问在进行。 */
+    runningIdx: uniqueIndex("review_advices_running_idx").on(t.taskId).where(sql`${t.status} = 'running'`),
+  }),
 );
 
 export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
@@ -89,5 +94,6 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
       created_at TEXT NOT NULL, finished_at TEXT
     );
     CREATE INDEX IF NOT EXISTS review_advices_task_idx ON review_advices (task_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS review_advices_running_idx ON review_advices (task_id) WHERE status = 'running';
   `);
 }

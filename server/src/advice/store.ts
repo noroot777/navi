@@ -4,7 +4,7 @@ import type { AgentType, FreeReviewDisputeResolution } from "@navi/shared";
 import type {
   ReviewAdvice, ReviewAdviceAftermath, ReviewAdviceConclusion, ReviewAdviceStanceKind, ReviewAdviceStatus, ReviewAdviceTrigger,
 } from "@navi/shared/review-advice";
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { freeReviewRounds, reviewAdvices, tasks } from "../db/schema.js";
@@ -31,6 +31,15 @@ export async function adviceHolds(taskId: string): Promise<boolean> {
 export const ADVISOR_ONLY_SUBMITS = "这一回合是来给判断的：只调 submit_advice 交卷，不提问、不暂停、也不确认完成";
 
 export const ADVICE_BUSY = "顾问正在看这条任务的方向，等它看完再操作";
+
+export const ADVICE_UNDECIDED = "顾问把这件事交给你定了，还没有选；先选一个，执行者照你选的改";
+
+/** 有一道顾问的选择题还等着用户：定下来之前不按报告开修。看驳回的那种本来就走裁定，不算。 */
+export async function adviceUndecided(taskId: string): Promise<boolean> {
+  return (await db.select({ id: reviewAdvices.id }).from(reviewAdvices).where(and(
+    eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.status, "awaiting_user"), ne(reviewAdvices.trigger, "dispute"),
+  )).limit(1)).length > 0;
+}
 
 /** 顾问自己的回合正在跑（或已经交出去了）：它只交卷，不提问、不确认完成。 */
 export async function adviceTurnActive(taskId: string): Promise<boolean> {

@@ -8,7 +8,7 @@
 import { reviewAnchorMatches } from "@navi/shared/free-workflow";
 import { and, eq } from "drizzle-orm";
 import { bus } from "./bus.js";
-import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
+import { ADVICE_BUSY, ADVICE_UNDECIDED, adviceHolds, adviceUndecided } from "./advice/store.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, tasks } from "./db/schema.js";
 import { activeDebateOf, debateClosingOf } from "./free-review-debate.js";
@@ -76,6 +76,7 @@ async function manualRepairSubject(taskId: string, target: RepairTarget | null):
   if (await reviewingRun(taskId)) return "审查回合正在进行";
   if (await activeDebateOf(taskId)) return "审查意见辩论正在进行，等它说完再决定";
   if (await (await import("./discussion.js")).discussionHolds(taskId)) return "这条任务上正在讨论，等它说完再决定";
+  if (await adviceUndecided(taskId)) return ADVICE_UNDECIDED;
   let subject: RepairSubject | string;
   if (target) subject = await pinnedSubject(taskId, target);
   else {
@@ -118,6 +119,30 @@ async function followsUpOn(taskId: string, runId: string): Promise<boolean> {
   return slot?.armed === true && slot.source === "follow_up" && slot.runId === runId;
 }
 
+/** 照裁定接着改那一轮的修复消息；报告对不上现在的代码之类发不得的，给一句为什么。顾问裁的那一路也用它。 */
+export async function ruledRepairMessage(taskId: string, target: DisputeTarget): Promise<{ text: string; round: DisputeTarget } | string> {
+  const subject = await manualRepairSubject(taskId, { ...target, ruled: true });
+  return typeof subject === "string" ? subject : repairMessage(taskId, subject);
+}
+
+async function repairMessage(taskId: string, { run, round }: RepairSubject): Promise<{ text: string; round: DisputeTarget }> {
+  const byAdvisor = round.disputeRuledBy === "advisor";
+  // 用户裁定「维持审查意见」之后的这一趟不再给驳回这条路（措辞见 free-review-prompts）。
+  // 辩论的收尾发言与用户写的裁定要点也在这里一并带上：前者执行者的会话里结构上没有，
+  // 后者是三档裁定表达不了的那部分结论。少任何一边，「辩完达成的共识」都到不了真正
+  // 去改代码的那一方，用户点完「让它接着改」只会看到执行者照原报告改。
+  // 三样都取**钉死的那一轮**，不取链的当前轮（历史轮被裁定时两者不是一轮）。
+  const text = await freeManualRepairPrompt(taskId, run, {
+    round: round.round,
+    disputeUpheld: round.disputeResolution === "upheld",
+    ruledByAdvisor: byAdvisor,
+    reviewsAgain: byAdvisor && await followsUpOn(taskId, run.id),
+    resolutionNote: round.disputeResolutionNote ?? null,
+    debateClosing: await debateClosingOf(round.id),
+  });
+  return { text, round: { runId: run.id, round: round.round } };
+}
+
 async function deliverManualRepair(taskId: string, target: RepairTarget): Promise<void> {
   const abort = async (message: string) => {
     pendingRepairs.delete(taskId);
@@ -127,26 +152,9 @@ async function deliverManualRepair(taskId: string, target: RepairTarget): Promis
   try {
     const subject = await manualRepairSubject(taskId, target);
     if (typeof subject === "string") return void await abort(subject);
-    const { run, round } = subject;
-    const byAdvisor = round.disputeRuledBy === "advisor";
+    const message = await repairMessage(taskId, subject);
     const { continueTask } = await import("./orchestrator.js");
-    // 用户裁定「维持审查意见」之后的这一趟不再给驳回这条路（措辞见 free-review-prompts）。
-    // 辩论的收尾发言与用户写的裁定要点也在这里一并带上：前者执行者的会话里结构上没有，
-    // 后者是三档裁定表达不了的那部分结论。少任何一边，「辩完达成的共识」都到不了真正
-    // 去改代码的那一方，用户点完「让它接着改」只会看到执行者照原报告改。
-    // 三样都取**钉死的那一轮**，不取链的当前轮（历史轮被裁定时两者不是一轮）。
-    const delivered = await continueTask(
-      taskId,
-      await freeManualRepairPrompt(taskId, run, {
-        round: round.round,
-        disputeUpheld: round.disputeResolution === "upheld",
-        ruledByAdvisor: byAdvisor,
-        reviewsAgain: byAdvisor && await followsUpOn(taskId, run.id),
-        resolutionNote: round.disputeResolutionNote ?? null,
-        debateClosing: await debateClosingOf(round.id),
-      }),
-      { byBackend: true, recurrenceRound: { runId: run.id, round: round.round } },
-    );
+    const delivered = await continueTask(taskId, message.text, { byBackend: true, recurrenceRound: message.round });
     if (delivered === false) await abort("回合被其它执行抢占，消息未能投递");
   } catch (error) {
     await abort(error instanceof Error ? error.message : String(error));
@@ -156,8 +164,7 @@ async function deliverManualRepair(taskId: string, target: RepairTarget): Promis
 export async function startManualFreeReviewRepair(
   taskId: string,
   // `target`：用户在裁定里点名的那一轮（「让它接着改」）。不带 = 老按钮，修最近一条链的结论。
-  // `byAdvisor`：顾问裁定让它接着改（advice/decide.ts）——占着这条任务的正是它自己。
-  opts: { holdTurn?: boolean; target?: DisputeTarget | null; byAdvisor?: boolean } = {},
+  opts: { holdTurn?: boolean; target?: DisputeTarget | null } = {},
 ): Promise<FreeWorkflowApiState> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) throw new Error("任务不存在");
@@ -168,7 +175,7 @@ export async function startManualFreeReviewRepair(
   if (task.status === "backlog") throw new Error("任务尚未运行，没有可修复的审查意见");
   if (task.status === "running" || task.status === "queued") throw new Error("任务正在运行或排队，结束后再发起修复");
   if (task.question || task.resumePrompt) throw new Error("任务正等待答复或续跑，处理后再发起修复");
-  if (!opts.byAdvisor && await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
+  if (await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
   // 与即时派审同级的原子互斥：只查 DB status 挡不住「普通回合已 claim、尚未落 running」
   // 的窗口（审查实测：窗口里修复照样 200 并排到那个回合之后）。占位身份 dispatch，
   // 校验与排队注册整段占住；释放后修复消息才可能真正投递，投递回调里再重验一遍锚点。

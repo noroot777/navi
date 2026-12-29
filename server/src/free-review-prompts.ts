@@ -284,7 +284,9 @@ export async function freeManualRepairPrompt(
     (opts.disputeUpheld
       ? `你驳回过这一轮意见，${opts.ruledByAdvisor ? "顾问看过两边的说法，判定" : "用户已经裁定"}**不采纳这条驳回**，让你接着改。` +
         (noted ? `按下面【用户裁定时写给你的要点】和报告来改` : `这一次请照报告修复`) +
-        `，不要再驳回；确有做不到的地方就用 ask_question 说清楚，别默默跳过。\n`
+        (opts.ruledByAdvisor
+          ? `，这一轮不能再调 dispute_review。顾问给的做法你可以不认：按下面说的表态，写清依据和打算，然后继续修。\n`
+          : `，不要再驳回；确有做不到的地方就用 ask_question 说清楚，别默默跳过。\n`)
       : "") +
     `请先完整读取 [report.md](${freeReviewReportPath(taskId, run.id, round)})，再按第 ${round} 轮意见修复，不要扩大原任务边界。` +
     await recurrenceNote(taskId, run.id, round) +

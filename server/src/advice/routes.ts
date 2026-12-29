@@ -86,9 +86,10 @@ export function mountAdviceRoutes(api: Hono, guards: Guards): void {
   /** 最近的顾问记录，跨任务：结论、执行者表态、下一轮审查结果都在里面，用来看它准不准。 */
   api.get("/review-advices", async (c) => {
     const limit = Math.min(500, Math.max(1, Number(c.req.query("limit")) || 100));
-    const rows = await db.select().from(reviewAdvices).orderBy(desc(reviewAdvices.createdAt));
-    const visible = new Set(await visibleTaskIds(actorOf(c), [...new Set(rows.map((row) => row.taskId))]));
-    const shown = rows.filter((row) => visible.has(row.taskId)).slice(0, limit);
+    const asked = await db.selectDistinct({ taskId: reviewAdvices.taskId }).from(reviewAdvices);
+    const visible = [...await visibleTaskIds(actorOf(c), asked.map((row) => row.taskId))];
+    const shown = await db.select().from(reviewAdvices).where(inArray(reviewAdvices.taskId, visible))
+      .orderBy(desc(reviewAdvices.createdAt)).limit(limit);
     const titles = new Map(shown.length ? (await db.select({ id: tasks.id, title: tasks.title }).from(tasks)
       .where(inArray(tasks.id, [...new Set(shown.map((row) => row.taskId))]))).map((task) => [task.id, task.title]) : []);
     return c.json({ advices: (await adviceViews(shown)).map((advice) => ({ ...advice, taskTitle: titles.get(advice.taskId) ?? null })) });

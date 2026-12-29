@@ -269,7 +269,8 @@ export async function reconcileAdvices(): Promise<void> {
         continue;
       }
       if (row.status !== "running") {
-        if (row.resumeEpoch === task.directionEpoch) await deliverOwed(row);
+        // 等着摆题的不看世代：任务已经换了方向的，由摆题那一步收掉，不留一道永远等不到人的题。
+        if (row.resumeEpoch === task.directionEpoch || row.status === "awaiting_user") await deliverOwed(row);
       } else if (!row.launchedAt && row.trigger !== "dispute" && task.directionEpoch === row.epoch) await launchAdvice(row);
       else if (task.directionEpoch > row.epoch + 1) await failAdvice(row.id, "服务重启之后，任务已经换了方向", "superseded");
       else if (row.submission) await concludeAdvice(row);

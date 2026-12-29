@@ -14,6 +14,8 @@ import type { AgentType, QuestionItem, SessionRole } from "@navi/shared";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { agents, sessions, tasks } from "./db/schema.js";
+import { supersedeAskedAdvices } from "./advice/asked.js";
+import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { now } from "./util.js";
 import { withReviewAuthority, type ReviewAuthority } from "./review-ownership.js";
 import { recordReviewWait } from "./review-wait.js";
@@ -34,6 +36,8 @@ export interface AskInput {
    * 请求号重试时回放它，不再挂第二遍（重挂会把用户可能已经在答的那一问重新摆一次、再记一段等待）。
    */
   effect?: RequestEffect;
+  /** 跟提问同一笔落库的登记；抛出来就整笔不写（顾问把选择题摆出来时，用它认领那一笔欠账）。 */
+  within?: (transaction: ConclusionTransaction) => Promise<void>;
 }
 
 /**
@@ -61,6 +65,7 @@ export async function setTaskQuestion(input: AskInput): Promise<boolean> {
             : eq(tasks.activeDirectionToken, currentTurn.directionToken),
       )
     : eq(tasks.id, taskId);
+  let advicesMoved = false;
   const updated = await withReviewAuthority(input.reviewAuthority, async (transaction) => {
     if (currentTurn) {
       const slot = (await transaction.select({ question: tasks.question, dispatchSuggestions: tasks.dispatchSuggestions, dispatchPlan: tasks.dispatchPlan })
@@ -78,6 +83,8 @@ export async function setTaskQuestion(input: AskInput): Promise<boolean> {
       .where(where)
       .returning({ id: tasks.id });
     if (updated.length) {
+      advicesMoved = await supersedeAskedAdvices(transaction, taskId);
+      await input.within?.(transaction);
       const task = (await transaction.select().from(tasks).where(eq(tasks.id, taskId)))[0]!;
       await recordReviewWait(transaction, task, "question", input.waitOrigin ? { kind: input.waitOrigin } : undefined);
       if (input.effect) await markRequestEffect(transaction, input.effect.request, input.effect.answer);
@@ -85,6 +92,7 @@ export async function setTaskQuestion(input: AskInput): Promise<boolean> {
     return updated;
   });
   if (!updated.length) return false;
+  if (advicesMoved) bus.publish({ type: "task.review", taskId });
   bus.publish({
     type: "task.question",
     taskId,

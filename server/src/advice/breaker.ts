@@ -8,7 +8,7 @@
 //
 // 自动复审的次数用完时也问：那一刻本来就停着等用户，先把顾问的判断备好；纯技术的结论不越过用户定的次数自己
 // 开修，等他点「按意见修复」时随交接带上。
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { REVIEW_ADVICE_STANCE_LABELS, type AdviceQuestion, type ReviewAdviceStanceKind } from "@navi/shared/review-advice";
 import { readsPlain } from "../choice-question-check.js";
 import { db } from "../db/index.js";
@@ -133,6 +133,9 @@ export async function adviseBreaker(state: EvidenceRow, run: RunRow, opts: { rep
         await assertReviewAuthority(transaction, authority);
         const fresh = (await transaction.select().from(tasks).where(eq(tasks.id, run.taskId)))[0];
         if (!fresh || fresh.directionEpoch !== authority.target?.directionEpoch || fresh.directionEpoch !== values.epoch) throw new ReviewSuperseded();
+        // 审查都出结论了，之前那次询问（要是还挂着没收掉）问的已经不是这一轮。
+        await transaction.update(reviewAdvices).set({ status: "superseded", endedNote: "还没问完，又有了新一轮审查", finishedAt: opts.at })
+          .where(and(eq(reviewAdvices.taskId, run.taskId), eq(reviewAdvices.status, "running")));
         await transaction.insert(reviewAdvices).values(values);
         if (opts.repair) await armFollowUpFreeReview(run.taskId, run, opts.at, transaction);
       });

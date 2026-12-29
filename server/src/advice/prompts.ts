@@ -79,13 +79,14 @@ const stanceAsk = (taskId: string) => `\n\n**动手之前先表态**：调 respo
 
 /**
  * 随修复交接附上的那一段；这一轮没问过顾问、或者没问出结果，就是空串（交接与没有顾问时逐字节相同）。
- * `ruled` = 这一轮是顾问看过执行者的驳回之后让接着改的：驳回已经有了裁定，不再要表态。
+ * 看驳回的也要表态：审查意见已经裁过、不能再驳，顾问给的做法仍然可以不认。
  */
 export function repairAdviceSection(row: AdviceRow): string {
   const body = row.overturnedAt ? "" : adviceBody(row);
   if (!body) return "";
   const head = `\n\n【顾问先看过这个问题的方向】\n${body}`;
-  if (row.trigger === "dispute") return head;
+  // 看驳回、由用户裁的：他的裁定和要点在交接正文里已经有了。
+  if (row.trigger === "dispute" && row.decidedBy !== "advisor") return head;
   if (row.decidedBy === null) return `${head}\n它判断不了该怎么定，以上只供参考，照报告修。`;
   if (row.decidedBy === "user") return `${head}\n${userPicked(row)}`;
   return head + (row.conclusion === "incomplete" ? "\n上面列的位置这一次全部改完。" : "") + (row.stance ? "" : stanceAsk(row.taskId));
