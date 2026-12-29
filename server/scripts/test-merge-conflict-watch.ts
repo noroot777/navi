@@ -29,6 +29,7 @@ const { mergeOutcome } = await import("../src/merge-conflict-check.js");
 const { sweepConflictHandoffs } = await import("../src/conflict-recovery.js");
 const { bus } = await import("../src/bus.js");
 const { adviceById, adviceValues, moveAdvice, patchAdvice, takeOwed } = await import("../src/advice/store.js");
+const { deliverOwed } = await import("../src/advice/decide.js");
 const { requestAdvice } = await import("../src/advice/run.js");
 const { startDiscussion } = await import("../src/discussion.js");
 const { startFreeReview } = await import("../src/free-workflow.js");
@@ -226,13 +227,14 @@ try {
     await scanMergeConflicts();
     assert.ok(await mark(seen));
     const revisionOf = async () => (await snapshot(seen)).backgroundRevision ?? 0;
+    let turns = 0;
     const hidden = async (why: RegExp, aside: string) => {
       assert.equal(await mark(seen), null, `不标（${why.source}）`);
       assert.equal((await snapshot(seen)).aside, aside, "快照上写着此刻归谁，门禁那一路照它收起");
       const refused = await click(seen);
       assert.equal(refused.status, 409);
       assert.match(await errorOf(refused), why);
-      assert.equal(inputsOf(seen).length, 0);
+      assert.equal(inputsOf(seen).length, turns);
     };
     const epoch = (await row(seen)).directionEpoch;
     const base = await revisionOf();
@@ -253,6 +255,20 @@ try {
     await patchAdvice({ id: "advice", taskId: seen }, { resumeEpoch: epoch + 1 });
     assert.ok(await mark(seen));
     await patchAdvice({ id: "advice", taskId: seen }, { resumeEpoch: null });
+    // 真的把活交给执行者、它做完了：占着的那一段是方向往前走才结束的，顾问那一行一个字没动，版本照样得往前走。
+    await patchAdvice({ id: "advice", taskId: seen }, { trigger: "manual", conclusion: "incomplete", decidedBy: "advisor", resumeEpoch: epoch });
+    const held = await snapshot(seen);
+    assert.equal(held.aside, "advice");
+    await deliverOwed((await adviceById("advice"))!);
+    await until("执行者收到", () => inputsOf(seen).length === 1);
+    release(seen);
+    await quiet(seen);
+    const after = await snapshot(seen);
+    assert.equal(after.aside, undefined);
+    assert.ok(after.mergeConflict, "没解掉：标记回来");
+    assert.ok(after.backgroundRevision! > held.backgroundRevision!, "之前那份旧快照迟到了也盖不掉它");
+    hold(seen);
+    turns = 1;
 
     const at = new Date().toISOString();
     await db.insert(freeReviewRuns).values({ id: "review", taskId: seen, reviewerName: "审查者", agentType: "claude", checkMode: "logic",
@@ -274,7 +290,7 @@ try {
     await patchAdvice({ id: "advice", taskId: seen }, { status: "decided" });
     release(seen);
     runs.releaseTurn(seen, turn);
-    await until("送到", () => inputsOf(seen).length === 1);
+    await until("送到", () => inputsOf(seen).length === 2);
     await quiet(seen);
     console.log("✓ W8 审查、讨论、顾问还没说完时不标不接，说完自己回来");
   }

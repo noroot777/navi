@@ -51,6 +51,16 @@ export async function ensureTaskBackgroundSchema(client: Client): Promise<void> 
       ${bumpRun("NEW")}
     END;
   `);
+  // 后台事实里也用到任务行自己的几列：冲突标记看它是不是在等合并，顾问占没占着看方向世代。它们一变，那几格就可能跟着
+  // 变，版本也要往前走 —— 不然同一个版本号下会有两份不一样的事实，迟到的旧快照就能盖掉新的。
+  const taskColumns = ["status", "stage", "archived", "use_worktree", "workflow", "workflow_at", "direction_epoch"];
+  await client.executeMultiple(`
+    CREATE TRIGGER IF NOT EXISTS tasks_background_update AFTER UPDATE OF ${taskColumns.join(", ")} ON tasks
+      WHEN ${taskColumns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ")} BEGIN
+      INSERT INTO task_background_revisions (task_id, revision) VALUES (NEW.id, 1)
+        ON CONFLICT(task_id) DO UPDATE SET revision = revision + 1;
+    END;
+  `);
   for (const { table, columns, rowLifecycle } of watched) {
     const changed = columns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ");
     const bump = (record: string, condition = "1") => `

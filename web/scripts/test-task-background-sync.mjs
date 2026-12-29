@@ -35,6 +35,11 @@ for (const field of ["acceptGateRunning", "monitorRunning", "upstreamStalled", "
     assert.equal(merge([started], [legacy])[0][field], true);
     assert.equal(merge([legacy], [started])[0][field], true);
     assert.deepEqual(merge([started], [started])[0], started);
+    // 同一个版本号、按旧任务行算出来的那一份迟到了：跟着新的任务行走。
+    const freshRow = { ...ended, updatedAt: "2026-10-24T00:02:00Z" };
+    const lateRow = { ...started, backgroundRevision: 2 };
+    assert.deepEqual(merge([freshRow], [lateRow])[0], freshRow);
+    assert.deepEqual(merge([lateRow], [freshRow])[0], freshRow);
   }
 }
 const both = { ...base, acceptGateRunning: true, monitorRunning: true, upstreamStalled: true, disputeOpen: true, backgroundRevision: 3 };
