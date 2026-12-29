@@ -214,7 +214,7 @@ export function ReplyBox({
   // 答题卡展开着（连同它收回去那一下）：平常的框和它的全部浮层都不挂，草稿原样留着（QuestionSlot.tsx）。
   // 框里的工具（选执行器、发送设置、截图批注、更多）跟着框一起卸掉；框外这几层（补全、引用、`@`
   // 之后选模型）在下面逐个按 covering 让开。由宿主开着的那两层顺手关上，收起时不再自己弹回来。
-  const takeover = useQuestionTakeover(onAnswer && !suggestion.holdsQuestion ? task : null);
+  const takeover = useQuestionTakeover(onAnswer && !suggestion.holdsQuestion && !override?.holdsQuestion ? task : null);
   // 计划定稿后的「实施此计划？」也照这套占住回复框（PlanReadyCard.tsx）；有题在问、框被别的事接管时让开。
   useResourceRoots();
   const planTakeover = usePlanTakeover(task.id, takeover.card || take ? null : readyPlanFor(task, conversationItems ?? []));
@@ -575,7 +575,7 @@ export function ReplyBox({
         {take && "body" in take && take.body}
         <div className="task-reply-actions">
           <AttachmentPicker addFiles={uploads.addFiles} disabled={gate.mute || sending || commandActive || (!!take && !activeOverride?.attachable)} />
-          {actions}
+          {take && activeOverride?.bare ? null : actions}
           {/* 截图批注、预览日志用得少，收进「更多」。 */}
           <IconMenu side="above" buttonRef={moreButton} className="task-reply-more" items={[
             { label: draft.screenshot ? "继续批注" : "截图批注", icon: <PencilSimple size={15} />,

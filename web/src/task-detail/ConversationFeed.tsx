@@ -3,6 +3,7 @@ import { Fragment, memo, useContext, useMemo, useRef, useState, type ReactNode }
 import { File, ShieldCheck } from "@phosphor-icons/react";
 import type { Session, TaskListItem } from "@navi/shared";
 import type { FreeReviewRun, TaskDiscussion } from "@navi/shared";
+import type { ReviewAdvice } from "@navi/shared/review-advice";
 import type { TaskCreationOrigin } from "@navi/shared/task-origin";
 import type { ConversationEventItem, ConversationItem, ConversationSource } from "./conversationModel.ts";
 import { conversationTailKey } from "./conversationModel.ts";
@@ -25,10 +26,12 @@ import { MessageAttachments } from "./Attachments.tsx";
 import { conversationFeedRows, reviewLaneMessageRoles, type ReviewLaneMessageRole } from "./conversationReviewLanes.ts";
 import { conversationDebateRows } from "./conversationDebateRows.ts";
 import { conversationDiscussionRows } from "./conversationDiscussionRows.ts";
+import { conversationAdviceRows } from "./conversationAdviceRows.ts";
 import { conversationSystemRows, laneReceipts, laneTailFootnote, type ConversationFootnoteRow, type TurnReceipt } from "./conversationSystemRows.ts";
 import { DebateBubble } from "./DebateBubble.tsx";
 import { discussionLive } from "../free-workflow/discussionModel.ts";
 import { DiscussionBubble } from "./DiscussionBubble.tsx";
+import { AdviceBubble, type AdviceBubbleActions } from "./AdviceBubble.tsx";
 import { laneRoundOpener } from "./reviewLaneLinks.ts";
 import type { ConversationReviewLane } from "./conversationReviewLanes.ts";
 import { reviewPanelSources, reviewTargetLocatable, type ReviewTarget } from "../review/reviewTarget.ts";
@@ -265,6 +268,8 @@ export function ConversationFeed({
   onAskSideChat,
   reviews,
   discussions,
+  advices,
+  adviceActions,
   onOpenReviewPanel,
   onOpenMonitorPanel,
   onOpenTask,
@@ -302,6 +307,10 @@ export function ConversationFeed({
   reviews?: readonly FreeReviewRun[] | null;
   /** 这条任务上的讨论（落盘记录）：一场折成一颗讨论气泡，靠它配。 */
   discussions?: readonly TaskDiscussion[] | null;
+  /** 这条任务上每一次请顾问（落盘记录）：一次折成一颗顾问气泡，靠它配。 */
+  advices?: readonly ReviewAdvice[] | null;
+  /** 那颗气泡上此刻给哪几颗键（推翻、再请一次）。不给就一颗都没有（只读视图）。 */
+  adviceActions?: (advice: ReviewAdvice) => AdviceBubbleActions;
   /**
    * 打开右侧审查格的那一轮：会话里那颗审查结论 / 辩论气泡被点了。不给（只读的会话视图、团队时间线
    * 都没有那块面板）就在气泡下面就地摊开，不给一颗点了没反应的键。
@@ -391,9 +400,12 @@ export function ConversationFeed({
   const launched = new Set(history.records.flatMap((record) => dispatchLaunchOf(record)?.map((launch) => launch.id) ?? []));
   const shownAsides = (asides ?? []).filter((aside) => !aside.dispatchedTaskId || !launched.has(aside.dispatchedTaskId));
   const { rows, receipts, footnotes } = conversationSystemRows(
-    conversationDiscussionRows(conversationDebateRows(feedRows, { reviews }), { discussions }),
+    conversationAdviceRows(conversationDiscussionRows(conversationDebateRows(feedRows, { reviews }), { discussions }), { advices }),
     { failures: crashed, context: noticeContext, causes, held: actions.held, onScreen },
   );
+  const lastRow = rows.at(-1);
+  // 顾问那颗在看的时候也一样：它就是此刻「活的」那一个。
+  const adviceRunning = lastRow?.kind === "advice-lane" && lastRow.advice?.status === "running";
   // 一轮审查里（审查者气泡下面摊开的那一轮、记录里点开的那一轮）的旁注同样记在审查者
   // 那一回合上（见 laneReceipts）。
   const shownLanes: ConversationReviewLane[] = [
@@ -576,6 +588,17 @@ export function ConversationFeed({
                 </Fragment>
               );
             }
+            if (row.kind === "advice-lane") {
+              const note = row.advice?.userNote;
+              return (
+                <Fragment key={row.id}>
+                  {note && <UserBubble id={`${row.id}:note`} author="你" text={note} attachments={[]} at={row.advice!.createdAt} />}
+                  <AdviceBubble row={row} task={task} advices={advices} current={row === lastRow}
+                    actions={row.advice && adviceActions?.(row.advice) || { overturn: null, again: null }}
+                    fallback={row.items.map((item) => renderItem(item, true))} />
+                </Fragment>
+              );
+            }
             // 收了口的审查轮不在这里（它是上面那一行审查结论）；走到这里的是还没出结论的那一轮。
             const tail = laneTailFootnote(lanes.get(row.id)!);
             return (
@@ -584,7 +607,7 @@ export function ConversationFeed({
             );
           })}
           {/* 等它开口的那一段只有一行进行条（run-2）；排着队时字不动，原因指上去看。 */}
-          {activityPhase && !loading && !error && !reviewRunning && (task.status === "queued"
+          {activityPhase && !loading && !error && !reviewRunning && !adviceRunning && (task.status === "queued"
             ? <LiveStrip still since={null} text={queuedCopy?.title ?? "排着队"} tip={queuedCopy?.detail} />
             : <LiveStrip since={task.liveSince} agent={liveActor?.agentType}
                 text={liveDraft ? draftingLabel(liveDraft) : task.mergeConflict?.handoff?.state === "working" ? RESOLVING_TEXT : undefined} />)}

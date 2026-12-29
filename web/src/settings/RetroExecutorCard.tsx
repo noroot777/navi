@@ -8,7 +8,6 @@ import { executorProfileFor, parseExecutorValue, registeredAgentTypes } from "..
 import { useHostInfo } from "../lib/useHostInfo.ts";
 import { useExecutorCatalog } from "../workflow/executorCatalog.ts";
 import { RetroModeRow } from "./RetroModeRow.tsx";
-import "./retro-settings.css";
 
 // 「工作回顾」后台整理用哪个执行器（服务端 retro/model.ts 解析）。选谁干活统一是那颗三段胶囊。
 //
@@ -93,7 +92,7 @@ export function RetroExecutorCard({ settings, loading, readOnly, onSettings, not
               {readOnly && <><br />这是整台机器的后台行为，只有实例管理员能改。</>}
             </small>
           </div>
-          <div className="retro-executor-field">
+          <div className="settings-row-picker">
             <ExecutorPickerField
               label="回顾由谁整理"
               value={draft.executorId}

@@ -88,12 +88,9 @@ export const DISPUTE_PROSE_LABELS = {
   defer: "它认可、但说该另开任务的那几条",
 } as const;
 
-/** 「裁定」那一段：哪一档（按钮原话），附的话折着。 */
+/** 「裁定」那一段：哪一档（按钮原话；顾问替你定的写明），附的话折着。 */
 export function rulingText(dispute: FreeReviewDispute): string | null {
-  if (dispute.resolution) {
-    return dispute.resolution === "upheld" ? RESOLUTIONS.upheld.button
-      : dispute.resolution === "withdrawn" ? RESOLUTIONS.withdrawn.button : RESOLUTIONS.deferred.button;
-  }
+  if (dispute.resolution) return `${RESOLUTIONS[dispute.resolution].button}${dispute.ruledBy === "advisor" ? "（顾问定的）" : ""}`;
   return dispute.supersededAt ? "没有裁定，另派了一轮审查" : null;
 }
 

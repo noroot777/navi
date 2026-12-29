@@ -92,7 +92,7 @@ export function reviewProgress(lane: ConversationReviewLane, task: ReviewTaskFac
  * 拿它来显示就是逐字抖；等它说完这一句，气泡才换字。最近一回合一句完整的话都还没有（只跑了命令），
  * 就往前一回合找。
  */
-function latestSaid(own: readonly AgentItem[], active: boolean): string | null {
+export function latestSaid(own: readonly AgentItem[], active: boolean): string | null {
   for (let index = own.length - 1; index >= 0; index -= 1) {
     const item = own[index]!;
     const sentence = lastSentence(item.markdown, active && !item.endedAt);
@@ -138,7 +138,7 @@ function plainLine(line: string): string | null {
  * 此刻在跑的那一步：还在说的那一回合，最后一段只有动作、动作之后还没出字。段落的排法是「先动作、
  * 后正文」（turnDocument 把每段的动作摆在那段正文前面），所以最后一段的正文一出来，那一步就做完了。
  */
-function currentStep(item: AgentItem | undefined): string | null {
+export function currentStep(item: AgentItem | undefined): string | null {
   if (!item || item.endedAt) return null;
   const segment = item.segments.at(-1);
   if (!segment || segment.markdown.trim() || !segment.events.some(isVisibleExecutionEvent)) return null;

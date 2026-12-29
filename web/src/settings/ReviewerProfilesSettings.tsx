@@ -15,6 +15,7 @@ import {
 } from "../free-workflow/ReviewerProfileFields.tsx";
 import { reviewerDeleteMessage } from "../free-workflow/freeReviewCopy.ts";
 import { reviewerProfilesStore } from "../free-workflow/reviewerProfilesStore.ts";
+import { ReviewAdvisorSettings } from "./ReviewAdvisorSettings.tsx";
 
 /** 正在编辑哪一位：某个审查者的 id，或者「新建」那一张空表。 */
 const NEW = "new";
@@ -196,6 +197,7 @@ export function ReviewerProfilesSettings({ notify }: { notify: (message: string)
           ))}
         </div>
       </section>
+      <ReviewAdvisorSettings profiles={profiles} notify={notify} />
       {deleteTarget && <ConfirmDialog title="删除审查者" message={reviewerDeleteMessage(deleteTarget.name)} confirmLabel="删除" danger busy={busy} onConfirm={() => void remove()} onClose={() => setDeleteTarget(null)} />}
     </>
   );

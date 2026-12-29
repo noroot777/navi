@@ -35,6 +35,10 @@
   .reply-act:not(.is-busy, .is-armed, [aria-pressed="true"], .is-repair) > span { display: none; }
   .reply-act:not(.is-busy, .is-armed, [aria-pressed="true"], .is-repair) { width: 28px; justify-content: center; padding: 0; }
 }
+/* 手机那么窄时，已预约的那颗也收成图标（圆点还在），把位置让给发送键。 */
+@container (max-width: 420px) {
+  .reply-act.is-armed > span { display: none; }
+}
 .task-reply-icon,
 .task-send-button { display: grid; width: 29px; height: 29px; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--muted); }
 .task-reply-icon:hover:not(:disabled) { background: var(--raised); color: var(--ink); }

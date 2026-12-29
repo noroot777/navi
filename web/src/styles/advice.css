@@ -1,0 +1,81 @@
+/* 顾问：会话里那颗气泡（AdviceBubble，骨架和辩论、讨论气泡同一副，见 reviewer-turn.css、dispute-ruling.css）、回复框
+   顶上它摆的选项（AdviceDock / AdviceChoiceTable，左侧抽屉的记录里也是这一张）。只用主题变量，浅色深色同一套。 */
+
+/* 有结论、等你选的那一句是正文的字；了结以后缩回小灰字（.debate-bubble 那几条）。 */
+.advice-bubble .debate-bubble-say b { white-space: nowrap; }
+/* 气泡里结论下面的那几行：替你定了什么、你定了什么、执行者怎么看。 */
+.advice-line { margin: 0; padding: 0 16px 8px; color: var(--muted); font-size: calc(12.5px * var(--font-scale)); line-height: 1.6; overflow-wrap: anywhere; }
+.review-verdict-text + .advice-line { margin-top: -3px; }
+.advice-line b { margin-right: 8px; color: color-mix(in oklab, var(--ink) 70%, var(--muted)); font-weight: var(--w-medium); }
+/* 不采纳的依据：最多三行，全文在抽屉里。 */
+.advice-reason { display: -webkit-box; overflow: hidden; margin-top: 2px; color: var(--faint); -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.advice-overturn {
+  margin-left: 10px;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line2);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.advice-overturn:hover { text-decoration-color: currentColor; }
+.advice-overturn[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.advice-overturn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 2px; }
+@media (hover: hover) { .advice-line { padding: 0 15px 7px; } }
+
+/* 气泡下面靠右那一句：要你动手的，连同「再请一次」。 */
+.advice-after { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 10px; margin: 6px 2px 0 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.6; text-align: right; }
+
+/* —— 几个选项：一行一个，三列对齐，列名只在最上面写一次 —— */
+.advice-choices { --advice-cols: minmax(7em, 1fr) minmax(0, 1.6fr) minmax(0, 1.4fr); container: advice-choices / inline-size; display: grid; gap: 1px; margin: 6px 0; font-size: var(--t-sm); line-height: 1.55; }
+.advice-choice-head,
+.advice-choice { display: grid; grid-template-columns: var(--advice-cols); gap: 0 16px; padding: 6px 12px; text-align: left; }
+.advice-choice-head { padding-block: 0; color: var(--faint); font-size: var(--t-xs); }
+.advice-choice { width: 100%; border: 0; background: transparent; color: var(--muted); font: inherit; overflow-wrap: anywhere; }
+.advice-choice > b { color: var(--ink); font-weight: var(--w-medium); }
+.advice-choice > span > i { display: none; }
+.advice-choice > small { grid-column: 1 / -1; color: var(--muted); font-size: var(--t-xs); }
+.advice-choice em { margin-left: 6px; color: var(--faint); font-size: var(--t-xs); font-style: normal; font-weight: 400; white-space: nowrap; }
+.advice-choices.is-pickable { max-height: min(42vh, 380px); overflow-y: auto; margin: 6px 6px 0; }
+.advice-choices.is-pickable > .advice-choice,
+.advice-choices.is-pickable > .advice-choice-head { padding-inline: 6px; }
+.advice-choices.is-pickable > .advice-choice { border-radius: 7px; cursor: pointer; transition: background-color var(--dur-1) var(--ease-out); }
+.advice-choices.is-pickable > .advice-choice:hover:not(:disabled) { background: var(--raised); }
+.advice-choice[aria-pressed="true"] { background: var(--overlay); color: var(--ink); }
+.advice-choice:disabled { cursor: default; }
+.advice-choice:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.debate-record-seg .advice-choices { margin-top: 10px; }
+.debate-record-seg .advice-choice,
+.debate-record-seg .advice-choice-head { padding-inline: 0; }
+
+/* 「自己写」和「按推荐的来」；此刻选不了时前面写为什么。 */
+.advice-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; padding: 4px 6px 7px 12px; }
+.advice-pick > span { flex: 1 1 240px; min-width: 0; color: var(--muted); font-size: var(--t-xs); line-height: 1.6; overflow-wrap: anywhere; }
+.advice-pick-go {
+  height: 28px;
+  border: 1px solid var(--line2);
+  border-radius: 7px;
+  background: transparent;
+  padding: 0 11px;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-sm);
+  font-weight: var(--w-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.advice-pick-go:hover:not(:disabled) { background: var(--raised); }
+.advice-pick-go:disabled { opacity: .4; cursor: default; }
+.advice-pick-go:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.advice-dock > .ruling-lead:last-child { padding-bottom: 9px; }
+.advice-back > button { margin-left: 0; }
+
+/* 窄了（手机，或窄的左侧抽屉）每个选项自己堆成三行，列名跟着那一格走。 */
+@container advice-choices (max-width: 480px) {
+  .advice-choice-head { display: none; }
+  .advice-choice { grid-template-columns: minmax(0, 1fr); gap: 1px; padding-block: 7px; }
+  .advice-choice > span > i { display: inline; margin-right: 8px; color: var(--faint); font-style: normal; }
+}
