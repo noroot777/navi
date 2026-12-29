@@ -33,7 +33,7 @@ import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
 import { api, git, makeRepo, pairWithPeer, startFakePeer, startPeer } from "./handoff-test-utils.js";
 import { checkOutboundStates } from "./handoff-state-check.js";
@@ -110,7 +110,10 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
     mode: "single", status: "paused", agentType: "claude",
     useWorktree: true, worktreeBase: "main", workflowMode: "free",
     resumePrompt: "继续:完成第二步",
-    deliverables: JSON.stringify({ at: "2026-08-19T08:00:00.000Z", items: [{ path: "feature.txt", note: "成品", size: 1, mtime: null, digest: null, at: "2026-08-19T08:00:00.000Z" }] }),
+    deliverables: JSON.stringify({ at: "2026-08-19T08:00:00.000Z", items: [{
+      ref: `${taskId}:out/成片.srt`, abs: "/src/out/成片.srt", kind: "file", at: "2026-08-19T08:00:00.000Z", listed: true, note: "成品",
+      version: { key: "0123456789ab", path: "out/成片.srt", size: 6, mtime: null, digest: null },
+    }] }),
     createdAt: "2026-08-19T08:00:00.000Z", updatedAt: "2026-08-19T08:00:00.000Z",
   }]);
   // 定时计划 + 一条引用附件的待发送消息:都该随任务迁移(schedules 按 taskId 查,
@@ -126,6 +129,11 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
     sendAt: "2027-01-01T09:00:00.000Z", status: "pending",
     createdAt: "2026-08-19T08:10:00.000Z", sentAt: null, deliveringSince: null,
   });
+
+  // 交付时存下的那一份成品：不在 git 里，跟着运行目录走。
+  const deliveredDir = join(dirname(sessionTranscriptPath(taskId, "s")), "delivered/0123456789ab/out");
+  mkdirSync(deliveredDir, { recursive: true });
+  writeFileSync(join(deliveredDir, "成片.srt"), "字幕");
 
   // worktree 上一个已提交改动 + 一个未提交改动(该被 WIP 提交带走)。
   const ws = await prepareWorktree(srcRepo, taskId, "main");
@@ -325,8 +333,10 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
   assert.match(peerTask.handoff.notice!, /【任务接力】/);
   assert.doesNotMatch(peerTask.resumePrompt!, /【任务接力】/, "前言不该再占 resume_prompt");
   assert.match(peerTask.resumePrompt!, /继续:完成第二步/, "源机的 checkpoint 指令应原样保留");
-  const { artifacts } = await api<{ artifacts: { path: string; note?: string }[] }>(peerUrl, `/tasks/${taskId}/artifacts`);
-  assert.deepEqual(artifacts.map(({ path, note }) => ({ path, note })), [{ path: "feature.txt", note: "成品" }], "交付时列的清单跟着任务走");
+  const { artifacts } = await api<{ artifacts: { path: string; name: string; note?: string; state?: string }[] }>(peerUrl, `/tasks/${taskId}/artifacts`);
+  assert.deepEqual(artifacts.map(({ name, note, state }) => ({ name, note, state })), [{ name: "成片.srt", note: "成品", state: undefined }], "交付时列的清单跟着任务走");
+  const { file: carried } = await api<{ file: { text: string } }>(peerUrl, `/tasks/${taskId}/file?path=${encodeURIComponent(artifacts[0]!.path)}`);
+  assert.equal(carried.text, "字幕", "存下的那一份也一起带过来");
   const dstWs = worktreePathFor(dstRepo, taskId);
   assert.match(peerTask.handoff.notice!, new RegExp(dstWs.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "前言应指出新工作目录");
 

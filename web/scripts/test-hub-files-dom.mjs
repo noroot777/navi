@@ -76,7 +76,7 @@ try {
       if (url.pathname.endsWith("/files")) return json(200, { root: ROOT, path: "", entries: [], truncated: false, git: { changes: [], truncated: false, error: null } });
       if (url.pathname.endsWith("/artifacts")) {
         const artifact = { path: "docs/周报.docx", name: "周报.docx", dir: "docs", kind: "doc", size: 2048, mtime: AT, state: "changed" };
-        return json(200, { artifacts: [artifact], localOpen: false });
+        return json(200, { artifacts: [artifact] });
       }
       if (url.pathname.endsWith("/file") && FILES[path]) {
         await stage.hold;

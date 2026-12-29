@@ -13,7 +13,7 @@ import { settlePage } from "./wait-until.mjs";
 //    所以那儿只留按钮；在输入框里打字更不许翻；
 // ④ 一组只有一个的时候整组控件都不出现（「1 / 1」和两颗点不动的箭头是噪音）。
 //
-// 顺带钉生成物面板自己的版式：说明跟着名字、同名的分得清、变过和没了的如实标、外面的文件怎么开、空的时候去哪找。
+// 顺带钉生成物面板自己的版式：说明跟着名字、同名的分得清、变过和没了的如实标、只给程序认的那段地址不露出来、空的时候去哪找。
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const web = await startWebServer();
@@ -24,8 +24,9 @@ const PNG = Buffer.from(
   "base64",
 );
 
-const artifact = (path, kind, extra = {}) => ({
-  path,
+/** 地址跟真的一样，前面带着「谁交的、哪一份」；`by` 是哪个成员。 */
+const artifact = (path, kind, extra = {}, by = "task-1") => ({
+  path: `.navi-delivered/${by}.key${path.length}/${path}`,
   name: path.split("/").at(-1),
   dir: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "",
   kind,
@@ -38,20 +39,16 @@ let artifacts = [
   artifact("shots/one.png", "image"),
   artifact("shots/two.png", "image"),
   artifact("shots/three.png", "image"),
-  // 原图没了，正文贴它时存过副本；没存过的那张只剩名字。两张都不进翻页那一串。
-  artifact("/tmp/gone.png", "image", { size: null, mtime: null, state: "missing", copy: "abcdefghijkl-gone.png" }),
+  // 没了的只剩名字，不进翻页那一串。
   artifact("shots/lost.png", "image", { size: null, mtime: null, state: "missing" }),
   artifact("pages/first.html", "page", { note: "首页改版的样机" }),
-  artifact("pages/second.html", "page", { state: "changed" }),
+  artifact("pages/second.html", "page", { state: "changed", kept: true }),
   artifact("clips/only.mp4", "video", { note: "成片，横屏" }),
   artifact("clips/抖音/配音.mp3", "audio"),
   artifact("clips/小红书/配音.mp3", "audio"),
   // 团队里两个人在各自的工作目录交了同一个路径：是两份不同的文件。
   artifact("docs/方案.md", "doc"),
-  artifact("docs/方案.md", "doc", { owner: { taskId: "member-1", title: "写方案的成员" } }),
-  // 工作目录外面的：表格放在本机程序打不开的地方，成片打得开。
-  artifact("/Users/someone/Downloads/账单.xlsx", "doc", { outside: { openable: false } }),
-  artifact("/Users/someone/Movies/旁白.wav", "audio", { outside: { openable: true } }),
+  artifact("docs/方案.md", "doc", { by: "写方案的成员" }, "member-1"),
 ];
 
 // 文件树那一层：图片和文本混着摆，正是审查里翻出类别的那种目录。
@@ -77,21 +74,11 @@ let browser;
 try {
   browser = await launchChrome();
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  const opened = [];
-  await page.route("**/api/open-local**", (route) => {
-    opened.push(`open ${new URL(route.request().url()).searchParams.get("path")}`);
-    return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
-  });
-  await page.route("**/api/uploads/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: PNG }));
   await page.route("**/api/tasks/**", async (route) => {
     const url = new URL(route.request().url());
     const json = (body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     if (url.pathname.endsWith("/artifacts")) {
-      return json({ artifacts, localOpen: true });
-    }
-    if (url.pathname.endsWith("/artifacts/reveal")) {
-      opened.push(`reveal ${route.request().postDataJSON().path}`);
-      return json({ ok: true });
+      return json({ artifacts });
     }
     if (url.pathname.endsWith("/files")) return json(listing);
     if (url.pathname.endsWith("/file/locate")) {
@@ -114,7 +101,7 @@ try {
           size: 2048,
           mtime: "2026-09-28T02:00:00.000Z",
           kind: image ? "image" : "text",
-          text: image ? null : path.endsWith(".md") ? `${url.pathname.split("/")[3]} 的这一份，[看样机](样机.html)` : `<!doctype html><!-- ${path} -->`,
+          text: image ? null : path.endsWith("方案.md") ? `${path.split("/")[1].split(".")[0]} 的这一份，[看样机](样机.html)，[出不去](../../../../秘密.md)，写在 \`src/a.ts\`` : `<!doctype html><!-- ${path} -->`,
           truncated: false,
           absPath: `/tmp/file-reel/${path}`,
           mime: image ? "image/png" : "text/html",
@@ -134,8 +121,8 @@ try {
   await card("one.png").waitFor();
 
   // 生成物面板的版式：图片和视频出缩略图，其余一行一条；说明跟着名字，目录、大小、时间指上去才看。
-  assert.equal(await page.locator(".artifacts__thumb-card").count(), 6, "五张图 + 一段视频出缩略图");
-  assert.equal(await page.locator(".artifacts__line").count(), 8, "两个网页、两份方案、一份表格、三份音频，一行一条");
+  assert.equal(await page.locator(".artifacts__thumb-card").count(), 5, "四张图 + 一段视频出缩略图");
+  assert.equal(await page.locator(".artifacts__line").count(), 6, "两个网页、两份方案、两份音频，一行一条");
   assert.match(await card("first.html").innerText(), /^\s*first\.html\s+首页改版的样机\s*$/);
   assert.match(await card("only.mp4").innerText(), /only\.mp4\s+成片，横屏/);
   assert.match(await card("second.html").innerText(), /后来改过/);
@@ -148,22 +135,20 @@ try {
   // 同名的两份带上分得清彼此的那一层目录。
   assert.match(await page.locator("section[aria-label='音频']").innerText(), /抖音[\s\S]*小红书/);
 
-  // 外面的文件：打得开的交给本机程序，打不开的在文件夹里指出来。没了的点不动，也不给「打开」。
-  await card("旁白.wav").click();
-  await card("账单.xlsx").click();
-  await settlePage(page);
-  assert.deepEqual(opened, ["open /Users/someone/Movies/旁白.wav", "reveal /Users/someone/Downloads/账单.xlsx"]);
+  // 没了的点不动，也不给「打开」。改过的说清楚打开的是哪一份。
   assert.equal(await card("lost.png").getAttribute("aria-disabled"), "true");
   assert.equal(await page.getByRole("button", { name: "用本机应用打开 lost.png" }).count(), 0);
-  // 存过副本的那张照样看得了大图。
-  await card("gone.png").click();
-  await page.locator("[role='dialog'] img").first().waitFor();
-  await page.keyboard.press("Escape");
-  await page.locator("[role='dialog']").waitFor({ state: "detached" });
+  await card("second.html").hover();
+  await page.locator(".ui-hover-tip").filter({ hasText: "打开的是交付时的那一份" }).waitFor();
 
   // 从中间那一张点进去：计数按它在组里的位置，不是从 1 开始数。
   await card("two.png").click();
   await page.locator("[aria-label='文件查看']").waitFor();
+  assert.match(await page.locator(".file-viewer__title small").textContent(), /^shots\/two\.png/, "只给程序认的那段地址不露出来");
+  await page.locator(".file-viewer").getByRole("button", { name: "更多" }).click();
+  await page.getByRole("menuitem", { name: "下载" }).waitFor();
+  assert.equal(await page.getByRole("menuitem", { name: "删除文件" }).count(), 0, "成品不在这里删");
+  await page.keyboard.press("Escape");
   assert.equal(await counter.textContent(), "2 / 3", "计数该是点开那一张在这一组里的位置");
 
   // 方向键：往后一张、再往后绕回第一张。
@@ -233,12 +218,18 @@ try {
   // 成员那边的同名文件：写明是谁交的，点开、下一层链接读的都是他那边的那一份。
   const plans = page.locator(".artifacts__line").filter({ hasText: "方案.md" });
   assert.match(await plans.nth(1).innerText(), /写方案的成员/);
+  const asked = [];
+  page.on("request", (request) => { if (request.url().endsWith("/file/locate")) asked.push(...request.postDataJSON().paths); });
   await plans.nth(1).click();
   await page.locator(".file-viewer").getByText("member-1 的这一份").waitFor();
   assert.deepEqual(await plans.evaluateAll((rows) => rows.map((row) => row.classList.contains("is-active"))), [false, true]);
-  const followed = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/tasks/member-1/file" && request.url().includes(encodeURIComponent("docs/样机.html")));
+  // 文档里的引用只在他那一份里找：爬不出去，写到的源码位置也不拿这边同名的冒充。
+  const home = artifacts.at(-1).path.replace(/docs\/方案\.md$/, "");
+  const followed = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === `${home}docs/样机.html`);
+  assert.equal(await page.locator(".file-viewer").getByText("出不去").count(), 1);
   await page.locator(".file-viewer").getByText("看样机").click();
   await followed;
+  assert.deepEqual(asked.filter((path) => !path.startsWith(home)), []);
   await plans.nth(0).click();
   await page.locator(".file-viewer").getByText("task-1 的这一份").waitFor();
 

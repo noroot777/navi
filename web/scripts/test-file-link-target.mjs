@@ -4,7 +4,7 @@
 // 这一层只管形状，「有没有这个文件」由服务端答（lib/taskFileLocate.ts）。所以这里要钉住的是
 // 两头：真写着文件的那几种写法都能摆出同一条相对路径；命令、标识符、网址一条都不送去问。
 import assert from "node:assert/strict";
-import { codeFilePath, dirMentionPath, isLocalFileHref, isRelativePathText, linkFilePath } from "../src/components/fileLinkTarget.ts";
+import { codeFilePath, deliveredHome, dirMentionPath, isLocalFileHref, isRelativePathText, linkFilePath } from "../src/components/fileLinkTarget.ts";
 import { mentionedDirPaths, mentionsOf, rehypeMentions } from "../src/components/mentionedDirs.ts";
 
 const TASK = "HFqtMKPd0e8Y";
@@ -127,6 +127,17 @@ for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) asse
   const last = code("plans/b.md");
   rehypeMentions()({ type: "root", children: [code("docs"), ...Array.from({ length: 500 }, (_, i) => code(`field_${i}`)), last] });
   assert.ok(mentionedDirPaths(mentionsOf(last), TASK, "").includes("docs"));
+}
+
+// 成品文档里的：相对引用出不了它那一份；行内代码写的位置给了 `root` 就按它解。
+{
+  const home = `.navi-delivered/${TASK}.abc123`;
+  assert.equal(deliveredHome(`${home}/docs`), home);
+  assert.equal(deliveredHome(home), home);
+  for (const dir of ["", "docs", null]) assert.equal(deliveredHome(dir), "");
+  assert.equal(linkFilePath("../shots/a.png", TASK, `${home}/docs`), `${home}/shots/a.png`);
+  assert.equal(linkFilePath("../../README.md", TASK, `${home}/docs`), null);
+  assert.equal(codeFilePath("src/a.ts:3", TASK, home), `${home}/src/a.ts`);
 }
 
 console.log("✓ file link target: 行内代码按工作区根、链接按文档目录摆正；行列号去掉；命令/网址/越界一条不送去问");
