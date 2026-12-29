@@ -282,8 +282,10 @@ export function openCodexAppServer(opts: CodexAppServerOpts): RunHandle {
     } else if (item?.type === "mcpToolCall" || item?.type === "dynamicToolCall") {
       for (const image of toolImageEvents(item.result ?? item.contentItems ?? item.error, seenImages, item.server ? `${item.server}.${item.tool}` : item.tool, false, item.arguments)) push(image);
     } else if (item?.type === "imageGeneration") {
-      for (const path of persistToolResultImages(item.result, seenImages, { allowBareBase64: true })) push({ kind: "attachment", path, generated: true });
-      if (typeof item.savedPath === "string") push({ kind: "attachment", path: item.savedPath, generated: true });
+      const stored = new Set(seenImages.copies.values());
+      const [copy] = persistToolResultImages(item.result, seenImages, { allowBareBase64: true, includeExisting: true });
+      if (copy && !stored.has(copy)) push({ kind: "attachment", path: copy, generated: true });
+      if (typeof item.savedPath === "string") push({ kind: "attachment", path: item.savedPath, generated: true, ...(copy ? { copy } : {}) });
     }
   };
 

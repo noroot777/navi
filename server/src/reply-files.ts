@@ -80,9 +80,7 @@ async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFil
   let parsed = cache.get(path);
   if (parsed?.stamp !== stamp) {
     const before = new Map(parsed?.segments.map((segment) => [segment.text, segment.files]));
-    // 读不了的那一份（权限、刚被删掉）当它没说过，别连累清单和别的会话。
-    const text = await readFile(path, "utf8").catch(() => null);
-    if (text === null) return [];
+    const text = await readFile(path, "utf8");
     const segments = parseSessionOutput(text).flatMap((segment) => segment.kind !== "agent" ? [] : [{
       text: segment.text,
       at: segment.endedAt ?? null,
@@ -100,13 +98,22 @@ async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFil
 const replySessions = async (taskId: string) => (await db.select({ id: sessions.id }).from(sessions)
   .where(and(eq(sessions.taskId, taskId), ne(sessions.role, "reviewer"))).orderBy(sessions.startedAt)).map((row) => row.id);
 
-/** 按说出来的先后。同一个文件可能出现好几次，由调用方按真实路径合并。 */
-export async function replyFiles(taskId: string): Promise<ReplyFile[]> {
-  return (await Promise.all((await replySessions(taskId)).map((id) => sessionFiles(taskId, id)))).flat();
+/**
+ * 按说出来的先后。同一个文件可能出现好几次，由调用方按真实路径合并。读不了的那几份会话交给 `onUnread`，
+ * 不连累清单和别的会话。
+ */
+export async function replyFiles(taskId: string, onUnread: (reason: unknown) => void): Promise<ReplyFile[]> {
+  return (await Promise.all((await replySessions(taskId)).map((id) => sessionFiles(taskId, id).catch((reason: unknown) => {
+    onUnread(reason);
+    return [];
+  })))).flat();
 }
 
 /** navi 存下的副本在 uploads 里叫什么；数据目录搬过家，老记录写的是搬家前的位置，按名字认。不是副本给 null。 */
 const copyNameOf = (path: string) => /[/\\]uploads[/\\]([\w-]{12}-[^/\\]+)$/.exec(path)?.[1] ?? null;
+
+/** codex 自己存生成的图的地方。只有老记录靠它认：那时事件上还没有 `generated`。 */
+const CODEX_DRAWING = /[/\\]generated_images[/\\]/;
 
 /** `copy` 是附件名，`original` 是生图那一头自己存的文件。 */
 export type GeneratedImage = { copy?: string; original?: string; turn: string; at: string };
@@ -124,23 +131,24 @@ async function sessionImages(taskId: string, sessionId: string): Promise<Images 
   if (text === null) return null;
   const bySource = new Map<string, string>();
   const generated: GeneratedImage[] = [];
-  // 老记录上没有 `generated`：紧跟在生图那一步后面的就是。
-  let drawing = false;
-  let current: GeneratedImage | null = null;
-  const drew = text.includes('"image_gen"');
-  const lines = text.split("\n").filter((line) => line.includes('"attachment"') || (drew && line.includes('"kind":"tool"')));
-  for (const { event, turnStartedAt, at } of parseSessionTraceLines(lines.join("\n")).entries) {
-    if (event.kind === "tool") {
-      drawing = event.name === "image_gen";
-      current = null;
-    } else if (event.kind === "attachment" && event.path) {
-      const copy = copyNameOf(event.path);
-      if (event.source) { if (copy) bySource.set(destinationFilePath(event.source), copy); }
-      else if (event.generated || drawing) {
-        // 先报 uploads 里的副本、再报原件，说的是同一张；同样的内容再生成一次时只报原件。
-        if (!current || copy || current.original) generated.push(current = { turn: turnStartedAt, at });
-        current[copy ? "copy" : "original"] = copy ?? event.path;
-      }
+  const lines = text.split("\n");
+  // 紧挨在上一行的那个副本：老记录靠它给原件配对。
+  let above: { line: number; copy: string } | null = null;
+  for (const [line, raw] of lines.entries()) {
+    if (!raw.includes('"attachment"')) continue;
+    const { event, turnStartedAt: turn, at } = parseSessionTraceLines(raw).entries[0] ?? {};
+    if (event?.kind !== "attachment" || !event.path) continue;
+    const copy = copyNameOf(event.path);
+    if (event.source) { if (copy) bySource.set(destinationFilePath(event.source), copy); continue; }
+    if (event.computer) continue;
+    if (copy) {
+      if (event.generated) generated.push({ copy, turn: turn!, at: at! });
+      above = { line, copy };
+    } else if (event.generated || CODEX_DRAWING.test(event.path)) {
+      // 没有标记的老记录，原件和它的副本是同一下写进去的，中间不会隔着别的。
+      const twin = event.generated ? event.copy && copyNameOf(event.copy) : above?.line === line - 1 ? above.copy : null;
+      const known = twin ? generated.findIndex((image) => image.copy === twin && !image.original) : -1;
+      generated.splice(known < 0 ? generated.length : known, known < 0 ? 0 : 1, { ...(twin ? { copy: twin } : {}), original: event.path, turn: turn!, at: at! });
     }
   }
   return remember(images, path, { stamp, bySource, generated });

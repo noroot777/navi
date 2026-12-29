@@ -6,6 +6,7 @@ import { taskFileRoot, type WorkspaceRoot } from "./file-browser.js";
 import { pathLens, type PathLens } from "./path-lens.js";
 import { RUNS_DIR, UPLOADS_DIR } from "./paths.js";
 import { expandHome, isInsidePath } from "./platform.js";
+import { taskTargetsBranch } from "./task-branch-plan.js";
 import { isolatedWorkspaceOwner } from "./task-workspace.js";
 
 // 成品的路径怎么认：工作目录里的记相对路径（文件查看器用的同一个主键，验收后工作区清掉了还能拿它
@@ -84,8 +85,10 @@ export async function deliverableFinder(task: Task, root: WorkspaceRoot) {
   for (const member of crew) {
     const own = await taskFileRoot(member.id);
     const cleaned = !!own && await isCleaned(member, own);
-    // 成员的工作区清掉了，它的成果合进的是调度台那边。
-    const at = own && !cleaned ? own : root;
+    // 工作区清掉了的，成果在它合进去的那个分支上：合进调度台分支的看调度台的目录，别的看仓库
+    // （taskFileRoot 给的就是，打开文件走的也是它）。
+    const intoMain = cleaned && !!root.branch && taskTargetsBranch(member, root.branch);
+    const at = own && !intoMain ? own : root;
     homes.set(member.id, { task: member, root: at, base: await lens.canonical(at.path), cleaned });
   }
   const placers = new Map(await Promise.all([...homes].map(async ([id, home]) => [id, await placerFor(home, lens, internal)] as const)));

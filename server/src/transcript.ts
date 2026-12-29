@@ -240,6 +240,7 @@ function validTraceEvent(event: unknown): boolean {
         && optionalNumber(e.pos)
         && (e.lost === undefined || e.lost === true)
         && (e.generated === undefined || e.generated === true)
+        && optionalString(e.copy)
         && (e.path !== undefined || e.source !== undefined);
     case "error":
       return isString(e.message)

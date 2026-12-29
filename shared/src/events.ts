@@ -73,8 +73,8 @@ export type AgentEvent =
   // 记录只能排在既有 trace 之后,事件顺序不再天然等于文档顺序;展示端按 pos 把同目的地的
   // 记录排回文档顺序再配对(审查第 8 轮 R1:重启接回后红蓝对调)。缺省 = 老记录,没有补回行。
   // `generated` = 模型直接生成、当场摊给用户看的图（不是截图、不是读进来的图）。一张图可能报两条：
-  // uploads 里的副本，和 CLI 自己存下的原件。
-  | { kind: "attachment"; path?: string; source?: string; ref?: number; pos?: number; lost?: boolean; generated?: true; computer?: string; computerTarget?: import("./task-runtime.ts").ComputerUseTarget }
+  // uploads 里的副本，和 CLI 自己存下的原件；后一条的 `copy` 指着前一条的 `path`。
+  | { kind: "attachment"; path?: string; source?: string; ref?: number; pos?: number; lost?: boolean; generated?: true; copy?: string; computer?: string; computerTarget?: import("./task-runtime.ts").ComputerUseTarget }
   | { kind: "session"; cliSessionId: string }
   // backend 旁注；时间与落盘 sentinel 共用，实时/刷新布局才不会漂。
   // level="notice" = 这条是**结算说明**(这一轮为什么落成这个状态),不是出了什么岔子。

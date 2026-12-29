@@ -6,7 +6,6 @@ import { deliverableFinder } from "./deliverable-paths.js";
 import { fileDigest } from "./file-digest.js";
 import { taskFileRoot } from "./file-browser.js";
 import { serialize } from "./monitors.js";
-import { now } from "./util.js";
 
 // 任务交付时列出来的成品清单（complete_task 的 `deliverables`），存在任务行上。读的那一头是
 // task-artifacts.ts。
@@ -25,6 +24,10 @@ export type Deliverable = {
 };
 
 const MAX_NOTE = 200;
+
+/** 每次交都比上一次晚：同一毫秒里交两次，也得说得清哪次在后。 */
+let last = 0;
+const stamp = () => new Date(last = Math.max(Date.now(), last + 1)).toISOString();
 
 export function parseDeliverables(raw: string | null | undefined): Deliverable[] {
   if (!raw) return [];
@@ -57,7 +60,7 @@ export async function recordDeliverables(taskId: string, input: unknown, where: 
   const root = task && await taskFileRoot(taskId);
   if (!root) return null;
   const { locate, main } = await deliverableFinder(task, root);
-  const at = now();
+  const at = stamp();
   const missing: string[] = [];
   const fresh: Deliverable[] = [];
   for (const { path, note } of items) {

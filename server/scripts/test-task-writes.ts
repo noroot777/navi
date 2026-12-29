@@ -17,6 +17,7 @@ const tmp = mkdtempSync(join(tmpdir(), "navi-task-writes-"));
 process.env.NAVI_DB = join(tmp, "navi.db");
 // 解开软链（macOS 的 /var 是 /private/var）：记录端存的是真实路径，断言按同一种写法比。
 const stage = realpathSync(tmp);
+process.env.NAVI_UPLOADS_DIR = join(stage, "uploads");
 requireTmpDb("task-writes");
 
 const writesOf = (events: AgentEvent[]) =>
@@ -116,6 +117,10 @@ rl.on('line', (line) => {
     const command = { type: 'commandExecution', id: 'c1', command: 'ls', cwd: '/w/sub' };
     send({ method: 'item/started', params: { threadId: 'main', item: { ...command, status: 'inProgress' } } });
     send({ method: 'item/completed', params: { threadId: 'main', item: { ...command, status: 'completed', exitCode: 0 } } });
+    for (const id of ['i1', 'i2']) {
+      const image = { type: 'imageGeneration', id, status: 'completed', result: 'iVBORw0KGgo' + 'A'.repeat(200), savedPath: '/codex/' + id + '.png' };
+      send({ method: 'item/completed', params: { threadId: 'main', item: image } });
+    }
     change('child', 'f2', '/w/child.md', 'completed');
     change('child', 'f4', '/w/child-declined.md', 'declined');
     send({ method: 'turn/completed', params: { threadId: 'child', turn: { id: 'child-turn', status: 'completed' } } });
@@ -130,6 +135,10 @@ rl.on('line', (line) => {
     [[["/w/brief.html"], false], [["/w/sub"], true], [["/w/child.md"], false]],
     `codex 主线程、子线程的改文件和命令工作目录都要报出来，只在做完时报、没做成的不算：${JSON.stringify(writesOf(codexEvents))}`,
   );
+  const drawn = codexEvents.flatMap((event) => event.kind === "attachment" && event.generated ? [event] : []);
+  assert.deepEqual(drawn.map(({ path, copy }) => [path, copy]), [
+    [drawn[0]!.path, undefined], ["/codex/i1.png", drawn[0]!.path], ["/codex/i2.png", drawn[0]!.path],
+  ], "生成的图：副本只报一次，每份原件都说得清自己的副本是哪个");
 
   // ── 2. 记录端 ───────────────────────────────────────────────────────────────
   const { projects, sessions, sessionTurns, tasks, taskWrites } = await import("../src/db/schema.js");

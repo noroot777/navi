@@ -163,12 +163,13 @@ try {
   const turns = [0, 10, 20].map((minute) => new Date(PAST.getTime() + minute * 60_000).toISOString());
   for (const [index, startedAt] of turns.entries()) await db.insert(sessionTurns).values({ id: `draw-${index}`, sessionId: "s-Draw", taskId: "Draw", startedAt });
   for (const name of ["aaaaaaaaaaaa-agent-image-1.png", "bbbbbbbbbbbb-agent-image-1.png", "cccccccccccc-agent-image-1.png"]) put(join(stage, "data/uploads", name));
-  put(join(stage, "codex/generated_images/a.png"));
+  for (const name of ["a.png", "c.png"]) put(join(stage, "codex/generated_images", name));
   put(join(shared, "draw/成品.png"));
   const trace = (turnStartedAt: string, event: object) => JSON.stringify({ at: turnStartedAt, turnStartedAt, event });
   put(join(stage, "data/runs/Draw/s-Draw.trace.jsonl"), [
-    // 老记录：没有标记，跟在生图那一步后面；副本和原件说的是同一张，数据目录也搬过家。
+    // 老记录：没有标记，靠原件的位置认；副本和原件说的是同一张，数据目录也搬过家。截图跟它同时在跑，先交了上来。
     trace(turns[0]!, { kind: "tool", name: "image_gen" }),
+    trace(turns[0]!, { kind: "attachment", computer: "computer.screenshot", path: join(stage, "data/uploads/bbbbbbbbbbbb-agent-image-1.png") }),
     trace(turns[0]!, { kind: "attachment", path: "/old/data/uploads/aaaaaaaaaaaa-agent-image-1.png" }),
     trace(turns[0]!, { kind: "attachment", path: join(stage, "codex/generated_images/a.png") }),
     trace(turns[0]!, { kind: "tool", name: "browser" }),
@@ -176,12 +177,25 @@ try {
     // 这一回合给了文件：生成的图是做它的素材。
     trace(turns[1]!, { kind: "attachment", generated: true, path: join(stage, "data/uploads/bbbbbbbbbbbb-agent-image-1.png") }),
     trace(turns[2]!, { kind: "attachment", generated: true, path: join(stage, "data/uploads/cccccccccccc-agent-image-1.png") }),
+    trace(turns[2]!, { kind: "attachment", computer: "computer.screenshot", path: join(stage, "data/uploads/bbbbbbbbbbbb-agent-image-1.png") }),
+    trace(turns[2]!, { kind: "attachment", generated: true, path: join(stage, "codex/generated_images/c.png"), copy: join(stage, "data/uploads/cccccccccccc-agent-image-1.png") }),
+    // 同样的内容又生成了一次：没有新副本，原件还是那一份。
+    trace(turns[2]!, { kind: "attachment", generated: true, path: join(stage, "codex/generated_images/c.png"), copy: join(stage, "data/uploads/cccccccccccc-agent-image-1.png") }),
   ].join("\n") + "\n");
   const turnText = (startedAt: string, seq: number, text: string) => `\n\x1e${JSON.stringify({ t: "agent", seq, turnStartedAt: startedAt, at: startedAt })}\n${text}\n\n\x1e${JSON.stringify({ t: "agentEnd", at: startedAt, seq: seq + 1, turnStartedAt: startedAt })}\n`;
-  put(join(stage, "data/runs/Draw/s-Draw.md"), turnText(turns[0]!, 1, "画好了。") + turnText(turns[1]!, 3, "裁好的在 `draw/成品.png`，可以直接用。\n\n![](draw/成品.png)") + turnText(turns[2]!, 5, "又画了一张。"));
+  put(join(stage, "data/runs/Draw/s-Draw.md"), turnText(turns[0]!, 1, "画好了。") + turnText(turns[1]!, 3, "裁好的在 `draw/成品.png`，可以直接用。\n\n![](draw/成品.png)") + turnText(turns[2]!, 5, `照着 \`draw/成品.png\` 的颜色又画了一张，参考图：\`draw/没有.png\`、\`${stage}/data/uploads/bbbbbbbbbbbb-agent-image-1.png\`。`));
   assert.deepEqual((await list("Draw")).map(({ name, copy, outside }) => [name, copy, !!outside]), [
     ["生成的图片 2.png", "cccccccccccc-agent-image-1.png", true], ["成品.png", undefined, false], ["生成的图片 1.png", "aaaaaaaaaaaa-agent-image-1.png", true],
-  ], "没给文件的那几回合，生成的图就是成品；别的工具截的图不算");
+  ], "没有另外交文件的那几回合，生成的图就是成品，顺口提到的、找不到的、附件都不影响；同一张只出现一次；同时在跑的截图不算");
+  // 领队生成的图，成员又在回复里给了一次。
+  await addTask("DrawLead", { mode: "team" });
+  await addTask("DrawMate", { parentId: "DrawLead" });
+  put(join(stage, "data/runs/DrawLead/s-DrawLead.trace.jsonl"), `${trace(at, { kind: "attachment", generated: true, path: join(stage, "codex/generated_images/a.png"), copy: join(stage, "data/uploads/aaaaaaaaaaaa-agent-image-1.png") })}\n`);
+  assert.deepEqual((await list("DrawLead")).map(({ name }) => name), ["生成的图片.png"]);
+  say("DrawMate", `![](${stage}/codex/generated_images/a.png)`);
+  assert.deepEqual((await list("DrawLead")).map(({ name, copy }) => [name, copy]), [["a.png", "aaaaaaaaaaaa-agent-image-1.png"]], "同一个文件不管从哪儿说起都只一条");
+  unlinkSync(join(stage, "codex/generated_images/a.png"));
+  assert.deepEqual((await list("DrawLead")).map(({ state, copy }) => [state, copy]), [["missing", "aaaaaaaaaaaa-agent-image-1.png"]], "原件没了照实说，副本还能看");
 
   // ── 4a. 变了、没了 ──────────────────────────────────────────────────────────
   put(join(shared, "st/交了.html"), "v1");
@@ -236,6 +250,40 @@ try {
   assert.deepEqual(Object.fromEntries((await list("Wt")).map((item) => [item.path, item.state ?? "在"])), {
     "docs/合进来.html": "在", "docs/后来改.html": "在", "docs/后来删.html": "missing", "tmp/没提交.png": "missing",
   }, "记下的那一版里没有、仓库现在有的，照样找得到");
+
+  // 团队里成员的工作区清掉以后：看它合进去的那个分支。合进仓库的去仓库看，合进调度台分支的才去调度台看。
+  git(repo, "worktree", "add", "-q", "-b", "navi/Boss", join(repo, ".worktrees/Boss"));
+  put(join(repo, ".worktrees/Boss/docs/合进来.html"), "调度台的旧版");
+  await addTask("Boss", { projectId: "r", mode: "team", useWorktree: true }, join(repo, ".worktrees/Boss"));
+  const mate = async (id: string, target: string, into: string) => {
+    const dir = join(repo, ".worktrees", id);
+    git(repo, "worktree", "add", "-q", "-b", `navi/${id}`, dir, target);
+    put(join(dir, "docs/合进来.html"), `${id} 做的新版`);
+    put(join(dir, `docs/${id}.html`));
+    git(dir, "add", "."); git(dir, "commit", "-qm", id);
+    await addTask(id, { projectId: "r", parentId: "Boss", useWorktree: true }, dir);
+    await complete(id, [{ path: join(dir, "docs/合进来.html") }, { path: `docs/${id}.html` }]);
+    git(into, "checkout", "-q", "--", "."); git(into, "merge", "-q", "--no-ff", "-m", id, `navi/${id}`);
+    git(repo, "worktree", "remove", "--force", dir);
+    await db.update(tasks).set({ stage: "accepted", acceptedTargetBranch: target, acceptedMergeCommit: git(into, "rev-parse", "HEAD") }).where(eq(tasks.id, id));
+  };
+  const seen = async () => (await list("Boss")).map(({ path, size, state, owner }) => [owner?.taskId, path, size, state].join("|")).sort();
+  await mate("Main", "main", repo);
+  put(join(repo, ".worktrees/Boss/docs/合进来.html"), "调度台的旧版");
+  say("Boss", `[成员做的](${repo}/.worktrees/Main/docs/Main.html)`);
+  const newer = Buffer.byteLength("Main 做的新版");
+  assert.deepEqual(await seen(), [`Main|docs/Main.html|1|`, `Main|docs/合进来.html|${newer}|`], "合进仓库的看仓库那一份，调度台里同名的旧版不冒充");
+  assert.equal((await taskFileRoot("Main"))!.path, repo, "面板标的是谁，打开时就从谁那边读");
+  await mate("Inner", "navi/Boss", join(repo, ".worktrees/Boss"));
+  assert.deepEqual((await seen()).filter((line) => line.startsWith("|")), ["|docs/Inner.html|1|", `|docs/合进来.html|${Buffer.byteLength("Inner 做的新版")}|`], "合进调度台分支的就是调度台的");
+
+  // 合进了哪儿都没检出的分支：仓库目录里同名的是另一版。
+  git(repo, "branch", "later-release", "main");
+  const release = join(repo, ".worktrees/release");
+  git(repo, "worktree", "add", "-q", release, "later-release");
+  await mate("Far", "later-release~0", release);
+  await db.update(tasks).set({ acceptedTargetBranch: "later-release" }).where(eq(tasks.id, "Far"));
+  assert.deepEqual((await seen()).filter((line) => line.startsWith("Far")), ["Far|docs/Far.html||missing", "Far|docs/合进来.html||missing"], "没合到这个目录里的，不拿这边的旧版冒充");
 
   // ── 5. 断线补录 ─────────────────────────────────────────────────────────────
   const { replayUndeliveredMcpCalls } = await import("../src/mcp-handoff.js");
