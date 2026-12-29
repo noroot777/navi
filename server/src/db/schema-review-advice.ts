@@ -37,6 +37,8 @@ export const reviewAdvices = sqliteTable(
     epoch: integer("epoch").notNull(),
     /** 顾问的回合交出去的时刻；null = 还没轮到（驳回那一次要等执行者这一轮收尾）。 */
     launchedAt: text("launched_at"),
+    /** 那一回合跑在哪条会话上：起跑前就定下，会话里它说的话、结算时它的回合都按这个认。 */
+    sessionId: text("session_id"),
     deadlineAt: text("deadline_at"),
     /** 问完要不要自己把这一轮的修复接着发出去（自动复审还有轮数时）。 */
     repairAfter: integer("repair_after", { mode: "boolean" }).notNull().default(false),
@@ -89,7 +91,7 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
       id TEXT PRIMARY KEY, task_id TEXT NOT NULL, trigger TEXT NOT NULL, status TEXT NOT NULL,
       run_id TEXT, round INTEGER, lineages TEXT NOT NULL, previous_id TEXT, user_note TEXT,
       agent_type TEXT, executor_id TEXT, model TEXT, reasoning_effort TEXT,
-      epoch INTEGER NOT NULL, launched_at TEXT, deadline_at TEXT,
+      epoch INTEGER NOT NULL, launched_at TEXT, session_id TEXT, deadline_at TEXT,
       repair_after INTEGER NOT NULL DEFAULT 0, resume_epoch INTEGER,
       conclusion TEXT, submission TEXT, question TEXT,
       asked_occupancy TEXT, asked_at TEXT, decision_message_id TEXT, submitted_at TEXT,
@@ -109,7 +111,7 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
     CREATE UNIQUE INDEX IF NOT EXISTS review_advices_running_idx ON review_advices (task_id) WHERE status = 'running';
   `);
   const columns = new Set((await client.execute("PRAGMA table_info(review_advices)")).rows.map((row) => String(row.name)));
-  for (const column of ["asked_occupancy", "asked_at", "decision_message_id"]) {
+  for (const column of ["session_id", "asked_occupancy", "asked_at", "decision_message_id"]) {
     if (!columns.has(column)) await client.execute(`ALTER TABLE review_advices ADD COLUMN ${column} TEXT`);
   }
   // 早先的版本没记摆成了哪一次提问：那时任务上有提问、又有一道在等用户的，两者就是同一道，补上占位。

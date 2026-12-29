@@ -160,7 +160,7 @@ async function applyAdvisorRuling(row: AdviceRow): Promise<void> {
     const ruled = round?.disputeRuledBy === "advisor" ? round.disputeResolution as FreeReviewDisputeResolution | null : null;
     // 上一次裁定已经落了库、后面没来得及办（服务断在中间）：不重裁，只把剩下的补完。
     if (ruled) await followRuling(row.taskId, ruled);
-    else await resolveFreeReviewDispute(row.taskId, advisorResolution(row.conclusion), null, target, { reviewAgain: row.repairAfter, epoch: row.resumeEpoch! });
+    else await resolveFreeReviewDispute(row.taskId, advisorResolution(row.conclusion), null, target, { adviceId: row.id, reviewAgain: row.repairAfter, epoch: row.resumeEpoch! });
     if ((ruled ?? advisorResolution(row.conclusion)) === "upheld") {
       try { await dispatchWork(row); } catch (error) { await dropOwed(row, error instanceof Error ? error.message : String(error)); }
       return;

@@ -1,12 +1,12 @@
 // 顾问的读取侧纯逻辑那一半（free-workflow/adviceModel.ts、task-detail/conversationAdviceRows.ts）。
 // 浏览器那一半在 test-advice-dom.mjs。
 //
-// 盯的是：气泡上写的是不是实情（在看 / 有结论 / 等你定 / 没问成各写各的）；推翻、再请、手动请什么时候给；
-// 会话里一次请顾问折成一颗、按记录的身份归（隔了一整轮的表态也归得回来），没有任何一句可认的按时刻插进去，
+// 盯的是：气泡上写的是不是实情（在看 / 有结论 / 等你定 / 没问成 / 没定就作废各写各的）；推翻、再请、手动请什么时候给；
+// 会话里一次请顾问折成一颗、按记录的身份归（隔了一整轮的表态也归得回来，前后脚的两次不串），没有任何一句可认的按时刻插进去，
 // 配不上记录的也不丢一条。
 import assert from "node:assert/strict";
 import {
-  adviceBubbleText, adviceOverturnText, adviceRequestBlocker, adviceRequestable, adviceRuledText, adviceStanceLead, adviceUserPick,
+  adviceBubbleText, adviceOverturnText, adviceRequestBlocker, adviceRequestable, adviceRuledText, adviceStanceLead, adviceUserPick, adviceVoidText,
   askingAdvice, canAskAgain, overturnAction, overturnResolutions,
 } from "../src/free-workflow/adviceModel.ts";
 import { conversationAdviceRows } from "../src/task-detail/conversationAdviceRows.ts";
@@ -21,12 +21,12 @@ const question = {
   ],
 };
 const advice = (patch) => ({
-  id: "a1", taskId: "t", trigger: "breaker", status: "running", runId: "r1", round: 2, lineages: [], previousId: null, userNote: null,
+  id: "a1", taskId: "t", sessionId: "s-a1", overturnable: false, trigger: "breaker", status: "running", runId: "r1", round: 2, lineages: [], previousId: null, userNote: null,
   advisor: { agentType: "codex", executorId: null, model: null, reasoningEffort: null }, conclusion: null, submission: null, question: null,
   decidedBy: null, decidedAt: null, chosen: null, userReply: null, resolution: null, stance: null, overturned: null, aftermath: null,
   endedNote: null, createdAt: at(5), finishedAt: null, ...patch,
 });
-const decided = (patch) => advice({ status: "decided", decidedBy: "advisor", conclusion: "incomplete", submission, finishedAt: at(6), ...patch });
+const decided = (patch) => advice({ status: "decided", decidedBy: "advisor", overturnable: true, conclusion: "incomplete", submission, finishedAt: at(6), ...patch });
 const task = (patch = {}) => ({
   status: "done", stage: null, archived: false, handoff: null, mode: "single", parentId: null, reviewOf: null, workflowMode: "free",
   question: null, resumePrompt: null, ...patch,
@@ -45,6 +45,10 @@ for (const status of ["failed", "stopped"]) {
 const again = advice({ trigger: "recurred", status: "awaiting_user", question });
 assert.deepEqual(adviceBubbleText(again), { lead: "同一个问题又出现了", text: "这次由你来定" });
 assert.equal(adviceBubbleText({ ...again, status: "decided", decidedBy: "user" }).text, "", "定完就不再说等你");
+const dropped = decided({ status: "superseded", decidedBy: null, question, endedNote: "还没有定，任务又提了一个新问题" });
+assert.equal(adviceVoidText(dropped), "还没有定，任务又提了一个新问题", "摆过题、没定就作废：写明为什么");
+assert.equal(adviceVoidText(advice({ status: "superseded", endedNote: "任务已经换了方向" })), null, "什么都没给出来的，原因已经是气泡那一句");
+assert.equal(adviceVoidText(again), null);
 assert.equal(askingAdvice([decided({}), again]), again);
 assert.equal(askingAdvice([decided({})]), null);
 
@@ -65,16 +69,16 @@ assert.equal(adviceStanceLead(decided({ stance: { kind: "partial" } })), "执行
 
 // —— 推翻给不给 ——
 const mine = decided({});
-assert.deepEqual(overturnAction(mine, [mine], [], task()), { blocked: null });
-assert.deepEqual(overturnAction(mine, [mine], [], task({ status: "running" })), { blocked: null }, "改方向的在跑时也收，那句话排着");
-assert.equal(overturnAction(mine, [mine, advice({ id: "a2" })], [], task()), null, "后面又问过一次：旧结论已经被盖过");
-assert.equal(overturnAction(mine, [mine], [], task({ archived: true })), null);
+assert.deepEqual(overturnAction(mine, [], task()), { blocked: null });
+assert.deepEqual(overturnAction(mine, [], task({ status: "running" })), { blocked: null }, "改方向的在跑时也收，那句话排着");
+assert.equal(overturnAction({ ...mine, overturnable: false }, [], task()), null, "还作不作数由服务端判");
+assert.equal(overturnAction(mine, [], task({ archived: true })), null);
 const ruledRun = (dispute) => [{ id: "r1", rounds: [{ round: 2, dispute: { ruledBy: "advisor", resolution: "upheld", deferReason: null, debates: [], ...dispute } }] }];
 const ruling = decided({ trigger: "dispute" });
 assert.deepEqual(overturnResolutions(ruling, ruledRun({})), ["withdrawn"], "去掉顾问定的那一档");
 assert.deepEqual(overturnResolutions(ruling, ruledRun({ deferReason: "不属于本任务" })), ["withdrawn", "deferred"]);
-assert.equal(overturnAction(ruling, [ruling], ruledRun({ ruledBy: "user" }), task()), null, "已经被你改过");
-assert.match(overturnAction(ruling, [ruling], ruledRun({}), task({ status: "running" })).blocked, /正在跑/, "改判要等停下");
+assert.equal(overturnAction(ruling, ruledRun({ ruledBy: "user" }), task()), null, "已经被你改过");
+assert.match(overturnAction(ruling, ruledRun({}), task({ status: "running" })).blocked, /正在跑/, "改判要等停下");
 
 // —— 手动请、再请 ——
 const state = (patch = {}) => ({ advices: [], reviews: [], discussions: [], ...patch });
@@ -96,16 +100,16 @@ assert.equal(canAskAgain(mine, [mine], task(), state()), false, "有结论的不
 
 // —— 会话里一次折成一行 ——
 const event = (id, text, minute, notice) => ({ kind: "event", id, text: `〔系统〕${text}`, at: at(minute), variant: "note", notice });
-const agent = (id, minute, sessionRole = "single") => ({ kind: "agent", id, at: at(minute), endedAt: at(minute, 40), sessionRole, segments: [], markdown: id });
+const agent = (id, minute, sessionRole = "single", sessionId = sessionRole === "advisor" ? "s-a1" : "exec") => ({ kind: "agent", id, at: at(minute), endedAt: at(minute, 40), sessionRole, sessionId, segments: [], markdown: id });
 const user = (id, text, minute, extra = {}) => ({ kind: "user", id, text, attachments: [], at: at(minute), ...extra });
-const receipt = (adviceId) => ({ kind: "receipt", adviceId });
+const receipt = (adviceId) => ({ kind: "receipt", adviceId, advisorSession: `s-${adviceId}` });
 const fold = (items, advices) => conversationAdviceRows(items.map((item) => ({ kind: "item", item })), { advices });
 const ids = (rows) => rows.map((row) => (row.kind === "item" ? row.item.id : row.id));
 
 const story = [
   user("u0", "做成品面板", 0), agent("w1", 1),
   event("asked", "已请顾问（codex）看方向。", 5, receipt("a1")),
-  user("prompt", "【请你当顾问】…", 5, { bySystem: true, sessionRole: "advisor" }),
+  user("prompt", "【请你当顾问】…", 5, { bySystem: true, sessionRole: "advisor", sessionId: "s-a1" }),
   agent("adv", 5, "advisor"),
   event("verdict", "顾问（codex）的判断：没修全。\n已经交给执行者去改。", 6, receipt("a1")),
   user("hand", "【顾问看过这条任务的方向 · 照这个改】（顾问记录 a1）\n…", 6, { bySystem: true }),
@@ -138,9 +142,26 @@ assert.deepEqual(ids(fold([], [recurred])), [], "会话还没读到时不单独�
 const twice = fold([
   event("q1", "已请顾问（codex）看方向。", 5, receipt("a1")), agent("s1", 5, "advisor"),
   event("v1", "顾问（codex）的判断：没修全。", 6, receipt("a1")), agent("w2", 7),
-  event("q2", "已请顾问（codex）看方向。", 9, receipt("a2")), agent("s2", 9, "advisor"),
-], [mine, advice({ id: "a2", trigger: "manual", createdAt: at(9) })]);
+  event("q2", "已请顾问（codex）看方向。", 9, receipt("a2")), agent("s2", 9, "advisor", "s-a2"),
+], [mine, advice({ id: "a2", trigger: "manual", sessionId: "s-a2", createdAt: at(9) })]);
 assert.deepEqual(ids(twice), ["advice-lane:a1", "w2", "advice-lane:a2"]);
 assert.deepEqual(twice[2].items.map((item) => item.id), ["q2", "s2"], "第二次说的话不并进第一次");
+
+// 前后脚的两次：第二次的记录已经建好，第一次的话才落下来——按会话归，不按谁的时刻近。
+const quick = fold([
+  event("q1", "已请顾问（codex）看方向。", 5, { kind: "receipt", adviceId: "a1" }), agent("late", 5, "advisor", "s-a1"), agent("s2", 5, "advisor", "s-a2"),
+], [advice({ createdAt: at(5) }), advice({ id: "a2", trigger: "manual", sessionId: "s-a2", createdAt: at(5) })]);
+assert.deepEqual(quick.map((row) => [row.id, row.items.map((item) => item.id)]), [["advice-lane:a1", ["q1", "late"]], ["advice-lane:a2", ["s2"]]]);
+const nobody = fold([event("q1", "已请顾问（codex）看方向。", 5, receipt("a1")), agent("stray", 5, "advisor", "s-x")], [mine]);
+assert.deepEqual(nobody.map((row) => [row.id, row.advice?.id ?? null, row.items.map((item) => item.id)]),
+  [["advice-lane:a1", "a1", ["q1"]], ["advice-lane:session:s-x", null, ["stray"]]], "认不出是哪一次的自己摆着，不塞给别的那一次");
+
+// 看驳回的那几句：请你裁的、顾问裁的，都按带着的身份归；没带的原样留着。
+const disputes = fold([
+  event("ask", "顾问（codex）的判断：需求该调整。\n现在由你裁定", 6, { kind: "review.dispute", round: 1, runId: "r1", adviceId: "a1" }),
+  event("ruled", "顾问裁定第 1 轮的未通过意见不用改了。", 7, { kind: "receipt", adviceId: "a2" }),
+  event("bare", "执行者不认第 1 轮意见，等你裁定", 8, { kind: "review.dispute", round: 1, runId: "r1" }),
+], [advice({ trigger: "dispute" }), advice({ id: "a2", trigger: "dispute", sessionId: null })]);
+assert.deepEqual(ids(disputes), ["advice-lane:a1", "advice-lane:a2", "bare"]);
 
 console.log("advice model ok");

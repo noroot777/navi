@@ -58,14 +58,15 @@ export async function launchAdvice(row: AdviceRow): Promise<void> {
     const prompt = advisorPrompt({ row, materials, canDefer: !!(await roundRow(row))?.disputeDeferReason?.trim() });
     const at = now();
     const deadlineAt = new Date(Date.now() + ADVICE_TIMEOUT_MS).toISOString();
-    const launched = await moveAdvice(row.id, "running", { launchedAt: at, deadlineAt });
+    const sessionId = id();
+    const launched = await moveAdvice(row.id, "running", { launchedAt: at, deadlineAt, sessionId });
     if (!launched) return;
     // 熔断那一次由审查结论那条旁注一起说（breaker.ts `breakerStopText`）。
-    if (row.trigger !== "breaker") await noteAdvice(row, "receipt", row.trigger === "dispute" ? `执行者不认这一轮审查意见，先请顾问（${row.agentType}）看一眼。`
+    if (row.trigger !== "breaker") await noteAdvice(launched, "receipt", row.trigger === "dispute" ? `执行者不认这一轮审查意见，先请顾问（${row.agentType}）看一眼。`
         : `已请顾问（${row.agentType}）看这条任务的方向。`);
     armDeadline(launched);
     continueWhenIdle(row.taskId, prompt, {
-      system: "run", sideTurn: true, advisorTurn: true, freshSession: true, withholdPeerNotice: true,
+      system: "run", sideTurn: true, advisorTurn: { sessionId }, freshSession: true, withholdPeerNotice: true,
       agent: row.agentType as AgentType, executorId: row.executorId, model: row.model, reasoningEffort: row.reasoningEffort,
     }, (error, failure) => failAdvice(row.id, failure === "superseded" ? error : `没能起跑（${error}）`, failure === "superseded" ? "superseded" : "failed"),
     undefined, async () => {
@@ -159,9 +160,8 @@ export async function settleAdviceTurn(taskId: string, role: string): Promise<bo
     else await failAdvice(row.id, row.endedNote);
     return true;
   }
-  const session = (await db.select({ stoppedAs: sessions.stoppedAs, startedAt: sessions.startedAt }).from(sessions)
-    .where(and(eq(sessions.taskId, taskId), eq(sessions.role, "advisor"))))
-    .filter((item) => item.startedAt >= row.launchedAt!).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).at(0);
+  const session = row.sessionId
+    ? (await db.select({ stoppedAs: sessions.stoppedAs }).from(sessions).where(eq(sessions.id, row.sessionId))).at(0) : undefined;
   // 按停优先于已经交了卷：停下的意思不是「照它说的接着改」（同讨论、辩论的那一段）。卷子留在记录里看得到。
   if (session?.stoppedAs) await failAdvice(row.id, "被停下了", "stopped");
   else if (row.submission) await concludeAdvice(row);

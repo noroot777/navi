@@ -36,7 +36,7 @@ const submission = {
   sites: ["列表", "详情"], alternative: null, userImpact: [], summary: "方向没错，漏了一处一样的地方。",
 };
 const adviceOf = (patch: Partial<ReviewAdvice>): ReviewAdvice => ({
-  id: "a1", taskId: "t1", trigger: "breaker", status: "decided", runId: "r1", round: 2, lineages: [], previousId: null, userNote: null,
+  id: "a1", taskId: "t1", sessionId: "s2", overturnable: patch.status === undefined, trigger: "breaker", status: "decided", runId: "r1", round: 2, lineages: [], previousId: null, userNote: null,
   advisor: { agentType: "codex", executorId: null, model: null, reasoningEffort: null }, conclusion: "incomplete", submission, question: null,
   decidedBy: "advisor", decidedAt: at(6), chosen: null, userReply: null, resolution: null, stance: null, overturned: null, aftermath: null,
   endedNote: null, createdAt: at(5), finishedAt: at(6), ...patch,
@@ -48,17 +48,18 @@ const STAGES: Record<string, { advice: ReviewAdvice | null; task?: Partial<Task>
   rejected: { advice: adviceOf({ stance: { kind: "reject", summary: "详情走的是另一条路。", reason: "详情只收交付的文件。", plan: null, at: at(7) } }) },
   asking: { advice: adviceOf({ status: "awaiting_user", conclusion: "requirement", decidedBy: null, decidedAt: null, question }), task: { status: "paused", question: "草稿要不要也出现？" } },
   failed: { advice: adviceOf({ ...open, status: "failed", endedNote: "codex 起不来", finishedAt: at(6) }) },
+  void: { advice: adviceOf({ status: "superseded", conclusion: "requirement", decidedBy: null, decidedAt: null, question, endedNote: "还没有定，任务又提了一个新问题" }) },
   none: { advice: null },
 };
 const name = new URLSearchParams(location.search).get("stage") ?? "live";
 const stage = STAGES[name]!;
-const task = {
+const baseTask = {
   id: `t-${name}`, projectId: "p1", groupId: null, parentId: null, title: "成品面板", body: "把做出来的成品摆给我看", mode: "single",
   status: "done", stage: null, archived: false, handoff: null, question: null, resumePrompt: null, workflowMode: "free", useWorktree: false,
   labels: [], dependsOn: [], resumeDependsOn: [], agentType: "claude", reviewOf: null, createdAt: at(0), updatedAt: at(8), ...stage.task,
 } as unknown as Task;
 const initial = {
-  taskId: task.id, stateVersion: 1, reviews: [], discussions: [], executions: [], advices: stage.advice ? [stage.advice] : [],
+  taskId: baseTask.id, stateVersion: 1, reviews: [], discussions: [], executions: [], advices: stage.advice ? [stage.advice] : [],
 } as unknown as FreeWorkflowApiState;
 
 const items = buildConversationItems([
@@ -68,6 +69,13 @@ const items = buildConversationItems([
 
 function Page() {
   const [state, setState] = useState(initial);
+  // 任务和审查状态是两路各自到的：测试按任意先后换其中一份。
+  const [task, setTask] = useState(baseTask);
+  Object.assign(window, {
+    __task: (patch: Partial<Task>) => setTask((current) => ({ ...current, ...patch })),
+    __advices: (advices: Partial<ReviewAdvice>[]) => setState((current) => ({ ...current, advices: advices.map((item) => adviceOf(item)) })),
+    __patchAdvice: (patch: Partial<ReviewAdvice>) => setState((current) => ({ ...current, advices: current.advices.map((item) => ({ ...item, ...patch })) })),
+  });
   const drawer = useLeftDrawerHost({ resetKey: name });
   const dock = useAdviceDock({
     task, state, ruling: undefined, notify: (text) => log("__notices", text), onChanged: (next) => { log("__changed", true); setState(next); },

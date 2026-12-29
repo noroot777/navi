@@ -361,7 +361,7 @@ export async function continueTask(
     // @ 进来、旧会话接不上、/clear 之后新开)都是没有旧上下文的首条消息。原生命令那一支拿不到
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
-    const sessId = resuming ? prev!.id : id();
+    const sessId = resuming ? prev!.id : opts.advisorTurn?.sessionId ?? id();
     const runEnv = {
       ...(await runEnvForOwner(runOwner, agent)),
       ...turnIdentityEnv({ taskId, turnToken, directionToken }),

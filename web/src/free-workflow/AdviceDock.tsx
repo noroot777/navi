@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { FreeReviewDisputeResolution, Task } from "@navi/shared";
-import { questionKey } from "@navi/shared/questions";
 import { REVIEW_ADVICE_CONCLUSION_LABELS, type ReviewAdvice, type ReviewAdvisorSetting } from "@navi/shared/review-advice";
 import { Compass } from "@phosphor-icons/react";
 import type { IconMenuItem } from "../components/IconMenu.tsx";
@@ -18,6 +17,12 @@ import { RESOLUTIONS, choiceTip, resolvedText } from "./disputeCopy.ts";
 import { rulingContext } from "./disputeRuling.ts";
 import { reviewLocked } from "./freeReviewCopy.ts";
 import { openReviewerSettings } from "./openReviewerSettings.ts";
+
+const GONE: Record<AdviceDraft["kind"], string> = {
+  choose: "这道题已经不等你定了",
+  overturn: "这个判断已经不能推翻了",
+  request: "现在不能请顾问",
+};
 
 /** 框顶那一块的骨架：一句话，后面跟几颗小字键；下面是要选的东西和没成时的那句错。 */
 function AdviceHead({ text, keys, error, onEscape, children }: {
@@ -58,17 +63,20 @@ export function useAdviceDock({ task, state, ruling, notify, onChanged, reload, 
   /** 左侧抽屉里读这一次的全文。 */
   openRecord: (advice: ReviewAdvice) => void;
 }): { override: ReplyOverride | undefined; requestItem: IconMenuItem | null } {
-  const { draft, submitting: busy } = useAdviceDraft(task.id);
-  const [failure, setFailure] = useState<{ of: string; text: string } | null>(null);
+  const { draft, submitting: busy, failure } = useAdviceDraft(task.id);
   const locked = reviewLocked(task);
   const asking = locked ? null : askingAdvice(state?.advices);
   const overturning = draft?.kind === "overturn" ? state?.advices.find((advice) => advice.id === draft.adviceId) ?? null : null;
-  const overturnable = overturning ? overturnAction(overturning, state?.advices, state?.reviews, task) : null;
+  const overturnable = overturning ? overturnAction(overturning, state?.reviews, task) : null;
   const requesting = draft?.kind === "request" && !locked && adviceRequestable(task);
-  // 说的那件事已经不在了（选过了、推翻过了、顾问已经在看）：草稿跟着走掉，不落到别的事上。
+  // 说的那件事已经不在了（别处定过了、任务换了问题、顾问已经在看）：不落到别的事上。写过字的留在框里说清楚，由他
+  // 自己收掉；没写过的跟着走掉。
   const stale = !!state && !!draft && !busy && (draft.kind === "choose" ? draft.adviceId !== asking?.id
     : draft.kind === "overturn" ? !overturnable : !requesting || !!runningAdvice(state.advices));
-  useEffect(() => { if (stale) setAdviceDraft(task.id, null); }, [stale, task.id]);
+  // 看驳回的「自己写」写在裁定那一行里，这里的字不是要发的。
+  const unsent = stale && !!draft?.note.trim() && !(draft.kind === "choose" && draft.pick === "own"
+    && state?.advices.find((advice) => advice.id === draft.adviceId)?.trigger === "dispute");
+  useEffect(() => { if (stale && !unsent) setAdviceDraft(task.id, null); }, [stale, unsent, task.id]);
 
   const blocked = adviceRequestBlocker(task, state);
   const requestItem: IconMenuItem | null = !locked && adviceRequestable(task) ? {
@@ -77,20 +85,17 @@ export function useAdviceDock({ task, state, ruling, notify, onChanged, reload, 
   } : null;
 
   const close = () => {
-    setFailure(null);
     setAdviceDraft(task.id, null);
     focusReplyInput(task.id);
   };
   /** 交出去；没成时选的和写的都留着，说清楚哪儿没成。那道题已经不在了（409 stale）就重读一次。 */
-  const deliver = (of: string, act: () => Promise<void>) => submitAdviceDraft(task.id, async () => {
-    setFailure(null);
+  const deliver = (of: string, act: () => Promise<void>) => submitAdviceDraft(task.id, of, async () => {
     try {
       await act();
-      return true;
+      return null;
     } catch (reason) {
-      setFailure({ of, text: reason instanceof Error ? reason.message : String(reason) });
       if (reason instanceof ApiError && (reason.body as { stale?: boolean } | null)?.stale) await reload();
-      return false;
+      return reason instanceof Error ? reason.message : String(reason);
     }
   });
   const errorOf = (of: string) => (failure?.of === of ? failure.text : null);
@@ -99,6 +104,19 @@ export function useAdviceDock({ task, state, ruling, notify, onChanged, reload, 
 
   const advisor = useAdvisor(requesting, task.id);
   const result = (override: ReplyOverride | undefined) => ({ override, requestItem });
+
+  if (unsent) {
+    const gone = GONE[draft!.kind];
+    return result({
+      holdsQuestion: true,
+      bare: true,
+      head: <AdviceHead text={`${gone}，你写的没有发出去`} onEscape={close} keys={<button type="button" onClick={close}>丢掉</button>} />,
+      take: { input: { value: draft!.note, placeholder: "", label: "没有发出去的话", readOnly: true, onChange: () => undefined } },
+      send: <ReplyDockSend label="发送" busy={false} disabled reason={gone} onSend={() => undefined} />,
+      submit: () => undefined,
+      cancel: close,
+    });
+  }
 
   if (!stale && draft?.kind === "request" && requesting) {
     const missing = advisor === null;
@@ -191,9 +209,7 @@ export function useAdviceDock({ task, state, ruling, notify, onChanged, reload, 
     if (typeof chosen.pick === "number") return choose(chosen.pick, note);
     if (own && note) {
       void deliver(asking.id, async () => {
-        // 提问还在任务上就是答它；已经被别的操作撤掉了，这句话照样送得到（服务端按摆着的那道题认）。
-        if (task.question) await api.answerTask(task.id, note, { questionKey: questionKey(task) });
-        else await api.replyTask(task.id, note, {});
+        await api.chooseAdvice(task.id, asking.id, null, note);
         notify("已按你说的告诉执行者");
         await reload();
       });

@@ -571,7 +571,7 @@ export async function resolveFreeReviewDispute(
   // 顾问裁的（advice/decide.ts）。`reviewAgain`：驳回那一刻撤掉过自动复审，裁成接着改就补回去 —— 用户裁时他人在，
   // 要不要再审他自己点；顾问定的没有人接手，改完不审就停在半路了。
   // `epoch`：它看的是停在这个方向世代上的任务，已经换了方向就不裁。
-  advisor: { reviewAgain: boolean; epoch: number } | null = null,
+  advisor: { adviceId: string; reviewAgain: boolean; epoch: number } | null = null,
 ): Promise<{ resolution: FreeReviewDisputeResolution; repairError: string | null; deferredTask: Task | null }> {
   const by = advisor ? "advisor" : "user";
   const task = await freeTask(taskId);
@@ -619,7 +619,7 @@ export async function resolveFreeReviewDispute(
   }, { behavior: "immediate" });
   if (!ruled.length) throw new DisputeStaleError("这一轮驳回已经被裁定过了");
   const who = by === "user" ? "你裁定" : "顾问裁定";
-  await appendTaskTimeline(taskId, receiptLine((resolution === "withdrawn"
+  await appendTaskTimeline(taskId, noticeLine({ kind: "receipt", ...(advisor ? { adviceId: advisor.adviceId } : {}) }, (resolution === "withdrawn"
     ? `${who}第 ${open.round.round} 轮的未通过意见不用改了（采纳执行者的说法，报告与证据原样保留，审查结论本身不改写）。`
     // 写了要点时不能只说「照报告修复」：用户写要点，多半正是因为要改的不是报告那版。
     : `${who}让执行者接着改第 ${open.round.round} 轮的意见（维持审查意见，未采纳驳回）：` +

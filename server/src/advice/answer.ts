@@ -19,7 +19,7 @@ import { decideAdviceBy, decisionIn, linkAdviceReply } from "./asked.js";
 import { stanceOf } from "./input.js";
 import { adviceMark, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
-import { ADVICE_BUSY, ADVISOR_ONLY_SUBMITS, adviceById, adviceHolds, adviceTurnActive, advicesOf, noteAdvice, patchAdvice, type AdviceRow } from "./store.js";
+import { ADVICE_BUSY, ADVISOR_ONLY_SUBMITS, adviceById, adviceHolds, adviceOverturnable, adviceTurnActive, advicesOf, noteAdvice, patchAdvice, type AdviceRow } from "./store.js";
 
 type TaskRow = typeof tasks.$inferSelect;
 
@@ -29,25 +29,31 @@ async function adviceOn(taskId: string, adviceId: string): Promise<AdviceRow> {
   return row;
 }
 
-/** 用户从选择题里选了一个。看驳回的等于下一档裁定，其余的等于答了任务上那道提问。 */
+/**
+ * 用户对着某一次顾问的题定了：选第几个（`choice`，可以补一句 `note`），或者都不选、自己写（只有 `note`）。认的是他
+ * 点名的这一次，两种走同一条路。看驳回的等于下一档裁定（自己写归裁定那一路，这里只收选项），其余的等于答了任务上
+ * 那道提问。
+ */
 export async function chooseAdvice(c: Context, taskId: string, adviceId: string, input: { choice?: unknown; note?: unknown }): Promise<Response> {
   const row = await adviceOn(taskId, adviceId);
   if (row.status !== "awaiting_user" || !row.question) return c.json({ error: "这道题已经不在等你选了，刷新后再看", stale: true }, 409);
+  const own = input.choice == null && row.trigger !== "dispute";
   const index = Number(input.choice);
   const choice = Number.isInteger(index) ? row.question.choices[index - 1] : undefined;
-  if (!choice) return c.json({ error: `choice 要是 1–${row.question.choices.length} 里的一个` }, 400);
+  if (!choice && !own) return c.json({ error: `choice 要是 1–${row.question.choices.length} 里的一个` }, 400);
   const note = typeof input.note === "string" ? input.note.trim() : "";
-  const text = adviceChoiceText(choice) + (note ? `\n${note}` : "");
+  if (own && !note) return c.json({ error: "写一句你想要的做法，或者选一个" }, 400);
+  const text = choice ? adviceChoiceText(choice) + (note ? `\n${note}` : "") : note;
   if (row.trigger !== "dispute") return answerAdvice(c, row, text);
   const { resolveFreeReviewDispute } = await import("../free-review-dispute.js");
-  const result = await resolveFreeReviewDispute(taskId, choice.resolution!, text, { runId: row.runId!, round: row.round! });
+  const result = await resolveFreeReviewDispute(taskId, choice!.resolution!, text, { runId: row.runId!, round: row.round! });
   // 几个选项可能对应同一档裁定，按档认不出是哪一个：这里照他真点的那一个记。
   await patchAdvice(row, { chosen: index, userReply: note || null });
   return c.json(result);
 }
 
 /**
- * 把选的那一项送给执行者，跟「他定了」同一笔落库（asked.ts）。提问还在任务上就是答那道提问，带的是**这条记录当初摆成
+ * 把选的那一项、或他自己写的那一句送给执行者，跟「他定了」同一笔落库（asked.ts）。提问还在任务上就是答那道提问，带的是**这条记录当初摆成
  * 的那一次**的身份：题在这之间换过，哪怕题面一样也答不到新题上。提问已经不在任务上（被别的操作撤掉）时，当作用户说
  * 的一句话送过去，照样只定得下他点名的这一条。
  */
@@ -86,6 +92,7 @@ export async function overturnAdvice(
   if (row.status !== "decided" || row.decidedBy !== "advisor") throw new Error("这个结论不是顾问定的，没有可推翻的");
   if (row.overturnedAt) throw new Error("已经推翻过了");
   if (await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
+  if (!adviceOverturnable(row, await advicesOf(taskId))) throw new Error("后面已经另有决定（或正等你定），这一个不作数了");
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task || task.archived) throw new Error("任务不存在或已归档");
   if (row.trigger === "dispute") {

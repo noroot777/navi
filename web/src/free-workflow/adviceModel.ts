@@ -8,7 +8,8 @@ import type { FreeWorkflowApiState } from "../lib/api.ts";
 import { RESOLUTIONS } from "./disputeCopy.ts";
 import { reviewLocked } from "./freeReviewCopy.ts";
 
-export type AdviceState = "live" | "awaiting" | "failed" | "settled";
+/** `void` = 没定就作废了（任务换了问题、换了方向）。 */
+export type AdviceState = "live" | "awaiting" | "failed" | "void" | "settled";
 
 export function adviceState(advice: Pick<ReviewAdvice, "status">): AdviceState {
   switch (advice.status) {
@@ -16,6 +17,7 @@ export function adviceState(advice: Pick<ReviewAdvice, "status">): AdviceState {
     case "awaiting_user": return "awaiting";
     case "failed":
     case "stopped": return "failed";
+    case "superseded": return "void";
     default: return "settled";
   }
 }
@@ -35,6 +37,10 @@ export function adviceBubbleText(advice: ReviewAdvice, said: string | null = nul
   if (advice.question) return { lead: "同一个问题又出现了", text: state === "awaiting" ? "这次由你来定" : "" };
   return { lead: "顾问没看完", text: advice.endedNote ?? "" };
 }
+
+/** 已经给过结论或摆过题、没定就作废了：写明为什么不用再选。什么都没给出来就作废的，原因已经是气泡那一句。 */
+export const adviceVoidText = (advice: ReviewAdvice): string | null =>
+  adviceState(advice) === "void" && (advice.conclusion || advice.question) ? advice.endedNote ?? "不用再选了" : null;
 
 /** 顾问替用户定下来的是什么；不是它定的（或者已经被推翻）就是 null。 */
 export function adviceRuledText(advice: ReviewAdvice): string | null {
@@ -82,13 +88,13 @@ export function overturnResolutions(advice: ReviewAdvice, reviews: readonly Free
 }
 
 /**
- * 「推翻」此刻给不给（null = 不给）、按不按得动。只给最近那一次：后面又问过一次的，那个结论已经被新的盖过去了。
+ * 「推翻」此刻给不给（null = 不给）、按不按得动。这个决定还作不作数由服务端判（`overturnable`）。
  * 看驳回的改判要等任务停下（服务端同样会拒）；其余的在跑时也收，那句话排着、这一轮完了送进去。
  */
 export function overturnAction(
-  advice: ReviewAdvice, advices: readonly ReviewAdvice[] | null | undefined, reviews: readonly FreeReviewRun[] | null | undefined, task: AdviceTask,
+  advice: ReviewAdvice, reviews: readonly FreeReviewRun[] | null | undefined, task: AdviceTask,
 ): { blocked: string | null } | null {
-  if (!adviceRuledText(advice) || advices?.at(-1)?.id !== advice.id || reviewLocked(task)) return null;
+  if (!advice.overturnable || reviewLocked(task)) return null;
   if (advice.trigger !== "dispute") return { blocked: null };
   if (!overturnResolutions(advice, reviews).length) return null;
   return { blocked: busy(task) ? "任务正在跑，这一轮结束后再改" : null };

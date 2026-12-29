@@ -18,7 +18,7 @@ try {
   const { submittedAdviceOf, AdviceRejection } = await import("../src/advice/input.js");
   const { recurredQuestion } = await import("../src/advice/breaker.js");
   const { checkAdviceQuestion } = await import("../src/choice-question-check.js");
-  const { db, freeReviewRounds, freeReviewRuns, reviewAdvices, settle, seed, review, turnsOf, advices, paper, question, post } = fx;
+  const { db, freeReviewRounds, freeReviewRuns, reviewAdvices, sessions, settle, seed, review, turnsOf, advices, paper, question, post } = fx;
 
   const one = { findings: ["成品里混进了别的任务的文件"] };
   const disputing = async (turn: fx.Turn, nth: number) => {
@@ -90,6 +90,7 @@ try {
   assert.equal(await waits("d-ask"), true, "还在等用户裁");
   const askId = (await advices("d-ask"))[0]!.id;
   assert.equal((await post(`/tasks/d-ask/free-workflow/advice/${askId}/choose`, { choice: 9 })).status, 400);
+  assert.equal((await post(`/tasks/d-ask/free-workflow/advice/${askId}/choose`, { choice: null, note: "都不要" })).status, 400, "看驳回的自己写走裁定");
   assert.equal((await post(`/tasks/d-ask/free-workflow/advice/${askId}/choose`, { choice: 2, note: "慢点没关系" })).status, 200);
   await settle("d-ask");
   assert.deepEqual([(await roundOf("d-ask")).disputeResolution, (await roundOf("d-ask")).disputeRuledBy], ["upheld", "user"]);
@@ -113,6 +114,7 @@ try {
     assert.equal((await roundOf(id)).disputeResolution, null);
     assert.equal(await waits(id), true, `${id}：等用户裁定`);
     assert.match(fx.timeline(id), /现在由你裁定/);
+    assert.ok(fx.timeline(id).includes(`"kind":"review.dispute","round":1,"runId":"${(await roundOf(id)).runId}","adviceId":"${(await advices(id))[0]!.id}"`), "请你裁的那句带着是哪一次顾问");
   }
 
   // ── ② 手动请 ──
@@ -133,6 +135,18 @@ try {
   assert.deepEqual(turnsOf("m").map((turn) => turn.who), ["reviewer", "advisor", "executor"], "定下来就派给执行者");
   assert.match(turnsOf("m", "executor")[0]!.prompt, /只列点名的成品/);
   const manual = (await advices("m"))[0]!;
+  // 会话里说的话按会话归到这一次；旁注上两样身份都写着。
+  assert.deepEqual((await db.select({ id: sessions.id }).from(sessions).where(and(eq(sessions.taskId, "m"), eq(sessions.role, "advisor")))).map((row) => row.id), [manual.sessionId]);
+  assert.ok(fx.timeline("m").includes(`"adviceId":"${manual.id}","advisorSession":"${manual.sessionId}"`), "旁注带着是哪一次、哪条会话");
+  // 能不能推翻看这个决定还作不作数：后来那次没问成的取代不了它，后来另有决定才取代。
+  const later = adviceValues({ id: "m-later", taskId: "m", trigger: "manual", status: "failed", epoch: 0, endedNote: "起不来", createdAt: new Date(Date.now() + 1_000).toISOString() });
+  await db.insert(reviewAdvices).values(later);
+  const standing = async () => (await fx.state("m")).advices!.map((item) => item.overturnable);
+  assert.deepEqual(await standing(), [true, false], "没问成的那次之后，原来定的照样能推翻");
+  await db.update(reviewAdvices).set({ status: "decided", decidedBy: "user" }).where(eq(reviewAdvices.id, "m-later"));
+  assert.deepEqual(await standing(), [false, false]);
+  assert.match((await overturn("m", manual.id, { note: "两种都列出来" })).body.error, /不作数/, "接口跟界面同一个口径");
+  await db.update(reviewAdvices).set({ status: "failed", decidedBy: null }).where(eq(reviewAdvices.id, "m-later"));
   assert.deepEqual([manual.trigger, manual.userNote, manual.decidedBy], ["manual", "看着还是不对劲", "advisor"]);
   assert.equal((await overturn("m", manual.id, {})).status, 409, "要说清希望怎么做");
   assert.equal((await overturn("m", manual.id, { note: "两种都列出来" })).status, 200);

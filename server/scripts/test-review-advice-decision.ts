@@ -1,6 +1,6 @@
 // 用户对顾问那道题的决定（src/advice/asked.ts）：话收下和「他已经定了」是同一笔，所以一道题只定得下一次。
 //
-//   ① 话已经收下、执行者还没起跑：再选一次、再答一次都落空，待发送里只有一句；
+//   ① 话已经收下、执行者还没起跑：再选一次、再答一次都落空，待发送里只有一句；自己写的一句跟点选项一样只认那一次；
 //   ② 提问已经被撤掉：同时点两个选项只有一个算数；还没发出去就撤回的，题回去等他重新选。认的都是哪一条消息、哪一次
 //     提问：撤回另一条一样的话不影响它，旧题的选项答不到题面一样的新题上；
 //   ③ 直接打的一句：送到了才算数，跟送达同一笔；当场引导进去的也算，来龙去脉下一轮补上；摆题之前就排着的话不算；
@@ -76,6 +76,25 @@ try {
   assert.equal((await post("/tasks/answered/answer", { answer: "都别列了" })).status, 200);
   assert.deepEqual([(await advice("answered")).status, (await advice("answered")).chosen, (await advice("answered")).userReply], ["decided", null, "都别列了"], "从答复框答的，同一刻定下来");
   await settle("answered");
+
+  // 自己写的那句也认点名的这一次：题换过就落空，不答到新题上；提问被撤掉了照样定得下这一道。
+  const write = (id: string, note: string) => post(`/tasks/${id}/free-workflow/advice/${id}-a/choose`, { choice: null, note });
+  await waiting("own");
+  assert.equal((await write("own", " ")).status, 400, "什么都没写不收");
+  assert.equal((await write("own", "草稿收进折叠里")).status, 200);
+  assert.deepEqual([(await advice("own")).status, (await advice("own")).chosen, (await advice("own")).userReply], ["decided", null, "草稿收进折叠里"]);
+  await settle("own");
+  await waiting("own-swap");
+  await setTaskQuestion({ taskId: "own-swap", waitOrigin: "ordinary", question: "是否删除所有草稿？", options: ["删除", "保留"] });
+  const late = await write("own-swap", "我只想看成品");
+  assert.deepEqual([late.status, late.body.stale], [409, true], "任务换了问题：旧题的话不收");
+  assert.deepEqual([(await fx.task("own-swap")).question, (await live("own-swap")).length], ["是否删除所有草稿？", 0], "新题原样还在");
+  await waiting("own-gone");
+  await clearQuestion("own-gone");
+  assert.equal((await write("own-gone", "按成品来")).status, 200);
+  assert.equal((await advice("own-gone")).userReply, "按成品来");
+  assert.equal((await write("own-gone", "再说一遍")).status, 409);
+  await settle("own-gone");
 
   // ── ② ──
   await waiting("gone");

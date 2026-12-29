@@ -89,22 +89,29 @@ export async function epochOf(taskId: string): Promise<number | null> {
 }
 
 /** 顾问那几步在会话里的旁注，都带着是哪一次。`receipt` 平时收着，`alert` 留在明面上。 */
-export async function noteAdvice(row: Pick<AdviceRow, "id" | "taskId">, kind: "receipt" | "alert", text: string): Promise<void> {
-  await appendTaskTimeline(row.taskId, noticeLine({ kind, adviceId: row.id }, text));
+export async function noteAdvice(row: Pick<AdviceRow, "id" | "taskId" | "sessionId">, kind: "receipt" | "alert", text: string): Promise<void> {
+  await appendTaskTimeline(row.taskId, noticeLine({ kind, adviceId: row.id, ...(row.sessionId ? { advisorSession: row.sessionId } : {}) }, text));
 }
 
 /**
  * 看驳回的那一次没有定下来（要用户定、判断不了、没问成）：在会话里请用户裁定。跟执行者驳回那一条同一种旁注、
  * 同一个收尾 —— 前端靠它挂「去裁定」（free-review-dispute.ts `disputeTimelineNote`）。
  */
-export async function askForRuling(row: Pick<AdviceRow, "taskId" | "runId" | "round">, text: string): Promise<void> {
-  await appendTaskTimeline(row.taskId, noticeLine({ kind: "review.dispute", round: row.round ?? 1, ...(row.runId ? { runId: row.runId } : {}) },
+export async function askForRuling(row: Pick<AdviceRow, "id" | "taskId" | "runId" | "round">, text: string): Promise<void> {
+  await appendTaskTimeline(row.taskId, noticeLine({ kind: "review.dispute", round: row.round ?? 1, ...(row.runId ? { runId: row.runId } : {}), adviceId: row.id },
     `${text}\n现在由你裁定：让它接着改 / 这一轮不用改了；拿不准就先让双方辩一轮。`));
 }
 
 /** 给出过结论、随后定下来（或正等用户定）的那些：再熔断时不再问，要带着它去找用户。 */
 export const answered = (row: AdviceRow): boolean =>
   row.trigger !== "recurred" && !!row.conclusion && (row.status === "decided" || row.status === "awaiting_user");
+
+/** 此刻作数的那个决定（或者正等用户定的那一道）：最近一次有人定、要人定的。没问成的、判断不了的没有定什么，取代不了它前面那一个。 */
+export const standingDecision = (rows: readonly AdviceRow[]): AdviceRow | null =>
+  rows.filter((row) => row.status === "awaiting_user" || (row.status === "decided" && !!row.decidedBy)).at(-1) ?? null;
+
+export const adviceOverturnable = (row: AdviceRow, rows: readonly AdviceRow[]): boolean =>
+  row.decidedBy === "advisor" && !row.overturnedAt && standingDecision(rows)?.id === row.id;
 
 /** 问过这几条谱系没有（自动问和用户手动请都算；问失败的也算，那一次照原流程走，不重问）。 */
 export function askedAbout(rows: readonly AdviceRow[], lineages: readonly string[]): AdviceRow[] {
@@ -138,6 +145,7 @@ const keyParts = (key: string) => {
 export async function adviceViews(rows: readonly AdviceRow[]): Promise<ReviewAdvice[]> {
   if (!rows.length) return [];
   const taskIds = [...new Set(rows.map((row) => row.taskId))];
+  const siblings = new Map(await Promise.all(taskIds.map(async (taskId) => [taskId, await advicesOf(taskId)] as const)));
   const rounds = new Map(await Promise.all(taskIds.map(async (taskId) =>
     [taskId, (await taskLineageRounds(taskId)).map((item) => ({ ...item, ...keyParts(item.key) }))] as const)));
   const runIds = [...new Set(rows.flatMap((row) => row.trigger === "dispute" && row.runId ? [row.runId] : []))];
@@ -151,6 +159,7 @@ export async function adviceViews(rows: readonly AdviceRow[]): Promise<ReviewAdv
     status: row.status as ReviewAdviceStatus,
     runId: row.runId,
     round: row.round,
+    sessionId: row.sessionId,
     lineages: row.lineages,
     previousId: row.previousId,
     userNote: row.userNote,
@@ -170,6 +179,7 @@ export async function adviceViews(rows: readonly AdviceRow[]): Promise<ReviewAdv
       kind: row.stance as ReviewAdviceStanceKind, summary: row.stanceSummary ?? "", reason: row.stanceReason, plan: row.stancePlan, at: row.stanceAt,
     } : null,
     overturned: row.overturnedAt ? { at: row.overturnedAt, note: row.overturnNote } : null,
+    overturnable: adviceOverturnable(row, siblings.get(row.taskId) ?? []),
     aftermath: aftermathOf(row, rounds.get(row.taskId) ?? []),
     endedNote: row.endedNote,
     createdAt: row.createdAt,

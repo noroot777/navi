@@ -5,7 +5,8 @@
 //    没问成的写明原因，给「再请一次」；
 // ② 要你拍板：选项只写会看到什么、会失去什么，标出推荐的理由，依据不在框里；「按推荐的来」一按就算；什么都没选时
 //    回车发的是普通消息、不替你选；选一项可以补一句；「自己写」答的是那道提问；没交成时选的和写的都留着；
-// ③ 推翻要写一句才按得动；「请顾问看方向」在「更多」里，没设顾问时说清去哪儿设；
+//    任务换了别的问题：旧题下写的只交给点名的那一次，没收下就留在框里说清楚，绝不答到新题上；没定就作废的写明为什么；
+// ③ 推翻要写一句才按得动，后来那次没问成不影响它；手动请没成的错只在那条任务上；「请顾问看方向」在「更多」里，没设顾问时说清去哪儿设；
 // ④ 手机宽度：选项竖着排、发送键不被挤出框外。
 import assert from "node:assert/strict";
 import { launchChrome, startWebServer } from "./dom-stage.mjs";
@@ -19,7 +20,7 @@ try {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const calls = [];
-  let refuse = false;
+  let refuse = null;
   let advisor = { agentType: "codex", executorId: null, executorLabel: null, model: null, reasoningEffort: null, updatedAt: "" };
   await page.route("**/api/**", async (route) => {
     const request = route.request();
@@ -27,7 +28,7 @@ try {
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (request.method() === "POST" && /^\/tasks\//.test(path)) {
       calls.push({ path: path.replace(/^\/tasks\/[^/]+/, ""), body: JSON.parse(request.postData() ?? "{}") });
-      if (refuse) return json({ error: "任务刚被别的操作占着，稍后再试" }, 409);
+      if (refuse) return json(refuse, 409);
       const state = { stateVersion: 2, reviews: [], discussions: [], executions: [], advices: [] };
       return json({ ...state, state, adviceId: "a1", repairError: null });
     }
@@ -84,12 +85,12 @@ try {
   await page.getByRole("button", { name: /草稿也放/ }).click();
   assert.equal(await page.locator(".fixture-act").count(), 0, "选了一项时底栏收起别的动作");
   await box.fill("草稿排在后面");
-  refuse = true;
+  refuse = { error: "任务刚被别的操作占着，稍后再试" };
   await press("就选这个");
   await dock.getByRole("alert").waitFor();
   assert.match(await dock.getByRole("alert").innerText(), /稍后再试/, "没交成写明原因");
   assert.equal(await box.inputValue(), "草稿排在后面", "写的字留着");
-  refuse = false;
+  refuse = null;
   await press("就选这个");
   await called(2, "再按一次交出去");
   assert.deepEqual(calls[1].body, { choice: 2, note: "草稿排在后面" });
@@ -100,8 +101,27 @@ try {
   await box.fill("草稿收进一个折叠里");
   await press("按我说的来");
   await called(1, "自己写的那句送出去");
-  assert.match(calls[0].path, /answer/, "答的是那道提问");
-  assert.ok(JSON.stringify(calls[0].body).includes("草稿收进一个折叠里"));
+  assert.deepEqual(calls[0], { path: "/free-workflow/advice/a1/choose", body: { choice: null, note: "草稿收进一个折叠里" } }, "答的是点名的这一次");
+
+  // 任务先换了问题、审查状态还没到：发出去的仍然只认旧的那一次，服务端不收；字留着，说清没发出去。
+  await show("asking");
+  await press("自己写");
+  await box.fill("我只想看成品");
+  await page.evaluate(() => window.__task({ question: "是否删除所有草稿？", questionOptions: ["删除", "保留"] }));
+  refuse = { error: "这道题已经不在等你选了，刷新后再看", stale: true };
+  await press("按我说的来");
+  await dock.getByRole("alert").waitFor();
+  assert.deepEqual(calls.map((call) => call.path), ["/free-workflow/advice/a1/choose"], "没有一句答到新题上");
+  assert.equal(await box.inputValue(), "我只想看成品");
+  refuse = null;
+  await page.evaluate(() => window.__patchAdvice({ status: "superseded", endedNote: "还没有定，任务又提了一个新问题" }));
+  await dock.getByText("这道题已经不等你定了，你写的没有发出去").waitFor();
+  assert.equal(await box.inputValue(), "我只想看成品", "作废以后写的字还在");
+  await press("丢掉");
+  await page.getByText("是否删除所有草稿？").first().waitFor();
+  assert.equal(calls.length, 1);
+  await show("void");
+  assert.match(await bubble.innerText(), /已作废[\s\S]*任务又提了一个新问题/, "没定就作废的写明为什么");
 
   // ③ 推翻、请它看方向
   await show("rejected");
@@ -112,6 +132,28 @@ try {
   await overturn.click();
   await called(1, "推翻交出去");
   assert.deepEqual(calls[0], { path: "/free-workflow/advice/a1/overturn", body: { note: "只改列表" } });
+
+  // 后来又请了一次、没问成：原来定的照样能推翻，正写着的也不会被收走。
+  await show("rejected");
+  await bubble.getByRole("button", { name: "推翻" }).click();
+  await box.fill("只改列表");
+  await page.evaluate(() => window.__advices([{}, { id: "a2", sessionId: "s3", trigger: "manual", status: "failed", conclusion: null, submission: null, decidedBy: null, endedNote: "起不来", createdAt: "2026-12-20T10:09:00.000Z" }]));
+  await page.getByText("起不来").waitFor();
+  assert.equal(await bubble.getByRole("button", { name: "推翻" }).count(), 1);
+  assert.equal(await box.inputValue(), "只改列表");
+
+  // 手动请没成的那句错只在这条任务上。
+  await show("none");
+  const ask = async () => { await page.locator(".task-reply-more").click(); await page.getByTestId("ask-advisor").click(); };
+  await ask();
+  refuse = { error: "这条任务上正有别的操作在进行" };
+  await press("请顾问看");
+  await dock.getByRole("alert").waitFor();
+  refuse = null;
+  await page.evaluate(() => window.__task({ id: "t-other" }));
+  await ask();
+  await page.getByText("请顾问看看方向对不对").waitFor();
+  assert.equal(await dock.getByRole("alert").count(), 0, "别的任务上看不到");
 
   await show("none");
   assert.equal(await page.getByText("请顾问看方向").count(), 0, "入口不常驻");

@@ -121,6 +121,8 @@ export interface ReviewAdvice {
   /** 针对哪条审查链的第几轮；手动请、又没有审查时为 null。 */
   runId: string | null;
   round: number | null;
+  /** 顾问那一轮跑在哪条会话上（一次询问一条，起跑前就定好）；还没起、或者根本不起的为 null。会话里它说的话按这个归。 */
+  sessionId: string | null;
   /** 看的是哪几个反复出现的问题（谱系的起点，`<链序>.<轮>.<条>`）。 */
   lineages: string[];
   /** recurred：上一次顾问记录。 */
@@ -141,6 +143,8 @@ export interface ReviewAdvice {
   stance: ReviewAdviceStance | null;
   /** 用户推翻了顾问定的那个结论。 */
   overturned: { at: string; note: string | null } | null;
+  /** 顾问替用户定的这一个此刻还作数，可以推翻：没被推翻过，后面也没有别的决定（或正等用户定的）取代它。 */
+  overturnable: boolean;
   aftermath: ReviewAdviceAftermath | null;
   endedNote: string | null;
   createdAt: string;

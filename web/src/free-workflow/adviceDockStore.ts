@@ -16,6 +16,9 @@ export type AdviceDraft =
   | { kind: "request"; note: string };
 
 const drafts = new Map<string, AdviceDraft>();
+/** 上一次没交成的原因，说的是哪一件（`of`：哪一次顾问，或者手动请）。跟草稿一样按任务记，切到别的任务不会带过去。 */
+export type AdviceFailure = { of: string; text: string };
+const failures = new Map<string, AdviceFailure>();
 /** 正在交的那几个任务：交出去到回来之间草稿不收写入。 */
 const submitting = new Set<string>();
 const listeners = new Map<string, Set<() => void>>();
@@ -26,6 +29,7 @@ function emit(taskId: string) {
 
 export function setAdviceDraft(taskId: string, draft: AdviceDraft | null) {
   if (submitting.has(taskId)) return;
+  if (!draft) failures.delete(taskId);
   write(taskId, draft);
 }
 
@@ -35,14 +39,17 @@ function write(taskId: string, draft: AdviceDraft | null) {
   emit(taskId);
 }
 
-/** 交一次：同一个任务已经在交就不再交。`run` 交回 true = 成了，草稿清掉；没成就原样留着。 */
-export async function submitAdviceDraft(taskId: string, run: () => Promise<boolean>): Promise<void> {
+/** 交一次：同一个任务已经在交就不再交。`run` 交回 null = 成了，草稿清掉；交回没成的原因就记下它，草稿原样留着。 */
+export async function submitAdviceDraft(taskId: string, of: string, run: () => Promise<string | null>): Promise<void> {
   if (submitting.has(taskId)) return;
   submitting.add(taskId);
+  failures.delete(taskId);
   emit(taskId);
   let done = false;
   try {
-    done = await run();
+    const reason = await run();
+    done = reason === null;
+    if (reason !== null) failures.set(taskId, { of, text: reason });
   } finally {
     submitting.delete(taskId);
     if (done) write(taskId, null);
@@ -50,7 +57,7 @@ export async function submitAdviceDraft(taskId: string, run: () => Promise<boole
   }
 }
 
-export function useAdviceDraft(taskId: string): { draft: AdviceDraft | null; submitting: boolean } {
+export function useAdviceDraft(taskId: string): { draft: AdviceDraft | null; submitting: boolean; failure: AdviceFailure | null } {
   const [, rerender] = useReducer((value: number) => value + 1, 0);
   useEffect(() => {
     const set = listeners.get(taskId) ?? new Set();
@@ -61,7 +68,7 @@ export function useAdviceDraft(taskId: string): { draft: AdviceDraft | null; sub
       if (!set.size) listeners.delete(taskId);
     };
   }, [taskId]);
-  return { draft: drafts.get(taskId) ?? null, submitting: submitting.has(taskId) };
+  return { draft: drafts.get(taskId) ?? null, submitting: submitting.has(taskId), failure: failures.get(taskId) ?? null };
 }
 
 /** 会话气泡上的「推翻」：框顶换成改成什么，光标落进框里。 */

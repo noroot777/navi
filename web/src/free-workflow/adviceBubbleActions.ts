@@ -8,7 +8,7 @@ import { canAskAgain, overturnAction } from "./adviceModel.ts";
 /** 任务页上那颗顾问气泡此刻给哪几颗键：按了都是把回复框借过去（AdviceDock.tsx）。 */
 export function adviceBubbleActions(task: Task, state: FreeWorkflowApiState | null): (advice: ReviewAdvice) => AdviceBubbleActions {
   return (advice) => {
-    const overturn = overturnAction(advice, state?.advices, state?.reviews, task);
+    const overturn = overturnAction(advice, state?.reviews, task);
     return {
       overturn: overturn && { blocked: overturn.blocked, run: () => openAdviceOverturn(task.id, advice.id) },
       again: canAskAgain(advice, state?.advices, task, state) ? () => openAdviceRequest(task.id) : null,

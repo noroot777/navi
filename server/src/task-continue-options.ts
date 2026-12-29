@@ -85,8 +85,9 @@ export type ContinueTaskOptions = {
   executionTurn?: boolean;
   /** 旁路回合结束后恢复进入旁路前的任务状态。 */
   sideTurn?: boolean;
-  /** 顾问看方向的那一轮（advice/run.ts）：会话记成 `advisor`，不跟执行者的会话混着续。只跟 sideTurn 一起出现。 */
-  advisorTurn?: true;
+  /** 顾问看方向的那一轮（advice/run.ts）：会话记成 `advisor`，不跟执行者的会话混着续。只跟 sideTurn、freshSession 一起出现。
+   *  `sessionId` = 新会话用哪个 id：顾问记录上先记好了，会话里说的话才认得出是哪一次。 */
+  advisorTurn?: { sessionId: string };
   /**
    * Bot 这一轮看得见的项目：送进来的回报就是按它展开的（bot/wake.ts），这一轮的读范围也用它，不在起跑时再现算一次
    * —— 两次之间收回了可见项目的话，正文和读范围会各说各的。缺省 = 起跑时现算。

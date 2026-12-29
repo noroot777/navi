@@ -6,11 +6,13 @@ import type { ConversationDebateFeedRow } from "./conversationDebateRows.ts";
  * 一次请顾问，折成会话里的一行（一颗气泡，见 AdviceBubble）。
  *
  * 展开前它散在好几处：`已请顾问…`、顾问那条会话里的提示词和它说的话、`顾问（x）的判断：…`、隔了一整轮之后
- * 执行者的表态、你推翻它的那一句。这些都带着是哪一次（旁注的 `adviceId`、会话的角色是 advisor），所以**不看挨不
- * 挨着，按哪一次归**，都收进第一条出现的那个位置。
+ * 执行者的表态、你推翻它的那一句。这些都带着是哪一次（旁注的 `adviceId`；会话里说的话按那条会话，一次询问一条，
+ * 记录和旁注上都写着是哪条；交接正文里的编号），所以**不看挨不挨着，也不看时刻，按哪一次归**，都收进第一条
+ * 出现的那个位置。
  *
  * 没有任何一条可认的（顾问看过之后同一问题又熔断：不起顾问、不写旁注，直接摆题；刚要起、话还没到）按它的
- * 时刻插进去。配不上记录的（只读视图没有传、还没读到）照样折成一颗，原文在里面就地摊开，不丢一条。
+ * 时刻插进去。配不上记录的（只读视图没有传、还没读到）自己折成一颗，原文在里面就地摊开，不丢一条，也不归给别的
+ * 那一次。
  */
 export type ConversationAdviceRow = {
   kind: "advice-lane";
@@ -25,14 +27,10 @@ export type ConversationAdviceRow = {
 
 type EventItem = Extract<ConversationItem, { kind: "event" }>;
 
-const RULING_ASK = /^顾问(?:（|这次没有给出判断|的判断没能生效)/;
-const ADVISOR_RULED = /^顾问裁定第/;
 const HANDOFF = /^【顾问看过这条任务的方向[^】]*】（顾问记录\s*([^\s）]+)/;
 const SNAG = /^顾问看完之后，/;
 const NOT_LIVE = /^顾问的判断没能生效/;
 const VERDICT = /^顾问(?:（[^）]*）的判断|这次没有给出判断)：/;
-/** 会话文件里的时刻和记录落库的时刻不是同一只表掐的，差这么多以内算同时。 */
-const CLOCK_SLACK = 1_500;
 
 const plain = (item: EventItem) => item.text.replace(/^〔系统〕/, "").trim();
 const itemAt = (item: ConversationItem) => item.at ?? null;
@@ -64,30 +62,23 @@ export function conversationAdviceRows(
   const byId = new Map(advices.map((advice) => [advice.id, advice]));
   const lanes = new Map<string, ConversationAdviceRow>();
   const out: ConversationDebateFeedRow[] = [];
-  /** 没有记录可配时，此刻正在说的是哪一次（`已请顾问` 那句给的，或者一段认不出是哪一次的顾问发言）。 */
-  let current: string | null = null;
-
-  /** 某一刻顾问在看的是哪一次。 */
-  const askedAt = (at: string | null, match: (advice: ReviewAdvice) => boolean = () => true): string | null => {
-    const moment = at ? Date.parse(at) + CLOCK_SLACK : Number.POSITIVE_INFINITY;
-    return advices.findLast((advice) => advice.trigger !== "recurred" && match(advice) && Date.parse(advice.createdAt) <= moment)?.id ?? null;
-  };
+  const bySession = new Map(advices.flatMap((advice) => (advice.sessionId ? [[advice.sessionId, advice.id] as const] : [])));
+  for (const row of rows) {
+    const notice = row.kind === "item" && row.item.kind === "event" ? row.item.notice : undefined;
+    if ((notice?.kind === "receipt" || notice?.kind === "alert") && notice.adviceId && notice.advisorSession) bySession.set(notice.advisorSession, notice.adviceId);
+  }
 
   const ownerOf = (item: ConversationItem): string | null => {
     if (item.kind === "event") {
       const { notice } = item;
-      if ((notice?.kind === "receipt" || notice?.kind === "alert") && notice.adviceId) return notice.adviceId;
-      if (notice?.kind === "review.dispute" && RULING_ASK.test(plain(item))) {
-        return askedAt(itemAt(item), (advice) => advice.trigger === "dispute" && advice.round === notice.round && (!notice.runId || advice.runId === notice.runId)) ?? current;
-      }
-      if (ADVISOR_RULED.test(plain(item))) return askedAt(itemAt(item), (advice) => advice.trigger === "dispute") ?? current;
+      if ((notice?.kind === "receipt" || notice?.kind === "alert" || notice?.kind === "review.dispute") && notice.adviceId) return notice.adviceId;
     }
     if (item.kind === "user" && item.bySystem) {
       const handed = HANDOFF.exec(item.text.trim())?.[1];
       if (handed) return handed;
     }
     if (item.sessionRole !== "advisor") return null;
-    return askedAt(itemAt(item)) ?? current ?? `session:${item.id}`;
+    return (item.sessionId && bySession.get(item.sessionId)) || `session:${item.sessionId ?? item.id}`;
   };
 
   const laneFor = (key: string, at: string | null): ConversationAdviceRow => {
@@ -108,15 +99,11 @@ export function conversationAdviceRows(
       continue;
     }
     const { item } = row;
-    // 先听到它说话、后面才有一句带身份的（熔断那种起头没有旁注）：同一次，并进去。
-    const loose = current?.startsWith("session:") && !lanes.has(owner) && !byId.has(owner) ? lanes.get(current) : undefined;
-    if (loose) lanes.set(owner, loose);
     const lane = laneFor(owner, itemAt(item));
     lane.items.push(item);
     lane.endedAt = itemEnd(item) ?? lane.endedAt;
     const after = item.kind === "event" ? afterText(item, lane.advice) : null;
     if (after) lane.after.push(after);
-    current = item.kind === "event" && VERDICT.test(plain(item)) ? null : owner;
   }
 
   if (!rows.length) return out;

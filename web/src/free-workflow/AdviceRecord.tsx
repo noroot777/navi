@@ -6,7 +6,7 @@ import { useLeftDrawer, type LeftDrawerEntry } from "../components/LeftDrawer.ts
 import { MarkdownBody } from "../components/MarkdownBody.tsx";
 import { InspRecord, InspTool } from "../inspector/parts.tsx";
 import { formatInstant } from "../task-detail/utils.ts";
-import { adviceBubbleText, adviceOverturnText, adviceRuledText, adviceStanceLead, adviceState, adviceUserPick } from "./adviceModel.ts";
+import { adviceBubbleText, adviceOverturnText, adviceRuledText, adviceStanceLead, adviceState, adviceUserPick, adviceVoidText } from "./adviceModel.ts";
 import { AdviceChoiceTable } from "./AdviceChoiceTable.tsx";
 import { SpeakingLine } from "./TalkOverview.tsx";
 import { useFreeWorkflowSnapshot } from "./useFreeWorkflowState.ts";
@@ -28,11 +28,13 @@ function adviceSections(advice: ReviewAdvice): { title: string; sub?: string; bo
   const markdown = (title: string, value: string | null | undefined, sub?: string) => value?.trim() ? [{ title, sub, body: <MarkdownBody text={value} /> }] : [];
   const picked = advice.chosen ? question?.choices[advice.chosen - 1] : null;
   const ruled = adviceRuledText(advice);
+  const voided = adviceVoidText(advice);
   // 答提问的那种，原话里带着选项那一句（服务端拼的），只留他自己补的。
   const wrote = (advice.userReply ?? "").replace(picked ? adviceChoiceText(picked) : "", "").trim();
   return [
     ...markdown("你写的话", advice.userNote),
     { title: live ? "顾问" : lead, body: live ? <SpeakingLine className="debate-record-live" /> : <p className="debate-record-gist">{text}</p> },
+    ...(voided ? [{ title: "已作废", body: <p className="debate-record-gist">{voided}</p> }] : []),
     // 没等它收完就停下、换了方向的，交上来的卷子照样看得到。
     ...(adviceState(advice) === "failed" && said ? markdown("停下之前它写的", said.summary) : []),
     ...markdown("来龙去脉", question?.context?.length ? list(question.context) : null),
@@ -120,9 +122,10 @@ export function FreeReviewAdvice({ task, advice, advices, open, onToggle }: {
   const drawer = useLeftDrawer();
   const state = adviceState(advice);
   const entry = adviceDrawerEntry({ task, adviceId: advice.id, advices });
-  const status = state === "live" ? "在看" : state === "awaiting" ? "等你选" : state === "failed" ? "没有判断" : advice.overturned ? "已推翻" : "有结论";
+  const status = state === "live" ? "在看" : state === "awaiting" ? "等你选" : state === "failed" ? "没有判断" : state === "void" ? "已作废" : advice.overturned ? "已推翻" : "有结论";
   const { lead, text } = adviceBubbleText(advice);
   const stance = adviceStanceLead(advice);
+  const voided = adviceVoidText(advice);
   return (
     <InspRecord
       data-record={adviceRecordKey(advice.id)}
@@ -145,6 +148,7 @@ export function FreeReviewAdvice({ task, advice, advices, open, onToggle }: {
             )}
           </header>
           <p className="dispute-part-gist">{text}</p>
+          {voided && <p className="dispute-part-gist">{`已作废：${voided}`}</p>}
         </section>
         {stance && (
           <section className="dispute-part" aria-label="执行者的表态">

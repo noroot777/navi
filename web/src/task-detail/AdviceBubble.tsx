@@ -5,7 +5,7 @@ import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { useLeftDrawer } from "../components/LeftDrawer.tsx";
 import { adviceDrawerEntry } from "../free-workflow/AdviceRecord.tsx";
 import {
-  adviceBubbleText, adviceOverturnText, adviceRuledText, adviceStanceLead, adviceState, adviceUserPick,
+  adviceBubbleText, adviceOverturnText, adviceRuledText, adviceStanceLead, adviceState, adviceUserPick, adviceVoidText,
 } from "../free-workflow/adviceModel.ts";
 import { BubbleKey, BubbleShell } from "./BubbleShell.tsx";
 import type { ConversationAdviceRow } from "./conversationAdviceRows.ts";
@@ -72,6 +72,7 @@ export function AdviceBubble({ row, task, advices, current, actions, fallback }:
   const ruled = advice && adviceRuledText(advice);
   const picked = advice && adviceUserPick(advice);
   const stance = advice && adviceStanceLead(advice);
+  const voided = advice && adviceVoidText(advice);
   const overturned = advice && adviceOverturnText(advice);
   const known = advice ? adviceState(advice) : "settled";
   const state = known === "failed" && !current ? "settled" : known;
@@ -113,6 +114,7 @@ export function AdviceBubble({ row, task, advices, current, actions, fallback }:
       {ruled && (
         <p className="advice-line"><b>已替你定</b>{ruled}{actions.overturn && <OverturnKey {...actions.overturn} />}</p>
       )}
+      {voided && <p className="advice-line"><b>已作废</b>{voided}</p>}
       {picked && <p className="advice-line"><b>你定了</b>{picked}</p>}
       {overturned && <p className="advice-line"><b>{overturned}</b>{advice.trigger === "dispute" ? advice.overturned?.note : null}</p>}
       {stance && (

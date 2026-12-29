@@ -60,7 +60,7 @@ export function mountAdviceRoutes(api: Hono, guards: Guards): void {
     } catch (error) { return failed(c, error); }
   });
 
-  /** 从选择题里选一个：`{ choice: 从 1 起, note? }`。 */
+  /** 从选择题里选一个：`{ choice: 从 1 起, note? }`；都不选、自己写：`{ note }`。 */
   api.post("/tasks/:id/free-workflow/advice/:adviceId/choose", async (c) => {
     const blocked = await guards.blockedByHandoff(c);
     if (blocked) return blocked;
