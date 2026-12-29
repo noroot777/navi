@@ -27,6 +27,10 @@ export async function ensureTaskBackgroundSchema(client: Client): Promise<void> 
     // 上,改它不会动 tasks.updated_at —— 少了这道水位,前端那套快照合并分不出哪一份的后台
     // 字段更新(web/src/lib/taskSnapshot.ts)。
     { table: "sessions", columns: ["upstream_stalled_since"], rowLifecycle: false },
+    // 审查、辩论 / 讨论、顾问占着任务的那一段（../aside-turns.ts）：冲突标记跟着收起、跟着回来。
+    { table: "free_review_runs", columns: ["status", "task_id"], rowLifecycle: true },
+    { table: "free_review_debates", columns: ["status", "task_id"], rowLifecycle: true },
+    { table: "review_advices", columns: ["status", "resume_epoch", "task_id"], rowLifecycle: true },
   ];
   // 「等你裁定」(Task.disputeOpen) 住在审查轮次上,轮次行不直接记任务 id,要经它那条审查链去找。
   // 盯的是判据(free-review-awaiting-ruling.ts)里会变的那几列;插入时就带着驳回的(接力导入)也算。

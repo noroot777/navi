@@ -15,6 +15,9 @@ import { id, now } from "../util.js";
 export type AdviceRow = typeof reviewAdvices.$inferSelect;
 export type AdvicePatch = Partial<typeof reviewAdvices.$inferInsert>;
 
+/** 占着的判据（要连着 tasks 一起查）；整批查的那一份在 aside-turns.ts。 */
+export const adviceHolding = or(eq(reviewAdvices.status, "running"), eq(reviewAdvices.resumeEpoch, tasks.directionEpoch));
+
 /**
  * 这条任务此刻是不是归顾问这条支线：正在问，或者问完了、接下来那一笔（发修复、记裁定、把选择题摆给用户）还没
  * 办。期间用户的话排着、派审辩论裁定都等它 —— 跟讨论同一个道理（discussion.ts）：两个回合之间任务看起来是空的，
@@ -23,9 +26,7 @@ export type AdvicePatch = Partial<typeof reviewAdvices.$inferInsert>;
 export async function adviceHolds(taskId: string): Promise<boolean> {
   return (await db.select({ id: reviewAdvices.id }).from(reviewAdvices)
     .innerJoin(tasks, eq(tasks.id, reviewAdvices.taskId))
-    .where(and(eq(reviewAdvices.taskId, taskId), or(
-      eq(reviewAdvices.status, "running"), eq(reviewAdvices.resumeEpoch, tasks.directionEpoch),
-    ))).limit(1)).length > 0;
+    .where(and(eq(reviewAdvices.taskId, taskId), adviceHolding)).limit(1)).length > 0;
 }
 
 export const ADVISOR_ONLY_SUBMITS = "这一回合是来给判断的：只调 submit_advice 交卷，不提问、不暂停、也不确认完成";
@@ -81,6 +82,8 @@ export async function takeOwed(row: AdviceRow): Promise<boolean> {
   if (row.resumeEpoch === null) return false;
   const taken = await db.update(reviewAdvices).set({ resumeEpoch: null })
     .where(and(eq(reviewAdvices.id, row.id), eq(reviewAdvices.resumeEpoch, row.resumeEpoch))).returning({ id: reviewAdvices.id });
+  // 占着的那一段到此为止：列表上跟着它收起来的（冲突标记）要回来，得有人推一份新的。
+  if (taken.length) bus.publish({ type: "task.review", taskId: row.taskId });
   return taken.length > 0;
 }
 

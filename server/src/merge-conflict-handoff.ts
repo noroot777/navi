@@ -3,6 +3,7 @@
 import type { Hono } from "hono";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";
 import { flushConflictHandoff, handOffConflict } from "./accept-conflict.js";
+import { asideTurns, type AsideTurn } from "./aside-turns.js";
 import { beginAccepting, endAccepting } from "./acceptance-lock.js";
 import { activeConflictHandoff } from "./conflict-ledger.js";
 import { conflictHandoffChanged, settleConflictHandoff } from "./conflict-settle.js";
@@ -10,6 +11,12 @@ import { resolveWorktreeBranchName } from "./git.js";
 import { awaitsMerge, taskRepo } from "./merge-conflict-check.js";
 import { refreshMergeCheck } from "./merge-conflict-watch.js";
 import { IS_PREVIEW_INSTANCE, previewRefusal } from "./preview-instance.js";
+
+const ASIDE_REFUSAL: Record<AsideTurn, string> = {
+  review: "审查正在进行，审完再让它解冲突",
+  talk: "这个任务上正在讨论，说完再让它解冲突",
+  advice: "顾问正在看这个任务的方向，看完再让它解冲突",
+};
 
 export type HandoffResult = { ok: true; message: string } | { ok: false; error: string };
 
@@ -35,6 +42,8 @@ async function handOff(taskId: string): Promise<HandoffResult> {
   if (await activeConflictHandoff(taskId)) return { ok: true, message: "已经交给它了" };
   if (!awaitsMerge(task)) return refuse("这个任务不在等验收，或者没有独立的工作区可以解冲突");
   if (task.question) return refuse("它有一个提问在等你答复，先答复再让它解冲突");
+  const aside = (await asideTurns([taskId])).get(taskId);
+  if (aside) return refuse(ASIDE_REFUSAL[aside]);
   // 跟验收同一把互斥：登记与发出之间不许插进一次验收（那一按会自己再登记一份）。
   if (!beginAccepting(taskId)) return refuse("这个任务正在验收，等它结束再交");
   let handed: { message: string } | null = null;

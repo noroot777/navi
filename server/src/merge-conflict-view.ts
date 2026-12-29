@@ -3,6 +3,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";
 import type { ConflictHandoffView, TaskMergeConflict } from "@navi/shared/merge-conflict";
+import { asideTurns } from "./aside-turns.js";
 import { db } from "./db/index.js";
 import { taskMergeChecks, type tasks } from "./db/schema.js";
 import { isActivePhase, latestConflictHandoffs, type ConflictHandoffRow } from "./conflict-ledger.js";
@@ -25,6 +26,10 @@ export async function mergeConflictViews(rows: TaskRow[]): Promise<Map<string, T
     const view = mergeConflictView(row, handoffs.get(row.id), conflicts.get(row.id));
     if (view) out.set(row.id, view);
   }
+  // 审查、讨论、顾问还没说完：接下来多半还要改，现在催用户解冲突没有意义，点了也不接。说完还冲突着就自己回来。
+  // 已经交给它在解的照旧说。
+  const idle = [...out].filter(([, view]) => !view.handoff || view.handoff.state === "ended" || view.handoff.state === "failed").map(([taskId]) => taskId);
+  for (const taskId of (await asideTurns(idle)).keys()) out.delete(taskId);
   return out;
 }
 

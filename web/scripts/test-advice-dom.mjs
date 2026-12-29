@@ -52,6 +52,13 @@ try {
   assert.match(await bubble.innerText(), /先看列表和详情各读哪一份清单/, "在看的时候写它刚说完的那一句");
   assert.ok(!(await bubble.innerText()).includes("接着去看"), "没说完的半句不往外冒");
   assert.equal(await bubble.count(), 1, "进行中也只有这一颗");
+  // 快照各自到的：顾问在看的那一段，冲突那一行先收起来；看完还冲突着就回来。
+  const conflict = page.getByText("和 main 有冲突", { exact: true });
+  await page.evaluate(() => window.__task({ status: "done", mergeConflict: { targetBranch: "main", conflictFiles: ["src/a.ts"], handoff: null } }));
+  await page.waitForTimeout(200);
+  assert.equal(await conflict.count(), 0, "顾问还在看：不催用户解冲突");
+  await page.evaluate(() => window.__patchAdvice({ status: "failed", endedNote: "codex 起不来", finishedAt: "2026-12-20T10:06:00.000Z" }));
+  await conflict.waitFor();
   await show("rejected");
   const text = await bubble.innerText();
   for (const part of ["没修全", "漏了一处一样的地方", "已替你定", "把漏的地方一起补上", "执行者拒绝", "详情只收交付的文件"]) assert.ok(text.includes(part), `气泡里有「${part}」`);
