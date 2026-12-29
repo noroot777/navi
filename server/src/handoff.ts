@@ -24,7 +24,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { projects, queueItems, scheduledMessages, schedules, sessions, tasks } from "./db/schema.js";
 import { taskRerunSchedule } from "./task-schedule-routes.js";
-import { claimOwnTurnWhenReady as claimOwnTurn, isTurnClaimed, releaseTurn, stopTask } from "./runs.js";
+import { claimOwnTurnWhenReady as claimOwnTurn, isTurnClaimed, releaseTurn, stopClosed, stopTask } from "./runs.js";
 import { setTaskStatus } from "./status.js";
 import { expandHome, worktreePathFor } from "./git.js";
 import { discardMigratedWorkspace } from "./workspace-cleanup.js";
@@ -163,7 +163,8 @@ async function stopAndSettle(taskId: string): Promise<TaskRow> {
   const fresh = async () => (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0)!;
   let task = await fresh();
   if (task.status === "running" || task.status === "queued") {
-    if (!stopTask(taskId)) await setTaskStatus(taskId, "canceled");
+    // 顾问那一轮正在收尾：停不住也不用停，等它自己落位。
+    if (!stopTask(taskId) && !stopClosed(taskId)) await setTaskStatus(taskId, "canceled");
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       task = await fresh();

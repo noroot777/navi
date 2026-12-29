@@ -13,7 +13,7 @@ import { forgetHeldTrigger } from "./free-review-reservations.js";
 import { contextLost, declineOnce, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
 import { setTaskStatus } from "./status.js";
 import { heldFollowUpTaken, turnFollowUpFrom } from "./follow-up-held.js";
-import { trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
+import { closeStop, trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
 import { turnDirectionStart } from "./task-direction-epoch.js";
 import { assertReviewTurnStart, beginReviewContinuation, commitReviewTurnDelivery } from "./review-continuation.js";
 import { restoreUndeliveredReviewStart } from "./review-start-retry.js";
@@ -643,7 +643,7 @@ export async function continueTask(
       return frozenBeforeSpawn ? decline(frozenReason) : true;
     }
     const steered = await takeSteered(taskId);
-    const stopped = takeStopped(taskId);
+    const stopped = rowRole === "advisor" ? closeStop(taskId) : takeStopped(taskId);
     if (steered && !stopped) return true;
     // 起跑前被冻结闸撤回(FrozenTurn 只在 spawn 之前抛):输入一个字都没进 CLI,对
     // 调用方就是「没送出去」—— 返回 true 会让 resumePrompt 那路把检查点当已消费,
@@ -674,7 +674,7 @@ export async function continueTask(
       systemTurn: !!opts.system,
       undeliveredText: userText + attachmentsPrompt(opts.attachments),
       undeliveredHeld: !!opts.pendingMessageIds?.length,
-      resumeSessionId: opts.resumeSessionId, sessionId: ranIn,
+      resumeSessionId: opts.resumeSessionId, sessionId: ranIn, withdrawn: err instanceof FrozenTurn,
       stopped, baseFallback, baseFallbackTold,
     });
   } finally {

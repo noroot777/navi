@@ -3,11 +3,15 @@
 //   ① 正在跑的被停：老版本起跑、记录上没有会话的那一次也一样；没被停的老记录照卷子办；
 //   ② 重启对账：库里说得清是自己跑完的照卷子办，被停的、说不清的（没有关联、会话找不到、没有收尾也没有退出码）不办；
 //   ③ 到点时回合已经没了：同一套判法，不因为交过卷就照办；
-//   ④ 按停之后正在收尾时到点：还算用户按停的；收尾收到一半才按的停也算，标记不漏给下一轮。
+//   ④ 按停之后正在收尾时到点：还算用户按停的；
+//   ⑤ 停没停在收尾时一次定死：定下来之后按的停止答「停不住」并留痕、不留标记给下一轮，定下来之前接下的一定算数；
+//     结论落库、没问成要接着修、到点停下这几条路都一样；
+//   ⑥ 答复「停下了」之前已经写进记录：这中间服务断了，重启也认得；起跑前被撤回的也不往下走。
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
+import { Hono } from "hono";
 import * as fx from "./advice-fixture.js";
 
 let failure: unknown = null;
@@ -15,7 +19,16 @@ try {
   const { expireAdvice, reconcileAdvices, settleAdviceTurn } = await import("../src/advice/run.js");
   const { adviceValues } = await import("../src/advice/store.js");
   const { submittedAdviceOf } = await import("../src/advice/input.js");
-  const { isCanceling, markStopped, stopTask } = await import("../src/runs.js");
+  const { claimOwnTurn, closeStop, freezeStartingTurn, isCanceling, markStopped, releaseTurn, stopClosed, stopTask, trackRun, untrackRun } = await import("../src/runs.js");
+  const { mountTaskRunRoutes } = await import("../src/task-run-routes.js");
+  const { recentRejectionNotices } = await import("../src/user-action-rejection.js");
+  const { groups } = await import("../src/db/schema.js");
+  const routes = new Hono();
+  mountTaskRunRoutes(routes);
+  const stop = async (id: string) => {
+    const response = await routes.request(`/tasks/${id}/stop`, { method: "POST" });
+    return { status: response.status, body: await response.json() as any };
+  };
   const { db, reviewAdvices, sessions, settle, seed, review, turnsOf, advices, paper, question, timeline } = fx;
 
   const twice = [{ findings: ["成品里混进了别的任务的文件"] }, { findings: ["成品里还是混进了别的任务的文件"], recurs: { "1": "1.1.1" } }];
@@ -111,6 +124,89 @@ try {
   for (const id of ["e-stopped", "e-unlinked", "e-ended"]) { await expireAdvice((await only(id)).id); await settle(id); }
   assert.deepEqual(await Promise.all(["e-stopped", "e-unlinked", "e-ended"].map(async (id) => [(await only(id)).status, turnsOf(id).length])),
     [["stopped", 0], ["stopped", 0], ["decided", 1]]);
+
+  // ── ⑤ ──
+  // 收尾已经定了「没停」、要把结局写进库的那一刻，停止才到。
+  const realUpdate = db.update.bind(db);
+  const atOutcome = (id: string, act: () => Promise<void>): (() => void) => {
+    let done = false;
+    (db as any).update = (table: unknown) => {
+      const builder = realUpdate(table as typeof reviewAdvices) as any;
+      if (table !== reviewAdvices) return builder;
+      const set = builder.set.bind(builder);
+      builder.set = (patch: Record<string, unknown>) => {
+        const query = set(patch);
+        if (done || !patch.finishedAt) return query;
+        done = true;
+        const where = query.where.bind(query);
+        query.where = (...condition: unknown[]) => {
+          const ready = where(...condition);
+          const returning = ready.returning.bind(ready);
+          ready.returning = (...fields: unknown[]) => act().then(() => returning(...fields));
+          return ready;
+        };
+        return query;
+      };
+      return builder;
+    };
+    return () => { (db as any).update = realUpdate; assert.ok(done, `${id}：没等到写结局那一刻`); };
+  };
+  await fx.useAdvisor(true);
+  for (const [id, body, status, executors] of [
+    ["c-technical", technical, "decided", 2], ["c-asks", requirement, "awaiting_user", 1], ["c-silent", null, "failed", 2], ["c-overdue", technical, "decided", 2],
+  ] as const) {
+    const { release } = await lingering(id, body, false);
+    let answer: Awaited<ReturnType<typeof stop>> | null = null;
+    const restore = atOutcome(id, async () => { answer = await stop(id); });
+    if (id === "c-overdue") {
+      await expireAdvice((await only(id)).id);
+      assert.equal(stopTask(id), false, "到点已经停了它，再按的停止不混成一个");
+    }
+    release();
+    await settle(id); restore();
+    assert.equal(answer!.status, 409, `${id}：停不住就说停不住`);
+    assert.match(answer!.body.error, /没有停住什么/);
+    assert.ok((await recentRejectionNotices(id)).some((notice) => notice.action === "停止" && /没有停住什么/.test(notice.reason)), `${id}：刷新后还看得到`);
+    assert.deepEqual([(await only(id)).status, turnsOf(id, "executor").length, isCanceling(id), stopClosed(id)], [status, executors, false, false], id);
+    assert.notEqual((await fx.task(id)).status, "canceled", `${id}：下一轮不受影响`);
+  }
+
+  // 走停止入口、定下来之前接下的：答复的时候已经写在记录里。
+  const accepted = await lingering("c-accepted", technical, false);
+  const answer = await stop("c-accepted");
+  assert.deepEqual([answer.status, answer.body.stopped, (await only("c-accepted")).endedNote], [200, true, "被停下了"]);
+  const again = atOutcome("c-accepted", async () => { assert.deepEqual(await stop("c-accepted"), { status: 200, body: { stopped: true } }, "连着按两下，第二下也是停下了"); });
+  await settle("c-accepted"); accepted.release(); again();
+  assert.deepEqual([(await only("c-accepted")).status, turnsOf("c-accepted", "executor").length], ["stopped", 1]);
+
+  // 定论本身：只定一次、换一条路再问还是它，封上之后哪种停止都接不下，放锁就清。
+  const turn = claimOwnTurn("t-late", "side")!;
+  const handle = { kill() {} };
+  trackRun("t-late", handle);
+  assert.equal(stopTask("t-late", "paused"), true);
+  assert.deepEqual([closeStop("t-late"), closeStop("t-late"), stopTask("t-late"), freezeStartingTurn("t-late"), isCanceling("t-late")], ["paused", "paused", false, false, false]);
+  untrackRun("t-late", handle); releaseTurn("t-late", turn);
+  assert.equal(stopClosed("t-late"), false);
+  const starting = claimOwnTurn("t-late", "side")!;
+  freezeStartingTurn("t-late", "canceled");
+  assert.equal(closeStop("t-late"), "canceled", "起跑那一刻按的停，没赶上起跑前那道闸也算");
+  releaseTurn("t-late", starting);
+
+  // ── ⑥ ──
+  await fx.useAdvisor(false);
+  await put("d-noted", { endedAt: at }, { endedNote: "被停下了" });
+  await put("d-noted-exit0", { agentRcPath: rc("0") }, { endedNote: "被停下了" });
+  await put("d-noted-silent", { endedAt: at }, { endedNote: "被停下了", conclusion: null, submission: null });
+  await reconcileAdvices();
+  for (const id of ["d-noted", "d-noted-exit0", "d-noted-silent"]) { await settle(id); assert.deepEqual([(await only(id)).status, turnsOf(id).length], ["stopped", 0], id); }
+
+  await fx.useAdvisor(true);
+  await seed("d-paused", { reviews: [] });
+  await db.insert(groups).values({ id: "g", projectId: "p", name: "g", mode: "parallel", paused: true, createdAt: at } as typeof groups.$inferInsert);
+  await db.update(fx.tasks).set({ groupId: "g" }).where(eq(fx.tasks.id, "d-paused"));
+  assert.equal((await fx.post("/tasks/d-paused/free-workflow/advice", {})).status, 202);
+  await settle("d-paused");
+  assert.deepEqual([(await only("d-paused")).status, turnsOf("d-paused").length], ["stopped", 0], "起跑前被撤回：算被停下的");
 } catch (error) {
   failure = error;
 }

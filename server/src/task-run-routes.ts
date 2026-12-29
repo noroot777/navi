@@ -1,5 +1,6 @@
 import { ADVISOR_ONLY_SUBMITS, adviceTurnActive } from "./advice/store.js";
 import { completionAdviceBlock } from "./advice/answer.js";
+import { ADVICE_STOP_CLOSED, adviceStopTaken, noteAdviceStop } from "./advice/run.js";
 import type {
   AgentType,
   ScheduledMessage,
@@ -36,7 +37,7 @@ import { cancelPendingMessage } from "./pending-cancel.js";
 import { pendingMessagePresence } from "./pending-wait.js";
 import { isOvertaken, queueBlockedText, queueBlockerDetails, repackQueue, tailOrder } from "./queues.js";
 import { queueClaimError, seatThenStart, serializeQueueClaims } from "./queue-seat.js";
-import { claimOwnTurnWhenReady as claimOwnTurn, heldForAcceptance, isTurnClaimed, releaseTurn, stopTask, turnBusyText } from "./runs.js";
+import { claimOwnTurnWhenReady as claimOwnTurn, heldForAcceptance, isTurnClaimed, releaseTurn, stopClosed, stopTask, turnBusyText } from "./runs.js";
 import { noted, type RejectedAction } from "./user-action-rejection.js";
 import { readActionFacts, mountTaskActionRoutes } from "./task-actions.js";
 import { requeueVerdict, retryVerdict, runVerdict, stopVerdict, teamHaltVerdict, type Verdict } from "./task-action-verdicts.js";
@@ -259,11 +260,18 @@ api.post("/tasks/:id/stop", async (c) => {
     await setTaskStatus(taskId, "canceled");
     return c.json(await stopStartingTurn(taskId));
   }
-  if (stopTask(taskId)) return c.json({ stopped: true });
-  if (r.status === "queued" || r.status === "running" || facts.resumesByItself) {
+  // 接下了就先写进顾问那条记录再答复；顾问那一轮已经在收尾的接不下，如实说没停住（advice/run.ts 不变量 ②）。
+  const stopped = async () => { await noteAdviceStop(taskId); return c.json({ stopped: true }); };
+  const closed = async () => await adviceStopTaken(taskId) ? c.json({ stopped: true }) : refuse(c, taskId, "停止", { ok: false, reason: ADVICE_STOP_CLOSED, note: true });
+  if (stopTask(taskId)) return stopped();
+  if (stopClosed(taskId)) return closed();
+  // 状态重读一次：上面那几步里这一轮可能刚好收完，照旧状态写成 canceled 就成了「停下了」，而它早已往下走。
+  const status = (await db.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, taskId))).at(0)?.status;
+  if (stopClosed(taskId)) return closed();
+  if (status === "queued" || status === "running" || facts.resumesByItself) {
     await setTaskStatus(taskId, "canceled");
     // 写状态的这一下里它刚好把进程起来了:有得杀就杀,下面那张标记只拦得住还没起的。
-    if (stopTask(taskId)) return c.json({ stopped: true });
+    if (stopTask(taskId)) return stopped();
     // 杀不到进程 ≠ 没有东西在起跑:回合可能已占位、CLI 还没 spawn(status 还停在占位
     // 的 queued)。那一档既没有句柄可杀、也不会被状态写入拦住,所以补一个起跑冻结标记,
     // 由 spawn 前的最后一道闸消费 —— 与 pauseGroup 同一口径(scheduler.ts)。不补的话
@@ -280,9 +288,10 @@ api.post("/tasks/:id/stop", async (c) => {
     // 「可以重新运行了」;等不到也不猜、更不强拔,如实说它还占着并把放开交给用户。
     // 没等到释放的那一种要留痕:只弹一次 toast 的话,用户刷新之后看不出自己停过、
     // 也看不出为什么点运行还是不行(AGENTS.md「停止/暂停必须留下持久可见的状态」)。
+    await noteAdviceStop(taskId);
     return c.json(await stopStartingTurn(taskId));
   }
-  return c.json({ error: "任务没有在运行的进程可停止", status: r.status }, 409);
+  return c.json({ error: "任务没有在运行的进程可停止", status }, 409);
 });
 
 // 检查点续跑：agent 在执行中调用，写下「下次继续时该喂给我的指令」。任务这一回合
