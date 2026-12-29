@@ -72,6 +72,8 @@ try {
   assert.ok(!dockText.includes("两份清单"), "技术依据默认不出现");
   assert.equal(await dock.locator(".advice-mark").innerText(), "顾问", "写着是顾问说的");
   assert.equal(await bubble.locator(".advice-mark").innerText(), "顾问");
+  // 选项进场时往下偏几像素，停稳了再量。
+  await dock.evaluate((el) => Promise.allSettled(el.getAnimations().map((item) => item.finished)));
   const dockBox = await dock.boundingBox();
   const plateBox = await page.locator(".agent-plate").boundingBox();
   assert.ok(plateBox.y >= dockBox.y + dockBox.height - 1, "执行器水印只在打字的那一块，不铺到选项底下");
