@@ -11,7 +11,7 @@ process.env.NAVI_SUSPECT_TURN_MS = "60000";
 const { ensureSchema, db, dbClient } = await import("../src/db/index.js");
 const { projects } = await import("../src/db/schema.js");
 const { createTasks } = await import("../src/task-store.js");
-const { claimTurn, releaseTurn, bindTurnToken, heldTurns, isTurnClaimed, whenTurnIdle } = await import("../src/turn-lock.js");
+const { claimTurn, releaseTurn, bindTurnToken, heldTurns, isTurnClaimed, takeStartFreeze, whenTurnIdle } = await import("../src/turn-lock.js");
 const { stopStartingTurn } = await import("../src/stop-starting-turn.js");
 const { turnReclaimStatus, suspectTurns, releaseSuspectTurn } = await import("../src/turn-lock-reclaim.js");
 const { recentRejectionNotices } = await import("../src/user-action-rejection.js");
@@ -110,6 +110,15 @@ await seed("released-in-time");
 setTimeout(() => releaseTurn("released-in-time"), 1);
 assert.equal((await stopStartingTurn("released-in-time", 100)).strandedTurn, false);
 assert.equal((await recentRejectionNotices("released-in-time")).length, 0);
+// 停的是哪一把由停止那一头交进来：它已经放了、别的回合占上了，就不等、不冻、也不说成「仍被持有」。
+await seed("handed-over");
+const handedOver = await stopStartingTurn("handed-over", 100, { seq: prior.seq, landed: false });
+assert.equal(handedOver.strandedTurn, false);
+assert.match(handedOver.note, /另一轮接手/);
+assert.equal(takeStartFreeze("handed-over"), null, "后来那一轮没被冻住");
+releaseTurn("handed-over");
+// 状态没写成 canceled 就不说写了。
+assert.doesNotMatch((await stopStartingTurn("handed-over", 1, { seq: prior.seq, landed: false })).note, /canceled/);
 // ── 等待者的注销(自由工作流第 1 轮审查 N1)────────────────────────────────────────
 // 「停止」等锁空出来时会挂一个观察者,等到超时它就不再是等待者了 —— 那一笔必须撤掉,否则
 // 对一个长期不释放的回合反复按停止,每按一次攒一个死闭包,直到锁释放或进程退出。

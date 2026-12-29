@@ -129,10 +129,13 @@ export async function expireAdvice(adviceId: string): Promise<void> {
   await closeAbandoned(row, reason ?? "它的回合已经不在了");
 }
 
-/** 停止接下了、还没答复：先把这件事写进正在问的那一次。写完才答「停下了」，这之后服务断了，重启对账也不会照卷子办。 */
-export async function noteAdviceStop(taskId: string): Promise<void> {
+/**
+ * 停止接下了（`at` 那一刻按的）、还没答复：先把这件事写进正在问的那一次。写完才答「停下了」，这之后服务断了，重启对账
+ * 也不会照卷子办。按停之后才问出去的那一次不是他停的，不动。
+ */
+export async function noteAdviceStop(taskId: string, at: string): Promise<void> {
   const row = await runningAdvice(taskId);
-  if (row?.launchedAt) await moveAdvice(row.id, "running", { endedNote: STOPPED });
+  if (row?.launchedAt && row.launchedAt <= at) await moveAdvice(row.id, "running", { endedNote: STOPPED });
 }
 
 /** 停止接不下时，是不是因为前一下已经停住了它（连着按两下）：那就还是「停下了」。 */

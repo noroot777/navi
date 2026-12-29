@@ -292,7 +292,7 @@ async function writeTaskStatus(
 }
 
 export async function writeGuardedTaskStatus(taskId: string, status: TaskStatus, guard: SQL,
-  queueSeatToken: string | null = null): Promise<boolean> {
+  queueSeatToken: string | null = null, alsoInTx?: SetTaskStatusOptions["alsoInTx"]): Promise<boolean> {
   const current = (await db.select().from(tasks).where(eq(tasks.id, taskId)))[0];
-  return writeTaskStatus(taskId, status, current, false, { quietAdvance: true, guard, queueSeatToken });
+  return writeTaskStatus(taskId, status, current, false, { quietAdvance: true, guard, queueSeatToken, alsoInTx });
 }

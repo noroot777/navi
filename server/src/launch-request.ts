@@ -318,7 +318,8 @@ function noteHoldup(taskId: string, holdup: "held" | "queue" | "full" | "prerequ
 
 // ── 停止 ─────────────────────────────────────────────────────────────────────
 
-export type WithdrawnLaunch = { kind: "withdrawn" | "starting"; what: string };
+/** `seq` = 冻住的是哪一次起跑（turn-lock.ts `TurnIdentity.seq`）。 */
+export type WithdrawnLaunch = { what: string } & ({ kind: "withdrawn" } | { kind: "starting"; seq: number });
 
 /**
  * 停止键撤回开工请求：还没开工（backlog，或被打断的 paused）、挂着请求的才撤。留一行记录、页面上的「在等」随之
@@ -334,8 +335,9 @@ export async function withdrawLaunchRequest(taskId: string): Promise<WithdrawnLa
     const task = await readTask(taskId);
     const record = await launchRecord(taskId);
     if ((task?.status !== "backlog" && task?.status !== "paused") || !record?.requestedAt) return null;
-    const { freezeStartingTurn, isTurnClaimed } = await import("./runs.js");
-    const starting = isTurnClaimed(taskId) && freezeStartingTurn(taskId, "canceled");
+    const { freezeStartingTurn, turnIdentity } = await import("./runs.js");
+    const held = turnIdentity(taskId);
+    const starting = held && freezeStartingTurn(taskId, "canceled") ? held.seq : null;
     await db.update(taskPrerequisiteLaunches).set({ requestedAt: null, blocked: null, blockedConflict: null, startFailures: 0, retryAt: null, giveUp: null })
       .where(eq(taskPrerequisiteLaunches.taskId, taskId));
     // 「接着跑」欠下的那一笔也划掉：不然下一次兑现又把请求挂回来（dispatch-hold.ts）。
@@ -354,7 +356,7 @@ export async function withdrawLaunchRequest(taskId: string): Promise<WithdrawnLa
     }
     lastHoldup.delete(taskId);
     await republishPrerequisiteView([taskId]);
-    return { kind: starting ? "starting" : "withdrawn", what };
+    return starting === null ? { kind: "withdrawn", what } : { kind: "starting", what, seq: starting };
   });
 }
 
