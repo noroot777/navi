@@ -42,7 +42,7 @@ export function telltaleDirs(items: readonly TaskArtifact[]): Map<TaskArtifact, 
       for (const item of left) if (seen.get(tail(item, depth)) === 1) dirs.set(item, tail(item, depth));
       left = left.filter((item) => !dirs.has(item));
     }
-    for (const item of left) dirs.set(item, item.owner?.title ?? item.dir);
+    for (const item of left) dirs.set(item, item.by ?? item.dir);
   }
   return dirs;
 }
@@ -53,8 +53,8 @@ export const stateOf = ({ state }: TaskArtifact): string | null =>
 
 /** 指上去才看的：完整说明（行里可能截断了）、在哪个目录、多大、什么时候的。 */
 export function artifactFacts(artifact: TaskArtifact): string[] {
-  const { note, dir, size, mtime, owner } = artifact;
-  return [note ?? "", [owner?.title ?? "", dir || (artifact.copy ? "" : "工作目录根"), size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
+  const { note, dir, size, mtime, by, state, kept } = artifact;
+  return [note ?? "", state === "changed" && kept ? "打开的是交付时的那一份" : "", [by ?? "", dir, size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
 }
 
 export function useTaskArtifacts(taskId: string) {

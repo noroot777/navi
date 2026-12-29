@@ -8,6 +8,7 @@ import { localIdentity } from "./handoff-identity.js";
 import { hubPrincipalOf } from "./hub-local/principal.js";
 import { mintPageToken, pageTokenValid } from "./page-token.js";
 import { previewMachineOf } from "./preview-token.js";
+import { deliveredAt } from "./task-deliverables.js";
 
 // 在 navi 里直接看任务做出来的**网页**。
 //
@@ -311,9 +312,6 @@ export function mountTaskPageRoutes(api: Hono): void {
     // 先验令牌，再碰磁盘：没令牌的请求连「这个任务在不在」都不该问出来。
     if (!pageTokenValid(taskId, token, pageMachineOf(c.req.raw))) return c.text("预览地址已失效，重新打开这个文件", 403);
 
-    const root = await taskFileRoot(taskId);
-    if (!root) return c.text("这个任务还没有可浏览的工作目录", 404);
-
     const prefix = `/page/${token}/`;
     const pathname = new URL(c.req.url).pathname;
     let rel: string;
@@ -325,6 +323,11 @@ export function mountTaskPageRoutes(api: Hono): void {
     if (!rel) return c.text("没有指定页面", 400);
 
     try {
+      // 成品的地址自带「是哪一份」（task-deliverables.ts），根目录引用也得落在那一段后面。
+      const delivered = await deliveredAt(taskId, rel);
+      const root = delivered?.root ?? await taskFileRoot(taskId);
+      if (!root) return c.text("这个任务还没有可浏览的工作目录", 404);
+      if (delivered) rel = delivered.rest;
       // 越界与软链越狱由它把关，跟文件浏览是同一道门。
       const abs = await resolveInRoot(root.path, rel);
       const info = await stat(abs);
@@ -361,7 +364,7 @@ export function mountTaskPageRoutes(api: Hono): void {
           rootSegments(text, isPage ? HTML_ROOT_REF : CSS_ROOT_REF),
         );
         // 用这次请求自己的令牌，不重新签：页面里的地址不会比打开它的那个活得更久。
-        const pageBase = pageBaseOf(taskId, token);
+        const pageBase = `${pageBaseOf(taskId, token)}${delivered ? `/${encodePath(delivered.base)}` : ""}`;
         const base = `${pageBase}${siteRoot ? `/${encodePath(siteRoot)}` : ""}`;
         if (!isPage) return new Response(rewriteCss(text, base), { headers });
         const rewritten = rewriteHtml(text, base);

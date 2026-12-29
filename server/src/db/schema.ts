@@ -275,7 +275,7 @@ export const tasks = sqliteTable("tasks", {
   // 智能体收回过的那几件和原因（JSON 的 WithdrawnSuggestion[]）。跟从上一列拿掉那一件**同一条更新**写：
   // 建议不见了，原因就一定在。NULL = 没收回过。
   dispatchWithdrawals: text("dispatch_withdrawals"),
-  // 交付时列出来的成品清单（JSON 的 DeliverableList，server/src/task-deliverables.ts）。NULL = 没交过；交过一份空的也算交过。
+  // 交出来的成品：清单上的和回复里给出的（JSON 的 DeliverableList，server/src/task-deliverables.ts）。NULL = 还没有。
   deliverables: text("deliverables"),
   // 这一条名下（dispatchedBy 整棵往下）全部停着：用户在「派出的任务」格头按了「全部停下」的那一刻。
   // 空 = 没停。判据与停/续的手法见 dispatch-hold.ts。

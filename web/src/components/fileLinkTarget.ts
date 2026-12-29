@@ -1,3 +1,4 @@
+import { splitDelivered } from "@navi/shared/delivered-path";
 import { destinationFilePath, hasUrlScheme, isNetworkDestination } from "@navi/shared/markdown-images";
 
 // 正文里一处「像路径的东西」指的是工作区里哪条路径——只管把字符串摆正，**不判有没有**：
@@ -25,13 +26,17 @@ const HOME = /^~[\\/]/;
 /** navi 自己建的任务工作区：`<仓库>/.worktrees/<任务>/<相对路径>`。 */
 const WORKTREE = /(?:^|[/\\])\.worktrees[/\\]([^/\\]+)[/\\](.+)$/;
 
-/** 相对路径按 `baseDir` 摆正；`..` 爬出工作区根的不要。 */
+/** 成品文档（shared 的 delivered-path.ts）里的路径只在它那一份里找；不是成品的是空串，也就是工作区根。 */
+export const deliveredHome = (dir: string | null) => splitDelivered(`${dir}/.`)?.base.slice(0, -1) ?? "";
+
+/** 相对路径按 `baseDir` 摆正；`..` 爬出工作区根（成品文档是它那一份的根）的不要。 */
 function joinRelative(baseDir: string, rel: string): string | null {
   const parts = baseDir ? baseDir.split("/").filter(Boolean) : [];
+  const floor = deliveredHome(baseDir).split("/").filter(Boolean).length;
   for (const segment of rel.split(/[/\\]/)) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
-      if (!parts.length) return null;
+      if (parts.length <= floor) return null;
       parts.pop();
       continue;
     }
@@ -108,12 +113,12 @@ export function dirMentionPath(text: string, taskId: string): string | null {
   return path ? placed(taskId, path, "") : null;
 }
 
-/** 行内代码里的那串字指着工作区里哪条路径（相对的按工作区根解）。 */
-export function codeFilePath(text: string, taskId: string): string | null {
+/** 行内代码里的那串字指着工作区里哪条路径（相对的按 `root` 解，缺省是工作区根）。 */
+export function codeFilePath(text: string, taskId: string, root = ""): string | null {
   if (/^\s*file:\/\//i.test(text)) return text.length > 400 ? null : linkFilePath(text, taskId);
   const path = mentionText(text);
   if (!path) return null;
   // 形状：带目录分隔符，或者末尾是个扩展名（`package.json`、`AGENTS.md`）。
   if (!/[/\\]/.test(path) && !EXTENSION.test(path)) return null;
-  return placed(taskId, path, "");
+  return placed(taskId, path, root);
 }

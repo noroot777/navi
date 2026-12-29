@@ -15,6 +15,7 @@ import { useViaHub } from "../auth/authContext.ts";
 import { ImageZoomControls } from "../components/ImageZoomControls.tsx";
 import { Button } from "../components/ui.tsx";
 import { useImageZoom } from "../components/useImageZoom.ts";
+import { splitDelivered } from "@navi/shared/delivered-path";
 import { api, type FileContent } from "../lib/api.ts";
 import { downloadUrl } from "../lib/downloadUrl.ts";
 import { apiUrl } from "../lib/hubMachine.ts";
@@ -219,6 +220,9 @@ export function FileViewer({
 }) {
   // 经 Hub 打开时人不在那台电脑前：在它屏幕上打开东西的入口置灰，另给在手上这台设备看得到的。
   const viaHub = useViaHub();
+  /** 成品的地址里有一段只给程序认的，不给人看；它是交付时定下的那一份，也不在这里删。 */
+  const delivered = splitDelivered(path);
+  const shownPath = delivered?.rest ?? path;
   const blocked = useOnComputerOnly();
   const [file, setFile] = useState<FileContent | null>(null);
   /** `file` 是按哪个路径取回来的：换文件那一刻屏幕上还是上一份，锚点不能拿去滚它。 */
@@ -247,7 +251,7 @@ export function FileViewer({
   const zoom = useZoomLayer({
     zoomed,
     onExit: () => onExitZoom?.(),
-    label: `放大查看文件：${path}`,
+    label: `放大查看文件：${shownPath}`,
     className: "zoom-layer--file",
   });
   // 删完这个文件就没得看了，跟着关掉这一格。
@@ -337,7 +341,7 @@ export function FileViewer({
         title={(
           <div className="file-viewer__title">
             <b>{file?.name ?? path.split("/").pop()}</b>
-            <small>{path}{file ? ` · ${formatSize(file.size)}` : ""}</small>
+            <small>{shownPath}{file ? ` · ${formatSize(file.size)}` : ""}</small>
           </div>
         )}
         reel={step && reel ? {
@@ -411,13 +415,13 @@ export function FileViewer({
             onPick: () => void copyPath(),
           },
           // 真正的防线是删除确认框。
-          {
+          ...(delivered ? [] : [{
             label: deletion.preparing ? "准备中…" : "删除文件",
             icon: <Trash size={15} aria-hidden="true" />,
             danger: true,
             disabled: !!deletion.preparing,
             onPick: () => void deletion.ask(path),
-          },
+          }]),
         ]}
         zoomed={zoomed}
         onToggleZoom={onToggleZoom}

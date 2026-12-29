@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import { splitDelivered } from "@navi/shared/delivered-path";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -18,9 +19,10 @@ import { openInIde, probeIdes } from "./openers/ide.js";
 import { searchFileContents } from "./file-content-search.js";
 import { forgetFileListing, listWorkspaceDir, searchWorkspaceFiles } from "./file-search.js";
 import { readFileGitStatus } from "./file-git-status.js";
-import { readTaskArtifacts } from "./task-artifacts.js";
+import { readTaskArtifacts, watchReplyFiles } from "./task-artifacts.js";
 import { isTrustedLocalOpenRemote, resolveOpenableLocalPath } from "./local-open-routes.js";
 import { actorOf } from "./auth/context.js";
+import { deliveredAt } from "./task-deliverables.js";
 import { watchTaskWrites } from "./task-writes.js";
 import { pageMachineOf, pagePreviewNotice, taskPageUrlFor } from "./task-page.js";
 import { IS_PREVIEW_INSTANCE, previewRefusal } from "./preview-instance.js";
@@ -79,8 +81,20 @@ export function mountFileRoutes(api: Hono) {
   // 「任务写过哪些位置」从这一刻开始记（task-writes.ts）。挂在这里而不是 index.ts：隔离测试装了文件
   // 接口就一定有这份记录。
   watchTaskWrites();
+  watchReplyFiles();
   /** 解析任务根目录；解析不出来时由调用方把 404 交出去。 */
   const rootFor = async (taskId: string) => taskFileRoot(taskId);
+  /**
+   * 单个文件的那几条走这里：成品有自己的地址，去它那一份所在的目录找（`base` 是地址里要接回去的那一段）；
+   * 别的在任务根目录里找。
+   */
+  const fileFor = async (taskId: string, path: string) => {
+    const delivered = await deliveredAt(taskId, path);
+    if (delivered) return { root: delivered.root, path: delivered.rest, base: delivered.base };
+    const root = await rootFor(taskId);
+    if (!root) throw Object.assign(new Error("这个任务还没有可浏览的工作目录"), { status: 404 });
+    return { root, path, base: "" };
+  };
 
   api.get("/tasks/:id/files", async (c) => {
     const root = await rootFor(c.req.param("id"));
@@ -99,38 +113,35 @@ export function mountFileRoutes(api: Hono) {
 
   api.get("/tasks/:id/file", async (c) => {
     const taskId = c.req.param("id");
-    const root = await rootFor(taskId);
-    if (!root) return c.json({ error: "这个任务还没有可浏览的工作目录" }, 404);
     try {
-      const path = c.req.query("path") ?? "";
+      const { root, path, base } = await fileFor(taskId, c.req.query("path") ?? "");
       const file = await readFileContent(root, path);
       // 网页的预览地址由服务端随内容一起发：它带着一段预览令牌，前端猜不出也不该自己拼
       // （令牌是挡住第三方站点的那一道，见 task-page.ts 顶部）。`pageNotice` 是同一趟里
       // 把「这份网页在沙箱里跑不全」说清楚——沙箱不发脚本 ACAO，模块脚本跑不起来。
-      const pageUrl = taskPageUrlFor(taskId, file.path, pageMachineOf(c.req.raw));
+      const pageUrl = taskPageUrlFor(taskId, base + file.path, pageMachineOf(c.req.raw));
       const pageNotice = pageUrl && file.text !== null
         ? await pagePreviewNotice(root.path, file.path, file.text)
         : null;
-      return c.json({ root: publicRoot(root), file, pageUrl, pageNotice });
+      return c.json({ root: publicRoot(root), file: { ...file, path: base + file.path }, pageUrl, pageNotice });
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);
     }
   });
 
   api.get("/tasks/:id/file/raw", async (c) => {
-    const root = await rootFor(c.req.param("id"));
-    if (!root) return c.json({ error: "这个任务还没有可浏览的工作目录" }, 404);
     // `workspaceOnly` 的意思是「只认这个任务**自己**那个目录」，由对话正文里的图片那一档
     // 带上来（web/src/task-detail/turnImages.ts）。必要性在于 taskFileRoot 的最后一档会退
     // 到项目主仓：那时 `output/shot.png` 会解到主仓里**另一个任务留下的同名文件**上，于是
     // 正文里画出一张完全不相干的图 —— 比不画坏得多（审查第 1 轮 F1 的同一类错）。
     // 浏览文件树那几条照旧要这一档（它据 source === "repo" 说明「工作目录还没建出来」）。
-    if (c.req.query("workspaceOnly") && root.source === "repo") {
-      return c.json({ error: "这个任务自己的工作目录已经不在了" }, 404);
-    }
     try {
+      const { root, path } = await fileFor(c.req.param("id"), c.req.query("path") ?? "");
+      if (c.req.query("workspaceOnly") && root.source === "repo") {
+        return c.json({ error: "这个任务自己的工作目录已经不在了" }, 404);
+      }
       const download = c.req.query("download") === "1";
-      const raw = await openRawStream(root, c.req.query("path") ?? "", c.req.header("range"), download);
+      const raw = await openRawStream(root, path, c.req.header("range"), download);
       return new Response(Readable.toWeb(raw.stream) as ReadableStream, {
         // 206 那一档是音视频能拖进度条的前提（Safari 不给 206 干脆不播）。
         status: raw.range ? 206 : 200,
@@ -151,41 +162,19 @@ export function mountFileRoutes(api: Hono) {
     }
   });
 
-  /**
-   * 「这个任务交出来的成品」（task-artifacts.ts）。没有工作目录时回空表而不是 404：任务还没跑过就是
-   * 还没交出东西，那是正常状态，不是错误。
-   */
+  /** 「这个任务交出来的成品」（task-artifacts.ts）。不管工作目录还在不在：成品自己记着在哪。 */
   api.get("/tasks/:id/artifacts", async (c) => {
-    const taskId = c.req.param("id");
-    const root = await rootFor(taskId);
     try {
-      return c.json({ artifacts: root ? await readTaskArtifacts(taskId, root) : [], localOpen: opensLocally(c) });
-    } catch (error) {
-      return c.json({ error: messageOf(error) }, statusOf(error) as 400);
-    }
-  });
-
-  // 工作目录外面的成品在文件夹里指给人看。只认这个任务自己交出来的那几个，不是给个路径就开。
-  api.post("/tasks/:id/artifacts/reveal", async (c) => {
-    if (!opensLocally(c)) return c.json({ error: "只能在 Navi 所在的那台电脑上打开文件夹" }, 403);
-    const taskId = c.req.param("id");
-    const root = await rootFor(taskId);
-    try {
-      const { path } = await c.req.json().catch(() => ({})) as { path?: string };
-      const item = root && (await readTaskArtifacts(taskId, root)).find((artifact) => artifact.path === path && artifact.outside);
-      if (!item) return c.json({ error: "找不到这个文件" }, 404);
-      await revealInFileManager(item.path);
-      return c.json({ ok: true });
+      return c.json({ artifacts: await readTaskArtifacts(c.req.param("id")) });
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);
     }
   });
 
   api.get("/tasks/:id/file/openers", async (c) => {
-    const root = await rootFor(c.req.param("id"));
-    if (!root) return c.json({ error: "这个任务还没有可浏览的工作目录" }, 404);
     try {
-      const target = await resolveTarget(root, c.req.query("path") ?? "");
+      const at = await fileFor(c.req.param("id"), c.req.query("path") ?? "");
+      const target = await resolveTarget(at.root, at.path);
       return c.json(await probeOpeners(target.absPath, c.req.query("refresh") === "1"));
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);
@@ -245,10 +234,18 @@ export function mountFileRoutes(api: Hono) {
       ? [...new Set(body.paths.filter((path): path is string => typeof path === "string" && path.length > 0 && path.length <= 1024))]
       : [];
     if (paths.length > MAX_LOCATE_PATHS) return c.json({ error: `一次最多问 ${MAX_LOCATE_PATHS} 条路径` }, 400);
-    const root = await rootFor(c.req.param("id"));
+    const taskId = c.req.param("id");
+    const root = await rootFor(taskId);
+    const inside = paths.filter((path) => !splitDelivered(path));
     const entries: Record<string, LocatedEntry | null> = root
-      ? await locateEntries(root, paths)
-      : Object.fromEntries(paths.map((path) => [path, null]));
+      ? await locateEntries(root, inside)
+      : Object.fromEntries(inside.map((path) => [path, null]));
+    // 成品文档里引用的：只在它那一份里找。文件夹不给，那一份没有可摊开的目录树。
+    await Promise.all(paths.filter((path) => splitDelivered(path)).map(async (path) => {
+      const at = await deliveredAt(taskId, path).catch(() => null);
+      const entry = at && (await locateEntries(at.root, [at.rest]))[at.rest];
+      entries[path] = entry?.kind === "file" ? { path: at!.base + entry.path, kind: "file" } : null;
+    }));
     // 工作区外的本机路径（成片常落在 `~/Movies`、素材库）：`/open-local` 打得开的，标成 local，
     // 点下去交给本机程序。打不开的人（不在本机 / Tailscale、经 Hub 来的）不给，给了也只是一个点了报 403 的链接。
     if (opensLocally(c)) {
@@ -263,11 +260,10 @@ export function mountFileRoutes(api: Hono) {
   });
 
   api.post("/tasks/:id/file/reveal", async (c) => {
-    const root = await rootFor(c.req.param("id"));
-    if (!root) return c.json({ error: "这个任务还没有可浏览的工作目录" }, 404);
     try {
       const body = await c.req.json().catch(() => ({})) as { path?: string };
-      const target = await resolveTarget(root, body.path ?? "");
+      const at = await fileFor(c.req.param("id"), body.path ?? "");
+      const target = await resolveTarget(at.root, at.path);
       await revealInFileManager(target.absPath);
       return c.json({ ok: true, absPath: target.absPath });
     } catch (error) {
@@ -308,11 +304,10 @@ export function mountFileRoutes(api: Hono) {
   });
 
   api.post("/tasks/:id/file/open", async (c) => {
-    const root = await rootFor(c.req.param("id"));
-    if (!root) return c.json({ error: "这个任务还没有可浏览的工作目录" }, 404);
     try {
       const body = await c.req.json().catch(() => ({})) as { path?: string; appId?: string | null };
-      const target = await resolveTarget(root, body.path ?? "");
+      const at = await fileFor(c.req.param("id"), body.path ?? "");
+      const target = await resolveTarget(at.root, at.path);
       await openWithApp(target.absPath, body.appId?.trim() || null);
       return c.json({ ok: true, absPath: target.absPath });
     } catch (error) {

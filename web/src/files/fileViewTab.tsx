@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { File, Folder, GitDiff } from "@phosphor-icons/react";
 import type { InspectorDescriptor, InspectorReveal } from "../inspector/index.ts";
 import type { Notify } from "../lib/notify.ts";
-import { TaskFileLinks } from "../components/TaskFileLink.tsx";
 import { ScmDiffViewer } from "../scm/ScmDiffViewer.tsx";
 import { FileViewer } from "./FileViewer.tsx";
 import { FolderViewer } from "./FolderViewer.tsx";
@@ -24,22 +23,6 @@ interface FileViewContext {
 }
 
 export function FileViewPane({ taskId, view, notify }: { taskId: string; view: FileView; notify: Notify }) {
-  const { owner } = view;
-  if (!owner) return <FileViewBody taskId={taskId} view={view} notify={notify} />;
-  // 别的任务那边的文件：文档里的链接也按那边的目录开。
-  return (
-    <TaskFileLinks
-      taskId={owner}
-      onOpenFile={(path, anchor) => view.openFileAt(path, anchor, owner)}
-      onOpenFolder={(path) => view.openFolder(path, owner)}
-      onOpenError={notify}
-    >
-      <FileViewBody taskId={owner} view={view} notify={notify} />
-    </TaskFileLinks>
-  );
-}
-
-function FileViewBody({ taskId, view, notify }: { taskId: string; view: FileView; notify: Notify }) {
   if (view.filePath) {
     return (
       <FileViewer
@@ -65,8 +48,8 @@ function FileViewBody({ taskId, view, notify }: { taskId: string; view: FileView
         zoomed={view.zoomed}
         onToggleZoom={view.toggleZoom}
         onExitZoom={view.exitZoom}
-        onOpenFile={(path, reel) => view.openFile(path, reel, view.owner)}
-        onOpenFolder={(path) => view.openFolder(path, view.owner)}
+        onOpenFile={view.openFile}
+        onOpenFolder={view.openFolder}
         onClose={view.close}
         notify={notify}
       />
@@ -101,7 +84,7 @@ export function useFileViewTab<Context extends FileViewContext>(
   after: readonly string[],
 ): { inspectors: readonly InspectorDescriptor<Context>[]; reveal: InspectorReveal } {
   const kind = view.filePath ? "file" : view.folderPath ? "folder" : view.diff ? "diff" : null;
-  const name = view.path?.split("/").filter(Boolean).pop() ?? view.path ?? "";
+  const name = view.activePath?.split("/").filter(Boolean).pop() ?? view.activePath ?? "";
   const inspectors = useMemo(() => {
     if (!kind) return descriptors;
     const at = descriptors.reduce((found, descriptor, index) => (after.includes(descriptor.id) ? index : found), -1);

@@ -6,6 +6,7 @@ export const ROOT_SOURCE_LABEL: Record<FileWorkspaceRoot["source"], string> = {
   session: "任务运行目录",
   worktree: "任务 worktree",
   repo: "项目仓库",
+  delivered: "成品",
 };
 
 /**

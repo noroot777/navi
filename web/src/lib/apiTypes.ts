@@ -149,7 +149,7 @@ export type FileWorkspaceRoot = {
   path: string;
   branch: string | null;
   gitRepo: boolean;
-  source: "session" | "worktree" | "repo";
+  source: "session" | "worktree" | "repo" | "delivered";
 };
 
 export type FileEntry = {
@@ -344,30 +344,25 @@ export type IdeLaunchStatus = "opened" | "launching";
 export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc" | "file";
 
 export type TaskArtifact = {
-  /** 工作目录里的是相对路径——跟文件树、文件查看器同一个主键；外面的是绝对路径。 */
+  /** 它的地址（shared 的 delivered-path.ts）：读、下载、预览都拿它去问文件接口，给人看的是 `dir` 和 `name`。 */
   path: string;
-  /** 在团队某个成员自己的工作目录里：`path` 是那边的，读和打开都要去那边。 */
-  owner?: { taskId: string; title: string };
   name: string;
+  /** 工作目录里的是相对路径，外面的是绝对路径。 */
   dir: string;
   kind: ArtifactKind;
   size: number | null;
   mtime: string | null;
   /** 交付时写的那一句说明。 */
   note?: string;
-  /** 交出来之后又改过 / 现在找不到了。 */
+  /** 交出来之后原件又改过 / 现在找不到了。 */
   state?: "changed" | "missing";
-  /** 在工作目录外面；`openable` = 能交给本机程序打开，否则只能去文件夹里看。 */
-  outside?: { openable: boolean };
-  /** 正文贴这张图时存下的副本（附件名）：原图没了、或者在外面时看它。 */
-  copy?: string;
+  /** 交的时候另存了一份，打开的是那一份，不是原件。 */
+  kept?: true;
+  /** 团队里是哪个成员交的。 */
+  by?: string;
 };
 
-export type TaskArtifactsResult = {
-  artifacts: TaskArtifact[];
-  /** 看页面的人就在 Navi 那台电脑前：工作目录外面的文件才打得开。 */
-  localOpen: boolean;
-};
+export type TaskArtifactsResult = { artifacts: TaskArtifact[] };
 
 // SCM 面板与项目 git 配置那一族（Scm* / ProjectGit* / PullStrategy）住在 apiTypes.scm.ts。
 export type * from "./apiTypes.scm.ts";

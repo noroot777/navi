@@ -9,7 +9,7 @@ import {
 } from "react";
 import { FileText, Folder } from "@phosphor-icons/react";
 import { locateTaskFile, useTaskFileTarget, useTaskFileUnder, type TaskFileTarget } from "../lib/taskFileLocate.ts";
-import { codeFilePath, isRelativePathText, linkFilePath } from "./fileLinkTarget.ts";
+import { codeFilePath, deliveredHome, isRelativePathText, linkFilePath } from "./fileLinkTarget.ts";
 import { mentionedDirPaths, type Mentions } from "./mentionedDirs.ts";
 import { fileLinkAnchor } from "./markdownAnchors.ts";
 import { isDocumentRelative, isLocalOpenHref, openLocalPath } from "./markdownPolicy.ts";
@@ -100,9 +100,12 @@ export function MarkdownCode({ className, mentions, sourceMap, children }: {
 }) {
   const links = useContext(FileLinksContext);
   const inBlock = useContext(InCodeBlock);
-  const path = links && !inBlock && typeof children === "string" ? codeFilePath(children, links.taskId) : null;
+  // 成员交的文档里写的位置，是他那个工作目录里的：在这边的工作区里找，找到的是碰巧同名的。
+  const home = deliveredHome(links?.baseDir ?? null);
+  const root = home.startsWith(`.navi-delivered/${links?.taskId}.`) ? "" : home;
+  const path = links && !inBlock && typeof children === "string" ? codeFilePath(children, links.taskId, root) : null;
   const atRoot = useTaskFileTarget(path ? links!.taskId : null, path);
-  const elsewhere = atRoot === null && !!mentions && isRelativePathText(children as string);
+  const elsewhere = atRoot === null && !root && !!mentions && isRelativePathText(children as string);
   const dirs = useMemo(
     () => (elsewhere ? mentionedDirPaths(mentions!, links!.taskId, links!.baseDir) : []),
     [elsewhere, mentions, links],

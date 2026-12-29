@@ -43,8 +43,8 @@ export interface WorkspaceRoot {
   path: string;
   branch: string | null;
   gitRepo: boolean;
-  /** 这个根是怎么定下来的，界面上要说清楚「你看的是哪儿」。 */
-  source: "session" | "worktree" | "repo";
+  /** 这个根是怎么定下来的，界面上要说清楚「你看的是哪儿」。`delivered` = 成品那一份所在的目录（task-deliverables.ts）。 */
+  source: "session" | "worktree" | "repo" | "delivered";
   /**
    * `path` **这个目录自己**属于哪个仓库（linked worktree 记主仓）——写型 git 操作按它
    * 串行。刻意不叫 `repoPath`：项目登记的那个 `repoPath` 是可以被 PATCH 改掉的登记值，

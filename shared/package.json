@@ -54,6 +54,10 @@
       "types": "./src/task-interaction.ts",
       "default": "./src/task-interaction.ts"
     },
+    "./delivered-path": {
+      "types": "./src/delivered-path.ts",
+      "default": "./src/delivered-path.ts"
+    },
     "./markdown-file-refs": {
       "types": "./src/markdown-file-refs.ts",
       "default": "./src/markdown-file-refs.ts"
