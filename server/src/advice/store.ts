@@ -173,8 +173,7 @@ export async function adviceViews(rows: readonly AdviceRow[]): Promise<ReviewAdv
     decidedAt: row.decidedAt,
     chosen: row.chosen,
     userReply: row.userReply,
-    quiet: row.trigger !== "dispute" && row.decidedBy === "user" && !row.decisionMessageId
-      && row.chosen !== null && !!row.question?.choices[row.chosen - 1]?.stop,
+    quiet: row.quiet,
     resolution: row.trigger === "dispute" && row.runId && row.round !== null
       ? (ruled.get(recurrenceKey(row.runId, row.round)) ?? null) as FreeReviewDisputeResolution | null : null,
     stance: row.stance && row.stanceAt ? {

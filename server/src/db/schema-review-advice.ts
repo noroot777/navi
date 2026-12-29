@@ -57,6 +57,8 @@ export const reviewAdvices = sqliteTable(
     decidedAt: text("decided_at"),
     chosen: integer("chosen"),
     userReply: text("user_reply"),
+    /** 用户选了到此为止，只记了决定、没有叫醒执行者（advice/halt.ts）：会话里没有他那句答复。 */
+    quiet: integer("quiet", { mode: "boolean" }).notNull().default(false),
     /** 用户定了、但这件事的来龙去脉还没随一个正常结束的执行回合交到执行者手上。 */
     briefPending: integer("brief_pending", { mode: "boolean" }).notNull().default(false),
     /** 交到执行者手上的时刻：顾问定的，是结论随修复交接（或直接派给它的那一轮）出去，交到手上了才要它表态；用户定的，是来龙去脉附进了哪一轮。 */
@@ -95,7 +97,7 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
       repair_after INTEGER NOT NULL DEFAULT 0, resume_epoch INTEGER,
       conclusion TEXT, submission TEXT, question TEXT,
       asked_occupancy TEXT, asked_at TEXT, decision_message_id TEXT, submitted_at TEXT,
-      decided_by TEXT, decided_at TEXT, chosen INTEGER, user_reply TEXT,
+      decided_by TEXT, decided_at TEXT, chosen INTEGER, user_reply TEXT, quiet INTEGER NOT NULL DEFAULT 0,
       brief_pending INTEGER NOT NULL DEFAULT 0,
       handed_at TEXT, stance TEXT, stance_summary TEXT, stance_reason TEXT, stance_plan TEXT, stance_at TEXT, stance_reminded_at TEXT,
       overturned_at TEXT, overturn_note TEXT, ended_note TEXT,
@@ -114,6 +116,7 @@ export async function ensureReviewAdviceSchema(client: Client): Promise<void> {
   for (const column of ["session_id", "asked_occupancy", "asked_at", "decision_message_id"]) {
     if (!columns.has(column)) await client.execute(`ALTER TABLE review_advices ADD COLUMN ${column} TEXT`);
   }
+  if (!columns.has("quiet")) await client.execute("ALTER TABLE review_advices ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0");
   // 早先的版本没记摆成了哪一次提问：那时任务上有提问、又有一道在等用户的，两者就是同一道，补上占位。
   if (!columns.has("asked_occupancy")) await client.execute(`
     UPDATE review_advices SET asked_occupancy = (SELECT json_extract(t.wait_ownership, '$.question.occupancy') FROM tasks t WHERE t.id = task_id AND t.question IS NOT NULL)

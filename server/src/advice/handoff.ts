@@ -43,7 +43,7 @@ export function relinkDecisions(advices: (typeof reviewAdvices.$inferInsert)[], 
 export function adviceImportRows(taskId: string, payload: readonly HandoffAdvice[] | null | undefined, at: string, occupancy: string | null): (typeof reviewAdvices.$inferInsert)[] {
   if (!Array.isArray(payload)) return [];
   return (payload as readonly HandoffAdvice[]).filter((row) => row && typeof row.id === "string" && typeof row.trigger === "string").map(({ asksQuestion, ...row }) => ({
-    ...row, askedOccupancy: asksQuestion ? occupancy : null, decisionMessageId: null, taskId, executorId: null, resumeEpoch: null, epoch: Number(row.epoch) || 0,
+    ...row, askedOccupancy: asksQuestion ? occupancy : null, decisionMessageId: null, taskId, executorId: null, resumeEpoch: null, epoch: Number(row.epoch) || 0, quiet: row.quiet === true,
     lineages: Array.isArray(row.lineages) ? row.lineages : [],
     submission: objectOr(row.submission), question: objectOr(row.question),
     ...(row.status === "running" ? { status: "failed", endedNote: "任务接力到了这台机器，那一次询问留在原机上没有问完", finishedAt: at } : {}),

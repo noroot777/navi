@@ -15,8 +15,8 @@ import { turnIdentity, turnRole } from "../runs.js";
 import { answerTask } from "../task-answer.js";
 import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
-import { decideAdviceBy, decisionIn, linkAdviceReply } from "./asked.js";
-import { AdviceMoved, afterHalt, haltAdvice, haltsQuietly } from "./halt.js";
+import { decideAdviceBy, linkAdviceReply, type Picked } from "./asked.js";
+import { AdviceMoved, haltQuietly, recordStop } from "./halt.js";
 import { stanceOf } from "./input.js";
 import { adviceMark, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
@@ -45,7 +45,7 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
   const note = typeof input.note === "string" ? input.note.trim() : "";
   if (own && !note) return c.json({ error: "写一句你想要的做法，或者选一个" }, 400);
   const text = choice ? adviceChoiceText(choice) + (note ? `\n${note}` : "") : note;
-  if (row.trigger !== "dispute") return answerAdvice(c, row, text);
+  if (row.trigger !== "dispute") return answerAdvice(c, row, { text, chosen: choice ? index : null });
   const { resolveFreeReviewDispute } = await import("../free-review-dispute.js");
   const result = await resolveFreeReviewDispute(taskId, choice!.resolution!, text, { runId: row.runId!, round: row.round! });
   // 几个选项可能对应同一档裁定，按档认不出是哪一个：这里照他真点的那一个记。
@@ -58,7 +58,7 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
  * 的那一次**的身份：题在这之间换过，哪怕题面一样也答不到新题上。提问已经不在任务上（被别的操作撤掉）时，当作用户说
  * 的一句话送过去，照样只定得下他点名的这一条。
  */
-async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<Response> {
+async function answerAdvice(c: Context, row: AdviceRow, picked: Picked & { chosen: number | null }): Promise<Response> {
   const stale = () => c.json({ error: "这道题已经不在等你选了，刷新后再看", stale: true }, 409);
   const task = (await db.select().from(tasks).where(eq(tasks.id, row.taskId))).at(0);
   if (!task) return c.json({ error: "not found" }, 404);
@@ -66,24 +66,25 @@ async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<R
   if (task.question) {
     const occurrence = `q:${row.askedOccupancy}`;
     if (questionOccurrenceOf(task) !== occurrence) return stale();
-    return answerTask(c, row.taskId, { answer: text, questionOccurrence: occurrence });
+    return answerTask(c, row.taskId, { answer: picked.text, questionOccurrence: occurrence }, picked.chosen);
   }
   if (task.archived) return c.json({ error: "任务已归档，先取消归档再选", archived: true }, 409);
-  if (await haltsQuietly(task, text, row)) {
-    try {
-      await db.transaction((transaction) => haltAdvice(transaction, row.taskId, { adviceId: row.id }, text), { behavior: "immediate" });
-    } catch (error) {
-      if (error instanceof AdviceMoved) return stale();
-      throw error;
-    }
-    await afterHalt(row.taskId);
-    return c.json({ answered: true, resumed: false });
+  try {
+    const halted = await haltQuietly(task, picked, row, async (current) => {
+      if (current.question) throw new AdviceMoved("任务又提了一个新问题，刷新后再看");
+      await db.transaction((transaction) => recordStop(transaction, row.taskId, { adviceId: row.id }, picked), { behavior: "immediate" });
+      return true;
+    });
+    if (halted) return c.json({ answered: true, resumed: false });
+  } catch (error) {
+    if (error instanceof AdviceMoved) return stale();
+    throw error;
   }
   const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");
   const sent = await db.transaction(async (transaction) => {
     const current = (await transaction.select({ question: tasks.question }).from(tasks).where(eq(tasks.id, row.taskId))).at(0);
-    const message = pendingMessageRow({ taskId: row.taskId, text, ownerUserId: ownerIdOf(actorOf(c)) });
-    if (!current || current.question || !await decideAdviceBy(transaction, row.taskId, { adviceId: row.id }, message)) return false;
+    const message = pendingMessageRow({ taskId: row.taskId, text: picked.text, ownerUserId: ownerIdOf(actorOf(c)) });
+    if (!current || current.question || !await decideAdviceBy(transaction, row.taskId, { adviceId: row.id }, { ...picked, id: message.id })) return false;
     await transaction.insert(scheduledMessages).values(message);
     return true;
   }, { behavior: "immediate" });
@@ -205,16 +206,19 @@ export async function adviceForTurn(task: TaskRow, text: string, messageId: stri
   const rows = await advicesOf(task.id);
   const written = rows.filter((row) => text.includes(adviceMark(row)));
   const noted = rows.filter((row) => row.briefPending && !written.includes(row));
-  if (reply) noted.push({ ...reply, ...decisionIn(reply.question!, text) });
+  if (reply) noted.push(reply);
   const note = noted.map((row) => userDecisionNote(row, rows.find((item) => item.id === row.previousId) ?? null, row.decisionMessageId === messageId)).join("");
   const keepsQuestion = !!task.question && !reply && rows.some((row) => row.status === "awaiting_user" && row.askedOccupancy
     && questionOccurrenceOf(task) === `q:${row.askedOccupancy}`);
   if (!written.length && !noted.length) return { note, keepsQuestion };
   return { note, keepsQuestion, told: () => adviceTold(task.id, [...written, ...noted].map((row) => row.id),
-    noted.filter((row) => row.chosen !== null && row.question!.choices[row.chosen - 1]?.stop).map((row) => row.id)) };
+    noted.filter((row) => !row.quiet && row.chosen !== null && row.question!.choices[row.chosen - 1]?.stop).map((row) => row.id)) };
 }
 
-/** 这几条随收下的这一轮交到了。`stops` = 其中用户选了到此为止的：自动预约上的复审同一笔作罢（他自己手存的不动，同驳回那一路）。 */
+/**
+ * 这几条随收下的这一轮交到了。`stops` = 其中用户选了到此为止的：自动预约上的复审同一笔作罢（他自己手存的不动，同驳回
+ * 那一路）。没叫醒执行者的那种不算在内：记下时就作罢过了，现在挂着的是后来的。
+ */
 async function adviceTold(taskId: string, ids: string[], stops: string[]): Promise<void> {
   await db.transaction(async (transaction) => {
     const first = await transaction.update(reviewAdvices).set({ handedAt: now() })

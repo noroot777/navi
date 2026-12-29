@@ -11,7 +11,9 @@
 //     预约启动失败又放回去也一样；停下之后新挂的、用户自己预约的照常审；
 //   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者；之后另外交代的活照做，后来新挂的
 //     自动复审不受它影响。补了话的、任务没停在终态的照旧送给执行者；落库那一刻已经被别处定掉的，提问原样留着；
-//   ⑧ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
+//     和执行者起跑撞在一起时，要么它起跑时就带得上，要么照旧排给它；接力之后「有没有叫醒过」不变；
+//   ⑧ 选了第几个认他点的编号：选项文字互相包含也不会记错；自己写的话里引用了选项，不算选了它；
+//   ⑨ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -346,10 +348,12 @@ try {
   // 之后他另外交代的活照做：带上先前那个决定，但不拦着；这时挂着的自动复审是后来的，不被它收掉。
   await db.update(freeWorkflowStates).set({ reviewArmed: true, reviewSource: "follow_up" }).where(eq(freeWorkflowStates.taskId, "quiet"));
   const resumed = await adviceForTurn(await fx.task("quiet"), "把标题改短", undefined);
+  assert.deepEqual([(await advice("quiet")).handedAt, (await advice("quiet")).briefPending], [null, true], "还没有哪一轮带上它");
   assert.match(resumed.note, /先前被问到[\s\S]*那时定的是到此为止[\s\S]*这一轮只做现在交代你的/);
   assert.ok(!resumed.note.includes("不要再改代码"));
   await resumed.told!();
   assert.equal(await armed("quiet"), true);
+  assert.ok((await advice("quiet")).handedAt);
   // 补了话、任务没停在终态：照旧送给执行者。
   await waiting("quiet-note");
   assert.equal((await post("/tasks/quiet-note/free-workflow/advice/quiet-note-a/choose", { choice: 3, note: "把标题改短" })).status, 200);
@@ -367,7 +371,74 @@ try {
   await db.run(sql.raw("DROP TRIGGER taken"));
   assert.deepEqual([(await advice("quiet-late")).status, (await fx.task("quiet-late")).question], ["awaiting_user", adviceQuestionText(question())]);
 
+  // 执行者已经占住回合（状态还没写成在跑）：不能悄悄记下，照旧排给它。
+  for (const [id, gone] of [["quiet-busy", false], ["quiet-busy-gone", true]] as const) {
+    await waiting(id);
+    if (gone) await clearQuestion(id);
+    const starting = claimOwnTurn(id, "single")!;
+    assert.equal((await choose(id, 3)).status, 200);
+    assert.deepEqual([(await live(id)).length, (await advice(id)).quiet, (await advice(id)).handedAt], [1, false, null]);
+    releaseTurn(id, starting);
+    flushPendingWhenTurnIdle(id); await settle(id);
+    assert.equal(turnsOf(id).length, 1);
+    assert.ok(turnsOf(id)[0]!.prompt.includes(`用户选了：${texts[2]}`));
+  }
+  // 反过来，正在记的时候执行者占不到回合；记完之后起跑的那一轮带得上，正常结束就算交到。
+  await waiting("quiet-first");
+  const transact = db.transaction.bind(db);
+  const claims: unknown[] = [];
+  db.transaction = (async (...args: Parameters<typeof transact>) => { claims.push(claimOwnTurn("quiet-first", "single")); return transact(...args); }) as typeof db.transaction;
+  const recorded = await choose("quiet-first", 3).finally(() => { db.transaction = transact; });
+  assert.deepEqual([recorded.status, claims.length > 0, claims.every((claim) => claim === null)], [200, true, true]);
+  await said("quiet-first", "把标题改短");
+  assert.match(turnsOf("quiet-first")[0]!.prompt, /那时定的是到此为止/);
+  assert.equal((await advice("quiet-first")).briefPending, false);
+  // 接力：叫醒过执行者的那一条，到那边不会变成「没叫醒」。
+  const { adviceViews } = await import("../src/advice/store.js");
+  for (const [id, expected] of [["quiet", true], ["quiet-note", false]] as const) {
+    const moved = adviceImportRows(id, await collectAdvices(id), "", null) as Awaited<ReturnType<typeof advice>>[];
+    assert.deepEqual([(await adviceViews([await advice(id)]))[0]!.quiet, (await adviceViews(moved))[0]!.quiet], [expected, expected], id);
+  }
+
   // ── ⑧ ──
+  const alike = { ...question(), choices: [
+    { label: "保持现状", sees: "页面照旧能用", loses: "草稿暂不显示" },
+    { label: "保持现状", sees: "页面照旧能用", loses: "草稿暂不显示在首页", stop: true },
+    { label: "重做页面", sees: "草稿也能看见", loses: "还要再等一会" },
+  ] };
+  const alikeTexts = alike.choices.map(adviceChoiceText);
+  const answers = [["alike", () => choose("alike", 2)], ["alike-card", () => post("/tasks/alike-card/answer", { answer: alikeTexts[1] })]] as const;
+  for (const [id, act] of answers) {
+    await waiting(id, false);
+    await db.update(reviewAdvices).set({ question: alike }).where(eq(reviewAdvices.id, `${id}-a`));
+    await deliverOwed(await advice(id));
+    assert.equal((await act()).status, 200);
+    await settle(id);
+    assert.deepEqual([(await advice(id)).chosen, (await advice(id)).quiet, turnsOf(id).length], [2, true, 0], id);
+  }
+  const quoted = `不要选「${texts[2]}」，我要继续修改。`;
+  const free = [
+    ["quoted-own", () => write("quoted-own", quoted), quoted],
+    ["quoted-first", () => write("quoted-first", `${texts[2]}\n这个不行，接着改`), `${texts[2]}\n这个不行，接着改`],
+    ["quoted-card", () => post("/tasks/quoted-card/answer", { answer: quoted }), quoted],
+    ["quoted-two", () => post("/tasks/quoted-two/answer", { answer: `${texts[0]}\n${texts[1]}` }), `${texts[0]}\n${texts[1]}`],
+    ["quoted-typed", async () => { await enqueueMessage({ taskId: "quoted-typed", text: quoted }); flushPendingWhenTurnIdle("quoted-typed"); return { status: 200 }; }, quoted],
+  ] as const;
+  for (const [id, act, reply] of free) {
+    await waiting(id); await arm(id);
+    assert.equal((await act()).status, 200);
+    await until(`${id} 起跑`, async () => turnsOf(id).length > 0);
+    await settle(id);
+    assert.deepEqual([(await advice(id)).chosen, (await advice(id)).userReply], [null, reply], id);
+    assert.match(turnsOf(id)[0]!.prompt, /用户没有从选项里选，写的是/, id);
+  }
+  // 答题卡上勾一项、下面补一句：算选了它，补的话也在。
+  await waiting("card-note");
+  assert.equal((await post("/tasks/card-note/answer", { answer: `${texts[0]}\n标题也改短` })).status, 200);
+  await settle("card-note");
+  assert.deepEqual([(await advice("card-note")).chosen, (await advice("card-note")).userReply], [1, `${texts[0]}\n标题也改短`]);
+
+  // ── ⑨ ──
   await dbClient.execute("DROP INDEX review_advices_running_idx");
   const old = (id: string, launchedAt: string | null, createdAt: string) => adviceValues({ id, taskId: "legacy", trigger: "manual", status: "running", epoch: 0, launchedAt, createdAt });
   await db.insert(reviewAdvices).values([old("ran", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"), old("stuck", null, "2026-12-02T00:00:00.000Z"), old("stuck-2", null, "2026-12-03T00:00:00.000Z")]);
@@ -377,7 +448,7 @@ try {
   await assert.rejects(async () => db.insert(reviewAdvices).values(old("more", null, "2026-12-04T00:00:00.000Z")), /UNIQUE/i);
   // 更早的库没有记占位那几列：补上之后，摆着的那道照样答得了。
   await waiting("older");
-  for (const column of ["asked_occupancy", "asked_at", "decision_message_id"]) await dbClient.execute(`ALTER TABLE review_advices DROP COLUMN ${column}`);
+  for (const column of ["asked_occupancy", "asked_at", "decision_message_id", "quiet"]) await dbClient.execute(`ALTER TABLE review_advices DROP COLUMN ${column}`);
   await ensureReviewAdviceSchema(dbClient);
   assert.equal((await choose("older", 1)).status, 200);
   await settle("older");
