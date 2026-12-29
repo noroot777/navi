@@ -227,6 +227,8 @@ export type FileContent = {  path: string;
   truncated: boolean;
   absPath: string;
   mime: string | null;
+  /** 另存的成品文档才有：里面写到的本机文件，各是存下的哪一份（值是文件接口里的地址）；没列的就是没存。 */
+  links?: Record<string, string>;
 };
 
 /** 读一份文件全文的返回。 */
@@ -358,6 +360,8 @@ export type TaskArtifact = {
   state?: "changed" | "missing";
   /** 交的时候另存了一份，打开的是那一份，不是原件。 */
   kept?: true;
+  /** 引用到的文件没能都存下来，打开可能是残的。 */
+  partial?: true;
   /** 团队里是哪个成员交的。 */
   by?: string;
 };

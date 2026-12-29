@@ -41,6 +41,8 @@ export interface TaskArtifact {
   state?: "changed" | "missing";
   /** 交的时候另存了一份，打开的是那一份，不是原件。 */
   kept?: true;
+  /** 引用到的文件没能都存下来，打开可能是残的。 */
+  partial?: true;
   /** 团队里是哪个成员交的。 */
   by?: string;
 }
@@ -63,9 +65,10 @@ const collectReplies = (taskId: string, onUnread: (reason: unknown) => void) => 
   const turns = (await db.select().from(sessionTurns).where(eq(sessionTurns.taskId, taskId))).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
 
   let unread = false;
+  const missed = (reason: unknown) => { unread = true; onUnread(reason); };
   const wants = new Map<string, Want>();
   const given: { ref: string; turn: string | null; at: string; mentioned: boolean }[] = [];
-  for (const said of await replyFiles(taskId, (reason) => { unread = true; onUnread(reason); })) {
+  for (const said of await replyFiles(taskId, missed)) {
     if (said.aside) continue;
     const run = runs.get(said.sessionId);
     const turn = turns.findLast((row) => row.sessionId === said.sessionId && (said.turn ? row.startedAt === said.turn : !!said.at && row.startedAt <= said.at));
@@ -104,7 +107,7 @@ const collectReplies = (taskId: string, onUnread: (reason: unknown) => void) => 
   }
   // 模型直接画在会话里的图：那一回合没有另外交文件才算。只是写到、又找不到的不算交了。
   const gave = given.filter(({ ref, mentioned }) => !mentioned || next.get(ref)?.version);
-  for (const { original, copy, turn, at } of await generatedImages(taskId)) {
+  for (const { original, copy, turn, at } of await generatedImages(taskId, missed)) {
     if (settled(turn) || gave.some((said) => (said.turn ? said.turn === turn : said.at >= turn))) continue;
     const saved = copy ? join(UPLOADS_DIR, copy) : null;
     const spot = (original && await site.spotOf(original)) || (saved && { ref: `drawn:${copy}`, abs: saved, root: UPLOADS_DIR, rel: copy!, inPlace: false });
@@ -183,7 +186,7 @@ export async function readTaskArtifacts(taskId: string): Promise<TaskArtifact[]>
       name: nth < 0 ? basename(rest) : `生成的图片${drawn.length > 1 ? ` ${drawn.length - nth}` : ""}${extname(rest)}`,
       dir: nth >= 0 ? "" : ref === abs ? dirname(abs) : rest.split("/").slice(0, -1).join("/"),
       kind, size: here ? version!.size : null, mtime: here ? version!.mtime ?? item.at : null,
-      ...(note ? { note } : {}), ...(state ? { state } : {}), ...(version && !version.inPlace ? { kept: true as const } : {}), ...(writer === task ? {} : { by: writer.title }),
+      ...(note ? { note } : {}), ...(state ? { state } : {}), ...(version && !version.inPlace ? { kept: true as const } : {}), ...(here && version!.partial ? { partial: true as const } : {}), ...(writer === task ? {} : { by: writer.title }),
     };
   }));
   // 有话读不了、别处也没找到，就不能说它没交。

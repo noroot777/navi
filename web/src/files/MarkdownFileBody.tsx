@@ -3,7 +3,7 @@ import { api, type FileContent } from "../lib/api.ts";
 import { linkFilePath } from "../components/fileLinkTarget.ts";
 import { MarkdownBody } from "../components/MarkdownBody.tsx";
 import type { MarkdownFileResolver } from "../components/markdownPolicy.ts";
-import { TaskFileLinkBase } from "../components/TaskFileLink.tsx";
+import { CodeBlockScope, TaskFileLinkBase } from "../components/TaskFileLink.tsx";
 import { scrollToAnchor } from "../components/markdownAnchors.ts";
 import type { FileAnchor } from "./useFileView.ts";
 
@@ -25,7 +25,9 @@ export function MarkdownFileBody({ taskId, file, anchor = null }: {
   useEffect(() => {
     if (anchor?.id !== undefined && root.current) scrollToAnchor(root.current, anchor.id);
   }, [anchor]);
-  const dir = file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
+  // 另存的成品：本机文件在渲染之前就换成了存下的那一份的地址，不再有相对谁的问题。
+  const saved = file.links;
+  const dir = !saved && file.path.includes("/") ? file.path.slice(0, file.path.lastIndexOf("/")) : "";
   const resolveFile = useMemo((): MarkdownFileResolver => (destination) => {
     const path = linkFilePath(destination, taskId, dir);
     return path ? { name: path.split("/").pop() || path, url: api.taskFileRawUrl(taskId, path), unverified: { taskId, path } } : null;
@@ -33,7 +35,9 @@ export function MarkdownFileBody({ taskId, file, anchor = null }: {
   return (
     <div className="file-viewer__doc" ref={root}>
       <TaskFileLinkBase dir={dir}>
-        <MarkdownBody text={file.text ?? ""} resolveFile={resolveFile} />
+        {saved
+          ? <CodeBlockScope><MarkdownBody text={file.text ?? ""} resolveFile={resolveFile} savedLinks={saved} /></CodeBlockScope>
+          : <MarkdownBody text={file.text ?? ""} resolveFile={resolveFile} />}
       </TaskFileLinkBase>
     </div>
   );

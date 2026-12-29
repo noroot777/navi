@@ -1,13 +1,12 @@
 import { constants } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
-import { kindOf } from "./artifact-kind.js";
 import { db } from "./db/index.js";
 import { projects, sessions, tasks } from "./db/schema.js";
-import { resolveInRoot } from "./file-browser.js";
+import { copyWithRefs, placeOf, type Source } from "./deliverable-copy.js";
 import { fileDigest } from "./file-digest.js";
 import { pathLens } from "./path-lens.js";
 import { RUNS_DIR, UPLOADS_DIR } from "./paths.js";
@@ -38,8 +37,10 @@ export type Version = {
   /** 文件当时的修改时间；从副本、提交里找回来的不知道，是 null。 */
   mtime: string | null;
   digest: string | null;
-  /** 连同引用到的文件一起算的指纹；文件太大、太多算不全的是 null。 */
+  /** 连同引用到的文件一起算的指纹；算不全的是 null。 */
   print: string | null;
+  /** 引用到的文件没能都存下来。 */
+  partial?: true;
 };
 
 /** 写的那个路径指的是哪个文件。 */
@@ -47,6 +48,7 @@ export type Spot = {
   /** 同一个文件只有一个：任务工作区里的不写死目录，工作区重建过、接力到别的机器也认得出是它。 */
   ref: string;
   abs: string;
+  /** 它属于哪个目录；都不属于的是空串。 */
   root: string;
   rel: string;
   inPlace: boolean;
@@ -112,7 +114,7 @@ export async function deliverableSite(task: Task) {
       return { ref: dir === repo ? `repo:${rel}` : abs, abs, root: dir, rel, inPlace: true };
     }
     // Bot 的沙箱只让它读自己的目录和看得见的项目；替它把别处的文件存过来，就等于替它开了个口子。
-    return project?.botId ? null : { ref: abs, abs, root: dirname(abs), rel: basename(abs), inPlace: false };
+    return project?.botId ? null : { ref: abs, root: "", ...placeOf(abs, ""), inPlace: false };
   }
 
   /**
@@ -124,21 +126,21 @@ export async function deliverableSite(task: Task) {
     const info = await stat(spot.abs).catch(() => null);
     if (info && !info.isFile()) return null;
     if (info && spot.inPlace) {
-      const print = await collect(diskSource(spot.root), spot.rel, null, spot.root).catch(() => null);
+      const { print } = await copyWithRefs(onDisk, spot, spot.root, null).catch(() => ({ print: null }));
       return { key, inPlace: spot.root, path: spot.rel, size: info.size, mtime: info.mtime.toISOString(), digest: await fileDigest(spot.abs), print };
     }
     const copy = !info && lost ? await lost() : null;
-    const source = info ? diskSource(spot.root) : copy ? copySource(copy) : lost && repo ? await mergedSource(repo, spot) : null;
+    const source = info ? onDisk : copy ? copySource(copy) : lost && repo ? await mergedSource(repo, spot) : null;
     if (!source) return null;
     const home = storeDir(task.id);
     await mkdir(home, { recursive: true });
     const dir = await mkdtemp(join(home, `${key}-`));
     try {
-      const print = await collect(source, spot.rel, dir);
+      const { print, partial } = await copyWithRefs(source, spot, spot.root, dir);
       const file = join(dir, spot.rel);
       if (info) await utimes(file, info.atime, info.mtime);
       const kept = await stat(file);
-      return { key, dir: basename(dir), path: spot.rel, size: kept.size, mtime: info?.mtime.toISOString() ?? null, digest: await fileDigest(file), print };
+      return { key, dir: basename(dir), path: spot.rel, size: kept.size, mtime: info?.mtime.toISOString() ?? null, digest: await fileDigest(file), print, ...(partial ? { partial: true as const } : {}) };
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
       throw error;
@@ -147,21 +149,15 @@ export async function deliverableSite(task: Task) {
   return { repo, spotOf, keep };
 }
 
-/** 存一份时从哪儿取：路径都相对同一个目录，posix 分隔符。 */
-type Source = { size(rel: string): Promise<number | null>; take(rel: string, dest: string): Promise<void> };
-
 /** 支持的文件系统上是克隆，不占地方。 */
 const clone = (from: string, dest: string) => copyFile(from, dest, constants.COPYFILE_FICLONE);
 
-const diskSource = (root: string): Source => ({
-  size: async (rel) => {
-    const info = await resolveInRoot(root, rel).then((path) => stat(path)).catch(() => null);
-    return info?.isFile() ? info.size : null;
-  },
-  take: async (rel, dest) => clone(await resolveInRoot(root, rel), dest),
-});
+const onDisk: Source = {
+  size: ({ abs }) => stat(abs).then((info) => (info.isFile() ? info.size : null), () => null),
+  take: ({ abs }, dest) => clone(abs, dest),
+};
 
-const copySource = (file: string): Source => ({ size: async () => null, take: (_rel, dest) => clone(file, dest) });
+const copySource = (file: string): Source => ({ size: async () => null, take: (_place, dest) => clone(file, dest) });
 
 const git = (repo: string, args: string[]) => new Promise<Buffer>((done, fail) => {
   execFile("git", ["-C", repo, ...args], { encoding: "buffer", maxBuffer: 512 * 1024 * 1024, windowsHide: true }, (error, out) => (error ? fail(error) : done(out)));
@@ -181,96 +177,7 @@ async function mergedSource(repo: string, { ref, rel }: Spot): Promise<Source | 
     return [name!, Number(head!.trim().split(/\s+/)[3])];
   }));
   return sizes.has(rel) ? {
-    size: async (path) => sizes.get(path) ?? null,
-    take: async (path, dest) => writeFile(dest, await git(repo, ["cat-file", "blob", `${merge}:${path}`])),
+    size: async (place) => sizes.get(place.rel) ?? null,
+    take: async (place, dest) => writeFile(dest, await git(repo, ["cat-file", "blob", `${merge}:${place.rel}`])),
   } : null;
-}
-
-// ── 引用到的文件一起存 ────────────────────────────────────────────────────────
-// 网页的样式、脚本、图片，文档里贴的图：少了它们，存下的那一份打开就是残的。
-
-const MAX_FILES = 300;
-const MAX_BYTES = 300 * 1024 * 1024;
-const MAX_SCAN = 4 * 1024 * 1024;
-const DOCUMENT = /\.(?:md|markdown)$/i;
-const SCANNED = /\.(?:html?|css|svg|m?js|md|markdown)$/i;
-const ASSET = /\.(?:css|m?js|json|woff2?|ttf|otf|csv|txt|vtt|srt|xml|wasm)$/i;
-/** 文档里随口提到的源码、配置不算它的附件，数据和字幕算。 */
-const ATTACHED = /\.(?:csv|txt|vtt|srt)$/i;
-const isAsset = (path: string, from: string) => !!kindOf(path) || (DOCUMENT.test(from) ? ATTACHED : ASSET).test(path);
-
-/** 正文里像文件引用的那些：引号、尖括号里的一整段，和两头都断开的一串。不分写法，在不在由来源答。 */
-function refsIn(text: string, from: string): string[] {
-  const found = new Set<string>();
-  for (const [token] of [...text.matchAll(/(?<=["'`<])[^"'`<>\n]{1,400}(?=["'`>])/g), ...text.matchAll(/[^\s"'`()<>=,\\]+/g)]) {
-    const ref = token.trim().replace(/^file:\/\/(?=\/)/i, "");
-    if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(ref)) continue;
-    let path = ref.replace(/[?#].*$/, "");
-    try { path = decodeURIComponent(path); } catch { /* 本来就不是编码过的 */ }
-    if (extname(path) && isAsset(path, from)) found.add(path);
-  }
-  return [...found];
-}
-
-const inside = (path: string) => {
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "..") { if (!parts.pop()) return null; } else if (part && part !== ".") parts.push(part);
-  }
-  return parts.join("/") || null;
-};
-const parentOf = (path: string) => path.split("/").slice(0, -1).join("/");
-
-/**
- * 写法可能指的几个位置，近的在前：`/assets/x.js` 的根是哪一层，看哪一层真有它。脚本里的相对路径按页面算；
- * 文档里的链接按文档算、行内代码按根目录算，写的是工作区里的绝对路径也认（web 的 fileLinkTarget.ts）。
- */
-function places(ref: string, from: string, page: string): (string | null)[] {
-  if (!ref.startsWith("/")) return [...new Set([parentOf(from), DOCUMENT.test(from) ? "" : parentOf(page)])].map((dir) => inside(`${dir}/${ref}`));
-  const tree = WORKTREE.exec(ref);
-  if (tree) return [inside(tree[3] ?? "")];
-  const dirs = parentOf(from).split("/").filter(Boolean);
-  return [...dirs.map((_, index) => dirs.slice(0, dirs.length - index).join("/")), ""].map((dir) => inside(`${dir}${ref}`));
-}
-
-/** 存到 `dest`（`null` = 不存，文件就在 `root` 里）。返回这一整份的指纹，见 `Version.print`。 */
-async function collect(source: Source, main: string, dest: string | null, root = dest!): Promise<string | null> {
-  const taken = new Set<string>();
-  const print = createHash("sha256");
-  let whole = true;
-  let bytes = 0;
-  const take = async (path: string) => {
-    taken.add(path);
-    const file = join(root, path);
-    if (dest) {
-      await mkdir(dirname(file), { recursive: true });
-      await source.take(path, file);
-    }
-    const digest = await fileDigest(file);
-    whole &&= !!digest;
-    print.update(`${path}\0${digest}\0`);
-  };
-  await take(main);
-  const queue = [main];
-  for (let from = queue.shift(); from; from = queue.shift()) {
-    if (!SCANNED.test(from)) continue;
-    const file = join(root, from);
-    if ((await stat(file)).size > MAX_SCAN) { whole = false; continue; }
-    const document = DOCUMENT.test(from);
-    for (const ref of refsIn(await readFile(file, "utf8"), from)) {
-      // 附录里的图要，附录再提到的别的文档不要：文档互相提来提去，一路跟下去就是整个文档库。
-      if (document && from !== main && DOCUMENT.test(ref)) continue;
-      for (const path of places(ref, from, main)) {
-        if (path === null) continue;
-        const size = taken.has(path) ? null : await source.size(path);
-        if (size !== null) {
-          if (taken.size >= MAX_FILES || (bytes += size) > MAX_BYTES) return null;
-          await take(path);
-          queue.push(path);
-        }
-        if (!document && taken.has(path)) break;
-      }
-    }
-  }
-  return whole ? print.digest("hex") : null;
 }

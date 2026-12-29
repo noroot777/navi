@@ -26,7 +26,7 @@ const HOME = /^~[\\/]/;
 /** navi 自己建的任务工作区：`<仓库>/.worktrees/<任务>/<相对路径>`。 */
 const WORKTREE = /(?:^|[/\\])\.worktrees[/\\]([^/\\]+)[/\\](.+)$/;
 
-/** 成品文档（shared 的 delivered-path.ts）里的路径只在它那一份里找；不是成品的是空串，也就是工作区根。 */
+/** 就在项目目录里的成品文档（shared 的 delivered-path.ts），路径从它地址里的那个根算；不是成品的是空串，也就是工作区根。另存的那种见 markdownSavedRefs.ts。 */
 export const deliveredHome = (dir: string | null) => splitDelivered(`${dir}/.`)?.base.slice(0, -1) ?? "";
 
 /** 相对路径按 `baseDir` 摆正；`..` 爬出工作区根（成品文档是它那一份的根）的不要。 */
@@ -47,10 +47,9 @@ function joinRelative(baseDir: string, rel: string): string | null {
 
 function placed(taskId: string, path: string, baseDir: string): string | null {
   // 写的是这个任务自己 worktree 的绝对路径：换成相对路径。worktree 验收后被清掉时，同一个
-  // 相对路径还能在主仓里找到它；别的任务的 worktree 原样交给服务端判。成品文档里的，说的是交它的那个任务。
+  // 相对路径还能在主仓里找到它；别的任务的 worktree 原样交给服务端判。
   const worktree = WORKTREE.exec(path);
-  const home = deliveredHome(baseDir);
-  if (worktree) return worktree[1] === (splitDelivered(`${home}/.`)?.taskId ?? taskId) ? joinRelative(home, worktree[2]!) : path;
+  if (worktree) return worktree[1] === taskId ? joinRelative("", worktree[2]!) : path;
   if (path.startsWith("/") || path.startsWith("\\") || DRIVE.test(path)) return path;
   // `~/…` 原样交给服务端：agent 跟 navi 在同一台机器上，家目录由它展开（成片常落在 `~/Movies`）。
   // `~user/…` 不认。
@@ -88,6 +87,7 @@ export function linkFilePath(href: string | undefined, taskId: string, baseDir =
   else if (DRIVE.test(raw) || raw.startsWith("\\\\")) path = destinationFilePath(raw);
   else if (isNetworkDestination(raw)) return null;
   else path = destinationFilePath(raw);
+  if (path && splitDelivered(path)) return path; // 已经是成品的地址
   path = path?.replace(LINE_SUFFIX, "") ?? null;
   return path ? placed(taskId, path, baseDir) : null;
 }
@@ -116,7 +116,7 @@ export function dirMentionPath(text: string, taskId: string): string | null {
 
 /** 行内代码里的那串字指着工作区里哪条路径（相对的按 `root` 解，缺省是工作区根）。 */
 export function codeFilePath(text: string, taskId: string, root = ""): string | null {
-  if (/^\s*file:\/\//i.test(text)) return text.length > 400 ? null : linkFilePath(text, taskId, root);
+  if (/^\s*file:\/\//i.test(text)) return text.length > 400 ? null : linkFilePath(text, taskId);
   const path = mentionText(text);
   if (!path) return null;
   // 形状：带目录分隔符，或者末尾是个扩展名（`package.json`、`AGENTS.md`）。

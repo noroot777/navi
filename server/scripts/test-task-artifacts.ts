@@ -8,7 +8,7 @@
 // 跑：npm -w server run test:task-artifacts
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -194,6 +194,13 @@ try {
   assert.deepEqual((await list("Draw")).map(({ name, kept }) => [name, !!kept]), [
     ["生成的图片 2.png", true], ["成品.png", false], ["生成的图片 1.png", true],
   ], "没有另外交文件的那几回合，生成的图就是成品，顺口提到的、找不到的、附件都不影响；同一张只出现一次；同时在跑的截图不算");
+  // 会话记录这一次读不了：分不清还有没有，已经收下的都留着。
+  const traceFile = join(stage, "data/runs/Draw/s-Draw.trace.jsonl");
+  const kept = readdirSync(join(stage, "data/runs/Draw/delivered")).sort();
+  renameSync(traceFile, `${traceFile}.away`); mkdirSync(traceFile);
+  assert.equal((await list("Draw")).length, 3);
+  rmSync(traceFile, { recursive: true }); renameSync(`${traceFile}.away`, traceFile);
+  assert.deepEqual(readdirSync(join(stage, "data/runs/Draw/delivered")).sort(), kept);
   // 第二回合交了清单：那一回合为止的都以清单为准，之后画的、之后给的照旧。
   await complete("Draw", [{ path: "draw/成品.png", note: "成品" }]);
   const drawn = parseDeliverables((await db.select({ raw: tasks.deliverables }).from(tasks).where(eq(tasks.id, "Draw"))).at(0)?.raw);
@@ -255,7 +262,8 @@ try {
     '<img src="图/一 张.png"><img srcset="/assets/s.png 1x, /assets/s2.png 2x"><a href="../别处/外链.html">x</a><img src="https://example.com/no.png"><img src="../../../../秘密.png">',
   ].join("\n");
   // 文档里的链接按文档那一层算，行内代码写的是从仓库根算起的位置，也有直接写绝对路径的。
-  const plan = `![图](<shots/a b.png>) [附](附件.pdf) [数](数.csv) [附录](附录.md) \`demo/页.html\` \`${tree}/demo/绝对.html\` \`../src/app.ts\``;
+  const plan = `![图](<shots/a b.png>) [附](附件.pdf) [数](数.csv) [附录](附录.md) \`demo/页.html\` \`${tree}/demo/绝对.html\` [文件地址](file://${encodeURI(`${tree}/demo/绝对.html`)}#a) [仓库里的](${repo}/live.html) [改这行](../src/app.ts:3) \`../src/app.ts\` [没有](没有.png) [站外](https://example.com/a.md)`;
+  put(join(repo, "live.html"), "交的时候的样子");
   for (const [path, text] of [
     ["docs/页.html", "它做的新版"], ["tmp/没提交.png", "没提交的"], ["site/dist/index.html", page], ["site/dist/assets/a.css", "a{background:url(/assets/bg.png)}"],
     ["site/dist/assets/bg.png", "bg"], ["site/dist/assets/s.png", "s"], ["site/dist/assets/s2.png", "s2"], ["site/dist/js/app.js", "img.src = 'js里的.webp'"],
@@ -292,17 +300,20 @@ try {
   assert.equal(await at4(/srcset="[^,]+, (\S+) 2x/.exec(html)![1]!), "s2");
   const beside = (name: string) => at4(pageUrl.replace(/index\.html$/, name));
   assert.deepEqual([await beside(encodeURI("图/一 张.png")), await beside(encodeURI("js里的.webp")), await beside(encodeURI("../别处/外链.html")), await beside(encodeURI("没人引用.png"))], ["空格", "w", "外链", 404]);
-  // 文档里的相对引用也在它那一份里找，出不去。
+  // 文档里写到的本机文件：不管哪种写法，都是存下的那一份；没存的不给，后来改过的、仓库里同名的都不冒充。
+  put(join(repo, "live.html"), "后来改写的"); put(join(repo, "demo/页.html"), "仓库里同名的旧样机");
+  const linksOf = async (path: string) => {
+    const { file } = await (await api.request(`/tasks/Wt/file?path=${encodeURIComponent(path)}`)).json() as { file: { links?: Record<string, string> } };
+    return Object.fromEntries(await Promise.all(Object.entries(file.links ?? {}).map(async ([written, to]) => [written, await open("Wt", to)])));
+  };
+  assert.deepEqual(await linksOf(card("方案.md")), {
+    "shots/a b.png": "图", "附件.pdf": "附", "数.csv": "1,2", "附录.md": "![](附录图.png) [再下一份](别的.md)", "demo/页.html": "它做的样机", [`${tree}/demo/绝对.html`]: "绝对路径写的",
+    [`file://${encodeURI(`${tree}/demo/绝对.html`)}#a`]: "绝对路径写的", [`${repo}/live.html`]: "交的时候的样子", "../src/app.ts:3": "code",
+  });
   const base = card("方案.md").replace(/方案\.md$/, "");
-  const asked = ["shots/a b.png", "附件.pdf", "shots", "没有.png", "别的.md"].map((name) => base + name);
-  const { entries } = await (await api.request("/tasks/Wt/file/locate", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paths: asked }),
-  })).json() as { entries: Record<string, { path: string } | null> };
-  assert.deepEqual(asked.map((path) => entries[path]?.path ?? null), [asked[0], asked[1], null, null, null], "附录再提到的别的文档不跟着存");
-  put(join(repo, "demo/页.html"), "仓库里同名的旧样机");
-  const top = base.replace(/notes\/$/, "");
-  assert.deepEqual(await Promise.all([`${top}demo/页.html`, `${top}demo/绝对.html`, `${base}数.csv`, `${base}附录图.png`].map((path) => open("Wt", path))), ["它做的样机", "绝对路径写的", "1,2", "附录的图"]);
-  assert.equal(typeof await open("Wt", `${base}../src/app.ts`), "number", "没存的就是没有，不去仓库里找");
+  assert.deepEqual(await linksOf(`${base}附录.md`), { "附录图.png": "附录的图" }, "附录里的图也存，它再提到的别的文档不存");
+  assert.equal((await (await api.request("/tasks/State/file?path=" + encodeURIComponent(card("方案.md")))).json() as { file?: unknown }).file, undefined);
+  assert.equal(await open("Wt", `${base}别的.md`), 404, "没存的就是没有，不去仓库里找");
   assert.equal(typeof await open("Wt", `${base}../../../../s-Wt.trace.jsonl`), "number", "出不了它那一份");
   assert.equal(await open("State", card("页.html")), 404, "别的任务的成品拿到地址也打不开");
   assert.equal((await api.request("/tasks/Wt/file", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: card("页.html"), mode: "permanent", force: true }) })).ok, false);
@@ -316,6 +327,21 @@ try {
   await complete("Gone", [{ path: "在里面.pdf" }, { path: join(stage, "elsewhere/外.pdf") }]);
   rmSync(join(stage, "gone"), { recursive: true });
   assert.deepEqual(await contents("Gone"), { "在里面.pdf": "missing|", [join(stage, "elsewhere/外.pdf")]: "在|外面的" });
+
+  // 外面的网页引用上一层目录的样式：相对位置照旧，取得到。
+  await addTask("Out");
+  put(join(stage, "elsewhere/站/页/首页.html"), `<link rel="stylesheet" href="../样式/a.css"><script>const data = "${join(stage, "elsewhere/外.pdf")}"</script>`); put(join(stage, "elsewhere/站/样式/a.css"), "外面的样式");
+  await complete("Out", [{ path: join(stage, "elsewhere/站/页/首页.html") }]);
+  rmSync(join(stage, "elsewhere/站"), { recursive: true });
+  assert.equal(await open("Out", (await list("Out"))[0]!.path.replace("站/页/首页.html", "外.pdf")), 404, "数据里写着的磁盘位置不是网页引用的文件");
+  assert.equal(await open("Out", (await list("Out"))[0]!.path.replace("页/首页.html", "样式/a.css")), "外面的样式");
+
+  // 引用的文件多到存不下：说清楚，不当成存全了。
+  const heavy = await worktree("Heavy");
+  for (let index = 0; index < 2001; index++) put(join(heavy, `图标/${index}.svg`), "");
+  put(join(heavy, "多.html"), Array.from({ length: 2001 }, (_, index) => `<img src="图标/${index}.svg">`).join("")); put(join(heavy, "少.html"), '<img src="图标/0.svg">');
+  assert.match((await complete("Heavy", [{ path: "多.html" }, { path: "少.html" }])).body.note ?? "", /只存下了一部分：多\.html。/);
+  assert.deepEqual(Object.fromEntries((await list("Heavy")).map(({ name, partial }) => [name, partial])), { "多.html": true, "少.html": undefined });
 
   // 外面几个目录里各放一份同样的封面：是几份。
   await addTask("Covers");

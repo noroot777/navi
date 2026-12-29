@@ -9,6 +9,7 @@ import { remarkSourceMap, remarkSourceOffsets } from "./markdownSourceMap.ts";
 import { ImagePreviewGroup, PreviewableImage, PreviewableImageLink } from "./ImagePreview.tsx";
 import { splitReviewReport } from "./reviewReportSections.ts";
 import { isLocalFileHref } from "./fileLinkTarget.ts";
+import { remarkSavedRefs } from "./markdownSavedRefs.ts";
 import { remarkTaskRefs, taskRefOf, TaskRefNode } from "./markdownTaskRefs.tsx";
 import { mentionsOf, rehypeMentions } from "./mentionedDirs.ts";
 import { anchorScopeProps, followInDocumentAnchor, inDocumentAnchor, rehypeAnchors } from "./markdownAnchors.ts";
@@ -293,12 +294,13 @@ function markdownComponents(latest: { current: MarkdownContext }): Components {
 
 const SOURCE_MAPPED = [remarkGfm, remarkSourceOffsets, remarkSoftBreaks, remarkTaskRefs, remarkSourceMap];
 
-function MarkdownDocument({ text, resolveFile, layout, sourceMap = false, onReviewReport, onActionError }: {
+function MarkdownDocument({ text, resolveFile, layout, savedLinks, sourceMap = false, onReviewReport, onActionError }: {
   text: string;
   /** 这份正文里的相对路径按哪儿解（见 markdownPolicy 的 MarkdownFileResolver）。 */
   resolveFile?: MarkdownFileResolver;
   /** 执行步骤 / 折叠块怎么摆进这一次解析的结果里（见 markdownLayout）。 */
   layout?: MarkdownLayout;
+  savedLinks?: Readonly<Record<string, string>>;
   /** 把每个字在原文里的位置写到 DOM 上（见 markdownSourceMap）。 */
   sourceMap?: boolean;
   onReviewReport: ReviewReportOpener;
@@ -332,7 +334,7 @@ function MarkdownDocument({ text, resolveFile, layout, sourceMap = false, onRevi
   return (
     <div className="task-markdown" {...anchorScopeProps(scope)}>
       <ReactMarkdown
-        remarkPlugins={sourceMap ? SOURCE_MAPPED : [remarkGfm, remarkSoftBreaks, remarkTaskRefs]}
+        remarkPlugins={sourceMap ? SOURCE_MAPPED : [remarkGfm, ...(savedLinks ? [remarkSavedRefs(savedLinks)] : []), remarkSoftBreaks, remarkTaskRefs]}
         rehypePlugins={rehypePlugins}
         components={components}
         // 图片地址**原样交给我们自己判**:react-markdown 默认会把它不认的协议整个清空,
@@ -664,7 +666,7 @@ function useReviewReportOpener(): ReviewReportOpener {
   return useMemo(() => (open ? (target: ReviewFileTarget) => open(reviewReportFileEntry(target)) : null), [open]);
 }
 
-export function MarkdownBody({ text, resolveFile, layout, sourceMap }: {
+export function MarkdownBody({ text, resolveFile, layout, savedLinks, sourceMap }: {
   text: string;
   resolveFile?: MarkdownFileResolver;
   /**
@@ -672,6 +674,8 @@ export function MarkdownBody({ text, resolveFile, layout, sourceMap }: {
    * 分段只决定「这一步画在哪两个块之间」,不再各自过一遍渲染器。
    */
   layout?: MarkdownLayout;
+  /** 另存的成品文档：写到的本机文件各是存下的哪一份（见 markdownSavedRefs）。 */
+  savedLinks?: Readonly<Record<string, string>>;
   /** 要在渲染好的字和原文之间换位置时给上（随手记点哪儿改哪儿，见 markdownSourceMap）。 */
   sourceMap?: boolean;
 }) {
@@ -679,7 +683,7 @@ export function MarkdownBody({ text, resolveFile, layout, sourceMap }: {
   const [actionError, setActionError] = useState<string | null>(null);
   return (
     <ImagePreviewGroup>
-      <MarkdownDocument text={text} resolveFile={resolveFile} layout={layout} sourceMap={sourceMap} onReviewReport={openReport} onActionError={setActionError} />
+      <MarkdownDocument text={text} resolveFile={resolveFile} layout={layout} savedLinks={savedLinks} sourceMap={sourceMap} onReviewReport={openReport} onActionError={setActionError} />
       {actionError && <p className="markdown-action-error" role="status">本地文件打开失败：{actionError}</p>}
     </ImagePreviewGroup>
   );

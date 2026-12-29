@@ -35,6 +35,14 @@ const artifact = (path, kind, extra = {}, by = "task-1") => ({
   ...extra,
 });
 
+/** 成员那份方案是另存下来的：写到的本机文件各是存下的哪一份，服务端给了表；表里没有的就是没存。 */
+const SAVED = { "样机.html": "docs/样机.html", "/r/page.html": ".outside/r/page.html", "file:///r/page.html": ".outside/r/page.html", "docs/c d.html": "docs/c d.html", "a.png": "docs/a.png" };
+const SAVED_DOC = [
+  "member-1 的这一份，[看样机](样机.html)，[绝对的](/r/page.html)，[地址的](file:///r/page.html)，`docs/c d.html`，![图](a.png)，[站外](https://example.com/x)。",
+  "没存的：[甲](/r/gone.html)，[乙](file:///r/gone.html)，[丙](~/gone.pdf)，[丁](/r/.worktrees/task-1/gone.html)，[戊](/Users/x/gone.html)，[己][ref]，[庚](http://localhost:4317/api/open-local?path=/r/gone.html)，`src/a.ts`，![没存的图](/r/gone.png)，![没存的片](gone.mp4)。",
+  "[ref]: C:/gone.html",
+].join("\n\n");
+
 let artifacts = [
   artifact("shots/one.png", "image"),
   artifact("shots/two.png", "image"),
@@ -43,6 +51,7 @@ let artifacts = [
   artifact("shots/lost.png", "image", { size: null, mtime: null, state: "missing" }),
   artifact("pages/first.html", "page", { note: "首页改版的样机" }),
   artifact("pages/second.html", "page", { state: "changed", kept: true }),
+  artifact("pages/half.html", "page", { kept: true, partial: true }),
   artifact("clips/only.mp4", "video", { note: "成片，横屏" }),
   artifact("clips/抖音/配音.mp3", "audio"),
   artifact("clips/小红书/配音.mp3", "audio"),
@@ -101,7 +110,8 @@ try {
           size: 2048,
           mtime: "2026-09-28T02:00:00.000Z",
           kind: image ? "image" : "text",
-          text: image ? null : path.endsWith("方案.md") ? `${path.split("/")[1].split(".")[0]} 的这一份，[看样机](样机.html)，[出不去](../../../../秘密.md)，写在 \`src/a.ts\`` : `<!doctype html><!-- ${path} -->`,
+          ...(path.includes("/member-1.") ? { links: Object.fromEntries(Object.entries(SAVED).map(([written, rel]) => [written, path.replace("docs/方案.md", rel)])) } : {}),
+          text: image ? null : path.includes("/member-1.") && path.endsWith("方案.md") ? SAVED_DOC : path.endsWith("方案.md") ? `${path.split("/")[1].split(".")[0]} 的这一份，[看样机](样机.html)，[出不去](../../../../秘密.md)，写在 \`src/a.ts\`` : `<!doctype html><!-- ${path} -->`,
           truncated: false,
           absPath: `/tmp/file-reel/${path}`,
           mime: image ? "image/png" : "text/html",
@@ -122,10 +132,11 @@ try {
 
   // 生成物面板的版式：图片和视频出缩略图，其余一行一条；说明跟着名字，目录、大小、时间指上去才看。
   assert.equal(await page.locator(".artifacts__thumb-card").count(), 5, "四张图 + 一段视频出缩略图");
-  assert.equal(await page.locator(".artifacts__line").count(), 6, "两个网页、两份方案、两份音频，一行一条");
+  assert.equal(await page.locator(".artifacts__line").count(), 7, "三个网页、两份方案、两份音频，一行一条");
   assert.match(await card("first.html").innerText(), /^\s*first\.html\s+首页改版的样机\s*$/);
   assert.match(await card("only.mp4").innerText(), /only\.mp4\s+成片，横屏/);
   assert.match(await card("second.html").innerText(), /后来改过/);
+  assert.match(await card("half.html").innerText(), /没存全/);
   assert.match(await card("lost.png").innerText(), /已不在/);
   assert.doesNotMatch(await page.locator(".artifacts").innerText(), /pages|shots|2026|KB/, "目录、大小和时间不常驻");
   await card("first.html").hover();
@@ -182,7 +193,7 @@ try {
   // 组是分开的：网页那一组翻的是网页，不会窜进图片里。
   await card("first.html").click();
   await page.waitForFunction(() => document.querySelector(".file-viewer__title b")?.textContent === "first.html");
-  assert.equal(await counter.textContent(), "1 / 2", "网页组该按它自己的长度计数");
+  assert.equal(await counter.textContent(), "1 / 3", "网页组该按它自己的长度计数");
   await page.getByRole("button", { name: "下一个" }).click();
   await page.waitForFunction(() => document.querySelector(".file-viewer__title b")?.textContent === "second.html");
 
@@ -223,17 +234,26 @@ try {
   await plans.nth(1).click();
   await page.locator(".file-viewer").getByText("member-1 的这一份").waitFor();
   assert.deepEqual(await plans.evaluateAll((rows) => rows.map((row) => row.classList.contains("is-active"))), [false, true]);
-  // 文档里的引用只在他那一份里找：爬不出去，写到的源码位置也不拿这边同名的冒充。
+  // 存了的点得开、没存的只剩文字；没有一处还带着原来的位置，也没有一处去工作目录里找过。
   const home = artifacts.at(-1).path.replace(/docs\/方案\.md$/, "");
-  const followed = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === `${home}docs/样机.html`);
-  assert.equal(await page.locator(".file-viewer").getByText("出不去").count(), 1);
-  await page.locator(".file-viewer").getByText("看样机").click();
+  const doc = page.locator(".file-viewer .task-markdown");
+  await doc.locator("a", { hasText: "docs/c d.html" }).waitFor();
+  assert.deepEqual(await doc.locator("a").evaluateAll((links) => links.map((link) => [link.textContent, decodeURIComponent(link.getAttribute("href"))])), [
+    ["看样机", `${home}docs/样机.html`], ["绝对的", `${home}.outside/r/page.html`], ["地址的", `${home}.outside/r/page.html`], ["docs/c d.html", `${home}docs/c d.html`], ["站外", "https://example.com/x"],
+  ]);
+  assert.equal(await doc.locator("[role=link]").count(), 0);
+  assert.match(await doc.locator("p").nth(1).innerText(), /甲，乙，丙，丁，戊，己，庚，src\/a\.ts，[\s\S]*没存的图[\s\S]*，没存的片。/);
+  assert.equal(await doc.locator("img").count(), 1);
+  const followed = page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === `${home}.outside/r/page.html`);
+  await doc.getByText("绝对的").click();
   await followed;
+  assert.equal(await page.locator(".file-viewer__title").innerText().then((text) => /(^|\s)\/r\/page\.html/.test(text)), true);
   assert.deepEqual(asked.filter((path) => !path.startsWith(home)), []);
-  // 自己交的文档也一样：工作区清掉以后，在工作目录里找到的是仓库里同名的旧文件。
+  // 没另存、就在项目目录里的那种：引用从它自己那个根算，爬不出去。
   asked.length = 0;
   await plans.nth(0).click();
   await page.locator(".file-viewer").getByText("task-1 的这一份").waitFor();
+  assert.equal(await page.locator(".file-viewer").getByText("出不去").count(), 1);
   const own = artifacts.at(-2).path.replace(/docs\/方案\.md$/, "");
   const source = page.locator(".file-viewer .task-file-link").filter({ hasText: "src/a.ts" });
   await source.waitFor();

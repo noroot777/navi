@@ -222,7 +222,7 @@ export function FileViewer({
   const viaHub = useViaHub();
   /** 成品的地址里有一段只给程序认的，不给人看；它是交付时定下的那一份，也不在这里删。 */
   const delivered = splitDelivered(path);
-  const shownPath = delivered?.rest ?? path;
+  const shownPath = delivered?.rest.replace(/^\.outside(?=\/)/, "") ?? path;
   const blocked = useOnComputerOnly();
   const [file, setFile] = useState<FileContent | null>(null);
   /** `file` 是按哪个路径取回来的：换文件那一刻屏幕上还是上一份，锚点不能拿去滚它。 */

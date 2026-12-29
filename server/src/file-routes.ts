@@ -22,6 +22,7 @@ import { readFileGitStatus } from "./file-git-status.js";
 import { readTaskArtifacts, watchReplyFiles } from "./task-artifacts.js";
 import { isTrustedLocalOpenRemote, resolveOpenableLocalPath } from "./local-open-routes.js";
 import { actorOf } from "./auth/context.js";
+import { savedLinks } from "./deliverable-copy.js";
 import { deliveredAt } from "./task-deliverables.js";
 import { watchTaskWrites } from "./task-writes.js";
 import { pageMachineOf, pagePreviewNotice, taskPageUrlFor } from "./task-page.js";
@@ -90,10 +91,10 @@ export function mountFileRoutes(api: Hono) {
    */
   const fileFor = async (taskId: string, path: string) => {
     const delivered = await deliveredAt(taskId, path);
-    if (delivered) return { root: delivered.root, path: delivered.rest, base: delivered.base };
+    if (delivered) return { root: delivered.root, path: delivered.rest, base: delivered.base, kept: delivered.kept };
     const root = await rootFor(taskId);
     if (!root) throw Object.assign(new Error("这个任务还没有可浏览的工作目录"), { status: 404 });
-    return { root, path, base: "" };
+    return { root, path, base: "", kept: false };
   };
 
   api.get("/tasks/:id/files", async (c) => {
@@ -114,7 +115,7 @@ export function mountFileRoutes(api: Hono) {
   api.get("/tasks/:id/file", async (c) => {
     const taskId = c.req.param("id");
     try {
-      const { root, path, base } = await fileFor(taskId, c.req.query("path") ?? "");
+      const { root, path, base, kept } = await fileFor(taskId, c.req.query("path") ?? "");
       const file = await readFileContent(root, path);
       // 网页的预览地址由服务端随内容一起发：它带着一段预览令牌，前端猜不出也不该自己拼
       // （令牌是挡住第三方站点的那一道，见 task-page.ts 顶部）。`pageNotice` 是同一趟里
@@ -123,7 +124,9 @@ export function mountFileRoutes(api: Hono) {
       const pageNotice = pageUrl && file.text !== null
         ? await pagePreviewNotice(root.path, file.path, file.text)
         : null;
-      return c.json({ root: publicRoot(root), file: { ...file, path: base + file.path }, pageUrl, pageNotice });
+      // 另存的文档里写到的本机文件，只认存的时候一起存下的那几个（deliverable-copy.ts）。
+      const links = kept ? Object.fromEntries(Object.entries(await savedLinks(root.path, file.path)).map(([written, rel]) => [written, base + rel])) : undefined;
+      return c.json({ root: publicRoot(root), file: { ...file, path: base + file.path, links }, pageUrl, pageNotice });
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);
     }

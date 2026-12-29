@@ -47,14 +47,14 @@ export function telltaleDirs(items: readonly TaskArtifact[]): Map<TaskArtifact, 
   return dirs;
 }
 
-/** 跟交出来的时候不一样了，才有这几个字。 */
-export const stateOf = ({ state }: TaskArtifact): string | null =>
-  (state === "changed" ? "后来改过" : state === "missing" ? "已不在" : null);
+/** 跟交出来的时候不一样，才有这几个字。 */
+export const stateOf = ({ state, partial }: TaskArtifact): string | null =>
+  (state === "missing" ? "已不在" : partial ? "没存全" : state === "changed" ? "后来改过" : null);
 
 /** 指上去才看的：完整说明（行里可能截断了）、在哪个目录、多大、什么时候的。 */
 export function artifactFacts(artifact: TaskArtifact): string[] {
-  const { note, dir, size, mtime, by, state, kept } = artifact;
-  return [note ?? "", state === "changed" && kept ? "打开的是交付时的那一份" : "", [by ?? "", dir, size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
+  const { note, dir, size, mtime, by, state, kept, partial } = artifact;
+  return [note ?? "", partial ? "引用的文件太多或太大，可能只存下了一部分" : "", state === "changed" && kept ? "打开的是交付时的那一份" : "", [by ?? "", dir, size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
 }
 
 export function useTaskArtifacts(taskId: string) {

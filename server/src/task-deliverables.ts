@@ -94,12 +94,14 @@ export function recordDeliverables(taskId: string, input: unknown, where: (SQL |
     const items = new Map(before.items.map((item) => [item.ref, item]));
     const missing: string[] = [];
     const failed: string[] = [];
+    const partial: string[] = [];
     for (const { path, note } of cwd ? wanted : []) {
       const spot = await site.spotOf(path, cwd!);
       if (!spot) continue;
       try {
         const version = await site.keep(spot);
         if (!version) { missing.push(path); continue; }
+        if (version.partial) partial.push(path);
         items.set(spot.ref, { ref: spot.ref, abs: spot.abs, kind: kindOf(path) ?? "file", at, version, listed: true, ...(note ? { note } : {}) });
       } catch (error) {
         failed.push(`${path}（${error instanceof Error ? error.message : String(error)}）`);
@@ -109,6 +111,7 @@ export function recordDeliverables(taskId: string, input: unknown, where: (SQL |
     return [
       missing.length ? `成品清单里这几个不是现有的文件，没有列上：${missing.join("、")}。改对路径再调一次就会补上。` : "",
       failed.length ? `成品清单里这几个没能存下来，没有列上：${failed.join("、")}。` : "",
+      partial.length ? `成品清单里这几个引用的文件太多或太大，可能只存下了一部分：${partial.join("、")}。` : "",
     ].join("") || null;
   });
 }
@@ -117,9 +120,9 @@ const gone = () => Object.assign(new Error("这份成品已经不在了"), { sta
 
 /**
  * 成品的地址（shared 的 delivered-path.ts）指的是哪个目录里的哪个文件；普通路径是 null。`viewer` = 在哪个任务里看，
- * 只认它自己的和它团队成员的。认不出、不在了就抛 404，不退回工作目录去找同名的。
+ * 只认它自己的和它团队成员的。`kept` = 是另存的那一份，不是原件。认不出、不在了就抛 404，不退回工作目录去找同名的。
  */
-export async function deliveredAt(viewer: string, path: string): Promise<{ root: WorkspaceRoot; rest: string; base: string } | null> {
+export async function deliveredAt(viewer: string, path: string): Promise<{ root: WorkspaceRoot; rest: string; base: string; kept: boolean } | null> {
   const address = splitDelivered(path);
   if (!address) return null;
   const [task] = await db.select().from(tasks).where(eq(tasks.id, address.taskId));
@@ -127,7 +130,7 @@ export async function deliveredAt(viewer: string, path: string): Promise<{ root:
   const version = parseDeliverables(task.deliverables).items.find((item) => item.version?.key === address.key)?.version;
   if (!version) throw gone();
   const root: WorkspaceRoot = { path: versionRoot(task.id, version), branch: null, gitRepo: false, source: "delivered", repo: null, projectId: task.projectId };
-  return { root, rest: address.rest, base: address.base };
+  return { root, rest: address.rest, base: address.base, kept: !version.inPlace };
 }
 
 /**

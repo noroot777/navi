@@ -77,7 +77,7 @@ function Glyph({ kind }: { kind: TaskFileTarget["kind"] }) {
     : <FileText className="task-file-link__glyph" size={12} aria-hidden="true" />;
 }
 
-/** 围栏代码块里的不是「提到一个文件」，是代码本身——里面的 `code` 一律照原样画。 */
+/** 围栏代码块里的不是「提到一个文件」，是代码本身——里面的 `code` 一律照原样画。另存的成品文档里的也是：该换成链接的已经换好了。 */
 const InCodeBlock = createContext(false);
 
 export function CodeBlockScope({ children }: { children: ReactNode }) {
@@ -100,7 +100,6 @@ export function MarkdownCode({ className, mentions, sourceMap, children }: {
 }) {
   const links = useContext(FileLinksContext);
   const inBlock = useContext(InCodeBlock);
-  // 成品文档里写的位置只在它那一份里找：到工作区里找，找到的可能是碰巧同名的。
   const root = deliveredHome(links?.baseDir ?? null);
   const path = links && !inBlock && typeof children === "string" ? codeFilePath(children, links.taskId, root) : null;
   const atRoot = useTaskFileTarget(path ? links!.taskId : null, path);

@@ -27,7 +27,7 @@ export type ReplyFile = {
 };
 
 /** 能直接交给人的压缩包、表格、字幕、安装包：没有预览，但也是成品。 */
-const HANDOFF_FILE = /\.(?:zip|csv|srt|vtt|epub|dmg|apk|ipa|psd|fig)$/i;
+export const HANDOFF_FILE = /\.(?:zip|csv|srt|vtt|epub|dmg|apk|ipa|psd|fig)$/i;
 
 /**
  * 源码、工程配置、日志。给了链接的文件都算交出来，唯独这些不算：回复里链到它们是在指给人看改了哪儿、
@@ -39,18 +39,22 @@ const REFERENCE_FILE = new RegExp([
   "\\.(?:[cm]?[jt]sx?|vue|svelte|astro|css|s[ac]ss|less|py|ipynb|rb|php|go|rs|swift|m|mm|java|kts?|scala|cs|c|cc|cpp|h|hpp|lua|pl|r|dart|ex|exs|zig|sql|graphql|proto|sh|bash|zsh|fish|ps1|bat|cmd|ya?ml|toml|ini|cfg|conf|properties|plist|lock|mod|sum|gradle|cmake|tf|log|diff|patch)$",
 ].join("|"), "i");
 
+/** 这一处写的是本机哪个位置；网址、不像路径的是 null。 */
+export function writtenPath(ref: MarkdownFileRef): string | null {
+  const raw = ref.target.trim();
+  if (/^file:\/\//i.test(raw)) {
+    try { return decodeURIComponent(new URL(raw).pathname).replace(/^\/(?=[A-Za-z]:\/)/, ""); } catch { return null; }
+  }
+  if (ref.kind === "code") return /[\n*{}<>|]/.test(raw) ? null : raw;
+  // 智能体照着 navi 自己的「用本机程序打开」地址写的
+  if (/^https?:\/\/[^/]+\/api\/open-local\?/i.test(raw)) return new URL(raw).searchParams.get("path");
+  return isNetworkDestination(raw) ? null : destinationFilePath(raw);
+}
+
 /** 这一处给的是哪个本机文件；网址、带行号或锚点的引用、不是成品的类型都不算。 */
 function fileOf(ref: MarkdownFileRef): Pick<ReplyFile, "path" | "kind"> | null {
-  const raw = ref.target.trim();
-  let path = raw;
-  if (/^file:\/\//i.test(raw)) {
-    try { path = decodeURIComponent(new URL(raw).pathname).replace(/^\/(?=[A-Za-z]:\/)/, ""); } catch { return null; }
-  } else if (ref.kind !== "code" && /^https?:\/\/[^/]+\/api\/open-local\?/i.test(raw)) {
-    path = new URL(raw).searchParams.get("path") ?? ""; // 智能体照着 navi 自己的「用本机程序打开」地址写的
-  } else if (ref.kind !== "code") {
-    if (isNetworkDestination(raw) || raw.includes("#")) return null;
-    path = destinationFilePath(raw);
-  } else if (/[\n*{}<>|]/.test(raw)) return null;
+  const path = writtenPath(ref);
+  if (!path || (ref.kind !== "code" && !/^(?:file|https?):/i.test(ref.target.trim()) && ref.target.includes("#"))) return null;
   const known = kindOf(path) ?? (HANDOFF_FILE.test(path) ? "file" : null);
   if (known || ref.kind === "code") return known && { path, kind: known };
   return /\.[A-Za-z][A-Za-z0-9]*$/.test(path) && !REFERENCE_FILE.test(path) ? { path, kind: "file" } : null;
@@ -68,10 +72,11 @@ function remember<T>(store: Map<string, T>, key: string, value: T): T {
   return value;
 }
 
-const stampOf = async (path: string) => {
-  const info = await stat(path).catch(() => null);
-  return info ? `${info.mtimeMs}:${info.size}` : null;
-};
+/** 没有这份记录是 null；读不了就抛：分不清是没说过还是没读到，不能当成没有。 */
+const stampOf = (path: string) => stat(path).then((info) => `${info.mtimeMs}:${info.size}`, (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return null;
+  throw error;
+});
 
 async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFile[]> {
   const path = readableRunPath(sessionTranscriptPath(taskId, sessionId));
@@ -98,16 +103,18 @@ async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFil
 const replySessions = async (taskId: string) => (await db.select({ id: sessions.id }).from(sessions)
   .where(and(eq(sessions.taskId, taskId), ne(sessions.role, "reviewer"))).orderBy(sessions.startedAt)).map((row) => row.id);
 
-/**
- * 按说出来的先后。同一个文件可能出现好几次，由调用方按真实路径合并。读不了的那几份会话交给 `onUnread`，
- * 不连累清单和别的会话。
- */
-export async function replyFiles(taskId: string, onUnread: (reason: unknown) => void): Promise<ReplyFile[]> {
-  return (await Promise.all((await replySessions(taskId)).map((id) => sessionFiles(taskId, id).catch((reason: unknown) => {
+type OnUnread = (reason: unknown) => void;
+
+/** 逐条会话读。读不了的那几条交给 `onUnread`，不连累清单和别的会话。 */
+const eachSession = async <T>(taskId: string, onUnread: OnUnread, read: (sessionId: string) => Promise<T[]>): Promise<T[]> =>
+  (await Promise.all((await replySessions(taskId)).map((id) => read(id).catch((reason: unknown) => {
     onUnread(reason);
     return [];
   })))).flat();
-}
+
+/** 按说出来的先后。同一个文件可能出现好几次，由调用方按真实路径合并。 */
+export const replyFiles = (taskId: string, onUnread: OnUnread): Promise<ReplyFile[]> =>
+  eachSession(taskId, onUnread, (id) => sessionFiles(taskId, id));
 
 /** navi 存下的副本在 uploads 里叫什么；数据目录搬过家，老记录写的是搬家前的位置，按名字认。不是副本给 null。 */
 const copyNameOf = (path: string) => /[/\\]uploads[/\\]([\w-]{12}-[^/\\]+)$/.exec(path)?.[1] ?? null;
@@ -127,8 +134,7 @@ async function sessionImages(taskId: string, sessionId: string): Promise<Images 
   if (!stamp) return null;
   const known = images.get(path);
   if (known?.stamp === stamp) return known;
-  const text = await readFile(path, "utf8").catch(() => null);
-  if (text === null) return null;
+  const text = await readFile(path, "utf8");
   const bySource = new Map<string, string>();
   const generated: GeneratedImage[] = [];
   const lines = text.split("\n");
@@ -164,6 +170,5 @@ export async function savedCopy(taskId: string, sessionId: string, source: strin
 }
 
 /** 模型直接生成、当场摊在会话里给用户看的图。 */
-export async function generatedImages(taskId: string): Promise<GeneratedImage[]> {
-  return (await Promise.all((await replySessions(taskId)).map((id) => sessionImages(taskId, id)))).flatMap((found) => found?.generated ?? []);
-}
+export const generatedImages = (taskId: string, onUnread: OnUnread): Promise<GeneratedImage[]> =>
+  eachSession(taskId, onUnread, async (id) => (await sessionImages(taskId, id))?.generated ?? []);
