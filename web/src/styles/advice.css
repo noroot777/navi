@@ -47,8 +47,10 @@
 .advice-choices.is-pickable > .advice-choice,
 .advice-choices.is-pickable > .advice-choice-head { padding-inline: 6px; }
 .advice-choices.is-pickable > .advice-choice { border-radius: 7px; cursor: pointer; transition: background-color var(--dur-1) var(--ease-out); }
-.advice-choices.is-pickable > .advice-choice:hover:not(:disabled) { background: var(--raised); }
 .advice-choice[aria-pressed="true"] { background: var(--overlay); color: var(--ink); }
+/* 淡底上灰的那两档看不出来，跟着用同色的。 */
+.advice-dock.is-said :is(.advice-choice, .reply-dock-key):hover:not(:disabled, [aria-pressed="true"]) { background: color-mix(in oklab, var(--violet) 9%, var(--panel)); }
+.advice-dock.is-said :is(.advice-choice, .reply-dock-key)[aria-pressed="true"] { background: color-mix(in oklab, var(--violet) 16%, var(--panel)); }
 .advice-choice:disabled { cursor: default; }
 .advice-choice:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .debate-record-seg .advice-choices { margin-top: 10px; }
