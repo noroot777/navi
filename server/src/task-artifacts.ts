@@ -6,7 +6,7 @@ import type { ArtifactKind } from "./artifact-kind.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { sessions, sessionTurns, tasks } from "./db/schema.js";
-import { deliverableSite, versionRoot, type Spot, type Staged } from "./deliverable-store.js";
+import { deliverableSite, versionRoot, type Spot } from "./deliverable-store.js";
 import { fileDigest } from "./file-digest.js";
 import { UPLOADS_DIR } from "./paths.js";
 import { generatedImages, replyFiles, savedCopy, type ReplyFile } from "./reply-files.js";
@@ -83,15 +83,12 @@ const collectReplies = (taskId: string, onUnread: (reason: unknown) => void) => 
     wants.set(spot.ref, { ...(last && last.at > at ? last : { spot, at }), said: { ...(last && last.at > at ? last.said : said), mentioned } });
   }
 
-  const staged: Staged[] = [];
   const settle = async (spot: Spot, at: string, facts: Partial<Deliverable> & { kind: ArtifactKind }, copy: () => Promise<string | null>) => {
     const old = known.get(spot.ref);
     if (old && old.at >= at) return void next.set(spot.ref, old);
     try {
       // 有过一版、文件后来没了的，留着那一版；头一次收就不在的，才去找它那时候的样子。
-      const kept = await site.keep(spot, old?.version ? undefined : copy);
-      if (kept) staged.push(kept);
-      const version = kept?.version ?? old?.version;
+      const version = await site.keep(spot, old?.version ? undefined : copy) ?? old?.version;
       next.set(spot.ref, { ...(old?.listed ? old : {}), ref: spot.ref, abs: spot.abs, at, ...facts, ...(version ? { version } : {}) });
     } catch (error) {
       // 没存成（磁盘满了、没权限）：先不记，下一次再收。
@@ -118,7 +115,7 @@ const collectReplies = (taskId: string, onUnread: (reason: unknown) => void) => 
   if (unread) for (const item of before.items) if (!next.has(item.ref)) next.set(item.ref, item);
 
   const after = { ...before, items: [...next.values()] };
-  if (JSON.stringify(after) !== JSON.stringify(before)) await saveDeliverables(taskId, before, after, staged);
+  if (JSON.stringify(after) !== JSON.stringify(before)) await saveDeliverables(taskId, before, after);
   return after.items;
 });
 
@@ -166,12 +163,11 @@ export async function readTaskArtifacts(taskId: string): Promise<TaskArtifact[]>
     await collectReplies(writer.id, (reason) => { unread ??= reason; })).map((item) => ({ item, writer }))))).flat()
     .filter(({ item }) => item.version || !item.mentioned) // 只是写到、又找不到的，多半本来就不是文件
     .sort((a, b) => b.item.at.localeCompare(a.item.at));
-  // 两个人交的是同一个文件，只列最近那一次。成员的活合进调度台之后，那边再提一次也还是它。
+  // 两个人交的是同一个文件，只列最近那一次。成员的活合进调度台之后，那边再提一次也还是它：连引用到的文件都一样才算。
   const seen: typeof all = [];
   const items = all.filter((one) => {
     const { ref, version } = one.item;
-    const twin = seen.some(({ item, writer }) => item.ref === ref || (writer !== one.writer && !!version?.digest
-      && item.version?.digest === version.digest && item.version.path === version.path));
+    const twin = seen.some(({ item, writer }) => item.ref === ref || (writer !== one.writer && !!version?.print && item.version?.print === version.print));
     if (!twin) seen.push(one);
     return !twin;
   });

@@ -230,8 +230,18 @@ try {
   await page.locator(".file-viewer").getByText("看样机").click();
   await followed;
   assert.deepEqual(asked.filter((path) => !path.startsWith(home)), []);
+  // 自己交的文档也一样：工作区清掉以后，在工作目录里找到的是仓库里同名的旧文件。
+  asked.length = 0;
   await plans.nth(0).click();
   await page.locator(".file-viewer").getByText("task-1 的这一份").waitFor();
+  const own = artifacts.at(-2).path.replace(/docs\/方案\.md$/, "");
+  const source = page.locator(".file-viewer .task-file-link").filter({ hasText: "src/a.ts" });
+  await source.waitFor();
+  assert.deepEqual(asked.filter((path) => !path.startsWith(own)), []);
+  await Promise.all([
+    page.waitForRequest((request) => new URL(request.url()).searchParams.get("path") === `${own}src/a.ts`),
+    source.click(),
+  ]);
 
   // 一件都没有：一句话，和一个去「文件」的入口。
   artifacts = [];

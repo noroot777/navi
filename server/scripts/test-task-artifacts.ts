@@ -254,11 +254,13 @@ try {
     '<link rel="stylesheet" href="/assets/a.css"><script type="module" src="./js/app.js"></script>',
     '<img src="图/一 张.png"><img srcset="/assets/s.png 1x, /assets/s2.png 2x"><a href="../别处/外链.html">x</a><img src="https://example.com/no.png"><img src="../../../../秘密.png">',
   ].join("\n");
+  // 文档里的链接按文档那一层算，行内代码写的是从仓库根算起的位置，也有直接写绝对路径的。
+  const plan = `![图](<shots/a b.png>) [附](附件.pdf) [数](数.csv) [附录](附录.md) \`demo/页.html\` \`${tree}/demo/绝对.html\` \`../src/app.ts\``;
   for (const [path, text] of [
     ["docs/页.html", "它做的新版"], ["tmp/没提交.png", "没提交的"], ["site/dist/index.html", page], ["site/dist/assets/a.css", "a{background:url(/assets/bg.png)}"],
     ["site/dist/assets/bg.png", "bg"], ["site/dist/assets/s.png", "s"], ["site/dist/assets/s2.png", "s2"], ["site/dist/js/app.js", "img.src = 'js里的.webp'"],
     ["site/dist/js里的.webp", "w"], ["site/dist/图/一 张.png", "空格"], ["site/别处/外链.html", "外链"], ["site/dist/没人引用.png", "没人引用"],
-    ["notes/方案.md", "![图](<shots/a b.png>) [附](附件.pdf) `../src/app.ts`"], ["notes/shots/a b.png", "图"], ["notes/附件.pdf", "附"], ["src/app.ts", "code"],
+    ["notes/方案.md", plan], ["demo/页.html", "它做的样机"], ["demo/绝对.html", "绝对路径写的"], ["notes/数.csv", "1,2"], ["notes/附录.md", "![](附录图.png) [再下一份](别的.md)"], ["notes/附录图.png", "附录的图"], ["notes/别的.md", "别的"], ["notes/shots/a b.png", "图"], ["notes/附件.pdf", "附"], ["src/app.ts", "code"],
   ] as const) put(join(tree, path), text);
   put(join(stage, "elsewhere/外.html"), "外面的");
   put(join(stage, "data/runs/Wt/s-Wt.trace.jsonl"), "");
@@ -277,7 +279,7 @@ try {
   await db.update(tasks).set({ stage: "accepted", acceptedMergeMethod: "tagged" }).where(eq(tasks.id, "Wt"));
   assert.deepEqual(await contents("Wt"), {
     "docs/页.html": "在|它做的新版", "tmp/没提交.png": "在|没提交的", "site/dist/index.html": `在|${page}`,
-    "notes/方案.md": "在|![图](<shots/a b.png>) [附](附件.pdf) `../src/app.ts`", [join(stage, "elsewhere/外.html")]: "在|外面的",
+    "notes/方案.md": `在|${plan}`, [join(stage, "elsewhere/外.html")]: "在|外面的",
   }, "工作区清掉以后，存下的那一份都还在；仓库里同名的不冒充");
   assert.equal(await open("Wt", card("页.html")), "它做的新版", "清掉之前就摊在屏幕上的卡片，点开还是它");
   // 网页：引用的都跟着存了，预览地址里一样取得到。
@@ -292,11 +294,14 @@ try {
   assert.deepEqual([await beside(encodeURI("图/一 张.png")), await beside(encodeURI("js里的.webp")), await beside(encodeURI("../别处/外链.html")), await beside(encodeURI("没人引用.png"))], ["空格", "w", "外链", 404]);
   // 文档里的相对引用也在它那一份里找，出不去。
   const base = card("方案.md").replace(/方案\.md$/, "");
-  const asked = ["shots/a b.png", "附件.pdf", "shots", "没有.png"].map((name) => base + name);
+  const asked = ["shots/a b.png", "附件.pdf", "shots", "没有.png", "别的.md"].map((name) => base + name);
   const { entries } = await (await api.request("/tasks/Wt/file/locate", {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ paths: asked }),
   })).json() as { entries: Record<string, { path: string } | null> };
-  assert.deepEqual(asked.map((path) => entries[path]?.path ?? null), [asked[0], asked[1], null, null]);
+  assert.deepEqual(asked.map((path) => entries[path]?.path ?? null), [asked[0], asked[1], null, null, null], "附录再提到的别的文档不跟着存");
+  put(join(repo, "demo/页.html"), "仓库里同名的旧样机");
+  const top = base.replace(/notes\/$/, "");
+  assert.deepEqual(await Promise.all([`${top}demo/页.html`, `${top}demo/绝对.html`, `${base}数.csv`, `${base}附录图.png`].map((path) => open("Wt", path))), ["它做的样机", "绝对路径写的", "1,2", "附录的图"]);
   assert.equal(typeof await open("Wt", `${base}../src/app.ts`), "number", "没存的就是没有，不去仓库里找");
   assert.equal(typeof await open("Wt", `${base}../../../../s-Wt.trace.jsonl`), "number", "出不了它那一份");
   assert.equal(await open("State", card("页.html")), 404, "别的任务的成品拿到地址也打不开");
@@ -343,6 +348,16 @@ try {
   assert.deepEqual(await contents("Fresh"), { "out/图.png": "在|第二版" }, "再提一次时原件没了，留着以前那一份");
   assert.equal(await open("Fresh", again), "第二版", "地址不变");
   const store = join(stage, "data/runs/Fresh/delivered");
+  // 再交一次，停在「存好了、记录还没写」：记录、说明、打开的都还是上一版；下一次存的时候把没用上的清掉。
+  const { deliverableSite } = await import("../src/deliverable-store.js");
+  put(join(fresh, "out/图.png"), "断在半路的一版");
+  const site = await deliverableSite((await db.select().from(tasks).where(eq(tasks.id, "Fresh")))[0]!);
+  assert.ok(await site.keep((await site.spotOf("out/图.png", fresh))!));
+  assert.equal(readdirSync(store).length, 2);
+  assert.equal(await open("Fresh", again), "第二版");
+  rmSync(fresh, { recursive: true });
+  await ended("又提一次：![](out/图.png)", new Date(PAST.getTime() + 300_000));
+  assert.equal(await open("Fresh", again), "第二版");
   assert.equal(readdirSync(store).length, 1, "只留最近一份，在任务自己的运行目录里：删任务时一起删，接力时一起带");
   rmSync(join(stage, "data/runs/Fresh/s-Fresh.md"));
   assert.deepEqual(await list("Fresh"), []);
@@ -406,6 +421,16 @@ try {
   say("Boss", "[合好的页面](docs/页.html)", { end: new Date(Date.now() + 60_000) });
   assert.deepEqual((await crew()).filter((line) => line.includes("安的新版")), ["|docs/页.html|在|安的新版"]);
 
+  // 入口网页一字不差，配的图不一样：是两份。连配图都一样，才是同一份。
+  await worktree("Duo", { mode: "team" });
+  for (const [id, cover] of [["Red", "红"], ["Blue", "蓝"], ["Blue2", "蓝"]] as const) {
+    const dir = await worktree(id, { parentId: "Duo" });
+    put(join(dir, "site/index.html"), '<img src="cover.svg">'); put(join(dir, "site/cover.svg"), cover);
+    await complete(id, [{ path: "site/index.html" }]);
+  }
+  const covers = await Promise.all((await list("Duo")).map((item) => open("Duo", item.path.replace("index.html", "cover.svg"))));
+  assert.deepEqual(covers.sort(), ["红", "蓝"].sort());
+
   // Bot 只读得到自己的目录和看得见的项目：别处的文件不替它存，存了它就能从自己的对话里读到。
   put(join(stage, "bot/报告.md"), "自己的"); put(join(stage, "elsewhere/别人的.md"), "读不到的");
   await db.insert(projects).values({ id: "b", name: "b", repoPath: join(stage, "bot"), botId: "bot", createdAt: at });
@@ -416,12 +441,13 @@ try {
 
   // 接力到另一台机器：另存的跟着运行目录走；留在项目里的到这边的项目里找；那台机器上别的位置不认。
   const carried = parseDeliverables(rehomeDeliverables(JSON.stringify({ at, items: [
-    { ref: "Wt:a.html", abs: "/there/a.html", kind: "page", at, listed: true, version: { key: "0123456789ab", path: "a.html", size: 1, mtime: at, digest: null } },
+    { ref: "Wt:a.html", abs: "/there/a.html", kind: "page", at, listed: true, version: { key: "0123456789ab", dir: "0123456789ab-Ab3xYz", path: "a.html", size: 1, mtime: at, digest: null } },
     { ref: "repo:b.html", abs: "/there/b.html", kind: "page", at, version: { key: "0123456789ac", inPlace: "/there", path: "b.html", size: 1, mtime: at, digest: null } },
     { ref: "/etc/passwd", abs: "/etc/passwd", kind: "file", at, version: { key: "0123456789ad", inPlace: "/etc", path: "passwd", size: 1, mtime: at, digest: null } },
+    { ref: "y", abs: "/y", kind: "file", at, version: { key: "0123456789ae", dir: "../../y", path: "y", size: 1, mtime: at, digest: null } },
     { ref: "x", abs: "/x", kind: "file", at, version: { key: "../../../x", path: "x", size: 1, mtime: at, digest: null } },
   ] }), "/here"));
-  assert.deepEqual(carried.items.map(({ version }) => version && [version.key, version.inPlace]), [["0123456789ab", undefined], ["0123456789ac", "/here"], undefined, undefined]);
+  assert.deepEqual(carried.items.map(({ version }) => version && [version.key, version.inPlace]), [["0123456789ab", undefined], ["0123456789ac", "/here"], undefined, undefined, undefined]);
 
   // ── 5. 断线补录 ─────────────────────────────────────────────────────────────
   const { replayUndeliveredMcpCalls } = await import("../src/mcp-handoff.js");

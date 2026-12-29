@@ -47,9 +47,10 @@ function joinRelative(baseDir: string, rel: string): string | null {
 
 function placed(taskId: string, path: string, baseDir: string): string | null {
   // 写的是这个任务自己 worktree 的绝对路径：换成相对路径。worktree 验收后被清掉时，同一个
-  // 相对路径还能在主仓里找到它；别的任务的 worktree 原样交给服务端判。
+  // 相对路径还能在主仓里找到它；别的任务的 worktree 原样交给服务端判。成品文档里的，说的是交它的那个任务。
   const worktree = WORKTREE.exec(path);
-  if (worktree) return worktree[1] === taskId ? joinRelative("", worktree[2]!) : path;
+  const home = deliveredHome(baseDir);
+  if (worktree) return worktree[1] === (splitDelivered(`${home}/.`)?.taskId ?? taskId) ? joinRelative(home, worktree[2]!) : path;
   if (path.startsWith("/") || path.startsWith("\\") || DRIVE.test(path)) return path;
   // `~/…` 原样交给服务端：agent 跟 navi 在同一台机器上，家目录由它展开（成片常落在 `~/Movies`）。
   // `~user/…` 不认。
@@ -115,7 +116,7 @@ export function dirMentionPath(text: string, taskId: string): string | null {
 
 /** 行内代码里的那串字指着工作区里哪条路径（相对的按 `root` 解，缺省是工作区根）。 */
 export function codeFilePath(text: string, taskId: string, root = ""): string | null {
-  if (/^\s*file:\/\//i.test(text)) return text.length > 400 ? null : linkFilePath(text, taskId);
+  if (/^\s*file:\/\//i.test(text)) return text.length > 400 ? null : linkFilePath(text, taskId, root);
   const path = mentionText(text);
   if (!path) return null;
   // 形状：带目录分隔符，或者末尾是个扩展名（`package.json`、`AGENTS.md`）。

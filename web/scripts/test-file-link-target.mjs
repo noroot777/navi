@@ -138,6 +138,16 @@ for (const text of ["/tmp/a.md", "~/a.md", "C:\\a.md", "file:///tmp/a.md"]) asse
   assert.equal(linkFilePath("../shots/a.png", TASK, `${home}/docs`), `${home}/shots/a.png`);
   assert.equal(linkFilePath("../../README.md", TASK, `${home}/docs`), null);
   assert.equal(codeFilePath("src/a.ts:3", TASK, home), `${home}/src/a.ts`);
+  // 写的是交它那个任务的工作区里的绝对路径，不管哪种写法，也还是那一份里的；别的任务的照原样。
+  const mate = ".navi-delivered/mate1.abc123";
+  for (const [by, base] of [[TASK, home], ["mate1", mate]]) {
+    const abs = `/r/.worktrees/${by}/site/index.html`;
+    for (const text of [abs, `file://${abs}`]) {
+      assert.equal(codeFilePath(text, TASK, base), `${base}/site/index.html`);
+      assert.equal(linkFilePath(text, TASK, `${base}/docs`), `${base}/site/index.html`);
+    }
+  }
+  assert.equal(codeFilePath(`/r/.worktrees/${TASK}/a.html`, TASK, mate), `/r/.worktrees/${TASK}/a.html`);
 }
 
 console.log("✓ file link target: 行内代码按工作区根、链接按文档目录摆正；行列号去掉；命令/网址/越界一条不送去问");

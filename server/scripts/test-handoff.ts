@@ -31,7 +31,7 @@
 import "./isolated-data.js";
 import assert from "node:assert/strict";
 import { execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { eq } from "drizzle-orm";
@@ -112,7 +112,7 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
     resumePrompt: "继续:完成第二步",
     deliverables: JSON.stringify({ at: "2026-08-19T08:00:00.000Z", items: [{
       ref: `${taskId}:out/成片.srt`, abs: "/src/out/成片.srt", kind: "file", at: "2026-08-19T08:00:00.000Z", listed: true, note: "成品",
-      version: { key: "0123456789ab", path: "out/成片.srt", size: 6, mtime: null, digest: null },
+      version: { key: "0123456789ab", dir: "0123456789ab-Ab3xYz", path: "out/成片.srt", size: 6, mtime: null, digest: null },
     }] }),
     createdAt: "2026-08-19T08:00:00.000Z", updatedAt: "2026-08-19T08:00:00.000Z",
   }]);
@@ -131,9 +131,15 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
   });
 
   // 交付时存下的那一份成品：不在 git 里，跟着运行目录走。
-  const deliveredDir = join(dirname(sessionTranscriptPath(taskId, "s")), "delivered/0123456789ab/out");
+  const deliveredDir = join(dirname(sessionTranscriptPath(taskId, "s")), "delivered/0123456789ab-Ab3xYz/out");
   mkdirSync(deliveredDir, { recursive: true });
   writeFileSync(join(deliveredDir, "成片.srt"), "字幕");
+  // 太大带不走的那一份：整份不带，不留半份。
+  const heavyDir = join(dirname(sessionTranscriptPath(taskId, "s")), "delivered/0123456789ac-Ab3xYz");
+  mkdirSync(heavyDir);
+  writeFileSync(join(heavyDir, "index.html"), "页");
+  writeFileSync(join(heavyDir, "片.mp4"), "");
+  truncateSync(join(heavyDir, "片.mp4"), 81 * 1024 * 1024);
 
   // worktree 上一个已提交改动 + 一个未提交改动(该被 WIP 提交带走)。
   const ws = await prepareWorktree(srcRepo, taskId, "main");
@@ -337,6 +343,7 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
   assert.deepEqual(artifacts.map(({ name, note, state }) => ({ name, note, state })), [{ name: "成片.srt", note: "成品", state: undefined }], "交付时列的清单跟着任务走");
   const { file: carried } = await api<{ file: { text: string } }>(peerUrl, `/tasks/${taskId}/file?path=${encodeURIComponent(artifacts[0]!.path)}`);
   assert.equal(carried.text, "字幕", "存下的那一份也一起带过来");
+  assert.deepEqual(readdirSync(join(root, "runs-dst", taskId, "delivered")), ["0123456789ab-Ab3xYz"]);
   const dstWs = worktreePathFor(dstRepo, taskId);
   assert.match(peerTask.handoff.notice!, new RegExp(dstWs.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "前言应指出新工作目录");
 

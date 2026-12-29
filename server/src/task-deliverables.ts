@@ -4,7 +4,7 @@ import { splitDelivered } from "@navi/shared/delivered-path";
 import { kindOf, type ArtifactKind } from "./artifact-kind.js";
 import { db } from "./db/index.js";
 import { sessions, sessionTurns, tasks } from "./db/schema.js";
-import { deliverableSite, dropVersion, versionRoot, type Staged, type Version } from "./deliverable-store.js";
+import { deliverableSite, sweepVersions, versionRoot, type Version } from "./deliverable-store.js";
 import type { WorkspaceRoot } from "./file-browser.js";
 import { serialize } from "./monitors.js";
 
@@ -50,14 +50,10 @@ export function parseDeliverables(raw: string | null | undefined): DeliverableLi
 /** 同一个任务的记录一次只改一处：交清单和收回复会撞在同一刻。 */
 export const withDeliverables = <T>(taskId: string, job: () => Promise<T>) => serialize(`deliverables:${taskId}`, job);
 
-/** 写记录，写成了才把存好的文件摆上去；不再有的那几份删掉。返回写成没有。 */
-export async function saveDeliverables(taskId: string, before: DeliverableList, after: DeliverableList, staged: Staged[], where: (SQL | undefined)[] = []): Promise<boolean> {
+/** 写记录，再清掉没用上的那几版：写成了是以前的，没写成是刚存的。 */
+export async function saveDeliverables(taskId: string, before: DeliverableList, after: DeliverableList, where: (SQL | undefined)[] = []): Promise<void> {
   const saved = await db.update(tasks).set({ deliverables: JSON.stringify(after) }).where(and(eq(tasks.id, taskId), ...where)).returning({ id: tasks.id });
-  await Promise.all(staged.map((one) => (saved.length ? one.commit() : one.discard())));
-  if (!saved.length) return false;
-  const kept = new Set(after.items.map((item) => item.version?.key));
-  for (const { version } of before.items) if (version && !kept.has(version.key)) await dropVersion(taskId, version);
-  return true;
+  await sweepVersions(taskId, (saved.length ? after : before).items.map((item) => item.version));
 }
 
 /** 智能体交上来的那一份；形状不对的条目不要，这一次没带清单是 null。 */
@@ -96,23 +92,20 @@ export function recordDeliverables(taskId: string, input: unknown, where: (SQL |
     // 时钟往回拨过，也得比上一次晚。
     const at = new Date(Math.max(Date.now(), before.at ? Date.parse(before.at) + 1 : 0)).toISOString();
     const items = new Map(before.items.map((item) => [item.ref, item]));
-    const staged = new Map<string, Staged>();
     const missing: string[] = [];
     const failed: string[] = [];
     for (const { path, note } of cwd ? wanted : []) {
       const spot = await site.spotOf(path, cwd!);
       if (!spot) continue;
       try {
-        const kept = await site.keep(spot);
-        if (!kept) { missing.push(path); continue; }
-        await staged.get(spot.ref)?.discard();
-        staged.set(spot.ref, kept);
-        items.set(spot.ref, { ref: spot.ref, abs: spot.abs, kind: kindOf(path) ?? "file", at, version: kept.version, listed: true, ...(note ? { note } : {}) });
+        const version = await site.keep(spot);
+        if (!version) { missing.push(path); continue; }
+        items.set(spot.ref, { ref: spot.ref, abs: spot.abs, kind: kindOf(path) ?? "file", at, version, listed: true, ...(note ? { note } : {}) });
       } catch (error) {
         failed.push(`${path}（${error instanceof Error ? error.message : String(error)}）`);
       }
     }
-    await saveDeliverables(taskId, before, { at, items: [...items.values()] }, [...staged.values()], where);
+    await saveDeliverables(taskId, before, { at, items: [...items.values()] }, where);
     return [
       missing.length ? `成品清单里这几个不是现有的文件，没有列上：${missing.join("、")}。改对路径再调一次就会补上。` : "",
       failed.length ? `成品清单里这几个没能存下来，没有列上：${failed.join("、")}。` : "",
@@ -146,7 +139,7 @@ export function rehomeDeliverables(raw: string | null | undefined, repo: string)
   const list = parseDeliverables(raw);
   return JSON.stringify({ ...list, items: list.items.map(({ version, ...item }) => {
     if (typeof version?.path !== "string" || !/^[0-9a-f]{12}$/.test(version.key)) return item;
-    if (!version.inPlace) return { ...item, version };
+    if (!version.inPlace) return /^[0-9a-f]{12}-\w+$/.test(version.dir ?? "") ? { ...item, version } : item;
     return item.ref.startsWith("repo:") ? { ...item, abs: join(repo, version.path), version: { ...version, inPlace: repo } } : item;
   }) });
 }
