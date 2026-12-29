@@ -111,7 +111,7 @@ export function recordDeliverables(taskId: string, input: unknown, where: (SQL |
     return [
       missing.length ? `成品清单里这几个不是现有的文件，没有列上：${missing.join("、")}。改对路径再调一次就会补上。` : "",
       failed.length ? `成品清单里这几个没能存下来，没有列上：${failed.join("、")}。` : "",
-      partial.length ? `成品清单里这几个引用的文件太多、太大或者读不了，只存下了一部分：${partial.join("、")}。` : "",
+      partial.length ? `成品清单里这几个引用的文件太多、太大、读不了，或者在工作区外面，只存下了一部分：${partial.join("、")}。` : "",
     ].join("") || null;
   });
 }

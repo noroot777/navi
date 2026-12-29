@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { SAVED_DISK, SAVED_WORKSPACE } from "@navi/shared/delivered-path";
 import { LINE_SUFFIX, markdownFileRefs } from "@navi/shared/markdown-file-refs";
 import { kindOf } from "./artifact-kind.js";
@@ -39,7 +39,6 @@ const MAX_READ = 64 * 1024 * 1024;
 const MAX_SCAN = 4 * 1024 * 1024;
 const DOCUMENT = /\.(?:md|markdown)$/i;
 const SCANNED = /\.(?:html?|css|svg|m?js)$/i;
-const ASSET = /\.(?:css|m?js|json|woff2?|ttf|otf|csv|txt|vtt|srt|xml|wasm)$/i;
 
 /** 存下来放在哪儿。`root` 是空串 = 本来就在外面。 */
 export function placeOf(abs: string, root: string): Place {
@@ -56,16 +55,36 @@ const inside = (path: string) => {
 };
 const parentOf = (path: string) => path.split("/").slice(0, -1).join("/");
 
-/** 网页、样式、脚本里像文件引用的那些：引号、尖括号里的一整段，和两头都断开的一串。不分写法，在不在由来源答。 */
-function pageRefs(text: string): Set<string> {
-  const found = new Set<string>();
-  for (const pattern of [/(?<=["'`<])[^"'`<>\n]{1,400}(?=["'`>])/g, /[^\s"'`()<>=,\\]+/g]) {
-    for (const [token] of text.matchAll(pattern)) {
-      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(token)) continue;
-      let path = token.trim().replace(/[?#].*$/, "");
-      try { path = decodeURIComponent(path); } catch { /* 本来就不是编码过的 */ }
-      if (extname(path) && (kindOf(path) || ASSET.test(path))) found.add(path);
-    }
+/** 写在引用位置上的：标签的属性、`url()`、`@import` 和 `import`。 */
+const QUOTED = `"([^"]*)"|'([^']*)'`;
+const REFERENCE = new RegExp([
+  `\\b(?:src|href|poster|background)\\s*=\\s*(?:${QUOTED}|([^\\s"'\`>]+))`,
+  `<object\\b[^>]*?\\sdata\\s*=\\s*(?:${QUOTED}|([^\\s"'\`>]+))`,
+  `\\burl\\(\\s*(?:${QUOTED}|([^\\s"'()]+))\\s*\\)`,
+  `(?:@import|\\bfrom|\\bimport\\b\\s*\\(?)\\s*(?:${QUOTED})`,
+].join("|"), "gi");
+const SRCSET = new RegExp(`\\b(?:image)?srcset\\s*=\\s*(?:${QUOTED})`, "gi");
+const ENTITY: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">" };
+const unescapeHtml = (text: string) => text.replace(/&(?:#(\d{1,6})|#x([\da-f]{1,5})|(amp|quot|apos|lt|gt));/gi, (_whole, dec?: string, hex?: string, name?: string) =>
+  name ? ENTITY[name.toLowerCase()]! : String.fromCodePoint(dec ? Number(dec) : parseInt(hex!, 16)));
+
+/**
+ * 网页、样式、脚本里可能是文件的那些。`sure` = 写在引用位置上，浏览器真的会去取；别的是脚本、数据里的一整串，像不像
+ * 文件不看名字，在不在由来源答。脚本运行时才拼出来的地址看不出来。
+ */
+function pageRefs(text: string): Map<string, { sure: boolean }> {
+  const found = new Map<string, { sure: boolean }>();
+  const add = (written: string, sure: boolean) => {
+    const raw = written.trim().replace(/^file:\/\/(?=\/)/i, "").replace(/[?#].*$/s, "");
+    if (!raw || raw.endsWith("/") || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(raw)) return;
+    let path = raw;
+    try { path = decodeURIComponent(raw); } catch { /* 本来就不是编码过的 */ }
+    if (sure || !found.has(path)) found.set(path, { sure });
+  };
+  for (const [, ...groups] of text.matchAll(/(?<=["'`])([^"'`<>\n]{1,400})(?=["'`])/g)) add(groups[0]!, false);
+  for (const [, ...groups] of text.matchAll(REFERENCE)) add(unescapeHtml(groups.find((group) => group !== undefined) ?? ""), true);
+  for (const [, ...groups] of text.matchAll(SRCSET)) {
+    for (const part of (groups.find((group) => group !== undefined) ?? "").split(",")) add(unescapeHtml(part.trim().split(/\s/, 1)[0]!), true);
   }
   return found;
 }
@@ -92,7 +111,7 @@ async function documentRefs(text: string, from: Place, root: string): Promise<{ 
   const { canonical } = pathLens();
   return Promise.all(markdownFileRefs(text).map(async (ref) => {
     const path = expandHome(writtenPath(ref)?.replace(LINE_SUFFIX, ""));
-    const wanted = path && !/^(?:~|\\\\)/.test(path) && !basename(path).startsWith(".")
+    const wanted = path && !/^(?:~|\\\\)/.test(path) && (ref.kind !== "code" || !basename(path).startsWith("."))
       && (ref.kind !== "code" || kindOf(path) || HANDOFF_FILE.test(path)); // 随口提到的源码、配置不算附件，给了链接的算
     const bases = !wanted ? [] : isAbsolute(path) || ref.kind !== "code" || !root ? [dirname(from.abs)] : [root, dirname(from.abs)];
     return { written: ref.target, table: ref.kind === "code" ? "code" : "href", places: await Promise.all(bases.map(async (base) => placeOf(await canonical(resolve(base, path)), root))) };
@@ -147,13 +166,16 @@ export async function copyWithRefs(source: Source, main: Place, root: string, de
     const text = (await readFile(fileOf(from), "utf8")).replace(/data:[^"'()\s]{200,}/g, "");
     if (text.length > MAX_SCAN) { partial = true; continue; }
     if (!document) {
-      for (const ref of pageRefs(text)) await first(pagePlaces(ref, from, main, root));
+      for (const [path, { sure }] of pageRefs(text)) {
+        const place = sure || !basename(path).startsWith(".") ? await first(pagePlaces(path, from, main, root)) : null;
+        // 引用的文件有，但是按网页的写法存不进来（爬出了工作区、写的是磁盘位置）：打开时会缺。本来就没有的，原件打开也缺。
+        if (sure && !place) partial ||= await source.size({ abs: resolve(dirname(from.abs), path), rel: "" }).then((size) => size !== null, () => true);
+      }
       continue;
     }
     const saved = links[from.rel] = { href: {}, code: {} } as SavedLinks;
     for (const { written, table, places } of await documentRefs(text, from, root)) {
-      // 附录里的图要存，附录再提到的别的文档不存：文档互相提来提去，一路跟下去就是整个文档库。
-      const place = await first(from === main ? places : places.filter(({ rel }) => taken.has(rel) || !DOCUMENT.test(rel)));
+      const place = await first(places);
       if (place) saved[table][written] = place.rel;
     }
   }

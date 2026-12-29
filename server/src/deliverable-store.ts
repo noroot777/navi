@@ -123,13 +123,12 @@ export async function deliverableSite(task: Task) {
   /** 引用到的文件都从 `size` 过一遍才取，能不能读在这里问；主文件在 `spotOf` 里问过了。 */
   const disk: Source = {
     async size({ abs }) {
+      if (!readable(await canonical(abs))) throw new Error(`不在能读的范围里：${abs}`);
       const info = await stat(abs).catch((error: NodeJS.ErrnoException) => {
         if (NO_SUCH_FILE.has(error.code ?? "")) return null;
         throw error;
       });
-      if (!info?.isFile()) return null;
-      if (!readable(await canonical(abs))) throw new Error(`不在能读的范围里：${abs}`);
-      return info.size;
+      return info?.isFile() ? info.size : null;
     },
     take: ({ abs }, dest) => clone(abs, dest),
   };

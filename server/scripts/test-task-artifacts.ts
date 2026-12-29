@@ -268,7 +268,7 @@ try {
     ["docs/页.html", "它做的新版"], ["tmp/没提交.png", "没提交的"], ["site/dist/index.html", page], ["site/dist/assets/a.css", "a{background:url(/assets/bg.png)}"],
     ["site/dist/assets/bg.png", "bg"], ["site/dist/assets/s.png", "s"], ["site/dist/assets/s2.png", "s2"], ["site/dist/js/app.js", "img.src = 'js里的.webp'"],
     ["site/dist/js里的.webp", "w"], ["site/dist/图/一 张.png", "空格"], ["site/别处/外链.html", "外链"], ["site/dist/没人引用.png", "没人引用"],
-    ["notes/方案.md", plan], ["demo/页.html", "它做的样机"], ["demo/绝对.html", "绝对路径写的"], ["notes/数.csv", "1,2"], ["notes/附录.md", "![](附录图.png) [再下一份](别的.md)"], ["notes/附录图.png", "附录的图"], ["notes/别的.md", "别的"], ["notes/shots/a b.png", "图"], ["notes/附件.pdf", "附"], ["src/app.ts", "code"],
+    ["notes/方案.md", plan], ["demo/页.html", "它做的样机"], ["demo/绝对.html", "绝对路径写的"], ["notes/数.csv", "1,2"], ["notes/附录.md", "![](附录图.png) [再下一份](别的.md)"], ["notes/附录图.png", "附录的图"], ["notes/别的.md", "别的"], ["notes/没链到.md", "没链到"], ["notes/shots/a b.png", "图"], ["notes/附件.pdf", "附"], ["src/app.ts", "code"],
   ] as const) put(join(tree, path), text);
   put(join(stage, "elsewhere/外.html"), "外面的");
   put(join(stage, "data/runs/Wt/s-Wt.trace.jsonl"), "");
@@ -313,9 +313,9 @@ try {
     [`file://${encodeURI(`${tree}/demo/绝对.html`)}#a`]: "绝对路径写的", [`${repo}/live.html`]: "交的时候的样子", "../src/app.ts:3": "code",
   });
   const base = card("方案.md").replace(/方案\.md$/, "");
-  assert.deepEqual(await linksOf(`${base}附录.md`), { href: { "附录图.png": "附录的图" }, code: {} }, "附录里的图也存，它再提到的别的文档不存");
+  assert.deepEqual(await linksOf(`${base}附录.md`), { href: { "附录图.png": "附录的图", "别的.md": "别的" }, code: {} }, "附录里的图、它再链到的文档，也都存了");
   assert.equal((await (await api.request("/tasks/State/file?path=" + encodeURIComponent(card("方案.md")))).json() as { file?: unknown }).file, undefined);
-  assert.equal(await open("Wt", `${base}别的.md`), 404, "没存的就是没有，不去仓库里找");
+  assert.equal(await open("Wt", `${base}没链到.md`), 404, "没存的就是没有，不去仓库里找");
   assert.equal(typeof await open("Wt", `${base}../../../../s-Wt.trace.jsonl`), "number", "出不了它那一份");
   assert.equal(await open("State", card("页.html")), 404, "别的任务的成品拿到地址也打不开");
   assert.equal((await api.request("/tasks/Wt/file", { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: card("页.html"), mode: "permanent", force: true }) })).ok, false);
@@ -357,6 +357,19 @@ try {
   const { version } = parseDeliverables((await db.select().from(tasks).where(eq(tasks.id, "Same")))[0]!.deliverables).items.find((item) => item.ref.endsWith("重名.md"))!;
   unlinkSync(join(stage, "data/runs/Same/delivered", version!.dir!, "links.json"));
   assert.equal((await api.request(`/tasks/Same/file?path=${encodeURIComponent(sames["重名.md"]!.path)}`)).ok, false);
+
+  // 网页引用的，不看扩展名：写在引用位置上、真有这个文件，就存。
+  const plain = await worktree("Plain");
+  for (const name of ["封面", "大图", "小图", "底图", "模型.glb", "a&b", "数据.未知", "字体.xyz", "只是提到"]) put(join(plain, name), name);
+  put(join(plain, "页.html"), `<img src="封面"><img srcset='大图 1x, 小图 2x'><div style="background:url(底图)"></div><object data="模型.glb"></object><a href=a&amp;b>x</a><script>load("数据.未知")</script><style>@import "字体.xyz";</style><p>只是提到</p><img src="本来就没有"><a href="/api/x">x</a>`);
+  // 引用了却存不进来的：爬出了工作区、写的是磁盘位置。缺什么都写明。
+  put(join(repo, ".worktrees/外面的图"), "外"); put(join(plain, "爬出去.html"), '<img src="../外面的图">'); put(join(plain, "磁盘.html"), `<img src="file://${encodeURI(join(repo, ".worktrees/外面的图"))}">`);
+  assert.match((await complete("Plain", ["页.html", "爬出去.html", "磁盘.html"].map((path) => ({ path })))).body.note ?? "", /只存下了一部分：爬出去\.html、磁盘\.html。/);
+  git(repo, "worktree", "remove", "--force", plain);
+  const plains = Object.fromEntries((await list("Plain")).map((item) => [item.name, item]));
+  assert.deepEqual(["页.html", "爬出去.html", "磁盘.html"].map((name) => plains[name]!.partial), [undefined, true, true]);
+  const near = (name: string) => open("Plain", plains["页.html"]!.path.replace("页.html", name));
+  assert.deepEqual(await Promise.all(["封面", "大图", "小图", "底图", "模型.glb", "a&b", "数据.未知", "字体.xyz", "只是提到"].map(near)), ["封面", "大图", "小图", "底图", "模型.glb", "a&b", "数据.未知", "字体.xyz", 404]);
 
   // 引用的文件在，却读不了：别的照存，写明没存全；本来就没有的不算。
   const shut = await worktree("Shut");
@@ -506,6 +519,28 @@ try {
   const carriedIn = readdirSync(join(stage, "data/runs/Bot/delivered"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name !== "links.json");
   assert.deepEqual(carriedIn.map((entry) => entry.name).sort(), ["报告.md", "自己的.csv", "自己的.csv", "页.html"].sort());
   assert.deepEqual(await linksOf((await list("Bot")).find((item) => item.kept && item.name === "报告.md")!.path, "Bot"), { href: { "自己的.csv": "自己的数" }, code: {} });
+
+  // 接力打包：清单和副本是同一刻的。打包开始以后面板又收进新的一版，不会换掉、清掉正在读的那一份。
+  const moving = await worktree("Moving");
+  const icons = Array.from({ length: 600 }, (_, index) => `图标/${index}.svg`);
+  for (const icon of icons) put(join(moving, icon), icon);
+  const before = `旧的一版${icons.map((icon) => `<img src="${icon}">`).join("")}`; // 图多，读得久，面板那边先收完
+  put(join(moving, "页.html"), before); await complete("Moving", [{ path: "页.html" }]);
+  put(join(moving, "页.html"), "新的一版"); put(join(stage, "data/runs/Moving/s-Moving.md"), "");
+  say("Moving", "[新网页](页.html)", { end: new Date(Date.now() + 60_000) });
+  const { collectRunArtifactsWithDeliverables } = await import("../src/handoff-collect.js");
+  const dirOf = (raw: string | null) => parseDeliverables(raw).items.map((item) => item.version!.dir!);
+  const { deliverables: stale } = (await db.select().from(tasks).where(eq(tasks.id, "Moving")))[0]!;
+  const [early] = await Promise.all([collectRunArtifactsWithDeliverables("Moving", []), list("Moving")]);
+  const late = await collectRunArtifactsWithDeliverables("Moving", []);
+  assert.deepEqual(dirOf(early.deliverables), dirOf(stale));
+  assert.notDeepEqual(dirOf(late.deliverables), dirOf(stale), "收进了新的一版");
+  for (const [{ artifacts, deliverables }, text] of [[early, before], [late, "新的一版"]] as const) {
+    const [dir] = dirOf(deliverables);
+    const packed = artifacts.filter((file) => file.rel.startsWith("delivered/"));
+    assert.ok(packed.every((file) => file.rel.startsWith(`delivered/${dir}/`)));
+    assert.equal(Buffer.from(packed.find((file) => file.rel.endsWith("页.html"))!.dataBase64, "base64").toString(), text);
+  }
 
   // 接力到另一台机器：另存的跟着运行目录走；留在项目里的到这边的项目里找；那台机器上别的位置不认。
   const carried = parseDeliverables(rehomeDeliverables(JSON.stringify({ at, items: [

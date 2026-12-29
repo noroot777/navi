@@ -46,7 +46,7 @@ import { HandoffError } from "./handoff-types.js";
 import type { HandoffManifest } from "./handoff-types.js";
 // 盘点与打包(会话文件、runs 产物、git bundle)在 handoff-collect.ts,这里只留流程编排。
 import {
-  collectFreeWorkflow, collectRunArtifacts, collectRunArtifactTexts, collectSessionFiles, handoffSessionContext, packGitState,
+  collectFreeWorkflow, collectRunArtifactsWithDeliverables, collectRunArtifactTexts, collectSessionFiles, handoffSessionContext, packGitState,
 } from "./handoff-collect.js";
 // 出站请求一律走 handoff-peer-client:每个请求带身份签名,且**打包前**先核对对端指纹
 // (地址会漂,而接力推的是整个仓库和会话历史)。原理见那个文件顶部。
@@ -457,7 +457,7 @@ export async function exportHandoff(
 
       const { files: sessionFiles, found, notes: sessNotes } = await collectSessionFiles(rows, sourceWorkspace, false);
       notes.push(...sessNotes);
-      const artifacts = await collectRunArtifacts(taskId, notes);
+      const { artifacts, deliverables } = await collectRunArtifactsWithDeliverables(taskId, notes);
       // 审查历史随任务走:接过去的任务除了横幅标记外应该和本机原生任务没有区别。
       const freeWorkflow = await collectFreeWorkflow(taskId);
 
@@ -494,7 +494,7 @@ export async function exportHandoff(
         ...(taskScopedReturn ? { returnTransferId: returnContext?.returnTransferId ?? null } : {}),
         autoResume,
         sourceWorkspace,
-        task: await manifestTask(task),
+        task: await manifestTask({ ...task, deliverables }),
         sessions: rows.map((s) => ({
           id: s.id, role: s.role, agentType: s.agentType, executor: s.executor,
           turnModel: s.turnModel, turnReasoningEffort: s.turnReasoningEffort,

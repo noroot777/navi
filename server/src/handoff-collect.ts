@@ -8,8 +8,8 @@ import { join, relative, sep } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { NAVI_TURN_IDENTITY_PATH_DIR } from "@navi/shared/mcp";
 import { db } from "./db/index.js";
-import { freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewerProfiles } from "./db/schema.js";
-import type { sessions, tasks } from "./db/schema.js";
+import { freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewerProfiles, tasks } from "./db/schema.js";
+import type { sessions } from "./db/schema.js";
 import { isGateLogFile } from "./accept-gate-diagnosis.js";
 import { execFileText } from "./exec.js";
 import { NAVI_GIT_IDENTITY_ARGS } from "./navi-commit-identity.js";
@@ -21,6 +21,7 @@ import { sessionCliConfigDir } from "./auth/run-env.js";
 import { DELIVERED_DIR } from "./deliverable-store.js";
 import { HandoffError, MAX_BUNDLE_BYTES, MAX_FILE_BYTES, MB } from "./handoff-types.js";
 import { isTextRel } from "./handoff-uploads.js";
+import { withDeliverables } from "./task-deliverables.js";
 import type {
   HandoffFilePayload, HandoffFreeReviewRound, HandoffFreeWorkflowPayload, HandoffManifest,
 } from "./handoff-types.js";
@@ -223,11 +224,24 @@ export async function collectRunArtifacts(taskId: string, notes: string[]): Prom
   return out;
 }
 
-export async function collectRunArtifactTexts(taskId: string, notes: string[]): Promise<string[]> {
-  const files = await enumerateRunArtifacts(taskId, notes);
-  const texts: string[] = [];
-  for (const { abs, rel } of files) if (isTextRel(rel)) texts.push(await readFile(abs, "utf8"));
-  return texts;
+/**
+ * 运行产物和成品清单,同一刻的。成品的记录和文件一起换(task-deliverables.ts):分两次读,中间面板收进新的一版,清单指着的
+ * 就是没带过去的那一份。所以占着换记录的那把锁读完。
+ */
+export function collectRunArtifactsWithDeliverables(taskId: string, notes: string[]) {
+  return withDeliverables(taskId, async () => ({
+    artifacts: await collectRunArtifacts(taskId, notes),
+    deliverables: (await db.select({ raw: tasks.deliverables }).from(tasks).where(eq(tasks.id, taskId))).at(0)?.raw ?? null,
+  }));
+}
+
+export function collectRunArtifactTexts(taskId: string, notes: string[]): Promise<string[]> {
+  return withDeliverables(taskId, async () => {
+    const files = await enumerateRunArtifacts(taskId, notes);
+    const texts: string[] = [];
+    for (const { abs, rel } of files) if (isTextRel(rel)) texts.push(await readFile(abs, "utf8"));
+    return texts;
+  });
 }
 
 /**

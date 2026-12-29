@@ -54,7 +54,7 @@ export const stateOf = ({ state, partial }: TaskArtifact): string | null =>
 /** 指上去才看的：完整说明（行里可能截断了）、在哪个目录、多大、什么时候的。 */
 export function artifactFacts(artifact: TaskArtifact): string[] {
   const { note, dir, size, mtime, by, state, kept, partial } = artifact;
-  return [note ?? "", partial ? "引用的文件太多、太大或者读不了，只存下了一部分" : "", state === "changed" && kept ? "打开的是交付时的那一份" : "", [by ?? "", dir, size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
+  return [note ?? "", partial ? "引用的文件没有都存下来，打开可能缺东西" : "", state === "changed" && kept ? "打开的是交付时的那一份" : "", [by ?? "", dir, size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
 }
 
 export function useTaskArtifacts(taskId: string) {
