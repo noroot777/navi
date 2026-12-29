@@ -3,6 +3,7 @@ import type { ReviewAdvice } from "@navi/shared/review-advice";
 import { ListBullets } from "@phosphor-icons/react";
 import { HoverTip, useHoverTip } from "../components/HoverTip.tsx";
 import { useLeftDrawer } from "../components/LeftDrawer.tsx";
+import { AdviceMark } from "../free-workflow/AdviceMark.tsx";
 import { adviceDrawerEntry } from "../free-workflow/AdviceRecord.tsx";
 import {
   adviceBubbleText, adviceOverturnText, adviceRuledText, adviceStanceLead, adviceState, adviceUserPick, adviceVoidText,
@@ -57,7 +58,7 @@ export function AdviceBubble({ row, task, advices, current, actions, fallback }:
   const { advice } = row;
   const live = advice ? adviceState(advice) === "live" : false;
   const own = row.items.filter((item) => item.kind === "agent");
-  const shown = advice ? adviceBubbleText(advice, live ? latestSaid(own, true) : null) : { lead: "顾问", text: formatInstant(row.startedAt) };
+  const shown = advice ? adviceBubbleText(advice, live ? latestSaid(own, true) : null) : { lead: "", text: formatInstant(row.startedAt) };
   const [last, setLast] = useState(shown.text);
   const [swapped, setSwapped] = useState(false);
   if (shown.text !== last) {
@@ -101,14 +102,14 @@ export function AdviceBubble({ row, task, advices, current, actions, fallback }:
       <button
         type="button"
         className="review-verdict-text"
-        aria-label={`${shown.lead}${shown.text ? `：${shown.text}` : ""}${entry ? "，在左侧读完整判断" : ""}`}
+        aria-label={`${["顾问", shown.lead, shown.text].filter(Boolean).join("：")}${entry ? "，在左侧读完整判断" : ""}`}
         aria-expanded={entry ? reading : open}
         aria-controls={entry ? undefined : bodyId}
         onClick={() => (entry ? reading ? drawer!.close() : drawer!.open(entry) : toggle())}
       >
         {live && <span className="workspace-status-dot workspace-status-dot--run review-progress-dot" aria-hidden="true" />}
         <span key={shown.text} className={`debate-bubble-say${swapped ? " is-fresh" : ""}`} data-selection-content="">
-          <b>{shown.lead}</b>{shown.text}
+          <AdviceMark />{shown.lead && <b>{shown.lead}</b>}{shown.text}
         </span>
       </button>
       {ruled && (

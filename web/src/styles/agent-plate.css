@@ -1,4 +1,4 @@
-/* 对话框的执行器水印,见 components/AgentPlate.tsx。字号由脚本按容器实测算好写进 --plate-size。 */
+/* 对话框的执行器水印,见 components/AgentPlate.tsx；铺在回复框打字的那一块（.task-reply-field）里。字号由脚本按容器实测算好写进 --plate-size。 */
 
 .agent-plate {
   position: absolute;
@@ -43,7 +43,7 @@
   }
 }
 
-/* 框（position: relative）自成一层：水印的 -1 才沉不出框外。取 1 而不是 isolation（=0 层）：
+/* 回复框（position: relative）自成一层：水印的 -1 才沉不出框外。取 1 而不是 isolation（=0 层）：
    框里往上弹的浮层（底部胶囊的选模型）从前就跟着 .task-reply-actions 在第 1 层，跟会话区里
    同层的东西比谁在上面，这一档不能降。 */
 .task-reply-box { z-index: 1; }

@@ -9,6 +9,7 @@ import { focusReplyInput } from "../task-detail/replyQuote.ts";
 import type { ReplyOverride } from "../task-detail/replyOverride.ts";
 import { ReplyDockRow, ReplyDockSend } from "../task-detail/ReplyDock.tsx";
 import { AdviceChoiceTable } from "./AdviceChoiceTable.tsx";
+import { AdviceMark } from "./AdviceMark.tsx";
 import {
   adviceRequestBlocker, adviceRequestable, askingAdvice, overturnAction, overturnResolutions, runningAdvice,
 } from "./adviceModel.ts";
@@ -24,8 +25,9 @@ const GONE: Record<AdviceDraft["kind"], string> = {
   request: "现在不能请顾问",
 };
 
-/** 框顶那一块的骨架：一句话，后面跟几颗小字键；下面是要选的东西和没成时的那句错。 */
-function AdviceHead({ text, keys, error, onEscape, children }: {
+/** 框顶那一块的骨架：一句话，后面跟几颗小字键；下面是要选的东西和没成时的那句错。`said` = 这一块是顾问说的，打上它的标记。 */
+function AdviceHead({ said = false, text, keys, error, onEscape, children }: {
+  said?: boolean;
   text: string;
   keys?: ReactNode;
   error?: string | null;
@@ -33,8 +35,8 @@ function AdviceHead({ text, keys, error, onEscape, children }: {
   children?: ReactNode;
 }) {
   return (
-    <div className="reply-dock advice-dock" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onEscape(); } }}>
-      <p className="ruling-lead"><span>{text}</span>{keys}</p>
+    <div className={`reply-dock advice-dock${said ? " is-said" : ""}`} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onEscape(); } }}>
+      <p className="ruling-lead">{said && <AdviceMark />}<span>{text}</span>{keys}</p>
       {children}
       {error && <p className="reply-dock-error" role="alert">{error}</p>}
     </div>
@@ -219,7 +221,7 @@ export function useAdviceDock({ task, state, ruling, notify, onChanged, reload, 
     holdsQuestion: true,
     bare: true,
     head: (
-      <AdviceHead text={question.summary} error={errorOf(asking.id)} onEscape={release}
+      <AdviceHead said text={question.summary} error={errorOf(asking.id)} onEscape={release}
         keys={<button type="button" onClick={() => openRecord(asking)}>看依据</button>}>
         <AdviceChoiceTable question={question} pressed={typeof chosen.pick === "number" ? chosen.pick : null} held={busy || !!held} onPick={pick} />
         <div className="advice-pick">

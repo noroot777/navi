@@ -4,7 +4,10 @@
 .task-reply-shell > .task-reply-box, .team-reply-shell > .team-reply-box { display: flex; flex: 0 1 auto; flex-direction: column; }
 .task-reply-shell > .task-reply-box { min-height: 98px; }
 .team-reply-shell > .team-reply-box { min-height: 80px; }
-.task-reply-box > textarea, .team-reply-box > textarea { flex: 1 1 auto; }
-.reply-context ~ .task-reply-box > textarea, .reply-context ~ .team-reply-box > textarea { overflow-y: auto !important; }
+/* 回复框里打字的那一块：输入框和底下那一行（顶上可能还有裁定、顾问的选项）。压到最矮也留得下一个输入框。 */
+.task-reply-field { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; border-radius: inherit; }
+.task-reply-field:has(> textarea:not([hidden])) { min-height: 98px; }
+.task-reply-field > textarea, .task-reply-box > textarea, .team-reply-box > textarea { flex: 1 1 auto; }
+.reply-context ~ .task-reply-box .task-reply-field > textarea, .reply-context ~ .task-reply-box > textarea, .reply-context ~ .team-reply-box > textarea { overflow-y: auto !important; }
 .task-reply-actions, .team-reply-box > footer { flex-shrink: 0; }
 .team-reply-shell > .reply-context > p { margin: 0 0 5px; color: var(--red); font-size: var(--t-xs); }

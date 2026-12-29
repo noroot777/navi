@@ -23,19 +23,19 @@ export function adviceState(advice: Pick<ReviewAdvice, "status">): AdviceState {
 }
 
 /**
- * 气泡里那一句。`said` = 顾问刚说完的那一句（还在看的时候原地换字）；有了结论写结论和它写给用户的那一句；
+ * 气泡里那一句；是谁说的由旁边那个「顾问」标记写（AdviceMark），这里不重复。`said` = 顾问刚说完的那一句（还在看的时候原地换字）；有了结论写结论和它写给用户的那一句；
  * 没问成的如实写为什么。
  */
 export function adviceBubbleText(advice: ReviewAdvice, said: string | null = null): { lead: string; text: string } {
   const state = adviceState(advice);
-  if (state === "live") return { lead: "顾问", text: said ?? (advice.trigger === "dispute" ? "在看执行者说得对不对" : "在看方向对不对") };
-  if (state === "failed") return { lead: "顾问没有给出判断", text: advice.endedNote ?? "" };
+  if (state === "live") return { lead: "正在看", text: said ?? (advice.trigger === "dispute" ? "执行者说得对不对" : "方向对不对") };
+  if (state === "failed") return { lead: "没有给出判断", text: advice.endedNote ?? "" };
   if (advice.conclusion && advice.submission) {
-    return { lead: `顾问：${REVIEW_ADVICE_CONCLUSION_LABELS[advice.conclusion]}`, text: advice.submission.summary };
+    return { lead: REVIEW_ADVICE_CONCLUSION_LABELS[advice.conclusion], text: advice.submission.summary };
   }
   // 顾问看过之后同一个问题又冒出来：没有再问它，直接摆给用户定；要定什么写在回复框顶上。
   if (advice.question) return { lead: "同一个问题又出现了", text: state === "awaiting" ? "这次由你来定" : "" };
-  return { lead: "顾问没看完", text: advice.endedNote ?? "" };
+  return { lead: "没看完", text: advice.endedNote ?? "" };
 }
 
 /** 已经给过结论或摆过题、没定就作废了：写明为什么不用再选。什么都没给出来就作废的，原因已经是气泡那一句。 */

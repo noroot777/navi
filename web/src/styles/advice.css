@@ -1,6 +1,10 @@
 /* 顾问：会话里那颗气泡（AdviceBubble，骨架和辩论、讨论气泡同一副，见 reviewer-turn.css、dispute-ruling.css）、回复框
    顶上它摆的选项（AdviceDock / AdviceChoiceTable，左侧抽屉的记录里也是这一张）。只用主题变量，浅色深色同一套。 */
 
+/* 「这是顾问说的」：它的气泡和它摆的选项，打头都是这一个；选项那一块再垫一层同色的淡底，跟下面你打字的地方分开。 */
+.advice-mark { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; color: var(--violet); font-weight: var(--w-medium); vertical-align: top; white-space: nowrap; }
+.advice-dock.is-said { border-bottom-color: color-mix(in oklab, var(--violet) 22%, var(--line)); border-radius: 11px 11px 0 0; background: color-mix(in oklab, var(--violet) 5%, var(--panel)); }
+
 /* 有结论、等你选的那一句是正文的字；了结以后缩回小灰字（.debate-bubble 那几条）。 */
 .advice-bubble .debate-bubble-say b { white-space: nowrap; }
 /* 气泡里结论下面的那几行：替你定了什么、你定了什么、执行者怎么看。 */

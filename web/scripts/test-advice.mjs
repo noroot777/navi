@@ -33,14 +33,14 @@ const task = (patch = {}) => ({
 });
 
 // —— 气泡此刻写什么 ——
-assert.deepEqual(adviceBubbleText(advice({})), { lead: "顾问", text: "在看方向对不对" });
-assert.equal(adviceBubbleText(advice({ trigger: "dispute" })).text, "在看执行者说得对不对");
+assert.deepEqual(adviceBubbleText(advice({})), { lead: "正在看", text: "方向对不对" });
+assert.equal(adviceBubbleText(advice({ trigger: "dispute" })).text, "执行者说得对不对");
 assert.equal(adviceBubbleText(advice({}), "先看两处入口").text, "先看两处入口", "在看的时候写它刚说完的那一句");
 for (const [conclusion, label] of [["incomplete", "没修全"], ["wrong_approach", "做法不对"], ["requirement", "需求该调整"], ["out_of_scope", "超出本任务范围"], ["undecided", "判断不了"], ["unfounded", "审查意见不成立"]]) {
-  assert.deepEqual(adviceBubbleText(decided({ conclusion })), { lead: `顾问：${label}`, text: submission.summary }, conclusion);
+  assert.deepEqual(adviceBubbleText(decided({ conclusion })), { lead: label, text: submission.summary }, conclusion);
 }
 for (const status of ["failed", "stopped"]) {
-  assert.deepEqual(adviceBubbleText(advice({ status, endedNote: "被停下了" })), { lead: "顾问没有给出判断", text: "被停下了" }, `${status}：写明为什么`);
+  assert.deepEqual(adviceBubbleText(advice({ status, endedNote: "被停下了" })), { lead: "没有给出判断", text: "被停下了" }, `${status}：写明为什么`);
 }
 const again = advice({ trigger: "recurred", status: "awaiting_user", question });
 assert.deepEqual(adviceBubbleText(again), { lead: "同一个问题又出现了", text: "这次由你来定" });

@@ -3,7 +3,7 @@
 // 盯的是：
 // ① 气泡：在看时写它刚说完的那一句；有结论时结论、替你定了什么、执行者拒绝和理由都在同一颗里；点开是左侧抽屉的全文；
 //    没问成的写明原因，给「再请一次」；
-// ② 要你拍板：选项只写会看到什么、会失去什么，标出推荐的理由，依据不在框里；「按推荐的来」一按就算；什么都没选时
+// ② 要你拍板：选项只写会看到什么、会失去什么，标出推荐的理由，依据不在框里；写着是顾问说的，执行器水印不铺到它底下；「按推荐的来」一按就算；什么都没选时
 //    回车发的是普通消息、不替你选；选一项可以补一句；「自己写」答的是那道提问；没交成时选的和写的都留着；
 //    任务换了别的问题：旧题下写的只交给点名的那一次，没收下就留在框里说清楚，绝不答到新题上；没定就作废的写明为什么；
 // ③ 推翻要写一句才按得动，后来那次没问成不影响它；手动请没成的错只在那条任务上；「请顾问看方向」在「更多」里，没设顾问时说清去哪儿设；
@@ -59,9 +59,10 @@ try {
   await bubble.locator(".review-verdict-text").click();
   await page.getByText("列表和详情读的是两份清单").waitFor();
   await show("failed");
-  assert.match(await bubble.innerText(), /顾问没有给出判断[\s\S]*codex 起不来/, "没问成的写明原因");
+  assert.match(await bubble.innerText(), /顾问\s*没有给出判断[\s\S]*codex 起不来/, "没问成的写明原因");
   await page.getByRole("button", { name: /再请一次/ }).click();
   await page.getByText("请顾问看看方向对不对").waitFor();
+  assert.equal(await page.locator(".advice-dock .advice-mark").count(), 0, "你去请它的那一句不是顾问说的");
 
   // ② 要你拍板
   await show("asking");
@@ -69,6 +70,11 @@ try {
   const dockText = await dock.innerText();
   for (const part of ["草稿要不要也出现在成品面板里", "你会看到", "你会失去", "面板里只有交付的文件", "成品要多找一眼", "你说过要看的是成品"]) assert.ok(dockText.includes(part), `选项里有「${part}」`);
   assert.ok(!dockText.includes("两份清单"), "技术依据默认不出现");
+  assert.equal(await dock.locator(".advice-mark").innerText(), "顾问", "写着是顾问说的");
+  assert.equal(await bubble.locator(".advice-mark").innerText(), "顾问");
+  const dockBox = await dock.boundingBox();
+  const plateBox = await page.locator(".agent-plate").boundingBox();
+  assert.ok(plateBox.y >= dockBox.y + dockBox.height - 1, "执行器水印只在打字的那一块，不铺到选项底下");
   await box.fill("先等等");
   await box.press("Enter");
   await waitUntil(() => page.evaluate(() => window.__sent?.length === 1), "没选时回车发普通消息");
