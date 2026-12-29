@@ -399,6 +399,9 @@ export async function testAcceptGateConfirm({ open, run }) {
     const row = checkRow(page, "conflict");
     const solve = row.getByRole("button", { name: "解决", exact: true });
     await assertTone(row, "block"); // 任务那一格还没算到：照门禁先看见的说
+    // 审查、讨论、顾问还没说完：服务端收起了任务那一格，门禁看见的这一份也不许补回来。
+    await page.evaluate(() => window.pushDeskTask({ aside: "advice" }));
+    await waitUntil(async () => await row.count() === 0, "顾问还在看：不说冲突");
     await push(null);
     assert.equal(await row.count(), 1, "门禁与任务那一格说的是同一份冲突：只有一行");
     assert.equal(await checkRow(page, "baseline").count(), 0);

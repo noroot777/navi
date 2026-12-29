@@ -3,9 +3,11 @@
 import type { Hono } from "hono";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";
 import { flushConflictHandoff, handOffConflict } from "./accept-conflict.js";
+import { ASIDE_REFUSAL, asideTurns } from "./aside-turns.js";
 import { beginAccepting, endAccepting } from "./acceptance-lock.js";
 import { activeConflictHandoff } from "./conflict-ledger.js";
 import { conflictHandoffChanged, settleConflictHandoff } from "./conflict-settle.js";
+import { releaseFreeWorkflowAction, tryAcquireFreeWorkflowAction } from "./free-workflow-lock.js";
 import { resolveWorktreeBranchName } from "./git.js";
 import { awaitsMerge, taskRepo } from "./merge-conflict-check.js";
 import { refreshMergeCheck } from "./merge-conflict-watch.js";
@@ -38,13 +40,20 @@ async function handOff(taskId: string): Promise<HandoffResult> {
   // 跟验收同一把互斥：登记与发出之间不许插进一次验收（那一按会自己再登记一份）。
   if (!beginAccepting(taskId)) return refuse("这个任务正在验收，等它结束再交");
   let handed: { message: string } | null = null;
+  let locked = false;
   try {
+    // 从查旁路到登记都拿着起旁路的那把锁：中间插不进一次派审、讨论或请顾问（aside-turns.ts 文件头）。
+    locked = tryAcquireFreeWorkflowAction(taskId);
+    if (!locked) return refuse("这个任务上正有别的操作在进行，等它结束再让它解冲突");
+    const aside = (await asideTurns([taskId])).get(taskId);
+    if (aside) return refuse(ASIDE_REFUSAL[aside]);
     const check = await refreshMergeCheck(taskId).catch(() => null);
     if (!check || check.state === "unknown") return refuse("没能算出它和目标分支冲不冲突，稍后再试");
     if (check.state === "clean") return refuse(`和 ${check.targetBranch} 已经没有冲突了`);
     handed = await handOffConflict(task, { reason: "merge_conflict", sourceBranch: await resolveWorktreeBranchName(repo, taskId),
       targetBranch: check.targetBranch, conflictFiles: check.files, asked: true });
   } finally {
+    if (locked) releaseFreeWorkflowAction(taskId);
     endAccepting(taskId);
   }
   if (!handed) return refuse("这份冲突缺文件或分支信息，没能交给任务");

@@ -1,7 +1,7 @@
 // 任务快照上的 `mergeConflict`：和要合入的分支冲突了没有、交给它解了没有。只读表，不跑 git —— 列表一次几百条都走
 // 这里；结论由 merge-conflict-watch.ts 在后台算好，交接走到哪一步在 conflict-ledger.ts。
 import { and, eq, inArray } from "drizzle-orm";
-import { isAcceptedStage, type TaskStage } from "@navi/shared";
+import { isAcceptedStage, type TaskAside, type TaskStage } from "@navi/shared";
 import type { ConflictHandoffView, TaskMergeConflict } from "@navi/shared/merge-conflict";
 import { db } from "./db/index.js";
 import { taskMergeChecks, type tasks } from "./db/schema.js";
@@ -11,7 +11,7 @@ import { awaitsMerge } from "./merge-conflict-check.js";
 type TaskRow = typeof tasks.$inferSelect;
 type MergeCheck = typeof taskMergeChecks.$inferSelect;
 
-export async function mergeConflictViews(rows: TaskRow[]): Promise<Map<string, TaskMergeConflict>> {
+export async function mergeConflictViews(rows: TaskRow[], asides: ReadonlyMap<string, TaskAside>): Promise<Map<string, TaskMergeConflict>> {
   const out = new Map<string, TaskMergeConflict>();
   const open = rows.filter((row) => row.useWorktree && !row.archived && !isAcceptedStage(row.stage as TaskStage | null));
   if (!open.length) return out;
@@ -23,7 +23,10 @@ export async function mergeConflictViews(rows: TaskRow[]): Promise<Map<string, T
   ]);
   for (const row of open) {
     const view = mergeConflictView(row, handoffs.get(row.id), conflicts.get(row.id));
-    if (view) out.set(row.id, view);
+    // 审查、讨论、顾问还没说完：接下来多半还要改，现在催用户解冲突没有意义，点了也不接。说完还冲突着就自己回来。
+    // 已经交给它在解的照旧说。
+    const inHand = view?.handoff?.state === "queued" || view?.handoff?.state === "working";
+    if (view && (inHand || !asides.has(row.id))) out.set(row.id, view);
   }
   return out;
 }

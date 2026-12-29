@@ -7,7 +7,11 @@
 //     解掉标记消失；
 //  W5 没送到（分组暂停着）：说清没送到，可以再点；
 //  W6 不该管的不标、不接：在项目目录里干活的、已验收的、还在跑的、只打标签的（标上之后才改成这样的也一样）；
-//  W7 点了还没轮到它、目标分支已经改得合得来了：作废，不白叫一轮。
+//  W7 点了还没轮到它、目标分支已经改得合得来了：作废，不白叫一轮；
+//  W8 审查、讨论、顾问还没说完（顾问看完、接下来那一笔还没办也算）：不标、点了不接；说完标记自己回来，页面收得到；
+//     已经交给它的照旧显示；
+//  W9 「解决」和用户起旁路两头互斥：登记到一半插进来的请顾问当场被拒、不留一条失败的记录；登记了还没起跑时派审、
+//     重跑、讨论、辩论、请顾问都被拒；按预约开的审查抢在前头，交接记成没送到、不插进审查中间。
 // 跑：npm -w server run test:merge-conflict
 import {
   acceptTask, commit, db, git, groups, hold, inputsOf, project, release, request, row, runs, setup, sleep, started, tasks, teardown, until,
@@ -18,12 +22,22 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { makeStep } from "@navi/shared/workflow";
 
-const { conflictHandoffs, taskMergeChecks } = await import("../src/db/schema.js");
+const { conflictHandoffs, freeReviewDebates, freeReviewRuns, reviewAdvices, reviewAdvisors, taskMergeChecks } = await import("../src/db/schema.js");
 const { enrichTasks } = await import("../src/task-store.js");
 const { scanMergeConflicts } = await import("../src/merge-conflict-watch.js");
 const { mergeOutcome } = await import("../src/merge-conflict-check.js");
 const { sweepConflictHandoffs } = await import("../src/conflict-recovery.js");
 const { bus } = await import("../src/bus.js");
+const { adviceById, adviceValues, moveAdvice, patchAdvice, takeOwed } = await import("../src/advice/store.js");
+const { deliverOwed } = await import("../src/advice/decide.js");
+const { requestAdvice } = await import("../src/advice/run.js");
+const { startDiscussion } = await import("../src/discussion.js");
+const { startFreeReview } = await import("../src/free-workflow.js");
+const { startFreeReviewDebate } = await import("../src/free-review-debate.js");
+const { reopenFailedFreeReview } = await import("../src/free-review-round.js");
+const { openConflictHandoff } = await import("../src/conflict-ledger.js");
+const { flushConflictHandoff } = await import("../src/accept-conflict.js");
+const { disputeOpenSettled } = await import("../src/dispute-open-sync.js");
 
 const snapshot = async (id: string) => (await enrichTasks([await row(id)]))[0]!;
 const mark = async (id: string) => (await snapshot(id)).mergeConflict ?? null;
@@ -202,6 +216,139 @@ try {
     }
     assert.match(await errorOf(await click(merged)), /已经验收过了/);
     console.log("✓ W6 不该管的不标、不接");
+  }
+
+  // ── W8 ──
+  {
+    const seen = await p.task("seen");
+    await p.finish(seen, "seen.txt", "任务的写法\n");
+    started.push(seen);
+    commit(p.repo, "seen.txt", "main 的写法\n");
+    await scanMergeConflicts();
+    assert.ok(await mark(seen));
+    const revisionOf = async () => (await snapshot(seen)).backgroundRevision ?? 0;
+    let turns = 0;
+    const hidden = async (why: RegExp, aside: string) => {
+      assert.equal(await mark(seen), null, `不标（${why.source}）`);
+      assert.equal((await snapshot(seen)).aside, aside, "快照上写着此刻归谁，门禁那一路照它收起");
+      const refused = await click(seen);
+      assert.equal(refused.status, 409);
+      assert.match(await errorOf(refused), why);
+      assert.equal(inputsOf(seen).length, turns);
+    };
+    const epoch = (await row(seen)).directionEpoch;
+    const base = await revisionOf();
+    await db.insert(reviewAdvices).values(adviceValues({ id: "advice", taskId: seen, trigger: "breaker", status: "running", epoch }));
+    await hidden(/顾问正在看/, "advice");
+    assert.ok(await revisionOf() > base, "水位往前走：迟到的旧快照盖不回来");
+    // 看完了、接下来那一笔还没办：任务看着是空的，仍然归它。
+    await moveAdvice("advice", "running", { status: "decided", resumeEpoch: epoch });
+    await hidden(/顾问正在看/, "advice");
+    await disputeOpenSettled(seen);
+    pushed.length = 0;
+    const owed = await revisionOf();
+    assert.equal(await takeOwed((await adviceById("advice"))!), true);
+    await until("那一笔办完：推一份新快照", async () => pushed.includes(seen));
+    assert.ok(await mark(seen), "还冲突着：标记自己回来");
+    assert.ok(await revisionOf() > owed);
+    // 任务换了方向，欠着的那一笔不作数了：不再占着。
+    await patchAdvice({ id: "advice", taskId: seen }, { resumeEpoch: epoch + 1 });
+    assert.ok(await mark(seen));
+    await patchAdvice({ id: "advice", taskId: seen }, { resumeEpoch: null });
+    // 真的把活交给执行者、它做完了：占着的那一段是方向往前走才结束的，顾问那一行一个字没动，版本照样得往前走。
+    await patchAdvice({ id: "advice", taskId: seen }, { trigger: "manual", conclusion: "incomplete", decidedBy: "advisor", resumeEpoch: epoch });
+    const held = await snapshot(seen);
+    assert.equal(held.aside, "advice");
+    await deliverOwed((await adviceById("advice"))!);
+    await until("执行者收到", () => inputsOf(seen).length === 1);
+    release(seen);
+    await quiet(seen);
+    const after = await snapshot(seen);
+    assert.equal(after.aside, undefined);
+    assert.ok(after.mergeConflict, "没解掉：标记回来");
+    assert.ok(after.backgroundRevision! > held.backgroundRevision!, "之前那份旧快照迟到了也盖不掉它");
+    hold(seen);
+    turns = 1;
+
+    const at = new Date().toISOString();
+    await db.insert(freeReviewRuns).values({ id: "review", taskId: seen, reviewerName: "审查者", agentType: "claude", checkMode: "logic",
+      status: "reviewing", currentRound: 1, retryLimit: 0, createdAt: at, updatedAt: at } as typeof freeReviewRuns.$inferInsert);
+    await hidden(/审查正在进行/, "review");
+    await db.update(freeReviewRuns).set({ status: "passed" }).where(eq(freeReviewRuns.id, "review"));
+    assert.ok(await mark(seen), "审完回来");
+    await db.insert(freeReviewDebates).values({ id: "talk", kind: "discussion", roundId: "", runId: "", round: 0, taskId: seen, status: "running", startedAt: at, updatedAt: at });
+    await hidden(/正在讨论/, "talk");
+    await db.update(freeReviewDebates).set({ status: "synthesizing" }).where(eq(freeReviewDebates.id, "talk"));
+    await hidden(/正在讨论/, "talk");
+    await db.update(freeReviewDebates).set({ status: "finished" }).where(eq(freeReviewDebates.id, "talk"));
+    assert.ok(await mark(seen), "说完回来");
+
+    const turn = runs.claimOwnTurn(seen)!;
+    assert.equal((await click(seen)).status, 200);
+    await patchAdvice({ id: "advice", taskId: seen }, { status: "running" });
+    assert.equal((await mark(seen))?.handoff?.state, "queued", "已经交给它的照旧显示");
+    await patchAdvice({ id: "advice", taskId: seen }, { status: "decided" });
+    release(seen);
+    runs.releaseTurn(seen, turn);
+    await until("送到", () => inputsOf(seen).length === 2);
+    await quiet(seen);
+    console.log("✓ W8 审查、讨论、顾问还没说完时不标不接，说完自己回来");
+  }
+
+  // ── W9 ──
+  {
+    const both = await p.task("both");
+    await p.finish(both, "both.txt", "任务的写法\n");
+    started.push(both);
+    commit(p.repo, "both.txt", "main 的写法\n");
+    await scanMergeConflicts();
+    await db.insert(reviewAdvisors).values({ owner: "", agentType: "claude", updatedAt: new Date().toISOString() });
+    // 「解决」查完旁路、正在写重算结果的那一刻，另一个窗口点了「请顾问」。
+    await db.delete(taskMergeChecks).where(eq(taskMergeChecks.taskId, both));
+    const insert = db.insert.bind(db);
+    let asked: Promise<unknown> | null = null;
+    db.insert = ((table: Parameters<typeof insert>[0]) => {
+      if (table === taskMergeChecks && !asked) asked = requestAdvice(both, null).then(() => "接了", (error: Error) => error.message);
+      return insert(table);
+    }) as typeof db.insert;
+    const solved = await click(both);
+    db.insert = insert;
+    assert.ok(asked, "确实插在了登记之前");
+    assert.equal(solved.status, 200);
+    assert.match(String(await asked), /正有别的操作/);
+    assert.equal((await db.select().from(reviewAdvices).where(eq(reviewAdvices.taskId, both))).length, 0, "不留一条失败的顾问记录");
+    await until("只有解冲突那一轮", () => inputsOf(both).length === 1);
+    release(both);
+    await quiet(both);
+    await until("结算完", async () => (await mark(both))?.handoff?.state === "ended");
+
+    const queue = async () => {
+      const { sourceCommit, targetCommit } = (await check(both))!;
+      return (await openConflictHandoff({ taskId: both, kind: "target", sourceCommit, files: ["both.txt"], prompt: "解冲突",
+        others: [{ kind: "target", id: "branch:main", name: "main", branch: "main", commit: targetCommit }] }))!;
+    };
+    const queued = await queue();
+    for (const [what, start] of [
+      ["派审", () => startFreeReview(both, { reviewerId: "nobody", checkMode: "logic", retryLimit: 0 }, { holdTurn: true })],
+      ["重跑审查", () => reopenFailedFreeReview(both, { holdTurn: true })],
+      ["讨论", () => startDiscussion(both, { topic: "怎么解", rounds: 1, guests: [{ agentType: "codex" }] }, { holdTurn: true })],
+      ["请顾问", () => requestAdvice(both, null)],
+      ["辩论", () => startFreeReviewDebate(both, {}, { holdTurn: true })],
+    ] as const) await assert.rejects(async () => { await start(); }, /已经交给它解冲突了/, what);
+
+    // 预约开的审查不走那道拦：交接起跑前自己认出来，不插进去。
+    const at = new Date().toISOString();
+    await db.insert(freeReviewRuns).values({ id: "reserved", taskId: both, reviewerName: "审查者", agentType: "claude", checkMode: "logic",
+      status: "reviewing", currentRound: 1, retryLimit: 0, createdAt: at, updatedAt: at } as typeof freeReviewRuns.$inferInsert);
+    flushConflictHandoff(both);
+    const handoff = async () => (await db.select().from(conflictHandoffs).where(eq(conflictHandoffs.id, queued.id))).at(0)!;
+    await until("记成没送到", async () => (await handoff()).phase === "failed");
+    assert.match((await handoff()).note ?? "", /审查正在进行/);
+    await quiet(both);
+    assert.equal(inputsOf(both).length, 1, "审查中间不多叫一轮");
+    await db.update(freeReviewRuns).set({ status: "passed" }).where(eq(freeReviewRuns.id, "reserved"));
+    assert.equal((await mark(both))?.handoff?.state, "failed", "审完标记回来，能再点");
+    console.log("✓ W9 「解决」和起旁路两头互斥");
   }
   off();
   console.log("merge conflict watch: ok");

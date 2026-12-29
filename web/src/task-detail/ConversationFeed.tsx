@@ -611,7 +611,7 @@ export function ConversationFeed({
             ? <LiveStrip still since={null} text={queuedCopy?.title ?? "排着队"} tip={queuedCopy?.detail} />
             : <LiveStrip since={task.liveSince} agent={liveActor?.agentType}
                 text={liveDraft ? draftingLabel(liveDraft) : task.mergeConflict?.handoff?.state === "working" ? RESOLVING_TEXT : undefined} />)}
-          {task.mergeConflict && !activityPhase && !reviewRunning && !task.question && bodyReady && (
+          {task.mergeConflict && !activityPhase && !reviewRunning && !adviceRunning && !task.question && bodyReady && (
             <ConflictLine conflict={task.mergeConflict} onResolve={conflictActions?.resolve} />
           )}
           {/* 正文一条都没读下来时这里是空的，但那不是「还没开始跑」——`forkBlockedReason`

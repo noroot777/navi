@@ -247,7 +247,8 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
   const { prerequisiteViews } = await import("./prerequisite-view.js");
   const prerequisites = await prerequisiteViews(rows);
   const { mergeConflictViews } = await import("./merge-conflict-view.js");
-  const mergeConflicts = await mergeConflictViews(rows);
+  const asides = await (await import("./aside-turns.js")).asideTurns(rows.map((row) => row.id));
+  const mergeConflicts = await mergeConflictViews(rows, asides);
   const botOf = new Map(await Promise.all(rows.map(async (r) => [r.id, (await botOfProject(r.projectId))?.id] as const)));
   const botSources = await botSourcesOf(rows);
   return rows.map((r) => {
@@ -265,6 +266,7 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
       disputeOpen: background.get(r.id)?.disputeOpen ?? false,
       ...(view ? { prerequisites: view } : {}),
       ...(mergeConflicts.has(r.id) ? { mergeConflict: mergeConflicts.get(r.id) } : {}),
+      ...(asides.has(r.id) ? { aside: asides.get(r.id) } : {}),
       ...(botOf.get(r.id) ? { botId: botOf.get(r.id) } : {}),
       ...(botSources.has(r.id) ? { dispatchedByBot: botSources.get(r.id) } : {}),
     };

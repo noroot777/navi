@@ -10,6 +10,7 @@
 import type { AgentType } from "@navi/shared";
 import { and, desc, eq } from "drizzle-orm";
 import { bus } from "./bus.js";
+import { CONFLICT_QUEUED, conflictHandoffQueued } from "./conflict-ledger.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, projects, regressionEvidence, sessions, tasks } from "./db/schema.js";
 import { freeReviewPrompt, freeReviewResumeMessage } from "./free-review-prompts.js";
@@ -587,6 +588,7 @@ export async function reopenFailedFreeReview(
   try {
     if (!tryAcquireFreeWorkflowAction(taskId)) throw new Error("当前已有自由工作流操作正在进行");
     try {
+      if (await conflictHandoffQueued(taskId)) throw new Error(CONFLICT_QUEUED);
       const run = await latestRun(taskId);
       const round = run ? await roundOf(run) : null;
       const blocker = freeReviewRetryBlocker(run, round, await reviewAwaitsInputDecision(task, run, round));

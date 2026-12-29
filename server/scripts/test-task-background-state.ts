@@ -89,6 +89,15 @@ try {
     assert.equal(persisted.rows[0].revision, 6);
   } finally { reopened.close(); }
   assert.ok((await snapshot()).every(task => task.updatedAt === timestamp));
+  // 后台那几格也用到任务行自己的几列：它们一变版本就往前走，别的列不算。
+  for (const set of [{ directionEpoch: 7 }, { status: "done" }, { stage: "verified" }, { workflowAt: "human" }, { archived: true }] as const) {
+    const before = (await row("single")).backgroundRevision!;
+    await db.update(tasks).set(set).where(eq(tasks.id, "single"));
+    assert.equal((await row("single")).backgroundRevision, before + 1, JSON.stringify(set));
+    await db.update(tasks).set({ ...set, title: "renamed" }).where(eq(tasks.id, "single"));
+    assert.equal((await row("single")).backgroundRevision, before + 1, `没变：${JSON.stringify(set)}`);
+  }
+  await db.update(tasks).set({ archived: false, title: "single" }).where(eq(tasks.id, "single"));
   await db.delete(tasks).where(eq(tasks.id, "worker"));
   assert.equal((await db.select().from(taskBackgroundRevisions).where(eq(taskBackgroundRevisions.taskId, "worker"))).length, 0);
   await db.insert(tasks).values({ id: "worker", projectId: "project", title: "worker", status: "paused", createdAt: timestamp, updatedAt: timestamp });
