@@ -67,10 +67,10 @@ export const ACCEPTANCE_REMINDER = (taskId: string, sharedTeamWorker: boolean, v
       `只有用户明确说「验收通过/可以合并」时才调 accept_task(taskId="${taskId}")，不要自行 git merge / worktree remove / branch -d。`;
 export const COMPLETION_PROTOCOL = (taskId: string, sharedTeamWorker: boolean, reviewTask: boolean, free = false) =>
   !STRICT_DONE_PROTOCOL ? "" :
-  `【完成协议】本任务在 Navi 的 taskId 是 ${taskId}。确定目标已达成时,结束前调用 Navi MCP 的 complete_task(taskId="${taskId}", directionToken="<最新【当前方向身份】token>");不确认就结束,本回合按未完成记为 failed。要等外部条件就改用 pause_task,同样传最新 directionToken 并写下续跑指令。\n\n${ACCEPTANCE_REMINDER(taskId, sharedTeamWorker, reviewTask, free)}\n\n`;
+  `【完成协议】本任务在 Navi 的 taskId 是 ${taskId}。确定目标已达成时,结束前调用 Navi MCP 的 complete_task(taskId="${taskId}", directionToken="<最新【当前方向身份】token>");${reviewTask ? "" : "有做给用户看的文件就列进它的 deliverables。"}不确认就结束,本回合按未完成记为 failed。要等外部条件就改用 pause_task,同样传最新 directionToken 并写下续跑指令。\n\n${ACCEPTANCE_REMINDER(taskId, sharedTeamWorker, reviewTask, free)}\n\n`;
 export const COMPLETION_REMINDER = (taskId: string, sharedTeamWorker: boolean, reviewTask: boolean, free = false) =>
   !STRICT_DONE_PROTOCOL ? "" :
-  `\n\n(Navi 完成协议:taskId=${taskId}。本回合结束时目标已达成就先调 complete_task 并传最新【当前方向身份】directionToken,否则按未完成记 failed;要等外部条件则用 pause_task 并传同一 token。${ACCEPTANCE_REMINDER(taskId, sharedTeamWorker, reviewTask, free)})`;
+  `\n\n(Navi 完成协议:taskId=${taskId}。本回合结束时目标已达成就先调 complete_task 并传最新【当前方向身份】directionToken${reviewTask ? "" : "(做给用户看的文件列进 deliverables)"},否则按未完成记 failed;要等外部条件则用 pause_task 并传同一 token。${ACCEPTANCE_REMINDER(taskId, sharedTeamWorker, reviewTask, free)})`;
 
 // 跨回合的等待别交给后台 Bash —— 事前那一句。事后那一笔（被收走时落时间线）在
 // claude-background-reaped.ts，事故经过也在那个文件头。
@@ -110,7 +110,7 @@ export const FOLLOW_UP_REMINDER = (
   !STRICT_DONE_PROTOCOL ? "" :
   `\n\n(Navi:这是任务在「${FOLLOW_UP_LABEL[from] ?? from}」之后的续聊,taskId=${taskId}。` +
   `不确认不会判这一轮失败 —— 没调 complete_task,状态就原样留在「${FOLLOW_UP_LABEL[from] ?? from}」。` +
-  `但**只要这一轮动了代码(改了文件、提交),结束前就必须调用 complete_task(taskId="${taskId}")**:` +
+  `但**只要这一轮动了代码(改了文件、提交),结束前就必须调用 complete_task(taskId="${taskId}")**(做给用户看的文件列进 deliverables):` +
   (free
     ? `这声确认用于记录本轮完成；已预约的审查会在执行回合正常结束后独立触发。`
     : `任务身上可能挂着等这声确认才往下跑的执行链,你未必看得见,不确认它们就停在原地。`) +

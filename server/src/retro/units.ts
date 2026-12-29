@@ -158,7 +158,7 @@ export async function pendingTasks(filter: UnitFilter): Promise<{ taskId: string
  * **只问写端的活动登记**（session-turn-registry.ts：开跑的那一刻登记、每个出口注销、进程重启即清空），不从库里推：
  * 「开始了没收口」下面压着正在写和当初崩了没收口两种情况，任务状态、会话行上的当前回合起点、会话先后都分不出来 ——
  * 团队调度台排在队首那一轮还在跑时，补的一句话已经把会话行的 `turn_started_at` 改成了排在后面的那一轮；任务后来又跑起来，
- * `running` 对崩过的老行也成立。登记里两轮都在，崩过的老行不在，所以这一刻谁在写只问它（同 task-artifact-windows.ts）。
+ * `running` 对崩过的老行也成立。登记里两轮都在，崩过的老行不在，所以这一刻谁在写只问它。
  * 不在册的未收口老行：不知道它跑到了哪儿，读端只认它开始的那一刻。
  */
 export function turnLive(args: Record<string, InValue>): string {

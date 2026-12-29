@@ -345,7 +345,7 @@ async function endTurn(lead: Lead): Promise<void> {
   const spent = turnStart ? Math.max(0, Date.parse(endIso) - Date.parse(turnStart)) : 0;
   // 手上还攥着别的回合 = 插话那一轮还排着/跑着,这台**并没有空下来**。
   const idleNow = !lead.busy;
-  // 这一回合的区间（产物归属按它认人，不按会话寿命——常驻调度台那一行从开台活到收工）。
+  // 这一回合的区间（常驻调度台那一行从开台活到收工，从它上面看不出来）。
   // 走到这里通常就是**执行器自己报的「这一轮说完了」**,结局 completed:进程继续待命,它后来
   // 怎么没的(空闲回收、异常退出)属于另一件事,不许回头改写这一轮(门禁在 `writeTurnRow` 的
   // 收尾合并上;后果见 db/schema-sessions.ts 的 sessionTurns.outcome)。
@@ -500,7 +500,7 @@ async function closeLead(
     ? Math.max(0, Date.parse(endIso) - Math.min(...closing.map((at) => Date.parse(at))))
     : 0;
   // 进程没走 `endTurn` 就没了（异常退出、被停、被回收），手上这个回合还开着：它的区间得
-  // 在这儿补一行。不补就只剩「会话结束了、最后一个回合没有记录」，产物归属读到那个缺口
+  // 在这儿补一行。不补就只剩「会话结束了、最后一个回合没有记录」，读账的地方读到那个缺口
   // 只能按会话寿命估，那一回合真做出来的东西要么被滤掉要么混进别人的（第 2 轮审查 F1）。
   // 结局**只落给这些还开着的回合**:口径与下面那笔 `stoppedAs` 同源(三条受控路 = 受控停止;
   // 事件流被掀翻或非零退出 = 这一轮真崩了)。已经收口的成功回合一个字都不会被改 —— 门禁在

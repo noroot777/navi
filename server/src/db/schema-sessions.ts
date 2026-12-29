@@ -4,8 +4,8 @@ import { index, integer, real, sqliteTable, text, uniqueIndex } from "drizzle-or
 //
 // 从 `schema.ts` 拆出来的原因只有一个:那份到了 725 行,过了单文件上限(根 CLAUDE.md),
 // 而这两张表自成一件事——「谁在什么时候、在哪个目录里干过活」。它的写入端是
-// `session-turns.ts`(回合的开始/收尾),读取端是 `task-artifact-windows.ts`(产物归属按
-// 时间认人)。
+// `session-turns.ts`(回合的开始/收尾),读取端是工作回顾、回合结局
+// 与用时、重启接管这几处。
 //
 // `schema.ts` 原样再导出这两张表,所以 `import { sessions } from "./db/schema.js"` 照旧能用,
 // 跟 `schema-monitors.ts`、`schema-free-workflow.ts` 那几份一个办法。
@@ -230,17 +230,14 @@ export const sessions = sqliteTable("sessions", {
  *
  * `sessions` 行是跨回合复用的（续聊只刷新 `turn_started_at`、清 `ended_at`），所以它只说得
  * 出「这条会话第一次建立」和「最后一个回合什么时候结束」——中间空了四个钟头还是一秒没停，
- * 从那一行上分不出来。而产物归属要的恰恰是「它在写这个目录」的那几段：拿 session 寿命当
- * 运行区间，一个续过聊的任务会把两次运行之间**别的任务**做出来的东西全收进自己名下
- * （第 1 轮审查 F1）。`active_ms` 也救不了：它只给出各回合的总时长，给不出位置。
+ * 从那一行上分不出来。而工作回顾、回合用时要的恰恰是「它真在跑」的那几段。`active_ms` 也救不了：它只给出各回合的总时长，给不出位置。
  *
  * 一个回合**两步**落账：开始那一刻插一行（`ended_at` 为空 = 开了还没收口），收尾那一刻按
  * 同一身份 `(session_id, started_at)` 把 `ended_at` 补上。只在收尾时追加一行是本表最早的做法,
  * 那等于「写失败 = 什么都没发生」,后来成功的一轮一落账就再也看不出中间少过东西。写端全在
- * `session-turns.ts`；写失败只记日志、绝不影响结算——归属精度降级并在面板上照实披露。
+ * `session-turns.ts`；写失败只记日志、绝不影响结算。
  *
- * `cwd` 记的是**那一回合实际的工作目录**：任务换过目录之后，旧目录上的区间不该再算进新
- * 目录的归属（第 1 轮审查 N4）。
+ * `cwd` 记的是**那一回合实际的工作目录**：同一条会话续聊时可以换目录（第 1 轮审查 N4）。
  */
 export const sessionTurns = sqliteTable(
   "session_turns",

@@ -126,7 +126,7 @@ async function deleteTaskRows(taskId: string): Promise<void> {
     db.delete(uploadRefs).where(eq(uploadRefs.taskId, taskId)),
     // 被挡回的用户操作:不删就是一堆指着已删任务、再也打不开的孤儿行。
     db.delete(taskNotices).where(eq(taskNotices.taskId, taskId)),
-    // 它写过的位置(生成物面板的并发裁决用):任务没了就没人再问。
+    // 它写过的位置(认领它自己建的工作区时用):任务没了就没人再问。
     db.delete(taskWrites).where(eq(taskWrites.taskId, taskId)),
     // 验收前置命令的执行记录:不删就是一堆指着已删任务的孤儿行(还带着 pid 和日志路径)。
     db.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, taskId)),

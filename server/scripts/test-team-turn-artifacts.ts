@@ -1,9 +1,9 @@
-// 团队调度台的**回合身份 ↔ 产物归属**：插话之后新做出来的东西必须还在生成物清单里。
+// 团队调度台的**回合身份**：插话之后新做出来的东西，照账面必须还落在它跑的那几段里。
 //
 // 为什么要单独一条、而且非得走真实常驻泵：这两条路**一个故障都不需要**（第二条只需要一次
 // 寻常的写库失败），.md、状态、trace 全是对的,库里也没有脏数据 —— 坏的只是「哪一轮在什么
-// 时候跑过」这份账,而它唯一的出口就是生成物面板。所以判据只能架在 `readTaskArtifacts` 的
-// 返回值上：图在不在清单里、面板说没说实话。
+// 时候跑过」这份账,判据是把账面整个读一遍
+// （turn-ledger.ts）：它做的图落没落在它跑的那几段里、缺了的说没说实话。
 //
 //   ① 用户插话:navi 先 interrupt 再 send,新一轮当场开跑,而被打断那一轮的进程过一会儿才吐
 //      出它的 turnEnd。按「此刻的 lead.turnStart」结算那个结束事件,就等于把**新**回合提前
@@ -20,7 +20,7 @@
 //      开到无穷**且不标 approx**,停工之后别人在同一个目录里做的东西全算成它的（本轮第 1 条）。
 //   ⑥ 换台（工作目录被抽走）：摘牌在接管那一瞬就发生,旧进程的 close 事件晚一步才到。收尾那
 //      一下去读「手上攥着什么」时队列早空了,只补了一个单值,被打断和还排着的那几轮永远留在
-//      `ended_at = NULL`,面板报假缺口、区间跟着放宽（本轮第 3 条）。
+//      `ended_at = NULL`,账面报假缺口、区间跟着放宽（本轮第 3 条）。
 //   ⑦ 回合在「开始那半边还没写完」时就收口了:开始那半边继续往下写,把已经收口的身份塞回活动
 //      册、把任务状态改回 running —— 又回到「从那个起点开到无穷」（本轮第 2 条）。
 //
@@ -51,7 +51,7 @@ const { heldTurns, releaseHeldTurn } = await import("../src/team/lead-turns.js")
 const { createSessionConsumer } = await import("../src/team/session-consumer.js");
 const { attachLead, deliverToLead, teamIsLive } = await import("../src/team/session.js");
 const { openCodexResident } = await import("../src/executors/codex-resident.js");
-const { readTaskArtifacts } = await import("../src/task-artifacts.js");
+const { readTurnLedger } = await import("./turn-ledger.js");
 const { eq } = await import("drizzle-orm");
 
 await ensureSchema();
@@ -68,7 +68,7 @@ const until = async (check: () => boolean, what: string) => {
 const svg = (label: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="180"><text y="90">${label}</text></svg>`;
 
-/** 一个干净的 git 工作区（`output/` 不纳入版本管理,产物走「未纳入版本管理」那一档）。 */
+/** 一个干净的 git 工作区。 */
 function initRepo(name: string): string {
   const root = join(stage, name);
   mkdirSync(root);
@@ -92,7 +92,7 @@ async function seed(name: string, taskId: string, sessId: string): Promise<strin
   const root = initRepo(name);
   await db.insert(projects).values({ id: `project-${taskId}`, name, repoPath: root, createdAt: openedAt });
   await db.insert(tasks).values({
-    id: taskId, projectId: `project-${taskId}`, title: name, body: "回合身份与产物归属回归",
+    id: taskId, projectId: `project-${taskId}`, title: name, body: "回合身份回归",
     mode: "team", status: "running", agentType: "codex", autoTitle: false, useWorktree: false,
     team: JSON.stringify({ lead: "codex", worker: "codex" }),
     labels: "[]", dependsOn: "[]", resumeDependsOn: "[]", createdAt: openedAt, updatedAt: openedAt,
@@ -105,9 +105,7 @@ async function seed(name: string, taskId: string, sessId: string): Promise<strin
   return root;
 }
 
-const listing = (taskId: string, root: string) => readTaskArtifacts(taskId, {
-  path: root, repo: root, projectId: `project-${taskId}`, branch: "main", gitRepo: true, source: "session",
-} as never);
+const listing = (taskId: string, root: string) => readTurnLedger(taskId, root);
 const paths = (result: { artifacts: { path: string }[] }) => result.artifacts.map((a) => a.path).sort();
 
 /**
@@ -220,9 +218,9 @@ try {
     assert.deepEqual(paths(after), ["output/before-interrupt.svg", "output/new-user-poster.svg"],
       `收完台之后两张图都该在清单里,实际：${JSON.stringify(paths(after))}`);
     assert.deepEqual(after.incomplete, [],
-      `两轮都正常收了口,面板不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
+      `两轮都正常收了口,账面不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
     assert.deepEqual([...activeTurnStarts(sessId)], [], "收完台一个活动身份都不该留");
-    ok("用户插话:新一轮做出来的图在清单里,面板不报缺口");
+    ok("用户插话:新一轮做出来的图在清单里,账面不报缺口");
   }
 
   // ── ② 开始状态写库失败：登记在册的那一轮不许被陈旧快照否决（第 1 轮审查 F3）──────────
@@ -330,7 +328,7 @@ try {
     assert.deepEqual(paths(after), ["output/second-request.svg"],
       `收完台之后那张海报仍该在清单里,实际：${JSON.stringify(paths(after))}`);
     assert.deepEqual(after.incomplete, [],
-      `三轮各有一行完整记录,面板不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
+      `三轮各有一行完整记录,账面不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
     const rows = (await dbClient.execute(
       `SELECT started_at, ended_at FROM session_turns WHERE session_id='${sessId}' ORDER BY started_at`,
     )).rows;
@@ -384,7 +382,7 @@ try {
     assert.deepEqual(paths(after), [],
       `这台停工之后别人做的东西不该算成它的,实际清单：${JSON.stringify(paths(after))}`);
     assert.deepEqual(after.incomplete, [],
-      `两轮都正常收了口,面板不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
+      `两轮都正常收了口,账面不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
     push({ kind: "done", exitStatus: 0 });
     await until(() => !teamIsLive(taskId), "这台收完台");
     ok("结束之后迟到的开始信息:不重开所有权,下一次结束关的是它自己那一轮");
@@ -435,7 +433,7 @@ try {
     assert.deepEqual(paths(after), [],
       `这台关了之后别人做的东西不该算成它的,实际清单：${JSON.stringify(paths(after))} / ${JSON.stringify(after.incomplete)}`);
     assert(after.incomplete.some((line) => line.includes("收尾时刻")),
-      `那一行迟到的开始记录确实没有收尾,面板得照实说出来,实际：${JSON.stringify(after.incomplete)}`);
+      `那一行迟到的开始记录确实没有收尾,账面得照实说出来,实际：${JSON.stringify(after.incomplete)}`);
     ok("正常关台之后迟到的开始信息:只落行、不进活动册,之后别人的产出不被收进来");
   }
 
@@ -468,7 +466,7 @@ try {
       `手上那两轮都该有自己的一行,实际：${JSON.stringify(rows)}`);
     assert(rows.every((row) => row.ended_at),
       "换台收尾必须把它手上攥着的**每一轮**都补上区间（只补一个单值的话,被打断/还排着的那几轮"
-      + `永远留在 ended_at = NULL,面板报假缺口、区间跟着放宽）,实际：${JSON.stringify(rows)}`);
+      + `永远留在 ended_at = NULL,账面报假缺口、区间跟着放宽）,实际：${JSON.stringify(rows)}`);
     ok("换台：摘牌时交回的身份在收尾时全部补上区间,一个都不漏");
   }
 
@@ -509,7 +507,7 @@ try {
     assert.deepEqual(paths(after), [],
       `这一轮早收口了,之后别人做的东西不该算成它的,实际清单：${JSON.stringify(paths(after))} / ${JSON.stringify(after.incomplete)}`);
     assert.deepEqual(after.incomplete, [],
-      `两轮都有完整记录,面板不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
+      `两轮都有完整记录,账面不该说有缺口,实际：${JSON.stringify(after.incomplete)}`);
     push({ kind: "done", exitStatus: 0 });
     await until(() => !teamIsLive(taskId), "这台收完台");
     ok("开始那半边撞上收口:不塞回活动册、不改回 running");

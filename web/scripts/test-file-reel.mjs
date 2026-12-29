@@ -13,7 +13,7 @@ import { settlePage } from "./wait-until.mjs";
 //    所以那儿只留按钮；在输入框里打字更不许翻；
 // ④ 一组只有一个的时候整组控件都不出现（「1 / 1」和两颗点不动的箭头是噪音）。
 //
-// 顺带钉生成物面板自己的版式：同名的分得清、改过的旧文件不混在新做的里、拿不准的折起来。
+// 顺带钉生成物面板自己的版式：说明跟着名字、同名的分得清、变过和没了的如实标、外面的文件怎么开、空的时候去哪找。
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const web = await startWebServer();
@@ -24,37 +24,32 @@ const PNG = Buffer.from(
   "base64",
 );
 
-const artifact = (path, kind) => ({
+const artifact = (path, kind, extra = {}) => ({
   path,
   name: path.split("/").at(-1),
   dir: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "",
   kind,
   size: 2048,
   mtime: "2026-09-28T02:00:00.000Z",
-  origin: "ignored",
-  // 这份夹具模拟的是接口响应,字段得跟真接口一致（`TaskArtifact`）。独占 worktree 下每一条
-  // 都是确定的,所以这里全给 exact —— 候选那一档的判据在服务端,回归在 test-task-artifacts.ts。
-  confidence: "exact",
+  ...extra,
 });
 
-const artifacts = [
+let artifacts = [
   artifact("shots/one.png", "image"),
   artifact("shots/two.png", "image"),
   artifact("shots/three.png", "image"),
-  artifact("pages/first.html", "page"),
-  artifact("pages/second.html", "page"),
-  artifact("clips/only.mp4", "video"),
-];
-// 有一张已经提交了：名字后面不写来源，只有还没提交的才多两个字。
-artifacts[1].origin = "committed";
-// 同名的两份音频，开工前就有、只是改过的一份文档，和一份拿不准归属的 PDF。
-artifacts.push(
+  // 原图没了，正文贴它时存过副本；没存过的那张只剩名字。两张都不进翻页那一串。
+  artifact("/tmp/gone.png", "image", { size: null, mtime: null, state: "missing", copy: "abcdefghijkl-gone.png" }),
+  artifact("shots/lost.png", "image", { size: null, mtime: null, state: "missing" }),
+  artifact("pages/first.html", "page", { note: "首页改版的样机" }),
+  artifact("pages/second.html", "page", { state: "changed" }),
+  artifact("clips/only.mp4", "video", { note: "成片，横屏" }),
   artifact("clips/抖音/配音.mp3", "audio"),
   artifact("clips/小红书/配音.mp3", "audio"),
-  { ...artifact("docs/README.md", "doc"), origin: "committed", edited: true, revised: true },
-  { ...artifact("docs/规格.md", "doc"), origin: "committed", edited: true, unverified: true },
-  { ...artifact("out/报告.pdf", "pdf"), confidence: "approx", doubt: "concurrent", alongside: ["另一条任务"] },
-);
+  // 工作目录外面的：表格放在本机程序打不开的地方，成片打得开。
+  artifact("/Users/someone/Downloads/账单.xlsx", "doc", { outside: { openable: false } }),
+  artifact("/Users/someone/Movies/旁白.wav", "audio", { outside: { openable: true } }),
+];
 
 // 文件树那一层：图片和文本混着摆，正是审查里翻出类别的那种目录。
 const entry = (path) => ({
@@ -79,19 +74,21 @@ let browser;
 try {
   browser = await launchChrome();
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+  const opened = [];
+  await page.route("**/api/open-local**", (route) => {
+    opened.push(`open ${new URL(route.request().url()).searchParams.get("path")}`);
+    return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+  });
+  await page.route("**/api/uploads/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: PNG }));
   await page.route("**/api/tasks/**", async (route) => {
     const url = new URL(route.request().url());
     const json = (body) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     if (url.pathname.endsWith("/artifacts")) {
-      return json({
-        root: { path: "/tmp/file-reel", branch: "feature/reel", gitRepo: true, source: "session" },
-        artifacts,
-        truncated: false,
-        since: "2026-09-28T01:00:00.000Z",
-        scope: "shared",
-        incomplete: ["工作目录太大，只扫了一部分"],
-        error: null,
-      });
+      return json({ artifacts, localOpen: true });
+    }
+    if (url.pathname.endsWith("/artifacts/reveal")) {
+      opened.push(`reveal ${route.request().postDataJSON().path}`);
+      return json({ ok: true });
     }
     if (url.pathname.endsWith("/files")) return json(listing);
     if (url.pathname.endsWith("/file/raw")) {
@@ -129,41 +126,33 @@ try {
 
   await card("one.png").waitFor();
 
-  // 生成物面板的版式：图片和视频出缩略图，其余（这里是网页）一行一条——名字、大小；
-  // 还没提交的多两个字「未跟踪」，已提交的不写；目录和时间不常驻，指上去才看。
-  assert.equal(await page.locator(".artifacts__thumb-card").count(), 4, "三张图 + 一段视频出缩略图");
-  assert.equal(await page.locator(".artifacts__line").count(), 6, "两个网页、两份音频、两份文档，一行一条");
-  assert.match(await card("first.html").innerText(), /first\.html[\s\S]*未跟踪[\s\S]*2(\.0)? KB/);
-  assert.doesNotMatch(await card("two.png").innerText(), /未跟踪|未提交|已提交/, "已提交的不写来源");
-  assert.doesNotMatch(await page.locator(".artifacts").innerText(), /pages|shots|2026/, "目录和时间不常驻");
+  // 生成物面板的版式：图片和视频出缩略图，其余一行一条；说明跟着名字，目录、大小、时间指上去才看。
+  assert.equal(await page.locator(".artifacts__thumb-card").count(), 6, "五张图 + 一段视频出缩略图");
+  assert.equal(await page.locator(".artifacts__line").count(), 6, "两个网页、一份表格、三份音频，一行一条");
+  assert.match(await card("first.html").innerText(), /^\s*first\.html\s+首页改版的样机\s*$/);
+  assert.match(await card("only.mp4").innerText(), /only\.mp4\s+成片，横屏/);
+  assert.match(await card("second.html").innerText(), /后来改过/);
+  assert.match(await card("lost.png").innerText(), /已不在/);
+  assert.doesNotMatch(await page.locator(".artifacts").innerText(), /pages|shots|2026|KB/, "目录、大小和时间不常驻");
   await card("first.html").hover();
-  await page.locator(".ui-hover-tip").filter({ hasText: "未纳入版本管理 · pages" }).waitFor();
+  await page.locator(".ui-hover-tip").filter({ hasText: "首页改版的样机" }).filter({ hasText: /pages · 2(\.0)? KB/ }).waitFor();
   await page.mouse.move(0, 0);
 
-  // 同名的两份带上分得清彼此的那一层目录；改过的旧文件单独一节，排在新做的后面。
+  // 同名的两份带上分得清彼此的那一层目录。
   assert.match(await page.locator("section[aria-label='音频']").innerText(), /抖音[\s\S]*小红书/);
-  assert.match(await page.locator("section[aria-label='改过的']").innerText(), /README\.md[\s\S]*后来又改过[\s\S]*规格\.md[\s\S]*当前版本无法核对/);
-  assert.equal(await page.locator(".artifacts__group > .insp-sec").last().innerText().then((text) => /改过的/.test(text)), true);
 
-  // 版本状态不只写在名字后面：读屏名称和悬浮说明里也得有，那几个字会被长名字挤成省略号。
-  assert.match(await card("README.md").getAttribute("aria-label"), /后来又改过/);
-  assert.match(await card("规格.md").getAttribute("aria-label"), /当前版本无法核对/);
-  await card("规格.md").hover();
-  await page.locator(".ui-hover-tip").filter({ hasText: "已提交 · 当前版本无法核对 · docs" }).waitFor();
-  await page.mouse.move(0, 0);
-
-  // 拿不准的、清单为什么可能不准：都折成一行，点开才看。
-  const fold = (name) => page.locator(".artifacts__fold > .insp-go").filter({ hasText: name });
-  assert.equal(await card("报告.pdf").count(), 0);
-  assert.equal(await page.getByText("只扫了一部分").count(), 0);
-  await fold("拿不准归属的").click();
-  await card("报告.pdf").hover();
-  await page.locator(".ui-hover-tip").filter({ hasText: "另一条任务 也在跑" }).waitFor();
-  await page.mouse.move(0, 0);
-  await fold("拿不准归属的").click();
-  await fold("清单可能不准").click();
-  await page.getByText("只扫了一部分").waitFor();
-  await fold("清单可能不准").click();
+  // 外面的文件：打得开的交给本机程序，打不开的在文件夹里指出来。没了的点不动，也不给「打开」。
+  await card("旁白.wav").click();
+  await card("账单.xlsx").click();
+  await settlePage(page);
+  assert.deepEqual(opened, ["open /Users/someone/Movies/旁白.wav", "reveal /Users/someone/Downloads/账单.xlsx"]);
+  assert.equal(await card("lost.png").getAttribute("aria-disabled"), "true");
+  assert.equal(await page.getByRole("button", { name: "用本机应用打开 lost.png" }).count(), 0);
+  // 存过副本的那张照样看得了大图。
+  await card("gone.png").click();
+  await page.locator("[role='dialog'] img").first().waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("[role='dialog']").waitFor({ state: "detached" });
 
   // 从中间那一张点进去：计数按它在组里的位置，不是从 1 开始数。
   await card("two.png").click();
@@ -233,6 +222,13 @@ try {
   assert.equal(await counter.textContent(), "1 / 2", "文本该跟文本一串");
   await page.getByRole("button", { name: "下一个" }).click();
   await page.waitForFunction(() => document.querySelector(".file-viewer__title b")?.textContent === "readme.md");
+
+  // 一件都没有：一句话，和一个去「文件」的入口。
+  artifacts = [];
+  await page.getByRole("button", { name: "重新读取生成物" }).click();
+  await page.getByText("这个任务没有交出成品文件。").waitFor();
+  await page.getByRole("button", { name: "去文件里找" }).click();
+  assert.equal(await page.locator("#fixture-tab").textContent(), "files");
 
   console.log("file reel test passed");
 } finally {

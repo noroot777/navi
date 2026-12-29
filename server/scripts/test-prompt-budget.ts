@@ -73,10 +73,12 @@ const BUDGETS: Record<string, number> = {
   "turn/craft-rules": 200,
   // 「跨回合的等待别交给内置后台」那一句（run-prompts.ts 的 `BACKGROUND_WAIT_WARNING`）。
   "turn/background-wait": 240,
+  // 2026-12-29 完成协议这几条连同带着它的投递消息各 +50（实测各多 40～60）：交付时把给用户看的文件列进
+  // deliverables 的那一句。生成物面板只照这份清单和回复里给出的文件显示，不说智能体就不会交。审查那一轮不带：它的证据不算成品。
   "turn/completion-protocol-free": 950,
-  "turn/completion-protocol-normal": 1100,
-  "turn/completion-reminder-free": 800,
-  "turn/follow-up-reminder-free": 1000,
+  "turn/completion-protocol-normal": 1150,
+  "turn/completion-reminder-free": 850,
+  "turn/follow-up-reminder-free": 1050,
   "accept/gate-failure": 1450,
   // ── 动态段撑满的那一版（`STRESS`）：量的是**天花板**，不是典型流量 ───────────
   //    20 条是「典型上限」，100 条是「条数压力」。两个都要：第 2 轮审查就是靠 40/60/100
@@ -112,7 +114,7 @@ const BUDGETS: Record<string, number> = {
   "delivered/review-resume-nomanifest": 4050,
   // 目录名含「。」：比普通续跑多出用户引的那条旧地址，本轮入口必须照样在。
   "delivered/review-resume-dotdir": 4800,
-  "delivered/repair": 4350,
+  "delivered/repair": 4400,
   // 熔断轮（同一谱系连续两轮没收口）：比上一条只多那一段指令（≤ 300B，逐字节核在
   // prompt-recurrence-budget.ts）。其余轮次的投递态由上一行原数钉着、一个字节没动。
   "delivered/repair-breaker": 4650,
@@ -126,7 +128,7 @@ const BUDGETS: Record<string, number> = {
   // 审查那一份小得多，不止少了这两句：它的完成协议走 `verifying` 分支（没有验收辅路、
   // 没有执行者回归登记）。团队开台那份大，是 `LEAD_PREAMBLE` 本身的体积（派活哲学那一摞）。
   // 规划那份小，是因为那条路刻意只有正文加一句。
-  "delivered/fresh-run": 1900,
+  "delivered/fresh-run": 1950,
   "delivered/fresh-review-run": 1250,
   // 这一条比其余几份大约 560B，是**真实的非空同伴告知**（`peerNoticeText`，第 1 轮审查
   // F1 之后换上的真实夹具）；地址已归一成 `<ROOT>`，所以这个数逐机稳定。

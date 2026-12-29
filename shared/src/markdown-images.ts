@@ -120,21 +120,24 @@ export function destinationFilePath(destination: string): string {
   }
 }
 
-type Node = {
+export type MarkdownNode = {
   type: string;
   url?: string;
+  value?: string;
   alt?: string;
   identifier?: string;
-  children?: Node[];
+  children?: MarkdownNode[];
   position?: { start: { offset?: number }; end: { offset?: number } };
 };
 
-function* walk(node: Node): Generator<Node> {
+type Node = MarkdownNode;
+
+export function* walk(node: Node): Generator<Node> {
   yield node;
   for (const child of node.children ?? []) yield* walk(child);
 }
 
-function parse(text: string): Node | null {
+export function parse(text: string): Node | null {
   try {
     return fromMarkdown(text, GFM) as Node;
   } catch {
@@ -142,7 +145,7 @@ function parse(text: string): Node | null {
   }
 }
 
-function offsets(node: Node): [number, number] | null {
+export function offsets(node: Node): [number, number] | null {
   const start = node.position?.start.offset;
   const end = node.position?.end.offset;
   return typeof start === "number" && typeof end === "number" ? [start, end] : null;

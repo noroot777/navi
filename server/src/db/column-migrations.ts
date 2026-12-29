@@ -149,7 +149,7 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE tasks ADD COLUMN archived_at TEXT",
   "ALTER TABLE sessions ADD COLUMN active_ms INTEGER",
   "ALTER TABLE sessions ADD COLUMN turn_started_at TEXT",
-  // 回合计数：产物归属据它判断「有没有回合没落账」（见 schema 上的注释）。
+  // 回合计数：据它判断「有没有回合没落账」（见 schema 上的注释）。
   "ALTER TABLE sessions ADD COLUMN turns_started INTEGER",
   "ALTER TABLE sessions ADD COLUMN turns_base INTEGER",
   "ALTER TABLE sessions ADD COLUMN turns_base_approx INTEGER",
@@ -445,6 +445,8 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE tasks ADD COLUMN dispatch_suggestions TEXT",
   // 智能体收回建议时留下的原因(见 db/schema.ts 同名列)。存量行 NULL = 没收回过。
   "ALTER TABLE tasks ADD COLUMN dispatch_withdrawals TEXT",
+  // 交付时列出来的成品清单(见 db/schema.ts 同名列)。存量行 NULL = 没列过,面板看回复里给出的文件。
+  "ALTER TABLE tasks ADD COLUMN deliverables TEXT",
   // 默认审查者(见 db/schema.ts 同名列)。存量行 0 = 谁都不是默认,派出去的任务照旧不带预约。
   "ALTER TABLE reviewer_profiles ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0",
   // 改到独立工作区：登记着的那一次 / 下一回合要告诉智能体的话(见 db/schema.ts 同名列)。存量行 NULL = 都没有。

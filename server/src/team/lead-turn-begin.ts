@@ -77,16 +77,16 @@ export function createLeadTurnStart({ setLeadStatus }: Deps) {
     // 丢掉它就等于把「写成功」当默认（第 5 轮审查必须修 2.3）。
     // **投入 ≠ 切换正在执行的那一轮。** 队首(`lead.turnStart`,见 lead-turns.ts 的 adoptFront)
     // 才是执行器此刻在跑的那个;用户插话时这里开的 T2 排在 T1 后面,而 T1 要等它自己的 turnEnd。
-    // 行上的 `turn_started_at` 照旧刷成 T2(那一列记的是**最近一次投入**,产物归属不靠它,
+    // 行上的 `turn_started_at` 照旧刷成 T2(那一列记的是**最近一次投入**,判谁在跑不靠它,
     // 见这个函数顶部),但「上游停滞」那个标记不能跟着清 —— T1 可能正卡在重连上、警告已经亮着,
     // 而补一句话既不是恢复也不是回合结束(第 3 轮审查 F2,已实测:补一句话红环当场消失、刷新
     // 也不回来)。
     const queuedBehind = lead.turnStart !== null && lead.turnStart !== at;
     const stamped = await updateOwnSession(lead, "回合开始状态", { ...resumedTurnFields(at, { queuedBehind }) }, at);
     if (!stamped && !lead.retired) {
-      // 会话行上的回合起点没刷上。第一手证据是下面那行回合记录,所以照落;产物面板判「还在
-      // 写」用的是内存里登记的活动身份、区间起点也从那儿取,都不靠这一列,所以这里只报一句。
-      console.warn(`[navi] 团队 ${lead.taskId} 的回合起点没写进会话行（产物区间按逐回合记录算）`);
+      // 会话行上的回合起点没刷上。第一手证据是下面那行回合记录,所以照落;判「还在
+      // 写」用的是内存里登记的活动身份,不靠这一列,所以这里只报一句。
+      console.warn(`[navi] 团队 ${lead.taskId} 的回合起点没写进会话行（回合起止按逐回合记录算）`);
     }
     // 摘牌的台一个字都不写（同 `updateOwnSession` 顶部那道闸）：旧台晚到的事件要是落下一行
     // 回合记录,接管那条会话的新台名下就凭空多出一段运行区间,把那期间别人的产出收进来。

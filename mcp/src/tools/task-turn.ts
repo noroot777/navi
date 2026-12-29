@@ -153,10 +153,14 @@ server.registerTool(
       taskId: z.string().describe("当前正在执行的任务 id(任务 prompt 前言里有)"),
       directionToken: z.string().min(1).describe("最新用户方向附带的 directionToken；必须原样传入，不能省略或沿用更早消息里的值"),
       monitorReceipt: z.string().optional().describe("上次返回给的回执号,有就原样填"),
+      deliverables: z.array(z.object({
+        path: z.string().describe("文件路径"),
+        note: z.string().optional().describe("一句话:这是什么"),
+      })).optional().describe("做给用户看的成品文件(图片、视频、网页、文档等);代码、中间文件、验证截图不列"),
     },
   },
-  async ({ taskId, directionToken, monitorReceipt }) => {
-    return callWithMonitorResults(`/tasks/${taskId}/complete`, { monitorReceipt }, directionToken);
+  async ({ taskId, directionToken, monitorReceipt, deliverables }) => {
+    return callWithMonitorResults(`/tasks/${taskId}/complete`, { monitorReceipt, deliverables }, directionToken);
   },
 );
 

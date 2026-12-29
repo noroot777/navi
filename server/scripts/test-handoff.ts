@@ -110,6 +110,7 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
     mode: "single", status: "paused", agentType: "claude",
     useWorktree: true, worktreeBase: "main", workflowMode: "free",
     resumePrompt: "继续:完成第二步",
+    deliverables: JSON.stringify([{ path: "feature.txt", note: "成品", size: 1, mtime: null, digest: null, at: "2026-08-19T08:00:00.000Z" }]),
     createdAt: "2026-08-19T08:00:00.000Z", updatedAt: "2026-08-19T08:00:00.000Z",
   }]);
   // 定时计划 + 一条引用附件的待发送消息:都该随任务迁移(schedules 按 taskId 查,
@@ -324,6 +325,8 @@ const { peerRequestHeaders } = await import("../src/handoff-peer-client.js");
   assert.match(peerTask.handoff.notice!, /【任务接力】/);
   assert.doesNotMatch(peerTask.resumePrompt!, /【任务接力】/, "前言不该再占 resume_prompt");
   assert.match(peerTask.resumePrompt!, /继续:完成第二步/, "源机的 checkpoint 指令应原样保留");
+  const { artifacts } = await api<{ artifacts: { path: string; note?: string }[] }>(peerUrl, `/tasks/${taskId}/artifacts`);
+  assert.deepEqual(artifacts.map(({ path, note }) => ({ path, note })), [{ path: "feature.txt", note: "成品" }], "交付时列的清单跟着任务走");
   const dstWs = worktreePathFor(dstRepo, taskId);
   assert.match(peerTask.handoff.notice!, new RegExp(dstWs.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "前言应指出新工作目录");
 

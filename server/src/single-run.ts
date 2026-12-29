@@ -567,7 +567,7 @@ async function consumeRunStream(a: SingleRunArgs, markStreamDrained: () => void)
       ...settleContextRebuild({ succeeded: !stopped && !steered && !executionFailed && !dropSession, cliSessionId }),
     })
     .where(eq(sessions.id, sessId));
-  // 这一回合的区间单独落一行：产物归属要的是「它在写这个目录」的那几段，而上面那行
+  // 这一回合的区间单独落一行：要的是「它真在跑」的那几段，而上面那行
   // 会话记录跨回合复用，只留得下最后一次收尾时刻（`db/schema.ts` 的 sessionTurns）。
   // **结局跟着落**:口径与上面那次 closeExecution 同一份(被停/被引导 = 受控停止,
   // 「非零退出 **或** 中途报过执行故障」= 失败)。读端据此给失败现场,不再去猜进程退出码

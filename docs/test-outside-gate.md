@@ -80,7 +80,7 @@
 | `server/scripts/test-project-commands.ts` | 常用命令回归:命令会话的生命周期(活着豁免闲置回收 / 退出落 exitCode / 退出后回到 普通回收轨道)+ parseProjectCommands 的校验 + service 的停止命令(脚本先跑、杀进程兜底、 脚本失败不偷偷强杀、启动脚本自退的形状也停得掉)。 | 绿 37s |  |
 | `server/scripts/test-singleton.ts` | Single-instance startup guard regression test. Requires a built server because it validates the production entrypoint: | 绿 21s |  |
 | `server/scripts/test-stall-restart.ts` | 熔断判决**跨得过 server 重启**吗 —— 两个独立进程、同一个库,真 `consumeSingleRun`。 | 绿 39s |  |
-| `server/scripts/test-team-turn-artifacts.ts` | 团队调度台的**回合身份 ↔ 产物归属**：插话之后新做出来的东西必须还在生成物清单里。 | 绿 19s |  |
+| `server/scripts/test-team-turn-artifacts.ts` | 团队调度台的**回合身份**：插话之后新做出来的东西，照账面必须还落在它跑的那几段里。 | 绿 19s |  |
 | `server/scripts/test-terminal-capacity.ts` | （文件头没有说明；跑完打印）terminal capacity passed: full start/restart, reserved replacement, pending startup, full rejection, failed-start releas | 绿 25s |  |
 | `server/scripts/test-undriven-turn.ts` | 「回合起来了,输入却从未送到」—— 这一类现场的三道闸。 | 绿 38s |  |
 | `web/scripts/test-cli-commands-ui.mjs` | （文件头没有说明；跑完打印）screenshots: ${screenshots} | 绿（已修） 46s | (a) 原始需求成了第一颗「你」气泡（eab6cf39） |

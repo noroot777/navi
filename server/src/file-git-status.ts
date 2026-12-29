@@ -12,8 +12,7 @@ export type FileGitStatus = {
   error: string | null;
 };
 
-/** `limit` 见 `parseStatusV2`，不传就按面板的上限截断。 */
-export async function readFileGitStatus(root: string, limit?: number): Promise<FileGitStatus> {
+export async function readFileGitStatus(root: string): Promise<FileGitStatus> {
   try {
     const [status, prefixResult] = await Promise.all([
       exec("git", ["--no-optional-locks", "-C", root, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", "."],
@@ -23,7 +22,7 @@ export async function readFileGitStatus(root: string, limit?: number): Promise<F
     const prefix = prefixResult.stdout.replace(/\r?\n$/, "");
     const relativePath = (path: string | null) => path !== null && path.startsWith(prefix)
       ? path.slice(prefix.length) : null;
-    const parsed = parseStatusV2(status.stdout, limit);
+    const parsed = parseStatusV2(status.stdout);
     const grouped: [ScmDiffSource, ScmChange[]][] = [
       ["staged", parsed.staged],
       ["unstaged", parsed.unstaged],

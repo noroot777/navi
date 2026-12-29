@@ -275,6 +275,8 @@ export const tasks = sqliteTable("tasks", {
   // 智能体收回过的那几件和原因（JSON 的 WithdrawnSuggestion[]）。跟从上一列拿掉那一件**同一条更新**写：
   // 建议不见了，原因就一定在。NULL = 没收回过。
   dispatchWithdrawals: text("dispatch_withdrawals"),
+  // 交付时列出来的成品清单（JSON 的 Deliverable[]，server/src/task-deliverables.ts）。NULL = 没列过。
+  deliverables: text("deliverables"),
   // 这一条名下（dispatchedBy 整棵往下）全部停着：用户在「派出的任务」格头按了「全部停下」的那一刻。
   // 空 = 没停。判据与停/续的手法见 dispatch-hold.ts。
   dispatchHoldAt: text("dispatch_hold_at"),
@@ -520,7 +522,7 @@ export * from "./schema-project-order-revisions.js";
 // 验收确认层「运行」那一勾上次的样子(accept_memory,按人按项目),表定义 + 建表在 `schema-accept-memory.ts`。
 export * from "./schema-accept-memory.js";
 
-// 任务写过的位置(task_writes,生成物面板的并发裁决用),表定义 + 建表在 `schema-task-writes.ts`。
+// 任务写过的位置(task_writes,认领智能体自己建的工作区时用),表定义 + 建表在 `schema-task-writes.ts`。
 export * from "./schema-task-writes.js";
 
 // 验收前置命令的执行记录(accept_gate_runs)在 `schema-accept-gate.ts`。同上,原样再导出。

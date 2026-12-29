@@ -24,10 +24,10 @@ process.env.NAVI_UPLOADS_DIR = join(stage, "uploads");
 
 const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
 const { projects, sessions, tasks } = await import("../src/db/schema.js");
-const { readTaskArtifacts } = await import("../src/task-artifacts.js");
+const { readTurnLedger } = await import("./turn-ledger.js");
 const turns = await import("../src/session-turns.js");
 
-// 12 小时前起算：产物扫描对「未来的 mtime」没有意义,而区间判据全是绝对时刻。
+// 12 小时前起算：区间判据全是绝对时刻。
 const base = Date.now() - 12 * 60 * 60 * 1000;
 const at = (seconds: number) => new Date(base + seconds * 1000).toISOString();
 const roots = new Map<string, string>();
@@ -69,21 +69,14 @@ try {
     sql: "SELECT turns_started, turns_lost FROM sessions WHERE id = :sid",
     args: { sid: sessionId },
   })).rows[0];
-  const listing = async (taskId: string) => {
-    const root = roots.get(taskId)!;
-    const got = await readTaskArtifacts(taskId, {
-      path: root, repo: root, gitRepo: false, branch: null, source: "session", projectId: "p",
-    });
-    assert.equal(got.error, null, `${taskId}: 清单该读得通`);
-    return got;
-  };
+  const listing = (taskId: string) => readTurnLedger(taskId, roots.get(taskId)!);
   const names = (got: { artifacts: { path: string }[] }) =>
     got.artifacts.map((a) => a.path.split("/").at(-1)).sort();
 
   // ── ① 空行竞争：收尾和迟到的开始并发撞在一起,已知的收尾时刻不许蒸发 ──────────────
   // 先查一眼再决定插还是改的那一版,在查与写之间让出执行权,`openTurn` 插进去的空行会把补插
   // 挡掉（INSERT OR IGNORE),函数照样正常返回、照样确认欠账,但 `ended_at` 从此是空的
-  // ——读端于是把那一轮估到下一轮起点,停工期间别人做的图被收进来,面板还反过来说
+  // ——读端于是把那一轮估到下一轮起点,停工期间别人做的图被收进来,账面还反过来说
   // 「这次运行没有正常结束」（第 1 轮审查 F1,实测只要 Promise.all,不需要任何写库故障）。
   {
     const root = await seed("RaceTask001");
@@ -226,7 +219,7 @@ try {
     assert.deepEqual(names(got), ["after-rollback.svg"], "新图不许静默消失:没有可信区间就按候选列出来");
     assert.ok(
       got.incomplete.some((line) => line.includes("连开始都没在库里留下记录")),
-      `这一段是未知,面板上必须说出来。实际：${JSON.stringify(got.incomplete)}`,
+      `这一段是未知,账面上必须说出来。实际：${JSON.stringify(got.incomplete)}`,
     );
   }
 

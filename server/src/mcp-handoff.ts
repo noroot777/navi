@@ -35,6 +35,7 @@ import { occupyResumePrompt } from "./task-resume-prompt.js";
 import { detachedPathsFor } from "./executors/detached.js";
 import { RUNS_DIR } from "./paths.js";
 import { confirmTaskComplete } from "./task-complete.js";
+import { recordDeliverables } from "./task-deliverables.js";
 import { confirmHandoffs, receiptHands } from "./monitor-turn-ack.js";
 import { serialize } from "./monitors.js";
 import { reportTaskStage } from "./task-stage.js";
@@ -224,13 +225,15 @@ async function applyReplay(
   if (call.tool === "complete_task") {
     // **走共用入口**(task-complete.ts):这条旁路豁免的是「活跃回合」那道身份闸,不是业务约束。
     // 第 1 轮审查 F1 实测过它绕开哨兵闸的样子:补录 1 条、确认写入、结算落 done、哨兵被停掉。
+    const where = [
+      directionToken === undefined ? undefined : directionToken === null
+        ? isNull(tasks.activeDirectionToken)
+        : eq(tasks.activeDirectionToken, directionToken),
+    ];
+    await recordDeliverables(taskId, call.args.deliverables, where);
     const confirm = await confirmTaskComplete({
       taskId,
-      where: [
-        directionToken === undefined ? undefined : directionToken === null
-          ? isNull(tasks.activeDirectionToken)
-          : eq(tasks.activeDirectionToken, directionToken),
-      ],
+      where,
       staleError: "补录时方向身份已经换走了",
       // **被哨兵闸拦下 ≠ 什么都不用做**(第 2 轮审查 R2-1)。它确实交了卷,只是这一刻还不能
       // 落终态;什么都不说的话这一轮按「没交卷」记 failed —— 而 failed 同样是终态,哨兵跟着

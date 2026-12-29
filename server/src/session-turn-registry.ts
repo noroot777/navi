@@ -14,7 +14,7 @@ import { now } from "./util.js";
 // 所以「一个入口承担全部不变量」那条仍然成立,这里只是它的实现文件。
 //
 // 落账那半截（`openTurn` / `recordTurnSpan` / 欠账 / 原子批）在 `session-turns.ts`,
-// 读取端在 `task-artifact-windows.ts`,表的语义在 `db/schema-sessions.ts`。
+// 表的语义在 `db/schema-sessions.ts`。
 
 /**
  * 这一刻真的在跑的回合身份：`session_id` → 该会话正在进行的那些 `started_at`。

@@ -57,7 +57,7 @@ process.env.NAVI_TEST_AGENT_BIN = bin;
 
 const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
 const { agents, appSettings, projects, sessions, tasks } = await import("../src/db/schema.js");
-const { readTaskArtifacts } = await import("../src/task-artifacts.js");
+const { readTurnLedger } = await import("./turn-ledger.js");
 const { recordTurnSpan } = await import("../src/session-turns.js");
 const { runTask } = await import("../src/task-run.js");
 const { continueTask } = await import("../src/orchestrator.js");
@@ -94,9 +94,7 @@ const addTask = async (taskId: string, root: string, title: string, extra: Recor
     createdAt: stamp(-50), updatedAt: stamp(-50), ...extra,
   });
 };
-const rootFor = (root: string, taskId: string) =>
-  ({ path: root, repo: root, projectId: `project-${taskId}`, branch: "main", gitRepo: true, source: "session" }) as never;
-const listing = (root: string, taskId: string) => readTaskArtifacts(taskId, rootFor(root, taskId));
+const listing = (root: string, taskId: string) => readTurnLedger(taskId, root);
 const paths = (result: { artifacts: { path: string }[] }) => result.artifacts.map((a) => a.path).sort();
 const sessionRow = async (taskId: string, sessionId?: string) =>
   (await dbClient.execute(
@@ -175,7 +173,7 @@ const resumeSame = async (taskId: string, text: string) => {
 // 上一条验的是「缺口照实说」,这一条验的是**别多说**：按身份补齐之后,两段精确区间之间的
 // 停顿就是确定的「它没在跑」,那期间别的任务在同一个目录里做的东西必须排除。压成一个无身份
 // 的 `turns_lost` 数字时做不到这件事 —— 那个数字没人消得掉,读端只能把整条会话寿命算成宽的
-// 一段,停顿里的外来产物又被收进来,面板还谎称「有一次连开始都没留下记录」。
+// 一段,停顿里的外来产物又被收进来,账面还谎称「有一次连开始都没留下记录」。
 {
   const root = initRepo("recovered-identity");
   await addTask("TiRecover0001", root, "欠账按身份补齐后不再扩大归属");
@@ -650,7 +648,7 @@ const resumeSame = async (taskId: string, text: string) => {
 // 那次 flush 把欠账补成开始行）,这一条走的是「收尾那下才发现开始行压根不在」—— `recordTurnSpan`
 // 一次补一行完整记录。只插行不记账的那一版,这条路上两行记录都已经完整,读端却还按
 // `missing>0` 把整条会话寿命算进候选区间:停工期间别的任务在同一个目录里做的图被收进来,
-// 面板还说「有一次连开始都没留下记录」。
+// 账面还说「有一次连开始都没留下记录」。
 {
   const root = initRepo("recovered-by-close");
   await addTask("TiCloseRec01", root, "收尾补插的完整记录要同时落账");
@@ -681,7 +679,7 @@ const resumeSame = async (taskId: string, text: string) => {
   assert(!paths(after).includes("output/other-task-in-break.svg"),
     `两轮都已经有完整记录了,停顿期间别人做的东西不该再混进来,实际清单：${JSON.stringify(paths(after))}`);
   assert.deepEqual(after.incomplete, [],
-    `两行记录都完整,面板不该还说缺,实际提示：${JSON.stringify(after.incomplete)}`);
+    `两行记录都完整,账面不该还说缺,实际提示：${JSON.stringify(after.incomplete)}`);
 }
 
 console.log("✓ turn identity: fresh run 记上计数、两种缺口都认且披露、整批失败留下持久标记、在飞不误报、崩过的老会话不复活、同一身份只计一次、升级历史不抵扣（含下界为 0 的）、重复行不顶替、异常收尾不留假活动身份、未确认的开始意图不被后来成功的一轮抹掉、讨论初始化抛出也不留无主的活动身份(活动身份与执行器句柄两样都撤)、注销后内存登记对称回收、起点唯一且不可回头、结束不可逆、收尾补插的完整记录同时落账消账");

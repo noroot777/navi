@@ -288,6 +288,8 @@ export interface HandoffManifest {
     questionOptions: string | null;
     questionItems: string | null;
     questionHistory?: string | null;
+    // 交付时列的成品清单（tasks 表同名列的 JSON 原样）。老版本导出的没有这个键，导入侧留着本机那一份。
+    deliverables?: string | null;
     // 挂在回复框顶上、用户还没处理的建议任务，和智能体收回过的每一件（tasks 表同名两列的 JSON 原样）。
     // 老版本导出的 manifest 没有这两个键：导入侧按「没带」处理，本机那两列不动——跟带了 null（持有机上
     // 一件都没有）是两回事，落法见 handoff-suggestions.ts。

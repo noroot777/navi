@@ -8,8 +8,7 @@
 
 /* 缩略图：两列起，这一栏拖宽了自己变三列。auto-fill 而不是固定列数：宽度是用户拖的。 */
 .artifacts__thumbs,
-.artifacts__list,
-.artifacts__caveats { margin: 0; padding: 0; list-style: none; }
+.artifacts__list { margin: 0; padding: 0; list-style: none; }
 .artifacts__thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
 .artifacts__shot { position: relative; min-width: 0; }
 .artifacts__thumb-card {
@@ -45,17 +44,23 @@
 .artifacts__thumb-card.is-active .artifacts__thumb { box-shadow: inset 0 0 0 2px var(--ink); }
 .artifacts__thumb-img { width: 100%; height: 100%; object-fit: cover; }
 .artifacts__name { display: block; }
-.artifacts__facts { display: block; color: var(--muted); font-size: var(--t-xs); }
+.artifacts__note { display: block; color: var(--muted); font-size: var(--t-xs); }
 
-/* 一行一条：名字、（同名时）哪个目录、（还没提交的）状态、大小。「用本机应用打开」（经 Hub 时是下载）指到才出，换掉右边的大小。 */
+/* 一行一条：名字，底下是交付时写的那句说明。「用本机应用打开」（经 Hub 时是下载）指到才出，换掉右边的状态。 */
 .artifacts__file { position: relative; }
-.artifacts__line > .insp-cut { flex: 0 1 auto; }
+.artifacts__line { padding-top: 5px; padding-bottom: 5px; }
 .artifacts__line:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .artifacts__line > svg { width: 14px; height: 14px; flex: 0 0 auto; color: var(--muted); }
 .artifacts__line.is-active { background: var(--sel-bg); }
-.artifacts__line > .artifacts__from { flex: 0 2 auto; color: var(--muted); font-size: var(--t-xs); }
-.artifacts__file:hover .insp-meta,
-.artifacts__file:focus-within .insp-meta { visibility: hidden; }
+.artifacts__text { min-width: 0; flex: 1 1 auto; text-align: left; }
+.artifacts__from { margin-left: 8px; color: var(--muted); font-size: var(--t-xs); }
+.artifacts__line > .insp-meta { font-size: var(--t-xs); }
+@media (hover: hover) {
+  .artifacts__file:has(> .artifacts__open):hover .insp-meta,
+  .artifacts__file:has(> .artifacts__open):focus-within .insp-meta { visibility: hidden; }
+}
+.artifacts__card[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.artifacts__card { text-decoration: none; }
 
 .artifacts__open.insp-tool { position: absolute; opacity: 0; transition: opacity var(--dur-1) var(--ease-out); }
 .artifacts__shot > .artifacts__open { top: 4px; right: 4px; background: var(--panel); box-shadow: var(--control-shadow); }
@@ -65,15 +70,8 @@
 .artifacts__file:hover > .artifacts__open,
 .artifacts__file:focus-within > .artifacts__open { opacity: 1; }
 
-/* 折起来的那几栏（拿不准归属的、清单为什么可能不准）：跟上面多留一段空 */
-.artifacts__fold { margin-top: 10px; }
-.artifacts__fold + .artifacts__fold { margin-top: 0; }
-.artifacts__caveats { color: var(--muted); font-size: var(--t-xs); }
-.artifacts__caveats > li + li { margin-top: 4px; }
-
 @media (hover: none) {
   .artifacts__open.insp-tool { opacity: 1; }
-  .artifacts__file .insp-meta { visibility: visible; }
-  /* 键一直在，大小往左让，不叠在一起。 */
+  /* 键一直在，状态往左让，不叠在一起。 */
   .artifacts__file > .artifacts__line { padding-right: 32px; }
 }

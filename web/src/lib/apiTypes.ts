@@ -338,46 +338,33 @@ export type IdeProbe = {
  */
 export type IdeLaunchStatus = "opened" | "launching";
 
-// ── 生成物（产物面板）────────────────────────────────────────────────────────
-// 每一项什么意思、怎么判的在服务端 `task-artifacts.ts`，这里只是它的形状。
+// ── 生成物（任务交出来的成品）──────────────────────────────────────────────────
+// 每一项怎么来的在服务端 `task-artifacts.ts`，这里只是它的形状。
 
-export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc";
+export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc" | "file";
 
 export type TaskArtifact = {
-  /** 相对工作区根、posix 分隔符——跟文件树、文件查看器同一个主键。 */
+  /** 工作目录里的是相对路径——跟文件树、文件查看器同一个主键；外面的是绝对路径。 */
   path: string;
   name: string;
   dir: string;
   kind: ArtifactKind;
-  size: number;
+  size: number | null;
   mtime: string | null;
-  /** 还没提交 / 已提交 / 被 .gitignore 挡着。 */
-  origin: "working" | "committed" | "ignored";
-  /** `approx` = 拿不准是不是它做的，原因见 `doubt`。 */
-  confidence: "exact" | "approx";
-  doubt?: "estimated" | "concurrent" | "timed" | "version" | "contested";
-  /** `doubt=concurrent` 时，那一刻也在跑的任务标题。 */
-  alongside?: string[];
-  /** 开工前就有、它只是改过。 */
-  edited?: true;
-  /** 是它做的，但磁盘上现在这份后来又被改过。 */
-  revised?: true;
-  /** 核对不了磁盘上现在这份是不是它那一版。 */
-  unverified?: true;
+  /** 交付时写的那一句说明。 */
+  note?: string;
+  /** 交出来之后又改过 / 现在找不到了。 */
+  state?: "changed" | "missing";
+  /** 在工作目录外面；`openable` = 能交给本机程序打开，否则只能去文件夹里看。 */
+  outside?: { openable: boolean };
+  /** 正文贴这张图时存下的副本（附件名）：原图没了、或者在外面时看它。 */
+  copy?: string;
 };
 
 export type TaskArtifactsResult = {
-  /** 任务还没有工作目录时为 null——那是「还没有产物」，不是错误。 */
-  root: FileWorkspaceRoot | null;
   artifacts: TaskArtifact[];
-  truncated: boolean;
-  /** 任务第一次开跑的时刻；界面只用它判「跑过没有」。 */
-  since: string | null;
-  scope: "exclusive" | "shared";
-  /** 清单**可能不全**的原因（预算用满、目录读不动…）。空数组 = 读全了。 */
-  incomplete: string[];
-  /** 某一路线索读失败了。另外两路通常还有东西，所以不当致命错误。 */
-  error: string | null;
+  /** 看页面的人就在 Navi 那台电脑前：工作目录外面的文件才打得开。 */
+  localOpen: boolean;
 };
 
 // SCM 面板与项目 git 配置那一族（Scm* / ProjectGit* / PullStrategy）住在 apiTypes.scm.ts。

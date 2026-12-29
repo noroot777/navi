@@ -75,8 +75,8 @@ try {
       }
       if (url.pathname.endsWith("/files")) return json(200, { root: ROOT, path: "", entries: [], truncated: false, git: { changes: [], truncated: false, error: null } });
       if (url.pathname.endsWith("/artifacts")) {
-        const artifact = { path: "docs/周报.docx", name: "周报.docx", dir: "docs", kind: "doc", size: 2048, mtime: AT, origin: "committed", confidence: "exact" };
-        return json(200, { root: ROOT, artifacts: [artifact], truncated: false, since: AT, scope: "worktree", incomplete: [], error: null });
+        const artifact = { path: "docs/周报.docx", name: "周报.docx", dir: "docs", kind: "doc", size: 2048, mtime: AT, state: "changed" };
+        return json(200, { artifacts: [artifact], localOpen: false });
       }
       if (url.pathname.endsWith("/file") && FILES[path]) {
         await stage.hold;
@@ -204,9 +204,9 @@ try {
     await side.getByText("周报.docx").waitFor();
     assert.ok((await greyed(side, "生成物", [])).includes("下载 周报.docx"));
     await saved(() => side.getByRole("button", { name: "下载 周报.docx" }).tap(), "docs/周报.docx");
-    const size = await side.locator(".artifacts__file .insp-meta").boundingBox();
+    const state = await side.locator(".artifacts__file .insp-meta").boundingBox();
     const key = await side.getByRole("button", { name: "下载 周报.docx" }).boundingBox();
-    assert.ok(size.x + size.width <= key.x, "触屏上下载键和文件大小不叠在一起");
+    assert.ok(state.x + state.width <= key.x, "触屏上下载键和「后来改过」不叠在一起");
     await side.getByRole("button", { name: "换一格" }).tap();
     await side.getByRole("button", { name: "重新读取文件列表" }).waitFor();
     const TREE_KEYS = ["在文件管理器中打开工作目录", "用编程 IDE 打开这个文件夹"];

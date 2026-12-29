@@ -9,7 +9,8 @@ export const MCP_TOOL_BUDGETS: Record<string, number> = {
   // 2026-11-20 -200（实测 2624 → 2066）：`defaults` 直接复用 tasks[] 的字段实例（序列化成 `$ref`），
   // 不再自带一份「默认 xxx」说明；默认带审查、远端起点这两项功能加进来的那几句也压紧了。
   "mcp/batch_create_tasks": 2100,
-  "mcp/complete_task": 1450,
+  // 2026-12-29 +150（1563 实测）：多一个 `deliverables`，生成物面板的清单从这里来。
+  "mcp/complete_task": 1600,
   "mcp/create_group": 400,
   "mcp/create_queue": 220,
   // 2026-11-20 不变（实测 3317 → 2496）：批次默认那几个字段复用 tasks[] 的字段实例，审查说明不再发第二遍。

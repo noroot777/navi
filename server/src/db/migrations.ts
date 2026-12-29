@@ -212,6 +212,8 @@ const RETIRED_COLUMNS: { table: string; column: string; why: string }[] = [
   // accept-gate-entry.ts）。删之前量过：105 次运行里这三列一行非空都没有。
   { table: "accept_gate_runs", column: "diagnosis", why: "门禁事后归因已删除" },
   { table: "accept_gate_runs", column: "miss_attribution", why: "门禁事后归因已删除" },
+  // 生成物改成任务自己交清单，不再拿内容指纹去认是谁写的
+  { table: "task_writes", column: "digest", why: "生成物不再推断归属" },
   { table: "accept_gate_runs", column: "diagnosis_generation", why: "门禁事后归因已删除" },
   { table: "tasks", column: "starred_at", why: "星标已移除" },
   // 项目群聊和 Navi 助手由 Bot 取代（docs/bots.md §9），聊天引擎只服务侧聊；那两样的房间在 ensureChatSchema 里先删掉

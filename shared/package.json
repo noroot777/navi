@@ -54,6 +54,10 @@
       "types": "./src/task-interaction.ts",
       "default": "./src/task-interaction.ts"
     },
+    "./markdown-file-refs": {
+      "types": "./src/markdown-file-refs.ts",
+      "default": "./src/markdown-file-refs.ts"
+    },
     "./questions": {
       "types": "./src/questions.ts",
       "default": "./src/questions.ts"

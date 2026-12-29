@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -21,7 +21,6 @@ import { readFileGitStatus } from "./file-git-status.js";
 import { readTaskArtifacts } from "./task-artifacts.js";
 import { isTrustedLocalOpenRemote, resolveOpenableLocalPath } from "./local-open-routes.js";
 import { actorOf } from "./auth/context.js";
-import { visibleProjectIds } from "./auth/visibility.js";
 import { watchTaskWrites } from "./task-writes.js";
 import { pageMachineOf, pagePreviewNotice, taskPageUrlFor } from "./task-page.js";
 import { IS_PREVIEW_INSTANCE, previewRefusal } from "./preview-instance.js";
@@ -69,14 +68,16 @@ function remoteAddressOf(c: Parameters<typeof getConnInfo>[0]): string | undefin
   }
 }
 
+/** 看页面的人就在这台电脑前（或同一个 Tailscale 网里），「用本机程序打开」对他才有意义；经 Hub 来的不是。 */
+const opensLocally = (c: Context) => actorOf(c).kind !== "hub" && isTrustedLocalOpenRemote(remoteAddressOf(c));
+
 type LocatedEntry = { path: string; kind: "file" | "dir"; local?: true };
 /** 本机绝对路径（含 `~/`）的样子；相对路径只在工作区里认。 */
 const LOCAL_SHAPE = /^(?:~[\\/]|\/|[A-Za-z]:[\\/])/;
 
 export function mountFileRoutes(api: Hono) {
-  // 生成物面板的并发裁决靠「任务写过的位置」，记录从这一刻开始（见 task-writes.ts）。挂在
-  // 这里而不是 index.ts：「有这个读接口」和「有它要读的记录」是同一件事，隔离测试里也不会
-  // 只装一半。
+  // 「任务写过哪些位置」从这一刻开始记（task-writes.ts）。挂在这里而不是 index.ts：隔离测试装了文件
+  // 接口就一定有这份记录。
   watchTaskWrites();
   /** 解析任务根目录；解析不出来时由调用方把 404 交出去。 */
   const rootFor = async (taskId: string) => taskFileRoot(taskId);
@@ -151,22 +152,30 @@ export function mountFileRoutes(api: Hono) {
   });
 
   /**
-   * 「这个任务做出来了什么可以直接看的东西」——图片、网页、音视频、PDF、文档。
-   *
-   * 跟文件树、改动面板是三个不同的问题，判据见 `task-artifacts.ts` 顶部。没有工作目录时
-   * 回空表而不是 404：任务还没跑过就是「还没有产物」，那是正常状态，不是错误。
+   * 「这个任务交出来的成品」（task-artifacts.ts）。没有工作目录时回空表而不是 404：任务还没跑过就是
+   * 还没交出东西，那是正常状态，不是错误。
    */
   api.get("/tasks/:id/artifacts", async (c) => {
     const taskId = c.req.param("id");
     const root = await rootFor(taskId);
-    if (!root) {
-      return c.json({
-        root: null, artifacts: [], truncated: false, since: null,
-        scope: "shared" as const, incomplete: [], error: null,
-      });
-    }
     try {
-      return c.json({ root: publicRoot(root), ...await readTaskArtifacts(taskId, root, await visibleProjectIds(actorOf(c))) });
+      return c.json({ artifacts: root ? await readTaskArtifacts(taskId, root) : [], localOpen: opensLocally(c) });
+    } catch (error) {
+      return c.json({ error: messageOf(error) }, statusOf(error) as 400);
+    }
+  });
+
+  // 工作目录外面的成品在文件夹里指给人看。只认这个任务自己交出来的那几个，不是给个路径就开。
+  api.post("/tasks/:id/artifacts/reveal", async (c) => {
+    if (!opensLocally(c)) return c.json({ error: "只能在 Navi 所在的那台电脑上打开文件夹" }, 403);
+    const taskId = c.req.param("id");
+    const root = await rootFor(taskId);
+    try {
+      const { path } = await c.req.json().catch(() => ({})) as { path?: string };
+      const item = root && (await readTaskArtifacts(taskId, root)).find((artifact) => artifact.path === path && artifact.outside);
+      if (!item) return c.json({ error: "找不到这个文件" }, 404);
+      await revealInFileManager(item.path);
+      return c.json({ ok: true });
     } catch (error) {
       return c.json({ error: messageOf(error) }, statusOf(error) as 400);
     }
@@ -242,7 +251,7 @@ export function mountFileRoutes(api: Hono) {
       : Object.fromEntries(paths.map((path) => [path, null]));
     // 工作区外的本机路径（成片常落在 `~/Movies`、素材库）：`/open-local` 打得开的，标成 local，
     // 点下去交给本机程序。打不开的人（不在本机 / Tailscale、经 Hub 来的）不给，给了也只是一个点了报 403 的链接。
-    if (actorOf(c).kind !== "hub" && isTrustedLocalOpenRemote(remoteAddressOf(c))) {
+    if (opensLocally(c)) {
       await Promise.all(paths.map(async (path) => {
         if (entries[path] || !LOCAL_SHAPE.test(path)) return;
         const abs = await resolveOpenableLocalPath(path);

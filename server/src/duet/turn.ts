@@ -519,7 +519,7 @@ export async function runTurn(args: {
         ...(dropSession ? LOST_SESSION_PATCH : {}),
       })
       .where(eq(sessions.id, rowId));
-    // 这一回合的区间（产物归属按它认人，不按会话寿命——会话行跨回合复用）。
+    // 这一回合的区间（会话行跨回合复用，从它上面看不出来）。
     // 结局口径与上面那笔 `stoppedAs` 同源:被停 = 受控停止;否则「非零退出或本轮判了错」
     // 就是失败(`errorMsg` 包含空回复那种 exit 0 的退化失败,duet 自己也拿它中止讨论)。
     // 谁来读见 session-waiting.ts 的 failedTurnNotices(第 5 轮审查 F3)。

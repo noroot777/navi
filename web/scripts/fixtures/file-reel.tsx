@@ -1,10 +1,11 @@
-import { StrictMode } from "react";
+import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { CSSProperties } from "react";
 import { ArtifactsInspector } from "../../src/files/ArtifactsInspector.tsx";
 import { FileTreeInspector } from "../../src/files/FileTreeInspector.tsx";
 import { FileViewer } from "../../src/files/FileViewer.tsx";
 import { useFileView } from "../../src/files/useFileView.ts";
+import { InspectorNavProvider } from "../../src/inspector/nav.tsx";
 import "../../src/styles/global.css";
 
 const TASK_ID = "task-1";
@@ -15,6 +16,7 @@ const TASK_ID = "task-1";
 // 文件树一起挂着：它那一层是图片和文本混着的，翻页不许翻出类别（图片跟图片一串）。
 function Fixture() {
   const view = useFileView(TASK_ID);
+  const [tab, setTab] = useState("artifacts");
 
   return (
     <div style={{ display: "flex", height: 640 }}>
@@ -40,12 +42,15 @@ function Fixture() {
           className="inspector-host"
           style={{ "--inspector-width": "300px", flexDirection: "column" } as CSSProperties}
         >
-          <ArtifactsInspector
-            taskId={TASK_ID}
-            activePath={view.activePath}
-            onOpenFile={view.openFile}
-            notify={() => undefined}
-          />
+          <InspectorNavProvider value={{ openTab: setTab, request: null, consume: () => undefined }}>
+            <ArtifactsInspector
+              taskId={TASK_ID}
+              activePath={view.activePath}
+              onOpenFile={view.openFile}
+              notify={() => undefined}
+            />
+          </InspectorNavProvider>
+          <output id="fixture-tab">{tab}</output>
           {/* 侧栏里随便一个输入框：翻页键不能在人打字的时候把图翻走。 */}
           <input id="fixture-input" aria-label="侧栏输入框" />
         </aside>

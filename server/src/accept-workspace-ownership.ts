@@ -1,12 +1,31 @@
 import { eq } from "drizzle-orm";
 import { db } from "./db/index.js";
-import { projects } from "./db/schema.js";
+import { projects, tasks } from "./db/schema.js";
+import type { WorkspaceRoot } from "./file-browser.js";
 import { repoKey, resolveWorktreeBranchName, symbolicBranch } from "./git.js";
 import { ScmOperationError } from "./git-workspace-ops.js";
-import { isExclusiveRoot } from "./task-artifact-scope.js";
+import { pathLens } from "./path-lens.js";
+import { existingTaskWorkspacePath, isolatedWorkspaceOwner } from "./task-workspace.js";
 import { resolveWorkspaceContext, workspaceReadOnlyReason, type WorkspaceWriteContext } from "./workspace-write-gate.js";
 
 export const SHARED_WORKSPACE_COMMIT_BLOCK = "此任务共用项目目录，无法区分任务改动与用户文件；不能自动或一键全量提交。请到源代码管理中按文件选择提交。";
+
+/**
+ * 这个工作区是不是这个任务独占的：目录正好是归属任务那个约定的 worktree。
+ *
+ * 只核对路径，不看 `root.source`：共享主仓任务的会话 cwd 就是主仓，`source` 照样是 `session`。
+ * 跟着**团队领队**目录干活的执行者不算独占——几个兄弟在同一个目录里；审查任务跟到被审任务是
+ * 一对一，算。
+ */
+export async function isExclusiveRoot(task: typeof tasks.$inferSelect, root: WorkspaceRoot): Promise<boolean> {
+  const owner = await isolatedWorkspaceOwner(task);
+  if (!owner || !root.repo) return false;
+  const workspace = await existingTaskWorkspacePath(task, root.repo);
+  if (!workspace || !(await pathLens().sameDir(workspace, root.path))) return false;
+  if (owner === task.id) return true;
+  const ownerRow = (await db.select({ mode: tasks.mode }).from(tasks).where(eq(tasks.id, owner))).at(0);
+  return ownerRow?.mode !== "team";
+}
 
 export async function acceptanceWorkspaceCommitBlock(context: WorkspaceWriteContext): Promise<string | null> {
   const { task, root } = context;

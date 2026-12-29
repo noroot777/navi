@@ -17,13 +17,13 @@ export {
   primeTurnStarts,
   turnOpenedHere,
 } from "./session-turn-registry.js";
-// 回合区间的**写入端**。读取端在 `task-artifact-windows.ts`（产物归属按时间认人），表的语义写在
+// 回合区间的**写入端**。表的语义写在
 // `db/schema-sessions.ts` 的 `sessionTurns` 上，这里不复述。
 //
 // 为什么单独一个文件而不是直接在各执行路径里 insert：single / duet / team 三条路各自
 // 收尾（`single-run.ts`、`duet/turn.ts`、`team/session-consumer.ts`），同一件事落三份
-// 就会漂移——其中一条忘了写，那类任务的产物归属就静默退回「按 session 寿命认」，而那是
-// 看不出来的（面板只是多列几个别人的东西）。
+// 就会漂移——其中一条忘了写，那类任务的工作回顾、回合用时就静默缺一段，而那是
+// 看不出来的。
 //
 // 一个回合的生命周期是**两步**，别只做一半：
 //   ① `openTurn` —— 开始那一刻，往表里落一行「开了，还没收口」，同一批里把计数加上。
@@ -245,7 +245,7 @@ export const resumedTurnFields = (_at: string, opts?: { queuedBehind?: boolean }
 /**
  * 回合**开始**：落一行「从 X 开始、还没收口」，同一批里把 `turns_started` 加上。
  *
- * **绝不抛**，理由同 `recordTurnSpan`：这一行只影响产物面板的归属精度,而调用它的地方正在
+ * **绝不抛**，理由同 `recordTurnSpan`：这一行只是记账,而调用它的地方正在
  * 起跑。写不进去就记一笔 `turns_lost`,读端据此照实说「有一次运行连开始都没留下记录」。
  *
  * **幂等**：同一 (session_id, started_at) 再调一次既不插行也不加数（唯一索引挡插入、
@@ -322,8 +322,7 @@ export type { TurnOutcome };
 /**
  * 这一轮收在什么结局上。null = **不知道**(存量行、收口那一下没写成、回合还开着)。
  *
- * 读取端通常住在 `task-artifact-windows.ts`(区间按时间认人),这一位例外地留在写它的旁边:
- * 判据只有一份,写入与解释漂开过一次就是这条链上所有事故的形状。
+ * 读它的办法留在写它的旁边:判据只有一份,写入与解释漂开过一次就是这条链上所有事故的形状。
  *
  * **读不动就抛**:调用方(窄出口 `GET /sessions/:id/notices`)拿读失败当 500,咽下去会把一次
  * 磁盘/库故障说成「这一轮没失败」,而这个出口唯一的用处就是失败现场。
@@ -587,9 +586,8 @@ async function noteTurnLost(input: TurnStartInput, cause: unknown): Promise<void
 /**
  * 记下「这一回合从 X 跑到 Y，干活的目录是 Z」。
  *
- * **绝不抛**：这一行只影响产物面板的归属精度，而调用它的地方正在做回合结算——那条路上
- * 任何意外都会变成「任务状态结算不下去」。写不进去就降级回老行为（按 session 寿命认），
- * 代价是面板可能多列几个同目录别的任务的东西，不是数据错乱。
+ * **绝不抛**：这一行只是记账，而调用它的地方正在做回合结算——那条路上
+ * 任何意外都会变成「任务状态结算不下去」。写不进去就少一段记录，不是数据错乱。
  *
  * **按身份收口,一个原子批把三种情形一次办完**（`writeTurnRow`）：没有行就落一条完整的、
  * 有开着的行就把 `ended_at` 合并上去、已经收过口的不动（认第一次——团队那边旧调度台也可能
@@ -649,6 +647,6 @@ export async function recordTurnSpan(input: {
     // 批是同生共死的：批没提交，会话行那一笔也没落。单独补写它，写不成就照旧抛给调用方。
     // 只补没落的：那条 UPDATE 带累加（`active_ms`），批已提交之后再写一次就加了两遍。
     if (side && !side.landed) await dbClient.execute(sideStatement(side.write));
-    console.warn(`[navi] 回合区间没落盘（产物归属降级为按会话寿命认）: ${String(error)}`);
+    console.warn(`[navi] 回合区间没落盘（少一段记录）: ${String(error)}`);
   }
 }

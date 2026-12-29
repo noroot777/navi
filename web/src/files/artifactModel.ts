@@ -1,33 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type TaskArtifact, type TaskArtifactsResult } from "../lib/api.ts";
 import { formatInstant } from "../task-detail/utils.ts";
+import { formatSize } from "./fileModel.ts";
 
-// 生成物面板的数据层和措辞。归属怎么判在服务端 `task-artifacts.ts` 顶部。
+// 生成物面板的数据层和措辞。清单从哪来在服务端 `task-artifacts.ts` 顶部。
 
-// 轮询而不是 SSE：来源是任务目录里的文件系统，服务端也不知道 agent 什么时候落了一张图。比「改动」
-// 那一格慢一档，这一趟要 fork 好几个 git 进程。面板没开时这个 hook 没挂载，不必另做开关。
+// 轮询而不是 SSE：清单里的文件随时可能被改、被删，服务端也不会知道。面板没开时这个 hook 没挂载，
+// 不必另做开关。
 const POLL_MS = 8000;
 
 const KIND_LABEL: [TaskArtifact["kind"], string][] = [
-  ["image", "图片"], ["page", "网页"], ["doc", "文档"], ["video", "视频"], ["audio", "音频"], ["pdf", "PDF"],
+  ["image", "图片"], ["video", "视频"], ["page", "网页"], ["doc", "文档"], ["pdf", "PDF"], ["audio", "音频"], ["file", "其他"],
 ];
 
 export type ArtifactGroup = { label: string; thumbs: boolean; items: TaskArtifact[] };
 
-/**
- * 按类型分节。开工前就有、只是改过的网页和文档单独收在最后：那多半是顺手改的 README、页面源码，
- * 混在前面会把真正做出来的那一份淹掉。图片这类没有「顺手改两行」，重做一张就是新的一张。
- */
 export function groupArtifacts(artifacts: readonly TaskArtifact[]): ArtifactGroup[] {
-  const touchedUp = (item: TaskArtifact) => !!item.edited && (item.kind === "page" || item.kind === "doc");
-  return [
-    ...KIND_LABEL.map(([kind, label]) => ({
-      label,
-      thumbs: kind === "image" || kind === "video",
-      items: artifacts.filter((item) => item.kind === kind && !touchedUp(item)),
-    })),
-    { label: "改过的", thumbs: false, items: artifacts.filter(touchedUp) },
-  ].filter((group) => group.items.length > 0);
+  return KIND_LABEL.map(([kind, label]) => ({
+    label,
+    thumbs: kind === "image" || kind === "video",
+    items: artifacts.filter((item) => item.kind === kind),
+  })).filter((group) => group.items.length > 0);
 }
 
 /** 同名的那几个，各自带上够分清彼此的那一小段目录（几个平台各一张 `cover.png`）。不重名的没有。 */
@@ -50,39 +43,20 @@ export function telltaleDirs(items: readonly TaskArtifact[]): Map<string, string
   return dirs;
 }
 
-const versionOf = ({ revised, unverified }: TaskArtifact) =>
-  (revised ? "后来又改过" : unverified ? "当前版本无法核对" : null);
+/** 跟交出来的时候不一样了，才有这几个字。 */
+export const stateOf = ({ state }: TaskArtifact): string | null =>
+  (state === "changed" ? "后来改过" : state === "missing" ? "已不在" : null);
 
-/** 名字后面那几个字：只写跟「它做的、已经提交」不一样的地方。 */
-export function stateOf(artifact: TaskArtifact): string | null {
-  return versionOf(artifact) ?? { working: "未提交", committed: null, ignored: "未跟踪" }[artifact.origin];
-}
-
-/** 拿不准归属的那几条，为什么拿不准。老服务端没给 `doubt` 的按最早那一种解释。 */
-function doubtText({ confidence, doubt, alongside, unverified }: TaskArtifact): string | null {
-  if (confidence !== "approx") return null;
-  switch (doubt) {
-    case "concurrent": return `做出来的那一刻 ${alongside?.join("、") || "别的任务"} 也在跑，分不出是谁做的`;
-    case "timed": return "多半是命令生成的，只有时间对得上";
-    case "version": return `它动过这个文件，但${unverified ? "核对不了现在这份是不是" : "现在这份不是"}它那一版`;
-    case "contested": return "别的任务也写过一模一样的内容";
-    default: return "那段时间的运行记录不全，时间是估的";
-  }
-}
-
-/** 指上去才看的：什么状态、在哪个目录、什么时候生成的；拿不准的再加一句为什么。 */
+/** 指上去才看的：完整说明（行里可能截断了）、在哪个目录、多大、什么时候的。 */
 export function artifactFacts(artifact: TaskArtifact): string[] {
-  const origin = { working: "未提交", committed: "已提交", ignored: "未纳入版本管理" }[artifact.origin];
-  // 拿不准的那几条，下面那句「为什么」里已经说到版本了。
-  const version = artifact.confidence === "exact" ? versionOf(artifact) : null;
-  const where = [origin, version, artifact.dir || "工作目录根", formatInstant(artifact.mtime)].filter(Boolean).join(" · ");
-  return [where, doubtText(artifact)].filter((line): line is string => !!line);
+  const { note, dir, size, mtime } = artifact;
+  return [note ?? "", [dir || "工作目录根", size === null ? "" : formatSize(size), mtime ? formatInstant(mtime) : ""].filter(Boolean).join(" · ")].filter(Boolean);
 }
 
 export function useTaskArtifacts(taskId: string) {
   const [result, setResult] = useState<TaskArtifactsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // 只管首次加载：轮询时也换成「正在扫描」，面板会一下一下地闪。
+  // 只管首次加载：轮询时也换成「正在读取」，面板会一下一下地闪。
   const [loading, setLoading] = useState(true);
   const generation = useRef(0);
 

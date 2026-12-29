@@ -1,411 +1,200 @@
-// 「这个任务做出来了什么」的判据（server/src/task-artifacts.ts）。
+// 生成物面板的清单（server/src/task-artifacts.ts、task-deliverables.ts、reply-files.ts）。
 //
-// 这块逻辑全部的难点都在**认人**上——同一个目录里躺着三类文件，只有一类是这个任务的产物：
-//   1. 仓库本来就有的图（被跟踪、没动过）：一个都不能进
-//   2. 这个任务做的（提交了的 / 没提交的 / 被 .gitignore 挡着的）：三档都要进，且要报对
-//   3. 依赖树里的图（node_modules 之类）：一个都不能进
-// 其中最容易写错、也最没法靠手测发现的是**第 1 类靠 mtime 认会全军覆没**：建 worktree 是
-// 一次检出，所有被跟踪的文件 mtime 都等于任务开跑那一刻。所以这里专门钉一条「仓库原有的
-// 图，mtime 比任务开跑还新，照样不算产物」。
+// 来源只有两个：任务交付时列的清单，和给用户的回复里给出的文件。钉住：
+//   1. 回复里哪些写法算「给出来的」，哪些只是提到（markdownFileRefs + reply-files）；
+//   2. complete_task 带的清单：记下来、同一个文件只一条、路径错了不拦完成、身份不对不记、断线补录也记；
+//   3. 两个来源合在一起：去重、说明跟着走、交了清单就不再从行内代码里补、别的任务和审查者的不算；
+//   4. 变了、没了如实标；工作区清掉之后看合并进来的那一份；外面的文件。
 // 跑：npm -w server run test:task-artifacts
 import assert from "node:assert/strict";
-import { eq } from "drizzle-orm";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { requireTmpDb, releaseTmpDb } from "./tmp-db.js";
+import { dirname, join } from "node:path";
+import { eq } from "drizzle-orm";
+import { releaseTmpDb, requireTmpDb } from "./tmp-db.js";
 
-const stage = mkdtempSync(join(tmpdir(), "navi-artifacts-"));
-process.env.NAVI_DB = join(stage, "ash.db");
+const tmp = mkdtempSync(join(tmpdir(), "navi-task-artifacts-"));
+process.env.NAVI_DB = join(tmp, "navi.db");
+// 解开软链（macOS 的 /var 是 /private/var）：清单里外面的文件记的是真实路径。
+const stage = realpathSync(tmp);
+process.env.NAVI_RUNS_DIR = join(stage, "data/runs");
+process.env.NAVI_UPLOADS_DIR = join(stage, "data/uploads");
 requireTmpDb("task-artifacts");
 
-const repo = join(stage, "repo");
-const TASK_ID = "Art1FactTest";
-const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const gitIn = (root: string, args: string[], env: Record<string, string> = {}) =>
-  execFileSync("git", ["-C", root, ...args], { encoding: "utf8", env: { ...process.env, ...env } });
-const git = (...args: string[]) => gitIn(repo, args);
-const writeIn = (root: string, path: string, body: string | Buffer = png) => {
-  mkdirSync(join(root, path, ".."), { recursive: true });
-  writeFileSync(join(root, path), body);
-};
-const write = (path: string, body: string | Buffer = png) => writeIn(repo, path, body);
-/** 把某个文件的 mtime 挪到指定时刻——「任务开跑之前 / 之后写的」得能造出来。 */
-const touchAtIn = (root: string, path: string, at: Date) => utimesSync(join(root, path), at, at);
-const touchAt = (path: string, at: Date) => touchAtIn(repo, path, at);
-/** 一个刚初始化好、带忽略规则的仓库——共享工作区那一段要在自己的仓库里造场景。 */
-const initRepo = (root: string, ignore: string) => {
-  mkdirSync(root, { recursive: true });
-  gitIn(root, ["init", "-q", "-b", "main"]);
-  gitIn(root, ["config", "user.name", "Artifacts test"]);
-  gitIn(root, ["config", "user.email", "artifacts@example.test"]);
-  gitIn(root, ["config", "commit.gpgSign", "false"]);
-  gitIn(root, ["config", "core.hooksPath", join(stage, "hooks")]);
-  writeIn(root, ".gitignore", ignore);
+const PAST = new Date(Date.now() - 60 * 60 * 1000);
+const put = (path: string, text = "x", at = PAST) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+  utimesSync(path, at, at);
 };
 
 try {
-  mkdirSync(repo, { recursive: true });
-  mkdirSync(join(stage, "hooks"), { recursive: true });
-  git("init", "-q", "-b", "main");
-  git("config", "user.name", "Artifacts test");
-  git("config", "user.email", "artifacts@example.test");
-  git("config", "commit.gpgSign", "false");
-  git("config", "core.hooksPath", join(stage, "hooks"));
-
-  // ── 基线：仓库本来就有的东西，一个都不该被认成产物 ────────────────────────
-  // 基线提交要**落在任务开跑之前**：共享工作区上没有任务分支，已提交那一档只能按「落在
-  // 运行区间里的提交」认，而一个此刻才做的基线提交当然落在「此刻开跑」的区间里。真实
-  // 仓库的基线是几个月前的事，fixture 得照这个来，否则测的是一个不存在的场景。
-  const baseDate = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  write(".gitignore", "output/\nnode_modules/\n*.tmp.png\n");
-  write("assets/仓库原有.png");
-  write("src/app.ts", "export const x = 1;\n");
-  git("add", ".");
-  gitIn(repo, ["commit", "-qm", "base"], { GIT_AUTHOR_DATE: baseDate, GIT_COMMITTER_DATE: baseDate });
-
   const { db, ensureSchema } = await import("../src/db/index.js");
-  const { projects, sessions, tasks } = await import("../src/db/schema.js");
-  const { readTaskArtifacts } = await import("../src/task-artifacts.js");
   await ensureSchema();
+  const { appSettings, projects, sessions, tasks } = await import("../src/db/schema.js");
+  const { taskFileRoot } = await import("../src/file-browser.js");
+  const { readTaskArtifacts } = await import("../src/task-artifacts.js");
+  const { parseDeliverables } = await import("../src/task-deliverables.js");
+  const { api } = await import("../src/routes.js");
+  await db.insert(appSettings).values({ key: "instanceMode", value: JSON.stringify("single") });
 
-  const startedAt = new Date();
-  const before = new Date(startedAt.getTime() - 60 * 60 * 1000);
-  const after = new Date(startedAt.getTime() + 60 * 1000);
-  const stamp = startedAt.toISOString();
-  await db.insert(projects).values({ id: "p", name: "artifacts", repoPath: repo, createdAt: stamp });
-  await db.insert(tasks).values({
-    id: TASK_ID, projectId: "p", title: "产物", body: "造点东西出来",
-    mode: "single", status: "done", agentType: "claude",
-    mergeTargetBranch: "main", createdAt: stamp, updatedAt: stamp,
-  });
-  await db.insert(sessions).values({
-    id: "s1", taskId: TASK_ID, role: "main", agentType: "claude", executor: "claude",
-    cwd: repo, startedAt: stamp,
-  });
-
-  const root = { path: repo, branch: "main", gitRepo: true, source: "repo" as const, repo, projectId: "p" };
-  const read = async () => {
-    const result = await readTaskArtifacts(TASK_ID, root);
-    assert.equal(result.error, null, "三路线索都该读得通");
-    return result;
-  };
-  const originOf = (result: { artifacts: { path: string; origin: string }[] }, path: string) =>
-    result.artifacts.find((artifact) => artifact.path === path)?.origin ?? null;
-  /** 这一条是确定的还是候选。页脚只给总数,用户看得见数目看不出是哪几个（本轮审查第 5 条）。 */
-  const confOf = (result: { artifacts: { path: string; confidence?: string }[] }, path: string) =>
-    result.artifacts.find((artifact) => artifact.path === path)?.confidence ?? null;
-
-  // 仓库原有的图 mtime 比任务开跑还新（worktree 检出就是这个效果），仍然不算产物。
-  touchAt("assets/仓库原有.png", after);
-  assert.deepEqual((await read()).artifacts, [], "任务什么都没做时，仓库原有的图一张都不该算产物");
-
-  // ── 已提交在任务分支上 ────────────────────────────────────────────────────
-  // 分支名由 taskId 派生（`worktreeBranchName`），不能在这儿手写一个：写死的名字跟约定
-  // 一旦分家，测试会因为「分支不存在」而绿着跑过去，什么都没验到。
-  const { worktreeBranchName } = await import("../src/git.js");
-  git("checkout", "-qb", worktreeBranchName(TASK_ID));
-  write("out/海报.png");
-  write("out/页面.html", "<!doctype html><p>hi</p>");
-  write("src/app.ts", "export const x = 2;\n");
-  git("add", ".");
-  git("commit", "-qm", "做了张图和一个页面");
-  let result = await read();
-  assert.equal(originOf(result, "out/海报.png"), "committed");
-  assert.equal(originOf(result, "out/页面.html"), "committed");
-  assert(!result.artifacts.some((a) => a.path === "src/app.ts"), "代码改动不是产物，那是「改动」面板的事");
-  assert(!result.artifacts.some((a) => a.path === "assets/仓库原有.png"), "没在这条分支上动过的图仍然不算");
-
-  // ── 还没提交 ──────────────────────────────────────────────────────────────
-  write("out/草稿.png");                       // 未跟踪
-  write("out/海报.png", Buffer.concat([png, png])); // 已跟踪、改过
-  result = await read();
-  assert.equal(originOf(result, "out/草稿.png"), "working");
-  assert.equal(
-    originOf(result, "out/海报.png"), "working",
-    "既提交过又刚改过时报最靠近当下的那一档",
-  );
-
-  // 没提交的源码再多，也不能把排在后面的产物挤没（逐条画出来的面板只读前 2000 条）。
-  for (let index = 0; index < 2000; index += 1) write(`many/${index}.txt`, "x");
-  write("zz-result.html", "<p>done</p>");
-  assert.equal(originOf(await read(), "zz-result.html"), "working");
-  rmSync(join(repo, "many"), { recursive: true });
-  rmSync(join(repo, "zz-result.html"));
-
-  // ── 被 .gitignore 挡着 ────────────────────────────────────────────────────
-  write("output/渲染.png");
-  touchAt("output/渲染.png", after);
-  write("output/上一轮.png");
-  touchAt("output/上一轮.png", before);        // 任务开跑之前就在了
-  write("output/nested/深一层.png");
-  touchAt("output/nested/深一层.png", after);
-  write("旧图.tmp.png");                        // 单文件被忽略（不是整个目录）
-  touchAt("旧图.tmp.png", after);
-  // 机器自己留下的：声明了打包器的包旁边那个打包目录、Xcode 中间物和应用包、工具缓存。来源确凿才
-  // 整棵不要；只是长得像的（脚本名像带指纹、目录叫 xx.app、点开头、跟中间物同一层）都得列出来。
-  write("output/web/package.json", JSON.stringify({ devDependencies: { vite: "^7" } }));
-  write("output/web/dist/index.html", "<script src=/assets/index-DWhcOdT5.js>");
-  write("output/web/dist/assets/index-DWhcOdT5.js", "1");
-  write("output/web/dist/favicon.svg", "<svg/>");
-  write("output/ios/Intermediates.noindex/AppIcon.png");
-  write("output/ios/Products/Debug/Demo.app/AppIcon.png");
-  write("output/ios/成片截图.png");
-  write("output/mac/Demo.app/Contents/Resources/icon.png");
-  write("output/py/venv3.11/pyvenv.cfg", "home = /usr/bin");
-  write("output/py/venv3.11/share/logo.png");
-  write("output/py/env/环境示意.png");
-  write("output/film/.thumbnails/0001.jpg");
-  write("output/film/.drafts/封面.png");
-  write("output/film/sample.app/封面.png");
-  write("output/site/dist/index.html", "<script src=assets/app.js>");
-  write("output/site/dist/assets/app.js", "1");
-  write("output/site/dist/assets/app-MyScript2026.js", "1");
-  write("node_modules/pkg/logo.png");          // 依赖树，永远不进
-  touchAt("node_modules/pkg/logo.png", after);
-  result = await read();
-  assert.equal(originOf(result, "output/渲染.png"), "ignored");
-  assert.equal(originOf(result, "output/nested/深一层.png"), "ignored", "被忽略的目录要往里走");
-  assert.equal(originOf(result, "旧图.tmp.png"), "ignored", "按模式忽略的单个文件也要认");
-  assert.equal(originOf(result, "output/上一轮.png"), null, "任务开跑之前就在的，不是这一趟的产物");
-  assert.equal(originOf(result, "node_modules/pkg/logo.png"), null, "依赖树里的图一张都不进");
-  assert.deepEqual(
-    result.artifacts.map((a) => a.path).filter((path) => /^output\/(web|ios|mac|py|film|site)\//.test(path)).sort(),
-    ["output/film/.drafts/封面.png", "output/film/sample.app/封面.png", "output/ios/成片截图.png", "output/py/env/环境示意.png", "output/site/dist/index.html"].sort(),
-    "打包产物、编译中间物、工具缓存整个不要；只是长得像的一个都不能丢",
-  );
-
-  // 不是 git 仓库时整棵树自己走，同一条规矩：手写的网页不能因为脚本名像带指纹就没了。
-  const { scanIgnoredArtifacts } = await import("../src/task-artifact-scan.js");
-  const plain = join(stage, "plain");
-  writeIn(plain, "site/dist/index.html", "<script src=assets/app-MyScript2026.js>");
-  writeIn(plain, "site/dist/assets/app-MyScript2026.js", "document.body.append('handwritten')");
-  writeIn(plain, "site/dist/封面.png");
-  assert.deepEqual([...(await scanIgnoredArtifacts(plain, false, [])).paths].sort(), ["site/dist/index.html", "site/dist/封面.png"].sort());
-
-  // ── 分类、排序、元信息 ────────────────────────────────────────────────────
-  assert.equal(result.artifacts.find((a) => a.path === "out/页面.html")?.kind, "page");
-  assert.equal(result.artifacts.find((a) => a.path === "out/海报.png")?.kind, "image");
-  assert.equal(result.artifacts.find((a) => a.path === "out/海报.png")?.dir, "out");
-  assert.equal(result.artifacts.find((a) => a.path === "out/海报.png")?.size, png.length * 2);
-  // 这个 fixture 跑在项目主仓上（不是独占 worktree），它那条会话也没有逐回合记录，所以按时间认的
-  // 只能是候选。任务分支的差异能证明文件是它做的；磁盘上那份提交之后又被改过，另标一句。
-  const poster = result.artifacts.find((a) => a.path === "out/海报.png");
-  assert.equal(poster?.confidence, "exact", "它的分支上有这张图：是它做的");
-  assert.equal(poster?.revised, true, "磁盘上这份已经不是分支那一版：得说出来");
-  const pageItem = result.artifacts.find((a) => a.path === "out/页面.html");
-  assert.equal(pageItem?.confidence, "exact", "磁盘上就是分支那一版");
-  assert.equal(pageItem?.revised, undefined);
-  assert.equal(confOf(result, "output/渲染.png"), "approx",
-    "被忽略的那一档只有「在这个目录里 + 时间对得上」一条线索,而这段区间是估出来的");
-  assert.equal(confOf(result, "out/草稿.png"), "approx");
-  const times = result.artifacts.map((a) => Date.parse(a.mtime ?? ""));
-  assert.deepEqual(times, [...times].sort((a, b) => b - a), "新的排前面");
-  assert.equal(result.since, stamp);
-
-  // ── 删掉之后就该消失（清单里留着一个点开是 404 的条目比没有更糟） ──────────
-  rmSync(join(repo, "out/草稿.png"));
-  assert.equal(originOf(await read(), "out/草稿.png"), null, "磁盘上没了的路径不能留在清单里");
-
-  // ── 没跑过的任务：被忽略那一档整个跳过（没有时间下限可用） ──────────────────
-  await db.insert(tasks).values({
-    id: "NoRunTask00", projectId: "p", title: "没跑过", body: "-",
-    mode: "single", status: "backlog", agentType: "claude", createdAt: stamp, updatedAt: stamp,
-  });
-  const fresh = await readTaskArtifacts("NoRunTask00", root);
-  assert.equal(fresh.since, null);
-  assert(!fresh.artifacts.some((a) => a.origin === "ignored"), "没有开跑时刻就不敢认被忽略的文件");
-
-  // ── 共享工作区：各任务只认自己在跑的那几段 ────────────────────────────────
-  // `useWorktree=false` 的任务直接在项目主仓干活，同一个目录上先后（乃至同时）跑过的
-  // 任务都往那儿写东西。判据写成「开跑之后」时的症状不是少几个，而是**每个任务拿到
-  // 同一份清单**：实测 daily-report 上三个 6 月的任务各自都列出 400 条（撞上限），其中
-  // 395 条是另一个任务三个月后写进 `.worktrees/<它>/videos/` 的东西，而它们自己那几个
-  // 产物反倒被挤出去了。所以这一段钉三件事：窗口有上限、别人的 worktree 整个排除、
-  // 同一个目录上的两个任务拿到的是两份不同的清单。
   const shared = join(stage, "shared");
-  initRepo(shared, "output/\nnode_modules/\n");
-  writeIn(shared, "art/底图.png");
-  gitIn(shared, ["add", "."]);
-  gitIn(shared, ["commit", "-qm", "base"], { GIT_AUTHOR_DATE: baseDate, GIT_COMMITTER_DATE: baseDate });
-
-  const T0 = new Date(Date.now() - 3 * 60 * 60 * 1000);   // 第一个任务：3 小时前跑的
-  const T0End = new Date(T0.getTime() + 10 * 60 * 1000);
-  const T1 = new Date(T0.getTime() + 2 * 60 * 60 * 1000); // 第二个任务：两小时之后才跑
-  const T1End = new Date(T1.getTime() + 10 * 60 * 1000);
-  const iso = (at: Date) => at.toISOString();
-  await db.insert(projects).values({ id: "p2", name: "shared", repoPath: shared, createdAt: iso(T0) });
-  const sharedTask = (id: string, startedAt: Date, endedAt: Date, extra: Record<string, unknown> = {}) => [
-    db.insert(tasks).values({
-      id, projectId: "p2", title: id, body: "-", mode: "single", status: "done",
-      agentType: "claude", useWorktree: false, createdAt: iso(startedAt), updatedAt: iso(endedAt),
-      ...extra,
-    }),
-    db.insert(sessions).values({
-      id: `s-${id}`, taskId: id, role: "main", agentType: "claude", executor: "claude",
-      cwd: shared, startedAt: iso(startedAt), endedAt: iso(endedAt), exitStatus: 0,
-    }),
-  ];
-  for (const step of [
-    ...sharedTask("ShareFirst01", T0, T0End),
-    ...sharedTask("ShareLater02", T1, T1End),
-    // 审查任务：自己那几分钟什么都没产出，要看的恰恰是被审任务做出来的东西。
-    ...sharedTask("ShareReview3", new Date(T1.getTime() + 30 * 60 * 1000), new Date(T1.getTime() + 40 * 60 * 1000), { reviewOf: "ShareFirst01" }),
-  ]) await step;
-
-  // 被忽略的那一档：三个时刻各一张，再加一张躺在别的任务 worktree 里的。
-  writeIn(shared, "output/第一趟.png");
-  touchAtIn(shared, "output/第一趟.png", new Date(T0.getTime() + 5 * 60 * 1000));
-  writeIn(shared, "output/第二趟.png");
-  touchAtIn(shared, "output/第二趟.png", new Date(T1.getTime() + 5 * 60 * 1000));
-  writeIn(shared, "output/开跑之前.png");
-  touchAtIn(shared, "output/开跑之前.png", new Date(T0.getTime() - 60 * 60 * 1000));
-  // `output/` 这条忽略规则没有前导斜杠，所以它也匹配 `.worktrees/<任务>/output/`——
-  // `git ls-files --ignored --directory` 会把那条深路径整个吐出来，只看 basename
-  // （`output`）的跳过判定一个字都挡不住。
-  writeIn(shared, ".worktrees/OtherTask001/output/别人的.png");
-  touchAtIn(shared, ".worktrees/OtherTask001/output/别人的.png", new Date(T0.getTime() + 5 * 60 * 1000));
-
-  // 浏览器自动化留下的 profile：里面成千上万个扩展图标确实都是「任务在跑的时候出现的」，
-  // 但一条都不是产出。认的是 `Local State` + `Default/` 这两样 Chrome 专有标志，不是目录名。
-  writeIn(shared, "output/x-browser-profile/Local State", "{}");
-  writeIn(shared, "output/x-browser-profile/Default/Extensions/icon_16.png");
-  touchAtIn(shared, "output/x-browser-profile/Default/Extensions/icon_16.png", new Date(T0.getTime() + 5 * 60 * 1000));
-
-  // 已提交的那一档：共享工作区上没有任何一条属于任务的分支（`source_branch_missing`），
-  // 只能退回「运行区间里的提交动过什么」。提交时刻由 committer date 决定。
-  writeIn(shared, "art/海报.png");
-  gitIn(shared, ["add", "."]);
-  gitIn(shared, ["commit", "-qm", "第一趟的海报"], {
-    GIT_AUTHOR_DATE: iso(new Date(T0.getTime() + 2 * 60 * 1000)),
-    GIT_COMMITTER_DATE: iso(new Date(T0.getTime() + 2 * 60 * 1000)),
-  });
-  writeIn(shared, "art/事后补的.png");
-  gitIn(shared, ["add", "."]);
-  gitIn(shared, ["commit", "-qm", "两个钟头以后才提交的"], {
-    GIT_AUTHOR_DATE: iso(new Date(T1.getTime() + 5 * 60 * 1000)),
-    GIT_COMMITTER_DATE: iso(new Date(T1.getTime() + 5 * 60 * 1000)),
-  });
-
-  const sharedRoot = { path: shared, branch: "main", gitRepo: true, source: "repo" as const, repo: shared, projectId: "p2" };
-  const readShared = async (id: string) => {
-    const got = await readTaskArtifacts(id, sharedRoot);
-    assert.equal(got.error, null, `${id} 的三路线索都该读得通`);
-    return got;
+  mkdirSync(shared);
+  const at = PAST.toISOString();
+  await db.insert(projects).values({ id: "p", name: "p", repoPath: shared, createdAt: at });
+  const addTask = async (id: string, extra: Partial<typeof tasks.$inferInsert> = {}, cwd = shared) => {
+    await db.insert(tasks).values({
+      id, projectId: "p", title: id, body: "-", mode: "single", status: "running", useWorktree: false,
+      activeTurnToken: `turn-${id}`, activeDirectionToken: `dir-${id}`, createdAt: at, updatedAt: at, ...extra,
+    });
+    await db.insert(sessions).values({ id: `s-${id}`, taskId: id, role: "single", agentType: "claude", executor: "claude", cwd, startedAt: at });
+  };
+  /** 往会话正文里写一回合：说了什么、说完是什么时候。 */
+  const say = (id: string, text: string, { session = `s-${id}`, end = new Date(PAST.getTime() + 60_000) } = {}) => {
+    const file = join(stage, `data/runs/${id}/${session}.md`);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${text}\n\n\x1e${JSON.stringify({ t: "agentEnd", at: end.toISOString() })}\n`, { flag: "a" });
+  };
+  const list = async (id: string) => readTaskArtifacts(id, (await taskFileRoot(id))!);
+  const paths = async (id: string) => (await list(id)).map((item) => item.path).sort();
+  const complete = async (id: string, deliverables: unknown, direction = `dir-${id}`) => {
+    const response = await api.request(`/tasks/${id}/complete`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-navi-turn-token": `turn-${id}`, "x-navi-direction-token": direction },
+      body: JSON.stringify({ deliverables }),
+    });
+    return { status: response.status, body: await response.json() as { confirmed?: boolean; note?: string } };
   };
 
-  const first = await readShared("ShareFirst01");
-  // **估算档的强弱不能在「已提交」这个标签下丢掉**（第 4 轮审查 N2）：这条会话没有逐回合
-  // 记录，整段寿命都是估出来的，所以**两张**都只是候选——`art/海报.png` 是「那一段里有提交
-  // 动过它」，不是「它的任务分支里有这个提交」。原先 committed 一律当确定、不计数，于是面板
-  // 上只说「1 个是估的」，另一个凭着同一段估出来的区间冒充确定。
-  const guessedCount = Number(first.incomplete.find((n) => n.includes("按估出来的时间段"))?.match(/有 (\d+) 个/)?.[1]);
-  assert.equal(guessedCount, 2, `估算区间认进来的两张都要计数（含已提交那张）：${JSON.stringify(first.incomplete)}`);
-  // **逐条标出来**,不是只给个总数：这两张正是上面那个 2 的来源,页脚的数目与标出来的条数同源。
-  assert.equal(confOf(first, "art/海报.png"), "approx",
-    "估出来的区间里捞到的提交只是候选——「已提交」这个标签说的是状态,不是归属有多硬");
-  assert.equal(confOf(first, "output/第一趟.png"), "approx");
-  assert.equal(first.artifacts.filter((a) => a.confidence === "approx").length, guessedCount,
-    `标成候选的条数必须等于页脚那个数,实际：${JSON.stringify(first.artifacts.map((a) => [a.path, a.confidence]))}`);
-  assert.equal(originOf(first, "output/第一趟.png"), "ignored");
-  assert.equal(originOf(first, "art/海报.png"), "committed", "共享工作区没有任务分支，已提交的那一档只能按运行区间认");
-  assert.equal(
-    originOf(first, "output/第二趟.png"), null,
-    "任务收尾两小时之后才出现的文件不是它的产物——时间判据是个区间，不是一个下限",
-  );
-  assert.equal(originOf(first, "art/事后补的.png"), null, "运行区间之外的提交同理");
-  assert.equal(originOf(first, "output/开跑之前.png"), null);
-  assert.equal(
-    originOf(first, ".worktrees/OtherTask001/output/别人的.png"), null,
-    "别的任务的隔离工作区整个排除，时间再对得上也不是它的",
-  );
-  assert.equal(originOf(first, "art/底图.png"), null, "仓库本来就有的图仍然不算");
-  assert.equal(
-    originOf(first, "output/x-browser-profile/Default/Extensions/icon_16.png"), null,
-    "浏览器 profile 整棵不算产物——时间对得上，但那是扩展自带的图标",
-  );
+  // ── 1. 回复里的写法 ─────────────────────────────────────────────────────────
+  for (const path of [
+    "out/成片.mp4", "out/封面.png", "out/图.png", "out/周报.docx", "out/字幕.srt", "out/样机.html", "out/报告.md", "out/logo.svg",
+    "out/顺口.mp4", "web/index.html", "docs/规范.md", "src/icon.svg", "src/app.ts", "out/带行号.md", "out/空 格.pdf", "out/表.png",
+  ]) put(join(shared, path));
+  await addTask("Reply");
+  say("Reply", [
+    "![封面](out/封面.png) 和 [图](out/图.png)，[带空格的](<out/空 格.pdf>)，[源码](src/app.ts)，[第 3 行](out/带行号.md#L3)，[站外](https://example.com/a.png)。",
+    "成片：`out/成片.mp4`，字幕 `out/字幕.srt`。",
+    "- `out/样机.html`\n- **报告**：`out/报告.md`（两页）\n- `out/logo.svg`",
+    "| 哪个 | 文件 |\n|---|---|\n| 表 | `out/表.png` |",
+    "文件已保存到 `out/周报.docx`，另外还有 `out/顺口.mp4`。",
+    "改了 `web/index.html` 的标题，按 `docs/规范.md` 来，图标是 `src/icon.svg`；没有的 `out/没有.mp4` 不算。",
+    "```\nout/代码块里的.mp4\n```",
+    `[打开](http://localhost:4317/api/open-local?path=${encodeURIComponent(join(shared, "out/成片.mp4"))})`,
+  ].join("\n\n"));
+  assert.deepEqual(await paths("Reply"), [
+    "out/logo.svg", "out/周报.docx", "out/图.png", "out/字幕.srt", "out/封面.png", "out/成片.mp4", "out/报告.md", "out/样机.html", "out/空 格.pdf", "out/表.png", "out/顺口.mp4",
+  ].sort(), "图片、链接、单独摆出来的路径算；一句话里提到的源码、带行号的引用、不存在的、代码块里的不算；同一个文件只一条");
 
-  const later = await readShared("ShareLater02");
-  assert.equal(originOf(later, "output/第二趟.png"), "ignored");
-  assert.equal(originOf(later, "art/事后补的.png"), "committed");
-  assert.equal(
-    originOf(later, "output/第一趟.png"), null,
-    "同一个共享目录上的两个任务必须拿到两份不同的清单",
-  );
-  assert.notDeepEqual(
-    first.artifacts.map((a) => a.path), later.artifacts.map((a) => a.path),
-    "两个任务的清单一模一样，就说明判据根本没在区分任务",
-  );
+  // ── 2. 交付时列的清单 ───────────────────────────────────────────────────────
+  for (const path of ["fin/a.mp4", "fin/b.json"]) put(join(shared, path), path);
+  put(join(stage, "elsewhere/c.pdf"));
+  put(join(stage, "data/uploads/abcdefghijkl-用户的.png"));
+  await addTask("List");
+  assert.equal((await complete("List", [{ path: "fin/a.mp4" }], "dir-stale")).status, 409);
+  assert.deepEqual(await list("List"), [], "身份没对上的那一次不记");
+  const first = await complete("List", [
+    { path: "fin/a.mp4", note: "成片\n横屏" }, { path: join(shared, "fin/b.json") }, { path: join(stage, "elsewhere/c.pdf"), note: "外面的" },
+    { path: "fin/写错了.mp4" }, { path: "fin" }, { path: join(stage, "data/uploads/abcdefghijkl-用户的.png") }, { nope: 1 }, "x",
+  ]);
+  assert.equal(first.body.confirmed, true, "路径写错不拦完成");
+  assert.match(first.body.note ?? "", /fin\/写错了\.mp4、fin。/, "哪几个没找到要说出来，附件不提");
+  assert.deepEqual((await list("List")).map(({ path, note, kind, outside }) => ({ path, note, kind, outside })), [
+    { path: "fin/a.mp4", note: "成片 横屏", kind: "video", outside: undefined },
+    { path: "fin/b.json", note: undefined, kind: "file", outside: undefined },
+    { path: join(stage, "elsewhere/c.pdf"), note: "外面的", kind: "pdf", outside: { openable: false } },
+  ], "什么类型都能列；目录里的记相对路径，外面的记绝对路径");
+  assert.equal((await complete("List", [{ path: join(shared, "fin/a.mp4"), note: "重新导出" }])).body.note, undefined);
+  assert.deepEqual((await list("List")).filter((item) => item.path === "fin/a.mp4").map((item) => item.note), ["重新导出"], "同一个文件只留最近那句说明");
+  assert.equal((await complete("List", undefined)).body.confirmed, true, "不带清单照常完成");
+  assert.equal((await list("List")).length, 3, "这一次没带，不等于把以前的撤了");
+  const published = await (await api.request("/tasks/List")).json() as Record<string, unknown>;
+  assert.equal("deliverables" in published, false, "清单只从生成物接口出，不跟着任务到处发");
 
-  // 审查任务跟着被审任务的时间走：它自己那几分钟什么都没写，但要看的东西都在。
-  const review = await readShared("ShareReview3");
-  assert.equal(originOf(review, "output/第一趟.png"), "ignored", "审查任务要看的是被审任务做出来的东西");
-  assert.equal(originOf(review, "art/海报.png"), "committed");
+  // ── 3. 两个来源合在一起 ─────────────────────────────────────────────────────
+  for (const path of ["mix/正片.mp4", "mix/预览.png", "mix/中间.mp4"]) put(join(shared, path));
+  put(join(shared, ".worktrees/Other/别人的.png"));
+  put(join(stage, "data/runs/Mix/review/round-1/证据.png"));
+  put(join(shared, "server/data/runs/Mix/review/round-1/旧证据.png"));
+  await addTask("Mix");
+  await complete("Mix", [{ path: "mix/正片.mp4", note: "成片" }]);
+  say("Mix", `成片：[正片](mix/正片.mp4)\n\n![预览](mix/预览.png)\n\n中间产物：\`mix/中间.mp4\`\n\n![](${shared}/.worktrees/Other/别人的.png) ![](${stage}/data/runs/Mix/review/round-1/证据.png) ![](server/data/runs/Mix/review/round-1/旧证据.png)`);
+  await db.insert(sessions).values({ id: "s-review", taskId: "Mix", role: "reviewer", agentType: "codex", executor: "codex", cwd: shared, startedAt: at });
+  say("Mix", "![证据](out/图.png)", { session: "s-review" });
+  assert.deepEqual((await list("Mix")).map(({ path, note }) => [path, note]).sort(), [["mix/正片.mp4", "成片"], ["mix/预览.png", undefined]],
+    "同一个文件只一条、说明留着；链接和图照收；交了清单就不再从行内代码里补；别的任务的、审查者的（数据目录搬家前留下的也一样）不算");
+  await addTask("Lead", { mode: "team" });
+  await addTask("Worker", { parentId: "Lead" });
+  await complete("Worker", [{ path: "mix/正片.mp4" }]);
+  assert.deepEqual(await paths("Lead"), ["mix/正片.mp4"], "调度台那一页收的是整队人交的");
 
-  // 还在飞的任务：收尾时刻无从得知，窗口必须开放到现在，否则 agent 正在写的东西全看不见。
-  for (const step of sharedTask("ShareRunning4", new Date(Date.now() - 60 * 1000), new Date())) await step;
-  await db.update(tasks).set({ status: "running" }).where(eq(tasks.id, "ShareRunning4"));
-  await db.update(sessions).set({ endedAt: null }).where(eq(sessions.id, "s-ShareRunning4"));
-  writeIn(shared, "output/正在写.png");
-  const running = await readShared("ShareRunning4");
-  assert.equal(originOf(running, "output/正在写.png"), "ignored", "在飞的任务，刚落盘的东西必须立刻出现");
+  // ── 4a. 变了、没了 ──────────────────────────────────────────────────────────
+  put(join(shared, "st/交了.html"), "v1");
+  put(join(shared, "st/碰过.html"), "same");
+  put(join(shared, "st/说过.png"));
+  put(join(shared, "st/删了.png"));
+  put(join(stage, "data/uploads/abcdefghijkl-删了.png"));
+  await addTask("State");
+  await complete("State", [{ path: "st/交了.html" }, { path: "st/碰过.html" }]);
+  say("State", "![](st/说过.png) ![](st/删了.png)");
+  writeFileSync(join(stage, "data/runs/State/s-State.trace.jsonl"), `${JSON.stringify({
+    at, turnStartedAt: at, event: { kind: "attachment", source: "st/删了.png", ref: 1, path: join(stage, "data/uploads/abcdefghijkl-删了.png") },
+  })}\n`);
+  const states = async () => Object.fromEntries((await list("State")).map((item) => [item.path, [item.state, item.copy].filter(Boolean).join(" ")]));
+  assert.deepEqual(await states(), { "st/交了.html": "", "st/碰过.html": "", "st/说过.png": "", "st/删了.png": "" });
+  put(join(shared, "st/交了.html"), "v2", new Date());
+  put(join(shared, "st/碰过.html"), "same", new Date());
+  put(join(shared, "st/说过.png"), "y", new Date());
+  unlinkSync(join(shared, "st/删了.png"));
+  assert.deepEqual(await states(), { "st/交了.html": "changed", "st/碰过.html": "", "st/说过.png": "changed", "st/删了.png": "missing abcdefghijkl-删了.png" },
+    "内容变了才算改过（只是修改时间变了不算）；没了的图还有正文贴它时的副本");
 
-  // ── F3：别人后来动了同一个文件,不能把它从原任务的清单上抹掉 ──────────────────
-  // `art/海报.png` 是 ShareFirst01 自己在运行区间里提交的，归属已经成立。此刻另一个任务
-  // 改了它但还没提交：`git status` 先把这条路径登记成 working，而 working 是按 mtime 筛的,
-  // 别人那次改动的时间当然不在原任务的区间里——整条路径于是从面板上消失,文件却还在
-  // （第 2 轮审查 F3）。弱证据不许盖掉已经成立的强证据。
-  writeIn(shared, "art/海报.png", Buffer.concat([png, Buffer.from([1, 2, 3])]));
-  touchAtIn(shared, "art/海报.png", new Date(T1.getTime() + 90 * 60 * 1000));
-  // 归属（在不在清单上）和当前状态（显示成哪一档）是两件事：路径必须留着，而标签照实说
-  // 「它现在有未提交的改动」。
-  const afterOthersEdit = await readShared("ShareFirst01");
-  assert.equal(
-    originOf(afterOthersEdit, "art/海报.png"), "working",
-    "自己提交过的产物,不能因为别人后来又改了它就从清单上消失(标签照实说它现在有未提交改动)",
-  );
-  // 暂存之后 git status 的那一档换了个位置，判据不能跟着变。
-  gitIn(shared, ["add", "art/海报.png"]);
-  const afterStage = await readShared("ShareFirst01");
-  assert.ok(
-    originOf(afterStage, "art/海报.png"), "暂存与未暂存是同一件事：归属看的是提交证据,不是当前改动状态",
-  );
-  // 而**没有**提交证据的路径仍然只能靠时间：别人改的、自己没提交过的,照样不算它的。
-  writeIn(shared, "draft/别人改的草稿.png");
-  touchAtIn(shared, "draft/别人改的草稿.png", new Date(T1.getTime() + 90 * 60 * 1000));
-  const strangerEdit = await readShared("ShareFirst01");
-  assert.equal(
-    originOf(strangerEdit, "draft/别人改的草稿.png"), null,
-    "没有提交证据兜底的工作区改动,仍然要落在它的运行区间里",
-  );
+  // ── 4b. 工作区清掉以后 ──────────────────────────────────────────────────────
+  const repo = join(stage, "repo");
+  mkdirSync(repo);
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-C", cwd, ...args], { encoding: "utf8" }).trim();
+  git(repo, "init", "-q", "-b", "main");
+  put(join(repo, ".gitignore"), ".worktrees/\ntmp/\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  await db.insert(projects).values({ id: "r", name: "r", repoPath: repo, createdAt: at });
+  const tree = join(repo, ".worktrees/Wt");
+  git(repo, "worktree", "add", "-q", "-b", "navi/Wt", tree);
+  for (const path of ["docs/合进来.html", "docs/后来改.html", "docs/后来删.html", "tmp/没提交.png"]) put(join(tree, path));
+  git(tree, "add", "."); git(tree, "commit", "-qm", "work");
+  await addTask("Wt", { projectId: "r", useWorktree: true }, tree);
+  await complete("Wt", [{ path: "docs/合进来.html" }, { path: join(tree, "docs/后来改.html") }, { path: "docs/后来删.html" }, { path: "tmp/没提交.png" }]);
+  say("Wt", `[同一份](${tree}/docs/合进来.html)`);
+  assert.deepEqual((await list("Wt")).map((item) => item.state), [undefined, undefined, undefined, undefined]);
+  git(repo, "merge", "-q", "--no-ff", "-m", "merge", "navi/Wt");
+  const merged = git(repo, "rev-parse", "HEAD");
+  git(repo, "worktree", "remove", "--force", tree);
+  await db.update(tasks).set({ stage: "accepted", acceptedMergeCommit: merged }).where(eq(tasks.id, "Wt"));
+  put(join(repo, "docs/后来改.html"), "z");
+  git(repo, "commit", "-qam", "later");
+  unlinkSync(join(repo, "docs/后来删.html"));
+  put(join(repo, "tmp/没提交.png"), "另一个任务留下的同名文件");
+  assert.deepEqual(Object.fromEntries((await list("Wt")).map((item) => [item.path, item.state ?? "在"])), {
+    "docs/合进来.html": "在", "docs/后来改.html": "changed", "docs/后来删.html": "missing", "tmp/没提交.png": "missing",
+  }, "看的是合并进来的那一份；没合进来的，仓库里碰巧同名的不冒充");
 
-  // ── N1：文件名真的以换行开头,也不能被协议换行的处理顺手改写 ──────────────────
-  // 两个都提交进同一个提交：`\n开头的海报.png` 排在前（紧跟提交头，前面带着 git 插进来的
-  // 那个协议换行）、`zz-另一张.png` 排在后。要剥的只有协议那一个换行，文件名自己带的那个
-  // 得留着——无条件剥掉每个 token 的全部前导换行，两种位置都会被改写成查不到的路径。
-  const newlineNames = ["\n开头的海报.png", "\n排在后面的.png"];
-  for (const name of newlineNames) writeIn(shared, name);
-  writeIn(shared, "zz-另一张.png");
-  gitIn(shared, ["add", "-A", "--", ...newlineNames, "zz-另一张.png"]);
-  gitIn(shared, ["commit", "-qm", "换行开头的文件名"], {
-    GIT_AUTHOR_DATE: iso(new Date(T0.getTime() + 3 * 60 * 1000)),
-    GIT_COMMITTER_DATE: iso(new Date(T0.getTime() + 3 * 60 * 1000)),
-  });
-  const withNewline = await readShared("ShareFirst01");
-  for (const name of newlineNames) {
-    assert.equal(
-      originOf(withNewline, name), "committed",
-      `以换行开头的文件名要原样认出来（${JSON.stringify(name)}）：协议换行只在提交头后面那一条路径前面出现一次`,
-    );
-  }
-  assert.equal(originOf(withNewline, "zz-另一张.png"), "committed", "同一个提交里的普通文件名照常");
+  // ── 5. 断线补录 ─────────────────────────────────────────────────────────────
+  const { replayUndeliveredMcpCalls } = await import("../src/mcp-handoff.js");
+  await addTask("Replay");
+  await db.update(tasks).set({ activeDirectionVersion: 1 }).where(eq(tasks.id, "Replay"));
+  const call = { taskId: "Replay", directionToken: "dir-Replay", deliverables: [{ path: "fin/a.mp4", note: "成片" }] };
+  put(join(stage, `data/runs/Replay/s-Replay-${at.replace(/[^0-9A-Za-z]/g, "")}.agent-out.jsonl`), JSON.stringify({
+    type: "item.completed", item: { id: "i", type: "mcp_tool_call", server: "navi", tool: "complete_task", arguments: call, result: null, error: { message: "Transport closed" }, status: "failed" },
+  }));
+  assert.equal(await replayUndeliveredMcpCalls({ taskId: "Replay", sessId: "s-Replay", turnStart: at, agentType: "codex" }), 1);
+  assert.deepEqual((await list("Replay")).map(({ path, note }) => ({ path, note })), [{ path: "fin/a.mp4", note: "成片" }], "确认没送到、事后补录的那一次，清单一起补上");
+  const row = (await db.select({ raw: tasks.deliverables }).from(tasks).where(eq(tasks.id, "List"))).at(0);
+  assert.equal(parseDeliverables(row?.raw).length, 3);
+  assert.deepEqual(parseDeliverables("{坏的"), []);
 
-  console.log("✓ task artifacts: committed/working/ignored 三档、仓库原有物免疫 mtime、依赖树与过期产物排除、删除即消失");
-  console.log("✓ task artifacts: 别人后来的改动不抹掉自己已提交的产物(暂存/未暂存)、以换行开头的文件名照样认");
-  console.log("✓ task artifacts: 共享工作区按运行区间认人——窗口有上限、别人的 worktree 排除、两个任务两份清单、审查跟到被审、在飞的开放到现在");
+  console.log("task artifacts: ok");
 } finally {
-  // NAVI_DB 落在舞台目录里,Windows 上不先松开就删不掉(见 tmp-db.ts)。
   await releaseTmpDb();
   rmSync(stage, { recursive: true, force: true });
 }
+process.exit(0);

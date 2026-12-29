@@ -24,7 +24,7 @@ import { taskBranchReceipts, taskPrerequisites, tasks } from "./db/schema.js";
 import { versionDelivery } from "./task-branch-plan.js";
 import { commitOf, contains, remembered } from "./task-change-scope.js";
 
-// 判定要跑好几次 git，而验收台和产物面板在轮询：同一组提交号、同一份库里的事实，答案不变。
+// 判定要跑好几次 git，而验收台在轮询：同一组提交号、同一份库里的事实，答案不变。
 export type StartSide = { pending: string[]; landed: string[] };
 const sides = remembered<StartSide>();
 

@@ -554,7 +554,7 @@ async function openLead(taskId: string, rawText: string, kind: Kind, cell: Openi
         .update(sessions)
         .set({
           // 回合三件套从 helper 取（见 session-turns.ts 顶部）。常驻调度台也是一个个回合
-          // 开出来的,漏了计数,它名下的产物归属就跟单飞一样会把真缺口抵扣掉。
+          // 开出来的,漏了计数,真缺口就会被抵扣掉。
           ...resumedTurnFields(turnStart),
           exitStatus: null,
           ...launchFields(handle),

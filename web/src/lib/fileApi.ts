@@ -63,6 +63,8 @@ export const fileApi = {
   // （见 server/src/task-page.ts 顶部——令牌是放开 ACAO 之后挡住第三方站点的那一道）。
   taskArtifacts: (taskId: string, signal?: AbortSignal): Promise<TaskArtifactsResult> =>
     request(`/tasks/${id(taskId)}/artifacts`, { signal }),
+  revealTaskArtifact: (taskId: string, path: string): Promise<{ ok: true }> =>
+    request(`/tasks/${id(taskId)}/artifacts/reveal`, json("POST", { path })),
   taskFileOpeners: (taskId: string, path: string, refresh = false): Promise<OpenerProbe> =>
     request(`/tasks/${id(taskId)}/file/openers?path=${id(path)}${refresh ? "&refresh=1" : ""}`),
   // 会话正文里提到的路径哪些真在工作区里（批量），见 lib/taskFileLocate.ts。

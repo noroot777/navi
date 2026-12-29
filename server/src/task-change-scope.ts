@@ -101,7 +101,7 @@ export const contains = (repo: string, ancestor: string, descendant: string): Pr
     throw error;
   });
 
-/** 记着最近用过的那一批；在算的那一份也共用（同一刻 diff、提交清单、产物面板会一起来问）。算失败的不留。 */
+/** 记着最近用过的那一批；在算的那一份也共用（同一刻 diff、提交清单会一起来问）。算失败的不留。 */
 export function remembered<T>(limit = 512) {
   const entries = new Map<string, Promise<T>>();
   return {

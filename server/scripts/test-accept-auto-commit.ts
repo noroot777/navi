@@ -103,7 +103,7 @@ try {
     const index = readFileSync(join(value.repo, ".git", "index"));
     const context = await resolveWorkspaceContext(value.taskId);
     assert.ok(!("error" in context));
-    const { isExclusiveRoot } = await import("../src/task-artifact-scope.js");
+    const { isExclusiveRoot } = await import("../src/accept-workspace-ownership.js");
     assert.equal(await isExclusiveRoot(context.task, context.root), false);
     for (const enabled of [false, true]) {
       await db.update(projects).set({ acceptAutoCommit: enabled }).where(eq(projects.id, value.projectId));
@@ -167,7 +167,7 @@ try {
     await createTasks([{ ...leader, id: workerId, mode: "single", parentId: leader.id, useWorktree: false }]);
     const context = await resolveWorkspaceContext(workerId);
     assert.ok(!("error" in context));
-    const { isExclusiveRoot } = await import("../src/task-artifact-scope.js");
+    const { isExclusiveRoot } = await import("../src/accept-workspace-ownership.js");
     assert.equal(await isExclusiveRoot(context.task, context.root), false);
     assert.match((await acceptanceWorkspaceCommitBlock(context))!, /共用项目目录/);
     assert.equal((await manualCommit(workerId)).status, 409);

@@ -22,7 +22,6 @@ const { db, ensureSchema } = await import("../src/db/index.js");
 const { projects, taskBranchReceipts, taskPrerequisites, tasks } = await import("../src/db/schema.js");
 const { mountTaskDiffRoutes } = await import("../src/task-diff-routes.js");
 const { mountTaskScheduleRoutes } = await import("../src/task-schedule-routes.js");
-const { taskBranchChangedPaths } = await import("../src/git-diff.js");
 const { TASK_COMMIT_LIST_LIMIT } = await import("../src/task-change-scope.js");
 const { verifyProtocolFor } = await import("../src/review-prompts.js");
 const { prerequisiteStart } = await import("../src/prerequisite-start-point.js");
@@ -102,10 +101,7 @@ async function scope(r: Repo, taskId: string) {
   const commits = await read(`/tasks/${taskId}/commits`);
   assert.equal(commits.reason, undefined, "数得出来的清单不带原因");
   const task = await row(taskId);
-  const paths = await taskBranchChangedPaths(r.repo, task);
-  assert.equal(paths.available, true);
   const listed = (diff.files as { path: string; additions: number; deletions: number }[]);
-  assert.deepEqual([...paths.paths].sort(), listed.map((file) => file.path).sort(), "产物面板「已提交」那一档和 diff 文件清单是同一批路径");
   for (const file of listed) {
     const single = await read(`/tasks/${taskId}/diff/file?path=${encodeURIComponent(file.path)}`);
     assert.equal(single.available, true);
@@ -145,9 +141,6 @@ async function unavailable(r: Repo, taskId: string, reason: string, said: RegExp
   assert.equal(commits.total, null);
   assert.equal(commits.reason, reason);
   const task = await row(taskId);
-  const paths = await taskBranchChangedPaths(r.repo, task);
-  assert.equal(paths.available, false);
-  assert.equal(paths.reason, reason);
   assert.match(await verifyProtocolFor(task, 1, r.repo), said);
 }
 

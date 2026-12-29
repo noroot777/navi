@@ -1,12 +1,9 @@
 import { extname } from "node:path";
 
-// 「哪些文件算产物」——拿来看、不是拿来读 diff 的那几类。生成物面板（task-artifact-scan.ts）
-// 和执行器那一侧（executors/tool-writes.ts：只给这几类文件记内容指纹）共用这一张表。
-//
-// 文档（Markdown、Office）也算：方案、报告、说明这类交付物是拿来读的，在「改动」里它只是
-// 一段加号行，跟网页的源码一样没法当成品看——Markdown 在查看器里按渲染后的样子摊开。
+// 「哪些文件算成品」——拿来看、不是拿来读 diff 的那几类。生成物面板和「用本机程序打开」那道白名单
+// 共用这一张表。文档（Markdown、Office）也算：方案、报告、说明是拿来读的。
 
-export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc";
+export type ArtifactKind = "image" | "video" | "audio" | "page" | "pdf" | "doc" | "file";
 
 const KIND_BY_EXTENSION = new Map<string, ArtifactKind>([
   ...["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg", "heic", "tif", "tiff"]
@@ -19,6 +16,7 @@ const KIND_BY_EXTENSION = new Map<string, ArtifactKind>([
     .map((ext) => [ext, "doc"] as const),
 ] as const satisfies readonly (readonly [string, ArtifactKind])[]);
 
+/** 认得出预览办法的才给类型；其余的是 null（能不能算成品见 reply-files.ts）。 */
 export function kindOf(path: string): ArtifactKind | null {
   return KIND_BY_EXTENSION.get(extname(path).replace(/^\./, "").toLowerCase()) ?? null;
 }

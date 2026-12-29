@@ -1,10 +1,9 @@
 // ── 任务写过的位置 ─────────────────────────────────────────────────────────────
 // 执行器当场报出来的「这一步写到了哪里」（`writes` 事件，取法见 executors/tool-writes.ts），
-// 按任务去重落一行。写入端是 `task-writes.ts`；读取端是生成物面板：写文件工具记下的文件连同
-// 内容指纹是「这份是它亲手写的」的直接证据（task-artifact-direct.ts），它写过的目录扫描时先看。
+// 按任务去重落一行。写入端是 `task-writes.ts`；读取端是 `foreign-worktrees.ts`：任务往一个它自己建的
+// 工作区里写过东西，才认得出那是它的。
 //
-// 一个任务对同一个路径只留一行（首次 / 最近一次 / 最近一次写下的内容指纹），量级是「它碰过的
-// 文件数」，不随回合涨。
+// 一个任务对同一个路径只留一行（首次 / 最近一次），量级是「它碰过的文件数」，不随回合涨。
 import { integer, primaryKey, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -18,8 +17,6 @@ export const taskWrites = sqliteTable(
     weak: integer("weak").notNull(),
     firstAt: text("first_at").notNull(),
     lastAt: text("last_at").notNull(),
-    /** 最近一次写下的内容的指纹（从那次操作自己带的内容算，file-digest.ts）；推不出内容、不是产物、太大时为空。 */
-    digest: text("digest"),
   },
   (t) => ({ pk: primaryKey({ columns: [t.taskId, t.path, t.weak] }) }),
 );
@@ -29,7 +26,7 @@ export async function ensureTaskWritesSchema(client: Client): Promise<void> {
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS task_writes (
       task_id TEXT NOT NULL, path TEXT NOT NULL, weak INTEGER NOT NULL,
-      first_at TEXT NOT NULL, last_at TEXT NOT NULL, digest TEXT,
+      first_at TEXT NOT NULL, last_at TEXT NOT NULL,
       PRIMARY KEY (task_id, path, weak)
     );
   `);

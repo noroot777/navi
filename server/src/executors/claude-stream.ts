@@ -9,7 +9,7 @@ import type { AgentEvent, AgentType } from "@navi/shared";
 import { type CompactSnapshot, guessContextWindow } from "@navi/shared/usage";
 import { NativeWorkTrace } from "./native-work.js";
 import { childActivity } from "./native-agent-activity.js";
-import { ClaudeWriteLedger, soleReceipt } from "./tool-writes.js";
+import { ClaudeWriteLedger } from "./tool-writes.js";
 import { NativeActivityBuffer } from "./native-activity-buffer.js";
 import { spawnAgent, spawnErrorMessage, forceFinishOnExit, killChild } from "./spawn.js";
 import { calibrateSkills } from "../skills.js";
@@ -241,7 +241,7 @@ async function* claudeStreamEvents(
         if (block.type === "tool_use") resident?.planGate?.noteToolUse(block);
         if (block.type === "tool_result") resident?.planGate?.noteToolResult(block);
         if (block.type === "tool_result") {
-          const writes = writeLedger.toolResult(block.tool_use_id, block.is_error === true, soleReceipt(ev));
+          const writes = writeLedger.toolResult(block.tool_use_id, block.is_error === true);
           if (writes) push(writes);
         }
         // 正文里的图归 withMarkdownImages(子智能体那份抽屉正文是它自己一笔账);这里只
@@ -414,7 +414,7 @@ async function* claudeStreamEvents(
         background.toolResult(block.tool_use_id, block.is_error === true);
         const activity = nativeWork.result(block.tool_use_id, block.content, block.is_error === true);
         if (activity) push(activity);
-        const writes = writeLedger.toolResult(block.tool_use_id, block.is_error === true, soleReceipt(ev));
+        const writes = writeLedger.toolResult(block.tool_use_id, block.is_error === true);
         if (writes) push(writes);
         if (!replaying) for (const image of computerImages.result(block, seenImages)) push(image);
       }
