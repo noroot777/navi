@@ -3,7 +3,8 @@ import { db, dbClient } from "./db/index.js";
 import { tasks } from "./db/schema.js";
 import { taskHoldOf } from "./task-hold.js";
 import { id } from "./util.js";
-import { freezeStartingTurn, stopTask } from "./runs.js";
+import { freezeStartingTurn, stopClosed, stopTask } from "./runs.js";
+import { StopMoved } from "./stop-request.js";
 import { writeGuardedTaskStatus } from "./status.js";
 
 type Task = typeof tasks.$inferSelect;
@@ -35,11 +36,13 @@ export async function cancelQueueAdvance(taskId: string): Promise<boolean> {
       await clearQueueAdvance({ ...request, taskId });
       return true;
     }
+    // 占着的那一轮已经在收尾、停不住：不写 canceled，交给停止入口如实说（写库等着的时候才封口的同样不写）。
+    if (stopClosed(taskId)) return false;
     return await writeGuardedTaskStatus(taskId, "canceled", and(
       sql`json_extract(${tasks.queueAdvanceRequest}, '$.id') = ${request.id}`,
       eq(tasks.resumePromptGeneration, request.resumePromptGeneration),
       inArray(tasks.status, ["paused", "backlog", "queued", "running"]),
-    )!);
+    )!, null, async () => { if (stopClosed(taskId)) throw new StopMoved(); }).catch((error) => { if (error instanceof StopMoved) return false; throw error; });
   } finally {
     const count = canceling.get(taskId)! - 1;
     if (count) canceling.set(taskId, count);
