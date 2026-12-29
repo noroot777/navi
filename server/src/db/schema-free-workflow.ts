@@ -37,6 +37,9 @@ export const freeWorkflowStates = sqliteTable("free_workflow_states", {
   reviewRunId: text("review_run_id"),
   // 这条预约的来源（见 `FreeReviewReservationSource`）；只在 armed 时有意义，清槽时一并置空。
   reviewSource: text("review_source").$type<FreeReviewReservationSource>(),
+  // 这条预约是什么时候挂上的。updated_at 是版本令牌，删审查者配置、启动失败放回去都会推进它；这一列只在挂上（用户重新
+  // 保存也算）时写，放回去、接力过去都照原样带着。空 = 有这一列之前挂的。
+  reviewArmedAt: text("review_armed_at"),
   // 「这条预约的触发时刻已经到过、只是被裁定闸按住了」：一个**正常结束**的执行回合在结算时
   // 撞上未裁定的驳回，就把当时的槽版本（updated_at）记在这里。裁定放行只认它
   // （free-review-ruling-release.ts）——任务的 done/failed 证明不了上一回合正常结束，异常退出
@@ -310,7 +313,7 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
       review_armed INTEGER NOT NULL DEFAULT 0, review_check_mode TEXT,
       review_retry_limit INTEGER, review_note TEXT, review_run_id TEXT,
       review_agent_type TEXT, review_executor_id TEXT,
-      review_model TEXT, review_reasoning_effort TEXT, review_source TEXT, review_held_token TEXT,
+      review_model TEXT, review_reasoning_effort TEXT, review_source TEXT, review_armed_at TEXT, review_held_token TEXT,
       updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS free_workflow_events (
@@ -373,6 +376,8 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
     "ALTER TABLE free_workflow_states ADD COLUMN review_reasoning_effort TEXT",
     // 预约来源（自动续轮 / 用户手存 / 接力导入）；老行由 migrations.ts 按当时的形态回填。
     "ALTER TABLE free_workflow_states ADD COLUMN review_source TEXT",
+    // 这条预约什么时候挂上的；老行留空。
+    "ALTER TABLE free_workflow_states ADD COLUMN review_armed_at TEXT",
     // 被裁定闸按住的那次触发（正常结束的执行回合留下的槽版本），裁定放行只认它。
     "ALTER TABLE free_workflow_states ADD COLUMN review_held_token TEXT",
     "ALTER TABLE free_review_runs ADD COLUMN note TEXT",

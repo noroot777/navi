@@ -45,7 +45,8 @@ try {
 
   // ① 本机没有同名审查者 + 自动续轮预约(挂着 runId):预约必须活着。
   let notes: string[] = [];
-  let rows = await buildFreeWorkflowRows("t1", payload({ reviewRunId: "run-1" }), notes);
+  let rows = await buildFreeWorkflowRows("t1", payload({ reviewRunId: "run-1", reviewArmedAt: "2026-08-26T00:00:00.000Z" }), notes);
+  assert.equal(rows.state?.reviewArmedAt, "2026-08-26T00:00:00.000Z", "什么时候挂上的照原样带过来");
   assert.equal(rows.state?.reviewArmed, true, "续轮预约不依赖审查者 profile，不能因为本机没有同名审查者就撤掉");
   assert.equal(rows.state?.reviewRunId, "run-1", "续轮预约必须继续指向同一条 run");
   assert.equal(rows.state?.selectedReviewerId, null, "审查者 profile 是本机主键，解析不到就置空");

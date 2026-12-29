@@ -7,7 +7,8 @@
 //     跑着的时候才定的不会被这一轮销掉；接力之后关系还在；
 //   ④ 排了一阵才摆的题：换了方向、或者已经有别的问题，就不盖上去；顾问的裁定也不落到换过方向的任务上；
 //   ⑤ 推翻顾问：连点两下只算一次，话也只有一句；没送出去就撤回的，当没推翻过；
-//   ⑥ 选了到此为止、送达那一刻的取消没写成：照样不再自动复审；停下之后新挂的、用户自己预约的照常审；
+//   ⑥ 选了到此为止、送达那一刻的取消没写成：照样不再自动复审，中途删掉审查者、
+//     预约启动失败又放回去也一样；停下之后新挂的、用户自己预约的照常审；
 //   ⑦ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
 import { eq, sql } from "drizzle-orm";
@@ -28,6 +29,8 @@ try {
   const { cancelPendingMessage } = await import("../src/pending-cancel.js");
   const { beginDelivery, enqueueMessage, flushPendingWhenTurnIdle, markSent } = await import("../src/pending-messages.js");
   const { claimOwnTurn, releaseTurn } = await import("../src/runs.js");
+  const { armFollowUpFreeReview, consumeFreeReviewReservation, readFreeReviewReservation, restoreFreeReviewReservation, startReservedFreeReview } =
+    await import("../src/free-review-reservations.js");
   const { reserveFreeReview } = await import("../src/free-workflow.js");
   const { exportHandoffMessages } = await import("../src/handoff-messages.js");
   const { freeWorkflowStates } = await import("../src/db/schema.js");
@@ -270,8 +273,11 @@ try {
   await fx.useAdvisor(true);
   await seed("halt", { reviews: [{ findings: ["成品里混进了别的任务的文件"] }, { findings: ["成品里还是混进了别的任务的文件"], recurs: { "1": "1.1.1" } },
     { findings: ["标题太长"] }, "pass"],
-    advisor: async (turn) => { await turn.call("/free-workflow/advice/submit", paper({ conclusion: "requirement", sites: [], question: question() })); } });
-  await review("halt"); await settle("halt");
+    advisor: async (turn) => { await turn.call("/free-workflow/advice/submit", paper({ conclusion: "requirement", sites: [], question: question() })); },
+    // 停下的那一轮还在跑，审查者的配置被删了：预约还是原来那条。
+    executor: async (_turn, nth) => { if (nth === 2) assert.equal((await fx.app.request("/reviewer-profiles/leaving", { method: "DELETE" })).status, 200); } });
+  await db.insert(fx.reviewerProfiles).values({ id: "leaving", name: "要走的", agentType: "qwen", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z" });
+  await review("halt", 3, "leaving"); await settle("halt");
   const [asks] = await advices("halt");
   const slot = async () => (await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, "halt")))[0]!;
   assert.deepEqual([asks!.status, (await slot()).reviewArmed, (await slot()).reviewSource], ["awaiting_user", true, "follow_up"]);
@@ -287,6 +293,14 @@ try {
   await said("halt", "再改一处");
   assert.deepEqual(turnsOf("halt").slice(5).map((turn) => turn.who), ["executor", "reviewer", "executor", "reviewer"]);
   await db.run(sql.raw("DROP TRIGGER no_handed"));
+  // 停下之前挂的那条，启动失败又放回来：还是那一条，不审。
+  const [chain] = await db.select().from(freeReviewRuns).where(eq(freeReviewRuns.taskId, "halt"));
+  assert.ok(await armFollowUpFreeReview("halt", chain!, new Date(Date.parse(stopped.decidedAt!) - 1000).toISOString()));
+  const before = await readFreeReviewReservation("halt");
+  assert.ok(await restoreFreeReviewReservation("halt", before, (await consumeFreeReviewReservation("halt", before))!));
+  const started: string[] = [];
+  await startReservedFreeReview("halt", await readFreeReviewReservation("halt"), { continueRun: async () => started.push("续轮"), startNew: async () => started.push("新的") });
+  assert.deepEqual([started, await armed("halt")], [[], false]);
   await fx.useAdvisor(false);
 
   // ── ⑦ ──

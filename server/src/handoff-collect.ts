@@ -355,6 +355,7 @@ export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWo
           reviewReasoningEffort: stateRow.reviewReasoningEffort,
           reviewRunId: stateRow.reviewRunId,
           reviewSource: stateRow.reviewSource,
+          reviewArmedAt: stateRow.reviewArmedAt,
           updatedAt: stateRow.updatedAt,
         }
       : null,

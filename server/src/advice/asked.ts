@@ -92,11 +92,11 @@ export async function reopenAdviceDecision(transaction: ConclusionTransaction, m
   return reopened.length + kept.length > 0;
 }
 
-/** 用户对顾问那道题的最新决定是不是到此为止，而且是在 `since` 之后定的。看驳回的走裁定，不算。 */
-export async function userStoppedSince(taskId: string, since: string): Promise<boolean> {
+/** 用户对顾问那道题的最新决定是不是到此为止，而且是在 `since`（预约挂上）之后定的；为空 = 比顾问还早的预约。看驳回的走裁定，不算。 */
+export async function userStoppedSince(taskId: string, since: string | null): Promise<boolean> {
   const row = (await db.select().from(reviewAdvices).where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.status, "decided"),
     eq(reviewAdvices.decidedBy, "user"), ne(reviewAdvices.trigger, "dispute"))).orderBy(desc(reviewAdvices.decidedAt)).limit(1)).at(0);
-  return !!row?.decidedAt && row.decidedAt >= since && row.chosen !== null && !!row.question?.choices[row.chosen - 1]?.stop;
+  return !!row?.decidedAt && (since === null || row.decidedAt >= since) && row.chosen !== null && !!row.question?.choices[row.chosen - 1]?.stop;
 }
 
 /** 一条驳回由用户裁掉了（在哪个表面点的都算），对应那次顾问不再等他。`resolution` 为 null = 又派了新一轮审查，被取代。 */

@@ -189,7 +189,7 @@ export async function reserveFreeReview(
     // 预约的残值会拼出用户从没选过的执行器组合。
     const slot = {
       selectedReviewerId: profile.id, reviewArmed: true, reviewCheckMode: mode, reviewRetryLimit: retries,
-      reviewNote: note, reviewRunId: null, reviewSource: "user" as const,
+      reviewNote: note, reviewRunId: null, reviewSource: "user" as const, reviewArmedAt: at,
       reviewAgentType: override?.agentType ?? null,
       reviewExecutorId: override?.executorId ?? null,
       reviewModel: override?.model ?? null,

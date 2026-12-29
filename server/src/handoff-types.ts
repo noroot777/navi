@@ -175,6 +175,8 @@ export interface HandoffFreeWorkflowState {
   reviewRunId: string | null;
   // 预约来源。可选:老版本对端的载荷没有这一项,导入端按 `handoff` 记(来源说不清)。
   reviewSource?: FreeReviewReservationSource | null;
+  // 预约什么时候挂上的。可选:老版本对端没有这一项。
+  reviewArmedAt?: string | null;
   updatedAt: string;
 }
 

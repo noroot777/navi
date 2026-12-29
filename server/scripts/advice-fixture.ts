@@ -30,6 +30,7 @@ const { createTasks } = await import("../src/task-store.js");
 const { mountFreeWorkflowRoutes } = await import("../src/free-workflow-routes.js");
 const { mountTaskQuestionRoutes } = await import("../src/task-question-routes.js");
 const { mountReviewAdvisorRoutes } = await import("../src/advice/settings.js");
+const { mountReviewerProfileRoutes } = await import("../src/reviewer-profiles.js");
 const { reportFreeReviewConclusion, startFreeReview } = await import("../src/free-workflow.js");
 const { freeReviewReportPath } = await import("../src/free-review-files.js");
 const { reviewingRun } = await import("../src/free-review-round.js");
@@ -38,12 +39,13 @@ const { adviceHolds } = await import("../src/advice/store.js");
 await import("../src/executors/index.js");
 const { GenericCliExecutor } = await import("../src/executors/generic.js");
 
-export { agents, db, freeReviewRounds, freeReviewRuns, reviewAdvices, reviewAdvisors, scheduledMessages, sessions, tasks };
+export { agents, db, freeReviewRounds, freeReviewRuns, reviewAdvices, reviewAdvisors, reviewerProfiles, scheduledMessages, sessions, tasks };
 
 export const app = new Hono();
 mountFreeWorkflowRoutes(app);
 mountTaskQuestionRoutes(app);
 mountReviewAdvisorRoutes(app);
+mountReviewerProfileRoutes(app);
 
 export type Turn = { taskId: string; who: "reviewer" | "advisor" | "executor"; prompt: string; call: (path: string, body: unknown) => Promise<{ status: number; body: any }> };
 type Review = "pass" | { findings: string[]; recurs?: Record<string, string> };
@@ -134,8 +136,8 @@ export async function seed(id: string, script: Script) {
   writeFileSync(join(root, "runs", id, `${id}-exec.md`), "做完了\n");
 }
 
-export const review = (id: string, retryLimit = 3) =>
-  startFreeReview(id, { reviewerId: "reviewer", checkMode: "logic", retryLimit } as Parameters<typeof startFreeReview>[1], { holdTurn: true });
+export const review = (id: string, retryLimit = 3, reviewerId = "reviewer") =>
+  startFreeReview(id, { reviewerId, checkMode: "logic", retryLimit } as Parameters<typeof startFreeReview>[1], { holdTurn: true });
 
 export const task = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id))).at(0)!;
 export const advices = async (id: string) => db.select().from(reviewAdvices).where(eq(reviewAdvices.taskId, id)).orderBy(reviewAdvices.createdAt);

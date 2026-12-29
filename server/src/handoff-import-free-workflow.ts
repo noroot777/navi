@@ -96,6 +96,7 @@ export async function buildFreeWorkflowRows(
         reviewReasoningEffort: payload.state.reviewReasoningEffort,
         reviewRunId: followUpRunId,
         reviewSource: importedReservationSource(payload.state.reviewSource, followUpRunId),
+        reviewArmedAt: payload.state.reviewArmedAt ?? null,
         updatedAt: payload.state.updatedAt,
       }
     : null;
