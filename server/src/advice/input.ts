@@ -30,7 +30,8 @@ const listOf = (raw: unknown): string[] => {
 
 const RESOLUTIONS: readonly FreeReviewDisputeResolution[] = ["upheld", "withdrawn", "deferred"];
 
-function questionOf(raw: unknown): AdviceQuestion | null {
+/** `dispute`：选项对应哪一档裁定只在看驳回时有意义，别的场合顾问顺手填了就丢掉。 */
+function questionOf(raw: unknown, dispute: boolean): AdviceQuestion | null {
   const value = structured(raw);
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const input = value as Record<string, unknown>;
@@ -39,7 +40,7 @@ function questionOf(raw: unknown): AdviceQuestion | null {
     summary: textOf(input.summary, 400),
     choices: (Array.isArray(choices) ? choices : []).map((item): AdviceChoice => {
       const choice = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-      const resolution = RESOLUTIONS.find((option) => option === choice.resolution);
+      const resolution = dispute ? RESOLUTIONS.find((option) => option === choice.resolution) : undefined;
       return {
         label: textOf(choice.label, 400).replace(/\s+/g, " "), sees: textOf(choice.sees, 400).replace(/\s+/g, " "),
         loses: textOf(choice.loses, 400).replace(/\s+/g, " "),
@@ -82,7 +83,7 @@ export function submittedAdviceOf(raw: Record<string, unknown>, context: { dispu
   let question: AdviceQuestion | null = null;
   let badQuestion = false;
   if (conclusion && adviceDecider({ conclusion, userImpact }) === "user") {
-    question = questionOf(raw.question);
+    question = questionOf(raw.question, context.dispute);
     const found = question ? checkAdviceQuestion(question)
       : ["这件事要由用户定（需求该调整、超出范围，或者 userImpact 不为空），question 必填"];
     if (question && context.dispute) {

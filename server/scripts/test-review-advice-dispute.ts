@@ -7,6 +7,7 @@
 //   ⑤ 卷子校验：各结论的必填项、选项的字数和推荐、看驳回时的几条。
 import assert from "node:assert/strict";
 import { and, eq } from "drizzle-orm";
+import { adviceChoiceText } from "@navi/shared/review-advice";
 import * as fx from "./advice-fixture.js";
 
 let failure: unknown = null;
@@ -179,6 +180,9 @@ try {
     }
   };
   assert.equal(problems({}), "");
+  assert.equal(submittedAdviceOf(paper({ conclusion: "requirement", sites: [], question: ruling }), { dispute: false, canDefer: false }).question!.choices[0]!.resolution,
+    undefined, "不是看驳回时，选项不带裁定档");
+  assert.equal(adviceChoiceText({ label: "先这样。", sees: "和现在一样。", loses: "偶尔会认错。" }), "先这样。你会看到：和现在一样；你会失去：偶尔会认错", "每段自带的句号不叠");
   assert.match(problems({ need: "" }), /need/, "先答需求");
   assert.match(problems({ unrequested: " " }), /unrequested/);
   assert.match(problems({ dissolve: "" }), /dissolve/);

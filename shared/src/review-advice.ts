@@ -172,7 +172,8 @@ export function adviceDecider(input: {
 
 /** 一个选项写成一句候选答案：提问卡上点它就是这句话，答复也按这句话认回是第几个。 */
 export function adviceChoiceText(choice: AdviceChoice): string {
-  return `${choice.label}。你会看到：${choice.sees}；你会失去：${choice.loses}`;
+  const open = (text: string) => text.replace(/[。；;.\s]+$/, "");
+  return `${open(choice.label)}。你会看到：${open(choice.sees)}；你会失去：${open(choice.loses)}`;
 }
 
 /** 提问卡的题面：要定什么 + 来龙去脉 + 推荐哪个、为什么。 */
