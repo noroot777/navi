@@ -61,6 +61,7 @@ assert.equal(adviceRuledText(decided({ decidedBy: "user" })), null, "不是它�
 assert.equal(adviceUserPick(decided({ trigger: "dispute", decidedBy: "user", question, chosen: 2 })), "先这样");
 assert.equal(adviceUserPick(decided({ trigger: "dispute", decidedBy: "user", question, resolution: "upheld" })), "让它接着改", "没走选项、直接裁的写裁的那一档");
 assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2 })), null, "会话里紧跟着就有那句答复，不再写一遍");
+assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2, quiet: true })), "先这样", "没叫醒执行者的，会话里没有那句答复，写在气泡里");
 const flipped = decided({ overturned: { at: at(9), note: "只改列表" } });
 assert.equal(adviceRuledText(flipped), null, "推翻了就不再写替你定");
 assert.equal(adviceOverturnText(flipped), "你推翻了");

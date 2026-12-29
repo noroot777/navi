@@ -9,7 +9,9 @@
 //   ⑤ 推翻顾问：连点两下只算一次，话也只有一句；没送出去就撤回的，当没推翻过；
 //   ⑥ 选了到此为止、送达那一刻的取消没写成：照样不再自动复审，中途删掉审查者、
 //     预约启动失败又放回去也一样；停下之后新挂的、用户自己预约的照常审；
-//   ⑦ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
+//   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者；之后另外交代的活照做，后来新挂的
+//     自动复审不受它影响。补了话的、任务没停在终态的照旧送给执行者；落库那一刻已经被别处定掉的，提问原样留着；
+//   ⑧ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -301,7 +303,7 @@ try {
   const slot = async () => (await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, "halt")))[0]!;
   assert.deepEqual([asks!.status, (await slot()).reviewArmed, (await slot()).reviewSource], ["awaiting_user", true, "follow_up"]);
   await db.run(sql.raw("CREATE TRIGGER no_handed BEFORE UPDATE OF handed_at ON review_advices WHEN NEW.task_id = 'halt' AND NEW.handed_at IS NOT NULL BEGIN SELECT RAISE(ABORT, '写不进去'); END"));
-  assert.equal((await post(`/tasks/halt/free-workflow/advice/${asks!.id}/choose`, { choice: 3 })).status, 200);
+  assert.equal((await post(`/tasks/halt/free-workflow/advice/${asks!.id}/choose`, { choice: 3, note: "辛苦了" })).status, 200);
   await settle("halt");
   const stopped = (await adviceById(asks!.id))!;
   assert.deepEqual([stopped.status, stopped.chosen, stopped.handedAt], ["decided", 3, null], "决定落了库，送达那一刻的取消没写成");
@@ -323,6 +325,49 @@ try {
   await fx.useAdvisor(false);
 
   // ── ⑦ ──
+  const arm = (id: string) => db.insert(freeWorkflowStates).values({ taskId: id, reviewArmed: true, reviewSource: "follow_up", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  const quiet = async (id: string) => [(await advice(id)).status, (await advice(id)).chosen, (await fx.task(id)).question, (await fx.task(id)).status, (await live(id)).length, turnsOf(id).length, await armed(id)];
+  const done = ["decided", 3, null, "done", 0, 0, false];
+  await waiting("quiet"); await arm("quiet");
+  assert.equal((await choose("quiet", 3)).status, 200);
+  assert.equal((await choose("quiet", 1)).status, 409, "定过了就不再收");
+  await settle("quiet");
+  assert.deepEqual(await quiet("quiet"), done, "点选项：只记决定");
+  await waiting("quiet-card"); await arm("quiet-card");
+  const card = await post("/tasks/quiet-card/answer", { answer: texts[2] });
+  assert.deepEqual([card.status, card.body.resumed], [200, false]);
+  await settle("quiet-card");
+  assert.deepEqual(await quiet("quiet-card"), done, "从答题卡答也一样");
+  assert.equal(JSON.parse((await fx.task("quiet-card")).questionHistory!).at(-1).answer, texts[2], "问答记录照样留着");
+  await waiting("quiet-gone"); await arm("quiet-gone"); await clearQuestion("quiet-gone");
+  assert.equal((await choose("quiet-gone", 3)).status, 200);
+  await settle("quiet-gone");
+  assert.deepEqual(await quiet("quiet-gone"), done, "提问已经撤掉也一样");
+  // 之后他另外交代的活照做：带上先前那个决定，但不拦着；这时挂着的自动复审是后来的，不被它收掉。
+  await db.update(freeWorkflowStates).set({ reviewArmed: true, reviewSource: "follow_up" }).where(eq(freeWorkflowStates.taskId, "quiet"));
+  const resumed = await adviceForTurn(await fx.task("quiet"), "把标题改短", undefined);
+  assert.match(resumed.note, /先前被问到[\s\S]*那时定的是到此为止[\s\S]*这一轮只做现在交代你的/);
+  assert.ok(!resumed.note.includes("不要再改代码"));
+  await resumed.told!();
+  assert.equal(await armed("quiet"), true);
+  // 补了话、任务没停在终态：照旧送给执行者。
+  await waiting("quiet-note");
+  assert.equal((await post("/tasks/quiet-note/free-workflow/advice/quiet-note-a/choose", { choice: 3, note: "把标题改短" })).status, 200);
+  await settle("quiet-note");
+  assert.match(turnsOf("quiet-note")[0]!.prompt, /把标题改短[\s\S]*不要再改代码/);
+  await waiting("quiet-paused");
+  await db.update(tasks).set({ status: "paused" }).where(eq(tasks.id, "quiet-paused"));
+  assert.equal((await post("/tasks/quiet-paused/answer", { answer: texts[2] })).status, 200);
+  await settle("quiet-paused");
+  assert.equal(turnsOf("quiet-paused").length, 1);
+  // 读完之后、落库之前那道题被别处定掉：整笔不算，提问不会被白白收掉。
+  await waiting("quiet-late");
+  await db.run(sql.raw("CREATE TRIGGER taken AFTER UPDATE OF question ON tasks WHEN NEW.id = 'quiet-late' BEGIN UPDATE review_advices SET status = 'superseded' WHERE task_id = 'quiet-late'; END"));
+  assert.equal((await choose("quiet-late", 3)).status, 409);
+  await db.run(sql.raw("DROP TRIGGER taken"));
+  assert.deepEqual([(await advice("quiet-late")).status, (await fx.task("quiet-late")).question], ["awaiting_user", adviceQuestionText(question())]);
+
+  // ── ⑧ ──
   await dbClient.execute("DROP INDEX review_advices_running_idx");
   const old = (id: string, launchedAt: string | null, createdAt: string) => adviceValues({ id, taskId: "legacy", trigger: "manual", status: "running", epoch: 0, launchedAt, createdAt });
   await db.insert(reviewAdvices).values([old("ran", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"), old("stuck", null, "2026-12-02T00:00:00.000Z"), old("stuck-2", null, "2026-12-03T00:00:00.000Z")]);

@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { questionAnswerAvailability, type QuestionAnswerInput } from "@navi/shared/questions";
 import type { Context } from "hono";
 import { decideAdviceBy } from "./advice/asked.js";
+import { AdviceMoved, afterHalt, haltAdvice, haltsQuietly } from "./advice/halt.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -81,12 +82,32 @@ export async function answerRouteFor(task: TaskRow) {
   return { origin, route, sideways };
 }
 
+const TAKEN = { status: 409 as const, body: { error: "问题已更新或已被答复，本次未投递，请刷新后查看" } };
+
+/** 答的是顾问那道题的「到此为止」：认领这一问、记下决定就完，不起执行者（advice/halt.ts）。 */
+async function recordHalt(c: Context, task: TaskRow, record: QuestionRecord): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
+  const botLedger = await botAnswerLedger(actorOf(c), task);
+  try {
+    if (!await claimQuestionAnswer(task, record, async (transaction) => {
+      await haltAdvice(transaction, task.id, { occupancy: task.waitOwnership!.question!.occupancy }, record.answer);
+      await botLedger?.(transaction, record);
+    })) return TAKEN;
+  } catch (error) {
+    if (error instanceof AdviceMoved) return TAKEN;
+    throw error;
+  }
+  bus.publish({ type: "task.question", taskId: task.id, updatedAt: record.answeredAt, question: null, questionOptions: null, questionItems: null, answeredQuestion: record });
+  await afterHalt(task.id);
+  return { status: 200, body: { answered: true, resumed: false, record } };
+}
+
 /** 认领这一问并把答复送进提问的那条会话。`handed` = 附件里核过、可以交给这条任务的那几份（uploads.ts）。 */
 export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionRecord, options: {
   attachments?: string[];
   handed?: HandableUploads;
 } = {}): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
   const taskId = task.id;
+  if (!options.attachments?.length && await haltsQuietly(task, record.answer)) return recordHalt(c, task, record);
   const attachments = options.attachments?.length ? { attachments: options.attachments } : {};
   const { route, sideways } = await answerRouteFor(task);
   const answerText = record.reply;
@@ -111,7 +132,7 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   };
   try {
     if (!await claimQuestionAnswer(task, record, onClaim)) {
-      return { status: 409, body: { error: "问题已更新或已被答复，本次未投递，请刷新后查看" } };
+      return TAKEN;
     }
   } catch (error) {
     if (error instanceof ReviewSuperseded) {

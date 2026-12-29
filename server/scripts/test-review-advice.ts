@@ -130,12 +130,15 @@ try {
     assert.equal((await fx.task(id)).question, adviceQuestionText(question()));
     assert.equal((await advices(id))[0]!.status, "awaiting_user");
   }
-  // 选「先这样」：到此为止，自动复审一并作罢。
+  // 选「先这样」：到此为止，自动复审一并作罢，也不叫醒执行者；决定在记录里看得到。
   const stopAnswer = await fx.post("/tasks/ask-requirement/free-workflow/advice/" + (await advices("ask-requirement"))[0]!.id + "/choose", { choice: 3 });
   assert.equal(stopAnswer.status, 200);
   await settle("ask-requirement");
-  assert.match(turnsOf("ask-requirement", "executor")[1]!.prompt, /不要再改代码/);
-  assert.equal(turnsOf("ask-requirement", "reviewer").length, 2, "选了到此为止就不再审");
+  assert.deepEqual(turnsOf("ask-requirement").map((turn) => turn.who), ["reviewer", "executor", "reviewer", "advisor"], "选了到此为止：执行者不响应，也不再审");
+  const halted = await fx.task("ask-requirement");
+  assert.deepEqual([halted.question, halted.status], [null, "done"]);
+  const [haltView] = (await fx.state("ask-requirement")).advices;
+  assert.deepEqual([haltView!.status, haltView!.decidedBy, haltView!.chosen, haltView!.quiet], ["decided", "user", 3, true]);
   // 不点选项、直接打一句：照他的话走，同时把选项给执行者，没答到就重新问。
   const typed = await fx.post("/tasks/ask-out_of_scope/answer", { answer: "那就别管草稿了" });
   assert.equal(typed.status, 200);

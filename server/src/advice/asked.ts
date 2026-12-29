@@ -7,7 +7,8 @@
 //    跟它没有关系。
 //
 // 什么时候算定了：
-//  · 点选项、在问答卡上答 —— 话落库的那一笔就定（`decideAdviceBy`），执行者起没起跑都一样，再选一次只会落空；
+//  · 点选项、在问答卡上答 —— 话落库的那一笔就定（`decideAdviceBy`），执行者起没起跑都一样，再选一次只会落空；选的是
+//    到此为止的没有话要送，那一笔只记决定（halt.ts）；
 //  · 直接打的一句 —— 起跑时先记下「这句是冲着这道题来的」（`linkAdviceReply`），送达落账（pending-messages.ts
 //    `markSent`）那一笔里才定（`decideDeliveredReplies`）。没送进去的不算；落账没写成会一直重试，决定跟着它走。
 // 还没送出去就撤回的，题回去等他重新选（`reopenAdviceDecision`）。
@@ -40,14 +41,15 @@ export function decisionIn(question: AdviceQuestion, text: string) {
   return { chosen: at < 0 ? null : at + 1, userReply: said };
 }
 
-type Message = { id: string; text: string };
+/** `id` 为 null = 没有话要送给执行者，只记决定。 */
+type Message = { id: string | null; text: string };
 
 async function decide(transaction: ConclusionTransaction, which: SQL, message: Message): Promise<string | null> {
   const row = (await transaction.select().from(reviewAdvices).where(which)).at(0);
   if (!row?.question) return null;
   await transaction.update(reviewAdvices).set({
     status: "decided", decidedBy: "user", decidedAt: now(), ...decisionIn(row.question, message.text), decisionMessageId: message.id,
-    briefPending: true, handedAt: null,
+    briefPending: true, handedAt: message.id ? null : now(),
   }).where(eq(reviewAdvices.id, row.id));
   return row.taskId;
 }
@@ -71,7 +73,7 @@ export async function linkAdviceReply(taskId: string, messageId: string): Promis
 }
 
 /** 这几条确认送到了：其中冲着某一道题来的，那一道就此定下来。交回动了哪些任务。 */
-export async function decideDeliveredReplies(transaction: ConclusionTransaction, sent: readonly Message[]): Promise<string[]> {
+export async function decideDeliveredReplies(transaction: ConclusionTransaction, sent: readonly { id: string; text: string }[]): Promise<string[]> {
   const moved: string[] = [];
   for (const message of sent) {
     const taskId = await decide(transaction, and(eq(reviewAdvices.decisionMessageId, message.id), eq(reviewAdvices.status, "awaiting_user"))!, message);

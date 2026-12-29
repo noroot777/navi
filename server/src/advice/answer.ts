@@ -16,6 +16,7 @@ import { answerTask } from "../task-answer.js";
 import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
 import { decideAdviceBy, decisionIn, linkAdviceReply } from "./asked.js";
+import { AdviceMoved, afterHalt, haltAdvice, haltsQuietly } from "./halt.js";
 import { stanceOf } from "./input.js";
 import { adviceMark, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
@@ -68,6 +69,16 @@ async function answerAdvice(c: Context, row: AdviceRow, text: string): Promise<R
     return answerTask(c, row.taskId, { answer: text, questionOccurrence: occurrence });
   }
   if (task.archived) return c.json({ error: "任务已归档，先取消归档再选", archived: true }, 409);
+  if (await haltsQuietly(task, text, row)) {
+    try {
+      await db.transaction((transaction) => haltAdvice(transaction, row.taskId, { adviceId: row.id }, text), { behavior: "immediate" });
+    } catch (error) {
+      if (error instanceof AdviceMoved) return stale();
+      throw error;
+    }
+    await afterHalt(row.taskId);
+    return c.json({ answered: true, resumed: false });
+  }
   const { flushPendingWhenTurnIdle, pendingMessageRow, publishPendingMessages } = await import("../pending-messages.js");
   const sent = await db.transaction(async (transaction) => {
     const current = (await transaction.select({ question: tasks.question }).from(tasks).where(eq(tasks.id, row.taskId))).at(0);

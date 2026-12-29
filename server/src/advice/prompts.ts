@@ -88,7 +88,7 @@ export function repairAdviceSection(row: AdviceRow): string {
   // 看驳回、由用户裁的：他的裁定和要点在交接正文里已经有了。
   if (row.trigger === "dispute" && row.decidedBy !== "advisor") return head;
   if (row.decidedBy === null) return `${head}\n它判断不了该怎么定，以上只供参考，照报告修。`;
-  if (row.decidedBy === "user") return `${head}\n${userPicked(row)}`;
+  if (row.decidedBy === "user") return `${head}\n${userPicked(row, false)}`;
   return head + (row.conclusion === "incomplete" ? "\n上面列的位置这一次全部改完。" : "") + (row.stance ? "" : stanceAsk(row));
 }
 
@@ -99,11 +99,13 @@ export function adviceWorkPrompt(row: AdviceRow): string {
     + `\n改完并验证后调 complete_task(taskId="${row.taskId}")。`;
 }
 
-function userPicked(row: AdviceRow): string {
+/** `now` = 这一轮就是他定这件事的那一轮；不是的话，先前选过「到此为止」不能拦住他后来又交代的活。 */
+function userPicked(row: AdviceRow, now: boolean): string {
   const choice = row.chosen !== null ? row.question?.choices[row.chosen - 1] : undefined;
   if (choice) {
     return `**用户选了：${adviceChoiceText(choice)}**\n`
-      + (choice.stop ? "也就是到此为止：不要再改代码，把现状跟用户说清楚，然后正常收尾。"
+      + (choice.stop ? now ? "也就是到此为止：除了他另外补的那句，不要再改代码；把现状跟用户说清楚，然后正常收尾。"
+        : "那时定的是到此为止，这件事不要自己接着追；这一轮只做现在交代你的。"
         : "这是用户的决定，照它做；跟审查报告冲突的地方以它为准。");
   }
   const question = row.question;
@@ -124,7 +126,7 @@ export function userDecisionNote(row: AdviceRow, previous: AdviceRow | null, sai
   const source = row.submission ? row : previous;
   const report = row.runId && row.round !== null ? freeReviewReportPath(row.taskId, row.runId, row.round) : null;
   return `\n\n(Navi：${said ? "上面这句是用户被问到下面这件事之后说的" : `用户先前被问到下面这件事，已经定了，原话是：${row.userReply ?? "（没有留下）"}`}。\n${source ? `${adviceBody(source)}\n` : ""}`
-    + (report ? `对应的审查报告：${report}\n` : "") + `${userPicked(row)}\n`
+    + (report ? `对应的审查报告：${report}\n` : "") + `${userPicked(row, said)}\n`
     + `改了代码的话，验证后调 complete_task(taskId="${row.taskId}")。)`;
 }
 

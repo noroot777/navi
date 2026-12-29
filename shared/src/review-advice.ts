@@ -46,7 +46,7 @@ export interface AdviceChoice {
   sees: string;
   /** 你会失去什么。 */
   loses: string;
-  /** 选它之后不再改代码，到此为止。 */
+  /** 选它之后不再改代码，到此为止；不补话的话也不叫醒执行者。 */
   stop?: boolean;
   /** 看执行者驳回时才有：选它等于哪一档裁定。 */
   resolution?: FreeReviewDisputeResolution | null;
@@ -138,6 +138,8 @@ export interface ReviewAdvice {
   /** 用户选了第几个（从 1 起）；自己写了答复、没照选项答时为 null，原话在 `userReply`。 */
   chosen: number | null;
   userReply: string | null;
+  /** 用户选了到此为止：只记下决定，没有叫醒执行者，会话里也就没有那句答复。 */
+  quiet: boolean;
   /** 看驳回时顾问（或用户）下的裁定。 */
   resolution: FreeReviewDisputeResolution | null;
   stance: ReviewAdviceStance | null;

@@ -50,10 +50,11 @@ export function adviceRuledText(advice: ReviewAdvice): string | null {
 }
 
 /**
- * 用户自己定了什么，写在同一颗气泡里。只有看驳回的写：其余的那一下是答一道提问，会话里紧跟着就有那句答复。
+ * 用户自己定了什么，写在同一颗气泡里。看驳回的、和没有叫醒执行者的（`quiet`）才写：其余的那一下是答一道提问，会话里
+ * 紧跟着就有那句答复。
  */
 export function adviceUserPick(advice: ReviewAdvice): string | null {
-  if (advice.trigger !== "dispute" || advice.decidedBy !== "user" || advice.overturned) return null;
+  if ((advice.trigger !== "dispute" && !advice.quiet) || advice.decidedBy !== "user" || advice.overturned) return null;
   const choice = advice.chosen ? advice.question?.choices[advice.chosen - 1] : null;
   if (choice) return choice.label;
   return advice.resolution ? RESOLUTIONS[advice.resolution].button : null;
