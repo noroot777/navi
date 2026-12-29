@@ -177,6 +177,11 @@ try {
   assert.deepEqual(Object.fromEntries((await list("Wt")).map((item) => [item.path, item.state ?? "在"])), {
     "docs/合进来.html": "在", "docs/后来改.html": "changed", "docs/后来删.html": "missing", "tmp/没提交.png": "missing",
   }, "看的是合并进来的那一份；没合进来的，仓库里碰巧同名的不冒充");
+  // 头一次验收没东西可合、补了提交才合进来的：台账上记的还是头一次那个提交。
+  await db.update(tasks).set({ acceptedMergeCommit: git(repo, "rev-list", "--max-parents=0", "HEAD") }).where(eq(tasks.id, "Wt"));
+  assert.deepEqual(Object.fromEntries((await list("Wt")).map((item) => [item.path, item.state ?? "在"])), {
+    "docs/合进来.html": "在", "docs/后来改.html": "在", "docs/后来删.html": "missing", "tmp/没提交.png": "missing",
+  }, "记下的那一版里没有、仓库现在有的，照样找得到");
 
   // ── 5. 断线补录 ─────────────────────────────────────────────────────────────
   const { replayUndeliveredMcpCalls } = await import("../src/mcp-handoff.js");

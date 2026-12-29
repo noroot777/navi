@@ -46,17 +46,24 @@ const SETTLE_MS = 5000;
 const git = (root: string, args: string[]) => exec("git", ["--no-optional-locks", "-C", root, ...args], { maxBuffer: 32 * 1024 * 1024 })
   .then(({ stdout }) => new Set(stdout.split("\0").filter(Boolean)));
 
-/** 工作区清掉以后，合并进来的那一版里有没有它、合并之后又变过没有。 */
+/**
+ * 工作区清掉以后，合并进来的那一版里有没有它、合并之后又变过没有。
+ *
+ * 那一版里没有的，再看仓库现在的提交里有没有：验收分几次才做完的（头一次没东西可合、补了提交再点一次），
+ * 台账上记的还是头一次那个提交。这种说不出后来变没变，就不说。
+ */
 async function mergedCopies(root: string, task: typeof tasks.$inferSelect, paths: string[]) {
   const version = task.acceptedMergeCommit ?? task.acceptedPendingTree ?? "HEAD";
   const spec = ["--", ...paths.map((path) => `:(literal)${path}`)];
   const none = () => new Set<string>();
   if (!paths.length) return { present: none(), changed: none() };
-  const [present, changed] = await Promise.all([
-    git(root, ["ls-tree", "--name-only", "-z", version, "--", ...paths]).catch(none),
+  const filesIn = (tree: string) => git(root, ["ls-tree", "--name-only", "-z", tree, "--", ...paths]).catch(none);
+  const [merged, current, differs] = await Promise.all([
+    filesIn(version),
+    filesIn("HEAD"),
     git(root, ["diff", "--name-only", "--relative", "-z", version, ...spec]).catch(none),
   ]);
-  return { present, changed };
+  return { present: new Set([...merged, ...current]), changed: new Set([...merged].filter((path) => differs.has(path))) };
 }
 
 async function changedSince({ abs, listed, said }: Candidate, info: { size: number; mtime: Date }): Promise<boolean> {
