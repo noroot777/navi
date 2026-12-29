@@ -2,7 +2,7 @@
 //
 //   ① 执行者驳回：纯技术的由顾问定、直接往下走，用户能推翻；用起来有区别的摆给用户选；没设顾问 / 没问成照旧等用户；
 //   ② 手动请：没设顾问、任务在跑、已经在问时说清为什么不行；定下来的派给执行者，用户能推翻并说要怎么做；
-//   ③ 服务重启：没起跑的补起、交过卷的照卷子办、没交的按没问成收、欠着的那一笔补办、任务已经换方向的作废；
+//   ③ 服务重启：没起跑的补起、交过卷又自己跑完的照卷子办（停没停说不清的见 test-review-advice-stop.ts）、没交的按没问成收、欠着的那一笔补办、任务已经换方向的作废；
 //   ④ 接力：结论、表态、选择都带过去；正在问的那一次收成没问成；执行器主键和欠着的那一笔不带；
 //   ⑤ 卷子校验：各结论的必填项、选项的字数和推荐、看驳回时的几条。
 import assert from "node:assert/strict";
@@ -163,7 +163,8 @@ try {
   const said = submittedAdviceOf(paper({ conclusion: "wrong_approach", sites: [], alternative: "换个做法" }), { dispute: false, canDefer: false });
   await put("r-fresh", {});
   await put("r-lost", { launchedAt });
-  await put("r-said", { launchedAt, ...said });
+  await put("r-said", { launchedAt, sessionId: "r-said-advisor", ...said });
+  await db.insert(sessions).values({ id: "r-said-advisor", taskId: "r-said", role: "advisor", agentType: "opencode", executor: "opencode", startedAt: launchedAt, endedAt: launchedAt });
   await put("r-owed", { launchedAt, ...said, status: "decided", decidedBy: "advisor", resumeEpoch: 0 });
   await put("r-old", { launchedAt, ...said, status: "decided", decidedBy: "advisor", resumeEpoch: -1 });
   await put("r-moved", { launchedAt, epoch: -5 });
@@ -172,7 +173,7 @@ try {
   const after = async (id: string) => [(await advices(id))[0]!.status, turnsOf(id).map((turn) => turn.who).join()];
   assert.deepEqual(await after("r-fresh"), ["decided", "advisor"], "没起跑的补起");
   assert.deepEqual(await after("r-lost"), ["failed", ""], "回合没了、没交卷：没问成");
-  assert.deepEqual(await after("r-said"), ["decided", "executor"], "交过卷：照卷子办");
+  assert.deepEqual(await after("r-said"), ["decided", "executor"], "交过卷、自己跑完的：照卷子办");
   assert.deepEqual(await after("r-owed"), ["decided", "executor"], "欠着的那一笔补办");
   assert.deepEqual(await after("r-old"), ["decided", ""], "任务起过别的回合：不补办");
   assert.deepEqual(await after("r-moved"), ["superseded", ""], "任务换了方向：作废");

@@ -161,6 +161,7 @@ export async function continueTask(
   // 而不是硬写 "claude"（该任务是 codex 时，错误会挂到一个从没参与过的智能体名下）。
   const agentType = opts.agent ?? (head?.agentType as AgentType) ?? "claude";
   let handle: RunHandle | undefined;
+  let ranIn: string | null = null; // 进程起来了的话，这一轮跑在哪条会话上
   const priorStatus = head ? taskStartStatus(head) : null;
   let goalStartFrom: TaskStatus | null = goalExecution && priorStatus && !["running", "queued"].includes(priorStatus) ? priorStatus : null;
   // 同 runTask：基线降级在解析工作目录那一刻就落了库，说明却写在 spawn 之后，所以这两件
@@ -548,6 +549,7 @@ export async function continueTask(
     };
     if (reviewStart) await commitReviewTurnDelivery(taskId, reviewStart, handle.detached, persistRunner, sessId, { model: ex.model ?? null, reasoningEffort: ex.reasoningEffort ?? null });
     else await persistRunner(db);
+    ranIn = sessId;
     // 两条分支都算开了一个回合：开始就落行,收尾时按同一身份补 ended_at（见 session-turns.ts）。
     await openTurn({
       sessionId: sessId, taskId, cwd, startedAt: turnStart,
@@ -672,7 +674,7 @@ export async function continueTask(
       systemTurn: !!opts.system,
       undeliveredText: userText + attachmentsPrompt(opts.attachments),
       undeliveredHeld: !!opts.pendingMessageIds?.length,
-      resumeSessionId: opts.resumeSessionId,
+      resumeSessionId: opts.resumeSessionId, sessionId: ranIn,
       stopped, baseFallback, baseFallbackTold,
     });
   } finally {

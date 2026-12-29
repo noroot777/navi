@@ -143,6 +143,7 @@ async function runHeldTask(
   const turn = opts.turnHeld ? reclaimTurn(taskId, opts.turnHeld, "single") : await claimOwnTurn(taskId);
   if (!turn) return;
   let handle: RunHandle | undefined;
+  let ranIn: string | null = null; // 进程起来了的话，这一轮跑在哪条会话上
   let invocationAgent: AgentType | undefined;
   // 解析工作目录那一刻就可能把登记的基线**落库换掉**了(persistBaseFallback)，而说明写在
   // 下面 spawn 成功之后 —— 所以这两件事得挂在 try 外面，失败那条路才补得上同一句话
@@ -342,6 +343,7 @@ async function runHeldTask(
     };
     await db.insert(sessions).values(sessRow);
     // 回合开始就落一行：收尾那下写不成时,「开了没收口」才有据可查(光靠计数对不出位置)。
+    ranIn = sessId;
     await openTurn({ sessionId: sessId, taskId, cwd: ws.path, startedAt: turnStart });
 
     const out = createWriteStream(join(runDir, `${sessId}.md`), { flags: "a" });
@@ -387,7 +389,7 @@ async function runHeldTask(
     const [restored] = await db.select().from(tasks).where(eq(tasks.id, taskId));
     const status = stopped ?? (goalHeld || (failedTask?.goalTurn && restored?.followUpFrom === "paused") ? "paused" : "failed");
     await setTaskStatus(taskId, status);
-    await afterSettlement(taskId, status, false, false, "single", true, !stopped);
+    await afterSettlement(taskId, status, false, false, "single", true, !stopped, { sessionId: ranIn, stopped });
     // **这一轮已经给出结论了,别再对调用方说「尚未启动」**。
     //
     // 启动回执平时由 `trackRun` → `adoptRun` 发(「真 agent 被消费循环接手」),所以 spawn

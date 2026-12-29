@@ -125,6 +125,7 @@ export async function settleSingleRunTurn(s: SingleRunSettlement): Promise<void>
         role,
         !!doneEvent,
         executionFailed,
+        { sessionId: sessId, stopped },
       ),
     ));
     if (gaveUp.length) {

@@ -31,6 +31,12 @@ import { settleAdviceTurn } from "./advice/run.js";
 import { adviceAfterExecutorTurn } from "./advice/answer.js";
 import { settleTurnHandoffs } from "./monitor-turn-handoff.js";
 
+/**
+ * 这一轮是怎么收的场，由收尾的那一方当场交进来：跑在哪条会话上（没起来就是 null）、是不是被停的。落位状态和
+ * `turnOk` 都表达不了「被停」，事后去库里找会话又可能找不到，所以要用它的结算（顾问）只认这一份。
+ */
+export type TurnEnding = { sessionId: string | null; stopped: StopSettle | null };
+
 async function setStatus(
   taskId: string,
   status: Parameters<typeof setTaskStatus>[1],
@@ -53,9 +59,10 @@ export async function afterSettlement(
   role: SessionRole = "single",
   exitObserved = true,
   executionFailed = false,
+  ending?: TurnEnding,
 ) {
   try {
-    await settlementHooks(taskId, status, confirmedDone, turnOk, role, exitObserved, executionFailed);
+    await settlementHooks(taskId, status, confirmedDone, turnOk, role, exitObserved, executionFailed, ending);
   } catch (error) {
     // Review orchestration is a post-settlement side effect. A failure here must
     // never rewrite an already-settled worker/reviewer status.
@@ -83,9 +90,10 @@ export async function settlementHooks(
   role: SessionRole = "single",
   exitObserved = true,
   executionFailed = false,
+  ending?: TurnEnding,
 ): Promise<void> {
   // 顾问那一轮最先收：它不是任务的执行，也不是审查，后面几条都不该看见它。
-  if (await settleAdviceTurn(taskId, role)) return;
+  if (await settleAdviceTurn(taskId, role, ending)) return;
   // 讨论的每一段（连同合稿）都是旁路回合，排在审查那一路之前收：交给它会被当成普通回合去消费预约、推审查链。
   if (await settleDiscussionTurn(taskId, turnOk, role)) return;
   const handled = await handleFreeWorkflowSettlement(taskId, status, confirmedDone, turnOk, role, exitObserved, executionFailed);

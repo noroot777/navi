@@ -223,7 +223,7 @@ async function finishStoppedSteer(
       clearTurnStart(message.taskId);
       await reconcileTurnBaseline(message.taskId, settled.confirmedDone);
       if (!settled.nativeTurn) {
-        await afterSettlement(message.taskId, settled.status, settled.confirmedDone, false);
+        await afterSettlement(message.taskId, settled.status, settled.confirmedDone, false, undefined, undefined, undefined, { sessionId: null, stopped });
       }
       await appendTaskTimeline(
         message.taskId,

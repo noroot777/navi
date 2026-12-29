@@ -7,7 +7,8 @@
 // 几条不变量：
 // ① 推进只在结算里做，交卷只落库（同 talk/segments.ts ③）：回合还没放锁就推进，下一轮起不来。
 // ② **顾问坏了不拖累任务**：起不来、超时、没交卷、服务重启时回合没了，都收成 failed、写明原因，接着走没有
-//    顾问时的那条路。只有被人按停的那一种不自动往下走 —— 按停的意思不是「那就直接改吧」。
+//    顾问时的那条路。只有被人按停的那一种不自动往下走 —— 按停的意思不是「那就直接改吧」，交过卷的也一样。停没停由
+//    收尾的那一方交进来；重启后只剩库里的记录，说不清停没停的，交上来的卷子也不照办。
 // ③ 「接下来那一笔」是持久的（`resume_epoch`）：收尾那一笔事务里记下欠着，办之前认领，重启后照着补办。它只对
 //    那一刻的方向世代有效，任务起过别的回合就自动作废，不需要谁去清。
 // ④ 全程不依赖顾问的会话被谁续：角色是 `advisor`，挑会话按角色认（turn-session-pick.ts），谁都接不到它。
@@ -16,9 +17,11 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { freeReviewRounds, reviewAdvices, sessions, tasks } from "../db/schema.js";
+import { readExitCode } from "../executors/detached-child.js";
 import { releaseFreeWorkflowAction, tryAcquireFreeWorkflowAction } from "../free-workflow-lock.js";
 import { handoffBlockReason } from "../handoff-guard.js";
-import { claimOwnTurnWhenReady as claimOwnTurn, continueWhenIdle, isTurnClaimed, releaseTurn, stopTask, turnIdentity } from "../runs.js";
+import { claimOwnTurnWhenReady as claimOwnTurn, continueWhenIdle, isCanceling, isTurnClaimed, releaseTurn, stopTask, takeStopped, turnIdentity } from "../runs.js";
+import type { TurnEnding } from "../settle-status.js";
 import { id, now } from "../util.js";
 import { concludeAdvice, deliverOwed } from "./decide.js";
 import { submittedAdviceOf } from "./input.js";
@@ -32,12 +35,17 @@ type TaskRow = typeof tasks.$inferSelect;
 /** 一次询问最长等多久。看材料、读代码、写判断，正常十来分钟；过了这个数多半是卡住了。 */
 export const ADVICE_TIMEOUT_MS = 30 * 60_000;
 
+const STOPPED = "被停下了";
+
 const SUBMITTED_BUT_LINGERING = "交卷之后迟迟没有结束，回合由 Navi 停下";
 
 /** 顾问那一轮在回合锁上的身份：起跑时是旁路，服务重启接回来的那一次按会话的角色记。 */
 const advisorTurn = (role: string | undefined): boolean => role === "side" || role === "advisor";
 
 const timers = new Map<string, NodeJS.Timeout>();
+
+/** 到点由我们停下、还没结算的那几次，和为什么停。库里的 `endedNote` 是同一件事，留给重启之后看。 */
+const overdue = new Map<string, string>();
 
 export const taskRow = async (taskId: string): Promise<TaskRow | null> =>
   (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0) ?? null;
@@ -85,25 +93,33 @@ function clearDeadline(adviceId: string): void {
   timers.delete(adviceId);
 }
 
-function armDeadline(row: AdviceRow): void {
+function armDeadline(row: AdviceRow, delay?: number): void {
   if (!row.deadlineAt) return;
   clearDeadline(row.id);
   const timer = setTimeout(() => { void expireAdvice(row.id).catch((error) => console.error(`[navi] 顾问超时没收掉 ${row.id}:`, error)); },
-    Math.max(0, new Date(row.deadlineAt).getTime() - Date.now()));
+    delay ?? Math.max(0, new Date(row.deadlineAt).getTime() - Date.now()));
   timer.unref();
   timers.set(row.id, timer);
 }
 
-/** 到点还没收尾：先把原因写下，再停它的回合（停了之后由结算照这个原因收）；没有回合可停就当场收。 */
+/**
+ * 到点还没收尾：停它的回合，由结算照记下的原因收；没有回合可停就当场收。原因跟停的那一下同步记，结算才分得清是到点
+ * 停的还是用户按的停；已经在停、在收尾的不去抢，等它自己结算。
+ */
 export async function expireAdvice(adviceId: string): Promise<void> {
   const row = await adviceById(adviceId);
   if (row?.status !== "running") return;
   // 卷子已经交了、只是迟迟不收尾：停掉回合，照它交的办（结算那一头也这么判）。
   const reason = row.submission ? null : `超过 ${Math.round(ADVICE_TIMEOUT_MS / 60_000)} 分钟没有交卷，已经停下`;
-  await moveAdvice(adviceId, "running", { endedNote: reason ?? SUBMITTED_BUT_LINGERING });
-  if (row.launchedAt && advisorTurn(turnIdentity(row.taskId)?.role) && stopTask(row.taskId, "canceled")) return;
-  if (reason) await failAdvice(adviceId, reason);
-  else await concludeAdvice(row);
+  const turn = turnIdentity(row.taskId);
+  if (row.launchedAt && advisorTurn(turn?.role)) {
+    if (turn?.windDown || isCanceling(row.taskId) || !stopTask(row.taskId, "canceled")) return armDeadline(row, 60_000);
+    const endedNote = reason ?? SUBMITTED_BUT_LINGERING;
+    overdue.set(row.id, endedNote);
+    await moveAdvice(row.id, "running", { endedNote });
+    return;
+  }
+  await closeAbandoned(row, reason ?? "它的回合已经不在了");
 }
 
 /** 顾问的一次询问收掉（不再有回合归它）。只有还在跑的那一条收得掉；收掉了交回新的那一行。 */
@@ -111,6 +127,7 @@ export async function closeAdvice(row: Pick<AdviceRow, "id" | "taskId">, patch: 
   const closed = await moveAdvice(row.id, "running", patch);
   if (!closed) return null;
   clearDeadline(row.id);
+  overdue.delete(row.id);
   await dropMaterials(row.taskId, row.id);
   return closed;
 }
@@ -150,23 +167,56 @@ export async function submitAdvice(taskId: string, raw: Record<string, unknown>,
 }
 
 /** 顾问回合结束时的结算。true = 这一回合归顾问，别的结算都不要再走（它不是任务的执行，也不是审查）。 */
-export async function settleAdviceTurn(taskId: string, role: string): Promise<boolean> {
+export async function settleAdviceTurn(taskId: string, role: string, ending?: TurnEnding): Promise<boolean> {
   if (role !== "advisor") return false;
-  const row = await runningAdvice(taskId);
+  let row = await runningAdvice(taskId);
   if (!row?.launchedAt) return true;
-  // `endedNote` 在跑着的时候就有 = 是到点由我们停的（`expireAdvice`），不是用户按的停。
-  if (row.endedNote) {
-    if (row.submission) await concludeAdvice(row);
-    else await failAdvice(row.id, row.endedNote);
+  const sessionId = ending?.sessionId ?? null;
+  if (row.sessionId && sessionId && row.sessionId !== sessionId) return true; // 收尾的不是它的回合
+  // 老版本起跑的那一次没记会话：此刻收尾的就是它，补上，会话里它说的话才归得到这一次。
+  if (!row.sessionId && sessionId) row = await moveAdvice(row.id, "running", { sessionId });
+  if (!row) return true;
+  // 收尾已经取过停止标记，用户才按的停（到点那一下不会赶在这时候，见 `expireAdvice`）：照样算，也别把标记漏给下一轮。
+  if (takeStopped(taskId)) {
+    await failAdvice(row.id, STOPPED, "stopped");
     return true;
   }
-  const session = row.sessionId
-    ? (await db.select({ stoppedAs: sessions.stoppedAs }).from(sessions).where(eq(sessions.id, row.sessionId))).at(0) : undefined;
+  // 到点由我们停的（`expireAdvice`），不是用户按的停。
+  const expired = overdue.get(row.id) ?? row.endedNote;
+  if (expired) {
+    if (row.submission) await concludeAdvice(row);
+    else await failAdvice(row.id, expired);
+    return true;
+  }
   // 按停优先于已经交了卷：停下的意思不是「照它说的接着改」（同讨论、辩论的那一段）。卷子留在记录里看得到。
-  if (session?.stoppedAs) await failAdvice(row.id, "被停下了", "stopped");
+  if (ending?.stopped) await failAdvice(row.id, STOPPED, "stopped");
+  else if (!ending) await failAdvice(row.id, "确认不了它的回合是不是被停下的，就没有往下走", "stopped");
   else if (row.submission) await concludeAdvice(row);
-  else await failAdvice(row.id, session ? "说完了却没有交卷，或中途断了" : "回合没能起来");
+  else await failAdvice(row.id, sessionId ? "说完了却没有交卷，或中途断了" : "回合没能起来");
   return true;
+}
+
+/**
+ * 回合没了、又没有收尾的那一方可问（重启对账、到点时已经没有回合）：库里的记录说不说得清它停没停。会话收过尾就看
+ * 那一笔；没收尾的，进程留下的退出码是 0 = 自己跑完的（被停的写不出 0）；其余（没有关联、会话找不到、没有退出码）
+ * 都是说不清。
+ */
+async function recordedEnding(row: AdviceRow): Promise<"stopped" | "ran_out" | "unknown"> {
+  // 到点由我们停的，起停的原因已经写下了。
+  if (row.endedNote) return "ran_out";
+  const session = row.sessionId ? (await db.select({ stoppedAs: sessions.stoppedAs, endedAt: sessions.endedAt, rc: sessions.agentRcPath })
+    .from(sessions).where(eq(sessions.id, row.sessionId))).at(0) : undefined;
+  if (session?.stoppedAs) return "stopped";
+  return session?.endedAt || (session?.rc && readExitCode(session.rc) === 0) ? "ran_out" : "unknown";
+}
+
+/** 没有回合会来结算的那一次，按库里的记录收：交了卷、又说得清是自己跑完的才照办；没交卷就是没问成，`gone` 说为什么。 */
+async function closeAbandoned(row: AdviceRow, gone: string): Promise<void> {
+  const how = await recordedEnding(row);
+  if (how === "stopped") await failAdvice(row.id, STOPPED, "stopped");
+  else if (!row.submission) await failAdvice(row.id, gone);
+  else if (how === "ran_out") await concludeAdvice(row);
+  else await failAdvice(row.id, `${gone}，确认不了是不是被停下的，就没有往下走`, "stopped");
 }
 
 /** 执行者的一轮正常收完之后：它这一轮里驳回过审查意见、又设了顾问的，现在去问。 */
@@ -249,7 +299,7 @@ export async function requestAdvice(taskId: string, userNote: string | null): Pr
 }
 
 /**
- * 启动对账（排在 reattach 之后）：接回来的顾问回合重新计时；死在半路的，交过卷的照卷子办、没交的按没问成收；
+ * 启动对账（排在 reattach 之后）：接回来的顾问回合重新计时；死在半路的按库里的记录收（`closeAbandoned`）；
  * 收完了、接下来那一笔还欠着的补办。
  */
 export async function reconcileAdvices(): Promise<void> {
@@ -273,8 +323,7 @@ export async function reconcileAdvices(): Promise<void> {
         if (row.resumeEpoch === task.directionEpoch || row.status === "awaiting_user") await deliverOwed(row);
       } else if (!row.launchedAt && row.trigger !== "dispute" && task.directionEpoch === row.epoch) await launchAdvice(row);
       else if (task.directionEpoch > row.epoch + 1) await failAdvice(row.id, "服务重启之后，任务已经换了方向", "superseded");
-      else if (row.submission) await concludeAdvice(row);
-      else await failAdvice(row.id, "服务重启时它的回合已经不在了");
+      else await closeAbandoned(row, "服务重启时它的回合已经不在了");
     } catch (error) {
       console.error(`[navi] 顾问记录对账失败 ${row.id}:`, error);
     }

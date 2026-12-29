@@ -257,7 +257,7 @@
     "test:workflow-run": "tsx scripts/test-workflow-run.ts",
     "test:workflow-gate": "tsx scripts/test-workflow-gate.ts",
     "//test:review-advice": "顾问（走真派发链，只换掉外部 CLI）：首次熔断问一次且修复在它之后、五种结论的去向、执行者拒绝后继续修、又熔断带着建议和表态找用户、没设顾问时交接逐字节照旧、没交卷/起不来/超时照常修复、被停不自动开修；执行者驳回由顾问定且可推翻、手动请、重启对账、接力、卷子校验；旧选项答不到新问题、裁定后断电补发一次修复、看驳回的也能表态拒绝、顾问误调驳回工具被拒、选择题写库失败会补上且期间不许开修。",
-    "test:review-advice": "tsx scripts/test-review-advice.ts && tsx scripts/test-review-advice-dispute.ts && tsx scripts/test-review-advice-recovery.ts && tsx scripts/test-review-advice-decision.ts",
+    "test:review-advice": "tsx scripts/test-review-advice.ts && tsx scripts/test-review-advice-dispute.ts && tsx scripts/test-review-advice-recovery.ts && tsx scripts/test-review-advice-stop.ts && tsx scripts/test-review-advice-decision.ts",
     "//test:discussion": "回复框里 @ 人选「讨论」：第一轮互相看不到、到轮数收和各方都表态谈拢才提前收、中途改任务执行器不换人（走真派发链）、附件给到每一方第一段、背景是发起时截下的副本、时间线带讨论身份、三方轮流、每一段都送到「只说话不改文件」、说完交主执行器合稿且任务状态与验收阶段原样（没有闸口）、停下和没交卷如实记下且能重新发起、讨论期间用户的话排着、辩论与讨论同表不串、重启对账；删掉一整场（各会话里那几段、记录、目录、之后讨论的背景副本都清掉、下一轮重建）与删消息时背景副本跟着抹。",
     "test:discussion": "tsx scripts/test-discussion.ts && tsx scripts/test-discussion-dispatch.ts && tsx scripts/test-discussion-delete.ts",
     "test:discussion-delete": "tsx scripts/test-discussion-delete.ts",
