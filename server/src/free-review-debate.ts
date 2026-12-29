@@ -29,6 +29,7 @@ import type {
 import { MAX_FREE_REVIEW_DEBATE_EXCHANGES } from "@navi/shared/free-workflow";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { bus } from "./bus.js";
+import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
 import { db } from "./db/index.js";
 import {
   freeReviewDebates,
@@ -220,6 +221,7 @@ export async function startFreeReviewDebate(
       if (await activeDebateOf(taskId)) throw new Error("已经有一轮辩论正在进行");
       const { discussionHolds } = await import("./discussion.js");
       if (await discussionHolds(taskId)) throw new Error("这条任务上正在讨论，说完再开辩论");
+      if (await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
       // 好好辩完的那条挡住再辩：同一份报告挂两条辩完的记录，只会让「到底以哪条为准」
       // 变成新问题——该裁定了，或者再派一轮审查。**中断的不挡**：那是系统没让人说完
       // （回合崩了 / 没交卷），把用户的出路一起关掉是拿自己的失败惩罚他。

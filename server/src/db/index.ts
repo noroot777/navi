@@ -9,6 +9,7 @@ import { OWN_MONITOR_KIND } from "@navi/shared/monitor";
 import { ensureChatSchema } from "./schema-chat.js";
 import { ensureHandoffTokenUnique } from "./handoff-token-index.js";
 import { ensureFreeWorkflowSchema } from "./schema-free-workflow.js";
+import { ensureReviewAdviceSchema } from "./schema-review-advice.js";
 import { ensureAcceptGateSchema } from "./schema-accept-gate.js";
 import { ensureTaskBackgroundSchema } from "./schema-task-background.js";
 import { ensureTaskFailureSchema } from "./schema-task-failure.js";
@@ -414,6 +415,7 @@ export async function ensureSchema() {
   }
   await ensureChatSchema(client);
   await ensureFreeWorkflowSchema(client);
+  await ensureReviewAdviceSchema(client);
   await ensureTaskNoticeSchema(client);
   await ensureTaskReadsSchema(client);
   await ensureProjectOrderRevisionsSchema(client);

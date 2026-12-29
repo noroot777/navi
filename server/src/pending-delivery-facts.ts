@@ -18,6 +18,7 @@ import { queueBlockerDetails, type QueueBlocker } from "./queues.js";
 import { reviewDeliveryBlocked, reviewDeliveryFrom } from "./review-ownership.js";
 import { dispatchHoldOf, type DispatchHold } from "./task-hold.js";
 import { discussionHolds } from "./discussion.js";
+import { adviceHolds } from "./advice/store.js";
 
 type Row = typeof scheduledMessages.$inferSelect;
 type TaskRow = typeof tasks.$inferSelect;
@@ -40,6 +41,8 @@ export interface DeliveryFacts {
   prerequisiteWait: false | "prerequisites" | "launch";
   /** 这条任务上正在讨论（连同写合稿）：讨论期间用户发的话一律排着，说完再发（discussion.ts）。 */
   discussing: boolean;
+  /** `discussing` 里等的是顾问，不是讨论。 */
+  advising: boolean;
   /** 这条是自动唤醒、而它要叫醒的 Bot 已暂停（pending-verdict.ts `botAutoWake`）：用户自己按的，等多久都不算滞留。 */
   botPaused: boolean;
   /** Bot 的回报里只剩暂缓着的几件（还是那一回、此刻被遮住，bot/wake.ts）：等遮的东西过去，不算滞留。 */
@@ -85,7 +88,9 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
   const judged = deliveryVerdict(m, t ? { ...t, queueBlocked, groupPaused, dispatchHeld: !!dispatchHold, monitorSource, reviewBlocked, botPaused, conversation: !!bot,
     reviewUncertain: t.waitOwnership?.start?.phase === "uncertain" } : null, at);
   // 讨论只挡「送」：取消（任务没了、来源失效）照旧当场取消。托盘的等待说明也要它（任务在跑时同样在等讨论）。
-  const discussing = t?.mode === "single" && await discussionHolds(m.taskId);
+  // 顾问在看方向、或者看完接下来那一笔还没办时同理（advice/store.ts `adviceHolds`）。
+  const advising = t?.mode === "single" && await adviceHolds(m.taskId);
+  const discussing = advising || (t?.mode === "single" && await discussionHolds(m.taskId));
   const waited: DeliveryVerdict = (prerequisiteWait || discussing) && judged.action === "deliver" ? { action: "wait" } : judged;
   // Bot 的回报：一件可送的都没有 —— 有暂缓的（还是那一回、此刻被遮住）就等，全作废了才取消（bot/wake.ts 文件头）。
   const wake = waited.action !== "cancel" ? await botWakeFate(m) : null;
@@ -95,7 +100,7 @@ export async function deliveryVerdictOf(m: Row & AfterGate, t: TaskRow | null, a
     ? { action: "cancel", reason: "回报里的事都已经过去了（处理掉了或又有了新的一回），或所在项目 Bot 已经看不见了" }
     : staleSchedule ? { action: "cancel", reason: staleSchedule }
     : wake === "defer" && waited.action === "deliver" ? { action: "wait" } : waited;
-  return { verdict, facts: { checkpointFollowUp, needQueueCheck, queueBlocked, queueBlocking, groupPaused, dispatchHold, prerequisiteWait, discussing, botPaused, botWakeDeferred: wake === "defer" } };
+  return { verdict, facts: { checkpointFollowUp, needQueueCheck, queueBlocked, queueBlocking, groupPaused, dispatchHold, prerequisiteWait, discussing, advising, botPaused, botWakeDeferred: wake === "defer" } };
 }
 
 /** 挂着开工请求、起点还没定下：起跑要等放行那一路（见 launch-request.ts）。 */

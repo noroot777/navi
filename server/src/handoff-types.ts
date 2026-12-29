@@ -115,6 +115,8 @@ export interface HandoffFreeReviewRound {
   disputeResolutionNote?: string | null;
   // 驳回未裁定时被用户新派的审查取代的时刻；不带过去，对端会把它当成还欠着裁定。
   disputeSupersededAt?: string | null;
+  // 谁裁的（user / advisor）；老载荷没有 = 用户裁的。
+  disputeRuledBy?: string | null;
   // 同类问题承接（review-recurrence.ts）：发过的清单编号与审查者声明的承接。不带过去，对端
   // 那条谱系就断了 —— 熔断按承接现算，跨机器之后照样要算得出来。老载荷没有 = 没有。
   historyRefs?: string[] | null;
@@ -178,6 +180,8 @@ export interface HandoffFreeWorkflowPayload {
   state: HandoffFreeWorkflowState | null;
   runs: HandoffFreeReviewRun[];
   events: HandoffFreeWorkflowEvent[];
+  // 顾问记录（advice/handoff.ts）；老载荷没有 = 没问过。
+  advices?: import("./advice/handoff.js").HandoffAdvice[] | null;
 }
 
 export interface HandoffSessionRow {

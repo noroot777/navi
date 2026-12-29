@@ -24,7 +24,7 @@ async function waitOf(m: Row & AfterGate, t: TaskRow | null, at: Date): Promise<
   if (verdict.action !== "wait" || !t) return null;
   if (!isDueForDelivery(m, at)) return { kind: "schedule" };
   // 讨论期间每一段都是一轮,「等这一轮结束」会说错:它要等整场说完、合稿写完。
-  if (facts.discussing) return { kind: "discussion" };
+  if (facts.discussing) return { kind: facts.advising ? "advice" : "discussion" };
   // 次序跟 deliveryVerdict 一致:先看本任务这一轮,再看队列与分组。
   if (t.mode === "single" && t.status === "running") return { kind: "turn" };
   if (facts.groupPaused) return { kind: "groupPaused" };

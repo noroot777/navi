@@ -8,6 +8,7 @@
 import { reviewAnchorMatches } from "@navi/shared/free-workflow";
 import { and, eq } from "drizzle-orm";
 import { bus } from "./bus.js";
+import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, tasks } from "./db/schema.js";
 import { activeDebateOf, debateClosingOf } from "./free-review-debate.js";
@@ -16,6 +17,7 @@ import {
 } from "./free-review-dispute.js";
 import { readFreeReviewReport } from "./free-review-files.js";
 import { freeManualRepairPrompt } from "./free-review-prompts.js";
+import { readFreeReviewReservation } from "./free-review-reservations.js";
 import { latestWorkspaceRun, reviewingRun, type ReviewRunRow } from "./free-review-round.js";
 import { releaseFreeWorkflowAction, tryAcquireFreeWorkflowAction } from "./free-workflow-lock.js";
 import { freeWorkflowState, workspaceStateOf, type FreeWorkflowApiState } from "./free-workflow-state.js";
@@ -90,7 +92,9 @@ async function manualRepairSubject(taskId: string, target: RepairTarget | null):
     return `这一轮意见已被你裁定转为独立任务（${round.disputeDeferredTaskId ?? "待办任务"}），不在本任务里修；要继续推进请再派一轮审查`;
   }
   if (round.disputeResolution === "withdrawn") {
-    return "这一轮意见已被你裁定作废（采纳了执行者的说法），不再按它修复；要继续推进请再派一轮审查";
+    return round.disputeRuledBy === "advisor"
+      ? "顾问判过这一轮意见不成立，不再按它修复；不同意就推翻它的判断"
+      : "这一轮意见已被你裁定作废（采纳了执行者的说法），不再按它修复；要继续推进请再派一轮审查";
   }
   // 报告读取走安全解析（拒 symlink 祖先），且必须有非空正文——raw existsSync 会被
   // 换成 symlink 的 round 目录骗过，把外部路径写进发给实现 agent 的提示。
@@ -108,6 +112,12 @@ async function manualRepairSubject(taskId: string, target: RepairTarget | null):
   return subject;
 }
 
+/** 这一轮修完会不会接着在同一条链上自动审。 */
+async function followsUpOn(taskId: string, runId: string): Promise<boolean> {
+  const slot = await readFreeReviewReservation(taskId);
+  return slot?.armed === true && slot.source === "follow_up" && slot.runId === runId;
+}
+
 async function deliverManualRepair(taskId: string, target: RepairTarget): Promise<void> {
   const abort = async (message: string) => {
     pendingRepairs.delete(taskId);
@@ -118,6 +128,7 @@ async function deliverManualRepair(taskId: string, target: RepairTarget): Promis
     const subject = await manualRepairSubject(taskId, target);
     if (typeof subject === "string") return void await abort(subject);
     const { run, round } = subject;
+    const byAdvisor = round.disputeRuledBy === "advisor";
     const { continueTask } = await import("./orchestrator.js");
     // 用户裁定「维持审查意见」之后的这一趟不再给驳回这条路（措辞见 free-review-prompts）。
     // 辩论的收尾发言与用户写的裁定要点也在这里一并带上：前者执行者的会话里结构上没有，
@@ -129,6 +140,8 @@ async function deliverManualRepair(taskId: string, target: RepairTarget): Promis
       await freeManualRepairPrompt(taskId, run, {
         round: round.round,
         disputeUpheld: round.disputeResolution === "upheld",
+        ruledByAdvisor: byAdvisor,
+        reviewsAgain: byAdvisor && await followsUpOn(taskId, run.id),
         resolutionNote: round.disputeResolutionNote ?? null,
         debateClosing: await debateClosingOf(round.id),
       }),
@@ -143,7 +156,8 @@ async function deliverManualRepair(taskId: string, target: RepairTarget): Promis
 export async function startManualFreeReviewRepair(
   taskId: string,
   // `target`：用户在裁定里点名的那一轮（「让它接着改」）。不带 = 老按钮，修最近一条链的结论。
-  opts: { holdTurn?: boolean; target?: DisputeTarget | null } = {},
+  // `byAdvisor`：顾问裁定让它接着改（advice/decide.ts）——占着这条任务的正是它自己。
+  opts: { holdTurn?: boolean; target?: DisputeTarget | null; byAdvisor?: boolean } = {},
 ): Promise<FreeWorkflowApiState> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) throw new Error("任务不存在");
@@ -154,6 +168,7 @@ export async function startManualFreeReviewRepair(
   if (task.status === "backlog") throw new Error("任务尚未运行，没有可修复的审查意见");
   if (task.status === "running" || task.status === "queued") throw new Error("任务正在运行或排队，结束后再发起修复");
   if (task.question || task.resumePrompt) throw new Error("任务正等待答复或续跑，处理后再发起修复");
+  if (!opts.byAdvisor && await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
   // 与即时派审同级的原子互斥：只查 DB status 挡不住「普通回合已 claim、尚未落 running」
   // 的窗口（审查实测：窗口里修复照样 200 并排到那个回合之后）。占位身份 dispatch，
   // 校验与排队注册整段占住；释放后修复消息才可能真正投递，投递回调里再重验一遍锚点。

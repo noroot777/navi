@@ -1,3 +1,5 @@
+import { ADVISOR_ONLY_SUBMITS, adviceTurnActive } from "./advice/store.js";
+import { completionAdviceBlock } from "./advice/answer.js";
 import type {
   AgentType,
   ScheduledMessage,
@@ -311,6 +313,7 @@ api.post("/tasks/:id/pause", async (c) => {
       ? "检查点的方向身份已过期；请从最新用户消息的【当前方向身份】复制 directionToken 后重试"
       : "MCP 未携带当前方向身份（请传当前消息附带的 directionToken），检查点已拒绝写入" }, 409);
   }
+  if (await adviceTurnActive(taskId)) return c.json({ error: ADVISOR_ONLY_SUBMITS }, 409);
   // `auto: false` = 这段是 agent 自己写的,系统不许替它清掉（见 task-resume-prompt.ts 文件头）。
   //
   // **这一笔必须走存储层的 writer**,不许在这里自己 `db.update`:那样代次不会 +1,而代次正是
@@ -376,6 +379,8 @@ api.post("/tasks/:id/complete", async (c) => {
       ? "完成确认的方向身份已过期；请从最新用户消息的【当前方向身份】复制 directionToken 后重试 complete_task"
       : "MCP 未携带当前方向身份（请传当前消息附带的 directionToken），完成确认已拒绝写入" }, 409);
   }
+  const advice = await completionAdviceBlock(taskId);
+  if (advice) return c.json({ error: advice }, 409);
   // ── 落确认走共用入口（task-complete.ts）──────────────────────────────────────
   // 身份校验留在这里（这一条通道独有的口径、独有的措辞），闸和落库那一段必须共用 ——
   // 补录那条旁路就是因为「只在这里问了一次」才走穿了整条不变量（第 1 轮审查 F1）。

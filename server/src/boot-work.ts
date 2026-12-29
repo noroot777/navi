@@ -193,6 +193,8 @@ export async function bootWork(): Promise<AssembledServer> {
     await reconcileFreeReviewDebates().catch((err) => console.error("[navi] 审查辩论对账失败（不影响启动）:", err));
     const { reconcileDiscussions } = await import("./discussion.js");
     await reconcileDiscussions().catch((err) => console.error("[navi] 讨论对账失败（不影响启动）:", err));
+    const { reconcileAdvices } = await import("./advice/run.js");
+    await reconcileAdvices().catch((err) => console.error("[navi] 顾问记录对账失败（不影响启动）:", err));
     // 裁定已落账、预约还没来得及当场兑现就重启了的那几条（见 free-review-ruling-release.ts）。
     // 排在审查对账之后：它要先看清哪些审查链还在 reviewing。
     const { releaseHeldReservations } = await import("./free-review-ruling-release.js");

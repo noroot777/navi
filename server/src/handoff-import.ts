@@ -18,7 +18,7 @@ import { db } from "./db/index.js";
 import { afterDependencyValues, resolveAfterTarget } from "./pending-after.js";
 import {
   freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates,
-  acceptGateRuns, projects, scheduledMessages, schedules, sessionTurns, sessions, tasks,
+  acceptGateRuns, projects, reviewAdvices, scheduledMessages, schedules, sessionTurns, sessions, tasks,
 } from "./db/schema.js";
 import { HandoffError, type HandoffManifest } from "./handoff-types.js";
 import { applyUploadRewrites, buildUploadRewrites, hasUploadRewrites, writeUploads } from "./handoff-uploads.js";
@@ -570,6 +570,8 @@ async function importValidated(
         await tx.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
         await tx.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
         await tx.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
+        await tx.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
+        if (freeWorkflowRows.advices.length) await tx.insert(reviewAdvices).values(freeWorkflowRows.advices);
         if (freeWorkflowRows.state) await tx.insert(freeWorkflowStates).values(freeWorkflowRows.state);
         if (freeWorkflowRows.runs.length) await tx.insert(freeReviewRuns).values(freeWorkflowRows.runs);
         if (freeWorkflowRows.rounds.length) await tx.insert(freeReviewRounds).values(freeWorkflowRows.rounds);
@@ -609,6 +611,7 @@ async function importValidated(
       if (freeWorkflowRows.runs.length) await db.insert(freeReviewRuns).values(freeWorkflowRows.runs);
       if (freeWorkflowRows.rounds.length) await db.insert(freeReviewRounds).values(freeWorkflowRows.rounds);
       if (freeWorkflowRows.events.length) await db.insert(freeWorkflowEvents).values(freeWorkflowRows.events);
+      if (freeWorkflowRows.advices.length) await db.insert(reviewAdvices).values(freeWorkflowRows.advices);
     });
   } catch (e) {
     // 补偿回滚:任务行 + 已插入的会话行一起清掉,不留半截任务(审查实测:UNIQUE 炸在
@@ -625,6 +628,7 @@ async function importValidated(
         await db.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
         await db.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
         await db.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
+        await db.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
         await db.delete(scheduledMessages).where(eq(scheduledMessages.taskId, m.task.id));
         await db.delete(sessions).where(eq(sessions.taskId, m.task.id));
         await db.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, m.task.id));

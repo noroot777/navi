@@ -7,6 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { NAVI_TURN_IDENTITY_PATH_DIR } from "@navi/shared/mcp";
+import { collectAdvices } from "./advice/handoff.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewerProfiles } from "./db/schema.js";
 import type { sessions, tasks } from "./db/schema.js";
@@ -306,7 +307,8 @@ export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWo
   const [stateRow] = await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, taskId));
   const runRows = await db.select().from(freeReviewRuns).where(eq(freeReviewRuns.taskId, taskId));
   const eventRows = await db.select().from(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, taskId));
-  if (!stateRow && !runRows.length && !eventRows.length) return null;
+  const advices = await collectAdvices(taskId);
+  if (!stateRow && !runRows.length && !eventRows.length && !advices.length) return null;
 
   const roundRows = runRows.length
     ? await db.select().from(freeReviewRounds).where(inArray(freeReviewRounds.runId, runRows.map((r) => r.id)))
@@ -322,6 +324,7 @@ export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWo
       disputeResolution: r.disputeResolution, disputeResolvedAt: r.disputeResolvedAt,
       disputeResolutionNote: r.disputeResolutionNote,
       disputeSupersededAt: r.disputeSupersededAt,
+      disputeRuledBy: r.disputeRuledBy,
       historyRefs: r.historyRefs, carries: r.carries,
       ranOn: r.ranOn,
       startedAt: r.startedAt, endedAt: r.endedAt,
@@ -380,5 +383,6 @@ export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWo
     events: eventRows
       .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
       .map((e) => ({ kind: e.kind, source: e.source, detail: e.detail, occurredAt: e.occurredAt })),
+    advices,
   };
 }

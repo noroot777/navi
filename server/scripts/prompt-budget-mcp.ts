@@ -42,6 +42,8 @@ export const MCP_TOOL_BUDGETS: Record<string, number> = {
   "mcp/requeue_task": 560,
   "mcp/resolve_group": 530,
   "mcp/resolve_project": 250,
+  // 2026-12-29 新增：执行者对顾问的判断表态。什么时候调、怎么写在带着那份判断的修复交接里。
+  "mcp/respond_advice": 700,
   "mcp/run_group": 320,
   // 2026-11-15 +10：有前置没站稳时回 waiting 的那半句。
   // 2026-12-24 +200（540 实测）：补记早先加的 `expectedFailure` —— Bot 重派带上那一次失败的身份，当时漏改这里。
@@ -51,6 +53,8 @@ export const MCP_TOOL_BUDGETS: Record<string, number> = {
   "mcp/start_monitor": 5100,
   "mcp/stop_monitor": 850,
   "mcp/stop_task": 480,
+  // 2026-12-29 新增：顾问交卷。字段多是因为结论要拆开落库；怎么填全在顾问的任务书里，这里只留名字。
+  "mcp/submit_advice": 1700,
   // 2026-11-18 新增（654 实测）：挂出「该做但不属于本任务」的活，不停任务。
   // 2026-11-18 +160（654 → 849 实测）：挂上的不再按回合收掉，多一样 `withdraw`（哪一件、为什么）和一句
   // 「挂上的一直留着、不成立了就收回」——智能体不知道这条就会每回合重挂，或者让过时的一直挂着。

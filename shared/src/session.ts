@@ -10,7 +10,8 @@ export type SessionRole =
   | "voiceA"
   | "voiceB"
   | "implementer" // legacy: retained so historical sessions still decode
-  | "reviewer"; // 独立审查会话（自由工作流复用，也兼容历史记录）
+  | "reviewer" // 独立审查会话（自由工作流复用，也兼容历史记录）
+  | "advisor"; // 顾问看方向的会话：每次新开一条、只读，谁都不续它（server/src/advice）
 
 /**
  * 一个回合**自己**的结局(`session_turns.outcome`)。进程最后一次怎么没的另记在会话行上

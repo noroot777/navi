@@ -11,6 +11,8 @@
 //
 // 写成纯函数、不认识任务和熔断状态：要不要对非熔断的 ask_question 也开，是调用点的事。
 
+import { ADVICE_CHOICE_LIMITS, ADVICE_CHOICES_MAX, ADVICE_CHOICES_MIN, type AdviceQuestion } from "@navi/shared/review-advice";
+
 export type ChoiceQuestion = {
   /** 背景（多问题时是共同引言）。 */
   question: string;
@@ -104,6 +106,27 @@ export function sentenceCount(text: string): number {
   return text.split(/[。！？!?]+|\n+|\.(?=\s|$)/).map((part) => part.trim()).filter(Boolean).length;
 }
 
+/**
+ * 不算好处的「好处」：审查不再挑、判法更严谨这一类。那是审查者和执行者的事，用户用起来没有任何区别 ——
+ * 真发生过的一道题（v9Ps5S1vbnKt）格式全对，给推荐项写的好处是「不再被审查挑出漏洞」，代价却是用户要的
+ * 成品被折起来，用户看不出那是在拿自己的东西去换审查通过。
+ */
+const NOT_A_BENEFIT = [
+  /审查.{0,10}(?:挑|漏洞|毛病|打回|通过|放过|找茬|报|提意见|追问)/,
+  /(?:通过|过得?了|应付|满足|不被|不再被|免得被?).{0,4}审查/,
+  /(?:判法|判定|判据|判断逻辑|口径|逻辑|实现|代码|架构|结构|证明|方案本身).{0,6}(?:更|变得)?(?:严谨|严密|严格|完备|完整|干净|整洁|优雅|一致|统一|自洽|清晰)/,
+];
+
+function notABenefitIn(text: string): string | null {
+  for (const pattern of NOT_A_BENEFIT) {
+    const hit = pattern.exec(text);
+    if (hit) return hit[0];
+  }
+  return null;
+}
+
+const NOT_A_BENEFIT_FIX = "用户用起来感觉不到，不算好处也不算代价；写他会看到或失去的东西";
+
 function forbiddenIn(text: string): string[] {
   const hits = FORBIDDEN.flatMap(({ what, find }) => {
     const hit = find(text);
@@ -139,6 +162,8 @@ export function checkChoiceQuestion(input: ChoiceQuestion): string[] {
       if (!CONSEQUENCE.test(option)) {
         problems.push(`${label}第 ${index + 1} 个没有后果句：补一句「选它你会…／会失去…」`);
       }
+      const hollow = notABenefitIn(option);
+      if (hollow) problems.push(`${label}第 ${index + 1} 个写了「${hollow}」：${NOT_A_BENEFIT_FIX}`);
     });
   };
   background("背景", input.question);
@@ -151,6 +176,61 @@ export function checkChoiceQuestion(input: ChoiceQuestion): string[] {
     options("选项", input.options);
   }
   return problems;
+}
+
+/** 这句话能不能原样摆给用户：没有代码里的名字、路径这些。 */
+export const readsPlain = (text: string): boolean => forbiddenIn(text).length === 0;
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+/** 比两个选项一不一样时去掉标点和空白：只换个标点不算差别。 */
+const bare = (text: string) => text.replace(/[\s\p{P}]+/gu, "");
+
+/**
+ * 校验一道**结构化**的选择题（顾问写给用户的那种，@navi/shared/review-advice 的 `AdviceQuestion`），返回要改
+ * 的地方，空数组 = 合规。每个选项分开写「你会看到什么变化」「你会失去什么」，所以比上面那道自由文本的多核
+ * 两件事：选项之间有没有用户感觉得到的差别，推荐的是哪一个、为什么。
+ */
+export function checkAdviceQuestion(question: AdviceQuestion): string[] {
+  const problems: string[] = [];
+  const plain = (label: string, text: string, hollowToo = true) => {
+    const hits = forbiddenIn(text);
+    if (hits.length) problems.push(`${label}里有${hits.join("、")}：换成用户看得懂的说法`);
+    const hollow = hollowToo ? notABenefitIn(text) : null;
+    if (hollow) problems.push(`${label}写了「${hollow}」：${NOT_A_BENEFIT_FIX}`);
+  };
+  const { choices, recommended } = question;
+  if (!oneLine(question.summary)) problems.push("缺一句「要定的是什么」");
+  else if (sentenceCount(question.summary) > MAX_SENTENCES) {
+    problems.push(`要定的是什么写了 ${sentenceCount(question.summary)} 句，最多 ${MAX_SENTENCES} 句`);
+  }
+  plain("要定的是什么", question.summary, false);
+  if (choices.length < ADVICE_CHOICES_MIN || choices.length > ADVICE_CHOICES_MAX) {
+    problems.push(`有 ${choices.length} 个选项，要 ${ADVICE_CHOICES_MIN}–${ADVICE_CHOICES_MAX} 个`);
+  }
+  choices.forEach((choice, index) => {
+    const label = `第 ${index + 1} 个选项`;
+    for (const [field, what] of [["label", "选什么"], ["sees", "你会看到什么变化"], ["loses", "你会失去什么"]] as const) {
+      const text = oneLine(choice[field]);
+      if (!text) problems.push(`${label}缺「${what}」`);
+      else if (text.length > ADVICE_CHOICE_LIMITS[field]) {
+        problems.push(`${label}的「${what}」有 ${text.length} 字，最多 ${ADVICE_CHOICE_LIMITS[field]} 字`);
+      }
+      plain(`${label}的「${what}」`, choice[field], field !== "label");
+    }
+  });
+  choices.forEach((choice, index) => {
+    const twin = choices.findIndex((other) => bare(other.sees) === bare(choice.sees) && bare(other.loses) === bare(choice.loses));
+    if (twin < index) problems.push(`第 ${twin + 1} 个和第 ${index + 1} 个选项看到的、失去的都一样：用户感觉不到差别，合成一个或者自己定`);
+  });
+  if (choices.length > 1 && new Set(choices.map((choice) => bare(choice.sees))).size === 1) {
+    problems.push("每个选项看到的变化都一样：选哪个用起来没区别的事不用问用户，自己定");
+  }
+  if (!Number.isInteger(recommended) || recommended < 1 || recommended > choices.length) {
+    problems.push(`推荐项要是 1–${choices.length} 里的一个`);
+  }
+  if (!oneLine(question.recommendReason)) problems.push("缺一句推荐理由");
+  plain("推荐理由", question.recommendReason);
+  return [...new Set(problems)];
 }
 
 /** 退回时的那段说明：先说为什么被退，再逐条说改什么。 */

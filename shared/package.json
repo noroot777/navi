@@ -222,6 +222,10 @@
       "types": "./src/free-workflow.ts",
       "default": "./src/free-workflow.ts"
     },
+    "./review-advice": {
+      "types": "./src/review-advice.ts",
+      "default": "./src/review-advice.ts"
+    },
     "./cli-presets": {
       "types": "./src/cli-presets.ts",
       "default": "./src/cli-presets.ts"

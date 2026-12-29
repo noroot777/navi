@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { freeReviewRounds, freeReviewRuns } from "./db/schema.js";
+import { freeReviewRounds, freeReviewRuns, reviewAdvices } from "./db/schema.js";
 
 // 「这一轮挂着一条等用户裁定的驳回」的 SQL 判据。单独一个文件、只依赖表定义：裁定那一路
 // （free-review-dispute.ts）和任务投影（task-store.ts 的 `disputeOpen`）都从这里取，后者不必为了
@@ -24,3 +24,12 @@ export const awaitingRuling = and(
   isNull(freeReviewRounds.disputeResolution),
   isNull(freeReviewRounds.disputeSupersededAt),
 );
+
+/**
+ * 上面那组里**真要用户来裁**的：顾问还在看的（advice/）不算，看完多半用不着他。「等你裁定」的推送、卡片和列表
+ * 那颗点用这一份；裁定闸、裁定本身和预约仍按上面那一份，驳回在顾问那里时同样还没有裁定。
+ */
+export const awaitingUserRuling = and(awaitingRuling, sql`not exists (select 1 from ${reviewAdvices}
+  where ${reviewAdvices.runId} = ${freeReviewRounds.runId} and ${reviewAdvices.round} = ${freeReviewRounds.round}
+    and ${reviewAdvices.trigger} = 'dispute'
+    and (${reviewAdvices.status} = 'running' or (${reviewAdvices.decidedBy} = 'advisor' and ${reviewAdvices.resumeEpoch} is not null)))`);

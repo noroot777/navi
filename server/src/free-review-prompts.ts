@@ -2,6 +2,7 @@
 // 派审回合、自动修复交接、轮数用尽后的手动修复交接；外加「驳回 / 辩论」那条支线的
 // 措辞（修复交接里的驳回选项、辩论每一段的开场白）。
 import { and, eq } from "drizzle-orm";
+import { adviceNoteFor } from "./advice/handoff-note.js";
 import { db } from "./db/index.js";
 import { freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, tasks } from "./db/schema.js";
 import { freeReviewEvidenceDir, freeReviewReportPath, readFreeReviewReport } from "./free-review-files.js";
@@ -194,6 +195,7 @@ export async function freeRepairPrompt(taskId: string, run: ReviewRunRow): Promi
   return `【自由工作流审查未通过 · 第 ${run.currentRound} 轮】\n` +
     `请先完整读取 [report.md](${freeReviewReportPath(taskId, run.id, run.currentRound)})，再按报告修复，不要扩大原任务边界。` +
     await recurrenceNote(taskId, run.id, run.currentRound) +
+    await adviceNoteFor(taskId, run.id, run.currentRound) +
     CLASS_REPAIR_NOTE +
     `修复并验证后调 complete_task(taskId="${taskId}")；已预约的复审会在本回合正常结束后自动启动。\n\n` +
     `证据目录：${dir}` +
@@ -226,7 +228,7 @@ export interface DebateClosing {
  * 有这一段**。不带上的话，辩论辩出来的共识对真正去改代码的那一方就是不存在的：用户
  * 点「让它接着改」，执行者只会照原报告改——哪怕审查者自己在收尾里已经改了主意。
  *
- * 同时必须写死它**不是结论**：裁定权只在用户手上（见 free-review-dispute.ts 文件头
+ * 同时必须写死它**不是结论**：审查者自己裁不了（谁能裁见 free-review-dispute.ts 文件头
  * 规矩③）。把被驳回一方的收尾发言当指令执行，等于绕开裁定这件事本身。
  */
 function debateClosingSection(closing: DebateClosing | null | undefined): string {
@@ -265,6 +267,10 @@ export async function freeManualRepairPrompt(
   opts: {
     round?: number;
     disputeUpheld?: boolean;
+    /** 让它接着改的是顾问，不是用户（advice/decide.ts）。 */
+    ruledByAdvisor?: boolean;
+    /** 改完会自动接着审（顾问裁的那一路把驳回时撤掉的复审补了回来）。 */
+    reviewsAgain?: boolean;
     resolutionNote?: string | null;
     debateClosing?: DebateClosing | null;
   } = {},
@@ -274,17 +280,18 @@ export async function freeManualRepairPrompt(
   // 有要点时开场白不能再写「照报告修复」：用户写要点，多半正是因为要改的不是报告那版。
   // 两句话打架时执行者只能自己挑一个，而挑错了没人会发现（两边看着都「按要求改了」）。
   const noted = !!opts.resolutionNote?.trim();
-  return `【自由工作流审查未通过 · 自动复审已停止】\n` +
+  return `【自由工作流审查未通过${opts.reviewsAgain ? "" : " · 自动复审已停止"}】\n` +
     (opts.disputeUpheld
-      ? `你驳回过这一轮意见，用户已经裁定**不采纳这条驳回**，让你接着改。` +
+      ? `你驳回过这一轮意见，${opts.ruledByAdvisor ? "顾问看过两边的说法，判定" : "用户已经裁定"}**不采纳这条驳回**，让你接着改。` +
         (noted ? `按下面【用户裁定时写给你的要点】和报告来改` : `这一次请照报告修复`) +
         `，不要再驳回；确有做不到的地方就用 ask_question 说清楚，别默默跳过。\n`
       : "") +
     `请先完整读取 [report.md](${freeReviewReportPath(taskId, run.id, round)})，再按第 ${round} 轮意见修复，不要扩大原任务边界。` +
     await recurrenceNote(taskId, run.id, round) +
+    await adviceNoteFor(taskId, run.id, round) +
     CLASS_REPAIR_NOTE +
-    `修复并验证后调 complete_task(taskId="${taskId}")。本次不会擅自增加审查轮数；` +
-    `用户若在修复期间预约了复审，本回合正常结束后按预约开始，否则等用户决定再审或验收。\n\n` +
+    `修复并验证后调 complete_task(taskId="${taskId}")。` + (opts.reviewsAgain ? "本回合正常结束后自动复审。\n\n"
+      : `本次不会擅自增加审查轮数；用户若在修复期间预约了复审，本回合正常结束后按预约开始，否则等用户决定再审或验收。\n\n`) +
     `证据目录：${dir}` +
     await settledRulingsFor({
       taskId, current: { runId: run.id, round }, audience: "executor", evidenceDir: dir,

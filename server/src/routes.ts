@@ -63,6 +63,7 @@ import { mountTerminalRoutes } from "./terminal-routes.js";
 import { mountProjectCommandRoutes } from "./terminal-commands.js";
 import { mountFreeWorkflowRoutes } from "./free-workflow-routes.js";
 import { mountReviewerProfileRoutes } from "./reviewer-profiles.js";
+import { mountReviewAdvisorRoutes } from "./advice/settings.js";
 import { mountLocalOpenRoutes } from "./local-open-routes.js";
 import { directoryPickerSupport, mountDirectoryPickerRoutes } from "./dir-picker.js";
 import { mountProjectCloneRoutes } from "./project-clone.js";
@@ -548,6 +549,7 @@ mountPreviewRoutes(api);
 mountTaskRuntimeRoutes(api);
 mountPreviewAssistRoutes(api);
 mountReviewerProfileRoutes(api);
+mountReviewAdvisorRoutes(api);
 mountFreeWorkflowRoutes(api);
 
 // ── SSE stream (§12) ───────────────────────────────────────────────────────

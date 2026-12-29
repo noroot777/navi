@@ -14,7 +14,7 @@ import { notePrerequisiteProgress } from "./prerequisite-launch.js";
 import { publishPendingMessages } from "./pending-messages.js";
 import { republishWaitsOf } from "./pending-wait.js";
 import { closeQueueGap } from "./queues.js";
-import { acceptGateRuns, freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, groups, monitors, noteTasks, projects, queueItems, schedules, scheduledMessages, sessionTurns, sessions, taskMemos, taskNotices, taskReads, taskWrites, tasks, teamInbound, taskBranchReceipts, taskDiskCleanups, uploadRefs } from "./db/schema.js";
+import { acceptGateRuns, freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, groups, monitors, noteTasks, projects, queueItems, reviewAdvices, schedules, scheduledMessages, sessionTurns, sessions, taskMemos, taskNotices, taskReads, taskWrites, tasks, teamInbound, taskBranchReceipts, taskDiskCleanups, uploadRefs } from "./db/schema.js";
 import { beginTaskRevocation, settleTaskRevocation } from "./claude-monitor-revoked.js";
 import { stopMonitorsForTask } from "./monitor-reclaim.js";
 import { stopAcceptGatesForTask } from "./accept-gate.js";
@@ -132,6 +132,7 @@ async function deleteTaskRows(taskId: string): Promise<void> {
     db.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, taskId)),
     db.delete(freeReviewDebateTurns).where(inArray(freeReviewDebateTurns.debateId, debates)),
     db.delete(freeReviewDebates).where(eq(freeReviewDebates.taskId, taskId)),
+    db.delete(reviewAdvices).where(eq(reviewAdvices.taskId, taskId)),
     db.delete(freeReviewRounds).where(inArray(freeReviewRounds.runId, runs)),
     db.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, taskId)),
     db.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, taskId)),

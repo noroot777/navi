@@ -25,6 +25,7 @@ import {
 } from "@navi/shared/discussion";
 import { asc, and, eq } from "drizzle-orm";
 import { bus } from "./bus.js";
+import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
 import { db } from "./db/index.js";
 import { freeReviewDebates, freeReviewRuns, tasks } from "./db/schema.js";
 import { backgroundOf, snapshotDiscussionBackground, writeSpokenRecord } from "./discussion-background.js";
@@ -237,6 +238,7 @@ export async function startDiscussion(
       if (await discussionHolds(taskId)) throw new Error("这条任务上已经在讨论了");
       const { activeDebateOf } = await import("./free-review-debate.js");
       if (await activeDebateOf(taskId)) throw new Error("审查意见辩论正在进行，说完再开讨论");
+      if (await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
       const reviewing = (await db.select({ id: freeReviewRuns.id }).from(freeReviewRuns)
         .where(and(eq(freeReviewRuns.taskId, taskId), eq(freeReviewRuns.status, "reviewing")))).at(0);
       if (reviewing) throw new Error("审查正在进行，审完再开讨论");

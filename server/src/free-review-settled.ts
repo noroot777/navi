@@ -16,7 +16,7 @@
 // 那一轮报告的路径。要不要重提由审查者按证据决定（`withdrawn` 那档明确留了口子）——
 // 系统替它判死「这条永远不许再提」的话，这一节就从「补上下文」变成了「消音」。
 import { join } from "node:path";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, tasks } from "./db/schema.js";
 import { freeReviewReportPath } from "./free-review-files.js";
@@ -132,6 +132,8 @@ export async function settledRulingsOf(
     .where(and(
       eq(freeReviewRuns.taskId, taskId),
       inArray(freeReviewRounds.disputeResolution, ["withdrawn", "deferred"]),
+      // 顾问判的不在其列：它不是用户定下的边界，审查者照样独立看代码。再报出来就是同类问题又出现，由熔断那条路接手。
+      or(isNull(freeReviewRounds.disputeRuledBy), ne(freeReviewRounds.disputeRuledBy, "advisor")),
     ));
   // 一条都不丢：裁定本身是**事实**，界面也按全部条数告诉用户「不用再手写了」。
   // 长度由 settledRulingsSection 的整节上限去管（它会逐级降级、最后折成带计数的摘要），

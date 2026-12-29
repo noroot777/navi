@@ -184,9 +184,12 @@ export const freeReviewRounds = sqliteTable(
     // 两列**至少有一列非空** = 这一轮挂着一条驳回（CAS 与 openDisputeOf 都按这个判）。
     disputeDeferReason: text("dispute_defer_reason"),
     disputeAt: text("dispute_at"),
-    // **用户**的裁定（upheld=维持审查意见 / withdrawn=采纳执行者 / deferred=转独立任务），
-    // 与辩论里审查者自述的 verdict 分开存：让被驳回的一方替用户签字，等于绕过裁定这件事本身。
+    // 裁定（upheld=维持审查意见 / withdrawn=采纳执行者 / deferred=转独立任务），与辩论里审查者
+    // 自述的 verdict 分开存：让被驳回的一方来签字，等于绕过裁定这件事本身。
     disputeResolution: text("dispute_resolution"),
+    // 谁裁的：user / advisor（用户设的顾问，只裁用户用起来没区别的纯技术分歧，用户可以推翻，见
+    // free-review-dispute.ts 文件头 ③）。已裁定而这一列为空 = 加这一列之前的老行，都是用户裁的。
+    disputeRuledBy: text("dispute_ruled_by"),
     disputeResolvedAt: text("dispute_resolved_at"),
     // 用户裁定时写给执行者的那段话。三档裁定表达不了「这条我认，但按辩论里达成的那个
     // 方案做」，这一列就是它的出口；upheld 时整段拼进修复提示，并在措辞里声明它压过
@@ -331,7 +334,7 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
       status TEXT NOT NULL, conclusion TEXT, reviewed_commit TEXT,
       reviewed_fingerprint TEXT, disputed_fingerprint TEXT, dispute_summary TEXT,
       dispute_reason TEXT, dispute_defer_reason TEXT, dispute_at TEXT,
-      dispute_resolution TEXT, dispute_resolved_at TEXT, dispute_resolution_note TEXT,
+      dispute_resolution TEXT, dispute_ruled_by TEXT, dispute_resolved_at TEXT, dispute_resolution_note TEXT,
       dispute_deferred_task_id TEXT, dispute_superseded_at TEXT, dispatch TEXT,
       history_refs TEXT, carries TEXT, breaker_epoch INTEGER, no_verdict TEXT, ran_on TEXT,
       started_at TEXT NOT NULL, ended_at TEXT
@@ -389,6 +392,8 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
     "ALTER TABLE free_review_rounds ADD COLUMN dispute_deferred_task_id TEXT",
     // 裁定时用户写给执行者的要点（三档裁定表达不了的那部分结论，多半是辩论里达成的方案）。
     "ALTER TABLE free_review_rounds ADD COLUMN dispute_resolution_note TEXT",
+    // 裁定是用户下的还是顾问下的；老行留 null = 用户。
+    "ALTER TABLE free_review_rounds ADD COLUMN dispute_ruled_by TEXT",
     // 驳回与每段辩论发言的「人话摘要」：裁定屏第一行字。老行留 null，界面降级显示正文。
     "ALTER TABLE free_review_rounds ADD COLUMN dispute_summary TEXT",
     // 驳回未裁定时被用户新派的一轮审查取代的时刻。老行留 null = 没被取代过。

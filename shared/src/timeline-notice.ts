@@ -127,9 +127,10 @@ export type TimelineNotice =
    */
   | { kind: "context.cut"; cut: "compact" | "clear"; trigger: "auto" | "manual"; focus?: string }
   // ── 通用两档：原文就是它的话 ──
-  | { kind: "receipt" }
+  /** `adviceId`（这一条和下一条）：说的是哪一次顾问（server/src/advice/），点它去看那一次的完整记录靠它认。 */
+  | { kind: "receipt"; adviceId?: string }
   /** `discussionId`：这句提醒是哪一场讨论的（合稿没写完那一句），删掉整场时按它认（server/src/discussion-delete.ts）。 */
-  | { kind: "alert"; discussionId?: string };
+  | { kind: "alert"; discussionId?: string; adviceId?: string };
 
 export type TimelineNoticeKind = TimelineNotice["kind"];
 

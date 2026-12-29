@@ -151,7 +151,7 @@ export async function deferOpenDispute(
           const claimed = await transaction.update(freeReviewRounds)
             .set({
               disputeResolution: "deferred", disputeResolvedAt: at, disputeResolutionNote: note,
-              disputeDeferredTaskId: taskId,
+              disputeDeferredTaskId: taskId, disputeRuledBy: "user",
             })
             .where(and(
               eq(freeReviewRounds.id, round.id),

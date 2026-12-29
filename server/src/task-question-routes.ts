@@ -11,6 +11,7 @@ import { eq } from "drizzle-orm";
 import type { Hono } from "hono";
 import { db } from "./db/index.js";
 import { tasks } from "./db/schema.js";
+import { ADVISOR_ONLY_SUBMITS, adviceTurnActive } from "./advice/store.js";
 import { checkChoiceQuestion, choiceQuestionRejection } from "./choice-question-check.js";
 import { recurrenceBreakerArmed } from "./review-recurrence-gate.js";
 import { turnRole } from "./runs.js";
@@ -114,6 +115,7 @@ api.post("/tasks/:id/ask", async (c) => {
       ? "提问的方向身份已过期；请从最新用户消息的【当前方向身份】复制 directionToken 后重试 ask_question"
       : "MCP 未携带当前方向身份（请传当前消息附带的 directionToken），提问已拒绝写入" }, 409);
   }
+  if (r.mode !== "team" && await adviceTurnActive(taskId)) return c.json({ error: ADVISOR_ONLY_SUBMITS }, 409);
   // 熔断修复里的提问是交给用户拍板的选择题：过机械格式校验，不过就退回并逐条说改什么
   //（判据见 choice-question-check.ts；只认熔断修复还在继续的那个方向世代，见 review-recurrence-gate.ts）。
   // 审查回合不在此列 —— 熔断卡的是执行者。

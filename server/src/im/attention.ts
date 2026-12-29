@@ -28,7 +28,7 @@ import { freeReviewRuns, freeWorkflowStates } from "../db/schema-free-workflow.j
 import { regressionEvidence } from "../db/schema-regression-evidence.js";
 import { reviewChainVerdict } from "../free-review-outcome.js";
 import { currentGateVersion } from "../duet/gate-version.js";
-import { unresolvedDisputes } from "../free-review-dispute.js";
+import { disputesForUser } from "../free-review-dispute.js";
 import { deliversOnItsOwn } from "../pending-delivery-facts.js";
 import { enrichTasks, toTaskListItem } from "../task-store.js";
 import { humanGateOf, NO_GATE } from "../task-human-gate.js";
@@ -202,7 +202,7 @@ export async function viewsOf(taskIds: string[]): Promise<Map<string, TaskView |
       out.delete(task.id);
       continue;
     }
-    const disputes = task.workflowMode === "free" && task.mode === "single" ? await unresolvedDisputes(task.id) : [];
+    const disputes = task.workflowMode === "free" && task.mode === "single" ? await disputesForUser(task.id) : [];
     const teamWorker = !!task.parentId && parents.get(task.parentId) === "team";
     const deliveryPending = trayed.has(task.id) && await deliversOnItsOwn(task.id);
     const review = reviews.get(task.id) ?? NO_REVIEW;
