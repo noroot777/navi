@@ -328,9 +328,10 @@ export class CardActions {
         let body: Record<string, unknown>;
         let shown: string;
         if (op === "opt") {
-          const option = options[Number(event.value.i)];
+          const at = Number(event.value.i);
+          const option = options[at];
           if (typeof option !== "string") return "这个选项已经不在了";
-          body = { answer: option };
+          body = { answer: option, picked: [[at + 1]] };
           shown = option;
         } else if (op === "answer") {
           const answers = Array.from({ length: count }, (_, index) => form(`a${index}`));

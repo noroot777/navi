@@ -214,7 +214,7 @@ export function ReplyBox({
   // 答题卡展开着（连同它收回去那一下）：平常的框和它的全部浮层都不挂，草稿原样留着（QuestionSlot.tsx）。
   // 框里的工具（选执行器、发送设置、截图批注、更多）跟着框一起卸掉；框外这几层（补全、引用、`@`
   // 之后选模型）在下面逐个按 covering 让开。由宿主开着的那两层顺手关上，收起时不再自己弹回来。
-  const takeover = useQuestionTakeover(onAnswer && !suggestion.holdsQuestion ? task : null);
+  const takeover = useQuestionTakeover(onAnswer && !suggestion.holdsQuestion && !override?.holdsQuestion ? task : null);
   // 计划定稿后的「实施此计划？」也照这套占住回复框（PlanReadyCard.tsx）；有题在问、框被别的事接管时让开。
   useResourceRoots();
   const planTakeover = usePlanTakeover(task.id, takeover.card || take ? null : readyPlanFor(task, conversationItems ?? []));
@@ -528,125 +528,128 @@ export function ReplyBox({
       </div>}
       {!covering && <div className="task-reply-box">
         <ReplyResizeHandle targetRef={textareaRef} {...replyHeight} />
-        <AgentPlate name={activeAgent} />
         {call && callDock
           ? <ReplyCallDock call={call} self={calling.self} ability={ability} onVerb={calling.setVerb} onCancel={cancelCall}
             baseError={baseContext.error} onRetryBase={baseContext.retry} />
           : activeOverride?.head}
-        {/* 输入几行就撑几行高,撑到上限为止;拖过之后至少是拖出来的高度(拖动条自己的上限更宽)。 */}
-        <ComposerInput
-          inputRef={textareaRef}
-          value={takeInput?.value ?? value}
-          floor={replyHeight.height}
-          quoteTarget={task.id}
-          rows={3}
-          hidden={!!take && !takeInput}
-          disabled={!!gate.closed && !takeInput}
-          readOnly={takeInput?.readOnly}
-          placeholder={takeInput?.placeholder ?? placeholder}
-          aria-label={takeInput?.label ?? "回复任务"}
-          onChange={(event) => {
-            const next = event.target.value;
-            slash.caret.read(event.target);
-            if (takeInput) return takeInput.onChange(next);
-            setValue(next);
-            slash.reset();
-            mention.onValueChange();
-          }}
-          {...slash.caret.inputProps}
-          onPaste={(take ? !activeOverride?.attachable : gate.mute) ? undefined : uploads.onPaste}
-          onKeyDown={(event) => {
-            if (overrideKeyDown(activeOverride, event)) return;
-            if (slash.onKeyDown(event, () => void send(), () => setValue(""))) return;
-            if (mention.onKeyDown(event)) return;
-            // 叫着人：空框里退格、或 Esc，就是不叫了（字一个不动）。Esc 只退这一层，外面的抽屉不跟着关。
-            if (call && (event.key === "Escape" || (event.key === "Backspace" && !value && !event.repeat))) {
-              event.preventDefault();
-              event.stopPropagation();
-              cancelCall();
-              return;
-            }
-            if (isSendKeyEvent(event)) {
-              event.preventDefault();
-              void send();
-            }
-          }}
-        />
-        {take && "body" in take && take.body}
-        <div className="task-reply-actions">
-          <AttachmentPicker addFiles={uploads.addFiles} disabled={gate.mute || sending || commandActive || (!!take && !activeOverride?.attachable)} />
-          {actions}
-          {/* 截图批注、预览日志用得少，收进「更多」。 */}
-          <IconMenu side="above" buttonRef={moreButton} className="task-reply-more" items={[
-            { label: draft.screenshot ? "继续批注" : "截图批注", icon: <PencilSimple size={15} />,
-              disabled: gate.mute || sending || uploads.uploading || commandActive, onPick: () => setAnnotating(true) },
-            ...moreItems,
-          ]} />
-          <ScreenshotAnnotation key={task.id} taskId={task.id} open={annotating} onOpenChange={setAnnotating} returnFocusRef={moreButton}
-            candidates={screenshotCandidates(conversationItems, [...parseAttachmentText(task.body).paths, ...uploads.attachments.map((attachment) => attachment.path)])}
-            disabled={gate.mute || sending || uploads.uploading || commandActive} queueing={queueing}
-            executorLabel={activeExecutorLabel} onSend={(reply) => runSend(reply)} />
-          <span className="task-reply-actions-gap" aria-hidden="true" />
-          {/* 一颗三段胶囊：智能体 · 模型 · 智能水平。可单独改任一段，也可选完前一段后向右接着配置；跟新建
-              面板、工作流站点用同一组件。没叫人时改它 = 改任务的常设配置，之后每条消息都按新的跑；叫着人时
-              它就是被叫的那个人（改的是这一次），派出去时最后多一段「从哪开工」，小叉 = 不叫了。 */}
-          {take && activeOverride?.bare ? null : call?.verb === "discuss" ? (
-            <DiscussCapsule call={call} types={registeredTypes.length ? registeredTypes : [activeAgent]} profiles={profiles}
-              ownAgent={standing.config.agentType} disabled={configDisabled} model={activeModel ?? null} effort={activeEffort ?? ""}
-              onToggle={calling.togglePerson} onRounds={calling.setRounds} onCommit={calling.commitTarget} onEffortChange={calling.commitEffort} />
-          ) : <RunTargetPicker
-            label={target ? askCopy?.label(target.agent) ?? `叫来的智能体：${target.agent}` : "这个任务以后由谁来跑"}
-            types={(registeredTypes.length ? registeredTypes : [activeAgent]).filter((type) => target || !standingTypes || standingTypes.includes(type))}
-            profiles={profiles}
-            selection={{ agentType: activeAgent, executorId: activeExecutorId }}
-            model={activeModel ?? null}
-            effort={activeEffort ?? ""}
-            variant="chip"
-            highlight={!!target}
-            disabled={configDisabled}
-            onCommit={target ? calling.commitTarget : commitStanding}
-            onEffortChange={target ? calling.commitEffort : commitStandingEffort}
-            tail={call && dispatching && (baseOptions.length > 1 || baseOptions.some((option) => option.group) || dispatchBase.stale)
-              ? <DispatchBaseSegment options={baseOptions} value={call.base} stale={dispatchBase.stale} disabled={configDisabled} onChange={calling.setBase} remotes={baseContext.remotes} />
-              : !target && dispatchDefault.value ? <DispatchDefaultSegment value={dispatchDefault.value} profiles={profiles} /> : undefined}
-            // 没叫人时点开智能体那一段，列表下面一行「派出去的活交给谁」。
-            agentExtra={!target && onDispatchTargetChange ? <DispatchDefaultRow value={dispatchDefault.value}
-              here={standing.config} types={registeredTypes.length ? registeredTypes : [activeAgent]} profiles={profiles}
-              disabled={configDisabled} onChange={dispatchDefault.commit} /> : undefined}
-          />}
-          {target && <CallCancelKey agent={target.agent} onCancel={cancelCall} />}
-          {call && dispatching && !(take && activeOverride?.bare) && <CallReviewerChip call={call} list={reviewerList} disabled={configDisabled} onChange={calling.setReview} />}
-          <ReplySendKey
-            overrideSend={take ? activeOverride!.send : null}
-            call={call}
-            callHeld={call?.verb === "discuss" ? discussHold : baseContext.status === "loading" ? "正在确认新任务从哪开工"
-              : baseContext.status === "failed" ? "确认不了新任务从哪开工，先重试" : baseStaleHold ?? dispatchReviewHold}
-            later={gate.unstarted ? nowOnly : later}
-            text={value}
-            attachments={gate.unstarted ? 0 : uploads.attachments.length}
-            uploading={uploads.uploading ? uploadingLabel(uploads.pending) : null}
-            queueing={queueing}
-            sending={sending}
-            // 还没跑过时把命令补进正文不算发送，照点；补全之后发不发得出去再按正文说。
-            blocked={menuCompletes ? null : gate.held}
-            // 敲着命令时这颗键干的是别的事：补全命令、叫人派出去或讨论。
-            override={menuCompletes ? { text: "补全", action: "把命令补进正文" }
-              : pickingCall ? { text: "叫人", action: `叫上次那个人，停在${CALL_COPY[pickingCall].label}` } : null}
-            onSend={() => void send()}
-            onStop={onStop ? () => {
-              setStopping(true);
-              void onStop().finally(() => setStopping(false));
-            } : undefined}
-            // 停止键出不出、能不能点只看服务端的停止结论（onStop / stopBlocked）；这里只挑提示里那句话。
-            stopTip={["queued", "paused", "backlog"].includes(task.status) ? "不排了" : "停止这一轮"}
-            stopBlocked={stopBlocked}
-            stopping={stopping}
-            configDisabled={gate.mute || sending || uploads.uploading || commandActive || mention.open}
-            tasks={tasks}
-            projectId={task.projectId}
-            taskId={task.id}
-            askSend={askCopy?.send}
+        {/* 水印只铺在打字的这一块里，框顶那一行的字底下没有它。 */}
+        <div className="task-reply-field">
+          <AgentPlate name={activeAgent} />
+          {/* 输入几行就撑几行高,撑到上限为止;拖过之后至少是拖出来的高度(拖动条自己的上限更宽)。 */}
+          <ComposerInput
+            inputRef={textareaRef}
+            value={takeInput?.value ?? value}
+            floor={replyHeight.height}
+            quoteTarget={task.id}
+            rows={3}
+            hidden={!!take && !takeInput}
+            disabled={!!gate.closed && !takeInput}
+            readOnly={takeInput?.readOnly}
+            placeholder={takeInput?.placeholder ?? placeholder}
+            aria-label={takeInput?.label ?? "回复任务"}
+            onChange={(event) => {
+              const next = event.target.value;
+              slash.caret.read(event.target);
+              if (takeInput) return takeInput.onChange(next);
+              setValue(next);
+              slash.reset();
+              mention.onValueChange();
+            }}
+            {...slash.caret.inputProps}
+            onPaste={(take ? !activeOverride?.attachable : gate.mute) ? undefined : uploads.onPaste}
+            onKeyDown={(event) => {
+              if (overrideKeyDown(activeOverride, event)) return;
+              if (slash.onKeyDown(event, () => void send(), () => setValue(""))) return;
+              if (mention.onKeyDown(event)) return;
+              // 叫着人：空框里退格、或 Esc，就是不叫了（字一个不动）。Esc 只退这一层，外面的抽屉不跟着关。
+              if (call && (event.key === "Escape" || (event.key === "Backspace" && !value && !event.repeat))) {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelCall();
+                return;
+              }
+              if (isSendKeyEvent(event)) {
+                event.preventDefault();
+                void send();
+              }
+            }}
           />
+          {take && "body" in take && take.body}
+          <div className="task-reply-actions">
+            <AttachmentPicker addFiles={uploads.addFiles} disabled={gate.mute || sending || commandActive || (!!take && !activeOverride?.attachable)} />
+            {take && activeOverride?.bare ? null : actions}
+            {/* 截图批注、预览日志用得少，收进「更多」。 */}
+            <IconMenu side="above" buttonRef={moreButton} className="task-reply-more" items={[
+              { label: draft.screenshot ? "继续批注" : "截图批注", icon: <PencilSimple size={15} />,
+                disabled: gate.mute || sending || uploads.uploading || commandActive, onPick: () => setAnnotating(true) },
+              ...moreItems,
+            ]} />
+            <ScreenshotAnnotation key={task.id} taskId={task.id} open={annotating} onOpenChange={setAnnotating} returnFocusRef={moreButton}
+              candidates={screenshotCandidates(conversationItems, [...parseAttachmentText(task.body).paths, ...uploads.attachments.map((attachment) => attachment.path)])}
+              disabled={gate.mute || sending || uploads.uploading || commandActive} queueing={queueing}
+              executorLabel={activeExecutorLabel} onSend={(reply) => runSend(reply)} />
+            <span className="task-reply-actions-gap" aria-hidden="true" />
+            {/* 一颗三段胶囊：智能体 · 模型 · 智能水平。可单独改任一段，也可选完前一段后向右接着配置；跟新建
+                面板、工作流站点用同一组件。没叫人时改它 = 改任务的常设配置，之后每条消息都按新的跑；叫着人时
+                它就是被叫的那个人（改的是这一次），派出去时最后多一段「从哪开工」，小叉 = 不叫了。 */}
+            {take && activeOverride?.bare ? null : call?.verb === "discuss" ? (
+              <DiscussCapsule call={call} types={registeredTypes.length ? registeredTypes : [activeAgent]} profiles={profiles}
+                ownAgent={standing.config.agentType} disabled={configDisabled} model={activeModel ?? null} effort={activeEffort ?? ""}
+                onToggle={calling.togglePerson} onRounds={calling.setRounds} onCommit={calling.commitTarget} onEffortChange={calling.commitEffort} />
+            ) : <RunTargetPicker
+              label={target ? askCopy?.label(target.agent) ?? `叫来的智能体：${target.agent}` : "这个任务以后由谁来跑"}
+              types={(registeredTypes.length ? registeredTypes : [activeAgent]).filter((type) => target || !standingTypes || standingTypes.includes(type))}
+              profiles={profiles}
+              selection={{ agentType: activeAgent, executorId: activeExecutorId }}
+              model={activeModel ?? null}
+              effort={activeEffort ?? ""}
+              variant="chip"
+              highlight={!!target}
+              disabled={configDisabled}
+              onCommit={target ? calling.commitTarget : commitStanding}
+              onEffortChange={target ? calling.commitEffort : commitStandingEffort}
+              tail={call && dispatching && (baseOptions.length > 1 || baseOptions.some((option) => option.group) || dispatchBase.stale)
+                ? <DispatchBaseSegment options={baseOptions} value={call.base} stale={dispatchBase.stale} disabled={configDisabled} onChange={calling.setBase} remotes={baseContext.remotes} />
+                : !target && dispatchDefault.value ? <DispatchDefaultSegment value={dispatchDefault.value} profiles={profiles} /> : undefined}
+              // 没叫人时点开智能体那一段，列表下面一行「派出去的活交给谁」。
+              agentExtra={!target && onDispatchTargetChange ? <DispatchDefaultRow value={dispatchDefault.value}
+                here={standing.config} types={registeredTypes.length ? registeredTypes : [activeAgent]} profiles={profiles}
+                disabled={configDisabled} onChange={dispatchDefault.commit} /> : undefined}
+            />}
+            {target && <CallCancelKey agent={target.agent} onCancel={cancelCall} />}
+            {call && dispatching && !(take && activeOverride?.bare) && <CallReviewerChip call={call} list={reviewerList} disabled={configDisabled} onChange={calling.setReview} />}
+            <ReplySendKey
+              overrideSend={take ? activeOverride!.send : null}
+              call={call}
+              callHeld={call?.verb === "discuss" ? discussHold : baseContext.status === "loading" ? "正在确认新任务从哪开工"
+                : baseContext.status === "failed" ? "确认不了新任务从哪开工，先重试" : baseStaleHold ?? dispatchReviewHold}
+              later={gate.unstarted ? nowOnly : later}
+              text={value}
+              attachments={gate.unstarted ? 0 : uploads.attachments.length}
+              uploading={uploads.uploading ? uploadingLabel(uploads.pending) : null}
+              queueing={queueing}
+              sending={sending}
+              // 还没跑过时把命令补进正文不算发送，照点；补全之后发不发得出去再按正文说。
+              blocked={menuCompletes ? null : gate.held}
+              // 敲着命令时这颗键干的是别的事：补全命令、叫人派出去或讨论。
+              override={menuCompletes ? { text: "补全", action: "把命令补进正文" }
+                : pickingCall ? { text: "叫人", action: `叫上次那个人，停在${CALL_COPY[pickingCall].label}` } : null}
+              onSend={() => void send()}
+              onStop={onStop ? () => {
+                setStopping(true);
+                void onStop().finally(() => setStopping(false));
+              } : undefined}
+              // 停止键出不出、能不能点只看服务端的停止结论（onStop / stopBlocked）；这里只挑提示里那句话。
+              stopTip={["queued", "paused", "backlog"].includes(task.status) ? "不排了" : "停止这一轮"}
+              stopBlocked={stopBlocked}
+              stopping={stopping}
+              configDisabled={gate.mute || sending || uploads.uploading || commandActive || mention.open}
+              tasks={tasks}
+              projectId={task.projectId}
+              taskId={task.id}
+              askSend={askCopy?.send}
+            />
+          </div>
         </div>
       </div>}
     </div>

@@ -24,8 +24,8 @@ import { and, eq } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { projects, queueItems, scheduledMessages, schedules, sessions, tasks } from "./db/schema.js";
 import { taskRerunSchedule } from "./task-schedule-routes.js";
-import { claimOwnTurnWhenReady as claimOwnTurn, isTurnClaimed, releaseTurn, stopTask } from "./runs.js";
-import { setTaskStatus } from "./status.js";
+import { claimOwnTurnWhenReady as claimOwnTurn, isTurnClaimed, releaseTurn } from "./runs.js";
+import { requestStop } from "./stop-request.js";
 import { expandHome, worktreePathFor } from "./git.js";
 import { discardMigratedWorkspace } from "./workspace-cleanup.js";
 import { sessionTranscriptPath, TURN_SENTINEL } from "./transcript.js";
@@ -43,6 +43,7 @@ type TaskScopedPreflightResult = HandoffPreflightResult & { taskScopedReturn: bo
 
 // 传输协议类型/错误类/尺寸常量在 handoff-types.ts(导出、导入、HTTP 面三处共用)。
 import { HandoffError } from "./handoff-types.js";
+import { adviceHolds } from "./advice/store.js";
 import type { HandoffManifest } from "./handoff-types.js";
 // 盘点与打包(会话文件、runs 产物、git bundle)在 handoff-collect.ts,这里只留流程编排。
 import {
@@ -162,7 +163,8 @@ async function stopAndSettle(taskId: string): Promise<TaskRow> {
   const fresh = async () => (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0)!;
   let task = await fresh();
   if (task.status === "running" || task.status === "queued") {
-    if (!stopTask(taskId)) await setTaskStatus(taskId, "canceled");
+    // 顾问那一轮正在收尾的停不住也不用停，下面等它自己落位。
+    await requestStop(taskId);
     const deadline = Date.now() + 30_000;
     while (Date.now() < deadline) {
       task = await fresh();
@@ -421,6 +423,7 @@ export async function exportHandoff(
     const turn = await claimOwnTurn(taskId, "handoff");
     if (!turn) throw new HandoffError("任务回合还在收尾,稍等几秒再试", 409);
     try {
+      if (await adviceHolds(taskId)) throw new HandoffError("顾问刚看完这条任务的方向，接下来那一步还没办完，稍等几秒再试", 409);
       const checkpointBlocked = await preparePendingCheckpointStart(taskId);
       if (checkpointBlocked) throw new HandoffError(checkpointBlocked, 409);
       const ready = await checkpointReadyTask(taskId);

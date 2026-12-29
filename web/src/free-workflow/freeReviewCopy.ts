@@ -94,6 +94,8 @@ export type FreeReviewView = {
   /** 任务在改（running/queued）且有未通过意见在身或挂着自动续轮——「修复中」的叙事。
    *  用户手动预约（runId 空）不算：首次审查还没发生过，没有什么可「修复」的。 */
   repairing: boolean;
+  /** 在跑的是顾问那一回合：它只看不改，这时候说「修改中」就不是实情。 */
+  advising: boolean;
   /** 最近结论的新鲜度；最近一轮没有结论（reviewing/failed/无审查）时为 null */
   freshness: FreeReviewFreshness | null;
   /** 结论确定过期（freshness === "stale" 的便捷判断） */
@@ -196,6 +198,7 @@ export function freeReviewView(state: FreeWorkflowState | null | undefined, task
   const disputed = openDisputeEntryIn(state?.reviews);
   const disputedRound = disputed?.round ?? null;
   const debate = disputedRound?.dispute?.debates.at(-1) ?? null;
+  const advising = !!state?.advices?.some((advice) => advice.status === "running");
   return {
     latestRun,
     reviewing,
@@ -207,7 +210,8 @@ export function freeReviewView(state: FreeWorkflowState | null | undefined, task
     reservationArmed,
     reservationMode: taskBusy || waiting || task.status === "backlog",
     autoRereview,
-    repairing: taskBusy && (!!stoppedRun || autoRereview),
+    repairing: taskBusy && !advising && (!!stoppedRun || autoRereview),
+    advising,
     freshness,
     stale: freshness === "stale",
     disputedRound,

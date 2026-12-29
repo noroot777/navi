@@ -7,14 +7,17 @@
 // 等待处理」，不知道执行者其实不认这条意见。
 //
 // 所以驳回必须是**一等状态**（落在那一轮审查上），不是聊天里的一段话：
-// ① 它让链**停下来等人**——不自动复审、不自动修复，因为双方各执一词时，多跑一轮
+// ① 它让链**停下来等裁定**——不自动复审、不自动修复，因为双方各执一词时，多跑一轮
 //    审查只会得到同一份报告；
 // ② 它让用户看得见，并且有三条明确的出路：让双方辩一轮、采纳执行者、维持审查意见；
-// ③ **裁定权只在用户手上**。审查者在辩论收尾时给的 verdict 只是它自己的立场，绝不
-//    自动改写结论——让被驳回的那一方替用户签字，等于把裁定这件事取消掉。
+// ③ **谁来裁，看选哪个用户用起来有没有区别**（用户 2026-12-29 同意的改变，之前一律由用户裁）。
+//    没区别的纯技术分歧，设了顾问就由顾问裁（advice/）：直接往下走，记下是它裁的，用户事后可以
+//    推翻。有区别的、需求该调整的、要转出去的，顾问判断不了的，以及没设顾问时，都由用户裁。
+//    争论的双方谁都不能裁：审查者在辩论收尾时给的 verdict 只是它自己的立场，绝不自动改写结论
+//    ——让被驳回的那一方签字，等于把裁定这件事取消掉。
 //
 // 「驳回成立」时**不把 run 改成 passed**：那是伪造审查者的结论。报告与证据原样留着，
-// 只多一条「用户裁定：采纳执行者」——与验证站那颗「人工强制通过」同一个规矩。
+// 只多一条「裁定：采纳执行者」和是谁裁的——与验证站那颗「人工强制通过」同一个规矩。
 //
 // ── 第三条出路：转独立任务（`deferred`，2026-09-24 加） ──
 // 上面两条判据（不成立 / 知情有意为之）漏掉了一整类意见：**技术上成立、依据可复现、
@@ -32,7 +35,8 @@
 // 所以给它一条**同样是一等状态**的出路：执行者在同一次 `dispute_review` 里多写一段
 // `deferReason`（逐条写明哪几条越界、为什么），用户裁定同意后建一个 **backlog、不起跑**
 // 的派生任务把那几条带走。四条规矩与上面两条完全一致，一条都不放松：
-// ① 裁定权只在用户手上——执行者只能**提出**，`disputeFreeReview` 这一路永远不建任务；
+// ① 转不转只由用户定（做多做少是用户感觉得到的区别，顾问也裁不了这一档）——执行者只能**提出**，
+//    `disputeFreeReview` 这一路永远不建任务；
 // ② 不改写审查结论——转走 ≠ 这一轮 passed，报告和证据原样留着；
 // ③ 不能变成逃避修复的捷径——没写 `deferReason` 就拒绝这个裁定（判据是**边界**不是
 //    **工作量**，措辞见 free-review-prompts.ts 的 disputeOption）；
@@ -41,15 +45,18 @@ import type { FreeReviewDisputeResolution, FreeReviewDisputeTarget, Task } from 
 import { MAX_PLAIN_SUMMARY_LEN, PLAIN_SUMMARY_GUIDE } from "@navi/shared/free-workflow";
 import { and, desc, eq, inArray, isNull, not, sql } from "drizzle-orm";
 import { bus } from "./bus.js";
+import { settleDisputeAdvice } from "./advice/asked.js";
+import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, tasks } from "./db/schema.js";
 import { latestWorkspaceRun } from "./free-review-round.js";
 import {
+  armFollowUpFreeReview,
   consumeFreeReviewReservation,
   forgetHeldTrigger,
   readFreeReviewReservation,
 } from "./free-review-reservations.js";
-import { awaitingRuling, disputeWritten } from "./free-review-awaiting-ruling.js";
+import { awaitingRuling, awaitingUserRuling, disputeWritten } from "./free-review-awaiting-ruling.js";
 import { withRulingGate } from "./free-review-ruling-gate.js";
 import { handoffBlockReason } from "./handoff-guard.js";
 import { turnRole } from "./runs.js";
@@ -183,6 +190,14 @@ export async function unresolvedDisputes(taskId: string): Promise<{ run: ReviewR
     .orderBy(desc(disputeTime));
 }
 
+/** 其中要推给用户裁的那几条：顾问还在看的不算（见 `awaitingUserRuling`）。 */
+export async function disputesForUser(taskId: string): Promise<{ run: ReviewRunRow; round: ReviewRoundRow }[]> {
+  return db.select({ run: freeReviewRuns, round: freeReviewRounds }).from(freeReviewRounds)
+    .innerJoin(freeReviewRuns, eq(freeReviewRuns.id, freeReviewRounds.runId))
+    .where(and(eq(freeReviewRuns.taskId, taskId), awaitingUserRuling))
+    .orderBy(desc(disputeTime));
+}
+
 /** 一条等裁定的驳回在别的表面（飞书）上的身份与摘要：`{runId, round}` 就是裁定接口的 target。 */
 export type OpenDisputeTarget = {
   taskId: string;
@@ -198,7 +213,7 @@ export type OpenDisputeTarget = {
 
 /**
  * **跨任务**列出所有等裁定的驳回，最近的在前 —— 给启动时全量对账用（按任务一条条查要先知道
- * 有哪些任务）。条件与 `unresolvedDisputes` 同一组，所以按 taskId 过滤后两边是同一批。
+ * 有哪些任务）。条件与 `disputesForUser` 同一组，所以按 taskId 过滤后两边是同一批。
  *
  * 只按驳回本身判，不看任务归档 / 接力：那两种裁定时会被 `resolveFreeReviewDispute` 如实拒，
  * 推不推卡由调用方决定。
@@ -213,7 +228,7 @@ export async function openDisputeTargets(): Promise<OpenDisputeTarget[]> {
     deferReason: freeReviewRounds.disputeDeferReason,
   }).from(freeReviewRounds)
     .innerJoin(freeReviewRuns, eq(freeReviewRuns.id, freeReviewRounds.runId))
-    .where(awaitingRuling)
+    .where(awaitingUserRuling)
     .orderBy(desc(disputeTime));
   return rows.map(({ deferReason, ...row }) => ({ ...row, hasDefer: !!deferReason }));
 }
@@ -282,8 +297,11 @@ export async function targetedOpenDispute(
 export async function supersedeOpenDisputes(taskId: string, how: string): Promise<void> {
   const open = await unresolvedDisputes(taskId);
   if (!open.length) return;
-  await db.update(freeReviewRounds).set({ disputeSupersededAt: now() })
-    .where(and(inArray(freeReviewRounds.id, open.map(({ round }) => round.id)), isNull(freeReviewRounds.disputeResolution)));
+  await db.transaction(async (transaction) => {
+    await transaction.update(freeReviewRounds).set({ disputeSupersededAt: now() })
+      .where(and(inArray(freeReviewRounds.id, open.map(({ round }) => round.id)), isNull(freeReviewRounds.disputeResolution)));
+    for (const { run, round } of open) await settleDisputeAdvice(transaction, taskId, { runId: run.id, round: round.round }, null);
+  }, { behavior: "immediate" });
   const rounds = [...new Set(open.map(({ round }) => `第 ${round.round} 轮`))].join("、");
   await appendTaskTimeline(taskId,
     receiptLine(`执行者对${rounds}意见的驳回还没裁定，你${how}：这条驳回不再等裁定（驳回与报告原样留在审查记录里，没有替你选任何一档裁定）。`));
@@ -343,6 +361,8 @@ async function disputeFreeReviewHeld(
   // 上一轮迟到的调用，而它占着的那一段正要开一轮新审查。
   if (role === "dispatch") throw new Error("审查正在派发，当前没有正在进行的执行回合，驳回已拒收");
   if (!role) throw new Error("当前没有正在进行的执行回合，驳回已拒收（迟到或误投的调用不落账）");
+  // 顾问、讨论、辩论这些旁路回合：说话的不是改代码的那一方，替执行者驳回会凭空多出一条等裁定（以及一次没人去起的顾问询问）。
+  if (role !== "single") throw new Error("这一回合不是执行者的回合，驳回只能由执行者自己发起");
   const run = await latestWorkspaceRun(taskId);
   if (!run || run.status !== "stopped") throw new Error("最近一轮审查没有停在未通过状态，没有可驳回的意见");
   const round = await currentRoundOf(run);
@@ -379,13 +399,21 @@ async function disputeFreeReviewHeld(
     ? await consumeFreeReviewReservation(taskId, reservation)
     : null;
 
-  await appendTaskTimeline(taskId, noticeLine({ kind: "review.dispute", round: run.currentRound, runId: run.id }, disputeTimelineNote({
+  const { openDisputeAdvice } = await import("./advice/run.js");
+  const toAdvisor = await openDisputeAdvice(task, { runId: run.id, round: run.currentRound, canceledAuto: !!canceledAuto }).catch((error) => {
+    console.error(`[navi] 驳回没能交给顾问，照常等用户裁定 task=${taskId}:`, error);
+    return false;
+  });
+  // 先交给顾问看的那种只是回执：还轮不到用户裁，别在会话里挂上「去裁定」。
+  const notice = toAdvisor ? { kind: "receipt" as const } : { kind: "review.dispute" as const, round: run.currentRound, runId: run.id };
+  await appendTaskTimeline(taskId, noticeLine(notice, disputeTimelineNote({
     round: run.currentRound,
     reviewerName: run.reviewerName,
     summary,
     hasReason: !!reason,
     hasDefer: !!deferReason,
     canceledAuto: !!canceledAuto,
+    toAdvisor,
   })));
   bus.publish({ type: "task.review", taskId });
   return { runId: run.id, round: run.currentRound };
@@ -414,16 +442,18 @@ export function disputeTimelineNote(input: {
   hasReason: boolean;
   hasDefer: boolean;
   canceledAuto: boolean;
+  toAdvisor?: boolean;
 }): string {
   const what = input.hasDefer
     ? input.hasReason
       ? "不认这一轮的部分意见，另几条认可、但说该另开一个任务去改"
       : "认可这一轮意见，但说该另开一个任务去改，不在这个任务里改"
     : "不认这一轮审查意见";
+  const head = `执行者${what}（第 ${input.round} 轮 · ${input.reviewerName}）。\n它的说法：${input.summary}\n`;
+  if (input.toAdvisor) return `${head}先请顾问看，看完再说要不要你来定。${input.canceledAuto ? "（自动复审先停着。）" : ""}`;
   const choices = ["让它接着改", "这一轮不用改了"];
   if (input.hasDefer) choices.push("把那几条转成独立任务");
-  return `执行者${what}（第 ${input.round} 轮 · ${input.reviewerName}）。\n`
-    + `它的说法：${input.summary}\n`
+  return head
     + `现在由你裁定：${choices.join(" / ")}；拿不准就先让双方辩一轮。`
     + (input.canceledAuto ? "（自动复审已取消，等你拍板。）" : "");
 }
@@ -440,6 +470,12 @@ async function releaseHeldReservation(taskId: string): Promise<void> {
   } catch (error) {
     console.error(`[navi] 裁定后兑现预约审查失败 task=${taskId}:`, error);
   }
+}
+
+/** 裁定落账之后跟着要办的（发修复除外）。重复办没有副作用：顾问裁完服务断了，重启照着再走一遍。 */
+export async function followRuling(taskId: string, resolution: FreeReviewDisputeResolution): Promise<void> {
+  if (resolution !== "upheld") await releaseHeldReservation(taskId);
+  await noteRulingSettled(taskId);
 }
 
 /** 用户裁定收场（这一轮不用改了 / 转为独立任务）也是审查链走完的一种：建在它上面的任务重判一遍（prerequisite-launch.ts）。 */
@@ -468,7 +504,7 @@ export async function upholdDisputeOn(taskId: string, round: ReviewRoundRow): Pr
   // （理由见 forgetHeldTrigger ②）。
   const ruled = await db.transaction(async (transaction) => {
     const rows = await transaction.update(freeReviewRounds)
-      .set({ disputeResolution: "upheld", disputeResolvedAt: now() })
+      .set({ disputeResolution: "upheld", disputeResolvedAt: now(), disputeRuledBy: "user" })
       .where(and(
         eq(freeReviewRounds.id, round.id),
         disputeWritten,
@@ -476,7 +512,10 @@ export async function upholdDisputeOn(taskId: string, round: ReviewRoundRow): Pr
         isNull(freeReviewRounds.disputeSupersededAt),
       ))
       .returning({ id: freeReviewRounds.id });
-    if (rows.length) await forgetHeldTrigger(taskId, transaction);
+    if (rows.length) {
+      await forgetHeldTrigger(taskId, transaction);
+      await settleDisputeAdvice(transaction, taskId, { runId: round.runId, round: round.round }, "upheld");
+    }
     return rows;
   }, { behavior: "immediate" });
   if (!ruled.length) return false;
@@ -514,7 +553,7 @@ export function disputeResolutionNoteOf(raw: unknown): string | null {
 }
 
 /**
- * 用户裁定一条驳回。`upheld` 会顺带把「按意见修复」发起来（那正是这个裁定的意思）；
+ * 裁定一条驳回（`by` = 谁裁的，判据见文件头 ③）。`upheld` 会顺带把「按意见修复」发起来（那正是这个裁定的意思）；
  * 修复起不来不回滚裁定 —— 裁定是用户的决定，投递失败是另一件事，如实写进时间线即可。
  *
  * `deferred` 走另一条路（free-review-defer.ts）：它的「顺带」是**建一个任务**，而建
@@ -529,7 +568,12 @@ export async function resolveFreeReviewDispute(
   resolution: FreeReviewDisputeResolution,
   note: string | null = null,
   target: DisputeTarget | null = null,
+  // 顾问裁的（advice/decide.ts）。`reviewAgain`：驳回那一刻撤掉过自动复审，裁成接着改就补回去 —— 用户裁时他人在，
+  // 要不要再审他自己点；顾问定的没有人接手，改完不审就停在半路了。
+  // `epoch`：它看的是停在这个方向世代上的任务，已经换了方向就不裁。
+  advisor: { adviceId: string; reviewAgain: boolean; epoch: number } | null = null,
 ): Promise<{ resolution: FreeReviewDisputeResolution; repairError: string | null; deferredTask: Task | null }> {
+  const by = advisor ? "advisor" : "user";
   const task = await freeTask(taskId);
   if (task.archived) throw new Error("归档任务不能裁定审查驳回");
   const handedOff = handoffBlockReason(task.handoff);
@@ -538,12 +582,12 @@ export async function resolveFreeReviewDispute(
   const { activeDebateOf } = await import("./free-review-debate.js");
   if (await activeDebateOf(taskId)) throw new Error("辩论正在进行，等它结束再裁定");
   if (await (await import("./discussion.js")).discussionHolds(taskId)) throw new Error("这条任务上正在讨论，说完再裁定");
+  if (by === "user" && await adviceHolds(taskId)) throw new Error(ADVICE_BUSY);
 
   if (resolution === "deferred") {
     const { deferOpenDispute } = await import("./free-review-defer.js");
     const deferredTask = await deferOpenDispute(task, open, note);
-    await releaseHeldReservation(taskId);
-    await noteRulingSettled(taskId);
+    await followRuling(taskId, resolution);
     return { resolution, repairError: null, deferredTask };
   }
 
@@ -555,8 +599,10 @@ export async function resolveFreeReviewDispute(
   // 同一个口径。
   // upheld 时被闸按住的那次触发与裁定同一笔事务作废（理由见 forgetHeldTrigger ②）。
   const ruled = await db.transaction(async (transaction) => {
+    if (advisor && !(await transaction.select({ id: tasks.id }).from(tasks)
+      .where(and(eq(tasks.id, taskId), eq(tasks.directionEpoch, advisor.epoch)))).length) throw new Error("任务已经换了方向");
     const rows = await transaction.update(freeReviewRounds)
-      .set({ disputeResolution: resolution, disputeResolvedAt: at, disputeResolutionNote: note })
+      .set({ disputeResolution: resolution, disputeResolvedAt: at, disputeResolutionNote: note, disputeRuledBy: by })
       .where(and(
         eq(freeReviewRounds.id, open.round.id),
         disputeWritten,
@@ -564,23 +610,28 @@ export async function resolveFreeReviewDispute(
         isNull(freeReviewRounds.disputeSupersededAt),
       ))
       .returning({ id: freeReviewRounds.id });
-    if (rows.length && resolution === "upheld") await forgetHeldTrigger(taskId, transaction);
+    if (rows.length && by === "user") await settleDisputeAdvice(transaction, taskId, { runId: open.run.id, round: open.round.round }, resolution);
+    if (rows.length && resolution === "upheld") {
+      await forgetHeldTrigger(taskId, transaction);
+      if (advisor?.reviewAgain) await armFollowUpFreeReview(taskId, open.run, at, transaction);
+    }
     return rows;
   }, { behavior: "immediate" });
   if (!ruled.length) throw new DisputeStaleError("这一轮驳回已经被裁定过了");
-  await appendTaskTimeline(taskId, receiptLine((resolution === "withdrawn"
-    ? `你裁定第 ${open.round.round} 轮的未通过意见不用改了（采纳执行者的说法，报告与证据原样保留，审查结论本身不改写）。`
+  const who = by === "user" ? "你裁定" : "顾问裁定";
+  await appendTaskTimeline(taskId, noticeLine({ kind: "receipt", ...(advisor ? { adviceId: advisor.adviceId } : {}) }, (resolution === "withdrawn"
+    ? `${who}第 ${open.round.round} 轮的未通过意见不用改了（采纳执行者的说法，报告与证据原样保留，审查结论本身不改写）。`
     // 写了要点时不能只说「照报告修复」：用户写要点，多半正是因为要改的不是报告那版。
-    : `你裁定让执行者接着改第 ${open.round.round} 轮的意见（维持审查意见，未采纳驳回）：` +
-      `${note ? "按你写的要点和报告修复" : "照报告修复"}。`)
+    : `${who}让执行者接着改第 ${open.round.round} 轮的意见（维持审查意见，未采纳驳回）：` +
+      `${note ? "按你写的要点和报告修复" : "照报告修复"}${advisor?.reviewAgain ? "，改完自动复审" : ""}。`)
     // 时间线只放摘要，全文留在那一轮的审查记录里（时间线不是正文的第二个家）。
     + (note ? `你写下的裁定要点：${summarize(note)}` : "")));
   bus.publish({ type: "task.review", taskId });
-  if (resolution === "withdrawn") await releaseHeldReservation(taskId);
-  await noteRulingSettled(taskId);
+  await followRuling(taskId, resolution);
 
   let repairError: string | null = null;
-  if (resolution === "upheld") {
+  // 顾问裁的修复由它自己那一笔欠账去发（advice/decide.ts）：发出去之前服务断了，重启还能接着补。
+  if (resolution === "upheld" && !advisor) {
     try {
       const { startManualFreeReviewRepair } = await import("./free-review-manual-repair.js");
       // 目标原样交下去：修复只按用户刚裁定的这一轮来（校验、报告、要点都取它）。

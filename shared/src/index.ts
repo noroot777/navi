@@ -52,6 +52,10 @@ export type {
   ReviewRanOn,
   TaskWorkflowMode,
 } from "./free-workflow.ts";
+export type {
+  AdviceChoice, AdviceQuestion, ReviewAdvice, ReviewAdviceAftermath, ReviewAdviceConclusion, ReviewAdviceImpact,
+  ReviewAdviceStance, ReviewAdviceStanceKind, ReviewAdviceStatus, ReviewAdviceSubmission, ReviewAdviceTrigger, ReviewAdvisorSetting,
+} from "./review-advice.ts";
 // 执行器覆盖的继承规则住在 ./executor-overrides.ts,走 "@navi/shared/executors"
 // 子路径导出(跟 "@navi/shared/team" 同一套):index.ts 只做类型再导出,不能在这里
 // 转发运行时函数 —— 服务端直接跑 .ts 源码,而 Node 的类型擦除不会把 "./x.js" 映射

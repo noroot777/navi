@@ -33,6 +33,12 @@
   margin-left: auto;
 }
 
+/* 行里那颗选执行器的三段胶囊（「回顾由谁整理」「顾问」）：它自带一行字段名，和左边那一栏重复了，藏起来（读屏照样念得到）。 */
+.settings-row-picker { position: relative; flex: 0 1 auto; min-width: 0; }
+.settings-row-picker > .composer-field > span:first-child {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
 /* 行尾那段灰字（供应商的默认模型这类）：只是认行用的，太长就省略。 */
 .settings-row-actions > .settings-row-note {
   max-width: 180px;

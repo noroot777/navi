@@ -37,6 +37,9 @@ export const freeWorkflowStates = sqliteTable("free_workflow_states", {
   reviewRunId: text("review_run_id"),
   // 这条预约的来源（见 `FreeReviewReservationSource`）；只在 armed 时有意义，清槽时一并置空。
   reviewSource: text("review_source").$type<FreeReviewReservationSource>(),
+  // 这条预约是什么时候挂上的。updated_at 是版本令牌，删审查者配置、启动失败放回去都会推进它；这一列只在挂上（用户重新
+  // 保存也算）时写，放回去、接力过去都照原样带着。空 = 有这一列之前挂的。
+  reviewArmedAt: text("review_armed_at"),
   // 「这条预约的触发时刻已经到过、只是被裁定闸按住了」：一个**正常结束**的执行回合在结算时
   // 撞上未裁定的驳回，就把当时的槽版本（updated_at）记在这里。裁定放行只认它
   // （free-review-ruling-release.ts）——任务的 done/failed 证明不了上一回合正常结束，异常退出
@@ -184,9 +187,12 @@ export const freeReviewRounds = sqliteTable(
     // 两列**至少有一列非空** = 这一轮挂着一条驳回（CAS 与 openDisputeOf 都按这个判）。
     disputeDeferReason: text("dispute_defer_reason"),
     disputeAt: text("dispute_at"),
-    // **用户**的裁定（upheld=维持审查意见 / withdrawn=采纳执行者 / deferred=转独立任务），
-    // 与辩论里审查者自述的 verdict 分开存：让被驳回的一方替用户签字，等于绕过裁定这件事本身。
+    // 裁定（upheld=维持审查意见 / withdrawn=采纳执行者 / deferred=转独立任务），与辩论里审查者
+    // 自述的 verdict 分开存：让被驳回的一方来签字，等于绕过裁定这件事本身。
     disputeResolution: text("dispute_resolution"),
+    // 谁裁的：user / advisor（用户设的顾问，只裁用户用起来没区别的纯技术分歧，用户可以推翻，见
+    // free-review-dispute.ts 文件头 ③）。已裁定而这一列为空 = 加这一列之前的老行，都是用户裁的。
+    disputeRuledBy: text("dispute_ruled_by"),
     disputeResolvedAt: text("dispute_resolved_at"),
     // 用户裁定时写给执行者的那段话。三档裁定表达不了「这条我认，但按辩论里达成的那个
     // 方案做」，这一列就是它的出口；upheld 时整段拼进修复提示，并在措辞里声明它压过
@@ -307,7 +313,7 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
       review_armed INTEGER NOT NULL DEFAULT 0, review_check_mode TEXT,
       review_retry_limit INTEGER, review_note TEXT, review_run_id TEXT,
       review_agent_type TEXT, review_executor_id TEXT,
-      review_model TEXT, review_reasoning_effort TEXT, review_source TEXT, review_held_token TEXT,
+      review_model TEXT, review_reasoning_effort TEXT, review_source TEXT, review_armed_at TEXT, review_held_token TEXT,
       updated_at TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS free_workflow_events (
@@ -331,7 +337,7 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
       status TEXT NOT NULL, conclusion TEXT, reviewed_commit TEXT,
       reviewed_fingerprint TEXT, disputed_fingerprint TEXT, dispute_summary TEXT,
       dispute_reason TEXT, dispute_defer_reason TEXT, dispute_at TEXT,
-      dispute_resolution TEXT, dispute_resolved_at TEXT, dispute_resolution_note TEXT,
+      dispute_resolution TEXT, dispute_ruled_by TEXT, dispute_resolved_at TEXT, dispute_resolution_note TEXT,
       dispute_deferred_task_id TEXT, dispute_superseded_at TEXT, dispatch TEXT,
       history_refs TEXT, carries TEXT, breaker_epoch INTEGER, no_verdict TEXT, ran_on TEXT,
       started_at TEXT NOT NULL, ended_at TEXT
@@ -370,6 +376,8 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
     "ALTER TABLE free_workflow_states ADD COLUMN review_reasoning_effort TEXT",
     // 预约来源（自动续轮 / 用户手存 / 接力导入）；老行由 migrations.ts 按当时的形态回填。
     "ALTER TABLE free_workflow_states ADD COLUMN review_source TEXT",
+    // 这条预约什么时候挂上的；老行留空。
+    "ALTER TABLE free_workflow_states ADD COLUMN review_armed_at TEXT",
     // 被裁定闸按住的那次触发（正常结束的执行回合留下的槽版本），裁定放行只认它。
     "ALTER TABLE free_workflow_states ADD COLUMN review_held_token TEXT",
     "ALTER TABLE free_review_runs ADD COLUMN note TEXT",
@@ -389,6 +397,8 @@ export async function ensureFreeWorkflowSchema(client: Client): Promise<void> {
     "ALTER TABLE free_review_rounds ADD COLUMN dispute_deferred_task_id TEXT",
     // 裁定时用户写给执行者的要点（三档裁定表达不了的那部分结论，多半是辩论里达成的方案）。
     "ALTER TABLE free_review_rounds ADD COLUMN dispute_resolution_note TEXT",
+    // 裁定是用户下的还是顾问下的；老行留 null = 用户。
+    "ALTER TABLE free_review_rounds ADD COLUMN dispute_ruled_by TEXT",
     // 驳回与每段辩论发言的「人话摘要」：裁定屏第一行字。老行留 null，界面降级显示正文。
     "ALTER TABLE free_review_rounds ADD COLUMN dispute_summary TEXT",
     // 驳回未裁定时被用户新派的一轮审查取代的时刻。老行留 null = 没被取代过。

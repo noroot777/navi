@@ -224,9 +224,12 @@ async function main(): Promise<void> {
   assert.equal(snapshotJson.task.question, "远程执行器在问：选哪条路？");
   assert.deepEqual(snapshotJson.sessions, []);
   assert.deepEqual(snapshotJson.persisted, []);
-  const answerBody = JSON.stringify({ taskId: "auth-replay", answer: "方案甲", answers: ["方案甲"], questionKey: questionKey({
+  const answerOf = (picked: number[][]) => JSON.stringify({ taskId: "auth-replay", answer: "方案甲", answers: ["方案甲"], picked, questionKey: questionKey({
     question: "远程执行器在问：选哪条路？", questionOptions: ["方案甲", "方案乙"],
   }) });
+  const outOfRange = answerOf([[3]]);
+  assert.equal((await raw("/handoff/proxy/task/answer", signedInit("/handoff/proxy/task/answer", "POST", outOfRange))).status, 400, "点了第几项也带过来了，照这道题核");
+  const answerBody = answerOf([[1]]);
   const answered = await raw(
     "/handoff/proxy/task/answer",
     signedInit("/handoff/proxy/task/answer", "POST", answerBody),

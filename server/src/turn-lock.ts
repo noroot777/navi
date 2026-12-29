@@ -123,6 +123,20 @@ type StartFreeze = { settle: StopSettle; hold?: { byTaskId: string; byTitle: str
 const startFreeze = new Map<string, StartFreeze>();
 
 /**
+ * 这一轮「停没停」已经定下来的那几条任务，和定成了什么（runs.ts `closeStop`）。定下来之后停止一律接不下：回答「停下了」
+ * 却照旧往下走，比回答「停不住」更糟。只属于这一次占用，放锁、换人占都清掉。
+ */
+const stopVerdicts = new Map<string, StopSettle | null>();
+
+export const stopClosed = (taskId: string): boolean => stopVerdicts.has(taskId);
+
+export const stopVerdictOf = (taskId: string): StopSettle | null => stopVerdicts.get(taskId) ?? null;
+
+export function settleStopVerdict(taskId: string, settle: StopSettle | null): void {
+  stopVerdicts.set(taskId, settle);
+}
+
+/**
  * SCM 面板占住工作区时写进 `turns` 的身份。它**不是一个回合**：没有 agent、没有 spawn、
  * 不进结算。凡是「对正在起跑的回合做点什么」的逻辑都得按这个身份把它排除掉
  * （目前是 `freezeStartingTurn`）。
@@ -180,6 +194,7 @@ export function freezeStartingTurn(taskId: string, settle: StopSettle = "paused"
   if (role === RECONCILE_TURN_ROLE) return false; // 残留结算也不是回合,理由同上
   if (role === SEAT_ROLLBACK_ROLE) return false; // 占位回滚也不是回合,理由同上
   if (role === ACCEPT_HOLD_ROLE) return false; // 团队验收的占位也不是回合,理由同上
+  if (stopClosed(taskId)) return false; // 已经在收尾,停没停定下来了
   startFreeze.set(taskId, hold ? { settle, hold } : { settle });
   return true;
 }
@@ -208,6 +223,7 @@ export type TurnClaimResult = { kind: "claimed"; owner: TurnIdentity } | { kind:
 export function tryClaimOwnTurn(taskId: string, role = "single", review: TurnReview | null = null): TurnClaimResult {
   if (serviceFrozen()) return { kind: "frozen" };
   if (turns.has(taskId)) return { kind: "busy" };
+  stopVerdicts.delete(taskId);
   const identity: TurnIdentity = { role, review, token: null, agent: null, claimedAt: Date.now(), seq: nextTurnSeq++ };
   turns.set(taskId, identity);
   return { kind: "claimed", owner: identity };
@@ -500,6 +516,7 @@ function endOwnTurn(taskId: string, owner: TurnOwner, clearFreeze: boolean): Tur
   const held = turns.get(taskId);
   if (!held || held.seq !== owner.seq) return null;
   if (clearFreeze) startFreeze.delete(taskId);
+  stopVerdicts.delete(taskId);
   turns.delete(taskId);
   const waiting = afterTurn.get(taskId) ?? [];
   afterTurn.delete(taskId);

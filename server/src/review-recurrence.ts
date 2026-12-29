@@ -87,56 +87,81 @@ export type Recurrence = { length: number; findings: Array<{ finding: number; le
  * 再核一次）。
  */
 export function lineageLengths(rounds: readonly LineageRound[], threshold = RECURRENCE_THRESHOLD): Map<string, Recurrence> {
-  const depth = new Map<string, number>(); // `${refBase}.${finding}` → 这一条的谱系长度
   const result = new Map<string, Recurrence>();
+  for (const [key, carried] of lineageSteps(rounds)) {
+    const findings = carried.filter((item) => item.length >= threshold).map(({ finding, length }) => ({ finding, length }));
+    if (findings.length) result.set(key, { length: Math.max(...findings.map((item) => item.length)), findings });
+  }
+  return result;
+}
+
+/** 一条承接下来的发现：连着几轮，以及这条谱系从哪一条起头（编号，见 review-recurrence-refs.ts）。 */
+export type LineageStep = { finding: number; length: number; root: string };
+
+/**
+ * 每一轮里承接成立的那几条（条件见 `lineageLengths`），按条序排。起头那一条的编号就是这条谱系的身份：它由
+ * 链序、轮次、条序定死，以后谱系再长也不变 —— 顾问「同一条谱系只问一次」按它认（advice/breaker.ts）。
+ */
+export function lineageSteps(rounds: readonly LineageRound[]): Map<string, LineageStep[]> {
+  const seen = new Map<string, { length: number; root: string }>(); // `${refBase}.${finding}` → 这一条的谱系
+  const result = new Map<string, LineageStep[]>();
   rounds.forEach((round, index) => {
     if (round.conclusion !== "verify_failed") return;
     const previous = index > 0 ? rounds[index - 1]! : null;
-    const findings: Recurrence["findings"] = [];
+    const steps: LineageStep[] = [];
     for (const carry of round.carries) {
       if (!previous || previous.conclusion !== "verify_failed" || !carry.from.startsWith(`${previous.refBase}.`)) continue;
-      const length = (depth.get(carry.from) ?? 1) + 1;
-      depth.set(`${round.refBase}.${carry.finding}`, length);
-      if (length >= threshold) findings.push({ finding: carry.finding, length });
+      const source = seen.get(carry.from) ?? { length: 1, root: carry.from };
+      const step = { length: source.length + 1, root: source.root };
+      seen.set(`${round.refBase}.${carry.finding}`, step);
+      steps.push({ finding: carry.finding, ...step });
     }
-    if (findings.length) {
-      result.set(round.key, {
-        length: Math.max(...findings.map((item) => item.length)),
-        findings: findings.sort((a, b) => a.finding - b.finding),
-      });
-    }
+    if (steps.length) result.set(round.key, steps.sort((a, b) => a.finding - b.finding));
   });
   return result;
 }
 
 const roundKey = (runId: string, round: number) => `${runId}:${round}`;
 
+/** 任务全部轮次的全局顺序（链按创建先后，链内按轮次）。 */
+export async function taskLineageRounds(taskId: string): Promise<LineageRound[]> {
+  const sequence = await chainSequence(taskId);
+  const runIds = [...sequence.keys()];
+  if (!runIds.length) return [];
+  const rows = await db.select({
+    runId: freeReviewRounds.runId, round: freeReviewRounds.round,
+    conclusion: freeReviewRounds.conclusion, carries: freeReviewRounds.carries,
+  }).from(freeReviewRounds).where(inArray(freeReviewRounds.runId, runIds)).orderBy(asc(freeReviewRounds.round));
+  return rows.sort((a, b) => sequence.get(a.runId)! - sequence.get(b.runId)! || a.round - b.round).map((row) => ({
+    key: roundKey(row.runId, row.round),
+    refBase: findingRefBase(sequence.get(row.runId)!, row.round),
+    conclusion: row.conclusion,
+    carries: Array.isArray(row.carries) ? row.carries : [],
+  }));
+}
+
 /** 任务全部轮次的全局顺序 + 各自的谱系长度。读失败就当没有（熔断是附加的闸，不许拖垮修复交接）。 */
 export async function taskRecurrences(taskId: string): Promise<Map<string, Recurrence>> {
   try {
-    const sequence = await chainSequence(taskId);
-    const runIds = [...sequence.keys()];
-    if (!runIds.length) return new Map();
+    const rounds = await taskLineageRounds(taskId);
+    if (!rounds.length) return new Map();
     // 合并结果审查照样在全局顺序里、照样传递承接（审查者声明的承接是真的），但它**自己那一轮
     // 不熔断**：那条线的修复是另起的独立任务，不走这里的修复交接，只在显示上熔断等于说了没做到的事。
-    const merged = new Set((await db.select({ id: freeReviewRuns.id }).from(freeReviewRuns)
-      .where(and(eq(freeReviewRuns.taskId, taskId), eq(freeReviewRuns.targetKind, "accepted_merge")))).map((row) => row.id));
-    const rows = await db.select({
-      runId: freeReviewRounds.runId, round: freeReviewRounds.round,
-      conclusion: freeReviewRounds.conclusion, carries: freeReviewRounds.carries,
-    }).from(freeReviewRounds).where(inArray(freeReviewRounds.runId, runIds)).orderBy(asc(freeReviewRounds.round));
-    const ordered = rows.sort((a, b) => sequence.get(a.runId)! - sequence.get(b.runId)! || a.round - b.round);
-    const found = lineageLengths(ordered.map((row) => ({
-      key: roundKey(row.runId, row.round),
-      refBase: findingRefBase(sequence.get(row.runId)!, row.round),
-      conclusion: row.conclusion,
-      carries: Array.isArray(row.carries) ? row.carries : [],
-    })));
-    for (const row of ordered) if (merged.has(row.runId)) found.delete(roundKey(row.runId, row.round));
+    const merged = (await db.select({ id: freeReviewRuns.id }).from(freeReviewRuns)
+      .where(and(eq(freeReviewRuns.taskId, taskId), eq(freeReviewRuns.targetKind, "accepted_merge")))).map((row) => `${row.id}:`);
+    const found = lineageLengths(rounds);
+    for (const key of [...found.keys()]) if (merged.some((prefix) => key.startsWith(prefix))) found.delete(key);
     return found;
   } catch {
     return new Map();
   }
+}
+
+/** 这一轮里连着够多轮的那几条（同 `roundRecurrence` 的触发集合），各自带着谱系的起头。没熔断是空的。 */
+export async function roundLineages(taskId: string, runId: string, round: number): Promise<LineageStep[]> {
+  if (!await roundRecurrence(taskId, runId, round)) return [];
+  return (lineageSteps(await taskLineageRounds(taskId)).get(roundKey(runId, round)) ?? [])
+    .filter((step) => step.length >= RECURRENCE_THRESHOLD);
 }
 
 /** 某一轮有没有熔断；没有返回 null。 */

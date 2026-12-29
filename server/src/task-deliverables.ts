@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { and, desc, eq, isNotNull, ne, type SQL } from "drizzle-orm";
+import { and, desc, eq, isNotNull, notInArray, type SQL } from "drizzle-orm";
 import { splitDelivered } from "@navi/shared/delivered-path";
 import { kindOf, type ArtifactKind } from "./artifact-kind.js";
 import { db } from "./db/index.js";
@@ -7,6 +7,7 @@ import { sessions, sessionTurns, tasks } from "./db/schema.js";
 import { deliverableSite, sweepVersions, versionRoot, type Version } from "./deliverable-store.js";
 import type { WorkspaceRoot } from "./file-browser.js";
 import { serialize } from "./monitors.js";
+import { BYSTANDERS } from "./reply-files.js";
 
 // 任务交出来的成品，记在任务行上：交付时列的清单（complete_task 的 `deliverables`，这个文件管写），和回复里
 // 给出的（task-artifacts.ts 管写，也管读出来给面板）。文件本身在哪见 deliverable-store.ts。
@@ -69,10 +70,10 @@ function requested(input: unknown): { path: string; note: string }[] | null {
 /** 正在干活的那一回合的工作目录，清单里的相对路径按它算。 */
 async function workingDir(taskId: string): Promise<string | null> {
   const [turn] = await db.select({ cwd: sessionTurns.cwd }).from(sessionTurns).innerJoin(sessions, eq(sessions.id, sessionTurns.sessionId))
-    .where(and(eq(sessionTurns.taskId, taskId), isNotNull(sessionTurns.cwd), ne(sessions.role, "reviewer"))).orderBy(desc(sessionTurns.startedAt)).limit(1);
+    .where(and(eq(sessionTurns.taskId, taskId), isNotNull(sessionTurns.cwd), notInArray(sessions.role, BYSTANDERS))).orderBy(desc(sessionTurns.startedAt)).limit(1);
   if (turn) return turn.cwd;
   const [session] = await db.select({ cwd: sessions.cwd }).from(sessions)
-    .where(and(eq(sessions.taskId, taskId), isNotNull(sessions.cwd), ne(sessions.role, "reviewer"))).orderBy(desc(sessions.startedAt)).limit(1);
+    .where(and(eq(sessions.taskId, taskId), isNotNull(sessions.cwd), notInArray(sessions.role, BYSTANDERS))).orderBy(desc(sessions.startedAt)).limit(1);
   return session?.cwd ?? null;
 }
 

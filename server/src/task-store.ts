@@ -7,7 +7,7 @@ import { botSourcesOf } from "./bot/source.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
 import { acceptGateRuns, agents, freeReviewRounds, freeReviewRuns, freeWorkflowStates, monitors, projects, queueItems, sessions, taskBackgroundRevisions, tasks } from "./db/schema.js";
 import { startDisputeOpenSync } from "./dispute-open-sync.js";
-import { awaitingRuling } from "./free-review-awaiting-ruling.js";
+import { awaitingUserRuling } from "./free-review-awaiting-ruling.js";
 import { bus } from "./bus.js";
 import { now, runsTiming } from "./util.js";
 import { projectHealthLight } from "./git.js";
@@ -237,11 +237,11 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
         and newer.role = ${sessions.role}
         and coalesce(newer.turn_started_at, newer.started_at)
           > coalesce(${sessions.turnStartedAt}, ${sessions.startedAt})))`.mapWith(Boolean),
-    // 「执行者驳回了一轮审查意见，在等你裁定」。判据跟裁定闸、审查面板那张卡同一份（awaitingRuling）；
+    // 「执行者驳回了一轮审查意见，在等你裁定」。判据跟裁定闸、审查面板那张卡同一份（awaitingRuling），顾问还在看的不算；
     // 它变了由 dispute-open-sync.ts 统一重发快照（下面 startDisputeOpenSync）。
     disputeOpen: sql<boolean>`exists(select 1 from ${freeReviewRounds}
       inner join ${freeReviewRuns} on ${freeReviewRuns.id} = ${freeReviewRounds.runId}
-      where ${freeReviewRuns.taskId} = ${tasks.id} and ${awaitingRuling})`.mapWith(Boolean),
+      where ${freeReviewRuns.taskId} = ${tasks.id} and ${awaitingUserRuling})`.mapWith(Boolean),
   }).from(tasks).leftJoin(taskBackgroundRevisions, eq(tasks.id, taskBackgroundRevisions.taskId))
     .where(inArray(tasks.id, rows.map(row => row.id)))).map(row => [row.taskId, row]));
   const { prerequisiteViews } = await import("./prerequisite-view.js");

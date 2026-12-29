@@ -1,3 +1,4 @@
+import { decisionsBy } from "./advice/handoff.js";
 import type { scheduledMessages } from "./db/schema.js";
 import { HandoffError, type HandoffMessagePayload } from "./handoff-types.js";
 import { id } from "./util.js";
@@ -10,7 +11,10 @@ import { id } from "./util.js";
  */
 export async function exportHandoffMessages(messageIds: string[]): Promise<HandoffMessagePayload[]> {
   const { freezePendingWithAfterGates } = await import("./pending-after.js");
-  return (await freezePendingWithAfterGates(messageIds)).map(exportHandoffMessage);
+  const decisions = await decisionsBy(messageIds);
+  return (await freezePendingWithAfterGates(messageIds)).map((message) => ({
+    ...exportHandoffMessage(message), ...(decisions.has(message.id) ? { decidesAdvice: decisions.get(message.id)! } : {}),
+  }));
 }
 
 /** 单条映射;交接载荷走上面的 `exportHandoffMessages`(先按完成计数求过)。 */

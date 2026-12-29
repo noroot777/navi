@@ -50,6 +50,7 @@ import { readSettings, writeSettings } from "./settingsSync.ts";
 import { llmApi } from "./apiLlm.ts";
 import { monitorApi } from "./apiMonitors.ts";
 import { prerequisiteApi } from "./apiPrerequisites.ts";
+import { adviceApi } from "./apiAdvice.ts";
 import { taskMemoApi } from "./apiTaskMemos.ts";
 import { botApi } from "./apiBots.ts";
 import { worktreeAdoptApi } from "./apiWorktreeAdopt.ts";
@@ -657,6 +658,7 @@ export const api = {
   // 哨兵那一组住在 apiMonitors.ts（同样是为了守住 700 行），调用点写法不变。
   ...monitorApi,
   ...prerequisiteApi,
+  ...adviceApi,
   // 直连 LLM 供应商那一组住在 apiLlm.ts，同理。
   ...llmApi,
   // 预览的「AI 协助」同理，住在 apiPreviewAssist.ts。

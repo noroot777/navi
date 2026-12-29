@@ -46,7 +46,7 @@ export type SingleRunSettlement = {
 };
 
 /**
- * 这一回合的结算说明要不要落进它自己那条会话。审查旁路回合不写「状态原样留在…」那几句：它本来就
+ * 这一回合的结算说明要不要落进它自己那条会话。审查旁路回合（顾问那一轮同理，由 advice/ 说）不写「状态原样留在…」那几句：它本来就
  * 不动任务状态，这一轮怎么了由审查那一路说（结论 + 怎么断的，noteReviewerChannelGap /
  * review-no-verdict.ts）。写成「续聊回合异常结束(退出码 1),任务状态保持「已完成」不变」，页面上
  * 读起来就是执行者的续聊出了事（用户 2026-11-19 截图）。真改了任务状态的那一句（名下哨兵没了结、
@@ -56,7 +56,7 @@ export function sessionSettlementNote(
   role: SessionRole,
   settled: Pick<Awaited<ReturnType<typeof settleTaskStatus>>, "note" | "restored">,
 ): string | null {
-  if (!settled.note || (role === "reviewer" && settled.restored)) return null;
+  if (!settled.note || ((role === "reviewer" || role === "advisor") && settled.restored)) return null;
   return settled.note;
 }
 
@@ -125,6 +125,7 @@ export async function settleSingleRunTurn(s: SingleRunSettlement): Promise<void>
         role,
         !!doneEvent,
         executionFailed,
+        { sessionId: sessId, stopped },
       ),
     ));
     if (gaveUp.length) {
@@ -165,7 +166,7 @@ export async function settleSingleRunTurn(s: SingleRunSettlement): Promise<void>
   out.end();
   // 普通回合 exit 0 却没交卷：会话证据点名 navi MCP 没连上时，把原因接在结算说明后面说出来
   // （先结果、后原因；只认确定证据，见 review-channel-gap.ts 的 noteTurnChannelGap）。
-  if (role !== "reviewer" && settled.failureReason === "missing_completion_confirmation") {
+  if (role !== "reviewer" && role !== "advisor" && settled.failureReason === "missing_completion_confirmation") {
     step("交卷通道诊断(noteTurnChannelGap)");
     await noteTurnChannelGap({ taskId, sessId, turnStart: s.turnStart, agentType })
       .catch((error) => { console.error(`[navi] noteTurnChannelGap(${taskId}) failed:`, error); return false; });

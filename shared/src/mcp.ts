@@ -65,6 +65,7 @@ export const NAVI_MCP_TOOLS = [
   "requeue_task",
   "resolve_group",
   "resolve_project",
+  "respond_advice",
   "run_group",
   "run_task",
   "search_conversation",
@@ -74,6 +75,7 @@ export const NAVI_MCP_TOOLS = [
   "stop_dev_service",
   "stop_monitor",
   "stop_task",
+  "submit_advice",
   "suggest_dispatch",
   "update_schedule",
 ] as const;
@@ -90,6 +92,7 @@ export const NAVI_MCP_TURN_EXITS: Readonly<Record<string, string>> = {
   report_stage: "审查回合报不上结论",
   debate_reply: "辩论里交不了发言",
   dispute_review: "驳不了审查意见",
+  submit_advice: "顾问交不了卷",
 };
 
 /**

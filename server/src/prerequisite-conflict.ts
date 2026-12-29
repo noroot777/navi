@@ -23,6 +23,7 @@ import { prerequisiteConflictPrompt } from "./conflict-prompt.js";
 import { conflictHandoffChanged } from "./conflict-settle.js";
 import { activeDebateOf } from "./free-review-debate.js";
 import { discussionHolds } from "./discussion.js";
+import { adviceHolds } from "./advice/store.js";
 import type { PrerequisiteConflict } from "./prerequisite-start-point.js";
 import { IS_PREVIEW_INSTANCE } from "./preview-instance.js";
 import { holdText, taskHoldOf } from "./task-hold.js";
@@ -56,6 +57,7 @@ async function suitable(task: TaskRow): Promise<Suitability> {
   if (hold) return { ok: false, why: `${label(task)}停着（${holdText(hold)}）` };
   if (isTaskBusy(task) || await activeConflictHandoff(task.id)) return { ok: false, busy: true, why: `${label(task)}正忙` };
   if (await activeDebateOf(task.id) || await discussionHolds(task.id)) return { ok: false, busy: true, why: `${label(task)}正在讨论` };
+  if (await adviceHolds(task.id)) return { ok: false, busy: true, why: `${label(task)}正在请顾问看方向` };
   return { ok: true };
 }
 

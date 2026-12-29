@@ -501,6 +501,7 @@ export const reviewerProfiles = sqliteTable("reviewer_profiles", {
 // free_review_rounds / free_review_debates / free_review_debate_turns)在
 // `schema-free-workflow.ts`。整份原样再导出,理由同上面多人模式那条。
 export * from "./schema-free-workflow.js";
+export * from "./schema-review-advice.js";
 
 // 被挡回的用户操作(不依赖 agent 会话的任务通知),表定义 + 建表都在
 // `schema-task-notice.ts`。整份原样再导出,理由同上。

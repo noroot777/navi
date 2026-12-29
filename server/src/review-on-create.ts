@@ -96,6 +96,7 @@ export function reservationRows(slots: CreateReviewSlot[], at: string): (typeof 
     reviewNote: null,
     reviewRunId: null,
     reviewSource: "user" as const,
+    reviewArmedAt: at,
     reviewAgentType: null,
     reviewExecutorId: null,
     reviewModel: null,

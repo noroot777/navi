@@ -46,6 +46,7 @@ const PERSONAL_COLLECTIONS = new Set([
   "workflows", // 起手式
   "team-presets", // 团队预设
   "reviewer-profiles", // 审查者
+  "review-advisor", // 顾问
   "notes", // 随手记
   "settings", // 个人键(实例键另有管理员闸,叠加不冲突)
   "me", // 个人 CLI 环境与配置导入导出(personal-routes.ts 另有一份连读侧一起管)

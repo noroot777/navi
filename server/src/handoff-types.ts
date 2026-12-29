@@ -72,6 +72,8 @@ export interface HandoffMessagePayload {
   createdAt: string;
   // 这条是哪一条问答的答复(问答历史跟着任务一起走,id 两边一致);老源机不带 = 不是答复。
   answerId?: string | null;
+  // 这条是在定哪一次顾问的题（顾问记录跟着任务走，id 两边一致）。
+  decidesAdvice?: string | null;
 }
 
 // 任务的定时计划(schedules 表)。lastRunAt/enabled 原样带走:触发过的一次性计划
@@ -115,6 +117,8 @@ export interface HandoffFreeReviewRound {
   disputeResolutionNote?: string | null;
   // 驳回未裁定时被用户新派的审查取代的时刻；不带过去，对端会把它当成还欠着裁定。
   disputeSupersededAt?: string | null;
+  // 谁裁的（user / advisor）；老载荷没有 = 用户裁的。
+  disputeRuledBy?: string | null;
   // 同类问题承接（review-recurrence.ts）：发过的清单编号与审查者声明的承接。不带过去，对端
   // 那条谱系就断了 —— 熔断按承接现算，跨机器之后照样要算得出来。老载荷没有 = 没有。
   historyRefs?: string[] | null;
@@ -171,6 +175,8 @@ export interface HandoffFreeWorkflowState {
   reviewRunId: string | null;
   // 预约来源。可选:老版本对端的载荷没有这一项,导入端按 `handoff` 记(来源说不清)。
   reviewSource?: FreeReviewReservationSource | null;
+  // 预约什么时候挂上的。可选:老版本对端没有这一项。
+  reviewArmedAt?: string | null;
   updatedAt: string;
 }
 
@@ -178,6 +184,8 @@ export interface HandoffFreeWorkflowPayload {
   state: HandoffFreeWorkflowState | null;
   runs: HandoffFreeReviewRun[];
   events: HandoffFreeWorkflowEvent[];
+  // 顾问记录（advice/handoff.ts）；老载荷没有 = 没问过。
+  advices?: import("./advice/handoff.js").HandoffAdvice[] | null;
 }
 
 export interface HandoffSessionRow {

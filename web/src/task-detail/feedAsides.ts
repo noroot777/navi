@@ -26,6 +26,7 @@ export function feedRowAt(row: ConversationDisplayRow): string | null {
       return row.startedAt || (row.items[0]?.at ?? null);
     case "debate-lane":
     case "discussion-lane":
+    case "advice-lane":
       return row.startedAt || (row.items[0]?.at ?? null);
   }
 }

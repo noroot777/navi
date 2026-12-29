@@ -4,7 +4,7 @@
 // 「补历史」、「重新整理某一天」都是对同一份差集换个筛法。
 //
 // 一个回合的身份是 `turn:<会话>:<回合起点>`，跟 session_turns 的唯一键 `(session_id, started_at)` 同一个。
-// 审查回合本身不整理（role = reviewer 的会话）：审查说了什么以那一轮的结论为准，按 `review:<轮次>` 单独记。
+// 审查和顾问的回合本身不整理（role = reviewer / advisor 的会话）：审查说了什么以那一轮的结论为准，按 `review:<轮次>` 单独记。
 //
 // 「现在的」和「历史的」按 `retro_meta.since`（本功能第一次跑起来那一刻）切：之前收尾的算补历史，
 // 慢慢补、从新到旧；之后的按「任务空闲约两分钟」及时整理。
@@ -82,7 +82,7 @@ const TURN_FROM = `
   JOIN sessions s ON s.id = st.session_id
   JOIN tasks t ON t.id = st.task_id
   LEFT JOIN retro_units u ON u.key = 'turn:' || st.session_id || ':' || st.started_at
-  WHERE st.ended_at IS NOT NULL AND s.role <> 'reviewer' AND ${NOT_DONE} AND ${NOT_BOT}`;
+  WHERE st.ended_at IS NOT NULL AND s.role NOT IN ('reviewer', 'advisor') AND ${NOT_DONE} AND ${NOT_BOT}`;
 
 const REVIEW_FROM = `
   FROM free_review_rounds r
@@ -189,7 +189,7 @@ export async function pendingUnitDays(filter: { projectIds: readonly string[]; f
         SELECT st.started_at AS since, st.ended_at AS until ${TURN_FROM}${scope.sql}
         UNION ALL
         SELECT st.started_at, :now FROM session_turns st JOIN sessions s ON s.id = st.session_id JOIN tasks t ON t.id = st.task_id
-          WHERE ${live} AND s.role <> 'reviewer' AND ${NOT_BOT}${scope.sql}
+          WHERE ${live} AND s.role NOT IN ('reviewer', 'advisor') AND ${NOT_BOT}${scope.sql}
         UNION ALL
         SELECT r.started_at, r.ended_at ${REVIEW_FROM}${scope.sql}
         UNION ALL

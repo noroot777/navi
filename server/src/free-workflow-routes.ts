@@ -12,6 +12,7 @@ import {
 } from "./free-workflow.js";
 import { startFreeReviewDebate, submitDebateStatement } from "./free-review-debate.js";
 import { RedactRefusal } from "./conversation-redact.js";
+import { mountAdviceRoutes } from "./advice/routes.js";
 import { attachmentsIn, startDiscussion, submitDiscussionStatement } from "./discussion.js";
 import { deleteDiscussion } from "./discussion-delete.js";
 import { activeTalkOf } from "./talk/segments.js";
@@ -89,6 +90,7 @@ async function ownsFreeReviewRound(taskId: string, runId: string, round: number)
 
 export function mountFreeWorkflowRoutes(api: Hono): void {
   mountFreePreviewRoutes(api);
+  mountAdviceRoutes(api, { blockedByHandoff, turnIdentityError });
   api.get("/tasks/:id/free-workflow", async (c) => {
     const task = (await db.select({ workflowMode: tasks.workflowMode }).from(tasks).where(eq(tasks.id, c.req.param("id")))).at(0);
     if (!task) return c.json({ error: "not found" }, 404);

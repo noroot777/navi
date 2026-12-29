@@ -204,7 +204,12 @@ try {
     const tkRow = (await rowsOf("tk"))[0]!;
     const opt = buttonsOf(JSON.parse(tkRow.content)).find((button) => button.value?.op === "opt")!.value!;
     fake.reset();
+    const post = im.navi.post.bind(im.navi);
+    let sent: Record<string, unknown> | undefined;
+    im.navi.post = ((...args: Parameters<typeof post>) => { sent = args[2] as Record<string, unknown>; return post(...args); }) as typeof im.navi.post;
     const answered = await im.click(OWNER, opt);
+    im.navi.post = post;
+    assert.deepEqual([sent?.answer, sent?.picked], ["要", [[1]]], "点的是第几项跟着答复一起交");
     assert.match(textOf(answered.card?.data), /已答复/);
     assert.equal((await rowById(tkRow.id)).patchState, "acking", "等「已送到」");
     await im.sender.drainNow();

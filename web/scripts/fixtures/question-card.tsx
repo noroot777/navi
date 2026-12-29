@@ -47,6 +47,7 @@ function Fixture() {
   const [fail, setFail] = useState(false);
   const [calls, setCalls] = useState(0);
   const [payload, setPayload] = useState("");
+  const [picked, setPicked] = useState("");
   const update = (next: ReturnType<typeof load>) => { setState(next); localStorage.setItem(storageKey, JSON.stringify(next)); };
   // 换一道题来问：会话里跟着落那一道的结算说明。
   const ask = (task: Task) => update({ ...state, task, items: [...state.items, settleNote(task.question!)] });
@@ -64,6 +65,7 @@ function Fixture() {
     const text = record.reply + (attachments?.length
       ? `\n\n[用户附带的文件，请用 Read 工具查看以下本地文件]\n${attachments.map((path) => `- ${path}`).join("\n")}` : "");
     setPayload(text);
+    setPicked(JSON.stringify(input.picked));
     update({ task: { ...state.task, question: null, questionOptions: null, questionItems: null }, records: [...state.records, record],
       items: [...state.items, { kind: "user", id: record.id, text, isAnswer: true, bySystem: true, attachments: [], answerIds: [record.id], at: record.answeredAt }] });
   };
@@ -84,6 +86,7 @@ function Fixture() {
       <button onClick={() => update({ ...state, task: { ...state.task, archived: !state.task.archived } })}>切换归档</button>
       <label><input type="checkbox" checked={fail} onChange={(event) => setFail(event.target.checked)} />模拟发送失败</label>
       <output aria-label="提交次数">提交 {calls} 次</output>
+      <output aria-label="点了第几项">{picked}</output>
     </header>
     {/* 与 TaskDetail 的 `.task-detail-main` 一致：会话区是 flex 列，会话在上面滚，回复框那一格在下面——
         答题卡就停在那一格，接管的是真的 ReplyBox（框和框外的浮层）。 */}

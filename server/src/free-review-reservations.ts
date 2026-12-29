@@ -1,12 +1,14 @@
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import { userStoppedSince } from "./advice/asked.js";
 import { bus } from "./bus.js";
+import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { db } from "./db/index.js";
 import { freeWorkflowStates, type FreeReviewReservationSource } from "./db/schema.js";
 import { withRulingGate } from "./free-review-ruling-gate.js";
 import type { ReviewWaitReason } from "@navi/shared/timeline-notice";
-import { appendTaskTimeline, alertLine, noticeLine } from "./task-timeline.js";
+import { appendTaskTimeline, alertLine, noticeLine, receiptLine } from "./task-timeline.js";
 import { now } from "./util.js";
 
 export type ReservedFreeReview = {
@@ -21,6 +23,8 @@ export type ReservedFreeReview = {
   runId?: string | null;
   /** 谁挂的这条预约（见 `FreeReviewReservationSource`）：撤销按它判，不按 runId 猜。 */
   source?: FreeReviewReservationSource | null;
+  /** 什么时候挂上的（见 schema 的 `reviewArmedAt`）；空 = 有这一列之前挂的。 */
+  armedAt?: string | null;
   /** 读到这条预约时的版本令牌（updatedAt）；消费用它做 CAS。 */
   updatedAt?: string | null;
   /** 被裁定闸按住时记下的槽版本（见 schema 的 `reviewHeldToken`）；等于 updatedAt 才算数。 */
@@ -127,6 +131,7 @@ export async function readFreeReviewReservation(taskId: string): Promise<Reserve
     note: freeWorkflowStates.reviewNote,
     runId: freeWorkflowStates.reviewRunId,
     source: freeWorkflowStates.reviewSource,
+    armedAt: freeWorkflowStates.reviewArmedAt,
     updatedAt: freeWorkflowStates.updatedAt,
     heldToken: freeWorkflowStates.reviewHeldToken,
     agentType: freeWorkflowStates.reviewAgentType,
@@ -185,6 +190,12 @@ export async function consumeFreeReviewReservation(
   return token;
 }
 
+/** 用户选了到此为止：自动挂上的那条续审预约作罢；他自己手存的不动。 */
+export async function dropFollowUpReservation(taskId: string, transaction: ConclusionTransaction): Promise<void> {
+  await transaction.update(freeWorkflowStates).set({ reviewArmed: false, reviewRunId: null, reviewSource: null, updatedAt: now() })
+    .where(and(eq(freeWorkflowStates.taskId, taskId), eq(freeWorkflowStates.reviewArmed, true), eq(freeWorkflowStates.reviewSource, "follow_up")));
+}
+
 /**
  * 把刚消费掉的那条预约**原样**放回去（启动失败时的回滚），返回是否真的放回了。
  *
@@ -222,6 +233,7 @@ export async function restoreFreeReviewReservation(
       // 回滚的是「同一条预约」，来源跟着原样回来——否则一条用户手存的预约启动失败一次，
       // 就会在下次驳回时被当成自动续轮撤掉（或者反过来）。
       reviewSource: consumed?.source ?? null,
+      reviewArmedAt: consumed?.armedAt ?? null,
       updatedAt: now(),
     })
     .where(and(
@@ -303,7 +315,7 @@ export async function armFollowUpFreeReview(
   const slot = {
     selectedReviewerId: run.reviewerId, reviewArmed: true, reviewCheckMode: run.checkMode,
     reviewRetryLimit: run.retryLimit, reviewNote: null, reviewRunId: run.id, reviewSource: "follow_up" as const,
-    updatedAt: at,
+    reviewArmedAt: at, updatedAt: at,
     // 续轮在同一个 run 上跑，执行器早已冻结在 run 行里；槽里留着上一条手动预约的覆盖，
     // 只会在 UI 的「调整预约复审」表单里冒出来。
     reviewAgentType: null, reviewExecutorId: null, reviewModel: null, reviewReasoningEffort: null,
@@ -392,6 +404,16 @@ async function startReservedFreeReviewHeld(
         continue;
       }
       await appendTaskTimeline(taskId, alertLine("审查预约已取消：预约的审查者已不可用。"));
+      return;
+    }
+    // 自动续轮挂上之后，用户在顾问那道题上选了到此为止：不审。只看落了库的决定，送达那一刻的取消
+    // （dropFollowUpReservation）写没写成都一样；他自己手存的、停下之后新挂的不归那个决定管。
+    if (snapshot.source === "follow_up" && await userStoppedSince(taskId, snapshot.armedAt ?? null)) {
+      if (!(await consumeFreeReviewReservation(taskId, snapshot))) {
+        snapshot = await readFreeReviewReservation(taskId);
+        continue;
+      }
+      await appendTaskTimeline(taskId, receiptLine("你选了到此为止，自动复审已取消。"));
       return;
     }
     const token = await consumeFreeReviewReservation(taskId, snapshot);

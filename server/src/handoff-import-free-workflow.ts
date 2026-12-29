@@ -14,22 +14,24 @@
 //   - repairTaskId:指向源机上另一个**没有随本次接力迁移**的任务,置空;它只是「已经
 //     派过修复任务了」的幂等锁,置空最坏是对端能再派一个新的。
 import { eq } from "drizzle-orm";
+import { adviceImportRows } from "./advice/handoff.js";
 import { db } from "./db/index.js";
 import {
-  freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewerProfiles,
+  freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewAdvices, reviewerProfiles,
   type FreeReviewReservationSource,
 } from "./db/schema.js";
 import type { HandoffFreeWorkflowPayload } from "./handoff-types.js";
-import { id } from "./util.js";
+import { id, now } from "./util.js";
 
 export interface FreeWorkflowImportRows {
   state: typeof freeWorkflowStates.$inferInsert | null;
   runs: (typeof freeReviewRuns.$inferInsert)[];
   rounds: (typeof freeReviewRounds.$inferInsert)[];
   events: (typeof freeWorkflowEvents.$inferInsert)[];
+  advices: (typeof reviewAdvices.$inferInsert)[];
 }
 
-export const EMPTY_FREE_WORKFLOW_ROWS: FreeWorkflowImportRows = { state: null, runs: [], rounds: [], events: [] };
+export const EMPTY_FREE_WORKFLOW_ROWS: FreeWorkflowImportRows = { state: null, runs: [], rounds: [], events: [], advices: [] };
 
 /** 这一轮跑在哪个模型上：两项都得是字符串或 null，形状不对就当没记过（老载荷没有这一项）。 */
 function ranOnOf(value: unknown): { model: string | null; reasoningEffort: string | null } | null {
@@ -57,6 +59,7 @@ export async function buildFreeWorkflowRows(
   taskId: string,
   payload: HandoffFreeWorkflowPayload | null | undefined,
   notes: string[],
+  occupancy: string | null,
 ): Promise<FreeWorkflowImportRows> {
   if (!payload) return EMPTY_FREE_WORKFLOW_ROWS;
 
@@ -93,6 +96,7 @@ export async function buildFreeWorkflowRows(
         reviewReasoningEffort: payload.state.reviewReasoningEffort,
         reviewRunId: followUpRunId,
         reviewSource: importedReservationSource(payload.state.reviewSource, followUpRunId),
+        reviewArmedAt: payload.state.reviewArmedAt ?? null,
         updatedAt: payload.state.updatedAt,
       }
     : null;
@@ -141,6 +145,7 @@ export async function buildFreeWorkflowRows(
     disputeResolvedAt: round.disputeResolvedAt ?? null,
     disputeResolutionNote: round.disputeResolutionNote ?? null,
     disputeSupersededAt: round.disputeSupersededAt ?? null,
+    disputeRuledBy: round.disputeRuledBy ?? null,
     historyRefs: Array.isArray(round.historyRefs) ? round.historyRefs : null,
     carries: Array.isArray(round.carries) ? round.carries : null,
     ranOn: ranOnOf(round.ranOn),
@@ -164,5 +169,5 @@ export async function buildFreeWorkflowRows(
     notes.push(`本机没有名为「${wantedName}」的审查者,审查历史里只保留了名字;下次手动派审时重新选一位`);
   }
   if (runs.length) notes.push(`迁移自由工作流审查历史 ${runs.length} 轮次(共 ${rounds.length} 轮)`);
-  return { state, runs, rounds, events };
+  return { state, runs, rounds, events, advices: adviceImportRows(taskId, payload.advices, now(), occupancy) };
 }

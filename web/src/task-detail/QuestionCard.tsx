@@ -131,7 +131,8 @@ export function QuestionCard({ task, onAnswer, attachable = false, collapsed, on
     setError(null);
     try {
       const paths = uploads.attachments.map((attachment) => attachment.path);
-      await onAnswer(formatQuestionAnswers(answers), { answers, questionKey: questionKey(task) }, paths.length ? paths : undefined);
+      const picked = items.map((_entry, i) => [...drafts[i]?.picked ?? EMPTY.picked].map((option) => option + 1).sort((a, b) => a - b));
+      await onAnswer(formatQuestionAnswers(answers), { answers, picked, questionKey: questionKey(task) }, paths.length ? paths : undefined);
       setSent(true);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

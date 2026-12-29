@@ -1,6 +1,8 @@
 import { eq } from "drizzle-orm";
 import { questionAnswerAvailability, type QuestionAnswerInput } from "@navi/shared/questions";
 import type { Context } from "hono";
+import { decideAdviceBy, type Picked } from "./advice/asked.js";
+import { AdviceBusy, AdviceMoved, haltQuietly, recordStop } from "./advice/halt.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -13,11 +15,11 @@ import { claimQueueSeat, type QueueSeatClaim } from "./queue-seat.js";
 import { deliverAccepted } from "./reply-now.js";
 import { askingAgentFor } from "./task-question.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
-import { claimQuestionAnswer, prepareQuestionRecord } from "./task-question-record.js";
+import { claimQuestionAnswer, pickedOption, prepareQuestionRecord } from "./task-question-record.js";
 import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { queueReviewAnswer } from "./review-continuation.js";
 import { ReviewSuperseded } from "./review-ownership.js";
-import { questionWaitOrigin } from "./task-wait-ownership.js";
+import { questionWaitMatches, questionWaitOrigin } from "./task-wait-ownership.js";
 import type { QuestionRecord } from "@navi/shared/questions";
 import type { TaskRow } from "./task-store.js";
 import { botAnswerLedger } from "./bot/ledger.js";
@@ -27,8 +29,8 @@ import { handableUploads, handUploads, type HandableUploads } from "./uploads.js
 
 export type TaskAnswerBody = QuestionAnswerInput & { answer?: string; attachments?: string[] };
 
-/** 普通答复路由和远程接力代理共用的提问 CAS + 续会话实现。 */
-export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBody): Promise<Response> {
+/** 普通答复路由和远程接力代理共用的提问 CAS + 续会话实现。`chosen` = 他点的第几个，手里有编号的地方直接给（null = 自己写的）；不给就看请求里的 `picked`。 */
+export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBody, chosen?: number | null): Promise<Response> {
   const b = body ?? await c.req.json<TaskAnswerBody>().catch(() => ({} as TaskAnswerBody));
   if (b.answer !== undefined && typeof b.answer !== "string") return c.json({ error: "answer 必须是文本" }, 400);
   const answer = (b.answer ?? "").trim();
@@ -49,8 +51,10 @@ export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBo
   }
 
   let record;
+  let option: number | null;
   try {
     record = prepareQuestionRecord(task, answer, b);
+    option = chosen === undefined ? pickedOption(record, b) : chosen;
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, error instanceof TypeError ? 400 : 409);
   }
@@ -60,7 +64,7 @@ export async function answerTask(c: Context, taskId: string, body?: TaskAnswerBo
   const given = bot ? await botHandover(bot, record.reply, b.attachments)
     : { paths: b.attachments ?? [], handed: await handableUploads(actor, b.attachments) };
   if ("error" in given) return c.json({ error: given.error }, 400);
-  const delivered = await deliverAnswer(c, task, record, { attachments: given.paths, handed: given.handed });
+  const delivered = await deliverAnswer(c, task, record, { attachments: given.paths, handed: given.handed, chosen: option });
   return c.json(delivered.body, delivered.status);
 }
 
@@ -80,12 +84,38 @@ export async function answerRouteFor(task: TaskRow) {
   return { origin, route, sideways };
 }
 
+const TAKEN = { status: 409 as const, body: { error: "问题已更新或已被答复，本次未投递，请刷新后查看" } };
+
+/** 答的是顾问那道题的「到此为止」：认领这一问、记下决定就完，不起执行者（advice/halt.ts）。 */
+async function recordHalt(c: Context, task: TaskRow, record: QuestionRecord, picked: Picked): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
+  const botLedger = await botAnswerLedger(actorOf(c), task);
+  if (!await claimQuestionAnswer(task, record, async (transaction) => {
+    await recordStop(transaction, task.id, { occupancy: task.waitOwnership!.question!.occupancy }, picked);
+    await botLedger?.(transaction, record);
+  })) return TAKEN;
+  bus.publish({ type: "task.question", taskId: task.id, updatedAt: record.answeredAt, question: null, questionOptions: null, questionItems: null, answeredQuestion: record });
+  return { status: 200, body: { answered: true, resumed: false, record } };
+}
+
 /** 认领这一问并把答复送进提问的那条会话。`handed` = 附件里核过、可以交给这条任务的那几份（uploads.ts）。 */
 export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionRecord, options: {
   attachments?: string[];
   handed?: HandableUploads;
-} = {}): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
+  /** 他点的第几个；null = 自己写的。 */
+  chosen: number | null;
+}): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
   const taskId = task.id;
+  const picked: Picked = { text: record.answer, chosen: options.chosen };
+  if (!options.attachments?.length) {
+    try {
+      const halted = await haltQuietly(task, picked, null, () => recordHalt(c, task, record, picked));
+      if (halted) return halted;
+    } catch (error) {
+      if (error instanceof AdviceMoved) return TAKEN;
+      if (error instanceof AdviceBusy) return { status: 409, body: { error: error.message } };
+      throw error;
+    }
+  }
   const attachments = options.attachments?.length ? { attachments: options.attachments } : {};
   const { route, sideways } = await answerRouteFor(task);
   const answerText = record.reply;
@@ -103,12 +133,14 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   const onClaim = async (transaction: ConclusionTransaction) => {
     reviewQueued = await queueReviewAnswer(transaction, task, message);
     if (!reviewQueued) await transaction.insert(scheduledMessages).values(accepted);
+    // 答的是顾问摆的那道题：他的决定跟这句话同一笔。
+    if (questionWaitMatches(task)) await decideAdviceBy(transaction, taskId, { occupancy: task.waitOwnership!.question!.occupancy }, { ...picked, id: message.id });
     await botLedger?.(transaction, record);
     await handUploads(options.handed, taskId, transaction);
   };
   try {
     if (!await claimQuestionAnswer(task, record, onClaim)) {
-      return { status: 409, body: { error: "问题已更新或已被答复，本次未投递，请刷新后查看" } };
+      return TAKEN;
     }
   } catch (error) {
     if (error instanceof ReviewSuperseded) {
@@ -119,6 +151,7 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
     throw error;
   }
   bus.publish({ type: "task.question", taskId, updatedAt: record.answeredAt, question: null, questionOptions: null, questionItems: null, answeredQuestion: record });
+  if (task.workflowMode === "free") bus.publish({ type: "task.review", taskId });
   if (reviewQueued) {
     publishPendingMessages(taskId);
     void deliverPendingMessages(taskId).catch((error) => console.error(`[navi] 审查答复待投递 ${taskId}:`, error));

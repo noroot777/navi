@@ -3,8 +3,23 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { schedules, tasks } from "../db/schema.js";
-import { stopTask } from "../runs.js";
-import { setTaskStatus } from "../status.js";
+import { adviceHolds } from "../advice/store.js";
+import { requestStop, type StopOutcome } from "../stop-request.js";
+import { isTurnClaimed } from "../runs.js";
+
+/** 顾问那一轮正在收尾的停不住：等它收完，它接着要起的那一轮一露头就停。等不到就算没停住，不报进停掉的名单。 */
+const CLOSING_WAIT_MS = 10_000;
+
+async function stopForSuspension(taskId: string): Promise<StopOutcome> {
+  let outcome = await requestStop(taskId);
+  const deadline = Date.now() + CLOSING_WAIT_MS;
+  while (outcome.kind === "closed" || (outcome.kind === "nothing" && (isTurnClaimed(taskId) || await adviceHolds(taskId)))) {
+    if (Date.now() > deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    outcome = await requestStop(taskId);
+  }
+  return outcome;
+}
 
 export async function stopWorkOfSuspended(userId: string): Promise<{ stoppedTasks: string[]; pausedSchedules: number }> {
   // 停任务走**现有 stop 语义**:先真杀进程,杀不到再落状态。只改数据库不停进程是
@@ -14,8 +29,8 @@ export async function stopWorkOfSuspended(userId: string): Promise<{ stoppedTask
   const stopped: string[] = [];
   for (const task of live) {
     try {
-      if (!stopTask(task.id)) await setTaskStatus(task.id, "canceled");
-      stopped.push(task.id);
+      const outcome = await stopForSuspension(task.id);
+      if (outcome.kind !== "closed" && outcome.kind !== "nothing") stopped.push(task.id);
     } catch (e) {
       console.warn(`[navi] 停用 ${userId} 时停不掉任务 ${task.id}:`, e);
     }

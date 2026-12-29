@@ -9,6 +9,7 @@
 // 由那一轮审查定，执行器照来源那条（task-dispatch.ts）。
 import type { Task } from "@navi/shared";
 import { and, eq, isNull } from "drizzle-orm";
+import { settleDisputeAdvice } from "./advice/asked.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { derivedTaskTitle } from "./derived-task-title.js";
@@ -151,7 +152,7 @@ export async function deferOpenDispute(
           const claimed = await transaction.update(freeReviewRounds)
             .set({
               disputeResolution: "deferred", disputeResolvedAt: at, disputeResolutionNote: note,
-              disputeDeferredTaskId: taskId,
+              disputeDeferredTaskId: taskId, disputeRuledBy: "user",
             })
             .where(and(
               eq(freeReviewRounds.id, round.id),
@@ -160,6 +161,7 @@ export async function deferOpenDispute(
             ))
             .returning({ id: freeReviewRounds.id });
           if (!claimed.length) throw new DisputeStaleError("这一轮驳回已经被裁定过了");
+          await settleDisputeAdvice(transaction, source.id, { runId: run.id, round: round.round }, "deferred");
         },
         after: (transaction) => requestLaunch([taskId], { source: "run", actingUserId: source.ownerUserId }, transaction),
         onCommitted: () => { committed = true; },

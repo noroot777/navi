@@ -1,5 +1,5 @@
 // 「一条任务在自己回合里对 navi 说的话」那一组工具：阶段上报、驳回审查意见（含把越界
-// 的那几条提出来转独立任务）、辩论与讨论发言、验收、确认完成、到检查点暂停、停止、提问与答复。
+// 的那几条提出来转独立任务）、辩论与讨论发言、顾问交卷与对它表态、验收、确认完成、到检查点暂停、停止、提问与答复。
 //
 // 这几段 description 是**注入给 agent 的规则本体**，不是文档：完成协议（exit 0 ≠ done）、
 // 驳回的三条出路、辩论只许说话不许改代码，全靠这里的措辞立住。所以它们单独成文件——
@@ -24,6 +24,7 @@ import {
   DEFER_BOUNDARY_CRITERION, DEFER_REASON_FIELD_GUIDE,
   PLAIN_SUMMARY_EXAMPLE, PLAIN_SUMMARY_GUIDE, RECURS_FIELD_GUIDE, REVIEW_VALIDATION_REQUIREMENT,
 } from "@navi/shared/free-workflow";
+import { REVIEW_ADVICE_CONCLUSIONS, REVIEW_ADVICE_IMPACTS, REVIEW_ADVICE_STANCES } from "@navi/shared/review-advice";
 import { call, fail, ok } from "../runtime.js";
 import { callWithMonitorResults } from "./monitor-results.js";
 import { MODE, RECURS, TASK_STAGE, reviewChoiceOf, suggestionShape, suggestionWithdrawShape } from "../schemas.js";
@@ -58,13 +59,13 @@ server.registerTool(
   {
     title: "驳回审查意见(不认这条结论/越界建议转独立任务)",
     description:
-      "自由工作流的审查意见被打回来修复时,**你不必 100% 认可那份报告**。调用本工具把驳回落下来,然后结束回合——链停在「等用户裁定」,不自动复审,也不算完成。\n\n"
+      "自由工作流的审查意见被打回来修复时,**你不必 100% 认可那份报告**。调用本工具把驳回落下来,然后结束回合——链停在「等裁定」,不自动复审,也不算完成。\n\n"
       + "两段理由判据不同,别混在一起:\n"
       + "- **reason(它不对)**:这条读错了代码、依据不可复现,或那处是知情且有意为之、这次不该动。逐条写清哪一条、依据是什么(指到文件/行/可复现步骤)。\n"
       + "- **deferReason(它不属于本任务)**:这条技术上成立、依据也可复现,但与本任务要做的那件事无关。"
       + DEFER_BOUNDARY_CRITERION
       + "\n照改会让这条链没有终点(改→引入→再被打回,或者一路改进别人的模块),谎称「依据不可复现」一拆就穿。报告写着「这是类问题」也**不自动等于界内**——边界由本任务目标定,判据见本回合交接里那一段。\n\n"
-      + "两段可以同时给,只提转出时 reason 可以不填。部分成立时先把成立的那几条改掉并验证,再只驳剩下的,在 reason 里写明已经改了什么;默认仍然是照报告修复,拿不出具体依据就不要驳回。**你只负责提出,转不转、改不改由用户裁定**,本工具不建任何任务。\n\n"
+      + "两段可以同时给,只提转出时 reason 可以不填。部分成立时先把成立的那几条改掉并验证,再只驳剩下的,在 reason 里写明已经改了什么;默认仍然是照报告修复,拿不出具体依据就不要驳回。**你只负责提出,转不转、改不改不由你定**,本工具不建任何任务。\n\n"
       + "只能在**执行回合**里调用(审查回合不能驳回自己的结论),一轮意见只能驳一次;驳回之后不要调用 complete_task。用户看到驳回后可以让你和审查者辩论一轮(那时你会收到辩论提示并用 debate_reply 发言),也可以直接采纳你的说法、维持原意见让你照改,或者把越界的那几条转成独立任务。",
     inputSchema: {
       taskId: z.string().describe("当前正在执行的任务 id(任务 prompt 前言里有)"),
@@ -116,6 +117,64 @@ server.registerTool(
         { summary, statement, verdict, agreed }, directionToken,
       ));
     } catch (e) { return fail(e); }
+  },
+);
+
+// 顾问那两个工具：各字段怎么填写在顾问的任务书和修复交接里（server/src/advice/prompts.ts），只有那两种回合用得到，
+// 这里不重复 —— 工具清单是每个回合都付的。缺什么、选择题写得不合格，服务端逐条退回来。
+server.registerTool(
+  "submit_advice",
+  {
+    title: "顾问交卷",
+    description: "只在请你当顾问的那一回合里调:交出你对任务方向的判断。各字段写法见那份任务书;被退回就改完再交。",
+    inputSchema: {
+      taskId: z.string(),
+      need: z.string().min(1).describe("用户真正想得到什么"),
+      unrequested: z.string().min(1).describe("现在的做法是不是在追一个用户没要求的保证"),
+      dissolve: z.string().min(1).describe("需求稍微改一下,这类问题能不能整个消失"),
+      conclusion: z.enum(REVIEW_ADVICE_CONCLUSIONS),
+      basis: z.string().min(1).describe("依据"),
+      next: z.string().min(1).describe("下一步怎么做"),
+      sites: z.array(z.string()).optional().describe("incomplete:全部同类位置"),
+      alternative: z.string().optional().describe("wrong_approach:替代做法"),
+      userImpact: z.array(z.enum(REVIEW_ADVICE_IMPACTS)).describe("用户用起来的区别在哪;没有给空数组"),
+      summary: z.string().min(1).describe("一句话结论,写给用户看"),
+      question: z.object({
+        summary: z.string(),
+        choices: z.array(z.object({
+          label: z.string(), sees: z.string(), loses: z.string(), stop: z.boolean().optional(),
+          resolution: z.enum(["upheld", "withdrawn", "deferred"]).optional(),
+        })),
+        recommended: z.number().int().describe("从 1 起"),
+        recommendReason: z.string(),
+      }).optional().describe("要由用户定时必填"),
+      directionToken: z.string().min(1),
+    },
+  },
+  async ({ taskId, directionToken, ...advice }) => {
+    try { return ok(await call("POST", `/tasks/${taskId}/free-workflow/advice/submit`, advice, directionToken)); }
+    catch (e) { return fail(e); }
+  },
+);
+
+server.registerTool(
+  "respond_advice",
+  {
+    title: "对顾问的判断表态",
+    description: "修复交接里附了顾问的判断时,动手前调一次:采纳、部分采纳还是拒绝。表完态接着修,不停下来等。",
+    inputSchema: {
+      taskId: z.string(),
+      adviceId: z.string().min(1).describe("交接里标着的那一次顾问记录"),
+      stance: z.enum(REVIEW_ADVICE_STANCES),
+      summary: z.string().min(1).describe("一句话,写给用户看"),
+      reason: z.string().optional().describe("部分采纳 / 拒绝必填:具体依据"),
+      plan: z.string().optional().describe("部分采纳 / 拒绝必填:你打算怎么改"),
+      directionToken: z.string().min(1),
+    },
+  },
+  async ({ taskId, directionToken, ...stance }) => {
+    try { return ok(await call("POST", `/tasks/${taskId}/free-workflow/advice/respond`, stance, directionToken)); }
+    catch (e) { return fail(e); }
   },
 );
 

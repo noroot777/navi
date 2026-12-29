@@ -166,6 +166,7 @@ export function deliveryVerdict(
 
 export function deliveryOptions(m: Row) {
   return {
+    messageIds: [m.id],
     reviewDelivery: reviewDeliveryFrom(m),
     monitorWake: monitorWakeForDelivery(m.monitorWake),
     ...(m.answerId ? { answerIds: [m.answerId] } : {}),

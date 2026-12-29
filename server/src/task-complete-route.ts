@@ -1,5 +1,7 @@
 import type { Hono } from "hono";
 import { eq, isNull } from "drizzle-orm";
+import { completionAdviceBlock } from "./advice/answer.js";
+import { ADVISOR_ONLY_SUBMITS } from "./advice/store.js";
 import { db } from "./db/index.js";
 import { tasks } from "./db/schema.js";
 import { receiptHands } from "./monitor-turn-ack.js";
@@ -46,8 +48,10 @@ export function mountTaskCompleteRoute(api: Hono): void {
         ? isNull(tasks.activeDirectionToken)
         : eq(tasks.activeDirectionToken, r.activeDirectionToken),
     ];
-    // 成品清单跟确认成不成无关：被哨兵闸拦下的这一次也先记着，等结果回来再确认时不用重列。
-    const unlisted = await recordDeliverables(taskId, completeBody.deliverables, where);
+    const advice = await completionAdviceBlock(taskId);
+    // 成品清单跟确认成不成无关：被拦下的这一次也先记着，再确认时不用重列。顾问那一轮不交活，不记。
+    const unlisted = advice === ADVISOR_ONLY_SUBMITS ? null : await recordDeliverables(taskId, completeBody.deliverables, where);
+    if (advice) return c.json({ error: advice }, 409);
     // ── 落确认走共用入口（task-complete.ts）──────────────────────────────────────
     // 身份校验留在这里（这一条通道独有的口径、独有的措辞），闸和落库那一段必须共用 ——
     // 补录那条旁路就是因为「只在这里问了一次」才走穿了整条不变量（第 1 轮审查 F1）。

@@ -25,6 +25,7 @@ import {
   tasks,
 } from "./db/schema.js";
 import { freeReviewExpiredScreenshots, freeReviewScreenshots, readExpiredReviewImages, readFreeReviewReport, taskExpiredScreenshots } from "./free-review-files.js";
+import { adviceViews, advicesOf } from "./advice/store.js";
 import { debateViews } from "./free-review-debate.js";
 import { discussionViews } from "./discussion.js";
 import { hasDispute } from "./free-review-dispute.js";
@@ -251,6 +252,8 @@ async function readFreeWorkflowState(taskId: string): Promise<FreeWorkflowApiSta
             deferReason: round.disputeDeferReason,
             at: round.disputeAt ?? round.endedAt ?? round.startedAt,
             resolution: (round.disputeResolution as FreeReviewDispute["resolution"]) ?? null,
+            // 加这一列之前裁的都是用户裁的。
+            ruledBy: round.disputeResolution ? (round.disputeRuledBy as FreeReviewDispute["ruledBy"]) ?? "user" : null,
             resolvedAt: round.disputeResolvedAt,
             resolutionNote: round.disputeResolutionNote,
             deferredTaskId: round.disputeDeferredTaskId,
@@ -346,6 +349,7 @@ async function readFreeWorkflowState(taskId: string): Promise<FreeWorkflowApiSta
       override: reservationOverride,
       runId: reservationRunId,
     },
+    advices: await adviceViews(await advicesOf(taskId)),
     preview: previewState(taskId),
     reviewTurn,
     executions,

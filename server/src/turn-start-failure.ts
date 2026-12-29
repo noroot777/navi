@@ -44,7 +44,11 @@ export async function recoverFailedTurnStart(input: {
   /** 原话还在待发送里(这一轮是从那儿投递的)。 */
   undeliveredHeld: boolean;
   resumeSessionId?: string;
+  /** 进程起来了的话，这一轮跑在哪条会话上。 */
+  sessionId: string | null;
   stopped: StopSettle | null;
+  /** 起跑前被撤回的（分组暂停之类）：任务状态不按「被停」落，但这一轮确实是被停下的。 */
+  withdrawn: boolean;
   baseFallback: Workspace["baseFallback"];
   baseFallbackTold: boolean;
 }): Promise<void> {
@@ -93,5 +97,5 @@ export async function recoverFailedTurnStart(input: {
   // 压缩连启动都没启动,更谈不上有结论 —— 跟正常结算同一口径(single-run.ts):整段
   // 跳过结算钩子。交给它的话,正在跑的那轮就地验证会被当成「验完了」收掉(清 verifyRound、
   // 涨 verifyRounds,却给不出 verified/verify_failed),白耗用户一轮验证配额。
-  if (!nativeTurn) await afterSettlement(taskId, status, false, false, sessionRole, true, !input.stopped);
+  if (!nativeTurn) await afterSettlement(taskId, status, false, false, sessionRole, true, !input.stopped, { sessionId: input.sessionId, stopped: input.stopped ?? (input.withdrawn ? "paused" : null) });
 }

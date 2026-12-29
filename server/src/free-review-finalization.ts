@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { adviseBreaker, breakerStopText } from "./advice/breaker.js";
 import { db } from "./db/index.js";
 import { freeReviewRuns, regressionEvidence, tasks } from "./db/schema.js";
 import { bus } from "./bus.js";
@@ -11,7 +12,7 @@ import { readFreeReviewReport } from "./free-review-files.js";
 import { extractReportFindings } from "./review-history.js";
 import { appendFinalizationTimeline, enqueueFinalizationRepair, finalizationStep } from "./regression-finalization.js";
 import { reviewIdentityMatches, settlementAuthority } from "./review-ownership.js";
-import { recurrenceTimeline, roundRecurrence } from "./review-recurrence.js";
+import { recurrenceLabel, recurrenceTimeline, roundRecurrence } from "./review-recurrence.js";
 
 export async function finalizeFreeReview(state: typeof regressionEvidence.$inferSelect): Promise<void> {
   const { run, outcome, at } = JSON.parse(state.finalization!.payload) as {
@@ -33,7 +34,11 @@ export async function finalizeFreeReview(state: typeof regressionEvidence.$infer
   const authority = settlementAuthority(state);
   const repairCurrent = task && !task.archived && !["accepted", "merged"].includes(task.stage ?? "")
     && reviewIdentityMatches(task, authority.target);
-  if (outcome === "repair" && run.targetKind !== "accepted_merge" && repairCurrent) {
+  // 熔断的那一轮先问顾问、或者直接找用户（advice/breaker.ts）：它接手了，修复交接这一刻就不发。
+  const advised = (outcome === "repair" || outcome === "exhausted") && run.targetKind !== "accepted_merge" && repairCurrent
+    ? await adviseBreaker(state, run, { repair: outcome === "repair", at }) : null;
+  const stop = advised?.stop ?? null;
+  if (outcome === "repair" && run.targetKind !== "accepted_merge" && repairCurrent && !stop) {
     await enqueueFinalizationRepair(state.directory, state.generation, run.taskId, await freeRepairPrompt(run.taskId, run),
       authority.target!,
       async (transaction) => { await armFollowUpFreeReview(run.taskId, run, at, transaction); });
@@ -47,6 +52,7 @@ export async function finalizeFreeReview(state: typeof regressionEvidence.$infer
       ? run.targetKind === "accepted_merge" ? `合并结果审查通过（${run.reviewerName}）；原任务继续保持已验收。`
         : `自由工作流第 ${run.currentRound} 轮审查通过（${run.reviewerName}）。`
       : run.targetKind === "accepted_merge" ? "合并结果审查未通过；原任务保持已验收，可从审查记录创建独立修复任务。"
+        : stop ? `自由工作流第 ${run.currentRound} 轮审查未通过。${breakerStopText(stop, outcome === "repair")}`
         : outcome === "repair" ? repairCurrent
           ? `自由工作流第 ${run.currentRound} 轮审查未通过，意见已放入待发送队列；修复正常结束后按最新预约复审。`
           : `自由工作流第 ${run.currentRound} 轮审查未通过；任务已进入更新的方向或归档，未自动投递旧修复指令。`
@@ -68,8 +74,9 @@ export async function finalizeFreeReview(state: typeof regressionEvidence.$infer
     verdict: outcome === "passed" ? "passed" : outcome === "failed" ? "inconclusive" : "failed",
     reviewer: run.reviewerName,
     ...(findings ? { findings } : {}),
-  }, `${text}${authority.target ? "" : "原提问随本轮终止失效。"}${recurrence ? recurrenceTimeline(recurrence.length) : ""}`),
+  }, `${text}${authority.target ? "" : "原提问随本轮终止失效。"}${recurrence ? stop ? `${recurrenceLabel(recurrence.length)}。` : recurrenceTimeline(recurrence.length) : ""}`),
     `${state.generation}:timeline`));
+  await advised?.start();
   await step("publish", async () => { bus.publish({ type: "task.review", taskId: run.taskId }); });
   // 审查链在这里走完（通过 / 轮数用尽）：建在它上面的任务重判一遍站没站稳（prerequisite-launch.ts）。
   const { notePrerequisiteProgress } = await import("./prerequisite-launch.js");

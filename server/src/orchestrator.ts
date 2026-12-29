@@ -13,7 +13,7 @@ import { forgetHeldTrigger } from "./free-review-reservations.js";
 import { contextLost, declineOnce, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
 import { setTaskStatus } from "./status.js";
 import { heldFollowUpTaken, turnFollowUpFrom } from "./follow-up-held.js";
-import { trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
+import { closeStop, trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
 import { turnDirectionStart } from "./task-direction-epoch.js";
 import { assertReviewTurnStart, beginReviewContinuation, commitReviewTurnDelivery } from "./review-continuation.js";
 import { restoreUndeliveredReviewStart } from "./review-start-retry.js";
@@ -61,6 +61,7 @@ import { enterTurn, withTurnPreflight } from "./turn-entry-guard.js";
 import { cliConfigDirColumn, runEnvForOwner } from "./auth/run-env.js";
 import { turnIdentityEnv } from "./turn-identity.js";
 import { takeResumePrompt } from "./task-resume-prompt.js";
+import { adviceForTurn } from "./advice/answer.js";
 import { questionSupersededNote, supersedableQuestion, supersedeQuestion } from "./task-question-supersede.js";
 // 每一轮 prompt 上下拼的固定措辞(前言、完成协议、续聊尾巴、工作目录重建告警)。
 import {
@@ -140,6 +141,8 @@ export async function continueTask(
   // turn-entry-guard.ts 的文件头：它们共享的不变量是「从占住位到交给下面那个大 try
   // 之间，每一条出路都得自己把位还回去」，散着写时新加一道闸就会漏掉这件事。
   const sessionRole = turnSourceRole(opts.turnSource) as Extract<SessionRole, "single" | "reviewer">;
+  /** 会话行上记的身份：顾问那一轮按普通旁路回合跑，会话另记一种，谁都续不到它上面（turn-session-pick.ts）。 */
+  const rowRole: SessionRole = opts.advisorTurn ? "advisor" : sessionRole;
   // 交回来的是**这一把锁的身份**:这一整轮里凡是要还锁、要转正的地方都拿它核(本轮审查
   // F1 —— 按任务 id 还锁会撤掉人工放开之后那一轮的互斥,见 turn-lock.ts `endOwnTurn`)。
   const turn = await enterTurn({
@@ -158,6 +161,7 @@ export async function continueTask(
   // 而不是硬写 "claude"（该任务是 codex 时，错误会挂到一个从没参与过的智能体名下）。
   const agentType = opts.agent ?? (head?.agentType as AgentType) ?? "claude";
   let handle: RunHandle | undefined;
+  let ranIn: string | null = null; // 进程起来了的话，这一轮跑在哪条会话上
   const priorStatus = head ? taskStartStatus(head) : null;
   let goalStartFrom: TaskStatus | null = goalExecution && priorStatus && !["running", "queued"].includes(priorStatus) ? priorStatus : null;
   // 同 runTask：基线降级在解析工作目录那一刻就落了库，说明却写在 spawn 之后，所以这两件
@@ -274,8 +278,10 @@ export async function continueTask(
     }
     // 真人消息会撤下上一轮没答的提问(task-question-supersede.ts),要等计划模式定完旁路身份再判;
     // 撤只在输入**确认送达**之后(拒收、结果不明都留着那道题),任何出口都由回执那一层兑现。
-    const superseded = await supersedableQuestion(task, { system: !!opts.system, byBackend: opts.byBackend, sideTurn });
+    const advice = sideTurn || task.workflowMode !== "free" ? null : await adviceForTurn(task, userText, !opts.system && !opts.byBackend ? opts.messageIds?.at(-1) : undefined);
+    const superseded = advice?.keepsQuestion ? null : await supersedableQuestion(task, { system: !!opts.system, byBackend: opts.byBackend, sideTurn });
     if (superseded) inputSettlement.whenAccepted(() => supersedeQuestion(superseded));
+    if (advice?.told) inputSettlement.whenAccepted(advice.told);
     const project = (await db.select().from(projects).where(eq(projects.id, task.projectId))).at(0);
 
     // 这一轮续哪一条会话行(同一位智能体可能有好几条;接不接得上还要看 CLI 配置目录与
@@ -324,7 +330,7 @@ export async function continueTask(
     // 「有产出却没交卷」的探针跟上面那张照片是两回事:它只管通知怎么措辞,所以**每一轮都记**
     // (系统续跑、队列推进的回合同样会漏交卷)。详见 turn-output.ts。
     await recordTurnStart(taskId, cwd);
-    const invited = !prev; // first time this agent is pulled into the task
+    const invited = !prev && !opts.advisorTurn; // first time this agent is pulled into the task（顾问的任务书自带材料，不当协作者请进来）
     const userTurnText = (contextLost(opts, cliResume) ? opts.contextFallback! : planInput.text) + attachmentsPrompt(opts.attachments);
     // 气泡里记用户做的那一下（「实施此计划」），交给模型的仍是上面这一整句（plan-turn.ts `shown`）。
     const shownTurnText = planInput.shown && !contextLost(opts, cliResume) ? planInput.shown + attachmentsPrompt(opts.attachments) : userTurnText;
@@ -333,7 +339,7 @@ export async function continueTask(
     // 验证回合（旧的独立审查任务，或这个任务自己身上的就地验证轮）：完成协议的
     // 验收那一句要换掉 —— 这一轮的产出是结论和证据，不是「这个任务可以合并了」。
     const reviewTask = !!task.reviewOf;
-    const verifying = reviewTask || !!task.verifyRound || freeReviewTurn;
+    const verifying = reviewTask || !!task.verifyRound || freeReviewTurn || !!opts.advisorTurn;
     const freeWorkflow = task.workflowMode === "free";
     // 每回合都重贴一遍「你现在在干什么」（turn-review-reminder.ts）。
     const reviewReminder = await turnReviewReminder(task, freeReviewTurn);
@@ -343,7 +349,7 @@ export async function continueTask(
     // 一次都不会知道（正是 2026-08-04 那个「claude 自己考古 codex 会话」的现场）。
     // prev 必须是**更新 session 行之前**的快照：锚点取的 endedAt 会在 resume 时被清空。
     // Bot 换了执行器不提「还有别人」：前一位说过的话已经在它的四层上下文里（bot/turn.ts）。
-    const peerNotice = opts.withholdPeerNotice || bot ? "" : peerNoticeFor({ taskId, self: agent, all, prev });
+    const peerNotice = opts.withholdPeerNotice || bot ? "" : peerNoticeFor({ taskId, self: agent, all: all.filter((row) => row.role !== "advisor"), prev });
     // 一次性前言：「你被搬过机器了」和「没叫醒你时替你办完的事」（undelivered-replies.ts）。
     // 只投给任务自己的正式回合：审查/验证/就地旁路回合吃掉它，任务本人就再也收不到了。
     const notices = sideTurn || verifying ? NO_ONE_SHOT_NOTICES : oneShotNotices(task);
@@ -356,7 +362,7 @@ export async function continueTask(
     // @ 进来、旧会话接不上、/clear 之后新开)都是没有旧上下文的首条消息。原生命令那一支拿不到
     // 它 —— 它独占整条 prompt(见上)。
     const craft = { freshContext: !cliResume, verifying };
-    const sessId = resuming ? prev!.id : id();
+    const sessId = resuming ? prev!.id : opts.advisorTurn?.sessionId ?? id();
     const runEnv = {
       ...(await runEnvForOwner(runOwner, agent)),
       ...turnIdentityEnv({ taskId, turnToken, directionToken }),
@@ -378,10 +384,10 @@ export async function continueTask(
         history,
         userText: promptedUserTurnText,
         workspaceReset: (workspaceReset ? WORKSPACE_RESET(cwd) : "") + workspaceMoved,
-        completion: botFrame ? botFrame.completion : (followUpFrom
+        completion: botFrame ? botFrame.completion : opts.advisorTurn ? "" : (followUpFrom
           ? FOLLOW_UP_REMINDER(taskId, followUpFrom, sharedTeamWorker, verifying, railNote, freeWorkflow)
           : COMPLETION_REMINDER(taskId, sharedTeamWorker, verifying, freeWorkflow))
-          + (superseded ? questionSupersededNote(superseded) : ""),
+          + (superseded ? questionSupersededNote(superseded) : "") + (advice?.note ?? ""),
         backgroundWait: backgroundWaitFor(agent),
         direction: DIRECTION_PROTOCOL(directionToken),
         reviewReminder,
@@ -511,7 +517,7 @@ export async function continueTask(
         await store.insert(sessions).values({
           id: sessId,
           taskId,
-          role: sessionRole,
+          role: rowRole,
           agentType: agent,
           executor: ex.label,
           runOwnerUserId: runOwner ?? null,
@@ -543,6 +549,7 @@ export async function continueTask(
     };
     if (reviewStart) await commitReviewTurnDelivery(taskId, reviewStart, handle.detached, persistRunner, sessId, { model: ex.model ?? null, reasoningEffort: ex.reasoningEffort ?? null });
     else await persistRunner(db);
+    ranIn = sessId;
     // 两条分支都算开了一个回合：开始就落行,收尾时按同一身份补 ended_at（见 session-turns.ts）。
     await openTurn({
       sessionId: sessId, taskId, cwd, startedAt: turnStart,
@@ -552,15 +559,15 @@ export async function continueTask(
 
     const out = createWriteStream(join(runDir, `${sessId}.md`), { flags: "a" });
     await claimTranscript(out, { taskId, sessionId: sessId, turnStartedAt: turnStart });
-    const noteTarget = { out, taskId, sessionId: sessId, role: sessionRole, agentType: agent, at: turnStart };
+    const noteTarget = { out, taskId, sessionId: sessId, role: rowRole, agentType: agent, at: turnStart };
     // Backend-initiated 继续 (incl. 重试's carry-on): a 〔系统〕 trace carrying who resumed it, NOT a 你→ reply.
     const resume = turnResumeTrace(opts, sideTurn, cliResume);
     if (resume) {
-      recordSystemResumeTurn({ taskId, sessionId: sessId, role: sessionRole, agentType: agent, out, at: turnStart, resume });
+      recordSystemResumeTurn({ taskId, sessionId: sessId, role: rowRole, agentType: agent, out, at: turnStart, resume });
     } else {
       // 你→@agent reply, persisted as a structured turn so a reloaded thread shows
       // the human/backend turn as its own bubble; the matching event keeps every client live.
-      recordUserConversationTurn({ taskId, sessionId: sessId, role: sessionRole, agentType: agent, out, text: shownTurnText, at: turnStart, bySystem: opts.byBackend, monitorWake: opts.monitorWake, botSchedule: opts.botSchedule, eventKey: opts.deliveryKey, answerIds: opts.answerIds, clientKey: opts.clientKey, clientKeys: opts.clientKeys });
+      recordUserConversationTurn({ taskId, sessionId: sessId, role: rowRole, agentType: agent, out, text: shownTurnText, at: turnStart, bySystem: opts.byBackend, monitorWake: opts.monitorWake, botSchedule: opts.botSchedule, eventKey: opts.deliveryKey, answerIds: opts.answerIds, clientKey: opts.clientKey, clientKeys: opts.clientKeys });
     }
     // 上一回合尚未结算就收到回复时，消息会先排队，真正送达时任务已不再 paused；这条
     // 路径要在落盘后消费旧检查点，避免它继续挡完成与预约派审。若起点本来就是 paused，
@@ -598,8 +605,8 @@ export async function continueTask(
     // 于是 resume 回合被重启接管时会从字节 0 重放整轮输出。
     await consumeSingleRun({
       taskId, sessId, agentType: agent, ex, cwd,
-      handle, out, turnStart, cliSessionId, autoTitle: false, role: sessionRole, turn,
-      nativeSteer: nativeSteerBinding({ taskId, sessionId: sessId, role: sessionRole, agentType: agent, cwd, userId: runOwner, out, plan: planning }),
+      handle, out, turnStart, cliSessionId, autoTitle: false, role: rowRole, turn,
+      nativeSteer: nativeSteerBinding({ taskId, sessionId: sessId, role: rowRole, agentType: agent, cwd, userId: runOwner, out, plan: planning }),
     });
   } catch (err) {
     // **spawn 之后才抛的,输入事实照样要交给调用方**(第 2 轮自由审查 F1):会话持久化、交接提示、
@@ -636,7 +643,7 @@ export async function continueTask(
       return frozenBeforeSpawn ? decline(frozenReason) : true;
     }
     const steered = await takeSteered(taskId);
-    const stopped = takeStopped(taskId);
+    const stopped = rowRole === "advisor" ? closeStop(taskId) : takeStopped(taskId);
     if (steered && !stopped) return true;
     // 起跑前被冻结闸撤回(FrozenTurn 只在 spawn 之前抛):输入一个字都没进 CLI,对
     // 调用方就是「没送出去」—— 返回 true 会让 resumePrompt 那路把检查点当已消费,
@@ -660,14 +667,14 @@ export async function continueTask(
       startReceipt: reviewStart,
       taskId,
       message: String(err instanceof Error ? err.message : err),
-      sessionRole, agentType,
+      sessionRole: rowRole, agentType,
       spawned: !!handle,
       goalStarted: handle?.goalStarted?.() ?? !!handle?.goal?.(),
       goalStartFrom,
       systemTurn: !!opts.system,
       undeliveredText: userText + attachmentsPrompt(opts.attachments),
       undeliveredHeld: !!opts.pendingMessageIds?.length,
-      resumeSessionId: opts.resumeSessionId,
+      resumeSessionId: opts.resumeSessionId, sessionId: ranIn, withdrawn: err instanceof FrozenTurn,
       stopped, baseFallback, baseFallbackTold,
     });
   } finally {

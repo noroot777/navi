@@ -71,7 +71,7 @@ export async function restartImpact(next?: Partial<RuntimeCompatibility>): Promi
       continue;
     }
     const sess = (await db.select().from(sessions).where(eq(sessions.taskId, t.id)))
-      .filter((s) => (s.role === "single" || s.role === "reviewer") && !s.endedAt)
+      .filter((s) => (s.role === "single" || s.role === "reviewer" || s.role === "advisor") && !s.endedAt)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .at(0);
     if (!sess?.agentPid) {
@@ -119,7 +119,7 @@ export async function reattachRunningTasks(): Promise<Set<string>> {
   for (const task of candidates) {
     if (task.mode !== "single") continue; // 团队调度台走 --resume 自动接回，不在这条路上
     const sess = (await db.select().from(sessions).where(eq(sessions.taskId, task.id)))
-      .filter((s) => (s.role === "single" || s.role === "reviewer") && s.agentPid && s.agentOutPath && !s.endedAt)
+      .filter((s) => (s.role === "single" || s.role === "reviewer" || s.role === "advisor") && s.agentPid && s.agentOutPath && !s.endedAt)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .at(0);
     if (!sess?.agentPid || !sess.agentOutPath || !sess.agentErrPath || !sess.agentRcPath) continue;

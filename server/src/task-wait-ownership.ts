@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { supersedeAskedAdvices } from "./advice/asked.js";
 import { freeReviewRuns, regressionEvidence, tasks } from "./db/schema.js";
 import type { ReviewTargetIdentity } from "./db/schema-regression-evidence.js";
 import type { TaskWaitOwnership, WaitOrigin } from "./db/schema-task-wait.js";
@@ -73,9 +74,12 @@ export async function recordTaskWait(transaction: ConclusionTransaction, owner: 
   if (explicitOrigin || !reviewIdentityMatches(owner, ownership.turn?.identity)) {
     ownership.turn = { identity: reviewTargetIdentity(owner), origin };
   }
-  if (field === "question" && owner.question) ownership.question = {
-    occupancy: randomUUID(), origin, text: owner.question, options: owner.questionOptions, items: owner.questionItems,
-  };
+  if (field === "question" && owner.question) {
+    ownership.question = {
+      occupancy: randomUUID(), origin, text: owner.question, options: owner.questionOptions, items: owner.questionItems,
+    };
+    await supersedeAskedAdvices(transaction, owner.id);
+  }
   if (field === "checkpoint") ownership.checkpoint = {
     generation: owner.resumePromptGeneration, origin, writer: checkpointWriter(owner.id),
   };

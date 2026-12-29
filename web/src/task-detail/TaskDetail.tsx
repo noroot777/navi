@@ -49,6 +49,9 @@ import { useTaskReplyActions } from "./TaskReplyActions.tsx";
 import { useWaitingTitle } from "./useWaitingTitle.ts";
 import { FreeReviewDialog } from "../free-workflow/FreeReviewDialog.tsx";
 import { discussionDrawerKey } from "../free-workflow/DiscussionRecord.tsx";
+import { useAdviceDock } from "../free-workflow/AdviceDock.tsx";
+import { adviceBubbleActions } from "../free-workflow/adviceBubbleActions.ts";
+import { adviceDrawerEntry } from "../free-workflow/AdviceRecord.tsx";
 import { retryTurnActions, type TurnRetryTarget } from "./turnRetry.ts";
 import { blocker, refreshTaskActions, shown, useTaskActions } from "../lib/useTaskActions.ts";
 import { useExecutorGate } from "./ExecutorGate.tsx";
@@ -143,6 +146,11 @@ export function TaskDetail({
   const ruling = useDisputeRulingDock({
     task, reviews: free.state?.reviews, known: !!free.state, onChanged: free.setState, notify,
     onOpenRound: (target) => openTabRef.current?.("review", reviewTargetRequest({ source: "free", ...target })),
+  });
+  // 顾问借回复框的那几件事：选它摆的选项、推翻、请它看方向；没有它的事时就是上面那一行。
+  const advice = useAdviceDock({
+    task, state: free.state, ruling, notify, onChanged: free.setState, reload: () => free.reload(true, true),
+    openRecord: (item) => leftDrawer.api.open(adviceDrawerEntry({ task, adviceId: item.id, advices: free.state?.advices })),
   });
   // 此刻能做什么（运行 / 停止 / 归档 / 重新排队 / 重跑上一回合 / 派验证）整份由服务端判，这里只照着画。
   const actions = useTaskActions(task.id);
@@ -500,6 +508,8 @@ export function TaskDetail({
                       turnRetry={crashedTurnRetry}
                       reviews={free.state?.reviews}
                       discussions={free.state?.discussions}
+                      advices={free.state?.advices}
+                      adviceActions={handedOut ? undefined : adviceBubbleActions(task, free.state)}
                       asides={asides}
                       // 会话里那一句审查结论点过来：审查格展开那一轮（feed-10 / insp-5）。
                       onOpenReviewPanel={(target) => openTab("review", target ? reviewTargetRequest(target) : undefined)}
@@ -552,7 +562,7 @@ export function TaskDetail({
                       }}
                       onDispatchTargetChange={task.mode === "single" && !task.parentId && !task.archived ? saveDispatchTarget(task, onTaskUpdate, notify) : undefined}
                       actions={replyActions.actions}
-                      moreItems={replyActions.moreItems}
+                      moreItems={advice.requestItem ? [...replyActions.moreItems, advice.requestItem] : replyActions.moreItems}
                       moreRef={replyActions.moreRef}
                       skills={skills.skills}
                       onStop={shown(actions?.stop) ? () => perform("stop") : undefined}
@@ -577,7 +587,7 @@ export function TaskDetail({
                         ? replyDiscuss({ task, onChanged: free.setState }) : undefined}
                       discussHeld={(free.state?.discussions ?? []).some((item) => item.status === "running" || item.status === "synthesizing")
                         ? "这条任务上正在讨论，说完再开下一场" : null}
-                      override={ruling}
+                      override={advice.override}
                     />}
                   </section>
                 </div>

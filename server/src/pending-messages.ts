@@ -31,6 +31,7 @@
 // (`delivering_since`,行本身仍是 pending),而不是提前把状态改成 sent。
 import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
 import type { AgentType, ScheduledMessageMode } from "@navi/shared";
+import { decideDeliveredReplies } from "./advice/asked.js";
 import { bus } from "./bus.js";
 import { createDeliveryLease } from "./delivery-lease.js";
 import { leasesHeldBy, mintLeaseStamp } from "./delivery-fence.js";
@@ -296,7 +297,8 @@ export async function beginDelivery(messageId: string): Promise<Row | null> {
 export async function markSent(message: Row | Row[], transaction?: ConclusionTransaction): Promise<void> {
   const messages = Array.isArray(message) ? message : [message];
   if (!messages.length) return;
-  await (transaction ?? db)
+  // 冲着顾问那道题来的，送到了才算他定了，跟 sent 同一笔（advice/asked.ts）。
+  const settle = async (tx: ConclusionTransaction) => decideDeliveredReplies(tx, await tx
     .update(scheduledMessages)
     // 结清的那一刻连所有权身份一起收掉:一张已经 sent 的票不该再声称有人在送它
     // (续跑凭证之外的消息这一列本来就是 null,写它是空转)。
@@ -310,8 +312,10 @@ export async function markSent(message: Row | Row[], transaction?: ConclusionTra
           isNotNull(scheduledMessages.deliveringSince), isNotNull(scheduledMessages.checkpointTaken),
         ),
       ),
-    ));
-  if (!transaction) {
+    )).returning());
+  if (transaction) await settle(transaction);
+  else {
+    for (const taskId of await db.transaction(settle, { behavior: "immediate" })) bus.publish({ type: "task.review", taskId });
     for (const current of messages) forgetDeliveryBookkeeping(current.id);
     // 这几条已经有定论了,spawn 前写下的越线记号留着只是垃圾(delivery-crossing.ts)。
     // **只在非事务那一支清**:事务还可能回滚,记号先删了就等于把「越过线」这个事实抹掉。

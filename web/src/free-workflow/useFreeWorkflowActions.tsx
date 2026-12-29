@@ -16,6 +16,7 @@ import { FreeReviewRepairButton } from "./FreeReviewRepairButton.tsx";
 import { FreeReviewRoundsDialog } from "./FreeReviewRoundsDialog.tsx";
 import { PreviewLogDialog } from "./PreviewLogDialog.tsx";
 import { PreviewServiceLinks } from "./PreviewServiceLinks.tsx";
+import { askingAdvice } from "./adviceModel.ts";
 import { freeReviewView } from "./freeReviewCopy.ts";
 import { useFreeWorkflowState } from "./useFreeWorkflowState.ts";
 
@@ -222,7 +223,9 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   const buttons = (
     <>
       {repairing && <FreeReviewProgress compact kind={view.autoRereview ? "auto_rereview" : "task_running"} />}
-      {stoppedRun && !taskBusy && view.freshness === "fresh" ? (
+      {/* 等裁定的、已经定了不在这里改的那一轮没有「按意见修复」（同审议格的结论行）；顾问的题摆着时，
+          改不改就是题里的选项。 */}
+      {stoppedRun && !askingAdvice(free.state?.advices) && !view.disputedRound && !view.waivedRound && !taskBusy && view.freshness === "fresh" ? (
         <FreeReviewRepairButton
           taskId={task.id}
           run={stoppedRun}

@@ -71,8 +71,8 @@ export type TimelineNotice =
   /** 验收做完了。`target` = 合进了哪条分支；`noCommit` = 只合进了工作区、等用户自己提交；`tag` = 只打了标签没合并。 */
   | { kind: "accept.done"; target: string | null; noCommit?: boolean; tag?: string | null }
   // ── 要用户拍板（明面）──
-  /** 执行者驳回了这一轮审查意见，等用户裁定。`runId` = 哪一场派审（点它去审议格那一轮靠它认）；老记录没有。 */
-  | { kind: "review.dispute"; round: number; runId?: string }
+  /** 执行者驳回了这一轮审查意见，等用户裁定。`runId` = 哪一场派审（点它去审议格那一轮靠它认）；老记录没有。`adviceId` = 顾问看过、还是要用户裁的，说的是哪一次顾问。 */
+  | { kind: "review.dispute"; round: number; runId?: string; adviceId?: string }
   // ── 审查段的结构（本身是回执，审查泳道靠它们定起止）──
   /**
    * 一轮审查开始了。`rerun` = 同一轮重跑上一回合 / 从中断处继续，不算新开一轮。`runId` = 这是
@@ -127,9 +127,11 @@ export type TimelineNotice =
    */
   | { kind: "context.cut"; cut: "compact" | "clear"; trigger: "auto" | "manual"; focus?: string }
   // ── 通用两档：原文就是它的话 ──
-  | { kind: "receipt" }
+  /** `adviceId`（这一条和下一条）：说的是哪一次顾问（server/src/advice/），点它去看那一次的完整记录靠它认。
+   *  `advisorSession`：那一次跑在哪条会话上，会话里它说的话靠这个跟旁注归到一起。 */
+  | { kind: "receipt"; adviceId?: string; advisorSession?: string }
   /** `discussionId`：这句提醒是哪一场讨论的（合稿没写完那一句），删掉整场时按它认（server/src/discussion-delete.ts）。 */
-  | { kind: "alert"; discussionId?: string };
+  | { kind: "alert"; discussionId?: string; adviceId?: string; advisorSession?: string };
 
 export type TimelineNoticeKind = TimelineNotice["kind"];
 

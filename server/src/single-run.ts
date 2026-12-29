@@ -19,7 +19,7 @@ import { closeSessionTurns, recordTurnSpan } from "./session-turns.js";
 import { scanForTitle } from "./auto-title.js";
 import { applyAutoTitle } from "./auto-title-apply.js";
 import {
-  adoptRun, bindNativeSteer, finalizeAbandonedRun, takeSteered, takeStopped,
+  adoptRun, bindNativeSteer, closeStop, finalizeAbandonedRun, takeSteered, takeStopped,
 } from "./runs.js";
 import { now } from "./util.js";
 import type { AgentExecutor, RunHandle } from "./executors/types.js";
@@ -520,7 +520,7 @@ async function consumeRunStream(a: SingleRunArgs, markStreamDrained: () => void)
   // re-run / continued.
   step("确认引导会话的结论(takeSteered)");
   const requestedSteer = await takeSteered(taskId);
-  const stopped = takeStopped(taskId);
+  const stopped = role === "advisor" ? closeStop(taskId) : takeStopped(taskId);
   const steered = requestedSteer && !stopped;
   if (streamError && !steered && !stopped) throw streamError;
   const endIso = now();

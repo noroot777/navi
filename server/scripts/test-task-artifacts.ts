@@ -139,11 +139,13 @@ try {
   say("Mix", `成片：[正片](mix/正片.mp4)\n\n![预览](mix/预览.png)\n\n中间产物：\`mix/中间.mp4\`\n\n![](${shared}/.worktrees/Other/别人的.png) ![](${stage}/data/runs/Mix/review/round-1/证据.png) ![](server/data/runs/Mix/review/round-1/旧证据.png) ![](server/data/runs/Mix/free-review/abc/round-1/旧证据.png)`);
   await db.insert(sessions).values({ id: "s-review", taskId: "Mix", role: "reviewer", agentType: "codex", executor: "codex", cwd: shared, startedAt: at });
   say("Mix", "![证据](out/图.png)", { session: "s-review" });
+  await db.insert(sessions).values({ id: "s-advice", taskId: "Mix", role: "advisor", agentType: "codex", executor: "codex", cwd: shared, startedAt: at });
+  say("Mix", "![依据](out/图.png)", { session: "s-advice" });
   const mix = async () => (await list("Mix")).map(({ where, note }) => [where, note]).sort();
   assert.deepEqual(await mix(), [["mix/正片.mp4", "成片"]], "交了清单就以清单为准，之前的回复里给过的不并进来");
   await db.update(tasks).set({ deliverables: null }).where(eq(tasks.id, "Mix"));
   assert.deepEqual(await mix(), [["mix/中间.mp4", undefined], ["mix/正片.mp4", undefined], ["mix/预览.png", undefined]],
-    "没有清单的看回复；同一个文件只一条；别的任务的、审查者的（数据目录搬家前留下的也一样）不算");
+    "没有清单的看回复；同一个文件只一条；别的任务的、审查者和顾问的（数据目录搬家前留下的也一样）不算");
   // 交过一份空的、或者一个都没列上的，也是交过了。
   for (const [id, deliverables] of [["Empty", []], ["Lost", [{ path: "mix/没有.mp4" }]]] as const) {
     await addTask(id);
@@ -156,6 +158,21 @@ try {
     say(id, "补一份：[正片](mix/正片.mp4)", { end: new Date(Date.now() + 60_000) });
     assert.deepEqual(await paths(id), ["mix/正片.mp4"], "之后新给的照收");
   }
+  // 顾问那一轮不交活，确认被拒，清单也不记；执行者漏了对顾问表态被提醒的那一次，清单先记着，再确认时不用重列。
+  const { adviceValues } = await import("../src/advice/store.js");
+  const { claimTurn, releaseTurn } = await import("../src/turn-lock.js");
+  const { reviewAdvices } = await import("../src/db/schema.js");
+  await addTask("Advised");
+  await db.insert(reviewAdvices).values(adviceValues({ taskId: "Advised", trigger: "manual", status: "running", epoch: 0, agentType: "codex", launchedAt: at }));
+  assert.equal((await complete("Advised", [{ path: "mix/正片.mp4" }])).status, 409);
+  assert.deepEqual(await list("Advised"), []);
+  await db.update(reviewAdvices).set({ status: "decided", decidedBy: "advisor", handedAt: at }).where(eq(reviewAdvices.taskId, "Advised"));
+  assert.equal(claimTurn("Advised"), true);
+  assert.equal((await complete("Advised", [{ path: "mix/正片.mp4" }])).status, 409);
+  assert.deepEqual(await paths("Advised"), ["mix/正片.mp4"]);
+  assert.equal((await complete("Advised", undefined)).body.confirmed, true);
+  assert.deepEqual(await paths("Advised"), ["mix/正片.mp4"]);
+  releaseTurn("Advised");
   // 时钟往回拨过：后交的还是后交的。
   await addTask("Clock");
   await complete("Clock", [{ path: "mix/正片.mp4", note: "旧" }]);

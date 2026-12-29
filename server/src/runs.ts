@@ -2,7 +2,7 @@ import { cleanupDetail, cleanupSettled, type CleanupResult } from "./executors/k
 import type { AgentType } from "@navi/shared";
 import type { SteerText } from "./executors/types.js";
 import type { CliCommand, CliGoal } from "@navi/shared/cli-commands";
-import { RECONCILE_TURN_ROLE, claimNonTurn, claimOwnTurnWhenReady, releaseTurn, whenTurnIdle } from "./turn-lock.js";
+import { RECONCILE_TURN_ROLE, claimNonTurn, claimOwnTurnWhenReady, releaseTurn, settleStopVerdict, stopClosed, stopVerdictOf, takeStartFreeze, whenTurnIdle } from "./turn-lock.js";
 import { acknowledgeStartReceipt, registerStartReceipt } from "./task-start-receipt.js";
 import { markTaskActionsDirty } from "./task-actions-dirty.js";
 import { bus } from "./bus.js";
@@ -13,7 +13,7 @@ import { bus } from "./bus.js";
 export {
   ACCEPT_HOLD_ROLE, bindTurnToken, claimAcceptanceHold, claimIdleWorkspaceTurns, claimOwnTurn, claimOwnTurnWhenReady, claimTurn, claimWakeTurn, claimWakeTurnWhenReady,
   claimWorkspaceTurn, freezeStartingTurn, heldForAcceptance, isTurnClaimed, reclaimTurn, turnBusyText,
-  releaseHeldTurn, releaseTurn, SEAT_ROLLBACK_ROLE, claimNonTurn, takeStartFreeze, takeStartFreezeDetail, turnIdentity,
+  releaseHeldTurn, releaseTurn, SEAT_ROLLBACK_ROLE, claimNonTurn, stopClosed, takeStartFreeze, takeStartFreezeDetail, turnIdentity,
   turnRole, turnSourceReview, turnSourceRole, waitForTurnIdle, whenTurnIdle,
 } from "./turn-lock.js";
 export type { TurnIdentity, TurnOwner, TurnReview, TurnSource } from "./turn-lock.js";
@@ -275,10 +275,11 @@ export function isRunning(taskId: string): boolean {
 }
 
 // Request a stop: flag how the kill should settle and kill the live
-// subprocess(es). Returns false if nothing was running (nothing to stop).
+// subprocess(es). Returns false if nothing was running (nothing to stop), or
+// if this turn's stop verdict is already closed (see closeStop).
 export function stopTask(taskId: string, settle: StopSettle = "canceled"): boolean {
   const set = handles.get(taskId);
-  if (!set || !set.size) return false;
+  if (!set || !set.size || stopClosed(taskId)) return false;
   stopping.set(taskId, settle);
   // 停止优先于已经预约/提交的引导：pending 要唤醒正在等决定的旧回合，committed 要
   // 阻止 releaseTurn 后续送。预约回调会判断停止是否已由旧回合结算，漏掉才补结算。
@@ -324,6 +325,21 @@ export function takeStopped(taskId: string): StopSettle | null {
   const s = stopping.get(taskId) ?? null;
   stopping.delete(taskId);
   return s;
+}
+
+/**
+ * 取这一轮停没停的定论，并就此封口：取和封在同一段同步代码里，所以之前接下的停止都在这个定论里，之后的一律接不下
+ * （`stopTask` / `freezeStartingTurn` 答 false，停止入口如实说没停住）。重复调用交回同一个定论，中途抛错换一条路收尾
+ * 也不会把停过这件事弄丢。
+ *
+ * 给「收尾之后会自己接着往下走」的回合用（顾问，advice/run.ts）；其余的照旧 `takeStopped`。
+ */
+export function closeStop(taskId: string): StopSettle | null {
+  if (!stopClosed(taskId)) {
+    const stopped = takeStopped(taskId);
+    settleStopVerdict(taskId, stopped ?? takeStartFreeze(taskId));
+  }
+  return stopVerdictOf(taskId);
 }
 
 /** 预约受控结束；调用方完成 DB 清理后 commit，失败时 cancel。 */

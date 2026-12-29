@@ -117,6 +117,7 @@ try {
   await send.click();
   await page.getByLabel("发给智能体的回复", { exact: true }).waitFor();
   assert.equal(await page.getByLabel("发给智能体的回复", { exact: true }).innerText(), "【答复】\n1. 留在会话里，点击展开\n2. 加一句简短说明\n1 份就够");
+  assert.equal(await page.getByLabel("点了第几项").innerText(), "[[1],[2]]", "点了第几项单独发，不靠答复的字去认");
   await card.waitFor({ state: "detached" });
   assert.equal(await replyBox.isVisible(), true, "答完卡收回，平常的回复框回来");
   const bubble = page.locator(".task-question-record").last();

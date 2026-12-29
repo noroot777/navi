@@ -4,6 +4,7 @@
 //
 // 两条硬不变量：① 清旧状态前先预约 steering，数据库失败可撤销；② 原话真正落盘前消息
 // 始终 pending，续送失败先把假 running 拉回真实状态，再归还投递租约。
+import { linkAdviceReply } from "./advice/asked.js";
 import type { TaskStatus } from "@navi/shared";
 import { and, asc, eq } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -159,6 +160,8 @@ async function deliverNativeSteer(
     previous = await clearPreviousDirectionState(message.taskId, false);
     // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（普通投递在 continueTask 里记，这里绕过了它）。
     undoBotTarget = await noteBotSteerTarget(message.taskId, previous.clearedDirectionToken);
+    // 不另起回合，来龙去脉这一轮附不上：送到了照样算定了，下一轮再带（advice/answer.ts `adviceForTurn`）。
+    await linkAdviceReply(message.taskId, message.id);
     await reservation.deliver(turnText, now(), {
       promptText: turnText + DIRECTION_PROTOCOL(previous.clearedDirectionToken),
       ...(message.clientKey ? { clientKeys: [message.clientKey] } : {}),
@@ -220,7 +223,7 @@ async function finishStoppedSteer(
       clearTurnStart(message.taskId);
       await reconcileTurnBaseline(message.taskId, settled.confirmedDone);
       if (!settled.nativeTurn) {
-        await afterSettlement(message.taskId, settled.status, settled.confirmedDone, false);
+        await afterSettlement(message.taskId, settled.status, settled.confirmedDone, false, undefined, undefined, undefined, { sessionId: null, stopped });
       }
       await appendTaskTimeline(
         message.taskId,
