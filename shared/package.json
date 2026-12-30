@@ -166,6 +166,10 @@
       "types": "./src/task-attention.ts",
       "default": "./src/task-attention.ts"
     },
+    "./review-rounds": {
+      "types": "./src/review-rounds.ts",
+      "default": "./src/review-rounds.ts"
+    },
     "./task-look": {
       "types": "./src/task-look.ts",
       "default": "./src/task-look.ts"

@@ -36,8 +36,29 @@ export function failure(status: number, text: string): ApiError {
   return new ApiError(status, typeof said === "string" && said ? said : `${status} ${text}`, body);
 }
 
+/** 应答里用得到的那几样。 */
+export interface Reply { status: number; ok: boolean; text(): Promise<string> }
+
+/**
+ * 限时读完一条：`head` 内要有回音，之后 `body` 内要读完正文。头到了、正文再也不来，跟没有回音一样得放手；长会话的正文
+ * 在慢的网上要走一阵，两段分开给。
+ */
+export async function answerWithin(head: number, body: number, send: (signal: AbortSignal) => Promise<Reply>): Promise<Reply> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const within = <T>(ms: number, work: Promise<T>): Promise<T> => Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => { abort.abort(); reject(new TypeError("Network request timed out")); }, ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  const reply = await within(head, send(abort.signal));
+  const text = await within(body, reply.text());
+  return { status: reply.status, ok: reply.ok, text: async () => text };
+}
+
 export interface CallDeps {
-  fetch: (url: string, init: RequestInit) => Promise<{ status: number; ok: boolean; text(): Promise<string> }>;
+  fetch: (url: string, init: RequestInit) => Promise<Reply>;
   /** 当前连接的地址；没配置时抛错。 */
   base: () => string;
   authHeader: () => Record<string, string>;

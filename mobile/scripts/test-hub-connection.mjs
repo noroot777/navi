@@ -21,7 +21,7 @@ import {
 } from "../src/lib/connection.ts";
 import { STORED_KEYS } from "../src/lib/storedKeys.ts";
 import { claim, isCurrent, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
-import { ApiError, createCall } from "../src/lib/request.ts";
+import { answerWithin, ApiError, createCall } from "../src/lib/request.ts";
 
 // —— Hub 地址 ——
 assert.equal(hubUrlProblem("https://navi.example.com"), null);
@@ -179,6 +179,24 @@ assert.match(error.message, /^你的 Navi 不在线/, "弹窗里直接给人看�
 }
 
 // —— 接线 ——
+// —— 等多久 ——
+// 没有回音、头到了正文再也不来，都要放手；正文慢慢来的长会话不受头那一段的时限管。
+{
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const never = new Promise(() => {});
+  let aborted = 0;
+  const watch = (signal) => signal.addEventListener("abort", () => { aborted++; });
+  const reply = (text) => ({ status: 200, ok: true, text });
+  await assert.rejects(answerWithin(20, 20, (signal) => { watch(signal); return never; }), /timed out/);
+  await assert.rejects(answerWithin(20, 20, async (signal) => { watch(signal); return reply(() => never); }), /timed out/, "头到了，正文卡住");
+  assert.equal(aborted, 2, "放手的同时把连接也掐断");
+  const slow = await answerWithin(20, 2_000, async (signal) => { watch(signal); return reply(() => wait(80).then(() => "长会话")); });
+  assert.equal(await slow.text(), "长会话");
+  await assert.rejects(answerWithin(20, 20, async () => { throw new TypeError("Network request failed"); }), /failed/);
+  await wait(40);
+  assert.equal(aborted, 2, "读完了的不再掐");
+}
+
 const api = readFileSync(new URL("../src/lib/api.ts", import.meta.url), "utf8");
 assert.match(api, /const deps: CallDeps = \{[\s\S]{0,800}onHubOffline: \(offline\) => useStore\.getState\(\)\.setHubOffline\(offline\)/);
 assert.match(api, /sessionOutput:[\s\S]{0,80}call\(`\/sessions\/\$\{id\}\/output`, undefined, "text"\)/);

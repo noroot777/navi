@@ -15,19 +15,13 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type {
-  TaskListItem,
-  TaskReviewInfo,
-  TaskReviewRound,
-} from "@navi/shared";
+import type { TaskListItem } from "@navi/shared";
 import { api } from "@/lib/api";
+import type { ShownReviewRound } from "@/lib/reviewRounds";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
 import { MarkdownText } from "@/components/MarkdownText";
 
 const REVIEW_POLL_MS = 8000;
-// 一轮审查「还没收尾」的状态集合。就地验证没有独立任务行，服务端把这一格当成
-// 「这一轮跑完没有」来填（running / done），与历史的独立审查任务同一套判据。
-const REVIEW_IN_FLIGHT = new Set(["backlog", "queued", "running", "paused"]);
 
 export function TaskReviewPanel({
   task,
@@ -38,24 +32,27 @@ export function TaskReviewPanel({
   refreshToken?: number;
 }) {
   const theme = useTheme();
-  const [info, setInfo] = useState<TaskReviewInfo | null>(null);
+  const [rounds, setRounds] = useState<ShownReviewRound[]>([]);
+  // 审过好几轮的只摆最近一轮：这一块在最底下，全摆开会把最新那句话顶出屏幕。
+  const [all, setAll] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
     try {
-      setInfo(await api.taskReview(task.id));
+      setRounds(await api.taskReviews(task.id, task.workflowMode === "free"));
       setError(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       if (!quiet) setLoading(false);
     }
-  }, [task.id]);
+  }, [task.id, task.workflowMode]);
 
   useEffect(() => {
-    setInfo(null);
+    setRounds([]);
+    setAll(false);
     setError(null);
   }, [task.id]);
 
@@ -64,10 +61,8 @@ export function TaskReviewPanel({
     void load();
   }, [load]);
 
-  const rounds = info?.rounds ?? [];
-  const activeRound = rounds.find((round) => REVIEW_IN_FLIGHT.has(round.reviewTaskStatus));
   // 有一轮在跑或任务本身在跑，界面会变，才轮询。
-  const live = !!activeRound
+  const live = rounds.some((round) => round.verdict === "running")
     || !!task.verifyRound
     || task.status === "running"
     || task.status === "queued";
@@ -95,22 +90,27 @@ export function TaskReviewPanel({
 
   return (
     <View style={{ gap: 10, marginTop: 8 }}>
-      {error ? <Text style={{ color: theme.danger, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>读取验证记录失败：{error}</Text> : null}
+      {error ? <Text style={{ color: theme.danger, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>读取审查记录失败：{error}</Text> : null}
 
-      {rounds.map((round) => (
-        <ReviewRoundCard key={`${round.round}-${round.where}`} taskId={task.id} round={round} />
+      {rounds.length > 1 ? (
+        <Pressable accessibilityRole="button" onPress={() => setAll((value) => !value)} style={{ minHeight: 36, alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ color: theme.muted, fontSize: 13, fontFamily: fonts.bodyMed }}>{all ? "收起之前的审查" : `之前还有 ${rounds.length - 1} 轮审查`}</Text>
+        </Pressable>
+      ) : null}
+      {(all ? rounds : rounds.slice(-1)).map((round) => (
+        <ReviewRoundCard key={round.key} taskId={task.id} round={round} />
       ))}
     </View>
   );
 }
 
-function ReviewRoundCard({ taskId, round }: { taskId: string; round: TaskReviewRound }) {
+function ReviewRoundCard({ taskId, round }: { taskId: string; round: ShownReviewRound }) {
   const theme = useTheme();
   // 出了结论的轮次一律默认折叠（与 web 同一条规则，用户 2026-09-02 拍板）：结论在卡头
   // 上就看得见，正文按需展开。还在跑的保持展开，让人跟着看进度。
-  const [open, setOpen] = useState(round.conclusion === null);
-  useEffect(() => setOpen(round.conclusion === null), [round.conclusion, round.round]);
-  const state = roundState(round, theme);
+  const running = round.verdict === "running";
+  const [open, setOpen] = useState(running);
+  useEffect(() => setOpen(running), [running, round.key]);
   return (
     <View
       style={{
@@ -121,7 +121,7 @@ function ReviewRoundCard({ taskId, round }: { taskId: string; round: TaskReviewR
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`第 ${round.round} 轮 ${state.label}`}
+        accessibilityLabel={`${round.title} ${round.label}`}
         onPress={() => setOpen((value) => !value)}
         style={{
           flexDirection: "row",
@@ -129,43 +129,45 @@ function ReviewRoundCard({ taskId, round }: { taskId: string; round: TaskReviewR
           gap: 8,
           minHeight: 48,
           paddingHorizontal: 14,
+          paddingVertical: 7,
         }}
       >
-        <Text style={{ flex: 1, color: theme.ink, fontSize: 15, fontFamily: fonts.bodyMed }}>
-          第 {round.round} 轮验证
-        </Text>
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: theme.ink, fontSize: 15, fontFamily: fonts.bodyMed }}>{round.title}</Text>
+          {round.reviewer ? <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }} numberOfLines={1}>{round.reviewer}</Text> : null}
+        </View>
         {round.screenshots.length ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
             <Ionicons name="image-outline" size={12} color={theme.faint} />
             <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.body }}>{round.screenshots.length}</Text>
           </View>
         ) : null}
-        <Text style={{ color: state.color, fontSize: 13, fontFamily: fonts.bodyMed }}>{state.label}</Text>
+        <Text style={{ flexShrink: 1, textAlign: "right", color: verdictColor(round.verdict, theme), fontSize: 13, fontFamily: fonts.bodyMed }}>{round.label}</Text>
         <Ionicons name={open ? "chevron-up" : "chevron-down"} size={14} color={theme.faint} />
       </Pressable>
       {open ? (
         <View style={{ gap: 10, padding: 14, borderTopWidth: 1, borderTopColor: theme.line }}>
-          {round.reportMarkdown.trim() ? (
-            <MarkdownText value={round.reportMarkdown} style={{ color: theme.ink, fontSize: 15, lineHeight: 23 }} />
+          {round.report.trim() ? (
+            <MarkdownText value={round.report} style={{ color: theme.ink, fontSize: 15, lineHeight: 23 }} />
           ) : (
-            <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }}>
-              {round.conclusion === null ? "报告要等这一轮收尾才写。" : "这一轮没有留下报告正文。"}
-            </Text>
+            <Text style={{ color: theme.muted, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>{round.missing}</Text>
           )}
+          {round.said ? <Text style={{ color: theme.muted, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>{round.said}</Text> : null}
           {round.screenshots.length ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
               {round.screenshots.map((name) => (
-                <ReviewScreenshot key={name} taskId={taskId} round={round.round} name={name} />
+                <ReviewScreenshot key={name} taskId={taskId} round={round} name={name} />
               ))}
             </ScrollView>
           ) : null}
+          {round.expired ? <Text style={{ color: theme.faint, fontSize: 13, fontFamily: fonts.body }}>{round.expired} 张截图过了保留期，已经删掉</Text> : null}
         </View>
       ) : null}
     </View>
   );
 }
 
-function ReviewScreenshot({ taskId, round, name }: { taskId: string; round: number; name: string }) {
+function ReviewScreenshot({ taskId, round, name }: { taskId: string; round: ShownReviewRound; name: string }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
@@ -226,9 +228,6 @@ function ReviewScreenshot({ taskId, round, name }: { taskId: string; round: numb
   );
 }
 
-function roundState(round: TaskReviewRound, theme: Theme): { label: string; color: string } {
-  if (round.conclusion === "verified") return { label: "已通过", color: theme.ok };
-  if (round.conclusion === "verify_failed") return { label: "未通过", color: theme.danger };
-  if (REVIEW_IN_FLIGHT.has(round.reviewTaskStatus)) return { label: "进行中", color: theme.run };
-  return { label: "无结论", color: theme.faint };
+function verdictColor(verdict: ShownReviewRound["verdict"], theme: Theme): string {
+  return { passed: theme.ok, failed: theme.danger, running: theme.run, none: theme.faint }[verdict];
 }

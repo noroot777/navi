@@ -24,6 +24,7 @@ import type {
   TaskWorkspaceLeftover,
   TaskWorkspaceDiscardResult,
   TaskReviewInfo,
+  FreeWorkflowState,
 } from "@navi/shared";
 import { withHubMachine, type HubMachineView } from "@navi/shared/hub";
 import type { AuthState, PairClaim, PairTicket, RemoteAccessView } from "@navi/shared/multiuser";
@@ -33,7 +34,8 @@ import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
 import { currentMachine } from "./currentMachine";
-import { createCall, failure, type CallDeps } from "./request";
+import { answerWithin, createCall, failure, type CallDeps } from "./request";
+import { reviewFilePath, shownReviewRounds, type ShownReviewRound } from "./reviewRounds";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -128,22 +130,19 @@ export { ApiError } from "./request";
 // 「这台不用凭证」和「认的是罐子里那个」，断开以后也还进得去。网页导出版跑在 Navi 自己的页面里，照旧用页面的登录。
 const NO_COOKIES: RequestInit = Platform.OS === "web" ? {} : { credentials: "omit" };
 
-// 等应答头最多这么久。关掉 Tailscale 之后连接会一直挂着，不设就要一分钟才说得出「连不上」。
+// 等回音最多这么久。关掉 Tailscale 之后连接会一直挂着，不设就要一分钟才说得出「连不上」。
 const PROBE_TIMEOUT_MS = 6_000;
 const PULL_TIMEOUT_MS = 12_000;
-
-function answerWithin(ms: number, send: (signal: AbortSignal) => Promise<Response>): Promise<Response> {
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), ms);
-  return send(abort.signal).finally(() => clearTimeout(timer));
-}
+// 有了回音以后，正文最多再读这么久：长会话有好几 MB。
+const BODY_TIMEOUT_MS = 60_000;
 
 // 保存之前用的几条：地址显式传，还不属于任何连接。失败的消息同样取服务端写好的那句。
 const knockOn = (url: string, path: string, init?: RequestInit) =>
-  answerWithin(PROBE_TIMEOUT_MS, (signal) => fetch(`${url.replace(/\/+$/, "")}/api${path}`, { ...NO_COOKIES, ...init, signal }))
+  answerWithin(PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS, (signal) => fetch(`${url.replace(/\/+$/, "")}/api${path}`, { ...NO_COOKIES, ...init, signal }))
     .then(async (r) => {
-      if (!r.ok) throw failure(r.status, await r.text());
-      return r.json();
+      const text = await r.text();
+      if (!r.ok) throw failure(r.status, text);
+      return JSON.parse(text);
     });
 const post = (body: unknown): RequestInit => ({
   method: "POST",
@@ -162,7 +161,7 @@ const deps: CallDeps = {
   // 只给读设时限：写的那几条（跑、归档、删）可能真要这么久，掐断了反而不知道做没做成。
   fetch: (url, init) => init.method && init.method !== "GET"
     ? fetch(url, { ...NO_COOKIES, ...init })
-    : answerWithin(PULL_TIMEOUT_MS, (signal) => fetch(url, { ...NO_COOKIES, ...init, signal })),
+    : answerWithin(PULL_TIMEOUT_MS, BODY_TIMEOUT_MS, (signal) => fetch(url, { ...NO_COOKIES, ...init, signal })),
   base,
   authHeader,
   machineId: currentMachine.requestId,
@@ -237,17 +236,23 @@ export const api = {
   },
   // 删除前先问「这个任务还留着 worktree/分支吗」,有才提示要不要一起删。
   taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => call(`/tasks/${id}/workspace`),
-  // 审查/验证：轮次与结论、证据截图(带鉴权头的 <Image> source)。
-  taskReview: (id: string): Promise<TaskReviewInfo> => call(`/tasks/${id}/review`),
-  taskReviewFileUrl: (id: string, round: number, name: string): string =>
+  // 历轮审查与证据截图(带鉴权头的 <Image> source)。自由工作流的审查另有一份；别的任务去问那一份会被回绝。
+  taskReviews: async (id: string, free: boolean): Promise<ShownReviewRound[]> => {
+    const [old, runs] = await Promise.all([
+      call<TaskReviewInfo>(`/tasks/${id}/review`),
+      free ? call<FreeWorkflowState>(`/tasks/${id}/free-workflow`) : null,
+    ]);
+    return shownReviewRounds(old, runs);
+  },
+  taskReviewFileUrl: (id: string, of: ShownReviewRound, name: string): string =>
     withHubMachine(
-      `${base()}/api/tasks/${encodeURIComponent(id)}/review/file?round=${encodeURIComponent(String(round))}&name=${encodeURIComponent(name)}`,
+      `${base()}/api/tasks/${encodeURIComponent(id)}/${reviewFilePath(of, name)}`,
       useStore.getState().machine?.id ?? null,
     ),
   // 截图走 <Image>，绕过了上面的 call()，所以鉴权头和电脑编号得在这儿补一次 —— 别让调用点各自
   // 再拼一份 Bearer，那是 api key 逻辑的第二个副本。
-  taskReviewFileSource: (id: string, round: number, name: string): { uri: string; headers?: Record<string, string> } => ({
-    uri: api.taskReviewFileUrl(id, round, name),
+  taskReviewFileSource: (id: string, of: ShownReviewRound, name: string): { uri: string; headers?: Record<string, string> } => ({
+    uri: api.taskReviewFileUrl(id, of, name),
     headers: authHeader(),
   }),
   // Local + remote branches and current HEAD for the new-task form's base picker.
