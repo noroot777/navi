@@ -30,8 +30,9 @@ assert.match(exportOptions("ABCDE12345", true), /<key>destination<\/key><string>
 assert.match(exportOptions("ABCDE12345", false), /<key>destination<\/key><string>export<\/string>/);
 
 const at = (iso) => buildNumber(new Date(iso));
-assert.equal(at("2026-12-30T13:05:59Z"), "202612301305");
-assert.ok(Number(at("2027-01-01T00:00:00Z")) > Number(at("2026-12-31T23:59:00Z")));
+assert.equal(at("2026-12-30T13:05:59Z"), "20261230130559");
+assert.ok(Number(at("2027-01-01T00:00:00Z")) > Number(at("2026-12-31T23:59:59Z")));
+assert.ok(Number(at("2026-12-30T13:05:59Z")) > Number(at("2026-12-30T13:05:58Z")), "同一分钟里传两次也分得开");
 
 const project = readFileSync(new URL("../Navi.xcodeproj/project.pbxproj", import.meta.url), "utf8");
 assert.match(marketingVersion(project), /^\d+\.\d+\.\d+$/);

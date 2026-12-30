@@ -15,8 +15,8 @@ import { fileURLToPath } from "node:url";
 const IOS = fileURLToPath(new URL("..", import.meta.url));
 export const CONFIG_PATH = join(homedir(), ".config/navi/ios-release.json");
 
-/** 每次上传的构建号必须比上一次大：用 UTC 时间，到分钟。 */
-export const buildNumber = (now = new Date()) => now.toISOString().slice(0, 16).replace(/\D/g, "");
+/** 每次上传的构建号必须比上一次大：用 UTC 时间，到秒。 */
+export const buildNumber = (now = new Date()) => now.toISOString().slice(0, 19).replace(/\D/g, "");
 
 /** 读出来的配置对不对，缺什么说什么。`key` 为 null = 用 Xcode 里登录着的账号。 */
 export function readRelease(text, exists = existsSync) {
@@ -90,7 +90,9 @@ function main() {
   const version = marketingVersion(readFileSync(join(IOS, "Navi.xcodeproj/project.pbxproj"), "utf8"));
   const build = buildNumber();
   const dir = join(homedir(), "Library/Caches/navi-ios-release", `${version}-${build}`);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(dir, ".."), { recursive: true });
+  // 同一秒里起了两次的话，后一次在这里就停，不去写前一次的目录。
+  mkdirSync(dir);
   const archive = join(dir, "Navi.xcarchive");
   const log = join(dir, "build.log");
   console.log(`Navi ${version}（${build}）`);
