@@ -19,8 +19,8 @@ struct API: Sendable {
         try await client.json(client.request(method, path, query: query, body: body))
     }
 
-    private func tell(_ method: String, _ path: String, _ body: some Encodable = Empty()) async throws {
-        _ = try await client.data(client.request(method, path, body: body))
+    private func tell(_ method: String, _ path: String, _ body: some Encodable = Empty(), timeout: TimeInterval? = nil) async throws {
+        _ = try await client.data(client.request(method, path, body: body, timeout: timeout))
     }
 
     private func id(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? value }
@@ -40,7 +40,8 @@ struct API: Sendable {
 
     func projects() async throws -> [Project] { try await list("/projects") }
     func createProject(name: String, repoPath: String?) async throws -> Project { try await send("POST", "/projects", ["name": name, "repoPath": repoPath]) }
-    func setWorktreeDefault(_ projectId: String, _ on: Bool) async throws -> Project { try await send("PATCH", "/projects/\(id(projectId))", ["useWorktreeDefault": on]) }
+    /// 改个设置电脑上当场就好；等的时候界面锁着，断了线别让人等五分钟。
+    func setWorktreeDefault(_ projectId: String, _ on: Bool) async throws { try await tell("PATCH", "/projects/\(id(projectId))", ["useWorktreeDefault": on], timeout: Client.readTimeout) }
     func branches(_ projectId: String) async throws -> Branches { try await get("/projects/\(id(projectId))/branches") }
     func fetchRemotes(_ projectId: String) async throws { try await tell("POST", "/projects/\(id(projectId))/git/fetch", ["remote": nil as String?]) }
 
@@ -115,8 +116,8 @@ struct API: Sendable {
 
     func batches() async throws -> [Batch] { try await list("/groups") }
     func createBatch(name: String, projectId: String) async throws -> Batch { try await send("POST", "/groups", ["name": name, "mode": "parallel", "projectId": projectId]) }
-    func patchBatch(_ batch: String, name: String? = nil, mode: BatchMode? = nil) async throws -> Batch {
-        try await send("PATCH", "/groups/\(id(batch))", ["name": name, "mode": mode?.rawValue].compactMapValues { $0 })
+    func patchBatch(_ batch: String, name: String? = nil, mode: BatchMode? = nil) async throws {
+        try await tell("PATCH", "/groups/\(id(batch))", ["name": name, "mode": mode?.rawValue].compactMapValues { $0 }, timeout: Client.readTimeout)
     }
     func deleteBatch(_ batch: String) async throws { try await tell("DELETE", "/groups/\(id(batch))") }
     func runBatch(_ batch: String) async throws { try await tell("POST", "/groups/\(id(batch))/run") }

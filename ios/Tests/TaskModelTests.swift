@@ -64,7 +64,8 @@ struct TaskModelTests {
     }
 
     @Test func 晚到的旧状态盖不掉新的() async {
-        let (mac, desk, model) = await open(["/tasks/t": Self.task("paused", body: "旧正文", more: #","question":"旧问题""#)])
+        let asked = Self.task("paused", body: "旧正文", more: #","question":"旧问题""#)
+        let (mac, desk, model) = await open(["/tasks": "[\(asked)]", "/tasks/t": asked])
         #expect(desk.task("t")?.question == "旧问题" && model.body == "旧正文")
         await late(mac, "/tasks/t", model) {
             await mac.put("/tasks/t", Self.task("running", body: "新正文"))
@@ -205,5 +206,50 @@ struct TaskModelTests {
         func move(_ status: String, _ more: String = "") throws -> TaskItem.Move? { try JSONDecoder().decode(TaskItem.self, from: Data(Self.task(status, more: more).utf8)).move }
         #expect(try move("queued") == .stop && move("running") == .stop && move("done") == nil && move("backlog") == .run("运行"))
         #expect(try move("paused") == .run("继续") && move("paused", #","question":"？""#) == nil && move("queued", #","archived":true"#) == nil)
+    }
+
+    @Test func 连着改同一个分组按先后存晚到的应答不改回去() async {
+        func batch(_ mode: String, _ name: String = "组") -> String { #"{"id":"g","projectId":"p","name":"\#(name)","mode":"\#(mode)"}"# }
+        let (mac, desk, _) = await open(["/groups": "[\(batch("parallel"))]"])
+        func set(_ mode: BatchMode) -> Desk.Saving { desk.change(batch: "g") { $0.mode = mode } by: { try await desk.api.patchBatch("g", mode: mode) } }
+        await mac.forget()
+        await mac.hold("PATCH /groups/g")
+        let first = set(.serial)
+        #expect(desk.batches[0].mode == .serial && desk.saving == ["g"], "眼前当场变过来，开关锁着")
+        await mac.arrived("PATCH /groups/g")
+        await desk.refresh()
+        #expect(desk.batches[0].mode == .serial, "存的这会儿拉到的旧值不收")
+        let second = set(.parallel)
+        for _ in 0..<50 { await Task.yield() }
+        #expect(await mac.seen.count { $0.hasPrefix("PATCH") } == 1, "上一笔没存完，后一笔不发")
+        await mac.put("PATCH /groups/g", batch("serial", "应答里的"))
+        await mac.hold("/groups")
+        let early = Task { _ = await desk.refresh() }
+        await mac.arrived("/groups")
+        await mac.release("PATCH /groups/g")
+        #expect(await first.value == nil)
+        #expect(await second.value == nil && desk.saving.isEmpty)
+        #expect(desk.batches[0].mode == .parallel && desk.batches[0].name == "组", "应答里那份不收")
+        await mac.release("/groups")
+        await early.value
+        #expect(desk.batches[0].mode == .parallel)
+        await mac.put("/groups", "[\(batch("serial", "电脑上改的"))]")
+        await desk.refresh()
+        #expect(desk.batches[0].name == "电脑上改的" && desk.batches[0].mode == .serial, "存完再拉的照常认")
+        await mac.fail("PATCH /groups/g", 500)
+        #expect(await set(.parallel).value != nil && desk.batches[0].mode == .serial && desk.saving.isEmpty, "没存成就改回去")
+    }
+
+    @Test func 刚建好的不盖列表里更新的() async throws {
+        let (_, desk, _) = await open(["/tasks": "[\(Self.task("running"))]", "/tasks/t": Self.task("running")])
+        desk.add(try JSONDecoder().decode(TaskItem.self, from: Data(Self.task("backlog").utf8)))
+        #expect(desk.tasks.map(\.status) == [.running])
+    }
+
+    @Test func 列表先到也不挡正文() async {
+        let (mac, desk, model) = await open(["/tasks/t": Self.task(body: "旧正文")])
+        await mac.put("/tasks/t", Self.task(body: "新正文"))
+        await late(mac, "/tasks/t", model) { _ = await desk.refresh() }
+        #expect(model.body == "新正文")
     }
 }

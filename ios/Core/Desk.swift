@@ -39,6 +39,10 @@ final class Desk {
     @ObservationIgnored private var taskLedger = Ledger()
     @ObservationIgnored private var batchLedger = Ledger()
 
+    /// 正在保存的那几条（编号），界面据它锁住开关。
+    private(set) var saving: Set<String> = []
+    @ObservationIgnored private var lastWrite: [String: (turn: Int, saving: Saving)] = [:]
+
     init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts(), projectId: String? = nil, chose: @escaping (String?) -> Void = { _ in }) {
         self.api = api
         self.projectId = projectId
@@ -94,6 +98,52 @@ final class Desk {
         }
     }
 
+    // MARK: 改已有的一条
+
+    /// 先把眼前的改过来再去存，没存成改回去。同一条上一笔没存完，后一笔等它。应答里那一份不收：它是哪一刻的说不准，
+    /// 存完由调用的人再拉一轮对齐。
+    func change(batch id: String, _ edit: @escaping (inout Batch) -> Void, by work: @escaping () async throws -> Void) -> Saving {
+        change(id, \.batches, \.batchLedger, edit, work)
+    }
+
+    func change(project id: String, _ edit: @escaping (inout Project) -> Void, by work: @escaping () async throws -> Void) -> Saving {
+        change(id, \.projects, \.projectLedger, edit, work)
+    }
+
+    /// 存完给结果：nil = 存上了。
+    typealias Saving = Task<(any Error)?, Never>
+
+    private func change<Item: Identifiable>(
+        _ id: String, _ items: ReferenceWritableKeyPath<Desk, [Item]>, _ ledger: ReferenceWritableKeyPath<Desk, Ledger>,
+        _ edit: @escaping (inout Item) -> Void, _ work: @escaping () async throws -> Void
+    ) -> Saving where Item.ID == String {
+        func at() -> Int? { self[keyPath: items].firstIndex { $0.id == id } }
+        /// 眼前的先改过来，回原来那一份。
+        func begin() -> Item? {
+            self[keyPath: ledger].hold(id)
+            guard let at = at() else { return nil }
+            let old = self[keyPath: items][at]
+            edit(&self[keyPath: items][at])
+            return old
+        }
+        let before = lastWrite[id]?.saving, now = before == nil ? begin() : nil, turn = tick()
+        saving.insert(id)
+        let mine = Saving {
+            var old = now
+            if let before { _ = await before.value; old = begin() }
+            var failed: (any Error)?
+            do { try await work() } catch {
+                failed = error
+                if let old, let at = at() { self[keyPath: items][at] = old }
+            }
+            self[keyPath: ledger].release(id, tick())
+            if lastWrite[id]?.turn == turn { lastWrite[id] = nil; saving.remove(id) }
+            return failed
+        }
+        lastWrite[id] = (turn, mine)
+        return mine
+    }
+
     // 下面几样不给 `turn` 就是手上刚办成的；给了是那一刻读到的，已经有更新的就不收，回 false。
 
     @discardableResult
@@ -107,14 +157,16 @@ final class Desk {
         if taskLedger.land(id, turn ?? tick()) { tasks.removeAll { $0.id == id } }
     }
 
-    func put(_ project: Project) {
-        guard projectLedger.land(project.id, tick()) else { return }
-        if let at = projects.firstIndex(where: { $0.id == project.id }) { projects[at] = project } else { projects.append(project) }
+    // 刚建好的：列表里已经有了就听列表的，建的那一刻回来的那份只会更旧。
+
+    func add(_ task: TaskItem) { if self.task(task.id) == nil { put(task) } }
+
+    func add(_ project: Project) {
+        if !projects.contains(where: { $0.id == project.id }), projectLedger.land(project.id, tick()) { projects.append(project) }
     }
 
-    func put(_ batch: Batch) {
-        guard batchLedger.land(batch.id, tick()) else { return }
-        if let at = batches.firstIndex(where: { $0.id == batch.id }) { batches[at] = batch } else { batches.append(batch) }
+    func add(_ batch: Batch) {
+        if !batches.contains(where: { $0.id == batch.id }), batchLedger.land(batch.id, tick()) { batches.append(batch) }
     }
 
     func drop(batch id: String) {

@@ -43,6 +43,8 @@ final class TaskModel {
     @ObservationIgnored private var sources: [Conversation.Source] = []
     @ObservationIgnored private var drawn: (sources: [Conversation.Source], end: Date?)?
     @ObservationIgnored private var userTurns = 0
+    /// 正文只有单取这条任务时才有，列表再新也不顶它：另算先后。
+    @ObservationIgnored private var bodyReads = Reads()
     @ObservationIgnored private var talk = Reads()
     /// 每条会话的正文是哪一趟读来的；`unsure` 及以前读的不再接着用。
     @ObservationIgnored private var fetched: [String: Int] = [:]
@@ -97,12 +99,13 @@ final class TaskModel {
 
     /// 这一条任务自己的状态和正文；列表那边拉得慢。
     private func sync() async {
-        let turn = desk.tick()
+        let turn = desk.tick(), mine = bodyReads.begin()
         do {
             var full = try await api.task(id)
             let text = full.body
             full.body = nil
-            if desk.put(full, read: turn), body != text { body = text }
+            desk.put(full, read: turn)
+            if bodyReads.land(mine), body != text { body = text }
         } catch let error as APIError where error.status == 404 { desk.drop(task: id, read: turn) }
         // 断没断、断在哪一头，由列表那一轮去认。
         catch { if !Task.isCancelled, desk.trouble == nil { await desk.refresh() } }
@@ -154,7 +157,7 @@ final class TaskModel {
         if let drawn, drawn.sources == now, drawn.end == end { return }
         drawn = (now, end)
         let made = await Self.compose(now, end)
-        guard let drawn, drawn.sources == now else { return }
+        guard let drawn, drawn.sources == now, drawn.end == end else { return }
         lines = made.lines
         let heard = made.userTurns > userTurns
         userTurns = made.userTurns

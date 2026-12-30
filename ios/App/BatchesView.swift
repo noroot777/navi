@@ -11,20 +11,18 @@ struct BatchButtons: View {
     var body: some View {
         let can = batch.actions(members)
         HStack(spacing: 4) {
-            if can.canPause { button("暂停", "pause.fill") { try await desk.api.pauseBatch(batch.id) } paused: { true } }
-            if can.canRun { button(batch.paused ? "继续" : "运行", "play.fill") { try await desk.api.runBatch(batch.id) } paused: { false } }
+            if can.canPause { button("暂停", "pause.fill", paused: true) { try await desk.api.pauseBatch(batch.id) } }
+            if can.canRun { button(batch.paused ? "继续" : "运行", "play.fill", paused: false) { try await desk.api.runBatch(batch.id) } }
         }
-        .disabled(busy)
+        .disabled(busy || desk.saving.contains(batch.id))
     }
 
-    private func button(_ label: String, _ icon: String, _ work: @escaping () async throws -> Void, paused: @escaping () -> Bool) -> some View {
+    private func button(_ label: String, _ icon: String, paused: Bool, _ work: @escaping () async throws -> Void) -> some View {
         Button {
-            var next = batch
-            next.paused = paused()
-            desk.put(next)
             busy = true
+            let saved = desk.change(batch: batch.id, { $0.paused = paused }, by: work)
             Task {
-                do { try await work() } catch { app.notice = Notice("没能\(label)「\(batch.name)」", error) }
+                if let error = await saved.value { app.notice = Notice("没能\(label)「\(batch.name)」", error) }
                 await desk.refresh()
                 busy = false
             }
@@ -78,7 +76,7 @@ struct BatchesView: View {
         busy = true
         Task {
             do {
-                desk.put(try await desk.api.createBatch(name: written.trimmed, projectId: projectId))
+                desk.add(try await desk.api.createBatch(name: written.trimmed, projectId: projectId))
                 if name == written { name = "" }
             }
             catch { app.notice = Notice("没建成", error) }
@@ -103,16 +101,19 @@ private struct BatchRow: View {
     @State private var name = ""
     @FocusState private var naming: Bool
 
+    /// 上一笔没存完，开关先锁着。名字不锁：改了排在后面存。
+    private var saving: Bool { desk.saving.contains(batch.id) }
+
     var body: some View {
         VStack(spacing: 10) {
             HStack {
                 TextField("分组名", text: $name).font(.callout.weight(.semibold)).focused($naming).submitLabel(.done)
                 Text("\(members.count) 个任务").font(.footnote).foregroundStyle(Theme.muted)
-                Button("删除分组：\(batch.name)", systemImage: "trash", action: delete).labelStyle(.iconOnly).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 36, height: 40)
+                Button("删除分组：\(batch.name)", systemImage: "trash", action: delete).labelStyle(.iconOnly).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 36, height: 40).disabled(saving)
             }
             HStack {
                 Picker("运行方式", selection: Binding { batch.mode } set: { save(mode: $0) }) { ForEach([BatchMode.parallel, .serial], id: \.self) { Text($0.label).tag($0) } }
-                    .pickerStyle(.segmented).frame(width: 132)
+                    .pickerStyle(.segmented).frame(width: 132).disabled(saving)
                 Spacer()
                 BatchButtons(desk: desk, batch: batch, members: members)
             }
@@ -130,16 +131,18 @@ private struct BatchRow: View {
     }
 
     private func save(name: String? = nil, mode: BatchMode? = nil) {
-        var next = batch
-        if let name { next.name = name }
-        if let mode { next.mode = mode }
-        guard next != batch else { return }
-        desk.put(next)
+        guard mode == nil || mode != batch.mode else { return }
+        let id = batch.id
+        let saved = desk.change(batch: id) {
+            if let name { $0.name = name }
+            if let mode { $0.mode = mode }
+        } by: { try await desk.api.patchBatch(id, name: name, mode: mode) }
         Task {
-            do { desk.put(try await desk.api.patchBatch(batch.id, name: name, mode: mode)) } catch {
+            if let error = await saved.value {
                 app.notice = Notice("分组没改成", error)
-                await desk.refresh()
+                if name != nil, !naming { self.name = desk.batches.first { $0.id == id }?.name ?? self.name }
             }
+            await desk.refresh()
         }
     }
 }

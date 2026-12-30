@@ -52,7 +52,7 @@ struct NewProjectView: View {
         Task {
             do {
                 let project = try await desk.api.createProject(name: named, repoPath: place)
-                desk.put(project)
+                desk.add(project)
                 desk.projectId = project.id
                 dismiss()
             } catch { problem = error.said }

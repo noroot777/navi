@@ -129,7 +129,7 @@ extension Desk {
     /// 建好，再照那一份跑起来或定上时。建不成直接抛；建成了后面那步没成，任务已经在了，带回差了什么。
     func place(_ order: TaskOrder) async throws -> (task: TaskItem, notice: Notice?) {
         let task = try await api.createTask(order.task)
-        put(task)
+        add(task)
         do {
             switch order.when {
             case .run: try await api.run(task.id)

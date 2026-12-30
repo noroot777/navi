@@ -144,13 +144,15 @@ struct NewTaskView: View {
         let wanted = onBranch
         savingDefault = true
         problem = nil
+        let saved = desk.change(project: project.id) { $0.useWorktreeDefault = wanted } by: { try await desk.api.setWorktreeDefault(project.id, wanted) }
         Task {
-            do {
-                desk.put(try await desk.api.setWorktreeDefault(project.id, wanted))
-                if isolated == wanted { isolated = nil }
-            }
-            catch { problem = "没存上：\(error.said)" }
+            let error = await saved.value
             savingDefault = false
+            // 等的这会儿换了项目：现在选的是给那个项目的，别动。
+            if projectId == project.id {
+                if let error { problem = "没存上：\(error.said)" } else if isolated == wanted { isolated = nil }
+            }
+            await desk.refresh()
         }
     }
 
@@ -234,7 +236,7 @@ private struct BatchPage: View {
         Task {
             do {
                 let batch = try await desk.api.createBatch(name: named, projectId: projectId)
-                desk.put(batch)
+                desk.add(batch)
                 if !left { use(batch.id) }
             } catch { problem = error.said }
             busy = false
