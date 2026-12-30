@@ -83,6 +83,26 @@ try {
   const full = (await enrichTasks([saved]))[0]!;
   assert.deepEqual(full.questionHistory, [record]);
   assert.equal("questionHistory" in toTaskListItem(full), false, "列表不携带整段历史");
+  assert.equal("questionOccurrence" in JSON.parse(JSON.stringify(full)), false, "没有问题就不带提问的身份");
+
+  // 一字不差又问一遍：题面分不出来，手机靠列表和单取里带的身份认得是新的一次，旧的那一次答不中它。
+  const occurrence = async () => toTaskListItem((await enrichTasks([await readTask()]))[0]!).questionOccurrence;
+  const ask = () => setTaskQuestion({ taskId: "q1", question: "继续吗？", options: ["继续"] });
+  await ask();
+  const firstAsk = await occurrence();
+  assert.ok(firstAsk);
+  assert.equal(await occurrence(), firstAsk, "同一次提问反复读是同一个身份");
+  let asked = await readTask();
+  assert.equal(await claimQuestionAnswer(asked, prepareQuestionRecord(asked, "继续", { questionOccurrence: firstAsk })), true);
+  await ask();
+  const secondAsk = await occurrence();
+  assert.ok(secondAsk && secondAsk !== firstAsk, "答完又问同一句是另一次");
+  assert.equal((await answerRequest("q1", { answer: "继续", questionOccurrence: firstAsk })).status, 409);
+  await ask();
+  assert.notEqual(await occurrence(), secondAsk, "没答就又问同一句也是另一次");
+  asked = await readTask();
+  assert.equal(await claimQuestionAnswer(asked, prepareQuestionRecord(asked, "继续", { questionOccurrence: await occurrence() })), true);
+  await db.update(tasks).set({ questionHistory: JSON.stringify([record]) }).where(eq(tasks.id, "q1"));
 
   await setTaskQuestion({ taskId: "q1", question: "第二轮问题", options: ["甲", "乙"] });
   const second = await readTask();

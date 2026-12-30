@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { supersedeAskedAdvices } from "./advice/asked.js";
 import { freeReviewRuns, regressionEvidence, tasks } from "./db/schema.js";
@@ -6,10 +6,13 @@ import type { ReviewTargetIdentity } from "./db/schema-regression-evidence.js";
 import type { TaskWaitOwnership, WaitOrigin } from "./db/schema-task-wait.js";
 import type { ConclusionTransaction } from "./regression-conclusion-commit.js";
 import { activeReviewScope, reviewIdentityMatches, reviewTargetIdentity, ReviewSuperseded } from "./review-ownership.js";
+import { questionWaitMatches } from "./question-occurrence.js";
 import { resumePromptVoidPatch } from "./task-resume-prompt.js";
 import { freeReviewEvidenceDir } from "./free-review-files.js";
 import { isTurnClaimed, turnIdentity } from "./runs.js";
 import { now } from "./util.js";
+
+export { questionOccurrenceOf, questionWaitMatches } from "./question-occurrence.js";
 
 type TaskRow = typeof tasks.$inferSelect;
 type EvidenceRow = typeof regressionEvidence.$inferSelect;
@@ -137,22 +140,6 @@ export function reviewOwnsAutoCheckpoint(checkpoint: TaskWaitOwnership["checkpoi
 const belongsTo = (origin: WaitOrigin | undefined, state: EvidenceRow) => origin && origin.kind !== "ordinary"
   && origin.directory === state.directory && (origin.generation === null || origin.generation === state.generation
     || (!state.targetIdentity && !state.settlement?.target));
-
-export function questionWaitMatches(owner: TaskRow, question = owner.waitOwnership?.question): boolean {
-  return !!question && owner.question === question.text && owner.questionOptions === question.options && owner.questionItems === question.items;
-}
-
-/**
- * 「这一次提问」的身份：同样的题面再问一次也是另一次。提问占位（每次 ask 一个随机 id）对得上就用它；
- * 老数据没有占位，退回到「第几次提问 + 题面指纹」。飞书卡片记着发卡时的这个值，答复时带回来核
- * （task-question-record.ts），旧卡答不中新的那一次。
- */
-export function questionOccurrenceOf(owner: TaskRow): string {
-  if (questionWaitMatches(owner)) return `q:${owner.waitOwnership!.question!.occupancy}`;
-  const history = owner.questionHistory ? (JSON.parse(owner.questionHistory) as unknown[]).length : 0;
-  const text = `${owner.question}\n${owner.questionOptions ?? ""}\n${owner.questionItems ?? ""}`;
-  return `q:${history}:${createHash("sha256").update(text).digest("hex").slice(0, 12)}`;
-}
 
 export async function expireTaskWait(transaction: ConclusionTransaction, owner: TaskRow, state: EvidenceRow): Promise<boolean> {
   const current = (await transaction.select().from(tasks).where(eq(tasks.id, owner.id)))[0]!;

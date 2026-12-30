@@ -422,6 +422,8 @@ export interface Task {
   questionOptions?: string[] | null;
   // 多问题列表；null/[] 沿用单问题 question + questionOptions。
   questionItems?: QuestionItem[] | null;
+  // 这是哪一次提问（同样的话再问一次也是另一次），答复时带回去核；没有问题就没有它。`task.question` 事件不捎它，只在任务快照里。
+  questionOccurrence?: string;
   questionHistory?: QuestionRecord[];
   // 「派出去的活交给谁」：null = 同这里（这条任务自己的执行器）。
   dispatchTarget?: import("./dispatch-target.ts").DispatchRunTarget | null;
