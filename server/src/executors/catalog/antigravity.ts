@@ -160,20 +160,21 @@ class AgyTurnUsage {
   step(su: AgyStep, main: string): void {
     const parsed = parseAgyUsage(su.usage);
     if (!parsed) return;
-    const key = typeof su.step_index === "number"
+    const validIndex = typeof su.step_index === "number" && Number.isInteger(su.step_index) && su.step_index >= 0;
+    const key = validIndex
       ? `${su.conversation_id || main}:${su.step_index}`
       : `anon:${++this.anon}`;
     this.steps.set(key, parsed);
-    if (su.step_type !== "agent_response") return;
+    const isMain = !su.conversation_id || !main || su.conversation_id === main;
+    if (!isMain || su.step_type !== "agent_response") return;
     if (su.state === "DONE" && parsed.output > 0
       && typeof su.duration_seconds === "number" && Number.isFinite(su.duration_seconds) && su.duration_seconds > 0) {
       const ms = Math.round(su.duration_seconds * 1000);
       if (ms > 0) this.timings.set(key, { output: parsed.output, ms });
     }
-    const isMain = !su.conversation_id || !main || su.conversation_id === main;
     const used = parsed.input + parsed.cacheRead;
-    if (isMain && used > 0) {
-      const idx = typeof su.step_index === "number" ? su.step_index : this.contextStepIndex + 1;
+    if (used > 0) {
+      const idx = validIndex ? su.step_index! : this.contextStepIndex + 1;
       if (idx >= this.contextStepIndex) {
         this.contextStepIndex = idx;
         this.contextUsed = used;
@@ -211,9 +212,10 @@ class AgyTurnUsage {
       };
       return { usage, contextUsed: this.contextUsed };
     }
-    // 兜底：若流里没有任何步骤带 usage，仅在单轮（num_turns <= 1）时才采用 result.usage；
-    // 多轮累计值宁缺不估，且 result.duration_seconds 含工具耗时不拿来算速度、不拿多步之和冒充水位。
-    if (result && (result.num_turns === undefined || result.num_turns <= 1)) {
+    // 兜底：若流里没有任何步骤带 usage，只有在明确证实为首轮（num_turns === 1）时
+    // 才采用累计的 result.usage；缺字段、非整数或 > 1 一律拒估，且不拿 result.duration_seconds
+    // 算速度、不拿多步之和冒充上下文水位。
+    if (result?.num_turns === 1) {
       const parsed = parseAgyUsage(result.usage);
       if (parsed) {
         return {

@@ -100,8 +100,8 @@ try {
     { event: "step_update", step_update: { conversation_id: conversation, step_index: 6, state: "DONE", step_type: "agent_response", duration_seconds: 2.901756, usage: { input_tokens: 2190, output_tokens: 23, thinking_tokens: 19, cache_read_tokens: 14803, total_tokens: 2213 } } },
     // checkpoint 计入本轮用量，但不进主模型输出速度，也不覆盖上下文水位
     { event: "step_update", step_update: { conversation_id: conversation, step_index: 7, state: "DONE", step_type: "checkpoint", duration_seconds: 0.53, usage: { input_tokens: 116, output_tokens: 7, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 123 } } },
-    // 子智能体步骤（若将来流出）不覆盖主对话上下文水位，也不跟主步骤编号冲突
-    { event: "step_update", step_update: { conversation_id: "sub-conv-1", step_index: 6, state: "DONE", step_type: "agent_response", duration_seconds: 1.0, usage: { input_tokens: 300, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 200, total_tokens: 310 } } },
+    // 子智能体步骤（若将来流出）计入本轮用量，但不混入主模型输出速度、不覆盖主对话上下文水位，也不跟主步骤编号冲突
+    { event: "step_update", step_update: { conversation_id: "sub-conv-1", step_index: 6, state: "DONE", step_type: "agent_response", duration_seconds: 10.0, usage: { input_tokens: 300, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 200, total_tokens: 310 } } },
     // result 是整条会话跨轮累计值（含第 1 轮与两轮间等待），不得覆盖单轮汇总
     { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ALL_DONE\n", duration_seconds: 33.102335, num_turns: 2, usage: { input_tokens: 36495, output_tokens: 157, thinking_tokens: 97, cache_read_tokens: 14803, total_tokens: 36652 } } },
   ]);
@@ -118,10 +118,10 @@ try {
     reasoning: 60 + 19 + 5,
     costUsd: null,
     turns: 1,
-    timed: { output: 107 + 23 + 10, ms: 3947 + 2902 + 1000 },
+    timed: { output: 107 + 23, ms: 3947 + 2902 },
   });
   const rate = outputRate(u);
-  assert.ok(rate !== null && Math.abs(rate - (140 * 1000) / 7849) < 0.01, `输出速度按 agent_response 耗时计算: ${rate}`);
+  assert.ok(rate !== null && Math.abs(rate - (130 * 1000) / 6849) < 0.01, `输出速度只按主对话 agent_response 耗时计算: ${rate}`);
   assert.equal(contextEvents.length, 1, "发一条最新主对话上下文水位");
   assert.deepEqual(contextEvents[0]!.context, {
     used: 2190 + 14803,
@@ -130,7 +130,7 @@ try {
   }, "水位取主对话最近一次 agent_response 的 input+cache_read，不被 checkpoint 或子智能体覆盖");
   assert.deepEqual(usageAccountingFor("antigravity", conversation), { kind: "incremental" }, "antigravity 产出单轮增量，走 incremental 记账");
 
-  // ── ③ 仅 result.usage 兜底：单轮可收（不带速度/水位），多轮累计拒绝冒充单轮
+  // ── ③ 仅 result.usage 兜底：只认明确首轮（num_turns === 1），缺失/非法/多轮一律拒估
   const singleFallback = await runStub("agy-usage-single-fallback", [
     { event: "init", conversation_id: conversation, init: { cwd: root } },
     { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ok", duration_seconds: 8.5, num_turns: 1, usage: { input_tokens: 1000, output_tokens: 50, thinking_tokens: 20, cache_read_tokens: 500, total_tokens: 1050 } } },
@@ -148,11 +148,20 @@ try {
   }, "单轮 result.usage 兜底不带 timed");
   assert.equal(singleFallback.some((e) => e.kind === "context"), false, "result.usage 可能是多步之和，不冒充水位");
 
-  const multiFallback = await runStub("agy-usage-multi-fallback", [
-    { event: "init", conversation_id: conversation, init: { cwd: root } },
-    { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ok", duration_seconds: 30, num_turns: 2, usage: { input_tokens: 9000, output_tokens: 300, thinking_tokens: 100, cache_read_tokens: 5000, total_tokens: 9300 } } },
-  ]);
-  assert.equal(multiFallback.some((e) => e.kind === "usage"), false, "缺单步 usage 且 num_turns>1 时不把累计值当单轮记账");
+  for (const [label, extra] of [
+    ["multi", { num_turns: 2 }],
+    ["missing", {}],
+    ["null", { num_turns: null }],
+    ["zero", { num_turns: 0 }],
+    ["negative", { num_turns: -1 }],
+    ["string", { num_turns: "1" }],
+  ] as const) {
+    const rejected = await runStub(`agy-usage-reject-${label}`, [
+      { event: "init", conversation_id: conversation, init: { cwd: root } },
+      { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ok", duration_seconds: 30, ...extra, usage: { input_tokens: 9000, output_tokens: 300, thinking_tokens: 100, cache_read_tokens: 5000, total_tokens: 9300 } } },
+    ]);
+    assert.equal(rejected.some((e) => e.kind === "usage"), false, `缺单步 usage 且 num_turns=${label} 时不把累计值当单轮记账`);
+  }
 
   // ── ④ 中途退出未收到 result：已完成步骤的实耗用量照样补发
   const aborted = await runStub("agy-usage-no-result", [
