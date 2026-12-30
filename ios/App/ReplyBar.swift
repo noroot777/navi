@@ -131,7 +131,7 @@ struct ReplyBar: View {
     private func waiting(_ message: PendingMessage) -> some View {
         strip(message.mode == "queued" ? "square.stack" : message.mode == "after" ? "hourglass" : "clock") {
             Text(message.waitText).foregroundStyle(Theme.muted).monospacedDigit()
-            Text(Annotations.display(message.text) ?? (message.text.isEmpty ? "[附件]" : message.text)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text(message.text.isEmpty ? "[附件]" : UserText.display(message.text)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             if message.attachments > 0 { Label("\(message.attachments)", systemImage: "paperclip").labelStyle(.titleAndIcon).font(.caption2).foregroundStyle(Theme.faint) }
             if message.fromMonitor {
                 small("取消这次唤醒，哨兵还在盯", "xmark") { Task { app.notice = await model.cancel(message, keep: false) } }

@@ -1,16 +1,52 @@
 import Foundation
 
-/// 答提问：几道题写成一段给智能体看的话。
-enum Answer {
-    static func pick(_ option: String, into text: String) -> String {
-        text.trimmed.isEmpty ? option : "\(text.trimmed)\n\(option)"
+/// 答提问。几道题各自的答复分开交，拼成一段的那一份给不认得分开交的老电脑；形状同 shared/src/questions.ts。
+struct Answer: Encodable, Equatable, Sendable {
+    var answer: String
+    var answers: [String]
+    /// 答的是哪一问。看着旧题写的，到了那边题已经换了，就不会答到新题上。
+    var questionKey: String
+
+    init(_ task: TaskItem, _ answers: [String]) {
+        self.answers = answers.map(\.trimmed)
+        answer = Self.format(answers)
+        questionKey = Self.key(question: task.question, options: task.questionOptions, items: task.questionItems)
     }
 
-    static func format(_ items: [QuestionItem], _ answers: [String]) -> String {
-        items.enumerated().map { index, item in
-            let said = index < answers.count ? answers[index].trimmed : ""
-            return "【\(index + 1)】\(item.question)\n答：\(said.isEmpty ? "(未答)" : said)"
-        }.joined(separator: "\n\n")
+    static func format(_ answers: [String]) -> String {
+        if answers.count == 1 { return answers[0].trimmed }
+        return answers.enumerated().map { "\($0.offset + 1). \($0.element.trimmed.isEmpty ? "（未答）" : $0.element.trimmed)" }.joined(separator: "\n")
+    }
+
+    static func picked(_ option: String, in text: String) -> Bool { "\n\(text.trimmed)\n".contains("\n\(option)\n") }
+
+    /// 勾上、去掉一条建议。占整行的才算它，手写的话里碰巧有这几个字不动。
+    static func toggle(_ option: String, in text: String) -> String {
+        let text = text.trimmed
+        if picked(option, in: text) { return "\n\(text)\n".replacing("\n\(option)\n", with: "\n", maxReplacements: 1).trimmed }
+        return text.isEmpty ? option : "\(text)\n\(option)"
+    }
+
+    /// 和那边 `JSON.stringify([question, options, items])` 一个字不差。
+    static func key(question: String?, options: [String], items: [QuestionItem]) -> String {
+        func quote(_ text: String) -> String {
+            text.unicodeScalars.reduce(into: "\"") { out, ch in
+                switch ch {
+                case "\"": out += "\\\""
+                case "\\": out += "\\\\"
+                case "\n": out += "\\n"
+                case "\r": out += "\\r"
+                case "\t": out += "\\t"
+                case "\u{8}": out += "\\b"
+                case "\u{c}": out += "\\f"
+                case _ where ch.value < 0x20: out += String(format: "\\u%04x", ch.value)
+                default: out.unicodeScalars.append(ch)
+                }
+            } + "\""
+        }
+        func list(_ texts: [String]) -> String { "[\(texts.map(quote).joined(separator: ","))]" }
+        let asked = items.map { "{\"question\":\(quote($0.question))\($0.options.map { ",\"options\":\(list($0))" } ?? "")}" }
+        return "[\(quote(question ?? "")),\(list(options)),[\(asked.joined(separator: ","))]]"
     }
 }
 

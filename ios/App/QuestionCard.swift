@@ -4,7 +4,7 @@ import SwiftUI
 struct QuestionCard: View {
     @Environment(AppModel.self) private var app
     var task: TaskItem
-    var desk: Desk
+    var model: TaskModel
     var typing: FocusState<Bool>.Binding
     @State private var sending = false
     /// 答的是哪一问；发出去了、等它把问题收走。
@@ -15,10 +15,11 @@ struct QuestionCard: View {
     private func key(_ index: Int) -> String { "answer:\(task.id):\(index):\(asked)" }
     private func text(_ index: Int) -> Binding<String> { Binding { desk.drafts[key(index)] } set: { desk.drafts[key(index)] = $0 } }
 
+    private var desk: Desk { model.desk }
     private var many: Bool { !task.questionItems.isEmpty }
-    private var answers: [String] { task.questionItems.indices.map { desk.drafts[key($0)] } }
-    private var answer: String { many ? Answer.format(task.questionItems, answers) : desk.drafts[key(0)].trimmed }
-    private var hasAnswer: Bool { many ? answers.contains { !$0.trimmed.isEmpty } : !answer.isEmpty }
+    private var keys: [String] { many ? task.questionItems.indices.map(key) : [key(0)] }
+    private var answers: [String] { keys.map { desk.drafts[$0] } }
+    private var hasAnswer: Bool { answers.contains { !$0.trimmed.isEmpty } }
     private var waiting: Bool { sent == asked }
     private var locked: Bool { task.answerWait != .ready || sending || waiting }
 
@@ -53,8 +54,8 @@ struct QuestionCard: View {
     @ViewBuilder private func editor(_ text: Binding<String>, options: [String], label: String) -> some View {
         VStack(spacing: 6) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                let picked = text.wrappedValue.contains(option)
-                Button { if !picked { text.wrappedValue = Answer.pick(option, into: text.wrappedValue) } } label: {
+                let picked = Answer.picked(option, in: text.wrappedValue)
+                Button { text.wrappedValue = Answer.toggle(option, in: text.wrappedValue) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(option).font(.subheadline).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
                         if picked { Image(systemName: "checkmark").font(.footnote.weight(.semibold)) }
@@ -80,17 +81,15 @@ struct QuestionCard: View {
     }
 
     private func send() {
-        let asked = asked, answer = answer
-        let keys = many ? task.questionItems.indices.map(key) : [key(0)]
+        let asked = asked, answer = Answer(task, answers), keys = keys
         sending = true
         typing.wrappedValue = false
         Task {
-            do {
-                try await desk.api.answer(task.id, answer)
+            if let notice = await model.answer(answer) { app.notice = notice }
+            else {
                 sent = asked
-                await desk.refresh()
                 keys.forEach { desk.drafts[$0] = "" }
-            } catch { app.notice = Notice("答复没发出去", error) }
+            }
             sending = false
         }
     }

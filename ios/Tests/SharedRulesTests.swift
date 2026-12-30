@@ -18,6 +18,7 @@ struct SharedRules: Decodable {
     struct List: Decodable { var now: String; var tasks: [TaskItem]; var recent: [Shape]; var loose: Shape }
     struct Session: Decodable { var text: String; var segments: [Transcript.Segment] }
     struct Text: Decodable { var text: String; var value: String? }
+    struct Asked: Decodable { var question: String?; var options: [String]?; var items: [QuestionItem]?; var answers: [String]; var key: String; var text: String }
     struct Levels: Decodable { var type: String; var model: String?; var probed: [String: [String]]?; var levels: [String] }
 
     var status: [Status]
@@ -26,6 +27,7 @@ struct SharedRules: Decodable {
     var notes: [Text]
     var annotations: [Text]
     var efforts: [Levels]
+    var asked: [Asked]
 
     static func load() throws -> SharedRules {
         let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"], "从 node ios/scripts/test-core.mjs 跑")
@@ -47,6 +49,13 @@ struct SharedRulesTests {
             #expect(line.brief.map { .init(text: $0.text, tone: $0.tone.rawValue) } == sample.brief, "\(what)")
             #expect(sample.task.awaitsAcceptance(workers: sample.workers) == sample.accept, "\(what)")
             #expect(sample.task.needsYourCommand(workers: sample.workers) == sample.command, "\(what)")
+        }
+    }
+
+    @Test func 答的是哪一问() {
+        for sample in rules.asked {
+            #expect(Answer.key(question: sample.question, options: sample.options ?? [], items: sample.items ?? []) == sample.key)
+            #expect(Answer.format(sample.answers) == sample.text)
         }
     }
 

@@ -81,7 +81,7 @@ enum Conversation {
             case .system, .user:
                 close(next: at)
                 if segment.kind == .system || segment.bySystem == true { add(id, note(segment.text, at), at: at) }
-                else { add(id, .user(Annotations.display(segment.text) ?? segment.text, at: at), at: at) }
+                else { add(id, .user(UserText.display(segment.text), at: at), at: at) }
                 if segment.aside != true, let at { previous = at }
             }
         }
@@ -114,6 +114,14 @@ enum Conversation {
                 out[out.count - 1].content = .notes(notes + more)
             } else { out.append(row) }
         }
+    }
+}
+
+/// 人说的话露给人看的样子：给智能体认的记号不露出来。
+enum UserText {
+    static func display(_ text: String) -> String {
+        let text = text.hasPrefix("【答复】\n") ? String(text.dropFirst(5)) : text
+        return Annotations.display(text) ?? text
     }
 }
 

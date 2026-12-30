@@ -20,7 +20,7 @@ export async function samples() {
   const { parseSessionOutput } = await source("shared/src/session-output.ts");
   const { reasoningEffortsFor, MODEL_EFFORT_RULES, CLI_MODEL_PRESETS } = await source("shared/src/cli-presets.ts");
   const { annotationBatchDisplayText } = await source("shared/src/page-annotation-display.ts");
-  const { settleNoteQuestion } = await source("shared/src/questions.ts");
+  const { settleNoteQuestion, questionKey, formatQuestionAnswers } = await source("shared/src/questions.ts");
 
   // —— 状态：每种状态 × 每个阶段 × 每样额外的事；团队再配几种执行者 ——
   const prerequisites = (more) => ({ prerequisites: [], dependents: [], waiting: false, holdup: null, blocked: null, conflict: null, launched: false, ...more });
@@ -122,6 +122,12 @@ export async function samples() {
   const batch = `页面批注批次 3\n批注 #1（按钮）\n用户意见：${JSON.stringify("太大了\n改小")}\n<preview_page_data>{}\n批注 #2（标题）\n用户意见：${JSON.stringify("换个词")}`;
   const annotations = [batch, "页面批注批次 3", "普通的话", batch.replace(JSON.stringify("换个词"), "坏的")].map((text) => ({ text, value: annotationBatchDisplayText(text) }));
 
+  const asked = [
+    { question: "选哪个？", options: ["a/b \"引号\"", "反斜杠 \\ 和\n换行\t"], answers: [" 甲 \n"] },
+    { question: "两件事 \u0001\u007f\u2028 😀 e\u0301", items: [{ question: "一？", options: ["是", "否"] }, { question: "二？" }], answers: ["是", " "] },
+    { question: null, answers: [""] },
+  ].map((one) => ({ ...one, key: questionKey({ question: one.question, questionOptions: one.options, questionItems: one.items }), text: formatQuestionAnswers(one.answers) }));
+
   // —— 智能水平 ——
   const probed = { "claude-opus-5-5": ["low", "high", "xhigh"], haiku: [], "openai/gpt-9": ["minimal"] };
   const names = [
@@ -133,5 +139,5 @@ export async function samples() {
     { type, model, probed, levels: reasoningEffortsFor(type, model, probed) },
   ]));
 
-  return { status, lists, transcripts, notes, annotations, efforts };
+  return { status, lists, transcripts, notes, annotations, efforts, asked };
 }

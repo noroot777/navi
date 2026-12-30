@@ -334,6 +334,9 @@ struct ReplyResult: Decodable, Sendable {
     var recorded: Bool?
 }
 
+/// `queued` = 收下了，但前面还有人在跑，排着。
+struct AnswerResult: Decodable, Sendable { var queued: Bool? }
+
 // MARK: - 连接
 
 struct AuthUser: Decodable, Sendable, Hashable { var role: String? }

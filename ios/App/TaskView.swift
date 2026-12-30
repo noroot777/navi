@@ -110,7 +110,8 @@ struct TaskView: View {
             }
             Spacer(minLength: 0)
             // 点不动的那几种（排队中、等答复、已完成）导航栏里已经说了，不摆一颗灰键。
-            if let move = task.move {
+            // 刚说的那句它还没接走，这会儿的「继续」是多余的。
+            if let move = task.move, move == .stop || model.echo == nil {
                 Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(busy)
             }
         }
@@ -132,7 +133,7 @@ struct TaskView: View {
                 if let result = model.commandResult {
                     MarkdownView(blocks: result).padding(14).background(Theme.panel, in: .rect(cornerRadius: 14)).padding(.top, 20).accessibilityLabel("命令结果")
                 }
-                if task.question != nil { QuestionCard(task: task, desk: desk, typing: $answering).padding(.top, 20) }
+                if task.question != nil { QuestionCard(task: task, model: model, typing: $answering).padding(.top, 20) }
                 if !model.rounds.isEmpty { ReviewRounds(taskId: id, rounds: model.rounds, api: desk.api).padding(.top, 24) }
             }
             .padding(16)

@@ -119,8 +119,9 @@ struct ReadingTests {
     }
 
     @Test func 答案和技能() throws {
-        #expect(Answer.pick("甲", into: "") == "甲" && Answer.pick("乙", into: "甲\n") == "甲\n乙")
-        #expect(Answer.format([QuestionItem(question: "一？"), QuestionItem(question: "二？")], [" 好 "]) == "【1】一？\n答：好\n\n【2】二？\n答：(未答)")
+        #expect(Answer.toggle("甲", in: "") == "甲" && Answer.toggle("乙", in: "甲\n") == "甲\n乙")
+        #expect(Answer.toggle("甲", in: "甲\n乙") == "乙" && Answer.toggle("乙", in: "不要乙") == "不要乙\n乙", "占整行的才算勾上")
+        #expect(UserText.display("【答复】\n1. 甲\n2. 乙") == "1. 甲\n2. 乙" && UserText.display("说【答复】") == "说【答复】")
         let skills = try JSONDecoder().decode(SkillList.self, from: Data(#"{"skills":[{"command":"/compact","native":true},{"command":"/codex:rescue"},{"command":"/commit"},3]}"#.utf8)).skills
         #expect(SlashQuery("/CO")?.matches(skills).map(\.command) == ["/compact", "/codex:rescue", "/commit"])
         #expect(SlashQuery("看看 /res")?.matches(skills).map(\.command) == ["/codex:rescue"])

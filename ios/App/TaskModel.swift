@@ -14,7 +14,7 @@ final class TaskModel {
     private(set) var problem: String?
     private(set) var pending: [PendingMessage] = []
     /// 刚发的那句已经画在会话里，等它开跑的这一小会儿不再排一遍。
-    var waiting: [PendingMessage] { pending.filter { $0.text.trimmed != echo?.text } }
+    var waiting: [PendingMessage] { pending.filter { UserText.display($0.text).trimmed != echo?.text } }
     private(set) var monitors: [Monitor] = []
     private(set) var rounds: [ReviewRound] = []
     /// 斜杠命令当场给的结果，不进会话。
@@ -201,6 +201,24 @@ final class TaskModel {
             echo = nil
             restore(text)
             return Notice(at == nil ? "没发出去" : "没定上", error)
+        }
+    }
+
+    /// 答它问的那几件事。答上了先贴进会话，等它把话接走；前面还有人在跑就是排着，底下会列出来。
+    func answer(_ answer: Answer) async -> Notice? {
+        let after = userTurns
+        do {
+            let result = try await api.answer(id, answer)
+            if result.queued != true { echo = Echo(text: answer.answer, after: after) }
+            async let list = desk.refresh()
+            async let talk: Void = pull(all: false)
+            async let side: Void = loadSide(review: false)
+            _ = await (list, talk, side)
+            return nil
+        } catch {
+            // 多半是题已经换了：把新的那一问拿来。
+            await desk.refresh()
+            return Notice("答复没发出去", error)
         }
     }
 
