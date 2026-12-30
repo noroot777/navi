@@ -1,12 +1,10 @@
-// 任务详情里的审查/验证区块：看历轮结论与报告、点开截图、再派一轮。
+// 任务详情里的审查/验证区块：看历轮结论与报告、点开截图。派审查在电脑上做，手机上没有入口。
 //
 // 手机端一律轮询（用户明确要求不引 SSE）：这里只在**这一轮还在跑**或任务本身在跑时
 // 开定时器，其余时候安静等下拉刷新（refreshToken）或回前台时补一次 —— 一个已经收尾
 // 的任务不该每 8 秒问一次服务端「有变化吗」。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  ActivityIndicator,
-  Alert,
   AppState,
   Image,
   Modal,
@@ -18,40 +16,24 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type {
-  AgentExecutorProfile,
-  AgentType,
-  LlmProvider,
   TaskListItem,
   TaskReviewInfo,
   TaskReviewRound,
 } from "@navi/shared";
-import { isAcceptedStage } from "@navi/shared";
-import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
-import { refreshAll } from "@/lib/data";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
 import { MarkdownText } from "@/components/MarkdownText";
-import { Button } from "@/components/ui";
-import { ExecutionConfig, type ExecutorSelection } from "@/components/ExecutionConfig";
 
 const REVIEW_POLL_MS = 8000;
 // 一轮审查「还没收尾」的状态集合。就地验证没有独立任务行，服务端把这一格当成
 // 「这一轮跑完没有」来填（running / done），与历史的独立审查任务同一套判据。
 const REVIEW_IN_FLIGHT = new Set(["backlog", "queued", "running", "paused"]);
 
-type ReviewSelection = ExecutorSelection & {
-  model: string;
-  reasoningEffort: string;
-};
-
 export function TaskReviewPanel({
   task,
-  parentTask,
   refreshToken = 0,
 }: {
   task: TaskListItem;
-  /** 团队执行者的调度台任务：审查执行器默认跟团队配的 reviewer 走。 */
-  parentTask?: TaskListItem | null;
   /** 变一次 = 外面下拉刷新了一次，这里跟着补拉。 */
   refreshToken?: number;
 }) {
@@ -59,15 +41,6 @@ export function TaskReviewPanel({
   const [info, setInfo] = useState<TaskReviewInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [configOpen, setConfigOpen] = useState(false);
-  const [dispatching, setDispatching] = useState(false);
-  // 「我刚点过派发」记的是轮次号：等这一轮出现在 rounds 里才解锁。轮询有间隔，只靠
-  // rounds 判断会在这中间露出一个可再点一次的按钮。
-  const [dispatchedRound, setDispatchedRound] = useState<number | null>(null);
-  const [profiles, setProfiles] = useState<AgentExecutorProfile[]>([]);
-  const [providers, setProviders] = useState<LlmProvider[]>([]);
-  const [profilesReady, setProfilesReady] = useState(false);
-  const [selection, setSelection] = useState<ReviewSelection>(() => reviewDefaults(task, parentTask ?? null));
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
@@ -81,18 +54,10 @@ export function TaskReviewPanel({
     }
   }, [task.id]);
 
-  // 只认 id 换没换。任务对象每 5 秒轮询回来都是新引用，把它挂进依赖会让用户刚挑好的
-  // 审查执行器、刚展开的配置面板每隔几秒被抹一次。parentTask 也只看 id —— 深链直接
-  // 进来时它可能晚一步才从 store 里出现，那一次要把默认值换成团队配的 reviewer。
-  const parentId = parentTask?.id ?? null;
   useEffect(() => {
     setInfo(null);
     setError(null);
-    setConfigOpen(false);
-    setDispatchedRound(null);
-    setSelection(reviewDefaults(task, parentTask ?? null));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 见上：只在换任务时重置
-  }, [task.id, parentId]);
+  }, [task.id]);
 
   // 首次进入/换任务：带加载态整取一次（load 的身份跟着 task.id 变）。
   useEffect(() => {
@@ -100,12 +65,10 @@ export function TaskReviewPanel({
   }, [load]);
 
   const rounds = info?.rounds ?? [];
-  const latest = rounds.at(-1);
   const activeRound = rounds.find((round) => REVIEW_IN_FLIGHT.has(round.reviewTaskStatus));
-  // 有一轮在跑、任务本身在跑，或刚派完还没看见新轮次 —— 这三种情况下界面会变，才轮询。
+  // 有一轮在跑或任务本身在跑，界面会变，才轮询。
   const live = !!activeRound
     || !!task.verifyRound
-    || dispatchedRound !== null
     || task.status === "running"
     || task.status === "queued";
 
@@ -127,71 +90,8 @@ export function TaskReviewPanel({
     };
   }, [live, load]);
 
-  useEffect(() => {
-    if (dispatchedRound !== null && rounds.some((round) => round.round === dispatchedRound)) {
-      setDispatchedRound(null);
-    }
-  }, [dispatchedRound, info]);
-
-  // 执行器清单只在真要挑的时候才拉：手机上大多数人点的是「按默认再派一轮」。
-  useEffect(() => {
-    if (!configOpen || profilesReady) return;
-    let alive = true;
-    Promise.all([api.agents().catch(() => []), api.llmProviders().catch(() => [])])
-      .then(([nextProfiles, nextProviders]) => {
-        if (!alive) return;
-        setProfiles(nextProfiles);
-        setProviders(nextProviders);
-      })
-      .finally(() => {
-        if (alive) setProfilesReady(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [configOpen, profilesReady]);
-
-  // 已注册 profile 的类型即候选类型（与 web 的审查派发同一条口径）。当前选中的类型没
-  // 有 profile 时，ExecutionConfig 自己会补一条标注状态的条目，不会选不着。
-  const typeOptions = useMemo(
-    () => [...new Set(profiles.map((profile) => profile.type))] as AgentType[],
-    [profiles],
-  );
-
-  // 结构性不可审（不是 single / 自己就是审查任务 / 已归档）：不给派发入口，历轮记录
-  // 仍然照看 —— 归档任务的审查报告是它这辈子最有价值的那一部分。一轮都没有就整块不
-  // 出现（读完再判，免得先闪一下再消失）。
-  const structural = structuralBlockReason(task);
-  const busy = transientBlockReason(task, !!activeRound || dispatchedRound !== null);
-  const nextRound = rounds.reduce((highest, round) => Math.max(highest, round.round), 0) + 1;
-  // 验收过的已经合进去了，不再往上派；以前的轮次照样看得到。
-  const closed = structural || busy || isAcceptedStage(task.stage);
-  const canSend = !closed && !dispatching;
-  // 还没验过、此刻又派不动（在跑、等你答复）：没有一样东西可看可按。
-  if (rounds.length === 0 && (loading || closed)) return null;
-
-  const dispatch = async () => {
-    if (!canSend) return;
-    setDispatching(true);
-    try {
-      const { round } = await api.dispatchTaskReview(task.id, {
-        agentType: selection.agentType,
-        executorId: selection.executorId,
-        model: selection.model.trim() || null,
-        reasoningEffort: selection.reasoningEffort || null,
-      });
-      setDispatchedRound(round);
-      setConfigOpen(false);
-      // 任务本身也会变（stage → 验证中），顺手刷全局，头部和列表跟着走。
-      await Promise.all([load(true), refreshAll().catch(() => {})]);
-      Alert.alert("验证已开始", `第 ${round} 轮就在这个任务的工作目录里跑。`);
-    } catch (reason) {
-      alertFailure("派发失败", reason);
-      await load(true);
-    } finally {
-      setDispatching(false);
-    }
-  };
+  // 一轮都没有就整块不出现（读完再判，免得先闪一下再消失）。
+  if (rounds.length === 0 && (loading || !error)) return null;
 
   return (
     <View style={{ gap: 10, marginTop: 8 }}>
@@ -200,43 +100,6 @@ export function TaskReviewPanel({
       {rounds.map((round) => (
         <ReviewRoundCard key={`${round.round}-${round.where}`} taskId={task.id} round={round} />
       ))}
-
-      {canSend || dispatching ? (
-        <>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <Button
-              label={dispatching ? "派发中…" : rounds.length ? `再验一轮（第 ${nextRound} 轮）` : "开始验证"}
-              variant="secondary"
-              disabled={!canSend}
-              onPress={() => void dispatch()}
-              style={{ flex: 1 }}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="选择验证执行器"
-              accessibilityState={{ expanded: configOpen }}
-              onPress={() => setConfigOpen((open) => !open)}
-              style={{ width: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.lg, backgroundColor: configOpen ? theme.selected : theme.raised }}
-            >
-              <Ionicons name="options-outline" size={19} color={theme.ink} />
-            </Pressable>
-          </View>
-          {configOpen && !profilesReady ? <ActivityIndicator color={theme.muted} /> : null}
-          {configOpen && profilesReady ? (
-            <ExecutionConfig
-              selection={{ agentType: selection.agentType, executorId: selection.executorId }}
-              types={typeOptions}
-              profiles={profiles}
-              providers={providers}
-              model={selection.model}
-              reasoningEffort={selection.reasoningEffort}
-              onSelectionChange={(next) => setSelection((current) => ({ ...current, ...next }))}
-              onModelChange={(model) => setSelection((current) => ({ ...current, model }))}
-              onReasoningEffortChange={(reasoningEffort) => setSelection((current) => ({ ...current, reasoningEffort }))}
-            />
-          ) : null}
-        </>
-      ) : null}
     </View>
   );
 }
@@ -361,44 +224,6 @@ function ReviewScreenshot({ taskId, round, name }: { taskId: string; round: numb
       </Modal>
     </>
   );
-}
-
-function reviewDefaults(task: TaskListItem, parent: TaskListItem | null): ReviewSelection {
-  if (parent?.mode === "team" && parent.team) {
-    return {
-      agentType: parent.team.reviewerAgentType ?? parent.team.worker,
-      executorId: parent.team.reviewerExecutorId ?? null,
-      model: parent.team.reviewerModel ?? "",
-      reasoningEffort: parent.team.reviewerReasoningEffort ?? "",
-    };
-  }
-  return {
-    agentType: task.agentType ?? "claude",
-    executorId: task.executorId ?? null,
-    model: task.model ?? "",
-    reasoningEffort: task.reasoningEffort ?? "",
-  };
-}
-
-/** 这个任务这辈子都验不了的理由。有理由 = 连派发入口都不出现。 */
-function structuralBlockReason(task: TaskListItem): string | null {
-  if (task.mode !== "single") return "只有单飞任务与团队执行者能验证。";
-  if (task.reviewOf) return "审查任务自身不能再验。";
-  if (task.archived) return "任务已归档（只读）。";
-  return null;
-}
-
-/**
- * 此刻派不动、但等一等就能派的理由。判据与 server/src/review.ts 的 startVerifyRound
- * 同源 —— 前端不同步这道门禁，暂停待答的任务上就会出现一个可点但必失败的按钮。
- */
-function transientBlockReason(task: TaskListItem, active: boolean): string | null {
-  if (task.status === "backlog") return "还没开跑，没有东西可验。";
-  if (task.status === "running" || task.status === "queued") return "任务仍在运行或排队，结束后才能验证。";
-  if (task.question) return "任务正等着你答复，处理完才能验证。";
-  if (task.resumePrompt) return "任务停在检查点等续跑，继续完才能验证。";
-  if (active || task.verifyRound) return "已经有一轮验证在跑，等它出结论再派下一轮。";
-  return null;
 }
 
 function roundState(round: TaskReviewRound, theme: Theme): { label: string; color: string } {

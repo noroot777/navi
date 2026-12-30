@@ -467,7 +467,7 @@ function TaskDetail() {
 
         {/* 审查/验证：轮次、结论、报告、截图，以及「再派一轮」。放在最后 —— 页面初次
             打开会自动滚到底，指挥用得最多的那个入口正好落在眼皮底下。 */}
-        <TaskReviewPanel task={task} parentTask={parentTeam} refreshToken={refreshTick} />
+        <TaskReviewPanel task={task} refreshToken={refreshTick} />
       </ScrollView>
       </View>
 

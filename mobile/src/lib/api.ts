@@ -24,7 +24,6 @@ import type {
   TaskWorkspaceLeftover,
   TaskWorkspaceDiscardResult,
   TaskReviewInfo,
-  ReviewDispatchInput,
 } from "@navi/shared";
 import { withHubMachine, type HubMachineView } from "@navi/shared/hub";
 import type { AuthState, PairClaim, PairTicket, RemoteAccessView } from "@navi/shared/multiuser";
@@ -238,10 +237,8 @@ export const api = {
   },
   // 删除前先问「这个任务还留着 worktree/分支吗」,有才提示要不要一起删。
   taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => call(`/tasks/${id}/workspace`),
-  // 审查/验证：轮次与结论(GET)、再派一轮(POST)、证据截图(带鉴权头的 <Image> source)。
+  // 审查/验证：轮次与结论、证据截图(带鉴权头的 <Image> source)。
   taskReview: (id: string): Promise<TaskReviewInfo> => call(`/tasks/${id}/review`),
-  dispatchTaskReview: (id: string, input: ReviewDispatchInput): Promise<{ round: number }> =>
-    call(`/tasks/${id}/review/dispatch`, { method: "POST", body: JSON.stringify(input) }),
   taskReviewFileUrl: (id: string, round: number, name: string): string =>
     withHubMachine(
       `${base()}/api/tasks/${encodeURIComponent(id)}/review/file?round=${encodeURIComponent(String(round))}&name=${encodeURIComponent(name)}`,
