@@ -20,15 +20,21 @@ assert.deepEqual(urls("mac.tail1234.ts.net"), ["https://mac.tail1234.ts.net", "h
 assert.deepEqual(urls("navi.example.com"), ["https://navi.example.com"], "公网名字没写协议：只试 https");
 assert.deepEqual(urls("https://navi.example.com/some/page?x=1"), ["https://navi.example.com"], "从浏览器里抄来的整条");
 assert.deepEqual(urls("http://192.168.1.5"), ["http://192.168.1.5", "http://192.168.1.5:4317"]);
+assert.deepEqual(urls("100.92.1.2:80"), ["http://100.92.1.2:80", "https://100.92.1.2:80"], "写明 80 也是写了端口，不改去试 4317");
+assert.deepEqual(urls("http://100.92.1.2:80/x"), ["http://100.92.1.2:80"]);
+assert.deepEqual(urls("http://100.92.1.2/a:80"), ["http://100.92.1.2", "http://100.92.1.2:4317"], "路径里的不算");
+assert.deepEqual(urls("[fd7a:115c:a1e0::1]:4317"), ["http://[fd7a:115c:a1e0::1]:4317", "https://[fd7a:115c:a1e0::1]:4317"], "Tailscale 的 IPv6");
+assert.deepEqual(urls("[fe80::80]"), ["http://[fe80::80]:4317"]);
+assert.deepEqual(urls("[2606:4700::1111]"), ["https://[2606:4700::1111]"], "公网的 IPv6");
 assert.deepEqual(readAddress("http://192.168.1.5:4317/?pair=abc"), { urls: ["http://192.168.1.5:4317"], pairCode: "abc" });
 for (const bad of ["", "   ", "你好 世界", "ftp://192.168.1.5", "http://", "WIFI:S:home;;"]) assert.equal(readAddress(bad), null, `「${bad}」不是地址`);
 
 assert.equal(hostLabel("http://192.168.1.5:4317"), "192.168.1.5", "默认端口不报");
 assert.equal(hostLabel("http://192.168.1.5:8080"), "192.168.1.5:8080");
-for (const host of ["10.0.0.1", "172.16.0.1", "172.31.9.9", "192.168.0.1", "100.64.0.1", "100.127.0.1", "mac", "mac.local", "mac.tail1.ts.net", "[::1]"]) {
+for (const host of ["10.0.0.1", "172.16.0.1", "172.31.9.9", "192.168.0.1", "100.64.0.1", "100.127.0.1", "mac", "mac.local", "mac.tail1.ts.net", "[::1]", "[fd7a:115c:a1e0::1]", "[fd12:3456::1]", "[fc00::1]", "[fe80::1]"]) {
   assert.ok(isPrivateHost(host), `${host} 不出这张网`);
 }
-for (const host of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "navi.example.com"]) assert.ok(!isPrivateHost(host), `${host} 在公网上`);
+for (const host of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "navi.example.com", "[2606:4700::1111]", "fdroid.example.com"]) assert.ok(!isPrivateHost(host), `${host} 在公网上`);
 assert.ok(sendsInClear("http://navi.example.com") && !sendsInClear("https://navi.example.com") && !sendsInClear("http://100.92.1.2:4317"));
 assert.match(unreachableText("http://127.0.0.1:4317"), /手机自己/);
 assert.match(unreachableText("http://100.92.1.2:4317"), /Tailscale/);

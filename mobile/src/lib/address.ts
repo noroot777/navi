@@ -17,18 +17,20 @@ export function isLoopbackHost(host: string): boolean {
   return h === "localhost" || h.endsWith(".localhost") || h === "::1" || ipv4(h)?.[0] === 127;
 }
 
-/** Tailscale 分的地址（100.64/10）和它的主机名。走 WireGuard，http 也不是明文。 */
+/** Tailscale 分的地址（100.64/10、fd7a:115c:a1e0::/48）和它的主机名。走 WireGuard，http 也不是明文。 */
 export function isTailscaleHost(host: string): boolean {
   const ip = ipv4(host);
-  return bare(host).endsWith(".ts.net") || (ip !== null && ip[0] === 100 && ip[1] >= 64 && ip[1] <= 127);
+  return bare(host).endsWith(".ts.net") || bare(host).startsWith("fd7a:115c:a1e0:") || (ip !== null && ip[0] === 100 && ip[1] >= 64 && ip[1] <= 127);
 }
 
 /** 回环、私有网段、Tailscale、`.local`、不带点的机器名：这些地址上的 http 不出这张网。 */
 export function isPrivateHost(host: string): boolean {
   if (isLoopbackHost(host) || isTailscaleHost(host)) return true;
   const h = bare(host);
+  // IPv6 的内网段（fc00::/7）和链路本地（fe80::/10）。
+  if (h.includes(":")) return /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(h);
   const ip = ipv4(h);
-  if (!ip) return h.endsWith(".local") || (!h.includes(".") && !h.includes(":"));
+  if (!ip) return h.endsWith(".local") || !h.includes(".");
   return ip[0] === 10 || (ip[0] === 192 && ip[1] === 168) || (ip[0] === 172 && ip[1] >= 16 && ip[1] <= 31);
 }
 
@@ -56,10 +58,12 @@ export function readAddress(input: string): Address | null {
   if (!host) return null;
   const at = (protocol: string, port: string | number = "") => `${protocol}://${host}${port ? `:${port}` : ""}`;
   const pairCode = url.searchParams.get("pair")?.trim() || null;
-  if (scheme === "https" || pairCode || (scheme && url.port)) return { urls: [at(scheme ?? "http", url.port)], pairCode };
+  // 写明了 80 也算写了端口：URL 会把 http 的默认端口抹掉，得回原文里找。
+  const port = url.port || (url.protocol === "http:" && /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/?#]*@)?(?:\[[^\]]*\]|[^/?#:]*):0*80(?:[/?#]|$)/i.test(text) ? "80" : "");
+  if (scheme === "https" || pairCode || (scheme && port)) return { urls: [at(scheme ?? "http", port)], pairCode };
   if (scheme) return { urls: [at("http"), at("http", DEFAULT_PORT)], pairCode };
-  if (!isPrivateHost(host)) return { urls: [at("https", url.port)], pairCode };
-  if (url.port) return { urls: [at("http", url.port), at("https", url.port)], pairCode };
+  if (!isPrivateHost(host)) return { urls: [at("https", port)], pairCode };
+  if (port) return { urls: [at("http", port), at("https", port)], pairCode };
   // tailscale serve 发的是 https；没开它就是电脑上直接听着的那个端口。
   return { urls: host.endsWith(".ts.net") ? [at("https"), at("http", DEFAULT_PORT)] : [at("http", DEFAULT_PORT)], pairCode };
 }
