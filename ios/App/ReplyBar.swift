@@ -24,7 +24,7 @@ struct ReplyBar: View {
             else {
                 if let schedule = model.schedule {
                     strip("clock.arrow.circlepath") {
-                        Text("\(schedule.words) 再跑").monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text("\(schedule.words) 运行").monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         small("取消定时", "xmark") { unscheduling = true }
                     }
                 }
