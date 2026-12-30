@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "NaviCore",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS(.v18), .macOS(.v14)],
     targets: [
         .target(name: "NaviCore", path: "Core"),
         .testTarget(name: "NaviCoreTests", dependencies: ["NaviCore"], path: "Tests"),

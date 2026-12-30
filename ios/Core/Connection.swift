@@ -115,6 +115,7 @@ final class Connection {
                 // 一时连不上不收走眼前的内容；key 作废、Hub 不核对编号，这样下去哪条请求都不该发。
                 guard status == 401 || status == 404 else { return }
                 resuming = desk.machine
+                if let id = desk.machine?.id { kept[id] = desk }
                 self.desk = nil
             }
             problem = said
