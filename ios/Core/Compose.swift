@@ -6,11 +6,19 @@ struct Answer: Encodable, Equatable, Sendable {
     var answers: [String]
     /// 答的是哪一问。看着旧题写的，到了那边题已经换了，就不会答到新题上。
     var questionKey: String
+    /// 答的是哪一次：题一个字没变，又问了一遍也是另一次。
+    var questionOccurrence: String?
 
     init(_ task: TaskItem, _ answers: [String]) {
         self.answers = answers.map(\.trimmed)
         answer = Self.format(answers)
         questionKey = Self.key(question: task.question, options: task.questionOptions, items: task.questionItems)
+        questionOccurrence = task.questionOccurrence
+    }
+
+    /// 写了一半的答复收在哪一次提问名下。
+    static func draftKey(_ task: TaskItem, _ index: Int) -> String {
+        "answer:\(task.id):\(index):\(task.questionOccurrence ?? key(question: task.question, options: task.questionOptions, items: task.questionItems))"
     }
 
     static func format(_ answers: [String]) -> String {

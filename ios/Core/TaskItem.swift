@@ -119,6 +119,8 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
     var question: String?
     var questionOptions: [String]
     var questionItems: [QuestionItem]
+    /// 这是哪一次提问：同样的话再问一次也是另一次。老电脑不说。
+    var questionOccurrence: String?
     var handoff: Handoff?
     var acceptGateRunning: Bool
     var monitorRunning: Bool
@@ -131,7 +133,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
     enum CodingKeys: CodingKey {
         case id, projectId, groupId, parentId, scheduleId, title, body, mode, workflowMode, status, stage, pinnedAt, labels, agentType, executorLabel
         case createdAt, updatedAt, endedAt, archived, archivedAt, acceptedMergeMethod, acceptedMergeCommit, verifyRound
-        case question, questionOptions, questionItems, handoff
+        case question, questionOptions, questionItems, questionOccurrence, handoff
         case acceptGateRunning, monitorRunning, upstreamStalled, disputeOpen, botId, prerequisites, mergeConflict
     }
 
@@ -163,6 +165,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
         question = c.maybe(.question, as: String.self).flatMap { $0.isEmpty ? nil : $0 }
         questionOptions = c.maybe(.questionOptions) ?? []
         questionItems = c.list(.questionItems)
+        questionOccurrence = c.maybe(.questionOccurrence)
         handoff = c.maybe(.handoff)
         acceptGateRunning = c.flag(.acceptGateRunning)
         monitorRunning = c.flag(.monitorRunning)

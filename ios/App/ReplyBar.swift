@@ -12,6 +12,10 @@ struct ReplyBar: View {
     @State private var stopping: Monitor?
     @State private var discarding: PendingMessage?
     @State private var unscheduling = false
+    /// 等着的收成一行时，点开了没有。
+    @State private var open = false
+    @State private var pileHeight: CGFloat = 0
+    @FocusState private var typing: Bool
 
     private var text: Binding<String> { Binding { model.draft } set: { model.draft = $0 } }
     private var ready: Bool { !model.draft.trimmed.isEmpty && !model.sending }
@@ -20,16 +24,9 @@ struct ReplyBar: View {
     var body: some View {
         VStack(spacing: 8) {
             if task.archived { hint("取消归档后可以继续对话") }
-            else if !task.canContinueHere { hint("\(task.mode == .duet ? "讨论" : "团队")模式已经停用，要接着做请到电脑上") }
+            else if !task.canContinueHere { hint(task.mode == .duet ? "讨论模式已经停用，分轮记录和结论请到电脑上看" : "团队模式已经停用，执行者各自的输出请到电脑上看") }
             else {
-                if let schedule = model.schedule {
-                    strip("clock.arrow.circlepath") {
-                        Text("\(schedule.words) 运行").monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        small("取消定时", "xmark") { unscheduling = true }
-                    }
-                }
-                ForEach(model.monitors) { monitor($0) }
-                ForEach(model.waiting) { waiting($0) }
+                if pileCount > 2 { folded } else if pileCount > 0 { pile }
                 suggestions
                 input
             }
@@ -62,6 +59,7 @@ struct ReplyBar: View {
             TextField(queues ? "正在跑，发送后排队等它" : "回复", text: text, axis: .vertical)
                 .lineLimit(1...6)
                 .font(.callout)
+                .focused($typing)
                 .padding(.horizontal, 16).padding(.vertical, 11)
                 .background(Theme.raised, in: .rect(cornerRadius: 21))
                 .accessibilityLabel("回复这个任务")
@@ -116,6 +114,41 @@ struct ReplyBar: View {
     }
 
     // MARK: 等着的那几条
+
+    private var pileCount: Int { (model.schedule == nil ? 0 : 1) + model.monitors.count + model.waiting.count }
+
+    private var pile: some View {
+        VStack(spacing: 8) {
+            if let schedule = model.schedule {
+                strip("clock.arrow.circlepath") {
+                    Text("\(schedule.words) 运行").monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    small("取消定时", "xmark") { unscheduling = true }
+                }
+            }
+            ForEach(model.monitors) { monitor($0) }
+            ForEach(model.waiting) { waiting($0) }
+        }
+    }
+
+    /// 多了就收成一行，点开在里面滚：排得再多，会话和输入框都还在。打字时地方更少，点开就先收键盘，一打字又合上。
+    @ViewBuilder private var folded: some View {
+        let parts = [model.waiting.isEmpty ? nil : "\(model.waiting.count) 条待发送", model.monitors.isEmpty ? nil : "\(model.monitors.count) 个哨兵", model.schedule == nil ? nil : "定时"]
+        let words = parts.compactMap { $0 }.joined(separator: " · ")
+        Button { typing = false; open.toggle() } label: {
+            strip("tray.full") {
+                Text(words).monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: open ? "chevron.down" : "chevron.up").font(.caption2).foregroundStyle(Theme.faint).padding(.trailing, 14)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(words).accessibilityValue(open ? "已展开" : "已收起")
+        .onChange(of: typing) { if typing { open = false } }
+        if open {
+            ScrollView { pile.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pileHeight = $0 } }
+                .frame(height: min(pileHeight, 230))
+        }
+    }
 
     private func strip(_ icon: String, @ViewBuilder _ content: () -> some View) -> some View {
         HStack(spacing: 8) {

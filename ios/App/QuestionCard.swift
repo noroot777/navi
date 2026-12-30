@@ -7,12 +7,9 @@ struct QuestionCard: View {
     var model: TaskModel
     var typing: FocusState<Bool>.Binding
     @State private var sending = false
-    /// 答的是哪一问；发出去了、等它把问题收走。
-    @State private var sent: String?
 
-    /// 换了一问就是另一份草稿。
-    private var asked: String { ([task.question ?? ""] + task.questionOptions + task.questionItems.flatMap { [$0.question] + ($0.options ?? []) }).joined(separator: "\n") }
-    private func key(_ index: Int) -> String { "answer:\(task.id):\(index):\(asked)" }
+    /// 又问了一次就是另一份草稿。
+    private func key(_ index: Int) -> String { Answer.draftKey(task, index) }
     private func text(_ index: Int) -> Binding<String> { Binding { desk.drafts[key(index)] } set: { desk.drafts[key(index)] = $0 } }
 
     private var desk: Desk { model.desk }
@@ -20,7 +17,7 @@ struct QuestionCard: View {
     private var keys: [String] { many ? task.questionItems.indices.map(key) : [key(0)] }
     private var answers: [String] { keys.map { desk.drafts[$0] } }
     private var hasAnswer: Bool { answers.contains { !$0.trimmed.isEmpty } }
-    private var waiting: Bool { sent == asked }
+    private var waiting: Bool { model.hasAnswered(task) }
     private var locked: Bool { task.answerWait != .ready || sending || waiting }
 
     var body: some View {
@@ -81,15 +78,12 @@ struct QuestionCard: View {
     }
 
     private func send() {
-        let asked = asked, answer = Answer(task, answers), keys = keys
+        let answer = Answer(task, answers), keys = keys
         sending = true
         typing.wrappedValue = false
         Task {
             if let notice = await model.answer(answer) { app.notice = notice }
-            else {
-                sent = asked
-                keys.forEach { desk.drafts[$0] = "" }
-            }
+            else { keys.forEach { desk.drafts[$0] = "" } }
             sending = false
         }
     }

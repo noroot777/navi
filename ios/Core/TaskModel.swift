@@ -28,11 +28,15 @@ final class TaskModel {
     /// 还会到点再跑的那条定时。
     private(set) var schedule: Schedule?
     private(set) var rounds: [ReviewRound] = []
+    /// 审查记录没读全的原因；读到的那些照样摆着。
+    private(set) var reviewProblem: String?
     /// 斜杠命令当场给的结果，不进会话。
     private(set) var commandResult: [Markdown.Block]?
     /// 刚发出去、会话里还没记下的那一句。
     private(set) var echo: Echo?
     private(set) var sending = false
+    /// 答上了的是哪一次提问。
+    private var answered: String?
 
     struct Echo: Equatable {
         var text: String
@@ -53,6 +57,9 @@ final class TaskModel {
     @ObservationIgnored private var monitorReads = Reads()
     @ObservationIgnored private var scheduleReads = Reads()
     @ObservationIgnored private var reviewReads = Reads()
+    /// 审查记在两处，各留各的最近一份：一处没读成，不带走另一处的。
+    @ObservationIgnored private var older: OlderReviews?
+    @ObservationIgnored private var runs: ReviewRuns?
     /// 上一趟没读成，慢拍里接着试。
     @ObservationIgnored private var stale = false
 
@@ -181,15 +188,27 @@ final class TaskModel {
         async let pending = try? api.pending(id)
         async let monitors = try? api.monitors(id)
         async let schedule = timed ? try? api.schedule(id) : nil
-        async let rounds = review ? try? api.reviewRounds(id, free: free) : nil
-        let (p, m, s, r) = await (pending, monitors, schedule, rounds)
+        async let older = review ? attempt { [api, id] in try await api.olderReviews(id) } : nil
+        async let runs = review && free ? attempt { [api, id] in try await api.reviewRuns(id) } : nil
+        let (p, m, s, found) = await (pending, monitors, schedule, (older, runs))
         if let p, pendingReads.land(turns.pending), self.pending != p { self.pending = p }
         if let m = m?.filter(\.running), monitorReads.land(turns.monitors), self.monitors != m { self.monitors = m }
         if !timed || s != nil, scheduleReads.land(turns.schedule) {
             let now = s?.enabled == true ? s : nil
             if self.schedule != now { self.schedule = now }
         }
-        if let r, reviewReads.land(turns.review), self.rounds != r { self.rounds = r }
+        if review, !Task.isCancelled, reviewReads.land(turns.review) { take(found.0, found.1) }
+    }
+
+    private func take(_ older: Result<OlderReviews, any Error>?, _ runs: Result<ReviewRuns, any Error>?) {
+        var missed: (any Error)?
+        switch older { case .success(let found): self.older = found; case .failure(let error): missed = error; case nil: break }
+        switch runs { case .success(let found): self.runs = found; case .failure(let error): missed = error; case nil: break }
+        let now = ReviewRound.shown(older: self.older, runs: self.runs)
+        if rounds != now { rounds = now }
+        // 断线那一句顶上已经在说。
+        let problem = desk.trouble == nil ? missed.map { "审查记录没读全：\($0.said)" } : nil
+        if reviewProblem != problem { reviewProblem = problem }
     }
 
     // MARK: 说一句
@@ -238,11 +257,15 @@ final class TaskModel {
         }
     }
 
+    /// 这一次已经答过了，等它把问题收走。老电脑分不出是哪一次：答完重拉过列表，问题还在就是又问了一遍。
+    func hasAnswered(_ task: TaskItem) -> Bool { task.questionOccurrence != nil && task.questionOccurrence == answered }
+
     /// 答它问的那几件事。答上了先贴进会话，等它把话接走；前面还有人在跑就是排着，底下会列出来。
     func answer(_ answer: Answer) async -> Notice? {
         let after = userTurns
         do {
             let result = try await api.answer(id, answer)
+            answered = answer.questionOccurrence
             if result.queued != true { echo = Echo(text: answer.answer, after: after) }
             async let list = desk.refresh()
             async let talk: Void = pull(all: true)
@@ -295,6 +318,10 @@ final class TaskModel {
     }
 
     func clearCommandResult() { commandResult = nil }
+}
+
+private func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> Result<T, any Error> {
+    do { return .success(try await work()) } catch { return .failure(error) }
 }
 
 /// 会话摊平成的一行行：一段长回复拆成一块块，滑到哪儿画到哪儿。

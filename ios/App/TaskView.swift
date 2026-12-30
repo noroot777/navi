@@ -134,6 +134,7 @@ struct TaskView: View {
                     MarkdownView(blocks: result).padding(14).background(Theme.panel, in: .rect(cornerRadius: 14)).padding(.top, 20).accessibilityLabel("命令结果")
                 }
                 if task.question != nil { QuestionCard(task: task, model: model, typing: $answering).padding(.top, 20) }
+                if let problem = model.reviewProblem { Problem(text: problem).padding(.top, 24) }
                 if !model.rounds.isEmpty { ReviewRounds(taskId: id, rounds: model.rounds, api: desk.api).padding(.top, 24) }
             }
             .padding(16)

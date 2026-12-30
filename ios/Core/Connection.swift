@@ -164,4 +164,7 @@ final class Shelf {
         shelves[key] = made
         return made
     }
+
+    /// 人自己断开了：下一个连进来的可能是别人。
+    func forgetDrafts() { shelves = [:] }
 }

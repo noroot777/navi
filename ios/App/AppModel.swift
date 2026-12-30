@@ -61,6 +61,7 @@ final class AppModel {
         }
         Vault.clear()
         forget()
+        shelf.forgetDrafts()
         connection = nil
         path = []
     }

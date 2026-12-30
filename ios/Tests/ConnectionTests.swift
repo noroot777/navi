@@ -188,6 +188,14 @@ struct ConnectionTests {
         #expect(drafts["a"] == "乙")
     }
 
+    @Test func 重新连一次草稿还在_自己断开就清掉() {
+        let shelf = Shelf()
+        shelf.drafts("http://mac", nil)["new-task"] = "写了一半"
+        #expect(shelf.drafts("http://mac", nil)["new-task"] == "写了一半")
+        shelf.forgetDrafts()
+        #expect(shelf.drafts("http://mac", nil)["new-task"] == "", "下一个连进来的可能是别人")
+    }
+
     @Test func 查询串里的加号不会变成空格() throws {
         let request = try Client(base: "https://hub.test", credential: "k", machineId: "m").request("GET", "/x", query: ["name": "a+b&c 图.png", "none": nil])
         #expect(request.url?.absoluteString == "https://hub.test/api/x?name=a%2Bb%26c%20%E5%9B%BE.png&machine=m")

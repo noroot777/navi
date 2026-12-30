@@ -76,6 +76,37 @@ struct TaskModelTests {
         #expect(model.body == "新正文")
     }
 
+    @Test func 同一句话又问一遍是另一次提问() async throws {
+        func asked(_ occurrence: String?) -> String {
+            Self.task("paused", more: #","question":"继续吗？","questionOptions":["继续"]"# + (occurrence.map { #","questionOccurrence":"\#($0)""# } ?? ""))
+        }
+        let (mac, desk, model) = await open(["/tasks": "[\(asked("q:1"))]", "/tasks/t": asked("q:1")])
+        let first = try #require(desk.task("t"))
+        #expect(!model.hasAnswered(first))
+        // 答完紧接着又问同一句，中间没有哪一趟读到过「没有问题」。
+        await mac.put("/tasks", "[\(asked("q:2"))]")
+        await mac.put("/tasks/t", asked("q:2"))
+        #expect(await model.answer(Answer(first, ["继续"])) == nil)
+        let sent = try #require(await mac.sent["POST /tasks/t/answer"])
+        #expect(try JSONDecoder().decode([String: Loose].self, from: Data(sent.utf8))["questionOccurrence"]?.text == "q:1")
+        let second = try #require(desk.task("t"))
+        #expect(model.hasAnswered(first) && !model.hasAnswered(second), "新的那一次照样能答")
+        #expect(Answer.draftKey(first, 0) != Answer.draftKey(second, 0), "上一次写了一半的不带过来")
+
+        // 老电脑不说是哪一次。
+        await mac.put("/tasks", "[\(asked(nil))]")
+        await mac.put("/tasks/t", asked(nil))
+        await model.refresh()
+        let old = try #require(desk.task("t"))
+        #expect(await model.answer(Answer(old, ["继续"])) == nil)
+        #expect(!model.hasAnswered(old))
+        #expect(await mac.sent["POST /tasks/t/answer"]?.contains("questionOccurrence") == false)
+    }
+    private struct Loose: Decodable {
+        var text: String?
+        init(from decoder: Decoder) throws { text = try? decoder.singleValueContainer().decode(String.self) }
+    }
+
     @Test func 单条说没了也只认最近那次() async {
         let (mac, desk, model) = await open([:])
         await mac.fail("/tasks/t", 404)
@@ -175,6 +206,18 @@ struct TaskModelTests {
         await mac.forget()
         for round in model.rounds { _ = try await desk.api.screenshot("t", of: round, name: "a b.png") }
         #expect(await mac.seen == ["/tasks/t/review/file?name=a%20b.png&round=1", "/tasks/t/free-workflow/review-file?name=a%20b.png&round=1&run=r1"])
+
+        // 一处没读成：另一处的照样在，没读成的那处留着上回的，并且说一句。
+        await mac.fail("/tasks/t/free-workflow", 500)
+        await mac.put("/tasks/t/review", old.replacing("verified", with: "verify_failed"))
+        await model.refresh()
+        #expect(model.rounds.map(\.label) == ["未通过", "未通过"] && model.reviewProblem != nil)
+        let fresh = TaskModel(id: "t", desk: desk)
+        await fresh.refresh()
+        #expect(fresh.rounds.map(\.id) == ["1-inline"] && fresh.reviewProblem != nil)
+        await mac.fail("/tasks/t/free-workflow", nil)
+        await model.refresh()
+        #expect(model.rounds.count == 2 && model.reviewProblem == nil)
 
         let (plain, _, other) = await open(["/tasks/t/review": old])
         #expect(other.rounds.count == 1)

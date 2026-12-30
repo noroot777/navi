@@ -23,10 +23,10 @@ struct ReviewRound: Sendable, Hashable, Identifiable {
     var expired = 0
 
     /// 旧的在前；合并之后对着成果再审的那几轮排在最后。
-    static func shown(older: OlderReviews, runs: ReviewRuns?) -> [ReviewRound] {
+    static func shown(older: OlderReviews?, runs: ReviewRuns?) -> [ReviewRound] {
         let runs = (runs?.reviews ?? []).enumerated().sorted { ($0.element.createdAt, $0.offset) < ($1.element.createdAt, $1.offset) }.map(\.element)
         let ordered = runs.filter { $0.mergeCommit == nil } + runs.filter { $0.mergeCommit != nil }
-        return older.rounds.map(\.shown) + ordered.flatMap { run in run.rounds.map { $0.shown(in: run) } }
+        return (older?.rounds ?? []).map(\.shown) + ordered.flatMap { run in run.rounds.map { $0.shown(in: run) } }
     }
 }
 
