@@ -1,4 +1,4 @@
-// 由 ios/scripts/presets.mjs 从 shared/src/cli-presets.ts 生成，别手改。
+// 由 ios/scripts/presets.mjs 从 shared/src/cli-presets.ts 生成，下次生成会整份覆盖。
 
 enum CliPresets {
     static let agentTypes = ["claude", "codex", "antigravity", "gemini", "opencode", "trae", "grok", "kimi", "cursor", "qwen", "qoder", "copilot", "kiro", "kilo", "pi"]

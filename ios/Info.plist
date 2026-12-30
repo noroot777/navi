@@ -22,7 +22,7 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<!-- 自己的电脑多半是 http 的局域网、Tailscale 地址，按网段开不全。别再加 NSAllowsLocalNetworking：有了它，这一条就不作数了。 -->
+	<!-- 自己的电脑多半是 http 的局域网、Tailscale 地址，按网段开不全。同时写了 NSAllowsLocalNetworking 的话，系统会忽略这一条。 -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

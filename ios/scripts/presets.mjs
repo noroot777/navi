@@ -18,7 +18,7 @@ export async function render() {
     if (match.mode && match.mode !== "exact") parts.push(`mode: .${match.mode}`);
     return `        EffortRule(${[...parts, `efforts: ${list(efforts)}`].join(", ")}),`;
   };
-  return `// 由 ios/scripts/presets.mjs 从 shared/src/cli-presets.ts 生成，别手改。
+  return `// 由 ios/scripts/presets.mjs 从 shared/src/cli-presets.ts 生成，下次生成会整份覆盖。
 
 enum CliPresets {
     static let agentTypes = ${list(AGENT_TYPES)}
