@@ -28,6 +28,7 @@ struct SharedRules: Decodable {
     var annotations: [Text]
     var efforts: [Levels]
     var asked: [Asked]
+    var crons: [Text]
 
     static func load() throws -> SharedRules {
         let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"], "从 node ios/scripts/test-core.mjs 跑")
@@ -57,6 +58,15 @@ struct SharedRulesTests {
             #expect(Answer.key(question: sample.question, options: sample.options ?? [], items: sample.items ?? []) == sample.key)
             #expect(Answer.format(sample.answers) == sample.text)
         }
+    }
+
+    @Test func 定时表达式写错了会说() {
+        for sample in rules.crons { #expect(Cron.error(sample.text) == sample.value, "\(sample.text)") }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let nine = Instant.parse("2026-12-30T09:05:00Z")!
+        #expect(Rhythm.choices.dropLast().map { Cron.words($0.cron(at: nine, calendar: calendar)) } == ["每天 09:05", "工作日 09:05", "每周一 09:05", "每周二 09:05", "每周三 09:05", "每周四 09:05", "每周五 09:05", "每周六 09:05", "每周日 09:05"])
+        #expect(Rhythm.choices.allSatisfy { Cron.error($0.cron(at: nine)) == nil } && Cron.words("*/30 * * * *") == "*/30 * * * *")
     }
 
     @Test func 列表的排序和收起() throws {

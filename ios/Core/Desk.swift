@@ -26,7 +26,8 @@ final class Desk {
     private(set) var projects: [Project] = []
     private(set) var tasks: [TaskItem] = []
     private(set) var batches: [Batch] = []
-    var projectId: String?
+    var projectId: String? { didSet { if projectId != oldValue { chose(projectId) } } }
+    @ObservationIgnored private let chose: (String?) -> Void
     /// 拉成过一轮没有。没拉成之前，空列表不等于「还没有项目」。
     private(set) var loaded = false
     private(set) var trouble: LinkTrouble?
@@ -34,8 +35,10 @@ final class Desk {
     @ObservationIgnored private var issued = 0
     @ObservationIgnored private var applied = 0
 
-    init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts()) {
+    init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts(), projectId: String? = nil, chose: @escaping (String?) -> Void = { _ in }) {
         self.api = api
+        self.projectId = projectId
+        self.chose = chose
         self.machine = machine
         self.drafts = drafts
     }

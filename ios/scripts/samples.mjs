@@ -22,6 +22,8 @@ export async function samples() {
   const { annotationBatchDisplayText } = await source("shared/src/page-annotation-display.ts");
   const { settleNoteQuestion, questionKey, formatQuestionAnswers } = await source("shared/src/questions.ts");
 
+  const { cronError } = await source("shared/src/cron.ts");
+
   // —— 状态：每种状态 × 每个阶段 × 每样额外的事；团队再配几种执行者 ——
   const prerequisites = (more) => ({ prerequisites: [], dependents: [], waiting: false, holdup: null, blocked: null, conflict: null, launched: false, ...more });
   const link = (step) => ({ taskId: "x", title: "x", step, round: null, movedOn: false });
@@ -128,6 +130,9 @@ export async function samples() {
     { question: null, answers: [""] },
   ].map((one) => ({ ...one, key: questionKey({ question: one.question, questionOptions: one.options, questionItems: one.items }), text: formatQuestionAnswers(one.answers) }));
 
+  const crons = ["0 9 * * *", " 0  9 * * 1-5 ", "*/30 * * * *", "0 9 * * *x", "0 9 * *", "", "60 9 * * *", "5-1 * * * *", "*/0 * * * *", "0,15,30 8-18/2 1 1 0", "0, * * * *", "0 9 * * 7", "0 9 0 * *", "0 9 * * MON", "99999999999999999999 * * * *"]
+    .map((text) => ({ text, value: cronError(text) }));
+
   // —— 智能水平 ——
   const probed = { "claude-opus-5-5": ["low", "high", "xhigh"], haiku: [], "openai/gpt-9": ["minimal"] };
   const names = [
@@ -139,5 +144,5 @@ export async function samples() {
     { type, model, probed, levels: reasoningEffortsFor(type, model, probed) },
   ]));
 
-  return { status, lists, transcripts, notes, annotations, efforts, asked };
+  return { status, lists, transcripts, notes, annotations, efforts, asked, crons };
 }

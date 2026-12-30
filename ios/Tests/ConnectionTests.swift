@@ -38,6 +38,7 @@ actor FakeHub {
         let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "machine" }?.value
         guard let machine = machines.first(where: { $0.id == id }) else { return make(409, #"{"error":"…","hubMachine":"\#(id == nil ? "unspecified" : "unknown")"}"#) }
         if !machine.online { return make(503, #"{"hubOffline":true,"bound":true,"lastSeen":{"at":"2026-12-21T08:07:00.000Z","version":"0.3.12"}}"#) }
+        if url.lastPathComponent == "projects" { return make(200, #"[{"id":"p1-\#(machine.id)","name":"一"},{"id":"p2-\#(machine.id)","name":"二"}]"#) }
         return make(200, url.lastPathComponent == "tasks" ? #"[{"id":"t-\#(machine.id)","projectId":"p","title":"x","status":"done"},{"broken":1}]"# : "[]")
     }
 }
@@ -46,7 +47,7 @@ actor FakeHub {
 struct ConnectionTests {
     @MainActor final class Phone {
         var stored: MachineRef?
-        let shelf = DraftShelf()
+        let shelf = Shelf()
         let hub: FakeHub
         init(_ hub: FakeHub, stored: MachineRef? = nil) { self.hub = hub; self.stored = stored }
         func open(viaHub: Bool = true) -> Connection {
@@ -90,6 +91,24 @@ struct ConnectionTests {
         await again.refresh()
         #expect(again.desk === desk && phone.stored?.name == "书房 Mac", "改名不算换电脑")
         #expect(again.spokenName == "书房 Mac · bbbb2222", "重名靠编号分清")
+    }
+
+    @Test func 每台电脑各记着上次看的项目() async {
+        let hub = FakeHub([mac, win]), phone = Phone(hub, stored: MachineRef(id: mac.id, name: mac.name)), connection = phone.open()
+        await connection.refresh()
+        #expect(connection.desk?.projectId == "p1-aaaa1111", "头一回落在第一个")
+        connection.desk?.projectId = "p2-aaaa1111"
+        let again = phone.open()
+        await again.refresh()
+        #expect(again.desk?.project?.id == "p2-aaaa1111", "关掉再开还是它")
+        again.use(MachineRef(id: win.id, name: win.name))
+        await again.refresh()
+        #expect(again.desk?.projectId == "p1-bbbb2222")
+        phone.shelf.projects[mac.id] = "删掉的"
+        let later = phone.open()
+        later.use(MachineRef(id: mac.id, name: mac.name))
+        await later.refresh()
+        #expect(later.desk?.projectId == "p1-aaaa1111", "那个项目没了就回到第一个")
     }
 
     @Test func 切走以后旧那台的应答不串过来() async {

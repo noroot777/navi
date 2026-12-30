@@ -14,7 +14,9 @@ struct NewTaskView: View {
     @State private var batchId: String?
     @State private var launch = LaunchMode.run
     @State private var at = Date.now.addingTimeInterval(3600)
-    @State private var cron = "0 9 * * *"
+    @State private var rhythm = Rhythm.daily
+    @State private var time = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: .now) ?? .now
+    @State private var typed = ""
     /// nil = 听项目的默认。
     @State private var isolated: Bool?
     @State private var refs = BranchRefs()
@@ -24,6 +26,7 @@ struct NewTaskView: View {
     @State private var problem: String?
     @FocusState private var writing: Bool
 
+    private static let when = "when"
     // 写了一半的连同选的项目一起留着：离开再回来接着写，不会落到别的项目里。
     private static let bodyKey = "new-task", projectKey = "new-task/project"
 
@@ -39,10 +42,12 @@ struct NewTaskView: View {
     private var project: Project? { desk.projects.first { $0.id == projectId } }
     private var onBranch: Bool { project?.isRepo == true && (isolated ?? project?.useWorktreeDefault ?? true) }
     private var ready: Bool {
-        project != nil && !text.wrappedValue.trimmed.isEmpty && !busy && choice.roster?.isEmpty != true && (launch != .cron || !cron.trimmed.isEmpty)
+        project != nil && !text.wrappedValue.trimmed.isEmpty && !busy && choice.roster?.isEmpty != true && (launch != .cron || rhythm != .custom || !typed.trimmed.isEmpty)
     }
 
-    var body: some View {
+    var body: some View { ScrollViewReader(content: form) }
+
+    private func form(_ scroller: ScrollViewProxy) -> some View {
         NavigationStack(path: $pages) {
             Form {
                 Section {
@@ -70,10 +75,14 @@ struct NewTaskView: View {
                 }
                 Section {
                     Picker("什么时候跑", selection: $launch) { ForEach(LaunchMode.allCases) { Text($0.label).tag($0) } }.tint(Theme.muted)
-                    if launch == .once { DatePicker("时间", selection: $at, in: Date.now...) }
-                    if launch == .cron { TextField("分 时 日 月 周", text: $cron).textInputAutocapitalization(.never).autocorrectionDisabled().monospaced() }
+                    if launch == .once { DatePicker("时间", selection: $at, in: Date.now...).id(Self.when) }
+                    if launch == .cron {
+                        Picker("多久一次", selection: $rhythm) { ForEach(Rhythm.choices, id: \.self) { Text($0.label).tag($0) } }.tint(Theme.muted)
+                        if rhythm == .custom { TextField("分 时 日 月 周", text: $typed).textInputAutocapitalization(.never).autocorrectionDisabled().monospaced().id(Self.when) }
+                        else { DatePicker("时间", selection: $time, displayedComponents: .hourAndMinute).id(Self.when) }
+                    }
                 } footer: {
-                    if launch == .cron { Text("0 9 * * 1-5 是工作日 9 点，*/30 * * * * 是每半小时") }
+                    if launch == .cron { Text(rhythm == .custom ? "0 9 * * 1-5 是工作日 9 点，*/30 * * * * 是每半小时。按电脑那边的时间算。" : "按电脑那边的时间算。") }
                 }
             }
             .listRowBackground(Theme.panel)
@@ -104,6 +113,15 @@ struct NewTaskView: View {
         .onAppear { writing = text.wrappedValue.isEmpty }
         // 不收掉的话，回来时键盘自己又弹出来，盖住底下的提交键。
         .onChange(of: pages) { writing = false }
+        // 定时多出来的几行在最底下：等键盘收完、表单落定，把它们露出来。
+        .onChange(of: launch) {
+            writing = false
+            guard launch == .once || launch == .cron else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                withAnimation { scroller.scrollTo(Self.when, anchor: .center) }
+            }
+        }
         .onChange(of: projectId) {
             batchId = nil
             base = nil
@@ -135,6 +153,8 @@ struct NewTaskView: View {
         guard let project else { return }
         let written = text.wrappedValue, say = written.trimmed
         if launch == .once, at <= .now { problem = "定的时间已经过了，换一个"; return }
+        let cron = rhythm == .custom ? typed.trimmed : rhythm.cron(at: time)
+        if launch == .cron, let wrong = Cron.error(cron) { problem = wrong; return }
         busy = true
         problem = nil
         let title = Transcript.lines(say).lazy.map { String($0).trimmed }.first { !$0.isEmpty } ?? "新任务"
@@ -158,7 +178,7 @@ struct NewTaskView: View {
                 case .run: try await desk.api.run(task.id)
                 case .create: break
                 case .once: try await desk.api.schedule(task.id, once: at)
-                case .cron: try await desk.api.schedule(task.id, cron: cron.trimmed)
+                case .cron: try await desk.api.schedule(task.id, cron: cron)
                 }
             } catch { notice = Notice(launch == .run ? "任务建好了，但没跑起来" : "任务建好了，但没定上时间", error) }
             await desk.refresh()

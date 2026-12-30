@@ -96,6 +96,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
     var projectId: String
     var groupId: String?
     var parentId: String?
+    var scheduleId: String?
     var title: String
     var body: String?
     var mode: TaskMode
@@ -126,7 +127,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
     var mergeConflict: MergeConflict?
 
     enum CodingKeys: CodingKey {
-        case id, projectId, groupId, parentId, title, body, mode, status, stage, pinnedAt, labels, agentType, executorLabel
+        case id, projectId, groupId, parentId, scheduleId, title, body, mode, status, stage, pinnedAt, labels, agentType, executorLabel
         case createdAt, updatedAt, endedAt, archived, archivedAt, acceptedMergeMethod, acceptedMergeCommit, verifyRound
         case question, questionOptions, questionItems, handoff
         case acceptGateRunning, monitorRunning, upstreamStalled, disputeOpen, botId, prerequisites, mergeConflict
@@ -138,6 +139,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
         projectId = try c.decode(String.self, forKey: .projectId)
         groupId = c.maybe(.groupId)
         parentId = c.maybe(.parentId)
+        scheduleId = c.maybe(.scheduleId)
         title = c.maybe(.title) ?? ""
         body = c.maybe(.body)
         mode = c.maybe(.mode) ?? .single

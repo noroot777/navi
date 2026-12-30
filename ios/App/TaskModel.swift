@@ -16,6 +16,8 @@ final class TaskModel {
     /// 刚发的那句已经画在会话里，等它开跑的这一小会儿不再排一遍。
     var waiting: [PendingMessage] { pending.filter { UserText.display($0.text).trimmed != echo?.text } }
     private(set) var monitors: [Monitor] = []
+    /// 还会到点再跑的那条定时。
+    private(set) var schedule: Schedule?
     private(set) var rounds: [ReviewRound] = []
     /// 斜杠命令当场给的结果，不进会话。
     private(set) var commandResult: [Markdown.Block]?
@@ -152,11 +154,15 @@ final class TaskModel {
         let turn = asides
         async let pending = try? api.pending(id)
         async let monitors = try? api.monitors(id)
+        // 没定过时的不去问。
+        let timed = task?.scheduleId != nil
+        async let schedule = timed ? try? api.schedule(id) : nil
         async let info = review ? try? api.review(id) : nil
-        let (p, m, r) = await (pending, monitors, info)
+        let (p, m, s, r) = await (pending, monitors, schedule, info)
         guard turn == asides else { return }
         if let p, self.pending != p { self.pending = p }
         if let m = m?.filter(\.running), self.monitors != m { self.monitors = m }
+        if !timed { self.schedule = nil } else if let s { self.schedule = s.enabled ? s : nil }
         if let r, rounds != r.rounds { rounds = r.rounds }
     }
 
@@ -233,6 +239,15 @@ final class TaskModel {
             await loadSide(review: false)
             return Notice(keep ? "没能撤回" : "没能取消", error)
         }
+    }
+
+    func unschedule() async -> Notice? {
+        do {
+            try await api.unschedule(id)
+            schedule = nil
+            await sync()
+            return nil
+        } catch { return Notice("没能取消定时", error) }
     }
 
     func stop(_ monitor: Monitor) async -> Notice? {

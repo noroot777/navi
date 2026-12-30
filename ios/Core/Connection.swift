@@ -19,7 +19,7 @@ final class Connection {
     struct Choosing: Equatable, Sendable { var gone: String? }
 
     @ObservationIgnored private let transport: Transport
-    @ObservationIgnored private let shelf: DraftShelf
+    @ObservationIgnored private let shelf: Shelf
     @ObservationIgnored private let remember: (MachineRef) -> Void
     /// 上次看的那台，等名单确认。
     @ObservationIgnored private var resuming: MachineRef?
@@ -28,7 +28,7 @@ final class Connection {
     @ObservationIgnored private var issued = 0
     @ObservationIgnored private var applied = 0
 
-    init(account: Account, remembered: MachineRef?, shelf: DraftShelf, transport: @escaping Transport = Client.live, remember: @escaping (MachineRef) -> Void = { _ in }) {
+    init(account: Account, remembered: MachineRef?, shelf: Shelf, transport: @escaping Transport = Client.live, remember: @escaping (MachineRef) -> Void = { _ in }) {
         self.account = account
         self.shelf = shelf
         self.transport = transport
@@ -38,7 +38,8 @@ final class Connection {
 
     private func makeDesk(_ machine: MachineRef?) -> Desk {
         let client = Client(base: account.url, credential: account.credential, machineId: machine?.id, transport: transport)
-        return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account.url, machine?.id))
+        return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account.url, machine?.id),
+                    projectId: shelf.projects[machine?.id ?? ""], chose: { [shelf] in shelf.projects[machine?.id ?? ""] = $0 })
     }
 
     /// 名下有好几台时当前这台怎么称呼；只有一台时是 nil，界面照旧说「你的 Navi」。
@@ -142,11 +143,20 @@ final class Connection {
     }
 }
 
-/// 草稿按「地址 + 哪台电脑」收着：凭证失效重新连一次，写了一半的还在。
+/// 换台电脑、重新连一次、关掉再开，都接着上回的来。
 @MainActor
-final class DraftShelf {
+final class Shelf {
     private var shelves: [String: Drafts] = [:]
+    /// 每台电脑上次看的是哪个项目；直连的那台记在空名下。
+    var projects: [String: String] { didSet { if projects != oldValue { keep(projects) } } }
+    private let keep: ([String: String]) -> Void
 
+    init(projects: [String: String] = [:], keep: @escaping ([String: String]) -> Void = { _ in }) {
+        self.projects = projects
+        self.keep = keep
+    }
+
+    /// 草稿按「地址 + 哪台电脑」收着：凭证失效重新连一次，写了一半的还在。
     func drafts(_ url: String, _ machine: String?) -> Drafts {
         let key = "\(url)|\(machine ?? "")"
         if let found = shelves[key] { return found }

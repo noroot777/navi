@@ -84,6 +84,8 @@ struct API: Sendable {
         try await send("POST", "/tasks/\(id(task))/reply", ["text": text, "sendAt": at.map(Instant.iso)].compactMapValues { $0 })
     }
     func answer(_ task: String, _ answer: Answer) async throws -> AnswerResult { try await send("POST", "/tasks/\(id(task))/answer", answer) }
+    func schedule(_ task: String) async throws -> Schedule { try await get("/tasks/\(id(task))/schedule") }
+    func unschedule(_ task: String) async throws { try await tell("DELETE", "/tasks/\(id(task))/schedule") }
     func schedule(_ task: String, once at: Date) async throws { try await tell("PUT", "/tasks/\(id(task))/schedule", ["kind": "once", "at": Instant.iso(at)]) }
     func schedule(_ task: String, cron: String) async throws { try await tell("PUT", "/tasks/\(id(task))/schedule", ["kind": "cron", "cron": cron]) }
 

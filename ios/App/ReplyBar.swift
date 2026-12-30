@@ -11,6 +11,7 @@ struct ReplyBar: View {
     @State private var timing = false
     @State private var stopping: Monitor?
     @State private var discarding: PendingMessage?
+    @State private var unscheduling = false
 
     private var text: Binding<String> { Binding { model.draft } set: { model.draft = $0 } }
     private var ready: Bool { !model.draft.trimmed.isEmpty && !model.sending }
@@ -21,6 +22,12 @@ struct ReplyBar: View {
             if task.archived { hint("取消归档后可以继续对话") }
             else if !task.canContinueHere { hint("\(task.mode == .duet ? "讨论" : "团队")模式已经停用，要接着做请到电脑上") }
             else {
+                if let schedule = model.schedule {
+                    strip("clock.arrow.circlepath") {
+                        Text("\(schedule.words) 再跑").monospacedDigit().lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        small("取消定时", "xmark") { unscheduling = true }
+                    }
+                }
                 ForEach(model.monitors) { monitor($0) }
                 ForEach(model.waiting) { waiting($0) }
                 suggestions
@@ -36,6 +43,10 @@ struct ReplyBar: View {
             Button("停掉", role: .destructive) { Task { app.notice = await model.stop(monitor) } }
             Button("取消", role: .cancel) {}
         } message: { Text("「\($0.description)」\n停掉以后不会再叫醒这个任务。") }
+        .alert("取消定时？", isPresented: $unscheduling) {
+            Button("取消定时", role: .destructive) { Task { app.notice = await model.unschedule() } }
+            Button("留着", role: .cancel) {}
+        } message: { Text("到点不会再跑，任务还在。") }
         .alert("丢弃这条待发送消息？", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), presenting: discarding) { message in
             Button("丢弃", role: .destructive) { Task { app.notice = await model.cancel(message, keep: false) } }
             Button("取消", role: .cancel) {}

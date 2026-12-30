@@ -115,3 +115,61 @@ enum LaunchMode: String, CaseIterable, Identifiable, Sendable {
         }
     }
 }
+
+/// 「定时循环」多久一次。手机上不好敲表达式，常用的几种直接选。
+enum Rhythm: Hashable, Sendable {
+    case daily, workdays, weekday(Int), custom
+
+    static let choices: [Rhythm] = [.daily, .workdays] + (1...7).map { .weekday($0 % 7) } + [.custom]
+    private static let names = ["日", "一", "二", "三", "四", "五", "六"]
+
+    var label: String {
+        switch self {
+        case .daily: "每天"
+        case .workdays: "工作日"
+        case .weekday(let day): "每周\(Self.names[day])"
+        case .custom: "自己写"
+        }
+    }
+
+    fileprivate var days: String {
+        switch self {
+        case .workdays: "1-5"
+        case .weekday(let day): "\(day)"
+        case .daily, .custom: "*"
+        }
+    }
+
+    func cron(at time: Date, calendar: Calendar = .current) -> String {
+        "\(calendar.component(.minute, from: time)) \(calendar.component(.hour, from: time)) * * \(days)"
+    }
+}
+
+/// 五段表达式：分 时 日 月 周，按电脑那边的时间。
+enum Cron {
+    private static let fields = [("分", 0...59), ("时", 0...23), ("日", 1...31), ("月", 1...12), ("周", 0...6)]
+
+    /// 哪里写得不对。服务端存的时候不查，写错的那条永远不会跑；认法同 shared/src/cron.ts。
+    static func error(_ text: String) -> String? {
+        let parts = text.split(whereSeparator: \.isWhitespace)
+        guard parts.count == 5 else { return "要写五段：分 时 日 月 周（例如 0 9 * * 1-5）" }
+        for (field, (name, range)) in zip(parts, fields) {
+            for part in field.split(separator: ",", omittingEmptySubsequences: false) {
+                guard let match = part.wholeMatch(of: /(?:\*|([0-9]+)(?:-([0-9]+))?)(?:\/([0-9]+))?/) else { return "「\(name)」这一段写法不认得：\(part)" }
+                let ends = [match.1, match.2].compactMap { $0.map { Int($0) ?? .max } }
+                if !ends.allSatisfy(range.contains) { return "「\(name)」要在 \(range.lowerBound)–\(range.upperBound) 之间：\(part)" }
+                if ends.count == 2, ends[0] > ends[1] { return "「\(name)」的范围前大后小：\(part)" }
+                if let step = match.3, (Int(step) ?? .max) < 1 { return "「\(name)」的步长至少是 1：\(part)" }
+            }
+        }
+        return nil
+    }
+
+    /// 选得出来的那几种说成人话，别的照原样。
+    static func words(_ text: String) -> String {
+        let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard parts.count == 5, let minute = Int(parts[0]), let hour = Int(parts[1]), parts[2] == "*", parts[3] == "*",
+              let rhythm = Rhythm.choices.first(where: { $0 != .custom && $0.days == parts[4] }) else { return text }
+        return "\(rhythm.label) \(hour < 10 ? "0" : "")\(hour):\(minute < 10 ? "0" : "")\(minute)"
+    }
+}

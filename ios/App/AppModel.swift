@@ -21,11 +21,12 @@ final class AppModel {
     var path: [Route] = []
     var notice: Notice?
 
-    @ObservationIgnored private let shelf = DraftShelf()
+    @ObservationIgnored private let shelf: Shelf
     @ObservationIgnored private let settings = UserDefaults.standard
-    private static let machineKey = "machine", installedKey = "installed"
+    private static let machineKey = "machine", projectsKey = "projects", installedKey = "installed"
 
     init() {
+        shelf = Shelf(projects: settings.dictionary(forKey: Self.projectsKey) as? [String: String] ?? [:], keep: { [settings] in settings.set($0, forKey: Self.projectsKey) })
         // 删掉应用，钥匙串里的东西还在：新装的不接着用上次安装留下的凭证。
         if !settings.bool(forKey: Self.installedKey) {
             Vault.clear()
@@ -43,10 +44,16 @@ final class AppModel {
 
     /// 连上了。存不进手机也照常用，只是下次要重连。
     func connect(_ account: Account) {
-        if connection?.account.url != account.url { settings.removeObject(forKey: Self.machineKey) }
+        if connection?.account.url != account.url { forget() }
         if !Vault.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
         open(account)
         path = []
+    }
+
+    /// 换了个地方，上回看到哪儿就不作数了。
+    private func forget() {
+        settings.removeObject(forKey: Self.machineKey)
+        shelf.projects = [:]
     }
 
     /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。
@@ -60,7 +67,7 @@ final class AppModel {
             }
         }
         Vault.clear()
-        settings.removeObject(forKey: Self.machineKey)
+        forget()
         connection = nil
         path = []
     }

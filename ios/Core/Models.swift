@@ -118,6 +118,25 @@ struct PendingMessage: Decodable, Sendable, Hashable, Identifiable {
     }
 }
 
+/// 到点从头再跑一遍这个任务。
+struct Schedule: Decodable, Sendable, Equatable {
+    var kind: String
+    var at: Date?
+    var cron: String?
+    var enabled: Bool
+
+    enum CodingKeys: CodingKey { case kind, at, cron, enabled }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        at = c.date(.at)
+        cron = c.maybe(.cron)
+        enabled = c.flag(.enabled)
+    }
+
+    var words: String { kind == "once" ? at.map { Instant.short($0) } ?? "" : Cron.words(cron ?? "") }
+}
+
 struct Monitor: Decodable, Sendable, Hashable, Identifiable {
     var id: String
     var description: String
