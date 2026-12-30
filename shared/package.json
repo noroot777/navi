@@ -166,6 +166,10 @@
       "types": "./src/task-attention.ts",
       "default": "./src/task-attention.ts"
     },
+    "./task-look": {
+      "types": "./src/task-look.ts",
+      "default": "./src/task-look.ts"
+    },
     "./session-output": {
       "types": "./src/session-output.ts",
       "default": "./src/session-output.ts"

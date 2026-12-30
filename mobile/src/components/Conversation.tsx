@@ -10,7 +10,6 @@
 // turn, never repeating the whole-session span. Mirrors web's buildConversation.
 import { Fragment, useRef, useState, type ReactNode } from "react";
 import { View, Text, Pressable } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
 import type { Session } from "@navi/shared";
 import { mergeFeed } from "@navi/shared/team";
 import { annotationBatchDisplayText } from "@navi/shared/page-annotation-display";
@@ -20,6 +19,7 @@ import { formatInstant, Duration } from "@/lib/time";
 import { SelectableText } from "./SelectableText";
 import { MarkdownText } from "./MarkdownText";
 import { SelectSheet } from "./SelectSheet";
+import { SystemNotes, type SystemNote } from "./SystemNotes";
 
 type Block =
   | { kind: "agentText"; text: string; agent?: string; sessionId?: string; endedAt?: string; key: string }
@@ -172,23 +172,42 @@ export function Conversation({
 
   return (
     <>
-      <View style={{ gap: 10 }}>
-        {rows.map((row) => (
-          <Fragment key={row.key}>
-            {row.kind === "batch"
-              ? row.batch.content
-              : renderBlock(
-                  row.item,
-                  theme,
-                  row.item.kind === "agentText" ? timings.get(row.item.key) : undefined,
-                  setSelText,
-                )}
+      <View style={{ gap: 18 }}>
+        {foldNotes(rows).map((entry) => (
+          <Fragment key={entry.key}>
+            {entry.kind === "notes"
+              ? <SystemNotes notes={entry.notes} />
+              : entry.row.kind === "batch"
+                ? entry.row.batch.content
+                : renderBlock(
+                    entry.row.item,
+                    theme,
+                    entry.row.item.kind === "agentText" ? timings.get(entry.row.item.key) : undefined,
+                    setSelText,
+                  )}
           </Fragment>
         ))}
       </View>
       {selText != null && <SelectSheet text={selText} onClose={() => setSelText(null)} />}
     </>
   );
+}
+
+type FeedRow = ReturnType<typeof mergeFeed<Block, ConversationInsertion>>[number];
+type FeedEntry = { kind: "row"; key: string; row: FeedRow } | { kind: "notes"; key: string; notes: SystemNote[] };
+
+/** 挨在一起的几条系统的话并成一处，不让它们把会话挤开。 */
+function foldNotes(rows: readonly FeedRow[]): FeedEntry[] {
+  const out: FeedEntry[] = [];
+  for (const row of rows) {
+    if (row.kind !== "batch" && (row.item.kind === "system" || row.item.kind === "done")) {
+      const note = { text: row.item.text, at: row.item.at };
+      const last = out.at(-1);
+      if (last?.kind === "notes") last.notes.push(note);
+      else out.push({ kind: "notes", key: row.key, notes: [note] });
+    } else out.push({ kind: "row", key: row.key, row });
+  }
+  return out;
 }
 
 function conversationFeedBounds(blocks: Block[], timings: Map<string, Timing>): Map<string, Timing> {
@@ -231,19 +250,9 @@ function conversationFeedBounds(blocks: Block[], timings: Map<string, Timing>): 
   return bounds;
 }
 
-const bubbleStyle = (theme: Theme) => ({
-  backgroundColor: theme.panel,
-  borderWidth: 1,
-  borderColor: theme.line,
-  borderRadius: radius.lg,
-  borderTopLeftRadius: 4,
-  paddingHorizontal: 12,
-  paddingVertical: 8,
-  alignSelf: "flex-start" as const,
-  maxWidth: "100%" as const,
-});
+const noteBox = (theme: Theme) => ({ borderLeftWidth: 2, borderLeftColor: theme.line2, paddingLeft: 12 });
 
-// One agent text bubble: renders markdown (non-selectable — iOS UILabel gives no
+// One agent turn: renders markdown straight on the page, no card (non-selectable — iOS UILabel gives no
 // drag handles anyway), and a double-tap OR long-press opens the raw text in a
 // full-screen SelectSheet whose UITextView-backed TextInput DOES give handles.
 // Pretty in the thread, freely selectable on demand. Mirrors the WeChat pattern.
@@ -259,7 +268,7 @@ function AgentBubble({
   onSelect?: (t: string) => void;
 }) {
   const lastTap = useRef(0);
-  const metaText = { color: theme.faint, fontSize: 11, fontFamily: fonts.mono } as const;
+  const metaText = { color: theme.faint, fontSize: 12, fontFamily: fonts.body } as const;
   const onTap = () => {
     const n = Date.now();
     if (n - lastTap.current < 300) onSelect?.(b.text);
@@ -268,40 +277,32 @@ function AgentBubble({
   return (
     <View>
       {b.agent || timing?.time ? (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginBottom: 3, marginLeft: 2 }}>
-          {b.agent ? <Text style={metaText}>@{b.agent}</Text> : null}
+        <View style={{ flexDirection: "row", marginBottom: 4 }}>
+          <Text style={metaText}>{[b.agent, timing?.time ? formatInstant(timing.time) : null].filter(Boolean).join(" · ")}</Text>
           {timing?.time ? (
             <>
-              <Text style={{ color: theme.faint, fontSize: 11 }}>·</Text>
-              <Text style={metaText}>{formatInstant(timing.time)}</Text>
-              <Text style={{ color: theme.faint, fontSize: 11 }}>·</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-                <Ionicons name="time-outline" size={11} color={theme.faint} />
-                <Duration from={timing.time} to={timing.endedAt} style={metaText} />
-                <Text style={metaText}> 用时</Text>
-              </View>
+              <Text style={metaText}> · </Text>
+              <Duration from={timing.time} to={timing.endedAt} style={metaText} />
             </>
           ) : null}
         </View>
       ) : null}
-      <Pressable accessible={false} onPress={onTap} onLongPress={() => onSelect?.(b.text)} delayLongPress={350} style={bubbleStyle(theme)}>
-        <MarkdownText value={b.text} selectable={false} style={{ color: theme.ink, fontSize: 14, lineHeight: 21 }} />
+      <Pressable accessible={false} onPress={onTap} onLongPress={() => onSelect?.(b.text)} delayLongPress={350}>
+        <MarkdownText value={b.text} selectable={false} style={{ color: theme.ink, fontSize: 16, lineHeight: 25 }} />
       </Pressable>
     </View>
   );
 }
 
 function renderBlock(b: Block, theme: Theme, timing?: Timing, onSelect?: (t: string) => void) {
-  const agentBubble = bubbleStyle(theme);
-  const metaText = { color: theme.faint, fontSize: 11, fontFamily: fonts.mono } as const;
+  const metaText = { color: theme.faint, fontSize: 12, fontFamily: fonts.body } as const;
   switch (b.kind) {
     case "agentText":
       return <AgentBubble b={b} theme={theme} timing={timing} onSelect={onSelect} />;
     case "thinking":
       return (
-        <View style={[agentBubble, { backgroundColor: "transparent", borderColor: theme.line }]}>
-          <Text style={{ color: theme.faint, fontSize: 11, marginBottom: 3 }}>思考</Text>
-          <SelectableText value={b.text} style={{ color: theme.muted, fontSize: 13, fontStyle: "italic", lineHeight: 19 }} />
+        <View style={noteBox(theme)}>
+          <SelectableText value={b.text} style={{ color: theme.muted, fontSize: 14, lineHeight: 21 }} />
         </View>
       );
     case "tool":
@@ -313,19 +314,13 @@ function renderBlock(b: Block, theme: Theme, timing?: Timing, onSelect?: (t: str
             gap: 6,
             alignSelf: "flex-start",
             maxWidth: "100%",
-            paddingHorizontal: 9,
-            paddingVertical: 5,
-            borderRadius: radius.sm,
-            backgroundColor: theme.overlay,
-            borderWidth: 1,
-            borderColor: theme.line,
           }}
         >
-          <Text style={{ flexShrink: 1, color: theme.accent, fontSize: 12, fontWeight: "600", fontFamily: "ui-monospace" }}>
+          <Text style={{ flexShrink: 1, color: theme.muted, fontSize: 12, fontFamily: fonts.code }}>
             {b.name}
           </Text>
           {b.detail ? (
-            <Text style={{ flexShrink: 1, color: theme.muted, fontSize: 12 }} numberOfLines={1}>
+            <Text style={{ flexShrink: 1, color: theme.faint, fontSize: 12 }} numberOfLines={1}>
               {b.detail}
             </Text>
           ) : null}
@@ -333,77 +328,24 @@ function renderBlock(b: Block, theme: Theme, timing?: Timing, onSelect?: (t: str
       );
     case "error":
       return (
-        <View style={[agentBubble, { borderColor: theme.danger, backgroundColor: "transparent" }]}>
-          <SelectableText value={b.text} style={{ color: theme.danger, fontSize: 13, lineHeight: 19 }} />
+        <View style={[noteBox(theme), { borderLeftColor: theme.danger }]}>
+          <SelectableText value={b.text} style={{ color: theme.danger, fontSize: 14, lineHeight: 21 }} />
         </View>
       );
     case "done":
-      return (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2 }}>
-          <View style={{ flex: 1, minWidth: 12, height: 1, backgroundColor: theme.line }} />
-          <Text style={{ flexShrink: 1, color: theme.faint, fontSize: 11, textAlign: "center" }}>{b.text}</Text>
-          <View style={{ flex: 1, minWidth: 12, height: 1, backgroundColor: theme.line }} />
-        </View>
-      );
+      return <SystemNotes notes={[{ text: b.text, at: b.at }]} />;
     case "user": {
       const displayText = annotationBatchDisplayText(b.text) ?? b.text;
       return (
-        <View style={{ alignSelf: "flex-end", maxWidth: "88%", gap: 4 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingRight: 2 }}>
-            <Text style={{ color: theme.ink, fontSize: 11, fontWeight: "600" }}>你</Text>
-            {b.at ? (
-              <>
-                <Text style={{ color: theme.faint, fontSize: 11 }}>·</Text>
-                <Text style={metaText}>{formatInstant(b.at)}</Text>
-              </>
-            ) : null}
+        <View style={{ alignSelf: "flex-end", maxWidth: "88%", alignItems: "flex-end", gap: 4 }}>
+          <View style={{ backgroundColor: theme.raised, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.lg }}>
+            <SelectableText value={displayText} style={{ color: theme.ink, fontSize: 16, lineHeight: 24 }} />
           </View>
-          <View
-            style={{
-              backgroundColor: theme.accent,
-              paddingHorizontal: 12,
-              paddingVertical: 8,
-              borderRadius: radius.lg,
-              borderBottomRightRadius: 4,
-            }}
-          >
-            <SelectableText value={displayText} style={{ color: theme.accentFg, fontSize: 14, lineHeight: 20 }} />
-          </View>
+          {b.at ? <Text style={metaText}>{formatInstant(b.at)}</Text> : null}
         </View>
       );
     }
     case "system":
-      return (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginVertical: 2 }}>
-          <View style={{ flex: 1, minWidth: 12, height: 1, backgroundColor: theme.line }} />
-          <View
-            style={{
-              flexShrink: 1,
-              maxWidth: "100%",
-              flexDirection: "row",
-              flexWrap: "wrap",
-              alignItems: "center",
-              justifyContent: "center",
-              gap: 6,
-            }}
-          >
-            <Ionicons name="refresh" size={11} color={theme.faint} />
-            <Text
-              style={{
-                flexShrink: 1,
-                minWidth: 0,
-                color: theme.faint,
-                fontSize: 12,
-                fontStyle: "italic",
-                textAlign: "center",
-              }}
-            >
-              {b.text}
-            </Text>
-            {b.at ? <Text style={metaText}>· {formatInstant(b.at)}</Text> : null}
-          </View>
-          <View style={{ flex: 1, minWidth: 12, height: 1, backgroundColor: theme.line }} />
-        </View>
-      );
+      return <SystemNotes notes={[{ text: b.text, at: b.at }]} />;
   }
 }

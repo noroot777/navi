@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { type ComponentProps, useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { View, Text, Pressable, SectionList, RefreshControl } from "react-native";
 import { Redirect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -6,6 +6,7 @@ import type { TaskListItem, Group } from "@navi/shared";
 import { workersOf } from "@navi/shared/team";
 import { getBaseURL } from "@/lib/config";
 import { api } from "@/lib/api";
+import { groupActions } from "@/lib/groupActions";
 import { currentMachine } from "@/lib/currentMachine";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
@@ -19,13 +20,14 @@ import {
 } from "@/lib/taskTree";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { groupLabel } from "@/lib/util";
-import { Pill } from "@/components/ui";
-import { HubOfflineBanner } from "@/components/HubOfflineBanner";
+import { Button } from "@/components/ui";
+import { LinkBanner } from "@/components/LinkBanner";
+import { LinkWait } from "@/components/LinkWait";
 import { MachineGate } from "@/components/MachineGate";
 import { MachineWait } from "@/components/MachineWait";
 import { SideDrawer } from "@/components/SideDrawer";
 import { TaskListRow } from "@/components/TaskListRow";
-import { PreviewMoreRow, SectionHeader } from "@/components/TaskSectionHeader";
+import { FoldRow, PreviewMoreRow, SectionHeader } from "@/components/TaskSectionHeader";
 import { Ionicons } from "@expo/vector-icons";
 
 // 列表 section 的元信息。两种视图:
@@ -36,37 +38,39 @@ import { Ionicons } from "@expo/vector-icons";
 type SectionMeta =
   | { kind: "tree"; key: string; label: string; hidden: TaskListItem[] }
   | { kind: "archived"; key: "archived"; count: number; hidden: TaskListItem[] }
-  | { kind: "group"; key: string; group: Group; hidden: TaskListItem[] }
+  | { kind: "group"; key: string; group: Group; hidden: TaskListItem[]; canRun: boolean; canPause: boolean }
   | { kind: "ungrouped"; key: "ungrouped"; hidden: TaskListItem[] };
 
-// 分组视图 section 头里的「运行/继续」按钮。
-function GroupRunChip({ label, groupName, onPress }: { label: string; groupName: string; onPress: () => void }) {
+function HeadIcon({ name, label, selected, onPress }: {
+  name: ComponentProps<typeof Ionicons>["name"];
+  label: string;
+  selected?: boolean;
+  onPress: () => void;
+}) {
   const theme = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${label}分组：${groupName}`}
+      accessibilityLabel={label}
+      accessibilityState={selected === undefined ? undefined : { selected }}
       onPress={onPress}
-      hitSlop={10}
-      style={{
-        flexDirection: "row",
+      hitSlop={4}
+      style={({ pressed }) => ({
+        width: 38,
+        height: 38,
+        borderRadius: radius.md,
         alignItems: "center",
         justifyContent: "center",
-        gap: 4,
-        minHeight: 32,
-        paddingHorizontal: 12,
-        borderRadius: radius.md,
-        backgroundColor: theme.accent,
-      }}
+        backgroundColor: selected || pressed ? theme.selected : "transparent",
+      })}
     >
-      <Ionicons name="play" size={12} color={theme.accentFg} />
-      <Text style={{ color: theme.accentFg, fontSize: 12, fontFamily: fonts.bodySemi }}>{label}</Text>
+      <Ionicons name={name} size={21} color={theme.ink} />
     </Pressable>
   );
 }
 
 export default function TaskListScreen() {
-  if (!getBaseURL()) return <Redirect href="/settings" />;
+  if (!getBaseURL()) return <Redirect href="/connect" />;
   return <CurrentMachineTasks />;
 }
 
@@ -89,6 +93,8 @@ function TaskList() {
   const tasks = useStore((s) => s.tasks);
   const groups = useStore((s) => s.groups);
   const upsertGroup = useStore((s) => s.upsertGroup);
+  const loaded = useStore((s) => s.loaded);
+  const offline = useStore((s) => s.hubOffline !== null);
   const [refreshing, setRefreshing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false); // 底部「已归档」区默认折叠
@@ -143,12 +149,16 @@ function TaskList() {
         // team dispatch 自动建的内部组由团队卡管理，不进入普通分组视图。
         .filter((g) => g.projectId === projectId && !g.ownerTaskId)
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      const groupSections = projGroups.map((g) => ({
-        kind: "group" as const,
-        key: g.id,
-        group: g,
-        ...fold(g.id, sortForList(active.filter((t) => t.groupId === g.id))),
-      }));
+      const groupSections = projGroups.map((g) => {
+        const members = active.filter((t) => t.groupId === g.id);
+        return {
+          kind: "group" as const,
+          key: g.id,
+          group: g,
+          ...groupActions(g, members),
+          ...fold(g.id, sortForList(members)),
+        };
+      });
       const ungrouped = sortForList(active.filter((t) => !t.groupId));
       return ungrouped.length
         ? [...groupSections, { kind: "ungrouped" as const, key: "ungrouped" as const, ...fold("ungrouped", ungrouped) }]
@@ -156,7 +166,7 @@ function TaskList() {
     }
 
     // 默认视图：置顶区 +「任务」区。**不按状态切块** —— 排序只认更新时间倒序，刚出事的
-    // 任务永远在最上面。等你答复 / 验证未通过这些靠行内的颜色和标识认（TaskStatusChips），
+    // 任务永远在最上面。等你答复 / 验证未通过这些靠行内的颜色和标识认（lib/statusLine），
     // 不靠位置：按状态提升某一档，就等于把「最近发生了什么」这条唯一可靠的线索打散。
     // 规则与 web 的 taskTreeModel 完全一致，逐条搬在 lib/taskTree.ts。
     const treeSections = buildTaskTree(mine).map((section) => ({
@@ -220,73 +230,46 @@ function TaskList() {
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
-      {/* Custom header — hamburger (drawer) + title + current project label */}
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 12,
+          gap: 6,
           paddingTop: insets.top + 6,
-          paddingHorizontal: 16,
-          paddingBottom: 10,
+          paddingHorizontal: 10,
+          paddingBottom: 8,
         }}
       >
-        <Pressable accessibilityRole="button" accessibilityLabel="打开项目菜单" onPress={() => setDrawerOpen(true)} hitSlop={10}>
-          <Ionicons name="menu" size={26} color={theme.ink} />
-        </Pressable>
-        <Text style={{ color: theme.ink, fontSize: 26, fontFamily: fonts.display }}>Tasks</Text>
-        {machineName ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`当前电脑：${machineName}，换一台`}
-            onPress={() => router.push("/machines")}
-            hitSlop={10}
-            style={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 1, maxWidth: "45%" }}
-          >
-            <Text style={{ color: theme.ink, fontSize: 14, fontFamily: fonts.bodyMed, flexShrink: 1 }} numberOfLines={1}>
-              {machineName}
-            </Text>
-            <Ionicons name="chevron-down" size={13} color={theme.muted} />
-          </Pressable>
-        ) : null}
-        {currentProject ? (
-          <Text style={{ color: theme.muted, fontSize: 14, fontFamily: fonts.mono, flex: 1 }} numberOfLines={1}>
-            {currentProject.name}
+        <HeadIcon name="menu" label="打开项目菜单" onPress={() => setDrawerOpen(true)} />
+        <View style={{ flex: 1 }}>
+          <Text accessibilityRole="header" style={{ color: theme.ink, fontSize: 20, lineHeight: 28, fontFamily: fonts.bodySemi }} numberOfLines={1}>
+            {currentProject?.name ?? "Navi"}
           </Text>
-        ) : (
-          <View style={{ flex: 1 }} />
-        )}
-      </View>
-
-      <HubOfflineBanner style={{ marginBottom: 8 }} />
-
-      {/* 视图切换:全部(更新时间倒序) / 按分组;分组视图右侧进入分组管理 */}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingBottom: 8 }}>
-        <Pill label="全部" active={view === "all"} onPress={() => setView("all")} />
-        <Pill label="分组" active={view === "group"} onPress={() => setView("group")} />
-        <View style={{ flex: 1 }} />
-        {view === "group" ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="管理分组"
-            onPress={() => router.push("/groups")}
-            hitSlop={8}
-            style={({ pressed }) => ({
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 5,
-              paddingHorizontal: 10,
-              paddingVertical: 7,
-              borderRadius: radius.md,
-              backgroundColor: pressed ? theme.raised : "transparent",
-            })}
-          >
-            <Ionicons name="settings-outline" size={15} color={theme.muted} />
-            <Text style={{ color: theme.muted, fontSize: 13 }}>管理</Text>
-          </Pressable>
+          {machineName ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`当前电脑：${machineName}，换一台`}
+              onPress={() => router.push("/machines")}
+              hitSlop={{ top: 4, bottom: 10, left: 8, right: 8 }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 3, alignSelf: "flex-start", maxWidth: "100%" }}
+            >
+              <Text style={{ color: theme.muted, fontSize: 13, lineHeight: 18, fontFamily: fonts.body, flexShrink: 1 }} numberOfLines={1}>
+                {machineName}
+              </Text>
+              <Ionicons name="chevron-down" size={12} color={theme.faint} />
+            </Pressable>
+          ) : null}
+        </View>
+        {view === "group" ? <HeadIcon name="options-outline" label="管理分组" onPress={() => router.push("/groups")} /> : null}
+        {projects.length ? (
+          <HeadIcon name="albums-outline" label="按分组看" selected={view === "group"} onPress={() => setView((now) => (now === "group" ? "all" : "group"))} />
         ) : null}
       </View>
 
+      {loaded || offline ? <LinkBanner /> : null}
+
+      {/* 一轮都没拉成之前，空列表不等于「还没有项目」。 */}
+      {!loaded ? (offline ? null : <LinkWait />) : (
       <SectionList<TaskListItem, SectionMeta>
         sections={sections}
         keyExtractor={(t) => t.id}
@@ -314,75 +297,32 @@ function TaskList() {
         extraData={`${[...openTeams].join(",")}|${[...previewOpen].join(",")}`}
         renderSectionHeader={({ section }) =>
           section.kind === "archived" ? (
-            <Pressable
-              accessibilityRole="button"
+            <FoldRow
+              label={`已归档 ${section.count}`}
               accessibilityLabel={`${archivedOpen ? "收起" : "展开"}已归档任务，共 ${section.count} 个`}
-              accessibilityState={{ expanded: archivedOpen }}
-              onPress={() => setArchivedOpen((v) => !v)}
-              style={({ pressed }) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 8,
-                marginHorizontal: 16,
-                marginTop: 20,
-                paddingHorizontal: 12,
-                paddingVertical: 11,
-                borderRadius: radius.md,
-                backgroundColor: pressed ? theme.raised : theme.overlay,
-              })}
-            >
-              <Ionicons name="archive-outline" size={14} color={theme.faint} />
-              <Text style={{ color: theme.muted, fontSize: 11, fontFamily: fonts.monoMed, letterSpacing: 1 }}>已归档</Text>
-              <Text style={{ color: theme.faint, fontSize: 11, fontFamily: fonts.mono }}>· {section.count}</Text>
-              <View style={{ flex: 1 }} />
-              <Ionicons name={archivedOpen ? "chevron-up" : "chevron-down"} size={16} color={theme.faint} />
-            </Pressable>
+              expanded={archivedOpen}
+              onToggle={() => setArchivedOpen((v) => !v)}
+            />
           ) : section.kind === "group" ? (
             <SectionHeader
-              icon="layers-outline"
               label={groupLabel(section.group)}
-              labelColor={theme.ink}
-              count={section.data.length + section.hidden.length}
-              right={section.group.paused ? (
-                <GroupRunChip label="继续" groupName={groupLabel(section.group)} onPress={() => runGroup(section.group)} />
-              ) : (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <GroupRunChip label="运行" groupName={groupLabel(section.group)} onPress={() => runGroup(section.group)} />
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`暂停分组：${groupLabel(section.group)}`}
-                    onPress={() => pauseGroup(section.group)}
-                    hitSlop={10}
-                    style={{
-                      minHeight: 32,
-                      minWidth: 34,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      borderRadius: radius.md,
-                      borderWidth: 1,
-                      borderColor: theme.line,
-                    }}
-                  >
-                    <Ionicons name="pause" size={12} color={theme.muted} />
-                  </Pressable>
-                </View>
+              right={(
+                <>
+                  {section.canRun ? (
+                    <HeadIcon name="play-outline" label={`${section.group.paused ? "继续" : "运行"}分组：${groupLabel(section.group)}`} onPress={() => runGroup(section.group)} />
+                  ) : null}
+                  {section.canPause ? (
+                    <HeadIcon name="pause-outline" label={`暂停分组：${groupLabel(section.group)}`} onPress={() => pauseGroup(section.group)} />
+                  ) : null}
+                </>
               )}
             />
           ) : section.kind === "ungrouped" ? (
-            <SectionHeader
-              icon="ellipsis-horizontal"
-              label="未分组"
-              count={section.data.length + section.hidden.length}
-            />
-          ) : (
-            <SectionHeader
-              icon={section.key === "pinned" ? "pin" : "list-outline"}
-              iconColor={section.key === "pinned" ? theme.accent : theme.faint}
-              label={section.label}
-              labelColor={section.key === "pinned" ? theme.accent : theme.muted}
-              count={section.data.length + section.hidden.length}
-            />
-          )
+            <SectionHeader label="未分组" />
+          ) : sections.some((other) => other.key === "pinned") ? (
+            // 没有置顶的就只有这一段，不用报名字。
+            <SectionHeader label={section.label} />
+          ) : null
         }
         renderSectionFooter={({ section }) => (
           <PreviewMoreRow
@@ -391,37 +331,24 @@ function TaskList() {
             onToggle={() => togglePreview(section.key)}
           />
         )}
-        ItemSeparatorComponent={() => <View style={{ height: 8 }} />}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={theme.muted} />}
         contentContainerStyle={{ paddingBottom: insets.bottom + 96, flexGrow: 1 }}
         stickySectionHeadersEnabled={false}
         ListEmptyComponent={
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingTop: 80, gap: 10 }}>
-            <Text style={{ color: theme.muted, fontSize: 15 }}>
-              {projects.length === 0 ? "还没有项目" : view === "group" ? "还没有分组——点上方「管理」新建" : "这个项目还没有任务"}
+          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingTop: 80, paddingHorizontal: 32, gap: 16 }}>
+            <Text style={{ color: theme.muted, fontSize: 15, fontFamily: fonts.body }}>
+              {projects.length === 0 ? "还没有项目" : view === "group" ? "还没有分组" : "这个项目还没有任务"}
             </Text>
             {projects.length === 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="新建项目"
-                onPress={() => router.push("/project-new")}
-                style={{
-                  paddingHorizontal: 18,
-                  paddingVertical: 10,
-                  borderRadius: radius.md,
-                  backgroundColor: theme.accent,
-                }}
-              >
-                <Text style={{ color: theme.accentFg, fontSize: 14, fontWeight: "600" }}>＋ 新建项目</Text>
-              </Pressable>
-            ) : (
-              <Text style={{ color: theme.faint, fontSize: 13 }}>点右下角 ＋ 新建任务</Text>
-            )}
+              <Button label="新建项目" onPress={() => router.push("/project-new")} />
+            ) : view === "group" ? (
+              <Button label="新建分组" onPress={() => router.push("/groups")} />
+            ) : null}
           </View>
         }
       />
+      )}
 
-      {/* Floating action button — new task */}
       {projects.length > 0 && (
         <Pressable
           accessibilityRole="button"
@@ -439,13 +366,13 @@ function TaskList() {
             backgroundColor: theme.accent,
             opacity: pressed ? 0.85 : 1,
             shadowColor: "#000",
-            shadowOpacity: 0.25,
-            shadowRadius: 8,
+            shadowOpacity: 0.18,
+            shadowRadius: 10,
             shadowOffset: { width: 0, height: 3 },
             elevation: 5,
           })}
         >
-          <Text style={{ color: theme.accentFg, fontSize: 30, fontWeight: "300", marginTop: -3 }}>＋</Text>
+          <Ionicons name="add" size={28} color={theme.accentFg} />
         </Pressable>
       )}
 

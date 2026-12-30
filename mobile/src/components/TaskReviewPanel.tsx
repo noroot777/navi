@@ -25,11 +25,13 @@ import type {
   TaskReviewInfo,
   TaskReviewRound,
 } from "@navi/shared";
+import { isAcceptedStage } from "@navi/shared";
 import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { refreshAll } from "@/lib/data";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
 import { MarkdownText } from "@/components/MarkdownText";
+import { Button } from "@/components/ui";
 import { ExecutionConfig, type ExecutorSelection } from "@/components/ExecutionConfig";
 
 const REVIEW_POLL_MS = 8000;
@@ -162,12 +164,11 @@ export function TaskReviewPanel({
   const structural = structuralBlockReason(task);
   const busy = transientBlockReason(task, !!activeRound || dispatchedRound !== null);
   const nextRound = rounds.reduce((highest, round) => Math.max(highest, round.round), 0) + 1;
-  const canSend = !structural && !busy && !dispatching;
-  // 「未通过」是唯一需要用户立刻做点什么的结论，只有它把整块染成警示色。没审查过只是
-  // 还没开始，不是出事了。
-  const prominent = latest?.conclusion === "verify_failed" && !activeRound;
-
-  if (structural && rounds.length === 0) return null;
+  // 验收过的已经合进去了，不再往上派；以前的轮次照样看得到。
+  const closed = structural || busy || isAcceptedStage(task.stage);
+  const canSend = !closed && !dispatching;
+  // 还没验过、此刻又派不动（在跑、等你答复）：没有一样东西可看可按。
+  if (rounds.length === 0 && (loading || closed)) return null;
 
   const dispatch = async () => {
     if (!canSend) return;
@@ -193,127 +194,49 @@ export function TaskReviewPanel({
   };
 
   return (
-    <View
-      style={{
-        gap: 11,
-        borderRadius: radius.md,
-        borderWidth: 1,
-        borderColor: prominent ? `${theme.danger}88` : theme.line,
-        backgroundColor: prominent ? `${theme.danger}10` : theme.panel,
-        padding: 12,
-      }}
-    >
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-        <Ionicons
-          name={latest?.conclusion === "verified" ? "shield-checkmark" : "shield-outline"}
-          size={18}
-          color={reviewColor(latest, theme)}
-        />
-        <View style={{ flex: 1, gap: 3 }}>
-          <Text style={{ color: theme.ink, fontSize: 16, fontFamily: fonts.displayMd }}>
-            {rounds.length ? `验证记录 · ${rounds.length} 轮` : "验证记录"}
-          </Text>
-          <Text style={{ color: theme.muted, fontSize: 12, lineHeight: 17, fontFamily: fonts.body }}>
-            {reviewSummary(info, loading, error, activeRound)}
-          </Text>
-        </View>
-      </View>
-
-      {error ? <Notice text={`读取失败：${error}`} tone="danger" /> : null}
-
-      {structural ? null : (
-        <View style={{ gap: 9 }}>
-          {busy ? <Notice text={busy} tone="muted" /> : null}
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={rounds.length ? "再派一轮验证" : "派一轮验证"}
-              disabled={!canSend}
-              onPress={() => void dispatch()}
-              style={{
-                flex: 1,
-                minHeight: 42,
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 7,
-                borderRadius: radius.md,
-                backgroundColor: canSend ? theme.accent : theme.raised,
-                opacity: canSend ? 1 : 0.6,
-              }}
-            >
-              {dispatching ? (
-                <ActivityIndicator size="small" color={canSend ? theme.accentFg : theme.faint} />
-              ) : (
-                <Ionicons name="shield-checkmark-outline" size={15} color={canSend ? theme.accentFg : theme.faint} />
-              )}
-              <Text style={{ color: canSend ? theme.accentFg : theme.faint, fontSize: 13, fontFamily: fonts.bodySemi }}>
-                {dispatching
-                  ? "派发中…"
-                  : busy
-                    ? "暂不能验证"
-                    : rounds.length
-                      ? `再验一轮（第 ${nextRound} 轮）`
-                      : "开始验证"}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="选择验证执行器"
-              disabled={!canSend}
-              onPress={() => setConfigOpen((open) => !open)}
-              style={{
-                width: 44,
-                height: 42,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: theme.line,
-                opacity: canSend ? 1 : 0.45,
-              }}
-            >
-              <Ionicons name={configOpen ? "chevron-up" : "options-outline"} size={17} color={theme.muted} />
-            </Pressable>
-          </View>
-
-          {configOpen ? (
-            <View style={{ gap: 7 }}>
-              <ExecutionConfig
-                role="验证执行器"
-                icon="shield-checkmark-outline"
-                selection={{ agentType: selection.agentType, executorId: selection.executorId }}
-                types={typeOptions}
-                profiles={profiles}
-                providers={providers}
-                model={selection.model}
-                reasoningEffort={selection.reasoningEffort}
-                onSelectionChange={(next) => setSelection((current) => ({ ...current, ...next }))}
-                onModelChange={(model) => setSelection((current) => ({ ...current, model }))}
-                onReasoningEffortChange={(reasoningEffort) =>
-                  setSelection((current) => ({ ...current, reasoningEffort }))
-                }
-              />
-              <Text style={{ color: theme.faint, fontSize: 10.5, lineHeight: 15, fontFamily: fonts.body }}>
-                {profilesReady
-                  ? "留空则跟随执行器自己的默认；换执行器就是换一双眼睛来验同一份产物。"
-                  : "正在读取已注册执行器…"}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-      )}
-
-      {loading ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <ActivityIndicator size="small" color={theme.faint} />
-          <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }}>正在读取验证记录…</Text>
-        </View>
-      ) : null}
+    <View style={{ gap: 10, marginTop: 8 }}>
+      {error ? <Text style={{ color: theme.danger, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>读取验证记录失败：{error}</Text> : null}
 
       {rounds.map((round) => (
         <ReviewRoundCard key={`${round.round}-${round.where}`} taskId={task.id} round={round} />
       ))}
+
+      {canSend || dispatching ? (
+        <>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button
+              label={dispatching ? "派发中…" : rounds.length ? `再验一轮（第 ${nextRound} 轮）` : "开始验证"}
+              variant="secondary"
+              disabled={!canSend}
+              onPress={() => void dispatch()}
+              style={{ flex: 1 }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="选择验证执行器"
+              accessibilityState={{ expanded: configOpen }}
+              onPress={() => setConfigOpen((open) => !open)}
+              style={{ width: 48, alignItems: "center", justifyContent: "center", borderRadius: radius.lg, backgroundColor: configOpen ? theme.selected : theme.raised }}
+            >
+              <Ionicons name="options-outline" size={19} color={theme.ink} />
+            </Pressable>
+          </View>
+          {configOpen && !profilesReady ? <ActivityIndicator color={theme.muted} /> : null}
+          {configOpen && profilesReady ? (
+            <ExecutionConfig
+              selection={{ agentType: selection.agentType, executorId: selection.executorId }}
+              types={typeOptions}
+              profiles={profiles}
+              providers={providers}
+              model={selection.model}
+              reasoningEffort={selection.reasoningEffort}
+              onSelectionChange={(next) => setSelection((current) => ({ ...current, ...next }))}
+              onModelChange={(model) => setSelection((current) => ({ ...current, model }))}
+              onReasoningEffortChange={(reasoningEffort) => setSelection((current) => ({ ...current, reasoningEffort }))}
+            />
+          ) : null}
+        </>
+      ) : null}
     </View>
   );
 }
@@ -329,10 +252,8 @@ function ReviewRoundCard({ taskId, round }: { taskId: string; round: TaskReviewR
     <View
       style={{
         overflow: "hidden",
-        borderRadius: radius.md,
-        borderWidth: 1,
-        borderColor: theme.line,
-        backgroundColor: theme.bg,
+        borderRadius: radius.lg,
+        backgroundColor: theme.panel,
       }}
     >
       <Pressable
@@ -343,29 +264,26 @@ function ReviewRoundCard({ taskId, round }: { taskId: string; round: TaskReviewR
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
-          minHeight: 44,
-          paddingHorizontal: 11,
+          minHeight: 48,
+          paddingHorizontal: 14,
         }}
       >
-        <Text style={{ flex: 1, color: theme.ink, fontSize: 13, fontFamily: fonts.bodySemi }}>
-          第 {round.round} 轮
+        <Text style={{ flex: 1, color: theme.ink, fontSize: 15, fontFamily: fonts.bodyMed }}>
+          第 {round.round} 轮验证
         </Text>
         {round.screenshots.length ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
             <Ionicons name="image-outline" size={12} color={theme.faint} />
-            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>{round.screenshots.length}</Text>
+            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.body }}>{round.screenshots.length}</Text>
           </View>
         ) : null}
-        <Text style={{ color: state.color, fontSize: 11, fontFamily: fonts.monoMed }}>{state.label}</Text>
+        <Text style={{ color: state.color, fontSize: 13, fontFamily: fonts.bodyMed }}>{state.label}</Text>
         <Ionicons name={open ? "chevron-up" : "chevron-down"} size={14} color={theme.faint} />
       </Pressable>
       {open ? (
-        <View style={{ gap: 10, padding: 11, borderTopWidth: 1, borderTopColor: theme.line }}>
-          <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
-            {round.where === "inline" ? "就地验证 · 跑在任务自己的工作目录" : `独立审查任务 ${round.reviewTaskId ?? "—"}`}
-          </Text>
+        <View style={{ gap: 10, padding: 14, borderTopWidth: 1, borderTopColor: theme.line }}>
           {round.reportMarkdown.trim() ? (
-            <MarkdownText value={round.reportMarkdown} style={{ color: theme.muted, fontSize: 13, lineHeight: 19 }} />
+            <MarkdownText value={round.reportMarkdown} style={{ color: theme.ink, fontSize: 15, lineHeight: 23 }} />
           ) : (
             <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }}>
               {round.conclusion === null ? "报告要等这一轮收尾才写。" : "这一轮没有留下报告正文。"}
@@ -409,7 +327,7 @@ function ReviewScreenshot({ taskId, round, name }: { taskId: string; round: numb
             backgroundColor: theme.raised,
           }}
         />
-        <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }} numberOfLines={1}>
+        <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.body }} numberOfLines={1}>
           {name}
         </Text>
       </Pressable>
@@ -436,34 +354,12 @@ function ReviewScreenshot({ taskId, round, name }: { taskId: string; round: numb
             <Ionicons name="close" size={28} color="#FFFFFF" />
           </Pressable>
           <Image source={source} resizeMode="contain" style={{ width: "100%", height: "82%" }} />
-          <Text style={{ color: "#FFFFFFAA", fontSize: 12, fontFamily: fonts.mono, textAlign: "center" }} numberOfLines={2}>
+          <Text style={{ color: "#FFFFFFAA", fontSize: 12, fontFamily: fonts.body, textAlign: "center" }} numberOfLines={2}>
             {name}
           </Text>
         </View>
       </Modal>
     </>
-  );
-}
-
-function Notice({ text, tone }: { text: string; tone: "muted" | "danger" }) {
-  const theme = useTheme();
-  const danger = tone === "danger";
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: "flex-start",
-        gap: 7,
-        borderRadius: radius.sm,
-        backgroundColor: danger ? `${theme.danger}12` : theme.raised,
-        padding: 9,
-      }}
-    >
-      <Ionicons name={danger ? "warning" : "information-circle-outline"} size={14} color={danger ? theme.danger : theme.faint} />
-      <Text style={{ flex: 1, color: danger ? theme.danger : theme.muted, fontSize: 11, lineHeight: 16, fontFamily: fonts.body }}>
-        {text}
-      </Text>
-    </View>
   );
 }
 
@@ -497,6 +393,7 @@ function structuralBlockReason(task: TaskListItem): string | null {
  * 同源 —— 前端不同步这道门禁，暂停待答的任务上就会出现一个可点但必失败的按钮。
  */
 function transientBlockReason(task: TaskListItem, active: boolean): string | null {
+  if (task.status === "backlog") return "还没开跑，没有东西可验。";
   if (task.status === "running" || task.status === "queued") return "任务仍在运行或排队，结束后才能验证。";
   if (task.question) return "任务正等着你答复，处理完才能验证。";
   if (task.resumePrompt) return "任务停在检查点等续跑，继续完才能验证。";
@@ -504,32 +401,9 @@ function transientBlockReason(task: TaskListItem, active: boolean): string | nul
   return null;
 }
 
-function reviewSummary(
-  info: TaskReviewInfo | null,
-  loading: boolean,
-  error: string | null,
-  activeRound?: TaskReviewRound,
-): string {
-  if (loading) return "正在读取";
-  if (error) return "读取验证记录失败";
-  if (activeRound) return `第 ${activeRound.round} 轮正在跑`;
-  const rounds = info?.rounds ?? [];
-  const latest = rounds.at(-1);
-  if (!latest) return info?.reviewRequested ? "已请求自动验证，等首轮结果" : "还没验过";
-  if (latest.conclusion === "verified") return "最近一轮已通过";
-  if (latest.conclusion === "verify_failed") return "最近一轮没通过 —— 改完再验，或换个执行器重验一遍";
-  return "最近一轮没给出结论";
-}
-
 function roundState(round: TaskReviewRound, theme: Theme): { label: string; color: string } {
   if (round.conclusion === "verified") return { label: "已通过", color: theme.ok };
   if (round.conclusion === "verify_failed") return { label: "未通过", color: theme.danger };
-  if (REVIEW_IN_FLIGHT.has(round.reviewTaskStatus)) return { label: "进行中", color: theme.accent };
+  if (REVIEW_IN_FLIGHT.has(round.reviewTaskStatus)) return { label: "进行中", color: theme.run };
   return { label: "无结论", color: theme.faint };
-}
-
-function reviewColor(latest: TaskReviewRound | undefined, theme: Theme): string {
-  if (latest?.conclusion === "verified") return theme.ok;
-  if (latest?.conclusion === "verify_failed") return theme.danger;
-  return theme.muted;
 }

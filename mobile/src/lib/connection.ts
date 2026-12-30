@@ -3,23 +3,14 @@
 // 两种连法发出去的请求一模一样（`<地址>/api/…` + `Authorization: Bearer <key>`），差别只在三处：
 //   · Hub 在公网上，key 要过公网，所以地址必须是 https（只有回环和内网地址放过，给自己搭的测试 Hub 用）；
 //   · 本机不在线时 Hub 回 503 `{ hubOffline }`，要说成「你的 Navi 不在线」，不是笼统的连接失败；
-//   · 填的地址和选的连法对不上时，按地址实际是什么来说。
-// 这里只放纯函数，scripts/test-hub-connection.mjs 直接跑它们。
+//   · 是哪一种由地址自己答（`/api/auth/state`），不让人选（connect.ts）。
+// 这里只放纯函数，scripts/test-hub-connection.mjs 直接跑它们（所以本地 import 带 .ts 后缀）。
 import type { HubMachineErrorBody, HubOfflineBody } from "@navi/shared/hub";
+import { isPrivateHost } from "./address.ts";
 
 export type ConnectionKind = "direct" | "hub";
 
 export const isConnectionKind = (value: unknown): value is ConnectionKind => value === "direct" || value === "hub";
-
-/** 回环、私有网段、Tailscale（100.64/10）、`.local`：这些地址上的明文不出这张网。 */
-function isPrivateHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h === "::1") return true;
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!v4) return false;
-  const [a, b] = [Number(v4[1]), Number(v4[2])];
-  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
-}
 
 /** Hub 地址能不能拿来发 key：不能时回一句给人看的原因。 */
 export function hubUrlProblem(url: string): string | null {

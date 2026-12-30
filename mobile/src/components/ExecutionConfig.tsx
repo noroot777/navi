@@ -30,7 +30,7 @@ type PickerKind = "executor" | "model" | "effort";
 const providerModelCache = connectionCache<string, string[]>();
 
 export function ExecutionConfig({
-  role,
+  role = "",
   icon,
   selection,
   types,
@@ -43,8 +43,9 @@ export function ExecutionConfig({
   onReasoningEffortChange,
   style,
 }: {
-  role: string;
-  icon: ComponentProps<typeof Ionicons>["name"];
+  /** 同一屏上有好几份时说清这一份是谁的；只有一份就不写。 */
+  role?: string;
+  icon?: ComponentProps<typeof Ionicons>["name"];
   selection: ExecutorSelection;
   types: AgentType[];
   profiles: AgentExecutorProfile[];
@@ -199,28 +200,20 @@ export function ExecutionConfig({
       : reasoningEffort;
 
   return (
-    <View
-      style={[
-        {
-          gap: 9,
-          padding: 12,
-          borderRadius: radius.lg,
-          backgroundColor: theme.raised,
-        },
-        style,
-      ]}
-    >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-        <Ionicons name={icon} size={15} color={theme.accent} />
-        <Text style={{ color: theme.faint, fontSize: 11, fontFamily: fonts.mono }}>{role}</Text>
-      </View>
+    <View style={[{ gap: 8 }, style]}>
+      {role ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+          {icon ? <Ionicons name={icon} size={15} color={theme.muted} /> : null}
+          <Text style={{ color: theme.muted, fontSize: 13, fontFamily: fonts.body }}>{role}</Text>
+        </View>
+      ) : null}
       {/* 跟 web 同一副形状：一颗三段胶囊「智能体 · 模型 · 智能水平」，选定前一段后
           默认向右接着打开后一段。手机上给模型多一点宽，各段都保持单行省略。 */}
       <View
         style={{
           flexDirection: "row",
           overflow: "hidden",
-          borderRadius: radius.md,
+          borderRadius: radius.lg,
           borderWidth: effortSupported ? 0 : 1,
           borderColor: effortSupported ? "transparent" : theme.danger,
           backgroundColor: theme.panel,
@@ -245,14 +238,14 @@ export function ExecutionConfig({
         ) : null}
       </View>
       {effortSupported ? null : (
-        <Text style={{ color: theme.danger, fontSize: 10.5 }}>
+        <Text style={{ color: theme.danger, fontSize: 13, lineHeight: 19 }}>
           {effortModel || "当前模型"} 不支持{!reasoningEffort ? "执行器默认的" : ""} {reasoningEffortLabel(currentEffort)}，请改选档位或换一个模型
         </Text>
       )}
 
       {picker ? (
         <SelectSheet
-          title={picker === "executor" ? `选择${role}` : picker === "model" ? `${role}模型` : `${role}智能水平`}
+          title={picker === "executor" ? `选择${role || "智能体"}` : picker === "model" ? `${role}模型` : `${role}智能水平`}
           options={options}
           value={value}
           onSelect={(next) => {
@@ -282,7 +275,7 @@ export function ExecutionConfig({
                   placeholder="自定义模型全名"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  style={{ flex: 1, fontFamily: fonts.mono, fontSize: 13 }}
+                  style={{ flex: 1, fontFamily: fonts.body, fontSize: 13 }}
                   onSubmitEditing={() => {
                     commitModel(customModel.trim());
                   }}
@@ -344,18 +337,18 @@ function ConfigTrigger({
         flex: grow,
         minWidth: 0,
         gap: 3,
-        paddingHorizontal: 10,
-        paddingVertical: 9,
+        paddingHorizontal: 14,
+        paddingVertical: 11,
         borderLeftWidth: divider ? 1 : 0,
         borderLeftColor: theme.line,
         backgroundColor: pressed ? theme.overlay : "transparent",
       })}
     >
-      <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }} numberOfLines={1}>{label}</Text>
+      <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }} numberOfLines={1}>{label}</Text>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
         {bad ? <Ionicons name="warning" size={12} color={theme.danger} /> : null}
         <Text
-          style={{ flex: 1, color: bad ? theme.danger : theme.ink, fontSize: 12, fontFamily: fonts.bodySemi }}
+          style={{ flex: 1, color: bad ? theme.danger : theme.ink, fontSize: 14, fontFamily: fonts.bodyMed }}
           numberOfLines={1}
         >
           {value}

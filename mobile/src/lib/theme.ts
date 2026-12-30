@@ -1,9 +1,6 @@
-// "Mission Control" palette — a cold graphite console with a single signal accent
-// (mint-teal). Plain hex (no Tailwind) consumed by RN StyleSheet / inline styles.
-// The app follows the device's system appearance (app.json
-// `userInterfaceStyle: "automatic"`): useTheme() returns the matching palette and
-// re-renders consumers when the user toggles light/dark.
-import { useColorScheme } from "react-native";
+// 颜色和字与电脑上的界面是同一套（web/src/index.css）：中性灰的底，实心键用墨色，彩色只用来说状态。
+// 跟随系统深浅色（app.json `userInterfaceStyle: "automatic"`），切换时用到 useTheme() 的地方自己重画。
+import { Platform, useColorScheme } from "react-native";
 
 export type Theme = {
   bg: string;
@@ -12,69 +9,74 @@ export type Theme = {
   overlay: string;
   line: string;
   line2: string;
+  selected: string;
   ink: string;
   muted: string;
   faint: string;
+  /** 实心键、选中、链接：墨色，不是彩色。 */
   accent: string;
   accentFg: string;
   danger: string;
   ok: string;
+  warn: string;
+  run: string;
+  violet: string;
+  /** 做完了、还等着你验收。 */
+  unaccepted: string;
 };
 
-// Dark = the primary look: near-black cold graphite, surfaces rise bg < panel <
-// raised < overlay. Accent is a restrained signal mint-teal (deliberately NOT the
-// AI-default acid-green / vermilion).
 export const darkTheme: Theme = {
-  bg: "#0C0E12",
-  panel: "#161A20",
-  raised: "#1E232B",
-  overlay: "#262C36",
-  line: "#2A2F38",
-  line2: "#353C47",
-  ink: "#E6E9EE",
-  muted: "#8B92A0",
-  faint: "#565E6B",
-  accent: "#5EE6C5",
-  accentFg: "#06140F",
-  danger: "#FF6B6B",
-  ok: "#5EE6C5",
+  bg: "#1A1A1D",
+  panel: "#202023",
+  raised: "#262729",
+  overlay: "#2C2C2F",
+  line: "#313134",
+  line2: "#3D3D41",
+  selected: "#323237",
+  ink: "#E8E8EA",
+  muted: "#A2A3A8",
+  faint: "#717277",
+  accent: "#F0F0F1",
+  accentFg: "#1A1A1D",
+  danger: "#EF6B7B",
+  ok: "#3FBA8C",
+  warn: "#DEA43C",
+  run: "#7480E0",
+  violet: "#A48CE6",
+  unaccepted: "#A0A6C5",
 };
 
-// Light mirror: cold near-white, white cards, accent deepened for contrast on
-// white. Same semantic roles as darkTheme.
 export const lightTheme: Theme = {
-  bg: "#F4F6F8",
+  bg: "#F9F9FA",
   panel: "#FFFFFF",
-  raised: "#EAEEF1",
-  overlay: "#E2E7EB",
-  line: "#DDE3E8",
-  line2: "#C9D1D8",
-  ink: "#161A20",
-  muted: "#5A6472",
-  faint: "#93A0AD",
-  accent: "#0EA88A",
+  raised: "#F1F1F2",
+  overlay: "#EAEAEB",
+  line: "#E4E4E4",
+  line2: "#D8D8D8",
+  selected: "#E1E1E2",
+  ink: "#1B1B1B",
+  muted: "#5C5C5E",
+  faint: "#8E8F92",
+  accent: "#1B1B1B",
   accentFg: "#FFFFFF",
-  danger: "#E5484D",
-  ok: "#0EA88A",
+  danger: "#D93D4C",
+  ok: "#168466",
+  warn: "#B57B00",
+  run: "#5E6AD2",
+  violet: "#7657B7",
+  unaccepted: "#858AA8",
 };
 
 export const radius = { sm: 6, md: 10, lg: 14, pill: 999 } as const;
 
-// Type roles — Space Grotesk (display, characterful), Inter (body, neutral),
-// IBM Plex Mono (machine data: agent names, task ids, timestamps, status). Loaded
-// in _layout via expo-google-fonts; names must match the package exports.
+// 正文和标题都是 Inter，只有三档字重；等宽只给代码、命令和路径。Inter 由 _layout 载入，名字要和包里导出的一致。
 export const fonts = {
-  display: "SpaceGrotesk_700Bold",
-  displayMd: "SpaceGrotesk_500Medium",
   body: "Inter_400Regular",
   bodyMed: "Inter_500Medium",
   bodySemi: "Inter_600SemiBold",
-  mono: "IBMPlexMono_400Regular",
-  monoMed: "IBMPlexMono_500Medium",
+  code: Platform.select({ ios: "Menlo", default: "monospace" }),
 } as const;
 
-// Follow the device's system light/dark setting. Falls back to dark while the
-// scheme is still undetermined (null) so the first paint matches the console.
 export function useTheme(): Theme {
-  return useColorScheme() === "light" ? lightTheme : darkTheme;
+  return useColorScheme() === "dark" ? darkTheme : lightTheme;
 }

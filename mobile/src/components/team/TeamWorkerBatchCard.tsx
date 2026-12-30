@@ -2,11 +2,10 @@ import { Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { TaskListItem } from "@navi/shared";
 import type { Batch } from "@navi/shared/team";
-import { STATUS_META } from "@/lib/constants";
 import { formatInstant } from "@/lib/time";
 import { fonts, radius, useTheme } from "@/lib/theme";
-import { StatusDot } from "@/components/ui";
-import { attentionColor, taskAttention } from "@/components/TaskStatusChips";
+import { StatusMark, wordColor } from "@/components/StatusMark";
+import { statusLine, type StatusWord } from "@/lib/statusLine";
 
 export function TeamWorkerBatchCard({
   batch,
@@ -26,31 +25,14 @@ export function TeamWorkerBatchCard({
       style={{
         overflow: "hidden",
         borderRadius: radius.lg,
-        borderWidth: 1,
-        borderColor: batch.group?.paused ? theme.faint : theme.line,
         backgroundColor: theme.panel,
       }}
     >
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: 7,
-          paddingHorizontal: 11,
-          paddingVertical: 9,
-          backgroundColor: theme.raised,
-        }}
-      >
-        <Ionicons name="git-branch-outline" size={14} color={theme.muted} />
-        <Text style={{ color: theme.ink, fontSize: 13, fontFamily: fonts.bodySemi }}>
-          批次 {batchNumber}
+      <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 14, paddingVertical: 10 }}>
+        <Text style={{ flex: 1, color: theme.muted, fontSize: 13, fontFamily: fonts.bodyMed }}>
+          {[`批次 ${batchNumber}`, batch.serial ? "串行" : "并行", batch.group?.paused ? "已停止" : null].filter(Boolean).join(" · ")}
         </Text>
-        <BatchPill label={batch.serial ? "串行" : "并行"} />
-        {batch.group?.paused ? <BatchPill label="已停止" /> : null}
-        <Text style={{ marginLeft: "auto", color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
-          {formatInstant(batch.at)}
-        </Text>
+        <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }}>{formatInstant(batch.at)}</Text>
       </View>
 
       {batch.workers.map((worker) => (
@@ -62,24 +44,6 @@ export function TeamWorkerBatchCard({
           onPress={() => onOpenWorker(worker.id)}
         />
       ))}
-    </View>
-  );
-}
-
-function BatchPill({ label }: { label: string }) {
-  const theme = useTheme();
-  return (
-    <View
-      style={{
-        paddingHorizontal: 6,
-        paddingVertical: 2,
-        borderRadius: radius.sm,
-        borderWidth: 1,
-        borderColor: theme.line2,
-        backgroundColor: theme.panel,
-      }}
-    >
-      <Text style={{ color: theme.muted, fontSize: 10, fontFamily: fonts.mono }}>{label}</Text>
     </View>
   );
 }
@@ -96,67 +60,46 @@ function WorkerRow({
   onPress: () => void;
 }) {
   const theme = useTheme();
-  const attention = taskAttention(worker);
-  const asking = attention?.kind === "question";
-  const signal = attentionColor(attention?.kind, theme);
-  const status = workerStatusText(worker, groupPaused);
-  const executor = worker.executorLabel?.trim() || worker.agentType || "—";
+  const { indicator, words } = statusLine(worker);
+  const word = heldBack(worker, groupPaused) ?? words[0]!;
+  const executor = worker.executorLabel?.trim() || worker.agentType;
 
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`打开执行者 ${number}：${worker.title}`}
       onPress={onPress}
-      style={{
+      style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
-        gap: 9,
-        minHeight: 60,
-        paddingHorizontal: 11,
-        paddingVertical: 9,
+        gap: 11,
+        paddingHorizontal: 14,
+        paddingVertical: 11,
         borderTopWidth: 1,
         borderTopColor: theme.line,
-        backgroundColor: signal ? `${signal}0D` : theme.panel,
-      }}
+        backgroundColor: pressed ? theme.raised : "transparent",
+      })}
     >
-      <StatusDot status={worker.status} size={10} />
-      <Text style={{ width: 18, color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
-        {number}
-      </Text>
-      <View style={{ flex: 1, gap: 5 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-          <Text numberOfLines={1} style={{ flex: 1, color: theme.ink, fontSize: 13, fontFamily: fonts.bodyMed }}>
-            {worker.title}
-          </Text>
-          {attention ? (
-            <View style={{ borderRadius: radius.sm, backgroundColor: `${signal}1A`, paddingHorizontal: 6, paddingVertical: 2 }}>
-              <Text style={{ color: signal!, fontSize: 10, fontFamily: fonts.bodySemi }}>
-                {asking ? "提问中" : "未通过"}
-              </Text>
-            </View>
-          ) : null}
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text numberOfLines={1} style={{ maxWidth: "48%", color: theme.muted, fontSize: 10, fontFamily: fonts.mono }}>
-            {executor}
-          </Text>
-          <Text numberOfLines={1} style={{ flex: 1, color: signal ?? theme.faint, fontSize: 11, fontFamily: fonts.body }}>
-            {status}
-          </Text>
-        </View>
+      <StatusMark indicator={indicator} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text numberOfLines={2} style={{ color: theme.ink, fontSize: 15, lineHeight: 21, fontFamily: fonts.bodyMed }}>
+          {worker.title}
+        </Text>
+        <Text numberOfLines={1} style={{ color: theme.faint, fontSize: 12, lineHeight: 17, fontFamily: fonts.body }}>
+          <Text style={{ color: wordColor(word, theme) }}>{word.text}</Text>
+          {executor ? ` · ${executor}` : ""}
+        </Text>
       </View>
       <Ionicons name="chevron-forward" size={15} color={theme.faint} />
     </Pressable>
   );
 }
 
-function workerStatusText(worker: TaskListItem, groupPaused: boolean): string {
-  if (worker.question) return "等待你的答复";
-  // 验证没过 = 等你拍板：要么让它改，要么打开它再派一轮验证。
-  if (worker.stage === "verify_failed") return "验证未通过，等你指挥";
-  if (groupPaused && worker.status === "paused") return "被停止全组打断";
-  if (groupPaused && (worker.status === "queued" || worker.status === "backlog")) return "所属组已停止";
-  if (worker.status === "queued" && worker.queuePosition != null) return `排队第 ${worker.queuePosition + 1} 位`;
-  if (worker.status === "paused" && worker.resumePrompt) return "已到检查点";
-  return STATUS_META[worker.status]?.label ?? worker.status;
+/** 不是它自己停下的：全组被停了，或者还排在前面几位后头。 */
+function heldBack(worker: TaskListItem, groupPaused: boolean): StatusWord | null {
+  if (worker.question || worker.stage === "verify_failed") return null;
+  if (groupPaused && worker.status === "paused") return { text: "被停止全组打断", tone: null };
+  if (groupPaused && (worker.status === "queued" || worker.status === "backlog")) return { text: "所属组已停止", tone: null };
+  if (worker.status === "queued" && worker.queuePosition != null) return { text: `排队第 ${worker.queuePosition + 1} 位`, tone: null };
+  return null;
 }

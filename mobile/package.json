@@ -3,9 +3,7 @@
   "main": "expo-router/entry",
   "version": "1.0.0",
   "dependencies": {
-    "@expo-google-fonts/ibm-plex-mono": "^0.4.1",
     "@expo-google-fonts/inter": "^0.4.2",
-    "@expo-google-fonts/space-grotesk": "^0.4.1",
     "@expo/vector-icons": "^15.0.2",
     "@navi/shared": "file:../shared",
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -27,7 +25,6 @@
     "react-native-reanimated": "4.5.1",
     "react-native-safe-area-context": "~5.7.0",
     "react-native-screens": "~4.26.0",
-    "react-native-sse": "^1.2.1",
     "react-native-web": "~0.21.0",
     "react-native-worklets": "0.10.1",
     "zustand": "^5.0.14"
@@ -54,6 +51,7 @@
     "test:task-branches": "node scripts/test-task-branches.mjs",
     "test:markdown-inline": "node --experimental-strip-types scripts/test-markdown-inline.mjs",
     "test:stored-keys": "node --experimental-strip-types scripts/test-stored-keys.mjs",
+    "test:connect": "node --experimental-strip-types scripts/test-connect.mjs",
     "test:hub-connection": "node --experimental-strip-types scripts/test-hub-connection.mjs",
     "test:hub-machines": "node --experimental-strip-types scripts/test-hub-machines.mjs",
     "test:hub-machines-ui": "node scripts/test-hub-machines-ui.mjs"

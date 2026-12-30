@@ -97,7 +97,7 @@ export function PendingMessageTray({
             {/* 排队消息不看时间（跑完就发），等任务的看的是另一个任务完成没有：那一列写它们各自
                 在等什么，而不是一个骗人的时刻（sendAt 对它们只是入队时间）。 */}
             <Ionicons name={m.mode === "queued" ? "layers-outline" : m.mode === "after" ? "hourglass-outline" : "time-outline"} size={13} color={theme.faint} />
-            <Text style={{ color: theme.muted, fontSize: 12, fontFamily: fonts.mono }}>
+            <Text style={{ color: theme.muted, fontSize: 12, fontFamily: fonts.body }}>
               {m.mode === "queued" ? "排队中" : m.mode === "after" ? "等任务完成" : formatInstant(m.sendAt)}
             </Text>
             <Text numberOfLines={1} style={{ flex: 1, color: theme.ink, fontSize: 13 }}>
@@ -107,7 +107,7 @@ export function PendingMessageTray({
             {m.attachments.length > 0 && (
               <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
                 <Ionicons name="attach-outline" size={12} color={theme.faint} />
-                <Text style={{ color: theme.faint, fontSize: 11, fontFamily: fonts.mono }}>{m.attachments.length}</Text>
+                <Text style={{ color: theme.faint, fontSize: 11, fontFamily: fonts.body }}>{m.attachments.length}</Text>
               </View>
             )}
             {/* 哨兵推来的事件不是用户打的字：「撤回后放回输入框继续编辑」对它是假承诺。

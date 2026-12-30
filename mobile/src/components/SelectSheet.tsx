@@ -3,7 +3,7 @@
 // all", no handles). So a double-tap / long-press on a bubble opens its raw text
 // HERE, in a read-only multiline TextInput — which IS UITextView-backed, so it
 // gives real native selection handles + the copy menu, free selection of any
-// span. Pure RN (Modal + TextInput): no native module, works in Expo Go.
+// span. Pure RN (Modal + TextInput): no native module.
 import type { ReactNode } from "react";
 import { Modal, View, Text, TextInput, Pressable, Platform, ScrollView } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -58,7 +58,7 @@ export function SelectSheet(props: TextSelectSheetProps | OptionSelectSheetProps
             hitSlop={12}
             style={{ minHeight: 44, justifyContent: "center", paddingLeft: 16 }}
           >
-            <Text style={{ color: theme.accent, fontSize: 15, fontWeight: "600" }}>完成</Text>
+            <Text style={{ color: theme.accent, fontSize: 15, fontFamily: fonts.bodySemi }}>完成</Text>
           </Pressable>
         </View>
         {optionMode ? (
@@ -94,7 +94,7 @@ export function SelectSheet(props: TextSelectSheetProps | OptionSelectSheetProps
                         {option.label}
                       </Text>
                       {option.detail ? (
-                        <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.mono }} numberOfLines={2}>
+                        <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }} numberOfLines={2}>
                           {option.detail}
                         </Text>
                       ) : null}
@@ -122,7 +122,7 @@ export function SelectSheet(props: TextSelectSheetProps | OptionSelectSheetProps
               color: theme.ink,
               fontSize: 15,
               lineHeight: 23,
-              fontFamily: fonts.mono,
+              fontFamily: fonts.code,
               textAlignVertical: "top",
             }}
           />

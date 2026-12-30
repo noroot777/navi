@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { View, Text, KeyboardAvoidingView, Platform, Pressable } from "react-native";
+import { View, Text, Pressable } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { api } from "@/lib/api";
 import { projectPathOf, scopedTail, separatorOf } from "@/lib/projectPath";
 import { useStore } from "@/lib/store";
-import { useTheme } from "@/lib/theme";
+import { fonts, useTheme } from "@/lib/theme";
 import { Button, Input } from "@/components/ui";
+import { SheetKeyboardView } from "@/components/SheetKeyboardView";
 import { MachinePage } from "@/components/MachinePage";
 
 // Bottom-sheet form to create a project (name + optional repo path). Opened from
@@ -80,13 +81,10 @@ function NewProjectForm() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: theme.panel }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-    >
+    <SheetKeyboardView style={{ backgroundColor: theme.panel }}>
       <View style={{ flex: 1, paddingHorizontal: 20, paddingTop: 18, gap: 18 }}>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
-          <Text style={{ color: theme.ink, fontSize: 20, fontWeight: "700", flex: 1 }}>新建项目</Text>
+          <Text style={{ color: theme.ink, fontSize: 20, fontFamily: fonts.bodySemi, flex: 1 }}>新建项目</Text>
           <Pressable accessibilityRole="button" accessibilityLabel="关闭新建项目" onPress={() => router.back()} hitSlop={10}>
             <Text style={{ color: theme.muted, fontSize: 22 }}>✕</Text>
           </Pressable>
@@ -144,6 +142,6 @@ function NewProjectForm() {
           style={{ marginTop: 4, marginBottom: insets.bottom + 8 }}
         />
       </View>
-    </KeyboardAvoidingView>
+    </SheetKeyboardView>
   );
 }

@@ -1,11 +1,8 @@
 // 时间显示 —— 移植自 web/src/time.tsx,纯函数逐字保持一致(web/mobile 同一套
-// 格式),组件层换成 React Native 的 <Text>/<View> + Ionicons。数据源是后端的
+// 格式),组件层换成 React Native 的 <Text>。数据源是后端的
 // ISO 字符串(Task.createdAt/startedAt/endedAt、Session.startedAt/endedAt)。
 import { useEffect, useState } from "react";
-import { View, Text, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import type { TaskListItem } from "@navi/shared";
-import { useTheme, fonts } from "./theme";
+import { Text, type StyleProp, type TextStyle } from "react-native";
 
 // ── 格式化(与 web 一致)────────────────────────────────────────────────────
 // 瞬时时刻:紧凑本地 "MM/DD HH:mm"(例 06/13 15:35)。
@@ -15,6 +12,20 @@ export function formatInstant(iso?: string | null): string {
   if (Number.isNaN(d.getTime())) return "";
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 多久以前：列表里一眼看新旧用。过了昨天就给日期，跨年才带年份。 */
+export function agoText(iso?: string | null, now: Date = new Date()): string {
+  const at = iso ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return "";
+  const minutes = Math.floor((now.getTime() - at.getTime()) / 60_000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} 小时前`;
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (at >= midnight) return "昨天";
+  const day = `${at.getMonth() + 1}月${at.getDate()}日`;
+  return at.getFullYear() === now.getFullYear() ? day : `${at.getFullYear()}年${day}`;
 }
 
 // 运行时长:"1h 15m 3s" —— 从最大非零单位到秒(超 24h 折成天)。亚秒/负数归 "0s"。
@@ -69,18 +80,4 @@ export function Duration({
   const tick = useTick(live);
   const t = durationText(from, to, nowMs ?? (live ? tick : undefined));
   return t ? <Text style={style}>{t}</Text> : null;
-}
-
-// 紧凑的创建时间 chip(列表项 / 详情头共用)——统一显示任务创建时刻「创建 MM/DD HH:mm」。
-// (曾显示执行用时 / 墙钟跨度,现按需求一律回归创建时间;Duration 等耗时函数保留,
-// 仍由会话视图 Conversation 用来显示每段会话的耗时。)
-export function TaskTimeChip({ task, style }: { task: TaskListItem; style?: StyleProp<ViewStyle> }) {
-  const theme = useTheme();
-  const faint: TextStyle = { fontSize: 11, fontFamily: fonts.mono, color: theme.faint };
-  return (
-    <View style={[{ flexDirection: "row", alignItems: "center", gap: 4 }, style]}>
-      <Ionicons name="time-outline" size={12} color={theme.faint} />
-      <Text style={faint}>创建 {formatInstant(task.createdAt)}</Text>
-    </View>
-  );
 }

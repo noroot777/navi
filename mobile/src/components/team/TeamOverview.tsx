@@ -3,7 +3,6 @@ import { Ionicons } from "@expo/vector-icons";
 import type {
   Group,
   TaskListItem,
-  TaskStatus,
 } from "@navi/shared";
 import {
   statusCounts,
@@ -11,11 +10,7 @@ import {
   workerHaltStats,
 } from "@navi/shared/team";
 import type { TeamCuaStatus } from "@/lib/api";
-import { STATUS_META } from "@/lib/constants";
-import { TaskTimeChip } from "@/lib/time";
 import { fonts, radius, useTheme } from "@/lib/theme";
-import { StatusDot } from "@/components/ui";
-import { ATTENTION_COLOR, attentionCounts } from "@/components/TaskStatusChips";
 
 export function TeamOverview({
   task,
@@ -46,93 +41,20 @@ export function TeamOverview({
 }) {
   const theme = useTheme();
   const hasPausedGroups = pausedGroups.length > 0;
-  const counts = statusCounts(workers);
-  const value = (status: TaskStatus, awaitingAnswer = false) =>
-    counts.find((bucket) => bucket.status === status && !!bucket.awaitingAnswer === awaitingAnswer)?.n ?? 0;
-  const verifyFailed = attentionCounts(workers).verifyFailed;
-  const summary = [
-    { label: "运行", n: value("running"), color: STATUS_META.running.color },
-    { label: "排队", n: value("queued"), color: STATUS_META.queued.color },
-    { label: "完成", n: value("done"), color: STATUS_META.done.color },
-    { label: "失败", n: value("failed"), color: STATUS_META.failed.color },
-    { label: "提问", n: value("paused", true), color: ATTENTION_COLOR },
-    // 验证没过的那几个也在等人拍板。为 0 时不占位——五格已经够挤，别为一个常年是 0
-    // 的数字再切一刀。
-    ...(verifyFailed ? [{ label: "未过验证", n: verifyFailed, color: theme.danger }] : []),
-  ];
+  const counts = statusCounts(workers).map((bucket) => `${bucket.n} ${bucket.label}`);
 
   return (
     <View style={{ gap: 10 }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-        <View
-          style={{
-            marginTop: 2,
-            borderRadius: radius.sm,
-            backgroundColor: `${theme.accent}1A`,
-            paddingHorizontal: 7,
-            paddingVertical: 4,
-          }}
-        >
-          <Text style={{ color: theme.accent, fontSize: 10, fontFamily: fonts.bodySemi }}>团队</Text>
-        </View>
-        <View style={{ flex: 1, gap: 7 }}>
-          <Text style={{ color: theme.ink, fontSize: 21, lineHeight: 27, fontFamily: fonts.display }} numberOfLines={2}>
-            {task.title || "(无标题)"}
-          </Text>
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 9 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-              <StatusDot status={task.status} size={9} />
-              <Text style={{ color: STATUS_META[task.status]?.color ?? theme.muted, fontSize: 11, fontFamily: fonts.monoMed }}>
-                {leadStatusLabel(task)}
-              </Text>
-            </View>
-            <Text style={{ color: theme.muted, fontSize: 11, fontFamily: fonts.mono }}>
-              调度者 {task.team?.leadExecutorLabel || task.executorLabel || task.team?.lead || task.agentType || "—"}
-            </Text>
-            <TaskTimeChip task={task} />
-          </View>
-        </View>
-      </View>
-
-      <View
-        style={{
-          flexDirection: "row",
-          borderRadius: radius.md,
-          borderWidth: 1,
-          borderColor: theme.line,
-          backgroundColor: theme.panel,
-          paddingVertical: 9,
-        }}
-      >
-        {summary.map((item, index) => (
-          <View
-            key={item.label}
-            style={{
-              flex: 1,
-              alignItems: "center",
-              gap: 3,
-              borderLeftWidth: index === 0 ? 0 : 1,
-              borderLeftColor: theme.line,
-            }}
-          >
-            <Text style={{ color: item.color, fontSize: 15, fontFamily: fonts.monoMed }}>{item.n}</Text>
-            <Text style={{ color: theme.faint, fontSize: 9, fontFamily: fonts.body }}>{item.label}</Text>
-          </View>
-        ))}
+      <View style={{ gap: 3 }}>
+        <Text accessibilityRole="header" style={{ color: theme.ink, fontSize: 18, lineHeight: 25, fontFamily: fonts.bodySemi }}>
+          {task.title || "无标题"}
+        </Text>
+        <Text style={{ color: theme.faint, fontSize: 12, lineHeight: 17, fontFamily: fonts.body }}>
+          {["团队", task.team?.leadExecutorLabel || task.executorLabel || task.team?.lead || task.agentType, ...counts].filter(Boolean).join(" · ")}
+        </Text>
       </View>
 
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginRight: "auto" }}>
-          <Ionicons
-            name={settled ? "checkmark-circle-outline" : stopped ? "pause-circle-outline" : "pulse-outline"}
-            size={16}
-            color={settled ? theme.ok : stopped ? theme.muted : theme.accent}
-          />
-          <Text style={{ color: settled ? theme.ok : theme.muted, fontSize: 12, fontFamily: fonts.bodyMed }}>
-            {settled ? "已收工" : stopped ? "全组已停止" : "团队进行中"}
-          </Text>
-        </View>
-
         {!task.archived && hasPausedGroups ? (
           <ActionButton label={action === "resume" ? "恢复中…" : "恢复全组"} icon="play" disabled={!!action} onPress={onResume} />
         ) : null}
@@ -170,7 +92,7 @@ function ActionButton({
   onPress: () => void;
 }) {
   const theme = useTheme();
-  const color = danger ? theme.danger : theme.accent;
+  const color = danger ? theme.danger : theme.ink;
   return (
     <Pressable
       accessibilityRole="button"
@@ -183,8 +105,7 @@ function ActionButton({
         minHeight: 38,
         paddingHorizontal: 11,
         borderRadius: radius.md,
-        borderWidth: 1,
-        borderColor: color,
+        backgroundColor: theme.raised,
         opacity: disabled ? 0.45 : 1,
       }}
     >
@@ -237,13 +158,13 @@ function CuaNotice({ status, onKill }: { status: TeamCuaStatus; onKill: () => vo
         gap: 8,
         borderRadius: radius.md,
         borderWidth: 1,
-        borderColor: "#F59E0B66",
-        backgroundColor: "#F59E0B12",
+        borderColor: `${theme.warn}66`,
+        backgroundColor: `${theme.warn}12`,
         padding: 11,
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-        <Ionicons name="warning" size={17} color="#F59E0B" />
+        <Ionicons name="warning" size={17} color={theme.warn} />
         <View style={{ flex: 1, gap: 4 }}>
           <Text style={{ color: theme.ink, fontSize: 12, fontFamily: fonts.bodySemi }}>
             检测到 computer-use 服务仍在运行
@@ -252,7 +173,7 @@ function CuaNotice({ status, onKill }: { status: TeamCuaStatus; onKill: () => vo
             {current.sideEffect}
           </Text>
           {current.processes.length > 0 ? (
-            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
+            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.body }}>
               pid {current.processes.map((process) => process.pid).join(", ")}
             </Text>
           ) : null}
@@ -270,19 +191,12 @@ function CuaNotice({ status, onKill }: { status: TeamCuaStatus; onKill: () => vo
           paddingHorizontal: 11,
           borderRadius: radius.md,
           borderWidth: 1,
-          borderColor: "#F59E0B88",
+          borderColor: `${theme.warn}88`,
         }}
       >
-        <Ionicons name="trash-bin-outline" size={13} color="#F59E0B" />
-        <Text style={{ color: "#F59E0B", fontSize: 12, fontFamily: fonts.bodySemi }}>强制清理</Text>
+        <Ionicons name="trash-bin-outline" size={13} color={theme.warn} />
+        <Text style={{ color: theme.warn, fontSize: 12, fontFamily: fonts.bodySemi }}>强制清理</Text>
       </Pressable>
     </View>
   );
-}
-
-function leadStatusLabel(task: TaskListItem): string {
-  if (task.question) return "等待答复";
-  if (task.status === "running") return "调度中";
-  if (task.status === "idle") return "待命";
-  return STATUS_META[task.status]?.label ?? task.status;
 }

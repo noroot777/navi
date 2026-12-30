@@ -135,9 +135,9 @@ export function SkillSuggestions({
               paddingVertical: 8,
             }}
           >
-            <Text style={{ color: theme.accent, fontSize: 13, fontFamily: fonts.mono }}>
+            <Text style={{ color: theme.accent, fontSize: 13, fontFamily: fonts.body }}>
               {skill.command.slice(0, start)}
-              <Text style={{ fontWeight: "700" }}>{skill.command.slice(start, start + needle.length)}</Text>
+              <Text style={{ fontFamily: fonts.bodySemi }}>{skill.command.slice(start, start + needle.length)}</Text>
               {skill.command.slice(start + needle.length)}
             </Text>
             {!!skill.description && (

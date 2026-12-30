@@ -2,17 +2,18 @@ import { useState } from "react";
 import { View, Text, ScrollView, Pressable, TextInput, Alert } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import type { Group } from "@navi/shared";
+import type { Group, TaskListItem } from "@navi/shared";
 import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
+import { groupActions } from "@/lib/groupActions";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { Button } from "@/components/ui";
 import { MachinePage } from "@/components/MachinePage";
 
-// 分组管理(移植自 web/src/GroupsPanel.tsx):重命名、并行↔串行、看成员数、整组运行/
-// 暂停、删除(成员保留,只解绑)。底部内联新建。分组是临时批容器,无归档概念。
+// 分组管理：重命名、并行↔串行、看成员数、整组运行/暂停、删除（成员保留，只解绑）。底部内联新建。
+// 分组是临时批容器，无归档概念。
 export default function GroupsScreen() {
   return <MachinePage><Groups /></MachinePage>;
 }
@@ -28,7 +29,7 @@ function Groups() {
   const [newName, setNewName] = useState("");
 
   const mine = groups.filter((g) => g.projectId === projectId);
-  const count = (id: string) => tasks.filter((t) => t.groupId === id && !t.archived).length;
+  const members = (id: string) => tasks.filter((t) => t.groupId === id && !t.archived);
 
   const patch = (id: string, p: Partial<Pick<Group, "name" | "mode">>) => {
     const g = mine.find((x) => x.id === id);
@@ -46,7 +47,7 @@ function Groups() {
     api.pauseGroup(id).then(upsertGroup).catch(() => refreshAll().catch(() => {}));
   };
   const del = (g: Group) =>
-    Alert.alert("删除分组", `确定删除分组「${g.name}」?组内 ${count(g.id)} 个任务不会被删除,只会取消分组。`, [
+    Alert.alert("删除分组", `确定删除分组「${g.name}」？组内 ${members(g.id).length} 个任务不会被删除，只会取消分组。`, [
       { text: "取消", style: "cancel" },
       {
         text: "删除",
@@ -76,7 +77,7 @@ function Groups() {
     >
       {mine.length === 0 ? (
         <Text style={{ color: theme.faint, fontSize: 13, lineHeight: 20 }}>
-          还没有分组。分组用来把同质化的任务打包,按并行或串行整组运行。
+          还没有分组。分组把一批任务打包，按并行或串行整组运行。
         </Text>
       ) : null}
 
@@ -84,7 +85,7 @@ function Groups() {
         <GroupRow
           key={g.id}
           group={g}
-          count={count(g.id)}
+          members={members(g.id)}
           onPatch={(p) => patch(g.id, p)}
           onRun={() => run(g.id)}
           onPause={() => pause(g.id)}
@@ -98,7 +99,7 @@ function Groups() {
           value={newName}
           onChangeText={setNewName}
           onSubmitEditing={create}
-          placeholder="新建分组名…(默认并行)"
+          placeholder="新建分组"
           placeholderTextColor={theme.faint}
           style={{
             flex: 1,
@@ -119,14 +120,14 @@ function Groups() {
 
 function GroupRow({
   group,
-  count,
+  members,
   onPatch,
   onRun,
   onPause,
   onDelete,
 }: {
   group: Group;
-  count: number;
+  members: TaskListItem[];
   onPatch: (p: Partial<Pick<Group, "name" | "mode">>) => void;
   onRun: () => void;
   onPause: () => void;
@@ -134,6 +135,7 @@ function GroupRow({
 }) {
   const theme = useTheme();
   const [name, setName] = useState(group.name);
+  const { canRun, canPause } = groupActions(group, members);
   const commit = () => {
     const v = name.trim();
     if (v && v !== group.name) onPatch({ name: v });
@@ -144,15 +146,13 @@ function GroupRow({
       style={{
         gap: 10,
         borderRadius: radius.lg,
-        borderWidth: 1,
-        borderColor: theme.line,
         backgroundColor: theme.panel,
-        padding: 12,
+        paddingHorizontal: 16,
+        paddingVertical: 12,
       }}
     >
-      {/* 行1:图标 + 名称(可改) + 删除 */}
+      {/* 名称（可改） + 删除 */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Ionicons name="layers-outline" size={16} color={theme.faint} />
         <TextInput
           value={name}
           onChangeText={setName}
@@ -167,15 +167,13 @@ function GroupRow({
         </Pressable>
       </View>
 
-      {/* 行2:模式切换 + 任务数 + 运行/暂停 */}
+      {/* 并行/串行 + 任务数 + 运行/暂停 */}
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View
           style={{
             flexDirection: "row",
             borderRadius: radius.sm,
-            overflow: "hidden",
-            borderWidth: 1,
-            borderColor: theme.line,
+            backgroundColor: theme.raised,
           }}
         >
           {(["parallel", "serial"] as const).map((m) => (
@@ -188,47 +186,28 @@ function GroupRow({
               style={{
                 paddingHorizontal: 12,
                 paddingVertical: 6,
-                backgroundColor: group.mode === m ? theme.accent : "transparent",
+                borderRadius: radius.sm,
+                backgroundColor: group.mode === m ? theme.selected : "transparent",
               }}
             >
               <Text
-                style={{ color: group.mode === m ? theme.accentFg : theme.muted, fontSize: 12, fontFamily: fonts.mono }}
+                style={{ color: group.mode === m ? theme.ink : theme.muted, fontSize: 13, fontFamily: group.mode === m ? fonts.bodyMed : fonts.body }}
               >
                 {m === "parallel" ? "并行" : "串行"}
               </Text>
             </Pressable>
           ))}
         </View>
-        <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.mono }}>{count} 个任务</Text>
+        <Text style={{ color: theme.muted, fontSize: 13, fontFamily: fonts.body }}>{members.length} 个任务</Text>
         <View style={{ flex: 1 }} />
-        {group.paused ? (
-          <RunBtn label="继续" groupName={group.name} onPress={onRun} />
-        ) : (
-          <>
-            <RunBtn label="运行" groupName={group.name} onPress={onRun} />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`暂停分组：${group.name}`}
-              onPress={onPause}
-              hitSlop={6}
-              style={{
-                paddingHorizontal: 11,
-                paddingVertical: 6,
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: theme.line,
-              }}
-            >
-              <Ionicons name="pause" size={13} color={theme.muted} />
-            </Pressable>
-          </>
-        )}
+        {canPause ? <GroupBtn icon="pause" label="暂停" groupName={group.name} onPress={onPause} /> : null}
+        {canRun ? <GroupBtn icon="play" label={group.paused ? "继续" : "运行"} groupName={group.name} onPress={onRun} /> : null}
       </View>
     </View>
   );
 }
 
-function RunBtn({ label, groupName, onPress }: { label: string; groupName: string; onPress: () => void }) {
+function GroupBtn({ icon, label, groupName, onPress }: { icon: "play" | "pause"; label: string; groupName: string; onPress: () => void }) {
   const theme = useTheme();
   return (
     <Pressable
@@ -236,18 +215,18 @@ function RunBtn({ label, groupName, onPress }: { label: string; groupName: strin
       accessibilityLabel={`${label}分组：${groupName}`}
       onPress={onPress}
       hitSlop={6}
-      style={{
+      style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
-        gap: 4,
+        gap: 5,
         paddingHorizontal: 12,
-        paddingVertical: 6,
+        paddingVertical: 7,
         borderRadius: radius.md,
-        backgroundColor: theme.accent,
-      }}
+        backgroundColor: pressed ? theme.selected : theme.raised,
+      })}
     >
-      <Ionicons name="play" size={13} color={theme.accentFg} />
-      <Text style={{ color: theme.accentFg, fontSize: 12, fontFamily: fonts.bodySemi }}>{label}</Text>
+      <Ionicons name={icon} size={13} color={theme.ink} />
+      <Text style={{ color: theme.ink, fontSize: 13, fontFamily: fonts.bodyMed }}>{label}</Text>
     </Pressable>
   );
 }

@@ -14,12 +14,23 @@ import type { MachineState } from "./machineSession";
 const CLEARED = {
   online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [],
   machine: null, machines: null, choosing: undefined, machinesProblem: null,
+  loaded: false, linkProblem: null,
 };
+
+/** `revoked` = 凭证不作数了，等不来，得重新连。 */
+export interface LinkProblem {
+  text: string;
+  revoked: boolean;
+}
 
 interface State extends MachineState {
   online: boolean;
   /** 经 Hub 时 Hub 最近一次回的「你的 Navi 不在线」；连回来（下一轮拉取成功）就清掉。 */
   hubOffline: HubOfflineBody | null;
+  /** 这个连接上拉成过一轮没有。没拉成之前，空列表不等于「还没有项目」。 */
+  loaded: boolean;
+  /** 最近一轮为什么没拉成，给人看的一句；拉成就清掉。是「本机不在线」时界面先看 hubOffline，那边说得更细。 */
+  linkProblem: LinkProblem | null;
   projects: ProjectView[];
   projectId: string | null;
   tasks: TaskListItem[];
@@ -27,7 +38,8 @@ interface State extends MachineState {
   /** 换过几次连接（换地址、换 key、换电脑都算）。页面拿它认出「我是上一台的」。 */
   generation: number;
 
-  setOnline: (b: boolean) => void;
+  /** 一轮拉取的结果：成了是 null。 */
+  setLink: (problem: LinkProblem | null) => void;
   /** 换了连接：上一台的项目、任务、分组和连接状态一并清掉，不留着冒充新连接的数据。 */
   resetConnection: (next?: Partial<MachineState & Pick<State, "projects" | "projectId" | "tasks" | "groups">>) => void;
   setMachineState: (next: Partial<MachineState>) => void;
@@ -47,7 +59,7 @@ export const useStore = create<State>((set) => ({
   ...CLEARED,
   generation: 0,
 
-  setOnline: (online) => set({ online }),
+  setLink: (linkProblem) => set(linkProblem ? { online: false, linkProblem } : { online: true, loaded: true, linkProblem: null }),
   resetConnection: (next) => set((s) => ({ ...CLEARED, ...next, generation: s.generation + 1 })),
   setMachineState: (next) => set(next),
   setHubOffline: (hubOffline) => set({ hubOffline }),

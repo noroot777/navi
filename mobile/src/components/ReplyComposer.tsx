@@ -6,7 +6,7 @@ import { Pressable, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { ScheduledMessage, TaskListItem } from "@navi/shared";
 import { useAndroidKeyboardOverlap, useKeyboardVisible } from "@/lib/keyboard";
-import { fonts, radius, useTheme } from "@/lib/theme";
+import { fonts, useTheme } from "@/lib/theme";
 import type { DraftUpdate } from "@/lib/useDraft";
 import { DateTimeButton } from "@/components/DateTimeField";
 import { MonitorStrip } from "@/components/MonitorStrip";
@@ -60,12 +60,11 @@ export function ReplyComposer({
           paddingBottom: bottomInset + 12,
           borderTopWidth: 1,
           borderTopColor: theme.line,
-          backgroundColor: theme.panel,
+          backgroundColor: theme.bg,
         }}
       >
-        <Ionicons name="archive" size={14} color={theme.faint} />
         <Text style={{ color: theme.faint, fontSize: 13, fontFamily: fonts.body }}>
-          {dispatchedWorker ? "已由所属团队归档" : "已归档——取消归档后可继续对话"}
+          {dispatchedWorker ? "已由所属团队归档" : "取消归档后可以继续对话"}
         </Text>
       </View>
     );
@@ -82,7 +81,7 @@ export function ReplyComposer({
         marginBottom: keyboardOverlap,
         borderTopWidth: 1,
         borderTopColor: theme.line,
-        backgroundColor: theme.panel,
+        backgroundColor: theme.bg,
         gap: 8,
       }}
     >
@@ -107,7 +106,7 @@ export function ReplyComposer({
           value={input}
           onChangeText={onInputChange}
           accessibilityLabel="回复这个任务"
-          placeholder={queueing ? "任务进行中，发送即排队，跑完自动发出…" : "回复（续接会话）…"}
+          placeholder={queueing ? "正在跑，发送后排队等它" : "回复"}
           placeholderTextColor={theme.faint}
           multiline
           style={{
@@ -115,57 +114,44 @@ export function ReplyComposer({
             minHeight: 42,
             maxHeight: 120,
             color: theme.ink,
-            backgroundColor: theme.bg,
-            borderWidth: 1,
-            borderColor: theme.line,
-            borderRadius: radius.lg,
-            paddingHorizontal: 12,
-            paddingVertical: 9,
-            fontSize: 15,
+            backgroundColor: theme.raised,
+            borderRadius: 21,
+            paddingHorizontal: 16,
+            paddingTop: 10,
+            paddingBottom: 10,
+            fontSize: 16,
             fontFamily: fonts.body,
           }}
         />
-        {/* 🕐 定时发送：对 running 任务也允许排定时（后端允许），故只看是否有文字 */}
-        <DateTimeButton
-          defaultValue={() => new Date(Date.now() + 3600_000)}
-          minimumDate={new Date()}
-          disabled={!enabled}
-          onPick={(at) => onSend(at)}
-        >
-          <View
-            style={{
-              width: 44,
-              height: 42,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.lg,
-              borderWidth: 1,
-              borderColor: theme.line,
-              opacity: enabled ? 1 : 0.4,
-            }}
+        {/* 定时发送：对 running 任务也允许排定时（后端允许），写了字才摆出来。 */}
+        {enabled ? (
+          <DateTimeButton
+            defaultValue={() => new Date(Date.now() + 3600_000)}
+            minimumDate={new Date()}
+            onPick={(at) => onSend(at)}
           >
-            <Ionicons name="time-outline" size={18} color={theme.muted} />
-          </View>
-        </DateTimeButton>
+            <View style={{ width: 36, height: 42, alignItems: "center", justifyContent: "center" }}>
+              <Ionicons name="time-outline" size={22} color={theme.muted} />
+            </View>
+          </DateTimeButton>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={queueing ? "排队发送" : "发送回复"}
+          accessibilityState={{ disabled: !enabled }}
           onPress={() => onSend()}
           disabled={!enabled}
+          hitSlop={4}
           style={{
-            minWidth: 58,
+            width: 42,
             height: 42,
             alignItems: "center",
             justifyContent: "center",
-            paddingHorizontal: 14,
-            borderRadius: radius.lg,
-            backgroundColor: theme.accent,
-            opacity: enabled ? 1 : 0.4,
+            borderRadius: 21,
+            backgroundColor: enabled ? theme.accent : theme.raised,
           }}
         >
-          <Text style={{ color: theme.accentFg, fontSize: 14, fontFamily: fonts.bodySemi }}>
-            {queueing ? "排队" : "发送"}
-          </Text>
+          <Ionicons name="arrow-up" size={22} color={enabled ? theme.accentFg : theme.faint} />
         </Pressable>
       </View>
     </View>

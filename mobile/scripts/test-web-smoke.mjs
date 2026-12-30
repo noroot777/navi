@@ -73,7 +73,7 @@ function fixture(path) {
   if (process.env.SMOKE_DEBUG) console.log("    [fixture] 未覆盖", path);
   return {};
 }
-const ROUTES = ["/", "/groups", "/new", "/settings", "/project-new"];
+const ROUTES = ["/", "/groups", "/new", "/settings", "/connect", "/project-new"];
 // 首页得真把假后端给的那条任务渲染出来，才算数据链路通了，而不只是空壳挂载。
 const EXPECT = { "/": "冒烟任务" };
 

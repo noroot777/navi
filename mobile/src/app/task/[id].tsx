@@ -3,14 +3,13 @@ import {
   View,
   Text,
   ScrollView,
-  Pressable,
   KeyboardAvoidingView,
   Alert,
   ActivityIndicator,
   RefreshControl,
   AppState,
 } from "react-native";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
@@ -22,18 +21,18 @@ import { keyboardAvoidingBehavior, useKeyboardOffset } from "@/lib/keyboard";
 import { useStickyBottom } from "@/lib/scroll";
 import { useTheme, radius } from "@/lib/theme";
 import { useDraft } from "@/lib/useDraft";
-import { Ionicons } from "@expo/vector-icons";
 import { Conversation } from "@/components/Conversation";
 import { QuestionCard } from "@/components/QuestionCard";
 import { DuetTaskDetail } from "@/components/DuetTaskDetail";
 import { TeamTaskDetail } from "@/components/team/TeamTaskDetail";
 import { TaskDetailHeader } from "@/components/TaskDetailHeader";
+import { TaskNav } from "@/components/TaskNav";
 import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
+import { TaskBrief } from "@/components/TaskBrief";
 import { ReplyComposer } from "@/components/ReplyComposer";
-import { HubOfflineBanner } from "@/components/HubOfflineBanner";
+import { LinkBanner } from "@/components/LinkBanner";
 import { MachinePage } from "@/components/MachinePage";
-import { canArchive } from "@navi/shared";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
 import type { Session, ScheduledMessage, Task } from "@navi/shared";
 import type { LogLine } from "@/lib/log";
@@ -44,13 +43,13 @@ const CONV_POLL_MS = 3000;
 // 待发送消息（定时发送）刷新节奏 —— 比会话慢，且与任务是否运行无关。
 const PENDING_POLL_MS = 8000;
 
-// 三种任务页共用顶上那一句「你的 Navi 不在线」。
+// 三种任务页共用顶上那一句「连不上 / 不在线」。
 export default function TaskDetailScreen() {
   const theme = useTheme();
   return (
     <MachinePage>
       <View style={{ flex: 1, backgroundColor: theme.bg }}>
-        <HubOfflineBanner />
+        <LinkBanner />
         <TaskDetail />
       </View>
     </MachinePage>
@@ -413,31 +412,9 @@ function TaskDetail() {
       behavior={keyboardAvoidingBehavior}
       keyboardVerticalOffset={keyboardOffset}
     >
-      <Stack.Screen
-        options={{
-          title: "",
-          headerRight: dispatchedWorker
-            ? undefined
-            : () => (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 18 }}>
-                  {task.archived ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel="取消归档" onPress={onUnarchive} hitSlop={12}>
-                      <Ionicons name="archive" size={20} color={theme.accent} />
-                    </Pressable>
-                  ) : canArchive(status) ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel="归档任务" onPress={onArchive} hitSlop={12}>
-                      <Ionicons name="archive-outline" size={20} color={theme.muted} />
-                    </Pressable>
-                  ) : null}
-                  <Pressable accessibilityRole="button" accessibilityLabel="删除任务" onPress={confirmDelete} hitSlop={12}>
-                    <Ionicons name="trash-outline" size={20} color={theme.danger} />
-                  </Pressable>
-                </View>
-              ),
-        }}
-      />
+      <TaskNav task={task} onArchive={onArchive} onUnarchive={onUnarchive} onDelete={confirmDelete} />
 
-      {/* Frozen header: status + stage + title + metadata (stays put while conversation scrolls) */}
+      {/* 标题和主操作钉在顶上，会话在下面滚 */}
       <TaskDetailHeader
         task={task}
         action={action}
@@ -466,17 +443,7 @@ function TaskDetail() {
       >
         {/* Objective */}
         {body ? (
-          <View
-            style={{
-              backgroundColor: theme.panel,
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: theme.line,
-              padding: 12,
-            }}
-          >
-            <MarkdownText value={body} style={{ color: theme.muted, fontSize: 14, lineHeight: 20 }} />
-          </View>
+          <TaskBrief value={body} />
         ) : null}
 
         {/* Conversation (polled from the session .md) */}
@@ -494,7 +461,7 @@ function TaskDetail() {
 
         {lines.length === 0 && !task.question && commandResult?.taskId !== id ? (
           <Text style={{ color: theme.faint, fontSize: 13, textAlign: "center", paddingTop: 20 }}>
-            还没有输出 — 点上方「{action.label}」开始
+            {action.canClick ? `还没有输出，点上面的「${action.label}」开始` : "还没有输出"}
           </Text>
         ) : null}
 

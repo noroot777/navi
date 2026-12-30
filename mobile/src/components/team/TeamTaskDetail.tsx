@@ -10,10 +10,9 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { Stack, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  canArchive,
   type Group,
   type Session,
   type TaskListItem,
@@ -38,8 +37,9 @@ import type { LogLine } from "@/lib/log";
 import { useStore } from "@/lib/store";
 import { fonts, radius, useTheme } from "@/lib/theme";
 import { Conversation, type ConversationInsertion } from "@/components/Conversation";
-import { MarkdownText } from "@/components/MarkdownText";
 import { QuestionCard } from "@/components/QuestionCard";
+import { TaskBrief } from "@/components/TaskBrief";
+import { TaskNav } from "@/components/TaskNav";
 import { TeamOverview } from "./TeamOverview";
 import { TeamWorkerBatchCard } from "./TeamWorkerBatchCard";
 
@@ -249,27 +249,7 @@ export function TeamTaskDetail({
       behavior={keyboardAvoidingBehavior}
       keyboardVerticalOffset={keyboardOffset}
     >
-      <Stack.Screen
-        options={{
-          title: "团队",
-          headerRight: () => (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 18 }}>
-              {task.archived ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="取消归档" onPress={onUnarchive} hitSlop={10}>
-                  <Ionicons name="archive" size={20} color={theme.accent} />
-                </Pressable>
-              ) : canArchive(task.status) ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="归档团队" onPress={onArchive} hitSlop={10}>
-                  <Ionicons name="archive-outline" size={20} color={theme.muted} />
-                </Pressable>
-              ) : null}
-              <Pressable accessibilityRole="button" accessibilityLabel="删除团队任务" onPress={onDelete} hitSlop={10}>
-                <Ionicons name="trash-outline" size={20} color={theme.danger} />
-              </Pressable>
-            </View>
-          ),
-        }}
-      />
+      <TaskNav task={task} workers={workers} onArchive={onArchive} onUnarchive={onUnarchive} onDelete={onDelete} />
 
       {/* 量可视区用的一层，见 lib/scroll.ts。 */}
       <View ref={sticky.viewportRef} style={{ flex: 1 }}>
@@ -300,34 +280,13 @@ export function TeamTaskDetail({
           onKillCua={confirmKillCua}
         />
 
-        {body ? (
-          <View
-            style={{
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: theme.line,
-              backgroundColor: theme.panel,
-              padding: 12,
-            }}
-          >
-            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.monoMed, marginBottom: 7 }}>原始需求</Text>
-            <MarkdownText value={body} style={{ color: theme.muted, fontSize: 14, lineHeight: 20 }} />
-          </View>
-        ) : null}
+        {body ? <TaskBrief value={body} /> : null}
 
         {task.question ? (
           <QuestionCard task={task} cardRef={questionRef} onFocusInput={revealQuestion} />
         ) : null}
 
         <View style={{ gap: 9 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text style={{ flex: 1, color: theme.ink, fontSize: 16, fontFamily: fonts.displayMd }}>
-              调度者会话
-            </Text>
-            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
-              3s 轮询
-            </Text>
-          </View>
           <Conversation
             lines={lines}
             sessions={sessions}
@@ -336,7 +295,7 @@ export function TeamTaskDetail({
           />
           {lines.length === 0 && batches.length === 0 && !task.question ? (
             <Text style={{ color: theme.faint, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>
-              还没有调度记录。点“运行”让调度者读需求、拆活并派出执行者。
+              还没有调度记录。点「运行」让调度者读需求、拆活并派出执行者。
             </Text>
           ) : null}
         </View>

@@ -1,9 +1,11 @@
 // Backend base URL — the one piece of config the user sets. Persisted in
 // AsyncStorage and cached in-module so the api/sse layers can read it
-// synchronously after `loadBaseURL()` has run once at boot.
+// synchronously after `loadBaseURL()` has run once at boot. The key next to it lives
+// in the Keychain (secretStore.native.ts).
 import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { readStoredKey, STORED_KEYS } from "./storedKeys";
+import { secretStore } from "./secretStore";
+import { readSecretKey, readStoredKey, STORED_KEYS } from "./storedKeys";
 import { isConnectionKind, type ConnectionKind } from "./connection";
 import { nextEpoch } from "./freshness";
 import { parseMachineRecord, type MachineRef } from "./machines";
@@ -72,25 +74,31 @@ export async function loadBaseURL(): Promise<string | null> {
   return cached;
 }
 
+/** 在 loadBaseURL 之后调。 */
 export async function loadApiKey(): Promise<string | null> {
-  cachedKey = await readStoredKey(AsyncStorage, STORED_KEYS.apiKey);
+  cachedKey = await readSecretKey(secretStore, AsyncStorage, STORED_KEYS.apiKey);
+  // 删掉 app 重装，钥匙串里那把还在、地址已经没了：说不清是哪台的，扔掉。
+  if (cachedKey && !cached) {
+    cachedKey = null;
+    await secretStore.removeItem(TOKEN_KEY).catch(() => {});
+  }
   return cachedKey;
 }
 
 /**
  * 换一个连接：地址、key、连法三样一起换，只有这一个写口。内存里的三样同步换掉并开新的一代（freshness.ts），
- * 之后才落盘 —— 落盘要等，等的这一会儿里上一代的应答回来也写不进当前状态。
+ * 之后才落盘 —— 落盘要等，等的这一会儿里上一代的应答回来也写不进当前状态。地址给空串 = 断开，存着的一起删。
  */
 export async function switchConnection(next: { baseURL: string; apiKey: string; kind: ConnectionKind }): Promise<void> {
   const url = normalize(next.baseURL);
   const key = next.apiKey.trim();
-  cached = url;
+  cached = url || null;
   cachedKey = key || null;
   cachedConnection = next.kind;
   nextEpoch();
   await Promise.all([
-    AsyncStorage.setItem(KEY, url),
-    key ? AsyncStorage.setItem(TOKEN_KEY, key) : AsyncStorage.removeItem(TOKEN_KEY),
+    url ? AsyncStorage.setItem(KEY, url) : AsyncStorage.removeItem(KEY),
+    key ? secretStore.setItem(TOKEN_KEY, key) : secretStore.removeItem(TOKEN_KEY),
     AsyncStorage.setItem(STORED_KEYS.connection.current, next.kind),
   ]);
 }

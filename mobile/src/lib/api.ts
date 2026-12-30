@@ -1,6 +1,7 @@
 // REST client — the single-task subset of the navi web api (web/src/api.ts),
 // re-pointed at a configurable base URL. RN's fetch is a native client (no
 // browser CORS), so it talks straight to the backend over Tailscale.
+import { Platform } from "react-native";
 import type {
   AppSettings,
   ArchiveCleanupReport,
@@ -26,7 +27,7 @@ import type {
   ReviewDispatchInput,
 } from "@navi/shared";
 import { withHubMachine, type HubMachineView } from "@navi/shared/hub";
-import type { AuthState, PairClaim, PairTicket } from "@navi/shared/multiuser";
+import type { AuthState, PairClaim, PairTicket, RemoteAccessView } from "@navi/shared/multiuser";
 import type { CliModelCatalog } from "@navi/shared/cli-presets";
 import type { ProjectBranches } from "@navi/shared/task-branch";
 import { normalizeMonitorDto } from "@navi/shared/monitor";
@@ -112,6 +113,10 @@ export type DuetTranscriptGate = {
 
 export type DuetTranscriptEntry = DuetTranscriptTurn | DuetTranscriptGate;
 
+/** 配对时报给电脑那边的名字：机主靠它认出「就是我手上这台」。网页导出版不报，让服务端按浏览器认。 */
+const DEVICE_NAME =
+  Platform.OS === "ios" ? "iPhone · Navi app" : Platform.OS === "android" ? "Android · Navi app" : undefined;
+
 function base(): string {
   const b = getBaseURL();
   if (!b) throw new Error("未配置后端地址");
@@ -120,18 +125,32 @@ function base(): string {
 
 export { ApiError } from "./request";
 
-// 保存之前的探针（显式传地址，还不属于任何连接）用的读法。
-const j = async (r: Response) => {
-  if (!r.ok) throw failure(r.status, await r.text());
-  return r.json();
-};
+// 凭证只走 Authorization 头。不让系统的 cookie 罐参与：配对时服务端也会发一个 cookie，留着它，探地址时就分不清
+// 「这台不用凭证」和「认的是罐子里那个」，断开以后也还进得去。网页导出版跑在 Navi 自己的页面里，照旧用页面的登录。
+const NO_COOKIES: RequestInit = Platform.OS === "web" ? {} : { credentials: "omit" };
 
-/** 配对那两条的失败是要给人看的(「这个地址还不认得」「等着的太多了」),取服务端写好的那句话。 */
-const jSaid = async (r: Response) => {
-  if (r.ok) return r.json();
-  const body = (await r.json().catch(() => null)) as { error?: string } | null;
-  throw new Error(body?.error ?? String(r.status));
-};
+// 等应答头最多这么久。关掉 Tailscale 之后连接会一直挂着，不设就要一分钟才说得出「连不上」。
+const PROBE_TIMEOUT_MS = 6_000;
+const PULL_TIMEOUT_MS = 12_000;
+
+function answerWithin(ms: number, send: (signal: AbortSignal) => Promise<Response>): Promise<Response> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), ms);
+  return send(abort.signal).finally(() => clearTimeout(timer));
+}
+
+// 保存之前用的几条：地址显式传，还不属于任何连接。失败的消息同样取服务端写好的那句。
+const knockOn = (url: string, path: string, init?: RequestInit) =>
+  answerWithin(PROBE_TIMEOUT_MS, (signal) => fetch(`${url.replace(/\/+$/, "")}/api${path}`, { ...NO_COOKIES, ...init, signal }))
+    .then(async (r) => {
+      if (!r.ok) throw failure(r.status, await r.text());
+      return r.json();
+    });
+const post = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
 
 /** 配了 key 就每请求带上:多人模式是个人 key,自用模式是配对时发给这台手机的凭证(或访问密钥)。 */
 const authHeader = (): Record<string, string> => {
@@ -141,7 +160,10 @@ const authHeader = (): Record<string, string> => {
 
 // 走当前连接的请求只有这一个出口，读完整个正文、核对过连接还是这一代才交付（request.ts）。
 const deps: CallDeps = {
-  fetch: (url, init) => fetch(url, init),
+  // 只给读设时限：写的那几条（跑、归档、删）可能真要这么久，掐断了反而不知道做没做成。
+  fetch: (url, init) => init.method && init.method !== "GET"
+    ? fetch(url, { ...NO_COOKIES, ...init })
+    : answerWithin(PULL_TIMEOUT_MS, (signal) => fetch(url, { ...NO_COOKIES, ...init, signal })),
   base,
   authHeader,
   machineId: currentMachine.requestId,
@@ -161,32 +183,24 @@ export const api = {
   patchSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
     call("/settings", { method: "PATCH", body: JSON.stringify(patch) }),
 
-  // Connectivity probe — used by the settings screen BEFORE a URL is saved, so it
-  // takes an explicit url and bypasses the cached base().
-  health: (url: string): Promise<{ ok: boolean; ts: string }> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/health`).then(j),
-
-  // 身份探针 —— 设置页在保存之前用它验一把 key(url/key 都还没落 AsyncStorage,
-  // 所以显式传进来)。/api/auth/state 是免鉴权的:它正是用来问「这台要不要登录」的。
+  // 身份探针 —— 连接页在保存之前用它问「这台是什么、要不要登录」和验 key。/api/auth/state 免鉴权。
   authState: (url: string, key: string): Promise<AuthState> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/auth/state`, {
-      headers: key ? { authorization: `Bearer ${key}` } : {},
-    }).then(j),
+    knockOn(url, "/auth/state", key ? { headers: { authorization: `Bearer ${key}` } } : {}),
 
-  // 自用模式的设备配对:递一张申请,等机主在电脑上点「允许」,再来领这台手机的凭证。
-  // 和上面两条一样发生在保存之前,所以地址显式传。
-  pairOpen: (url: string, name?: string): Promise<PairTicket> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/auth/pair`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    }).then(jSaid),
+  // 自用模式的设备配对，同样发生在保存之前：递一张申请、等机主在电脑上点「允许」再来领凭证；
+  // 或者扫了电脑上的二维码，拿里面那个一次性的码直接换。
+  pairOpen: (url: string): Promise<PairTicket> => knockOn(url, "/auth/pair", post({ name: DEVICE_NAME })),
   pairClaim: (url: string, ticket: { id: string; secret: string }): Promise<PairClaim> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/auth/pair/claim`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: ticket.id, secret: ticket.secret }),
-    }).then(jSaid),
+    knockOn(url, "/auth/pair/claim", post({ id: ticket.id, secret: ticket.secret })),
+  pairRedeem: (url: string, code: string): Promise<{ token: string }> =>
+    knockOn(url, "/auth/pair/redeem", post({ code, name: DEVICE_NAME })),
+
+  /** 从电脑的设备名册里退出：断开以后，这台手机的凭证当场作废。只有配对进来的那种才在名册里。 */
+  leave: async (): Promise<void> => {
+    const { devices } = await call<RemoteAccessView>("/remote-access");
+    const me = devices.find((device) => device.current);
+    if (me) await call(`/remote-access/devices/${encodeURIComponent(me.id)}`, { method: "DELETE" });
+  },
 
   // 同一条端点的「已经连上了」版本:用存好的地址和 key 问「我是谁、我的目录在哪」。
   // 新建项目那一屏靠它决定路径框要不要锁前缀(多人模式下服务端只收我目录里的路径)。

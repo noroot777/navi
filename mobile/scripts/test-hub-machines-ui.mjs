@@ -145,14 +145,14 @@ try {
     await page.context().close();
   }
 
-  // —— 问不到名单：说原因，能去设置；通了自己往下走 ——
+  // —— 问不到名单：说原因，能去重新连接；通了自己往下走 ——
   {
     hub.denied = true;
     const page = await open([MAC], "/new");
     await page.getByText(/^这把 key 不能用了/).waitFor();
     await shot(page, "denied");
-    await press(page, "去设置");
-    await page.getByRole("button", { name: "测试并保存" }).waitFor();
+    await press(page, "重新连接");
+    await page.getByLabel("地址", { exact: true }).filter({ visible: true }).waitFor();
     await page.goto(`${origin}${BASE}/`);
     await page.getByText(/^这把 key 不能用了/).waitFor();
     hub.denied = false;
@@ -192,6 +192,13 @@ try {
   await see(page, "书房 Mac");
   assert.deepEqual(hub.seen, [], "没选之前不发业务请求");
   await shot(page, "pick");
+  // 还没选也进得去设置（换一个连接、断开都在那里），不会被弹回来。
+  await press(page, "打开设置");
+  await page.getByRole("button", { name: "断开连接" }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(new URL(page.url()).pathname, `${BASE}/settings`);
+  await page.goBack();
+  await see(page, "选一台电脑");
   hub.machines = [MAC, WIN];
   await press(page, /^台式机/);
   await see(page, "bbbb2222 上的任务");
@@ -298,7 +305,7 @@ try {
   const making = {
     enter: () => press(page, "新建任务"),
     field: () => body(page),
-    submit: async () => { await press(page, "仅创建"); await press(page, "创建任务"); },
+    submit: async () => { await press(page, /^什么时候跑：/); await press(page, "仅创建"); await press(page, "创建任务"); },
   };
   const answering = {
     enter: () => page.getByText("bbbb2222 上的提问").filter({ visible: true }).first().click(),

@@ -6,9 +6,9 @@
 // outer Pressable's long-press/double-tap isn't swallowed by Text's own gesture.
 //
 // Parsing lives in @/lib/markdown (pure, unit-tested); this file is the view only.
-import { View, Text, Linking, type TextStyle } from "react-native";
+import { ScrollView, View, Text, Linking, type TextStyle } from "react-native";
 import { useTheme, fonts, radius, type Theme } from "@/lib/theme";
-import { parseBlocks, parseInline, type Span } from "@/lib/markdown";
+import { columnWidths, parseBlocks, parseInline, type Span } from "@/lib/markdown";
 
 function Inline({ spans, theme, codeSize }: { spans: Span[]; theme: Theme; codeSize: number }) {
   return (
@@ -19,9 +19,9 @@ function Inline({ spans, theme, codeSize }: { spans: Span[]; theme: Theme; codeS
           onPress={s.href ? () => { Linking.openURL(s.href!).catch(() => {}); } : undefined}
           suppressHighlighting={s.href ? true : undefined}
           style={[
-            s.bold ? { fontWeight: "700" as const } : null,
+            s.bold ? { fontFamily: fonts.bodySemi } : null,
             s.italic ? { fontStyle: "italic" as const } : null,
-            s.code ? { fontFamily: fonts.mono, fontSize: codeSize, color: theme.accent } : null,
+            s.code ? { fontFamily: fonts.code, fontSize: codeSize, color: theme.accent } : null,
             s.href ? { color: theme.accent, textDecorationLine: "underline" as const } : null,
           ]}
         >
@@ -29,6 +29,42 @@ function Inline({ spans, theme, codeSize }: { spans: Span[]; theme: Theme; codeS
         </Text>
       ))}
     </>
+  );
+}
+
+/** 列宽先算好再按行画，各行才对得齐；比屏幕宽就横着滑。 */
+function Table({ head, rows, base, size, theme, selectable }: {
+  head: string[];
+  rows: string[][];
+  base: TextStyle;
+  size: number;
+  theme: Theme;
+  selectable: boolean;
+}) {
+  const text = size - 1;
+  const widths = columnWidths(head, rows).map((em) => Math.ceil(em * text) + 20);
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+      <View>
+        {[head, ...rows].map((row, i) => (
+          <View key={i} style={{ flexDirection: "row", borderBottomWidth: 1, borderBottomColor: theme.line }}>
+            {row.map((cell, col) => (
+              <Text
+                key={col}
+                selectable={selectable}
+                style={[
+                  base,
+                  { width: widths[col], paddingRight: 20, paddingVertical: 7, fontSize: text, lineHeight: text + 7 },
+                  i === 0 ? { fontFamily: fonts.bodySemi } : null,
+                ]}
+              >
+                <Inline spans={parseInline(cell)} theme={theme} codeSize={text - 1} />
+              </Text>
+            ))}
+          </View>
+        ))}
+      </View>
+    </ScrollView>
   );
 }
 
@@ -46,12 +82,15 @@ export function MarkdownText({
   const size = (base.fontSize as number) ?? 14;
   const blocks = parseBlocks(value);
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ gap: 10 }}>
       {blocks.map((b, i) => {
+        if (b.kind === "table") {
+          return <Table key={i} head={b.head} rows={b.rows} base={base} size={size} theme={theme} selectable={selectable} />;
+        }
         if (b.kind === "heading") {
           const hs = b.level === 1 ? size + 4 : b.level === 2 ? size + 2 : size + 1;
           return (
-            <Text key={i} selectable={selectable} style={[base, { fontSize: hs, lineHeight: hs + 6, fontWeight: "700" }]}>
+            <Text key={i} selectable={selectable} style={[base, { fontSize: hs, lineHeight: hs + 6, fontFamily: fonts.bodySemi }]}>
               <Inline spans={parseInline(b.text)} theme={theme} codeSize={size - 1} />
             </Text>
           );
@@ -69,7 +108,7 @@ export function MarkdownText({
                 paddingVertical: 8,
               }}
             >
-              <Text selectable={selectable} style={[base, { fontFamily: fonts.mono, fontSize: size - 1, lineHeight: 19 }]}>
+              <Text selectable={selectable} style={[base, { fontFamily: fonts.code, fontSize: size - 1, lineHeight: 19 }]}>
                 {b.text}
               </Text>
             </View>

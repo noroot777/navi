@@ -1,4 +1,4 @@
-// 手机端本机存储（AsyncStorage）里的键。项目改过两次名（harness → ash → navi），老版本存下的
+// 手机端本机存储里的键（凭证在钥匙串，其余在 AsyncStorage）。项目改过两次名（harness → ash → navi），老版本存下的
 // 服务器地址和 key 还挂在旧名上：读的时候新键没有就按顺序找旧键，找到了挪到新键、旧的删掉。
 //
 // 旧键是兼容值：批量改名时别把它们也换成 navi，不然旧数据就没人认了。
@@ -45,4 +45,29 @@ export async function readStoredKey(
     }
   }
   return value;
+}
+
+/**
+ * 读凭证：在 `secret`（钥匙串）里。早先它和别的设置一起明文放在 `plain` 里，还在那儿的挪过来、原地删掉；
+ * 挪不成时照样返回、原地留着下次再挪。两边是同一处时（网页）就是普通的读。
+ */
+export async function readSecretKey(
+  secret: KeyValueStore,
+  plain: KeyValueStore,
+  names: { current: string; legacy: readonly string[] },
+): Promise<string | null> {
+  if (secret === plain) return readStoredKey(plain, names);
+  const kept = await secret.getItem(names.current).catch((error) => {
+    console.warn("[navi] 钥匙串读不出来，这次当作没存过", error);
+    return null;
+  });
+  const old = await readStoredKey(plain, names);
+  if (old === null) return kept;
+  try {
+    if (kept === null) await secret.setItem(names.current, old);
+    await plain.removeItem(names.current);
+  } catch (error) {
+    console.warn("[navi] 凭证这次没挪进钥匙串，下次启动再挪", error);
+  }
+  return kept ?? old;
 }

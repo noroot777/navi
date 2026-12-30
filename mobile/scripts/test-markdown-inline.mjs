@@ -4,7 +4,7 @@
 // 写的目的地是**它自己机器上的路径**(`output/shot.png`)。按链接解析会得到一个点下去只能
 // 静默失败的死链接,外加一个孤零零的「!」—— 看不见图是功能没做,但不该表现成「看着像能点」。
 import assert from "node:assert/strict";
-import { parseInline } from "../src/lib/markdown.ts";
+import { columnWidths, parseBlocks, parseInline } from "../src/lib/markdown.ts";
 
 assert.deepEqual(
   parseInline("看这张：![预览](output/shot.png) 完了"),
@@ -42,4 +42,21 @@ for (const destination of ["file:///Users/fjh/a.png", "data:image/png;base64,AAA
   assert.deepEqual(parseInline(`![本机](${destination})`), [{ text: "本机" }], destination);
 }
 
-console.log("手机端行内解析回归通过(图片不再变成死链接)");
+// 表格：竖线拆成格子、分隔行不露面；少的格补空、多的不要；格子里转义的竖线还是竖线。
+assert.deepEqual(
+  parseBlocks("前面\n| 语言 | 行数 |\n| --- | ---: |\n| `a\\|b` | 1 |\n| Go |\n| C | 2 | 多 |\n\n后面"),
+  [
+    { kind: "para", text: "前面" },
+    { kind: "table", head: ["语言", "行数"], rows: [["`a|b`", "1"], ["Go", ""], ["C", "2"]] },
+    { kind: "para", text: "后面" },
+  ],
+);
+assert.deepEqual(parseBlocks("语言 | 行数\n--- | ---\nGo | 1")[0], { kind: "table", head: ["语言", "行数"], rows: [["Go", "1"]] }, "两头不写竖线的也认");
+// 正文里带竖线的一句、底下一条分隔线：不是表格。
+assert.deepEqual(parseBlocks("a | b\n---").map((block) => block.kind), ["para"]);
+assert.deepEqual(parseBlocks("#### 小节")[0], { kind: "heading", level: 4, text: "小节" });
+// 列宽照最宽的那格（记号不算），到顶为止、不窄过两个字。
+assert.deepEqual(columnWidths(["语言", "说明"], [["**中文字**", "很".repeat(40)], ["", ""]]), [3, 15]);
+assert.deepEqual(columnWidths(["#"], [["1"]]), [2]);
+
+console.log("手机端 Markdown 解析回归通过(图片不再变成死链接，表格拆得出行列)");

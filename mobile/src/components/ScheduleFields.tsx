@@ -26,7 +26,7 @@ export function ScheduleFields({
     return (
       <View style={{ gap: 8 }}>
         <DateTimeField value={at} onChange={onAt} minimumDate={new Date()} />
-        <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.mono }}>
+        <Text style={{ color: theme.faint, fontSize: 12, fontFamily: fonts.body }}>
           将于 {formatInstant(at.toISOString())} 运行
         </Text>
       </View>
@@ -40,7 +40,7 @@ export function ScheduleFields({
         placeholder="分 时 日 月 周"
         autoCapitalize="none"
         autoCorrect={false}
-        style={{ fontFamily: fonts.mono }}
+        style={{ fontFamily: fonts.code }}
       />
       <Text style={{ color: theme.faint, fontSize: 12 }}>{CRON_EXAMPLES}</Text>
     </View>
