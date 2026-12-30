@@ -145,7 +145,7 @@ await says(submitKey(world({}), MAC, "user", "k"), /^连不上/);
 const page = readFileSync(new URL("../src/app/connect.tsx", import.meta.url), "utf8");
 assert.doesNotMatch(page, /authState|setBaseURL|setApiKey/, "怎么判只在 connect.ts，换连接只经 connectTo");
 const links = readFileSync(new URL("../src/lib/links.ts", import.meta.url), "utf8");
-const doc = /\/blob\/main\/(mobile\/[^"]+)/.exec(links)?.[1];
+const doc = /\/blob\/main\/(ios\/[^"]+)/.exec(links)?.[1];
 assert.ok(doc && existsSync(new URL(`../../${doc}`, import.meta.url)), "「隐私说明」点得开");
 
 console.log("PASS connect: typed addresses, probing without a key, pairing vs keys, plaintext Hub refused before any key leaves, saved credentials only go back to the same address, and each failure says its own reason");

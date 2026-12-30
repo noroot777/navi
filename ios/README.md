@@ -1,0 +1,58 @@
+# Navi iOS 应用
+
+SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题、看审查结论、归档。
+
+它自己不跑任何东西，也没有官方服务器，只连你自己的 Navi。
+
+## 连上自己的 Navi
+
+打开应用，填一个地址：
+
+| 你的情况 | 填什么 | 接着 |
+|---|---|---|
+| 手机和电脑都装了 Tailscale | 电脑的 Tailscale 地址或机器名，如 `100.92.1.2`、`mac-mini` | 在电脑上点「允许」 |
+| 手机和电脑在同一个 Wi-Fi | 电脑的局域网地址，如 `192.168.1.5` | 在电脑上点「允许」 |
+| 自己部署了 Hub（见 `docs/hub.md`） | Hub 的网址，如 `navi.example.com` | 填你在 Hub 上的 key |
+
+端口是 4317 时不用写。也可以在电脑上打开「设置 → 默认规则 → 远程访问 → 扫码添加」，用「扫码连接」扫一下。
+
+用 Mac / Windows 桌面版时，电脑上要先打开「设置 → 桌面应用 → 允许其他设备访问」。
+
+局域网里的 http 不加密，只在信得过的网络里用；别把 4317 端口直接开到公网上，出门用 Tailscale 或 Hub。
+
+## 开发
+
+用 Xcode 打开 `ios/Navi.xcodeproj` 直接跑，没有要装的依赖。装到自己手机上，先在「Signing & Capabilities」里选自己的团队，选完那一处改动别提交。
+
+模拟器里的包也要签名（本机签名即可，Xcode 默认就是），不签名的写不进钥匙串，每次打开都得重新连。
+
+加文件不用动工程：`App/` 和 `Core/` 里有什么就编什么。
+
+```bash
+npm run test:ios      # 在仓库根跑：规则和发布脚本，不起模拟器
+```
+
+第一条是 `ios/scripts/test-core.mjs`：同一批样本先用电脑端的 TypeScript 算出答案，再让 Swift 照着对。哪边改了任务状态、会话格式、智能水平这些规则，另一边没跟上就会红。
+
+## 发布到 TestFlight
+
+见 [RELEASE.md](RELEASE.md)。
+
+## 代码在哪
+
+```
+Core/   不碰界面的部分，能在 Mac 上直接测
+  Address / Connecting    随手写的地址 → 该试哪几个网址；找到它、看它怎么认人、拿到凭证
+  Connection              一次连接：直连一台，或者经 Hub 看名下的某一台
+  Desk                    正看着的那台电脑上的东西；换一台就换一个，旧的在途应答写不进新的
+  HTTP / API / Models     请求和形状；经 Hub 的请求都带着是哪一台
+  TaskAttention           一条任务现在怎么说，和电脑侧栏同一套判据（shared/src/task-look.ts）
+  TaskTree                列表怎么排、怎么收起
+  Transcript / Conversation / Markdown   会话原文 → 一段段能画的
+App/    界面
+  AppModel                现在连着哪儿；地址和凭证在钥匙串
+  HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+Tests/  Core 的测试
+```
+
+团队任务、讨论任务在电脑上已经停用，手机上只能看。

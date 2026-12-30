@@ -24,13 +24,11 @@
 ## 每次
 
 ```bash
-cd mobile
-npm install
-npm run release
+npm run release:ios
 ```
 
-版本号改 `app.json` 的 `version`；构建号按时间自动给，不用管。传完等十几分钟，在 App Store Connect 的 TestFlight 里把自己加进内部测试，手机上用 TestFlight 装。内部测试不用审核。
+版本号在 Xcode 里改（Navi → General → Version）；构建号按时间自动给，不用管。传完等十几分钟，在 App Store Connect 的 TestFlight 里把自己加进内部测试，手机上用 TestFlight 装。内部测试不用审核。
 
-不上传、只在本机出 ipa：`npm run release -- --no-upload`。没有账号、只想确认正式包打得出来：`npm run release -- --unsigned`。
+不上传、只在本机出 ipa：`npm run release:ios -- --no-upload`。没有账号、只想确认正式包打得出来：`npm run release:ios -- --unsigned`。
 
 每次的包和日志在 `~/Library/Caches/navi-ios-release/`。

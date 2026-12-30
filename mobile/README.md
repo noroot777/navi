@@ -1,24 +1,8 @@
-# Navi 手机端
+# Navi 手机端（Expo 版）
 
-Expo（SDK 57）/ React Native 写的 iOS 应用：看任务列表和会话、新建和运行任务、回复、答问题、看审查结论、归档。
+Expo（SDK 57）/ React Native 写的那一版。**iPhone 上装的是 [`ios/`](../ios/README.md) 里的原生应用**；这一版留着给两处用：电脑上从 `/mobile` 打开的手机预览（导出成网页），以及以后的 Android。
 
-它自己不跑任何东西，也没有官方服务器，只连你自己的 Navi。
-
-## 连上自己的 Navi
-
-打开应用，填一个地址：
-
-| 你的情况 | 填什么 | 接着 |
-|---|---|---|
-| 手机和电脑都装了 Tailscale | 电脑的 Tailscale 地址或机器名，如 `100.92.1.2`、`mac-mini` | 在电脑上点「允许」 |
-| 手机和电脑在同一个 Wi-Fi | 电脑的局域网地址，如 `192.168.1.5` | 在电脑上点「允许」 |
-| 自己部署了 Hub（见 `docs/hub.md`） | Hub 的网址，如 `navi.example.com` | 填你在 Hub 上的 key |
-
-端口是 4317 时不用写。也可以在电脑上打开「设置 → 默认规则 → 远程访问 → 扫码添加」，用「扫码连接」扫一下。
-
-用 Mac / Windows 桌面版时，电脑上要先打开「设置 → 桌面应用 → 允许其他设备访问」。
-
-局域网里的 http 不加密，只在信得过的网络里用；别把 4317 端口直接开到公网上，出门用 Tailscale 或 Hub。
+连接方法和原生应用一样，见 [`ios/README.md`](../ios/README.md)。
 
 ## 开发
 
@@ -43,10 +27,6 @@ npm run test:connect             # 其余 test:* 见 package.json
 npm run build:mobile             # 在仓库根跑：导出网页版，电脑上从 /mobile 预览
 npm run verify:mobile            # 在仓库根跑：类型 + 导出 + 真浏览器点一遍
 ```
-
-## 发布到 TestFlight
-
-见 [RELEASE.md](RELEASE.md)。
 
 ## 代码在哪
 

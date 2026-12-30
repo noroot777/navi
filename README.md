@@ -96,7 +96,7 @@ npm start            # http://localhost:4317
 
 **全局搜索** — `⌘K` 搜任务标题、正文、会话内容，打字就出结果。
 
-**手机端** — Expo 做的 iOS/Android 客户端，能看任务、回消息、操作队列。
+**手机端** — 原生 iOS 应用，经 Tailscale、局域网或自己部署的 Hub 连上你的电脑，能看任务、回消息、答提问、新建任务。见 [ios/README.md](ios/README.md)。
 
 **重启不丢活** — Agent 进程和 server 解耦。重启时自动检测在跑的任务：能接管的无感接管，不能的拦住不让重启。详见下面的开发章节。
 
@@ -131,7 +131,8 @@ server/   后端 — Hono, SQLite (node:sqlite), Drizzle, SSE
 web/      前端 — React, Vite, Tailwind
 shared/   前后端共享类型
 mcp/      MCP server — agent 调用的工具集
-mobile/   Expo 移动端
+ios/      iOS 应用（SwiftUI）
+mobile/   Expo 版手机端（电脑上的手机预览用它）
 desktop/  Mac 客户端
 scripts/  setup / restart / package 等脚本
 ```

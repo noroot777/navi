@@ -566,7 +566,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 - 手机 app 的「连接」页加一种「Navi Hub」：填域名和个人密钥，Hub 发一个会话，app 以 `Authorization: Bearer <Hub 会话>` 访问。Hub 认这个头，转发前去掉。
 - 本机原有的配对流程照常可用，只在局域网里用，经 Hub 不提供。
 
-**已实现（第 14 节第 9 条）**，代码在 `mobile/src/lib/connection.ts`、`mobile/src/lib/connect.ts`、`mobile/src/app/connect.tsx`，回归 `npm --prefix mobile run test:connect` 和 `test:hub-connection`。实现时补定的几处：
+**已实现（第 14 节第 9 条）**。iPhone 上装的是 `ios/` 里的原生应用，规矩和下面一样，代码在 `ios/Core/Connection.swift`、`Connecting.swift`、`Desk.swift`，回归 `npm run test:ios`；几处换了做法：每台电脑、每次连接各有自己的一份状态，旧的那份还在途的应答写不进新的，不靠代次作废；上次看的是哪台、哪个项目记在手机上。以下写的是 Expo 版，代码在 `mobile/src/lib/connection.ts`、`mobile/src/lib/connect.ts`、`mobile/src/app/connect.tsx`，回归 `npm --prefix mobile run test:connect` 和 `test:hub-connection`。实现时补定的几处：
 
 - **和上面写的不同：app 不另换会话，直接带个人密钥**（`Authorization: Bearer <个人密钥>`）。Hub 的账号层就是多人模式那一层原样复用（2.1），它本来就认 Bearer 个人密钥（`auth/middleware.ts` 的 `bearerActor`），手机连多人模式的 Navi 一直是这么带的。另发一种会话，app 就要多管一种会过期、要续的凭证，存的位置还是同一处，挡不住多少东西；收回照旧靠「重置 key」和停用账号，Hub 转发前把这个头去掉（第 3 节第 3 条）。
 - 不让人选连的是哪一种：连接页只填一个地址，是电脑还是 Hub 由那个地址自己答（`/api/auth/state` 的 `mode=multi` + `workplace=local` 才是 Hub），记在 `navi.connection`。自用的电脑接着走配对（在电脑上点「允许」、扫码，或改填访问密钥），Hub 和多人模式的接着填个人 key。
