@@ -16,7 +16,7 @@ if (process.platform === "win32") {
   process.exit(0);
 }
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -155,20 +155,26 @@ console.log("② 真实投递入口:记账失败很多次,也绝不能把同一�
   const row = pendingMessageRow({ taskId, text: "perform-operation-once", mode: "queued" });
   await db.insert(scheduledMessages).values(row as never);
 
-  const execute = dbClient.execute.bind(dbClient);
+  const transaction = dbClient.transaction.bind(dbClient);
   let injected = 0;
   let faulting = true;
-  (dbClient as { execute: typeof execute }).execute = async (statement) => {
-    if (faulting && typeof statement !== "string"
-      && /^update "scheduled_messages"/i.test(statement.sql)
-      && (statement.args as unknown[] | undefined)?.includes("sent")
-      && (statement.args as unknown[] | undefined)?.includes(row.id)) {
-      injected += 1;
-      // 连续失败约 3 秒(100ms 一拍)—— 比这一轮跑完还久,所以调用点被问到时欠账还在。
-      if (injected >= 30) faulting = false; // 存储恢复:补偿下一拍就该把它补上
-      throw new Error("NAVI_TEST_INJECT_TRANSIENT_MARK_SENT_IO_FAILURE");
-    }
-    return execute(statement);
+  // `markSent` 在事务里写,故障得注在事务自己的 execute 上。
+  (dbClient as { transaction: unknown }).transaction = async (mode: "write" | "read" | "deferred") => {
+    const tx = await transaction(mode);
+    const execute = tx.execute.bind(tx);
+    tx.execute = async (statement) => {
+      if (faulting && typeof statement !== "string"
+        && /^update "scheduled_messages"/i.test(statement.sql)
+        && (statement.args as unknown[] | undefined)?.includes("sent")
+        && (statement.args as unknown[] | undefined)?.includes(row.id)) {
+        injected += 1;
+        // 连续失败约 3 秒(100ms 一拍)—— 比这一轮跑完还久,所以调用点被问到时欠账还在。
+        if (injected >= 30) faulting = false; // 存储恢复:补偿下一拍就该把它补上
+        throw new Error("NAVI_TEST_INJECT_TRANSIENT_MARK_SENT_IO_FAILURE");
+      }
+      return execute(statement);
+    };
+    return tx;
   };
   try {
     await dispatchPendingMessage(row as never, {
@@ -188,7 +194,7 @@ console.log("② 真实投递入口:记账失败很多次,也绝不能把同一�
     check(!after.deliveringSince,
       `租约收干净了(deliveringSince=${after.deliveringSince ?? "已清"}) —— 但不是靠退回重投`);
   } finally {
-    (dbClient as { execute: typeof execute }).execute = execute;
+    (dbClient as { transaction: unknown }).transaction = transaction;
     await db.delete(scheduledMessages).where(eq(scheduledMessages.id, row.id));
   }
 }
@@ -403,6 +409,12 @@ console.log("⑧ 当场发出去的回复:跟排着的走同一套回执,没确�
   const { bus } = await import("../src/bus.js");
   const { isTurnClaimed, stopTask } = await import("../src/runs.js");
   const { replyToTask } = await import("../src/task-reply.js");
+  const { api } = await import("../src/routes.js");
+  const { beginDelivery, enqueueMessage } = await import("../src/pending-messages.js");
+  const { sessionTranscriptPath } = await import("../src/transcript.js");
+  // 界面托盘读的就是这个接口。
+  const tray = async (taskId: string) =>
+    await (await api.request(`/tasks/${taskId}/scheduled-messages`)).json() as { text: string; wait: { kind: string } | null }[];
   const app = new Hono();
   app.use("*", async (c, next) => { setActor(c, SINGLE_ACTOR); await next(); });
   app.post("/tasks/:id/reply", (c) => replyToTask(c, c.req.param("id")));
@@ -440,6 +452,7 @@ console.log("⑧ 当场发出去的回复:跟排着的走同一套回执,没确�
     off();
     check(announced >= 1, `${branch}:退回托盘时吱了声,界面看得到它还没送到`);
     check(back.status === "pending" && !back.sentAt && !back.deliveringSince, `${branch}:明确拒收 → 回到待发送(status=${back.status}, sentAt=${back.sentAt ?? "无"})`);
+    check((await tray(refused.taskId)).length === 1, `${branch}:退回来的那句列在托盘里`);
     codexMode(fakeBin, "accept"); // 连接恢复:退避到点自己补上,不用人重发
     const redelivered = await refused.until((now) => now.status === "sent");
     await refused.idle();
@@ -449,6 +462,11 @@ console.log("⑧ 当场发出去的回复:跟排着的走同一套回执,没确�
     codexMode(fakeBin, "stall");
     const unsure = await say("stall");
     for (let i = 0; i < 200 && !turnStarts(fakeBin); i += 1) await sleep(25);
+    // 0.4.6 起每发一句都在托盘里闪一下「正在发送」:任务一起跑界面就重拉托盘,而这句还没等到确认。
+    const [ran] = await db.select().from(sessions).where(eq(sessions.taskId, unsure.taskId));
+    const said = readFileSync(sessionTranscriptPath(unsure.taskId, ran!.id), "utf8");
+    check(!!(await unsure.row()).deliveringSince && (await tray(unsure.taskId)).length === 0 && said.includes("perform-operation-once"),
+      `${branch}:当场发的那句等确认期间只在会话里,不列进托盘`);
     await sleep(1_200); // 有界等待已经到期:这一刻的定论是 unknown
     const inflight = await unsure.row();
     check(inflight.status === "pending" && !!inflight.deliveringSince && turnStarts(fakeBin) === 1,
@@ -468,6 +486,13 @@ console.log("⑧ 当场发出去的回复:跟排着的走同一套回执,没确�
     check(done.status === "sent" && turnStarts(fakeBin) === 1, `${branch}:迟到的拒收照样退回重投,恰好送到一遍(${turnStarts(fakeBin)})`);
     process.env.NAVI_TURN_INPUT_ACK_MS = "5000";
   }
+
+  await seedTask("t-tray-waited", "真排过队的");
+  const waited = await enqueueMessage({ taskId: "t-tray-waited", text: "排着的一句" });
+  await sleep(5);
+  await beginDelivery(waited.id);
+  const listed = await tray("t-tray-waited");
+  check(listed.length === 1 && listed[0]!.wait?.kind === "delivering", "真排过队的那句轮到发送时照旧列着,写「正在发送」");
 }
 
 if (originalPath === undefined) delete process.env.PATH;

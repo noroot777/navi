@@ -8,7 +8,7 @@
 // 送的那一段跟排着的消息是同一条（pending-dispatch.ts）：送没送到只认协议回执，明确收下才落 sent，明确拒收退回重投，
 // 说不清就留在途。回合起来了、原话写进了会话记录，都不等于智能体收到了。
 //
-// 这一行一落下就带着租约，扫描不会来抢，托盘也不闪一下。
+// 这一行一落下就带着租约，扫描不会来抢；它没等过，托盘也不列它（delivery-fence.ts 的 neverWaited），没送成退回来才列。
 import { dispatchPendingMessage } from "./pending-dispatch.js";
 import { enqueueMessage } from "./pending-messages.js";
 import type { QueueSeat } from "./queue-seat.js";

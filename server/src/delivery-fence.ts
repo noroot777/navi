@@ -31,6 +31,20 @@ export function mintLeaseStamp(): string {
   return new Date(at).toISOString();
 }
 
+/** 当场就送的一句（reply-now.ts）：收下它和领走它是同一刻，两列写同一个时刻，`neverWaited` 凭这个认它。 */
+export function leaseOnArrival(): { createdAt: string; deliveringSince: string } {
+  const at = mintLeaseStamp();
+  return { createdAt: at, deliveringSince: at };
+}
+
+/**
+ * 这句话一收下就在送、还没等过：它已经画在会话里，不算「待发送」，托盘不列它。
+ * 没送成退回来（租约清空）或之后重新领走（换了租约值）都不再是这种，照常列。
+ */
+export function neverWaited(row: Pick<Row, "createdAt" | "deliveringSince">): boolean {
+  return row.deliveringSince !== null && row.deliveringSince === row.createdAt;
+}
+
 /**
  * 「这一行此刻还在 `row` 那一次投递手里」的 WHERE 条件。
  *

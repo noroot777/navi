@@ -8,6 +8,7 @@ import type { ScheduledMessageWait } from "@navi/shared/scheduled-message-wait";
 import { isUserAuthoredMessage } from "@navi/shared/scheduled-message-author";
 import { db } from "./db/index.js";
 import { queueItems, scheduledMessages, tasks } from "./db/schema.js";
+import { neverWaited } from "./delivery-fence.js";
 import type { AfterGate } from "./pending-after.js";
 import { loadBotIndex } from "./bot/registry.js";
 import { deliveryVerdictOf } from "./pending-delivery-facts.js";
@@ -37,14 +38,15 @@ async function waitOf(m: Row & AfterGate, t: TaskRow | null, at: Date): Promise<
   return null;
 }
 
-/** rows 已按托盘顺序排好(sendAt、createdAt、id),同一个任务。 */
+/** 托盘要列的那几条。rows 已按托盘顺序排好(sendAt、createdAt、id),同一个任务。 */
 export async function pendingMessagePresence<R extends Row & AfterGate>(taskId: string, rows: R[], at = new Date()):
   Promise<Array<R & { wait: ScheduledMessageWait | null; steerable: boolean }>> {
   if (!rows.length) return [];
   const t = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0) ?? null;
   await loadBotIndex(); // steerRefusal 要同步认 Bot 的对话
   const firstUserQueued = rows.find((m) => m.mode === "queued" && isUserAuthoredMessage(m))?.id;
-  return Promise.all(rows.map(async (m) => ({
+  // 队首按全部行认，跟引导那一侧同一个口径（task-steer.ts）；列出来的不含当场就送的那句。
+  return Promise.all(rows.filter((m) => !neverWaited(m)).map(async (m) => ({
     ...m,
     wait: await waitOf(m, t, at),
     steerable: steerRefusal(m, t, firstUserQueued) === null,

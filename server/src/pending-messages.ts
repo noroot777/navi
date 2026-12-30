@@ -34,7 +34,7 @@ import type { AgentType, ScheduledMessageMode } from "@navi/shared";
 import { decideDeliveredReplies } from "./advice/asked.js";
 import { bus } from "./bus.js";
 import { createDeliveryLease } from "./delivery-lease.js";
-import { leasesHeldBy, mintLeaseStamp } from "./delivery-fence.js";
+import { leaseOnArrival, leasesHeldBy, mintLeaseStamp } from "./delivery-fence.js";
 import { db, dbClient } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
 import { continueTask } from "./orchestrator.js";
@@ -174,11 +174,11 @@ export function pendingMessageRow(input: {
 }
 
 // `handed` = 附件里核过、可以交给这条任务的那几份(uploads.ts):跟消息同一笔落库,没排下就不交。
-// `leased` = 当场就送(reply-now.ts):一落下就在那一次投递手里,托盘没有变化,不用吱声。
+// `leased` = 当场就送(reply-now.ts):一落下就在那一次投递手里,托盘不列它(delivery-fence.ts 的 neverWaited),不用吱声。
 export async function enqueueMessage(
   input: Parameters<typeof pendingMessageRow>[0] & { handed?: HandableUploads; leased?: boolean },
 ): Promise<Row> {
-  let row = { ...pendingMessageRow(input), ...(input.leased ? { deliveringSince: mintLeaseStamp() } : {}) };
+  let row = { ...pendingMessageRow(input), ...(input.leased ? leaseOnArrival() : {}) };
   // 等前置任务的那种:依赖的有效性与基线跟插入同一个 batch(pending-after.ts)。
   if (row.mode === "after" && row.afterTaskId) row = await insertAfterMessage(row, input.handed);
   else if (input.handed?.length) await db.transaction(async (transaction) => {

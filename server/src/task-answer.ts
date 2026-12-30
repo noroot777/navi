@@ -8,7 +8,7 @@ import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
 import { freeReviewResumeOptions } from "./free-workflow.js";
 import { handoffBlockReason } from "./handoff-guard.js";
-import { mintLeaseStamp } from "./delivery-fence.js";
+import { leaseOnArrival } from "./delivery-fence.js";
 import { recoverPendingDelivery } from "./pending-delivery-recovery.js";
 import { pendingMessageRow, publishPendingMessages, deliverPendingMessages } from "./pending-messages.js";
 import { claimQueueSeat, type QueueSeatClaim } from "./queue-seat.js";
@@ -127,7 +127,7 @@ export async function deliverAnswer(c: Context, task: TaskRow, record: QuestionR
   // 身份在 answer_id 列上，投递时落进会话那条用户回合：删除消息与问答卡都按它认记录，不按原文猜（两次都答
   // 「可以」时原文一模一样）。
   const message = pendingMessageRow({ taskId, text: answerText, ...attachments, ...route, ownerUserId: acting, answerId: record.id });
-  const accepted = { ...message, execution, deliveringSince: mintLeaseStamp() };
+  const accepted = { ...message, execution, ...leaseOnArrival() };
   // 派这条任务的 Bot 来答的：「代答」这笔账跟认领同一笔提交（bot/ledger.ts），没认领上不记、请求重试回放也不记第二遍。
   const botLedger = await botAnswerLedger(actorOf(c), task);
   const onClaim = async (transaction: ConclusionTransaction) => {
