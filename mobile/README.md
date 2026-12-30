@@ -1,74 +1,66 @@
-# Navi iPhone 客户端
+# Navi 手机端
 
-用 Expo / React Native 写的 Navi 手机端：随时查看 / 新建 / 运行普通任务，看 agent
-实时输出并回复会话；也支持团队任务，以及只读查看 `/duet` 的完整讨论记录与状态。
+Expo（SDK 57）/ React Native 写的 iOS 应用：看任务列表和会话、新建和运行任务、回复、答问题、派审查、归档。
 
-后端不动——这是 Navi 的第二个前端，经 REST + 一条全局 SSE（`server/`）通信。
+它自己不跑任何东西，也没有官方服务器，只连你自己的 Navi。
 
-## 跑起来（开发，Expo Go）
+## 连上自己的 Navi
 
-前提：iPhone 与 Mac 同在 Tailscale 网络；Navi 后端在 Mac 上运行。
+打开应用，填一个地址：
+
+| 你的情况 | 填什么 | 接着 |
+|---|---|---|
+| 手机和电脑都装了 Tailscale | 电脑的 Tailscale 地址或机器名，如 `100.92.1.2`、`mac-mini` | 在电脑上点「允许」 |
+| 手机和电脑在同一个 Wi-Fi | 电脑的局域网地址，如 `192.168.1.5` | 在电脑上点「允许」 |
+| 自己部署了 Hub（见 `docs/hub.md`） | Hub 的网址，如 `navi.example.com` | 填你在 Hub 上的 key |
+
+端口是 4317 时不用写。也可以在电脑上打开「设置 → 默认规则 → 远程访问 → 扫码添加」，用「扫码连接」扫一下。
+
+用 Mac / Windows 桌面版时，电脑上要先打开「设置 → 桌面应用 → 允许其他设备访问」。
+
+局域网里的 http 不加密，只在信得过的网络里用；别把 4317 端口直接开到公网上，出门用 Tailscale 或 Hub。
+
+## 开发
+
+`mobile/` 不在根目录的 npm workspaces 里，依赖单独装：
 
 ```bash
-# 1) 起后端（在 Navi 根目录）
-cd /Users/example/code/navi
-npm run dev          # 或 npm run build && npm start，监听 :4317（0.0.0.0）
-
-# 2) 起手机端
 cd mobile
-npm run start        # 自动清 Metro 缓存；用 iPhone 的相机 / Expo Go 扫二维码
-
-# 无网络时使用（仍会自动清 Metro 缓存）
-npm run start:offline
+npm install
+npm run ios          # 生成原生工程、编译、装进模拟器，之后改代码即时生效
+npm run start        # 原生部分没变时，只起 Metro
 ```
 
-App 首次启动会进「设置」：填后端地址（如 `http://<你的-tailscale-主机或IP>:4317`）→ 测试并保存。
-顶栏连接点变绿即实时连上。
+原生工程（`mobile/ios`）由 `expo prebuild` 按 `app.json` 生成，不入库；要改权限说明、图标这些，改 `app.json`。
 
-## 架构
+模拟器里的包也要签名（本机签名即可，Xcode 默认就是），不签名的写不进钥匙串，每次打开都得重新连。
 
-```
-src/
-  app/                 expo-router 路由
-    _layout.tsx          根 Stack；启动读配置、起 SSE、灌数据
-    index.tsx            任务列表（按 7 态分组，仅 single）
-    task/[id].tsx        任务详情（流式对话 + 运行控制 + 回复）
-    new.tsx              新建任务
-    settings.tsx         后端地址 + 连通测试
-  lib/
-    config.ts            后端 baseURL 持久化（AsyncStorage）
-    api.ts               REST 客户端（single 子集，baseURL 前缀）
-    sse.ts               react-native-sse 连 /api/events → store
-    store.ts             zustand 全局状态 + SSE 事件处理
-    data.ts              初始 / 重连数据加载
-    log.ts               AgentEvent → LogLine（移植自 web）
-    taskActions.ts       运行按钮状态机（移植自 web）
-    constants.ts         状态元数据（颜色版）
-    theme.ts             暗色调色板
-  components/
-    ui.tsx               StatusDot / Pill / Button
-    Markdown.tsx         轻量 markdown 渲染（无额外依赖）
-    Conversation.tsx     LogLine[] → 气泡时间线
+检查：
+
+```bash
+npx tsc -p tsconfig.json --noEmit
+npm run test:connect             # 其余 test:* 见 package.json
+npm run build:mobile             # 在仓库根跑：导出网页版，电脑上从 /mobile 预览
+npm run verify:mobile            # 在仓库根跑：类型 + 导出 + 真浏览器点一遍
 ```
 
-## 复用 Navi 共享类型（零漂移）
+## 发布到 TestFlight
 
-`@navi/shared` 经 `file:../shared` 依赖（`node_modules/@navi/shared` 符号链接）指向
-`shared/src/index.ts`，Metro 直接转译其 TS 源码 —— 无构建步骤，类型与后端永不漂移。
-对应 `metro.config.js`：`watchFolders=[repo 根]` + `unstable_enableSymlinks`。
+见 [RELEASE.md](RELEASE.md)。
 
-> 该 App **不并入根 npm workspaces**，保有独立 node_modules，避免与 web/server 的
-> React / React-Native 在 monorepo 里发生 hoist 冲突。
+## 代码在哪
 
-## 已验证
+```
+src/app/          一个文件一页：index 列表、task/[id] 任务、new 新建、connect 连接、settings 设置、groups 分组、machines 换电脑
+src/components/   界面
+src/lib/
+  address.ts        随手写的地址 → 该试哪几个网址
+  connect.ts        连接的每一步：找到它、看它怎么认人、拿到凭证
+  config.ts         现在连着哪一台；凭证在钥匙串（secretStore）
+  request.ts        走当前连接的请求只有这一个出口；换了连接，在途的应答作废（freshness.ts）
+  api.ts            接口
+  data.ts           每 5 秒拉一次列表，会话页另外每 3 秒拉一次；没有长连接
+  statusLine.ts     一条任务现在怎么说，判据和电脑上的侧栏是同一份（shared/src/task-look.ts）
+```
 
-- `npx tsc --noEmit` 类型零报错。
-- `npx expo export --platform ios` 干净打包（含 `@navi/shared` 解析与转译）。
-- 对照线上后端核对了 `/api/projects`、`/api/tasks`、`/api/agents`、`/api/tasks/:id/sessions`、
-  `/api/sessions/:id/output`、SSE `/api/events` 的返回形态。
-- **待用户在真机（Expo Go）上跑一遍**：连后端 → 列表 → 新建并运行 → 看实时流 → 回复续接。
-
-## 安全
-
-手机连后端：多人模式填个人 key；自用模式点保存后在电脑上点「允许」完成配对（也可以改填那台 Navi 的访问密钥，在电脑上「设置 → 默认规则 → 远程访问」）。
-连接本身不加密，仅经 Tailscale 内网访问，**勿把 :4317 暴露到公网**。
+共享类型和判据来自 `@navi/shared`，它是指到 `../shared` 的软链接，Metro 直接编它的源码。
