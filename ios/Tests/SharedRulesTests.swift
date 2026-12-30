@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+@testable import NaviCore
+
+// 样本和答案由 ios/scripts/samples.mjs 拿 TypeScript 那边的实现现场算出来：两边改漏一处，对应那条就红。
+struct SharedRules: Decodable {
+    struct Word: Decodable, Equatable { var text: String; var tone: String }
+    struct Status: Decodable {
+        var task: TaskItem
+        var workers: [TaskItem]
+        var mark: String?
+        var words: [Word]
+        var brief: [Word]
+        var accept: Bool
+        var command: Bool
+    }
+    struct Shape: Decodable, Equatable { var key: String; var all: [String]; var shown: [String] }
+    struct List: Decodable { var now: String; var tasks: [TaskItem]; var recent: [Shape]; var loose: Shape }
+    struct Session: Decodable { var text: String; var segments: [Transcript.Segment] }
+    struct Text: Decodable { var text: String; var value: String? }
+    struct Levels: Decodable { var type: String; var model: String?; var probed: [String: [String]]?; var levels: [String] }
+
+    var status: [Status]
+    var lists: [List]
+    var transcripts: [Session]
+    var notes: [Text]
+    var annotations: [Text]
+    var efforts: [Levels]
+
+    static func load() throws -> SharedRules {
+        let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"], "从 node ios/scripts/test-core.mjs 跑")
+        return try JSONDecoder().decode(SharedRules.self, from: Data(contentsOf: URL(filePath: path)))
+    }
+}
+
+struct SharedRulesTests {
+    let rules: SharedRules
+    init() throws { rules = try SharedRules.load() }
+
+    @Test func 状态和电脑上说的一样() {
+        #expect(rules.status.count > 1000)
+        for sample in rules.status {
+            let line = sample.task.statusLine(workers: sample.workers)
+            let what = "\(sample.task.mode) \(sample.task.status) \(sample.task.stage?.rawValue ?? "-") \(sample.workers.map(\.status))"
+            #expect(line.mark?.rawValue == sample.mark, "\(what)")
+            #expect(line.words.map { .init(text: $0.text, tone: $0.tone.rawValue) } == sample.words, "\(what)")
+            #expect(line.brief.map { .init(text: $0.text, tone: $0.tone.rawValue) } == sample.brief, "\(what)")
+            #expect(sample.task.awaitsAcceptance(workers: sample.workers) == sample.accept, "\(what)")
+            #expect(sample.task.needsYourCommand(workers: sample.workers) == sample.command, "\(what)")
+        }
+    }
+
+    @Test func 列表的排序和收起() throws {
+        for sample in rules.lists {
+            let tree = TaskTree(sample.tasks, project: "p", now: try #require(Instant.parse(sample.now)))
+            func shape(_ section: TaskTree.Section) -> SharedRules.Shape { .init(key: section.id, all: section.all.map(\.id), shown: section.shown(open: false).map(\.id)) }
+            #expect(tree.byRecency.map(shape) == sample.recent)
+            #expect(tree.byBatch([]).map(shape) == [sample.loose])
+        }
+    }
+
+    @Test func 会话正文拆得一样() {
+        for sample in rules.transcripts { #expect(Transcript.parse(sample.text) == sample.segments, "\(sample.text.debugDescription)") }
+        for note in rules.notes { #expect(Transcript.askedQuestion(note.text) == note.value) }
+        for batch in rules.annotations { #expect(Annotations.display(batch.text) == batch.value) }
+    }
+
+    @Test func 智能水平的档位() {
+        for sample in rules.efforts {
+            #expect(Effort.levels(sample.type, model: sample.model, probed: sample.probed) == sample.levels, "\(sample.type) \(sample.model ?? "-") \(sample.probed == nil)")
+        }
+    }
+}
