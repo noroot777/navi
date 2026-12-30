@@ -22,7 +22,7 @@ struct ReplyBar: View {
             else if !task.canContinueHere { hint("\(task.mode == .duet ? "讨论" : "团队")模式已经停用，要接着做请到电脑上") }
             else {
                 ForEach(model.monitors) { monitor($0) }
-                ForEach(model.pending) { waiting($0) }
+                ForEach(model.waiting) { waiting($0) }
                 suggestions
                 input
             }

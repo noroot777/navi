@@ -74,13 +74,14 @@ struct ExecutorRows: View {
     @Bindable var choice: ExecutorChoice
 
     var body: some View {
-        NavigationLink { ExecutorPage(choice: choice) } label: { LabeledContent("智能体", value: choice.name) }
-        NavigationLink { ModelPage(choice: choice) } label: { LabeledContent("模型", value: choice.model ?? "跟随执行器") }
+        NavigationLink(value: NewTaskView.Page.executor) { LabeledContent("智能体", value: choice.name) }
+        NavigationLink(value: NewTaskView.Page.model) { LabeledContent("模型", value: choice.model ?? "跟随执行器") }
         if !choice.efforts.isEmpty || choice.effort != nil {
             Picker("智能水平", selection: $choice.pick.effort) {
                 Text(choice.inheritedEffort.map { "跟随执行器（\(Effort.label($0))）" } ?? "跟随执行器").tag(String?.none)
                 ForEach(levels, id: \.self) { Text(Effort.label($0)).tag(String?.some($0)) }
             }
+            .tint(Theme.muted)
         }
         if let clash = choice.effortClash { Problem(text: clash) }
     }
@@ -115,7 +116,7 @@ struct ChoiceRow: View {
     }
 }
 
-private struct ExecutorPage: View {
+struct ExecutorPage: View {
     var choice: ExecutorChoice
     @Environment(\.dismiss) private var dismiss
 
@@ -134,7 +135,7 @@ private struct ExecutorPage: View {
     }
 }
 
-private struct ModelPage: View {
+struct ModelPage: View {
     var choice: ExecutorChoice
     @Environment(\.dismiss) private var dismiss
     @State private var typed = ""

@@ -13,6 +13,8 @@ final class TaskModel {
     private(set) var loaded = false
     private(set) var problem: String?
     private(set) var pending: [PendingMessage] = []
+    /// 刚发的那句已经画在会话里，等它开跑的这一小会儿不再排一遍。
+    var waiting: [PendingMessage] { pending.filter { $0.text.trimmed != echo?.text } }
     private(set) var monitors: [Monitor] = []
     private(set) var rounds: [ReviewRound] = []
     /// 斜杠命令当场给的结果，不进会话。
@@ -33,7 +35,8 @@ final class TaskModel {
     @ObservationIgnored private var issued = 0
     @ObservationIgnored private var applied = 0
     @ObservationIgnored private var asides = 0
-    @ObservationIgnored private var opened = false
+    /// 上一趟没读成，慢拍里接着试。
+    @ObservationIgnored private var stale = false
 
     /// 会话多久拉一次；待发送、哨兵、审查慢两拍。
     private static let every: Duration = .seconds(3)
@@ -60,7 +63,7 @@ final class TaskModel {
             let live = task?.isLive == true || task?.verifyRound != nil
             let slowBeat = beat % Self.slow == 0
             if live || slowBeat { await sync() }
-            if live || (slowBeat && problem != nil) { await pull(all: false) }
+            if live || (slowBeat && stale) { await pull(all: false) }
             if slowBeat { await loadSide(review: live || rounds.contains { $0.verdict == .running }) }
         }
     }
@@ -114,10 +117,12 @@ final class TaskModel {
             sources = found
             await draw()
             loaded = true
+            stale = false
             if problem != nil { problem = nil }
         } catch {
             guard turn > applied, !Task.isCancelled, !(error is CancellationError) else { return }
             applied = turn
+            stale = true
             // 断线那一句顶上已经在说；这里只说「列表通、会话不通」。
             problem = desk.trouble == nil ? "会话没读到：\(error.said)" : nil
         }
@@ -130,7 +135,10 @@ final class TaskModel {
         let made = await Self.compose(now, end)
         guard let drawn, drawn.sources == now else { return }
         lines = made.lines
+        let heard = made.userTurns > userTurns
         userTurns = made.userTurns
+        // 排着的那条多半就是刚进会话的这一句，别等慢拍再收走。
+        if heard, !pending.isEmpty { Task { await loadSide(review: false) } }
         if let echo, userTurns > echo.after { self.echo = nil }
     }
 

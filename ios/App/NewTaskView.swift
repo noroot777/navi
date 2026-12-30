@@ -5,7 +5,10 @@ struct NewTaskView: View {
     /// 建好了是哪条；跑不起来、没定上时带上原因。
     var onCreated: (String, Notice?) -> Void
 
+    enum Page: Hashable { case executor, model, batch(project: String), branch(project: String) }
+
     @Environment(\.dismiss) private var dismiss
+    @State private var pages: [Page] = []
     @State private var choice: ExecutorChoice
     @State private var projectId: String?
     @State private var batchId: String?
@@ -40,7 +43,7 @@ struct NewTaskView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $pages) {
             Form {
                 Section {
                     TextField("要它做什么", text: text, axis: .vertical).lineLimit(6...14).focused($writing)
@@ -49,23 +52,24 @@ struct NewTaskView: View {
                     ExecutorRows(choice: choice)
                 } footer: { executorNote }
                 Section {
-                    Picker("项目", selection: $projectId) { ForEach(desk.projects) { Text($0.name).tag(String?.some($0.id)) } }
-                    if let project { NavigationLink { BatchPage(desk: desk, projectId: project.id, picked: $batchId) } label: { LabeledContent("分组", value: desk.batches.first { $0.id == batchId }?.label ?? "不分组") } }
+                    Picker("项目", selection: $projectId) { ForEach(desk.projects) { Text($0.name).tag(String?.some($0.id)) } }.tint(Theme.muted)
+                    if let project { NavigationLink(value: Page.batch(project: project.id)) { LabeledContent("分组", value: desk.batches.first { $0.id == batchId }?.label ?? "不分组") } }
                     if project?.isRepo == true {
                         Picker("在哪里改", selection: Binding { onBranch } set: { isolated = $0 }) {
                             Text("单独的工作区").tag(true)
                             Text("直接在项目里").tag(false)
                         }
+                        .tint(Theme.muted)
                     }
                     if onBranch, let project {
-                        NavigationLink { BranchPage(api: desk.api, projectId: project.id, refs: refs, picked: $base) } label: { LabeledContent("开工分支", value: refs.name(base) ?? "跟随项目") }
+                        NavigationLink(value: Page.branch(project: project.id)) { LabeledContent("开工分支", value: refs.name(base) ?? "跟随项目") }
                     }
                     if let project, project.isRepo, onBranch != project.useWorktreeDefault {
                         Button(savingDefault ? "保存中…" : "以后这个项目都\(onBranch ? "用单独的工作区" : "直接在项目里改")") { saveDefault(project) }.disabled(savingDefault)
                     }
                 }
                 Section {
-                    Picker("什么时候跑", selection: $launch) { ForEach(LaunchMode.allCases) { Text($0.label).tag($0) } }
+                    Picker("什么时候跑", selection: $launch) { ForEach(LaunchMode.allCases) { Text($0.label).tag($0) } }.tint(Theme.muted)
                     if launch == .once { DatePicker("时间", selection: $at, in: Date.now...) }
                     if launch == .cron { TextField("分 时 日 月 周", text: $cron).textInputAutocapitalization(.never).autocorrectionDisabled().monospaced() }
                 } footer: {
@@ -76,6 +80,14 @@ struct NewTaskView: View {
             .paper()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("新建任务")
+            .navigationDestination(for: Page.self) { page in
+                switch page {
+                case .executor: ExecutorPage(choice: choice)
+                case .model: ModelPage(choice: choice)
+                case .batch(let project): BatchPage(desk: desk, projectId: project, picked: $batchId)
+                case .branch(let project): BranchPage(api: desk.api, projectId: project, refs: refs, picked: $base)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
             .safeAreaInset(edge: .bottom) {
@@ -90,6 +102,8 @@ struct NewTaskView: View {
         .task { await choice.load() }
         .task(id: projectId) { if let project, project.isRepo { await refs.load(desk.api, project.id) } }
         .onAppear { writing = text.wrappedValue.isEmpty }
+        // 不收掉的话，回来时键盘自己又弹出来，盖住底下的提交键。
+        .onChange(of: pages) { writing = false }
         .onChange(of: projectId) {
             batchId = nil
             base = nil

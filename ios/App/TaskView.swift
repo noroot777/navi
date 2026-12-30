@@ -6,7 +6,9 @@ struct TaskView: View {
     @Environment(\.scenePhase) private var phase
     @State private var model: TaskModel
     @State private var busy = false
-    @State private var asking: Asking?
+    /// 要删，先摆出它还留着什么。
+    @State private var asking: WorkspaceLeftover?
+    @State private var stuck: Stuck?
     @State private var selecting: Selecting?
     @State private var machines = false
     @State private var scroll = ScrollPosition(edge: .bottom)
@@ -24,11 +26,8 @@ struct TaskView: View {
     }
 
     private struct Selecting: Identifiable { var text: String; var id: String { text } }
-    private enum Asking {
-        case delete(WorkspaceLeftover)
-        /// 任务删了，工作区或分支 git 不让删。
-        case force(WorkspaceLeftover, why: String)
-    }
+    /// 任务删了，工作区或分支 git 不让删。
+    private struct Stuck { var leftover: WorkspaceLeftover; var projectId: String; var why: String }
     private struct Watch: Equatable {
         var active: Bool
         var status: TaskStatus?
@@ -39,7 +38,12 @@ struct TaskView: View {
 
     var body: some View {
         Group {
-            if let task { page(task) }
+            if let stuck {
+                LinkWait(text: "任务已删除，但工作区或分支没删掉。\n\n\(stuck.why)\n\n强制删除会把里面的改动直接丢掉。") {
+                    Button("先留着", action: leave).buttonStyle(.primary)
+                    Button("强制删除", role: .destructive) { force(stuck) }.fontWeight(.medium).foregroundStyle(Theme.danger).frame(minHeight: 44).disabled(busy)
+                }
+            } else if let task { page(task) }
             else if desk.loaded { LinkWait(text: "这个任务已经不在了") { Button("回到列表", action: leave).buttonStyle(.primary) } }
             else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
@@ -50,29 +54,16 @@ struct TaskView: View {
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.text) }
         .sheet(isPresented: $machines) { if let connection = app.connection { MachineSheet(connection: connection) } }
-        .alert(askTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { asking in
-            switch asking {
-            case .delete(let leftover):
-                if leftover.isEmpty { Button("删除", role: .destructive) { delete(nil) } }
-                else {
-                    Button("连工作区和分支一起删", role: .destructive) { delete(leftover) }
-                    Button("只删任务", role: .destructive) { delete(nil) }
-                }
-                Button("取消", role: .cancel) {}
-            case .force(let leftover, _):
-                Button("强制删除", role: .destructive) { force(leftover) }
-                Button("先留着", role: .cancel) { leave() }
+        .alert("删除任务？", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { leftover in
+            if leftover.isEmpty { Button("删除", role: .destructive) { delete(nil) } }
+            else {
+                Button("连工作区和分支一起删", role: .destructive) { delete(leftover) }
+                Button("只删任务", role: .destructive) { delete(nil) }
             }
-        } message: { asking in
-            switch asking {
-            case .delete(let leftover): Text(["「\(task?.displayTitle ?? "")」删了就找不回来。", leftover.path.map { "工作区 \($0)" }, leftover.branch.map { "分支 \($0)" }].compactMap { $0 }.joined(separator: "\n"))
-            case .force(_, let why): Text("\(why)\n\n强制删除会把里面的改动直接丢掉。")
-            }
+            Button("取消", role: .cancel) {}
+        } message: { leftover in
+            Text(["「\(task?.displayTitle ?? "")」删了就找不回来。", leftover.path.map { "工作区 \($0)" }, leftover.branch.map { "分支 \($0)" }].compactMap { $0 }.joined(separator: "\n"))
         }
-    }
-
-    private var askTitle: String {
-        if case .force = asking { "任务已删除，但工作区或分支没删掉" } else { "删除任务？" }
     }
 
     private func page(_ task: TaskItem) -> some View {
@@ -123,7 +114,7 @@ struct TaskView: View {
                 Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(busy)
             }
         }
-        .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 12)
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
 
@@ -203,30 +194,25 @@ struct TaskView: View {
     /// 任务一删，留在磁盘上的工作区和分支在界面上就再没有入口了：先问清楚还留着什么。
     private func askDelete() {
         act {
-            do { asking = .delete(try await desk.api.workspace(id)) } catch { app.notice = Notice("现在删不了", error) }
+            do { asking = try await desk.api.workspace(id) } catch { app.notice = Notice("现在删不了", error) }
         }
     }
 
     private func delete(_ leftover: WorkspaceLeftover?) {
+        guard let projectId = task?.projectId else { return }
         act {
             do {
                 let result = try await desk.api.delete(id, with: leftover)
-                if let why = result.cleanup?.problem, let rest = result.leftover, !rest.isEmpty { asking = .force(rest, why: why) } else { leave() }
+                if let why = result.cleanup?.problem, let rest = result.leftover, !rest.isEmpty { stuck = Stuck(leftover: rest, projectId: projectId, why: why) } else { leave() }
             } catch { app.notice = Notice("删除失败", error) }
         }
     }
 
-    private func force(_ leftover: WorkspaceLeftover) {
-        guard let projectId = task?.projectId ?? desk.projectId else { return }
+    private func force(_ stuck: Stuck) {
         act {
             do {
-                let problem = try await desk.api.forceDiscard(projectId: projectId, task: id, leftover).problem
-                leave()
-                app.notice = problem.map { Notice("强制删除失败", $0) }
-            } catch {
-                leave()
-                app.notice = Notice("强制删除失败", error)
-            }
+                if let why = try await desk.api.forceDiscard(projectId: stuck.projectId, task: id, stuck.leftover).problem { self.stuck?.why = why } else { leave() }
+            } catch { app.notice = Notice("强制删除失败", error) }
         }
     }
 

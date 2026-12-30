@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 
 /// 智能体写的 Markdown。认不出的写法一律当普通文字，不丢字。
 enum Markdown {
@@ -186,7 +186,7 @@ enum Markdown {
             guard !text.isEmpty else { return }
             var piece = AttributedString(text)
             if !intent.isEmpty { piece.inlinePresentationIntent = intent }
-            if let link { piece.link = link }
+            if let link { piece.link = link; piece.underlineStyle = .single }
             out += piece
         }
         func flush() { put(plain, intent, link); plain = "" }

@@ -125,7 +125,6 @@ struct TaskListView: View {
         .listStyle(.plain)
         .id(byBatch)
         .paper()
-        .hardTopEdge()
         .environment(\.defaultMinListRowHeight, 0)
         .contentMargins(.bottom, 88, for: .scrollContent)
         .refreshable { await connection.refresh() }
@@ -191,11 +190,6 @@ struct TaskListView: View {
 }
 
 extension View {
-    /// 滑到标题栏底下的内容不透上来：分节标题停在那儿时，后面跟着一层糊字很乱。
-    @ViewBuilder func hardTopEdge() -> some View {
-        if #available(iOS 26, *) { scrollEdgeEffectStyle(.hard, for: .top) } else { self }
-    }
-
     /// 列表里不带分隔线和底色的一行。
     func plainRow() -> some View {
         listRowSeparator(.hidden).listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))

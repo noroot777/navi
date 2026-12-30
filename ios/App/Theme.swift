@@ -49,10 +49,11 @@ extension ButtonStyle where Self == SolidButton {
     static var secondary: SolidButton { SolidButton(prominent: false) }
 }
 
-/// 表单、设置这几页共用的底色。
 extension View {
-    func paper() -> some View {
-        scrollContentBackground(.hidden).background(Theme.background)
+    /// 列表和表单共用的底。滑到标题栏底下的内容不透上来：分节标题停在那儿时，后面跟着一层糊字很乱。
+    @ViewBuilder func paper() -> some View {
+        let page = scrollContentBackground(.hidden).background(Theme.background)
+        if #available(iOS 26, *) { page.scrollEdgeEffectStyle(.hard, for: .top) } else { page }
     }
 
     /// 单独成行的输入框。

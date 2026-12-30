@@ -66,7 +66,10 @@ struct BatchesView: View {
         .alert("删除分组？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { batch in
             Button("删除", role: .destructive) { delete(batch) }
             Button("取消", role: .cancel) {}
-        } message: { Text("「\($0.name)」里的 \(members($0).count) 个任务都留着，只是不再归在一组。") }
+        } message: { batch in
+            let count = members(batch).count
+            Text(count == 0 ? "「\(batch.name)」里没有任务。" : "「\(batch.name)」里的 \(count) 个任务都留着，只是不再归在一组。")
+        }
     }
 
     private func create() {
