@@ -6,15 +6,6 @@ enum Route: Hashable {
     case task(String), batches, settings, connect
 }
 
-/// 弹给人看的一句话。
-struct Notice: Equatable {
-    var title: String
-    var message: String
-
-    init(_ title: String, _ message: String) { self.title = title; self.message = message }
-    init(_ title: String, _ error: any Error) { self.init(title, error.said) }
-}
-
 @MainActor @Observable
 final class AppModel {
     private(set) var connection: Connection?
@@ -32,6 +23,7 @@ final class AppModel {
             Vault.clear()
             settings.set(true, forKey: Self.installedKey)
         }
+        ReviewRounds.forgetShots()
         if let account = Vault.load() { open(account) }
     }
 
@@ -54,6 +46,7 @@ final class AppModel {
     private func forget() {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]
+        ReviewRounds.forgetShots()
     }
 
     /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。

@@ -74,9 +74,13 @@ struct BatchesView: View {
 
     private func create() {
         guard let projectId = desk.projectId, !name.trimmed.isEmpty, !busy else { return }
+        let written = name
         busy = true
         Task {
-            do { desk.put(try await desk.api.createBatch(name: name.trimmed, projectId: projectId)); name = "" }
+            do {
+                desk.put(try await desk.api.createBatch(name: written.trimmed, projectId: projectId))
+                if name == written { name = "" }
+            }
             catch { app.notice = Notice("没建成", error) }
             busy = false
         }

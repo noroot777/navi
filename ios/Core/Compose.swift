@@ -116,6 +116,32 @@ enum LaunchMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// 按下提交那一刻定下的一整份：建什么、什么时候跑。后面几步都照它来，不回头看表单。
+struct TaskOrder: Sendable {
+    enum When: Sendable, Equatable {
+        case run, create, once(Date), cron(String)
+    }
+    var task: API.NewTask
+    var when: When
+}
+
+extension Desk {
+    /// 建好，再照那一份跑起来或定上时。建不成直接抛；建成了后面那步没成，任务已经在了，带回差了什么。
+    func place(_ order: TaskOrder) async throws -> (task: TaskItem, notice: Notice?) {
+        let task = try await api.createTask(order.task)
+        put(task)
+        do {
+            switch order.when {
+            case .run: try await api.run(task.id)
+            case .create: break
+            case .once(let at): try await api.schedule(task.id, once: at)
+            case .cron(let cron): try await api.schedule(task.id, cron: cron)
+            }
+            return (task, nil)
+        } catch { return (task, Notice(order.when == .run ? "任务建好了，但没跑起来" : "任务建好了，但没定上时间", error)) }
+    }
+}
+
 /// 「定时循环」多久一次。手机上不好敲表达式，常用的几种直接选。
 enum Rhythm: Hashable, Sendable {
     case daily, workdays, weekday(Int), custom

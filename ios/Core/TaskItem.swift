@@ -100,6 +100,8 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
     var title: String
     var body: String?
     var mode: TaskMode
+    /// 审查记在哪儿由它定：`free` 是一场场派审，别的是更早那种一轮一轮的验证。
+    var workflowMode: String?
     var status: TaskStatus
     var stage: TaskStage?
     var pinnedAt: Double?
@@ -127,7 +129,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
     var mergeConflict: MergeConflict?
 
     enum CodingKeys: CodingKey {
-        case id, projectId, groupId, parentId, scheduleId, title, body, mode, status, stage, pinnedAt, labels, agentType, executorLabel
+        case id, projectId, groupId, parentId, scheduleId, title, body, mode, workflowMode, status, stage, pinnedAt, labels, agentType, executorLabel
         case createdAt, updatedAt, endedAt, archived, archivedAt, acceptedMergeMethod, acceptedMergeCommit, verifyRound
         case question, questionOptions, questionItems, handoff
         case acceptGateRunning, monitorRunning, upstreamStalled, disputeOpen, botId, prerequisites, mergeConflict
@@ -143,6 +145,7 @@ struct TaskItem: Decodable, Sendable, Hashable, Identifiable {
         title = c.maybe(.title) ?? ""
         body = c.maybe(.body)
         mode = c.maybe(.mode) ?? .single
+        workflowMode = c.maybe(.workflowMode)
         status = c.maybe(.status) ?? .unknown
         stage = c.maybe(.stage)
         pinnedAt = c.maybe(.pinnedAt)

@@ -156,47 +156,6 @@ struct Monitor: Decodable, Sendable, Hashable, Identifiable {
     }
 }
 
-struct ReviewInfo: Decodable, Sendable, Hashable {
-    var rounds: [ReviewRound]
-    enum CodingKeys: CodingKey { case rounds }
-    init(from decoder: Decoder) throws {
-        rounds = try decoder.container(keyedBy: CodingKeys.self).list(.rounds)
-    }
-}
-
-struct ReviewRound: Decodable, Sendable, Hashable, Identifiable {
-    enum Verdict: Sendable { case passed, failed, running, none }
-    var round: Int
-    var place: String
-    var status: TaskStatus
-    var conclusion: String?
-    var report: String
-    var screenshots: [String]
-
-    enum CodingKeys: String, CodingKey {
-        case round, conclusion, screenshots
-        case place = "where", status = "reviewTaskStatus", report = "reportMarkdown"
-    }
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        round = try c.decode(Int.self, forKey: .round)
-        place = c.maybe(.place) ?? ""
-        status = c.maybe(.status) ?? .unknown
-        conclusion = c.maybe(.conclusion)
-        report = c.maybe(.report) ?? ""
-        screenshots = c.maybe(.screenshots) ?? []
-    }
-
-    var id: String { "\(round)-\(place)" }
-    var verdict: Verdict {
-        switch conclusion {
-        case "verified": .passed
-        case "verify_failed": .failed
-        default: [.backlog, .queued, .running, .paused].contains(status) ? .running : .none
-        }
-    }
-}
-
 struct Skill: Decodable, Sendable, Hashable, Identifiable {
     var command: String
     var description: String

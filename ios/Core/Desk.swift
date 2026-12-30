@@ -32,8 +32,12 @@ final class Desk {
     private(set) var loaded = false
     private(set) var trouble: LinkTrouble?
 
-    @ObservationIgnored private var issued = 0
-    @ObservationIgnored private var applied = 0
+    /// 所有读写排在一条线上；`link` 另记哪一轮的结果说了算（连没连上由它说）。
+    @ObservationIgnored private var clock = 0
+    @ObservationIgnored private var link = 0
+    @ObservationIgnored private var projectLedger = Ledger()
+    @ObservationIgnored private var taskLedger = Ledger()
+    @ObservationIgnored private var batchLedger = Ledger()
 
     init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts(), projectId: String? = nil, chose: @escaping (String?) -> Void = { _ in }) {
         self.api = api
@@ -50,28 +54,34 @@ final class Desk {
         if self.machine != machine { self.machine = machine }
     }
 
-    /// 拉一轮。几轮叠在一起时，只认发得最晚的那一轮。回的错只给要据它办事的人（Hub 说这台没了）。
+    /// 要去读了，或者刚办成一件事：排个号。
+    func tick() -> Int {
+        clock += 1
+        return clock
+    }
+
+    /// 拉一轮。几轮叠在一起时，连没连上只认发得最晚的那一轮。回的错只给要据它办事的人（Hub 说这台没了）；后面那轮
+    /// 已经有结果了，这一轮的错就不再作数。
     @discardableResult
     func refresh() async -> (any Error)? {
-        issued += 1
-        let turn = issued
+        let turn = tick()
         do {
             async let projects = api.projects()
             async let tasks = api.tasks()
             async let batches = api.batches()
             let (p, t, b) = try await (projects, tasks, batches)
-            guard turn > applied else { return nil }
-            applied = turn
-            if self.projects != p { self.projects = p }
-            if self.tasks != t { self.tasks = t }
-            if self.batches != b { self.batches = b }
-            if project == nil { projectId = p.first?.id }
+            guard turn > link else { return nil }
+            link = turn
+            if let p = projectLedger.merge(p, into: self.projects, turn), self.projects != p { self.projects = p }
+            if let t = taskLedger.merge(t, into: self.tasks, turn), self.tasks != t { self.tasks = t }
+            if let b = batchLedger.merge(b, into: self.batches, turn), self.batches != b { self.batches = b }
+            if project == nil { projectId = self.projects.first?.id }
             loaded = true
             if trouble != nil { trouble = nil }
             return nil
         } catch {
-            guard turn > applied, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return error }
-            applied = turn
+            guard turn > link, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return nil }
+            link = turn
             let found: LinkTrouble = switch error {
             case let error as HubOfflineError: .offline(error.body)
             case let error as APIError where error.status == 401: .revoked
@@ -84,27 +94,32 @@ final class Desk {
         }
     }
 
-    // 手上刚办成的先画出来；这之前发出去的那几轮拉取看不到它，回来了也不算。
-    private func landed(_ change: () -> Void) {
-        applied = issued
-        change()
+    // 下面几样不给 `turn` 就是手上刚办成的；给了是那一刻读到的，已经有更新的就不收，回 false。
+
+    @discardableResult
+    func put(_ task: TaskItem, read turn: Int? = nil) -> Bool {
+        guard taskLedger.land(task.id, turn ?? tick()) else { return false }
+        if let at = tasks.firstIndex(where: { $0.id == task.id }) { if tasks[at] != task { tasks[at] = task } } else { tasks.insert(task, at: 0) }
+        return true
     }
 
-    func put(_ task: TaskItem) {
-        landed { if let at = tasks.firstIndex(where: { $0.id == task.id }) { tasks[at] = task } else { tasks.insert(task, at: 0) } }
+    func drop(task id: String, read turn: Int? = nil) {
+        if taskLedger.land(id, turn ?? tick()) { tasks.removeAll { $0.id == id } }
     }
-
-    func drop(task id: String) { landed { tasks.removeAll { $0.id == id } } }
 
     func put(_ project: Project) {
-        landed { if let at = projects.firstIndex(where: { $0.id == project.id }) { projects[at] = project } else { projects.append(project) } }
+        guard projectLedger.land(project.id, tick()) else { return }
+        if let at = projects.firstIndex(where: { $0.id == project.id }) { projects[at] = project } else { projects.append(project) }
     }
 
     func put(_ batch: Batch) {
-        landed { if let at = batches.firstIndex(where: { $0.id == batch.id }) { batches[at] = batch } else { batches.append(batch) } }
+        guard batchLedger.land(batch.id, tick()) else { return }
+        if let at = batches.firstIndex(where: { $0.id == batch.id }) { batches[at] = batch } else { batches.append(batch) }
     }
 
-    func drop(batch id: String) { landed { batches.removeAll { $0.id == id } } }
+    func drop(batch id: String) {
+        if batchLedger.land(id, tick()) { batches.removeAll { $0.id == id } }
+    }
 }
 
 /// 写了一半、还没发出去的字。只在内存里，关掉应用就没了；按「写给哪台电脑」分开放。

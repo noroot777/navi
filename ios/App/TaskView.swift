@@ -109,7 +109,7 @@ struct TaskView: View {
                 }
             }
             Spacer(minLength: 0)
-            // 点不动的那几种（排队中、等答复、已完成）导航栏里已经说了，不摆一颗灰键。
+            // 点不动的那几种（等答复、已完成）导航栏里已经说了，不摆一颗灰键。
             // 刚说的那句它还没接走，这会儿的「继续」是多余的。
             if let move = task.move, move == .stop || model.echo == nil {
                 Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(busy)

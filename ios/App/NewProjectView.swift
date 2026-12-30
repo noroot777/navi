@@ -30,25 +30,28 @@ struct NewProjectView: View {
                 if let problem { Problem(text: problem) }
             }
             .listRowBackground(Theme.panel)
+            .disabled(busy)
             .paper()
             .navigationTitle("新建项目")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) } }
             .safeAreaInset(edge: .bottom) {
                 Button(busy ? "创建中…" : "创建", action: create).buttonStyle(.primary).disabled(busy || name.trimmed.isEmpty).padding(.horizontal, 16).padding(.vertical, 10)
             }
         }
+        .interactiveDismissDisabled(busy)
         .onAppear { naming = true }
         // 问不出身份就给自由输入：不该放的地方服务端会拦。
         .task { if let me = try? await desk.api.me(), me.isMulti, me.user?.role != "admin" { home = me.homeDir } }
     }
 
     private func create() {
+        let named = name.trimmed, place = full
         busy = true
         problem = nil
         Task {
             do {
-                let project = try await desk.api.createProject(name: name.trimmed, repoPath: full)
+                let project = try await desk.api.createProject(name: named, repoPath: place)
                 desk.put(project)
                 desk.projectId = project.id
                 dismiss()

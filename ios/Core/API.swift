@@ -100,9 +100,15 @@ struct API: Sendable {
     func cancelPending(_ message: String) async throws { try await tell("DELETE", "/scheduled-messages/\(id(message))") }
     func monitors(_ task: String) async throws -> [Monitor] { try await list("/tasks/\(id(task))/monitors") }
     func stopMonitor(_ monitor: String) async throws { try await tell("POST", "/monitors/\(id(monitor))/stop", ["reason": "手机端停止"]) }
-    func review(_ task: String) async throws -> ReviewInfo { try await get("/tasks/\(id(task))/review") }
-    func screenshot(_ task: String, round: Int, name: String) async throws -> Data {
-        try await client.data(client.request("GET", "/tasks/\(id(task))/review/file", query: ["round": String(round), "name": name]))
+    /// 历轮审查。`free` = 这条任务的审查是一场场派出去的，另有一份；别的任务去问那一份会被回绝。
+    func reviewRounds(_ task: String, free: Bool) async throws -> [ReviewRound] {
+        async let older: OlderReviews = get("/tasks/\(id(task))/review")
+        async let runs: ReviewRuns? = free ? get("/tasks/\(id(task))/free-workflow") : nil
+        return ReviewRound.shown(older: try await older, runs: try await runs)
+    }
+    func screenshot(_ task: String, of round: ReviewRound, name: String) async throws -> Data {
+        let path = round.runId == nil ? "review/file" : "free-workflow/review-file"
+        return try await client.data(client.request("GET", "/tasks/\(id(task))/\(path)", query: ["run": round.runId, "round": String(round.round), "name": name]))
     }
 
     // MARK: 分组

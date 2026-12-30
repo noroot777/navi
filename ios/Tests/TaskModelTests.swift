@@ -1,0 +1,209 @@
+import Foundation
+import Testing
+@testable import NaviCore
+
+/// 假的一台电脑：每条路径答什么由测试摆；答案在收到时就定了，`hold` 住的那条路径下一次先扣着不给。
+actor FakeMac {
+    private var bodies: [String: String]
+    private var failing: [String: Int] = [:]
+    private var held: Set<String> = []
+    private var gates: [String: CheckedContinuation<Void, Never>] = [:]
+    private(set) var seen: [String] = []
+    private(set) var sent: [String: String] = [:]
+
+    init(_ bodies: [String: String]) {
+        self.bodies = ["/projects": #"[{"id":"p","name":"P"}]"#, "/tasks/t/review": #"{"rounds":[]}"#].merging(bodies) { $1 }
+    }
+    func put(_ path: String, _ body: String) { bodies[path] = body }
+    func fail(_ path: String, _ status: Int?) { failing[path] = status }
+    func forget() { seen = [] }
+    /// 下一条问 `path` 的先扣着。
+    func hold(_ path: String) { held.insert(path) }
+    func arrived(_ path: String) async { while gates[path] == nil { await Task.yield() } }
+    func release(_ path: String) { gates.removeValue(forKey: path)?.resume() }
+
+    func answer(_ request: URLRequest) async throws -> HTTPReply {
+        let url = request.url!, path = String(url.path().dropFirst(4)), method = request.httpMethod ?? "GET"
+        let line = method == "GET" ? path : "\(method) \(path)"
+        seen.append(line + (url.query().map { "?\($0)" } ?? ""))
+        if let body = request.httpBody { sent[line] = String(decoding: body, as: UTF8.self) }
+        let reply = failing[line].map { HTTPReply(status: $0, data: Data(#"{"error":"不行"}"#.utf8)) }
+            ?? HTTPReply(status: 200, data: Data((bodies[line] ?? (method == "GET" ? "[]" : "{}")).utf8))
+        if held.remove(line) != nil { await withCheckedContinuation { gates[line] = $0 } }
+        return reply
+    }
+}
+
+@MainActor @Suite(.timeLimit(.minutes(1)))
+struct TaskModelTests {
+    private static func task(_ status: String = "done", body: String? = nil, more: String = "") -> String {
+        #"{"id":"t","projectId":"p","title":"x","status":"\#(status)"\#(body.map { #","body":"\#($0)""# } ?? "")\#(more)}"#
+    }
+    private static let ended = #"[{"id":"s","role":"single","agentType":"claude","startedAt":"2026-12-30T10:00:00.000Z","endedAt":"2026-12-30T10:05:00.000Z"}]"#
+
+    private func open(_ bodies: [String: String]) async -> (mac: FakeMac, desk: Desk, model: TaskModel) {
+        let mac = FakeMac(["/tasks": "[\(Self.task())]", "/tasks/t": Self.task()].merging(bodies) { $1 })
+        let desk = Desk(api: API(client: Client(base: "http://mac", transport: { try await mac.answer($0) })))
+        let model = TaskModel(id: "t", desk: desk)
+        await model.refresh()
+        return (mac, desk, model)
+    }
+
+    /// 先发出去的一趟读取扣在路上，中间办成 `work`，再放它回来。
+    private func late(_ mac: FakeMac, _ path: String, _ model: TaskModel, _ work: () async -> Void) async {
+        await mac.hold(path)
+        let old = Task { await model.refresh() }
+        await mac.arrived(path)
+        await work()
+        await mac.release(path)
+        await old.value
+    }
+
+    private func spoken(_ model: TaskModel) -> String {
+        model.lines.compactMap { if case .block(_, let source) = $0.content { source } else { nil } }.joined(separator: "|")
+    }
+
+    @Test func 晚到的旧状态盖不掉新的() async {
+        let (mac, desk, model) = await open(["/tasks/t": Self.task("paused", body: "旧正文", more: #","question":"旧问题""#)])
+        #expect(desk.task("t")?.question == "旧问题" && model.body == "旧正文")
+        await late(mac, "/tasks/t", model) {
+            await mac.put("/tasks/t", Self.task("running", body: "新正文"))
+            await mac.put("/tasks", "[\(Self.task("running"))]")
+            await model.refresh()
+        }
+        #expect(desk.task("t")?.status == .running && desk.task("t")?.question == nil, "答过的那一问不会又冒出来")
+        #expect(model.body == "新正文")
+    }
+
+    @Test func 单条说没了也只认最近那次() async {
+        let (mac, desk, model) = await open([:])
+        await mac.fail("/tasks/t", 404)
+        await late(mac, "/tasks/t", model) {
+            await mac.fail("/tasks/t", nil)
+            await model.refresh()
+        }
+        #expect(desk.task("t") != nil)
+    }
+
+    @Test func 取消了的不会被早先的读取带回来() async {
+        let (mac, _, model) = await open([
+            "/tasks": "[\(Self.task(more: #","scheduleId":"c""#))]", "/tasks/t": Self.task(more: #","scheduleId":"c""#),
+            "/tasks/t/scheduled-messages": #"[{"id":"m","text":"别发了","mode":"queued"}]"#,
+            "/tasks/t/monitors": #"[{"id":"w","status":"running","description":"盯着","command":"x"}]"#,
+            "/tasks/t/schedule": #"{"kind":"cron","cron":"0 9 * * *","enabled":true}"#,
+        ])
+        #expect(model.pending.count == 1 && model.monitors.count == 1 && model.schedule != nil)
+        await late(mac, "/tasks/t/scheduled-messages", model) {
+            await mac.put("/tasks/t/scheduled-messages", "[]")
+            #expect(await model.cancel(model.pending[0], keep: true) == nil)
+        }
+        #expect(model.pending.isEmpty && model.draft == "别发了", "撤回来的字不会又排一遍")
+        await late(mac, "/tasks/t/monitors", model) {
+            await mac.put("/tasks/t/monitors", "[]")
+            #expect(await model.stop(model.monitors[0]) == nil)
+        }
+        #expect(model.monitors.isEmpty)
+        await late(mac, "/tasks/t/schedule", model) {
+            await mac.put("/tasks/t/schedule", "null")
+            await mac.put("/tasks/t", Self.task())
+            await mac.put("/tasks", "[\(Self.task())]")
+            #expect(await model.unschedule() == nil)
+        }
+        #expect(model.schedule == nil)
+        await mac.put("/tasks/t/scheduled-messages", #"[{"id":"n","text":"新的","mode":"queued"}]"#)
+        await model.refresh()
+        #expect(model.pending.map(\.id) == ["n"], "之后发的读取照常认")
+    }
+
+    @Test func 列表晚到的错不盖掉已经连上的() async {
+        let (mac, desk, _) = await open([:])
+        await mac.fail("/tasks", 409)
+        await mac.hold("/tasks")
+        let old = Task { await desk.refresh() }
+        await mac.arrived("/tasks")
+        await mac.fail("/tasks", nil)
+        #expect(await desk.refresh() == nil)
+        await mac.release("/tasks")
+        #expect(await old.value == nil && desk.trouble == nil)
+    }
+
+    @Test func 整份名单和单条叠着来时各留最新的() {
+        struct Item: Identifiable, Equatable { var id: String; var n: Int }
+        var ledger = Ledger()
+        var held = ledger.merge([Item(id: "a", n: 1), Item(id: "b", n: 1)], into: [], 1) ?? []
+        #expect(ledger.land("a", 5) && ledger.land("c", 5) && ledger.land("b", 5))
+        held = [Item(id: "a", n: 5), Item(id: "c", n: 5)]
+        let older = ledger.merge([Item(id: "a", n: 3), Item(id: "b", n: 3), Item(id: "d", n: 3)], into: held, 3)
+        #expect(older == [Item(id: "c", n: 5), Item(id: "a", n: 5), Item(id: "d", n: 3)], "改过的、新建的留着，删掉的不回来")
+        #expect(ledger.merge([Item(id: "a", n: 2)], into: held, 2) == nil && !ledger.land("a", 4))
+        #expect(ledger.merge([Item(id: "a", n: 6)], into: held, 6) == [Item(id: "a", n: 6)])
+    }
+
+    @Test func 命令写进会话的结果当场看得到() async {
+        let (mac, _, model) = await open(["/tasks/t/sessions": Self.ended, "/sessions/s/output": "原来的话"])
+        #expect(spoken(model) == "原来的话")
+        await mac.put("POST /tasks/t/reply", #"{"command":true,"recorded":true,"text":"压缩好了"}"#)
+        await mac.put("/sessions/s/output", "原来的话\\n\\n压缩好了".replacing("\\n", with: "\n"))
+        model.draft = "/compact"
+        #expect(await model.send() == nil)
+        #expect(spoken(model).contains("压缩好了") && model.commandResult == nil && model.echo == nil, "会话那一行没变，正文也要重读")
+        await mac.put("POST /tasks/t/reply", #"{"command":true,"recorded":false,"text":"用了 3%"}"#)
+        model.draft = "/context"
+        _ = await model.send()
+        #expect(model.commandResult == Markdown.parse("用了 3%"))
+    }
+
+    @Test func 重读之前发出去的那趟不算数() async {
+        let (mac, _, model) = await open(["/tasks/t/sessions": Self.ended, "/sessions/s/output": "旧"])
+        await late(mac, "/sessions/s/output", model) {
+            await mac.put("/sessions/s/output", "新")
+            await model.refresh()
+        }
+        #expect(spoken(model) == "新")
+        await mac.fail("/sessions/s/output", 500)
+        await model.refresh()
+        #expect(spoken(model) == "新" && model.problem != nil, "没读成：留着手上的，说一句")
+    }
+
+    @Test func 审查两处的记录都读得到() async throws {
+        let run = #"{"id":"r1","reviewerName":"小审","createdAt":"2026-12-30T10:00:00.000Z","rounds":[{"round":1,"status":"failed","conclusion":"verify_failed","reportMarkdown":"有问题","screenshots":["a b.png"]}]}"#
+        let old = #"{"rounds":[{"round":1,"where":"inline","reviewTaskStatus":"done","conclusion":"verified","reportMarkdown":"好","screenshots":[]}]}"#
+        let free = Self.task(more: #","workflowMode":"free""#)
+        let (mac, desk, model) = await open(["/tasks": "[\(free)]", "/tasks/t": free, "/tasks/t/review": old, "/tasks/t/free-workflow": #"{"reviews":[\#(run)]}"#])
+        #expect(model.rounds.map(\.id) == ["1-inline", "r1:1"] && model.rounds.map(\.label) == ["已通过", "未通过"], "同是第 1 轮，分得清")
+        await mac.forget()
+        for round in model.rounds { _ = try await desk.api.screenshot("t", of: round, name: "a b.png") }
+        #expect(await mac.seen == ["/tasks/t/review/file?name=a%20b.png&round=1", "/tasks/t/free-workflow/review-file?name=a%20b.png&round=1&run=r1"])
+
+        let (plain, _, other) = await open(["/tasks/t/review": old])
+        #expect(other.rounds.count == 1)
+        #expect(await !plain.seen.contains("/tasks/t/free-workflow"), "不是自由工作流的，去问会被回绝")
+    }
+
+    @Test func 建任务照按下那一刻的那一份() async throws {
+        let (mac, desk, _) = await open([:])
+        await mac.put("POST /tasks", Self.task("backlog"))
+        let task = API.NewTask(projectId: "p", title: "x", body: "做这个", agentType: "claude", useWorktree: false)
+        func steps(_ when: TaskOrder.When) async throws -> ([String], Notice?) {
+            await mac.forget()
+            let made = try await desk.place(TaskOrder(task: task, when: when))
+            #expect(made.task.id == "t")
+            return (await mac.seen, made.notice)
+        }
+        #expect(try await steps(.create) == (["POST /tasks"], nil))
+        #expect(try await steps(.run) == (["POST /tasks", "POST /tasks/t/run"], nil))
+        #expect(try await steps(.once(Instant.parse("2027-01-01T01:00:00Z")!)) == (["POST /tasks", "PUT /tasks/t/schedule"], nil))
+        #expect(await mac.sent["PUT /tasks/t/schedule"]?.contains("2027-01-01T01:00:00") == true)
+        #expect(try await steps(.cron("0 9 * * *")) == (["POST /tasks", "PUT /tasks/t/schedule"], nil))
+        await mac.fail("POST /tasks/t/run", 500)
+        #expect(try await steps(.run).1 == Notice("任务建好了，但没跑起来", "不行"), "任务已经在了，不让人再建一条")
+        await mac.fail("POST /tasks", 400)
+        await #expect(throws: APIError.self) { try await desk.place(TaskOrder(task: task, when: .run)) }
+    }
+
+    @Test func 排着队的也停得下来() throws {
+        func move(_ status: String, _ more: String = "") throws -> TaskItem.Move? { try JSONDecoder().decode(TaskItem.self, from: Data(Self.task(status, more: more).utf8)).move }
+        #expect(try move("queued") == .stop && move("running") == .stop && move("done") == nil && move("backlog") == .run("运行"))
+        #expect(try move("paused") == .run("继续") && move("paused", #","question":"？""#) == nil && move("queued", #","archived":true"#) == nil)
+    }
+}

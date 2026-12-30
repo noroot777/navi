@@ -147,7 +147,7 @@ extension TaskItem {
     var move: Move? {
         if archived || !canContinueHere { return nil }
         switch status {
-        case .running: return .stop
+        case .running, .queued: return .stop
         case .backlog, .canceled: return .run("运行")
         // 提问只能靠答复续上，给「继续」会让人以为能跳过去。
         case .paused: return question == nil ? .run("继续") : nil

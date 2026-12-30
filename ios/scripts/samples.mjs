@@ -144,5 +144,30 @@ export async function samples() {
     { type, model, probed, levels: reasoningEffortsFor(type, model, probed) },
   ]));
 
-  return { status, lists, transcripts, notes, annotations, efforts, asked, crons };
+  // —— 历轮审查：两处的记录并成一列，怎么说 ——
+  const { shownReviewRounds } = await source("mobile/src/lib/reviewRounds.ts");
+  const older = (round, status, conclusion, more = {}) => ({ round, where: "inline", reviewTaskId: null, reviewTaskStatus: status, conclusion, reportMarkdown: "", screenshots: [], ...more });
+  const round = (n, status, conclusion, more = {}) => ({ round: n, status, conclusion, reviewedCommit: null, reportMarkdown: "", screenshots: [], dispute: null, startedAt: ago(2), endedAt: ago(1), ...more });
+  const run = (id, hours, rounds, more = {}) => ({ id, reviewerName: "小审", target: { kind: "workspace" }, status: "failed", currentRound: rounds.length, createdAt: ago(hours), rounds, ...more });
+  const dispute = (more) => ({ dispute: { reason: "", deferReason: null, resolution: null, supersededAt: null, debates: [], ...more } });
+  const turned = [
+    {}, dispute({ reason: "不对" }), dispute({ deferReason: "不归这儿" }), dispute({ reason: "不对", deferReason: "不归这儿" }), dispute({ reason: "不对", debates: [{ status: "done" }, { status: "running" }] }),
+    dispute({ reason: "不对", debates: [{ status: "running" }, { status: "done" }] }), dispute({ reason: "不对", supersededAt: ago(1) }), ...["withdrawn", "deferred", "upheld"].map((resolution) => dispute({ reason: "不对", resolution, supersededAt: ago(1) })),
+  ].map((more, index) => round(index + 1, "failed", "verify_failed", { reportMarkdown: "# 报告", screenshots: ["a.png"], ...more }));
+  const silent = [
+    {}, { noVerdict: { kind: "interrupted", reason: "模型上游连不上（503）", said: "overloaded" } }, { noVerdict: { kind: "unreported", reason: "没有交卷" }, reportMarkdown: "写了一半" }, { noVerdict: { kind: "interrupted", reason: "断了", said: "" }, expiredScreenshots: ["a", "b"] },
+  ].map((more, index) => round(index + 1, "error", null, more));
+  const reviews = [
+    { old: { rounds: [] }, free: null },
+    { old: { rounds: [older(1, "done", "verify_failed", { reportMarkdown: "旧报告", screenshots: ["x.png"] }), older(2, "done", null), older(3, "canceled", null, { where: "task" }), older(4, "running", null), older(5, "done", "verified")] }, free: null },
+    {
+      old: { rounds: [older(1, "done", "verified")] },
+      free: { reviews: [
+        run("late", 1, [round(1, "reviewing", null, { endedAt: null, noVerdict: { kind: "interrupted", reason: "上一回合断了", said: "x" } })]), run("merged", 9, [round(1, "passed", "verified")], { target: { kind: "accepted_merge", branch: "main", mergeCommit: "0123456789abcdef" } }),
+        run("silent", 5, silent, { reviewerName: "" }), run("first", 8, turned, { target: undefined }), run("empty", 7, []),
+      ] },
+    },
+  ].map((one) => ({ ...one, shown: shownReviewRounds(one.old, one.free) }));
+
+  return { reviews, status, lists, transcripts, notes, annotations, efforts, asked, crons };
 }

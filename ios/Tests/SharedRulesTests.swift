@@ -19,9 +19,15 @@ struct SharedRules: Decodable {
     struct Session: Decodable { var text: String; var segments: [Transcript.Segment] }
     struct Text: Decodable { var text: String; var value: String? }
     struct Asked: Decodable { var question: String?; var options: [String]?; var items: [QuestionItem]?; var answers: [String]; var key: String; var text: String }
+    struct Shown: Decodable, Equatable {
+        var key: String; var runId: String?; var round: Int; var title: String; var reviewer: String?; var verdict: String; var label: String
+        var report: String; var missing: String; var said: String?; var screenshots: [String]; var expired: Int
+    }
+    struct Reviews: Decodable { var old: OlderReviews; var free: ReviewRuns?; var shown: [Shown] }
     struct Levels: Decodable { var type: String; var model: String?; var probed: [String: [String]]?; var levels: [String] }
 
     var status: [Status]
+    var reviews: [Reviews]
     var lists: [List]
     var transcripts: [Session]
     var notes: [Text]
@@ -50,6 +56,15 @@ struct SharedRulesTests {
             #expect(line.brief.map { .init(text: $0.text, tone: $0.tone.rawValue) } == sample.brief, "\(what)")
             #expect(sample.task.awaitsAcceptance(workers: sample.workers) == sample.accept, "\(what)")
             #expect(sample.task.needsYourCommand(workers: sample.workers) == sample.command, "\(what)")
+        }
+    }
+
+    @Test func 历轮审查怎么排怎么说() {
+        #expect(rules.reviews.flatMap(\.shown).count > 20)
+        for sample in rules.reviews {
+            #expect(ReviewRound.shown(older: sample.old, runs: sample.free).map {
+                .init(key: $0.id, runId: $0.runId, round: $0.round, title: $0.title, reviewer: $0.reviewer, verdict: $0.verdict.rawValue, label: $0.label, report: $0.report, missing: $0.missing, said: $0.said, screenshots: $0.screenshots, expired: $0.expired)
+            } == sample.shown)
         }
     }
 

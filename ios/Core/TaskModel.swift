@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+/// 弹给人看的一句话。
+struct Notice: Equatable {
+    var title: String
+    var message: String
+
+    init(_ title: String, _ message: String) { self.title = title; self.message = message }
+    init(_ title: String, _ error: any Error) { self.init(title, error.said) }
+}
+
 /// 一条任务页上的东西：正文、会话、待发送的、哨兵、审查。
 @MainActor @Observable
 final class TaskModel {
@@ -34,15 +43,22 @@ final class TaskModel {
     @ObservationIgnored private var sources: [Conversation.Source] = []
     @ObservationIgnored private var drawn: (sources: [Conversation.Source], end: Date?)?
     @ObservationIgnored private var userTurns = 0
-    @ObservationIgnored private var issued = 0
-    @ObservationIgnored private var applied = 0
-    @ObservationIgnored private var asides = 0
+    @ObservationIgnored private var talk = Reads()
+    /// 每条会话的正文是哪一趟读来的；`unsure` 及以前读的不再接着用。
+    @ObservationIgnored private var fetched: [String: Int] = [:]
+    @ObservationIgnored private var unsure = 0
+    @ObservationIgnored private var pendingReads = Reads()
+    @ObservationIgnored private var monitorReads = Reads()
+    @ObservationIgnored private var scheduleReads = Reads()
+    @ObservationIgnored private var reviewReads = Reads()
     /// 上一趟没读成，慢拍里接着试。
     @ObservationIgnored private var stale = false
 
     /// 会话多久拉一次；待发送、哨兵、审查慢两拍。
     private static let every: Duration = .seconds(3)
     private static let slow = 3
+    /// 收了尾的会话后来也会被补上几句（斜杠命令的结果、审查和哨兵的记录），它自己那一行却看不出变没变：隔一分钟整个重读。
+    private static let whole = 20
 
     init(id: String, desk: Desk) {
         self.id = id
@@ -64,9 +80,10 @@ final class TaskModel {
             beat += 1
             let live = task?.isLive == true || task?.verifyRound != nil
             let slowBeat = beat % Self.slow == 0
+            let wholeBeat = beat % Self.whole == 0
             if live || slowBeat { await sync() }
-            if live || (slowBeat && stale) { await pull(all: false) }
-            if slowBeat { await loadSide(review: live || rounds.contains { $0.verdict == .running }) }
+            if live || wholeBeat || (slowBeat && stale) { await pull(all: wholeBeat) }
+            if slowBeat { await loadSide(review: live || rounds.contains { $0.verdict == .running } || beat % (Self.slow * 3) == 0) }
         }
     }
 
@@ -80,50 +97,52 @@ final class TaskModel {
 
     /// 这一条任务自己的状态和正文；列表那边拉得慢。
     private func sync() async {
+        let turn = desk.tick()
         do {
             var full = try await api.task(id)
-            if body != full.body { body = full.body }
+            let text = full.body
             full.body = nil
-            if desk.task(id) != full { desk.put(full) }
-        } catch let error as APIError where error.status == 404 { desk.drop(task: id) }
+            if desk.put(full, read: turn), body != text { body = text }
+        } catch let error as APIError where error.status == 404 { desk.drop(task: id, read: turn) }
         // 断没断、断在哪一头，由列表那一轮去认。
         catch { if !Task.isCancelled, desk.trouble == nil { await desk.refresh() } }
     }
 
-    /// 收了尾又没变过的会话不重读。
+    /// 平时收了尾的会话不重读。`all` = 手上的都不作数了：这之前读的（包括还在途的那几趟）谁也别再接着用。
     private func pull(all: Bool) async {
-        issued += 1
-        let turn = issued
+        if all { unsure = talk.issued }
+        let turn = talk.begin()
         do {
             let sessions = try await api.sessions(id)
-            let had = Dictionary(sources.map { ($0.session.id, $0) }, uniquingKeysWith: { $1 })
+            let read = fetched, usable = unsure
+            let held = Dictionary(sources.map { ($0.session.id, $0) }, uniquingKeysWith: { $1 })
+            let had = held.filter { read[$0.key] ?? 0 > usable }
             let api = api
             let found = try await withThrowingTaskGroup(of: (Int, Conversation.Source).self) { group in
                 for (index, session) in sessions.enumerated() {
-                    if !all, session.endedAt != nil, let same = had[session.id], same.session == session {
+                    if session.endedAt != nil, let same = had[session.id], same.session == session {
                         group.addTask { (index, same) }
                         continue
                     }
                     group.addTask {
                         async let output = api.output(session.id)
                         async let notices = try? api.notices(session.id)
-                        return (index, Conversation.Source(session: session, output: try await output, notices: await notices ?? had[session.id]?.notices ?? []))
+                        return (index, Conversation.Source(session: session, output: try await output, notices: await notices ?? held[session.id]?.notices ?? []))
                     }
                 }
                 var found: [(Int, Conversation.Source)] = []
                 for try await one in group { found.append(one) }
                 return found.sorted { $0.0 < $1.0 }.map(\.1)
             }
-            guard turn > applied else { return }
-            applied = turn
+            guard talk.land(turn) else { return }
             sources = found
+            fetched = Dictionary(found.map { ($0.session.id, had[$0.session.id] == $0 ? read[$0.session.id] ?? turn : turn) }, uniquingKeysWith: { $1 })
             await draw()
             loaded = true
             stale = false
             if problem != nil { problem = nil }
         } catch {
-            guard turn > applied, !Task.isCancelled, !(error is CancellationError) else { return }
-            applied = turn
+            guard !Task.isCancelled, !(error is CancellationError), talk.land(turn) else { return }
             stale = true
             // 断线那一句顶上已经在说；这里只说「列表通、会话不通」。
             problem = desk.trouble == nil ? "会话没读到：\(error.said)" : nil
@@ -149,21 +168,25 @@ final class TaskModel {
         return (ConversationLine.lines(rows), rows.count { if case .user = $0.content { true } else { false } })
     }
 
+    /// 几样各认各的先后：刚取消的那条、刚停的那个，不会被早先发出去的读取带回来。
     private func loadSide(review: Bool) async {
-        asides += 1
-        let turn = asides
+        // 定没定过时、审查记在哪儿，要先知道它是条什么任务。
+        if task == nil { await sync() }
+        // 没定过时的不去问。
+        let timed = task?.scheduleId != nil, free = task?.workflowMode == "free"
+        let turns = (pending: pendingReads.begin(), monitors: monitorReads.begin(), schedule: scheduleReads.begin(), review: reviewReads.begin())
         async let pending = try? api.pending(id)
         async let monitors = try? api.monitors(id)
-        // 没定过时的不去问。
-        let timed = task?.scheduleId != nil
         async let schedule = timed ? try? api.schedule(id) : nil
-        async let info = review ? try? api.review(id) : nil
-        let (p, m, s, r) = await (pending, monitors, schedule, info)
-        guard turn == asides else { return }
-        if let p, self.pending != p { self.pending = p }
-        if let m = m?.filter(\.running), self.monitors != m { self.monitors = m }
-        if !timed { self.schedule = nil } else if let s { self.schedule = s.enabled ? s : nil }
-        if let r, rounds != r.rounds { rounds = r.rounds }
+        async let rounds = review ? try? api.reviewRounds(id, free: free) : nil
+        let (p, m, s, r) = await (pending, monitors, schedule, rounds)
+        if let p, pendingReads.land(turns.pending), self.pending != p { self.pending = p }
+        if let m = m?.filter(\.running), monitorReads.land(turns.monitors), self.monitors != m { self.monitors = m }
+        if !timed || s != nil, scheduleReads.land(turns.schedule) {
+            let now = s?.enabled == true ? s : nil
+            if self.schedule != now { self.schedule = now }
+        }
+        if let r, reviewReads.land(turns.review), self.rounds != r { self.rounds = r }
     }
 
     // MARK: 说一句
@@ -193,13 +216,15 @@ final class TaskModel {
             let result = try await api.reply(id, text, at: at)
             if result.command == true {
                 echo = nil
+                // 写进会话的那一份要把会话重读一遍才看得到。
                 if result.recorded != true, let said = result.text, !said.isEmpty { commandResult = Markdown.parse(said) }
             } else if result.scheduled == true {
                 echo = nil
+                pendingReads.wrote()
                 if let message = result.message, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
             }
             async let list = desk.refresh()
-            async let talk: Void = pull(all: false)
+            async let talk: Void = pull(all: true)
             async let side: Void = loadSide(review: false)
             _ = await (list, talk, side)
             return nil
@@ -217,7 +242,7 @@ final class TaskModel {
             let result = try await api.answer(id, answer)
             if result.queued != true { echo = Echo(text: answer.answer, after: after) }
             async let list = desk.refresh()
-            async let talk: Void = pull(all: false)
+            async let talk: Void = pull(all: true)
             async let side: Void = loadSide(review: false)
             _ = await (list, talk, side)
             return nil
@@ -232,6 +257,7 @@ final class TaskModel {
     func cancel(_ message: PendingMessage, keep: Bool) async -> Notice? {
         do {
             try await api.cancelPending(message.id)
+            pendingReads.wrote()
             pending.removeAll { $0.id == message.id }
             if keep, !message.text.trimmed.isEmpty { restore(message.text.trimmed) }
             return nil
@@ -244,6 +270,7 @@ final class TaskModel {
     func unschedule() async -> Notice? {
         do {
             try await api.unschedule(id)
+            scheduleReads.wrote()
             schedule = nil
             await sync()
             return nil
@@ -253,7 +280,10 @@ final class TaskModel {
     func stop(_ monitor: Monitor) async -> Notice? {
         do {
             try await api.stopMonitor(monitor.id)
+            monitorReads.wrote()
             monitors.removeAll { $0.id == monitor.id }
+            // 停掉这件事也记进了会话。
+            await pull(all: true)
             return nil
         } catch {
             await loadSide(review: false)

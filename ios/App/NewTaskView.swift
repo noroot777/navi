@@ -86,6 +86,7 @@ struct NewTaskView: View {
                 }
             }
             .listRowBackground(Theme.panel)
+            .disabled(busy)
             .paper()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("新建任务")
@@ -98,7 +99,7 @@ struct NewTaskView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() }.disabled(busy) } }
             .safeAreaInset(edge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     if let problem { Problem(text: problem) }
@@ -140,10 +141,14 @@ struct NewTaskView: View {
     }
 
     private func saveDefault(_ project: Project) {
+        let wanted = onBranch
         savingDefault = true
         problem = nil
         Task {
-            do { desk.put(try await desk.api.setWorktreeDefault(project.id, onBranch)); isolated = nil }
+            do {
+                desk.put(try await desk.api.setWorktreeDefault(project.id, wanted))
+                if isolated == wanted { isolated = nil }
+            }
             catch { problem = "没存上：\(error.said)" }
             savingDefault = false
         }
@@ -155,35 +160,32 @@ struct NewTaskView: View {
         if launch == .once, at <= .now { problem = "定的时间已经过了，换一个"; return }
         let cron = rhythm == .custom ? typed.trimmed : rhythm.cron(at: time)
         if launch == .cron, let wrong = Cron.error(cron) { problem = wrong; return }
-        busy = true
-        problem = nil
         let title = Transcript.lines(say).lazy.map { String($0).trimmed }.first { !$0.isEmpty } ?? "新任务"
         let pick = choice.pick, isolated = onBranch
+        let when: TaskOrder.When = switch launch {
+        case .run: .run
+        case .create: .create
+        case .once: .once(at)
+        case .cron: .cron(cron)
+        }
+        let order = TaskOrder(
+            task: API.NewTask(projectId: project.id, groupId: batchId, title: String(title.prefix(40)), body: say, agentType: pick.agentType, executorId: pick.executorId, model: pick.model, reasoningEffort: pick.effort, useWorktree: isolated, worktreeBase: isolated ? base : nil),
+            when: when)
+        busy = true
+        problem = nil
         Task {
-            let task: TaskItem
             do {
-                task = try await desk.api.createTask(API.NewTask(projectId: project.id, groupId: batchId, title: String(title.prefix(40)), body: say, agentType: pick.agentType, executorId: pick.executorId, model: pick.model, reasoningEffort: pick.effort, useWorktree: isolated, worktreeBase: isolated ? base : nil))
+                // 任务已经在了：后面哪一步没成都照样进去，说清差了什么，不留在这儿让人再建一条。
+                let made = try await desk.place(order)
+                desk.drafts.sent(Self.bodyKey, written)
+                desk.projectId = project.id
+                await desk.refresh()
+                onCreated(made.task.id, made.notice)
+                dismiss()
             } catch {
                 problem = error.said
                 busy = false
-                return
             }
-            // 任务已经在了：后面哪一步没成都照样进去，说清差了什么，不留在这儿让人再建一条。
-            desk.drafts.sent(Self.bodyKey, written)
-            desk.projectId = project.id
-            desk.put(task)
-            var notice: Notice?
-            do {
-                switch launch {
-                case .run: try await desk.api.run(task.id)
-                case .create: break
-                case .once: try await desk.api.schedule(task.id, once: at)
-                case .cron: try await desk.api.schedule(task.id, cron: cron)
-                }
-            } catch { notice = Notice(launch == .run ? "任务建好了，但没跑起来" : "任务建好了，但没定上时间", error) }
-            await desk.refresh()
-            onCreated(task.id, notice)
-            dismiss()
         }
     }
 }
@@ -197,6 +199,8 @@ private struct BatchPage: View {
     @State private var name = ""
     @State private var busy = false
     @State private var problem: String?
+    /// 已经退出这一页：晚到的「建好了」不去改人后来的选择。
+    @State private var left = false
 
     var body: some View {
         List {
@@ -218,18 +222,20 @@ private struct BatchPage: View {
         .paper()
         .navigationTitle("分组")
         .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { left = true }
     }
 
     private func use(_ id: String?) { picked = id; dismiss() }
 
     private func create() {
         guard !name.trimmed.isEmpty, !busy else { return }
+        let named = name.trimmed
         busy = true
         Task {
             do {
-                let batch = try await desk.api.createBatch(name: name.trimmed, projectId: projectId)
+                let batch = try await desk.api.createBatch(name: named, projectId: projectId)
                 desk.put(batch)
-                use(batch.id)
+                if !left { use(batch.id) }
             } catch { problem = error.said }
             busy = false
         }
