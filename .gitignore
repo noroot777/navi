@@ -49,3 +49,9 @@ dist-package/
 # 别的任务要参照时给这个目录的绝对路径。
 docs/demos/
 .navi-upgrade.lock.d/
+
+# 手机端的原生工程由 expo prebuild 从 mobile/app.json 生成，不入库。
+mobile/ios/
+mobile/android/
+mobile/.expo/
+mobile/expo-env.d.ts

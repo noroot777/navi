@@ -2,19 +2,24 @@
   "expo": {
     "name": "Navi",
     "slug": "navi",
-    "version": "1.0.0",
+    "version": "0.5.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "navi",
     "userInterfaceStyle": "automatic",
     "ios": {
+      "bundleIdentifier": "dev.navi.mobile",
       "icon": "./assets/expo.icon",
-      "supportsTablet": true,
+      "supportsTablet": false,
       "infoPlist": {
+        "CFBundleDevelopmentRegion": "zh_CN",
         "NSAppTransportSecurity": {
-          "NSAllowsArbitraryLoads": true,
-          "NSAllowsLocalNetworking": true
-        }
+          "NSAllowsArbitraryLoads": true
+        },
+        "NSLocalNetworkUsageDescription": "连接同一个网络里、正在运行 Navi 的电脑。"
+      },
+      "config": {
+        "usesNonExemptEncryption": false
       }
     },
     "android": {
@@ -40,6 +45,20 @@
             "image": "./assets/images/splash-icon.png",
             "imageWidth": 76
           }
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "扫描电脑上 Navi 显示的二维码来连接。",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
         }
       ]
     ],
