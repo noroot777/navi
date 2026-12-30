@@ -1,24 +1,25 @@
-// agy(Antigravity CLI)stream-json 解析器的工具事件形状。
+// agy(Antigravity CLI)stream-json 解析器的工具事件、token 用量、输出速度与上下文水位。
 //
-// 真起一个假 agy 进程,吐 1.5.x 实测的那几种 step_update 行,看解析器交给下游的 tool 事件:
-// ① MCP 调用的外壳 `call_mcp_tool {ServerName, ToolName, Arguments}` 要拆成 `mcp__<服务>__<工具>`
-//    + 参数本身 —— 原样往下传,执行过程里整条只剩「调用 call_mcp_tool」;
-// ② 参数上限跟 claude 一样是 1500 字,不能 300 字就截掉(MCP 参数、长命令常常超过 300);
-// ③ 超长时只收短正文,路径一个字都不动、JSON 保持完整 —— 写文件的 Content、改文件的
-//    OldString 排在 Path 前面,整串从尾巴截一刀,路径就没了(审查第 1 轮);路径和正文按同一个
-//    长度一起裁,深目录下两个文件裁成同一截前缀,被数成一个(审查第 2 轮)。
+// 真起假 agy 进程,覆盖:
+// ① 工具事件形状(MCP 外壳拆包、1500 字参数上限、超长正文保路径与 JSON 完整性);
+// ② 多步续聊回合的用量汇总(单步增量累加、input 不减 cache_read、思考 token 透传、重复 DONE 去重、
+//    checkpoint 计入用量但不拉偏输出速度也不覆盖上下文水位、绝不拿多轮累计 result.usage 或含工具耗时的
+//    result.duration_seconds 冒充单轮数据);
+// ③ 无 step usage 时的单轮兜底与多轮拒估、无 result 中断时补发已完成步骤用量、以及服务端增量记账口径。
 import "./isolated-data.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent } from "@navi/shared";
+import { isTokenUsage, outputRate } from "@navi/shared/usage";
 
 // 先导 claude 执行器:catalog ↔ executors/claude.ts 有一条既有的循环依赖,从别处进去会在
 // catalog/claude.ts 读到还没初始化的解析器(同 test-agent-image-stream.ts)。
 await import("../src/executors/claude.js");
 const { GenericCliExecutor } = await import("../src/executors/generic.js");
 const { antigravitySpec } = await import("../src/executors/catalog/antigravity.js");
+const { usageAccountingFor } = await import("../src/usage.js");
 
 const root = mkdtempSync(join(tmpdir(), "navi-agy-stream-"));
 const conversation = "5647a5e0-ada4-4d7a-a002-348d6bfadbf5";
@@ -48,10 +49,9 @@ const lines = [
   { event: "step_update", step_update: { conversation_id: conversation, step_index: 5, state: "DONE", step_type: "agent_response", text_delta: "完成" } },
   { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "完成" } },
 ];
-const script = join(root, "agy-stub.mjs");
-writeFileSync(script, lines.map((line) => `process.stdout.write(${JSON.stringify(JSON.stringify(line) + "\n")});`).join("\n"));
-
-try {
+const runStub = async (name: string, payloadLines: unknown[]): Promise<AgentEvent[]> => {
+  const script = join(root, `${name}.mjs`);
+  writeFileSync(script, payloadLines.map((line) => `process.stdout.write(${JSON.stringify(JSON.stringify(line) + "\n")});`).join("\n"));
   const executor = new GenericCliExecutor({
     ...antigravitySpec,
     bins: ["node"],
@@ -59,6 +59,12 @@ try {
   });
   const events: AgentEvent[] = [];
   for await (const event of executor.run({ cwd: root, prompt: "noop", trace: undefined } as never).events) events.push(event);
+  return events;
+};
+
+try {
+  // ── ① 工具事件形状（无 usage 字段的老流不发 usage / context）
+  const events = await runStub("agy-tools", lines);
   const tools = events.flatMap((event) => (event.kind === "tool" ? [{ name: event.name, detail: event.detail }] : []));
 
   assert.deepEqual(tools[0], { name: "read_file", detail: JSON.stringify({ Path: "/repo/src/main.rs", StartLine: 1, EndLine: 40 }) }, "同一次调用 ACTIVE/DONE 只记一条");
@@ -78,7 +84,96 @@ try {
   assert.ok(nested.Note.endsWith("…") && tools[8]!.detail!.length <= 1500, "正文照样收短");
   assert.equal(tools.length, 9);
   assert.ok(events.some((event) => event.kind === "session" && event.cliSessionId === conversation));
+  assert.equal(events.some((event) => event.kind === "usage" || event.kind === "context"), false, "没有 usage 字段时不发空账");
   assert.equal(events.at(-1)?.kind, "done");
+
+  // ── ② agy 1.6.5 多步续聊回合（含工具调用、缓存命中、思考、重复 DONE、checkpoint 与跨轮累计 result）
+  const turn2Events = await runStub("agy-usage-turn2", [
+    { event: "init", conversation_id: conversation, init: { cwd: root, permission_mode: "always-proceed" } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 2, state: "DONE", step_type: "user_input" } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 4, state: "DONE", step_type: "agent_response", duration_seconds: 3.947439, usage: { input_tokens: 16850, output_tokens: 107, thinking_tokens: 60, cache_read_tokens: 0, total_tokens: 16957 } } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 5, state: "ACTIVE", step_type: "tool", tool_name: "run_command", tool_info: { name: "run_command", parameters: { CommandLine: "sleep 2" } } } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 5, state: "DONE", step_type: "tool", tool_name: "run_command", duration_seconds: 2.486265, tool_info: { name: "run_command", parameters: { CommandLine: "sleep 2" }, output: "ok" } } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 6, state: "ACTIVE", step_type: "agent_response", text_delta: "ALL_DONE" } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 6, state: "DONE", step_type: "agent_response", text_delta: "\n", duration_seconds: 2.901756, usage: { input_tokens: 2190, output_tokens: 23, thinking_tokens: 19, cache_read_tokens: 14803, total_tokens: 2213 } } },
+    // 重复 DONE 不得重复计入用量或速度
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 6, state: "DONE", step_type: "agent_response", duration_seconds: 2.901756, usage: { input_tokens: 2190, output_tokens: 23, thinking_tokens: 19, cache_read_tokens: 14803, total_tokens: 2213 } } },
+    // checkpoint 计入本轮用量，但不进主模型输出速度，也不覆盖上下文水位
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 7, state: "DONE", step_type: "checkpoint", duration_seconds: 0.53, usage: { input_tokens: 116, output_tokens: 7, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 123 } } },
+    // 子智能体步骤（若将来流出）不覆盖主对话上下文水位，也不跟主步骤编号冲突
+    { event: "step_update", step_update: { conversation_id: "sub-conv-1", step_index: 6, state: "DONE", step_type: "agent_response", duration_seconds: 1.0, usage: { input_tokens: 300, output_tokens: 10, thinking_tokens: 5, cache_read_tokens: 200, total_tokens: 310 } } },
+    // result 是整条会话跨轮累计值（含第 1 轮与两轮间等待），不得覆盖单轮汇总
+    { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ALL_DONE\n", duration_seconds: 33.102335, num_turns: 2, usage: { input_tokens: 36495, output_tokens: 157, thinking_tokens: 97, cache_read_tokens: 14803, total_tokens: 36652 } } },
+  ]);
+  const usageEvents = turn2Events.filter((e): e is Extract<AgentEvent, { kind: "usage" }> => e.kind === "usage");
+  const contextEvents = turn2Events.filter((e): e is Extract<AgentEvent, { kind: "context" }> => e.kind === "context");
+  assert.equal(usageEvents.length, 1, "每回合只发一条 usage");
+  const u = usageEvents[0]!.usage;
+  assert.equal(isTokenUsage(u), true, "usage 必须通过 shared 严格结构校验");
+  assert.deepEqual(u, {
+    input: 16850 + 2190 + 116 + 300,
+    output: 107 + 23 + 7 + 10,
+    cacheRead: 14803 + 200,
+    cacheWrite: 0,
+    reasoning: 60 + 19 + 5,
+    costUsd: null,
+    turns: 1,
+    timed: { output: 107 + 23 + 10, ms: 3947 + 2902 + 1000 },
+  });
+  const rate = outputRate(u);
+  assert.ok(rate !== null && Math.abs(rate - (140 * 1000) / 7849) < 0.01, `输出速度按 agent_response 耗时计算: ${rate}`);
+  assert.equal(contextEvents.length, 1, "发一条最新主对话上下文水位");
+  assert.deepEqual(contextEvents[0]!.context, {
+    used: 2190 + 14803,
+    window: null,
+    windowEstimated: false,
+  }, "水位取主对话最近一次 agent_response 的 input+cache_read，不被 checkpoint 或子智能体覆盖");
+  assert.deepEqual(usageAccountingFor("antigravity", conversation), { kind: "incremental" }, "antigravity 产出单轮增量，走 incremental 记账");
+
+  // ── ③ 仅 result.usage 兜底：单轮可收（不带速度/水位），多轮累计拒绝冒充单轮
+  const singleFallback = await runStub("agy-usage-single-fallback", [
+    { event: "init", conversation_id: conversation, init: { cwd: root } },
+    { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ok", duration_seconds: 8.5, num_turns: 1, usage: { input_tokens: 1000, output_tokens: 50, thinking_tokens: 20, cache_read_tokens: 500, total_tokens: 1050 } } },
+  ]);
+  const singleUsage = singleFallback.filter((e): e is Extract<AgentEvent, { kind: "usage" }> => e.kind === "usage");
+  assert.equal(singleUsage.length, 1);
+  assert.deepEqual(singleUsage[0]!.usage, {
+    input: 1000,
+    output: 50,
+    cacheRead: 500,
+    cacheWrite: 0,
+    reasoning: 20,
+    costUsd: null,
+    turns: 1,
+  }, "单轮 result.usage 兜底不带 timed");
+  assert.equal(singleFallback.some((e) => e.kind === "context"), false, "result.usage 可能是多步之和，不冒充水位");
+
+  const multiFallback = await runStub("agy-usage-multi-fallback", [
+    { event: "init", conversation_id: conversation, init: { cwd: root } },
+    { event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "ok", duration_seconds: 30, num_turns: 2, usage: { input_tokens: 9000, output_tokens: 300, thinking_tokens: 100, cache_read_tokens: 5000, total_tokens: 9300 } } },
+  ]);
+  assert.equal(multiFallback.some((e) => e.kind === "usage"), false, "缺单步 usage 且 num_turns>1 时不把累计值当单轮记账");
+
+  // ── ④ 中途退出未收到 result：已完成步骤的实耗用量照样补发
+  const aborted = await runStub("agy-usage-no-result", [
+    { event: "init", conversation_id: conversation, init: { cwd: root } },
+    { event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", step_type: "agent_response", text_delta: "半句", duration_seconds: 2.0, usage: { input_tokens: 4000, output_tokens: 80, thinking_tokens: 30, cache_read_tokens: 1000, total_tokens: 4080 } } },
+  ]);
+  const abortedUsage = aborted.filter((e): e is Extract<AgentEvent, { kind: "usage" }> => e.kind === "usage");
+  const abortedContext = aborted.filter((e): e is Extract<AgentEvent, { kind: "context" }> => e.kind === "context");
+  assert.equal(abortedUsage.length, 1);
+  assert.deepEqual(abortedUsage[0]!.usage, {
+    input: 4000,
+    output: 80,
+    cacheRead: 1000,
+    cacheWrite: 0,
+    reasoning: 30,
+    costUsd: null,
+    turns: 1,
+    timed: { output: 80, ms: 2000 },
+  });
+  assert.deepEqual(abortedContext[0]!.context, { used: 5000, window: null, windowEstimated: false });
+
   console.log("agy-stream ok");
 } finally {
   rmSync(root, { recursive: true, force: true });

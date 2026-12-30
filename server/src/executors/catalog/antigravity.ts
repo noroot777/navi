@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import type { AgentEvent } from "@navi/shared";
+import type { AgentEvent, OutputTiming, TokenUsage } from "@navi/shared";
 import { existsSync } from "node:fs";
 import { agyChatDir, agyConfinedArgs, agyConfinedExtraArgs } from "../agy-confine.js";
 import { RunTraceRecorder } from "../diagnostics.js";
@@ -20,15 +20,25 @@ interface AgyToolInfo {
   error?: { type?: string; message?: string };
 }
 
+interface AgyUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  thinking_tokens?: number;
+  cache_read_tokens?: number;
+  total_tokens?: number;
+}
+
 interface AgyStep {
   conversation_id?: string;
   step_index?: number;
   /** ACTIVE | DONE | ERROR */
   state?: string;
-  /** user_input | agent_response | tool | subagent | checkpoint */
+  /** user_input | agent_response | tool | subagent | checkpoint | system_message */
   step_type?: string;
   tool_name?: string;
   text_delta?: string;
+  duration_seconds?: number;
+  usage?: AgyUsage;
   tool_info?: AgyToolInfo;
   subagent_info?: { subagents?: { type_name?: string; role?: string; conversation_id?: string }[] };
 }
@@ -40,6 +50,9 @@ interface AgyResult {
   status?: string;
   response?: string;
   error?: string;
+  duration_seconds?: number;
+  num_turns?: number;
+  usage?: AgyUsage;
   /** 要问人、`-p` 下没人批而被拒的操作,主对话和子智能体的混在一起,不说是谁的(怎么分见 AgyRefusal)。 */
   denied_actions?: { action?: string; display_name?: string }[];
 }
@@ -109,6 +122,118 @@ class AgyRefusal {
   }
 }
 
+type AgyParsedUsage = { input: number; output: number; cacheRead: number; reasoning: number };
+
+const nonNegInt = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
+
+function parseAgyUsage(u: AgyUsage | undefined): AgyParsedUsage | null {
+  if (!u || typeof u !== "object") return null;
+  // agy 1.6.5 实测与官方文档一致:input_tokens 不含 cache_read_tokens,output_tokens 已含 thinking_tokens,
+  // 与 Navi 的 TokenUsage 口径逐项对齐,无需相减。
+  const parsed: AgyParsedUsage = {
+    input: nonNegInt(u.input_tokens),
+    output: nonNegInt(u.output_tokens),
+    cacheRead: nonNegInt(u.cache_read_tokens),
+    reasoning: nonNegInt(u.thinking_tokens),
+  };
+  return parsed.input + parsed.output + parsed.cacheRead > 0 ? parsed : null;
+}
+
+/**
+ * 收集本轮用量、输出速度与上下文水位。
+ *
+ * 为什么按 `step_update` 汇总而不直接取 `result.usage` / `result.duration_seconds`（agy 1.6.5 实测）：
+ *   · `result.usage` 和 `result.duration_seconds` 是整条会话跨 `--conversation` 续聊的累计值
+ *     （`duration_seconds` 还含工具耗时与两轮之间的空闲间隔）；
+ *   · `step_update` 只推送当前这一轮的步骤，每条带 `usage` 的步骤都是该次模型请求的增量，且
+ *     `agent_response` 的 `duration_seconds` 仅计该次模型调用。
+ *   · `checkpoint` 等辅助步骤也带 `usage`（应计入本轮消耗），但其极小输入不是主对话上下文水位，
+ *     也不该拉偏主模型的输出速度；因此速度与水位只取主对话的 `agent_response` 步骤。
+ */
+class AgyTurnUsage {
+  private readonly steps = new Map<string, AgyParsedUsage>();
+  private readonly timings = new Map<string, OutputTiming>();
+  private anon = 0;
+  private contextUsed = 0;
+  private contextStepIndex = -1;
+
+  step(su: AgyStep, main: string): void {
+    const parsed = parseAgyUsage(su.usage);
+    if (!parsed) return;
+    const key = typeof su.step_index === "number"
+      ? `${su.conversation_id || main}:${su.step_index}`
+      : `anon:${++this.anon}`;
+    this.steps.set(key, parsed);
+    if (su.step_type !== "agent_response") return;
+    if (su.state === "DONE" && parsed.output > 0
+      && typeof su.duration_seconds === "number" && Number.isFinite(su.duration_seconds) && su.duration_seconds > 0) {
+      const ms = Math.round(su.duration_seconds * 1000);
+      if (ms > 0) this.timings.set(key, { output: parsed.output, ms });
+    }
+    const isMain = !su.conversation_id || !main || su.conversation_id === main;
+    const used = parsed.input + parsed.cacheRead;
+    if (isMain && used > 0) {
+      const idx = typeof su.step_index === "number" ? su.step_index : this.contextStepIndex + 1;
+      if (idx >= this.contextStepIndex) {
+        this.contextStepIndex = idx;
+        this.contextUsed = used;
+      }
+    }
+  }
+
+  settle(result?: AgyResult): { usage: TokenUsage | null; contextUsed: number } {
+    if (this.steps.size > 0) {
+      let input = 0;
+      let output = 0;
+      let cacheRead = 0;
+      let reasoning = 0;
+      for (const s of this.steps.values()) {
+        input += s.input;
+        output += s.output;
+        cacheRead += s.cacheRead;
+        reasoning += s.reasoning;
+      }
+      let timedOutput = 0;
+      let timedMs = 0;
+      for (const t of this.timings.values()) {
+        timedOutput += t.output;
+        timedMs += t.ms;
+      }
+      const usage: TokenUsage = {
+        input,
+        output,
+        cacheRead,
+        cacheWrite: 0,
+        reasoning,
+        costUsd: null,
+        turns: 1,
+        ...(timedOutput > 0 && timedMs > 0 ? { timed: { output: timedOutput, ms: timedMs } } : {}),
+      };
+      return { usage, contextUsed: this.contextUsed };
+    }
+    // 兜底：若流里没有任何步骤带 usage，仅在单轮（num_turns <= 1）时才采用 result.usage；
+    // 多轮累计值宁缺不估，且 result.duration_seconds 含工具耗时不拿来算速度、不拿多步之和冒充水位。
+    if (result && (result.num_turns === undefined || result.num_turns <= 1)) {
+      const parsed = parseAgyUsage(result.usage);
+      if (parsed) {
+        return {
+          usage: {
+            input: parsed.input,
+            output: parsed.output,
+            cacheRead: parsed.cacheRead,
+            cacheWrite: 0,
+            reasoning: parsed.reasoning,
+            costUsd: null,
+            turns: 1,
+          },
+          contextUsed: 0,
+        };
+      }
+    }
+    return { usage: null, contextUsed: 0 };
+  }
+}
+
 // 惰性 async generator:所有 child.on(...) 都在函数体里注册,第一次迭代才跑。
 // 预检失败时 spawnAgent 给的是「有人监听才报错」的假 child,抢跑的 'error' 会变成
 // 没有监听者的 uncaughtException,任务永远卡 running(见 server/CLAUDE.md)。
@@ -123,6 +248,8 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
   let jsonLines = 0; // 一行都没解析出来 = --output-format 多半没生效
   let textChunks = 0;
   const refusal = new AgyRefusal();
+  const turnUsage = new AgyTurnUsage();
+  let usageEmitted = false;
   const toolSeen = new Set<number>(); // step_index → 这次工具调用已经记过了
   const toolFailed = new Set<number>();
   let resultFailed = false;
@@ -135,12 +262,26 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
     push({ kind: "session", cliSessionId: id });
   };
 
+  const emitUsage = (result?: AgyResult) => {
+    if (usageEmitted) return;
+    usageEmitted = true;
+    const settled = turnUsage.settle(result);
+    if (settled.usage) push({ kind: "usage", usage: settled.usage });
+    if (settled.contextUsed > 0) {
+      push({
+        kind: "context",
+        context: { used: settled.contextUsed, window: null, windowEstimated: false },
+      });
+    }
+  };
+
   const onStep = (su: AgyStep) => {
     // conversation_id 每个 step_update 都带一份,init 漏了也还能从这里补上。
     sendSession(su.conversation_id);
     // step_type:"user_input" 是 CLI 把我们刚发过去的 prompt 回显一遍,写进时间线
     // 等于把任务正文抄一份进会话记录。其余类型一律照收(未知类型宁可多记)。
     refusal.step(su, mainId);
+    turnUsage.step(su, mainId);
     if (su.text_delta && su.step_type !== "user_input") {
       textChunks += 1;
       push({ kind: "text", text: su.text_delta });
@@ -173,6 +314,7 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
       textChunks += 1;
       push({ kind: "text", text: r.response });
     }
+    emitUsage(r);
     if (lifecycle.stopRequested) return; // 手停(CANCELED/INTERRUPTED)不算故障
     if (r.status && r.status !== "SUCCESS") {
       resultFailed = true;
@@ -259,6 +401,8 @@ const agyStreamJsonParser: CliParser = async function* (ctx) {
           `;另一个已知成因是 agy 在非 TTY 下丢弃 stdout(antigravity-cli issue #76/#318,官方已修 Windows 侧,` +
           `其余平台请先升级 CLI 再试)${tail ? `;输出尾巴:${tail.slice(0, 500)}` : ""}`,
       });
+    // 中途被停或未收到 result 时，把已完成步骤实耗的用量补发出去。
+    emitUsage();
     push({ kind: "done", exitStatus: o.exitStatus });
     ctx.events.close();
   };
