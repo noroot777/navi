@@ -64,13 +64,29 @@ function current(run: FreeReviewRun, round: FreeReviewRound): ShownReviewRound {
 }
 
 /** `free` = 自由工作流那一份；不是自由工作流的任务没有，给 null。 */
-export function shownReviewRounds(old: Pick<TaskReviewInfo, "rounds">, free: Pick<FreeWorkflowState, "reviews"> | null): ShownReviewRound[] {
+export function shownReviewRounds(old: Pick<TaskReviewInfo, "rounds"> | undefined, free: Pick<FreeWorkflowState, "reviews"> | null | undefined): ShownReviewRound[] {
   const merged = (run: FreeReviewRun) => run.target?.kind === "accepted_merge";
   const runs = [...(free?.reviews ?? [])].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   return [
-    ...old.rounds.map(older),
+    ...(old?.rounds ?? []).map(older),
     ...[...runs.filter((run) => !merged(run)), ...runs.filter(merged)].flatMap((run) => run.rounds.map((round) => current(run, round))),
   ];
+}
+
+/** 两处各读一遍的结果：读成的那几份，和没读成的那一处为什么。 */
+export interface ReviewReads {
+  old?: Pick<TaskReviewInfo, "rounds">;
+  runs?: Pick<FreeWorkflowState, "reviews">;
+  error: unknown;
+}
+
+export function reviewReads(old: PromiseSettledResult<ReviewReads["old"]>, runs: PromiseSettledResult<ReviewReads["runs"] | null>): ReviewReads {
+  const failed = [old, runs].find((one) => one.status === "rejected");
+  return {
+    ...(old.status === "fulfilled" ? { old: old.value } : {}),
+    ...(runs.status === "fulfilled" && runs.value ? { runs: runs.value } : {}),
+    error: failed?.reason ?? null,
+  };
 }
 
 /** 一张证据截图在接口里的位置（接在 `/api/tasks/<id>/` 后面）。 */

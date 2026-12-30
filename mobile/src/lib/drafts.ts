@@ -39,6 +39,12 @@ export function holdDraft(key: string): () => void {
   };
 }
 
+/** 人自己断开了：下一个连进来的可能是别人。 */
+export function clearDrafts(): void {
+  drafts.clear();
+  changed();
+}
+
 export function subscribeDrafts(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };

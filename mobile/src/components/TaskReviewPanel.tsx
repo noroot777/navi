@@ -4,7 +4,7 @@
 // 开定时器，其余时候安静等下拉刷新（refreshToken）或回前台时补一次 —— 一个已经收尾
 // 的任务不该每 8 秒问一次服务端「有变化吗」。停在已完成的任务上、电脑上又派了一轮审查，也是下拉才看得到
 // （用户 2026-12-31 选的；原生应用会自己补读）。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AppState,
   Image,
@@ -18,7 +18,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { TaskListItem } from "@navi/shared";
 import { api } from "@/lib/api";
-import type { ShownReviewRound } from "@/lib/reviewRounds";
+import { shownReviewRounds, type ReviewReads, type ShownReviewRound } from "@/lib/reviewRounds";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
 import { MarkdownText } from "@/components/MarkdownText";
 
@@ -33,7 +33,9 @@ export function TaskReviewPanel({
   refreshToken?: number;
 }) {
   const theme = useTheme();
-  const [rounds, setRounds] = useState<ShownReviewRound[]>([]);
+  // 两处各留各的最近一份：一处没读成，那一处还摆着上回读到的。
+  const [read, setRead] = useState<Omit<ReviewReads, "error">>({});
+  const rounds = useMemo(() => shownReviewRounds(read.old, read.runs), [read]);
   // 审过好几轮的只摆最近一轮：这一块在最底下，全摆开会把最新那句话顶出屏幕。
   const [all, setAll] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -41,18 +43,14 @@ export function TaskReviewPanel({
 
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setLoading(true);
-    try {
-      setRounds(await api.taskReviews(task.id, task.workflowMode === "free"));
-      setError(null);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (!quiet) setLoading(false);
-    }
+    const { error: reason, ...found } = await api.taskReviews(task.id, task.workflowMode === "free");
+    setRead((held) => ({ ...held, ...found }));
+    setError(reason ? (reason instanceof Error ? reason.message : String(reason)) : null);
+    if (!quiet) setLoading(false);
   }, [task.id, task.workflowMode]);
 
   useEffect(() => {
-    setRounds([]);
+    setRead({});
     setAll(false);
     setError(null);
   }, [task.id]);
@@ -91,7 +89,7 @@ export function TaskReviewPanel({
 
   return (
     <View style={{ gap: 10, marginTop: 8 }}>
-      {error ? <Text style={{ color: theme.danger, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>读取审查记录失败：{error}</Text> : null}
+      {error ? <Text style={{ color: theme.danger, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>审查记录没读全：{error}</Text> : null}
 
       {rounds.length > 1 ? (
         <Pressable accessibilityRole="button" onPress={() => setAll((value) => !value)} style={{ minHeight: 36, alignItems: "center", justifyContent: "center" }}>

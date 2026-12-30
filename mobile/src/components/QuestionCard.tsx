@@ -32,21 +32,21 @@ export function QuestionCard({
   const readOnly = availability === "archived";
   const settling = availability === "settling";
   const [sending, setSending] = useState(false);
-  const questionKey = JSON.stringify({
+  // 这是哪一次提问：同样的话再问一次也是另一次。老电脑不说，退到题面。
+  const asking = task.questionOccurrence ?? JSON.stringify({
     question: task.question,
     questionOptions: task.questionOptions,
     questionItems: task.questionItems,
   });
 
-  // 写了一半的答复挂在「这个任务的这一问」名下：问题换了自然是空的，离开再回来还在。
-  const [answer, setAnswer, holdAnswer] = useDraft<Answer>("answer", `${task.id}\n${questionKey}`);
-  // 发出去的那份：草稿已经扔了，卡片收走之前框里照样给人看着。
-  const [sent, setSent] = useState<Answer | null>(null);
+  // 写了一半的答复挂在「这个任务的这一次提问」名下：又问了一次自然是空的，离开再回来还在。
+  const [answer, setAnswer, holdAnswer] = useDraft<Answer>("answer", `${task.id}\n${asking}`);
+  // 发出去的那份：草稿已经扔了，卡片收走之前框里照样给人看着。老电脑分不出是哪一次，任务动过就当又问了一遍。
+  const [delivered, setDelivered] = useState<{ asking: string; at: string; answer: Answer } | null>(null);
+  const sent = delivered?.asking === asking && (task.questionOccurrence || delivered.at === task.updatedAt) ? delivered.answer : null;
   const shown = sent ?? answer;
   const draft = shown?.text ?? "";
   const itemDrafts = shown?.items ?? items.map(() => "");
-
-  useEffect(() => setSent(null), [questionKey]);
 
   const answerText = isMulti
     ? formatQuestionAnswers(items, itemDrafts)
@@ -60,10 +60,10 @@ export function QuestionCard({
     setSending(true);
     const dropSent = holdAnswer();
     try {
-      await api.answer(task.id, answerText);
+      await api.answer(task.id, answerText, task.questionOccurrence);
       // Do not mutate the task locally. The normal 5s task poll is authoritative
       // and removes this card once question is cleared by the server.
-      setSent(answer ?? {});
+      setDelivered({ asking, at: task.updatedAt, answer: answer ?? {} });
       dropSent();
     } catch (error) {
       if (error instanceof StaleConnectionError && error.delivered) dropSent();
@@ -94,7 +94,7 @@ export function QuestionCard({
         <View style={{ gap: 12 }}>
           {items.map((item, index) => (
             <View
-              key={`${index}-${item.question}`}
+              key={`${asking}\n${index}`}
               style={{
                 gap: 8,
                 paddingTop: 10,
@@ -144,6 +144,7 @@ export function QuestionCard({
         </View>
       ) : (
         <AnswerEditor
+          key={asking}
           value={draft}
           options={task.questionOptions ?? []}
           disabled={disabled}

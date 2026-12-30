@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
@@ -18,20 +18,29 @@ export function GroupPickRow({ projectId, groupId, onChange }: { projectId: stri
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  // 建的时候冲着哪一屏：关掉了、另选了、换了项目，建好的只进列表，不动人后来选的。
+  const shown = useRef(0);
+  useEffect(() => { shown.current += 1; }, [projectId, groupId, open]);
   const groups = all.filter((g) => g.projectId === projectId);
   const current = groups.find((g) => g.id === groupId);
 
   const create = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || creating) return;
+    const mine = shown.current;
+    setCreating(true);
     try {
       const group = await api.createGroup({ name: name.trim(), mode: "parallel", projectId });
       upsertGroup(group);
-      onChange(group.id);
       setName("");
+      if (shown.current !== mine) return;
+      onChange(group.id);
       setError(null);
       setOpen(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (shown.current === mine) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -49,7 +58,7 @@ export function GroupPickRow({ projectId, groupId, onChange }: { projectId: stri
             <View style={{ gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <Input value={name} onChangeText={setName} placeholder="新分组的名字" style={{ flex: 1 }} onSubmitEditing={() => void create()} />
-                <Button label="新建" onPress={() => void create()} disabled={!name.trim()} />
+                <Button label={creating ? "新建中…" : "新建"} onPress={() => void create()} disabled={!name.trim() || creating} />
               </View>
               {error ? <Text style={{ color: theme.danger, fontSize: 13, fontFamily: fonts.body }}>{error}</Text> : null}
             </View>

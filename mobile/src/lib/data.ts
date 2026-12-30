@@ -17,6 +17,7 @@ import { unreachableText } from "./address";
 import { api, ApiError } from "./api";
 import { getApiKey, getBaseURL, getConnection, switchConnection } from "./config";
 import { HubOfflineError, type ConnectionKind } from "./connection";
+import { clearDrafts } from "./drafts";
 import { currentMachine } from "./currentMachine";
 import { claim, issueTicket } from "./freshness";
 import type { MachineRef } from "./machines";
@@ -45,6 +46,7 @@ export async function disconnect(): Promise<void> {
     await Promise.race([api.leave().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 3_000))]);
   }
   await connectTo({ baseURL: "", apiKey: "", kind: "direct" });
+  clearDrafts();
 }
 
 /** 经 Hub 换到另一台电脑，接着拉它的列表。拉不到（它不在线）由列表页顶上那一句说。 */

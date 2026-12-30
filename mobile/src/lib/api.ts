@@ -35,7 +35,7 @@ import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
 import { currentMachine } from "./currentMachine";
 import { answerWithin, createCall, failure, type CallDeps } from "./request";
-import { reviewFilePath, shownReviewRounds, type ShownReviewRound } from "./reviewRounds";
+import { reviewFilePath, reviewReads, type ReviewReads, type ShownReviewRound } from "./reviewRounds";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -237,12 +237,13 @@ export const api = {
   // 删除前先问「这个任务还留着 worktree/分支吗」,有才提示要不要一起删。
   taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => call(`/tasks/${id}/workspace`),
   // 历轮审查与证据截图(带鉴权头的 <Image> source)。自由工作流的审查另有一份；别的任务去问那一份会被回绝。
-  taskReviews: async (id: string, free: boolean): Promise<ShownReviewRound[]> => {
-    const [old, runs] = await Promise.all([
+  // 各读各的：一处没读成，另一处的照样给出去。
+  taskReviews: async (id: string, free: boolean): Promise<ReviewReads> => {
+    const [old, runs] = await Promise.allSettled([
       call<TaskReviewInfo>(`/tasks/${id}/review`),
       free ? call<FreeWorkflowState>(`/tasks/${id}/free-workflow`) : null,
     ]);
-    return shownReviewRounds(old, runs);
+    return reviewReads(old, runs);
   },
   taskReviewFileUrl: (id: string, of: ShownReviewRound, name: string): string =>
     withHubMachine(
@@ -286,8 +287,9 @@ export const api = {
   ): Promise<{ started?: boolean; scheduled?: boolean; message?: ScheduledMessage; command?: boolean; text?: string; recorded?: boolean }> =>
     call(`/tasks/${id}/reply`, { method: "POST", body: JSON.stringify({ text, ...opts }) }),
   // ask_question 的专用答复通道：清空待答问题并恢复同一个 CLI 会话。
-  answer: (id: string, answer: string): Promise<{ answered: true; resumed: true }> =>
-    call(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer }) }),
+  // questionOccurrence = 答的是哪一次提问；老电脑不说，就不带。
+  answer: (id: string, answer: string, questionOccurrence?: string): Promise<{ answered: true; resumed: true }> =>
+    call(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer, questionOccurrence }) }),
   // 团队停止会杀掉调度台常驻进程，并暂停它拥有的内部组；恢复沿用 runGroup。
   teamHalt: (id: string): Promise<{ halted: true }> =>
     call(`/tasks/${id}/team/halt`, { method: "POST" }),
