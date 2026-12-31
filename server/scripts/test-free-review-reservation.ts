@@ -196,6 +196,40 @@ try {
   }, { armed: true, checkMode: "syntax", retryLimit: 20, note: "清槽前抢先保存", override: rollbackOverride },
     "派审清槽不得抹掉消费之后、清槽之前保存的新预约");
 
+  // 迟到的旧请求：带着它当时看到的版本，后来存过、取消过的都盖不掉；同一个请求号重发只办一次。
+  await createTasks([freeTask("free-late-task", "free late")]);
+  const { requestReceipts } = await import("../src/request-receipts.js");
+  const phone = new Hono();
+  phone.use("/api/*", requestReceipts());
+  phone.route("/api", api);
+  type Late = { reviewReservation: { armed: boolean; note: string | null }; reviewReservationVersion: string | null; error?: string };
+  const late = async (method: string, id: string | null, body?: unknown) => {
+    // 版本是毫秒时刻，隔开两次写。
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const response = await phone.request(`/api/tasks/free-late-task/free-workflow${method === "GET" ? "" : "/review-reservation"}`, {
+      method, headers: { "content-type": "application/json", ...(id ? { "x-navi-request-id": id } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, body: await response.json() as Late };
+  };
+  const booking = (note: string, version?: string | null) => ({ reviewerId: reviewer.id, checkMode: "logic", retryLimit: 1, note, ...(version === undefined ? {} : { version }) });
+  assert.equal((await late("GET", null)).body.reviewReservationVersion, null, "从没约过");
+  const first = await late("PUT", "late-first-1", booking("FIRST", null));
+  assert.equal(first.status, 200);
+  const second = await late("PUT", "late-second-2", booking("SECOND", first.body.reviewReservationVersion));
+  assert.equal(second.status, 200);
+  assert.equal((await late("PUT", "late-first-1", booking("FIRST", null))).status, 200, "办过的那一次照原样回话");
+  const stale = await late("PUT", "late-third-3", booking("FIRST", first.body.reviewReservationVersion));
+  assert.equal(stale.status, 409, "看到的不是现在这一版就不存");
+  assert.match(stale.body.error ?? "", /别处改过/);
+  assert.equal((await late("PUT", null, booking("FIRST", null))).status, 409);
+  assert.equal((await late("DELETE", "late-cancel-4", { version: first.body.reviewReservationVersion })).status, 409, "迟到的取消删不掉后来存的");
+  const standing = (await late("GET", null)).body;
+  assert.deepEqual([standing.reviewReservation.armed, standing.reviewReservation.note], [true, "SECOND"]);
+  assert.equal((await late("DELETE", "late-cancel-5", { version: standing.reviewReservationVersion })).body.reviewReservation.armed, false);
+  assert.equal((await late("PUT", null, booking("SECOND", standing.reviewReservationVersion))).status, 409, "取消以后，更早发的那次也约不回来");
+  assert.equal((await late("PUT", null, booking("不核对"))).status, 200, "不带版本的照旧直接存");
+  assert.equal((await late("DELETE", null)).status, 200);
+
   // 已完成任务的续聊漏调 complete_task，仍按用户预约开审，任务完成确认另行记账。
   await createTasks([freeTask("free-unconfirmed-task", "free unconfirmed")]);
   await db.insert(sessions).values({
@@ -221,6 +255,7 @@ try {
   console.log("✓ 预约覆盖整套存整套落，审查者配置不受影响");
   console.log("✓ 预约里的执行器失效只摘执行器那一段，模型与智能水平照用且时间线有交代");
   console.log("✓ 预约启动失败整条回滚；消费与清槽窗口内用户新保存的预约不被抹掉");
+  console.log("✓ 迟到的旧预约、旧取消盖不掉后来存的，同一次请求重发只办一次");
   console.log("✓ 续聊漏调完成工具仍启动预约审查，时间线上说明完成状态没有被代确认");
 } finally {
   // 删舞台前先松开库文件,否则 Windows 上必然 EBUSY(理由见 tmp-db.ts 的 releaseTmpDb)。

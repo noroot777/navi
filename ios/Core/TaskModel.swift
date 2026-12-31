@@ -27,7 +27,7 @@ final class TaskModel {
     private(set) var monitors: [Monitor] = []
     /// 还会到点再跑的那条定时。
     private(set) var schedule: Schedule?
-    @ObservationIgnored private(set) lazy var review = ReviewBoard(id: id, desk: desk) { [weak self] in await self?.sync() ?? true }
+    let review: ReviewBoard
     /// 斜杠命令当场给的结果，不进会话。
     private(set) var commandResult: [Markdown.Block]?
     /// 刚发出去、会话里还没记下的那一句。
@@ -73,14 +73,19 @@ final class TaskModel {
     init(id: String, desk: Desk) {
         self.id = id
         self.desk = desk
+        review = desk.review(id)
     }
+
+    /// 审查那一块几次打开共用一个，重读任务归正开着的这一页。
+    private func takeReview() { review.resync = { [weak self] in await self?.sync() } }
 
     private var api: API { desk.api }
     private var task: TaskItem? { desk.task(id) }
 
     /// 看着这一页的时候一直转。任务状态一变就从头来一轮：收尾那一段、刚被投递出去的排队消息，都在那一刻落定。
     func watch() async {
-        async let text = sync()
+        takeReview()
+        async let text: Void = sync()
         async let talk: Void = pull(all: true)
         async let side: Void = loadSide(review: true)
         _ = await (text, talk, side)
@@ -99,16 +104,16 @@ final class TaskModel {
     }
 
     func refresh() async {
+        takeReview()
         async let list = desk.refresh()
-        async let text = sync()
+        async let text: Void = sync()
         async let talk: Void = pull(all: true)
         async let side: Void = loadSide(review: true)
         _ = await (list, text, talk, side)
     }
 
-    /// 这一条任务自己的状态和正文；列表那边拉得慢。回 false 是没读到。
-    @discardableResult
-    private func sync() async -> Bool {
+    /// 这一条任务自己的状态和正文；列表那边拉得慢。
+    private func sync() async {
         let turn = desk.tick(), mine = bodyReads.begin()
         do {
             let full = try await api.task(id)
@@ -125,9 +130,7 @@ final class TaskModel {
         // 断没断、断在哪一头，由列表那一轮去认。
         catch {
             if !Task.isCancelled, desk.trouble == nil { await desk.refresh() }
-            return false
         }
-        return true
     }
 
     /// 平时收了尾的会话不重读。`all` = 手上的都不作数了：这之前读的（包括还在途的那几趟）谁也别再接着用。

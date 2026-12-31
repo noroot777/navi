@@ -21,12 +21,18 @@ struct ReviewRound: Sendable, Hashable, Identifiable {
     var screenshots: [String]
     /// 过了保留期、已经删掉的截图有几张。
     var expired = 0
+    /// 最近派出去的那一场里最后一轮；没有就是最后一条。
+    var newest = false
 
     /// 旧的在前；合并之后对着成果再审的那几轮排在最后。
     static func shown(older: OlderReviews?, runs: ReviewRuns?) -> [ReviewRound] {
         let runs = (runs?.reviews ?? []).enumerated().sorted { ($0.element.createdAt, $0.offset) < ($1.element.createdAt, $1.offset) }.map(\.element)
         let ordered = runs.filter { $0.mergeCommit == nil } + runs.filter { $0.mergeCommit != nil }
-        return (older?.rounds ?? []).map(\.shown) + ordered.flatMap { run in run.rounds.map { $0.shown(in: run) } }
+        var rounds = (older?.rounds ?? []).map(\.shown) + ordered.flatMap { run in run.rounds.map { $0.shown(in: run) } }
+        // 合并之后又接着干、再派一场：最近的是它，不是排在最后的那张合并结果。
+        let latest = runs.last { !$0.rounds.isEmpty }.flatMap { run in rounds.lastIndex { $0.runId == run.id } } ?? rounds.indices.last
+        if let latest { rounds[latest].newest = true }
+        return rounds
     }
 }
 
@@ -219,6 +225,8 @@ struct ReviewRuns: Decodable, Sendable, Equatable {
     var reviews: [Run]
     var reviewerId: String?
     var reservation: Reservation
+    /// 约着的（或空着的）那个位置是哪一版，存一次、清一次都换。
+    var version: String?
     /// 工作区此刻是哪一版；读不到是 nil。
     var head: String?
     var dirty: Bool?
@@ -228,13 +236,14 @@ struct ReviewRuns: Decodable, Sendable, Equatable {
 
     private struct Advice: Decodable { var status: String; var question: Asked?; struct Asked: Decodable {} }
     enum CodingKeys: String, CodingKey {
-        case reviews, advices, reviewerId = "selectedReviewerId", reservation = "reviewReservation", head = "workspaceHead", dirty = "workspaceDirty", fingerprint = "workspaceFingerprint"
+        case reviews, advices, reviewerId = "selectedReviewerId", reservation = "reviewReservation", version = "reviewReservationVersion", head = "workspaceHead", dirty = "workspaceDirty", fingerprint = "workspaceFingerprint"
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         reviews = c.list(.reviews)
         reviewerId = c.maybe(.reviewerId)
         reservation = c.maybe(.reservation) ?? Reservation()
+        version = c.maybe(.version)
         head = c.maybe(.head)
         dirty = c.maybe(.dirty)
         fingerprint = c.maybe(.fingerprint)

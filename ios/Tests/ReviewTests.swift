@@ -50,20 +50,19 @@ struct ReviewTests {
 
     @Test func 打开先填上次的设置() throws {
         let people: [Reviewer] = try decode(Self.reviewers)
-        #expect(ReviewOrder(nil, reviewers: []) == nil)
-        let fresh = try #require(ReviewOrder(try decode(Self.state()), reviewers: people))
+        #expect(ReviewOrder().reviewerId.isEmpty)
+        let fresh = ReviewOrder(try decode(Self.state()), reviewers: people)
         #expect(fresh.reviewerId == "r1" && fresh.check == .logic && fresh.retryLimit == 1 && fresh.note.isEmpty && fresh.runner == nil)
-        #expect(ReviewOrder(try decode(Self.state(reviewer: "r2")), reviewers: people)?.reviewerId == "r2")
-        #expect(ReviewOrder(try decode(Self.state(reviewer: "没了")), reviewers: people)?.reviewerId == "r1")
+        #expect(ReviewOrder(try decode(Self.state(reviewer: "r2")), reviewers: people).reviewerId == "r2")
+        #expect(ReviewOrder(try decode(Self.state(reviewer: "没了")), reviewers: people).reviewerId == "r1")
 
         let runs: ReviewRuns = try decode(Self.state(reserved: Self.reserved(), reviewer: "r2"))
-        var order = try #require(ReviewOrder(runs, reviewers: people))
-        #expect(order.reviewerId == "r2" && order.check == .syntax && order.retryLimit == 7 && order.note == "看看并发" && order.matches(runs.reservation))
+        var order = ReviewOrder(runs, reviewers: people)
+        #expect(order.reviewerId == "r2" && order.check == .syntax && order.retryLimit == 7 && order.note == "看看并发")
         order.note = " 换一句 \n"
         let sent = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(order)) as? [String: Any])
         #expect(sent["note"] as? String == "换一句" && sent["checkMode"] as? String == "syntax" && sent["retryLimit"] as? Int == 7)
         #expect(sent["override"] as? [String: String] == ["agentType": "codex", "executorId": "e", "model": "gpt-9", "reasoningEffort": "high"], "改别的不丢掉电脑上换的执行器")
-        #expect(!order.matches(runs.reservation))
         order.reviewerId = "r1"
         #expect(order.runner == nil, "换执行器是相对那位审查者说的")
         order.reviewerId = "r2"
@@ -72,23 +71,25 @@ struct ReviewTests {
 
     // MARK: 派出去
 
-    /// `lost` 里的那几条：电脑办了（先换上 `after`），回音没到。
+    /// 断线：`lost` 里的那几条回音到不了；`drop` 里的压根没到电脑。
     private actor Line {
-        var lost: Set<String> = []
-        var after: [String: String] = [:]
-        func lose(_ line: String, _ after: [String: String] = [:]) { lost.insert(line); self.after = after }
-        func restore() { lost = [] }
-        func drops(_ request: URLRequest) -> [String: String]? { lost.contains("\(request.httpMethod!) \(request.url!.path().dropFirst(4))") ? after : nil }
+        var lost: Set<String> = [], dropped: Set<String> = []
+        func lose(_ line: String) { lost.insert(line) }
+        func drop(_ line: String) { dropped.insert(line) }
+        func restore() { lost = []; dropped = [] }
+        func has(_ request: URLRequest) -> (lost: Bool, dropped: Bool) {
+            let line = "\(request.httpMethod!) \(request.url!.path().dropFirst(4))"
+            return (lost.contains(line), dropped.contains(line))
+        }
     }
 
     private func open(_ state: String, task: String = Self.task(), _ more: [String: String] = [:]) async -> (mac: FakeMac, line: Line, model: TaskModel) {
         let mac = FakeMac(["/tasks": "[\(task)]", "/tasks/t": task, "/tasks/t/free-workflow": state, "/reviewer-profiles": Self.reviewers].merging(more) { $1 }), line = Line()
         let desk = Desk(api: API(client: Client(base: "http://mac", transport: { request in
+            let cut = await line.has(request)
+            if cut.dropped { throw URLError(.networkConnectionLost) }
             let reply = try await mac.answer(request)
-            if let after = await line.drops(request) {
-                for (path, body) in after { await mac.put(path, body) }
-                throw URLError(.networkConnectionLost)
-            }
+            if cut.lost { throw URLError(.networkConnectionLost) }
             return reply
         })))
         let model = TaskModel(id: "t", desk: desk)
@@ -103,7 +104,7 @@ struct ReviewTests {
         let (mac, _, model) = await open(Self.state())
         let board = model.review
         #expect(board.entry?.label == "派审查" && board.rounds.isEmpty)
-        let order = try #require(try await board.draft()).order
+        let order = try await board.draft().order
         await mac.put(Self.post, Self.state(Self.run("a")))
         await mac.hold(Self.post)
         let first = Task { await board.send(order) }
@@ -122,7 +123,7 @@ struct ReviewTests {
     @Test func 被回绝就照原话说填的还在() async throws {
         let (mac, _, model) = await open(Self.state())
         let board = model.review
-        var order = try #require(try await board.draft()).order
+        var order = try await board.draft().order
         order.note = "看看并发"
         order.retryLimit = 3
         await mac.fail(Self.post, 409)
@@ -130,60 +131,170 @@ struct ReviewTests {
         await board.send(order)
         #expect(board.said == Notice("审查没派出去", "不行") && board.landed == 0 && board.sending == nil)
         #expect(board.entry?.label == "预约审查", "电脑上已经在跑了，重读回来")
-        #expect(try await board.draft()?.order == order, "再打开接着填")
+        #expect(try await board.draft().order == order, "再打开接着填")
         await mac.put(Self.put, Self.state(reserved: Self.reserved(), reviewer: "r2"))
         await mac.put(Self.path, Self.state(reserved: Self.reserved(), reviewer: "r2"))
         await board.send(order)
         #expect(await count(mac, Self.put) == 1 && board.landed == 1 && board.entry?.armed == true && board.entry?.label == "调整预约审查")
-        #expect(try await board.draft()?.order.note == "看看并发" && board.runs?.reservation.retryLimit == 7)
+        #expect(try await board.draft().order.note == "看看并发" && board.runs?.reservation.retryLimit == 7)
     }
 
-    @Test func 没等到回音先重读再说() async throws {
-        let (mac, line, model) = await open(Self.state())
+    @Test func 没等到回音拿同一个号再问() async throws {
+        // 其实派出去了：再问一次，电脑把当时的答复再说一遍。
+        let (mac, line, model) = await open(Self.state(), [Self.post: Self.state(Self.run("a"))])
         let board = model.review
-        let order = try #require(try await board.draft()).order
-        // 其实派出去了。
-        await line.lose(Self.post, [Self.path: Self.state(Self.run("a"))])
+        let order = try await board.draft().order
+        await line.lose(Self.post)
         await board.send(order)
+        #expect(board.sending?.checking == true && board.landed == 0 && board.said == nil)
+        // 任务重读到了、看着还没办成，也不放开：那一条可能还在路上。
+        await model.refresh()
+        #expect(board.entry?.label == "派审查" && board.sending != nil)
+        await board.send(order)
+        await line.restore()
+        await mac.put(Self.path, Self.state(Self.run("a")))
+        await board.recheck()
         #expect(board.landed == 1 && board.said == nil && board.sending == nil && board.rounds.count == 1)
+        let ids = await mac.ids
+        #expect(ids.count == 3 && Set(ids).count == 1, "几次都是同一个号")
 
-        // 没派出去，而且一时也读不到：读到之前不放开。
-        let (second, cut, other) = await open(Self.state())
-        let desk = other.review
-        await cut.lose(Self.post)
-        await cut.lose("GET \(Self.path)")
-        await desk.send(order)
-        #expect(desk.sending?.checking == true && desk.landed == 0 && desk.said == nil)
-        await desk.send(order)
-        await desk.recheck()
-        await desk.load()
-        #expect(desk.problem != nil)
-        #expect(await count(second, Self.post) == 1 && desk.sending != nil, "不知道办成没有，不许再点")
-        await cut.restore()
-        await desk.recheck()
-        #expect(desk.sending == nil && desk.landed == 0 && desk.said?.title == "审查没派出去" && desk.entry?.enabled == true)
-        #expect(desk.problem == nil, "读到了，那句「没读全」不留着")
-        #expect(await count(mac, Self.post) == 1)
+        // 问到的是回绝，这才放开；下一次点是新的一件。
+        await mac.put(Self.path, Self.state())
+        await model.refresh()
+        await line.drop(Self.post)
+        await line.lose("GET \(Self.path)")
+        await board.send(order)
+        await board.load()
+        #expect(board.problem != nil && board.sending?.checking == true)
+        await line.restore()
+        await mac.fail(Self.post, 409)
+        await board.recheck()
+        #expect(board.sending == nil && board.landed == 1 && board.said == Notice("审查没派出去", "不行") && board.entry?.enabled == true)
+        #expect(board.problem == nil, "读到了，那句「没读全」不留着")
+        await mac.fail(Self.post, nil)
+        await board.send(order)
+        let all = await mac.ids
+        #expect(board.landed == 2 && Set(all).count == 3)
+    }
+
+    @Test func 电脑自己说不准的和出了错的() async throws {
+        let (mac, _, model) = await open(Self.state())
+        let board = model.review
+        let order = try await board.draft().order
+        // 没记上账的 5xx（正在重启、隧道断了）：接着问。
+        await mac.fail(Self.post, 503)
+        await board.send(order)
+        #expect(board.sending?.checking == true)
+        // 办到一半重启了。
+        await mac.fail(Self.post, 409, #"{"error":"先核对现状（如 get_task）","outcome":"unknown"}"#)
+        await board.recheck()
+        #expect(board.sending == nil && board.said?.title == "说不准办成没有" && board.said?.message.contains("get_task") == false)
+        // 记了账的 5xx 是定论，再问还是它。
+        await mac.fail(Self.post, 500, recorded: true)
+        await board.send(order)
+        #expect(board.sending == nil && board.said == Notice("审查没派出去", "不行"))
+    }
+
+    @Test func 离开这一页再回来接着问() async throws {
+        let (mac, line, model) = await open(Self.state(), [Self.post: Self.state(Self.run("a"))])
+        let order = try await model.review.draft().order
+        var now = Date()
+        model.review.clock = { now }
+        await line.drop(Self.post)
+        await model.review.send(order)
+        let again = TaskModel(id: "t", desk: model.desk)
+        #expect(again.review.sending?.checking == true, "回来还锁着")
+        await line.restore()
+        await again.review.recheck()
+        #expect(again.review.landed == 1 && again.review.sending == nil)
+        #expect(await mac.ids.count == 1)
+
+        // 隔了很久才回来：照电脑上的说，不替人补办。
+        await line.drop(Self.fix)
+        await mac.put(Self.path, Self.state(Self.run("a", "stopped")))
+        await again.refresh()
+        await again.review.repair()
+        #expect(again.review.sending?.checking == true)
+        await line.restore()
+        now += 3600
+        await again.review.recheck()
+        #expect(again.review.sending == nil && again.review.said?.title == "说不准办成没有" && again.review.entry?.repair == "a:1")
+        #expect(await mac.ids.count == 1)
+    }
+
+    @Test func 审查者没了只换审查者() async throws {
+        let (mac, _, model) = await open(Self.state())
+        let board = model.review
+        var order = try await board.draft().order
+        order.note = "看看并发"
+        order.retryLimit = 7
+        order.check = .syntax
+        await mac.fail(Self.post, 409)
+        await mac.put("/reviewer-profiles", #"[{"id":"r2","name":"老审"}]"#)
+        await board.send(order)
+        let next = try await board.draft()
+        #expect(next.order.reviewerId == "r2" && next.swapped == "老审" && next.order.note == "看看并发" && next.order.retryLimit == 7 && next.order.check == .syntax)
+        // 一位都没有了，填的也还在；再建一位就接着用。
+        await mac.put("/reviewer-profiles", "[]")
+        let none = try await board.draft()
+        #expect(none.reviewers.isEmpty && none.order.note == "看看并发" && none.swapped == nil)
+        await mac.put("/reviewer-profiles", #"[{"id":"r3","name":"新审"}]"#)
+        let back = try await board.draft()
+        #expect(back.order.reviewerId == "r3" && back.swapped == "新审" && back.order.note == "看看并发")
+    }
+
+    @Test func 平时摆着哪几轮() throws {
+        func shown(_ reviews: String...) throws -> [String] {
+            ReviewRound.shown(older: nil, runs: try decode(Self.state(reviews.joined(separator: ",")))).filter(\.newest).map(\.id)
+        }
+        func at(_ hour: Int, _ run: String, merged: Bool = false) -> String {
+            run.replacing("T10:", with: "T\(hour):").replacing(#""currentRound""#, with: (merged ? #""target":{"kind":"accepted_merge","mergeCommit":"abc"},"# : "") + #""currentRound""#)
+        }
+        let merged = at(11, Self.run("m", "stopped"), merged: true)
+        #expect(try shown(merged, Self.run("a", "stopped")) == ["m:1"])
+        #expect(try shown(at(12, Self.run("b")), merged, Self.run("a", "stopped")) == ["b:1"], "合并之后又派的一场，不让合并结果顶下去")
+        #expect(try shown(at(12, Self.run("b", "stopped")), merged) == ["b:1"])
+        #expect(try shown() == [])
     }
 
     @Test func 约着的能改能取消() async throws {
-        let running = Self.task("running")
-        let (mac, line, model) = await open(Self.state(reserved: Self.reserved(), reviewer: "r2"), task: running)
+        func version(_ state: String, _ version: String) -> String { state.replacing(#""reviews""#, with: #""reviewReservationVersion":"\#(version)","reviews""#) }
+        let first = version(Self.state(reserved: Self.reserved(), reviewer: "r2"), "v1")
+        let (mac, line, model) = await open(first, task: Self.task("running"))
         let board = model.review
-        var order = try #require(try await board.draft()).order
+        var order = try await board.draft().order
         order.note = "换一句"
-        // 改上了，回音没到。
-        await line.lose(Self.put, [Self.path: Self.state(reserved: Self.reserved("换一句"), reviewer: "r2")])
+        // 填着的时候别处改过：存的是「照 v1 改」，让电脑去认。
+        await mac.put(Self.path, version(Self.state(reserved: Self.reserved("别处改的"), reviewer: "r2"), "v2"))
+        await model.refresh()
+        await mac.fail(Self.put, 409)
         await board.send(order)
+        #expect(await mac.sent[Self.put]?.contains(#""version":"v1""#) == true)
+        #expect(board.said?.title == "审查没约上" && board.runs?.reservation.note == "别处改的")
+        // 说清了还要存，就照刚看到的那一版改。改上了，回音丢了一次。
+        await mac.fail(Self.put, nil)
+        let changed = version(Self.state(reserved: Self.reserved("换一句"), reviewer: "r2"), "v3")
+        await mac.put(Self.put, changed)
+        await line.lose(Self.put)
+        await board.send(order)
+        await line.restore()
+        await mac.put(Self.path, changed)
+        await board.recheck()
+        #expect(await mac.sent[Self.put]?.contains(#""version":"v2""#) == true)
         #expect(board.landed == 1 && board.runs?.reservation.note == "换一句")
         await mac.fail(Self.drop, 409)
         await board.cancelReservation()
+        #expect(await mac.sent[Self.drop] == #"{"version":"v3"}"#)
         #expect(board.said == Notice("预约没取消", "不行") && board.entry?.armed == true)
         await mac.fail(Self.drop, nil)
         await mac.put(Self.drop, Self.state())
         await mac.put(Self.path, Self.state())
         await board.cancelReservation()
         #expect(board.said == nil && board.entry?.armed == false && board.entry?.label == "预约审查" && board.landed == 1)
+        // 从没约过也说出来，不写就成了不核对。
+        await mac.put(Self.put, first)
+        await board.send(try await board.draft().order)
+        #expect(await mac.sent[Self.put]?.contains(#""version":null"#) == true)
     }
 
     @Test func 按意见修复只发一次() async throws {
@@ -201,19 +312,25 @@ struct ReviewTests {
         await first.value
         #expect(await count(mac, Self.fix) == 1 && board.sending == nil && board.said == nil && board.entry?.repair == nil)
 
+        // 回音丢了：任务没在跑也不当成没办成，它可能已经修完了。
         await mac.put("/tasks/t", Self.task())
         await model.refresh()
         #expect(board.entry?.repair == "a:1")
         await line.lose(Self.fix)
         await board.repair()
-        #expect(board.said?.title == "没能开始修复" && board.sending == nil && board.entry?.repair == "a:1")
+        #expect(board.said == nil && board.sending?.checking == true)
+        await line.restore()
+        await board.recheck()
+        #expect(board.said == nil && board.sending == nil)
+        let ids = await mac.ids
+        #expect(Set(ids).count == 2)
     }
 
     @Test func 停在检查点只能约() async throws {
         let (_, _, model) = await open(Self.state(), task: Self.task("paused", #","resumePrompt":"接着做""#))
         #expect(model.review.entry?.label == "预约审查")
         let (_, _, none) = await open(Self.state(), ["/reviewer-profiles": "[]"])
-        #expect(try await none.review.draft() == nil, "一位审查者都没有")
+        #expect(try await none.review.draft().reviewers.isEmpty, "一位审查者都没有")
         let (mac, _, plain) = await open(Self.state(), task: #"{"id":"t","projectId":"p","title":"x","status":"done"}"#)
         #expect(plain.review.entry == nil)
         #expect(await !mac.seen.contains(Self.path))

@@ -4,33 +4,31 @@ import SwiftUI
 /// 历轮审查的结论。出了结论的收着，点开看报告；能按意见修复的那一轮，键在它自己那张卡上。
 struct ReviewRounds: View {
     var board: ReviewBoard
-    /// 之前那几轮摆出来没有。平时只摆最近一轮：这一块在最底下，全摆开会把最新那句话顶出屏幕。
+    /// 之前那几轮摆出来没有。平时只摆最近一轮（和正在审的、能修复的）：这一块在最底下，全摆开会把最新那句话顶出屏幕。
     @State private var all = false
     /// 人自己开合过的那几轮。
     @State private var opened: [String: Bool] = [:]
     @State private var headHeight: CGFloat = 0
 
     var body: some View {
-        let rounds = board.rounds, fixable = board.entry?.repair
-        // 能修复的那一轮也一直摆着：它后面可能还排着合并之后审的那几轮。
-        let earlier = rounds.firstIndex { $0.id == fixable } ?? max(0, rounds.count - 1)
+        let upfront = board.rounds.filter(board.isUpfront), earlier = board.rounds.filter { !board.isUpfront($0) }
         VStack(spacing: 8) {
-            if earlier > 0 {
+            if !earlier.isEmpty {
                 Fold(open: $all) { toggle in
                     VStack(spacing: 8) {
                         Button(action: toggle) {
-                            Text(all ? "收起之前的审查" : "之前还有 \(earlier) 轮审查").font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
+                            Text(all ? "收起之前的审查" : "之前还有 \(earlier.count) 轮审查").font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
                                 .frame(maxWidth: .infinity, minHeight: 36).contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .background(Theme.background)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headHeight = $0 }
                         .pinned()
-                        if all { ForEach(rounds.prefix(earlier), content: card).environment(\.foldCeiling, headHeight) }
+                        if all { ForEach(earlier, content: card).environment(\.foldCeiling, headHeight) }
                     }
                 }
             }
-            ForEach(rounds.dropFirst(earlier), content: card)
+            ForEach(upfront, content: card)
         }
     }
 
@@ -87,7 +85,7 @@ private struct RoundCard: View {
                         if let said = round.said { Text(said).font(.footnote).foregroundStyle(Theme.muted) }
                         if !round.screenshots.isEmpty {
                             ScrollView(.horizontal) {
-                                LazyHStack(spacing: 8) { ForEach(round.screenshots, id: \.self) { Shot(taskId: board.id, round: round, name: $0, api: board.desk.api, shown: $shown) } }
+                                LazyHStack(spacing: 8) { ForEach(round.screenshots, id: \.self) { Shot(taskId: board.id, round: round, name: $0, api: board.api, shown: $shown) } }
                             }
                             .scrollIndicators(.hidden).frame(height: 86)
                         }

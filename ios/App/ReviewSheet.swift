@@ -4,8 +4,10 @@ import SwiftUI
 struct ReviewSheet: View {
     var board: ReviewBoard
     @Environment(\.dismiss) private var dismiss
-    @State private var order: ReviewOrder?
-    @State private var reviewers: [Reviewer] = []
+    /// 填着的那一份从头到尾都在：审查者没了只换掉该换的，别的不动。
+    @State private var order = ReviewOrder()
+    /// 空的 = 一位审查者都没有；还没读到是 nil。
+    @State private var reviewers: [Reviewer]?
     @State private var loading = true
     @State private var problem: String?
 
@@ -15,10 +17,10 @@ struct ReviewSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                if let order = Binding($order) { form(order) }
+                if let reviewers, !reviewers.isEmpty { form(reviewers) }
                 else if loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
                 else {
-                    LinkWait(text: problem ?? "还没有审查者。\n先在电脑上打开「设置 → 审查者」建一位。") {
+                    LinkWait(text: [problem, reviewers == nil ? nil : "还没有审查者。\n先在电脑上打开「设置 → 审查者」建一位。"].compactMap { $0 }.joined(separator: "\n\n")) {
                         Button("重新读取") { Task { await load() } }.buttonStyle(.primary)
                     }
                 }
@@ -32,20 +34,24 @@ struct ReviewSheet: View {
         .presentationBackground(Theme.background)
         .task { await load() }
         .onChange(of: board.landed) { dismiss() }
-        .onChange(of: board.said) { if let said = board.said { Task { await refused(said.message) } } }
+        .onChange(of: board.said) {
+            guard let said = board.said else { return }
+            board.said = nil
+            Task { await refused(said.message) }
+        }
     }
 
-    private func form(_ order: Binding<ReviewOrder>) -> some View {
+    private func form(_ reviewers: [Reviewer]) -> some View {
         Form {
             Section {
-                Picker("审查者", selection: order.reviewerId) { ForEach(reviewers) { Text($0.name).tag($0.id) } }.tint(Theme.muted)
-                if let runner = order.wrappedValue.runner { LabeledContent("这一次用", value: runner.label) }
-                Picker("检查类型", selection: order.check) { ForEach(ReviewOrder.Check.allCases, id: \.self) { Text($0.label) } }.tint(Theme.muted)
-                Stepper(value: order.retryLimit, in: 0...ReviewOrder.maxRetries) {
-                    Text(order.wrappedValue.retryLimit == 0 ? "没通过就停下" : "没通过自动复审 \(order.wrappedValue.retryLimit) 轮").monospacedDigit()
+                Picker("审查者", selection: $order.reviewerId) { ForEach(reviewers) { Text($0.name).tag($0.id) } }.tint(Theme.muted)
+                if let runner = order.runner { LabeledContent("这一次用", value: runner.label) }
+                Picker("检查类型", selection: $order.check) { ForEach(ReviewOrder.Check.allCases, id: \.self) { Text($0.label) } }.tint(Theme.muted)
+                Stepper(value: $order.retryLimit, in: 0...ReviewOrder.maxRetries) {
+                    Text(order.retryLimit == 0 ? "没通过就停下" : "没通过自动复审 \(order.retryLimit) 轮").monospacedDigit()
                 }
             }
-            Section { TextField("附言：想让它重点看什么", text: order.note, axis: .vertical).lineLimit(3...8) }
+            Section { TextField("附言：想让它重点看什么", text: $order.note, axis: .vertical).lineLimit(3...8) }
         }
         .listRowBackground(Theme.panel)
         .contentMargins(.top, 12, for: .scrollContent)
@@ -56,7 +62,7 @@ struct ReviewSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 if board.sending?.checking == true { Text("没等到电脑回音，正在核对办成没有").font(.subheadline).foregroundStyle(Theme.muted) }
                 else if let problem { Problem(text: problem) }
-                Button(button) { send(order.wrappedValue) }.buttonStyle(.primary).disabled(board.sending != nil || board.entry?.enabled != true)
+                Button(button) { send() }.buttonStyle(.primary).disabled(board.sending != nil || board.entry?.enabled != true)
             }
             .padding(.horizontal, 16).padding(.vertical, 10).background(Theme.background)
         }
@@ -73,29 +79,27 @@ struct ReviewSheet: View {
         problem = nil
         do {
             let found = try await board.draft()
-            reviewers = found?.reviewers ?? []
-            order = found?.order
+            order = found.order
+            reviewers = found.reviewers
+            problem = found.swapped.map(Self.gone)
         } catch { problem = "没读到审查者：\(error.said)" }
         loading = false
     }
 
-    private func send(_ order: ReviewOrder) {
+    private func send() {
         problem = nil
         Task { await board.send(order) }
     }
 
+    private static func gone(_ name: String) -> String { "上次选的审查者已经不在了，换成了「\(name)」" }
+
     /// 没办成：填的都留着。选的那位可能刚在电脑上删了，换一位并说清楚。
     private func refused(_ why: String) async {
         problem = why
-        guard let found = try? await board.desk.api.reviewers(), let picked = order?.reviewerId else { return }
-        reviewers = found
-        guard !found.contains(where: { $0.id == picked }) else { return }
-        if let first = found.first {
-            order?.reviewerId = first.id
-            problem = "\(why)，已换成「\(first.name)」"
-        } else {
-            problem = nil
-            order = nil
-        }
+        guard let found = try? await board.draft() else { return }
+        reviewers = found.reviewers
+        guard !found.reviewers.contains(where: { $0.id == order.reviewerId }) else { return }
+        order.reviewerId = found.order.reviewerId
+        if let name = found.swapped { problem = "\(why)，已换成「\(name)」" }
     }
 }

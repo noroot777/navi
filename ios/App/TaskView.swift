@@ -58,9 +58,12 @@ struct TaskView: View {
         .sheet(item: $selecting) { SelectTextView(text: $0.text) }
         .sheet(isPresented: $reviewing) { ReviewSheet(board: model.review) }
         .onChange(of: model.review.landed) { if model.review.isRunning { ground.toEnd() } }
-        .onChange(of: model.review.said) {
-            // 表单开着就写在表单上。
-            if let said = model.review.said, !reviewing { app.notice = said }
+        // 表单开着就写在表单上。离开这一页的时候才有结果的，回来再说。
+        .onChange(of: model.review.said, initial: true) {
+            if let said = model.review.said, !reviewing {
+                app.notice = said
+                model.review.said = nil
+            }
         }
         .sheet(isPresented: $machines) { if let connection = app.connection { MachineSheet(connection: connection) } }
         .alert("删除任务？", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { leftover in

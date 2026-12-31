@@ -15,8 +15,8 @@ struct API: Sendable {
         return rows.items
     }
 
-    private func send<T: Decodable>(_ method: String, _ path: String, query: [String: String?] = [:], _ body: some Encodable = Empty(), timeout: TimeInterval? = nil) async throws -> T {
-        try await client.json(client.request(method, path, query: query, body: body, timeout: timeout))
+    private func send<T: Decodable>(_ method: String, _ path: String, query: [String: String?] = [:], _ body: some Encodable = Empty()) async throws -> T {
+        try await client.json(client.request(method, path, query: query, body: body))
     }
 
     private func tell(_ method: String, _ path: String, _ body: some Encodable = Empty(), timeout: TimeInterval? = nil) async throws {
@@ -113,13 +113,43 @@ struct API: Sendable {
     func olderReviews(_ task: String) async throws -> OlderReviews { try await get("/tasks/\(id(task))/review") }
     /// 一场场派出去的审查。只有自由工作流的任务有，别的任务去问会被回绝。
     func reviewRuns(_ task: String) async throws -> ReviewRuns { try await get("/tasks/\(id(task))/free-workflow") }
-    /// 派出去那一下电脑要先记好这一轮、再叫起审查者；等久了多半是断了，去读一遍就知道成没成。
-    private static let reviewTimeout: TimeInterval = 30
+    /// 一次写，能原样再发一遍：请求号和正文都定死了，电脑按号认，发几遍也只办一次（server/src/request-receipts.ts）。
+    struct Once: Equatable, Sendable {
+        var id = UUID().uuidString
+        var method: String
+        var path: String
+        var body: Data
+        fileprivate init(_ method: String, _ path: String, _ body: some Encodable) throws {
+            self.method = method
+            self.path = path
+            self.body = try JSONEncoder().encode(body)
+        }
+    }
+    /// 派出去那一下电脑要先记好这一轮、再叫起审查者；等久了多半是断了，拿同一个号再问。
+    func review(_ once: Once) async throws -> ReviewRuns {
+        var request = try client.request(once.method, once.path, timeout: 30)
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue(once.id, forHTTPHeaderField: "x-navi-request-id")
+        request.httpBody = once.body
+        return try await client.json(request)
+    }
     func reviewers() async throws -> [Reviewer] { try await list("/reviewer-profiles") }
-    func dispatchReview(_ task: String, _ order: ReviewOrder) async throws -> ReviewRuns { try await send("POST", "/tasks/\(id(task))/free-workflow/review", order, timeout: Self.reviewTimeout) }
-    func reserveReview(_ task: String, _ order: ReviewOrder) async throws -> ReviewRuns { try await send("PUT", "/tasks/\(id(task))/free-workflow/review-reservation", order, timeout: Self.reviewTimeout) }
-    func cancelReviewReservation(_ task: String) async throws -> ReviewRuns { try await send("DELETE", "/tasks/\(id(task))/free-workflow/review-reservation", timeout: Self.reviewTimeout) }
-    func repairReview(_ task: String) async throws -> ReviewRuns { try await send("POST", "/tasks/\(id(task))/free-workflow/review/repair", timeout: Self.reviewTimeout) }
+    func dispatchReview(_ task: String, _ order: ReviewOrder) throws -> Once { try Once("POST", "/tasks/\(id(task))/free-workflow/review", order) }
+    /// `version` = 看到的是哪一版预约；电脑上已经不是它就不存、不删。
+    func reserveReview(_ task: String, _ order: ReviewOrder, over version: String?) throws -> Once { try Once("PUT", "/tasks/\(id(task))/free-workflow/review-reservation", Over(order: order, version: version)) }
+    func cancelReviewReservation(_ task: String, over version: String?) throws -> Once { try Once("DELETE", "/tasks/\(id(task))/free-workflow/review-reservation", Over(version: version)) }
+    func repairReview(_ task: String) throws -> Once { try Once("POST", "/tasks/\(id(task))/free-workflow/review/repair", Empty()) }
+    private struct Over: Encodable {
+        var order: ReviewOrder?
+        var version: String?
+        enum CodingKeys: CodingKey { case version }
+        func encode(to encoder: Encoder) throws {
+            try order?.encode(to: encoder)
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            // 从没约过也要说出来：不写就是不核对。
+            try c.encode(version, forKey: .version)
+        }
+    }
     func screenshot(_ task: String, of round: ReviewRound, name: String) async throws -> Data {
         let path = round.runId == nil ? "review/file" : "free-workflow/review-file"
         return try await client.data(client.request("GET", "/tasks/\(id(task))/\(path)", query: ["run": round.runId, "round": String(round.round), "name": name]))

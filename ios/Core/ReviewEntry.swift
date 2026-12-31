@@ -114,21 +114,14 @@ struct ReviewOrder: Encodable, Equatable, Sendable {
     /// 换执行器是相对那位审查者说的：换了人就不算了，换回来还在。
     var runner: Runner? { kept.flatMap { $0.reviewerId == reviewerId ? $0.runner : nil } }
 
-    /// 打开时先填好的：约着就照约的那份，不然是上次那位、逻辑检查、自动复审 1 轮。一位审查者都没有是 nil。
-    init?(_ runs: ReviewRuns?, reviewers: [Reviewer]) {
-        guard let first = reviewers.first else { return nil }
+    /// 打开时先填好的：约着就照约的那份，不然是上次那位、逻辑检查、自动复审 1 轮。一位审查者都没有时审查者空着。
+    init(_ runs: ReviewRuns? = nil, reviewers: [Reviewer] = []) {
         let reserved = runs?.reservation
-        reviewerId = runs?.reviewerId.flatMap { id in reviewers.first { $0.id == id }?.id } ?? first.id
+        reviewerId = runs?.reviewerId.flatMap { id in reviewers.first { $0.id == id }?.id } ?? reviewers.first?.id ?? ""
         if let check = reserved?.check { self.check = check }
         if let limit = reserved?.retryLimit { retryLimit = min(Self.maxRetries, max(0, limit)) }
         note = reserved?.note ?? ""
         if let runner = reserved?.runner { kept = Kept(reviewerId: reserved?.reviewerId ?? reviewerId, runner: runner) }
-    }
-
-    /// 约着的就是这一份。
-    func matches(_ reserved: ReviewRuns.Reservation) -> Bool {
-        reserved.armed && !reserved.followsUp && reserved.reviewerId == reviewerId && reserved.check == check && reserved.retryLimit == retryLimit
-            && (reserved.note ?? "") == note.trimmed && reserved.runner == runner
     }
 
     enum CodingKeys: String, CodingKey { case reviewerId, retryLimit, note, check = "checkMode", runner = "override" }

@@ -349,6 +349,7 @@ async function readFreeWorkflowState(taskId: string): Promise<FreeWorkflowApiSta
       override: reservationOverride,
       runId: reservationRunId,
     },
+    reviewReservationVersion: state?.updatedAt ?? null,
     advices: await adviceViews(await advicesOf(taskId)),
     preview: previewState(taskId),
     reviewTurn,

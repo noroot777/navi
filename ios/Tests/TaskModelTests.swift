@@ -5,17 +5,21 @@ import Testing
 /// 假的一台电脑：每条路径答什么由测试摆；答案在收到时就定了，`hold` 住的那条路径下一次先扣着不给。
 actor FakeMac {
     private var bodies: [String: String]
-    private var failing: [String: Int] = [:]
+    private var failing: [String: HTTPReply] = [:]
     private var held: Set<String> = []
     private var gates: [String: CheckedContinuation<Void, Never>] = [:]
     private(set) var seen: [String] = []
     private(set) var sent: [String: String] = [:]
+    /// 带着请求号来的那几条，一条一个。
+    private(set) var ids: [String] = []
 
     init(_ bodies: [String: String]) {
         self.bodies = ["/projects": #"[{"id":"p","name":"P"}]"#, "/tasks/t/review": #"{"rounds":[]}"#].merging(bodies) { $1 }
     }
     func put(_ path: String, _ body: String) { bodies[path] = body }
-    func fail(_ path: String, _ status: Int?) { failing[path] = status }
+    func fail(_ path: String, _ status: Int?, _ body: String = #"{"error":"不行"}"#, recorded: Bool = false) {
+        failing[path] = status.map { HTTPReply(status: $0, data: Data(body.utf8), recorded: recorded) }
+    }
     func forget() { seen = [] }
     /// 下一条问 `path` 的先扣着。
     func hold(_ path: String) { held.insert(path) }
@@ -27,8 +31,8 @@ actor FakeMac {
         let line = method == "GET" ? path : "\(method) \(path)"
         seen.append(line + (url.query().map { "?\($0)" } ?? ""))
         if let body = request.httpBody { sent[line] = String(decoding: body, as: UTF8.self) }
-        let reply = failing[line].map { HTTPReply(status: $0, data: Data(#"{"error":"不行"}"#.utf8)) }
-            ?? HTTPReply(status: 200, data: Data((bodies[line] ?? (method == "GET" ? "[]" : "{}")).utf8))
+        if let id = request.value(forHTTPHeaderField: "x-navi-request-id") { ids.append(id) }
+        let reply = failing[line] ?? HTTPReply(status: 200, data: Data((bodies[line] ?? (method == "GET" ? "[]" : "{}")).utf8))
         if held.remove(line) != nil { await withCheckedContinuation { gates[line] = $0 } }
         return reply
     }
@@ -230,7 +234,7 @@ struct TaskModelTests {
         await mac.put("/tasks/t/review", old.replacing("verified", with: "verify_failed"))
         await model.refresh()
         #expect(model.review.rounds.map(\.label) == ["未通过", "未通过"] && model.review.problem != nil)
-        let fresh = TaskModel(id: "t", desk: desk)
+        let fresh = TaskModel(id: "t", desk: Desk(api: desk.api))
         await fresh.refresh()
         #expect(fresh.review.rounds.map(\.id) == ["1-inline"] && fresh.review.problem != nil)
         await mac.fail("/tasks/t/free-workflow", nil)

@@ -22,6 +22,7 @@ final class Desk {
     @ObservationIgnored var skills: [String: [Skill]] = [:]
     @ObservationIgnored var models: [String: ModelCatalog] = [:]
     @ObservationIgnored var providerModels: [String: [String]] = [:]
+    @ObservationIgnored private var boards: [String: ReviewBoard] = [:]
 
     private(set) var projects: [Project] = []
     private(set) var tasks: [TaskItem] = []
@@ -52,6 +53,13 @@ final class Desk {
 
     var project: Project? { projects.first { $0.id == projectId } }
     func task(_ id: String) -> TaskItem? { tasks.first { $0.id == id } }
+
+    func review(_ id: String) -> ReviewBoard {
+        if let found = boards[id] { return found }
+        let made = ReviewBoard(id: id, desk: self)
+        boards[id] = made
+        return made
+    }
 
     func renamed(_ machine: MachineRef) {
         if self.machine != machine { self.machine = machine }
