@@ -9,6 +9,7 @@ import { NAVI_MCP_SERVER_NAMES } from "../mcp.ts";
 import { isVisibleExecutionEvent } from "../native-work.ts";
 import type { NativeWorkEvent } from "../index.ts";
 import { mergeCompaction } from "./compaction.ts";
+import type { SessionTraceEntry } from "./traceEntry.ts";
 
 export { isVisibleExecutionEvent };
 
@@ -22,6 +23,8 @@ export type ExecutionEvent = {
   detail?: string;
   at?: string;
   nativeWork?: NativeWorkEvent;
+  /** 出自执行过程里的哪一条记录；几条并成一步的是头一条。直播来的、展示层自己造的没有。 */
+  entry?: SessionTraceEntry;
 };
 
 // 工具名(小写) → 优先展示的字段。缺省走 GENERIC_KEYS。

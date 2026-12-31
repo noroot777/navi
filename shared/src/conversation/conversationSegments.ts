@@ -167,6 +167,9 @@ export function auxEvent(event: AgentTraceEvent, at?: string): AgentAuxEvent {
   return { kind: "error", label: text(event.message) };
 }
 
+/** 落盘的一条 → 那一行，记着它是哪一条。 */
+const tracedEvent = (entry: SessionTraceEntry): AgentAuxEvent => ({ ...auxEvent(entry.event as AgentTraceEvent, entry.at), entry });
+
 function attachmentSources(entries: TracedAttachmentEntry[]): AttachmentSource[] | undefined {
   const sources = entries
     .filter((entry) => !!entry.event.source)
@@ -182,7 +185,7 @@ function attachmentPaths(entries: TracedAttachmentEntry[]): string[] {
 // 相邻的思考过程合并成一行(见 appendExecutionEvent) —— 整块 trace 一次算完。
 function auxEvents(entries: SessionTraceEntry[]): AgentAuxEvent[] {
   return entries.reduce<AgentAuxEvent[]>(
-    (events, entry) => appendExecutionEvent(events, auxEvent(entry.event as AgentTraceEvent, entry.at)),
+    (events, entry) => appendExecutionEvent(events, tracedEvent(entry)),
     [],
   );
 }
@@ -275,7 +278,7 @@ export function contentSegments(
       }
       continue;
     }
-    const event = auxEvent(entry.event, entry.at);
+    const event = tracedEvent(entry);
     // 画不出来的通知不另起一段(见 segmentHasVisibleContent):单独成段就是正文后面
     // 那个空 section。事件照旧挂在当前段上,抽屉那边仍取得到。
     if (current.markdown && isVisibleExecutionEvent(event)) splitForEvent(index > lastText);

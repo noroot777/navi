@@ -51,7 +51,7 @@ export function mergeRetryRuns(events: ExecutionEvent[]): ExecutionEvent[] {
     const retry = event.kind === "notice" && !isCompactionEvent(event);
     if (retry && previous?.kind === "notice" && !isCompactionEvent(previous) && previous.label === event.label) {
       run += 1;
-      merged[merged.length - 1] = { ...event, detail: `${collapse(event.detail ?? "")}（共 ${run} 次）` };
+      merged[merged.length - 1] = { ...event, ...(previous.entry ? { entry: previous.entry } : {}), detail: `${collapse(event.detail ?? "")}（共 ${run} 次）` };
       continue;
     }
     run = retry ? 1 : 0;

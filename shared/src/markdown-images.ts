@@ -287,9 +287,14 @@ function blockSettled(text: string, node: Node, span: [number, number]): boolean
  *   · 返回 0 = 整段正文就是一个还没写完的块,一个字都不能切。
  */
 export function stableBlockBoundary(text: string): number {
+  return stableCut(text).cut;
+}
+
+/** 同上。`definition` = 整截就是一条还能往下写的链接定义：短一截再看，它可能是一条定义加一段别的。 */
+export function stableCut(text: string): { cut: number; definition: boolean } {
   const root = parse(text);
-  if (!root) return 0; /* 解析不了就什么都别切 */
-  return boundaryOf(text, root);
+  if (!root) return { cut: 0, definition: true }; /* 解析不了就什么都别切 */
+  return { cut: boundaryOf(text, root), definition: root.children?.at(-1)?.type === "definition" };
 }
 
 function boundaryOf(text: string, root: Node): number {

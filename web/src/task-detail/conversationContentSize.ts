@@ -48,6 +48,8 @@ const EXECUTION_EVENT_SIZE: SizeTable<ExecutionEvent> = {
   detail: (value) => value.length,
   plan: (value) => value.text.length,
   at: () => 0,
+  // 身份，不是内容。
+  entry: () => 0,
   /* 子智能体那一格:只有 `type === "call"` 且没有 parentId 的才渲染成一行入口
      (shared 的 isVisibleExecutionEvent),那一行的字由上面的 label/detail 带出;
      卡片里的内容在子智能体抽屉里,由 NativeAgentConversation 自己的信号跟。 */
