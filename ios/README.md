@@ -1,6 +1,6 @@
 # Navi iOS 应用
 
-SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题（都能带图片和文件）、看审查结论、归档。
+SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题（都能带图片和文件）、派审查和预约审查、看审查结论并按意见修复、归档。
 
 它自己不跑任何东西，也没有官方服务器，只连你自己的 Navi。
 
@@ -20,9 +20,19 @@ SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新�
 
 局域网里的 http 不加密，只在信得过的网络里用；别把 4317 端口直接开到公网上，出门用 Tailscale 或 Hub。
 
+## 通知
+
+经 Hub 连接时，任务完成、失败、等你回复都能弹系统通知，手机锁屏、应用关着也收得到。在手机的「设置 → 通知」打开，一次管你名下所有电脑。
+
+通知由 Hub 发给苹果，Hub 的管理员要先配一次推送密钥，怎么建、填到哪里见 [RELEASE.md](RELEASE.md#推送密钥)。直连电脑的没有通知。
+
 ## 开发
 
 用 Xcode 打开 `ios/Navi.xcodeproj` 直接跑，没有要装的依赖。装到自己手机上，先在「Signing & Capabilities」里选自己的团队；这一处只对你这台电脑有用。
+
+用免费的个人团队装到手机上时，苹果不给推送能力，会签不过：在「Signing & Capabilities」里删掉 Push Notifications，别的照常能用。
+
+不经苹果、在模拟器里试一条通知：先在应用里打开通知，再 `xcrun simctl push <模拟器> dev.navi.mobile 内容.json`，内容的形状见 `docs/hub.md` 17.5。
 
 模拟器里的包也要签名（本机签名即可，Xcode 默认就是），不签名的写不进钥匙串，每次打开都得重新连。
 
@@ -46,17 +56,23 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   Connection              一次连接：直连一台，或者经 Hub 看名下的某一台
   Desk                    正看着的那台电脑上的东西；换一台就换一个，旧的在途应答写不进新的
   HTTP / API / Models     请求和形状；经 Hub 的请求都带着是哪一台
+  Notifier / PushNote     在 Hub 上登记、注销这部手机；一条通知指着哪台电脑上的哪条任务，开着应用时弹不弹
   TaskAttention           一条任务现在怎么说，和电脑侧栏同一套判据（shared/src/task-look.ts）
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
+  ReviewEntry / ReviewBoard   派审查、预约、按意见修复：此刻能不能点（同 web/src/free-workflow/reviewEntry.ts）；派出去、没回音时怎么核对
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
   Picture / Upload / Tray 附件：图片先转好压好、去掉位置，再一个个传；传完才算数；原件归那份草稿，换了连接再回来还在
   Attachment              从会话原文里认出附件，取回来存成临时文件，看过的不再取；换电脑、换人各存各的
 App/    界面
-  AppModel                现在连着哪儿；地址和凭证在钥匙串
+  AppModel                现在连着哪儿；点了通知去哪儿
+  Vault                   钥匙串里的地址、凭证和通知登记
+  ApplePhone              苹果那边的通知接口：权限、令牌、点了哪条
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  TaskHead                任务页的标题那一块，手一滑收进顶栏；什么时候收、什么时候放在 Core/HeadRule
   TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
   AttachButton / AttachmentViews   输入框旁的加号、要发的那一排、消息里的附件，几处共用
+  ReviewSheet / ReviewRounds   派审查的表单；会话底下历轮的结论
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Tests/  Core 的测试
 ```

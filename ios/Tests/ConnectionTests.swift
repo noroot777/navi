@@ -4,7 +4,7 @@ import Testing
 
 /// 假的 Hub：名单、每台在不在线、记下每条请求。答案在收到时就定了，`hold` 时扣着不给。
 actor FakeHub {
-    struct Machine: Sendable { var id: String; var name: String; var online = true }
+    struct Machine: Sendable { var id: String; var name: String; var online = true; var tasks: [String: String] = [:] }
     var machines: [Machine]
     var tooOld = false, denied = false, down = false
     private(set) var seen: [String] = []
@@ -38,6 +38,11 @@ actor FakeHub {
         let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "machine" }?.value
         guard let machine = machines.first(where: { $0.id == id }) else { return make(409, #"{"error":"…","hubMachine":"\#(id == nil ? "unspecified" : "unknown")"}"#) }
         if !machine.online { return make(503, #"{"hubOffline":true,"bound":true,"lastSeen":{"at":"2026-12-21T08:07:00.000Z","version":"0.3.12"}}"#) }
+        // 单取一条任务：`tasks` 里写着它在哪个项目。
+        if url.path().contains("/api/tasks/") {
+            let task = url.lastPathComponent
+            return machine.tasks[task].map { make(200, #"{"id":"\#(task)","projectId":"\#($0)","title":"x","status":"done","body":"正文"}"#) } ?? make(404, #"{"error":"not found"}"#)
+        }
         if url.lastPathComponent == "projects" { return make(200, #"[{"id":"p1-\#(machine.id)","name":"一"},{"id":"p2-\#(machine.id)","name":"二"}]"#) }
         return make(200, url.lastPathComponent == "tasks" ? #"[{"id":"t-\#(machine.id)","projectId":"p","title":"x","status":"done"},{"broken":1}]"# : "[]")
     }

@@ -151,8 +151,11 @@ export async function readFreeReviewReservation(taskId: string): Promise<Reserve
 }
 
 // null/undefined 要走 IS NULL：eq(col, null) 在 SQL 里恒为假，会让 CAS 永远失败。
-const sameAs = (col: SQLiteColumn, value: unknown): SQL =>
+export const sameAs = (col: SQLiteColumn, value: unknown): SQL =>
   value === null || value === undefined ? isNull(col) : eq(col, value as never);
+
+/** 调用方看到的预约版本对不上此刻的（FreeReviewReservationVersion）。 */
+export const RESERVATION_MOVED = "预约刚在别处改过，这次没有生效。还要这样就再点一次";
 
 // 快照里的列值都是 unknown（这张表的读写只在本文件里配对），写回时收窄一次。
 const textOrNull = (value: unknown): string | null => (typeof value === "string" && value ? value : null);

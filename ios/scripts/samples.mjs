@@ -1,6 +1,8 @@
 // 同一批样本，拿 TypeScript 那边的实现现场算出答案，Swift 测试（Tests/SharedRulesTests.swift）照着对。
 // 哪边改了规则另一边没跟上，对应那一条就红。
 import { lineageSamples } from "./lineage-samples.mjs";
+import { pushSamples } from "./push-samples.mjs";
+import { reviewEntrySamples } from "./review-samples.mjs";
 import { source } from "./shared-source.mjs";
 
 const NOW = Date.parse("2026-12-30T12:00:00.000Z");
@@ -187,5 +189,23 @@ export async function samples() {
     },
   ].map((one) => ({ ...one, shown: shownReviewRounds(one.old, one.free) }));
 
-  return { reviews, status, lists, lineages, transcripts, notes, annotations, attachments, attached, efforts, asked, crons };
+  // —— 此刻能不能派审、约审、按意见修复 ——
+  const reviewing = await reviewEntrySamples({ task, ago });
+
+  return {
+    reviews,
+    reviewing,
+    status,
+    lists,
+    lineages,
+    transcripts,
+    notes,
+    annotations,
+    attachments,
+    attached,
+    efforts,
+    asked,
+    crons,
+    pushes: await pushSamples(),
+  };
 }
