@@ -6,7 +6,7 @@
 // 调它,留在建任务那份文件里只会让人以为它跟建任务有关。
 import type { TaskWorkspaceDiscardResult } from "@navi/shared";
 import { and, eq, inArray } from "drizzle-orm";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { db } from "./db/index.js";
 import { latchWaitersOnDelete } from "./pending-after.js";
 import { dependentEdges, prerequisiteDeletes } from "./prerequisite-store.js";
@@ -21,6 +21,7 @@ import { stopAcceptGatesForTask } from "./accept-gate.js";
 import { deleteTaskSideChats } from "./chat/lifecycle.js";
 import { branchDeletionRejection, deleteTaskBranchRefs } from "./task-branch-plan.js";
 import { taskBusyRejection } from "./task-busy.js";
+import { guardDeletionAgainstImport, type DeletionGuard } from "./handoff-transfer-state.js";
 import { forgetTaskUnconfirmed } from "./session-turns.js";
 import { forgetTaskRecordSeq } from "./session-seq.js";
 import { forgetTaskPause } from "./pause-generation.js";
@@ -52,13 +53,17 @@ import { botOfTask } from "./bot/registry.js";
 // 都走这里。清理责任已经跟删行同批提交，所以磁盘这一步怎么失败都不会改写「已删除」——它
 // 不抛错，只如实说「磁盘收干净了没有」，没收干净的由后台重试（见 run-dir-reclaim.ts）。
 export async function deleteTaskCompletely(taskId: string): Promise<{ diskReclaimed: boolean }> {
+  const guard = guardDeletionAgainstImport({ taskId });
+  if (!guard) throw new Error("任务正在接收接力，结束后再删除");
   try {
-    await deleteTaskRows(taskId);
-  } finally {
-    // 删成了还是删一半失败,由它按「任务行还在不在」收口(见 claude-monitor-revoked.ts)。
-    await settleTaskRevocation(taskId);
-  }
-  return { diskReclaimed: await reclaimDeletedTaskDisk(taskId) };
+    try {
+      await deleteTaskRows(taskId);
+    } finally {
+      // 删成了还是删一半失败,由它按「任务行还在不在」收口(见 claude-monitor-revoked.ts)。
+      await settleTaskRevocation(taskId);
+    }
+    return { diskReclaimed: await reclaimDeletedTaskDisk(taskId) };
+  } finally { guard.release(); }
 }
 
 async function deleteTaskRows(taskId: string): Promise<void> {
@@ -191,8 +196,15 @@ async function deleteTaskRows(taskId: string): Promise<void> {
 // 顺序刻意是「先删任务行,再清 git」:删任务是用户的主要意图,git 那边失败(worktree
 // 脏、分支未合并)不该把它一起挡回去 —— 结果原样回给 UI,由用户决定强制删还是留着。
 export function mountTaskDeleteRoutes(api: Hono): void {
-api.delete("/tasks/:id", async (c) => {
-  const tid = c.req.param("id");
+  api.delete("/tasks/:id", async (c) => {
+    const tid = c.req.param("id");
+    const guard = guardDeletionAgainstImport({ taskId: tid });
+    if (!guard) return c.json({ error: "任务正在接收接力，结束后再删除" }, 409);
+    try { return await deleteTask(c, tid, guard); } finally { guard.release(); }
+  });
+}
+
+async function deleteTask(c: Context, tid: string, guard: DeletionGuard) {
   const existing = (await db.select().from(tasks).where(eq(tasks.id, tid))).at(0);
   // Bot 的对话单删会留下一个没有对话的 Bot(bot/routes.ts 删 Bot 时连它一起删)。
   if (await botOfTask(tid)) return c.json({ error: "这是 Bot 的对话，跟着 Bot 一起删（DELETE /bots/:id）" }, 409);
@@ -204,6 +216,7 @@ api.delete("/tasks/:id", async (c) => {
   if (busy) return c.json(busy, 409);
   // 都停了则连 children 行一并删,不留悬空 parentId。
   const children = existing ? await db.select().from(tasks).where(eq(tasks.parentId, tid)) : [];
+  if (!guard.include(children)) return c.json({ error: "子任务正在接收接力，结束后再删除" }, 409);
   const project = existing
     ? (await db.select().from(projects).where(eq(projects.id, existing.projectId))).at(0)
     : undefined;
@@ -260,5 +273,4 @@ api.delete("/tasks/:id", async (c) => {
     ...(diskCleanupPending.length ? { diskCleanupPending } : {}),
   });
   });
-});
 }

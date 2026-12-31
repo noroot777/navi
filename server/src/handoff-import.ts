@@ -27,7 +27,10 @@ import { applyUploadRewrites, buildUploadRewrites, hasUploadRewrites, writeUploa
 import { localUploadNames, registerUploads } from "./uploads.js";
 import { ensureWorkdir, expandHome, prepareWorktree, projectHealthLight, worktreePathFor } from "./git.js";
 import { findResumableRollout } from "./executors/codex-rollout.js";
-import { assertHandoffNotCanceled, beginHandoffImport, endHandoffImport } from "./handoff-transfer-state.js";
+import {
+  assertHandoffNotCanceled, assertImportTarget, beginHandoffImport, endHandoffImport, protectHandoffArchive, ImportConflict,
+} from "./handoff-transfer-state.js";
+import { assertReturnProject, returnArchiveForPeer } from "./handoff-return.js";
 import { withTaskDirLock } from "./task-dir-lock.js";
 import { publishPendingMessages } from "./pending-messages.js";
 import { createTasks, publishTaskUpdated } from "./task-store.js";
@@ -59,17 +62,24 @@ import { storedContextBreakdownText } from "./executors/claude-context-breakdown
 import { replayImport, type HandoffImportResult } from "./handoff-import-result.js";
 export type { HandoffImportResult } from "./handoff-import-result.js";
 
+type ImportContext = { sourceUrl?: string | null; ownerUserId?: string | null; returnPeer?: string };
+
 export async function importHandoff(
   input: unknown,
   // `ownerUserId`:落地任务归**对端那个人**(§八 三条继承规则之三、§十一)。
   // 自用模式恒 null,与本功能上线前一致。
-  context: { sourceUrl?: string | null; ownerUserId?: string | null } = {},
+  context: ImportContext = {},
 ): Promise<HandoffImportResult> {
   const m = validate(input);
-  if (!beginHandoffImport(m.task.id)) {
+  if (!beginHandoffImport(m.task.id, m.targetProjectId)) {
     throw new HandoffError("这个任务的另一次导入还在本机进行中,等它落定后再原样重试", 409);
   }
   try {
+    // 任务级移回在导入占位内授权，避免检查完旧档、实际导入前被删。
+    if (context.returnPeer) {
+      const archive = await returnArchiveForPeer(m.task.id, context.returnPeer, m.returnTransferId);
+      assertReturnProject(m.targetProjectId, archive.project.id);
+    }
     assertHandoffNotCanceled(m.task.id, m.transferId, m.sourceFingerprint);
     // 写文件到建任务行整段持目录锁：同一编号的旧清理（删过的任务留下的）不能插进来（task-dir-lock.ts）。
     return await withTaskDirLock(m.task.id, () => importValidated(m, context));
@@ -78,18 +88,19 @@ export async function importHandoff(
   }
 }
 
-async function importValidated(
-  m: HandoffManifest,
-  context: { sourceUrl?: string | null; ownerUserId?: string | null },
-): Promise<HandoffImportResult> {
+async function importValidated(m: HandoffManifest, context: ImportContext): Promise<HandoffImportResult> {
   const notes: string[] = [];
   await recoverDiscussionSnapshots(m.task.id);
   const project = (await db.select().from(projects).where(eq(projects.id, m.targetProjectId))).at(0);
   if (!project) throw new HandoffError("目标项目不存在(对端项目清单可能过期,重新预检)", 404);
   const existing = (await db.select().from(tasks).where(eq(tasks.id, m.task.id))).at(0);
+  if (context.returnPeer && existing?.projectId !== project.id) {
+    throw new HandoffError("移回存档已删除或变更，请重新预检", 409);
+  }
   let existingMarker: TaskHandoff | null = null;
   let returning = false;
   if (existing) {
+    protectHandoffArchive(existing);
     // 应答丢失后的原样重试:同一个 transferId 说明就是同一次接力,按成功收口、零副作用,
     // 让源机把 pending 标记改写成「已接力」。没有 transferId(老版本)或对不上才是真冲突。
     if (existing.handoff) {
@@ -529,24 +540,27 @@ async function importValidated(
     if (rounds.length) await tx.insert(freeReviewRounds).values(rounds);
     if (events.length) await tx.insert(freeWorkflowEvents).values(events);
     await importDiscussions(tx, m.task.id, discussions, returning);
-    if (discussions !== undefined) await markDiscussionCommit(tx, m.task.id, true);
     if (sessionRows.length) await tx.insert(sessions).values(sessionRows);
     if (messageRows.length) await tx.insert(scheduledMessages).values(messageRows);
+    await assertImportTarget(tx, project, m.task.id, taskValues.handoff);
+    if (discussions !== undefined) await markDiscussionCommit(tx, m.task.id, true);
   };
 
-  if (returning) {
+  if (existing) {
     await withDiscussionSnapshot(m, rewrites, notes, async () => {
       try {
         await db.transaction(async (tx) => {
           // 安全移回只覆盖 manifest 真正携带的任务字段。分组与依赖是**整组一起挪**的东西，
           // 不在单任务协议里（用户 2026-08-27 确认），整行删除再插入会把它们静默清空。
-          await tx.update(tasks).set({
+          const updated = await tx.update(tasks).set({
             ...importedTaskValues,
             // 挂着的建议任务与收回记录：带了才动，收回记录只往后接（handoff-suggestions.ts）。
             ...await returnedSuggestionColumns(tx, m.task),
             // 执行器 id 只在本机有意义；agent 类型没变才保留原机选择，否则按类型重新解析。
-            executorId: existing?.agentType === m.task.agentType ? existing.executorId : null,
-          }).where(eq(tasks.id, m.task.id));
+            executorId: existing.agentType === m.task.agentType ? existing.executorId : null,
+          }).where(and(eq(tasks.id, m.task.id), eq(tasks.projectId, existing.projectId),
+            eq(tasks.createdAt, existing.createdAt), eq(tasks.handoff, existing.handoff!))).returning({ id: tasks.id });
+          if (updated.length !== 1) throw new ImportConflict("移回存档已删除或变更");
           await replaceGateRuns(tx, m);
           // 会话、计划和 pending 消息确实随 manifest 迁移，只替换这三类；已发送/取消的
           // 本机消息仍是本机历史，不能和未迁移的自由工作流关联一起误删。
@@ -577,6 +591,7 @@ async function importValidated(
           await insertHistory(tx);
         });
       } catch (e) {
+        if (e instanceof ImportConflict) throw e;
         throw new HandoffError(
           `移回落库失败，事务已回滚，本机原历史存档仍完整保留。原始错误:${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`,
           500,
@@ -637,6 +652,7 @@ async function importValidated(
         if (scheduleId) {
           try { await db.delete(schedules).where(eq(schedules.id, scheduleId)); } catch { rollbackFailed = true; }
         }
+        if (!rollbackFailed && e instanceof ImportConflict) throw e;
         const msg = e instanceof Error ? e.message : String(e);
         const err = rollbackFailed
           ? new HandoffError(`导入落库失败,且补偿回滚也失败了——本机可能留有半截任务 ${m.task.id},请先在本机检查/清理再重试。原始错误:${msg.slice(0, 300)}`, 500)

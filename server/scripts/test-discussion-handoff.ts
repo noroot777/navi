@@ -16,8 +16,9 @@ process.env.NAVI_UPLOADS_DIR = join(root, "uploads");
 process.env.HOME = process.env.USERPROFILE = join(root, "home");
 mkdirSync(process.env.HOME);
 try {
-  const { db, ensureSchema } = await import("../src/db/index.js");
-  const { projects, tasks, sessions, freeReviewDebates: talks, freeReviewDebateTurns: turns } = await import("../src/db/schema.js");
+  const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
+  const { projects, tasks, sessions, freeReviewDebates: talks, freeReviewDebateTurns: turns,
+    handoffDiscussionInstalls: installs } = await import("../src/db/schema.js");
   const { collectFreeWorkflow, collectRunArtifacts, collectRunArtifactTexts } = await import("../src/handoff-collect.js");
   const { manifestTask } = await import("../src/handoff-manifest-task.js");
   const { importHandoff } = await import("../src/handoff-import.js");
@@ -91,6 +92,24 @@ try {
   const files = await collectRunArtifacts(taskId, []);
   assert.equal(files.length, 3);
   const marker = async () => JSON.parse((await db.select().from(tasks).where(eq(tasks.id, taskId)))[0].handoff ?? "null");
+  // 文件已经换到正式路径，真正的 SQLite 事务尚未开始。在这一刻插入并发请求或落库故障。
+  async function beforeCommit<T>(run: () => Promise<T>, interrupt: () => Promise<void>) {
+    const transaction = db.transaction;
+    let hit = false;
+    db.transaction = async function (...args) {
+      const [entry] = await db.select().from(installs).where(eq(installs.taskId, taskId));
+      if (!hit && entry?.phase === "switching") {
+        hit = true;
+        await interrupt();
+      }
+      return transaction.apply(db, args);
+    } as typeof transaction;
+    try { return await run(); } finally {
+      db.transaction = transaction;
+      assert.ok(hit, "未到达快照提交边界");
+      assert.deepEqual(await db.select().from(installs), []);
+    }
+  }
   const { exportHandoff, preflightHandoff } = await import("../src/handoff.js");
   const { api, makeRepo, pairWithPeer, startFakePeer, startPeer } = await import("./handoff-test-utils.js");
   const { discussionVersion } = await import("../src/handoff-discussion-protocol.js");
@@ -135,6 +154,10 @@ try {
   const { serve } = await import("@hono/node-server");
   const app = new Hono().basePath("/api");
   mountHandoffRoutes(app);
+  const { mountTaskDeleteRoutes } = await import("../src/task-delete-routes.js");
+  const { mountProjectRoutes } = await import("../src/project-routes.js");
+  mountTaskDeleteRoutes(app);
+  mountProjectRoutes(app);
   let legacyPing = true;
   const receipts: string[] = [];
   const server = serve({
@@ -192,7 +215,29 @@ try {
     assert.equal(receipts.length, 0);
     assert.equal((await marker()).direction, "out");
     legacyPing = false;
-    await assert.rejects(sendBack(), /未确认完整接收/);
+    // 强制 UPDATE 未命中，旧档和源机持有权都保留，不能凭讨论摘要收口。
+    await dbClient.execute(`CREATE TRIGGER miss_archive BEFORE UPDATE OF handoff ON tasks
+      WHEN OLD.id = 'discussion-transfer' BEGIN SELECT RAISE(IGNORE); END`);
+    try { await assert.rejects(sendBack(), /移回存档已删除或变更/); }
+    finally { await dbClient.execute("DROP TRIGGER miss_archive"); }
+    assert.equal(receipts.length, 0);
+    assert.equal((await marker()).direction, "out");
+    assert.equal((await api<{ handoff: { direction: string } }>(machineB, "/tasks/" + taskId)).handoff.direction, "in");
+    originalFiles();
+    const parent = "archive-parent";
+    await db.insert(tasks).values({ ...task, id: parent });
+    await db.update(tasks).set({ parentId: parent }).where(eq(tasks.id, taskId));
+    await beforeCommit(() => assert.rejects(sendBack(), /未确认完整接收/), async () => {
+      for (const path of ["tasks/" + taskId, "tasks/" + parent, "projects/machine-a"]) {
+        const response = await fetch(machineA + "/api/" + path, { method: "DELETE", signal: AbortSignal.timeout(5000) });
+        assert.equal(response.status, 409, path);
+        assert.match(await response.text(), /接力/);
+      }
+    });
+    await db.update(tasks).set({ parentId: null }).where(eq(tasks.id, taskId));
+    assert.equal((await fetch(machineA + "/api/tasks/" + parent, { method: "DELETE" })).status, 200);
+    assert.deepEqual(await discussionViews(taskId), oldViews);
+    console.log("signed return: missed UPDATE refused, holder retained, concurrent task/parent/project DELETE blocked");
     originalFiles();
     assert.equal((await marker()).direction, "returned");
     assert.equal((await api<{ handoff: { pending: boolean } }>(machineB, "/tasks/" + taskId)).handoff.pending, true);
@@ -352,7 +397,29 @@ try {
   assert.deepEqual(await db.select().from(tasks).where(eq(tasks.id, taskId)), []);
   assert.equal((await db.select().from(turns)).length, 1);
   assert.equal(existsSync(spoken), false);
-  const first = await send(manifest);
+  const { deleteProjectCascade } = await import("../src/project-delete.js");
+  const disposable = "delete-first";
+  await db.insert(projects).values({ id: disposable, name: disposable, createdAt: stamp, repoPath: join(root, disposable) });
+  const deleting = deleteProjectCascade(disposable);
+  await assert.rejects(send({ ...manifest, targetProjectId: disposable }), /正在删除/);
+  assert.ok((await deleting).ok);
+  await assert.rejects(send({ ...manifest, targetProjectId: disposable }), /目标项目不存在/);
+  const [target] = await db.select().from(projects).where(eq(projects.id, manifest.targetProjectId));
+  await assert.rejects(beforeCommit(() => send(manifest), async () => {
+    check(background, "原始只读背景");
+    await db.delete(projects).where(eq(projects.id, target.id));
+  }), /目标项目已变更/);
+  assert.equal(existsSync(spoken), false);
+  assert.deepEqual(await db.select().from(tasks).where(eq(tasks.id, taskId)), []);
+  assert.deepEqual(await discussionViews(taskId), []);
+  await db.insert(projects).values(target);
+  const first = await beforeCommit(() => send(manifest), async () => {
+    const blocked = await deleteProjectCascade(target.id);
+    assert.ok(!blocked.ok && blocked.status === 409 && /接力/.test(blocked.body.error));
+    const response = await app.request("/api/tasks/" + taskId, { method: "DELETE" });
+    assert.equal(response.status, 409);
+  });
+  console.log("first import: project deletion in both orders, missing project rollback and retry passed");
   originalFiles();
   const replay = structuredClone(manifest);
   replay.freeWorkflow!.discussions![0].topic = "重放不能改写已收到的事实";
@@ -394,6 +461,33 @@ try {
     freeWorkflow: { ...freeWorkflow, discussions: [freeWorkflow.discussions![0], next] },
   };
   const second = join(dirOf(taskId, "second"), "spoken-before-4.md");
+  const [prior] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+  for (const change of ["delete", "replace", "move", "project"]) {
+    await assert.rejects(beforeCommit(() => send(returned), async () => {
+      check(second, "SECOND");
+      if (change === "delete") await db.delete(tasks).where(eq(tasks.id, taskId));
+      if (change === "replace") await db.update(tasks).set({
+        handoff: JSON.stringify({ ...await marker(), transferId: "replacement" }),
+      }).where(eq(tasks.id, taskId));
+      if (change === "move") await db.update(tasks).set({ projectId: returned.targetProjectId }).where(eq(tasks.id, taskId));
+      if (change === "project") await db.update(projects).set({ createdAt: later }).where(eq(projects.id, returned.targetProjectId));
+    }), change === "project" ? /目标项目已变更/ : /移回存档已删除或变更/);
+    originalFiles();
+    assert.equal(existsSync(second), false);
+    assert.deepEqual(await discussionViews(taskId), oldViews);
+    if (change === "delete") {
+      assert.deepEqual(await db.select().from(tasks).where(eq(tasks.id, taskId)), []);
+      await db.insert(tasks).values(prior);
+    } else {
+      const [current] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+      assert.equal(current.projectId, change === "move" ? returned.targetProjectId : prior.projectId);
+      if (change === "replace") assert.equal((await marker()).transferId, "replacement");
+      else assert.equal(current.handoff, prior.handoff);
+      await db.update(tasks).set({ handoff: prior.handoff, projectId: prior.projectId }).where(eq(tasks.id, taskId));
+      await db.update(projects).set({ createdAt: stamp }).where(eq(projects.id, returned.targetProjectId));
+    }
+  }
+  console.log("return: missing archive, replaced marker, changed task project and replaced project rolled back");
   const incomplete = structuredClone(returned);
   incomplete.files = incomplete.files.filter(f => !f.rel.endsWith(file));
   await assert.rejects(send(incomplete), /缺少背景文件/);

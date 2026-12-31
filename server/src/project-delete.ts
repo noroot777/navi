@@ -5,6 +5,7 @@ import { db } from "./db/index.js";
 import { acceptCommitOrder, acceptMemory, projects, groups, tasks, notes, noteTasks } from "./db/schema.js";
 import { deleteTaskCompletely } from "./task-delete-routes.js";
 import { isTaskBusy } from "./task-busy.js";
+import { guardDeletionAgainstImport, type DeletionGuard } from "./handoff-transfer-state.js";
 import { reconcileGateProcesses } from "./accept-gate-ownership.js";
 import { terminalSessions } from "./terminal.js";
 import { deleteProjectGitCredential } from "./git-credentials.js";
@@ -16,8 +17,19 @@ export type ProjectDeleteResult =
   | { ok: true }
   | { ok: false; status: 409 | 502; body: { error: string; taskId?: string } };
 
+const receiving = (): ProjectDeleteResult => ({ ok: false, status: 409, body: { error: "项目正在接收接力，结束后再删除" } });
+
 export async function deleteProjectCascade(pid: string): Promise<ProjectDeleteResult> {
+  const guard = guardDeletionAgainstImport({ projectId: pid });
+  if (!guard) return receiving();
+  try {
+    return await deleteProjectRows(pid, guard);
+  } finally { guard.release(); }
+}
+
+async function deleteProjectRows(pid: string, guard: DeletionGuard): Promise<ProjectDeleteResult> {
   const ptasks = await db.select().from(tasks).where(eq(tasks.projectId, pid));
+  if (!guard.include(ptasks)) return receiving();
   // 单任务 DELETE 的生命周期锁在这里同样成立：turn 已占（status 未落 running）、验收
   // （含发布尾段）进行中删掉任务行，结算/尾段会写向不存在的任务（审查实测：项目入口
   // 完全绕过了任务级门禁）。判据与单任务入口共用 isTaskBusy（task-busy.ts）。
