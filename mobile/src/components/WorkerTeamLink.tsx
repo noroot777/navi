@@ -1,6 +1,6 @@
-import { View, Text, Pressable } from "react-native";
+import { Pressable, Text } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useTheme, radius, fonts } from "@/lib/theme";
+import { fonts, useTheme } from "@/lib/theme";
 
 export function WorkerTeamLink({ title, onPress }: { title: string; onPress: () => void }) {
   const theme = useTheme();
@@ -9,37 +9,12 @@ export function WorkerTeamLink({ title, onPress }: { title: string; onPress: () 
       accessibilityRole="button"
       accessibilityLabel={`打开所属团队：${title}`}
       onPress={onPress}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 9,
-        paddingHorizontal: 10,
-        paddingVertical: 8,
-        borderRadius: radius.md,
-        backgroundColor: pressed ? theme.overlay : theme.raised,
-      })}
+      hitSlop={8}
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 6, opacity: pressed ? 0.5 : 1 })}
     >
-      <View
-        style={{
-          width: 26,
-          height: 26,
-          borderRadius: 13,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: theme.panel,
-        }}
-      >
-        <Ionicons name="people" size={14} color={theme.accent} />
-      </View>
-      <View style={{ flex: 1, gap: 1 }}>
-        <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.monoMed, letterSpacing: 0.6 }}>
-          所属团队
-        </Text>
-        <Text style={{ color: theme.ink, fontSize: 12, fontFamily: fonts.bodySemi }} numberOfLines={1}>
-          {title}
-        </Text>
-      </View>
-      <Ionicons name="arrow-forward" size={14} color={theme.faint} />
+      <Ionicons name="people-outline" size={14} color={theme.muted} />
+      <Text style={{ flexShrink: 1, color: theme.muted, fontSize: 13, fontFamily: fonts.bodyMed }} numberOfLines={1}>{title}</Text>
+      <Ionicons name="chevron-forward" size={13} color={theme.faint} />
     </Pressable>
   );
 }

@@ -1,0 +1,260 @@
+import SwiftUI
+
+/// 一条任务：顶上是它现在怎么样，中间是会话，底下接着说。
+struct TaskView: View {
+    @Environment(AppModel.self) private var app
+    @Environment(\.scenePhase) private var phase
+    @State private var model: TaskModel
+    @State private var busy = false
+    @State private var stopping = false
+    /// 要删，先摆出它还留着什么。
+    @State private var asking: WorkspaceLeftover?
+    @State private var stuck: Stuck?
+    @State private var selecting: Selecting?
+    @State private var machines = false
+    @State private var scroll = ScrollPosition(edge: .bottom)
+    @State private var away = false
+    /// 正在答提问：底下的回复框让开，键盘上面只留一个框。
+    @FocusState private var answering: Bool
+
+    private let desk: Desk
+    private let id: String
+
+    init(desk: Desk, id: String) {
+        self.desk = desk
+        self.id = id
+        _model = State(initialValue: TaskModel(id: id, desk: desk))
+    }
+
+    private struct Selecting: Identifiable { var text: String; var id: String { text } }
+    /// 任务删了，工作区或分支 git 不让删。
+    private struct Stuck { var leftover: WorkspaceLeftover; var projectId: String; var why: String }
+    private struct Watch: Equatable {
+        var active: Bool
+        var status: TaskStatus?
+        var round: Int?
+    }
+
+    private var task: TaskItem? { desk.task(id) }
+
+    var body: some View {
+        Group {
+            if let stuck {
+                LinkWait(text: "任务已删除，但工作区或分支没删掉。\n\n\(stuck.why)\n\n强制删除会把里面的改动直接丢掉。") {
+                    Button("先留着", action: leave).buttonStyle(.primary)
+                    Button("强制删除", role: .destructive) { force(stuck) }.fontWeight(.medium).foregroundStyle(Theme.danger).frame(minHeight: 44).disabled(busy)
+                }
+            } else if let task { page(task) }
+            else if desk.loaded { LinkWait(text: "这个任务已经不在了") { Button("回到列表", action: leave).buttonStyle(.primary) } }
+            else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+        }
+        .background(Theme.background)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: Watch(active: phase == .active, status: task?.status, round: task?.verifyRound)) {
+            if phase == .active { await model.watch() }
+        }
+        .sheet(item: $selecting) { SelectTextView(text: $0.text) }
+        .sheet(isPresented: $machines) { if let connection = app.connection { MachineSheet(connection: connection) } }
+        .alert("删除任务？", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { leftover in
+            if leftover.isEmpty { Button("删除", role: .destructive) { delete(nil) } }
+            else {
+                Button("连工作区和分支一起删", role: .destructive) { delete(leftover) }
+                Button("只删任务", role: .destructive) { delete(nil) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { leftover in
+            Text(["「\(task?.displayTitle ?? "")」删了就找不回来。", leftover.path.map { "工作区 \($0)" }, leftover.branch.map { "分支 \($0)" }].compactMap { $0 }.joined(separator: "\n"))
+        }
+    }
+
+    private func page(_ task: TaskItem) -> some View {
+        let workers = desk.tasks.filter { $0.parentId == id }
+        return talk(task)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if let connection = app.connection { LinkBanner(connection: connection, desk: desk) { machines = true } }
+                    head(task)
+                }
+                .background(Theme.background)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: toLatest) } }
+            .toolbar {
+                ToolbarItem(placement: .principal) { status(task, workers) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("更多操作", systemImage: "ellipsis") {
+                        if task.archived { Button("取消归档", systemImage: "tray.and.arrow.up", action: unarchive) }
+                        else if task.status.canArchive { Button("归档", systemImage: "archivebox", action: archive) }
+                        Button("删除", systemImage: "trash", role: .destructive, action: askDelete)
+                    }
+                    .disabled(busy)
+                }
+            }
+    }
+
+    private func status(_ task: TaskItem, _ workers: [TaskItem]) -> some View {
+        let line = task.statusLine(workers: workers)
+        return HStack(spacing: 7) {
+            if let mark = line.mark, mark != .pending { StatusDot(mark: mark) }
+            StatusWords(words: line.words).font(.subheadline.weight(.medium)).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func head(_ task: TaskItem) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(task.displayTitle).font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
+                TimelineView(.everyMinute) { clock in
+                    let parts = [task.executorLabel ?? task.agentType ?? "", Instant.ago(task.updatedAt, now: clock.date)] + task.labels.map { "#\($0)" }
+                    Text(parts.filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            // 点不动的那几种（等答复、已完成）导航栏里已经说了，不摆一颗灰键。
+            // 刚说的那句它还没接走，这会儿的「继续」是多余的。
+            if let move = task.move, move == .stop || model.echo == nil {
+                Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(move == .stop ? stopping : busy)
+            }
+        }
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+
+    private func talk(_ task: TaskItem) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if let body = model.body, !body.trimmed.isEmpty { Brief(text: body) { selecting = Selecting(text: $0) } }
+                ForEach(model.lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
+                if let echo = model.echo { UserLine(text: echo.text) { selecting = Selecting(text: $0) }.opacity(0.6) }
+                if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
+                else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
+                else if model.loaded, model.lines.isEmpty, model.echo == nil, task.question == nil {
+                    Text("还没有输出").font(.subheadline).foregroundStyle(Theme.faint).frame(maxWidth: .infinity).padding(.top, 32)
+                }
+                if let result = model.commandResult {
+                    MarkdownView(blocks: result).padding(14).background(Theme.panel, in: .rect(cornerRadius: 14)).padding(.top, 20).accessibilityLabel("命令结果")
+                }
+                if task.question != nil { QuestionCard(task: task, model: model, typing: $answering).padding(.top, 20) }
+                if let problem = model.reviewProblem { Problem(text: problem).padding(.top, 24) }
+                if !model.rounds.isEmpty { ReviewRounds(taskId: id, rounds: model.rounds, api: desk.api).padding(.top, 24) }
+            }
+            .padding(16)
+        }
+        .scrollPosition($scroll)
+        // 打开就在最新那句；停在底下时跟着往下走，翻回去看的时候不打扰。
+        .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(.top, for: .alignment)
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await model.refresh() }
+        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }
+        .overlay(alignment: .bottomTrailing) {
+            if away {
+                Button("回到最新", systemImage: "arrow.down", action: toLatest)
+                    .labelStyle(.iconOnly)
+                    .frame(width: 40, height: 40)
+                    .background(Theme.panel, in: .circle)
+                    .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                    .padding(14)
+            }
+        }
+    }
+
+    /// 没画过的那几行高度是估的，一下到不了底：画出来以后再对一次。
+    private func toLatest() {
+        scroll.scrollTo(edge: .bottom)
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            scroll.scrollTo(edge: .bottom)
+        }
+    }
+
+    // MARK: 动作
+
+    private func act(_ work: @escaping () async -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task { await work(); busy = false }
+    }
+
+    private func make(_ move: TaskItem.Move, _ task: TaskItem) {
+        guard move == .stop else { return act { if let missed = await TaskMoves.make(move, task, desk) { app.notice = missed } } }
+        // 停止不排在别的后面：运行那一下没回音，也得当场发得出去。
+        guard !stopping else { return }
+        stopping = true
+        Task {
+            if let missed = await TaskMoves.make(move, task, desk) { app.notice = missed }
+            stopping = false
+        }
+    }
+
+    private func archive() {
+        guard let task else { return }
+        act {
+            let result = await TaskMoves.archive(task, desk)
+            if result.done { leave() }
+            app.notice = result.notice
+        }
+    }
+
+    private func unarchive() {
+        guard let task else { return }
+        act { app.notice = await TaskMoves.unarchive(task, desk) }
+    }
+
+    /// 任务一删，留在磁盘上的工作区和分支在界面上就再没有入口了：先问清楚还留着什么。
+    private func askDelete() {
+        act {
+            do { asking = try await desk.api.workspace(id) } catch { app.notice = Notice("现在删不了", error) }
+        }
+    }
+
+    private func delete(_ leftover: WorkspaceLeftover?) {
+        guard let projectId = task?.projectId else { return }
+        act {
+            do {
+                let result = try await desk.api.delete(id, with: leftover)
+                if let why = result.cleanup?.problem, let rest = result.leftover, !rest.isEmpty { stuck = Stuck(leftover: rest, projectId: projectId, why: why) } else { leave() }
+            } catch { app.notice = Notice("删除失败", error) }
+        }
+    }
+
+    private func force(_ stuck: Stuck) {
+        act {
+            do {
+                if let why = try await desk.api.forceDiscard(projectId: stuck.projectId, task: id, stuck.leftover).problem { self.stuck?.why = why } else { leave() }
+            } catch { app.notice = Notice("强制删除失败", error) }
+        }
+    }
+
+    private func leave() {
+        if app.path.last == .task(id) { app.path.removeLast() }
+        Task { await desk.refresh() }
+    }
+}
+
+/// 当初写下的需求。长的先收着，不把会话挤出屏幕。
+private struct Brief: View {
+    var text: String
+    var select: (String) -> Void
+    @State private var open = false
+    @State private var blocks: [Markdown.Block] = []
+
+    private var long: Bool { text.count > 220 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 6 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MarkdownView(blocks: blocks)
+                .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
+                .clipped()
+                .contentShape(.rect)
+                .onLongPressGesture { select(text) }
+            if long {
+                Button(open ? "收起" : "展开全文") { open.toggle() }
+                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 28)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Theme.raised, in: .rect(cornerRadius: 16))
+        .task(id: text) { blocks = Markdown.parse(text) }
+    }
+}

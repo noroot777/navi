@@ -23,7 +23,7 @@ export function MachineGate() {
       contentContainerStyle={{ paddingTop: insets.top + 6, paddingBottom: insets.bottom + 20, gap: 14 }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 16 }}>
-        <Text style={{ flex: 1, color: theme.ink, fontSize: 26, fontFamily: fonts.display }}>
+        <Text style={{ flex: 1, color: theme.ink, fontSize: 26, fontFamily: fonts.bodySemi }}>
           {none ? "还没有电脑" : "选一台电脑"}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel="打开设置" onPress={() => router.push("/settings")} hitSlop={12}>

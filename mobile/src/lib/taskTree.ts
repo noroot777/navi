@@ -5,7 +5,7 @@
 // 排序的第一原则：**更新时间倒序，而且只有这一条**。
 // 从前 web 把列表按状态切成八大块（运行中 / 暂停中 / … / 失败 / 已取消），时间序只在块内
 // 生效，于是刚炸的任务被扔到列表最末，找它得一路滚到底。现在不按状态提升任何一档 ——
-// 失败、待验收、等你答复这些靠行内的颜色和标识认（见 TaskStatusChips），不靠位置。
+// 失败、待验收、等你答复这些靠行内的颜色和标识认（见 lib/statusLine），不靠位置。
 // 置顶（pinnedAt）是唯一的例外，那是用户手动摁下去的。
 import type { TaskListItem } from "@navi/shared";
 import { isTaskAwaitingAcceptance, isTeamLead } from "@navi/shared/task-attention";

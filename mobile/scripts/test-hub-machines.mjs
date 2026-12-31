@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { HubMachineError, HubOfflineError, hubMachineProblemOf, hubOfflineText } from "../src/lib/connection.ts";
 import { fetchCliCapability, peekCliCapability } from "../src/lib/cliCapability.ts";
-import { draftKey, draftScope, holdDraft, readDraft, subscribeDrafts, writeDraft } from "../src/lib/drafts.ts";
+import { clearDrafts, draftKey, draftScope, holdDraft, readDraft, subscribeDrafts, writeDraft } from "../src/lib/drafts.ts";
 import { claim, connectionCache, holdConnection, issueTicket, nextEpoch, StaleConnectionError } from "../src/lib/freshness.ts";
 import { machineLabel, machineSeenText, parseMachineRecord } from "../src/lib/machines.ts";
 import { createMachineSession } from "../src/lib/machineSession.ts";
@@ -334,6 +334,9 @@ for (const how of ["list", "409"]) {
   assert.equal(readDraft(draftKey(mac, "reply", "t1")), undefined, "清空就是没有");
   assert.equal(told, 3);
   off();
+  writeDraft(draftKey(mac, "reply", "t1"), "写了一半");
+  clearDrafts();
+  assert.equal(readDraft(draftKey(mac, "reply", "t1")), undefined, "自己断开以后，下一个连进来的可能是别人");
 
   // 应答晚到：只扔发出去的那一版。改过再改回一样的字也算新写的。
   const key = draftKey(mac, "new-task", "");
@@ -493,7 +496,7 @@ assert.match(task, /taskWorkspace\(id\)[^\n]*\n\s*if \(!here\(\)\) return;/, "�
 assert.match(task, /if \(!here\(\)\) return;\s*removeTask\(id\)/);
 assert.match(src("components/QuestionCard.tsx"), /useDraft<[^>]+>\("answer"/);
 assert.match(src("app/new.tsx"), /useDraft<[^>]+>\("new-task", ""\)/);
-assert.match(src("app/new.tsx"), /if \(here\(\)\) router\.replace/, "建完换了电脑：不把那个任务开在另一台上");
+assert.match(src("app/new.tsx"), /if \(here\(\)\) leaveSheetFor\(router, [^\n]+, here\);/, "建完换了电脑：不把那个任务开在另一台上");
 assert.match(src("lib/useDraft.ts"), /useState\(\(\) => draftScope\(getBaseURL\(\), useStore\.getState\(\)\.machine\?\.id \?\? null\)\)/, "写给哪一台，页面打开时就定下");
 assert.deepEqual(STORED_KEYS.hubMachine, { current: "navi.hubMachine", legacy: [] });
 

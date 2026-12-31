@@ -1,10 +1,11 @@
 // 手机端本机存储改名：服务器地址、key 从 ash.* / harness.* 挪到 navi.*。跑：cd mobile && npm run test:stored-keys
 // 钉住：只有旧键时读得到、挪到新键、旧键删掉；新旧都在时以新键为准、旧键作废；都没有时是 null、不写任何东西；
 // 两代旧名（harness → ash）按顺序都认；挪或删失败时读到的值照样返回、不拖住启动，旧键留着下次再挪；
-// config.ts 读写的就是这里的新键。
+// config.ts 读写的就是这里的新键。凭证另外从明文存储挪进钥匙串：挪成才删原处，挪不成照样用、下次再挪；钥匙串读不出来不拖住
+// 启动。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readStoredKey, STORED_KEYS } from "../src/lib/storedKeys.ts";
+import { readSecretKey, readStoredKey, STORED_KEYS } from "../src/lib/storedKeys.ts";
 
 function memory(entries = {}, failing = { set: false, remove: false }) {
   const map = new Map(Object.entries(entries));
@@ -71,12 +72,44 @@ function memory(entries = {}, failing = { set: false, remove: false }) {
   }
 }
 
+// 凭证挪进钥匙串。
+{
+  const names = STORED_KEYS.apiKey;
+  const plain = memory({ "ash.apiKey": "old" });
+  const secret = memory();
+  assert.equal(await readSecretKey(secret, plain, names), "old", "再老的旧名也认");
+  assert.deepEqual([[...plain.map], [...secret.map]], [[], [["navi.apiKey", "old"]]], "挪过去，明文那份删掉");
+  assert.equal(await readSecretKey(secret, plain, names), "old", "以后从钥匙串读");
+
+  const both = memory({ "navi.apiKey": "stale" });
+  assert.equal(await readSecretKey(memory({ "navi.apiKey": "kept" }), both, names), "kept", "钥匙串里的为准");
+  assert.equal(both.map.size, 0, "明文那份照样删掉");
+
+  const page = memory({ "navi.apiKey": "web" });
+  assert.equal(await readSecretKey(page, page, names), "web", "网页没有钥匙串：两边是同一处");
+  assert.equal(page.map.get("navi.apiKey"), "web", "不能把自己删了");
+
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const waiting = memory({ "navi.apiKey": "old" });
+    const locked = memory({}, { set: true, remove: false });
+    assert.equal(await readSecretKey(locked, waiting, names), "old", "写不进钥匙串：这次照样用");
+    assert.equal(waiting.map.get("navi.apiKey"), "old", "原地留着，下次再挪");
+    const broken = { ...memory(), getItem: async () => { throw new Error("errSecInteractionNotAllowed"); } };
+    assert.equal(await readSecretKey(broken, memory(), names), null, "读不出来当作没存过，不拖住启动");
+  } finally {
+    console.warn = warn;
+  }
+}
+
 {
   const config = readFileSync(new URL("../src/lib/config.ts", import.meta.url), "utf8");
   assert.match(config, /readStoredKey\(AsyncStorage, STORED_KEYS\.baseURL\)/);
-  assert.match(config, /readStoredKey\(AsyncStorage, STORED_KEYS\.apiKey\)/);
+  assert.match(config, /readSecretKey\(secretStore, AsyncStorage, STORED_KEYS\.apiKey\)/);
+  assert.doesNotMatch(config, /AsyncStorage\.setItem\(TOKEN_KEY/, "凭证不再写进明文存储");
   assert.doesNotMatch(config, /"(ash|harness)\.(baseURL|apiKey)"/, "旧键名只留在 storedKeys.ts");
   const app = JSON.parse(readFileSync(new URL("../app.json", import.meta.url), "utf8")).expo;
   assert.deepEqual([app.name, app.slug, app.scheme], ["Navi", "navi", "navi"]);
 }
-console.log("PASS stored keys: server address and key move from ash.* / harness.* to navi.*, and a failed move never blocks startup");
+console.log("PASS stored keys: server address and key move from ash.* / harness.* to navi.*, the key moves on into the Keychain, and a failed move never blocks startup");

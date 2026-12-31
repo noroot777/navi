@@ -13,8 +13,8 @@ const mocks = {
     export const View = ({children}) => <div>{children}</div>;
     export const Text = ({children}) => <span>{children}</span>;
     export const ScrollView = View;
-    export const KeyboardAvoidingView = View;
-    export const Pressable = ({children,onPress,disabled}) => <button onClick={onPress} disabled={disabled}>{children}</button>;
+    export const ActivityIndicator = () => null;
+    export const Pressable = ({children,onPress,disabled,accessibilityLabel}) => <button aria-label={accessibilityLabel} onClick={onPress} disabled={disabled}>{children}</button>;
     export const Keyboard = {dismiss(){}};
     export const Platform = {OS:"web"};
     export const Alert = {alert(...args){window.mock.alerts.push(args)}};
@@ -38,8 +38,11 @@ const mocks = {
       }, [focused, effect]);
     }`,
   "react-native-safe-area-context": `export const useSafeAreaInsets = () => ({bottom:0});`,
-  "@/lib/theme": `export const useTheme = () => ({});`,
+  "@/lib/theme": `export const useTheme = () => ({}); export const fonts = {}; export const radius = {};`,
+  "@/lib/keyboard": `export const useKeyboardVisible = () => false;`,
+  "@expo/vector-icons": `export const Ionicons = () => null;`,
   "@/lib/useDraft": `import {useState} from "react"; export const useDraft = () => [...useState(undefined), () => () => {}];`,
+  "@/lib/rows": `export const saveWorktreeDefault = async () => true; export const useMoving = () => false;`,
   "@/lib/currentMachine": `export const currentMachine = {known: () => true};`,
   "@/lib/util": `export const groupLabel = (group) => group.name;`,
   "@/lib/store": `export const useStore = (select) => select(window.mock.store);`,
@@ -62,9 +65,14 @@ const mocks = {
     runTask: async () => {},
   };`,
   "@/components/ui": `import React from "react";
-    export const Pill = ({label,active,onPress}) => <button aria-pressed={active} onClick={onPress}>{label}</button>;
+    export const LinkButton = ({label,onPress}) => <button onClick={onPress}>{label}</button>;
     export const Button = ({label,onPress,disabled}) => <button disabled={disabled} onClick={onPress}>{label}</button>;
     export const Input = ({value,onChangeText,placeholder}) => <textarea placeholder={placeholder} value={value} onChange={(event) => onChangeText(event.target.value)}/>;`,
+  "@/components/SheetKeyboardView": `import React from "react"; export const SheetKeyboardView = ({children}) => <div>{children}</div>;`,
+  "@/components/SelectSheet": `import React from "react";
+    export const SelectSheet = ({title,options,value,onSelect,onClose,header}) => <div role="dialog" aria-label={title}>{header}
+      {options.map((option) => <button key={option.value} aria-pressed={option.value === value} onClick={() => {onSelect(option.value); onClose();}}>{option.label}</button>)}
+    </div>;`,
   "@/components/MachineWait": `export const MachineWait = () => null;`,
   "@/components/ScheduleFields": `export const ScheduleFields = () => null;`,
   "@/components/TeamTaskOptions": `export const TeamTaskOptions = () => null;`,
@@ -77,7 +85,7 @@ const bundle = await esbuild.build({
     import NewTask from "${repo}mobile/src/app/new.tsx";
     const projects = ["A", "B"].map((id) => ({id,name:"项目"+id,useWorktreeDefault:true,health:{isRepo:true}}));
     window.mock = {
-      store:{projects,projectId:"A",groups:[],upsertTask(){},upsertProject(){},upsertGroup(){}},
+      store:{projects,projectId:"A",groups:[],addTask(){},addGroup(){}},
       current:{A:"main",B:"other"},branches:{A:["main","version-upgrade"],B:["other"]},
       alerts:[],created:[],requests:[],pending:[],deferNext:false,
     };
@@ -89,6 +97,8 @@ const bundle = await esbuild.build({
       const key = args.path === "./api" && args.importer.endsWith("useTaskBranches.ts") ? "@/lib/api" : args.path;
       if (mocks[key]) return {path:key,namespace:"shell"};
       if (key === "@/lib/useTaskBranches") return {path:repo+"mobile/src/lib/useTaskBranches.ts"};
+      if (["@/components/PickRow", "@/components/BranchRow", "@/components/GroupPickRow"].includes(key)) return {path:`${repo}mobile/src/${key.slice(2)}.tsx`};
+      if (key === "@/lib/leaveSheet") return {path:repo+"mobile/src/lib/leaveSheet.ts"};
       if (key === "@/lib/alertFailure") return {path:repo+"mobile/src/lib/alertFailure.ts"};
       if (key === "@/lib/freshness") return {path:repo+"mobile/src/lib/freshness.ts"};
       if (key === "@/components/MachinePage") return {path:repo+"mobile/src/components/MachinePage.tsx"};
@@ -109,43 +119,60 @@ try {
   const page = await browser.newPage({viewport:{width:440,height:1100}});
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const automatic = page.getByRole("button", {name:"跟随项目分支（创建时确定）",exact:true});
+  // 每一项设置是一行，点开才列出可选的；选中就收回去，那一行写着现在是哪一个。
+  const row = (label) => page.getByRole("button", {name:new RegExp(`^${label}：`)});
+  const branch = (name) => page.getByRole("dialog", {name:"开工分支"}).getByRole("button", {name,exact:true});
+  const FOLLOW = "跟随项目分支（创建时确定）";
+  const base = () => row("开工分支").getAttribute("aria-label");
+  const list = async () => { await row("开工分支").click(); await branch(FOLLOW).waitFor(); };
+  const choose = async (label, option) => {
+    await row(label).click();
+    await page.getByRole("dialog", {name:label}).getByRole("button", {name:option,exact:true}).click();
+  };
   const open = async () => {
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.getByRole("button", {name:"main",exact:true}).waitFor();
-    assert.equal(await automatic.getAttribute("aria-pressed"), "true");
+    await list();
+    await branch("main").waitFor();
+    assert.equal(await branch(FOLLOW).getAttribute("aria-pressed"), "true");
   };
   const emit = (name, detail) => page.evaluate(({name,detail}) => window.dispatchEvent(new CustomEvent(name,{detail})), {name,detail});
   const create = async () => {
     await page.getByPlaceholder("要这个 agent 做什么…").fill("分支跟随回归");
-    await page.getByRole("button", {name:"仅创建",exact:true}).click();
+    await choose("什么时候跑", "仅创建");
     await page.getByRole("button", {name:"创建任务",exact:true}).click();
     await page.waitForFunction(() => window.mock.created.length === 1);
     return page.evaluate(() => window.mock.created[0]);
   };
   await open();
+  await branch(FOLLOW).click();
+  assert.equal(await base(), "开工分支：跟随项目");
   await page.evaluate(() => {window.mock.current.A = "version-upgrade"});
   const followed = await create();
   assert.equal(followed.worktreeBase, null);
   assert.equal(followed.resolvedBase, "version-upgrade");
+  assert.equal(await page.evaluate(() => window.mock.destination), "/task/created", "建完就到那条任务");
   console.log("✓ 手机新建任务默认发送空基准，面板外切分支后仍按创建时分支起跑");
 
   await open();
-  await page.getByRole("button", {name:"version-upgrade",exact:true}).click();
+  await branch("version-upgrade").click();
+  assert.equal(await base(), "开工分支：version-upgrade");
   await emit("route-focus", false);
   await page.waitForFunction(() => window.mock.focused === false);
   await page.evaluate(() => {window.mock.current.A = "release"; window.mock.branches.A.push("release")});
   await emit("route-focus", true);
-  await page.getByRole("button", {name:"release",exact:true}).waitFor();
+  await list();
+  await branch("release").waitFor();
   await page.evaluate(() => {window.mock.branches.A.push("foreground")});
   await emit("app-state", "active");
-  await page.getByRole("button", {name:"foreground",exact:true}).waitFor();
+  await branch("foreground").waitFor();
+  assert.equal(await branch("version-upgrade").getAttribute("aria-pressed"), "true");
+  await branch("version-upgrade").click();
   assert.equal((await create()).worktreeBase, "version-upgrade");
   console.log("✓ 返回页面和回到前台都会刷新候选，手选基准不被刷新覆盖");
 
   await open();
-  await page.getByRole("button", {name:"version-upgrade",exact:true}).click();
-  await automatic.click();
+  await branch("version-upgrade").click();
+  await choose("开工分支", FOLLOW);
   assert.equal((await create()).worktreeBase, null);
   console.log("✓ 手机可从手选恢复自动跟随");
 
@@ -155,24 +182,28 @@ try {
   await page.waitForFunction(() => window.mock.pending.length === 1);
   await page.evaluate(() => {window.mock.branches.A = ["latest"]});
   await emit("app-state", "active");
-  await page.getByRole("button", {name:"latest",exact:true}).waitFor();
+  await branch("latest").waitFor();
   await page.evaluate(() => window.mock.pending[0].resolve());
   await page.waitForTimeout(50);
-  assert.equal(await page.getByRole("button", {name:"stale",exact:true}).count(), 0);
-  await page.getByRole("button", {name:"latest",exact:true}).click();
+  assert.equal(await branch("stale").count(), 0);
+  await branch("latest").click();
   await page.evaluate(() => {window.mock.deferNext = true});
   await emit("app-state", "active");
   await page.waitForFunction(() => window.mock.pending.length === 2);
-  await page.getByRole("button", {name:"项目B",exact:true}).click();
-  await page.getByRole("button", {name:"other",exact:true}).waitFor();
+  await choose("项目", "项目B");
+  assert.equal(await base(), "开工分支：跟随项目", "换项目清掉手选");
+  await list();
+  await branch("other").waitFor();
   await page.evaluate(() => window.mock.pending[1].resolve());
-  assert.equal(await automatic.getAttribute("aria-pressed"), "true");
+  await page.waitForTimeout(50);
+  assert.equal(await branch("latest").count(), 0);
+  assert.equal(await branch(FOLLOW).getAttribute("aria-pressed"), "true");
   if (process.env.NAVI_BROWSER_SCREENSHOT) await page.screenshot({path:process.env.NAVI_BROWSER_SCREENSHOT,fullPage:true});
+  await branch(FOLLOW).click();
   const changed = await create();
   assert.equal(changed.projectId, "B");
   assert.equal(changed.worktreeBase, null);
   assert.equal(changed.resolvedBase, "other");
-  assert.equal(await page.getByRole("button", {name:"latest",exact:true}).count(), 0);
   console.log("✓ 迟到候选被丢弃，换项目清掉手选和旧列表");
   assert.deepEqual(errors, []);
 } finally {

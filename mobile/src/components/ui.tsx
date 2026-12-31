@@ -1,16 +1,7 @@
 import { View, Text, TextInput, Pressable, type ViewStyle, type StyleProp, type TextInputProps } from "react-native";
-import type { TaskStatus } from "@navi/shared";
-import { STATUS_META } from "@/lib/constants";
 import { useTheme, radius, fonts } from "@/lib/theme";
 
-// Solid colored dot for a task status.
-export function StatusDot({ status, size = 9 }: { status: TaskStatus; size?: number }) {
-  const theme = useTheme();
-  const c = STATUS_META[status]?.color ?? theme.faint;
-  return <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: c }} />;
-}
-
-// Connection indicator (green when SSE is live).
+/** 那台电脑在不在线。 */
 export function ConnDot({ connected, size = 8 }: { connected: boolean; size?: number }) {
   const theme = useTheme();
   return (
@@ -137,6 +128,21 @@ export function Button({
       ]}
     >
       <Text style={{ color: fg, fontSize: 15, fontFamily: fonts.bodySemi }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** 一行居中的字键：次要的去处，不和实心键抢。 */
+export function LinkButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={({ pressed }) => ({ minHeight: 44, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.5 : 1 })}
+    >
+      <Text style={{ color: theme.muted, fontSize: 15, fontFamily: fonts.bodyMed }}>{label}</Text>
     </Pressable>
   );
 }

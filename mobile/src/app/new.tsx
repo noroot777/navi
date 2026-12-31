@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert, Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Keyboard, ScrollView, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -14,11 +14,18 @@ import { useStore } from "@/lib/store";
 import { alertFailure } from "@/lib/alertFailure";
 import { api, type DetectedAgent } from "@/lib/api";
 import { LAUNCH_MODES, type LaunchMode } from "@/lib/constants";
-import { groupLabel } from "@/lib/util";
+import { useKeyboardVisible } from "@/lib/keyboard";
 import { holdConnection, StaleConnectionError } from "@/lib/freshness";
-import { useTheme } from "@/lib/theme";
+import { fonts, useTheme } from "@/lib/theme";
+import { leaveSheetFor } from "@/lib/leaveSheet";
+import { saveWorktreeDefault, useMoving } from "@/lib/rows";
 import { useDraft } from "@/lib/useDraft";
-import { Pill, Button, Input } from "@/components/ui";
+import { Button, Input, LinkButton } from "@/components/ui";
+import { BranchRow } from "@/components/BranchRow";
+import { GroupPickRow } from "@/components/GroupPickRow";
+import { PickList, PickRow } from "@/components/PickRow";
+import { SheetKeyboardView } from "@/components/SheetKeyboardView";
+import { SelectSheet } from "@/components/SelectSheet";
 import { MachinePage } from "@/components/MachinePage";
 import { ScheduleFields } from "@/components/ScheduleFields";
 import { TeamTaskOptions, type ExecutorSelection } from "@/components/TeamTaskOptions";
@@ -40,12 +47,11 @@ function NewTaskForm() {
   const router = useRouter();
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  const typing = useKeyboardVisible();
   const projects = useStore((s) => s.projects);
   const storeProjectId = useStore((s) => s.projectId);
-  const upsertTask = useStore((s) => s.upsertTask);
-  const upsertProject = useStore((s) => s.upsertProject);
+  const addTask = useStore((s) => s.addTask);
   const groups = useStore((s) => s.groups);
-  const upsertGroup = useStore((s) => s.upsertGroup);
 
   // 写了一半的正文连同选的项目一起留着：离开再回来接着写，不会落到别的项目里。
   const [draft, setDraft, holdDraft] = useDraft<{ body: string; projectId: string | null }>("new-task", "");
@@ -55,8 +61,7 @@ function NewTaskForm() {
   );
   const setBody = (next: string) => setDraft(next ? { body: next, projectId } : undefined);
   const [groupId, setGroupId] = useState<string | null>(null);
-  const [creatingGroup, setCreatingGroup] = useState(false);
-  const [newGroupName, setNewGroupName] = useState("");
+  const [picking, setPicking] = useState<"project" | "launch" | null>(null);
   const [executorPick, setExecutorPick] = useState<ExecutorSelection>({ agentType: "claude", executorId: null });
   const [model, setModel] = useState("");
   const [reasoningEffort, setReasoningEffort] = useState("");
@@ -82,14 +87,12 @@ function NewTaskForm() {
   // 列表还没到手时先用出厂值顶着；用户在那之前自己拨过的选择永不被覆盖（与 web 一致）。
   const [worktreeDefault, setWorktreeDefault] = useState(FALLBACK_WORKTREE_DEFAULT);
   const [useWorktree, setUseWorktree] = useState(FALLBACK_WORKTREE_DEFAULT);
-  const [savingWorktreeDefault, setSavingWorktreeDefault] = useState(false);
   const worktreeChoiceTouched = useRef(false);
+  const savingDefault = useMoving("set", projectId ?? "");
   // Project the form is targeting determines which branch list we fetch.
   const project = projects.find((p) => p.id === projectId) ?? null;
-  const { base, branches, remoteBranches, refreshRemotes, fetchingRemotes, fetchError, setBase } =
-    useTaskBranches(projectId, useWorktree && !!project?.health.isRepo);
-  // 从远端分支开工：成果合进本地同名分支，本地没有就由服务端照远端建一条跟踪它的。
-  const remoteBase = branches.includes(base) ? null : remoteBranches.find((b) => b.fullRef === base) ?? null;
+  const refs = useTaskBranches(projectId, useWorktree && !!project?.health.isRepo);
+  const { base } = refs;
   // 项目一确定（或换了一个），默认值就跟着换：它是项目的性质，不是这台手机或这个人的。
   useEffect(() => {
     if (!project) return;
@@ -217,38 +220,12 @@ function NewTaskForm() {
   };
 
   // 写回的是**这个项目**的默认值，不是一份全局设置：换个项目它就该是另一个答案。
-  const saveWorktreeDefault = async () => {
-    if (savingWorktreeDefault || !project || useWorktree === worktreeDefault) return;
-    setSavingWorktreeDefault(true);
-    try {
-      const updated = await api.updateProject(project.id, { useWorktreeDefault: useWorktree });
-      upsertProject(updated);
-      setWorktreeDefault(updated.useWorktreeDefault);
-      Alert.alert(
-        "已设为本项目默认",
-        `「${updated.name}」以后的新任务将默认${updated.useWorktreeDefault ? "使用 worktree" : "直接在项目运行"}`,
-      );
-    } catch (e) {
-      alertFailure("保存失败", e);
-    } finally {
-      setSavingWorktreeDefault(false);
-    }
-  };
-
-  const projectGroups = groups.filter((g) => g.projectId === projectId);
-  // 内联新建分组(默认并行),建好即选中——避免依赖平台相关的 Alert.prompt。
-  const createGroup = async () => {
-    const name = newGroupName.trim();
-    if (!name || !projectId) return;
-    try {
-      const g = await api.createGroup({ name, mode: "parallel", projectId });
-      upsertGroup(g);
-      setGroupId(g.id);
-      setNewGroupName("");
-      setCreatingGroup(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
+  const keepWorktreeDefault = async () => {
+    if (!project || !(await saveWorktreeDefault(project.id, useWorktree))) return;
+    Alert.alert(
+      "已设为本项目默认",
+      `「${project.name}」以后的新任务将默认${useWorktree ? "用单独的工作区" : "直接在项目里改"}`,
+    );
   };
 
   const submit = async () => {
@@ -311,13 +288,17 @@ function NewTaskForm() {
         useWorktree: project?.health.isRepo ? useWorktree : false,
         worktreeBase: useWorktree && base ? base : null,
       });
-      upsertTask(t);
+      addTask(t);
+      dropSent();
+      // 任务已经在了：没定上时间也照样进去，说清差了什么，不留在这儿让人再建一条。
+      let notice: string | undefined;
       // 启动时机分支：run=立即跑；once/cron=挂定时（调度器到点入队）；create=留 backlog。
       if (launch === "run") await api.runTask(t.id).catch(() => {});
-      else if (launch === "once") await api.setSchedule(t.id, { kind: "once", at: at.toISOString() });
-      else if (launch === "cron") await api.setSchedule(t.id, { kind: "cron", cron: cron.trim() });
-      dropSent();
-      if (here()) router.replace(`/task/${t.id}`);
+      else if (launch !== "create") {
+        await api.setSchedule(t.id, launch === "once" ? { kind: "once", at: at.toISOString() } : { kind: "cron", cron: cron.trim() })
+          .catch((e) => { notice = `任务建好了，但没定上时间：${e instanceof Error ? e.message : String(e)}`; });
+      }
+      if (here()) leaveSheetFor(router, notice ? { pathname: "/task/[id]", params: { id: t.id, notice } } : `/task/${t.id}`, here);
     } catch (e) {
       if (e instanceof StaleConnectionError && e.delivered) dropSent();
       setError(e instanceof Error ? e.message : String(e));
@@ -328,42 +309,25 @@ function NewTaskForm() {
   const activeMode = LAUNCH_MODES.find((m) => m.key === launch)!;
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+    <SheetKeyboardView>
       <ScrollView
         style={{ flex: 1, backgroundColor: theme.bg }}
-        contentContainerStyle={{ padding: 16, gap: 18 }}
+        keyboardDismissMode="on-drag"
+        // 表单页的标题栏盖在内容上面，让系统把它的高度让出来。
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ padding: 16, gap: 14 }}
         keyboardShouldPersistTaps="handled"
       >
-        <Field label="项目">
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {projects.map((p) => (
-              <Pill
-                key={p.id}
-                label={p.name}
-                active={p.id === projectId}
-                onPress={() => {
-                  setProjectId(p.id);
-                  setDraft((current) => current && { ...current, projectId: p.id });
-                  setGroupId(null); // 换项目后清掉旧分组选择
-                  setCreatingGroup(false);
-                }}
-              />
-            ))}
-          </View>
-        </Field>
-
-        <Field label="正文 / 指令">
-          <Input
-            value={body}
-            onChangeText={setBody}
-            placeholder={teamOn ? "给调度者的目标，它会拆活并派执行者…" : "要这个 agent 做什么…"}
-            multiline
-            style={{ minHeight: 120, textAlignVertical: "top" }}
-          />
-        </Field>
+        <Input
+          value={body}
+          onChangeText={setBody}
+          placeholder={teamOn ? "给调度者的目标，它会拆活并派执行者…" : "要这个 agent 做什么…"}
+          multiline
+          style={{ minHeight: 140, textAlignVertical: "top", backgroundColor: theme.panel }}
+        />
 
         {/* 团队已停用（shared/src/legacy-modes.ts）：开关跟着它藏起来，teamOn 一直是 false。 */}
-        {legacyTeamAndDuet() && <Field label="任务模式">
+        {legacyTeamAndDuet() ? (
           <TeamTaskOptions
             enabled={teamOn}
             onEnabledChange={setTeamOn}
@@ -385,13 +349,11 @@ function NewTaskForm() {
             onWorkerModelChange={setWorkerModel}
             onWorkerReasoningEffortChange={setWorkerReasoningEffort}
           />
-        </Field>}
+        ) : null}
 
         {!teamOn ? (
-          <Field label="执行设置">
+          <View style={{ gap: 6 }}>
             <ExecutionConfig
-              role="执行器"
-              icon="hardware-chip-outline"
               selection={executorPick}
               types={availableTypes}
               profiles={profiles}
@@ -403,148 +365,74 @@ function NewTaskForm() {
               onReasoningEffortChange={setReasoningEffort}
             />
             {unavailablePick && !noExecutor ? (
-              // 警示色沿用 TeamOverview 那处的 amber-500 字面值（主题里没有 warning 角色，
-              // danger 留给真错误）。
-              <Text style={{ marginTop: 6, color: "#F59E0B", fontSize: 11.5, lineHeight: 16 }}>
-                本机没检测到「{unavailablePick}」这个 CLI，这单很可能起不来。
+              <Text style={{ color: theme.warn, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>
+                那台电脑上没检测到「{unavailablePick}」，这单很可能起不来。
                 {detectFailed
                   ? "（这次检测请求本身失败了，也可能只是探不出来。）"
-                  : "装好后到桌面端「管理执行器」点检测。"}
+                  : "装好后到电脑上的「管理执行器」点检测。"}
               </Text>
             ) : null}
-          </Field>
+          </View>
         ) : null}
 
-        <Field label="分组（可选）">
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            <Pill label="无分组" active={!groupId} onPress={() => setGroupId(null)} />
-            {projectGroups.map((g) => (
-              <Pill key={g.id} label={groupLabel(g)} active={g.id === groupId} onPress={() => setGroupId(g.id)} />
-            ))}
-            <Pill label="＋ 新建分组" onPress={() => setCreatingGroup((v) => !v)} />
-          </View>
-          {creatingGroup ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 10 }}>
-              <Input
-                value={newGroupName}
-                onChangeText={setNewGroupName}
-                placeholder="分组名…(默认并行)"
-                style={{ flex: 1 }}
-                onSubmitEditing={createGroup}
-                autoFocus
-              />
-              <Button label="创建" onPress={createGroup} disabled={!newGroupName.trim()} />
-            </View>
+        <PickList>
+          <PickRow label="项目" value={project?.name ?? "选一个"} onPress={() => setPicking("project")} />
+          {projectId ? <GroupPickRow projectId={projectId} groupId={groupId} onChange={setGroupId} /> : null}
+          <PickRow label="什么时候跑" value={activeMode.label} onPress={() => setPicking("launch")} />
+          {project?.health.isRepo ? (
+            <PickRow label="在哪里改" value={useWorktree ? "单独的工作区" : "直接在项目里"} onPress={toggleWorktree} />
           ) : null}
-        </Field>
+          {project?.health.isRepo && useWorktree ? <BranchRow refs={refs} /> : null}
+        </PickList>
 
-        <Field label="启动时机">
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {LAUNCH_MODES.map((m) => (
-              <Pill key={m.key} label={m.label} active={m.key === launch} onPress={() => pickLaunch(m.key)} />
-            ))}
-          </View>
-          {launch === "once" || launch === "cron" ? (
-            <View style={{ marginTop: 10 }}>
-              <ScheduleFields kind={launch} at={at} cron={cron} onAt={setAt} onCron={setCron} />
-            </View>
-          ) : null}
-        </Field>
-
-        {project?.health.isRepo ? (
-          <Field label={teamOn ? "worktree（团队共用）" : "worktree（隔离运行）"}>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              <Pill
-                label={useWorktree ? (teamOn ? "✓ 整队用新 worktree" : "✓ 用新 worktree") : "直接在项目跑"}
-                active={useWorktree}
-                onPress={toggleWorktree}
-              />
-              {useWorktree !== worktreeDefault ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={savingWorktreeDefault ? "正在保存本项目的默认 worktree 设置" : "设为本项目默认 worktree 设置"}
-                  accessibilityState={{ disabled: savingWorktreeDefault }}
-                  onPress={savingWorktreeDefault ? undefined : saveWorktreeDefault}
-                  style={{ justifyContent: "center", paddingHorizontal: 6, opacity: savingWorktreeDefault ? 0.5 : 1 }}
-                >
-                  <Text style={{ color: theme.faint, fontSize: 12 }}>
-                    {savingWorktreeDefault ? "保存中…" : "设为本项目默认"}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-            {useWorktree ? (
-              <View style={{ marginTop: 8, gap: 8 }}>
-                <Text style={{ color: theme.faint, fontSize: 11 }}>base 分支</Text>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                  <Pill label="跟随项目分支（创建时确定）" active={!base} onPress={() => setBase("")} />
-                  {branches.map((b) => (
-                    <Pill key={b} label={b} active={b === base} onPress={() => setBase(b)} />
-                  ))}
-                </View>
-                {remoteBranches.length || refreshRemotes || fetchingRemotes ? (
-                  <>
-                    <Text style={{ color: theme.faint, fontSize: 11 }}>远端</Text>
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                      {remoteBranches.map((b) => (
-                        <Pill key={b.ref} label={b.ref} active={b.fullRef === base} onPress={() => setBase(b.fullRef)} />
-                      ))}
-                      {refreshRemotes || fetchingRemotes ? (
-                        <Pill label={fetchingRemotes ? "正在刷新…" : "刷新远端分支"} active={false} onPress={refreshRemotes ?? (() => {})} />
-                      ) : null}
-                    </View>
-                    {fetchError ? <Text style={{ color: theme.danger, fontSize: 11 }}>{fetchError}</Text> : null}
-                  </>
-                ) : null}
-                {remoteBase ? (
-                  <Text style={{ color: theme.faint, fontSize: 11 }}>
-                    合入 {remoteBase.branch}{branches.includes(remoteBase.branch) ? "" : `（新建，跟踪 ${remoteBase.ref}）`}
-                  </Text>
-                ) : null}
-                <Text style={{ color: theme.faint, fontSize: 11 }}>
-                  将拉一个新分支 navi/&lt;id8&gt;，跑在 .worktrees/&lt;id&gt;/
-                </Text>
-              </View>
-            ) : null}
-          </Field>
+        {project?.health.isRepo && useWorktree !== worktreeDefault ? (
+          <LinkButton
+            label={savingDefault ? "保存中…" : `以后这个项目都${useWorktree ? "用单独的工作区" : "直接在项目里改"}`}
+            onPress={() => void keepWorktreeDefault()}
+          />
         ) : null}
 
-        {error ? <Text style={{ color: theme.danger, fontSize: 13 }}>{error}</Text> : null}
+        {launch === "once" || launch === "cron" ? (
+          <ScheduleFields kind={launch} at={at} cron={cron} onAt={setAt} onCron={setCron} />
+        ) : null}
+
+        {error ? <Text accessibilityRole="alert" style={{ color: theme.danger, fontSize: 14, lineHeight: 21, fontFamily: fonts.body }}>{error}</Text> : null}
 
         {/* 一个能干活的都没有 = 建了必然起不来,所以按钮也禁用;这条提示与模式无关,普通/团队都要看到。 */}
         {noExecutor ? (
-          <Text style={{ color: "#F59E0B", fontSize: 11.5, lineHeight: 16 }}>
-            本机没检测到任何可用的智能体 CLI，也没有已注册的执行器 —— 建出来的任务起不来，所以先拦住了。装一个 CLI 后到桌面端「管理执行器」点检测。
+          <Text style={{ color: theme.warn, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>
+            那台电脑上没有任何可用的智能体 CLI，也没有注册过执行器，建出来的任务起不来。装一个之后到电脑上的「管理执行器」点检测。
           </Text>
         ) : null}
-
       </ScrollView>
-      <View
-        style={{
-          paddingHorizontal: 16,
-          paddingTop: 10,
-          paddingBottom: Math.max(insets.bottom, 12),
-          backgroundColor: theme.bg,
-          borderTopWidth: 1,
-          borderTopColor: theme.line,
-        }}
-      >
+      <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: typing ? 12 : Math.max(insets.bottom, 12), backgroundColor: theme.bg }}>
         <Button
           label={busy ? "提交中…" : activeMode.btn}
           onPress={submit}
           disabled={busy || noExecutor || (launch === "cron" && !cron.trim())}
         />
       </View>
-    </KeyboardAvoidingView>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  const theme = useTheme();
-  return (
-    <View style={{ gap: 8 }}>
-      <Text style={{ color: theme.faint, fontSize: 12 }}>{label}</Text>
-      {children}
-    </View>
+      {picking === "project" ? (
+        <SelectSheet
+          title="项目"
+          value={projectId ?? ""}
+          options={projects.map((p) => ({ value: p.id, label: p.name }))}
+          onSelect={(id) => {
+            setProjectId(id);
+            setDraft((current) => current && { ...current, projectId: id });
+            if (id !== projectId) setGroupId(null); // 旧分组是上一个项目的
+          }}
+          onClose={() => setPicking(null)}
+        />
+      ) : picking === "launch" ? (
+        <SelectSheet
+          title="什么时候跑"
+          value={launch}
+          options={LAUNCH_MODES.map((m) => ({ value: m.key, label: m.label }))}
+          onSelect={(key) => pickLaunch(key as LaunchMode)}
+          onClose={() => setPicking(null)}
+        />
+      ) : null}
+    </SheetKeyboardView>
   );
 }

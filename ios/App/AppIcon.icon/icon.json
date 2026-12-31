@@ -1,0 +1,25 @@
+{
+  "fill": {
+    "solid": "extended-srgb:0.92549,0.91765,0.89412,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "navi-mark.svg",
+          "name": "navi-mark"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

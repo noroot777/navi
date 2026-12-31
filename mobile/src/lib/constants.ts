@@ -1,34 +1,20 @@
-// Status metadata, ported from web. Tailwind class names are replaced with
-// plain hex colors for RN. `idle` is kept as precise
-// metadata but folded into the running section by the task list, just like web.
+// 九种执行状态的名字和颜色。颜色是主题里的键：深浅两套各取各的值。
 import type { TaskStatus } from "@navi/shared";
+import type { Theme } from "./theme";
 
-type StatusMeta = { key: TaskStatus; label: string; color: string };
+type StatusMeta = { key: TaskStatus; label: string; color: keyof Theme };
 
 export const STATUS_META = {
-  running: { key: "running", label: "运行中", color: "#5EE6C5" },
-  idle: { key: "idle", label: "待命", color: "#94A3B8" },
-  paused: { key: "paused", label: "暂停中", color: "#94A3B8" },
-  awaiting_review: { key: "awaiting_review", label: "等待审核", color: "#a78bfa" },
-  queued: { key: "queued", label: "排队中", color: "#fbbf24" },
-  backlog: { key: "backlog", label: "待排期", color: "#8a8a90" },
-  done: { key: "done", label: "完成", color: "#34d399" },
-  failed: { key: "failed", label: "失败", color: "#FF6B6B" },
-  canceled: { key: "canceled", label: "已取消", color: "#737373" },
+  running: { key: "running", label: "运行中", color: "run" },
+  idle: { key: "idle", label: "待命", color: "faint" },
+  paused: { key: "paused", label: "暂停中", color: "warn" },
+  awaiting_review: { key: "awaiting_review", label: "等待审核", color: "run" },
+  queued: { key: "queued", label: "排队中", color: "faint" },
+  backlog: { key: "backlog", label: "待排期", color: "faint" },
+  done: { key: "done", label: "完成", color: "ok" },
+  failed: { key: "failed", label: "失败", color: "danger" },
+  canceled: { key: "canceled", label: "已取消", color: "faint" },
 } satisfies Record<TaskStatus, StatusMeta>;
-
-// Load-bearing grouped-list order. Team idle is intentionally not a separate
-// section: the list folds it into running while retaining its slate signal bar.
-export const STATUSES: StatusMeta[] = [
-  STATUS_META.running,
-  STATUS_META.paused,
-  STATUS_META.awaiting_review,
-  STATUS_META.queued,
-  STATUS_META.backlog,
-  STATUS_META.done,
-  STATUS_META.failed,
-  STATUS_META.canceled,
-];
 
 // 创建任务时的「启动时机」——四种互斥:仅创建 / 立即执行 / 定时一次性 / 定时循环。
 // `btn` 是该模式下底部主按钮的文案。默认 run（与 web 端一致）。

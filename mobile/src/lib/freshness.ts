@@ -44,6 +44,46 @@ export function holdConnection(): () => boolean {
   return () => at === epoch;
 }
 
+/** 名单里每一条各自是什么时候定下的：整份会拉，单条也会拉、会改，叠在一起时每一条都留最新的那一份。`gone` 是在这台手机上删掉的，编号不会再用。 */
+const newLedger = () => ({ whole: 0, each: new Map<string, number>(), gone: new Set<string>() });
+const ledgers = { projects: newLedger(), tasks: newLedger(), groups: newLedger() };
+export type RowKind = keyof typeof ledgers;
+
+/** 单独读到一条，写之前问一声：已经有更新的、或者删掉了，这次就作废。 */
+export function claimRow(kind: RowKind, id: string, ticket: RequestTicket): boolean {
+  const ledger = ledgers[kind];
+  if (ticket.epoch !== epoch || ledger.gone.has(id) || ticket.seq <= Math.max(ledger.whole, ledger.each.get(id) ?? 0)) return false;
+  ledger.each.set(id, ticket.seq);
+  return true;
+}
+
+/** 就在这一刻定下的：改完了、刚建成的。之前发出去的读取看不到它，回来了也不收。 */
+export const settleRow = (kind: RowKind, id: string): void => { ledgers[kind].each.set(id, issueTicket().seq); };
+
+/** 删掉了：哪一趟读取、哪一个晚到的回执都带不回来。 */
+export function buryRow(kind: RowKind, id: string): void {
+  ledgers[kind].each.delete(id);
+  ledgers[kind].gone.add(id);
+}
+
+export const isBuried = (kind: RowKind, id: string): boolean => ledgers[kind].gone.has(id);
+
+/** 这张票读到的整份并进来：这之后单独定下的那几条听它们自己的，删掉的不回来。整份都过时了，手上的不动。 */
+export function mergeRows<T extends { id: string }>(kind: RowKind, found: T[], held: T[], ticket: RequestTicket): T[] {
+  const ledger = ledgers[kind];
+  if (ticket.epoch !== epoch || ticket.seq <= ledger.whole) return held;
+  ledger.whole = ticket.seq;
+  for (const [id, at] of ledger.each) if (at <= ticket.seq) ledger.each.delete(id);
+  const rows = ledger.gone.size ? found.filter((row) => !ledger.gone.has(row.id)) : found;
+  if (!ledger.each.size) return rows;
+  const newer = new Map(held.filter((row) => ledger.each.has(row.id)).map((row) => [row.id, row]));
+  const known = new Set(rows.map((row) => row.id));
+  return [
+    ...[...newer.values()].filter((row) => !known.has(row.id)),
+    ...rows.flatMap((row) => (ledger.each.has(row.id) ? newer.get(row.id) ?? [] : row)),
+  ];
+}
+
 const caches = new Set<Map<unknown, unknown>>();
 
 /** 跟着当前连接走的缓存：换了连接就清空。里面是那台电脑上的东西（装了哪些技能、能跑哪些模型），另一台不一样。 */
@@ -60,6 +100,11 @@ export function nextEpoch(): void {
   applied.list = issued;
   applied.hub = issued;
   applied.machines = issued;
+  for (const ledger of Object.values(ledgers)) {
+    ledger.whole = issued;
+    ledger.each.clear();
+    ledger.gone.clear();
+  }
 }
 
 /**

@@ -10,10 +10,9 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { Stack, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  canArchive,
   type Group,
   type Session,
   type TaskListItem,
@@ -37,11 +36,15 @@ import type { StickyBottom } from "@/lib/scroll";
 import type { LogLine } from "@/lib/log";
 import { useStore } from "@/lib/store";
 import { fonts, radius, useTheme } from "@/lib/theme";
+import { useRead } from "@/lib/useRead";
 import { Conversation, type ConversationInsertion } from "@/components/Conversation";
-import { MarkdownText } from "@/components/MarkdownText";
 import { QuestionCard } from "@/components/QuestionCard";
+import { TaskBrief } from "@/components/TaskBrief";
+import { TaskNav } from "@/components/TaskNav";
 import { TeamOverview } from "./TeamOverview";
 import { TeamWorkerBatchCard } from "./TeamWorkerBatchCard";
+
+const NO_GROUPS: Group[] = [];
 
 export function TeamTaskDetail({
   task,
@@ -82,10 +85,12 @@ export function TeamTaskDetail({
   const theme = useTheme();
   const allTasks = useStore((state) => state.tasks);
   const allGroups = useStore((state) => state.groups);
-  const [internalGroups, setInternalGroups] = useState<Group[]>([]);
+  const { value: ownGroups, load: loadGroups, change: changeGroups } = useRead(useCallback(() => api.groupsByOwnerTask(task.id), [task.id]));
+  const internalGroups = ownGroups ?? NO_GROUPS;
   const [action, setAction] = useState<"run" | "halt" | "resume" | null>(null);
-  const [cuaStatus, setCuaStatus] = useState<TeamCuaStatus | null>(null);
-  const [cuaChecking, setCuaChecking] = useState(false);
+  const halts = useRef(0);
+  const { value: cua, busy: cuaChecking, load: loadCua, change: changeCua } = useRead(useCallback((): Promise<TeamCuaStatus | null> => api.teamCuaStatus(task.id), [task.id]));
+  const cuaStatus = cua ?? null;
 
   const workers = useMemo(() => workersOf(allTasks, task.id), [allTasks, task.id]);
   const availableGroups = useMemo(() => {
@@ -128,14 +133,9 @@ export function TeamTaskDetail({
   const stopped = pausedGroups.length > 0 || (teamGroups.length === 0 && haltedByHistory);
 
   const refreshInternalGroups = useCallback(async (showError = false) => {
-    try {
-      setInternalGroups(await api.groupsByOwnerTask(task.id));
-    } catch (error) {
-      if (showError) alertFailure("刷新内部组失败", error);
-    }
-  }, [task.id]);
-
-  useEffect(() => setInternalGroups([]), [task.id]);
+    const error = await loadGroups();
+    if (error && showError) alertFailure("刷新内部组失败", error);
+  }, [loadGroups]);
 
   // Reuse the app-wide 5s task-list refresh as the cadence signal instead of
   // creating another timer. This keeps group.paused current when a halt/resume
@@ -145,22 +145,16 @@ export function TeamTaskDetail({
   }, [allTasks, refreshInternalGroups]);
 
   const refreshCuaStatus = useCallback(async (showError = false) => {
-    setCuaChecking(true);
-    try {
-      setCuaStatus(await api.teamCuaStatus(task.id));
-    } catch (error) {
-      if (showError) alertFailure("检查失败", error);
-    } finally {
-      setCuaChecking(false);
-    }
-  }, [task.id]);
+    const error = await loadCua();
+    if (error && showError) alertFailure("检查失败", error);
+  }, [loadCua]);
 
   // Only a genuinely paused internal group means the team was halted. A naturally
   // settled team has nothing to recover and does not trigger residual checks.
   useEffect(() => {
     if (stopped && !task.archived) void refreshCuaStatus();
-    else setCuaStatus(null);
-  }, [refreshCuaStatus, stopped, task.archived]);
+    else changeCua(() => null);
+  }, [changeCua, refreshCuaStatus, stopped, task.archived]);
 
   const runLead = async () => {
     setAction("run");
@@ -170,7 +164,7 @@ export function TeamTaskDetail({
     } catch (error) {
       alertFailure("运行失败", error);
     } finally {
-      setAction(null);
+      setAction((now) => (now === "run" ? null : now));
     }
   };
 
@@ -185,18 +179,19 @@ export function TeamTaskDetail({
           style: "destructive",
           onPress: async () => {
             setAction("halt");
+            halts.current += 1;
             try {
-              await api.teamHalt(task.id);
               const affected = new Set(teamGroups.map((group) => group.id));
-              setInternalGroups((current) =>
-                current.map((group) => affected.has(group.id) ? { ...group, paused: true } : group),
+              await api.teamHalt(task.id);
+              changeGroups((held) =>
+                held?.map((group) => affected.has(group.id) ? { ...group, paused: true } : group),
               );
               await Promise.all([refreshInternalGroups(true), refreshAll().catch(() => {})]);
               await refreshCuaStatus();
             } catch (error) {
               alertFailure("停止失败", error);
             } finally {
-              setAction(null);
+              setAction((now) => (now === "halt" ? null : now));
             }
           },
         },
@@ -206,19 +201,22 @@ export function TeamTaskDetail({
   const resumeTeam = async () => {
     if (pausedGroups.length === 0) return;
     setAction("resume");
+    const mine = halts.current;
     try {
       await Promise.all(pausedGroups.map((group) => api.runGroup(group.id)));
+      // 等的时候又按了停止：剩下的几步不做了。
+      if (halts.current !== mine) return;
       const resumed = new Set(pausedGroups.map((group) => group.id));
-      setInternalGroups((current) =>
-        current.map((group) => resumed.has(group.id) ? { ...group, paused: false } : group),
+      changeGroups((held) =>
+        held?.map((group) => resumed.has(group.id) ? { ...group, paused: false } : group),
       );
       if (task.status !== "running") await api.runTask(task.id);
-      setCuaStatus(null);
+      changeCua(() => null);
       await Promise.all([refreshInternalGroups(true), refreshAll()]);
     } catch (error) {
       alertFailure("恢复失败", error);
     } finally {
-      setAction(null);
+      setAction((now) => (now === "resume" ? null : now));
     }
   };
 
@@ -233,7 +231,7 @@ export function TeamTaskDetail({
         onPress: async () => {
           try {
             const result = await api.killTeamCua(task.id);
-            setCuaStatus({ taskId: task.id, current: result.status, last: current });
+            changeCua(() => ({ taskId: task.id, current: result.status, last: current }));
             Alert.alert("清理结果", [result.status.message, result.warning].filter(Boolean).join("\n\n"));
           } catch (error) {
             alertFailure("清理失败", error);
@@ -249,27 +247,7 @@ export function TeamTaskDetail({
       behavior={keyboardAvoidingBehavior}
       keyboardVerticalOffset={keyboardOffset}
     >
-      <Stack.Screen
-        options={{
-          title: "团队",
-          headerRight: () => (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 18 }}>
-              {task.archived ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="取消归档" onPress={onUnarchive} hitSlop={10}>
-                  <Ionicons name="archive" size={20} color={theme.accent} />
-                </Pressable>
-              ) : canArchive(task.status) ? (
-                <Pressable accessibilityRole="button" accessibilityLabel="归档团队" onPress={onArchive} hitSlop={10}>
-                  <Ionicons name="archive-outline" size={20} color={theme.muted} />
-                </Pressable>
-              ) : null}
-              <Pressable accessibilityRole="button" accessibilityLabel="删除团队任务" onPress={onDelete} hitSlop={10}>
-                <Ionicons name="trash-outline" size={20} color={theme.danger} />
-              </Pressable>
-            </View>
-          ),
-        }}
-      />
+      <TaskNav task={task} workers={workers} onArchive={onArchive} onUnarchive={onUnarchive} onDelete={onDelete} />
 
       {/* 量可视区用的一层，见 lib/scroll.ts。 */}
       <View ref={sticky.viewportRef} style={{ flex: 1 }}>
@@ -300,34 +278,13 @@ export function TeamTaskDetail({
           onKillCua={confirmKillCua}
         />
 
-        {body ? (
-          <View
-            style={{
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: theme.line,
-              backgroundColor: theme.panel,
-              padding: 12,
-            }}
-          >
-            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.monoMed, marginBottom: 7 }}>原始需求</Text>
-            <MarkdownText value={body} style={{ color: theme.muted, fontSize: 14, lineHeight: 20 }} />
-          </View>
-        ) : null}
+        {body ? <TaskBrief value={body} /> : null}
 
         {task.question ? (
           <QuestionCard task={task} cardRef={questionRef} onFocusInput={revealQuestion} />
         ) : null}
 
         <View style={{ gap: 9 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text style={{ flex: 1, color: theme.ink, fontSize: 16, fontFamily: fonts.displayMd }}>
-              调度者会话
-            </Text>
-            <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
-              3s 轮询
-            </Text>
-          </View>
           <Conversation
             lines={lines}
             sessions={sessions}
@@ -336,7 +293,7 @@ export function TeamTaskDetail({
           />
           {lines.length === 0 && batches.length === 0 && !task.question ? (
             <Text style={{ color: theme.faint, fontSize: 13, lineHeight: 19, fontFamily: fonts.body }}>
-              还没有调度记录。点“运行”让调度者读需求、拆活并派出执行者。
+              还没有调度记录。点「运行」让调度者读需求、拆活并派出执行者。
             </Text>
           ) : null}
         </View>

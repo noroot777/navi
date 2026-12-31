@@ -59,8 +59,46 @@ try {
   await send.click();
   await card.getByText("已发送，等待刷新", { exact: true }).waitFor();
   assert.deepEqual(stage.answers, [{ taskId: "team-running", answer: "正常答复" }]);
+
+  // 答完紧接着又问同一句，中间没有哪一次轮询读到过「没有问题」。
+  const change = (id, data) => page.request.post(`${stage.origin}/__fixture/tasks/${id}`, { data });
+  await change("again", { questionOccurrence: "q:1" });
+  await page.goto(`${stage.origin}/mobile/app/task/again`);
+  await inputs.fill("第一次答");
+  await send.click();
+  await card.getByText("已发送，等待刷新", { exact: true }).waitFor();
+  await page.waitForTimeout(6_000);
+  assert.equal(await inputs.inputValue(), "第一次答", "还是那一次提问：一直锁着");
+  await change("again", { questionOccurrence: "q:2" });
+  await card.getByText("已发送，等待刷新", { exact: true }).waitFor({ state: "detached" });
+  assert.equal(await inputs.inputValue(), "", "新的那一次从空白开始");
+  await inputs.fill("第二次答");
+  await send.click();
+  await card.getByText("已发送，等待刷新", { exact: true }).waitFor();
+  assert.deepEqual(stage.answers.slice(1), [
+    { taskId: "again", answer: "第一次答", questionOccurrence: "q:1" }, { taskId: "again", answer: "第二次答", questionOccurrence: "q:2" },
+  ]);
+  // 老电脑不说是哪一次：任务动过、问题还在，就能再答。
+  await change("team-running", { updatedAt: new Date(Date.now() + 1000).toISOString() });
+  await page.goto(`${stage.origin}/mobile/app/task/team-running`);
+  await inputs.fill("老电脑答");
+  await send.click();
+  await card.getByText("已发送，等待刷新", { exact: true }).waitFor();
+  await change("team-running", { updatedAt: new Date(Date.now() + 2000).toISOString() });
+  await card.getByText("已发送，等待刷新", { exact: true }).waitFor({ state: "detached" });
+
+  // 排着十八条：输入框和会话都还在，最后一条滚得到。
+  await page.goto(`${stage.origin}/mobile/app/task/pile`);
+  const pile = page.getByTestId("reply-pile"), reply = page.getByLabel("回复这个任务");
+  await pile.getByText("第 1 条", { exact: true }).waitFor();
+  assert.ok((await pile.boundingBox()).height <= 126);
+  const box = await reply.boundingBox();
+  assert.ok(box.y > 500 && box.y + box.height <= 844, "输入框在屏幕里，上面留给会话");
+  if (process.env.NAVI_MOBILE_SCREENSHOTS) await page.screenshot({ path: `${process.env.NAVI_MOBILE_SCREENSHOTS}/pile.png` });
+  await pile.getByText("第 18 条", { exact: true }).scrollIntoViewIfNeeded();
+  assert.ok(await reply.isEditable());
   assert.deepEqual(errors, []);
-  console.log("✓ Expo 手机答题卡：普通/团队、单题/多题归档只读，刷新与轮询冻结、取回保留草稿，未归档答复不退化");
+  console.log("✓ Expo 手机答题卡：普通/团队、单题/多题归档只读，刷新与轮询冻结、取回保留草稿，未归档答复不退化；同一句话再问一次能再答，排着十八条输入框还在");
 } finally {
   await browser?.close();
   await stage.close();

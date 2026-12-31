@@ -10,7 +10,8 @@ export type Block =
   | { kind: "para"; text: string }
   | { kind: "code"; text: string }
   | { kind: "list"; ordered: boolean; items: string[] }
-  | { kind: "quote"; text: string };
+  | { kind: "quote"; text: string }
+  | { kind: "table"; head: string[]; rows: string[][] };
 
 // Split one line into styled spans. `code` wins first (its inner text is literal);
 // then **bold**, *italic*/_italic_, ![alt](img), [text](url). Unmatched runs stay plain text.
@@ -64,6 +65,22 @@ function webImageHref(destination: string): string | null {
   return raw.startsWith("//") && raw.length > 2 ? `https:${raw}` : null;
 }
 
+/** 表格的一行拆成格子；`\\|` 是格子里的竖线。 */
+const cells = (line: string): string[] =>
+  line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/** 每一列画多宽（单位是字号）：照最宽的那一格，全角算一个字、半角算大半个，太长的到顶就折行。 */
+export function columnWidths(head: string[], rows: string[][], max = 15): number[] {
+  const width = (cell: string) => {
+    let sum = 0;
+    for (const ch of parseInline(cell).map((span) => span.text).join("")) sum += /[\u2E80-\uFFEF]/.test(ch) ? 1 : 0.62;
+    return sum;
+  };
+  return head.map((_, col) => Math.min(max, Math.max(2, ...[head, ...rows].map((row) => width(row[col] ?? "")))));
+}
+
 export function parseBlocks(src: string): Block[] {
   const lines = src.replace(/\s+$/, "").split("\n");
   const blocks: Block[] = [];
@@ -84,7 +101,19 @@ export function parseBlocks(src: string): Block[] {
       blocks.push({ kind: "code", text: buf.join("\n") });
       continue;
     }
-    const h = /^(#{1,3})\s+(.*)$/.exec(line);
+    const head = line.includes("|") && TABLE_RULE.test(lines[i + 1] ?? "") ? cells(line) : null;
+    if (head && head.length === cells(lines[i + 1]!).length) {
+      flushPara();
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && lines[i]!.includes("|")) {
+        const row = cells(lines[i++]!);
+        rows.push(head.map((_, col) => row[col] ?? "")); // 少的补空、多的不要
+      }
+      blocks.push({ kind: "table", head, rows });
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (h) {
       flushPara();
       blocks.push({ kind: "heading", level: h[1].length, text: h[2] });

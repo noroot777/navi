@@ -78,7 +78,7 @@ export function DateTimeField({
         alignSelf: "flex-start",
       }}
     >
-      <Text style={{ color: theme.ink, fontSize: 16, fontFamily: fonts.mono }}>
+      <Text style={{ color: theme.ink, fontSize: 16, fontFamily: fonts.body }}>
         {formatInstant(value.toISOString())}
       </Text>
     </Pressable>

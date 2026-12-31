@@ -137,7 +137,7 @@ export function MonitorStrip({ taskId, visible }: { taskId: string; visible: boo
           {canStopMonitor(monitor.kind)
             ? (
               <>
-                <Text style={{ color: theme.faint, fontSize: 11, fontFamily: fonts.mono }}>{monitor.events} 条</Text>
+                <Text style={{ color: theme.faint, fontSize: 11, fontFamily: fonts.body }}>{monitor.events} 条</Text>
                 <Pressable
                   onPress={() => stop(monitor)}
                   disabled={stopping[stopKey(taskId, monitor.id)] !== undefined}

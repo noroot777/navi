@@ -5,8 +5,10 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { hostLabel } from "@/lib/address";
+import { getBaseURL } from "@/lib/config";
 import { useStore } from "@/lib/store";
-import { useTheme, radius } from "@/lib/theme";
+import { fonts, useTheme, radius } from "@/lib/theme";
 
 // Feel knobs — width, left-edge hit-zone, snap threshold, fling velocity. Kept
 // together so retuning the drawer's feel is a one-line change.
@@ -143,9 +145,18 @@ export function SideDrawer({ open, setOpen }: { open: boolean; setOpen: (v: bool
             panelStyle,
           ]}
         >
-          <Text style={{ color: theme.faint, fontSize: 12, fontWeight: "600", paddingHorizontal: 20, paddingBottom: 8 }}>
-            项目
-          </Text>
+          <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 24, paddingRight: 12, paddingBottom: 4 }}>
+            <Text style={{ flex: 1, color: theme.faint, fontSize: 12, fontFamily: fonts.bodySemi }}>项目</Text>
+            {/* 放在这儿不放在名单末尾：项目一多，末尾要划到底才够得着。 */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="新建项目"
+              onPress={() => navAfterClose(() => router.push("/project-new"))}
+              style={({ pressed }) => ({ width: 40, height: 40, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: pressed ? theme.raised : "transparent" })}
+            >
+              <Ionicons name="add" size={20} color={theme.ink} />
+            </Pressable>
+          </View>
 
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 12 }}>
             {projects.map((p) => {
@@ -164,41 +175,22 @@ export function SideDrawer({ open, setOpen }: { open: boolean; setOpen: (v: bool
                     paddingHorizontal: 12,
                     paddingVertical: 13,
                     borderRadius: radius.md,
-                    backgroundColor: active ? theme.raised : pressed ? theme.raised : "transparent",
+                    backgroundColor: active ? theme.selected : pressed ? theme.raised : "transparent",
                   })}
                 >
                   <Text
                     style={{
                       color: active ? theme.ink : theme.muted,
                       fontSize: 16,
-                      fontWeight: active ? "600" : "500",
+                      fontFamily: active ? fonts.bodySemi : fonts.bodyMed,
                       flex: 1,
                     }}
                   >
                     {p.name}
                   </Text>
-                  {active ? <Ionicons name="checkmark" size={18} color={theme.accent} /> : null}
                 </Pressable>
               );
             })}
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="新建项目"
-              onPress={() => navAfterClose(() => router.push("/project-new"))}
-              style={({ pressed }) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 10,
-                paddingHorizontal: 12,
-                paddingVertical: 13,
-                borderRadius: radius.md,
-                backgroundColor: pressed ? theme.raised : "transparent",
-              })}
-            >
-              <Ionicons name="add" size={18} color={theme.accent} />
-              <Text style={{ color: theme.accent, fontSize: 16, fontWeight: "600" }}>新建项目</Text>
-            </Pressable>
           </ScrollView>
 
           {/* Footer: settings (left) + live-connection status (right), one row */}
@@ -231,12 +223,12 @@ export function SideDrawer({ open, setOpen }: { open: boolean; setOpen: (v: bool
               })}
             >
               <Ionicons name="settings-outline" size={18} color={theme.muted} />
-              <Text style={{ color: theme.ink, fontSize: 15, fontWeight: "500" }}>设置</Text>
+              <Text style={{ color: theme.ink, fontSize: 15, fontFamily: fonts.bodyMed }}>设置</Text>
             </Pressable>
 
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: online ? theme.ok : theme.faint }} />
-              <Text style={{ color: theme.faint, fontSize: 12 }}>{hubOffline ? "Navi 不在线" : online ? "已连接" : "未连接"}</Text>
+              <Text numberOfLines={1} style={{ maxWidth: 150, color: theme.faint, fontSize: 12 }}>{hubOffline ? "Navi 不在线" : online ? hostLabel(getBaseURL() ?? "") : "未连接"}</Text>
             </View>
           </View>
         </Animated.View>

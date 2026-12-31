@@ -14,10 +14,10 @@ export async function startQuestionCardStage(port = 0) {
   await access(join(dist, "index.html"));
   const at = new Date().toISOString();
   const project = { id: "question-ui", name: "手机答题卡验证", repoPath: dirname(dist), createdAt: at };
-  const tasks = ["single", "multi", "team", "team-multi", "settling", "team-running"].map((id) => ({
+  const tasks = ["single", "multi", "team", "team-multi", "settling", "team-running", "again", "pile"].map((id) => ({
     id, projectId: project.id, title: `答题验证 ${id}`, body: "只验证归档答题卡，不连接真实服务。",
     mode: id.startsWith("team") ? "team" : "single", status: id === "settling" || id === "team-running" ? "running" : "paused",
-    archived: id !== "settling" && id !== "team-running", agentType: "codex", parentId: null, groupId: null,
+    archived: !["settling", "team-running", "again", "pile"].includes(id), agentType: "codex", parentId: null, groupId: null,
     executorId: null, model: null, reasoningEffort: null, workflowMode: "free", stage: "none", labels: [],
     dependsOn: [], resumeDependsOn: [], createdAt: at, updatedAt: at, endedAt: null, resumePrompt: null,
     question: "确认归档任务的答复", questionOptions: ["保留问题", "取消归档后答复"],
@@ -25,7 +25,9 @@ export async function startQuestionCardStage(port = 0) {
       { question: "问题是否保留？", options: ["保留第一题", "保留建议答案"] },
       { question: "何时可以答复？", options: ["取回后继续", "保留草稿"] },
     ] : null,
+    ...(id === "pile" ? { question: null, questionOptions: null } : {}),
   }));
+  const waiting = Array.from({ length: 18 }, (_, index) => ({ id: `m${index}`, taskId: "pile", text: `第 ${index + 1} 条`, mode: "queued", sendAt: at, attachments: [], createdAt: at }));
   const answers = [];
   const server = createServer(async (request, response) => {
     try {
@@ -61,6 +63,7 @@ export async function startQuestionCardStage(port = 0) {
           if (task.archived) return json(response, { error: "归档问题不能答复" }, 409);
           return json(response, { answered: true });
         }
+        if (action === "scheduled-messages" && task.id === "pile") return json(response, waiting);
         if (action === "review") return json(response, { reviewRequested: false, rounds: [] });
         if (action === "team/cua-status") return json(response, { current: { detected: false, processes: [] }, last: null });
         return json(response, []);

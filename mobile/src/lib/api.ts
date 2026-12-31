@@ -1,6 +1,7 @@
 // REST client — the single-task subset of the navi web api (web/src/api.ts),
 // re-pointed at a configurable base URL. RN's fetch is a native client (no
 // browser CORS), so it talks straight to the backend over Tailscale.
+import { Platform } from "react-native";
 import type {
   AppSettings,
   ArchiveCleanupReport,
@@ -23,17 +24,18 @@ import type {
   TaskWorkspaceLeftover,
   TaskWorkspaceDiscardResult,
   TaskReviewInfo,
-  ReviewDispatchInput,
+  FreeWorkflowState,
 } from "@navi/shared";
 import { withHubMachine, type HubMachineView } from "@navi/shared/hub";
-import type { AuthState, PairClaim, PairTicket } from "@navi/shared/multiuser";
+import type { AuthState, PairClaim, PairTicket, RemoteAccessView } from "@navi/shared/multiuser";
 import type { CliModelCatalog } from "@navi/shared/cli-presets";
 import type { ProjectBranches } from "@navi/shared/task-branch";
 import { normalizeMonitorDto } from "@navi/shared/monitor";
 import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
 import { currentMachine } from "./currentMachine";
-import { createCall, failure, type CallDeps } from "./request";
+import { answerWithin, createCall, failure, type CallDeps } from "./request";
+import { reviewFilePath, type ShownReviewRound } from "./reviewRounds";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -112,6 +114,10 @@ export type DuetTranscriptGate = {
 
 export type DuetTranscriptEntry = DuetTranscriptTurn | DuetTranscriptGate;
 
+/** 配对时报给电脑那边的名字：机主靠它认出「就是我手上这台」。网页导出版不报，让服务端按浏览器认。 */
+const DEVICE_NAME =
+  Platform.OS === "ios" ? "iPhone · Navi app" : Platform.OS === "android" ? "Android · Navi app" : undefined;
+
 function base(): string {
   const b = getBaseURL();
   if (!b) throw new Error("未配置后端地址");
@@ -120,18 +126,29 @@ function base(): string {
 
 export { ApiError } from "./request";
 
-// 保存之前的探针（显式传地址，还不属于任何连接）用的读法。
-const j = async (r: Response) => {
-  if (!r.ok) throw failure(r.status, await r.text());
-  return r.json();
-};
+// 凭证只走 Authorization 头。不让系统的 cookie 罐参与：配对时服务端也会发一个 cookie，留着它，探地址时就分不清
+// 「这台不用凭证」和「认的是罐子里那个」，断开以后也还进得去。网页导出版跑在 Navi 自己的页面里，照旧用页面的登录。
+const NO_COOKIES: RequestInit = Platform.OS === "web" ? {} : { credentials: "omit" };
 
-/** 配对那两条的失败是要给人看的(「这个地址还不认得」「等着的太多了」),取服务端写好的那句话。 */
-const jSaid = async (r: Response) => {
-  if (r.ok) return r.json();
-  const body = (await r.json().catch(() => null)) as { error?: string } | null;
-  throw new Error(body?.error ?? String(r.status));
-};
+// 等回音最多这么久。关掉 Tailscale 之后连接会一直挂着，不设就要一分钟才说得出「连不上」。
+const PROBE_TIMEOUT_MS = 6_000;
+const PULL_TIMEOUT_MS = 12_000;
+// 有了回音以后，正文最多再读这么久：长会话有好几 MB。
+const BODY_TIMEOUT_MS = 60_000;
+
+// 保存之前用的几条：地址显式传，还不属于任何连接。失败的消息同样取服务端写好的那句。
+const knockOn = (url: string, path: string, init?: RequestInit) =>
+  answerWithin(PROBE_TIMEOUT_MS, PROBE_TIMEOUT_MS, (signal) => fetch(`${url.replace(/\/+$/, "")}/api${path}`, { ...NO_COOKIES, ...init, signal }))
+    .then(async (r) => {
+      const text = await r.text();
+      if (!r.ok) throw failure(r.status, text);
+      return JSON.parse(text);
+    });
+const post = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
 
 /** 配了 key 就每请求带上:多人模式是个人 key,自用模式是配对时发给这台手机的凭证(或访问密钥)。 */
 const authHeader = (): Record<string, string> => {
@@ -141,7 +158,9 @@ const authHeader = (): Record<string, string> => {
 
 // 走当前连接的请求只有这一个出口，读完整个正文、核对过连接还是这一代才交付（request.ts）。
 const deps: CallDeps = {
-  fetch: (url, init) => fetch(url, init),
+  fetch: (url, { brief, ...init }) => init.method && init.method !== "GET" && !brief
+    ? fetch(url, { ...NO_COOKIES, ...init })
+    : answerWithin(PULL_TIMEOUT_MS, BODY_TIMEOUT_MS, (signal) => fetch(url, { ...NO_COOKIES, ...init, signal })),
   base,
   authHeader,
   machineId: currentMachine.requestId,
@@ -161,32 +180,24 @@ export const api = {
   patchSettings: (patch: Partial<AppSettings>): Promise<AppSettings> =>
     call("/settings", { method: "PATCH", body: JSON.stringify(patch) }),
 
-  // Connectivity probe — used by the settings screen BEFORE a URL is saved, so it
-  // takes an explicit url and bypasses the cached base().
-  health: (url: string): Promise<{ ok: boolean; ts: string }> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/health`).then(j),
-
-  // 身份探针 —— 设置页在保存之前用它验一把 key(url/key 都还没落 AsyncStorage,
-  // 所以显式传进来)。/api/auth/state 是免鉴权的:它正是用来问「这台要不要登录」的。
+  // 身份探针 —— 连接页在保存之前用它问「这台是什么、要不要登录」和验 key。/api/auth/state 免鉴权。
   authState: (url: string, key: string): Promise<AuthState> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/auth/state`, {
-      headers: key ? { authorization: `Bearer ${key}` } : {},
-    }).then(j),
+    knockOn(url, "/auth/state", key ? { headers: { authorization: `Bearer ${key}` } } : {}),
 
-  // 自用模式的设备配对:递一张申请,等机主在电脑上点「允许」,再来领这台手机的凭证。
-  // 和上面两条一样发生在保存之前,所以地址显式传。
-  pairOpen: (url: string, name?: string): Promise<PairTicket> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/auth/pair`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
-    }).then(jSaid),
+  // 自用模式的设备配对，同样发生在保存之前：递一张申请、等机主在电脑上点「允许」再来领凭证；
+  // 或者扫了电脑上的二维码，拿里面那个一次性的码直接换。
+  pairOpen: (url: string): Promise<PairTicket> => knockOn(url, "/auth/pair", post({ name: DEVICE_NAME })),
   pairClaim: (url: string, ticket: { id: string; secret: string }): Promise<PairClaim> =>
-    fetch(`${url.replace(/\/+$/, "")}/api/auth/pair/claim`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: ticket.id, secret: ticket.secret }),
-    }).then(jSaid),
+    knockOn(url, "/auth/pair/claim", post({ id: ticket.id, secret: ticket.secret })),
+  pairRedeem: (url: string, code: string): Promise<{ token: string }> =>
+    knockOn(url, "/auth/pair/redeem", post({ code, name: DEVICE_NAME })),
+
+  /** 从电脑的设备名册里退出：断开以后，这台手机的凭证当场作废。只有配对进来的那种才在名册里。 */
+  leave: async (): Promise<void> => {
+    const { devices } = await call<RemoteAccessView>("/remote-access");
+    const me = devices.find((device) => device.current);
+    if (me) await call(`/remote-access/devices/${encodeURIComponent(me.id)}`, { method: "DELETE" });
+  },
 
   // 同一条端点的「已经连上了」版本:用存好的地址和 key 问「我是谁、我的目录在哪」。
   // 新建项目那一屏靠它决定路径框要不要锁前缀(多人模式下服务端只收我目录里的路径)。
@@ -194,7 +205,7 @@ export const api = {
 
   projects: (): Promise<ProjectView[]> => call("/projects"),
   updateProject: (projectId: string, patch: Partial<Pick<ProjectView, "useWorktreeDefault">>): Promise<ProjectView> =>
-    call(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    call(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", brief: true, body: JSON.stringify(patch) }),
   createProject: (b: { name: string; repoPath?: string }): Promise<ProjectView> =>
     call("/projects", { method: "POST", body: JSON.stringify(b) }),
 
@@ -224,19 +235,18 @@ export const api = {
   },
   // 删除前先问「这个任务还留着 worktree/分支吗」,有才提示要不要一起删。
   taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => call(`/tasks/${id}/workspace`),
-  // 审查/验证：轮次与结论(GET)、再派一轮(POST)、证据截图(带鉴权头的 <Image> source)。
-  taskReview: (id: string): Promise<TaskReviewInfo> => call(`/tasks/${id}/review`),
-  dispatchTaskReview: (id: string, input: ReviewDispatchInput): Promise<{ round: number }> =>
-    call(`/tasks/${id}/review/dispatch`, { method: "POST", body: JSON.stringify(input) }),
-  taskReviewFileUrl: (id: string, round: number, name: string): string =>
+  // 历轮审查与证据截图(带鉴权头的 <Image> source)。自由工作流的审查另有一份；别的任务去问那一份会被回绝。
+  taskReviews: (id: string): Promise<TaskReviewInfo> => call(`/tasks/${id}/review`),
+  taskReviewRuns: (id: string): Promise<FreeWorkflowState> => call(`/tasks/${id}/free-workflow`),
+  taskReviewFileUrl: (id: string, of: ShownReviewRound, name: string): string =>
     withHubMachine(
-      `${base()}/api/tasks/${encodeURIComponent(id)}/review/file?round=${encodeURIComponent(String(round))}&name=${encodeURIComponent(name)}`,
+      `${base()}/api/tasks/${encodeURIComponent(id)}/${reviewFilePath(of, name)}`,
       useStore.getState().machine?.id ?? null,
     ),
   // 截图走 <Image>，绕过了上面的 call()，所以鉴权头和电脑编号得在这儿补一次 —— 别让调用点各自
   // 再拼一份 Bearer，那是 api key 逻辑的第二个副本。
-  taskReviewFileSource: (id: string, round: number, name: string): { uri: string; headers?: Record<string, string> } => ({
-    uri: api.taskReviewFileUrl(id, round, name),
+  taskReviewFileSource: (id: string, of: ShownReviewRound, name: string): { uri: string; headers?: Record<string, string> } => ({
+    uri: api.taskReviewFileUrl(id, of, name),
     headers: authHeader(),
   }),
   // Local + remote branches and current HEAD for the new-task form's base picker.
@@ -266,12 +276,13 @@ export const api = {
   replyTask: (
     id: string,
     text: string,
-    opts?: { agent?: AgentType; sendAt?: string },
+    opts?: { agent?: AgentType; sendAt?: string; clientKey?: string },
   ): Promise<{ started?: boolean; scheduled?: boolean; message?: ScheduledMessage; command?: boolean; text?: string; recorded?: boolean }> =>
     call(`/tasks/${id}/reply`, { method: "POST", body: JSON.stringify({ text, ...opts }) }),
   // ask_question 的专用答复通道：清空待答问题并恢复同一个 CLI 会话。
-  answer: (id: string, answer: string): Promise<{ answered: true; resumed: true }> =>
-    call(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer }) }),
+  // questionOccurrence = 答的是哪一次提问；老电脑不说，就不带。
+  answer: (id: string, answer: string, questionOccurrence?: string): Promise<{ answered: true; resumed: true }> =>
+    call(`/tasks/${id}/answer`, { method: "POST", body: JSON.stringify({ answer, questionOccurrence }) }),
   // 团队停止会杀掉调度台常驻进程，并暂停它拥有的内部组；恢复沿用 runGroup。
   teamHalt: (id: string): Promise<{ halted: true }> =>
     call(`/tasks/${id}/team/halt`, { method: "POST" }),
@@ -324,10 +335,10 @@ export const api = {
   createGroup: (b: { name: string; mode?: GroupMode; projectId: string }): Promise<Group> =>
     call("/groups", { method: "POST", body: JSON.stringify(b) }),
   patchGroup: (id: string, patch: Partial<Pick<Group, "name" | "mode">>): Promise<Group> =>
-    call(`/groups/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    call(`/groups/${id}`, { method: "PATCH", brief: true, body: JSON.stringify(patch) }),
   deleteGroup: (id: string): Promise<unknown> => call(`/groups/${id}`, { method: "DELETE" }),
-  runGroup: (id: string): Promise<unknown> => call(`/groups/${id}/run`, { method: "POST" }),
-  pauseGroup: (id: string): Promise<Group> => call(`/groups/${id}/pause`, { method: "POST" }),
+  runGroup: (id: string): Promise<unknown> => call(`/groups/${id}/run`, { method: "POST", brief: true }),
+  pauseGroup: (id: string): Promise<Group> => call(`/groups/${id}/pause`, { method: "POST", brief: true }),
 
   agents: (): Promise<AgentExecutorProfile[]> => call("/agents"),
   detectAgents: (): Promise<DetectedAgent[]> => call("/agents/detect"),

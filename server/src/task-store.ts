@@ -5,6 +5,7 @@ import { db } from "./db/index.js";
 import { BOT_PROJECT_TASK_REFUSAL, botOfProject } from "./bot/registry.js";
 import { botSourcesOf } from "./bot/source.js";
 import { serializeQueueClaims } from "./queue-claim-chain.js";
+import { questionOccurrenceOf } from "./question-occurrence.js";
 import { acceptGateRuns, agents, freeReviewRounds, freeReviewRuns, freeWorkflowStates, monitors, projects, queueItems, sessions, taskBackgroundRevisions, tasks } from "./db/schema.js";
 import { startDisputeOpenSync } from "./dispute-open-sync.js";
 import { awaitingUserRuling } from "./free-review-awaiting-ruling.js";
@@ -146,6 +147,7 @@ const toTaskWith = (r: TaskRow, profiles: AgentLabelRow[]): Task => ({
   resumePrompt: r.resumePrompt ?? null,
   verifyRound: r.verifyRound ?? null,
   question: r.question ?? null,
+  questionOccurrence: r.question ? questionOccurrenceOf(r) : undefined,
   questionOptions: r.questionOptions ? (JSON.parse(r.questionOptions) as string[]) : null,
   questionItems: r.questionItems ? (JSON.parse(r.questionItems) as QuestionItem[]) : null,
   questionHistory: r.questionHistory ? JSON.parse(r.questionHistory) : [],

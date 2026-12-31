@@ -1,7 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { MAX_QUESTION_ITEMS, type TaskListItem } from "@navi/shared";
+import type { TaskListItem } from "@navi/shared";
 import { ARCHIVED_QUESTION_HINT, questionAnswerAvailability } from "@navi/shared/questions";
 import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
@@ -9,10 +9,6 @@ import { StaleConnectionError } from "@/lib/freshness";
 import { appendQuestionOption, formatQuestionAnswers } from "@/lib/question";
 import { fonts, radius, useTheme } from "@/lib/theme";
 import { useDraft } from "@/lib/useDraft";
-
-const QUESTION = "#22D3EE";
-const QUESTION_SOFT = "#22D3EE1A";
-const QUESTION_BORDER = "#22D3EE66";
 
 type Answer = { text?: string; items?: string[] };
 
@@ -32,26 +28,25 @@ export function QuestionCard({
   const theme = useTheme();
   const items = task.questionItems ?? [];
   const isMulti = items.length > 0;
-  const isLead = task.mode === "team";
   const availability = questionAnswerAvailability(task);
   const readOnly = availability === "archived";
   const settling = availability === "settling";
   const [sending, setSending] = useState(false);
-  const questionKey = JSON.stringify({
+  // 这是哪一次提问：同样的话再问一次也是另一次。老电脑不说，退到题面。
+  const asking = task.questionOccurrence ?? JSON.stringify({
     question: task.question,
     questionOptions: task.questionOptions,
     questionItems: task.questionItems,
   });
 
-  // 写了一半的答复挂在「这个任务的这一问」名下：问题换了自然是空的，离开再回来还在。
-  const [answer, setAnswer, holdAnswer] = useDraft<Answer>("answer", `${task.id}\n${questionKey}`);
-  // 发出去的那份：草稿已经扔了，卡片收走之前框里照样给人看着。
-  const [sent, setSent] = useState<Answer | null>(null);
+  // 写了一半的答复挂在「这个任务的这一次提问」名下：又问了一次自然是空的，离开再回来还在。
+  const [answer, setAnswer, holdAnswer] = useDraft<Answer>("answer", `${task.id}\n${asking}`);
+  // 发出去的那份：草稿已经扔了，卡片收走之前框里照样给人看着。老电脑分不出是哪一次，任务动过就当又问了一遍。
+  const [delivered, setDelivered] = useState<{ asking: string; at: string; answer: Answer } | null>(null);
+  const sent = delivered?.asking === asking && (task.questionOccurrence || delivered.at === task.updatedAt) ? delivered.answer : null;
   const shown = sent ?? answer;
   const draft = shown?.text ?? "";
   const itemDrafts = shown?.items ?? items.map(() => "");
-
-  useEffect(() => setSent(null), [questionKey]);
 
   const answerText = isMulti
     ? formatQuestionAnswers(items, itemDrafts)
@@ -65,10 +60,10 @@ export function QuestionCard({
     setSending(true);
     const dropSent = holdAnswer();
     try {
-      await api.answer(task.id, answerText);
+      await api.answer(task.id, answerText, task.questionOccurrence);
       // Do not mutate the task locally. The normal 5s task poll is authoritative
       // and removes this card once question is cleared by the server.
-      setSent(answer ?? {});
+      setDelivered({ asking, at: task.updatedAt, answer: answer ?? {} });
       dropSent();
     } catch (error) {
       if (error instanceof StaleConnectionError && error.delivered) dropSent();
@@ -83,129 +78,113 @@ export function QuestionCard({
       ref={cardRef}
       testID="question-card"
       style={{
-        overflow: "hidden",
-        borderRadius: radius.md,
-        borderWidth: 1,
-        borderColor: QUESTION_BORDER,
+        borderRadius: radius.lg,
         backgroundColor: theme.panel,
+        paddingHorizontal: 14,
+        paddingVertical: 14,
+        gap: 12,
       }}
     >
-      <View style={{ flexDirection: "row" }}>
-        <View style={{ width: 4, backgroundColor: QUESTION }} />
-        <View style={{ flex: 1, paddingHorizontal: 12, paddingVertical: 10, gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-            <Ionicons name="help-circle-outline" size={17} color={QUESTION} />
-            <Text style={{ flex: 1, color: QUESTION, fontSize: 12, fontFamily: fonts.bodySemi }}>
-              {isLead ? "调度者在等你答复" : "任务提问，等待答复"}
-            </Text>
-            {isMulti ? (
-              <Text style={{ color: theme.faint, fontSize: 10, fontFamily: fonts.mono }}>
-                {items.length}/{MAX_QUESTION_ITEMS} 题
-              </Text>
-            ) : null}
-          </View>
 
-          <Text selectable style={{ color: theme.ink, fontSize: 14, lineHeight: 20, fontFamily: fonts.body }}>
-            {task.question}
-          </Text>
+      <Text selectable style={{ color: theme.ink, fontSize: 16, lineHeight: 24, fontFamily: fonts.body }}>
+        {task.question}
+      </Text>
 
-          {isMulti ? (
-            <View style={{ gap: 12 }}>
-              {items.map((item, index) => (
+      {isMulti ? (
+        <View style={{ gap: 12 }}>
+          {items.map((item, index) => (
+            <View
+              key={`${asking}\n${index}`}
+              style={{
+                gap: 8,
+                paddingTop: 10,
+                borderTopWidth: 1,
+                borderTopColor: theme.line,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
                 <View
-                  key={`${index}-${item.question}`}
                   style={{
-                    gap: 8,
-                    paddingTop: 10,
-                    borderTopWidth: 1,
-                    borderTopColor: theme.line,
+                    minWidth: 24,
+                    height: 24,
+                    paddingHorizontal: 5,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: radius.sm,
+                    backgroundColor: theme.raised,
                   }}
                 >
-                  <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-                    <View
-                      style={{
-                        minWidth: 24,
-                        height: 24,
-                        paddingHorizontal: 5,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        borderRadius: radius.sm,
-                        backgroundColor: QUESTION_SOFT,
-                      }}
-                    >
-                      <Text style={{ color: QUESTION, fontSize: 11, fontFamily: fonts.monoMed }}>{index + 1}</Text>
-                    </View>
-                    <Text style={{ flex: 1, color: theme.ink, fontSize: 14, lineHeight: 20, fontFamily: fonts.body }}>
-                      {item.question}
-                    </Text>
-                  </View>
-                  <AnswerEditor
-                    value={itemDrafts[index] ?? ""}
-                    options={item.options ?? []}
-                    disabled={disabled}
-                    readOnly={readOnly}
-                    placeholder={settling ? "提问回合还没结束，稍候再答…" : "选择建议或填写这一题（可留空）"}
-                    accessibilityLabel={`问题 ${index + 1} 的答复`}
-                    onFocus={onFocusInput}
-                    onChange={(next) =>
-                      setAnswer((current) => {
-                        const copy = items.map((_, at) => current?.items?.[at] ?? "");
-                        copy[index] = next;
-                        return { items: copy };
-                      })
-                    }
-                  />
+                  <Text style={{ color: theme.muted, fontSize: 12, fontFamily: fonts.bodyMed }}>{index + 1}</Text>
                 </View>
-              ))}
-              {!readOnly && <Text style={{ color: theme.faint, fontSize: 11, lineHeight: 16, fontFamily: fonts.body }}>
-                可以部分答复；留空的问题会明确写为“(未答)”
-              </Text>}
+                <Text style={{ flex: 1, color: theme.ink, fontSize: 15, lineHeight: 23, fontFamily: fonts.body }}>
+                  {item.question}
+                </Text>
+              </View>
+              <AnswerEditor
+                value={itemDrafts[index] ?? ""}
+                options={item.options ?? []}
+                disabled={disabled}
+                readOnly={readOnly}
+                placeholder={settling ? "提问回合还没结束，稍候再答…" : "选择建议或填写这一题（可留空）"}
+                accessibilityLabel={`问题 ${index + 1} 的答复`}
+                onFocus={onFocusInput}
+                onChange={(next) =>
+                  setAnswer((current) => {
+                    const copy = items.map((_, at) => current?.items?.[at] ?? "");
+                    copy[index] = next;
+                    return { items: copy };
+                  })
+                }
+              />
             </View>
-          ) : (
-            <AnswerEditor
-              value={draft}
-              options={task.questionOptions ?? []}
-              disabled={disabled}
-              readOnly={readOnly}
-              placeholder={
-                settling
-                  ? "提问回合还没结束，稍候再答…"
-                  : (task.questionOptions?.length ?? 0) > 0
-                    ? "选择建议，或写下自己的答复"
-                    : "写下答复"
-              }
-              accessibilityLabel="问题答复"
-              onFocus={onFocusInput}
-              onChange={(text) => setAnswer({ text })}
-            />
-          )}
-
-          {readOnly ? <Text selectable style={{ color: theme.muted, fontSize: 12, lineHeight: 18, fontFamily: fonts.body }}>
-            {ARCHIVED_QUESTION_HINT}
-          </Text> : <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="发送答复"
-            onPress={() => void send()}
-            disabled={disabled || (!isMulti && !answerText)}
-            style={{
-              alignSelf: "flex-end",
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              paddingHorizontal: 14,
-              paddingVertical: 10,
-              borderRadius: radius.md,
-              backgroundColor: QUESTION,
-              opacity: disabled || (!isMulti && !answerText) ? 0.4 : 1,
-            }}
-          >
-            <Ionicons name={sent ? "checkmark" : "send"} size={14} color="#06202A" />
-            <Text style={{ color: "#06202A", fontSize: 13, fontFamily: fonts.bodySemi }}>
-              {sent ? "已发送，等待刷新" : sending ? "发送中…" : "发送答复"}
-            </Text>
-          </Pressable>}
+          ))}
+          {!readOnly && <Text style={{ color: theme.faint, fontSize: 12, lineHeight: 17, fontFamily: fonts.body }}>
+            没填的会写成「(未答)」
+          </Text>}
         </View>
-      </View>
+      ) : (
+        <AnswerEditor
+          key={asking}
+          value={draft}
+          options={task.questionOptions ?? []}
+          disabled={disabled}
+          readOnly={readOnly}
+          placeholder={
+            settling
+              ? "提问回合还没结束，稍候再答…"
+              : (task.questionOptions?.length ?? 0) > 0
+                ? "选择建议，或写下自己的答复"
+                : "写下答复"
+          }
+          accessibilityLabel="问题答复"
+          onFocus={onFocusInput}
+          onChange={(text) => setAnswer({ text })}
+        />
+      )}
+
+      {readOnly ? <Text selectable style={{ color: theme.muted, fontSize: 12, lineHeight: 18, fontFamily: fonts.body }}>
+        {ARCHIVED_QUESTION_HINT}
+      </Text> : <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="发送答复"
+        onPress={() => void send()}
+        disabled={disabled || (!isMulti && !answerText)}
+        style={{
+          alignSelf: "flex-end",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 14,
+          paddingVertical: 10,
+          borderRadius: radius.md,
+          backgroundColor: theme.accent,
+          opacity: disabled || (!isMulti && !answerText) ? 0.4 : 1,
+        }}
+      >
+        <Text style={{ color: theme.accentFg, fontSize: 15, fontFamily: fonts.bodySemi }}>
+          {sent ? "已发送，等待刷新" : sending ? "发送中…" : "发送答复"}
+        </Text>
+      </Pressable>}
     </View>
   );
 }
@@ -251,8 +230,8 @@ function AnswerEditor({
             const selected = selectedOption === index;
             return readOnly ? (
               <View key={`${index}-${option}`} style={{ flexDirection: "row", gap: 8, paddingVertical: 6 }}>
-                <Text style={{ color: theme.muted, fontSize: 11, lineHeight: 18, fontFamily: fonts.monoMed }}>{index + 1}</Text>
-                <Text selectable style={{ flex: 1, color: theme.ink, fontSize: 13, lineHeight: 18, fontFamily: fonts.body }}>{option}</Text>
+                <Text style={{ color: theme.muted, fontSize: 13, lineHeight: 21, fontFamily: fonts.bodyMed }}>{index + 1}</Text>
+                <Text selectable style={{ flex: 1, color: theme.ink, fontSize: 15, lineHeight: 21, fontFamily: fonts.body }}>{option}</Text>
               </View>
             ) : (
               <Pressable
@@ -270,27 +249,20 @@ function AnswerEditor({
                   paddingHorizontal: 10,
                   paddingVertical: 9,
                   borderRadius: radius.md,
-                  borderWidth: 1,
-                  borderColor: selected ? QUESTION : QUESTION_BORDER,
-                  backgroundColor: selected ? QUESTION_SOFT : theme.raised,
+                  backgroundColor: selected ? theme.selected : theme.raised,
                   opacity: disabled ? 0.45 : 1,
                 }}
               >
-                <Text style={{ color: QUESTION, fontSize: 11, lineHeight: 18, fontFamily: fonts.monoMed }}>
+                <Text style={{ color: theme.muted, fontSize: 13, lineHeight: 21, fontFamily: fonts.bodyMed }}>
                   {index + 1}
                 </Text>
-                <Text style={{ flex: 1, color: theme.ink, fontSize: 13, lineHeight: 18, fontFamily: fonts.body }}>
+                <Text style={{ flex: 1, color: theme.ink, fontSize: 15, lineHeight: 21, fontFamily: fonts.body }}>
                   {option}
                 </Text>
-                {selected ? <Ionicons name="create-outline" size={14} color={QUESTION} /> : null}
+                {selected ? <Ionicons name="checkmark" size={16} color={theme.ink} /> : null}
               </Pressable>
             );
           })}
-          {!disabled ? (
-            <Text style={{ color: theme.faint, fontSize: 10, lineHeight: 15, fontFamily: fonts.body }}>
-              点选只会填入输入框，可继续修改或组合多条建议
-            </Text>
-          ) : null}
         </View>
       ) : null}
 
@@ -311,14 +283,12 @@ function AnswerEditor({
           minHeight: 72,
           maxHeight: 150,
           color: theme.ink,
-          backgroundColor: theme.bg,
-          borderWidth: 1,
-          borderColor: theme.line2,
+          backgroundColor: theme.raised,
           borderRadius: radius.md,
           paddingHorizontal: 11,
           paddingVertical: 9,
-          fontSize: 14,
-          lineHeight: 20,
+          fontSize: 16,
+          lineHeight: 23,
           fontFamily: fonts.body,
           opacity: disabled ? 0.55 : 1,
         }}

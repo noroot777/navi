@@ -1,64 +1,68 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import {
   View,
   Text,
   ScrollView,
-  Pressable,
   KeyboardAvoidingView,
   Alert,
   ActivityIndicator,
   RefreshControl,
   AppState,
 } from "react-native";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { alertFailure } from "@/lib/alertFailure";
-import { api } from "@/lib/api";
+import { api, type DeleteTaskResult } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
-import { holdConnection, StaleConnectionError } from "@/lib/freshness";
+import { holdConnection, issueTicket, StaleConnectionError } from "@/lib/freshness";
 import { runAction } from "@/lib/taskActions";
 import { keyboardAvoidingBehavior, useKeyboardOffset } from "@/lib/keyboard";
 import { useStickyBottom } from "@/lib/scroll";
 import { useTheme, radius } from "@/lib/theme";
 import { useDraft } from "@/lib/useDraft";
-import { Ionicons } from "@expo/vector-icons";
+import { useRead } from "@/lib/useRead";
 import { Conversation } from "@/components/Conversation";
 import { QuestionCard } from "@/components/QuestionCard";
 import { DuetTaskDetail } from "@/components/DuetTaskDetail";
 import { TeamTaskDetail } from "@/components/team/TeamTaskDetail";
 import { TaskDetailHeader } from "@/components/TaskDetailHeader";
+import { TaskNav } from "@/components/TaskNav";
 import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
+import { TaskBrief } from "@/components/TaskBrief";
 import { ReplyComposer } from "@/components/ReplyComposer";
-import { HubOfflineBanner } from "@/components/HubOfflineBanner";
+import { Banner, LinkBanner } from "@/components/LinkBanner";
 import { MachinePage } from "@/components/MachinePage";
-import { canArchive } from "@navi/shared";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
-import type { Session, ScheduledMessage, Task } from "@navi/shared";
-import type { LogLine } from "@/lib/log";
-import { mergeSessionNotices, snapshotToLogLines } from "@/lib/log";
+import type { Session, SessionNotice, ScheduledMessage } from "@navi/shared";
+import type { Echo, LogLine } from "@/lib/log";
+import { mergeSessionNotices, snapshotToLogLines, spoken, unrecorded } from "@/lib/log";
 
 // How often a running task's conversation is re-pulled from its .md.
 const CONV_POLL_MS = 3000;
 // 待发送消息（定时发送）刷新节奏 —— 比会话慢，且与任务是否运行无关。
 const PENDING_POLL_MS = 8000;
+const NO_LINES: LogLine[] = [];
+const NO_SESSIONS: Session[] = [];
+const NO_PENDING: ScheduledMessage[] = [];
 
-// 三种任务页共用顶上那一句「你的 Navi 不在线」。
+// 三种任务页共用顶上那一句「连不上 / 不在线」。`notice` = 刚建好就进来的，后面哪一步没成。
 export default function TaskDetailScreen() {
   const theme = useTheme();
+  const { id, notice } = useLocalSearchParams<{ id: string; notice?: string }>();
   return (
     <MachinePage>
       <View style={{ flex: 1, backgroundColor: theme.bg }}>
-        <HubOfflineBanner />
-        <TaskDetail />
+        <LinkBanner />
+        {notice ? <Banner text={notice} /> : null}
+        <TaskDetail key={id} id={id} />
       </View>
     </MachinePage>
   );
 }
 
-function TaskDetail() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+function TaskDetail({ id }: { id: string }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardOffset = useKeyboardOffset();
@@ -69,17 +73,9 @@ function TaskDetail() {
   const upsertTask = useStore((s) => s.upsertTask);
   const removeTask = useStore((s) => s.removeTask);
 
-  // Conversation lives locally and is polled from the session .md — no global
-  // store, no live stream. `lines` is the parsed, displayable transcript.
-  const [lines, setLines] = useState<LogLine[]>([]);
-  const [sessions, setSessions] = useState<Session[]>([]);
   const [draft, setInput, holdDraft] = useDraft<string>("reply", id);
   const input = draft ?? "";
-  const [commandResult, setCommandResult] = useState<{ taskId: string; text: string } | null>(null);
-  const currentTaskId = useRef(id);
-  currentTaskId.current = id;
-  useEffect(() => setCommandResult(null), [id]);
-  const [pending, setPending] = useState<ScheduledMessage[]>([]);
+  const [commandResult, setCommandResult] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   // 下拉刷新的计数器：会话/任务列表由本屏自己重拉，审查区块是独立组件、拉的是另一个
   // 端点，靠这个令牌搭一次顺风车（手机端一律轮询，不引 SSE）。
@@ -95,17 +91,20 @@ function TaskDetail() {
   const questionRef = useRef<View>(null);
   const revealQuestion = useCallback(() => sticky.revealNode(questionRef.current), [sticky]);
 
-  // Pull every session's .md and rebuild the transcript. One call = one full
-  // snapshot; we replace rather than append, so the same call also fills any gap.
-  const loadConv = useCallback(async () => {
+  // Conversation lives locally and is polled from the session .md — no global
+  // store, no live stream. One call = one full snapshot of every session; we
+  // replace rather than append, so the same call also fills any gap.
+  // 上回读到的各条正文：哪一条这次没读成，就还用它，不当成那条没有内容。
+  const kept = useRef(new Map<string, { out: string; notices: SessionNotice[] }>());
+  const { value: conv, load: loadConv, change: changeConv } = useRead(useCallback(async () => {
     const ss = await api.sessions(id);
     // 过程提示(上游在重试、还在等回话)跟正文一起拉:它们的正本在 trace 里,手机端读不动
     // 整份 trace,走的是那个窄出口(见 mergeSessionNotices / shared 的 SessionNotice)。
     const withOut = await Promise.all(
       ss.map(async (s) => {
         const [out, notices] = await Promise.all([
-          api.sessionOutput(s.id).catch(() => ""),
-          api.sessionNotices(s.id).catch(() => []),
+          api.sessionOutput(s.id).catch(() => kept.current.get(s.id)?.out ?? ""),
+          api.sessionNotices(s.id).catch(() => kept.current.get(s.id)?.notices ?? []),
         ]);
         return { s, out, notices };
       }),
@@ -115,20 +114,24 @@ function TaskDetail() {
     for (const { s, out, notices } of withOut.filter(({ out, notices }) => out.trim() || notices.length)) {
       all.push(...mergeSessionNotices(snapshotToLogLines(out, s.id, s.agentType), notices, s.id));
     }
-    if (currentTaskId.current !== id) return;
-    setLines(all);
-    setSessions(ss);
-  }, [id]);
+    return { lines: all, sessions: ss, read: withOut };
+  }, [id]));
+  useEffect(() => { kept.current = new Map(conv?.read.map(({ s, out, notices }) => [s.id, { out, notices }])); }, [conv]);
+  const saved = conv?.lines ?? NO_LINES;
+  const sessions = conv?.sessions ?? NO_SESSIONS;
+  // 刚发出去、会话里还没记下的那几句，一句一份。
+  const [echoes, setEchoes] = useState<Echo[]>([]);
+  useEffect(() => setEchoes((now) => (now.length ? unrecorded(now, saved) : now)), [saved]);
+  const lines = useMemo(() => [...saved, ...unrecorded(echoes, saved).map((echo) => echo.line)], [saved, echoes]);
 
   // 待发送消息（定时发送）：独立加载，供下面的轮询 effect 与发送/取消复用。
-  const loadPending = useCallback(async () => {
-    setPending(await api.scheduledMessages(id).catch(() => []));
-  }, [id]);
+  const { value: waiting, load: loadPending, change: changePending } = useRead(useCallback(() => api.scheduledMessages(id), [id]));
+  const pending = waiting ?? NO_PENDING;
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     setRefreshTick((tick) => tick + 1);
-    await Promise.all([loadConv().catch(() => {}), refreshAll().catch(() => {})]);
+    await Promise.all([loadConv(), refreshAll().catch(() => {})]);
     setRefreshing(false);
   }, [loadConv]);
 
@@ -141,9 +144,9 @@ function TaskDetail() {
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    setBody(undefined);
+    const read = issueTicket();
     api.task(id)
-      .then((full) => { if (alive) { setBody(full.body); upsertTask(full); } })
+      .then((full) => { if (alive) { setBody(full.body); upsertTask(full, read); } })
       .catch(() => {});
     return () => { alive = false; };
   }, [id, upsertTask]);
@@ -156,7 +159,7 @@ function TaskDetail() {
     if (!task || task.mode === "duet") return;
     const running = task?.status === "running" || task?.status === "queued";
     let timer: ReturnType<typeof setInterval> | null = null;
-    const pull = () => loadConv().catch(() => {});
+    const pull = () => void loadConv();
     pull();
     if (running) timer = setInterval(pull, CONV_POLL_MS);
     const sub = AppState.addEventListener("change", (s) => {
@@ -204,7 +207,7 @@ function TaskDetail() {
   const onPrimary = () => {
     if (action.kind === "run") {
       sticky.stickNow();
-      setLines([]);
+      changeConv((held) => held && { ...held, lines: [] });
       api.runTask(id).then(() => refreshAll()).catch(() => {});
     } else if (action.kind === "retry") {
       sticky.stickNow();
@@ -231,10 +234,8 @@ function TaskDetail() {
   const onUnarchive = () =>
     api
       .unarchiveTask(id)
-      .then((payload) => {
-        // 老 server 回的是裸 Task（前端可以先更新、server 由用户自己重启）
-        upsertTask(payload.task ?? (payload as unknown as Task));
-        if (payload.restoreNote) Alert.alert("任务已取回", payload.restoreNote);
+      .then(({ restoreNote }) => {
+        if (restoreNote) Alert.alert("任务已取回", restoreNote);
         refreshAll().catch(() => {});
       })
       .catch((e) => alertFailure("取消归档失败", e));
@@ -252,22 +253,23 @@ function TaskDetail() {
       : "";
     const doDelete = async (discard: boolean) => {
       const projectId = task.projectId;
-      const res = await api
-        .deleteTask(id, discard ? { worktree: !!leftover?.path, branch: !!leftover?.branch } : undefined)
-        .catch((e) => {
-          alertFailure("删除失败", e);
-          return null;
-        });
+      let res: DeleteTaskResult;
+      try {
+        res = await api.deleteTask(id, discard ? { worktree: !!leftover?.path, branch: !!leftover?.branch } : undefined);
+      } catch (e) {
+        alertFailure("删除失败", e);
+        return;
+      }
       if (!here()) return;
       removeTask(id);
-      const rest = res?.leftover?.path || res?.leftover?.branch ? res!.leftover! : null;
-      const failed = !!(res?.cleanup?.worktreeError || res?.cleanup?.branchError);
+      const rest = res.leftover?.path || res.leftover?.branch ? res.leftover : null;
+      const failed = !!(res.cleanup?.worktreeError || res.cleanup?.branchError);
       if (!failed || !rest) {
         navigateBack();
         return;
       }
       // git 拒绝了(有未提交改动 / 未合并提交)。原话摆出来,强制删除由用户再点一次。
-      const why = [res?.cleanup?.worktreeError, res?.cleanup?.branchError].filter(Boolean).join("\n\n");
+      const why = [res.cleanup?.worktreeError, res.cleanup?.branchError].filter(Boolean).join("\n\n");
       Alert.alert("任务已删除，但 worktree/分支没删掉", `${why}\n\n强制删除会把里面的改动直接丢掉。`, [
         { text: "先留着", style: "cancel", onPress: () => navigateBack() },
         {
@@ -325,13 +327,9 @@ function TaskDetail() {
       }
       const dropSent = holdDraft();
       try {
-        const r = await api.replyTask(id, text, { sendAt: sendAt.toISOString() });
+        await api.replyTask(id, text, { sendAt: sendAt.toISOString() });
         dropSent();
-        if (r?.message) {
-          setPending((ps) => [...ps, r.message!].sort((a, b) => a.sendAt.localeCompare(b.sendAt)));
-        } else {
-          loadPending();
-        }
+        void loadPending();
       } catch (e) {
         if (e instanceof StaleConnectionError && e.delivered) dropSent();
         alertFailure("定时失败", e);
@@ -341,26 +339,28 @@ function TaskDetail() {
     setInput("");
     // 任务在跑时后端会把这条落成排队消息，没真发出去就不能先贴进时间线。
     const bubble: LogLine = { kind: "user", text, at: new Date().toISOString() };
+    const clientKey = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const dropEcho = () => setEchoes((now) => now.filter((echo) => echo.key !== clientKey));
     if (!queueing) {
-      // Optimistic local bubble; the poll replaces it with the .md's own record of
-      // the same turn once the reply lands.
       sticky.stickNow();
-      setLines((ls) => [...ls, bubble]);
+      setEchoes((now) => {
+        const waiting = unrecorded(now, saved);
+        return [...waiting, { key: clientKey, line: bubble, after: spoken(saved) + waiting.length }];
+      });
     }
     try {
-      const r = await api.replyTask(id, text);
-      if (currentTaskId.current !== id) return;
+      const r = await api.replyTask(id, text, { clientKey });
       if (r.command) {
-        if (!r.recorded && r.text) setCommandResult({ taskId: id, text: r.text });
-        loadConv().catch(() => {});
+        dropEcho();
+        if (!r.recorded && r.text) setCommandResult(r.text);
+        void loadConv();
         refreshAll().catch(() => {});
         return;
       }
       // 按结果分支:任务刚好在这一刻起跑时,前端判断会落后于后端。
       if (r?.scheduled) {
-        if (r.message) setPending((ps) => [...ps, r.message!].sort((a, b) => a.sendAt.localeCompare(b.sendAt)));
-        else loadPending();
-        loadConv().catch(() => {}); // 抹掉抢跑时可能贴出的那个气泡
+        dropEcho();
+        void loadPending();
         return;
       }
       refreshAll().catch(() => {}); // pick up the running status → conversation poll kicks in
@@ -368,7 +368,7 @@ function TaskDetail() {
       // 没发成：字放回输入框（这期间又打了新的就接在后面），时间线里先贴上的那个气泡撤掉。
       if (!(e instanceof StaleConnectionError && e.delivered)) {
         setInput((typed) => (typed?.trim() ? `${text}\n\n${typed}` : text));
-        setLines((ls) => ls.filter((line) => line !== bubble));
+        dropEcho();
       }
       alertFailure("回复失败", e);
     }
@@ -413,31 +413,9 @@ function TaskDetail() {
       behavior={keyboardAvoidingBehavior}
       keyboardVerticalOffset={keyboardOffset}
     >
-      <Stack.Screen
-        options={{
-          title: "",
-          headerRight: dispatchedWorker
-            ? undefined
-            : () => (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 18 }}>
-                  {task.archived ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel="取消归档" onPress={onUnarchive} hitSlop={12}>
-                      <Ionicons name="archive" size={20} color={theme.accent} />
-                    </Pressable>
-                  ) : canArchive(status) ? (
-                    <Pressable accessibilityRole="button" accessibilityLabel="归档任务" onPress={onArchive} hitSlop={12}>
-                      <Ionicons name="archive-outline" size={20} color={theme.muted} />
-                    </Pressable>
-                  ) : null}
-                  <Pressable accessibilityRole="button" accessibilityLabel="删除任务" onPress={confirmDelete} hitSlop={12}>
-                    <Ionicons name="trash-outline" size={20} color={theme.danger} />
-                  </Pressable>
-                </View>
-              ),
-        }}
-      />
+      <TaskNav task={task} onArchive={onArchive} onUnarchive={onUnarchive} onDelete={confirmDelete} />
 
-      {/* Frozen header: status + stage + title + metadata (stays put while conversation scrolls) */}
+      {/* 标题和主操作钉在顶上，会话在下面滚 */}
       <TaskDetailHeader
         task={task}
         action={action}
@@ -466,24 +444,14 @@ function TaskDetail() {
       >
         {/* Objective */}
         {body ? (
-          <View
-            style={{
-              backgroundColor: theme.panel,
-              borderRadius: radius.md,
-              borderWidth: 1,
-              borderColor: theme.line,
-              padding: 12,
-            }}
-          >
-            <MarkdownText value={body} style={{ color: theme.muted, fontSize: 14, lineHeight: 20 }} />
-          </View>
+          <TaskBrief value={body} />
         ) : null}
 
         {/* Conversation (polled from the session .md) */}
         <Conversation lines={lines} sessions={sessions} taskEndedAt={task.endedAt} />
-        {commandResult?.taskId === id ? (
+        {commandResult !== null ? (
           <View accessibilityLabel="命令结果" testID="reply-command-result" style={{ backgroundColor: theme.panel, borderRadius: radius.md, borderWidth: 1, borderColor: theme.line, padding: 12 }}>
-            <MarkdownText value={commandResult.text} />
+            <MarkdownText value={commandResult} />
           </View>
         ) : null}
 
@@ -492,15 +460,15 @@ function TaskDetail() {
           <QuestionCard task={task} cardRef={questionRef} onFocusInput={revealQuestion} />
         ) : null}
 
-        {lines.length === 0 && !task.question && commandResult?.taskId !== id ? (
+        {lines.length === 0 && !task.question && commandResult === null ? (
           <Text style={{ color: theme.faint, fontSize: 13, textAlign: "center", paddingTop: 20 }}>
-            还没有输出 — 点上方「{action.label}」开始
+            {action.canClick ? `还没有输出，点上面的「${action.label}」开始` : "还没有输出"}
           </Text>
         ) : null}
 
         {/* 审查/验证：轮次、结论、报告、截图，以及「再派一轮」。放在最后 —— 页面初次
             打开会自动滚到底，指挥用得最多的那个入口正好落在眼皮底下。 */}
-        <TaskReviewPanel task={task} parentTask={parentTeam} refreshToken={refreshTick} />
+        <TaskReviewPanel task={task} refreshToken={refreshTick} />
       </ScrollView>
       </View>
 
@@ -516,7 +484,7 @@ function TaskDetail() {
         bottomInset={insets.bottom}
         onInputChange={setInput}
         onSend={(sendAt) => void send(sendAt)}
-        onPendingRemoved={(messageId) => setPending((ps) => ps.filter((m) => m.id !== messageId))}
+        onPendingRemoved={(messageId) => changePending((ps) => ps?.filter((m) => m.id !== messageId))}
         onPendingReload={loadPending}
       />
     </KeyboardAvoidingView>
