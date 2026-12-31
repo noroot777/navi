@@ -32,7 +32,7 @@ import { AttachmentPicker, UploadAttachmentList, uploadingLabel, useAttachments 
 import { ComposerFields } from "./ComposerFields.tsx";
 import { ComposerCallCapsule, ComposerCallDock, useComposerCall } from "./ComposerCall.tsx";
 import { composerOpening } from "./composerOpening.ts";
-import { CALL_COPY, discussPeople } from "../task-detail/replyCall.ts";
+import { CALL_COPY } from "../task-detail/replyCall.ts";
 import { useComposerDraft, type ComposerDraft } from "./composerDraft.ts";
 import { settleCreatedTask } from "./settleCreatedTask.ts";
 import { composerTaskInput } from "./composerTaskInput.ts";
@@ -228,9 +228,9 @@ export function TaskComposerPanel({
   const executor = useComposerExecutor({ draft, profiles, profilesReady, types });
   const singleRun = executor.run;
   // `@` 叫一个人（问一句 / 讨论，见 ComposerCall.tsx）。任务还是胶囊上那个执行器的。
-  const calling = useComposerCall({ host: singleRun.agentType, profiles, draft });
+  const calling = useComposerCall({ host: singleRun, profiles, draft });
   const call = calling.call;
-  // 胶囊换成了叫着的那个人：他现在就是跑这条任务的那个，不再算被叫来的。只在这一下（用户亲手换）拿掉他。
+  // 问一句时，胶囊换成了叫着的那个人：他现在就是跑这条任务的那个，不再算被叫来的。只在这一下（用户亲手换）拿掉他。
   const changeExecutor = (profile: string, override: { model: string; effort: string }) => {
     executor.change(profile, override);
     calling.drop(parseExecutorValue(profile, profiles, singleRun).agentType);
@@ -264,7 +264,7 @@ export function TaskComposerPanel({
     setBody((current) => current.replace(/@[^\s@]*$/, ""));
     mention.reset();
     if (call?.verb === "discuss") {
-      if (!discussPeople(call).some((person) => person.agent === agent)) calling.togglePerson(agent);
+      calling.addPerson(agent);
     } else calling.start(agent, call?.verb ?? null);
     textareaRef.current?.focus();
   };
@@ -285,7 +285,7 @@ export function TaskComposerPanel({
   const executorBlocked = profilesReady
     && !isExecutorPickable({ agentType: singleRun.agentType, executorId: singleRun.executorId }, types, profiles);
   // 叫着的人就是跑这条任务的那个（注册表变了、拉回的可选值恰好是他）：不替用户删人，先拦着，让他自己换。
-  const callsHost = !!call && [call.target, ...call.others].some((person) => person.agent === singleRun.agentType);
+  const callsHost = call?.verb === "ask" && call.target.agent === singleRun.agentType;
   const availabilityMessage = profilesError
     ? `执行器配置读取失败：${profilesError}。读不到就不知道这条任务交给谁，暂不能发送；关掉新建框再打开会重读，写的字和叫的人都留着。`
     : noExecutor
@@ -312,7 +312,7 @@ export function TaskComposerPanel({
           : !profilesReady ? profilesError ? "执行器配置读取失败，暂不能发送" : "正在读取执行器配置"
             : noExecutor || executorBlocked ? availabilityMessage ?? "执行器不可用"
               : callsHost ? `叫着的 ${singleRun.agentType} 就是跑这条任务的执行器：换一个人叫，或者不叫了`
-                : scheduleError || launchTargetError || null;
+                : calling.discussionHold || scheduleError || launchTargetError || null;
   const canSubmit = !blockReason && !busy;
 
   const changeLaunchMode = (next: LaunchMode) => {
@@ -435,7 +435,7 @@ export function TaskComposerPanel({
             executor={executor.config}
             locked={executor.locked}
             executorType={singleRun.agentType}
-            call={call && <ComposerCallCapsule calling={calling} host={singleRun.agentType} profiles={profiles}
+            call={call && <ComposerCallCapsule calling={calling} profiles={profiles}
               disabled={busy} onCancel={cancelCall} />}
             availabilityMessage={availabilityMessage}
             availabilityTone={availabilityTone}

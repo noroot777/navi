@@ -7,6 +7,7 @@
 // 这几条的来历是原来的讨论模式（server/src/duet/）：第一段互相看不到、合稿怎么写——做法搬过来，底子换成
 // 审查辩论那一套（server/src/talk/segments.ts）。谈拢的判据没照搬：那边一方认同就收，这里要各方都表态。
 import type { AgentType } from "./index.ts";
+import { effectiveModel, selectedExecutorProfile } from "./executor-overrides.ts";
 
 /** 来回几轮：1 / 2 / 3 轮，或谈拢为止（封顶 `DISCUSSION_UNTIL_AGREED_CAP` 轮）。 */
 export type DiscussionRounds = 1 | 2 | 3 | "agreed";
@@ -27,14 +28,47 @@ export function discussionRoundsOf(raw: unknown): DiscussionRounds | null {
   return value === 1 || value === 2 || value === 3 ? value : null;
 }
 
-/** 参与的一方。`agentType` 同时是它在这场讨论里的身份：一种执行器在一条任务里只有一条会话。 */
 export interface DiscussionParticipant {
+  /** 同类型的客人有独立身份和会话。主执行器、类型唯一的参与者及旧记录沿用 agentType。 */
+  guestId?: string;
+  label?: string;
   agentType: AgentType;
   executorId: string | null;
   model: string | null;
   reasoningEffort: string | null;
   /** 这条任务自己的执行器：续任务自己的会话，讨论完由它写合稿。 */
   host: boolean;
+}
+
+export function discussionSide(person: DiscussionParticipant): string {
+  return person.guestId ?? person.agentType;
+}
+
+export function discussionName(person: DiscussionParticipant): string {
+  return person.label ?? person.agentType;
+}
+
+export function discussionSpeakerName(order: readonly DiscussionParticipant[], side: string): string {
+  const person = order.find((item) => discussionSide(item) === side);
+  return person ? discussionName(person) : side;
+}
+
+type Target = Pick<DiscussionParticipant, "agentType" | "executorId" | "model">;
+type Profile = { id: string; type: string; isDefault: boolean; model?: string | null; providerModel?: string | null };
+
+/** 跟随默认与显式点中同一配置，解析之后才看得出是重复选择。 */
+export function discussionTargets<T extends Profile>(people: readonly Target[], profiles: readonly T[]) {
+  return people.map((person) => {
+    const profile = selectedExecutorProfile(person, profiles);
+    const model = effectiveModel(person.model, profile?.model, profile?.providerModel);
+    const key = JSON.stringify([person.agentType, profile?.id ?? null, model]);
+    return { profile, model, key };
+  });
+}
+
+export function duplicateDiscussionTarget(targets: readonly { key: string }[]): string | null {
+  return new Set(targets.map((item) => item.key)).size === targets.length
+    ? null : "参与者的执行器和模型相同，请换一个供应商或模型";
 }
 
 /**
@@ -91,8 +125,8 @@ export type DiscussionTurnStatus = "speaking" | "done" | "error";
 
 export interface DiscussionTurn {
   seq: number;
-  /** 说这一段的那一方（`DiscussionParticipant.agentType`）。 */
-  speaker: AgentType;
+  /** 说这一段的那一方（discussionSide）。 */
+  speaker: string;
   /** 交卷时它自己写的那一句（写给用户看）；还没交卷为 null。 */
   summary: string | null;
   /** 完整发言；还没交卷（speaking/error）时为空串。 */

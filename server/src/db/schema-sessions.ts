@@ -14,6 +14,7 @@ export const sessions = sqliteTable("sessions", {
   id: text("id").primaryKey(),
   taskId: text("task_id").notNull(),
   role: text("role").notNull(),
+  discussionGuestId: text("discussion_guest_id"),
   agentType: text("agent_type").notNull(),
   executor: text("executor").notNull(),
   // 这一轮真正跑的**执行器 profile 主键**，以及生效的 model/思考强度。上面那个

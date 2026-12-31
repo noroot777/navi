@@ -29,7 +29,7 @@ export function useReplyMention({
   draft: Pick<DraftHandle, "update">;
   taskId: string;
   projectId: string;
-  /** 这会儿能叫的智能体（已注册的；讨论时不含这条任务自己的执行器）。 */
+  /** 这会儿能叫的智能体（已注册的）。 */
   callable: AgentType[];
   profilesReady: boolean;
   profilesFailed: boolean;

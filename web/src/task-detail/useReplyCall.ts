@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { AgentExecutorProfile, AgentType, DiscussionRounds } from "@navi/shared";
+import { discussionTargets, duplicateDiscussionTarget, MAX_DISCUSSION_GUESTS } from "@navi/shared/discussion";
+import { useProviders } from "../lib/modelCatalog.ts";
 import { sameExecutor } from "@navi/shared/executors";
 import type { CreateReviewChoice } from "@navi/shared/review-on-create";
 import { api } from "../lib/api.ts";
@@ -7,23 +9,25 @@ import { readProjectGitRun } from "../workspace/projectGitRuns.ts";
 import { useProjectGit } from "../workspace/useProjectGit.ts";
 import type { AgentModelSelection, MentionTarget } from "./mentionPicker.ts";
 import {
-  initialVerb, isSelfCall, readDiscussRounds, rememberCall, rememberDiscussRounds, rememberedTarget, toggleDiscussPerson,
+  initialVerb, isSelfCall, readDiscussRounds, rememberCall, rememberDiscussRounds, rememberedTarget, discussPeople, editDiscussPerson,
   type BaseContext, type CallAbility, type CallVerb, type DispatchBase, type ReplyCall,
 } from "./replyCall.ts";
+
+export type DiscussionHost = { agentType: AgentType; executorId: string | null; model: string | null };
 
 /**
  * 回复框里叫了谁、来做什么（纯逻辑在 replyCall.ts）。叫人只活在这一个框里：换任务、发出去、点小叉
  * 都清掉；正文、附件不归它管，换做法、取消叫人一个字都不动。
  */
-export function useReplyCall({ ownAgent, ability, profiles, state }: {
-  /** 这条任务自己的执行器：叫它只能派出去。 */
-  ownAgent: AgentType;
+export function useReplyCall({ host, ability, profiles, state }: {
+  host: DiscussionHost;
   /** 这里能不能派出去、能不能开讨论（普通的独立任务才能）。 */
   ability: CallAbility;
   profiles: AgentExecutorProfile[];
   /** 叫人的状态放在外面（新建框放进草稿，面板卸载了还在）；不给就活在这个组件里。 */
   state?: [ReplyCall | null, Dispatch<SetStateAction<ReplyCall | null>>];
 }) {
+  const providers = useProviders();
   const { dispatchable } = ability;
   const local = useState<ReplyCall | null>(null);
   const [call, setCall] = state ?? local;
@@ -32,7 +36,7 @@ export function useReplyCall({ ownAgent, ability, profiles, state }: {
     target.executorId && profiles.length && !profiles.some((profile) => profile.id === target.executorId)
       ? { ...target, executorId: null } : target
   );
-  const selfOf = (agent: AgentType) => isSelfCall(agent, ownAgent);
+  const selfOf = (agent: AgentType) => isSelfCall(agent, host.agentType);
   // `/派` 时还没叫过人：先开 `@` 菜单让选，这次选中的那一个直接停在「派出去」。这份预选只属于这一次
   // 选人：菜单开过又收起（Esc、删掉 @、改选文件 / 随手记）就作废，不留给之后的普通 `@`。
   const pending = useRef<{ verb: CallVerb; opened: boolean } | null>(null);
@@ -45,9 +49,6 @@ export function useReplyCall({ ownAgent, ability, profiles, state }: {
     else if (current.opened) pending.current = null;
   };
 
-  /** 这会儿 `@` 选中的人来做什么：`/讨论`、`/派` 等着选人，或者已经叫着人（讨论时再 @ 是再叫一个）。 */
-  const pickingVerb = (): CallVerb | null => pending.current?.verb ?? call?.verb ?? null;
-
   const fresh = (target: MentionTarget, verb: CallVerb): ReplyCall => ({ target, verb, base: "here", others: [], rounds: readDiscussRounds() });
   const start = (agent: AgentType, prefer: CallVerb | null = null) => {
     const verb = pending.current?.verb ?? prefer;
@@ -56,16 +57,21 @@ export function useReplyCall({ ownAgent, ability, profiles, state }: {
   };
   /** 撤回一条排着的召唤：放回当初叫的那一套。 */
   const restore = (target: MentionTarget) => setCall(fresh(target, "ask"));
-  // 自己按不动「问一句」「讨论」（框顶那一行写着原因）；离开讨论就只剩胶囊上那一个人。
   const setVerb = (verb: CallVerb) => setCall((current) => (
-    !current || (selfOf(current.target.agent) && (verb === "discuss" || (verb === "ask" && dispatchable))) ? current
+    !current || (selfOf(current.target.agent) && verb === "ask") ? current
       : { ...current, verb, others: verb === "discuss" ? current.others : [] }
   ));
-  /** 讨论时在「和谁」那一段里点一个人（加上 / 放掉，见 toggleDiscussPerson）。这条任务自己的执行器不算。 */
-  const togglePerson = (agent: AgentType) => setCall((current) => (
-    !current || selfOf(agent) ? current
-      : { ...current, ...toggleDiscussPerson(current, agent, (next) => known(rememberedTarget(next))) }
-  ));
+  const editPerson = (index: number, person: MentionTarget | null) => setCall((current) =>
+    current?.verb === "discuss" ? editDiscussPerson(current, index, person) : current);
+  const addPerson = (agent: AgentType) => setCall((current) => {
+    if (current?.verb !== "discuss") return current;
+    const index = Math.min(discussPeople(current).length, MAX_DISCUSSION_GUESTS - 1);
+    return editDiscussPerson(current, index, known(rememberedTarget(agent)));
+  });
+  const participants = call?.verb === "discuss"
+    ? [...discussPeople(call).map((person) => ({ ...person, agentType: person.agent })), host] : [];
+  const discussionHold = participants.length ? duplicateDiscussionTarget(discussionTargets(participants,
+    profiles.map((profile) => ({ ...profile, providerModel: providers.find((p) => p.id === profile.providerId)?.model })))) : null;
   const setRounds = (rounds: DiscussionRounds) => {
     rememberDiscussRounds(rounds);
     setCall((current) => (current ? { ...current, rounds } : current));
@@ -73,19 +79,18 @@ export function useReplyCall({ ownAgent, ability, profiles, state }: {
   const setBase = (base: DispatchBase) => setCall((current) => (current ? { ...current, base } : current));
   const setReview = (review: CreateReviewChoice) => setCall((current) => (current ? { ...current, review } : current));
   // 胶囊上换人 / 换模型：执行器没换就把已选的智能水平留着，换了执行器才清成「跟随」（旧档位在新 CLI 上
-  // 多半根本不存在）。换成这条任务自己的执行器，就只剩「派出去」。
+  // 多半根本不存在）。
   const commitTarget = (next: AgentModelSelection) => setCall((current) => {
     if (!current) return current;
     const kept = sameExecutor(
       { agentType: next.agent, executorId: next.executorId },
       { agentType: current.target.agent, executorId: current.target.executorId },
     );
-    const self = dispatchable && selfOf(next.agent);
+    const self = (dispatchable || ability.discussable) && selfOf(next.agent);
     return {
       ...current,
       target: { ...next, reasoningEffort: kept ? current.target.reasoningEffort : null },
-      verb: self ? "dispatch" : current.verb,
-      others: self ? [] : current.others.filter((item) => item.agent !== next.agent),
+      verb: self ? initialVerb(true, current.verb, ability) : current.verb,
     };
   });
   const commitEffort = (effort: string) => setCall((current) => (
@@ -95,13 +100,8 @@ export function useReplyCall({ ownAgent, ability, profiles, state }: {
     pending.current = null;
     setCall(null);
   };
-  /** 这个人不再能叫了（新建框里胶囊换成了他，他就是跑这条任务的那个）：从叫着的人里拿掉，一个不剩就不叫了。 */
-  const drop = (agent: AgentType) => setCall((current) => {
-    if (!current) return current;
-    const rest = [current.target, ...current.others].filter((item) => item.agent !== agent);
-    if (rest.length === current.others.length + 1) return current;
-    return rest.length ? { ...current, target: rest[0]!, others: rest.slice(1) } : null;
-  });
+  const drop = (agent: AgentType) => setCall((current) =>
+    current?.verb === "ask" && current.target.agent === agent ? null : current);
   /**
    * 发出去了：记住叫的是谁、对他用的那一套，下次叫他（或 `/派`）先摆这一套。只清发出去的那一版——
    * 每一处改动（换人、换做法、换开工位置）都换一个新对象，发送途中动过就是下一句的设置，整份留着。
@@ -118,7 +118,7 @@ export function useReplyCall({ ownAgent, ability, profiles, state }: {
   return {
     call,
     self: !!call && (dispatchable || ability.discussable) && selfOf(call.target.agent),
-    start, pend, picking, pickingVerb, restore, setVerb, setBase, setReview, togglePerson, setRounds, commitTarget, commitEffort, cancel, drop, sent,
+    start, pend, picking, restore, setVerb, setBase, setReview, addPerson, editPerson, discussionHold, host, setRounds, commitTarget, commitEffort, cancel, drop, sent,
     /** 只记住这一套、不动叫着的人（新建框：叫的人跟草稿一起由提交结算去清，见 DraftStore 的 settleSubmission）。 */
     remember,
   };

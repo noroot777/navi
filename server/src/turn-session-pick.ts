@@ -38,6 +38,7 @@ export async function pickTurnSession(input: {
   runOwner: string | null;
   slash: CliCommand | null;
   freshSession?: boolean;
+  discussionGuestId?: string;
   resumeSessionId?: string;
   contextFallback?: string | null;
 }): Promise<{ all: SessionRow[]; prev: SessionRow | undefined; resuming: boolean; reseed: boolean }> {
@@ -46,8 +47,6 @@ export async function pickTurnSession(input: {
   // 上一回合智能体登记了「改到独立工作区」：排在读会话行之前办 —— 办完会话行已经改指新目录，
   // 这一轮就在新目录里续同一条会话（task-worktree-move.ts）。审查旁路回合不办，留给任务自己的回合。
   if (sessionRole === "single") await applyPendingWorktreeMove(task);
-  // A single task can now host several agents — one session line per agentType,
-  // each invited via @-mention. Newest first.
   const all = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))
     .filter((session) => !isDiagnosticSession(session))
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -63,11 +62,14 @@ export async function pickTurnSession(input: {
     !s.cliSessionId || await sessionResumableHere(s, runOwner, agent);
   // 指名道姓要续哪一条会话行（「重跑上一回合」）：按 agentType+role 挑会在同一位
   // 智能体有多条会话时挑错人，而重投必须落回**崩掉的那一条**，否则等于换个人重说。
+  const matching = input.discussionGuestId
+    ? all.filter((s) => s.role === "discussion" && s.discussionGuestId === input.discussionGuestId && s.agentType === agent)
+    : all.filter((s) => s.role === sessionRole && s.agentType === agent);
   const candidates = opts.freshSession
     ? []
     : opts.resumeSessionId
-      ? all.filter((s) => s.id === opts.resumeSessionId)
-      : cliGoalSessionCandidates(task, agent, profileId, runOwner, slash, all.filter((session) => session.agentType === agent && session.role === sessionRole));
+      ? all.filter((s) => s.id === opts.resumeSessionId && (s.discussionGuestId ?? undefined) === input.discussionGuestId)
+      : cliGoalSessionCandidates(task, agent, profileId, runOwner, slash, matching);
   let prev: typeof all[number] | undefined;
   for (const s of candidates) {
     if (await resumableHere(s)) { prev = s; break; }
@@ -88,7 +90,7 @@ export async function pickTurnSession(input: {
     // 说明必须先持久写进旧会话，凭据后清；否则下面任一 await 抛错都会留下一个
     // 「上下文没了、但没有解释」的永久状态。
     await announceAffectedSessionReplacement({
-      taskId, sessionId: prev.id, role: sessionRole, agentType: agent, version: affectedSessionVersion,
+      taskId, sessionId: prev.id, role: prev.role as SessionRole, agentType: agent, version: affectedSessionVersion,
     });
     await db.update(sessions).set(LOST_SESSION_PATCH).where(eq(sessions.id, prev.id));
     prev = undefined;

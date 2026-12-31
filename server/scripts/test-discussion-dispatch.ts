@@ -1,7 +1,7 @@
 // 讨论走**真的派发链**（continueWhenIdle → orchestrator → 单飞回合 → 结算推进）时，每一段到底交给了谁、
 // 带了什么。test-discussion.ts 一直占着回合、直接调结算，看得见规则，看不见这一条链上实际起跑的是谁。
 //
-// 只把外部 CLI 换成确定性的假事件流（GenericCliExecutor.run），别的全是真的。盯三件事：
+// 只把外部 CLI 换成确定性的假事件流（通用 CLI 和 Codex），别的全是真的。盯三件事：
 //   · 发起后改了任务的执行器：后面主执行器那几段、连同合稿，照旧由发起时那一位说；
 //   · 发起时附的文件，各方第一段都收到了（不只是第一个开口的人）；
 //   · 讨论之前的背景是发起那一刻截下的副本：**每一方**拿到同一份完整清单（主执行器自己那份也在——它这一轮
@@ -25,26 +25,28 @@ process.env.NAVI_RUNS_DIR = join(root, "runs");
 let failure: unknown = null;
 try {
   const { ensureSchema, db } = await import("../src/db/index.js");
-  const { projects, sessions, tasks } = await import("../src/db/schema.js");
+  const { agents, llmProviders, projects, sessions, tasks } = await import("../src/db/schema.js");
   const { createTasks } = await import("../src/task-store.js");
   const { discussionHolds, discussionViews, startDiscussion, submitDiscussionStatement } = await import("../src/discussion.js");
   // 先经执行器注册表进来：直接先载 generic.ts 会撞上 catalog 的循环引用。
   await import("../src/executors/index.js");
   const { GenericCliExecutor } = await import("../src/executors/generic.js");
 
-  type Call = { taskId: string; agent: string; prompt: string; seq: number | null };
+  const { CodexExecutor } = await import("../src/executors/codex.js");
+  type Call = { sessionId: string; model?: string; taskId: string; agent: string; prompt: string; seq: number | null };
   const calls: Call[] = [];
   /** 说完这一段就把这场讨论的目录改成只读：下一段（或合稿）的材料写不进去，模拟磁盘满 / 没权限。 */
   const jamAfter = new Map<string, number>();
   const discussionDir = (taskId: string, discussionId: string) => join(root, "runs", taskId, "discussions", discussionId);
   // 起跑的每一回合都记下来：谁、拿到的整段话、是讨论的第几段（合稿为 null）。讨论中就照常交一段卷。
-  GenericCliExecutor.prototype.run = function (this: InstanceType<typeof GenericCliExecutor>, options) {
+  const fakeRun = function (this: { type: string; model?: string }, options: Parameters<InstanceType<typeof GenericCliExecutor>["run"]>[0]) {
     const agent = this.type;
     const taskId = options.env?.NAVI_TASK_ID ?? "";
-    const call: Call = { taskId, agent, prompt: options.prompt, seq: null };
+    const sessionId = options.sessionId ?? `fake-${agent}-${taskId}-${calls.length}`;
+    const call: Call = { taskId, agent, prompt: options.prompt, seq: null, sessionId, model: this.model };
     calls.push(call);
     return {
-      sessionId: options.sessionId ?? `fake-${agent}-${taskId}`,
+      sessionId,
       commandLine: "fake discussion adapter",
       kill() {},
       events: (async function* () {
@@ -69,6 +71,11 @@ try {
     } as ReturnType<InstanceType<typeof GenericCliExecutor>["run"]>;
   };
 
+  GenericCliExecutor.prototype.run = fakeRun;
+  CodexExecutor.prototype.runSteerable = fakeRun;
+  CodexExecutor.prototype.run = fakeRun;
+  CodexExecutor.prototype.prepareResume = async () => {};
+
   await ensureSchema();
   const at = new Date().toISOString();
   await db.insert(projects).values({ id: "p", name: "discussion-dispatch", repoPath: root, createdAt: at });
@@ -86,8 +93,8 @@ try {
     mkdirSync(join(root, "runs", id), { recursive: true });
     writeFileSync(join(root, "runs", id, `${id}-gemini.md`), "用户补充：别动数据库结构\n");
   }
-  async function runThrough(id: string, guests: string[], rounds = 1, expected: "finished" | "failed" = "finished") {
-    await startDiscussion(id, { topic: "按哪条路做", attachments: [attachment], rounds, guests: guests.map((agentType) => ({ agentType })) },
+  async function runThrough(id: string, guests: (string | { agentType: string; executorId: string; model?: string })[], rounds = 1, expected: "finished" | "failed" = "finished") {
+    await startDiscussion(id, { topic: "按哪条路做", attachments: [attachment], rounds, guests: guests.map((item) => typeof item === "string" ? { agentType: item } : item) },
       { holdTurn: true });
     const deadline = Date.now() + 30_000;
     let discussion = (await discussionViews(id)).at(-1)!;
@@ -186,6 +193,38 @@ try {
   jamAfter.delete("t-jam-synthesis");
   await runThrough("t-jam-synthesis", ["opencode"], 1);
 
+  // 主执行器已有上下文，同名模型挂在两家供应商，第三位用同一供应商的另一个模型。
+  await seedTask("t-codex");
+  await db.insert(llmProviders).values(["A", "B"].map((name) => ({
+    id: name, name, baseUrl: "https://example.invalid", apiKey: "fake", model: "m", createdAt: at,
+  })));
+  await db.insert(agents).values(["A", "B"].map((name) => ({
+    id: name, name, type: "codex", providerId: name, isDefault: name === "A",
+  })));
+  await db.update(tasks).set({ agentType: "codex" }).where(eq(tasks.id, "t-codex"));
+  await db.update(sessions).set({ agentType: "codex", cliSessionId: "original" }).where(eq(sessions.taskId, "t-codex"));
+  await assert.rejects(() => startDiscussion("t-codex", { topic: "默认与显式", rounds: 1,
+    guests: [{ agentType: "codex", executorId: "A", model: "m" }] }), /执行器和模型相同/);
+  const repeated = await runThrough("t-codex", [
+    { agentType: "codex", executorId: "B", model: "m" }, { agentType: "codex", executorId: "A", model: "other" },
+  ], 2);
+  const { mine, discussion } = repeated;
+  assert.deepEqual(discussion.participants.map((p) => p.label), ["codex@B · m", "codex@A · other", "codex@A · m"]);
+  assert.deepEqual(mine.map((call) => call.model), ["m", "other", "m", "m", "other", "m", "m"]);
+  const [first, second] = mine.map((call) => call.sessionId);
+  assert.equal(new Set([first, second, "original"]).size, 3);
+  assert.deepEqual(mine.map((call) => call.sessionId), [first, second, "original", first, second, "original", "original"]);
+  for (const call of mine.slice(0, 3)) assert.doesNotMatch(call.prompt, /这么做，理由如下/);
+  assert.match(mine[3]!.prompt, /=== codex@A · other · 第 2 段 ===/);
+  assert.match(mine[3]!.prompt, /=== codex@A · m · 第 3 段 ===/);
+  const rows = await db.select().from(sessions).where(eq(sessions.taskId, "t-codex"));
+  assert.equal(rows.length, 3);
+  for (const [index, person] of discussion.participants.entries()) {
+    const row = rows.find((s) => s.cliSessionId === mine[index]!.sessionId)!;
+    assert.equal(row.executorId, person.executorId);
+    assert.equal(row.discussionGuestId, person.guestId ?? null);
+    assert.equal(row.role, person.host ? "single" : "discussion");
+  }
   console.log("discussion dispatch ok");
 } catch (error) {
   failure = error;

@@ -116,8 +116,32 @@ try {
   const liveTranscript = join(root, "runs", "t-two", "t-two-claude.md");
   mkdirSync(join(root, "runs", "t-two"), { recursive: true });
   writeFileSync(liveTranscript, "用户补充：别动数据库结构\n");
-  await rejects(() => startDiscussion("t-two", { topic: "选哪条路", rounds: 2, guests: [{ agentType: "claude" }] }),
-    "就是这条任务自己的执行器", "@ 自己的执行器不能讨论：一种执行器在一条任务里只有一条会话");
+  await seedTask("t-same", { agentType: "codex" });
+  await rejects(() => startDiscussion("t-same", { topic: "选哪条路", rounds: 2, guests: [{ agentType: "codex" }] }),
+    "执行器和模型相同", "与主执行器配置完全相同不能发");
+  await rejects(() => startDiscussion("t-same", { topic: "x", rounds: 2, guests: [
+    { agentType: "codex", model: "m" }, { agentType: "codex", model: " m " },
+  ] }), "执行器和模型相同", "两名客人配置相同不能发");
+  await startDiscussion("t-same", { topic: "三种模型", rounds: 3, guests: [
+    { agentType: "codex", model: "m1" }, { agentType: "codex", model: "m2" },
+  ] });
+  const same = (await discussionViews("t-same"))[0]!;
+  const sides = same.participants.map((item) => item.guestId ?? item.agentType);
+  assert.equal(new Set(sides).size, 3);
+  const submit = (guestId?: string) => {
+    bindTurnToken("t-same", "current", "codex", guestId);
+    return submitDiscussionStatement("t-same", { summary: "看法", statement: "展开看法", agreed: true }, { turnToken: "current" });
+  };
+  await rejects(() => submit(), "轮到 codex@", "主执行器不能代同类型客人交卷");
+  await rejects(() => submit(same.participants[1]!.guestId), "轮到 codex@", "另一位同类型客人也不能代交");
+  for (let i = 0; i < 6; i++) {
+    assert.equal((await talkOf("t-same")).status, "running", "全员表态前不能提前谈拢");
+    const receipt = await submit(same.participants[i % 3]!.guestId);
+    assert.equal(receipt.speaker, sides[i % 3]);
+    await settleDiscussionTurn("t-same", true, "single");
+  }
+  assert.equal((await talkOf("t-same")).outcome, "agreed");
+  await settleDiscussionTurn("t-same", true, "single");
   await rejects(() => startDiscussion("t-two", { topic: "  ", rounds: 2, guests: [{ agentType: "codex" }] }),
     "先写下要讨论什么", "空话题不收");
   await rejects(() => startDiscussion("t-two", { topic: "x", rounds: 5, guests: [{ agentType: "codex" }] }),

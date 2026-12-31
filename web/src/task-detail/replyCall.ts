@@ -60,10 +60,7 @@ export const CALL_COPY: Record<CallVerb, {
 };
 
 /** `@` 的是这条任务自己的执行器（同一种执行器在这条任务里续同一条会话，问它就是直接写）。 */
-export const SELF_ASK_HELD = "它就是这条任务自己的执行器：直接写就是问它。叫它来只能派一条新任务";
-
-/** 讨论 `@` 了这条任务自己的执行器：它本来就是讨论的一方。 */
-export const SELF_DISCUSS_HELD = "它就是这条任务自己的执行器，本来就在讨论里：讨论要叫另一个执行器来";
+export const SELF_ASK_HELD = "直接写就能问这条任务的执行器";
 
 export function isSelfCall(agent: AgentType, ownAgent: AgentType): boolean {
   return agent === ownAgent;
@@ -73,13 +70,13 @@ export function isSelfCall(agent: AgentType, ownAgent: AgentType): boolean {
 export type CallAbility = { dispatchable: boolean; discussable: boolean };
 
 /**
- * 叫上一个人时停在哪一种：自己只有「派出去」；明说了要派 / 要讨论（`/派`、`/讨论`）就停在那儿；其余默认
+ * 叫上一个人时停在哪一种：叫自己默认「派出去」，新建框默认「讨论」；明说了要派 / 要讨论（`/派`、`/讨论`）就停在那儿；其余默认
  * 「问一句」。这里做不了的那一种不会被选上。
  */
 export function initialVerb(self: boolean, prefer: CallVerb | null, ability: CallAbility): CallVerb {
-  if (self) return ability.dispatchable ? "dispatch" : "ask";
   if (prefer === "dispatch" && ability.dispatchable) return "dispatch";
   if (prefer === "discuss" && ability.discussable) return "discuss";
+  if (self) return ability.dispatchable ? "dispatch" : ability.discussable ? "discuss" : "ask";
   return "ask";
 }
 
@@ -92,7 +89,7 @@ export function callChoices(self: boolean, ability: CallAbility): DockChoice<Cal
     id: verb,
     label: CALL_COPY[verb].label,
     tip: CALL_COPY[verb].tip,
-    held: !self ? null : verb === "ask" ? SELF_ASK_HELD : verb === "discuss" ? SELF_DISCUSS_HELD : null,
+    held: self && verb === "ask" ? SELF_ASK_HELD : null,
   }));
 }
 
@@ -103,22 +100,14 @@ export function discussPeople(call: Pick<ReplyCall, "target" | "others">): Menti
   return [call.target, ...call.others];
 }
 
-/**
- * 在「和谁」那一段里点一个人：叫着就放掉（最后一个放不掉，要不叫了点胶囊旁的小叉），没叫就加上（最多再叫
- * `MAX_DISCUSSION_GUESTS` 个；加满了再点别人，换掉后加的那一个）。放掉的是胶囊上那个人时，下一个顶上来。
- */
-export function toggleDiscussPerson(
-  call: Pick<ReplyCall, "target" | "others">,
-  agent: AgentType,
-  add: (agent: AgentType) => MentionTarget,
-): Pick<ReplyCall, "target" | "others"> {
+/** 同一 CLI 可以占多个位置，增删和配置都按位置处理。 */
+export function editDiscussPerson(call: ReplyCall, index: number, person: MentionTarget | null): ReplyCall {
   const people = discussPeople(call);
-  if (people.some((item) => item.agent === agent)) {
-    const rest = people.filter((item) => item.agent !== agent);
-    return rest.length ? { target: rest[0]!, others: rest.slice(1) } : call;
-  }
-  const next = [...(people.length >= MAX_DISCUSSION_GUESTS ? people.slice(0, MAX_DISCUSSION_GUESTS - 1) : people), add(agent)];
-  return { target: next[0]!, others: next.slice(1) };
+  if (index < 0 || index > people.length || index >= MAX_DISCUSSION_GUESTS) return call;
+  if (person) people[index] = person;
+  else if (people.length > 1 && index < people.length) people.splice(index, 1);
+  else return call;
+  return { ...call, target: people[0]!, others: people.slice(1) };
 }
 
 export function nextRounds(rounds: DiscussionRounds): DiscussionRounds {
@@ -215,7 +204,7 @@ export function resolveDispatchBase(options: BaseOption[], base: DispatchBase | 
 export const DISPATCH_COMMAND = "/派";
 export const DISCUSS_COMMAND = "/讨论";
 export const DISPATCH_SLASH_ITEM = { command: DISPATCH_COMMAND, label: "派出去", hint: "开一条新任务交给上次叫的人" };
-export const DISCUSS_SLASH_ITEM = { command: DISCUSS_COMMAND, label: "讨论", hint: "找另一个执行器来回几段" };
+export const DISCUSS_SLASH_ITEM = { command: DISCUSS_COMMAND, label: "讨论", hint: "邀请模型一起讨论" };
 const CALL_COMMANDS: readonly { command: string; verb: CallVerb; text: RegExp }[] = [
   { command: DISPATCH_COMMAND, verb: "dispatch", text: /^\/派(?:\s+|$)/u },
   { command: DISCUSS_COMMAND, verb: "discuss", text: /^\/讨论(?:\s+|$)/u },

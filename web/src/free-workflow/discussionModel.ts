@@ -1,5 +1,5 @@
 import type { TaskDiscussion } from "@navi/shared";
-import { discussionRoundsLabel, discussionTotalSegments, isBlindSeq, speakerAt } from "@navi/shared/discussion";
+import { discussionName, discussionSpeakerName, discussionRoundsLabel, discussionTotalSegments, isBlindSeq, speakerAt } from "@navi/shared/discussion";
 import { turnGist } from "./debateModel.ts";
 import type { TalkSegment } from "./TalkOverview.tsx";
 
@@ -10,14 +10,17 @@ import type { TalkSegment } from "./TalkOverview.tsx";
  * 谁在第几段说、哪几段是各写各的，按 @navi/shared/discussion 那几条算，跟服务端同一份。
  */
 
-const host = (discussion: TaskDiscussion) => discussion.participants.find((item) => item.host)?.agentType ?? "";
+const host = (discussion: TaskDiscussion) => {
+  const person = discussion.participants.find((item) => item.host);
+  return person ? discussionName(person) : "";
+};
 
 /** 「claude 和 codex」「claude、codex 和 gemini」：这条任务的执行器在前。 */
 export function discussionPair(discussion: Pick<TaskDiscussion, "participants">): string {
   const names = [
     ...discussion.participants.filter((item) => item.host),
     ...discussion.participants.filter((item) => !item.host),
-  ].map((item) => item.agentType);
+  ].map(discussionName);
   return names.length > 1 ? `${names.slice(0, -1).join("、")} 和 ${names.at(-1)}` : names.join("");
 }
 
@@ -30,9 +33,9 @@ const said = (discussion: TaskDiscussion) => discussion.turns.filter((turn) => t
 /** 正在说的（或该轮到的）那一段：第几段、谁。 */
 export function discussionSpeaking(discussion: TaskDiscussion): { seq: number; who: string } {
   const speaking = discussion.turns.find((turn) => turn.status === "speaking");
-  if (speaking) return { seq: speaking.seq, who: speaking.speaker };
+  if (speaking) return { seq: speaking.seq, who: discussionSpeakerName(discussion.participants, speaking.speaker) };
   const seq = discussion.turns.length + 1;
-  return { seq, who: speakerAt(discussion.participants, seq).agentType };
+  return { seq, who: discussionName(speakerAt(discussion.participants, seq)) };
 }
 
 /** 上一段说完、下一段还没起头的那一下（概览和记录里照样有一行「正在组织发言…」）。 */
@@ -42,7 +45,7 @@ export function discussionWaiting(discussion: TaskDiscussion): { seq: number; wh
 }
 
 export function discussionSegments(discussion: TaskDiscussion): TalkSegment[] {
-  return discussion.turns.map((turn) => ({ ...turn, who: turn.speaker }));
+  return discussion.turns.map((turn) => ({ ...turn, who: discussionSpeakerName(discussion.participants, turn.speaker) }));
 }
 
 /** 节头「第 N 段」后面那一句：第一轮写明写的时候没看别人的。 */
@@ -72,7 +75,7 @@ export function discussionBubbleText(discussion: TaskDiscussion): { lead: string
   const last = said(discussion).at(-1) ?? null;
   if (discussion.status === "running") {
     if (!last) return { lead: null, text: "各自在写第一段，互相看不到" };
-    return { lead: last.speaker, text: turnGist(last) };
+    return { lead: discussionSpeakerName(discussion.participants, last.speaker), text: turnGist(last) };
   }
   if (discussion.status === "failed") {
     const kept = said(discussion).length;

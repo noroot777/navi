@@ -318,6 +318,7 @@ export const COLUMN_MIGRATIONS: string[] = [
   "ALTER TABLE sessions ADD COLUMN executor_id TEXT",
   "ALTER TABLE sessions ADD COLUMN turn_model TEXT",
   "ALTER TABLE sessions ADD COLUMN turn_reasoning_effort TEXT",
+  "ALTER TABLE sessions ADD COLUMN discussion_guest_id TEXT",
   "ALTER TABLE sessions ADD COLUMN stopped_as TEXT",
   "ALTER TABLE sessions ADD COLUMN side_turn INTEGER NOT NULL DEFAULT 0",
   // profile 是可编辑可删除的,光记主键说不清「当时那套执行环境」。这一列存指纹,

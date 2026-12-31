@@ -34,40 +34,45 @@
   :root:not([data-motion="full"]) .insp-rec.is-here { animation: none; background: var(--overlay); }
 }
 
-/* —— 回复框：讨论时胶囊的第一段是「和谁」（点开多选），最后一段是「几轮」（点一下换一档）—— */
-.discuss-people-names { overflow: hidden; max-width: 14em; text-overflow: ellipsis; white-space: nowrap; }
-/* 挂在 body 上、按触发器定位（usePanelPlacement 给 left/top/宽/层高）。 */
 .discuss-people-menu {
   position: fixed;
-  z-index: 60;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   overflow: auto;
-  max-width: calc(100vw - 24px);
-  gap: 1px;
+  max-width: calc(100vw - 16px);
+  gap: 8px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
-  padding: 4px;
+  padding: 10px;
+  color: var(--ink);
+  font-size: var(--t-xs);
   box-shadow: var(--surface-shadow);
 }
-.discuss-people-menu > p { margin: 2px 8px 4px; color: var(--faint); font-size: var(--t-xs); }
-.discuss-people-item {
+.discuss-host, .discuss-guest, .discuss-add, .discuss-add button, .discuss-guest > button {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 30px;
+  gap: 6px;
+}
+.discuss-host { padding: 2px 6px; color: var(--muted); }
+.discuss-host span { flex: 1; overflow-wrap: anywhere; }
+.discuss-host em { font-style: normal; }
+.discuss-guest .run-target-picker { flex: 1; }
+.discuss-add { padding-top: 6px; border-top: 1px solid var(--line); flex-wrap: wrap; gap: 2px; }
+.discuss-add button, .discuss-guest > button {
+  min-height: 28px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  padding: 0 8px;
-  color: var(--ink);
+  padding: 0 7px;
+  color: inherit;
   font: inherit;
-  font-size: var(--t-sm);
-  text-align: left;
-  cursor: pointer;
 }
-.discuss-people-item:hover:not([aria-disabled="true"]) { background: var(--overlay); }
-.discuss-people-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.discuss-people-item[aria-disabled="true"] { color: var(--faint); cursor: default; }
-.discuss-people-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.discuss-people-item > em { color: var(--faint); font-size: var(--t-xs); font-style: normal; }
+.discuss-add button svg:first-child, .discuss-guest > button { color: var(--muted); }
+.discuss-add button:hover, .discuss-guest > button:hover { background: var(--overlay); }
+.discuss-people-menu > p { margin: 0 4px; color: var(--amber); }
+
+.debate-overview.is-named.has-models .debate-row { grid-template-columns: minmax(0, 34%) minmax(0, 1fr) 0; }
+.debate-overview.is-named.has-models .debate-row-who { white-space: normal; overflow-wrap: anywhere; }
+.discuss-guest .run-target-picker.is-field { height: auto; min-height: 32px; }
+.discuss-guest .run-target-seg--model code { white-space: normal; overflow-wrap: anywhere; padding-block: 5px; }
