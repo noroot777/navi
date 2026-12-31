@@ -18,6 +18,7 @@ final class TaskModel {
 
     private(set) var body: String?
     private(set) var lines: [ConversationLine] = []
+    private(set) var stretches: [Stretch] = []
     /// 会话读成过一次没有。没读成之前，空的不等于「还没有输出」。
     private(set) var loaded = false
     private(set) var problem: String?
@@ -173,6 +174,7 @@ final class TaskModel {
         let made = await Self.compose(now, end)
         guard let drawn, drawn.sources == now, drawn.end == end else { return }
         lines = made.lines
+        stretches = made.stretches
         let heard = made.userTurns > userTurns
         userTurns = made.userTurns
         // 排着的那条多半就是刚进会话的这一句，别等慢拍再收走。
@@ -180,9 +182,10 @@ final class TaskModel {
         if let echo, echo.recorded(turns: made.userTurns, keys: made.keys) { self.echo = nil }
     }
 
-    @concurrent private static func compose(_ sources: [Conversation.Source], _ end: Date?) async -> (lines: [ConversationLine], userTurns: Int, keys: Set<String>) {
+    @concurrent private static func compose(_ sources: [Conversation.Source], _ end: Date?) async -> (lines: [ConversationLine], stretches: [Stretch], userTurns: Int, keys: Set<String>) {
         let rows = Conversation.rows(sources, taskEndedAt: end)
-        return (ConversationLine.lines(rows), rows.count { if case .user = $0.content { true } else { false } }, Set(rows.flatMap(\.clientKeys)))
+        let lines = ConversationLine.lines(rows)
+        return (lines, Stretch.cut(lines), rows.count { if case .user = $0.content { true } else { false } }, Set(rows.flatMap(\.clientKeys)))
     }
 
     /// 几样各认各的先后：刚取消的那条、刚停的那个，不会被早先发出去的读取带回来。

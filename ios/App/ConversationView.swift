@@ -5,6 +5,8 @@ struct ConversationLineView: View {
     var line: ConversationLine
     /// 任务还在跑：没收口的那一段，用时跟着走。
     var live: Bool
+    /// 系统记录点开没有。整段会被收走再画，记在外面。
+    @Binding var open: Bool
     var select: (String) -> Void
 
     var body: some View {
@@ -18,7 +20,7 @@ struct ConversationLineView: View {
                 .onLongPressGesture { select(source) }
                 .accessibilityAction(named: "选择文字") { select(source) }
         case .user(let text, let at): UserLine(text: text, at: at, select: select)
-        case .notes(let notes): NotesLine(notes: notes).padding(.top, 14).padding(.bottom, 4)
+        case .notes(let notes): NotesLine(notes: notes, open: $open).padding(.top, 14).padding(.bottom, 4)
         }
     }
 }
@@ -65,7 +67,7 @@ struct UserLine: View {
 /// 系统说的话：一行小灰字。连着好几条时只露最新一条，点开看全部。
 private struct NotesLine: View {
     var notes: [ConversationRow.Note]
-    @State private var open = false
+    @Binding var open: Bool
 
     private func words(_ note: ConversationRow.Note) -> String { note.at.map { "\(note.text) · \(Instant.short($0))" } ?? note.text }
     private var folds: Bool { notes.count > 1 || (notes.last?.text.count ?? 0) > 60 }

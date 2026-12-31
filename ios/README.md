@@ -53,6 +53,7 @@ Core/   不碰界面的部分，能在 Mac 上直接测
 App/    界面
   AppModel                现在连着哪儿；地址和凭证在钥匙串
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  Talk                    任务页上的会话：只画屏幕附近的几段，别的留着量好的高度
   TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Tests/  Core 的测试
