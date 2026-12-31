@@ -134,3 +134,25 @@ export function userDecisionNote(row: AdviceRow, previous: AdviceRow | null, sai
 export function overturnPrompt(row: AdviceRow, note: string): string {
   return `我不同意顾问之前替我定的那个判断（${row.submission?.summary ?? "见上文"}）。按我说的来：\n\n${note}`;
 }
+
+/**
+ * 用户定过的那几道题，写进审查者的需求材料。不带的话，新开的审查链不知道哪个问题是用户知情留下的，会原样再报一遍，
+ * 用户就得把同一件事再定一次。
+ */
+export function userDecisionsSection(rows: readonly AdviceRow[]): string {
+  if (!rows.length) return "";
+  const items = rows.map((row, index) => {
+    const question = row.question!;
+    const choice = row.chosen !== null ? question.choices[row.chosen - 1] : undefined;
+    const report = row.runId && row.round !== null ? freeReviewReportPath(row.taskId, row.runId, row.round) : null;
+    return `${index + 1}. [${row.decidedAt}] 问用户的是：${question.summary}`
+      + (question.context?.length ? listed(question.context).replaceAll("\n", "\n   ") : "")
+      + (report ? `\n   说的是这份审查报告里的问题：${report}` : "")
+      + `\n   用户的答复：${row.userReply?.trim() || (choice ? adviceChoiceText(choice) : "（没有留下原话）")}`
+      + (choice?.stop ? "\n   这等于到此为止：那个问题用户知道、决定留着不改。" : "");
+  });
+  return `## 用户已经定过的取舍\n\n`
+    + `做的过程中有几件事停下来问过用户，用户定了下面这些（按时间先后）。与原始需求**同等效力**，冲突时以更晚的为准。\n`
+    + `用户决定留着的问题不算拦验收：换个触发方式、换个入口还是同一个问题。要提就放进「不拦验收」，写明用户已经定过。`
+    + `用户没提到的问题照常审。\n\n${items.join("\n")}\n\n`;
+}

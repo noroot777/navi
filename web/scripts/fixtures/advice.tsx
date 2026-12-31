@@ -68,9 +68,12 @@ const initial = {
 const answers: QuestionRecord[] = name === "halted" ? [{
   id: "q1", question: question.summary, answeredAt: at(7), answer: "只放成品，到此为止", reply: "【答复】\n只放成品，到此为止",
 }] : [];
+// `written` = 那句答复已经写进会话正文；没有 = 早先的记录，只在问答历史里。
+const written = new URLSearchParams(location.search).has("written")
+  ? `\n\x1e${JSON.stringify({ t: "user", text: answers[0]!.reply, at: at(7), answerIds: ["q1"], seq: 5, turnStartedAt: null })}\n` : "";
 const later: TimelineEntry[] = name === "halted" ? [{ kind: "user", id: "later", text: "再帮我看看配色", attachments: [], at: at(9) }] : [];
 const items = buildConversationItems([
-  { session, output: "成品面板做好了。", trace: [] },
+  { session, output: `成品面板做好了。${written}`, trace: [] },
   ...(stage.said ? [{ session: advisorSession, output: stage.said, trace: [] }] : []),
 ], [session, advisorSession], later);
 

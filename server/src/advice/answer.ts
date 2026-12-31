@@ -16,7 +16,7 @@ import { answerTask } from "../task-answer.js";
 import { questionOccurrenceOf } from "../task-wait-ownership.js";
 import { now } from "../util.js";
 import { decideAdviceBy, linkAdviceReply, type Picked } from "./asked.js";
-import { AdviceBusy, AdviceMoved, haltQuietly, recordStop } from "./halt.js";
+import { AdviceBusy, AdviceMoved, haltQuietly, recordStop, writeStopReply } from "./halt.js";
 import { stanceOf } from "./input.js";
 import { adviceMark, overturnPrompt, userDecisionNote } from "./prompts.js";
 import { askAboutDispute } from "./run.js";
@@ -72,7 +72,9 @@ async function answerAdvice(c: Context, row: AdviceRow, picked: Picked): Promise
   try {
     const halted = await haltQuietly(task, picked, row, async (current) => {
       if (current.question) throw new AdviceMoved("任务又提了一个新问题，刷新后再看");
+      const at = now();
       await db.transaction((transaction) => recordStop(transaction, row.taskId, { adviceId: row.id }, picked), { behavior: "immediate" });
+      await writeStopReply(row.taskId, { text: picked.text, at });
       return true;
     });
     if (halted) return c.json({ answered: true, resumed: false });

@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { questionAnswerAvailability, type QuestionAnswerInput } from "@navi/shared/questions";
 import type { Context } from "hono";
 import { decideAdviceBy, type Picked } from "./advice/asked.js";
-import { AdviceBusy, AdviceMoved, haltQuietly, recordStop } from "./advice/halt.js";
+import { AdviceBusy, AdviceMoved, haltQuietly, recordStop, writeStopReply } from "./advice/halt.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { scheduledMessages, tasks } from "./db/schema.js";
@@ -93,6 +93,7 @@ async function recordHalt(c: Context, task: TaskRow, record: QuestionRecord, pic
     await recordStop(transaction, task.id, { occupancy: task.waitOwnership!.question!.occupancy }, picked);
     await botLedger?.(transaction, record);
   })) return TAKEN;
+  await writeStopReply(task.id, { text: record.answer, at: record.answeredAt, answerId: record.id });
   bus.publish({ type: "task.question", taskId: task.id, updatedAt: record.answeredAt, question: null, questionOptions: null, questionItems: null, answeredQuestion: record });
   return { status: 200, body: { answered: true, resumed: false, record } };
 }

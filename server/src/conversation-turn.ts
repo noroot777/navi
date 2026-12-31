@@ -1,6 +1,7 @@
 import type { AgentType, SessionRole } from "@navi/shared";
 import type { MonitorWakeData } from "@navi/shared/monitor-wake";
 import type { BotScheduleTrigger } from "@navi/shared/bot-schedule";
+import type { RecordIdentity } from "@navi/shared/session-output";
 import type { SystemResume } from "@navi/shared/system-resume";
 import { bus } from "./bus.js";
 import { SYS_MARKER } from "./run-prompts.js";
@@ -33,7 +34,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
   clientKey?: string;
   /** 合进这一句的待发送消息各自带的凭据（ContinueTaskOptions.clientKeys）：发话的一方凭它认回自己那一句。 */
   clientKeys?: readonly string[];
-}): void {
+}): RecordIdentity | null {
   const answerIds = input.answerIds?.length ? { answerIds: [...input.answerIds] } : {};
   const clientKey = input.clientKey ? { clientKey: input.clientKey } : {};
   // 只落盘、不随事件出门：页面认回自己那一句用的是 clientKey，这一位是给发话的另一方（飞书）事后认的。
@@ -65,6 +66,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
     ...clientKey,
     ...identity,
   });
+  return identity;
 }
 
 /**

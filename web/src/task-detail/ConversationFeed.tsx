@@ -399,8 +399,9 @@ export function ConversationFeed({
   const onScreen = questionsOnScreen(task, history.records);
   // 等着的那一批派出去的那几条由问答记录自己画（QuestionHistory.tsx），宿主按子任务列表给的同一句不再重复。
   const launched = new Set(history.records.flatMap((record) => dispatchLaunchOf(record)?.map((launch) => launch.id) ?? []));
-  const pairing = pairHistory(history.records, items.flatMap((item) => item.kind === "user" ? [item] : []));
-  const looseAnswers = historyReady ? pairing.unpaired : [];
+  const messages = items.flatMap((item) => item.kind === "user" ? [item] : []);
+  const pairing = pairHistory(history.records, messages);
+  const said = [...messages, ...(historyReady ? pairing.unpaired.map((record) => ({ text: record.reply, at: record.answeredAt })) : [])];
   const shownAsides = [
     ...(asides ?? []).filter((aside) => !aside.dispatchedTaskId || !launched.has(aside.dispatchedTaskId)),
     ...(historyReady ? looseAnswerAsides(pairing) : []),
@@ -599,7 +600,7 @@ export function ConversationFeed({
                 <Fragment key={row.id}>
                   {note && <UserBubble id={`${row.id}:note`} author="你" text={note} attachments={[]} at={row.advice!.createdAt} />}
                   <AdviceBubble row={row} task={task} advices={advices} current={row === lastRow}
-                    answered={!!row.advice && adviceAnswerShown(row.advice, looseAnswers)}
+                    answered={!!row.advice && adviceAnswerShown(row.advice, said)}
                     actions={row.advice && adviceActions?.(row.advice) || { overturn: null, again: null }}
                     fallback={row.items.map((item) => renderItem(item, true))} />
                 </Fragment>

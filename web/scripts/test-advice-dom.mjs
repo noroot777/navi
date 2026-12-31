@@ -72,13 +72,17 @@ try {
   assert.equal(await page.locator(".advice-dock .advice-mark").count(), 0, "你去请它的那一句不是顾问说的");
 
   // 选了到此为止：答复按答的那一刻排，之后的事在它下面；它已经在会话里了，气泡不再写一遍「你定了」。
-  await show("halted");
+  // 正文里有那句（written）和只在问答历史里的老记录，画出来一样。
   const answer = page.locator(".task-question-record");
-  await answer.waitFor();
-  const tops = [];
-  for (const spot of [bubble, answer, page.getByText("再帮我看看配色")]) tops.push((await spot.boundingBox()).y);
-  assert.deepEqual([...tops].sort((a, b) => a - b), tops, "顾问 → 你的答复 → 后来的事");
-  assert.ok(!(await bubble.innerText()).includes("你定了"), "同一句不写两遍");
+  for (const stage of ["halted&written", "halted"]) {
+    await show(stage);
+    await answer.waitFor();
+    assert.equal(await answer.count(), 1, stage);
+    const tops = [];
+    for (const spot of [bubble, answer, page.getByText("再帮我看看配色")]) tops.push((await spot.boundingBox()).y);
+    assert.deepEqual([...tops].sort((a, b) => a - b), tops, `顾问 → 你的答复 → 后来的事：${stage}`);
+    assert.equal((await page.locator("body").innerText()).split("只放成品，到此为止").length, 2, `同一句不写两遍：${stage}`);
+  }
   await show("halted&unread");
   await bubble.waitFor();
   assert.match(await bubble.innerText(), /你定了\s*只放成品/, "那句答复没画出来时，写在气泡里");

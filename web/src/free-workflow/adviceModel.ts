@@ -1,10 +1,9 @@
 // 顾问记录的读取侧：会话里那颗气泡、左侧抽屉里的全文、审议格那一条、回复框里的推翻和再请，几处共用的判据和字。
 // 记录和类型在 shared/src/review-advice.ts，谁来定、什么时候问在 server/src/advice/。
-import type { FreeReviewDisputeResolution, FreeReviewRun, TaskListItem } from "@navi/shared";
+import { ANSWER_PREFIX, type FreeReviewDisputeResolution, type FreeReviewRun, type TaskListItem } from "@navi/shared";
 import {
   REVIEW_ADVICE_CONCLUSION_LABELS, REVIEW_ADVICE_STANCE_LABELS, type ReviewAdvice,
 } from "@navi/shared/review-advice";
-import type { QuestionRecord } from "@navi/shared/questions";
 import type { FreeWorkflowApiState } from "../lib/api.ts";
 import { RESOLUTIONS } from "./disputeCopy.ts";
 import { reviewLocked } from "./freeReviewCopy.ts";
@@ -52,7 +51,7 @@ export function adviceRuledText(advice: ReviewAdvice): string | null {
 
 /**
  * 用户自己定了什么，写在同一颗气泡里。看驳回的、和没有叫醒执行者的（`quiet`）才写：其余的那一下是答一道提问，会话里
- * 紧跟着就有那句答复。
+ * 紧跟着就有那句答复。`quiet` 的那句会话里通常也有，有就不写（`adviceAnswerShown`）；早先的记录、没写进去的才靠这里。
  */
 export function adviceUserPick(advice: ReviewAdvice): string | null {
   if ((advice.trigger !== "dispute" && !advice.quiet) || advice.decidedBy !== "user" || advice.overturned) return null;
@@ -62,13 +61,13 @@ export function adviceUserPick(advice: ReviewAdvice): string | null {
 }
 
 /**
- * 没有叫醒执行者的那一下，用户的答复是不是已经自己画在会话里了（`answers` = 会话正文里没有、按时刻补进来的那几条
- * 问答记录）：画了，气泡里就不再写一遍。答复和这条决定是同一笔落库的，原话一字不差；记录先记、决定后记。
+ * 没有叫醒执行者的那一下，用户的答复是不是已经自己画在会话里了：画了，气泡里就不再写一遍。`said` = 会话里画着的
+ * 每一句（正文里的，和正文里没有、从问答记录补进来的）。答复跟这条决定是一起记的：原话一字不差，时刻先记答复、后记决定。
  */
-export const adviceAnswerShown = (advice: ReviewAdvice, answers: readonly QuestionRecord[]): boolean =>
+export const adviceAnswerShown = (advice: ReviewAdvice, said: readonly { text: string; at?: string }[]): boolean =>
   advice.quiet && !!advice.userReply && !!advice.decidedAt
-  && answers.some((record) => record.answer.trim().slice(0, 4_000) === advice.userReply && record.answeredAt <= advice.decidedAt!
-    && record.answeredAt >= advice.createdAt);
+  && said.some(({ text, at }) => !!at && at >= advice.createdAt && at <= advice.decidedAt! && text.startsWith(ANSWER_PREFIX)
+    && text.slice(ANSWER_PREFIX.length).trim().slice(0, 4_000) === advice.userReply);
 
 /** 推翻之后写什么：看驳回的写改成了哪一档；其余的那句话已经作为你的话发给执行者了，不再抄一遍。 */
 export function adviceOverturnText(advice: ReviewAdvice): string | null {

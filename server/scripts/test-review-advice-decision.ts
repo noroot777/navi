@@ -9,7 +9,8 @@
 //   ⑤ 推翻顾问：连点两下只算一次，话也只有一句；没送出去就撤回的，当没推翻过；
 //   ⑥ 选了到此为止、送达那一刻的取消没写成：照样不再自动复审，中途删掉审查者、
 //     预约启动失败又放回去也一样；停下之后新挂的、用户自己预约的照常审；
-//   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者；之后另外交代的活照做，后来新挂的
+//   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者，那句答复写进会话正文一次；
+//     之后新开的审查拿得到这个决定；另外交代的活照做，后来新挂的
 //     自动复审不受它影响。补了话的、任务没停在终态的照旧送给执行者；落库那一刻已经被别处定掉的，提问原样留着；
 //     和执行者起跑撞在一起时，要么它起跑时就带得上，要么照旧排给它；接力之后「有没有叫醒过」不变；
 //     两个窗口同时点，只记一次，不会拿没占到锁当成有活要送；
@@ -17,10 +18,13 @@
 //     选项原文，也只当他自己的话；答题卡给的编号对不上题的不收；
 //   ⑨ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { joinQuestionAnswer, questionKey } from "@navi/shared/questions";
 import { adviceChoiceText, adviceQuestionText } from "@navi/shared/review-advice";
+import { parseSessionOutput } from "@navi/shared/session-output";
 import * as fx from "./advice-fixture.js";
 
 let failure: unknown = null;
@@ -41,6 +45,8 @@ try {
   const { reserveFreeReview } = await import("../src/free-workflow.js");
   const { exportHandoffMessages } = await import("../src/handoff-messages.js");
   const { freeWorkflowStates } = await import("../src/db/schema.js");
+  const { lastInputOf } = await import("../src/task-retry-turn.js");
+  const { reviewRequestReference } = await import("../src/review-request-context.js");
   const { setTaskQuestion } = await import("../src/task-question.js");
   const { db, tasks, freeReviewRounds, freeReviewRuns, reviewAdvices, scheduledMessages, settle, seed, review, turnsOf, advices, paper, question, post, timeline } = fx;
 
@@ -355,6 +361,22 @@ try {
   assert.equal((await choose("quiet-gone", 3)).status, 200);
   await settle("quiet-gone");
   assert.deepEqual(await quiet("quiet-gone"), done, "提问已经撤掉也一样");
+  // 那句答复写进执行者那条会话的正文，只有一句；不属于任何回合，「重试上一回合」不会把它当要重投的话。
+  for (const id of ["quiet", "quiet-card", "quiet-gone"]) {
+    const record = JSON.parse((await fx.task(id)).questionHistory ?? "[]").at(-1);
+    const users = parseSessionOutput(timeline(id)).filter((seg) => seg.kind === "user");
+    assert.deepEqual(users.map((seg) => [seg.text, seg.answerIds ?? [], seg.turnStartedAt]), [[`【答复】\n${texts[2]}`, id === "quiet-gone" ? [] : [record.id], null]], id);
+    assert.ok(users[0]!.at! <= (await advice(id)).decidedAt!, "先答的、后定的：页面凭它认出是同一下");
+    assert.equal(lastInputOf(timeline(id)), null, id);
+  }
+  // 之后新开的审查：需求材料里带着他定过什么；没定过的一个字不多。
+  const evidence = join(fx.root, "runs", "quiet", "request");
+  mkdirSync(evidence, { recursive: true });
+  const requested = async (id: string) => { await reviewRequestReference(await fx.task(id), evidence); return readFileSync(join(evidence, "request-context.md"), "utf8"); };
+  const told = await requested("quiet");
+  for (const part of ["用户已经定过的取舍", question().summary, texts[2]!, "这等于到此为止"]) assert.ok(told.includes(part), part);
+  await waiting("undecided");
+  assert.ok(!(await requested("undecided")).includes("用户已经定过的取舍"));
   // 之后他另外交代的活照做：带上先前那个决定，但不拦着；这时挂着的自动复审是后来的，不被它收掉。
   await db.update(freeWorkflowStates).set({ reviewArmed: true, reviewSource: "follow_up" }).where(eq(freeWorkflowStates.taskId, "quiet"));
   const resumed = await adviceForTurn(await fx.task("quiet"), "把标题改短", undefined);

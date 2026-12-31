@@ -138,7 +138,7 @@ export interface ReviewAdvice {
   /** 用户选了第几个（从 1 起）；自己写了答复、没照选项答时为 null，原话在 `userReply`。 */
   chosen: number | null;
   userReply: string | null;
-  /** 用户选了到此为止：只记下决定，没有叫醒执行者，会话里也就没有那句答复。 */
+  /** 用户选了到此为止：只记下决定（和会话正文里那句答复），没有叫醒执行者。 */
   quiet: boolean;
   /** 看驳回时顾问（或用户）下的裁定。 */
   resolution: FreeReviewDisputeResolution | null;
