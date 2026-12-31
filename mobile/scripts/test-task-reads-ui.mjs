@@ -100,6 +100,26 @@ try {
   await page.waitForTimeout(300);
   assert.equal(await pile.getByText("排着的 2", { exact: true }).count(), 1, "没读到不等于没有");
 
+  // 停着的任务发一句：在途的旧会话不把它抹掉，会话里记下以后也只有一句。
+  task.status = "done";
+  await page.goto(`${stage.origin}/mobile/app/task/${id}`);
+  const reply = page.getByLabel("回复这个任务");
+  await reply.fill("");
+  await seen("新的那段话").waitFor();
+  const oldTalkAgain = hold("/sessions/s/output");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await oldTalkAgain.arrived;
+  api[`POST /tasks/${id}/reply`] = { started: true };
+  await reply.fill("接着做");
+  await page.getByRole("button", { name: "发送回复", exact: true }).click();
+  await seen("接着做").waitFor();
+  await settle(oldTalkAgain, "/sessions/s/output");
+  assert.equal(await seen("接着做").count(), 1, "刚发的那句还在");
+  api["/sessions/s/output"] = `新的那段话\n\x1e${JSON.stringify({ t: "user", seq: 1, text: "接着做", at })}\n\x1e${JSON.stringify({ t: "agent", seq: 2, at })}\n好的\n`;
+  task.status = "running";
+  await seen("好的").waitFor();
+  assert.equal(await seen("接着做").count(), 1, "记下以后不画两遍");
+
   // 建分组慢：关了重开、写了别的名字，前一个建成了不把它清掉。
   await page.goto(`${stage.origin}/mobile/app/`);
   await page.getByRole("button", { name: `打开任务：${task.title}`, exact: true }).waitFor();
@@ -120,7 +140,7 @@ try {
   assert.equal(await name.inputValue(), "乙组");
   await page.getByText(/甲组/).first().waitFor();
   assert.deepEqual(errors, []);
-  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；建分组晚到不清掉新写的名字");
+  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重；建分组晚到不清掉新写的名字");
 } finally {
   await browser?.close();
   await stage.close();
