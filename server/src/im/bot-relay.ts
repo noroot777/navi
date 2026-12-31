@@ -80,7 +80,7 @@ export class BotRelay {
 
   /**
    * 把一句话发给这个人单聊交给的 Bot。返回 false = 没发进去（已回过一句说明）。
-   * 发之前先记 dispatching：回复接口不按消息 id 判重，重启后不能照原文再发一遍（inbound.ts 顶部）。
+   * 发之前先记 dispatching：重启后不照原文再发一遍，照实说不确定（inbound.ts 顶部）。
    */
   async post(ctx: InboundContext, inboundId: string, text: string, paths: string[]): Promise<boolean> {
     const bot = await dmBotOf(ownerKeyOf(ctx.binding.userId));

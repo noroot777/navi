@@ -194,7 +194,9 @@ struct TrayTests {
         await model.tray.add([text("甲.txt")], to: desk)?.value
         #expect(TaskModel(id: "t", desk: desk).tray.items.count == 1 && TaskModel(id: "u", desk: desk).tray.isEmpty)
         let shelf = NaviCore.Shelf()
-        #expect(shelf.drafts("http://hub", "a").tray("reply:t") !== shelf.drafts("http://hub", "b").tray("reply:t"), "换一台电脑是另一份")
+        func hub(_ user: String) -> Account { Account(url: "http://hub", credential: "k", viaHub: true, user: user) }
+        #expect(shelf.drafts(hub("甲"), "a").tray("reply:t") !== shelf.drafts(hub("甲"), "b").tray("reply:t"), "换一台电脑是另一份")
+        #expect(shelf.drafts(hub("甲"), "a").tray("reply:t") !== shelf.drafts(hub("乙"), "a").tray("reply:t"), "换个人也是")
     }
 
     @Test func 没发成都放回来() async {
@@ -241,6 +243,100 @@ struct TrayTests {
         await mac.fail("POST /tasks/t/reply", nil)
         #expect(await model.send() == nil)
         #expect(try await sent(mac).clientKey == third)
+    }
+
+    @Test func 查完它才到的不多排一条被取消了的重新说() async throws {
+        let (mac, _, _, model) = await open()
+        func unsure(_ text: String) async throws -> String {
+            model.draft = text
+            await mac.fail("POST /tasks/t/reply", 502)
+            _ = await model.send()
+            await mac.fail("POST /tasks/t/reply", nil)
+            return try #require(try await sent(mac).clientKey)
+        }
+        // 查的时候还没到，再发时电脑认出了凭据：已经发出去的不又列成排着的。
+        let key = try await unsure("看看")
+        await mac.put("POST /tasks/t/reply", #"{"scheduled":true,"message":{"id":"m","text":"看看","mode":"queued","status":"sent","clientKey":"\#(key)"}}"#)
+        await mac.fail("/tasks/t/scheduled-messages", nil)
+        #expect(await model.send() == nil)
+        #expect(try await sent(mac).clientKey == key && model.pending.isEmpty && model.draft.isEmpty)
+        // 到过、又在别处取消了的：这回是重新说一遍，不能当成已经发了。
+        let gone = try await unsure("再看")
+        await mac.put("POST /tasks/t/reply", #"{"scheduled":true,"message":{"id":"m","text":"再看","mode":"queued","status":"canceled","clientKey":"\#(gone)"}}"#)
+        await mac.forget()
+        #expect(await model.send() == nil)
+        #expect(await mac.seen.count { $0 == "POST /tasks/t/reply" } == 2)
+        #expect(try await sent(mac).clientKey != gone)
+    }
+
+    @Test func 附件目录头一次没问到连上了就补上() async {
+        let said = "\u{1e}{\"t\":\"user\",\"text\":\"看图\\n\\n[用户附带的文件（本地绝对路径，请按需读取）]\\n- \(Self.root)/abcdefghijkl-图.png\"}"
+        let (mac, _, desk, model) = await open(["/tasks/t/sessions": #"[{"id":"s","role":"single","agentType":"claude","startedAt":"2026-12-30T10:00:00.000Z","endedAt":"2026-12-30T10:05:00.000Z"}]"#, "/sessions/s/output": said, "/resource-roots": "坏的"])
+        #expect(desk.uploads == nil && model.lines.contains { if case .user(let said, _) = $0.content { !said.attachments.isEmpty } else { false } })
+        await mac.fail("/resource-roots", 503)
+        await model.refresh()
+        #expect(desk.uploads == nil)
+        await mac.fail("/resource-roots", nil)
+        await mac.put("/resource-roots", #"{"uploads":"\#(Self.root)","runs":[]}"#)
+        await desk.refresh()
+        #expect(desk.uploads == Self.root, "会话一个字没变也补得上")
+        await mac.forget()
+        await desk.refresh()
+        #expect(await !mac.seen.contains("/resource-roots"), "知道了就不再问")
+        // 老电脑没有这个接口：问过一次就算。
+        let (old, _, plain, page) = await open(["/sessions/s/output": said])
+        await old.fail("/resource-roots", 404)
+        await plain.learnUploads()
+        _ = page
+        await old.forget()
+        await plain.refresh()
+        #expect(await !old.seen.contains("/resource-roots"))
+    }
+
+    @Test func 画不出来的图原件照样打得开() async throws {
+        let (mac, _, desk, _) = await open()
+        await desk.learnUploads()
+        await mac.put("/uploads/abcdefghijkl-a.svg", #"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>"#)
+        await mac.put("/uploads/abcdefghijkl-b.png", "不是图")
+        for name in ["a.svg", "b.png"] {
+            let file = AttachedFile("\(Self.root)/abcdefghijkl-\(name)", uploads: desk.uploads)
+            let look = try #require(try await desk.files.look(file, local: nil, desk.api))
+            #expect(file.image && look.small == nil && look.original.lastPathComponent == name)
+            #expect(desk.files.drawn(file) == nil)
+        }
+        await mac.fail("/uploads/abcdefghijkl-c.svg", 404)
+        let lost = AttachedFile("\(Self.root)/abcdefghijkl-c.svg", uploads: desk.uploads)
+        await #expect(throws: AttachmentFiles.Gone.self) { try await desk.files.look(lost, local: nil, desk.api) }
+    }
+
+    @Test func 看过的图不带到另一台电脑和另一个人() async throws {
+        let file = AttachedFile("\(Self.root)/abcdefghijkl-图.png", uploads: Self.root)
+        // 同一个地址、同一个文件名，两个人（或者两台）各连一次。
+        func desk(_ answer: HTTPReply) -> Desk { Desk(api: API(client: Client(base: "http://same", transport: { _ in answer }))) }
+        let mine = desk(HTTPReply(status: 200, data: try Data(contentsOf: Painter.write(Painter.image(40, 20), .png, "图.png")))), theirs = desk(HTTPReply(status: 200, data: try Data(contentsOf: Painter.write(Painter.image(20, 40), .png, "图.png"))))
+        let first = try #require(try await mine.files.look(file, local: nil, mine.api)?.small)
+        #expect(first.width > first.height && mine.files.drawn(file) != nil && theirs.files.drawn(file) == nil && theirs.files.held(file) == nil)
+        let second = try #require(try await theirs.files.look(file, local: nil, theirs.api)?.small)
+        #expect(second.width < second.height, "画的是这边自己的那张")
+        let barred = desk(HTTPReply(status: 403, data: Data()))
+        await #expect(throws: AttachmentFiles.Gone.self) { try await barred.files.look(file, local: nil, barred.api) }
+        // 手上的那份没了，回头去电脑上取。
+        #expect(try await mine.files.look(file, local: URL(filePath: "/nowhere/图.png"), mine.api)?.original == mine.files.held(file))
+    }
+
+    @Test func 没加上的不留下拷贝() async throws {
+        let (_, _, desk, model) = await open()
+        nonisolated(unsafe) var copies: [URL] = []
+        func pick(_ name: String, _ fill: @escaping @Sendable (URL) throws -> Void) -> Tray.Pick {
+            Tray.Pick(name: name, photo: true) {
+                let file = try Picture.put(name, fill)
+                await MainActor.run { copies.append(file) }
+                return file
+            }
+        }
+        await model.tray.add([pick("空.png") { try Data().write(to: $0) }, pick("太大.bin") { try Data(count: Picture.fileLimit + 1).write(to: $0) }], to: desk)?.value
+        #expect(model.tray.isEmpty && copies.count == 2)
+        for copy in copies { #expect(!FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path(percentEncoded: false)), "\(copy.lastPathComponent)") }
     }
 
     @Test func 撤回来附件排在前面() async {

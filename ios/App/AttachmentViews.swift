@@ -149,7 +149,7 @@ private struct FileLabel: View {
     }
 }
 
-/// 一张图缩小了看。手机上有就用手机上的，没有就去电脑上取；取不到的留个记号，点一下再取。
+/// 一张图缩小了看。手机上有就用手机上的，没有就去电脑上取；取不到的留个记号，点一下再取。取到了却画不出来的写名字。
 struct Thumbnail: View {
     var local: URL?
     var file: AttachedFile?
@@ -157,35 +157,44 @@ struct Thumbnail: View {
     var plate = Theme.raised
     /// 不给就只是画，点按归外面那颗键。
     var open: ((URL) -> Void)?
-    @State private var image: UIImage?
-    @State private var source: URL?
+    @State private var look: AttachmentFiles.Look?
     @State private var missed: Missed?
 
     private enum Missed { case gone, failed }
     private struct Wanted: Equatable { var local: URL?; var file: AttachedFile? }
-    private static let cache = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 200
-        return cache
-    }()
-    private var key: NSString? { file?.uploaded.map { $0 as NSString } }
-    private var drawn: UIImage? { image ?? key.flatMap(Self.cache.object) }
+    private var name: String { file?.name ?? local?.lastPathComponent ?? "" }
+    private var drawn: CGImage? { look?.small ?? desk.files.drawn(file) }
 
     var body: some View {
         if let open {
-            Button { if let source { open(source) } else if missed == .failed { Task { await load() } } } label: { picture }
+            Button { if let look { open(look.original) } else if missed == .failed { Task { await load() } } } label: { picture }
                 .buttonStyle(.plain)
-                .accessibilityLabel(missed == .gone ? "图片已经不在了：\(file?.name ?? "")" : missed == .failed ? "没取到，重新取图片 \(file?.name ?? "")" : "查看图片 \(file?.name ?? "")")
+                .accessibilityLabel(said)
         } else { picture }
+    }
+
+    private var said: String {
+        switch missed {
+        case .gone: "图片已经不在了：\(name)"
+        case .failed: "没取到，重新取图片 \(name)"
+        case nil: look != nil && drawn == nil ? "打开 \(name)" : "查看图片 \(name)"
+        }
     }
 
     private var picture: some View {
         // 图按原比例撑满，撑出去的部分不参与排版。
         plate
             .overlay {
-                if let drawn { Image(uiImage: drawn).resizable().scaledToFill() }
+                if missed == .gone { Image(systemName: "photo.badge.exclamationmark").foregroundStyle(Theme.faint) }
+                else if let drawn { Image(decorative: drawn, scale: 1).resizable().scaledToFill() }
+                else if look != nil {
+                    VStack(spacing: 4) {
+                        Image(systemName: "doc").foregroundStyle(Theme.muted)
+                        Text(name).font(.caption2).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center)
+                    }
+                    .padding(6)
+                }
                 else if missed == .failed { Image(systemName: "arrow.clockwise").foregroundStyle(Theme.muted) }
-                else if missed == .gone { Image(systemName: "photo.badge.exclamationmark").foregroundStyle(Theme.faint) }
                 else if open != nil || file != nil { ProgressView() }
             }
             .clipped()
@@ -195,16 +204,8 @@ struct Thumbnail: View {
 
     private func load() async {
         missed = nil
-        do {
-            let found: URL
-            if let local { found = local } else if let file { found = try await desk.files.get(file, desk.api) } else { return }
-            if drawn == nil {
-                guard let small = await Picture.thumbnail(found, side: 300) else { missed = .gone; return }
-                image = UIImage(cgImage: small)
-            }
-            if let key, let image { Self.cache.setObject(image, forKey: key) }
-            source = found
-        } catch is AttachmentFiles.Gone { missed = .gone }
+        do { look = try await desk.files.look(file, local: local, desk.api) ?? look }
+        catch is AttachmentFiles.Gone { look = nil; missed = .gone }
         catch { if !Task.isCancelled { missed = .failed } }
     }
 }

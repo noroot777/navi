@@ -118,7 +118,7 @@ final class TaskModel {
             var full = try await api.task(id)
             let text = full.body.map { UserText($0) }
             full.body = nil
-            if text?.attachments.isEmpty == false { await desk.learnUploads() }
+            if text?.attachments.isEmpty == false { await desk.learnUploads() } else { await desk.relearnUploads() }
             desk.put(full, read: turn)
             if bodyReads.land(mine), body != text { body = text }
         } catch let error as APIError where error.status == 404 { desk.drop(task: id, read: turn) }
@@ -275,7 +275,7 @@ final class TaskModel {
         draft = ""
         // 上回这一句断在路上、说不准到了没有：还是原来那个凭据，先看它到了没有，免得说两遍。
         let last = desk.drafts.unsure[draftKey].flatMap { $0.text == text && $0.paths == paths ? $0 : nil }
-        let key = last?.key ?? UUID().uuidString
+        var key = last?.key ?? UUID().uuidString
         // 在跑的时候发的会先排着，没真发出去就不贴进会话。
         if at == nil, task?.isLive != true { echo = Echo(said: UserText(text: text, attachments: paths), after: userTurns, key: key) }
         do {
@@ -284,7 +284,14 @@ final class TaskModel {
                 await reload()
                 return nil
             }
-            let result = try await api.reply(id, text, attachments: paths, at: at, key: key)
+            // 刚查完它才到的，电脑按凭据认得出，只收一份；老电脑不认，靠上面那一查。
+            var result = try await api.reply(id, text, attachments: paths, at: at, key: key)
+            if last != nil, result.message?.canceled == true {
+                // 上回那份到了，后来又被取消：这回是重新说一遍。
+                key = UUID().uuidString
+                echo?.key = key
+                result = try await api.reply(id, text, attachments: paths, at: at, key: key)
+            }
             desk.drafts.unsure[draftKey] = nil
             if result.command == true {
                 echo = nil
@@ -293,7 +300,7 @@ final class TaskModel {
             } else if result.scheduled == true {
                 echo = nil
                 pendingReads.wrote()
-                if let message = result.message, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
+                if let message = result.message, message.waiting, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
             }
             await reload()
             return nil

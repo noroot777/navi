@@ -130,6 +130,12 @@ enum Picture {
         try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
         return made
     }
+    /// 写进一个新的文件夹；没写成，不留下半截。
+    static func put(_ name: String, _ write: (URL) throws -> Void) throws -> URL {
+        let place = try folder().appending(path: name)
+        do { try write(place) } catch { discard(place); throw error }
+        return place
+    }
     static func discard(_ file: URL) {
         let inside = file.standardizedFileURL.pathComponents, base = picked.standardizedFileURL.pathComponents
         guard inside.count > base.count + 1, Array(inside.prefix(base.count)) == base else { return }
@@ -150,9 +156,7 @@ enum Picture {
                 if facts.isDirectory == true { throw Refused("「\(name)」是文件夹，压缩成一个文件再加") }
                 // 图片会压小，先不拦；别的多大就是多大，不用拷一遍才知道。
                 if !photo, facts.contentType?.conforms(to: .image) != true, size(found) > fileLimit { throw tooBig(name, fileLimit) }
-                let place = try folder().appending(path: name)
-                try FileManager.default.copyItem(at: found, to: place)
-                return place
+                return try put(name) { try FileManager.default.copyItem(at: found, to: $0) }
             }
         }
         if let missed { throw missed }

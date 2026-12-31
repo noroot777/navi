@@ -19,9 +19,11 @@ final class Desk {
     private(set) var machine: MachineRef?
     let drafts: Drafts
     let files: AttachmentFiles
-    /// 那台电脑的附件放在哪个目录，认得出消息里的哪些路径能取回来看。用到才问。
+    /// 那台电脑的附件放在哪个目录，认得出消息里的哪些路径能取回来看。用到才问，没问到的每拉一轮再问。
     private(set) var uploads: String?
-    @ObservationIgnored private var askedUploads = false
+    @ObservationIgnored private var wantsUploads = false
+    /// 老电脑没有这个接口，不用再问。
+    @ObservationIgnored private var hidesUploads = false
     /// 问过一次就记着的：装了哪些技能、能跑哪些模型。
     @ObservationIgnored var skills: [String: [Skill]] = [:]
     @ObservationIgnored var models: [String: ModelCatalog] = [:]
@@ -52,15 +54,17 @@ final class Desk {
         self.chose = chose
         self.machine = machine
         self.drafts = drafts
-        files = AttachmentFiles(api.client)
+        files = AttachmentFiles()
     }
 
     func learnUploads() async {
-        guard uploads == nil, !askedUploads else { return }
-        do { uploads = try await api.uploadPlace().uploads }
-        // 老电脑没有这个接口，不用再问。
-        catch { askedUploads = (error as? APIError)?.status == 404 }
+        guard uploads == nil, !hidesUploads else { return }
+        wantsUploads = true
+        do { uploads = try await api.uploadPlace().uploads } catch { hidesUploads = (error as? APIError)?.status == 404 }
     }
+
+    /// 上回没问到的，图还写成文件名。跟内容变没变无关，每拉一轮补问一次。
+    func relearnUploads() async { if wantsUploads { await learnUploads() } }
 
     var project: Project? { projects.first { $0.id == projectId } }
     func task(_ id: String) -> TaskItem? { tasks.first { $0.id == id } }
@@ -93,6 +97,7 @@ final class Desk {
             if project == nil { projectId = self.projects.first?.id }
             loaded = true
             if trouble != nil { trouble = nil }
+            await relearnUploads()
             return nil
         } catch {
             guard turn > link, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return nil }

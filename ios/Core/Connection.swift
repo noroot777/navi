@@ -38,7 +38,7 @@ final class Connection {
 
     private func makeDesk(_ machine: MachineRef?) -> Desk {
         let client = Client(base: account.url, credential: account.credential, machineId: machine?.id, transport: transport)
-        return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account.url, machine?.id),
+        return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account, machine?.id),
                     projectId: shelf.projects[machine?.id ?? ""], chose: { [shelf] in shelf.projects[machine?.id ?? ""] = $0 })
     }
 
@@ -156,9 +156,9 @@ final class Shelf {
         self.keep = keep
     }
 
-    /// 草稿按「地址 + 哪台电脑」收着：凭证失效重新连一次，写了一半的还在。
-    func drafts(_ url: String, _ machine: String?) -> Drafts {
-        let key = "\(url)|\(machine ?? "")"
+    /// 草稿按「地址 + 谁 + 哪台电脑」收着：凭证失效重新连一次，写了一半的还在；换个人登录就看不到。
+    func drafts(_ account: Account, _ machine: String?) -> Drafts {
+        let key = "\(account.url)|\(account.user ?? "")|\(machine ?? "")"
         if let found = shelves[key] { return found }
         let made = Drafts()
         shelves[key] = made

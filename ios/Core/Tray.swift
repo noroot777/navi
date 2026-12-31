@@ -108,7 +108,10 @@ final class Tray {
         } catch { update(id) { $0.state = .failed(error.said) } }
     }
 
-    @concurrent private static func make(_ pick: Pick) async throws -> Picture.Ready { try Picture.prepare(try await pick.load(), photo: pick.photo) }
+    @concurrent private static func make(_ pick: Pick) async throws -> Picture.Ready {
+        let picked = try await pick.load()
+        do { return try Picture.prepare(picked, photo: pick.photo) } catch { Picture.discard(picked); throw error }
+    }
 
     private func upload(_ id: String, _ desk: Desk) async {
         guard let ready = made[id], items.contains(where: { $0.id == id && $0.state == .waiting }) else { return }

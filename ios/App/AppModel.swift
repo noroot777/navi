@@ -37,13 +37,13 @@ final class AppModel {
 
     /// 连上了。存不进手机也照常用，只是下次要重连。
     func connect(_ account: Account) {
-        if connection?.account.url != account.url { forget() }
+        if !account.isSame(connection?.account) { forget() }
         if !Vault.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
         open(account)
         path = []
     }
 
-    /// 换了个地方，上回看到哪儿就不作数了。
+    /// 换了个地方，或者换了个人，上回看到哪儿就不作数了。
     private func forget() {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// 正文里那段附件清单（服务端 attachmentsPrompt 写的）摘出来。规则同 shared/src/attachments.ts，
@@ -62,7 +63,9 @@ struct AttachedFile: Codable, Equatable, Sendable {
     }
 }
 
-/// 取回来看过的附件，在临时目录里留一份。上传时起的名字里带编号，同名就是同一份，取过不再取。
+/// 取回来看过的附件，在临时目录里留一份，缩略图留在内存里。上传时起的名字里带编号，同名就是同一份，取过不再取。
+///
+/// 每个 `Desk` 一份，各用各的目录：换一台电脑、换一个人登录就是新的一份，别处看过的不会冒充这里的。
 actor AttachmentFiles {
     /// 这台手机上附件的全部落脚处；断开、下次打开应用时整个删掉。
     static let root = FileManager.default.temporaryDirectory.appending(path: "attachments")
@@ -71,14 +74,13 @@ actor AttachmentFiles {
     /// 电脑说没有，或者不让看。
     struct Gone: Error {}
 
-    private let folder: URL
+    private let folder = AttachmentFiles.root.appending(path: "seen").appending(path: UUID().uuidString)
+    /// NSCache 自己管加锁。
+    private nonisolated(unsafe) let small = NSCache<NSString, CGImage>()
     private var flights: [String: Task<URL, any Error>] = [:]
     private var gone: Set<String> = []
 
-    init(_ client: Client) {
-        let place = "\(client.base)|\(client.machineId ?? "")"
-        folder = Self.root.appending(path: "seen").appending(path: place.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
-    }
+    init() { small.countLimit = 200 }
 
     /// 文件名写成给人看的那个：系统的预览拿它当标题。
     private nonisolated func place(_ file: AttachedFile, _ uploaded: String) -> URL { folder.appending(path: uploaded).appending(path: file.name) }
@@ -109,6 +111,26 @@ actor AttachmentFiles {
             gone.insert(uploaded)
             throw Gone()
         }
+    }
+
+    /// 一张图：原件，和缩小了的样子。解不开的（SVG、坏了、后缀写错了）没有样子，原件照样打得开。
+    struct Look: Sendable {
+        var original: URL
+        var small: CGImage?
+    }
+
+    /// 看过的，当场就有。
+    nonisolated func drawn(_ file: AttachedFile?) -> CGImage? { (file?.uploaded).flatMap { small.object(forKey: $0 as NSString) } }
+
+    /// 手机上有就用手机上的，没有就去电脑上取。
+    func look(_ file: AttachedFile?, local: URL?, _ api: API) async throws -> Look? {
+        let original: URL
+        if let local, FileManager.default.fileExists(atPath: local.path(percentEncoded: false)) { original = local }
+        else if let file { original = try await get(file, api) } else { return nil }
+        if let drawn = drawn(file) { return Look(original: original, small: drawn) }
+        let made = await Picture.thumbnail(original, side: 300)
+        if let made, let uploaded = file?.uploaded { small.setObject(made, forKey: uploaded as NSString) }
+        return Look(original: original, small: made)
     }
 
     /// 刚从这台手机传上去的，不用再取一遍。

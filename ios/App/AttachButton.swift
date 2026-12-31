@@ -27,15 +27,15 @@ struct AttachButton: View {
         .buttonStyle(.borderless)
         .photosPicker(isPresented: $photos, selection: $chosen, matching: .images, preferredItemEncoding: .current)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            add(urls.map { url in Tray.Pick(name: url.lastPathComponent, photo: false) { try Picture.take(url, photo: false) } })
+            switch result {
+            case .success(let urls): add(urls.map { url in Tray.Pick(name: url.lastPathComponent, photo: false) { try Picture.take(url, photo: false) } })
+            case .failure(let error): if (error as? CocoaError)?.code != .userCancelled { tray.refuse("文件没拿到：\(error.said)") }
+            }
         }
         .fullScreenCover(isPresented: $camera) {
             CameraView { shot in
                 add([Tray.Pick(name: "照片.jpg", photo: true) {
-                    let file = try Picture.folder().appending(path: "照片.jpg")
-                    try shot.jpegData(compressionQuality: 0.95)?.write(to: file)
-                    return file
+                    try Picture.put("照片.jpg") { try shot.jpegData(compressionQuality: 0.95)?.write(to: $0) }
                 }])
             }
             .ignoresSafeArea()

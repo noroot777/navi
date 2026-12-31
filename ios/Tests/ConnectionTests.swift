@@ -189,11 +189,14 @@ struct ConnectionTests {
     }
 
     @Test func 重新连一次草稿还在_自己断开就清掉() {
-        let shelf = Shelf()
-        shelf.drafts("http://mac", nil)["new-task"] = "写了一半"
-        #expect(shelf.drafts("http://mac", nil)["new-task"] == "写了一半")
+        let shelf = Shelf(), mac = Account(url: "http://mac", credential: "k", viaHub: false, user: "甲")
+        shelf.drafts(mac, nil)["new-task"] = "写了一半"
+        let renewed = Account(url: "http://mac", credential: "k2", viaHub: false, user: "甲"), other = Account(url: "http://mac", credential: "k3", viaHub: false, user: "乙")
+        #expect(shelf.drafts(renewed, nil)["new-task"] == "写了一半" && renewed.isSame(mac), "换了把 key 还是这个人")
+        #expect(shelf.drafts(other, nil)["new-task"] == "" && !other.isSame(mac) && !mac.isSame(nil), "换了个人")
+        #expect(shelf.drafts(mac, nil)["new-task"] == "写了一半")
         shelf.forgetDrafts()
-        #expect(shelf.drafts("http://mac", nil)["new-task"] == "", "下一个连进来的可能是别人")
+        #expect(shelf.drafts(mac, nil)["new-task"] == "", "下一个连进来的可能是别人")
     }
 
     @Test func 查询串里的加号不会变成空格() throws {
