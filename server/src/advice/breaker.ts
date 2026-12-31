@@ -1,7 +1,7 @@
 // 熔断那一刻：先问顾问，还是（问过了又熔断）直接去找用户。由审查收尾调用（free-review-finalization.ts），排在
 // 修复交接发出之前 —— 顾问在跑、或者在等用户选的时候，那份交接根本不存在，不靠事后去撤。
 //
-//  · 这一轮里有没问过的谱系，而且设了顾问 → 问（同一条谱系只问出一次判断；没问成的停下来等用户，下次熔断还问）。
+//  · 这一轮里的谱系都没问出过判断，而且设了顾问 → 问（没问成的、被停下的停下来等用户，下次熔断还问）。
 //  · 这一轮里有谱系问过、也给出过结论，改完还是回来了 → 不再问，停下来找用户：带上顾问当时的建议、执行者的
 //    表态、这次还在的问题。两样同时有时以这一种为先：一次只停一处。
 //  · 都不是 → 交回 null，照没有顾问时的流程走。
@@ -22,7 +22,7 @@ import { roundLineages, type LineageStep } from "../review-recurrence.js";
 import { deliverOwed } from "./decide.js";
 import { launchAdvice } from "./run.js";
 import { advisorOf } from "./settings.js";
-import { adviceById, advicesOf, adviceValues, answered, askedAbout, moveAdvice, type AdviceRow } from "./store.js";
+import { adviceById, advicesOf, adviceValues, askedAbout, moveAdvice, type AdviceRow } from "./store.js";
 
 type RunRow = typeof freeReviewRuns.$inferSelect;
 type EvidenceRow = typeof regressionEvidence.$inferSelect;
@@ -34,14 +34,12 @@ type Plan = { kind: "ask"; lineages: string[] } | { kind: "recurred"; lineages: 
 
 export function planBreaker(steps: readonly LineageStep[], rows: readonly AdviceRow[], advisor: boolean): Plan | null {
   const roots = [...new Set(steps.map((step) => step.root))];
-  const before = askedAbout(rows, roots);
-  const previous = before.filter(answered).at(-1);
+  const previous = askedAbout(rows, roots).at(-1);
   if (previous) {
     const back = steps.filter((step) => previous.lineages.includes(step.root));
     return { kind: "recurred", lineages: roots, previous, steps: back };
   }
-  const fresh = roots.filter((root) => !before.some((row) => row.lineages.includes(root)));
-  return fresh.length && advisor ? { kind: "ask", lineages: roots } : null;
+  return roots.length && advisor ? { kind: "ask", lineages: roots } : null;
 }
 
 /** 放得进题面的那种话：太长、或者满是代码里的名字，就不抄（用户看不懂的不如不放）。 */

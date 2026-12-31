@@ -37,7 +37,8 @@ export function mountAdviceRoutes(api: Hono, guards: Guards): void {
     if (blocked) return blocked;
     try {
       const taskId = c.req.param("id");
-      const { adviceId } = await requestAdvice(taskId, noteOf((await bodyOf(c)).note));
+      const body = await bodyOf(c);
+      const { adviceId } = await requestAdvice(taskId, body.note === undefined ? undefined : noteOf(body.note));
       return c.json({ adviceId, state: await freeWorkflowState(taskId) }, 202);
     } catch (error) { return failed(c, error); }
   });

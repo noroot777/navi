@@ -113,12 +113,19 @@ export const answered = (row: AdviceRow): boolean =>
 export const standingDecision = (rows: readonly AdviceRow[]): AdviceRow | null =>
   rows.filter((row) => row.status === "awaiting_user" || (row.status === "decided" && !!row.decidedBy)).at(-1) ?? null;
 
+/** 再请一次是不是接着这一次问：最近一次没问成、收掉以后任务一轮都没跑过（每起一轮方向世代都会变）。 */
+export const adviceRetryable = (row: AdviceRow, rows: readonly AdviceRow[], epoch: number | null): boolean =>
+  (row.status === "failed" || row.status === "stopped") && row.epoch === epoch && rows.at(-1)?.id === row.id;
+
 export const adviceOverturnable = (row: AdviceRow, rows: readonly AdviceRow[]): boolean =>
   row.decidedBy === "advisor" && !row.overturnedAt && standingDecision(rows)?.id === row.id;
 
-/** 问过这几条谱系没有（自动问和用户手动请都算）。没问成的不算：什么都没问出来，下次熔断照样要问。 */
+/**
+ * 问过这几条谱系的那几次（自动问和用户手动请都算）。只有问出判断、而且作了数的才算问过；没问成、被停下、作废的都不算，
+ * 下次熔断照样要问。
+ */
 export function askedAbout(rows: readonly AdviceRow[], lineages: readonly string[]): AdviceRow[] {
-  return rows.filter((row) => (row.trigger === "breaker" || row.trigger === "manual") && row.status !== "failed" && row.lineages.some((root) => lineages.includes(root)));
+  return rows.filter((row) => (row.trigger === "breaker" || row.trigger === "manual") && answered(row) && row.lineages.some((root) => lineages.includes(root)));
 }
 
 /**
@@ -149,6 +156,7 @@ export async function adviceViews(rows: readonly AdviceRow[]): Promise<ReviewAdv
   if (!rows.length) return [];
   const taskIds = [...new Set(rows.map((row) => row.taskId))];
   const siblings = new Map(await Promise.all(taskIds.map(async (taskId) => [taskId, await advicesOf(taskId)] as const)));
+  const epochs = new Map((await db.select({ id: tasks.id, epoch: tasks.directionEpoch }).from(tasks).where(inArray(tasks.id, taskIds))).map((task) => [task.id, task.epoch]));
   const rounds = new Map(await Promise.all(taskIds.map(async (taskId) =>
     [taskId, (await taskLineageRounds(taskId)).map((item) => ({ ...item, ...keyParts(item.key) }))] as const)));
   const runIds = [...new Set(rows.flatMap((row) => row.trigger === "dispute" && row.runId ? [row.runId] : []))];
@@ -184,6 +192,7 @@ export async function adviceViews(rows: readonly AdviceRow[]): Promise<ReviewAdv
     } : null,
     overturned: row.overturnedAt ? { at: row.overturnedAt, note: row.overturnNote } : null,
     overturnable: adviceOverturnable(row, siblings.get(row.taskId) ?? []),
+    retryable: adviceRetryable(row, siblings.get(row.taskId) ?? [], epochs.get(row.taskId) ?? null),
     aftermath: aftermathOf(row, rounds.get(row.taskId) ?? []),
     endedNote: row.endedNote,
     createdAt: row.createdAt,

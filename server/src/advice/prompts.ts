@@ -84,7 +84,7 @@ const stanceAsk = (row: AdviceRow) => `\n\n**动手之前先表态**：调 respo
 export function repairAdviceSection(row: AdviceRow): string {
   const body = row.overturnedAt ? "" : adviceBody(row);
   if (!body) return "";
-  const head = `\n\n【顾问先看过这个问题的方向】（${adviceMark(row)}）\n${body}`;
+  const head = `\n\n【顾问先看过这个问题的方向】（${adviceMark(row)}）\n${row.userNote ? `用户请顾问时写的话：${row.userNote}\n\n` : ""}${body}`;
   // 看驳回、由用户裁的：他的裁定和要点在交接正文里已经有了。
   if (row.trigger === "dispute" && row.decidedBy !== "advisor") return head;
   if (row.decidedBy === null) return `${head}\n它判断不了该怎么定，以上只供参考，照报告修。`;

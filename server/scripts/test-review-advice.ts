@@ -5,7 +5,7 @@
 //      顾问的建议、执行者的表态和这次还在的问题；用户选完执行者接着干，下一轮审查的结果查得到；
 //   ③ 五种结论各自的去向；
 //   ④ 没交卷 / 崩了 / 超时 / 被停：都不自动开修，写明真实原因，算「等你决定」；再请一次接着原来那一次问，问出来照样
-//      往下修；也可以点「按意见修复」，之后又熔断还会再问；
+//      往下修，上次写的话接着用；也可以点「按意见修复」，之后又熔断还会再问（被停的也一样）；停下以后另约的审查照旧算在走；
 //   ⑤ 自动复审次数用完时也问，但不越过用户定的次数自己开修；点「按意见修复」时带上。
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -172,7 +172,7 @@ try {
     assert.deepEqual([view?.review.pending, turn?.kind === "accept" && turn.reviewFailed && !turn.reviewStale], [false, true], `${id}：停下来等用户，不当成还在走`);
   };
   await seed("silent", { reviews: [...twice, "pass"], advisor: async (turn, nth) => {
-    if (nth === 2) assert.equal((await turn.call("/free-workflow/advice/submit", paper())).status, 200);
+    if (nth === 3) assert.equal((await turn.call("/free-workflow/advice/submit", paper())).status, 200);
   } });
   await review("silent"); await settle("silent");
   assert.deepEqual(who("silent"), upToAdvisor, "没交卷：不自动开修");
@@ -181,21 +181,30 @@ try {
   await waitsForUser("silent");
   assert.equal((await fx.post("/tasks/silent/free-workflow/advice", { note: "看看是不是想多了" })).status, 202);
   await settle("silent");
-  assert.deepEqual(who("silent"), [...upToAdvisor, "advisor", "executor", "reviewer"], "再请一次、问出来了：照样接着修、接着审");
-  const [first, second] = await advices("silent");
+  assert.deepEqual((await fx.state("silent")).advices!.map((item) => item.retryable), [false, true], "接着问的是最近没问成的那一次");
+  assert.equal((await fx.post("/tasks/silent/free-workflow/advice", {})).status, 202);
+  await settle("silent");
+  assert.deepEqual(who("silent"), [...upToAdvisor, "advisor", "advisor", "executor", "reviewer"], "再请一次、问出来了：照样接着修、接着审");
+  const [first, , second] = await advices("silent");
+  assert.equal(second!.userNote, "看看是不是想多了", "没另写就接着用上次的话");
   assert.deepEqual([second!.trigger, second!.round, second!.lineages, second!.status], ["breaker", first!.round, first!.lineages, "decided"], "问的还是原来那件事");
   assert.ok(turnsOf("silent", "advisor")[1]!.prompt.includes("已经不收敛了"));
   const resumed = turnsOf("silent", "executor")[1]!.prompt;
-  assert.ok(resumed.includes("respond_advice") && resumed.includes("已熔断"), "交接带着结论");
+  assert.ok(resumed.includes("respond_advice") && resumed.includes("已熔断") && resumed.includes("看看是不是想多了"), "交接带着结论和用户写的话");
 
   await seed("crash", { reviews: [...twice, { findings: ["成品里又混进了别的任务的文件"], recurs: { "1": "1.2.1" } }], advisor: async () => { throw new Error("authentication required"); } });
   await review("crash"); await settle("crash");
   assert.deepEqual(who("crash"), upToAdvisor, "崩了：不自动开修");
   assert.equal((await advices("crash"))[0]!.endedNote, "authentication required", "写的是执行器报的真实原因");
   await waitsForUser("crash");
+  assert.equal((await fx.post("/tasks/crash/free-workflow/advice", { note: "只看乱码" })).status, 202);
+  await settle("crash");
+  assert.equal((await fx.post("/tasks/crash/free-workflow/advice", { note: null })).status, 202);
+  await settle("crash");
+  assert.deepEqual((await advices("crash")).map((row) => row.userNote), [null, "只看乱码", null], "明着清空的不再带上");
   assert.equal((await fx.post("/tasks/crash/free-workflow/review/repair", {})).status, 200, "不等顾问也能自己让它修");
   await settle("crash");
-  assert.deepEqual(who("crash"), [...upToAdvisor, "executor", "reviewer", "advisor"], "修完照样自动复审；又熔断还会再问");
+  assert.deepEqual(who("crash"), [...upToAdvisor, "advisor", "advisor", "executor", "reviewer", "advisor"], "修完照样自动复审；又熔断还会再问");
   assert.ok(!turnsOf("crash", "executor")[1]!.prompt.includes("顾问"), "没问出判断，交接里不提它");
 
   let hang = () => {};
@@ -220,11 +229,34 @@ try {
   assert.equal(turnsOf("halted", "executor").length, 1, "被人按停：不自动开修");
   assert.deepEqual([(await advices("halted"))[0]!.status, (await fx.task("halted")).status], ["stopped", "done"], "任务状态原样");
   assert.match(timeline("halted"), /修复没有自动开始/);
+  // 停下以后自己另约的审查是另一条链：照旧算审查还没完。
+  await waitsForUser("halted");
+  const reserved = await fx.app.request("/tasks/halted/free-workflow/review-reservation", {
+    method: "PUT", body: JSON.stringify({ reviewerId: "reviewer", checkMode: "logic", retryLimit: 1 }), headers: { "content-type": "application/json" },
+  });
+  assert.equal(reserved.status, 200, await reserved.text());
+  assert.equal((await viewOf("halted"))?.review.pending, true);
   // 之后任务跑过别的回合：再请就是另一次，不接着旧的那一次往下修。
   await db.update(tasks).set({ directionEpoch: (await fx.task("halted")).directionEpoch + 1 }).where(eq(tasks.id, "halted"));
   assert.equal((await fx.post("/tasks/halted/free-workflow/advice", {})).status, 202);
   assert.deepEqual([(await advices("halted"))[1]!.trigger, (await advices("halted"))[1]!.repairAfter], ["manual", false]);
   await settle("halted");
+
+  // 被停、作废的没问出判断，同一个问题又熔断照样先问，不直接开修。
+  await seed("again", { reviews: [...twice, { findings: ["成品里又混进了别的任务的文件"], recurs: { "1": "1.2.1" } }], advisor: (_turn, nth) => nth > 1 ? Promise.resolve() : new Promise<void>((resolve) => { hang = resolve; }) });
+  await review("again");
+  await waitFor("again");
+  assert.equal(stopTask("again"), true);
+  await settle("again"); hang();
+  assert.equal((await fx.post("/tasks/again/free-workflow/review/repair", {})).status, 200);
+  await settle("again");
+  assert.deepEqual(who("again"), [...upToAdvisor, "executor", "reviewer", "advisor"]);
+  const { planBreaker } = await import("../src/advice/breaker.js");
+  const [stoppedOnce] = await advices("again");
+  const planned = (patch: Partial<typeof stoppedOnce>) => planBreaker([{ root: stoppedOnce!.lineages[0]!, finding: 1, length: 2 } as never], [{ ...stoppedOnce!, ...patch }], true)?.kind;
+  const said = { conclusion: "incomplete" };
+  assert.deepEqual([planned({}), planned({ status: "superseded" }), planned({ ...said, status: "superseded" }), planned({ ...said, status: "stopped" }), planned({ ...said, status: "decided" })],
+    ["ask", "ask", "ask", "ask", "recurred"], "只有问出判断、作了数的才算问过");
 
   // ── ⑤ 次数用完 ──
   await seed("spent", { reviews: [...twice], advisor: async (turn) => { await turn.call("/free-workflow/advice/submit", paper()); } });

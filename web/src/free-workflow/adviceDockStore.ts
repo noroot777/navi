@@ -77,8 +77,8 @@ export function openAdviceOverturn(taskId: string, adviceId: string) {
   focusReplyInput(taskId);
 }
 
-/** 「请顾问看方向」「再请一次」。 */
-export function openAdviceRequest(taskId: string) {
-  setAdviceDraft(taskId, { kind: "request", note: "" });
+/** 「请顾问看方向」「再请一次」。`note` = 接着上一次问时，那次写的话先填上，能改（adviceModel.ts `carriedNote`）。 */
+export function openAdviceRequest(taskId: string, note: string) {
+  setAdviceDraft(taskId, { kind: "request", note });
   focusReplyInput(taskId);
 }

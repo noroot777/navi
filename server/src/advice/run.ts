@@ -28,12 +28,12 @@ import { handoffBlockReason } from "../handoff-guard.js";
 import { claimOwnTurnWhenReady as claimOwnTurn, closeStop, continueWhenIdle, isCanceling, isTurnClaimed, releaseTurn, stopTask, turnIdentity } from "../runs.js";
 import type { TurnEnding } from "../settle-status.js";
 import { id, now } from "../util.js";
-import { concludeAdvice, deliverOwed } from "./decide.js";
+import { concludeAdvice, deliverOwed, dropOwed } from "./decide.js";
 import { submittedAdviceOf } from "./input.js";
 import { dropMaterials, snapshotMaterials } from "./materials.js";
 import { advisorPrompt } from "./prompts.js";
 import { advisorOf } from "./settings.js";
-import { adviceById, adviceHolds, advicesOf, adviceValues, askForRuling, epochOf, moveAdvice, noteAdvice, runningAdvice, unlaunchedDispute, type AdvicePatch, type AdviceRow } from "./store.js";
+import { adviceById, adviceHolds, adviceRetryable, advicesOf, adviceValues, askForRuling, epochOf, moveAdvice, noteAdvice, patchAdvice, runningAdvice, unlaunchedDispute, type AdvicePatch, type AdviceRow } from "./store.js";
 
 type TaskRow = typeof tasks.$inferSelect;
 
@@ -289,9 +289,9 @@ export function adviceBlocker(task: TaskRow): string | null {
  * 同级的原子互斥。最近一轮挂着还没裁定的驳回时，看的就是那条驳回。
  *
  * 上一次没问成、之后任务一轮都没跑过的，这一次就是接着它问：为什么问、看哪几条谱系、问完要不要自己发修复都照它的，
- * 问出来以后跟第一次就问成了一样往下走。
+ * 问出来以后跟第一次就问成了一样往下走。`userNote` 不给 = 上次写的话接着用；给了（空的也算）就以这次的为准。
  */
-export async function requestAdvice(taskId: string, userNote: string | null): Promise<{ adviceId: string }> {
+export async function requestAdvice(taskId: string, userNote?: string | null): Promise<{ adviceId: string }> {
   const hold = await claimOwnTurn(taskId, "dispatch");
   if (!hold) throw new Error("任务回合正在进行，结束后再请顾问");
   try {
@@ -315,13 +315,14 @@ export async function requestAdvice(taskId: string, userNote: string | null): Pr
       const dispute = await openDisputeOf(taskId);
       const latest = dispute ? null : await latestWorkspaceRun(taskId);
       const target = dispute ? { runId: dispute.run.id, round: dispute.round.round } : latest ? { runId: latest.id, round: latest.currentRound } : null;
-      const last = (await advicesOf(taskId)).at(-1);
-      const retried = last && target && (last.status === "failed" || last.status === "stopped") && last.epoch === task.directionEpoch
-        && last.runId === target.runId && last.round === target.round && (last.trigger === "dispute") === !!dispute ? last : null;
+      const rows = await advicesOf(taskId);
+      const last = rows.at(-1);
+      const retried = last && adviceRetryable(last, rows, task.directionEpoch) && last.runId === (target?.runId ?? null)
+        && last.round === (target?.round ?? null) && (last.trigger === "dispute") === !!dispute ? last : null;
       const lineages = retried ? retried.lineages : dispute || !target ? [] : [...new Set((await roundLineages(taskId, target.runId, target.round)).map((step) => step.root))];
       const row = adviceValues({
         id: id(), taskId, trigger: retried ? retried.trigger as ReviewAdviceTrigger : dispute ? "dispute" : "manual",
-        repairAfter: retried?.repairAfter ?? false, status: "running", epoch: task.directionEpoch, userNote, lineages,
+        repairAfter: retried?.repairAfter ?? false, status: "running", epoch: task.directionEpoch, userNote: userNote === undefined ? retried?.userNote ?? null : userNote, lineages,
         runId: target?.runId ?? null, round: target?.round ?? null,
         agentType: advisor.agentType, executorId: advisor.executorId, model: advisor.model, reasoningEffort: advisor.reasoningEffort,
       });
@@ -359,7 +360,13 @@ export async function reconcileAdvices(): Promise<void> {
         if (row.status === "running" && row.endedNote === STOPPED && advisorTurn(turnIdentity(task.id)?.role)) stopTask(task.id);
         continue;
       }
-      if (row.status !== "running") {
+      if (row.status === "failed") {
+        // 老版本没问成也欠着一笔修复：不再替用户开修，收成停下来等他；欠着的那一刻的世代记上，再请一次接得上。
+        if (row.resumeEpoch === task.directionEpoch) {
+          await patchAdvice(row, { epoch: task.directionEpoch });
+          await dropOwed(row, "顾问没有给出判断");
+        }
+      } else if (row.status !== "running") {
         // 等着摆题的不看世代：任务已经换了方向的，由摆题那一步收掉，不留一道永远等不到人的题。
         if (row.resumeEpoch === task.directionEpoch || row.status === "awaiting_user") await deliverOwed(row);
       } else if (!row.launchedAt && row.trigger !== "dispute" && task.directionEpoch === row.epoch) await launchAdvice(row);

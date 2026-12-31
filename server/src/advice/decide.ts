@@ -138,7 +138,7 @@ async function workOf(row: AdviceRow): Promise<{ text: string; recurrenceRound?:
 }
 
 /** 接下来那一笔没办成：不再挂着，留一句原因和还能怎么走。 */
-async function dropOwed(row: AdviceRow, reason: string): Promise<void> {
+export async function dropOwed(row: AdviceRow, reason: string): Promise<void> {
   if (!await takeOwed(row)) return;
   await noteAdvice(row, "alert", `顾问看完之后，${row.trigger === "manual" ? "没能把它的判断交给执行者" : "修复没能自动开始"}：${reason}。`
     + (row.trigger === "manual" ? "判断留在记录里，可以自己告诉执行者。" : reason.includes("再派一轮审查") ? "" : "要接着改就点「按意见修复」。"));

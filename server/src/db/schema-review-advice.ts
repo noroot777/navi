@@ -24,7 +24,7 @@ export const reviewAdvices = sqliteTable(
     status: text("status").notNull(),
     runId: text("run_id"),
     round: integer("round"),
-    /** 这次问的是哪几条谱系（起点编号）。「同一条谱系只问一次」按它认，没问成的那次不算。 */
+    /** 这次问的是哪几条谱系（起点编号）。「同一条谱系只问一次」按它认，没问出判断的那次不算。 */
     lineages: text("lineages", { mode: "json" }).$type<string[]>().notNull(),
     previousId: text("previous_id"),
     userNote: text("user_note"),

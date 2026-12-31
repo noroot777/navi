@@ -168,14 +168,19 @@ try {
   await put("r-owed", { launchedAt, ...said, status: "decided", decidedBy: "advisor", resumeEpoch: 0 });
   await put("r-old", { launchedAt, ...said, status: "decided", decidedBy: "advisor", resumeEpoch: -1 });
   await put("r-moved", { launchedAt, epoch: -5 });
+  // 老版本没问成也欠着一笔修复。
+  await put("r-failed", { trigger: "breaker", launchedAt, status: "failed", endedNote: "没有交卷", repairAfter: true, epoch: -3, resumeEpoch: 0 });
   await reconcileAdvices();
-  for (const id of ["r-fresh", "r-lost", "r-said", "r-owed", "r-old", "r-moved"]) await settle(id);
+  for (const id of ["r-failed", "r-fresh", "r-lost", "r-said", "r-owed", "r-old", "r-moved"]) await settle(id);
   const after = async (id: string) => [(await advices(id))[0]!.status, turnsOf(id).map((turn) => turn.who).join()];
   assert.deepEqual(await after("r-fresh"), ["decided", "advisor"], "没起跑的补起");
   assert.deepEqual(await after("r-lost"), ["failed", ""], "回合没了、没交卷：没问成");
   assert.deepEqual(await after("r-said"), ["decided", "executor"], "交过卷、自己跑完的：照卷子办");
   assert.deepEqual(await after("r-owed"), ["decided", "executor"], "欠着的那一笔补办");
   assert.deepEqual(await after("r-old"), ["decided", ""], "任务起过别的回合：不补办");
+  assert.deepEqual(await after("r-failed"), ["failed", ""], "没问成的那一笔不补修复，停下来等用户");
+  assert.deepEqual([(await advices("r-failed"))[0]!.resumeEpoch, (await fx.state("r-failed")).advices![0]!.retryable], [null, true]);
+  assert.match(fx.timeline("r-failed"), /修复没能自动开始：顾问没有给出判断。要接着改就点「按意见修复」/);
   assert.deepEqual(await after("r-moved"), ["superseded", ""], "任务换了方向：作废");
 
   // ── ④ 接力 ──

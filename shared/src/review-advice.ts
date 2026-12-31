@@ -147,6 +147,8 @@ export interface ReviewAdvice {
   overturned: { at: string; note: string | null } | null;
   /** 顾问替用户定的这一个此刻还作数，可以推翻：没被推翻过，后面也没有别的决定（或正等用户定的）取代它。 */
   overturnable: boolean;
+  /** 没问成、之后任务也没再跑过：再请一次就是接着这一次问，当时写的话（`userNote`）也接着用。 */
+  retryable: boolean;
   aftermath: ReviewAdviceAftermath | null;
   endedNote: string | null;
   createdAt: string;

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import {
   adviceBubbleText, adviceOverturnText, adviceRequestBlocker, adviceRequestable, adviceRuledText, adviceStanceLead, adviceUserPick, adviceVoidText,
-  askingAdvice, canAskAgain, overturnAction, overturnResolutions,
+  askingAdvice, canAskAgain, carriedNote, overturnAction, overturnResolutions,
 } from "../src/free-workflow/adviceModel.ts";
 import { conversationAdviceRows } from "../src/task-detail/conversationAdviceRows.ts";
 
@@ -98,6 +98,8 @@ const lost = advice({ status: "failed", endedNote: "连不上", finishedAt: at(6
 assert.equal(canAskAgain(lost, [lost], task(), state({ advices: [lost] })), true);
 assert.equal(canAskAgain(lost, [lost, decided({ id: "a2" })], task(), state()), false, "只给最近那一次");
 assert.equal(canAskAgain(mine, [mine], task(), state()), false, "有结论的不给");
+assert.equal(carriedNote([advice({ id: "a0", userNote: "旧的" }), { ...lost, retryable: true, userNote: "只看乱码" }]), "只看乱码", "接着问：上次写的话先填上");
+assert.equal(carriedNote([{ ...lost, retryable: false, userNote: "只看乱码" }]), "", "另起一次的不带");
 
 // —— 会话里一次折成一行 ——
 const event = (id, text, minute, notice) => ({ kind: "event", id, text: `〔系统〕${text}`, at: at(minute), variant: "note", notice });

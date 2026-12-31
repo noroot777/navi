@@ -104,7 +104,8 @@ export interface ReviewFacts {
   /**
    * 审查链还没出结论：最近一条在审（reviewing），或预约着下一轮（修复完自动复审、跑着时预约的首审），或这一轮刚判了
    * 转修复、收尾还没把修复意见和续审预约挂上（结算先落 stopped，收尾是之后排空的，free-review-finalization.ts）。
-   * 修之前先问顾问、没问出判断的不算：预约还挂着，可没有人会去修，等的是用户（advice/run.ts）。
+   * 修之前先问顾问、没问出判断的不算：那条链的续审预约还挂着，可没有人会去修，等的是用户（advice/run.ts）。用户之后自己
+   * 另约的审查不是那一条，照旧算。
    */
   pending: boolean;
   /** 最近一条工作区审查链：没通过（stopped = 用完轮数或停下等修，failed = 跑出错）。口径同网页 freeReviewCopy.ts。 */
@@ -130,13 +131,13 @@ async function freeReviewFacts(rows: { id: string; endedAt: string | null }[]): 
       .from(freeReviewRuns)
       .where(and(inArray(freeReviewRuns.taskId, ids), eq(freeReviewRuns.targetKind, "workspace")))
       .orderBy(desc(freeReviewRuns.createdAt)),
-    db.select({ taskId: freeWorkflowStates.taskId }).from(freeWorkflowStates)
+    db.select({ taskId: freeWorkflowStates.taskId, runId: freeWorkflowStates.reviewRunId }).from(freeWorkflowStates)
       .where(and(inArray(freeWorkflowStates.taskId, ids), eq(freeWorkflowStates.reviewArmed, true))),
     repairsBeingQueued(ids),
     db.select({ taskId: reviewAdvices.taskId, runId: reviewAdvices.runId, round: reviewAdvices.round, status: reviewAdvices.status, trigger: reviewAdvices.trigger, finishedAt: reviewAdvices.finishedAt })
       .from(reviewAdvices).where(inArray(reviewAdvices.taskId, ids)).orderBy(desc(reviewAdvices.createdAt)),
   ]);
-  const reserved = new Set(armed.map((row) => row.taskId));
+  const reserved = new Map(armed.map((row) => [row.taskId, row.runId]));
   for (const row of rows) {
     const latest = runs.find((run) => run.taskId === row.id);
     const repairing = latest?.status === "stopped" && !reviewChainVerdict(latest) && finalizing.has(latest.id);
@@ -144,7 +145,7 @@ async function freeReviewFacts(rows: { id: string; endedAt: string | null }[]): 
     const unadvised = latest?.status === "stopped" && asked?.trigger === "breaker" && (asked.status === "failed" || asked.status === "stopped")
       && asked.runId === latest.id && asked.round === latest.currentRound;
     out.set(row.id, {
-      pending: (reserved.has(row.id) && !unadvised) || latest?.status === "reviewing" || repairing,
+      pending: (reserved.has(row.id) && !(unadvised && reserved.get(row.id) === latest.id)) || latest?.status === "reviewing" || repairing,
       failed: latest?.status === "stopped" || latest?.status === "failed",
       passed: latest?.status === "passed" && latest.finishedAt ? { runId: latest.id, finishedAt: latest.finishedAt } : null,
       current: !!latest?.finishedAt && (latest.finishedAt >= (row.endedAt ?? "") || (unadvised && (asked?.finishedAt ?? "") >= (row.endedAt ?? ""))),

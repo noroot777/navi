@@ -127,3 +127,7 @@ export function canAskAgain(
   return adviceState(advice) === "failed" && advices?.at(-1)?.id === advice.id && !reviewLocked(task)
     && adviceRequestable(task) && !adviceRequestBlocker(task, state);
 }
+
+/** 再请时先填上的话：接着没问成的那一次问，就是那次写的；另起一次的是空的。 */
+export const carriedNote = (advices: readonly ReviewAdvice[] | null | undefined): string =>
+  advices?.findLast((advice) => advice.retryable)?.userNote ?? "";

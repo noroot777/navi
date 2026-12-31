@@ -11,7 +11,7 @@ import { ReplyDockRow, ReplyDockSend } from "../task-detail/ReplyDock.tsx";
 import { AdviceChoiceTable } from "./AdviceChoiceTable.tsx";
 import { AdviceMark } from "./AdviceMark.tsx";
 import {
-  adviceRequestBlocker, adviceRequestable, askingAdvice, overturnAction, overturnResolutions, runningAdvice,
+  adviceRequestBlocker, adviceRequestable, askingAdvice, carriedNote, overturnAction, overturnResolutions, runningAdvice,
 } from "./adviceModel.ts";
 import { openAdviceRequest, setAdviceDraft, submitAdviceDraft, useAdviceDraft, type AdviceDraft } from "./adviceDockStore.ts";
 import { RESOLUTIONS, choiceTip, resolvedText } from "./disputeCopy.ts";
@@ -83,7 +83,7 @@ export function useAdviceDock({ task, state, ruling, notify, onChanged, reload, 
   const blocked = adviceRequestBlocker(task, state);
   const requestItem: IconMenuItem | null = !locked && adviceRequestable(task) ? {
     label: "请顾问看方向", icon: <Compass size={15} />, blocked: !!blocked, testId: "ask-advisor",
-    onPick: () => (blocked ? notify(blocked) : openAdviceRequest(task.id)),
+    onPick: () => (blocked ? notify(blocked) : openAdviceRequest(task.id, carriedNote(state?.advices))),
   } : null;
 
   const close = () => {

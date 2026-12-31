@@ -47,7 +47,7 @@ const STAGES: Record<string, { advice: ReviewAdvice | null; task?: Partial<Task>
   live: { advice: adviceOf({ ...open, status: "running" }), task: { status: "running" }, said: "先看列表和详情各读哪一份清单。接着去看" },
   rejected: { advice: adviceOf({ stance: { kind: "reject", summary: "详情走的是另一条路。", reason: "详情只收交付的文件。", plan: null, at: at(7) } }) },
   asking: { advice: adviceOf({ status: "awaiting_user", conclusion: "requirement", decidedBy: null, decidedAt: null, question }), task: { status: "paused", question: "草稿要不要也出现？" } },
-  failed: { advice: adviceOf({ ...open, status: "failed", endedNote: "codex 起不来", finishedAt: at(6) }) },
+  failed: { advice: adviceOf({ ...open, status: "failed", endedNote: "codex 起不来", finishedAt: at(6), retryable: true, userNote: "只看乱码，不要重做布局" }) },
   void: { advice: adviceOf({ status: "superseded", conclusion: "requirement", decidedBy: null, decidedAt: null, question, endedNote: "还没有定，任务又提了一个新问题" }) },
   none: { advice: null },
 };

@@ -70,6 +70,15 @@ try {
   await page.getByRole("button", { name: /再请一次/ }).click();
   await page.getByText("请顾问看看方向对不对").waitFor();
   assert.equal(await page.locator(".advice-dock .advice-mark").count(), 0, "你去请它的那一句不是顾问说的");
+  assert.equal(await box.inputValue(), "只看乱码，不要重做布局", "上次写的话先填上，能改");
+  await box.fill("");
+  await press("请顾问看");
+  await called(1, "再请交出去");
+  assert.deepEqual(calls[0], { path: "/free-workflow/advice", body: { note: null } }, "清空了就不带");
+  await show("failed");
+  await page.locator(".task-reply-more").click();
+  await page.getByTestId("ask-advisor").click();
+  assert.equal(await box.inputValue(), "只看乱码，不要重做布局", "从「更多」进来也一样");
 
   // ② 要你拍板
   await show("asking");
