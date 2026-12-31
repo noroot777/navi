@@ -1,18 +1,11 @@
 import { useState } from "react";
 import type { ProjectView } from "@navi/shared";
-import {
-  DEFAULT_PROJECT_AVATAR, projectAvatarHash, projectInitial, type ProjectAvatar as Avatar,
-} from "@navi/shared/project-avatar";
+import { DEFAULT_PROJECT_AVATAR, projectInitial, type ProjectAvatar as Avatar } from "@navi/shared/project-avatar";
 import { apiPath } from "../lib/apiClient.ts";
 import { PROJECT_ICON_COMPONENTS, PatternArt } from "./projectAvatarArt.tsx";
+import { projectTone } from "./projectAvatarRules.ts";
 
 type Size = "dot" | "mini" | "small" | "medium" | "large" | "rail";
-
-// 项目色：头像自己设了就用它，没设按项目 id 算（前六个是彩色，第七个是灰）。
-const DEFAULT_TONES = 6;
-export function projectTone(project: Pick<ProjectView, "id">, avatar: Avatar): number {
-  return "tone" in avatar && avatar.tone !== null ? avatar.tone : projectAvatarHash(project.id) % DEFAULT_TONES;
-}
 
 export function projectAvatarImage(projectId: string, src: "repo" | "upload", version: string): string {
   return apiPath(`/projects/${encodeURIComponent(projectId)}/avatar-image?src=${src}&v=${encodeURIComponent(version)}`);
