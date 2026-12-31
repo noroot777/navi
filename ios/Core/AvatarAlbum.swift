@@ -127,7 +127,7 @@ final class AvatarAlbum {
         for file in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !names.contains(file) {
             try? FileManager.default.removeItem(at: folder.appending(path: file))
         }
-        held = held.filter { $0.key.deletingLastPathComponent() != folder || keeping.contains($0.key) }
+        held = held.filter { $0.key.deletingLastPathComponent().path != folder.path || keeping.contains($0.key) }
     }
 
     /// 同一个网址也可能换了账号，凭证算进名字里；散列过的，倒推不回去。

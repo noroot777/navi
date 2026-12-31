@@ -152,6 +152,12 @@ private actor Pictures {
     }
 }
 
+/// 交给画的都有哪些。
+private actor Drawn {
+    private(set) var all: [Data] = []
+    func add(_ data: Data) { all.append(data) }
+}
+
 @MainActor
 struct AvatarAlbumTests {
     private let shelf = URL.temporaryDirectory.appending(path: "navi-avatars-\(UUID().uuidString)")
@@ -297,6 +303,27 @@ struct AvatarAlbumTests {
         #expect(AvatarRaster.square(Self.file(.png, [Self.picture(6400, 100)])) != nil && AvatarRaster.square(Self.file(.png, [Self.picture(6500, 100)])) == nil)
         #expect(AvatarRaster.square(Data()) == nil && AvatarRaster.square(Data("<svg/>".utf8)) == nil)
         #expect(AvatarRaster.square(Self.file(.png, [Self.picture(200, 200)]).prefix(60)) == nil)
+    }
+
+    @Test func Bot的脸自己画_传上去的才问电脑() async throws {
+        defer { try? FileManager.default.removeItem(at: shelf) }
+        // 传上来的那张在 /api/uploads/<file>，第三段就是文件名。
+        await desk.put("脸.png", 200, Self.file(.png, [Self.picture(64, 64)]))
+        let drawn = Drawn(), draw: AvatarAlbum.Draw = { data in await drawn.add(data); return .init(light: Self.picture(4, 4)) }
+        let seed = BotAvatar.seed("小助手"), sent = BotAvatar.upload(file: "脸.png"), one = try project("a", icon: "v1")
+        await desk.put("a", 200, Self.file(.png, [Self.picture(64, 64)]))
+        let album = AvatarAlbum(account: account(), shelf: shelf, draw: draw)
+        for _ in 0..<2 { await album.fetch([one], bots: [seed, sent], from: api("mac")) }
+        #expect(album.picture(seed, on: api("mac")) != nil && album.picture(sent, on: api("mac")) != nil && album.picture(sent, on: api("win")) == nil)
+        #expect(await drawn.all.contains(Data(BotFaces.svg(seed: "小助手").utf8)))
+        let asked = await desk.asked.filter { $0.url!.path().contains("uploads") }
+        #expect(await desk.count == 2 && asked.count == 1)
+        #expect(asked[0].value(forHTTPHeaderField: "authorization") == "Bearer key" && asked[0].url?.query()?.contains("machine=mac") == true)
+        // 名单还没问到，先不扔；问到了没有它，才扔。
+        await album.fetch([one], bots: nil, from: api("mac"))
+        #expect(files.count == 3)
+        await album.fetch([one], bots: [seed], from: api("mac"))
+        #expect(files.count == 2 && album.picture(sent, on: api("mac")) == nil)
     }
 
     @Test func 自己分深浅色的两张都存() async throws {
