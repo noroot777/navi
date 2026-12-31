@@ -572,6 +572,8 @@ export async function resolveFreeReviewDispute(
   // 要不要再审他自己点；顾问定的没有人接手，改完不审就停在半路了。
   // `epoch`：它看的是停在这个方向世代上的任务，已经换了方向就不裁。
   advisor: { adviceId: string; reviewAgain: boolean; epoch: number } | null = null,
+  // 用户是从顾问摆的选项里点的：第几个（从 1 起）。
+  picked: number | null = null,
 ): Promise<{ resolution: FreeReviewDisputeResolution; repairError: string | null; deferredTask: Task | null }> {
   const by = advisor ? "advisor" : "user";
   const task = await freeTask(taskId);
@@ -610,7 +612,7 @@ export async function resolveFreeReviewDispute(
         isNull(freeReviewRounds.disputeSupersededAt),
       ))
       .returning({ id: freeReviewRounds.id });
-    if (rows.length && by === "user") await settleDisputeAdvice(transaction, taskId, { runId: open.run.id, round: open.round.round }, resolution);
+    if (rows.length && by === "user") await settleDisputeAdvice(transaction, taskId, { runId: open.run.id, round: open.round.round }, resolution, picked);
     if (rows.length && resolution === "upheld") {
       await forgetHeldTrigger(taskId, transaction);
       if (advisor?.reviewAgain) await armFollowUpFreeReview(taskId, open.run, at, transaction);

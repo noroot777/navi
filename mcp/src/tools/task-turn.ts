@@ -144,6 +144,7 @@ server.registerTool(
         choices: z.array(z.object({
           label: z.string(), sees: z.string(), loses: z.string(), stop: z.boolean().optional(),
           resolution: z.enum(["upheld", "withdrawn", "deferred"]).optional(),
+          dispatch: z.object({ title: z.string(), body: z.string(), base: z.enum(["trunk", "here"]).optional() }).optional(),
         })),
         recommended: z.number().int().describe("从 1 起"),
         recommendReason: z.string(),

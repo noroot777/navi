@@ -21,6 +21,7 @@ import { db } from "../db/index.js";
 import { reviewAdvices, scheduledMessages } from "../db/schema.js";
 import type { ConclusionTransaction } from "../regression-conclusion-commit.js";
 import { now } from "../util.js";
+import { dropCarvedTask, hangCarvedTask } from "./carve.js";
 
 /** 已经摆出去、还没人选的；正要摆的那一道还欠着账（`resume_epoch` 非空），不在其列。 */
 const asked = (taskId: string) => and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.status, "awaiting_user"),
@@ -51,6 +52,7 @@ async function decide(transaction: ConclusionTransaction, which: SQL, message: M
     status: "decided", decidedBy: "user", decidedAt: now(), ...decisionOf(message), decisionMessageId: message.id,
     quiet: message.id === null, briefPending: true, handedAt: null,
   }).where(eq(reviewAdvices.id, row.id));
+  if (message.chosen !== null) await hangCarvedTask(transaction, row, row.question.choices[message.chosen - 1]);
   return row.taskId;
 }
 
@@ -91,7 +93,8 @@ export async function reopenAdviceDecision(transaction: ConclusionTransaction, m
     .set({ status: "awaiting_user", decidedBy: null, decidedAt: null, chosen: null, userReply: null, decisionMessageId: null, briefPending: false })
     .where(and(eq(reviewAdvices.decisionMessageId, messageId), eq(reviewAdvices.status, "decided"), eq(reviewAdvices.decidedBy, "user"),
       eq(reviewAdvices.briefPending, true), isNull(reviewAdvices.handedAt)))
-    .returning({ id: reviewAdvices.id });
+    .returning({ id: reviewAdvices.id, taskId: reviewAdvices.taskId });
+  for (const row of reopened) await dropCarvedTask(transaction, row);
   const kept = await transaction.update(reviewAdvices).set({ overturnedAt: null, overturnNote: null, decisionMessageId: null })
     .where(and(eq(reviewAdvices.decisionMessageId, messageId), eq(reviewAdvices.decidedBy, "advisor"))).returning({ id: reviewAdvices.id });
   return reopened.length + kept.length > 0;
@@ -104,15 +107,20 @@ export async function userStoppedSince(taskId: string, since: string | null): Pr
   return !!row?.decidedAt && (since === null || row.decidedAt >= since) && row.chosen !== null && !!row.question?.choices[row.chosen - 1]?.stop;
 }
 
-/** 一条驳回由用户裁掉了（在哪个表面点的都算），对应那次顾问不再等他。`resolution` 为 null = 又派了新一轮审查，被取代。 */
+/**
+ * 一条驳回由用户裁掉了（在哪个表面点的都算），对应那次顾问不再等他。`resolution` 为 null = 又派了新一轮审查，被取代。
+ * `picked` = 他点的是顾问摆的第几个；没有（在裁定那一行、飞书上裁的）就按档记，几个选项同一档时认不出是哪一个，
+ * 所以也不替他挂那一项要另开的任务。
+ */
 export async function settleDisputeAdvice(transaction: ConclusionTransaction, taskId: string,
-  target: { runId: string; round: number }, resolution: FreeReviewDisputeResolution | null): Promise<void> {
+  target: { runId: string; round: number }, resolution: FreeReviewDisputeResolution | null, picked: number | null = null): Promise<void> {
   const rows = await transaction.select().from(reviewAdvices).where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.trigger, "dispute"),
     eq(reviewAdvices.runId, target.runId), eq(reviewAdvices.round, target.round), eq(reviewAdvices.status, "awaiting_user")));
   for (const row of rows) {
-    const at = row.question?.choices.findIndex((choice) => choice.resolution === resolution) ?? -1;
+    const at = picked !== null ? picked - 1 : row.question?.choices.findIndex((choice) => choice.resolution === resolution) ?? -1;
     await transaction.update(reviewAdvices).set(resolution
       ? { status: "decided", decidedBy: "user", decidedAt: now(), chosen: at < 0 ? null : at + 1 }
       : { status: "superseded", endedNote: "还没有定，又派了新一轮审查" }).where(eq(reviewAdvices.id, row.id));
+    if (picked !== null) await hangCarvedTask(transaction, row, row.question?.choices[at]);
   }
 }
