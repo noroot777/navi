@@ -31,6 +31,7 @@ import { startTeam } from "./team/session.js";
 import { workerPreambleFor } from "./team/dispatch.js";
 import { reopenAcceptedStage } from "./task-stage.js";
 import { reviewProtocolFor } from "./review-prompts.js";
+import { discussionResultsFor } from "./discussion-result.js";
 import { peerNoticeFor } from "./peer-context.js";
 import { recordTurnStart } from "./turn-output.js";
 import { abortFrozen, freezeFacts, startGuard, takeFreeze, type StartOrigin } from "./turn-freeze.js";
@@ -235,7 +236,7 @@ async function runHeldTask(
     // 对话记录还在盘上，同样该告知。prev 传 undefined（这个智能体自己没跑过），
     // 于是在场的都算新面孔；任务里只有它自己时返回空串，fresh run 一如往常。
     const priorSessions = await db.select().from(sessions).where(eq(sessions.taskId, taskId));
-    const peerNotice = peerNoticeFor({ taskId, self: agentType, all: priorSessions, prev: undefined });
+    const peerNotice = peerNoticeFor({ taskId, self: agentType, all: priorSessions.filter((s) => s.role !== "discussion"), prev: undefined });
     // 一次性前言(接力前言 + 补交的答复,见 undelivered-replies.ts)。fresh run 这条路同样要投:
     // 会话文件没随任务到货、或换了智能体新开会话时,第一次跑走的正是这里(续跑那条路在 orchestrator.ts)。
     const notices = reviewTask ? NO_ONE_SHOT_NOTICES : oneShotNotices(task);
@@ -251,7 +252,7 @@ async function runHeldTask(
       reviewProtocol,
       handoffNotice: notices.handoff,
       carried: notices.carried,
-      peerNotice,
+      peerNotice: peerNotice + (reviewTask ? "" : await discussionResultsFor(taskId)),
       objective: autoTitle ? TITLE_HINT + objective : objective,
     });
     const cli = await prepareCliInvocation({ ...task, status: "running" }, agentType, commandText, profileId, runOwner ?? null, { resetPlan: true });

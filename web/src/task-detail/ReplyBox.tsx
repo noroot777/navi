@@ -239,7 +239,7 @@ export function ReplyBox({
     draft,
     taskId: task.id,
     projectId: task.projectId,
-    callable: registeredTypes,
+    callable: calling.discussionFull ? [] : registeredTypes,
     profilesReady,
     profilesFailed,
     disabled: gate.mute || commandActive || !!take,
@@ -295,7 +295,7 @@ export function ReplyBox({
 
   // 选中一个智能体：把 @xxx 从正文里摘掉（它是指令不是内容），叫上他——胶囊换成他（上次对他用的那一套），
   // 框顶多出「他来做什么」那一行，默认停在「问一句」。叫着人时再 @ 只是换人，做法不变；讨论时再 @ 是再叫一个
-  // （三方）。
+  // （补齐第二位）。
   const pickMention = (agent: AgentType) => {
     setValue((current) => current.replace(/@[^\s@]*$/, ""));
     mention.reset();

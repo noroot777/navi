@@ -253,7 +253,7 @@ export function TaskComposerPanel({
     linkNotes: true,
     label: "叫一个智能体，或引用随手记、文件",
     agents: {
-      match: (token) => (/^[a-z0-9_-]*$/i.test(token) ? calling.callable.filter((type) => type.startsWith(token.toLowerCase())) : []),
+      match: (token) => (!calling.discussionFull && /^[a-z0-9_-]*$/i.test(token) ? calling.callable.filter((type) => type.startsWith(token.toLowerCase())) : []),
       onPick: (agent) => pickAgent(agent as AgentType),
     },
     onPicked: () => textareaRef.current?.focus(),

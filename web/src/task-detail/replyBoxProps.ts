@@ -82,7 +82,7 @@ export type ReplyBoxProps = {
   /** 托盘里「某某名下已全部停下」点过去打开那一条。 */
   onOpenTask?: (taskId: string) => void;
   /**
-   * `@` 了人之后的「讨论」：叫上的人（`people`，一到两个）和这条任务的执行器来回几段（replyDiscuss.ts）。失败就抛，
+   * `@` 了人之后的「讨论」：选定的两位（`people`）来回几段（replyDiscuss.ts）。失败就抛，
    * 框里的人、轮数和字都留着。不给 = 这里开不了讨论（团队执行者、审查任务、预设工作流的任务）。
    */
   onDiscuss?: (input: { topic: string; attachments: string[]; rounds: DiscussionRounds; people: MentionTarget[] }) => Promise<void>;

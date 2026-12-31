@@ -77,6 +77,15 @@ const STAGES = {
       prompt("【讨论说完了 · 写合稿】claude、codex 谈了 3 段，各方表态谈拢了。", 5),
       "合稿：先修泄漏，再给收尾每一步加时限；还留着的分歧：无。", end(6)].join("\n"),
   },
+  pair: {
+    discussion: discussionOf("d-pair", {
+      participants: participants.map((p) => ({ ...p, host: false, guestId: p.agentType + "-guest" })) as TaskDiscussion["participants"],
+      status: "finished", outcome: "rounds", finishedAt: at(6),
+      turns: [turn(1, "codex-guest", "done", "第一段意见"), turn(2, "claude-guest", "done", "第二段意见"),
+        turn(3, "codex-guest", "done", "优先修泄漏"), turn(4, "claude-guest", "done", "优先加时限")] as never,
+    }),
+    output: [START("d-pair"), mark("d-pair", "end", "讨论结束", 6)].join("\n"),
+  },
   failed: {
     discussion: discussionOf("d-failed", {
       status: "failed", note: "claude 第 2 段被停下或异常结束", finishedAt: at(4),
@@ -146,6 +155,7 @@ createRoot(document.getElementById("root")!).render(
       <Stage name="live" pane />
       <Stage name="done" pane />
       <Stage name="failed" />
+      <Stage name="pair" />
     </Page>
   </StrictMode>,
 );

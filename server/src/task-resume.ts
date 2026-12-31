@@ -179,7 +179,7 @@ async function resumeOrRunClaimedTask(taskId: string, opts: ResumeOptions): Prom
     actingUserId: acting ?? null,
   })) return;
   const prev = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))
-    .filter((s) => s.agentType === agent)
+    .filter((s) => s.agentType === agent && s.role !== "discussion")
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .at(0);
   // 删过消息的会话(contextRebuildAt)即便 cliSessionId 已置空(接力导入、会话失效)也走续聊:

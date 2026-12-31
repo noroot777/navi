@@ -50,14 +50,11 @@
   font-size: var(--t-xs);
   box-shadow: var(--surface-shadow);
 }
-.discuss-host, .discuss-guest, .discuss-add, .discuss-add button, .discuss-guest > button {
+.discuss-guest, .discuss-add, .discuss-add button, .discuss-guest > button {
   display: flex;
   align-items: center;
   gap: 6px;
 }
-.discuss-host { padding: 2px 6px; color: var(--muted); }
-.discuss-host span { flex: 1; overflow-wrap: anywhere; }
-.discuss-host em { font-style: normal; }
 .discuss-guest .run-target-picker { flex: 1; }
 .discuss-add { padding-top: 6px; border-top: 1px solid var(--line); flex-wrap: wrap; gap: 2px; }
 .discuss-add button, .discuss-guest > button {

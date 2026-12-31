@@ -12,14 +12,15 @@ import { useFreeWorkflowSnapshot } from "./useFreeWorkflowState.ts";
  * 一场讨论的概览：一段一行，左边写谁、右边是那一段的一句话，点一行左侧抽屉停在那一段。会话里那颗气泡就地
  * 摊开的、「审议」格里那一段，是这同一个组件（画法同辩论，都是 TalkOverview）。
  */
-export function DiscussionOverview({ discussion, onOpen }: { discussion: TaskDiscussion; onOpen?: (seq: number) => void }) {
+export function DiscussionOverview({ discussion, onOpen, finalOnly }: { discussion: TaskDiscussion; finalOnly?: boolean; onOpen?: (seq: number) => void }) {
+  const segments = discussionSegments(discussion);
   return (
     <>
       <DiscussionLost discussion={discussion} />
       <TalkOverview
-        label="讨论概览"
+        label={finalOnly ? "双方最终意见" : "讨论概览"}
         className={discussion.participants.some((person) => person.label) ? "is-named has-models" : "is-named"}
-        segments={discussionSegments(discussion)}
+        segments={finalOnly ? segments.slice(-discussion.participants.length) : segments}
         waiting={discussionWaiting(discussion)}
         onOpen={onOpen}
       />

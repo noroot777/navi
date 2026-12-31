@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { AgentExecutorProfile, AgentType, DiscussionRounds } from "@navi/shared";
-import { discussionTargets, duplicateDiscussionTarget, MAX_DISCUSSION_GUESTS } from "@navi/shared/discussion";
+import { discussionTargets, duplicateDiscussionTarget, DISCUSSION_SIZE } from "@navi/shared/discussion";
 import { useProviders } from "../lib/modelCatalog.ts";
 import { sameExecutor } from "@navi/shared/executors";
 import type { CreateReviewChoice } from "@navi/shared/review-on-create";
@@ -65,12 +65,13 @@ export function useReplyCall({ host, ability, profiles, state }: {
     current?.verb === "discuss" ? editDiscussPerson(current, index, person) : current);
   const addPerson = (agent: AgentType) => setCall((current) => {
     if (current?.verb !== "discuss") return current;
-    const index = Math.min(discussPeople(current).length, MAX_DISCUSSION_GUESTS - 1);
+    const index = discussPeople(current).length;
+    if (index >= DISCUSSION_SIZE) return current;
     return editDiscussPerson(current, index, known(rememberedTarget(agent)));
   });
   const participants = call?.verb === "discuss"
-    ? [...discussPeople(call).map((person) => ({ ...person, agentType: person.agent })), host] : [];
-  const discussionHold = participants.length ? duplicateDiscussionTarget(discussionTargets(participants,
+    ? discussPeople(call).map((person) => ({ ...person, agentType: person.agent })) : [];
+  const discussionHold = participants.length === 1 ? "请选择另一位讨论者" : participants.length ? duplicateDiscussionTarget(discussionTargets(participants,
     profiles.map((profile) => ({ ...profile, providerModel: providers.find((p) => p.id === profile.providerId)?.model })))) : null;
   const setRounds = (rounds: DiscussionRounds) => {
     rememberDiscussRounds(rounds);
@@ -117,8 +118,9 @@ export function useReplyCall({ host, ability, profiles, state }: {
 
   return {
     call,
+    discussionFull: participants.length >= DISCUSSION_SIZE,
     self: !!call && (dispatchable || ability.discussable) && selfOf(call.target.agent),
-    start, pend, picking, restore, setVerb, setBase, setReview, addPerson, editPerson, discussionHold, host, setRounds, commitTarget, commitEffort, cancel, drop, sent,
+    start, pend, picking, restore, setVerb, setBase, setReview, addPerson, editPerson, discussionHold, setRounds, commitTarget, commitEffort, cancel, drop, sent,
     /** 只记住这一套、不动叫着的人（新建框：叫的人跟草稿一起由提交结算去清，见 DraftStore 的 settleSubmission）。 */
     remember,
   };

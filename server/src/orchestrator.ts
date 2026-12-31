@@ -39,6 +39,7 @@ import { writeSystemNote } from "./turn-system-note.js";
 import { isMonitorWakeTurn, recordSystemResumeTurn, recordUserConversationTurn } from "./conversation-turn.js";
 import { workerPreambleFor } from "./team/dispatch.js";
 import { clearAcceptedSnapshot, peekAcceptedStage } from "./task-stage.js";
+import { discussionResultsFor } from "./discussion-result.js";
 import { peerNoticeFor } from "./peer-context.js";
 import { reseedHistory } from "./history-reseed.js";
 import { clearOnAcceptance, NO_ONE_SHOT_NOTICES, oneShotNotices } from "./undelivered-replies.js";
@@ -284,8 +285,6 @@ export async function continueTask(
     if (advice?.told) inputSettlement.whenAccepted(advice.told);
     const project = (await db.select().from(projects).where(eq(projects.id, task.projectId))).at(0);
 
-    // 这一轮续哪一条会话行(同一位智能体可能有好几条;接不接得上还要看 CLI 配置目录与
-    // codex 版本守卫)——判据与两处持久说明都在 turn-session-pick.ts。
     // Bot：起跑前补压缩、判瘦身（标了重建，下面挑会话时就换新 CLI 会话），见 bot/context-turn.ts。
     if (bot) await prepareBotTurn(bot, agent);
     const { all, prev, resuming, reseed } = await pickTurnSession({
@@ -371,12 +370,14 @@ export async function continueTask(
     // Bot 的新上下文（含删过消息后的重建）一律按它自己的四层拼（bot/turn.ts），同时给这条会话行记下回合序号。
     const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible, attachments: opts.byBackend ? [] : opts.attachments,
       prepare: async (confine) => await ex.prepareConfine?.(confine, { cwd, env: runEnv }) ?? confine });
-    const history = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
+    const context = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
+    const history = !bot && !summoned && !sideTurn && !verifying
+      ? context + await discussionResultsFor(taskId, cliResume ? prev : undefined) : context;
     const prompt = nativeCommand
       ? promptedUserTurnText
       : planning ? PLANNING_TURN(craft, history + promptedUserTurnText, agent)
       : assembleTurnPrompt({
-        invite: invited && !botFrame ? COLLAB_INVITE : "",
+        invite: invited && !botFrame && !opts.discussionGuestId ? COLLAB_INVITE : "",
         brief: botFrame ? botFrame.brief : invitedTaskBrief(task.body, invited, verifying),
         handoffNotice: notices.handoff,
         carried: notices.carried,
@@ -385,7 +386,7 @@ export async function continueTask(
         history,
         userText: promptedUserTurnText,
         workspaceReset: (workspaceReset ? WORKSPACE_RESET(cwd) : "") + workspaceMoved,
-        completion: botFrame ? botFrame.completion : opts.advisorTurn ? "" : (followUpFrom
+        completion: botFrame ? botFrame.completion : opts.advisorTurn || opts.discussionGuestId ? "" : (followUpFrom
           ? FOLLOW_UP_REMINDER(taskId, followUpFrom, sharedTeamWorker, verifying, railNote, freeWorkflow)
           : COMPLETION_REMINDER(taskId, sharedTeamWorker, verifying, freeWorkflow))
           + (superseded ? questionSupersededNote(superseded) : "") + (advice?.note ?? ""),
@@ -562,6 +563,7 @@ export async function continueTask(
     const out = createWriteStream(join(runDir, `${sessId}.md`), { flags: "a" });
     await claimTranscript(out, { taskId, sessionId: sessId, turnStartedAt: turnStart });
     const noteTarget = { out, taskId, sessionId: sessId, role: rowRole, agentType: agent, at: turnStart };
+    if (opts.discussionStart) writeSystemNote(noteTarget, opts.discussionStart.text, opts.discussionStart.notice);
     // Backend-initiated 继续 (incl. 重试's carry-on): a 〔系统〕 trace carrying who resumed it, NOT a 你→ reply.
     const resume = turnResumeTrace(opts, sideTurn, cliResume);
     if (resume) {
