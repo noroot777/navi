@@ -554,6 +554,8 @@ export interface FreeWorkflowState {
     /** 非空 = 这是自动复审链的续轮预约（修复回合正常结束后在该 run 上续下一轮）。 */
     runId: string | null;
   };
+  /** 预约槽的版本，每存一次、清一次都换；从没约过、审过是 null。见 `FreeReviewReservationVersion`。 */
+  reviewReservationVersion?: string | null;
   /**
    * 此刻在跑的是**审查/验证旁路回合**（只读工作区、写报告、给结论，不产出新一版代码）。
    *
@@ -579,6 +581,14 @@ export interface FreeReviewDispatchInput {
   note?: string | null;
   /** 本次审查的执行器覆盖；缺省/null = 就按审查者自己的配置跑。 */
   override?: FreeReviewExecutorOverride | null;
+}
+
+/**
+ * 改 / 取消预约时带上「我看到的是哪一版」（`reviewReservationVersion`）：对不上就拒绝，
+ * 迟到的旧请求盖不掉后来存的那份。不带 = 不核对。
+ */
+export interface FreeReviewReservationVersion {
+  version?: string | null;
 }
 
 /**

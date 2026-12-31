@@ -21,8 +21,8 @@ enum TaskMoves {
     static func make(_ move: TaskItem.Move, _ task: TaskItem, _ desk: Desk) async -> Notice? {
         do {
             switch move {
-            case .run: try await desk.api.run(task.id)
-            case .retry: try await desk.api.retry(task.id)
+            case .run: try await desk.api.run(task.id); desk.ran()
+            case .retry: try await desk.api.retry(task.id); desk.ran()
             case .stop: try await desk.api.stop(task.id)
             }
             await desk.refresh()

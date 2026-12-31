@@ -1,10 +1,10 @@
 // iOS 发布脚本里能不碰 Xcode 就查的部分。跑：node ios/scripts/test-release.mjs
 // 钉住：缺哪样配置说哪样；没签名的那一种不带任何账号；带密钥时打包和上传用的是同一把；上传才是 upload；构建号只增不减；
-// 工程里只有一个版本号，不带任何人的团队。
+// 工程里只有一个版本号，不带任何人的团队；两份配置都带着推送能力，签出来没有就不往外传。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { archiveArgs, buildNumber, exportArgs, exportOptions, marketingVersion, readRelease } from "./release.mjs";
+import { archiveArgs, buildNumber, canPush, exportArgs, exportOptions, marketingVersion, readRelease } from "./release.mjs";
 
 const team = { teamId: "ABCDE12345" };
 const key = { keyId: "K1", issuerId: "I1", keyPath: "~/.config/navi/k.p8" };
@@ -39,5 +39,10 @@ assert.match(marketingVersion(project), /^\d+\.\d+\.\d+$/);
 assert.throws(() => marketingVersion("MARKETING_VERSION = 1.0.0;\nMARKETING_VERSION = 1.0.1;"), /1\.0\.0、1\.0\.1/);
 assert.match(project, /PRODUCT_BUNDLE_IDENTIFIER = dev\.navi\.mobile;/);
 assert.doesNotMatch(project, /DEVELOPMENT_TEAM/, "团队只在发布时给，不进仓库");
+assert.equal(project.match(/CODE_SIGN_ENTITLEMENTS = Navi\.entitlements;/g)?.length, project.match(/PRODUCT_BUNDLE_IDENTIFIER = /g).length, "调试和正式都带着推送能力");
+const entitlements = readFileSync(new URL("../Navi.entitlements", import.meta.url), "utf8");
+assert.match(entitlements, /<string>development<\/string>/, "写成 production 的话，Release 没法直接装到手机上");
+assert.ok(canPush(entitlements) && canPush("<dict><key>aps-environment</key><string>production</string></dict>"));
+assert.ok(!canPush("") && !canPush("<dict><key>application-identifier</key><string>production</string></dict>"));
 
-console.log("PASS iOS release: config errors name what is missing, unsigned builds carry no account, archive and upload share one key, and build numbers only grow");
+console.log("PASS iOS release: config errors name what is missing, unsigned builds carry no account, archive and upload share one key, build numbers only grow, and every build carries push");

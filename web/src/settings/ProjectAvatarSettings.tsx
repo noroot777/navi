@@ -6,8 +6,8 @@ import {
 } from "@navi/shared/project-avatar";
 import { UploadSimple } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
-import { ProjectAvatar, projectTone } from "../workspace/ProjectAvatar.tsx";
-import { patternSeeds } from "../workspace/projectAvatarArt.tsx";
+import { ProjectAvatar } from "../workspace/ProjectAvatar.tsx";
+import { patternSeeds, projectTone } from "../workspace/projectAvatarRules.ts";
 import "./project-avatar.css";
 
 // 项目设置「头像」一节（样机 docs/demos/bot-sidebar/v5）。上面一排六类，下面是这一类的选项；点了就存，跟开关一样

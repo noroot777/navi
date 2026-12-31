@@ -63,6 +63,9 @@ export function marketingVersion(project) {
   return found[0];
 }
 
+/** 签进包里的能力（codesign 打出来的 plist）里有没有推送。少了它，装上以后拿不到令牌，通知一条都收不到。 */
+export const canPush = (entitlements) => /<key>aps-environment<\/key>\s*<string>(development|production)<\/string>/.test(entitlements);
+
 function xcodebuild(title, args, log) {
   console.log(`· ${title}`);
   const out = openSync(log, "a");
@@ -98,6 +101,8 @@ function main() {
   console.log(`Navi ${version}（${build}）`);
   xcodebuild("编译打包", archiveArgs(archive, build, release), log);
   if (unsigned) return console.log(`打得出来，没签名：${archive}`);
+  const signed = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", join(archive, "Products/Applications/Navi.app")], { encoding: "utf8" });
+  if (!canPush(signed.stdout ?? "")) throw new Error("打出来的包没带推送能力，传上去会收不到通知。看看 ios/Navi.entitlements，和开发者网站上 dev.navi.mobile 勾没勾 Push Notifications");
   const options = join(dir, "export.plist");
   writeFileSync(options, exportOptions(release.teamId, upload));
   xcodebuild(upload ? "上传" : "导出", exportArgs(archive, dir, options, release), log);

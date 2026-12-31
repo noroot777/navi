@@ -2,18 +2,26 @@ import Foundation
 
 struct Project: Decodable, Sendable, Hashable, Identifiable {
     struct Health: Decodable, Sendable, Hashable { var isRepo: Bool }
+    private struct RepoIcon: Decodable { var version: String }
     var id: String
     var name: String
+    var avatar: ProjectAvatar
+    /// 仓库里找到的那张图标的版本；没找到、或者电脑还不会找，是 nil。
+    var repoIcon: String?
     var useWorktreeDefault: Bool
     var isRepo: Bool
+    var createdAt: Date
 
-    enum CodingKeys: CodingKey { case id, name, useWorktreeDefault, health }
+    enum CodingKeys: CodingKey { case id, name, avatar, repoIcon, useWorktreeDefault, health, createdAt }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         name = c.maybe(.name) ?? ""
+        avatar = c.maybe(.avatar) ?? .repo
+        repoIcon = c.maybe(.repoIcon, as: RepoIcon.self)?.version
         useWorktreeDefault = c.maybe(.useWorktreeDefault) ?? true
         isRepo = c.maybe(.health, as: Health.self)?.isRepo ?? false
+        createdAt = c.date(.createdAt) ?? .distantPast
     }
 }
 

@@ -82,6 +82,7 @@ private struct Stretches: View {
     var loose: Bool
     var select: (String) -> Void
     @Environment(FoldGround.self) private var ground
+    @Environment(\.foldCeiling) private var ceiling
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.legibilityWeight) private var weight
     @ScaledMetric(relativeTo: .callout) private var scale = 1.0
@@ -99,7 +100,7 @@ private struct Stretches: View {
             }
         }
         .padding(.top, slots.slack)
-        .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView(axis: .vertical)).minY < 0 } action: { above = $0 }
+        .onGeometryChange(for: Bool.self) { [ceiling] in $0.frame(in: .scrollView(axis: .vertical)).minY < ceiling } action: { above = $0 }
         .onChange(of: stretches) { slots.changed($0, $1) }
         .onChange(of: size) { slots.resized() }
         .onChange(of: weight) { slots.resized() }
@@ -134,6 +135,7 @@ private struct StretchView: View {
     var live: Bool
     var select: (String) -> Void
     var measure: (CGFloat) -> Void
+    @Environment(\.foldCeiling) private var ceiling
 
     private enum Reach { case near, between, far }
     private struct Place: Equatable { var reach: Reach; var above: Bool }
@@ -152,10 +154,10 @@ private struct StretchView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: slot.drawn && slot.measured ? nil : slot.height, alignment: .top)
-        .onGeometryChange(for: Place.self) { view in
+        .onGeometryChange(for: Place.self) { [ceiling] view in
             let me = view.frame(in: .scrollView(axis: .vertical)), room = view.bounds(of: .scrollView(axis: .vertical))?.height ?? 0
             let away = max(-me.maxY, me.minY - room)
-            return Place(reach: away < room ? .near : away < room * 2 ? .between : .far, above: me.minY < 0)
+            return Place(reach: away < room ? .near : away < room * 2 ? .between : .far, above: me.minY < ceiling)
         } action: { place in
             slot.above = place.above
             // 一屏以内画，两屏以外才收：在边上来回挪不反复画。

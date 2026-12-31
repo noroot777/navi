@@ -2,11 +2,11 @@ import SwiftUI
 
 @main
 struct NaviApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
         WindowGroup {
-            RootView().environment(model).tint(Theme.ink).tapAwayEndsTyping()
+            RootView().environment(delegate.model).tint(Theme.ink).tapAwayEndsTyping()
         }
     }
 }
@@ -26,6 +26,26 @@ struct RootView: View {
         var connection: ObjectIdentifier?
     }
 
+    private struct Seen: Equatable {
+        var active: Bool
+        var note: PushNote?
+    }
+
+    /// 两台电脑上可能有编号一样的任务、分组：换了电脑就是另一页，页面里记着的、正要发出去的都不带过去。
+    private struct Page: Hashable {
+        var desk: ObjectIdentifier
+        var route: Route
+    }
+
+    @ViewBuilder private func page(_ route: Route, on desk: Desk) -> some View {
+        switch route {
+        case .task(let id): TaskView(desk: desk, id: id)
+        case .subtasks(let id): SubtasksView(desk: desk, id: id)
+        case .batches: BatchesView(desk: desk)
+        case .settings, .connect: EmptyView()
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
         NavigationStack(path: $model.path) {
@@ -34,14 +54,15 @@ struct RootView: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .task(let id): if let desk = model.connection?.desk { TaskView(desk: desk, id: id) }
-                case .subtasks(let id): if let desk = model.connection?.desk { SubtasksView(desk: desk, id: id) }
-                case .batches: if let desk = model.connection?.desk { BatchesView(desk: desk) }
                 case .settings: SettingsView()
                 case .connect: ConnectView()
+                case .task, .subtasks, .batches:
+                    if let desk = model.connection?.desk { page(route, on: desk).id(Page(desk: ObjectIdentifier(desk), route: route)) }
                 }
             }
         }
+        .id(model.sweep)
+        .overlay { if model.reaching != nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.background) } }
         .alert(model.notice?.title ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }), presenting: model.notice) { _ in
         } message: { Text($0.message) }
         // 只在看着的时候拉；回到前台当场补一轮。
@@ -49,12 +70,14 @@ struct RootView: View {
             guard phase == .active, let connection = model.connection else { return }
             while !Task.isCancelled {
                 await connection.refresh()
+                // 不等它：一张画得慢的图别拖住下一轮列表。
+                if let desk = connection.desk, desk.loaded, desk.trouble == nil { Task { await connection.avatars.fetch(desk.projects, from: desk.api) } }
                 try? await Task.sleep(for: onTask && connection.desk?.trouble == nil ? Self.behind : Self.every)
             }
         }
-        // 换了一台电脑：开着的任务是上一台的，退回列表。设置和连接页留着，换连接就发生在那里。
-        .onChange(of: model.connection?.desk.map(ObjectIdentifier.init)) {
-            if model.path.first != .settings && model.path.first != .connect { model.path = [] }
+        .task(id: Seen(active: phase == .active, note: model.watching)) {
+            if phase == .active, let note = model.watching { await ApplePhone.shared.sweep(note) }
         }
+        .onChange(of: phase) { if phase == .active { model.notifier.refresh() } }
     }
 }
