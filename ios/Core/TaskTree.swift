@@ -68,7 +68,7 @@ struct TaskTree: Sendable {
         let cutoff = now.addingTimeInterval(-Self.keepsFresh)
         let roots = members.filter { forest.host[$0.id] == nil }.map { task in
             let family = forest.family(task)
-            return (task: task, latest: family.map(\.updatedAt).max()!, stale: lineage.tally(of: task)?.signal == nil && family.allSatisfy { $0.updatedAt < cutoff && !keepsVisible($0) })
+            return (task: task, latest: family.map(\.updatedAt).max()!, stale: family.allSatisfy { $0.updatedAt < cutoff && !keepsVisible($0) })
         }
         // 不是置顶的按整棵最近的动静排。
         let tasks = (roots.filter { $0.task.pinnedAt != nil } + roots.filter { $0.task.pinnedAt == nil }.sorted { $0.latest > $1.latest }).map(\.task)
@@ -78,9 +78,10 @@ struct TaskTree: Sendable {
         return Section(id: id, kind: kind, all: tasks, members: members, hidden: hidden)
     }
 
-    /// 标出来的和留下来的必须是同一批：等你验收、失败、等你指挥的，多旧都不藏。
+    /// 标出来的和留下来的必须是同一批：等你验收、失败、等你指挥的，还有名下有事的，多旧都不藏。
     private func keepsVisible(_ task: TaskItem) -> Bool {
         let team = lineage.workers(of: task)
         return task.pinnedAt != nil || task.status == .failed || task.needsYourCommand(workers: team) || task.awaitsAcceptance(workers: team)
+            || lineage.tally(of: task)?.signal != nil
     }
 }

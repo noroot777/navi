@@ -41,6 +41,8 @@ export async function lineageSamples({ task, ago, NOW }) {
     named({ 顶: { ...settled }, 置顶的子: { ...settled, pinnedAt: 3, dispatchedBy: "顶" }, 置顶: { ...settled, pinnedAt: 9 }, 子: { dispatchedBy: "置顶", status: "running" }, 孤: { ...settled, pinnedAt: 5, dispatchedBy: "删了的" }, 旁: {} }),
     // 成环、自己派自己。
     named({ 甲: { dispatchedBy: "乙" }, 乙: { dispatchedBy: "甲", status: "running" }, 丙: { dispatchedBy: "乙" }, 自己: { dispatchedBy: "自己" } }),
+    // 环上拆到顶层的那条自己在跑，多旧都不收。
+    named({ 甲: { dispatchedBy: "乙", status: "running", updatedAt: ago(48) }, 乙: { ...settled, dispatchedBy: "甲" }, 旁: { updatedAt: ago(1) } }),
     // 接力出去的不留行，它名下的上来；老电脑不说谁派的，照旧平铺。
     named({ 顶: { handoff: { direction: "out", pending: false } }, 子: { dispatchedBy: "顶" }, 平铺: {} }),
   ];
