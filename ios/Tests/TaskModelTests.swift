@@ -220,25 +220,25 @@ struct TaskModelTests {
         let old = #"{"rounds":[{"round":1,"where":"inline","reviewTaskStatus":"done","conclusion":"verified","reportMarkdown":"好","screenshots":[]}]}"#
         let free = Self.task(more: #","workflowMode":"free""#)
         let (mac, desk, model) = await open(["/tasks": "[\(free)]", "/tasks/t": free, "/tasks/t/review": old, "/tasks/t/free-workflow": #"{"reviews":[\#(run)]}"#])
-        #expect(model.rounds.map(\.id) == ["1-inline", "r1:1"] && model.rounds.map(\.label) == ["已通过", "未通过"], "同是第 1 轮，分得清")
+        #expect(model.review.rounds.map(\.id) == ["1-inline", "r1:1"] && model.review.rounds.map(\.label) == ["已通过", "未通过"], "同是第 1 轮，分得清")
         await mac.forget()
-        for round in model.rounds { _ = try await desk.api.screenshot("t", of: round, name: "a b.png") }
+        for round in model.review.rounds { _ = try await desk.api.screenshot("t", of: round, name: "a b.png") }
         #expect(await mac.seen == ["/tasks/t/review/file?name=a%20b.png&round=1", "/tasks/t/free-workflow/review-file?name=a%20b.png&round=1&run=r1"])
 
         // 一处没读成：另一处的照样在，没读成的那处留着上回的，并且说一句。
         await mac.fail("/tasks/t/free-workflow", 500)
         await mac.put("/tasks/t/review", old.replacing("verified", with: "verify_failed"))
         await model.refresh()
-        #expect(model.rounds.map(\.label) == ["未通过", "未通过"] && model.reviewProblem != nil)
+        #expect(model.review.rounds.map(\.label) == ["未通过", "未通过"] && model.review.problem != nil)
         let fresh = TaskModel(id: "t", desk: desk)
         await fresh.refresh()
-        #expect(fresh.rounds.map(\.id) == ["1-inline"] && fresh.reviewProblem != nil)
+        #expect(fresh.review.rounds.map(\.id) == ["1-inline"] && fresh.review.problem != nil)
         await mac.fail("/tasks/t/free-workflow", nil)
         await model.refresh()
-        #expect(model.rounds.count == 2 && model.reviewProblem == nil)
+        #expect(model.review.rounds.count == 2 && model.review.problem == nil)
 
         let (plain, _, other) = await open(["/tasks/t/review": old])
-        #expect(other.rounds.count == 1)
+        #expect(other.review.rounds.count == 1)
         #expect(await !plain.seen.contains("/tasks/t/free-workflow"), "不是自由工作流的，去问会被回绝")
     }
 

@@ -176,7 +176,7 @@ try {
     continueRun: async () => { throw new Error("本用例只走新建审查链"); },
     startNew: async (input: { reviewerId: string; slotToken: string }) => {
       await reserveRollback({
-        reviewerId: reviewer.id, checkMode: "syntax", retryLimit: 3,
+        reviewerId: reviewer.id, checkMode: "syntax", retryLimit: 20, // 手填的上限，读回来得是原数
         note: "清槽前抢先保存", override: rollbackOverride,
       });
       await clearReservationForDispatch("free-rollback-task", {
@@ -193,7 +193,7 @@ try {
     armed: raced.reviewReservation.armed, checkMode: raced.reviewReservation.checkMode,
     retryLimit: raced.reviewReservation.retryLimit, note: raced.reviewReservation.note,
     override: raced.reviewReservation.override,
-  }, { armed: true, checkMode: "syntax", retryLimit: 3, note: "清槽前抢先保存", override: rollbackOverride },
+  }, { armed: true, checkMode: "syntax", retryLimit: 20, note: "清槽前抢先保存", override: rollbackOverride },
     "派审清槽不得抹掉消费之后、清槽之前保存的新预约");
 
   // 已完成任务的续聊漏调 complete_task，仍按用户预约开审，任务完成确认另行记账。

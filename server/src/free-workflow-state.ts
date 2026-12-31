@@ -11,7 +11,7 @@ import type {
   FreeWorkflowState,
   TaskStatus,
 } from "@navi/shared";
-import { FREE_REVIEW_CHECK_MODES } from "@navi/shared/free-workflow";
+import { FREE_REVIEW_CHECK_MODES, MAX_FREE_REVIEW_RETRIES } from "@navi/shared/free-workflow";
 import { asc, desc, eq, inArray } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { bus } from "./bus.js";
@@ -73,7 +73,7 @@ function storedCheckMode(value: string | null | undefined): FreeReviewCheckMode 
 }
 
 function storedRetryLimit(value: number | null | undefined): number {
-  return Number.isInteger(value) && Number(value) >= 0 && Number(value) <= 5 ? Number(value) : 1;
+  return Number.isInteger(value) && Number(value) >= 0 && Number(value) <= MAX_FREE_REVIEW_RETRIES ? Number(value) : 1;
 }
 
 function taskExecutionStatus(status: TaskStatus): Exclude<FreeWorkflowExecutionStatus, "running"> {

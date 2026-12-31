@@ -12,6 +12,8 @@ struct TaskView: View {
     @State private var stuck: Stuck?
     @State private var selecting: Selecting?
     @State private var machines = false
+    /// 派审查的那张表单开着。
+    @State private var reviewing = false
     @State private var ground = FoldGround()
     @State private var away = false
     /// 正在答提问：底下的回复框让开，键盘上面只留一个框。
@@ -54,6 +56,12 @@ struct TaskView: View {
             if phase == .active { await model.watch() }
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.text) }
+        .sheet(isPresented: $reviewing) { ReviewSheet(board: model.review) }
+        .onChange(of: model.review.landed) { if model.review.isRunning { ground.toEnd() } }
+        .onChange(of: model.review.said) {
+            // 表单开着就写在表单上。
+            if let said = model.review.said, !reviewing { app.notice = said }
+        }
         .sheet(isPresented: $machines) { if let connection = app.connection { MachineSheet(connection: connection) } }
         .alert("删除任务？", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { leftover in
             if leftover.isEmpty { Button("删除", role: .destructive) { delete(nil) } }
@@ -77,11 +85,14 @@ struct TaskView: View {
                 }
                 .background(Theme.background)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: ground.toEnd) } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: ground.toEnd) { reviewing = true } } }
             .toolbar {
                 ToolbarItem(placement: .principal) { status(task, workers) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("更多操作", systemImage: "ellipsis") {
+                        if let review = model.review.entry {
+                            Button(review.label, systemImage: "magnifyingglass") { reviewing = true }.disabled(!review.enabled || model.review.sending != nil)
+                        }
                         if task.archived { Button("取消归档", systemImage: "tray.and.arrow.up", action: unarchive) }
                         else if task.status.canArchive { Button("归档", systemImage: "archivebox", action: archive) }
                         Button("删除", systemImage: "trash", role: .destructive, action: askDelete)
@@ -142,8 +153,8 @@ struct TaskView: View {
                     MarkdownView(blocks: result).padding(14).background(Theme.panel, in: .rect(cornerRadius: 14)).padding(.top, 20).accessibilityLabel("命令结果")
                 }
                 if task.question != nil { QuestionCard(task: task, model: model, typing: $answering).padding(.top, 20) }
-                if let problem = model.reviewProblem { Problem(text: problem).padding(.top, 24) }
-                if !model.rounds.isEmpty { ReviewRounds(taskId: id, rounds: model.rounds, api: desk.api).padding(.top, 24) }
+                if let problem = model.review.problem { Problem(text: problem).padding(.top, 24) }
+                if !model.review.rounds.isEmpty { ReviewRounds(board: model.review).padding(.top, 24) }
             }
             .padding(16)
             .coordinateSpace(.foldPage)

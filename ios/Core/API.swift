@@ -15,8 +15,8 @@ struct API: Sendable {
         return rows.items
     }
 
-    private func send<T: Decodable>(_ method: String, _ path: String, query: [String: String?] = [:], _ body: some Encodable = Empty()) async throws -> T {
-        try await client.json(client.request(method, path, query: query, body: body))
+    private func send<T: Decodable>(_ method: String, _ path: String, query: [String: String?] = [:], _ body: some Encodable = Empty(), timeout: TimeInterval? = nil) async throws -> T {
+        try await client.json(client.request(method, path, query: query, body: body, timeout: timeout))
     }
 
     private func tell(_ method: String, _ path: String, _ body: some Encodable = Empty(), timeout: TimeInterval? = nil) async throws {
@@ -63,7 +63,16 @@ struct API: Sendable {
     }
 
     func tasks() async throws -> [TaskItem] { try await list("/tasks") }
-    func task(_ task: String) async throws -> TaskItem { try await get("/tasks/\(id(task))") }
+    /// 单取一条：比列表里多出正文，和只有任务页才看的那两样。
+    struct FullTask: Decodable, Sendable {
+        var item: TaskItem
+        var hold: TaskHold
+        init(from decoder: Decoder) throws {
+            item = try TaskItem(from: decoder)
+            hold = try TaskHold(from: decoder)
+        }
+    }
+    func task(_ task: String) async throws -> FullTask { try await get("/tasks/\(id(task))") }
     func createTask(_ task: NewTask) async throws -> TaskItem { try await send("POST", "/tasks", task) }
     func run(_ task: String) async throws { try await tell("POST", "/tasks/\(id(task))/run") }
     func retry(_ task: String) async throws { try await tell("POST", "/tasks/\(id(task))/retry") }
@@ -104,6 +113,13 @@ struct API: Sendable {
     func olderReviews(_ task: String) async throws -> OlderReviews { try await get("/tasks/\(id(task))/review") }
     /// 一场场派出去的审查。只有自由工作流的任务有，别的任务去问会被回绝。
     func reviewRuns(_ task: String) async throws -> ReviewRuns { try await get("/tasks/\(id(task))/free-workflow") }
+    /// 派出去那一下电脑要先记好这一轮、再叫起审查者；等久了多半是断了，去读一遍就知道成没成。
+    private static let reviewTimeout: TimeInterval = 30
+    func reviewers() async throws -> [Reviewer] { try await list("/reviewer-profiles") }
+    func dispatchReview(_ task: String, _ order: ReviewOrder) async throws -> ReviewRuns { try await send("POST", "/tasks/\(id(task))/free-workflow/review", order, timeout: Self.reviewTimeout) }
+    func reserveReview(_ task: String, _ order: ReviewOrder) async throws -> ReviewRuns { try await send("PUT", "/tasks/\(id(task))/free-workflow/review-reservation", order, timeout: Self.reviewTimeout) }
+    func cancelReviewReservation(_ task: String) async throws -> ReviewRuns { try await send("DELETE", "/tasks/\(id(task))/free-workflow/review-reservation", timeout: Self.reviewTimeout) }
+    func repairReview(_ task: String) async throws -> ReviewRuns { try await send("POST", "/tasks/\(id(task))/free-workflow/review/repair", timeout: Self.reviewTimeout) }
     func screenshot(_ task: String, of round: ReviewRound, name: String) async throws -> Data {
         let path = round.runId == nil ? "review/file" : "free-workflow/review-file"
         return try await client.data(client.request("GET", "/tasks/\(id(task))/\(path)", query: ["run": round.runId, "round": String(round.round), "name": name]))
