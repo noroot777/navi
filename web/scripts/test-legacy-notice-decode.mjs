@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { commandFailedNote, commandPassedNote } from "@navi/shared/command-note";
 import { buildConversationItems } from "../src/task-detail/conversationModel.ts";
-import { commandVerdict, legacyTier } from "../src/task-detail/legacyNoticeTable.ts";
+import { commandVerdict, legacyTier } from "@navi/shared/conversation/legacyNoticeTable";
 import { noticeView } from "../src/task-detail/timelineNoticeCopy.ts";
 
 const UNKNOWN = "跑了一条命令，老记录里认不出它通过没有";

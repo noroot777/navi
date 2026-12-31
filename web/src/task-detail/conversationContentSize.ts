@@ -17,8 +17,8 @@
  *     阅读推进的角标。把它们算进来，复制按钮闪一下、账目数字刷新就会把人拽到底。
  */
 import { isVisibleExecutionEvent } from "@navi/shared/native-work";
-import type { ExecutionEvent } from "../lib/executionTrace.ts";
-import type { AgentContentSegment } from "./conversationSegments.ts";
+import type { ExecutionEvent } from "@navi/shared/conversation/executionTrace";
+import type { AgentContentSegment } from "@navi/shared/conversation/conversationSegments";
 import type { ConversationItem } from "./conversationModel.ts";
 
 /** 每个字段一条「它贡献多少可读内容」。可选字段也必须登记（`-?`），漏一个就编译不过。 */

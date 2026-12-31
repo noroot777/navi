@@ -7,7 +7,7 @@ import type { ServerEvent, Session } from "@navi/shared";
 import { TeamFeed } from "../src/team/TeamFeed.tsx";
 import { teamFeedRows } from "../src/team/teamModel.ts";
 import { buildConversationItems, type TimelineEntry } from "../src/task-detail/conversationModel.ts";
-import { monitorWakeInput, monitorWakeReplyIds } from "../src/task-detail/monitorWakeModel.ts";
+import { monitorWakeInput, monitorWakeReplyIds } from "@navi/shared/conversation/monitorWakeModel";
 import { outputEvent, endEvent, wakePayload } from "./fixtures/monitor-wake-data.ts";
 import { waitUntil } from "./wait-until.mjs";
 

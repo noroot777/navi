@@ -4,7 +4,7 @@ import { CopyButton } from "../components/CopyButton.tsx";
 import { MessageAttachments } from "./Attachments.tsx";
 import { DeleteMessageButton } from "./MessageDelete.tsx";
 import type { ConversationItem } from "./conversationModel.ts";
-import { monitorWakePreview, type MonitorWakeInput as WakeInput } from "./monitorWakeModel.ts";
+import { monitorWakePreview, type MonitorWakeInput as WakeInput } from "@navi/shared/conversation/monitorWakeModel";
 import { formatInstant, parseAttachmentText } from "./utils.ts";
 
 /**

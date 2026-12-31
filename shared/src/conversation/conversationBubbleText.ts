@@ -13,7 +13,7 @@
 // 标题吞掉下一段、未闭合的代码块被一步工具拆开）。
 //
 // 展示时只去掉原文**开头的空行**和**末尾的空白**；开头那一行的缩进留着（它可能是一段缩进代码）。
-import type { SessionTraceEntry } from "../lib/api.ts";
+import type { SessionTraceEntry } from "./traceEntry.ts";
 import { contentSegments, type AgentContentSegment } from "./conversationSegments.ts";
 
 /** 一步执行过程，连同它之前原文里已经有多少个字。 */

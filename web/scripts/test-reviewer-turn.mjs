@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { readSource } from "../../scripts/read-source.mjs";
 import { buildConversationItems, conversationToMarkdown } from "../src/task-detail/conversationModel.ts";
-import { isVerifyNote } from "../src/task-detail/conversationNotes.ts";
+import { isVerifyNote } from "@navi/shared/conversation/conversationNotes";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
 
 // —— 旁注：验证段的起止跟着审查者一个颜色，别的通告不受影响 ——

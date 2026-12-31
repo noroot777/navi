@@ -12,13 +12,13 @@
 // 则压根不切段。
 //
 // 从 conversationModel 拆出来的一族:那边管「会话 → 气泡」,这里管「事件 → 段落」。
-import type { AgentEvent } from "@navi/shared";
-import { stableBlockBoundary } from "@navi/shared/markdown-images";
-import type { SessionTraceEntry } from "../lib/api.ts";
-import { appendExecutionEvent, isVisibleExecutionEvent, type ExecutionEvent } from "../lib/executionTrace.ts";
-import { compactionEvent, isCompactionEvent } from "../lib/compaction.ts";
+import type { AgentEvent } from "../index.ts";
+import { stableBlockBoundary } from "../markdown-images.ts";
+import type { SessionTraceEntry } from "./traceEntry.ts";
+import { appendExecutionEvent, isVisibleExecutionEvent, type ExecutionEvent } from "./executionTrace.ts";
+import { compactionEvent, isCompactionEvent } from "./compaction.ts";
 
-// 「执行过程」块里的一行(工具 / 思考 / 异常)。形状与渲染都归 lib/executionTrace,
+// 「执行过程」块里的一行(工具 / 思考 / 异常)。形状与渲染都归 executionTrace,
 // 普通任务、团队、辩论共用同一份 —— 这里只保留旧名字的别名。
 export type AgentAuxEvent = ExecutionEvent;
 

@@ -6,7 +6,7 @@ import { previewNoticeText } from "../lib/previewUrl.ts";
 import { MessageAttachments } from "./Attachments.tsx";
 import { FootnoteLine } from "./FootnoteLine.tsx";
 import { MonitorWakeInput } from "./MonitorWakeInput.tsx";
-import { monitorWakeInput } from "./monitorWakeModel.ts";
+import { monitorWakeInput } from "@navi/shared/conversation/monitorWakeModel";
 import type { ConversationItem } from "./conversationModel.ts";
 import { DeleteMessageButton } from "./MessageDelete.tsx";
 import { formatInstant, parseAttachmentText } from "./utils.ts";

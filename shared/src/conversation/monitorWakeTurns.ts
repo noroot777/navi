@@ -25,13 +25,13 @@
 //
 // 只改排法，不改数据：并出来的那一条带着原来几条的出处（删除照旧能定位），id 取最后并进来的那一截
 // （派生按 id 在原始条目里截上下文，截到它才带得上醒来后说的话）。
-import { NAVI_MCP_SERVER_NAME } from "@navi/shared/mcp";
+import { NAVI_MCP_SERVER_NAME } from "../mcp.ts";
 import type { AgentContentSegment, ConversationItem } from "./conversationModel.ts";
 import { monitorWakeInput, monitorWakePreview, type MonitorWakeInput } from "./monitorWakeModel.ts";
 import { claimStarts, claimWake, emptyClaims, ownsWake, type MonitorClaims } from "./monitorWakeOwner.ts";
 import { endsTurnAbnormally, OPEN_TURN_FACTS, tailTurnFacts, turnFailed } from "./turnFailure.ts";
-import { MONITOR_WAKE_TOOL } from "../lib/toolPhrase.ts";
-import { durationBetween } from "./utils.ts";
+import { MONITOR_WAKE_TOOL } from "./toolPhrase.ts";
+import { durationBetween } from "./duration.ts";
 
 type AgentItem = Extract<ConversationItem, { kind: "agent" }>;
 type UserItem = Extract<ConversationItem, { kind: "user" }>;

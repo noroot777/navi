@@ -5,8 +5,8 @@
 // 结构由 conversationModel 统一决定：
 //   note     旁注,贴着上一段说话继续,不重复头像/执行器名(system 时间线通告都归这档)
 //   boundary 回合边界(本轮执行结束 / 执行异常结束 / 本回合结束),保留整宽横线
-import { SESSION_POISON_DIAGNOSIS_PREFIX, stripSessionNotes } from "@navi/shared/session-notes";
-import type { TimelineNotice } from "@navi/shared/timeline-notice";
+import { SESSION_POISON_DIAGNOSIS_PREFIX, stripSessionNotes } from "../session-notes.ts";
+import type { TimelineNotice } from "../timeline-notice.ts";
 import { legacyReviewMark } from "./legacyNoticeTable.ts";
 
 // notice = 结算说明（「这一轮为什么落成这个状态」）。它由服务端**显式标记**（事件和落盘

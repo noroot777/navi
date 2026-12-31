@@ -27,7 +27,7 @@ import { dirname, join } from "node:path";
 import { parseSessionSpans, segmentFingerprint, traceSpanFingerprint } from "@navi/shared/session-output";
 import type { SessionTraceEntry } from "../src/lib/api.ts";
 import { buildConversationItems, conversationToMarkdown, type ConversationItem, type TimelineEntry } from "../src/task-detail/conversationModel.ts";
-import { awaitingUpstream } from "../src/task-detail/conversationSegments.ts";
+import { awaitingUpstream } from "@navi/shared/conversation/conversationSegments";
 import { mergeUserTimeline } from "../src/lib/useConversation.ts";
 
 const stage = mkdtempSync(join(tmpdir(), "navi-conversation-identity-"));

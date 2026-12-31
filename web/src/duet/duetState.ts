@@ -1,7 +1,7 @@
 import type { DuetConsensusBy, DuetSpeaker, GateName, ServerEvent, TurnImageRef } from "@navi/shared";
 import { isVisibleExecutionEvent } from "@navi/shared/native-work";
 import { resumesWaiting } from "@navi/shared/waiting";
-import { appendExecutionEvent, type ExecutionEvent } from "../lib/executionTrace.ts";
+import { appendExecutionEvent, type ExecutionEvent } from "@navi/shared/conversation/executionTrace";
 
 export type DuetTurn = {
   round: number;
@@ -180,7 +180,7 @@ export function applyDuetEvent(state: DuetState, event: ServerEvent): DuetState 
       if (event.event.kind === "attachment" && event.event.source) {
         turn.images = [...(turn.images ?? []), { path: event.event.path, source: event.event.source, ref: event.event.ref, pos: event.event.pos, lost: event.event.lost }];
       }
-      // label 兜底同 task-detail/conversationSegments.ts 的 auxEvent：下游按字符串用它，
+      // label 兜底同 conversationSegments.ts 的 auxEvent：下游按字符串用它，
       // 一条没名字的 tool 事件能把整页打崩。
       if (event.event.kind === "tool" && isVisibleExecutionEvent(event.event)) turn.events = [...turn.events, { kind: "tool", label: typeof event.event.name === "string" ? event.event.name : "", detail: event.event.detail }];
       // 思考是流式小块,相邻的合并成一行(见 appendExecutionEvent)。

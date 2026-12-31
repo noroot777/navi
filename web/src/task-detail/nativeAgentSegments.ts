@@ -1,6 +1,6 @@
 import type { NativeAgentActivity } from "@navi/shared";
-import { appendExecutionEvent } from "../lib/executionTrace.ts";
-import { eventSplitAt } from "./conversationSegments.ts";
+import { appendExecutionEvent } from "@navi/shared/conversation/executionTrace";
+import { eventSplitAt } from "@navi/shared/conversation/conversationSegments";
 import type { AgentContentSegment } from "./conversationModel.ts";
 
 export function nativeAgentSegments(activity: NativeAgentActivity[]): AgentContentSegment[] {

@@ -1,11 +1,11 @@
 import type { ConversationItem } from "./conversationModel.ts";
 import type { ConversationDebateFeedRow } from "./conversationDebateRows.ts";
 import { conflictContextEvent, isConflictHandoff } from "./systemNoticeModel.ts";
-import { verifyMarkOf } from "./conversationNotes.ts";
-import { reviewerRestoredNote, reviewerTurnNote } from "./conversationReviewer.ts";
+import { verifyMarkOf } from "@navi/shared/conversation/conversationNotes";
+import { reviewerRestoredNote, reviewerTurnNote } from "@navi/shared/conversation/conversationReviewer";
 import type { ConversationReviewLane } from "./conversationReviewLanes.ts";
 import { isUnshownNotice, noticeView, turnFailureView, type NoticeContext, type NoticeView } from "./timelineNoticeCopy.ts";
-import type { CrashedTurn } from "./turnFailure.ts";
+import type { CrashedTurn } from "@navi/shared/conversation/turnFailure";
 import { absorbs, namesLane, noVerdictCauseView, noVerdictPartId, saysWhyNoVerdict, type LaneNoVerdict } from "./reviewNoVerdictCause.ts";
 import { composeFootnote, laneVerdictEvent, laneVerdictView, type FootnotePart, type TurnFootnote } from "./turnFootnote.ts";
 

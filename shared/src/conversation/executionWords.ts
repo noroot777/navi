@@ -4,7 +4,7 @@
 // 摘要的说法:「读了 3 个文件，搜了 1 次，
 // 改了 2 个文件，另有 1 步」。读、改按文件去重;只说前三类,其余并成「另有 N 步」;相邻两类
 // 都是「文件」时后一类省掉名词。只有一步时直接说那一步:「读了 ReplyBox.tsx」。
-import type { DraftingEvent } from "@navi/shared";
+import type { DraftingEvent } from "../index.ts";
 import { isVisibleExecutionEvent, type ExecutionEvent } from "./executionTrace.ts";
 import { describeTool, joinVerb, type StepKind, type StepPhrase } from "./toolPhrase.ts";
 import { COMPACTED, COMPACTING, isCompactionEvent } from "./compaction.ts";
@@ -60,6 +60,17 @@ export function mergeRetryRuns(events: ExecutionEvent[]): ExecutionEvent[] {
   return merged;
 }
 
+export type StepIcon = "error" | "notice" | "compaction" | "thinking" | "read" | "search" | "edit" | "run" | "web" | "dispatch" | "wait" | "todo" | "other";
+
+/** 这一行配哪个图形。 */
+export function stepIcon(view: StepView): StepIcon {
+  if (view.tone === "error" || view.failed) return "error";
+  if (view.tone !== "tool") return view.tone;
+  if (view.kind === "write") return "edit";
+  if (view.kind === "other") return view.verb === "记待办" ? "todo" : "other";
+  return view.kind;
+}
+
 /** 这一行能不能点开:有字段、或者有一行装不下的原文。 */
 export function isFlatStep(view: StepView): boolean {
   return !view.fields.length && !view.raw;
@@ -87,6 +98,11 @@ export function liveLabel(events: ExecutionEvent[], awaiting: boolean): string {
   const view = describeEvent(step);
   if (view.failed) return `${view.object} 失败了`;
   return joinVerb(view.now, view.short);
+}
+
+/** 等它开口的那一段（一步都还没有）怎么说：想过 15 秒换成「还在想」。 */
+export function thinkWord(elapsedMs: number): string {
+  return elapsedMs >= 15_000 ? "还在想" : "在想";
 }
 
 const ORDER: { kind: StepKind; past: string; unit: string; noun: string; byFile: boolean }[] = [
@@ -155,4 +171,19 @@ export function draftingLabel(drafting: DraftingEvent): string {
   }
   if (kind === "run") return `正在写命令 · ${count}`;
   return `正在准备 ${drafting.tool} · ${count}`;
+}
+
+export function hasExecutionError(events: readonly ExecutionEvent[]): boolean {
+  return events.some((event) => event.kind === "error");
+}
+
+/** 这一串里有没有过程提示(上游重试之类)。折叠条据此上一层琥珀,但**不是**报错。 */
+export function hasExecutionNotice(events: readonly ExecutionEvent[]): boolean {
+  return events.some((event) => event.kind === "notice" && !isCompactionEvent(event));
+}
+
+/** 折叠条的语气:异常压过提示 —— 真出事了就别让琥珀把红色顶掉。 */
+export function executionTone(events: readonly ExecutionEvent[]): "error" | "notice" | null {
+  if (hasExecutionError(events)) return "error";
+  return hasExecutionNotice(events) ? "notice" : null;
 }

@@ -7,8 +7,8 @@
 //
 // 只改排法，不改数据：那条记录仍在条目表里、原文不变——审查段的起止（conversationReviewLanes、
 // conversationReviewer）照旧认它。
-import { LEGACY_SYS_MARKER } from "@navi/shared";
-import type { ResumeReason, SystemResume } from "@navi/shared/system-resume";
+import { LEGACY_SYS_MARKER } from "../index.ts";
+import type { ResumeReason, SystemResume } from "../system-resume.ts";
 import type { ConversationItem } from "./conversationModel.ts";
 
 type EventItem = Extract<ConversationItem, { kind: "event" }>;

@@ -8,10 +8,10 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { chatTailKey } from "../../src/lib/chatTailKey.ts";
 import { isVisibleExecutionEvent } from "@navi/shared/native-work";
-import type { ExecutionEvent } from "../../src/lib/executionTrace.ts";
-import { appendExecutionEvent } from "../../src/lib/executionTrace.ts";
+import type { ExecutionEvent } from "@navi/shared/conversation/executionTrace";
+import { appendExecutionEvent } from "@navi/shared/conversation/executionTrace";
 import { conversationItemSize } from "../../src/task-detail/conversationContentSize.ts";
-import type { AgentContentSegment } from "../../src/task-detail/conversationSegments.ts";
+import type { AgentContentSegment } from "@navi/shared/conversation/conversationSegments";
 import { useStickToBottom } from "../../src/lib/useStickToBottom.ts";
 
 type Message = { id: string; body: string; status: string };

@@ -1,6 +1,9 @@
 import type { Task } from "@navi/shared";
+import { durationBetween, formatDuration } from "@navi/shared/conversation/duration";
 import { apiPath } from "../lib/apiClient.ts";
 import { instanceUploadName } from "../lib/resourceRoots.ts";
+
+export { durationBetween, formatDuration };
 
 export function formatInstant(value?: string | null): string {
   if (!value) return "";
@@ -8,20 +11,6 @@ export function formatInstant(value?: string | null): string {
   if (Number.isNaN(date.getTime())) return "";
   const two = (number: number) => String(number).padStart(2, "0");
   return `${two(date.getMonth() + 1)}/${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
-}
-
-export function formatDuration(milliseconds: number): string {
-  let seconds = Math.max(0, Math.floor(milliseconds / 1000));
-  const days = Math.floor(seconds / 86400);
-  seconds %= 86400;
-  const hours = Math.floor(seconds / 3600);
-  seconds %= 3600;
-  const minutes = Math.floor(seconds / 60);
-  seconds %= 60;
-  if (days) return `${days}d ${hours}h ${minutes}m`;
-  if (hours) return `${hours}h ${minutes}m ${seconds}s`;
-  if (minutes) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
 }
 
 /**
@@ -54,13 +43,6 @@ export function formatInstantRange(from?: string | null, to?: string | null): st
   // 去年今天开工、今天收工的任务会被压成「10/31 10:00 → 11:00」，看着像一小时跑完。
   const sameDay = new Date(from!).toDateString() === new Date(to!).toDateString();
   return `${start} → ${sameDay ? end.slice(6) : end}`;
-}
-
-export function durationBetween(from?: string | null, to?: string | null): string | null {
-  if (!from || !to) return null;
-  const start = Date.parse(from);
-  const end = Date.parse(to);
-  return Number.isFinite(start) && Number.isFinite(end) ? formatDuration(end - start) : null;
 }
 
 export type TaskDurationInfo = {

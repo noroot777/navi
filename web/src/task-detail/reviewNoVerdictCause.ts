@@ -17,7 +17,7 @@ import type { ReviewNoVerdict } from "@navi/shared/timeline-notice";
 import { noVerdictCauseText, noVerdictSaidText } from "../free-workflow/freeReviewRounds.ts";
 import type { ConversationItem } from "./conversationModel.ts";
 import type { ConversationFeedRow, ConversationReviewLane } from "./conversationReviewLanes.ts";
-import { CHANNEL_GAP_GUESS } from "./legacyNoticeTable.ts";
+import { CHANNEL_GAP_GUESS } from "@navi/shared/conversation/legacyNoticeTable";
 import { noticeRawText, type NoticeView } from "./timelineNoticeCopy.ts";
 
 type EventItem = Extract<ConversationItem, { kind: "event" }>;

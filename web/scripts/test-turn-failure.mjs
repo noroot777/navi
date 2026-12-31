@@ -3,7 +3,7 @@
 // 异常边界就不重复；正常收口、手动停、审查会话都不补。
 // 跑:npm -w web run test:turn-failure
 import assert from "node:assert/strict";
-import { crashedTurns } from "../src/task-detail/turnFailure.ts";
+import { crashedTurns } from "@navi/shared/conversation/turnFailure";
 
 const sess = (over = {}) => ({ id: "s1", role: "single", endedAt: "2026-11-12T00:00:00.000Z", exitStatus: 1, ...over });
 const agent = (id, session, over = {}) => ({ kind: "agent", id, session, segments: [], markdown: "", ...over });

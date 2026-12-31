@@ -1,37 +1,36 @@
 import { useRef, useState } from "react";
 import { ArrowsInLineVertical, CaretRight, File, Globe, Lightbulb, ListChecks, MagnifyingGlass, PencilSimple, Plug, Pulse, Robot, TerminalWindow, WarningCircle, X } from "@phosphor-icons/react";
-import { isVisibleExecutionEvent, type ExecutionEvent } from "../lib/executionTrace.ts";
-import { describeEvent, isFlatStep, liveLabel, mergeRetryRuns, pastSummary, type StepView } from "../lib/executionWords.ts";
+import { isVisibleExecutionEvent, type ExecutionEvent } from "@navi/shared/conversation/executionTrace";
+import { describeEvent, executionTone, hasExecutionError, hasExecutionNotice, isFlatStep, liveLabel, mergeRetryRuns, pastSummary, stepIcon, type StepView } from "@navi/shared/conversation/executionWords";
 import { useSwapText } from "../lib/useSwapText.ts";
 import { useNow } from "../lib/useNow.ts";
 import { useStagger } from "../lib/motion/index.ts";
-import { isCompactionEvent } from "../lib/compaction.ts";
 import { formatDuration } from "../task-detail/utils.ts";
 import "./live-strip.css";
 
 /* 执行过程:收着是一句话(在跑时「正在读 ReplyBox.tsx」,做完「读了 2 个文件，跑了 1 条命令」),
    点开一步一行(「读 ReplyBox.tsx」),每一行再点开是「字段 值」,原始参数再折一层。
-   说法全在 lib/executionWords.ts 与 lib/toolPhrase.ts,这里只管画。 */
+   说法全在 shared/src/conversation/ 的 executionWords.ts 与 toolPhrase.ts(手机上的由服务端用同一份算好),这里只管画。 */
 
 function StepIcon({ view }: { view: StepView }) {
   const props = { size: 13, "aria-hidden": true } as const;
-  if (view.tone === "error" || view.failed) return <X {...props} />;
-  // 提示跟系统旁注里那身琥珀同一个图形(SystemNotice 的 eventIcon):同一类语气,
-  // 换个地方出现时不该换一副长相。
-  if (view.tone === "notice") return <WarningCircle {...props} weight="fill" />;
-  // 压缩：上下两头往中间那条线收。跟别的步骤同一身灰，没压成的那次走异常、照旧是红的。
-  if (view.tone === "compaction") return <ArrowsInLineVertical {...props} />;
-  if (view.tone === "thinking") return <Lightbulb {...props} />;
-  switch (view.kind) {
+  switch (stepIcon(view)) {
+    case "error": return <X {...props} />;
+    // 提示跟系统旁注里那身琥珀同一个图形(SystemNotice 的 eventIcon):同一类语气,
+    // 换个地方出现时不该换一副长相。
+    case "notice": return <WarningCircle {...props} weight="fill" />;
+    // 压缩：上下两头往中间那条线收。跟别的步骤同一身灰，没压成的那次走异常、照旧是红的。
+    case "compaction": return <ArrowsInLineVertical {...props} />;
+    case "thinking": return <Lightbulb {...props} />;
     case "read": return <File {...props} />;
     case "search": return <MagnifyingGlass {...props} />;
-    case "edit":
-    case "write": return <PencilSimple {...props} />;
+    case "edit": return <PencilSimple {...props} />;
     case "run": return <TerminalWindow {...props} />;
     case "web": return <Globe {...props} />;
     case "dispatch": return <Robot {...props} />;
     case "wait": return <Pulse {...props} />;
-    default: return view.verb === "记待办" ? <ListChecks {...props} /> : <Plug {...props} />;
+    case "todo": return <ListChecks {...props} />;
+    case "other": return <Plug {...props} />;
   }
 }
 
@@ -84,19 +83,12 @@ function StepLine({ event }: { event: ExecutionEvent }) {
 /** 折叠条做完以后的那句话(「读了 2 个文件，跑了 1 条命令」)。 */
 export { pastSummary as executionSummaryText };
 
-export function hasExecutionError(events: ExecutionEvent[]): boolean {
-  return events.some((event) => event.kind === "error");
-}
+export { hasExecutionError, hasExecutionNotice };
 
-/** 这一串里有没有过程提示(上游重试之类)。折叠条据此上一层琥珀,但**不是**报错。 */
-export function hasExecutionNotice(events: ExecutionEvent[]): boolean {
-  return events.some((event) => event.kind === "notice" && !isCompactionEvent(event));
-}
-
-/** 折叠块外壳的类名:异常压过提示 —— 真出事了就别让琥珀把红色顶掉。 */
+/** 折叠块外壳的类名。 */
 export function executionBlockTone(events: ExecutionEvent[]): string {
-  if (hasExecutionError(events)) return " has-error";
-  return hasExecutionNotice(events) ? " has-notice" : "";
+  const tone = executionTone(events);
+  return tone ? ` has-${tone}` : "";
 }
 
 /**

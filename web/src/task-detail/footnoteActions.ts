@@ -10,7 +10,7 @@ import { openDisputeIn, reviewLocked } from "../free-workflow/freeReviewCopy.ts"
 import type { ConversationItem } from "./conversationModel.ts";
 import { noVerdictPartId, type LaneNoVerdict } from "./reviewNoVerdictCause.ts";
 import { noticeView } from "./timelineNoticeCopy.ts";
-import type { CrashedTurn } from "./turnFailure.ts";
+import type { CrashedTurn } from "@navi/shared/conversation/turnFailure";
 import type { ReviewRetryAction, TurnRetryAction } from "./turnRetry.ts";
 
 export type FootnoteActions = {

@@ -12,7 +12,7 @@
 //   原生子智能体调用                             → nativeWork.input 里有结构化参数
 //   catalog 那几家在工具报错时会再补一条同名事件,detail 以「失败：」开头
 // 认不出的工具一律「调用 <工具名>」,后面跟上能挑出来的那个值 —— 宁可说得笨,不能把它弄丢。
-import { isNaviMcpServerName } from "@navi/shared/mcp";
+import { isNaviMcpServerName } from "../mcp.ts";
 import { paramKey, paramOf, salvageFields, shortenPath, traceSummary, unwrapToolCall, type ExecutionEvent } from "./executionTrace.ts";
 
 /** 摘要里分得开的那几类;其余的(调用 MCP、记待办、看目录……)都算 other,摘要里并成「另有 N 步」。 */
@@ -86,7 +86,7 @@ other("resumeagent", "唤回子智能体", "正在唤回子智能体", "唤回�
 other("listagents", "看子智能体", "正在看子智能体", "看了子智能体", []);
 other("exitplanmode", "交出计划", "正在交出计划", "交出了计划", ["plan"]);
 
-/** 哨兵叫醒那一步在执行过程里用的工具名(navi 服务名下),见 task-detail/monitorWakeTurns.ts。 */
+/** 哨兵叫醒那一步在执行过程里用的工具名(navi 服务名下),见 monitorWakeTurns.ts。 */
 export const MONITOR_WAKE_TOOL = "monitor_wake";
 
 // navi 自己那套 MCP 工具:名字说的就是动作,翻一下就不必让人去认 `mcp__navi__start_monitor`。
@@ -396,7 +396,7 @@ export function describeTool(raw: ExecutionEvent): StepPhrase {
     return phrase(kind, FORMS.dispatch, { object: line, short: line ? `子智能体「${clip(line, 40)}」` : "子智能体" }, parsed, "任务");
   }
 
-  // 哨兵叫醒了它:不是它调的工具,是 navi 把等来的东西喂回这一回合(task-detail/monitorWakeTurns.ts
+  // 哨兵叫醒了它:不是它调的工具,是 navi 把等来的东西喂回这一回合(monitorWakeTurns.ts
   // 造的那一步)。说成「等 哨兵「…」」,后面是等了多久、等到了什么;点开是送回来的那几行。
   if (isNavi && tool === MONITOR_WAKE_TOOL && input) {
     const name = asText(input.source) || "哨兵";

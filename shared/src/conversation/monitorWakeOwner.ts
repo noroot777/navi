@@ -12,7 +12,7 @@
 //   3. 都没有：更老的叫醒没有结构化来源（只剩一段【哨兵事件】原文），这一段里挂过哨兵就算。
 import type { ConversationItem } from "./conversationModel.ts";
 import type { MonitorWakeInput } from "./monitorWakeModel.ts";
-import { naviMcpTool } from "../lib/executionTrace.ts";
+import { naviMcpTool } from "./executionTrace.ts";
 
 type AgentItem = Extract<ConversationItem, { kind: "agent" }>;
 

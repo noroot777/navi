@@ -5,9 +5,9 @@
 // 哪一回合自己的结局是失败（或者会话**最后一回合**的会话行报的是异常收口），就在那一回合后面补同一句，
 // 原因取那一回合自己的（Session.turnInterruptions）。老记录没有原因，就还是「这一轮异常结束」。失败要
 // 一直看得见：此刻能重试时，「重试这一回合」就挂在可重试那一回合的这句话后面（ConversationFeed）。
-import { turnEndedAbnormally } from "@navi/shared/turn-outcome";
-import type { Session, TurnInterruption, TurnOutcome } from "@navi/shared";
-import type { SessionTraceEntry } from "../lib/api.ts";
+import { turnEndedAbnormally } from "../turn-outcome.ts";
+import type { Session, TurnInterruption, TurnOutcome } from "../index.ts";
+import type { SessionTraceEntry } from "./traceEntry.ts";
 import type { ConversationItem } from "./conversationModel.ts";
 import { legacyTier } from "./legacyNoticeTable.ts";
 import { latestTurnStart } from "./conversationTurnParts.ts";

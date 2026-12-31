@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ExecutionDetails, executionSummaryText } from "../src/components/ExecutionTrace.tsx";
-import type { ExecutionEvent } from "../src/lib/executionTrace.ts";
+import type { ExecutionEvent } from "@navi/shared/conversation/executionTrace";
 import type { AgentEvent, ServerEvent } from "@navi/shared";
 import { applyDuetEvent, emptyDuet, rebuildDuetState } from "../src/duet/duetState.ts";
 import { NativeWorkHeadline } from "../src/task-detail/NativeWorkMeta.tsx";

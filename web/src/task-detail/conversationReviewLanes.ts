@@ -1,9 +1,9 @@
 import { LEGACY_SYS_MARKER } from "@navi/shared";
 import type { FreeReviewRun } from "@navi/shared";
 import type { ConversationItem } from "./conversationModel.ts";
-import { stageOf, verifyMarkOf, type VerifyNoteMark } from "./conversationNotes.ts";
-import { monitorWakeInput } from "./monitorWakeModel.ts";
-import { monitorWakeFedReviewer, reviewerTurnNote } from "./conversationReviewer.ts";
+import { stageOf, verifyMarkOf, type VerifyNoteMark } from "@navi/shared/conversation/conversationNotes";
+import { monitorWakeInput } from "@navi/shared/conversation/monitorWakeModel";
+import { monitorWakeFedReviewer, reviewerTurnNote } from "@navi/shared/conversation/conversationReviewer";
 import { namesLane, saysWhyNoVerdict } from "./reviewNoVerdictCause.ts";
 import type { ReviewVerdictWord } from "./timelineNoticeCopy.ts";
 

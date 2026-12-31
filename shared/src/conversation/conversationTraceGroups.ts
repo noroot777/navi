@@ -1,6 +1,6 @@
-import type { Session, TokenUsage } from "@navi/shared";
-import { sumUsage } from "@navi/shared/usage";
-import type { SessionTraceEntry } from "../lib/api.ts";
+import type { Session, TokenUsage } from "../index.ts";
+import { sumUsage } from "../usage.ts";
+import type { SessionTraceEntry } from "./traceEntry.ts";
 
 export function groupedTrace(trace: SessionTraceEntry[]): Map<string, SessionTraceEntry[]> {
   const groups = new Map<string, SessionTraceEntry[]>();

@@ -1,5 +1,5 @@
 import type { AgentContentSegment } from "./conversationModel.ts";
-import { isBookkeepingEvent, type ExecutionEvent } from "../lib/executionTrace.ts";
+import { isBookkeepingEvent, type ExecutionEvent } from "./executionTrace.ts";
 
 /**
  * 这一步算不算「动手」—— 只有动手过的事件才配当切点。

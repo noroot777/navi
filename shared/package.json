@@ -397,6 +397,82 @@
     "./web-build": {
       "types": "./src/web-build.ts",
       "default": "./src/web-build.ts"
+    },
+    "./conversation/compaction": {
+      "types": "./src/conversation/compaction.ts",
+      "default": "./src/conversation/compaction.ts"
+    },
+    "./conversation/conversationIdentity": {
+      "types": "./src/conversation/conversationIdentity.ts",
+      "default": "./src/conversation/conversationIdentity.ts"
+    },
+    "./conversation/conversationModel": {
+      "types": "./src/conversation/conversationModel.ts",
+      "default": "./src/conversation/conversationModel.ts"
+    },
+    "./conversation/conversationNotes": {
+      "types": "./src/conversation/conversationNotes.ts",
+      "default": "./src/conversation/conversationNotes.ts"
+    },
+    "./conversation/conversationReviewer": {
+      "types": "./src/conversation/conversationReviewer.ts",
+      "default": "./src/conversation/conversationReviewer.ts"
+    },
+    "./conversation/conversationSegments": {
+      "types": "./src/conversation/conversationSegments.ts",
+      "default": "./src/conversation/conversationSegments.ts"
+    },
+    "./conversation/conversationTraceGroups": {
+      "types": "./src/conversation/conversationTraceGroups.ts",
+      "default": "./src/conversation/conversationTraceGroups.ts"
+    },
+    "./conversation/duration": {
+      "types": "./src/conversation/duration.ts",
+      "default": "./src/conversation/duration.ts"
+    },
+    "./conversation/executionTrace": {
+      "types": "./src/conversation/executionTrace.ts",
+      "default": "./src/conversation/executionTrace.ts"
+    },
+    "./conversation/executionWords": {
+      "types": "./src/conversation/executionWords.ts",
+      "default": "./src/conversation/executionWords.ts"
+    },
+    "./conversation/legacyNoticeTable": {
+      "types": "./src/conversation/legacyNoticeTable.ts",
+      "default": "./src/conversation/legacyNoticeTable.ts"
+    },
+    "./conversation/monitorWakeModel": {
+      "types": "./src/conversation/monitorWakeModel.ts",
+      "default": "./src/conversation/monitorWakeModel.ts"
+    },
+    "./conversation/monitorWakeTurns": {
+      "types": "./src/conversation/monitorWakeTurns.ts",
+      "default": "./src/conversation/monitorWakeTurns.ts"
+    },
+    "./conversation/toolPhrase": {
+      "types": "./src/conversation/toolPhrase.ts",
+      "default": "./src/conversation/toolPhrase.ts"
+    },
+    "./conversation/traceEntry": {
+      "types": "./src/conversation/traceEntry.ts",
+      "default": "./src/conversation/traceEntry.ts"
+    },
+    "./conversation/turnCause": {
+      "types": "./src/conversation/turnCause.ts",
+      "default": "./src/conversation/turnCause.ts"
+    },
+    "./conversation/turnFailure": {
+      "types": "./src/conversation/turnFailure.ts",
+      "default": "./src/conversation/turnFailure.ts"
+    },
+    "./conversation/turnFold": {
+      "types": "./src/conversation/turnFold.ts",
+      "default": "./src/conversation/turnFold.ts"
+    },
+    "./conversation/turnLayout": {
+      "types": "./src/conversation/turnLayout.ts",
+      "default": "./src/conversation/turnLayout.ts"
     }
   },
   "scripts": {

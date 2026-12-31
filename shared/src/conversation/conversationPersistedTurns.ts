@@ -4,12 +4,12 @@
 // **只给老记录**：没有身份（`seq`）的那一截 —— 升级前写下的、团队调度台与 duet 的会话。带身份的由
 // conversationAssembler 按身份归位，不走这里。下面那些按时刻切 trace、按旁注落点判并不并的推断，全是
 // 因为老记录没有身份才不得不猜的，别再往上加。
-import { ANSWER_PREFIX } from "@navi/shared";
-import { segmentFingerprint, type ConvSeg } from "@navi/shared/session-output";
-import { addUsage } from "@navi/shared/usage";
-import { normalizeSessionNoteText } from "@navi/shared/session-notes";
-import type { SessionTraceEntry } from "../lib/api.ts";
-import type { Session } from "@navi/shared";
+import { ANSWER_PREFIX } from "../index.ts";
+import { segmentFingerprint, type ConvSeg } from "../session-output.ts";
+import { addUsage } from "../usage.ts";
+import { normalizeSessionNoteText } from "../session-notes.ts";
+import type { SessionTraceEntry } from "./traceEntry.ts";
+import type { Session } from "../index.ts";
 import type { ConversationItem, PersistedOrigin } from "./conversationModel.ts";
 import { eventTone, isVerifyNote, verifyMark } from "./conversationNotes.ts";
 import { reviewerKeyOf, reviewerOf, traceVerifyRound } from "./conversationReviewer.ts";

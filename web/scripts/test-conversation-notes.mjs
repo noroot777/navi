@@ -11,7 +11,7 @@ import {
   normalizeSessionNoteText,
 } from "@navi/shared/session-notes";
 import { buildConversationItems } from "../src/task-detail/conversationModel.ts";
-import { isWorkspaceRecoveryNote, noteTone, verifyNoteOf } from "../src/task-detail/conversationNotes.ts";
+import { isWorkspaceRecoveryNote, noteTone, verifyNoteOf } from "@navi/shared/conversation/conversationNotes";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
 import { conversationSystemRows } from "../src/task-detail/conversationSystemRows.ts";
 import { isConflictHandoff, isReviewSystemPrompt } from "../src/task-detail/systemNoticeModel.ts";

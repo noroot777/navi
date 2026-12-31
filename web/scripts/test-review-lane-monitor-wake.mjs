@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { buildConversationItems } from "../src/task-detail/conversationModel.ts";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
-import { monitorWakeReplyIds } from "../src/task-detail/monitorWakeModel.ts";
+import { monitorWakeReplyIds } from "@navi/shared/conversation/monitorWakeModel";
 
 const base = {
   taskId: "t1", agentType: "codex", executor: "codex@cpa", role: "single",

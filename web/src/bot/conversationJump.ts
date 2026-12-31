@@ -1,5 +1,5 @@
 import type { ConversationItem } from "../task-detail/conversationModel.ts";
-import { recordId } from "../task-detail/conversationIdentity.ts";
+import { recordId } from "@navi/shared/conversation/conversationIdentity";
 import { requestMessageReveal } from "../search/messageReveal.ts";
 
 // 从记忆、搜索结果点回对话里那一句。只按身份认，不按时刻猜（挨得近的两句分不开）：

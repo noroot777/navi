@@ -1199,11 +1199,11 @@ mac 启动器交给服务端的旧名（假服务读到的、rc 文件里导出�
 - web/scripts/test-conversation-notes.mjs:343  + "ash 已经把这个失效的 id 清掉：再点一次运行会开一条**全新会话**，"
 - web/scripts/test-conversation-notes.mjs:361  const preRename = current.split("Navi 已").join("ash 已");
 - web/src/task-detail/HandoffReturnView.tsx:16  const raw = (message ?? "").replace(/^连不上对端 (?:Navi|ash)（[^）]*）[:：]\s*/, "").trim();
-- web/src/task-detail/legacyNoticeTable.ts:36  export const CHANNEL_GAP_GUESS = /^这一轮的审查报告可能已经写完了，只是结论没能上报到 (?:Navi|ash)/;
-- web/src/task-detail/legacyNoticeTable.ts:69  /^(?:Navi|ash) 重启后继续核对验收前置命令/, // accept-gate-recover
-- web/src/task-detail/legacyNoticeTable.ts:201  /^本回合被 (?:Navi|ash) 主动终止/, // 熔断
-- web/src/task-detail/legacyNoticeTable.ts:202  /^本回合是上次 (?:Navi|ash) 中断时留下的/, // 读不出熔断判决
-- web/src/task-detail/legacyNoticeTable.ts:204  /^(?:Navi|ash) 重启接管时读不出这个进程之前的输出/,
+- shared/src/conversation/legacyNoticeTable.ts:36  export const CHANNEL_GAP_GUESS = /^这一轮的审查报告可能已经写完了，只是结论没能上报到 (?:Navi|ash)/;
+- shared/src/conversation/legacyNoticeTable.ts:69  /^(?:Navi|ash) 重启后继续核对验收前置命令/, // accept-gate-recover
+- shared/src/conversation/legacyNoticeTable.ts:201  /^本回合被 (?:Navi|ash) 主动终止/, // 熔断
+- shared/src/conversation/legacyNoticeTable.ts:202  /^本回合是上次 (?:Navi|ash) 中断时留下的/, // 读不出熔断判决
+- shared/src/conversation/legacyNoticeTable.ts:204  /^(?:Navi|ash) 重启接管时读不出这个进程之前的输出/,
 
 ## frozen-git-identity（12 处）
 

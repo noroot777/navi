@@ -19,8 +19,8 @@ import {
 } from "../src/components/ExecutionTrace.tsx";
 import { buildConversationItems } from "../src/task-detail/conversationModel.ts";
 import type { AgentContentSegment } from "../src/task-detail/conversationModel.ts";
-import { awaitingUpstream } from "../src/task-detail/conversationSegments.ts";
-import { splitTurnSegments } from "../src/task-detail/turnFold.ts";
+import { awaitingUpstream } from "@navi/shared/conversation/conversationSegments";
+import { splitTurnSegments } from "@navi/shared/conversation/turnFold";
 import { applyDuetEvent, emptyDuet } from "../src/duet/duetState.ts";
 
 const RETRY = "上游返回 502 server_error，正在重试（第 1/10 次，等 0.6 秒）";

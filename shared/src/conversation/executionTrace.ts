@@ -5,9 +5,9 @@
 //   claude/qwen/qoder → JSON.stringify(tool_use.input);老记录超 1500 字会被截断成半截 JSON
 //   codex             → 命令原文 / 文件路径(纯文本)
 // 所以先按工具名挑字段,JSON 解析失败(截断)时从半截里捞字段,再退回首行文本。
-import { NAVI_MCP_SERVER_NAMES } from "@navi/shared/mcp";
-import { isVisibleExecutionEvent } from "@navi/shared/native-work";
-import type { NativeWorkEvent } from "@navi/shared";
+import { NAVI_MCP_SERVER_NAMES } from "../mcp.ts";
+import { isVisibleExecutionEvent } from "../native-work.ts";
+import type { NativeWorkEvent } from "../index.ts";
 import { mergeCompaction } from "./compaction.ts";
 
 export { isVisibleExecutionEvent };
@@ -17,7 +17,7 @@ export type ExecutionEvent = {
   // 算异常、也不让折叠条标红,只是留在它发生的那个位置上。来源是 `level:"notice"` 的
   // error 事件(见 shared/src/events.ts)。
   kind: "tool" | "thinking" | "error" | "notice" | "plan";
-  plan?: Extract<import("@navi/shared").AgentEvent, { kind: "plan" }>;
+  plan?: Extract<import("../index.ts").AgentEvent, { kind: "plan" }>;
   label: string;
   detail?: string;
   at?: string;

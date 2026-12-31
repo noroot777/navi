@@ -19,13 +19,13 @@
 import assert from "node:assert/strict";
 import type { FreeReviewDispute, FreeReviewRun, Session, TaskListItem } from "@navi/shared";
 import { buildConversationItems, type ConversationItem, type TimelineEntry } from "../src/task-detail/conversationModel.ts";
-import { foldMonitorWakes } from "../src/task-detail/monitorWakeTurns.ts";
+import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
 import { conversationDebateRows } from "../src/task-detail/conversationDebateRows.ts";
 import { conversationSystemRows, laneReceipts } from "../src/task-detail/conversationSystemRows.ts";
 import { footnoteActionCases } from "./fixtures/footnote-actions-cases.ts";
 import { laneNoVerdicts } from "../src/task-detail/reviewNoVerdictCause.ts";
-import { crashedTurns } from "../src/task-detail/turnFailure.ts";
+import { crashedTurns } from "@navi/shared/conversation/turnFailure";
 import { footnoteActions } from "../src/task-detail/footnoteActions.ts";
 import { composeFootnote, type FootnotePart, type TurnFootnote } from "../src/task-detail/turnFootnote.ts";
 import type { ReviewRetryAction, TurnRetryAction } from "../src/task-detail/turnRetry.ts";

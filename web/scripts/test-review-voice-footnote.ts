@@ -25,12 +25,12 @@
 import assert from "node:assert/strict";
 import type { FreeReviewRun, Session } from "@navi/shared";
 import { buildConversationItems, type ConversationItem, type TimelineEntry } from "../src/task-detail/conversationModel.ts";
-import { foldMonitorWakes } from "../src/task-detail/monitorWakeTurns.ts";
+import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
 import { conversationDebateRows } from "../src/task-detail/conversationDebateRows.ts";
 import { conversationSystemRows, laneReceipts } from "../src/task-detail/conversationSystemRows.ts";
 import { laneNoVerdicts, noVerdictPartId } from "../src/task-detail/reviewNoVerdictCause.ts";
-import { crashedTurns } from "../src/task-detail/turnFailure.ts";
+import { crashedTurns } from "@navi/shared/conversation/turnFailure";
 
 const line = (turn: Record<string, unknown>) => `\n\x1e${JSON.stringify(turn)}\n`;
 const SAID = "unexpected status 503 Service Unavailable: auth_unavailable: no auth available (providers=codex, model=gpt-6.1-sol)";

@@ -25,8 +25,8 @@
 // 一律没有类型，按同一个办法认：没交卷、被 navi 判失败的那几句要你知道；其余（等哨兵改落暂停、
 // 以提问暂停、你自己停的）界面别处已经在说，是回执。
 
-import { ACCEPT_GATE_FAILURE_LABELS, ACCEPT_GATE_FAILURE_LEGACY_LABELS } from "@navi/shared/accept-gate";
-import { COMMAND_NOTE_HEAD } from "@navi/shared/command-note";
+import { ACCEPT_GATE_FAILURE_LABELS, ACCEPT_GATE_FAILURE_LEGACY_LABELS } from "../accept-gate.ts";
+import { COMMAND_NOTE_HEAD } from "../command-note.ts";
 
 /** 判法 1：只有提醒才这么起头（注释是写它的文件，便于对照）。 */
 /**

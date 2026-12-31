@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { appendExecutionEvent, hasMoreThanSummary, shortenPath, traceSummary } from "../src/lib/executionTrace.ts";
-import { describeTool, joinVerb } from "../src/lib/toolPhrase.ts";
-import { pastSummary } from "../src/lib/executionWords.ts";
+import { appendExecutionEvent, hasMoreThanSummary, shortenPath, traceSummary } from "@navi/shared/conversation/executionTrace";
+import { describeTool, joinVerb } from "@navi/shared/conversation/toolPhrase";
+import { pastSummary } from "@navi/shared/conversation/executionWords";
 
 const tool = (label, detail) => ({ kind: "tool", label, detail });
 
