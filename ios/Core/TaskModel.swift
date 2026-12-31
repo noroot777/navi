@@ -247,7 +247,7 @@ final class TaskModel {
                 echo = nil
                 pendingReads.wrote()
                 if let message = result.message, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
-            }
+            } else { desk.ran() }
             async let list = desk.refresh()
             async let talk: Void = pull(all: true)
             async let side: Void = loadSide(review: false)

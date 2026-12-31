@@ -26,6 +26,8 @@ struct SharedRules: Decodable {
     struct Reviews: Decodable { var old: OlderReviews; var free: ReviewRuns?; var shown: [Shown] }
     struct Levels: Decodable { var type: String; var model: String?; var probed: [String: [String]]?; var levels: [String] }
 
+    struct Push: Decodable { var content: String; var task: String?; var machine: String? }
+
     var status: [Status]
     var reviews: [Reviews]
     var reviewing: ReviewTests.Samples
@@ -37,6 +39,7 @@ struct SharedRules: Decodable {
     var efforts: [Levels]
     var asked: [Asked]
     var crons: [Text]
+    var pushes: [Push]
 
     static func load() throws -> SharedRules {
         let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"], "从 node ios/scripts/test-core.mjs 跑")
@@ -104,6 +107,15 @@ struct SharedRulesTests {
     @Test func 智能水平的档位() {
         for sample in rules.efforts {
             #expect(Effort.levels(sample.type, model: sample.model, probed: sample.probed) == sample.levels, "\(sample.type) \(sample.model ?? "-") \(sample.probed == nil)")
+        }
+    }
+
+    @Test func 通知里带的是哪条任务() throws {
+        #expect(rules.pushes.count == 3)
+        for sample in rules.pushes {
+            let content = try #require(JSONSerialization.jsonObject(with: Data(sample.content.utf8)) as? [AnyHashable: Any])
+            let note = PushNote(content)
+            #expect(note?.taskId == sample.task && note?.machineId == sample.machine, "\(sample.content.prefix(200))")
         }
     }
 }

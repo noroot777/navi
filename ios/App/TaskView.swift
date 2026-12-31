@@ -237,7 +237,8 @@ struct TaskView: View {
     }
 
     private func leave() {
-        if app.path.last == .task(id) { app.path.removeLast() }
+        // 等应答的这会儿可能已经换到另一台电脑，那边也有一条同号的。
+        if app.connection?.desk === desk, app.path.last == .task(id) { app.path.removeLast() }
         Task { await desk.refresh() }
     }
 }

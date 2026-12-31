@@ -29,6 +29,8 @@ final class Desk {
     private(set) var batches: [Batch] = []
     var projectId: String? { didSet { if projectId != oldValue { chose(projectId) } } }
     @ObservationIgnored private let chose: (String?) -> Void
+    /// 从这部手机上跑起了什么，办成了叫一声。
+    @ObservationIgnored let ran: () -> Void
     /// 拉成过一轮没有。没拉成之前，空列表不等于「还没有项目」。
     private(set) var loaded = false
     private(set) var trouble: LinkTrouble?
@@ -43,10 +45,11 @@ final class Desk {
     /// 正等着电脑回音的那几件，界面据它写「正在……」、锁住那一处。
     private(set) var moving: Set<Move> = []
 
-    init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts(), projectId: String? = nil, chose: @escaping (String?) -> Void = { _ in }) {
+    init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts(), projectId: String? = nil, chose: @escaping (String?) -> Void = { _ in }, ran: @escaping () -> Void = {}) {
         self.api = api
         self.projectId = projectId
         self.chose = chose
+        self.ran = ran
         self.machine = machine
         self.drafts = drafts
     }
@@ -148,7 +151,7 @@ final class Desk {
         }
     }
 
-    func run(batch id: String) async -> Moved { await move(.run, id) { try await api.runBatch(id) } }
+    func run(batch id: String) async -> Moved { await move(.run, id) { try await api.runBatch(id) } done: { ran() } }
     func pause(batch id: String) async -> Moved { await move(.pause, id) { try await api.pauseBatch(id) } }
     func delete(batch id: String) async -> Moved { await move(.delete, id) { try await api.deleteBatch(id) } done: { drop(batch: id) } }
 

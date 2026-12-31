@@ -140,7 +140,7 @@ extension Desk {
         add(task)
         do {
             switch order.when {
-            case .run: try await api.run(task.id)
+            case .run: try await api.run(task.id); ran()
             case .create: break
             case .once(let at): try await api.schedule(task.id, once: at)
             case .cron(let cron): try await api.schedule(task.id, cron: cron)

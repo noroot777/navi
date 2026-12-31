@@ -83,7 +83,7 @@ struct ReviewTests {
         }
     }
 
-    private func open(_ state: String, task: String = Self.task(), _ more: [String: String] = [:]) async -> (mac: FakeMac, line: Line, model: TaskModel) {
+    private func open(_ state: String, task: String = Self.task(), _ more: [String: String] = [:], ran: @escaping () -> Void = {}) async -> (mac: FakeMac, line: Line, model: TaskModel) {
         let mac = FakeMac(["/tasks": "[\(task)]", "/tasks/t": task, "/tasks/t/free-workflow": state, "/reviewer-profiles": Self.reviewers].merging(more) { $1 }), line = Line()
         let desk = Desk(api: API(client: Client(base: "http://mac", transport: { request in
             let cut = await line.has(request)
@@ -91,7 +91,7 @@ struct ReviewTests {
             let reply = try await mac.answer(request)
             if cut.lost { throw URLError(.networkConnectionLost) }
             return reply
-        })))
+        })), ran: ran)
         let model = TaskModel(id: "t", desk: desk)
         await model.refresh()
         return (mac, line, model)
@@ -324,6 +324,34 @@ struct ReviewTests {
         #expect(board.said == nil && board.sending == nil)
         let ids = await mac.ids
         #expect(Set(ids).count == 2)
+    }
+
+    @Test func 真跑起来的才叫一声() async throws {
+        var runs = 0
+        let (mac, line, model) = await open(Self.state(), ran: { runs += 1 })
+        let board = model.review, order = try await board.draft().order
+        await mac.fail(Self.post, 409)
+        await board.send(order)
+        #expect(runs == 0, "被回绝的没跑起来")
+        await mac.fail(Self.post, nil)
+        await mac.put(Self.post, Self.state())
+        await line.lose(Self.post)
+        await board.send(order)
+        #expect(runs == 0 && board.sending?.checking == true)
+        await line.restore()
+        await board.recheck()
+        #expect(runs == 1 && board.landed == 1)
+
+        let failed = Self.state(Self.run("a", "stopped"))
+        await mac.put(Self.path, failed)
+        await mac.put(Self.fix, failed)
+        await model.refresh()
+        await mac.put("/tasks/t", Self.task("running"))
+        await board.repair()
+        #expect(runs == 2)
+        await mac.put(Self.put, Self.state(reserved: Self.reserved()))
+        await board.send(order)
+        #expect(await count(mac, Self.put) == 1 && runs == 2, "约上的还没开跑")
     }
 
     @Test func 停在检查点只能约() async throws {

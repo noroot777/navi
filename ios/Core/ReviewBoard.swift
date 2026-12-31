@@ -166,6 +166,7 @@ final class ReviewBoard {
             let found = try await api.review(mine.once)
             reads.wrote()
             show(found)
+            if mine.act == .dispatch || mine.act == .repair { desk?.ran() }
             if mine.act == .repair { await untilLive() } else { await resync() }
             // 再问来的答复是当时那一刻的样子，断着的那会儿写下的「没读全」也还在。
             if mine.checking { await load() }
