@@ -34,11 +34,13 @@ export class ReadSlot<T> {
     this.state = { ...this.state, value, tried: true, error: turn > this.errorAt ? null : this.state.error };
   }
 
-  fail(turn: number, error: unknown): void {
+  /** 答的是这次失败作不作数：之后发的已经有结果了，就不提它。 */
+  fail(turn: number, error: unknown): boolean {
     this.arrive(turn);
-    if (turn <= this.valueAt || turn <= this.errorAt) return;
+    if (turn <= this.valueAt || turn <= this.errorAt) return false;
     this.errorAt = turn;
     this.state = { ...this.state, error, tried: true };
+    return true;
   }
 
   change(next: (held: T | undefined) => T | undefined): void {

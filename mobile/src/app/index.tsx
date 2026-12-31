@@ -5,11 +5,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { TaskListItem, Group } from "@navi/shared";
 import { workersOf } from "@navi/shared/team";
 import { getBaseURL } from "@/lib/config";
-import { api } from "@/lib/api";
 import { groupActions } from "@/lib/groupActions";
 import { currentMachine } from "@/lib/currentMachine";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
+import { pauseGroup, runGroup } from "@/lib/rows";
 import {
   advanceHiddenReveal,
   buildTaskTree,
@@ -92,7 +92,6 @@ function TaskList() {
   const projectId = useStore((s) => s.projectId);
   const tasks = useStore((s) => s.tasks);
   const groups = useStore((s) => s.groups);
-  const upsertGroup = useStore((s) => s.upsertGroup);
   const loaded = useStore((s) => s.loaded);
   const offline = useStore((s) => s.hubOffline !== null);
   const [refreshing, setRefreshing] = useState(false);
@@ -107,16 +106,6 @@ function TaskList() {
   // 经 Hub、名下不止一台时才有：当前这台的名字，点它换一台。
   const machineName = useStore(() => currentMachine.spokenName());
   const currentProject = projects.find((p) => p.id === projectId) ?? null;
-
-  // 整组运行/暂停(乐观更新 paused,随后 refreshAll 同步成员状态)。
-  const runGroup = (g: Group) => {
-    upsertGroup({ ...g, paused: false });
-    api.runGroup(g.id).catch(() => {}).finally(() => refreshAll().catch(() => {}));
-  };
-  const pauseGroup = (g: Group) => {
-    upsertGroup({ ...g, paused: true });
-    api.pauseGroup(g.id).then(upsertGroup).catch(() => refreshAll().catch(() => {}));
-  };
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -309,10 +298,10 @@ function TaskList() {
               right={(
                 <>
                   {section.canRun ? (
-                    <HeadIcon name="play-outline" label={`${section.group.paused ? "继续" : "运行"}分组：${groupLabel(section.group)}`} onPress={() => runGroup(section.group)} />
+                    <HeadIcon name="play-outline" label={`${section.group.paused ? "继续" : "运行"}分组：${groupLabel(section.group)}`} onPress={() => void runGroup(section.group.id)} />
                   ) : null}
                   {section.canPause ? (
-                    <HeadIcon name="pause-outline" label={`暂停分组：${groupLabel(section.group)}`} onPress={() => pauseGroup(section.group)} />
+                    <HeadIcon name="pause-outline" label={`暂停分组：${groupLabel(section.group)}`} onPress={() => void pauseGroup(section.group.id)} />
                   ) : null}
                 </>
               )}

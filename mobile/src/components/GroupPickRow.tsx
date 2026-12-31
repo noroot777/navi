@@ -14,7 +14,7 @@ const NONE = "不分组";
 export function GroupPickRow({ projectId, groupId, onChange }: { projectId: string; groupId: string | null; onChange: (id: string | null) => void }) {
   const theme = useTheme();
   const all = useStore((s) => s.groups);
-  const upsertGroup = useStore((s) => s.upsertGroup);
+  const addGroup = useStore((s) => s.addGroup);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +32,7 @@ export function GroupPickRow({ projectId, groupId, onChange }: { projectId: stri
     setCreating(true);
     try {
       const group = await api.createGroup({ name: wanted, mode: "parallel", projectId });
-      upsertGroup(group);
+      addGroup(group);
       // 建成的那个名字收掉；等的时候已经改写成别的，就留着。
       setName((now) => (now.trim() === wanted ? "" : now));
       if (shown.current !== mine) return;

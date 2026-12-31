@@ -18,6 +18,8 @@ export type LogLine = {
   // 偶然，多半正砸在某个回合说到一半的地方。所以它既不拆气泡也不定回合起止（见 shared
   // ConvSeg 的 aside）。2026-09-14 之前的老会话没有这个标，照旧当边界。
   aside?: boolean;
+  /** 这一句是凭哪几个凭据发来的（发回复时带的 clientKey）：先画上去的那一句靠它认回自己。 */
+  clientKeys?: string[];
 };
 
 export function snapshotToLogLines(out: string, sessionId: string, agentType?: AgentType): LogLine[] {
@@ -29,8 +31,25 @@ export function snapshotToLogLines(out: string, sessionId: string, agentType?: A
       at: seg.at,
       sessionId: `${sessionId}-seg-${i}`,
       ...(seg.kind === "system" && seg.aside ? { aside: true } : {}),
+      ...(seg.kind === "user" && (seg.clientKey || seg.clientKeys) ? { clientKeys: [seg.clientKey ?? [], seg.clientKeys ?? []].flat() } : {}),
     };
   });
+}
+
+/** 刚发出去、先画上去的一句。`after` 是发的那一刻会话里有几句人说的，加上前面还没记下的几句。 */
+export interface Echo {
+  key: string;
+  line: LogLine;
+  after: number;
+}
+
+export const spoken = (lines: LogLine[]): number => lines.filter((line) => line.kind === "user").length;
+
+/** 会话里还没记下的那几句。电脑记了凭据就按凭据认；老电脑不记，只能数：人说的多出一句，就当最早那一句记下了。 */
+export function unrecorded(echoes: Echo[], saved: LogLine[]): Echo[] {
+  const keys = new Set(saved.flatMap((line) => line.clientKeys ?? []));
+  const count = spoken(saved);
+  return echoes.filter((echo) => (keys.size ? !keys.has(echo.key) : count <= echo.after));
 }
 
 function noticeLine(notice: SessionNotice, sessionId: string, index: number): LogLine {

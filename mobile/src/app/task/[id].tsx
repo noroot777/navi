@@ -12,7 +12,7 @@ import {
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { alertFailure } from "@/lib/alertFailure";
-import { api } from "@/lib/api";
+import { api, type DeleteTaskResult } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
 import { holdConnection, issueTicket, StaleConnectionError } from "@/lib/freshness";
@@ -35,9 +35,9 @@ import { ReplyComposer } from "@/components/ReplyComposer";
 import { LinkBanner } from "@/components/LinkBanner";
 import { MachinePage } from "@/components/MachinePage";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
-import type { Session, SessionNotice, ScheduledMessage, Task } from "@navi/shared";
-import type { LogLine } from "@/lib/log";
-import { mergeSessionNotices, snapshotToLogLines } from "@/lib/log";
+import type { Session, SessionNotice, ScheduledMessage } from "@navi/shared";
+import type { Echo, LogLine } from "@/lib/log";
+import { mergeSessionNotices, snapshotToLogLines, spoken, unrecorded } from "@/lib/log";
 
 // How often a running task's conversation is re-pulled from its .md.
 const CONV_POLL_MS = 3000;
@@ -46,8 +46,6 @@ const PENDING_POLL_MS = 8000;
 const NO_LINES: LogLine[] = [];
 const NO_SESSIONS: Session[] = [];
 const NO_PENDING: ScheduledMessage[] = [];
-
-const spoken = (lines: LogLine[]) => lines.filter((line) => line.kind === "user").length;
 
 // 三种任务页共用顶上那一句「连不上 / 不在线」。
 export default function TaskDetailScreen() {
@@ -120,15 +118,14 @@ function TaskDetail({ id }: { id: string }) {
   useEffect(() => { kept.current = new Map(conv?.read.map(({ s, out, notices }) => [s.id, { out, notices }])); }, [conv]);
   const saved = conv?.lines ?? NO_LINES;
   const sessions = conv?.sessions ?? NO_SESSIONS;
-  // 刚发出去、会话里还没记下的那一句。`after` 是发的时候会话里有几句人说的：多出一句就是记下了。
-  const [echo, setEcho] = useState<{ line: LogLine; after: number } | null>(null);
-  const lines = useMemo(() => (echo && spoken(saved) <= echo.after ? [...saved, echo.line] : saved), [saved, echo]);
+  // 刚发出去、会话里还没记下的那几句，一句一份。
+  const [echoes, setEchoes] = useState<Echo[]>([]);
+  useEffect(() => setEchoes((now) => (now.length ? unrecorded(now, saved) : now)), [saved]);
+  const lines = useMemo(() => [...saved, ...unrecorded(echoes, saved).map((echo) => echo.line)], [saved, echoes]);
 
   // 待发送消息（定时发送）：独立加载，供下面的轮询 effect 与发送/取消复用。
   const { value: waiting, load: loadPending, change: changePending } = useRead(useCallback(() => api.scheduledMessages(id), [id]));
   const pending = waiting ?? NO_PENDING;
-  const addPending = (message: ScheduledMessage) =>
-    changePending((ps = []) => [...ps.filter((one) => one.id !== message.id), message].sort((a, b) => a.sendAt.localeCompare(b.sendAt)));
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -236,10 +233,8 @@ function TaskDetail({ id }: { id: string }) {
   const onUnarchive = () =>
     api
       .unarchiveTask(id)
-      .then((payload) => {
-        // 老 server 回的是裸 Task（前端可以先更新、server 由用户自己重启）
-        upsertTask(payload.task ?? (payload as unknown as Task));
-        if (payload.restoreNote) Alert.alert("任务已取回", payload.restoreNote);
+      .then(({ restoreNote }) => {
+        if (restoreNote) Alert.alert("任务已取回", restoreNote);
         refreshAll().catch(() => {});
       })
       .catch((e) => alertFailure("取消归档失败", e));
@@ -257,22 +252,23 @@ function TaskDetail({ id }: { id: string }) {
       : "";
     const doDelete = async (discard: boolean) => {
       const projectId = task.projectId;
-      const res = await api
-        .deleteTask(id, discard ? { worktree: !!leftover?.path, branch: !!leftover?.branch } : undefined)
-        .catch((e) => {
-          alertFailure("删除失败", e);
-          return null;
-        });
+      let res: DeleteTaskResult;
+      try {
+        res = await api.deleteTask(id, discard ? { worktree: !!leftover?.path, branch: !!leftover?.branch } : undefined);
+      } catch (e) {
+        alertFailure("删除失败", e);
+        return;
+      }
       if (!here()) return;
       removeTask(id);
-      const rest = res?.leftover?.path || res?.leftover?.branch ? res!.leftover! : null;
-      const failed = !!(res?.cleanup?.worktreeError || res?.cleanup?.branchError);
+      const rest = res.leftover?.path || res.leftover?.branch ? res.leftover : null;
+      const failed = !!(res.cleanup?.worktreeError || res.cleanup?.branchError);
       if (!failed || !rest) {
         navigateBack();
         return;
       }
       // git 拒绝了(有未提交改动 / 未合并提交)。原话摆出来,强制删除由用户再点一次。
-      const why = [res?.cleanup?.worktreeError, res?.cleanup?.branchError].filter(Boolean).join("\n\n");
+      const why = [res.cleanup?.worktreeError, res.cleanup?.branchError].filter(Boolean).join("\n\n");
       Alert.alert("任务已删除，但 worktree/分支没删掉", `${why}\n\n强制删除会把里面的改动直接丢掉。`, [
         { text: "先留着", style: "cancel", onPress: () => navigateBack() },
         {
@@ -330,13 +326,9 @@ function TaskDetail({ id }: { id: string }) {
       }
       const dropSent = holdDraft();
       try {
-        const r = await api.replyTask(id, text, { sendAt: sendAt.toISOString() });
+        await api.replyTask(id, text, { sendAt: sendAt.toISOString() });
         dropSent();
-        if (r?.message) {
-          addPending(r.message);
-        } else {
-          loadPending();
-        }
+        void loadPending();
       } catch (e) {
         if (e instanceof StaleConnectionError && e.delivered) dropSent();
         alertFailure("定时失败", e);
@@ -346,13 +338,17 @@ function TaskDetail({ id }: { id: string }) {
     setInput("");
     // 任务在跑时后端会把这条落成排队消息，没真发出去就不能先贴进时间线。
     const bubble: LogLine = { kind: "user", text, at: new Date().toISOString() };
-    const dropEcho = () => setEcho((now) => (now?.line === bubble ? null : now));
+    const clientKey = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const dropEcho = () => setEchoes((now) => now.filter((echo) => echo.key !== clientKey));
     if (!queueing) {
       sticky.stickNow();
-      setEcho({ line: bubble, after: spoken(saved) });
+      setEchoes((now) => {
+        const waiting = unrecorded(now, saved);
+        return [...waiting, { key: clientKey, line: bubble, after: spoken(saved) + waiting.length }];
+      });
     }
     try {
-      const r = await api.replyTask(id, text);
+      const r = await api.replyTask(id, text, { clientKey });
       if (r.command) {
         dropEcho();
         if (!r.recorded && r.text) setCommandResult(r.text);
@@ -363,8 +359,7 @@ function TaskDetail({ id }: { id: string }) {
       // 按结果分支:任务刚好在这一刻起跑时,前端判断会落后于后端。
       if (r?.scheduled) {
         dropEcho();
-        if (r.message) addPending(r.message);
-        else loadPending();
+        void loadPending();
         return;
       }
       refreshAll().catch(() => {}); // pick up the running status → conversation poll kicks in

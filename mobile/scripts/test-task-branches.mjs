@@ -42,6 +42,7 @@ const mocks = {
   "@/lib/keyboard": `export const useKeyboardVisible = () => false;`,
   "@expo/vector-icons": `export const Ionicons = () => null;`,
   "@/lib/useDraft": `import {useState} from "react"; export const useDraft = () => [...useState(undefined), () => () => {}];`,
+  "@/lib/rows": `export const saveWorktreeDefault = async () => {};`,
   "@/lib/currentMachine": `export const currentMachine = {known: () => true};`,
   "@/lib/util": `export const groupLabel = (group) => group.name;`,
   "@/lib/store": `export const useStore = (select) => select(window.mock.store);`,
@@ -84,7 +85,7 @@ const bundle = await esbuild.build({
     import NewTask from "${repo}mobile/src/app/new.tsx";
     const projects = ["A", "B"].map((id) => ({id,name:"项目"+id,useWorktreeDefault:true,health:{isRepo:true}}));
     window.mock = {
-      store:{projects,projectId:"A",groups:[],upsertTask(){},upsertProject(){},upsertGroup(){}},
+      store:{projects,projectId:"A",groups:[],addTask(){},addGroup(){}},
       current:{A:"main",B:"other"},branches:{A:["main","version-upgrade"],B:["other"]},
       alerts:[],created:[],requests:[],pending:[],deferNext:false,
     };

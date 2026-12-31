@@ -18,6 +18,7 @@ import { useKeyboardVisible } from "@/lib/keyboard";
 import { holdConnection, StaleConnectionError } from "@/lib/freshness";
 import { fonts, useTheme } from "@/lib/theme";
 import { leaveSheetFor } from "@/lib/leaveSheet";
+import { saveWorktreeDefault } from "@/lib/rows";
 import { useDraft } from "@/lib/useDraft";
 import { Button, Input, LinkButton } from "@/components/ui";
 import { BranchRow } from "@/components/BranchRow";
@@ -49,10 +50,8 @@ function NewTaskForm() {
   const typing = useKeyboardVisible();
   const projects = useStore((s) => s.projects);
   const storeProjectId = useStore((s) => s.projectId);
-  const upsertTask = useStore((s) => s.upsertTask);
-  const upsertProject = useStore((s) => s.upsertProject);
+  const addTask = useStore((s) => s.addTask);
   const groups = useStore((s) => s.groups);
-  const upsertGroup = useStore((s) => s.upsertGroup);
 
   // 写了一半的正文连同选的项目一起留着：离开再回来接着写，不会落到别的项目里。
   const [draft, setDraft, holdDraft] = useDraft<{ body: string; projectId: string | null }>("new-task", "");
@@ -88,7 +87,6 @@ function NewTaskForm() {
   // 列表还没到手时先用出厂值顶着；用户在那之前自己拨过的选择永不被覆盖（与 web 一致）。
   const [worktreeDefault, setWorktreeDefault] = useState(FALLBACK_WORKTREE_DEFAULT);
   const [useWorktree, setUseWorktree] = useState(FALLBACK_WORKTREE_DEFAULT);
-  const [savingWorktreeDefault, setSavingWorktreeDefault] = useState(false);
   const worktreeChoiceTouched = useRef(false);
   // Project the form is targeting determines which branch list we fetch.
   const project = projects.find((p) => p.id === projectId) ?? null;
@@ -221,21 +219,16 @@ function NewTaskForm() {
   };
 
   // 写回的是**这个项目**的默认值，不是一份全局设置：换个项目它就该是另一个答案。
-  const saveWorktreeDefault = async () => {
-    if (savingWorktreeDefault || !project || useWorktree === worktreeDefault) return;
-    setSavingWorktreeDefault(true);
+  const keepWorktreeDefault = async () => {
+    if (!project || useWorktree === worktreeDefault) return;
     try {
-      const updated = await api.updateProject(project.id, { useWorktreeDefault: useWorktree });
-      upsertProject(updated);
-      setWorktreeDefault(updated.useWorktreeDefault);
+      await saveWorktreeDefault(project.id, useWorktree);
       Alert.alert(
         "已设为本项目默认",
-        `「${updated.name}」以后的新任务将默认${updated.useWorktreeDefault ? "用单独的工作区" : "直接在项目里改"}`,
+        `「${project.name}」以后的新任务将默认${useWorktree ? "用单独的工作区" : "直接在项目里改"}`,
       );
     } catch (e) {
       alertFailure("保存失败", e);
-    } finally {
-      setSavingWorktreeDefault(false);
     }
   };
 
@@ -299,7 +292,7 @@ function NewTaskForm() {
         useWorktree: project?.health.isRepo ? useWorktree : false,
         worktreeBase: useWorktree && base ? base : null,
       });
-      upsertTask(t);
+      addTask(t);
       // 启动时机分支：run=立即跑；once/cron=挂定时（调度器到点入队）；create=留 backlog。
       if (launch === "run") await api.runTask(t.id).catch(() => {});
       else if (launch === "once") await api.setSchedule(t.id, { kind: "once", at: at.toISOString() });
@@ -394,8 +387,8 @@ function NewTaskForm() {
 
         {project?.health.isRepo && useWorktree !== worktreeDefault ? (
           <LinkButton
-            label={savingWorktreeDefault ? "保存中…" : `以后这个项目都${useWorktree ? "用单独的工作区" : "直接在项目里改"}`}
-            onPress={() => void saveWorktreeDefault()}
+            label={`以后这个项目都${useWorktree ? "用单独的工作区" : "直接在项目里改"}`}
+            onPress={() => void keepWorktreeDefault()}
           />
         ) : null}
 

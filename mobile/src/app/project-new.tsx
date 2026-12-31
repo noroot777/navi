@@ -27,7 +27,7 @@ function NewProjectForm() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   // 只追加这一个：拿打开这一屏时的列表快照整份写回，会盖掉期间刷新进来的变化。
-  const upsertProject = useStore((s) => s.upsertProject);
+  const addProject = useStore((s) => s.addProject);
   const setProjectId = useStore((s) => s.setProjectId);
 
   const [name, setName] = useState("");
@@ -71,7 +71,7 @@ function NewProjectForm() {
     setError(null);
     try {
       const created = await api.createProject({ name: name.trim(), repoPath: path || undefined });
-      upsertProject(created);
+      addProject(created);
       setProjectId(created.id);
       router.back();
     } catch (e) {

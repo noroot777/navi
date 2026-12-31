@@ -158,8 +158,8 @@ const authHeader = (): Record<string, string> => {
 
 // 走当前连接的请求只有这一个出口，读完整个正文、核对过连接还是这一代才交付（request.ts）。
 const deps: CallDeps = {
-  // 只给读设时限：写的那几条（跑、归档、删）可能真要这么久，掐断了反而不知道做没做成。
-  fetch: (url, init) => init.method && init.method !== "GET"
+  // 给读和改设置（PATCH，改完就回）设时限；别的写（跑、归档、删）可能真要这么久，掐断了反而不知道做没做成。
+  fetch: (url, init) => init.method && init.method !== "GET" && init.method !== "PATCH"
     ? fetch(url, { ...NO_COOKIES, ...init })
     : answerWithin(PULL_TIMEOUT_MS, BODY_TIMEOUT_MS, (signal) => fetch(url, { ...NO_COOKIES, ...init, signal })),
   base,
@@ -277,7 +277,7 @@ export const api = {
   replyTask: (
     id: string,
     text: string,
-    opts?: { agent?: AgentType; sendAt?: string },
+    opts?: { agent?: AgentType; sendAt?: string; clientKey?: string },
   ): Promise<{ started?: boolean; scheduled?: boolean; message?: ScheduledMessage; command?: boolean; text?: string; recorded?: boolean }> =>
     call(`/tasks/${id}/reply`, { method: "POST", body: JSON.stringify({ text, ...opts }) }),
   // ask_question 的专用答复通道：清空待答问题并恢复同一个 CLI 会话。

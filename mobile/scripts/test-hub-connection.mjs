@@ -209,7 +209,7 @@ assert.match(data, /setLink\(null\);\s*if \(claim\("hub", ticket\)\) st\.setHubO
 assert.match(data, /if \(!claim\("list", ticket\)\) return;/, "过期或被盖过的一轮什么都不写");
 assert.match(data, /const saved = switchConnection\(next\);\s*useStore\.getState\(\)\.resetConnection\(\);/, "换连接先开新的一代、清缓存，再等落盘");
 const projectNew = readFileSync(new URL("../src/app/project-new.tsx", import.meta.url), "utf8");
-assert.match(projectNew, /upsertProject\(created\)/);
+assert.match(projectNew, /addProject\(created\)/);
 assert.doesNotMatch(projectNew, /setProjects\(/, "新建项目只追加这一个，不拿打开时的快照整份写回");
 const store = readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8");
 assert.match(store, /const CLEARED = \{\s*online: false, hubOffline: null, projects: \[\], projectId: null, tasks: \[\], groups: \[\],/);

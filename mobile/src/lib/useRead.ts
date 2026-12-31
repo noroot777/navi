@@ -3,7 +3,7 @@ import { ReadSlot, type ReadState } from "./readSlot";
 
 /**
  * 界面上反复读的一份东西，谁作数归 readSlot.ts 管。`read` 要稳定（useCallback），它一变 `load` 就跟着变。
- * `load` 不抛错，成没成看 `error`；要当场说的用它回的那个错。
+ * `load` 不抛错，成没成看 `error`；要当场说的用它回的那个错（不作数的失败不回）。
  */
 export function useRead<T>(read: () => Promise<T>): ReadState<T> & {
   load: () => Promise<unknown>;
@@ -18,8 +18,7 @@ export function useRead<T>(read: () => Promise<T>): ReadState<T> & {
     try {
       slot.land(turn, await read());
     } catch (error) {
-      failed = error;
-      slot.fail(turn, error);
+      if (slot.fail(turn, error)) failed = error;
     }
     setState(slot.state);
     return failed;

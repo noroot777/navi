@@ -1,4 +1,4 @@
-// 手机网页上晚到的旧响应（lib/readSlot.ts、freshness.ts）。跑：npm run build:mobile && npm --prefix mobile run test:task-reads-ui
+// 手机网页上晚到的旧响应和回执（lib/readSlot.ts、rowWrites.ts、freshness.ts）。跑：npm run build:mobile && npm --prefix mobile run test:task-reads-ui
 // 真页面、真轮询：每样东西先扣住一趟读取，等更新的已经画出来（或者刚办成一件事）再放它回来，画面不许倒退。
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -21,6 +21,7 @@ const api = {
   "/projects": [{ id: "question-ui", name: "晚到验证", repoPath: "/tmp/x", createdAt: at, useWorktreeDefault: false, health: { exists: true, isRepo: false } }],
 };
 const failing = new Set();
+const asked = [];
 /** 这条路径的下一趟先扣着：答案在收到那一刻就定了。 */
 const holds = new Map();
 const hold = (path) => {
@@ -41,6 +42,7 @@ try {
     const request = route.request(), method = request.method();
     const path = new URL(request.url()).pathname.replace("/api", "");
     const line = method === "GET" ? path : `${method} ${path}`;
+    if (method !== "GET") asked.push([line, request.postDataJSON()]);
     let body = api[line] ?? (line === `/tasks/${id}` ? { ...task } : undefined);
     const status = failing.has(line) ? 500 : 200;
     if (method === "DELETE") body = { ok: true };
@@ -120,6 +122,38 @@ try {
   await seen("好的").waitFor();
   assert.equal(await seen("接着做").count(), 1, "记下以后不画两遍");
 
+  // 网慢时连着说两句：两句都摆着，记下一句收一句。
+  task.status = "done";
+  await page.goto(`${stage.origin}/mobile/app/task/${id}`);
+  await seen("好的").waitFor();
+  const answer = `POST /tasks/${id}/reply`;
+  const slow = [];
+  for (const text of ["第一条慢回复", "第二条慢回复"]) {
+    slow.push(hold(answer));
+    await reply.fill(text);
+    await page.getByRole("button", { name: "发送回复", exact: true }).click();
+    await slow.at(-1).arrived;
+  }
+  const both = async () => [await seen("第一条慢回复").count(), await seen("第二条慢回复").count()];
+  assert.deepEqual(await both(), [1, 1], "后一句不把前一句顶掉");
+  const keys = asked.filter(([line]) => line === answer).slice(-2).map(([, body]) => body.clientKey);
+  assert.ok(keys[0] && keys[1] && keys[0] !== keys[1]);
+  const talk = "/sessions/s/output", before = api[talk];
+  const said = (text, clientKey) => `\x1e${JSON.stringify({ t: "user", text, at, clientKey })}\n`;
+  const reread = async () => {
+    const back = page.waitForResponse((response) => response.url().endsWith(talk));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await (await back).finished();
+    await page.waitForTimeout(300);
+  };
+  api[talk] = before + said("第二条慢回复", keys[1]);
+  await reread();
+  assert.deepEqual(await both(), [1, 1], "后一句先记下：各认各的，不多画也不少画");
+  api[talk] = before + said("第一条慢回复", keys[0]) + said("第二条慢回复", keys[1]);
+  await reread();
+  assert.deepEqual(await both(), [1, 1]);
+  slow.forEach((held) => held.release());
+
   // 建分组慢：关了重开、写了别的名字，前一个建成了不把它清掉。
   await page.goto(`${stage.origin}/mobile/app/`);
   await page.getByRole("button", { name: `打开任务：${task.title}`, exact: true }).waitFor();
@@ -139,8 +173,50 @@ try {
   await settle(making, "/groups");
   assert.equal(await name.inputValue(), "乙组");
   await page.getByText(/甲组/).first().waitFor();
+
+  // 连着切两次模式：第二次等第一次有回音才发，第一次的回执盖不掉第二次。
+  await page.goto(`${stage.origin}/mobile/app/groups`);
+  const patch = "PATCH /groups/g1";
+  const picked = async () => {
+    const on = [];
+    for (const label of ["并行", "串行"]) {
+      if (await page.getByRole("button", { name: `甲组的运行模式：${label}` }).evaluate((node) => getComputedStyle(node).backgroundColor) !== "rgba(0, 0, 0, 0)") on.push(label);
+    }
+    return on;
+  };
+  const pick = (label) => page.getByRole("button", { name: `甲组的运行模式：${label}` }).click();
+  const modes = () => asked.filter(([line]) => line === patch).map(([, body]) => body.mode);
+  const group = api["/groups"][0];
+  const firstPatch = hold(patch);
+  api[patch] = { ...group, mode: "serial" };
+  await pick("串行");
+  await firstPatch.arrived;
+  await pick("并行");
+  assert.deepEqual([await picked(), modes()], [["并行"], ["serial"]]);
+  // 电脑上这会儿已经是串行：定时拉到了也不跳回去。
+  api["/groups"] = [{ ...group, mode: "serial" }];
+  await page.waitForResponse((response) => response.url().endsWith("/api/groups"));
+  await page.waitForTimeout(300);
+  assert.deepEqual(await picked(), ["并行"], "改着的时候读到的不收");
+  const secondPatch = hold(patch);
+  api[patch] = group;
+  firstPatch.release();
+  await secondPatch.arrived;
+  await page.waitForTimeout(300);
+  assert.deepEqual([await picked(), modes()], [["并行"], ["serial", "parallel"]], "第一次的回执晚到，不跳回串行");
+  api["/groups"] = [group];
+  await settle(secondPatch, "/groups/g1");
+  assert.deepEqual(await picked(), ["并行"]);
+  // 没改成：回到原来的。
+  failing.add(patch);
+  const refused = hold(patch);
+  await pick("串行");
+  await refused.arrived;
+  assert.deepEqual(await picked(), ["串行"]);
+  await settle(refused, "/groups/g1");
+  assert.deepEqual(await picked(), ["并行"]);
   assert.deepEqual(errors, []);
-  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重；建分组晚到不清掉新写的名字");
+  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重，连着发的各是各的；连着切分组模式，前一次的回执盖不掉后一次；建分组晚到不清掉新写的名字");
 } finally {
   await browser?.close();
   await stage.close();

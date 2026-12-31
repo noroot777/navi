@@ -7,7 +7,7 @@ import { alertFailure } from "@/lib/alertFailure";
 import { api } from "@/lib/api";
 import { groupActions } from "@/lib/groupActions";
 import { useStore } from "@/lib/store";
-import { refreshAll } from "@/lib/data";
+import { deleteGroup, patchGroup, pauseGroup, runGroup } from "@/lib/rows";
 import { useTheme, radius, fonts } from "@/lib/theme";
 import { Button } from "@/components/ui";
 import { MachinePage } from "@/components/MachinePage";
@@ -24,38 +24,19 @@ function Groups() {
   const projectId = useStore((s) => s.projectId);
   const groups = useStore((s) => s.groups);
   const tasks = useStore((s) => s.tasks);
-  const upsertGroup = useStore((s) => s.upsertGroup);
-  const removeGroup = useStore((s) => s.removeGroup);
+  const addGroup = useStore((s) => s.addGroup);
   const [newName, setNewName] = useState("");
 
   const mine = groups.filter((g) => g.projectId === projectId);
   const members = (id: string) => tasks.filter((t) => t.groupId === id && !t.archived);
 
-  const patch = (id: string, p: Partial<Pick<Group, "name" | "mode">>) => {
-    const g = mine.find((x) => x.id === id);
-    if (g) upsertGroup({ ...g, ...p }); // 乐观
-    api.patchGroup(id, p).then(upsertGroup).catch(() => refreshAll().catch(() => {}));
-  };
-  const run = (id: string) => {
-    const g = mine.find((x) => x.id === id);
-    if (g) upsertGroup({ ...g, paused: false });
-    api.runGroup(id).catch(() => {}).finally(() => refreshAll().catch(() => {}));
-  };
-  const pause = (id: string) => {
-    const g = mine.find((x) => x.id === id);
-    if (g) upsertGroup({ ...g, paused: true });
-    api.pauseGroup(id).then(upsertGroup).catch(() => refreshAll().catch(() => {}));
-  };
   const del = (g: Group) =>
     Alert.alert("删除分组", `确定删除分组「${g.name}」？组内 ${members(g.id).length} 个任务不会被删除，只会取消分组。`, [
       { text: "取消", style: "cancel" },
       {
         text: "删除",
         style: "destructive",
-        onPress: () => {
-          removeGroup(g.id);
-          api.deleteGroup(g.id).catch(() => {}).finally(() => refreshAll().catch(() => {}));
-        },
+        onPress: () => void deleteGroup(g.id),
       },
     ]);
   const create = async () => {
@@ -63,7 +44,7 @@ function Groups() {
     if (!name || !projectId) return;
     setNewName("");
     try {
-      upsertGroup(await api.createGroup({ name, mode: "parallel", projectId }));
+      addGroup(await api.createGroup({ name, mode: "parallel", projectId }));
     } catch (e) {
       alertFailure("新建失败", e);
     }
@@ -86,9 +67,9 @@ function Groups() {
           key={g.id}
           group={g}
           members={members(g.id)}
-          onPatch={(p) => patch(g.id, p)}
-          onRun={() => run(g.id)}
-          onPause={() => pause(g.id)}
+          onPatch={(p) => void patchGroup(g.id, p)}
+          onRun={() => void runGroup(g.id)}
+          onPause={() => void pauseGroup(g.id)}
           onDelete={() => del(g)}
         />
       ))}
