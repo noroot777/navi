@@ -16,6 +16,7 @@ import { sessionTurns, sessions, tasks } from "./db/schema.js";
 import { backfillArtifactUploads, eventAttachmentPath } from "./uploads.js";
 import { sessionCliConfigDir } from "./auth/run-env.js";
 import { resumeCommandFor } from "./executors/resume.js";
+import { outputSince } from "./session-output-since.js";
 import { sessionRunMeta } from "./session-run-meta.js";
 import { turnFactsOf, type SessionTurnFacts } from "./session-turns.js";
 import { failedTurnNotices, replaysFailureScene, sessionWaiting } from "./session-waiting.js";
@@ -184,17 +185,19 @@ export function mountTaskSessionRoutes(api: Hono): void {
     return c.json(await sessionsForTask(c.req.param("id")));
   });
 
-  // 会话落盘的输出（重载页面时读它；实时输出走 SSE）。
+  // 会话落盘的输出（重载页面时读它；实时输出走 SSE）。带 have 的只要新长出来的那截（session-output-since.ts）。
   api.get("/sessions/:id/output", async (c) => {
     const sid = c.req.param("id");
     const row = (await db.select().from(sessions).where(eq(sessions.id, sid))).at(0);
     if (!row) return c.json({ error: "not found" }, 404);
     const read = await readSessionOutput(row.taskId, sid);
-    if (read.ok) return c.text(read.value);
+    const have = c.req.query("have");
+    const answer = (text: string) => have === undefined ? c.text(text) : c.json(outputSince(text, have));
+    if (read.ok) return answer(read.value);
     // 还没收口的会话可以还没建文件；已经收口了还找不到，就是丢了。正文是每条会话都
     // 必然产出的东西（真实库 1924 条已收口会话里只有 2 条缺，且它们的 runs 目录整个
     // 已被清掉），所以这条判据站得住。
-    if (read.missing && !row.endedAt) return c.text("");
+    if (read.missing && !row.endedAt) return answer("");
     return c.json({ error: "transcript unreadable" }, 500);
   });
 
