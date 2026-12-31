@@ -55,7 +55,7 @@ export async function pickTurnSession(input: {
   taskId: string;
   task: typeof tasks.$inferSelect;
   agent: AgentType;
-  sessionRole: Extract<SessionRole, "single" | "reviewer">;
+  sessionRole: Extract<SessionRole, "single" | "reviewer" | "discussion">;
   profileId: string | null;
   model?: string | null;
   runOwner: string | null;
@@ -85,9 +85,8 @@ export async function pickTurnSession(input: {
     !s.cliSessionId || await sessionResumableHere(s, runOwner, agent);
   // 指名道姓要续哪一条会话行（「重跑上一回合」）：按 agentType+role 挑会在同一位
   // 智能体有多条会话时挑错人，而重投必须落回**崩掉的那一条**，否则等于换个人重说。
-  const matching = input.discussionGuestId
-    ? all.filter((s) => s.role === "discussion" && s.discussionGuestId === input.discussionGuestId && s.agentType === agent)
-    : all.filter((s) => s.role === sessionRole && s.agentType === agent);
+  const matching = all.filter((s) => s.role === sessionRole && s.agentType === agent
+    && (sessionRole !== "discussion" || s.discussionGuestId === input.discussionGuestId));
   const candidates = opts.freshSession
     ? []
     : opts.resumeSessionId

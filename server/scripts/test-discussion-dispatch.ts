@@ -23,7 +23,7 @@ process.env.NAVI_RUNS_DIR = join(root, "runs");
 let failure: unknown = null;
 try {
   const { ensureSchema, db } = await import("../src/db/index.js");
-  const { agents, llmProviders, projects, sessions, tasks } = await import("../src/db/schema.js");
+  const { agents, llmProviders, projects, sessions, sessionTurns, tasks } = await import("../src/db/schema.js");
   const { createTasks } = await import("../src/task-store.js");
   const { discussionHolds, discussionViews, startDiscussion, submitDiscussionStatement } = await import("../src/discussion.js");
   // 先经执行器注册表进来：直接先载 generic.ts 会撞上 catalog 的循环引用。
@@ -111,6 +111,67 @@ try {
     await waitForIdle(id);
     return { discussion, mine: calls.filter((call) => call.taskId === id) };
   }
+
+  // 有前置的待办先讨论：不请求开工、不锁前置，也不执行挂起的迁移或拿走主会话的提示。
+  const { assertPrerequisiteEdges, hasLaunched, insertPrerequisiteEdges, launchRecord, removePrerequisiteEdge } =
+    await import("../src/prerequisite-store.js");
+  const { sideChatHistory } = await import("../src/chat/side-routes.js");
+  const { userMessageContext } = await import("../src/user-messages.js");
+  const { SINGLE_ACTOR } = await import("../src/auth/context.js");
+  const { continueTask } = await import("../src/orchestrator.js");
+  const rowFor = async (id: string) => (await db.select().from(tasks).where(eq(tasks.id, id)))[0]!;
+  const move = JSON.stringify({ base: "main", requestedAt: at });
+  const note = "已迁至独立工作区，仅通知执行者";
+  await createTasks(["t-before", "t-dep"].map(id => ({
+    id, projectId: "p", title: id, body: "尚未开始", mode: "single", status: "backlog",
+    agentType: "gemini", workflowMode: "free", useWorktree: false, createdAt: at, updatedAt: at,
+  })));
+  const edge = { taskId: "t-dep", prerequisiteId: "t-before" };
+  await assertPrerequisiteEdges([edge]);
+  await insertPrerequisiteEdges([edge]);
+  await db.update(tasks).set({ worktreeMoveRequest: move, workspaceNote: note }).where(eq(tasks.id, edge.taskId));
+  const waiting = await runThrough(edge.taskId, ["opencode", "gemini"], 2);
+  assert.deepEqual(waiting.mine.map(call => call.seq), [1, 2, 3, 4]);
+  assert.ok(waiting.mine.every(call => !call.prompt.includes(note)));
+  const waitingRow = await rowFor(edge.taskId);
+  assert.equal(waitingRow.status, "backlog");
+  assert.equal(waitingRow.worktreeMoveRequest, move);
+  assert.equal(waitingRow.workspaceNote, note);
+  assert.equal(await launchRecord(edge.taskId), null);
+  assert.equal(await hasLaunched(edge.taskId, waitingRow.status), false);
+  assert.equal(await removePrerequisiteEdge(edge.taskId, edge.prerequisiteId), true);
+  await assertPrerequisiteEdges([edge]);
+  await insertPrerequisiteEdges([edge]);
+  const initialContext = () => userMessageContext(SINGLE_ACTOR, { taskId: edge.taskId, sessionId: null, index: null });
+  assert.deepEqual(await initialContext(), { before: null, after: null });
+  assert.equal((await sideChatHistory(waitingRow)).length, 1, "只有任务原文，没有讨论内部提示和交卷记录");
+  assert.equal(await continueTask(edge.taskId, "开始执行"), false, "正常执行仍要等前置");
+  assert.ok((await launchRecord(edge.taskId))?.requestedAt);
+
+  // 讨论过的失败任务：通知仍取执行者的失败现场。下一次执行能收到迁移提示和讨论结果。
+  const { appendSessionTrace } = await import("../src/transcript.js");
+  const { extrasFor } = await import("../src/im/extras.js");
+  const { viewOf } = await import("../src/im/attention.js");
+  await seedTask("t-failed");
+  await db.update(tasks).set({ status: "failed", stage: null, workspaceNote: note }).where(eq(tasks.id, "t-failed"));
+  const failedId = "t-failed-gemini";
+  await db.insert(sessionTurns).values({ id: "execution-failed", sessionId: failedId, taskId: "t-failed",
+    startedAt: at, endedAt: at, outcome: "failed" });
+  const reason = "编译退出码 1，缺少依赖";
+  appendSessionTrace("t-failed", failedId, at, { kind: "error", level: "notice", message: reason });
+  const afterFailure = await runThrough("t-failed", ["gemini", "opencode"]);
+  assert.ok(afterFailure.mine.every(call => !call.prompt.includes(note)));
+  const view = await viewOf("t-failed");
+  assert.equal(view?.turn?.kind, "failed");
+  assert.equal((await extrasFor(view!)).failureNotice, reason);
+  const sideHistory = (await sideChatHistory(await rowFor("t-failed"))).join("\n");
+  assert.match(sideHistory, /别动数据库结构/);
+  assert.doesNotMatch(sideHistory, /交卷了|debate_reply/);
+  await continueTask("t-failed", "按意见执行");
+  await waitForIdle("t-failed");
+  assert.ok(calls.at(-1)!.prompt.includes(note));
+  assert.match(calls.at(-1)!.prompt, /【讨论结果】/);
+  assert.equal((await rowFor("t-failed")).workspaceNote, null);
 
   // ── ① 中途改了任务的执行器 ──
   await seedTask("t-switch");
@@ -203,6 +264,9 @@ try {
   await waitForIdle("t-new");
   const fresh = calls.at(-1)!;
   assert.equal(fresh.agent, "gemini");
+  const context = await userMessageContext(SINGLE_ACTOR, { taskId: "t-new", sessionId: null, index: null });
+  assert.match(context?.after?.text ?? "", /已收到讨论结果/, "首条执行会话在讨论之后，原始需求也只配执行回复");
+  assert.equal(await hasLaunched("t-new"), true);
   assert.ok(!opening.mine.some(call => call.sessionId === fresh.sessionId));
   assert.match(fresh.prompt, /opencode 第 1 段：这么做/);
   assert.match(fresh.prompt, /gemini 第 2 段：这么做/);
@@ -240,7 +304,6 @@ try {
     assert.equal(row.discussionGuestId, person.guestId ?? null);
     assert.equal(row.role, "discussion");
   }
-  const { continueTask } = await import("../src/orchestrator.js");
   await continueTask("t-codex", "临时问一句", { agent: "codex", executorId: "A", model: "m" });
   await waitForIdle("t-codex");
   assert.doesNotMatch(calls.at(-1)!.prompt, /【讨论结果】/);
@@ -291,7 +354,7 @@ try {
   assert.equal(await appendTaskTimeline("t-three", alertLine("验收失败")), true);
   assert.match(readFileSync(fileOf("t-three-gemini"), "utf8"), /验收失败/);
   for (const row of isolated) assert.doesNotMatch(readFileSync(fileOf(row.id), "utf8"), /验收失败/);
-  assert.deepEqual((await replyFiles("t-three", assert.fail)).map(f => f.path), ["/tmp/result.pdf"]);
+  assert.deepEqual((await replyFiles("t-three", reason => assert.fail(String(reason)))).map(f => f.path), ["/tmp/result.pdf"]);
   assert.deepEqual(await pendingUnits({ taskId: "t-three" }), []);
   assert.deepEqual(await transcriptsOf("t-three"), ["执行者 gemini：" + fileOf("t-three-gemini")]);
   assert.equal(sessionSettlementNote("discussion", { restored: true, note: "主会话异常" }), null);

@@ -14,7 +14,7 @@ import { forgetHeldTrigger } from "./free-review-reservations.js";
 import { contextLost, declineOnce, turnResumeTrace, type ContinueTaskOptions, type TurnStartDecline } from "./task-continue-options.js";
 import { setTaskStatus } from "./status.js";
 import { heldFollowUpTaken, turnFollowUpFrom } from "./follow-up-held.js";
-import { closeStop, trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview, turnSourceRole } from "./runs.js";
+import { closeStop, trackRun, discardStartingRun, takeSteered, takeStopped, bindTurnToken, reclaimTurn, releaseTurn, turnSourceReview } from "./runs.js";
 import { turnDirectionStart } from "./task-direction-epoch.js";
 import { assertReviewTurnStart, beginReviewContinuation, commitReviewTurnDelivery } from "./review-continuation.js";
 import { restoreUndeliveredReviewStart } from "./review-start-retry.js";
@@ -142,9 +142,10 @@ export async function continueTask(
   // 起跑前的那串闸（接力存档 / 回合占位 / 验收互斥 / 唤醒资格）收在一处，见
   // turn-entry-guard.ts 的文件头：它们共享的不变量是「从占住位到交给下面那个大 try
   // 之间，每一条出路都得自己把位还回去」，散着写时新加一道闸就会漏掉这件事。
-  const sessionRole = turnSourceRole(opts.turnSource) as Extract<SessionRole, "single" | "reviewer">;
-  /** 会话行上记的身份：顾问那一轮按普通旁路回合跑，会话另记一种，谁都续不到它上面（turn-session-pick.ts）。 */
-  const rowRole: SessionRole = opts.advisorTurn ? "advisor" : opts.discussionGuestId ? "discussion" : sessionRole;
+  const source = opts.turnSource ?? { role: "single" };
+  const sessionRole = source.role;
+  const discussionGuestId = source.role === "discussion" ? source.guestId : undefined;
+  const rowRole: SessionRole = opts.advisorTurn ? "advisor" : sessionRole;
   // 交回来的是**这一把锁的身份**:这一整轮里凡是要还锁、要转正的地方都拿它核(本轮审查
   // F1 —— 按任务 id 还锁会撤掉人工放开之后那一轮的互斥,见 turn-lock.ts `endOwnTurn`)。
   const turn = await enterTurn({
@@ -153,7 +154,7 @@ export async function continueTask(
     turnHeld: opts.turnHeld,
     wakeGuard: opts.wakeGuard,
     pendingMessageIds: opts.pendingMessageIds,
-    source: opts.turnSource ?? { role: "single" },
+    source,
     // 那一侧每条拒绝出路都由类型强制带原因(turn-entry-guard.ts 的 `decideTurnEntry`),
     // 其中 `turn-taken` 是唯一的瞬时档 —— 原样转出去,别在这里压成一个 false。
     onDecline: decline,
@@ -215,7 +216,7 @@ export async function continueTask(
     // `/compact` 这类 CLI 原生命令(在函数顶部就算好了):整条消息归 CLI 本地执行,不进
     // 模型 —— 没有产出、也不可能交卷,所以必须当旁路回合,否则「压一下上下文」会把任务
     // 打成 failed。
-    let sideTurn = !!opts.sideTurn || !!task.verifyRound || freeReviewTurn || !!nativeCommand;
+    let sideTurn = !!opts.sideTurn || !!task.verifyRound || sessionRole !== "single" || !!nativeCommand;
     // DB 里的 verifyRound/nativeTurn 会在结算中途先清，handle/turn 要到 finally 才释放。
     // 把旁路身份也钉进运行时 turn role，关闭那段“标记已清、进程仍可被引导”的小窗口。
     if (sideTurn && sessionRole === "single") reclaimTurn(taskId, turn, nativeCommand ? "native" : "side");
@@ -237,7 +238,7 @@ export async function continueTask(
     // Bot 的对话：这一句派出去的活交给谁，按它的方向身份记（bot/turn-target.ts），在它被送出去之前。
     await botMention.note(directionToken);
     reviewStart = await db.transaction(async (transaction) => {
-      const reviewStart = await beginReviewContinuation(transaction, task, opts.turnSource ?? { role: "single" }, turnToken, directionToken, opts.reviewDelivery);
+      const reviewStart = await beginReviewContinuation(transaction, task, source, turnToken, directionToken, opts.reviewDelivery);
       await transaction.update(tasks)
         // 方向身份那几列同 task-run.ts:走 `turnDirectionStart`,世代跟着这一次起跑一起前进。
         .set({ followUpFrom, ...(heldTaken ? { followUpHeldFrom: null } : {}), nativeTurn: !!nativeCommand, goalTurn: goalExecution, completeConfirmedAt: null, ...turnDirectionStart(turnToken, directionToken), ...failureAttemptStart(followUpFrom), updatedAt: now() })
@@ -246,7 +247,7 @@ export async function continueTask(
     }, { behavior: "immediate" });
     // 令牌落库的同一处把它绑到这一轮的运行时身份上:来源核验要的是「库里的令牌」和
     // 「内存里这一轮」是同一件事,而不是两份各自独立的读(见 runs.ts `bindTurnToken`)。
-    bindTurnToken(taskId, turnToken, agent, opts.discussionGuestId);
+    bindTurnToken(taskId, turnToken, agent, discussionGuestId);
     await (await import("./review-recurrence-gate.js")).carryRecurrenceBreaker(taskId, { ...opts, native: !!nativeCommand });
 
     // 续聊/重跑同样按**这一回合是谁点的**解析执行器(§八)。跨人时降级到本人的默认
@@ -268,7 +269,7 @@ export async function continueTask(
       ...owner,
     });
     if (downgradedFrom) await noteExecutorDowngrade(taskId, downgradedFrom, ex.label);
-    const preserveCliState = !!opts.sideTurn || !!task.verifyRound || freeReviewTurn;
+    const preserveCliState = !!opts.sideTurn || !!task.verifyRound || sessionRole !== "single";
     const resetPlan = !!opts.system && !preserveCliState;
     const planInput = await resolvePlanTurn(taskId, agent, slash, userText, profileId, runOwner ?? null);
     const planning = !resetPlan && !goalExecution && !inputExecution && !sideTurn && (planInput.question || readCliState(task.cliState, agent, profileId, runOwner).plan === true);
@@ -289,7 +290,7 @@ export async function continueTask(
     if (bot) await prepareBotTurn(bot, agent);
     const { all, prev, resuming, reseed } = await pickTurnSession({
       taskId, task, agent, sessionRole, profileId, model: ex.model, runOwner, slash,
-      discussionGuestId: opts.discussionGuestId,
+      discussionGuestId,
       freshSession: opts.freshSession, resumeSessionId: opts.resumeSessionId, contextFallback: opts.contextFallback,
     });
     // 删过消息或历史不兼容时，续写原会话行，换新 CLI 会话并用对话记录重建。
@@ -378,7 +379,7 @@ export async function continueTask(
       ? promptedUserTurnText
       : planning ? PLANNING_TURN(craft, history + promptedUserTurnText, agent)
       : assembleTurnPrompt({
-        invite: invited && !botFrame && !opts.discussionGuestId ? COLLAB_INVITE : "",
+        invite: invited && !botFrame && !discussionGuestId ? COLLAB_INVITE : "",
         brief: botFrame ? botFrame.brief : invitedTaskBrief(task.body, invited, verifying),
         handoffNotice: notices.handoff,
         carried: notices.carried,
@@ -387,7 +388,7 @@ export async function continueTask(
         history,
         userText: promptedUserTurnText,
         workspaceReset: (workspaceReset ? WORKSPACE_RESET(cwd) : "") + workspaceMoved,
-        completion: botFrame ? botFrame.completion : opts.advisorTurn || opts.discussionGuestId ? "" : (followUpFrom
+        completion: botFrame ? botFrame.completion : opts.advisorTurn || discussionGuestId ? "" : (followUpFrom
           ? FOLLOW_UP_REMINDER(taskId, followUpFrom, sharedTeamWorker, verifying, railNote, freeWorkflow)
           : COMPLETION_REMINDER(taskId, sharedTeamWorker, verifying, freeWorkflow))
           + (superseded ? questionSupersededNote(superseded) : "") + (advice?.note ?? ""),
@@ -416,7 +417,7 @@ export async function continueTask(
     // 少这一条的代价实测:一个 unbound 的 reviewer 旁路回合会被判成「原目标方向已失效」而抛,
     // 而那条 catch 分支只撤回收据——没有收据就什么都不做,任务从此**卡在 running**、回合锁却
     // 已经放掉,连 PATCH status 都会被 409 挡回(test-cli-plan-scheduling 钉的就是这一条)。
-    const boundReviewTurn = !!turnSourceReview(opts.turnSource);
+    const boundReviewTurn = !!turnSourceReview(source);
     await assertReviewTurnStart(taskId, turnToken, directionToken, opts.reviewDelivery,
       !!reviewStart || (!nativeCommand && (!!task.verifyRound || boundReviewTurn || !!task.reviewOf)));
     checkingReviewStart = false;
@@ -520,7 +521,7 @@ export async function continueTask(
           id: sessId,
           taskId,
           role: rowRole,
-          discussionGuestId: opts.discussionGuestId,
+          discussionGuestId,
           agentType: agent,
           executor: ex.label,
           runOwnerUserId: runOwner ?? null,

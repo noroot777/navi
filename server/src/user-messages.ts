@@ -14,9 +14,10 @@
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Hono } from "hono";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { parseTaskCreationOrigin } from "@navi/shared/task-origin";
 import { DUET_TIMELINE_SESSION, USER_MESSAGE_PAGE, USER_MESSAGES_OF_PAGE, type UserMessage, type UserMessageHits, type UserMessagesOf, type UserMessageContext, type UserMessagePage, type UserMessageTask } from "@navi/shared/user-messages";
+import { executorSessionsOf } from "./session-role.js";
 import { db } from "./db/index.js";
 import { botProjectIds } from "./bot/registry.js";
 import { sessions, tasks } from "./db/schema.js";
@@ -250,8 +251,10 @@ export async function userMessageContext(
     return duetContextAround(raw, target.sessionId ? target.index : null);
   }
   // 会话 id 要拼进文件路径：只认库里确实挂在这个任务名下的那一条，不拿请求原样去拼。
-  const owned = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.taskId, task.id)).orderBy(asc(sessions.startedAt));
-  const sessionId = target.sessionId === null ? owned[0]?.id : owned.find((row) => row.id === target.sessionId)?.id;
+  const [owned] = await db.select({ id: sessions.id }).from(sessions)
+    .where(target.sessionId === null ? executorSessionsOf(task.id) : and(eq(sessions.taskId, task.id), eq(sessions.id, target.sessionId)))
+    .orderBy(asc(sessions.startedAt)).limit(1);
+  const sessionId = owned?.id;
   if (target.sessionId !== null && !sessionId) return null;
   if (!sessionId) return { before: null, after: null };
   let output: string;

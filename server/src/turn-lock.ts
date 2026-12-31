@@ -101,10 +101,12 @@ export type TurnIdentity = {
  */
 export type TurnSource =
   | { role: "single" }
+  | { role: "discussion"; guestId: string }
   | { role: "reviewer"; review: TurnReview | "unbound" };
 
-/** 回合身份里的角色。缺省(普通续聊)就是 `single`。 */
-export const turnSourceRole = (source?: TurnSource | null): string => source?.role ?? "single";
+/** 讨论从占位开始就持旁路锁，交卷还会核对本场的 guestId。 */
+export const turnSourceRole = (source?: TurnSource | null): string =>
+  source?.role === "discussion" ? "side" : source?.role ?? "single";
 
 /** 回合身份里绑定的那次审查。`"unbound"` 与不是 reviewer 都是 null。 */
 export const turnSourceReview = (source?: TurnSource | null): TurnReview | null =>

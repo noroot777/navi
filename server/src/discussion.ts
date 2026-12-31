@@ -138,11 +138,12 @@ export async function segmentPromptFor(taskId: string, talk: TalkRow, turn: Talk
 
 /** 每位讨论者只续自己的会话，第一轮各带一份附件。 */
 export function segmentTurnOptions(speaker: DiscussionParticipant, blind: boolean, attachments: readonly string[]) {
+  if (!speaker.guestId) throw new Error("缺少讨论者的会话身份");
   return {
     system: "run" as const,
     sideTurn: true,
     agent: speaker.agentType,
-    discussionGuestId: speaker.guestId,
+    turnSource: { role: "discussion", guestId: speaker.guestId } as const,
     executorId: speaker.executorId,
     model: speaker.model,
     reasoningEffort: speaker.reasoningEffort,

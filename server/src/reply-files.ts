@@ -1,6 +1,5 @@
-import { NON_EXECUTOR_ROLES } from "./session-role.js";
+import { executorSessionsOf } from "./session-role.js";
 import { readFile, stat } from "node:fs/promises";
-import { and, eq, notInArray } from "drizzle-orm";
 import { destinationFilePath, isNetworkDestination } from "@navi/shared/markdown-images";
 import { markdownFileRefs, type MarkdownFileRef } from "@navi/shared/markdown-file-refs";
 import { parseSessionOutput } from "@navi/shared/session-output";
@@ -102,7 +101,7 @@ async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFil
 }
 
 const replySessions = async (taskId: string) => (await db.select({ id: sessions.id }).from(sessions)
-  .where(and(eq(sessions.taskId, taskId), notInArray(sessions.role, NON_EXECUTOR_ROLES))).orderBy(sessions.startedAt)).map((row) => row.id);
+  .where(executorSessionsOf(taskId)).orderBy(sessions.startedAt)).map((row) => row.id);
 
 type OnUnread = (reason: unknown) => void;
 
