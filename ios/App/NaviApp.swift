@@ -31,6 +31,21 @@ struct RootView: View {
         var note: PushNote?
     }
 
+    /// 两台电脑上可能有编号一样的任务、分组：换了电脑就是另一页，页面里记着的、正要发出去的都不带过去。
+    private struct Page: Hashable {
+        var desk: ObjectIdentifier
+        var route: Route
+    }
+
+    @ViewBuilder private func page(_ route: Route, on desk: Desk) -> some View {
+        switch route {
+        case .task(let id): TaskView(desk: desk, id: id)
+        case .subtasks(let id): SubtasksView(desk: desk, id: id)
+        case .batches: BatchesView(desk: desk)
+        case .settings, .connect: EmptyView()
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
         NavigationStack(path: $model.path) {
@@ -39,11 +54,10 @@ struct RootView: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .task(let id): if let desk = model.connection?.desk { TaskView(desk: desk, id: id).id(route) }
-                case .subtasks(let id): if let desk = model.connection?.desk { SubtasksView(desk: desk, id: id) }
-                case .batches: if let desk = model.connection?.desk { BatchesView(desk: desk) }
                 case .settings: SettingsView()
                 case .connect: ConnectView()
+                case .task, .subtasks, .batches:
+                    if let desk = model.connection?.desk { page(route, on: desk).id(Page(desk: ObjectIdentifier(desk), route: route)) }
                 }
             }
         }
