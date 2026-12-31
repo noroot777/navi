@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import type { ReviewAdviceTrigger } from "@navi/shared/review-advice";
 import {
-  ADVICE_CHOICE_LIMITS, REVIEW_ADVICE_CONCLUSION_LABELS, adviceChoiceText, stopsAlone, type ReviewAdviceConclusion,
+  ADVICE_CHOICE_LIMITS, ADVICE_DISPATCH_TITLE_LIMIT, REVIEW_ADVICE_CONCLUSION_LABELS, adviceChoiceText, stopsAlone, type ReviewAdviceConclusion,
 } from "@navi/shared/review-advice";
 import { freeReviewReportPath } from "../free-review-files.js";
 import { RUNS_DIR } from "../paths.js";
@@ -53,6 +53,8 @@ export function advisorPrompt(input: { row: AdviceRow; materials: AdviceMaterial
     + `- 选项之间的差别必须是他感觉得到的。「审查不再挑」「判法更严谨」不是好处：那是你们的事，不是他的事。\n`
     + `- 其中至少一个选项要直接回应第 3 问（把那个没人要的保证放掉会怎样），别只在同一个目标下比做法。\n`
     + `- 选了就到此为止、不再改代码的那一项写 \`stop: true\`。\n`
+    + `- 要把一部分另开任务的那一项写 \`dispatch\`：\`title\`（${ADVICE_DISPATCH_TITLE_LIMIT} 字内）、\`body\`（完整说明：目标、现状、涉及哪里、怎么算做完；`
+    + `接手的看不到这里的任何对话）。用户一选它就挂出来，按一下「派出去」就开工。问题不在本任务的代码里、主分支上就有的，加 \`base: "trunk"\`。\n`
     + (dispute ? `- 每个选项写 \`resolution\`：选它等于哪一档裁定，upheld 让执行者照意见改 / withdrawn 这一轮不改了`
       + `${input.canDefer ? " / deferred 把那几条转成独立任务" : ""}。\n` : "")
     + `\n# 交卷\n\n`
@@ -89,7 +91,7 @@ export function repairAdviceSection(row: AdviceRow): string {
   if (!body) return "";
   const head = `\n\n【顾问先看过这个问题的方向】（${adviceMark(row)}）\n${row.userNote ? `用户请顾问时写的话：${row.userNote}\n\n` : ""}${body}`;
   // 看驳回、由用户裁的：他的裁定和要点在交接正文里已经有了。
-  if (row.trigger === "dispute" && row.decidedBy !== "advisor") return head;
+  if (row.trigger === "dispute" && row.decidedBy !== "advisor") return head + carvedNote(row);
   if (row.decidedBy === null) return `${head}\n它判断不了该怎么定，以上只供参考，照报告修。`;
   if (row.decidedBy === "user") return `${head}\n${userPicked(row, false)}`;
   return head + (row.conclusion === "incomplete" ? "\n上面列的位置这一次全部改完。" : "") + (row.stance ? "" : stanceAsk(row));
@@ -109,13 +111,20 @@ function userPicked(row: AdviceRow, now: boolean): string {
     return `**用户选了：${adviceChoiceText(choice)}**\n`
       + (choice.stop ? now ? "也就是到此为止：除了他另外补的那句，不要再改代码；把现状跟用户说清楚，然后正常收尾。"
         : "那时定的是到此为止，这件事不要自己接着追；这一轮只做现在交代你的。"
-        : "这是用户的决定，照它做；跟审查报告冲突的地方以它为准。");
+        : "这是用户的决定，照它做；跟审查报告冲突的地方以它为准。") + carvedNote(row);
   }
   const question = row.question;
   if (!question) return "按用户的话做；跟审查报告冲突的地方以他的话为准。";
   return `用户没有从选项里选，写的是：${row.userReply ?? "（没有留下原话）"}\n`
     + `能看出他要怎么做就照做，跟审查报告冲突的地方以他的话为准；没有回答到这件事，就用 ask_question 按下面的选项重新问他：\n`
-    + `${question.summary}${listed(question.choices.map(adviceChoiceText))}\n推荐第 ${question.recommended} 个：${question.recommendReason}`;
+    + `${question.summary}${listed(question.choices.map(adviceChoiceText))}\n推荐第 ${question.recommended} 个：${question.recommendReason}`
+    + question.choices.map((item, index) => item.dispatch ? `\n他要的是第 ${index + 1} 个的话，用 suggest_dispatch 把这条任务挂出来（base="${item.dispatch.base}"）：「${item.dispatch.title}」\n${item.dispatch.body}` : "").join("");
+}
+
+/** 他选的那一项要另开的任务，选下那一刻就挂出来了（carve.ts）。 */
+function carvedNote(row: AdviceRow): string {
+  const carved = row.chosen !== null ? row.question?.choices[row.chosen - 1]?.dispatch : undefined;
+  return carved ? `\n要另开的「${carved.title}」已经挂在用户的回复框顶上（或者他已经派出去了），由他派：他没有另外交代就不要在这里做，也不要再挂或再建一遍。` : "";
 }
 
 /** 交给执行者的正文里标着是哪一次顾问记录：送到了，就按它记「交到手上了」（answer.ts `adviceForTurn`）。 */

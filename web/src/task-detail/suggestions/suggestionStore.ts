@@ -24,7 +24,8 @@ export type SuggestionView = {
   extra: string;
 };
 
-const edits = new Map<string, SuggestionEdit>();
+/** 连同挂在哪条任务上：那一件不在了要认得出来（`forgetVanished`）。 */
+const edits = new Map<string, SuggestionEdit & { taskId?: string }>();
 const views = new Map<string, SuggestionView>();
 const armed = new Map<string, string>();
 let editing: string | null = null;
@@ -47,12 +48,12 @@ export function useSuggestionStore(): number {
 
 export const editOf = (id: string): SuggestionEdit => edits.get(id) ?? {};
 export function editSuggestion(id: string, patch: SuggestionEdit): void {
-  edits.set(id, { ...edits.get(id), ...patch });
+  edits.set(id, { ...edits.get(id), ...patch, taskId: views.get(id)?.taskId ?? edits.get(id)?.taskId });
   changed();
 }
 
 // 改过哪一样都算：只换了交给谁、谁来审、从哪开工，离开也一样没了。
-registerLeaveCheck(() => ([...edits.values()].some((edit) => Object.values(edit).some((value) => value !== undefined)) ? "改过、还没派出去的任务" : null));
+registerLeaveCheck(() => ([...edits.values()].some(({ taskId: _taskId, ...edit }) => Object.values(edit).some((value) => value !== undefined)) ? "改过、还没派出去的任务" : null));
 
 export const viewOf = (id: string): SuggestionView | null => views.get(id) ?? null;
 export function publishViews(next: SuggestionView[]): void {
@@ -90,4 +91,16 @@ export function forgetSuggestions(ids: readonly string[]): void {
     if (editing === id) editing = null;
   }
   changed();
+}
+
+/**
+ * 不是在这个页面上派掉、叉掉的（智能体收回、用户撤回了挂它的那个决定、别的窗口处理了）：改动也不用再留，离开页面时
+ * 不再为它拦一下。只看手上有最新快照的那几条任务。
+ */
+export function forgetVanished(tasks: readonly { id: string; dispatchSuggestions?: readonly { id: string }[] }[]): void {
+  const vanished = [...edits].filter(([id, edit]) => {
+    const task = tasks.find((item) => item.id === edit.taskId);
+    return task && !task.dispatchSuggestions?.some((item) => item.id === id);
+  }).map(([id]) => id);
+  if (vanished.length) forgetSuggestions(vanished);
 }

@@ -3,6 +3,7 @@
 // 它回答的不是「这条意见怎么改」，而是「现在在做的是不是用户要的」。结论交给谁定只看一件事：**选哪个，
 // 用户用起来有没有区别**（`adviceDecider`）。没区别的由顾问定、直接往下走，用户事后可以推翻；有区别的由用户
 // 定，而且要写成用户看得懂的选择（`AdviceChoice`）。服务端实现在 server/src/advice/。
+import type { DispatchSuggestionBase } from "./dispatch-suggestion.ts";
 import type { AgentType } from "./index.ts";
 import type { FreeReviewDisputeResolution } from "./free-workflow.ts";
 
@@ -50,6 +51,16 @@ export interface AdviceChoice {
   stop?: boolean;
   /** 看执行者驳回时才有：选它等于哪一档裁定。 */
   resolution?: FreeReviewDisputeResolution | null;
+  /** 选它就要另开的那条任务：选下的那一刻挂到回复框顶上，用户按「派出去」就开工（server/src/advice/carve.ts）。 */
+  dispatch?: AdviceDispatch;
+}
+
+/** `base`：从哪开工，同「可以派出去的活」（dispatch-suggestion.ts）。 */
+export interface AdviceDispatch {
+  title: string;
+  /** 完整说明：接手的看不到这条任务的对话。 */
+  body: string;
+  base: DispatchSuggestionBase;
 }
 
 /** 摆给用户的那道选择题。 */
@@ -68,6 +79,9 @@ export const ADVICE_CHOICES_MIN = 2;
 export const ADVICE_CHOICES_MAX = 4;
 /** 三段的字数上限：拼成一条候选答案要放得进提问的单条上限（MAX_QUESTION_OPTION_LEN）。 */
 export const ADVICE_CHOICE_LIMITS = { label: 30, sees: 70, loses: 70 } as const;
+
+/** 另开的那条任务的标题上限：框顶一行放得下。 */
+export const ADVICE_DISPATCH_TITLE_LIMIT = 40;
 
 /** 顾问交的卷。前三段先问需求，后面才谈实现。 */
 export interface ReviewAdviceSubmission {

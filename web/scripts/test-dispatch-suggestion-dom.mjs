@@ -16,6 +16,7 @@
 //    同批前置写成「等 1」；没选中时框就是「发回去改」——回车把这句话作为那一问的答复交出去，一条不派；选中一件照样补一句；
 // ⑪ 先叫着人（问一句 / 讨论 / 派出去都一样）还没发，等着的一批才到：那一批占住这一格（框顶、框、发送键都归它），
 //    叫着的人搁着不显示；那一批收了尾，叫着的人和做法原样回来；
+// ⑫ 改过、还没派的那一件被别处拿掉（撤回了挂它的决定、智能体收回）：改动一起丢掉，离开页面不再拦，再挂回来是原样；
 // ⑩ 等着的一批照一个接一个会互相等住：服务端拒了，原因原样写在那一行下面，那几件都还在；
 // ⑤ `/派` 在句中：从菜单里选中只拿掉命令（两边空格并成一个）、光标留在原处、叫上次那个人停在「派出去」；
 //    `/讨论` 句中也出；a/b、web/、http:// 不弹；输入法组字时不弹；句中敲全了 `/派` 没从菜单选、直接发 = 原样发出去。
@@ -305,6 +306,23 @@ try {
   await callRow.waitFor();
   assert.equal(await callRow.getByRole("button", { name: "派出去", exact: true }).getAttribute("aria-pressed"), "true", "收了尾，叫着的人和做法原样回来");
   await button("arrive", "不叫 codex 了").click();
+
+  // ⑫ 改过还没派，那一件被别处拿掉：改动不留。
+  const back = "撤回又挂回来的一件";
+  const unsaved = async () => (await page.evaluate(() => window.__leaveLosses())).includes("改过、还没派出去的任务");
+  assert.equal(await unsaved(), false, "前面改过的都派掉了");
+  await button("back", `选中「${back}」，补一句再派`).click();
+  await button("back", "完整说明").click();
+  const backReader = page.getByRole("complementary", { name: `完整说明：${back}` });
+  await backReader.getByRole("button", { name: "改", exact: true }).click();
+  await backReader.getByRole("textbox", { name: "任务标题" }).fill("改到一半");
+  assert.equal(await unsaved(), true, "改过还没派，离开要拦一下");
+  await page.evaluate(() => window.__arrive_back(true));
+  await waitUntil(async () => (await dock("back").count()) === 0, "那一件拿掉了");
+  await waitUntil(async () => !(await unsaved()), "拿掉了就不再拦");
+  await page.evaluate(() => window.__arrive_back(false));
+  await dock("back").waitFor();
+  assert.match(await dock("back").innerText(), new RegExp(back), "挂回来的是原来的标题，不是上次改到一半的");
 
   // ⑩ 一个接一个会互相等住：服务端拒了，原因原样写出来，那几件都还在。
   const lock = scope("deadlock").getByRole("group", { name: "等你派出的活" });

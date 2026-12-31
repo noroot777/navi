@@ -2,8 +2,8 @@
 // 不懂，都当场退回并逐条说改什么 —— 同一回合改完再交即可。进了库的一定是能直接拿来用的。
 import type { FreeReviewDisputeResolution } from "@navi/shared";
 import {
-  REVIEW_ADVICE_CONCLUSIONS, REVIEW_ADVICE_IMPACTS, REVIEW_ADVICE_STANCES, adviceDecider,
-  type AdviceChoice, type AdviceQuestion, type ReviewAdviceConclusion, type ReviewAdviceImpact, type ReviewAdviceStanceKind,
+  ADVICE_DISPATCH_TITLE_LIMIT, REVIEW_ADVICE_CONCLUSIONS, REVIEW_ADVICE_IMPACTS, REVIEW_ADVICE_STANCES, adviceDecider,
+  type AdviceChoice, type AdviceDispatch, type AdviceQuestion, type ReviewAdviceConclusion, type ReviewAdviceImpact, type ReviewAdviceStanceKind,
   type ReviewAdviceSubmission,
 } from "@navi/shared/review-advice";
 import { checkAdviceQuestion, choiceQuestionRejection } from "../choice-question-check.js";
@@ -30,6 +30,31 @@ const listOf = (raw: unknown): string[] => {
 
 const RESOLUTIONS: readonly FreeReviewDisputeResolution[] = ["upheld", "withdrawn", "deferred"];
 
+/** 选它就要另开的那条任务。没写是 undefined；写了一半的照样收进来，由 `dispatchProblems` 说缺什么。 */
+function dispatchOf(raw: unknown): AdviceDispatch | undefined {
+  const value = structured(raw);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const input = value as Record<string, unknown>;
+  // 要转出去的多半是这条任务还没合入的代码里的事：没说从哪开工就接着它的代码。
+  return { title: textOf(input.title, 400).replace(/\s+/g, " "), body: textOf(input.body, 20_000), base: input.base === "trunk" ? "trunk" : "here" };
+}
+
+/** 「……另开任务」「……转出去」：按标点分句认，同一句里带着「不」的不算。产品本身就在讲任务，光有「新任务」「子任务」不算。 */
+const MOVES_OUT = /另开|另起|另派|另建|单独开|(?:转|拆|派)出去|(?:转|拆)(?:成|为|到|给)?.{0,4}任务|派(?:一)?(?:个|条)?子?任务|独立任务/;
+const movesOut = (label: string): boolean => label.split(/[，。；、,;]/).some((part) => MOVES_OUT.test(part) && !/不|别|无需/.test(part));
+
+function dispatchProblems(choice: AdviceChoice, label: string): string[] {
+  // 转成独立任务的那一档，裁下去就建好并开工了。
+  if (choice.resolution === "deferred") return [];
+  const { dispatch } = choice;
+  if (!dispatch) return movesOut(choice.label) ? [`${label}说了要另开任务，却没写 dispatch（title、body）：用户选了它就要能直接派出去；不是要另开就换个说法`] : [];
+  return [
+    ...(!dispatch.title ? [`${label}的 dispatch 缺 title`] : dispatch.title.length > ADVICE_DISPATCH_TITLE_LIMIT
+      ? [`${label}的 dispatch.title 有 ${dispatch.title.length} 字，最多 ${ADVICE_DISPATCH_TITLE_LIMIT} 字`] : []),
+    ...(!dispatch.body ? [`${label}的 dispatch 缺 body：接手的看不到这场对话，写清目标、现状、怎么算做完`] : []),
+  ];
+}
+
 /** `dispute`：选项对应哪一档裁定只在看驳回时有意义，别的场合顾问顺手填了就丢掉。 */
 function questionOf(raw: unknown, dispute: boolean): AdviceQuestion | null {
   const value = structured(raw);
@@ -41,10 +66,12 @@ function questionOf(raw: unknown, dispute: boolean): AdviceQuestion | null {
     choices: (Array.isArray(choices) ? choices : []).map((item): AdviceChoice => {
       const choice = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
       const resolution = dispute ? RESOLUTIONS.find((option) => option === choice.resolution) : undefined;
+      const dispatch = resolution === "deferred" ? undefined : dispatchOf(choice.dispatch);
       return {
         label: textOf(choice.label, 400).replace(/\s+/g, " "), sees: textOf(choice.sees, 400).replace(/\s+/g, " "),
         loses: textOf(choice.loses, 400).replace(/\s+/g, " "),
         ...(choice.stop === true ? { stop: true } : {}), ...(resolution ? { resolution } : {}),
+        ...(dispatch ? { dispatch } : {}),
       };
     }),
     recommended: Number(input.recommended),
@@ -87,6 +114,7 @@ export function submittedAdviceOf(raw: Record<string, unknown>, context: { dispu
     question = questionOf(raw.question, context.dispute);
     const found = question ? checkAdviceQuestion(question)
       : ["这件事要由用户定（需求该调整、超出范围，或者 userImpact 不为空），question 必填"];
+    question?.choices.forEach((choice, index) => found.push(...dispatchProblems(choice, `第 ${index + 1} 个选项`)));
     if (question && context.dispute) {
       question.choices.forEach((choice, index) => {
         if (!choice.resolution) found.push(`第 ${index + 1} 个选项缺 resolution：选它等于哪一档裁定`);

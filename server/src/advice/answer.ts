@@ -47,8 +47,8 @@ export async function chooseAdvice(c: Context, taskId: string, adviceId: string,
   const text = choice ? adviceChoiceText(choice) + (note ? `\n${note}` : "") : note;
   if (row.trigger !== "dispute") return answerAdvice(c, row, { text, chosen: choice ? index : null });
   const { resolveFreeReviewDispute } = await import("../free-review-dispute.js");
-  const result = await resolveFreeReviewDispute(taskId, choice!.resolution!, text, { runId: row.runId!, round: row.round! });
-  // 几个选项可能对应同一档裁定，按档认不出是哪一个：这里照他真点的那一个记。
+  const result = await resolveFreeReviewDispute(taskId, choice!.resolution!, text, { runId: row.runId!, round: row.round! }, null, index);
+  // 转独立任务的那一档按档记（free-review-defer.ts），几个选项同一档时认不出是哪一个：这里照他真点的那一个记。
   await patchAdvice(row, { chosen: index, userReply: note || null });
   return c.json(result);
 }

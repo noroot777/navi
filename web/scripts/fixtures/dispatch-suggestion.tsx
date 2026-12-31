@@ -9,6 +9,7 @@ import type { DispatchSuggestion } from "@navi/shared/dispatch-suggestion";
 import { useDisputeRulingDock } from "../../src/free-workflow/DisputeRulingDock.tsx";
 import { LeftDrawerProvider, useLeftDrawerHost } from "../../src/components/LeftDrawer.tsx";
 import { DraftProvider } from "../../src/lib/DraftStore.tsx";
+import { leaveLosses } from "../../src/lib/leaveGuard.ts";
 import { ReplyBox } from "../../src/task-detail/ReplyBox.tsx";
 import { replyDispatch } from "../../src/task-detail/replyDispatch.ts";
 import { replyDiscuss } from "../../src/task-detail/replyDiscuss.ts";
@@ -16,6 +17,8 @@ import "../../src/styles/global.css";
 
 const store = window as unknown as Record<string, unknown[]>;
 const log = (name: string, value: unknown) => { (store[name] ??= []).push(value); };
+
+(window as unknown as Record<string, unknown>).__leaveLosses = leaveLosses;
 
 const baseTask = {
   projectId: "p1", groupId: null, parentId: null, title: "输入框随行数自动增高", body: "改输入框高度", mode: "single",
@@ -93,6 +96,8 @@ createRoot(document.getElementById("root")!).render(
         {/* 接力过来的一件：指定的审查者是原机上的「严审」，这台机器上没有这一位。 */}
         <Stage name="lost" suggestions={[item("s-lost", "指定严审后接力过来的", { review: { reviewer: "严审" } })]} />
         <Stage name="slash" />
+        {/* 挂着的那一件被别处拿掉（用户撤回了挂它的决定、智能体收回），再挂回来。 */}
+        <Stage name="back" suggestions={[item("s-back", "撤回又挂回来的一件")]} arrive={{ task: {}, suggestions: [] }} />
         {/* 智能体等着的一批（派完就算完成）：第二件建在第一件上面；同时还有一条驳回在等裁定，这一批排在它前面。 */}
         <Stage name="wait" reviews={disputed} task={{ status: "paused", question: "派出这 2 个任务（同时）：…" } as Partial<Task>} suggestions={[
           item("s-w1", "先拆出公共的那一块", { batch: "b-wait", wait: "done", key: "a" }),

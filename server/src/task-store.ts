@@ -73,6 +73,12 @@ const enrichTeamExecutorLabels = (
 const toTask = (r: TaskRow, allProfiles: AgentLabelRow[] = []): Task =>
   toTaskWith(r, profilesOwnedBy(allProfiles, r.ownerUserId));
 
+/** 框顶挂着的活和收回记录：都从任务行上那几列归一出来。 */
+const suggestionFields = (row: Parameters<typeof readSuggestions>[0] & Pick<TaskRow, "dispatchWithdrawals">): Pick<Task, "dispatchSuggestions" | "dispatchWithdrawals"> => ({
+  dispatchSuggestions: publicSuggestions(readSuggestions(row)),
+  dispatchWithdrawals: parseWithdrawnSuggestions(row.dispatchWithdrawals),
+});
+
 const UNBOUND_PLAN_LABEL: Record<(typeof PLAN_AGENTS)[number], string> = { codex: "Codex（未绑定执行器）", claude: "Claude Code（未绑定执行器）" };
 
 const planStateFor = (task: TaskRow, profiles: AgentLabelRow[]): Pick<Task, "planMode" | "planScopes"> => {
@@ -153,8 +159,7 @@ const toTaskWith = (r: TaskRow, profiles: AgentLabelRow[]): Task => ({
   questionHistory: r.questionHistory ? JSON.parse(r.questionHistory) : [],
   dispatchTarget: parseDispatchTarget(r.dispatchTarget),
   // 归一过的（等着的那一批只在它绑的那一问还在时算数、老派活单并进来，server/src/dispatch-suggestion.ts）。
-  dispatchSuggestions: publicSuggestions(readSuggestions(r)),
-  dispatchWithdrawals: parseWithdrawnSuggestions(r.dispatchWithdrawals),
+  ...suggestionFields(r),
   handoff: r.handoff ? JSON.parse(r.handoff) : null,
   handoffAudit: r.handoffAudit ? JSON.parse(r.handoffAudit) : null,
 });
@@ -212,6 +217,9 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
   const background = new Map((await db.select({
     taskId: tasks.id,
     backgroundRevision: sql<number>`coalesce(${taskBackgroundRevisions.revision}, 0)`.mapWith(Number),
+    // 框顶挂着的活跟版本号在同一条查询里读：`rows` 是更早读的，拿它配上新的版本号，会顶掉真正新的那一份。
+    question: tasks.question, dispatchSuggestions: tasks.dispatchSuggestions, dispatchPlan: tasks.dispatchPlan,
+    dispatchWithdrawals: tasks.dispatchWithdrawals,
     acceptGateRunning: sql<boolean>`exists(select 1 from ${acceptGateRuns} where ${acceptGateRuns.taskId} = ${tasks.id}
       and (${acceptGateRuns.status} = 'running' or ${acceptGateRuns.processPending} = 1))`.mapWith(Boolean),
     monitorRunning: sql<boolean>`exists(select 1 from ${monitors} where ${monitors.taskId} = ${tasks.id}
@@ -258,6 +266,7 @@ export async function enrichTasks(rows: TaskRow[]): Promise<Task[]> {
     const view = prerequisites.get(r.id);
     return {
       ...toTask(r, profiles),
+      ...suggestionFields(background.get(r.id) ?? r),
       ...runsTiming(byTask.get(r.id) ?? []),
       queueId: q?.queueId ?? null,
       queuePosition: q ? queueRank.get(r.id) ?? q.position : null,
