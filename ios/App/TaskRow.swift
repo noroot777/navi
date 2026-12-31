@@ -7,10 +7,12 @@ struct TaskRow: View {
     var task: TaskItem
     var lineage: Lineage
     var now: Date
+    /// 几个项目混在一起列的时候写上。
+    var project: String?
 
     var body: some View {
         let line = task.statusLine(workers: lineage.workers(of: task)), tally = lineage.tally(of: task)
-        let second = line.brief + (task.mode == .single ? [] : [StatusWord(text: task.mode == .team ? "团队" : "讨论")])
+        let second = (project.map { [StatusWord(text: $0)] } ?? []) + line.brief + (task.mode == .single ? [] : [StatusWord(text: task.mode == .team ? "团队" : "讨论")])
         Button { app.path.append(.task(task.id)) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 StatusDot(mark: line.mark).offset(y: -2)
@@ -26,7 +28,7 @@ struct TaskRow: View {
             .contentShape(.rect)
         }
         .accessibilityLabel("打开任务：\(task.displayTitle)")
-        .accessibilityValue((line.words.map(\.text) + [tally?.spoken].compactMap { $0 }).joined(separator: "，"))
+        .accessibilityValue(([project].compactMap { $0 } + line.words.map(\.text) + [tally?.spoken].compactMap { $0 }).joined(separator: "，"))
         .plainRow()
         .swipeActions(allowsFullSwipe: false) {
             if task.archived {

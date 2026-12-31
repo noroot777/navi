@@ -125,6 +125,8 @@ private struct Stretches: View {
         .onChange(of: weight) { slots.resized() }
         // 附件放在哪儿这会儿才问到：先前写成文件名的换成了图，高矮变了。
         .onChange(of: desk.uploads) { slots.resized() }
+        // 提到的任务这会儿才问到叫什么，也一样。
+        .onChange(of: desk.bots.strays.count) { slots.resized() }
         .task(id: Round(round: slots.round, loose: loose)) { await measureAll() }
     }
 

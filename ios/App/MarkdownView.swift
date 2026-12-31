@@ -18,10 +18,10 @@ struct BlockView: View {
     var body: some View {
         switch block {
         case .heading(let level, let text):
-            Text(text).font(level == 1 ? .title3.weight(.semibold) : level == 2 ? .headline : .callout.weight(.semibold))
+            Prose(text).font(level == 1 ? .title3.weight(.semibold) : level == 2 ? .headline : .callout.weight(.semibold))
                 .padding(.top, level < 3 ? 6 : 2)
                 .accessibilityAddTraits(.isHeader)
-        case .paragraph(let text): Text(text).font(.callout).lineSpacing(5)
+        case .paragraph(let text): Prose(text).font(.callout).lineSpacing(5)
         case .code(let text):
             ScrollView(.horizontal) { Text(text).font(.footnote.monospaced()).lineSpacing(3).padding(12) }
                 .scrollIndicators(.hidden)
@@ -41,6 +41,7 @@ struct BlockView: View {
                 .overlay(alignment: .leading) { Rectangle().fill(Theme.line).frame(width: 2) }
         case .table(let head, let rows): TableView(head: head, rows: rows)
         case .rule: Rectangle().fill(Theme.line).frame(height: 1).padding(.vertical, 6)
+        case .task(let id): TaskCard(id: id)
         }
     }
 }
@@ -66,7 +67,7 @@ private struct TableView: View {
     }
 
     private func cell(_ text: AttributedString, last: Bool) -> some View {
-        Text(text).font(.subheadline)
+        Prose(text).font(.subheadline)
             .padding(.vertical, 8).padding(.trailing, 16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .overlay(alignment: .bottom) { if !last { Rectangle().fill(Theme.line).frame(height: 1) } }

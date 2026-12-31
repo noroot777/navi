@@ -11,14 +11,11 @@ struct TaskView: View {
     /// 要删，先摆出它还留着什么。
     @State private var asking: WorkspaceLeftover?
     @State private var stuck: Stuck?
-    @State private var selecting: Selecting?
-    @State private var inspecting: StepPick?
     @State private var machines = false
     /// 派审查的那张表单开着。
     @State private var reviewing = false
     @State private var ground = FoldGround()
     @State private var fold = HeadFold()
-    @State private var away = false
     /// 正在答提问：底下的回复框让开，键盘上面只留一个框。
     @FocusState private var answering: Bool
 
@@ -31,7 +28,6 @@ struct TaskView: View {
         _model = State(initialValue: TaskModel(id: id, desk: desk))
     }
 
-    private struct Selecting: Identifiable { var text: String; var id: String { text } }
     /// 任务删了，工作区或分支 git 不让删。
     private struct Stuck { var leftover: WorkspaceLeftover; var projectId: String; var why: String }
     private struct Watch: Equatable {
@@ -60,8 +56,6 @@ struct TaskView: View {
         .task(id: Watch(active: phase == .active, status: task?.status, round: task?.verifyRound)) {
             if phase == .active { await model.watch() }
         }
-        .sheet(item: $selecting) { SelectTextView(text: $0.text) }
-        .sheet(item: $inspecting) { pick in StepSheet(pick: pick) { [api = desk.api, id] in try await api.step(id, pick.key, pick.row) } }
         .sheet(isPresented: $reviewing) { ReviewSheet(board: model.review) }
         .onChange(of: model.review.landed) { if model.review.isRunning { toEnd() } }
         // 表单开着就写在表单上。离开这一页的时候才有结果的，回来再说。
@@ -120,43 +114,15 @@ struct TaskView: View {
     }
 
     private func talk(_ task: TaskItem) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if let body = model.body, !(body.text.isEmpty && body.attachments.isEmpty) { Brief(said: body, desk: desk) { selecting = Selecting(text: $0) } }
-                Talk(stretches: model.stretches, desk: desk, live: task.isLive, steps: model.steps) { selecting = Selecting(text: $0) } inspect: { inspecting = $0 }
-                if let echo = model.echo { UserLine(said: echo.said, desk: desk) { selecting = Selecting(text: $0) }.opacity(0.6) }
-                if task.isLive, let thinking = model.thinking { ThinkingLine(text: thinking) }
-                if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
-                else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
-                else if model.loaded, model.lines.isEmpty, model.echo == nil, model.thinking == nil, task.question == nil {
-                    Text("还没有输出").font(.subheadline).foregroundStyle(Theme.faint).frame(maxWidth: .infinity).padding(.top, 32)
-                }
-                if let result = model.commandResult {
-                    MarkdownView(blocks: result).padding(14).background(Theme.panel, in: .rect(cornerRadius: 14)).padding(.top, 20).accessibilityLabel("命令结果")
-                }
-                if task.question != nil { QuestionCard(task: task, model: model, typing: $answering).padding(.top, 20) }
-                if let problem = model.review.problem { Problem(text: problem).padding(.top, 24) }
-                if !model.review.rounds.isEmpty { ReviewRounds(board: model.review).padding(.top, 24) }
-            }
-            .padding(16)
-            .foldPage(ground)
+        TalkPage(task: task, model: model, ground: ground, answering: $answering, toEnd: toEnd) { select in
+            if let body = model.body, !(body.text.isEmpty && body.attachments.isEmpty) { Brief(said: body, desk: desk, select: select) }
+        } bottom: {
+            if let problem = model.review.problem { Problem(text: problem).padding(.top, 24) }
+            if !model.review.rounds.isEmpty { ReviewRounds(board: model.review).padding(.top, 24) }
+        } blank: {
+            Text("还没有输出").font(.subheadline).foregroundStyle(Theme.faint).frame(maxWidth: .infinity).padding(.top, 32)
         }
-        .holdsFolds(ground)
         .foldsHead(fold)
-        .previewsAttachments()
-        .scrollDismissesKeyboard(.interactively)
-        .refreshable { await model.refresh() }
-        .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }
-        .overlay(alignment: .bottomTrailing) {
-            if away {
-                Button("回到最新", systemImage: "arrow.down", action: toEnd)
-                    .labelStyle(.iconOnly)
-                    .frame(width: 40, height: 40)
-                    .background(Theme.panel, in: .circle)
-                    .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
-                    .padding(14)
-            }
-        }
     }
 
     // MARK: 动作

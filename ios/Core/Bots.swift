@@ -27,6 +27,8 @@ struct ReadBook: Decodable, Sendable {
 @MainActor @Observable
 final class Bots {
     private(set) var list: [Bot] = []
+    /// 问到过没有。没问到之前，空的不等于「没有 Bot」。
+    private(set) var loaded = false
     /// 对话本身那几条任务，单取才有；它们不进任务列表。
     private var talks: [String: TaskItem] = [:]
     private var book: ReadBook?
@@ -55,6 +57,10 @@ final class Bots {
     /// `task` 是谁的对话。
     func bot(talking task: String) -> Bot? { list.first { $0.taskId == task } }
     func talk(_ id: String) -> TaskItem? { talks[id] }
+    /// 画得到的那几张脸：自己的 Bot，和任务上写着「谁派的」的。
+    func faces(_ tasks: [TaskItem]) -> Set<BotAvatar>? {
+        loaded ? Set(list.compactMap(\.avatar) + tasks.compactMap { $0.dispatchedByBot?.avatar }) : nil
+    }
 
     // MARK: 两颗点
 
@@ -116,6 +122,7 @@ final class Bots {
 
     private func land(_ found: [Bot], _ turn: Int) {
         listed = turn
+        if !loaded { loaded = true }
         if list != found { list = found }
     }
 
@@ -182,6 +189,22 @@ final class Bots {
                 strays[id] = .some(task)
             } catch let error as APIError where error.status == 404 || error.status == 403 { strays[id] = .some(nil) } catch {}
         }
+    }
+}
+
+/// 话里提到的一条任务，此刻知道多少。
+enum Mention {
+    case task(TaskItem)
+    /// 删了，或者看不到。
+    case gone
+    case asking
+}
+
+extension Desk {
+    func mention(_ id: String) -> Mention {
+        if let task = task(id) { return .task(task) }
+        guard let stray = bots.strays[id] else { return .asking }
+        return stray.map(Mention.task) ?? .gone
     }
 }
 

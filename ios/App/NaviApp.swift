@@ -18,7 +18,7 @@ struct RootView: View {
     /// 整张列表多久拉一轮。看着某一条任务时它自己会拉那一条，列表放慢：任务多的时候一轮就是几百 KB。
     private static let every: Duration = .seconds(5), behind: Duration = .seconds(30)
 
-    private var onTask: Bool { if case .task = model.path.last { true } else { false } }
+    private var onTask: Bool { switch model.path.last { case .task, .bot: true; default: false } }
 
     private struct Poll: Equatable {
         var active: Bool
@@ -39,7 +39,10 @@ struct RootView: View {
 
     @ViewBuilder private func page(_ route: Route, on desk: Desk) -> some View {
         switch route {
-        case .task(let id): TaskView(desk: desk, id: id)
+        // Bot 的对话也是一条任务，但不能当普通任务打开：那一页上有归档和删除。
+        case .task(let id): if let bot = desk.task(id)?.botId { BotView(desk: desk, id: bot) } else { TaskView(desk: desk, id: id) }
+        case .bot(let id): BotView(desk: desk, id: id)
+        case .botTasks(let id): BotTasksView(desk: desk, id: id)
         case .subtasks(let id): SubtasksView(desk: desk, id: id)
         case .batches: BatchesView(desk: desk)
         case .settings, .connect: EmptyView()
@@ -56,7 +59,7 @@ struct RootView: View {
                 switch route {
                 case .settings: SettingsView()
                 case .connect: ConnectView()
-                case .task, .subtasks, .batches:
+                case .task, .subtasks, .bot, .botTasks, .batches:
                     if let desk = model.connection?.desk { page(route, on: desk).id(Page(desk: ObjectIdentifier(desk), route: route)) }
                 }
             }
@@ -71,7 +74,7 @@ struct RootView: View {
             while !Task.isCancelled {
                 await connection.refresh()
                 // 不等它：一张画得慢的图别拖住下一轮列表。
-                if let desk = connection.desk, desk.loaded, desk.trouble == nil { Task { await connection.avatars.fetch(desk.projects, from: desk.api) } }
+                if let desk = connection.desk, desk.loaded, desk.trouble == nil { Task { await connection.avatars.fetch(desk.projects, bots: desk.bots.faces(desk.tasks), from: desk.api) } }
                 try? await Task.sleep(for: onTask && connection.desk?.trouble == nil ? Self.behind : Self.every)
             }
         }

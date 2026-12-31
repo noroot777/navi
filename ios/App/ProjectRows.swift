@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 抽屉里的项目，一行一个：头像、名字、轮到你的几条。在跑的那颗点落在头像角上，跟电脑上 Bot 头像的画法一样。
+/// 抽屉里的 Bot 和项目。项目一行一个：头像、名字、轮到你的几条。在跑的那颗点落在头像角上，跟电脑上 Bot 头像的画法一样。
 /// 好些天没动的收在最底下那一组里。
 struct ProjectRows: View {
     var desk: Desk
@@ -16,6 +16,7 @@ struct ProjectRows: View {
         ScrollViewReader { scroller in
             ScrollView {
                 VStack(spacing: 2) {
+                    BotRows(desk: desk, drawer: $drawer)
                     ForEach(board.loose) { row($0, board) }
                     if !board.quiet.isEmpty {
                         QuietFold(desk: desk, projects: board.quiet, signal: board.quietSignal, open: $open) {

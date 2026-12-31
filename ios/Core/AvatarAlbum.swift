@@ -5,7 +5,7 @@ import ImageIO
 import Observation
 import UniformTypeIdentifiers
 
-/// 项目头像用到的图：仓库图标和上传的图。按版本拉一次，画成固定大小存在手机上，以后打开应用直接用；列表再拉多少轮都不重下。
+/// 头像用到的图：项目的仓库图标和上传的图，Bot 的脸。按版本拉一次，画成固定大小存在手机上，以后打开应用直接用；列表再拉多少轮都不重下。
 /// 每次连接各一本，跟着 `Connection` 走：连接没了就合上，之后才轮到的一张不拉、一张不存。手机上收在「哪个账号 + 哪台电脑」
 /// 名下，换一个都不会串。
 @MainActor @Observable
@@ -15,6 +15,26 @@ final class AvatarAlbum {
         var light: CGImage
         var dark: CGImage?
         func shown(dark isDark: Bool) -> CGImage { isDark ? dark ?? light : light }
+    }
+
+    /// 是哪一张：谁的、哪一版。
+    private struct Print {
+        /// 存在手机上的名字由它算。
+        var name: [String]
+        var original: @Sendable (API) async throws -> Data
+
+        init?(_ project: Project) {
+            guard let image = project.avatarImage else { return nil }
+            name = [project.id, image.source.rawValue, image.version]
+            original = { [id = project.id] in try await $0.avatar(id, image) }
+        }
+        init(_ bot: BotAvatar) {
+            switch bot {
+            // 拼出来的那种不用问电脑，画法跟仓库里的 SVG 图标一样。
+            case .seed(let seed): name = ["bot", "seed", seed]; original = { _ in Data(BotFaces.svg(seed: seed).utf8) }
+            case .upload(let file): name = ["bot", "upload", file]; original = { try await $0.uploaded(file) }
+            }
+        }
     }
 
     /// 原图 → 画好的；画不出来回 nil，照没有图的画首字母。
@@ -42,23 +62,26 @@ final class AvatarAlbum {
     }
 
     /// 这个项目的头像图；不用图、还没到、画不出来，都是 nil。
-    func picture(_ project: Project, on api: API) -> Picture? {
+    func picture(_ project: Project, on api: API) -> Picture? { Print(project).flatMap { shown($0, api) } }
+    func picture(_ bot: BotAvatar, on api: API) -> Picture? { shown(Print(bot), api) }
+
+    private func shown(_ print: Print, _ api: API) -> Picture? {
         _ = arrived
-        guard !closed, let image = project.avatarImage else { return nil }
-        return stored(place(project.id, image, api))
+        return closed ? nil : stored(place(print, api))
     }
 
     /// 把还没有的拉下来，顺手扔掉换下来的旧版本。随列表一轮轮叫它：上一轮没拉成的，这一轮接着拉。
-    func fetch(_ projects: [Project], from api: API) async {
+    /// `bots` 是 nil：有哪些 Bot 还没问到，先不扔。
+    func fetch(_ projects: [Project], bots: Set<BotAvatar>? = [], from api: API) async {
         guard !closed else { return }
-        let wanted = projects.compactMap { project in project.avatarImage.map { (project.id, $0, place(project.id, $0, api)) } }
-        prune(folder(api), keeping: Set(wanted.map(\.2)))
-        let missing = wanted.filter { stored($0.2) == nil && !unusable.contains($0.2) && coming.insert($0.2).inserted }
+        let wanted = (projects.compactMap(Print.init) + (bots ?? []).map(Print.init)).map { ($0, place($0, api)) }
+        if bots != nil { prune(folder(api), keeping: Set(wanted.map(\.1))) }
+        let missing = wanted.filter { stored($0.1) == nil && !unusable.contains($0.1) && coming.insert($0.1).inserted }
         // 经 Hub 时几十张一起要会挤着别的请求。
         await withTaskGroup(of: Void.self) { group in
             var rest = missing.makeIterator()
-            for _ in 0..<4 { if let next = rest.next() { group.addTask { await self.take(next.0, next.1, to: next.2, from: api) } } }
-            while await group.next() != nil { if !closed, let next = rest.next() { group.addTask { await self.take(next.0, next.1, to: next.2, from: api) } } }
+            for _ in 0..<4 { if let next = rest.next() { group.addTask { await self.take(next.0, to: next.1, from: api) } } }
+            while await group.next() != nil { if !closed, let next = rest.next() { group.addTask { await self.take(next.0, to: next.1, from: api) } } }
         }
     }
 
@@ -71,12 +94,12 @@ final class AvatarAlbum {
     /// 别人家的图不留在手机上。先合上还开着的那本，不然它会接着往回存。
     nonisolated static func clear(_ shelf: URL = shelf) { try? FileManager.default.removeItem(at: shelf) }
 
-    private func take(_ projectId: String, _ image: AvatarImage, to place: URL, from api: API) async {
+    private func take(_ print: Print, to place: URL, from api: API) async {
         guard !closed else { return }
         var found: Picture?
         var answered = true
         do {
-            let data = try await api.avatar(projectId, image)
+            let data = try await print.original(api)
             guard !closed else { return }
             found = await draw(data)
         } catch { answered = (error as? APIError)?.status == 404 }
@@ -109,9 +132,7 @@ final class AvatarAlbum {
 
     /// 同一个网址也可能换了账号，凭证算进名字里；散列过的，倒推不回去。
     private func folder(_ api: API) -> URL { shelf.appending(path: Self.name([account.url, account.credential, api.client.machineId ?? ""])) }
-    private func place(_ projectId: String, _ image: AvatarImage, _ api: API) -> URL {
-        folder(api).appending(path: "\(Self.name([projectId, image.source.rawValue, image.version])).png")
-    }
+    private func place(_ print: Print, _ api: API) -> URL { folder(api).appending(path: "\(Self.name(print.name)).png") }
     private static func darker(_ place: URL) -> URL { place.deletingPathExtension().appendingPathExtension("dark.png") }
     private static func name(_ parts: [String]) -> String {
         SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()

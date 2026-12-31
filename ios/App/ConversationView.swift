@@ -27,11 +27,14 @@ struct ConversationLineView: View {
         case .plan: PlanHead()
         case .user(let said, let at): UserLine(said: said, desk: desk, at: at, select: select)
         case .notes(let notes): NotesLine(notes: notes, open: $open).padding(.top, 14).padding(.bottom, 4)
+        case .bot(let input): BotInputLine(input: input)
         }
     }
 }
 
 private struct AgentHead: View {
+    @Environment(\.talkingTo) private var bot
+    @Environment(\.mentions) private var desk
     var speaker: String
     var start: Date?
     var end: Date?
@@ -44,8 +47,11 @@ private struct AgentHead: View {
     }
 
     private func words(_ start: Date?, _ end: Date?) -> some View {
-        let parts = [speaker, start.map { Instant.short($0) }, start.flatMap { from in end.map { Instant.duration($0.timeIntervalSince(from)) } }]
-        return Text(parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).monospacedDigit().foregroundStyle(Theme.faint)
+        let parts = [bot?.name ?? speaker, start.map { Instant.short($0) }, start.flatMap { from in end.map { Instant.duration($0.timeIntervalSince(from)) } }]
+        return HStack(spacing: 7) {
+            if let bot, let desk { BotFace(avatar: bot.avatar, name: bot.name, desk: desk, size: 20) }
+            Text(parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).monospacedDigit().foregroundStyle(Theme.faint)
+        }
     }
 }
 

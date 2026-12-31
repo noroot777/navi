@@ -106,6 +106,7 @@ struct TaskHead<Banner: View, Key: View>: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 ParentLink(desk: desk, task: task)
+                if let bot = task.dispatchedByBot { BotLink(desk: desk, source: bot) }
                 Text(task.displayTitle).font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
                 TimelineView(.everyMinute) { clock in
                     let parts = [task.executorLabel ?? task.agentType ?? "", Instant.ago(task.updatedAt, now: clock.date)] + task.labels.map { "#\($0)" }

@@ -6,7 +6,8 @@ struct ReplyBar: View {
     var task: TaskItem
     var model: TaskModel
     var sent: () -> Void
-    var editReview: () -> Void
+    var editReview: () -> Void = {}
+    @Environment(\.talkingTo) private var bot
 
     @State private var skills: [Skill] = []
     @State private var timing = false
@@ -44,7 +45,7 @@ struct ReplyBar: View {
         .alert("停掉哨兵？", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), presenting: stopping) { monitor in
             Button("停掉", role: .destructive) { Task { app.notice = await model.stop(monitor) } }
             Button("取消", role: .cancel) {}
-        } message: { Text("「\($0.description)」\n停掉以后不会再叫醒这个任务。") }
+        } message: { Text("「\($0.description)」\n停掉以后不会再叫醒\(bot == nil ? "这个任务" : "它")。") }
         .alert("取消定时？", isPresented: $unscheduling) {
             Button("取消定时", role: .destructive) { Task { app.notice = await model.unschedule() } }
             Button("留着", role: .cancel) {}
@@ -66,13 +67,13 @@ struct ReplyBar: View {
     private var input: some View {
         HStack(alignment: .bottom, spacing: 8) {
             AttachButton(tray: model.tray, desk: model.desk).padding(.leading, -8).padding(.trailing, -4)
-            TextField(queues ? "正在跑，发送后排队等它" : "回复", text: text, axis: .vertical)
+            TextField(queues ? bot == nil ? "正在跑，发送后排队等它" : "正在回答，发送后排队等它" : bot == nil ? "回复" : "发消息", text: text, axis: .vertical)
                 .lineLimit(1...6)
                 .font(.callout)
                 .focused($typing)
                 .padding(.horizontal, 16).padding(.vertical, 11)
                 .background(Theme.raised, in: .rect(cornerRadius: 21))
-                .accessibilityLabel("回复这个任务")
+                .accessibilityLabel(bot.map { "发给 \($0.name)" } ?? "回复这个任务")
             if ready {
                 Button("定时发送", systemImage: "clock") { timing = true }
                     .labelStyle(.iconOnly).font(.title3).foregroundStyle(Theme.muted).frame(width: 36, height: 42)
@@ -198,9 +199,11 @@ struct ReplyBar: View {
     private func waiting(_ message: PendingMessage) -> some View {
         strip(message.mode == "queued" ? "square.stack" : message.mode == "after" ? "hourglass" : "clock") {
             Text(message.waitText).foregroundStyle(Theme.muted).monospacedDigit()
-            Text(message.text.isEmpty ? "[附件]" : UserText(message.text).text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text(message.shown).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             if !message.attachments.isEmpty { Label("\(message.attachments.count)", systemImage: "paperclip").labelStyle(.titleAndIcon).font(.caption2).foregroundStyle(Theme.faint) }
-            if message.fromMonitor {
+            if message.forBot {
+                small("不送了", "xmark") { Task { app.notice = await model.cancel(message, keep: false) } }
+            } else if message.fromMonitor {
                 small("取消这次唤醒，哨兵还在盯", "xmark") { Task { app.notice = await model.cancel(message, keep: false) } }
             } else if message.forReview {
                 Text("给审查的").foregroundStyle(Theme.faint).padding(.trailing, 12)

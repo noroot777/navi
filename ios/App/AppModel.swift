@@ -2,7 +2,7 @@ import Observation
 import UIKit
 
 enum Route: Hashable {
-    case task(String), subtasks(String), batches, settings, connect
+    case task(String), subtasks(String), bot(String), botTasks(String), batches, settings, connect
 }
 
 @MainActor @Observable
@@ -91,6 +91,11 @@ final class AppModel {
         let pass = Pass()
         pass.id = UIApplication.shared.beginBackgroundTask { pass.end() }
         Task { await farewell.value; pass.end() }
+    }
+
+    /// 去一个 Bot 的对话。就是从那儿一路点进来的，退回去，不再叠一层。
+    func open(bot id: String) {
+        if let at = path.lastIndex(of: .bot(id)) { path.removeSubrange((at + 1)...) } else { path.append(.bot(id)) }
     }
 
     // MARK: 系统通知
