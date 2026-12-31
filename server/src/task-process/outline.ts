@@ -1,5 +1,6 @@
 // 会话 → 手机要画的执行过程：每一回合有几行、每行摆在正文哪儿、说的是哪句话。回合怎么归、步骤怎么切、
 // 折不折、怎么说，全走网页那同一份规则（shared/src/conversation/），这里只把结果摊成手机画得出来的样子。
+import { createHash } from "node:crypto";
 import type { DraftingEvent, Session, TaskStatus } from "@navi/shared";
 import { buildConversationItems, type ConversationItem, type PersistedConversation } from "@navi/shared/conversation/conversationModel";
 import { awaitingUpstream, segmentHasVisibleContent } from "@navi/shared/conversation/conversationSegments";
@@ -7,7 +8,7 @@ import { isVisibleExecutionEvent, type ExecutionEvent } from "@navi/shared/conve
 import { describeEvent, draftingLabel, executionTone, isFlatStep, liveLabel, mergeRetryRuns, pastSummary, stepIcon, thinkWord, type StepIcon } from "@navi/shared/conversation/executionWords";
 import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
 import { latestStop, planGroups, turnLayout, type TurnStop } from "@navi/shared/conversation/turnLayout";
-import { blockAcross } from "@navi/shared/markdown-images";
+import { blockSpans, splitBlock } from "@navi/shared/markdown-images";
 import { liveRunActor, runActivityPhase, runActivityTail } from "@navi/shared/run-activity";
 
 /** 正文里的一行执行过程。 */
@@ -25,8 +26,8 @@ export type ProcessLine = {
   live?: true;
   /** 它前面那截正文收在它里面。 */
   folds?: true;
-  /** 点开有几行。 */
-  count: number;
+  /** 点开那几行此刻的版本：变了就是里面变了，手机开着的那份要跟上。 */
+  rev?: string;
   /** 计划书：全文就是它，没有步骤可点开。 */
   plan?: string;
 };
@@ -44,10 +45,14 @@ export type ProcessTurn = {
   lines: ProcessLine[];
 };
 
-/** 点开以后的一行：一步，或者收进过程里的一段话。 */
-export type ProcessRow = { event: ExecutionEvent } | { prose: string };
+type RowBody = { event: ExecutionEvent } | { prose: string };
+/**
+ * 点开以后的一行：一步，或者收进过程里的一段话。`id` = 「它前面那些行的指纹.它自己的指纹」：两份里有一行
+ * 同号，到这一行为止就一模一样 —— 手机凭它把分几次取回来的几截接起来。
+ */
+export type ProcessRow = RowBody & { id: string };
 
-export type ProcessStep = { icon: StepIcon; verb: string; object?: string; tail?: string; mono?: true; more?: true };
+export type ProcessStep = { id: string; icon: StepIcon; verb: string; object?: string; tail?: string; mono?: true; more?: true };
 
 export type ProcessOutline = {
   turns: ProcessTurn[];
@@ -56,12 +61,40 @@ export type ProcessOutline = {
   /** 等它开口的那一段写什么；它已经开口了就没有。 */
   waiting: (now: number) => string | null;
   rows: (turnId: string, lineId: string) => ProcessRow[] | null;
+  /** 这一回合每一行点开的那些，挨着排。 */
+  turnRows: (turnId: string) => ProcessRow[];
 };
 
 type AgentItem = Extract<ConversationItem, { kind: "agent" }>;
 
 const visible = (events: readonly ExecutionEvent[]) => mergeRetryRuns(events.filter((event) => event.kind !== "plan" && isVisibleExecutionEvent(event)));
-const eventRows = (events: readonly ExecutionEvent[]): ProcessRow[] => visible(events).map((event) => ({ event }));
+const eventRows = (events: readonly ExecutionEvent[]): RowBody[] => visible(events).map((event) => ({ event }));
+
+export const digest = (value: unknown) => createHash("sha1").update(JSON.stringify(value)).digest("base64url").slice(0, 10);
+
+/** 只认看得见的：一步的说法和参数全从这三样来。 */
+const own = (row: RowBody) => digest("prose" in row ? row.prose : [row.event.kind, row.event.label, row.event.detail]);
+function numbered(rows: readonly RowBody[]): ProcessRow[] {
+  let before = "";
+  return rows.map((row) => {
+    const id = `${before}.${own(row)}`;
+    before = digest(id);
+    return { ...row, id };
+  });
+}
+
+/**
+ * 手机点开的那一步。列表可能刚往前走过：第几行只是线索，认的是内容。同一步自己长了（思考越写越长、几次重试
+ * 并成一条）前面那些行不变，还是它；都对不上就是没有了，不拿别的顶。
+ */
+export function stepAt(outline: ProcessOutline, turn: string, line: string, at: number, id: string): ExecutionEvent | null {
+  const [before, mine] = id.split(".");
+  const here = outline.rows(turn, line)?.[at];
+  const same = (row: ProcessRow | undefined) => row?.id.split(".")[1] === mine;
+  const grown = here && "event" in here && (here.event.kind === "thinking" || here.event.kind === "notice") && here.id.split(".")[0] === before;
+  const found = same(here) || grown ? here : outline.turnRows(turn).find(same) ?? null;
+  return found && "event" in found ? found.event : null;
+}
 
 export function processOutline(input: {
   persisted: PersistedConversation[];
@@ -71,7 +104,7 @@ export function processOutline(input: {
 }): ProcessOutline {
   const items = foldMonitorWakes(buildConversationItems(input.persisted, input.sessions, []));
   const turns: ProcessTurn[] = [];
-  const rows = new Map<string, Map<string, () => ProcessRow[]>>();
+  const rows = new Map<string, Map<string, ProcessRow[]>>();
   const seen = new Map<string, number>();
   const drafted = new Set<string>();
   // 一条会话只有最后那颗开着的气泡是「正在生成」的那一回合。
@@ -95,7 +128,11 @@ export function processOutline(input: {
   }
   const running = new Set(input.sessions.flatMap((session) => session.endedAt ? [] : [session.id]));
   const moving = turns.findIndex((turn) => !turn.endedAt && running.has(turn.sessionId));
-  return { turns, settled: moving < 0 ? Math.max(0, turns.length - 1) : moving, waiting: (now) => waitingText(input, items, drafted, now), rows: (turn, line) => rows.get(turn)?.get(line)?.() ?? null };
+  return {
+    turns, settled: moving < 0 ? Math.max(0, turns.length - 1) : moving, waiting: (now) => waitingText(input, items, drafted, now),
+    rows: (turn, line) => rows.get(turn)?.get(line) ?? null,
+    turnRows: (turn) => [...rows.get(turn)?.values() ?? []].flat(),
+  };
 }
 
 /** 从头段的名字来：哨兵叫醒并进来、回合收口都不改它（item.id 会换成最后并进来的那一截的）。 */
@@ -110,15 +147,16 @@ function waitingText(input: Parameters<typeof processOutline>[0], items: Convers
   return thinkWord(Number.isFinite(since) ? now - since : 0);
 }
 
-function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | null): { lines: ProcessLine[]; open: Map<string, () => ProcessRow[]> } {
+function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | null): { lines: ProcessLine[]; open: Map<string, ProcessRow[]> } {
   const live = !item.endedAt;
   const text = item.segments.map((segment) => segment.markdown).join("");
   const { stops, fold } = turnLayout(item.segments, { live });
   const lines: ProcessLine[] = [];
-  const open = new Map<string, () => ProcessRow[]>();
-  const put = (line: Omit<ProcessLine, "count">, rowsOf: () => ProcessRow[]) => {
-    lines.push({ ...line, count: line.plan === undefined ? rowsOf().length : 0 });
-    open.set(line.id, rowsOf);
+  const open = new Map<string, ProcessRow[]>();
+  const put = (line: Omit<ProcessLine, "rev">, bodies: readonly RowBody[]) => {
+    const rows = numbered(bodies);
+    lines.push({ ...line, ...(rows.length ? { rev: rows.at(-1)!.id } : {}) });
+    open.set(line.id, rows);
   };
   const place = placer(text);
   const past = (events: ExecutionEvent[]) => ({ text: pastSummary(events), ...toneOf(events) });
@@ -129,7 +167,7 @@ function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | n
     const events = inside.flatMap((stop) => stop.events).filter(isVisibleExecutionEvent);
     const until = fold?.offset ?? text.length;
     if (fold || (events.length && text.trim() && !live)) {
-      put({ id: "fold", chars: fold ? place(until, "before") : 0, ...past(events), folds: true }, () => foldRows(inside, text, until));
+      put({ id: "fold", chars: fold ? place(until, "before") : 0, ...past(events), folds: true }, foldRows(inside, text, until));
       return { lines, open };
     }
   }
@@ -144,16 +182,16 @@ function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | n
       const plan = events[0]?.plan;
       const id = group ? `${index}.${group}` : `${index}`;
       const chars = place(stop.offset, "after");
-      if (plan) { if (plan.text.trim()) put({ id, chars, text: "计划", plan: plan.text }, () => []); return; }
+      if (plan) { if (plan.text.trim()) put({ id, chars, text: "计划", plan: plan.text }, []); return; }
       const shown = events.filter(isVisibleExecutionEvent);
       if (!shown.length) return;
       // 还在跑的那一行点开是这一回合到目前为止的每一步；正在生成的那一步另起一行，它自己就退回成一步。
       if (live && index === latest.index && group === tail && !drafting) {
-        put(latest.now ? { id: "now", chars, text: liveLabel(shown, awaiting), ...toneOf(shown), live: true } : { id: "now", chars, ...past(shown) }, sofar);
-      } else put({ id, chars, ...past(shown) }, () => eventRows(events));
+        put(latest.now ? { id: "now", chars, text: liveLabel(shown, awaiting), ...toneOf(shown), live: true } : { id: "now", chars, ...past(shown) }, sofar());
+      } else put({ id, chars, ...past(shown) }, eventRows(events));
     });
   });
-  if (live && drafting) put({ id: "now", chars: place(text.length, "after"), text: draftingLabel(drafting), live: true }, sofar);
+  if (live && drafting) put({ id: "now", chars: place(text.length, "after"), text: draftingLabel(drafting), live: true }, sofar());
   return { lines, open };
 }
 
@@ -163,7 +201,7 @@ const toneOf = (events: readonly ExecutionEvent[]) => {
 };
 
 /** 折叠块点开：步骤和收进来的话照原来的先后排。 */
-function foldRows(stops: readonly TurnStop[], text: string, until: number): ProcessRow[] {
+function foldRows(stops: readonly TurnStop[], text: string, until: number): RowBody[] {
   return stops.flatMap((stop, index) => {
     const prose = text.slice(stop.offset, Math.max(stop.offset, Math.min(until, stops[index + 1]?.offset ?? until))).trim();
     return [...eventRows(stop.events), ...(prose ? [{ prose }] : [])];
@@ -174,10 +212,11 @@ function foldRows(stops: readonly TurnStop[], text: string, until: number): Proc
 function placer(text: string): (offset: number, side: "before" | "after") => number {
   let at = 0;
   let count = 0;
+  let blocks: [number, number][] | undefined;
   return (offset, side) => {
     let to = offset;
     if (offset > 0 && offset < text.length && !/\n[ \t]*\n[ \t]*$/.test(text.slice(Math.max(0, offset - 200), offset))) {
-      const block = blockAcross(text, offset);
+      const block = splitBlock(blocks ??= blockSpans(text), offset);
       if (block) to = side === "before" ? block[0] : block[1];
     }
     if (to < at) { at = 0; count = 0; }
@@ -186,7 +225,7 @@ function placer(text: string): (offset: number, side: "before" | "after") => num
   };
 }
 
-export function processStep(event: ExecutionEvent): ProcessStep {
+export function processStep(event: ExecutionEvent): Omit<ProcessStep, "id"> {
   const view = describeEvent(event);
   return {
     icon: stepIcon(view), verb: view.verb,

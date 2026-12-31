@@ -1,12 +1,14 @@
 // 会话的正文和执行过程，读过一次就留着：手机每几秒问一次，执行过程能有几 MB，跑着的时候每次只读新写进去的那一截。
 import { open, readFile, stat } from "node:fs/promises";
-import { parseSessionTraceLines, readableRunPath, sessionTracePath, sessionTranscriptPath, type SessionTraceEntry } from "../transcript.js";
+import { parseSessionTraceLines, type SessionTraceEntry } from "../transcript-trace.js";
 
 type Shape = { ino: number; size: number; mtimeMs: number };
 type Text = Shape & { value: string };
 /** `end` = 读到第几个字节（停在整行上），`torn` = 后面还有半行；`mark` = `end` 之前的几个字节，文件被就地改写过就对不上。 */
 type Trace = Shape & { end: number; mark: Buffer; entries: SessionTraceEntry[]; bad: boolean; torn: boolean };
 
+/** 一条会话的两份文件在哪儿。`closed` = 它收了尾。 */
+export type SessionPaths = { output: string; trace: string; closed: boolean };
 /** 正文读不出来，或者执行过程坏了的，都是 null。 */
 export type SessionFiles = { output: string | null; trace: SessionTraceEntry[] | null };
 
@@ -90,15 +92,15 @@ async function readTrace(path: string): Promise<Trace | null> {
 }
 
 /** 两份文件此刻的样子：没变就不用读。 */
-export async function sessionFilesStamp(taskId: string, sessionId: string): Promise<string> {
-  const shapes = await Promise.all([sessionTranscriptPath, sessionTracePath].map((path) => shapeOf(readableRunPath(path(taskId, sessionId))).catch(() => null)));
+export async function sessionFilesStamp({ output, trace }: SessionPaths): Promise<string> {
+  const shapes = await Promise.all([output, trace].map((path) => shapeOf(path).catch(() => null)));
   return shapes.map((shape) => shape ? `${shape.ino}:${shape.size}:${shape.mtimeMs}` : "-").join("/");
 }
 
-/** `closed` = 这条会话收了尾：末尾还残着半行就是写断了，跟坏行一样不能信（同 GET /sessions/:id/trace）。 */
-export async function sessionFiles(taskId: string, sessionId: string, closed: boolean): Promise<SessionFiles> {
-  const output = await readText(readableRunPath(sessionTranscriptPath(taskId, sessionId))).catch(() => null);
-  const trace = await readTrace(readableRunPath(sessionTracePath(taskId, sessionId))).catch(() => "broken" as const);
-  const broken = trace === "broken" || (!!trace && (trace.bad || (closed && trace.torn)));
+/** 收了尾的会话末尾还残着半行就是写断了，跟坏行一样不能信（同 GET /sessions/:id/trace）。 */
+export async function sessionFiles(paths: SessionPaths): Promise<SessionFiles> {
+  const output = await readText(paths.output).catch(() => null);
+  const trace = await readTrace(paths.trace).catch(() => "broken" as const);
+  const broken = trace === "broken" || (!!trace && (trace.bad || (paths.closed && trace.torn)));
   return { output: output?.value ?? null, trace: broken ? null : trace?.entries ?? [] };
 }

@@ -395,7 +395,7 @@ async function consumeRunStream(a: SingleRunArgs, markStreamDrained: () => void)
       // 「此刻还在等上游」只有这里数得准:正文要到下一条非正文事件才冲进 trace,落盘产物
       // 反推不出「这条提示之后有没有新东西来」(见 session-waiting.ts)。
       trackSessionWaiting(sessId, a.handle, a.turnStart, event);
-      trackDrafting(sessId, event);
+      trackDrafting(sessId, a.handle, a.turnStart, event);
       // 「这一轮还在往前走吗」(turn-stall.ts):同一条事件流、同一个持有者语义,只是它要
       // 回答的不是「此刻在等」而是「等到该动手了没有」。
       trackTurnStall(sessId, a.handle, a.turnStart, event, stallActions);
@@ -485,7 +485,7 @@ async function consumeRunStream(a: SingleRunArgs, markStreamDrained: () => void)
     turnLive = false; // 这一轮不消费了:进展证明的恢复核验到此收手(见上面那段 unreadable)
     // 流异常中断时 done 事件压根不会来,内存里那条等待状态就得在这儿撤(见 session-waiting.ts)。
     clearSessionWaiting(sessId, a.handle);
-    clearDrafting(sessId);
+    clearDrafting(sessId, a.handle);
     // **判决在这一刻就取走,不留到下面去读**(第 2 轮审查 F3,已实测)。流结束了 = 不会再有
     // 新的熔断写进这个回合身份,所以此刻读到的就是最终结论;而从这里到下面结算之间隔着
     // `cleanup()` 和一串写库 await。判决的回收现在只认「读者自己销账」(结算段 single-run-settle.ts 那句

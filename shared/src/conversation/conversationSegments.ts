@@ -17,6 +17,7 @@ import { stableBlockBoundary } from "../markdown-images.ts";
 import type { SessionTraceEntry } from "./traceEntry.ts";
 import { appendExecutionEvent, isVisibleExecutionEvent, type ExecutionEvent } from "./executionTrace.ts";
 import { compactionEvent, isCompactionEvent } from "./compaction.ts";
+import { eventCuts } from "./eventCuts.ts";
 
 // 「执行过程」块里的一行(工具 / 思考 / 异常)。形状与渲染都归 executionTrace,
 // 普通任务、团队、辩论共用同一份 —— 这里只保留旧名字的别名。
@@ -73,9 +74,9 @@ export type AttachmentSource = { path?: string; source: string; ref?: number; po
  *
  * 直播那一路(conversationLiveTurns)永远传假:下一片正文随时会来,算不出「不会再来」。
  */
-export function eventSplitAt(markdown: string, final: boolean): number {
+export function eventSplitAt(markdown: string, final: boolean, boundary = () => stableBlockBoundary(markdown)): number {
   if (!markdown) return 0;
-  return final ? markdown.length : stableBlockBoundary(markdown);
+  return final ? markdown.length : boundary();
 }
 
 /**
@@ -228,8 +229,16 @@ export function contentSegments(
     for (const event of current.events) previous.events = appendExecutionEvent(previous.events, event);
     current = newCurrent();
   };
+  // 切点一处处问过去，同一截正文别反复解析（见 eventCuts）。`said` = 念到第几个字，`current.markdown` 是它的尾巴。
+  let said = 0;
+  const asks = entries.flatMap((entry) => {
+    if (entry.event.kind === "text") said += entry.event.text.length;
+    return entry.event.kind === "text" || entry.event.kind === "attachment" ? [] : [said];
+  });
+  const cutAt = eventCuts(entries.map((entry) => entry.event.kind === "text" ? entry.event.text : "").join(""), asks);
+  said = 0;
   const splitForEvent = (final: boolean) => {
-    const cut = eventSplitAt(current.markdown, final);
+    const cut = eventSplitAt(current.markdown, final, () => cutAt(said - current.markdown.length, said));
     if (!cut) return;
     const tail = current.markdown.slice(cut);
     current.markdown = current.markdown.slice(0, cut);
@@ -252,6 +261,7 @@ export function contentSegments(
     }
     if (entry.event.kind === "text") {
       current.markdown += entry.event.text;
+      said += entry.event.text.length;
       continue;
     }
     if (entry.event.kind === "attachment") {
