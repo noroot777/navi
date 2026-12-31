@@ -72,16 +72,12 @@ struct Problem: View {
 /// 还没轮到是灰环。没有记号时位置留着，标题照样对齐。
 struct StatusDot: View {
     var mark: StatusMark?
-    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
         Group {
             switch mark {
-            case .active where !still:
-                Circle().fill(Theme.run).phaseAnimator([1.0, 0.0]) { dot, beat in
-                    dot.opacity(0.35 + 0.65 * beat).scaleEffect(0.8 + 0.2 * beat)
-                } animation: { _ in .easeInOut(duration: 0.675) }
-            case .active, .working: Circle().fill(Theme.run)
+            case .active: Circle().fill(Theme.run).beating()
+            case .working: Circle().fill(Theme.run)
             case .queued, .waiting: Circle().strokeBorder(Theme.faint, lineWidth: 1.5)
             case .stalled: Circle().fill(Theme.danger.opacity(0.16)).strokeBorder(Theme.danger, lineWidth: 1.5)
             case .attention: Circle().fill(Theme.warn)
@@ -92,6 +88,24 @@ struct StatusDot: View {
         }
         .frame(width: 8, height: 8)
         .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// 机器在动的那几颗记号一跳一跳；手机设了减少动效就停着。
+    func beating(_ on: Bool = true) -> some View { modifier(Beating(on: on)) }
+}
+
+private struct Beating: ViewModifier {
+    var on: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        if on && !still {
+            content.phaseAnimator([1.0, 0.0]) { mark, beat in
+                mark.opacity(0.35 + 0.65 * beat).scaleEffect(0.8 + 0.2 * beat)
+            } animation: { _ in .easeInOut(duration: 0.675) }
+        } else { content }
     }
 }
 

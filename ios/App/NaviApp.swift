@@ -35,6 +35,7 @@ struct RootView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .task(let id): if let desk = model.connection?.desk { TaskView(desk: desk, id: id) }
+                case .subtasks(let id): if let desk = model.connection?.desk { SubtasksView(desk: desk, id: id) }
                 case .batches: if let desk = model.connection?.desk { BatchesView(desk: desk) }
                 case .settings: SettingsView()
                 case .connect: ConnectView()

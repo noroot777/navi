@@ -103,6 +103,7 @@ struct TaskView: View {
     private func head(_ task: TaskItem) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
+                ParentLink(desk: desk, task: task)
                 Text(task.displayTitle).font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
                 TimelineView(.everyMinute) { clock in
                     let parts = [task.executorLabel ?? task.agentType ?? "", Instant.ago(task.updatedAt, now: clock.date)] + task.labels.map { "#\($0)" }
@@ -110,6 +111,7 @@ struct TaskView: View {
                 }
             }
             Spacer(minLength: 0)
+            SubtasksLink(desk: desk, task: task)
             // 点不动的那几种（等答复、已完成）导航栏里已经说了，不摆一颗灰键。
             // 刚说的那句它还没接走，这会儿的「继续」是多余的。
             if let move = task.move, move == .stop || model.echo == nil {

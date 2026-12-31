@@ -108,7 +108,7 @@ struct TaskListView: View {
             ForEach(sections) { section in
                 Section {
                     let open = opened.contains(section.id)
-                    ForEach(section.shown(open: open)) { row($0, tree, now) }
+                    ForEach(section.shown(open: open)) { TaskRow(desk: desk, task: $0, lineage: tree.lineage, now: now) }
                     if !section.hidden.isEmpty {
                         fold(open ? "收起超过一天没动的" : "另外 \(section.hidden.count) 条超过一天没动", open: open) { toggle(section.id) }
                     }
@@ -119,7 +119,7 @@ struct TaskListView: View {
             }
             if !archived.isEmpty {
                 fold("已归档 \(archived.count)", open: archivedOpen) { archivedOpen.toggle() }
-                if archivedOpen { ForEach(archived) { row($0, tree, now) } }
+                if archivedOpen { ForEach(archived) { TaskRow(desk: desk, task: $0, lineage: tree.lineage, now: now) } }
             }
         }
         .listStyle(.plain)
@@ -134,17 +134,6 @@ struct TaskListView: View {
 
     private func toggle(_ id: String) {
         if opened.remove(id) == nil { opened.insert(id) }
-    }
-
-    private func row(_ task: TaskItem, _ tree: TaskTree, _ now: Date) -> some View {
-        TaskRow(task: task, workers: tree.workers(of: task), now: now) { model.path.append(.task(task.id)) }
-            .swipeActions(allowsFullSwipe: false) {
-                if task.archived {
-                    Button("取消归档") { Task { model.notice = await TaskMoves.unarchive(task, desk) } }.tint(Theme.muted)
-                } else if task.status.canArchive {
-                    Button("归档") { Task { model.notice = await TaskMoves.archive(task, desk).notice } }.tint(Theme.muted)
-                }
-            }
     }
 
     private func fold(_ label: String, open: Bool, _ toggle: @escaping () -> Void) -> some View {
@@ -205,47 +194,10 @@ private struct SectionHead: View {
         HStack {
             Text(section.title).font(.footnote.weight(.semibold)).foregroundStyle(Theme.muted).lineLimit(1)
             Spacer()
-            if case .batch(let batch) = section.kind { BatchButtons(desk: desk, batch: batch, members: section.all) }
+            if case .batch(let batch) = section.kind { BatchButtons(desk: desk, batch: batch, members: section.members) }
         }
         .frame(minHeight: 40)
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
         .background(Theme.background)
-    }
-}
-
-/// 一条任务：记号、标题、多久前动过。第二行只在有话要说时才有。
-private struct TaskRow: View {
-    var task: TaskItem
-    var workers: [TaskItem]
-    var now: Date
-    var open: () -> Void
-
-    private var second: [StatusWord] {
-        let brief = task.statusLine(workers: workers).brief
-        return switch task.mode {
-        case .single: brief
-        case .team: brief + [StatusWord(text: "团队")]
-        case .duet: brief + [StatusWord(text: "讨论")]
-        }
-    }
-
-    var body: some View {
-        let words = second
-        Button(action: open) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                StatusDot(mark: task.mark(workers: workers).flatMap { task.archived ? nil : $0 }).offset(y: -2)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(task.displayTitle).font(.callout.weight(.medium)).foregroundStyle(task.archived ? Theme.muted : Theme.ink).lineLimit(2)
-                    if !words.isEmpty { StatusWords(words: words).font(.footnote).lineLimit(2) }
-                }
-                Spacer(minLength: 0)
-                Text(Instant.ago(task.updatedAt, now: now)).font(.caption).foregroundStyle(Theme.faint)
-            }
-            .padding(.vertical, 11)
-            .contentShape(.rect)
-        }
-        .accessibilityLabel("打开任务：\(task.displayTitle)")
-        .accessibilityValue(task.statusLine(workers: workers).words.map(\.text).joined(separator: "，"))
-        .plainRow()
     }
 }

@@ -152,6 +152,20 @@ final class Desk {
         }
     }
 
+    // 归档、取回会带上名下的一起走，带了谁只有电脑知道：不在手上先改，重读回来再一起变。
+
+    func archive(_ id: String) async throws -> ArchiveResult {
+        let result = try await api.archive(id)
+        await refresh()
+        return result
+    }
+
+    func unarchive(_ id: String) async throws -> UnarchiveResult {
+        let result = try await api.unarchive(id)
+        await refresh()
+        return result
+    }
+
     // 下面几样不给 `turn` 就是手上刚办成的；给了是那一刻读到的，已经有更新的就不收，回 false。
 
     @discardableResult

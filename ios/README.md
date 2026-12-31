@@ -47,11 +47,13 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   Desk                    正看着的那台电脑上的东西；换一台就换一个，旧的在途应答写不进新的
   HTTP / API / Models     请求和形状；经 Hub 的请求都带着是哪一台
   TaskAttention           一条任务现在怎么说，和电脑侧栏同一套判据（shared/src/task-look.ts）
-  TaskTree                列表怎么排、怎么收起
+  Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
+  TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
 App/    界面
   AppModel                现在连着哪儿；地址和凭证在钥匙串
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Tests/  Core 的测试
 ```
