@@ -1,6 +1,7 @@
 // 同一批样本，拿 TypeScript 那边的实现现场算出答案，Swift 测试（Tests/SharedRulesTests.swift）照着对。
 // 哪边改了规则另一边没跟上，对应那一条就红。
 import { lineageSamples } from "./lineage-samples.mjs";
+import { processSamples } from "./process-samples.mjs";
 import { source } from "./shared-source.mjs";
 
 const NOW = Date.parse("2026-12-30T12:00:00.000Z");
@@ -175,5 +176,5 @@ export async function samples() {
     },
   ].map((one) => ({ ...one, shown: shownReviewRounds(one.old, one.free) }));
 
-  return { reviews, status, lists, lineages, transcripts, notes, annotations, efforts, asked, crons };
+  return { process: await processSamples(), reviews, status, lists, lineages, transcripts, notes, annotations, efforts, asked, crons };
 }

@@ -97,6 +97,14 @@ struct API: Sendable {
         String(decoding: try await client.data(client.request("GET", "/sessions/\(id(session))/output")), as: UTF8.self)
     }
     func notices(_ session: String) async throws -> [SessionNotice] { try await list("/sessions/\(id(session))/notices") }
+    /// 执行过程，只回跟手上那份（`have`）不一样的。老电脑没有这个接口。
+    func process(_ task: String, have: String?) async throws -> ProcessOutline.Reply { try await get("/tasks/\(id(task))/process", ["have": have]) }
+    func steps(_ task: String, _ key: ProcessKey, from: Int) async throws -> ProcessPage {
+        try await get("/tasks/\(id(task))/process/steps", ["turn": key.turn, "line": key.line, "from": String(from)])
+    }
+    func step(_ task: String, _ key: ProcessKey, _ n: Int) async throws -> ProcessDetail {
+        try await get("/tasks/\(id(task))/process/step", ["turn": key.turn, "line": key.line, "n": String(n)])
+    }
     func pending(_ task: String) async throws -> [PendingMessage] { try await list("/tasks/\(id(task))/scheduled-messages") }
     func cancelPending(_ message: String) async throws { try await tell("DELETE", "/scheduled-messages/\(id(message))") }
     func monitors(_ task: String) async throws -> [Monitor] { try await list("/tasks/\(id(task))/monitors") }

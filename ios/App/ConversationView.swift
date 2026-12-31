@@ -5,7 +5,9 @@ struct ConversationLineView: View {
     var line: ConversationLine
     /// 任务还在跑：没收口的那一段，用时跟着走。
     var live: Bool
+    var steps: ProcessSteps
     var select: (String) -> Void
+    var inspect: (StepPick) -> Void
 
     var body: some View {
         switch line.content {
@@ -17,6 +19,8 @@ struct ConversationLineView: View {
                 .contentShape(.rect)
                 .onLongPressGesture { select(source) }
                 .accessibilityAction(named: "选择文字") { select(source) }
+        case .process(let key, let line): ProcessLineView(key: key, line: line, live: live, steps: steps, select: select, inspect: inspect)
+        case .plan: PlanHead()
         case .user(let text, let at): UserLine(text: text, at: at, select: select)
         case .notes(let notes): NotesLine(notes: notes).padding(.top, 14).padding(.bottom, 4)
         }
@@ -92,6 +96,17 @@ private struct NotesLine: View {
 /// 整段原文，用系统自己的选字手柄。
 struct SelectTextView: View {
     var text: String
+    var body: some View {
+        TextSheet(title: "选择文字", text: NSAttributedString(string: text, attributes: [.font: UIFont.preferredFont(forTextStyle: .callout), .foregroundColor: UIColor(Theme.ink)]), copy: text)
+    }
+}
+
+/// 一整页能选的字。
+struct TextSheet: View {
+    var title: String
+    var text: NSAttributedString
+    /// 「全部拷贝」拷走的那一份。
+    var copy: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -99,28 +114,33 @@ struct SelectTextView: View {
             Page(text: text)
                 .ignoresSafeArea(edges: .bottom)
                 .background(Theme.background)
-                .navigationTitle("选择文字")
+                .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                    ToolbarItem(placement: .primaryAction) { Button("全部拷贝") { UIPasteboard.general.string = text; dismiss() } }
+                    ToolbarItem(placement: .primaryAction) { Button("全部拷贝") { UIPasteboard.general.string = copy; dismiss() }.disabled(copy == nil) }
                 }
         }
     }
 
     private struct Page: UIViewRepresentable {
-        var text: String
+        var text: NSAttributedString
         func makeUIView(context: Context) -> UITextView {
             let view = UITextView()
             view.isEditable = false
             view.backgroundColor = .clear
-            view.textColor = UIColor(Theme.ink)
-            view.font = .preferredFont(forTextStyle: .callout)
             view.adjustsFontForContentSizeCategory = true
             view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 40, right: 12)
             view.alwaysBounceVertical = true
             return view
         }
-        func updateUIView(_ view: UITextView, context: Context) { if view.text != text { view.text = text } }
+        /// 只在真换了的时候摆进去：重摆一次，正选着的就没了。它自己手上那份已经被它改过属性，不能拿来比。
+        final class Shown { var text: NSAttributedString? }
+        func makeCoordinator() -> Shown { Shown() }
+        func updateUIView(_ view: UITextView, context: Context) {
+            guard context.coordinator.text != text else { return }
+            context.coordinator.text = text
+            view.attributedText = text
+        }
     }
 }

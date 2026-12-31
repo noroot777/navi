@@ -36,6 +36,7 @@ struct SharedRules: Decodable {
     var efforts: [Levels]
     var asked: [Asked]
     var crons: [Text]
+    var process: [ProcessTests.Sample]
 
     static func load() throws -> SharedRules {
         let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"], "从 node ios/scripts/test-core.mjs 跑")

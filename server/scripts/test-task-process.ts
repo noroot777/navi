@@ -238,6 +238,16 @@ const settle = (task: string) => db.update(tasks).set({ status: "done" }).where(
   assert.deepEqual([thought.fields, thought.raw.startsWith("先想清楚。")], [[], true]);
 }
 
+// ── 计划书夹在两步中间：它自己一段全文，还在跑的只有最后那一行 ─────────────────
+{
+  const s = await session("planned");
+  await s.start();
+  s.run("ls");
+  s.step({ kind: "plan", id: "p1", text: "# 先改甲", status: "complete" } as SessionTraceEvent);
+  s.read("/repo/a.ts");
+  assert.deepEqual((await ask("planned")).turns[0]!.lines.map((line) => [line.id, line.plan ?? line.text, line.live]), [["0", "跑了 ls", undefined], ["0.1", "# 先改甲", undefined], ["now", "正在读 a.ts", true]]);
+}
+
 // ── 哨兵叫醒并回等它的那一回合 ──────────────────────────────────────────
 {
   const s = await session("woken");

@@ -11,6 +11,7 @@ struct TaskView: View {
     @State private var asking: WorkspaceLeftover?
     @State private var stuck: Stuck?
     @State private var selecting: Selecting?
+    @State private var inspecting: StepPick?
     @State private var machines = false
     @State private var ground = FoldGround()
     @State private var away = false
@@ -54,6 +55,7 @@ struct TaskView: View {
             if phase == .active { await model.watch() }
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.text) }
+        .sheet(item: $inspecting) { pick in StepSheet(pick: pick) { [api = desk.api, id] in try await api.step(id, pick.key, pick.index) } }
         .sheet(isPresented: $machines) { if let connection = app.connection { MachineSheet(connection: connection) } }
         .alert("删除任务？", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { leftover in
             if leftover.isEmpty { Button("删除", role: .destructive) { delete(nil) } }
@@ -129,13 +131,14 @@ struct TaskView: View {
                 if let body = model.body, !body.trimmed.isEmpty { Brief(text: body) { selecting = Selecting(text: $0) } }
                 GrowsAbove(items: model.lines) { lines in
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
+                        ForEach(lines) { ConversationLineView(line: $0, live: task.isLive, steps: model.steps) { selecting = Selecting(text: $0) } inspect: { inspecting = $0 } }
                     }
                 }
                 if let echo = model.echo { UserLine(text: echo.text) { selecting = Selecting(text: $0) }.opacity(0.6) }
+                if task.isLive, let thinking = model.thinking { ThinkingLine(text: thinking) }
                 if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
                 else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
-                else if model.loaded, model.lines.isEmpty, model.echo == nil, task.question == nil {
+                else if model.loaded, model.lines.isEmpty, model.echo == nil, model.thinking == nil, task.question == nil {
                     Text("还没有输出").font(.subheadline).foregroundStyle(Theme.faint).frame(maxWidth: .infinity).padding(.top, 32)
                 }
                 if let result = model.commandResult {

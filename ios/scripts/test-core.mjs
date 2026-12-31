@@ -30,4 +30,4 @@ try {
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
-if (!process.exitCode) console.log(`PASS ios core: 对照了 ${cases.status.length} 种任务状态、${cases.transcripts.length} 份会话、${cases.efforts.length} 组智能水平`);
+if (!process.exitCode) console.log(`PASS ios core: 对照了 ${cases.status.length} 种任务状态、${cases.transcripts.length + cases.process.length} 份会话、${cases.efforts.length} 组智能水平`);

@@ -138,7 +138,9 @@ function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | n
   const latest = latestStop(stops, text, awaiting);
   const sofar = () => stops.flatMap((stop) => eventRows(stop.events));
   stops.forEach((stop, index) => {
-    planGroups(stop.events).forEach((events, group) => {
+    const groups = planGroups(stop.events);
+    const tail = groups.findLastIndex((events) => !events[0]?.plan && events.some(isVisibleExecutionEvent));
+    groups.forEach((events, group) => {
       const plan = events[0]?.plan;
       const id = group ? `${index}.${group}` : `${index}`;
       const chars = place(stop.offset, "after");
@@ -146,7 +148,7 @@ function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | n
       const shown = events.filter(isVisibleExecutionEvent);
       if (!shown.length) return;
       // 还在跑的那一行点开是这一回合到目前为止的每一步；正在生成的那一步另起一行，它自己就退回成一步。
-      if (live && index === latest.index && !drafting) {
+      if (live && index === latest.index && group === tail && !drafting) {
         put(latest.now ? { id: "now", chars, text: liveLabel(shown, awaiting), ...toneOf(shown), live: true } : { id: "now", chars, ...past(shown) }, sofar);
       } else put({ id, chars, ...past(shown) }, () => eventRows(events));
     });

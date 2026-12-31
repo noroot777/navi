@@ -21,6 +21,10 @@ final class TaskModel {
     /// 会话读成过一次没有。没读成之前，空的不等于「还没有输出」。
     private(set) var loaded = false
     private(set) var problem: String?
+    /// 等它开口的那一段写什么。
+    private(set) var thinking: String?
+    /// 点开了哪几行执行过程。
+    let steps: ProcessSteps
     private(set) var pending: [PendingMessage] = []
     /// 刚发的那句已经画在会话里，等它开跑的这一小会儿不再排一遍。
     var waiting: [PendingMessage] { pending.filter { UserText.display($0.text).trimmed != echo?.text } }
@@ -52,7 +56,10 @@ final class TaskModel {
     }
 
     @ObservationIgnored private var sources: [Conversation.Source] = []
-    @ObservationIgnored private var drawn: (sources: [Conversation.Source], end: Date?)?
+    @ObservationIgnored private var process: ProcessOutline?
+    /// 那台电脑还不会给执行过程：问过一次就不再问，会话照常。
+    @ObservationIgnored private var processless = false
+    @ObservationIgnored private var drawn: (sources: [Conversation.Source], turns: [ProcessOutline.Turn]?, end: Date?)?
     @ObservationIgnored private var userTurns = 0
     /// 正文只有单取这条任务时才有，列表再新也不顶它：另算先后。
     @ObservationIgnored private var bodyReads = Reads()
@@ -79,6 +86,7 @@ final class TaskModel {
     init(id: String, desk: Desk) {
         self.id = id
         self.desk = desk
+        steps = ProcessSteps { [api = desk.api] in try await api.steps(id, $0, from: $1) }
     }
 
     private var api: API { desk.api }
@@ -130,7 +138,10 @@ final class TaskModel {
         if all { unsure = talk.issued }
         let turn = talk.begin()
         do {
+            // 过程先到手再读正文：它说的「第几段」，正文里一定已经有了。
+            async let outline = outline()
             let sessions = try await api.sessions(id)
+            let (process, missed) = await outline
             let read = fetched, usable = unsure
             let held = Dictionary(sources.map { ($0.session.id, $0) }, uniquingKeysWith: { $1 })
             let had = held.filter { read[$0.key] ?? 0 > usable }
@@ -153,11 +164,13 @@ final class TaskModel {
             }
             guard talk.land(turn) else { return }
             sources = found
+            self.process = process
             fetched = Dictionary(found.map { ($0.session.id, had[$0.session.id] == $0 ? read[$0.session.id] ?? turn : turn) }, uniquingKeysWith: { $1 })
             await draw()
             loaded = true
-            stale = false
+            stale = missed
             if problem != nil { problem = nil }
+            if let process { await steps.follow(process) }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), talk.land(turn) else { return }
             stale = true
@@ -166,12 +179,29 @@ final class TaskModel {
         }
     }
 
+    /// 此刻的执行过程。`missed` = 这一趟没读到，还是手上那份。
+    private func outline() async -> (ProcessOutline?, missed: Bool) {
+        guard !processless else { return (nil, false) }
+        let held = process
+        do {
+            let reply = try await api.process(id, have: held?.cursor)
+            if let next = (held ?? ProcessOutline()).taking(reply) { return (next, false) }
+            // 接不上手上那份：整份再要一次。
+            return (ProcessOutline().taking(try await api.process(id, have: nil)), false)
+        } catch {
+            // 没有这个接口：直接连是 404，经 Hub 是 403，再不然答的不是这回事。
+            if error is NotNavi || [403, 404].contains((error as? APIError)?.status) { processless = true; return (nil, false) }
+            return (held, true)
+        }
+    }
+
     private func draw() async {
-        let now = sources, end = task?.endedAt
-        if let drawn, drawn.sources == now, drawn.end == end { return }
-        drawn = (now, end)
-        let made = await Self.compose(now, end)
-        guard let drawn, drawn.sources == now, drawn.end == end else { return }
+        let now = sources, process = process, end = task?.endedAt
+        if thinking != process?.waiting { thinking = process?.waiting }
+        if let drawn, drawn.sources == now, drawn.turns == process?.turns, drawn.end == end { return }
+        drawn = (now, process?.turns, end)
+        let made = await Self.compose(now, process, end)
+        guard let drawn, drawn.sources == now, drawn.turns == process?.turns, drawn.end == end else { return }
         lines = made.lines
         let heard = made.userTurns > userTurns
         userTurns = made.userTurns
@@ -180,8 +210,8 @@ final class TaskModel {
         if let echo, echo.recorded(turns: made.userTurns, keys: made.keys) { self.echo = nil }
     }
 
-    @concurrent private static func compose(_ sources: [Conversation.Source], _ end: Date?) async -> (lines: [ConversationLine], userTurns: Int, keys: Set<String>) {
-        let rows = Conversation.rows(sources, taskEndedAt: end)
+    @concurrent private static func compose(_ sources: [Conversation.Source], _ process: ProcessOutline?, _ end: Date?) async -> (lines: [ConversationLine], userTurns: Int, keys: Set<String>) {
+        let rows = Conversation.rows(sources, process: process, taskEndedAt: end)
         return (ConversationLine.lines(rows), rows.count { if case .user = $0.content { true } else { false } }, Set(rows.flatMap(\.clientKeys)))
     }
 
@@ -338,6 +368,9 @@ struct ConversationLine: Identifiable, Equatable, Sendable {
         case head(speaker: String, start: Date?, end: Date?)
         /// `source` 是整段原文，长按选字用。
         case block(Markdown.Block, source: String)
+        case process(ProcessKey, ProcessOutline.Line)
+        /// 计划书的头一行，正文跟在后面。
+        case plan
         case user(String, at: Date?)
         case notes([ConversationRow.Note])
     }
@@ -348,11 +381,27 @@ struct ConversationLine: Identifiable, Equatable, Sendable {
     static func lines(_ rows: [ConversationRow]) -> [ConversationLine] {
         rows.flatMap { row -> [ConversationLine] in
             switch row.content {
-            case .agent(let source, let blocks, let speaker, let start, let end):
-                [ConversationLine(id: row.id, content: .head(speaker: speaker, start: start, end: end))]
-                    + blocks.enumerated().map { ConversationLine(id: "\(row.id)/\($0.offset)", content: .block($0.element, source: source)) }
+            case .agent(let source, let parts, let speaker, let start, let end):
+                [ConversationLine(id: row.id, content: .head(speaker: speaker, start: start, end: end))] + lines(parts, source, row.id)
             case .user(let text, let at): [ConversationLine(id: row.id, content: .user(text, at: at))]
             case .notes(let notes): [ConversationLine(id: row.id, content: .notes(notes))]
+            }
+        }
+    }
+    private static func lines(_ parts: [ConversationRow.Part], _ source: String, _ row: String) -> [ConversationLine] {
+        // 正文接着数，不按截数：前面多出一行过程，后面那些行还是它们自己。
+        var count = 0
+        func blocks(_ blocks: [Markdown.Block], _ source: String) -> [ConversationLine] {
+            blocks.map { block in
+                defer { count += 1 }
+                return ConversationLine(id: "\(row)/\(count)", content: .block(block, source: source))
+            }
+        }
+        return parts.flatMap { part in
+            switch part {
+            case .prose(let prose): blocks(prose, source)
+            case .process(let key, let line): [ConversationLine(id: "\(row)/\(key.line)~", content: .process(key, line))]
+            case .plan(let key, let plan, let source): [ConversationLine(id: "\(row)/\(key.line)~", content: .plan)] + blocks(plan, source)
             }
         }
     }
