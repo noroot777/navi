@@ -4,15 +4,22 @@ import { getTableColumns, getTableName } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
-/** 登记着的手机。令牌全表唯一：换了账号登记，只归新的那个。 */
+/** 登记着的手机。`token` 全表唯一：换了账号登记，只归新的那个。 */
 export const hubPushDevices = sqliteTable(
   "hub_push_devices",
   {
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
+    /** 直接发的：苹果给的令牌。经中转的：中转给的发送凭证，苹果的令牌不到这里。 */
     token: text("token").notNull(),
+    /** 凭证是哪个中转给的（`https://…`）；null = 直接发。 */
+    relay: text("relay"),
     environment: text("environment").$type<"development" | "production">().notNull(),
     name: text("name").notNull(),
+    /** 手机的公钥，通知内容拿它加密（hub/push/seal.ts）；null = 旧应用没给。 */
+    sealKey: text("seal_key"),
+    /** 应用的 bundle id；null = 官方的。 */
+    topic: text("topic"),
     /** 登记那一刻这个账号的个人密钥（的哈希的哈希）。密钥重置以后对不上，这份登记就不算数了（hub/push/store.ts）。 */
     keyTag: text("key_tag").notNull(),
     registeredAt: text("registered_at").notNull(),
@@ -57,7 +64,10 @@ export const hubPushNonces = sqliteTable(
   (t) => ({ pk: primaryKey({ columns: [t.fingerprint, t.nonce] }), atIdx: index("hub_push_nonces_at_idx").on(t.at) }),
 );
 
-/** 一个键一份 JSON：`problem` = 苹果最近一次不认密钥的原因（hub/push/store.ts）。 */
+/**
+ * 一个键一份 JSON：`problem` = 苹果最近一次不认密钥的原因（hub/push/store.ts）；`relay` = 用哪个中转、`relay_problem` = 它最近一次
+ * 为什么没办（hub/push/route.ts）；`relay_serving` = 替别的 Hub 转发开着没有（hub/relay/serving.ts）。
+ */
 export const hubPushState = sqliteTable("hub_push_state", { key: text("key").primaryKey(), value: text("value").notNull() });
 
 /** 本机这一侧：等着交给 Hub 的通知。交掉、过期、事情已经处理掉、绑定变了就删。 */
@@ -101,6 +111,17 @@ async function dropOutdatedQueue(client: Client, table: typeof hubPushJobs | typ
   }
 }
 
+/** 登记表后来加的几列。都可以空着，空着的意思就是加这一列之前的样子。 */
+async function addDeviceColumns(client: Client): Promise<void> {
+  const present = (await client.execute("PRAGMA table_info(hub_push_devices)")).rows.map((row) => row.name);
+  for (const column of ["relay", "seal_key", "topic"]) {
+    if (present.includes(column)) continue;
+    // 服务和管理命令可能同时走到这里，另一边先加上了也一样。
+    await client.execute(`ALTER TABLE hub_push_devices ADD COLUMN ${column} TEXT`)
+      .catch((error: Error) => { if (!/duplicate column/.test(error.message)) throw error; });
+  }
+}
+
 export async function ensureHubPushSchema(client: Client): Promise<void> {
   await dropOutdatedQueue(client, hubPushJobs);
   await dropOutdatedQueue(client, hubLocalNotices);
@@ -127,4 +148,5 @@ export async function ensureHubPushSchema(client: Client): Promise<void> {
     );
     CREATE INDEX IF NOT EXISTS hub_local_notices_at_idx ON hub_local_notices (at);
   `);
+  await addDeviceColumns(client);
 }

@@ -11,7 +11,7 @@
 import http2, { type ClientHttp2Session } from "node:http2";
 import { sign } from "node:crypto";
 import { clearEnv, readEnv } from "@navi/shared/env-names";
-import { PUSH_TOPIC, type PushEnvironment } from "@navi/shared/hub-push";
+import type { PushEnvironment } from "@navi/shared/hub-push";
 import type { PushKey } from "./key.js";
 
 // 测试把两个地址换成本机的假 APNs（「生产,开发」，test-hub-push.ts）。读完就清掉，不往子进程里漏。
@@ -31,6 +31,8 @@ const JWT_MIN_AGE_MS = 20 * 60_000;
 export type ApnsMessage = {
   environment: PushEnvironment;
   token: string;
+  /** 应用的 bundle id。 */
+  topic: string;
   /** apns-id，UUID。 */
   id: string;
   collapseId: string;
@@ -200,7 +202,7 @@ export class ApnsClient {
       ":path": `/3/device/${message.token}`,
       authorization: `bearer ${this.token(key)}`,
       "content-type": "application/json",
-      "apns-topic": PUSH_TOPIC,
+      "apns-topic": message.topic,
       "apns-push-type": "alert",
       "apns-priority": "10",
       "apns-id": message.id,
@@ -240,8 +242,8 @@ const KEY_PROBLEMS: Record<string, string> = {
   MissingProviderToken: "苹果不认这把密钥",
   ExpiredProviderToken: "苹果说签名过期了：这台 Hub 服务器的时钟不准",
   BadEnvironmentKeyIdInToken: "这把密钥只能用在另一种环境：在开发者后台建一把 Sandbox 和 Production 都能用的",
-  TopicDisallowed: `这把密钥不能给 ${PUSH_TOPIC} 发通知：它不属于这个应用所在的开发者团队`,
-  BadTopic: `这把密钥不能给 ${PUSH_TOPIC} 发通知`,
+  TopicDisallowed: "这把密钥不能给手机上装的那个应用发通知：它不属于那个应用所在的开发者团队",
+  BadTopic: "这把密钥不能给手机上装的那个应用发通知",
   Forbidden: "苹果拒绝了这把密钥",
 };
 const DEVICE_GONE = new Set(["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered", "ExpiredToken"]);
@@ -260,7 +262,7 @@ export function verdictOf(outcome: ApnsOutcome): ApnsVerdict {
 export function explainOutcome(outcome: Exclude<ApnsOutcome, { kind: "sent" }>): string {
   if (outcome.kind === "withheld") return "这部手机的登记或者推送密钥刚刚变了，再试一次";
   if (outcome.kind === "unreachable") return `Hub 连不上苹果的推送服务器（${outcome.detail}）：确认这台服务器能连出到 api.push.apple.com:443`;
-  if (verdictOf(outcome) === "device_gone") return "这部手机的登记已经失效：在手机上重新打开通知";
+  if (verdictOf(outcome) === "device_gone") return "这部手机的登记已经失效：在手机上打开一次 Navi";
   if (outcome.status === 429) return "苹果说发得太勤了，过一会儿再试";
   return KEY_PROBLEMS[outcome.reason] ?? `苹果没有收（${outcome.reason}）`;
 }

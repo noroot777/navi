@@ -24,7 +24,7 @@ const CONNECT_TIMEOUT_MS = 15_000;
 /** 本机说完了，等浏览器那头收线多久。 */
 const LINGER_MS = 5_000;
 
-function hostnameOf(host: string | undefined): string | null {
+export function hostnameOf(host: string | undefined): string | null {
   try {
     return host ? new URL(`http://${host}`).hostname.replace(/\.$/, "").toLowerCase() : null;
   } catch {

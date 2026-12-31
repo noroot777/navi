@@ -518,6 +518,7 @@ export * from "./schema-bot-memory.js";
 export * from "./schema-hub.js";
 // 手机系统通知：登记、待发队列，本机这一侧等着交给 Hub 的。
 export * from "./schema-hub-push.js";
+export * from "./schema-hub-relay.js";
 
 // 项目先后每人一个顺序版本号(project_order_revisions),表定义 + 建表在 `schema-project-order-revisions.ts`。
 export * from "./schema-project-order-revisions.js";

@@ -4,7 +4,6 @@
 // 不是机器签名 —— 被人控制的本机不该能往 Hub 塞代码（5.5「为什么这样定」）。连接（代理、系统证书、报错的分类）和拨隧道
 // 是同一份（hub/outbound.ts）：绑定时连得上、隧道却连不上（或反过来）的那种半通不会出现。
 import { createHash, randomBytes } from "node:crypto";
-import http from "node:http";
 import { hostname } from "node:os";
 import {
   hubBindCanonical, hubUnbindCanonical,
@@ -12,9 +11,9 @@ import {
 } from "@navi/shared/hub";
 import { HUB_NOTIFY_PATH, hubNotifyCanonical, type HubNotice, type HubNotifyPayload, type HubNotifyRequest, type HubNotifyResult } from "@navi/shared/hub-push";
 import { localIdentity, newNonce, signWithLocalKey } from "../handoff-identity.js";
-import { describeHubNetError, hubConnection, HubNetError } from "../hub/outbound.js";
+import { describeHubNetError } from "../hub/outbound.js";
+import { OutboundWithheld, sendOnce, type OutboundGate, type OutboundInit } from "../hub/outbound-request.js";
 
-const TIMEOUT_MS = 15_000;
 const UPLOAD_TIMEOUT_MS = 120_000;
 
 /**
@@ -31,67 +30,12 @@ export class HubCallError extends Error {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** 连接已经建好、正文还一个字没发的时候问一句：false 就断开，什么都不发（抛 HubCallWithheld）。 */
-type Gate = () => Promise<boolean>;
-export class HubCallWithheld extends Error {}
-
-type CallInit = { method: string; headers: Record<string, string>; body: string | Uint8Array; timeoutMs?: number; gate?: Gate };
-
-/** 发一次请求、收完正文。连不上回 HubNetError；答复头到了、正文半路断了回 `{ status, partial }`。 */
-function send(url: string, init: CallInit): Promise<{ status: number; text: string } | { status: number; partial: Error }> {
-  const target = new URL(url);
-  const timeoutMs = init.timeoutMs ?? TIMEOUT_MS;
-  return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: target.hostname,
-      createConnection: hubConnection(url, { timeoutMs }),
-      method: init.method,
-      path: `${target.pathname}${target.search}`,
-      headers: { host: target.host, "content-length": String(Buffer.byteLength(init.body)), ...init.headers },
-    });
-    const deadline = setTimeout(() => req.destroy(new HubNetError(`${timeoutMs / 1000} 秒没等到 Hub 的答复`, "ETIMEDOUT", null, "hub")), timeoutMs);
-    let answered = false;
-    req.on("response", (res) => {
-      answered = true;
-      const chunks: Buffer[] = [];
-      res.on("data", (chunk: Buffer) => chunks.push(chunk));
-      res.on("end", () => {
-        clearTimeout(deadline);
-        resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") });
-      });
-      res.on("error", (error) => {
-        clearTimeout(deadline);
-        resolve({ status: res.statusCode ?? 0, partial: error });
-      });
-      res.on("aborted", () => {
-        clearTimeout(deadline);
-        resolve({ status: res.statusCode ?? 0, partial: new Error("答复被中途掐断") });
-      });
-    });
-    req.on("error", (error) => {
-      clearTimeout(deadline);
-      if (answered) return;
-      reject(error);
-    });
-    if (!init.gate) return void req.end(init.body);
-    const { gate } = init;
-    // 有了 socket 就是连好了（hubConnection 连上、握完手才给）。头和正文都在 end 那一下才出去。
-    req.once("socket", () => {
-      gate().then((wanted) => {
-        if (req.destroyed) return;
-        if (wanted) req.end(init.body);
-        else req.destroy(new HubCallWithheld("要发的时候已经不该发了"));
-      }).catch((error: Error) => req.destroy(error));
-    });
-  });
-}
-
-async function call<T>(url: string, init: CallInit, accept: (body: Record<string, unknown>) => boolean): Promise<T> {
-  let reply: Awaited<ReturnType<typeof send>>;
+async function call<T>(url: string, init: OutboundInit, accept: (body: Record<string, unknown>) => boolean): Promise<T> {
+  let reply: Awaited<ReturnType<typeof sendOnce>>;
   try {
-    reply = await send(url, init);
+    reply = await sendOnce(url, init);
   } catch (error) {
-    if (error instanceof HubCallWithheld) throw error;
+    if (error instanceof OutboundWithheld) throw error;
     throw new HubCallError(describeHubNetError(error), 0);
   }
   const ok = reply.status >= 200 && reply.status < 300;
@@ -111,7 +55,7 @@ async function call<T>(url: string, init: CallInit, accept: (body: Record<string
   return body as T;
 }
 
-const postJson = <T>(url: string, body: unknown, accept: (body: Record<string, unknown>) => boolean, gate?: Gate): Promise<T> =>
+const postJson = <T>(url: string, body: unknown, accept: (body: Record<string, unknown>) => boolean, gate?: OutboundGate): Promise<T> =>
   call<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), gate }, accept);
 
 const isStringArray = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -159,7 +103,7 @@ export async function unbindMachine(hubUrl: string, bindingId: string): Promise<
  * 把要弹的通知交给 Hub（docs/hub.md 17.1），由它发给手机。`notices` 为空 = 先问一句要不要送。报错里不会带上通知内容：Hub 的
  * 答复里没有，请求正文也不进报错。`gate`：连好了、要发出去的那一刻还该不该发。
  */
-export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[], gate: Gate): Promise<HubNotifyResult> {
+export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[], gate: OutboundGate): Promise<HubNotifyResult> {
   const ts = Date.now();
   const nonce = newNonce();
   const { publicKey, fingerprint } = localIdentity();

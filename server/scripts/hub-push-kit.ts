@@ -1,7 +1,7 @@
 // test:hub-push 用的几件事：假 APNs（HTTP/2 明文，生产、开发各一个端口）、夹在本机和 Hub 之间的一层（记下交来的通知，
 // 可以装作断网、丢掉答复、装成没有这个地址的老 Hub）、不起整台本机就能交一条带签名通知的假电脑。
 import assert from "node:assert/strict";
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify } from "node:crypto";
+import { createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, randomBytes, randomUUID, sign, verify, type KeyObject } from "node:crypto";
 import http from "node:http";
 import http2 from "node:http2";
 import net, { type AddressInfo } from "node:net";
@@ -25,7 +25,40 @@ export async function until<T>(check: () => T | Promise<T>, label: string, timeo
   }
 }
 
-export type Pushed = { environment: "production" | "development"; token: string; headers: Record<string, string>; body: any; bytes: number; status: number; jwt: string };
+/** 一部手机的公钥（base64）和解开封给它的东西的办法。 */
+export type Phone = { sealKey: string; open: (sealed: string) => any };
+
+/** RFC 9180 的收件一侧，照手机上那一份（ios/Shared/Seal.swift）的参数；和发件那一侧（hub/push/seal.ts）各写各的。 */
+export function newPhone(): Phone {
+  const pair = generateKeyPairSync("x25519");
+  const raw = (key: KeyObject) => key.export({ type: "spki", format: "der" }).subarray(-32);
+  const mine = raw(pair.publicKey);
+  const mac = (key: Buffer, ...parts: (Buffer | string)[]) => parts.reduce((hmac, part) => hmac.update(part), createHmac("sha256", key)).digest();
+  const none = Buffer.alloc(0);
+  const extract = (suite: Buffer, salt: Buffer, label: string, ikm: Buffer) => mac(salt, "HPKE-v1", suite, label, ikm);
+  const expand = (suite: Buffer, prk: Buffer, label: string, info: Buffer, length: number) => mac(prk, Buffer.from([0, length]), "HPKE-v1", suite, label, info, Buffer.from([1])).subarray(0, length);
+  const [kem, hpke] = [Buffer.from("4b454d0020", "hex"), Buffer.from("48504b45002000010003", "hex")];
+  return {
+    sealKey: mine.toString("base64"),
+    open(sealed) {
+      const bytes = Buffer.from(sealed, "base64");
+      const [enc, ct, tag] = [bytes.subarray(0, 32), bytes.subarray(32, -16), bytes.subarray(-16)];
+      const theirs = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b656e032100", "hex"), enc]), format: "der", type: "spki" });
+      const secret = expand(kem, extract(kem, none, "eae_prk", diffieHellman({ privateKey: pair.privateKey, publicKey: theirs })), "shared_secret", Buffer.concat([enc, mine]), 32);
+      const context = Buffer.concat([Buffer.from([0]), extract(hpke, none, "psk_id_hash", none), extract(hpke, none, "info_hash", Buffer.from("navi-push-v1"))]);
+      const prk = extract(hpke, secret, "secret", none);
+      const cipher = createDecipheriv("chacha20-poly1305", expand(hpke, prk, "key", context, 32), expand(hpke, prk, "base_nonce", context, 12), { authTagLength: 16 });
+      cipher.setAuthTag(tag);
+      return JSON.parse(Buffer.concat([cipher.update(ct), cipher.final()]).toString("utf8"));
+    },
+  };
+}
+
+/** 这套测试里的手机都用这一把：谁收到了看令牌。 */
+export const phone = newPhone();
+
+/** `shown`：封着的内容解开以后，或者没封的那几个字。 */
+export type Pushed = { environment: "production" | "development"; token: string; headers: Record<string, string>; body: any; shown: any; bytes: number; status: number; jwt: string };
 type Answer = { status: number; reason?: string; timestamp?: number };
 
 /** 按设备令牌定怎么答；没定的答 200。每条都验 JWT。 */
@@ -82,7 +115,8 @@ export class FakeApns {
       const token = String(headers[":path"]).replace("/3/device/", "");
       const jwt = String(headers.authorization).replace(/^bearer /, "");
       const answer: Answer = !validJwt(jwt) ? { status: 403, reason: "InvalidProviderToken" } : this.all ?? this.answers.get(token) ?? { status: 200 };
-      this.got.push({ environment, token, headers: headers as Record<string, string>, body: JSON.parse(text), bytes: Buffer.byteLength(text), status: answer.status, jwt });
+      const body = JSON.parse(text);
+      this.got.push({ environment, token, headers: headers as Record<string, string>, body, shown: opened(body), bytes: Buffer.byteLength(text), status: answer.status, jwt });
       const respond = () => {
         stream.respond({ ":status": answer.status, "apns-id": String(headers["apns-id"]) });
         stream.end(answer.status === 200 ? "" : JSON.stringify({ reason: answer.reason, ...(answer.timestamp ? { timestamp: answer.timestamp } : {}) }));
@@ -92,6 +126,11 @@ export class FakeApns {
       else respond();
     });
   }
+}
+
+/** 手机上显示的：解得开就是里面的，解不开就是外面那一句。 */
+function opened(body: any): any {
+  try { return phone.open(body.sealed); } catch { return body.aps.alert; }
 }
 
 function validJwt(jwt: string): boolean {

@@ -19,7 +19,8 @@ import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { hubLocalNotices } from "../db/schema.js";
 import { noticeStands } from "../system-notify.js";
-import { HubCallError, HubCallWithheld, notifyHub } from "./hub-client.js";
+import { OutboundWithheld } from "../hub/outbound-request.js";
+import { HubCallError, notifyHub } from "./hub-client.js";
 import { hubBinding, type HubLocalBinding } from "./state.js";
 
 const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
@@ -105,7 +106,7 @@ async function pass(): Promise<"drained" | "more" | "later"> {
     return "more";
   } catch (error) {
     // 从头再看一趟：处理掉的、绑定变了的在那里收掉，剩下的接着送。
-    if (error instanceof HubCallWithheld) return "more";
+    if (error instanceof OutboundWithheld) return "more";
     if (!(error instanceof HubCallError)) throw error;
     // 老 Hub 没有这个地址；这条绑定在 Hub 上不算数了。
     if (error.status === 404 || error.status === 405 || error.body?.notify === "unbound") {
