@@ -24,7 +24,7 @@ struct ReviewRounds: View {
                         .background(Theme.background)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headHeight = $0 }
                         .pinned()
-                        if all { ForEach(earlier, content: card).environment(\.foldCeiling, headHeight) }
+                        if all { ForEach(earlier, content: card).transformEnvironment(\.foldCeiling) { $0 += headHeight } }
                     }
                 }
             }
