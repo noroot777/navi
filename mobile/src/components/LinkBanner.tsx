@@ -34,7 +34,7 @@ export function LinkBanner() {
   );
 }
 
-function Banner({ text, action, onAction }: { text: string; action: string | null; onAction: () => void }) {
+export function Banner({ text, action, onAction }: { text: string; action?: string | null; onAction?: () => void }) {
   const theme = useTheme();
   return (
     <View style={{ backgroundColor: theme.raised, paddingHorizontal: 16, paddingVertical: 10, gap: 4 }}>

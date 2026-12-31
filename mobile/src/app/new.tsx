@@ -289,12 +289,16 @@ function NewTaskForm() {
         worktreeBase: useWorktree && base ? base : null,
       });
       addTask(t);
+      dropSent();
+      // 任务已经在了：没定上时间也照样进去，说清差了什么，不留在这儿让人再建一条。
+      let notice: string | undefined;
       // 启动时机分支：run=立即跑；once/cron=挂定时（调度器到点入队）；create=留 backlog。
       if (launch === "run") await api.runTask(t.id).catch(() => {});
-      else if (launch === "once") await api.setSchedule(t.id, { kind: "once", at: at.toISOString() });
-      else if (launch === "cron") await api.setSchedule(t.id, { kind: "cron", cron: cron.trim() });
-      dropSent();
-      if (here()) leaveSheetFor(router, `/task/${t.id}`, here);
+      else if (launch !== "create") {
+        await api.setSchedule(t.id, launch === "once" ? { kind: "once", at: at.toISOString() } : { kind: "cron", cron: cron.trim() })
+          .catch((e) => { notice = `任务建好了，但没定上时间：${e instanceof Error ? e.message : String(e)}`; });
+      }
+      if (here()) leaveSheetFor(router, { pathname: "/task/[id]", params: { id: t.id, ...(notice ? { notice } : {}) } }, here);
     } catch (e) {
       if (e instanceof StaleConnectionError && e.delivered) dropSent();
       setError(e instanceof Error ? e.message : String(e));

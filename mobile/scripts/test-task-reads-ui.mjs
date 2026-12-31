@@ -247,8 +247,32 @@ try {
   await refused.arrived;
   await settle(refused, "/groups/g1");
   assert.deepEqual(await picked(), ["并行"]);
+
+  // 任务建好了、定时没保存上：进那条任务说清楚，表单不留着让人再建一条。
+  const made = { ...task, id: "timed", title: "每天看一眼", body: "每天看一眼", status: "backlog", archived: false };
+  const plan = "PUT /tasks/timed/schedule";
+  api["POST /tasks"] = api["/tasks/timed"] = made;
+  api["/agents/detect"] = [{ type: "claude", available: true }];
+  failing.add(plan);
+  for (const [when, kind] of [["定时循环", "cron"], ["定时一次", "once"]]) {
+    asked.length = 0;
+    api["/tasks"] = [task];
+    await page.goto(`${stage.origin}/mobile/app/`);
+    await page.getByRole("button", { name: `打开任务：${task.title}`, exact: true }).waitFor();
+    await page.getByRole("button", { name: "新建任务", exact: true }).click();
+    const wanted = page.getByPlaceholder("要这个 agent 做什么…");
+    assert.equal(await wanted.inputValue(), "", "上一条已经建成，表单不留着它");
+    await wanted.fill("每天看一眼");
+    await seen("立即执行").click();
+    await seen(when).click();
+    api["/tasks"] = [made, task];
+    await page.getByRole("button", { name: "创建并定时", exact: true }).click();
+    await seen("任务建好了，但没定上时间：受控失败").waitFor();
+    assert.equal(new URL(page.url()).pathname, "/mobile/app/task/timed");
+    assert.deepEqual(asked.map(([line, body]) => [line, body.kind]), [["POST /tasks", undefined], [plan, kind]]);
+  }
   assert.deepEqual(errors, []);
-  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重，连着发的各是各的；改分组没回音就写着等，运行没回音也停得下来；建分组晚到不清掉新写的名字");
+  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重，连着发的各是各的；改分组没回音就写着等，运行没回音也停得下来；建分组晚到不清掉新写的名字；定时没保存上不重复建任务");
 } finally {
   await browser?.close();
   await stage.close();

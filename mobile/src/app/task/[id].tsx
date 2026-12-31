@@ -32,7 +32,7 @@ import { TaskReviewPanel } from "@/components/TaskReviewPanel";
 import { MarkdownText } from "@/components/MarkdownText";
 import { TaskBrief } from "@/components/TaskBrief";
 import { ReplyComposer } from "@/components/ReplyComposer";
-import { LinkBanner } from "@/components/LinkBanner";
+import { Banner, LinkBanner } from "@/components/LinkBanner";
 import { MachinePage } from "@/components/MachinePage";
 import { summarizeArchiveCleanup } from "@navi/shared/project";
 import type { Session, SessionNotice, ScheduledMessage } from "@navi/shared";
@@ -47,14 +47,15 @@ const NO_LINES: LogLine[] = [];
 const NO_SESSIONS: Session[] = [];
 const NO_PENDING: ScheduledMessage[] = [];
 
-// 三种任务页共用顶上那一句「连不上 / 不在线」。
+// 三种任务页共用顶上那一句「连不上 / 不在线」。`notice` = 刚建好就进来的，后面哪一步没成。
 export default function TaskDetailScreen() {
   const theme = useTheme();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, notice } = useLocalSearchParams<{ id: string; notice?: string }>();
   return (
     <MachinePage>
       <View style={{ flex: 1, backgroundColor: theme.bg }}>
         <LinkBanner />
+        {notice ? <Banner text={notice} /> : null}
         <TaskDetail key={id} id={id} />
       </View>
     </MachinePage>
