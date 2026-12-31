@@ -11,7 +11,6 @@ final class AppModel {
     private(set) var connection: Connection?
     var path: [Route] = []
     var notice: Notice?
-    let avatars = AvatarAlbum(draw: AvatarPainter.draw)
 
     @ObservationIgnored private let shelf: Shelf
     @ObservationIgnored private let settings = UserDefaults.standard
@@ -30,7 +29,7 @@ final class AppModel {
 
     private func open(_ account: Account) {
         let remembered = settings.data(forKey: Self.machineKey).flatMap { try? JSONDecoder().decode(MachineRef.self, from: $0) }
-        connection = Connection(account: account, remembered: remembered, shelf: shelf, remember: { [settings] machine in
+        connection = Connection(account: account, avatars: AvatarAlbum(account: account, draw: AvatarPainter.draw), remembered: remembered, shelf: shelf, remember: { [settings] machine in
             settings.set(try? JSONEncoder().encode(machine), forKey: Self.machineKey)
         })
     }
@@ -38,6 +37,9 @@ final class AppModel {
     /// 连上了。存不进手机也照常用，只是下次要重连。
     func connect(_ account: Account) {
         if connection?.account.url != account.url { forget() }
+        // 同一个网址也可能换了账号。
+        connection?.avatars.close()
+        if connection?.account != account { AvatarAlbum.clear() }
         if !Vault.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
         open(account)
         path = []
@@ -48,7 +50,6 @@ final class AppModel {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]
         ReviewRounds.forgetShots()
-        avatars.forget()
     }
 
     /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。
@@ -63,6 +64,8 @@ final class AppModel {
         }
         Vault.clear()
         forget()
+        connection?.avatars.close()
+        AvatarAlbum.clear()
         shelf.forgetDrafts()
         connection = nil
         path = []

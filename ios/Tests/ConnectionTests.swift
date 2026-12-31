@@ -52,7 +52,8 @@ struct ConnectionTests {
         init(_ hub: FakeHub, stored: MachineRef? = nil) { self.hub = hub; self.stored = stored }
         func open(viaHub: Bool = true) -> Connection {
             let hub = hub
-            return Connection(account: Account(url: "https://hub.test", credential: "k", viaHub: viaHub), remembered: stored, shelf: shelf, transport: { try await hub.answer($0) }, remember: { self.stored = $0 })
+            let account = Account(url: "https://hub.test", credential: "k", viaHub: viaHub)
+            return Connection(account: account, avatars: AvatarAlbum(account: account) { _ in nil }, remembered: stored, shelf: shelf, transport: { try await hub.answer($0) }, remember: { self.stored = $0 })
         }
     }
 

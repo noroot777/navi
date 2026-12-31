@@ -134,20 +134,20 @@ private actor Pictures {
     var replies: [String: HTTPReply] = [:]
     var down = false
     private(set) var asked: [URLRequest] = []
-    private var gate: CheckedContinuation<Void, Never>?
+    private var gates: [CheckedContinuation<Void, Never>] = []
     private var holding = false
 
     func put(_ project: String, _ status: Int = 200, _ data: Data = Data()) { replies[project] = HTTPReply(status: status, data: data) }
     func cut(_ on: Bool) { down = on }
     func hold() { holding = true }
-    func waiting() async { while gate == nil { await Task.yield() } }
-    func release() { holding = false; gate?.resume(); gate = nil }
+    func waiting(_ count: Int = 1) async { while gates.count < count { await Task.yield() } }
+    func release() { holding = false; gates.forEach { $0.resume() }; gates = [] }
     var count: Int { asked.count }
 
     func answer(_ request: URLRequest) async throws -> HTTPReply {
         asked.append(request)
         if down { throw URLError(.cannotConnectToHost) }
-        if holding { await withCheckedContinuation { gate = $0 } }
+        if holding { await withCheckedContinuation { gates.append($0) } }
         return replies[request.url!.pathComponents[3]] ?? HTTPReply(status: 404, data: Data())
     }
 }
@@ -157,11 +157,12 @@ struct AvatarAlbumTests {
     private let shelf = URL.temporaryDirectory.appending(path: "navi-avatars-\(UUID().uuidString)")
     private let desk = Pictures()
 
-    private func api(_ machine: String? = nil) -> API {
+    private func account(_ key: String = "key") -> Account { Account(url: "https://hub.test", credential: key, viaHub: true) }
+    private func api(_ machine: String? = nil, key: String = "key") -> API {
         let desk = desk
-        return API(client: Client(base: "https://hub.test", credential: "key", machineId: machine, transport: { try await desk.answer($0) }))
+        return API(client: Client(base: "https://hub.test", credential: key, machineId: machine, transport: { try await desk.answer($0) }))
     }
-    private func album() -> AvatarAlbum { AvatarAlbum(shelf: shelf) { data in AvatarRaster.square(data).map { .init(light: $0) } } }
+    private func album(key: String = "key") -> AvatarAlbum { AvatarAlbum(account: account(key), shelf: shelf) { data in AvatarRaster.square(data).map { .init(light: $0) } } }
     private func project(_ id: String, icon: String) throws -> Project {
         try JSONDecoder().decode(Project.self, from: Data(#"{"id":"\#(id)","name":"x","avatar":{"kind":"repo"},"repoIcon":{"path":"a.png","version":"\#(icon)"}}"#.utf8))
     }
@@ -219,21 +220,41 @@ struct AvatarAlbumTests {
         #expect(album.picture(same, on: api("mac")) != nil && files.count == 1)
     }
 
-    @Test func 断开后在途的那张不留下() async throws {
+    /// 同时在途的只有 4 张，后面排着的、整批晚到的，都不能算到下一次连接头上。
+    @Test func 断开以后不再拉也不再存() async throws {
         defer { try? FileManager.default.removeItem(at: shelf) }
-        await desk.put("a", 200, Self.file(.png, [Self.picture(64, 64)]))
-        let album = album(), project = try project("a", icon: "v1"), api = api()
+        let projects = try (0..<9).map { try project("p\($0)", icon: "v1") }, api = api()
+        for project in projects { await desk.put(project.id, 200, Self.file(.png, [Self.picture(64, 64)])) }
+        let album = album()
         await desk.hold()
-        let going = Task { await album.fetch([project], from: api) }
-        await desk.waiting()
-        album.forget()
+        let going = Task { await album.fetch(projects, from: api) }
+        await desk.waiting(4)
+        album.close()
+        AvatarAlbum.clear(shelf)
+        // 重新连上的那本这时已经在用了。
+        let next = self.album()
         await desk.release()
         await going.value
-        #expect(album.picture(project, on: api) == nil && files.isEmpty)
-        await album.fetch([project], from: api)
-        #expect(album.picture(project, on: api) != nil)
-        album.forget()
-        #expect(album.picture(project, on: api) == nil && files.isEmpty)
+        await album.fetch(projects, from: api)
+        #expect(await desk.count == 4 && files.isEmpty)
+        #expect(projects.allSatisfy { album.picture($0, on: api) == nil && next.picture($0, on: api) == nil })
+        await next.fetch(projects, from: api)
+        #expect(await desk.count == 4 + 9 && files.count == 9)
+        #expect(projects.allSatisfy { next.picture($0, on: api) != nil && album.picture($0, on: api) == nil })
+    }
+
+    @Test func 同一个网址换了账号不串图() async throws {
+        defer { try? FileManager.default.removeItem(at: shelf) }
+        await desk.put("a", 200, Self.file(.png, [Self.picture(64, 64)]))
+        let mine = album(key: "mine"), project = try project("a", icon: "v1")
+        await mine.fetch([project], from: api("mac", key: "mine"))
+        #expect(mine.picture(project, on: api("mac", key: "mine")) != nil)
+        // 手机上那份还在，换个账号也认不到它。
+        let other = album(key: "other"), theirs = api("mac", key: "other")
+        #expect(other.picture(project, on: theirs) == nil && files.count == 1)
+        await other.fetch([project], from: theirs)
+        #expect(await desk.asked.map { $0.value(forHTTPHeaderField: "authorization") } == ["Bearer mine", "Bearer other"])
+        #expect(files.count == 2 && files.allSatisfy { !$0.contains("mine") && !$0.contains("other") })
     }
 
     @Test func 坏图和没有的不反复要_网断了的接着要() async throws {
@@ -263,6 +284,8 @@ struct AvatarAlbumTests {
         // ICO 里好几张，要最大的那张。
         let ico = Self.file(.ico, [Self.picture(16, 16, CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)), Self.picture(48, 48), Self.picture(32, 32, CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))])
         #expect(Self.middle(try #require(AvatarRaster.square(ico))) == red)
+        // 总像素不多、可是长得离谱的：缩完还是一大条，不画。
+        #expect(AvatarRaster.square(Self.file(.png, [Self.picture(6400, 100)])) != nil && AvatarRaster.square(Self.file(.png, [Self.picture(6500, 100)])) == nil)
         #expect(AvatarRaster.square(Data()) == nil && AvatarRaster.square(Data("<svg/>".utf8)) == nil)
         #expect(AvatarRaster.square(Self.file(.png, [Self.picture(200, 200)]).prefix(60)) == nil)
     }
@@ -272,8 +295,8 @@ struct AvatarAlbumTests {
         await desk.put("a", 200, Data([1]))
         let draw: AvatarAlbum.Draw = { _ in .init(light: Self.picture(4, 4), dark: Self.picture(4, 4, CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))) }
         let project = try project("a", icon: "v1")
-        await AvatarAlbum(shelf: shelf, draw: draw).fetch([project], from: api())
-        let again = try #require(AvatarAlbum(shelf: shelf, draw: draw).picture(project, on: api()))
+        await AvatarAlbum(account: account(), shelf: shelf, draw: draw).fetch([project], from: api())
+        let again = try #require(AvatarAlbum(account: account(), shelf: shelf, draw: draw).picture(project, on: api()))
         #expect(Self.middle(again.shown(dark: false)) == [255, 0, 0, 255] && Self.middle(again.shown(dark: true)) == [0, 255, 0, 255])
     }
 }

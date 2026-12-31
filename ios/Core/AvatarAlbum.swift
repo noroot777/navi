@@ -6,7 +6,8 @@ import Observation
 import UniformTypeIdentifiers
 
 /// 项目头像用到的图：仓库图标和上传的图。按版本拉一次，画成固定大小存在手机上，以后打开应用直接用；列表再拉多少轮都不重下。
-/// 收在「哪个地址 + 哪台电脑」名下，换一台不会串。
+/// 每次连接各一本，跟着 `Connection` 走：连接没了就合上，之后才轮到的一张不拉、一张不存。手机上收在「哪个账号 + 哪台电脑」
+/// 名下，换一个都不会串。
 @MainActor @Observable
 final class AvatarAlbum {
     /// 图自己分深浅色时两张都有。
@@ -26,12 +27,16 @@ final class AvatarAlbum {
     /// 拿到了但没法用（不是图、坏了，或者电脑说没有）：这个版本不再要，下次打开应用再试。
     @ObservationIgnored private var unusable: Set<URL> = []
     @ObservationIgnored private var coming: Set<URL> = []
-    /// 断开、换连接时加一：在那之前发出去的，回来了也不往下存。
-    @ObservationIgnored private var era = 0
+    /// 合上就不再打开。
+    @ObservationIgnored private var closed = false
+    @ObservationIgnored private let account: Account
     @ObservationIgnored private let shelf: URL
     @ObservationIgnored private let draw: Draw
 
-    init(shelf: URL = .cachesDirectory.appending(path: "avatars"), draw: @escaping Draw) {
+    nonisolated static let shelf = URL.cachesDirectory.appending(path: "avatars")
+
+    init(account: Account, shelf: URL = shelf, draw: @escaping Draw) {
+        self.account = account
         self.shelf = shelf
         self.draw = draw
     }
@@ -39,12 +44,13 @@ final class AvatarAlbum {
     /// 这个项目的头像图；不用图、还没到、画不出来，都是 nil。
     func picture(_ project: Project, on api: API) -> Picture? {
         _ = arrived
-        guard let image = project.avatarImage else { return nil }
+        guard !closed, let image = project.avatarImage else { return nil }
         return stored(place(project.id, image, api))
     }
 
     /// 把还没有的拉下来，顺手扔掉换下来的旧版本。随列表一轮轮叫它：上一轮没拉成的，这一轮接着拉。
     func fetch(_ projects: [Project], from api: API) async {
+        guard !closed else { return }
         let wanted = projects.compactMap { project in project.avatarImage.map { (project.id, $0, place(project.id, $0, api)) } }
         prune(folder(api), keeping: Set(wanted.map(\.2)))
         let missing = wanted.filter { stored($0.2) == nil && !unusable.contains($0.2) && coming.insert($0.2).inserted }
@@ -52,26 +58,29 @@ final class AvatarAlbum {
         await withTaskGroup(of: Void.self) { group in
             var rest = missing.makeIterator()
             for _ in 0..<4 { if let next = rest.next() { group.addTask { await self.take(next.0, next.1, to: next.2, from: api) } } }
-            while await group.next() != nil { if let next = rest.next() { group.addTask { await self.take(next.0, next.1, to: next.2, from: api) } } }
+            while await group.next() != nil { if !closed, let next = rest.next() { group.addTask { await self.take(next.0, next.1, to: next.2, from: api) } } }
         }
     }
 
-    /// 断开了：别人家的图不留在手机上。
-    func forget() {
-        era += 1
+    /// 这次连接到头了。
+    func close() {
+        closed = true
         held = [:]
-        unusable = []
-        coming = []
-        try? FileManager.default.removeItem(at: shelf)
     }
 
+    /// 别人家的图不留在手机上。先合上还开着的那本，不然它会接着往回存。
+    nonisolated static func clear(_ shelf: URL = shelf) { try? FileManager.default.removeItem(at: shelf) }
+
     private func take(_ projectId: String, _ image: AvatarImage, to place: URL, from api: API) async {
-        let started = era
+        guard !closed else { return }
         var found: Picture?
         var answered = true
-        do { found = await draw(try await api.avatar(projectId, image)) }
-        catch { answered = (error as? APIError)?.status == 404 }
-        guard era == started else { return }
+        do {
+            let data = try await api.avatar(projectId, image)
+            guard !closed else { return }
+            found = await draw(data)
+        } catch { answered = (error as? APIError)?.status == 404 }
+        guard !closed else { return }
         coming.remove(place)
         guard answered else { return }
         guard let found else { unusable.insert(place); return }
@@ -98,7 +107,8 @@ final class AvatarAlbum {
         held = held.filter { $0.key.deletingLastPathComponent() != folder || keeping.contains($0.key) }
     }
 
-    private func folder(_ api: API) -> URL { shelf.appending(path: Self.name([api.client.base, api.client.machineId ?? ""])) }
+    /// 同一个网址也可能换了账号，凭证算进名字里；散列过的，倒推不回去。
+    private func folder(_ api: API) -> URL { shelf.appending(path: Self.name([account.url, account.credential, api.client.machineId ?? ""])) }
     private func place(_ projectId: String, _ image: AvatarImage, _ api: API) -> URL {
         folder(api).appending(path: "\(Self.name([projectId, image.source.rawValue, image.version])).png")
     }
@@ -114,6 +124,8 @@ enum AvatarRaster {
     static let side = 144
     /// 解开要占内存，一张图标用不着这么大；拿超大图来的当画不出。
     private static let mostPixels = 50_000_000
+    /// 长边是短边的几倍。再长的裁成一方也认不出是什么，照短边缩完却还是一大条。
+    private static let mostStretch = 64
 
     /// PNG、JPEG、WebP、GIF、ICO。一份里有好几张的（ICO）取最大的那张。
     static func square(_ data: Data) -> CGImage? {
@@ -127,6 +139,7 @@ enum AvatarRaster {
         guard let best = sizes.max(by: { $0.width * $0.height < $1.width * $1.height || ($0.width * $0.height == $1.width * $1.height && $0.index > $1.index) }),
               best.width <= mostPixels / best.height else { return nil }
         let long = max(best.width, best.height), short = min(best.width, best.height)
+        guard long <= short * mostStretch else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: min(long, side * long / short + 1),

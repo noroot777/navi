@@ -50,7 +50,7 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
   ProjectAvatar / AvatarArt / AvatarIcons   项目头像的六种画法，规则和电脑同一套（web/src/workspace/projectAvatarRules.ts）；图标由 scripts/avatar-icons.mjs 生成
-  AvatarAlbum             仓库图标和上传的图：按版本存在手机上，换了才重拉
+  AvatarAlbum             仓库图标和上传的图：每次连接一本，按账号和版本存在手机上，换了才重拉
   ProjectBoard            哪些项目有事、哪些久未动静收起来，和电脑窄栏同一套规则（web/src/workspace/railModel.ts）
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
 App/    界面

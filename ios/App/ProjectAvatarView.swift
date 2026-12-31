@@ -22,7 +22,7 @@ struct ProjectAvatarView: View {
 
     @ViewBuilder private var face: some View {
         let tone = AvatarTone(project.avatar.tone(project.id), dark: dark)
-        if let picture = model.avatars.picture(project, on: desk.api) {
+        if let picture = model.connection?.avatars.picture(project, on: desk.api) {
             Image(decorative: picture.shown(dark: dark), scale: 1).resizable().interpolation(.high).background(Theme.panel)
         } else {
             switch project.avatar {

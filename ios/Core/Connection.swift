@@ -8,6 +8,7 @@ import Observation
 @MainActor @Observable
 final class Connection {
     let account: Account
+    let avatars: AvatarAlbum
     private(set) var desk: Desk?
     /// 名下的电脑，先绑的在前；还没问到是 nil。
     private(set) var machines: [HubMachine]?
@@ -28,8 +29,9 @@ final class Connection {
     @ObservationIgnored private var issued = 0
     @ObservationIgnored private var applied = 0
 
-    init(account: Account, remembered: MachineRef?, shelf: Shelf, transport: @escaping Transport = Client.live, remember: @escaping (MachineRef) -> Void = { _ in }) {
+    init(account: Account, avatars: AvatarAlbum, remembered: MachineRef?, shelf: Shelf, transport: @escaping Transport = Client.live, remember: @escaping (MachineRef) -> Void = { _ in }) {
         self.account = account
+        self.avatars = avatars
         self.shelf = shelf
         self.transport = transport
         self.remember = remember
