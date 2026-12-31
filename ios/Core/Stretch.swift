@@ -35,7 +35,7 @@ extension ConversationLine {
         case (.block(let block, _), .block(let now, _)): block == now
         // 点开的那几步不在这儿，它们变了另外说（Talk.swift）。
         case (.process(let key, let line), .process(let other, let now)): key == other && line.text == now.text
-        case (.user(let text, let at), .user(let now, let then)): text == now && (at == nil) == (then == nil)
+        case (.user(let said, let at), .user(let now, let then)): said == now && (at == nil) == (then == nil)
         default: content == other.content
         }
     }
@@ -47,9 +47,18 @@ extension ConversationLine {
         case .block(let block, _): block.guess(21) + 14
         case .process(_, let line): max(36, Rough.lines(line.text, 26) * 16) + 8
         case .plan: 30
-        case .user(let text, let at): Rough.lines(text, 17) * 25 + 36 + (at == nil ? 0 : 20)
+        case .user(let said, let at): (said.text.isEmpty ? 0 : Rough.lines(said.text, 17) * 25 + 20) + said.attachmentsGuess + 16 + (at == nil ? 0 : 20)
         case .notes(let notes): min(2, Rough.lines(notes.last?.text ?? "", 28)) * 16 + 18
         }
+    }
+}
+
+extension UserText {
+    /// 照 `MessageAttachments` 排的：图三张一排，别的一份一行。
+    fileprivate var attachmentsGuess: Double {
+        let paths = Set(attachments), images = paths.count(where: AttachedFile.isPicture)
+        let rows = (images + 2) / 3, files = paths.count - images
+        return paths.isEmpty ? 0 : Double(rows * 98 + files * 50) - 2
     }
 }
 

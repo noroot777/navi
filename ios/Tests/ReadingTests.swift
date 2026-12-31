@@ -69,7 +69,7 @@ struct ReadingTests {
             switch row.content {
             case .agent(let source, _, let speaker, let start, let end):
                 "\(speaker) \(start.map { Instant.iso($0).dropFirst(14).prefix(2) } ?? "-")~\(end.map { Instant.iso($0).dropFirst(14).prefix(2) } ?? "") \(source)"
-            case .user(let text, _): "我 \(text)"
+            case .user(let said, _): "我 \(said.text)"
             case .notes(let notes): "注 \(notes.map(\.text).joined(separator: "|"))"
             }
         }
@@ -121,7 +121,7 @@ struct ReadingTests {
     @Test func 答案和技能() throws {
         #expect(Answer.toggle("甲", in: "") == "甲" && Answer.toggle("乙", in: "甲\n") == "甲\n乙")
         #expect(Answer.toggle("甲", in: "甲\n乙") == "乙" && Answer.toggle("乙", in: "不要乙") == "不要乙\n乙", "占整行的才算勾上")
-        #expect(UserText.display("【答复】\n1. 甲\n2. 乙") == "1. 甲\n2. 乙" && UserText.display("说【答复】") == "说【答复】")
+        #expect(UserText("【答复】\n1. 甲\n2. 乙").text == "1. 甲\n2. 乙" && UserText("说【答复】").text == "说【答复】")
         let skills = try JSONDecoder().decode(SkillList.self, from: Data(#"{"skills":[{"command":"/compact","native":true},{"command":"/codex:rescue"},{"command":"/commit"},3]}"#.utf8)).skills
         #expect(SlashQuery("/CO")?.matches(skills).map(\.command) == ["/compact", "/codex:rescue", "/commit"])
         #expect(SlashQuery("看看 /res")?.matches(skills).map(\.command) == ["/codex:rescue"])

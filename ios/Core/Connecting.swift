@@ -6,6 +6,11 @@ struct Account: Codable, Equatable, Sendable {
     /// 配对得到的凭证、访问密钥，或者个人 key；不要凭证的地方是空串。
     var credential: String
     var viaHub: Bool
+    /// 这把 key 是谁的；自用的电脑只有机主一个，不分。
+    var user: String?
+
+    /// 还是那个地方、那个人。换了一把 key 不算换人。
+    func isSame(_ other: Account?) -> Bool { url == other?.url && user == other?.user }
 }
 
 /// 连上一台 Navi 的那几步：找到它 → 看它怎么认人 → 拿到凭证。界面只画走到哪一步。
@@ -38,8 +43,9 @@ struct Connecting: Sendable {
         if state.needsSetup { throw Said("这台 Navi 还没设置好，先在电脑上打开它走完首次设置") }
         let ask: Ask = state.isHub ? .hub : state.isMulti ? .user : .access
         if ask == .access, !state.needsAccessKey { return .connected(Account(url: url, credential: "", viaHub: false)) }
-        if let saved, !saved.credential.isEmpty, saved.url == url, accepts(try await self.state(url, saved.credential), ask) {
-            return .connected(Account(url: url, credential: saved.credential, viaHub: state.isHub))
+        if let saved, !saved.credential.isEmpty, saved.url == url {
+            let known = try await self.state(url, saved.credential)
+            if accepts(known, ask) { return .connected(Account(url: url, credential: saved.credential, viaHub: state.isHub, user: known.user?.id)) }
         }
         if ask != .access { return .key(url: url, ask: ask) }
         // 码用过了或过期了：退回到递申请，在电脑上点一下一样进得来。
@@ -61,7 +67,7 @@ struct Connecting: Sendable {
             }
             throw Said(wrong)
         }
-        return .connected(Account(url: url, credential: key, viaHub: state.isHub))
+        return .connected(Account(url: url, credential: key, viaHub: state.isHub, user: state.user?.id))
     }
 
     /// 电脑那边点头了没有。问不到（断网、那边正在重启）当作还在等。

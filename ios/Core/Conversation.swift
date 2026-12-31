@@ -5,7 +5,7 @@ struct ConversationRow: Identifiable, Equatable, Sendable {
     enum Content: Equatable, Sendable {
         /// `source` 是露在外面的正文，长按选字用。
         case agent(source: String, parts: [Part], speaker: String, start: Date?, end: Date?)
-        case user(String, at: Date?)
+        case user(UserText, at: Date?)
         case notes([Note])
     }
 
@@ -130,7 +130,7 @@ enum Conversation {
             case .system, .user:
                 close(next: at)
                 if segment.kind == .system || segment.bySystem == true { add(id, note(segment.text, at), at: at) }
-                else { add(id, .user(UserText.display(segment.text), at: at), at: at, keys: segment.clientKeys ?? []) }
+                else { add(id, .user(UserText(segment.text), at: at), at: at, keys: segment.clientKeys ?? []) }
                 if segment.aside != true, let at { previous = at }
             }
         }
@@ -198,11 +198,17 @@ enum Conversation {
     }
 }
 
-/// 人说的话露给人看的样子：给智能体认的记号不露出来。
-enum UserText {
-    static func display(_ text: String) -> String {
-        let text = text.hasPrefix("【答复】\n") ? String(text.dropFirst(5)) : text
-        return Annotations.display(text) ?? text
+/// 人说的话露给人看的样子：给智能体认的记号不露出来，附件清单单独拿出来画。
+struct UserText: Equatable, Sendable {
+    var text: String
+    var attachments: [String]
+
+    init(text: String, attachments: [String]) { self.text = text; self.attachments = attachments }
+
+    init(_ raw: String) {
+        let (body, paths) = AttachmentText.parse(raw.hasPrefix("【答复】\n") ? String(raw.dropFirst(5)) : raw)
+        text = Annotations.display(body) ?? body
+        attachments = paths
     }
 }
 

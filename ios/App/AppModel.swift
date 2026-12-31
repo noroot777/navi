@@ -29,6 +29,7 @@ final class AppModel {
         }
         notifier = Notifier(phone: ApplePhone.shared, saved: Vault.push.load(), keep: Vault.push.keep)
         ReviewRounds.forgetShots()
+        AttachmentFiles.forget()
         if let account: Account = Vault.connection.load() { open(account) }
     }
 
@@ -49,7 +50,8 @@ final class AppModel {
     /// 连上了。存不进手机也照常用，只是下次要重连。
     func connect(_ account: Account) {
         stopReaching()
-        if connection?.account.url != account.url { forget(); seeOff(notifier.leave()) }
+        if !account.isSame(connection?.account) { forget() }
+        if connection?.account.url != account.url { seeOff(notifier.leave()) }
         // 同一个网址也可能换了账号。旧的先停，它在途的图才不会又存回来。
         if connection?.account != account { connection?.retire(); AvatarAlbum.clear() }
         if !Vault.connection.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
@@ -57,7 +59,7 @@ final class AppModel {
         path = []
     }
 
-    /// 换了个地方，上回看到哪儿就不作数了。
+    /// 换了个地方，或者换了个人，上回看到哪儿就不作数了。那边写了一半的草稿和附件留着，回去还能接着发。
     private func forget() {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]
@@ -75,6 +77,7 @@ final class AppModel {
         forget()
         AvatarAlbum.clear()
         shelf.forgetDrafts()
+        AttachmentFiles.forget()
         path = []
         seeOff(Task { await farewell.value; try? await api?.leave() })
     }

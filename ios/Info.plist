@@ -29,7 +29,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>扫描电脑上 Navi 显示的二维码来连接。</string>
+	<string>扫描电脑上 Navi 显示的二维码来连接；拍照发给任务里的智能体。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接同一个网络里、正在运行 Navi 的电脑。</string>
 	<key>UIApplicationSceneManifest</key>

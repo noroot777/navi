@@ -5,6 +5,7 @@ import SwiftUI
 /// 不用 `LazyVStack`：没画过的行它拿画过的去估，行高差得多时（大字号、小屏）来回翻几下，会卡死在它自己的布局里（iOS 26.5 实测）。
 struct Talk: View {
     var stretches: [Stretch]
+    var desk: Desk
     var live: Bool
     var steps: ProcessSteps
     var select: (String) -> Void
@@ -12,7 +13,7 @@ struct Talk: View {
 
     var body: some View {
         GrowsAbove(items: stretches) { stretches, loose in
-            Stretches(stretches: stretches, live: live, loose: loose, steps: steps, select: select, inspect: inspect)
+            Stretches(stretches: stretches, desk: desk, live: live, loose: loose, steps: steps, select: select, inspect: inspect)
         }
     }
 }
@@ -88,6 +89,7 @@ private final class Slots {
 
 private struct Stretches: View {
     var stretches: [Stretch]
+    var desk: Desk
     var live: Bool
     var loose: Bool
     var steps: ProcessSteps
@@ -109,7 +111,7 @@ private struct Stretches: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(stretches.enumerated()), id: \.element.id) { index, stretch in
                 let slot = slots.slot(stretch, scale: scale, last: index >= stretches.count - 6)
-                StretchView(stretch: stretch, slot: slot, opened: $slots.opened, live: live, steps: steps, seats: seats, select: select, inspect: inspect) { slots.measure(slot, $0) }
+                StretchView(stretch: stretch, slot: slot, opened: $slots.opened, desk: desk, live: live, steps: steps, seats: seats, select: select, inspect: inspect) { slots.measure(slot, $0) }
             }
         }
         .padding(.top, slots.slack)
@@ -121,6 +123,8 @@ private struct Stretches: View {
         }
         .onChange(of: size) { slots.resized() }
         .onChange(of: weight) { slots.resized() }
+        // 附件放在哪儿这会儿才问到：先前写成文件名的换成了图，高矮变了。
+        .onChange(of: desk.uploads) { slots.resized() }
         .task(id: Round(round: slots.round, loose: loose)) { await measureAll() }
     }
 
@@ -149,6 +153,7 @@ private struct StretchView: View {
     var stretch: Stretch
     var slot: Slot
     @Binding var opened: Set<String>
+    var desk: Desk
     var live: Bool
     var steps: ProcessSteps
     var seats: StepSeats
@@ -165,9 +170,10 @@ private struct StretchView: View {
             if slot.drawn {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(stretch.lines) { line in
-                        ConversationLineView(line: line, live: live, steps: steps, seats: seats, open: $opened.contains(line.id), select: select, inspect: inspect)
+                        ConversationLineView(line: line, desk: desk, live: live, steps: steps, seats: seats, open: $opened.contains(line.id), select: select, inspect: inspect)
                     }
                 }
+                .environment(\.onlyMeasuring, !slot.near)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measure($0) }
             }

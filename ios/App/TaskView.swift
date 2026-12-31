@@ -4,6 +4,7 @@ import SwiftUI
 struct TaskView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     @State private var model: TaskModel
     @State private var busy = false
     @State private var stopping = false
@@ -54,6 +55,8 @@ struct TaskView: View {
         }
         .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
+        // 系统按底下的内容挑深浅：看完一张深色大图回来，状态栏会一直是白字，滚一下才好。
+        .toolbarColorScheme(scheme, for: .navigationBar)
         .task(id: Watch(active: phase == .active, status: task?.status, round: task?.verifyRound)) {
             if phase == .active { await model.watch() }
         }
@@ -119,9 +122,9 @@ struct TaskView: View {
     private func talk(_ task: TaskItem) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if let body = model.body, !body.trimmed.isEmpty { Brief(text: body) { selecting = Selecting(text: $0) } }
-                Talk(stretches: model.stretches, live: task.isLive, steps: model.steps) { selecting = Selecting(text: $0) } inspect: { inspecting = $0 }
-                if let echo = model.echo { UserLine(text: echo.text) { selecting = Selecting(text: $0) }.opacity(0.6) }
+                if let body = model.body, !(body.text.isEmpty && body.attachments.isEmpty) { Brief(said: body, desk: desk) { selecting = Selecting(text: $0) } }
+                Talk(stretches: model.stretches, desk: desk, live: task.isLive, steps: model.steps) { selecting = Selecting(text: $0) } inspect: { inspecting = $0 }
+                if let echo = model.echo { UserLine(said: echo.said, desk: desk) { selecting = Selecting(text: $0) }.opacity(0.6) }
                 if task.isLive, let thinking = model.thinking { ThinkingLine(text: thinking) }
                 if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
                 else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
@@ -140,6 +143,7 @@ struct TaskView: View {
         }
         .holdsFolds(ground)
         .foldsHead(fold)
+        .previewsAttachments()
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refresh() }
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }
@@ -222,33 +226,40 @@ struct TaskView: View {
 
 /// 当初写下的需求。长的先收着，不把会话挤出屏幕。
 private struct Brief: View {
-    var text: String
+    var said: UserText
+    var desk: Desk
     var select: (String) -> Void
     @State private var open = false
     @State private var blocks: [Markdown.Block] = []
 
+    private var text: String { said.text }
     private var long: Bool { text.count > 220 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 6 }
 
     var body: some View {
-        Fold(open: $open) { toggle in
-            VStack(alignment: .leading, spacing: 0) {
-                MarkdownView(blocks: blocks)
-                    .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
-                    .clipped()
-                    .contentShape(.rect)
-                    .onLongPressGesture { select(text) }
-                if long {
-                    Button(action: toggle) {
-                        Text(open ? "收起" : "展开全文").font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+        VStack(alignment: .leading, spacing: long ? 0 : 8) {
+            if !text.isEmpty {
+                Fold(open: $open) { toggle in
+                    VStack(alignment: .leading, spacing: 0) {
+                        MarkdownView(blocks: blocks)
+                            .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
+                            .clipped()
+                            .contentShape(.rect)
+                            .onLongPressGesture { select(text) }
+                        if long {
+                            Button(action: toggle) {
+                                Text(open ? "收起" : "展开全文").font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .background(Theme.raised)
+                            .pinned(to: .bottom)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .background(Theme.raised)
-                    .pinned(to: .bottom)
                 }
             }
+            if !said.attachments.isEmpty { MessageAttachments(paths: said.attachments, desk: desk, alignment: .leading, plate: Theme.panel) }
         }
-        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, long ? 4 : 12)
+        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, long && said.attachments.isEmpty ? 4 : 12)
         .background(Theme.raised, in: .rect(cornerRadius: 16))
         .task(id: text) { blocks = Markdown.parse(text) }
     }

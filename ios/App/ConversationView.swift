@@ -3,6 +3,7 @@ import SwiftUI
 /// 会话的一行。
 struct ConversationLineView: View {
     var line: ConversationLine
+    var desk: Desk
     /// 任务还在跑：没收口的那一段，用时跟着走。
     var live: Bool
     var steps: ProcessSteps
@@ -24,7 +25,7 @@ struct ConversationLineView: View {
                 .accessibilityAction(named: "选择文字") { select(source) }
         case .process(let key, let line): ProcessLineView(key: key, line: line, live: live, steps: steps, seats: seats, select: select, inspect: inspect)
         case .plan: PlanHead()
-        case .user(let text, let at): UserLine(text: text, at: at, select: select)
+        case .user(let said, let at): UserLine(said: said, desk: desk, at: at, select: select)
         case .notes(let notes): NotesLine(notes: notes, open: $open).padding(.top, 14).padding(.bottom, 4)
         }
     }
@@ -49,18 +50,22 @@ private struct AgentHead: View {
 }
 
 struct UserLine: View {
-    var text: String
+    var said: UserText
+    var desk: Desk
     var at: Date?
     var select: (String) -> Void
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(text).font(.callout).lineSpacing(4)
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Theme.raised, in: .rect(cornerRadius: 16))
-                .contentShape(.rect)
-                .onLongPressGesture { select(text) }
-                .accessibilityAction(named: "选择文字") { select(text) }
+            if !said.text.isEmpty {
+                Text(said.text).font(.callout).lineSpacing(4)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Theme.raised, in: .rect(cornerRadius: 16))
+                    .contentShape(.rect)
+                    .onLongPressGesture { select(said.text) }
+                    .accessibilityAction(named: "选择文字") { select(said.text) }
+            }
+            if !said.attachments.isEmpty { MessageAttachments(paths: said.attachments, desk: desk) }
             if let at { Text(Instant.short(at)).font(.caption).foregroundStyle(Theme.faint) }
         }
         .padding(.leading, 40)

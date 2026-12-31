@@ -31,7 +31,7 @@ struct ProcessTests {
                         case .plan(_, _, let text): text
                         }
                     })
-                case .user(let text, _): .init(said: plain(text), lines: [])
+                case .user(let said, _): .init(said: plain(said.text), lines: [])
                 case .notes: nil
                 }
             }

@@ -25,6 +25,7 @@ export async function samples() {
   const { parseSessionOutput } = await source("shared/src/session-output.ts");
   const { reasoningEffortsFor, MODEL_EFFORT_RULES, CLI_MODEL_PRESETS } = await source("shared/src/cli-presets.ts");
   const { annotationBatchDisplayText } = await source("shared/src/page-annotation-display.ts");
+  const { parseAttachmentText, attachmentFile } = await source("shared/src/attachments.ts");
   const { settleNoteQuestion, questionKey, formatQuestionAnswers } = await source("shared/src/questions.ts");
 
   const { cronError } = await source("shared/src/cron.ts");
@@ -137,6 +138,17 @@ export async function samples() {
   const batch = `页面批注批次 3\n批注 #1（按钮）\n用户意见：${JSON.stringify("太大了\n改小")}\n<preview_page_data>{}\n批注 #2（标题）\n用户意见：${JSON.stringify("换个词")}`;
   const annotations = [batch, "页面批注批次 3", "普通的话", batch.replace(JSON.stringify("换个词"), "坏的")].map((text) => ({ text, value: annotationBatchDisplayText(text) }));
 
+  // —— 附件：清单怎么从正文里摘出来，每一份叫什么、取不取得到 ——
+  const header = "[用户附带的文件，请用 Read 工具查看以下本地文件]", mac = "/Users/a b/Library/Application Support/dev.navi.mac/uploads";
+  const attachments = [
+    "", "没有附件", `看这个\n\n${header}\n- ${mac}/2gCdqDs7Uawp-图 1.png\n- /x/data/uploads/a.pdf`, `\n\n${header}\n- /x/a.png`, `一\r\n${header}\r\n\r\n  -  C:\\Navi\\uploads\\a.png  \r\n二\r三`,
+    `${header}\n没有清单`, `${header}\n`, `说到 ${header}\n- /x/a.png`, "[用户附带的文件]\n- 甲\n-乙\n- 丙", `甲\n${header}\n- /1\n\n乙\n${header}\n- /2\n- /3\n- `, "[用户附带的文件]]\n- 甲",
+  ].map((text) => ({ text, ...parseAttachmentText(text) }));
+  const attached = [mac, `${mac}/`, "D:\\Navi\\uploads", "//nas/navi/uploads", null].flatMap((uploads) => [
+    `${mac}/2gCdqDs7Uawp-图 1.png`, `${mac}/abcdefghijkl-说明.pdf`, `${mac}/sub/abcdefghijkl-x.png`, `${mac}/`, `${mac}/..`, "/tmp/uploads/UWtGbL61OEJd-image.png", "/x/data/uploads/legacy.JPEG", "/data/uploads/a.heic", "data/uploads/a.png",
+    "/x/data/uploads/..", "d:\\navi\\Uploads\\abcdefghijkl-shot.jpg", "\\\\NAS\\navi\\uploads\\abcdefghijkl-.webp", " /x/data/uploads/abcdefghijkl- ", "光一个名字.png", "",
+  ].map((path) => ({ path, uploads, ...attachmentFile(path, uploads) })));
+
   const asked = [
     { question: "选哪个？", options: ["a/b \"引号\"", "反斜杠 \\ 和\n换行\t"], answers: [" 甲 \n"] },
     { question: "两件事 \u0001\u007f\u2028 😀 e\u0301", items: [{ question: "一？", options: ["是", "否"] }, { question: "二？" }], answers: ["是", " "] },
@@ -196,6 +208,8 @@ export async function samples() {
     transcripts,
     notes,
     annotations,
+    attachments,
+    attached,
     efforts,
     asked,
     crons,

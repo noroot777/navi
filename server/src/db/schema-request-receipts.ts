@@ -10,7 +10,7 @@
 // 记着这本账的服务」（换成不记账的老版本服务就不重试），见 mcp/src/runtime.ts。
 //
 // 只留一天：重试窗口是秒级的（mcp/src/runtime.ts 的 RECONNECT_WINDOW_MS），一天是给机器睡眠、手动
-// 拖延留的余量。
+// 拖延留的余量。`keep` 的例外：回复里的斜杠命令只有这一行认得出做过，不过期（reply-once.ts），删任务时一起删。
 import { randomUUID } from "node:crypto";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -27,13 +27,15 @@ export async function ensureRequestReceiptsSchema(client: Client): Promise<void>
       content_type TEXT,
       body TEXT,
       answered_at TEXT,
-      effect TEXT
+      effect TEXT,
+      keep INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS request_receipts_started ON request_receipts(started_at);
   `);
   // 这张表先于 effect 列出现过（同一分支的上一版），那时建的库补上这一列。
   const columns = (await client.execute("PRAGMA table_info(request_receipts)")).rows.map((row) => String(row.name));
   if (!columns.includes("effect")) await client.execute("ALTER TABLE request_receipts ADD COLUMN effect TEXT");
+  if (!columns.includes("keep")) await client.execute("ALTER TABLE request_receipts ADD COLUMN keep INTEGER NOT NULL DEFAULT 0");
   await client.execute({
     sql: "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('request_receipt_ledger', ?)", args: [randomUUID()],
   });

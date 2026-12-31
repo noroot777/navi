@@ -1,6 +1,6 @@
 # Navi iOS 应用
 
-SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题、派审查和预约审查、看审查结论并按意见修复、归档。
+SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题（都能带图片和文件）、派审查和预约审查、看审查结论并按意见修复、归档。
 
 它自己不跑任何东西，也没有官方服务器，只连你自己的 Navi。
 
@@ -66,6 +66,8 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   ReviewEntry / ReviewBoard   派审查、预约、按意见修复：此刻能不能点（同 web/src/free-workflow/reviewEntry.ts）；派出去、没回音时怎么核对
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
   Process / ProcessSteps  执行过程：每一回合哪几行、摆在哪儿、怎么说都由电脑算好（server/src/task-process/），点开再取一页步骤
+  Picture / Upload / Tray 附件：图片先转好压好、去掉位置，再一个个传；传完才算数；原件归那份草稿，换了连接再回来还在
+  Attachment              从会话原文里认出附件，取回来存成临时文件，看过的不再取；换电脑、换人各存各的
 App/    界面
   AppModel                现在连着哪儿；点了通知去哪儿
   Vault                   钥匙串里的地址、凭证和通知登记
@@ -77,6 +79,7 @@ App/    界面
   AvatarPainter           仓库里的 SVG 当不可信内容，在关了脚本和网络的网页里画成图
   TaskHead                任务页的标题那一块，手一滑收进顶栏；什么时候收、什么时候放在 Core/HeadRule
   TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
+  AttachButton / AttachmentViews   输入框旁的加号、要发的那一排、消息里的附件，几处共用
   ReviewSheet / ReviewRounds   派审查的表单；会话底下历轮的结论
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Tests/  Core 的测试
