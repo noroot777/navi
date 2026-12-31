@@ -287,9 +287,14 @@ function blockSettled(text: string, node: Node, span: [number, number]): boolean
  *   · 返回 0 = 整段正文就是一个还没写完的块,一个字都不能切。
  */
 export function stableBlockBoundary(text: string): number {
+  return stableCut(text).cut;
+}
+
+/** 同上。`definition` = 整截就是一条还能往下写的链接定义：短一截再看，它可能是一条定义加一段别的。 */
+export function stableCut(text: string): { cut: number; definition: boolean } {
   const root = parse(text);
-  if (!root) return 0; /* 解析不了就什么都别切 */
-  return boundaryOf(text, root);
+  if (!root) return { cut: 0, definition: true }; /* 解析不了就什么都别切 */
+  return { cut: boundaryOf(text, root), definition: root.children?.at(-1)?.type === "definition" };
 }
 
 function boundaryOf(text: string, root: Node): number {
@@ -298,6 +303,18 @@ function boundaryOf(text: string, root: Node): number {
   if (!last || !span) return text.length; /* 一个块都没有(纯空白):没什么要留的 */
   return blockSettled(text, last, span) ? text.length : span[0];
 }
+
+/** 每个顶层块的起止，按先后。 */
+export const blockSpans = (text: string): [number, number][] => (parse(text)?.children ?? []).flatMap((node) => {
+  const span = offsets(node);
+  return span ? [span] : [];
+});
+
+/** 正文第 `offset` 个字劈在哪个顶层块**中间**：那一块的起止。落在两块之间就是 null。 */
+export const blockAcross = (text: string, offset: number): [number, number] | null => splitBlock(blockSpans(text), offset);
+/** 同上，要问同一份正文好多处的：先切好块，别每问一处解析一遍。 */
+export const splitBlock = (spans: readonly [number, number][], offset: number): [number, number] | null =>
+  spans.find(([start, end]) => start < offset && offset < end) ?? null;
 
 /**
  * 「还等着后文才能成图」的那一处:`![a][r]` 在前、`[r]: path` 在后。

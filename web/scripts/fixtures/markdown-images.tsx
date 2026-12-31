@@ -15,7 +15,7 @@ import { ReviewReportBody } from "../../src/components/MarkdownBody.tsx";
 import { MarkdownBody } from "../../src/components/MarkdownBody.tsx";
 import { reportFileResolver } from "../../src/components/markdownPolicy.ts";
 import { IMAGE_SHAPES } from "./markdown-shapes.ts";
-import type { AgentContentSegment, AttachmentSource } from "../../src/task-detail/conversationSegments.ts";
+import type { AgentContentSegment, AttachmentSource } from "@navi/shared/conversation/conversationSegments";
 import "../../src/styles/global.css";
 
 const REPORT = [

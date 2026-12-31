@@ -88,7 +88,7 @@ function fingerprintOf(parts: string[]): string {
   return createHash("sha256").update(parts.join("\n")).digest("hex");
 }
 
-async function load(id: string): Promise<Stored | null> {
+export async function loadReceipt(id: string): Promise<Stored | null> {
   const row = (await execute({
     sql: "SELECT fingerprint, status, content_type, body, effect FROM request_receipts WHERE request_id = ?", args: [id],
   })).rows[0];
@@ -103,20 +103,26 @@ async function load(id: string): Promise<Stored | null> {
   };
 }
 
-async function begin(id: string, fingerprint: string, method: string, target: string): Promise<void> {
+/** `keep` = 不过期：除了这一行没有别处认得出它做过（斜杠命令，见 reply-once.ts），随任务一起删。 */
+export async function beginReceipt(id: string, fingerprint: string, method: string, target: string, keep = false): Promise<void> {
   const now = Date.now();
   if (now - prunedAt > 60 * 60_000) {
     prunedAt = now;
-    await execute({ sql: "DELETE FROM request_receipts WHERE started_at < ?", args: [new Date(now - KEEP_MS).toISOString()] });
+    await execute({ sql: "DELETE FROM request_receipts WHERE started_at < ? AND keep = 0", args: [new Date(now - KEEP_MS).toISOString()] });
   }
   await execute({
-    sql: "INSERT INTO request_receipts (request_id, fingerprint, method, path, owner, started_at) VALUES (?, ?, ?, ?, ?, ?)"
+    sql: "INSERT INTO request_receipts (request_id, fingerprint, method, path, owner, started_at, keep) VALUES (?, ?, ?, ?, ?, ?, ?)"
       + " ON CONFLICT(request_id) DO UPDATE SET owner = excluded.owner, started_at = excluded.started_at",
-    args: [id, fingerprint, method, target, INSTANCE_ID, new Date(now).toISOString()],
+    args: [id, fingerprint, method, target, INSTANCE_ID, new Date(now).toISOString(), keep ? 1 : 0],
   });
 }
 
-async function answer(id: string, status: number, contentType: string | null, body: string): Promise<void> {
+/** 不占这个号：下次照常执行。 */
+export async function dropReceipt(id: string): Promise<void> {
+  await execute({ sql: "DELETE FROM request_receipts WHERE request_id = ?", args: [id] });
+}
+
+export async function answerReceipt(id: string, status: number, contentType: string | null, body: string): Promise<void> {
   await execute({
     sql: "UPDATE request_receipts SET status = ?, content_type = ?, body = ?, answered_at = ? WHERE request_id = ?",
     args: [status, contentType, body, new Date().toISOString(), id],
@@ -165,29 +171,29 @@ export function requestReceipts(): MiddlewareHandler {
     let release!: () => void;
     running.set(id, new Promise<void>((resolve) => { release = resolve; }));
     try {
-      const stored = await load(id);
+      const stored = await loadReceipt(id);
       if (stored && stored.fingerprint !== fingerprint) {
         return c.json({ error: "这个请求号已经用在另一个请求上，请求未执行" }, 409);
       }
       if (stored?.status != null) return replay(stored);
       if (stored?.effect != null) {
         // 业务提交了、答复没来得及记：记下的就是业务提交时写的那份。
-        await answer(id, 200, "application/json", stored.effect);
+        await answerReceipt(id, 200, "application/json", stored.effect);
         return replay({ status: 200, contentType: "application/json", body: stored.effect });
       }
       if (stored && !RECOVERABLE.test(url.pathname)) {
         return c.json({ error: REQUEST_OUTCOME_UNKNOWN, outcome: "unknown" }, 409);
       }
-      await begin(id, fingerprint, c.req.method, target);
+      await beginReceipt(id, fingerprint, c.req.method, target);
       await next();
       const response = c.res;
       // 里层答了「未执行」、或者是一条推送流（回放不了）：不占这个请求号，下次照常执行。
       if (response.headers.get("x-navi-undelivered") || response.headers.get("content-type")?.startsWith("text/event-stream")) {
-        await execute({ sql: "DELETE FROM request_receipts WHERE request_id = ?", args: [id] });
+        await dropReceipt(id);
         return;
       }
       try {
-        await answer(id, response.status, response.headers.get("content-type"), await response.clone().text());
+        await answerReceipt(id, response.status, response.headers.get("content-type"), await response.clone().text());
         c.header(NAVI_HEADERS.requestReceipt, await ledgerId());
       } catch (error) {
         // 记不下答复不拦这一次的答复，也不回账本号（这一次没记账）。之后带同一个请求号重试过来，按「没答完」处置。

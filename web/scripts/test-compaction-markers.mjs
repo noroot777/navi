@@ -7,10 +7,10 @@
 // 引用不转换，照原样留在正文里。
 // 跑:npm -w web run test:compaction-markers
 import assert from "node:assert/strict";
-import { COMPACTED, COMPACTING, COMPACT_SKIPPED } from "../src/lib/compaction.ts";
-import { liveLabel, pastSummary } from "../src/lib/executionWords.ts";
+import { COMPACTED, COMPACTING, COMPACT_SKIPPED } from "@navi/shared/conversation/compaction";
+import { liveLabel, pastSummary } from "@navi/shared/conversation/executionWords";
 import { hasExecutionNotice } from "../src/components/ExecutionTrace.tsx";
-import { awaitingAfterEvent, contentSegments } from "../src/task-detail/conversationSegments.ts";
+import { awaitingAfterEvent, contentSegments } from "@navi/shared/conversation/conversationSegments";
 import { buildConversationItems } from "../src/task-detail/conversationModel.ts";
 import { latestRunFacts } from "../src/task-detail/info/infoRunFacts.ts";
 

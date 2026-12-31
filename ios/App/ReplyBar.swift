@@ -20,7 +20,7 @@ struct ReplyBar: View {
     @FocusState private var typing: Bool
 
     private var text: Binding<String> { Binding { model.draft } set: { model.draft = $0 } }
-    private var ready: Bool { !model.draft.trimmed.isEmpty && !model.sending }
+    private var ready: Bool { model.ready }
     private var queues: Bool { task.status == .running || task.status == .queued }
 
     var body: some View {
@@ -30,6 +30,7 @@ struct ReplyBar: View {
             else {
                 if pileCount > 2 { folded } else if pileCount > 0 { pile }
                 suggestions
+                TrayStrip(tray: model.tray, desk: model.desk)
                 input
             }
         }
@@ -55,7 +56,7 @@ struct ReplyBar: View {
         .alert("丢弃这条待发送消息？", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), presenting: discarding) { message in
             Button("丢弃", role: .destructive) { Task { app.notice = await model.cancel(message, keep: false) } }
             Button("取消", role: .cancel) {}
-        } message: { Text($0.attachments > 0 ? "正文和 \($0.attachments) 个附件都不保留。" : "正文不保留，也不会放回输入框。") }
+        } message: { Text(!$0.attachments.isEmpty ? "正文和 \($0.attachments.count) 个附件都不保留。" : "正文不保留，也不会放回输入框。") }
     }
 
     private func hint(_ text: String) -> some View {
@@ -64,6 +65,7 @@ struct ReplyBar: View {
 
     private var input: some View {
         HStack(alignment: .bottom, spacing: 8) {
+            AttachButton(tray: model.tray, desk: model.desk).padding(.leading, -8).padding(.trailing, -4)
             TextField(queues ? "正在跑，发送后排队等它" : "回复", text: text, axis: .vertical)
                 .lineLimit(1...6)
                 .font(.callout)
@@ -196,27 +198,19 @@ struct ReplyBar: View {
     private func waiting(_ message: PendingMessage) -> some View {
         strip(message.mode == "queued" ? "square.stack" : message.mode == "after" ? "hourglass" : "clock") {
             Text(message.waitText).foregroundStyle(Theme.muted).monospacedDigit()
-            Text(message.text.isEmpty ? "[附件]" : UserText.display(message.text)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            if message.attachments > 0 { Label("\(message.attachments)", systemImage: "paperclip").labelStyle(.titleAndIcon).font(.caption2).foregroundStyle(Theme.faint) }
+            Text(message.text.isEmpty ? "[附件]" : UserText(message.text).text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            if !message.attachments.isEmpty { Label("\(message.attachments.count)", systemImage: "paperclip").labelStyle(.titleAndIcon).font(.caption2).foregroundStyle(Theme.faint) }
             if message.fromMonitor {
                 small("取消这次唤醒，哨兵还在盯", "xmark") { Task { app.notice = await model.cancel(message, keep: false) } }
             } else if message.forReview {
                 Text("给审查的").foregroundStyle(Theme.faint).padding(.trailing, 12)
             } else {
                 HStack(spacing: 0) {
-                    small("撤回，放回输入框", "arrow.uturn.backward") { withdraw(message) }
+                    small("撤回，放回输入框", "arrow.uturn.backward") { Task { app.notice = await model.cancel(message, keep: true) } }
                     small("丢弃", "trash") { discarding = message }
                 }
             }
         }
-    }
-
-    private func withdraw(_ message: PendingMessage) {
-        guard message.attachments == 0 else {
-            app.notice = Notice("这条得到电脑上撤回", "它带了 \(message.attachments) 个附件，手机上的输入框放不下。消息还排着，没有动。")
-            return
-        }
-        Task { app.notice = await model.cancel(message, keep: true) }
     }
 }
 

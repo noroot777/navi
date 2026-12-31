@@ -57,7 +57,7 @@ export type ChatMessageStatus = "queued" | "running" | "done" | "failed" | "stop
 
 /**
  * 一条聊天回复的「执行过程」里的一行(工具 / 思考 / 异常)。形状跟主会话那份
- * (web 的 `lib/executionTrace.ts` `ExecutionEvent`)对齐，两边共用同一个折叠块组件，
+ * (`conversation/executionTrace.ts` 的 `ExecutionEvent`)对齐，两边共用同一个折叠块组件，
  * 标签也用同一套词(思考 → 「思考过程」，异常 → 直接拿报错当标签)。
  */
 export interface ChatTraceEvent {

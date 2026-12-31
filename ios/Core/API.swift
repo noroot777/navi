@@ -23,7 +23,7 @@ struct API: Sendable {
         _ = try await client.data(client.request(method, path, body: body, timeout: timeout))
     }
 
-    private func id(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? value }
+    func id(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? value }
 
     // MARK: 我是谁
 
@@ -51,6 +51,10 @@ struct API: Sendable {
     /// 改个设置电脑上当场就好；等的时候界面锁着，断了线别让人等五分钟。
     func setWorktreeDefault(_ projectId: String, _ on: Bool) async throws { try await tell("PATCH", "/projects/\(id(projectId))", ["useWorktreeDefault": on], timeout: Client.readTimeout) }
     func branches(_ projectId: String) async throws -> Branches { try await get("/projects/\(id(projectId))/branches") }
+    /// 项目头像那张图。带上版本，跟网页要的是同一个地址。
+    func avatar(_ projectId: String, _ image: AvatarImage) async throws -> Data {
+        try await client.data(client.request("GET", "/projects/\(id(projectId))/avatar-image", query: ["src": image.source.rawValue, "v": image.version]))
+    }
     func fetchRemotes(_ projectId: String) async throws { try await tell("POST", "/projects/\(id(projectId))/git/fetch", ["remote": nil as String?]) }
 
     // MARK: 任务
@@ -60,6 +64,7 @@ struct API: Sendable {
         var groupId: String?
         var title: String
         var body: String
+        var attachments: [String] = []
         var mode = "single"
         var agentType: String
         var executorId: String?
@@ -98,8 +103,9 @@ struct API: Sendable {
         return try await send("POST", "/projects/\(id(projectId))/workspaces/discard", Body(taskId: task, worktree: leftover.path != nil, branch: leftover.branch != nil))
     }
 
-    func reply(_ task: String, _ text: String, at: Date? = nil, key: String? = nil) async throws -> ReplyResult {
-        try await send("POST", "/tasks/\(id(task))/reply", ["text": text, "sendAt": at.map(Instant.iso), "clientKey": key].compactMapValues { $0 })
+    func reply(_ task: String, _ text: String, attachments: [String] = [], at: Date? = nil, key: String? = nil) async throws -> ReplyResult {
+        struct Body: Encodable { var text: String; var attachments: [String]?; var sendAt: String?; var clientKey: String? }
+        return try await send("POST", "/tasks/\(id(task))/reply", Body(text: text, attachments: attachments.isEmpty ? nil : attachments, sendAt: at.map(Instant.iso), clientKey: key))
     }
     func answer(_ task: String, _ answer: Answer) async throws -> AnswerResult { try await send("POST", "/tasks/\(id(task))/answer", answer) }
     func schedule(_ task: String) async throws -> Schedule { try await get("/tasks/\(id(task))/schedule") }
@@ -114,6 +120,15 @@ struct API: Sendable {
         String(decoding: try await client.data(client.request("GET", "/sessions/\(id(session))/output")), as: UTF8.self)
     }
     func notices(_ session: String) async throws -> [SessionNotice] { try await list("/sessions/\(id(session))/notices") }
+    /// 执行过程，只回跟手上那份（`have`）不一样的。老电脑没有这个接口。
+    func process(_ task: String, have: String?) async throws -> ProcessOutline.Reply { try await get("/tasks/\(id(task))/process", ["have": have]) }
+    /// `from` 不给就是最后那一页。
+    func steps(_ task: String, _ key: ProcessKey, from: Int?, count: Int) async throws -> ProcessPage {
+        try await get("/tasks/\(id(task))/process/steps", ["turn": key.turn, "line": key.line, "from": from.map { String($0) }, "count": String(count)])
+    }
+    func step(_ task: String, _ key: ProcessKey, _ row: String) async throws -> ProcessDetail {
+        try await get("/tasks/\(id(task))/process/step", ["turn": key.turn, "line": key.line, "id": row])
+    }
     func pending(_ task: String) async throws -> [PendingMessage] { try await list("/tasks/\(id(task))/scheduled-messages") }
     func cancelPending(_ message: String) async throws { try await tell("DELETE", "/scheduled-messages/\(id(message))") }
     func monitors(_ task: String) async throws -> [Monitor] { try await list("/tasks/\(id(task))/monitors") }

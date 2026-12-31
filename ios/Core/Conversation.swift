@@ -3,9 +3,17 @@ import Foundation
 /// 会话画成的一行行。
 struct ConversationRow: Identifiable, Equatable, Sendable {
     enum Content: Equatable, Sendable {
-        case agent(source: String, blocks: [Markdown.Block], speaker: String, start: Date?, end: Date?)
-        case user(String, at: Date?)
+        /// `source` 是露在外面的正文，长按选字用。
+        case agent(source: String, parts: [Part], speaker: String, start: Date?, end: Date?)
+        case user(UserText, at: Date?)
         case notes([Note])
+    }
+
+    /// 一颗气泡里的一截。
+    enum Part: Equatable, Sendable {
+        case prose([Markdown.Block])
+        case process(ProcessKey, ProcessOutline.Line)
+        case plan(ProcessKey, [Markdown.Block], source: String)
     }
 
     struct Note: Equatable, Sendable {
@@ -33,15 +41,28 @@ enum Conversation {
         var time: Date
     }
 
-    static func rows(_ sources: [Source], taskEndedAt: Date?) -> [ConversationRow] {
+    /// `process` = 电脑排好的执行过程；没有（老电脑）就只有正文。
+    static func rows(_ sources: [Source], process: ProcessOutline? = nil, taskEndedAt: Date?) -> [ConversationRow] {
+        let turns = Dictionary(grouping: process?.turns ?? [], by: \.sessionId)
         // 最后一段没写收口时刻时看会话自己的收尾，再不然任务的；都没有就是还在说。
-        foldNotes(interleave(sources.map { thread($0, end: $0.session.endedAt ?? taskEndedAt) }))
+        return foldNotes(interleave(sources.map { thread($0, turns[$0.session.id] ?? [], end: $0.session.endedAt ?? taskEndedAt) }))
     }
 
-    private static func thread(_ source: Source, end: Date?) -> [Piece] {
+    private struct Bubble {
+        var turn: ProcessOutline.Turn?
+        var text: String
+        var id: String
+        var start: Date?
+        var end: Date?
+    }
+
+    /// 一回合从哪儿到哪儿，有执行过程的听电脑的：哪几段归它、哨兵叫醒并没并进来，它那边已经排过一遍。别的照自己的规则。
+    private static func thread(_ source: Source, _ turns: [ProcessOutline.Turn], end: Date?) -> [Piece] {
         let session = source.session
+        let owner = Dictionary(turns.flatMap { turn in turn.segments.map { ($0, turn) } }, uniquingKeysWith: { $1 })
+        var silent = turns.filter(\.segments.isEmpty)
         var pieces: [Piece] = []
-        var bubble: (text: String, id: String, start: Date?, end: Date?)?
+        var bubble: Bubble?
         // 旁注先攒着，等这颗气泡收口再吐出来：它砸在一段话中间纯属偶然。
         var asides: [Piece] = []
         var previous: Date?
@@ -53,45 +74,103 @@ enum Conversation {
             pieces.append(Piece(row: ConversationRow(id: "\(session.id)/\(id)", content: content, clientKeys: keys), time: time))
         }
         func close(next: Date?) {
-            if let done = bubble, !done.text.trimmed.isEmpty {
-                let end = (done.end ?? next).flatMap { $0 >= done.start ?? .distantPast ? $0 : nil }
-                add(done.id, .agent(source: done.text.trimmed, blocks: Markdown.parse(done.text), speaker: session.speaker, start: done.start, end: end), at: done.start)
+            if let done = bubble {
+                let (source, parts) = split(done.text, done.turn)
+                if !parts.isEmpty {
+                    let end = (done.end ?? next).flatMap { $0 >= done.start ?? .distantPast ? $0 : nil }
+                    add(done.id, .agent(source: source, parts: parts, speaker: session.speaker, start: done.start, end: end), at: done.start)
+                }
             }
             bubble = nil
             pieces += asides
             asides = []
         }
+        func open(_ turn: ProcessOutline.Turn) {
+            close(next: turn.at)
+            bubble = Bubble(turn: turn, text: "", id: "~\(turn.id)", start: turn.at, end: turn.endedAt)
+        }
+        /// 一段正文都没有的回合：排在第 `index` 段前面的那几个。
+        func speakless(before index: Int) {
+            while let next = silent.first, (next.after ?? -1) < index {
+                silent.removeFirst()
+                open(next)
+            }
+        }
 
-        for (index, segment) in Transcript.parse(source.output).enumerated() {
+        for (index, segment) in Transcript.numbered(source.output) {
+            speakless(before: index)
             let id = segment.seq.map { "#\($0)" } ?? "\(index)"
             let at = segment.at.flatMap(Instant.parse)
+            if let mine = owner[index] {
+                if bubble?.turn?.id != mine.id { open(mine) }
+                // 并进来的叫醒不是正文。
+                if segment.kind == .agent { bubble!.text += segment.raw ?? "\n\n\(segment.text)" }
+                turn = segment.turnStartedAt ?? turn
+                continue
+            }
+            // 落在一回合中间的话，跟旁注一样等它说完。
+            let inside = bubble?.turn?.segments.last.map { index < $0 } ?? false
             switch segment.kind {
             case .agent:
                 let ended = segment.endedAt.flatMap(Instant.parse)
-                if bubble != nil {
+                // 电脑上已经收口的那一回合不再往里接。
+                if bubble != nil, bubble?.turn?.endedAt == nil {
                     bubble!.text += segment.raw ?? "\n\n\(segment.text)"
                     if ended != nil { bubble!.end = ended }
                     continue
                 }
+                close(next: at)
                 // 一个回合的头一段从回合起点算，被插话劈开的后几段从自己开口算。
                 let opens = segment.turnStartedAt != nil && segment.turnStartedAt != turn
                 let start = opens ? segment.turnStartedAt.flatMap(Instant.parse) : at ?? previous ?? session.startedAt
                 turn = segment.turnStartedAt ?? turn
-                bubble = (segment.raw ?? segment.text, id, start, ended)
-            case .system where segment.aside == true && bubble != nil:
+                bubble = Bubble(text: segment.raw ?? segment.text, id: id, start: start, end: ended)
+            case .system where bubble != nil && (inside || segment.aside == true):
                 asides.append(Piece(row: ConversationRow(id: "\(session.id)/\(id)", content: note(segment.text, at)), time: at ?? time))
             case .system, .user:
                 close(next: at)
                 if segment.kind == .system || segment.bySystem == true { add(id, note(segment.text, at), at: at) }
-                else { add(id, .user(UserText.display(segment.text), at: at), at: at, keys: segment.clientKeys ?? []) }
+                else { add(id, .user(UserText(segment.text), at: at), at: at, keys: segment.clientKeys ?? []) }
                 if segment.aside != true, let at { previous = at }
             }
         }
+        speakless(before: .max)
         close(next: end)
-        for (index, notice) in source.notices.sorted(by: { $0.at < $1.at }).enumerated() {
+        // 还在跑的，上游在重试这类话写在它此刻那一行里了。
+        let notices = session.endedAt == nil && turns.contains { $0.endedAt == nil } ? [] : source.notices
+        for (index, notice) in notices.sorted(by: { $0.at < $1.at }).enumerated() {
             add("notice-\(index)", note(notice.text, Instant.parse(notice.at)), at: Instant.parse(notice.at))
         }
         return pieces
+    }
+
+    /// 正文按那几行过程摆的位置切开；收进过程里的那截不露在外面。
+    private static func split(_ text: String, _ turn: ProcessOutline.Turn?) -> (source: String, parts: [ConversationRow.Part]) {
+        var parts: [ConversationRow.Part] = []
+        var said: [String] = []
+        var rest = text[...]
+        var passed = 0
+        func say(_ prose: Substring) {
+            let prose = prose.trimmed
+            guard !prose.isEmpty else { return }
+            said.append(prose)
+            parts.append(.prose(Markdown.parse(prose)))
+        }
+        for line in turn?.lines ?? [] {
+            // 数的是看得见的字：接缝上有几个空行，两边不保证一样。
+            var cut = rest.startIndex
+            while cut < rest.endIndex, passed < line.chars {
+                let unit = rest.utf16[cut]
+                if unit != 0x20 && unit != 0x09 && unit != 0x0A && unit != 0x0D { passed += 1 }
+                cut = rest.utf16.index(after: cut)
+            }
+            if !line.folds { say(rest[..<cut]) }
+            rest = rest[cut...]
+            let key = ProcessKey(turn: turn!.id, line: line.id)
+            parts.append(line.plan.map { .plan(key, Markdown.parse($0), source: $0) } ?? .process(key, line))
+        }
+        say(rest)
+        return (said.joined(separator: "\n\n"), parts)
     }
 
     private static func note(_ text: String, _ at: Date?) -> ConversationRow.Content {
@@ -119,11 +198,17 @@ enum Conversation {
     }
 }
 
-/// 人说的话露给人看的样子：给智能体认的记号不露出来。
-enum UserText {
-    static func display(_ text: String) -> String {
-        let text = text.hasPrefix("【答复】\n") ? String(text.dropFirst(5)) : text
-        return Annotations.display(text) ?? text
+/// 人说的话露给人看的样子：给智能体认的记号不露出来，附件清单单独拿出来画。
+struct UserText: Equatable, Sendable {
+    var text: String
+    var attachments: [String]
+
+    init(text: String, attachments: [String]) { self.text = text; self.attachments = attachments }
+
+    init(_ raw: String) {
+        let (body, paths) = AttachmentText.parse(raw.hasPrefix("【答复】\n") ? String(raw.dropFirst(5)) : raw)
+        text = Annotations.display(body) ?? body
+        attachments = paths
     }
 }
 

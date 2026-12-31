@@ -17,8 +17,8 @@
  *     阅读推进的角标。把它们算进来，复制按钮闪一下、账目数字刷新就会把人拽到底。
  */
 import { isVisibleExecutionEvent } from "@navi/shared/native-work";
-import type { ExecutionEvent } from "../lib/executionTrace.ts";
-import type { AgentContentSegment } from "./conversationSegments.ts";
+import type { ExecutionEvent } from "@navi/shared/conversation/executionTrace";
+import type { AgentContentSegment } from "@navi/shared/conversation/conversationSegments";
 import type { ConversationItem } from "./conversationModel.ts";
 
 /** 每个字段一条「它贡献多少可读内容」。可选字段也必须登记（`-?`），漏一个就编译不过。 */
@@ -48,6 +48,8 @@ const EXECUTION_EVENT_SIZE: SizeTable<ExecutionEvent> = {
   detail: (value) => value.length,
   plan: (value) => value.text.length,
   at: () => 0,
+  // 身份，不是内容。
+  entry: () => 0,
   /* 子智能体那一格:只有 `type === "call"` 且没有 parentId 的才渲染成一行入口
      (shared 的 isVisibleExecutionEvent),那一行的字由上面的 label/detail 带出;
      卡片里的内容在子智能体抽屉里,由 NativeAgentConversation 自己的信号跟。 */

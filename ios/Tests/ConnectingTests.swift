@@ -94,6 +94,8 @@ struct ConnectingTests {
         let saved = Account(url: mac, credential: "tok", viaHub: false)
         #expect(try await knock([mac: .init(state: single, keys: ["tok"])], "192.168.1.5", saved: saved) == .connected(saved))
         #expect(try await knock([mac: .init(state: single)], "192.168.1.5", saved: saved) == .pair(url: mac, ticket: ticket), "被移除了：重新配对")
+        let old = Account(url: mac, credential: "k", viaHub: false)
+        #expect(try await knock([mac: .init(state: multi, keys: ["k"])], "192.168.1.5", saved: old) == .connected(Account(url: mac, credential: "k", viaHub: false, user: "u")))
         let other = World(["http://192.168.1.6:4317": .init(state: single, keys: ["tok"])])
         _ = try await via(other).knock(#require(Address("192.168.1.6")), saved: saved)
         #expect(await !other.asked.contains { $0.hasSuffix("+key") })
@@ -126,7 +128,7 @@ struct ConnectingTests {
     }
 
     @Test func 填了key() async throws {
-        #expect(try await via(World([hubURL: .init(state: hub, keys: ["k"])])).submit(key: "k", to: hubURL, ask: .hub) == .connected(Account(url: hubURL, credential: "k", viaHub: true)))
+        #expect(try await via(World([hubURL: .init(state: hub, keys: ["k"])])).submit(key: "k", to: hubURL, ask: .hub) == .connected(Account(url: hubURL, credential: "k", viaHub: true, user: "u")), "记下这把 key 是谁的")
         #expect(try await via(World([mac: .init(state: single, keys: ["k"])])).submit(key: "k", to: mac, ask: .access) == .connected(Account(url: mac, credential: "k", viaHub: false)))
         await says("Hub 的管理员") { try await via(World([hubURL: .init(state: hub)])).submit(key: "bad", to: hubURL, ask: .hub) }
         await says("访问密钥不对") { try await via(World([mac: .init(state: single)])).submit(key: "bad", to: mac, ask: .access) }

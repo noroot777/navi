@@ -5,8 +5,8 @@
 // 切点是它 —— 于是整篇报告被折进过程，外面只剩收尾那一句。待办清单的 TaskUpdate
 // （载荷就是把某条划掉）是同一个毛病的另一副面孔。
 import assert from "node:assert/strict";
-import { splitTurnSegments } from "../src/task-detail/turnFold.ts";
-import { auxEvent } from "../src/task-detail/conversationSegments.ts";
+import { splitTurnSegments } from "@navi/shared/conversation/turnFold";
+import { auxEvent } from "@navi/shared/conversation/conversationSegments";
 
 const segment = (id, { markdown = "", events = [], attachments = [] } = {}) => ({ id, markdown, events, attachments });
 const tool = (label) => ({ kind: "tool", label });

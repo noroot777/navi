@@ -60,7 +60,10 @@ enum Transcript {
     }
 
     /// 被删掉的那几段不在结果里。
-    static func parse(_ output: String) -> [Segment] {
+    static func parse(_ output: String) -> [Segment] { numbered(output).map(\.segment) }
+
+    /// 每一段带上它在原文里是第几段。删掉的也占号，电脑说「第几段」按的就是这个数。
+    static func numbered(_ output: String) -> [(index: Int, segment: Segment)] {
         let lines = lines(output)
         var segments: [Segment] = []
         var buffer: [Substring] = []
@@ -128,7 +131,7 @@ enum Transcript {
             buffer.append(line)
         }
         flush()
-        return segments.filter { $0.seq != -1 }
+        return segments.enumerated().compactMap { $0.element.seq == -1 ? nil : ($0.offset, $0.element) }
     }
 
     /// 2026-08-31 之前，结算说明是直接写进正文的一段引用，紧贴在回合收口那一行前面。它是 Navi 说的，不是智能体说的。

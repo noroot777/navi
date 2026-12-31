@@ -11,7 +11,7 @@ import { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "../../src/styles/global.css";
 import { AgentTurnBody } from "../../src/components/AgentTurnBody.tsx";
-import { contentSegments } from "../../src/task-detail/conversationSegments.ts";
+import { contentSegments } from "@navi/shared/conversation/conversationSegments";
 import { conversationItemSize } from "../../src/task-detail/conversationContentSize.ts";
 import type { SessionTraceEntry } from "../../src/lib/api.ts";
 import { useStickToBottom } from "../../src/lib/useStickToBottom.ts";

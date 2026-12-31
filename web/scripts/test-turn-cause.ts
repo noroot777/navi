@@ -17,11 +17,11 @@ import { appendMonitorWake, type MonitorWakeEvent } from "@navi/shared/monitor-w
 import { RESUME_REASONS, type ResumeReason, type SystemResume } from "@navi/shared/system-resume";
 import { readSource } from "../../scripts/read-source.mjs";
 import { buildConversationItems, type ConversationItem, type TimelineEntry } from "../src/task-detail/conversationModel.ts";
-import { foldMonitorWakes } from "../src/task-detail/monitorWakeTurns.ts";
+import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
 import { conversationDebateRows } from "../src/task-detail/conversationDebateRows.ts";
 import { conversationSystemRows } from "../src/task-detail/conversationSystemRows.ts";
-import { turnCauseText } from "../src/task-detail/turnCause.ts";
+import { turnCauseText } from "@navi/shared/conversation/turnCause";
 import { teamFeedRows } from "../src/team/teamModel.ts";
 
 type Agent = Extract<ConversationItem, { kind: "agent" }>;

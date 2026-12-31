@@ -63,6 +63,7 @@ struct Client: Sendable {
     /// 经 Hub 看的是哪一台；每一条都带上（docs/hub.md 6.5）。
     var machineId: String?
     var transport: Transport = Client.live
+    var uploading: Uploading = Client.liveUpload
 
     /// 关掉 Tailscale 之后连接会一直挂着，不设就要一分钟才说得出「连不上」。
     static let probeTimeout: TimeInterval = 6
@@ -79,10 +80,12 @@ struct Client: Sendable {
         return URLSession(configuration: config)
     }()
 
-    static let live: Transport = { request in
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw NotNavi() }
-        return HTTPReply(status: http.statusCode, data: data, recorded: http.value(forHTTPHeaderField: "x-navi-request-receipt") != nil)
+    static let live: Transport = { try reply(try await session.data(for: $0)) }
+    static let liveUpload: Uploading = { try reply(try await session.upload(for: $0, fromFile: $1, delegate: UploadProgress($2))) }
+
+    private static func reply(_ answer: (data: Data, response: URLResponse)) throws -> HTTPReply {
+        guard let http = answer.response as? HTTPURLResponse else { throw NotNavi() }
+        return HTTPReply(status: http.statusCode, data: answer.data, recorded: http.value(forHTTPHeaderField: "x-navi-request-receipt") != nil)
     }
 
     func request(_ method: String = "GET", _ path: String, query: [String: String?] = [:], body: (some Encodable)? = nil as Bool?, timeout: TimeInterval? = nil) throws -> URLRequest {
@@ -105,8 +108,9 @@ struct Client: Sendable {
         return request
     }
 
-    func data(_ request: URLRequest) async throws -> Data {
-        let reply = try await transport(request)
+    func data(_ request: URLRequest) async throws -> Data { try accept(try await transport(request)) }
+
+    func accept(_ reply: HTTPReply) throws -> Data {
         if (200..<300).contains(reply.status) { return reply.data }
         if reply.status == 503, let offline = try? JSONDecoder().decode(HubOffline.self, from: reply.data), offline.hubOffline {
             throw HubOfflineError(body: offline)
@@ -132,4 +136,7 @@ extension Error {
         }
         return localizedDescription
     }
+
+    /// 送到没有说不准：断在路上，或者 Hub 没等到那台电脑的回音。
+    var unsure: Bool { self is URLError || [502, 504].contains((self as? APIError)?.status) }
 }

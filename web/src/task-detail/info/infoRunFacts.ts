@@ -1,6 +1,6 @@
 import type { ContextBreakdown, ContextUsage, Session } from "@navi/shared";
 import type { ConversationItem } from "../conversationModel.ts";
-import { COMPACTING, isCompactionEvent } from "../../lib/compaction.ts";
+import { COMPACTING, isCompactionEvent } from "@navi/shared/conversation/compaction";
 
 /**
  * 右侧「信息」格要的那几样「最近这一轮」的事实：上下文水位、它是哪条会话、此刻是不是正在

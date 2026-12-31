@@ -20,10 +20,10 @@ import { normalizeSessionNoteText } from "@navi/shared/session-notes";
 import { settleNoteQuestion, type QuestionRecord, type QuestionSource } from "@navi/shared/questions";
 import type { TimelineNotice, TimelineReviewSource } from "@navi/shared/timeline-notice";
 import { previewNoticeText } from "../lib/previewUrl.ts";
-import type { ConversationEventTone, ConversationEventVariant } from "./conversationNotes.ts";
-import { isWorkspaceRecoveryNote, verifyNoteOf } from "./conversationNotes.ts";
+import type { ConversationEventTone, ConversationEventVariant } from "@navi/shared/conversation/conversationNotes";
+import { isWorkspaceRecoveryNote, verifyNoteOf } from "@navi/shared/conversation/conversationNotes";
 import { pendingDisputeEvent } from "./systemNoticeModel.ts";
-import { legacyTier, quotesUserText } from "./legacyNoticeTable.ts";
+import { legacyTier, quotesUserText } from "@navi/shared/conversation/legacyNoticeTable";
 import {
   completeHeldText, monitorFinishedText, monitorReleasedText, monitorStartedText, noticeIconOf, plainPhrase,
   reviewWaitingText, type NoticeIcon,

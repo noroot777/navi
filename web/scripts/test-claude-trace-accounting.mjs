@@ -14,7 +14,7 @@
 // 1726 万，页面底部合计 81.09M 与右侧库里的 24.91M 自相矛盾）；跨 navi 会话行的线程更是
 // 永远凑不出这个恒等式。一条旧记录的含义不能随「以后会不会续聊」改变。
 import assert from "node:assert/strict";
-import { normalizedPersistedTrace } from "../src/task-detail/conversationTraceGroups.ts";
+import { normalizedPersistedTrace } from "@navi/shared/conversation/conversationTraceGroups";
 
 /** 实测会话 wkfsPOl_xgRe 的连续 result 行（modelUsage 四项求和）。 */
 const REAL = [

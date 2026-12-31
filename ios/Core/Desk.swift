@@ -18,6 +18,12 @@ final class Desk {
     /// 直连时是 nil。
     private(set) var machine: MachineRef?
     let drafts: Drafts
+    let files: AttachmentFiles
+    /// 那台电脑的附件放在哪个目录，认得出消息里的哪些路径能取回来看。用到才问，没问到的每拉一轮再问。
+    private(set) var uploads: String?
+    @ObservationIgnored private var wantsUploads = false
+    /// 老电脑没有这个接口，不用再问。
+    @ObservationIgnored private var hidesUploads = false
     /// 问过一次就记着的：装了哪些技能、能跑哪些模型。
     @ObservationIgnored var skills: [String: [Skill]] = [:]
     @ObservationIgnored var models: [String: ModelCatalog] = [:]
@@ -52,7 +58,17 @@ final class Desk {
         self.ran = ran
         self.machine = machine
         self.drafts = drafts
+        files = AttachmentFiles()
     }
+
+    func learnUploads() async {
+        guard uploads == nil, !hidesUploads else { return }
+        wantsUploads = true
+        do { uploads = try await api.uploadPlace().uploads } catch { hidesUploads = (error as? APIError)?.status == 404 }
+    }
+
+    /// 上回没问到的，图还写成文件名。跟内容变没变无关，每拉一轮补问一次。
+    func relearnUploads() async { if wantsUploads { await learnUploads() } }
 
     var project: Project? { projects.first { $0.id == projectId } }
     func task(_ id: String) -> TaskItem? { tasks.first { $0.id == id } }
@@ -92,6 +108,7 @@ final class Desk {
             if project == nil { projectId = self.projects.first?.id }
             loaded = true
             if trouble != nil { trouble = nil }
+            await relearnUploads()
             return nil
         } catch {
             guard turn > link, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return nil }
@@ -211,10 +228,31 @@ final class Desk {
 @MainActor @Observable
 final class Drafts {
     private var texts: [String: String] = [:]
+    @ObservationIgnored private var trays: [String: Tray] = [:]
+
+    /// 说不准送到没有的那一句，字和附件都放回了草稿：再发之前先看看它是不是已经到了。
+    struct Unsure { var key: String; var text: String; var paths: [String] }
+    @ObservationIgnored var unsure: [String: Unsure] = [:]
 
     subscript(key: String) -> String {
         get { texts[key] ?? "" }
         set { texts[key] = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// 跟着这份草稿的附件。
+    func tray(_ key: String) -> Tray {
+        if let found = trays[key] { return found }
+        let made = Tray()
+        trays[key] = made
+        return made
+    }
+
+    /// 都不要了，附件的原件一起删。
+    func clear() {
+        trays.values.forEach { $0.clear() }
+        texts = [:]
+        trays = [:]
+        unsure = [:]
     }
 
     /// 发成了，扔掉发出去的那一份；应答来之前又改成了别的就留着。

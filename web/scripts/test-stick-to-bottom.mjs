@@ -8,8 +8,8 @@
 import assert from "node:assert/strict";
 import { contentVersion, shouldStickToBottom, stickStateAfterScroll } from "../src/lib/useStickToBottom.ts";
 import { conversationItemSize, executionEventSize } from "../src/task-detail/conversationContentSize.ts";
-import { appendExecutionEvent } from "../src/lib/executionTrace.ts";
-import { contentSegments, segmentHasVisibleContent } from "../src/task-detail/conversationSegments.ts";
+import { appendExecutionEvent } from "@navi/shared/conversation/executionTrace";
+import { contentSegments, segmentHasVisibleContent } from "@navi/shared/conversation/conversationSegments";
 
 // 用户从底部按住滚动条向上拖时，pointerdown 会建立 detaching user intent。
 // 随后的 scroll 必须解除贴底；内容 resize/mutation 只能在 stuck=true 时补滚，

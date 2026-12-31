@@ -15,11 +15,11 @@ import assert from "node:assert/strict";
 import type { Session } from "@navi/shared";
 import { parseSessionTranscript } from "@navi/shared/session-output";
 import { buildConversationItems } from "../src/task-detail/conversationModel.ts";
-import { foldMonitorWakes } from "../src/task-detail/monitorWakeTurns.ts";
+import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
 import { conversationFeedRows } from "../src/task-detail/conversationReviewLanes.ts";
 import { conversationDebateRows } from "../src/task-detail/conversationDebateRows.ts";
 import { conversationSystemRows } from "../src/task-detail/conversationSystemRows.ts";
-import { crashedTurns } from "../src/task-detail/turnFailure.ts";
+import { crashedTurns } from "@navi/shared/conversation/turnFailure";
 
 const line = (turn: Record<string, unknown>) => `\x1e${JSON.stringify(turn)}\n`;
 const NO_DONE = "回合正常结束,但本回合内没有收到 complete_task 完成确认,任务记为未完成(failed)。可在下方继续对话让它补完。";

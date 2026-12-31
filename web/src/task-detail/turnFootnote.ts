@@ -12,7 +12,7 @@
 // 「现在」，这时坏消息字前才有一颗小圆点（`live`）。
 import type { ConversationItem } from "./conversationModel.ts";
 import type { TurnReceipt } from "./conversationSystemRows.ts";
-import { verifyMarkOf } from "./conversationNotes.ts";
+import { verifyMarkOf } from "@navi/shared/conversation/conversationNotes";
 import type { ConversationReviewLane, ReviewLaneConclusion } from "./conversationReviewLanes.ts";
 import {
   reviewVerdictText, reviewVerdictTone, type NoticeTopic, type NoticeView, type ReviewVerdictWord,

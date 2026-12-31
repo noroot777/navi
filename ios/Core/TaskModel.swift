@@ -16,14 +16,19 @@ final class TaskModel {
     let id: String
     let desk: Desk
 
-    private(set) var body: String?
+    private(set) var body: UserText?
     private(set) var lines: [ConversationLine] = []
+    private(set) var stretches: [Stretch] = []
     /// 会话读成过一次没有。没读成之前，空的不等于「还没有输出」。
     private(set) var loaded = false
     private(set) var problem: String?
+    /// 等它开口的那一段写什么。
+    private(set) var thinking: String?
+    /// 点开了哪几行执行过程。
+    let steps: ProcessSteps
     private(set) var pending: [PendingMessage] = []
     /// 刚发的那句已经画在会话里，等它开跑的这一小会儿不再排一遍。
-    var waiting: [PendingMessage] { pending.filter { UserText.display($0.text).trimmed != echo?.text } }
+    var waiting: [PendingMessage] { pending.filter { UserText(text: UserText($0.text).text, attachments: $0.attachments) != echo?.said } }
     private(set) var monitors: [Monitor] = []
     /// 还会到点再跑的那条定时。
     private(set) var schedule: Schedule?
@@ -37,7 +42,7 @@ final class TaskModel {
     private var answered: String?
 
     struct Echo: Equatable {
-        var text: String
+        var said: UserText
         /// 发的时候会话里有几句人说的。
         var after: Int
         /// 发的时候带的凭据；答提问的那种没有。
@@ -50,13 +55,16 @@ final class TaskModel {
     }
 
     @ObservationIgnored private var sources: [Conversation.Source] = []
-    @ObservationIgnored private var drawn: (sources: [Conversation.Source], end: Date?)?
+    @ObservationIgnored private var process: ProcessOutline?
+    /// 那台电脑还不会给执行过程：问过一次就不再问，会话照常。
+    @ObservationIgnored private var processless = false
+    @ObservationIgnored private var drawn: (sources: [Conversation.Source], turns: [ProcessOutline.Turn]?, end: Date?)?
     @ObservationIgnored private var userTurns = 0
     /// 正文只有单取这条任务时才有，列表再新也不顶它：另算先后。
     @ObservationIgnored private var bodyReads = Reads()
     @ObservationIgnored private var talk = Reads()
-    /// 每条会话的正文是哪一趟读来的；`unsure` 及以前读的不再接着用。
-    @ObservationIgnored private var fetched: [String: Int] = [:]
+    /// 每条会话的正文是哪一趟读来的、当时是哪一版；`unsure` 及以前读的不再接着用。
+    @ObservationIgnored private var fetched: [String: (turn: Int, version: String?)] = [:]
     @ObservationIgnored private var unsure = 0
     @ObservationIgnored private var pendingReads = Reads()
     @ObservationIgnored private var monitorReads = Reads()
@@ -73,6 +81,7 @@ final class TaskModel {
     init(id: String, desk: Desk) {
         self.id = id
         self.desk = desk
+        steps = ProcessSteps { [api = desk.api] in try await api.steps(id, $0, from: $1, count: $2) }
         review = desk.review(id)
     }
 
@@ -118,8 +127,9 @@ final class TaskModel {
         do {
             let full = try await api.task(id)
             var item = full.item
-            let text = item.body
+            let text = item.body.map { UserText($0) }
             item.body = nil
+            if text?.attachments.isEmpty == false { await desk.learnUploads() } else { await desk.relearnUploads() }
             // 停没停在检查点跟着这一份状态走：先放好，入口才不会在两样之间闪一下。
             if bodyReads.land(mine) {
                 if review.hold != full.hold { review.hold = full.hold }
@@ -134,14 +144,19 @@ final class TaskModel {
     }
 
     /// 平时收了尾的会话不重读。`all` = 手上的都不作数了：这之前读的（包括还在途的那几趟）谁也别再接着用。
-    private func pull(all: Bool) async {
+    func pull(all: Bool) async {
         if all { unsure = talk.issued }
         let turn = talk.begin()
         do {
+            // 过程先到手再读正文：它说的「第几段」，正文里一定已经有了。
+            async let outline = outline()
             let sessions = try await api.sessions(id)
+            let (process, missed) = await outline
             let read = fetched, usable = unsure
             let held = Dictionary(sources.map { ($0.session.id, $0) }, uniquingKeysWith: { $1 })
-            let had = held.filter { read[$0.key] ?? 0 > usable }
+            // 电脑说得出版本的，不是这一版就重读；老电脑说不出，等下一次整个重读。
+            let texts = process?.texts
+            let had = held.filter { id, _ in read[id].map { $0.turn > usable && (texts == nil || $0.version != nil && $0.version == texts?[id]) } ?? false }
             let api = api
             let found = try await withThrowingTaskGroup(of: (Int, Conversation.Source).self) { group in
                 for (index, session) in sessions.enumerated() {
@@ -161,11 +176,16 @@ final class TaskModel {
             }
             guard talk.land(turn) else { return }
             sources = found
-            fetched = Dictionary(found.map { ($0.session.id, had[$0.session.id] == $0 ? read[$0.session.id] ?? turn : turn) }, uniquingKeysWith: { $1 })
+            self.process = process
+            fetched = Dictionary(found.map { one in
+                let id = one.session.id
+                return (id, (had[id] == one ? read[id] : nil) ?? (turn, texts?[id]))
+            }, uniquingKeysWith: { $1 })
             await draw()
             loaded = true
-            stale = false
+            stale = missed
             if problem != nil { problem = nil }
+            if let process { await steps.follow(process) }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), talk.land(turn) else { return }
             stale = true
@@ -174,23 +194,45 @@ final class TaskModel {
         }
     }
 
+    /// 此刻的执行过程。`missed` = 这一趟没读到，还是手上那份。
+    private func outline() async -> (ProcessOutline?, missed: Bool) {
+        guard !processless else { return (nil, false) }
+        let held = process
+        do {
+            let reply = try await api.process(id, have: held?.cursor)
+            if let next = (held ?? ProcessOutline()).taking(reply) { return (next, false) }
+            // 接不上手上那份：整份再要一次。
+            return (ProcessOutline().taking(try await api.process(id, have: nil)), false)
+        } catch {
+            // 没有这个接口：直接连是 404，经 Hub 是 403，再不然答的不是这回事。
+            if error is NotNavi || [403, 404].contains((error as? APIError)?.status) { processless = true; return (nil, false) }
+            return (held, true)
+        }
+    }
+
     private func draw() async {
-        let now = sources, end = task?.endedAt
-        if let drawn, drawn.sources == now, drawn.end == end { return }
-        drawn = (now, end)
-        let made = await Self.compose(now, end)
-        guard let drawn, drawn.sources == now, drawn.end == end else { return }
+        let now = sources, process = process, end = task?.endedAt
+        if thinking != process?.waiting { thinking = process?.waiting }
+        if let drawn, drawn.sources == now, drawn.turns == process?.turns, drawn.end == end { return }
+        drawn = (now, process?.turns, end)
+        let made = await Self.compose(now, process, end)
+        // 先知道附件放在哪儿再画，图不会先冒成一个文件名。
+        if made.lines.contains(where: { if case .user(let said, _) = $0.content { !said.attachments.isEmpty } else { false } }) { await desk.learnUploads() }
+        guard let drawn, drawn.sources == now, drawn.turns == process?.turns, drawn.end == end else { return }
         lines = made.lines
+        stretches = made.stretches
         let heard = made.userTurns > userTurns
         userTurns = made.userTurns
         // 排着的那条多半就是刚进会话的这一句，别等慢拍再收走。
         if heard, !pending.isEmpty { Task { await loadSide(review: false) } }
         if let echo, echo.recorded(turns: made.userTurns, keys: made.keys) { self.echo = nil }
+        forgetSent(made.keys)
     }
 
-    @concurrent private static func compose(_ sources: [Conversation.Source], _ end: Date?) async -> (lines: [ConversationLine], userTurns: Int, keys: Set<String>) {
-        let rows = Conversation.rows(sources, taskEndedAt: end)
-        return (ConversationLine.lines(rows), rows.count { if case .user = $0.content { true } else { false } }, Set(rows.flatMap(\.clientKeys)))
+    @concurrent private static func compose(_ sources: [Conversation.Source], _ process: ProcessOutline?, _ end: Date?) async -> (lines: [ConversationLine], stretches: [Stretch], userTurns: Int, keys: Set<String>) {
+        let rows = Conversation.rows(sources, process: process, taskEndedAt: end)
+        let lines = ConversationLine.lines(rows)
+        return (lines, Stretch.cut(lines), rows.count { if case .user = $0.content { true } else { false } }, Set(rows.flatMap(\.clientKeys)))
     }
 
     /// 几样各认各的先后：刚取消的那条、刚停的那个，不会被早先发出去的读取带回来。
@@ -205,7 +247,10 @@ final class TaskModel {
         async let schedule = timed ? try? api.schedule(id) : nil
         async let review: Void? = reviewing ? self.review.load() : nil
         let (p, m, s, _) = await (pending, monitors, schedule, review)
-        if let p, pendingReads.land(turns.pending), self.pending != p { self.pending = p }
+        if let p, pendingReads.land(turns.pending) {
+            if self.pending != p { self.pending = p }
+            forgetSent(Set(p.compactMap(\.clientKey)))
+        }
         if let m = m?.filter(\.running), monitorReads.land(turns.monitors), self.monitors != m { self.monitors = m }
         if !timed || s != nil, scheduleReads.land(turns.schedule) {
             let now = s?.enabled == true ? s : nil
@@ -220,25 +265,75 @@ final class TaskModel {
         get { desk.drafts[draftKey] }
         set { desk.drafts[draftKey] = newValue }
     }
+    var tray: Tray { desk.drafts.tray(draftKey) }
+    /// 有话可发，附件也都传完了。
+    var ready: Bool { !(draft.trimmed.isEmpty && tray.isEmpty) && tray.settled && !sending }
 
     private func restore(_ text: String) {
+        guard !text.isEmpty else { return }
         let typed = draft
         draft = typed.trimmed.isEmpty ? text : "\(text)\n\n\(typed)"
     }
 
-    /// 发出去；`at` 是定时的那个时刻。没发成，字放回输入框。
+    /// 刚才说不准的那一句其实到了：放回来的那份还没动过，就收走。
+    private func forgetSent(_ keys: Set<String>) {
+        guard !sending, let last = desk.drafts.unsure[draftKey], keys.contains(last.key) else { return }
+        desk.drafts.unsure[draftKey] = nil
+        guard draft.trimmed == last.text, tray.paths == last.paths, tray.settled else { return }
+        draft = ""
+        Tray.release(tray.take())
+    }
+
+    /// 带这个凭据的那一句到了电脑没有：不是在会话里，就是还排着。
+    private func landed(_ key: String) async throws -> Bool {
+        if try await api.pending(id).contains(where: { $0.clientKey == key }) { return true }
+        for session in try await api.sessions(id) where Transcript.parse(try await api.output(session.id)).contains(where: { $0.clientKeys?.contains(key) == true }) { return true }
+        return false
+    }
+
+    /// 说不准的那一句问出来是到了，跟当场就有回音的一样收尾。
+    private func arrived(_ key: String, _ files: [Tray.Item]) async {
+        desk.drafts.unsure[draftKey] = nil
+        Tray.release(files)
+        await reload()
+        if !pending.contains(where: { $0.clientKey == key }) { desk.ran() }
+    }
+
+    private func reload() async {
+        async let list = desk.refresh()
+        async let talk: Void = pull(all: true)
+        async let side: Void = loadSide(review: false)
+        _ = await (list, talk, side)
+    }
+
+    /// 发出去；`at` 是定时的那个时刻。没发成，字和附件放回输入框。
     func send(at: Date? = nil) async -> Notice? {
-        let text = draft.trimmed
-        guard !text.isEmpty, !sending else { return nil }
+        guard ready else { return nil }
+        let text = draft.trimmed, files = tray.take(), paths = files.compactMap(\.path)
         sending = true
         defer { sending = false }
         commandResult = nil
         draft = ""
+        // 上回这一句断在路上、说不准到了没有：还是原来那个凭据，先看它到了没有，免得说两遍。
+        let last = desk.drafts.unsure[draftKey].flatMap { $0.text == text && $0.paths == paths ? $0 : nil }
+        var key = last?.key ?? UUID().uuidString
         // 在跑的时候发的会先排着，没真发出去就不贴进会话。
-        let key = UUID().uuidString
-        if at == nil, task?.isLive != true { echo = Echo(text: text, after: userTurns, key: key) }
+        if at == nil, task?.isLive != true { echo = Echo(said: UserText(text: text, attachments: paths), after: userTurns, key: key) }
         do {
-            let result = try await api.reply(id, text, at: at, key: key)
+            if last != nil, try await landed(key) {
+                await arrived(key, files)
+                return nil
+            }
+            // 刚查完它才到的，电脑按凭据认得出，只收一份；老电脑不认，靠上面那一查。
+            var result = try await api.reply(id, text, attachments: paths, at: at, key: key)
+            if last != nil, result.message?.canceled == true {
+                // 上回那份到了，后来又被取消：这回是重新说一遍。
+                key = UUID().uuidString
+                echo?.key = key
+                result = try await api.reply(id, text, attachments: paths, at: at, key: key)
+            }
+            desk.drafts.unsure[draftKey] = nil
+            Tray.release(files)
             if result.command == true {
                 echo = nil
                 // 写进会话的那一份要把会话重读一遍才看得到。
@@ -246,16 +341,21 @@ final class TaskModel {
             } else if result.scheduled == true {
                 echo = nil
                 pendingReads.wrote()
-                if let message = result.message, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
+                if let message = result.message, message.waiting, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
             } else { desk.ran() }
-            async let list = desk.refresh()
-            async let talk: Void = pull(all: true)
-            async let side: Void = loadSide(review: false)
-            _ = await (list, talk, side)
+            await reload()
             return nil
         } catch {
+            if error.unsure {
+                desk.drafts.unsure[draftKey] = Drafts.Unsure(key: key, text: text, paths: paths)
+                if (try? await landed(key)) == true {
+                    await arrived(key, files)
+                    return nil
+                }
+            }
             echo = nil
             restore(text)
+            tray.putBack(files)
             return Notice(at == nil ? "没发出去" : "没定上", error)
         }
     }
@@ -269,11 +369,8 @@ final class TaskModel {
         do {
             let result = try await api.answer(id, answer)
             answered = answer.questionOccurrence
-            if result.queued != true { echo = Echo(text: answer.answer, after: after) }
-            async let list = desk.refresh()
-            async let talk: Void = pull(all: true)
-            async let side: Void = loadSide(review: false)
-            _ = await (list, talk, side)
+            if result.queued != true { echo = Echo(said: UserText(text: answer.answer, attachments: answer.attachments ?? []), after: after) }
+            await reload()
             return nil
         } catch {
             // 多半是题已经换了：把新的那一问拿来。
@@ -282,13 +379,19 @@ final class TaskModel {
         }
     }
 
-    /// 从队列上取下来。`keep` = 把字放回输入框。
+    /// 从队列上取下来。`keep` = 把字和附件放回输入框。
     func cancel(_ message: PendingMessage, keep: Bool) async -> Notice? {
         do {
             try await api.cancelPending(message.id)
             pendingReads.wrote()
             pending.removeAll { $0.id == message.id }
-            if keep, !message.text.trimmed.isEmpty { restore(message.text.trimmed) }
+            if keep {
+                restore(message.text.trimmed)
+                if !message.attachments.isEmpty {
+                    await desk.learnUploads()
+                    tray.putBack(message.attachments, from: desk)
+                }
+            }
             return nil
         } catch {
             await loadSide(review: false)
@@ -329,7 +432,10 @@ struct ConversationLine: Identifiable, Equatable, Sendable {
         case head(speaker: String, start: Date?, end: Date?)
         /// `source` 是整段原文，长按选字用。
         case block(Markdown.Block, source: String)
-        case user(String, at: Date?)
+        case process(ProcessKey, ProcessOutline.Line)
+        /// 计划书的头一行，正文跟在后面。
+        case plan
+        case user(UserText, at: Date?)
         case notes([ConversationRow.Note])
     }
 
@@ -339,11 +445,27 @@ struct ConversationLine: Identifiable, Equatable, Sendable {
     static func lines(_ rows: [ConversationRow]) -> [ConversationLine] {
         rows.flatMap { row -> [ConversationLine] in
             switch row.content {
-            case .agent(let source, let blocks, let speaker, let start, let end):
-                [ConversationLine(id: row.id, content: .head(speaker: speaker, start: start, end: end))]
-                    + blocks.enumerated().map { ConversationLine(id: "\(row.id)/\($0.offset)", content: .block($0.element, source: source)) }
+            case .agent(let source, let parts, let speaker, let start, let end):
+                [ConversationLine(id: row.id, content: .head(speaker: speaker, start: start, end: end))] + lines(parts, source, row.id)
             case .user(let text, let at): [ConversationLine(id: row.id, content: .user(text, at: at))]
             case .notes(let notes): [ConversationLine(id: row.id, content: .notes(notes))]
+            }
+        }
+    }
+    private static func lines(_ parts: [ConversationRow.Part], _ source: String, _ row: String) -> [ConversationLine] {
+        // 正文接着数，不按截数：前面多出一行过程，后面那些行还是它们自己。
+        var count = 0
+        func blocks(_ blocks: [Markdown.Block], _ source: String) -> [ConversationLine] {
+            blocks.map { block in
+                defer { count += 1 }
+                return ConversationLine(id: "\(row)/\(count)", content: .block(block, source: source))
+            }
+        }
+        return parts.flatMap { part in
+            switch part {
+            case .prose(let prose): blocks(prose, source)
+            case .process(let key, let line): [ConversationLine(id: "\(row)/\(key.line)~", content: .process(key, line))]
+            case .plan(let key, let plan, let source): [ConversationLine(id: "\(row)/\(key.line)~", content: .plan)] + blocks(plan, source)
             }
         }
     }

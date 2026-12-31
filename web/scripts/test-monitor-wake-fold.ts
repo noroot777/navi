@@ -16,9 +16,9 @@ import assert from "node:assert/strict";
 import type { Session } from "@navi/shared";
 import { appendMonitorWake, type MonitorWakeEvent } from "@navi/shared/monitor-wake";
 import { buildConversationItems, type ConversationItem, type TimelineEntry } from "../src/task-detail/conversationModel.ts";
-import { foldMonitorWakes } from "../src/task-detail/monitorWakeTurns.ts";
-import { verifyNoteOf } from "../src/task-detail/conversationNotes.ts";
-import { splitTurnSegments } from "../src/task-detail/turnFold.ts";
+import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
+import { verifyNoteOf } from "@navi/shared/conversation/conversationNotes";
+import { splitTurnSegments } from "@navi/shared/conversation/turnFold";
 
 type Agent = Extract<ConversationItem, { kind: "agent" }>;
 const T0 = Date.parse("2026-11-13T02:00:00.000Z");

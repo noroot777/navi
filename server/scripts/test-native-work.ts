@@ -14,7 +14,7 @@ import { ClaudeChildActivity, CodexChildActivity } from "../src/executors/native
 import { parseSessionTrace } from "../src/transcript.js";
 import { buildConversationItems, type TimelineEntry } from "../../web/src/task-detail/conversationModel.ts";
 import { buildNativeWork } from "../../web/src/task-detail/nativeWorkModel.ts";
-import { isVisibleExecutionEvent } from "../../web/src/lib/executionTrace.ts";
+import { isVisibleExecutionEvent } from "@navi/shared/conversation/executionTrace";
 import { nativeAgentSegments } from "../../web/src/task-detail/nativeAgentSegments.ts";
 
 const at = "2026-09-08T01:00:00.000Z";

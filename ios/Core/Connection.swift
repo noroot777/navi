@@ -8,6 +8,7 @@ import Observation
 @MainActor @Observable
 final class Connection {
     let account: Account
+    let avatars: AvatarAlbum
     private(set) var desk: Desk? { didSet { if desk !== oldValue, !retired { moved() } } }
     /// 名下的电脑，先绑的在前；还没问到是 nil。
     private(set) var machines: [HubMachine]?
@@ -34,8 +35,9 @@ final class Connection {
     @ObservationIgnored private var applied = 0
 
     init(account: Account, remembered: MachineRef?, shelf: Shelf, transport: @escaping Transport = Client.live, remember: @escaping (MachineRef) -> Void = { _ in },
-         moved: @escaping () -> Void = {}, ran: @escaping () -> Void = {}) {
+         moved: @escaping () -> Void = {}, ran: @escaping () -> Void = {}, draw: @escaping AvatarAlbum.Draw = { _ in nil }) {
         self.account = account
+        avatars = AvatarAlbum(account: account, draw: draw)
         self.shelf = shelf
         self.transport = transport
         self.remember = remember
@@ -44,12 +46,16 @@ final class Connection {
         if account.viaHub { resuming = remembered } else { desk = makeDesk(nil) }
     }
 
-    /// 换了连接、断开了。还在途的应答只写回它自己，不再动外面的：页面、记着的电脑和项目、通知都是下一个连接的了。
-    func retire() { retired = true }
+    /// 换了连接、断开了。还在途的应答只写回它自己，不再动外面的：页面、记着的电脑和项目、通知、存在手机上的头像图都是下一个
+    /// 连接的了。
+    func retire() {
+        retired = true
+        avatars.close()
+    }
 
     private func makeDesk(_ machine: MachineRef?) -> Desk {
         let client = Client(base: account.url, credential: account.credential, machineId: machine?.id, transport: transport)
-        return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account.url, machine?.id),
+        return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account, machine?.id),
                     projectId: shelf.projects[machine?.id ?? ""], chose: { [weak self] in if let self, !retired { shelf.projects[machine?.id ?? ""] = $0 } },
                     ran: { [weak self] in if let self, !retired { ran() } })
     }
@@ -210,9 +216,9 @@ final class Shelf {
         self.keep = keep
     }
 
-    /// 草稿按「地址 + 哪台电脑」收着：凭证失效重新连一次，写了一半的还在。
-    func drafts(_ url: String, _ machine: String?) -> Drafts {
-        let key = "\(url)|\(machine ?? "")"
+    /// 草稿按「地址 + 谁 + 哪台电脑」收着：凭证失效重新连一次，写了一半的还在；换个人登录就看不到。
+    func drafts(_ account: Account, _ machine: String?) -> Drafts {
+        let key = "\(account.url)|\(account.user ?? "")|\(machine ?? "")"
         if let found = shelves[key] { return found }
         let made = Drafts()
         shelves[key] = made
@@ -220,5 +226,8 @@ final class Shelf {
     }
 
     /// 人自己断开了：下一个连进来的可能是别人。
-    func forgetDrafts() { shelves = [:] }
+    func forgetDrafts() {
+        shelves.values.forEach { $0.clear() }
+        shelves = [:]
+    }
 }

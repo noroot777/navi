@@ -18,6 +18,7 @@ import { acceptGateRuns, freeReviewDebateTurns, freeReviewDebates, freeReviewRou
 import { beginTaskRevocation, settleTaskRevocation } from "./claude-monitor-revoked.js";
 import { stopMonitorsForTask } from "./monitor-reclaim.js";
 import { stopAcceptGatesForTask } from "./accept-gate.js";
+import { dropReplyReceipts } from "./reply-once.js";
 import { deleteTaskSideChats } from "./chat/lifecycle.js";
 import { branchDeletionRejection, deleteTaskBranchRefs } from "./task-branch-plan.js";
 import { taskBusyRejection } from "./task-busy.js";
@@ -143,6 +144,7 @@ async function deleteTaskRows(taskId: string): Promise<void> {
     db.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, taskId)),
     db.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, taskId)),
     db.delete(scheduledMessages).where(eq(scheduledMessages.taskId, taskId)),
+    dropReplyReceipts(taskId),
     db.delete(monitors).where(eq(monitors.taskId, taskId)),
     // **`monitor_reclaim_debts` 刻意不在这里。** 那张表记的是「这个 pid 该停、但没停掉」,
     // 它的全部意义就是活得比任务久 —— 跟着任务一起删等于把唯一线索再丢一次(第 3 轮审查

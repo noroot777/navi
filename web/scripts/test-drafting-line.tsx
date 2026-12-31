@@ -5,7 +5,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { DraftingEvent as Drafting } from "@navi/shared";
 import { DraftingStrip } from "../src/components/DraftingStrip.tsx";
-import { draftingLabel } from "../src/lib/executionWords.ts";
+import { draftingLabel } from "@navi/shared/conversation/executionWords";
 
 const drafting = (tool: string, target?: string, chars = 8240): Drafting => ({
   kind: "drafting", tool, ...(target ? { target } : {}), chars, since: new Date(Date.now() - 95_000).toISOString(),

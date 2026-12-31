@@ -4,26 +4,29 @@ import SwiftUI
 /// 摊开后会很长的，给收起的入口标上 `.pinned()`，它就一直在屏幕上。
 struct Fold<Content: View>: View {
     @Binding var open: Bool
+    /// 摊开后也不到一屏高：点开时伸到屏幕底下去的那截，往上带到整个看得见。
+    var whole = false
     @ViewBuilder var content: (_ toggle: @escaping () -> Void) -> Content
     @Environment(FoldGround.self) private var ground
     @Environment(\.foldCeiling) private var ceiling
     @State private var top = FoldGround.Mark()
+    @State private var end = FoldGround.Mark()
 
     var body: some View {
         content(toggle)
             .coordinateSpace(.fold)
             .onGeometryChange(for: FoldGround.Spot.self) { FoldGround.Spot($0, .top) } action: { ground.saw(top, at: $0) }
+            .onGeometryChange(for: FoldGround.Spot.self) { FoldGround.Spot($0, .bottom) } action: { if whole { ground.saw(end, at: $0, of: open ? top : nil) } }
     }
 
     private func toggle() {
-        ground.turn(top, at: open ? max(top.spot.seen, ceiling) : top.spot.seen) { open.toggle() }
+        ground.turn(top, at: open || whole ? max(top.spot.seen, ceiling) : top.spot.seen) { open.toggle() }
     }
 }
 
 extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
     fileprivate static var fold: NamedCoordinateSpace { .named("fold") }
-    /// 滚动区里装着的全部内容。
-    static var foldPage: NamedCoordinateSpace { .named("foldPage") }
+    fileprivate static var foldPage: NamedCoordinateSpace { .named("foldPage") }
 }
 
 extension EnvironmentValues {
@@ -40,8 +43,21 @@ extension View {
         modifier(Glides(value: value, delay: delay, duration: duration))
     }
 
-    /// 装着 `Fold`、`GrowsAbove` 的滚动区。里面的内容整个标上 `.coordinateSpace(.foldPage)`。
+    /// 装着 `Fold`、`GrowsAbove` 的滚动区。里面的内容整个标上 `.foldPage`。
     func holdsFolds(_ ground: FoldGround) -> some View { modifier(HoldsFolds(ground: ground)) }
+
+    func foldPage(_ ground: FoldGround) -> some View { modifier(FoldPage(shift: ground.shift)) }
+}
+
+private struct FoldPage: ViewModifier {
+    var shift: FoldGround.Shift?
+
+    func body(content: Content) -> some View {
+        content.coordinateSpace(.foldPage).visualEffect { [shift] view, me in
+            guard let shift, let seen = me.bounds(of: .scrollView(axis: .vertical)), abs(seen.minY - shift.from) <= 1 else { return view.offset(y: 0) }
+            return view.offset(y: -shift.by)
+        }
+    }
 }
 
 private struct Pinned: ViewModifier {
@@ -71,11 +87,11 @@ private struct Glides<Value: Equatable>: ViewModifier {
     func body(content: Content) -> some View { content.animation(still ? nil : .snappy(duration: duration).delay(delay), value: value) }
 }
 
-/// 会自己变长的那一段懒加载内容。整个滚到屏幕上面以后，连高度带内容都停在那一刻，回到屏幕里、手也停稳了再换上最新的：看着底下的人
-/// 不该被它推走，而看不见的行高度是估的，一重排就来回跳。
+/// 会自己变长的那一段内容。整个滚到屏幕上面以后，连高度带内容都停在那一刻，回到屏幕里、手也停稳了再换上最新的：看着底下的人
+/// 不该被它推走。`loose` = 此刻没停着，高度改得动。
 struct GrowsAbove<Items, Content: View>: View {
     var items: Items
-    @ViewBuilder var content: (Items) -> Content
+    @ViewBuilder var content: (_ items: Items, _ loose: Bool) -> Content
     @Environment(FoldGround.self) private var ground
     @Environment(\.foldCeiling) private var ceiling
     @State private var kept: (items: Items, height: CGFloat)?
@@ -89,26 +105,28 @@ struct GrowsAbove<Items, Content: View>: View {
     }
 
     var body: some View {
-        content(kept?.items ?? items)
-            // 只能按顶对齐。按底对齐的话，它在哪儿要看它估了多高，估多高又看它在哪儿，会绕成死圈。
+        content(kept?.items ?? items, kept == nil)
             .frame(height: kept?.height, alignment: .top)
             .onGeometryChange(for: Shape.self) { [ceiling] in
                 let spot = FoldGround.Spot($0, .bottom)
                 return Shape(spot: spot, height: $0.size.height, gone: spot.seen < ceiling)
             } action: { shape in
                 ground.saw(end, at: shape.spot)
+                // 停到末尾外面的那一下，量到的不算数：马上会摆回来。
+                guard !ground.beyond else { return }
                 if gone != shape.gone { gone = shape.gone }
                 if gone, kept == nil, shape.height > 0 { kept = (items, shape.height) }
             }
-            .onChange(of: !gone && ground.still) {
-                guard $1, kept != nil else { return }
+            // 滚出去又滚回来可能赶在同一帧里，光看在不在屏幕上等不到变化，会一直停在那一刻。
+            .onChange(of: kept != nil && !gone && ground.still) {
+                guard $1 else { return }
                 kept = nil
                 ground.loosen(end)
             }
     }
 }
 
-/// 滚动区停在哪儿，都归它管。布局一变（开合、上面变长、懒加载的行重新估高）就摆回该停的地方，直到人自己滚走。
+/// 滚动区停在哪儿，都归它管。布局一变（开合、上面变长）就摆回该停的地方，直到人自己滚走。
 /// 看着没挪也要重下一次指令：系统滚完还会按最后一条指令再对一次位，那时布局已经变了的话，会被拉回旧地方。
 @MainActor @Observable
 final class FoldGround {
@@ -116,17 +134,25 @@ final class FoldGround {
     private(set) var held = false
     /// 手停稳了。
     private(set) var still = true
+    /// 正要滚的这一下。
+    fileprivate private(set) var shift: Shift?
     /// 存在 `HoldsFolds` 的 @State 里：放进这儿的话，系统滚一下就回写一次，回写又触发重画，绕成死圈。
     @ObservationIgnored fileprivate var position: Binding<ScrollPosition>?
     @ObservationIgnored private var aim: Aim? = .end
     /// 停到 `aim` 以后要做的那一下。
     @ObservationIgnored private var arrived: (() -> Void)?
     @ObservationIgnored private var seat = Seat()
+    /// 刚才的末尾在哪儿。懒加载的行一重估高度，末尾就来回跳，按旧末尾下的那条指令会晚一步才到。
+    @ObservationIgnored private var formerEnds: [(y: CGFloat, until: ContinuousClock.Instant)] = []
+    fileprivate var beyond: Bool { seat.beyond }
 
     private enum Aim {
         case end
         case mark(Mark, at: CGFloat)
     }
+
+    /// 内容先变，滚过去要等下一帧：还停在 `from` 的那一帧，整页先画在滚过去以后的样子，不闪。
+    struct Shift: Equatable { var from: CGFloat; var by: CGFloat }
 
     /// 一处的边。滚一下就变一次，不拿它重画。
     final class Mark { fileprivate(set) var spot = Spot() }
@@ -150,6 +176,9 @@ final class FoldGround {
         var room: CGFloat = 0
         /// 不满一屏的也算到底。
         var atEnd: Bool { height <= room + 1 || abs(y + room - height) <= 1 }
+        /// 停到末尾外面去了：输入框上那排附件一收，可视区变高，系统照旧位置补对一次就会这样。
+        var beyond: Bool { height > room + 1 && y - end > 1 }
+        var end: CGFloat { height - room }
 
         init() {}
         init(_ view: ScrollGeometry) {
@@ -190,6 +219,21 @@ final class FoldGround {
         if seat.atEnd { toEnd() } else { aim = .mark(end, at: end.spot.seen) }
     }
 
+    /// 刚点开的那一处（`top` 是它的头）还停在原地，底下伸到屏幕外了：改成把它的末尾停在屏幕底。
+    fileprivate func saw(_ end: Mark, at spot: Spot, of top: Mark?) {
+        saw(end, at: spot)
+        guard let top, arrived == nil, seat.room > 0, spot.seen > seat.room + 1, case .mark(let aimed, _) = aim, aimed === top else { return }
+        aim = .mark(end, at: seat.room)
+        go(end, to: seat.room)
+    }
+
+    /// 屏幕上面的内容变高或变矮了这么多，跟着滚过去，看着的不动。有该停的地方的，自己会摆回去。
+    func shift(by: CGFloat) {
+        guard aim == nil else { return }
+        shift = Shift(from: seat.y, by: by)
+        position?.wrappedValue.scrollTo(y: seat.y + by)
+    }
+
     fileprivate func saw(_ mark: Mark, at spot: Spot) {
         let laidOut = abs(spot.page - mark.spot.page) > 0.5
         mark.spot = spot
@@ -204,13 +248,20 @@ final class FoldGround {
     fileprivate func saw(_ now: Seat) {
         let before = seat
         seat = now
+        if let shift, abs(now.y - shift.from) > 1 { self.shift = nil }
         if held, arrived == nil, now.atEnd {
             // 人自己翻到底的，手还没停，不能下指令打断。
             if still { return toEnd() }
             held = false
         }
+        if now.end != before.end { formerEnds = formerEnds.suffix(7) + [(before.end, .now + .milliseconds(500))] }
         guard case .end = aim else { return }
-        if now.height != before.height { toEnd() } else if !now.atEnd, now.room == before.room { letGo() }
+        if now.height != before.height || now.beyond || late(now.y) { toEnd() } else if !now.atEnd, now.room == before.room { letGo() }
+    }
+
+    /// 是刚才那条指令晚到了，不是人滚的。
+    private func late(_ y: CGFloat) -> Bool {
+        !seat.atEnd && formerEnds.contains { abs($0.y - y) <= 1 && $0.until > .now }
     }
 
     private func go(_ mark: Mark, to place: CGFloat) {

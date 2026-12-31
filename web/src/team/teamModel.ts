@@ -2,7 +2,7 @@ import type { Group, Session, Task, TaskListItem, TaskStatus } from "@navi/share
 import { taskDisplayStatus } from "@navi/shared";
 import { mergeFeed, timeMs, type Batch, type FeedRow as SharedFeedRow } from "@navi/shared/team";
 import type { ConversationItem } from "../task-detail/conversationModel.ts";
-import { foldMonitorWakes } from "../task-detail/monitorWakeTurns.ts";
+import { foldMonitorWakes } from "@navi/shared/conversation/monitorWakeTurns";
 
 export type TeamFeedRow = SharedFeedRow<ConversationItem, Batch>;
 export type LeadTurn = { from: number; to: number | null };

@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { isVisibleExecutionEvent } from "../lib/executionTrace.ts";
+import { latestStop, planGroups } from "@navi/shared/conversation/turnLayout";
 import { useResourceRoots } from "../lib/resourceRoots.ts";
 import type { AgentContentSegment } from "../task-detail/conversationModel.ts";
-import { awaitingUpstream, segmentHasVisibleContent } from "../task-detail/conversationSegments.ts";
+import { awaitingUpstream, segmentHasVisibleContent } from "@navi/shared/conversation/conversationSegments";
 import { MessageAttachments } from "../task-detail/Attachments.tsx";
 import { turnDocument, type TurnStop } from "../task-detail/turnDocument.ts";
 import { ImagePreviewGroup } from "./ImagePreview.tsx";
@@ -103,12 +103,9 @@ export function AgentTurnBody({
     const shown = smooth.text.length;
     const stops = running ? turn.stops.filter((stop) => stop.offset <= shown) : turn.stops;
     // 还在飞的那一下,脉冲点只给**最后一个画得出东西的**步骤 —— 它就是此刻正在发生的那一步。
-    // 它后面已经在出正文了就谁都不给:同一时刻只有一个「活的」东西(run-4),卡在上游等回话除外。
-    const latest = running
-      ? stops.reduce((last, stop, index) => (stop.events.some(isVisibleExecutionEvent) ? index : last), -1)
-      : -1;
-    const writing = latest >= 0 && !awaiting && smooth.text.slice(stops[latest]!.offset).trim().length > 0;
-    const pulse = writing || drafted ? -1 : latest;
+    // 它后面已经在出正文了就谁都不给（见 latestStop）。
+    const latest = latestStop(stops, smooth.text, awaiting);
+    const pulse = running && latest.now && !drafted ? latest.index : -1;
     return {
       ...(smooth.marks.length ? { fresh: { marks: smooth.marks, now: performance.now() } } : {}),
       inserts: stops.map((stop, index) => ({
@@ -158,16 +155,11 @@ export function AgentTurnBody({
 }
 
 /* `awaiting` = 此刻正卡在上游等回话,只会落在脉冲那一步上(它就是正在发生的这一步):
-   折叠条上那句「正在重试」要常驻,见 lib/executionWords.ts 的 liveLabel。 */
+   折叠条上那句「正在重试」要常驻,见 executionWords.ts 的 liveLabel。 */
 function StopBody({ stop, bare, live, running, awaiting, since }: { stop: TurnStop; bare: boolean; live: boolean; running: boolean; awaiting: boolean; since?: string | null }) {
-  const groups: TurnStop["events"][] = [];
-  for (const event of stop.events) {
-    if (event.kind === "plan" || groups.at(-1)?.[0]?.kind === "plan" || !groups.length) groups.push([event]);
-    else groups.at(-1)!.push(event);
-  }
   return (
     <>
-      {groups.map((events, index) => events[0]?.plan
+      {planGroups(stop.events).map((events, index) => events[0]?.plan
         ? <ProposedPlan key={events[0].plan.id} plan={events[0].plan} running={live} />
         : bare ? <ExecutionEventList key={index} events={events} />
           : <ExecutionDetails key={index} events={events} running={running} awaiting={awaiting} since={since} />)}

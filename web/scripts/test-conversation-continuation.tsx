@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Task } from "@navi/shared";
 import { ConversationFeed } from "../src/task-detail/ConversationFeed.tsx";
 import type { ConversationItem } from "../src/task-detail/conversationModel.ts";
-import { takeTraceGroup } from "../src/task-detail/conversationTraceGroups.ts";
+import { takeTraceGroup } from "@navi/shared/conversation/conversationTraceGroups";
 import { TeamFeed } from "../src/team/TeamFeed.tsx";
 
 const at = "2026-08-14T02:42:00.000Z";

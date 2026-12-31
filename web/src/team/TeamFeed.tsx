@@ -26,8 +26,8 @@ import { isReviewSystemPrompt } from "../task-detail/systemNoticeModel.ts";
 import { durationBetween, formatInstant, parseAttachmentText } from "../task-detail/utils.ts";
 import { executorLabel, parseInbound, teamLeadLabel, workerStatusText, type InboundMessage, type TeamFeedRow } from "./teamModel.ts";
 import { MonitorWakeReply } from "../task-detail/MonitorWakeInput.tsx";
-import { turnCauseText } from "../task-detail/turnCause.ts";
-import { monitorWakeReplyIds } from "../task-detail/monitorWakeModel.ts";
+import { turnCauseText } from "@navi/shared/conversation/turnCause";
+import { monitorWakeReplyIds } from "@navi/shared/conversation/monitorWakeModel";
 import { conversationInputAnchor, conversationInputs, REQUIREMENT_INPUT_ID, requirementAuthor } from "../task-detail/conversationInputs.ts";
 import { ReuseInputButton, type ReusableInput } from "../task-detail/ReuseInput.tsx";
 

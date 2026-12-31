@@ -68,7 +68,10 @@ struct TaskListView: View {
         }
         ToolbarItem(placement: .principal) {
             VStack(spacing: 0) {
-                Text(desk.project?.name ?? "Navi").font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 7) {
+                    if let project = desk.project { ProjectAvatarView(project: project, desk: desk, size: 22) }
+                    Text(desk.project?.name ?? "Navi").font(.headline).lineLimit(1).accessibilityAddTraits(.isHeader)
+                }
                 if let name = connection.spokenName {
                     Button { sheet = .machines } label: {
                         HStack(spacing: 3) {

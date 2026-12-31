@@ -5,7 +5,7 @@ struct NewTaskView: View {
     /// 建好了是哪条；跑不起来、没定上时带上原因。
     var onCreated: (String, Notice?) -> Void
 
-    enum Page: Hashable { case executor, model, batch(project: String), branch(project: String) }
+    enum Page: Hashable { case executor, model, project, batch(project: String), branch(project: String) }
 
     @Environment(\.dismiss) private var dismiss
     @State private var pages: [Page] = []
@@ -34,14 +34,15 @@ struct NewTaskView: View {
         self.onCreated = onCreated
         _choice = State(initialValue: ExecutorChoice(desk: desk))
         let kept = desk.drafts[Self.projectKey]
-        _projectId = State(initialValue: !desk.drafts[Self.bodyKey].isEmpty && desk.projects.contains { $0.id == kept } ? kept : desk.projectId)
+        _projectId = State(initialValue: !(desk.drafts[Self.bodyKey].isEmpty && desk.drafts.tray(Self.bodyKey).isEmpty) && desk.projects.contains { $0.id == kept } ? kept : desk.projectId)
     }
 
     private var text: Binding<String> { Binding { desk.drafts[Self.bodyKey] } set: { desk.drafts[Self.bodyKey] = $0; desk.drafts[Self.projectKey] = projectId ?? "" } }
+    private var tray: Tray { desk.drafts.tray(Self.bodyKey) }
     private var project: Project? { desk.projects.first { $0.id == projectId } }
     private var onBranch: Bool { project?.isRepo == true && (isolated ?? project?.useWorktreeDefault ?? true) }
     private var ready: Bool {
-        project != nil && !text.wrappedValue.trimmed.isEmpty && !busy && choice.roster?.isEmpty != true && (launch != .cron || rhythm != .custom || !typed.trimmed.isEmpty)
+        project != nil && !(text.wrappedValue.trimmed.isEmpty && tray.isEmpty) && tray.settled && !busy && choice.roster?.isEmpty != true && (launch != .cron || rhythm != .custom || !typed.trimmed.isEmpty)
     }
 
     var body: some View { ScrollViewReader(content: form) }
@@ -50,13 +51,18 @@ struct NewTaskView: View {
         NavigationStack(path: $pages) {
             Form {
                 Section {
-                    TextField("要它做什么", text: text, axis: .vertical).lineLimit(6...14).focused($writing)
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("要它做什么", text: text, axis: .vertical).lineLimit(6...14).focused($writing)
+                        TrayStrip(tray: tray, desk: desk)
+                        AttachButton(tray: tray, desk: desk).padding(.leading, -8)
+                    }
+                    .keepsTyping()
                 }
                 Section {
                     ExecutorRows(choice: choice)
                 } footer: { executorNote }
                 Section {
-                    Picker("项目", selection: $projectId) { ForEach(desk.projects) { Text($0.name).tag(String?.some($0.id)) } }.tint(Theme.muted)
+                    NavigationLink(value: Page.project) { ProjectChoice(desk: desk, project: project) }
                     if let project { NavigationLink(value: Page.batch(project: project.id)) { LabeledContent("分组", value: desk.batches.first { $0.id == batchId }?.label ?? "不分组") } }
                     if project?.isRepo == true {
                         Picker("在哪里改", selection: Binding { onBranch } set: { isolated = $0 }) {
@@ -94,6 +100,7 @@ struct NewTaskView: View {
                 switch page {
                 case .executor: ExecutorPage(choice: choice)
                 case .model: ModelPage(choice: choice)
+                case .project: ProjectPage(desk: desk, picked: $projectId)
                 case .batch(let project): BatchPage(desk: desk, projectId: project, picked: $batchId)
                 case .branch(let project): BranchPage(api: desk.api, projectId: project, refs: refs, picked: $base)
                 }
@@ -123,6 +130,7 @@ struct NewTaskView: View {
                 withAnimation { scroller.scrollTo(Self.when, anchor: .center) }
             }
         }
+        .onChange(of: tray.items.count) { desk.drafts[Self.projectKey] = projectId ?? "" }
         .onChange(of: projectId) {
             batchId = nil
             base = nil
@@ -167,7 +175,7 @@ struct NewTaskView: View {
         case .cron: .cron(cron)
         }
         let order = TaskOrder(
-            task: API.NewTask(projectId: project.id, groupId: batchId, title: String(title.prefix(40)), body: say, agentType: pick.agentType, executorId: pick.executorId, model: pick.model, reasoningEffort: pick.effort, useWorktree: isolated, worktreeBase: isolated ? base : nil),
+            task: API.NewTask(projectId: project.id, groupId: batchId, title: String(title.prefix(40)), body: say, attachments: tray.paths, agentType: pick.agentType, executorId: pick.executorId, model: pick.model, reasoningEffort: pick.effort, useWorktree: isolated, worktreeBase: isolated ? base : nil),
             when: when)
         busy = true
         problem = nil
@@ -176,6 +184,7 @@ struct NewTaskView: View {
                 // 任务已经在了：后面哪一步没成都照样进去，说清差了什么，不留在这儿让人再建一条。
                 let made = try await desk.place(order)
                 desk.drafts.sent(Self.bodyKey, written)
+                Tray.release(tray.take())
                 desk.projectId = project.id
                 await desk.refresh()
                 onCreated(made.task.id, made.notice)

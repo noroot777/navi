@@ -1,10 +1,10 @@
-import type { AgentType, ScheduledMessage } from "@navi/shared";
+import type { AgentType } from "@navi/shared";
 import { AGENT_TYPES } from "@navi/shared";
 import { isGoalExecution, isGoalRecovery, parseCliCommand } from "@navi/shared/cli-commands";
 import { eq } from "drizzle-orm";
 import type { Context } from "hono";
 import { db } from "./db/index.js";
-import { scheduledMessages, tasks } from "./db/schema.js";
+import { tasks } from "./db/schema.js";
 import { handoffBlockReason } from "./handoff-guard.js";
 import { actorOf, ownerIdOf } from "./auth/context.js";
 import { visibleTaskIds } from "./auth/visibility.js";
@@ -15,6 +15,7 @@ import { enqueueMessage } from "./pending-messages.js";
 import { queueBlockers } from "./queues.js";
 import { claimQueueSeat } from "./queue-seat.js";
 import { sendReplyNow } from "./reply-now.js";
+import { replyOnce, toScheduledMessage } from "./reply-once.js";
 import { nativeCliCommand } from "./skills.js";
 import { leadTypeOf } from "./team/session.js";
 import { replyWithAnnotationBatch } from "./page-annotation-routes.js";
@@ -37,6 +38,7 @@ export type TaskReplyBody = {
   /**
    * 发话的一方给这一句的凭据（见 ContinueTaskOptions.clientKey）。当场投递落在那条用户回合上；排进待发送的随消息存下
    * （scheduled_messages.client_key），投递时落进那条用户回合的 clientKeys —— 哪条路送达都认得回这一句。
+   * 同一把凭据只收一次，断在路上原样再发不会发两遍（reply-once.ts）。
    */
   clientKey?: string;
 };
@@ -46,24 +48,19 @@ export type TaskReplyBody = {
 const clientKeyOf = (body: TaskReplyBody): { clientKey?: string } =>
   typeof body.clientKey === "string" && body.clientKey && body.clientKey.length <= 128 ? { clientKey: body.clientKey } : {};
 
-function toScheduledMessage(r: typeof scheduledMessages.$inferSelect): ScheduledMessage {
-  return {
-    ...r,
-    attachments: JSON.parse(r.attachments),
-    agent: (r.agent as AgentType) ?? null,
-    // 界面要能看出这条归不归用户的对话框管（见 shared/src/schedule.ts）。
-    sessionRole: (r.sessionRole as ScheduledMessage["sessionRole"]) ?? null,
-    mode: r.mode as ScheduledMessage["mode"],
-    status: r.status as ScheduledMessage["status"],
-  };
-}
-
 /**
  * 单任务回复的权威实现。普通 HTTP 路由和接力代理都走这里，确保排队、定时、团队
  * 原生命令以及回合锁缝隙的语义完全一致。
  */
 export async function replyToTask(c: Context, taskId: string, body?: TaskReplyBody): Promise<Response> {
   const b = body ?? await c.req.json<TaskReplyBody>();
+  const { clientKey } = clientKeyOf(b);
+  if (!clientKey) return takeReply(c, taskId, b);
+  // 带了凭据的只收一次。收过就交回上回的结果，任务后来归了档、转走了也一样：那一句确实已经收下。
+  return replyOnce(c, { taskId, key: clientKey, text: (b.text ?? "").trim(), attachments: b.attachments ?? [] }, () => takeReply(c, taskId, b));
+}
+
+async function takeReply(c: Context, taskId: string, b: TaskReplyBody): Promise<Response> {
   if (!b.annotationBatchId && !b.text?.trim() && !b.attachments?.length) return c.json({ error: "empty" }, 400);
   if (b.agent && !AGENT_TYPES.includes(b.agent)) return c.json({ error: "未知的 agent", agent: b.agent }, 400);
   const r = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);

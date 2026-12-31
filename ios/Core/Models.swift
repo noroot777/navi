@@ -2,18 +2,26 @@ import Foundation
 
 struct Project: Decodable, Sendable, Hashable, Identifiable {
     struct Health: Decodable, Sendable, Hashable { var isRepo: Bool }
+    private struct RepoIcon: Decodable { var version: String }
     var id: String
     var name: String
+    var avatar: ProjectAvatar
+    /// 仓库里找到的那张图标的版本；没找到、或者电脑还不会找，是 nil。
+    var repoIcon: String?
     var useWorktreeDefault: Bool
     var isRepo: Bool
+    var createdAt: Date
 
-    enum CodingKeys: CodingKey { case id, name, useWorktreeDefault, health }
+    enum CodingKeys: CodingKey { case id, name, avatar, repoIcon, useWorktreeDefault, health, createdAt }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         name = c.maybe(.name) ?? ""
+        avatar = c.maybe(.avatar) ?? .repo
+        repoIcon = c.maybe(.repoIcon, as: RepoIcon.self)?.version
         useWorktreeDefault = c.maybe(.useWorktreeDefault) ?? true
         isRepo = c.maybe(.health, as: Health.self)?.isRepo ?? false
+        createdAt = c.date(.createdAt) ?? .distantPast
     }
 }
 
@@ -91,20 +99,28 @@ struct SessionNotice: Decodable, Sendable, Hashable {
 struct PendingMessage: Decodable, Sendable, Hashable, Identifiable {
     var id: String
     var text: String
-    var attachments: Int
+    var attachments: [String]
     var mode: String
     var sendAt: Date?
+    /// 发它时带的凭据；老电脑不说。
+    var clientKey: String?
+    private var status: String?
+    /// 还等着发。
+    var waiting: Bool { status == nil || status == "pending" }
+    var canceled: Bool { status == "canceled" }
     var fromMonitor: Bool
     var forReview: Bool
 
-    enum CodingKeys: CodingKey { case id, text, attachments, mode, sendAt, origin, sessionRole }
+    enum CodingKeys: CodingKey { case id, text, attachments, mode, sendAt, clientKey, status, origin, sessionRole }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         text = c.maybe(.text) ?? ""
-        attachments = c.maybe(.attachments, as: [String].self)?.count ?? 0
+        attachments = c.maybe(.attachments) ?? []
         mode = c.maybe(.mode) ?? "timed"
         sendAt = c.date(.sendAt)
+        clientKey = c.maybe(.clientKey)
+        status = c.maybe(.status)
         fromMonitor = c.maybe(.origin, as: String.self) != nil
         forReview = c.maybe(.sessionRole, as: String.self) != nil
     }
@@ -317,7 +333,7 @@ struct AnswerResult: Decodable, Sendable { var queued: Bool? }
 
 // MARK: - 连接
 
-struct AuthUser: Decodable, Sendable, Hashable { var role: String? }
+struct AuthUser: Decodable, Sendable, Hashable { var id: String?; var role: String? }
 
 struct AuthState: Decodable, Sendable {
     var mode: String

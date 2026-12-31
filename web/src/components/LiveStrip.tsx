@@ -7,15 +7,12 @@
 //
 // `still` = 这会儿没有东西在动（排着队、等上游回话）：字上没有流光。
 import type { ReactNode } from "react";
+import { thinkWord } from "@navi/shared/conversation/executionWords";
 import { formatDuration } from "../task-detail/utils.ts";
 import { AgentIcon } from "./AgentIcon.tsx";
 import { useNow } from "../lib/useNow.ts";
 import { HoverTip, useHoverTip } from "./HoverTip.tsx";
 import "./live-strip.css";
-
-export function thinkWord(elapsedMs: number): string {
-  return elapsedMs >= 15_000 ? "还在想" : "在想";
-}
 
 export function LiveStrip({ since, agent, text, still = false, tip, inline = false }: {
   /** 这一轮从哪一刻算起；没有就不写用时。 */
