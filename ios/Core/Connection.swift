@@ -8,7 +8,7 @@ import Observation
 @MainActor @Observable
 final class Connection {
     let account: Account
-    private(set) var desk: Desk? { didSet { if desk !== oldValue { moved() } } }
+    private(set) var desk: Desk? { didSet { if desk !== oldValue, !retired { moved() } } }
     /// 名下的电脑，先绑的在前；还没问到是 nil。
     private(set) var machines: [HubMachine]?
     /// 正等人选一台。`gone` 是刚解绑的那台的名字。
@@ -25,6 +25,7 @@ final class Connection {
     @ObservationIgnored private let moved: () -> Void
     /// 在这部手机上跑起了一条任务。
     @ObservationIgnored private let ran: () -> Void
+    @ObservationIgnored private var retired = false
     /// 上次看的那台，等名单确认。
     @ObservationIgnored private var resuming: MachineRef?
     /// 离开一台时把它留着，切回来先画出来。
@@ -43,10 +44,14 @@ final class Connection {
         if account.viaHub { resuming = remembered } else { desk = makeDesk(nil) }
     }
 
+    /// 换了连接、断开了。还在途的应答只写回它自己，不再动外面的：页面、记着的电脑和项目、通知都是下一个连接的了。
+    func retire() { retired = true }
+
     private func makeDesk(_ machine: MachineRef?) -> Desk {
         let client = Client(base: account.url, credential: account.credential, machineId: machine?.id, transport: transport)
         return Desk(api: API(client: client), machine: machine, drafts: shelf.drafts(account.url, machine?.id),
-                    projectId: shelf.projects[machine?.id ?? ""], chose: { [shelf] in shelf.projects[machine?.id ?? ""] = $0 }, ran: ran)
+                    projectId: shelf.projects[machine?.id ?? ""], chose: { [weak self] in if let self, !retired { shelf.projects[machine?.id ?? ""] = $0 } },
+                    ran: { [weak self] in if let self, !retired { ran() } })
     }
 
     /// 名下有好几台时当前这台怎么称呼；只有一台时是 nil，界面照旧说「你的 Navi」。
@@ -125,8 +130,10 @@ final class Connection {
         choosing = nil
         problem = nil
         resuming = nil
-        remember(machine)
+        keep(machine)
     }
+
+    private func keep(_ machine: MachineRef) { if !retired { remember(machine) } }
 
     private func stop(gone: String?, _ machines: [HubMachine]?) {
         if let id = desk?.machine?.id { kept[id] = nil }
@@ -176,7 +183,7 @@ final class Connection {
         if let current, let same = found.first(where: { $0.id == current.id }) {
             machines = found
             if desk == nil { settle(same.ref) }
-            else if desk?.machine != same.ref { desk?.renamed(same.ref); remember(same.ref) }
+            else if desk?.machine != same.ref { desk?.renamed(same.ref); keep(same.ref) }
             problem = nil
             return
         }

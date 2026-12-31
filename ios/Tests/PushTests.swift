@@ -8,6 +8,9 @@ import Testing
     var allowed = PushPermission.undecided, answer = PushPermission.allowed
     var tokens = "aa"
     var noToken = false
+    /// 苹果那边一直不回。
+    var stuck = false
+    private var waiting: CheckedContinuation<Void, any Error>?
     private(set) var asked = 0, listening = false, swept = 0
 
     func permission() async -> PushPermission { allowed }
@@ -15,9 +18,11 @@ import Testing
     func token() async throws -> String {
         if noToken { throw Said("没拿到苹果的推送令牌") }
         listening = true
+        if stuck { try await withCheckedThrowingContinuation { waiting = $0 } }
         return tokens
     }
-    func silence() { listening = false }
+    func waited() async { while waiting == nil { await Task.yield() } }
+    func silence() { listening = false; waiting?.resume(throwing: CancellationError()); waiting = nil }
     func sweep() { swept += 1 }
 }
 
@@ -110,9 +115,9 @@ struct NotifierTests {
         await hub.forget()
         let again = await open()
         #expect(again.isOn && phone.asked == 1)
-        #expect(await hub.seen == ["POST /devices"], "打开一次登记一回")
+        #expect(await hub.seen.filter { $0 != "GET " } == ["POST /devices"], "打开一次登记一回")
         await again.refresh().value
-        #expect(await hub.seen == ["POST /devices"], "回到前台不重复登记")
+        #expect(await hub.seen.filter { $0 != "GET " } == ["POST /devices"], "回到前台不重复登记")
         phone.tokens = "bb"
         await again.refresh().value
         #expect(await hub.rows == [.init(id: "d1", token: "bb", user: "me", environment: "development")])
@@ -123,7 +128,7 @@ struct NotifierTests {
         await notifier.check().value
         await hub.set { $0.down = true }
         await notifier.turn(true).value
-        #expect(!notifier.isOn && !notifier.opening && notifier.hint == "没连上 Hub：网络不通", "没登记上就不算开着")
+        #expect(!notifier.isOn && !notifier.opening && notifier.hint == "没连上 Hub：网络不通。下次打开应用会再试。", "没登记上就不算开着")
         await hub.set { $0.down = false }
         #expect(await open().isOn && phone.asked == 1)
 
@@ -134,7 +139,7 @@ struct NotifierTests {
         phone.noToken = true
         await hub.set { $0.down = false }
         let stuck = await open()
-        #expect(!stuck.isOn && stuck.hint == "没拿到苹果的推送令牌")
+        #expect(!stuck.isOn && stuck.hint == "没拿到苹果的推送令牌。下次打开应用会再试。")
         phone.noToken = false
         await stuck.refresh().value
         #expect(stuck.isOn)
@@ -152,12 +157,77 @@ struct NotifierTests {
         #expect(await tokens == ["aa"])
     }
 
-    @Test func Hub那边没了这份登记就补上() async {
+    @Test func Hub那边没了这份登记_回到前台就补上() async {
         let notifier = await turnedOn()
         await hub.set { $0.rows = [] }
-        await notifier.check().value
+        await notifier.refresh().value
         #expect(notifier.isOn)
         #expect(await tokens == ["aa"])
+        await hub.set { $0.rows = []; $0.reason = "unconfigured" }
+        await notifier.refresh().value
+        #expect(!notifier.isOn && notifier.isWaiting, "登记补上了，可 Hub 发不出")
+        #expect(await tokens == ["aa"])
+        await hub.set { $0.reason = nil }
+        await notifier.refresh().value
+        #expect(notifier.isOn && !notifier.isWaiting && notifier.hint == nil)
+    }
+
+    @Test func 开着时一时连不上Hub_说一声不算关() async {
+        let notifier = await turnedOn()
+        await hub.set { $0.down = true }
+        await notifier.refresh().value
+        #expect(notifier.isOn && notifier.hint == "没连上 Hub：网络不通。")
+        await hub.set { $0.down = false }
+        await notifier.refresh().value
+        #expect(notifier.isOn && notifier.hint == nil)
+        await hub.set { $0.status = 503 }
+        await notifier.refresh().value
+        #expect(notifier.isOn && notifier.hint?.hasPrefix("Hub 没办成：") == true, "答了，只是没办成")
+    }
+
+    /// 要了却没成的每一种，都能说不要了；说了以后，什么都好了也不会自己打开。
+    @Test(arguments: ["网络", "key", "令牌", "密钥撤了", "密钥不认", "旧 Hub", "系统"])
+    func 没成的随时能不等(why: String) async {
+        let notifier = await turnedOn()
+        switch why {
+        case "网络": await hub.set { $0.rows = []; $0.down = true }; await notifier.turn(true).value
+        case "key": await hub.set { $0.keys["k1"] = nil; $0.rows = [] }
+        case "令牌": phone.noToken = true; await notifier.turn(true).value
+        case "密钥撤了": await hub.set { $0.reason = "unconfigured" }
+        case "密钥不认": await hub.set { $0.reason = "key_rejected" }
+        case "旧 Hub": await hub.set { $0.status = 404; $0.rows = [] }
+        default: phone.allowed = .denied
+        }
+        await notifier.refresh().value
+        #expect(!notifier.isOn && notifier.isWaiting && notifier.hint != nil)
+        await notifier.turn(false).value
+        #expect(!notifier.isWaiting && !notifier.isWanted && !phone.listening)
+
+        await hub.set { $0.down = false; $0.reason = nil; $0.status = 200; $0.keys["k1"] = "me" }
+        phone.noToken = false
+        phone.allowed = .allowed
+        await notifier.refresh().value
+        let again = await open()
+        #expect(!again.isOn && !again.isWanted)
+        #expect(await tokens == [])
+    }
+
+    @Test func 等苹果给令牌时关得掉() async {
+        let notifier = await open()
+        await notifier.check().value
+        phone.stuck = true
+        let on = notifier.turn(true)
+        await phone.waited()
+        #expect(notifier.opening && notifier.canTurn && !notifier.isWaiting)
+        let off = notifier.turn(false)
+        #expect(!notifier.opening && !notifier.isOn, "当场就关")
+        phone.stuck = false
+        let back = notifier.turn(true)
+        await on.value
+        await off.value
+        #expect(notifier.opening || notifier.isOn, "头一回收尾不动后一回的")
+        await back.value
+        #expect(notifier.isOn && !notifier.opening && notifier.hint == nil)
     }
 
     @Test func 关掉就注销_连不上也当场停() async {
@@ -221,6 +291,20 @@ struct NotifierTests {
         #expect(await tokens == ["aa"])
     }
 
+    @Test func 上一台Hub不应声_不耽误新的这台() async {
+        let notifier = await turnedOn()
+        await hub.hold("DELETE")
+        let farewell = notifier.leave()
+        await hub.held()
+        notifier.attach(Account(url: "https://else.test", credential: "other", viaHub: true))
+        await notifier.check().value
+        await notifier.turn(true).value
+        #expect(notifier.isOn)
+        await hub.release()
+        await farewell.value
+        #expect(notifier.isOn && kept.record?.hub == "https://else.test")
+    }
+
     @Test func 换到另一台Hub不跟过去() async {
         let notifier = await turnedOn()
         notifier.leave()
@@ -275,7 +359,7 @@ struct NotifierTests {
         await notifier.turn(true).value
         await hub.set { $0.reason = reason }
         await notifier.check().value
-        #expect(notifier.canTurn && notifier.hint?.contains(says) == true, "开着的照样关得掉，也说清现在收不到")
+        #expect(!notifier.isOn && notifier.isWaiting && notifier.hint?.contains(says) == true, "收不到就不画成开着")
     }
 
     @Test func 旧Hub说要升级_直连没有这回事() async {
@@ -367,6 +451,28 @@ struct ReachTests {
         #expect(moves == 1, "回来的时候已经叫过了：之后打开的页面不会再被它清掉")
         await connection.refresh()
         #expect(moves == 1)
+    }
+
+    @Test func 换掉的连接晚到的应答不动外面的() async {
+        let hub = FakeHub([mac, win]), shelf = Shelf()
+        var moves = 0, runs = 0, kept: [MachineRef] = []
+        let connection = Connection(account: Account(url: "https://hub.test", credential: "k", viaHub: true), remembered: MachineRef(id: mac.id, name: mac.name), shelf: shelf,
+                                    transport: { try await hub.answer($0) }, remember: { kept.append($0) }, moved: { moves += 1 }, ran: { runs += 1 })
+        await connection.refresh()
+        let desk = connection.desk
+        desk?.ran()
+        #expect(moves == 1 && runs == 1 && kept.map(\.id) == [mac.id] && shelf.projects[mac.id] != nil)
+
+        connection.retire()
+        shelf.projects = [:]
+        desk?.ran()
+        desk?.projectId = "p1-aaaa1111"
+        connection.use(MachineRef(id: win.id, name: win.name))
+        await connection.refresh()
+        await hub.set { $0.machines = [] }
+        await connection.refresh()
+        #expect(connection.desk == nil, "它自己的照常收尾")
+        #expect(moves == 1 && runs == 1 && kept.count == 1 && shelf.projects.isEmpty)
     }
 
     @Test func 打不开的都停在原处说清楚() async {

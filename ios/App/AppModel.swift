@@ -1,5 +1,5 @@
-import Foundation
 import Observation
+import UIKit
 
 enum Route: Hashable {
     case task(String), subtasks(String), batches, settings, connect
@@ -34,6 +34,7 @@ final class AppModel {
 
     private func open(_ account: Account) {
         let remembered = settings.data(forKey: Self.machineKey).flatMap { try? JSONDecoder().decode(MachineRef.self, from: $0) }
+        connection?.retire()
         connection = Connection(account: account, remembered: remembered, shelf: shelf, remember: { [settings] machine in
             settings.set(try? JSONEncoder().encode(machine), forKey: Self.machineKey)
         }, moved: { [weak self] in self?.leavePages() }, ran: { [weak self] in self?.notifier.ran() })
@@ -48,7 +49,7 @@ final class AppModel {
     /// 连上了。存不进手机也照常用，只是下次要重连。
     func connect(_ account: Account) {
         stopReaching()
-        if connection?.account.url != account.url { forget(); notifier.leave() }
+        if connection?.account.url != account.url { forget(); seeOff(notifier.leave()) }
         if !Vault.connection.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
         open(account)
         path = []
@@ -61,25 +62,29 @@ final class AppModel {
         ReviewRounds.forgetShots()
     }
 
-    /// 断开。先从电脑的设备名册里退出、在 Hub 上注销通知，退不成（连不上）也不耽误断开。
-    func disconnect() async {
+    /// 断开，手机上当场就断了。从电脑的设备名册里退出、在 Hub 上注销通知随后去办，退不成（连不上）就算了。
+    func disconnect() {
         stopReaching()
         let farewell = notifier.leave()
         let api = connection?.account.viaHub == false && connection?.account.credential.isEmpty == false ? connection?.desk?.api : nil
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                await farewell.value
-                try? await api?.leave()
-            }
-            group.addTask { try? await Task.sleep(for: .seconds(3)) }
-            await group.next()
-            group.cancelAll()
-        }
+        connection?.retire()
+        connection = nil
         Vault.clear()
         forget()
         shelf.forgetDrafts()
-        connection = nil
         path = []
+        seeOff(Task { await farewell.value; try? await api?.leave() })
+    }
+
+    /// 跟上一个连接道别：不等它，切到别的应用去了也让它办完（系统最多给几十秒）。
+    private func seeOff(_ farewell: Task<Void, Never>) {
+        @MainActor final class Pass {
+            var id = UIBackgroundTaskIdentifier.invalid
+            func end() { UIApplication.shared.endBackgroundTask(id); id = .invalid }
+        }
+        let pass = Pass()
+        pass.id = UIApplication.shared.beginBackgroundTask { pass.end() }
+        Task { await farewell.value; pass.end() }
     }
 
     // MARK: 系统通知
