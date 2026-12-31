@@ -1,6 +1,6 @@
 # Navi iOS 应用
 
-SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题、看审查结论、归档。
+SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题、派审查和预约审查、看审查结论并按意见修复、归档。
 
 它自己不跑任何东西，只连你自己的 Navi。
 
@@ -62,13 +62,16 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   TaskAttention           一条任务现在怎么说，和电脑侧栏同一套判据（shared/src/task-look.ts）
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
+  ReviewEntry / ReviewBoard   派审查、预约、按意见修复：此刻能不能点（同 web/src/free-workflow/reviewEntry.ts）；派出去、没回音时怎么核对
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
 App/    界面
   AppModel                现在连着哪儿；点了通知去哪儿
   Vault                   钥匙串里的地址、凭证和通知登记
   ApplePhone              苹果那边的通知接口：权限、令牌、点了哪条
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  TaskHead                任务页的标题那一块，手一滑收进顶栏；什么时候收、什么时候放在 Core/HeadRule
   TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
+  ReviewSheet / ReviewRounds   派审查的表单；会话底下历轮的结论
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Shared/ 应用和通知扩展各编一份的
   Seal                    解开封着的通知，和那把私钥

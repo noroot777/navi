@@ -27,13 +27,18 @@ extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
 }
 
 extension EnvironmentValues {
-    /// 外面那层吸顶的头占掉多高，里面的停在它下面。
+    /// 屏幕顶在哪儿，从滚动区顶上留的空往下量：外面那层吸顶的头占掉多高，里面的停在它下面；留的空露出正文时是负的。
     @Entry var foldCeiling: CGFloat = 0
 }
 
 extension View {
     /// `Fold` 里收起的那个入口：这一处还有一截在屏幕上，它就停在屏幕顶（或者底），不出这一处的边。自己要有不透明的底。
     func pinned(to edge: VerticalEdge = .top) -> some View { modifier(Pinned(edge: edge)) }
+
+    /// 标题那块收放时跟着它一起挪的，都走这一条，步子才齐。手机设了减少动效就直接换。
+    func glides(with value: some Equatable, after delay: Double = 0, in duration: Double = 0.28) -> some View {
+        modifier(Glides(value: value, delay: delay, duration: duration))
+    }
 
     /// 装着 `Fold`、`GrowsAbove` 的滚动区。里面的内容整个标上 `.coordinateSpace(.foldPage)`。
     func holdsFolds(_ ground: FoldGround) -> some View { modifier(HoldsFolds(ground: ground)) }
@@ -51,8 +56,19 @@ private struct Pinned: ViewModifier {
             case .bottom: view.offset(y: min(0, max(seen.maxY - me.size.height, whole.minY)))
             }
         }
+        .glides(with: ceiling)
         .zIndex(1)
     }
+}
+
+/// 只让自己这一处动起来：正文要是也在同一个动画里，刚滚进来的行会跟着飘。
+private struct Glides<Value: Equatable>: ViewModifier {
+    var value: Value
+    var delay: Double
+    var duration: Double
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View { content.animation(still ? nil : .snappy(duration: duration).delay(delay), value: value) }
 }
 
 /// 会自己变长的那一段懒加载内容。整个滚到屏幕上面以后，连高度带内容都停在那一刻，回到屏幕里、手也停稳了再换上最新的：看着底下的人
@@ -61,6 +77,7 @@ struct GrowsAbove<Items, Content: View>: View {
     var items: Items
     @ViewBuilder var content: (Items) -> Content
     @Environment(FoldGround.self) private var ground
+    @Environment(\.foldCeiling) private var ceiling
     @State private var kept: (items: Items, height: CGFloat)?
     @State private var gone = false
     @State private var end = FoldGround.Mark()
@@ -68,15 +85,19 @@ struct GrowsAbove<Items, Content: View>: View {
     private struct Shape: Equatable {
         var spot: FoldGround.Spot
         var height: CGFloat
+        var gone: Bool
     }
 
     var body: some View {
         content(kept?.items ?? items)
             // 只能按顶对齐。按底对齐的话，它在哪儿要看它估了多高，估多高又看它在哪儿，会绕成死圈。
             .frame(height: kept?.height, alignment: .top)
-            .onGeometryChange(for: Shape.self) { Shape(spot: FoldGround.Spot($0, .bottom), height: $0.size.height) } action: { shape in
+            .onGeometryChange(for: Shape.self) { [ceiling] in
+                let spot = FoldGround.Spot($0, .bottom)
+                return Shape(spot: spot, height: $0.size.height, gone: spot.seen < ceiling)
+            } action: { shape in
                 ground.saw(end, at: shape.spot)
-                if gone != (shape.spot.seen < 0) { gone = shape.spot.seen < 0 }
+                if gone != shape.gone { gone = shape.gone }
                 if gone, kept == nil, shape.height > 0 { kept = (items, shape.height) }
             }
             .onChange(of: !gone && ground.still) {

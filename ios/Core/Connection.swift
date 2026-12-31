@@ -105,7 +105,7 @@ final class Connection {
         let target = there ?? makeDesk(machine)
         let turn = target.tick()
         do {
-            var task = try await target.api.task(note.taskId)
+            var task = try await target.api.task(note.taskId).item
             // 又点了另一条。
             guard !Task.isCancelled else { return nil }
             task.body = nil

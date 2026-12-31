@@ -37,6 +37,7 @@ struct SharedRules: Decodable {
 
     var status: [Status]
     var reviews: [Reviews]
+    var reviewing: ReviewTests.Samples
     var lists: [List]
     var lineages: [LineageTests.Sample]
     var transcripts: [Session]

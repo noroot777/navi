@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { FreeReviewDispatchInput, FreeReviewRoundsInput } from "@navi/shared";
+import type { FreeReviewDispatchInput, FreeReviewReservationVersion, FreeReviewRoundsInput } from "@navi/shared";
 import { and, eq } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { db } from "./db/index.js";
@@ -215,7 +215,7 @@ export function mountFreeWorkflowRoutes(api: Hono): void {
   api.put("/tasks/:id/free-workflow/review-reservation", async (c) => {
     const blocked = await blockedByHandoff(c);
     if (blocked) return blocked;
-    try { return c.json(await reserveFreeReview(c.req.param("id"), await c.req.json<FreeReviewDispatchInput>(), actorOf(c))); }
+    try { return c.json(await reserveFreeReview(c.req.param("id"), await c.req.json<FreeReviewDispatchInput & FreeReviewReservationVersion>(), actorOf(c))); }
     catch (error) { return c.json(await noted(c.req.param("id"), "预约派审", errorBody(error)), 409); }
   });
   // 审查进行中改这条链的轮数上限（见 free-review-rounds.ts）。
@@ -229,7 +229,7 @@ export function mountFreeWorkflowRoutes(api: Hono): void {
   });
   // 取消预约刻意不记:取消是清理动作,它失败时界面上那张预约卡还在,原因看得见。
   api.delete("/tasks/:id/free-workflow/review-reservation", async (c) => {
-    try { return c.json(await cancelFreeReviewReservation(c.req.param("id"))); }
+    try { return c.json(await cancelFreeReviewReservation(c.req.param("id"), await c.req.json<FreeReviewReservationVersion>().catch(() => ({})))); }
     catch (error) { return c.json(errorBody(error), 409); }
   });
   // 某个任务有哪几张截图过了保留期。引用它们的地方不一定在这个任务里（别的任务对话里点开的旧
