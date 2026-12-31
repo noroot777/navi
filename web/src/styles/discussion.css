@@ -34,6 +34,7 @@
   :root:not([data-motion="full"]) .insp-rec.is-here { animation: none; background: var(--overlay); }
 }
 
+.run-target-seg.discuss-rounds { flex-shrink: 0; }
 .discuss-people-menu {
   position: fixed;
   display: grid;

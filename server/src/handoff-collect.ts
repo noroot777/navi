@@ -126,7 +126,7 @@ export async function collectSessionFiles(
     // 删过消息的会话:原生会话文件里还记着删掉的原话,不能随任务搬走(conversation-redact.ts)。
     // 对端拿删除后的 .md 重建上下文,效果与本机下一回合一样。
     if (s.contextRebuildAt) {
-      notes.push(`会话 ${s.id}:删过消息,旧的 CLI 会话不随任务迁移,对端下一回合按删除后的记录重建`);
+      notes.push(`会话 ${s.id} 待重建（例如删过消息或切换了不兼容的模型），旧的 CLI 会话不随任务迁移，对端下一回合按现有记录重建`);
       continue;
     }
     let abs: string | null = null;

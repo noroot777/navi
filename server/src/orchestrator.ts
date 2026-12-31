@@ -289,11 +289,11 @@ export async function continueTask(
     // Bot：起跑前补压缩、判瘦身（标了重建，下面挑会话时就换新 CLI 会话），见 bot/context-turn.ts。
     if (bot) await prepareBotTurn(bot, agent);
     const { all, prev, resuming, reseed } = await pickTurnSession({
-      taskId, task, agent, sessionRole, profileId, runOwner, slash,
+      taskId, task, agent, sessionRole, profileId, model: ex.model, runOwner, slash,
       discussionGuestId: opts.discussionGuestId,
       freshSession: opts.freshSession, resumeSessionId: opts.resumeSessionId, contextFallback: opts.contextFallback,
     });
-    // 删过消息(reseed):会话行照旧续,CLI 会话换新的、拿删除后的记录重建(history-reseed.ts)。
+    // 删过消息或历史不兼容时，续写原会话行，换新 CLI 会话并用对话记录重建。
     const cliResume = resuming && !reseed;
     // Where the work lives: the agent's own cwd, else any session's cwd (so the
     // invitee sees prior output), else materialize the task workdir.
@@ -500,7 +500,7 @@ export async function continueTask(
             // 重建上下文那一轮:换上新的 CLI 会话。标记**这里不清** —— 进程起来不等于新会话
             // 已经收下并存好重建的历史(init 之前就失败、被停、重启时没接回都有可能),这一轮
             // 成功收尾时才了结(single-run.ts);没了结,下一轮就再按删除后的记录重建一次。
-            ...(reseed ? { cliSessionId } : {}),
+            ...(reseed ? { cliSessionId, contextRebuildAt: prev!.contextRebuildAt ?? turnStart } : {}),
             // 这一轮的解绑线索。**必须整组刷新**:沿用上一轮的 pid/offset 会让重启
             // 去接一个早就没了的进程,或者从上一轮的字节位置读这一轮的新文件。
             agentPid: runningHandle.detached?.pid ?? null,

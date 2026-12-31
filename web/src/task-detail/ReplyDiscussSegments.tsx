@@ -47,14 +47,14 @@ export function DiscussCapsule({ call, types, profiles, disabled, calling }: {
   const who = (
     <button ref={triggerRef} type="button" className="run-target-seg run-target-seg--agent"
       disabled={disabled} aria-haspopup="dialog" aria-expanded={open}
-      aria-label={`和谁讨论：${names}；${details.join("、")}`}
+      aria-label={`和谁讨论：${names}；${details.join("、")}；主执行器 ${host.agentType} · ${describe(host)}，共 ${people.length + 1} 人`}
       onClick={() => setOpen((value) => !value)}>
       <AgentIcon agent={call.target.agent} size={12} />
       <b>{repeated ? details.join("、") : names}</b>
       <CaretDown size={9} weight="bold" className="run-target-caret" aria-hidden="true" />
     </button>
   );
-  const rounds = <DiscussRoundsSegment rounds={call.rounds} disabled={disabled} onChange={calling.setRounds} />;
+  const rounds = <DiscussRoundsSegment count={people.length + 1} rounds={call.rounds} disabled={disabled} onChange={calling.setRounds} />;
   const label = `一起讨论的智能体：${names}`;
   return <>
     {multi ? (
@@ -68,11 +68,6 @@ export function DiscussCapsule({ call, types, profiles, disabled, calling }: {
     )}
     {open && createPortal(
       <div ref={panelRef} className="discuss-people-menu" role="dialog" aria-label="和谁讨论" style={placementStyle(place)}>
-        <div className="discuss-host">
-          <AgentIcon agent={host.agentType} size={13} />
-          <span>{host.agentType} · {describe(host)}</span>
-          <em>合稿</em>
-        </div>
         {people.map((person, index) => (
           <div key={index} className="discuss-guest">
             <RunTargetPicker types={types} profiles={profiles} label={`参与者 ${index + 1}：${person.agent}`}
@@ -86,6 +81,11 @@ export function DiscussCapsule({ call, types, profiles, disabled, calling }: {
               onClick={() => editPerson(index, null)}><X size={13} /></button>}
           </div>
         ))}
+        <div className="discuss-host">
+          <AgentIcon agent={host.agentType} size={13} />
+          <span>{host.agentType} · {describe(host)}</span>
+          <em>主执行器</em>
+        </div>
         {discussionHold && <p role="status">{discussionHold}</p>}
         {people.length < MAX_DISCUSSION_GUESTS && <div className="discuss-add">
           {types.map((agent) => (
@@ -101,7 +101,8 @@ export function DiscussCapsule({ call, types, profiles, disabled, calling }: {
 }
 
 /** 「几轮」那一段：1 轮 / 2 轮 / 3 轮 / 谈拢为止，点一下换下一档。 */
-function DiscussRoundsSegment({ rounds, disabled, onChange }: {
+function DiscussRoundsSegment({ count, rounds, disabled, onChange }: {
+  count: number;
   rounds: DiscussionRounds;
   disabled: boolean;
   onChange: (rounds: DiscussionRounds) => void;
@@ -110,10 +111,10 @@ function DiscussRoundsSegment({ rounds, disabled, onChange }: {
   return (
     <button
       type="button"
-      className="run-target-seg run-target-seg--tail"
+      className="run-target-seg run-target-seg--tail discuss-rounds"
       disabled={disabled}
       aria-label={`来回几轮：${discussionRoundsLabel(rounds)}；点击改成${discussionRoundsLabel(next)}`}
       onClick={() => onChange(next)}
-    ><span>{discussionRoundsLabel(rounds)}</span></button>
+    ><span>{count} 人 · {discussionRoundsLabel(rounds)}</span></button>
   );
 }

@@ -90,6 +90,7 @@ try {
   const send = scope("start").getByRole("button", { name: "开始讨论", exact: true });
   assert.equal(await send.isDisabled(), true, "还没写话题：按不动");
   const rounds = scope("start").getByRole("button", { name: /^来回几轮：/ });
+  assert.equal(await rounds.innerText(), "2 人 · 2 轮", "人数包括任务的主执行器");
   assert.match(await rounds.getAttribute("aria-label"), /^来回几轮：2 轮；点击改成3 轮$/, "默认 2 轮");
   await rounds.click();
   assert.match(await rounds.innerText(), /3 轮/, "点一下换一档");
@@ -113,6 +114,10 @@ try {
   await menu.waitFor();
   await menu.getByRole("button", { name: "添加 claude" }).waitFor();
   await menu.getByRole("button", { name: "添加 gemini" }).click();
+  assert.equal(await menu.locator(".discuss-host em").innerText(), "主执行器");
+  assert.deepEqual(await menu.locator(".discuss-guest, .discuss-host").evaluateAll((rows) => rows.map((r) => r.className)),
+    ["discuss-guest", "discuss-guest", "discuss-host"], "名单与实际发言顺序一致");
+  assert.equal(await rounds.innerText(), "3 人 · 3 轮");
   await page.keyboard.press("Escape");
   assert.match(await scope("start").getByRole("button", { name: /^和谁讨论：/ }).getAttribute("aria-label"), /^和谁讨论：codex、gemini/, "三方");
   assert.equal(await scope("start").getByRole("button", { name: /^模型：/ }).count(), 0, "叫了两个人：中间不摆一个人的模型");
@@ -126,6 +131,7 @@ try {
   await key("start", "codex", "讨论").click();
   await scope("start").getByRole("button", { name: /^和谁讨论：codex/ }).click();
   await menu.getByRole("button", { name: "添加 codex" }).click();
+  assert.equal(await rounds.innerText(), "3 人 · 3 轮", "同类执行器也按实际发言人数计算");
   assert.equal(await send.isDisabled(), true, "同一套默认配置不能发两份");
   for (const [index, provider] of [[1, "a"], [2, "b"]]) {
     const guest = menu.getByRole("group", { name: `参与者 ${index}：codex` });

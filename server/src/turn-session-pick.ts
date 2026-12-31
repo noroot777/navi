@@ -7,21 +7,37 @@
 // 话**(界面上会凭空多一条会话行),所以这里做的不只是挑,还有两处持久说明。
 //
 // 挑完之后的事(执行器解析、工作目录、prompt 拼装、spawn)仍在 orchestrator.ts。
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { AgentType, SessionRole } from "@navi/shared";
 import type { CliCommand } from "@navi/shared/cli-commands";
 import { db } from "./db/index.js";
-import { sessions, tasks } from "./db/schema.js";
+import { sessions, sessionTurns, tasks } from "./db/schema.js";
 import { isDiagnosticSession } from "./turn-failure.js";
 import { cliGoalSessionCandidates } from "./task-cli-goal-scopes.js";
 import { sessionCliConfigDir, sessionResumableHere } from "./auth/run-env.js";
 import { announceSessionNote, CROSS_OWNER_SESSION_NOTE } from "./session-notice.js";
 import { affectedCodexResumeVersion, announceAffectedSessionReplacement } from "./session-version-guard.js";
 import { LOST_SESSION_PATCH } from "./executors/session-lost.js";
+import { callIdLimitError } from "./executors/model-failure.js";
 import { applyPendingWorktreeMove } from "./task-worktree-move.js";
 import { appendTaskTimeline, receiptLine } from "./task-timeline.js";
 
 export type SessionRow = typeof sessions.$inferSelect;
+
+// 同一个 Codex 可以接不同模型。Gemini 的工具调用 ID 可能带签名，GPT 回放时只接受 64 个字符。
+const modelFamily = (model?: string | null) => model?.trim().match(/(?:^|\/)(gemini|gpt)(?:-|$)/i)?.[1]?.toLowerCase();
+
+async function incompatibleHistory(prev: SessionRow, model?: string | null): Promise<boolean> {
+  if (prev.agentType !== "codex" || !prev.cliSessionId) return false;
+  const from = modelFamily(prev.turnModel);
+  const to = modelFamily(model);
+  if (from && to && from !== to) return true;
+  // 已经撞过一次的旧会话：起跑时 turnModel 就被覆盖成了本次失败的模型。
+  if (!prev.turnStartedAt) return false;
+  const [last] = await db.select({ interruption: sessionTurns.interruption }).from(sessionTurns)
+    .where(and(eq(sessionTurns.sessionId, prev.id), eq(sessionTurns.startedAt, prev.turnStartedAt), eq(sessionTurns.outcome, "failed")));
+  return !!callIdLimitError(last?.interruption ?? "");
+}
 
 /**
  * 挑出这一轮要续的那条会话行。
@@ -35,6 +51,7 @@ export async function pickTurnSession(input: {
   agent: AgentType;
   sessionRole: Extract<SessionRole, "single" | "reviewer">;
   profileId: string | null;
+  model?: string | null;
   runOwner: string | null;
   slash: CliCommand | null;
   freshSession?: boolean;
@@ -107,14 +124,15 @@ export async function pickTurnSession(input: {
   const stale = !!prev?.contextRebuildAt;
   if (stale && slash && !["new", "clear"].includes(slash.name)) throw new Error(STALE_CONTEXT_COMMAND(slash.name));
   const resuming = (!!prev?.cliSessionId || stale) && !["fork", "new", "clear"].includes(slash?.name ?? "");
+  const reseed = resuming && (stale || (!slash && !!prev && await incompatibleHistory(prev, input.model)));
   // 输入只在接回旧上下文时才说得通（`contextFallback`）：续不续得上到这里才定。没续上改发自带全部意思
   // 的那一份，并如实留一句（之前那句「从中断处继续」是选会话之前写的）；连那一份都拿不出就不起跑 ——
   // 只剩一句「接着做」的新会话不知道要做什么。
-  if (input.contextFallback !== undefined && !(resuming && !stale)) {
+  if (input.contextFallback !== undefined && !(resuming && !reseed)) {
     if (input.contextFallback === null) throw new Error(CONTEXT_LOST_WITHOUT_FALLBACK);
     await appendTaskTimeline(taskId, receiptLine(CONTEXT_FALLBACK_SENT));
   }
-  return { all, prev, resuming, reseed: resuming && stale };
+  return { all, prev, resuming, reseed };
 }
 
 export const CONTEXT_FALLBACK_SENT = "原来那条会话接不上了，这一轮把完整的指令重新发了一遍，没有只说「接着做」。";
@@ -122,5 +140,5 @@ export const CONTEXT_LOST_WITHOUT_FALLBACK = "原来那条会话接不上了，�
   + "请在对话框里把要求重新发一遍。";
 
 export const STALE_CONTEXT_COMMAND = (name: string) =>
-  `这条会话里删过消息，旧的 CLI 上下文已作废，/${name} 会在旧上下文上执行，所以没有发出。`
-  + `先发一条普通消息，让它带着删除后的记录在新会话里接上，再用 /${name}。`;
+  `这条会话需要重建上下文（例如删过消息或切换了不兼容的模型），/${name} 会在旧上下文上执行，所以没有发出。`
+  + `先发一条普通消息，让它带着现有记录在新会话里接上，再用 /${name}。`;

@@ -37,6 +37,7 @@ import { plainSummaryOf } from "./free-review-dispute.js";
 import { releaseFreeWorkflowAction, tryAcquireFreeWorkflowAction } from "./free-workflow-lock.js";
 import { handoffBlockReason } from "./handoff-guard.js";
 import { claimOwnTurnWhenReady as claimOwnTurn, continueWhenIdle, releaseTurn, turnIdentity } from "./runs.js";
+import type { TurnEnding } from "./settle-status.js";
 import {
   activeTalkOf, commitSegment, failTalk, hangingTalks, openSegment, segmentEnding, speakingTurnOf,
   statementOf, talkOrphaned, talkTurnsOf, type TalkRow, type TalkTurnRow,
@@ -364,17 +365,23 @@ async function closeSynthesis(talkId: string, taskId: string, reason: string | n
  *
  * 返回 true = 这一回合归讨论，已经收掉，调用方不要再走别的结算。审查者回合（role=reviewer）一律不认。
  */
-export async function settleDiscussionTurn(taskId: string, turnOk: boolean, role: string): Promise<boolean> {
+export async function settleDiscussionTurn(taskId: string, turnOk: boolean, role: string, ending?: TurnEnding): Promise<boolean> {
   if (role === "reviewer") return false;
   const talk = await activeTalkOf(taskId, KIND, LIVE);
   if (!talk) return false;
-  await advance(talk, () => settleTalk(taskId, talk, turnOk));
+  await advance(talk, () => settleTalk(taskId, talk, turnOk, ending));
   return true;
 }
 
-async function settleTalk(taskId: string, talk: TalkRow, turnOk: boolean): Promise<void> {
+function breakReason(ending?: TurnEnding): string {
+  if (ending?.stopped) return ending.stopped === "paused" ? "被暂停" : "被停下";
+  if (ending?.broke) return `失败（${ending.broke}）`;
+  return ending ? "异常结束" : "被停下或异常结束";
+}
+
+async function settleTalk(taskId: string, talk: TalkRow, turnOk: boolean, settled?: TurnEnding): Promise<void> {
   if (talk.status === "synthesizing") {
-    await closeSynthesis(talk.id, taskId, turnOk ? null : "合稿没写完（被停下或异常结束）");
+    await closeSynthesis(talk.id, taskId, turnOk ? null : `合稿${breakReason(settled)}`);
     return;
   }
   const ending = await segmentEnding(talk, turnOk);
@@ -385,7 +392,7 @@ async function settleTalk(taskId: string, talk: TalkRow, turnOk: boolean): Promi
   const turn = ending.turn;
   const order = participantsOf(talk);
   if (ending.kind === "stopped") {
-    await failDiscussion(talk, turn, `${discussionSpeakerName(order, turn.side)} 第 ${turn.seq} 段被停下或异常结束`);
+    await failDiscussion(talk, turn, `${discussionSpeakerName(order, turn.side)} 第 ${turn.seq} 段${breakReason(settled)}`);
     return;
   }
   if (ending.kind === "silent") {

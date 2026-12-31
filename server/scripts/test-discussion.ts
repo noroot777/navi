@@ -29,7 +29,7 @@ process.env.NAVI_RUNS_DIR = join(root, "runs");
 let failure: unknown = null;
 try {
   const { ensureSchema, db } = await import("../src/db/index.js");
-  const { freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, projects, scheduledMessages, sessions, tasks } =
+  const { freeReviewDebateTurns, freeReviewDebates, freeReviewRounds, freeReviewRuns, projects, scheduledMessages, sessions, sessionTurns, tasks } =
     await import("../src/db/schema.js");
   const { createTasks } = await import("../src/task-store.js");
   const { bindTurnToken, claimTurn } = await import("../src/runs.js");
@@ -318,6 +318,41 @@ try {
   const again = await startDiscussion("t-stop", { topic: "再来", rounds: 1, guests: [{ agentType: "codex" }] });
   assert.notEqual(again.discussionId, stopped.id, "能重新发起：是新的一场，旧记录照留");
   assert.equal((await discussionViews("t-stop")).length, 2);
+
+  // 主执行器切换模型后轮到它发言。已失败的旧会话上，turnModel 已经写成了新模型。
+  const { pickTurnSession } = await import("../src/turn-session-pick.js");
+  const { turnBreakText, turnInterruptionOf } = await import("../src/turn-interruption.js");
+  const taskId = "t-switch";
+  const sessionId = "host-switch";
+  await seedTask(taskId, { agentType: "codex", model: "gpt-6.3-astra" });
+  const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+  await db.insert(sessions).values({ id: sessionId, role: "single", taskId, agentType: "codex", executor: "codex",
+    cliSessionId: "mock.thread", startedAt: at, turnStartedAt: at, turnModel: "gemini-4-neon-high" });
+  const pickHost = (model: string) => pickTurnSession({
+    taskId, task: task!, agent: "codex", sessionRole: "single", model, profileId: null, runOwner: null, slash: null,
+  });
+  const switched = await pickHost("gpt-6.3-astra");
+  assert.deepEqual([switched.prev?.id, switched.resuming, switched.reseed], [sessionId, true, true], "保留原会话行，重建对话，不重放跨模型工具调用");
+  assert.equal((await pickHost("gemini-4-neon-high")).reseed, false);
+  await db.update(sessions).set({ turnModel: "gpt-6.3-astra", exitStatus: 1 }).where(eq(sessions.id, sessionId));
+  assert.equal((await pickHost("gpt-6.2-astra")).reseed, false, "同系列模型不因退出码丢掉原生上下文");
+  assert.equal((await pickHost("gemini-4-neon-high")).reseed, true, "反向切换也保留文字、隔离工具记录");
+  const rejection = { exitStatus: 1, verdict: null, error: {
+    message: "执行诊断：" + JSON.stringify({ error: { code: "string_above_max_length",
+      message: "Invalid 'input[6].call_id': string too long. Expected a string with maximum length 64, but got a string with length 2131 instead." } }),
+  } };
+  await db.insert(sessionTurns).values({ id: "failed-turn", sessionId, taskId, startedAt: at, endedAt: at, outcome: "failed",
+    interruption: JSON.stringify(turnInterruptionOf(taskId, sessionId, at, rejection)) });
+  assert.equal((await pickHost("gpt-6.3-astra")).reseed, true, "升级前已失败的会话不能再次回放同一条过长的调用 ID");
+  await startDiscussion(taskId, { topic: "中止原因", rounds: 2, guests: [{ agentType: "claude" }] });
+  await say(taskId, "第一段");
+  await settleDiscussionTurn(taskId, true, "single");
+  await afterSettlement(taskId, "done", false, false, "single", true, true, {
+    sessionId, stopped: null, broke: turnBreakText(taskId, sessionId, at, rejection),
+  });
+  const interrupted = (await discussionViews(taskId))[0]!;
+  assert.match(interrupted.note ?? "", /codex 第 2 段失败.*工具调用 ID.*2131.*64/);
+  assert.equal(interrupted.turns[0]?.summary, "第一段");
 
   // ── ⑤ 没交卷：某一方没能发言 ──
   await seedTask("t-silent");

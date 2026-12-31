@@ -12,6 +12,11 @@
 // 要用户处理的（超长、额度）」先于「状态码」，状态码先于「原话里的宽泛字眼」。
 import type { ModelFailure } from "@navi/shared";
 
+export function callIdLimitError(message: string): string | null {
+  const match = /Invalid 'input\[\d+\]\.call_id': string too long\. Expected a string with maximum length (\d+), but got a string with length (\d+)/i.exec(message);
+  return match ? `工具调用 ID 长 ${match[2]} 个字符，模型最多接受 ${match[1]} 个` : null;
+}
+
 /** 原话里说的是「对话 / 输入超出模型长度上限」。 */
 const OVERFLOW = /prompt is too long|context[ _-]?(?:length|window)|maximum context|too many tokens|exceeds? (?:the )?(?:context|token|max)|input (?:is )?too long|context_length_exceeded/i;
 /** 没有状态码时，说的是「这一刻连不上模型」（断流、网络层错误、过载、超时）。 */
