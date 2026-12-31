@@ -119,14 +119,9 @@ struct TaskView: View {
 
     private func talk(_ task: TaskItem) -> some View {
         ScrollView {
-            // 只有会话那一行行是懒的：没画过的行按画过的估高，几屏高的需求、审查混在里面，估出来的高度会来回跳。
             VStack(alignment: .leading, spacing: 0) {
                 if let body = model.body, !(body.text.isEmpty && body.attachments.isEmpty) { Brief(said: body, desk: desk) { selecting = Selecting(text: $0) } }
-                GrowsAbove(items: model.lines) { lines in
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(lines) { ConversationLineView(line: $0, desk: desk, live: task.isLive) { selecting = Selecting(text: $0) } }
-                    }
-                }
+                Talk(stretches: model.stretches, desk: desk, live: task.isLive) { selecting = Selecting(text: $0) }
                 if let echo = model.echo { UserLine(said: echo.said, desk: desk) { selecting = Selecting(text: $0) }.opacity(0.6) }
                 if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
                 else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
@@ -141,10 +136,11 @@ struct TaskView: View {
                 if !model.review.rounds.isEmpty { ReviewRounds(board: model.review).padding(.top, 24) }
             }
             .padding(16)
-            .coordinateSpace(.foldPage)
+            .foldPage(ground)
         }
         .holdsFolds(ground)
         .foldsHead(fold)
+        .previewsAttachments()
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refresh() }
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }

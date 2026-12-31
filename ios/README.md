@@ -72,6 +72,7 @@ App/    界面
   Vault                   钥匙串里的地址、凭证和通知登记
   ApplePhone              苹果那边的通知接口：权限、令牌、点了哪条
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  Talk                    任务页上的会话：只画屏幕附近的几段，别的留着量好的高度
   ProjectDrawer / ProjectRows / ProjectPage   左边的抽屉、里面的项目、新建任务时选项目
   AvatarPainter           仓库里的 SVG 当不可信内容，在关了脚本和网络的网页里画成图
   TaskHead                任务页的标题那一块，手一滑收进顶栏；什么时候收、什么时候放在 Core/HeadRule

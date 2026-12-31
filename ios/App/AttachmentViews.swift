@@ -89,6 +89,24 @@ private struct TrayTile: View {
     }
 }
 
+extension EnvironmentValues {
+    /// 点开看的那一份附件。
+    @Entry var attachmentPreview: Binding<URL?> = .constant(nil)
+    /// 离屏幕还远，只画出来量一下多高：图占的地方是定的，不去取。
+    @Entry var onlyMeasuring = false
+}
+
+extension View {
+    /// 里面的消息点开附件，归这一层打开：会话滚远的整段会收走，记在那一句自己身上的话，正看着的会跟着关掉。
+    func previewsAttachments() -> some View { modifier(PreviewsAttachments()) }
+}
+
+private struct PreviewsAttachments: ViewModifier {
+    @State private var shown: URL?
+
+    func body(content: Content) -> some View { content.environment(\.attachmentPreview, $shown).quickLookPreview($shown) }
+}
+
 /// 一句话带着的附件：图片三张一排，别的写名字，都能点开。
 struct MessageAttachments: View {
     @Environment(AppModel.self) private var app
@@ -97,7 +115,7 @@ struct MessageAttachments: View {
     var alignment = HorizontalAlignment.trailing
     /// 垫在底下的颜色，跟所在那块分得开。
     var plate = Theme.raised
-    @State private var shown: URL?
+    @Environment(\.attachmentPreview) @Binding private var shown: URL?
     @State private var opening: String?
 
     private struct One: Identifiable { var id: String; var file: AttachedFile }
@@ -120,7 +138,6 @@ struct MessageAttachments: View {
                     .accessibilityHint(one.file.uploaded == nil ? "" : "打开")
             }
         }
-        .quickLookPreview($shown)
     }
 
     private func open(_ one: One) {
@@ -157,11 +174,12 @@ struct Thumbnail: View {
     var plate = Theme.raised
     /// 不给就只是画，点按归外面那颗键。
     var open: ((URL) -> Void)?
+    @Environment(\.onlyMeasuring) private var measuring
     @State private var look: AttachmentFiles.Look?
     @State private var missed: Missed?
 
     private enum Missed { case gone, failed }
-    private struct Wanted: Equatable { var local: URL?; var file: AttachedFile? }
+    private struct Wanted: Equatable { var local: URL?; var file: AttachedFile?; var measuring: Bool }
     private var name: String { file?.name ?? local?.lastPathComponent ?? "" }
     private var drawn: CGImage? { look?.small ?? desk.files.drawn(file) }
 
@@ -199,7 +217,7 @@ struct Thumbnail: View {
             }
             .clipped()
             .contentShape(.rect)
-            .task(id: Wanted(local: local, file: file)) { await load() }
+            .task(id: Wanted(local: local, file: file, measuring: measuring)) { if !measuring { await load() } }
     }
 
     private func load() async {

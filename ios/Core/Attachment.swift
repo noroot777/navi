@@ -50,8 +50,10 @@ struct AttachedFile: Codable, Equatable, Sendable {
             else { path.wholeMatch(of: /(?:[A-Za-z]:)?(?:\/.*)?\/data\/uploads\/([^\/]+)/).map { String($0.1) } }
         name = bare.isEmpty ? last : bare
         uploaded = found.flatMap { $0 == "." || $0 == ".." ? nil : $0 }
-        image = uploaded?.contains(/(?i)\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/) ?? false
+        image = uploaded.map(Self.isPicture) ?? false
     }
+
+    static func isPicture(_ name: String) -> Bool { name.contains(/(?i)\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/) }
 
     /// 盘符和 UNC 是 Windows 路径，不分大小写。
     private static func below(_ path: String, _ root: String) -> String? {
