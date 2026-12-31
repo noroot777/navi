@@ -26,7 +26,7 @@ export type ProcessLine = {
   live?: true;
   /** 它前面那截正文收在它里面。 */
   folds?: true;
-  /** 点开那几行此刻的版本：变了就是里面变了，手机开着的那份要跟上。 */
+  /** 点开那几行此刻的版本：变了就是里面变了，手机开着的那份要跟上。一行都没有也有版本，只有计划书没有。 */
   rev?: string;
   /** 计划书：全文就是它，没有步骤可点开。 */
   plan?: string;
@@ -47,8 +47,8 @@ export type ProcessTurn = {
 
 type RowBody = { event: ExecutionEvent } | { prose: string };
 /**
- * 点开以后的一行：一步，或者收进过程里的一段话。`id` = 「它前面那些行的指纹.它自己的指纹」：两份里有一行
- * 同号，到这一行为止就一模一样 —— 手机凭它把分几次取回来的几截接起来。
+ * 点开以后的一行：一步，或者收进过程里的一段话。`id` = 「它是哪一条记录.到它为止的内容指纹」。前半截认的是
+ * 同一步，它自己接着长也不变；整个相同就是到这一行为止一模一样 —— 手机凭它把分几次取回来的几截接起来。
  */
 export type ProcessRow = RowBody & { id: string };
 
@@ -72,28 +72,33 @@ const eventRows = (events: readonly ExecutionEvent[]): RowBody[] => visible(even
 
 export const digest = (value: unknown) => createHash("sha1").update(JSON.stringify(value)).digest("base64url").slice(0, 10);
 
-/** 只认看得见的：一步的说法和参数全从这三样来。 */
-const own = (row: RowBody) => digest("prose" in row ? row.prose : [row.event.kind, row.event.label, row.event.detail]);
+/** 说法和参数从这几样来，一样都不能少：派子智能体那一步的参数在 `nativeWork` 里，`detail` 可能是裁短的。 */
+const content = (row: RowBody) => "prose" in row ? row.prose : [row.event.kind, row.event.label, row.event.detail, row.event.nativeWork];
+/** 是哪一条记录：会话里的号。老记录没有号，拿整条记录当号；展示层自己造的（哨兵叫醒）拿内容。 */
+function recordOf(row: RowBody): string {
+  if ("prose" in row) return "prose";
+  const { kind, entry } = row.event;
+  return `${kind}-${entry?.seq ?? digest(entry ?? content(row))}`;
+}
 function numbered(rows: readonly RowBody[]): ProcessRow[] {
   let before = "";
   return rows.map((row) => {
-    const id = `${before}.${own(row)}`;
-    before = digest(id);
-    return { ...row, id };
+    const record = recordOf(row);
+    before = digest([before, record, content(row)]);
+    return { ...row, id: `${record}.${before}` };
   });
 }
+/** 点开那几行的版本。 */
+export const rowsRev = (rows: readonly ProcessRow[]): string => rows.at(-1)?.id ?? "none";
 
-/**
- * 手机点开的那一步。列表可能刚往前走过：第几行只是线索，认的是内容。同一步自己长了（思考越写越长、几次重试
- * 并成一条）前面那些行不变，还是它；都对不上就是没有了，不拿别的顶。
- */
-export function stepAt(outline: ProcessOutline, turn: string, line: string, at: number, id: string): ExecutionEvent | null {
-  const [before, mine] = id.split(".");
-  const here = outline.rows(turn, line)?.[at];
-  const same = (row: ProcessRow | undefined) => row?.id.split(".")[1] === mine;
-  const grown = here && "event" in here && (here.event.kind === "thinking" || here.event.kind === "notice") && here.id.split(".")[0] === before;
-  const found = same(here) || grown ? here : outline.turnRows(turn).find(same) ?? null;
-  return found && "event" in found ? found.event : null;
+/** 手机点开的那一步，给的是它此刻的样子。列表可能刚往前走过，只认是不是同一条记录；没有了就是没有了，不拿别的顶。 */
+export function stepAt(outline: ProcessOutline, turn: string, line: string, id: string): ExecutionEvent | null {
+  const record = id.slice(0, id.lastIndexOf("."));
+  // 刚收口的那一回合，它可能已经换到别的行里。
+  for (const row of [...outline.rows(turn, line) ?? [], ...outline.turnRows(turn)]) {
+    if ("event" in row && row.id.slice(0, row.id.lastIndexOf(".")) === record) return row.event;
+  }
+  return null;
 }
 
 export function processOutline(input: {
@@ -155,7 +160,7 @@ function linesOf(item: AgentItem, hasProse: boolean, drafting: DraftingEvent | n
   const open = new Map<string, ProcessRow[]>();
   const put = (line: Omit<ProcessLine, "rev">, bodies: readonly RowBody[]) => {
     const rows = numbered(bodies);
-    lines.push({ ...line, ...(rows.length ? { rev: rows.at(-1)!.id } : {}) });
+    lines.push({ ...line, ...(line.plan === undefined ? { rev: rowsRev(rows) } : {}) });
     open.set(line.id, rows);
   };
   const place = placer(text);

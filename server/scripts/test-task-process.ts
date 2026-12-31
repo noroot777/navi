@@ -12,7 +12,7 @@ import { stableBlockBoundary } from "@navi/shared/markdown-images";
 import { db, ensureSchema } from "../src/db/index.js";
 import { projects, sessions, sessionTurns, tasks } from "../src/db/schema.js";
 import { trackSessionWaiting } from "../src/session-waiting.js";
-import { clearDrafting, sessionDrafting, trackDrafting } from "../src/task-process/drafting.js";
+import { claimDrafting, clearDrafting, sessionDrafting, trackDrafting } from "../src/task-process/drafting.js";
 import type { ProcessTurn } from "../src/task-process/outline.js";
 import { mountTaskProcessRoutes } from "../src/task-process/routes.js";
 import { createTasks } from "../src/task-store.js";
@@ -73,15 +73,15 @@ async function session(taskId: string, id = `${taskId}-s`) {
   };
 }
 
-type Reply = { cursor: string; keep: number; lines: number; turns: ProcessTurn[]; waiting: string | null };
+type Reply = { cursor: string; keep: number; lines: number; turns: ProcessTurn[]; waiting: string | null; texts: Record<string, string> };
 const get = async (path: string) => { const res = await api.request(path); return { status: res.status, text: await res.text() }; };
 const json = async <T>(path: string): Promise<T> => { const { status, text } = await get(path); assert.equal(status, 200, `${path} → ${status} ${text}`); return JSON.parse(text) as T; };
 const ask = (task: string, have = "") => json<Reply>(`/tasks/${task}/process?have=${encodeURIComponent(have)}`);
 type Page = { total: number; rev: string; from: number; rows: ({ id: string } & Record<string, unknown>)[] };
 const steps = (task: string, turn: string, line: string, from: number | null = 0, count?: number) =>
   json<Page>(`/tasks/${task}/process/steps?turn=${encodeURIComponent(turn)}&line=${line}${from === null ? "" : `&from=${from}`}${count ? `&count=${count}` : ""}`);
-const step = (task: string, turn: string, line: string, n: number, id: string) =>
-  `/tasks/${task}/process/step?turn=${encodeURIComponent(turn)}&line=${line}&n=${n}&id=${encodeURIComponent(id)}`;
+const step = (task: string, turn: string, line: string, id: string) =>
+  `/tasks/${task}/process/step?turn=${encodeURIComponent(turn)}&line=${line}&id=${encodeURIComponent(id)}`;
 const said = (turn: ProcessTurn) => turn.lines.map((line) => [line.id, line.chars, line.text]);
 /** 跑着的时候服务算完一次会歇一会儿（answer.ts 的 REST），刚写进去的要等它下一次算。 */
 async function soon<T>(work: () => Promise<T>): Promise<T> {
@@ -119,7 +119,7 @@ const settle = (task: string) => db.update(tasks).set({ status: "done" }).where(
   assert.deepEqual(rows.map((row) => row.prose ?? `${row.icon} ${row.verb} ${row.object ?? ""}`.trim()), [
     "先看现有的通知怎么写。", "run 跑 npm test -- --watch=false", "read 读 /repo/a.ts", "改这里。", "edit 改 /repo/a.ts", "other 确认完成",
   ]);
-  const detail = await json<{ fields: [string, string][]; raw: string | null }>(step("settled", turn.id, "fold", 2, rows[2]!.id));
+  const detail = await json<{ fields: [string, string][]; raw: string | null }>(step("settled", turn.id, "fold", rows[2]!.id));
   assert.deepEqual(detail.fields, [["文件", "/repo/a.ts"]]);
   assert.match(detail.raw ?? "", /file_path/);
 }
@@ -173,7 +173,8 @@ const settle = (task: string) => db.update(tasks).set({ status: "done" }).where(
 
   // 正在生成一大步：它自己一行，前一步退回成一步。
   const drafting: AgentEvent = { kind: "drafting", tool: "Write", target: "方案.md", chars: 8240, since: at(0) };
-  trackDrafting(s.id, s, turn.at, drafting);
+  claimDrafting(s.id, s, turn.at);
+  trackDrafting(s.id, s, drafting);
   await soon(async () => {
     const lines = (await ask("live")).turns[0]!.lines;
     assert.deepEqual([lines.at(-2)!.id, lines.at(-1)!.text], ["3", "正在写 方案.md · 已写 8,240 字"]);
@@ -188,10 +189,17 @@ const settle = (task: string) => db.update(tasks).set({ status: "done" }).where(
     assert.deepEqual([after.total, after.rev, after.rows[0]!.id], [before.total + 1, line.rev, before.rows.at(-1)!.id]);
   });
   // 换了一台接着写：旧那台迟到的几笔撤不掉新的，过了那一回合的也不算。
-  trackDrafting(s.id, {}, turn.at, { kind: "text", text: "x" });
-  clearDrafting(s.id, {});
+  const old = {};
+  const late: AgentEvent[] = [{ kind: "text", text: "x" }, { ...drafting, target: "旧的.md" }];
+  for (const event of late) trackDrafting(s.id, old, event);
+  clearDrafting(s.id, old);
   assert.deepEqual([sessionDrafting(s.id, turn.at), sessionDrafting(s.id, at(99))], [drafting, null]);
-  trackDrafting(s.id, s, turn.at, { kind: "text", text: "x" });
+  trackDrafting(s.id, s, { kind: "text", text: "x" });
+  // 新的刚接手、还没出声，旧的也插不进来。
+  for (const event of late) {
+    trackDrafting(s.id, old, event);
+    assert.equal(sessionDrafting(s.id, turn.at), null);
+  }
 
   s.run("npm run lint");
   held = await soon(async () => {
@@ -257,7 +265,7 @@ const settle = (task: string) => db.update(tasks).set({ status: "done" }).where(
   assert.deepEqual(rows.map((row) => row.icon), ["thinking", "notice", "compaction", "run", "error"]);
   assert.equal(rows[0]!.more, true, "一行装不下的思考能点开");
   assert.match(String(rows[1]!.object), /共 2 次/);
-  const thought = await json<{ fields: unknown[]; raw: string }>(step("mixed", turn.id, "fold", 0, rows[0]!.id));
+  const thought = await json<{ fields: unknown[]; raw: string }>(step("mixed", turn.id, "fold", rows[0]!.id));
   assert.deepEqual([thought.fields, thought.raw.startsWith("先想清楚。")], [[], true]);
 }
 
@@ -324,9 +332,9 @@ for (const [task, damage] of [
   const { rows } = await steps("redacted", turn.id, "now");
   assert.deepEqual([rows[0]!.id === old.rows[0]!.id, rows[1]!.id === old.rows[2]!.id], [true, false], "前面少了一步，后面那步就不是原来那个位置了");
   // 列表还是旧的那份时点开一步：认内容，不认第几行；删掉的就说没有，不拿别的顶。
-  const opened = async (n: number) => (await json<{ fields: [string, string][] }>(step("redacted", turn.id, "now", n, old.rows[n]!.id))).fields[0]![1];
+  const opened = async (n: number) => (await json<{ fields: [string, string][] }>(step("redacted", turn.id, "now", old.rows[n]!.id))).fields[0]![1];
   assert.deepEqual([await opened(0), await opened(2)], ["echo one", "echo three"]);
-  assert.equal((await get(step("redacted", turn.id, "now", 1, old.rows[1]!.id))).status, 404);
+  assert.equal((await get(step("redacted", turn.id, "now", old.rows[1]!.id))).status, 404);
 }
 
 // ── 一步自己还在长（思考越写越长）：手上那份旧一点也点得开，给的是此刻的 ──────────────
@@ -339,9 +347,76 @@ for (const [task, damage] of [
   const { rows } = await steps("growing", turn.id, "now");
   s.step({ kind: "thinking", text: "清楚了。" });
   await soon(async () => {
-    const { raw } = await json<{ raw: string }>(step("growing", turn.id, "now", 1, rows[1]!.id));
+    const { raw } = await json<{ raw: string }>(step("growing", turn.id, "now", rows[1]!.id));
     assert.ok(raw.endsWith("清楚了。"));
   });
+}
+
+// ── 点开的那一步被删了：说没有，不拿它后面那条思考顶（没有号的老记录也一样）─────────────
+for (const numbered of [true, false]) {
+  const task = `removed-${numbered}`;
+  const s = await session(task);
+  await s.start();
+  s.run("echo expected");
+  s.step({ kind: "thinking", text: "跟那条命令不相干的一段思考。".repeat(60) });
+  s.run("echo after");
+  const strip = (keep: (line: string) => boolean) => writeFileSync(s.trace, `${readFileSync(s.trace, "utf8").split("\n").filter((line) => line && keep(line)).map((line) => {
+    const { seq, textAt, ...entry } = JSON.parse(line) as Record<string, unknown>;
+    return JSON.stringify(numbered ? { ...entry, seq, textAt } : entry);
+  }).join("\n")}\n`);
+  strip(() => true);
+  await s.end();
+  await settle(task);
+  const [turn] = (await ask(task)).turns as [ProcessTurn];
+  const { rows } = await steps(task, turn.id, turn.lines[0]!.id);
+  assert.equal(rows.length, 3);
+  strip((line) => !line.includes("echo expected"));
+  assert.equal((await steps(task, turn.id, turn.lines[0]!.id)).total, 2);
+  assert.equal((await get(step(task, turn.id, turn.lines[0]!.id, rows[0]!.id))).status, 404);
+  const after = await json<{ fields: [string, string][] }>(step(task, turn.id, turn.lines[0]!.id, rows[2]!.id));
+  assert.equal(after.fields[0]![1], "echo after", "前面少了一步，后面那步还是它");
+}
+
+// ── 只有参数不一样的两步是两个版本；一步都不剩了也是一个版本 ─────────────────────
+{
+  const s = await session("agents");
+  const spawn = (prompt: string) => ({
+    kind: "tool", name: "Agent", detail: "查一下",
+    nativeWork: { type: "call", id: "n1", name: "Agent", input: { description: "查一下", prompt } },
+  } as unknown as SessionTraceEvent);
+  await s.start();
+  s.run("ls");
+  s.step(spawn("读甲"));
+  await s.end();
+  await settle("agents");
+  const [turn] = (await ask("agents")).turns as [ProcessTurn];
+  const line = turn.lines[0]!;
+  const was = await steps("agents", turn.id, line.id);
+  const read = async (id: string) => (await get(step("agents", turn.id, line.id, id))).text;
+  assert.match(await read(was.rows[1]!.id), /读甲/);
+  writeFileSync(s.trace, readFileSync(s.trace, "utf8").replace("读甲", "读乙"));
+  const now = (await ask("agents")).turns[0]!.lines[0]!;
+  assert.equal(now.text, line.text);
+  assert.notEqual(now.rev, line.rev, "参数变了，开着的那份得跟上");
+  assert.match(await read(was.rows[1]!.id), /读乙/, "还是那一步，给的是它此刻的参数");
+}
+
+// ── 收了尾的会话后来被改过：正文的版本跟着变，过程一个字没变也认得出来 ─────────────────
+{
+  const s = await session("edited");
+  await s.start();
+  s.run("ls");
+  s.say("好了。");
+  assert.deepEqual((await ask("edited")).texts, {}, "还在写的不给版本，手机每次都读");
+  await s.end();
+  await settle("edited");
+  const was = await ask("edited");
+  assert.ok(was.texts[s.id]);
+  assert.deepEqual((await ask("edited", was.cursor)).texts, was.texts);
+  writeFileSync(s.md, readFileSync(s.md, "utf8").replace("好了。", "成了。"));
+  const now = await ask("edited");
+  assert.deepEqual(now.turns, was.turns);
+  assert.notEqual(now.texts[s.id], was.texts[s.id]);
 }
 
 // ── 几兆的执行过程：出门的只有几句话，点开一次一页 ─────────────────────────
@@ -373,28 +448,53 @@ for (const [task, damage] of [
 }
 
 // ── 写了很久没换段、中间夹着几千步：算的时候别的请求照应，自己也不至于让手机等到超时 ─────────
-{
-  const s = await session("winding");
+// 不管那一段是怎么起头的，也不管正文里有没有别处的链接定义。
+const winding = async (task: string, { count = 2400, head = "", piece = "这是一段还没换段的过程说明".repeat(8), tail = "" } = {}) => {
+  const s = await session(task);
   await s.start();
-  for (let index = 0; index < 2400; index += 1) {
-    s.say("这是一段还没换段的过程说明".repeat(8));
+  s.say(head);
+  for (let index = 0; index < count; index += 1) {
+    s.say(piece);
     s.run(`echo ${index}`);
   }
+  if (tail) s.say(tail);
+};
+for (const [name, shape] of Object.entries({
+  plain: {}, bold: { head: "**先说结论**，" }, quote: { head: "> " }, digit: { head: "2026 年" }, item: { head: "- " }, code: { head: "```\n", piece: "一行代码\n" },
+  list: { piece: "- 一条\n" }, defined: { tail: "\n\n[手册]: https://example.com/manual\n" }, defining: { head: "```\n", piece: "[手册]: https://example.com/manual\n" },
+})) {
+  const task = `winding-${name}`;
+  await winding(task, shape);
   let blocked = 0, last = performance.now();
   const beat = setInterval(() => { blocked = Math.max(blocked, performance.now() - last); last = performance.now(); }, 5);
   const begun = performance.now();
-  const { turns } = await ask("winding");
+  const { turns } = await ask(task);
   const took = performance.now() - begun;
   clearInterval(beat);
-  assert.deepEqual(turns[0]!.lines.map((line) => line.id), ["0", "now"]);
-  console.log(`2400 步算了 ${Math.round(took)} 毫秒，主线程最多停 ${Math.round(blocked)} 毫秒`);
+  assert.equal(turns[0]!.lines.at(-1)!.id, "now", name);
+  console.log(`2400 步（${name}）算了 ${Math.round(took)} 毫秒，主线程最多停 ${Math.round(blocked)} 毫秒`);
   assert.ok(blocked < 200, `主线程停了 ${Math.round(blocked)} 毫秒`);
-  assert.ok(took < 8_000, `算了 ${Math.round(took)} 毫秒`);
+  assert.ok(took < 8_000, `${name} 算了 ${Math.round(took)} 毫秒`);
+}
+
+// ── 一条任务算得慢，只让它自己等 ─────────────────────────────────────────
+{
+  await winding("slow", { count: 24_000 });
+  // 先让两条线程都起来，后面比的就只是谁等谁。
+  await Promise.all([ask("winding-plain"), ask("winding-bold")]);
+  let done = false;
+  const slow = ask("slow").then(() => { done = true; });
+  const again = ask("slow");
+  for (const task of ["many", "mixed", "settled"]) {
+    await ask(task);
+    assert.equal(done, false, `${task} 等了那条慢的`);
+  }
+  await Promise.all([slow, again]);
 }
 
 // ── 切点走近路问出来的，跟一处一处解析的一样 ───────────────────────────────
 {
-  const PIECES = ["字", "foo bar", "\n", "\n", "\n\n", "- ", "* ", "-", "1. ", "1", "2) ", "> ", "#", "# ", "```", "~~~", "  ", "    ", "\t", "|", "|a|b|", "\n|-|-|\n", "<div>", "</div>", "<!--", "-->", "===", "---", "***", "[a]", "[a]: b", "[^1]: 注", "`", "**", "\\", "\r\n", "\r", "- a\n", "1. a\n", "> a\n", "foo\n", "\n    code\n"];
+  const PIECES = ["字", "foo bar", "\n", "\n", "\n\n", "- ", "* ", "-", "1. ", "1", "2) ", "> ", "#", "# ", "```", "~~~", "  ", "    ", "\t", "|", "|a|b|", "\n|-|-|\n", "<div>", "</div>", "<!--", "-->", "===", "---", "***", "[a]", "[a]: b", "[a]: b", "[a]:", "\n[a]: /b\n", "[a]: b \"t", "\"", "(", "[^1]: 注", "`", "**", "\\", "\r\n", "\r", "- a\n", "1. a\n", "> a\n", "foo\n", "\n    code\n"];
   let state = 7;
   const roll = (count: number) => { state = (state * 1103515245 + 12345) & 0x7fffffff; return (state >> 8) % count; };
   for (let round = 0; round < 4_000; round += 1) {

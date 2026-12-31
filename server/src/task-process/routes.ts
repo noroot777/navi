@@ -1,6 +1,6 @@
 // 手机要的执行过程，两层：先是每一回合有哪几行、摆在哪儿（`/process`，每几秒问一次，只给变了的那一截），
 // 点开了再要那一行里的步骤（`/process/steps`，一次一页），再点开一步才给它的参数（`/process/step`）。
-// 整份执行过程不出门，说法全在这边算好（outline.ts）。这里只取库里和内存里的事实，读文件和排版在另一条线程（thread.ts）。
+// 整份执行过程不出门，说法全在这边算好（outline.ts）。这里只取库里和内存里的事实，读文件和排版在别的线程（thread.ts）。
 import { eq } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import type { Session, TaskStatus } from "@navi/shared";
@@ -65,5 +65,5 @@ export function mountTaskProcessRoutes(api: Hono): void {
     return reply(c, { ask: "steps", ...at(c), from: from === undefined ? null : count(from), count: count(c.req.query("count")) || Infinity });
   });
 
-  api.get("/tasks/:id/process/step", (c) => reply(c, { ask: "step", ...at(c), n: count(c.req.query("n")), id: c.req.query("id") ?? "" }, "这一步已经不在了"));
+  api.get("/tasks/:id/process/step", (c) => reply(c, { ask: "step", ...at(c), id: c.req.query("id") ?? "" }, "这一步已经不在了"));
 }

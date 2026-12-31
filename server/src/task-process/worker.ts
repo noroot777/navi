@@ -1,4 +1,4 @@
-// 算执行过程的那条线程。一次答一个：文件和算好的结果都留在它手上，不来回搬；几处同时问的，前一个算好的后一个多半直接用上。
+// 算执行过程的一条线程。一次答一个：文件和算好的结果都留在它手上，不来回搬；同一条任务几处同时问的，前一个算好的后一个多半直接用上。
 import { parentPort } from "node:worker_threads";
 import { answer, type ProcessQuestion, type ProcessScene } from "./answer.js";
 

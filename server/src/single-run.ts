@@ -34,7 +34,7 @@ import { appendSessionTrace, writeTurn, writeTurnEnd, writeRunError } from "./tr
 import { createRunVoice } from "./single-run-voice.js";
 import { isExecutionNotice, isSessionScopeNotice } from "./session-notice.js";
 import { clearSessionWaiting, trackSessionWaiting } from "./session-waiting.js";
-import { clearDrafting, trackDrafting } from "./task-process/drafting.js";
+import { claimDrafting, clearDrafting, trackDrafting } from "./task-process/drafting.js";
 import {
   clearTurnStall, confirmTurnSilence, resumeTrippedTurn, trackTurnStall, watchAdoptedSilence, watchTurnSilence, withdrawTurnSilence,
   type StallActions,
@@ -377,6 +377,7 @@ async function consumeRunStream(a: SingleRunArgs, markStreamDrained: () => void)
     } else {
       watchTurnSilence(sessId, a.handle, a.turnStart, stallActions, progressFact);
     }
+    claimDrafting(sessId, a.handle, a.turnStart);
     for await (const event of a.handle.events) {
       if (event.kind === "userInput") {
         // 只绑回合、不绑方向：原生引导在回合中途换了方向身份，这条流后面问的多半就是新方向的；
@@ -395,7 +396,7 @@ async function consumeRunStream(a: SingleRunArgs, markStreamDrained: () => void)
       // 「此刻还在等上游」只有这里数得准:正文要到下一条非正文事件才冲进 trace,落盘产物
       // 反推不出「这条提示之后有没有新东西来」(见 session-waiting.ts)。
       trackSessionWaiting(sessId, a.handle, a.turnStart, event);
-      trackDrafting(sessId, a.handle, a.turnStart, event);
+      trackDrafting(sessId, a.handle, event);
       // 「这一轮还在往前走吗」(turn-stall.ts):同一条事件流、同一个持有者语义,只是它要
       // 回答的不是「此刻在等」而是「等到该动手了没有」。
       trackTurnStall(sessId, a.handle, a.turnStart, event, stallActions);
