@@ -243,6 +243,15 @@ struct AvatarAlbumTests {
         #expect(projects.allSatisfy { next.picture($0, on: api) != nil && album.picture($0, on: api) == nil })
     }
 
+    @Test func 连接收场图册就合上() async throws {
+        await desk.put("a", 200, Self.file(.png, [Self.picture(64, 64)]))
+        let desk = desk, project = try project("a", icon: "v1")
+        let connection = Connection(account: account(), remembered: nil, shelf: Shelf(), transport: { try await desk.answer($0) })
+        connection.retire()
+        await connection.avatars.fetch([project], from: api())
+        #expect(await desk.count == 0)
+    }
+
     @Test func 同一个网址换了账号不串图() async throws {
         defer { try? FileManager.default.removeItem(at: shelf) }
         await desk.put("a", 200, Self.file(.png, [Self.picture(64, 64)]))

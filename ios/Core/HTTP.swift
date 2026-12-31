@@ -3,6 +3,8 @@ import Foundation
 struct HTTPReply: Sendable {
     var status: Int
     var data: Data
+    /// 电脑把这一条的答复记在账上了：带着同一个请求号再问，还是它。
+    var recorded = false
 }
 
 /// 把请求送出去的那一下。测试里换成假的一端。
@@ -19,12 +21,19 @@ struct Said: LocalizedError, Equatable {
 struct APIError: LocalizedError {
     var status: Int
     var message: String
+    /// 电脑给的定论，再问也不会变。
+    var settled: Bool
+    /// 电脑办到一半重启了，它自己也说不准办成没有。
+    var interrupted: Bool
     var errorDescription: String? { message }
 
-    init(status: Int, data: Data) {
-        struct Body: Decodable { var error: String? }
+    init(status: Int, data: Data, recorded: Bool = false) {
+        struct Body: Decodable { var error: String?; var outcome: String? }
         self.status = status
-        let said = (try? JSONDecoder().decode(Body.self, from: data))?.error ?? ""
+        settled = recorded || (400..<500).contains(status)
+        let body = try? JSONDecoder().decode(Body.self, from: data)
+        interrupted = body?.outcome == "unknown"
+        let said = body?.error ?? ""
         message = said.isEmpty ? "\(status) \(String(decoding: data.prefix(300), as: UTF8.self))" : said
     }
 }
@@ -70,7 +79,7 @@ struct Client: Sendable {
     static let live: Transport = { request in
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw NotNavi() }
-        return HTTPReply(status: http.statusCode, data: data)
+        return HTTPReply(status: http.statusCode, data: data, recorded: http.value(forHTTPHeaderField: "x-navi-request-receipt") != nil)
     }
 
     func request(_ method: String = "GET", _ path: String, query: [String: String?] = [:], body: (some Encodable)? = nil as Bool?, timeout: TimeInterval? = nil) throws -> URLRequest {
@@ -103,7 +112,7 @@ struct Client: Sendable {
         if reply.status == 409, let pick = try? JSONDecoder().decode(Pick.self, from: reply.data) {
             throw HubMachineError(unknown: pick.hubMachine == "unknown")
         }
-        throw APIError(status: reply.status, data: reply.data)
+        throw APIError(status: reply.status, data: reply.data, recorded: reply.recorded)
     }
 
     func json<T: Decodable>(_ request: URLRequest, as type: T.Type = T.self) async throws -> T {

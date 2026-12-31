@@ -8,6 +8,7 @@ import { RoundsStepper } from "../components/RoundsStepper.tsx";
 import { InspButton, InspTool } from "../inspector/parts.tsx";
 import { registeredAgentTypes } from "../lib/agentAvailability.ts";
 import { settledDisputeRounds } from "./freeReviewCopy.ts";
+import { reviewDialogTitle } from "./reviewEntry.ts";
 import { api, type FreeWorkflowApiState } from "../lib/api.ts";
 import { reviewerProfilesStore } from "./reviewerProfilesStore.ts";
 import { useDismissable } from "../lib/useDismissable.ts";
@@ -120,7 +121,7 @@ export function FreeReviewDialog({
   const postMerge = !!postMergeTarget;
   const dialogTitle = postMerge
     ? "审查合并结果"
-    : reservationMode ? (state?.reviewReservation?.armed ? "调整预约审查" : "预约审查") : "派审查";
+    : reviewDialogTitle({ reservationMode, reservationArmed: !!state?.reviewReservation?.armed });
   const types = useMemo(() => registeredAgentTypes(profiles), [profiles]);
   const sendKeys = useSendKeyLabels();
   // 已裁定「不在本任务里修」的那几轮：服务端派审时会自动讲给审查者听（见后端

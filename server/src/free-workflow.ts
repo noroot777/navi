@@ -1,6 +1,7 @@
 import type {
   AgentType,
   FreeReviewDispatchInput,
+  FreeReviewReservationVersion,
   SessionRole,
   TaskStatus,
 } from "@navi/shared";
@@ -18,7 +19,7 @@ import {
   regressionEvidence,
   tasks,
 } from "./db/schema.js";
-import { clearReservationForDispatch, noteReservationStillWaiting, readFreeReviewReservation, consumeFreeReviewReservation, reservationWaitReason, startReservedFreeReview, type ReservationTrigger } from "./free-review-reservations.js";
+import { clearReservationForDispatch, noteReservationStillWaiting, readFreeReviewReservation, RESERVATION_MOVED, sameAs, consumeFreeReviewReservation, reservationWaitReason, startReservedFreeReview, type ReservationTrigger } from "./free-review-reservations.js";
 import {
   checkMode,
   overrideLabel,
@@ -159,7 +160,7 @@ export async function freeReviewReminder(taskId: string): Promise<TurnReminder> 
 // 不认归属的话,拿到别人的 profile id 就能把它存进自己的预约槽(第 2 轮审查 P1 实测)。
 export async function reserveFreeReview(
   taskId: string,
-  input: FreeReviewDispatchInput,
+  input: FreeReviewDispatchInput & FreeReviewReservationVersion,
   actor?: Actor,
 ): Promise<FreeWorkflowApiState> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
@@ -197,7 +198,7 @@ export async function reserveFreeReview(
       reviewReasoningEffort: override?.reasoningEffort ?? null,
       updatedAt: at,
     };
-    await db.insert(freeWorkflowStates).values({ taskId, ...slot }).onConflictDoUpdate({
+    const saved = await db.insert(freeWorkflowStates).values({ taskId, ...slot }).onConflictDoUpdate({
       target: freeWorkflowStates.taskId,
       // 改的是配置，不是「触发时刻已经到过」这件事：被裁定闸按住的那次触发跟着新版本走。
       // 判据在这条 UPDATE 里按**旧行**现算，不先读再写——读写之间一个执行回合开跑作废了它，
@@ -206,7 +207,9 @@ export async function reserveFreeReview(
         ...slot,
         reviewHeldToken: sql`CASE WHEN ${freeWorkflowStates.reviewArmed} = 1 AND ${freeWorkflowStates.reviewHeldToken} = ${freeWorkflowStates.updatedAt} THEN ${at} ELSE NULL END`,
       },
-    });
+      ...(input.version === undefined ? {} : { setWhere: sameAs(freeWorkflowStates.updatedAt, input.version) }),
+    }).returning({ taskId: freeWorkflowStates.taskId });
+    if (!saved.length) throw new Error(RESERVATION_MOVED);
     await appendTaskTimeline(taskId, reservationNotice({
       reviewer: profile.name, override, mode, retries, note, updated: !!existing?.reviewArmed,
     }));
@@ -216,7 +219,7 @@ export async function reserveFreeReview(
     releaseFreeWorkflowAction(taskId);
   }
 }
-export async function cancelFreeReviewReservation(taskId: string): Promise<FreeWorkflowApiState> {
+export async function cancelFreeReviewReservation(taskId: string, { version }: FreeReviewReservationVersion = {}): Promise<FreeWorkflowApiState> {
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) throw new Error("任务不存在");
   if (task.mode !== "single" || task.parentId || task.reviewOf || task.workflowMode !== "free") throw new Error("当前任务不支持自由审查");
@@ -226,13 +229,15 @@ export async function cancelFreeReviewReservation(taskId: string): Promise<FreeW
       .where(eq(freeWorkflowStates.taskId, taskId))).at(0);
     if (state?.reviewArmed) {
       const at = now();
-      await db.update(freeWorkflowStates)
+      const dropped = await db.update(freeWorkflowStates)
         .set({
           reviewArmed: false, reviewNote: null, reviewRunId: null, reviewSource: null, updatedAt: at,
           // 覆盖跟着这条预约一起作废，否则会在下一条预约的表单里复活。
           reviewAgentType: null, reviewExecutorId: null, reviewModel: null, reviewReasoningEffort: null,
         })
-        .where(eq(freeWorkflowStates.taskId, taskId));
+        .where(and(eq(freeWorkflowStates.taskId, taskId), version === undefined ? undefined : sameAs(freeWorkflowStates.updatedAt, version)))
+        .returning({ taskId: freeWorkflowStates.taskId });
+      if (!dropped.length) throw new Error(RESERVATION_MOVED);
       await appendTaskTimeline(taskId, noticeLine({ kind: "review.unreserved" }, "已取消审查预约。"));
       bus.publish({ type: "task.review", taskId });
     }

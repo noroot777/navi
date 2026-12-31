@@ -27,9 +27,7 @@ final class TaskModel {
     private(set) var monitors: [Monitor] = []
     /// 还会到点再跑的那条定时。
     private(set) var schedule: Schedule?
-    private(set) var rounds: [ReviewRound] = []
-    /// 审查记录没读全的原因；读到的那些照样摆着。
-    private(set) var reviewProblem: String?
+    let review: ReviewBoard
     /// 斜杠命令当场给的结果，不进会话。
     private(set) var commandResult: [Markdown.Block]?
     /// 刚发出去、会话里还没记下的那一句。
@@ -63,10 +61,6 @@ final class TaskModel {
     @ObservationIgnored private var pendingReads = Reads()
     @ObservationIgnored private var monitorReads = Reads()
     @ObservationIgnored private var scheduleReads = Reads()
-    @ObservationIgnored private var reviewReads = Reads()
-    /// 审查记在两处，各留各的最近一份：一处没读成，不带走另一处的。
-    @ObservationIgnored private var older: OlderReviews?
-    @ObservationIgnored private var runs: ReviewRuns?
     /// 上一趟没读成，慢拍里接着试。
     @ObservationIgnored private var stale = false
 
@@ -79,13 +73,18 @@ final class TaskModel {
     init(id: String, desk: Desk) {
         self.id = id
         self.desk = desk
+        review = desk.review(id)
     }
+
+    /// 审查那一块几次打开共用一个，重读任务归正开着的这一页。
+    private func takeReview() { review.resync = { [weak self] in await self?.sync() } }
 
     private var api: API { desk.api }
     private var task: TaskItem? { desk.task(id) }
 
     /// 看着这一页的时候一直转。任务状态一变就从头来一轮：收尾那一段、刚被投递出去的排队消息，都在那一刻落定。
     func watch() async {
+        takeReview()
         async let text: Void = sync()
         async let talk: Void = pull(all: true)
         async let side: Void = loadSide(review: true)
@@ -94,16 +93,18 @@ final class TaskModel {
         while !Task.isCancelled {
             do { try await Task.sleep(for: Self.every) } catch { return }
             beat += 1
-            let live = task?.isLive == true || task?.verifyRound != nil
+            await review.recheck()
+            let live = task?.isLive == true || task?.verifyRound != nil || review.isRunning
             let slowBeat = beat % Self.slow == 0
             let wholeBeat = beat % Self.whole == 0
             if live || slowBeat { await sync() }
             if live || wholeBeat || (slowBeat && stale) { await pull(all: wholeBeat) }
-            if slowBeat { await loadSide(review: live || rounds.contains { $0.verdict == .running } || beat % (Self.slow * 3) == 0) }
+            if slowBeat { await loadSide(review: live || beat % (Self.slow * 3) == 0) }
         }
     }
 
     func refresh() async {
+        takeReview()
         async let list = desk.refresh()
         async let text: Void = sync()
         async let talk: Void = pull(all: true)
@@ -115,14 +116,21 @@ final class TaskModel {
     private func sync() async {
         let turn = desk.tick(), mine = bodyReads.begin()
         do {
-            var full = try await api.task(id)
-            let text = full.body
-            full.body = nil
-            desk.put(full, read: turn)
-            if bodyReads.land(mine), body != text { body = text }
+            let full = try await api.task(id)
+            var item = full.item
+            let text = item.body
+            item.body = nil
+            // 停没停在检查点跟着这一份状态走：先放好，入口才不会在两样之间闪一下。
+            if bodyReads.land(mine) {
+                if review.hold != full.hold { review.hold = full.hold }
+                if body != text { body = text }
+            }
+            desk.put(item, read: turn)
         } catch let error as APIError where error.status == 404 { desk.drop(task: id, read: turn) }
         // 断没断、断在哪一头，由列表那一轮去认。
-        catch { if !Task.isCancelled, desk.trouble == nil { await desk.refresh() } }
+        catch {
+            if !Task.isCancelled, desk.trouble == nil { await desk.refresh() }
+        }
     }
 
     /// 平时收了尾的会话不重读。`all` = 手上的都不作数了：这之前读的（包括还在途的那几趟）谁也别再接着用。
@@ -186,36 +194,23 @@ final class TaskModel {
     }
 
     /// 几样各认各的先后：刚取消的那条、刚停的那个，不会被早先发出去的读取带回来。
-    private func loadSide(review: Bool) async {
+    private func loadSide(review reviewing: Bool) async {
         // 定没定过时、审查记在哪儿，要先知道它是条什么任务。
         if task == nil { await sync() }
         // 没定过时的不去问。
-        let timed = task?.scheduleId != nil, free = task?.workflowMode == "free"
-        let turns = (pending: pendingReads.begin(), monitors: monitorReads.begin(), schedule: scheduleReads.begin(), review: reviewReads.begin())
+        let timed = task?.scheduleId != nil
+        let turns = (pending: pendingReads.begin(), monitors: monitorReads.begin(), schedule: scheduleReads.begin())
         async let pending = try? api.pending(id)
         async let monitors = try? api.monitors(id)
         async let schedule = timed ? try? api.schedule(id) : nil
-        async let older = review ? attempt { [api, id] in try await api.olderReviews(id) } : nil
-        async let runs = review && free ? attempt { [api, id] in try await api.reviewRuns(id) } : nil
-        let (p, m, s, found) = await (pending, monitors, schedule, (older, runs))
+        async let review: Void? = reviewing ? self.review.load() : nil
+        let (p, m, s, _) = await (pending, monitors, schedule, review)
         if let p, pendingReads.land(turns.pending), self.pending != p { self.pending = p }
         if let m = m?.filter(\.running), monitorReads.land(turns.monitors), self.monitors != m { self.monitors = m }
         if !timed || s != nil, scheduleReads.land(turns.schedule) {
             let now = s?.enabled == true ? s : nil
             if self.schedule != now { self.schedule = now }
         }
-        if review, !Task.isCancelled, reviewReads.land(turns.review) { take(found.0, found.1) }
-    }
-
-    private func take(_ older: Result<OlderReviews, any Error>?, _ runs: Result<ReviewRuns, any Error>?) {
-        var missed: (any Error)?
-        switch older { case .success(let found): self.older = found; case .failure(let error): missed = error; case nil: break }
-        switch runs { case .success(let found): self.runs = found; case .failure(let error): missed = error; case nil: break }
-        let now = ReviewRound.shown(older: self.older, runs: self.runs)
-        if rounds != now { rounds = now }
-        // 断线那一句顶上已经在说。
-        let problem = desk.trouble == nil ? missed.map { "审查记录没读全：\($0.said)" } : nil
-        if reviewProblem != problem { reviewProblem = problem }
     }
 
     // MARK: 说一句
@@ -252,7 +247,7 @@ final class TaskModel {
                 echo = nil
                 pendingReads.wrote()
                 if let message = result.message, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
-            }
+            } else { desk.ran() }
             async let list = desk.refresh()
             async let talk: Void = pull(all: true)
             async let side: Void = loadSide(review: false)
@@ -326,10 +321,6 @@ final class TaskModel {
     }
 
     func clearCommandResult() { commandResult = nil }
-}
-
-private func attempt<T: Sendable>(_ work: @Sendable () async throws -> T) async -> Result<T, any Error> {
-    do { return .success(try await work()) } catch { return .failure(error) }
 }
 
 /// 会话摊平成的一行行：一段长回复拆成一块块，滑到哪儿画到哪儿。
