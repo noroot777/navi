@@ -48,9 +48,9 @@ struct ProcessTests {
     private static let steps = "/tasks/t/process/steps"
     private static func said(_ text: String...) -> String { text.enumerated().map { "\u{1e}{\"t\":\"agent\",\"seq\":\($0.offset),\"turnStartedAt\":\"2026-12-30T10:00:00.000Z\"}\n\($0.element)" }.joined(separator: "\n") }
     private static func line(_ id: String, _ chars: Int, _ text: String, _ more: String = "") -> String { #"{"id":"\#(id)","chars":\#(chars),"text":"\#(text)","rev":"\#(text)"\#(more)}"# }
-    private static func reply(_ cursor: String, keep: Int = 0, lines: Int = 0, waiting: String? = nil, segments: String = "[0]", ended: Bool = false, _ rows: String...) -> String {
+    private static func reply(_ cursor: String, keep: Int = 0, lines: Int = 0, waiting: String? = nil, segments: String = "[0]", ended: Bool = false, text: String = "v1", _ rows: String...) -> String {
         let turn = #"{"id":"T","sessionId":"s","segments":\#(segments),"after":null,"at":"2026-12-30T10:00:00.000Z","endedAt":\#(ended ? #""2026-12-30T10:05:00.000Z""# : "null"),"lines":[\#(rows.joined(separator: ","))]}"#
-        return #"{"cursor":"\#(cursor)","keep":\#(keep),"lines":\#(lines),"waiting":\#(waiting.map { "\"\($0)\"" } ?? "null"),"turns":[\#(rows.isEmpty ? "" : turn)]}"#
+        return #"{"cursor":"\#(cursor)","keep":\#(keep),"lines":\#(lines),"waiting":\#(waiting.map { "\"\($0)\"" } ?? "null"),"texts":\#(ended ? #"{"s":"\#(text)"}"# : "{}"),"turns":[\#(rows.isEmpty ? "" : turn)]}"#
     }
     private static func page(rev: String, _ names: String...) -> String { page(names, rev: rev, from: 0, count: names.count) }
     /// 电脑那样给一页：每一行的号连着它前面的一起算。
@@ -59,7 +59,7 @@ struct ProcessTests {
         let rows = names.indices.dropFirst(from).prefix(count).map { #"{"id":"\#(names[...$0].joined(separator: "/").hashValue)","icon":"run","verb":"跑","object":"\#(names[$0])","mono":true}"# }
         return #"{"total":\#(names.count),"rev":"\#(rev ?? Self.rev(names))","from":\#(from),"rows":[\#(rows.joined(separator: ","))]}"#
     }
-    nonisolated private static func rev(_ names: [String]) -> String { String(names.joined(separator: "/").hashValue) }
+    nonisolated private static func rev(_ names: [String]) -> String { names.isEmpty ? "none" : String(names.joined(separator: "/").hashValue) }
 
     /// 一行过程里的步骤，还会接着变；`hold` 着的时候问了先不答。
     private actor Shelf {
@@ -310,6 +310,81 @@ struct ProcessTests {
         #expect(names(steps.opened[key]) == ["ls", "pwd"])
     }
 
+    /// 跟上一版的那一问还在路上，会话又往前走了：回来以后接着跟，不等下一次轮询。
+    @Test func 跟着的时候又变了跟到最后一版() async throws {
+        let (shelf, steps) = shelf(["a"])
+        let key = ProcessKey(turn: "T", line: "0")
+        steps.toggle(key, latest: false)
+        await until { steps.opened[key]?.loaded == true }
+        await shelf.put(["a", "b"])
+        await shelf.hold()
+        let outline = try Self.outline("0", ["a", "b"])
+        let first = Task { await steps.follow(outline) }
+        await until { await shelf.waiting == 1 }
+        await shelf.put(["a", "b", "c"])
+        await steps.follow(try Self.outline("0", ["a", "b", "c"]))
+        await shelf.release()
+        await first.value
+        #expect(names(steps.opened[key]) == ["a", "b", "c"])
+        await shelf.forget()
+        await steps.follow(try Self.outline("0", ["a", "b", "c"]))
+        #expect(await shelf.asked == [], "跟上了就不再问")
+    }
+
+    @Test func 正在问的时候翻页问完接着翻() async throws {
+        var all = (0..<250).map(String.init)
+        let (shelf, steps) = shelf(all)
+        let key = ProcessKey(turn: "T", line: "0")
+        steps.toggle(key, latest: false)
+        await until { steps.opened[key]?.loaded == true }
+        all.append("250")
+        await shelf.put(all)
+        await shelf.hold()
+        let outline = try Self.outline("0", all)
+        let first = Task { await steps.follow(outline) }
+        await until { await shelf.waiting == 1 }
+        // 滑到底那一下来问的一方随即没了（那一行滑出了屏幕）。
+        let row = Task { await steps.more(key) }
+        row.cancel()
+        await Task.yield()
+        await shelf.release()
+        await first.value
+        await until { names(steps.opened[key]) == Array(all[..<199]) }
+        #expect(steps.opened[key]?.problem == nil)
+    }
+
+    /// 离开页面会取消那一轮轮询，办到一半的照样办完。
+    @Test func 来问的那一方取消了照样问完() async throws {
+        let (shelf, steps) = shelf(["a"])
+        let key = ProcessKey(turn: "T", line: "0")
+        steps.toggle(key, latest: false)
+        await until { steps.opened[key]?.loaded == true }
+        await shelf.put(["a", "b"])
+        await shelf.hold()
+        let outline = try Self.outline("0", ["a", "b"])
+        let poll = Task { await steps.follow(outline) }
+        await until { await shelf.waiting == 1 }
+        poll.cancel()
+        await shelf.release()
+        await until { names(steps.opened[key]) == ["a", "b"] }
+        #expect(steps.opened[key]?.problem == nil)
+    }
+
+    @Test func 里面的都没了和又有了都跟上() async throws {
+        let (shelf, steps) = shelf(["a"])
+        let key = ProcessKey(turn: "T", line: "0")
+        steps.toggle(key, latest: false)
+        await until { steps.opened[key]?.loaded == true }
+        for now in [[], ["b"], ["b", "c"], []] {
+            await shelf.put(now)
+            await steps.follow(try Self.outline("0", now))
+            #expect(names(steps.opened[key]) == now && steps.opened[key]?.total == now.count)
+        }
+        await shelf.forget()
+        await steps.follow(try Self.outline("0", []))
+        #expect(await shelf.asked == [], "空着也有版本，没变就不问")
+    }
+
     @Test func 收了尾的会话被改过正文跟着过程一起换() async {
         let (mac, model) = await open([
             "/tasks/t/sessions": Self.ended, "/sessions/s/output": Self.said("先看看。\n\n好了。"),
@@ -317,9 +392,14 @@ struct ProcessTests {
         ])
         #expect(sketch(model) == ["〔fold〕跑了 2 条命令", "好了。"])
         await mac.put("/sessions/s/output", Self.said("看。\n\n好了。"))
-        await mac.put("/tasks/t/process", Self.reply("b", ended: true, Self.line("fold", 2, "跑了 2 条命令", #","folds":true"#)))
+        await mac.put("/tasks/t/process", Self.reply("b", ended: true, text: "v2", Self.line("fold", 2, "跑了 2 条命令", #","folds":true"#)))
         await model.pull(all: false)
         #expect(sketch(model) == ["〔fold〕跑了 2 条命令", "好了。"], "位置是新的，正文也得是新的")
+        // 只改了结论：过程一个字没变，那一行摆在哪儿也没变。
+        await mac.put("/sessions/s/output", Self.said("看。\n\n改好了。"))
+        await mac.put("/tasks/t/process", Self.reply("b", ended: true, text: "v3", Self.line("fold", 2, "跑了 2 条命令", #","folds":true"#)))
+        await model.pull(all: false)
+        #expect(sketch(model) == ["〔fold〕跑了 2 条命令", "改好了。"])
         await mac.forget()
         await model.pull(all: false)
         #expect(await mac.seen.contains { $0.hasPrefix("/sessions/s/output") } == false, "没变的不重读")

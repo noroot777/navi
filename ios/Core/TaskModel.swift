@@ -64,8 +64,8 @@ final class TaskModel {
     /// 正文只有单取这条任务时才有，列表再新也不顶它：另算先后。
     @ObservationIgnored private var bodyReads = Reads()
     @ObservationIgnored private var talk = Reads()
-    /// 每条会话的正文是哪一趟读来的；`unsure` 及以前读的不再接着用。
-    @ObservationIgnored private var fetched: [String: Int] = [:]
+    /// 每条会话的正文是哪一趟读来的、当时是哪一版；`unsure` 及以前读的不再接着用。
+    @ObservationIgnored private var fetched: [String: (turn: Int, version: String?)] = [:]
     @ObservationIgnored private var unsure = 0
     @ObservationIgnored private var pendingReads = Reads()
     @ObservationIgnored private var monitorReads = Reads()
@@ -144,9 +144,9 @@ final class TaskModel {
             let (process, missed) = await outline
             let read = fetched, usable = unsure
             let held = Dictionary(sources.map { ($0.session.id, $0) }, uniquingKeysWith: { $1 })
-            // 过程那边变了，正文多半也改过：旧正文配不上新位置，跟着重读。
-            let moved = Self.moved(self.process, process)
-            let had = held.filter { read[$0.key] ?? 0 > usable && !moved.contains($0.key) }
+            // 电脑说得出版本的，不是这一版就重读；老电脑说不出，等下一次整个重读。
+            let texts = process?.texts
+            let had = held.filter { id, _ in read[id].map { $0.turn > usable && (texts == nil || $0.version != nil && $0.version == texts?[id]) } ?? false }
             let api = api
             let found = try await withThrowingTaskGroup(of: (Int, Conversation.Source).self) { group in
                 for (index, session) in sessions.enumerated() {
@@ -167,7 +167,10 @@ final class TaskModel {
             guard talk.land(turn) else { return }
             sources = found
             self.process = process
-            fetched = Dictionary(found.map { ($0.session.id, had[$0.session.id] == $0 ? read[$0.session.id] ?? turn : turn) }, uniquingKeysWith: { $1 })
+            fetched = Dictionary(found.map { one in
+                let id = one.session.id
+                return (id, (had[id] == one ? read[id] : nil) ?? (turn, texts?[id]))
+            }, uniquingKeysWith: { $1 })
             await draw()
             loaded = true
             stale = missed
@@ -179,12 +182,6 @@ final class TaskModel {
             // 断线那一句顶上已经在说；这里只说「列表通、会话不通」。
             problem = desk.trouble == nil ? "会话没读到：\(error.said)" : nil
         }
-    }
-
-    /// 哪几条会话的过程跟手上那份不一样。
-    private static func moved(_ old: ProcessOutline?, _ new: ProcessOutline?) -> Set<String> {
-        let (old, new) = (Dictionary(grouping: old?.turns ?? [], by: \.sessionId), Dictionary(grouping: new?.turns ?? [], by: \.sessionId))
-        return Set(old.keys).union(new.keys).filter { old[$0] != new[$0] }
     }
 
     /// 此刻的执行过程。`missed` = 这一趟没读到，还是手上那份。

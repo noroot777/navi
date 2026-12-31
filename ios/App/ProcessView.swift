@@ -60,11 +60,10 @@ struct PlanHead: View {
 /// 点开的是哪一步。
 struct StepPick: Identifiable {
     var key: ProcessKey
-    var index: Int
-    /// 那一行的号：列表刚往前走过，光凭第几步会取成别的。
+    /// 那一行的号。
     var row: String
     var step: ProcessStep
-    var id: String { "\(key.turn)/\(key.line)/\(index)" }
+    var id: String { "\(key.turn)/\(key.line)/\(row)" }
 }
 
 /// 一步步。最多占半屏，多出来的在里面滑：收起的入口一直在手边，底下的正文也不会被推远。
@@ -103,7 +102,7 @@ private struct StepList: View {
                 if opened.start > 0 { earlier }
                 ForEach(Array(opened.rows.enumerated()), id: \.offset) { offset, row in
                     let index = opened.start + offset
-                    line(row, index).id(index)
+                    line(row).id(index)
                         .onAppear { if index == opened.end - 1, opened.end < opened.total { Task { await steps.more(key) } } }
                 }
                 if opened.end < opened.total { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
@@ -130,10 +129,10 @@ private struct StepList: View {
         .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 44)
     }
 
-    @ViewBuilder private func line(_ row: ProcessRow, _ index: Int) -> some View {
+    @ViewBuilder private func line(_ row: ProcessRow) -> some View {
         switch row.content {
         case .step(let step) where step.more:
-            Button { inspect(StepPick(key: key, index: index, row: row.id, step: step)) } label: { StepRow(step: step) }.buttonStyle(.plain)
+            Button { inspect(StepPick(key: key, row: row.id, step: step)) } label: { StepRow(step: step) }.buttonStyle(.plain)
         case .step(let step): StepRow(step: step)
         case .prose(let blocks, let source):
             MarkdownView(blocks: blocks).padding(.vertical, 8)

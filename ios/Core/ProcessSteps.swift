@@ -47,11 +47,21 @@ final class ProcessSteps {
 
     typealias Fetch = @Sendable (ProcessKey, _ from: Int?, _ count: Int) async throws -> ProcessPage
 
+    /// 一次点开以后要办的几件事。
+    private enum Want { case load, earlier, more, check }
+    /// 一次点开的活儿：同时只有一趟在问，忙着的时候来的先记下，做完手上的接着做。
+    private struct Run {
+        var wants: Set<Want> = []
+        /// 手上这一截是哪一刻以后问来的（`learned` 的 tick）。
+        var seen = 0
+        var job: Task<Void, Never>?
+    }
+
     private(set) var opened: [ProcessKey: Opened] = [:]
-    /// 会话里那一行此刻的版本。
-    @ObservationIgnored private var revs: [ProcessKey: String] = [:]
-    /// 哪几次点开的正在问。
-    @ObservationIgnored private var busy: Set<Int> = []
+    /// 会话里那一行此刻的版本，和哪一刻知道的。
+    @ObservationIgnored private var learned: [ProcessKey: (rev: String, tick: Int)] = [:]
+    @ObservationIgnored private var tick = 0
+    @ObservationIgnored private var runs: [Int: Run] = [:]
     @ObservationIgnored private var visits = 0
     @ObservationIgnored private let fetch: Fetch
 
@@ -61,9 +71,9 @@ final class ProcessSteps {
     init(fetch: @escaping Fetch) { self.fetch = fetch }
 
     func toggle(_ key: ProcessKey, latest: Bool) {
-        if opened.removeValue(forKey: key) != nil { return }
+        if opened[key] != nil { close(key); return }
         opened[key] = Opened(visit: visit(), latest: latest)
-        Task { await load(key) }
+        ask(key, .load)
     }
 
     private func visit() -> Int {
@@ -71,44 +81,88 @@ final class ProcessSteps {
         return visits
     }
 
-    /// 没取成的再取一次。
+    @discardableResult private func close(_ key: ProcessKey) -> Opened? {
+        let was = opened.removeValue(forKey: key)
+        if let was { runs[was.visit] = nil }
+        return was
+    }
+
+    /// 没取成的再取一次：上回要办的还记着。
     func retry(_ key: ProcessKey) async {
-        guard let now = opened[key] else { return }
         opened[key]?.problem = nil
-        if !now.loaded { await load(key) } else if now.end < now.total { await more(key) } else { await catchUp(key) }
+        await ask(key, .check)?.value
     }
 
-    /// 头一页；从最近几步看起的是最后一页。
-    private func load(_ key: ProcessKey) async {
-        await ask(key) { [fetch] now in
-            let page = try await fetch(key, now.latest ? nil : 0, Self.page)
-            return Opened(visit: now.visit, latest: now.latest).taking(page)
-        }
-        await settle(key)
-    }
-
-    /// 往后再取一页，从手上最后一步起要：对得上才接。
+    /// 往后再取一页。
     func more(_ key: ProcessKey) async {
         guard let now = opened[key], now.loaded, now.end < now.total else { return }
-        await ask(key) { try await self.joining(key, $0, from: $0.end - 1, count: Self.page) }
-        await settle(key)
+        await ask(key, .more)?.value
     }
 
-    /// 往前再取一页，带上手上头一步。
+    /// 往前再取一页。
     func earlier(_ key: ProcessKey) async {
         guard let now = opened[key], now.start > 0 else { return }
-        await ask(key) {
-            let from = max(0, $0.start - Self.page + 1)
-            return try await self.joining(key, $0, from: from, count: $0.start - from + 1)
-        }
-        await settle(key)
+        await ask(key, .earlier)?.value
     }
 
-    /// 那一行里面变了（又多了几步、最后一步自己长了、前面的改过），手上那一截跟上。没翻到底的只核对一下，不多要。
-    private func catchUp(_ key: ProcessKey) async {
-        await ask(key) {
-            let whole = $0.end >= $0.total
-            return try await self.joining(key, $0, from: whole ? max($0.start, $0.end - 2) : $0.end - 1, count: whole ? Self.page : 1)
+    /// 记下要办的，没人在办就开工。活儿不跟着来问的那一方取消：离开页面、那一行滑出屏幕，办到一半的照样办完。
+    @discardableResult private func ask(_ key: ProcessKey, _ want: Want) -> Task<Void, Never>? {
+        guard let visit = opened[key]?.visit else { return nil }
+        var run = runs[visit] ?? Run()
+        run.wants.insert(want)
+        let job = run.job ?? Task { await work(key, visit) }
+        run.job = job
+        runs[visit] = run
+        return job
+    }
+
+    /// 一件一件办，办到没有了为止。等的时候收起了、又点开了，回来的都不要。
+    private func work(_ key: ProcessKey, _ visit: Int) async {
+        var misses = 0
+        while let now = opened[key], now.visit == visit, let want = next(key, now), misses < 3 {
+            // 往前翻的那一页不核对后面的，不算问过。
+            if want != .earlier { runs[visit]?.seen = learned[key]?.tick ?? 0 }
+            do {
+                let got = try await take(want, key, now)
+                guard opened[key]?.visit == visit else { return }
+                // 问的这一会儿里它一直在变，没接上：再来，几次都不成就等下一次轮询。
+                guard let got else { misses += 1; runs[visit]?.wants.insert(want); continue }
+                if got != opened[key] { opened[key] = got }
+                runs[visit]?.wants.remove(want)
+            } catch {
+                guard opened[key]?.visit == visit else { return }
+                opened[key]?.problem = error.said
+                runs[visit]?.job = nil
+                return
+            }
+        }
+        if opened[key]?.visit == visit { runs[visit]?.wants = []; runs[visit]?.job = nil }
+    }
+
+    private func next(_ key: ProcessKey, _ now: Opened) -> Want? {
+        guard let run = runs[now.visit] else { return nil }
+        if !now.loaded || run.wants.contains(.load) { return .load }
+        if run.wants.contains(.earlier), now.start > 0 { return .earlier }
+        if run.wants.contains(.more), now.end < now.total { return .more }
+        // 上一次问出去以后它又变了，别等下一次轮询（收了口就很久才有下一次）。
+        if let learned = learned[key], learned.rev != now.rev, learned.tick > run.seen || run.wants.contains(.check) { return .check }
+        return nil
+    }
+
+    /// 接不上是 nil。
+    private func take(_ want: Want, _ key: ProcessKey, _ now: Opened) async throws -> Opened? {
+        switch want {
+        // 头一页；从最近几步看起的是最后一页。
+        case .load: return Opened(visit: now.visit, latest: now.latest).taking(try await fetch(key, now.latest ? nil : 0, Self.page))
+        // 带上手上头一步，对得上才接。
+        case .earlier:
+            let from = max(0, now.start - Self.page + 1)
+            return try await joining(key, now, from: from, count: now.start - from + 1)
+        case .more: return try await joining(key, now, from: now.end - 1, count: Self.page)
+        // 又多了几步、最后一步自己长了、前面的改过，手上那一截都跟上。没翻到底的只核对一下，不多要。
+        case .check:
+            let whole = now.end >= now.total
+            return try await joining(key, now, from: whole ? max(now.start, now.end - 2) : now.end - 1, count: whole ? Self.page : 1)
         }
     }
 
@@ -129,45 +183,37 @@ final class ProcessSteps {
         return nil
     }
 
-    /// 同一次点开的一回只问一件事；等的时候收起了、又点开了，回来的都不要。
-    private func ask(_ key: ProcessKey, _ work: (Opened) async throws -> Opened?) async {
-        guard let was = opened[key], busy.insert(was.visit).inserted else { return }
-        defer { busy.remove(was.visit) }
-        do {
-            let next = try await work(was)
-            guard let next, let now = opened[key], now.visit == was.visit, now != next else { return }
-            opened[key] = next
-        } catch {
-            if !Task.isCancelled, opened[key]?.visit == was.visit { opened[key]?.problem = error.said }
-        }
-    }
-
-    /// 问别的那一会儿里它又变了：补上，别等下一次轮询（收了口就很久才有下一次）。
-    private func settle(_ key: ProcessKey) async {
-        if let now = opened[key], now.problem == nil, stale(key, now) { await catchUp(key) }
-    }
-    private func stale(_ key: ProcessKey, _ now: Opened) -> Bool { now.loaded && revs[key].map { $0 != now.rev } ?? false }
-
     /// 会话往前走了，开着的跟上。收口时几行收成一行，开着的就换到收成的那一行上接着开着，手上那几步先摆着。
     func follow(_ outline: ProcessOutline) async {
-        revs = Dictionary(outline.turns.flatMap { turn in turn.lines.compactMap { line in line.rev.map { (ProcessKey(turn: turn.id, line: line.id), $0) } } }, uniquingKeysWith: { $1 })
+        tick += 1
+        let was = learned
+        learned = Dictionary(outline.turns.flatMap { turn in turn.lines.compactMap { line in line.rev.map { rev in
+            let key = ProcessKey(turn: turn.id, line: line.id)
+            return (key, was[key].flatMap { $0.rev == rev ? $0 : nil } ?? (rev, tick))
+        } } }, uniquingKeysWith: { $1 })
         guard !opened.isEmpty else { return }
         let turns = Dictionary(outline.turns.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
-        for key in Array(opened.keys) {
-            guard let was = opened[key] else { continue }
-            guard let turn = turns[key.turn] else { opened[key] = nil; continue }
+        var jobs: [Task<Void, Never>] = []
+        // 正忙着的只记下，不等它：等它的那一方自己会等。
+        func start(_ key: ProcessKey, _ want: Want) {
+            let busy = opened[key].flatMap { runs[$0.visit]?.job } != nil
+            if let job = ask(key, want), !busy { jobs.append(job) }
+        }
+        for (key, now) in opened {
+            guard let turn = turns[key.turn] else { close(key); continue }
             if turn.lines.contains(where: { $0.id == key.line }) {
-                if stale(key, was) { await catchUp(key) }
+                if now.loaded, let rev = learned[key]?.rev, rev != now.rev { start(key, .check) }
                 continue
             }
-            opened[key] = nil
+            close(key)
             guard let line = turn.lines.first(where: \.folds) ?? turn.lines.last(where: { $0.plan == nil }) else { continue }
             let next = ProcessKey(turn: key.turn, line: line.id)
             guard opened[next] == nil else { continue }
             var moved = Opened(visit: visit(), latest: true)
-            (moved.rows, moved.start, moved.total, moved.loaded) = (was.rows, was.start, was.total, was.loaded)
+            (moved.rows, moved.start, moved.total, moved.loaded) = (now.rows, now.start, now.total, now.loaded)
             opened[next] = moved
-            await load(next)
+            start(next, .load)
         }
+        for job in jobs { await job.value }
     }
 }

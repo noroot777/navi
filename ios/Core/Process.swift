@@ -68,11 +68,14 @@ struct ProcessOutline: Equatable, Sendable {
         var lines: Int
         var turns: [Turn]
         var waiting: String?
+        var texts: [String: String]?
     }
 
     var turns: [Turn] = []
     /// 等它开口的那一段写什么。
     var waiting: String?
+    /// 收了尾的会话落盘的样子此刻是哪一版，按会话。
+    var texts: [String: String]?
     var cursor: String?
 
     /// 接上新来的那一截；跟手上的接不起来就是 nil，下回整份重要。
@@ -83,7 +86,7 @@ struct ProcessOutline: Equatable, Sendable {
             guard reply.keep < turns.count, turns[reply.keep].lines.count >= reply.lines, fresh.first?.id == turns[reply.keep].id else { return nil }
             fresh[0].lines = turns[reply.keep].lines.prefix(reply.lines) + fresh[0].lines
         }
-        return ProcessOutline(turns: turns.prefix(reply.keep) + fresh, waiting: reply.waiting, cursor: reply.cursor)
+        return ProcessOutline(turns: turns.prefix(reply.keep) + fresh, waiting: reply.waiting, texts: reply.texts, cursor: reply.cursor)
     }
 }
 

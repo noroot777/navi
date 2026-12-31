@@ -103,8 +103,8 @@ struct API: Sendable {
     func steps(_ task: String, _ key: ProcessKey, from: Int?, count: Int) async throws -> ProcessPage {
         try await get("/tasks/\(id(task))/process/steps", ["turn": key.turn, "line": key.line, "from": from.map { String($0) }, "count": String(count)])
     }
-    func step(_ task: String, _ key: ProcessKey, _ n: Int, _ row: String) async throws -> ProcessDetail {
-        try await get("/tasks/\(id(task))/process/step", ["turn": key.turn, "line": key.line, "n": String(n), "id": row])
+    func step(_ task: String, _ key: ProcessKey, _ row: String) async throws -> ProcessDetail {
+        try await get("/tasks/\(id(task))/process/step", ["turn": key.turn, "line": key.line, "id": row])
     }
     func pending(_ task: String) async throws -> [PendingMessage] { try await list("/tasks/\(id(task))/scheduled-messages") }
     func cancelPending(_ message: String) async throws { try await tell("DELETE", "/scheduled-messages/\(id(message))") }
