@@ -625,8 +625,8 @@ export { llmProviders } from "./schema-llm-providers.js";
 // 推进意图表住在 schema-queue-advance.ts(本文件 700 行闸)。这里转发,导入路径不变。
 export { queueAdvanceIntents } from "./schema-queue-advance.js";
 
-// 接力的三张表住在 schema-handoff.ts（见那份的说明）。这里转发，导入路径不变。
-export { handoffPeers, handoffLocalPeerKeys, handoffLocalKeyRevisions } from "./schema-handoff.js";
+// 接力相关表住在 schema-handoff.ts（见那份的说明）。这里转发，导入路径不变。
+export { handoffPeers, handoffLocalPeerKeys, handoffLocalKeyRevisions, handoffDiscussionInstalls } from "./schema-handoff.js";
 // 哨兵表住在隔壁（见 schema-monitors.ts 的说明）。这里转发，导入路径不变。
 export { monitors, monitorReclaimDebts } from "./schema-monitors.js";
 export { taskBackgroundRevisions } from "./schema-task-background.js";

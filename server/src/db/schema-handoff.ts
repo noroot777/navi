@@ -1,6 +1,6 @@
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 
-// 任务接力(handoff)的三张表:入站信任表 `handoff_peers`、自用模式的对端账号 key
+// 接力身份的三张表:入站信任表 `handoff_peers`、自用模式的对端账号 key
 // `handoff_local_peer_keys`,以及那把 key 的版本号 `handoff_local_key_revisions`。
 //
 // 从 `schema.ts` 拆出来的原因只有一个:那份到了 703 行,过了单文件上限(全局 CLAUDE.md),
@@ -70,4 +70,18 @@ export const handoffLocalPeerKeys = sqliteTable("handoff_local_peer_keys", {
 export const handoffLocalKeyRevisions = sqliteTable("handoff_local_key_revisions", {
   url: text("url").primaryKey(),
   revision: text("revision").notNull(),
+});
+
+// 讨论快照切换日志。只有路径和阶段，文件内容保存在 runs 同卷的临时目录。
+export const handoffDiscussionInstalls = sqliteTable("handoff_discussion_installs", {
+  taskId: text("task_id").primaryKey(),
+  token: text("token").notNull(),
+  runsRoot: text("runs_root").notNull(),
+  phase: text("phase", { enum: ["staging", "switching", "committed"] }).notNull(),
+  plan: text("plan", { mode: "json" }).$type<{
+    previous: string[];
+    incoming: string[];
+    ids: string[];
+    createdDirs: string[];
+  }>().notNull(),
 });

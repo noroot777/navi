@@ -259,6 +259,9 @@ export async function ensureSchema() {
       project_id TEXT PRIMARY KEY, username TEXT NOT NULL,
       secret TEXT NOT NULL, updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS handoff_discussion_installs (
+      task_id TEXT PRIMARY KEY, token TEXT NOT NULL, runs_root TEXT NOT NULL, phase TEXT NOT NULL, plan TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS handoff_peers (
       fingerprint TEXT PRIMARY KEY, public_key TEXT NOT NULL,
       name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',

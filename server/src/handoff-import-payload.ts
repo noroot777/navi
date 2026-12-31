@@ -11,12 +11,12 @@ import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { claudeProjectDir } from "./handoff-collect.js";
 import {
-  HandoffError, MAX_FILE_BYTES, MB, safeRel,
+  HandoffError, MB, safeRel,
   type HandoffManifest, type HandoffFilePayload, type HandoffMessagePayload,
   type HandoffSchedulePayload, type HandoffUploadPayload,
 } from "./handoff-types.js";
 import {
-  applyUploadRewrites, hasUploadRewrites, isTextRel, MAX_UPLOADS, rewriteKindFor,
+  MAX_UPLOADS, payloadBytes,
   type UploadRewrites,
 } from "./handoff-uploads.js";
 import { expandHome, workspaceTrackedDirty, worktreePathFor } from "./git.js";
@@ -26,6 +26,7 @@ import { codexHome } from "./executors/codex-rollout.js";
 import { assertWorktreeHeadCanAdvance, untrackedOverwriteConflicts } from "./handoff-worktree-safety.js";
 import { execFileText as exec } from "./exec.js";
 import { validateWaitOrigins } from "./handoff-wait.js";
+import { isDiscussionArtifact } from "./handoff-discussion-protocol.js";
 import { validateDiscussions } from "./handoff-discussions.js";
 import { validateGatePayload } from "./handoff-accept-gate.js";
 import { validateSuggestionPayload } from "./handoff-suggestions.js";
@@ -45,7 +46,7 @@ export function jsonOr(v: unknown, fallback: string): string {
 export function validate(input: unknown): HandoffManifest {
   const m = input as HandoffManifest;
   if (!m || typeof m !== "object") throw new HandoffError("导入体必须是 JSON 对象");
-  if (m.version !== 1) throw new HandoffError(`不认识的接力协议版本 ${String((m as { version?: unknown }).version)},两边 Navi 版本差太远`);
+  if (m.version !== 1 && m.version !== 2) throw new HandoffError(`不认识的接力协议版本 ${String((m as { version?: unknown }).version)},两边 Navi 版本差太远`);
   if (!isStr(m.targetProjectId)) throw new HandoffError("缺 targetProjectId");
   const sourceFingerprint = (m as { sourceFingerprint?: unknown }).sourceFingerprint;
   if (sourceFingerprint != null && (!isStr(sourceFingerprint) || !/^[0-9a-f]{64}$/.test(sourceFingerprint))) {
@@ -68,6 +69,9 @@ export function validate(input: unknown): HandoffManifest {
   if (!t || !isStr(t.id) || !/^[A-Za-z0-9_-]{6,64}$/.test(t.id)) throw new HandoffError("task.id 非法");
   validateGatePayload(m);
   validateDiscussions(m.freeWorkflow?.discussions);
+  if (m.version === 2 && (!m.transferId || !m.freeWorkflow?.discussions)) {
+    throw new HandoffError("接力协议 v2 缺少讨论快照或接力编号");
+  }
   if (!isStr(t.title) || !isStr(t.body) || !isStr(t.createdAt)) throw new HandoffError("task 关键字段缺失");
   validateWaitOrigins(t.waitOrigins);
   validateSuggestionPayload(t);
@@ -249,6 +253,7 @@ export async function writePayloadFiles(
     // 协议约定 rel 用 `/` 分隔,但老版本 Windows 源机导出的是 `\`——两种都按段拆开重组,
     // 否则整串反斜杠在 POSIX 上是一个文件名,写进错误位置后 findRollout 永远找不到
     // (审查实测:跨平台假迁移)。
+    if (isDiscussionArtifact(f)) continue; // 讨论文件由快照随任务事务安装
     const segs = f.rel.split(/[\\/]/);
     let dest: string;
     if (f.kind === "claude-session") {
@@ -262,14 +267,8 @@ export async function writePayloadFiles(
       if (!safeRel(f.rel)) { notes.push(`产物路径非法,跳过:${f.rel}`); continue; }
       dest = join(RUNS_DIR, taskId, ...segs);
     }
-    let data = Buffer.from(f.dataBase64, "base64");
-    if (data.byteLength > MAX_FILE_BYTES) { notes.push(`${f.rel} 解码后超限,跳过`); continue; }
-    if (hasUploadRewrites(rewrites) && isTextRel(f.rel)) {
-      // 会话 JSONL/产物文本里的上传附件路径改写成本机路径。上下文按扩展名声明
-      // (.jsonl/.json/.trace 整体是 JSON,.md/.txt 是混排文本),POSIX 源机接力到
-      // Windows 目标机时两种形态才能各改各的,JSONL 改完仍是合法 JSON;二进制不碰。
-      data = Buffer.from(applyUploadRewrites(data.toString("utf8"), rewrites, rewriteKindFor(f.rel)), "utf8");
-    }
+    const data = payloadBytes(f, rewrites);
+    if (!data) { notes.push(`${f.rel} 解码后超限,跳过`); continue; }
     mkdirSync(dirname(dest), { recursive: true });
     await writeFile(dest, data);
     if (f.kind !== "run-artifact") arrived.add(segs.at(-1)!);

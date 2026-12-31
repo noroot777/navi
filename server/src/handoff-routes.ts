@@ -39,7 +39,7 @@ import { localCapabilities } from "./handoff-capability.js";
 import { publishTaskUpdated } from "./task-store.js";
 import { now } from "./util.js";
 import { mountHandoffRemoteRoutes } from "./handoff-remote.js";
-import { assertReturnProject, listReturnGrants, returnArchiveForPeer } from "./handoff-return.js";
+import { listReturnGrants, returnArchiveForPeer } from "./handoff-return.js";
 import { returnTargetForTask, sourceUrlFromPeer } from "./handoff-return-address.js";
 import { listSourceAddresses, updateSourceAddress } from "./handoff-source-address.js";
 import { appendTaskTimeline, alertLine } from "./task-timeline.js";
@@ -152,6 +152,8 @@ function restoredInboundMarker(marker: TaskHandoff): TaskHandoff {
   return {
     direction: "in",
     transferId: returnTransferId ?? null,
+    discussionReceipt: marker.returnDiscussionReceipt,
+    discussionSync: marker.discussionSync,
     autoResume: marker.autoResume,
     peerUrl: marker.peerUrl,
     peerName: marker.peerName,
@@ -177,6 +179,7 @@ function pingPayload(
     ok: true,
     service: HANDOFF_WIRE_SERVICE,
     taskBranchPrefix: TASK_BRANCH_PREFIX,
+    discussionSnapshots: true,
     host: hostname(),
     identity: {
       publicKey: identity.publicKey,
@@ -234,8 +237,6 @@ async function handleImport(c: Context, returning: boolean) {
       if (!peer || !body.sourceFingerprint || !sameFingerprint(peer.fingerprint, body.sourceFingerprint)) {
         throw new HandoffError("移回载荷没有绑定到实际持有机器", 403);
       }
-      const archive = await returnArchiveForPeer(body.task?.id ?? "", peer.fingerprint, body.returnTransferId);
-      assertReturnProject(body.targetProjectId, archive.project.id);
     }
     // 多人实例:导入要求**发起人在本机的账号**对目标项目有权限(§十一)。机器级配对
     // 只说明「那台机器可以连我」,说明不了「那台机器上的这个人可以往这个项目里塞东西」。
@@ -246,6 +247,7 @@ async function handleImport(c: Context, returning: boolean) {
       throw new HandoffError("目标项目不存在(对端项目清单可能过期,重新预检)", 404);
     }
     return c.json(await importHandoff(body, {
+      returnPeer: returning ? peer!.fingerprint : undefined,
       sourceUrl: sourceUrlFromPeer(peerAddr(c), body.sourcePort),
       ownerUserId: peerOwnerId(peerUser),
     }));

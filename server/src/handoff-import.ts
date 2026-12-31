@@ -27,12 +27,18 @@ import { applyUploadRewrites, buildUploadRewrites, hasUploadRewrites, writeUploa
 import { localUploadNames, registerUploads } from "./uploads.js";
 import { ensureWorkdir, expandHome, prepareWorktree, projectHealthLight, worktreePathFor } from "./git.js";
 import { findResumableRollout } from "./executors/codex-rollout.js";
-import { assertHandoffNotCanceled, beginHandoffImport, endHandoffImport } from "./handoff-transfer-state.js";
+import {
+  assertHandoffNotCanceled, assertImportTarget, beginHandoffImport, endHandoffImport, protectHandoffArchive, ImportConflict,
+} from "./handoff-transfer-state.js";
+import { assertReturnProject, returnArchiveForPeer } from "./handoff-return.js";
 import { withTaskDirLock } from "./task-dir-lock.js";
 import { publishPendingMessages } from "./pending-messages.js";
 import { createTasks, publishTaskUpdated } from "./task-store.js";
 import { resumeOrRunTask } from "./task-resume.js";
 import { localIdentity } from "./handoff-identity.js";
+import { markDiscussionCommit, recoverDiscussionSnapshots } from "./handoff-discussion-journal.js";
+import { withDiscussionSnapshot } from "./handoff-discussion-files.js";
+import { discussionReceipt } from "./handoff-discussion-protocol.js";
 import { clearDiscussions, importDiscussions, rewriteDiscussionUploads } from "./handoff-discussions.js";
 import { buildFreeWorkflowRows } from "./handoff-import-free-workflow.js";
 // 校验 / git bundle / 文件写盘这三件事在载荷落地层(不信任对端的那一层)。
@@ -53,34 +59,27 @@ import { rehomeDeliverables } from "./task-deliverables.js";
 import { questionHistoryWithoutDebt } from "./dispatch-suggestion-settle.js";
 import { storedContextBreakdownText } from "./executors/claude-context-breakdown.js";
 
-export interface HandoffImportResult {
-  ok: true;
-  taskId: string;
-  workspace: string | null;
-  sessionsMigrated: number;
-  autoResume: boolean;
-  // true = 本机已有这次接力导入的任务,本次是应答丢失后的幂等收口(零副作用)。
-  // 源机据此决定取消哪批待发送消息原件:幂等收口只对应第一次带走的那批。
-  idempotent?: boolean;
-  // 代码到底落没落到本机:"bundle" = 分支和 worktree 都恢复好了,"none" = 没有 git
-  // 载荷,或本机按非 worktree 任务导入(那条路根本不 fetch 分支)。源机靠这一句证明
-  // 「确实全量传完了」,才敢删掉自己那份 worktree 和分支;老版本对端不报这个字段,
-  // 源机据此保守地什么都不删。
-  git?: "bundle" | "none";
-  notes: string[];
-}
+import { replayImport, type HandoffImportResult } from "./handoff-import-result.js";
+export type { HandoffImportResult } from "./handoff-import-result.js";
+
+type ImportContext = { sourceUrl?: string | null; ownerUserId?: string | null; returnPeer?: string };
 
 export async function importHandoff(
   input: unknown,
   // `ownerUserId`:落地任务归**对端那个人**(§八 三条继承规则之三、§十一)。
   // 自用模式恒 null,与本功能上线前一致。
-  context: { sourceUrl?: string | null; ownerUserId?: string | null } = {},
+  context: ImportContext = {},
 ): Promise<HandoffImportResult> {
   const m = validate(input);
-  if (!beginHandoffImport(m.task.id)) {
+  if (!beginHandoffImport(m.task.id, m.targetProjectId)) {
     throw new HandoffError("这个任务的另一次导入还在本机进行中,等它落定后再原样重试", 409);
   }
   try {
+    // 任务级移回在导入占位内授权，避免检查完旧档、实际导入前被删。
+    if (context.returnPeer) {
+      const archive = await returnArchiveForPeer(m.task.id, context.returnPeer, m.returnTransferId);
+      assertReturnProject(m.targetProjectId, archive.project.id);
+    }
     assertHandoffNotCanceled(m.task.id, m.transferId, m.sourceFingerprint);
     // 写文件到建任务行整段持目录锁：同一编号的旧清理（删过的任务留下的）不能插进来（task-dir-lock.ts）。
     return await withTaskDirLock(m.task.id, () => importValidated(m, context));
@@ -89,17 +88,19 @@ export async function importHandoff(
   }
 }
 
-async function importValidated(
-  m: HandoffManifest,
-  context: { sourceUrl?: string | null; ownerUserId?: string | null },
-): Promise<HandoffImportResult> {
+async function importValidated(m: HandoffManifest, context: ImportContext): Promise<HandoffImportResult> {
   const notes: string[] = [];
+  await recoverDiscussionSnapshots(m.task.id);
   const project = (await db.select().from(projects).where(eq(projects.id, m.targetProjectId))).at(0);
   if (!project) throw new HandoffError("目标项目不存在(对端项目清单可能过期,重新预检)", 404);
   const existing = (await db.select().from(tasks).where(eq(tasks.id, m.task.id))).at(0);
+  if (context.returnPeer && existing?.projectId !== project.id) {
+    throw new HandoffError("移回存档已删除或变更，请重新预检", 409);
+  }
   let existingMarker: TaskHandoff | null = null;
   let returning = false;
   if (existing) {
+    protectHandoffArchive(existing);
     // 应答丢失后的原样重试:同一个 transferId 说明就是同一次接力,按成功收口、零副作用,
     // 让源机把 pending 标记改写成「已接力」。没有 transferId(老版本)或对不上才是真冲突。
     if (existing.handoff) {
@@ -107,20 +108,7 @@ async function importValidated(
     }
     if ((existingMarker?.direction === "in" || existingMarker?.direction === "returned")
       && m.transferId && existingMarker.transferId === m.transferId) {
-      return {
-        ok: true,
-        taskId: m.task.id,
-        workspace: null,
-        sessionsMigrated: existingMarker.sessions,
-        // 收口应答报的是**这次接力当初导入时的事实**(存在 in 标记里),不是本次重放
-        // 有没有再触发续跑(幂等收口零副作用,从不重复起跑)。老标记没存这个字段时
-        // 按 false 报——宁可让源机以为没续跑,也不能谎报「已在对端跑起来了」。
-        autoResume: existingMarker.autoResume ?? false,
-        idempotent: true,
-        // 收口应答同样报当初导入的事实:那一次代码真落了地,源机就可以放心收尾。
-        git: existingMarker.git === "bundle" ? "bundle" : "none",
-        notes: ["本机已有这次接力导入的任务(应答曾丢失,本次为幂等收口),未重复导入"],
-      };
+      return replayImport(m.task.id, existingMarker);
     }
     // 安全移回：本机这行必须正是之前交给当前来源机器的确认态存档。两边指纹一致才
     // 允许用返回的完整任务覆盖它；第三台机器拿同 id 来仍按冲突拒绝。
@@ -154,6 +142,7 @@ async function importValidated(
   }
 
   await checkCarriedPrerequisites(db, m.task);
+  const receipt = discussionReceipt(m);
 
   const isRepo = projectHealthLight(project.repoPath).isRepo;
   // useWorktree 依赖本机项目真的是 git 仓库;不是就退化成共享目录,如实记 notes。
@@ -333,6 +322,8 @@ async function importValidated(
   }
 
   const marker: TaskHandoff = {
+    discussionReceipt: receipt,
+    discussionSync: m.freeWorkflow?.discussions?.length === 0 ? "empty" : "required",
     // 覆盖旧 out 存档不一定是回家：任务再次交给曾持有机器时也会命中 returning。
     // 只有接收机就是 originFp 对应的原机才解除来源锁；否则仍是 in，只能移回原机。
     direction: returnedHome ? "returned" : "in",
@@ -541,7 +532,7 @@ async function importValidated(
     answerId: msg.answerId ?? null,
   }));
   relinkDecisions(freeWorkflowRows.advices, messages, messageRows);
-  const insertHistory = async (tx: Pick<typeof db, "select" | "insert" | "delete">) => {
+  const insertHistory = async (tx: Pick<typeof db, "select" | "insert" | "delete" | "update">) => {
     const { advices, state, runs, rounds, events, discussions } = freeWorkflowRows;
     if (advices.length) await tx.insert(reviewAdvices).values(advices);
     if (state) await tx.insert(freeWorkflowStates).values(state);
@@ -551,114 +542,126 @@ async function importValidated(
     await importDiscussions(tx, m.task.id, discussions, returning);
     if (sessionRows.length) await tx.insert(sessions).values(sessionRows);
     if (messageRows.length) await tx.insert(scheduledMessages).values(messageRows);
+    await assertImportTarget(tx, project, m.task.id, taskValues.handoff);
+    if (discussions !== undefined) await markDiscussionCommit(tx, m.task.id, true);
   };
 
-  if (returning) {
-    try {
-      await db.transaction(async (tx) => {
-        // 安全移回只覆盖 manifest 真正携带的任务字段。分组与依赖是**整组一起挪**的东西，
-        // 不在单任务协议里（用户 2026-08-27 确认），整行删除再插入会把它们静默清空。
-        await tx.update(tasks).set({
-          ...importedTaskValues,
-          // 挂着的建议任务与收回记录：带了才动，收回记录只往后接（handoff-suggestions.ts）。
-          ...await returnedSuggestionColumns(tx, m.task),
-          // 执行器 id 只在本机有意义；agent 类型没变才保留原机选择，否则按类型重新解析。
-          executorId: existing?.agentType === m.task.agentType ? existing.executorId : null,
-        }).where(eq(tasks.id, m.task.id));
-        await replaceGateRuns(tx, m);
-        // 会话、计划和 pending 消息确实随 manifest 迁移，只替换这三类；已发送/取消的
-        // 本机消息仍是本机历史，不能和未迁移的自由工作流关联一起误删。
-        await tx.delete(sessions).where(eq(sessions.taskId, m.task.id));
-        // 回合区间挂在会话行上，会话让位它必须一起让位：manifest 原样带着会话 id 回来，
-        // 本机那几行旧区间会直接挂到对端的会话上，读账的地方读到的就是**另一台机器上那段
-        // 时间**，混进来的东西还说不出是哪儿来的（第 2 轮审查 F1）。
-        // 刻意不往 manifest 里加这张表：跨机协议改格式要兼顾旧版对端，而少了它只是归属
-        // 精度降级（读端按会话寿命估并在面板上明说），不是错的归属。
-        await tx.delete(sessionTurns).where(eq(sessionTurns.taskId, m.task.id));
-        await tx.delete(schedules).where(eq(schedules.taskId, m.task.id));
-        await tx.delete(scheduledMessages).where(and(
-          eq(scheduledMessages.taskId, m.task.id),
-          eq(scheduledMessages.status, "pending"),
-        ));
-        // 审查历史现在也随任务迁移:回来的这份是最新的全量,本机旧存档整体让位。
-        // 先删 rounds(外键在 run 上,run 删了就找不着它们了),再删 run/事件/预约。
-        const staleRuns = await tx.select({ id: freeReviewRuns.id }).from(freeReviewRuns)
-          .where(eq(freeReviewRuns.taskId, m.task.id));
-        if (staleRuns.length) {
-          await tx.delete(freeReviewRounds).where(inArray(freeReviewRounds.runId, staleRuns.map((r) => r.id)));
-        }
-        await tx.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
-        await tx.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
-        await tx.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
-        await tx.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
-        if (scheduleValues) await tx.insert(schedules).values(scheduleValues);
-        await insertHistory(tx);
-      });
-      await publishTaskUpdated(m.task.id);
-      notes.push(returnedHome
-        ? "任务已安全移回原机，本机原历史存档已由返回的最新上下文替换"
-        : "任务已接到本机，本机旧存档已由最新上下文替换；这仍是接入任务，只能移回原机");
-    } catch (e) {
-      throw new HandoffError(
-        `移回落库失败，事务已回滚，本机原历史存档仍完整保留。原始错误:${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`,
-        500,
-      );
-    }
-  } else {
-  // 任务、会话回执和讨论同一笔提交。事务内失败只需收拾工作目录，提交后广播失败才需要补偿删行。
-  let taskRowInserted = false;
-  let committed = false;
-  try {
-    await createTasks([taskRow], undefined, undefined, [], [], {
-      after: async tx => {
-        taskRowInserted = true;
-        await replaceGateRuns(tx, m);
-        await insertHistory(tx);
-      },
-      onCommitted: () => { committed = true; },
-    });
-  } catch (e) {
-    let rollbackFailed = false;
-    if (committed) {
+  if (existing) {
+    await withDiscussionSnapshot(m, rewrites, notes, async () => {
       try {
-        await db.transaction(async tx => {
-          if (freeWorkflowRows.discussions?.length) await clearDiscussions(tx, m.task.id);
-          if (freeWorkflowRows.rounds.length) {
-            await tx.delete(freeReviewRounds)
-              .where(inArray(freeReviewRounds.runId, [...new Set(freeWorkflowRows.rounds.map((r) => r.runId))]));
+        await db.transaction(async (tx) => {
+          // 安全移回只覆盖 manifest 真正携带的任务字段。分组与依赖是**整组一起挪**的东西，
+          // 不在单任务协议里（用户 2026-08-27 确认），整行删除再插入会把它们静默清空。
+          const updated = await tx.update(tasks).set({
+            ...importedTaskValues,
+            // 挂着的建议任务与收回记录：带了才动，收回记录只往后接（handoff-suggestions.ts）。
+            ...await returnedSuggestionColumns(tx, m.task),
+            // 执行器 id 只在本机有意义；agent 类型没变才保留原机选择，否则按类型重新解析。
+            executorId: existing.agentType === m.task.agentType ? existing.executorId : null,
+          }).where(and(eq(tasks.id, m.task.id), eq(tasks.projectId, existing.projectId),
+            eq(tasks.createdAt, existing.createdAt), eq(tasks.handoff, existing.handoff!))).returning({ id: tasks.id });
+          if (updated.length !== 1) throw new ImportConflict("移回存档已删除或变更");
+          await replaceGateRuns(tx, m);
+          // 会话、计划和 pending 消息确实随 manifest 迁移，只替换这三类；已发送/取消的
+          // 本机消息仍是本机历史，不能和未迁移的自由工作流关联一起误删。
+          await tx.delete(sessions).where(eq(sessions.taskId, m.task.id));
+          // 回合区间挂在会话行上，会话让位它必须一起让位：manifest 原样带着会话 id 回来，
+          // 本机那几行旧区间会直接挂到对端的会话上，读账的地方读到的就是**另一台机器上那段
+          // 时间**，混进来的东西还说不出是哪儿来的（第 2 轮审查 F1）。
+          // 刻意不往 manifest 里加这张表：跨机协议改格式要兼顾旧版对端，而少了它只是归属
+          // 精度降级（读端按会话寿命估并在面板上明说），不是错的归属。
+          await tx.delete(sessionTurns).where(eq(sessionTurns.taskId, m.task.id));
+          await tx.delete(schedules).where(eq(schedules.taskId, m.task.id));
+          await tx.delete(scheduledMessages).where(and(
+            eq(scheduledMessages.taskId, m.task.id),
+            eq(scheduledMessages.status, "pending"),
+          ));
+          // 审查历史现在也随任务迁移:回来的这份是最新的全量,本机旧存档整体让位。
+          // 先删 rounds(外键在 run 上,run 删了就找不着它们了),再删 run/事件/预约。
+          const staleRuns = await tx.select({ id: freeReviewRuns.id }).from(freeReviewRuns)
+            .where(eq(freeReviewRuns.taskId, m.task.id));
+          if (staleRuns.length) {
+            await tx.delete(freeReviewRounds).where(inArray(freeReviewRounds.runId, staleRuns.map((r) => r.id)));
           }
           await tx.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
           await tx.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
           await tx.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
           await tx.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
-          await tx.delete(scheduledMessages).where(eq(scheduledMessages.taskId, m.task.id));
-          await tx.delete(sessions).where(eq(sessions.taskId, m.task.id));
-          await tx.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, m.task.id));
-          await tx.delete(tasks).where(eq(tasks.id, m.task.id));
+          if (scheduleValues) await tx.insert(schedules).values(scheduleValues);
+          await insertHistory(tx);
         });
-      } catch { rollbackFailed = true; /* 没有更好的办法,如实上报,让源机保留 pending */ }
-    }
-    // 本次导入建出来的 worktree/分支也一并收掉:接力宣告失败,本机就不该留下一份
-    // 「谁都不认领、源机也不知道」的检出(用户 2026-08-27:没彻底传完的话对方也应该
-    // 把建了的删掉,并宣布接力失败)。只在**任务行确实是本次插进去的**时候才动手——
-    // taskRowInserted=false 说明库里那行属于别的导入,它的 worktree 动不得。
-    if (taskRowInserted && useWorktree) {
-      await discardMigratedWorkspace(project.repoPath, m.task.id)
-        .catch(() => { /* 清不掉不改变结论:源机照样保留自己那份,重试会原样覆盖 */ });
-    }
-    // 计划行在任务行之前插的,不管任务行插没插成都要清——留着就是孤儿,重试时上面的
-    // 孤儿清扫兜底,但能现在清干净就别指望兜底。
-    if (scheduleId) {
-      try { await db.delete(schedules).where(eq(schedules.id, scheduleId)); } catch { rollbackFailed = true; }
-    }
-    const msg = e instanceof Error ? e.message : String(e);
-    const err = rollbackFailed
-      ? new HandoffError(`导入落库失败,且补偿回滚也失败了——本机可能留有半截任务 ${m.task.id},请先在本机检查/清理再重试。原始错误:${msg.slice(0, 300)}`, 500)
-      : new HandoffError(`导入落库失败,已回滚,本机没有留下半截任务,可直接重试。原始错误:${msg.slice(0, 300)}`, 500);
-    // 回滚失败 = 不能再向源机保证「本机没落库」,应答不带 navi 标记(见 handoff-routes)。
-    err.unsettled = rollbackFailed;
-    throw err;
-  }
+      } catch (e) {
+        if (e instanceof ImportConflict) throw e;
+        throw new HandoffError(
+          `移回落库失败，事务已回滚，本机原历史存档仍完整保留。原始错误:${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`,
+          500,
+        );
+      }
+    });
+    // 事务已经提交，广播失败不能再把新快照撤掉或向源机谎报回滚。
+    await publishTaskUpdated(m.task.id).catch(() => notes.push("移回已提交，任务更新广播失败，请刷新查看"));
+    notes.push(returnedHome
+      ? "任务已安全移回原机，本机原历史存档已由返回的最新上下文替换"
+      : "任务已接到本机，本机旧存档已由最新上下文替换；这仍是接入任务，只能移回原机");
+  } else {
+    await withDiscussionSnapshot(m, rewrites, notes, async () => {
+      // 任务、会话回执和讨论同一笔提交。事务内失败只需收拾工作目录，提交后广播失败才需要补偿删行。
+      let taskRowInserted = false;
+      let committed = false;
+      try {
+        await createTasks([taskRow], undefined, undefined, [], [], {
+          after: async tx => {
+            taskRowInserted = true;
+            await replaceGateRuns(tx, m);
+            await insertHistory(tx);
+          },
+          onCommitted: () => { committed = true; },
+        });
+      } catch (e) {
+        let rollbackFailed = false;
+        if (committed) {
+          try {
+            await db.transaction(async tx => {
+              if (freeWorkflowRows.discussions?.length) await clearDiscussions(tx, m.task.id);
+              await markDiscussionCommit(tx, m.task.id, false);
+              if (freeWorkflowRows.rounds.length) {
+                await tx.delete(freeReviewRounds)
+                  .where(inArray(freeReviewRounds.runId, [...new Set(freeWorkflowRows.rounds.map((r) => r.runId))]));
+              }
+              await tx.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
+              await tx.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
+              await tx.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
+              await tx.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
+              await tx.delete(scheduledMessages).where(eq(scheduledMessages.taskId, m.task.id));
+              await tx.delete(sessions).where(eq(sessions.taskId, m.task.id));
+              await tx.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, m.task.id));
+              await tx.delete(tasks).where(eq(tasks.id, m.task.id));
+            });
+          } catch { rollbackFailed = true; /* 没有更好的办法,如实上报,让源机保留 pending */ }
+        }
+        // 本次导入建出来的 worktree/分支也一并收掉:接力宣告失败,本机就不该留下一份
+        // 「谁都不认领、源机也不知道」的检出(用户 2026-08-27:没彻底传完的话对方也应该
+        // 把建了的删掉,并宣布接力失败)。只在**任务行确实是本次插进去的**时候才动手——
+        // taskRowInserted=false 说明库里那行属于别的导入,它的 worktree 动不得。
+        if (taskRowInserted && useWorktree) {
+          await discardMigratedWorkspace(project.repoPath, m.task.id)
+            .catch(() => { /* 清不掉不改变结论:源机照样保留自己那份,重试会原样覆盖 */ });
+        }
+        // 计划行在任务行之前插的,不管任务行插没插成都要清——留着就是孤儿,重试时上面的
+        // 孤儿清扫兜底,但能现在清干净就别指望兜底。
+        if (scheduleId) {
+          try { await db.delete(schedules).where(eq(schedules.id, scheduleId)); } catch { rollbackFailed = true; }
+        }
+        if (!rollbackFailed && e instanceof ImportConflict) throw e;
+        const msg = e instanceof Error ? e.message : String(e);
+        const err = rollbackFailed
+          ? new HandoffError(`导入落库失败,且补偿回滚也失败了——本机可能留有半截任务 ${m.task.id},请先在本机检查/清理再重试。原始错误:${msg.slice(0, 300)}`, 500)
+          : new HandoffError(`导入落库失败,已回滚,本机没有留下半截任务,可直接重试。原始错误:${msg.slice(0, 300)}`, 500);
+        // 回滚失败 = 不能再向源机保证「本机没落库」,应答不带 navi 标记(见 handoff-routes)。
+        err.unsettled = rollbackFailed;
+        throw err;
+      }
+    });
   }
 
   if (messages.length) {
@@ -688,6 +691,7 @@ async function importValidated(
     taskId: m.task.id,
     workspace,
     sessionsMigrated: migrated.length,
+    discussionReceipt: receipt,
     autoResume,
     git: useWorktree && m.git ? "bundle" : "none",
     notes,

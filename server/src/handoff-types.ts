@@ -239,7 +239,8 @@ export interface HandoffSessionRow {
 }
 
 export interface HandoffManifest {
-  version: 1;
+  // v2 的讨论清单不可忽略。只认 v1 的导入器即使在探测后降级也会拒绝。
+  version: 1 | 2;
   sourceHost: string;
   // 源 navi 的监听端口。接收机只把它和真实 TCP 来源地址组合成回程候选地址；回程前仍会
   // 用任务里钉住的公钥指纹做双向核对，所以地址被改写也拿不到任务载荷。
@@ -382,6 +383,7 @@ export interface HandoffPingResponse {
   capabilities?: HandoffPeerCapabilities;
   /** 任务分支的前缀（`navi/`）。改名之前的版本不报这一项，发起方据此知道它只认 `ash/`（见 handoff-wire.ts）。 */
   taskBranchPrefix?: string;
+  discussionSnapshots?: true;
   // 任务级免审批移回时，只返回该任务原项目的 refs，供持有机生成增量 bundle。
   returnRefs?: { name: string; commit: string }[];
 }

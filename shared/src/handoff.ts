@@ -200,6 +200,12 @@ export interface TaskHandoff {
   // 这一批——pending 期间新建的消息没有随幂等重放迁移到对端,必须留在托盘里如实提醒,
   // 按「当前所有 pending」取消就是静默丢消息。
   messageIds?: string[];
+  // pending 冻结首次发送的讨论快照摘要，接收端随任务提交，重试时仍确认当初落地的那一份。
+  discussionReceipt?: string;
+  // 回执描述上次落地的事实；本机删除过讨论后，即使清单已经为空也需要下次确认删除。
+  discussionSync?: "empty" | "required";
+  // 移回处于 pending 时保留上一跳的回执，撤销后恢复到原来的接入记录。
+  returnDiscussionReceipt?: string;
   // out: 对端 navi 根地址；in:接入时由真实来源地址 + 源机监听端口恢复出的回程候选地址。
   // 地址只用于连接，移回仍会按 peerFp 实时验明身份。
   peerUrl: string | null;

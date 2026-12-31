@@ -15,6 +15,17 @@ export type HandoffDiscussion = Omit<typeof talks.$inferSelect,
 
 const forTask = (taskId: string) => and(eq(talks.taskId, taskId), eq(talks.kind, "discussion"));
 
+function backgroundNames(raw: string | null) {
+  return backgroundOf(raw).map(file => ({ ...file, path: file.path ? basename(file.path) : null }));
+}
+
+export async function discussionInventory(taskId: string) {
+  const rows = await db.select({ id: talks.id, background: talks.background }).from(talks).where(forTask(taskId));
+  return new Map(rows.map(row => [
+    row.id, new Set(backgroundNames(row.background).flatMap(file => file.path ? [file.path] : [])),
+  ]));
+}
+
 export async function collectDiscussions(taskId: string): Promise<HandoffDiscussion[]> {
   const rows = await db.select().from(talks).leftJoin(turns, eq(turns.debateId, talks.id))
     .where(forTask(taskId)).orderBy(asc(talks.startedAt), asc(turns.seq));
@@ -28,7 +39,7 @@ export async function collectDiscussions(taskId: string): Promise<HandoffDiscuss
       const { taskId, kind, roundId, runId, round, verdict, background, ...history } = talk;
       item = {
         ...history, turns: [],
-        background: backgroundOf(background).map(file => ({ ...file, path: file.path ? basename(file.path) : null })),
+        background: backgroundNames(background),
       };
       byId.set(talk.id, item);
     }

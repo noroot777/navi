@@ -28,6 +28,7 @@ import { heldForAcceptance, isTurnClaimed } from "./runs.js";
 import { isAcceptingTask, isAdmitting } from "./acceptance-lock.js";
 import { hasLiveAcceptGate } from "./accept-gate.js";
 import { reconcileGateProcesses } from "./accept-gate-ownership.js";
+import { isHandoffImporting } from "./handoff-transfer-state.js";
 
 /** 409 的响应体,原样回给 UI。 */
 export interface TaskBusyRejection {
@@ -39,7 +40,7 @@ export interface TaskBusyRejection {
 /** 这一行现在有人指望着吗。已经查出来的任务行直接用它,别再各自拼一遍这四个条件。 */
 export function isTaskBusy(row: { id: string; status: string }): boolean {
   return row.status === "running" || row.status === "queued" || isTurnClaimed(row.id)
-    || isAcceptingTask(row.id) || isAdmitting(row.id) || hasLiveAcceptGate(row.id);
+    || isHandoffImporting(row.id) || isAcceptingTask(row.id) || isAdmitting(row.id) || hasLiveAcceptGate(row.id);
 }
 
 /**
@@ -50,6 +51,7 @@ export function isTaskBusy(row: { id: string; status: string }): boolean {
 export async function taskBusyRejection(taskId: string, verb: string): Promise<TaskBusyRejection | null> {
   await reconcileGateProcesses(taskId);
   const row = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
+  if (isHandoffImporting(taskId)) return { error: `任务正在接收接力，结束后再${verb}` };
   if (!row) return hasLiveAcceptGate(taskId) ? { error: `验收前置命令尚未确认退出，暂不能${verb}` } : null;
   // 「在执行」和「在验收」要分开报 —— 用户要做的事不一样(一个去停,一个等它跑完);
   // 两句之和正好是 isTaskBusy。团队验收占着的执行者(team-acceptance-hold.ts)也占着 turn,但它是在等验收,不是在执行。
@@ -68,7 +70,8 @@ export async function taskBusyRejection(taskId: string, verb: string): Promise<T
   const busyChild = children.find(isTaskBusy);
   if (busyChild) {
     return {
-      error: `执行者「${busyChild.title}」正在执行，请先停止团队再${verb}`,
+      error: isHandoffImporting(busyChild.id) ? `子任务正在接收接力，结束后再${verb}`
+        : `执行者「${busyChild.title}」正在执行，请先停止团队再${verb}`,
       childId: busyChild.id,
       status: busyChild.status,
     };

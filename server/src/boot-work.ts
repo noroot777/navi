@@ -10,6 +10,8 @@ import { mountSpa } from "./spa-serving.js";
 import { webHashHeader } from "./web-build.js";
 
 export async function bootWork(): Promise<AssembledServer> {
+  // 单例锁已持有，任务读取、导出和后台清理尚未开始。在线维护命令也调用 ensureSchema，那里不能重放正在切换的快照。
+  await (await import("./handoff-discussion-journal.js")).recoverDiscussionSnapshots();
   const [{ migrateQueues }, { reconcileInterrupted }, { reattachRunningTasks }, { sweepRunLogs }, schedulesModule, api] =
     await Promise.all([
       import("./db/migrateQueues.js"),
