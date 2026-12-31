@@ -3,7 +3,7 @@ import Observation
 import Security
 
 enum Route: Hashable {
-    case task(String), batches, settings, connect
+    case task(String), subtasks(String), batches, settings, connect
 }
 
 @MainActor @Observable

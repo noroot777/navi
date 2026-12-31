@@ -7,10 +7,12 @@ enum TaskMoves {
     static func archive(_ task: TaskItem, _ desk: Desk) async -> (done: Bool, notice: Notice?) {
         do {
             let result = try await desk.api.archive(task.id)
-            var now = desk.task(task.id) ?? task
-            now.archived = true
-            now.archivedAt = .now
-            desk.put(now)
+            // 名下派出去的跟着一起归档：不一起改，它们会先冒到列表顶层闪一下。
+            for var gone in [desk.task(task.id) ?? task] + Lineage(desk.tasks).below(task.id) {
+                gone.archived = true
+                gone.archivedAt = .now
+                desk.put(gone)
+            }
             await desk.refresh()
             return (true, result.cleanup?.summary.map { Notice("任务已归档", $0) })
         } catch { return (false, Notice("归档失败", error)) }
