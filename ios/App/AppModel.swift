@@ -11,6 +11,7 @@ final class AppModel {
     private(set) var connection: Connection?
     var path: [Route] = []
     var notice: Notice?
+    let avatars = AvatarAlbum(draw: AvatarPainter.draw)
 
     @ObservationIgnored private let shelf: Shelf
     @ObservationIgnored private let settings = UserDefaults.standard
@@ -47,6 +48,7 @@ final class AppModel {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]
         ReviewRounds.forgetShots()
+        avatars.forget()
     }
 
     /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。

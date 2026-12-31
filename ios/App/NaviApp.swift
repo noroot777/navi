@@ -49,6 +49,8 @@ struct RootView: View {
             guard phase == .active, let connection = model.connection else { return }
             while !Task.isCancelled {
                 await connection.refresh()
+                // 不等它：一张画得慢的图别拖住下一轮列表。
+                if let desk = connection.desk, desk.loaded, desk.trouble == nil { Task { await model.avatars.fetch(desk.projects, from: desk.api) } }
                 try? await Task.sleep(for: onTask && connection.desk?.trouble == nil ? Self.behind : Self.every)
             }
         }

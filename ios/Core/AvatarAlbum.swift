@@ -142,6 +142,16 @@ enum AvatarRaster {
         return canvas.makeImage()
     }
 
+    /// 整张都是透明的：画上去等于没有。
+    static func isBlank(_ image: CGImage) -> Bool {
+        var alpha = [UInt8](repeating: 0, count: side * side)
+        alpha.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)?
+                .draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        return alpha.allSatisfy { $0 == 0 }
+    }
+
     static func png(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let out = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }

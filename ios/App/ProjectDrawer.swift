@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 左边的抽屉：换项目、建项目、设置，和现在连着哪儿。点菜单键或者从左边缘拉出来，点空白或往回推收起。
+/// 左边的抽屉：顶上是连着哪儿和新建项目，中间是项目，底下是设置。点菜单键或者从左边缘拉出来，点空白或往回推收起。
 struct ProjectDrawer: View {
     @Environment(AppModel.self) private var model
     var connection: Connection
@@ -44,47 +44,29 @@ struct ProjectDrawer: View {
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("项目").font(.caption.weight(.semibold)).foregroundStyle(Theme.faint)
+            HStack(spacing: 7) {
+                Text(link).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink).lineLimit(1).accessibilityAddTraits(.isHeader)
+                Circle().fill(desk.trouble == nil && desk.loaded ? Theme.ok : Theme.faint).frame(width: 7, height: 7).accessibilityHidden(true)
                 Spacer()
-                Button { close(); newProject() } label: { Image(systemName: "plus").frame(width: 44, height: 44) }.accessibilityLabel("新建项目")
+                Button { close(); newProject() } label: { Image(systemName: "plus").font(.body.weight(.medium)).foregroundStyle(Theme.muted).frame(width: 44, height: 44) }.accessibilityLabel("新建项目")
             }
-            .padding(.leading, 24).padding(.trailing, 8).padding(.top, 8)
-            ScrollView {
-                VStack(spacing: 0) { ForEach(desk.projects) { project($0) } }.padding(.horizontal, 12)
+            .padding(.leading, 20).padding(.trailing, 6)
+            ProjectRows(desk: desk, drawer: $open)
+            Button { close(); model.path.append(.settings) } label: {
+                ProjectLine(title: Text("设置")) { Image(systemName: "gearshape").font(.body.weight(.medium)).foregroundStyle(Theme.muted) }
             }
-            Divider().overlay(Theme.line)
-            HStack {
-                Button { close(); model.path.append(.settings) } label: { Label("设置", systemImage: "gearshape").font(.subheadline.weight(.medium)).frame(minHeight: 44) }
-                Spacer()
-                Circle().fill(desk.trouble == nil && desk.loaded ? Theme.ok : Theme.faint).frame(width: 7, height: 7)
-                Text(link).font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
-            }
-            .padding(.horizontal, 16)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12).padding(.top, 4)
+            .overlay(alignment: .top) { Theme.line.frame(height: 0.5) }
         }
     }
 
     private var link: String {
         switch desk.trouble {
-        case nil: connection.account.url.hostLabel
+        case nil: connection.spokenName ?? connection.account.url.hostLabel
         case .offline: "Navi 不在线"
         default: "未连接"
         }
-    }
-
-    private func project(_ project: Project) -> some View {
-        let current = project.id == desk.projectId
-        return Button { desk.projectId = project.id; close() } label: {
-            Text(project.name).font(.callout.weight(current ? .semibold : .medium)).foregroundStyle(current ? Theme.ink : Theme.muted)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-                .padding(.horizontal, 12)
-                .background(current ? Theme.selected : .clear, in: .rect(cornerRadius: 10))
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("切换到项目：\(project.name)")
-        .accessibilityAddTraits(current ? .isSelected : [])
     }
 
     private func close() { withAnimation(Self.motion) { open = false } }
