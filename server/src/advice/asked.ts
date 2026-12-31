@@ -37,7 +37,9 @@ export async function supersedeAskedAdvices(transaction: ConclusionTransaction, 
  */
 export type Picked = { text: string; chosen: number | null };
 
-const decisionOf = ({ text, chosen }: Picked) => ({ chosen, userReply: text.trim().slice(0, 4_000) });
+/** 记录里只留这么长的原话，全文在会话正文里。 */
+export const REPLY_KEPT = 4_000;
+const decisionOf = ({ text, chosen }: Picked) => ({ chosen, userReply: text.trim().slice(0, REPLY_KEPT) });
 
 /** `id` 为 null = 没有话要送给执行者，只记决定（halt.ts）。 */
 type Message = Picked & { id: string | null };

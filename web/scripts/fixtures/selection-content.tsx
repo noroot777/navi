@@ -57,7 +57,7 @@ const items: ConversationItem[] = [
   turn(3, "顺手把示例补上。", '```python\n    print("缩进不能丢")\n    print("第二行")\n```', [1, 1]),
 ];
 
-/* 一条没跟任何用户消息配对的问答记录 —— 走 QuestionHistoryRemainder 那条路，渲染出真实的
+/* 一条没跟任何用户消息配对的问答记录 —— 走 looseAnswerAsides 那条路，渲染出真实的
    `AnsweredQuestionCard`：你的一个气泡，问题引在答案上面。引文是一颗键（点开看完整的问题
    和当时的选项），按语义它是装置；答案才是正文。点开之后那段完整的问题是正文，取得到。 */
 const answered: QuestionRecord = {

@@ -138,7 +138,7 @@ export interface ReviewAdvice {
   /** 用户选了第几个（从 1 起）；自己写了答复、没照选项答时为 null，原话在 `userReply`。 */
   chosen: number | null;
   userReply: string | null;
-  /** 用户选了到此为止：只记下决定，没有叫醒执行者，会话里也就没有那句答复。 */
+  /** 用户选了到此为止：只记下决定（和会话正文里那句答复），没有叫醒执行者。 */
   quiet: boolean;
   /** 看驳回时顾问（或用户）下的裁定。 */
   resolution: FreeReviewDisputeResolution | null;
@@ -182,6 +182,12 @@ export function adviceDecider(input: {
 export function adviceChoiceText(choice: AdviceChoice): string {
   const open = (text: string) => text.replace(/[。；;.\s]+$/, "");
   return `${open(choice.label)}。你会看到：${open(choice.sees)}；你会失去：${open(choice.loses)}`;
+}
+
+/** 选的是到此为止、一个字都没补。补了话的不算：那可能是新要求，到哪为止以他的话为准。 */
+export function stopsAlone(question: AdviceQuestion | null, chosen: number | null, text: string | null): boolean {
+  const choice = chosen === null ? undefined : question?.choices[chosen - 1];
+  return !!choice?.stop && adviceChoiceText(choice) === text?.trim();
 }
 
 /** 提问卡的题面：要定什么 + 来龙去脉 + 推荐哪个、为什么。 */

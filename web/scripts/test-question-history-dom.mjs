@@ -26,6 +26,7 @@ try {
           // 零延迟只是让 open 像真连接那样异步到达（订阅方先挂上 onopen），没有断言依赖它的时长。
           if (autoOpen) setTimeout(() => { if (!this.closed) this.onopen?.({}); }, 0);
         }
+        addEventListener() {}
         close() { this.closed = true; }
       };
     }, { autoOpen });
@@ -241,6 +242,16 @@ try {
   assert.match(await tombstoned.page.locator("main").textContent(), /kept的答案/, "旧读取里别的记录照常补上");
   assert.doesNotMatch(await tombstoned.page.locator("main").textContent(), /gone的答案/, "迟到的旧读取不能复活删掉的答复");
   await tombstoned.page.close();
+
+  // 会话正文里没有的答复按答的那一刻排，不钉在末尾：后来说的话在它下面。
+  for (const mode of ["", "mode=team&"]) {
+    const ordered = await open(`${mode}history=empty&later=1`, { respond: async () => ({ json: [record("early")] }) });
+    await count(ordered.page, 1);
+    const answered = await ordered.page.locator(".task-question-record").boundingBox();
+    const after = await ordered.page.getByText("后来又说的一句").boundingBox();
+    assert.ok(answered.y < after.y, `${mode ? "团队页" : "任务页"}：答复排在后来那句上面`);
+    await ordered.page.close();
+  }
 
   // 提问那一轮的结算说明（题目全文在里面）画不画，跟答过的气泡读的是同一份问答历史：调用方给的快照是旧的
   // （还没有这条记录），补读读到了，题目就只剩气泡那一处；推来一条删除，气泡没了，结算说明照画回来。

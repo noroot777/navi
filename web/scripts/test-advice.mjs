@@ -10,6 +10,7 @@ import {
   askingAdvice, canAskAgain, carriedNote, overturnAction, overturnResolutions,
 } from "../src/free-workflow/adviceModel.ts";
 import { conversationAdviceRows } from "../src/task-detail/conversationAdviceRows.ts";
+import { adviceAnswerShown } from "../src/free-workflow/adviceModel.ts";
 
 const at = (minute, second = 0) => `2026-12-20T10:${String(minute).padStart(2, "0")}:${String(second).padStart(2, "0")}.000Z`;
 const submission = { need: "看成品", unrequested: "没有", dissolve: "不会", basis: "两处都有", next: "一起补", sites: [], alternative: null, userImpact: [], summary: "方向没错，漏了一处" };
@@ -61,7 +62,14 @@ assert.equal(adviceRuledText(decided({ decidedBy: "user" })), null, "不是它�
 assert.equal(adviceUserPick(decided({ trigger: "dispute", decidedBy: "user", question, chosen: 2 })), "先这样");
 assert.equal(adviceUserPick(decided({ trigger: "dispute", decidedBy: "user", question, resolution: "upheld" })), "让它接着改", "没走选项、直接裁的写裁的那一档");
 assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2 })), null, "会话里紧跟着就有那句答复，不再写一遍");
-assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2, quiet: true })), "先这样", "没叫醒执行者的，会话里没有那句答复，写在气泡里");
+assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2, quiet: true })), "先这样", "没叫醒执行者的，写在气泡里");
+const quietly = decided({ decidedBy: "user", decidedAt: at(7, 1), question, chosen: 2, quiet: true, userReply: "先这样。你会看到：偶尔有草稿" });
+const answerOf = (patch = {}) => ({ text: `【答复】\n${quietly.userReply}`, at: at(7), ...patch });
+assert.equal(adviceAnswerShown(quietly, [answerOf()]), true, "那句答复已经画在会话里");
+assert.equal(adviceAnswerShown(quietly, []), false);
+assert.equal(adviceAnswerShown(quietly, [answerOf({ text: "【答复】\n别的" })]), false, "答的是别的题");
+assert.equal(adviceAnswerShown(quietly, [answerOf({ at: at(2) })]), false, "这次顾问之前的同一句不算");
+assert.equal(adviceAnswerShown(quietly, [answerOf({ text: quietly.userReply })]), false, "不是答复的同一句不算");
 const flipped = decided({ overturned: { at: at(9), note: "只改列表" } });
 assert.equal(adviceRuledText(flipped), null, "推翻了就不再写替你定");
 assert.equal(adviceOverturnText(flipped), "你推翻了");

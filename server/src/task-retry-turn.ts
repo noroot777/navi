@@ -108,10 +108,11 @@ type NonAgentSeg = Exclude<ConvSeg, { kind: "agent" }>;
 // 被验收清掉之后的每一次续聊崩了，重试都静默退回续跑，续跑是任务的执行，没交卷就把「已完成」
 // 改成「失败」，「重试这一回合」从此消失（jV60dIbVuBga）。系统续跑的那一段带着 `resume`，又恒是
 // 它那一回合的第一段；同一回合里排在别的输入后面、又没有 `resume` 的系统段只能是注记。回合中途
-// 补进来的那句话（原生 steer）是 user 段，照旧算数。
+// 补进来的那句话（原生 steer）是 user 段，照旧算数。不属于任何回合的 user 段（`turnStartedAt: null`）只是记下来的决定，
+// 没有交给过谁（advice/halt.ts 的 writeStopReply），不是输入。
 function turnInputsOf(out: string): NonAgentSeg[] {
   const inputs = parseSessionOutput(out).filter((seg): seg is NonAgentSeg =>
-    seg.kind !== "agent" && !(seg.kind === "system" && (seg.level === "notice" || seg.aside)));
+    seg.kind !== "agent" && !(seg.kind === "system" && (seg.level === "notice" || seg.aside)) && !(seg.kind === "user" && seg.turnStartedAt === null));
   const midTurnNote = (seg: NonAgentSeg, index: number) => seg.kind === "system" && !seg.resume && !!seg.turnStartedAt
     && inputs.findIndex((other) => other.turnStartedAt === seg.turnStartedAt) < index;
   return inputs.filter((seg, index) => !midTurnNote(seg, index));

@@ -129,6 +129,13 @@ const turn = (t: string, text: string, extra: Record<string, unknown> = {}) =>
   assert.equal(seg?.kind, "system", "最后一段是系统提示，重投它没有意义");
 }
 
+// ── 没有交给过谁的话（到此为止那句答复，只记进正文）→ 不是输入，重投的还是它前面那句 ──
+{
+  const out = [turn("user", "把标题也改一下", { seq: 1, turnStartedAt: "2026-08-13T01:00:00.000Z" }), "agent 又崩了",
+    turn("user", "【答复】\n到此为止", { seq: 3, turnStartedAt: null })].join("\n");
+  assert.equal(lastInputOf(out)?.text, "把标题也改一下");
+}
+
 // ── 首跑（会话里一个非 agent 段都没有）→ 退回 resume ────────────────────────
 assert.equal(lastInputOf("agent 从头到尾自己说话"), null, "没有输入段就没有可重投的东西");
 assert.equal(lastInputOf(""), null, "空正文");

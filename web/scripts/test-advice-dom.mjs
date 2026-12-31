@@ -80,6 +80,23 @@ try {
   await page.getByTestId("ask-advisor").click();
   assert.equal(await box.inputValue(), "只看乱码，不要重做布局", "从「更多」进来也一样");
 
+  // 选了到此为止：答复按答的那一刻排，之后的事在它下面；它已经在会话里了，气泡不再写一遍「你定了」。
+  // 正文里有那句（written）和只在问答历史里的老记录，画出来一样。
+  const answer = page.locator(".task-question-record");
+  for (const stage of ["halted&written", "halted"]) {
+    await show(stage);
+    await answer.waitFor();
+    assert.equal(await answer.count(), 1, stage);
+    const tops = [];
+    for (const spot of [bubble, answer, page.getByText("再帮我看看配色")]) tops.push((await spot.boundingBox()).y);
+    assert.deepEqual([...tops].sort((a, b) => a - b), tops, `顾问 → 你的答复 → 后来的事：${stage}`);
+    assert.equal((await page.locator("body").innerText()).split("只放成品，到此为止").length, 2, `同一句不写两遍：${stage}`);
+  }
+  await show("halted&unread");
+  await bubble.waitFor();
+  assert.match(await bubble.innerText(), /你定了\s*只放成品/, "那句答复没画出来时，写在气泡里");
+  assert.equal(await answer.count(), 0);
+
   // ② 要你拍板
   await show("asking");
   const dock = page.locator(".advice-dock");

@@ -42,6 +42,7 @@ import { FootnoteLine } from "./FootnoteLine.tsx";
 import { noticeLink, type NoticeLinkTargets } from "./noticeLinks.ts";
 import { ReviewBubble } from "./ReviewBubble.tsx";
 import { feedRowAt, interleaveAsides, type FeedAside } from "./feedAsides.ts";
+import { adviceAnswerShown } from "../free-workflow/adviceModel.ts";
 import { reviewProgress } from "./reviewProgress.ts";
 import { footnoteKey, type FootnotePart, type TurnFootnote } from "./turnFootnote.ts";
 import { sameSettledTurn } from "./settledTurnMemo.ts";
@@ -59,7 +60,7 @@ import { RetryCta } from "./RetryCta.tsx";
 import { laneNoVerdicts } from "./reviewNoVerdictCause.ts";
 import type { ReviewRetryAction, TurnRetryAction } from "./turnRetry.ts";
 import { durationBetween, formatInstant, parseAttachmentText } from "./utils.ts";
-import { AnsweredQuestionMessage, QuestionHistoryProvider, QuestionHistoryRemainder } from "./QuestionHistory.tsx";
+import { AnsweredQuestionMessage, looseAnswerAsides, pairHistory, QuestionHistoryError, QuestionHistoryProvider } from "./QuestionHistory.tsx";
 import { useQuestionHistory } from "./useQuestionHistory.ts";
 import { dispatchLaunchOf } from "@navi/shared/dispatch-suggestion";
 import { isQuestionAnswer, type QuestionRecord } from "@navi/shared/questions";
@@ -398,7 +399,13 @@ export function ConversationFeed({
   const onScreen = questionsOnScreen(task, history.records);
   // 等着的那一批派出去的那几条由问答记录自己画（QuestionHistory.tsx），宿主按子任务列表给的同一句不再重复。
   const launched = new Set(history.records.flatMap((record) => dispatchLaunchOf(record)?.map((launch) => launch.id) ?? []));
-  const shownAsides = (asides ?? []).filter((aside) => !aside.dispatchedTaskId || !launched.has(aside.dispatchedTaskId));
+  const messages = items.flatMap((item) => item.kind === "user" ? [item] : []);
+  const pairing = pairHistory(history.records, messages);
+  const said = [...messages, ...(historyReady ? pairing.unpaired.map((record) => ({ text: record.reply, at: record.answeredAt })) : [])];
+  const shownAsides = [
+    ...(asides ?? []).filter((aside) => !aside.dispatchedTaskId || !launched.has(aside.dispatchedTaskId)),
+    ...(historyReady ? looseAnswerAsides(pairing) : []),
+  ];
   const { rows, receipts, footnotes } = conversationSystemRows(
     conversationAdviceRows(conversationDiscussionRows(conversationDebateRows(feedRows, { reviews }), { discussions }), { advices }),
     { failures: crashed, context: noticeContext, causes, held: actions.held, onScreen },
@@ -538,8 +545,7 @@ export function ConversationFeed({
   ) : <TurnReceipts key={row.id} receipts={row.receipts} standalone />;
 
   return (
-    <QuestionHistoryProvider history={history} onOpenTask={onOpenTask}
-      messages={items.flatMap((item) => item.kind === "user" ? [item] : [])}>
+    <QuestionHistoryProvider history={history} pairing={pairing} onOpenTask={onOpenTask}>
     <MessageDeleteProvider onDelete={onDeleteMessage} onDeleteDiscussion={onDeleteDiscussion}>
     <ReceiptReviewContext.Provider value={receiptReview}>
     <ImagePreviewGroup isolated>
@@ -594,6 +600,7 @@ export function ConversationFeed({
                 <Fragment key={row.id}>
                   {note && <UserBubble id={`${row.id}:note`} author="你" text={note} attachments={[]} at={row.advice!.createdAt} />}
                   <AdviceBubble row={row} task={task} advices={advices} current={row === lastRow}
+                    answered={!!row.advice && adviceAnswerShown(row.advice, said)}
                     actions={row.advice && adviceActions?.(row.advice) || { overturn: null, again: null }}
                     fallback={row.items.map((item) => renderItem(item, true))} />
                 </Fragment>
@@ -632,7 +639,7 @@ export function ConversationFeed({
           {/* 回合占位占着不动时,界面上得真有那个开关 —— 不然诊断说了「手动放开」,用户
               却只能去点运行,而那条路只会继续被挡回。 */}
           {turnRemedy === "reclaim-turn" && <ReclaimTurnSwitch key={task.id} taskId={task.id} onDone={reloadNotices} />}
-          {historyReady && <QuestionHistoryRemainder />}
+          {historyReady && <QuestionHistoryError />}
           {footer}
         </div>
         <ConversationScrollControls scrollRef={scroll} resetKey={task.id} tailKey={conversationTailKey(items)} inputs={inputs} revealReady={bodyReady} />
