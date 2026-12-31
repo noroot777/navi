@@ -7,6 +7,7 @@ import type {
   HubProgramView, HubUnbindOutcome, HubWebImportResult,
 } from "@navi/shared/hub";
 import type { PushKeyRequest, PushKeyView, PushStatus, PushTestResult } from "@navi/shared/hub-push";
+import type { PushRelayPatch, PushRelayView, RelayUsage } from "@navi/shared/push-relay";
 import { apiError, apiPath, id, json, parseBody, request } from "../lib/apiClient.ts";
 
 export const hubAccountApi = {
@@ -28,6 +29,12 @@ export const hubAccountApi = {
   pushKey: () => request<PushKeyView>("/hub/push/key"),
   savePushKey: (key: PushKeyRequest) => request<PushKeyView>("/hub/push/key", json("PUT", key)),
   clearPushKey: () => request<PushKeyView>("/hub/push/key", json("DELETE")),
+  /** 经哪个中转发、替不替别的 Hub 转发（docs/hub.md 17.6），只有管理员。 */
+  pushRelay: () => request<PushRelayView>("/hub/push/relay"),
+  setPushRelay: (patch: PushRelayPatch) => request<PushRelayView>("/hub/push/relay", json("PATCH", patch)),
+  servePushRelay: (on: boolean) => request<PushRelayView>("/hub/push/relay/serving", json("PUT", { on })),
+  pushRelayUsage: () => request<RelayUsage>("/hub/push/relay/usage"),
+  banPushHub: (fingerprint: string, banned: boolean) => request<RelayUsage>(`/hub/push/relay/hubs/${id(fingerprint)}`, json("PUT", { banned })),
   /** 自己名下开了通知的手机。 */
   push: () => request<PushStatus>("/hub/push"),
   testPush: (deviceId: string) => request<PushTestResult>(`/hub/push/devices/${id(deviceId)}/test`, json("POST")),

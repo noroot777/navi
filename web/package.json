@@ -49,7 +49,7 @@
     "test:hub-machines-dom": "node scripts/test-hub-machines-dom.mjs",
     "//test:hub-program-dom": "管理员在 /hub 更新 Hub 程序（docs/hub.md 10.6）：只有管理员看得到；先确认；下载、安装、重启一步步说，重启时问不到不算出错，换成新版本整页重新载入，网络慢也认；没成的说原因、能再点，刚退回来还没查过时不说成已是最新；查不到能重试；不支持的说为什么；手机宽度不溢出。",
     "test:hub-program-dom": "node scripts/test-hub-program-dom.mjs",
-    "//test:hub-push-dom": "管理员在 /hub 配手机通知（docs/hub.md 17.2）：只有管理员看得到；没配时只有一个入口；从文件名带出 Key ID；被拒的原因就地写、填的还在；逐部手机发测试，结果写在那一行；苹果拒了密钥有红字；只改编号、删除、读不出来重试；手机宽度不溢出。",
+    "//test:hub-push-dom": "管理员在 /hub 配手机通知（docs/hub.md 17.2）：只有管理员看得到；缺省经推送中转发，能关、能换地址，自己的密钥收在「更多」里；配了密钥的能替别的 Hub 转发，看得到总量、能停用某一台；老 Hub 照旧只认密钥；从文件名带出 Key ID；被拒的原因就地写、填的还在；逐部手机发测试，结果写在那一行；苹果拒了密钥有红字；只改编号、删除、读不出来重试；手机宽度不溢出。",
     "test:hub-push-dom": "node scripts/test-hub-push-dom.mjs",
     "//test:hub-attachments-dom": "经 Hub 打开时会话里的图（手机宽度）：身份状态是 Hub 答的、不带附件目录，目录问本机；贴的附件、正文里的图、审查证据都画得出来、点得开，地址带机器编号；刚传上去的预览也是；问不到目录时说清原因、可重试，老服务没有这条接口时工作台照常进。",
     "test:hub-attachments-dom": "node scripts/test-hub-attachments-dom.mjs",

@@ -1,5 +1,7 @@
 // 管理员在 `/hub` 配手机通知（docs/hub.md 17.2），真浏览器、真组件，Hub 的接口打桩：
-//   · 只有管理员看得到；没配时只有一个「配置」，配置项和那句「会经过 Hub 和苹果的服务器」点开才出；
+//   · 只有管理员看得到；缺省经推送中转发：不出现「没配密钥」，能关、能换地址，连不上写明原因；自己的密钥收在「更多」里；
+//   · 配了密钥的多一个「替别的 Hub 转发」，缺省关，打开前说清是对外的服务；看得到总量和没发成的原因，能停用某一台；
+//   · 老 Hub（没有中转的接口）照旧只认密钥：没配时只有一个「配置」；
 //   · 选了 AuthKey_XXXXXXXXXX.p8 自动带出 Key ID，名字不是这种的不乱填；直达链接；Hub 拒收的原因就地写出来、填的还在；
 //   · 配好后只显示两个编号；自己的手机逐部发测试，成没成、为什么写在那一行；登记失效的不再给按钮；苹果拒了密钥有红字；
 //   · 换着选文件，存的是看得见的那个；读得慢的旧答复盖不掉刚删、刚存的；
@@ -13,15 +15,17 @@ import { settlePage, waitUntil } from "./wait-until.mjs";
 const web = await startWebServer();
 const NONE = { configured: false, keyId: null, teamId: null, updatedAt: null, problem: null };
 const SET = { configured: true, keyId: "ABCDE12345", teamId: "TEAM678901", updatedAt: "2026-12-31T00:00:00Z", problem: null };
-const phone = (id, name, environment = "production") => ({ id, name, environment, registeredAt: "2026-12-31T00:00:00Z" });
+const phone = (id, name, environment = "production", current = true) => ({ id, name, environment, registeredAt: "2026-12-31T00:00:00Z", current });
+const RELAY = { url: "https://push.example.com", isDefault: true, enabled: true, problem: null, serving: { on: false, url: "https://push.mine.example", sent: 0, failed: 0 } };
 const P8 = "-----BEGIN PRIVATE KEY-----\nfake\n-----END PRIVATE KEY-----\n";
 
 let browser;
 try {
   browser = await launchChrome();
 
-  const open = async (key, devices = [], { role = "admin" } = {}) => {
-    const hub = { key, devices, down: false, slow: null, reads: 0, saved: [], onSave: () => [200, (hub.key = SET)], tests: {} };
+  /** `relay` 不给：老 Hub，没有那几条接口。 */
+  const open = async (key, devices = [], { role = "admin", relay = null } = {}) => {
+    const hub = { key, relay, patches: [], usage: null, onPatch: null, devices, down: false, slow: null, reads: 0, saved: [], onSave: () => [200, (hub.key = SET)], tests: {} };
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const errors = [];
     context.on("weberror", (error) => errors.push(error.error().message));
@@ -53,6 +57,26 @@ try {
       }
       if (pathname === "/api/hub/push/key" && method === "DELETE") hub.key = NONE;
       if (pathname === "/api/hub/push/key") return json(200, hub.key);
+      if (hub.relay && pathname === "/api/hub/push/relay") {
+        if (method === "PATCH") {
+          const patch = route.request().postDataJSON();
+          hub.patches.push(patch);
+          if (patch.url === "http://x") return json(400, { error: "中转的地址要以 https:// 开头" });
+          hub.relay = { ...hub.relay, ...patch, ...(patch.url === undefined ? {} : { isDefault: !patch.url, url: patch.url || RELAY.url }) };
+        }
+        return json(200, hub.relay);
+      }
+      if (hub.relay && pathname === "/api/hub/push/relay/serving") {
+        hub.relay = { ...hub.relay, serving: { ...hub.relay.serving, on: route.request().postDataJSON().on } };
+        return json(200, hub.relay);
+      }
+      if (hub.relay && pathname === "/api/hub/push/relay/usage") return json(200, hub.usage);
+      const banning = /^\/api\/hub\/push\/relay\/hubs\/(\w+)$/.exec(pathname)?.[1];
+      if (hub.relay && banning) {
+        const { banned } = route.request().postDataJSON();
+        hub.usage = { ...hub.usage, hubs: hub.usage.hubs.map((one) => one.fingerprint === banning ? { ...one, banned } : one) };
+        return json(200, hub.usage);
+      }
       const tested = /^\/api\/hub\/push\/devices\/(\w+)\/test$/.exec(pathname)?.[1];
       if (tested) return json(200, hub.tests[tested]());
       return json(404, { error: "没有打桩" });
@@ -79,15 +103,110 @@ try {
     await context.close();
   }
 
-  // ── 没配 → 配好 ─────────────────────────────────────────────────────────────
+  // ── 缺省：经中转发 ─────────────────────────────────────────────────────────────
+  {
+    const { hub, page, context, errors } = await open(NONE, [phone("d1", "李四的 iPhone"), phone("d2", "旧手机", "production", false)], { relay: RELAY });
+    const text = await card(page).innerText();
+    assert.ok(text.includes("push.example.com") && !text.includes("密钥"), `不让人以为要配密钥：${text}`);
+    assert.ok((await row(page, "旧手机").innerText()).includes("打开一次 Navi"));
+    assert.ok(!(await row(page, "李四的 iPhone").innerText()).includes("打开一次 Navi"));
+    await shot(page, "relay-1-default");
+    const problem = "暂时连不上推送中转（ECONNREFUSED）";
+    hub.tests.d1 = () => { hub.relay = { ...hub.relay, problem }; return { ok: false, error: problem, removed: false }; };
+    await row(page, "李四的 iPhone").getByRole("button").click();
+    await waitUntil(async () => (await row(page, "经推送中转发").innerText()).includes(problem), { message: "中转那一行写明" });
+    assert.ok((await row(page, "李四的 iPhone").innerText()).includes("没发出去"), "同一句不写两遍");
+    await shot(page, "relay-2-problem");
+    hub.relay = { ...hub.relay, problem: null };
+    // 换地址。
+    const menu = async (item) => {
+      await card(page).getByRole("button", { name: "更多" }).click();
+      await page.getByRole("menuitem", { name: item }).click();
+    };
+    const address = page.getByRole("dialog", { name: "推送中转" });
+    await menu("更换中转地址");
+    assert.ok(await address.getByRole("button", { name: "保存" }).isDisabled(), "本来就是缺省的，空着没什么可存");
+    await address.getByLabel("地址").fill("http://x");
+    await address.getByRole("button", { name: "保存" }).click();
+    await address.getByRole("alert").waitFor();
+    await shot(page, "relay-3-address");
+    await address.getByLabel("地址").fill("https://push.other.example");
+    await address.getByRole("button", { name: "保存" }).click();
+    await address.waitFor({ state: "detached" });
+    await says(page, "push.other.example");
+    await menu("更换中转地址");
+    await address.getByLabel("地址").fill("");
+    await address.getByRole("button", { name: "保存" }).click();
+    await says(page, "push.example.com");
+    assert.deepEqual(hub.patches.at(-1), { url: "" });
+    // 关掉、打开。
+    const toggle = page.getByRole("switch", { name: "经推送中转发" });
+    await toggle.click();
+    await waitUntil(async () => await card(page).getByRole("button", { name: "发测试" }).count() === 0, { message: "关掉以后没有手机可发" });
+    assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await shot(page, "relay-4-off");
+    await toggle.click();
+    await says(page, "李四的 iPhone");
+    // 自己的密钥。
+    await menu("用自己的推送密钥");
+    await dialog(page).waitFor();
+    assert.ok((await dialog(page).innerText()).includes("自己编译的 Navi"));
+    await dialog(page).getByRole("button", { name: "取消" }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await settlePage(page);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "手机宽度不溢出");
+    await shot(page, "relay-5-narrow");
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ── 替别的 Hub 转发 ─────────────────────────────────────────────────────────
+  {
+    const { hub, page, context, errors } = await open(SET, [phone("d1", "李四的 iPhone")], { relay: RELAY });
+    const toggle = page.getByRole("switch", { name: "替别的 Hub 转发手机通知" });
+    assert.equal(await toggle.getAttribute("aria-checked"), "false", "缺省关");
+    assert.ok(!(await card(page).innerText()).includes("经推送中转发"), "配了自己的密钥就不说中转");
+    await shot(page, "relay-6-own");
+    await toggle.click();
+    const asking = page.getByRole("dialog", { name: "替别的 Hub 转发手机通知" });
+    await asking.waitFor();
+    assert.ok((await asking.innerText()).includes("对外的服务") && (await asking.innerText()).includes("push.mine.example"));
+    await shot(page, "relay-7-ask");
+    await asking.getByRole("button", { name: "取消" }).click();
+    assert.equal(hub.relay.serving.on, false, "没确认就没打开");
+    await toggle.click();
+    hub.relay = { ...hub.relay, serving: { ...hub.relay.serving, sent: 128, failed: 6 } };
+    await asking.getByRole("button", { name: "打开", exact: true }).click();
+    await asking.waitFor({ state: "detached" });
+    await says(page, "最近 7 天 128 条，没发成 6 条");
+    hub.usage = {
+      reasons: [{ code: "gone", count: 4 }, { code: "limited", count: 2 }],
+      hubs: [{ fingerprint: "a1b2c3d4e5".padEnd(64, "0"), phones: 3, sent: 120, failed: 2, banned: false }, { fingerprint: "ff".padEnd(64, "1"), phones: 1, sent: 8, failed: 4, banned: false }],
+    };
+    await card(page).getByRole("button", { name: "查看" }).click();
+    await says(page, "手机的登记失效 4，超出限额 2");
+    await row(page, "A1B2-C3D4").getByRole("button", { name: "停用" }).click();
+    await row(page, "A1B2-C3D4").getByRole("button", { name: "恢复" }).waitFor();
+    assert.equal(hub.usage.hubs[0].banned, true);
+    await shot(page, "relay-8-usage");
+    await card(page).getByRole("button", { name: "删除" }).click();
+    const removing = page.getByRole("dialog", { name: "删除推送密钥" });
+    assert.ok(/以后经推送中转发.*转发也会关掉/.test(await removing.innerText()));
+    await removing.getByRole("button", { name: "取消" }).click();
+    await toggle.click();
+    await waitUntil(() => !hub.relay.serving.on, { message: "关掉不用确认" });
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ── 老 Hub：没配 → 配好 ─────────────────────────────────────────────────────────────
   {
     const { hub, page, context, errors } = await open(NONE);
     assert.deepEqual(await card(page).getByRole("button").allInnerTexts(), ["配置"], "没配时只有一个入口");
-    assert.ok(!(await page.innerText("body")).includes("苹果的服务器"));
     await shot(page, "push-1-empty");
     await card(page).getByRole("button", { name: "配置" }).click();
     await dialog(page).waitFor();
-    assert.ok((await dialog(page).innerText()).includes("通知的标题和正文会经过 Hub 和苹果的服务器。"));
+    assert.ok((await dialog(page).innerText()).includes("自己编译的 Navi"));
     assert.equal(await dialog(page).getByRole("link").getAttribute("href"), "https://developer.apple.com/account/resources/authkeys/list");
     await shot(page, "push-2-form");
     const save = dialog(page).getByRole("button", { name: "保存" });
