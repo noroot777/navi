@@ -69,6 +69,7 @@ struct ProjectLine<Icon: View>: View {
     var signal: ProjectBoard.Signal?
     var ground = Theme.panel
     @ViewBuilder var icon: Icon
+    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         HStack(spacing: 12) {
@@ -77,7 +78,7 @@ struct ProjectLine<Icon: View>: View {
                     // 一圈底色把点从头像上隔开。
                     if let moving = signal?.moving { StatusDot(mark: moving).padding(2.5).background(ground, in: .circle).offset(x: 3, y: 3) }
                 }
-            title.font(.callout).foregroundStyle(Theme.ink).lineLimit(2).multilineTextAlignment(.leading)
+            title.font(.callout).foregroundStyle(Theme.ink).lineLimit(type.isAccessibilitySize ? nil : 2).multilineTextAlignment(.leading)
             Spacer(minLength: 0)
             if let signal, signal.waiting > 0 { WaitingCount(signal: signal) }
         }

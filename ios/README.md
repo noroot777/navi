@@ -49,10 +49,15 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   TaskAttention           一条任务现在怎么说，和电脑侧栏同一套判据（shared/src/task-look.ts）
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
+  ProjectAvatar / AvatarArt / AvatarIcons   项目头像的六种画法，规则和电脑同一套（web/src/workspace/projectAvatarRules.ts）；图标由 scripts/avatar-icons.mjs 生成
+  AvatarAlbum             仓库图标和上传的图：按版本存在手机上，换了才重拉
+  ProjectBoard            哪些项目有事、哪些久未动静收起来，和电脑窄栏同一套规则（web/src/workspace/railModel.ts）
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
 App/    界面
   AppModel                现在连着哪儿；地址和凭证在钥匙串
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  ProjectDrawer / ProjectRows / ProjectPage   左边的抽屉、里面的项目、新建任务时选项目
+  AvatarPainter           仓库里的 SVG 当不可信内容，在关了脚本和网络的网页里画成图
   TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Tests/  Core 的测试
