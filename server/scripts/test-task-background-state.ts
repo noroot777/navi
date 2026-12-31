@@ -98,6 +98,22 @@ try {
     assert.equal((await row("single")).backgroundRevision, before + 1, `没变：${JSON.stringify(set)}`);
   }
   await db.update(tasks).set({ archived: false, title: "single" }).where(eq(tasks.id, "single"));
+  // 框顶挂着的活也跟着这个版本号：挂上、拿掉、收回，连同归一时要看的那一问，动了哪一列都往前走。
+  const hung = JSON.stringify([{ id: "s", title: "另开的活", body: "说明", note: "", target: null, base: "here", proposedAt: timestamp, batch: "b", order: "parallel", wait: "none" }]);
+  const beforeHung = await db.select().from(tasks);
+  for (const set of [{ dispatchSuggestions: hung }, { question: "派出这 1 个任务" }, { dispatchPlan: "{}" }, { dispatchWithdrawals: "[]" }] as const) {
+    const before = (await row("single")).backgroundRevision!;
+    await db.update(tasks).set(set).where(eq(tasks.id, "single"));
+    assert.equal((await row("single")).backgroundRevision, before + 1, JSON.stringify(set));
+    await db.update(tasks).set({ ...set, title: "renamed" }).where(eq(tasks.id, "single"));
+    assert.equal((await row("single")).backgroundRevision, before + 1, `没变：${JSON.stringify(set)}`);
+  }
+  // 挂上之前读的任务行：版本号是新的，挂着的活也得是新的那一份。
+  const late = (await enrichTasks(beforeHung)).find(task => task.id === "single")!;
+  assert.equal(late.backgroundRevision, (await row("single")).backgroundRevision);
+  assert.deepEqual(late.dispatchSuggestions?.map(item => item.id), ["s"]);
+  await db.update(tasks).set({ title: "single", question: null, dispatchSuggestions: null, dispatchPlan: null, dispatchWithdrawals: null }).where(eq(tasks.id, "single"));
+  assert.deepEqual((await row("single")).dispatchSuggestions ?? [], []);
   await db.delete(tasks).where(eq(tasks.id, "worker"));
   assert.equal((await db.select().from(taskBackgroundRevisions).where(eq(taskBackgroundRevisions.taskId, "worker"))).length, 0);
   await db.insert(tasks).values({ id: "worker", projectId: "project", title: "worker", status: "paused", createdAt: timestamp, updatedAt: timestamp });

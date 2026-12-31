@@ -9,7 +9,8 @@ import { mergeTaskSnapshotFields } from "../src/lib/taskSnapshot.ts";
 // 说不出「这一格到底该不该跟着版本号走」。答案是该:它跟另外两格同一个版本号。
 const base = { id: "task", projectId: "project", title: "same", updatedAt: "2026-10-24T00:00:00Z",
   backgroundRevision: 0, acceptGateRunning: false, monitorRunning: false, upstreamStalled: false,
-  disputeOpen: false, prerequisites: undefined, mergeConflict: undefined, aside: undefined };
+  disputeOpen: false, prerequisites: undefined, mergeConflict: undefined, aside: undefined,
+  dispatchSuggestions: undefined, dispatchWithdrawals: undefined };
 const mergers = [mergeFetchedTasks, (current, incoming) => upsertTask(current, incoming[0]),
   (current, incoming) => mergeCreatedTask(current, incoming[0]),
   (current, incoming) => mergeTaskSnapshot(current, incoming[0])];
@@ -41,6 +42,17 @@ for (const field of ["acceptGateRunning", "monitorRunning", "upstreamStalled", "
     assert.deepEqual(merge([freshRow], [lateRow])[0], freshRow);
     assert.deepEqual(merge([lateRow], [freshRow])[0], freshRow);
   }
+}
+// 顾问的选项选下去：活挂上了，紧跟着那一轮起跑。起跑的状态事件只带更新时刻，先到；挂上那一下的快照后到，更新时刻反而旧。
+const suggestion = { id: "s", title: "另开的活" };
+const running = { ...base, status: "running", updatedAt: "2026-10-24T00:00:02Z" };
+const hung = { ...base, status: "done", updatedAt: "2026-10-24T00:00:01Z", backgroundRevision: 1, dispatchSuggestions: [suggestion] };
+const dropped = { ...base, status: "done", updatedAt: "2026-10-24T00:00:01Z", backgroundRevision: 2, dispatchSuggestions: undefined };
+for (const merge of mergers) {
+  const shown = merge([running], [hung])[0];
+  assert.deepEqual([shown.status, shown.updatedAt, shown.dispatchSuggestions], ["running", running.updatedAt, [suggestion]]);
+  assert.equal(merge([shown], [dropped])[0].dispatchSuggestions, undefined, "拿掉的那一下也一样不会被挡在外面");
+  assert.equal(merge([merge([shown], [dropped])[0]], [hung])[0].dispatchSuggestions, undefined, "迟到的旧快照不把拿掉的带回来");
 }
 const both = { ...base, acceptGateRunning: true, monitorRunning: true, upstreamStalled: true, disputeOpen: true, backgroundRevision: 3 };
 assert.deepEqual(mergeTaskSnapshotFields(both, base), both);

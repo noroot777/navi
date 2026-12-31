@@ -61,6 +61,16 @@ export async function ensureTaskBackgroundSchema(client: Client): Promise<void> 
         ON CONFLICT(task_id) DO UPDATE SET revision = revision + 1;
     END;
   `);
+  // 框顶挂着的活（../dispatch-suggestion.ts）也按这个版本号合并：挂上、拿掉常常紧跟着起一轮，那一轮的状态事件只带新的更新
+  // 时刻、不带这一列，光比更新时刻的话，在途的那份快照会整份作废。归一要看的三列连同收回记录，动了哪一列都算。
+  const suggestionColumns = ["question", "dispatch_suggestions", "dispatch_plan", "dispatch_withdrawals"];
+  await client.executeMultiple(`
+    CREATE TRIGGER IF NOT EXISTS tasks_suggestions_background_update AFTER UPDATE OF ${suggestionColumns.join(", ")} ON tasks
+      WHEN ${suggestionColumns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ")} BEGIN
+      INSERT INTO task_background_revisions (task_id, revision) VALUES (NEW.id, 1)
+        ON CONFLICT(task_id) DO UPDATE SET revision = revision + 1;
+    END;
+  `);
   for (const { table, columns, rowLifecycle } of watched) {
     const changed = columns.map((column) => `OLD.${column} IS NOT NEW.${column}`).join(" OR ");
     const bump = (record: string, condition = "1") => `

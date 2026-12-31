@@ -124,7 +124,7 @@ function userPicked(row: AdviceRow, now: boolean): string {
 /** 他选的那一项要另开的任务，选下那一刻就挂出来了（carve.ts）。 */
 function carvedNote(row: AdviceRow): string {
   const carved = row.chosen !== null ? row.question?.choices[row.chosen - 1]?.dispatch : undefined;
-  return carved ? `\n要另开的「${carved.title}」已经挂在用户的回复框顶上，由他派出去：他没有另外交代就不要在这里做，也不要再挂或再建一遍。` : "";
+  return carved ? `\n要另开的「${carved.title}」已经挂在用户的回复框顶上（或者他已经派出去了），由他派：他没有另外交代就不要在这里做，也不要再挂或再建一遍。` : "";
 }
 
 /** 交给执行者的正文里标着是哪一次顾问记录：送到了，就按它记「交到手上了」（answer.ts `adviceForTurn`）。 */

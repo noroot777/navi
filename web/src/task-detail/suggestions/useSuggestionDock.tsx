@@ -27,7 +27,7 @@ import { reviewHold, useReviewerList } from "../../free-workflow/useReviewerList
 import { SuggestionDock, type SuggestionRow } from "./SuggestionDock.tsx";
 import { SuggestionDrawerBody, SuggestionDrawerEdit, SuggestionDrawerKind, SuggestionDrawerTitle } from "./SuggestionReader.tsx";
 import {
-  armedOf, editOf, editSuggestion, forgetSuggestions, publishViews, setArmed, useSuggestionStore,
+  armedOf, editOf, editSuggestion, forgetSuggestions, forgetVanished, publishViews, setArmed, useSuggestionStore,
 } from "./suggestionStore.ts";
 
 const DRAWER_KEY = "suggestion:";
@@ -133,6 +133,7 @@ export function useSuggestionDock({
     extra: armedRow?.id === row.id ? value : "",
   }));
   useEffect(() => publishViews(views));
+  useEffect(() => forgetVanished([task, ...tasks]), [task, tasks]);
   // 选中的那一件没了（派掉、叉掉、智能体收回），框回到平常；读着的那一件没了，抽屉跟着关。
   useEffect(() => {
     if (storedArmed && !armedRow) setArmed(task.id, null);

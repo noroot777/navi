@@ -1,7 +1,8 @@
 // 顾问的选项说了「另开任务」：那条任务随卷子写好，用户选下就挂到回复框顶上，按「派出去」直接开工（src/advice/carve.ts）。
 //
 //   ① 选了到此为止那一项：不叫醒执行者也照样挂上，交给「派出去」那条路真的建得出任务；选别的项不挂；
-//   ② 要接着改的那一项：挂上的同时告诉执行者别再做、别再挂；还没送出去就撤回的，挂着的跟着拿掉，重新选只有一件；
+//   ② 要接着改的那一项：挂上的同时告诉执行者别再做、别再挂；还没送出去就撤回的，挂着的跟着拿掉，重新选
+//      只有一件、是另一件（id 不沿用：页面按 id 记着叉掉了、改过什么）；已经派出去了的，撤回重选不再挂；
 //   ③ 自己写一句的不替他挂，任务的说明交给执行者；已经有同名的挂着就不挂第二件；
 //   ④ 看驳回的：点的是哪一项就按哪一项挂，几项同一档裁定也不认错；没从顾问的选项里点的不挂，也不记成选了那一项；
 //   ⑤ 卷子校验：说了另开却没写任务的退回；写了一半的说缺什么；转独立任务那一档不收。
@@ -44,6 +45,10 @@ try {
   };
   const choose = (id: string, choice: number | null, note?: string) => post(`/tasks/${id}/free-workflow/advice/${id}-a/choose`, { choice, note });
   const hanging = async (id: string) => parseDispatchSuggestions((await task(id)).dispatchSuggestions);
+  const launch = async (id: string, item: { id: string; title: string; body: string }) => routes.request(`/tasks/${id}/dispatch-suggestions/launch`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ order: "parallel", items: [{ id: item.id, title: item.title, body: item.body, target: { agentType: "gemini", executorId: null, model: null, reasoningEffort: null }, review: "none", worktreeBase: null }] }),
+  });
 
   // ── ① ──
   await put("stop");
@@ -56,10 +61,7 @@ try {
   assert.ok(hung!.body.startsWith(dispatch.body) && hung!.body.includes("（stop）"), hung!.body);
   assert.ok((await task("stop")).updatedAt > before, "页面按更新时刻合并，挂上那一下要看得见");
   // 建出来的那条当场开工，没有给它写剧本：台子会打一句「剧本出错」，跟这里要看的无关。
-  const launched = await routes.request("/tasks/stop/dispatch-suggestions/launch", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ order: "parallel", items: [{ id: hung!.id, title: hung!.title, body: hung!.body, target: { agentType: "gemini", executorId: null, model: null, reasoningEffort: null }, review: "none", worktreeBase: null }] }),
-  });
+  const launched = await launch("stop", hung!);
   const built = await launched.json() as any;
   assert.equal(launched.status, 200, JSON.stringify(built));
   const child = await task(built.tasks[0].id);
@@ -79,11 +81,20 @@ try {
   await put("back", carving({ stop: false }));
   const pick = (messageId: string) => db.transaction((transaction) => decideAdviceBy(transaction, "back", { adviceId: "back-a" }, { id: messageId, text: "选这个", chosen: 1 }));
   assert.equal(await pick("m1"), true);
-  assert.equal((await hanging("back")).length, 1);
+  const [firstHung] = await hanging("back");
+  assert.ok(firstHung);
   assert.equal(await db.transaction((transaction) => reopenAdviceDecision(transaction, "m1")), true);
   assert.deepEqual(await hanging("back"), [], "撤回了，挂着的跟着拿掉");
   assert.equal(await pick("m2"), true);
-  assert.equal((await hanging("back")).length, 1);
+  const again = await hanging("back");
+  assert.equal(again.length, 1);
+  assert.notEqual(again[0]!.id, firstHung.id, "重新挂上的是另一件，页面上记着的「叉掉了」「改过」不会落到它头上");
+  // 派出去了才撤回：那条已经在做，重选同一项不再挂一遍。
+  const relaunched = await launch("back", again[0]!);
+  assert.equal(relaunched.status, 200, JSON.stringify(await relaunched.clone().json()));
+  assert.equal(await db.transaction((transaction) => reopenAdviceDecision(transaction, "m2")), true);
+  assert.equal(await pick("m3"), true);
+  assert.deepEqual(await hanging("back"), [], "已经派出去的不再挂第二件");
 
   // ── ③ ──
   await put("own");
