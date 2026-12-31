@@ -69,8 +69,10 @@ struct Session: Decodable, Sendable, Hashable, Identifiable {
     var startedAt: Date?
     var turnStartedAt: Date?
     var endedAt: Date?
+    /// 最近一次说完一轮的时刻，电脑给的原样；老电脑不说。
+    var lastTurnEnd: String?
 
-    enum CodingKeys: CodingKey { case id, role, agentType, startedAt, turnStartedAt, endedAt }
+    enum CodingKeys: CodingKey { case id, role, agentType, startedAt, turnStartedAt, endedAt, turnEnds }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -79,6 +81,7 @@ struct Session: Decodable, Sendable, Hashable, Identifiable {
         startedAt = c.date(.startedAt)
         turnStartedAt = c.date(.turnStartedAt)
         endedAt = c.date(.endedAt)
+        lastTurnEnd = c.maybe(.turnEnds, as: [String: String?].self)?.values.compactMap { $0 }.max()
     }
 
     var speaker: String {
@@ -95,6 +98,24 @@ struct SessionNotice: Decodable, Sendable, Hashable {
     var text: String
 }
 
+/// 会话正文，和它是哪一版（server/src/session-output-since.ts）。
+struct SessionText: Sendable, Equatable {
+    var text: String
+    var cursor: String?
+
+    init(text: String, cursor: String?) { self.text = text; self.cursor = cursor }
+
+    /// 接着手上那份的后面；答的不是一截而是整份的（老电脑），就是整份。
+    init(_ data: Data, after held: SessionText?) throws {
+        struct More: Decodable { var cursor: String; var keep: Int; var text: String }
+        guard let more = try? JSONDecoder().decode(More.self, from: data) else { text = String(decoding: data, as: UTF8.self); return }
+        guard more.keep > 0 else { (text, cursor) = (more.text, more.cursor); return }
+        if let held, more.text.isEmpty, more.keep == held.text.utf8.count { (text, cursor) = (held.text, more.cursor); return }
+        guard let held, more.keep <= held.text.utf8.count, let kept = String(held.text.utf8.prefix(more.keep)) else { throw NotNavi() }
+        (text, cursor) = (kept + more.text, more.cursor)
+    }
+}
+
 /// 待发送的一条：定时的、排队的，或者哨兵推来的。
 struct PendingMessage: Decodable, Sendable, Hashable, Identifiable {
     var id: String
@@ -109,9 +130,15 @@ struct PendingMessage: Decodable, Sendable, Hashable, Identifiable {
     var waiting: Bool { status == nil || status == "pending" }
     var canceled: Bool { status == "canceled" }
     var fromMonitor: Bool
+    /// 送给 Bot 的：派出的任务回来了，或者它的定时到点了。
+    var forBot: Bool
     var forReview: Bool
+    /// 点了名的执行器。
+    var agent: String?
+    /// 排着的那一行写什么。
+    var shown: String
 
-    enum CodingKeys: CodingKey { case id, text, attachments, mode, sendAt, clientKey, status, origin, sessionRole }
+    enum CodingKeys: CodingKey { case id, text, attachments, mode, sendAt, clientKey, status, origin, sessionRole, agent }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -121,8 +148,13 @@ struct PendingMessage: Decodable, Sendable, Hashable, Identifiable {
         sendAt = c.date(.sendAt)
         clientKey = c.maybe(.clientKey)
         status = c.maybe(.status)
-        fromMonitor = c.maybe(.origin, as: String.self) != nil
+        let origin = c.maybe(.origin, as: String.self)
+        let wake = origin == "bot-wake", schedule = origin?.hasPrefix("bot-schedule:") == true
+        forBot = wake || schedule
+        fromMonitor = origin != nil && !forBot
         forReview = c.maybe(.sessionRole, as: String.self) != nil
+        agent = c.maybe(.agent)
+        shown = wake ? BotInput.wakeLine : schedule ? BotInput.errand(text) : text.isEmpty ? "[附件]" : UserText(text).text
     }
 
     var waitText: String {
@@ -326,6 +358,8 @@ struct ReplyResult: Decodable, Sendable {
     var command: Bool?
     var text: String?
     var recorded: Bool?
+    /// Bot 对话的压缩、清空，也是当场执行；压缩要过一会儿才完，完了会话里多一条线。
+    var contextCommand: String?
 }
 
 /// `queued` = 收下了，但前面还有人在跑，排着。

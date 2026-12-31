@@ -435,7 +435,7 @@ struct ReachTests {
         await hub.forget()
         #expect(await connection.reach(PushNote(taskId: "旧", machineId: mac.id)) == nil)
         #expect(connection.desk === desk && desk?.projectId == "p1-aaaa1111" && desk?.task("旧") != nil)
-        #expect(await hub.seen.count == 1)
+        #expect(await hub.seen.count { !$0.contains("/bots") } == 1)
         #expect(connection.finds(PushNote(taskId: "t-aaaa1111", machineId: mac.id)) && desk?.projectId == "p", "在列表里的不用问")
         #expect(!connection.finds(PushNote(taskId: "t-aaaa1111", machineId: win.id)))
     }

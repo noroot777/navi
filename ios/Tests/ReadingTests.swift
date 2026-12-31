@@ -14,6 +14,7 @@ struct ReadingTests {
             case .quote(let inner): "quote(\(plain(inner).joined(separator: " / ")))"
             case .table(let head, let rows): "table \(head.map(text)) \(rows.map { $0.map(text) })"
             case .rule: "rule"
+            case .task(let id): "task \(id)"
             }
         }
     }
@@ -71,6 +72,7 @@ struct ReadingTests {
                 "\(speaker) \(start.map { Instant.iso($0).dropFirst(14).prefix(2) } ?? "-")~\(end.map { Instant.iso($0).dropFirst(14).prefix(2) } ?? "") \(source)"
             case .user(let said, _): "我 \(said.text)"
             case .notes(let notes): "注 \(notes.map(\.text).joined(separator: "|"))"
+            case .bot: "Bot"
             }
         }
     }

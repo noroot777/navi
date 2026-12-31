@@ -31,7 +31,8 @@ struct AvatarArt: Sendable, Equatable {
         [0x0B3954, 0x087E8B, 0xBFD7EA, 0xFF5A5F, 0xC81D25],
     ]
 
-    private struct Dice {
+    /// 种子掷出来的一串数（mulberry32）。Bot 的脸也照它挑。
+    struct Dice {
         var state: UInt32
         mutating func next() -> Double {
             state &+= 0x6D2B_79F5

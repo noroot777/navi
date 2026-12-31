@@ -165,7 +165,7 @@ struct ConnectionTests {
     @Test func 直连不问名单也不带编号() async {
         let hub = FakeHub([]), connection = Phone(hub).open(viaHub: false)
         await connection.refresh()
-        #expect(await Set(hub.seen) == ["/api/projects", "/api/tasks", "/api/groups"])
+        #expect(await Set(hub.seen).subtracting(["/api/bots"]) == ["/api/projects", "/api/tasks", "/api/groups"])
         #expect(connection.desk?.trouble != nil)
     }
 

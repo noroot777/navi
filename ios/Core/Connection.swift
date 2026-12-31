@@ -96,7 +96,8 @@ final class Connection {
     /// 通知指的那条任务就在眼前这台的列表里：不用再问，切到它的项目就行。
     func finds(_ note: PushNote) -> Bool {
         guard let desk, desk.machine?.id == note.machineId, let task = desk.task(note.taskId) else { return false }
-        desk.projectId = task.projectId
+        // Bot 的对话不在哪个项目里。
+        if task.botId == nil { desk.projectId = task.projectId }
         return true
     }
 
@@ -121,7 +122,7 @@ final class Connection {
                 settle(machine)
                 Task { await refresh() }
             } else if desk !== target { desk?.put(task) }
-            desk?.projectId = task.projectId
+            if task.botId == nil { desk?.projectId = task.projectId }
             return nil
         } catch let error as HubOfflineError { return stay(error.body.text(name: (machines?.count ?? 0) > 1 ? machine.label(among: machines ?? []) : nil)) }
         catch let error as HubMachineError { return stay(error.unknown ? unbound : error.said) }

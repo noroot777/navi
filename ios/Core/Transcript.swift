@@ -19,6 +19,21 @@ enum Transcript {
         var aside: Bool?
         /// 这一句是凭哪几个凭据发来的（发回复时带的 clientKey）：先画上去的那一句靠它认回自己。
         var clientKeys: [String]?
+        /// Bot 的定时送来的，送来的时刻。
+        var scheduledAt: String?
+        /// Bot 对话的上下文在这里切了一刀。
+        var cut: Cut?
+    }
+
+    struct Cut: Codable, Equatable, Sendable {
+        var cut: String
+        var trigger: String?
+        var focus: String?
+
+        /// 细线上写的那一句，同 web/src/bot/botFeedParts.tsx 的 BotCutLine。
+        var label: String {
+            (cut == "clear" ? "上下文已清空" : trigger == "auto" ? "较早的对话已自动压缩" : "较早的对话已压缩") + (focus.map { $0.isEmpty ? "" : " · \($0)" } ?? "")
+        }
     }
 
     private struct Mark: Decodable {
@@ -31,8 +46,12 @@ enum Transcript {
         var seq: Int?
         var turnStartedAt: String?
         var clientKeys: [String]
+        var scheduledAt: String?
+        var cut: Cut?
 
-        enum CodingKeys: CodingKey { case t, text, at, by, aside, deleted, seq, turnStartedAt, clientKey, clientKeys }
+        private struct Schedule: Decodable { var scheduleId: String; var at: String }
+        private struct Kind: Decodable { var kind: String }
+        enum CodingKeys: CodingKey { case t, text, at, by, aside, deleted, seq, turnStartedAt, clientKey, clientKeys, botSchedule, notice }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             t = c.maybe(.t)
@@ -44,6 +63,8 @@ enum Transcript {
             seq = c.maybe(.seq, as: Int.self).flatMap { $0 >= 0 ? $0 : nil }
             turnStartedAt = seq == nil ? nil : c.maybe(.turnStartedAt, as: String.self).flatMap { $0.isEmpty ? nil : $0 }
             clientKeys = ([c.maybe(.clientKey)].compactMap { $0 } + (c.maybe(.clientKeys) ?? [])).filter { !$0.isEmpty }
+            scheduledAt = c.maybe(.botSchedule, as: Schedule.self).flatMap { $0.scheduleId.isEmpty ? nil : $0.at }
+            cut = c.maybe(.notice, as: Kind.self)?.kind == "context.cut" ? c.maybe(.notice) : nil
         }
 
         init?(line: some StringProtocol) {
@@ -116,7 +137,9 @@ enum Transcript {
                         at: mark.at, seq: mark.deleted ? -1 : mark.seq, turnStartedAt: mark.turnStartedAt,
                         bySystem: !system && mark.by == "system" ? true : nil,
                         aside: system && mark.aside ? true : nil,
-                        clientKeys: system || mark.clientKeys.isEmpty ? nil : mark.clientKeys
+                        clientKeys: system || mark.clientKeys.isEmpty ? nil : mark.clientKeys,
+                        scheduledAt: !system && mark.by == "system" ? mark.scheduledAt : nil,
+                        cut: system ? mark.cut : nil
                     ))
                 }
                 continue

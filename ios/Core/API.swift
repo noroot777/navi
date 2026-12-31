@@ -103,9 +103,10 @@ struct API: Sendable {
         return try await send("POST", "/projects/\(id(projectId))/workspaces/discard", Body(taskId: task, worktree: leftover.path != nil, branch: leftover.branch != nil))
     }
 
-    func reply(_ task: String, _ text: String, attachments: [String] = [], at: Date? = nil, key: String? = nil) async throws -> ReplyResult {
-        struct Body: Encodable { var text: String; var attachments: [String]?; var sendAt: String?; var clientKey: String? }
-        return try await send("POST", "/tasks/\(id(task))/reply", Body(text: text, attachments: attachments.isEmpty ? nil : attachments, sendAt: at.map(Instant.iso), clientKey: key))
+    /// `agent` = 点名哪个执行器。
+    func reply(_ task: String, _ text: String, attachments: [String] = [], at: Date? = nil, key: String? = nil, agent: String? = nil) async throws -> ReplyResult {
+        struct Body: Encodable { var text: String; var attachments: [String]?; var sendAt: String?; var clientKey: String?; var agent: String? }
+        return try await send("POST", "/tasks/\(id(task))/reply", Body(text: text, attachments: attachments.isEmpty ? nil : attachments, sendAt: at.map(Instant.iso), clientKey: key, agent: agent))
     }
     func answer(_ task: String, _ answer: Answer) async throws -> AnswerResult { try await send("POST", "/tasks/\(id(task))/answer", answer) }
     func schedule(_ task: String) async throws -> Schedule { try await get("/tasks/\(id(task))/schedule") }
@@ -113,11 +114,23 @@ struct API: Sendable {
     func schedule(_ task: String, once at: Date) async throws { try await tell("PUT", "/tasks/\(id(task))/schedule", ["kind": "once", "at": Instant.iso(at)]) }
     func schedule(_ task: String, cron: String) async throws { try await tell("PUT", "/tasks/\(id(task))/schedule", ["kind": "cron", "cron": cron]) }
 
+    // MARK: Bot
+
+    func bots() async throws -> [Bot] { try await list("/bots") }
+    func dispatched(by bot: String) async throws -> [BotDay] { try await list("/bots/\(id(bot))/dispatched") }
+    func taskReads() async throws -> ReadBook { try await get("/task-reads") }
+    func saw(owner: String, _ reads: [String: ReadMark]) async throws -> ReadBook {
+        struct Body: Encodable { var owner: String; var reads: [String: ReadMark] }
+        return try await client.json(client.request("PUT", "/task-reads", body: Body(owner: owner, reads: reads), timeout: Client.readTimeout))
+    }
+
     // MARK: 会话
 
     func sessions(_ task: String) async throws -> [Session] { try await list("/tasks/\(id(task))/sessions") }
-    func output(_ session: String) async throws -> String {
-        String(decoding: try await client.data(client.request("GET", "/sessions/\(id(session))/output")), as: UTF8.self)
+    /// 会话正文，只取手上那份（`held`）后面新长出来的。老电脑不认得 `have`，给的就是整份。
+    func output(_ session: String, after held: SessionText? = nil) async throws -> SessionText {
+        let data = try await client.data(client.request("GET", "/sessions/\(id(session))/output", query: ["have": held?.cursor ?? ""]))
+        return try SessionText(data, after: held)
     }
     func notices(_ session: String) async throws -> [SessionNotice] { try await list("/sessions/\(id(session))/notices") }
     /// 执行过程，只回跟手上那份（`have`）不一样的。老电脑没有这个接口。

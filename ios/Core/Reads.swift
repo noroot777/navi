@@ -22,6 +22,16 @@ struct Reads {
     mutating func wrote() { settled = issued }
 }
 
+/// 一台电脑上的所有读写排在一条线上。
+@MainActor
+final class Clock {
+    private var now = 0
+    func tick() -> Int {
+        now += 1
+        return now
+    }
+}
+
 /// 一份名单里每一条各自是什么时候定下的：整份会拉，单条也会拉、会改，几样叠在一起时每一条都留最新的那一份。
 struct Ledger {
     private var whole = 0

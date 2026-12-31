@@ -48,6 +48,9 @@ extension ConversationLine {
         case .process(_, let line): max(36, Rough.lines(line.text, 26) * 16) + 8
         case .plan: 30
         case .user(let said, let at): (said.text.isEmpty ? 0 : Rough.lines(said.text, 17) * 25 + 20) + said.attachmentsGuess + 16 + (at == nil ? 0 : 20)
+        case .bot(.cut): 45
+        case .bot(.errand(let text, _)): Rough.lines(text, 26) * 18 + 20
+        case .bot(.wake(let reports, _)): 38 + Double(reports.count) * 76
         case .notes(let notes): min(2, Rough.lines(notes.last?.text ?? "", 28)) * 16 + 18
         }
     }
@@ -74,6 +77,7 @@ extension Markdown.Block {
         case .table(let head, let rows):
             ([head] + rows).reduce(0) { $0 + ($1.map { Rough.lines(String($0.characters), 15) }.max() ?? 1) * 20 + 16 }
         case .rule: 13
+        case .task: 52
         }
     }
 }

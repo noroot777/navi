@@ -1,6 +1,7 @@
 // 同一批样本，拿 TypeScript 那边的实现现场算出答案，Swift 测试（Tests/SharedRulesTests.swift）照着对。
 // 哪边改了规则另一边没跟上，对应那一条就红。
 import { avatarSamples } from "./avatar-samples.mjs";
+import { botLines, botSamples } from "./bot-samples.mjs";
 import { lineageSamples } from "./lineage-samples.mjs";
 import { processSamples } from "./process-samples.mjs";
 import { pushSamples } from "./push-samples.mjs";
@@ -124,12 +125,14 @@ export async function samples() {
     ["一\r", "二\r", mark({ t: "agentEnd", at: at(1), seq: -1 }), mark({ t: "agent", seq: 1.5 }), "三"].join("\n"),
     [mark({ t: "user", text: "当场", clientKey: "a" }), mark({ t: "user", text: "并过来的", clientKeys: ["b", "c"] }), mark({ t: "user", text: "没有", clientKey: "", clientKeys: [] }), mark({ t: "system", text: "不认", clientKey: "d" })].join("\n"),
   ];
-  const transcripts = texts.map((text) => ({
+  const transcripts = [...texts, ...botLines({ mark, at })].map((text) => ({
     text,
     segments: parseSessionOutput(text).map((seg) => ({
       kind: seg.kind, text: seg.text, at: seg.at, endedAt: seg.endedAt, seq: seg.seq, turnStartedAt: seg.turnStartedAt ?? undefined, raw: seg.raw,
       bySystem: seg.bySystem, aside: seg.aside,
       clientKeys: seg.clientKey || seg.clientKeys ? [seg.clientKey ?? [], seg.clientKeys ?? []].flat() : undefined,
+      scheduledAt: seg.botSchedule?.at,
+      cut: seg.notice?.kind === "context.cut" ? { cut: seg.notice.cut, trigger: seg.notice.trigger, focus: seg.notice.focus } : undefined,
     })),
   }));
 
@@ -205,6 +208,7 @@ export async function samples() {
     lists,
     lineages,
     avatars,
+    bots: await botSamples({ task, ago, NOW, mark, at }),
     transcripts,
     notes,
     annotations,

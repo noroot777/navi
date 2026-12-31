@@ -19,6 +19,7 @@ final class Desk {
     private(set) var machine: MachineRef?
     let drafts: Drafts
     let files: AttachmentFiles
+    let bots: Bots
     /// 那台电脑的附件放在哪个目录，认得出消息里的哪些路径能取回来看。用到才问，没问到的每拉一轮再问。
     private(set) var uploads: String?
     @ObservationIgnored private var wantsUploads = false
@@ -42,7 +43,7 @@ final class Desk {
     private(set) var trouble: LinkTrouble?
 
     /// 所有读写排在一条线上；`link` 另记哪一轮的结果说了算（连没连上由它说）。
-    @ObservationIgnored private var clock = 0
+    @ObservationIgnored private let clock: Clock
     @ObservationIgnored private var link = 0
     @ObservationIgnored private var projectLedger = Ledger()
     @ObservationIgnored private var taskLedger = Ledger()
@@ -59,6 +60,8 @@ final class Desk {
         self.machine = machine
         self.drafts = drafts
         files = AttachmentFiles()
+        clock = Clock()
+        bots = Bots(api: api, clock: clock)
     }
 
     func learnUploads() async {
@@ -71,7 +74,7 @@ final class Desk {
     func relearnUploads() async { if wantsUploads { await learnUploads() } }
 
     var project: Project? { projects.first { $0.id == projectId } }
-    func task(_ id: String) -> TaskItem? { tasks.first { $0.id == id } }
+    func task(_ id: String) -> TaskItem? { tasks.first { $0.id == id } ?? bots.talk(id) }
 
     func review(_ id: String) -> ReviewBoard {
         if let found = boards[id] { return found }
@@ -85,16 +88,15 @@ final class Desk {
     }
 
     /// 要去读了，或者刚办成一件事：排个号。
-    func tick() -> Int {
-        clock += 1
-        return clock
-    }
+    func tick() -> Int { clock.tick() }
 
     /// 拉一轮。几轮叠在一起时，连没连上只认发得最晚的那一轮。回的错只给要据它办事的人（Hub 说这台没了）；后面那轮
     /// 已经有结果了，这一轮的错就不再作数。
     @discardableResult
     func refresh() async -> (any Error)? {
         let turn = tick()
+        // 不等它：Bot 那几条接口慢了、没有，都不碍着列表。
+        Task { await bots.refresh() }
         do {
             async let projects = api.projects()
             async let tasks = api.tasks()
@@ -198,13 +200,17 @@ final class Desk {
 
     @discardableResult
     func put(_ task: TaskItem, read turn: Int? = nil) -> Bool {
-        guard taskLedger.land(task.id, turn ?? tick()) else { return false }
+        let turn = turn ?? tick()
+        if let done = bots.put(task, read: turn) { return done }
+        guard taskLedger.land(task.id, turn) else { return false }
         if let at = tasks.firstIndex(where: { $0.id == task.id }) { if tasks[at] != task { tasks[at] = task } } else { tasks.insert(task, at: 0) }
         return true
     }
 
     func drop(task id: String, read turn: Int? = nil) {
-        if taskLedger.land(id, turn ?? tick()) { tasks.removeAll { $0.id == id } }
+        let turn = turn ?? tick()
+        bots.drop(id, read: turn)
+        if taskLedger.land(id, turn) { tasks.removeAll { $0.id == id } }
     }
 
     // 刚建好的：列表里已经有了就听列表的，建的那一刻回来的那份只会更旧。

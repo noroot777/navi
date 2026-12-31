@@ -32,7 +32,7 @@ struct ProcessTests {
                         }
                     })
                 case .user(let said, _): .init(said: plain(said.text), lines: [])
-                case .notes: nil
+                case .notes, .bot: nil
                 }
             }
             #expect(shown == sample.shown, "第 \(index) 份")

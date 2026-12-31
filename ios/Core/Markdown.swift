@@ -10,6 +10,8 @@ enum Markdown {
         case quote([Block])
         case table(head: [AttributedString], rows: [[AttributedString]])
         case rule
+        /// 单独成一段的一条任务。
+        case task(String)
     }
 
     struct Item: Equatable, Sendable {
@@ -17,16 +19,20 @@ enum Markdown {
         var blocks: [Block]
     }
 
-    static func parse(_ source: String) -> [Block] {
-        blocks(Transcript.lines(source).map { $0.hasSuffix("\r") ? String($0.dropLast()) : String($0).replacing("\t", with: "    ") }, depth: 0)
+    /// `tasks`：话里提到的任务（`TaskRef`）也认，只有 Bot 这么写。
+    static func parse(_ source: String, tasks: Bool = false) -> [Block] {
+        blocks(Transcript.lines(source).map { $0.hasSuffix("\r") ? String($0.dropLast()) : String($0).replacing("\t", with: "    ") }, tasks, depth: 0)
     }
 
-    private static func blocks(_ lines: [String], depth: Int) -> [Block] {
+    private static func blocks(_ lines: [String], _ tasks: Bool, depth: Int) -> [Block] {
         var out: [Block] = []
         var paragraph: [String] = []
         var i = 0
+        func inline(_ text: String) -> AttributedString { Self.inline(text, tasks: tasks) }
         func flush() {
-            if !paragraph.isEmpty { out.append(.paragraph(inline(paragraph.joined(separator: "\n")))) }
+            let alone = tasks ? paragraph.compactMap { $0.trimmed.wholeMatch(of: /\[\[task:([A-Za-z0-9_-]{1,64})\]\]/).map { String($0.1) } } : []
+            if !paragraph.isEmpty, alone.count == paragraph.count { out += alone.map { .task($0) } }
+            else if !paragraph.isEmpty { out.append(.paragraph(inline(paragraph.joined(separator: "\n")))) }
             paragraph = []
         }
         // 套得太深就不再往里拆，照原样当文字。
@@ -75,7 +81,7 @@ enum Markdown {
                 flush()
                 var quoted: [String] = []
                 while i < lines.count, let inner = unquote(lines[i]) { quoted.append(inner); i += 1 }
-                out.append(.quote(blocks(quoted, depth: depth + 1)))
+                out.append(.quote(blocks(quoted, tasks, depth: depth + 1)))
                 continue
             }
             if marker(line) != nil {
@@ -95,7 +101,7 @@ enum Markdown {
                         else { break }
                         i += 1
                     }
-                    items.append(Item(marker: mark.text, blocks: blocks(content, depth: depth + 1)))
+                    items.append(Item(marker: mark.text, blocks: blocks(content, tasks, depth: depth + 1)))
                     // 项与项之间空一行，还是同一个列表。
                     if i < lines.count, lines[i].trimmed.isEmpty, let after = lines[i...].firstIndex(where: { !$0.trimmed.isEmpty }),
                        let more = marker(lines[after]), more.ordered == mark.ordered, more.indent < indent + 2 { i = after }
@@ -173,13 +179,13 @@ enum Markdown {
     // MARK: 行内
 
     /// 不用系统的 Markdown 解析：它照英文的规则认加粗的边界，`**“这样”**写` 会把星号原样露出来。
-    static func inline(_ text: String) -> AttributedString {
+    static func inline(_ text: String, tasks: Bool = false) -> AttributedString {
         var out = AttributedString()
-        append(Array(text), [], nil, to: &out)
+        append(Array(text), [], nil, tasks, to: &out)
         return out
     }
 
-    private static func append(_ s: [Character], _ intent: InlinePresentationIntent, _ link: URL?, to out: inout AttributedString) {
+    private static func append(_ s: [Character], _ intent: InlinePresentationIntent, _ link: URL?, _ tasks: Bool, to out: inout AttributedString) {
         var plain = ""
         var i = 0
         func put(_ text: String, _ intent: InlinePresentationIntent, _ link: URL?) {
@@ -211,9 +217,15 @@ enum Markdown {
                    let end = closing(s, from: i + count, mark: ch, count: count, exact: false), end > i + count {
                     flush()
                     let more: InlinePresentationIntent = ch == "~" ? .strikethrough : count == 3 ? [.stronglyEmphasized, .emphasized] : count == 2 ? .stronglyEmphasized : .emphasized
-                    append(Array(s[(i + count)..<end]), intent.union(more), link, to: &out)
+                    append(Array(s[(i + count)..<end]), intent.union(more), link, tasks, to: &out)
                     i = end + count
                 } else { plain += String(repeating: ch, count: count); i += count }
+                continue
+            }
+            if tasks, link == nil, ch == "[", let found = task(s, i) {
+                flush()
+                put("任务", intent, TaskRef.link(found.id))
+                i = found.end
                 continue
             }
             let image = ch == "!" && i + 1 < s.count && s[i + 1] == "["
@@ -222,7 +234,7 @@ enum Markdown {
                 // 本机路径在手机上点不开，只留文字。
                 let target = web(found.target)
                 if image, found.label.isEmpty { put(target?.absoluteString ?? "", intent, target) }
-                else { append(found.label, intent, target, to: &out) }
+                else { append(found.label, intent, target, tasks, to: &out) }
                 i = found.end
                 continue
             }
@@ -286,6 +298,11 @@ enum Markdown {
         }
         guard end < s.count else { return nil }
         return (Array(s[(from + 1)..<i]), String(s[(i + 2)..<end]), end + 1)
+    }
+
+    private static func task(_ s: [Character], _ from: Int) -> (id: String, end: Int)? {
+        guard s[from...].starts(with: "[[task:"), let end = s[from...].firstIndex(of: "]"), let id = TaskRef.ids(String(s[from..<min(end + 2, s.count)])).first else { return nil }
+        return (id, end + 2)
     }
 
     private static func web(_ target: String) -> URL? {
