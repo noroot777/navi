@@ -7,39 +7,23 @@ struct Fold<Content: View>: View {
     @ViewBuilder var content: (_ toggle: @escaping () -> Void) -> Content
     @Environment(FoldGround.self) private var ground
     @Environment(\.foldCeiling) private var ceiling
-    @State private var place = Place()
-
-    /// 滚一下就变一次，不拿它重画。
-    private final class Place {
-        var top: CGFloat = 0
-        var closing = false
-    }
+    @State private var top = FoldGround.Mark()
 
     var body: some View {
         content(toggle)
             .coordinateSpace(.fold)
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView(axis: .vertical)).minY } action: { top in
-                place.top = top
-                if place.closing, top >= ceiling - 1 { turn() }
-            }
+            .onGeometryChange(for: FoldGround.Spot.self) { FoldGround.Spot($0, .top) } action: { ground.saw(top, at: $0) }
     }
 
-    /// 顶上那截滚出去了的，先回到开头，到了再收。反过来的话，内容一下变短，屏幕停在末尾外面，懒加载的那些行一行都画不出来。
     private func toggle() {
-        guard open, place.top < ceiling - 1 else { return turn() }
-        place.closing = true
-        ground.move(place.top - ceiling)
-    }
-
-    private func turn() {
-        place.closing = false
-        ground.hold()
-        open.toggle()
+        ground.turn(top, at: open ? max(top.spot.seen, ceiling) : top.spot.seen) { open.toggle() }
     }
 }
 
 extension CoordinateSpaceProtocol where Self == NamedCoordinateSpace {
     fileprivate static var fold: NamedCoordinateSpace { .named("fold") }
+    /// 滚动区里装着的全部内容。
+    static var foldPage: NamedCoordinateSpace { .named("foldPage") }
 }
 
 extension EnvironmentValues {
@@ -51,11 +35,8 @@ extension View {
     /// `Fold` 里收起的那个入口：这一处还有一截在屏幕上，它就停在屏幕顶（或者底），不出这一处的边。自己要有不透明的底。
     func pinned(to edge: VerticalEdge = .top) -> some View { modifier(Pinned(edge: edge)) }
 
-    /// 会自己变高的那一段：它整个在屏幕上面时，看着底下的人不该被它推走。
-    func growsAbove() -> some View { modifier(GrowsAbove()) }
-
-    /// 装着上面这几样的滚动区。
-    func holdsFolds(_ scroll: Binding<ScrollPosition>) -> some View { modifier(HoldsFolds(ground: FoldGround(scroll))) }
+    /// 装着 `Fold`、`GrowsAbove` 的滚动区。里面的内容整个标上 `.coordinateSpace(.foldPage)`。
+    func holdsFolds(_ ground: FoldGround) -> some View { modifier(HoldsFolds(ground: ground)) }
 }
 
 private struct Pinned: ViewModifier {
@@ -74,102 +55,173 @@ private struct Pinned: ViewModifier {
     }
 }
 
-/// 整个滚出屏幕顶以后把它占的高度定住，里面按末尾对齐：它怎么长、懒加载的行怎么重新估高，都推不动底下的东西。翻回来、手停稳了
-/// 才松开。
-private struct GrowsAbove: ViewModifier {
+/// 会自己变长的那一段懒加载内容。整个滚到屏幕上面以后，连高度带内容都停在那一刻，回到屏幕里、手也停稳了再换上最新的：看着底下的人
+/// 不该被它推走，而看不见的行高度是估的，一重排就来回跳。
+struct GrowsAbove<Items, Content: View>: View {
+    var items: Items
+    @ViewBuilder var content: (Items) -> Content
     @Environment(FoldGround.self) private var ground
-    @State private var fixed: CGFloat?
+    @State private var kept: (items: Items, height: CGFloat)?
     @State private var gone = false
-    @State private var real = Real()
+    @State private var end = FoldGround.Mark()
 
-    private final class Real { var height: CGFloat = 0 }
+    private struct Shape: Equatable {
+        var spot: FoldGround.Spot
+        var height: CGFloat
+    }
 
-    func body(content: Content) -> some View {
-        content
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [real] in real.height = $0 }
-            .frame(height: fixed, alignment: .bottom)
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView(axis: .vertical)).maxY } action: { end in
-                ground.settle(end)
-                if gone != (end < 0) { gone = end < 0 }
+    var body: some View {
+        content(kept?.items ?? items)
+            // 只能按顶对齐。按底对齐的话，它在哪儿要看它估了多高，估多高又看它在哪儿，会绕成死圈。
+            .frame(height: kept?.height, alignment: .top)
+            .onGeometryChange(for: Shape.self) { Shape(spot: FoldGround.Spot($0, .bottom), height: $0.size.height) } action: { shape in
+                ground.saw(end, at: shape.spot)
+                if gone != (shape.spot.seen < 0) { gone = shape.spot.seen < 0 }
+                if gone, kept == nil, shape.height > 0 { kept = (items, shape.height) }
             }
-            .onChange(of: gone && fixed == nil) { if $1 { fixed = real.height } }
             .onChange(of: !gone && ground.still) {
-                guard $1, fixed != nil else { return }
-                fixed = nil
-                ground.keepEnd()
+                guard $1, kept != nil else { return }
+                kept = nil
+                ground.loosen(end)
             }
     }
 }
 
-/// 滚动区此刻在哪儿、归谁管。
+/// 滚动区停在哪儿，都归它管。布局一变（开合、上面变长、懒加载的行重新估高）就摆回该停的地方，直到人自己滚走。
+/// 看着没挪也要重下一次指令：系统滚完还会按最后一条指令再对一次位，那时布局已经变了的话，会被拉回旧地方。
 @MainActor @Observable
-private final class FoldGround {
-    /// 有一处刚开合过：内容变高变低都按住顶上，不跟着往下走。
+final class FoldGround {
+    /// 有一处开合过、还没再到底：内容变高变低都按住顶上，不跟着往下走。
     private(set) var held = false
     /// 手停稳了。
     private(set) var still = true
-    @ObservationIgnored private var y: CGFloat = 0
-    @ObservationIgnored private var atEnd = true
-    /// `growsAbove` 那一段的末尾在屏幕的哪儿；`kept` = 刚松开，人再动手之前它就该在这儿。
-    @ObservationIgnored private var end: CGFloat = 0
-    @ObservationIgnored private var kept: CGFloat?
-    @ObservationIgnored private let scroll: Binding<ScrollPosition>
+    /// 存在 `HoldsFolds` 的 @State 里：放进这儿的话，系统滚一下就回写一次，回写又触发重画，绕成死圈。
+    @ObservationIgnored fileprivate var position: Binding<ScrollPosition>?
+    @ObservationIgnored private var aim: Aim? = .end
+    /// 停到 `aim` 以后要做的那一下。
+    @ObservationIgnored private var arrived: (() -> Void)?
+    @ObservationIgnored private var seat = Seat()
 
-    init(_ scroll: Binding<ScrollPosition>) { self.scroll = scroll }
+    private enum Aim {
+        case end
+        case mark(Mark, at: CGFloat)
+    }
 
-    struct Seat: Equatable {
-        var y: CGFloat
-        var height: CGFloat
-        var atEnd: Bool
+    /// 一处的边。滚一下就变一次，不拿它重画。
+    final class Mark { fileprivate(set) var spot = Spot() }
 
-        init(_ view: ScrollGeometry) {
-            y = view.contentOffset.y + view.contentInsets.top
-            height = view.contentSize.height
-            atEnd = abs(view.visibleRect.maxY - view.contentInsets.bottom - height) <= 1
+    /// 在内容里的哪儿、在屏幕上的哪儿。两样同一次量出来，该滚到哪儿才算得准。
+    struct Spot: Equatable {
+        var page: CGFloat = 0
+        var seen: CGFloat = 0
+
+        init() {}
+        init(_ view: GeometryProxy, _ edge: VerticalEdge) {
+            let page = view.frame(in: .foldPage), seen = view.frame(in: .scrollView(axis: .vertical))
+            self.page = edge == .top ? page.minY : page.maxY
+            self.seen = edge == .top ? seen.minY : seen.maxY
         }
     }
 
-    func take(_ seat: Seat) {
-        y = seat.y
-        atEnd = seat.atEnd
-        // 又到了底，接着跟。
-        if held, atEnd { held = false }
+    fileprivate struct Seat: Equatable {
+        var y: CGFloat = 0
+        var height: CGFloat = 0
+        var room: CGFloat = 0
+        /// 不满一屏的也算到底。
+        var atEnd: Bool { height <= room + 1 || abs(y + room - height) <= 1 }
+
+        init() {}
+        init(_ view: ScrollGeometry) {
+            y = view.contentOffset.y + view.contentInsets.top
+            height = view.contentSize.height
+            room = view.visibleRect.height - view.contentInsets.top - view.contentInsets.bottom
+        }
     }
 
-    func take(_ phase: ScrollPhase) {
-        if phase.isScrolling { kept = nil }
+    /// 回到最新那句，接着跟。
+    func toEnd() {
+        held = false
+        aim = .end
+        arrived = nil
+        position?.wrappedValue.scrollTo(edge: .bottom)
+    }
+
+    /// 把那一处摆到该停的高度，到了再开合。先开合的话，内容一下变短，屏幕停在末尾外面，懒加载的那些行一行都画不出来。
+    fileprivate func turn(_ mark: Mark, at place: CGFloat, _ change: @escaping () -> Void) {
+        held = true
+        aim = .mark(mark, at: place)
+        let turn = { [weak self] in
+            withAnimation(nil, completionCriteria: .logicallyComplete, change) { self?.turned() }
+        }
+        guard abs(mark.spot.seen - place) > 1 else { arrived = nil; return turn() }
+        arrived = turn
+        go(mark, to: place)
+    }
+
+    /// 开合完还在底下的，照旧跟着走。
+    private func turned() {
+        if held, arrived == nil, seat.atEnd { toEnd() }
+    }
+
+    /// 定住的那一段要松开了：没有别的该停的地方，就让它的末尾停在原处。
+    fileprivate func loosen(_ end: Mark) {
+        guard aim == nil else { return }
+        if seat.atEnd { toEnd() } else { aim = .mark(end, at: end.spot.seen) }
+    }
+
+    fileprivate func saw(_ mark: Mark, at spot: Spot) {
+        let laidOut = abs(spot.page - mark.spot.page) > 0.5
+        mark.spot = spot
+        guard case .mark(let aimed, let place) = aim, aimed === mark else { return }
+        if laidOut { go(mark, to: place) } else if abs(spot.seen - place) > 1 { return letGo() }
+        guard abs(spot.seen - place) <= 1, let next = arrived else { return }
+        arrived = nil
+        // 系统滚到位以后还排着一次对位，等它对完再开合：内容先变短的话，那一次会把屏幕拉到旧地方闪一下。
+        DispatchQueue.main.async(execute: next)
+    }
+
+    fileprivate func saw(_ now: Seat) {
+        let before = seat
+        seat = now
+        if held, arrived == nil, now.atEnd {
+            // 人自己翻到底的，手还没停，不能下指令打断。
+            if still { return toEnd() }
+            held = false
+        }
+        guard case .end = aim else { return }
+        if now.height != before.height { toEnd() } else if !now.atEnd, now.room == before.room { letGo() }
+    }
+
+    private func go(_ mark: Mark, to place: CGFloat) {
+        position?.wrappedValue.scrollTo(y: mark.spot.page - place)
+    }
+
+    fileprivate func saw(_ phase: ScrollPhase) {
+        if phase.isScrolling { letGo() }
         if still == phase.isScrolling { still = !phase.isScrolling }
     }
 
-    func hold() {
-        kept = nil
-        held = true
-    }
-
-    func move(_ by: CGFloat) { scroll.wrappedValue.scrollTo(y: y + by) }
-
-    /// 正停在底下就还停在底下，不然就让那一段的末尾停在原处。
-    func keepEnd() {
-        if atEnd { scroll.wrappedValue.scrollTo(edge: .bottom) } else { kept = end }
-    }
-
-    /// 懒加载的行刚放开时要重新估几次高，每次都摆回去。人点了「回到最新」就不摆了。
-    func settle(_ now: CGFloat) {
-        end = now
-        if scroll.wrappedValue.edge != nil { kept = nil }
-        if let kept, abs(now - kept) > 0.5 { move(now - kept) }
+    /// 内容没变却挪了地方，是人滚的（点状态栏回顶不报滚动阶段），不往回摆。
+    private func letGo() {
+        aim = nil
+        arrived = nil
     }
 }
 
-/// 停在底下的滚动区，内容一变高就跟着往下走。人自己摊开的不能跟：从开合那一下起改成按住顶上，等又到了底才接着跟。
 private struct HoldsFolds: ViewModifier {
-    @State var ground: FoldGround
+    var ground: FoldGround
+    @State private var position = ScrollPosition(edge: .bottom)
 
     func body(content: Content) -> some View {
         content
+            .scrollPosition($position)
+            // 打开就在最新那句；停在底下时跟着往下走，翻回去看的时候不打扰。
+            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.top, for: .alignment)
             .defaultScrollAnchor(ground.held ? .top : .bottom, for: .sizeChanges)
-            .onScrollGeometryChange(for: FoldGround.Seat.self, of: FoldGround.Seat.init) { ground.take($1) }
-            .onScrollPhaseChange { ground.take($1) }
+            .onScrollGeometryChange(for: FoldGround.Seat.self, of: FoldGround.Seat.init) { ground.saw($1) }
+            .onScrollPhaseChange { ground.saw($1) }
             .environment(ground)
+            .onAppear { ground.position = $position }
     }
 }

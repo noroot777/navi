@@ -12,7 +12,7 @@ struct TaskView: View {
     @State private var stuck: Stuck?
     @State private var selecting: Selecting?
     @State private var machines = false
-    @State private var scroll = ScrollPosition(edge: .bottom)
+    @State private var ground = FoldGround()
     @State private var away = false
     /// 正在答提问：底下的回复框让开，键盘上面只留一个框。
     @FocusState private var answering: Bool
@@ -77,7 +77,7 @@ struct TaskView: View {
                 }
                 .background(Theme.background)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: toLatest) } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: ground.toEnd) } }
             .toolbar {
                 ToolbarItem(placement: .principal) { status(task, workers) }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -125,10 +125,11 @@ struct TaskView: View {
             // 只有会话那一行行是懒的：没画过的行按画过的估高，几屏高的需求、审查混在里面，估出来的高度会来回跳。
             VStack(alignment: .leading, spacing: 0) {
                 if let body = model.body, !body.trimmed.isEmpty { Brief(text: body) { selecting = Selecting(text: $0) } }
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
+                GrowsAbove(items: model.lines) { lines in
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
+                    }
                 }
-                .growsAbove()
                 if let echo = model.echo { UserLine(text: echo.text) { selecting = Selecting(text: $0) }.opacity(0.6) }
                 if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
                 else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
@@ -143,33 +144,21 @@ struct TaskView: View {
                 if !model.rounds.isEmpty { ReviewRounds(taskId: id, rounds: model.rounds, api: desk.api).padding(.top, 24) }
             }
             .padding(16)
+            .coordinateSpace(.foldPage)
         }
-        .scrollPosition($scroll)
-        // 打开就在最新那句；停在底下时跟着往下走，翻回去看的时候不打扰。
-        .defaultScrollAnchor(.bottom)
-        .defaultScrollAnchor(.top, for: .alignment)
-        .holdsFolds($scroll)
+        .holdsFolds(ground)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refresh() }
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }
         .overlay(alignment: .bottomTrailing) {
             if away {
-                Button("回到最新", systemImage: "arrow.down", action: toLatest)
+                Button("回到最新", systemImage: "arrow.down", action: ground.toEnd)
                     .labelStyle(.iconOnly)
                     .frame(width: 40, height: 40)
                     .background(Theme.panel, in: .circle)
                     .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
                     .padding(14)
             }
-        }
-    }
-
-    /// 没画过的那几行高度是估的，一下到不了底：画出来以后再对一次。
-    private func toLatest() {
-        scroll.scrollTo(edge: .bottom)
-        Task {
-            try? await Task.sleep(for: .milliseconds(80))
-            scroll.scrollTo(edge: .bottom)
         }
     }
 
