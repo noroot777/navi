@@ -134,7 +134,7 @@ function Stage({ name, pane = false, task: patch = {} }: { name: keyof typeof ST
 }
 
 function Page({ children }: { children: ReactNode }) {
-  return <DraftProvider><main style={{ background: "var(--bg)", paddingTop: 300 }}>{children}</main></DraftProvider>;
+  return <DraftProvider><main style={{ background: "var(--bg)", height: "100%", overflow: "auto", paddingTop: 300 }}>{children}</main></DraftProvider>;
 }
 
 createRoot(document.getElementById("root")!).render(

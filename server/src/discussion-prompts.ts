@@ -9,18 +9,18 @@
 // 发言只认 debate_reply 那次调用）。
 import { join } from "node:path";
 import type { DiscussionParticipant, DiscussionRounds } from "@navi/shared";
-import { discussionRoundsLabel, isBlindSeq } from "@navi/shared/discussion";
+import { discussionName, discussionRoundsLabel, isBlindSeq } from "@navi/shared/discussion";
 import type { BackgroundFile } from "./discussion-background.js";
 import { RUNS_DIR } from "./paths.js";
 
 export type SpokenSegment = { seq: number; speaker: string; statement: string };
 
-const names = (people: readonly Pick<DiscussionParticipant, "agentType">[]) => people.map((item) => item.agentType).join("、");
+const names = (people: readonly DiscussionParticipant[]) => people.map(discussionName).join("、");
 
 function framing(input: { taskId: string; topic: string; order: readonly DiscussionParticipant[]; rounds: DiscussionRounds }): string {
   const host = input.order.find((item) => item.host)!;
   const guests = input.order.filter((item) => !item.host);
-  return `【讨论】用户在这条任务里叫了 ${names(guests)}，和这条任务的执行器 ${host.agentType} 一起讨论一件事（${discussionRoundsLabel(input.rounds)}，各方轮流说，最后由 ${host.agentType} 写一份合稿给用户）。\n` +
+  return `【讨论】用户在这条任务里叫了 ${names(guests)}，和这条任务的执行器 ${discussionName(host)} 一起讨论一件事（${discussionRoundsLabel(input.rounds)}，各方轮流说，最后由 ${discussionName(host)} 写一份合稿给用户）。\n` +
     `任务：${input.taskId}\n\n` +
     `=== 用户要讨论的 ===\n${input.topic.trim()}\n\n`;
 }
@@ -78,7 +78,7 @@ export function discussionSegmentPrompt(input: {
   const people = input.order.length;
   const blind = isBlindSeq(input.seq, people);
   const head = framing(input) + backgroundText(input.background) +
-    `现在轮到你（${input.speaker.agentType}）说第 ${input.seq} 段（这一场最多 ${input.total} 段）。\n\n`;
+    `现在轮到你（${discussionName(input.speaker)}）说第 ${input.seq} 段（这一场最多 ${input.total} 段）。\n\n`;
   const body = blind
     ? "这是第一轮，各写各的：独立给出你自己的看法和依据（读了哪些代码、发现了什么、为什么这么判断），" +
       "主动写明它的风险、代价和不确定的假设。讨论之前的背景只读上面那几份副本；" +

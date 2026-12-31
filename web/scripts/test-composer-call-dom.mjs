@@ -2,7 +2,7 @@
 // 普通任务，归胶囊上那个执行器；被叫的人只管开头这一下。
 //
 // 盯的是：
-// ① `@` 菜单里没有这条任务自己的执行器；选了人框顶多出「叫他来做什么」那一行，只有「问一句」「讨论」，没有「派出去」；
+// ① `@` 菜单也可选这条任务自己的执行器；选了人框顶多出「叫他来做什么」那一行，只有「问一句」「讨论」，没有「派出去」；
 //    两颗胶囊同时在：任务自己的缩成一段排前面，被叫的人在后面；
 // ② 问一句：建的是普通任务、执行器是胶囊上那个；第一回合是带着他的一次性召唤（reply 带 agent），不另起 run；
 // ③ 讨论：建的是普通任务；第一回合是一场讨论（discussions，各方是被叫的人），不另起 run、不发 reply；附件跟着话题走；
@@ -90,10 +90,15 @@ try {
   await page.getByRole("button", { name: /^智能体：claude/ }).waitFor();
   assert.equal(await page.getByRole("tablist", { name: "任务模式" }).count(), 0, "新建框没有模式那一排");
 
-  // ① 自己的执行器不在 `@` 菜单里；叫的是别人：两种做法，没有「派出去」；两颗胶囊都在。
+  // ① 自己的执行器可选来讨论；叫的是别人：两种做法，没有「派出去」；两颗胶囊都在。
   await objective.fill("先看看 @c");
   await page.getByRole("option", { name: /@codex/ }).waitFor();
-  assert.equal(await page.getByRole("option", { name: /@claude/ }).count(), 0, "@ 菜单里没有任务自己的执行器");
+  assert.equal(await page.getByRole("option", { name: /@claude/ }).count(), 1, "@ 菜单里有任务自己的执行器");
+  await page.getByRole("option", { name: /@claude/ }).click();
+  assert.equal(await key("claude", "讨论").getAttribute("aria-pressed"), "true");
+  assert.equal(await key("claude", "问一句").getAttribute("aria-disabled"), "true");
+  assert.equal(await send.isDisabled(), true, "换模型之前不能用相同配置创建讨论");
+  await page.getByRole("button", { name: "不叫 claude 了" }).click();
   await call("看一下这个改法 ", "codex");
   assert.equal(await objective.inputValue(), "看一下这个改法 ", "@codex 是指令不是内容，从正文里摘掉");
   assert.equal(await key("codex", "问一句").getAttribute("aria-pressed"), "true", "默认停在「问一句」");

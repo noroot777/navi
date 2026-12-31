@@ -18,7 +18,7 @@ export function DiscussionOverview({ discussion, onOpen }: { discussion: TaskDis
       <DiscussionLost discussion={discussion} />
       <TalkOverview
         label="讨论概览"
-        className="is-named"
+        className={discussion.participants.some((person) => person.label) ? "is-named has-models" : "is-named"}
         segments={discussionSegments(discussion)}
         waiting={discussionWaiting(discussion)}
         onOpen={onOpen}

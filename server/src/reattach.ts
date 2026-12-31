@@ -20,6 +20,7 @@ import { resolveExecutorFor } from "./executors/index.js";
 import { reattachDetachedAgent } from "./executors/detached.js";
 import { cleanupAfterRun } from "./executors/kill.js";
 import { RUNS_DIR } from "./paths.js";
+import { activeTalkOf } from "./talk/segments.js";
 import { consumeSingleRun } from "./single-run.js";
 import { isSameProcess } from "./proc.js";
 import { findMcpChannelHolders } from "./mcp-holders.js";
@@ -71,7 +72,7 @@ export async function restartImpact(next?: Partial<RuntimeCompatibility>): Promi
       continue;
     }
     const sess = (await db.select().from(sessions).where(eq(sessions.taskId, t.id)))
-      .filter((s) => (s.role === "single" || s.role === "reviewer" || s.role === "advisor") && !s.endedAt)
+      .filter((s) => (s.role === "single" || s.role === "reviewer" || s.role === "advisor" || s.role === "discussion") && !s.endedAt)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .at(0);
     if (!sess?.agentPid) {
@@ -119,7 +120,7 @@ export async function reattachRunningTasks(): Promise<Set<string>> {
   for (const task of candidates) {
     if (task.mode !== "single") continue; // 团队调度台走 --resume 自动接回，不在这条路上
     const sess = (await db.select().from(sessions).where(eq(sessions.taskId, task.id)))
-      .filter((s) => (s.role === "single" || s.role === "reviewer" || s.role === "advisor") && s.agentPid && s.agentOutPath && !s.endedAt)
+      .filter((s) => (s.role === "single" || s.role === "reviewer" || s.role === "advisor" || s.role === "discussion") && s.agentPid && s.agentOutPath && !s.endedAt)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .at(0);
     if (!sess?.agentPid || !sess.agentOutPath || !sess.agentErrPath || !sess.agentRcPath) continue;
@@ -156,9 +157,11 @@ export async function reattachRunningTasks(): Promise<Set<string>> {
     // 的 catch 都隔着 await,还锁只能还自己那一把(本轮审查 F1,见 turn-lock.ts `endOwnTurn`)。
     let claimedTurn: TurnIdentity | null = null;
     try {
-      const profile = (await db.select({ id: agents.id }).from(agents).where(eq(agents.name, sess.executor))).at(0);
+      const discussing = sess.role === "discussion" || (sess.role === "single" && sess.sideTurn
+        && !!await activeTalkOf(task.id, "discussion", ["running", "synthesizing"]));
+      const profile = discussing ? null : (await db.select({ id: agents.id }).from(agents).where(eq(agents.name, sess.executor))).at(0);
       const ex = await resolveExecutorFor({
-        executorId: profile?.id ?? task.executorId,
+        executorId: discussing ? sess.executorId : profile?.id ?? task.executorId,
         type: sess.agentType as AgentType,
         model: null,
         reasoningEffort: null,
@@ -213,10 +216,10 @@ export async function reattachRunningTasks(): Promise<Set<string>> {
         : null;
       // claimedTurn 是外层那个 let(不是 const):下面接管失败的 catch 出口也要凭它放锁。
       claimedTurn = await claimOwnTurn(
-        task.id, sess.role,
+        task.id, discussing ? "side" : sess.role,
         restoredReview ? { run: restoredReview.id, round: restoredReview.round } : null,
       );
-      if (claimedTurn && task.activeTurnToken) bindTurnToken(task.id, task.activeTurnToken, sess.agentType);
+      if (claimedTurn && task.activeTurnToken) bindTurnToken(task.id, task.activeTurnToken, sess.agentType, sess.discussionGuestId ?? undefined);
       // 消费循环与它的 finally 要的是**这一次**接到的那个句柄(上面那个 let 为了让失败出口
       // 够得着它才声明在 try 外面,类型上是可空的)。
       const adoptedHandle = handle;

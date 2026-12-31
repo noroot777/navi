@@ -125,7 +125,7 @@ export function ReplyBox({
   // 召唤 —— 只随这一次 reply 发出、发完即清，不落任务（「以后都用谁」是上面的 standing）。
   const dispatchable = !!onDispatch;
   const ability = { dispatchable, discussable: !!onDiscuss };
-  const calling = useReplyCall({ ownAgent: standing.config.agentType, ability, profiles });
+  const calling = useReplyCall({ host: standing.config, ability, profiles });
   const scheduled = useScheduledMessages(task.id);
   const uploads = useAttachments({
     value: draft.attachments,
@@ -173,7 +173,7 @@ export function ReplyBox({
   // 已归档、从没跑过因而没有会话可续——归 replyGate.ts 判。
   const queueing = task.status === "running" || task.status === "queued";
   // 讨论开不开得了：任务在跑时不开（这一轮说的话和讨论的几段会搅在一起），其余由宿主说（已经在讨论了…）。
-  const discussHold = queueing ? "任务正在跑，这一轮结束后再开讨论" : discussHeld;
+  const discussHold = queueing ? "任务正在跑，这一轮结束后再开讨论" : discussHeld ?? calling.discussionHold;
   const gate = replyGate(task, hasConversation, parseCliCommand(target?.agent ?? standing.config.agentType, value));
   // 占位只有「回复…」，水印透出来（reply-1）。快捷键在发送键的提示里，「可以粘贴」在附件键的
   // 提示里，「引导会话」在待发送那一条的键上；发不出去的原因指到发送键上才说。只有没有会话可说话
@@ -200,15 +200,11 @@ export function ReplyBox({
     wasQueueing.current = queueing;
   }, [queueing, scheduled.reload]);
 
-  // 选模型那个浮层和底部胶囊的候选都取它。讨论要叫另一个执行器：`/讨论` 打开的选人菜单、讨论里再 @ 一个，
-  // 都不列这条任务自己的执行器——列着它（还常排第一个），回车一按就成了「只能派出去」。一个别人都没注册，
-  // `/讨论` 也就不出。
   const registeredTypes = registeredAgentTypes(profiles);
-  const discussTypes = registeredTypes.filter((type) => type !== standing.config.agentType);
   // 叫人的命令（`/讨论`、`/派`）排在技能前面,中间画一条线:前者换的是「谁来干」,
   // 后者只是给这一轮加一句提示词,点错的代价差着量级。
   const naviItems: SlashItem[] = gate.mute ? [] : [
-    ...(ability.discussable && discussTypes.length ? [DISCUSS_SLASH_ITEM] : []),
+    ...(ability.discussable && registeredTypes.length ? [DISCUSS_SLASH_ITEM] : []),
     ...(dispatchable ? [DISPATCH_SLASH_ITEM] : []),
   ].map((item) => ({ ...item, kind: "navi" }));
   // 答题卡展开着（连同它收回去那一下）：平常的框和它的全部浮层都不挂，草稿原样留着（QuestionSlot.tsx）。
@@ -243,7 +239,7 @@ export function ReplyBox({
     draft,
     taskId: task.id,
     projectId: task.projectId,
-    callable: calling.pickingVerb() === "discuss" ? discussTypes : registeredTypes,
+    callable: registeredTypes,
     profilesReady,
     profilesFailed,
     disabled: gate.mute || commandActive || !!take,
@@ -274,11 +270,11 @@ export function ReplyBox({
     || (!target && !onStandingExecutorChange);
 
   // `/派`、`/讨论`：叫上次叫过的那个人，停在那一种；框里其余的话原样留着、光标留在原处。从没叫过人（或那个
-  // 执行器已经没了，讨论时上次叫的就是这条任务自己的执行器）就在末尾开 `@` 菜单让选，选中的直接停在那一种。
+  // 执行器已经没了）就在末尾开 `@` 菜单让选，选中的直接停在那一种。
   const startCallCommand = (verb: CallVerb, text: string, caret = text.length) => {
     slash.reset();
     const last = readCallMemory().last;
-    if (last && (verb === "discuss" ? discussTypes : registeredTypes).includes(last)) {
+    if (last && registeredTypes.includes(last)) {
       setValue(text);
       calling.start(last, verb);
       slash.caret.place(textareaRef.current, text, caret);
@@ -299,12 +295,12 @@ export function ReplyBox({
 
   // 选中一个智能体：把 @xxx 从正文里摘掉（它是指令不是内容），叫上他——胶囊换成他（上次对他用的那一套），
   // 框顶多出「他来做什么」那一行，默认停在「问一句」。叫着人时再 @ 只是换人，做法不变；讨论时再 @ 是再叫一个
-  // （三方，见 toggleDiscussPerson），已经在里面的、这条任务自己的执行器不动。
+  // （三方）。
   const pickMention = (agent: AgentType) => {
     setValue((current) => current.replace(/@[^\s@]*$/, ""));
     mention.reset();
     if (call?.verb === "discuss") {
-      if (!discussPeople(call).some((person) => person.agent === agent)) calling.togglePerson(agent);
+      calling.addPerson(agent);
       return;
     }
     calling.start(agent, call?.verb ?? null);
@@ -594,8 +590,7 @@ export function ReplyBox({
                 它就是被叫的那个人（改的是这一次），派出去时最后多一段「从哪开工」，小叉 = 不叫了。 */}
             {take && activeOverride?.bare ? null : call?.verb === "discuss" ? (
               <DiscussCapsule call={call} types={registeredTypes.length ? registeredTypes : [activeAgent]} profiles={profiles}
-                ownAgent={standing.config.agentType} disabled={configDisabled} model={activeModel ?? null} effort={activeEffort ?? ""}
-                onToggle={calling.togglePerson} onRounds={calling.setRounds} onCommit={calling.commitTarget} onEffortChange={calling.commitEffort} />
+                disabled={configDisabled} calling={calling} />
             ) : <RunTargetPicker
               label={target ? askCopy?.label(target.agent) ?? `叫来的智能体：${target.agent}` : "这个任务以后由谁来跑"}
               types={(registeredTypes.length ? registeredTypes : [activeAgent]).filter((type) => target || !standingTypes || standingTypes.includes(type))}

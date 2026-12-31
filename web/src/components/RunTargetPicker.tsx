@@ -46,6 +46,7 @@ export function RunTargetPicker({
   tail,
   agentExtra,
   agentSegment,
+  showProvider = false,
   compact = false,
   onCommit,
   onEffortChange,
@@ -81,6 +82,7 @@ export function RunTargetPicker({
   agentExtra?: ReactNode;
   /** 顶替第一段（智能体）的那一段：回复框里讨论时是「和谁」，点开多选（task-detail/ReplyDiscussSegments.tsx）。 */
   agentSegment?: ReactNode;
+  showProvider?: boolean;
   /**
    * 收着时只露智能体那一段（新建框里叫着人时，这条任务自己的执行器缩成一段排在被叫的人前面）。只管显示：
    * 键盘进来或有一段开着时三段照常摆出来，选完智能体照常向右接着选模型、智能水平。
@@ -104,7 +106,8 @@ export function RunTargetPicker({
   const profile = selection ? executorProfileFor(selection, pool) : undefined;
   const resolvedModel = selection ? executorRunSummary(selection, pool, { model }, providers).model : model;
   const empty = types.length + profiles.length === 0;
-  const modelText = resolvedModel?.trim() || "跟随执行器";
+  const provider = profile?.providerId ? providers.find((item) => item.id === profile.providerId)?.name ?? profile.name : "官方";
+  const modelText = (showProvider ? `${provider} · ` : "") + (resolvedModel?.trim() || "跟随执行器");
   const openAt = selection?.agentType ?? fallbackType ?? types[0] ?? profiles[0]?.type ?? "claude";
   const shell = `run-target-picker is-${variant}${highlight ? " is-highlight" : ""}${compact ? ` is-compact${open ? " is-open" : ""}` : ""}`;
 

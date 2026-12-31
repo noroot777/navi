@@ -6,7 +6,7 @@
 // 交给主执行器写合稿的那句系统话不出现。
 import assert from "node:assert/strict";
 import {
-  discussionBubbleText, discussionLostText, discussionNowText, discussionPair, discussionSegmentHead, discussionStatusLabel, discussionWaiting,
+  discussionBubbleText, discussionLostText, discussionNowText, discussionPair, discussionSegmentHead, discussionSegments, discussionStatusLabel, discussionWaiting,
 } from "../src/free-workflow/discussionModel.ts";
 import { conversationDiscussionRows } from "../src/task-detail/conversationDiscussionRows.ts";
 
@@ -28,6 +28,15 @@ const discussion = (patch) => ({
 assert.equal(discussionPair(discussion({})), "claude 和 codex", "这条任务的执行器在前");
 assert.equal(discussionPair(discussion({ participants: [...participants, { ...participants[0], agentType: "gemini" }] })),
   "claude、codex 和 gemini", "三方");
+const same = discussion({
+  participants: [{ ...participants[0], guestId: "g1", label: "codex@B · m" },
+    { ...participants[0], host: true, label: "codex@A · m" }],
+  turns: [turn(1, "g1", "done", "第一条"), turn(2, "codex", "speaking")],
+});
+assert.equal(discussionPair(same), "codex@A · m 和 codex@B · m");
+assert.equal(discussionBubbleText(same).lead, "codex@B · m");
+assert.equal(discussionNowText(same), "codex@A · m 在说第 2 / 4 段");
+assert.deepEqual(discussionSegments(same).map((row) => row.who), ["codex@B · m", "codex@A · m"]);
 const blind = discussion({ turns: [turn(1, "codex", "speaking")] });
 assert.deepEqual(discussionBubbleText(blind), { lead: null, text: "各自在写第一段，互相看不到" }, "一段都还没交卷");
 assert.equal(discussionNowText(blind), "codex 在说第 1 / 4 段", "2 轮两方 = 4 段");

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import {
   callChoices, callCommandVerb, dispatchBaseChoices, dispatchBaseOptions, initialVerb, nextRounds, parseCallCommand, parseDispatchCommand,
-  rememberedTarget, resolveDispatchBase, SELF_ASK_HELD, SELF_DISCUSS_HELD, toggleDiscussPerson,
+  rememberedTarget, resolveDispatchBase, SELF_ASK_HELD, editDiscussPerson,
 } from "../src/task-detail/replyCall.ts";
 import { dispatchNotes } from "../src/task-detail/dispatchNotes.ts";
 import { interleaveAsides } from "../src/task-detail/feedAsides.ts";
@@ -15,9 +15,9 @@ const ALL = { dispatchable: true, discussable: true };
 const ASK_DISPATCH = { dispatchable: true, discussable: false };
 const ASK_ONLY = { dispatchable: false, discussable: false };
 assert.equal(initialVerb(false, null, ALL), "ask", "选完别人默认问一句");
-assert.equal(initialVerb(true, null, ALL), "dispatch", "自己只能派出去");
-assert.equal(initialVerb(true, "ask", ALL), "dispatch", "自己：哪怕之前停在问一句也只能派出去");
-assert.equal(initialVerb(true, "discuss", ALL), "dispatch", "自己：/讨论 叫上的也不能讨论（它本来就是讨论的一方）");
+assert.equal(initialVerb(true, null, ALL), "dispatch", "自己默认派出去");
+assert.equal(initialVerb(true, "ask", ALL), "dispatch", "自己：问一句退回派出去");
+assert.equal(initialVerb(true, "discuss", ALL), "discuss", "自己：/讨论 允许配置不同模型");
 assert.equal(initialVerb(false, "dispatch", ALL), "dispatch", "/派 叫上的人停在派出去");
 assert.equal(initialVerb(false, "discuss", ALL), "discuss", "/讨论 叫上的人停在讨论");
 assert.equal(initialVerb(false, "discuss", ASK_DISPATCH), "ask", "开不了讨论的地方不停在讨论");
@@ -29,7 +29,7 @@ assert.deepEqual(callChoices(false, ALL).map((choice) => [choice.id, choice.labe
   [["ask", "问一句", null], ["discuss", "讨论", null], ["dispatch", "派出去", null]], "问一句 / 讨论 / 派出去");
 assert.deepEqual(callChoices(false, ASK_DISPATCH).map((choice) => choice.id), ["ask", "dispatch"], "开不了讨论：没有那一颗");
 assert.deepEqual(callChoices(true, ALL).map((choice) => [choice.id, choice.held]),
-  [["ask", SELF_ASK_HELD], ["discuss", SELF_DISCUSS_HELD], ["dispatch", null]], "自己：问一句、讨论按不动，原因指到才出");
+  [["ask", SELF_ASK_HELD], ["discuss", null], ["dispatch", null]], "自己：只有问一句按不动");
 
 // —— /派 ——
 assert.equal(parseDispatchCommand("/派"), "");
@@ -54,13 +54,14 @@ assert.deepEqual([1, 2, 3, "agreed"].map(nextRounds), [2, 3, "agreed", 1]);
 // —— 讨论：「和谁」那一段多选，最多再叫两个（三方），最后一个放不掉 ——
 const person = (agent) => ({ agent, executorId: null, model: null, reasoningEffort: null });
 const one = { target: person("codex"), others: [] };
-const two = toggleDiscussPerson(one, "gemini", person);
-assert.deepEqual([two.target.agent, ...two.others.map((item) => item.agent)], ["codex", "gemini"], "再勾一个就是三方");
-const swapped = toggleDiscussPerson(two, "grok", person);
-assert.deepEqual([swapped.target.agent, ...swapped.others.map((item) => item.agent)], ["codex", "grok"], "满了再勾，换掉后加的那一个");
-const dropped = toggleDiscussPerson(two, "codex", person);
-assert.deepEqual([dropped.target.agent, ...dropped.others.map((item) => item.agent)], ["gemini"], "放掉胶囊上那个人，下一个顶上来");
-assert.equal(toggleDiscussPerson(one, "codex", person), one, "最后一个放不掉");
+const two = editDiscussPerson(one, 1, { ...person("codex"), executorId: "another" });
+assert.equal(two.others[0].executorId, "another", "再叫同一种智能体，按位置保存配置");
+const edited = editDiscussPerson(two, 0, { ...person("codex"), model: "model-a" });
+assert.equal(edited.others[0], two.others[0], "改第一位不影响第二位");
+assert.equal(editDiscussPerson(edited, 2, person("gemini")), edited, "最多再叫两人");
+const dropped = editDiscussPerson(edited, 0, null);
+assert.deepEqual(dropped.target, two.others[0], "删掉第一位，下一位连同配置顶上来");
+assert.equal(editDiscussPerson(one, 0, null), one, "最后一个放不掉");
 
 // —— 记下的那一套 ——
 const memory = { last: "codex", byAgent: { codex: { executorId: "p-codex", model: "gpt-5.6-sol", reasoningEffort: "high" } } };

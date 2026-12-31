@@ -98,6 +98,7 @@ export type ContinueTaskOptions = {
    * 记录里会有本场别人刚写的第一段，讨论之前的背景另有一份发起时截下的副本（discussion-background.ts）。
    */
   withholdPeerNotice?: boolean;
+  discussionGuestId?: string;
   /**
    * 这一回合的身份:**谁起的 + 为哪一次审查的哪一轮而起,一个对象**(见 runs.ts 的
    * `TurnSource`)。缺省 = `{ role: "single" }`。

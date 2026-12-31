@@ -142,7 +142,7 @@ export async function continueTask(
   // 之间，每一条出路都得自己把位还回去」，散着写时新加一道闸就会漏掉这件事。
   const sessionRole = turnSourceRole(opts.turnSource) as Extract<SessionRole, "single" | "reviewer">;
   /** 会话行上记的身份：顾问那一轮按普通旁路回合跑，会话另记一种，谁都续不到它上面（turn-session-pick.ts）。 */
-  const rowRole: SessionRole = opts.advisorTurn ? "advisor" : sessionRole;
+  const rowRole: SessionRole = opts.advisorTurn ? "advisor" : opts.discussionGuestId ? "discussion" : sessionRole;
   // 交回来的是**这一把锁的身份**:这一整轮里凡是要还锁、要转正的地方都拿它核(本轮审查
   // F1 —— 按任务 id 还锁会撤掉人工放开之后那一轮的互斥,见 turn-lock.ts `endOwnTurn`)。
   const turn = await enterTurn({
@@ -245,7 +245,7 @@ export async function continueTask(
     }, { behavior: "immediate" });
     // 令牌落库的同一处把它绑到这一轮的运行时身份上:来源核验要的是「库里的令牌」和
     // 「内存里这一轮」是同一件事,而不是两份各自独立的读(见 runs.ts `bindTurnToken`)。
-    bindTurnToken(taskId, turnToken, agent);
+    bindTurnToken(taskId, turnToken, agent, opts.discussionGuestId);
     await (await import("./review-recurrence-gate.js")).carryRecurrenceBreaker(taskId, { ...opts, native: !!nativeCommand });
 
     // 续聊/重跑同样按**这一回合是谁点的**解析执行器(§八)。跨人时降级到本人的默认
@@ -290,6 +290,7 @@ export async function continueTask(
     if (bot) await prepareBotTurn(bot, agent);
     const { all, prev, resuming, reseed } = await pickTurnSession({
       taskId, task, agent, sessionRole, profileId, runOwner, slash,
+      discussionGuestId: opts.discussionGuestId,
       freshSession: opts.freshSession, resumeSessionId: opts.resumeSessionId, contextFallback: opts.contextFallback,
     });
     // 删过消息(reseed):会话行照旧续,CLI 会话换新的、拿删除后的记录重建(history-reseed.ts)。
@@ -349,7 +350,7 @@ export async function continueTask(
     // 一次都不会知道（正是 2026-08-04 那个「claude 自己考古 codex 会话」的现场）。
     // prev 必须是**更新 session 行之前**的快照：锚点取的 endedAt 会在 resume 时被清空。
     // Bot 换了执行器不提「还有别人」：前一位说过的话已经在它的四层上下文里（bot/turn.ts）。
-    const peerNotice = opts.withholdPeerNotice || bot ? "" : peerNoticeFor({ taskId, self: agent, all: all.filter((row) => row.role !== "advisor"), prev });
+    const peerNotice = opts.withholdPeerNotice || bot ? "" : peerNoticeFor({ taskId, self: agent, all: all.filter((row) => row.role !== "advisor" && row.role !== "discussion"), prev });
     // 一次性前言：「你被搬过机器了」和「没叫醒你时替你办完的事」（undelivered-replies.ts）。
     // 只投给任务自己的正式回合：审查/验证/就地旁路回合吃掉它，任务本人就再也收不到了。
     const notices = sideTurn || verifying ? NO_ONE_SHOT_NOTICES : oneShotNotices(task);
@@ -518,6 +519,7 @@ export async function continueTask(
           id: sessId,
           taskId,
           role: rowRole,
+          discussionGuestId: opts.discussionGuestId,
           agentType: agent,
           executor: ex.label,
           runOwnerUserId: runOwner ?? null,

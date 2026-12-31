@@ -21,9 +21,11 @@ import type { AgentType, DiscussionParticipant, DiscussionRounds, TaskDiscussion
 import { AGENT_TYPES } from "@navi/shared";
 import {
   discussionAgreed, discussionRoundsLabel, discussionRoundsOf, discussionTotalSegments, isBlindSeq,
+  discussionName, discussionSide, discussionSpeakerName, discussionTargets, duplicateDiscussionTarget,
   MAX_DISCUSSION_GUESTS, speakerAt, speakingOrder,
 } from "@navi/shared/discussion";
 import { asc, and, eq } from "drizzle-orm";
+import { executorScopeForOwner } from "./auth/owned-executors.js";
 import { bus } from "./bus.js";
 import { ADVICE_BUSY, adviceHolds } from "./advice/store.js";
 import { CONFLICT_QUEUED, conflictHandoffQueued } from "./conflict-ledger.js";
@@ -86,7 +88,7 @@ function totalOf(talk: TalkRow): number {
 
 const pair = (order: readonly DiscussionParticipant[]) => {
   const host = order.find((item) => item.host);
-  return [host, ...order.filter((item) => !item.host)].filter(Boolean).map((item) => item!.agentType).join(" 和 ");
+  return [host, ...order.filter((item) => !item.host)].filter(Boolean).map((item) => discussionName(item!)).join(" 和 ");
 };
 
 /** 能不能在这条任务上开讨论：不能就说为什么（发送键上照这句灰着）。 */
@@ -103,55 +105,69 @@ export function discussionBlocker(task: TaskRow): string | null {
 
 type GuestInput = { agentType?: unknown; executorId?: unknown; model?: unknown; reasoningEffort?: unknown };
 
-function guestsOf(raw: unknown, host: AgentType): DiscussionParticipant[] {
+async function participantsFor(raw: unknown, host: DiscussionParticipant, owner: string | null): Promise<DiscussionParticipant[]> {
   const list = Array.isArray(raw) ? raw as GuestInput[] : [];
   if (!list.length) throw new Error("先叫一个人来讨论");
   if (list.length > MAX_DISCUSSION_GUESTS) throw new Error(`最多再叫 ${MAX_DISCUSSION_GUESTS} 个人`);
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
   const guests = list.map((item): DiscussionParticipant => {
-    const agentType = item.agentType as AgentType;
-    if (!AGENT_TYPES.includes(agentType)) throw new Error(`认不出这个执行器：${String(item.agentType)}`);
-    // 同一种执行器在一条任务里只有一条会话：叫它来讨论，说话的就是这条任务的执行器自己。
-    if (agentType === host) throw new Error(`${agentType} 就是这条任务自己的执行器，叫别人来讨论`);
+    const agentType = item?.agentType as AgentType;
+    if (!AGENT_TYPES.includes(agentType)) throw new Error(`认不出这个执行器：${String(agentType)}`);
     return { agentType, executorId: text(item.executorId), model: text(item.model), reasoningEffort: text(item.reasoningEffort), host: false };
   });
-  if (new Set(guests.map((item) => item.agentType)).size !== guests.length) throw new Error("同一个执行器叫了两次");
-  return guests;
+  const order = speakingOrder([...guests, host]);
+  const repeated = order.filter((person) => order.some((other) => other !== person && other.agentType === person.agentType));
+  if (!repeated.length) return order;
+
+  const scope = await executorScopeForOwner(owner);
+  const targets = discussionTargets(repeated, scope.rows);
+  const conflict = duplicateDiscussionTarget(targets);
+  if (conflict) throw new Error(conflict);
+  // 同名 CLI 需要区分到具体配置。记下当时的名称，历史发言不随供应商改名。
+  repeated.forEach((person, index) => {
+    const { profile, model } = targets[index]!;
+    if ((person.executorId && profile?.id !== person.executorId) || (profile && profile.type !== person.agentType)) {
+      throw new Error(`请重新选择 ${person.agentType} 的执行器`);
+    }
+    if (!person.host) person.guestId = id();
+    person.executorId = profile?.id ?? null;
+    person.model = model;
+    const provider = profile?.providerName || (profile?.providerId ? profile.name : "官方");
+    person.label = `${person.agentType}@${provider} · ${model ?? "默认模型"}`;
+  });
+  const labels = repeated.map(discussionName);
+  repeated.forEach((person, index) => {
+    if (labels.indexOf(person.label!) !== labels.lastIndexOf(person.label!)) person.label += ` #${index + 1}`;
+  });
+  return order;
 }
 
-/** 别人在 `speaker` 上一段之后说的（第一轮恒为空：各写各的）。 */
-function spokenSince(turns: readonly TalkTurnRow[], speaker: string, before: number): SpokenSegment[] {
+/** 本场 before 段之前的发言，按身份取出每一方上次发言以后听到的内容。 */
+function spokenBefore(order: readonly DiscussionParticipant[], turns: readonly TalkTurnRow[], before: number, since?: string): SpokenSegment[] {
   const done = turns.filter((turn) => turn.status === "done" && turn.statement && turn.seq < before);
-  const last = done.filter((turn) => turn.side === speaker).at(-1)?.seq ?? 0;
-  return done.filter((turn) => turn.seq > last && turn.side !== speaker)
-    .map((turn) => ({ seq: turn.seq, speaker: turn.side, statement: turn.statement! }));
-}
-
-/** 本场 `before` 段之前说完的每一段（含说话人自己的）。 */
-function spokenBefore(turns: readonly TalkTurnRow[], before: number) {
-  return turns.filter((turn) => turn.status === "done" && turn.statement && turn.seq < before)
-    .map((turn) => ({ seq: turn.seq, speaker: turn.side, statement: turn.statement! }));
+  const last = since ? done.filter((turn) => turn.side === since).at(-1)?.seq ?? 0 : 0;
+  return done.filter((turn) => turn.seq > last)
+    .map((turn) => ({ seq: turn.seq, speaker: discussionSpeakerName(order, turn.side), statement: turn.statement! }));
 }
 
 /** 第 seq 段交给谁说、交给它什么话。第一轮（各写各的）一律不带别人的发言。 */
 export async function segmentPromptFor(taskId: string, talk: TalkRow, turn: TalkTurnRow): Promise<{ speaker: DiscussionParticipant; prompt: string }> {
   const order = participantsOf(talk);
-  const speaker = order.find((item) => item.agentType === turn.side)!;
+  const speaker = order.find((item) => discussionSide(item) === turn.side)!;
   const blind = isBlindSeq(turn.seq, order.length);
   const turns = blind ? [] : await talkTurnsOf(talk.id);
   const prompt = discussionSegmentPrompt({
     taskId, topic: talk.topic ?? "", order, rounds: roundsOf(talk), seq: turn.seq, total: totalOf(talk), speaker,
-    previous: blind ? [] : spokenSince(turns, speaker.agentType, turn.seq),
+    previous: blind ? [] : spokenBefore(order, turns, turn.seq, turn.side),
     background: backgroundOf(talk.background),
-    record: blind ? null : await writeSpokenRecord(taskId, talk.id, String(turn.seq), spokenBefore(turns, turn.seq)),
+    record: blind ? null : await writeSpokenRecord(taskId, talk.id, String(turn.seq), spokenBefore(order, turns, turn.seq)),
   });
   return { speaker, prompt };
 }
 
 /**
  * 这一段（或合稿）的回合怎么起：一律是旁路回合（任务状态、验收阶段、审查链原样不动），一律按参与者记下的那一套
- * 执行器配置起——主执行器也不例外，不跟着任务此刻的常设配置走。同一种执行器在一条任务里只有一条会话，所以
- * 主执行器续的还是任务自己那条，被叫来的人续它自己那条。
+ * 执行器配置起——主执行器也不例外，不跟着任务此刻的常设配置走。同类型客人按 guestId 各续各的，主执行器续任务会话。
  *
  * 第一轮（blind）：各方都还没见过发起时附的图和文件，一并带上；也不告诉它实时对话记录在哪——那里会有本场别人
  * 刚写的第一段，背景另给发起时截下的副本（提示词里）。
@@ -161,6 +177,7 @@ export function segmentTurnOptions(speaker: DiscussionParticipant, blind: boolea
     system: "run" as const,
     sideTurn: true,
     agent: speaker.agentType,
+    discussionGuestId: speaker.guestId,
     executorId: speaker.executorId,
     model: speaker.model,
     reasoningEffort: speaker.reasoningEffort,
@@ -171,10 +188,10 @@ export function segmentTurnOptions(speaker: DiscussionParticipant, blind: boolea
 /** 起一段：按这一段该谁说挑执行器与会话。 */
 async function launchSegment(task: TaskRow, talk: TalkRow, turn: TalkTurnRow): Promise<void> {
   const { speaker, prompt } = await segmentPromptFor(task.id, talk, turn);
-  await note(talk, "segment", `讨论第 ${turn.seq}/${totalOf(talk)} 段：轮到 ${speaker.agentType}。`);
+  await note(talk, "segment", `讨论第 ${turn.seq}/${totalOf(talk)} 段：轮到 ${discussionName(speaker)}。`);
   bus.publish({ type: "task.review", taskId: task.id });
   continueWhenIdle(task.id, prompt, segmentTurnOptions(speaker, isBlindSeq(turn.seq, participantsOf(talk).length), attachmentsOf(talk)),
-    (error) => failDiscussion(talk, turn, `${speaker.agentType} 第 ${turn.seq} 段没能起跑（${error}）`));
+    (error) => failDiscussion(talk, turn, `${discussionName(speaker)} 第 ${turn.seq} 段没能起跑（${error}）`));
 }
 
 /**
@@ -236,7 +253,7 @@ export async function startDiscussion(
         agentType: (task.agentType ?? "claude") as AgentType, executorId: task.executorId, model: task.model,
         reasoningEffort: task.reasoningEffort, host: true,
       };
-      const order = speakingOrder([...guestsOf(input.guests, host.agentType), host]);
+      const order = await participantsFor(input.guests, host, task.ownerUserId);
       if (await discussionHolds(taskId)) throw new Error("这条任务上已经在讨论了");
       const { activeDebateOf } = await import("./free-review-debate.js");
       if (await activeDebateOf(taskId)) throw new Error("审查意见辩论正在进行，说完再开讨论");
@@ -266,7 +283,7 @@ export async function startDiscussion(
         const lost = background.filter((item) => !item.path).length;
         await note(row, "start", `开始讨论：${pair(order)}，${discussionRoundsLabel(rounds)}。`
           + (lost ? `之前有 ${lost} 份对话记录读不到，讨论的背景里没有它们。` : ""));
-        await launchSegment(task, row, await openSegment(row, 1, speakerAt(order, 1).agentType));
+        await launchSegment(task, row, await openSegment(row, 1, discussionSide(speakerAt(order, 1))));
       });
       return { discussionId: talk.id };
     } finally {
@@ -295,9 +312,13 @@ export async function submitDiscussionStatement(
   // 交卷的必须是此刻这一回合（旁路回合、令牌对得上），而这一回合实际起跑的正是这一段该说的那一位——都读回合身份
   // （起跑时和令牌一起绑上的，turn-lock.ts `bindTurnToken`），不去会话表里按时间排谁最近。
   const current = turnIdentity(taskId);
-  const ours = !!current && current.role === "side" && !!current.token && current.token === caller.turnToken;
-  if (!ours || current!.agent !== turn.side) throw new Error(`这一段轮到 ${turn.side} 发言，只有它这一段的回合能交卷`);
-  const blind = isBlindSeq(turn.seq, participantsOf(talk).length);
+  const order = participantsOf(talk);
+  const speaker = speakerAt(order, turn.seq);
+  if (!current || current.role !== "side" || !current.token || current.token !== caller.turnToken
+    || current.agent !== speaker.agentType || current.discussionGuestId !== speaker.guestId || discussionSide(speaker) !== turn.side) {
+    throw new Error(`这一段轮到 ${discussionName(speaker)} 发言，只有它这一段的回合能交卷`);
+  }
+  const blind = isBlindSeq(turn.seq, order.length);
   const agreed = blind ? null : input.agreed === true;
   if (!await commitSegment(turn, { summary, statement, agreed })) throw new Error("这一段发言已经交过卷了");
   bus.publish({ type: "task.review", taskId });
@@ -316,9 +337,9 @@ async function finishTalking(task: TaskRow, talk: TalkRow, agreed: boolean, turn
   const host = order.find((item) => item.host)!;
   const prompt = discussionSynthesisPrompt({
     taskId: task.id, topic: talk.topic ?? "", order, rounds: roundsOf(talk), agreed, segments: said,
-    previous: spokenSince(turns, host.agentType, Number.MAX_SAFE_INTEGER),
+    previous: spokenBefore(order, turns, Number.MAX_SAFE_INTEGER, discussionSide(host)),
     background: backgroundOf(talk.background),
-    record: await writeSpokenRecord(task.id, talk.id, "synthesis", spokenBefore(turns, Number.MAX_SAFE_INTEGER)),
+    record: await writeSpokenRecord(task.id, talk.id, "synthesis", spokenBefore(order, turns, Number.MAX_SAFE_INTEGER)),
   });
   // 合稿也按主执行器发起时那一套配置写（同 segmentTurnOptions），不跟任务此刻的常设配置走。
   continueWhenIdle(task.id, prompt, segmentTurnOptions(host, false, []),
@@ -362,26 +383,26 @@ async function settleTalk(taskId: string, talk: TalkRow, turnOk: boolean): Promi
     return;
   }
   const turn = ending.turn;
+  const order = participantsOf(talk);
   if (ending.kind === "stopped") {
-    await failDiscussion(talk, turn, `${turn.side} 第 ${turn.seq} 段被停下或异常结束`);
+    await failDiscussion(talk, turn, `${discussionSpeakerName(order, turn.side)} 第 ${turn.seq} 段被停下或异常结束`);
     return;
   }
   if (ending.kind === "silent") {
-    await failDiscussion(talk, turn, `${turn.side} 第 ${turn.seq} 段说完没有交卷`);
+    await failDiscussion(talk, turn, `${discussionSpeakerName(order, turn.side)} 第 ${turn.seq} 段说完没有交卷`);
     return;
   }
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return;
-  const order = participantsOf(talk);
   const turns = await talkTurnsOf(talk.id);
   const agreed = discussionAgreed(turns.map((item) => ({ seq: item.seq, speaker: item.side, agreed: item.agreed, status: item.status })),
-    order.map((item) => item.agentType));
+    order.map(discussionSide));
   if (agreed || turn.seq >= totalOf(talk)) {
     await finishTalking(task, talk, agreed, turns);
     return;
   }
   const seq = turn.seq + 1;
-  const next = await openSegment(talk, seq, speakerAt(order, seq).agentType);
+  const next = await openSegment(talk, seq, discussionSide(speakerAt(order, seq)));
   await launchSegment(task, { ...talk, currentSeq: seq }, next);
 }
 
@@ -413,7 +434,7 @@ export async function discussionViews(taskId: string): Promise<TaskDiscussion[]>
       .map((item) => ({ agentType: item.agentType, role: item.role })),
     turns: (await talkTurnsOf(talk.id)).map((turn) => ({
       seq: turn.seq,
-      speaker: turn.side as AgentType,
+      speaker: turn.side,
       summary: turn.summary ?? null,
       statement: turn.statement ?? "",
       agreed: turn.agreed ?? null,

@@ -3,8 +3,8 @@
 // 盯的是：
 // ① 右边那一格叫「审议」，不再有叫「审查」的格；只有讨论、没有审查时，那一格里照样有这一场；
 // ② 发起：@ 一个人、选「讨论」——发送键写「开始讨论」、占位写「要讨论什么…」；轮数那一段点一下换一档、下次记得；
-//    「和谁」那一段多选，再勾一个就是三方（中间不再摆一个人的模型）；@ 这条任务自己的执行器时「讨论」按不动；
-//    `/讨论` 叫上次那个人、停在「讨论」（上次那个是自己就开选人菜单，菜单里不列自己）；任务正在跑时「开始讨论」按不动、说清为什么；发出去的是话题、轮数和叫的人；
+//    同一智能体可以重复添加，按位置配置模型和供应商，完全相同的配置挡在发送前；
+//    `/讨论` 叫上次那个人、停在「讨论」；任务正在跑时「开始讨论」按不动、说清为什么；发出去的是话题、轮数和叫的人；
 // ③ 会话里一场一颗气泡、跟在你发起时那一句后面（那一句带着发起时附的文件；发起时读不到的旧记录在展开、审议格、
 //    完整记录三处都写一句），段间流水一条不留；四种此刻（一段都
 //    没交卷 / 在说 / 说完 / 断了）各写各的；在说时展开前后，谁在说第几段都在气泡下面；
@@ -17,6 +17,8 @@ import { waitUntil } from "./wait-until.mjs";
 const PROFILES = [
   { id: "profile-codex", name: "codex@local", type: "codex", isDefault: true },
   { id: "profile-claude", name: "claude@local", type: "claude", isDefault: true },
+  { id: "codex-a", name: "codex-a", type: "codex", providerId: "a" },
+  { id: "codex-b", name: "codex-b", type: "codex", providerId: "b" },
   { id: "profile-gemini", name: "gemini@local", type: "gemini", isDefault: true },
 ];
 
@@ -38,6 +40,9 @@ try {
     const path = new URL(request.url()).pathname.replace(/^\/api/, "");
     const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/agents") return json(PROFILES);
+    if (path === "/llm-providers") return json(["a", "b"].map((id) => ({
+      id, name: `供应商${id}`, modelListMode: "pinned", pinnedModels: ["same-model"], model: "same-model",
+    })));
     // @ 菜单也在查文件（引用文件那一半）：给它一个空的结果，别拿通配的 [] 让它读不出 hits。
     if (/\/file-(search|dir)$/.test(path)) return json({ hits: [], more: false });
     let match = /^\/tasks\/([^/]+)\/free-workflow$/.exec(path);
@@ -104,10 +109,10 @@ try {
   await key("start", "codex", "讨论").click();
   assert.match(await scope("start").getByRole("button", { name: /^来回几轮：/ }).innerText(), /3 轮/, "轮数记得上次选的");
   await scope("start").getByRole("button", { name: /^和谁讨论：codex/ }).click();
-  const menu = page.getByRole("menu", { name: "和谁讨论" });
+  const menu = page.getByRole("dialog", { name: "和谁讨论" });
   await menu.waitFor();
-  assert.equal(await menu.getByRole("menuitemcheckbox", { name: /claude/ }).getAttribute("aria-disabled"), "true", "这条任务自己的执行器在单子里按不动");
-  await menu.getByRole("menuitemcheckbox", { name: /gemini/ }).click();
+  await menu.getByRole("button", { name: "添加 claude" }).waitFor();
+  await menu.getByRole("button", { name: "添加 gemini" }).click();
   await page.keyboard.press("Escape");
   assert.match(await scope("start").getByRole("button", { name: /^和谁讨论：/ }).getAttribute("aria-label"), /^和谁讨论：codex、gemini/, "三方");
   assert.equal(await scope("start").getByRole("button", { name: /^模型：/ }).count(), 0, "叫了两个人：中间不摆一个人的模型");
@@ -116,9 +121,29 @@ try {
   await waitUntil(() => started.length === 2, "三方发出去");
   assert.deepEqual(started[1].body.guests.map((guest) => guest.agentType), ["codex", "gemini"]);
 
-  // ② @ 这条任务自己的执行器：「讨论」按不动。
-  await call("start", "", "claude");
-  assert.equal(await key("start", "claude", "讨论").getAttribute("aria-disabled"), "true", "和自己讨论没有意义");
+  // 同一 CLI、同名模型、不同供应商。验证两个选择器的状态和最终请求。
+  await call("start", "比较供应商 ", "codex");
+  await key("start", "codex", "讨论").click();
+  await scope("start").getByRole("button", { name: /^和谁讨论：codex/ }).click();
+  await menu.getByRole("button", { name: "添加 codex" }).click();
+  assert.equal(await send.isDisabled(), true, "同一套默认配置不能发两份");
+  for (const [index, provider] of [[1, "a"], [2, "b"]]) {
+    const guest = menu.getByRole("group", { name: `参与者 ${index}：codex` });
+    await guest.getByRole("button", { name: /^模型：/ }).click();
+    await page.getByRole("listbox", { name: "可选模型" }).locator("section").filter({ hasText: `供应商${provider}` })
+      .getByRole("option", { name: /same-model/ }).click();
+    await guest.getByRole("button", { name: new RegExp(`供应商${provider} · same-model`) }).waitFor();
+  }
+  await scope("start").getByRole("button", { name: /^和谁讨论：codex、codex/ }).click();
+  await menu.waitFor({ state: "detached" });
+  await send.click();
+  await waitUntil(() => started.length === 3, "同智能体三方发出去");
+  assert.deepEqual(started[2].body.guests.map((guest) => [guest.agentType, guest.executorId, guest.model]),
+    [["codex", "codex-a", "same-model"], ["codex", "codex-b", "same-model"]]);
+  await waitUntil(async () => (await input("start").inputValue()) === "", "同智能体发完清空");
+  await call("start", "同类型讨论 ", "claude");
+  await key("start", "claude", "讨论").click();
+  assert.equal(await send.isDisabled(), true, "这条任务自己的配置已在讨论中");
   await scope("start").getByRole("button", { name: "不叫 claude 了" }).click();
 
   // ② `/讨论`：叫上次那个人，停在「讨论」，后面的话留在框里。
@@ -129,18 +154,14 @@ try {
   assert.equal(await input("start").inputValue(), "再谈一轮");
   await scope("start").getByRole("button", { name: "不叫 codex 了" }).click();
 
-  // ② `/讨论`，上次叫的是这条任务自己的执行器（别的任务里叫过它）：开选人菜单，菜单里没有它——列着它、
-  //    回车一按就落到「只能派出去」；选另一个人，停在「讨论」。
+  // 上次叫的与主执行器同类型时，也照常进入讨论。
   await page.evaluate(() => localStorage.setItem("navi:reply-call", JSON.stringify({ last: "claude", byAgent: {} })));
   await input("start").fill("/讨论");
   await scope("start").getByRole("option", { name: /\/讨论/ }).waitFor();
   await input("start").press("Enter");
-  await scope("start").getByRole("option", { name: /@codex/ }).waitFor();
-  assert.equal(await scope("start").getByRole("option", { name: /@claude/ }).count(), 0, "讨论选人不列自己");
-  await input("start").press("Enter");
-  await row("start", "codex").waitFor();
-  assert.equal(await key("start", "codex", "讨论").getAttribute("aria-pressed"), "true", "回车选中的人停在讨论");
-  await scope("start").getByRole("button", { name: "不叫 codex 了" }).click();
+  await row("start", "claude").waitFor();
+  assert.equal(await key("start", "claude", "讨论").getAttribute("aria-pressed"), "true");
+  await scope("start").getByRole("button", { name: "不叫 claude 了" }).click();
 
   // ② 任务正在跑：按不动，说清为什么。
   await call("busy", "现在谈 ", "codex");
@@ -246,7 +267,7 @@ try {
   await call("start", "", "codex");
   await key("start", "codex", "讨论").click();
   await scope("start").getByRole("button", { name: /^和谁讨论：/ }).click();
-  await page.getByRole("menu", { name: "和谁讨论" }).getByRole("menuitemcheckbox", { name: /gemini/ }).click();
+  await page.getByRole("dialog", { name: "和谁讨论" }).getByRole("button", { name: "添加 gemini" }).click();
   await page.keyboard.press("Escape");
   for (const name of ["start", "failed"]) {
     const overflow = await scope(name).evaluate((el) => el.scrollWidth - el.clientWidth);
