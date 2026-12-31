@@ -6,20 +6,34 @@ struct ReviewRounds: View {
     var taskId: String
     var rounds: [ReviewRound]
     var api: API
+    /// 之前那几轮摆出来没有。平时只摆最近一轮：这一块在最底下，全摆开会把最新那句话顶出屏幕。
     @State private var all = false
-
-    /// 审过好几轮的只摆最近一轮：这一块在最底下，全摆开会把最新那句话顶出屏幕。
-    private var shown: [ReviewRound] { all ? rounds : rounds.suffix(1) }
+    /// 人自己开合过的那几轮。
+    @State private var opened: [String: Bool] = [:]
+    @State private var headHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 8) {
             if rounds.count > 1 {
-                Button(all ? "收起之前的审查" : "之前还有 \(rounds.count - 1) 轮审查") { all.toggle() }
-                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, minHeight: 36)
+                Fold(open: $all) { toggle in
+                    VStack(spacing: 8) {
+                        Button(action: toggle) {
+                            Text(all ? "收起之前的审查" : "之前还有 \(rounds.count - 1) 轮审查").font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
+                                .frame(maxWidth: .infinity, minHeight: 36).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .background(Theme.background)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headHeight = $0 }
+                        .pinned()
+                        if all { ForEach(rounds.dropLast(), content: card).environment(\.foldCeiling, headHeight) }
+                    }
+                }
             }
-            ForEach(shown) { RoundCard(taskId: taskId, round: $0, api: api) }
+            ForEach(rounds.suffix(1), content: card)
         }
     }
+
+    private func card(_ round: ReviewRound) -> some View { RoundCard(taskId: taskId, round: round, api: api, picked: $opened[round.id]) }
 
     /// 点开过的截图落成的临时文件（系统的预览只认文件）。
     static let shots = FileManager.default.temporaryDirectory.appending(path: "review")
@@ -30,11 +44,11 @@ private struct RoundCard: View {
     var taskId: String
     var round: ReviewRound
     var api: API
-    @State private var open: Bool?
+    @Binding var picked: Bool?
     @State private var shown: URL?
 
     /// 还在审的摊开，让人跟着看；人自己点过就听人的。
-    private var isOpen: Bool { open ?? (round.verdict == .running) }
+    private var open: Bool { picked ?? (round.verdict == .running) }
 
     private var color: Color {
         switch round.verdict {
@@ -46,39 +60,44 @@ private struct RoundCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { open = !isOpen } label: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(round.title).font(.subheadline.weight(.medium))
-                        if let reviewer = round.reviewer { Text(reviewer).font(.caption).foregroundStyle(Theme.faint).lineLimit(1) }
-                    }
-                    Spacer()
-                    Text(round.label).font(.footnote.weight(.medium)).foregroundStyle(color).multilineTextAlignment(.trailing)
-                    Image(systemName: isOpen ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(Theme.faint)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 7).frame(minHeight: 48).contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            if isOpen {
-                VStack(alignment: .leading, spacing: 12) {
-                    if round.report.trimmed.isEmpty {
-                        Text(round.missing).font(.footnote).foregroundStyle(Theme.muted)
-                    } else { MarkdownView(blocks: Markdown.parse(round.report)) }
-                    if let said = round.said { Text(said).font(.footnote).foregroundStyle(Theme.muted) }
-                    if !round.screenshots.isEmpty {
-                        ScrollView(.horizontal) {
-                            LazyHStack(spacing: 8) { ForEach(round.screenshots, id: \.self) { Shot(taskId: taskId, round: round, name: $0, api: api, shown: $shown) } }
+        Fold(open: Binding { open } set: { picked = $0 }) { toggle in
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: toggle) {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(round.title).font(.subheadline.weight(.medium))
+                            if let reviewer = round.reviewer { Text(reviewer).font(.caption).foregroundStyle(Theme.faint).lineLimit(1) }
                         }
-                        .scrollIndicators(.hidden).frame(height: 86)
+                        Spacer()
+                        Text(round.label).font(.footnote.weight(.medium)).foregroundStyle(color).multilineTextAlignment(.trailing)
+                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption2).foregroundStyle(Theme.faint)
                     }
-                    if round.expired > 0 { Text("\(round.expired) 张截图过了保留期，已经删掉").font(.footnote).foregroundStyle(Theme.faint) }
+                    .padding(.horizontal, 14).padding(.vertical, 7).frame(minHeight: 48).contentShape(.rect)
                 }
-                .padding(14)
-                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+                .buttonStyle(.plain)
+                .accessibilityValue(open ? "已展开" : "已收起")
+                .background(Theme.panel)
+                .overlay(alignment: .bottom) { if open { Rectangle().fill(Theme.line).frame(height: 1) } }
+                .pinned()
+                if open {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if round.report.trimmed.isEmpty {
+                            Text(round.missing).font(.footnote).foregroundStyle(Theme.muted)
+                        } else { MarkdownView(blocks: Markdown.parse(round.report)) }
+                        if let said = round.said { Text(said).font(.footnote).foregroundStyle(Theme.muted) }
+                        if !round.screenshots.isEmpty {
+                            ScrollView(.horizontal) {
+                                LazyHStack(spacing: 8) { ForEach(round.screenshots, id: \.self) { Shot(taskId: taskId, round: round, name: $0, api: api, shown: $shown) } }
+                            }
+                            .scrollIndicators(.hidden).frame(height: 86)
+                        }
+                        if round.expired > 0 { Text("\(round.expired) 张截图过了保留期，已经删掉").font(.footnote).foregroundStyle(Theme.faint) }
+                    }
+                    .padding(14)
+                }
             }
         }
-        .background(Theme.panel, in: .rect(cornerRadius: 16))
+        .background(Theme.panel).clipShape(.rect(cornerRadius: 16))
         .quickLookPreview($shown)
     }
 }

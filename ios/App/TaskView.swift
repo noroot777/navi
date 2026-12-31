@@ -122,9 +122,13 @@ struct TaskView: View {
 
     private func talk(_ task: TaskItem) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            // 只有会话那一行行是懒的：没画过的行按画过的估高，几屏高的需求、审查混在里面，估出来的高度会来回跳。
+            VStack(alignment: .leading, spacing: 0) {
                 if let body = model.body, !body.trimmed.isEmpty { Brief(text: body) { selecting = Selecting(text: $0) } }
-                ForEach(model.lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
+                }
+                .growsAbove()
                 if let echo = model.echo { UserLine(text: echo.text) { selecting = Selecting(text: $0) }.opacity(0.6) }
                 if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
                 else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
@@ -144,6 +148,7 @@ struct TaskView: View {
         // 打开就在最新那句；停在底下时跟着往下走，翻回去看的时候不打扰。
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.top, for: .alignment)
+        .holdsFolds($scroll)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refresh() }
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }
@@ -242,18 +247,25 @@ private struct Brief: View {
     private var long: Bool { text.count > 220 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 6 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MarkdownView(blocks: blocks)
-                .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
-                .clipped()
-                .contentShape(.rect)
-                .onLongPressGesture { select(text) }
-            if long {
-                Button(open ? "收起" : "展开全文") { open.toggle() }
-                    .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 28)
+        Fold(open: $open) { toggle in
+            VStack(alignment: .leading, spacing: 0) {
+                MarkdownView(blocks: blocks)
+                    .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
+                    .clipped()
+                    .contentShape(.rect)
+                    .onLongPressGesture { select(text) }
+                if long {
+                    Button(action: toggle) {
+                        Text(open ? "收起" : "展开全文").font(.footnote.weight(.medium)).foregroundStyle(Theme.muted)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .background(Theme.raised)
+                    .pinned(to: .bottom)
+                }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
+        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, long ? 4 : 12)
         .background(Theme.raised, in: .rect(cornerRadius: 16))
         .task(id: text) { blocks = Markdown.parse(text) }
     }
