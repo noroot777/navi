@@ -87,7 +87,7 @@ struct QuestionCard: View {
         typing.wrappedValue = false
         Task {
             if let notice = await model.answer(answer) { app.notice = notice }
-            else { keys.forEach { desk.drafts[$0] = "" }; _ = tray.take() }
+            else { keys.forEach { desk.drafts[$0] = "" }; Tray.release(tray.take()) }
             sending = false
         }
     }

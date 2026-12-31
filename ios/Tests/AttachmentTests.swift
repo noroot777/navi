@@ -324,6 +324,63 @@ struct TrayTests {
         #expect(try await mine.files.look(file, local: URL(filePath: "/nowhere/图.png"), mine.api)?.original == mine.files.held(file))
     }
 
+    @Test func 换个地方或换个人再回来没传上的还能接着传() async throws {
+        let (mac, server, _, _) = await open(), notes = NaviCore.Shelf()
+        // 换连接：旧的那个扔掉，照新账号开一个，草稿都在同一个架子上（AppModel.connect）。
+        func connect(_ url: String, _ user: String, uploading: @escaping Uploading) -> Desk {
+            let account = Account(url: url, credential: "k", viaHub: false, user: user)
+            let api = API(client: Client(base: url, transport: { try await mac.answer($0) }, uploading: uploading))
+            return Desk(api: api, drafts: notes.drafts(account, nil))
+        }
+        for key in ["reply:t", "new-task", "answer:t"] {
+            var desk: Desk? = connect("http://a", "甲") { _, _, _ in throw URLError(.networkConnectionLost) }
+            await desk!.drafts.tray(key).add([text("甲.txt")], to: desk!)?.value
+            let original = try #require(desk!.drafts.tray(key).items[0].file)
+            #expect(desk!.drafts.tray(key).items[0].failure == "网络不通")
+            for (url, user) in [("http://b", "甲"), ("http://a", "乙")] {
+                desk = connect(url, user) { _, body, _ in try await server.take(body) }
+                #expect(desk!.drafts.tray(key).isEmpty, "别处看不到这份草稿")
+            }
+            desk = connect("http://a", "甲") { _, body, _ in try await server.take(body) }
+            let tray = desk!.drafts.tray(key)
+            #expect(FileManager.default.fileExists(atPath: original.path(percentEncoded: false)))
+            await tray.retry(tray.items[0].id, to: desk!)?.value
+            #expect(tray.settled && tray.paths.count == 1 && tray.trouble == nil, "\(key)")
+        }
+        #expect(await server.names == ["甲.txt", "甲.txt", "甲.txt"])
+    }
+
+    @Test func 原件跟着草稿走看过的跟着连接走() async throws {
+        func there(_ file: URL?) -> Bool { file.map { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) } ?? false }
+        let (mac, _, desk, model) = await open()
+        await model.tray.add([text("甲.txt"), text("乙.txt")], to: desk)?.value
+        let files = model.tray.items.map(\.file), sent = AttachedFile(model.tray.paths[1], uploads: desk.uploads)
+        #expect(files.allSatisfy(there))
+        model.tray.remove(model.tray.items[0].id)
+        #expect(!there(files[0]) && there(files[1]))
+        await mac.fail("POST /tasks/t/reply", 409)
+        _ = await model.send()
+        #expect(there(files[1]) && model.ready, "没发成，原件还在")
+        await mac.fail("POST /tasks/t/reply", nil)
+        #expect(await model.send() == nil)
+        #expect(!there(files[1]) && desk.files.held(sent) != nil, "发出去了：原件删掉，看的那份还在")
+
+        // 连接扔掉，看过的跟着删；断开，草稿和原件一起删。
+        var other: Desk? = Desk(api: desk.api, drafts: desk.drafts)
+        await other!.learnUploads()
+        await mac.put("/uploads/abcdefghijkl-b.txt", "字")
+        let seen = try await other!.files.get(AttachedFile("\(Self.root)/abcdefghijkl-b.txt", uploads: other!.uploads), desk.api)
+        #expect(there(seen))
+        other = nil
+        #expect(!there(seen))
+        let notes = NaviCore.Shelf(), tray = notes.drafts(Account(url: "http://a", credential: "k", viaHub: false), nil).tray("reply:t")
+        await tray.add([text("丙.txt")], to: desk)?.value
+        let last = tray.items[0].file
+        #expect(there(last))
+        notes.forgetDrafts()
+        #expect(!there(last) && tray.isEmpty)
+    }
+
     @Test func 没加上的不留下拷贝() async throws {
         let (_, _, desk, model) = await open()
         nonisolated(unsafe) var copies: [URL] = []

@@ -23,6 +23,7 @@ mkdirSync(join(root, "repo"));
 const { db, dbClient, ensureSchema } = await import("../src/db/index.js");
 const { projects, tasks, scheduledMessages } = await import("../src/db/schema.js");
 const { replyToTask } = await import("../src/task-reply.js");
+const { deleteTaskCompletely } = await import("../src/task-delete-routes.js");
 const { isTurnClaimed } = await import("../src/runs.js");
 const { ClaudeExecutor } = await import("../src/executors/claude.js");
 await ensureSchema();
@@ -130,6 +131,18 @@ try {
   await dbClient.execute("UPDATE request_receipts SET status = NULL, body = NULL WHERE request_id = 'reply:done::k-command'");
   assert.equal((await reply("done", command)).status, 409);
   assert.equal((await reply("done", command)).body.command, true, "说过一回，人还要发就照发");
+
+  // ── 过了回执的保留期：斜杠命令只有回执认得出，它不过期；普通的一句到期就收掉，靠自己的行 ──────
+  const real = Date.now;
+  Date.now = () => real() + 26 * 60 * 60_000;
+  try { await reply("busy", { text: "两天后的一句", clientKey: "k-later" }); } finally { Date.now = real; }
+  const left = async (task: string, key: string) => (await dbClient.execute({ sql: "SELECT 1 FROM request_receipts WHERE request_id = ?", args: [`reply:${task}::${key}`] })).rows.length;
+  assert.deepEqual([await left("busy", "t-queued"), await left("done", "k-command")], [0, 1]);
+  assert.deepEqual(await reply("done", command), first, "隔多久再来都不执行第二遍");
+  const sent = (await rows("busy", "t-queued"))[0]!.id;
+  assert.equal((await reply("busy", { text: "看看这张图", attachments: ["/x/图.png"], clientKey: "t-queued" })).body.message!.id, sent);
+  await deleteTaskCompletely("done");
+  assert.equal(await left("done", "k-command"), 0, "任务删了，它的回执一起删");
 
   console.log("PASS 同一把凭据的回复只收一次");
 } finally {

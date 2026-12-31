@@ -103,16 +103,17 @@ export async function loadReceipt(id: string): Promise<Stored | null> {
   };
 }
 
-export async function beginReceipt(id: string, fingerprint: string, method: string, target: string): Promise<void> {
+/** `keep` = 不过期：除了这一行没有别处认得出它做过（斜杠命令，见 reply-once.ts），随任务一起删。 */
+export async function beginReceipt(id: string, fingerprint: string, method: string, target: string, keep = false): Promise<void> {
   const now = Date.now();
   if (now - prunedAt > 60 * 60_000) {
     prunedAt = now;
-    await execute({ sql: "DELETE FROM request_receipts WHERE started_at < ?", args: [new Date(now - KEEP_MS).toISOString()] });
+    await execute({ sql: "DELETE FROM request_receipts WHERE started_at < ? AND keep = 0", args: [new Date(now - KEEP_MS).toISOString()] });
   }
   await execute({
-    sql: "INSERT INTO request_receipts (request_id, fingerprint, method, path, owner, started_at) VALUES (?, ?, ?, ?, ?, ?)"
+    sql: "INSERT INTO request_receipts (request_id, fingerprint, method, path, owner, started_at, keep) VALUES (?, ?, ?, ?, ?, ?, ?)"
       + " ON CONFLICT(request_id) DO UPDATE SET owner = excluded.owner, started_at = excluded.started_at",
-    args: [id, fingerprint, method, target, INSTANCE_ID, new Date(now).toISOString()],
+    args: [id, fingerprint, method, target, INSTANCE_ID, new Date(now).toISOString(), keep ? 1 : 0],
   });
 }
 

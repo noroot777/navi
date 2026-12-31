@@ -6,10 +6,10 @@
 //
 // 认得出「收过」靠两样，都在库里，跨得过重启：
 //  · 那句话自己的行（scheduled_messages.client_key）。它就是「收下」那一笔写的，发出去、取消了也还在；
-//  · 请求回执（request_receipts，借它的一行，号里带冒号，跟请求号撞不上）。斜杠命令不落行，凭它；它还记着上回答的
+//  · 请求回执（request_receipts，借它的一行，号里带冒号，跟请求号撞不上）。斜杠命令不落行，凭它，所以它那一行不过期；它还记着上回答的
 //    原话。没收下的（非 2xx、抛错）不占凭据，改好了照样能再发。
 // 同一把凭据的几次请求在本进程里排队：一份库只有一个 Navi 在用（singleton.ts），这样就没有缝。
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { AgentType, ScheduledMessage } from "@navi/shared";
 import type { Context } from "hono";
 import { createHash } from "node:crypto";
@@ -22,6 +22,10 @@ import { answerReceipt, beginReceipt, dropReceipt, loadReceipt } from "./request
 type Row = typeof scheduledMessages.$inferSelect;
 
 const running = new Map<string, Promise<void>>();
+const replyPath = (taskId: string) => `/api/tasks/${taskId}/reply`;
+
+/** 删任务时一起删：不过期的那些没有别人收。 */
+export const dropReplyReceipts = (taskId: string) => db.run(sql`DELETE FROM request_receipts WHERE path = ${replyPath(taskId)} AND keep = 1`);
 
 export function toScheduledMessage(r: Row): ScheduledMessage {
   return {
@@ -58,11 +62,12 @@ export async function replyOnce(
       return c.json(row.status === "sent" || neverWaited(row) ? { started: true } : { scheduled: true, message: toScheduledMessage(row) }, 202);
     }
     // 一句话收下了一定有行；斜杠命令没有，执行到一半服务停了就说不准。照实说一回，人看过了还要发就照发。
-    if (stored && said.text.startsWith("/")) {
+    const command = said.text.startsWith("/");
+    if (stored && command) {
       await dropReceipt(id);
       return c.json({ error: "上回发这条命令时 Navi 正好停了，不确定执行了没有。先看看会话，要再执行就再发一次", outcome: "unknown" }, 409);
     }
-    await beginReceipt(id, content, "POST", `/api/tasks/${said.taskId}/reply`);
+    await beginReceipt(id, content, "POST", replyPath(said.taskId), command);
     let response: Response;
     try { response = await accept(); } catch (error) {
       await dropReceipt(id);

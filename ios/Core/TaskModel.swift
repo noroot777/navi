@@ -248,7 +248,7 @@ final class TaskModel {
         desk.drafts.unsure[draftKey] = nil
         guard draft.trimmed == last.text, tray.paths == last.paths, tray.settled else { return }
         draft = ""
-        _ = tray.take()
+        Tray.release(tray.take())
     }
 
     /// 带这个凭据的那一句到了电脑没有：不是在会话里，就是还排着。
@@ -281,6 +281,7 @@ final class TaskModel {
         do {
             if last != nil, try await landed(key) {
                 desk.drafts.unsure[draftKey] = nil
+                Tray.release(files)
                 await reload()
                 return nil
             }
@@ -293,6 +294,7 @@ final class TaskModel {
                 result = try await api.reply(id, text, attachments: paths, at: at, key: key)
             }
             desk.drafts.unsure[draftKey] = nil
+            Tray.release(files)
             if result.command == true {
                 echo = nil
                 // 写进会话的那一份要把会话重读一遍才看得到。
@@ -309,6 +311,7 @@ final class TaskModel {
                 desk.drafts.unsure[draftKey] = Drafts.Unsure(key: key, text: text, paths: paths)
                 if (try? await landed(key)) == true {
                     desk.drafts.unsure[draftKey] = nil
+                    Tray.release(files)
                     await reload()
                     return nil
                 }

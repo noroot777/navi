@@ -50,7 +50,7 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
-  Picture / Upload / Tray 附件：图片先转好压好、去掉位置，再一个个传；传完才算数，跟着那份草稿走
+  Picture / Upload / Tray 附件：图片先转好压好、去掉位置，再一个个传；传完才算数；原件归那份草稿，换了连接再回来还在
   Attachment              从会话原文里认出附件，取回来存成临时文件，看过的不再取；换电脑、换人各存各的
 App/    界面
   AppModel                现在连着哪儿；地址和凭证在钥匙串

@@ -14,7 +14,7 @@ final class Tray {
         var id = UUID().uuidString
         var name: String
         var image: Bool
-        /// 手机上的那一份；从待发送里撤回来的没有。
+        /// 手机上的原件，归这份草稿：发出去、去掉、丢掉草稿才删。从待发送里撤回来的没有，要看就去电脑上取。
         var file: URL?
         var state = State.waiting
 
@@ -79,9 +79,16 @@ final class Tray {
 
     private func drop(_ id: String) {
         picks[id] = nil
-        if let ready = made.removeValue(forKey: id) { Picture.discard(ready.file) }
+        made[id] = nil
+        Self.release(items.filter { $0.id == id })
         items.removeAll { $0.id == id }
     }
+
+    /// 草稿不要了：在传的断掉，原件删掉。
+    func clear() { items.map(\.id).forEach(remove) }
+
+    /// 这几份不再是谁的草稿：删掉手机上的原件。
+    static func release(_ items: [Item]) { items.compactMap(\.file).forEach(Picture.discard) }
 
     private func line(up id: String, _ desk: Desk) {
         let prepared = lastPrepare, uploaded = lastUpload
@@ -126,17 +133,16 @@ final class Tray {
         do {
             let uploaded = try await flight.value
             await desk.learnUploads()
-            let kept = await desk.files.keep(ready.file, as: AttachedFile(uploaded.path, uploads: desk.uploads))
-            update(id) { $0.file = kept; $0.state = .ready(uploaded.path) }
+            await desk.files.keep(ready.file, as: AttachedFile(uploaded.path, uploads: desk.uploads))
+            update(id) { $0.state = .ready(uploaded.path) }
             picks[id] = nil
             made[id] = nil
-            if kept != ready.file { Picture.discard(ready.file) }
         } catch { update(id) { $0.state = .failed(error.said) } }
     }
 
     // MARK: 发出去、放回来
 
-    /// 跟着这一句走了。
+    /// 跟着这一句走了。原件先留着，没发成还要放回来；发成了用 `release`。
     func take() -> [Item] {
         defer { items = []; refused = [] }
         return items
@@ -144,14 +150,15 @@ final class Tray {
 
     /// 没发成，或者从待发送里撤回来：排在后来又加的前面，同一份只留一个。
     func putBack(_ back: [Item]) {
-        let paths = Set(back.compactMap(\.path))
-        items = back + items.filter { $0.path.map(paths.contains) != true }
+        let paths = Set(back.compactMap(\.path)), twice = items.filter { $0.path.map(paths.contains) == true }
+        Self.release(twice)
+        items = back + items.filter { !twice.contains($0) }
     }
 
     func putBack(_ paths: [String], from desk: Desk) {
         putBack(paths.map { path in
             let file = AttachedFile(path, uploads: desk.uploads)
-            return Item(name: file.name, image: file.image, file: desk.files.held(file), state: .ready(path))
+            return Item(name: file.name, image: file.image, state: .ready(path))
         })
     }
 }

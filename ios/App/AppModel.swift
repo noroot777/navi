@@ -43,12 +43,11 @@ final class AppModel {
         path = []
     }
 
-    /// 换了个地方，或者换了个人，上回看到哪儿就不作数了。
+    /// 换了个地方，或者换了个人，上回看到哪儿就不作数了。那边写了一半的草稿和附件留着，回去还能接着发。
     private func forget() {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]
         ReviewRounds.forgetShots()
-        AttachmentFiles.forget()
     }
 
     /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。
@@ -64,6 +63,7 @@ final class AppModel {
         Vault.clear()
         forget()
         shelf.forgetDrafts()
+        AttachmentFiles.forget()
         connection = nil
         path = []
     }

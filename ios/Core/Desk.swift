@@ -236,6 +236,14 @@ final class Drafts {
         return made
     }
 
+    /// 都不要了，附件的原件一起删。
+    func clear() {
+        trays.values.forEach { $0.clear() }
+        texts = [:]
+        trays = [:]
+        unsure = [:]
+    }
+
     /// 发成了，扔掉发出去的那一份；应答来之前又改成了别的就留着。
     func sent(_ key: String, _ text: String) {
         if texts[key] == text { texts[key] = nil }

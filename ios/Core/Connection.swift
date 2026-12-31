@@ -166,5 +166,8 @@ final class Shelf {
     }
 
     /// 人自己断开了：下一个连进来的可能是别人。
-    func forgetDrafts() { shelves = [:] }
+    func forgetDrafts() {
+        shelves.values.forEach { $0.clear() }
+        shelves = [:]
+    }
 }

@@ -65,9 +65,10 @@ struct AttachedFile: Codable, Equatable, Sendable {
 
 /// 取回来看过的附件，在临时目录里留一份，缩略图留在内存里。上传时起的名字里带编号，同名就是同一份，取过不再取。
 ///
-/// 每个 `Desk` 一份，各用各的目录：换一台电脑、换一个人登录就是新的一份，别处看过的不会冒充这里的。
+/// 每个 `Desk` 一份，各用各的目录，`Desk` 不在了就跟着删：换一台电脑、换一个人登录就是新的一份，别处看过的不会冒充这里的。
+/// 只是看的缓存，丢了再取。草稿要发的原件不在这里，归 `Tray`。
 actor AttachmentFiles {
-    /// 这台手机上附件的全部落脚处；断开、下次打开应用时整个删掉。
+    /// 这台手机上附件的全部落脚处，看过的和草稿里的都在；草稿一起不要的时候（断开、下次打开应用）才整个删掉。
     static let root = FileManager.default.temporaryDirectory.appending(path: "attachments")
     static func forget() { try? FileManager.default.removeItem(at: root) }
 
@@ -81,6 +82,7 @@ actor AttachmentFiles {
     private var gone: Set<String> = []
 
     init() { small.countLimit = 200 }
+    deinit { try? FileManager.default.removeItem(at: folder) }
 
     /// 文件名写成给人看的那个：系统的预览拿它当标题。
     private nonisolated func place(_ file: AttachedFile, _ uploaded: String) -> URL { folder.appending(path: uploaded).appending(path: file.name) }
@@ -133,10 +135,10 @@ actor AttachmentFiles {
         return Look(original: original, small: made)
     }
 
-    /// 刚从这台手机传上去的，不用再取一遍。
-    func keep(_ local: URL, as file: AttachedFile) -> URL {
-        guard let place = file.uploaded.map({ place(file, $0) }) else { return local }
+    /// 刚从这台手机传上去的，留一份，不用再取一遍。原件不动。
+    func keep(_ local: URL, as file: AttachedFile) {
+        guard let place = file.uploaded.map({ place(file, $0) }) else { return }
         try? FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
-        return (try? FileManager.default.moveItem(at: local, to: place)) == nil ? local : place
+        try? FileManager.default.copyItem(at: local, to: place)
     }
 }

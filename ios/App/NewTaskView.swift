@@ -183,7 +183,7 @@ struct NewTaskView: View {
                 // 任务已经在了：后面哪一步没成都照样进去，说清差了什么，不留在这儿让人再建一条。
                 let made = try await desk.place(order)
                 desk.drafts.sent(Self.bodyKey, written)
-                _ = tray.take()
+                Tray.release(tray.take())
                 desk.projectId = project.id
                 await desk.refresh()
                 onCreated(made.task.id, made.notice)
