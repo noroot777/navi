@@ -15,16 +15,14 @@ import type { MachineState } from "./machineSession";
 const CLEARED = {
   online: false, hubOffline: null, projects: [], projectId: null, tasks: [], groups: [],
   machine: null, machines: null, choosing: undefined, machinesProblem: null,
-  loaded: false, linkProblem: null,
+  loaded: false, linkProblem: null, moving: {},
 };
 
 /** 列表里还没有它时放哪头。 */
 type End = "first" | "last";
 
-/** 照这份摆一条；null = 拿掉它。 */
-function place<T extends { id: string }>(rows: T[], id: string, row: T | null, end: End): T[] {
-  if (!row) return rows.filter((one) => one.id !== id);
-  if (rows.some((one) => one.id === id)) return rows.map((one) => (one.id === id ? row : one));
+function place<T extends { id: string }>(rows: T[], row: T, end: End): T[] {
+  if (rows.some((one) => one.id === row.id)) return rows.map((one) => (one.id === row.id ? row : one));
   return end === "first" ? [row, ...rows] : [...rows, row];
 }
 
@@ -32,7 +30,18 @@ function place<T extends { id: string }>(rows: T[], id: string, row: T | null, e
 function add<T extends { id: string }>(kind: RowKind, rows: T[], row: T, end: End): T[] {
   if (isBuried(kind, row.id) || rows.some((one) => one.id === row.id)) return rows;
   settleRow(kind, row.id);
-  return place(rows, row.id, row, end);
+  return place(rows, row, end);
+}
+
+/** 电脑刚答应了的改动：之前发出去的读取看不到它，回来了也不收。 */
+function edit<T extends { id: string }>(kind: RowKind, rows: T[], id: string, patch: Partial<T>): T[] {
+  settleRow(kind, id);
+  return rows.map((row) => (row.id === id ? { ...row, ...patch } : row));
+}
+
+function drop<T extends { id: string }>(kind: RowKind, rows: T[], id: string): T[] {
+  buryRow(kind, id);
+  return rows.filter((row) => row.id !== id);
 }
 
 /** `revoked` = 凭证不作数了，等不来，得重新连。 */
@@ -53,6 +62,8 @@ interface State extends MachineState {
   projectId: string | null;
   tasks: TaskListItem[];
   groups: Group[];
+  /** 正等着电脑回音的那几件（rows.ts）。 */
+  moving: Record<string, true>;
   /** 换过几次连接（换地址、换 key、换电脑都算）。页面拿它认出「我是上一台的」。 */
   generation: number;
 
@@ -63,10 +74,10 @@ interface State extends MachineState {
   setMachineState: (next: Partial<MachineState>) => void;
   setHubOffline: (body: HubOfflineBody | null) => void;
   // 名单和单条都会读、会改，叠在一起时谁更新由 freshness.ts 认：`read` 是发出那次读取时领的票。
-  // add* 只收刚建成的；show* 归 rows.ts，改一条走那边，改完的回执不拿来往这里写。
+  // add* 只收刚建成的；edit* 是电脑刚答应了的那几样，不收回执里的整行：它是哪一刻的说不准。改一条走 rows.ts。
   setProjects: (p: ProjectView[], read: RequestTicket) => void;
   addProject: (p: ProjectView) => void;
-  showProject: (id: string, row: ProjectView | null) => void;
+  editProject: (id: string, patch: Partial<ProjectView>) => void;
   setProjectId: (id: string | null) => void;
   setTasks: (t: TaskListItem[], read: RequestTicket) => void;
   upsertTask: (t: TaskListItem, read: RequestTicket) => void;
@@ -75,7 +86,10 @@ interface State extends MachineState {
   removeTask: (id: string) => void;
   setGroups: (g: Group[], read: RequestTicket) => void;
   addGroup: (g: Group) => void;
-  showGroup: (id: string, row: Group | null) => void;
+  editGroup: (id: string, patch: Partial<Group>) => void;
+  /** 已经删成了。 */
+  removeGroup: (id: string) => void;
+  setMoving: (key: string, on: boolean) => void;
 }
 
 export const useStore = create<State>((set) => ({
@@ -88,16 +102,18 @@ export const useStore = create<State>((set) => ({
   setHubOffline: (hubOffline) => set({ hubOffline }),
   setProjects: (found, read) => set((s) => ({ projects: mergeRows("projects", found, s.projects, read) })),
   addProject: (p) => set((s) => ({ projects: add("projects", s.projects, p, "last") })),
-  showProject: (id, row) => set((s) => ({ projects: place(s.projects, id, row, "last") })),
+  editProject: (id, patch) => set((s) => ({ projects: edit("projects", s.projects, id, patch) })),
   setProjectId: (projectId) => set({ projectId }),
   setTasks: (found, read) => set((s) => ({ tasks: mergeRows("tasks", found, s.tasks, read) })),
-  upsertTask: (t, read) => set((s) => (claimRow("tasks", t.id, read) ? { tasks: place(s.tasks, t.id, t, "first") } : s)),
+  upsertTask: (t, read) => set((s) => (claimRow("tasks", t.id, read) ? { tasks: place(s.tasks, t, "first") } : s)),
   addTask: (t) => set((s) => ({ tasks: add("tasks", s.tasks, t, "first") })),
-  removeTask: (id) => {
-    buryRow("tasks", id);
-    set((s) => ({ tasks: place(s.tasks, id, null, "first") }));
-  },
+  removeTask: (id) => set((s) => ({ tasks: drop("tasks", s.tasks, id) })),
   setGroups: (found, read) => set((s) => ({ groups: mergeRows("groups", found, s.groups, read) })),
   addGroup: (g) => set((s) => ({ groups: add("groups", s.groups, g, "last") })),
-  showGroup: (id, row) => set((s) => ({ groups: place(s.groups, id, row, "last") })),
+  editGroup: (id, patch) => set((s) => ({ groups: edit("groups", s.groups, id, patch) })),
+  removeGroup: (id) => set((s) => ({ groups: drop("groups", s.groups, id) })),
+  setMoving: (key, on) => set((s) => {
+    const { [key]: _, ...rest } = s.moving;
+    return { moving: on ? { ...rest, [key]: true } : rest };
+  }),
 }));

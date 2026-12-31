@@ -88,6 +88,7 @@ export function TeamTaskDetail({
   const { value: ownGroups, load: loadGroups, change: changeGroups } = useRead(useCallback(() => api.groupsByOwnerTask(task.id), [task.id]));
   const internalGroups = ownGroups ?? NO_GROUPS;
   const [action, setAction] = useState<"run" | "halt" | "resume" | null>(null);
+  const halts = useRef(0);
   const { value: cua, busy: cuaChecking, load: loadCua, change: changeCua } = useRead(useCallback((): Promise<TeamCuaStatus | null> => api.teamCuaStatus(task.id), [task.id]));
   const cuaStatus = cua ?? null;
 
@@ -163,7 +164,7 @@ export function TeamTaskDetail({
     } catch (error) {
       alertFailure("运行失败", error);
     } finally {
-      setAction(null);
+      setAction((now) => (now === "run" ? null : now));
     }
   };
 
@@ -178,9 +179,10 @@ export function TeamTaskDetail({
           style: "destructive",
           onPress: async () => {
             setAction("halt");
+            halts.current += 1;
             try {
-              await api.teamHalt(task.id);
               const affected = new Set(teamGroups.map((group) => group.id));
+              await api.teamHalt(task.id);
               changeGroups((held) =>
                 held?.map((group) => affected.has(group.id) ? { ...group, paused: true } : group),
               );
@@ -189,7 +191,7 @@ export function TeamTaskDetail({
             } catch (error) {
               alertFailure("停止失败", error);
             } finally {
-              setAction(null);
+              setAction((now) => (now === "halt" ? null : now));
             }
           },
         },
@@ -199,8 +201,11 @@ export function TeamTaskDetail({
   const resumeTeam = async () => {
     if (pausedGroups.length === 0) return;
     setAction("resume");
+    const mine = halts.current;
     try {
       await Promise.all(pausedGroups.map((group) => api.runGroup(group.id)));
+      // 等的时候又按了停止：剩下的几步不做了。
+      if (halts.current !== mine) return;
       const resumed = new Set(pausedGroups.map((group) => group.id));
       changeGroups((held) =>
         held?.map((group) => resumed.has(group.id) ? { ...group, paused: false } : group),
@@ -211,7 +216,7 @@ export function TeamTaskDetail({
     } catch (error) {
       alertFailure("恢复失败", error);
     } finally {
-      setAction(null);
+      setAction((now) => (now === "resume" ? null : now));
     }
   };
 

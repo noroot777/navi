@@ -9,7 +9,7 @@ import { groupActions } from "@/lib/groupActions";
 import { currentMachine } from "@/lib/currentMachine";
 import { useStore } from "@/lib/store";
 import { refreshAll } from "@/lib/data";
-import { pauseGroup, runGroup } from "@/lib/rows";
+import { pauseGroup, runGroup, useMoving } from "@/lib/rows";
 import {
   advanceHiddenReveal,
   buildTaskTree,
@@ -41,10 +41,26 @@ type SectionMeta =
   | { kind: "group"; key: string; group: Group; hidden: TaskListItem[]; canRun: boolean; canPause: boolean }
   | { kind: "ungrouped"; key: "ungrouped"; hidden: TaskListItem[] };
 
-function HeadIcon({ name, label, selected, onPress }: {
+/** 整组运行、暂停。等着回音的淡下去；运行没回音时，暂停照样点得动。 */
+function GroupIcon({ move, group }: { move: "run" | "pause"; group: Group }) {
+  const running = useMoving("run", group.id), pausing = useMoving("pause", group.id);
+  const run = move === "run", waiting = run ? running : pausing;
+  const label = run ? (group.paused ? "继续" : "运行") : "暂停";
+  return (
+    <HeadIcon
+      name={run ? "play-outline" : "pause-outline"}
+      label={`${waiting ? "正在" : ""}${label}分组：${groupLabel(group)}`}
+      disabled={waiting || pausing}
+      onPress={() => void (run ? runGroup : pauseGroup)(group.id)}
+    />
+  );
+}
+
+function HeadIcon({ name, label, selected, disabled, onPress }: {
   name: ComponentProps<typeof Ionicons>["name"];
   label: string;
   selected?: boolean;
+  disabled?: boolean;
   onPress: () => void;
 }) {
   const theme = useTheme();
@@ -52,7 +68,8 @@ function HeadIcon({ name, label, selected, onPress }: {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={selected === undefined ? undefined : { selected }}
+      accessibilityState={selected === undefined && !disabled ? undefined : { selected, disabled }}
+      disabled={disabled}
       onPress={onPress}
       hitSlop={4}
       style={({ pressed }) => ({
@@ -62,6 +79,7 @@ function HeadIcon({ name, label, selected, onPress }: {
         alignItems: "center",
         justifyContent: "center",
         backgroundColor: selected || pressed ? theme.selected : "transparent",
+        opacity: disabled ? 0.4 : 1,
       })}
     >
       <Ionicons name={name} size={21} color={theme.ink} />
@@ -297,12 +315,8 @@ function TaskList() {
               label={groupLabel(section.group)}
               right={(
                 <>
-                  {section.canRun ? (
-                    <HeadIcon name="play-outline" label={`${section.group.paused ? "继续" : "运行"}分组：${groupLabel(section.group)}`} onPress={() => void runGroup(section.group.id)} />
-                  ) : null}
-                  {section.canPause ? (
-                    <HeadIcon name="pause-outline" label={`暂停分组：${groupLabel(section.group)}`} onPress={() => void pauseGroup(section.group.id)} />
-                  ) : null}
+                  {section.canRun ? <GroupIcon move="run" group={section.group} /> : null}
+                  {section.canPause ? <GroupIcon move="pause" group={section.group} /> : null}
                 </>
               )}
             />

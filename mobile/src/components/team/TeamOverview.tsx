@@ -59,7 +59,7 @@ export function TeamOverview({
           <ActionButton label={action === "resume" ? "恢复中…" : "恢复全组"} icon="play" disabled={!!action} onPress={onResume} />
         ) : null}
         {!task.archived && !stopped && !settled ? (
-          <ActionButton label={action === "halt" ? "停止中…" : "停止全组"} icon="stop" danger disabled={!!action} onPress={onHalt} />
+          <ActionButton label={action === "halt" ? "停止中…" : "停止全组"} icon="stop" danger disabled={action === "halt"} onPress={onHalt} />
         ) : null}
         {/* 同 web:只服务第一次开工。开过台之后(idle)插一句话就会接回同一会话。 */}
         {!task.archived && !task.question && !hasPausedGroups && teamNeverStarted(task.status) ? (

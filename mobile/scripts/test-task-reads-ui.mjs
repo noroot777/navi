@@ -1,4 +1,4 @@
-// 手机网页上晚到的旧响应和回执（lib/readSlot.ts、rowWrites.ts、freshness.ts）。跑：npm run build:mobile && npm --prefix mobile run test:task-reads-ui
+// 手机网页上晚到的旧响应和回执（lib/readSlot.ts、rows.ts、freshness.ts）。跑：npm run build:mobile && npm --prefix mobile run test:task-reads-ui
 // 真页面、真轮询：每样东西先扣住一趟读取，等更新的已经画出来（或者刚办成一件事）再放它回来，画面不许倒退。
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -174,49 +174,81 @@ try {
   assert.equal(await name.inputValue(), "乙组");
   await page.getByText(/甲组/).first().waitFor();
 
-  // 连着切两次模式：第二次等第一次有回音才发，第一次的回执盖不掉第二次。
+  // 改分组：没回音之前写着等、不接第二下；电脑上读到的照常画。
   await page.goto(`${stage.origin}/mobile/app/groups`);
-  const patch = "PATCH /groups/g1";
+  const patch = "PATCH /groups/g1", run = "POST /groups/g1/run", pause = "POST /groups/g1/pause";
+  const chip = (label) => page.getByRole("button", { name: `甲组的运行模式：${label}` });
   const picked = async () => {
     const on = [];
     for (const label of ["并行", "串行"]) {
-      if (await page.getByRole("button", { name: `甲组的运行模式：${label}` }).evaluate((node) => getComputedStyle(node).backgroundColor) !== "rgba(0, 0, 0, 0)") on.push(label);
+      if (await chip(label).evaluate((node) => getComputedStyle(node).backgroundColor) !== "rgba(0, 0, 0, 0)") on.push(label);
     }
     return on;
   };
-  const pick = (label) => page.getByRole("button", { name: `甲组的运行模式：${label}` }).click();
-  const modes = () => asked.filter(([line]) => line === patch).map(([, body]) => body.mode);
+  const button = (label) => page.getByRole("button", { name: `${label}分组：甲组`, exact: true });
   const group = api["/groups"][0];
   const firstPatch = hold(patch);
-  api[patch] = { ...group, mode: "serial" };
-  await pick("串行");
+  api[patch] = { ...group, mode: "serial", name: "回执里的" };
+  await chip("串行").click();
   await firstPatch.arrived;
-  await pick("并行");
-  assert.deepEqual([await picked(), modes()], [["并行"], ["serial"]]);
-  // 电脑上这会儿已经是串行：定时拉到了也不跳回去。
-  api["/groups"] = [{ ...group, mode: "serial" }];
-  await page.waitForResponse((response) => response.url().endsWith("/api/groups"));
-  await page.waitForTimeout(300);
-  assert.deepEqual(await picked(), ["并行"], "改着的时候读到的不收");
-  const secondPatch = hold(patch);
-  api[patch] = group;
-  firstPatch.release();
-  await secondPatch.arrived;
-  await page.waitForTimeout(300);
-  assert.deepEqual([await picked(), modes()], [["并行"], ["serial", "parallel"]], "第一次的回执晚到，不跳回串行");
+  await seen("保存中…").waitFor();
+  assert.deepEqual(await picked(), ["并行"], "电脑确认了才变");
+  assert.ok(await chip("串行").isDisabled() && await chip("并行").isDisabled(), "上一笔没回音，先锁着");
+
+  // 运行没回音：不当成已经在跑；电脑上真跑起来了，暂停当场发得出去，它有回音之前也不当成已经停了。
+  const member = { ...task, id: "in-group", title: "组里的", groupId: "g1", status: "paused", archived: false };
+  api["/tasks"] = [task, member];
+  api["/groups"] = [{ ...group, paused: true }];
+  await button("继续").waitFor();
+  const slowRun = hold(run);
+  await button("继续").click();
+  await slowRun.arrived;
+  assert.ok(await button("正在启动…").isDisabled());
+  member.status = "running";
   api["/groups"] = [group];
-  await settle(secondPatch, "/groups/g1");
+  const slowPause = hold(pause);
+  await button("暂停").click();
+  await slowPause.arrived;
+  await button("正在暂停…").waitFor();
+  assert.equal(await button("继续").count(), 0, "没有回音就不写成已经停了");
+  member.status = "paused";
+  api["/groups"] = [{ ...group, paused: true }];
+  await settle(slowPause, "/groups/g1/pause");
+  await button("正在暂停…").waitFor({ state: "detached" });
+  await settle(slowRun, "/groups/g1/run");
+  await button("继续").waitFor();
+  assert.equal(await button("暂停").count(), 0, "运行的回音晚到，不改回在跑");
+  api["/groups"] = [{ ...group, mode: "serial", paused: true }];
+  await settle(firstPatch, "/groups/g1");
+  await seen("保存中…").waitFor({ state: "detached" });
+  assert.deepEqual(await picked(), ["串行"]);
+  assert.equal(await page.getByText("回执里的").count(), 0, "回执里别的不拿来画");
+
+  // 等不到回音：说一声、照电脑上的读一遍再放开，能再点。
+  const lost = hold(patch);
+  await chip("并行").click();
+  await lost.arrived;
+  await seen("保存中…").waitFor();
+  await seen("保存中…").waitFor({ state: "detached" });
+  assert.deepEqual(await picked(), ["串行"], "不知道办成没有，就照电脑上的");
+  api["/groups"] = [group];
+  api[patch] = group;
+  await chip("并行").click();
+  await seen("保存中…").waitFor({ state: "detached" });
   assert.deepEqual(await picked(), ["并行"]);
-  // 没改成：回到原来的。
+  lost.release();
+  const lines = asked.map(([line]) => line).filter((line) => [patch, run, pause].includes(line));
+  assert.deepEqual(lines, [patch, run, pause, patch, patch]);
+
+  // 没改成：还是原来的。
   failing.add(patch);
   const refused = hold(patch);
-  await pick("串行");
+  await chip("串行").click();
   await refused.arrived;
-  assert.deepEqual(await picked(), ["串行"]);
   await settle(refused, "/groups/g1");
   assert.deepEqual(await picked(), ["并行"]);
   assert.deepEqual(errors, []);
-  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重，连着发的各是各的；连着切分组模式，前一次的回执盖不掉后一次；建分组晚到不清掉新写的名字");
+  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；刚发的那句不丢也不重，连着发的各是各的；改分组没回音就写着等，运行没回音也停得下来；建分组晚到不清掉新写的名字");
 } finally {
   await browser?.close();
   await stage.close();

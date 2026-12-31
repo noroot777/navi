@@ -158,8 +158,7 @@ const authHeader = (): Record<string, string> => {
 
 // 走当前连接的请求只有这一个出口，读完整个正文、核对过连接还是这一代才交付（request.ts）。
 const deps: CallDeps = {
-  // 给读和改设置（PATCH，改完就回）设时限；别的写（跑、归档、删）可能真要这么久，掐断了反而不知道做没做成。
-  fetch: (url, init) => init.method && init.method !== "GET" && init.method !== "PATCH"
+  fetch: (url, { brief, ...init }) => init.method && init.method !== "GET" && !brief
     ? fetch(url, { ...NO_COOKIES, ...init })
     : answerWithin(PULL_TIMEOUT_MS, BODY_TIMEOUT_MS, (signal) => fetch(url, { ...NO_COOKIES, ...init, signal })),
   base,
@@ -206,7 +205,7 @@ export const api = {
 
   projects: (): Promise<ProjectView[]> => call("/projects"),
   updateProject: (projectId: string, patch: Partial<Pick<ProjectView, "useWorktreeDefault">>): Promise<ProjectView> =>
-    call(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    call(`/projects/${encodeURIComponent(projectId)}`, { method: "PATCH", brief: true, body: JSON.stringify(patch) }),
   createProject: (b: { name: string; repoPath?: string }): Promise<ProjectView> =>
     call("/projects", { method: "POST", body: JSON.stringify(b) }),
 
@@ -336,10 +335,10 @@ export const api = {
   createGroup: (b: { name: string; mode?: GroupMode; projectId: string }): Promise<Group> =>
     call("/groups", { method: "POST", body: JSON.stringify(b) }),
   patchGroup: (id: string, patch: Partial<Pick<Group, "name" | "mode">>): Promise<Group> =>
-    call(`/groups/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+    call(`/groups/${id}`, { method: "PATCH", brief: true, body: JSON.stringify(patch) }),
   deleteGroup: (id: string): Promise<unknown> => call(`/groups/${id}`, { method: "DELETE" }),
-  runGroup: (id: string): Promise<unknown> => call(`/groups/${id}/run`, { method: "POST" }),
-  pauseGroup: (id: string): Promise<Group> => call(`/groups/${id}/pause`, { method: "POST" }),
+  runGroup: (id: string): Promise<unknown> => call(`/groups/${id}/run`, { method: "POST", brief: true }),
+  pauseGroup: (id: string): Promise<Group> => call(`/groups/${id}/pause`, { method: "POST", brief: true }),
 
   agents: (): Promise<AgentExecutorProfile[]> => call("/agents"),
   detectAgents: (): Promise<DetectedAgent[]> => call("/agents/detect"),

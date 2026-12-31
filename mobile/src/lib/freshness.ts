@@ -49,16 +49,13 @@ const newLedger = () => ({ whole: 0, each: new Map<string, number>(), gone: new 
 const ledgers = { projects: newLedger(), tasks: newLedger(), groups: newLedger() };
 export type RowKind = keyof typeof ledgers;
 
-/** 单独读到一条，写之前问一声：已经有更新的、手上正改着、或者删掉了，这次就作废。 */
+/** 单独读到一条，写之前问一声：已经有更新的、或者删掉了，这次就作废。 */
 export function claimRow(kind: RowKind, id: string, ticket: RequestTicket): boolean {
   const ledger = ledgers[kind];
   if (ticket.epoch !== epoch || ledger.gone.has(id) || ticket.seq <= Math.max(ledger.whole, ledger.each.get(id) ?? 0)) return false;
   ledger.each.set(id, ticket.seq);
   return true;
 }
-
-/** 手上开始改这一条了（rowWrites.ts）：改完之前，读到的都不收。 */
-export const holdRow = (kind: RowKind, id: string): void => { ledgers[kind].each.set(id, Infinity); };
 
 /** 就在这一刻定下的：改完了、刚建成的。之前发出去的读取看不到它，回来了也不收。 */
 export const settleRow = (kind: RowKind, id: string): void => { ledgers[kind].each.set(id, issueTicket().seq); };

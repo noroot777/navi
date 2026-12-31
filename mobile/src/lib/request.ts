@@ -57,8 +57,11 @@ export async function answerWithin(head: number, body: number, send: (signal: Ab
   return { status: reply.status, ok: reply.ok, text: async () => text };
 }
 
+/** `brief` = 当场就该有回音的写，等不到就不等了；别的写可能真要很久，掐断了反而不知道做没做成。 */
+export type CallInit = RequestInit & { brief?: boolean };
+
 export interface CallDeps {
-  fetch: (url: string, init: RequestInit) => Promise<Reply>;
+  fetch: (url: string, init: CallInit) => Promise<Reply>;
   /** 当前连接的地址；没配置时抛错。 */
   base: () => string;
   authHeader: () => Record<string, string>;
@@ -72,7 +75,7 @@ export interface CallDeps {
 }
 
 export function createCall(deps: CallDeps) {
-  return async function call<T = any>(path: string, init?: RequestInit, read: "json" | "text" = "json"): Promise<T> {
+  return async function call<T = any>(path: string, init?: CallInit, read: "json" | "text" = "json"): Promise<T> {
     const url = withHubMachine(`${deps.base()}/api${path}`, deps.machineId());
     const ticket = issueTicket();
     let status: number;

@@ -42,7 +42,7 @@ const mocks = {
   "@/lib/keyboard": `export const useKeyboardVisible = () => false;`,
   "@expo/vector-icons": `export const Ionicons = () => null;`,
   "@/lib/useDraft": `import {useState} from "react"; export const useDraft = () => [...useState(undefined), () => () => {}];`,
-  "@/lib/rows": `export const saveWorktreeDefault = async () => {};`,
+  "@/lib/rows": `export const saveWorktreeDefault = async () => true; export const useMoving = () => false;`,
   "@/lib/currentMachine": `export const currentMachine = {known: () => true};`,
   "@/lib/util": `export const groupLabel = (group) => group.name;`,
   "@/lib/store": `export const useStore = (select) => select(window.mock.store);`,

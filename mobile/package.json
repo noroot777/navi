@@ -52,7 +52,6 @@
     "test:markdown-inline": "node --experimental-strip-types scripts/test-markdown-inline.mjs",
     "test:stored-keys": "node --experimental-strip-types scripts/test-stored-keys.mjs",
     "test:read-slot": "node --experimental-strip-types scripts/test-read-slot.mjs",
-    "test:row-writes": "node --experimental-strip-types scripts/test-row-writes.mjs",
     "test:task-reads-ui": "node scripts/test-task-reads-ui.mjs",
     "test:review-rounds": "node --experimental-strip-types scripts/test-review-rounds.mjs",
     "test:connect": "node --experimental-strip-types scripts/test-connect.mjs",

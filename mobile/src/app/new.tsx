@@ -18,7 +18,7 @@ import { useKeyboardVisible } from "@/lib/keyboard";
 import { holdConnection, StaleConnectionError } from "@/lib/freshness";
 import { fonts, useTheme } from "@/lib/theme";
 import { leaveSheetFor } from "@/lib/leaveSheet";
-import { saveWorktreeDefault } from "@/lib/rows";
+import { saveWorktreeDefault, useMoving } from "@/lib/rows";
 import { useDraft } from "@/lib/useDraft";
 import { Button, Input, LinkButton } from "@/components/ui";
 import { BranchRow } from "@/components/BranchRow";
@@ -88,6 +88,7 @@ function NewTaskForm() {
   const [worktreeDefault, setWorktreeDefault] = useState(FALLBACK_WORKTREE_DEFAULT);
   const [useWorktree, setUseWorktree] = useState(FALLBACK_WORKTREE_DEFAULT);
   const worktreeChoiceTouched = useRef(false);
+  const savingDefault = useMoving("set", projectId ?? "");
   // Project the form is targeting determines which branch list we fetch.
   const project = projects.find((p) => p.id === projectId) ?? null;
   const refs = useTaskBranches(projectId, useWorktree && !!project?.health.isRepo);
@@ -220,16 +221,11 @@ function NewTaskForm() {
 
   // 写回的是**这个项目**的默认值，不是一份全局设置：换个项目它就该是另一个答案。
   const keepWorktreeDefault = async () => {
-    if (!project || useWorktree === worktreeDefault) return;
-    try {
-      await saveWorktreeDefault(project.id, useWorktree);
-      Alert.alert(
-        "已设为本项目默认",
-        `「${project.name}」以后的新任务将默认${useWorktree ? "用单独的工作区" : "直接在项目里改"}`,
-      );
-    } catch (e) {
-      alertFailure("保存失败", e);
-    }
+    if (!project || !(await saveWorktreeDefault(project.id, useWorktree))) return;
+    Alert.alert(
+      "已设为本项目默认",
+      `「${project.name}」以后的新任务将默认${useWorktree ? "用单独的工作区" : "直接在项目里改"}`,
+    );
   };
 
   const submit = async () => {
@@ -387,7 +383,7 @@ function NewTaskForm() {
 
         {project?.health.isRepo && useWorktree !== worktreeDefault ? (
           <LinkButton
-            label={`以后这个项目都${useWorktree ? "用单独的工作区" : "直接在项目里改"}`}
+            label={savingDefault ? "保存中…" : `以后这个项目都${useWorktree ? "用单独的工作区" : "直接在项目里改"}`}
             onPress={() => void keepWorktreeDefault()}
           />
         ) : null}
