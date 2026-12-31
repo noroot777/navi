@@ -55,7 +55,7 @@ struct TaskView: View {
             if phase == .active { await model.watch() }
         }
         .sheet(item: $selecting) { SelectTextView(text: $0.text) }
-        .sheet(item: $inspecting) { pick in StepSheet(pick: pick) { [api = desk.api, id] in try await api.step(id, pick.key, pick.index) } }
+        .sheet(item: $inspecting) { pick in StepSheet(pick: pick) { [api = desk.api, id] in try await api.step(id, pick.key, pick.index, pick.row) } }
         .sheet(isPresented: $machines) { if let connection = app.connection { MachineSheet(connection: connection) } }
         .alert("删除任务？", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { leftover in
             if leftover.isEmpty { Button("删除", role: .destructive) { delete(nil) } }

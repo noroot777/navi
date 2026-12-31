@@ -86,7 +86,7 @@ final class TaskModel {
     init(id: String, desk: Desk) {
         self.id = id
         self.desk = desk
-        steps = ProcessSteps { [api = desk.api] in try await api.steps(id, $0, from: $1) }
+        steps = ProcessSteps { [api = desk.api] in try await api.steps(id, $0, from: $1, count: $2) }
     }
 
     private var api: API { desk.api }
@@ -134,7 +134,7 @@ final class TaskModel {
     }
 
     /// 平时收了尾的会话不重读。`all` = 手上的都不作数了：这之前读的（包括还在途的那几趟）谁也别再接着用。
-    private func pull(all: Bool) async {
+    func pull(all: Bool) async {
         if all { unsure = talk.issued }
         let turn = talk.begin()
         do {
@@ -144,7 +144,9 @@ final class TaskModel {
             let (process, missed) = await outline
             let read = fetched, usable = unsure
             let held = Dictionary(sources.map { ($0.session.id, $0) }, uniquingKeysWith: { $1 })
-            let had = held.filter { read[$0.key] ?? 0 > usable }
+            // 过程那边变了，正文多半也改过：旧正文配不上新位置，跟着重读。
+            let moved = Self.moved(self.process, process)
+            let had = held.filter { read[$0.key] ?? 0 > usable && !moved.contains($0.key) }
             let api = api
             let found = try await withThrowingTaskGroup(of: (Int, Conversation.Source).self) { group in
                 for (index, session) in sessions.enumerated() {
@@ -177,6 +179,12 @@ final class TaskModel {
             // 断线那一句顶上已经在说；这里只说「列表通、会话不通」。
             problem = desk.trouble == nil ? "会话没读到：\(error.said)" : nil
         }
+    }
+
+    /// 哪几条会话的过程跟手上那份不一样。
+    private static func moved(_ old: ProcessOutline?, _ new: ProcessOutline?) -> Set<String> {
+        let (old, new) = (Dictionary(grouping: old?.turns ?? [], by: \.sessionId), Dictionary(grouping: new?.turns ?? [], by: \.sessionId))
+        return Set(old.keys).union(new.keys).filter { old[$0] != new[$0] }
     }
 
     /// 此刻的执行过程。`missed` = 这一趟没读到，还是手上那份。

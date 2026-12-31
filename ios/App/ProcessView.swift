@@ -61,6 +61,8 @@ struct PlanHead: View {
 struct StepPick: Identifiable {
     var key: ProcessKey
     var index: Int
+    /// 那一行的号：列表刚往前走过，光凭第几步会取成别的。
+    var row: String
     var step: ProcessStep
     var id: String { "\(key.turn)/\(key.line)/\(index)" }
 }
@@ -129,9 +131,9 @@ private struct StepList: View {
     }
 
     @ViewBuilder private func line(_ row: ProcessRow, _ index: Int) -> some View {
-        switch row {
+        switch row.content {
         case .step(let step) where step.more:
-            Button { inspect(StepPick(key: key, index: index, step: step)) } label: { StepRow(step: step) }.buttonStyle(.plain)
+            Button { inspect(StepPick(key: key, index: index, row: row.id, step: step)) } label: { StepRow(step: step) }.buttonStyle(.plain)
         case .step(let step): StepRow(step: step)
         case .prose(let blocks, let source):
             MarkdownView(blocks: blocks).padding(.vertical, 8)

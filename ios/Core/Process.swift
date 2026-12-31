@@ -19,8 +19,10 @@ struct ProcessOutline: Equatable, Sendable {
         var folds: Bool
         /// 计划书的全文；它没有步骤可点开。
         var plan: String?
+        /// 点开那几步此刻的版本，变了就是里面变了。
+        var rev: String?
 
-        enum CodingKeys: CodingKey { case id, chars, text, tone, live, folds, plan }
+        enum CodingKeys: CodingKey { case id, chars, text, tone, live, folds, plan, rev }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id)
@@ -30,6 +32,7 @@ struct ProcessOutline: Equatable, Sendable {
             live = c.flag(.live)
             folds = c.flag(.folds)
             plan = c.maybe(.plan)
+            rev = c.maybe(.rev)
         }
     }
 
@@ -91,14 +94,22 @@ struct ProcessKey: Hashable, Sendable {
 }
 
 /// 点开以后的一行：一步，或者收进过程里的一段话。
-enum ProcessRow: Decodable, Equatable, Sendable {
-    case step(ProcessStep)
-    case prose([Markdown.Block], source: String)
+struct ProcessRow: Decodable, Equatable, Sendable {
+    enum Content: Equatable, Sendable {
+        case step(ProcessStep)
+        case prose([Markdown.Block], source: String)
+    }
 
-    private enum CodingKeys: CodingKey { case prose }
+    /// 两份里有一行同号，到这一行为止就一模一样。
+    var id: String
+    var content: Content
+
+    private enum CodingKeys: CodingKey { case id, prose }
     init(from decoder: Decoder) throws {
-        if let prose: String = try decoder.container(keyedBy: CodingKeys.self).maybe(.prose) { self = .prose(Markdown.parse(prose), source: prose) }
-        else { self = .step(try ProcessStep(from: decoder)) }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        if let prose: String = c.maybe(.prose) { content = .prose(Markdown.parse(prose), source: prose) }
+        else { content = .step(try ProcessStep(from: decoder)) }
     }
 }
 
@@ -131,6 +142,10 @@ struct ProcessStep: Decodable, Equatable, Sendable {
 /// 一次给一页。
 struct ProcessPage: Decodable, Sendable {
     var total: Int
+    /// 这一页出自那一行的哪个版本。
+    var rev: String
+    /// 从第几步起。
+    var from: Int
     var rows: [ProcessRow]
 }
 
