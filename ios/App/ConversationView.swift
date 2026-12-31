@@ -105,7 +105,8 @@ struct SelectTextView: View {
 struct TextSheet: View {
     var title: String
     var text: NSAttributedString
-    /// 「全部拷贝」拷走的那一份。
+    var copying = "全部拷贝"
+    /// 右上角那颗拷走的那一份。
     var copy: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -118,7 +119,7 @@ struct TextSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                    ToolbarItem(placement: .primaryAction) { Button("全部拷贝") { UIPasteboard.general.string = copy; dismiss() }.disabled(copy == nil) }
+                    ToolbarItem(placement: .primaryAction) { Button(copying) { UIPasteboard.general.string = copy; dismiss() }.disabled(copy == nil) }
                 }
         }
     }

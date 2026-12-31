@@ -4,19 +4,23 @@ import SwiftUI
 /// 摊开后会很长的，给收起的入口标上 `.pinned()`，它就一直在屏幕上。
 struct Fold<Content: View>: View {
     @Binding var open: Bool
+    /// 摊开后也不到一屏高：点开时伸到屏幕底下去的那截，往上带到整个看得见。
+    var whole = false
     @ViewBuilder var content: (_ toggle: @escaping () -> Void) -> Content
     @Environment(FoldGround.self) private var ground
     @Environment(\.foldCeiling) private var ceiling
     @State private var top = FoldGround.Mark()
+    @State private var end = FoldGround.Mark()
 
     var body: some View {
         content(toggle)
             .coordinateSpace(.fold)
             .onGeometryChange(for: FoldGround.Spot.self) { FoldGround.Spot($0, .top) } action: { ground.saw(top, at: $0) }
+            .onGeometryChange(for: FoldGround.Spot.self) { FoldGround.Spot($0, .bottom) } action: { if whole { ground.saw(end, at: $0, of: open ? top : nil) } }
     }
 
     private func toggle() {
-        ground.turn(top, at: open ? max(top.spot.seen, ceiling) : top.spot.seen) { open.toggle() }
+        ground.turn(top, at: open || whole ? max(top.spot.seen, ceiling) : top.spot.seen) { open.toggle() }
     }
 }
 
@@ -167,6 +171,14 @@ final class FoldGround {
     fileprivate func loosen(_ end: Mark) {
         guard aim == nil else { return }
         if seat.atEnd { toEnd() } else { aim = .mark(end, at: end.spot.seen) }
+    }
+
+    /// 刚点开的那一处（`top` 是它的头）还停在原地，底下伸到屏幕外了：改成把它的末尾停在屏幕底。
+    fileprivate func saw(_ end: Mark, at spot: Spot, of top: Mark?) {
+        saw(end, at: spot)
+        guard let top, arrived == nil, seat.room > 0, spot.seen > seat.room + 1, case .mark(let aimed, _) = aim, aimed === top else { return }
+        aim = .mark(end, at: seat.room)
+        go(end, to: seat.room)
     }
 
     fileprivate func saw(_ mark: Mark, at spot: Spot) {

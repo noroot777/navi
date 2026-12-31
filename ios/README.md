@@ -50,6 +50,7 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
+  Process / ProcessSteps  执行过程：每一回合哪几行、摆在哪儿、怎么说都由电脑算好（server/src/task-process/），点开再取一页步骤
 App/    界面
   AppModel                现在连着哪儿；地址和凭证在钥匙串
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接

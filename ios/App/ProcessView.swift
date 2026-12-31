@@ -14,7 +14,7 @@ struct ProcessLineView: View {
     private var running: Bool { live && line.live }
 
     var body: some View {
-        Fold(open: Binding { opened != nil } set: { _ in steps.toggle(key, latest: line.id == "now" && live) }) { toggle in
+        Fold(open: Binding { opened != nil } set: { _ in steps.toggle(key, latest: line.id == "now" && live) }, whole: true) { toggle in
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: toggle) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -106,12 +106,14 @@ private struct StepList: View {
                 }
                 if opened.end < opened.total { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
             }
+            // 给滚动条让出地方。
+            .padding(.trailing, 10)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         .scrollPosition($position)
         .defaultScrollAnchor(opened.latest ? .bottom : .top)
         .scrollDisabled((height ?? 0) <= most)
-        .frame(height: min(height ?? CGFloat(opened.rows.count) * 32, most))
+        .frame(height: min(height ?? CGFloat(opened.rows.count) * 34, most))
         .accessibilityIdentifier("steps")
     }
 
@@ -156,7 +158,8 @@ private struct StepRow: View {
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.faint).accessibilityHidden(true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
@@ -175,7 +178,7 @@ struct StepSheet: View {
     @State private var problem: String?
 
     var body: some View {
-        TextSheet(title: pick.step.verb, text: detail.map(Self.page) ?? NSAttributedString(), copy: detail.map(Self.main))
+        TextSheet(title: pick.step.verb, text: detail.map(Self.page) ?? NSAttributedString(), copying: "拷贝", copy: detail.map(Self.main))
             .overlay {
                 if let problem {
                     VStack(spacing: 8) {
@@ -201,23 +204,23 @@ struct StepSheet: View {
 
     private static func page(_ detail: ProcessDetail) -> NSAttributedString {
         let page = NSMutableAttributedString()
-        func add(_ text: String, _ font: UIFont, _ color: Color, after: CGFloat) {
+        func add(_ text: String, _ font: UIFont, _ color: Color, above: CGFloat = 0) {
             let style = NSMutableParagraphStyle()
             style.lineSpacing = 3
-            page.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor(color), .paragraphStyle: style]))
-            page.append(NSAttributedString(string: "\n", attributes: [.font: UIFont.systemFont(ofSize: after)]))
+            style.paragraphSpacingBefore = above
+            page.append(NSAttributedString(string: "\(page.length > 0 ? "\n" : "")\(text)", attributes: [.font: font, .foregroundColor: UIColor(color), .paragraphStyle: style]))
         }
         let label = UIFont.preferredFont(forTextStyle: .caption1)
         let mono = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular))
         for field in detail.fields where field.count == 2 {
-            add(field[0], label, Theme.faint, after: 1)
-            add(field[1], mono, Theme.ink, after: 14)
+            add(field[0], label, Theme.faint, above: 18)
+            add(field[1], mono, Theme.ink)
         }
         if let raw = detail.raw, !raw.isEmpty {
-            if detail.fields.isEmpty { add(raw, .preferredFont(forTextStyle: .callout), Theme.ink, after: 1) }
+            if detail.fields.isEmpty { add(raw, .preferredFont(forTextStyle: .callout), Theme.ink) }
             else {
-                add("原始参数", label, Theme.faint, after: 1)
-                add(raw, mono, Theme.muted, after: 1)
+                add("原始参数", label, Theme.faint, above: 18)
+                add(raw, mono, Theme.muted)
             }
         }
         return page
