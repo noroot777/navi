@@ -18,8 +18,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { TaskListItem } from "@navi/shared";
 import { api } from "@/lib/api";
-import { shownReviewRounds, type ReviewReads, type ShownReviewRound } from "@/lib/reviewRounds";
+import { shownReviewRounds, type ShownReviewRound } from "@/lib/reviewRounds";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
+import { useRead } from "@/lib/useRead";
 import { MarkdownText } from "@/components/MarkdownText";
 
 const REVIEW_POLL_MS = 8000;
@@ -33,31 +34,20 @@ export function TaskReviewPanel({
   refreshToken?: number;
 }) {
   const theme = useTheme();
-  // 两处各留各的最近一份：一处没读成，那一处还摆着上回读到的。
-  const [read, setRead] = useState<Omit<ReviewReads, "error">>({});
-  const rounds = useMemo(() => shownReviewRounds(read.old, read.runs), [read]);
+  // 审查记在两处，各读各的、各留各的最近一份：一处没读成，那一处还摆着上回读到的。
+  const free = task.workflowMode === "free";
+  const { load: loadOld, ...old } = useRead(useCallback(() => api.taskReviews(task.id), [task.id]));
+  const { load: loadRuns, ...runs } = useRead(useCallback(async () => (free ? api.taskReviewRuns(task.id) : null), [task.id, free]));
+  const rounds = useMemo(() => shownReviewRounds(old.value, runs.value), [old.value, runs.value]);
+  const reason = old.error ?? runs.error;
+  const error = reason ? (reason instanceof Error ? reason.message : String(reason)) : null;
   // 审过好几轮的只摆最近一轮：这一块在最底下，全摆开会把最新那句话顶出屏幕。
   const [all, setAll] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async (quiet = false) => {
-    if (!quiet) setLoading(true);
-    const { error: reason, ...found } = await api.taskReviews(task.id, task.workflowMode === "free");
-    setRead((held) => ({ ...held, ...found }));
-    setError(reason ? (reason instanceof Error ? reason.message : String(reason)) : null);
-    if (!quiet) setLoading(false);
-  }, [task.id, task.workflowMode]);
+  const load = useCallback(() => { void loadOld(); void loadRuns(); }, [loadOld, loadRuns]);
 
   useEffect(() => {
-    setRead({});
-    setAll(false);
-    setError(null);
-  }, [task.id]);
-
-  // 首次进入/换任务：带加载态整取一次（load 的身份跟着 task.id 变）。
-  useEffect(() => {
-    void load();
+    load();
   }, [load]);
 
   // 有一轮在跑或任务本身在跑，界面会变，才轮询。
@@ -69,15 +59,15 @@ export function TaskReviewPanel({
   // 外面下拉刷新了一次，跟着静默补一次。0 是初始值，不算一次刷新。
   useEffect(() => {
     if (!refreshToken) return;
-    void load(true);
+    load();
   }, [refreshToken, load]);
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") void load(true);
+      if (state === "active") load();
     });
     if (!live) return () => sub.remove();
-    const timer = setInterval(() => void load(true), REVIEW_POLL_MS);
+    const timer = setInterval(() => load(), REVIEW_POLL_MS);
     return () => {
       clearInterval(timer);
       sub.remove();
@@ -85,7 +75,7 @@ export function TaskReviewPanel({
   }, [live, load]);
 
   // 一轮都没有就整块不出现（读完再判，免得先闪一下再消失）。
-  if (rounds.length === 0 && (loading || !error)) return null;
+  if (rounds.length === 0 && (!error || !old.tried || !runs.tried)) return null;
 
   return (
     <View style={{ gap: 10, marginTop: 8 }}>

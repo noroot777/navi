@@ -2,7 +2,7 @@
 // 审查记在两处：自由工作流的一场场派审，和更早那种一轮一轮的验证。手机曾经只读后一处，任务明明审过、手机上却一轮
 // 都没有（2026-12-31 审查 R2）。钉住：两处都进来、同是第 1 轮也分得清、说法和电脑上一样、截图去对的那一处取。
 import assert from "node:assert/strict";
-import { reviewFilePath, reviewReads, shownReviewRounds } from "../src/lib/reviewRounds.ts";
+import { reviewFilePath, shownReviewRounds } from "../src/lib/reviewRounds.ts";
 
 const round = (n, status, conclusion, more = {}) => ({ round: n, status, conclusion, reportMarkdown: "", screenshots: [], dispute: null, startedAt: "", endedAt: null, ...more });
 const run = (id, at, rounds, more = {}) => ({ id, reviewerName: "小审", createdAt: `2026-12-30T0${at}:00:00.000Z`, rounds, ...more });
@@ -29,12 +29,9 @@ assert.equal(shown[2].missing, "这一轮中断：模型上游连不上（503）
 assert.equal(shown[2].said, "执行器的原话：「overloaded」");
 assert.equal(shownReviewRounds(old, null).length, 1, "不是自由工作流的任务");
 
-// 两处各读各的：一处没读成，另一处的照样给出去，没读成的那处不写成「没有」（界面据此留着上回的）。
-const got = (value) => ({ status: "fulfilled", value });
-const down = { status: "rejected", reason: new Error("断了") };
-assert.deepEqual(reviewReads(got(old), down), { old, error: down.reason });
-assert.deepEqual(reviewReads(down, got({ reviews: [] })), { runs: { reviews: [] }, error: down.reason });
-assert.deepEqual(reviewReads(got(old), got(null)), { old, error: null });
+// 一处还没读成过：另一处的照样摆出来。
+assert.equal(shownReviewRounds(old, undefined).length, 1);
+assert.equal(shownReviewRounds(undefined, { reviews: [run("r", 1, [round(1, "passed", "verified")])] }).length, 1);
 assert.equal(shownReviewRounds(undefined, undefined).length, 0);
 
 assert.equal(reviewFilePath(shown[0], "a b.png"), "review/file?round=1&name=a%20b.png");

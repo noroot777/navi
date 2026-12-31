@@ -21,11 +21,13 @@ import {
 import { refreshAll } from "@/lib/data";
 import { agoText, formatInstant } from "@/lib/time";
 import { fonts, radius, useTheme, type Theme } from "@/lib/theme";
+import { useRead } from "@/lib/useRead";
 import { MarkdownText } from "@/components/MarkdownText";
 import { TaskBrief } from "@/components/TaskBrief";
 import { TaskNav } from "@/components/TaskNav";
 
 const TRANSCRIPT_POLL_MS = 3000;
+const NO_ENTRIES: DuetTranscriptEntry[] = [];
 
 export function DuetTaskDetail({
   task,
@@ -43,18 +45,15 @@ export function DuetTaskDetail({
 }) {
   const theme = useTheme();
   const cfg = normalizeDuetConfig(task.duet);
-  const [entries, setEntries] = useState<DuetTranscriptEntry[]>([]);
+  const { value, load: loadTranscript } = useRead(useCallback(() => api.duetTranscript(task.id), [task.id]));
+  const entries = value ?? NO_ENTRIES;
   const [refreshing, setRefreshing] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   const stickToBottomRef = useRef(true);
 
-  const loadTranscript = useCallback(async () => {
-    setEntries(await api.duetTranscript(task.id));
-  }, [task.id]);
-
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
-    const pull = () => loadTranscript().catch(() => {});
+    const pull = () => void loadTranscript();
     pull();
     if (task.status === "running" || task.status === "queued") {
       timer = setInterval(pull, TRANSCRIPT_POLL_MS);
@@ -70,7 +69,7 @@ export function DuetTaskDetail({
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([loadTranscript().catch(() => {}), refreshAll().catch(() => {})]);
+    await Promise.all([loadTranscript(), refreshAll().catch(() => {})]);
     setRefreshing(false);
   }, [loadTranscript]);
 

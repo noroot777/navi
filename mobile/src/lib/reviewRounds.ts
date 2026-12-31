@@ -73,22 +73,6 @@ export function shownReviewRounds(old: Pick<TaskReviewInfo, "rounds"> | undefine
   ];
 }
 
-/** 两处各读一遍的结果：读成的那几份，和没读成的那一处为什么。 */
-export interface ReviewReads {
-  old?: Pick<TaskReviewInfo, "rounds">;
-  runs?: Pick<FreeWorkflowState, "reviews">;
-  error: unknown;
-}
-
-export function reviewReads(old: PromiseSettledResult<ReviewReads["old"]>, runs: PromiseSettledResult<ReviewReads["runs"] | null>): ReviewReads {
-  const failed = [old, runs].find((one) => one.status === "rejected");
-  return {
-    ...(old.status === "fulfilled" ? { old: old.value } : {}),
-    ...(runs.status === "fulfilled" && runs.value ? { runs: runs.value } : {}),
-    error: failed?.reason ?? null,
-  };
-}
-
 /** 一张证据截图在接口里的位置（接在 `/api/tasks/<id>/` 后面）。 */
 export function reviewFilePath(of: Pick<ShownReviewRound, "runId" | "round">, name: string): string {
   const query = `round=${of.round}&name=${encodeURIComponent(name)}`;

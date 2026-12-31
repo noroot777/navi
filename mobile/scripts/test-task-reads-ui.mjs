@@ -1,0 +1,127 @@
+// 手机网页上晚到的旧响应（lib/readSlot.ts、freshness.ts）。跑：npm run build:mobile && npm --prefix mobile run test:task-reads-ui
+// 真页面、真轮询：每样东西先扣住一趟读取，等更新的已经画出来（或者刚办成一件事）再放它回来，画面不许倒退。
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { chromeLaunchOptions } from "../../web/scripts/chrome-path.mjs";
+import { startQuestionCardStage } from "./question-card-stage.mjs";
+
+const stage = await startQuestionCardStage();
+const at = new Date().toISOString();
+const id = "pile";
+const task = stage.tasks.find((one) => one.id === id);
+Object.assign(task, { status: "running", title: "晚到的旧响应", workflowMode: "legacy" });
+const review = (conclusion) => ({ rounds: [{ round: 1, where: "inline", reviewTaskId: null, reviewTaskStatus: "done", conclusion, reportMarkdown: "", screenshots: [] }] });
+const message = (n) => ({ id: `m${n}`, taskId: id, text: `排着的 ${n}`, mode: "queued", sendAt: at, attachments: [], createdAt: at });
+const api = {
+  [`/tasks/${id}/review`]: review("verified"),
+  [`/tasks/${id}/scheduled-messages`]: [message(1), message(2)],
+  [`/tasks/${id}/sessions`]: [{ id: "s", taskId: id, role: "single", agentType: "codex", executor: "codex", startedAt: at, endedAt: null }],
+  "/sessions/s/output": "旧的那段话",
+  "/groups": [],
+  "/projects": [{ id: "question-ui", name: "晚到验证", repoPath: "/tmp/x", createdAt: at, useWorktreeDefault: false, health: { exists: true, isRepo: false } }],
+};
+const failing = new Set();
+/** 这条路径的下一趟先扣着：答案在收到那一刻就定了。 */
+const holds = new Map();
+const hold = (path) => {
+  const held = {};
+  held.arrived = new Promise((resolve) => { held.arrive = resolve; });
+  held.gate = new Promise((resolve) => { held.release = resolve; });
+  holds.set(path, held);
+  return held;
+};
+let browser;
+try {
+  browser = await chromium.launch(await chromeLaunchOptions());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  page.setDefaultTimeout(20_000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/**", async (route) => {
+    const request = route.request(), method = request.method();
+    const path = new URL(request.url()).pathname.replace("/api", "");
+    const line = method === "GET" ? path : `${method} ${path}`;
+    let body = api[line] ?? (line === `/tasks/${id}` ? { ...task } : undefined);
+    const status = failing.has(line) ? 500 : 200;
+    if (method === "DELETE") body = { ok: true };
+    if (status === 500) body = { error: "受控失败" };
+    const held = holds.get(line);
+    if (held) {
+      holds.delete(line);
+      held.arrive();
+      await held.gate;
+    }
+    if (body === undefined) return route.continue();
+    await route.fulfill(typeof body === "string" ? { status, contentType: "text/plain", body } : { status, json: body }).catch(() => {});
+  });
+  /** 放回来，等它真的到了页面再看。 */
+  const settle = async (held, path) => {
+    const back = page.waitForResponse((response) => new URL(response.url()).pathname === `/api${path}`);
+    held.release();
+    await (await back).finished();
+    await page.waitForTimeout(300);
+  };
+  const seen = (text) => page.getByText(text, { exact: true });
+
+  // 打开时那几趟全扣着，服务端随后都变了。
+  const paths = [`/tasks/${id}/review`, "/sessions/s/output", `/tasks/${id}`];
+  const [oldReview, oldTalk, oldTask] = paths.map(hold);
+  task.title = "旧标题";
+  await page.goto(`${stage.origin}/mobile/app/task/${id}`);
+  await Promise.all([oldReview.arrived, oldTalk.arrived, oldTask.arrived]);
+  api[paths[0]] = review("verify_failed");
+  api[paths[1]] = "新的那段话";
+  task.title = "新标题";
+  await seen("新标题").waitFor();
+  await settle(oldTask, paths[2]);
+  assert.equal(await seen("旧标题").count(), 0, "任务详情晚到，盖不掉列表已经读到的");
+  await seen("新的那段话").waitFor();
+  await settle(oldTalk, paths[1]);
+  assert.equal(await seen("旧的那段话").count(), 0, "会话晚到");
+  assert.equal(await seen("新的那段话").count(), 1);
+  await seen("未通过").waitFor();
+  await settle(oldReview, paths[0]);
+  assert.equal(await seen("已通过").count(), 0, "审查晚到：未通过不会变回已通过");
+  assert.equal(await seen("未通过").count(), 1);
+
+  // 撤回一条，在途的旧列表不把它画回来；之后读不到，剩下那条还在。
+  const pending = `/tasks/${id}/scheduled-messages`;
+  const oldPending = hold(pending);
+  await oldPending.arrived;
+  api[pending] = [message(2)];
+  await page.getByRole("button", { name: "撤回这条待发送消息，内容放回输入框" }).first().click();
+  const pile = page.getByTestId("reply-pile");
+  await pile.getByText("排着的 1", { exact: true }).waitFor({ state: "detached" });
+  await settle(oldPending, pending);
+  assert.equal(await pile.getByText("排着的 1", { exact: true }).count(), 0, "撤回了的不回来");
+  assert.equal(await page.getByLabel("回复这个任务").inputValue(), "排着的 1");
+  failing.add(pending);
+  await page.waitForResponse((response) => response.url().endsWith(pending) && response.status() === 500);
+  await page.waitForTimeout(300);
+  assert.equal(await pile.getByText("排着的 2", { exact: true }).count(), 1, "没读到不等于没有");
+
+  // 建分组慢：关了重开、写了别的名字，前一个建成了不把它清掉。
+  await page.goto(`${stage.origin}/mobile/app/`);
+  await page.getByRole("button", { name: `打开任务：${task.title}`, exact: true }).waitFor();
+  await page.getByRole("button", { name: "新建任务", exact: true }).click();
+  api["POST /groups"] = { id: "g1", projectId: stage.tasks[0].projectId, name: "甲组", mode: "parallel", paused: false, createdAt: at };
+  const making = hold("POST /groups");
+  const name = page.getByPlaceholder("新分组的名字");
+  await page.getByText("不分组", { exact: true }).click();
+  await name.fill("甲组");
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await making.arrived;
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await name.waitFor({ state: "detached" });
+  await page.getByText("不分组", { exact: true }).click();
+  await name.fill("乙组");
+  api["/groups"] = [api["POST /groups"]];
+  await settle(making, "/groups");
+  assert.equal(await name.inputValue(), "乙组");
+  await page.getByText(/甲组/).first().waitFor();
+  assert.deepEqual(errors, []);
+  console.log("✓ 手机网页：审查、会话、任务详情、待发送的旧响应晚到都不倒退；撤回的不回来，没读到不当成没有；建分组晚到不清掉新写的名字");
+} finally {
+  await browser?.close();
+  await stage.close();
+}

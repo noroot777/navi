@@ -28,11 +28,13 @@ export function GroupPickRow({ projectId, groupId, onChange }: { projectId: stri
   const create = async () => {
     if (!name.trim() || creating) return;
     const mine = shown.current;
+    const wanted = name.trim();
     setCreating(true);
     try {
-      const group = await api.createGroup({ name: name.trim(), mode: "parallel", projectId });
+      const group = await api.createGroup({ name: wanted, mode: "parallel", projectId });
       upsertGroup(group);
-      setName("");
+      // 建成的那个名字收掉；等的时候已经改写成别的，就留着。
+      setName((now) => (now.trim() === wanted ? "" : now));
       if (shown.current !== mine) return;
       onChange(group.id);
       setError(null);

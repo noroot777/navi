@@ -44,6 +44,37 @@ export function holdConnection(): () => boolean {
   return () => at === epoch;
 }
 
+/** 名单里每一条各自是什么时候定下的：整份会拉，单条也会拉、会改，叠在一起时每一条都留最新的那一份。 */
+const ledgers = {
+  projects: { whole: 0, each: new Map<string, number>() },
+  tasks: { whole: 0, each: new Map<string, number>() },
+  groups: { whole: 0, each: new Map<string, number>() },
+};
+export type RowKind = keyof typeof ledgers;
+
+/** 单独写一条之前问一声。不给票 = 手上刚办成的（改了、建了、删了）；给了是那一刻读到的，已经有更新的就作废。 */
+export function claimRow(kind: RowKind, id: string, ticket: RequestTicket = issueTicket()): boolean {
+  const ledger = ledgers[kind];
+  if (ticket.epoch !== epoch || ticket.seq <= Math.max(ledger.whole, ledger.each.get(id) ?? 0)) return false;
+  ledger.each.set(id, ticket.seq);
+  return true;
+}
+
+/** 这张票读到的整份并进来：这之后单独定下的那几条（包括删掉的）听它们自己的。整份都过时了，手上的不动。 */
+export function mergeRows<T extends { id: string }>(kind: RowKind, found: T[], held: T[], ticket: RequestTicket): T[] {
+  const ledger = ledgers[kind];
+  if (ticket.epoch !== epoch || ticket.seq <= ledger.whole) return held;
+  ledger.whole = ticket.seq;
+  for (const [id, at] of ledger.each) if (at <= ticket.seq) ledger.each.delete(id);
+  if (!ledger.each.size) return found;
+  const newer = new Map(held.filter((row) => ledger.each.has(row.id)).map((row) => [row.id, row]));
+  const known = new Set(found.map((row) => row.id));
+  return [
+    ...[...newer.values()].filter((row) => !known.has(row.id)),
+    ...found.flatMap((row) => (ledger.each.has(row.id) ? newer.get(row.id) ?? [] : row)),
+  ];
+}
+
 const caches = new Set<Map<unknown, unknown>>();
 
 /** 跟着当前连接走的缓存：换了连接就清空。里面是那台电脑上的东西（装了哪些技能、能跑哪些模型），另一台不一样。 */
@@ -60,6 +91,10 @@ export function nextEpoch(): void {
   applied.list = issued;
   applied.hub = issued;
   applied.machines = issued;
+  for (const ledger of Object.values(ledgers)) {
+    ledger.whole = issued;
+    ledger.each.clear();
+  }
 }
 
 /**

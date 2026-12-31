@@ -8,6 +8,7 @@
 import { create } from "zustand";
 import type { ProjectView, TaskListItem, Group } from "@navi/shared";
 import type { HubOfflineBody } from "@navi/shared/hub";
+import { claimRow, mergeRows, type RequestTicket, type RowKind } from "./freshness";
 import type { MachineState } from "./machineSession";
 
 /** 换连接时清掉的那些；经 Hub 换到另一台电脑时，机器那几样和那台自己的列表由 machineSession 带着新值进来。 */
@@ -16,6 +17,15 @@ const CLEARED = {
   machine: null, machines: null, choosing: undefined, machinesProblem: null,
   loaded: false, linkProblem: null,
 };
+
+/** 单独写一条：已经有更新的就不动。`add` 是列表里还没有它时放哪头。 */
+function put<T extends { id: string }>(kind: RowKind, rows: T[], row: T, add: "first" | "last", read?: RequestTicket): T[] {
+  if (!claimRow(kind, row.id, read)) return rows;
+  if (rows.some((one) => one.id === row.id)) return rows.map((one) => (one.id === row.id ? row : one));
+  return add === "first" ? [row, ...rows] : [...rows, row];
+}
+
+const drop = <T extends { id: string }>(kind: RowKind, rows: T[], id: string): T[] => (claimRow(kind, id) ? rows.filter((row) => row.id !== id) : rows);
 
 /** `revoked` = 凭证不作数了，等不来，得重新连。 */
 export interface LinkProblem {
@@ -44,13 +54,14 @@ interface State extends MachineState {
   resetConnection: (next?: Partial<MachineState & Pick<State, "projects" | "projectId" | "tasks" | "groups">>) => void;
   setMachineState: (next: Partial<MachineState>) => void;
   setHubOffline: (body: HubOfflineBody | null) => void;
-  setProjects: (p: ProjectView[]) => void;
+  // 名单和单条都会读、会改，叠在一起时谁更新由 freshness.ts 认：`read` 是发出那次读取时领的票；单条不给票 = 手上刚办成的。
+  setProjects: (p: ProjectView[], read: RequestTicket) => void;
   upsertProject: (p: ProjectView) => void;
   setProjectId: (id: string | null) => void;
-  setTasks: (t: TaskListItem[]) => void;
-  upsertTask: (t: TaskListItem) => void;
+  setTasks: (t: TaskListItem[], read: RequestTicket) => void;
+  upsertTask: (t: TaskListItem, read?: RequestTicket) => void;
   removeTask: (id: string) => void;
-  setGroups: (g: Group[]) => void;
+  setGroups: (g: Group[], read: RequestTicket) => void;
   upsertGroup: (g: Group) => void;
   removeGroup: (id: string) => void;
 }
@@ -63,22 +74,13 @@ export const useStore = create<State>((set) => ({
   resetConnection: (next) => set((s) => ({ ...CLEARED, ...next, generation: s.generation + 1 })),
   setMachineState: (next) => set(next),
   setHubOffline: (hubOffline) => set({ hubOffline }),
-  setProjects: (projects) => set({ projects }),
-  upsertProject: (p) =>
-    set((s) => ({
-      projects: s.projects.some((x) => x.id === p.id) ? s.projects.map((x) => (x.id === p.id ? p : x)) : [...s.projects, p],
-    })),
+  setProjects: (found, read) => set((s) => ({ projects: mergeRows("projects", found, s.projects, read) })),
+  upsertProject: (p) => set((s) => ({ projects: put("projects", s.projects, p, "last") })),
   setProjectId: (projectId) => set({ projectId }),
-  setTasks: (tasks) => set({ tasks }),
-  upsertTask: (t) =>
-    set((s) => ({
-      tasks: s.tasks.some((x) => x.id === t.id) ? s.tasks.map((x) => (x.id === t.id ? t : x)) : [t, ...s.tasks],
-    })),
-  removeTask: (id) => set((s) => ({ tasks: s.tasks.filter((t) => t.id !== id) })),
-  setGroups: (groups) => set({ groups }),
-  upsertGroup: (g) =>
-    set((s) => ({
-      groups: s.groups.some((x) => x.id === g.id) ? s.groups.map((x) => (x.id === g.id ? g : x)) : [...s.groups, g],
-    })),
-  removeGroup: (id) => set((s) => ({ groups: s.groups.filter((g) => g.id !== id) })),
+  setTasks: (found, read) => set((s) => ({ tasks: mergeRows("tasks", found, s.tasks, read) })),
+  upsertTask: (t, read) => set((s) => ({ tasks: put("tasks", s.tasks, t, "first", read) })),
+  removeTask: (id) => set((s) => ({ tasks: drop("tasks", s.tasks, id) })),
+  setGroups: (found, read) => set((s) => ({ groups: mergeRows("groups", found, s.groups, read) })),
+  upsertGroup: (g) => set((s) => ({ groups: put("groups", s.groups, g, "last") })),
+  removeGroup: (id) => set((s) => ({ groups: drop("groups", s.groups, id) })),
 }));

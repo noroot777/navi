@@ -63,11 +63,12 @@ async function pullAll(): Promise<void> {
     const [projects, tasks, groups] = await Promise.all([api.projects(), api.tasks(), api.groups()]);
     if (!claim("list", ticket)) return;
     const st = useStore.getState();
-    st.setProjects(projects);
+    st.setProjects(projects, ticket);
+    const now = useStore.getState().projects;
     const cur = st.projectId;
-    st.setProjectId(cur && projects.some((p) => p.id === cur) ? cur : (projects[0]?.id ?? null));
-    st.setTasks(tasks);
-    st.setGroups(groups);
+    st.setProjectId(cur && now.some((p) => p.id === cur) ? cur : (now[0]?.id ?? null));
+    st.setTasks(tasks, ticket);
+    st.setGroups(groups, ticket);
     st.setLink(null);
     if (claim("hub", ticket)) st.setHubOffline(null);
   } catch (e) {

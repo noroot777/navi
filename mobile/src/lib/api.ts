@@ -35,7 +35,7 @@ import type { TaskMonitor } from "@navi/shared/monitor";
 import { getApiKey, getBaseURL } from "./config";
 import { currentMachine } from "./currentMachine";
 import { answerWithin, createCall, failure, type CallDeps } from "./request";
-import { reviewFilePath, reviewReads, type ReviewReads, type ShownReviewRound } from "./reviewRounds";
+import { reviewFilePath, type ShownReviewRound } from "./reviewRounds";
 import { useStore } from "./store";
 
 // 删除任务的返回:`leftover` 是清理之后**仍然剩下**的 worktree/分支(没勾选、或勾
@@ -237,14 +237,8 @@ export const api = {
   // 删除前先问「这个任务还留着 worktree/分支吗」,有才提示要不要一起删。
   taskWorkspace: (id: string): Promise<TaskWorkspaceLeftover> => call(`/tasks/${id}/workspace`),
   // 历轮审查与证据截图(带鉴权头的 <Image> source)。自由工作流的审查另有一份；别的任务去问那一份会被回绝。
-  // 各读各的：一处没读成，另一处的照样给出去。
-  taskReviews: async (id: string, free: boolean): Promise<ReviewReads> => {
-    const [old, runs] = await Promise.allSettled([
-      call<TaskReviewInfo>(`/tasks/${id}/review`),
-      free ? call<FreeWorkflowState>(`/tasks/${id}/free-workflow`) : null,
-    ]);
-    return reviewReads(old, runs);
-  },
+  taskReviews: (id: string): Promise<TaskReviewInfo> => call(`/tasks/${id}/review`),
+  taskReviewRuns: (id: string): Promise<FreeWorkflowState> => call(`/tasks/${id}/free-workflow`),
   taskReviewFileUrl: (id: string, of: ShownReviewRound, name: string): string =>
     withHubMachine(
       `${base()}/api/tasks/${encodeURIComponent(id)}/${reviewFilePath(of, name)}`,
