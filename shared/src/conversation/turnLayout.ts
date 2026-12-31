@@ -1,6 +1,6 @@
 // 一条 agent 气泡的执行过程排在正文哪儿、收不收成一块。只认分段和它们的正文长度，不碰配图：
 // 网页在这上面配图（web/src/task-detail/turnDocument.ts），服务端在这上面给手机算说法
-// （shared/src/conversation/turnProcess.ts），两边折的是同一块。
+// （server/src/task-process/outline.ts），两边折的是同一块。
 import { isVisibleExecutionEvent, type ExecutionEvent } from "./executionTrace.ts";
 import type { AgentContentSegment } from "./conversationSegments.ts";
 import { handsOnPivot, splitTurnSegments } from "./turnFold.ts";

@@ -1,5 +1,5 @@
 // 会话 → 一颗颗气泡：排版规则在 shared/src/conversation/，服务端给手机算执行过程用的是同一份
-// （server/src/task-process.ts）。这里转出去，页面各处 import 的路径不用跟着改；只有页面用的留在这儿。
+// （server/src/task-process/outline.ts）。这里转出去，页面各处 import 的路径不用跟着改；只有页面用的留在这儿。
 import { conversationItemSize } from "./conversationContentSize.ts";
 import type { ConversationItem } from "@navi/shared/conversation/conversationModel";
 import { contentVersion } from "../lib/useStickToBottom.ts";

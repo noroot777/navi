@@ -27,6 +27,7 @@ import { mountTaskArchiveRoutes } from "./task-archive-routes.js";
 import { mountTaskRetryTurnRoutes } from "./task-retry-turn.js";
 import { mountTaskScheduleRoutes } from "./task-schedule-routes.js";
 import { mountTaskSessionRoutes } from "./task-session-routes.js";
+import { mountTaskProcessRoutes } from "./task-process/routes.js";
 import { mountTaskSteerRoutes } from "./task-steer.js";
 import { mountTaskCompleteRoute } from "./task-complete-route.js";
 import { mountWorktreeMoveRoutes } from "./task-worktree-move-routes.js";
@@ -84,6 +85,7 @@ export function mountTaskRunRoutes(api: Hono): void {
   mountTaskRetryTurnRoutes(api);
   mountTaskScheduleRoutes(api);
   mountTaskSessionRoutes(api);
+  mountTaskProcessRoutes(api);
   mountTaskSteerRoutes(api);
   mountWorktreeMoveRoutes(api);
   mountTaskQuestionRoutes(api);

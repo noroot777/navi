@@ -299,6 +299,15 @@ function boundaryOf(text: string, root: Node): number {
   return blockSettled(text, last, span) ? text.length : span[0];
 }
 
+/** 正文第 `offset` 个字劈在哪个顶层块**中间**：那一块的起止。落在两块之间就是 null。 */
+export function blockAcross(text: string, offset: number): [number, number] | null {
+  for (const node of parse(text)?.children ?? []) {
+    const span = offsets(node);
+    if (span && span[0] < offset && offset < span[1]) return span;
+  }
+  return null;
+}
+
 /**
  * 「还等着后文才能成图」的那一处:`![a][r]` 在前、`[r]: path` 在后。
  *

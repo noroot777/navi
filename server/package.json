@@ -381,6 +381,7 @@
     "test:turn-interruption": "tsx scripts/test-turn-interruption.ts",
     "test:stall-journal": "tsx scripts/test-stall-journal.ts",
     "test:conversation-redact": "tsx scripts/test-conversation-redact.ts",
+    "test:task-process": "tsx scripts/test-task-process.ts",
     "test:record-identity": "tsx scripts/test-record-identity.ts",
     "test:response-compression": "tsx scripts/test-response-compression.ts"
   },

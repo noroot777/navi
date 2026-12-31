@@ -1,0 +1,319 @@
+// 手机要的执行过程（server/src/task-process/）：每一回合有哪几行、摆在哪儿、说什么，点开有哪几步，
+// 以及跑着的时候只给新的那一截。跑：npm -w server run test:task-process
+import "./isolated-data.js";
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { eq } from "drizzle-orm";
+import { Hono } from "hono";
+import type { AgentEvent } from "@navi/shared";
+import { db, ensureSchema } from "../src/db/index.js";
+import { projects, sessions, sessionTurns, tasks } from "../src/db/schema.js";
+import { trackSessionWaiting } from "../src/session-waiting.js";
+import { trackDrafting } from "../src/task-process/drafting.js";
+import type { ProcessTurn } from "../src/task-process/outline.js";
+import { mountTaskProcessRoutes } from "../src/task-process/routes.js";
+import { createTasks } from "../src/task-store.js";
+import { sessionTracePath, sessionTranscriptPath, TURN_SENTINEL, type SessionTraceEvent } from "../src/transcript.js";
+
+await ensureSchema();
+await db.insert(projects).values({ id: "p", name: "p", repoPath: "/tmp/p", createdAt: new Date().toISOString() });
+const api = new Hono();
+mountTaskProcessRoutes(api);
+
+const T0 = Date.parse("2026-12-01T08:00:00.000Z");
+const at = (seconds: number) => new Date(T0 + seconds * 1000).toISOString();
+
+/** 一条会话的两份落盘文件，照服务端写的样子一笔笔写（带记录号，见 transcript-identity.ts）。 */
+async function session(taskId: string, id = `${taskId}-s`) {
+  const stamp = at(0);
+  if (!(await db.select().from(tasks).where(eq(tasks.id, taskId))).length) {
+    await createTasks([{ id: taskId, projectId: "p", title: taskId, body: "x", mode: "single", status: "running", agentType: "claude", useWorktree: false, workflowMode: "free", createdAt: stamp, updatedAt: stamp }]);
+  }
+  await db.insert(sessions).values({ id, taskId, agentType: "claude", executor: "claude", role: "single", startedAt: stamp, turnStartedAt: stamp } as typeof sessions.$inferInsert);
+  const md = sessionTranscriptPath(taskId, id), trace = sessionTracePath(taskId, id);
+  mkdirSync(dirname(md), { recursive: true });
+  writeFileSync(md, "");
+  let seq = 0, clock = 0, turn = stamp;
+  let prose: { seq: number; offset: number } | null = null, last: { seq: number; offset: number } | null = null;
+  const line = (value: object) => { prose = null; appendFileSync(md, `\n${TURN_SENTINEL}${JSON.stringify(value)}\n`); };
+  return {
+    id, md, trace,
+    async start() {
+      turn = at(clock += 1);
+      last = null;
+      await db.insert(sessionTurns).values({ sessionId: id, taskId, startedAt: turn });
+      await db.update(sessions).set({ turnStartedAt: turn, endedAt: null }).where(eq(sessions.id, id));
+      return turn;
+    },
+    say(text: string) {
+      if (!prose) {
+        const mine = seq++;
+        line({ t: "agent", seq: mine, turnStartedAt: turn, at: at(clock += 1) });
+        prose = { seq: mine, offset: 0 };
+      }
+      appendFileSync(md, text);
+      prose.offset += text.length;
+      last = { ...prose };
+    },
+    step(event: SessionTraceEvent) {
+      appendFileSync(trace, `${JSON.stringify({ at: at(clock += 1), turnStartedAt: turn, seq: seq++, textAt: last, event })}\n`);
+    },
+    run(command: string) { this.step({ kind: "tool", name: "Bash", detail: JSON.stringify({ command }) }); },
+    read(file: string) { this.step({ kind: "tool", name: "Read", detail: JSON.stringify({ file_path: file }) }); },
+    hear(text: string, more: object = {}) { line({ t: "user", agent: "claude", text, at: at(clock += 1), seq: seq++, turnStartedAt: null, ...more }); },
+    async end(outcome = "completed") {
+      const now = at(clock += 1);
+      line({ t: "agentEnd", at: now, seq: seq++, turnStartedAt: turn });
+      await db.update(sessionTurns).set({ endedAt: now, outcome }).where(eq(sessionTurns.startedAt, turn));
+      await db.update(sessions).set({ endedAt: now, exitStatus: 0 }).where(eq(sessions.id, id));
+    },
+  };
+}
+
+type Reply = { cursor: string; keep: number; lines: number; turns: ProcessTurn[]; waiting: string | null };
+const get = async (path: string) => { const res = await api.request(path); return { status: res.status, text: await res.text() }; };
+const json = async <T>(path: string): Promise<T> => { const { status, text } = await get(path); assert.equal(status, 200, `${path} → ${status} ${text}`); return JSON.parse(text) as T; };
+const ask = (task: string, have = "") => json<Reply>(`/tasks/${task}/process?have=${encodeURIComponent(have)}`);
+const steps = (task: string, turn: string, line: string, from = 0) =>
+  json<{ total: number; rows: Record<string, unknown>[] }>(`/tasks/${task}/process/steps?turn=${encodeURIComponent(turn)}&line=${line}&from=${from}`);
+const said = (turn: ProcessTurn) => turn.lines.map((line) => [line.id, line.chars, line.text]);
+/** 跑着的时候服务算完一次会歇一会儿（routes.ts 的 REST），刚写进去的要等它下一次算。 */
+async function soon<T>(work: () => Promise<T>): Promise<T> {
+  for (const until = Date.now() + 15_000; ;) {
+    try { return await work(); } catch (error) { if (Date.now() > until) throw error; }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+const settle = (task: string) => db.update(tasks).set({ status: "done" }).where(eq(tasks.id, task));
+
+// ── 收了口的回合：最后一次动手之前的一切（连同途中的话）收成一行，结论留在外面 ──────────
+{
+  const s = await session("settled");
+  await s.start();
+  s.say("先看现有的通知怎么写。\n\n");
+  s.run("npm test -- --watch=false");
+  s.read("/repo/a.ts");
+  s.say("改这里。\n\n");
+  s.step({ kind: "tool", name: "Edit", detail: JSON.stringify({ file_path: "/repo/a.ts", old_string: "x", new_string: "y" }) });
+  s.say("改好了，测试通过。");
+  s.step({ kind: "tool", name: "mcp__navi__complete_task", detail: "{}" });
+  await s.end();
+  await settle("settled");
+  const { turns, waiting } = await ask("settled");
+  assert.equal(turns.length, 1);
+  const [turn] = turns as [ProcessTurn];
+  assert.deepEqual(said(turn), [["fold", "先看现有的通知怎么写。改这里。".length, "读了 1 个文件，改了 1 个，跑了 1 条命令，另有 1 步"]]);
+  assert.equal(turn.lines[0]!.folds, true, "途中的话收在折叠里，手机不该再画在外面");
+  assert.deepEqual(turn.segments, [0], "正文归哪几段");
+  assert.ok(turn.endedAt);
+  assert.equal(waiting, null);
+
+  const { rows, total } = await steps("settled", turn.id, "fold");
+  assert.equal(total, 6);
+  assert.deepEqual(rows.map((row) => row.prose ?? `${row.icon} ${row.verb} ${row.object ?? ""}`.trim()), [
+    "先看现有的通知怎么写。", "run 跑 npm test -- --watch=false", "read 读 /repo/a.ts", "改这里。", "edit 改 /repo/a.ts", "other 确认完成",
+  ]);
+  const detail = await json<{ fields: [string, string][]; raw: string | null }>(`/tasks/settled/process/step?turn=${encodeURIComponent(turn.id)}&line=fold&n=2`);
+  assert.deepEqual(detail.fields, [["文件", "/repo/a.ts"]]);
+  assert.match(detail.raw ?? "", /file_path/);
+}
+
+// ── 还在跑：摊着，最后一行说此刻在做什么、点开是到目前为止的每一步；每次只给新的 ──────
+{
+  const s = await session("live");
+  await s.start();
+  const { turns: none, waiting } = await ask("live");
+  assert.deepEqual([none.length, waiting], [0, "还在想"], "一步都没有时说在想");
+  s.say("先跑一遍。\n\n");
+  s.run("npm run build");
+  s.say("过了，再读。\n\n");
+  s.read("/repo/ReplyBox.tsx");
+  let held = await soon(async () => {
+    const now = await ask("live");
+    assert.deepEqual(now.turns.map(said), [[["1", 5, "跑了 npm run build"], ["now", 11, "正在读 ReplyBox.tsx"]]]);
+    return now;
+  });
+  assert.equal(held.waiting, null, "开口以后不再说在想");
+  const turn = held.turns[0]!;
+  assert.equal(turn.endedAt, null);
+  assert.deepEqual((await steps("live", turn.id, "now")).rows.map((row) => row.object), ["npm run build", "/repo/ReplyBox.tsx"]);
+
+  // 又做了一步：回来的只有变了的那一行。
+  s.run("npm test");
+  const more = await soon(async () => {
+    const now = await ask("live", held.cursor);
+    assert.deepEqual(said(now.turns[0]!), [["now", 11, "正在跑 npm test"]]);
+    return now;
+  });
+  assert.deepEqual([more.keep, more.lines], [0, 1]);
+
+  // 在写回答了：那一行换成过去式。
+  s.say("都过了");
+  await soon(async () => {
+    const line = (await ask("live", more.cursor)).turns[0]!.lines.at(-1)!;
+    assert.deepEqual([line.text, line.live], ["读了 1 个文件，跑了 1 条命令", undefined]);
+  });
+
+  // 上游抖了一下。
+  const retry: SessionTraceEvent = { kind: "error", message: "上游返回 502，正在重试", level: "notice", affectsTurn: false };
+  s.step(retry);
+  trackSessionWaiting(s.id, s, turn.at, retry as AgentEvent);
+  await soon(async () => assert.deepEqual((await ask("live")).turns[0]!.lines.at(-1), { id: "now", chars: 14, text: "上游返回 502，正在重试", tone: "notice", live: true, count: 4 }));
+  trackSessionWaiting(s.id, s, turn.at, { kind: "tool", name: "Bash" } as AgentEvent);
+
+  // 正在生成一大步：它自己一行，前一步退回成一步。
+  trackDrafting(s.id, { kind: "drafting", tool: "Write", target: "方案.md", chars: 8240, since: at(0) });
+  await soon(async () => {
+    const lines = (await ask("live")).turns[0]!.lines;
+    assert.deepEqual([lines.at(-2)!.id, lines.at(-1)!.text], ["3", "正在写 方案.md · 已写 8,240 字"]);
+  });
+  trackDrafting(s.id, { kind: "text", text: "x" });
+
+  s.run("npm run lint");
+  held = await soon(async () => {
+    const now = await ask("live");
+    assert.equal(now.turns[0]!.lines.at(-1)!.text, "正在跑 npm run lint");
+    return now;
+  });
+  s.say("。");
+  await s.end();
+  await settle("live");
+  const done = await ask("live", held.cursor);
+  assert.deepEqual([done.keep, done.lines, done.turns[0]!.lines.map((line) => line.id)], [0, 0, ["fold"]], "收口：摊着的几行换成一行");
+  assert.equal(done.turns[0]!.id, turn.id, "还是那一回合，手机展开着的不该合上");
+}
+
+// ── 前面收了口的回合不重发 ───────────────────────────────────────────────
+{
+  const s = await session("many");
+  for (let turn = 0; turn < 3; turn += 1) {
+    if (turn) s.hear(`第 ${turn + 1} 句`);
+    await s.start();
+    s.run(`echo ${turn}`);
+    s.say("好。");
+    if (turn < 2) await s.end();
+  }
+  const first = await ask("many");
+  assert.equal(first.turns.length, 3);
+  const next = await ask("many", first.cursor);
+  assert.deepEqual([next.keep, next.turns.length], [2, 1]);
+  assert.equal((await ask("many", "2.0.wrong.wrong")).turns.length, 3, "手上那份对不上就全给");
+}
+
+// ── 只有过程、没有正文 ─────────────────────────────────────────────────
+{
+  const s = await session("silent");
+  s.hear("清一下");
+  await s.start();
+  s.run("rm -rf dist");
+  s.run("ls");
+  await s.end();
+  await settle("silent");
+  const [turn] = (await ask("silent")).turns as [ProcessTurn];
+  assert.deepEqual([turn.segments, turn.after, said(turn)], [[], 0, [["0", 0, "跑了 2 条命令"]]]);
+}
+
+// ── 失败、思考、压缩、重试各说各的 ────────────────────────────────────────
+{
+  const s = await session("mixed");
+  await s.start();
+  s.step({ kind: "thinking", text: "先想" });
+  s.step({ kind: "thinking", text: `清楚。${"很长的一段思考。".repeat(60)}` });
+  s.step({ kind: "error", message: "上游返回 502，正在重试（第 1 次）", level: "notice", affectsTurn: false });
+  s.step({ kind: "error", message: "上游返回 502，正在重试（第 2 次）", level: "notice", affectsTurn: false });
+  s.step({ kind: "error", message: "上下文已压缩", level: "notice", compaction: "done", affectsTurn: false });
+  s.run("npm test");
+  s.say("没修好。");
+  s.step({ kind: "error", message: "进程异常退出" });
+  await s.end("failed");
+  await settle("mixed");
+  const [turn] = (await ask("mixed")).turns as [ProcessTurn];
+  assert.equal(turn.lines[0]!.tone, "error");
+  const { rows } = await steps("mixed", turn.id, "fold");
+  assert.deepEqual(rows.map((row) => row.icon), ["thinking", "notice", "compaction", "run", "error"]);
+  assert.equal(rows[0]!.more, true, "一行装不下的思考能点开");
+  assert.match(String(rows[1]!.object), /共 2 次/);
+  const thought = await json<{ fields: unknown[]; raw: string }>(`/tasks/mixed/process/step?turn=${encodeURIComponent(turn.id)}&line=fold&n=0`);
+  assert.deepEqual([thought.fields, thought.raw.startsWith("先想清楚。")], [[], true]);
+}
+
+// ── 哨兵叫醒并回等它的那一回合 ──────────────────────────────────────────
+{
+  const s = await session("woken");
+  await s.start();
+  s.step({
+    kind: "tool", name: "mcp__navi__start_monitor", detail: JSON.stringify({ command: "sleep 9" }),
+    monitorId: "m1",
+  } as SessionTraceEvent);
+  s.say("等构建。");
+  await s.end();
+  const wake = { version: 1, events: [{ kind: "ended", monitorId: "m1", source: "哨兵「构建」", body: "EXIT=0" }], omittedEvents: 0 };
+  s.hear("【哨兵事件】哨兵「构建」（monitorId=m1）\nEXIT=0", { by: "system", monitorWake: wake });
+  await s.start();
+  s.say("构建过了。");
+  await s.end();
+  await settle("woken");
+  const { turns } = await ask("woken");
+  const owner = turns.find((turn) => turn.segments.includes(1));
+  assert.ok(owner, "叫醒那一句归进了某一回合，手机上不再单独摆一条");
+  assert.ok(owner.segments.includes(2), "醒来说的话跟它在一起");
+}
+
+// ── 执行过程坏了、丢了：会话照常，只是没有这一行 ────────────────────────────
+for (const [task, damage] of [
+  ["torn", (path: string) => appendFileSync(path, "{\"at\":\"2026")],
+  ["broken", (path: string) => writeFileSync(path, `not json\n${readFileSync(path, "utf8")}`)],
+  ["gone", () => {}],
+] as const) {
+  const s = await session(task);
+  await s.start();
+  if (task !== "gone") s.run("ls");
+  s.say("好。");
+  await s.end();
+  await settle(task);
+  damage(s.trace);
+  assert.deepEqual((await ask(task)).turns, [], `${task} 不该报错，也不该猜`);
+}
+
+// ── 文件被就地改写（删消息）：不能接着旧的往下读 ────────────────────────────
+{
+  const s = await session("redacted");
+  await s.start();
+  for (const name of ["one", "two", "three"]) s.run(`echo ${name}`);
+  assert.equal((await ask("redacted")).turns[0]!.lines[0]!.count, 3);
+  const kept = readFileSync(s.trace, "utf8").split("\n").filter((line) => !line.includes("echo two"));
+  writeFileSync(s.trace, `${kept.join("\n")}${JSON.stringify({ at: at(90), turnStartedAt: at(1), seq: 90, textAt: null, event: { kind: "tool", name: "Bash", detail: JSON.stringify({ command: `echo ${"long".repeat(200)}` }) } })}\n`);
+  const [turn] = (await ask("redacted")).turns as [ProcessTurn];
+  await soon(async () => assert.deepEqual((await steps("redacted", turn.id, "now")).rows.map((row) => String(row.object).slice(0, 10)), ["echo one", "echo three", "echo longl"]));
+}
+
+// ── 几兆的执行过程：出门的只有几句话，点开一次一页 ─────────────────────────
+{
+  const s = await session("huge");
+  for (let turn = 0; turn < 20; turn += 1) {
+    if (turn) s.hear("接着");
+    await s.start();
+    for (let step = 0; step < 120; step += 1) s.run(`echo ${turn}-${step} ${"x".repeat(1800)}`);
+    s.say("这一轮好了。");
+    if (turn < 19) await s.end();
+  }
+  assert.ok(readFileSync(s.trace).length > 4_000_000);
+  const first = await get("/tasks/huge/process");
+  assert.ok(first.text.length < 8_000, `一打开就要 ${first.text.length} 字节`);
+  const reply = JSON.parse(first.text) as Reply;
+  s.run("echo last");
+  await soon(async () => {
+    const next = await get(`/tasks/huge/process?have=${encodeURIComponent(reply.cursor)}`);
+    assert.ok(next.text.length < 600, `跑着的时候每次 ${next.text.length} 字节`);
+    assert.equal((JSON.parse(next.text) as Reply).turns[0]!.lines.at(-1)!.text, "正在跑 echo last");
+  });
+  const page = await steps("huge", reply.turns[0]!.id, "fold");
+  assert.deepEqual([page.total, page.rows.length], [120, 100]);
+  assert.equal((await steps("huge", reply.turns[0]!.id, "fold", 100)).rows.length, 20);
+}
+
+assert.equal((await get("/tasks/none/process")).status, 404);
+assert.equal((await get("/tasks/huge/process/steps?turn=x&line=y")).status, 404);
+console.log("task process ✓");
+process.exit(0);
