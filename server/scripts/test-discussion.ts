@@ -255,7 +255,7 @@ try {
   assert.equal((await db.select().from(freeReviewRuns).where(eq(freeReviewRuns.taskId, "t-two"))).length, 0,
     "讨论不算一轮审查");
 
-  const result = await discussionResultsFor("t-two");
+  const result = (await discussionResultsFor("t-two"))!.text;
   assert.match(result, /双方已达成共识/);
   assert.match(result, /先修那处泄漏/);
   assert.match(result, /同意，谈拢了/);
@@ -272,7 +272,7 @@ try {
   const one = (await discussionViews("t-one"))[0]!;
   assert.equal(one.status, "finished");
   assert.equal(one.outcome, "rounds");
-  assert.match(await discussionResultsFor("t-one"), /未确认共识/);
+  assert.match((await discussionResultsFor("t-one"))!.text, /未确认共识/);
 
   // 两位讨论者都可与主执行器不同。
   await seedTask("t-three");
@@ -301,7 +301,7 @@ try {
   const stopped = (await discussionViews("t-stop")).at(0)!;
   assert.equal(stopped.status, "failed", "按了停止，这一场就停，不接着让下一位说");
   assert.match(stopped.note ?? "", /claude 第 2 段被停下/, "断在哪一段、谁那一段，落进记录（气泡读它）");
-  assert.equal(await discussionResultsFor("t-stop"), "", "中断不交接");
+  assert.equal(await discussionResultsFor("t-stop"), null, "中断不交接");
   assert.equal(stopped.turns.at(-1)?.status, "error", "没说完的那段记成 error，不留 speaking 让气泡一直转");
   assert.equal(await discussionHolds("t-stop"), false, "断了就把回合还给任务");
   const again = await startDiscussion("t-stop", { topic: "再来", rounds: 1, guests });
@@ -317,9 +317,14 @@ try {
   const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
   await db.insert(sessions).values({ id: sessionId, role: "single", taskId, agentType: "codex", executor: "codex",
     cliSessionId: "mock.thread", startedAt: at, turnStartedAt: at, turnModel: "gemini-4-neon-high" });
-  const pickHost = (model: string) => pickTurnSession({
-    taskId, task: task!, agent: "codex", sessionRole: "single", model, profileId: null, runOwner: null, slash: null,
+  const pickHost = (model: string | null, name?: import("@navi/shared/cli-commands").CliCommand["name"]) => pickTurnSession({
+    taskId, task: task!, agent: "codex", sessionRole: "single", model, profileId: null, runOwner: null, slash: name ? { name, args: "", text: "/" + name } : null,
   });
+  for (const name of ["compact", "review", "plan", "goal", "fork"] as const) {
+    await rejects(() => pickHost("gpt-5.4", name), "/" + name, "不兼容的历史不能带进原生命令");
+  }
+  for (const name of ["new", "clear"] as const) assert.equal((await pickHost("gpt-5.4", name)).resuming, false);
+  for (const model of ["o1", "openai/o3-mini", "o4-mini", null]) assert.equal((await pickHost(model)).reseed, true);
   const switched = await pickHost("gpt-6.3-astra");
   assert.deepEqual([switched.prev?.id, switched.resuming, switched.reseed], [sessionId, true, true], "保留原会话行，重建对话，不重放跨模型工具调用");
   assert.equal((await pickHost("gemini-4-neon-high")).reseed, false);
@@ -333,6 +338,7 @@ try {
   await db.insert(sessionTurns).values({ id: "failed-turn", sessionId, taskId, startedAt: at, endedAt: at, outcome: "failed",
     interruption: JSON.stringify(turnInterruptionOf(taskId, sessionId, at, rejection)) });
   assert.equal((await pickHost("gpt-6.3-astra")).reseed, true, "升级前已失败的会话不能再次回放同一条过长的调用 ID");
+  await rejects(() => pickHost("gpt-6.3-astra", "fork"), "重建上下文", "旧会话已发生过 call_id 错误也不能复制");
   await startDiscussion(taskId, { topic: "中止原因", rounds: 2, guests: [...guests].reverse() });
   await say(taskId, "第一段");
   await settleDiscussionTurn(taskId, true, "single");
@@ -392,6 +398,8 @@ try {
   const held = await deliveryVerdictOf({ ...message, afterEndedAt: null } as never, role, new Date());
   assert.equal(held.verdict.action, "wait", "讨论期间用户发的话不送：插进两段之间会被当成讨论的一段");
   assert.equal(held.facts.discussing, true);
+  const { scheduledWaitText } = await import("@navi/shared/scheduled-message-wait");
+  assert.equal(scheduledWaitText({ kind: "discussion" }), "讨论结束后发送");
 
   // ── ⑧ 状态快照带上讨论（会话里的气泡、「审议」格都读它）──
   const state = await freeWorkflowState("t-two");

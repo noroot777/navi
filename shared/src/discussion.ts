@@ -32,6 +32,11 @@ export interface DiscussionParticipant {
   host: boolean;
 }
 
+/** 独立双人讨论有各自的会话身份，旧版含主执行器的讨论仍按旧记录展示。 */
+export function isDiscussionPair(people: readonly DiscussionParticipant[]): boolean {
+  return people.length === DISCUSSION_SIZE && people.every(p => p?.guestId && !p.host);
+}
+
 export function discussionSide(person: DiscussionParticipant): string {
   return person.guestId ?? person.agentType;
 }

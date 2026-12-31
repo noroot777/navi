@@ -276,6 +276,17 @@ try {
   await pressKey(pair, "每段一句");
   assert.equal(await pair.locator(".debate-row").count(), 4, "展开显示原始发言，不重复结果");
 
+  const one = scope("one").locator(".discussion-bubble");
+  assert.equal(await one.locator(".debate-row").count(), 2);
+  assert.equal(await one.getByRole("button", { name: "每段一句" }).count(), 0);
+  assert.equal(await one.locator(".review-verdict-text").getAttribute("aria-expanded"), null);
+  const orphan = scope("orphan");
+  assert.equal(await orphan.locator(".discussion-bubble").count(), 1);
+  assert.match(await orphan.locator(".task-conversation").innerText(), /幽灵回合锁.*第一段没能起跑/s);
+  assert.equal(await orphan.locator(".task-conversation-empty").count(), 0);
+  await input("orphan").fill("重开这场讨论");
+  assert.equal(await input("orphan").inputValue(), "重开这场讨论");
+
   // ③ 断了：如实写断在哪。
   assert.match(await scope("failed").locator(".discussion-bubble .debate-bubble-say").innerText(),
     /^讨论中止：claude 第 2 段被停下或异常结束，前 1 段都在$/);

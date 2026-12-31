@@ -33,6 +33,7 @@ try {
   const { CodexExecutor } = await import("../src/executors/codex.js");
   type Call = { sessionId: string; model?: string; taskId: string; agent: string; prompt: string; seq: number | null };
   const calls: Call[] = [];
+  const failNext = new Set<string>();
   /** 说完这一段就把这场讨论的目录改成只读：下一段的材料写不进去，模拟磁盘满 / 没权限。 */
   const jamAfter = new Map<string, number>();
   const discussionDir = (taskId: string, discussionId: string) => join(root, "runs", taskId, "discussions", discussionId);
@@ -64,7 +65,7 @@ try {
         } else {
           yield { kind: "text" as const, text: "已收到讨论结果。" };
         }
-        yield { kind: "done" as const, exitStatus: 0 };
+        yield { kind: "done" as const, exitStatus: failNext.delete(taskId) ? 1 : 0 };
       })(),
     } as ReturnType<InstanceType<typeof GenericCliExecutor>["run"]>;
   };
@@ -216,7 +217,7 @@ try {
     id: name, name, type: "codex", providerId: name, isDefault: name === "A",
   })));
   await db.update(tasks).set({ agentType: "codex" }).where(eq(tasks.id, "t-codex"));
-  await db.update(sessions).set({ agentType: "codex", cliSessionId: "original" }).where(eq(sessions.taskId, "t-codex"));
+  await db.update(sessions).set({ agentType: "codex", cliSessionId: "original", turnModel: "m" }).where(eq(sessions.taskId, "t-codex"));
   await assert.rejects(() => startDiscussion("t-codex", { topic: "默认与显式", rounds: 1,
     guests: [{ agentType: "codex" }, { agentType: "codex", executorId: "A", model: "m" }] }), /执行器和模型相同/);
   const repeated = await runThrough("t-codex", [
@@ -240,7 +241,24 @@ try {
     assert.equal(row.role, "discussion");
   }
   const { continueTask } = await import("../src/orchestrator.js");
-  await continueTask("t-codex", "照讨论结果执行");
+  await continueTask("t-codex", "临时问一句", { agent: "codex", executorId: "A", model: "m" });
+  await waitForIdle("t-codex");
+  assert.doesNotMatch(calls.at(-1)!.prompt, /【讨论结果】/);
+  assert.equal(calls.at(-1)!.sessionId, "original");
+  const { retryRouteFor } = await import("../src/task-retry-turn.js");
+  const [codexTask] = await db.select().from(tasks).where(eq(tasks.id, "t-codex"));
+  const originalRow = async () => (await db.select().from(sessions).where(eq(sessions.id, "t-codex-gemini")))[0]!;
+  assert.equal(retryRouteFor(codexTask!, await originalRow()).retrySummoned, true);
+  failNext.add("t-codex");
+  await continueTask("t-codex", "第一次执行失败");
+  await waitForIdle("t-codex");
+  assert.match(calls.at(-1)!.prompt, /【讨论结果】/);
+  const failed = await originalRow();
+  assert.equal(failed.discussionReceipts, null, "派发失败不确认");
+  const route = retryRouteFor(codexTask!, failed);
+  assert.equal(route.agent, "codex");
+  assert.equal(route.retrySummoned, false);
+  await continueTask("t-codex", "照讨论结果执行", { ...route, resumeSessionId: failed.id });
   const main = calls.at(-1)!;
   assert.equal(main.sessionId, "original");
   assert.match(main.prompt, /照讨论结果执行/);
@@ -249,10 +267,37 @@ try {
   assert.match(main.prompt, /codex 第 4 段：这么做/);
   assert.doesNotMatch(main.prompt, /codex 第 [12] 段/);
   await waitForIdle("t-codex");
+  assert.deepEqual(JSON.parse((await originalRow()).discussionReceipts!), [discussion.id]);
+  await continueTask("t-codex", "旁路验证", { sideTurn: true, system: "run" });
+  await waitForIdle("t-codex");
+  assert.doesNotMatch(calls.at(-1)!.prompt, /【讨论结果】/);
   await continueTask("t-codex", "补充说明");
   await waitForIdle("t-codex");
   assert.equal(calls.at(-1)!.sessionId, "original");
   assert.doesNotMatch(calls.at(-1)!.prompt, /【讨论结果】/, "正常续聊不反复注入同一场讨论");
+  // 新建的讨论会话较晚，但任务通知、交付、复盘和顾问材料仍然只取执行记录。
+  const { appendTaskTimeline, alertLine } = await import("../src/task-timeline.js");
+  const { replyFiles } = await import("../src/reply-files.js");
+  const { pendingUnits } = await import("../src/retro/units.js");
+  const { transcriptsOf } = await import("../src/advice/materials.js");
+  const { collectSessionFiles } = await import("../src/handoff-collect.js");
+  const { capabilityReportFor } = await import("../src/handoff-capability.js");
+  const { sessionSettlementNote } = await import("../src/single-run-settle.js");
+  const isolated = (await db.select().from(sessions).where(eq(sessions.taskId, "t-three"))).filter(s => s.role === "discussion");
+  assert.equal(isolated.length, 2);
+  const fileOf = (id: string) => join(root, "runs", "t-three", id + ".md");
+  writeFileSync(fileOf(isolated[0]!.id), "[草稿](/tmp/draft.pdf)\n");
+  writeFileSync(fileOf("t-three-gemini"), "[结果](/tmp/result.pdf)\n");
+  assert.equal(await appendTaskTimeline("t-three", alertLine("验收失败")), true);
+  assert.match(readFileSync(fileOf("t-three-gemini"), "utf8"), /验收失败/);
+  for (const row of isolated) assert.doesNotMatch(readFileSync(fileOf(row.id), "utf8"), /验收失败/);
+  assert.deepEqual((await replyFiles("t-three", assert.fail)).map(f => f.path), ["/tmp/result.pdf"]);
+  assert.deepEqual(await pendingUnits({ taskId: "t-three" }), []);
+  assert.deepEqual(await transcriptsOf("t-three"), ["执行者 gemini：" + fileOf("t-three-gemini")]);
+  assert.equal(sessionSettlementNote("discussion", { restored: true, note: "主会话异常" }), null);
+  assert.deepEqual((await collectSessionFiles(isolated, root, true)).notes, []);
+  const report = await capabilityReportFor("t-three", { agents: [] } as never);
+  assert.deepEqual(report.gaps.map(g => g.slot), ["task"], "讨论 CLI 不影响接力检查");
   console.log("discussion dispatch ok");
 } catch (error) {
   failure = error;

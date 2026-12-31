@@ -1,3 +1,4 @@
+import { isExecutorSession } from "./session-role.js";
 import { createWriteStream, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -55,13 +56,15 @@ export async function appendTaskTimeline(
       .from(sessions)
       .where(eq(sessions.taskId, taskId))
       .orderBy(desc(sessions.startedAt));
+    const executor = all.find(isExecutorSession);
     const session =
       (target?.sessionId && all.find((s) => s.id === target.sessionId)) ||
       (target?.agentType &&
         all.find(
-          (s) => s.agentType === target.agentType && (!target.role || s.role === target.role),
+          (s) => s.agentType === target.agentType && (target.role ? s.role === target.role : isExecutorSession(s)),
         )) ||
-      all.at(0);
+      executor ||
+      (notice.kind === "discussion" || (notice.kind === "alert" && notice.discussionId) ? all.at(0) : all.find(s => s.role !== "discussion"));
     if (!session) return false;
 
     if (target?.eventKey) for (const candidate of all) {

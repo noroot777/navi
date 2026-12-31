@@ -626,7 +626,7 @@ export function ConversationFeed({
           {task.status === "backlog" && (task.prerequisites?.waiting || task.prerequisites?.blocked) && !activityPhase && (
             <PrerequisiteWait view={task.prerequisites} onOpenTask={onOpenTask} onRetryConflict={conflictActions?.retry} />
           )}
-          {!items.length && !shownAsides.length && !loading && !error && !forkBlockedReason && !activityPhase
+          {!items.length && !rows.length && !shownAsides.length && !loading && !error && !forkBlockedReason && !activityPhase
             && !(task.status === "backlog" && (task.prerequisites?.waiting || task.prerequisites?.blocked)) && (
             <div className="task-conversation-empty">
               <File size={20} aria-hidden="true" />

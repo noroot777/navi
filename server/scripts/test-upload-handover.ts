@@ -212,6 +212,11 @@ let handedTask = "";
   await add("t-talk", { workflowMode: "free" });
   assert.equal((await call("/api/tasks/t-talk/discussions", "POST", {}, { topic: " ", attachments: files })).status, 409);
   await nothing("t-talk", "没写主题的讨论");
+  const single = await call("/api/tasks/t-talk/discussions", "POST", {}, {
+    topic: "聊聊", rounds: 1, attachments: files, guests: [{ agentType: "codex" }],
+  });
+  assert.equal(single.status, 409);
+  await nothing("t-talk", "讨论者不足，拒绝时附件仍可用于重发");
   const talk = await call("/api/tasks/t-talk/discussions", "POST", {}, { topic: "聊聊", rounds: 1, attachments: files, guests: [{ agentType: "codex" }, { agentType: "claude" }] });
   assert.equal(talk.status, 201, talk.text);
   await everything("t-talk", "讨论");

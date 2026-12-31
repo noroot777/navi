@@ -11,6 +11,7 @@ import { FreeReviewPane } from "../../src/free-workflow/FreeReviewPane.tsx";
 import { InspectorNavProvider, type InspectorNav } from "../../src/inspector/nav.tsx";
 import { DraftProvider } from "../../src/lib/DraftStore.tsx";
 import { reviewTargetRequest } from "../../src/review/reviewTarget.ts";
+import { hasConversationContent } from "../../src/task-detail/conversationDiscussionRows.ts";
 import { ConversationFeed } from "../../src/task-detail/ConversationFeed.tsx";
 import { buildConversationItems } from "../../src/task-detail/conversationModel.ts";
 import { ReplyBox } from "../../src/task-detail/ReplyBox.tsx";
@@ -55,6 +56,7 @@ export const discussionOf = (id: string, patch: Partial<TaskDiscussion>): TaskDi
 
 const START = (id: string) => mark(id, "start", "开始讨论：claude 和 codex，2 轮。", 1);
 const SEG = (id: string, seq: number, who: string, minute: number) => mark(id, "segment", `讨论第 ${seq}/4 段：轮到 ${who}。`, minute);
+const independent = participants.map((p) => ({ ...p, host: false, guestId: p.agentType + "-guest" })) as TaskDiscussion["participants"];
 const STAGES = {
   blind: {
     discussion: discussionOf("d-blind", { turns: [turn(1, "codex", "speaking")] as never }),
@@ -79,12 +81,25 @@ const STAGES = {
   },
   pair: {
     discussion: discussionOf("d-pair", {
-      participants: participants.map((p) => ({ ...p, host: false, guestId: p.agentType + "-guest" })) as TaskDiscussion["participants"],
+      participants: independent,
       status: "finished", outcome: "rounds", finishedAt: at(6),
       turns: [turn(1, "codex-guest", "done", "第一段意见"), turn(2, "claude-guest", "done", "第二段意见"),
         turn(3, "codex-guest", "done", "优先修泄漏"), turn(4, "claude-guest", "done", "优先加时限")] as never,
     }),
     output: [START("d-pair"), mark("d-pair", "end", "讨论结束", 6)].join("\n"),
+  },
+  one: {
+    discussion: discussionOf("d-one", {
+      participants: independent, status: "finished", outcome: "rounds", rounds: 1, finishedAt: at(4),
+      turns: [turn(1, "codex-guest", "done", "优先修泄漏"), turn(2, "claude-guest", "done", "优先加时限")] as never,
+    }),
+    output: [START("d-one"), mark("d-one", "end", "讨论结束", 4)].join("\n"),
+  },
+  orphan: {
+    discussion: discussionOf("d-orphan", {
+      participants: independent, status: "failed", note: "第一段没能起跑", finishedAt: at(2),
+    }),
+    output: "",
   },
   failed: {
     discussion: discussionOf("d-failed", {
@@ -102,6 +117,8 @@ const items = (output: string) => buildConversationItems([{ session, output, tra
 function Stage({ name, pane = false, task: patch = {} }: { name: keyof typeof STAGES | "start" | "busy"; pane?: boolean; task?: Partial<Task> }) {
   const task = { ...baseTask, ...patch, id: `t-${name}` } as Task;
   const stage = name in STAGES ? STAGES[name as keyof typeof STAGES] : null;
+  const conversation = stage?.output === "" ? { items: [], sessions: [] } : { items: items(stage?.output ?? "开始吧"), sessions: [session] };
+  const discussions = stage ? [stage.discussion] : [];
   const host = useLeftDrawerHost({ resetKey: name });
   const [request, setRequest] = useState<InspectorNav["request"]>(null);
   const nav: InspectorNav = {
@@ -119,11 +136,11 @@ function Stage({ name, pane = false, task: patch = {} }: { name: keyof typeof ST
           <div className="task-detail" style={{ flex: 1, minWidth: 0 }}>
             <div className="task-detail-body">
               <section className="task-detail-main">
-                <ConversationFeed task={task} items={items(stage?.output ?? "开始吧")} questionHistory={[]} sessions={[session]}
-                  loading={false} error={null} reviews={[]} discussions={stage ? [stage.discussion] : []}
+                <ConversationFeed task={task} {...conversation} questionHistory={[]}
+                  loading={false} error={null} reviews={[]} discussions={discussions}
                   onDeleteDiscussion={async (id) => log(`__deleted_${name}`, id)}
                   onOpenReviewPanel={pane ? (target) => nav.openTab("review", target ? reviewTargetRequest(target) : undefined) : undefined} />
-                <ReplyBox task={task} hasConversation
+                <ReplyBox task={task} hasConversation={hasConversationContent(conversation, discussions)}
                   onSend={async (text) => { log(`__sent_${name}`, text); return { started: true } as never; }}
                   onDispatch={async () => undefined}
                   onDiscuss={replyDiscuss({ task, onChanged: (state) => log(`__state_${name}`, state.discussions.length) })} />
@@ -156,6 +173,8 @@ createRoot(document.getElementById("root")!).render(
       <Stage name="done" pane />
       <Stage name="failed" />
       <Stage name="pair" />
+      <Stage name="one" />
+      <Stage name="orphan" task={{ status: "backlog" }} />
     </Page>
   </StrictMode>,
 );

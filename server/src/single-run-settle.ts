@@ -5,8 +5,10 @@
 //
 // `step` 是收尾记步(turn-wind-down.ts):每个 await 之前报一声「走到这一步了」,卡住时巡检才
 // 说得出卡在哪一步。它不决定往不往下走 —— 锁只由这一轮自己放,别人拿不走。
+import { NON_EXECUTOR_ROLES } from "./session-role.js";
 import type { WriteStream } from "node:fs";
 import type { AgentEvent, AgentType, SessionRole } from "@navi/shared";
+import { confirmDiscussionResults } from "./discussion-result.js";
 import { turnIdentity, type StopSettle } from "./runs.js";
 import type { RunHandle } from "./executors/types.js";
 import { writeTurnEnd } from "./transcript.js";
@@ -57,7 +59,7 @@ export function sessionSettlementNote(
   role: SessionRole,
   settled: Pick<Awaited<ReturnType<typeof settleTaskStatus>>, "note" | "restored">,
 ): string | null {
-  if (!settled.note || ((role === "reviewer" || role === "advisor") && settled.restored)) return null;
+  if (!settled.note || (NON_EXECUTOR_ROLES.includes(role) && settled.restored)) return null;
   return settled.note;
 }
 
@@ -91,6 +93,10 @@ export async function settleSingleRunTurn(s: SingleRunSettlement): Promise<void>
     // 原因原样交进去:判决自己带着种类,这里不做翻译 —— 两份同义枚举之间的手工映射,加一种
     // 原因时漏掉就会被 `else` 静默吞掉(上一版就是那个形状)。
     watchdogFailure ? { kind: watchdogFailure.kind, detail: watchdogFailure.reason } : null);
+  if (role === "single" && !stopped && !executionFailed && !settled.nativeTurn && !settled.failureReason
+      && (settled.restored || settled.status === "done" || settled.status === "paused")) {
+    await confirmDiscussionResults(sessId, s.turnStart).catch(error => console.error("[navi] 保存讨论交接回执失败", error));
+  }
   clearStallFailure(sessId, s.turnStart); // 这一轮结算完了,销账(见那个文件里的水位)
   clearTurnStart(taskId); // 只有「未确认 failed」那一支会读它,别的支路在这儿扔掉残页
   // 这一轮到底改没改东西:账在回合开头就清过了,这里只管「白清了要放回去」——
@@ -167,7 +173,7 @@ export async function settleSingleRunTurn(s: SingleRunSettlement): Promise<void>
   out.end();
   // 普通回合 exit 0 却没交卷：会话证据点名 navi MCP 没连上时，把原因接在结算说明后面说出来
   // （先结果、后原因；只认确定证据，见 review-channel-gap.ts 的 noteTurnChannelGap）。
-  if (role !== "reviewer" && role !== "advisor" && settled.failureReason === "missing_completion_confirmation") {
+  if (!NON_EXECUTOR_ROLES.includes(role) && settled.failureReason === "missing_completion_confirmation") {
     step("交卷通道诊断(noteTurnChannelGap)");
     await noteTurnChannelGap({ taskId, sessId, turnStart: s.turnStart, agentType })
       .catch((error) => { console.error(`[navi] noteTurnChannelGap(${taskId}) failed:`, error); return false; });

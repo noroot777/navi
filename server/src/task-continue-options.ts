@@ -69,6 +69,8 @@ export type ContinueTaskOptions = {
   /** 这一回合交进去的是哪一轮的**手动**修复交接（自动修复从 `reviewDelivery` 反查）；熔断提问闸从它起算（review-recurrence-gate.ts）。 */
   recurrenceRound?: { runId: string; round: number };
   agent?: AgentType;
+  /** 重试沿用原回合的身份，选定的执行器配置本身不代表临时点名。 */
+  retrySummoned?: boolean;
   executorId?: string | null;
   model?: string | null;
   reasoningEffort?: string | null;

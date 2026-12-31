@@ -11,6 +11,7 @@
 //
 // 记成 unreadable 的（正文那次没读出来）不算整理过：数「还有几个没整理」时照样算它，过了
 // `retryBefore` 再拿出来重读一遍。读不到不等于没内容 —— 记成 skipped 就永远补不回来了。
+import { NON_EXECUTOR_ROLES } from "../session-role.js";
 import { localDay } from "@navi/shared/retro";
 import { dbClient } from "../db/index.js";
 import { activeTurnIdentities } from "../session-turn-registry.js";
@@ -77,12 +78,13 @@ const NOT_DONE = "(u.key IS NULL OR (u.status = 'unreadable' AND u.processed_at 
 // Bot 的对话不整理（它不是任何项目里的活，见 bot/registry.ts）。
 const NOT_BOT = "t.project_id NOT IN (SELECT id FROM projects WHERE bot_id IS NOT NULL)";
 
+const EXECUTOR_ONLY = `s.role NOT IN (${NON_EXECUTOR_ROLES.map(role => `'${role}'`).join(", ")})`;
 const TURN_FROM = `
   FROM session_turns st
   JOIN sessions s ON s.id = st.session_id
   JOIN tasks t ON t.id = st.task_id
   LEFT JOIN retro_units u ON u.key = 'turn:' || st.session_id || ':' || st.started_at
-  WHERE st.ended_at IS NOT NULL AND s.role NOT IN ('reviewer', 'advisor') AND ${NOT_DONE} AND ${NOT_BOT}`;
+  WHERE st.ended_at IS NOT NULL AND ${EXECUTOR_ONLY} AND ${NOT_DONE} AND ${NOT_BOT}`;
 
 const REVIEW_FROM = `
   FROM free_review_rounds r
@@ -189,7 +191,7 @@ export async function pendingUnitDays(filter: { projectIds: readonly string[]; f
         SELECT st.started_at AS since, st.ended_at AS until ${TURN_FROM}${scope.sql}
         UNION ALL
         SELECT st.started_at, :now FROM session_turns st JOIN sessions s ON s.id = st.session_id JOIN tasks t ON t.id = st.task_id
-          WHERE ${live} AND s.role NOT IN ('reviewer', 'advisor') AND ${NOT_BOT}${scope.sql}
+          WHERE ${live} AND ${EXECUTOR_ONLY} AND ${NOT_BOT}${scope.sql}
         UNION ALL
         SELECT r.started_at, r.ended_at ${REVIEW_FROM}${scope.sql}
         UNION ALL

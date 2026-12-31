@@ -67,7 +67,7 @@ export function DiscussCapsule({ call, types, profiles, disabled, calling }: {
               selection={{ agentType: person.agent, executorId: person.executorId }} showProvider
               model={person.model} effort={person.reasoningEffort ?? ""} disabled={disabled}
               onCommit={(next) => editPerson(index, {
-                ...next, reasoningEffort: person.agent === next.agent && person.executorId === next.executorId ? person.reasoningEffort : null,
+                ...next, reasoningEffort: person.agent === next.agent && person.executorId === next.executorId && person.model === next.model ? person.reasoningEffort : null,
               })}
               onEffortChange={(effort) => editPerson(index, { ...person, reasoningEffort: effort || null })} />
             {multi && <button type="button" aria-label={`移除参与者 ${index + 1}：${person.agent}`} disabled={disabled}

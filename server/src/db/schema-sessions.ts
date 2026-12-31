@@ -15,6 +15,10 @@ export const sessions = sqliteTable("sessions", {
   taskId: text("task_id").notNull(),
   role: text("role").notNull(),
   discussionGuestId: text("discussion_guest_id"),
+  // 当前 CLI 上下文已收到的讨论 id，以及本轮成功后才生效的新一份名单。
+  discussionReceipts: text("discussion_receipts"),
+  discussionPending: text("discussion_pending"),
+  turnSummoned: integer("turn_summoned", { mode: "boolean" }),
   agentType: text("agent_type").notNull(),
   executor: text("executor").notNull(),
   // 这一轮真正跑的**执行器 profile 主键**，以及生效的 model/思考强度。上面那个

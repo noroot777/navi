@@ -1,3 +1,4 @@
+import { isExecutorSession } from "./session-role.js";
 import { mkdirSync, createWriteStream } from "node:fs";
 import { claimTranscript } from "./transcript-identity.js";
 import { loadMarkdownImageSeed, markdownImageAccounting } from "./agent-image-journal.js";
@@ -189,10 +190,9 @@ export async function continueTask(
 
     const agent = opts.agent ?? (task.agentType as AgentType) ?? "claude";
     const bot = await botConversation(task.id);
-    // 对话框里 @ 出来的那一步是**显式选择**（智能体 + 执行器 + 模型 + 思考强度），这一回合
-    // 整套按它跑；没 @ 就沿用任务自己的常设配置。三个字段必须同进同出：思考强度的档位表
-    // 是跟着 CLI 走的，只要换了智能体，任务自带的强度就属于另一张表，不能漏过来。
-    const summoned = !!opts.agent;
+    // 重试也会指定配置，临时点名身份沿用原回合。
+    const turnSummoned = opts.retrySummoned ?? !!opts.agent;
+    const explicitTarget = !!opts.agent;
     // 续聊(follow-up):任务已经到终态了,用户又发来一条消息 —— 这一轮是「任务
     // 之后的对话」,不是任务的执行。把续聊前的终态记下来:队列一律按它看待这个
     // 成员(既不算「有人在跑」冻住整条线,也不会被当成可启动项拉起来),结算时
@@ -256,15 +256,15 @@ export async function continueTask(
     const owner = await executorOwnerScope(runOwner);
     const dispatchBlocked = await dispatchRejection({
       agentType: agent,
-      executorId: summoned ? opts.executorId ?? null : task.executorId,
+      executorId: explicitTarget ? opts.executorId ?? null : task.executorId,
       ...owner,
     });
     if (dispatchBlocked) throw new Error(dispatchBlocked);
     const { executor: ex, profileId, profileFingerprint, downgradedFrom } = await resolveExecutorWithProfile({
-      executorId: summoned ? opts.executorId ?? null : task.executorId,
+      executorId: explicitTarget ? opts.executorId ?? null : task.executorId,
       type: agent,
-      model: summoned ? opts.model ?? null : task.model,
-      reasoningEffort: summoned ? opts.reasoningEffort ?? null : task.reasoningEffort,
+      model: explicitTarget ? opts.model ?? null : task.model,
+      reasoningEffort: explicitTarget ? opts.reasoningEffort ?? null : task.reasoningEffort,
       ...owner,
     });
     if (downgradedFrom) await noteExecutorDowngrade(taskId, downgradedFrom, ex.label);
@@ -294,9 +294,8 @@ export async function continueTask(
     });
     // 删过消息或历史不兼容时，续写原会话行，换新 CLI 会话并用对话记录重建。
     const cliResume = resuming && !reseed;
-    // Where the work lives: the agent's own cwd, else any session's cwd (so the
-    // invitee sees prior output), else materialize the task workdir.
-    const recorded = opts.cwd || prev?.cwd || prev?.worktreePath || all[0]?.cwd || all[0]?.worktreePath || "";
+    const base = all.find(isExecutorSession);
+    const recorded = opts.cwd || prev?.cwd || prev?.worktreePath || base?.cwd || base?.worktreePath || "";
     // 目录没了怎么办、还在又要刷什么,都在 turn-workspace-pick.ts。
     const { cwd, workspaceReset, freshWorkspace, baseFallback: resolvedFallback, workspaceMoved } = await pickTurnWorkspace({
       task, project, recorded, resuming, sessionRole,
@@ -371,8 +370,10 @@ export async function continueTask(
     const botFrame = bot && await botTurnFrame(bot, agent, { fresh: !cliResume, sessionId: sessId, turnToken, visible: opts.botVisible, attachments: opts.byBackend ? [] : opts.attachments,
       prepare: async (confine) => await ex.prepareConfine?.(confine, { cwd, env: runEnv }) ?? confine });
     const context = botFrame ? botFrame.history : reseed ? await reseedHistory(taskId, prev!.id, task.body) : "";
-    const history = !bot && !summoned && !sideTurn && !verifying
-      ? context + await discussionResultsFor(taskId, cliResume ? prev : undefined) : context;
+    const results = !bot && !turnSummoned && !sideTurn && !verifying
+      ? await discussionResultsFor(taskId, cliResume ? prev?.discussionReceipts : null) : null;
+    const history = context + (results?.text ?? "");
+    const delivery = { turnSummoned, discussionPending: results?.pending ?? null, discussionReceipts: cliResume ? prev?.discussionReceipts : null };
     const prompt = nativeCommand
       ? promptedUserTurnText
       : planning ? PLANNING_TURN(craft, history + promptedUserTurnText, agent)
@@ -478,7 +479,7 @@ export async function continueTask(
           .set({
             // 回合三件套（起点 / 计数 / 清掉上一轮的收尾）一起来自 helper——见
             // session-turns.ts 顶部：八个起跑入口手写就一定会漏掉其中一处。
-            ...resumedTurnFields(turnStart),
+            ...resumedTurnFields(turnStart), ...delivery,
             exitStatus: null,
             ...launchFields(runningHandle),
             executor: ex.label,
@@ -515,7 +516,6 @@ export async function continueTask(
           })
           .where(eq(sessions.id, sessId));
       } else {
-        const base = all[0];
         await store.insert(sessions).values({
           id: sessId,
           taskId,
@@ -537,7 +537,7 @@ export async function continueTask(
           ...ex.resumeFields(cwd, cliSessionId),
           ...launchFields(runningHandle),
           startedAt: turnStart,
-          ...freshTurnFields(turnStart),
+          ...freshTurnFields(turnStart), ...delivery,
           activeMs: 0,
           exitStatus: null,
           agentPid: runningHandle.detached?.pid ?? null,

@@ -8,6 +8,7 @@
 // 审查报告、对话记录这些原件不拷，给路径。读不到的都在文件里如实写明，不当成「没有」。
 //
 // 用完就删（`dropMaterials`）：里面抄着用户的原话，留着就成了「删除消息」够不着的第二份；结论本身在库里。
+import { isExecutorSession } from "../session-role.js";
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -49,10 +50,10 @@ async function repoOf(task: TaskRow): Promise<string | null> {
 const capped = (text: string, limit: number) => text.length > limit ? `${text.slice(0, limit)}\n…（后面还有 ${text.length - limit} 字，没有收进来）` : text;
 
 /** 这条任务上除了顾问自己之外的对话记录（执行者每次怎么修的、怎么想的在里面）。 */
-async function transcriptsOf(taskId: string): Promise<string[]> {
+export async function transcriptsOf(taskId: string): Promise<string[]> {
   const rows = await db.select({ id: sessions.id, agentType: sessions.agentType, role: sessions.role }).from(sessions)
     .where(eq(sessions.taskId, taskId)).orderBy(asc(sessions.startedAt));
-  return rows.filter((row) => row.role !== "advisor").map((row) => ({ ...row, path: readableRunPath(sessionTranscriptPath(taskId, row.id)) }))
+  return rows.filter((row) => isExecutorSession(row) || row.role === "reviewer").map((row) => ({ ...row, path: readableRunPath(sessionTranscriptPath(taskId, row.id)) }))
     .filter((row) => existsSync(row.path)).map((row) => `${row.role === "reviewer" ? "审查者" : "执行者"} ${row.agentType}：${row.path}`);
 }
 

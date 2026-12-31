@@ -122,7 +122,7 @@ export async function collectSessionFiles(
   const found = new Set<string>();
   const notes: string[] = [];
   for (const s of rows) {
-    if (!s.cliSessionId) continue;
+    if (s.role === "discussion" || !s.cliSessionId) continue;
     // 删过消息的会话:原生会话文件里还记着删掉的原话,不能随任务搬走(conversation-redact.ts)。
     // 对端拿删除后的 .md 重建上下文,效果与本机下一回合一样。
     if (s.contextRebuildAt) {

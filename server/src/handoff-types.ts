@@ -189,6 +189,9 @@ export interface HandoffFreeWorkflowPayload {
 }
 
 export interface HandoffSessionRow {
+  discussionGuestId?: string | null;
+  discussionReceipts?: string | null;
+  turnSummoned?: boolean | null;
   id: string;
   role: string;
   agentType: string;

@@ -414,7 +414,7 @@ export async function readRetryTurnFacts(
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId))).at(0);
   if (!task) return null;
   const rows = await db.select().from(sessions).where(eq(sessions.taskId, taskId));
-  const overall = latestSessionOf(rows);
+  const overall = latestSessionOf(rows.filter((s) => s.role !== "discussion"));
   const kind: RetryTurnKind = request.review ? "review" : overall ? retryTurnKindOf(overall) : "turn";
   let latest = overall;
   const group = task.groupId
@@ -474,6 +474,20 @@ export async function readRetryTurnFacts(
 }
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export function retryRouteFor(task: TaskRow, latest: SessionRow) {
+  const selection = latest.executorId
+    ? {
+      agent: latest.agentType as AgentType,
+      executorId: latest.executorId,
+      model: latest.turnModel,
+      reasoningEffort: latest.turnReasoningEffort,
+    }
+    : latest.agentType === task.agentType
+      ? {}
+      : { agent: latest.agentType as AgentType, model: null, reasoningEffort: null };
+  return { ...selection, retrySummoned: latest.turnSummoned ?? (latest.agentType !== task.agentType) };
+}
 
 export function mountTaskRetryTurnRoutes(api: Hono): void {
   api.post("/tasks/:id/retry-turn", async (c) => {
@@ -579,16 +593,7 @@ export function mountTaskRetryTurnRoutes(api: Hono): void {
       // 老会话行没有这三列（null）：只能退回按类型走默认 profile，与旧行为一致。
       // 重跑也是真人回合:共享项目里重跑别人的任务,烧的是**我**的 key(§八)。
       const acting = ownerIdOf(actorOf(c));
-      const route = latest.executorId
-        ? {
-          agent: latest.agentType as AgentType,
-          executorId: latest.executorId,
-          model: latest.turnModel,
-          reasoningEffort: latest.turnReasoningEffort,
-        }
-        : latest.agentType === task.agentType
-          ? {}
-          : { agent: latest.agentType as AgentType, model: null, reasoningEffort: null };
+      const route = retryRouteFor(task, latest);
       // 重投、接着做还是续跑,是不是执行,按占位后那一遍读到的定(判据放行的就是这一档)。
       const { resend, carryOn, fallback } = fresh!;
       // **执行回合**(续跑档,或重投一句执行型输入如 `/goal resume`)必须先认领队列执行占位

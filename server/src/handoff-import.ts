@@ -11,6 +11,7 @@
 //     (「不信任对端」的那一层)
 //   - handoff-import-free-workflow.ts:审查历史翻译成本机行(机器本地外键重新解析)
 //   - handoff-uploads.ts:上传附件本体与各处文本里的路径改写
+import { isExecutorSession } from "./session-role.js";
 import { relinkDecisions } from "./advice/handoff.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { existsSync } from "node:fs";
@@ -259,7 +260,7 @@ async function importValidated(
   // 时保留 cliSessionId 就是假恢复,续跑只会换来一句「找不到会话/线程」然后整回合空转。
   // codex 是目录深度(它只按 sessions/YYYY/MM/DD 扫描),claude 是配置目录本身。
   const hasFile = (s: HandoffManifest["sessions"][number]): boolean =>
-    !!s.cliSessionId && [...arrived].some(
+    s.role !== "discussion" && !!s.cliSessionId && [...arrived].some(
       (name) => name === `${s.cliSessionId}.jsonl` || name.endsWith(`-${s.cliSessionId}.jsonl`),
     );
   const usable = new Map<string, boolean>();
@@ -284,7 +285,7 @@ async function importValidated(
   // orchestrator 在下一回合注入一次,见 handoff-notice.ts。
   const agentType = m.task.agentType ?? "claude";
   const latest = [...m.sessions]
-    .filter((s) => s.agentType === agentType)
+    .filter((s) => isExecutorSession(s) && s.agentType === agentType)
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
     .at(-1);
   // 删过消息的会话不带原生会话文件,但下一回合会拿删除后的记录重建上下文(turn-session-pick.ts),
@@ -300,7 +301,7 @@ async function importValidated(
   let resumePrompt = m.task.resumePrompt;
   // 来源跟着文字一起过来（老 manifest 没这一列 ⇒ 按「自己写的」处理,见 handoff-types.ts）。
   let resumePromptAuto = m.task.resumePromptAuto ?? false;
-  if (m.sessions.length > 0 && !resumable) {
+  if (m.sessions.some(isExecutorSession) && !resumable) {
     notes.push("CLI 会话历史未迁移,续跑将开全新会话");
     noticeLines.push("注意:CLI 会话历史没有随任务迁移,这是一个全新会话。");
     // 挂着 checkpoint 指令时续跑走 continueTask 而不是 runTask,那条路的 prompt 里
@@ -429,7 +430,9 @@ async function importValidated(
   const sessionRows = m.sessions.map((s) => ({
     id: s.id,
     taskId: m.task.id,
-    role: s.role,
+    role: s.role, discussionGuestId: s.discussionGuestId ?? null,
+    turnSummoned: s.turnSummoned ?? null,
+    discussionReceipts: usable.get(s.id) ? s.discussionReceipts ?? null : null,
     agentType: s.agentType,
     executor: s.executor,
     executorId: null,

@@ -25,6 +25,7 @@
 // 判定侧这条规矩会让模型落差永远报不出来,整个 model-missing 分支成为死代码 —— 而缺
 // 模型正是本功能要覆盖的两种情况之一(第 1 轮审查抓到的就是这个)。探测预算见
 // `MODEL_PROBE_BUDGET_MS`。
+import { isExecutorSession } from "./session-role.js";
 import { and, eq } from "drizzle-orm";
 import type { AgentType } from "@navi/shared";
 import { AGENT_TYPES } from "@navi/shared";
@@ -182,7 +183,7 @@ async function needsOf(taskId: string): Promise<Need[]> {
   const rows = await db.select().from(sessions).where(eq(sessions.taskId, taskId));
   const resumable = new Map<string, string | null>();
   for (const row of rows) {
-    if (!row.cliSessionId || row.agentType === mainType) continue;
+    if (!isExecutorSession(row) || !row.cliSessionId || row.agentType === mainType) continue;
     if (!resumable.has(row.agentType)) resumable.set(row.agentType, row.turnModel);
   }
   for (const [agentType, model] of resumable) {

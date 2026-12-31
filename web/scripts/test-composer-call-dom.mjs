@@ -211,6 +211,9 @@ try {
   await page.getByText("提示：任务已创建，讨论已开始").nth(1).waitFor();
   assert.deepEqual(since(start).map((item) => [item.kind, item.task]), [["create", undefined], ["discussions", "task-4"], ["discussions", "task-4"]],
     "讨论也只建一次、对同一条重开");
+  for (const retry of since(start).slice(1)) {
+    assert.deepEqual(retry.body.guests.map(guest => guest.agentType), ["codex", "claude"], "重发保留原两位，不补执行器");
+  }
 
   // ⑧ 叫着人时任务自己的胶囊收着；键盘进来就摆出模型和智能水平，选得了；点智能体那段选完接着开模型。
   await objective.waitFor();

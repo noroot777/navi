@@ -240,6 +240,7 @@ async function runHeldTask(
     // 一次性前言(接力前言 + 补交的答复,见 undelivered-replies.ts)。fresh run 这条路同样要投:
     // 会话文件没随任务到货、或换了智能体新开会话时,第一次跑走的正是这里(续跑那条路在 orchestrator.ts)。
     const notices = reviewTask ? NO_ONE_SHOT_NOTICES : oneShotNotices(task);
+    const results = reviewTask || localCommand || planInput.question ? null : await discussionResultsFor(taskId);
     const prompt = assembleFreshPrompt({
       autonomy: AUTONOMY,
       // fresh run 一律是一条全新的 CLI 会话,所以 `freshContext` 恒真;这一轮交结论还是
@@ -252,7 +253,7 @@ async function runHeldTask(
       reviewProtocol,
       handoffNotice: notices.handoff,
       carried: notices.carried,
-      peerNotice: peerNotice + (reviewTask ? "" : await discussionResultsFor(taskId)),
+      peerNotice: peerNotice + (results?.text ?? ""),
       objective: autoTitle ? TITLE_HINT + objective : objective,
     });
     const cli = await prepareCliInvocation({ ...task, status: "running" }, agentType, commandText, profileId, runOwner ?? null, { resetPlan: true });
@@ -300,6 +301,7 @@ async function runHeldTask(
       id: sessId,
       taskId,
       role: "single",
+      discussionPending: results?.pending ?? null, turnSummoned: false,
       agentType,
       executor: ex.label,
       // 这一轮跑在谁名下(= 上面 runEnvForOwner 注入的那个人)。接力搬会话文件按它找。

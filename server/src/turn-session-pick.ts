@@ -25,13 +25,19 @@ import { appendTaskTimeline, receiptLine } from "./task-timeline.js";
 export type SessionRow = typeof sessions.$inferSelect;
 
 // 同一个 Codex 可以接不同模型。Gemini 的工具调用 ID 可能带签名，GPT 回放时只接受 64 个字符。
-const modelFamily = (model?: string | null) => model?.trim().match(/(?:^|\/)(gemini|gpt)(?:-|$)/i)?.[1]?.toLowerCase();
+function modelFamily(model?: string | null) {
+  const name = model?.trim().split("/").at(-1) ?? "";
+  if (/^gemini(?:-|$)/i.test(name)) return "gemini";
+  if (/^(?:gpt|o[134])(?:-|$)/i.test(name)) return "openai";
+  return null;
+}
 
 async function incompatibleHistory(prev: SessionRow, model?: string | null): Promise<boolean> {
   if (prev.agentType !== "codex" || !prev.cliSessionId) return false;
   const from = modelFamily(prev.turnModel);
   const to = modelFamily(model);
-  if (from && to && from !== to) return true;
+  // 显式模型和未解析的 CLI 默认值之间无法证明兼容，尤其是带签名的 Gemini 工具记录。
+  if (from !== to && (from === "gemini" || to === "gemini" || !prev.turnModel?.trim() || !model?.trim())) return true;
   // 已经撞过一次的旧会话：起跑时 turnModel 就被覆盖成了本次失败的模型。
   if (!prev.turnStartedAt) return false;
   const [last] = await db.select({ interruption: sessionTurns.interruption }).from(sessionTurns)
@@ -85,7 +91,7 @@ export async function pickTurnSession(input: {
   const candidates = opts.freshSession
     ? []
     : opts.resumeSessionId
-      ? all.filter((s) => s.id === opts.resumeSessionId && (s.discussionGuestId ?? undefined) === input.discussionGuestId)
+      ? matching.filter((s) => s.id === opts.resumeSessionId)
       : cliGoalSessionCandidates(task, agent, profileId, runOwner, slash, matching);
   let prev: typeof all[number] | undefined;
   for (const s of candidates) {
@@ -121,10 +127,10 @@ export async function pickTurnSession(input: {
   // 标记看的是会话行本身，**不看它此刻有没有 cliSessionId**：接力导入（handoff-import.ts）、
   // 会话失效（LOST_SESSION_PATCH）都会把 id 置空而标记还在 —— 那种行照样续、照样重建，
   // 不能当成「没有可续的会话」另开一行，把删除之后的那份记录也一并丢了。
-  const stale = !!prev?.contextRebuildAt;
+  const stale = !!prev && (!!prev.contextRebuildAt || await incompatibleHistory(prev, input.model));
   if (stale && slash && !["new", "clear"].includes(slash.name)) throw new Error(STALE_CONTEXT_COMMAND(slash.name));
   const resuming = (!!prev?.cliSessionId || stale) && !["fork", "new", "clear"].includes(slash?.name ?? "");
-  const reseed = resuming && (stale || (!slash && !!prev && await incompatibleHistory(prev, input.model)));
+  const reseed = resuming && stale;
   // 输入只在接回旧上下文时才说得通（`contextFallback`）：续不续得上到这里才定。没续上改发自带全部意思
   // 的那一份，并如实留一句（之前那句「从中断处继续」是选会话之前写的）；连那一份都拿不出就不起跑 ——
   // 只剩一句「接着做」的新会话不知道要做什么。

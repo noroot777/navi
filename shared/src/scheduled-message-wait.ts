@@ -54,7 +54,7 @@ export function scheduledWaitText(wait: ScheduledMessageWait | null | undefined)
     case "botPaused": return "Bot 已暂停，恢复后发送";
     case "dispatchHeld": return `「${wait.by.title || "未命名任务"}」名下已全部停下，接着跑后发送`;
     case "delivering": return "正在发送";
-    case "discussion": return "讨论说完、合稿写完后发送";
+    case "discussion": return "讨论结束后发送";
     case "advice": return "顾问看完方向后发送";
     default: return null;
   }

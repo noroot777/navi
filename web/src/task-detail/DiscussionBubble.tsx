@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
+import { isDiscussionPair } from "@navi/shared/discussion";
 import type { TaskListItem } from "@navi/shared";
 import { FileText, ListBullets, Trash } from "@phosphor-icons/react";
 import { useLeftDrawer } from "../components/LeftDrawer.tsx";
@@ -50,12 +51,14 @@ export function DiscussionBubble({ row, fallback, task, onOpen }: {
     );
   }
   const live = discussionLive(discussion);
-  const showResult = discussion.status === "finished" && discussion.participants.every((p) => p.guestId && !p.host);
+  const showResult = discussion.status === "finished" && isDiscussionPair(discussion.participants);
+  const canExpand = !showResult || discussion.turns.length > discussion.participants.length;
   const state = live ? "live" : discussion.status === "failed" ? "failed" : "settled";
   const source = (seq?: number): DiscussionDrawerSource => ({ task, discussionId: discussion.id, seq, discussions: [discussion] });
   const entryKey = discussionDrawerEntry(source()).key;
   const openRecord = (seq?: number) => drawer?.open(discussionDrawerEntry(source(seq)));
   const goPanel = !live && onOpen ? () => onOpen(discussion.id) : null;
+  const activate = goPanel ?? (canExpand ? toggle : drawer ? () => openRecord() : undefined);
   const took = live ? null : durationBetween(discussion.startedAt, discussion.finishedAt);
   const meta = [discussionMeta(discussion), took, formatInstant(discussion.startedAt)].filter(Boolean).join(" · ");
   return (
@@ -70,7 +73,7 @@ export function DiscussionBubble({ row, fallback, task, onOpen }: {
             <FileText size={14} aria-hidden="true" />
           </BubbleKey>
         )}
-        {!live && <BubbleKey label="每段一句" expanded={open} controls={bodyId} onClick={toggle}><ListBullets size={14} aria-hidden="true" /></BubbleKey>}
+        {!live && canExpand && <BubbleKey label="每段一句" expanded={open} controls={bodyId} onClick={toggle}><ListBullets size={14} aria-hidden="true" /></BubbleKey>}
         {remove.available && <BubbleKey label="删除这场讨论" onClick={remove.request}><Trash size={14} aria-hidden="true" /></BubbleKey>}
         {remove.dialog}
       </>}
@@ -88,9 +91,10 @@ export function DiscussionBubble({ row, fallback, task, onOpen }: {
         type="button"
         className="review-verdict-text"
         aria-label={`讨论：${said.lead ? `${said.lead}，` : ""}${said.text}${goPanel ? "，在右侧审议格里打开这场讨论" : ""}`}
-        aria-expanded={goPanel ? undefined : open}
-        aria-controls={goPanel ? undefined : bodyId}
-        onClick={() => (goPanel ? goPanel() : toggle())}
+        aria-expanded={activate === toggle ? open : undefined}
+        aria-controls={activate === toggle ? bodyId : undefined}
+        disabled={!activate}
+        onClick={activate}
       >
         {live && <span className="workspace-status-dot workspace-status-dot--run review-progress-dot" aria-hidden="true" />}
         <span key={said.text} className={`debate-bubble-say${swapped ? " is-fresh" : ""}`} data-selection-content="">
