@@ -22,10 +22,9 @@ struct AttachButton: View {
             Button("文件", systemImage: "folder") { files = true }
             Button("粘贴图片", systemImage: "doc.on.clipboard", action: paste)
         } label: {
-            Image(systemName: "plus").font(.title3).foregroundStyle(Theme.muted).frame(width: 36, height: 42).contentShape(.rect)
+            Label("添加附件", systemImage: "plus").labelStyle(.iconOnly).font(.title3).foregroundStyle(Theme.muted).frame(width: 36, height: 42).contentShape(.rect)
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel("添加附件")
         .photosPicker(isPresented: $photos, selection: $chosen, matching: .images, preferredItemEncoding: .current)
         .fileImporter(isPresented: $files, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }

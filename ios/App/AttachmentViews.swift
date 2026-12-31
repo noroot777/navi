@@ -36,7 +36,7 @@ private struct TrayTile: View {
         Button(action: tap) {
             Group {
                 if item.image { Thumbnail(local: item.file, file: file, desk: desk).frame(width: 64, height: 64) }
-                else { FileLabel(name: item.name).frame(maxWidth: 180, minHeight: 64) }
+                else { FileLabel(name: item.name).frame(maxWidth: 180, minHeight: 64).background(Theme.raised) }
             }
             .overlay { cover }
             .clipShape(.rect(cornerRadius: 10))
@@ -95,6 +95,8 @@ struct MessageAttachments: View {
     var paths: [String]
     var desk: Desk
     var alignment = HorizontalAlignment.trailing
+    /// 垫在底下的颜色，跟所在那块分得开。
+    var plate = Theme.raised
     @State private var shown: URL?
     @State private var opening: String?
 
@@ -107,12 +109,12 @@ struct MessageAttachments: View {
             ForEach(Array(stride(from: 0, to: images.count, by: 3)), id: \.self) { start in
                 HStack(spacing: 6) {
                     ForEach(images[start..<min(start + 3, images.count)]) { one in
-                        Thumbnail(file: one.file, desk: desk, open: { shown = $0 }).frame(width: 92, height: 92).clipShape(.rect(cornerRadius: 12))
+                        Thumbnail(file: one.file, desk: desk, plate: plate, open: { shown = $0 }).frame(width: 92, height: 92).clipShape(.rect(cornerRadius: 12))
                     }
                 }
             }
             ForEach(all.filter { !$0.file.image }) { one in
-                Button { open(one) } label: { FileLabel(name: one.file.name, busy: opening == one.id).frame(minHeight: 44).background(Theme.raised, in: .rect(cornerRadius: 12)).contentShape(.rect) }
+                Button { open(one) } label: { FileLabel(name: one.file.name, busy: opening == one.id).frame(minHeight: 44).background(plate, in: .rect(cornerRadius: 12)).contentShape(.rect) }
                     .buttonStyle(.plain)
                     .disabled(one.file.uploaded == nil)
                     .accessibilityHint(one.file.uploaded == nil ? "" : "打开")
@@ -144,7 +146,6 @@ private struct FileLabel: View {
         }
         .font(.footnote)
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Theme.raised)
     }
 }
 
@@ -153,6 +154,7 @@ struct Thumbnail: View {
     var local: URL?
     var file: AttachedFile?
     var desk: Desk
+    var plate = Theme.raised
     /// 不给就只是画，点按归外面那颗键。
     var open: ((URL) -> Void)?
     @State private var image: UIImage?
@@ -179,7 +181,7 @@ struct Thumbnail: View {
 
     private var picture: some View {
         // 图按原比例撑满，撑出去的部分不参与排版。
-        Theme.raised
+        plate
             .overlay {
                 if let drawn { Image(uiImage: drawn).resizable().scaledToFill() }
                 else if missed == .failed { Image(systemName: "arrow.clockwise").foregroundStyle(Theme.muted) }

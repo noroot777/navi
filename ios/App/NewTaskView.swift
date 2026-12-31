@@ -51,8 +51,8 @@ struct NewTaskView: View {
         NavigationStack(path: $pages) {
             Form {
                 Section {
-                    TextField("要它做什么", text: text, axis: .vertical).lineLimit(6...14).focused($writing).listRowSeparator(.hidden)
                     VStack(alignment: .leading, spacing: 4) {
+                        TextField("要它做什么", text: text, axis: .vertical).lineLimit(6...14).focused($writing)
                         TrayStrip(tray: tray, desk: desk)
                         AttachButton(tray: tray, desk: desk).padding(.leading, -8)
                     }

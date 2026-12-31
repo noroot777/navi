@@ -4,6 +4,7 @@ import SwiftUI
 struct TaskView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     @State private var model: TaskModel
     @State private var busy = false
     @State private var stopping = false
@@ -50,6 +51,8 @@ struct TaskView: View {
         }
         .background(Theme.background)
         .navigationBarTitleDisplayMode(.inline)
+        // 系统按底下的内容挑深浅：看完一张深色大图回来，状态栏会一直是白字，滚一下才好。
+        .toolbarColorScheme(scheme, for: .navigationBar)
         .task(id: Watch(active: phase == .active, status: task?.status, round: task?.verifyRound)) {
             if phase == .active { await model.watch() }
         }
@@ -258,7 +261,7 @@ private struct Brief: View {
                 Button(open ? "收起" : "展开全文") { open.toggle() }
                     .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 28)
             }
-            if !said.attachments.isEmpty { MessageAttachments(paths: said.attachments, desk: desk, alignment: .leading) }
+            if !said.attachments.isEmpty { MessageAttachments(paths: said.attachments, desk: desk, alignment: .leading, plate: Theme.panel) }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(Theme.raised, in: .rect(cornerRadius: 16))
