@@ -34,6 +34,8 @@ struct ReplyBar: View {
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(Theme.background)
         .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+        // 这里的键都贴着键盘：先收了键盘，它们就从手指底下挪走了。
+        .keepsTyping()
         .task(id: SlashQuery(model.draft) != nil) { if SlashQuery(model.draft) != nil { await loadSkills() } }
         .sheet(isPresented: $timing) { TimingSheet { at in say(at) } }
         .alert("停掉哨兵？", isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), presenting: stopping) { monitor in

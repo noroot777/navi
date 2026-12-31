@@ -6,7 +6,7 @@ struct NaviApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView().environment(model).tint(Theme.ink)
+            RootView().environment(model).tint(Theme.ink).tapAwayEndsTyping()
         }
     }
 }
