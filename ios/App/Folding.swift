@@ -76,11 +76,14 @@ struct GrowsAbove<Items, Content: View>: View {
             .frame(height: kept?.height, alignment: .top)
             .onGeometryChange(for: Shape.self) { Shape(spot: FoldGround.Spot($0, .bottom), height: $0.size.height) } action: { shape in
                 ground.saw(end, at: shape.spot)
+                // 停到末尾外面的那一下，量到的不算数：马上会摆回来。
+                guard !ground.beyond else { return }
                 if gone != (shape.spot.seen < 0) { gone = shape.spot.seen < 0 }
                 if gone, kept == nil, shape.height > 0 { kept = (items, shape.height) }
             }
-            .onChange(of: !gone && ground.still) {
-                guard $1, kept != nil else { return }
+            // 滚出去又滚回来可能赶在同一帧里，光看在不在屏幕上等不到变化，会一直停在那一刻。
+            .onChange(of: kept != nil && !gone && ground.still) {
+                guard $1 else { return }
                 kept = nil
                 ground.loosen(end)
             }
@@ -101,6 +104,9 @@ final class FoldGround {
     /// 停到 `aim` 以后要做的那一下。
     @ObservationIgnored private var arrived: (() -> Void)?
     @ObservationIgnored private var seat = Seat()
+    /// 刚才的末尾在哪儿。懒加载的行一重估高度，末尾就来回跳，按旧末尾下的那条指令会晚一步才到。
+    @ObservationIgnored private var formerEnds: [(y: CGFloat, until: ContinuousClock.Instant)] = []
+    fileprivate var beyond: Bool { seat.beyond }
 
     private enum Aim {
         case end
@@ -129,6 +135,9 @@ final class FoldGround {
         var room: CGFloat = 0
         /// 不满一屏的也算到底。
         var atEnd: Bool { height <= room + 1 || abs(y + room - height) <= 1 }
+        /// 停到末尾外面去了：输入框上那排附件一收，可视区变高，系统照旧位置补对一次就会这样。
+        var beyond: Bool { height > room + 1 && y - end > 1 }
+        var end: CGFloat { height - room }
 
         init() {}
         init(_ view: ScrollGeometry) {
@@ -188,8 +197,14 @@ final class FoldGround {
             if still { return toEnd() }
             held = false
         }
+        if now.end != before.end { formerEnds = formerEnds.suffix(7) + [(before.end, .now + .milliseconds(500))] }
         guard case .end = aim else { return }
-        if now.height != before.height { toEnd() } else if !now.atEnd, now.room == before.room { letGo() }
+        if now.height != before.height || now.beyond || late(now.y) { toEnd() } else if !now.atEnd, now.room == before.room { letGo() }
+    }
+
+    /// 是刚才那条指令晚到了，不是人滚的。
+    private func late(_ y: CGFloat) -> Bool {
+        !seat.atEnd && formerEnds.contains { abs($0.y - y) <= 1 && $0.until > .now }
     }
 
     private func go(_ mark: Mark, to place: CGFloat) {
