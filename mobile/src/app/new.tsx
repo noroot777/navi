@@ -298,7 +298,7 @@ function NewTaskForm() {
         await api.setSchedule(t.id, launch === "once" ? { kind: "once", at: at.toISOString() } : { kind: "cron", cron: cron.trim() })
           .catch((e) => { notice = `任务建好了，但没定上时间：${e instanceof Error ? e.message : String(e)}`; });
       }
-      if (here()) leaveSheetFor(router, { pathname: "/task/[id]", params: { id: t.id, ...(notice ? { notice } : {}) } }, here);
+      if (here()) leaveSheetFor(router, notice ? { pathname: "/task/[id]", params: { id: t.id, notice } } : `/task/${t.id}`, here);
     } catch (e) {
       if (e instanceof StaleConnectionError && e.delivered) dropSent();
       setError(e instanceof Error ? e.message : String(e));

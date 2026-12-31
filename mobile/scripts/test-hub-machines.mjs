@@ -496,7 +496,7 @@ assert.match(task, /taskWorkspace\(id\)[^\n]*\n\s*if \(!here\(\)\) return;/, "�
 assert.match(task, /if \(!here\(\)\) return;\s*removeTask\(id\)/);
 assert.match(src("components/QuestionCard.tsx"), /useDraft<[^>]+>\("answer"/);
 assert.match(src("app/new.tsx"), /useDraft<[^>]+>\("new-task", ""\)/);
-assert.match(src("app/new.tsx"), /if \(here\(\)\) leaveSheetFor\(router, `\/task\/\$\{t\.id\}`, here\)/, "建完换了电脑：不把那个任务开在另一台上");
+assert.match(src("app/new.tsx"), /if \(here\(\)\) leaveSheetFor\(router, [^\n]+, here\);/, "建完换了电脑：不把那个任务开在另一台上");
 assert.match(src("lib/useDraft.ts"), /useState\(\(\) => draftScope\(getBaseURL\(\), useStore\.getState\(\)\.machine\?\.id \?\? null\)\)/, "写给哪一台，页面打开时就定下");
 assert.deepEqual(STORED_KEYS.hubMachine, { current: "navi.hubMachine", legacy: [] });
 
