@@ -32,7 +32,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** 目录到了就重画一次。认附件/证据的结果进了 `useMemo` 的，把返回值写进依赖。 */
-export const useResourceRoots = (): Roots => useSyncExternalStore(subscribe, () => current);
+export const useResourceRoots = (): Roots => useSyncExternalStore(subscribe, () => current, () => current);
 
 function below(path: string, roots: string[]): string | null {
   const target = normalize(path);
