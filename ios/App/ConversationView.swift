@@ -76,18 +76,21 @@ private struct NotesLine: View {
     private var folds: Bool { notes.count > 1 || (notes.last?.text.count ?? 0) > 60 }
 
     var body: some View {
-        Button { open.toggle() } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                if open { ForEach(Array(notes.enumerated()), id: \.offset) { Text(words($0.element)) } }
-                else if let last = notes.last { Text(words(last) + (notes.count > 1 ? " · 还有 \(notes.count - 1) 条" : "")).lineLimit(2) }
+        Fold(open: $open) { toggle in
+            Button(action: toggle) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if open { ForEach(Array(notes.enumerated()), id: \.offset) { Text(words($0.element)) } }
+                    else if let last = notes.last { Text(words(last) + (notes.count > 1 ? " · 还有 \(notes.count - 1) 条" : "")).lineLimit(2) }
+                }
+                .font(.caption).foregroundStyle(Theme.faint).multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
             }
-            .font(.caption).foregroundStyle(Theme.faint).multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(.rect)
+            .buttonStyle(.plain)
+            .allowsHitTesting(folds)
+            .accessibilityValue(!folds ? "" : open ? "已展开" : "已收起")
+            .accessibilityRemoveTraits(folds ? [] : .isButton)
         }
-        .buttonStyle(.plain)
-        .allowsHitTesting(folds)
-        .accessibilityRemoveTraits(folds ? [] : .isButton)
     }
 }
 

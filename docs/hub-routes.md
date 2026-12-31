@@ -51,6 +51,9 @@
 | 新增 `POST /_hub/bind`、`POST /_hub/bind/preview`、`POST /_hub/unbind`（`/api` 之外） | `hub/routes.ts` | **Hub**。本机连接器先拿码问「会绑到谁、管理员是谁」（写告知用，码不作废），再交码 + 机器签名换绑定，点「断开并解绑」或撤回一次没记下的绑定时用这台机器的私钥签名、只撤那一个绑定号并留墓碑、之后带这一号的绑定一律拒（hub.md 6.1）；身份闸按页面路径放过，凭据在路由里验 |
 | 新增 `POST /hub/web-builds`（本机设置上传自编译前端，hub.md 5.5） | — | **Hub**。只认 `Authorization: Bearer <管理员个人密钥>`，不认 cookie 会话、不认机器签名；先验密钥再收包体 |
 | 新增 `GET /hub/program`、`POST /hub/program/update`（在网页上更新 Hub 程序，hub.md 10.6） | `hub/program-update.ts` | **Hub**。只有管理员 |
+| 新增 `GET /hub/push`、`POST /hub/push/devices`、`DELETE /hub/push/devices/:id`、`POST /hub/push/devices/:id/test`（手机登记推送、发测试，hub.md 17.3） | `hub/push/routes.ts` | **Hub**。登录的人只管自己的手机，电脑不在线也能用 |
+| 新增 `GET/PUT/DELETE /hub/push/key`（苹果的推送密钥，hub.md 17.2） | `hub/push/routes.ts` | **Hub**。只有管理员，私钥只进不出 |
+| 新增 `POST /_hub/notify`（`/api` 之外，本机把系统通知交给 Hub，hub.md 17.1） | `hub/push/intake.ts` | **Hub**。凭据是绑定时的机器签名，发给谁只看这台机器绑在谁名下 |
 | 真人动作凭据 | — | 不新开接口。Hub 发页面前，自己经隧道取本机的页面文档 `GET /`，只读出凭据那个 `<meta>`（hub.md 3.4）。这是 Hub 发起的内部请求，浏览器对本机非 `/api` 路径的请求仍一律不转发 |
 
 ### 项目与任务数据（全部转发）

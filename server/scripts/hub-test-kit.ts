@@ -116,9 +116,9 @@ export type Hub = {
 };
 
 /** `navi serve` 起 Hub，等到它在监听。 */
-async function serveHub(label: string, data: string, port: number, output: string[]): Promise<ChildProcess> {
+async function serveHub(label: string, data: string, port: number, output: string[], extra: Record<string, string>): Promise<ChildProcess> {
   const child = spawn(process.execPath, ["--import", tsx, "src/cli.ts", "serve"], {
-    cwd: serverRoot, env: { ...envFor(data), PORT: String(port), NAVI_LISTEN_HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"],
+    cwd: serverRoot, env: { ...envFor(data, extra), PORT: String(port), NAVI_LISTEN_HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"],
   });
   running.add(child);
   const mine: string[] = [];
@@ -137,8 +137,9 @@ async function serveHub(label: string, data: string, port: number, output: strin
 /**
  * 真 Hub：init → serve → 管理员「张三」和成员「李四」各领一把密钥。`publicUrl`：Hub 自己配置的公网地址，缺省是它监听的
  * `http://127.0.0.1:<端口>`；测代理时要一个不是本机地址的（本机地址一律直连、不走代理），由测试里的代理接到这个端口上。
+ * `env`：另加的环境变量，每次起（含 restart）现读。
  */
-export async function startHub(label: string, { publicUrl }: { publicUrl?: string } = {}): Promise<Hub> {
+export async function startHub(label: string, { publicUrl, env = {} }: { publicUrl?: string; env?: Record<string, string> } = {}): Promise<Hub> {
   const data = join(scratch, label);
   const port = await freePort();
   const url = publicUrl ?? `http://127.0.0.1:${port}`;
@@ -146,7 +147,7 @@ export async function startHub(label: string, { publicUrl }: { publicUrl?: strin
   assert.equal(init.status, 0, init.out);
   const claim = /\/claim\/(\S+)/.exec(init.out)![1]!;
   const output: string[] = [];
-  let child = await serveHub(label, data, port, output);
+  let child = await serveHub(label, data, port, output, env);
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGTERM");
@@ -163,7 +164,7 @@ export async function startHub(label: string, { publicUrl }: { publicUrl?: strin
     log: () => output.join(""),
     restart: async () => {
       await stop();
-      child = await serveHub(label, data, port, output);
+      child = await serveHub(label, data, port, output, env);
     },
   };
 }

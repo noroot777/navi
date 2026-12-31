@@ -18,8 +18,8 @@ import { HubBindCard } from "../hub/HubBindCard.tsx";
 // 目录名不在这里 —— 它设定后锁死(§七:一改所有已建项目路径失效)。姓名和角色:姓名
 // 本人可改,角色只有实例管理员能动,所以它在这里是只读的一行说明。
 //
-// `hubProgram`:Hub 自己那一页(hub/HubHome.tsx)给管理员多放的一张卡,接在「绑定本机」后面。
-export function AccountSettings({ notify, hubProgram }: { notify: (message: string) => void; hubProgram?: ReactNode }) {
+// `hubAdmin`:Hub 自己那一页(hub/HubHome.tsx)给管理员多放的几张卡,接在「绑定本机」后面。
+export function AccountSettings({ notify, hubAdmin }: { notify: (message: string) => void; hubAdmin?: ReactNode }) {
   const { state, refresh } = useAuth();
   const user = state.user;
   // Hub:这台上没有你的目录，也不替你提交(docs/hub.md 2.1)。目录和 Git 署名归你自己那台 Navi。
@@ -80,7 +80,7 @@ export function AccountSettings({ notify, hubProgram }: { notify: (message: stri
       </header>
 
       {hub ? <HubBindCard notify={notify} /> : null}
-      {hubProgram}
+      {hubAdmin}
 
       <section className="settings-section">
         <h2>资料</h2>

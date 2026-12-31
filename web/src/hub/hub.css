@@ -209,3 +209,12 @@
 .hub-leave-anyway {
   margin: 12px 0 0 -10px;
 }
+
+.hub-push-file {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--t-sm);
+}
+.hub-push-file code { overflow-wrap: anywhere; }

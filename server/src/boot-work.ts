@@ -378,6 +378,10 @@ export async function bootWork(): Promise<AssembledServer> {
             void import("./hub-local/cleanup.js")
               .then(({ startHubCleanups }) => startHubCleanups())
               .catch((error) => console.error("[navi] 撤回 Hub 绑定的重试启动失败:", error));
+            // 系统通知顺带交给 Hub，发到手机上（hub-local/notices.ts）。
+            void import("./hub-local/notices.js")
+              .then(({ startHubNotices }) => startHubNotices())
+              .catch((error) => console.error("[navi] 手机通知启动失败:", error));
           }
         } catch (e) {
           fail("scheduler failed to start", e);

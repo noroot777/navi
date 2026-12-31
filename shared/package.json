@@ -262,6 +262,10 @@
       "types": "./src/hub.ts",
       "default": "./src/hub.ts"
     },
+    "./hub-push": {
+      "types": "./src/hub-push.ts",
+      "default": "./src/hub-push.ts"
+    },
     "./multiuser": {
       "types": "./src/multiuser.ts",
       "default": "./src/multiuser.ts"

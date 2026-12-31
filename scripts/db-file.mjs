@@ -12,7 +12,7 @@ export const DB_RENAME_JOURNAL = `${DB_FILE_NAME}.renaming`;
 export const DB_CARRIED_SUFFIXES = [
   "-wal", "-shm", "-journal",
   ".exits.jsonl", ".exits.jsonl.1", ".stall-verdicts.jsonl", ".stall-verdicts.jsonl.1",
-  ".identity.json", ".remote-access.json", ".feishu.json",
+  ".identity.json", ".remote-access.json", ".feishu.json", ".apns.json",
 ];
 
 /**
