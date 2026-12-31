@@ -13,6 +13,8 @@ struct QuestionCard: View {
     private func text(_ index: Int) -> Binding<String> { Binding { desk.drafts[key(index)] } set: { desk.drafts[key(index)] = $0 } }
 
     private var desk: Desk { model.desk }
+    /// 几道题共一份附件。
+    private var tray: Tray { desk.drafts.tray(key(0)) }
     private var many: Bool { !task.questionItems.isEmpty }
     private var keys: [String] { many ? task.questionItems.indices.map(key) : [key(0)] }
     private var answers: [String] { keys.map { desk.drafts[$0] } }
@@ -35,11 +37,13 @@ struct QuestionCard: View {
             } else { editor(text(0), options: task.questionOptions, label: "问题答复") }
             if task.answerWait == .archived { Text("已归档，取消归档后再答").font(.footnote).foregroundStyle(Theme.muted) }
             else {
+                TrayStrip(tray: tray, desk: desk).disabled(locked)
                 HStack {
+                    AttachButton(tray: tray, desk: desk).padding(.leading, -8).disabled(locked)
                     if task.answerWait == .settling { Text("提问那一轮还没结束，稍等再答").font(.footnote).foregroundStyle(Theme.muted) }
                     Spacer()
                     Button(waiting ? "已发送" : sending ? "发送中…" : "发送答复", action: send)
-                        .buttonStyle(SolidButton(wide: false)).disabled(locked || !hasAnswer)
+                        .buttonStyle(SolidButton(wide: false)).disabled(locked || !hasAnswer || !tray.settled)
                 }
             }
         }
@@ -78,12 +82,12 @@ struct QuestionCard: View {
     }
 
     private func send() {
-        let answer = Answer(task, answers), keys = keys
+        let answer = Answer(task, answers, attachments: tray.paths), keys = keys, tray = tray
         sending = true
         typing.wrappedValue = false
         Task {
             if let notice = await model.answer(answer) { app.notice = notice }
-            else { keys.forEach { desk.drafts[$0] = "" } }
+            else { keys.forEach { desk.drafts[$0] = "" }; _ = tray.take() }
             sending = false
         }
     }

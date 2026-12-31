@@ -23,7 +23,7 @@ struct API: Sendable {
         _ = try await client.data(client.request(method, path, body: body, timeout: timeout))
     }
 
-    private func id(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? value }
+    func id(_ value: String) -> String { value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? value }
 
     // MARK: 我是谁
 
@@ -52,6 +52,7 @@ struct API: Sendable {
         var groupId: String?
         var title: String
         var body: String
+        var attachments: [String] = []
         var mode = "single"
         var agentType: String
         var executorId: String?
@@ -81,8 +82,9 @@ struct API: Sendable {
         return try await send("POST", "/projects/\(id(projectId))/workspaces/discard", Body(taskId: task, worktree: leftover.path != nil, branch: leftover.branch != nil))
     }
 
-    func reply(_ task: String, _ text: String, at: Date? = nil, key: String? = nil) async throws -> ReplyResult {
-        try await send("POST", "/tasks/\(id(task))/reply", ["text": text, "sendAt": at.map(Instant.iso), "clientKey": key].compactMapValues { $0 })
+    func reply(_ task: String, _ text: String, attachments: [String] = [], at: Date? = nil, key: String? = nil) async throws -> ReplyResult {
+        struct Body: Encodable { var text: String; var attachments: [String]?; var sendAt: String?; var clientKey: String? }
+        return try await send("POST", "/tasks/\(id(task))/reply", Body(text: text, attachments: attachments.isEmpty ? nil : attachments, sendAt: at.map(Instant.iso), clientKey: key))
     }
     func answer(_ task: String, _ answer: Answer) async throws -> AnswerResult { try await send("POST", "/tasks/\(id(task))/answer", answer) }
     func schedule(_ task: String) async throws -> Schedule { try await get("/tasks/\(id(task))/schedule") }

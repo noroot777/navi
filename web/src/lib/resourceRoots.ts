@@ -6,20 +6,17 @@
 // 也完全可以有一个 `uploads/<12 位 id>-x.png`（比如把上传图复制进来改过）。所以只认真实根。
 import { useSyncExternalStore } from "react";
 import type { ResourceRoots } from "@navi/shared";
+import { pathBelow } from "@navi/shared/attachments";
 
-type Roots = { uploads: string[]; runs: string[] };
+type Roots = { uploads: string | null; runs: string[] };
 
-const normalize = (path: string): string => path.trim().replaceAll("\\", "/").replace(/\/+$/, "");
-// 盘符与 UNC 是 Windows 路径，大小写不敏感。
-const caseless = (root: string): boolean => /^[A-Za-z]:\//.test(root) || root.startsWith("//");
-
-let current: Roots = { uploads: [], runs: [] };
+let current: Roots = { uploads: null, runs: [] };
 const listeners = new Set<() => void>();
 
 export function setResourceRoots(roots: ResourceRoots | null | undefined): void {
   const next: Roots = {
-    uploads: roots?.uploads ? [normalize(roots.uploads)] : [],
-    runs: (roots?.runs ?? []).map(normalize).filter(Boolean),
+    uploads: roots?.uploads || null,
+    runs: (roots?.runs ?? []).filter(Boolean),
   };
   if (JSON.stringify(next) === JSON.stringify(current)) return;
   current = next;
@@ -34,23 +31,14 @@ function subscribe(listener: () => void): () => void {
 /** 目录到了就重画一次。认附件/证据的结果进了 `useMemo` 的，把返回值写进依赖。 */
 export const useResourceRoots = (): Roots => useSyncExternalStore(subscribe, () => current);
 
-function below(path: string, roots: string[]): string | null {
-  const target = normalize(path);
-  for (const root of roots) {
-    const prefix = `${root}/`;
-    const hit = caseless(root) ? target.toLowerCase().startsWith(prefix.toLowerCase()) : target.startsWith(prefix);
-    if (hit) return target.slice(prefix.length);
-  }
-  return null;
-}
-
-/** 磁盘路径是本实例 uploads 目录**直下**的文件吗；是就给出文件名。 */
-export function instanceUploadName(path: string): string | null {
-  const rest = below(path, current.uploads);
-  return rest && !rest.includes("/") && rest !== "." && rest !== ".." ? rest : null;
-}
+/** 本实例真实的 uploads 目录（shared/attachments 的 attachmentFile 按它认附件）。 */
+export const uploadsRoot = (): string | null => current.uploads;
 
 /** 磁盘路径在本实例 runs 目录（含预览的只读回退）下的那一段，`<任务>/review/round-N/…` 这种。 */
 export function instanceRunsPath(path: string): string | null {
-  return below(path, current.runs);
+  for (const root of current.runs) {
+    const rest = pathBelow(path, root);
+    if (rest !== null) return rest;
+  }
+  return null;
 }

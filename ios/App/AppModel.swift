@@ -24,6 +24,7 @@ final class AppModel {
             settings.set(true, forKey: Self.installedKey)
         }
         ReviewRounds.forgetShots()
+        AttachmentFiles.forget()
         if let account = Vault.load() { open(account) }
     }
 
@@ -47,6 +48,7 @@ final class AppModel {
         settings.removeObject(forKey: Self.machineKey)
         shelf.projects = [:]
         ReviewRounds.forgetShots()
+        AttachmentFiles.forget()
     }
 
     /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。

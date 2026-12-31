@@ -125,9 +125,9 @@ struct TaskView: View {
     private func talk(_ task: TaskItem) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if let body = model.body, !body.trimmed.isEmpty { Brief(text: body) { selecting = Selecting(text: $0) } }
-                ForEach(model.lines) { ConversationLineView(line: $0, live: task.isLive) { selecting = Selecting(text: $0) } }
-                if let echo = model.echo { UserLine(text: echo.text) { selecting = Selecting(text: $0) }.opacity(0.6) }
+                if let body = model.body, !(body.text.isEmpty && body.attachments.isEmpty) { Brief(said: body, desk: desk) { selecting = Selecting(text: $0) } }
+                ForEach(model.lines) { ConversationLineView(line: $0, desk: desk, live: task.isLive) { selecting = Selecting(text: $0) } }
+                if let echo = model.echo { UserLine(said: echo.said, desk: desk) { selecting = Selecting(text: $0) }.opacity(0.6) }
                 if let problem = model.problem { Problem(text: problem).padding(.top, 20) }
                 else if !model.loaded, desk.trouble == nil { ProgressView().frame(maxWidth: .infinity).padding(.top, 32) }
                 else if model.loaded, model.lines.isEmpty, model.echo == nil, task.question == nil {
@@ -236,24 +236,29 @@ struct TaskView: View {
 
 /// 当初写下的需求。长的先收着，不把会话挤出屏幕。
 private struct Brief: View {
-    var text: String
+    var said: UserText
+    var desk: Desk
     var select: (String) -> Void
     @State private var open = false
     @State private var blocks: [Markdown.Block] = []
 
+    private var text: String { said.text }
     private var long: Bool { text.count > 220 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 6 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            MarkdownView(blocks: blocks)
-                .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
-                .clipped()
-                .contentShape(.rect)
-                .onLongPressGesture { select(text) }
+            if !text.isEmpty {
+                MarkdownView(blocks: blocks)
+                    .frame(maxHeight: long && !open ? 132 : nil, alignment: .top)
+                    .clipped()
+                    .contentShape(.rect)
+                    .onLongPressGesture { select(text) }
+            }
             if long {
                 Button(open ? "收起" : "展开全文") { open.toggle() }
                     .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 28)
             }
+            if !said.attachments.isEmpty { MessageAttachments(paths: said.attachments, desk: desk, alignment: .leading) }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
         .background(Theme.raised, in: .rect(cornerRadius: 16))

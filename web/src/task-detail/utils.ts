@@ -1,6 +1,7 @@
 import type { Task } from "@navi/shared";
 import { apiPath } from "../lib/apiClient.ts";
-import { instanceUploadName } from "../lib/resourceRoots.ts";
+import { attachmentFile } from "@navi/shared/attachments";
+import { uploadsRoot } from "../lib/resourceRoots.ts";
 
 export function formatInstant(value?: string | null): string {
   if (!value) return "";
@@ -94,13 +95,6 @@ export function taskDurationInfo(task: Pick<Task, "startedAt" | "endedAt" | "act
   };
 }
 
-const IMAGE_EXT = /\.(?:avif|bmp|gif|jpe?g|png|svg|webp)$/i;
-
-/** 这个路径/URL 指向图片吗（查询串与 #hash 不参与判断）。判定单点，别再另写一份后缀表。 */
-export function isImagePath(path: string): boolean {
-  return IMAGE_EXT.test(path.split(/[?#]/)[0] ?? "");
-}
-
 // 浏览器 `<video>` / `<audio>` 放得了的那几种（查看器据此摊播放器）。
 const VIDEO_EXT = /\.(?:mp4|m4v|mov|webm|mkv|ogv)$/i;
 const AUDIO_EXT = /\.(?:mp3|wav|m4a|aac|flac|ogg|opus|aiff)$/i;
@@ -115,22 +109,12 @@ export function isAudioPath(path: string): boolean {
 
 // 解析逻辑搬进了 shared（server 读「最后一条消息」时要用同一份），这里只转出去，
 // 免得所有调用点跟着改 import。
-export { parseAttachmentText } from "@navi/shared/attachments";
-
-// 本实例的附件按真实 uploads 目录认（resourceRoots.ts）。`data/uploads/` 是改认真实根之前就有
-// 的老口径，留着给**别的根**下的历史附件：mac 版导入、仓库搬家都不改写消息里的旧路径，而
-// `/api/uploads/:file` 按文件名取，同名文件在本机照样取得到。只认绝对路径：相对路径属于引用
-// 它的那份文档（报告里的 `data/uploads/x.png` 是证据目录里那一张）。
-const LEGACY_UPLOAD = /^(?:[A-Za-z]:)?(?:\/.*)?\/data\/uploads\/([^/]+)$/;
+export { isImagePath, parseAttachmentText } from "@navi/shared/attachments";
 
 /** `path` 是磁盘路径（不是 URL）：附件记录、agent 图副本存的都是它。 */
 export function attachmentView(path: string): { name: string; url: string | null; image: boolean } {
-  const normalized = path.trim().replaceAll("\\", "/");
-  const name = normalized.split("/").filter(Boolean).pop() ?? normalized;
-  const uploaded = instanceUploadName(normalized) ?? LEGACY_UPLOAD.exec(normalized)?.[1] ?? null;
-  const url = uploaded ? apiPath(`/uploads/${encodeURIComponent(uploaded)}`) : null;
-  const displayName = name.replace(/^[A-Za-z0-9_-]{12}-/, "") || name;
-  return { name: displayName, url, image: !!url && isImagePath(uploaded ?? "") };
+  const { name, uploaded, image } = attachmentFile(path, uploadsRoot());
+  return { name, url: uploaded ? apiPath(`/uploads/${encodeURIComponent(uploaded)}`) : null, image };
 }
 
 export function safeDownloadName(task: Task): string {

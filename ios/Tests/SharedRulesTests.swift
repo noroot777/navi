@@ -18,6 +18,8 @@ struct SharedRules: Decodable {
     struct List: Decodable { var now: String; var tasks: [TaskItem]; var recent: [Shape]; var loose: Shape }
     struct Session: Decodable { var text: String; var segments: [Transcript.Segment] }
     struct Text: Decodable { var text: String; var value: String? }
+    struct Attachments: Decodable { var text: String; var body: String; var paths: [String] }
+    struct Attached: Decodable { var path: String; var uploads: String?; var name: String; var uploaded: String?; var image: Bool }
     struct Asked: Decodable { var question: String?; var options: [String]?; var items: [QuestionItem]?; var answers: [String]; var key: String; var text: String }
     struct Shown: Decodable, Equatable {
         var key: String; var runId: String?; var round: Int; var title: String; var reviewer: String?; var verdict: String; var label: String
@@ -33,6 +35,8 @@ struct SharedRules: Decodable {
     var transcripts: [Session]
     var notes: [Text]
     var annotations: [Text]
+    var attachments: [Attachments]
+    var attached: [Attached]
     var efforts: [Levels]
     var asked: [Asked]
     var crons: [Text]
@@ -98,6 +102,17 @@ struct SharedRulesTests {
         for sample in rules.transcripts { #expect(Transcript.parse(sample.text) == sample.segments, "\(sample.text.debugDescription)") }
         for note in rules.notes { #expect(Transcript.askedQuestion(note.text) == note.value) }
         for batch in rules.annotations { #expect(Annotations.display(batch.text) == batch.value) }
+    }
+
+    @Test func 附件怎么摘出来叫什么取不取得到() {
+        for sample in rules.attachments {
+            let found = AttachmentText.parse(sample.text)
+            #expect(found.body == sample.body && found.paths == sample.paths, "\(sample.text.debugDescription)")
+        }
+        for sample in rules.attached {
+            let file = AttachedFile(sample.path, uploads: sample.uploads)
+            #expect(file.name == sample.name && file.uploaded == sample.uploaded && file.image == sample.image, "\(sample.path) 在 \(sample.uploads ?? "-")")
+        }
     }
 
     @Test func 智能水平的档位() {

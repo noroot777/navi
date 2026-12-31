@@ -8,8 +8,11 @@ struct Answer: Encodable, Equatable, Sendable {
     var questionKey: String
     /// 答的是哪一次：题一个字没变，又问了一遍也是另一次。
     var questionOccurrence: String?
+    /// 几道题共一份。
+    var attachments: [String]?
 
-    init(_ task: TaskItem, _ answers: [String]) {
+    init(_ task: TaskItem, _ answers: [String], attachments: [String] = []) {
+        self.attachments = attachments.isEmpty ? nil : attachments
         self.answers = answers.map(\.trimmed)
         answer = Self.format(answers)
         questionKey = Self.key(question: task.question, options: task.questionOptions, items: task.questionItems)

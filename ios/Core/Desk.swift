@@ -18,6 +18,10 @@ final class Desk {
     /// 直连时是 nil。
     private(set) var machine: MachineRef?
     let drafts: Drafts
+    let files: AttachmentFiles
+    /// 那台电脑的附件放在哪个目录，认得出消息里的哪些路径能取回来看。用到才问。
+    private(set) var uploads: String?
+    @ObservationIgnored private var askedUploads = false
     /// 问过一次就记着的：装了哪些技能、能跑哪些模型。
     @ObservationIgnored var skills: [String: [Skill]] = [:]
     @ObservationIgnored var models: [String: ModelCatalog] = [:]
@@ -48,6 +52,14 @@ final class Desk {
         self.chose = chose
         self.machine = machine
         self.drafts = drafts
+        files = AttachmentFiles(api.client)
+    }
+
+    func learnUploads() async {
+        guard uploads == nil, !askedUploads else { return }
+        do { uploads = try await api.uploadPlace().uploads }
+        // 老电脑没有这个接口，不用再问。
+        catch { askedUploads = (error as? APIError)?.status == 404 }
     }
 
     var project: Project? { projects.first { $0.id == projectId } }
@@ -200,10 +212,23 @@ final class Desk {
 @MainActor @Observable
 final class Drafts {
     private var texts: [String: String] = [:]
+    @ObservationIgnored private var trays: [String: Tray] = [:]
+
+    /// 说不准送到没有的那一句，字和附件都放回了草稿：再发之前先看看它是不是已经到了。
+    struct Unsure { var key: String; var text: String; var paths: [String] }
+    @ObservationIgnored var unsure: [String: Unsure] = [:]
 
     subscript(key: String) -> String {
         get { texts[key] ?? "" }
         set { texts[key] = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// 跟着这份草稿的附件。
+    func tray(_ key: String) -> Tray {
+        if let found = trays[key] { return found }
+        let made = Tray()
+        trays[key] = made
+        return made
     }
 
     /// 发成了，扔掉发出去的那一份；应答来之前又改成了别的就留着。

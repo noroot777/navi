@@ -66,14 +66,14 @@ struct TaskModelTests {
     @Test func 晚到的旧状态盖不掉新的() async {
         let asked = Self.task("paused", body: "旧正文", more: #","question":"旧问题""#)
         let (mac, desk, model) = await open(["/tasks": "[\(asked)]", "/tasks/t": asked])
-        #expect(desk.task("t")?.question == "旧问题" && model.body == "旧正文")
+        #expect(desk.task("t")?.question == "旧问题" && model.body?.text == "旧正文")
         await late(mac, "/tasks/t", model) {
             await mac.put("/tasks/t", Self.task("running", body: "新正文"))
             await mac.put("/tasks", "[\(Self.task("running"))]")
             await model.refresh()
         }
         #expect(desk.task("t")?.status == .running && desk.task("t")?.question == nil, "答过的那一问不会又冒出来")
-        #expect(model.body == "新正文")
+        #expect(model.body?.text == "新正文")
     }
 
     @Test func 同一句话又问一遍是另一次提问() async throws {
@@ -195,12 +195,12 @@ struct TaskModelTests {
         let key = try #require(try JSONDecoder().decode([String: String].self, from: Data(sent.utf8))["clientKey"])
         await mac.put("/sessions/s/output", [said("最早的", "z"), said("电脑上说的")].joined(separator: "\n"))
         await model.refresh()
-        #expect(model.echo?.text == "接着做", "别处说了一句，不算它")
+        #expect(model.echo?.said.text == "接着做", "别处说了一句，不算它")
         await mac.put("/sessions/s/output", [said("最早的", "z"), said("电脑上说的"), said("接着做", key)].joined(separator: "\n"))
         await model.refresh()
         #expect(model.echo == nil)
-        #expect(TaskModel.Echo(text: "答", after: 1).recorded(turns: 2, keys: ["z"]) && !TaskModel.Echo(text: "答", after: 1, key: "k").recorded(turns: 1, keys: []))
-        #expect(TaskModel.Echo(text: "老电脑", after: 1, key: "k").recorded(turns: 2, keys: []), "老电脑不记凭据：多一句就是它")
+        #expect(TaskModel.Echo(said: UserText("答"), after: 1).recorded(turns: 2, keys: ["z"]) && !TaskModel.Echo(said: UserText("答"), after: 1, key: "k").recorded(turns: 1, keys: []))
+        #expect(TaskModel.Echo(said: UserText("老电脑"), after: 1, key: "k").recorded(turns: 2, keys: []), "老电脑不记凭据：多一句就是它")
     }
 
     @Test func 重读之前发出去的那趟不算数() async {
@@ -346,6 +346,6 @@ struct TaskModelTests {
         let (mac, desk, model) = await open(["/tasks/t": Self.task(body: "旧正文")])
         await mac.put("/tasks/t", Self.task(body: "新正文"))
         await late(mac, "/tasks/t", model) { _ = await desk.refresh() }
-        #expect(model.body == "新正文")
+        #expect(model.body?.text == "新正文")
     }
 }
