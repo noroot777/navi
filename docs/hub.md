@@ -1172,11 +1172,26 @@ node local.mjs run
 
 ## 17. 手机系统通知
 
-任务完成、失败、等人回复这些时刻，iPhone 上弹系统通知，应用关着、锁屏时也到。统一由 Hub 发给苹果（APNs），密钥只在 Hub 上；手机直连电脑的不做。没绑 Hub 的电脑什么都不发。
+任务完成、失败、等人回复这些时刻，iPhone 上弹系统通知，应用关着、锁屏时也到。统一由 Hub 发出去；手机直连电脑的不做。没绑 Hub 的电脑什么都不发。
+
+苹果只让应用所在团队的密钥给这个应用发通知，自建 Hub 的人拿不到，密钥也不能随程序发出去。所以 Hub 有两个出口：
+
+```
+本机 ──(17.1)──→ 自己的 Hub ──┬─ 配了自己的密钥：直接 ─────────────────→ 苹果 ──→ iPhone
+                             └─ 没配（缺省）：──→ 推送中转（17.6）──→ 苹果 ──→ iPhone
+```
+
+谁看得到什么：
+
+| | 标题、正文、哪条任务、哪台电脑 | 苹果的推送令牌 | 其他 |
+|---|---|---|---|
+| 自己的 Hub | 看得到，由它加密（17.5） | 直接发的有；经中转的没有，只有一份发送凭证 | 手机的名字 |
+| 推送中转 | 看不到，只有密文 | 有 | 哪台 Hub（公钥）、什么时候发、来源地址 |
+| 苹果 | 看不到，只有密文 | 有 | 什么时候发 |
 
 什么时候弹、弹什么字由本机 `system-notify.ts` 定，和桌面通知同一份：它往总线上推一条 `task.notify`，`hub-local/notices.ts` 就交给 Hub 一条，不看有没有网页或客户端开着。
 
-回归：`server` 的 `test:hub-push`（真 Hub、真本机、假 APNs），`web` 的 `test:hub-push-dom`。
+回归：`server` 的 `test:hub-push`（真 Hub、真本机、假 APNs）、`test:hub-push-relay`（再加一台当中转的真 Hub），`web` 的 `test:hub-push-dom`，手机 `npm run test:ios`。
 
 ### 17.1 本机 → Hub
 
@@ -1186,23 +1201,29 @@ node local.mjs run
 
 - **发给谁只看验过签的这台机器此刻绑在谁名下**，请求里没有账号这一项。
 - 验的顺序：正文 128KB 以内 → 时间戳前后 2 分钟 → 签名 → 有生效的绑定、绑定号对得上（不然 403，带 `notify: "unbound"`）→ 每台机器每分钟 120 次 → 一次性数没用过（409）。一次性数落库，Hub 重启后重放也认得出。
-- **先空着问一句**（`notices: []`）。`wanted` 为 false —— Hub 没配密钥，或者主人名下没有手机开着通知 —— 本机就把排着的丢掉，内容不离开这台电脑。
+- **先空着问一句**（`notices: []`）。`wanted` 为 false —— Hub 没有路可发，或者主人名下没有手机开着通知 —— 本机就把排着的丢掉，内容不离开这台电脑。
 - **先落库再送**（`hub_local_notices`）。连不上、Hub 正在重启时 2、5、10、20、30 秒地重试，之后每 30 秒一次。**从事情发生起 1 小时还没送到就不送了**（Hub 收到更早的也不发）。每次要送，都在**连好了、内容要离开这台电脑的那一刻**再核一遍，不沿用这一趟开头看到的：那件事还没处理（`noticeStands`，和弹不弹同一份判据；问题答了、失败的又跑起来了、已经验收了就不送），绑的还是这一条，「允许经 Hub 访问」还开着。
 - **每条一个号，重送沿用**。Hub 记着收过的号（`hub_push_seen`，24 小时，不含内容），答复丢了重送也只发一次。
 - 解绑、换绑、关掉「允许经 Hub 访问」、转成多人模式：排着的丢掉。
 - 旧 Hub 没有这个地址，答 404：本机丢掉，不重试、不写日志。旧电脑连新 Hub 就是没有通知。预览实例不起这一段。
 
-### 17.2 管理员配密钥
+### 17.2 从哪条路出去
 
-`/hub` →「我的账号」→「手机通知」（只有管理员看得到）。没配时只有一个「配置」；点开选 `.p8` 文件、填 Key ID 和 Team ID，文件名是 `AuthKey_XXXXXXXXXX.p8` 时自动带出 Key ID。配好后逐部给自己的手机发测试，成没成、为什么写在那一行。
+`/hub` →「我的账号」→「手机通知」（只有管理员看得到）。缺省那一行是「经推送中转发」，写着用的是哪个中转、此刻为什么用不了，能关掉；换中转地址、用自己的密钥收在菜单里。配了自己的密钥，那一行换成密钥，多出「替别的 Hub 转发手机通知」（17.6）。底下逐部给自己的手机发测试，成没成、为什么写在那一行。
+
+走哪条只看此刻的设置（`hub/push/route.ts`）：有自己的密钥就直接发；没有就经中转；中转也关了就是不发。密钥文件坏了按「苹果不认密钥」报出来，不悄悄换成中转。**换了路以后，照老路登记的手机在换过来之前接着走老路**，发得出去就发；手机打开一次 Navi 就换过来。
 
 | 接口（管理员） | |
 |---|---|
 | `GET /api/hub/push/key` | `{ configured, keyId, teamId, updatedAt, problem }` |
 | `PUT /api/hub/push/key` | `{ p8?, keyId, teamId }`；配过的只改编号可以不带 `p8` |
-| `DELETE /api/hub/push/key` | 删掉，排着的一起不发 |
+| `DELETE /api/hub/push/key` | 删掉。「替别的 Hub 转发」跟着关 |
+| `GET /api/hub/push/relay` | `{ url, isDefault, enabled, problem, serving: { on, url, sent, failed } }` |
+| `PATCH /api/hub/push/relay` | `{ enabled?, url? }`。`url` 只收 https、只到域名；空串 = 用回缺省的。缺省地址只写在 `shared/src/push-relay.ts` |
+| `PUT /api/hub/push/relay/serving` | `{ on }`。没配密钥、公网地址是 IP 时 409 |
+| `GET /api/hub/push/relay/usage`、`PUT /api/hub/push/relay/hubs/:fingerprint` | 最近 7 天替谁转发了多少、为什么没发成；`{ banned }` 停用、恢复 |
 
-私钥存在库文件旁的 `<db>.apns.json`（0600），不进库、不进设置、不走环境变量，接口、日志、报错都不回显。`problem` 是苹果最近一次不认这把密钥的原因，发成过一次就清掉。
+私钥存在库文件旁的 `<db>.apns.json`（0600），不进库、不进设置、不走环境变量，接口、日志、报错都不回显。`problem` 是最近一次发不出去的原因，发成过一次就清掉。
 
 ### 17.3 手机用的接口
 
@@ -1210,42 +1231,88 @@ node local.mjs run
 
 | 接口 | |
 |---|---|
-| `GET /api/hub/push` | `{ ready, reason, devices }`。`reason`：`unconfigured`（没配密钥）、`key_rejected`（苹果不认，或密钥文件坏了）、`null`。`devices` 是我名下登记着的手机 `{ id, name, environment, registeredAt }`，不含令牌 |
-| `POST /api/hub/push/devices` | `{ token, environment, name, replaces? }` → 那部手机的 `{ id, name, environment, registeredAt }`。`token` 十六进制，`environment` 是 `development`（Xcode 直接装的）或 `production`（TestFlight、App Store）。`replaces`：上一次登记拿到的 `id`，系统换了令牌时带上，就地换掉 |
+| `GET /api/hub/push` | `{ ready, reason, detail, relay, devices }`。`reason`：`unconfigured`（没有路可发）、`key_rejected`（苹果不认，或密钥文件坏了）、`relay_refused`（中转没开，或停用了这台 Hub，`detail` 是给人看的原因）、`null`。`relay`：`{ url, hub }`，要先去这个中转登记，凭证给 `hub` 这把公钥用；null = 直接登记苹果的令牌。`devices` 是我名下登记着的手机 `{ id, name, environment, registeredAt, current }`，不含令牌和凭证；`current` 为 false = 登记的不是此刻走的那条路 |
+| `POST /api/hub/push/devices` | `{ token 或 relay: { url, grant }, environment, name, sealKey?, topic?, replaces? }` → 那部手机。`token` 十六进制，`environment` 是 `development`（Xcode 直接装的）或 `production`（TestFlight、App Store）。`sealKey`：手机的公钥（17.5）。`topic`：应用的 bundle id，自己编译的应用用自己的。`replaces`：上一次登记拿到的 `id`，换了令牌、换了路时带上，就地换掉 |
 | `DELETE /api/hub/push/devices/:id` | 注销。已经不在了也答 `{ ok: true }` |
 | `POST /api/hub/push/devices/:id/test` | 发一条测试，当场答 `{ ok: true }` 或 `{ ok: false, error, removed }`。`error` 是给人看的原因；`removed` 为 true 说明登记已经失效、删掉了。没有这部手机 404，一分钟超过 6 次 429 |
 
 手机这一侧在 `ios/Core/Notifier.swift`（什么时候登记、注销）、`Connection.reach`（点了通知怎么找到那台电脑和那条任务），回归 `npm run test:ios`。断开时连不上 Hub 也不把 key 留在手机上等着注销：手机停掉接收，那个令牌当场作废，再打开拿到的是新的（模拟器上实测），Hub 下次发到旧的，苹果说失效，登记就删了。
 
-- 没配密钥时也能登记，配好就能收到。一次登记管这个账号名下所有电脑，以后新绑的也算。
+- **换中转、配上或删掉密钥、Hub 换了身份**：手机每次打开应用都比对一遍 `GET /api/hub/push`，对不上就照新的重新登记，旧凭证作废，不用用户再开一遍。经中转的每周另外续一次。
+- 混着用：旧应用不认得 `relay`，照旧交来苹果的令牌：这台有自己的密钥就收下，发出去的不带内容（17.5）；经中转的答 409「先把 iPhone 上的 Navi 更新到最新版，再打开通知」，不收苹果的令牌。新应用连旧 Hub（没有 `relay` 这一项）照旧直接登记令牌。
+- 一次登记管这个账号名下所有电脑，以后新绑的也算。
 - 同一个令牌再登记是更新，不出第二份；换了账号登记只归新的，旧账号排着的不再发给它。一个账号最多留最近的 20 部。
 - **登记跟着登录走**：个人密钥重置以后，拿旧密钥登记的都不算数，手机用新密钥登录后要重新登记；账号停用时登记当场删掉，恢复后也要重新登记。所以手机每次登录、每次启动都该登记一次。
 
 ### 17.4 停用、解绑当场失效
 
-不靠每条撤销路径记得清队列：每一条在**真要发给苹果的那一刻**现看——密钥还在、这台机器还是那一条绑定、账号没停用、还是排上那一刻的那份登记（个人密钥换过以后，同一部手机重新登记了，也不把换之前排着的发给它）。有一样不成立就删掉不发。苹果限制一条连接上同时能发几条，多出来的在 Hub 这边排队，拿到名额以后才看；不交给 `http2` 自己排，交出去就收不回来了。命令行里解绑、重置密钥是另一个进程，也管得住。
+不靠每条撤销路径记得清队列：每一条在**真要发出去的那一刻**现看——密钥还在（经中转的：中转还开着、登记的还是这一份凭证）、这台机器还是那一条绑定、账号没停用、还是排上那一刻的那份登记（个人密钥换过以后，同一部手机重新登记了，也不把换之前排着的发给它）。有一样不成立就删掉不发。苹果限制一条连接上同时能发几条，多出来的在 Hub 这边排队，拿到名额以后才看；不交给 `http2` 自己排，交出去就收不回来了。命令行里解绑、重置密钥是另一个进程，也管得住。
 
-### 17.5 Hub → 苹果
+### 17.5 Hub → 苹果，和通知的内容
 
-只用 Node 自带的 `http2` 和 `crypto`（`server/src/hub/push/`）。`development` 发 `api.sandbox.push.apple.com`，`production` 发 `api.push.apple.com`，topic 是 `dev.navi.mobile`。ES256 令牌 50 分钟一换，连接一直复用，换了密钥就换连接。连接是直连的，不走 `HTTPS_PROXY`。
+只用 Node 自带的 `http2` 和 `crypto`（`server/src/hub/push/`）。`development` 发 `api.sandbox.push.apple.com`，`production` 发 `api.push.apple.com`，topic 是登记时带来的 bundle id，缺省 `dev.navi.mobile`。ES256 令牌 50 分钟一换，连接一直复用，换了密钥就换连接。连接是直连的，不走 `HTTPS_PROXY`。
 
-手机收到的内容：
+直接发、经中转发是同一种内容：
 
 ```json
 {
   "aps": {
-    "alert": { "title": "任务标题", "subtitle": "项目名 · 电脑名", "body": "失败了" },
+    "alert": { "title": "Navi", "body": "有新通知，打开 Navi 查看" },
     "sound": "default",
-    "thread-id": "<任务 id>"
+    "mutable-content": 1
   },
-  "taskId": "…", "projectId": "…", "kind": "failed", "machine": "1a2b3c4d"
+  "sealed": "<base64>"
 }
 ```
 
+`sealed` 解开以后是 `{ title, subtitle?, body, thread, taskId?, projectId?, kind, machine? }`。手机上由通知服务扩展（`ios/Push/`）在弹出来之前解开、换掉那一句；解不开就原样显示，不含任何内容。
+
+- **怎么封**：HPKE（RFC 9180）base 模式，X25519 + HKDF-SHA256 + ChaCha20-Poly1305，info 是 `navi-push-v1`，没有 aad；`sealed` = 32 字节的临时公钥 ‖ 密文。Hub 这边用 Node 自带的 `crypto` 拼（`hub/push/seal.ts`，拿附录 A.2.1 的向量对过），手机那边是 CryptoKit 自带的 `HPKE`（`ios/Shared/Seal.swift`）。
+- **密钥**：手机第一次打开通知时现做一把 X25519，私钥只在这部手机的钥匙串里（应用和扩展共用一格，不随备份走，开机解锁过一次以后锁着屏也读得到），公钥登记给自己的 Hub。HPKE base 模式不认发件人：知道公钥的人都能封一条，能不能送到手机由令牌和发送凭证管。
+- 旧应用没给公钥：只发「有新通知。更新 iPhone 上的 Navi 才看得到内容」，不带内容。
 - `kind` 就是 `TaskNotifyKind`（`shared/src/events.ts`）；测试通知是 `test`，不带任务、项目和电脑。`machine` 和 `GET /api/hub/machines` 给的 `id` 一致。
-- 名下不止一台电脑时副标题才带电脑名，有同名的再带上编号。整段截到 4096 字节以内，按字截。
+- 名下不止一台电脑时副标题才带电脑名，有同名的再带上编号。封好以后整段在 4096 字节以内，标题和正文按字截。
 - `apns-collapse-id` 是那条通知的号：重试万一真发了两次，手机上也只有一条。手机不在线时苹果替它留到事情发生后 4 小时。
 - 连不上、429、5xx：隔 2 秒、10 秒、30 秒、2 分钟、5 分钟重试，再不行就算了。410、`BadDeviceToken` 等说令牌失效的：删登记（失效那一刻之后手机又登记过的留着）。密钥被拒：不重试，原因写到设置里。
 - 一个账号 10 分钟最多 60 条、最多排 200 条，超出的不发；同时在发的每个账号最多 2 条、全 Hub 8 条，一个人的堵住了不耽误别人。
-- **内容不久留**：通知只在待发队列（`hub_push_jobs`）里，发完、过期、不该发了就删。日志里只有原因，没有标题、正文、令牌和密钥。
+- **内容不久留**：通知只在自己这台 Hub 的待发队列（`hub_push_jobs`）里，发完、过期、不该发了就删。日志里只有原因，没有标题、正文、令牌、凭证和密钥。
 - 更新 Navi 时，两边的队列表（`hub_push_jobs`、`hub_local_notices`）如果是缺列的旧样子就重建，当时排着的不再发；手机的登记、收过的号都留着。
+
+### 17.6 推送中转
+
+一台配了密钥的 Hub，打开「替别的 Hub 转发手机通知」（**缺省关**），就能把别的 Hub 封好的通知交给苹果。同一个服务，不另起进程（`server/src/hub/relay/`，形状在 `shared/src/push-relay.ts`）。怎么开见 [hub-deploy.md](hub-deploy.md) 第 12 节。
+
+**单独的域名**：固定是 `push.<主域名>`。按 Host 分流，在 Hub 所有别的处理之前，做法同预览（13.3）；这个域名上只有下面四条，别的路径、别的方法、协议升级一律 404，开关没开也一样。主域名上没有这几条。
+
+| `POST` | 谁调 | |
+|---|---|---|
+| `/v1/phones` | 手机 | `{ token, environment, topic, hub, grant?, secret? }`。带着还算数的凭证就是续，答 `{ grant }`；不然往这个令牌发一条带验证码的通知，答 `{ challenge }` |
+| `/v1/phones/confirm` | 手机 | `{ challenge, code }` → `{ grant, secret }` |
+| `/v1/phones/revoke` | 手机 | `{ grant, secret }`，作废 |
+| `/v1/hub` | 别的 Hub | `{ publicKey, ts, nonce, payload, signature }`，机器身份签名。`payload` 里是 `ping`（用不用得了）、`drop`（这份凭证不要了）或 `send` |
+
+不办时答 `{ error, code, retryAfter? }`：手机原样显示 `error`，Hub 只认 `code`、说法用自己的。
+
+**凭什么给发**：
+
+- **令牌是手机自己的**：验证码随一条通知发到那个令牌，只有装着应用的那部手机收得到，3 分钟内报回来才算数，错三次作废。用看得见的通知（安静地送，应用开着就不弹），没用后台推送：系统会攒着后台推送、省电时干脆不送，打开开关就不知道要等多久。
+- **凭证只给一台 Hub 用**：`grant` 交给自己的 Hub，它发的时候要用机器身份签名，指纹和凭证上记的对得上才行；别的 Hub 拿到了也用不了。`secret` 只留在手机上，续和作废凭它。一个令牌同时只有一份凭证，手机换一台 Hub 登记，旧的当场失效。
+- **签名**盖住中转的主机名、时刻（前后 2 分钟）、一次性数和正文的哈希，签给别的中转的、改过的、过时的都不收；一次性数用过的答 `replayed`，中转重启后也认得出。
+- 手机关通知、换连接、断开：手机向中转作废，自己的 Hub 删登记时也说一声 `drop`，哪一边先到都行。账号停用、重置个人密钥之后，登记删掉时也一样。两边当时都没连上中转的，自己的 Hub 不再发，手机下次打开应用补上，最迟 90 天没人用自动删。
+
+**当场转手，不排队**：苹果收没收，就在这一次请求里答。重试由发来的 Hub 管（17.5 的那几档间隔），号不变，中转记着发成过的号，答复丢了再来一次直接答成了，不会弹两遍。苹果说令牌失效：中转删凭证，答 `gone`，那台 Hub 删登记。交给苹果的前一刻再核一遍开关、停用、凭证和密钥。
+
+**限额**：正文 16KB；每个来源地址（IPv6 按 /64）每分钟 600 次请求、10 分钟 30 条验证码；每部手机 10 分钟 5 条验证码、60 条通知；每台 Hub 10 分钟 1200 条、同时 16 条，全部同时 200 条。
+
+**存什么**：
+
+| | 留多久 |
+|---|---|
+| 凭证：令牌、开发版还是正式版、哪台 Hub 的指纹、`secret` 的哈希、最近一次续和用的时间 | 作废就删；90 天没动静也删 |
+| 用过的一次性数、发成过的号 | 24 小时 |
+| 每天每台 Hub 发成、没发成的数目 | 30 天 |
+| 停用的 Hub 的指纹 | 恢复为止 |
+
+验证码只在内存里。密文不落库、不进日志。日志只有原因，没有令牌、凭证和哪台 Hub。来源地址只在内存里用来限频，不过 nginx 自己的访问日志会记。
+
+**连不上、关了、限频、停用**：自己的 Hub 照 17.5 重试，过了时限就算了，不影响别的功能；原因写在设置那一行、「发测试」的结果里。中转明说不给发（没开、停用）时 `GET /api/hub/push` 答 `relay_refused`，手机的开关下面写着原因；再有人看状态时最多每 5 秒问一次，好了就自己恢复。只是暂时连不上的不改手机上的状态。

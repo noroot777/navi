@@ -13,7 +13,7 @@
 - 一个指向这台服务器的域名、它的 TLS 证书（下面用 certbot 现取），80 和 443 端口对外（80 给 certbot 取证和续期，443 是 Navi 本身）。
 - nginx（已经装着的就用它，不用另装 Caddy 之类）。
 - 一个 `sudo` 用户。
-- 要给 iPhone 发通知的话（只和 Hub 有关，见第 11 节）：服务器能连出到 `api.push.apple.com:443`。
+- 要给 iPhone 发通知的话（只和 Hub 有关，见第 11 节）：服务器能连出到推送中转的 443 端口；用自己的推送密钥的，是 `api.push.apple.com:443`。
 
 ## 2. 下载并校验
 
@@ -260,9 +260,15 @@ curl -s https://preview.你的域名/                          # 应当是：这
 
 **关掉预览**：`navi hub set preview-url off`，已经打开的预览当场断开。DNS、证书和 nginx 那一段留着无害。
 
-## 11. 开手机通知（可选，只和 Hub 有关）
+## 11. 手机通知（只和 Hub 有关）
 
-任务完成、失败、等人回复时，iPhone 上弹系统通知。要一把苹果的推送密钥，在应用所在的那个开发者团队里建（应用是 `dev.navi.mobile`）。
+任务完成、失败、等人回复时，iPhone 上弹系统通知。**不用配置**：在手机的「设置 → 通知」打开就能收到。苹果只让应用发布者的密钥给 Navi 发通知，所以 Hub 把通知加密以后交给发布者的推送中转，由它发给苹果；中转和苹果都看不到内容。
+
+服务器要能连出到中转的 443 端口（走 `HTTPS_PROXY` 也行）。用的是哪个地址、通不通，管理员在 `https://<域名>/hub` →「我的账号」→「手机通知」看得到；同一行能关掉，旁边的菜单里能换地址。没收到时在这里点那部手机的「发测试」，原因就写在那一行。
+
+### 用自己的推送密钥
+
+自己编译 iOS 应用的人，和应用的发布者，才用得上：密钥只对它所在的开发者团队的应用有效，别的团队的配了也发不到官方的 Navi。配好以后直接发给苹果，不经中转。
 
 1. 放行出站：服务器要能直接连出到 `api.push.apple.com:443`；用 Xcode 直接装的开发版还要 `api.sandbox.push.apple.com:443`。不走 `HTTPS_PROXY`。
 
@@ -271,10 +277,72 @@ curl -s https://preview.你的域名/                          # 应当是：这
    ```
 
 2. 打开 <https://developer.apple.com/account/resources/authkeys/list>，新建一把勾了 Apple Push Notifications service (APNs) 的密钥，环境选 Sandbox & Production，下载 `AuthKey_XXXXXXXXXX.p8`。**只能下载一次。** Team ID 在开发者后台的 Membership details 里。
-3. 管理员打开 `https://<域名>/hub` →「我的账号」→「手机通知」→「配置」，选那个文件，填 Team ID，保存。
-4. 在手机上打开通知，回到这一页，点那部手机的「发测试」。没成的话，那一行写着原因。
+3. 在「手机通知」那一行的菜单里点「用自己的推送密钥」，选那个文件，填 Team ID，保存。
+4. 已经打开通知的手机，打开一次 Navi 就换过来。
 
-通知的标题和正文会经过 Hub 和苹果的服务器。密钥存在数据目录里的 `navi.db.apns.json`（只给 `navi` 用户读写），备份数据目录时会一起带上，按密钥保管。机制见 [hub.md](hub.md) 第 17 节。
+密钥存在数据目录里的 `navi.db.apns.json`（只给 `navi` 用户读写），备份数据目录时会一起带上，按密钥保管。机制见 [hub.md](hub.md) 第 17 节。
+
+## 12. 替别的 Hub 转发手机通知（只和应用的发布者有关）
+
+让别人自建的 Hub 不用密钥也能给官方的 Navi 发通知。用的是同一个 Navi 服务，单独占一个固定的子域名 `push.<域名>`，这个域名上只有转发用的那几条接口。先照第 11 节配好密钥，下面几步各做一次。
+
+**第一步：DNS**
+
+加一条 `push.你的域名`，指向同一台服务器：
+
+```
+getent hosts push.你的域名                                 # 应当是这台服务器的地址
+```
+
+**第二步：证书**
+
+`--expand` 要把这张证书上**已有的名字全部列上**，漏了哪个，哪个就从证书里掉了。先看现在有哪些：
+
+```
+sudo certbot certificates                                 # 看 Domains 那一行
+sudo certbot certonly --nginx --expand -d 你的域名 -d preview.你的域名 -d push.你的域名      # 没开预览的去掉中间那个
+```
+
+**第三步：nginx**
+
+第 6 节的配置末尾有这一段，每行以 `#push# ` 注释着，去掉这个前缀就启用：
+
+```
+grep -c '^#push#' /etc/nginx/conf.d/navi.conf              # 是 0 就先看下面「旧配置」
+sudo sed -i 's/^#push# \{0,1\}//' /etc/nginx/conf.d/navi.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+旧配置（装的时候模板里还没有这一段）：从新版本的模板里取出来接在末尾，再 `nginx -t` 和 reload：
+
+```
+sed -n 's/^#push# \{0,1\}//p' /opt/navi/templates/nginx-navi.conf | sed 's/navi\.example\.com/你的域名/g' | sudo tee -a /etc/nginx/conf.d/navi.conf >/dev/null
+```
+
+证书不在 `/etc/letsencrypt/live/你的域名/` 的，把这一段里的 `ssl_certificate*` 改成实际路径。
+
+**第四步：打开开关**
+
+管理员打开 `https://<域名>/hub` →「我的账号」→「手机通知」，打开「替别的 Hub 转发手机通知」。没配密钥时没有这个开关；公网地址是 IP 的开不了。
+
+**确认通了**
+
+```
+curl -s https://push.你的域名/                             # 应当是：这个域名只用来转发手机通知。
+curl -s -o /dev/null -w '%{http_code}\n' https://push.你的域名/api/auth/state     # 应当是 404
+```
+
+再找一台没配密钥的 Hub，在手机上打开通知，点「发测试」：手机弹出来，这边开关旁的「查看」里多出那台 Hub。对不上时：
+
+| 看到的 | 多半是 |
+|---|---|
+| `curl` 报证书名字不符 | 第二步没做，或者 nginx 还没 reload |
+| `curl` 回来的是 Navi 的登录页 | nginx 那一段里 `Host` 那一行被改了；或者 Navi 还是没有转发功能的旧版本 |
+| `curl` 连不上、回 502 | DNS 没生效，或者 Navi 没起来（`systemctl status navi`） |
+| 那台 Hub 上写「推送中转现在没有开」 | 第四步没做 |
+| 那台 Hub 上写「推送中转的密钥出了问题」 | 苹果不认这把密钥，原因写在这边「苹果推送密钥」那一行 |
+
+「查看」里是最近 7 天每台 Hub 发了多少、没发成的原因，滥用的在那里停用。关掉开关、删掉密钥当场生效，那些 Hub 上会写「推送中转现在没有开」，再打开自己恢复。DNS、证书和 nginx 那一段留着无害。
 
 ## 发布签名密钥（只和发布 Navi 的人有关）
 
