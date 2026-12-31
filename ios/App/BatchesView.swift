@@ -1,31 +1,24 @@
 import SwiftUI
 
-/// 整组的运行、暂停。按下先变过来，没办成再说。
+/// 整组的运行、暂停。等着回音的写「正在……」，电脑确认了才变；运行没回音，暂停照样点得动。
 struct BatchButtons: View {
     @Environment(AppModel.self) private var app
     var desk: Desk
     var batch: Batch
     var members: [TaskItem]
-    @State private var busy = false
 
     var body: some View {
         let can = batch.actions(members)
+        let running = desk.isMoving(.run, batch.id), pausing = desk.isMoving(.pause, batch.id)
         HStack(spacing: 4) {
-            if can.canPause { button("暂停", "pause.fill", paused: true) { try await desk.api.pauseBatch(batch.id) } }
-            if can.canRun { button(batch.paused ? "继续" : "运行", "play.fill", paused: false) { try await desk.api.runBatch(batch.id) } }
+            if can.canPause { button(pausing ? "正在暂停" : "暂停", "pause.fill") { await desk.pause(batch: batch.id).notice("没能暂停「\(batch.name)」") }.disabled(pausing) }
+            if can.canRun { button(running ? "正在启动" : batch.paused ? "继续" : "运行", "play.fill") { await desk.run(batch: batch.id).notice("没能运行「\(batch.name)」") }.disabled(running || pausing) }
         }
-        .disabled(busy || desk.saving.contains(batch.id))
     }
 
-    private func button(_ label: String, _ icon: String, paused: Bool, _ work: @escaping () async throws -> Void) -> some View {
+    private func button(_ label: String, _ icon: String, _ work: @escaping () async -> Notice?) -> some View {
         Button {
-            busy = true
-            let saved = desk.change(batch: batch.id, { $0.paused = paused }, by: work)
-            Task {
-                if let error = await saved.value { app.notice = Notice("没能\(label)「\(batch.name)」", error) }
-                await desk.refresh()
-                busy = false
-            }
+            Task { if let missed = await work() { app.notice = missed } }
         } label: { Label(label, systemImage: icon).font(.footnote.weight(.medium)).imageScale(.small).foregroundStyle(Theme.ink).padding(.horizontal, 10).frame(minHeight: 40).contentShape(.rect) }
         .buttonStyle(.borderless)
         .accessibilityLabel("\(label)分组：\(batch.name)")
@@ -85,10 +78,7 @@ struct BatchesView: View {
     }
 
     private func delete(_ batch: Batch) {
-        Task {
-            do { try await desk.api.deleteBatch(batch.id); desk.drop(batch: batch.id) } catch { app.notice = Notice("没删掉", error) }
-            await desk.refresh()
-        }
+        Task { if let missed = await desk.delete(batch: batch.id).notice("没删掉") { app.notice = missed } }
     }
 }
 
@@ -101,14 +91,14 @@ private struct BatchRow: View {
     @State private var name = ""
     @FocusState private var naming: Bool
 
-    /// 上一笔没存完，开关先锁着。名字不锁：改了排在后面存。
-    private var saving: Bool { desk.saving.contains(batch.id) }
+    /// 上一笔没回音，设置先锁着；暂停不锁。
+    private var saving: Bool { desk.isMoving(.set, batch.id) || desk.isMoving(.delete, batch.id) }
 
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                TextField("分组名", text: $name).font(.callout.weight(.semibold)).focused($naming).submitLabel(.done)
-                Text("\(members.count) 个任务").font(.footnote).foregroundStyle(Theme.muted)
+                TextField("分组名", text: $name).font(.callout.weight(.semibold)).focused($naming).submitLabel(.done).disabled(saving)
+                Text(desk.isMoving(.delete, batch.id) ? "正在删除…" : saving ? "保存中…" : "\(members.count) 个任务").font(.footnote).foregroundStyle(Theme.muted)
                 Button("删除分组：\(batch.name)", systemImage: "trash", action: delete).labelStyle(.iconOnly).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 36, height: 40).disabled(saving)
             }
             HStack {
@@ -126,23 +116,17 @@ private struct BatchRow: View {
     }
 
     private func rename() {
-        let next = name.trimmed
-        if next.isEmpty { name = batch.name } else if next != batch.name { save(name: next) }
+        if name.trimmed.isEmpty { name = batch.name } else { save() }
     }
 
-    private func save(name: String? = nil, mode: BatchMode? = nil) {
-        guard mode == nil || mode != batch.mode else { return }
-        let id = batch.id
-        let saved = desk.change(batch: id) {
-            if let name { $0.name = name }
-            if let mode { $0.mode = mode }
-        } by: { try await desk.api.patchBatch(id, name: name, mode: mode) }
+    /// 名字改到一半就点了运行方式：一起存。
+    private func save(mode: BatchMode? = nil) {
+        let typed = name.trimmed
+        let renamed = typed.isEmpty || typed == batch.name ? nil : typed, mode = mode == batch.mode ? nil : mode
+        guard !saving, renamed != nil || mode != nil else { return }
         Task {
-            if let error = await saved.value {
-                app.notice = Notice("分组没改成", error)
-                if name != nil, !naming { self.name = desk.batches.first { $0.id == id }?.name ?? self.name }
-            }
-            await desk.refresh()
+            if let missed = await desk.patch(batch: batch.id, name: renamed, mode: mode).notice("分组没改成") { app.notice = missed }
+            if !naming { name = desk.batches.first { $0.id == batch.id }?.name ?? name }
         }
     }
 }

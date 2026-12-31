@@ -6,6 +6,7 @@ struct TaskView: View {
     @Environment(\.scenePhase) private var phase
     @State private var model: TaskModel
     @State private var busy = false
+    @State private var stopping = false
     /// 要删，先摆出它还留着什么。
     @State private var asking: WorkspaceLeftover?
     @State private var stuck: Stuck?
@@ -112,7 +113,7 @@ struct TaskView: View {
             // 点不动的那几种（等答复、已完成）导航栏里已经说了，不摆一颗灰键。
             // 刚说的那句它还没接走，这会儿的「继续」是多余的。
             if let move = task.move, move == .stop || model.echo == nil {
-                Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(busy)
+                Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(move == .stop ? stopping : busy)
             }
         }
         .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
@@ -176,7 +177,14 @@ struct TaskView: View {
     }
 
     private func make(_ move: TaskItem.Move, _ task: TaskItem) {
-        act { app.notice = await TaskMoves.make(move, task, desk) }
+        guard move == .stop else { return act { if let missed = await TaskMoves.make(move, task, desk) { app.notice = missed } } }
+        // 停止不排在别的后面：运行那一下没回音，也得当场发得出去。
+        guard !stopping else { return }
+        stopping = true
+        Task {
+            if let missed = await TaskMoves.make(move, task, desk) { app.notice = missed }
+            stopping = false
+        }
     }
 
     private func archive() {

@@ -117,8 +117,8 @@ struct API: Sendable {
         try await tell("PATCH", "/groups/\(id(batch))", ["name": name, "mode": mode?.rawValue].compactMapValues { $0 }, timeout: Client.readTimeout)
     }
     func deleteBatch(_ batch: String) async throws { try await tell("DELETE", "/groups/\(id(batch))") }
-    func runBatch(_ batch: String) async throws { try await tell("POST", "/groups/\(id(batch))/run") }
-    func pauseBatch(_ batch: String) async throws { try await tell("POST", "/groups/\(id(batch))/pause") }
+    func runBatch(_ batch: String) async throws { try await tell("POST", "/groups/\(id(batch))/run", timeout: Client.readTimeout) }
+    func pauseBatch(_ batch: String) async throws { try await tell("POST", "/groups/\(id(batch))/pause", timeout: Client.readTimeout) }
 
     // MARK: 执行器
 

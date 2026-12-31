@@ -39,9 +39,8 @@ final class Desk {
     @ObservationIgnored private var taskLedger = Ledger()
     @ObservationIgnored private var batchLedger = Ledger()
 
-    /// 正在保存的那几条（编号），界面据它锁住开关。
-    private(set) var saving: Set<String> = []
-    @ObservationIgnored private var lastWrite: [String: (turn: Int, saving: Saving)] = [:]
+    /// 正等着电脑回音的那几件，界面据它写「正在……」、锁住那一处。
+    private(set) var moving: Set<Move> = []
 
     init(api: API, machine: MachineRef? = nil, drafts: Drafts = Drafts(), projectId: String? = nil, chose: @escaping (String?) -> Void = { _ in }) {
         self.api = api
@@ -100,48 +99,57 @@ final class Desk {
 
     // MARK: 改已有的一条
 
-    /// 先把眼前的改过来再去存，没存成改回去。同一条上一笔没存完，后一笔等它。应答里那一份不收：它是哪一刻的说不准，
-    /// 存完由调用的人再拉一轮对齐。
-    func change(batch id: String, _ edit: @escaping (inout Batch) -> Void, by work: @escaping () async throws -> Void) -> Saving {
-        change(id, \.batches, \.batchLedger, edit, work)
+    /// 对分组、项目做的一件事。
+    struct Move: Hashable, Sendable {
+        enum Kind: Sendable { case set, run, pause, delete }
+        var kind: Kind
+        var id: String
     }
 
-    func change(project id: String, _ edit: @escaping (inout Project) -> Void, by work: @escaping () async throws -> Void) -> Saving {
-        change(id, \.projects, \.projectLedger, edit, work)
+    /// 改分组、整组运行和暂停、删分组、改项目默认值都从这里走。画的一直是电脑上的样子，等着回音的记在 `moving` 里，电脑确认了
+    /// 才变。同一件事一次一个，没回音之前不接第二下；暂停是单独一件，运行没回音也照样当场发出去。没等到回音不等于没办成：
+    /// 照电脑上的重读一遍，状态不对由人再点一次（用户 2026-12-31 定的）。
+    /// `done` 把电脑刚答应的写进名单。应答里整行那一份不收：它是哪一刻的说不准。
+    func move(_ kind: Move.Kind, _ id: String, by work: () async throws -> Void, done: () -> Void = {}) async -> Moved {
+        let move = Move(kind: kind, id: id)
+        guard moving.insert(move).inserted else { return .busy }
+        var result = Moved.done
+        do { try await work(); done() } catch { result = .failed(error) }
+        // 先照电脑上的读一遍再放开，不让人对着旧样子点。
+        await refresh()
+        moving.remove(move)
+        return result
     }
 
-    /// 存完给结果：nil = 存上了。
-    typealias Saving = Task<(any Error)?, Never>
+    enum Moved {
+        case done, busy, failed(any Error)
+        /// 给人看的那一句；办成了、或者那件事本来就在等，不说。
+        func notice(_ title: String) -> Notice? {
+            guard case .failed(let error) = self else { return nil }
+            return error is URLError ? Notice("没等到电脑回音", "不知道办成没有。这里会照电脑上的刷新，状态不对就再点一次。") : Notice(title, error)
+        }
+    }
 
-    private func change<Item: Identifiable>(
-        _ id: String, _ items: ReferenceWritableKeyPath<Desk, [Item]>, _ ledger: ReferenceWritableKeyPath<Desk, Ledger>,
-        _ edit: @escaping (inout Item) -> Void, _ work: @escaping () async throws -> Void
-    ) -> Saving where Item.ID == String {
-        func at() -> Int? { self[keyPath: items].firstIndex { $0.id == id } }
-        /// 眼前的先改过来，回原来那一份。
-        func begin() -> Item? {
-            self[keyPath: ledger].hold(id)
-            guard let at = at() else { return nil }
-            let old = self[keyPath: items][at]
-            edit(&self[keyPath: items][at])
-            return old
+    func isMoving(_ kind: Move.Kind, _ id: String) -> Bool { moving.contains(Move(kind: kind, id: id)) }
+
+    func patch(batch id: String, name: String? = nil, mode: BatchMode? = nil) async -> Moved {
+        await move(.set, id) { try await api.patchBatch(id, name: name, mode: mode) } done: {
+            guard batchLedger.land(id, tick()), let at = batches.firstIndex(where: { $0.id == id }) else { return }
+            if let name { batches[at].name = name }
+            if let mode { batches[at].mode = mode }
         }
-        let before = lastWrite[id]?.saving, now = before == nil ? begin() : nil, turn = tick()
-        saving.insert(id)
-        let mine = Saving {
-            var old = now
-            if let before { _ = await before.value; old = begin() }
-            var failed: (any Error)?
-            do { try await work() } catch {
-                failed = error
-                if let old, let at = at() { self[keyPath: items][at] = old }
-            }
-            self[keyPath: ledger].release(id, tick())
-            if lastWrite[id]?.turn == turn { lastWrite[id] = nil; saving.remove(id) }
-            return failed
+    }
+
+    func run(batch id: String) async -> Moved { await move(.run, id) { try await api.runBatch(id) } }
+    func pause(batch id: String) async -> Moved { await move(.pause, id) { try await api.pauseBatch(id) } }
+    func delete(batch id: String) async -> Moved { await move(.delete, id) { try await api.deleteBatch(id) } done: { drop(batch: id) } }
+
+    /// 这个项目的新任务默认用不用单独的工作区。
+    func setWorktreeDefault(_ id: String, _ on: Bool) async -> Moved {
+        await move(.set, id) { try await api.setWorktreeDefault(id, on) } done: {
+            guard projectLedger.land(id, tick()), let at = projects.firstIndex(where: { $0.id == id }) else { return }
+            projects[at].useWorktreeDefault = on
         }
-        lastWrite[id] = (turn, mine)
-        return mine
     }
 
     // 下面几样不给 `turn` 就是手上刚办成的；给了是那一刻读到的，已经有更新的就不收，回 false。

@@ -22,7 +22,6 @@ struct NewTaskView: View {
     @State private var refs = BranchRefs()
     @State private var base: String?
     @State private var busy = false
-    @State private var savingDefault = false
     @State private var problem: String?
     @FocusState private var writing: Bool
 
@@ -70,7 +69,8 @@ struct NewTaskView: View {
                         NavigationLink(value: Page.branch(project: project.id)) { LabeledContent("开工分支", value: refs.name(base) ?? "跟随项目") }
                     }
                     if let project, project.isRepo, onBranch != project.useWorktreeDefault {
-                        Button(savingDefault ? "保存中…" : "以后这个项目都\(onBranch ? "用单独的工作区" : "直接在项目里改")") { saveDefault(project) }.disabled(savingDefault)
+                        let saving = desk.isMoving(.set, project.id)
+                        Button(saving ? "保存中…" : "以后这个项目都\(onBranch ? "用单独的工作区" : "直接在项目里改")") { saveDefault(project) }.disabled(saving)
                     }
                 }
                 Section {
@@ -142,17 +142,13 @@ struct NewTaskView: View {
 
     private func saveDefault(_ project: Project) {
         let wanted = onBranch
-        savingDefault = true
         problem = nil
-        let saved = desk.change(project: project.id) { $0.useWorktreeDefault = wanted } by: { try await desk.api.setWorktreeDefault(project.id, wanted) }
         Task {
-            let error = await saved.value
-            savingDefault = false
+            let result = await desk.setWorktreeDefault(project.id, wanted)
             // 等的这会儿换了项目：现在选的是给那个项目的，别动。
-            if projectId == project.id {
-                if let error { problem = "没存上：\(error.said)" } else if isolated == wanted { isolated = nil }
-            }
-            await desk.refresh()
+            guard projectId == project.id else { return }
+            if let missed = result.notice("没存上") { problem = "\(missed.title)：\(missed.message)" }
+            else if case .done = result, isolated == wanted { isolated = nil }
         }
     }
 

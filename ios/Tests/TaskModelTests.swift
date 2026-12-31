@@ -269,36 +269,71 @@ struct TaskModelTests {
         #expect(try move("paused") == .run("继续") && move("paused", #","question":"？""#) == nil && move("queued", #","archived":true"#) == nil)
     }
 
-    @Test func 连着改同一个分组按先后存晚到的应答不改回去() async {
-        func batch(_ mode: String, _ name: String = "组") -> String { #"{"id":"g","projectId":"p","name":"\#(name)","mode":"\#(mode)"}"# }
-        let (mac, desk, _) = await open(["/groups": "[\(batch("parallel"))]"])
-        func set(_ mode: BatchMode) -> Desk.Saving { desk.change(batch: "g") { $0.mode = mode } by: { try await desk.api.patchBatch("g", mode: mode) } }
+    private static func batch(_ mode: String = "parallel", paused: Bool = false, name: String = "组") -> String {
+        #"{"id":"g","projectId":"p","name":"\#(name)","mode":"\#(mode)","paused":\#(paused)}"#
+    }
+
+    @Test func 改分组等电脑确认了才变() async {
+        let (mac, desk, _) = await open(["/groups": "[\(Self.batch())]"])
         await mac.forget()
         await mac.hold("PATCH /groups/g")
-        let first = set(.serial)
-        #expect(desk.batches[0].mode == .serial && desk.saving == ["g"], "眼前当场变过来，开关锁着")
+        let first = Task { await desk.patch(batch: "g", name: "新名", mode: .serial) }
         await mac.arrived("PATCH /groups/g")
-        await desk.refresh()
-        #expect(desk.batches[0].mode == .serial, "存的这会儿拉到的旧值不收")
-        let second = set(.parallel)
-        for _ in 0..<50 { await Task.yield() }
-        #expect(await mac.seen.count { $0.hasPrefix("PATCH") } == 1, "上一笔没存完，后一笔不发")
-        await mac.put("PATCH /groups/g", batch("serial", "应答里的"))
+        #expect(desk.batches[0].mode == .parallel && desk.isMoving(.set, "g"), "没回音之前不当成改好了")
+        guard case .busy = await desk.patch(batch: "g", mode: .parallel) else { Issue.record("上一笔没回音，后一笔不接"); return }
+        #expect(await mac.seen.count { $0.hasPrefix("PATCH") } == 1)
+        // 有了回音：应答里别的不收，早先发出去的读取也盖不回去。
+        await mac.put("PATCH /groups/g", Self.batch("serial", name: "应答里的"))
         await mac.hold("/groups")
         let early = Task { _ = await desk.refresh() }
         await mac.arrived("/groups")
+        await mac.put("/groups", "[\(Self.batch("serial", name: "新名"))]")
         await mac.release("PATCH /groups/g")
-        #expect(await first.value == nil)
-        #expect(await second.value == nil && desk.saving.isEmpty)
-        #expect(desk.batches[0].mode == .parallel && desk.batches[0].name == "组", "应答里那份不收")
+        guard case .done = await first.value else { Issue.record("存上了"); return }
+        #expect(desk.batches[0].mode == .serial && desk.batches[0].name == "新名" && desk.moving.isEmpty)
         await mac.release("/groups")
         await early.value
-        #expect(desk.batches[0].mode == .parallel)
-        await mac.put("/groups", "[\(batch("serial", "电脑上改的"))]")
-        await desk.refresh()
-        #expect(desk.batches[0].name == "电脑上改的" && desk.batches[0].mode == .serial, "存完再拉的照常认")
+        #expect(desk.batches[0].mode == .serial)
+        // 没改成：照电脑上的，说为什么。
         await mac.fail("PATCH /groups/g", 500)
-        #expect(await set(.parallel).value != nil && desk.batches[0].mode == .serial && desk.saving.isEmpty, "没存成就改回去")
+        #expect(await desk.patch(batch: "g", mode: .parallel).notice("分组没改成") == Notice("分组没改成", "不行"))
+        #expect(desk.batches[0].mode == .serial && desk.moving.isEmpty)
+    }
+
+    @Test func 没等到回音就照电脑上的再读一遍() async {
+        let mac = FakeMac(["/tasks": "[]", "/groups": "[\(Self.batch())]"])
+        let desk = Desk(api: API(client: Client(base: "http://mac", transport: { request in
+            let reply = try await mac.answer(request)
+            if request.httpMethod == "PATCH" { throw URLError(.timedOut) }
+            return reply
+        })))
+        await desk.refresh()
+        await mac.put("/groups", "[\(Self.batch("serial"))]")
+        #expect(await desk.patch(batch: "g", mode: .serial).notice("分组没改成")?.title == "没等到电脑回音", "不说成没办成")
+        #expect(desk.batches[0].mode == .serial && desk.moving.isEmpty, "其实办成了，读得到")
+        #expect(try! desk.api.client.request("POST", "/x").timeoutInterval == Client.writeTimeout)
+    }
+
+    @Test func 运行没回音暂停照样当场发得出去() async {
+        let (mac, desk, _) = await open(["/groups": "[\(Self.batch(paused: true))]"])
+        await mac.hold("POST /groups/g/run")
+        let run = Task { await desk.run(batch: "g") }
+        await mac.arrived("POST /groups/g/run")
+        #expect(desk.batches[0].paused && desk.isMoving(.run, "g"), "没回音之前不当成已经在跑")
+        await mac.put("/groups", "[\(Self.batch())]")
+        await desk.refresh()
+        #expect(!desk.batches[0].paused, "等着的时候照样看得到电脑上的变化")
+        await mac.hold("POST /groups/g/pause")
+        let pause = Task { await desk.pause(batch: "g") }
+        await mac.arrived("POST /groups/g/pause")
+        #expect(!desk.batches[0].paused && desk.isMoving(.pause, "g"), "也不当成已经停了")
+        await mac.put("/groups", "[\(Self.batch(paused: true))]")
+        await mac.release("POST /groups/g/pause")
+        _ = await pause.value
+        #expect(desk.batches[0].paused && !desk.isMoving(.pause, "g") && desk.isMoving(.run, "g"))
+        await mac.release("POST /groups/g/run")
+        _ = await run.value
+        #expect(desk.batches[0].paused && desk.moving.isEmpty, "运行的回音晚到，不改回在跑")
     }
 
     @Test func 刚建好的不盖列表里更新的() async throws {

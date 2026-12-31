@@ -34,12 +34,6 @@ struct Ledger {
         return true
     }
 
-    /// 正在改这一条：改完之前读到的都不收。
-    mutating func hold(_ id: String) { each[id] = .max }
-
-    /// 改完了（或没改成）。`turn` 之前发出去的读取看不到结果，回来也不收；之后的照常。
-    mutating func release(_ id: String, _ turn: Int) { each[id] = turn }
-
     /// `turn` 那一刻读到的整份并进来。这之后单独定下的那几条（包括删掉的）听它们自己的；整份都过时了回 nil。
     mutating func merge<Item: Identifiable>(_ found: [Item], into held: [Item], _ turn: Int) -> [Item]? where Item.ID == String {
         guard turn > whole else { return nil }
