@@ -2,7 +2,8 @@
 //
 //  · 令牌（JWT）：苹果要求最多 20 分钟换一次、至少 60 分钟换一次，这里 50 分钟一换；中间都复用同一个。
 //  · 连接：每种环境一条，一直复用。换了密钥就换连接 —— 苹果不收同一条连接上两把密钥签的令牌。新连接在第一条发成之前苹果
-//    只许一条流，所以先等到它的 SETTINGS 再发，多出来的由 http2 自己排队。
+//    只许一条流，所以先等到它的 SETTINGS 再发，多出来的在这里排队（`vacancy`）。不能交给 http2 自己排：交出去就收不回来，
+//    排着的那一会儿解绑了、停用了，轮到时照样发。**拿到流的名额以后才问该不该发（`gate`），问完当场发出去。**
 //  · 复用的连接可能早被中间的设备悄悄掐了：在旧连接上没发成，换一条新的再试一次。apns-id 和 collapse-id 都不变，手机上
 //    不会多一条。
 //
@@ -43,13 +44,45 @@ export type ApnsOutcome =
   /** 苹果答了、不收。`timestamp`：410 时，苹果确认令牌失效的时刻（毫秒）。 */
   | { kind: "refused"; status: number; reason: string; timestamp: number | null }
   | { kind: "unreachable"; detail: string }
-  /** 连上了、发之前 `gate` 说不该发了。 */
+  /** 轮到它发的那一刻，`gate` 说不该发了。 */
   | { kind: "withheld" };
 
-/** 建连接可能要好几秒，这中间账号停用、解绑、换了密钥都会让这一条不该再发：真要发的那一刻再问一次。 */
+/** 等连接、等名额都可能要好几秒，这中间账号停用、解绑、换了密钥都会让这一条不该再发：真要发的那一刻再问一次。 */
 type Gate = () => Promise<boolean>;
 
-type Channel = { session: ClientHttp2Session; keyVersion: string; ready: Promise<void>; served: boolean };
+type Channel = {
+  session: ClientHttp2Session;
+  keyVersion: string;
+  ready: Promise<void>;
+  served: boolean;
+  /** 占着的流名额，和排队等名额的。 */
+  taken: number;
+  waiting: { go: () => void; fail: (error: Error) => void }[];
+};
+
+const hasRoom = (channel: Channel): boolean => channel.taken < (channel.session.remoteSettings?.maxConcurrentStreams ?? 1);
+
+/** 有名额就按先后放行，放行即占住。 */
+function admit(channel: Channel): void {
+  while (channel.waiting.length && hasRoom(channel)) {
+    channel.taken++;
+    channel.waiting.shift()!.go();
+  }
+}
+
+/** 等一个流的名额，占住了才返回；用完要 `vacate`。连接没了就抛。 */
+function vacancy(channel: Channel): Promise<void> {
+  return new Promise((go, fail) => {
+    if (channel.session.destroyed) return fail(new Error("连接断了"));
+    channel.waiting.push({ go, fail });
+    admit(channel);
+  });
+}
+
+function vacate(channel: Channel): void {
+  channel.taken--;
+  admit(channel);
+}
 
 export class ApnsClient {
   private channels = new Map<PushEnvironment, Channel>();
@@ -100,14 +133,18 @@ export class ApnsClient {
     session.on("close", drop);
     session.setTimeout(IDLE_MS, () => session.close());
     session.unref();
-    const channel: Channel = { session, keyVersion, ready, served: false };
+    const channel: Channel = { session, keyVersion, ready, served: false, taken: 0, waiting: [] };
+    session.on("remoteSettings", () => admit(channel));
+    session.on("close", () => { for (const one of channel.waiting.splice(0)) one.fail(new Error("连接断了")); });
     this.channels.set(environment, channel);
     return channel;
   }
 
   private once(key: PushKey, message: ApnsMessage, gate: Gate): Promise<ApnsOutcome> {
     return new Promise((resolve) => {
-      let channel: Channel;
+      let channel: Channel | null = null;
+      /** 在等连接、或者已经发出去了：这时超时说明连接多半死了。只是在排队的不算。 */
+      let onWire = true;
       let done = false;
       const settle = (outcome: ApnsOutcome) => {
         if (done) return;
@@ -118,48 +155,66 @@ export class ApnsClient {
       const failed = (error: unknown) => settle({ kind: "unreachable", detail: netDetail(error) });
       const deadline = setTimeout(() => {
         settle({ kind: "unreachable", detail: `${TIMEOUT_MS / 1000} 秒没有答复` });
-        // 这条连接多半已经死了：一起扔掉，下一次用新的。
-        channel?.session.destroy();
+        // 一起扔掉，下一次用新的。
+        if (onWire) channel?.session.destroy();
       }, TIMEOUT_MS);
-      try {
+      void (async () => {
         channel = this.channel(message.environment, key.updatedAt);
-      } catch (error) {
-        failed(error);
-        return;
-      }
-      channel.ready.then(gate).then((wanted) => {
-        if (done) return;
-        if (!wanted) return settle({ kind: "withheld" });
-        const stream = channel.session.request({
-          ":method": "POST",
-          ":path": `/3/device/${message.token}`,
-          authorization: `bearer ${this.token(key)}`,
-          "content-type": "application/json",
-          "apns-topic": PUSH_TOPIC,
-          "apns-push-type": "alert",
-          "apns-priority": "10",
-          "apns-id": message.id,
-          "apns-collapse-id": message.collapseId,
-          "apns-expiration": String(Math.floor(message.expiresAt / 1000)),
-        });
-        let status = 0;
-        let text = "";
-        stream.setEncoding("utf8");
-        stream.on("response", (headers) => { status = Number(headers[":status"]) || 0; });
-        stream.on("data", (chunk: string) => { if (text.length < 4_096) text += chunk; });
-        stream.on("error", failed);
-        stream.on("close", () => {
-          if (!status) return failed(new Error("连接断了"));
-          channel.served = true;
-          if (status === 200) return settle({ kind: "sent" });
-          let body: { reason?: unknown; timestamp?: unknown } | null = null;
-          try { body = JSON.parse(text); } catch { /* 中间一层回的，不是苹果的话 */ }
-          const reason = typeof body?.reason === "string" && /^[A-Za-z]{1,60}$/.test(body.reason) ? body.reason : `HTTP ${status}`;
-          settle({ kind: "refused", status, reason, timestamp: typeof body?.timestamp === "number" ? body.timestamp : null });
-        });
-        stream.end(message.payload);
-      }).catch(failed);
+        await channel.ready;
+        onWire = false;
+        for (;;) {
+          await vacancy(channel);
+          let sending = false;
+          try {
+            if (done) return;
+            if (!(await gate())) return settle({ kind: "withheld" });
+            if (done) return;
+            // 问的那一会儿苹果把名额收紧了：现在交出去还是会排在 http2 里，退回去重新等。
+            if (channel.taken > (channel.session.remoteSettings?.maxConcurrentStreams ?? 1)) continue;
+            // 从 gate 答完到这里没有等过任何东西：中间插不进一次撤销。
+            onWire = true;
+            this.request(channel, key, message, settle);
+            sending = true;
+            return;
+          } finally {
+            if (!sending) vacate(channel);
+          }
+        }
+      })().catch(failed);
     });
+  }
+
+  /** 当场发出去。名额在流关掉时放开。 */
+  private request(channel: Channel, key: PushKey, message: ApnsMessage, settle: (outcome: ApnsOutcome) => void): void {
+    const stream = channel.session.request({
+      ":method": "POST",
+      ":path": `/3/device/${message.token}`,
+      authorization: `bearer ${this.token(key)}`,
+      "content-type": "application/json",
+      "apns-topic": PUSH_TOPIC,
+      "apns-push-type": "alert",
+      "apns-priority": "10",
+      "apns-id": message.id,
+      "apns-collapse-id": message.collapseId,
+      "apns-expiration": String(Math.floor(message.expiresAt / 1000)),
+    });
+    let status = 0;
+    let text = "";
+    stream.setEncoding("utf8");
+    stream.on("response", (headers) => { status = Number(headers[":status"]) || 0; });
+    stream.on("data", (chunk: string) => { if (text.length < 4_096) text += chunk; });
+    stream.on("error", (error) => settle({ kind: "unreachable", detail: netDetail(error) }));
+    stream.on("close", () => {
+      vacate(channel);
+      if (!status) return settle({ kind: "unreachable", detail: "连接断了" });
+      channel.served = true;
+      if (status === 200) return settle({ kind: "sent" });
+      let body: { reason?: unknown; timestamp?: unknown } | null = null;
+      try { body = JSON.parse(text); } catch { /* 中间一层回的，不是苹果的话 */ }
+      const reason = typeof body?.reason === "string" && /^[A-Za-z]{1,60}$/.test(body.reason) ? body.reason : `HTTP ${status}`;
+      settle({ kind: "refused", status, reason, timestamp: typeof body?.timestamp === "number" ? body.timestamp : null });
+    });
+    stream.end(message.payload);
   }
 }
 

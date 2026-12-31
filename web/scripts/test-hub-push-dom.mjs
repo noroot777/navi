@@ -157,6 +157,14 @@ try {
     hub.down = false;
     await card(page).getByRole("button", { name: "重试" }).click();
     await says(page, "ABCDE12345");
+    // 已经读出来过、切回来时没读到：看得到的留着，说一声，也能重试。
+    hub.down = true;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await says(page, "Hub 出错了");
+    await says(page, "ABCDE12345");
+    hub.down = false;
+    await card(page).getByRole("button", { name: "重试" }).click();
+    await waitUntil(async () => !(await card(page).innerText()).includes("Hub 出错了"), { message: "读到了就不说了" });
     await context.close();
   }
   console.log("test:hub-push-dom 通过");

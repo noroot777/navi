@@ -30,6 +30,8 @@ export const hubPushJobs = sqliteTable(
     deviceId: text("device_id").notNull(),
     fingerprint: text("fingerprint").notNull(),
     bindingId: text("binding_id").notNull(),
+    /** 排上那一刻那份登记的 `key_tag`。个人密钥换过以后，同一部手机重新登记了也不把换之前排着的发给它。 */
+    keyTag: text("key_tag").notNull(),
     /** HubNotice 的 JSON。 */
     notice: text("notice").notNull(),
     attempts: integer("attempts").notNull().default(0),
@@ -84,7 +86,7 @@ export async function ensureHubPushSchema(client: Client): Promise<void> {
     CREATE INDEX IF NOT EXISTS hub_push_devices_user_idx ON hub_push_devices (user_id);
     CREATE TABLE IF NOT EXISTS hub_push_jobs (
       id TEXT PRIMARY KEY, notice_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
-      binding_id TEXT NOT NULL, notice TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      binding_id TEXT NOT NULL, key_tag TEXT NOT NULL, notice TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS hub_push_jobs_due_idx ON hub_push_jobs (due_at);
     CREATE INDEX IF NOT EXISTS hub_push_jobs_user_idx ON hub_push_jobs (user_id);

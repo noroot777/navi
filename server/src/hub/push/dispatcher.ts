@@ -1,19 +1,19 @@
 // 把排着的通知发给苹果（docs/hub.md 17.5）。队列在库里，Hub 重启后接着发。
 //
-//  · 该不该发，每次发之前现看：密钥还在、那台机器还是那一条绑定、账号没停用、这部手机的登记还算数。解绑、停用、重置密钥、
-//    换账号登记以后，排着的都到这里为止，不靠每条撤销路径记得清队列。
+//  · 该不该发，轮到它上连接的那一刻现看（store.ts `jobStands`、apns.ts `gate`）：密钥还在、那台机器还是那一条绑定、账号
+//    没停用、还是排上时的那份登记。解绑、停用、重置密钥、换账号登记以后，排着的都到这里为止，不靠每条撤销路径记得清队列。
 //  · 没发成的有限次重试，过期作废；不管哪种结局，这一行连同内容一起删。
 //  · 一个账号同时只占两个位子，全 Hub 八个：谁的通知堵住了都挡不住别人的。
 //  · 日志只写原因，同一个原因十分钟一句；标题、正文、令牌、密钥都不进日志。
 import type { HubNotice, PushDeviceView, PushKeyView, PushTestResult } from "@navi/shared/hub-push";
 import { randomUUID } from "node:crypto";
 import { IS_PREVIEW_INSTANCE } from "../../preview-instance.js";
-import { activeBindingOf, bindingsOfUser, type BindingRow } from "../bindings.js";
-import { ApnsClient, explainOutcome, verdictOf, type ApnsOutcome } from "./apns.js";
+import { bindingsOfUser } from "../bindings.js";
+import { ApnsClient, explainOutcome, verdictOf, type ApnsMessage, type ApnsOutcome } from "./apns.js";
 import { readPushKey, type PushKey } from "./key.js";
 import { noticePayload, testPayload } from "./payload.js";
 import {
-  clearKeyProblem, deleteDevice, dropExpiredJobs, finishJob, liveDevicesOf, nextDueAt, nextDueJob, noteKeyProblem, postponeJob, readKeyProblem,
+  clearKeyProblem, deleteDevice, dropExpiredJobs, finishJob, jobStands, liveDevice, nextDueAt, nextDueJob, noteKeyProblem, postponeJob, readKeyProblem,
   type DeviceRow, type JobRow,
 } from "./store.js";
 
@@ -87,31 +87,28 @@ export class PushDispatcher {
     this.timer.unref();
   }
 
-  /** 这一条此刻还该不该发，该发就给齐要用的。 */
-  private async standing(job: JobRow): Promise<{ key: PushKey; binding: BindingRow; device: DeviceRow } | null> {
-    if (Date.now() >= job.expiresAt) return null;
-    const key = readPushKey();
-    const binding = await activeBindingOf(job.fingerprint);
-    if (key.kind !== "ok" || !binding || binding.id !== job.bindingId || binding.userId !== job.userId) return null;
-    const device = (await liveDevicesOf(job.userId)).find((row) => row.id === job.deviceId);
-    return device ? { key: key.key, binding, device } : null;
+  /** 发给这份登记，真要发的那一刻再核一遍：`current` 说这份登记此刻还算数，令牌、环境、推送密钥都没换过。 */
+  private send(key: PushKey, device: DeviceRow, message: Omit<ApnsMessage, "environment" | "token">, current: () => Promise<DeviceRow | null>): Promise<ApnsOutcome> {
+    return this.apns.send(key, { ...message, environment: device.environment, token: device.token }, async () => {
+      const now = await current();
+      // 密钥文件是同步读的，排在最后：前面读库的那一会儿换了、删了也看得到。
+      const read = readPushKey();
+      return now?.token === device.token && now.environment === device.environment && read.kind === "ok" && read.key.updatedAt === key.updatedAt;
+    });
   }
 
   private async deliver(job: JobRow): Promise<void> {
-    const ready = await this.standing(job);
-    if (!ready) return finishJob(job.id);
-    const { key, binding, device } = ready;
+    const read = readPushKey();
+    const standing = read.kind === "ok" ? await jobStands(job.id) : null;
+    if (read.kind !== "ok" || !standing) return finishJob(job.id);
+    const { binding, device } = standing;
     const notice = JSON.parse(job.notice) as HubNotice;
-    const outcome = await this.apns.send(key, {
-      environment: device.environment, token: device.token, id: job.id, collapseId: job.noticeId, expiresAt: job.expiresAt,
-      payload: noticePayload(notice, binding, await bindingsOfUser(job.userId)),
-    }, async () => {
-      const now = await this.standing(job);
-      return !!now && now.key.updatedAt === key.updatedAt && now.device.token === device.token && now.device.environment === device.environment;
-    });
-    // 等连接的那几秒里换了密钥、系统换了令牌：照新的再来一次；别的都是不该发了，下一次取到时由 standing 收掉。
+    const outcome = await this.send(read.key, device, {
+      id: job.id, collapseId: job.noticeId, expiresAt: job.expiresAt, payload: noticePayload(notice, binding, await bindingsOfUser(job.userId)),
+    }, async () => (await jobStands(job.id))?.device ?? null);
+    // 等的那几秒里换了推送密钥、系统换了令牌：照新的再来一次；别的都是不该发了，下一次取到时由 jobStands 收掉。
     if (outcome.kind === "withheld") return postponeJob(job.id, job.attempts, Date.now());
-    const verdict = await this.settle(key, device, outcome);
+    const verdict = await this.settle(read.key, device, outcome);
     const delay = RETRY_DELAYS_MS[job.attempts];
     if (verdict === "retry" && delay !== undefined && Date.now() + delay < job.expiresAt) return postponeJob(job.id, job.attempts + 1, Date.now() + delay);
     await finishJob(job.id);
@@ -137,19 +134,14 @@ export class PushDispatcher {
 
   /** 给自己的一部手机发一条测试，当场等结果，不排队、不重试。null = 没有这部手机。 */
   async test(userId: string, deviceId: PushDeviceView["id"]): Promise<PushTestResult | null> {
-    const find = async () => (await liveDevicesOf(userId)).find((row) => row.id === deviceId) ?? null;
+    const find = () => liveDevice(userId, deviceId);
     const device = await find();
     if (!device) return null;
     if (IS_PREVIEW_INSTANCE) return { ok: false, error: "预览实例不发推送", removed: false };
     const read = readPushKey();
     if (read.kind !== "ok") return { ok: false, error: read.kind === "missing" ? "这台 Hub 还没配推送密钥" : read.error, removed: false };
     const id = randomUUID();
-    const outcome = await this.apns.send(read.key, {
-      environment: device.environment, token: device.token, id, collapseId: id, expiresAt: Date.now() + TEST_TTL_MS, payload: testPayload(),
-    }, async () => {
-      const [now, key] = [await find(), readPushKey()];
-      return now?.token === device.token && key.kind === "ok" && key.key.updatedAt === read.key.updatedAt;
-    });
+    const outcome = await this.send(read.key, device, { id, collapseId: id, expiresAt: Date.now() + TEST_TTL_MS, payload: testPayload() }, find);
     await this.settle(read.key, device, outcome);
     if (outcome.kind === "sent") return { ok: true };
     return { ok: false, error: explainOutcome(outcome), removed: !(await find()) };

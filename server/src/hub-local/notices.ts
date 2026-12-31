@@ -2,8 +2,9 @@
 // 那边定，桌面通知推了哪几条，这里就交哪几条，不看有没有网页或客户端开着。
 //
 //  · 走 Hub 的公网地址发带签名的请求（hub-client.ts），不走隧道：隧道上只有 Hub 能发请求，通知也不该占着隧道、影响它的死活。
-//  · 先落库再送：断网、Hub 重启、本机重启之后接着送。从发生起 1 小时还没送到就作废。晚了一会儿才送的，送之前再看一眼那件事
-//    是不是还没处理（system-notify.ts `noticeStands`），处理掉的不送。
+//  · 先落库再送：断网、Hub 重启、本机重启之后接着送。从发生起 1 小时还没送到就作废。
+//  · 该不该送，连好了、内容要离开这台电脑的那一刻现看，不沿用这一趟开头看到的：那几件事都还没处理（system-notify.ts
+//    `noticeStands`）、绑的还是这一条、「允许经 Hub 访问」还开着。连接和等答复都可能要好几秒，这中间什么都可能变。
 //  · 每条一个号，重送沿用，Hub 只认头一次 —— 答复丢了再送，手机也不会收到两条。
 //  · 先空着问一句要不要：Hub 没配密钥、名下没有手机开着通知，内容就不离开这台电脑。
 //  · 老 Hub 没有这个地址（404）、绑定已经不算数：丢掉，不重试。没绑 Hub、关了「允许经 Hub 访问」：什么都不做。
@@ -18,11 +19,9 @@ import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { hubLocalNotices } from "../db/schema.js";
 import { noticeStands } from "../system-notify.js";
-import { HubCallError, notifyHub } from "./hub-client.js";
+import { HubCallError, HubCallWithheld, notifyHub } from "./hub-client.js";
 import { hubBinding, type HubLocalBinding } from "./state.js";
 
-/** 发生没多久的直接送；晚于它才要再核一遍。 */
-const FRESH_MS = 10_000;
 const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 20_000, 30_000];
 /** 最多攒这么多条，再多就丢最早的。 */
 const MAX_ROWS = 200;
@@ -79,8 +78,12 @@ async function pass(): Promise<"drained" | "more" | "later"> {
   await remove(all.slice(0, -MAX_ROWS));
   const rows = all.slice(-MAX_ROWS);
   if (!rows.length) return "drained";
+  const bound = async () => {
+    const now = await usableBinding();
+    return !!now && bindingKey(now) === bindingKey(binding);
+  };
   try {
-    if (!(await notifyHub(binding.hubUrl, binding.bindingId, [])).wanted) {
+    if (!(await notifyHub(binding.hubUrl, binding.bindingId, [], bound)).wanted) {
       await remove(rows);
       return "more";
     }
@@ -88,16 +91,21 @@ async function pass(): Promise<"drained" | "more" | "later"> {
     let unclear = false;
     for (const row of rows) {
       if (batch.length === HUB_NOTICE_BATCH) break;
-      const stands = Date.now() - row.at < FRESH_MS ? true : await noticeStands(row.taskId, row.entry);
+      const stands = await noticeStands(row.taskId, row.entry);
       if (stands) batch.push(row);
       else if (stands === null) unclear = true;
       else await remove([row]);
     }
     if (!batch.length) return unclear ? "later" : "more";
-    const { wanted } = await notifyHub(binding.hubUrl, binding.bindingId, batch.map((row) => JSON.parse(row.notice) as HubNotice));
+    const { wanted } = await notifyHub(binding.hubUrl, binding.bindingId, batch.map((row) => JSON.parse(row.notice) as HubNotice), async () => {
+      for (const row of batch) if (!(await noticeStands(row.taskId, row.entry))) return false;
+      return bound();
+    });
     await remove(wanted ? batch : rows);
     return "more";
   } catch (error) {
+    // 从头再看一趟：处理掉的、绑定变了的在那里收掉，剩下的接着送。
+    if (error instanceof HubCallWithheld) return "more";
     if (!(error instanceof HubCallError)) throw error;
     // 老 Hub 没有这个地址；这条绑定在 Hub 上不算数了。
     if (error.status === 404 || error.status === 405 || error.body?.notify === "unbound") {

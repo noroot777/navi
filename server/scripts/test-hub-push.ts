@@ -4,7 +4,8 @@
 //   ③ 整条路：本机任务失败 → 手机收到，头、环境、分组、任务号、机器编号都对；名下没有手机时内容不离开本机；
 //   ④ 只发给主人：没绑的、改过的、过了时间的、绑定号对不上的、重放的（Hub 重启之后也一样）都拒；
 //   ⑤ 解绑、停用、重置密钥、换了账号登记、删了推送密钥：排着的不再发；
-//   ⑥ 断网：恢复后补发一次；已经处理掉的、过了期的不补；答复丢了重送，手机只收到一条；桌面通知照常；
+//      正等苹果的流名额的、换密钥后抢先重新登记的也一样；
+//   ⑥ 断网：恢复后补发一次；已经处理掉的（哪怕才几秒、哪怕正等 Hub 答复）、过了期的不补；等答复时关掉经 Hub 访问就不送；答复丢了重送，手机只收到一条；桌面通知照常；
 //   ⑦ 苹果说令牌失效就删登记（失效之后又登记过的留着）、密钥被拒写在设置里且发成一次就清掉、5xx 重试、连不上说得清；
 //   ⑧ 一个账号发太多只发限额以内的，不耽误别人；过长截到 4096 字节以内，不切坏字；Hub 重启接着发；
 //   ⑨ 老 Hub 没有这个地址：本机不重试、不刷日志；预览实例不发；
@@ -243,6 +244,22 @@ try {
     });
     assert.equal((await status()).devices.length, 0, "旧密钥登记的都不算数了");
     await register(member, token("prod"));
+    // 手机抢在 Hub 收拾旧登记之前，拿新密钥又登记上了：换密钥之前排着的照样不发给它。
+    const rotate = async () => { member = bearer((await http(hub.port, "POST", "/api/auth/rotate-key", { headers: member })).json().key); };
+    await never("重置个人密钥、马上重新登记", async () => {
+      await rotate();
+      assert.equal((await register(member, token("prod"))).status, 200);
+    });
+    const before = (await status()).devices[0]!.id;
+    await never("重置个人密钥、换令牌重新登记", async () => {
+      await rotate();
+      assert.equal((await register(member, token("prod-2"), { replaces: before })).status, 200);
+    });
+    await sleep(500);
+    assert.ok(!apns.got.some((one) => one.token === token("prod-2")), "新令牌也收不到旧的");
+    await register(member, token("prod"), { replaces: (await status()).devices[0]!.id });
+    await notify(hub, memberMachine, [notice({ title: "重新登记以后的" })]);
+    await until(() => apns.delivered(token("prod")).some((one) => one.body.aps.alert.title === "重新登记以后的"), "新的照发");
     const userId = rows(hubDb, "SELECT id FROM users WHERE name = '李四'")[0].id;
     await never("停用账号", () => http(hub.port, "POST", `/api/users/${userId}/suspend`, { headers: admin }));
     assert.equal((await notify(hub, memberMachine, [notice()])).status, 403);
@@ -250,6 +267,49 @@ try {
     assert.equal((await status()).devices.length, 0, "恢复以后要重新打开通知");
     await register(member, token("prod"));
     step("解绑、换绑、停用、重置密钥、换账号登记、删推送密钥：排着的不再发");
+  }
+
+  // ⑤ 之二：连着苹果、在等流的名额时撤销。Hub 刚起、新连接只有一条流，头一条占着不答，后面的都在等。
+  {
+    const queued = async (what: string, act: () => Promise<unknown>) => {
+      await hub.restart();
+      apns.hold = true;
+      const [first, second] = [`占着-${what}`, `还没出站-${what}`];
+      await notify(hub, memberMachine, [notice({ title: first })]);
+      await until(() => apns.got.some((one) => one.body.aps.alert.title === first), `${what}：头一条占住`);
+      await notify(hub, memberMachine, [notice({ title: second })]);
+      await sleep(500);
+      await act();
+      apns.release();
+      return { second: () => apns.got.some((one) => one.body.aps.alert.title === second) };
+    };
+    const { second } = await queued("什么都没做", async () => {});
+    await until(second, "对照：名额放开就发");
+    for (const [what, act, undo] of [
+      ["解绑", () => http(hub.port, "DELETE", `/api/hub/bindings/${memberPrint}`, { headers: member }), () => bind(hub, member.authorization.slice(7), memberMachine, "书房的 Mac")],
+      ["注销", async () => http(hub.port, "DELETE", `/api/hub/push/devices/${(await status()).devices[0]!.id}`, { headers: member }), () => register(member, token("prod"))],
+      ["删了推送密钥", () => http(hub.port, "DELETE", "/api/hub/push/key", { headers: admin }), () => putKey({ p8, keyId: KEY_ID, teamId: TEAM_ID })],
+    ] as const) {
+      const after = await queued(what, act);
+      await sleep(1_000);
+      assert.ok(!after.second(), `${what}以后，在等名额的那一条不再发`);
+      assert.equal(jobs().length, 0);
+      await undo();
+    }
+    // 发测试走的是同一道：等着的时候手机改登记成开发环境，不往旧的那边发。
+    let result: Promise<PushTestResult>;
+    const from = apns.got.length;
+    await queued("测试", async () => {
+      result = test(member, (await status()).devices[0]!.id);
+      await sleep(300);
+      await register(member, token("prod"), { environment: "development" });
+    });
+    const changed = await result!;
+    assert.ok(!changed.ok && !changed.removed && /刚刚变了/.test(changed.error), JSON.stringify(changed));
+    assert.ok(!apns.got.slice(from).some((one) => one.environment === "production" && one.body.kind === "test"), "没往旧环境发");
+    await register(member, token("prod"));
+    await until(() => !jobs().length, "剩下的发完");
+    step("在等苹果的流名额时解绑、注销、删密钥、改登记：轮到时不再发");
   }
 
   // ⑥ 断网与补发
@@ -266,7 +326,6 @@ try {
       db.prepare("UPDATE hub_local_notices SET at = at - 7200000 WHERE task_id = ?").run(old);
       db.close();
     }
-    await sleep(11_000);
     between.mode = "pass";
     await until(() => sent(`${SECRET}-断网时失败`) === 1, "恢复后补发", 45_000);
     await until(() => !localQueue().length, "本机清空");
@@ -283,6 +342,35 @@ try {
     assert.ok(between.envelopes.slice(from).filter((one) => one.notices.length).length >= 2, "确实重送过");
     await sleep(500);
     assert.equal(sent(`${SECRET}-答复丢了`), 1, "手机只收到一条");
+
+    // 断了几秒就好：发生没多久的也要看是不是已经处理掉了。
+    between.mode = "down";
+    const quick = await fail(`${SECRET}-几秒内就处理掉`);
+    assert.equal((await local.call("PATCH", `/api/tasks/${quick}`, { status: "backlog" })).status, 200);
+    between.mode = "pass";
+    await until(() => !localQueue().length, "本机清空");
+    await sleep(500);
+    assert.equal(sent(`${SECRET}-几秒内就处理掉`), 0, "刚发生就处理掉的也不补");
+
+    // 等 Hub 答复的那几秒里变了的，照变了以后的算。
+    const answering = async (title: string, act: (taskId: string) => Promise<unknown>) => {
+      between.mode = "slow";
+      const taskId = await fail(title);
+      await until(() => between.asking > 0, "正等 Hub 答复");
+      await act(taskId);
+      between.answer();
+      await until(() => !localQueue().length, "本机清空");
+      await sleep(500);
+      assert.ok(!between.carried(title) && sent(title) === 0, `${title}：内容没离开本机`);
+    };
+    const allow = async (enabled: boolean) => assert.equal((await local.call("PATCH", "/api/hub/connection", { enabled })).status, 200);
+    await answering(`${SECRET}-等答复时关掉经 Hub 访问`, () => allow(false));
+    await fail(`${SECRET}-关着的时候`);
+    await allow(true);
+    await answering(`${SECRET}-等答复时处理掉`, (taskId) => local.call("PATCH", `/api/tasks/${taskId}`, { status: "backlog" }));
+    assert.ok(!between.carried(`${SECRET}-关着的时候`), "关着的时候发生的不送");
+    await fail(`${SECRET}-又打开了`);
+    await until(() => sent(`${SECRET}-又打开了`) === 1, "打开以后照发");
 
     await hub.stop();
     await fail(`${SECRET}-Hub 重启期间`);

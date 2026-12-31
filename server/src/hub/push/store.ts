@@ -6,9 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, lt, ne, notInArray } from "drizzle-orm";
 import type { HubNotice, PushDeviceView, PushEnvironment } from "@navi/shared/hub-push";
 import { db } from "../../db/index.js";
-import { hubPushDevices, hubPushJobs, hubPushNonces, hubPushSeen, hubPushState, users } from "../../db/schema.js";
+import { hubBindings, hubPushDevices, hubPushJobs, hubPushNonces, hubPushSeen, hubPushState, users } from "../../db/schema.js";
 import { canSignIn } from "../../auth/store.js";
 import { id, now } from "../../util.js";
+import type { BindingRow } from "../bindings.js";
 
 export type DeviceRow = typeof hubPushDevices.$inferSelect;
 export type JobRow = typeof hubPushJobs.$inferSelect;
@@ -133,7 +134,7 @@ export async function enqueueNotices(input: {
         room--;
         queued++;
         await tx.insert(hubPushJobs).values({
-          id: randomUUID(), noticeId: notice.id, userId: input.userId, deviceId: device.id, fingerprint: input.fingerprint, bindingId: input.bindingId,
+          id: randomUUID(), noticeId: notice.id, userId: input.userId, deviceId: device.id, fingerprint: input.fingerprint, bindingId: input.bindingId, keyTag: device.keyTag,
           notice: JSON.stringify(notice), attempts: 0, dueAt: Date.now(), expiresAt,
         });
       }
@@ -157,8 +158,27 @@ export async function nextDueAt(inflight: string[]): Promise<number | null> {
     .where(inflight.length ? notInArray(hubPushJobs.id, inflight) : undefined).orderBy(asc(hubPushJobs.dueAt)).limit(1)).at(0)?.dueAt ?? null;
 }
 
-export async function deviceById(deviceId: string): Promise<DeviceRow | null> {
-  return (await db.select().from(hubPushDevices).where(eq(hubPushDevices.id, deviceId))).at(0) ?? null;
+/** 登记此刻还算不算数，账号和它一起读出来核。 */
+const holds = (user: typeof users.$inferSelect, device: DeviceRow): boolean => canSignIn(user) && device.keyTag === keyTagOf(user);
+
+/**
+ * 这一条此刻还该不该发，发给哪份登记。只有**一条语句**：分几次读的话，读完绑定再读登记的那一会儿解绑了，两边拼起来还是
+ * 「该发」。认的是排上那一刻的授权：这一行还排着、那台机器还是那一条绑定、账号没停用、个人密钥没换过、那份登记还在。
+ */
+export async function jobStands(jobId: string): Promise<{ binding: BindingRow; device: DeviceRow } | null> {
+  const row = (await db.select({ job: hubPushJobs, binding: hubBindings, device: hubPushDevices, user: users }).from(hubPushJobs)
+    .innerJoin(hubBindings, and(eq(hubBindings.id, hubPushJobs.bindingId), eq(hubBindings.fingerprint, hubPushJobs.fingerprint), eq(hubBindings.userId, hubPushJobs.userId)))
+    .innerJoin(hubPushDevices, and(eq(hubPushDevices.id, hubPushJobs.deviceId), eq(hubPushDevices.userId, hubPushJobs.userId), eq(hubPushDevices.keyTag, hubPushJobs.keyTag)))
+    .innerJoin(users, eq(users.id, hubPushJobs.userId))
+    .where(eq(hubPushJobs.id, jobId))).at(0);
+  return row && Date.now() < row.job.expiresAt && holds(row.user, row.device) ? { binding: row.binding, device: row.device } : null;
+}
+
+/** 我名下的这一部，登记此刻算数才给。 */
+export async function liveDevice(userId: string, deviceId: string): Promise<DeviceRow | null> {
+  const row = (await db.select({ device: hubPushDevices, user: users }).from(hubPushDevices).innerJoin(users, eq(users.id, hubPushDevices.userId))
+    .where(and(eq(hubPushDevices.id, deviceId), eq(hubPushDevices.userId, userId)))).at(0);
+  return row && holds(row.user, row.device) ? row.device : null;
 }
 
 export async function finishJob(jobId: string): Promise<void> {

@@ -61,12 +61,13 @@ export function HubPushCard({ notify }: { notify: Notify }) {
     <section className="settings-section">
       <h2>手机通知</h2>
       <div className="settings-card">
-        {!key ? (
+        {error && (
           <div className="settings-row">
             <div><b className="hub-error">{error}</b></div>
             <Button variant="secondary" onClick={() => void read()}>重试</Button>
           </div>
-        ) : (
+        )}
+        {key && (
           <>
             <div className="settings-row">
               <div>

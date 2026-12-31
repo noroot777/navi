@@ -31,7 +31,11 @@ export class HubCallError extends Error {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-type CallInit = { method: string; headers: Record<string, string>; body: string | Uint8Array; timeoutMs?: number };
+/** 连接已经建好、正文还一个字没发的时候问一句：false 就断开，什么都不发（抛 HubCallWithheld）。 */
+type Gate = () => Promise<boolean>;
+export class HubCallWithheld extends Error {}
+
+type CallInit = { method: string; headers: Record<string, string>; body: string | Uint8Array; timeoutMs?: number; gate?: Gate };
 
 /** 发一次请求、收完正文。连不上回 HubNetError；答复头到了、正文半路断了回 `{ status, partial }`。 */
 function send(url: string, init: CallInit): Promise<{ status: number; text: string } | { status: number; partial: Error }> {
@@ -69,7 +73,16 @@ function send(url: string, init: CallInit): Promise<{ status: number; text: stri
       if (answered) return;
       reject(error);
     });
-    req.end(init.body);
+    if (!init.gate) return void req.end(init.body);
+    const { gate } = init;
+    // 有了 socket 就是连好了（hubConnection 连上、握完手才给）。头和正文都在 end 那一下才出去。
+    req.once("socket", () => {
+      gate().then((wanted) => {
+        if (req.destroyed) return;
+        if (wanted) req.end(init.body);
+        else req.destroy(new HubCallWithheld("要发的时候已经不该发了"));
+      }).catch((error: Error) => req.destroy(error));
+    });
   });
 }
 
@@ -78,6 +91,7 @@ async function call<T>(url: string, init: CallInit, accept: (body: Record<string
   try {
     reply = await send(url, init);
   } catch (error) {
+    if (error instanceof HubCallWithheld) throw error;
     throw new HubCallError(describeHubNetError(error), 0);
   }
   const ok = reply.status >= 200 && reply.status < 300;
@@ -97,8 +111,8 @@ async function call<T>(url: string, init: CallInit, accept: (body: Record<string
   return body as T;
 }
 
-const postJson = <T>(url: string, body: unknown, accept: (body: Record<string, unknown>) => boolean): Promise<T> =>
-  call<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, accept);
+const postJson = <T>(url: string, body: unknown, accept: (body: Record<string, unknown>) => boolean, gate?: Gate): Promise<T> =>
+  call<T>(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), gate }, accept);
 
 const isStringArray = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === "string");
 
@@ -143,9 +157,9 @@ export async function unbindMachine(hubUrl: string, bindingId: string): Promise<
 
 /**
  * 把要弹的通知交给 Hub（docs/hub.md 17.1），由它发给手机。`notices` 为空 = 先问一句要不要送。报错里不会带上通知内容：Hub 的
- * 答复里没有，请求正文也不进报错。
+ * 答复里没有，请求正文也不进报错。`gate`：连好了、要发出去的那一刻还该不该发。
  */
-export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[]): Promise<HubNotifyResult> {
+export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[], gate: Gate): Promise<HubNotifyResult> {
   const ts = Date.now();
   const nonce = newNonce();
   const { publicKey, fingerprint } = localIdentity();
@@ -155,7 +169,7 @@ export function notifyHub(hubUrl: string, bindingId: string | null, notices: Hub
     publicKey, bindingId, ts, nonce, payload,
     signature: signWithLocalKey(hubNotifyCanonical({ hubHost: new URL(hubUrl).host, ts, nonce, fingerprint, bindingId, payloadHash })),
   };
-  return postJson<HubNotifyResult>(`${hubUrl}${HUB_NOTIFY_PATH}`, request, (body) => body.ok === true && typeof body.wanted === "boolean");
+  return postJson<HubNotifyResult>(`${hubUrl}${HUB_NOTIFY_PATH}`, request, (body) => body.ok === true && typeof body.wanted === "boolean", gate);
 }
 
 /** 密钥只在这一次请求里用：不存、不写日志（5.5）。 */

@@ -35,6 +35,9 @@ export class FakeApns {
   /** 所有请求一律这么答（密钥被拒）。 */
   all: Answer | null = null;
   sessions = 0;
+  /** 收到了先不答，占着那条流；`release` 才答。 */
+  hold = false;
+  private readonly held: (() => void)[] = [];
   private readonly servers: { server: http2.Http2Server; port: number; open: Set<http2.ServerHttp2Session> }[] = [];
 
   async start(): Promise<string> {
@@ -62,6 +65,11 @@ export class FakeApns {
     for (const { server, port } of this.servers) await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   }
 
+  release(): void {
+    this.hold = false;
+    for (const answer of this.held.splice(0)) answer();
+  }
+
   delivered(token: string): Pushed[] {
     return this.got.filter((one) => one.token === token && one.status === 200);
   }
@@ -75,9 +83,13 @@ export class FakeApns {
       const jwt = String(headers.authorization).replace(/^bearer /, "");
       const answer: Answer = !validJwt(jwt) ? { status: 403, reason: "InvalidProviderToken" } : this.all ?? this.answers.get(token) ?? { status: 200 };
       this.got.push({ environment, token, headers: headers as Record<string, string>, body: JSON.parse(text), bytes: Buffer.byteLength(text), status: answer.status, jwt });
-      stream.respond({ ":status": answer.status, "apns-id": String(headers["apns-id"]) });
-      stream.end(answer.status === 200 ? "" : JSON.stringify({ reason: answer.reason, ...(answer.timestamp ? { timestamp: answer.timestamp } : {}) }));
-      if (answer.status === 200) stream.session?.settings({ maxConcurrentStreams: 1_000 });
+      const respond = () => {
+        stream.respond({ ":status": answer.status, "apns-id": String(headers["apns-id"]) });
+        stream.end(answer.status === 200 ? "" : JSON.stringify({ reason: answer.reason, ...(answer.timestamp ? { timestamp: answer.timestamp } : {}) }));
+        if (answer.status === 200) stream.session?.settings({ maxConcurrentStreams: 1_000 });
+      };
+      if (this.hold) this.held.push(respond);
+      else respond();
     });
   }
 }
@@ -94,10 +106,11 @@ function validJwt(jwt: string): boolean {
 
 /**
  * 本机和 Hub 中间的一层。只看 `/_hub/notify`，别的（绑定、隧道升级）原样接过去。
- * pass 照转；down 掐断；lost 转给 Hub、但不把答复带回来；old 装成没有这个地址的老 Hub。
+ * pass 照转；down 掐断；lost 转给 Hub、但不把答复带回来；old 装成没有这个地址的老 Hub；slow 空着问的那一句先不答，等 `answer`。
  */
 export class Between {
-  mode: "pass" | "down" | "lost" | "old" = "pass";
+  mode: "pass" | "down" | "lost" | "old" | "slow" = "pass";
+  private readonly waiting: (() => void)[] = [];
   target = 0;
   port = 0;
   readonly envelopes: { raw: string; request: HubNotifyRequest; notices: HubNotice[] }[] = [];
@@ -112,6 +125,7 @@ export class Between {
       const reply = await call(this.target, "POST", req.url!, { body: raw, headers: { "content-type": "application/json", host: String(req.headers.host) } }).catch(() => null);
       // 只丢带内容那一次的答复：空着问的那一句照常答，本机才会接着送内容。
       if (!reply || (this.mode === "lost" && notices.length)) return void req.socket.destroy();
+      if (this.mode === "slow" && !notices.length) await new Promise<void>((resolve) => this.waiting.push(resolve));
       res.writeHead(reply.status, { "content-type": "application/json" }).end(reply.body);
     })());
   });
@@ -137,6 +151,14 @@ export class Between {
     await new Promise<void>((resolve) => this.front.listen(0, "127.0.0.1", resolve));
     this.port = (this.front.address() as AddressInfo).port;
     return `http://127.0.0.1:${this.port}`;
+  }
+
+  /** 有几句空着问的正等着答复。 */
+  get asking(): number { return this.waiting.length; }
+
+  answer(): void {
+    this.mode = "pass";
+    for (const resolve of this.waiting.splice(0)) resolve();
   }
 
   stop(): void { this.front.close(); }
