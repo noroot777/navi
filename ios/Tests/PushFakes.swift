@@ -39,6 +39,8 @@ actor PushHub {
     /// 经哪个中转发；nil = 直接发。`old`：还没有中转这回事的老 Hub。
     var relay: String?, publicKey = "hub-key", detail: String?, old = false
     var rows: [Row] = []
+    /// 放弃过的凭证，不再收。
+    var released: Set<String> = []
     var reason: String?
     var status = 200, down = false
     var keys = ["k1": "me", "k2": "me", "other": "you"]
@@ -64,6 +66,11 @@ actor PushHub {
         return reply
     }
 
+    func drop(_ gone: (Row) -> Bool) {
+        released.formUnion(rows.filter(gone).compactMap(\.grant))
+        rows.removeAll(where: gone)
+    }
+
     private func reply(_ method: String, _ path: String, _ request: URLRequest) -> HTTPReply {
         func make(_ status: Int, _ text: String) -> HTTPReply { HTTPReply(status: status, data: Data(text.utf8)) }
         if status != 200 { return make(status, "{}") }
@@ -75,18 +82,20 @@ actor PushHub {
             let more = old ? "" : #""detail":\#(quote(detail)),"relay":\#(relay.map { #"{"url":"\#($0)","hub":"\#(publicKey)"}"# } ?? "null"),"#
             return make(200, #"{"ready":\#(reason == nil),"reason":\#(quote(reason)),\#(more)"devices":[\#(mine.map { #"{"id":"\#($0.id)"}"# }.joined(separator: ","))]}"#)
         case "DELETE":
-            rows.removeAll { $0.user == user && $0.id == request.url!.lastPathComponent }
+            drop { $0.user == user && $0.id == request.url!.lastPathComponent }
             return make(200, #"{"ok":true}"#)
         default:
             struct Body: Decodable { struct Via: Decodable { var url: String; var grant: String }; var token: String?; var relay: Via?; var environment: String; var replaces: String?; var sealKey: String; var topic: String }
             let body = try! JSONDecoder().decode(Body.self, from: request.httpBody!)
             #expect(body.topic == "dev.navi.mobile" && (body.token == nil) != (body.relay == nil), "两样只给一样")
             if body.relay?.url != relay { return make(409, #"{"error":"这台 Hub 的通知设置刚刚变了，再试一次"}"#) }
+            if let grant = body.relay?.grant, released.contains(grant) { return make(409, #"{"error":"这份登记已经作废，再试一次","code":"grant_released"}"#) }
             let address = body.token ?? body.relay!.grant
             let keep = mine.first { $0.id == body.replaces } ?? mine.first { $0.token == address }
             if keep == nil { next += 1 }
             let row = Row(id: keep?.id ?? "d\(next)", token: address, user: user, environment: body.environment, grant: body.relay?.grant, sealKey: body.sealKey)
-            rows.removeAll { $0.id == row.id || $0.token == row.token }
+            drop { $0.id == row.id || $0.token == row.token }
+            if let grant = row.grant { released.remove(grant) }
             rows.append(row)
             return make(200, #"{"id":"\#(row.id)","name":"iPhone","environment":"development","registeredAt":""}"#)
         }

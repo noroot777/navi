@@ -3,8 +3,7 @@
 // 一份登记算不算数，每次用都现看（`liveDevicesOf`）：账号没停用，个人密钥还是登记时那一把。不靠「重置密钥时顺手删登记」：
 // 重置有好几条路，命令行那条还在另一个进程里。停用另外当场删掉（`dropUserPush`），恢复账号以后要在手机上重新打开。
 //
-// 经中转登记的，删掉时顺便告诉中转那份凭证不要了（`releaseGrants`）。告诉不到也发不出去：凭证只有这台 Hub 的私钥用得了，而它
-// 已经不记得了。
+// 经中转登记的，不管从哪条路删掉，都在同一个事务里记下「那份凭证不要了」（release.ts），由它去告诉中转。
 import { createHash, randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, lt, ne, notInArray } from "drizzle-orm";
 import type { HubNotice } from "@navi/shared/hub-push";
@@ -13,7 +12,7 @@ import { hubBindings, hubPushDevices, hubPushJobs, hubPushNonces, hubPushSeen, h
 import { canSignIn } from "../../auth/store.js";
 import { id, now } from "../../util.js";
 import type { BindingRow } from "../bindings.js";
-import { releaseGrants } from "./relay-client.js";
+import { kickReleases, releaseGrants, wasReleased } from "./release.js";
 
 export type DeviceRow = typeof hubPushDevices.$inferSelect;
 export type JobRow = typeof hubPushJobs.$inferSelect;
@@ -36,20 +35,21 @@ export async function liveDevicesOf(userId: string): Promise<DeviceRow[]> {
   const rows = await db.select().from(hubPushDevices).where(eq(hubPushDevices.userId, userId));
   const tag = user && canSignIn(user) ? keyTagOf(user) : null;
   const dead = rows.filter((row) => row.keyTag !== tag);
-  for (const row of dead) if (await deleteDevice(row)) releaseGrants([row]);
+  for (const row of dead) await deleteDevice(row);
   return rows.filter((row) => !dead.includes(row)).sort((a, b) => b.registeredAt.localeCompare(a.registeredAt));
 }
 
-/** 只删读到的那一份：这中间同一部手机又登记了一次，新的留着。回删掉了没有。 */
-export async function deleteDevice(row: DeviceRow): Promise<boolean> {
-  return db.transaction(async (tx) => {
+/** 只删读到的那一份：这中间同一部手机又登记了一次，新的留着。 */
+export async function deleteDevice(row: DeviceRow): Promise<void> {
+  await db.transaction(async (tx) => {
     const gone = await tx.delete(hubPushDevices).where(and(
       eq(hubPushDevices.id, row.id), eq(hubPushDevices.token, row.token), eq(hubPushDevices.userId, row.userId),
       eq(hubPushDevices.keyTag, row.keyTag), eq(hubPushDevices.registeredAt, row.registeredAt),
     )).returning();
     if (gone.length) await tx.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, row.id));
-    return gone.length > 0;
-  });
+    await releaseGrants(tx, gone);
+  }, { behavior: "immediate" });
+  kickReleases();
 }
 
 type Registration = Pick<DeviceRow, "userId" | "token" | "relay" | "environment" | "name" | "sealKey" | "topic"> & { keyHash: string | null; replaces: string | null };
@@ -57,12 +57,14 @@ type Registration = Pick<DeviceRow, "userId" | "token" | "relay" | "environment"
 /**
  * 登记或更新一部手机。`keyHash`：调用方开始处理这个请求时账号的密钥，写入那一刻变了就不收（回 null）—— 不然密钥刚重置，
  * 拿旧密钥登录的手机还能抢着登记上。令牌原来登记在别人名下、或者同一个人的另一份上：都并成这一份，别人那份排着的一起删。
+ * 放弃过的凭证不收，回 `"released"`。
  */
-export async function registerDevice({ keyHash, replaces, ...input }: Registration): Promise<DeviceRow | null> {
-  const gone: DeviceRow[] = [];
+export async function registerDevice({ keyHash, replaces, ...input }: Registration): Promise<DeviceRow | "released" | null> {
   const saved = await db.transaction(async (tx) => {
     const user = (await tx.select().from(users).where(eq(users.id, input.userId))).at(0);
     if (!user || !canSignIn(user) || user.keyHash !== keyHash) return null;
+    if (await wasReleased(tx, input)) return "released";
+    const gone: DeviceRow[] = [];
     const sameToken = (await tx.select().from(hubPushDevices).where(eq(hubPushDevices.token, input.token))).at(0);
     const previous = replaces
       ? (await tx.select().from(hubPushDevices).where(and(eq(hubPushDevices.id, replaces), eq(hubPushDevices.userId, input.userId)))).at(0) : undefined;
@@ -83,25 +85,30 @@ export async function registerDevice({ keyHash, replaces, ...input }: Registrati
       await tx.delete(hubPushJobs).where(inArray(hubPushJobs.deviceId, ids));
       gone.push(...extra);
     }
+    await releaseGrants(tx, gone);
     return row;
   }, { behavior: "immediate" });
-  if (saved) releaseGrants(gone);
+  kickReleases();
   return saved;
 }
 
 /** 注销。不是自己的、已经不在的都当成了：手机关通知不该因为它早就没了而报错。 */
 export async function unregisterDevice(userId: string, deviceId: string): Promise<void> {
-  const row = (await db.delete(hubPushDevices).where(and(eq(hubPushDevices.id, deviceId), eq(hubPushDevices.userId, userId))).returning()).at(0);
-  if (!row) return;
-  await db.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, row.id));
-  releaseGrants([row]);
+  await db.transaction(async (tx) => {
+    const rows = await tx.delete(hubPushDevices).where(and(eq(hubPushDevices.id, deviceId), eq(hubPushDevices.userId, userId))).returning();
+    if (rows.length) await tx.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, deviceId));
+    await releaseGrants(tx, rows);
+  }, { behavior: "immediate" });
+  kickReleases();
 }
 
 /** 停用账号：登记和排着的一起没。 */
 export async function dropUserPush(userId: string): Promise<void> {
-  const rows = await db.delete(hubPushDevices).where(eq(hubPushDevices.userId, userId)).returning();
-  await db.delete(hubPushJobs).where(eq(hubPushJobs.userId, userId));
-  releaseGrants(rows);
+  await db.transaction(async (tx) => {
+    await releaseGrants(tx, await tx.delete(hubPushDevices).where(eq(hubPushDevices.userId, userId)).returning());
+    await tx.delete(hubPushJobs).where(eq(hubPushJobs.userId, userId));
+  }, { behavior: "immediate" });
+  kickReleases();
 }
 
 /** 解绑、换绑：这几台机器排着的不发了。 */

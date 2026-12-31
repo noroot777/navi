@@ -21,6 +21,8 @@ struct Said: LocalizedError, Equatable {
 struct APIError: LocalizedError {
     var status: Int
     var message: String
+    /// 给程序认的那一种，多半没有。
+    var code: String?
     /// 电脑给的定论，再问也不会变。
     var settled: Bool
     /// 电脑办到一半重启了，它自己也说不准办成没有。
@@ -28,11 +30,12 @@ struct APIError: LocalizedError {
     var errorDescription: String? { message }
 
     init(status: Int, data: Data, recorded: Bool = false) {
-        struct Body: Decodable { var error: String?; var outcome: String? }
+        struct Body: Decodable { var error: String?; var outcome: String?; var code: String? }
         self.status = status
         settled = recorded || (400..<500).contains(status)
         let body = try? JSONDecoder().decode(Body.self, from: data)
         interrupted = body?.outcome == "unknown"
+        code = body?.code
         let said = body?.error ?? ""
         message = said.isEmpty ? "\(status) \(String(decoding: data.prefix(300), as: UTF8.self))" : said
     }

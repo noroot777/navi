@@ -60,11 +60,6 @@ function netDetail(error: unknown): string {
   return code;
 }
 
-/** 这几份凭证不要了：告诉中转一声，不等、不重试。 */
-export function releaseGrants(rows: { relay: string | null; token: string }[]): void {
-  for (const { relay, token } of rows) if (relay) void callRelay(relay, { op: "drop", grant: token }).catch(() => {});
-}
-
 type Verdict = "sent" | "device_gone" | "retry" | "drop" | "withheld";
 
 export function relayVerdict(outcome: RelayOutcome): Verdict {

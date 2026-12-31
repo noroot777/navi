@@ -1,4 +1,4 @@
-// 手机系统通知的表（docs/hub.md 第 17 节）。前五张只有 Hub 往里写（hub/push/），最后一张是本机这一侧等着交给 Hub 的
+// 手机系统通知的表（docs/hub.md 第 17 节）。前六张只有 Hub 往里写（hub/push/），最后一张是本机这一侧等着交给 Hub 的
 // （hub-local/notices.ts）。都不进预览库（preview-seed.ts 的表名单里没有它们）：预览实例不推送。
 import { getTableColumns, getTableName } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
@@ -25,6 +25,19 @@ export const hubPushDevices = sqliteTable(
     registeredAt: text("registered_at").notNull(),
   },
   (t) => ({ tokenIdx: uniqueIndex("hub_push_devices_token_idx").on(t.token), userIdx: index("hub_push_devices_user_idx").on(t.userId) }),
+);
+
+/** 不要了的发送凭证（hub/push/release.ts）。`dueAt`：什么时候（再）去告诉中转；null = 中转认了，留着是为了不再收它。 */
+export const hubPushReleases = sqliteTable(
+  "hub_push_releases",
+  {
+    relay: text("relay").notNull(),
+    grant: text("grant_id").notNull(),
+    at: integer("at").notNull(),
+    attempts: integer("attempts").notNull(),
+    dueAt: integer("due_at"),
+  },
+  (t) => ({ pk: primaryKey({ columns: [t.relay, t.grant] }), dueIdx: index("hub_push_releases_due_idx").on(t.dueAt) }),
 );
 
 /** 等着发给苹果的：一条通知 × 一部手机一行。通知内容只在这里落库，发完、过期、不该再发了就删。 */
@@ -132,6 +145,10 @@ export async function ensureHubPushSchema(client: Client): Promise<void> {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS hub_push_devices_token_idx ON hub_push_devices (token);
     CREATE INDEX IF NOT EXISTS hub_push_devices_user_idx ON hub_push_devices (user_id);
+    CREATE TABLE IF NOT EXISTS hub_push_releases (
+      relay TEXT NOT NULL, grant_id TEXT NOT NULL, at INTEGER NOT NULL, attempts INTEGER NOT NULL, due_at INTEGER, PRIMARY KEY (relay, grant_id)
+    );
+    CREATE INDEX IF NOT EXISTS hub_push_releases_due_idx ON hub_push_releases (due_at);
     CREATE TABLE IF NOT EXISTS hub_push_jobs (
       id TEXT PRIMARY KEY, notice_id TEXT NOT NULL, user_id TEXT NOT NULL, device_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
       binding_id TEXT NOT NULL, key_tag TEXT NOT NULL, notice TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due_at INTEGER NOT NULL, expires_at INTEGER NOT NULL

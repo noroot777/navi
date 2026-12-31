@@ -9,7 +9,8 @@
 //   ⑧ 中转断开、答复丢了：恢复后补上，手机只收到一条；
 //   ⑨ 停用、关闭、删密钥：自建 Hub 说得清，手机那边是没准备好；恢复以后自己好；关掉中转、连不上都不影响别的；
 //   ⑩ 换中转地址：旧登记接着能用，手机照新地址登记以后换过去；自己配了密钥、旧应用、只有令牌的混着来；
-//   ⑪ 封法对得上 RFC 9180 附录 A.2.1；久不用的凭证清掉。
+//   ⑪ 封法对得上 RFC 9180 附录 A.2.1；久不用的凭证、过了时的号清掉；
+//   ⑫ 作废时中转连不上、答复丢了：记着，恢复或者重启以后接着办；晚到的作废伤不到又登记上的那一份。
 //
 // 跑法：npm -w server run test:hub-push-relay
 import assert from "node:assert/strict";
@@ -226,6 +227,8 @@ try {
     const confirm = (body: object) => direct.call("POST", "/v1/phones/confirm", body);
     for (let i = 0; i < 3; i++) assert.equal((await confirm({ challenge, code: "0".repeat(code.length) })).status, 422);
     assert.equal((await confirm({ challenge, code })).status, 410, "猜错三次就作废");
+    const { challenge: odd } = (await direct.register(token("odd"), stranger.publicKey)).json();
+    assert.equal((await confirm({ challenge: odd, code: "é".repeat(code.length) })).status, 422, "乱写的验证码也只是不对");
     for (const [patch, why] of [[{ token: "xyz" }, "令牌"], [{ environment: "x" }, "环境"], [{ hub: "AAAA" }, "公钥"], [{ topic: "com.example.fork" }, "别的应用"]] as const) {
       assert.equal((await direct.register(token("y"), stranger.publicKey, patch)).status, 400, why);
     }
@@ -251,6 +254,7 @@ try {
     assert.equal((await failed(dying.id)).removed, true);
     assert.ok(!grants().some((one) => one.id === dead.grant), "令牌失效：两边都删");
     apns.answers.clear();
+    await until(() => !db(own.data, "SELECT * FROM hub_push_releases WHERE due_at IS NOT NULL").length, "不要的都告诉过中转了");
     step("关通知、换 Hub、注销、令牌失效以后，旧凭证发不出去");
   }
 
@@ -276,6 +280,50 @@ try {
     assert.equal(own.log().split("暂时连不上推送中转").length - 1, 1, "同一句不刷日志");
     assert.equal((await http(own.port, "GET", "/api/hub/machines", { headers: member })).status, 200);
     step("中转断开、答复丢了：恢复后补上，不重复");
+  }
+
+  // ⑫ 作废没办成
+  {
+    const known = (grant: string) => grants().some((one) => one.id === grant);
+    const owed = (grant: string) => db(own.data, "SELECT * FROM hub_push_releases WHERE grant_id = ?", grant)[0];
+    const leave = (id: string) => http(own.port, "DELETE", `/api/hub/push/devices/${id}`, { headers: member });
+    front.mode = "down";
+    const cut = await open("cut");
+    assert.equal((await leave(cut.device.id)).status, 200, "中转连不上，手机照样注销得掉");
+    await until(() => owed(cut.grant.grant)?.attempts >= 1, "没办成，记着");
+    assert.ok(known(cut.grant.grant));
+    await own.restart();
+    front.mode = "pass";
+    await until(() => !known(cut.grant.grant), "重启、恢复以后接着作废", 45_000);
+    await until(() => owed(cut.grant.grant).due_at === null, "办成了就不再去");
+
+    // 注销的答复丢了，手机不知道，拿着原来那一份又来登记。
+    front.mode = "down";
+    const late = await open("late");
+    await leave(late.device.id);
+    await until(() => owed(late.grant.grant)?.attempts >= 1, "没办成，记着");
+    const { relay: via } = await status();
+    assert.deepEqual((await direct.register(token("late"), via!.hub, late.grant)).json(), { grant: late.grant.grant }, "中转还认它");
+    const again = await register({ relay: { url: via!.url, grant: late.grant.grant } });
+    assert.deepEqual([again.status, again.json().code], [409, "grant_released"], "放弃过的不收");
+    const renewed = await open("late");
+    assert.notEqual(renewed.grant.grant, late.grant.grant);
+    front.mode = "pass";
+    await until(() => owed(late.grant.grant).due_at === null, "晚到的作废", 45_000);
+    assert.ok(known(renewed.grant.grant), "新的那份还在");
+    assert.deepEqual(await test(renewed.device.id), { ok: true });
+
+    // 换成新的一份，原来那份也要作废。
+    const other = await direct.grant(token("late-2"), via!.hub);
+    front.mode = "down";
+    assert.equal((await register({ relay: { url: via!.url, grant: other.grant }, replaces: renewed.device.id })).status, 200);
+    await until(() => owed(renewed.grant.grant)?.attempts >= 1, "没办成，记着");
+    front.mode = "pass";
+    await until(() => !known(renewed.grant.grant), "换下来的作废", 45_000);
+    assert.ok(known(other.grant));
+    await leave(renewed.device.id);
+    await until(() => !known(other.grant), "注销");
+    step("作废时中转连不上：记着，恢复、重启以后办成；晚到的作废伤不到新的登记");
   }
 
   // ⑨ 停用、关闭、密钥出问题
@@ -389,8 +437,10 @@ try {
   {
     db(relay.data, "UPDATE hub_relay_grants SET registered_at = 1, used_at = 1 WHERE token = ?", token("flood"));
     db(relay.data, "INSERT INTO hub_relay_counts VALUES ('2020-01-01', '', 'sent', 1)");
+    db(relay.data, "INSERT INTO hub_relay_used VALUES ('old', 'old', 1)");
     await relay.restart();
     await until(() => !grants().some((one) => one.token === token("flood")) && !db(relay.data, "SELECT * FROM hub_relay_counts WHERE day = '2020-01-01'").length, "清掉");
+    await until(() => !db(relay.data, "SELECT * FROM hub_relay_used WHERE id = 'old'").length, "没有新来的，过了时的号也清掉");
     assert.ok(grants().some((one) => one.token === token("one")), "在用的留着");
   }
 

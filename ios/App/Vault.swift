@@ -7,6 +7,8 @@ enum Vault {
     static let connection = Slot<Account>(name: "connection")
     /// 通知登记在哪台 Hub 上。跟着凭证放：备份搬到新手机上，不会去顶掉旧手机的登记。
     static let push = Slot<PushRecord>(name: "push")
+    /// 不要了、还没跟中转说成的登记。换连接、断开、重装都留着：没有它就再也作废不了。
+    static let debts = Slot<[RelayDebt]>(name: "push-debts")
 
     static func clear() {
         connection.clear()

@@ -18,6 +18,12 @@ struct RelayPass: Codable, Equatable, Sendable {
     var renewed: Date?
 }
 
+/// 不要了、还没跟中转说成的一份。
+struct RelayDebt: Codable, Equatable, Sendable {
+    var pass: RelayPass
+    var since: Date
+}
+
 struct Relay: Sendable {
     private let base: URL
     private let transport: Transport

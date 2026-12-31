@@ -2,7 +2,7 @@
 //  · `/api/hub/push`、`/api/hub/push/devices…`：登录的人登记、注销自己的手机，给自己的手机发测试。令牌和凭证只进不出。
 //  · `/api/hub/push/key`：管理员看、换、删苹果的推送密钥。私钥只进不出。
 import type { Hono } from "hono";
-import type { PushStatus } from "@navi/shared/hub-push";
+import { GRANT_RELEASED, type PushStatus } from "@navi/shared/hub-push";
 import { getUser } from "../../auth/store.js";
 import { localIdentity } from "../../handoff-identity.js";
 import { setRelayServing } from "../relay/serving.js";
@@ -85,6 +85,8 @@ export function mountPushRoutes(api: Hono, dispatcher: PushDispatcher): void {
       userId: me.userId, keyHash, ...address, environment,
       name: [...name.replace(/[\s\p{Cc}]+/gu, " ").trim()].slice(0, DEVICE_NAME_MAX).join("") || "iPhone", replaces: replaces || null,
     });
+    // 手机见到这个 `code`，就重新向中转要一份。
+    if (row === "released") return c.json({ error: "这份登记已经作废，再试一次", code: GRANT_RELEASED }, 409);
     return row ? c.json(deviceView(route, row)) : c.json({ error: "登录已经失效，重新登录后再打开通知" }, 401);
   });
 

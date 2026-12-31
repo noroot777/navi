@@ -69,7 +69,8 @@ export class RelayPhones {
     this.sweep();
     const waiting = isText(challenge) ? this.challenges.get(challenge) : undefined;
     if (!waiting || !isText(code)) throw new Refused("gone", { error: "验证码过期了，再试一次" });
-    const same = code.length === waiting.code.length && timingSafeEqual(Buffer.from(code), Buffer.from(waiting.code));
+    const [given, sent] = [Buffer.from(code), Buffer.from(waiting.code)];
+    const same = given.length === sent.length && timingSafeEqual(given, sent);
     if (same || ++waiting.tries >= MAX_TRIES) this.challenges.delete(challenge as string);
     if (!same) throw new Refused("refused", { error: "验证码不对" });
     const { token, environment, hub } = waiting;

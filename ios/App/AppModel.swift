@@ -23,11 +23,15 @@ final class AppModel {
     init() {
         shelf = Shelf(projects: settings.dictionary(forKey: Self.projectsKey) as? [String: String] ?? [:], keep: { [settings] in settings.set($0, forKey: Self.projectsKey) })
         // 删掉应用，钥匙串里的东西还在：新装的不接着用上次安装留下的凭证。
+        // 只有中转上的登记要留个底，好去作废。
+        var debts = Vault.debts.load() ?? []
         if !settings.bool(forKey: Self.installedKey) {
+            debts += (Vault.push.load()?.passes ?? []).map { RelayDebt(pass: $0, since: .now) }
+            Vault.debts.keep(debts.isEmpty ? nil : debts)
             Vault.clear()
             settings.set(true, forKey: Self.installedKey)
         }
-        notifier = Notifier(phone: ApplePhone.shared, saved: Vault.push.load(), keep: Vault.push.keep)
+        notifier = Notifier(phone: ApplePhone.shared, saved: Vault.push.load(), debts: debts, keep: Vault.push.keep, keepDebts: { Vault.debts.keep($0.isEmpty ? nil : $0) })
         ReviewRounds.forgetShots()
         if let account: Account = Vault.connection.load() { open(account) }
     }

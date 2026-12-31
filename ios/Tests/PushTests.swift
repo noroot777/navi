@@ -5,13 +5,13 @@ import Testing
 @MainActor
 struct NotifierTests {
     let hub = PushHub(), relay = FakeRelay(), phone = FakePhone()
-    final class Kept { var record: PushRecord? }
+    final class Kept { var record: PushRecord?; var debts: [RelayDebt] = []; var later: TimeInterval = 0 }
     let kept = Kept()
     let account = Account(url: "https://hub.test", credential: "k1", viaHub: true)
 
     /// 打开一次应用。
     private func open(_ account: Account? = nil) async -> Notifier {
-        let notifier = Notifier(phone: phone, saved: kept.record, transport: { [hub, relay] in try await $0.url!.host() == "hub.test" || $0.url!.host() == "else.test" || $0.url!.host() == "mac" ? hub.answer($0) : relay.answer($0) }, keep: { [kept] in kept.record = $0 })
+        let notifier = Notifier(phone: phone, saved: kept.record, debts: kept.debts, transport: { [hub, relay] in try await $0.url!.host() == "hub.test" || $0.url!.host() == "else.test" || $0.url!.host() == "mac" ? hub.answer($0) : relay.answer($0) }, keep: { [kept] in kept.record = $0 }, keepDebts: { [kept] in kept.debts = $0 }, clock: { [kept] in .now.addingTimeInterval(kept.later) })
         notifier.attach(account ?? self.account)
         await notifier.refresh().value
         return notifier
@@ -371,11 +371,11 @@ struct NotifierTests {
         await notifier.turn(false).value
         #expect(await tokens == [])
         #expect(await relay.rows.count == 1)
-        #expect(kept.record?.relay != nil, "还没作废成，记着")
+        #expect(kept.record?.relay == nil && kept.debts.map(\.pass.grant) == ["g2"], "还没作废成，记着")
         await relay.set { $0.down = false }
         _ = await open()
         #expect(await relay.rows == [])
-        #expect(kept.record == PushRecord(hub: account.url, wanted: false))
+        #expect(kept.record == PushRecord(hub: account.url, wanted: false) && kept.debts.isEmpty)
 
         let again = await turnedOn()
         #expect(await relay.rows.count == 1)
@@ -383,6 +383,133 @@ struct NotifierTests {
         await again.leave().value
         #expect(await relay.rows == [], "Hub 连不上，也断得掉")
         #expect(kept.record == nil)
+    }
+
+    /// 断开时中转连不上：手机已经不连任何 Hub 了，恢复以后、重开以后也要去作废。
+    @Test(arguments: [false, true])
+    func 离开时没作废成_恢复后接着(restarted: Bool) async {
+        await viaRelay()
+        let notifier = await turnedOn()
+        await relay.set { $0.down = true }
+        await notifier.leave().value
+        #expect(kept.record == nil && kept.debts.count == 1)
+        await notifier.refresh().value
+        #expect(kept.debts.count == 1)
+        await relay.set { $0.down = false }
+        if restarted { _ = await open(Account(url: "https://else.test", credential: "other", viaHub: true)) } else { await notifier.refresh().value }
+        #expect(await relay.rows == [])
+        #expect(kept.debts.isEmpty)
+    }
+
+    @Test func 换Hub_不要的那份记着作废() async {
+        await viaRelay()
+        _ = await turnedOn()
+        await relay.set { $0.down = true }
+        // 应用没了的时候换的：记着的登记不是这台 Hub 的。
+        let other = await open(Account(url: "https://else.test", credential: "other", viaHub: true))
+        #expect(kept.record == nil && kept.debts.count == 1)
+        await relay.set { $0.down = false }
+        await other.refresh().value
+        #expect(await relay.rows == [])
+    }
+
+    /// 关掉没作废成又打开：晚到的那一声作废，伤不到新的登记。
+    @Test func 关了又开_换一份新的() async {
+        await viaRelay()
+        let notifier = await turnedOn()
+        let first = await relay.rows[0].grant
+        await relay.set { $0.down = true }
+        await hub.set { $0.down = true }
+        await notifier.turn(false).value
+        await relay.set { $0.down = false }
+        await hub.set { $0.down = false }
+        await notifier.turn(true).value
+        await notifier.refresh().value
+        #expect(notifier.isOn && kept.debts.isEmpty)
+        #expect(await relay.rows.map(\.grant) == [kept.record!.relay!.grant])
+        #expect(kept.record!.relay!.grant != first)
+        #expect(await hub.rows.map(\.token) == [kept.record!.relay!.grant])
+    }
+
+    /// 登记的应答还没回来，关掉又打开：关掉时不要了的那一份不捡回来用。
+    @Test func 登记在路上时关了又开() async {
+        await viaRelay()
+        let notifier = await open()
+        await notifier.check().value
+        await hub.hold("POST")
+        let on = notifier.turn(true)
+        await hub.held()
+        notifier.turn(false)
+        let back = notifier.turn(true)
+        await hub.release()
+        await on.value
+        await back.value
+        await notifier.refresh().value
+        #expect(notifier.isOn && kept.debts.isEmpty)
+        #expect(await relay.rows.map(\.grant) == [kept.record!.relay!.grant])
+        #expect(await hub.rows.map(\.token) == [kept.record!.relay!.grant])
+    }
+
+    /// 注销的答复没收到、账号停用过：Hub 不再收那一份，手机当场换新的。
+    @Test func Hub放弃过的那份_换新的登记() async {
+        await viaRelay()
+        let notifier = await turnedOn()
+        let first = kept.record!.relay!.grant
+        await hub.set { $0.drop { _ in true } }
+        await notifier.refresh().value
+        #expect(notifier.isOn && notifier.hint == nil)
+        #expect(kept.record!.relay!.grant != first)
+        #expect(await hub.rows.map(\.token) == [kept.record!.relay!.grant])
+        #expect(await relay.rows.map(\.grant) == [kept.record!.relay!.grant])
+    }
+
+    /// 换中转：Hub 认了新的之前，原来的留着收；认了就作废，这一下没成也记着。
+    @Test func 换中转_原来的那份不会丢() async {
+        await viaRelay()
+        let notifier = await turnedOn()
+        let first = kept.record!.relay!
+        await viaRelay("https://push.new")
+        await hub.hold("POST")
+        let change = notifier.refresh()
+        await hub.held()
+        #expect(kept.record?.older == [first], "这时应用没了，下次还知道有它")
+        #expect(await relay.rows.count == 2)
+        await relay.set { $0.down = true }
+        await hub.release()
+        await change.value
+        #expect(notifier.isOn && kept.record?.older == nil && kept.debts.map(\.pass) == [first])
+        await relay.set { $0.down = false }
+        _ = await open()
+        #expect(await relay.rows.map(\.host) == ["push.new"])
+        #expect(kept.debts.isEmpty)
+    }
+
+    @Test func 一直开着的应用_也隔一周续一次() async {
+        await viaRelay()
+        let notifier = await turnedOn()
+        await notifier.refresh().value
+        await relay.forget()
+        await notifier.refresh().value
+        #expect(await relay.seen == [])
+        kept.later = 8 * 24 * 60 * 60
+        await notifier.refresh().value
+        #expect(await relay.seen == [""])
+        #expect(notifier.isOn && abs(kept.record!.relay!.renewed!.timeIntervalSinceNow - kept.later) < 60)
+        await notifier.refresh().value
+        #expect(await relay.seen == [""])
+    }
+
+    @Test func 记到一半应用没了_旧版存的也读得出() async throws {
+        let pass = RelayPass(url: "https://push.test", hub: "hub-key", grant: "g", secret: "s", renewed: .now)
+        let half = Notifier(phone: phone, saved: PushRecord(hub: account.url, wanted: true, relay: pass, older: [pass]), debts: [RelayDebt(pass: pass, since: .now)])
+        #expect(half.record?.passes == [], "不要了的不再拿来用")
+        let old = try JSONDecoder().decode(PushRecord.self, from: Data(#"{"hub":"https://hub.test","wanted":true,"deviceId":"d1","token":"aa"}"#.utf8))
+        #expect(old.wanted && old.deviceId == "d1" && old.passes == [])
+        kept.debts = [RelayDebt(pass: pass, since: .now.addingTimeInterval(-91 * 24 * 60 * 60))]
+        await relay.set { $0.down = true }
+        _ = await open()
+        #expect(kept.debts.isEmpty, "中转自己早清掉了")
+        #expect(await relay.seen == [])
     }
 
     @Test func 等验证码时关掉() async {

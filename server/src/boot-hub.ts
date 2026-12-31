@@ -19,6 +19,7 @@ import { ApnsClient } from "./hub/push/apns.js";
 import { PushDispatcher } from "./hub/push/dispatcher.js";
 import { mountPushIntake } from "./hub/push/intake.js";
 import { mountPushRoutes } from "./hub/push/routes.js";
+import { startReleases } from "./hub/push/release.js";
 import { dropMachineJobs, dropUserPush } from "./hub/push/store.js";
 import { mountRelayAdminRoutes } from "./hub/relay/admin.js";
 import { RelayHost } from "./hub/relay/host.js";
@@ -136,6 +137,7 @@ export async function bootHub(): Promise<AssembledServer> {
       };
       void prune();
       push.kick();
+      startReleases();
       setInterval(() => void prune(), PRUNE_EVERY_MS).unref();
       // 排在最后：这个函数一返回，main.ts 就放请求进来。
       program.settle();

@@ -112,6 +112,9 @@ export interface PushRegisterRequest {
   replaces?: string;
 }
 
+/** 登记时 409 答复里的 `code`：交来的凭证这台 Hub 放弃过，不再收。手机重新向中转要一份再来。 */
+export const GRANT_RELEASED = "grant_released";
+
 /** `POST /api/hub/push/devices/:id/test`。`removed`：这部手机的令牌或者凭证失效了，登记已经删掉。 */
 export type PushTestResult = { ok: true } | { ok: false; error: string; removed: boolean };
 

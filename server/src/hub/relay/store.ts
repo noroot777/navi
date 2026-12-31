@@ -67,9 +67,11 @@ export async function touchGrant(grant: string): Promise<void> {
 
 // ── 用过的号 ──────────────────────────────────────────────────────────────────────────────────
 
+const dropOldUsed = () => db.delete(hubRelayUsed).where(lt(hubRelayUsed.at, Date.now() - USED_MS));
+
 /** 记下用过了。回 true = 头一回见。 */
 export async function markUsed(scope: string, usedId: string): Promise<boolean> {
-  await db.delete(hubRelayUsed).where(lt(hubRelayUsed.at, Date.now() - USED_MS));
+  await dropOldUsed();
   return (await db.insert(hubRelayUsed).values({ scope, id: usedId, at: Date.now() }).onConflictDoNothing().returning()).length > 0;
 }
 
@@ -125,6 +127,7 @@ export async function relayUsage(): Promise<RelayUsage> {
 }
 
 export async function pruneRelay(): Promise<void> {
+  await dropOldUsed();
   const idle = Date.now() - IDLE_MS;
   await db.delete(hubRelayGrants).where(and(lt(hubRelayGrants.registeredAt, idle), lt(hubRelayGrants.usedAt, idle)));
   await db.delete(hubRelayCounts).where(lt(hubRelayCounts.day, dayOf(Date.now() - COUNTS_DAYS * DAY_MS)));
