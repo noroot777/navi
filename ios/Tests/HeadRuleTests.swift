@@ -25,6 +25,13 @@ struct HeadRuleTests {
             let from = y
             for step in 1...10 { jump(to: from + by * CGFloat(step) / 10) }
         }
+
+        /// 拖完抬手，停稳；拉过头的弹回来。
+        mutating func swipe(_ by: CGFloat) {
+            drag(by)
+            jump(to: min(max(0, y), max(0, height - 600)))
+            rule.rest()
+        }
     }
 
     @Test(arguments: [-120, 120] as [CGFloat]) func 从中间往哪边滑都收(by: CGFloat) {
@@ -62,21 +69,62 @@ struct HeadRuleTests {
         #expect(!page.rule.folded)
     }
 
-    @Test func 到最顶上放开_在顶上来回轻滑不闪() {
+    @Test func 到最顶上放开_在顶上蹭来蹭去不闪() {
         var page = Page(at: 300)
-        page.drag(-200)
+        page.swipe(-200)
         #expect(page.rule.folded)
         page.jump(to: 20)
         #expect(page.rule.folded)
         page.jump(to: 0)
         #expect(!page.rule.folded)
-        for by in [-30, 50, -50, 40, -60] as [CGFloat] {
+        for by in [-30, 15, -10, 12, -40] as [CGFloat] {
+            page.swipe(by)
+            #expect(!page.rule.folded)
+        }
+        page.swipe(200)
+        #expect(page.rule.folded)
+    }
+
+    @Test func 从顶上滑开一小段_停下就收() {
+        var page = Page(at: 0)
+        page.drag(40)
+        #expect(!page.rule.folded)
+        page.rule.rest()
+        #expect(page.rule.folded)
+    }
+
+    @Test func 离顶上很近时一把来回_半路不变() {
+        var page = Page(at: 50)
+        for by in [-50, 45, -45, 50, -50] as [CGFloat] {
             page.drag(by)
             #expect(!page.rule.folded)
         }
-        page.jump(to: 0)
-        page.drag(200)
+        page.rule.rest()
+        #expect(!page.rule.folded)
+    }
+
+    /// 只比一屏多一点点的：滑得动就收得起来，两头出发都一样。
+    @Test(arguments: [2, 5, 23, 59, 60, 61] as [CGFloat]) func 滑得动一点点也收(range: CGFloat) {
+        var page = Page(height: 600 + range, at: range)
+        page.swipe(-range * 0.6)
         #expect(page.rule.folded)
+        page.swipe(-range)
+        #expect(!page.rule.folded)
+        page.swipe(range)
+        #expect(page.rule.folded)
+        page.swipe(80)
+        #expect(page.rule.folded)
+    }
+
+    @Test(arguments: [5, 23, 59] as [CGFloat]) func 滑得动一点点的_从底下一把翻到顶_半路不收(range: CGFloat) {
+        var page = Page(height: 600 + range, at: range)
+        page.rule.grab()
+        for step in 1...10 {
+            page.jump(to: range * (1 - CGFloat(step) / 10))
+            #expect(!page.rule.folded)
+        }
+        page.rule.rest()
+        #expect(!page.rule.folded)
     }
 
     @Test func 点标题放开_惯性没停也不马上又收() {
@@ -91,7 +139,7 @@ struct HeadRuleTests {
 
     @Test func 不足一屏一直展开() {
         var page = Page(height: 400, at: 0)
-        for by in [-150, 150] as [CGFloat] { page.drag(by) }
+        for by in [-150, 150] as [CGFloat] { page.swipe(by) }
         #expect(!page.rule.folded)
     }
 

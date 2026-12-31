@@ -18,7 +18,13 @@ final class HeadFold {
     func letGo() { rule.letGo() }
 
     fileprivate func saw(_ phase: ScrollPhase) {
-        if phase == .interacting { rule.grab() } else if phase != .decelerating { rule.letGo() }
+        switch phase {
+        case .interacting: rule.grab()
+        case .idle: rule.rest()
+        case .animating: rule.letGo()
+        case .tracking, .decelerating: break
+        @unknown default: break
+        }
     }
 
     fileprivate func saw(_ seat: HeadRule.Seat) { rule.saw(seat, head: height) }
