@@ -24,8 +24,6 @@ private final class Slot {
     var near: Bool
     /// 轮到它画出来量一下。
     var turn = false
-    /// 点开了的那几处系统记录。
-    var opened: Set<String> = []
     /// 开头在屏幕顶上面。
     @ObservationIgnored var above = false
 
@@ -38,6 +36,8 @@ private final class Slot {
 private final class Slots {
     /// 上面的段量出来和先占的差多少，先由最顶上这一截补着，屏幕里的不动；停稳了再收掉。
     var slack: CGFloat = 0
+    /// 点开了的那几处系统记录。认记录自己，不跟着段走：前面的话一长，它会切到别的段里去。
+    var opened: Set<String> = []
     /// 又有没量过的了。
     var round = 0
     @ObservationIgnored private var all: [String: Slot] = [:]
@@ -91,10 +91,11 @@ private struct Stretches: View {
     private struct Round: Equatable { var round: Int; var loose: Bool }
 
     var body: some View {
+        @Bindable var slots = slots
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(stretches.enumerated()), id: \.element.id) { index, stretch in
                 let slot = slots.slot(stretch, scale: scale, last: index >= stretches.count - 6)
-                StretchView(stretch: stretch, slot: slot, live: live, select: select) { slots.measure(slot, $0) }
+                StretchView(stretch: stretch, slot: slot, opened: $slots.opened, live: live, select: select) { slots.measure(slot, $0) }
             }
         }
         .padding(.top, slots.slack)
@@ -129,6 +130,7 @@ private struct Stretches: View {
 private struct StretchView: View {
     var stretch: Stretch
     var slot: Slot
+    @Binding var opened: Set<String>
     var live: Bool
     var select: (String) -> Void
     var measure: (CGFloat) -> Void
@@ -137,12 +139,11 @@ private struct StretchView: View {
     private struct Place: Equatable { var reach: Reach; var above: Bool }
 
     var body: some View {
-        @Bindable var slot = slot
         VStack(alignment: .leading, spacing: 0) {
             if slot.drawn {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(stretch.lines) { line in
-                        ConversationLineView(line: line, live: live, open: $slot.opened.contains(line.id), select: select)
+                        ConversationLineView(line: line, live: live, open: $opened.contains(line.id), select: select)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
