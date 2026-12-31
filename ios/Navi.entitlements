@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 从 Xcode 装的包用它；导出 TestFlight 的包时 Xcode 自己换成 production。写成 production，Release 就没法直接装到手机上。 -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>
