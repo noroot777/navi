@@ -36,6 +36,14 @@ struct API: Sendable {
         if let mine = access.devices.first(where: { $0.current == true }) { try await tell("DELETE", "/remote-access/devices/\(id(mine.id))") }
     }
 
+    // MARK: 手机通知（Hub 自己答，不带哪台电脑）
+
+    func pushStatus() async throws -> PushStatus { try await client.json(client.request("GET", "/hub/push", timeout: Client.probeTimeout)) }
+    func registerPush(_ phone: PushRegistration) async throws -> PushDevice {
+        try await client.json(client.request("POST", "/hub/push/devices", body: phone, timeout: Client.probeTimeout))
+    }
+    func unregisterPush(_ device: String) async throws { try await tell("DELETE", "/hub/push/devices/\(id(device))", timeout: Client.probeTimeout) }
+
     // MARK: 项目
 
     func projects() async throws -> [Project] { try await list("/projects") }

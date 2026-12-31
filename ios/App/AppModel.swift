@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import Security
 
 enum Route: Hashable {
     case task(String), subtasks(String), batches, settings, connect
@@ -11,6 +10,11 @@ final class AppModel {
     private(set) var connection: Connection?
     var path: [Route] = []
     var notice: Notice?
+    let notifier: Notifier
+    /// 点了通知，正去找那条任务。
+    private(set) var reaching: Task<Void, Never>?
+    /// 加一，整棵界面重来一遍：开着的弹出页都收掉。
+    private(set) var sweep = 0
 
     @ObservationIgnored private let shelf: Shelf
     @ObservationIgnored private let settings = UserDefaults.standard
@@ -23,21 +27,29 @@ final class AppModel {
             Vault.clear()
             settings.set(true, forKey: Self.installedKey)
         }
+        notifier = Notifier(phone: ApplePhone.shared, saved: Vault.push.load(), keep: Vault.push.keep)
         ReviewRounds.forgetShots()
-        if let account = Vault.load() { open(account) }
+        if let account: Account = Vault.connection.load() { open(account) }
     }
 
     private func open(_ account: Account) {
         let remembered = settings.data(forKey: Self.machineKey).flatMap { try? JSONDecoder().decode(MachineRef.self, from: $0) }
         connection = Connection(account: account, remembered: remembered, shelf: shelf, remember: { [settings] machine in
             settings.set(try? JSONEncoder().encode(machine), forKey: Self.machineKey)
-        })
+        }, moved: { [weak self] in self?.leavePages() }, ran: { [weak self] in self?.notifier.ran() })
+        notifier.attach(account)
+    }
+
+    /// 换了一台电脑：开着的任务是上一台的，退回列表。设置和连接页留着，换连接就发生在那里。
+    private func leavePages() {
+        if path.first != .settings && path.first != .connect { path = [] }
     }
 
     /// 连上了。存不进手机也照常用，只是下次要重连。
     func connect(_ account: Account) {
-        if connection?.account.url != account.url { forget() }
-        if !Vault.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
+        stopReaching()
+        if connection?.account.url != account.url { forget(); notifier.leave() }
+        if !Vault.connection.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
         open(account)
         path = []
     }
@@ -49,15 +61,19 @@ final class AppModel {
         ReviewRounds.forgetShots()
     }
 
-    /// 断开。先从电脑的设备名册里退出，退不成（连不上）也不耽误断开。
+    /// 断开。先从电脑的设备名册里退出、在 Hub 上注销通知，退不成（连不上）也不耽误断开。
     func disconnect() async {
-        if let connection, !connection.account.viaHub, !connection.account.credential.isEmpty, let api = connection.desk?.api {
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { try? await api.leave() }
-                group.addTask { try? await Task.sleep(for: .seconds(3)) }
-                await group.next()
-                group.cancelAll()
+        stopReaching()
+        let farewell = notifier.leave()
+        let api = connection?.account.viaHub == false && connection?.account.credential.isEmpty == false ? connection?.desk?.api : nil
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await farewell.value
+                try? await api?.leave()
             }
+            group.addTask { try? await Task.sleep(for: .seconds(3)) }
+            await group.next()
+            group.cancelAll()
         }
         Vault.clear()
         forget()
@@ -65,27 +81,32 @@ final class AppModel {
         connection = nil
         path = []
     }
-}
 
-/// 地址和凭证，存在这台手机的钥匙串里，不跟着备份和 iCloud 走。
-private enum Vault {
-    private static var query: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "dev.navi.mobile", kSecAttrAccount: "connection"]
+    // MARK: 系统通知
+
+    /// 眼前开着的那条任务。
+    var watching: PushNote? {
+        guard case .task(let id) = path.last, let machine = connection?.desk?.machine else { return nil }
+        return PushNote(taskId: id, machineId: machine.id)
     }
 
-    static func load() -> Account? {
-        var found: CFTypeRef?
-        let ask = query.merging([kSecReturnData: true]) { $1 }
-        guard SecItemCopyMatching(ask as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
-        return try? JSONDecoder().decode(Account.self, from: data)
+    /// 点了一条通知：进那条任务，手上开着什么页面都让开。
+    func open(_ note: PushNote) {
+        stopReaching()
+        notice = nil
+        if ApplePhone.isCovered { sweep += 1 }
+        guard let connection, connection.account.viaHub else { notice = Notice("打不开这条任务", "它来自一台 Hub，这部手机现在没有连着它。"); return }
+        if connection.finds(note) { path = [.task(note.taskId)]; return }
+        reaching = Task {
+            let missed = await connection.reach(note)
+            guard !Task.isCancelled else { return }
+            reaching = nil
+            if let missed { notice = missed } else { path = [.task(note.taskId)] }
+        }
     }
 
-    static func save(_ account: Account) -> Bool {
-        clear()
-        guard let data = try? JSONEncoder().encode(account) else { return false }
-        let row = query.merging([kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
-        return SecItemAdd(row as CFDictionary, nil) == errSecSuccess
+    private func stopReaching() {
+        reaching?.cancel()
+        reaching = nil
     }
-
-    static func clear() { SecItemDelete(query as CFDictionary) }
 }

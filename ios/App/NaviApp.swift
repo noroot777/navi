@@ -2,11 +2,11 @@ import SwiftUI
 
 @main
 struct NaviApp: App {
-    @State private var model = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
         WindowGroup {
-            RootView().environment(model).tint(Theme.ink).tapAwayEndsTyping()
+            RootView().environment(delegate.model).tint(Theme.ink).tapAwayEndsTyping()
         }
     }
 }
@@ -26,6 +26,11 @@ struct RootView: View {
         var connection: ObjectIdentifier?
     }
 
+    private struct Seen: Equatable {
+        var active: Bool
+        var note: PushNote?
+    }
+
     var body: some View {
         @Bindable var model = model
         NavigationStack(path: $model.path) {
@@ -34,7 +39,7 @@ struct RootView: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .task(let id): if let desk = model.connection?.desk { TaskView(desk: desk, id: id) }
+                case .task(let id): if let desk = model.connection?.desk { TaskView(desk: desk, id: id).id(route) }
                 case .subtasks(let id): if let desk = model.connection?.desk { SubtasksView(desk: desk, id: id) }
                 case .batches: if let desk = model.connection?.desk { BatchesView(desk: desk) }
                 case .settings: SettingsView()
@@ -42,6 +47,8 @@ struct RootView: View {
                 }
             }
         }
+        .id(model.sweep)
+        .overlay { if model.reaching != nil { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Theme.background) } }
         .alert(model.notice?.title ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } }), presenting: model.notice) { _ in
         } message: { Text($0.message) }
         // 只在看着的时候拉；回到前台当场补一轮。
@@ -52,9 +59,9 @@ struct RootView: View {
                 try? await Task.sleep(for: onTask && connection.desk?.trouble == nil ? Self.behind : Self.every)
             }
         }
-        // 换了一台电脑：开着的任务是上一台的，退回列表。设置和连接页留着，换连接就发生在那里。
-        .onChange(of: model.connection?.desk.map(ObjectIdentifier.init)) {
-            if model.path.first != .settings && model.path.first != .connect { model.path = [] }
+        .task(id: Seen(active: phase == .active, note: model.watching)) {
+            if phase == .active, let note = model.watching { await ApplePhone.shared.sweep(note) }
         }
+        .onChange(of: phase) { if phase == .active { model.notifier.refresh() } }
     }
 }
