@@ -1,8 +1,6 @@
 // 任务接力——导入侧把 manifest 里的自由工作流审查历史翻译成本机可落库的行。
 //
-// 只做「翻译」不做落库:插入/删除留在 handoff-import.ts 的两条路径里各自执行(全新
-// 导入在 createTasks 的 afterInsert 里、移回在事务里),这样两边的补偿回滚和事务边界
-// 都还是那边说了算。
+// 首次导入与移回共用同一份转换结果，落库随各自的任务事务一起提交。
 //
 // 机器本地的外键在这里重新解析,解析不到就置空并留一条注记:
 //   - 审查者 profile:按**名字**在本机 reviewer_profiles 里找;找不到 = 只保留历史里
@@ -24,6 +22,7 @@ import type { HandoffFreeWorkflowPayload } from "./handoff-types.js";
 import { id, now } from "./util.js";
 
 export interface FreeWorkflowImportRows {
+  discussions?: HandoffFreeWorkflowPayload["discussions"];
   state: typeof freeWorkflowStates.$inferInsert | null;
   runs: (typeof freeReviewRuns.$inferInsert)[];
   rounds: (typeof freeReviewRounds.$inferInsert)[];
@@ -169,5 +168,5 @@ export async function buildFreeWorkflowRows(
     notes.push(`本机没有名为「${wantedName}」的审查者,审查历史里只保留了名字;下次手动派审时重新选一位`);
   }
   if (runs.length) notes.push(`迁移自由工作流审查历史 ${runs.length} 轮次(共 ${rounds.length} 轮)`);
-  return { state, runs, rounds, events, advices: adviceImportRows(taskId, payload.advices, now(), occupancy) };
+  return { state, runs, rounds, events, discussions: payload.discussions, advices: adviceImportRows(taskId, payload.advices, now(), occupancy) };
 }

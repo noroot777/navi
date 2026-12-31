@@ -181,6 +181,8 @@ export interface HandoffFreeWorkflowState {
 }
 
 export interface HandoffFreeWorkflowPayload {
+  // 旧版没有该字段；新版即使全部删除也传空数组。
+  discussions?: import("./handoff-discussions.js").HandoffDiscussion[];
   state: HandoffFreeWorkflowState | null;
   runs: HandoffFreeReviewRun[];
   events: HandoffFreeWorkflowEvent[];

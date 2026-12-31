@@ -17,6 +17,7 @@
 // handoff-peer-client.ts(出站核对对端)、handoff-peers.ts(入站审批)。
 import { isExecutorSession } from "./session-role.js";
 import { hostname } from "node:os";
+import { collectDiscussions, discussionUploadTexts } from "./handoff-discussions.js";
 import { exportHandoffMessages } from "./handoff-messages.js";
 import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
@@ -288,6 +289,7 @@ export async function preflightHandoff(
     task.body, task.resumePrompt ?? "", task.question ?? "",
     ...pendingMsgs.flatMap((x) => [x.text, x.attachments]),
   ];
+  uploadTexts.push(...discussionUploadTexts(await collectDiscussions(taskId)));
   uploadTexts.push(...await collectRunArtifactTexts(taskId, notes));
   // 盘点也过授权闸:对话框里报的数字必须就是真会带走的那批(uploads.ts readableUploads)。
   const uploads = await collectUploads(
@@ -474,6 +476,7 @@ export async function exportHandoff(
           task.body, task.resumePrompt ?? "", task.question ?? "",
           task.questionOptions ?? "", task.questionItems ?? "", task.questionHistory ?? "",
           (await exportSuggestions(task)).dispatchSuggestions ?? "",
+          ...discussionUploadTexts(freeWorkflow.discussions),
           ...pendingMsgs.flatMap((x) => [x.text, x.attachments]),
           ...[...sessionFiles, ...artifacts]
             .filter((f) => isTextRel(f.rel))
