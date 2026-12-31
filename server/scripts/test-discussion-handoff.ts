@@ -1,7 +1,7 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tsxLoaderUrl } from "./tsx-loader.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { eq, inArray } from "drizzle-orm";
@@ -93,6 +93,8 @@ try {
   const marker = async () => JSON.parse((await db.select().from(tasks).where(eq(tasks.id, taskId)))[0].handoff ?? "null");
   const { exportHandoff, preflightHandoff } = await import("../src/handoff.js");
   const { api, makeRepo, pairWithPeer, startFakePeer, startPeer } = await import("./handoff-test-utils.js");
+  const { discussionVersion } = await import("../src/handoff-discussion-protocol.js");
+  const oldPing = { ok: true, service: "navi", host: "old", projects: [] };
   const options = { autoResume: false, ignoreCapabilityGaps: true };
   const legacyPosts: HandoffManifest[] = [];
   const legacy = await startFakePeer({
@@ -113,6 +115,18 @@ try {
     await db.insert(tasks).values({ ...task, id: plain });
     assert.ok((await exportHandoff(plain, toOld)).ok);
     assert.equal(legacyPosts[0].version, 1);
+    const previous = { ...JSON.parse((await db.select().from(tasks).where(eq(tasks.id, plain)))[0].handoff!) };
+    assert.equal(discussionVersion(oldPing, previous, 0), 1);
+    delete previous.discussionSync;
+    for (const direction of ["in", "returned", "out"]) {
+      const unknown = { ...previous, direction, pending: direction === "out" };
+      assert.throws(() => discussionVersion(oldPing, unknown, 0), /升级/);
+      assert.equal(discussionVersion({ ...oldPing, discussionSnapshots: true }, unknown, 0), 2);
+    }
+    await db.update(tasks).set({ handoff: JSON.stringify({ ...previous, direction: "returned" }) }).where(eq(tasks.id, plain));
+    await assert.rejects(preflightHandoff(plain, legacy.url), /升级/);
+    await assert.rejects(exportHandoff(plain, toOld), /升级/);
+    assert.equal(legacyPosts.length, 1);
   } finally { await legacy.close(); }
 
   // A 的真实移回路由，用响应过滤器模拟升级前的握手和被网关截掉的确认。
@@ -158,15 +172,19 @@ try {
       body: JSON.stringify({ ...options, targetUrl: machineA, targetProjectId: "machine-a" }),
     });
     // 隔离进程加载 B 的临时库和 runs，直接调用业务删除，与接力往返用同一份真实存档。
-    const removeOnB = (id: string) => execFileSync(process.execPath, ["--import", tsxLoaderUrl(), "--input-type=module", "-e", `
+    const removeOnB = (id: string, upgraded = false) => execFileSync(process.execPath, ["--import", tsxLoaderUrl(), "--input-type=module", "-e", `
       import { deleteDiscussion } from "./src/discussion-delete.ts";
       import { dbClient } from "./src/db/index.ts";
       import { disputeOpenSettled } from "./src/dispute-open-sync.ts";
+      const taskId = process.argv[1];
       try {
-        await deleteDiscussion(process.argv[1], process.argv[2]);
+        if (process.argv[3] === "legacy") {
+          await dbClient.execute({sql: "UPDATE tasks SET handoff=json_remove(handoff, '$.discussionSync', '$.discussionReceipt') WHERE id=?", args: [taskId]});
+        }
+        await deleteDiscussion(taskId, process.argv[2]);
         await disputeOpenSettled(process.argv[1]);
       } finally { dbClient.close(); }
-    `, taskId, id], { cwd: join(import.meta.dirname, ".."), env: { ...process.env, ...envB } });
+    `, taskId, id, upgraded ? "legacy" : "current"], { cwd: join(import.meta.dirname, ".."), env: { ...process.env, ...envB } });
     await sendToB();
     check(join(runsB, taskId, "discussions", "pair", "background", file), "原始只读背景");
     check(join(runsB, taskId, "discussions", "pair", "spoken-before-4.md"), "原始只读发言");
@@ -191,7 +209,10 @@ try {
     check(spoken, "原始只读发言");
     assert.equal((await collectRunArtifacts(taskId, [])).length, 2);
     await sendToB();
-    removeOnB("pair");
+    removeOnB("pair", true);
+    const afterDelete = await api<{ handoff: { discussionSync?: string; discussionReceipt?: string } }>(machineB, "/tasks/" + taskId);
+    assert.equal(afterDelete.handoff.discussionReceipt, undefined);
+    assert.equal(afterDelete.handoff.discussionSync, "required");
     legacyPing = true;
     await assert.rejects(sendBack(), /升级/);
     legacyPing = false;
@@ -199,9 +220,105 @@ try {
     assert.deepEqual(await discussionViews(taskId), []);
     assert.equal(existsSync(dirname(spoken)), false);
     assert.deepEqual(await collectRunArtifacts(taskId, []), []);
-    const { discussionVersion } = await import("../src/handoff-discussion-protocol.js");
-    assert.equal(discussionVersion({ ok: true, service: "navi", host: "old", projects: [] }, await marker(), 0), 1);
+    assert.match(receipts.at(-1)!, /^0:/);
+    assert.equal(discussionVersion(oldPing, await marker(), 0), 1);
     console.log("A→B→A: signed HTTP, read-only files, legacy gates, missing/wrong receipts, replay, partial and full deletion passed");
+
+    // 同一临时库的不同任务分别死在切换后、提交后。真正重新启动工作服务，只在它 ready 后取回状态。
+    const { localIdentity } = await import("../src/handoff-identity.js");
+    const { fetchPeer } = await import("../src/handoff-peer-client.js");
+    const envC = {
+      NAVI_DB: join(root, "crash.db"), NAVI_RUNS_DIR: join(root, "runs-crash"), NAVI_UPLOADS_DIR: join(root, "uploads-crash"),
+    };
+    const probes: { m: HandoffManifest; fresh: boolean; committed: boolean; deleted: boolean }[] = [];
+    for (const operation of ["fresh", "update", "delete"]) {
+      for (const committed of [false, true]) {
+        const id = "crash-" + operation + (committed ? "-after" : "-before");
+        const pair = structuredClone(freeWorkflow.discussions![0]);
+        pair.id = id;
+        for (const turn of pair.turns) turn.id += "-" + id;
+        const original: HandoffManifest = {
+          version: 2, targetProjectId: "recover", transferId: "initial-" + id, autoResume: false, git: null,
+          sourceHost: "A", sourceFingerprint: localIdentity().fingerprint, sourceWorkspace: null, sessions: [],
+          task: { ...await manifestTask(task), id }, freeWorkflow: { ...freeWorkflow, discussions: [pair] },
+          files: files.filter(f => f.rel.includes("/pair/")).map(f => ({ ...f, rel: f.rel.replace("/pair/", "/" + id + "/") })),
+        };
+        const m = structuredClone(original);
+        m.transferId = "incoming-" + id;
+        const deleted = operation === "delete";
+        if (deleted) {
+          m.freeWorkflow!.discussions = [];
+          m.files = [];
+        } else {
+          m.freeWorkflow!.discussions![0].topic = "NEW_TOPIC";
+          for (const f of m.files) f.dataBase64 = Buffer.from("NEW_CONTENT").toString("base64");
+        }
+        const fresh = operation === "fresh";
+        const fixture = join(root, "crash.json");
+        writeFileSync(fixture, JSON.stringify({ original, m, fresh, committed, repoPath: join(root, "machine-a") }));
+        const killed = spawnSync(process.execPath, ["--import", tsxLoaderUrl(), "--input-type=module", "-e", `
+          import { readFileSync, writeSync } from "node:fs";
+          import { eq } from "drizzle-orm";
+          import { db, ensureSchema } from "./src/db/index.ts";
+          import { projects, tasks, handoffDiscussionInstalls as installs } from "./src/db/schema.ts";
+          import { importHandoff } from "./src/handoff-import.ts";
+          const { original, m, fresh, committed, repoPath } = JSON.parse(readFileSync(process.argv[1], "utf8"));
+          await ensureSchema();
+          await db.insert(projects).values({ id: "recover", name: "test", createdAt: m.task.createdAt, repoPath }).onConflictDoNothing();
+          if (!fresh) {
+            await importHandoff(original);
+            const archive = { direction: "out", pending: false, peerFp: m.sourceFingerprint };
+            await db.update(tasks).set({ handoff: JSON.stringify(archive) }).where(eq(tasks.id, m.task.id));
+          }
+          const transaction = db.transaction.bind(db);
+          db.transaction = async (...args) => {
+            const [log] = await db.select().from(installs).where(eq(installs.taskId, m.task.id));
+            if (log?.phase !== "switching") return transaction(...args);
+            if (committed) await transaction(...args);
+            writeSync(1, "kill-at-boundary");
+            process.kill(process.pid, "SIGKILL");
+          };
+          await importHandoff(m);
+        `, fixture], { cwd: join(import.meta.dirname, ".."), env: { ...process.env, ...envC }, encoding: "utf8", timeout: 30000 });
+        assert.ok(killed.stdout?.includes("kill-at-boundary"), killed.stderr || String(killed.error));
+        assert.notEqual(killed.status, 0);
+        const path = join(envC.NAVI_RUNS_DIR, id, "discussions", id, "background", file);
+        if (deleted) assert.equal(existsSync(path), false);
+        else check(path, "NEW_CONTENT");
+        probes.push({ m, fresh, deleted, committed });
+      }
+    }
+    const restarted = await startPeer(envC, child => children.push(child));
+    await pairWithPeer(restarted);
+    const leftovers = () => readdirSync(envC.NAVI_RUNS_DIR).filter(name => name.startsWith(".handoff-discussions-"));
+    assert.deepEqual(leftovers(), []);
+    for (const { m, fresh, deleted, committed } of probes) {
+      const id = m.task.id;
+      const dir = join(envC.NAVI_RUNS_DIR, id, "discussions", id);
+      const viewUrl = "/tasks/" + id + "/free-workflow";
+      if (fresh && !committed) {
+        assert.equal((await fetch(restarted + "/api" + viewUrl)).status, 404);
+        assert.equal(existsSync(dir), false);
+      } else {
+        const view = await api<{ discussions: { topic: string }[] }>(restarted, viewUrl);
+        if (deleted && committed) {
+          assert.deepEqual(view.discussions, []);
+          assert.equal(existsSync(dir), false);
+        } else {
+          assert.equal(view.discussions[0].topic, committed ? "NEW_TOPIC" : base.topic);
+          check(join(dir, "background", file), committed ? "NEW_CONTENT" : "原始只读背景");
+          check(join(dir, "spoken-before-4.md"), committed ? "NEW_CONTENT" : "原始只读发言");
+        }
+      }
+      const reply = await fetchPeer<{ ok: boolean; idempotent?: boolean; discussionReceipt?: string }>(
+        restarted + "/api/handoff/import", { method: "POST", body: JSON.stringify(m) });
+      assert.ok(reply.ok && reply.discussionReceipt);
+      assert.equal(!!reply.idempotent, committed);
+      if (deleted) assert.equal(existsSync(dir), false);
+      else check(join(dir, "background", file), "NEW_CONTENT");
+    }
+    assert.deepEqual(leftovers(), []);
+    console.log("discussion snapshots: six SIGKILL cases, server startup recovery, HTTP verification and replay passed");
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

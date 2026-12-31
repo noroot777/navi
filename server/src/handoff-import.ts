@@ -33,6 +33,7 @@ import { publishPendingMessages } from "./pending-messages.js";
 import { createTasks, publishTaskUpdated } from "./task-store.js";
 import { resumeOrRunTask } from "./task-resume.js";
 import { localIdentity } from "./handoff-identity.js";
+import { markDiscussionCommit, recoverDiscussionSnapshots } from "./handoff-discussion-journal.js";
 import { withDiscussionSnapshot } from "./handoff-discussion-files.js";
 import { discussionReceipt } from "./handoff-discussion-protocol.js";
 import { clearDiscussions, importDiscussions, rewriteDiscussionUploads } from "./handoff-discussions.js";
@@ -82,6 +83,7 @@ async function importValidated(
   context: { sourceUrl?: string | null; ownerUserId?: string | null },
 ): Promise<HandoffImportResult> {
   const notes: string[] = [];
+  await recoverDiscussionSnapshots(m.task.id);
   const project = (await db.select().from(projects).where(eq(projects.id, m.targetProjectId))).at(0);
   if (!project) throw new HandoffError("目标项目不存在(对端项目清单可能过期,重新预检)", 404);
   const existing = (await db.select().from(tasks).where(eq(tasks.id, m.task.id))).at(0);
@@ -310,6 +312,7 @@ async function importValidated(
 
   const marker: TaskHandoff = {
     discussionReceipt: receipt,
+    discussionSync: m.freeWorkflow?.discussions?.length === 0 ? "empty" : "required",
     // 覆盖旧 out 存档不一定是回家：任务再次交给曾持有机器时也会命中 returning。
     // 只有接收机就是 originFp 对应的原机才解除来源锁；否则仍是 in，只能移回原机。
     direction: returnedHome ? "returned" : "in",
@@ -518,7 +521,7 @@ async function importValidated(
     answerId: msg.answerId ?? null,
   }));
   relinkDecisions(freeWorkflowRows.advices, messages, messageRows);
-  const insertHistory = async (tx: Pick<typeof db, "select" | "insert" | "delete">) => {
+  const insertHistory = async (tx: Pick<typeof db, "select" | "insert" | "delete" | "update">) => {
     const { advices, state, runs, rounds, events, discussions } = freeWorkflowRows;
     if (advices.length) await tx.insert(reviewAdvices).values(advices);
     if (state) await tx.insert(freeWorkflowStates).values(state);
@@ -526,6 +529,7 @@ async function importValidated(
     if (rounds.length) await tx.insert(freeReviewRounds).values(rounds);
     if (events.length) await tx.insert(freeWorkflowEvents).values(events);
     await importDiscussions(tx, m.task.id, discussions, returning);
+    if (discussions !== undefined) await markDiscussionCommit(tx, m.task.id, true);
     if (sessionRows.length) await tx.insert(sessions).values(sessionRows);
     if (messageRows.length) await tx.insert(scheduledMessages).values(messageRows);
   };
@@ -604,6 +608,7 @@ async function importValidated(
           try {
             await db.transaction(async tx => {
               if (freeWorkflowRows.discussions?.length) await clearDiscussions(tx, m.task.id);
+              await markDiscussionCommit(tx, m.task.id, false);
               if (freeWorkflowRows.rounds.length) {
                 await tx.delete(freeReviewRounds)
                   .where(inArray(freeReviewRounds.runId, [...new Set(freeWorkflowRows.rounds.map((r) => r.runId))]));

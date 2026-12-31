@@ -17,7 +17,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { parseSessionSpans, segmentFingerprint, type ConvSeg } from "@navi/shared/session-output";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { bus } from "./bus.js";
 import { RedactRefusal, redactTraceWhere, redactTranscript } from "./conversation-redact.js";
 import { db } from "./db/index.js";
@@ -88,8 +88,13 @@ export async function deleteDiscussion(taskId: string, discussionId: string): Pr
       if (changed) touched.push(row.id);
     }
     await rm(dirOf(taskId, discussionId), { recursive: true, force: true });
-    await db.delete(freeReviewDebateTurns).where(eq(freeReviewDebateTurns.debateId, discussionId));
-    await db.delete(freeReviewDebates).where(eq(freeReviewDebates.id, discussionId));
+    await db.transaction(async tx => {
+      // 接力标记可能来自尚无讨论回执的版本。删除与同步义务同一笔落库，不改写上次的回执。
+      await tx.update(tasks).set({ handoff: sql`json_set(${tasks.handoff}, '$.discussionSync', 'required')` })
+        .where(and(eq(tasks.id, taskId), isNotNull(tasks.handoff)));
+      await tx.delete(freeReviewDebateTurns).where(eq(freeReviewDebateTurns.debateId, discussionId));
+      await tx.delete(freeReviewDebates).where(eq(freeReviewDebates.id, discussionId));
+    });
   } finally {
     release();
     for (const sessionId of touched) bus.publish({ type: "conversation.redacted", taskId, sessionId });

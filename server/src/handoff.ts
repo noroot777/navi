@@ -451,7 +451,7 @@ export async function exportHandoff(
         ?? (task.useWorktree ? worktreePathFor(project.repoPath, taskId) : expandHome(project.repoPath));
 
       const freeWorkflow = await collectFreeWorkflow(taskId);
-      const version = discussionVersion(ping, prevMarker, freeWorkflow.discussions!.length);
+      const version = discussionVersion(ping, parsedHandoff(task.handoff), freeWorkflow.discussions!.length);
       let gitState: HandoffManifest["git"] = null;
       if (targetProject.isRepo) {
         const refs = taskScopedReturn
@@ -539,6 +539,7 @@ export async function exportHandoff(
         : pendingMsgs.map((x) => x.id);
       const receipt = discussionReceipt(manifest);
       const pendingMarker: TaskHandoff = {
+        discussionSync: version === 1 ? "empty" : "required",
         discussionReceipt: pendingRetry?.discussionReceipt ?? receipt,
         returnDiscussionReceipt: pendingRetry ? pendingRetry.returnDiscussionReceipt : prevMarker?.discussionReceipt,
         direction: "out",
@@ -608,6 +609,7 @@ export async function exportHandoff(
 
       // 确认送达:把 pending 标记改写成持久可见的「已接力」标记 + 时间线一条系统说明。
       const marker: TaskHandoff = {
+        discussionSync: freeWorkflow.discussions!.length ? "required" : "empty",
         discussionReceipt: receipt && result.discussionReceipt,
         direction: "out",
         transferId,

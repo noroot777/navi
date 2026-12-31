@@ -4,8 +4,10 @@ import { HandoffError, type HandoffFilePayload, type HandoffManifest, type Hando
 
 // 上一跳收过讨论，这一跳即使只剩 [] 也在传达删除。协议能力与可忽略的智能体差异分开处理。
 export function discussionVersion(ping: HandoffPingResponse, marker: TaskHandoff | null, count: number): 1 | 2 {
-  const prior = marker?.discussionReceipt;
-  if (!count && (!prior || (!marker?.pending && prior.startsWith("0:")))) return 1;
+  // 升级前的接入、已移回和待确认标记都可能缺回执，不能由此推断另一端也没有旧档。
+  const knownEmpty = !marker || marker.discussionSync === "empty"
+    || (marker.discussionSync === undefined && !marker.pending && marker.discussionReceipt?.startsWith("0:"));
+  if (!count && knownEmpty) return 1;
   if (ping.discussionSnapshots !== true) {
     throw new HandoffError("对端不支持完整保留讨论记录和最终意见，请先升级对端 Navi 再接力或移回。", 409);
   }

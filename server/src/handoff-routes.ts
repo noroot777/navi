@@ -153,6 +153,7 @@ function restoredInboundMarker(marker: TaskHandoff): TaskHandoff {
     direction: "in",
     transferId: returnTransferId ?? null,
     discussionReceipt: marker.returnDiscussionReceipt,
+    discussionSync: marker.discussionSync,
     autoResume: marker.autoResume,
     peerUrl: marker.peerUrl,
     peerName: marker.peerName,
