@@ -2,6 +2,7 @@
 //   · 只有管理员看得到；没配时只有一个「配置」，配置项和那句「会经过 Hub 和苹果的服务器」点开才出；
 //   · 选了 AuthKey_XXXXXXXXXX.p8 自动带出 Key ID，名字不是这种的不乱填；直达链接；Hub 拒收的原因就地写出来、填的还在；
 //   · 配好后只显示两个编号；自己的手机逐部发测试，成没成、为什么写在那一行；登记失效的不再给按钮；苹果拒了密钥有红字；
+//   · 换着选文件，存的是看得见的那个；读得慢的旧答复盖不掉刚删、刚存的；
 //   · 只改编号可以不带文件；删除先确认；读不出来能重试；手机宽度不横向溢出。
 //
 // 跑法：npm -w web run test:hub-push-dom
@@ -20,7 +21,7 @@ try {
   browser = await launchChrome();
 
   const open = async (key, devices = [], { role = "admin" } = {}) => {
-    const hub = { key, devices, down: false, reads: 0, saved: [], onSave: () => [200, (hub.key = SET)], tests: {} };
+    const hub = { key, devices, down: false, slow: null, reads: 0, saved: [], onSave: () => [200, (hub.key = SET)], tests: {} };
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const errors = [];
     context.on("weberror", (error) => errors.push(error.error().message));
@@ -38,6 +39,12 @@ try {
       if (pathname === "/api/hub/machines") return json(200, []);
       if (pathname === "/api/hub/program") return json(200, { version: "0.5.0", latest: "0.5.0", checkError: null, blocked: null, canUpdate: false, update: null, failure: null });
       if (pathname.startsWith("/api/hub/push")) hub.reads += 1;
+      // 答的是问的那一刻的样子，只是到得晚。
+      if (hub.slow && pathname === "/api/hub/push/key" && method === "GET") {
+        const [then, failed] = [hub.key, hub.down];
+        await new Promise((resolve) => hub.slow.push(resolve));
+        return failed ? json(502, { error: "Hub 出错了" }) : json(200, then);
+      }
       if (hub.down) return json(502, { error: "Hub 出错了" });
       if (pathname === "/api/hub/push") return json(200, { ready: hub.key.configured, reason: null, devices: hub.devices });
       if (pathname === "/api/hub/push/key" && method === "PUT") {
@@ -144,6 +151,55 @@ try {
     await card(page).getByRole("button", { name: "删除" }).click();
     await page.getByRole("dialog", { name: "删除推送密钥" }).getByRole("button", { name: "删除", exact: true }).click();
     await waitUntil(async () => (await card(page).getByRole("button").allInnerTexts()).join() === "配置", { message: "回到没配" });
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ── 先后不按顺序 ───────────────────────────────────────────────────────────
+  {
+    const { hub, page, context, errors } = await open(SET);
+    /** 切回来重读，那一句先不答；做完 `act` 才让它到。 */
+    const late = async (act) => {
+      const held = (hub.slow = []);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await waitUntil(() => held.length === 1, { message: "在读" });
+      hub.slow = null;
+      hub.down = false;
+      await act();
+      held[0]();
+      await page.waitForTimeout(300);
+    };
+    await late(async () => {
+      await card(page).getByRole("button", { name: "删除" }).click();
+      await page.getByRole("dialog", { name: "删除推送密钥" }).getByRole("button", { name: "删除", exact: true }).click();
+      await waitUntil(async () => (await card(page).getByRole("button").allInnerTexts()).join() === "配置", { message: "删掉了" });
+    });
+    assert.deepEqual(await card(page).getByRole("button").allInnerTexts(), ["配置"], "删之前读的不能又把密钥显示回来");
+
+    // 先选的那个读得慢。
+    await page.evaluate(() => {
+      const text = File.prototype.text;
+      File.prototype.text = async function () {
+        if (this.name.includes("SLOW")) await new Promise((resolve) => setTimeout(resolve, 400));
+        return text.call(this);
+      };
+    });
+    hub.down = true;
+    await late(async () => {
+      await card(page).getByRole("button", { name: "配置" }).click();
+      const pick = (name, content) => dialog(page).locator("input[type=file]").setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(content) });
+      await pick("AuthKey_SLOW567890.p8", "先选的");
+      await pick("AuthKey_ABCDE12345.p8", P8);
+      await page.waitForTimeout(600);
+      await dialog(page).getByText("AuthKey_ABCDE12345.p8").waitFor();
+      assert.equal(await dialog(page).getByLabel("Key ID").inputValue(), "ABCDE12345");
+      await dialog(page).getByLabel("Team ID").fill("TEAM678901");
+      await dialog(page).getByRole("button", { name: "保存" }).click();
+      await dialog(page).waitFor({ state: "detached" });
+      await says(page, "ABCDE12345");
+    });
+    assert.equal(hub.saved.at(-1).p8, P8, "存的是后选的");
+    assert.ok(!(await card(page).innerText()).includes("Hub 出错了"), "存之前没读到的，不盖掉刚存好的");
     assert.deepEqual(errors, []);
     await context.close();
   }

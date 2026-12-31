@@ -8,18 +8,24 @@
 //   ⑥ 断网：恢复后补发一次；已经处理掉的（哪怕才几秒、哪怕正等 Hub 答复）、过了期的不补；等答复时关掉经 Hub 访问就不送；答复丢了重送，手机只收到一条；桌面通知照常；
 //   ⑦ 苹果说令牌失效就删登记（失效之后又登记过的留着）、密钥被拒写在设置里且发成一次就清掉、5xx 重试、连不上说得清；
 //   ⑧ 一个账号发太多只发限额以内的，不耽误别人；过长截到 4096 字节以内，不切坏字；Hub 重启接着发；
+//      等苹果的流名额等到超时的，不留在队里；
 //   ⑨ 老 Hub 没有这个地址：本机不重试、不刷日志；预览实例不发；
+//      留着数据从上一版更新：缺列的队列表重建，排着的丢掉，登记还在，新的照发；
 //   ⑩ 库里不留内容，日志里没有标题、正文、令牌、私钥。
 //
 // 跑法：npm -w server run test:hub-push
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import http2 from "node:http2";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { hubMachineId } from "@navi/shared/hub";
 import type { PushDeviceView, PushEnvironment, PushKeyView, PushStatus, PushTestResult } from "@navi/shared/hub-push";
 import { bearer, bind, cleanup, http, navi, newMachine, scratch, sleep, sse, startHub, type Hub, type Machine } from "./hub-test-kit.js";
+import { createClient } from "../src/db/node-sqlite-client.js";
+import { ensureHubPushSchema } from "../src/db/schema-hub-push.js";
 import { bindLocal, startLocalNavi, writeWebRoot } from "./hub-local-kit.js";
 import { Between, envelope, FakeApns, KEY_ID, notice, notify, p8, p8Secret, TEAM_ID, until } from "./hub-push-kit.js";
 
@@ -436,6 +442,73 @@ try {
     assert.ok(flooded() <= 60 && flooded() >= 50, `一个账号 10 分钟最多 60 条：${flooded()}`);
     assert.match(hub.log(), /通知太多/);
     step("刷屏只发限额以内的，不耽误别人；过长截到 4096 字节以内");
+  }
+
+  // ⑧ 之二：苹果一直不给流的名额，等到超时的那条要从队里出来，不能连同内容一直占着。
+  {
+    const stingy = http2.createServer({ settings: { maxConcurrentStreams: 0 } });
+    const paths: string[] = [];
+    let session: http2.ServerHttp2Session | null = null;
+    stingy.on("session", (one) => { session = one; one.on("error", () => {}); });
+    stingy.on("stream", (stream, headers) => { paths.push(String(headers[":path"])); stream.respond({ ":status": 200 }); stream.end(); });
+    await new Promise<void>((resolve) => stingy.listen(0, "127.0.0.1", resolve));
+    process.env.NAVI_TEST_APNS_ORIGINS = `http://127.0.0.1:${(stingy.address() as AddressInfo).port}`;
+    const { ApnsClient } = await import("../src/hub/push/apns.js");
+    const client = new ApnsClient();
+    const key = { keyId: KEY_ID, teamId: TEAM_ID, updatedAt: "1", privateKey: createPrivateKey(p8) };
+    const send = (value: string) => client.send(key as never, { environment: "production", token: value, id: "id", collapseId: "id", expiresAt: Date.now() + 60_000, payload: "{}" }, async () => true);
+    const waiting = () => (client as any).channels.get("production")?.waiting.length;
+    const stuck = [send("stuck-1"), send("stuck-2")];
+    await until(() => waiting() === 2, "两条都在等名额");
+    assert.deepEqual((await Promise.all(stuck)).map((one) => one.kind), ["unreachable", "unreachable"]);
+    assert.equal(waiting(), 0, "超时的不留在队里");
+    session!.settings({ maxConcurrentStreams: 1 });
+    assert.equal((await send("later")).kind, "sent", "同一条连接，给了名额就接着发");
+    assert.deepEqual(paths, ["/3/device/later"], "超时的没有再发出去");
+    client.close();
+    await new Promise<void>((resolve) => stingy.close(() => resolve()));
+    step("等苹果的流名额等到超时：从队里出来，不占着，也不会晚了再发");
+  }
+
+  // ⑧ 之三：留着数据更新。上一版的队列表没有 key_tag。
+  {
+    apns.answers.set(token("boss"), { status: 503, reason: "ServiceUnavailable" });
+    await notify(hub, adminMachine, [notice({ title: "更新时排着的" })]);
+    await until(() => jobs().length === 1, "排着一条");
+    await hub.stop();
+    assert.equal(jobs().length, 1);
+    {
+      const db = new DatabaseSync(hubDb);
+      db.exec("ALTER TABLE hub_push_jobs DROP COLUMN key_tag");
+      db.close();
+    }
+    apns.answers.clear();
+    const [devices, seen] = ["hub_push_devices", "hub_push_seen"].map((table) => rows(hubDb, `SELECT * FROM ${table}`));
+    await hub.restart();
+    assert.deepEqual([rows(hubDb, "SELECT * FROM hub_push_devices"), rows(hubDb, "SELECT * FROM hub_push_seen")], [devices, seen], "登记和收过的号都在");
+    assert.equal((await notify(hub, adminMachine, [notice({ title: "更新后的" })])).status, 200);
+    await until(() => apns.delivered(token("boss")).some((one) => one.body.aps.alert.title === "更新后的"), "更新后照发");
+    await sleep(3_000);
+    assert.ok(!apns.delivered(token("boss")).some((one) => one.body.aps.alert.title === "更新时排着的"), "说不清授权的那条不发");
+
+    // 两边的队列表是同一道：缺列就重建，不缺的一行不动。
+    const client = createClient({ url: join(scratch, "old-queues.db") });
+    await ensureHubPushSchema(client);
+    const count = async () => Promise.all(["hub_push_jobs", "hub_local_notices"].map(async (table) => (await client.execute(`SELECT * FROM ${table}`)).rows.length));
+    const fill = async () => {
+      await client.execute("INSERT INTO hub_push_jobs VALUES ('j', 'n', 'u', 'd', 'f', 'b', 'k', '{}', 0, 0, 0)");
+      await client.execute("INSERT INTO hub_local_notices VALUES ('n', 'b', 't', 'e', '{}', 0)");
+    };
+    await fill();
+    await ensureHubPushSchema(client);
+    assert.deepEqual(await count(), [1, 1], "列都在的不动");
+    await client.execute("ALTER TABLE hub_push_jobs DROP COLUMN key_tag");
+    await client.execute("ALTER TABLE hub_local_notices DROP COLUMN entry");
+    await ensureHubPushSchema(client);
+    assert.deepEqual(await count(), [0, 0], "缺列的重建");
+    await fill();
+    client.close();
+    step("留着数据更新：缺列的队列表重建，登记还在，新的照发");
   }
 
   // ⑨ 老 Hub、预览实例

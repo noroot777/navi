@@ -70,11 +70,19 @@ function admit(channel: Channel): void {
   }
 }
 
-/** 等一个流的名额，占住了才返回；用完要 `vacate`。连接没了就抛。 */
-function vacancy(channel: Channel): Promise<void> {
+/** 等一个流的名额，占住了才返回；用完要 `vacate`。连接没了就抛；`over` 是这一次发送已经有了结果（超时），从队里出来。 */
+function vacancy(channel: Channel, over: AbortSignal): Promise<void> {
   return new Promise((go, fail) => {
     if (channel.session.destroyed) return fail(new Error("连接断了"));
-    channel.waiting.push({ go, fail });
+    if (over.aborted) return fail(new Error("不等了"));
+    const waiter = { go, fail };
+    channel.waiting.push(waiter);
+    over.addEventListener("abort", () => {
+      const at = channel.waiting.indexOf(waiter);
+      if (at < 0) return;
+      channel.waiting.splice(at, 1);
+      fail(new Error("不等了"));
+    }, { once: true });
     admit(channel);
   });
 }
@@ -145,10 +153,11 @@ export class ApnsClient {
       let channel: Channel | null = null;
       /** 在等连接、或者已经发出去了：这时超时说明连接多半死了。只是在排队的不算。 */
       let onWire = true;
-      let done = false;
+      /** 有结果了：还在排队的、还没交出去的都到此为止。 */
+      const over = new AbortController();
       const settle = (outcome: ApnsOutcome) => {
-        if (done) return;
-        done = true;
+        if (over.signal.aborted) return;
+        over.abort();
         clearTimeout(deadline);
         resolve(outcome);
       };
@@ -163,12 +172,12 @@ export class ApnsClient {
         await channel.ready;
         onWire = false;
         for (;;) {
-          await vacancy(channel);
+          await vacancy(channel, over.signal);
           let sending = false;
           try {
-            if (done) return;
+            if (over.signal.aborted) return;
             if (!(await gate())) return settle({ kind: "withheld" });
-            if (done) return;
+            if (over.signal.aborted) return;
             // 问的那一会儿苹果把名额收紧了：现在交出去还是会排在 http2 里，退回去重新等。
             if (channel.taken > (channel.session.remoteSettings?.maxConcurrentStreams ?? 1)) continue;
             // 从 gate 答完到这里没有等过任何东西：中间插不进一次撤销。

@@ -26,16 +26,26 @@ export function HubPushCard({ notify }: { notify: Notify }) {
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  /** 最近一次读的号。答复回来的先后不算数，只有最近那一次读到的才显示；存了、删了以后，在那之前读的也不算。 */
+  const latest = useRef(0);
+
   const read = useCallback(async () => {
+    const mine = ++latest.current;
     try {
       const [nextKey, status] = await Promise.all([hubAccountApi.pushKey(), hubAccountApi.push()]);
+      if (mine !== latest.current) return;
       setKey(nextKey);
       setDevices(status.devices);
       setError(null);
     } catch (reason) {
-      setError(said(reason, "读不出手机通知的设置"));
+      if (mine === latest.current) setError(said(reason, "读不出手机通知的设置"));
     }
   }, []);
+  /** 存了、删了：先照答复显示，再重读一次。 */
+  const changed = (next: PushKeyView) => {
+    setKey(next);
+    void read();
+  };
   useEffect(() => {
     void read();
     // 去手机上打开了通知再切回来，那部手机就该在这里。
@@ -47,7 +57,7 @@ export function HubPushCard({ notify }: { notify: Notify }) {
   const remove = async () => {
     setBusy(true);
     try {
-      setKey(await hubAccountApi.clearPushKey());
+      changed(await hubAccountApi.clearPushKey());
       setRemoving(false);
     } catch (reason) {
       notify(said(reason, "没删掉"));
@@ -92,7 +102,7 @@ export function HubPushCard({ notify }: { notify: Notify }) {
         )}
       </div>
       {editing && key && (
-        <PushKeyDialog current={key} onClose={() => setEditing(false)} onSaved={(next) => { setKey(next); setEditing(false); void read(); }} />
+        <PushKeyDialog current={key} onClose={() => setEditing(false)} onSaved={(next) => { changed(next); setEditing(false); }} />
       )}
       {removing && (
         <ConfirmDialog
@@ -143,17 +153,18 @@ function PhoneRow({ device, keyProblem, onTested }: { device: PushDeviceView; ke
 }
 
 function PushKeyDialog({ current, onSaved, onClose }: { current: PushKeyView; onSaved: (next: PushKeyView) => void; onClose: () => void }) {
-  const [file, setFile] = useState<{ name: string; text: string } | null>(null);
+  const [file, setFile] = useState<File | null>(null);
   const [keyId, setKeyId] = useState(current.keyId ?? "");
   const [teamId, setTeamId] = useState(current.teamId ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
 
-  const pick = async (chosen: File) => {
+  // 选的时候只记下是哪个文件，存的时候才读：换着选几个，存的总是看得见的那一个。
+  const pick = (chosen: File) => {
     setError(null);
     if (chosen.size > MAX_FILE_BYTES) return setError("这个文件不是苹果的推送密钥：要的是从开发者后台下载的 .p8 文件");
-    setFile({ name: chosen.name, text: await chosen.text() });
+    setFile(chosen);
     const found = keyIdOf(chosen.name);
     if (found) setKeyId(found);
   };
@@ -162,7 +173,8 @@ function PushKeyDialog({ current, onSaved, onClose }: { current: PushKeyView; on
     setBusy(true);
     setError(null);
     try {
-      onSaved(await hubAccountApi.savePushKey({ keyId: keyId.trim(), teamId: teamId.trim(), ...(file ? { p8: file.text } : {}) }));
+      const p8 = await file?.text().catch(() => { throw new Error("读不出这个文件，重新选一次"); });
+      onSaved(await hubAccountApi.savePushKey({ keyId: keyId.trim(), teamId: teamId.trim(), ...(p8 === undefined ? {} : { p8 }) }));
     } catch (reason) {
       setError(said(reason, "没存下来"));
       setBusy(false);
@@ -194,7 +206,7 @@ function PushKeyDialog({ current, onSaved, onClose }: { current: PushKeyView; on
             onChange={(event) => {
               const chosen = event.target.files?.[0];
               event.target.value = "";
-              if (chosen) void pick(chosen);
+              if (chosen) pick(chosen);
             }}
           />
           <Button variant="secondary" disabled={busy} onClick={() => picker.current?.click()}>选择文件</Button>

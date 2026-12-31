@@ -1,5 +1,6 @@
 // 手机系统通知的表（docs/hub.md 第 17 节）。前五张只有 Hub 往里写（hub/push/），最后一张是本机这一侧等着交给 Hub 的
 // （hub-local/notices.ts）。都不进预览库（preview-seed.ts 的表名单里没有它们）：预览实例不推送。
+import { getTableColumns, getTableName } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
 
@@ -76,7 +77,33 @@ export const hubLocalNotices = sqliteTable(
   (t) => ({ atIdx: index("hub_local_notices_at_idx").on(t.at) }),
 );
 
+/**
+ * 两张队列里都是一小时内就过期的东西。以前的版本建的表缺了现在要的列，就整张扔掉重建，不补列：排着的那些没有记下新列要的
+ * 事实（比如 `key_tag`：排上时授的是哪一次权），拿现在的状态去填等于替它编一份授权。别的几张不这么做：丢了登记，每个人都得
+ * 重新打开通知；丢了收过的号和一次性数，会重发、认不出重放。
+ */
+async function dropOutdatedQueue(client: Client, table: typeof hubPushJobs | typeof hubLocalNotices): Promise<void> {
+  const name = getTableName(table);
+  const wanted = Object.values(getTableColumns(table)).map((column) => column.name);
+  const outdated = async (on: Pick<Client, "execute">) => {
+    const present = (await on.execute(`PRAGMA table_info(${name})`)).rows.map((row) => row.name);
+    return present.length > 0 && wanted.some((column) => !present.includes(column));
+  };
+  if (!(await outdated(client))) return;
+  // 升级时服务和管理命令可能同时走到这里：拿到写锁以后再看一眼，别把另一边刚建好的又扔了。
+  const transaction = await client.transaction("write");
+  try {
+    if (await outdated(transaction)) await transaction.execute(`DROP TABLE ${name}`);
+    await transaction.commit();
+  } catch (error) {
+    await transaction.rollback();
+    throw error;
+  }
+}
+
 export async function ensureHubPushSchema(client: Client): Promise<void> {
+  await dropOutdatedQueue(client, hubPushJobs);
+  await dropOutdatedQueue(client, hubLocalNotices);
   await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS hub_push_devices (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token TEXT NOT NULL, environment TEXT NOT NULL, name TEXT NOT NULL,
