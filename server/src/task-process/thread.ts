@@ -17,7 +17,7 @@ function start(): Thread {
   // 跑源码的时候（tsx）线程也要 tsx 才读得懂 .ts。
   const source = import.meta.url.endsWith(".ts");
   const worker = new Worker(new URL(source ? "./worker.ts" : "./worker.js", import.meta.url), {
-    execArgv: source ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href] : [],
+    ...(source ? { execArgv: ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href] } : {}),
   });
   const mine: Thread = { worker, waiting: new Map() };
   const gone = (error: Error) => {
