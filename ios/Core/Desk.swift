@@ -152,6 +152,32 @@ final class Desk {
         }
     }
 
+    func archive(_ task: TaskItem) async throws -> ArchiveResult {
+        let turn = tick(), result = try await api.archive(task.id)
+        await settle(task, archivedAt: .now, with: result.changed, since: turn)
+        return result
+    }
+
+    func unarchive(_ task: TaskItem) async throws -> UnarchiveResult {
+        let turn = tick(), result = try await api.unarchive(task.id)
+        await settle(task, archivedAt: nil, with: result.changed, since: turn)
+        return result
+    }
+
+    /// 点的那条归档、取回办成了。名下还有谁跟着走只听电脑说的：手上的派生关系可能是旧的，照它推会把单独取回来的也藏掉。
+    /// 跟着走的按发出去那一刻算，这之后读到的更新，不盖。
+    private func settle(_ task: TaskItem, archivedAt: Date?, with changed: [String]?, since turn: Int) async {
+        func put(_ item: TaskItem, _ turn: Int) {
+            var now = item
+            now.archived = archivedAt != nil
+            now.archivedAt = archivedAt
+            self.put(now, read: turn)
+        }
+        for id in changed ?? [] where id != task.id { if let other = self.task(id) { put(other, turn) } }
+        put(self.task(task.id) ?? task, tick())
+        await refresh()
+    }
+
     // 下面几样不给 `turn` 就是手上刚办成的；给了是那一刻读到的，已经有更新的就不收，回 false。
 
     @discardableResult

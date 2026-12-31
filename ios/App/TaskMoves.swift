@@ -6,25 +6,14 @@ enum TaskMoves {
     /// 归档会按电脑上的设置顺手清掉工作区和分支，清了什么当场说。
     static func archive(_ task: TaskItem, _ desk: Desk) async -> (done: Bool, notice: Notice?) {
         do {
-            let result = try await desk.api.archive(task.id)
-            // 名下派出去的跟着一起归档：不一起改，它们会先冒到列表顶层闪一下。
-            for var gone in [desk.task(task.id) ?? task] + Lineage(desk.tasks).below(task.id) {
-                gone.archived = true
-                gone.archivedAt = .now
-                desk.put(gone)
-            }
-            await desk.refresh()
+            let result = try await desk.archive(task)
             return (true, result.cleanup?.summary.map { Notice("任务已归档", $0) })
         } catch { return (false, Notice("归档失败", error)) }
     }
 
     static func unarchive(_ task: TaskItem, _ desk: Desk) async -> Notice? {
         do {
-            let result = try await desk.api.unarchive(task.id)
-            var now = desk.task(task.id) ?? task
-            now.archived = false
-            desk.put(now)
-            await desk.refresh()
+            let result = try await desk.unarchive(task)
             return result.restoreNote.flatMap { $0.isEmpty ? nil : Notice("任务已取回", $0) }
         } catch { return Notice("取消归档失败", error) }
     }

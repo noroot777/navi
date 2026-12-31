@@ -300,8 +300,9 @@ struct ArchiveCleanup: Decodable, Sendable {
     }
 }
 
-struct ArchiveResult: Decodable, Sendable { var cleanup: ArchiveCleanup? }
-struct UnarchiveResult: Decodable, Sendable { var restoreNote: String? }
+/// `changed` 是电脑这一下真正动到的任务，连同跟着走的子任务；老电脑不说。
+struct ArchiveResult: Decodable, Sendable { var cleanup: ArchiveCleanup?; var changed: [String]? }
+struct UnarchiveResult: Decodable, Sendable { var restoreNote: String?; var changed: [String]? }
 
 struct ReplyResult: Decodable, Sendable {
     var scheduled: Bool?

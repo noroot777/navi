@@ -32,13 +32,14 @@ export function mountTaskArchiveRoutes(api: Hono): void {
   // away into the archive view. It does NOT go through setTaskStatus — the status
   // is preserved so unarchiving restores it. Both endpoints are idempotent (already
   // in the target state → just return the task) so a double-click never errors.
+  // `changed` = 这一下真正动到的任务（连同跟着走的），一条没动就是空的：客户端按它改眼前的，不从自己手上的派生关系推。
   api.post("/tasks/:id/archive", async (c) => {
     const r = (await db.select().from(tasks).where(eq(tasks.id, c.req.param("id")))).at(0);
     if (!r) return c.json({ error: "not found" }, 404);
     // Bot 的对话不归档:它不是项目里的活,也不该从 Bot 身上消失。
     if (await botOfTask(r.id)) return c.json({ error: "这是 Bot 的对话，不能归档" }, 409);
     // idempotent：已经归档了就什么都不做（清理也不重跑——它在第一次归档时就做过了）
-    if (r.archived) return c.json({ task: (await enrichTasks([r]))[0], cleanup: null });
+    if (r.archived) return c.json({ task: (await enrichTasks([r]))[0], cleanup: null, changed: [] });
     // 存在执行活动、团队执行者（跟着团队一起归档）、就地验证轮没结束、自由审查正在进行：
     // 判据见 archiveVerdict，界面上那颗「归档」读同一份。
     // 派出去的子孙有执行活动也在这里挡回去（判据同一份，界面上那颗键也读它）。
@@ -80,7 +81,7 @@ export function mountTaskArchiveRoutes(api: Hono): void {
     try {
       const current = (await db.select().from(tasks).where(eq(tasks.id, r.id))).at(0);
       if (!current) return c.json({ error: "not found" }, 404);
-      if (current.archived) return c.json({ task: (await enrichTasks([current]))[0], cleanup: null });
+      if (current.archived) return c.json({ task: (await enrichTasks([current]))[0], cleanup: null, changed: [] });
       const freshFacts = await readActionFacts(current, actor);
       const fresh = archiveVerdict(freshFacts);
       if (!fresh.ok) return c.json({ error: fresh.reason, ...fresh.detail }, 409);
@@ -161,13 +162,13 @@ export function mountTaskArchiveRoutes(api: Hono): void {
     // 侧栏里它们那几行要当场收走（发起这一下的页面只拿到父任务自己）。
     for (const id of dispatched) await publishTaskUpdated(id);
     const task = (await enrichTasks([(await db.select().from(tasks).where(eq(tasks.id, r.id))).at(0)!]))[0];
-    return c.json({ task, cleanup });
+    return c.json({ task, cleanup, changed: cleanupTargets.map((target) => target.id) });
   });
 
   api.post("/tasks/:id/unarchive", async (c) => {
     const r = (await db.select().from(tasks).where(eq(tasks.id, c.req.param("id")))).at(0);
     if (!r) return c.json({ error: "not found" }, 404);
-    if (!r.archived) return c.json({ task: (await enrichTasks([r]))[0], restoreNote: null }); // idempotent
+    if (!r.archived) return c.json({ task: (await enrichTasks([r]))[0], restoreNote: null, changed: [] }); // idempotent
     // 取回必须和归档清理互斥(第 2 轮审查确定性复现):清理占着这批回合锁的时候解冻,
     // 执行者就能在正被删的目录里起跑。占同一把锁 = 排在清理后面;占不到就如实让用户
     // 稍后再点一次(清理是秒级的)。团队连执行者一起占,因为取回也是整支队伍一起回来。
@@ -192,7 +193,7 @@ export function mountTaskArchiveRoutes(api: Hono): void {
       // 冻上之后重读：读集合和冻上之间它可能已经被取回了，或同一刻归档的那几条变了。
       const current = (await db.select().from(tasks).where(eq(tasks.id, r.id))).at(0);
       if (!current) return c.json({ error: "not found" }, 404);
-      if (!current.archived) return c.json({ task: (await enrichTasks([current]))[0], restoreNote: null });
+      if (!current.archived) return c.json({ task: (await enrichTasks([current]))[0], restoreNote: null, changed: [] });
       const again = isDispatcher(current) ? await archivedTogether(current.id, current.archivedAt, actor) : { ids: [], hidden: false };
       if (again.hidden) return c.json({ error: HIDDEN_BELOW_TEXT }, 409);
       if (current.archivedAt !== r.archivedAt || again.ids.some((id) => !family.includes(id))) {
@@ -209,7 +210,7 @@ export function mountTaskArchiveRoutes(api: Hono): void {
       const task = (await enrichTasks([(await db.select().from(tasks).where(eq(tasks.id, r.id))).at(0)!]))[0];
       // 归档会按设置把 worktree 删掉,所以「取回」之后的工作区状态必须当场说清楚 ——
       // 否则用户点开任务看见一个不存在的路径,只能自己猜还能不能接着跑。
-      return c.json({ task, restoreNote: await restoreNoteFor(r.projectId, r.id) });
+      return c.json({ task, restoreNote: await restoreNoteFor(r.projectId, r.id), changed: r.mode === "team" ? family : [r.id, ...again.ids] });
     } finally {
       release();
       frozen();

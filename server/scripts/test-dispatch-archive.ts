@@ -11,6 +11,7 @@
 //   8. 归档冻上整棵之后读库出错：冻结位当场放掉，之后验收、派活、重试归档都照常。
 //   9. 上层归档正在「判 → 写」时，树里已归档的那条取回不了（不然它漏在外面）；归档做完单独取回照旧。
 //  10. 名下有调用者看不见的项目里的子孙：归档、取回整笔不做，不报那条的标题，也不碰它的磁盘。
+//  11. 应答说清这一下动到了哪几条；已经是那样了再来一次，一条没动、单独取回的子孙也不受影响。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -363,6 +364,27 @@ try {
     assert.equal(blocked.status, 409, "取回进行中时上层归档挡回");
     unfreezing();
     console.log("✓ 上层归档进行中取回不了，取回进行中归档冻不上；做完之后单独取回照旧");
+  }
+
+  // ── 11. 应答带上真正动到的那几条 ──────────────────────────────────────────
+  {
+    await task("saidParent");
+    await task("saidChild", { dispatchedBy: "saidParent", status: "paused", question: "选哪个？" });
+    await task("saidEarlier", { dispatchedBy: "saidParent", archived: true, archivedAt: earlier });
+    const changed = async (path: string) => {
+      const response = await post(path);
+      assert.equal(response.status, 200);
+      return (await response.json() as { changed: string[] }).changed.sort();
+    };
+    assert.deepEqual(await changed("/tasks/saidParent/archive"), ["saidChild", "saidParent"], "早就归档的那条不算");
+    assert.deepEqual(await changed("/tasks/saidChild/unarchive"), ["saidChild"]);
+    assert.deepEqual(await changed("/tasks/saidParent/archive"), [], "父任务早已归档：一条没动");
+    assert.equal((await row("saidChild")).archived, false, "单独取回的那条照旧开着");
+    assert.deepEqual(await changed("/tasks/saidParent/unarchive"), ["saidParent"]);
+    assert.deepEqual(await changed("/tasks/saidParent/unarchive"), []);
+    assert.deepEqual(await changed("/tasks/saidParent/archive"), ["saidChild", "saidParent"]);
+    assert.deepEqual(await changed("/tasks/saidParent/unarchive"), ["saidChild", "saidParent"], "一起归档的一起回来");
+    console.log("✓ 归档、取回的应答说清动到了哪几条，没动就是空的");
   }
 
   // ── 10. 名下有看不见的项目：整笔不做、不报标题、不碰磁盘 ──────────────────
