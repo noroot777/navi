@@ -9,7 +9,7 @@
 //   ⑤ 推翻顾问：连点两下只算一次，话也只有一句；没送出去就撤回的，当没推翻过；
 //   ⑥ 选了到此为止、送达那一刻的取消没写成：照样不再自动复审，中途删掉审查者、
 //     预约启动失败又放回去也一样；停下之后新挂的、用户自己预约的照常审；
-//   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者，那句答复写进会话正文一次；
+//   ⑦ 选了到此为止、没补话：点选项、答题卡、提问已经撤掉三种都只记决定，不起执行者，那句答复写进会话正文一次，写不进去就整笔不算；
 //     之后新开的审查拿得到这个决定；另外交代的活照做，后来新挂的
 //     自动复审不受它影响。补了话的、任务没停在终态的照旧送给执行者；落库那一刻已经被别处定掉的，提问原样留着；
 //     和执行者起跑撞在一起时，要么它起跑时就带得上，要么照旧排给它；接力之后「有没有叫醒过」不变；
@@ -18,7 +18,7 @@
 //     选项原文，也只当他自己的话；答题卡给的编号对不上题的不收；
 //   ⑨ 旧库里同一条任务的两次「进行中」能升级；记录条数给小数不报错。
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
@@ -47,6 +47,7 @@ try {
   const { freeWorkflowStates } = await import("../src/db/schema.js");
   const { lastInputOf } = await import("../src/task-retry-turn.js");
   const { reviewRequestReference } = await import("../src/review-request-context.js");
+  const { bus } = await import("../src/bus.js");
   const { setTaskQuestion } = await import("../src/task-question.js");
   const { db, tasks, freeReviewRounds, freeReviewRuns, reviewAdvices, scheduledMessages, settle, seed, review, turnsOf, advices, paper, question, post, timeline } = fx;
 
@@ -374,9 +375,29 @@ try {
   mkdirSync(evidence, { recursive: true });
   const requested = async (id: string) => { await reviewRequestReference(await fx.task(id), evidence); return readFileSync(join(evidence, "request-context.md"), "utf8"); };
   const told = await requested("quiet");
-  for (const part of ["用户已经定过的取舍", question().summary, texts[2]!, "这等于到此为止"]) assert.ok(told.includes(part), part);
+  for (const part of ["用户已经定过的取舍", question().summary, texts[2]!, "【到此为止】"]) assert.ok(told.includes(part), part);
   await waiting("undecided");
   assert.ok(!(await requested("undecided")).includes("用户已经定过的取舍"));
+  // 正文写不进去：整笔不算，页面上不冒出那句，题还摆着；好了再点一次就记下，正文里也只有一句。两个入口一样。
+  for (const [id, gone] of [["quiet-unwritten", false], ["quiet-unwritten-gone", true]] as const) {
+    await waiting(id); await arm(id);
+    if (gone) await clearQuestion(id);
+    const file = join(fx.root, "runs", id, `${id}-exec.md`);
+    rmSync(file); mkdirSync(file);
+    const seen: string[] = [];
+    const off = bus.subscribe((event) => { if (event.type === "conversation.turn" && event.taskId === id) seen.push(event.text); });
+    const failed = await choose(id, 3);
+    assert.equal(failed.status, 409);
+    assert.match(failed.body.error, /没能写进会话记录/);
+    assert.ok(!failed.body.stale, "不是题过期了，选项留着让他再点");
+    assert.deepEqual([(await advice(id)).status, !!(await fx.task(id)).question, await armed(id), seen], ["awaiting_user", !gone, true, []], id);
+    rmSync(file, { recursive: true }); writeFileSync(file, "做完了\n");
+    assert.equal((await choose(id, 3)).status, 200);
+    off();
+    await settle(id);
+    assert.deepEqual(await quiet(id), done, id);
+    assert.deepEqual([seen, parseSessionOutput(timeline(id)).filter((seg) => seg.kind === "user").length], [[`【答复】\n${texts[2]}`], 1], id);
+  }
   // 之后他另外交代的活照做：带上先前那个决定，但不拦着；这时挂着的自动复审是后来的，不被它收掉。
   await db.update(freeWorkflowStates).set({ reviewArmed: true, reviewSource: "follow_up" }).where(eq(freeWorkflowStates.taskId, "quiet"));
   const resumed = await adviceForTurn(await fx.task("quiet"), "把标题改短", undefined);
@@ -391,6 +412,9 @@ try {
   assert.equal((await post("/tasks/quiet-note/free-workflow/advice/quiet-note-a/choose", { choice: 3, note: "把标题改短" })).status, 200);
   await settle("quiet-note");
   assert.match(turnsOf("quiet-note")[0]!.prompt, /把标题改短[\s\S]*不要再改代码/);
+  const partly = await requested("quiet-note");
+  assert.match(partly, /把标题改短\n   他选了到此为止，但另外补了话：补的那些照样要做到/);
+  assert.ok(!partly.includes("【到此为止】"), "补了话的，不替他说成整个问题都不改");
   await waiting("quiet-paused");
   await db.update(tasks).set({ status: "paused" }).where(eq(tasks.id, "quiet-paused"));
   assert.equal((await tick("quiet-paused", [3])).status, 200);

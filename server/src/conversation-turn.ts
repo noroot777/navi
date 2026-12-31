@@ -18,7 +18,7 @@ export const isMonitorWakeTurn = (origin: UserTurnOrigin): boolean => !!(origin.
 /** Bot 的定时送来的一句（bot/schedules.ts）：只认系统代写的回合，真人打的字不会带它。 */
 const botScheduleTurn = (origin: UserTurnOrigin): boolean => !!(origin.bySystem && origin.botSchedule);
 
-export function recordUserConversationTurn(input: UserTurnOrigin & {
+type UserTurnInput = UserTurnOrigin & {
   taskId: string;
   sessionId: string;
   role: SessionRole;
@@ -34,7 +34,14 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
   clientKey?: string;
   /** 合进这一句的待发送消息各自带的凭据（ContinueTaskOptions.clientKeys）：发话的一方凭它认回自己那一句。 */
   clientKeys?: readonly string[];
-}): RecordIdentity | null {
+};
+
+export function recordUserConversationTurn(input: UserTurnInput): void {
+  writeUserConversationTurn(input).announce();
+}
+
+/** 只写进正文，实时事件等调用方说了再播（`announce`）：写盘跟着一笔还没提交的决定走时，没提交就不能让页面先看见它。 */
+export function writeUserConversationTurn(input: UserTurnInput): { identity: RecordIdentity | null; announce: () => void } {
   const answerIds = input.answerIds?.length ? { answerIds: [...input.answerIds] } : {};
   const clientKey = input.clientKey ? { clientKey: input.clientKey } : {};
   // 只落盘、不随事件出门：页面认回自己那一句用的是 clientKey，这一位是给发话的另一方（飞书）事后认的。
@@ -51,7 +58,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
     ...(isMonitorWakeTurn(input) ? { monitorWake: input.monitorWake } : {}),
     ...(botScheduleTurn(input) ? { botSchedule: input.botSchedule } : {}),
   }, input.at);
-  bus.publish({
+  const announce = () => bus.publish({
     type: "conversation.turn",
     taskId: input.taskId,
     sessionId: input.sessionId,
@@ -66,7 +73,7 @@ export function recordUserConversationTurn(input: UserTurnOrigin & {
     ...clientKey,
     ...identity,
   });
-  return identity;
+  return { identity, announce };
 }
 
 /**

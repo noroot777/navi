@@ -182,6 +182,12 @@ export function adviceChoiceText(choice: AdviceChoice): string {
   return `${open(choice.label)}。你会看到：${open(choice.sees)}；你会失去：${open(choice.loses)}`;
 }
 
+/** 选的是到此为止、一个字都没补。补了话的不算：那可能是新要求，到哪为止以他的话为准。 */
+export function stopsAlone(question: AdviceQuestion | null, chosen: number | null, text: string | null): boolean {
+  const choice = chosen === null ? undefined : question?.choices[chosen - 1];
+  return !!choice?.stop && adviceChoiceText(choice) === text?.trim();
+}
+
 /** 提问卡的题面：要定什么 + 来龙去脉 + 推荐哪个、为什么。 */
 export function adviceQuestionText(question: AdviceQuestion): string {
   const pick = question.choices[question.recommended - 1];

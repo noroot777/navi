@@ -1,9 +1,12 @@
 // 顾问这条支线的全部措辞：请顾问看方向的那份任务书，以及结论随修复交接 / 用户选择交给执行者时的那一段。
+import { join } from "node:path";
 import type { ReviewAdviceTrigger } from "@navi/shared/review-advice";
 import {
-  ADVICE_CHOICE_LIMITS, REVIEW_ADVICE_CONCLUSION_LABELS, adviceChoiceText, type ReviewAdviceConclusion,
+  ADVICE_CHOICE_LIMITS, REVIEW_ADVICE_CONCLUSION_LABELS, adviceChoiceText, stopsAlone, type ReviewAdviceConclusion,
 } from "@navi/shared/review-advice";
 import { freeReviewReportPath } from "../free-review-files.js";
+import { RUNS_DIR } from "../paths.js";
+import { REPLY_KEPT } from "./asked.js";
 import type { AdviceMaterials } from "./materials.js";
 import type { AdviceRow } from "./store.js";
 
@@ -137,7 +140,7 @@ export function overturnPrompt(row: AdviceRow, note: string): string {
 
 /**
  * 用户定过的那几道题，写进审查者的需求材料。不带的话，新开的审查链不知道哪个问题是用户知情留下的，会原样再报一遍，
- * 用户就得把同一件事再定一次。
+ * 用户就得把同一件事再定一次。留到哪为止照他的话：只有一个字都没补的到此为止才写成「留着不改」。
  */
 export function userDecisionsSection(rows: readonly AdviceRow[]): string {
   if (!rows.length) return "";
@@ -149,10 +152,12 @@ export function userDecisionsSection(rows: readonly AdviceRow[]): string {
       + (question.context?.length ? listed(question.context).replaceAll("\n", "\n   ") : "")
       + (report ? `\n   说的是这份审查报告里的问题：${report}` : "")
       + `\n   用户的答复：${row.userReply?.trim() || (choice ? adviceChoiceText(choice) : "（没有留下原话）")}`
-      + (choice?.stop ? "\n   这等于到此为止：那个问题用户知道、决定留着不改。" : "");
+      + ((row.userReply?.length ?? 0) >= REPLY_KEPT ? `\n   （原话太长，这里只有前 ${REPLY_KEPT} 字；全文在 ${join(RUNS_DIR, row.taskId)} 下的会话正文里，找同一句开头）` : "")
+      + (stopsAlone(question, row.chosen, row.userReply) ? "\n   【到此为止】报告里的这个问题用户知道、决定留着不改。"
+        : choice?.stop ? "\n   他选了到此为止，但另外补了话：补的那些照样要做到，没做到的拦验收；其余的才是留着不改。" : "");
   });
   return `## 用户已经定过的取舍\n\n`
     + `做的过程中有几件事停下来问过用户，用户定了下面这些（按时间先后）。与原始需求**同等效力**，冲突时以更晚的为准。\n`
-    + `用户决定留着的问题不算拦验收：换个触发方式、换个入口还是同一个问题。要提就放进「不拦验收」，写明用户已经定过。`
-    + `用户没提到的问题照常审。\n\n${items.join("\n")}\n\n`;
+    + `用户决定留着不改的问题不算拦验收：换个触发方式、换个入口还是同一个问题。要提就放进「不拦验收」，写明用户已经定过。`
+    + `他后来又要求改的（上面的追加需求、下面更晚的答复），就不再是留着的。用户没提到的问题照常审。\n\n${items.join("\n")}\n\n`;
 }

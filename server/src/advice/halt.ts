@@ -11,9 +11,9 @@
 // 有人在干活：等它办完再记，等太久就请用户再点一次，不拿去叫醒执行者。
 import { and, eq } from "drizzle-orm";
 import { ANSWER_PREFIX, type AgentType, type SessionRole } from "@navi/shared";
-import { adviceChoiceText } from "@navi/shared/review-advice";
+import { stopsAlone } from "@navi/shared/review-advice";
 import { bus } from "../bus.js";
-import { recordUserConversationTurn } from "../conversation-turn.js";
+import { writeUserConversationTurn } from "../conversation-turn.js";
 import { db } from "../db/index.js";
 import { reviewAdvices, sessions, tasks } from "../db/schema.js";
 import { dropFollowUpReservation } from "../free-review-reservations.js";
@@ -31,7 +31,7 @@ type TaskRow = typeof tasks.$inferSelect;
 /** 那道题在读完之后、落库之前被别处定掉了：整笔不算。 */
 export class AdviceMoved extends Error {}
 
-/** 回合锁一直被不是执行者的事占着：什么都没记，请他再点一次。 */
+/** 回合锁一直被不是执行者的事占着，或者答复写不进会话正文：什么都没记，请他再点一次。 */
 export class AdviceBusy extends Error {}
 
 const PLACEHOLDER_WAIT_MS = 5_000;
@@ -58,9 +58,7 @@ async function askedOn(task: TaskRow): Promise<AdviceRow | null> {
 }
 
 function stopsHere(row: AdviceRow | null, picked: Picked): boolean {
-  if (row?.status !== "awaiting_user" || picked.chosen === null) return false;
-  const choice = row.question?.choices[picked.chosen - 1];
-  return !!choice?.stop && adviceChoiceText(choice) === picked.text;
+  return row?.status === "awaiting_user" && stopsAlone(row.question, picked.chosen, picked.text);
 }
 
 /**
@@ -94,21 +92,33 @@ export async function recordStop(transaction: ConclusionTransaction, taskId: str
 
 /**
  * 把那句答复写进执行者最近那条会话的正文。此刻没有回合在跑，所以这一句不属于任何回合（`turnStartedAt: null`）：
- * 没有谁收下过它，「重试上一回合」也不拿它当要重投的话（task-retry-turn.ts）。决定已经落库，这里写不成只留日志。
- * `answerId` = 问答历史里的那条记录，页面凭它认成同一句。
+ * 没有谁收下过它，「重试上一回合」也不拿它当要重投的话（task-retry-turn.ts）。`answerId` = 问答历史里的那条记录，页面
+ * 凭它认成同一句。
+ *
+ * 排在落库那一笔的最后一步、提交之前：写不进去就整笔不算，题还摆着，他再点一次；不会有「定了、正文里却没有」。提交之后
+ * 才调交回的那一下，让开着的页面看见。写完正好没提交成的，正文里多一句他确实说过的话，再答一次照旧。
  */
-export async function writeStopReply(taskId: string, reply: { text: string; at: string; answerId?: string }): Promise<void> {
+export async function writeStopReply(transaction: ConclusionTransaction, taskId: string,
+  reply: { text: string; at: string; answerId?: string }): Promise<() => void> {
+  // 会话行跨回合复用，「最近」按最近一次回合排（同 task-retry-turn.ts 的 latestSessionOf）。
+  const turnAt = (row: typeof sessions.$inferSelect) => row.turnStartedAt ?? row.startedAt;
+  const session = (await transaction.select().from(sessions).where(and(eq(sessions.taskId, taskId), eq(sessions.role, "single"))))
+    .filter((row) => !isDiagnosticSession(row)).sort((a, b) => turnAt(a).localeCompare(turnAt(b))).at(-1);
+  // 一轮都没跑过的任务没有正文可写。
+  if (!session) return () => {};
+  let announce = () => {};
   try {
-    // 会话行跨回合复用，「最近」按最近一次回合排（同 task-retry-turn.ts 的 latestSessionOf）。
-    const turnAt = (row: typeof sessions.$inferSelect) => row.turnStartedAt ?? row.startedAt;
-    const session = (await db.select().from(sessions).where(and(eq(sessions.taskId, taskId), eq(sessions.role, "single"))))
-      .filter((row) => !isDiagnosticSession(row)).sort((a, b) => turnAt(a).localeCompare(turnAt(b))).at(-1);
-    if (!session) return;
-    await appendTranscriptLine(taskId, session, (out) => recordUserConversationTurn({
-      taskId, sessionId: session.id, role: session.role as SessionRole, agentType: session.agentType as AgentType, out,
-      text: `${ANSWER_PREFIX}\n${reply.text}`, at: reply.at, answerIds: reply.answerId ? [reply.answerId] : [],
-    }));
+    await appendTranscriptLine(taskId, session, (out) => {
+      const written = writeUserConversationTurn({
+        taskId, sessionId: session.id, role: session.role as SessionRole, agentType: session.agentType as AgentType, out,
+        text: `${ANSWER_PREFIX}\n${reply.text}`, at: reply.at, answerIds: reply.answerId ? [reply.answerId] : [],
+      });
+      announce = written.announce;
+      return written.identity;
+    });
   } catch (error) {
-    console.warn(`[navi] 到此为止那句答复没写进会话正文 ${taskId}:`, error);
+    console.warn(`[navi] 到此为止那句答复写不进会话正文，这一次不算 ${taskId}:`, error);
+    throw new AdviceBusy("这句答复没能写进会话记录，还没记下，过一会儿再选");
   }
+  return announce;
 }

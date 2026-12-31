@@ -89,11 +89,13 @@ const TAKEN = { status: 409 as const, body: { error: "问题已更新或已被�
 /** 答的是顾问那道题的「到此为止」：认领这一问、记下决定就完，不起执行者（advice/halt.ts）。 */
 async function recordHalt(c: Context, task: TaskRow, record: QuestionRecord, picked: Picked): Promise<{ status: 200 | 409; body: Record<string, unknown> }> {
   const botLedger = await botAnswerLedger(actorOf(c), task);
+  let announce = () => {};
   if (!await claimQuestionAnswer(task, record, async (transaction) => {
     await recordStop(transaction, task.id, { occupancy: task.waitOwnership!.question!.occupancy }, picked);
     await botLedger?.(transaction, record);
+    announce = await writeStopReply(transaction, task.id, { text: record.answer, at: record.answeredAt, answerId: record.id });
   })) return TAKEN;
-  await writeStopReply(task.id, { text: record.answer, at: record.answeredAt, answerId: record.id });
+  announce();
   bus.publish({ type: "task.question", taskId: task.id, updatedAt: record.answeredAt, question: null, questionOptions: null, questionItems: null, answeredQuestion: record });
   return { status: 200, body: { answered: true, resumed: false, record } };
 }

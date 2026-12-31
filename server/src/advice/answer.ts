@@ -73,8 +73,11 @@ async function answerAdvice(c: Context, row: AdviceRow, picked: Picked): Promise
     const halted = await haltQuietly(task, picked, row, async (current) => {
       if (current.question) throw new AdviceMoved("任务又提了一个新问题，刷新后再看");
       const at = now();
-      await db.transaction((transaction) => recordStop(transaction, row.taskId, { adviceId: row.id }, picked), { behavior: "immediate" });
-      await writeStopReply(row.taskId, { text: picked.text, at });
+      const announce = await db.transaction(async (transaction) => {
+        await recordStop(transaction, row.taskId, { adviceId: row.id }, picked);
+        return writeStopReply(transaction, row.taskId, { text: picked.text, at });
+      }, { behavior: "immediate" });
+      announce();
       return true;
     });
     if (halted) return c.json({ answered: true, resumed: false });
