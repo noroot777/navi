@@ -11,6 +11,7 @@ enum Vault {
     static func clear() {
         connection.clear()
         push.clear()
+        SealKey.clear()
     }
 
     struct Slot<Value: Codable>: Sendable {

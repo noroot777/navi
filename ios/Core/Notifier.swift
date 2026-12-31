@@ -12,8 +12,14 @@ protocol PushPhone: AnyObject {
     func permission() async -> PushPermission
     /// 弹系统那个框，等人点完。
     func ask() async
+    /// 应用的 bundle id。
+    var topic: String { get }
     /// 开始接收，回苹果给的令牌。
     func token() async throws -> String
+    /// 封通知内容用的公钥（Shared/Seal.swift）。
+    func sealKey() throws -> String
+    /// 中转发来一条带验证码的通知，等它到。
+    func code(for challenge: String) async throws -> String
     /// 不再接收。Hub 那边来不及注销也不会再弹。
     func silence()
     /// 清掉通知中心里的。
@@ -28,9 +34,14 @@ struct PushRecord: Codable, Equatable, Sendable {
     var deviceId: String?
     /// 登记着的那个令牌；nil = 得重新登记。
     var token: String?
+    /// 登记时给的公钥。
+    var sealKey: String?
+    /// 经中转登记的话，在它那里的那一份。关掉以后还在，说明没作废成，下次打开接着办。
+    var relay: RelayPass?
 }
 
-/// 手机通知：在 Hub 上登记这部手机。一次登记管这个账号名下所有电脑；直连电脑的没有这回事。
+/// 手机通知：在 Hub 上登记这部手机。一次登记管这个账号名下所有电脑；直连电脑的没有这回事。Hub 经中转发的话，先到中转登记，把换来的
+/// 凭证交给 Hub（Relay.swift）。
 ///
 /// 人要不要（`isWanted`）和此刻收不收得到（`isOn`）是两回事：要了没成的一直记着、接着试，也随时能说不要了。
 ///
@@ -38,7 +49,7 @@ struct PushRecord: Codable, Equatable, Sendable {
 /// `visit` 就变了：还在途的那一步回来不写进新的连接，登记上了就当场退掉。
 @MainActor @Observable
 final class Notifier {
-    enum HubSide: Equatable, Sendable { case ready, unconfigured, rejected, tooOld }
+    enum HubSide: Equatable, Sendable { case ready, unconfigured, off, rejected, refused(String), tooOld }
     /// 没办成的原因；`then` 是人还等着的时候接的那一句。
     private struct Problem { var why: String; var then: String }
 
@@ -51,6 +62,8 @@ final class Notifier {
     private(set) var record: PushRecord? { didSet { if record != oldValue { keep(record) } } }
 
     @ObservationIgnored private var account: Account?
+    /// Hub 说的此刻经哪个中转发；nil = 直接发。
+    @ObservationIgnored private var via: PushRelay?
     /// 这次打开应用以后登记过了没有：每次打开都登记一回，个人 key 重置过、Hub 丢了登记都靠它补上。
     @ObservationIgnored private var fresh = false
     @ObservationIgnored private var asking = false
@@ -61,6 +74,8 @@ final class Notifier {
     @ObservationIgnored private let phone: any PushPhone
     @ObservationIgnored private let transport: Transport
     @ObservationIgnored private let keep: (PushRecord?) -> Void
+    /// 隔这么久去中转续一次：太久没动静的，中转会清掉。
+    private static let renewEvery: TimeInterval = 7 * 24 * 60 * 60
 
     init(phone: any PushPhone, saved: PushRecord? = nil, transport: @escaping Transport = Client.live, keep: @escaping (PushRecord?) -> Void = { _ in }) {
         self.phone = phone
@@ -88,7 +103,9 @@ final class Notifier {
         let place = "Hub 网页的「我的账号 → 手机通知」"
         let said: Problem? = switch hub {
         case .tooOld: Problem(why: "这台 Hub 的版本太旧，还发不了手机通知。请 Hub 的管理员升级", then: "升级后会自动恢复")
-        case .unconfigured: Problem(why: "Hub 上还没有推送密钥，现在收不到通知。请管理员在 \(place)里配好", then: "配好后会自动恢复")
+        case .unconfigured: Problem(why: "这台 Hub 上还没有推送密钥，现在收不到通知。请管理员升级 Hub，新版不用密钥", then: "升级后会自动恢复")
+        case .off: Problem(why: "Hub 上关掉了手机通知。请管理员在 \(place)里打开", then: "打开后会自动恢复")
+        case .refused(let why): Problem(why: "\(why)，现在收不到通知。请告诉 Hub 的管理员", then: "好了以后会自动恢复")
         case .rejected: Problem(why: "苹果不认 Hub 上的推送密钥，现在收不到通知。请管理员在 \(place)里重新配", then: "配好后会自动恢复")
         case .ready, nil: permission == .denied ? Problem(why: "系统里没有允许 Navi 发通知", then: "允许后会自动打开") : opening ? nil : problem
         }
@@ -112,7 +129,7 @@ final class Notifier {
     /// 离开这台 Hub：手机当场不再接收，Hub 那边的注销由 `Task` 去办，等不等它随意。
     @discardableResult
     func leave() -> Task<Void, Never> {
-        let api = api, id = record?.deviceId, hub = account?.url
+        let api = api, id = record?.deviceId, pass = record?.relay, hub = account?.url
         visit += 1
         tries += 1
         account = nil
@@ -123,9 +140,12 @@ final class Notifier {
         fresh = false
         phone.silence()
         phone.sweep()
-        guard let api, let id, let hub else { return Task {} }
+        guard let api, let hub, id != nil || pass != nil else { return Task {} }
         // 也排在队里：马上又连回来重新登记的话，不会被这一声晚到的注销删掉。
-        return queue(at: hub) { try? await api.unregisterPush(id) }
+        return queue(at: hub) {
+            if let id { try? await api.unregisterPush(id) }
+            await self.revoke(pass)
+        }
     }
 
     // MARK: 动作
@@ -142,7 +162,7 @@ final class Notifier {
     @discardableResult
     func turn(_ on: Bool) -> Task<Void, Never> {
         guard let account else { return Task {} }
-        record = PushRecord(hub: account.url, wanted: on, deviceId: record?.deviceId, token: nil)
+        record = PushRecord(hub: account.url, wanted: on, deviceId: record?.deviceId, relay: record?.relay)
         problem = nil
         opening = on
         tries += 1
@@ -196,8 +216,19 @@ final class Notifier {
         do {
             let status = try await api.pushStatus()
             guard mine == visit else { return false }
-            hub = status.ready ? .ready : status.reason == "key_rejected" ? .rejected : .unconfigured
-            if let id = record?.deviceId, !status.devices.contains(where: { $0.id == id }) { record?.deviceId = nil; record?.token = nil }
+            via = status.relay
+            hub = switch status.reason {
+            case _ where status.ready: .ready
+            case "key_rejected": .rejected
+            case "relay_refused": .refused(status.detail ?? "推送中转不给这台 Hub 发")
+            default: status.knowsRelay ? .off : .unconfigured
+            }
+            if let id = record?.deviceId, !status.devices.contains(where: { $0.id == id }) {
+                record?.deviceId = nil
+                record?.token = nil
+                // 多半是中转说凭证没了，Hub 才删的。
+                record?.relay?.renewed = nil
+            }
             // 还没登记上的，那句原因留到登记上为止。
             if !isWaiting { problem = nil }
             return true
@@ -215,36 +246,74 @@ final class Notifier {
         let reached = asking ? await askHub() : false
         guard mine == visit, let api, let record else { return }
         if record.wanted, now == .allowed { await register(api, mine, reached) }
-        else if let id = record.deviceId { await unregister(api, id, mine) }
+        else if record.deviceId != nil || record.relay != nil { await unregister(api, mine) }
     }
 
     private func register(_ api: API, _ mine: Int, _ reached: Bool) async {
         do {
-            let token = try await phone.token()
+            let token = try await phone.token(), key = try phone.sealKey()
             guard mine == visit, let record, record.wanted else { return }
-            if fresh, record.token == token { return }
+            if fresh, record.token == token, record.sealKey == key, record.relay.map({ PushRelay(url: $0.url, hub: $0.hub) }) == via { return }
             // 系统换了令牌，登记着的那个就收不到了。
             if record.token != token { self.record?.token = nil }
             guard reached else { return }
-            let device = try await api.registerPush(PushRegistration(token: token, environment: phone.environment, name: phone.name, replaces: record.deviceId))
+            fresh = false
+            let before = record.relay
+            let pass = if let via { try await enter(via, token) } else { nil as RelayPass? }
+            guard mine == visit, self.record != nil else { await revoke(pass); return }
+            // 旧的那份先留着：Hub 换过来之前，还从那边收。
+            if let pass { self.record?.relay = pass }
+            // 等中转的这会儿关掉了：后面排着的那一步去作废。
+            guard isWanted else { return }
+            let device = try await api.registerPush(PushRegistration(token: pass == nil ? token : nil, relay: pass.map { .init(url: $0.url, grant: $0.grant) }, environment: phone.environment,
+                                                                     name: phone.name, sealKey: key, topic: phone.topic, replaces: record.deviceId))
             guard mine == visit, let now = self.record else { try? await api.unregisterPush(device.id); return }
             self.record?.deviceId = device.id
             // 等应答的这会儿关掉了：后面排着的那一步去注销。
             guard now.wanted else { return }
             self.record?.token = token
+            self.record?.sealKey = key
+            self.record?.relay = pass
             fresh = true
             problem = nil
+            // 换过来了，原来那份不要了。
+            if let before, before.grant != pass?.grant { await revoke(before) }
         } catch { if mine == visit, isWanted, !(error is CancellationError) { missed(error) } }
     }
 
-    private func unregister(_ api: API, _ id: String, _ mine: Int) async {
+    /// 在中转登记，证明令牌是这部手机的：它往令牌上发一条带验证码的通知，收到了报回去。登记过、不久前续过的不用再去。
+    private func enter(_ relay: PushRelay, _ token: String) async throws -> RelayPass {
+        let at = try Relay(relay.url, transport: transport)
+        let last = record?.relay.flatMap { $0.url == relay.url ? $0 : nil }
+        if let last, last.hub == relay.hub, record?.token == token, let renewed = last.renewed, abs(renewed.timeIntervalSinceNow) < Self.renewEvery { return last }
+        let answer = try await at.register(.init(token: token, environment: phone.environment, topic: phone.topic, hub: relay.hub, grant: last?.grant, secret: last?.secret))
+        if var last, answer.grant == last.grant { last.renewed = .now; return last }
+        guard let challenge = answer.challenge else { throw Said("推送中转的答复看不懂") }
+        let given = try await at.confirm(challenge, code: phone.code(for: challenge))
+        return RelayPass(url: relay.url, hub: relay.hub, grant: given.grant, secret: given.secret, renewed: .now)
+    }
+
+    /// 作废了没有。
+    @discardableResult
+    private func revoke(_ pass: RelayPass?) async -> Bool {
+        guard let pass, let relay = try? Relay(pass.url, transport: transport) else { return true }
+        return (try? await relay.revoke(pass)) != nil
+    }
+
+    private func unregister(_ api: API, _ mine: Int) async {
         phone.silence()
         record?.token = nil
-        do { try await api.unregisterPush(id) }
-        // key 作废了，拿它登记的本来就不算数；旧 Hub 没有登记这回事。
-        catch let error as APIError where error.status == 401 || error.status == 404 {}
-        catch { return }
-        if mine == visit, record?.deviceId == id { record?.deviceId = nil }
+        if let id = record?.deviceId {
+            var gone = true
+            do { try await api.unregisterPush(id) }
+            // key 作废了，拿它登记的本来就不算数；旧 Hub 没有登记这回事。
+            catch let error as APIError where error.status == 401 || error.status == 404 {}
+            catch { gone = false }
+            if gone, mine == visit, record?.deviceId == id { record?.deviceId = nil }
+        }
+        // 自己的 Hub 连不上也照样作废：没有它，Hub 那边留着的也发不出来。
+        guard mine == visit, let pass = record?.relay, await revoke(pass) else { return }
+        if mine == visit, record?.relay == pass { record?.relay = nil }
     }
 
     private func missed(_ error: any Error) {

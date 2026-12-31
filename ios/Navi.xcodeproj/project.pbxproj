@@ -6,8 +6,37 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		C10A5E0000000000000000A8 /* NaviPush.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C10A5E0000000000000000A1 /* NaviPush.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C10A5E0000000000000000A9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 042990D91787CFDDF145B4E0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C10A5E0000000000000000A4;
+			remoteInfo = NaviPush;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C10A5E0000000000000000A7 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				C10A5E0000000000000000A8 /* NaviPush.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		B10003E90493DFD736F86D7A /* Navi.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Navi.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C10A5E0000000000000000A1 /* NaviPush.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NaviPush.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -29,6 +58,24 @@
 			path = Core;
 			sourceTree = "<group>";
 		};
+		C10A5E0000000000000000A2 /* Push */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = Push;
+			sourceTree = "<group>";
+		};
+		C10A5E0000000000000000A3 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
@@ -37,6 +84,8 @@
 			children = (
 				9D82BC0292CE823AE42D871C /* App */,
 				F20E27CAD9A31503213C8E73 /* Core */,
+				C10A5E0000000000000000A3 /* Shared */,
+				C10A5E0000000000000000A2 /* Push */,
 				7EC052A8BFF11147D49A0B71 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -45,6 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				B10003E90493DFD736F86D7A /* Navi.app */,
+				C10A5E0000000000000000A1 /* NaviPush.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -58,14 +108,17 @@
 			buildPhases = (
 				85EAE2B5EDB0748CD0FA705C /* Sources */,
 				5C475B7950B2032DACAB6C01 /* Resources */,
+				C10A5E0000000000000000A7 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				C10A5E0000000000000000AA /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				9D82BC0292CE823AE42D871C /* App */,
 				F20E27CAD9A31503213C8E73 /* Core */,
+				C10A5E0000000000000000A3 /* Shared */,
 			);
 			name = Navi;
 			packageProductDependencies = (
@@ -73,6 +126,28 @@
 			productName = Navi;
 			productReference = B10003E90493DFD736F86D7A /* Navi.app */;
 			productType = "com.apple.product-type.application";
+		};
+		C10A5E0000000000000000A4 /* NaviPush */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10A5E0000000000000000AD /* Build configuration list for PBXNativeTarget "NaviPush" */;
+			buildPhases = (
+				C10A5E0000000000000000A5 /* Sources */,
+				C10A5E0000000000000000A6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C10A5E0000000000000000A2 /* Push */,
+				C10A5E0000000000000000A3 /* Shared */,
+			);
+			name = NaviPush;
+			packageProductDependencies = (
+			);
+			productName = NaviPush;
+			productReference = C10A5E0000000000000000A1 /* NaviPush.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -84,6 +159,9 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					3D973DC4415C5EB8EE720151 = {
+						ProvisioningStyle = Automatic;
+					};
+					C10A5E0000000000000000A4 = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -103,12 +181,20 @@
 			projectRoot = "";
 			targets = (
 				3D973DC4415C5EB8EE720151 /* Navi */,
+				C10A5E0000000000000000A4 /* NaviPush */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		5C475B7950B2032DACAB6C01 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10A5E0000000000000000A6 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -125,7 +211,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C10A5E0000000000000000A5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		C10A5E0000000000000000AA /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C10A5E0000000000000000A4 /* NaviPush */;
+			targetProxy = C10A5E0000000000000000A9 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		4BD0ED8B150594156AC04BE1 /* Debug */ = {
@@ -295,6 +396,52 @@
 			};
 			name = Release;
 		};
+		C10A5E0000000000000000AB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = NaviPush.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "NaviPush-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.navi.mobile.push;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C10A5E0000000000000000AC /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = NaviPush.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "NaviPush-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.navi.mobile.push;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -312,6 +459,15 @@
 			buildConfigurations = (
 				4BD0ED8B150594156AC04BE1 /* Debug */,
 				61CB38F16960632D24746DA1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C10A5E0000000000000000AD /* Build configuration list for PBXNativeTarget "NaviPush" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C10A5E0000000000000000AB /* Debug */,
+				C10A5E0000000000000000AC /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

@@ -176,5 +176,5 @@ export async function samples() {
     },
   ].map((one) => ({ ...one, shown: shownReviewRounds(one.old, one.free) }));
 
-  return { reviews, status, lists, lineages, transcripts, notes, annotations, efforts, asked, crons, pushes: await pushSamples() };
+  return { reviews, status, lists, lineages, transcripts, notes, annotations, efforts, asked, crons, push: await pushSamples() };
 }

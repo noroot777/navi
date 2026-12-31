@@ -1,6 +1,8 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import NaviCore
+@testable import NaviShared
 
 // 样本和答案由 ios/scripts/samples.mjs 拿 TypeScript 那边的实现现场算出来：两边改漏一处，对应那条就红。
 struct SharedRules: Decodable {
@@ -26,7 +28,12 @@ struct SharedRules: Decodable {
     struct Reviews: Decodable { var old: OlderReviews; var free: ReviewRuns?; var shown: [Shown] }
     struct Levels: Decodable { var type: String; var model: String?; var probed: [String: [String]]?; var levels: [String] }
 
-    struct Push: Decodable { var content: String; var task: String?; var machine: String? }
+    struct Push: Decodable {
+        struct Note: Decodable { var content: String; var title: String; var task: String?; var machine: String? }
+        /// 封的时候用的那部手机的私钥。
+        var key: String
+        var notes: [Note]
+    }
 
     var status: [Status]
     var reviews: [Reviews]
@@ -38,7 +45,7 @@ struct SharedRules: Decodable {
     var efforts: [Levels]
     var asked: [Asked]
     var crons: [Text]
-    var pushes: [Push]
+    var push: Push
 
     static func load() throws -> SharedRules {
         let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"], "从 node ios/scripts/test-core.mjs 跑")
@@ -109,12 +116,23 @@ struct SharedRulesTests {
         }
     }
 
-    @Test func 通知里带的是哪条任务() throws {
-        #expect(rules.pushes.count == 3)
-        for sample in rules.pushes {
-            let content = try #require(JSONSerialization.jsonObject(with: Data(sample.content.utf8)) as? [AnyHashable: Any])
-            let note = PushNote(content)
-            #expect(note?.taskId == sample.task && note?.machineId == sample.machine, "\(sample.content.prefix(200))")
+    @Test func Hub封的通知解得开_认得出是哪条任务() throws {
+        struct Payload: Decodable { var sealed: String }
+        let key = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: #require(Data(base64Encoded: rules.push.key)))
+        #expect(rules.push.notes.count == 3)
+        for sample in rules.push.notes {
+            #expect(sample.content.utf8.count <= 4096 && !sample.content.contains("修登录"), "外面看不到")
+            let sealed = try JSONDecoder().decode(Payload.self, from: Data(sample.content.utf8)).sealed
+            let content = try #require(PushContent(sealed: sealed, key: key))
+            #expect(content.title == sample.title && !content.body.isEmpty)
+            let note = PushNote(content.userInfo)
+            #expect(note?.taskId == sample.task && note?.machineId == sample.machine, "\(content)")
+
+            #expect(PushContent(sealed: sealed, key: .init()) == nil, "不是封给这部手机的")
+            var bytes = try #require(Data(base64Encoded: sealed))
+            bytes[bytes.count - 20] ^= 1
+            #expect(PushContent(sealed: bytes.base64EncodedString(), key: key) == nil, "改过的")
+            for junk in ["", "AAAA", "不是"] { #expect(PushContent(sealed: junk, key: key) == nil) }
         }
     }
 }
