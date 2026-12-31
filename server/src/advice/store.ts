@@ -116,9 +116,9 @@ export const standingDecision = (rows: readonly AdviceRow[]): AdviceRow | null =
 export const adviceOverturnable = (row: AdviceRow, rows: readonly AdviceRow[]): boolean =>
   row.decidedBy === "advisor" && !row.overturnedAt && standingDecision(rows)?.id === row.id;
 
-/** 问过这几条谱系没有（自动问和用户手动请都算；问失败的也算，那一次照原流程走，不重问）。 */
+/** 问过这几条谱系没有（自动问和用户手动请都算）。没问成的不算：什么都没问出来，下次熔断照样要问。 */
 export function askedAbout(rows: readonly AdviceRow[], lineages: readonly string[]): AdviceRow[] {
-  return rows.filter((row) => (row.trigger === "breaker" || row.trigger === "manual") && row.lineages.some((root) => lineages.includes(root)));
+  return rows.filter((row) => (row.trigger === "breaker" || row.trigger === "manual") && row.status !== "failed" && row.lineages.some((root) => lineages.includes(root)));
 }
 
 /**

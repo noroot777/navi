@@ -11,6 +11,7 @@ import { turnIdentity, type StopSettle } from "./runs.js";
 import type { RunHandle } from "./executors/types.js";
 import { writeTurnEnd } from "./transcript.js";
 import { clearStallFailure, type StallVerdict } from "./turn-stall-verdict.js";
+import { turnBreakText } from "./turn-interruption.js";
 import { clearTurnStart } from "./turn-output.js";
 import { reconcileTurnBaseline } from "./turn-baseline.js";
 import { replayUndeliveredMcpCalls } from "./mcp-handoff.js";
@@ -125,7 +126,7 @@ export async function settleSingleRunTurn(s: SingleRunSettlement): Promise<void>
         role,
         !!doneEvent,
         executionFailed,
-        { sessionId: sessId, stopped },
+        { sessionId: sessId, stopped, broke: failure ? turnBreakText(taskId, sessId, s.turnStart, failure) : null },
       ),
     ));
     if (gaveUp.length) {

@@ -6,8 +6,9 @@
 //
 // 几条不变量：
 // ① 推进只在结算里做，交卷只落库（同 talk/segments.ts ③）：回合还没放锁就推进，下一轮起不来。
-// ② **顾问坏了不拖累任务**：起不来、超时、没交卷、服务重启时回合没了，都收成 failed、写明原因，接着走没有
-//    顾问时的那条路。只有被人按停的那一种不自动往下走 —— 按停的意思不是「那就直接改吧」，交过卷的也一样。停没停在
+// ② **没问出判断就不往下修**：问它正是因为照着报告改已经不收敛了，起不来、超时、没交卷、服务重启时回合没了，都收成
+//    failed、写明真实原因，停下来等用户：再请一次（接着原来那一次问，问出来照样自动往下走），或者点「按意见修复」。
+//    被人按停的也一样，交过卷的也不照办 —— 按停的意思不是「那就直接改吧」。停没停在
 //    收尾时一次定死（runs.ts `closeStop`）：之前接下的停止都算数，之后的停止如实答「停不住」，没有「答应了停、却照旧
 //    往下走」的空当。接下的停止还在答复之前写进记录（`noteAdviceStop`），这中间服务断了也认得；老版本留下的、说不清
 //    停没停的，交上来的卷子不照办。
@@ -15,6 +16,7 @@
 //    那一刻的方向世代有效，任务起过别的回合就自动作废，不需要谁去清。
 // ④ 全程不依赖顾问的会话被谁续：角色是 `advisor`，挑会话按角色认（turn-session-pick.ts），谁都接不到它。
 import type { AgentType } from "@navi/shared";
+import type { ReviewAdviceTrigger } from "@navi/shared/review-advice";
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { bus } from "../bus.js";
 import { CONFLICT_QUEUED, conflictHandoffQueued } from "../conflict-ledger.js";
@@ -59,8 +61,11 @@ async function roundRow(row: AdviceRow) {
     .where(and(eq(freeReviewRounds.runId, row.runId), eq(freeReviewRounds.round, row.round)))).at(0) ?? null;
 }
 
-/** 起顾问的回合。准备材料、写库、派发任何一步出错，都按「这次没问成」收，不留一条没人接的在跑记录。 */
-export async function launchAdvice(row: AdviceRow): Promise<void> {
+/**
+ * 起顾问的回合。准备材料、写库、派发任何一步出错，都按「这次没问成」收，不留一条没人接的在跑记录。`byUser` = 用户按的：
+ * 熔断那一种接着再问时，会话里也要有一句。
+ */
+export async function launchAdvice(row: AdviceRow, byUser = false): Promise<void> {
   if (row.status !== "running" || row.launchedAt) return;
   try {
     const task = await taskRow(row.taskId);
@@ -73,7 +78,7 @@ export async function launchAdvice(row: AdviceRow): Promise<void> {
     const launched = await moveAdvice(row.id, "running", { launchedAt: at, deadlineAt, sessionId });
     if (!launched) return;
     // 熔断那一次由审查结论那条旁注一起说（breaker.ts `breakerStopText`）。
-    if (row.trigger !== "breaker") await noteAdvice(launched, "receipt", row.trigger === "dispute" ? `执行者不认这一轮审查意见，先请顾问（${row.agentType}）看一眼。`
+    if (row.trigger !== "breaker" || byUser) await noteAdvice(launched, "receipt", row.trigger === "dispute" ? `执行者不认这一轮审查意见，先请顾问（${row.agentType}）看一眼。`
         : `已请顾问（${row.agentType}）看这条任务的方向。`);
     armDeadline(launched);
     continueWhenIdle(row.taskId, prompt, {
@@ -158,22 +163,20 @@ export async function closeAdvice(row: Pick<AdviceRow, "id" | "taskId">, patch: 
   return closed;
 }
 
-/** 没问成。`failed` 接着走没有顾问时的路；`stopped`（被人按停）和 `superseded`（任务换了方向）不自动往下走。 */
+/** 没问成：停下来等用户，不自动开修。记下收掉那一刻的方向世代，再请一次时认得出这中间任务动没动过（`requestAdvice`）。 */
 export async function failAdvice(adviceId: string, reason: string, status: "failed" | "stopped" | "superseded" = "failed"): Promise<void> {
   const row = await adviceById(adviceId);
   if (!row || row.status !== "running") return;
-  const goesOn = status === "failed" && row.trigger !== "dispute" && row.repairAfter;
   const closed = await closeAdvice(row, {
-    status, endedNote: reason, finishedAt: now(), ...(goesOn ? { resumeEpoch: await epochOf(row.taskId) } : {}),
+    status, endedNote: reason, finishedAt: now(), epoch: await epochOf(row.taskId) ?? row.epoch,
   });
   if (!closed) return;
   const what = `顾问这次没有给出判断：${reason}。`;
   if (row.trigger === "dispute") {
     if (status !== "superseded") await askForRuling(row, what);
   } else {
-    await noteAdvice(row, "alert", what + (goesOn ? "修复照常进行，不等它。"
-      : status === "stopped" && row.repairAfter ? "修复没有自动开始；要接着改就点「按意见修复」，也可以再请顾问看一次。"
-        : row.trigger === "manual" ? "可以再请一次。" : ""));
+    await noteAdvice(row, "alert", what + (status !== "superseded" && row.repairAfter ? "修复没有自动开始；要接着改就点「按意见修复」，也可以再请顾问看一次。"
+      : row.trigger === "manual" ? "可以再请一次。" : ""));
   }
   await deliverOwed(closed);
 }
@@ -218,7 +221,8 @@ export async function settleAdviceTurn(taskId: string, role: string, ending?: Tu
   }
   if (!ending) await failAdvice(row.id, "确认不了它的回合是不是被停下的，就没有往下走", "stopped");
   else if (row.submission) await concludeAdvice(row);
-  else await failAdvice(row.id, sessionId ? "说完了却没有交卷，或中途断了" : "回合没能起来");
+  else if (!sessionId) await failAdvice(row.id, `回合没能起来${ending.broke ? `（${ending.broke}）` : ""}`);
+  else await failAdvice(row.id, ending.broke ?? "说完了却没有交卷");
   return true;
 }
 
@@ -283,6 +287,9 @@ export function adviceBlocker(task: TaskRow): string | null {
 /**
  * 用户手动请顾问看方向：审查通过了、用户却还是不满意时不会熔断，只有这个入口。占位身份 dispatch，跟派审、讨论
  * 同级的原子互斥。最近一轮挂着还没裁定的驳回时，看的就是那条驳回。
+ *
+ * 上一次没问成、之后任务一轮都没跑过的，这一次就是接着它问：为什么问、看哪几条谱系、问完要不要自己发修复都照它的，
+ * 问出来以后跟第一次就问成了一样往下走。
  */
 export async function requestAdvice(taskId: string, userNote: string | null): Promise<{ adviceId: string }> {
   const hold = await claimOwnTurn(taskId, "dispatch");
@@ -308,15 +315,19 @@ export async function requestAdvice(taskId: string, userNote: string | null): Pr
       const dispute = await openDisputeOf(taskId);
       const latest = dispute ? null : await latestWorkspaceRun(taskId);
       const target = dispute ? { runId: dispute.run.id, round: dispute.round.round } : latest ? { runId: latest.id, round: latest.currentRound } : null;
-      const lineages = dispute || !target ? [] : [...new Set((await roundLineages(taskId, target.runId, target.round)).map((step) => step.root))];
+      const last = (await advicesOf(taskId)).at(-1);
+      const retried = last && target && (last.status === "failed" || last.status === "stopped") && last.epoch === task.directionEpoch
+        && last.runId === target.runId && last.round === target.round && (last.trigger === "dispute") === !!dispute ? last : null;
+      const lineages = retried ? retried.lineages : dispute || !target ? [] : [...new Set((await roundLineages(taskId, target.runId, target.round)).map((step) => step.root))];
       const row = adviceValues({
-        id: id(), taskId, trigger: dispute ? "dispute" : "manual", status: "running", epoch: task.directionEpoch, userNote, lineages,
+        id: id(), taskId, trigger: retried ? retried.trigger as ReviewAdviceTrigger : dispute ? "dispute" : "manual",
+        repairAfter: retried?.repairAfter ?? false, status: "running", epoch: task.directionEpoch, userNote, lineages,
         runId: target?.runId ?? null, round: target?.round ?? null,
         agentType: advisor.agentType, executorId: advisor.executorId, model: advisor.model, reasoningEffort: advisor.reasoningEffort,
       });
       await db.insert(reviewAdvices).values(row);
       bus.publish({ type: "task.review", taskId });
-      await launchAdvice((await adviceById(row.id))!);
+      await launchAdvice((await adviceById(row.id))!, true);
       return { adviceId: row.id };
     } finally {
       releaseFreeWorkflowAction(taskId);

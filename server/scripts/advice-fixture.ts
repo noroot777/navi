@@ -106,6 +106,7 @@ GenericCliExecutor.prototype.run = function (this: InstanceType<typeof GenericCl
       let failure: unknown = null;
       const how = await Promise.race([act().catch((error) => { failure = error; }), stopped]);
       if (failure) console.error(`[剧本出错] ${taskId} ${who}:`, failure);
+      if (failure) yield { kind: "error" as const, message: failure instanceof Error ? failure.message : String(failure) };
       yield { kind: "text" as const, text: "说完了。" };
       yield { kind: "done" as const, exitStatus: how === "killed" ? 143 : failure ? 1 : 0 };
     })(),

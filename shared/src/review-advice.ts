@@ -12,7 +12,7 @@ export type ReviewAdviceTrigger = "breaker" | "dispute" | "manual" | "recurred";
 /**
  * running = 顾问的回合在跑（或正要起）；awaiting_user = 等用户选；decided = 定下来了（`decidedBy` 说谁定的，
  * null = 顾问判断不了，照没有顾问时的流程走）；failed = 没起来 / 超时 / 没交卷；stopped = 被停下；
- * superseded = 还没轮到它，任务已经换了方向。后三种都照没有顾问时的流程走，原因在 `endedNote`。
+ * superseded = 还没轮到它，任务已经换了方向。failed 和 stopped 都停下来等用户（再请一次，或者按意见修复），原因在 `endedNote`。
  */
 export type ReviewAdviceStatus = "running" | "awaiting_user" | "decided" | "failed" | "stopped" | "superseded";
 

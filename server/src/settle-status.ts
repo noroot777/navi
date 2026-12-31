@@ -34,8 +34,9 @@ import { settleTurnHandoffs } from "./monitor-turn-handoff.js";
 /**
  * 这一轮是怎么收的场，由收尾的那一方当场交进来：跑在哪条会话上（没起来就是 null）、是不是被停的。落位状态和
  * `turnOk` 都表达不了「被停」，事后去库里找会话又可能找不到，所以要用它的结算（顾问）只认这一份。
+ * `broke` = 它自己异常结束时的原因，一句话；正常收完的没有。
  */
-export type TurnEnding = { sessionId: string | null; stopped: StopSettle | null };
+export type TurnEnding = { sessionId: string | null; stopped: StopSettle | null; broke?: string | null };
 
 async function setStatus(
   taskId: string,

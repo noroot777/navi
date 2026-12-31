@@ -27,3 +27,14 @@ export function turnInterruptionOf(taskId: string, sessId: string, turnStart: st
     return null;
   }
 }
+
+/** 同一份判断压成一句：说得出出了什么错就写它；只知道是怎么退的（退出码那种），写执行器的原话。同样绝不抛。 */
+export function turnBreakText(taskId: string, sessId: string, turnStart: string, failure: TurnFailure): string {
+  try {
+    const { reason, quote, vague } = interruptionOf(failure, readTurnDiagnostics(taskId, sessId, turnStart));
+    return vague && quote ? quote : reason;
+  } catch (error) {
+    console.error(`[navi] turnBreakText(${taskId}) failed:`, error);
+    return "回合中途断了";
+  }
+}

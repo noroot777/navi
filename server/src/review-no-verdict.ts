@@ -54,7 +54,7 @@ export type Interruption = {
 };
 
 /** 执行器原话截一句：第一行、网页正文之前、200 字以内（网关错误页整段贴出来没人看得懂）。 */
-function excerpt(raw: string): string {
+export function excerpt(raw: string): string {
   let line = raw.trim().split("\n")[0]!.split("<")[0]!;
   // 切在网页之前时，常把一对括号劈在中间（「…(providers=codex; last upstream error:」）：连那个
   // 没合上的括号一起不要。

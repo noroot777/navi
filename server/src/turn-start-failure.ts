@@ -27,6 +27,7 @@ import { interruptCliGoal } from "./task-cli-state.js";
 import { forgetGuardedStart, recordReviewStartNotLaunched } from "./guarded-turn-start.js";
 import { withdrawReviewStart, type ReviewStartReceipt } from "./review-start-withdrawal.js";
 import { restoreUndeliveredReviewStart } from "./review-start-retry.js";
+import { excerpt } from "./review-no-verdict.js";
 
 export async function recoverFailedTurnStart(input: {
   startReceipt?: ReviewStartReceipt;
@@ -97,5 +98,5 @@ export async function recoverFailedTurnStart(input: {
   // 压缩连启动都没启动,更谈不上有结论 —— 跟正常结算同一口径(single-run.ts):整段
   // 跳过结算钩子。交给它的话,正在跑的那轮就地验证会被当成「验完了」收掉(清 verifyRound、
   // 涨 verifyRounds,却给不出 verified/verify_failed),白耗用户一轮验证配额。
-  if (!nativeTurn) await afterSettlement(taskId, status, false, false, sessionRole, true, !input.stopped, { sessionId: input.sessionId, stopped: input.stopped ?? (input.withdrawn ? "paused" : null) });
+  if (!nativeTurn) await afterSettlement(taskId, status, false, false, sessionRole, true, !input.stopped, { sessionId: input.sessionId, stopped: input.stopped ?? (input.withdrawn ? "paused" : null), broke: excerpt(input.message) });
 }

@@ -155,7 +155,7 @@ try {
   };
   await fx.useAdvisor(true);
   for (const [id, body, status, executors] of [
-    ["c-technical", technical, "decided", 2], ["c-asks", requirement, "awaiting_user", 1], ["c-silent", null, "failed", 2], ["c-overdue", technical, "decided", 2],
+    ["c-technical", technical, "decided", 2], ["c-asks", requirement, "awaiting_user", 1], ["c-silent", null, "failed", 1], ["c-overdue", technical, "decided", 2],
   ] as const) {
     const { release } = await lingering(id, body, false);
     let answer: Awaited<ReturnType<typeof stop>> | null = null;

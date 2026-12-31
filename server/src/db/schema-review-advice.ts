@@ -24,7 +24,7 @@ export const reviewAdvices = sqliteTable(
     status: text("status").notNull(),
     runId: text("run_id"),
     round: integer("round"),
-    /** 这次问的是哪几条谱系（起点编号）。「同一条谱系只问一次」按它认，失败的那次也算问过。 */
+    /** 这次问的是哪几条谱系（起点编号）。「同一条谱系只问一次」按它认，没问成的那次不算。 */
     lineages: text("lineages", { mode: "json" }).$type<string[]>().notNull(),
     previousId: text("previous_id"),
     userNote: text("user_note"),
@@ -33,7 +33,7 @@ export const reviewAdvices = sqliteTable(
     executorId: text("executor_id"),
     model: text("model"),
     reasoningEffort: text("reasoning_effort"),
-    /** 建这条记录时任务的方向世代；起跑前核它，变了就说明任务已经换了方向，不问了。 */
+    /** 建这条记录时任务的方向世代；起跑前核它，变了就说明任务已经换了方向，不问了。没问成的改记收掉那一刻的。 */
     epoch: integer("epoch").notNull(),
     /** 顾问的回合交出去的时刻；null = 还没轮到（驳回那一次要等执行者这一轮收尾）。 */
     launchedAt: text("launched_at"),
