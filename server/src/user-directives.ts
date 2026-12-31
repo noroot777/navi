@@ -17,7 +17,7 @@ import type { ConvSeg } from "@navi/shared";
 import { isUserFollowUp } from "@navi/shared";
 import { parseSessionOutput } from "@navi/shared/session-output";
 import { parseAttachmentText } from "@navi/shared/attachments";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { sessions } from "./db/schema.js";
 import { sessionTranscriptPath } from "./transcript.js";
@@ -129,7 +129,7 @@ export async function collectUserDirectives(taskId: string): Promise<CollectedDi
   const rows = await db
     .select({ id: sessions.id, startedAt: sessions.startedAt })
     .from(sessions)
-    .where(eq(sessions.taskId, taskId))
+    .where(and(eq(sessions.taskId, taskId), ne(sessions.role, "discussion")))
     .orderBy(asc(sessions.startedAt));
 
   const items: TimedDirective[] = [];

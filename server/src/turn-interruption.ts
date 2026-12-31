@@ -10,6 +10,7 @@
 //
 // 没有诊断文件的执行器（claude 等）按 `interruptionOf` 已有的退路走：回合里报的执行故障、退出码。
 import type { TurnInterruption } from "@navi/shared";
+import { callIdLimitError } from "./executors/model-failure.js";
 import { interruptionOf, readTurnDiagnostics, type TurnFailure } from "./review-no-verdict.js";
 
 /**
@@ -32,7 +33,7 @@ export function turnInterruptionOf(taskId: string, sessId: string, turnStart: st
 export function turnBreakText(taskId: string, sessId: string, turnStart: string, failure: TurnFailure): string {
   try {
     const { reason, quote, vague } = interruptionOf(failure, readTurnDiagnostics(taskId, sessId, turnStart));
-    return vague && quote ? quote : reason;
+    return callIdLimitError(quote ?? "") ?? (vague && quote ? quote : reason);
   } catch (error) {
     console.error(`[navi] turnBreakText(${taskId}) failed:`, error);
     return "回合中途断了";

@@ -11,6 +11,7 @@
 //     (「不信任对端」的那一层)
 //   - handoff-import-free-workflow.ts:审查历史翻译成本机行(机器本地外键重新解析)
 //   - handoff-uploads.ts:上传附件本体与各处文本里的路径改写
+import { isExecutorSession } from "./session-role.js";
 import { relinkDecisions } from "./advice/handoff.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { existsSync } from "node:fs";
@@ -32,6 +33,7 @@ import { publishPendingMessages } from "./pending-messages.js";
 import { createTasks, publishTaskUpdated } from "./task-store.js";
 import { resumeOrRunTask } from "./task-resume.js";
 import { localIdentity } from "./handoff-identity.js";
+import { clearDiscussions, importDiscussions, rewriteDiscussionUploads } from "./handoff-discussions.js";
 import { buildFreeWorkflowRows } from "./handoff-import-free-workflow.js";
 // 校验 / git bundle / 文件写盘这三件事在载荷落地层(不信任对端的那一层)。
 import {
@@ -211,6 +213,7 @@ async function importValidated(
     // 建议任务的说明也是 JSON 列里的文本。没带（老版本对端）的保持没带：落成 null 就成了「持有机上一件都不剩」。
     if (m.task.dispatchSuggestions) m.task.dispatchSuggestions = rwJson(m.task.dispatchSuggestions);
     if (m.task.dispatchSettled) m.task.dispatchSettled = rwJson(m.task.dispatchSettled);
+    rewriteDiscussionUploads(m.freeWorkflow?.discussions, rwPlain, rwJson);
     // 待发送消息:正文是纯文本,attachments 列是 JSON string[](路径以转义形态出现)。
     for (const msg of messages) {
       msg.text = applyUploadRewrites(msg.text, rewrites, "plain");
@@ -259,7 +262,7 @@ async function importValidated(
   // 时保留 cliSessionId 就是假恢复,续跑只会换来一句「找不到会话/线程」然后整回合空转。
   // codex 是目录深度(它只按 sessions/YYYY/MM/DD 扫描),claude 是配置目录本身。
   const hasFile = (s: HandoffManifest["sessions"][number]): boolean =>
-    !!s.cliSessionId && [...arrived].some(
+    s.role !== "discussion" && !!s.cliSessionId && [...arrived].some(
       (name) => name === `${s.cliSessionId}.jsonl` || name.endsWith(`-${s.cliSessionId}.jsonl`),
     );
   const usable = new Map<string, boolean>();
@@ -284,7 +287,7 @@ async function importValidated(
   // orchestrator 在下一回合注入一次,见 handoff-notice.ts。
   const agentType = m.task.agentType ?? "claude";
   const latest = [...m.sessions]
-    .filter((s) => s.agentType === agentType)
+    .filter((s) => isExecutorSession(s) && s.agentType === agentType)
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
     .at(-1);
   // 删过消息的会话不带原生会话文件,但下一回合会拿删除后的记录重建上下文(turn-session-pick.ts),
@@ -300,7 +303,7 @@ async function importValidated(
   let resumePrompt = m.task.resumePrompt;
   // 来源跟着文字一起过来（老 manifest 没这一列 ⇒ 按「自己写的」处理,见 handoff-types.ts）。
   let resumePromptAuto = m.task.resumePromptAuto ?? false;
-  if (m.sessions.length > 0 && !resumable) {
+  if (m.sessions.some(isExecutorSession) && !resumable) {
     notes.push("CLI 会话历史未迁移,续跑将开全新会话");
     noticeLines.push("注意:CLI 会话历史没有随任务迁移,这是一个全新会话。");
     // 挂着 checkpoint 指令时续跑走 continueTask 而不是 runTask,那条路的 prompt 里
@@ -429,7 +432,9 @@ async function importValidated(
   const sessionRows = m.sessions.map((s) => ({
     id: s.id,
     taskId: m.task.id,
-    role: s.role,
+    role: s.role, discussionGuestId: s.discussionGuestId ?? null,
+    turnSummoned: s.turnSummoned ?? null,
+    discussionReceipts: usable.get(s.id) ? s.discussionReceipts ?? null : null,
     agentType: s.agentType,
     executor: s.executor,
     executorId: null,
@@ -486,7 +491,7 @@ async function importValidated(
     turnsBase: 0,
     turnsBaseApprox: false,
   }));
-  // 自由工作流的审查历史(翻译成本机行,落库在下面两条路径里各自执行)。
+  // 审查历史和讨论随任务、会话一同落库。
   const freeWorkflowRows = await buildFreeWorkflowRows(m.task.id, m.freeWorkflow, notes, waitOwnership?.question?.occupancy ?? null);
   // 等前置任务的消息:外来的任务 id 不是授权证明,跟本机回复走同一道核验(resolveAfterTarget:
   // 同项目、存在、能完成;导入人对目标项目的权限路由层已核)。核过才按**本机**那个前置定基线 ——
@@ -536,6 +541,17 @@ async function importValidated(
     answerId: msg.answerId ?? null,
   }));
   relinkDecisions(freeWorkflowRows.advices, messages, messageRows);
+  const insertHistory = async (tx: Pick<typeof db, "select" | "insert" | "delete">) => {
+    const { advices, state, runs, rounds, events, discussions } = freeWorkflowRows;
+    if (advices.length) await tx.insert(reviewAdvices).values(advices);
+    if (state) await tx.insert(freeWorkflowStates).values(state);
+    if (runs.length) await tx.insert(freeReviewRuns).values(runs);
+    if (rounds.length) await tx.insert(freeReviewRounds).values(rounds);
+    if (events.length) await tx.insert(freeWorkflowEvents).values(events);
+    await importDiscussions(tx, m.task.id, discussions, returning);
+    if (sessionRows.length) await tx.insert(sessions).values(sessionRows);
+    if (messageRows.length) await tx.insert(scheduledMessages).values(messageRows);
+  };
 
   if (returning) {
     try {
@@ -575,14 +591,8 @@ async function importValidated(
         await tx.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
         await tx.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
         await tx.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
-        if (freeWorkflowRows.advices.length) await tx.insert(reviewAdvices).values(freeWorkflowRows.advices);
-        if (freeWorkflowRows.state) await tx.insert(freeWorkflowStates).values(freeWorkflowRows.state);
-        if (freeWorkflowRows.runs.length) await tx.insert(freeReviewRuns).values(freeWorkflowRows.runs);
-        if (freeWorkflowRows.rounds.length) await tx.insert(freeReviewRounds).values(freeWorkflowRows.rounds);
-        if (freeWorkflowRows.events.length) await tx.insert(freeWorkflowEvents).values(freeWorkflowRows.events);
         if (scheduleValues) await tx.insert(schedules).values(scheduleValues);
-        if (sessionRows.length) await tx.insert(sessions).values(sessionRows);
-        if (messageRows.length) await tx.insert(scheduledMessages).values(messageRows);
+        await insertHistory(tx);
       });
       await publishTaskUpdated(m.task.id);
       notes.push(returnedHome
@@ -595,48 +605,37 @@ async function importValidated(
       );
     }
   } else {
-  // 任务行真的插进去了才置真:插入本身撞 UNIQUE 时,库里那行是别人(或历史)的,
-  // 补偿回滚绝不能按公共 task id 把它删掉。
+  // 任务、会话回执和讨论同一笔提交。事务内失败只需收拾工作目录，提交后广播失败才需要补偿删行。
   let taskRowInserted = false;
+  let committed = false;
   try {
-    // sessions 作为 afterInsert 塞进 createTasks:会话插入失败时 task.created 广播还没发,
-    // 回滚后前端不会闪过「幽灵任务」;成功时广播出去的任务已带全会话。
-    await createTasks([taskRow], async () => {
-      // createTasks 先 await 任务行插入、再调 afterInsert——走到这里说明任务行是本次建的。
-      taskRowInserted = true;
-      await db.transaction(tx => replaceGateRuns(tx, m));
-      if (sessionRows.length) await db.insert(sessions).values(sessionRows);
-      if (messageRows.length) {
-        // 导入即 pending:sent 只在原话真的进了会话之后才写,源机的 status/sentAt/
-        // 投递租约一概不带。id 重新生成——同一批消息可能曾在多台机器间来回接力。
-        await db.insert(scheduledMessages).values(messageRows);
-      }
-      if (freeWorkflowRows.state) await db.insert(freeWorkflowStates).values(freeWorkflowRows.state);
-      if (freeWorkflowRows.runs.length) await db.insert(freeReviewRuns).values(freeWorkflowRows.runs);
-      if (freeWorkflowRows.rounds.length) await db.insert(freeReviewRounds).values(freeWorkflowRows.rounds);
-      if (freeWorkflowRows.events.length) await db.insert(freeWorkflowEvents).values(freeWorkflowRows.events);
-      if (freeWorkflowRows.advices.length) await db.insert(reviewAdvices).values(freeWorkflowRows.advices);
+    await createTasks([taskRow], undefined, undefined, [], [], {
+      after: async tx => {
+        taskRowInserted = true;
+        await replaceGateRuns(tx, m);
+        await insertHistory(tx);
+      },
+      onCommitted: () => { committed = true; },
     });
   } catch (e) {
-    // 补偿回滚:任务行 + 已插入的会话行一起清掉,不留半截任务(审查实测:UNIQUE 炸在
-    // 会话插入后,GET 200 但任务残废、重试永远 409)。只清自己建的行——任务行没插成
-    // (taskRowInserted=false)说明库里那行属于别的导入,动不得。git 分支/worktree/
-    // 已写盘文件的残留无害——重试会原样覆盖。
     let rollbackFailed = false;
-    if (taskRowInserted) {
+    if (committed) {
       try {
-        if (freeWorkflowRows.rounds.length) {
-          await db.delete(freeReviewRounds)
-            .where(inArray(freeReviewRounds.runId, [...new Set(freeWorkflowRows.rounds.map((r) => r.runId))]));
-        }
-        await db.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
-        await db.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
-        await db.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
-        await db.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
-        await db.delete(scheduledMessages).where(eq(scheduledMessages.taskId, m.task.id));
-        await db.delete(sessions).where(eq(sessions.taskId, m.task.id));
-        await db.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, m.task.id));
-        await db.delete(tasks).where(eq(tasks.id, m.task.id));
+        await db.transaction(async tx => {
+          if (freeWorkflowRows.discussions?.length) await clearDiscussions(tx, m.task.id);
+          if (freeWorkflowRows.rounds.length) {
+            await tx.delete(freeReviewRounds)
+              .where(inArray(freeReviewRounds.runId, [...new Set(freeWorkflowRows.rounds.map((r) => r.runId))]));
+          }
+          await tx.delete(freeReviewRuns).where(eq(freeReviewRuns.taskId, m.task.id));
+          await tx.delete(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, m.task.id));
+          await tx.delete(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, m.task.id));
+          await tx.delete(reviewAdvices).where(eq(reviewAdvices.taskId, m.task.id));
+          await tx.delete(scheduledMessages).where(eq(scheduledMessages.taskId, m.task.id));
+          await tx.delete(sessions).where(eq(sessions.taskId, m.task.id));
+          await tx.delete(acceptGateRuns).where(eq(acceptGateRuns.taskId, m.task.id));
+          await tx.delete(tasks).where(eq(tasks.id, m.task.id));
+        });
       } catch { rollbackFailed = true; /* 没有更好的办法,如实上报,让源机保留 pending */ }
     }
     // 本次导入建出来的 worktree/分支也一并收掉:接力宣告失败,本机就不该留下一份

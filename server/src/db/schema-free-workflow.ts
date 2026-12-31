@@ -252,7 +252,7 @@ export const freeReviewDebates = sqliteTable(
     kind: text("kind").notNull().default("review"),
     /** 讨论：用户发起时写的那句话。 */
     topic: text("topic"),
-    /** 讨论：各方，按发言顺序（JSON，`DiscussionParticipant[]`）；主执行器的配置也是发起那一刻的。 */
+    /** 讨论：各方，按发言顺序（JSON，`DiscussionParticipant[]`），与任务执行器分开。 */
     participants: text("participants"),
     /** 讨论：发起时附的图和文件（JSON，路径数组）。各方第一段都带上。 */
     attachments: text("attachments"),

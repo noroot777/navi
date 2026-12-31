@@ -1,7 +1,7 @@
 import type { AgentType, DiscussionRounds, Task } from "@navi/shared";
 import type { CreateReviewChoice } from "@navi/shared/review-on-create";
 import type { RemoteBranch } from "@navi/shared/task-branch";
-import { DISCUSSION_ROUND_CHOICES, MAX_DISCUSSION_GUESTS, discussionRoundsOf } from "@navi/shared/discussion";
+import { DISCUSSION_ROUND_CHOICES, DISCUSSION_SIZE, discussionRoundsOf } from "@navi/shared/discussion";
 import type { DockChoice } from "./ReplyDock.tsx";
 import type { MentionTarget } from "./mentionPicker.ts";
 import { sourceWorktreeBranch } from "./taskDerivation.ts";
@@ -10,8 +10,7 @@ import { sourceWorktreeBranch } from "./taskDerivation.ts";
  * 回复框里 `@` 了一个人：叫谁、来做什么、（派出去时）从哪开工。纯逻辑，组件与回归都从这里取。
  *
  * - 问一句：现在就有的一次性召唤——这一条消息由它在这条任务里答，下一条回到原来的执行器；
- * - 讨论：它（可以再叫一个，三方）和这条任务的执行器各写一段、再来回几轮，最后这条任务的执行器在主会话里
- *   回一段合稿（server/src/discussion.ts）。各方都只说话不改文件；这条任务原来什么状态，说完还是什么状态；
+ * - 讨论：选定两位讨论者，分别在独立会话里发言，结束后将双方最终意见交给任务执行器。
  * - 派出去：开一条新任务交给它，带着这场对话到此为止的背景，挂在这条任务名下（dispatchedBy）。
  *   这条任务的智能体不被叫醒、不占回合，所以它在跑时也能派。
  *
@@ -24,7 +23,7 @@ export const CALL_VERBS: readonly CallVerb[] = ["ask", "discuss", "dispatch"];
 export type DispatchBase = "here" | "trunk" | `remote:${string}`;
 
 /**
- * `target` 是胶囊上那个人；讨论时可以再叫一个（`others`，三方），问一句和派出去只认 `target`，离开讨论就清掉。
+ * `target` 是胶囊上那个人；讨论时可以再叫一个（`others`，第二位），问一句和派出去只认 `target`，离开讨论就清掉。
  * `rounds` 是讨论来回几轮（记着上次的选择）。`review` 是派出去的新任务谁来审，缺省 = 默认审查者
  * （shared/src/review-on-create.ts）；新建框里叫人不派出去，用不到它。
  */
@@ -47,7 +46,7 @@ export const CALL_COPY: Record<CallVerb, {
   },
   discuss: {
     label: "讨论",
-    tip: "它和这里的执行器各说各的、再来回几段，最后这里的执行器给你一份合稿。两边都只说话，不改文件。",
+    tip: "两位讨论者独立讨论，不改文件。双方的最终意见会交给任务执行器。",
     send: () => "开始讨论",
     placeholder: () => "要讨论什么…",
   },
@@ -95,7 +94,7 @@ export function callChoices(self: boolean, ability: CallAbility): DockChoice<Cal
 
 // —— 讨论：和谁（胶囊第一段，多选）、几轮（最后一段，点一下换一档） ——
 
-/** 讨论里叫了的全部的人（不含这条任务自己的执行器），按叫的先后。 */
+/** 按选定的先后发言。 */
 export function discussPeople(call: Pick<ReplyCall, "target" | "others">): MentionTarget[] {
   return [call.target, ...call.others];
 }
@@ -103,7 +102,7 @@ export function discussPeople(call: Pick<ReplyCall, "target" | "others">): Menti
 /** 同一 CLI 可以占多个位置，增删和配置都按位置处理。 */
 export function editDiscussPerson(call: ReplyCall, index: number, person: MentionTarget | null): ReplyCall {
   const people = discussPeople(call);
-  if (index < 0 || index > people.length || index >= MAX_DISCUSSION_GUESTS) return call;
+  if (index < 0 || index > people.length || index >= DISCUSSION_SIZE) return call;
   if (person) people[index] = person;
   else if (people.length > 1 && index < people.length) people.splice(index, 1);
   else return call;

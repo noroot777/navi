@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Context, Hono } from "hono";
 import { parseSessionOutput } from "@navi/shared/session-output";
 import { sideChatTitle } from "@navi/shared/chat";
+import { executorSessionsOf } from "../session-role.js";
 import { db } from "../db/index.js";
 import { chatContextEntries, chatMessages, chatRooms, sessions, tasks } from "../db/schema.js";
 import { actorOf, ownerIdOf } from "../auth/context.js";
@@ -33,7 +34,7 @@ const SNAPSHOT_MEMORY_LIMIT = 64 * 1024 * 1024;
 
 export async function sideChatHistory(task: typeof tasks.$inferSelect) {
   const history = [{ role: "user", author: "原始任务", body: `${task.title}\n\n${task.body}` }];
-  const rows = await db.select().from(sessions).where(eq(sessions.taskId, task.id)).orderBy(asc(sessions.startedAt), asc(sessions.id));
+  const rows = await db.select().from(sessions).where(executorSessionsOf(task.id)).orderBy(asc(sessions.startedAt), asc(sessions.id));
   let total = Buffer.byteLength(history[0]!.body);
   if (total > SNAPSHOT_MEMORY_LIMIT) throw new Error("主任务正文超过 64 MB，一次读进内存会拖垮服务；请从指定回复派生任务继续讨论。");
   for (const session of rows) {

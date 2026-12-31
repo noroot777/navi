@@ -96,7 +96,7 @@ export async function settlementHooks(
   // 顾问那一轮最先收：它不是任务的执行，也不是审查，后面几条都不该看见它。
   if (await settleAdviceTurn(taskId, role, ending)) return;
   // 讨论的每一段（连同合稿）都是旁路回合，排在审查那一路之前收：交给它会被当成普通回合去消费预约、推审查链。
-  if (await settleDiscussionTurn(taskId, turnOk, role)) return;
+  if (await settleDiscussionTurn(taskId, turnOk, role, ending)) return;
   const handled = await handleFreeWorkflowSettlement(taskId, status, confirmedDone, turnOk, role, exitObserved, executionFailed);
   await adviceAfterExecutorTurn(taskId, role, turnOk);
   if (handled) return;

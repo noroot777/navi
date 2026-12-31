@@ -44,7 +44,7 @@ export function useMessageDelete(item: DeletableItem) {
     <ConfirmDialog
       title={discussionId ? "删除这场讨论？" : "删除这条消息？"}
       message={discussionId
-        ? "你发起时写的那一句、各方每一段发言和合稿一起删掉，无法恢复，智能体之后也读不到：下一轮会换一条新的会话，只带着删除后留下的记录继续。"
+        ? "讨论话题、全部发言和结果将一起删除，无法恢复。"
         : "删除后无法恢复，智能体之后也读不到它：下一轮会换一条新的会话，只带着删除后留下的记录继续。"}
       confirmLabel="删除"
       danger

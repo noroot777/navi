@@ -1,10 +1,10 @@
-// 讨论每一段、以及说完之后那段合稿交给各方的话（server/src/discussion.ts 里起回合时用）。
+// 讨论每一段交给各方的话（server/src/discussion.ts 里起回合时用）。
 //
 // 做法搬自原讨论模式（duet/prompts.ts），那边已经想清楚的三样照搬：
 //   · 第一轮各写各的——两份真正独立的看法才是后面讨论的原料，所以这一段不给别人的发言，还明说别去翻实时记录；
 //     讨论之前的背景改读发起时截下的那几份副本（discussion-background.ts），各方拿到的是同一份；
 //   · 之后每一段先吸收、再补强、最后给出此刻的完整看法：目标是合出更好的方案，不是驳倒对方；
-//   · 谈拢不是举手了事：只有「我此刻的看法和各方最新的一致」才算，真实分歧要保留，合稿如实写。
+//   · 谈拢不是举手了事：只有「我此刻的看法和各方最新的一致」才算，真实分歧要保留。
 // 不同的只有交卷方式：表态不再写成三行暗号让程序去解析，而是交卷时的一格 `agreed`（审查辩论那一套，
 // 发言只认 debate_reply 那次调用）。
 import { join } from "node:path";
@@ -18,9 +18,8 @@ export type SpokenSegment = { seq: number; speaker: string; statement: string };
 const names = (people: readonly DiscussionParticipant[]) => people.map(discussionName).join("、");
 
 function framing(input: { taskId: string; topic: string; order: readonly DiscussionParticipant[]; rounds: DiscussionRounds }): string {
-  const host = input.order.find((item) => item.host)!;
-  const guests = input.order.filter((item) => !item.host);
-  return `【讨论】用户在这条任务里叫了 ${names(guests)}，和这条任务的执行器 ${discussionName(host)} 一起讨论一件事（${discussionRoundsLabel(input.rounds)}，各方轮流说，最后由 ${discussionName(host)} 写一份合稿给用户）。\n` +
+  return `【讨论】${names(input.order)} 按顺序发言（${discussionRoundsLabel(input.rounds)}）。你只在独立的讨论会话中提供意见，不承担这条任务的执行。\n` +
+    "讨论结束后，任务执行器会收到双方各自最后一次发言。每次都写出完整建议、理由和仍有的分歧，即使同意也不要只说同意。\n" +
     `任务：${input.taskId}\n\n` +
     `=== 用户要讨论的 ===\n${input.topic.trim()}\n\n`;
 }
@@ -48,7 +47,7 @@ function backgroundText(files: readonly BackgroundFile[]): string {
     "\n";
 }
 
-/** 本场前面各段的完整发言（含你自己的）：第二轮起、合稿之前给。 */
+/** 本场前面各段的完整发言（含你自己的）：第二轮起给。 */
 const spokenText = (record: string | null) => record
   ? `本场前面各段的完整发言（含你自己说过的）都在这份只读记录里：${record}。你的上下文里如果没有前面那几段，先读它。\n\n`
   : "";
@@ -94,31 +93,4 @@ export function discussionSegmentPrompt(input: {
   return head + body + SPEAK_ONLY + "\n\n" +
     `说完调用 debate_reply(taskId="${input.taskId}", summary="<一句人话>", statement="<你这一段的完整发言>"${blind ? "" : "[, agreed=true]"}) 交卷，然后结束回合。` +
     "发言只认这次调用，写在输出里的不算；没交卷这场讨论会按「没说话」中止。本回合不要调用 complete_task / report_stage / accept_task。";
-}
-
-/** 说完之后交给这条任务的执行器的话：在主会话里照常回一段，就是合稿。 */
-export function discussionSynthesisPrompt(input: {
-  taskId: string;
-  topic: string;
-  order: readonly DiscussionParticipant[];
-  rounds: DiscussionRounds;
-  agreed: boolean;
-  segments: number;
-  previous: readonly SpokenSegment[];
-  background: readonly BackgroundFile[];
-  record: string | null;
-}): string {
-  const head = input.agreed
-    ? `【讨论说完了 · 写合稿】${names(input.order)} 谈了 ${input.segments} 段，各方表态谈拢了。`
-    : `【讨论说完了 · 写合稿】${names(input.order)} 谈了 ${input.segments} 段，说满了轮数，**还没有谈拢**。`;
-  const latest = input.previous.length
-    ? `\n\n你上一段之后其他各方又说了这些，先读完再写：\n\n${others(input.previous)}`
-    : "";
-  return `${head}\n任务：${input.taskId}\n用户要讨论的：${input.topic.trim()}${latest}\n\n` +
-    backgroundText(input.background) + spokenText(input.record) +
-    "现在照常回复用户一段，这段回复就是这场讨论的合稿，用户只读它：\n" +
-    "1. 结论：融合各方之后的方案（不是你单方的最后一版），关键取舍和理由一并写；\n" +
-    "2. 还留着的分歧：各方立场如实列出，没有就写「无」。没谈拢的绝不写成谈拢了。\n" +
-    "只写合稿本身，不要开场白和客套。这一段同样只说话：不改文件、不提交；不用调 debate_reply，" +
-    "本回合也不要调用 complete_task / report_stage / accept_task。";
 }

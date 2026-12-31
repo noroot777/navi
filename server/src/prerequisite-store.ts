@@ -14,6 +14,7 @@ import { and, asc, eq, inArray, or } from "drizzle-orm";
 import { isAcceptedStage, type TaskStage } from "@navi/shared";
 import { db } from "./db/index.js";
 import { sessions, taskPrerequisiteLaunches, taskPrerequisites, tasks } from "./db/schema.js";
+import { executorSessionsOf } from "./session-role.js";
 import { now } from "./util.js";
 
 type TaskRow = typeof tasks.$inferSelect;
@@ -59,11 +60,11 @@ async function nonOrdinaryKind(task: EdgeTask, known: Map<string, EdgeTask>): Pr
   return parent?.mode === "team" ? "团队执行者" : null;
 }
 
-/** 下游开工了没有：起点按前置定下来过、跑过任何一回合、或者已经不在待办上。 */
+/** 下游开工了没有：起点按前置定下来过、已有执行会话、或者已经不在待办上。 */
 export async function hasLaunched(taskId: string, status?: string): Promise<boolean> {
   if (status && status !== "backlog") return true;
   if ((await launchRecord(taskId))?.launchedAt) return true;
-  return (await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.taskId, taskId)).limit(1)).length > 0;
+  return (await db.select({ id: sessions.id }).from(sessions).where(executorSessionsOf(taskId)).limit(1)).length > 0;
 }
 
 /** 从 `from` 沿「建在…上面」往前走，走得到 `target` 就说明加上 target → from 这条边会成环。 */

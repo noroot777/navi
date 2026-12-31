@@ -3,7 +3,7 @@
 // ① 发起那一刻的共同背景：把本任务现有的每一份对话记录截一份只读副本。被叫来的人得知道讨论之前聊过什么、
 //    用户补过哪些约束，可本任务那几份实时的 .md（peer-context.ts 告诉它的路径）在第一轮里就会写进本场别人刚说的
 //    第一段——读了就不是「各写各的」，不读又拿不到背景。副本截在第一段起跑之前，之后不再变。
-// ② 第二轮起每一段之前、以及合稿之前：本场前面各段的完整发言（含它自己说过的）。
+// ② 第二轮起每一段之前：本场前面各段的完整发言（含它自己说过的）。
 //
 // 两样都**整份交给每一方**，不按「同一种执行器就记得自己说过什么」裁掉它自己那份：同一种执行器在这一轮未必接上了
 // 原来那条 CLI 会话（会话失效重开、换了配置目录、任务从别的机器搬过来，见 turn-session-pick.ts）。读不到的历史
@@ -12,7 +12,7 @@ import { chmodSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { chmod, copyFile, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseSessionSpans } from "@navi/shared/session-output";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, ne } from "drizzle-orm";
 import { db } from "./db/index.js";
 import { freeReviewDebates, sessions } from "./db/schema.js";
 import { RUNS_DIR } from "./paths.js";
@@ -27,7 +27,7 @@ export const dirOf = (taskId: string, discussionId: string) => join(RUNS_DIR, ta
 /** 截下本任务此刻的全部对话记录。还没有对话（从没跑过）就是空的；拷不出来就抛，讨论不开。 */
 export async function snapshotDiscussionBackground(taskId: string, discussionId: string): Promise<BackgroundFile[]> {
   const rows = await db.select({ id: sessions.id, agentType: sessions.agentType, role: sessions.role })
-    .from(sessions).where(eq(sessions.taskId, taskId)).orderBy(asc(sessions.startedAt));
+    .from(sessions).where(and(eq(sessions.taskId, taskId), ne(sessions.role, "discussion"))).orderBy(asc(sessions.startedAt));
   const dir = join(dirOf(taskId, discussionId), "background");
   const files: BackgroundFile[] = [];
   for (const row of rows) {
@@ -109,7 +109,7 @@ export function syncBackgroundCopies(paths: readonly string[], liveRaw: string):
 export type SpokenRecordSegment = { seq: number; speaker: string; statement: string };
 
 /**
- * 本场到此为止各段的完整发言，写成一份只读文件交给接下来那一段（`label` 区分是第几段之前 / 合稿之前）。
+ * 本场到此为止各段的完整发言，写成一份只读文件交给接下来那一段。
  * 第一轮各写各的，不写这一份。没有说过的话（不该发生）回 null。
  */
 export async function writeSpokenRecord(

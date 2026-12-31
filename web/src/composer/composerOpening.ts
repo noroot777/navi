@@ -1,7 +1,6 @@
 // 新建框里 `@` 了一个人：任务建好之后第一回合怎么起。任务还是胶囊上那个执行器的，被叫的人只管开头这一下：
 // - 问一句：第一句交给他答（同回复框的一次性召唤，api.replyTask 带 agent），下一句回到这条任务自己的执行器；
-// - 讨论：以一场讨论开头（同回复框的讨论，server/src/discussion.ts），各方是这条任务的执行器加被叫的人，
-//   说完由这条任务的执行器在主会话里写合稿。
+// - 讨论：以一场讨论开头（同回复框的讨论，server/src/discussion.ts），讨论双方独立选择。
 // 没有「派出去」：要他来跑这条任务，在胶囊上选他就是了。
 import type { Task } from "@navi/shared";
 import { api } from "../lib/api.ts";
@@ -40,7 +39,7 @@ export function composerOpening(call: ReplyCall, { body, fork, attachments }: {
           reasoningEffort: person.reasoningEffort,
         })),
       }),
-      started: `任务已创建，和 ${people.map((person) => person.agent).join("、")} 的讨论开始了`,
+      started: `任务已创建，讨论已开始`,
       what: "这场讨论",
     };
   }

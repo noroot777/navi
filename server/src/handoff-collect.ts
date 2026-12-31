@@ -7,6 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { NAVI_TURN_IDENTITY_PATH_DIR } from "@navi/shared/mcp";
+import { collectDiscussions } from "./handoff-discussions.js";
 import { collectAdvices } from "./advice/handoff.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewerProfiles, tasks } from "./db/schema.js";
@@ -122,11 +123,11 @@ export async function collectSessionFiles(
   const found = new Set<string>();
   const notes: string[] = [];
   for (const s of rows) {
-    if (!s.cliSessionId) continue;
+    if (s.role === "discussion" || !s.cliSessionId) continue;
     // 删过消息的会话:原生会话文件里还记着删掉的原话,不能随任务搬走(conversation-redact.ts)。
     // 对端拿删除后的 .md 重建上下文,效果与本机下一回合一样。
     if (s.contextRebuildAt) {
-      notes.push(`会话 ${s.id}:删过消息,旧的 CLI 会话不随任务迁移,对端下一回合按删除后的记录重建`);
+      notes.push(`会话 ${s.id} 待重建（例如删过消息或切换了不兼容的模型），旧的 CLI 会话不随任务迁移，对端下一回合按现有记录重建`);
       continue;
     }
     let abs: string | null = null;
@@ -339,12 +340,12 @@ export async function packGitState(
  * 证据文件(report.md/截图)不在这里收:它们躺在 data/runs/<taskId>/free-review/ 下,
  * 已经被 collectRunArtifacts 整棵搬走——所以 run id 必须原样带走,换了就对不上。
  */
-export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWorkflowPayload | null> {
+export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWorkflowPayload> {
   const [stateRow] = await db.select().from(freeWorkflowStates).where(eq(freeWorkflowStates.taskId, taskId));
   const runRows = await db.select().from(freeReviewRuns).where(eq(freeReviewRuns.taskId, taskId));
   const eventRows = await db.select().from(freeWorkflowEvents).where(eq(freeWorkflowEvents.taskId, taskId));
   const advices = await collectAdvices(taskId);
-  if (!stateRow && !runRows.length && !eventRows.length && !advices.length) return null;
+  const discussions = await collectDiscussions(taskId);
 
   const roundRows = runRows.length
     ? await db.select().from(freeReviewRounds).where(inArray(freeReviewRounds.runId, runRows.map((r) => r.id)))
@@ -420,6 +421,6 @@ export async function collectFreeWorkflow(taskId: string): Promise<HandoffFreeWo
     events: eventRows
       .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
       .map((e) => ({ kind: e.kind, source: e.source, detail: e.detail, occurredAt: e.occurredAt })),
-    advices,
+    advices, discussions,
   };
 }

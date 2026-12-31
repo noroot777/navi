@@ -15,7 +15,9 @@
 //
 // V1 明确不做:team/duet 模式。跨机器的身份与鉴权见 handoff-identity.ts(本机身份)、
 // handoff-peer-client.ts(出站核对对端)、handoff-peers.ts(入站审批)。
+import { isExecutorSession } from "./session-role.js";
 import { hostname } from "node:os";
+import { collectDiscussions, discussionUploadTexts } from "./handoff-discussions.js";
 import { exportHandoffMessages } from "./handoff-messages.js";
 import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
@@ -246,7 +248,7 @@ export async function preflightHandoff(
     ? ping.projects.find((p) => p.isRepo && base(p.repoPath) === localBase) ?? null
     : null;
   const rows = await db.select().from(sessions).where(eq(sessions.taskId, taskId));
-  const withCli = rows.filter((s) => s.cliSessionId);
+  const withCli = rows.filter((s) => s.cliSessionId && s.role !== "discussion");
   const { found, notes } = await collectSessionFiles(rows, expandHome(project.repoPath), true);
   if (returnContext && !taskScopedReturn) {
     notes.push("原机没有可用的任务存档，已切换为普通接力；需要原机批准当前机器后才能移回");
@@ -287,6 +289,7 @@ export async function preflightHandoff(
     task.body, task.resumePrompt ?? "", task.question ?? "",
     ...pendingMsgs.flatMap((x) => [x.text, x.attachments]),
   ];
+  uploadTexts.push(...discussionUploadTexts(await collectDiscussions(taskId)));
   uploadTexts.push(...await collectRunArtifactTexts(taskId, notes));
   // 盘点也过授权闸:对话框里报的数字必须就是真会带走的那批(uploads.ts readableUploads)。
   const uploads = await collectUploads(
@@ -442,7 +445,7 @@ export async function exportHandoff(
         .where(and(eq(scheduledMessages.taskId, taskId), eq(scheduledMessages.status, "pending"))))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       const scheduleRow = (await db.select().from(schedules).where(taskRerunSchedule(taskId))).at(0);
-      const sourceWorkspace = rows.at(-1)?.cwd
+      const sourceWorkspace = rows.findLast(isExecutorSession)?.cwd
         ?? (task.useWorktree ? worktreePathFor(project.repoPath, taskId) : expandHome(project.repoPath));
 
       let gitState: HandoffManifest["git"] = null;
@@ -473,6 +476,7 @@ export async function exportHandoff(
           task.body, task.resumePrompt ?? "", task.question ?? "",
           task.questionOptions ?? "", task.questionItems ?? "", task.questionHistory ?? "",
           (await exportSuggestions(task)).dispatchSuggestions ?? "",
+          ...discussionUploadTexts(freeWorkflow.discussions),
           ...pendingMsgs.flatMap((x) => [x.text, x.attachments]),
           ...[...sessionFiles, ...artifacts]
             .filter((f) => isTextRel(f.rel))
@@ -500,6 +504,8 @@ export async function exportHandoff(
         task: await manifestTask({ ...task, deliverables }),
         sessions: rows.map((s) => ({
           id: s.id, role: s.role, agentType: s.agentType, executor: s.executor,
+          discussionGuestId: s.discussionGuestId, turnSummoned: s.turnSummoned,
+          discussionReceipts: s.discussionReceipts,
           turnModel: s.turnModel, turnReasoningEffort: s.turnReasoningEffort,
           worktreePath: s.worktreePath, branch: s.branch, cwd: s.cwd,
           ...handoffSessionContext(s, found.has(s.id)),
@@ -629,7 +635,7 @@ export async function exportHandoff(
           .catch(() => notes.push("对端身份没能记进设置(接力本身已成功),下次仍按首次配对处理"));
         notes.push(`已记住目标机身份指纹 ${peer.short};以后这个地址换了机器,接力会当场拦下`);
       }
-      const latest = rows.at(-1);
+      const latest = rows.findLast(isExecutorSession);
       if (latest) {
         const line = {
           t: "system" as const, agent: latest.agentType, by: "system" as const, at: now(),

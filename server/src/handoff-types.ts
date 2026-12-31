@@ -181,6 +181,8 @@ export interface HandoffFreeWorkflowState {
 }
 
 export interface HandoffFreeWorkflowPayload {
+  // 旧版没有该字段；新版即使全部删除也传空数组。
+  discussions?: import("./handoff-discussions.js").HandoffDiscussion[];
   state: HandoffFreeWorkflowState | null;
   runs: HandoffFreeReviewRun[];
   events: HandoffFreeWorkflowEvent[];
@@ -189,6 +191,9 @@ export interface HandoffFreeWorkflowPayload {
 }
 
 export interface HandoffSessionRow {
+  discussionGuestId?: string | null;
+  discussionReceipts?: string | null;
+  turnSummoned?: boolean | null;
   id: string;
   role: string;
   agentType: string;

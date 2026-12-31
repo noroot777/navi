@@ -48,6 +48,7 @@ import { TaskReplyRail } from "./TaskReplyRail.tsx";
 import { useTaskReplyActions } from "./TaskReplyActions.tsx";
 import { useWaitingTitle } from "./useWaitingTitle.ts";
 import { FreeReviewDialog } from "../free-workflow/FreeReviewDialog.tsx";
+import { hasConversationContent } from "./conversationDiscussionRows.ts";
 import { discussionDrawerKey } from "../free-workflow/DiscussionRecord.tsx";
 import { useAdviceDock } from "../free-workflow/AdviceDock.tsx";
 import { adviceBubbleActions } from "../free-workflow/adviceBubbleActions.ts";
@@ -169,7 +170,7 @@ export function TaskDetail({
     () => conversationToMarkdown(conversation.items, task),
     [conversation.items, task],
   );
-  const hasConversation = conversation.sessions.length > 0 || conversation.items.length > 0;
+  const hasConversation = hasConversationContent(conversation, free.state?.discussions);
   const postMergeTarget = task.stage === "accepted" && task.workflowMode === "free"
     && task.acceptedTargetBranch && task.acceptedBaseCommit && task.acceptedMergeCommit
     ? { branch: task.acceptedTargetBranch, baseCommit: task.acceptedBaseCommit, mergeCommit: task.acceptedMergeCommit }

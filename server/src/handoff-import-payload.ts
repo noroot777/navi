@@ -26,6 +26,7 @@ import { codexHome } from "./executors/codex-rollout.js";
 import { assertWorktreeHeadCanAdvance, untrackedOverwriteConflicts } from "./handoff-worktree-safety.js";
 import { execFileText as exec } from "./exec.js";
 import { validateWaitOrigins } from "./handoff-wait.js";
+import { validateDiscussions } from "./handoff-discussions.js";
 import { validateGatePayload } from "./handoff-accept-gate.js";
 import { validateSuggestionPayload } from "./handoff-suggestions.js";
 
@@ -66,6 +67,7 @@ export function validate(input: unknown): HandoffManifest {
   const t = m.task;
   if (!t || !isStr(t.id) || !/^[A-Za-z0-9_-]{6,64}$/.test(t.id)) throw new HandoffError("task.id 非法");
   validateGatePayload(m);
+  validateDiscussions(m.freeWorkflow?.discussions);
   if (!isStr(t.title) || !isStr(t.body) || !isStr(t.createdAt)) throw new HandoffError("task 关键字段缺失");
   validateWaitOrigins(t.waitOrigins);
   validateSuggestionPayload(t);

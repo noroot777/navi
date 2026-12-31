@@ -1,3 +1,4 @@
+import { isDiscussionPair } from "@navi/shared/discussion";
 import type { TaskDiscussion } from "@navi/shared";
 import type { ConversationItem } from "./conversationModel.ts";
 import type { ConversationDebateFeedRow } from "./conversationDebateRows.ts";
@@ -25,6 +26,12 @@ export type ConversationDiscussionRow = {
   startedAt: string | null;
   endedAt: string | null;
 };
+
+export function hasConversationContent(
+  conversation: { sessions: readonly unknown[]; items: readonly unknown[] }, discussions?: readonly TaskDiscussion[] | null,
+) {
+  return !!(conversation.sessions.length || conversation.items.length || discussions?.length);
+}
 
 const SYNTHESIS_PROMPT = /^【讨论说完了 · 写合稿】/;
 
@@ -70,6 +77,7 @@ export function conversationDiscussionRows(
     if (note?.phase === "start") {
       flush();
       const discussion = records.get(note.id) ?? null;
+      records.delete(note.id);
       open = {
         kind: "discussion-lane",
         id: `discussion-lane:${note.id}`,
@@ -93,5 +101,14 @@ export function conversationDiscussionRows(
     if (note?.phase === "end") flush();
   }
   flush();
+  // 新建任务第一段起跑之前可能还没有任何会话可写。按讨论本身的时间补位，起点到达后仍用同一个 key。
+  for (const discussion of records.values()) {
+    if (!isDiscussionPair(discussion.participants)) continue;
+    const index = out.findIndex(row => ((row.kind === "item" ? row.item.at : row.startedAt) ?? "") > discussion.startedAt);
+    out.splice(index < 0 ? out.length : index, 0, {
+      kind: "discussion-lane", id: `discussion-lane:${discussion.id}`, discussion, items: [],
+      startedAt: discussion.startedAt, endedAt: discussion.finishedAt,
+    });
+  }
   return out;
 }

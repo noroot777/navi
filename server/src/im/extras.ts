@@ -1,6 +1,7 @@
 // 卡片上那几句要现读的事实：失败卡的出错提示、闸口卡的两份结论。只读、读不到就不写，
 // 不让一次读盘失败挡住卡片本身。
-import { desc, eq } from "drizzle-orm";
+import { executorSessionsOf } from "../session-role.js";
+import { desc } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { sessions } from "../db/schema-sessions.js";
 import { shownAtGate } from "../duet/gate-version.js";
@@ -12,7 +13,7 @@ import type { TaskView } from "./attention.js";
 
 async function failureNotice(taskId: string): Promise<string | null> {
   const session = (await db.select({ id: sessions.id, turnStartedAt: sessions.turnStartedAt }).from(sessions)
-    .where(eq(sessions.taskId, taskId)).orderBy(desc(sessions.startedAt)).limit(1)).at(0);
+    .where(executorSessionsOf(taskId)).orderBy(desc(sessions.startedAt)).limit(1)).at(0);
   if (!session) return null;
   const outcome = await turnOutcome(session.id, session.turnStartedAt);
   const notices = failedTurnNotices(await readRecentTraceEntries(taskId, session.id), { turnStartedAt: session.turnStartedAt, outcome });

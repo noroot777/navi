@@ -1,4 +1,4 @@
-// 删过消息的会话，下一轮换一条新的 CLI 会话接着干：这里把删除之后留下的 .md 重建成历史，
+// 删过消息或模型不能回放旧工具调用时，下一轮换一条新的 CLI 会话：这里把当前 .md 重建成历史，
 // 当作那一轮的前言（删除本体在 conversation-redact.ts，接线在 orchestrator.ts 的 reseed）。
 //
 // 只重建「说过的话」：真人与后端代发的输入、哨兵的自动输入、agent 的回复、说给 agent 听的
@@ -56,9 +56,9 @@ export async function reseedHistory(taskId: string, sessionId: string, taskBody:
   }
   const omitted = blocks.length - kept.length;
   return [
-    "【上下文已重建】用户删除了这条会话里的部分消息。为了让被删的内容不再影响你，这一轮起你在一条新的 CLI 会话里继续："
-      + "下面是删除之后留下的对话记录（只有说过的话，当时的工具调用细节不在其中，需要时请重新查看工作目录的现状）。"
-      + "被删除的内容当作从未出现过，不要打听或试图还原。",
+    "【上下文已重建】这一轮起你在一条新的 CLI 会话里继续。下面是现有的对话记录，"
+      + "不含当时的工具调用细节，需要时请重新查看工作目录的现状。"
+      + "如果有被删除的内容，当作从未出现过，不要打听或试图还原。",
     "",
     "<task-brief>",
     taskBody.trim(),

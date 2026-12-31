@@ -1,5 +1,6 @@
 // 「运行/重试/队列推进」时选 resume 还是 fresh（从 orchestrator.ts 拆出，纯行数拆分）。
 // 依赖方向单向：这里 import orchestrator，orchestrator 不回头 import 这里。
+import { isExecutorSession } from "./session-role.js";
 import { eq } from "drizzle-orm";
 import type { AgentType } from "@navi/shared";
 import type { InputAcceptance } from "./executors/types.js";
@@ -179,7 +180,7 @@ async function resumeOrRunClaimedTask(taskId: string, opts: ResumeOptions): Prom
     actingUserId: acting ?? null,
   })) return;
   const prev = (await db.select().from(sessions).where(eq(sessions.taskId, taskId)))
-    .filter((s) => s.agentType === agent)
+    .filter((s) => s.agentType === agent && isExecutorSession(s))
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     .at(0);
   // 删过消息的会话(contextRebuildAt)即便 cliSessionId 已置空(接力导入、会话失效)也走续聊:

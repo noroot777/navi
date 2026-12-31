@@ -15,6 +15,10 @@ export const sessions = sqliteTable("sessions", {
   taskId: text("task_id").notNull(),
   role: text("role").notNull(),
   discussionGuestId: text("discussion_guest_id"),
+  // 当前 CLI 上下文已收到的讨论 id，以及本轮成功后才生效的新一份名单。
+  discussionReceipts: text("discussion_receipts"),
+  discussionPending: text("discussion_pending"),
+  turnSummoned: integer("turn_summoned", { mode: "boolean" }),
   agentType: text("agent_type").notNull(),
   executor: text("executor").notNull(),
   // 这一轮真正跑的**执行器 profile 主键**，以及生效的 model/思考强度。上面那个
@@ -96,11 +100,11 @@ export const sessions = sqliteTable("sessions", {
    */
   upstreamStalledSince: text("upstream_stalled_since"),
   /**
-   * 用户删过这条会话里的消息、而 CLI 那条会话还记着原话（ISO 时刻；null = 没有）。
+   * 需要重建会话的时刻（删除消息、跨模型历史不兼容等；null = 没有）。
    *
-   * 非空时下一轮**不** `--resume` 旧 CLI 会话：同一行上开一条新的，把删除之后的 .md 重建成
+   * 非空时下一轮**不** `--resume` 旧 CLI 会话：同一行上开一条新的，把现有的 .md 重建成
    * 历史喂进去（orchestrator.ts 的 reseed、history-reseed.ts）。新会话成功跑完一整轮才清回
-   * null（single-run.ts 回合收尾），失败/被停就留着、下一轮再重建。写入端 conversation-redact.ts。
+   * null（single-run.ts 回合收尾），失败/被停就留着、下一轮再重建。
    */
   contextRebuildAt: text("context_rebuild_at"),
   /**

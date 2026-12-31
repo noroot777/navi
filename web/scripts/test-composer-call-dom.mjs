@@ -97,7 +97,7 @@ try {
   await page.getByRole("option", { name: /@claude/ }).click();
   assert.equal(await key("claude", "讨论").getAttribute("aria-pressed"), "true");
   assert.equal(await key("claude", "问一句").getAttribute("aria-disabled"), "true");
-  assert.equal(await send.isDisabled(), true, "换模型之前不能用相同配置创建讨论");
+  assert.equal(await send.isDisabled(), true, "需要选择第二位讨论者");
   await page.getByRole("button", { name: "不叫 claude 了" }).click();
   await call("看一下这个改法 ", "codex");
   assert.equal(await objective.inputValue(), "看一下这个改法 ", "@codex 是指令不是内容，从正文里摘掉");
@@ -146,6 +146,9 @@ try {
   // ③ 讨论：普通任务 + 一场讨论开头；附件跟着话题走。
   await call("比较两种缓存方案 ", "codex");
   await key("codex", "讨论").click();
+  await page.getByRole("button", { name: /^和谁讨论：codex/ }).click();
+  await page.getByRole("button", { name: "添加 claude" }).click();
+  await page.keyboard.press("Escape");
   assert.equal(await key("codex", "讨论").getAttribute("aria-pressed"), "true");
   await page.locator('[aria-label^="一起讨论的智能体："]').first().waitFor();
   await page.locator(".studio-card input[type=file]").setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from("png") });
@@ -160,10 +163,10 @@ try {
   assert.equal(first.kind, "discussions", "讨论的第一回合是一场讨论");
   assert.equal(first.task, "task-2");
   assert.equal(first.body.topic, "比较两种缓存方案");
-  assert.deepEqual(first.body.guests.map((guest) => guest.agentType), ["codex"], "各方是被叫的人（加任务自己的执行器）");
+  assert.deepEqual(first.body.guests.map((guest) => guest.agentType), ["codex", "claude"], "两位显式指定，允许与执行器同模型");
   assert.deepEqual(first.body.attachments, ["/tmp/uploads/shot.png"], "附件跟着话题走");
   assert.deepEqual(rest, [], "讨论不再另起 run 或 reply");
-  await page.getByText("提示：任务已创建，和 codex 的讨论开始了").waitFor();
+  await page.getByText("提示：任务已创建，讨论已开始").waitFor();
 
   // ⑥ 问一句的第一回合没被接下：任务建好了，字和叫的人都在，面板不收；再按一次只重发给那一条。
   await objective.waitFor();
@@ -190,6 +193,9 @@ try {
   await objective.waitFor();
   await call("第四条要讨论的 ", "codex");
   await key("codex", "讨论").click();
+  await page.getByRole("button", { name: /^和谁讨论：codex/ }).click();
+  await page.getByRole("button", { name: "添加 claude" }).click();
+  await page.keyboard.press("Escape");
   failOpenings = 1;
   start = requests.length;
   await send.click();
@@ -202,9 +208,12 @@ try {
   assert.equal(await objective.inputValue(), "第四条要讨论的 ");
   assert.equal(await key("codex", "讨论").getAttribute("aria-pressed"), "true", "重开面板叫的人还在");
   await send.click();
-  await page.getByText("提示：任务已创建，和 codex 的讨论开始了").nth(1).waitFor();
+  await page.getByText("提示：任务已创建，讨论已开始").nth(1).waitFor();
   assert.deepEqual(since(start).map((item) => [item.kind, item.task]), [["create", undefined], ["discussions", "task-4"], ["discussions", "task-4"]],
     "讨论也只建一次、对同一条重开");
+  for (const retry of since(start).slice(1)) {
+    assert.deepEqual(retry.body.guests.map(guest => guest.agentType), ["codex", "claude"], "重发保留原两位，不补执行器");
+  }
 
   // ⑧ 叫着人时任务自己的胶囊收着；键盘进来就摆出模型和智能水平，选得了；点智能体那段选完接着开模型。
   await objective.waitFor();

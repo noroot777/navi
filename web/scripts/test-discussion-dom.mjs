@@ -90,35 +90,44 @@ try {
   const send = scope("start").getByRole("button", { name: "开始讨论", exact: true });
   assert.equal(await send.isDisabled(), true, "还没写话题：按不动");
   const rounds = scope("start").getByRole("button", { name: /^来回几轮：/ });
+  assert.equal(await rounds.innerText(), "2 轮");
   assert.match(await rounds.getAttribute("aria-label"), /^来回几轮：2 轮；点击改成3 轮$/, "默认 2 轮");
   await rounds.click();
   assert.match(await rounds.innerText(), /3 轮/, "点一下换一档");
-  assert.equal(await scope("start").getByRole("button", { name: /^模型：/ }).count(), 1, "只叫一个人：中间照旧是他的模型");
   await input("start").fill("幽灵回合锁走哪条路？");
+  assert.equal(await send.isDisabled(), true, "缺另一位，主执行器不会补位");
+  await scope("start").getByRole("button", { name: /^和谁讨论：codex/ }).click();
+  const menu = page.getByRole("dialog", { name: "和谁讨论" });
+  await menu.getByRole("button", { name: "添加 claude" }).click();
+  await page.keyboard.press("Escape");
   await send.click();
   await waitUntil(() => started.length === 1, "发出去");
   assert.deepEqual(started[0], {
     task: "t-start",
-    body: { topic: "幽灵回合锁走哪条路？", attachments: [], rounds: 3, guests: [{ agentType: "codex", executorId: null, model: null, reasoningEffort: null }] },
+    body: { topic: "幽灵回合锁走哪条路？", attachments: [], rounds: 3,
+      guests: ["codex", "claude"].map(agentType => ({ agentType, executorId: null, model: null, reasoningEffort: null })) },
   }, "发出去的是话题、轮数和叫的人");
   await waitUntil(async () => (await input("start").inputValue()) === "", "发完框清空");
   assert.equal(await scope("start").getByRole("button", { name: "开始讨论", exact: true }).count(), 0, "发完不再叫着人");
 
-  // ② 再叫一次：轮数记得上次的；「和谁」那一段再勾一个就是三方。
+  // 再叫一次，双方都和执行器不同。
   await call("start", "", "codex");
   await key("start", "codex", "讨论").click();
   assert.match(await scope("start").getByRole("button", { name: /^来回几轮：/ }).innerText(), /3 轮/, "轮数记得上次选的");
   await scope("start").getByRole("button", { name: /^和谁讨论：codex/ }).click();
-  const menu = page.getByRole("dialog", { name: "和谁讨论" });
   await menu.waitFor();
   await menu.getByRole("button", { name: "添加 claude" }).waitFor();
   await menu.getByRole("button", { name: "添加 gemini" }).click();
+  assert.equal(await menu.locator(".discuss-guest").count(), 2);
+  assert.equal(await menu.getByRole("button", { name: /^添加 / }).count(), 0);
+  assert.doesNotMatch(await menu.innerText(), /主执行器|合稿/);
+  assert.equal(await rounds.innerText(), "3 轮");
   await page.keyboard.press("Escape");
-  assert.match(await scope("start").getByRole("button", { name: /^和谁讨论：/ }).getAttribute("aria-label"), /^和谁讨论：codex、gemini/, "三方");
+  assert.match(await scope("start").getByRole("button", { name: /^和谁讨论：/ }).getAttribute("aria-label"), /^和谁讨论：codex、gemini/, "两方");
   assert.equal(await scope("start").getByRole("button", { name: /^模型：/ }).count(), 0, "叫了两个人：中间不摆一个人的模型");
-  await input("start").fill("三方谈谈");
+  await input("start").fill("两方谈谈");
   await scope("start").getByRole("button", { name: "开始讨论", exact: true }).click();
-  await waitUntil(() => started.length === 2, "三方发出去");
+  await waitUntil(() => started.length === 2, "两方发出去");
   assert.deepEqual(started[1].body.guests.map((guest) => guest.agentType), ["codex", "gemini"]);
 
   // 同一 CLI、同名模型、不同供应商。验证两个选择器的状态和最终请求。
@@ -126,6 +135,7 @@ try {
   await key("start", "codex", "讨论").click();
   await scope("start").getByRole("button", { name: /^和谁讨论：codex/ }).click();
   await menu.getByRole("button", { name: "添加 codex" }).click();
+  assert.equal(await rounds.innerText(), "3 轮");
   assert.equal(await send.isDisabled(), true, "同一套默认配置不能发两份");
   for (const [index, provider] of [[1, "a"], [2, "b"]]) {
     const guest = menu.getByRole("group", { name: `参与者 ${index}：codex` });
@@ -137,13 +147,13 @@ try {
   await scope("start").getByRole("button", { name: /^和谁讨论：codex、codex/ }).click();
   await menu.waitFor({ state: "detached" });
   await send.click();
-  await waitUntil(() => started.length === 3, "同智能体三方发出去");
+  await waitUntil(() => started.length === 3, "同智能体两方发出去");
   assert.deepEqual(started[2].body.guests.map((guest) => [guest.agentType, guest.executorId, guest.model]),
     [["codex", "codex-a", "same-model"], ["codex", "codex-b", "same-model"]]);
   await waitUntil(async () => (await input("start").inputValue()) === "", "同智能体发完清空");
   await call("start", "同类型讨论 ", "claude");
   await key("start", "claude", "讨论").click();
-  assert.equal(await send.isDisabled(), true, "这条任务自己的配置已在讨论中");
+  assert.equal(await send.isDisabled(), true, "同模型也需要选择第二位");
   await scope("start").getByRole("button", { name: "不叫 claude 了" }).click();
 
   // ② `/讨论`：叫上次那个人，停在「讨论」，后面的话留在框里。
@@ -233,7 +243,7 @@ try {
   await pressKey(done, "删除这场讨论");
   const confirm = page.getByRole("dialog", { name: "删除这场讨论？" });
   await confirm.waitFor();
-  assert.match(await confirm.innerText(), /各方每一段发言和合稿一起删掉/, "确认框说清删的是整场");
+  assert.match(await confirm.innerText(), /讨论话题、全部发言和结果将一起删除/, "确认框说清删的是整场");
   await confirm.getByRole("button", { name: "删除", exact: true }).click();
   await waitUntil(async () => (await page.evaluate(() => window.__deleted_done ?? [])).length === 1, "删出去");
   assert.deepEqual(await page.evaluate(() => window.__deleted_done), ["d-done"]);
@@ -258,11 +268,30 @@ try {
   }, null, { timeout: 3000 });
   assert.equal(await scope("done").locator(".side-drawer").count(), 1, "同一时刻左边只有一屉");
 
+  const pair = scope("pair").locator(".discussion-bubble");
+  const result = pair.getByRole("list", { name: "双方最终意见" });
+  assert.equal(await result.locator(".debate-row").count(), 2);
+  assert.match(await result.innerText(), /codex.*优先修泄漏.*claude.*优先加时限/s);
+  assert.doesNotMatch(await pair.innerText(), /第一段意见|第二段意见|合稿/);
+  await pressKey(pair, "每段一句");
+  assert.equal(await pair.locator(".debate-row").count(), 4, "展开显示原始发言，不重复结果");
+
+  const one = scope("one").locator(".discussion-bubble");
+  assert.equal(await one.locator(".debate-row").count(), 2);
+  assert.equal(await one.getByRole("button", { name: "每段一句" }).count(), 0);
+  assert.equal(await one.locator(".review-verdict-text").getAttribute("aria-expanded"), null);
+  const orphan = scope("orphan");
+  assert.equal(await orphan.locator(".discussion-bubble").count(), 1);
+  assert.match(await orphan.locator(".task-conversation").innerText(), /幽灵回合锁.*第一段没能起跑/s);
+  assert.equal(await orphan.locator(".task-conversation-empty").count(), 0);
+  await input("orphan").fill("重开这场讨论");
+  assert.equal(await input("orphan").inputValue(), "重开这场讨论");
+
   // ③ 断了：如实写断在哪。
   assert.match(await scope("failed").locator(".discussion-bubble .debate-bubble-say").innerText(),
     /^讨论中止：claude 第 2 段被停下或异常结束，前 1 段都在$/);
 
-  // 窄屏上回复框（三方 + 轮数那一颗胶囊）和气泡都不横向溢出。
+  // 窄屏上回复框（两方 + 轮数那一颗胶囊）和气泡都不横向溢出。
   await page.setViewportSize({ width: 390, height: 900 });
   await call("start", "", "codex");
   await key("start", "codex", "讨论").click();
@@ -274,7 +303,7 @@ try {
     assert.ok(overflow <= 1, `${name}：窄屏不横向溢出（多出 ${overflow}px）`);
   }
 
-  console.log("discussion dom ok: 审议格、发起（做法/轮数/三方/自己/命令/在跑）、四种此刻、点法、同一个组件、左侧抽屉、删掉整场");
+  console.log("discussion dom ok: 审议格、发起（做法/轮数/两方/自己/命令/在跑）、四种此刻、点法、同一个组件、左侧抽屉、删掉整场");
 } finally {
   await browser?.close();
   await web.close();

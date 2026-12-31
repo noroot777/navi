@@ -11,7 +11,7 @@ export type SessionRole =
   | "voiceB"
   | "implementer" // legacy: retained so historical sessions still decode
   | "reviewer" // 独立审查会话（自由工作流复用，也兼容历史记录）
-  | "discussion" // 同类型讨论客人的独立会话
+  | "discussion" // 讨论双方各自的独立会话
   | "advisor"; // 顾问看方向的会话：每次新开一条、只读，谁都不续它（server/src/advice）
 
 /**

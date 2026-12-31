@@ -1,5 +1,5 @@
+import { executorSessionsOf } from "./session-role.js";
 import { readFile, stat } from "node:fs/promises";
-import { and, eq, notInArray } from "drizzle-orm";
 import { destinationFilePath, isNetworkDestination } from "@navi/shared/markdown-images";
 import { markdownFileRefs, type MarkdownFileRef } from "@navi/shared/markdown-file-refs";
 import { parseSessionOutput } from "@navi/shared/session-output";
@@ -100,11 +100,8 @@ async function sessionFiles(taskId: string, sessionId: string): Promise<ReplyFil
   return parsed.segments.flatMap(({ at, turn, files }) => files.map((file) => ({ ...file, at, turn, sessionId })));
 }
 
-/** 在旁边看的：审查者和顾问说的是对活的意见，不是在交活。 */
-export const BYSTANDERS = ["reviewer", "advisor"];
-
 const replySessions = async (taskId: string) => (await db.select({ id: sessions.id }).from(sessions)
-  .where(and(eq(sessions.taskId, taskId), notInArray(sessions.role, BYSTANDERS))).orderBy(sessions.startedAt)).map((row) => row.id);
+  .where(executorSessionsOf(taskId)).orderBy(sessions.startedAt)).map((row) => row.id);
 
 type OnUnread = (reason: unknown) => void;
 

@@ -34,6 +34,7 @@
   :root:not([data-motion="full"]) .insp-rec.is-here { animation: none; background: var(--overlay); }
 }
 
+.run-target-seg.discuss-rounds { flex-shrink: 0; }
 .discuss-people-menu {
   position: fixed;
   display: grid;
@@ -49,14 +50,11 @@
   font-size: var(--t-xs);
   box-shadow: var(--surface-shadow);
 }
-.discuss-host, .discuss-guest, .discuss-add, .discuss-add button, .discuss-guest > button {
+.discuss-guest, .discuss-add, .discuss-add button, .discuss-guest > button {
   display: flex;
   align-items: center;
   gap: 6px;
 }
-.discuss-host { padding: 2px 6px; color: var(--muted); }
-.discuss-host span { flex: 1; overflow-wrap: anywhere; }
-.discuss-host em { font-style: normal; }
 .discuss-guest .run-target-picker { flex: 1; }
 .discuss-add { padding-top: 6px; border-top: 1px solid var(--line); flex-wrap: wrap; gap: 2px; }
 .discuss-add button, .discuss-guest > button {
