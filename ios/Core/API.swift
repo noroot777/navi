@@ -81,8 +81,8 @@ struct API: Sendable {
         return try await send("POST", "/projects/\(id(projectId))/workspaces/discard", Body(taskId: task, worktree: leftover.path != nil, branch: leftover.branch != nil))
     }
 
-    func reply(_ task: String, _ text: String, at: Date? = nil) async throws -> ReplyResult {
-        try await send("POST", "/tasks/\(id(task))/reply", ["text": text, "sendAt": at.map(Instant.iso)].compactMapValues { $0 })
+    func reply(_ task: String, _ text: String, at: Date? = nil, key: String? = nil) async throws -> ReplyResult {
+        try await send("POST", "/tasks/\(id(task))/reply", ["text": text, "sendAt": at.map(Instant.iso), "clientKey": key].compactMapValues { $0 })
     }
     func answer(_ task: String, _ answer: Answer) async throws -> AnswerResult { try await send("POST", "/tasks/\(id(task))/answer", answer) }
     func schedule(_ task: String) async throws -> Schedule { try await get("/tasks/\(id(task))/schedule") }

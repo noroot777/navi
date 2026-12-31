@@ -110,12 +110,14 @@ export async function samples() {
     ["老正文", "〔系统〕继续（从中断处）", "接着", "〔你 → @claude〕再改改", "好的"].join("\n"),
     [mark({ t: "agent", seq: 1, turnStartedAt: turn, at: at(1) }), "〔系统〕继续（从中断处）", "〔你 → @claude〕这是引用", "\x1e不是记录", "\r"].join("\n"),
     ["一\r", "二\r", mark({ t: "agentEnd", at: at(1), seq: -1 }), mark({ t: "agent", seq: 1.5 }), "三"].join("\n"),
+    [mark({ t: "user", text: "当场", clientKey: "a" }), mark({ t: "user", text: "并过来的", clientKeys: ["b", "c"] }), mark({ t: "user", text: "没有", clientKey: "", clientKeys: [] }), mark({ t: "system", text: "不认", clientKey: "d" })].join("\n"),
   ];
   const transcripts = texts.map((text) => ({
     text,
     segments: parseSessionOutput(text).map((seg) => ({
       kind: seg.kind, text: seg.text, at: seg.at, endedAt: seg.endedAt, seq: seg.seq, turnStartedAt: seg.turnStartedAt ?? undefined, raw: seg.raw,
       bySystem: seg.bySystem, aside: seg.aside,
+      clientKeys: seg.clientKey || seg.clientKeys ? [seg.clientKey ?? [], seg.clientKeys ?? []].flat() : undefined,
     })),
   }));
 

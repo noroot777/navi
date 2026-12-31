@@ -40,8 +40,15 @@ final class TaskModel {
 
     struct Echo: Equatable {
         var text: String
-        /// 发的时候会话里有几句人说的；多出一句就是记下了。
+        /// 发的时候会话里有几句人说的。
         var after: Int
+        /// 发的时候带的凭据；答提问的那种没有。
+        var key: String?
+
+        /// 会话里记下了没有。电脑记了凭据就按凭据认，别处同时说的话不算；老电脑不记，只能数：多出一句就是它。
+        func recorded(turns: Int, keys: Set<String>) -> Bool {
+            if let key, !keys.isEmpty { keys.contains(key) } else { turns > after }
+        }
     }
 
     @ObservationIgnored private var sources: [Conversation.Source] = []
@@ -170,12 +177,12 @@ final class TaskModel {
         userTurns = made.userTurns
         // 排着的那条多半就是刚进会话的这一句，别等慢拍再收走。
         if heard, !pending.isEmpty { Task { await loadSide(review: false) } }
-        if let echo, userTurns > echo.after { self.echo = nil }
+        if let echo, echo.recorded(turns: made.userTurns, keys: made.keys) { self.echo = nil }
     }
 
-    @concurrent private static func compose(_ sources: [Conversation.Source], _ end: Date?) async -> (lines: [ConversationLine], userTurns: Int) {
+    @concurrent private static func compose(_ sources: [Conversation.Source], _ end: Date?) async -> (lines: [ConversationLine], userTurns: Int, keys: Set<String>) {
         let rows = Conversation.rows(sources, taskEndedAt: end)
-        return (ConversationLine.lines(rows), rows.count { if case .user = $0.content { true } else { false } })
+        return (ConversationLine.lines(rows), rows.count { if case .user = $0.content { true } else { false } }, Set(rows.flatMap(\.clientKeys)))
     }
 
     /// 几样各认各的先后：刚取消的那条、刚停的那个，不会被早先发出去的读取带回来。
@@ -233,9 +240,10 @@ final class TaskModel {
         commandResult = nil
         draft = ""
         // 在跑的时候发的会先排着，没真发出去就不贴进会话。
-        if at == nil, task?.isLive != true { echo = Echo(text: text, after: userTurns) }
+        let key = UUID().uuidString
+        if at == nil, task?.isLive != true { echo = Echo(text: text, after: userTurns, key: key) }
         do {
-            let result = try await api.reply(id, text, at: at)
+            let result = try await api.reply(id, text, at: at, key: key)
             if result.command == true {
                 echo = nil
                 // 写进会话的那一份要把会话重读一遍才看得到。

@@ -185,6 +185,24 @@ struct TaskModelTests {
         #expect(model.commandResult == Markdown.parse("用了 3%"))
     }
 
+    @Test func 刚发的那句按凭据认回自己() async throws {
+        func said(_ text: String, _ key: String? = nil) -> String { "\u{1e}{\"t\":\"user\",\"text\":\"\(text)\"\(key.map { ",\"clientKey\":\"\($0)\"" } ?? "")}" }
+        let (mac, _, model) = await open(["/tasks/t/sessions": Self.ended, "/sessions/s/output": said("最早的", "z")])
+        await mac.put("POST /tasks/t/reply", #"{"started":true}"#)
+        model.draft = "接着做"
+        #expect(await model.send() == nil)
+        let sent = try #require(await mac.sent["POST /tasks/t/reply"])
+        let key = try #require(try JSONDecoder().decode([String: String].self, from: Data(sent.utf8))["clientKey"])
+        await mac.put("/sessions/s/output", [said("最早的", "z"), said("电脑上说的")].joined(separator: "\n"))
+        await model.refresh()
+        #expect(model.echo?.text == "接着做", "别处说了一句，不算它")
+        await mac.put("/sessions/s/output", [said("最早的", "z"), said("电脑上说的"), said("接着做", key)].joined(separator: "\n"))
+        await model.refresh()
+        #expect(model.echo == nil)
+        #expect(TaskModel.Echo(text: "答", after: 1).recorded(turns: 2, keys: ["z"]) && !TaskModel.Echo(text: "答", after: 1, key: "k").recorded(turns: 1, keys: []))
+        #expect(TaskModel.Echo(text: "老电脑", after: 1, key: "k").recorded(turns: 2, keys: []), "老电脑不记凭据：多一句就是它")
+    }
+
     @Test func 重读之前发出去的那趟不算数() async {
         let (mac, _, model) = await open(["/tasks/t/sessions": Self.ended, "/sessions/s/output": "旧"])
         await late(mac, "/sessions/s/output", model) {

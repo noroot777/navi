@@ -15,6 +15,8 @@ struct ConversationRow: Identifiable, Equatable, Sendable {
 
     var id: String
     var content: Content
+    /// 人说的那一句是凭哪几个凭据发来的。
+    var clientKeys: [String] = []
 }
 
 enum Conversation {
@@ -46,9 +48,9 @@ enum Conversation {
         var turn: String?
         var time = session.startedAt ?? .distantPast
 
-        func add(_ id: String, _ content: ConversationRow.Content, at: Date?) {
+        func add(_ id: String, _ content: ConversationRow.Content, at: Date?, keys: [String] = []) {
             if let at, at > time { time = at }
-            pieces.append(Piece(row: ConversationRow(id: "\(session.id)/\(id)", content: content), time: time))
+            pieces.append(Piece(row: ConversationRow(id: "\(session.id)/\(id)", content: content, clientKeys: keys), time: time))
         }
         func close(next: Date?) {
             if let done = bubble, !done.text.trimmed.isEmpty {
@@ -81,7 +83,7 @@ enum Conversation {
             case .system, .user:
                 close(next: at)
                 if segment.kind == .system || segment.bySystem == true { add(id, note(segment.text, at), at: at) }
-                else { add(id, .user(UserText.display(segment.text), at: at), at: at) }
+                else { add(id, .user(UserText.display(segment.text), at: at), at: at, keys: segment.clientKeys ?? []) }
                 if segment.aside != true, let at { previous = at }
             }
         }

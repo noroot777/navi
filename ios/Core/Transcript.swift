@@ -17,6 +17,8 @@ enum Transcript {
         var bySystem: Bool?
         /// 时间线旁注：不拆气泡，也不开不收一个回合。
         var aside: Bool?
+        /// 这一句是凭哪几个凭据发来的（发回复时带的 clientKey）：先画上去的那一句靠它认回自己。
+        var clientKeys: [String]?
     }
 
     private struct Mark: Decodable {
@@ -28,8 +30,9 @@ enum Transcript {
         var deleted: Bool
         var seq: Int?
         var turnStartedAt: String?
+        var clientKeys: [String]
 
-        enum CodingKeys: CodingKey { case t, text, at, by, aside, deleted, seq, turnStartedAt }
+        enum CodingKeys: CodingKey { case t, text, at, by, aside, deleted, seq, turnStartedAt, clientKey, clientKeys }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             t = c.maybe(.t)
@@ -40,6 +43,7 @@ enum Transcript {
             deleted = c.flag(.deleted)
             seq = c.maybe(.seq, as: Int.self).flatMap { $0 >= 0 ? $0 : nil }
             turnStartedAt = seq == nil ? nil : c.maybe(.turnStartedAt, as: String.self).flatMap { $0.isEmpty ? nil : $0 }
+            clientKeys = ([c.maybe(.clientKey)].compactMap { $0 } + (c.maybe(.clientKeys) ?? [])).filter { !$0.isEmpty }
         }
 
         init?(line: some StringProtocol) {
@@ -108,7 +112,8 @@ enum Transcript {
                         text: mark.text.flatMap { system && $0.isEmpty ? nil : $0 } ?? (system ? resumed : ""),
                         at: mark.at, seq: mark.deleted ? -1 : mark.seq, turnStartedAt: mark.turnStartedAt,
                         bySystem: !system && mark.by == "system" ? true : nil,
-                        aside: system && mark.aside ? true : nil
+                        aside: system && mark.aside ? true : nil,
+                        clientKeys: system || mark.clientKeys.isEmpty ? nil : mark.clientKeys
                     ))
                 }
                 continue
