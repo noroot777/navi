@@ -8,13 +8,17 @@ import { instanceConfig } from "./auth/mode.js";
 import { canSignIn, listUsers } from "./auth/store.js";
 import { mountCoreRoutes } from "./routes-core.js";
 import { currentWebBuild } from "./web-build.js";
-import { revokeTunnelsOf } from "./hub/bindings.js";
+import { onBindingsRevoked, revokeTunnelsOf } from "./hub/bindings.js";
 import { seedBundledWeb, seedPackagedWebBuilds } from "./hub/bundled-web.js";
 import { mountForwardCatchAll, mountForwardedHealth } from "./hub/forward-routes.js";
 import { mountPageHost } from "./hub/page-host.js";
 import { setHubPresenceProvider } from "./hub/presence.js";
 import { PreviewHost } from "./hub/preview-host.js";
 import { ProgramUpdater, mountHubProgramRoutes } from "./hub/program-update.js";
+import { PushDispatcher } from "./hub/push/dispatcher.js";
+import { mountPushIntake } from "./hub/push/intake.js";
+import { mountPushRoutes } from "./hub/push/routes.js";
+import { dropMachineJobs, dropUserPush } from "./hub/push/store.js";
 import { pageNotViaHub } from "./hub/route-split.js";
 import { mountHubMachineRoutes, mountHubRoutes } from "./hub/routes.js";
 import { webDownloadBase } from "./hub/settings.js";
@@ -58,10 +62,15 @@ export async function bootHub(): Promise<AssembledServer> {
 
   const api = new Hono();
   mountForwardedHealth(api, registry);
-  // 停用账号：他名下全部本机的隧道当场断开（这里没有他的任务和日程可停）。
-  mountCoreRoutes(api, { onSuspend: async (userId) => { await revokeTunnelsOf(userId); return {}; } });
+  // 停用账号：他名下全部本机的隧道当场断开，登记的手机删掉（这里没有他的任务和日程可停）。
+  mountCoreRoutes(api, { onSuspend: async (userId) => { await revokeTunnelsOf(userId); await dropUserPush(userId); return {}; } });
   mountHubRoutes(api, registry, () => ({ tunnels: registry.count(), builds: store.list().length }));
   mountHubWebRoutes(api, store);
+  const push = new PushDispatcher();
+  mountPushRoutes(api, push);
+  // 解绑、换绑之后排着的本来就发不出去（push/dispatcher.ts standing），这里让内容早点从库里消失。
+  onBindingsRevoked((fingerprints) => void dropMachineJobs(fingerprints)
+    .catch((error) => console.warn(`[navi] Hub 推送：没清掉解绑电脑排着的通知（${(error as Error).message}）`)));
   const program = new ProgramUpdater(webDownloadBase);
   mountHubProgramRoutes(api, program);
   mountForwardCatchAll(api, registry);
@@ -80,6 +89,7 @@ export async function bootHub(): Promise<AssembledServer> {
     afterAuth() {},
     pages(app) {
       mountHubMachineRoutes(app);
+      mountPushIntake(app, push);
       // 本机的这几种页面不转：页面代码只从 Hub 的产物仓库出（docs/hub.md 第 3 节）。
       app.all("*", async (c, next) => {
         const why = pageNotViaHub(new URL(c.req.url).pathname);
@@ -115,6 +125,7 @@ export async function bootHub(): Promise<AssembledServer> {
         }
       };
       void prune();
+      push.kick();
       setInterval(() => void prune(), PRUNE_EVERY_MS).unref();
       // 排在最后：这个函数一返回，main.ts 就放请求进来。
       program.settle();

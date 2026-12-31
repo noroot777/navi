@@ -9,6 +9,7 @@
 import type { Context, Hono } from "hono";
 import type { HubWebImportResult } from "@navi/shared/hub";
 import { findUserByKey } from "../auth/store.js";
+import { readCapped } from "./read-capped.js";
 import { releasePublicKey } from "./release-key.js";
 import { signedIn } from "./routes.js";
 import { HubSettingError, hubSettingsView, normalizeDownloadBase, setPreviewUrl, setWebDownloadBase } from "./settings.js";
@@ -18,19 +19,6 @@ import { WebStoreError, type WebStore } from "./web-store.js";
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 
 const ADMIN_ONLY = "只有 Hub 管理员能导入自己构建的界面";
-
-async function readCapped(request: Request): Promise<Buffer | null> {
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_UPLOAD_BYTES) return null;
-  if (!request.body) return Buffer.alloc(0);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request.body as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.length;
-    if (size > MAX_UPLOAD_BYTES) return null;
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
 
 export function requireAdmin(c: Context): Response | null {
   const me = signedIn(c);
@@ -47,7 +35,7 @@ export function mountHubWebRoutes(api: Hono, store: WebStore): void {
     if (!key) return c.json({ error: `${ADMIN_ONLY}：请求要带管理员自己的个人密钥（Authorization: Bearer <密钥>）` }, 401);
     const user = await findUserByKey(key);
     if (!user || user.status === "suspended" || user.role !== "admin") return c.json({ error: ADMIN_ONLY }, 403);
-    const body = await readCapped(c.req.raw);
+    const body = await readCapped(c.req.raw, MAX_UPLOAD_BYTES);
     if (!body) return c.json({ error: `包超过 ${MAX_UPLOAD_BYTES / 1024 / 1024}MB，不收` }, 413);
     try {
       const outcome = await store.importBundle(body, { allowUnsigned: true, releasePublicKey: releasePublicKey(), source: "upload", by: user.name });

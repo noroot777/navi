@@ -287,7 +287,7 @@ export class SystemNotifier {
    */
   private async advance(tx: AccountTx, view: TaskView, entries: Entry[], mode: "quiet" | "catchup" | "live", bot: BotWakeTarget | null = null): Promise<Notice[]> {
     const task = view.task;
-    const silent = view.teamWorker || !!task.archived || task.handoff?.direction === "out";
+    const silent = isSilent(view);
     const since = this.baselinedAt ?? "";
     const known = new Map((await tx.select().from(imOutcomes)
       .where(and(eq(imOutcomes.appId, SINK), eq(imOutcomes.taskId, task.id)))).map((row) => [row.kind, row.value]));
@@ -314,6 +314,27 @@ export class SystemNotifier {
     }
     return out;
   }
+}
+
+/** 团队执行者、归档的、接力出去的：只记账，不说话。 */
+const isSilent = ({ task, teamWorker }: TaskView): boolean => teamWorker || !!task.archived || task.handoff?.direction === "out";
+
+/**
+ * 说过的一件事此刻还算不算数：`entry` 是通知 key 里任务号后面那一段（`<kind>:<value>`）。晚了一会儿才送得出去的出口
+ * （hub-local/notices.ts）据此丢掉已经处理掉的 —— 问题答了、失败的又跑起来了、成果验收了。现状照样整份算一遍，不另写判据。
+ * null = 这一下看不清（读的时候库一直在被写、讨论记录打不开），过一会儿再问。
+ */
+export async function noticeStands(taskId: string, entry: string): Promise<boolean | null> {
+  for (let tries = 0; tries < ATTEMPTS; tries++) {
+    const before = await db.transaction((tx) => generationOf(tx));
+    const [views, facts] = await Promise.all([viewsOf([taskId]), factsOf([taskId])]);
+    if (!views.has(taskId)) return null;
+    const [view, fact] = [views.get(taskId), facts.get(taskId)];
+    const stands = !!view && !!fact && !isSilent(view)
+      && (await entriesOf(view, fact)).some((one) => `${one.kind}:${one.value}` === entry && !!one.said && !one.later);
+    if (await db.transaction((tx) => generationOf(tx)) === before) return stands;
+  }
+  return null;
 }
 
 /**

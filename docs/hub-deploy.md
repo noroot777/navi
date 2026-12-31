@@ -13,6 +13,7 @@
 - 一个指向这台服务器的域名、它的 TLS 证书（下面用 certbot 现取），80 和 443 端口对外（80 给 certbot 取证和续期，443 是 Navi 本身）。
 - nginx（已经装着的就用它，不用另装 Caddy 之类）。
 - 一个 `sudo` 用户。
+- 要给 iPhone 发通知的话（只和 Hub 有关，见第 11 节）：服务器能连出到 `api.push.apple.com:443`。
 
 ## 2. 下载并校验
 
@@ -258,6 +259,22 @@ curl -s https://preview.你的域名/                          # 应当是：这
 | 页面出来了，但改代码不热更新 | nginx 那一段里 `Upgrade` / `Connection` 两行被删了 |
 
 **关掉预览**：`navi hub set preview-url off`，已经打开的预览当场断开。DNS、证书和 nginx 那一段留着无害。
+
+## 11. 开手机通知（可选，只和 Hub 有关）
+
+任务完成、失败、等人回复时，iPhone 上弹系统通知。要一把苹果的推送密钥，在应用所在的那个开发者团队里建（应用是 `dev.navi.mobile`）。
+
+1. 放行出站：服务器要能直接连出到 `api.push.apple.com:443`；用 Xcode 直接装的开发版还要 `api.sandbox.push.apple.com:443`。不走 `HTTPS_PROXY`。
+
+   ```
+   curl -sS --http2 -o /dev/null -w '%{http_code}\n' https://api.push.apple.com/3/device/0     # 有状态码（405 之类）就是通的
+   ```
+
+2. 打开 <https://developer.apple.com/account/resources/authkeys/list>，新建一把勾了 Apple Push Notifications service (APNs) 的密钥，环境选 Sandbox & Production，下载 `AuthKey_XXXXXXXXXX.p8`。**只能下载一次。** Team ID 在开发者后台的 Membership details 里。
+3. 管理员打开 `https://<域名>/hub` →「我的账号」→「手机通知」→「配置」，选那个文件，填 Team ID，保存。
+4. 在手机上打开通知，回到这一页，点那部手机的「发测试」。没成的话，那一行写着原因。
+
+通知的标题和正文会经过 Hub 和苹果的服务器。密钥存在数据目录里的 `navi.db.apns.json`（只给 `navi` 用户读写），备份数据目录时会一起带上，按密钥保管。机制见 [hub.md](hub.md) 第 17 节。
 
 ## 发布签名密钥（只和发布 Navi 的人有关）
 

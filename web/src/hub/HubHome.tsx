@@ -6,6 +6,7 @@ import { AccountSettings } from "../settings/AccountSettings.tsx";
 import { UsersSettings } from "../settings/UsersSettings.tsx";
 import { useToast, WorkspaceToast } from "../workspace/WorkspaceToast.tsx";
 import { HubProgramCard } from "./HubProgramCard.tsx";
+import { HubPushCard } from "./HubPushCard.tsx";
 import { hubMachines, subscribeHubMachines } from "./hubMachines.ts";
 import { ANY_MACHINE_PAGE } from "./machineLeave.ts";
 import { MachineLeaveDialog } from "./MachineLeaveDialog.tsx";
@@ -16,7 +17,7 @@ type Section = "account" | "users";
 /**
  * Hub 自己的那几页（docs/hub.md 6.1）：登录之后、还没绑本机时看到的就是它；绑了之后从 `/hub` 进来（本机不在线时
  * 再绑一台、解绑都在这里做，离线页上有一条链接过来）。只有账号这一摊：我的账号（头一张就是「绑定本机」，管理员
- * 还有一张更新 Hub 程序的）、用户（管理员）。版式照设置页，内容就是设置页那两节 —— 它们在 Hub 上本来就按「没有目录和 Git」画，经 Hub 打开的
+ * 还有手机通知和更新 Hub 程序两张）、用户（管理员）。版式照设置页，内容就是设置页那两节 —— 它们在 Hub 上本来就按「没有目录和 Git」画，经 Hub 打开的
  * 本机页面里设置 → 我的账号 / 用户也是这两节。
  */
 export function HubHome() {
@@ -56,7 +57,7 @@ export function HubHome() {
       </aside>
       <main className="settings-main" data-swipe-area>
         <div className="settings-content">
-          {section === "account" && <AccountSettings notify={notify} hubProgram={admin && <HubProgramCard notify={notify} />} />}
+          {section === "account" && <AccountSettings notify={notify} hubAdmin={admin && <><HubPushCard notify={notify} /><HubProgramCard notify={notify} /></>} />}
           {section === "users" && admin && <UsersSettings notify={notify} onAccount={() => setSection("account")} />}
         </div>
       </main>

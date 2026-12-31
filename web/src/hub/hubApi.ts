@@ -1,11 +1,12 @@
 // Hub 相关的两组接口（shared/src/hub.ts 是形状）：
-//  · Hub 自己的（浏览器 ↔ Hub）：绑定码、绑定列表、改名、解绑、更新 Hub 程序。只在经 Hub 打开的页面上用。
+//  · Hub 自己的（浏览器 ↔ Hub）：绑定码、绑定列表、改名、解绑、更新 Hub 程序、手机通知的密钥。只在经 Hub 打开的页面上用。
 //  · 本机的「设置 → Hub」：连接状态、绑定、解绑、开关、飞书深链那一问、留账、上传 / 导出前端包。只认本机自己
 //    的页面，经 Hub 一律不收（Hub 也不转 `/api/hub/*`）。
 import type {
   HubAuditEntry, HubBindCode, HubBindCodeState, HubBindingView, HubBindPreviewView, HubConnectionView, HubLocalPermissions, HubMachineRename, HubMachineView,
   HubProgramView, HubUnbindOutcome, HubWebImportResult,
 } from "@navi/shared/hub";
+import type { PushKeyRequest, PushKeyView, PushStatus, PushTestResult } from "@navi/shared/hub-push";
 import { apiError, apiPath, id, json, parseBody, request } from "../lib/apiClient.ts";
 
 export const hubAccountApi = {
@@ -23,6 +24,13 @@ export const hubAccountApi = {
   program: () => request<HubProgramView>("/hub/program"),
   /** 同上，不去问最新是哪一版：盯着更新进度时用。 */
   programProgress: () => request<HubProgramView>("/hub/program?check=0"),
+  /** 苹果的推送密钥，只有管理员。私钥只上传、不回来。 */
+  pushKey: () => request<PushKeyView>("/hub/push/key"),
+  savePushKey: (key: PushKeyRequest) => request<PushKeyView>("/hub/push/key", json("PUT", key)),
+  clearPushKey: () => request<PushKeyView>("/hub/push/key", json("DELETE")),
+  /** 自己名下开了通知的手机。 */
+  push: () => request<PushStatus>("/hub/push"),
+  testPush: (deviceId: string) => request<PushTestResult>(`/hub/push/devices/${id(deviceId)}/test`, json("POST")),
   updateProgram: (version: string) => request<HubProgramView>("/hub/program/update", json("POST", { version })),
 };
 

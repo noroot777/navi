@@ -1,15 +1,16 @@
-// 本机主动问 Hub 的那几句（docs/hub.md 5.5、6.1）：绑定前预览、绑定、本机这头发起的解绑、把这份前端传上去。
+// 本机主动问 Hub 的那几句（docs/hub.md 5.5、6.1）：绑定前预览、绑定、本机这头发起的解绑、交通知、把这份前端传上去。
 //
 // 都走 Hub 的公网地址，不走隧道：隧道上只有 Hub 能发请求（本机是 HTTP/2 服务端）。上传认的是管理员的个人密钥，
 // 不是机器签名 —— 被人控制的本机不该能往 Hub 塞代码（5.5「为什么这样定」）。连接（代理、系统证书、报错的分类）和拨隧道
 // 是同一份（hub/outbound.ts）：绑定时连得上、隧道却连不上（或反过来）的那种半通不会出现。
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import http from "node:http";
 import { hostname } from "node:os";
 import {
   hubBindCanonical, hubUnbindCanonical,
   type HubBindPreview, type HubBindRequest, type HubBindResult, type HubUnbindRequest, type HubUnbindResult, type HubWebImportResult,
 } from "@navi/shared/hub";
+import { HUB_NOTIFY_PATH, hubNotifyCanonical, type HubNotice, type HubNotifyPayload, type HubNotifyRequest, type HubNotifyResult } from "@navi/shared/hub-push";
 import { localIdentity, newNonce, signWithLocalKey } from "../handoff-identity.js";
 import { describeHubNetError, hubConnection, HubNetError } from "../hub/outbound.js";
 
@@ -22,7 +23,8 @@ const UPLOAD_TIMEOUT_MS = 120_000;
  * 「不知道」处理、去撤回（routes.ts）；状态码和 Hub 的原话只用来告诉用户出了什么事。
  */
 export class HubCallError extends Error {
-  constructor(message: string, readonly status: number) {
+  /** `body`：Hub 答的是 JSON 对象时的原样。 */
+  constructor(message: string, readonly status: number, readonly body: Record<string, unknown> | null = null) {
     super(message);
   }
 }
@@ -88,7 +90,7 @@ async function call<T>(url: string, init: CallInit, accept: (body: Record<string
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
   if (!ok) {
     const reason = isObject(body) && typeof body.error === "string" ? body.error : text.slice(0, 300);
-    throw new HubCallError(reason || `Hub 回了 ${status}`, status);
+    throw new HubCallError(reason || `Hub 回了 ${status}`, status, isObject(body) ? body : null);
   }
   // 2xx 但形状不对（中间一层代理回了 HTML、正文是空的）：同样不知道 Hub 办没办成。
   if (!isObject(body) || !accept(body)) throw new HubCallError(`Hub 的答复读不懂（HTTP ${status}）：${text.slice(0, 200)}`, 0);
@@ -137,6 +139,23 @@ export async function unbindMachine(hubUrl: string, bindingId: string): Promise<
     signature: signWithLocalKey(hubUnbindCanonical({ hubHost: new URL(hubUrl).host, ts, nonce, fingerprint, bindingId })),
   };
   await postJson<HubUnbindResult>(`${hubUrl}/_hub/unbind`, request, (body) => body.ok === true);
+}
+
+/**
+ * 把要弹的通知交给 Hub（docs/hub.md 17.1），由它发给手机。`notices` 为空 = 先问一句要不要送。报错里不会带上通知内容：Hub 的
+ * 答复里没有，请求正文也不进报错。
+ */
+export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[]): Promise<HubNotifyResult> {
+  const ts = Date.now();
+  const nonce = newNonce();
+  const { publicKey, fingerprint } = localIdentity();
+  const payload = JSON.stringify({ notices } satisfies HubNotifyPayload);
+  const payloadHash = createHash("sha256").update(payload).digest("hex");
+  const request: HubNotifyRequest = {
+    publicKey, bindingId, ts, nonce, payload,
+    signature: signWithLocalKey(hubNotifyCanonical({ hubHost: new URL(hubUrl).host, ts, nonce, fingerprint, bindingId, payloadHash })),
+  };
+  return postJson<HubNotifyResult>(`${hubUrl}${HUB_NOTIFY_PATH}`, request, (body) => body.ok === true && typeof body.wanted === "boolean");
 }
 
 /** 密钥只在这一次请求里用：不存、不写日志（5.5）。 */

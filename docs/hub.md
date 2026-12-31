@@ -60,7 +60,7 @@
 - **Hub 自己处理**
   - 登录和会话：`/api/auth/{state,login,logout,rotate-key,claim/*,recovery-hint}`
   - 账号管理：`/api/users*`
-  - Hub 自己的接口：`/api/hub/*`，包括绑定码、绑定列表、名下的机器、在线状态、前端产物、Hub 设置和健康检查
+  - Hub 自己的接口：`/api/hub/*`，包括绑定码、绑定列表、名下的机器、在线状态、前端产物、手机通知（第 17 节）、Hub 设置和健康检查
   - 页面代码：`/`、`/_hub/web/*`、`/assets/*`
 - **转给本机**：其余 `/api/*`，包括项目、任务、会话、事件流、搜索、Bot、回顾、随手记、上传、飞书设置、个人 CLI 设置。
 - **经 Hub 不提供**
@@ -592,6 +592,7 @@ Hub 留账：谁、什么时候、版本号、指纹、文件数、大小、来�
 
 - TLS 在 nginx 上终止；
 - Hub 发的页面代码也由运营者控制，所以浏览器和本机之间做端到端加密在这个架构下没有意义。
+- 开了手机通知的，通知的标题和正文还会经过苹果的服务器（第 17 节）。
 
 这一点要**如实告知**，不要包装成「安全」：
 
@@ -1168,3 +1169,80 @@ node local.mjs run
 - `server` 用法（在服务器上干活）的完整支持：终端组件编进包里、浏览器自动化做成可选组件、一份 `server` 用法的 systemd 单元模板（10.1）。
 - Docker 镜像（10.1）。
 - 经 Hub 的 `/mobile/app` 和接力。
+
+## 17. 手机系统通知
+
+任务完成、失败、等人回复这些时刻，iPhone 上弹系统通知，应用关着、锁屏时也到。统一由 Hub 发给苹果（APNs），密钥只在 Hub 上；手机直连电脑的不做。没绑 Hub 的电脑什么都不发。
+
+什么时候弹、弹什么字由本机 `system-notify.ts` 定，和桌面通知同一份：它往总线上推一条 `task.notify`，`hub-local/notices.ts` 就交给 Hub 一条，不看有没有网页或客户端开着。
+
+回归：`server` 的 `test:hub-push`（真 Hub、真本机、假 APNs），`web` 的 `test:hub-push-dom`。
+
+### 17.1 本机 → Hub
+
+本机直接向 Hub 的公网地址发 `POST /_hub/notify`，身份就是绑定时的机器身份，和 `/_hub/unbind` 一套。**不走隧道**：隧道上只有 Hub 能发请求（4.1），反过来要改协议、旧版本不认；通知堵住时也不该占着隧道。代理、系统证书和拨隧道是同一份代码（第 9 节）。
+
+请求 `{ publicKey, bindingId, ts, nonce, payload, signature }`，`payload` 是 `{ notices: [...] }` 的 JSON 原文，签的是 `navi-hub-notify-v1\n<Hub 主机名>\n<ts>\n<nonce>\n<指纹>\n<绑定号>\n<payload 的 sha256>`（`shared/src/hub-push.ts`）。答 `{ ok: true, wanted }`。
+
+- **发给谁只看验过签的这台机器此刻绑在谁名下**，请求里没有账号这一项。
+- 验的顺序：正文 128KB 以内 → 时间戳前后 2 分钟 → 签名 → 有生效的绑定、绑定号对得上（不然 403，带 `notify: "unbound"`）→ 每台机器每分钟 120 次 → 一次性数没用过（409）。一次性数落库，Hub 重启后重放也认得出。
+- **先空着问一句**（`notices: []`）。`wanted` 为 false —— Hub 没配密钥，或者主人名下没有手机开着通知 —— 本机就把排着的丢掉，内容不离开这台电脑。
+- **先落库再送**（`hub_local_notices`）。连不上、Hub 正在重启时 2、5、10、20、30 秒地重试，之后每 30 秒一次。**从事情发生起 1 小时还没送到就不送了**（Hub 收到更早的也不发）。晚了 10 秒以上才送的，送之前再看一眼那件事是不是还没处理（`noticeStands`，和弹不弹同一份判据）：问题答了、失败的又跑起来了、已经验收了，就不补。
+- **每条一个号，重送沿用**。Hub 记着收过的号（`hub_push_seen`，24 小时，不含内容），答复丢了重送也只发一次。
+- 解绑、换绑、关掉「允许经 Hub 访问」、转成多人模式：排着的丢掉。
+- 旧 Hub 没有这个地址，答 404：本机丢掉，不重试、不写日志。旧电脑连新 Hub 就是没有通知。预览实例不起这一段。
+
+### 17.2 管理员配密钥
+
+`/hub` →「我的账号」→「手机通知」（只有管理员看得到）。没配时只有一个「配置」；点开选 `.p8` 文件、填 Key ID 和 Team ID，文件名是 `AuthKey_XXXXXXXXXX.p8` 时自动带出 Key ID。配好后逐部给自己的手机发测试，成没成、为什么写在那一行。
+
+| 接口（管理员） | |
+|---|---|
+| `GET /api/hub/push/key` | `{ configured, keyId, teamId, updatedAt, problem }` |
+| `PUT /api/hub/push/key` | `{ p8?, keyId, teamId }`；配过的只改编号可以不带 `p8` |
+| `DELETE /api/hub/push/key` | 删掉，排着的一起不发 |
+
+私钥存在库文件旁的 `<db>.apns.json`（0600），不进库、不进设置、不走环境变量，接口、日志、报错都不回显。`problem` 是苹果最近一次不认这把密钥的原因，发成过一次就清掉。
+
+### 17.3 手机用的接口
+
+都由 Hub 自己处理，电脑不在线也能用；认登录的人（手机带 `Authorization: Bearer <个人密钥>`）。形状在 `shared/src/hub-push.ts`。旧 Hub 没有这几条，答 404，手机按「这台 Hub 还不支持」处理。
+
+| 接口 | |
+|---|---|
+| `GET /api/hub/push` | `{ ready, reason, devices }`。`reason`：`unconfigured`（没配密钥）、`key_rejected`（苹果不认，或密钥文件坏了）、`null`。`devices` 是我名下登记着的手机 `{ id, name, environment, registeredAt }`，不含令牌 |
+| `POST /api/hub/push/devices` | `{ token, environment, name, replaces? }` → 那部手机的 `{ id, name, environment, registeredAt }`。`token` 十六进制，`environment` 是 `development`（Xcode 直接装的）或 `production`（TestFlight、App Store）。`replaces`：上一次登记拿到的 `id`，系统换了令牌时带上，就地换掉 |
+| `DELETE /api/hub/push/devices/:id` | 注销。已经不在了也答 `{ ok: true }` |
+| `POST /api/hub/push/devices/:id/test` | 发一条测试，当场答 `{ ok: true }` 或 `{ ok: false, error, removed }`。`error` 是给人看的原因；`removed` 为 true 说明登记已经失效、删掉了。没有这部手机 404，一分钟超过 6 次 429 |
+
+- 没配密钥时也能登记，配好就能收到。一次登记管这个账号名下所有电脑，以后新绑的也算。
+- 同一个令牌再登记是更新，不出第二份；换了账号登记只归新的，旧账号排着的不再发给它。一个账号最多留最近的 20 部。
+- **登记跟着登录走**：个人密钥重置以后，拿旧密钥登记的都不算数，手机用新密钥登录后要重新登记；账号停用时登记当场删掉，恢复后也要重新登记。所以手机每次登录、每次启动都该登记一次。
+
+### 17.4 停用、解绑当场失效
+
+不靠每条撤销路径记得清队列：每一条在**真要发给苹果的那一刻**现看——密钥还在、这台机器还是那一条绑定、账号没停用、这部手机的登记还算数（个人密钥还是登记时那一把）。有一样不成立就删掉不发。命令行里解绑、重置密钥是另一个进程，也管得住。
+
+### 17.5 Hub → 苹果
+
+只用 Node 自带的 `http2` 和 `crypto`（`server/src/hub/push/`）。`development` 发 `api.sandbox.push.apple.com`，`production` 发 `api.push.apple.com`，topic 是 `dev.navi.mobile`。ES256 令牌 50 分钟一换，连接一直复用，换了密钥就换连接。连接是直连的，不走 `HTTPS_PROXY`。
+
+手机收到的内容：
+
+```json
+{
+  "aps": {
+    "alert": { "title": "任务标题", "subtitle": "项目名 · 电脑名", "body": "失败了" },
+    "sound": "default",
+    "thread-id": "<任务 id>"
+  },
+  "taskId": "…", "projectId": "…", "kind": "failed", "machine": "1a2b3c4d"
+}
+```
+
+- `kind` 就是 `TaskNotifyKind`（`shared/src/events.ts`）；测试通知是 `test`，不带任务、项目和电脑。`machine` 和 `GET /api/hub/machines` 给的 `id` 一致。
+- 名下不止一台电脑时副标题才带电脑名，有同名的再带上编号。整段截到 4096 字节以内，按字截。
+- `apns-collapse-id` 是那条通知的号：重试万一真发了两次，手机上也只有一条。手机不在线时苹果替它留到事情发生后 4 小时。
+- 连不上、429、5xx：隔 2 秒、10 秒、30 秒、2 分钟、5 分钟重试，再不行就算了。410、`BadDeviceToken` 等说令牌失效的：删登记（失效那一刻之后手机又登记过的留着）。密钥被拒：不重试，原因写到设置里。
+- 一个账号 10 分钟最多 60 条、最多排 200 条，超出的不发；同时在发的每个账号最多 2 条、全 Hub 8 条，一个人的堵住了不耽误别人。
+- **内容不久留**：通知只在待发队列（`hub_push_jobs`）里，发完、过期、不该发了就删。日志里只有原因，没有标题、正文、令牌和密钥。

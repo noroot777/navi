@@ -22,13 +22,13 @@ export const SQLITE_SUFFIXES = ["-wal", "-shm", "-journal"];
 
 /**
  * 跟着库文件名走的文件（`${库}${后缀}`）：SQLite 自己的 -wal/-shm/-journal，退出账本、卡死判定账本（各带一份轮转
- * 出来的 `.1`），接力身份、远程访问密钥、飞书配置。改库名要带着它们走；改过去的那个名字下它们一个都不能先有 ——
+ * 出来的 `.1`），接力身份、远程访问密钥、飞书配置、Hub 的推送密钥。改库名要带着它们走；改过去的那个名字下它们一个都不能先有 ——
  * 剩着的 -wal 会被 SQLite 重放进改过去的库，剩着的身份、密钥会被当成这份库的。`scripts/db-file.mjs` 有同一份。
  */
 export const DB_CARRIED_SUFFIXES = [
   ...SQLITE_SUFFIXES,
   ".exits.jsonl", ".exits.jsonl.1", ".stall-verdicts.jsonl", ".stall-verdicts.jsonl.1",
-  ".identity.json", ".remote-access.json", ".feishu.json",
+  ".identity.json", ".remote-access.json", ".feishu.json", ".apns.json",
 ];
 
 const RENAME_COMMAND = "npm run rename-db";

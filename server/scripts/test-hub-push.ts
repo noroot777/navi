@@ -1,0 +1,393 @@
+// 手机系统通知（docs/hub.md 第 17 节），真 Hub + 真本机 + 假 APNs（HTTP/2，验 JWT）：
+//   ① 密钥：只有管理员能看能配；不是 P-256 的 .p8 拒；只存 0600 的文件、哪个接口都不回；没配时手机问到「没配」；
+//   ② 登记：重复登记一份、系统换令牌就地换、换账号登记只归新的、注销、接口不回令牌；
+//   ③ 整条路：本机任务失败 → 手机收到，头、环境、分组、任务号、机器编号都对；名下没有手机时内容不离开本机；
+//   ④ 只发给主人：没绑的、改过的、过了时间的、绑定号对不上的、重放的（Hub 重启之后也一样）都拒；
+//   ⑤ 解绑、停用、重置密钥、换了账号登记、删了推送密钥：排着的不再发；
+//   ⑥ 断网：恢复后补发一次；已经处理掉的、过了期的不补；答复丢了重送，手机只收到一条；桌面通知照常；
+//   ⑦ 苹果说令牌失效就删登记（失效之后又登记过的留着）、密钥被拒写在设置里且发成一次就清掉、5xx 重试、连不上说得清；
+//   ⑧ 一个账号发太多只发限额以内的，不耽误别人；过长截到 4096 字节以内，不切坏字；Hub 重启接着发；
+//   ⑨ 老 Hub 没有这个地址：本机不重试、不刷日志；预览实例不发；
+//   ⑩ 库里不留内容，日志里没有标题、正文、令牌、私钥。
+//
+// 跑法：npm -w server run test:hub-push
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { hubMachineId } from "@navi/shared/hub";
+import type { PushDeviceView, PushEnvironment, PushKeyView, PushStatus, PushTestResult } from "@navi/shared/hub-push";
+import { bearer, bind, cleanup, http, navi, newMachine, scratch, sleep, sse, startHub, type Hub, type Machine } from "./hub-test-kit.js";
+import { bindLocal, startLocalNavi, writeWebRoot } from "./hub-local-kit.js";
+import { Between, envelope, FakeApns, KEY_ID, notice, notify, p8, p8Secret, TEAM_ID, until } from "./hub-push-kit.js";
+
+const SECRET = "机密标题";
+const SECRET_BODY = "机密正文";
+const token = (seed: string) => Buffer.from(seed.padEnd(32, "-")).toString("hex");
+const step = (text: string) => console.log(`✓ ${text}`);
+
+const apns = new FakeApns();
+const between = new Between();
+try {
+  const hubEnv: Record<string, string> = { NAVI_TEST_APNS_ORIGINS: await apns.start() };
+  const hub: Hub = await startHub("push", { publicUrl: await between.start(), env: hubEnv });
+  between.target = hub.port;
+  const admin = bearer(hub.adminKey);
+  let member = bearer(hub.memberKey);
+  const hubDb = join(hub.data, "navi.db");
+  const rows = (file: string, sql: string, ...args: string[]): any[] => {
+    const db = new DatabaseSync(file, { timeout: 5_000 });
+    try { return db.prepare(sql).all(...args); } finally { db.close(); }
+  };
+  const status = async (who = member): Promise<PushStatus> => (await http(hub.port, "GET", "/api/hub/push", { headers: who })).json();
+  const keyView = async (): Promise<PushKeyView> => (await http(hub.port, "GET", "/api/hub/push/key", { headers: admin })).json();
+  const register = (who: Record<string, string>, value: string, patch: { environment?: PushEnvironment; name?: string; replaces?: string } = {}) =>
+    http(hub.port, "POST", "/api/hub/push/devices", { headers: who, body: { token: value, environment: "production", name: "iPhone", ...patch } });
+  const test = async (who: Record<string, string>, id: string): Promise<PushTestResult> => (await http(hub.port, "POST", `/api/hub/push/devices/${id}/test`, { headers: who })).json();
+  const jobs = () => rows(hubDb, "SELECT * FROM hub_push_jobs");
+  const putKey = (body: object, who = admin) => http(hub.port, "PUT", "/api/hub/push/key", { headers: who, body });
+
+  // ① 密钥
+  {
+    assert.deepEqual(await status(), { ready: false, reason: "unconfigured", devices: [] });
+    assert.equal((await keyView()).configured, false);
+    for (const [method, body] of [["GET", undefined], ["PUT", { p8, keyId: KEY_ID, teamId: TEAM_ID }], ["DELETE", undefined]] as const) {
+      assert.equal((await http(hub.port, method, "/api/hub/push/key", { headers: member, body })).status, 403, `成员不能 ${method} 密钥`);
+    }
+    assert.equal((await http(hub.port, "GET", "/api/hub/push")).status, 401, "没登录的不答");
+    const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const p384 = generateKeyPairSync("ec", { namedCurve: "secp384r1" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    for (const [bad, why] of [[p8.replace(/\n.{20}/, "\n"), "改坏的"], [rsa, "RSA"], [p384, "P-384"], ["不是密钥", "乱写的"]] as const) {
+      const refused = await putKey({ p8: bad, keyId: KEY_ID, teamId: TEAM_ID });
+      assert.equal(refused.status, 400, why);
+      assert.ok(!refused.text.includes(bad.slice(30, 60)) || bad.length < 60, "报错里不带文件内容");
+    }
+    assert.equal((await putKey({ keyId: KEY_ID, teamId: TEAM_ID })).status, 400, "头一次配要有文件");
+    assert.equal((await putKey({ p8, keyId: "short", teamId: TEAM_ID })).status, 400);
+    const saved = await putKey({ p8, keyId: KEY_ID, teamId: TEAM_ID });
+    assert.equal(saved.status, 200, saved.text);
+    assert.deepEqual({ ...saved.json(), updatedAt: null }, { configured: true, keyId: KEY_ID, teamId: TEAM_ID, updatedAt: null, problem: null });
+    assert.ok(!saved.text.includes(p8Secret) && !JSON.stringify(await keyView()).includes(p8Secret), "私钥不回");
+    if (process.platform !== "win32") assert.equal(statSync(`${hubDb}.apns.json`).mode & 0o777, 0o600);
+    assert.equal((await status()).ready, true);
+    step("密钥：只有管理员能配，坏的拒，私钥不回，文件 0600");
+  }
+
+  // ② 登记
+  {
+    const first: PushDeviceView = (await register(member, token("a").toUpperCase(), { name: "  李四的\niPhone " })).json();
+    assert.equal(first.name, "李四的 iPhone");
+    const again: PushDeviceView = (await register(member, token("a"), { environment: "development", name: "新名字" })).json();
+    assert.deepEqual([again.id, again.environment, again.name], [first.id, "development", "新名字"], "同一个令牌再登记是更新");
+    const rotated: PushDeviceView = (await register(member, token("b"), { replaces: first.id })).json();
+    assert.equal(rotated.id, first.id, "系统换了令牌：就地换");
+    const listed = await http(hub.port, "GET", "/api/hub/push", { headers: member });
+    assert.equal(listed.json().devices.length, 1);
+    assert.ok(!listed.text.includes(token("a")) && !listed.text.includes(token("b")), "接口不回令牌");
+    const moved: PushDeviceView = (await register(admin, token("b"))).json();
+    assert.deepEqual([(await status()).devices.length, (await status(admin)).devices.length], [0, 1], "换了账号登记只归新的");
+    assert.equal((await http(hub.port, "POST", `/api/hub/push/devices/${moved.id}/test`, { headers: member })).status, 404, "别人的手机发不了测试");
+    assert.equal((await http(hub.port, "DELETE", `/api/hub/push/devices/${moved.id}`, { headers: member })).status, 200);
+    assert.equal((await status(admin)).devices.length, 1, "别人的手机注销不掉");
+    for (let i = 0; i < 2; i++) assert.equal((await http(hub.port, "DELETE", `/api/hub/push/devices/${moved.id}`, { headers: admin })).status, 200, "注销可以重复");
+    assert.equal((await status(admin)).devices.length, 0);
+    for (const body of [{ token: "xyz" }, { token: token("a"), environment: "staging", name: "x" }, { token: token("a"), environment: "production" }]) {
+      assert.equal((await http(hub.port, "POST", "/api/hub/push/devices", { headers: member, body })).status, 400);
+    }
+    step("登记：重复一份、换令牌、换账号、注销");
+  }
+
+  // ③ 整条路
+  const webRoot = join(scratch, "push-web");
+  writeWebRoot(webRoot, "9.9.9", "push");
+  const local = await startLocalNavi("push-local", webRoot);
+  const localDb = join(scratch, "push-local-data", "navi.db");
+  const { code } = (await http(hub.port, "POST", "/api/hub/bind-code", { headers: member })).json();
+  await bindLocal(local, hub.url, code);
+  const repo = join(scratch, "push-repo");
+  mkdirSync(repo, { recursive: true });
+  const project = (await local.call("POST", "/api/projects", { repoPath: repo, name: "示范项目" })).json();
+  assert.ok(project.id, JSON.stringify(project));
+  const desktop: any[] = [];
+  const closeDesktop = sse(local.port, "/api/events", {}, (event) => { if (event.type === "task.notify") desktop.push(event); });
+  // 头一次全量对账在启动 5 秒后，之前的动静都攒着。
+  await sleep(5_500);
+  /** 建一个任务，让它落成失败。 */
+  const fail = async (title: string): Promise<string> => {
+    const created = await local.call("POST", "/api/tasks", { projectId: project.id, title, body: SECRET_BODY });
+    assert.ok(created.status < 300, created.text);
+    const task = created.json();
+    const patched = await local.call("PATCH", `/api/tasks/${task.id}`, { status: "failed" });
+    assert.equal(patched.status, 200, patched.text);
+    await until(() => desktop.some((one) => one.taskId === task.id), `「${title}」的桌面通知`);
+    return task.id;
+  };
+  const localQueue = () => rows(localDb, "SELECT * FROM hub_local_notices");
+  {
+    await fail(`${SECRET}-没手机`);
+    await until(() => between.envelopes.length > 0 && !localQueue().length, "问过一句、本机丢掉");
+    assert.ok(between.envelopes.every((one) => !one.notices.length) && !between.carried(SECRET), "名下没有手机：只问一句，内容不离开本机");
+
+    await register(member, token("dev"), { environment: "development", name: "开发机" });
+    await register(member, token("prod"), { name: "正式机" });
+    const taskId = await fail(`${SECRET}-一`);
+    const [dev] = await until(() => { const got = apns.delivered(token("dev")); return got.length ? got : null; }, "开发机收到");
+    const [prod] = await until(() => { const got = apns.delivered(token("prod")); return got.length ? got : null; }, "正式机收到");
+    assert.deepEqual([dev!.environment, prod!.environment], ["development", "production"], "按登记的环境选地址");
+    const machine = (await http(hub.port, "GET", "/api/hub/machines", { headers: member })).json()[0];
+    assert.deepEqual({ ...prod!.body, aps: null }, { aps: null, taskId, projectId: project.id, kind: "failed", machine: machine.id });
+    const { alert, "thread-id": thread } = prod!.body.aps;
+    const shown = desktop.find((one) => one.taskId === taskId);
+    assert.deepEqual([alert.title, alert.subtitle, alert.body, thread], [shown.title, shown.subtitle, shown.body, taskId], "字和桌面通知一样，同一条任务归一组");
+    const { headers } = prod!;
+    assert.deepEqual([headers["apns-topic"], headers["apns-push-type"], headers["apns-priority"]], ["dev.navi.mobile", "alert", "10"]);
+    assert.match(headers["apns-id"]!, /^[0-9a-f-]{36}$/);
+    assert.equal(headers["apns-collapse-id"], dev!.headers["apns-collapse-id"]);
+    assert.ok(Number(headers["apns-expiration"]) * 1000 > Date.now(), "带有效期");
+    await until(() => !jobs().length && !localQueue().length, "两边的队列都清空");
+    step("整条路：本机失败 → 两部手机各一条；没有手机时内容不离开本机");
+
+    // 令牌、连接复用。
+    const sessions = apns.sessions;
+    await fail(`${SECRET}-二`);
+    await until(() => apns.delivered(token("prod")).length === 2 && apns.delivered(token("dev")).length === 2, "第二条");
+    assert.equal(apns.sessions, sessions, "连接复用");
+    assert.equal(new Set(apns.got.map((one) => one.jwt)).size, 1, "签一次用到底");
+  }
+
+  // ④ 只发给主人
+  const memberMachine: Machine = newMachine("push-member");
+  const adminMachine: Machine = newMachine("push-admin");
+  const memberPrint = await bind(hub, hub.memberKey, memberMachine, "书房的 Mac");
+  await bind(hub, hub.adminKey, adminMachine, "张三的 Mac");
+  {
+    await register(admin, token("boss"));
+    const before = apns.got.length;
+    const mine = notice({ title: "给张三的" });
+    assert.deepEqual((await notify(hub, adminMachine, [{ ...mine, userId: "李四", ownerUserId: "李四" } as never])).json(), { ok: true, wanted: true });
+    await until(() => apns.delivered(token("boss")).length === 1, "张三收到");
+    await sleep(300);
+    assert.equal(apns.got.length, before + 1, "只有张三的手机收到，请求里自报的账号不算");
+
+    const stranger = await notify(hub, newMachine("push-stranger"), [notice()]);
+    assert.deepEqual([stranger.status, stranger.json().notify], [403, "unbound"]);
+    const forged = envelope(hub, newMachine("push-forger"), [notice()]);
+    const post = (body: unknown) => http(hub.port, "POST", "/_hub/notify", { body });
+    assert.equal((await post({ ...forged, publicKey: memberMachine.publicKey })).status, 401, "拿别人的公钥、自己的签名");
+    assert.equal((await post({ ...envelope(hub, memberMachine, []), payload: JSON.stringify({ notices: [notice()] }) })).status, 401, "换过内容");
+    assert.equal((await notify(hub, memberMachine, [notice()], { ts: Date.now() - 3 * 60_000 })).status, 400, "过了时间");
+    assert.equal((await notify(hub, memberMachine, [notice()], { bindingId: "someone-elses-binding" })).status, 403, "绑定号对不上");
+    assert.equal((await notify(hub, memberMachine, [], { payload: "x".repeat(200_000) })).status, 413);
+    assert.equal((await notify(hub, memberMachine, [], { payload: "{}" })).status, 400);
+    assert.equal((await post({})).status, 400);
+    const captured = envelope(hub, adminMachine, [notice({ title: "会被重放" })]);
+    assert.equal((await post(captured)).status, 200);
+    await until(() => apns.delivered(token("boss")).length === 2, "头一次照发");
+    assert.equal((await post(captured)).status, 409, "重放");
+    await hub.restart();
+    assert.equal((await post(captured)).status, 409, "Hub 重启之后重放也认得出");
+    // 换一封签名重送同一条：收下，但不再发。
+    assert.equal((await notify(hub, adminMachine, [mine])).status, 200);
+    assert.equal((await notify(hub, adminMachine, [notice({ at: new Date(Date.now() - 2 * 3_600_000).toISOString(), title: "太旧的" })])).status, 200);
+    await sleep(500);
+    assert.equal(apns.delivered(token("boss")).length, 2, "重放的、收过的、过了期的都没有再发");
+
+    await notify(hub, memberMachine, [notice({ title: "哪台" })]);
+    const named = await until(() => apns.delivered(token("prod")).find((one) => one.body.aps.alert.title === "哪台"), "书房那台的");
+    assert.equal(named.body.aps.alert.subtitle, "项目 · 书房的 Mac", "名下不止一台时看得出是哪台");
+    assert.equal(named.body.machine, hubMachineId(memberPrint));
+    step("只发给主人：伪造、改过、过时、重放都拒");
+  }
+
+  // ⑤ 排着的不再发
+  {
+    /** 先让苹果答 503，一条通知排着等重试；做完那件事苹果好了，看它还发不发。 */
+    const never = async (what: string, act: () => Promise<unknown>, machine = memberMachine, device = "prod") => {
+      apns.answers.set(token(device), { status: 503, reason: "ServiceUnavailable" });
+      const title = `不该到-${what}`;
+      await notify(hub, machine, [notice({ title })]);
+      await until(() => apns.got.some((one) => one.token === token(device) && one.body.aps.alert.title === title), `${what}：头一次`);
+      await act();
+      apns.answers.clear();
+      await sleep(3_000);
+      assert.ok(!apns.got.some((one) => one.status === 200 && one.token === token(device) && one.body.aps.alert.title === title), `${what}以后不再发`);
+      assert.equal(jobs().length, 0, `${what}以后排着的也没了`);
+    };
+    // 对照：什么都没做，苹果好了就补上。
+    apns.answers.set(token("prod"), { status: 503, reason: "ServiceUnavailable" });
+    await notify(hub, memberMachine, [notice({ title: "会重试" })]);
+    await until(() => apns.got.some((one) => one.status === 503), "头一次 503");
+    apns.answers.clear();
+    await until(() => apns.delivered(token("prod")).some((one) => one.body.aps.alert.title === "会重试"), "重试之后到了");
+    const tries = apns.got.filter((one) => one.token === token("prod") && one.body.aps.alert.title === "会重试");
+    assert.equal(new Set(tries.map((one) => one.headers["apns-id"])).size, 1, "重试沿用同一个号");
+
+    await never("解绑", () => http(hub.port, "DELETE", `/api/hub/bindings/${memberPrint}`, { headers: member }));
+    assert.equal((await notify(hub, memberMachine, [notice()])).status, 403);
+    await bind(hub, hub.memberKey, memberMachine, "书房的 Mac");
+    await never("命令行解绑", async () => assert.equal(navi(hub.data, ["hub", "unbind", memberPrint]).status, 0));
+    await bind(hub, hub.memberKey, memberMachine, "书房的 Mac");
+    await never("换绑到别的账号", () => bind(hub, hub.adminKey, memberMachine, "书房的 Mac"));
+    await bind(hub, hub.memberKey, memberMachine, "书房的 Mac");
+    await never("换了账号登记", () => register(admin, token("prod")));
+    await register(member, token("prod"));
+    await never("注销", async () => http(hub.port, "DELETE", `/api/hub/push/devices/${(await status()).devices[0]!.id}`, { headers: member }));
+    await register(member, token("prod"));
+    await never("删了推送密钥", () => http(hub.port, "DELETE", "/api/hub/push/key", { headers: admin }));
+    assert.deepEqual((await notify(hub, memberMachine, [])).json(), { ok: true, wanted: false }, "没密钥就不要内容");
+    assert.equal((await putKey({ p8, keyId: KEY_ID, teamId: TEAM_ID })).status, 200);
+
+    await never("重置个人密钥", async () => {
+      member = bearer((await http(hub.port, "POST", "/api/auth/rotate-key", { headers: member })).json().key);
+    });
+    assert.equal((await status()).devices.length, 0, "旧密钥登记的都不算数了");
+    await register(member, token("prod"));
+    const userId = rows(hubDb, "SELECT id FROM users WHERE name = '李四'")[0].id;
+    await never("停用账号", () => http(hub.port, "POST", `/api/users/${userId}/suspend`, { headers: admin }));
+    assert.equal((await notify(hub, memberMachine, [notice()])).status, 403);
+    await http(hub.port, "POST", `/api/users/${userId}/resume`, { headers: admin });
+    assert.equal((await status()).devices.length, 0, "恢复以后要重新打开通知");
+    await register(member, token("prod"));
+    step("解绑、换绑、停用、重置密钥、换账号登记、删推送密钥：排着的不再发");
+  }
+
+  // ⑥ 断网与补发
+  {
+    const sent = (title: string) => apns.delivered(token("prod")).filter((one) => one.body.aps.alert.title === title).length;
+    between.mode = "down";
+    const handled = await fail(`${SECRET}-断网时失败、后来不用管了`);
+    await fail(`${SECRET}-断网时失败`);
+    const old = await fail(`${SECRET}-断网太久`);
+    await until(() => localQueue().length === 3, "三条都在本机等着");
+    assert.equal((await local.call("PATCH", `/api/tasks/${handled}`, { status: "backlog" })).status, 200);
+    {
+      const db = new DatabaseSync(localDb, { timeout: 5_000 });
+      db.prepare("UPDATE hub_local_notices SET at = at - 7200000 WHERE task_id = ?").run(old);
+      db.close();
+    }
+    await sleep(11_000);
+    between.mode = "pass";
+    await until(() => sent(`${SECRET}-断网时失败`) === 1, "恢复后补发", 45_000);
+    await until(() => !localQueue().length, "本机清空");
+    await sleep(500);
+    assert.deepEqual([sent(`${SECRET}-断网时失败、后来不用管了`), sent(`${SECRET}-断网太久`)], [0, 0], "处理掉的、过了期的不补");
+
+    between.mode = "lost";
+    const from = between.envelopes.length;
+    await fail(`${SECRET}-答复丢了`);
+    await until(() => sent(`${SECRET}-答复丢了`) === 1, "Hub 其实收到了");
+    assert.ok(localQueue().length === 1, "本机没收到答复，还留着");
+    between.mode = "pass";
+    await until(() => !localQueue().length, "重送之后清空", 45_000);
+    assert.ok(between.envelopes.slice(from).filter((one) => one.notices.length).length >= 2, "确实重送过");
+    await sleep(500);
+    assert.equal(sent(`${SECRET}-答复丢了`), 1, "手机只收到一条");
+
+    await hub.stop();
+    await fail(`${SECRET}-Hub 重启期间`);
+    await hub.restart();
+    await until(() => sent(`${SECRET}-Hub 重启期间`) === 1, "Hub 回来以后补发", 45_000);
+    step("断网、答复丢了、Hub 重启：补发且不重复，处理掉的和过期的不补，桌面通知一直照常");
+  }
+
+  // ⑦ 苹果的各种答复
+  {
+    const phone = async (who = member) => (await status(who)).devices[0]!;
+    apns.answers.set(token("prod"), { status: 410, reason: "Unregistered", timestamp: Date.now() - 60_000 });
+    assert.equal((await test(member, (await phone()).id)).ok, false);
+    assert.equal((await status()).devices.length, 1, "失效那一刻之后又登记过的，留着");
+    apns.answers.set(token("prod"), { status: 410, reason: "Unregistered", timestamp: Date.now() + 1_000 });
+    await notify(hub, memberMachine, [notice()]);
+    await until(async () => !(await status()).devices.length, "410：删登记");
+    await register(member, token("prod"));
+    apns.answers.set(token("prod"), { status: 400, reason: "BadDeviceToken" });
+    const dead = await test(member, (await phone()).id);
+    assert.ok(!dead.ok && dead.removed && /失效/.test(dead.error), JSON.stringify(dead));
+    apns.answers.clear();
+    await register(member, token("prod"));
+
+    apns.all = { status: 403, reason: "InvalidProviderToken" };
+    const rejected = await test(member, (await phone()).id);
+    assert.ok(!rejected.ok && !rejected.removed && /不认这把密钥/.test(rejected.error), JSON.stringify(rejected));
+    assert.match((await keyView()).problem ?? "", /不认这把密钥/);
+    assert.deepEqual([(await status()).ready, (await status()).reason], [false, "key_rejected"]);
+    apns.all = null;
+    assert.deepEqual(await test(member, (await phone()).id), { ok: true });
+    assert.equal((await keyView()).problem, null, "发成一次就清掉");
+
+    const sessions = apns.sessions;
+    assert.equal((await putKey({ keyId: "WRONG12345", teamId: TEAM_ID })).status, 200, "只改编号可以不带文件");
+    assert.match((await test(member, (await phone()).id) as { error: string }).error, /不认这把密钥/);
+    assert.ok(apns.sessions > sessions, "换了密钥就换连接");
+    assert.equal((await putKey({ keyId: KEY_ID, teamId: TEAM_ID })).status, 200);
+
+    await apns.down();
+    await register(admin, token("boss"));
+    const cut = await test(admin, (await phone(admin)).id);
+    assert.ok(!cut.ok && /连不上苹果.*api\.push\.apple\.com:443/.test(cut.error), JSON.stringify(cut));
+    // 苹果连不上时排着，Hub 重启之后接着发。
+    await notify(hub, adminMachine, [notice({ title: "等苹果回来" })]);
+    await hub.restart();
+    await apns.up();
+    await until(() => apns.delivered(token("boss")).some((one) => one.body.aps.alert.title === "等苹果回来"), "Hub 重启后接着发", 45_000);
+    step("令牌失效删登记、密钥被拒写在设置里、连不上说得清、Hub 重启接着发");
+  }
+
+  // ⑧ 上限
+  {
+    const flood = Array.from({ length: 80 }, (_, i) => notice({ title: `刷屏-${i}`, taskId: "flood" }));
+    const flooded = () => apns.delivered(token("prod")).filter((one) => one.body.taskId === "flood").length;
+    for (let i = 0; i < flood.length; i += 20) assert.equal((await notify(hub, memberMachine, flood.slice(i, i + 20))).status, 200);
+    const huge = notice({ title: "👨‍👩‍👧‍👦题\"\\".repeat(100), body: "很长的正文\n\u0001".repeat(900), subtitle: "项".repeat(400) });
+    await notify(hub, adminMachine, [huge]);
+    const long = await until(() => apns.delivered(token("boss")).find((one) => one.headers["apns-collapse-id"] === huge.id), "别人的照到");
+    assert.ok(long.bytes <= 4_096 && long.bytes > 3_500, `截到 4096 以内，也不多截：${long.bytes}`);
+    assert.ok(!/�/.test(JSON.stringify(long.body)) && long.body.aps.alert.body.endsWith("…"));
+    await until(() => !jobs().length, "发完", 45_000);
+    assert.ok(flooded() <= 60 && flooded() >= 50, `一个账号 10 分钟最多 60 条：${flooded()}`);
+    assert.match(hub.log(), /通知太多/);
+    step("刷屏只发限额以内的，不耽误别人；过长截到 4096 字节以内");
+  }
+
+  // ⑨ 老 Hub、预览实例
+  {
+    assert.equal((await http(hub.port, "POST", "/_hub/no-such-thing", { body: {} })).status, 404, "Hub 对不认识的 /_hub 地址答 404：老 Hub 就是这样");
+    between.mode = "old";
+    const seen = local.log().length;
+    await fail(`${SECRET}-老 Hub`);
+    await until(() => !localQueue().length, "本机丢掉，不重试");
+    assert.ok(!/手机通知|Hub 不收|notify/.test(local.log().slice(seen)), "不刷日志");
+    between.mode = "pass";
+    const before = apns.got.length;
+    hubEnv.NAVI_PREVIEW = "1";
+    await hub.restart();
+    const preview = await test(admin, (await status(admin)).devices[0]!.id);
+    assert.ok(!preview.ok && /预览实例/.test(preview.error));
+    await notify(hub, adminMachine, [notice()]);
+    await sleep(500);
+    assert.equal(apns.got.length, before, "预览实例不发");
+    step("老 Hub、预览实例");
+  }
+
+  // ⑩ 不留痕
+  {
+    await until(() => !localQueue().length, "本机没有剩的");
+    assert.ok(!JSON.stringify(rows(hubDb, "SELECT * FROM hub_push_seen")).includes(SECRET));
+    const logs = hub.log() + local.log();
+    for (const [what, text] of [["标题", SECRET], ["正文", SECRET_BODY], ["刷屏标题", "刷屏-"], ["令牌", token("prod")], ["私钥", p8Secret], ["推送令牌（JWT）", apns.got[0]!.jwt]]) {
+      assert.ok(!logs.includes(text!), `日志里有${what}`);
+    }
+    assert.ok(!readFileSync(hubDb).includes(p8Secret), "私钥不进库");
+    step("内容和密钥不进日志、不留在库里");
+  }
+  closeDesktop();
+  await local.stop();
+  await hub.stop();
+  console.log("test:hub-push 通过");
+} finally {
+  await apns.down();
+  between.stop();
+  cleanup();
+}
+process.exit(0);
