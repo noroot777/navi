@@ -1,12 +1,15 @@
+import { execFileSync } from "node:child_process";
+import { tsxLoaderUrl } from "./tsx-loader.js";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import type { HandoffManifest } from "../src/handoff-types.js";
 import { releaseTmpDb } from "./tmp-db.js";
 
 const root = mkdtempSync(join(tmpdir(), "navi-discussion-handoff-"));
+process.env.NAVI_TEST_NO_MODEL_PROBE = "1";
 process.env.NAVI_DB = join(root, "ash.db");
 process.env.NAVI_RUNS_DIR = join(root, "runs");
 process.env.NAVI_UPLOADS_DIR = join(root, "uploads");
@@ -15,12 +18,12 @@ mkdirSync(process.env.HOME);
 try {
   const { db, ensureSchema } = await import("../src/db/index.js");
   const { projects, tasks, sessions, freeReviewDebates: talks, freeReviewDebateTurns: turns } = await import("../src/db/schema.js");
-  const { collectFreeWorkflow } = await import("../src/handoff-collect.js");
+  const { collectFreeWorkflow, collectRunArtifacts, collectRunArtifactTexts } = await import("../src/handoff-collect.js");
   const { manifestTask } = await import("../src/handoff-manifest-task.js");
   const { importHandoff } = await import("../src/handoff-import.js");
   const { discussionViews } = await import("../src/discussion.js");
   const { discussionResultsFor } = await import("../src/discussion-result.js");
-  const { backgroundCopiesOf, dirOf } = await import("../src/discussion-background.js");
+  const { backgroundCopiesOf, dirOf, writeSpokenRecord } = await import("../src/discussion-background.js");
   const { discussionUploadTexts } = await import("../src/handoff-discussions.js");
   await ensureSchema();
   const stamp = "2026-10-01T00:00:00.000Z";
@@ -70,9 +73,150 @@ try {
   assert.equal(freeWorkflow.state, null);
   assert.equal(freeWorkflow.runs.length, 0);
   assert.equal(freeWorkflow.discussions![0].background[0].path, file);
+  const background = join(dirOf(taskId, "pair"), "background", file);
+  mkdirSync(dirname(background), { recursive: true });
+  writeFileSync(background, "原始只读背景", { mode: 0o444 });
+  const speak = (id: string, statement: string) => writeSpokenRecord(taskId, id, "4", [{ seq: 1, speaker: "左", statement }]);
+  const spoken = (await speak("pair", "原始只读发言"))!;
+  const stopped = (await speak("stopped", "DELETED_PRIVATE"))!;
+  const check = (path: string, text: string) => {
+    assert.equal(statSync(path).mode & 0o222, 0, path);
+    assert.ok(readFileSync(path, "utf8").includes(text), path);
+  };
+  const originalFiles = () => {
+    check(background, "原始只读背景");
+    check(spoken, "原始只读发言");
+    check(stopped, "DELETED_PRIVATE");
+  };
+  const files = await collectRunArtifacts(taskId, []);
+  assert.equal(files.length, 3);
+  const marker = async () => JSON.parse((await db.select().from(tasks).where(eq(tasks.id, taskId)))[0].handoff ?? "null");
+  const { exportHandoff, preflightHandoff } = await import("../src/handoff.js");
+  const { api, makeRepo, pairWithPeer, startFakePeer, startPeer } = await import("./handoff-test-utils.js");
+  const options = { autoResume: false, ignoreCapabilityGaps: true };
+  const legacyPosts: HandoffManifest[] = [];
+  const legacy = await startFakePeer({
+    host: "old", upstream: "", project: { id: "old", name: "old", repoPath: root },
+    onImport(ctx) {
+      const m = JSON.parse(ctx.body.toString());
+      legacyPosts.push(m);
+      ctx.reply(200, { ok: true, taskId: m.task.id });
+    },
+  });
+  try {
+    const toOld = { ...options, targetUrl: legacy.url, targetProjectId: "old" };
+    await assert.rejects(preflightHandoff(taskId, legacy.url), /升级/);
+    await assert.rejects(exportHandoff(taskId, toOld), /升级/);
+    assert.equal(legacyPosts.length, 0);
+    assert.equal(await marker(), null);
+    const plain = "no-discussion";
+    await db.insert(tasks).values({ ...task, id: plain });
+    assert.ok((await exportHandoff(plain, toOld)).ok);
+    assert.equal(legacyPosts[0].version, 1);
+  } finally { await legacy.close(); }
+
+  // A 的真实移回路由，用响应过滤器模拟升级前的握手和被网关截掉的确认。
+  const { mountHandoffRoutes } = await import("../src/handoff-routes.js");
+  const { Hono } = await import("hono");
+  const { serve } = await import("@hono/node-server");
+  const app = new Hono().basePath("/api");
+  mountHandoffRoutes(app);
+  let legacyPing = true;
+  const receipts: string[] = [];
+  const server = serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: async req => {
+      const response = await app.fetch(req);
+      if (!response.ok) return response;
+      const data = await response.json();
+      if (legacyPing && req.url.endsWith("/return/ping")) delete data.discussionSnapshots;
+      if (req.url.endsWith("/return/import")) {
+        receipts.push(data.discussionReceipt);
+        if (receipts.length === 1) delete data.discussionReceipt;
+        if (receipts.length === 2) data.discussionReceipt = "wrong";
+      }
+      return Response.json(data);
+    },
+  });
+  await new Promise(resolve => server.once("listening", resolve));
+  const machineA = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  const children: import("node:child_process").ChildProcess[] = [];
+  try {
+    const runsB = join(root, "runs-b");
+    const envB = {
+      NAVI_DB: join(root, "b.db"), NAVI_RUNS_DIR: runsB, NAVI_UPLOADS_DIR: join(root, "uploads-b"),
+    };
+    const machineB = await startPeer(envB, child => children.push(child));
+    const projectB = await api<{ id: string }>(machineB, "/projects", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "B", repoPath: makeRepo(join(root, "repo-b")) }),
+    });
+    await pairWithPeer(machineB);
+    const sendToB = () => exportHandoff(taskId, { ...options, targetUrl: machineB, targetProjectId: projectB.id });
+    const sendBack = () => api(machineB, `/tasks/${taskId}/handoff`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...options, targetUrl: machineA, targetProjectId: "machine-a" }),
+    });
+    // 隔离进程加载 B 的临时库和 runs，直接调用业务删除，与接力往返用同一份真实存档。
+    const removeOnB = (id: string) => execFileSync(process.execPath, ["--import", tsxLoaderUrl(), "--input-type=module", "-e", `
+      import { deleteDiscussion } from "./src/discussion-delete.ts";
+      import { dbClient } from "./src/db/index.ts";
+      import { disputeOpenSettled } from "./src/dispute-open-sync.ts";
+      try {
+        await deleteDiscussion(process.argv[1], process.argv[2]);
+        await disputeOpenSettled(process.argv[1]);
+      } finally { dbClient.close(); }
+    `, taskId, id], { cwd: join(import.meta.dirname, ".."), env: { ...process.env, ...envB } });
+    await sendToB();
+    check(join(runsB, taskId, "discussions", "pair", "background", file), "原始只读背景");
+    check(join(runsB, taskId, "discussions", "pair", "spoken-before-4.md"), "原始只读发言");
+    await assert.rejects(sendBack(), /升级/);
+    assert.equal(receipts.length, 0);
+    assert.equal((await marker()).direction, "out");
+    legacyPing = false;
+    await assert.rejects(sendBack(), /未确认完整接收/);
+    originalFiles();
+    assert.equal((await marker()).direction, "returned");
+    assert.equal((await api<{ handoff: { pending: boolean } }>(machineB, "/tasks/" + taskId)).handoff.pending, true);
+    await assert.rejects(sendBack(), /未确认完整接收/);
+    await sendBack();
+    assert.equal(receipts.length, 3);
+    assert.ok(receipts[0] && receipts.every(r => r === receipts[0]));
+    assert.deepEqual(await discussionResultsFor(taskId), result);
+    await sendToB();
+    removeOnB("stopped");
+    await sendBack();
+    assert.equal(existsSync(dirname(stopped)), false);
+    assert.deepEqual((await discussionViews(taskId)).map(d => d.id), ["pair"]);
+    check(spoken, "原始只读发言");
+    assert.equal((await collectRunArtifacts(taskId, [])).length, 2);
+    await sendToB();
+    removeOnB("pair");
+    legacyPing = true;
+    await assert.rejects(sendBack(), /升级/);
+    legacyPing = false;
+    await sendBack();
+    assert.deepEqual(await discussionViews(taskId), []);
+    assert.equal(existsSync(dirname(spoken)), false);
+    assert.deepEqual(await collectRunArtifacts(taskId, []), []);
+    const { discussionVersion } = await import("../src/handoff-discussion-protocol.js");
+    assert.equal(discussionVersion({ ok: true, service: "navi", host: "old", projects: [] }, await marker(), 0), 1);
+    console.log("A→B→A: signed HTTP, read-only files, legacy gates, missing/wrong receipts, replay, partial and full deletion passed");
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    for (const child of children) {
+      if (child.exitCode !== null) continue;
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
+        child.once("exit", () => { clearTimeout(timer); resolve(); });
+        child.kill("SIGTERM");
+      });
+    }
+  }
   const manifest: HandoffManifest = {
     version: 1, sourceHost: "A", sourceFingerprint: "a".repeat(64), targetProjectId: "machine-b",
-    transferId: "transfer-out", autoResume: false, sourceWorkspace: null, git: null, files: [],
+    transferId: "transfer-out", autoResume: false, sourceWorkspace: null, git: null, files,
     task: await manifestTask({ ...task, model: "model-0" }),
     sessions: [], freeWorkflow,
   };
@@ -90,7 +234,15 @@ try {
   assert.deepEqual(await discussionViews(taskId), []);
   assert.deepEqual(await db.select().from(tasks).where(eq(tasks.id, taskId)), []);
   assert.equal((await db.select().from(turns)).length, 1);
-  await send(manifest);
+  assert.equal(existsSync(spoken), false);
+  const first = await send(manifest);
+  originalFiles();
+  const replay = structuredClone(manifest);
+  replay.freeWorkflow!.discussions![0].topic = "重放不能改写已收到的事实";
+  replay.files = [];
+  assert.ok(first.discussionReceipt);
+  assert.equal((await send(replay)).discussionReceipt, first.discussionReceipt);
+  originalFiles();
   assert.deepEqual(await discussionViews(taskId), oldViews);
   assert.deepEqual(await discussionResultsFor(taskId), result);
   assert.deepEqual(await backgroundCopiesOf(taskId, "executor"), [join(dirOf(taskId, "pair"), "background", file)]);
@@ -116,19 +268,44 @@ try {
   assert.ok(discussionUploadTexts([next]).includes(next.turns[3].statement));
   const returned: HandoffManifest = {
     ...manifest, sourceHost: "B", sourceFingerprint: back, targetProjectId: "machine-a", transferId: "transfer-back",
-    sessions: [executor, rebuilt], files: [{ kind: "claude-session", rel: "cli-executor.jsonl", dataBase64: "e30K" }],
+    version: 2, sessions: [executor, rebuilt], files: [
+      { kind: "claude-session", rel: "cli-executor.jsonl", dataBase64: "e30K" },
+      ...files.filter(f => f.rel.includes("/pair/")).map(f => ({ ...f, dataBase64: Buffer.from("更新 " + sourcePath).toString("base64") })),
+      { kind: "run-artifact", rel: "discussions/second/spoken-before-4.md", dataBase64: Buffer.from("SECOND").toString("base64") },
+    ],
     uploads: [{ name: "note.txt", sourcePath, dataBase64: Buffer.from("note").toString("base64") }],
     freeWorkflow: { ...freeWorkflow, discussions: [freeWorkflow.discussions![0], next] },
   };
+  const second = join(dirOf(taskId, "second"), "spoken-before-4.md");
+  const incomplete = structuredClone(returned);
+  incomplete.files = incomplete.files.filter(f => !f.rel.endsWith(file));
+  await assert.rejects(send(incomplete), /缺少背景文件/);
+  originalFiles();
+  const badFile = structuredClone(returned);
+  // 合法的载荷字段，单个文件名超过文件系统长度上限，在其它文件已换入后落盘失败。
+  const longName = "x".repeat(300) + ".md";
+  badFile.files.push({ kind: "run-artifact", rel: "discussions/second/background/" + longName, dataBase64: "e30K" });
+  badFile.freeWorkflow!.discussions![1].background.push({ ...freeWorkflow.discussions![0].background[0], path: longName });
+  await assert.rejects(send(badFile), /ENAMETOOLONG/);
+  originalFiles();
+  assert.equal(existsSync(dirname(second)), false);
+  assert.equal((await marker()).direction, "out");
   const brokenReturn = structuredClone(returned);
   brokenReturn.freeWorkflow!.discussions![1].turns[3].id = "review-turn";
   await assert.rejects(send(brokenReturn), /回滚/);
+  originalFiles();
+  assert.equal(existsSync(dirname(second)), false);
+  assert.equal((await marker()).direction, "out");
   assert.deepEqual(await discussionViews(taskId), oldViews);
   assert.deepEqual(await discussionResultsFor(taskId), result);
   await send(returned);
   const views = await discussionViews(taskId);
   assert.deepEqual(views.map(t => t.id), ["pair", "second"]);
   const [localFile] = views[1].attachments;
+  check(background, "更新 " + localFile);
+  check(spoken, "更新 " + localFile);
+  check(second, "SECOND");
+  assert.equal(existsSync(dirname(stopped)), false);
   assert.notEqual(localFile, sourcePath);
   assert.equal(readFileSync(localFile, "utf8"), "note");
   const session = async (id: string) => (await db.select().from(sessions).where(eq(sessions.id, id)))[0];
@@ -144,10 +321,28 @@ try {
 
   // 老清单没这项，和新版明确传空数组语义不同。
   await archive();
-  await send({ ...returned, transferId: "legacy", freeWorkflow: null });
+  await assert.rejects(send({ ...returned, transferId: "missing", freeWorkflow: null }), /缺少讨论快照/);
+  await send({ ...returned, version: 1, transferId: "legacy", freeWorkflow: null, files });
+  check(spoken, "更新 " + localFile);
+  check(second, "SECOND");
   assert.deepEqual(await discussionViews(taskId), views);
   await archive();
-  await send({ ...returned, transferId: "deleted", freeWorkflow: { ...freeWorkflow, discussions: [] } });
+  const deleted: HandoffManifest = {
+    ...returned, transferId: "deleted", files: [], freeWorkflow: { ...freeWorkflow, discussions: [] },
+  };
+  const orphan = (await speak("orphan", "DELETED_PRIVATE"))!;
+  const unrelated = join(dirname(second), "background", "notes.md");
+  mkdirSync(dirname(unrelated), { recursive: true });
+  writeFileSync(unrelated, "unrelated");
+  assert.ok(!(await collectRunArtifactTexts(taskId, [])).includes("unrelated"));
+  await assert.rejects(send({ ...deleted, files }), /不属于清单/);
+  check(second, "SECOND");
+  await send({ ...deleted, version: 1, files }); // v1 旧采集器可能带回清单之外的残留文件。
+  assert.ok(!existsSync(dirname(spoken)) && !existsSync(second));
+  assert.equal(readFileSync(unrelated, "utf8"), "unrelated");
+  check(orphan, "DELETED_PRIVATE");
+  assert.deepEqual(await collectRunArtifacts(taskId, []), []);
+  assert.deepEqual(await collectRunArtifactTexts(taskId, []), []);
   assert.deepEqual((await collectFreeWorkflow(taskId)).discussions, []);
   assert.equal(await discussionResultsFor(taskId), null);
   assert.deepEqual((await db.select().from(turns)).map(t => t.id), ["review-turn"]);

@@ -17,7 +17,8 @@
 // handoff-peer-client.ts(出站核对对端)、handoff-peers.ts(入站审批)。
 import { isExecutorSession } from "./session-role.js";
 import { hostname } from "node:os";
-import { collectDiscussions, discussionUploadTexts } from "./handoff-discussions.js";
+import { discussionVersion, discussionReceipt, confirmDiscussionReceipt } from "./handoff-discussion-protocol.js";
+import { collectDiscussions, discussionInventory, discussionUploadTexts } from "./handoff-discussions.js";
 import { exportHandoffMessages } from "./handoff-messages.js";
 import { existsSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
@@ -49,7 +50,7 @@ import { adviceHolds } from "./advice/store.js";
 import type { HandoffManifest } from "./handoff-types.js";
 // 盘点与打包(会话文件、runs 产物、git bundle)在 handoff-collect.ts,这里只留流程编排。
 import {
-  collectFreeWorkflow, collectRunArtifactsWithDeliverables, collectRunArtifactTexts, collectSessionFiles, handoffSessionContext, packGitState,
+  collectFreeWorkflow, collectRunArtifactsWithDeliverables, collectRunArtifactTexts, collectSessionFiles, packGitState,
 } from "./handoff-collect.js";
 // 出站请求一律走 handoff-peer-client:每个请求带身份签名,且**打包前**先核对对端指纹
 // (地址会漂,而接力推的是整个仓库和会话历史)。原理见那个文件顶部。
@@ -66,13 +67,10 @@ import { capabilityBlockMessage, HANDOFF_CAPABILITY_BLOCKED } from "@navi/shared
 import { cancelPendingMessage } from "./pending-messages.js";
 import type { HandoffReturnContext } from "./handoff-peer-client.js";
 import { currentListeningPort } from "./listening-port.js";
-import { manifestTask } from "./handoff-manifest-task.js";
+import { manifestSessions, manifestTask } from "./handoff-manifest-task.js";
 import { exportSuggestions } from "./handoff-suggestions.js";
 import { collectGateRuns } from "./handoff-accept-gate.js";
 import { withRunFileLock } from "./run-file-lock.js";
-import { sessionContextCompact } from "./usage.js";
-import { serializeCompactSnapshot } from "@navi/shared/usage";
-import { storedContextBreakdownText } from "./executors/claude-context-breakdown.js";
 
 export async function handoffRemoteUrl(taskId: string): Promise<string> {
   const row = (await db.select({ handoff: tasks.handoff }).from(tasks).where(eq(tasks.id, taskId))).at(0);
@@ -289,7 +287,9 @@ export async function preflightHandoff(
     task.body, task.resumePrompt ?? "", task.question ?? "",
     ...pendingMsgs.flatMap((x) => [x.text, x.attachments]),
   ];
-  uploadTexts.push(...discussionUploadTexts(await collectDiscussions(taskId)));
+  const discussions = await collectDiscussions(taskId);
+  discussionVersion(ping, currentMarker, discussions.length);
+  uploadTexts.push(...discussionUploadTexts(discussions));
   uploadTexts.push(...await collectRunArtifactTexts(taskId, notes));
   // 盘点也过授权闸:对话框里报的数字必须就是真会带走的那批(uploads.ts readableUploads)。
   const uploads = await collectUploads(
@@ -397,6 +397,8 @@ export async function exportHandoff(
       targetUrl, expectedFingerprint, returnContext, { requirePeerUser: true },
     );
     assertPeerAcceptsUs(peer);
+    // 在停任务之前拒绝。拿到回合后再按实际要发送的清单复核。
+    if (ping.discussionSnapshots !== true) discussionVersion(ping, prevMarker, (await discussionInventory(taskId)).size);
     // 能力握手闸:对端没装这个任务要用的智能体时,推过去的是一个在那边必然 spawn
     // 失败的任务(判据与理由见 handoff-capability.ts 顶部)。和身份核对一样排在打包
     // 之前 —— bundle 一个字节都不打。
@@ -448,6 +450,8 @@ export async function exportHandoff(
       const sourceWorkspace = rows.findLast(isExecutorSession)?.cwd
         ?? (task.useWorktree ? worktreePathFor(project.repoPath, taskId) : expandHome(project.repoPath));
 
+      const freeWorkflow = await collectFreeWorkflow(taskId);
+      const version = discussionVersion(ping, prevMarker, freeWorkflow.discussions!.length);
       let gitState: HandoffManifest["git"] = null;
       if (targetProject.isRepo) {
         const refs = taskScopedReturn
@@ -464,8 +468,13 @@ export async function exportHandoff(
       const { files: sessionFiles, found, notes: sessNotes } = await collectSessionFiles(rows, sourceWorkspace, false);
       notes.push(...sessNotes);
       const { artifacts, deliverables } = await collectRunArtifactsWithDeliverables(taskId, notes);
-      // 审查历史随任务走:接过去的任务除了横幅标记外应该和本机原生任务没有区别。
-      const freeWorkflow = await collectFreeWorkflow(taskId);
+      // 删除消息时，无法与原文对齐的背景副本会被本机移除，清单据实记为不可读。
+      const paths = new Set(artifacts.map(file => file.rel));
+      for (const item of freeWorkflow.discussions ?? []) {
+        for (const file of item.background) {
+          if (file.path && !paths.has(`discussions/${item.id}/background/${file.path}`)) file.path = null;
+        }
+      }
 
       // 任务文本和文本类载荷(会话 JSONL/产物)里引用的上传附件一并打包——不带走的话,
       // 对端 agent 照着 prompt 里的源机绝对路径 Read 只会得到「文件不存在」。
@@ -491,7 +500,7 @@ export async function exportHandoff(
       );
 
       const manifest: HandoffManifest = {
-        version: 1,
+        version,
         sourceHost: hostname(),
         sourcePort: currentListeningPort(),
         sourceFingerprint: localFingerprint,
@@ -502,24 +511,7 @@ export async function exportHandoff(
         autoResume,
         sourceWorkspace,
         task: await manifestTask({ ...task, deliverables }),
-        sessions: rows.map((s) => ({
-          id: s.id, role: s.role, agentType: s.agentType, executor: s.executor,
-          discussionGuestId: s.discussionGuestId, turnSummoned: s.turnSummoned,
-          discussionReceipts: s.discussionReceipts,
-          turnModel: s.turnModel, turnReasoningEffort: s.turnReasoningEffort,
-          worktreePath: s.worktreePath, branch: s.branch, cwd: s.cwd,
-          ...handoffSessionContext(s, found.has(s.id)),
-          commandLine: s.commandLine, startedAt: s.startedAt, endedAt: s.endedAt,
-          exitStatus: s.exitStatus, stoppedAs: s.stoppedAs, sideTurn: s.sideTurn,
-          activeMs: s.activeMs, turnStartedAt: s.turnStartedAt,
-          usageInput: s.usageInput, usageOutput: s.usageOutput,
-          usageCacheRead: s.usageCacheRead, usageCacheWrite: s.usageCacheWrite,
-          usageReasoning: s.usageReasoning, usageCostUsd: s.usageCostUsd, usageTurns: s.usageTurns, usageMonitorWakeTurns: s.usageMonitorWakeTurns,
-          contextUsed: s.contextUsed, contextWindow: s.contextWindow,
-          contextWindowEstimated: s.contextWindowEstimated,
-          contextCompact: s.contextUsed === null ? null : serializeCompactSnapshot(sessionContextCompact(s)),
-          contextBreakdown: storedContextBreakdownText(s.contextBreakdown),
-        })),
+        sessions: manifestSessions(rows, found),
         freeWorkflow,
         acceptGateRuns: await collectGateRuns(task.id),
         git: gitState,
@@ -545,7 +537,10 @@ export async function exportHandoff(
       const frozenMessageIds = pendingRetry
         ? (pendingRetry.messageIds ?? [])
         : pendingMsgs.map((x) => x.id);
+      const receipt = discussionReceipt(manifest);
       const pendingMarker: TaskHandoff = {
+        discussionReceipt: pendingRetry?.discussionReceipt ?? receipt,
+        returnDiscussionReceipt: pendingRetry ? pendingRetry.returnDiscussionReceipt : prevMarker?.discussionReceipt,
         direction: "out",
         pending: true,
         transferId,
@@ -574,7 +569,7 @@ export async function exportHandoff(
         ok: boolean; taskId: string; autoResume?: boolean; idempotent?: boolean;
         // 对端确认「代码确实落到本机了」。老版本对端不报 —— 源机据此保守地什么都不删。
         git?: "bundle" | "none";
-        notes?: string[]; error?: string;
+        notes?: string[]; error?: string; discussionReceipt?: string;
       };
       let result: ImportReply;
       try {
@@ -594,6 +589,7 @@ export async function exportHandoff(
         // 2xx 但 ok:false:真 navi 的导入端点从不这样应答(要么 ok:true 要么抛错),
         // 多半是中间层拼的怪应答——同样按「送达未知」处理,保留 pending。
         if (!result.ok) throw new HandoffError(`对端导入失败：${result.error ?? "未知错误"}`, 502, true);
+        confirmDiscussionReceipt(taskId, result, receipt, pendingMarker.discussionReceipt);
       } catch (e) {
         if (e instanceof HandoffError && e.network) {
           // 送没送到说不清:保留 pending 标记,把收口方法一并告诉用户。
@@ -612,6 +608,7 @@ export async function exportHandoff(
 
       // 确认送达:把 pending 标记改写成持久可见的「已接力」标记 + 时间线一条系统说明。
       const marker: TaskHandoff = {
+        discussionReceipt: receipt && result.discussionReceipt,
         direction: "out",
         transferId,
         targetProjectId: targetProject.id,

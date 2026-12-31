@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { MAX_FILE_BYTES, MB } from "./handoff-types.js";
-import type { HandoffUploadPayload } from "./handoff-types.js";
+import type { HandoffFilePayload, HandoffUploadPayload } from "./handoff-types.js";
 import { UPLOADS_DIR } from "./paths.js";
 import { UPLOAD_NAME_RUN, isSafeUploadName, newUploadName } from "./upload-names.js";
 
@@ -337,4 +337,16 @@ export function rewriteKindFor(rel: string): "json" | "plain" {
   const dot = rel.lastIndexOf(".");
   const ext = dot === -1 ? "" : rel.slice(dot).toLowerCase();
   return ext === ".md" || ext === ".txt" ? "plain" : "json";
+}
+
+export function payloadBytes(f: HandoffFilePayload, rewrites: UploadRewrites) {
+  let data = Buffer.from(f.dataBase64, "base64");
+  if (data.byteLength > MAX_FILE_BYTES) return null;
+  if (hasUploadRewrites(rewrites) && isTextRel(f.rel)) {
+    // 会话 JSONL/产物文本里的上传附件路径改写成本机路径。上下文按扩展名声明
+    // (.jsonl/.json/.trace 整体是 JSON,.md/.txt 是混排文本),POSIX 源机接力到
+    // Windows 目标机时两种形态才能各改各的,JSONL 改完仍是合法 JSON;二进制不碰。
+    data = Buffer.from(applyUploadRewrites(data.toString("utf8"), rewrites, rewriteKindFor(f.rel)), "utf8");
+  }
+  return data;
 }

@@ -4,7 +4,11 @@
 // 逐列列出来，不整行搬：执行器 id、分组、依赖、回合与方向身份这些只在本机有意义，不过网。任务行上新加的
 // 列因此默认不随任务走——建议任务那两列就是这样漏掉过的（handoff-suggestions.ts）。导入侧有两条路：第一次
 // 落到对端是新建任务行；移回是只覆盖清单带着的字段，老版本对端没带的那几列留着本机原来的值。
-import type { tasks } from "./db/schema.js";
+import { handoffSessionContext } from "./handoff-collect.js";
+import { sessionContextCompact } from "./usage.js";
+import { serializeCompactSnapshot } from "@navi/shared/usage";
+import { storedContextBreakdownText } from "./executors/claude-context-breakdown.js";
+import type { sessions, tasks } from "./db/schema.js";
 import { exportSuggestions } from "./handoff-suggestions.js";
 import type { HandoffManifest } from "./handoff-types.js";
 import { exportWaitOrigins } from "./handoff-wait.js";
@@ -36,4 +40,25 @@ export async function manifestTask(task: typeof tasks.$inferSelect): Promise<Han
     pinnedAt: task.pinnedAt,
     createdAt: task.createdAt, startedAt: task.startedAt, endedAt: task.endedAt,
   };
+}
+
+export function manifestSessions(rows: (typeof sessions.$inferSelect)[], found: Set<string>): HandoffManifest["sessions"] {
+  return rows.map((s) => ({
+    id: s.id, role: s.role, agentType: s.agentType, executor: s.executor,
+    discussionGuestId: s.discussionGuestId, turnSummoned: s.turnSummoned,
+    discussionReceipts: s.discussionReceipts,
+    turnModel: s.turnModel, turnReasoningEffort: s.turnReasoningEffort,
+    worktreePath: s.worktreePath, branch: s.branch, cwd: s.cwd,
+    ...handoffSessionContext(s, found.has(s.id)),
+    commandLine: s.commandLine, startedAt: s.startedAt, endedAt: s.endedAt,
+    exitStatus: s.exitStatus, stoppedAs: s.stoppedAs, sideTurn: s.sideTurn,
+    activeMs: s.activeMs, turnStartedAt: s.turnStartedAt,
+    usageInput: s.usageInput, usageOutput: s.usageOutput,
+    usageCacheRead: s.usageCacheRead, usageCacheWrite: s.usageCacheWrite,
+    usageReasoning: s.usageReasoning, usageCostUsd: s.usageCostUsd, usageTurns: s.usageTurns, usageMonitorWakeTurns: s.usageMonitorWakeTurns,
+    contextUsed: s.contextUsed, contextWindow: s.contextWindow,
+    contextWindowEstimated: s.contextWindowEstimated,
+    contextCompact: s.contextUsed === null ? null : serializeCompactSnapshot(sessionContextCompact(s)),
+    contextBreakdown: storedContextBreakdownText(s.contextBreakdown),
+  }));
 }

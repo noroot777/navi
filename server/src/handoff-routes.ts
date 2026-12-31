@@ -152,6 +152,7 @@ function restoredInboundMarker(marker: TaskHandoff): TaskHandoff {
   return {
     direction: "in",
     transferId: returnTransferId ?? null,
+    discussionReceipt: marker.returnDiscussionReceipt,
     autoResume: marker.autoResume,
     peerUrl: marker.peerUrl,
     peerName: marker.peerName,
@@ -177,6 +178,7 @@ function pingPayload(
     ok: true,
     service: HANDOFF_WIRE_SERVICE,
     taskBranchPrefix: TASK_BRANCH_PREFIX,
+    discussionSnapshots: true,
     host: hostname(),
     identity: {
       publicKey: identity.publicKey,

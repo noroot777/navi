@@ -7,7 +7,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { eq, inArray } from "drizzle-orm";
 import { NAVI_TURN_IDENTITY_PATH_DIR } from "@navi/shared/mcp";
-import { collectDiscussions } from "./handoff-discussions.js";
+import { discussionFilesOnDisk } from "./handoff-discussion-files.js";
+import { collectDiscussions, discussionInventory } from "./handoff-discussions.js";
 import { collectAdvices } from "./advice/handoff.js";
 import { db } from "./db/index.js";
 import { freeReviewRounds, freeReviewRuns, freeWorkflowEvents, freeWorkflowStates, reviewerProfiles, tasks } from "./db/schema.js";
@@ -182,6 +183,14 @@ async function enumerateRunArtifacts(taskId: string, notes: string[]): Promise<{
   const walk = async (dir: string): Promise<void> => {
     if (dir === join(root, DELIVERED_DIR)) return walkDelivered(dir);
     for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (dir === root && entry.name === "discussions") {
+        // 预检扫附件与正式打包共用同一份归属判断，残留的孤儿目录不进入任何一次读取。
+        for (const file of discussionFilesOnDisk(taskId, await discussionInventory(taskId))) {
+          if (statSync(file.abs).size > MAX_FILE_BYTES) throw new HandoffError(`讨论文件超限：${file.rel}`, 413);
+          out.push(file);
+        }
+        continue;
+      }
       // 门禁那一摊只放行「一份日志」的那组文件（原始输出 + .notes/.scene 诊断附件）,
       // 控制文件和保留快照一律留在本机 —— 判据在 accept-gate-diagnosis.ts 一处。
       if (entry.name.startsWith("accept-gate-") && !isGateLogFile(entry.name)) continue;
