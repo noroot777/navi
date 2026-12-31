@@ -66,6 +66,7 @@ App/    界面
   Vault                   钥匙串里的地址、凭证和通知登记
   ApplePhone              苹果那边的通知接口：权限、令牌、点了哪条
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  TaskHead                任务页的标题那一块，手一滑收进顶栏；什么时候收、什么时候放在 Core/HeadRule
   TaskRow / SubtasksView  任务的那一行，列表和「子任务」里是同一个
   TapAway                 点输入框以外的地方收键盘，挂在根上管所有页
 Tests/  Core 的测试

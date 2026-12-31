@@ -13,6 +13,7 @@ struct TaskView: View {
     @State private var selecting: Selecting?
     @State private var machines = false
     @State private var ground = FoldGround()
+    @State private var fold = HeadFold()
     @State private var away = false
     /// 正在答提问：底下的回复框让开，键盘上面只留一个框。
     @FocusState private var answering: Bool
@@ -71,15 +72,14 @@ struct TaskView: View {
         let workers = desk.tasks.filter { $0.parentId == id }
         return talk(task)
             .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
+                TaskHead(desk: desk, task: task, fold: fold) {
                     if let connection = app.connection { LinkBanner(connection: connection, desk: desk) { machines = true } }
-                    head(task)
-                }
-                .background(Theme.background)
+                } key: { key(task) }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: ground.toEnd) } }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !answering { ReplyBar(task: task, model: model, sent: toEnd) } }
             .toolbar {
-                ToolbarItem(placement: .principal) { status(task, workers) }
+                ToolbarItem(placement: .principal) { TaskBarTitle(task: task, line: task.statusLine(workers: workers), fold: fold) }
+                if fold.folded, case let key = key(task, compact: true), key.move != nil { ToolbarItem(placement: .topBarTrailing) { key } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("更多操作", systemImage: "ellipsis") {
                         if task.archived { Button("取消归档", systemImage: "tray.and.arrow.up", action: unarchive) }
@@ -91,35 +91,13 @@ struct TaskView: View {
             }
     }
 
-    private func status(_ task: TaskItem, _ workers: [TaskItem]) -> some View {
-        let line = task.statusLine(workers: workers)
-        return HStack(spacing: 7) {
-            if let mark = line.mark, mark != .pending { StatusDot(mark: mark) }
-            StatusWords(words: line.words).font(.subheadline.weight(.medium)).lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
+    private func key(_ task: TaskItem, compact: Bool = false) -> MoveKey {
+        MoveKey(task: task, model: model, busy: busy, stopping: stopping, compact: compact) { make($0, task) }
     }
 
-    private func head(_ task: TaskItem) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                ParentLink(desk: desk, task: task)
-                Text(task.displayTitle).font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
-                TimelineView(.everyMinute) { clock in
-                    let parts = [task.executorLabel ?? task.agentType ?? "", Instant.ago(task.updatedAt, now: clock.date)] + task.labels.map { "#\($0)" }
-                    Text(parts.filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            SubtasksLink(desk: desk, task: task)
-            // 点不动的那几种（等答复、已完成）导航栏里已经说了，不摆一颗灰键。
-            // 刚说的那句它还没接走，这会儿的「继续」是多余的。
-            if let move = task.move, move == .stop || model.echo == nil {
-                Button(move.label) { make(move, task) }.buttonStyle(SolidButton(prominent: move != .stop, wide: false)).disabled(move == .stop ? stopping : busy)
-            }
-        }
-        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 12)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
+    private func toEnd() {
+        fold.letGo()
+        ground.toEnd()
     }
 
     private func talk(_ task: TaskItem) -> some View {
@@ -149,12 +127,13 @@ struct TaskView: View {
             .coordinateSpace(.foldPage)
         }
         .holdsFolds(ground)
+        .foldsHead(fold)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await model.refresh() }
         .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 600 } action: { away = $1 }
         .overlay(alignment: .bottomTrailing) {
             if away {
-                Button("回到最新", systemImage: "arrow.down", action: ground.toEnd)
+                Button("回到最新", systemImage: "arrow.down", action: toEnd)
                     .labelStyle(.iconOnly)
                     .frame(width: 40, height: 40)
                     .background(Theme.panel, in: .circle)
