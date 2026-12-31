@@ -115,7 +115,10 @@ private struct Stretches: View {
         .padding(.top, slots.slack)
         .onGeometryChange(for: Bool.self) { [ceiling] in $0.frame(in: .scrollView(axis: .vertical)).minY < ceiling } action: { above = $0 }
         .onChange(of: stretches) { slots.changed($0, $1) }
-        .onChange(of: steps.opened) { old, new in slots.refilled(Set(old.keys).union(new.keys).filter { old[$0] != new[$0] }, stretches) }
+        .onChange(of: steps.opened) { old, new in
+            slots.refilled(Set(old.keys).union(new.keys).filter { old[$0] != new[$0] }, stretches)
+            seats.keep(new.values.map(\.visit))
+        }
         .onChange(of: size) { slots.resized() }
         .onChange(of: weight) { slots.resized() }
         .task(id: Round(round: slots.round, loose: loose)) { await measureAll() }
