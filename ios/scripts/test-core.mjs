@@ -6,10 +6,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { upToDate as iconsUpToDate } from "./avatar-icons.mjs";
 import { upToDate } from "./presets.mjs";
 import { samples } from "./samples.mjs";
 
 assert.ok(await upToDate(), "shared/src/cli-presets.ts 改过了，重新生成一份：node ios/scripts/presets.mjs");
+assert.ok(await iconsUpToDate(), "项目头像能选的图标改过了，重新生成一份：node ios/scripts/avatar-icons.mjs");
 const cases = await samples();
 
 if (process.platform !== "darwin" || spawnSync("xcrun", ["--find", "swift"]).status !== 0) {

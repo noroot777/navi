@@ -7,6 +7,7 @@ struct ProcessLineView: View {
     /// 任务还在跑。停了以后没收好尾的那一行不再动。
     var live: Bool
     var steps: ProcessSteps
+    var seats: StepSeats
     var select: (String) -> Void
     var inspect: (StepPick) -> Void
 
@@ -33,7 +34,7 @@ struct ProcessLineView: View {
                 .accessibilityIdentifier("process")
                 .background(Theme.background)
                 .pinned()
-                if let opened { StepList(key: key, opened: opened, steps: steps, select: select, inspect: inspect) }
+                if let opened { StepList(key: key, opened: opened, steps: steps, seats: seats, select: select, inspect: inspect) }
             }
         }
         .padding(.bottom, 8)
@@ -66,18 +67,41 @@ struct StepPick: Identifiable {
     var id: String { "\(key.turn)/\(key.line)/\(row)" }
 }
 
+/// 点开的那几处步骤各有多高、滑到了哪儿，认哪一次点开的。它们离屏幕远了会整个收走，再画出来得跟收走前一样。
+@MainActor
+final class StepSeats {
+    /// `y` 没有的：没滑过，或者跟在最底下。
+    fileprivate struct Seat { var height: CGFloat?; var y: CGFloat?; var held = false; var earlier = false }
+    fileprivate var seats: [Int: Seat] = [:]
+    fileprivate var screen: CGFloat = 0
+}
+
 /// 一步步。最多占半屏，多出来的在里面滑：收起的入口一直在手边，底下的正文也不会被推远。
 private struct StepList: View {
     var key: ProcessKey
     var opened: ProcessSteps.Opened
     var steps: ProcessSteps
+    var seats: StepSeats
     var select: (String) -> Void
     var inspect: (StepPick) -> Void
-    @State private var position = ScrollPosition()
+    @State private var position: ScrollPosition
     /// 里面一共多高，外面那一屏多高。
     @State private var height: CGFloat?
-    @State private var screen: CGFloat = 0
+    @State private var screen: CGFloat
 
+    init(key: ProcessKey, opened: ProcessSteps.Opened, steps: ProcessSteps, seats: StepSeats, select: @escaping (String) -> Void, inspect: @escaping (StepPick) -> Void) {
+        (self.key, self.opened, self.steps, self.seats, self.select, self.inspect) = (key, opened, steps, seats, select, inspect)
+        let seat = seats.seats[opened.visit]
+        _position = State(initialValue: seat?.y.map { ScrollPosition(y: $0) } ?? ScrollPosition())
+        _height = State(initialValue: seat?.height)
+        _screen = State(initialValue: seats.screen)
+    }
+
+    private struct Place: Equatable {
+        var y: CGFloat
+        var end: CGFloat
+        init(_ view: ScrollGeometry) { y = view.contentOffset.y; end = view.contentSize.height - view.containerSize.height }
+    }
     private var most: CGFloat { max(240, screen * 0.5) }
 
     var body: some View {
@@ -93,7 +117,7 @@ private struct StepList: View {
         }
         .padding(.leading, 12)
         .overlay(alignment: .leading) { Rectangle().fill(Theme.line).frame(width: 1).padding(.leading, 4) }
-        .onGeometryChange(for: CGFloat.self) { $0.bounds(of: .scrollView(axis: .vertical))?.height ?? 0 } action: { screen = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.bounds(of: .scrollView(axis: .vertical))?.height ?? 0 } action: { screen = $0; seats.screen = $0 }
     }
 
     private var list: some View {
@@ -109,24 +133,39 @@ private struct StepList: View {
             }
             // 给滚动条让出地方。
             .padding(.trailing, 10)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0; seats.seats[opened.visit, default: .init()].height = $0 }
         }
         .scrollPosition($position)
-        .defaultScrollAnchor(opened.latest ? .bottom : .top)
+        .onScrollGeometryChange(for: Place.self, of: Place.init) { place(from: $0, to: $1) }
+        .onChange(of: opened.start) { if $1 < $0 { seats.seats[opened.visit, default: .init()].earlier = true } }
+        .onScrollPhaseChange { _, phase, view in
+            seats.seats[opened.visit, default: .init()].held = phase != .idle
+            // 手松开停在哪儿就是哪儿；停在最底下的接着跟。
+            if phase == .idle { let now = Place(view.geometry); seats.seats[opened.visit]?.y = opened.latest && now.y >= now.end - 1 ? nil : now.y }
+        }
+        // 滑到一半整个收走的，那一下没有收尾。
+        .onAppear { seats.seats[opened.visit]?.held = false }
+        .defaultScrollAnchor(opened.latest ? .bottom : .top, for: .initialOffset)
         .scrollDisabled((height ?? 0) <= most)
         .frame(height: min(height ?? CGFloat(opened.rows.count) * 34, most))
         .accessibilityIdentifier("steps")
     }
 
+    /// 前面接上一截，眼前的不动；跟着看最新的，底下多了几步就跟下去。
+    private func place(from was: Place, to now: Place) {
+        let seat = seats.seats[opened.visit] ?? .init()
+        if seat.earlier, now.end != was.end {
+            seats.seats[opened.visit]?.earlier = false
+            // 按离底多远摆：说「第几步停在顶上」系统不认，会摆到底边去。
+            position.scrollTo(y: now.end - was.end + was.y)
+        } else if seat.held { return }
+        else if seat.y != nil { seats.seats[opened.visit]?.y = now.y }
+        else if opened.latest, now.y < now.end - 1 { position.scrollTo(edge: .bottom) }
+    }
+
     private var earlier: some View {
-        Button("更早的 \(opened.start) 步") {
-            let first = opened.start
-            Task {
-                await steps.earlier(key)
-                position.scrollTo(id: first, anchor: .top)
-            }
-        }
-        .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 44)
+        Button("更早的 \(opened.start) 步") { Task { await steps.earlier(key) } }
+            .font(.footnote.weight(.medium)).foregroundStyle(Theme.muted).frame(minHeight: 44)
     }
 
     @ViewBuilder private func line(_ row: ProcessRow) -> some View {

@@ -37,6 +37,7 @@ export type {
   FreeReviewDebateTurnStatus,
   FreeReviewDebateVerdict,
   FreeReviewDispatchInput,
+  FreeReviewReservationVersion,
   FreeReviewDispute,
   FreeReviewDisputeResolution,
   FreeReviewDisputeTarget,

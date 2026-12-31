@@ -1,17 +1,19 @@
 import SwiftUI
 
-/// 任务页底下接着说的那一块：还在盯的哨兵、待发送的、技能候选、输入框。
+/// 任务页底下接着说的那一块：约着的审查、还在盯的哨兵、待发送的、技能候选、输入框。
 struct ReplyBar: View {
     @Environment(AppModel.self) private var app
     var task: TaskItem
     var model: TaskModel
     var sent: () -> Void
+    var editReview: () -> Void
 
     @State private var skills: [Skill] = []
     @State private var timing = false
     @State private var stopping: Monitor?
     @State private var discarding: PendingMessage?
     @State private var unscheduling = false
+    @State private var unreserving = false
     /// 等着的收成一行时，点开了没有。
     @State private var open = false
     @State private var pileHeight: CGFloat = 0
@@ -46,6 +48,10 @@ struct ReplyBar: View {
             Button("取消定时", role: .destructive) { Task { app.notice = await model.unschedule() } }
             Button("留着", role: .cancel) {}
         } message: { Text("到点不会再跑，任务还在。") }
+        .alert("取消预约？", isPresented: $unreserving) {
+            Button("取消预约", role: .destructive) { Task { await model.review.cancelReservation() } }
+            Button("留着", role: .cancel) {}
+        } message: { Text("这一轮跑完不会自动开审。") }
         .alert("丢弃这条待发送消息？", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), presenting: discarding) { message in
             Button("丢弃", role: .destructive) { Task { app.notice = await model.cancel(message, keep: false) } }
             Button("取消", role: .cancel) {}
@@ -117,7 +123,8 @@ struct ReplyBar: View {
 
     // MARK: 等着的那几条
 
-    private var pileCount: Int { (model.schedule == nil ? 0 : 1) + model.monitors.count + model.waiting.count }
+    private var reserved: ReviewEntry? { model.review.entry.flatMap { $0.armed ? $0 : nil } }
+    private var pileCount: Int { (model.schedule == nil ? 0 : 1) + (reserved == nil ? 0 : 1) + model.monitors.count + model.waiting.count }
 
     private var pile: some View {
         VStack(spacing: 8) {
@@ -127,6 +134,7 @@ struct ReplyBar: View {
                     small("取消定时", "xmark") { unscheduling = true }
                 }
             }
+            if let reserved { reservation(reserved) }
             ForEach(model.monitors) { monitor($0) }
             ForEach(model.waiting) { waiting($0) }
         }
@@ -134,7 +142,7 @@ struct ReplyBar: View {
 
     /// 多了就收成一行，点开在里面滚：排得再多，会话和输入框都还在。打字时地方更少，点开就先收键盘，一打字又合上。
     @ViewBuilder private var folded: some View {
-        let parts = [model.waiting.isEmpty ? nil : "\(model.waiting.count) 条待发送", model.monitors.isEmpty ? nil : "\(model.monitors.count) 个哨兵", model.schedule == nil ? nil : "定时"]
+        let parts = [model.waiting.isEmpty ? nil : "\(model.waiting.count) 条待发送", model.monitors.isEmpty ? nil : "\(model.monitors.count) 个哨兵", model.schedule == nil ? nil : "定时", reserved == nil ? nil : "预约审查"]
         let words = parts.compactMap { $0 }.joined(separator: " · ")
         Button { typing = false; open.toggle() } label: {
             strip("tray.full") {
@@ -164,6 +172,17 @@ struct ReplyBar: View {
 
     private func small(_ label: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(label, systemImage: icon, action: action).labelStyle(.iconOnly).font(.subheadline).foregroundStyle(Theme.muted).frame(width: 40, height: 44)
+    }
+
+    private func reservation(_ entry: ReviewEntry) -> some View {
+        strip("magnifyingglass") {
+            Button(action: editReview) {
+                Text(model.review.runs?.reservation.followsUp == true ? "改完自动复审" : "跑完自动审查").lineLimit(1).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+            }
+            .buttonStyle(.plain).disabled(!entry.enabled).accessibilityHint("调整预约审查")
+            small("取消预约", "xmark") { unreserving = true }
+        }
+        .disabled(model.review.sending != nil)
     }
 
     private func monitor(_ monitor: Monitor) -> some View {

@@ -6,6 +6,8 @@ enum Theme {
     static let panel = color(0xFFFFFF, 0x202023)
     static let raised = color(0xF1F1F2, 0x262729)
     static let selected = color(0xE1E1E2, 0x323237)
+    /// Emoji 头像的底：卡片色里掺一点最外层的灰。
+    static let emojiPlate = color(0xF8F9F9, 0x1C1C1F)
     static let line = color(0xE4E4E4, 0x313134)
     static let ink = color(0x1B1B1B, 0xE8E8EA)
     static let muted = color(0x5C5C5E, 0xA2A3A8)

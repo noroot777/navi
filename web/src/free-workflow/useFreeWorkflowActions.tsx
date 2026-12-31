@@ -16,8 +16,8 @@ import { FreeReviewRepairButton } from "./FreeReviewRepairButton.tsx";
 import { FreeReviewRoundsDialog } from "./FreeReviewRoundsDialog.tsx";
 import { PreviewLogDialog } from "./PreviewLogDialog.tsx";
 import { PreviewServiceLinks } from "./PreviewServiceLinks.tsx";
-import { askingAdvice } from "./adviceModel.ts";
-import { freeReviewView } from "./freeReviewCopy.ts";
+import { freeReviewView, reviewLocked } from "./freeReviewCopy.ts";
+import { repairOffer, reviewButtonLabel, reviewsHere } from "./reviewEntry.ts";
 import { useFreeWorkflowState } from "./useFreeWorkflowState.ts";
 
 /** 这一颗预览按钮此刻在做的事：属于哪个任务、哪一次请求。 */
@@ -37,7 +37,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   notify: Notify;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }): { buttons: ReactNode; logItem: IconMenuItem | null; dialogs: ReactNode } {
-  const enabled = task.workflowMode === "free" && task.mode === "single" && !task.parentId && !task.reviewOf;
+  const enabled = reviewsHere(task);
   const free = useFreeWorkflowState(task.id, enabled);
   // 打开时就定下是哪一扇：审查在跑 = 调轮数，否则 = 派审/预约。按渲染时的 reviewing 现判的话，
   // 审查恰好在对话框开着时结束，调轮数那扇一收、派审那扇就会自己弹出来。
@@ -103,7 +103,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
     setLogOpen(false);
   }, [task.id]);
   const view = freeReviewView(free.state, task);
-  const { latestRun, reviewing, stoppedRun, taskBusy, waiting, reservationArmed, reservationMode, repairing, stale, reviewTurn } = view;
+  const { latestRun, reviewing, stoppedRun, taskBusy, waiting, reservationArmed, reservationMode, repairing, reviewTurn } = view;
   const taskReady = task.status !== "backlog";
   // 审查结束时调轮数那扇随之作废，别留着等下一轮审查开始时再自己弹出来。
   useEffect(() => {
@@ -116,8 +116,7 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   // 两边各写一份的时候就漂过——底部那颗灰、侧栏那颗能点。
   // 接力出去的任务在本机是历史存档:派审/修复/开预览这些发起类动作后端一律 409,
   // 这里按同一口径锁死(取消预约、关预览是清理,照常可点)。
-  const locked = task.stage === "accepted" || task.stage === "merged" || task.archived
-    || task.handoff?.direction === "out";
+  const locked = reviewLocked(task);
   // 预览那颗**不**跟着 waiting 走：后端起预览这一路压根没有提问/续跑门禁（对着一个停在
   // 检查点的任务开预览没有任何危险，工作区没人在动），跟着锁死只会让用户在最想照着页面
   // 回答审查者提问的那一刻点不动按钮。它只认「有没有一个会改代码的回合在飞」。
@@ -126,18 +125,8 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   const reopenTip = useHoverTip({ placement: "above" });
   const previewOn = !!free.state?.preview.running && !reopen;
   const previewBlocked = taskBusy && !reviewTurn && !previewOn && action !== "opening";
-  // 审查中带上「第几轮 / 最多几轮」：点它改的正是后面那个数。
-  const reviewLabel = reviewing
-    ? `审查中 ${reviewing.currentRound}/${reviewing.retryLimit + 1}`
-    : reservationMode
-      ? (reservationArmed ? "已预约复审" : "预约复审")
-      : stale
-        ? "审查新改动"
-        : free.state?.reviews.some((run) => run.target?.kind !== "accepted_merge")
-          ? (stoppedRun ? "直接再审" : "再审")
-          : "派审查";
-  // 未通过的意见只在结论**可证明仍然新鲜**时才是「当前待办」：stale（代码变过）和
-  // unknown（缺锚点/工作区不可读）都不给修复入口——后端同样只在能核对时放行。
+  const reviewLabel = reviewButtonLabel(view);
+  const repair = repairOffer(free.state, task, view);
 
   // 启动那一段（装依赖最长 6 分钟 + 等就绪 2 分钟）**必须有一颗能点的取消**。
   //
@@ -223,15 +212,13 @@ export function useFreeWorkflowActions({ task, notify, returnFocusRef }: {
   const buttons = (
     <>
       {repairing && <FreeReviewProgress compact kind={view.autoRereview ? "auto_rereview" : "task_running"} />}
-      {/* 等裁定的、已经定了不在这里改的那一轮没有「按意见修复」（同审议格的结论行）；顾问的题摆着时，
-          改不改就是题里的选项。 */}
-      {stoppedRun && !askingAdvice(free.state?.advices) && !view.disputedRound && !view.waivedRound && !taskBusy && view.freshness === "fresh" ? (
+      {stoppedRun && repair ? (
         <FreeReviewRepairButton
           taskId={task.id}
           run={stoppedRun}
           compact
           className="reply-act is-review is-repair"
-          disabled={!taskReady || locked || waiting}
+          disabled={!repair.enabled}
           onChanged={free.setState}
           notify={notify}
         />
