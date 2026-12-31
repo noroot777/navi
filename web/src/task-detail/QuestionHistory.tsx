@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useState, type ReactNode } from "react";
 import {
   formatQuestionAnswers, legacyQuestionRecord, pairAnswerMessages, questionItems, questionOptionSelected, type QuestionRecord,
 } from "@navi/shared/questions";
@@ -9,6 +9,7 @@ import { MarkdownBody } from "../components/MarkdownBody.tsx";
 import type { ConversationSource } from "./conversationModel.ts";
 import { MessageAttachments } from "./Attachments.tsx";
 import { DispatchNoteLine } from "./DispatchNoteLine.tsx";
+import type { FeedAside } from "./feedAsides.ts";
 import { DeleteMessageButton, type DeletableItem } from "./MessageDelete.tsx";
 import { formatInstant } from "./utils.ts";
 import type { QuestionHistoryState } from "./useQuestionHistory.ts";
@@ -26,28 +27,24 @@ const segmentOf = (sources: readonly ConversationSource[] | undefined) => {
 };
 
 /** 答复 ↔ 记录的配对，判据与服务端删除同一份（shared/questions.ts `pairAnswerMessages`）。 */
-function PairedHistory({ records, messages, error, retry, onOpenTask, children }: {
-  records: QuestionRecord[]; messages: QuestionMessage[]; error?: string; retry?: () => void;
-  onOpenTask?: (taskId: string) => void; children: ReactNode;
-}) {
-  const pairing = useMemo(() => pairAnswerMessages(records, messages.map((message) => ({
+export const pairHistory = (records: readonly QuestionRecord[], messages: readonly QuestionMessage[]): Pairing =>
+  pairAnswerMessages(records, messages.map((message) => ({
     key: message.id, text: message.text, answerIds: message.answerIds, source: segmentOf(message.sources),
-  }))), [records, messages]);
-  return <HistoryContext value={{ pairing, error, retry, onOpenTask }}>{children}</HistoryContext>;
-}
+  })));
 
 /**
  * 会话里答过的气泡认记录用的那一层。记录本身由会话组件用 useQuestionHistory 取好传进来——同一份
- * 还要拿去判结算说明画不画（见 useQuestionHistory.ts 开头），这里不另读一份。
+ * 还要拿去判结算说明画不画（见 useQuestionHistory.ts 开头），这里不另读一份。配对也由它算好：没有出处的那几条
+ * 要按时刻排进会话（looseAnswerAsides）。
  */
-export function QuestionHistoryProvider({ history, messages, onOpenTask, children }: {
+export function QuestionHistoryProvider({ history, pairing, onOpenTask, children }: {
   history: QuestionHistoryState;
-  messages: QuestionMessage[];
+  pairing: Pairing;
   /** 派出记录那几句点了打开哪条任务；不给（远程视图）就只是一句话。 */
   onOpenTask?: (taskId: string) => void;
   children: ReactNode;
 }) {
-  return <PairedHistory records={history.records} messages={messages} error={history.error} retry={history.retry} onOpenTask={onOpenTask}>{children}</PairedHistory>;
+  return <HistoryContext value={{ pairing, error: history.error, retry: history.retry, onOpenTask }}>{children}</HistoryContext>;
 }
 
 /** 引文里只放一行纯文字：多余的空白收掉，长了交给样式去截。 */
@@ -159,13 +156,18 @@ function DispatchLaunchLines({ record }: { record: QuestionRecord }) {
   return <>{dispatchLaunchOf(record)!.map((task) => <DispatchNoteLine key={task.id} note={task} onOpen={onOpenTask} />)}</>;
 }
 
-/** 问答历史里有、会话里找不到出处的那些答复（不在这几条会话里），补成卡片放在末尾。 */
-export function QuestionHistoryRemainder() {
-  const { pairing, error, retry } = useContext(HistoryContext);
-  return <>
-    {pairing.unpaired.map((record) => dispatchLaunchOf(record)
-      ? <DispatchLaunchLines key={record.id} record={record} />
-      : <AnsweredQuestionCard key={record.id} record={record} />)}
-    {error && <p className="task-question-history-error" role="status">问答记录加载失败 <button type="button" onClick={retry}>重试</button></p>}
-  </>;
+/**
+ * 问答历史里有、会话里找不到出处的那些答复（没有叫醒智能体、只记下了决定的，或者那句话不在这几条会话里），
+ * 按答的那一刻排进会话（见 feedAsides.ts）：之后发生的事都在它下面。
+ */
+export const looseAnswerAsides = (pairing: Pairing): FeedAside[] => pairing.unpaired.map((record) => ({
+  key: `answer:${record.id}`,
+  at: record.answeredAt,
+  node: dispatchLaunchOf(record) ? <DispatchLaunchLines record={record} /> : <AnsweredQuestionCard record={record} />,
+}));
+
+/** 问答历史没读到时的那一句，跟在会话末尾。 */
+export function QuestionHistoryError() {
+  const { error, retry } = useContext(HistoryContext);
+  return error ? <p className="task-question-history-error" role="status">问答记录加载失败 <button type="button" onClick={retry}>重试</button></p> : null;
 }

@@ -4,6 +4,7 @@ import type { FreeReviewDisputeResolution, FreeReviewRun, TaskListItem } from "@
 import {
   REVIEW_ADVICE_CONCLUSION_LABELS, REVIEW_ADVICE_STANCE_LABELS, type ReviewAdvice,
 } from "@navi/shared/review-advice";
+import type { QuestionRecord } from "@navi/shared/questions";
 import type { FreeWorkflowApiState } from "../lib/api.ts";
 import { RESOLUTIONS } from "./disputeCopy.ts";
 import { reviewLocked } from "./freeReviewCopy.ts";
@@ -59,6 +60,15 @@ export function adviceUserPick(advice: ReviewAdvice): string | null {
   if (choice) return choice.label;
   return advice.resolution ? RESOLUTIONS[advice.resolution].button : null;
 }
+
+/**
+ * 没有叫醒执行者的那一下，用户的答复是不是已经自己画在会话里了（`answers` = 会话正文里没有、按时刻补进来的那几条
+ * 问答记录）：画了，气泡里就不再写一遍。答复和这条决定是同一笔落库的，原话一字不差；记录先记、决定后记。
+ */
+export const adviceAnswerShown = (advice: ReviewAdvice, answers: readonly QuestionRecord[]): boolean =>
+  advice.quiet && !!advice.userReply && !!advice.decidedAt
+  && answers.some((record) => record.answer.trim().slice(0, 4_000) === advice.userReply && record.answeredAt <= advice.decidedAt!
+    && record.answeredAt >= advice.createdAt);
 
 /** 推翻之后写什么：看驳回的写改成了哪一档；其余的那句话已经作为你的话发给执行者了，不再抄一遍。 */
 export function adviceOverturnText(advice: ReviewAdvice): string | null {

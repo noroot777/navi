@@ -5,6 +5,7 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Session, Task } from "@navi/shared";
+import type { QuestionRecord } from "@navi/shared/questions";
 import type { AdviceQuestion, ReviewAdvice } from "@navi/shared/review-advice";
 import { LeftDrawerProvider, useLeftDrawerHost } from "../../src/components/LeftDrawer.tsx";
 import { adviceBubbleActions } from "../../src/free-workflow/adviceBubbleActions.ts";
@@ -13,7 +14,7 @@ import { adviceDrawerEntry } from "../../src/free-workflow/AdviceRecord.tsx";
 import { DraftProvider } from "../../src/lib/DraftStore.tsx";
 import type { FreeWorkflowApiState } from "../../src/lib/api.ts";
 import { ConversationFeed } from "../../src/task-detail/ConversationFeed.tsx";
-import { buildConversationItems } from "../../src/task-detail/conversationModel.ts";
+import { buildConversationItems, type TimelineEntry } from "../../src/task-detail/conversationModel.ts";
 import { ReplyBox } from "../../src/task-detail/ReplyBox.tsx";
 import "../../src/styles/global.css";
 
@@ -49,6 +50,8 @@ const STAGES: Record<string, { advice: ReviewAdvice | null; task?: Partial<Task>
   asking: { advice: adviceOf({ status: "awaiting_user", conclusion: "requirement", decidedBy: null, decidedAt: null, question }), task: { status: "paused", question: "草稿要不要也出现？" } },
   failed: { advice: adviceOf({ ...open, status: "failed", endedNote: "codex 起不来", finishedAt: at(6) }) },
   void: { advice: adviceOf({ status: "superseded", conclusion: "requirement", decidedBy: null, decidedAt: null, question, endedNote: "还没有定，任务又提了一个新问题" }) },
+  // 选了到此为止（没叫醒执行者），之后又起了一句别的。
+  halted: { advice: adviceOf({ conclusion: "requirement", decidedBy: "user", decidedAt: at(7), question, chosen: 1, userReply: "只放成品，到此为止", quiet: true }) },
   none: { advice: null },
 };
 const name = new URLSearchParams(location.search).get("stage") ?? "live";
@@ -62,10 +65,14 @@ const initial = {
   taskId: baseTask.id, stateVersion: 1, reviews: [], discussions: [], executions: [], advices: stage.advice ? [stage.advice] : [],
 } as unknown as FreeWorkflowApiState;
 
+const answers: QuestionRecord[] = name === "halted" ? [{
+  id: "q1", question: question.summary, answeredAt: at(7), answer: "只放成品，到此为止", reply: "【答复】\n只放成品，到此为止",
+}] : [];
+const later: TimelineEntry[] = name === "halted" ? [{ kind: "user", id: "later", text: "再帮我看看配色", attachments: [], at: at(9) }] : [];
 const items = buildConversationItems([
   { session, output: "成品面板做好了。", trace: [] },
   ...(stage.said ? [{ session: advisorSession, output: stage.said, trace: [] }] : []),
-], [session, advisorSession], [] as never);
+], [session, advisorSession], later);
 
 function Page() {
   const [state, setState] = useState(initial);
@@ -87,7 +94,7 @@ function Page() {
       <div className="task-detail" style={{ height: "100vh" }}>
         <div className="task-detail-body">
           <section className="task-detail-main">
-            <ConversationFeed task={task} items={items} questionHistory={[]} sessions={[session, advisorSession]} loading={false} error={null}
+            <ConversationFeed task={task} items={items} questionHistory={answers} historyReady={!new URLSearchParams(location.search).has("unread")} sessions={[session, advisorSession]} loading={false} error={null}
               reviews={[]} discussions={[]} advices={state.advices} adviceActions={adviceBubbleActions(task, state)} />
             <ReplyBox task={task} hasConversation override={dock.override} moreItems={dock.requestItem ? [dock.requestItem] : []}
               actions={<button type="button" className="reply-act fixture-act"><span>再审</span></button>}

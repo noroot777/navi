@@ -6,7 +6,7 @@
 // 配不上记录的也不丢一条。
 import assert from "node:assert/strict";
 import {
-  adviceBubbleText, adviceOverturnText, adviceRequestBlocker, adviceRequestable, adviceRuledText, adviceStanceLead, adviceUserPick, adviceVoidText,
+  adviceAnswerShown, adviceBubbleText, adviceOverturnText, adviceRequestBlocker, adviceRequestable, adviceRuledText, adviceStanceLead, adviceUserPick, adviceVoidText,
   askingAdvice, canAskAgain, overturnAction, overturnResolutions,
 } from "../src/free-workflow/adviceModel.ts";
 import { conversationAdviceRows } from "../src/task-detail/conversationAdviceRows.ts";
@@ -62,6 +62,12 @@ assert.equal(adviceUserPick(decided({ trigger: "dispute", decidedBy: "user", que
 assert.equal(adviceUserPick(decided({ trigger: "dispute", decidedBy: "user", question, resolution: "upheld" })), "让它接着改", "没走选项、直接裁的写裁的那一档");
 assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2 })), null, "会话里紧跟着就有那句答复，不再写一遍");
 assert.equal(adviceUserPick(decided({ decidedBy: "user", question, chosen: 2, quiet: true })), "先这样", "没叫醒执行者的，会话里没有那句答复，写在气泡里");
+const quietly = decided({ decidedBy: "user", decidedAt: at(7, 1), question, chosen: 2, quiet: true, userReply: "先这样。你会看到：偶尔有草稿" });
+const answerOf = (patch = {}) => ({ id: "q1", answeredAt: at(7), answer: quietly.userReply, reply: `【答复】\n${quietly.userReply}`, ...patch });
+assert.equal(adviceAnswerShown(quietly, [answerOf()]), true, "那句答复已经画在会话里");
+assert.equal(adviceAnswerShown(quietly, []), false);
+assert.equal(adviceAnswerShown(quietly, [answerOf({ answer: "别的" })]), false, "答的是别的题");
+assert.equal(adviceAnswerShown(quietly, [answerOf({ answeredAt: at(2) })]), false, "这次顾问之前的同一句不算");
 const flipped = decided({ overturned: { at: at(9), note: "只改列表" } });
 assert.equal(adviceRuledText(flipped), null, "推翻了就不再写替你定");
 assert.equal(adviceOverturnText(flipped), "你推翻了");

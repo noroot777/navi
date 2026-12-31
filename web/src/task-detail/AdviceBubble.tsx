@@ -43,12 +43,14 @@ function OverturnKey({ blocked, run }: { blocked: string | null; run: () => void
  * 点法：点气泡 = 左侧抽屉读完整判断（再点收起），没有抽屉的地方就在下面摊开它的过程；浮出那一行的列表键 = 就地
  * 摊开它的过程（它读了什么、说了什么）。气泡下面只有要你动手的那一句（修复没有自动开始……）和「再请一次」。
  */
-export function AdviceBubble({ row, task, advices, current, actions, fallback }: {
+export function AdviceBubble({ row, task, advices, current, answered, actions, fallback }: {
   row: ConversationAdviceRow;
   task: { id: string };
   advices: readonly ReviewAdvice[] | null | undefined;
   /** 它是会话里最后那件事：在跑的那一步写在气泡下面，没问成的才带红、才给「再请一次」。 */
   current: boolean;
+  /** 用户定的那一句已经作为他的答复画在会话里了（adviceAnswerShown）。 */
+  answered: boolean;
   actions: AdviceBubbleActions;
   fallback: ReactNode;
 }) {
@@ -71,7 +73,7 @@ export function AdviceBubble({ row, task, advices, current, actions, fallback }:
   const reading = !!entry && drawer?.activeKey === entry.key;
   const step = live && current ? currentStep(own.at(-1)) : null;
   const ruled = advice && adviceRuledText(advice);
-  const picked = advice && adviceUserPick(advice);
+  const picked = advice && !answered && adviceUserPick(advice);
   const stance = advice && adviceStanceLead(advice);
   const voided = advice && adviceVoidText(advice);
   const overturned = advice && adviceOverturnText(advice);

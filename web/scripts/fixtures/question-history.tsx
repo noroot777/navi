@@ -1,11 +1,11 @@
-import { StrictMode, useState } from "react";
+import { Fragment, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { Task } from "@navi/shared";
 import type { QuestionRecord } from "@navi/shared/questions";
 import type { ConversationItem } from "../../src/task-detail/conversationModel.ts";
 import { useServerEvents } from "../../src/lib/events.ts";
 import { ConversationFeed } from "../../src/task-detail/ConversationFeed.tsx";
-import { QuestionHistoryProvider, QuestionHistoryRemainder } from "../../src/task-detail/QuestionHistory.tsx";
+import { looseAnswerAsides, pairHistory, QuestionHistoryError, QuestionHistoryProvider } from "../../src/task-detail/QuestionHistory.tsx";
 import { useQuestionHistory } from "../../src/task-detail/useQuestionHistory.ts";
 import { TeamFeed } from "../../src/team/TeamFeed.tsx";
 import "../../src/styles/global.css";
@@ -15,11 +15,18 @@ const record: QuestionRecord = { id: "seed", question: "原始问题", answer: "
 // `settle=<任务 id>`：会话里带着那个任务提问那一轮的结算说明（题目全文在里面）。答过的气泡出现以后它不再画——
 // 不管那条记录是快照里带来的、补读读到的还是推来的；记录被删了它又照画。
 const settled = query.get("settle");
+// `later`：答完以后又发生的事，答复得排在它上面。
+const later: ConversationItem[] = query.has("later") ? [{ kind: "user", id: "later", text: "后来又说的一句", attachments: [], at: "2026-09-10T03:00:00Z" }] : [];
 const settleItems: ConversationItem[] = settled ? [{
   kind: "event", id: "settle-note", text: `本回合以提问暂停,等待答复:「${settled}的问题」`, tone: "notice", variant: "note", at: record.answeredAt,
-}] : [];
+}] : later;
 function Snapshot({ taskId, history }: { taskId: string; history?: QuestionRecord[] }) {
-  return <QuestionHistoryProvider history={useQuestionHistory(taskId, history, false)} messages={[]}><QuestionHistoryRemainder /></QuestionHistoryProvider>;
+  const state = useQuestionHistory(taskId, history, false);
+  const pairing = pairHistory(state.records, []);
+  return <QuestionHistoryProvider history={state} pairing={pairing}>
+    {looseAnswerAsides(pairing).map((aside) => <Fragment key={aside.key}>{aside.node}</Fragment>)}
+    <QuestionHistoryError />
+  </QuestionHistoryProvider>;
 }
 function ConnectionKeeper() { useServerEvents(() => undefined); return null; }
 function Fixture() {

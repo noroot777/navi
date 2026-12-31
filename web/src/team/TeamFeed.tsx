@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { Fragment, useMemo, useRef } from "react";
 import type { Task, TaskListItem } from "@navi/shared";
 import { runActivityPhase, runActivityTail } from "@navi/shared/run-activity";
 import { annotationBatchDisplayText } from "@navi/shared/page-annotation-display";
@@ -16,7 +16,8 @@ import { MessageFooter } from "../components/MessageFooter.tsx";
 import { TaskStatusDot } from "../components/TaskStatusDot.tsx";
 import type { IndicatorForTask } from "../lib/useTaskReadState.ts";
 import { MessageAttachments } from "../task-detail/Attachments.tsx";
-import { AnsweredQuestionMessage, QuestionHistoryProvider, QuestionHistoryRemainder } from "../task-detail/QuestionHistory.tsx";
+import { interleaveAsides } from "../task-detail/feedAsides.ts";
+import { AnsweredQuestionMessage, looseAnswerAsides, pairHistory, QuestionHistoryError, QuestionHistoryProvider } from "../task-detail/QuestionHistory.tsx";
 import { useQuestionHistory } from "../task-detail/useQuestionHistory.ts";
 import { isQuestionAnswer } from "@navi/shared/questions";
 import { questionsOnScreen } from "../task-detail/timelineNoticeCopy.ts";
@@ -240,6 +241,7 @@ export function TeamFeed({
   // 跟答过的气泡读同一份合并后的问答历史（useQuestionHistory.ts）。
   const history = useQuestionHistory(task.id, task.questionHistory, true);
   const onScreen = questionsOnScreen(task, history.records);
+  const pairing = pairHistory(history.records, rows.flatMap((row) => row.kind === "conv" && row.item.kind === "user" ? [row.item] : []));
   const inputs = useMemo(
     () => conversationInputs({ text: task.body, at: task.createdAt }, rows.flatMap((row) => row.kind === "conv" ? [row.item] : [])),
     [rows, task.body, task.createdAt],
@@ -265,8 +267,7 @@ export function TeamFeed({
     runActivityTail(rows.map((row) => (row.kind === "conv" ? row.item : { kind: "batch" }))),
   );
   return (
-    <QuestionHistoryProvider history={history}
-      messages={rows.flatMap((row) => row.kind === "conv" && row.item.kind === "user" ? [row.item] : [])}>
+    <QuestionHistoryProvider history={history} pairing={pairing}>
     <ImagePreviewGroup isolated>
       <div className="conversation-scroll-region">
         <section className="team-feed" aria-label="团队调度流" ref={scroll}>
@@ -274,7 +275,8 @@ export function TeamFeed({
             <UserBubble id={REQUIREMENT_INPUT_ID} author={requirementAuthor(task.creationOrigin)} text={task.body} attachments={[]} at={task.createdAt} onReuse={onReuseInput} />
           )}
           {!rows.length && !activityPhase && <p className="team-feed-empty">运行后，调度者的拆解、派活、执行者提问与汇报会按发生顺序出现在这里。</p>}
-          {rows.map((row) => {
+          {interleaveAsides(rows, historyReady ? looseAnswerAsides(pairing) : [], (row) => (row.kind === "batch" ? row.batch.at : row.item.at) ?? null).map(({ row, aside }) => {
+            if (aside) return <Fragment key={aside.key}>{aside.node}</Fragment>;
             if (row.kind === "batch") return <BatchCard key={row.key} batch={row.batch} allWorkers={workers} onOpenWorker={onOpenWorker} indicatorForTask={indicatorForTask} />;
             const item = row.item;
             // 执行者各有自己的工作目录（团队共享那一档也一样按会话行走），所以按发言
@@ -308,7 +310,7 @@ export function TeamFeed({
             }
             return <SystemEventNote item={item} key={row.key} onScreen={onScreen} />;
           })}
-          {historyReady && <QuestionHistoryRemainder />}
+          {historyReady && <QuestionHistoryError />}
           {activityPhase && <RunActivity status={task.status} mode={task.mode} phase={activityPhase} executor={teamLeadLabel(task)} queuePosition={task.queuePosition} />}
         </section>
         <ConversationScrollControls scrollRef={scroll} resetKey={task.id} tailKey={teamTailKey(rows)} inputs={inputs} revealReady={historyReady} />
