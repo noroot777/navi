@@ -38,7 +38,7 @@ final class AppModel {
         connection?.retire()
         connection = Connection(account: account, remembered: remembered, shelf: shelf, remember: { [settings] machine in
             settings.set(try? JSONEncoder().encode(machine), forKey: Self.machineKey)
-        }, moved: { [weak self] in self?.leavePages() }, ran: { [weak self] in self?.notifier.ran() })
+        }, moved: { [weak self] in self?.leavePages() }, ran: { [weak self] in self?.notifier.ran() }, draw: AvatarPainter.draw)
         notifier.attach(account)
     }
 
@@ -52,6 +52,8 @@ final class AppModel {
         stopReaching()
         if !account.isSame(connection?.account) { forget() }
         if connection?.account.url != account.url { seeOff(notifier.leave()) }
+        // 同一个网址也可能换了账号。旧的先停，它在途的图才不会又存回来。
+        if connection?.account != account { connection?.retire(); AvatarAlbum.clear() }
         if !Vault.connection.save(account) { notice = Notice("已经连上，但没能存进手机", "这次照常用，下次打开要重新连接。") }
         open(account)
         path = []
@@ -73,6 +75,7 @@ final class AppModel {
         connection = nil
         Vault.clear()
         forget()
+        AvatarAlbum.clear()
         shelf.forgetDrafts()
         AttachmentFiles.forget()
         path = []

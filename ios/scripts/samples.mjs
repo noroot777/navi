@@ -1,5 +1,6 @@
 // 同一批样本，拿 TypeScript 那边的实现现场算出答案，Swift 测试（Tests/SharedRulesTests.swift）照着对。
 // 哪边改了规则另一边没跟上，对应那一条就红。
+import { avatarSamples } from "./avatar-samples.mjs";
 import { lineageSamples } from "./lineage-samples.mjs";
 import { pushSamples } from "./push-samples.mjs";
 import { reviewEntrySamples } from "./review-samples.mjs";
@@ -97,6 +98,9 @@ export async function samples() {
 
   // —— 派出去的收在谁下面 ——
   const lineages = await lineageSamples({ task, ago, NOW });
+
+  // —— 项目头像、抽屉里的项目 ——
+  const avatars = await avatarSamples({ task, ago, NOW });
 
   // —— 会话正文 ——
   const mark = (value) => `\x1e${JSON.stringify(value)}`;
@@ -198,6 +202,7 @@ export async function samples() {
     status,
     lists,
     lineages,
+    avatars,
     transcripts,
     notes,
     annotations,

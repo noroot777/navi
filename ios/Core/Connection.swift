@@ -8,6 +8,7 @@ import Observation
 @MainActor @Observable
 final class Connection {
     let account: Account
+    let avatars: AvatarAlbum
     private(set) var desk: Desk? { didSet { if desk !== oldValue, !retired { moved() } } }
     /// 名下的电脑，先绑的在前；还没问到是 nil。
     private(set) var machines: [HubMachine]?
@@ -34,8 +35,9 @@ final class Connection {
     @ObservationIgnored private var applied = 0
 
     init(account: Account, remembered: MachineRef?, shelf: Shelf, transport: @escaping Transport = Client.live, remember: @escaping (MachineRef) -> Void = { _ in },
-         moved: @escaping () -> Void = {}, ran: @escaping () -> Void = {}) {
+         moved: @escaping () -> Void = {}, ran: @escaping () -> Void = {}, draw: @escaping AvatarAlbum.Draw = { _ in nil }) {
         self.account = account
+        avatars = AvatarAlbum(account: account, draw: draw)
         self.shelf = shelf
         self.transport = transport
         self.remember = remember
@@ -44,8 +46,12 @@ final class Connection {
         if account.viaHub { resuming = remembered } else { desk = makeDesk(nil) }
     }
 
-    /// 换了连接、断开了。还在途的应答只写回它自己，不再动外面的：页面、记着的电脑和项目、通知都是下一个连接的了。
-    func retire() { retired = true }
+    /// 换了连接、断开了。还在途的应答只写回它自己，不再动外面的：页面、记着的电脑和项目、通知、存在手机上的头像图都是下一个
+    /// 连接的了。
+    func retire() {
+        retired = true
+        avatars.close()
+    }
 
     private func makeDesk(_ machine: MachineRef?) -> Desk {
         let client = Client(base: account.url, credential: account.credential, machineId: machine?.id, transport: transport)

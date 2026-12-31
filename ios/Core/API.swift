@@ -51,6 +51,10 @@ struct API: Sendable {
     /// 改个设置电脑上当场就好；等的时候界面锁着，断了线别让人等五分钟。
     func setWorktreeDefault(_ projectId: String, _ on: Bool) async throws { try await tell("PATCH", "/projects/\(id(projectId))", ["useWorktreeDefault": on], timeout: Client.readTimeout) }
     func branches(_ projectId: String) async throws -> Branches { try await get("/projects/\(id(projectId))/branches") }
+    /// 项目头像那张图。带上版本，跟网页要的是同一个地址。
+    func avatar(_ projectId: String, _ image: AvatarImage) async throws -> Data {
+        try await client.data(client.request("GET", "/projects/\(id(projectId))/avatar-image", query: ["src": image.source.rawValue, "v": image.version]))
+    }
     func fetchRemotes(_ projectId: String) async throws { try await tell("POST", "/projects/\(id(projectId))/git/fetch", ["remote": nil as String?]) }
 
     // MARK: 任务

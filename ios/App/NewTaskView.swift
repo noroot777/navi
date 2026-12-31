@@ -5,7 +5,7 @@ struct NewTaskView: View {
     /// 建好了是哪条；跑不起来、没定上时带上原因。
     var onCreated: (String, Notice?) -> Void
 
-    enum Page: Hashable { case executor, model, batch(project: String), branch(project: String) }
+    enum Page: Hashable { case executor, model, project, batch(project: String), branch(project: String) }
 
     @Environment(\.dismiss) private var dismiss
     @State private var pages: [Page] = []
@@ -62,7 +62,7 @@ struct NewTaskView: View {
                     ExecutorRows(choice: choice)
                 } footer: { executorNote }
                 Section {
-                    Picker("项目", selection: $projectId) { ForEach(desk.projects) { Text($0.name).tag(String?.some($0.id)) } }.tint(Theme.muted)
+                    NavigationLink(value: Page.project) { ProjectChoice(desk: desk, project: project) }
                     if let project { NavigationLink(value: Page.batch(project: project.id)) { LabeledContent("分组", value: desk.batches.first { $0.id == batchId }?.label ?? "不分组") } }
                     if project?.isRepo == true {
                         Picker("在哪里改", selection: Binding { onBranch } set: { isolated = $0 }) {
@@ -100,6 +100,7 @@ struct NewTaskView: View {
                 switch page {
                 case .executor: ExecutorPage(choice: choice)
                 case .model: ModelPage(choice: choice)
+                case .project: ProjectPage(desk: desk, picked: $projectId)
                 case .batch(let project): BatchPage(desk: desk, projectId: project, picked: $batchId)
                 case .branch(let project): BranchPage(api: desk.api, projectId: project, refs: refs, picked: $base)
                 }
