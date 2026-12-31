@@ -2,14 +2,17 @@
 //
 // 一份登记算不算数，每次用都现看（`liveDevicesOf`）：账号没停用，个人密钥还是登记时那一把。不靠「重置密钥时顺手删登记」：
 // 重置有好几条路，命令行那条还在另一个进程里。停用另外当场删掉（`dropUserPush`），恢复账号以后要在手机上重新打开。
+//
+// 经中转登记的，不管从哪条路删掉，都在同一个事务里记下「那份凭证不要了」（release.ts），由它去告诉中转。
 import { createHash, randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, lt, ne, notInArray } from "drizzle-orm";
-import type { HubNotice, PushDeviceView, PushEnvironment } from "@navi/shared/hub-push";
+import type { HubNotice } from "@navi/shared/hub-push";
 import { db } from "../../db/index.js";
 import { hubBindings, hubPushDevices, hubPushJobs, hubPushNonces, hubPushSeen, hubPushState, users } from "../../db/schema.js";
 import { canSignIn } from "../../auth/store.js";
 import { id, now } from "../../util.js";
 import type { BindingRow } from "../bindings.js";
+import { kickReleases, releaseGrants, wasReleased } from "./release.js";
 
 export type DeviceRow = typeof hubPushDevices.$inferSelect;
 export type JobRow = typeof hubPushJobs.$inferSelect;
@@ -25,8 +28,6 @@ const NONCE_MS = 10 * 60_000;
 
 /** 只存哈希的哈希：登记表里不留能拿去试密钥的东西。 */
 export const keyTagOf = (user: { keyHash: string | null }): string => createHash("sha256").update(`push:${user.keyHash ?? ""}`).digest("hex");
-
-export const deviceView = (row: DeviceRow): PushDeviceView => ({ id: row.id, name: row.name, environment: row.environment, registeredAt: row.registeredAt });
 
 /** 此刻算数的登记，新的在前。对不上密钥的顺手删掉。 */
 export async function liveDevicesOf(userId: string): Promise<DeviceRow[]> {
@@ -46,53 +47,68 @@ export async function deleteDevice(row: DeviceRow): Promise<void> {
       eq(hubPushDevices.keyTag, row.keyTag), eq(hubPushDevices.registeredAt, row.registeredAt),
     )).returning();
     if (gone.length) await tx.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, row.id));
-  });
+    await releaseGrants(tx, gone);
+  }, { behavior: "immediate" });
+  kickReleases();
 }
+
+type Registration = Pick<DeviceRow, "userId" | "token" | "relay" | "environment" | "name" | "sealKey" | "topic"> & { keyHash: string | null; replaces: string | null };
 
 /**
  * 登记或更新一部手机。`keyHash`：调用方开始处理这个请求时账号的密钥，写入那一刻变了就不收（回 null）—— 不然密钥刚重置，
  * 拿旧密钥登录的手机还能抢着登记上。令牌原来登记在别人名下、或者同一个人的另一份上：都并成这一份，别人那份排着的一起删。
+ * 放弃过的凭证不收，回 `"released"`。
  */
-export async function registerDevice(input: {
-  userId: string; keyHash: string | null; token: string; environment: PushEnvironment; name: string; replaces: string | null;
-}): Promise<DeviceRow | null> {
-  return db.transaction(async (tx) => {
+export async function registerDevice({ keyHash, replaces, ...input }: Registration): Promise<DeviceRow | "released" | null> {
+  const saved = await db.transaction(async (tx) => {
     const user = (await tx.select().from(users).where(eq(users.id, input.userId))).at(0);
-    if (!user || !canSignIn(user) || user.keyHash !== input.keyHash) return null;
+    if (!user || !canSignIn(user) || user.keyHash !== keyHash) return null;
+    if (await wasReleased(tx, input)) return "released";
+    const gone: DeviceRow[] = [];
     const sameToken = (await tx.select().from(hubPushDevices).where(eq(hubPushDevices.token, input.token))).at(0);
-    const previous = input.replaces
-      ? (await tx.select().from(hubPushDevices).where(and(eq(hubPushDevices.id, input.replaces), eq(hubPushDevices.userId, input.userId)))).at(0) : undefined;
+    const previous = replaces
+      ? (await tx.select().from(hubPushDevices).where(and(eq(hubPushDevices.id, replaces), eq(hubPushDevices.userId, input.userId)))).at(0) : undefined;
     const keep = previous ?? (sameToken?.userId === input.userId ? sameToken : undefined);
     if (sameToken && sameToken.id !== keep?.id) {
       await tx.delete(hubPushDevices).where(eq(hubPushDevices.id, sameToken.id));
       await tx.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, sameToken.id));
     }
-    const row: DeviceRow = {
-      id: keep?.id ?? id(), userId: input.userId, token: input.token, environment: input.environment, name: input.name,
-      keyTag: keyTagOf(user), registeredAt: now(),
-    };
+    const row: DeviceRow = { ...input, id: keep?.id ?? id(), keyTag: keyTagOf(user), registeredAt: now() };
     await tx.insert(hubPushDevices).values(row).onConflictDoUpdate({ target: hubPushDevices.id, set: row });
+    if (keep && keep.token !== row.token) gone.push(keep);
     const mine = (await tx.select().from(hubPushDevices).where(eq(hubPushDevices.userId, input.userId)))
       .sort((a, b) => b.registeredAt.localeCompare(a.registeredAt));
-    const extra = mine.filter((one) => one.id !== row.id).slice(MAX_DEVICES - 1).map((one) => one.id);
+    const extra = mine.filter((one) => one.id !== row.id).slice(MAX_DEVICES - 1);
     if (extra.length) {
-      await tx.delete(hubPushDevices).where(inArray(hubPushDevices.id, extra));
-      await tx.delete(hubPushJobs).where(inArray(hubPushJobs.deviceId, extra));
+      const ids = extra.map((one) => one.id);
+      await tx.delete(hubPushDevices).where(inArray(hubPushDevices.id, ids));
+      await tx.delete(hubPushJobs).where(inArray(hubPushJobs.deviceId, ids));
+      gone.push(...extra);
     }
+    await releaseGrants(tx, gone);
     return row;
   }, { behavior: "immediate" });
+  kickReleases();
+  return saved;
 }
 
 /** 注销。不是自己的、已经不在的都当成了：手机关通知不该因为它早就没了而报错。 */
 export async function unregisterDevice(userId: string, deviceId: string): Promise<void> {
-  const row = (await db.delete(hubPushDevices).where(and(eq(hubPushDevices.id, deviceId), eq(hubPushDevices.userId, userId))).returning()).at(0);
-  if (row) await db.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, row.id));
+  await db.transaction(async (tx) => {
+    const rows = await tx.delete(hubPushDevices).where(and(eq(hubPushDevices.id, deviceId), eq(hubPushDevices.userId, userId))).returning();
+    if (rows.length) await tx.delete(hubPushJobs).where(eq(hubPushJobs.deviceId, deviceId));
+    await releaseGrants(tx, rows);
+  }, { behavior: "immediate" });
+  kickReleases();
 }
 
 /** 停用账号：登记和排着的一起没。 */
 export async function dropUserPush(userId: string): Promise<void> {
-  await db.delete(hubPushDevices).where(eq(hubPushDevices.userId, userId));
-  await db.delete(hubPushJobs).where(eq(hubPushJobs.userId, userId));
+  await db.transaction(async (tx) => {
+    await releaseGrants(tx, await tx.delete(hubPushDevices).where(eq(hubPushDevices.userId, userId)).returning());
+    await tx.delete(hubPushJobs).where(eq(hubPushJobs.userId, userId));
+  }, { behavior: "immediate" });
+  kickReleases();
 }
 
 /** 解绑、换绑：这几台机器排着的不发了。 */
@@ -197,27 +213,15 @@ export async function dropExpiredJobs(): Promise<void> {
   await db.delete(hubPushJobs).where(lt(hubPushJobs.expiresAt, Date.now()));
 }
 
-// ── 苹果不认密钥 ───────────────────────────────────────────────────────────────────────────────
+// ── 几份状态 ──────────────────────────────────────────────────────────────────────────────────
 
-/** `keyVersion`：说的是哪一把（key.ts `updatedAt`），换了密钥这条自然不算数。 */
-export type KeyProblem = { keyVersion: string; environment: PushEnvironment; reason: string; text: string };
-
-export async function readKeyProblem(keyVersion: string): Promise<KeyProblem | null> {
-  const row = (await db.select().from(hubPushState).where(eq(hubPushState.key, "problem"))).at(0);
-  if (!row) return null;
-  const problem = JSON.parse(row.value) as KeyProblem;
-  return problem.keyVersion === keyVersion ? problem : null;
+export async function readState<T>(key: string): Promise<T | null> {
+  const row = (await db.select().from(hubPushState).where(eq(hubPushState.key, key))).at(0);
+  return row ? JSON.parse(row.value) as T : null;
 }
 
-export async function noteKeyProblem(problem: KeyProblem): Promise<void> {
-  const value = JSON.stringify(problem);
-  await db.insert(hubPushState).values({ key: "problem", value }).onConflictDoUpdate({ target: hubPushState.key, set: { value }, setWhere: ne(hubPushState.value, value) });
-}
-
-/** 在这个环境发成了一条：之前在这个环境上说的不算了。 */
-export async function clearKeyProblem(keyVersion: string, environment: PushEnvironment): Promise<void> {
-  const problem = await readKeyProblem(keyVersion);
-  if (problem && (problem.environment === environment || problem.reason !== "BadEnvironmentKeyIdInToken")) {
-    await db.delete(hubPushState).where(eq(hubPushState.key, "problem"));
-  }
+export async function writeState(key: string, state: object | null): Promise<void> {
+  if (!state) return void await db.delete(hubPushState).where(eq(hubPushState.key, key));
+  const value = JSON.stringify(state);
+  await db.insert(hubPushState).values({ key, value }).onConflictDoUpdate({ target: hubPushState.key, set: { value }, setWhere: ne(hubPushState.value, value) });
 }

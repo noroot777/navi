@@ -16,8 +16,9 @@ import { fingerprintOf, verifyWithPeerKey } from "../../handoff-identity.js";
 import { activeBindingOf } from "../bindings.js";
 import { readCapped } from "../read-capped.js";
 import type { PushDispatcher } from "./dispatcher.js";
-import { readPushKey } from "./key.js";
-import { claimNonce, enqueueNotices, liveDevicesOf } from "./store.js";
+import { quietLog, RateWindow } from "./rate-window.js";
+import { sendableDevicesOf } from "./route.js";
+import { claimNonce, enqueueNotices } from "./store.js";
 
 const MAX_BODY_BYTES = 128 * 1024;
 const TS_WINDOW_MS = 2 * 60_000;
@@ -25,23 +26,6 @@ const TS_WINDOW_MS = 2 * 60_000;
 const APNS_TTL_MS = 4 * 60 * 60_000;
 const MACHINE_REQUESTS = { max: 120, windowMs: 60_000 };
 const USER_NOTICES = { max: 60, windowMs: 10 * 60_000 };
-
-/** 滑动窗口计数，只在内存里：重启后从头数。 */
-export class RateWindow {
-  private readonly hits = new Map<string, number[]>();
-  constructor(private readonly limit: { max: number; windowMs: number }) {}
-
-  /** 还在限额里就占一次。 */
-  take(key: string): boolean {
-    const since = Date.now() - this.limit.windowMs;
-    for (const [other, times] of this.hits) if (times.at(-1)! <= since) this.hits.delete(other);
-    const recent = (this.hits.get(key) ?? []).filter((at) => at > since);
-    const ok = recent.length < this.limit.max;
-    if (ok) recent.push(Date.now());
-    if (recent.length) this.hits.set(key, recent);
-    return ok;
-  }
-}
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
@@ -59,7 +43,7 @@ function noticeOf(raw: unknown): HubNotice | null {
 export function mountPushIntake(app: Hono, dispatcher: PushDispatcher): void {
   const machineRequests = new RateWindow(MACHINE_REQUESTS);
   const userNotices = new RateWindow(USER_NOTICES);
-  const complained = new RateWindow({ max: 1, windowMs: 10 * 60_000 });
+  const log = quietLog("Hub 推送");
 
   app.post(HUB_NOTIFY_PATH, async (c) => {
     const raw = await readCapped(c.req.raw, MAX_BODY_BYTES);
@@ -95,7 +79,7 @@ export function mountPushIntake(app: Hono, dispatcher: PushDispatcher): void {
     } catch {
       return c.json({ error: `payload 要是 { notices: [...] }，一次最多 ${HUB_NOTICE_BATCH} 条` }, 400);
     }
-    const devices = readPushKey().kind === "ok" ? await liveDevicesOf(binding.userId) : [];
+    const devices = await sendableDevicesOf(binding.userId);
     // 读不懂的那条单独略过，不连累同一批别的，也不让本机一直重送它。
     const usable = notices.filter((one) => one !== null);
     if (usable.length && devices.length) {
@@ -108,9 +92,7 @@ export function mountPushIntake(app: Hono, dispatcher: PushDispatcher): void {
       const { queued, dropped } = await enqueueNotices({
         fingerprint, bindingId: binding.id, userId: binding.userId, devices, notices: rows, allow: () => userNotices.take(binding.userId),
       });
-      if (dropped && complained.take(binding.userId)) {
-        console.warn(`[navi] Hub 推送：账号 ${binding.userName} 的通知太多，超出的不发（10 分钟内不再重复这一句）`);
-      }
+      if (dropped) log(`账号 ${binding.userName} 的通知太多，超出的不发`);
       if (queued) dispatcher.kick();
     }
     const result: HubNotifyResult = { ok: true, wanted: devices.length > 0 };

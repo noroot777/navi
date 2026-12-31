@@ -266,6 +266,10 @@
       "types": "./src/hub-push.ts",
       "default": "./src/hub-push.ts"
     },
+    "./push-relay": {
+      "types": "./src/push-relay.ts",
+      "default": "./src/push-relay.ts"
+    },
     "./multiuser": {
       "types": "./src/multiuser.ts",
       "default": "./src/multiuser.ts"

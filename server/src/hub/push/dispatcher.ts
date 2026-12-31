@@ -1,36 +1,40 @@
-// 把排着的通知发给苹果（docs/hub.md 17.5）。队列在库里，Hub 重启后接着发。
+// 把排着的通知发出去，直接给苹果或者经推送中转（route.ts；docs/hub.md 17.5）。队列在库里，Hub 重启后接着发。
 //
-//  · 该不该发，轮到它上连接的那一刻现看（store.ts `jobStands`、apns.ts `gate`）：密钥还在、那台机器还是那一条绑定、账号
+//  · 该不该发，轮到它上连接的那一刻现看（store.ts `jobStands`、两条路各自的 `gate`）：这条路还通、那台机器还是那一条绑定、账号
 //    没停用、还是排上时的那份登记。解绑、停用、重置密钥、换账号登记以后，排着的都到这里为止，不靠每条撤销路径记得清队列。
 //  · 没发成的有限次重试，过期作废；不管哪种结局，这一行连同内容一起删。
 //  · 一个账号同时只占两个位子，全 Hub 八个：谁的通知堵住了都挡不住别人的。
-//  · 日志只写原因，同一个原因十分钟一句；标题、正文、令牌、密钥都不进日志。
-import type { HubNotice, PushDeviceView, PushKeyView, PushTestResult } from "@navi/shared/hub-push";
+//  · 日志只写原因，同一个原因十分钟一句；标题、正文、令牌、凭证、密钥都不进日志。
+import { PUSH_TOPIC, type HubNotice, type PushDeviceView, type PushTestResult } from "@navi/shared/hub-push";
 import { randomUUID } from "node:crypto";
 import { IS_PREVIEW_INSTANCE } from "../../preview-instance.js";
 import { bindingsOfUser } from "../bindings.js";
-import { ApnsClient, explainOutcome, verdictOf, type ApnsMessage, type ApnsOutcome } from "./apns.js";
-import { readPushKey, type PushKey } from "./key.js";
-import { noticePayload, testPayload } from "./payload.js";
-import {
-  clearKeyProblem, deleteDevice, dropExpiredJobs, finishJob, jobStands, liveDevice, nextDueAt, nextDueJob, noteKeyProblem, postponeJob, readKeyProblem,
-  type DeviceRow, type JobRow,
-} from "./store.js";
+import { explainOutcome, verdictOf, type ApnsClient, type ApnsOutcome } from "./apns.js";
+import type { PushKey } from "./key.js";
+import { noteKeyOutcome } from "./key-health.js";
+import { apnsPayload, noticeContent, sealFor, testContent } from "./payload.js";
+import { quietLog } from "./rate-window.js";
+import { callRelay, explainRelay, relayVerdict } from "./relay-client.js";
+import { currentRoute, exitOf, noteRelay, sameExit, type Exit } from "./route.js";
+import { deleteDevice, dropExpiredJobs, finishJob, jobStands, liveDevice, nextDueAt, nextDueJob, postponeJob, type DeviceRow, type JobRow } from "./store.js";
 
 const MAX_INFLIGHT = 8;
 const MAX_INFLIGHT_PER_USER = 2;
 /** 第 N 次没发成之后等多久再试；用完就算了。 */
 const RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 2 * 60_000, 5 * 60_000];
-const LOG_EVERY_MS = 10 * 60_000;
 const TEST_TTL_MS = 5 * 60_000;
 
+type Message = { id: string; collapseId: string; expiresAt: number; content: string };
+type Result = { verdict: ReturnType<typeof verdictOf> | "withheld"; error: string; retryAfterMs: number };
+
 export class PushDispatcher {
-  private readonly apns = new ApnsClient();
   private readonly inflight = new Map<string, string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pumping = false;
   private again = false;
-  private readonly logged = new Map<string, number>();
+  private readonly log = quietLog("Hub 推送");
+
+  constructor(private readonly apns: ApnsClient) {}
 
   /** 有新排上的、有一条发完了、到了重试的时刻：看看还能发哪些。 */
   kick(): void {
@@ -87,49 +91,57 @@ export class PushDispatcher {
     this.timer.unref();
   }
 
-  /** 发给这份登记，真要发的那一刻再核一遍：`current` 说这份登记此刻还算数，令牌、环境、推送密钥都没换过。 */
-  private send(key: PushKey, device: DeviceRow, message: Omit<ApnsMessage, "environment" | "token">, current: () => Promise<DeviceRow | null>): Promise<ApnsOutcome> {
-    return this.apns.send(key, { ...message, environment: device.environment, token: device.token }, async () => {
+  /** 从这条路发给这份登记，真要发的那一刻再核一遍：`current` 说这份登记此刻还算数，它和这条路都没换过。 */
+  private async send(exit: Exit, device: DeviceRow, message: Message, current: () => Promise<DeviceRow | null>): Promise<Result> {
+    const { content, ...rest } = message;
+    const sealed = sealFor(device.sealKey, content);
+    const gate = async () => {
       const now = await current();
-      // 密钥文件是同步读的，排在最后：前面读库的那一会儿换了、删了也看得到。
-      const read = readPushKey();
-      return now?.token === device.token && now.environment === device.environment && read.kind === "ok" && read.key.updatedAt === key.updatedAt;
-    });
+      return now?.token === device.token && now.environment === device.environment && now.sealKey === device.sealKey && sameExit(exit, await exitOf(now));
+    };
+    if (exit.kind === "own") {
+      const topic = device.topic ?? PUSH_TOPIC;
+      const outcome = await this.apns.send(exit.key, { ...rest, environment: device.environment, token: device.token, topic, payload: apnsPayload(sealed) }, gate);
+      await this.settle(exit.key, device, topic, outcome);
+      if (outcome.kind === "sent") return { verdict: "sent", error: "", retryAfterMs: 0 };
+      return { verdict: outcome.kind === "withheld" ? "withheld" : verdictOf(outcome), error: explainOutcome(outcome), retryAfterMs: 0 };
+    }
+    // 经中转登记的都给了公钥（routes.ts），这里只是不让没封的内容有机会出去。
+    if (sealed === null) return { verdict: "drop", error: "这部手机没有给公钥：在手机上打开一次 Navi", retryAfterMs: 0 };
+    const outcome = await callRelay(exit.url, { op: "send", grant: device.token, ...rest, sealed }, { gate });
+    await noteRelay(exit.url, outcome);
+    if (outcome.kind === "ok") return { verdict: "sent", error: "", retryAfterMs: 0 };
+    const [verdict, error] = [relayVerdict(outcome), explainRelay(outcome)];
+    if (verdict === "device_gone") await deleteDevice(device);
+    else if (verdict !== "withheld") this.log(error);
+    return { verdict, error, retryAfterMs: outcome.kind === "refused" ? outcome.retryAfterMs : 0 };
   }
 
   private async deliver(job: JobRow): Promise<void> {
-    const read = readPushKey();
-    const standing = read.kind === "ok" ? await jobStands(job.id) : null;
-    if (read.kind !== "ok" || !standing) return finishJob(job.id);
+    const standing = await jobStands(job.id);
+    const exit = standing && await exitOf(standing.device);
+    if (!standing || !exit) return finishJob(job.id);
     const { binding, device } = standing;
-    const notice = JSON.parse(job.notice) as HubNotice;
-    const outcome = await this.send(read.key, device, {
-      id: job.id, collapseId: job.noticeId, expiresAt: job.expiresAt, payload: noticePayload(notice, binding, await bindingsOfUser(job.userId)),
+    const { verdict, retryAfterMs } = await this.send(exit, device, {
+      id: job.id, collapseId: job.noticeId, expiresAt: job.expiresAt,
+      content: noticeContent(JSON.parse(job.notice) as HubNotice, binding, await bindingsOfUser(job.userId)),
     }, async () => (await jobStands(job.id))?.device ?? null);
-    // 等的那几秒里换了推送密钥、系统换了令牌：照新的再来一次；别的都是不该发了，下一次取到时由 jobStands 收掉。
-    if (outcome.kind === "withheld") return postponeJob(job.id, job.attempts, Date.now());
-    const verdict = await this.settle(read.key, device, outcome);
-    const delay = RETRY_DELAYS_MS[job.attempts];
-    if (verdict === "retry" && delay !== undefined && Date.now() + delay < job.expiresAt) return postponeJob(job.id, job.attempts + 1, Date.now() + delay);
+    // 等的那几秒里换了路、手机换了令牌：照新的再来一次；别的都是不该发了，下一次取到时由 jobStands 收掉。
+    if (verdict === "withheld") return postponeJob(job.id, job.attempts, Date.now());
+    const wait = RETRY_DELAYS_MS[job.attempts];
+    const dueAt = Date.now() + Math.max(wait ?? 0, retryAfterMs);
+    if (verdict === "retry" && wait !== undefined && dueAt < job.expiresAt) return postponeJob(job.id, job.attempts + 1, dueAt);
     await finishJob(job.id);
   }
 
   /** 苹果的答复落到登记和密钥的状态上。 */
-  private async settle(key: PushKey, device: DeviceRow, outcome: ApnsOutcome): Promise<ReturnType<typeof verdictOf>> {
-    const verdict = verdictOf(outcome);
-    if (outcome.kind === "sent") await clearKeyProblem(key.updatedAt, device.environment);
-    else {
-      this.log(outcome.kind === "refused" ? `苹果没有收（${outcome.status} ${outcome.reason}）` : outcome.kind === "unreachable" ? `连不上苹果的推送服务器（${outcome.detail}）` : null);
-      if (verdict === "device_gone") {
-        // 苹果确认失效之后手机又来登记过：那一次算数，这份登记留着。
-        const since = outcome.kind === "refused" ? outcome.timestamp : null;
-        if (since === null || Date.parse(device.registeredAt) <= since) await deleteDevice(device);
-      }
-      if (verdict === "key_rejected" && outcome.kind === "refused") {
-        await noteKeyProblem({ keyVersion: key.updatedAt, environment: device.environment, reason: outcome.reason, text: explainOutcome(outcome) });
-      }
-    }
-    return verdict;
+  private async settle(key: PushKey, device: DeviceRow, topic: string, outcome: ApnsOutcome): Promise<void> {
+    await noteKeyOutcome(key, { environment: device.environment, topic }, outcome);
+    if (outcome.kind === "unreachable") this.log(`连不上苹果的推送服务器（${outcome.detail}）`);
+    if (outcome.kind !== "refused") return;
+    this.log(`苹果没有收（${outcome.status} ${outcome.reason}）`);
+    // 苹果确认失效之后手机又来登记过：那一次算数，这份登记留着。
+    if (verdictOf(outcome) === "device_gone" && (outcome.timestamp === null || Date.parse(device.registeredAt) <= outcome.timestamp)) await deleteDevice(device);
   }
 
   /** 给自己的一部手机发一条测试，当场等结果，不排队、不重试。null = 没有这部手机。 */
@@ -138,29 +150,17 @@ export class PushDispatcher {
     const device = await find();
     if (!device) return null;
     if (IS_PREVIEW_INSTANCE) return { ok: false, error: "预览实例不发推送", removed: false };
-    const read = readPushKey();
-    if (read.kind !== "ok") return { ok: false, error: read.kind === "missing" ? "这台 Hub 还没配推送密钥" : read.error, removed: false };
+    const exit = await exitOf(device);
+    if (!exit) return { ok: false, error: await this.whyNoExit(device), removed: false };
     const id = randomUUID();
-    const outcome = await this.send(read.key, device, { id, collapseId: id, expiresAt: Date.now() + TEST_TTL_MS, payload: testPayload() }, find);
-    await this.settle(read.key, device, outcome);
-    if (outcome.kind === "sent") return { ok: true };
-    return { ok: false, error: explainOutcome(outcome), removed: !(await find()) };
+    const { verdict, error } = await this.send(exit, device, { id, collapseId: id, expiresAt: Date.now() + TEST_TTL_MS, content: testContent() }, find);
+    return verdict === "sent" ? { ok: true } : { ok: false, error, removed: !(await find()) };
   }
 
-  private log(reason: string | null): void {
-    if (!reason) return;
-    const now = Date.now();
-    for (const [text, at] of this.logged) if (now - at > LOG_EVERY_MS) this.logged.delete(text);
-    if (this.logged.has(reason)) return;
-    this.logged.set(reason, now);
-    console.warn(`[navi] Hub 推送：${reason}`);
+  private async whyNoExit(device: DeviceRow): Promise<string> {
+    const route = await currentRoute();
+    if (route.kind === "broken") return route.error;
+    if (route.kind !== "none") return "这部手机还是按以前的方式登记的：在手机上打开一次 Navi";
+    return device.relay ? "推送中转关掉了" : "这台 Hub 还没配推送密钥";
   }
-}
-
-export async function pushKeyView(): Promise<PushKeyView> {
-  const read = readPushKey();
-  if (read.kind === "missing") return { configured: false, keyId: null, teamId: null, updatedAt: null, problem: null };
-  if (read.kind === "broken") return { configured: true, keyId: null, teamId: null, updatedAt: null, problem: read.error };
-  const { keyId, teamId, updatedAt } = read.key;
-  return { configured: true, keyId, teamId, updatedAt, problem: (await readKeyProblem(updatedAt))?.text ?? null };
 }

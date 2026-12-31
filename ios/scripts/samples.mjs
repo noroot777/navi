@@ -217,6 +217,6 @@ export async function samples() {
     efforts,
     asked,
     crons,
-    pushes: await pushSamples(),
+    push: await pushSamples(),
   };
 }

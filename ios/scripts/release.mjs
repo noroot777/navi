@@ -66,6 +66,11 @@ export function marketingVersion(project) {
 /** 签进包里的能力（codesign 打出来的 plist）里有没有推送。少了它，装上以后拿不到令牌，通知一条都收不到。 */
 export const canPush = (entitlements) => /<key>aps-environment<\/key>\s*<string>(development|production)<\/string>/.test(entitlements);
 
+const keychains = (entitlements) =>
+  [...(entitlements.match(/<key>keychain-access-groups<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] ?? "").matchAll(/<string>([^<]+)<\/string>/g)].map((match) => match[1]);
+/** 应用和通知扩展签在同一格钥匙串上没有。对不上的话，扩展拿不到私钥，每条通知都只剩那句不含内容的话。 */
+export const canOpenSealed = (app, extension) => keychains(extension).some((group) => group.endsWith("dev.navi.mobile.push") && keychains(app).includes(group));
+
 function xcodebuild(title, args, log) {
   console.log(`· ${title}`);
   const out = openSync(log, "a");
@@ -100,9 +105,13 @@ function main() {
   const log = join(dir, "build.log");
   console.log(`Navi ${version}（${build}）`);
   xcodebuild("编译打包", archiveArgs(archive, build, release), log);
+  const app = join(archive, "Products/Applications/Navi.app");
+  const extension = join(app, "PlugIns/NaviPush.appex");
+  if (!existsSync(extension)) throw new Error("打出来的包里没有通知扩展（NaviPush），传上去的话通知都看不到内容");
   if (unsigned) return console.log(`打得出来，没签名：${archive}`);
-  const signed = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", join(archive, "Products/Applications/Navi.app")], { encoding: "utf8" });
-  if (!canPush(signed.stdout ?? "")) throw new Error("打出来的包没带推送能力，传上去会收不到通知。看看 ios/Navi.entitlements，和开发者网站上 dev.navi.mobile 勾没勾 Push Notifications");
+  const [signed, signedExtension] = [app, extension].map((path) => spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", path], { encoding: "utf8" }).stdout ?? "");
+  if (!canPush(signed)) throw new Error("打出来的包没带推送能力，传上去会收不到通知。看看 ios/Navi.entitlements，和开发者网站上 dev.navi.mobile 勾没勾 Push Notifications");
+  if (!canOpenSealed(signed, signedExtension)) throw new Error("应用和通知扩展没签在同一格钥匙串上，传上去的话通知都看不到内容。看看 ios/Navi.entitlements 和 ios/NaviPush.entitlements");
   const options = join(dir, "export.plist");
   writeFileSync(options, exportOptions(release.teamId, upload));
   xcodebuild(upload ? "上传" : "导出", exportArgs(archive, dir, options, release), log);

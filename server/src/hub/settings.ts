@@ -2,6 +2,7 @@
 // 服务器连 GitHub 不稳时改成镜像），和预览域名（第 13 节）。网页上 `/api/hub/settings` 和命令行 `navi hub set …`
 // 写的是同一份，每次都现读，改了不用重启。
 import type { HubSettingsView } from "@navi/shared/hub";
+import { relayHostOf } from "@navi/shared/push-relay";
 import { getAppSettings, writeSystemSetting } from "../app-settings.js";
 import { instanceConfig } from "../auth/mode.js";
 import { DEFAULT_WEB_DOWNLOAD_BASE } from "./release-key.js";
@@ -52,6 +53,7 @@ export function normalizePreviewUrl(input: string, publicUrl: string): string {
   if (publicUrl && hostnameOf(url) === hostnameOf(new URL(publicUrl))) {
     throw new HubSettingError(`预览域名不能和 Hub 的主域名（${new URL(publicUrl).hostname}）相同：预览跑的是各人电脑上的代码，放在主域名下会拿到登录状态。用一个单独的子域名，比如 https://preview.${new URL(publicUrl).hostname}`);
   }
+  if (publicUrl && hostnameOf(url) === relayHostOf(publicUrl)) throw new HubSettingError(`${hostnameOf(url)} 留给手机通知的转发用，预览换一个子域名`);
   return url.origin;
 }
 

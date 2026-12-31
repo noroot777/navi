@@ -5,7 +5,7 @@ import type { TaskNotifyKind } from "./events.ts";
 /** 本机 → Hub 的那个地址。老 Hub 没有它，答 404。 */
 export const HUB_NOTIFY_PATH = "/_hub/notify";
 
-/** iPhone 应用的 bundle id，也就是推送的 topic。 */
+/** 官方 iPhone 应用的 bundle id，也就是推送的 topic。 */
 export const PUSH_TOPIC = "dev.navi.mobile";
 
 /** 一条通知从事情发生起算，本机最多替它等这么久；Hub 收到更早的也不发。 */
@@ -46,7 +46,7 @@ export interface HubNotifyRequest {
   signature: string;
 }
 
-/** `wanted`：Hub 配了密钥、这台电脑的主人名下也有手机开了通知。false 时本机不必把内容送来。 */
+/** `wanted`：Hub 有路可发、这台电脑的主人名下也有手机开了通知。false 时本机不必把内容送来。 */
 export interface HubNotifyResult {
   ok: true;
   wanted: boolean;
@@ -68,18 +68,29 @@ export function hubNotifyCanonical(input: { hubHost: string; ts: number; nonce: 
 /** 装的是哪一种包：Xcode 直接装的是 development，TestFlight 和 App Store 是 production。两种令牌不通用。 */
 export type PushEnvironment = "development" | "production";
 
-/** 登记着的一部手机。令牌只进不出，任何接口都不回。 */
+/** 登记着的一部手机。令牌和发送凭证只进不出，任何接口都不回。 */
 export interface PushDeviceView {
   id: string;
   name: string;
   environment: PushEnvironment;
   registeredAt: string;
+  /** 登记的是不是此刻走的那条路。换了密钥、换了中转以后是 false，手机打开一次应用就换过来。 */
+  current: boolean;
 }
 
-/** `GET /api/hub/push`。`reason`：没准备好是因为没配密钥，还是苹果不认配着的那一把。 */
+/**
+ * `GET /api/hub/push`。`reason`：没准备好是因为没有路可发（没配密钥、也关了中转）、苹果不认配着的那一把，还是中转不给这台 Hub 发。
+ */
 export interface PushStatus {
   ready: boolean;
-  reason: "unconfigured" | "key_rejected" | null;
+  reason: "unconfigured" | "key_rejected" | "relay_refused" | null;
+  /**
+   * 经中转发：手机先到 `url` 登记（shared/src/push-relay.ts），把换到的凭证交回来。`hub` 是这台 Hub 的公钥。null = 直接把苹果的令牌
+   * 登记给这台 Hub。老 Hub 没有这一项。
+   */
+  relay: { url: string; hub: string } | null;
+  /** `relay_refused` 时中转为什么不发，给人看的。 */
+  detail: string | null;
   /** 我名下登记着的手机，新的在前。 */
   devices: PushDeviceView[];
 }
@@ -89,13 +100,22 @@ export interface PushStatus {
  * `replaces`：这部手机上一次登记拿到的 id，系统换了令牌时带上，原来那份就地换掉。
  */
 export interface PushRegisterRequest {
-  token: string;
+  /** 苹果给的令牌。经中转时不给，给 `relay`。 */
+  token?: string;
+  relay?: { url: string; grant: string };
   environment: PushEnvironment;
   name: string;
+  /** 手机的 X25519 公钥（32 字节的 base64）：通知内容拿它加密。老应用没有，收到的通知里不带内容。 */
+  sealKey?: string;
+  /** 应用的 bundle id，不给按官方应用算。 */
+  topic?: string;
   replaces?: string;
 }
 
-/** `POST /api/hub/push/devices/:id/test`。`removed`：苹果说这部手机的令牌失效了，登记已经删掉。 */
+/** 登记时 409 答复里的 `code`：交来的凭证这台 Hub 放弃过，不再收。手机重新向中转要一份再来。 */
+export const GRANT_RELEASED = "grant_released";
+
+/** `POST /api/hub/push/devices/:id/test`。`removed`：这部手机的令牌或者凭证失效了，登记已经删掉。 */
 export type PushTestResult = { ok: true } | { ok: false; error: string; removed: boolean };
 
 // ── 管理员（`/api/hub/push/key`）──────────────────────────────────────────────────────────────

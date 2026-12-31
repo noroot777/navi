@@ -45,13 +45,36 @@ struct PushDevice: Decodable, Sendable { var id: String }
 struct PushStatus: Decodable, Sendable {
     var ready: Bool
     var reason: String?
+    /// 中转不给这台 Hub 发的原因。
+    var detail: String?
+    /// 经中转发的话，是哪一个。
+    var relay: PushRelay?
+    /// 这台 Hub 会经中转发；不会的那种（旧的）没有密钥就发不了。
+    var knowsRelay: Bool
     var devices: [PushDevice]
+
+    enum CodingKeys: CodingKey { case ready, reason, detail, relay, devices }
+    init(from decoder: any Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        ready = try row.decode(Bool.self, forKey: .ready)
+        reason = try row.decodeIfPresent(String.self, forKey: .reason)
+        detail = try row.decodeIfPresent(String.self, forKey: .detail)
+        relay = try row.decodeIfPresent(PushRelay.self, forKey: .relay)
+        knowsRelay = row.contains(.relay)
+        devices = try row.decode([PushDevice].self, forKey: .devices)
+    }
 }
 
 struct PushRegistration: Encodable, Sendable {
-    var token: String
+    struct Via: Encodable, Sendable { var url: String; var grant: String }
+    /// 直接发的给苹果的令牌，经中转发的给 `relay`，不两样都给：令牌不交给用不着它的 Hub。
+    var token: String?
+    var relay: Via?
     var environment: PushEnvironment
     var name: String
+    /// 通知内容拿这把公钥封。
+    var sealKey: String
+    var topic: String
     /// 上一次登记拿到的号：系统换了令牌时就地换掉，不多出一份。
     var replaces: String?
 }

@@ -15,10 +15,15 @@ import { mountPageHost } from "./hub/page-host.js";
 import { setHubPresenceProvider } from "./hub/presence.js";
 import { PreviewHost } from "./hub/preview-host.js";
 import { ProgramUpdater, mountHubProgramRoutes } from "./hub/program-update.js";
+import { ApnsClient } from "./hub/push/apns.js";
 import { PushDispatcher } from "./hub/push/dispatcher.js";
 import { mountPushIntake } from "./hub/push/intake.js";
 import { mountPushRoutes } from "./hub/push/routes.js";
+import { startReleases } from "./hub/push/release.js";
 import { dropMachineJobs, dropUserPush } from "./hub/push/store.js";
+import { mountRelayAdminRoutes } from "./hub/relay/admin.js";
+import { RelayHost } from "./hub/relay/host.js";
+import { pruneRelay } from "./hub/relay/store.js";
 import { pageNotViaHub } from "./hub/route-split.js";
 import { mountHubMachineRoutes, mountHubRoutes } from "./hub/routes.js";
 import { webDownloadBase } from "./hub/settings.js";
@@ -66,8 +71,12 @@ export async function bootHub(): Promise<AssembledServer> {
   mountCoreRoutes(api, { onSuspend: async (userId) => { await revokeTunnelsOf(userId); await dropUserPush(userId); return {}; } });
   mountHubRoutes(api, registry, () => ({ tunnels: registry.count(), builds: store.list().length }));
   mountHubWebRoutes(api, store);
-  const push = new PushDispatcher();
+  // 直接发的和替别的 Hub 转发的共用一套连接。
+  const apns = new ApnsClient();
+  const push = new PushDispatcher(apns);
+  const relayHost = new RelayHost(apns, hubPublicUrl);
   mountPushRoutes(api, push);
+  mountRelayAdminRoutes(api);
   // 解绑、换绑之后排着的本来就发不出去（push/dispatcher.ts standing），这里让内容早点从库里消失。
   onBindingsRevoked((fingerprints) => void dropMachineJobs(fingerprints)
     .catch((error) => console.warn(`[navi] Hub 推送：没清掉解绑电脑排着的通知（${(error as Error).message}）`)));
@@ -77,11 +86,12 @@ export async function bootHub(): Promise<AssembledServer> {
   console.log("[navi] Hub：这台只当入口，项目和任务在各人自己的电脑上");
   return {
     api,
-    // 预览域名整个在这里分流出去，后面的一样都碰不到（hub/preview-host.ts）。
+    // 预览域名、推送中转的域名整个在这里分流出去，后面的一样都碰不到（hub/preview-host.ts、hub/relay/host.ts）。
     // Hub 自己处理的接口不发 `x-navi-web-hash`：那个头说的是「本机此刻是哪份前端」，由本机自己带、Hub 原样
     // 转（docs/hub.md 5.1 第 4 条）。Hub 自己也盖一份的话，页面会拿 Hub 自带那份去和本机的比，平白提示刷新。
     outer: (app) => {
       previewHost.mount(app);
+      relayHost.mount(app);
       mountPageHost(app, registry);
     },
     wrapAuthGate: (gate) => gate,
@@ -106,7 +116,7 @@ export async function bootHub(): Promise<AssembledServer> {
       server.on("upgrade", (req, socket, head) => {
         const raw = socket as import("node:net").Socket;
         void previewHost.handleUpgrade(req, raw, head).then((handled) => {
-          if (!handled && !registry.handleUpgrade(req, raw, head)) raw.end("HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n");
+          if (!handled && !relayHost.handleUpgrade(req, raw) && !registry.handleUpgrade(req, raw, head)) raw.end("HTTP/1.1 404 Not Found\r\nconnection: close\r\n\r\n");
         }).catch((error) => {
           console.warn(`[navi] Hub：处理升级请求出错：${(error as Error).message}`);
           raw.destroy();
@@ -123,9 +133,11 @@ export async function bootHub(): Promise<AssembledServer> {
         } catch (error) {
           console.warn(`[navi] Hub：这一轮没清成自编译前端，下一轮再试：${(error as Error).message}`);
         }
+        await pruneRelay().catch((error: Error) => console.warn(`[navi] 推送中转：没清掉过期的登记（${error.message}）`));
       };
       void prune();
       push.kick();
+      startReleases();
       setInterval(() => void prune(), PRUNE_EVERY_MS).unref();
       // 排在最后：这个函数一返回，main.ts 就放请求进来。
       program.settle();

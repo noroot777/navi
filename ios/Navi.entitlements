@@ -5,5 +5,11 @@
 	<!-- 从 Xcode 装的包用它；导出 TestFlight 的包时 Xcode 自己换成 production。写成 production，Release 就没法直接装到手机上。 -->
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- 第一格是应用自己的：没点名放哪一格的（连接凭证）都进它。第二格和通知扩展共用，只放解通知内容的私钥。 -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(CFBundleIdentifier)</string>
+		<string>$(AppIdentifierPrefix)dev.navi.mobile.push</string>
+	</array>
 </dict>
 </plist>
