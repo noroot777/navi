@@ -3,7 +3,7 @@
 //   ① 选了到此为止那一项：不叫醒执行者也照样挂上，交给「派出去」那条路真的建得出任务；选别的项不挂；
 //   ② 要接着改的那一项：挂上的同时告诉执行者别再做、别再挂；还没送出去就撤回的，挂着的跟着拿掉，重新选只有一件；
 //   ③ 自己写一句的不替他挂，任务的说明交给执行者；已经有同名的挂着就不挂第二件；
-//   ④ 看驳回的：点的是哪一项就按哪一项挂，几项同一档裁定也不认错；没从顾问的选项里点的不挂；
+//   ④ 看驳回的：点的是哪一项就按哪一项挂，几项同一档裁定也不认错；没从顾问的选项里点的不挂，也不记成选了那一项；
 //   ⑤ 卷子校验：说了另开却没写任务的退回；写了一半的说缺什么；转独立任务那一档不收。
 import assert from "node:assert/strict";
 import { eq } from "drizzle-orm";
@@ -103,11 +103,11 @@ try {
   await fx.useAdvisor(true);
   const ruling = carving({ resolution: "withdrawn", stop: undefined });
   const same = { ...ruling, choices: [{ ...ruling.choices[2]!, resolution: "withdrawn" }, { ...ruling.choices[1]!, resolution: "upheld" }, ruling.choices[0]!] };
-  const disputed = async (id: string) => {
+  const disputed = async (id: string, question: unknown = same) => {
     await seed(id, {
       reviews: [{ findings: ["移回原机报错"] }],
       executor: async (turn, nth) => { if (nth === 1) await turn.call("/free-workflow/review/dispute", { reason: "不是这条任务的事", summary: "这一条不该在这里改。" }); },
-      advisor: async (turn) => { const said = await turn.call("/free-workflow/advice/submit", paper({ conclusion: "out_of_scope", sites: [], question: same })); assert.equal(said.status, 200, JSON.stringify(said.body)); },
+      advisor: async (turn) => { const said = await turn.call("/free-workflow/advice/submit", paper({ conclusion: "out_of_scope", sites: [], question })); assert.equal(said.status, 200, JSON.stringify(said.body)); },
     });
     await review(id); await settle(id);
     return (await advices(id))[0]!;
@@ -116,10 +116,10 @@ try {
   assert.equal((await post(`/tasks/ruled/free-workflow/advice/${picked.id}/choose`, { choice: 3 })).status, 200);
   assert.deepEqual([(await advices("ruled"))[0]!.chosen, (await hanging("ruled")).map((item) => item.title)], [3, [dispatch.title]], "两项同一档，挂的是他点的那一项");
   assert.match((await hanging("ruled"))[0]!.body, /相关的审查报告：.*report\.md/);
-  const elsewhere = await disputed("elsewhere");
+  const elsewhere = await disputed("elsewhere", { ...same, choices: same.choices.slice(1) });
   const { resolveFreeReviewDispute } = await import("../src/free-review-dispute.js");
   await resolveFreeReviewDispute("elsewhere", "withdrawn", null, { runId: elsewhere.runId!, round: elsewhere.round! });
-  assert.deepEqual(await hanging("elsewhere"), []);
+  assert.deepEqual([await hanging("elsewhere"), (await advices("elsewhere"))[0]!.chosen], [[], null], "没点那一项：不挂，也不记成他选了它");
 
   // ── ⑤ ──
   const refused = (question: unknown, context = { dispute: false, canDefer: false }) => {

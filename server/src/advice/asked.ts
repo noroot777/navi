@@ -109,15 +109,15 @@ export async function userStoppedSince(taskId: string, since: string | null): Pr
 
 /**
  * 一条驳回由用户裁掉了（在哪个表面点的都算），对应那次顾问不再等他。`resolution` 为 null = 又派了新一轮审查，被取代。
- * `picked` = 他点的是顾问摆的第几个；没有（在裁定那一行、飞书上裁的）就按档记，几个选项同一档时认不出是哪一个，
- * 所以也不替他挂那一项要另开的任务。
+ * `picked` = 他点的是顾问摆的第几个；没有（在裁定那一行、飞书上裁的）就按档记；要另开任务的那一项
+ * 不按档认：他没点它，任务没挂出来，不能记成他选了。
  */
 export async function settleDisputeAdvice(transaction: ConclusionTransaction, taskId: string,
   target: { runId: string; round: number }, resolution: FreeReviewDisputeResolution | null, picked: number | null = null): Promise<void> {
   const rows = await transaction.select().from(reviewAdvices).where(and(eq(reviewAdvices.taskId, taskId), eq(reviewAdvices.trigger, "dispute"),
     eq(reviewAdvices.runId, target.runId), eq(reviewAdvices.round, target.round), eq(reviewAdvices.status, "awaiting_user")));
   for (const row of rows) {
-    const at = picked !== null ? picked - 1 : row.question?.choices.findIndex((choice) => choice.resolution === resolution) ?? -1;
+    const at = picked !== null ? picked - 1 : row.question?.choices.findIndex((choice) => choice.resolution === resolution && !choice.dispatch) ?? -1;
     await transaction.update(reviewAdvices).set(resolution
       ? { status: "decided", decidedBy: "user", decidedAt: now(), chosen: at < 0 ? null : at + 1 }
       : { status: "superseded", endedNote: "还没有定，又派了新一轮审查" }).where(eq(reviewAdvices.id, row.id));
