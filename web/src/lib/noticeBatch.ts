@@ -32,7 +32,7 @@ export function batchNotices(notices: Notice[]): Shown[] {
     key: `digest:${notices[0]!.key}:${notices.length}`,
     title: `${notices.length} 件事等你看`,
     subtitle: "",
-    body: titles.length > 3 ? `${titles.slice(0, 3).join("、")} 等 ${titles.length} 个任务` : titles.join("、"),
+    body: titles.length > 3 ? `${titles.slice(0, 3).join("、")} 等 ${titles.length} 个` : titles.join("、"),
     projectId: null,
     taskId: null,
   }];

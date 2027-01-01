@@ -1,10 +1,10 @@
-// 把系统通知交给绑定的 Hub，由它发到手机上（docs/hub.md 17.1）。只是 system-notify.ts 的又一个出口：什么时候说、说什么都由
-// 那边定，桌面通知推了哪几条，这里就交哪几条，不看有没有网页或客户端开着。
+// 把系统通知交给绑定的 Hub，由它发到手机上（docs/hub.md 17.1）。只是 system-notify.ts（任务）和 bot/notify.ts（Bot 说完了）
+// 的又一个出口：什么时候说、说什么都由那边定，桌面通知推了哪几条，这里就交哪几条，不看有没有网页或客户端开着。
 //
 //  · 走 Hub 的公网地址发带签名的请求（hub-client.ts），不走隧道：隧道上只有 Hub 能发请求，通知也不该占着隧道、影响它的死活。
 //  · 先落库再送：断网、Hub 重启、本机重启之后接着送。从发生起 1 小时还没送到就作废。
-//  · 该不该送，连好了、内容要离开这台电脑的那一刻现看，不沿用这一趟开头看到的：那几件事都还没处理（system-notify.ts
-//    `noticeStands`）、绑的还是这一条、「允许经 Hub 访问」还开着。连接和等答复都可能要好几秒，这中间什么都可能变。
+//  · 该不该送，连好了、内容要离开这台电脑的那一刻现看，不沿用这一趟开头看到的：那几件事都还没处理（`stands`）、
+//    绑的还是这一条、「允许经 Hub 访问」还开着。连接和等答复都可能要好几秒，这中间什么都可能变。
 //  · 每条一个号，重送沿用，Hub 只认头一次 —— 答复丢了再送，手机也不会收到两条。
 //  · 先空着问一句要不要：Hub 没配密钥、名下没有手机开着通知，内容就不离开这台电脑。
 //  · 老 Hub 没有这个地址（404）、绑定已经不算数：丢掉，不重试。没绑 Hub、关了「允许经 Hub 访问」：什么都不做。
@@ -15,6 +15,7 @@ import { asc, eq, inArray, lt, ne } from "drizzle-orm";
 import type { ServerEvent } from "@navi/shared";
 import { HUB_NOTICE_BATCH, HUB_NOTICE_TTL_MS, type HubNotice } from "@navi/shared/hub-push";
 import { isMultiUser } from "../auth/mode.js";
+import { botReplyStands } from "../bot/notify.js";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
 import { hubLocalNotices } from "../db/schema.js";
@@ -61,6 +62,9 @@ async function stage(event: Notice): Promise<boolean> {
   return true;
 }
 
+/** 这件事此刻还该不该说。null = 这一下看不清。 */
+const stands = async (row: Row): Promise<boolean | null> => (await botReplyStands(row.taskId, row.entry)) ?? noticeStands(row.taskId, row.entry);
+
 const remove = async (rows: Row[]): Promise<void> => {
   if (rows.length) await db.delete(hubLocalNotices).where(inArray(hubLocalNotices.id, rows.map((row) => row.id)));
 };
@@ -92,14 +96,14 @@ async function pass(): Promise<"drained" | "more" | "later"> {
     let unclear = false;
     for (const row of rows) {
       if (batch.length === HUB_NOTICE_BATCH) break;
-      const stands = await noticeStands(row.taskId, row.entry);
-      if (stands) batch.push(row);
-      else if (stands === null) unclear = true;
+      const standing = await stands(row);
+      if (standing) batch.push(row);
+      else if (standing === null) unclear = true;
       else await remove([row]);
     }
     if (!batch.length) return unclear ? "later" : "more";
     const { wanted } = await notifyHub(binding.hubUrl, binding.bindingId, batch.map((row) => JSON.parse(row.notice) as HubNotice), async () => {
-      for (const row of batch) if (!(await noticeStands(row.taskId, row.entry))) return false;
+      for (const row of batch) if (!(await stands(row))) return false;
       return bound();
     });
     await remove(wanted ? batch : rows);

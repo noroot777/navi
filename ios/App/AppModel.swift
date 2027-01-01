@@ -104,26 +104,37 @@ final class AppModel {
 
     // MARK: 系统通知
 
-    /// 眼前开着的那条任务。
+    /// 眼前开着的那条任务，或者跟 Bot 的对话。
     var watching: PushNote? {
-        guard case .task(let id) = path.last, let machine = connection?.desk?.machine else { return nil }
-        return PushNote(taskId: id, machineId: machine.id)
+        guard let desk = connection?.desk, let machine = desk.machine else { return nil }
+        let task: String? = switch path.last { case .task(let id): id; case .bot(let id): desk.bots.bot(id)?.taskId; default: nil }
+        return task.map { PushNote(taskId: $0, machineId: machine.id) }
     }
 
-    /// 点了一条通知：进那条任务，手上开着什么页面都让开。
+    /// 点了一条通知：进那条任务，手上开着什么页面都让开。Bot 说完了的进它的对话，Bot 已经删了就回到首页。
     func open(_ note: PushNote) {
         stopReaching()
         notice = nil
         if ApplePhone.isCovered { sweep += 1 }
-        guard let connection, connection.account.viaHub else { notice = Notice("打不开这条任务", "它来自一台 Hub，这部手机现在没有连着它。"); return }
-        if connection.finds(note) { path = [.task(note.taskId)]; return }
+        guard let connection, connection.account.viaHub else { notice = Notice(note.fromBot ? "打不开这个对话" : "打不开这条任务", "它来自一台 Hub，这部手机现在没有连着它。"); return }
+        if connection.finds(note) {
+            path = [page(of: note, on: connection)]
+            if let bot = connection.bot(of: note) { Task { if await connection.lost(note), path.first == .bot(bot) { path = [] } } }
+            return
+        }
         reaching = Task {
-            let missed = await connection.reach(note)
+            let found = await connection.reach(note)
             guard !Task.isCancelled else { return }
             reaching = nil
-            if let missed { notice = missed } else { path = [.task(note.taskId)] }
+            switch found {
+            case .there: path = [page(of: note, on: connection)]
+            case .gone: path = []
+            case .missed(let why): notice = why
+            }
         }
     }
+
+    private func page(of note: PushNote, on connection: Connection) -> Route { connection.bot(of: note).map(Route.bot) ?? .task(note.taskId) }
 
     private func stopReaching() {
         reaching?.cancel()

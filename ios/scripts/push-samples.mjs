@@ -24,8 +24,9 @@ export async function pushSamples() {
       notes: [
         { content: noticeContent(notice, mac, [mac]), title: notice.title, task: notice.taskId, machine: hubMachineId(mac.fingerprint) },
         { content: noticeContent({ ...notice, taskId: "other", body: "长".repeat(4000) }, pc, [mac, pc]), title: notice.title, task: "other", machine: hubMachineId(pc.fingerprint) },
+        { content: noticeContent({ ...notice, taskId: "talk", kind: "bot_reply", title: "小助手", subtitle: "", body: "做完了。" }, mac, [mac]), title: "小助手", task: "talk", machine: hubMachineId(mac.fingerprint), bot: true },
         { content: testContent(), title: "Navi", task: null, machine: null },
-      ].map(({ content, ...rest }) => ({ content: apnsPayload(sealFor(raw(pair.publicKey, "spki"), content)), ...rest })),
+      ].map(({ content, ...rest }) => ({ bot: false, content: apnsPayload(sealFor(raw(pair.publicKey, "spki"), content)), ...rest })),
     };
   } finally { hooks.deregister(); }
 }

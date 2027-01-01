@@ -5,7 +5,7 @@ import type { TimelineNotice } from "@navi/shared/timeline-notice";
 import { Broom, Stack } from "@phosphor-icons/react";
 import { api } from "../lib/api.ts";
 import type { Notify } from "../lib/notify.ts";
-import { TaskContentShown } from "../lib/taskViewing.ts";
+import { TaskContentShown, useViewingTask } from "../lib/taskViewing.ts";
 import { useConversation } from "../lib/useConversation.ts";
 import { useHostInfo } from "../lib/useHostInfo.ts";
 import { useSkills } from "../lib/useSkills.ts";
@@ -56,6 +56,8 @@ export function BotConversation({ bot, header, projects, allTasks, panel, onPane
   notify: Notify;
 }) {
   const task = useBotTask(bot.taskId);
+  // 正开着这个对话：它说完了不弹系统通知（lib/systemNotify.ts）。
+  useViewingTask(bot.taskId);
   return task
     ? <BotConversationView key={bot.id} bot={bot} header={header} task={task} projects={projects} allTasks={allTasks} panel={panel} onPanel={onPanel}
       onOpenTask={onOpenTask} onBotUpdated={onBotUpdated} notify={notify} />

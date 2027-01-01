@@ -43,7 +43,8 @@ function speakerOf(seg: ConvSeg): { speaker: Speaker; label: string } | null {
   return seg.bySystem ? { speaker: "system", label: "系统（代用户发送）" } : { speaker: "user", label: "用户" };
 }
 
-async function readOptional(path: string): Promise<string> {
+/** 一份会话记录的原文；还没有这个文件给空串。 */
+export async function readOptional(path: string): Promise<string> {
   return readFile(readableRunPath(path), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return "";
     throw error;

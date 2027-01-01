@@ -562,6 +562,7 @@ struct NotifierTests {
 
     @Test func 开着应用时弹不弹() {
         let note = PushNote(taskId: "t", machineId: "m")
+        #expect(!PushNote.rings(PushNote(taskId: "t", machineId: "m", fromBot: true), receiving: true, watching: note), "正开着跟这个 Bot 的对话")
         #expect(!PushNote.rings(note, receiving: true, watching: note), "正看着它")
         #expect(PushNote.rings(note, receiving: true, watching: nil))
         #expect(PushNote.rings(note, receiving: true, watching: PushNote(taskId: "other", machineId: "m")))

@@ -22,6 +22,16 @@ export function readUrlSelection() {
   return { projectId: params.get("project"), botId: params.get("bot"), taskId: params.get("task"), settings, view, noteId: params.get("note") };
 }
 
+/**
+ * 地址里的任务是某个 Bot 的对话（它的系统通知、外面的壳只会写 project 和 task）：改成 `?bot=`，项目上下文留着此刻这个。
+ * Bot 列表还没读到、认不出来的，由 WorkspaceShell 读回那条任务时再认。
+ */
+export function settleBotAddress(bots: readonly { id: string; taskId: string }[], projectId: string | null) {
+  const taskId = new URLSearchParams(window.location.search).get("task");
+  const bot = taskId ? bots.find((item) => item.taskId === taskId) : undefined;
+  if (bot) replacePage(`${window.location.pathname}?${new URLSearchParams({ ...(projectId ? { project: projectId } : {}), bot: bot.id })}`);
+}
+
 export type UrlSelection = {
   scopeKind: TaskScopeKind;
   projectId: string | null;

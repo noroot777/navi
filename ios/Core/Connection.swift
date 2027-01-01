@@ -104,15 +104,33 @@ final class Connection {
 
     /// 通知指的那条任务就在眼前这台的列表里：不用再问，切到它的项目就行。
     func finds(_ note: PushNote) -> Bool {
-        guard let desk, desk.machine?.id == note.machineId, let task = desk.task(note.taskId) else { return false }
+        guard let desk, desk.machine?.id == note.machineId else { return false }
         // Bot 的对话不在哪个项目里。
-        if task.botId == nil { desk.projectId = task.projectId }
+        if desk.bots.bot(talking: note.taskId) != nil { return true }
+        guard let task = desk.task(note.taskId), task.botId == nil else { return false }
+        desk.projectId = task.projectId
         return true
     }
 
-    /// 点了一条通知：那台电脑、那条任务都找到了才换过去，回 nil；没找到就停在原处，回一句为什么。
-    func reach(_ note: PushNote) async -> Notice? {
-        func stay(_ why: String) -> Notice { Notice("打不开这条任务", why) }
+    /// 通知指的是跟哪个 Bot 的对话；普通任务是 nil。找到了才知道。
+    func bot(of note: PushNote) -> String? { desk?.bots.bot(talking: note.taskId)?.id ?? desk?.task(note.taskId)?.botId }
+
+    /// 手上的名单可能是切走之前的：问一声，这个 Bot 是不是已经删了。问不到不算。
+    func lost(_ note: PushNote) async -> Bool {
+        guard let desk, desk.machine?.id == note.machineId else { return false }
+        do { _ = try await desk.api.task(note.taskId); return false } catch { return (error as? APIError)?.status == 404 }
+    }
+
+    enum Reach: Equatable {
+        case there
+        /// Bot 已经删了。
+        case gone
+        case missed(Notice)
+    }
+
+    /// 点了一条通知：那台电脑、那条任务都找到了才换过去；没找到就停在原处，回一句为什么。
+    func reach(_ note: PushNote) async -> Reach {
+        func stay(_ why: String) -> Reach { .missed(Notice(note.fromBot ? "打不开这个对话" : "打不开这条任务", why)) }
         let unbound = "它在的那台电脑已经从你的账号解绑了。"
         // 刚打开应用还没有名单；名单里没有它，可能是后来才绑的。
         if machines?.contains(where: { $0.id == note.machineId }) != true, let missed = await sync() { return stay(missed) }
@@ -123,7 +141,7 @@ final class Connection {
         do {
             var task = try await target.api.task(note.taskId).item
             // 又点了另一条。
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled else { return .there }
             task.body = nil
             target.put(task, read: turn)
             if desk?.machine?.id != machine.id {
@@ -132,10 +150,10 @@ final class Connection {
                 Task { await refresh() }
             } else if desk !== target { desk?.put(task) }
             if task.botId == nil { desk?.projectId = task.projectId }
-            return nil
+            return .there
         } catch let error as HubOfflineError { return stay(error.body.text(name: (machines?.count ?? 0) > 1 ? machine.label(among: machines ?? []) : nil)) }
         catch let error as HubMachineError { return stay(error.unknown ? unbound : error.said) }
-        catch let error as APIError where error.status == 404 { return stay("它已经不在了，可能在电脑上删掉了。") }
+        catch let error as APIError where error.status == 404 { return note.fromBot ? .gone : stay("它已经不在了，可能在电脑上删掉了。") }
         catch { return stay(error is URLError ? "连不上 Hub：\(error.said)" : error.said) }
     }
 

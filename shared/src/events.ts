@@ -177,10 +177,12 @@ export type TurnImageRef = { path?: string; source: string; ref?: number; pos?: 
  * 这一轮中断了但任务没落失败（续聊挂了，原来的结果还在）、被停下（停止、分组暂停）、持续目标没完成就停住等续跑、
  * 验收落章、验收前置命令没过、审查通过 / 没通过（不在等验收时才单说）。一口气来了好几件由客户端合成一条（web/src/lib/noticeBatch.ts），服务端不合：
  * 合了就带不上每一件是哪个任务，过滤器没法按收件人逐件核可见性。
+ * `bot_reply` 不是任务的事：Bot 说完了一轮（server/src/bot/notify.ts），`taskId` / `projectId` 是它的对话和隐藏项目，点开进它的对话页。
  */
 export type TaskNotifyKind =
   | "question" | "failed" | "dispute" | "duet_gate" | "verify_failed" | "accept"
-  | "interrupted" | "stopped" | "goal_stopped" | "accepted" | "gate_failed" | "review_passed" | "review_failed";
+  | "interrupted" | "stopped" | "goal_stopped" | "accepted" | "gate_failed" | "review_passed" | "review_failed"
+  | "bot_reply";
 
 // SSE envelope pushed to the web client.
 export type ServerEvent =
@@ -222,7 +224,7 @@ export type ServerEvent =
   // 某个人名下的 Bot 建了、改了（名字、头像、设置）或删了（server/src/bot/）。Bot 私有，只推给主人本人
   // （同 task.reads）；他开着的每个页面按它重拉 `/bots`。只发信号不带载荷。
   | { type: "bots.changed"; ownerUserId: string | null }
-  // 该弹一条系统通知了（server/src/system-notify.ts 判、措辞也在那里定）：客户端照着弹，不再自己判。
+  // 该弹一条系统通知了（server/src/system-notify.ts 判、措辞也在那里定；Bot 说完了那种在 bot/notify.ts）：客户端照着弹，不再自己判。
   // ownerUserId = 任务主人，多人模式下 event-filter 只推给他（还要他看得见这个任务）。
   // key 是这件事的身份：同一件事几个页面各收到一份时，系统按它只留一条。
   | {

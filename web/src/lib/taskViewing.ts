@@ -1,6 +1,6 @@
 // 这台设备上此刻有没有哪个页面正对着看某个任务、有没有哪个页面在前台 —— 系统通知据此不弹（lib/systemNotify.ts）。
 //
-// 「看着」= 那个任务的会话视图此刻摆在页面上（TaskDetail / TeamView / DuetView 登记），且这个页面在前台（可见、有焦点）。
+// 「看着」= 那个任务的会话视图此刻摆在页面上（TaskDetail / TeamView / DuetView / BotConversation 登记），且这个页面在前台（可见、有焦点）。
 // 认视图，不认地址栏：切到 Git 工作台、工作回顾、Bot 时地址栏里的 task 还留着，人已经不在看它了。
 // 视图挂着不等于摆出来：布局把整块内容收起来、组件却留着的（窄屏切回列表，workspace.css is-narrow-list；侧栏铺开成
 // 全览，不透明的卡整块盖住主区，sidebar-spread.css），由布局经 TaskContentShown 告诉里面的视图「此刻没摆出来」。

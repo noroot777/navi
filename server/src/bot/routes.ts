@@ -28,6 +28,7 @@ import { actorOf, isAccountHolder, ownerIdOf } from "../auth/context.js";
 import { canSeeProject } from "../auth/visibility.js";
 import { enrichTasks, toTaskListItem } from "../task-store.js";
 import { deleteBotLedger, readBotLedger } from "./ledger.js";
+import { deleteBotReplyNotices } from "./notify.js";
 import { deleteBotWakes } from "./wake.js";
 import { deleteBotInputTargets } from "./turn-target.js";
 import { ledgerRange } from "./turn-routes.js";
@@ -116,6 +117,7 @@ export function mountBotRoutes(api: Hono): void {
     await deleteBotWithMemory(row.id);
     await deleteBotLedger(row.id);
     await deleteBotWakes(row.id);
+    await deleteBotReplyNotices(row.taskId);
     await deleteBotInputTargets(row.id);
     await deleteBotContext(row.id);
     await invalidateBotIndex();

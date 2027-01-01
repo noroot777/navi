@@ -18,7 +18,7 @@ struct ReachTests {
         let note = PushNote(taskId: "t-bbbb2222", machineId: win.id)
         #expect(!connection.finds(note))
         async let poll: Void = connection.refresh()
-        #expect(await connection.reach(note) == nil)
+        #expect(await connection.reach(note) == .there)
         await poll
         #expect(connection.desk?.machine?.id == win.id && connection.desk?.projectId == "p2-bbbb2222" && connection.desk?.task(note.taskId) != nil)
         #expect(phone.stored?.id == win.id, "下次打开也在这台")
@@ -28,7 +28,7 @@ struct ReachTests {
         let hub = FakeHub([mac, win]), connection = ConnectionTests.Phone(hub).open()
         await connection.refresh()
         #expect(connection.choosing != nil)
-        #expect(await connection.reach(PushNote(taskId: "t-aaaa1111", machineId: mac.id)) == nil)
+        #expect(await connection.reach(PushNote(taskId: "t-aaaa1111", machineId: mac.id)) == .there)
         #expect(connection.desk?.machine?.id == mac.id && connection.choosing == nil)
     }
 
@@ -37,7 +37,7 @@ struct ReachTests {
         connection.desk?.projectId = "p1-aaaa1111"
         let desk = connection.desk
         await hub.forget()
-        #expect(await connection.reach(PushNote(taskId: "旧", machineId: mac.id)) == nil)
+        #expect(await connection.reach(PushNote(taskId: "旧", machineId: mac.id)) == .there)
         #expect(connection.desk === desk && desk?.projectId == "p1-aaaa1111" && desk?.task("旧") != nil)
         #expect(await hub.seen.count { !$0.contains("/bots") } == 1)
         #expect(connection.finds(PushNote(taskId: "t-aaaa1111", machineId: mac.id)) && desk?.projectId == "p", "在列表里的不用问")
@@ -51,7 +51,7 @@ struct ReachTests {
                                     transport: { try await hub.answer($0) }, moved: { moves += 1 })
         await connection.refresh()
         moves = 0
-        #expect(await connection.reach(PushNote(taskId: "t-bbbb2222", machineId: win.id)) == nil)
+        #expect(await connection.reach(PushNote(taskId: "t-bbbb2222", machineId: win.id)) == .there)
         #expect(moves == 1, "回来的时候已经叫过了：之后打开的页面不会再被它清掉")
         await connection.refresh()
         #expect(moves == 1)
@@ -79,9 +79,33 @@ struct ReachTests {
         #expect(moves == 1 && runs == 1 && kept.count == 1 && shelf.projects.isEmpty)
     }
 
+    @Test func Bot说完了的_切到它那台电脑进它的对话() async {
+        var far = win
+        far.bot = ("b1", "talk")
+        let hub = FakeHub([mac, far]), connection = await at(hub, mac)
+        connection.desk?.projectId = "p2-aaaa1111"
+        let note = PushNote(taskId: "talk", machineId: win.id, fromBot: true)
+        #expect(!connection.finds(note))
+        #expect(await connection.reach(note) == .there)
+        #expect(connection.desk?.machine?.id == win.id && connection.bot(of: note) == "b1" && connection.desk?.projectId != "hidden", "它的对话不在哪个项目里")
+        await connection.refresh()
+        #expect(connection.finds(note), "名单里有它了，不用再问")
+        #expect(await !connection.lost(note))
+        #expect(connection.bot(of: PushNote(taskId: "t-bbbb2222", machineId: win.id)) == nil)
+
+        await hub.set { $0.machines[1].bot = nil }
+        #expect(await connection.lost(note), "名单还是刚才那份，其实已经删了")
+        await connection.refresh()
+        #expect(!connection.finds(note))
+        #expect(await connection.reach(note) == .gone, "不报错")
+        await hub.set { $0.down = true }
+        #expect(await connection.reach(note) == .missed(Notice("打不开这个对话", "连不上 Hub：网络不通")))
+        #expect(await !connection.lost(note), "问不到不算删了")
+    }
+
     @Test func 打不开的都停在原处说清楚() async {
         let hub = FakeHub([mac, win]), connection = await at(hub, mac), desk = connection.desk
-        func why(_ task: String, _ machine: String) async -> String { await connection.reach(PushNote(taskId: task, machineId: machine))?.message ?? "开了" }
+        func why(_ task: String, _ machine: String) async -> String { if case .missed(let notice) = await connection.reach(PushNote(taskId: task, machineId: machine)) { notice.message } else { "开了" } }
         #expect(await why("没有", win.id).contains("已经不在了"))
         #expect(await why("t", "cccc3333").contains("解绑"))
         await hub.set { $0.machines[1].online = false }

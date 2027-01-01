@@ -18,7 +18,7 @@ assert.equal(many.length, 1, "超过上限：合成一条");
 assert.equal(many[0].taskId, null);
 assert.equal(many[0].projectId, null);
 assert.equal(many[0].title, `${DIGEST_OVER + 1} 件事等你看`);
-assert.equal(many[0].body, `「任务 0」、「任务 1」、「任务 2」 等 ${DIGEST_OVER + 1} 个任务`);
+assert.equal(many[0].body, `「任务 0」、「任务 1」、「任务 2」 等 ${DIGEST_OVER + 1} 个`);
 assert.equal(many[0].key, `digest:t0:accept:done#1:${DIGEST_OVER + 1}`);
 assert.deepEqual(batchNotices([]), [], "什么都没有：不弹");
 

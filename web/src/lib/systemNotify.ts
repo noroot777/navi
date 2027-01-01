@@ -1,5 +1,6 @@
-// 系统通知的客户端那一半。任务那一类什么时候弹、弹什么字由服务端定（server/src/system-notify.ts，SSE 上的 task.notify），
-// 这里只管弹出来、点了回到那个任务。
+// 系统通知的客户端那一半。任务、Bot 说完了这两类什么时候弹、弹什么字由服务端定（server/src/system-notify.ts、
+// server/src/bot/notify.ts，SSE 上的 task.notify），这里只管弹出来、点了回到那个任务（Bot 的写的是它那条对话，地址落地时换成它的
+// 对话页，workspace/WorkspaceShell.tsx）。
 // 另一类是新设备申请连进这台 Navi，何时弹、弹什么在 lib/pairNotify.ts，弹出来同样走这里（showSystemNotice）。
 //
 // 弹到哪儿：

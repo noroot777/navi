@@ -31,7 +31,7 @@ struct SharedRules: Decodable {
     struct Levels: Decodable { var type: String; var model: String?; var probed: [String: [String]]?; var levels: [String] }
 
     struct Push: Decodable {
-        struct Note: Decodable { var content: String; var title: String; var task: String?; var machine: String? }
+        struct Note: Decodable { var content: String; var title: String; var task: String?; var machine: String?; var bot: Bool }
         /// 封的时候用的那部手机的私钥。
         var key: String
         var notes: [Note]
@@ -136,14 +136,14 @@ struct SharedRulesTests {
     @Test func Hub封的通知解得开_认得出是哪条任务() throws {
         struct Payload: Decodable { var sealed: String }
         let key = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: #require(Data(base64Encoded: rules.push.key)))
-        #expect(rules.push.notes.count == 3)
+        #expect(rules.push.notes.count == 4)
         for sample in rules.push.notes {
-            #expect(sample.content.utf8.count <= 4096 && !sample.content.contains("修登录"), "外面看不到")
+            #expect(sample.content.utf8.count <= 4096 && !sample.content.contains("修登录") && !sample.content.contains("小助手"), "外面看不到")
             let sealed = try JSONDecoder().decode(Payload.self, from: Data(sample.content.utf8)).sealed
             let content = try #require(PushContent(sealed: sealed, key: key))
             #expect(content.title == sample.title && !content.body.isEmpty)
             let note = PushNote(content.userInfo)
-            #expect(note?.taskId == sample.task && note?.machineId == sample.machine, "\(content)")
+            #expect(note?.taskId == sample.task && note?.machineId == sample.machine && note?.fromBot ?? false == sample.bot, "\(content)")
 
             #expect(PushContent(sealed: sealed, key: .init()) == nil, "不是封给这部手机的")
             var bytes = try #require(Data(base64Encoded: sealed))

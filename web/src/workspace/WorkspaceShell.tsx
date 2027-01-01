@@ -26,7 +26,7 @@ import { WorkspaceSidebar } from "./WorkspaceSidebar.tsx";
 import { useToast, WorkspaceToast } from "./WorkspaceToast.tsx";
 import { projectSectionLabel, SettingsPage, type SettingsSection } from "../settings/SettingsPage.tsx";
 import { settingsHome } from "../settings/sections.ts";
-import { readUrlSelection, writeUrlSelection, type ComposerState } from "./workspaceUrl.ts";
+import { readUrlSelection, settleBotAddress, writeUrlSelection, type ComposerState } from "./workspaceUrl.ts";
 import { useBots } from "../bot/useBots.ts";
 import { OpenBotContext } from "../bot/BotSourceChip.tsx";
 import { useBotWorkspace } from "../bot/useBotWorkspace.tsx";
@@ -183,6 +183,10 @@ export function WorkspaceShell() {
     archivedOnOpen.current = verdict.seen;
     return verdict.leave;
   };
+  // 地址里的项目不在列表里（Bot 的隐藏项目、Bot 或项目已经删了）：落回第一个项目，别停在一个空壳上。
+  const projectsNow = useRef(projects);
+  projectsNow.current = projects;
+  const leaveUnknownProject = () => setProjectId((current) => projectsNow.current.some((project) => project.id === current) ? current : projectsNow.current[0]?.id ?? null);
   useEffect(() => {
     if (!projectsReady || tasksLoading || !taskId) return;
     const taskProjectId = selectedTaskProjectId(tasks, taskId);
@@ -198,6 +202,8 @@ export function WorkspaceShell() {
     let alive = true;
     api.task(taskId).then((loaded) => {
       if (!alive) return;
+      // 地址里写的是某个 Bot 的对话（它的系统通知就这么写，外面的壳只认 project 和 task）：那不是项目里的任务，进它的对话页。
+      if (loaded.botId) { setBotId(loaded.botId); setTaskId(null); leaveUnknownProject(); return; }
       if (leavesSelected(loaded) || !visibleOnThisMachine(loaded)) {
         setTaskId((current) => current === taskId ? null : current);
         return;
@@ -205,7 +211,9 @@ export function WorkspaceShell() {
       setTasks(current => upsertTask(current, loaded));
       setProjectId(loaded.projectId);
     }).catch(() => {
-      if (alive) setTaskId((current) => current === taskId ? null : current);
+      if (!alive) return;
+      setTaskId((current) => current === taskId ? null : current);
+      leaveUnknownProject();
     });
     return () => { alive = false; };
   }, [projectId, projectsReady, setTasks, settingsSection, taskId, tasks, tasksLoading]);
@@ -226,8 +234,11 @@ export function WorkspaceShell() {
     if (botId && ((taskId && !botOwnsTask) || remoteSelection || composer || notes)) setBotId(null);
   }, [botId, botOwnsTask, composer, notes, remoteSelection, taskId]);
 
+  const here = useRef({ bots, projectId });
+  here.current = { bots, projectId };
   useEffect(() => {
     const onPopState = () => {
+      settleBotAddress(here.current.bots, here.current.projectId);
       const next = readUrlSelection();
       setGitOpen(next.view === "git"); setGitLocation(readGitLocation());
       // 回退到的那条历史记录说了算，不回落 localStorage：它记的是「上次用的那档」，

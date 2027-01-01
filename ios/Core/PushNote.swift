@@ -1,16 +1,21 @@
 import Foundation
 
 /// 一条系统通知指着的：哪台电脑上的哪条任务。内容由 Hub 拼（server/src/hub/push/payload.ts，docs/hub.md 17.5）。
-struct PushNote: Hashable, Sendable {
+struct PushNote: Equatable, Sendable {
     var taskId: String
     var machineId: String
+    /// Bot 说完了：`taskId` 是跟它的对话。
+    var fromBot: Bool
 
-    init(taskId: String, machineId: String) { self.taskId = taskId; self.machineId = machineId }
+    init(taskId: String, machineId: String, fromBot: Bool = false) { self.taskId = taskId; self.machineId = machineId; self.fromBot = fromBot }
+
+    /// 指着同一处就是同一条，不管说的是哪种事。
+    static func == (one: Self, other: Self) -> Bool { one.taskId == other.taskId && one.machineId == other.machineId }
 
     /// 测试通知不带任务，回 nil：点了只是打开应用。
     init?(_ content: [AnyHashable: Any]) {
         guard let task = content["taskId"] as? String, !task.isEmpty, let machine = content["machine"] as? String, !machine.isEmpty else { return nil }
-        self.init(taskId: task, machineId: machine)
+        self.init(taskId: task, machineId: machine, fromBot: content["kind"] as? String == "bot_reply")
     }
 
     /// 应用开着时来了一条，弹不弹。正看着那条任务的不弹；通知已经关掉了、苹果那边还在路上的也不弹。

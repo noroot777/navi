@@ -70,25 +70,42 @@ const FOOTER = [
   "- 审查有了结论、验证没过的：一两句告诉用户结论，没通过的提醒他去任务里看报告决定怎么办。",
   "- 失败的：先用 get_task / read_task_transcript 看原因。明显可修的（环境没起来、网络抖动一类）用 run_task 重派一次（原样带上那一次失败的 expectedFailure），同一条任务最多一次；修不了就告诉用户原因。重派被拒说任务又跑过了，就别再派，等新的回报。",
   "- 提问的：答案在你的记忆或这段对话里写得很清楚，就用 answer_question 代答（原样带上那一问的 questionOccurrence），并在回复里说一声答了什么；拿不准就把问题转给用户，等用户在这里答复后再用 answer_question 送回那条任务。答复被拒说问题已经变了，就别再答，等新的回报。",
+  "- 要用户回答或拿主意的，用问句直接问出来：完成、失败、审查结论已经通知过用户一次，你只是复述时不会再通知他，问了才会。",
   "- 没有值得告诉用户的就不发言。",
 ].join("\n");
 const NOTHING_VISIBLE = "· 这批回报里的事此刻都不用处理了（已经过去了，或所在项目你这一轮看不见）。";
 
 const render = (lines: string[]) => `${HEADER}\n${(lines.length ? lines : [NOTHING_VISIBLE]).join("\n")}\n\n${FOOTER}`;
 
+/** 每一行开头写的是哪种事。`botWakeKinds` 按它从送出去的正文里认回来。 */
+const LINE_LABEL: Partial<Record<TaskNotifyKind, string>> = {
+  accept: "完成", verify_failed: "完成了但验证没过", failed: "失败", question: "提问", review_passed: "审查结论", review_failed: "审查结论",
+};
+
+/** 一条送进对话的回报里说的是哪几种事；不是回报给 null。只分得出行首写着的那几样（审查通过没通过是同一种）。 */
+export function botWakeKinds(text: string): TaskNotifyKind[] | null {
+  if (!text.startsWith(HEADER)) return null;
+  return text.split("\n").flatMap((line) => {
+    const label = /^· ([^：]+)：/.exec(line)?.[1];
+    const kind = (Object.keys(LINE_LABEL) as TaskNotifyKind[]).find((one) => LINE_LABEL[one] === label);
+    return kind ? [kind] : [];
+  });
+}
+
 function lineOf(view: TaskView, said: Said, target: BotWakeTarget): string {
   const ref = `「${view.task.title || view.task.id}」（项目 ${view.projectName || view.task.projectId}，任务 ${view.task.id}）`;
   const turn = view.turn;
+  const head = `· ${LINE_LABEL[said.kind] ?? "审查结论"}：${ref}`;
   switch (said.kind) {
-    case "accept": return `· 完成：${ref}，${said.body}。`;
-    case "verify_failed": return `· 完成了但验证没过：${ref}。`;
-    case "failed": return `· 失败：${ref}。${target.retried ? "这条已经重派过一次，不能再重派。"
+    case "accept": return `${head}，${said.body}。`;
+    case "verify_failed": return `${head}。`;
+    case "failed": return `${head}。${target.retried ? "这条已经重派过一次，不能再重派。"
       : turn?.kind === "failed" ? `重派时原样带上 expectedFailure: ${turn.generation.replace(/^f:/, "")}` : ""}`;
-    case "question": return turn?.kind === "question" ? `· 提问：${ref}\n${turn.items.map((item, at) => {
+    case "question": return turn?.kind === "question" ? `${head}\n${turn.items.map((item, at) => {
       const options = item.options?.length ? `（候选：${item.options.join(" / ")}）` : "";
       return `  ${turn.items.length > 1 ? `${at + 1}. ` : "问："}${item.question}${options}`;
-    }).join("\n")}\n  代答时原样带上 questionOccurrence: ${turn.generation}` : `· 提问：${ref}\n  ${said.body}`;
-    default: return `· 审查结论：${ref}，${said.body}。`;
+    }).join("\n")}\n  代答时原样带上 questionOccurrence: ${turn.generation}` : `${head}\n  ${said.body}`;
+    default: return `${head}，${said.body}。`;
   }
 }
 

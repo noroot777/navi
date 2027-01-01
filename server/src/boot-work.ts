@@ -92,6 +92,8 @@ export async function bootWork(): Promise<AssembledServer> {
     // 系统通知记底要排在接回、收拾之前：之后收拾出来的中断才是「新发生的」，不会被当成历史记掉（system-notify.ts）。
     await (await import("./system-notify.js")).baselineSystemNotify()
       .catch((err) => console.error("[navi] 系统通知记底失败（不影响启动，全量对账时再记）:", err));
+    await (await import("./bot/notify.js")).baselineBotReplyNotify()
+      .catch((err) => console.error("[navi] Bot 回复通知记底失败（不影响启动，全量对账时再记）:", err));
     await reattachRunningTasks();
     // 回合里交出去、那一轮却没被接回来的哨兵结果退回待发送 —— 必须夹在这两步之间
     // (顺序的理由见 monitor-turn-handoff.ts 的 `returnOrphanTurnHandoffs`)。
@@ -365,6 +367,9 @@ export async function bootWork(): Promise<AssembledServer> {
           void import("./system-notify.js")
             .then(({ startSystemNotify }) => startSystemNotify())
             .catch((error) => console.error("[navi] 系统通知启动失败:", error));
+          void import("./bot/notify.js")
+            .then(({ startBotReplyNotify }) => startBotReplyNotify())
+            .catch((error) => console.error("[navi] Bot 回复通知启动失败:", error));
           void import("./im/channel.js")
             .then(({ startFeishuChannel }) => startFeishuChannel({ fetch, exclusive: singletonLock !== null }))
             .catch((error) => console.error("[navi] 飞书通道启动失败:", error));

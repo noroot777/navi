@@ -133,6 +133,18 @@ export const botTombstones = sqliteTable("bot_tombstones", {
   deletedAt: text("deleted_at").notNull(),
 });
 
+/**
+ * 「Bot 说完了」的系统通知已经看过哪几个回合（bot/notify.ts）：弹了的、判过不弹的都记一行，同一个回合只判一次。
+ * 按回合的身份记，不按时刻记「处理到哪了」：时钟往回拨过，按时刻比就会漏。删 Bot 时一起删。
+ */
+export const botReplyNotices = sqliteTable("bot_reply_notices", {
+  /** session_turns.id */
+  turnId: text("turn_id").primaryKey(),
+  /** Bot 的对话任务。 */
+  taskId: text("task_id").notNull(),
+  at: text("at").notNull(),
+});
+
 export async function ensureBotsSchema(client: Client): Promise<void> {
   // 种子表的前几版拿时刻记进度（回执到达的时刻、拼装的时刻），证明不了交到了哪：整表作废重建。种子只是派生的
   // 缓存，没了的会话行下一轮有别人说过话就重建、设定补一份新版，不丢任何对话。可重复执行。
@@ -181,6 +193,8 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
       task_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
       deleted_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS bot_reply_notices (turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS bot_reply_notices_task ON bot_reply_notices(task_id);
   `);
   // 切口表头一版没有 marker_pending：补上，老切口当作分隔线已写上。
   const cutColumns = (await client.execute("PRAGMA table_info(bot_context_cuts);")).rows
