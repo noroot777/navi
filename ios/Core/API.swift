@@ -117,6 +117,8 @@ struct API: Sendable {
     // MARK: Bot
 
     func bots() async throws -> [Bot] { try await list("/bots") }
+    struct BotContext: Decodable, Sendable { var compacting: Bool }
+    func context(of bot: String) async throws -> BotContext { try await get("/bots/\(id(bot))/context") }
     func dispatched(by bot: String) async throws -> [BotDay] { try await list("/bots/\(id(bot))/dispatched") }
     func taskReads() async throws -> ReadBook { try await get("/task-reads") }
     func saw(owner: String, _ reads: [String: ReadMark]) async throws -> ReadBook {
@@ -129,8 +131,8 @@ struct API: Sendable {
     func sessions(_ task: String) async throws -> [Session] { try await list("/tasks/\(id(task))/sessions") }
     /// 会话正文，只取手上那份（`held`）后面新长出来的。老电脑不认得 `have`，给的就是整份。
     func output(_ session: String, after held: SessionText? = nil) async throws -> SessionText {
-        let data = try await client.data(client.request("GET", "/sessions/\(id(session))/output", query: ["have": held?.cursor ?? ""]))
-        return try SessionText(data, after: held)
+        let reply = try await client.answer(client.request("GET", "/sessions/\(id(session))/output", query: ["have": held?.cursor ?? ""]))
+        return try SessionText(reply, after: held)
     }
     func notices(_ session: String) async throws -> [SessionNotice] { try await list("/sessions/\(id(session))/notices") }
     /// 执行过程，只回跟手上那份（`have`）不一样的。老电脑没有这个接口。

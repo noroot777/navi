@@ -20,6 +20,7 @@ final class Desk {
     let drafts: Drafts
     let files: AttachmentFiles
     let bots: Bots
+    let strays: Strays
     /// 那台电脑的附件放在哪个目录，认得出消息里的哪些路径能取回来看。用到才问，没问到的每拉一轮再问。
     private(set) var uploads: String?
     @ObservationIgnored private var wantsUploads = false
@@ -62,6 +63,7 @@ final class Desk {
         files = AttachmentFiles()
         clock = Clock()
         bots = Bots(api: api, clock: clock)
+        strays = Strays(api: api, clock: clock)
     }
 
     func learnUploads() async {
@@ -105,11 +107,17 @@ final class Desk {
             guard turn > link else { return nil }
             link = turn
             if let p = projectLedger.merge(p, into: self.projects, turn), self.projects != p { self.projects = p }
-            if let t = taskLedger.merge(t, into: self.tasks, turn), self.tasks != t { self.tasks = t }
+            if let t = taskLedger.merge(t, into: self.tasks, turn), self.tasks != t {
+                strays.gone(Set(self.tasks.map(\.id)).subtracting(t.map(\.id)), read: turn)
+                self.tasks = t
+            }
             if let b = batchLedger.merge(b, into: self.batches, turn), self.batches != b { self.batches = b }
             if project == nil { projectId = self.projects.first?.id }
             loaded = true
-            if trouble != nil { trouble = nil }
+            if trouble != nil {
+                trouble = nil
+                strays.doubt()
+            }
             await relearnUploads()
             return nil
         } catch {
@@ -210,6 +218,7 @@ final class Desk {
     func drop(task id: String, read turn: Int? = nil) {
         let turn = turn ?? tick()
         bots.drop(id, read: turn)
+        strays.gone([id], read: turn)
         if taskLedger.land(id, turn) { tasks.removeAll { $0.id == id } }
     }
 

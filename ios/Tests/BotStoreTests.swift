@@ -18,8 +18,8 @@ struct BotStoreTests {
         await desk.bots.refresh()
         return (mac, desk)
     }
-    /// 等到它自己跑完的那一步。
-    private func settle(_ done: () async -> Bool) async { while !(await done()) { await Task.yield() } }
+    /// 等到它自己跑完的那一步。到了时限就算没等到。
+    private func settle(_ done: () async -> Bool) async { while !Task.isCancelled, !(await done()) { await Task.yield() } }
 
     @Test func 两颗点跟电脑上判得一样() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["NAVI_SAMPLES"])
@@ -77,20 +77,53 @@ struct BotStoreTests {
         #expect(await mac.seen.contains("/task-reads") == false)
     }
 
-    @Test func 没送到的下一轮接着送换了人先问清楚() async throws {
+    /// 看过了，可是没送到。
+    private func unsent() async -> (mac: FakeMac, desk: Desk) {
         let (mac, desk) = await open()
         await mac.fail("PUT /task-reads", 500)
         desk.bots.saw("c", through: "2026-12-30T10:05:00.000Z")
-        await settle { await mac.seen.contains("PUT /task-reads") }
-        await mac.fail("PUT /task-reads", 409)
-        await mac.put("/task-reads", Self.book(9, owner: "你"))
-        await desk.bots.refresh()
+        // 它自己那一趟收了尾，才轮得到刷新来发。
+        await settle {
+            await desk.bots.refresh()
+            return await mac.seen.filter { $0 == "PUT /task-reads" }.count > 1
+        }
+        await mac.forget()
+        return (mac, desk)
+    }
+
+    @Test func 没送到的下一轮接着送() async {
+        let (mac, desk) = await unsent()
         await mac.fail("PUT /task-reads", nil)
         await desk.bots.refresh()
-        #expect(await mac.sent["PUT /task-reads"]?.contains(#""owner":"你""#) == true)
+        #expect(await mac.seen.contains("PUT /task-reads"))
         await mac.forget()
         await desk.bots.refresh()
         #expect(await mac.seen.contains("PUT /task-reads") == false, "送到了就不再送")
+    }
+
+    /// 电脑可能在收的时候说不是他的，也可能先读到了别人的那份。
+    @Test(arguments: [true, false]) func 换了人之前看过的不算到新来的头上(_ refused: Bool) async throws {
+        let (mac, desk) = await unsent()
+        let bot = try #require(desk.bots.bot("b"))
+        #expect(!desk.bots.isUnread(bot))
+        await mac.put("/task-reads", Self.book(1, owner: "你"))
+        if refused {
+            await mac.fail("PUT /task-reads", 409)
+            await desk.bots.refresh()
+            await mac.fail("PUT /task-reads", nil)
+        } else {
+            await mac.put("PUT /task-reads", Self.book(1, owner: "你"))
+            await mac.fail("PUT /task-reads", nil)
+            await desk.bots.refresh()
+        }
+        await mac.forget()
+        for _ in 0..<3 { await desk.bots.refresh() }
+        #expect(await mac.seen.contains("PUT /task-reads") == false, "原先那位的一条都不重送")
+        #expect(desk.bots.isUnread(bot), "新来的这位还没看过")
+        await mac.put("PUT /task-reads", Self.book(2, "2026-12-30T10:05:00.000Z", owner: "你"))
+        desk.bots.saw("c", through: "2026-12-30T10:05:00.000Z")
+        await settle { await mac.seen.contains("PUT /task-reads") }
+        #expect(await mac.sent["PUT /task-reads"]?.contains(#""owner":"你""#) == true && !desk.bots.isUnread(bot))
     }
 
     // MARK: 对话
@@ -134,21 +167,44 @@ struct BotStoreTests {
         await model.pull(all: true)
         #expect(model.lines.contains { if case .block(_, let source) = $0.content { source == "重来。" } else { false } })
         // 老电脑给的是整份纯文字。
-        await mac.put("/sessions/s/output", "老的整份")
+        await mac.put("/sessions/s/output", "老的整份", plain: true)
         await model.pull(all: true)
         #expect(model.lines.contains { if case .block(_, let source) = $0.content { source == "老的整份" } else { false } })
+        // 哪怕那段文字自己长得像一截。
+        let odd = Self.text("一截", keep: 7)
+        await mac.put("/sessions/s/output", odd, plain: true)
+        await model.pull(all: true)
+        #expect(model.problem == nil && model.lines.contains { if case .block(_, let source) = $0.content { source == odd } else { false } })
     }
 
-    @Test func 压缩不是没发出去等到那条线再收走那句话() async throws {
-        let (mac, _, model) = await talk(["POST /tasks/c/reply": #"{"started":false,"contextCommand":"compact","pending":true,"text":"正在压缩"}"#])
+    private static func note(_ kind: String, _ text: String) -> String { "\u{1e}{\"t\":\"system\",\"text\":\"\(text)\",\"notice\":{\"kind\":\"\(kind)\"}}\n" }
+
+    @Test func 压缩不是没发出去等压完再收走那句话() async throws {
+        let (mac, _, model) = await talk(["POST /tasks/c/reply": #"{"started":false,"contextCommand":"compact","pending":true,"text":"正在压缩"}"#, "/bots/b/context": #"{"compacting":true}"#])
         model.draft = "/compact 接口"
         #expect(await model.send() == nil)
         #expect(model.draft.isEmpty && model.echo == nil && model.commandResult == Markdown.parse("正在压缩"))
+        // 这会儿来了别的记录，不是压完了。
+        await mac.put("/sessions/s/output", Self.text("你好。\n" + Self.note("receipt", "哨兵停了")))
         await model.pull(all: true)
         #expect(model.commandResult != nil, "还没压完")
+        await mac.fail("/bots/b/context", 500)
+        await model.pull(all: true)
+        #expect(model.commandResult != nil, "没问到，接着等")
+        await mac.fail("/bots/b/context", nil)
+        await mac.put("/bots/b/context", #"{"compacting":false}"#)
         await mac.put("/sessions/s/output", Self.text("你好。\n" + Self.cut))
         await model.pull(all: true)
         #expect(model.commandResult == nil && model.lines.last?.content == .bot(.cut("较早的对话已压缩")))
+        // 没压成的也算了结：为什么，会话里有一句。
+        await mac.put("/sessions/s/output", Self.text("你好。\n" + Self.cut + Self.note("alert", "没有可压缩的较早对话")))
+        model.draft = "/compact"
+        #expect(await model.send() == nil && model.commandResult == nil)
+        await mac.forget()
+        await model.pull(all: true)
+        #expect(await mac.seen.contains("/bots/b/context") == false, "没在压就不问")
+        await mac.put("/sessions/s/output", Self.text("你好。\n" + Self.cut))
+        await model.pull(all: true)
         // 清空当场就有那条线，不再说一句。
         await mac.put("POST /tasks/c/reply", #"{"started":false,"contextCommand":"clear","pending":false,"text":"上下文已清空"}"#)
         await mac.put("/sessions/s/output", Self.text("你好。\n" + Self.cut + Self.cut))
@@ -199,16 +255,117 @@ struct BotStoreTests {
         #expect(model.draft == "@codex 接着修", "点的名一起放回来")
     }
 
-    @Test func 话里提到的任务没在列表里的单独问() async {
-        let (mac, desk, model) = await talk(["/sessions/s/output": Self.text("[[task:t]] [[task:far]] [[task:gone]]\n"), "/tasks": #"[{"id":"t","projectId":"p","title":"x"}]"#, "/tasks/far": #"{"id":"far","projectId":"p","title":"远","body":"长"}"#])
-        #expect(model.mentioned == ["t", "far", "gone"])
+    // MARK: 话里提到的任务
+
+    private static func item(_ id: String, _ title: String = "远") -> String { #"{"id":"\#(id)","projectId":"p","title":"\#(title)","body":"长"}"# }
+    private func said(_ desk: Desk, _ id: String) -> String {
+        switch desk.mention(id) {
+        case .task(let task): task.displayTitle
+        case .gone: "没了"
+        case .asking: "…"
+        }
+    }
+    /// 提到三条：列表里有的、单独才问得到的、没了的。
+    private func mentions() async -> (mac: FakeMac, desk: Desk, model: TaskModel) {
+        let mac = FakeMac(["/bots": Self.bots, "/tasks": "[\(Self.item("t", "近"))]", "/tasks/c": Self.done, "/tasks/c/sessions": Self.sessions, "/tasks/far": Self.item("far"), "/sessions/s/output": Self.text("[[task:t]] [[task:far]] [[task:gone]]\n")])
         await mac.fail("/tasks/gone", 404)
-        await desk.bots.seek(model.mentioned, besides: desk.tasks)
-        #expect(desk.bots.strays["far"]??.title == "远" && desk.bots.strays["far"]??.body == nil)
-        #expect(desk.bots.strays["gone"] == .some(.none) && desk.bots.strays["t"] == nil)
+        let desk = Desk(api: API(client: Client(base: "http://mac", transport: { try await mac.answer($0) })))
+        let model = TaskModel(id: "c", desk: desk, bot: true)
+        await model.refresh()
+        return (mac, desk, model)
+    }
+
+    @Test func 话里提到的任务没在列表里的单独问() async {
+        let (mac, desk, model) = await mentions()
+        #expect(model.mentioned == ["t", "far", "gone"])
+        #expect(["t", "far", "gone"].map { said(desk, $0) } == ["近", "远", "没了"] && desk.strays.found["far"]??.body == nil)
         await mac.forget()
-        await desk.bots.seek(model.mentioned, besides: desk.tasks)
-        #expect(await mac.seen.isEmpty, "问过的不再问")
+        await desk.strays.seek(model.mentioned, besides: desk.tasks)
+        #expect(await mac.seen == ["/tasks/far"], "列表里有的不问；没了的平时不再问，还在的每回都核")
+    }
+
+    @Test(arguments: [403, 404]) func 问到过的后来没了就不能点了(_ status: Int) async {
+        let (mac, desk, model) = await mentions()
+        await mac.fail("/tasks/far", status)
+        await desk.strays.seek(model.mentioned, besides: desk.tasks)
+        #expect(said(desk, "far") == "没了", "不用人刷新")
+        // 又看得见了：刷新就回来。
+        await mac.fail("/tasks/far", nil)
+        await model.refresh()
+        #expect(said(desk, "far") == "远")
+        await mac.fail("/tasks/far", status)
+        await model.refresh()
+        #expect(said(desk, "far") == "没了")
+    }
+
+    @Test func 任务页上说没了话里跟着没() async {
+        let (mac, desk, _) = await mentions()
+        await mac.fail("/tasks/far", 404)
+        await TaskModel(id: "far", desk: desk).refresh()
+        #expect(said(desk, "far") == "没了")
+        // 在这部手机上删的也一样。
+        desk.drop(task: "t")
+        #expect(said(desk, "t") == "没了")
+    }
+
+    @Test func 列表里原来有后来没了不拿以前问来的顶() async {
+        let (mac, desk, _) = await mentions()
+        await mac.put("/tasks", "[\(Self.item("t", "近")),\(Self.item("far", "改了名"))]")
+        await desk.refresh()
+        #expect(said(desk, "far") == "改了名")
+        await mac.put("/tasks", "[]")
+        await desk.refresh()
+        #expect(said(desk, "far") == "没了" && said(desk, "t") == "没了")
+        // 又回到列表里，不用另外问。
+        await mac.put("/tasks", "[\(Self.item("t", "近"))]")
+        await desk.refresh()
+        #expect(said(desk, "t") == "近")
+    }
+
+    @Test func 先问后到的盖不掉后来知道的没了() async {
+        let (mac, desk, model) = await mentions()
+        await mac.hold("/tasks/far")
+        let late = Task { await desk.strays.seek(model.mentioned, besides: desk.tasks) }
+        await mac.arrived("/tasks/far")
+        desk.drop(task: "far")
+        await mac.release("/tasks/far")
+        await late.value
+        #expect(said(desk, "far") == "没了")
+    }
+
+    @Test func 断线的时候照旧连上了从头核一遍() async {
+        let (mac, desk, model) = await mentions()
+        await mac.fail("/tasks", 500)
+        await mac.fail("/tasks/far", 500)
+        await desk.refresh()
+        await desk.strays.seek(model.mentioned, besides: desk.tasks)
+        #expect(desk.trouble != nil && said(desk, "far") == "远" && said(desk, "gone") == "没了", "没问到不等于没了")
+        await mac.fail("/tasks", nil)
+        await mac.fail("/tasks/far", 404)
+        await mac.fail("/tasks/gone", nil)
+        await mac.put("/tasks/gone", Self.item("gone", "回来了"))
+        await desk.refresh()
+        await desk.strays.seek(model.mentioned, besides: desk.tasks)
+        #expect(said(desk, "far") == "没了" && said(desk, "gone") == "回来了")
+    }
+
+    @Test func 每回打开对话都重新核() async {
+        let (mac, desk, model) = await mentions()
+        for (status, title) in [(nil, "回来了"), (404, "没了"), (nil, "回来了")] as [(Int?, String)] {
+            await mac.put("/tasks/gone", Self.item("gone", "回来了"))
+            await mac.fail("/tasks/gone", status)
+            let open = Task { await model.watch() }
+            await settle { said(desk, "gone") == title }
+            open.cancel()
+            await open.value
+        }
+    }
+
+    @Test func 只在计划书里提到的也问() async {
+        let plan = #"{"cursor":"1","keep":0,"lines":0,"turns":[{"id":"2026-12-30T10:00:00.000Z","sessionId":"s","segments":[0],"endedAt":"2026-12-30T10:05:00.000Z","lines":[{"id":"l","chars":0,"text":"计划","plan":"先看 [[task:far]]"}]}]}"#
+        let (_, desk, model) = await talk(["/tasks/c/process": plan, "/tasks/far": Self.item("far")])
+        #expect(model.mentioned == ["far"], "\(model.lines)")
+        await settle { said(desk, "far") == "远" }
     }
 
     @Test func 按天列派出去的任务状态听列表的() async {

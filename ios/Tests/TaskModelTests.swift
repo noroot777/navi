@@ -7,6 +7,7 @@ actor FakeMac {
     private var bodies: [String: String]
     private var failing: [String: HTTPReply] = [:]
     private var held: Set<String> = []
+    private var plain: Set<String> = []
     private var gates: [String: CheckedContinuation<Void, Never>] = [:]
     private(set) var seen: [String] = []
     private(set) var sent: [String: String] = [:]
@@ -16,7 +17,12 @@ actor FakeMac {
     init(_ bodies: [String: String]) {
         self.bodies = ["/projects": #"[{"id":"p","name":"P"}]"#, "/tasks/t/review": #"{"rounds":[]}"#].merging(bodies) { $1 }
     }
-    func put(_ path: String, _ body: String) { bodies[path] = body }
+    /// `plain` = 说明白了是纯文字。没说的看着像 JSON 就是 JSON。
+    func put(_ path: String, _ body: String, plain: Bool = false) {
+        bodies[path] = body
+        if plain { self.plain.insert(path) } else { self.plain.remove(path) }
+    }
+    func drop(_ path: String) { bodies[path] = nil }
     func fail(_ path: String, _ status: Int?, _ body: String = #"{"error":"不行"}"#, recorded: Bool = false) {
         failing[path] = status.map { HTTPReply(status: $0, data: Data(body.utf8), recorded: recorded) }
     }
@@ -32,7 +38,8 @@ actor FakeMac {
         seen.append(line + (url.query().map { "?\($0)" } ?? ""))
         if let body = request.httpBody { sent[line] = String(decoding: body, as: UTF8.self) }
         if let id = request.value(forHTTPHeaderField: "x-navi-request-id") { ids.append(id) }
-        let reply = failing[line] ?? HTTPReply(status: 200, data: Data((bodies[line] ?? (method == "GET" ? "[]" : "{}")).utf8))
+        let data = Data((bodies[line] ?? (method == "GET" ? "[]" : "{}")).utf8)
+        let reply = failing[line] ?? HTTPReply(status: 200, data: data, json: !plain.contains(line) && (try? JSONSerialization.jsonObject(with: data)) != nil)
         if held.remove(line) != nil { await withCheckedContinuation { gates[line] = $0 } }
         return reply
     }

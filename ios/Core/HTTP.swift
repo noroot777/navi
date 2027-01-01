@@ -5,6 +5,8 @@ struct HTTPReply: Sendable {
     var data: Data
     /// 电脑把这一条的答复记在账上了：带着同一个请求号再问，还是它。
     var recorded = false
+    /// 答的是 JSON，不是纯文字。
+    var json = true
 }
 
 /// 把请求送出去的那一下。测试里换成假的一端。
@@ -85,7 +87,7 @@ struct Client: Sendable {
 
     private static func reply(_ answer: (data: Data, response: URLResponse)) throws -> HTTPReply {
         guard let http = answer.response as? HTTPURLResponse else { throw NotNavi() }
-        return HTTPReply(status: http.statusCode, data: answer.data, recorded: http.value(forHTTPHeaderField: "x-navi-request-receipt") != nil)
+        return HTTPReply(status: http.statusCode, data: answer.data, recorded: http.value(forHTTPHeaderField: "x-navi-request-receipt") != nil, json: http.mimeType == "application/json")
     }
 
     func request(_ method: String = "GET", _ path: String, query: [String: String?] = [:], body: (some Encodable)? = nil as Bool?, timeout: TimeInterval? = nil) throws -> URLRequest {
@@ -108,7 +110,14 @@ struct Client: Sendable {
         return request
     }
 
-    func data(_ request: URLRequest) async throws -> Data { try accept(try await transport(request)) }
+    func data(_ request: URLRequest) async throws -> Data { try await answer(request).data }
+
+    /// 办成了的那个答复。
+    func answer(_ request: URLRequest) async throws -> HTTPReply {
+        let reply = try await transport(request)
+        _ = try accept(reply)
+        return reply
+    }
 
     func accept(_ reply: HTTPReply) throws -> Data {
         if (200..<300).contains(reply.status) { return reply.data }

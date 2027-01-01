@@ -72,12 +72,6 @@ private struct BotTalk: View {
                 return .handled
             })
             .task(id: Watch(active: phase == .active, status: task?.status)) { if phase == .active { await model.watch() } }
-            .task(id: model.mentioned) {
-                while !Task.isCancelled {
-                    await desk.bots.seek(model.mentioned, besides: desk.tasks)
-                    try? await Task.sleep(for: .seconds(9))
-                }
-            }
             // 说完一轮，多半也派了活：列表别等到下一拍。
             .onChange(of: task?.isLive) { if task?.isLive == false { Task { await desk.refresh() } } }
             .task(id: Seen(through: model.shownThrough, here: here)) {

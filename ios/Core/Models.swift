@@ -105,10 +105,11 @@ struct SessionText: Sendable, Equatable {
 
     init(text: String, cursor: String?) { self.text = text; self.cursor = cursor }
 
-    /// 接着手上那份的后面；答的不是一截而是整份的（老电脑），就是整份。
-    init(_ data: Data, after held: SessionText?) throws {
+    /// 接着手上那份的后面。答的是纯文字（老电脑），就是整份，哪怕那段文字自己长得像一截。
+    init(_ reply: HTTPReply, after held: SessionText?) throws {
         struct More: Decodable { var cursor: String; var keep: Int; var text: String }
-        guard let more = try? JSONDecoder().decode(More.self, from: data) else { text = String(decoding: data, as: UTF8.self); return }
+        guard reply.json else { text = String(decoding: reply.data, as: UTF8.self); return }
+        guard let more = try? JSONDecoder().decode(More.self, from: reply.data) else { throw NotNavi() }
         guard more.keep > 0 else { (text, cursor) = (more.text, more.cursor); return }
         if let held, more.text.isEmpty, more.keep == held.text.utf8.count { (text, cursor) = (held.text, more.cursor); return }
         guard let held, more.keep <= held.text.utf8.count, let kept = String(held.text.utf8.prefix(more.keep)) else { throw NotNavi() }
@@ -358,8 +359,9 @@ struct ReplyResult: Decodable, Sendable {
     var command: Bool?
     var text: String?
     var recorded: Bool?
-    /// Bot 对话的压缩、清空，也是当场执行；压缩要过一会儿才完，完了会话里多一条线。
+    /// Bot 对话的压缩、清空，也是当场执行；`pending` = 压缩要过一会儿才完。
     var contextCommand: String?
+    var pending: Bool?
 }
 
 /// `queued` = 收下了，但前面还有人在跑，排着。

@@ -97,6 +97,7 @@ private struct Stretches: View {
     var inspect: (StepPick) -> Void
     @Environment(FoldGround.self) private var ground
     @Environment(\.foldCeiling) private var ceiling
+    @Environment(\.mentions) private var mentions
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.legibilityWeight) private var weight
     @ScaledMetric(relativeTo: .callout) private var scale = 1.0
@@ -125,8 +126,8 @@ private struct Stretches: View {
         .onChange(of: weight) { slots.resized() }
         // 附件放在哪儿这会儿才问到：先前写成文件名的换成了图，高矮变了。
         .onChange(of: desk.uploads) { slots.resized() }
-        // 提到的任务这会儿才问到叫什么，也一样。
-        .onChange(of: desk.bots.strays.count) { slots.resized() }
+        // 提到的任务这会儿才问到叫什么，或者没了，也一样。
+        .onChange(of: mentions?.strays.found.mapValues { $0?.displayTitle }) { slots.resized() }
         .task(id: Round(round: slots.round, loose: loose)) { await measureAll() }
     }
 

@@ -34,8 +34,6 @@ final class Bots {
     private var book: ReadBook?
     /// 在这部手机上看到了哪一轮。
     private var seen: [String: ReadMark] = [:]
-    /// 话里提到、列表里却没有的那几条任务；nil = 不在了或看不到。
-    private(set) var strays: [String: TaskItem?] = [:]
 
     @ObservationIgnored private let api: API
     @ObservationIgnored private let clock: Clock
@@ -143,8 +141,17 @@ final class Bots {
     }
 
     private func take(_ found: ReadBook) {
-        if let book, book.owner == found.owner, found.rev < book.rev { return }
+        if let book {
+            if book.owner != found.owner { disown() } else if found.rev < book.rev { return }
+        }
         book = found
+    }
+
+    /// 电脑认出来的不是原先那个人了：这边看过的、等着送的都是原先那位的，不带给新来的。
+    private func disown() {
+        book = nil
+        seen = [:]
+        unsent = [:]
     }
 
     /// 没送到的留着，下一轮再送。
@@ -156,9 +163,13 @@ final class Bots {
             if book == nil, let found = try? await api.taskReads() { take(found) }
             guard let owner = book?.owner else { return }
             let batch = unsent
-            do { take(try await api.saw(owner: owner, batch)) } catch {
-                // 换了人：先弄清是谁的再说。
-                if (error as? APIError)?.status == 409 { book = nil }
+            do {
+                let found = try await api.saw(owner: owner, batch)
+                // 送的路上已经知道换了人。
+                guard book?.owner == owner else { continue }
+                take(found)
+            } catch {
+                if (error as? APIError)?.status == 409, book?.owner == owner { disown() }
                 return
             }
             unsent = unsent.filter { $0.value.round > batch[$0.key]?.round ?? -1 }
@@ -180,34 +191,6 @@ final class Bots {
         guard talks[id] != nil, turn > landed[id, default: 0] else { return }
         landed[id] = turn
         talks[id] = nil
-    }
-
-    /// 把 `ids` 里列表没有的单独问来。没问到的下回再问。
-    func seek(_ ids: Set<String>, besides tasks: [TaskItem]) async {
-        let missing = ids.subtracting(tasks.map(\.id)).filter { strays[$0] == nil }
-        for id in missing {
-            do {
-                var task = try await api.task(id).item
-                task.body = nil
-                strays[id] = .some(task)
-            } catch let error as APIError where error.status == 404 || error.status == 403 { strays[id] = .some(nil) } catch {}
-        }
-    }
-}
-
-/// 话里提到的一条任务，此刻知道多少。
-enum Mention {
-    case task(TaskItem)
-    /// 删了，或者看不到。
-    case gone
-    case asking
-}
-
-extension Desk {
-    func mention(_ id: String) -> Mention {
-        if let task = task(id) { return .task(task) }
-        guard let stray = bots.strays[id] else { return .asking }
-        return stray.map(Mention.task) ?? .gone
     }
 }
 

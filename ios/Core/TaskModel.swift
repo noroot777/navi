@@ -66,9 +66,10 @@ final class TaskModel {
     @ObservationIgnored private var processless = false
     @ObservationIgnored private var drawn: (sources: [Conversation.Source], turns: [ProcessOutline.Turn]?, end: Date?)?
     @ObservationIgnored private var userTurns = 0
-    /// 会话里系统留了几句。压缩要过一会儿才完，多出一句就是有结果了。
-    @ObservationIgnored private var notes = 0
-    @ObservationIgnored private var compacting: Int?
+    /// 会话里切过几刀。
+    @ObservationIgnored private var cuts = 0
+    /// 压缩要过一会儿才完，成没成都问电脑；记的是哪一次发的。
+    @ObservationIgnored private var compacting: String?
     /// 正文只有单取这条任务时才有，列表再新也不顶它：另算先后。
     @ObservationIgnored private var bodyReads = Reads()
     @ObservationIgnored private var talk = Reads()
@@ -104,10 +105,12 @@ final class TaskModel {
     /// 看着这一页的时候一直转。任务状态一变就从头来一轮：收尾那一段、刚被投递出去的排队消息，都在那一刻落定。
     func watch() async {
         takeReview()
+        desk.strays.doubt()
         async let text: Void = sync()
         async let talk: Void = pull(all: true)
         async let side: Void = loadSide(review: true)
-        _ = await (text, talk, side)
+        async let names: Void = seek()
+        _ = await (text, talk, side, names)
         var beat = 0
         while !Task.isCancelled {
             do { try await Task.sleep(for: Self.every) } catch { return }
@@ -119,7 +122,10 @@ final class TaskModel {
             if live || slowBeat { await sync() }
             // 定时、派出的任务都会叫醒 Bot，两拍之间可能已经说完了一整轮。
             if live || wholeBeat || (slowBeat && (stale || bot)) { await pull(all: wholeBeat) }
-            if slowBeat { await loadSide(review: live || beat % (Self.slow * 3) == 0) }
+            if slowBeat {
+                await loadSide(review: live || beat % (Self.slow * 3) == 0)
+                await seek()
+            }
         }
     }
 
@@ -130,6 +136,13 @@ final class TaskModel {
         async let talk: Void = pull(all: true)
         async let side: Void = loadSide(review: true)
         _ = await (list, text, talk, side)
+        desk.strays.doubt()
+        await seek()
+    }
+
+    /// 话里提到的任务此刻怎么样。断着线就不问，连上了会从头核一遍。
+    private func seek() async {
+        if desk.trouble == nil { await desk.strays.seek(mentioned, besides: desk.tasks) }
     }
 
     /// 这一条任务自己的状态和正文；列表那边拉得慢。
@@ -157,8 +170,10 @@ final class TaskModel {
     /// 平时收了尾的会话不重读。`all` = 手上的都不作数了：这之前读的（包括还在途的那几趟）谁也别再接着用。
     func pull(all: Bool) async {
         if all { unsure = talk.issued }
-        let turn = talk.begin()
+        let turn = talk.begin(), compacting = compacting
         do {
+            // 先问压完没有再读正文：压完的那条线，正文里一定已经有了。
+            let compacted = await isCompacted()
             // 过程先到手再读正文：它说的「第几段」，正文里一定已经有了。
             async let outline = outline()
             let sessions = try await api.sessions(id)
@@ -197,6 +212,7 @@ final class TaskModel {
             loaded = true
             stale = missed
             if problem != nil { problem = nil }
+            if compacted, self.compacting == compacting { self.compacting = nil; commandResult = nil }
             if let process { await steps.follow(process) }
         } catch {
             guard !Task.isCancelled, !(error is CancellationError), talk.land(turn) else { return }
@@ -204,6 +220,12 @@ final class TaskModel {
             // 断线那一句顶上已经在说；这里只说「列表通、会话不通」。
             problem = desk.trouble == nil ? "会话没读到：\(error.said)" : nil
         }
+    }
+
+    /// 等着的那次压缩了结了没有：压好了、没压成、没什么可压都算。没问到就接着等。
+    private func isCompacted() async -> Bool {
+        guard compacting != nil, let bot = desk.bots.bot(talking: id), let context = try? await api.context(of: bot.id) else { return false }
+        return !context.compacting
     }
 
     /// 此刻的执行过程。`missed` = 这一趟没读到，还是手上那份。
@@ -234,9 +256,11 @@ final class TaskModel {
         lines = made.lines
         stretches = made.stretches
         shownThrough = now.compactMap(\.session.lastTurnEnd).max()
-        if mentioned != made.mentioned { mentioned = made.mentioned }
-        notes = made.notes
-        if let compacting, notes > compacting { self.compacting = nil; commandResult = nil }
+        if mentioned != made.mentioned {
+            mentioned = made.mentioned
+            Task { await seek() }
+        }
+        cuts = made.cuts
         let heard = made.userTurns > userTurns
         userTurns = made.userTurns
         // 排着的那条多半就是刚进会话的这一句，别等慢拍再收走。
@@ -249,7 +273,7 @@ final class TaskModel {
         var lines: [ConversationLine]
         var stretches: [Stretch]
         var userTurns = 0
-        var notes = 0
+        var cuts = 0
         var keys: Set<String>
         var mentioned: Set<String> = []
     }
@@ -261,11 +285,12 @@ final class TaskModel {
         for row in rows {
             switch row.content {
             case .user: made.userTurns += 1
-            case .notes(let notes): made.notes += notes.count
-            case .bot(.cut): made.notes += 1
+            case .bot(.cut): made.cuts += 1
             case .bot(.wake(let reports, _)): made.mentioned.formUnion(reports.map(\.task))
-            case .agent(let source, _, _, _, _) where bot: made.mentioned.formUnion(TaskRef.ids(source))
-            case .agent, .bot(.errand): break
+            case .agent(let source, let parts, _, _, _) where bot:
+                // 计划书摆在正文外头，不在 `source` 里。
+                for text in [source] + parts.compactMap({ if case .plan(_, _, let plan) = $0 { plan } else { nil } }) { made.mentioned.formUnion(TaskRef.ids(text)) }
+            case .agent, .notes, .bot(.errand): break
             }
         }
         return made
@@ -387,10 +412,11 @@ final class TaskModel {
                 pendingReads.wrote()
                 if let message = result.message, message.waiting, !pending.contains(where: { $0.id == message.id }) { pending.append(message) }
             } else if result.contextCommand != nil { echo = nil } else if !bot { desk.ran() }
-            let before = notes
+            let before = cuts, said = result.contextCommand == nil ? nil : result.text.map { Markdown.parse($0) }
+            // 压缩在后头做：先说一句，压完了收走。清空当场就完，会话里多了那条线就不用说。
+            if result.pending == true { (commandResult, compacting) = (said, key) }
             await reload()
-            // 清空当场就完，会话里已经多了那条线；还没有的，说一句，等到了再收走。
-            if result.contextCommand != nil, notes == before, let said = result.text, !said.isEmpty { (commandResult, compacting) = (Markdown.parse(said), before) }
+            if result.pending != true, let said, cuts == before { commandResult = said }
             return nil
         } catch {
             if error.unsure {
