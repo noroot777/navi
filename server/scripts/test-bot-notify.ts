@@ -2,7 +2,7 @@
 //
 // ① 正文：取最后一次动手之后那段话开头的一两句，去掉 Markdown 记号，任务卡片换成标题，密钥打码，太长截断；
 // ② 弹：回答用户的话；定时到点说了话；自己挂的哨兵有了结果说了话；任务提问的回报（转问、代答都算）；完成 / 失败的回报上
-//    没声明只是复述（recap_only）的，声明之后又来了一批的；回报那一轮里用户插了话；停下来用 ask_question 提问（没说话也弹，正文是那一问）；没说完就失败但说了话的；
+//    没声明只是复述（recap_only）的，声明之后又来了一批的（时钟往回跳也一样），记录缺号分不出先后的；回报那一轮里用户插了话；停下来用 ask_question 提问（没说话也弹，正文是那一问）；没说完就失败但说了话的；
 // ③ 不弹：没说话；被停下的；声明了只是复述任务完成、失败、没过验证、审查结论的；压缩、清空（不开回合）；已经在别处看过这一轮的；
 //    删掉了那句回复的；隔了一小时以上才对上的；
 // ④ 身份：标题是 Bot 的名字，任务是它的对话，主人是它的主人，同一轮只弹一次（事件重复、重复对账、重启都一样）；看过更早的
@@ -14,7 +14,7 @@
 //
 // 跑法（自带临时库）：npm -w server run test:bot-notify
 import assert from "node:assert/strict";
-import { createWriteStream, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ServerEvent, TaskNotifyKind } from "@navi/shared";
@@ -39,7 +39,7 @@ try {
   const { botReplyNotices, botWakeItems, projects, scheduledMessages, sessions, sessionTurns, taskReads, tasks } = await import("../src/db/schema.js");
   const { BOT_WAKE_ORIGIN, BOT_WAKE_PLACEHOLDER, botTaskRef } = await import("@navi/shared/bot");
   const { botWakeDeliveryText, botWakeTarget, stageBotWake } = await import("../src/bot/wake.js");
-  const { appendSessionTrace, sessionTranscriptPath, writeTurn, writeTurnEnd } = await import("../src/transcript.js");
+  const { appendSessionTrace, sessionTracePath, sessionTranscriptPath, writeTurn, writeTurnEnd } = await import("../src/transcript.js");
   const { claimTranscript, writeProse } = await import("../src/transcript-identity.js");
   const { createBot } = await import("../src/bot/store.js");
   const { botOfTask } = await import("../src/bot/registry.js");
@@ -90,7 +90,7 @@ try {
   const other = await createBot(SINGLE_ACTOR, { name: "另一个" });
 
   // 一轮：走真的写法落正文和执行记录，再把回合行写上。
-  type Part = { say: string } | { tool: string } | { user: string; clientKey?: string } | { system: string; schedule?: true; monitor?: true } | { aside: string };
+  type Part = { say: string } | { tool: string } | { user: string; clientKey?: string } | { system: string; schedule?: true; monitor?: true; skew?: number } | { aside: string };
   let clock = 0;
   const sessionOf = async (taskId: string) => {
     const id = `s-${taskId}`;
@@ -105,9 +105,8 @@ try {
     const out = createWriteStream(path, { flags: "a" });
     await claimTranscript(out, { taskId, sessionId, turnStartedAt: startedAt });
     for (const [index, part] of parts.entries()) {
-      // 后面插进来的话记的是它到的那一刻。
-      if (index) await sleep(2);
-      const heardAt = index ? at() : startedAt;
+      // 后面插进来的话记的是它到的那一刻；skew：那一刻电脑的时钟差了多少。
+      const heardAt = "skew" in part ? at(part.skew) : index ? at() : startedAt;
       if ("say" in part) {
         writeProse(out, part.say);
         appendSessionTrace(taskId, sessionId, startedAt, { kind: "text", text: part.say });
@@ -225,6 +224,15 @@ try {
     }
     assert.deepEqual(await bodies([{ system: await wakeText("accept") }, RECAP, { say: "第一条做完了。" }, { system: await wakeText("failed") }, { tool: "mcp__navi__get_task" }, { say: "第二条要你给个新的访问凭证。" }]),
       ["第二条要你给个新的访问凭证。"], "声明之后又来了一批，那份声明不算");
+    assert.deepEqual(await bodies([{ system: await wakeText("accept") }, RECAP, { say: "第一条做完了。" }, { system: await wakeText("failed"), skew: -3_600_000 }, { tool: "mcp__navi__get_task" }, { say: "时钟拨回去了，第二条还是要你给凭证。" }]),
+      ["时钟拨回去了，第二条还是要你给凭证。"], "后来那批记的时刻更早，也照样是后来的");
+    assert.deepEqual(await bodies([{ system: await wakeText("accept"), skew: 3_600_000 }, RECAP, { say: "做完了。" }]), [], "声明记的时刻比回报早，也照样算数");
+    for (const [what, pathOf] of [["执行记录", sessionTracePath], ["正文", sessionTranscriptPath]] as const) {
+      await turn([{ system: await wakeText("accept") }, RECAP, { say: `${what}缺号。` }]);
+      const path = pathOf(bot.taskId, await sessionOf(bot.taskId));
+      writeFileSync(path, readFileSync(path, "utf8").replace(/"seq":\d+,/g, ""));
+      assert.deepEqual((await settle()).map((notice) => notice.body), [`${what}缺号。`], `${what}缺号，分不出先后：照弹`);
+    }
     assert.deepEqual(await bodies([{ system: await wakeText("question") }, { say: "「修登录页」问你：用红色还是蓝色" }]), ["「修登录页」问你：用红色还是蓝色"], "任务提问转来问用户");
     assert.deepEqual(await bodies([{ system: await wakeText("question") }, { say: "它问颜色，我按你说过的答了蓝色。" }]), ["它问颜色，我按你说过的答了蓝色。"], "代答");
     assert.deepEqual(await bodies([{ system: await wakeText("accept", "question") }, RECAP, { say: "一条完成，一条在等你。" }]), ["一条完成，一条在等你。"], "一批里夹着提问");
@@ -250,7 +258,6 @@ try {
     assert.deepEqual((await settle()).map((notice) => notice.body), ["第二条。"], "看过上一轮不算看过这一轮");
 
     const { parseSessionSpans } = await import("@navi/shared/session-output");
-    const { readFileSync, writeFileSync } = await import("node:fs");
     await turn([{ user: "三" }, { say: "要删的。" }]);
     const text = readFileSync(path, "utf8");
     const span = parseSessionSpans(text).findLast((one) => one.seg.kind === "agent")!;

@@ -164,13 +164,18 @@ async function readTurn(turn: Turn): Promise<{ inputs: TurnInput[]; said: string
   const said = agent.map((seg) => seg.text).join("\n\n").trim();
   // 删过话的那一轮只按正文：执行记录里还留着删掉的字。
   const last = agent.some((seg) => seg.deleted) ? null : lastSpeech(trace, turn.startedAt);
-  return { inputs, said, conclusion: last ?? agent.findLast((seg) => seg.text.trim())?.text ?? "", recap: recapped(trace, turn.startedAt, heard.at(-1)?.at) };
+  // 正文上没带回合身份的那一轮（transcript-identity.ts：号段接不回来）在这里认不出来：按执行记录里说的话算，别当它没说话。
+  return { inputs, said: said || last || "", conclusion: last ?? agent.findLast((seg) => seg.text.trim())?.text ?? "", recap: recapped(trace, turn.startedAt, heard) };
 }
 
-/** 声明过只是复述。声明之后才到的那句话，声明的时候它还没看见：那份声明不算。 */
-function recapped(trace: string, turnStartedAt: string, lastHeardAt: string | undefined): boolean {
-  return !!lastHeardAt && parseSessionTrace(trace).some(({ event, at, turnStartedAt: turn }) => turn === turnStartedAt && event.kind === "tool"
-    && naviMcpTool(event.name) === "recap_only" && at > lastHeardAt);
+/**
+ * 声明过只是复述。声明之后才到的那句话，声明的时候它还没看见：那份声明不算。先后看记录号（正文和执行记录共用一个号段），不看
+ * 时刻 —— 电脑的时钟会往回跳。缺号的分不出先后，当没声明。
+ */
+function recapped(trace: string, turnStartedAt: string, heard: ConvSeg[]): boolean {
+  const lastHeard = Math.max(...heard.map((seg) => seg.seq ?? Infinity));
+  return parseSessionTrace(trace).some(({ event, seq, turnStartedAt: turn }) => turn === turnStartedAt && event.kind === "tool"
+    && naviMcpTool(event.name) === "recap_only" && seq !== undefined && seq > lastHeard);
 }
 
 function inputOf(seg: Extract<ConvSeg, { kind: "user" }>): TurnInput {
