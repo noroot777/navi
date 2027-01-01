@@ -66,7 +66,9 @@ async function computer(label: string, hub: Hub) {
       return all.length >= count && all.every((turn) => turn.judged) && !rows("SELECT * FROM hub_local_notices").length && !query(hub.data, "SELECT * FROM hub_push_jobs").length;
     }, `第 ${count} 轮判完`, timeoutMs).catch((error) => { throw new Error(`${error.message}\n${JSON.stringify(turns(), null, 1)}\n${local.log().slice(-3_000)}`); }),
     async read(): Promise<void> {
-      const saved = await local.call("PUT", "/api/task-reads", { owner: "", reads: { [bot.taskId]: { event: new Date().toISOString(), round: Date.now() } } });
+      // 跟对话页报的一样：正文摆到了最后说完的那一轮。
+      const through: string = turns().findLast((turn) => turn.ended_at).ended_at;
+      const saved = await local.call("PUT", "/api/task-reads", { owner: "", reads: { [bot.taskId]: { event: `bot-seen:${through}`, round: Date.parse(through) } } });
       assert.equal(saved.status, 200, saved.text);
     },
     async stop(): Promise<void> { close(); await local.stop(); },
@@ -214,14 +216,13 @@ try {
     const before = [pushed().length, a.desktop.length];
     await a.stop();
     await a.start();
-    await sleep(8_000);
+    await sleep(13_000);
     assert.deepEqual([pushed().length, a.desktop.length], before, "重启不重复");
     await a.stop();
     a.rows("DROP TABLE bot_reply_notices");
     a.rows("DELETE FROM im_meta WHERE key = 'bot-reply-notify-baselined'");
-    a.rows("DELETE FROM task_reads");
     await a.start();
-    await sleep(8_000);
+    await sleep(13_000);
     assert.deepEqual([pushed().length, a.desktop.length], before, "升级不补弹以前的回复");
     await a.say("say 升级以后的第一句。");
     await a.judged(17);

@@ -6,19 +6,22 @@
 // 都在 bot_reply_notices 里记一行，先记再推 —— 重复的事件、重启、重复对账都不弹第二次。启动几秒后和之后定时各全量对一遍，
 // 停机那会儿、事件丢了的补上。
 //
-//  · 头一回启用：记底（跟任务那边一样，在收拾上一个进程留下的回合之前），已经收口的回合只记账。升级不把以前的回复补弹一遍。
-//  · 收口之后等一小会儿（GRACE_MS）再判：正开着这个对话的页面、手机要把「看过了」报上来，那一轮就不弹；正文也在这一会儿里写完。
-//  · 看没看过认已读记录（task_reads，跟 Bot 头像上那颗点同一把尺子：记下的轮次不早于这一轮收口的时刻）。
-//  · 被停下、被新的话打断的回合不弹：是用户自己打断的。隔了很久才对上的（OLD_MS，多半是关机之前的）也只记账。
+//  · 先后、新旧、看没看过都认回合自己的身份和落行的次序（rowid），不拿时刻比：电脑的时钟会往回跳，比错了就会把没看过的一轮
+//    悄悄记成看过。认不准的照弹。
+//  · 每次启动先记底（跟任务那边一样，在收拾上一个进程留下的回合之前）：头一回启用，已经收口的回合全都只记账，升级不把以前的回复
+//    补弹一遍；之后的启动，停机前说完、隔了一小时以上的（OLD_MS）只记账。时刻只在这里用，开着的时候说完的不看它过没过期。
+//  · 发现收口之后等一小会儿（GRACE_MS）再判：正开着这个对话的页面、手机要把「看过了」报上来，那一轮就不弹；正文也在这一会儿里写完。
+//  · 看没看过在已读报上来的那一刻就定（`noteRepliesSeen`）：页面摆到的那一轮和它之前的逐个标成看过，之后出来的天生没看过。
+//  · 被停下、被新的话打断的回合不弹：是用户自己打断的。
 //  · 出错只记一句，下一次对账再来；这里什么都不抛给回合结算。
-import { and, asc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { isBookkeepingEvent, naviMcpTool } from "@navi/shared/conversation/executionTrace";
 import { splitBotTaskRefs } from "@navi/shared/bot";
 import { parseSessionOutput, type ConvSeg } from "@navi/shared/session-output";
 import type { ServerEvent } from "@navi/shared";
 import { bus } from "../bus.js";
 import { db } from "../db/index.js";
-import { botReplyNotices, bots, sessionTurns, taskReads, tasks } from "../db/schema.js";
+import { botReplyNotices, bots, sessionTurns, tasks } from "../db/schema.js";
 import { readMeta, writeMeta } from "../im/meta.js";
 import { scrubText, scrubTitle } from "../im/scrub.js";
 import { parseSessionTrace, sessionTracePath, sessionTranscriptPath } from "../transcript.js";
@@ -39,10 +42,14 @@ const OLD_MS = 60 * 60_000;
 const SWEEP_MS = 10 * 60_000;
 
 type Notice = Extract<ServerEvent, { type: "task.notify" }>;
-type Turn = typeof sessionTurns.$inferSelect;
+/** 落行的次序：后开的回合行后落，号只会更大。 */
+const ORDER = sql<number>`session_turns.rowid`;
+type Turn = typeof sessionTurns.$inferSelect & { order: number };
 
 export class BotReplyNotifier {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 每条对话还没判的回合，这个进程什么时候头一次看到它收了口（只走不跳的钟）。 */
+  private readonly found = new Map<string, Map<string, number>>();
   private chain: Promise<unknown> = Promise.resolve();
   private ready = false;
 
@@ -51,19 +58,27 @@ export class BotReplyNotifier {
     private readonly graceMs = GRACE_MS,
   ) {}
 
-  /** 头一回启用：已经收口的回合全记成看过，不推。记过就只认一下。 */
+  /** 启动时记底，一个进程一次：头一回启用，已经收口的全只记账；以后只管停机太久、不补的那些。 */
   async baseline(): Promise<void> {
     if (this.ready) return;
-    if (!(await readMeta(BASELINED))) {
-      const ended = await db.select({ id: sessionTurns.id, taskId: sessionTurns.taskId }).from(sessionTurns)
-        .innerJoin(bots, eq(bots.taskId, sessionTurns.taskId)).where(isNotNull(sessionTurns.endedAt));
-      const at = now();
-      for (let i = 0; i < ended.length; i += 200) {
-        await db.insert(botReplyNotices).values(ended.slice(i, i + 200).map((turn) => ({ turnId: turn.id, taskId: turn.taskId, at }))).onConflictDoNothing();
-      }
-      await writeMeta(BASELINED, at);
+    const first = !(await readMeta(BASELINED));
+    const past = await db.select({ id: sessionTurns.id, taskId: sessionTurns.taskId }).from(sessionTurns)
+      .innerJoin(bots, eq(bots.taskId, sessionTurns.taskId))
+      .leftJoin(botReplyNotices, eq(botReplyNotices.turnId, sessionTurns.id))
+      .where(and(isNull(botReplyNotices.turnId), isNotNull(sessionTurns.endedAt),
+        first ? undefined : lt(sessionTurns.endedAt, new Date(Date.now() - OLD_MS).toISOString())));
+    const at = now();
+    for (let i = 0; i < past.length; i += 200) {
+      await db.insert(botReplyNotices).values(past.slice(i, i + 200).map((turn) => ({ turnId: turn.id, taskId: turn.taskId, at }))).onConflictDoNothing();
     }
+    if (first) await writeMeta(BASELINED, at);
     this.ready = true;
+  }
+
+  /** 一轮说完了：现在就看一眼（从这一刻起等），等够了再判。 */
+  ended(taskId: string): void {
+    void this.reconcile([taskId]);
+    this.mark(taskId);
   }
 
   /** 这条对话有动静：过一会儿看一眼。bus 订阅里调，不抛。 */
@@ -99,15 +114,19 @@ export class BotReplyNotifier {
   private async conversation(taskId: string): Promise<void> {
     const bot = await botOfTask(taskId);
     if (!bot) return;
-    const turns = (await db.select({ turn: sessionTurns }).from(sessionTurns)
+    const turns: Turn[] = (await db.select({ turn: sessionTurns, order: ORDER }).from(sessionTurns)
       .leftJoin(botReplyNotices, eq(botReplyNotices.turnId, sessionTurns.id))
       .where(and(eq(sessionTurns.taskId, taskId), isNotNull(sessionTurns.endedAt), isNull(botReplyNotices.turnId)))
-      .orderBy(asc(sessionTurns.endedAt), asc(sessionTurns.id))).map((row) => row.turn);
+      .orderBy(asc(ORDER))).map(({ turn, order }) => ({ ...turn, order }));
+    const before = this.found.get(taskId);
+    const found = new Map(turns.map((turn) => [turn.id, before?.get(turn.id) ?? performance.now()]));
+    this.found.set(taskId, found);
     for (const turn of turns) {
-      const age = Math.abs(Date.now() - Date.parse(turn.endedAt!));
-      if (age < this.graceMs) return this.mark(taskId, this.graceMs - age);
-      if (age < SETTLE_MAX_MS && await this.settling(turn)) return this.mark(taskId, Math.min(SETTLE_RETRY_MS, this.graceMs));
-      const notice = turn.outcome === "stopped" || age > OLD_MS ? null : await noticeOf(bot, turn);
+      const waited = performance.now() - found.get(turn.id)!;
+      if (waited < this.graceMs) return this.mark(taskId, this.graceMs - waited);
+      if (waited < SETTLE_MAX_MS && await this.settling(turn)) return this.mark(taskId, Math.min(SETTLE_RETRY_MS, this.graceMs));
+      const notice = turn.outcome === "stopped" ? null : await noticeOf(bot, turn);
+      // 判的这一会儿里看过了的，那一行已经在了：插不进去，也就不推。
       const fresh = await db.insert(botReplyNotices).values({ turnId: turn.id, taskId, at: now() }).onConflictDoNothing().returning();
       if (notice && fresh.length) this.publish(notice);
     }
@@ -121,15 +140,26 @@ export class BotReplyNotifier {
 }
 
 async function laterTurn(turn: Turn): Promise<boolean> {
-  const rows = await db.select({ id: sessionTurns.id, startedAt: sessionTurns.startedAt }).from(sessionTurns).where(eq(sessionTurns.taskId, turn.taskId));
-  return rows.some((row) => row.id !== turn.id && row.startedAt > turn.startedAt);
+  return (await db.select({ id: sessionTurns.id }).from(sessionTurns)
+    .where(and(eq(sessionTurns.taskId, turn.taskId), gt(ORDER, turn.order))).limit(1)).length > 0;
 }
 
-/** 主人看过这一轮没有（同 web/src/bot/botUnread.ts）。 */
-async function seen(bot: BotRow, turn: Pick<Turn, "endedAt">): Promise<boolean> {
-  const read = (await db.select({ round: taskReads.round }).from(taskReads)
-    .where(and(eq(taskReads.owner, bot.ownerUserId ?? ""), eq(taskReads.taskId, bot.taskId)))).at(0);
-  return !!read && !!turn.endedAt && read.round >= Date.parse(turn.endedAt);
+/**
+ * 有人报上来「看过了」（PUT /task-reads）。Bot 的对话页报的是正文摆到了哪一轮，写成 `bot-seen:<那一轮收口的时刻，原样>`
+ * （web/src/bot/botUnread.ts、ios/Core/Bots.swift）：拿它认出是哪一轮，只看相不相等。那一轮和它之前说完的都标成看过；认不出来的
+ * 不标，照弹。
+ */
+export async function noteRepliesSeen(owner: string, taskId: string, event: string): Promise<void> {
+  const through = /^bot-seen:(.+)$/.exec(event)?.[1];
+  const bot = through ? await botOfTask(taskId) : null;
+  if (!through || !bot || (bot.ownerUserId ?? "") !== owner) return;
+  await db.run(sql`
+    INSERT INTO bot_reply_notices (turn_id, task_id, at, seen)
+    SELECT id, task_id, ${now()}, 1 FROM session_turns
+    WHERE task_id = ${taskId} AND ended_at IS NOT NULL
+      AND rowid <= (SELECT MIN(rowid) FROM session_turns WHERE task_id = ${taskId} AND ended_at = ${through})
+      AND id NOT IN (SELECT turn_id FROM bot_reply_notices WHERE task_id = ${taskId} AND seen = 1)
+    ON CONFLICT (turn_id) DO UPDATE SET seen = 1`);
 }
 
 async function noticeOf(bot: BotRow, turn: Turn): Promise<Notice | null> {
@@ -142,8 +172,6 @@ async function noticeOf(bot: BotRow, turn: Turn): Promise<Notice | null> {
   const mentioned = [...new Set(splitBotTaskRefs(body).flatMap((part) => part.kind === "task" ? [part.taskId] : []))];
   const titles = new Map(mentioned.length
     ? (await db.select({ id: tasks.id, title: tasks.title }).from(tasks).where(inArray(tasks.id, mentioned))).map((row) => [row.id, row.title]) : []);
-  // 放在最后看：读正文的那一会儿里也可能看过了。
-  if (await seen(bot, turn)) return null;
   return {
     type: "task.notify", taskId: bot.taskId, projectId: bot.projectId, ownerUserId: bot.ownerUserId, kind: KIND,
     key: `${bot.taskId}:${KIND}:${turn.id}`,
@@ -205,10 +233,10 @@ export const isBotReply = (entry: string): boolean => entry.startsWith(`${KIND}:
  */
 export async function botReplyStands(taskId: string, entry: string): Promise<boolean | null> {
   if (!isBotReply(entry)) return null;
-  const bot = await botOfTask(taskId);
-  const turn = (await db.select({ endedAt: sessionTurns.endedAt }).from(sessionTurns)
-    .where(and(eq(sessionTurns.id, entry.slice(KIND.length + 1)), eq(sessionTurns.taskId, taskId)))).at(0);
-  return !!bot && !!turn && !(await seen(bot, turn));
+  if (!(await botOfTask(taskId))) return false;
+  const row = (await db.select({ seen: botReplyNotices.seen }).from(botReplyNotices)
+    .where(and(eq(botReplyNotices.turnId, entry.slice(KIND.length + 1)), eq(botReplyNotices.taskId, taskId)))).at(0);
+  return !!row && !row.seen;
 }
 
 /** 删 Bot 时一起删。 */
@@ -229,7 +257,7 @@ export function startBotReplyNotify(): void {
   running = true;
   const current = notifier();
   bus.subscribe((event) => {
-    if (event.type === "task.status" && event.status !== "running" && event.status !== "queued" && botOfTaskNow(event.taskId)) current.mark(event.taskId);
+    if (event.type === "task.status" && event.status !== "running" && event.status !== "queued" && botOfTaskNow(event.taskId)) current.ended(event.taskId);
   });
   const fullSoon = () => void current.full().catch((error) => console.error("[navi] Bot 回复通知对账出错:", error));
   setTimeout(fullSoon, 5_000).unref?.();

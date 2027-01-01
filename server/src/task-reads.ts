@@ -9,6 +9,8 @@
 //  · 写进来的比已经记下的旧(round 小)就不写：断网后补送的、停在旧数据上的页面写的，都是这种；
 //  · round 按库里那个任务此刻的轮次封顶：超了只能是坏数据，放进来会让这个任务往后几轮都判成看过；
 //  · 不存在、看不见的任务一条不写，回执里列出来让前端别再送。
+//
+// Bot 的对话看到了哪一轮，同时告诉系统通知（bot/notify.ts）：看过的那几轮不再弹。
 import {
   TASK_READS_MAX, parseTaskReads, taskReadRound,
   type TaskReads, type TaskReadsSnapshot, type TaskReadsWriteResult,
@@ -17,6 +19,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Hono } from "hono";
 import { actorOf, ownerIdOf, type Actor } from "./auth/context.js";
 import { visibleTaskIds } from "./auth/visibility.js";
+import { noteRepliesSeen } from "./bot/notify.js";
 import { bus } from "./bus.js";
 import { db } from "./db/index.js";
 import { taskReadRevs, taskReads, tasks } from "./db/schema.js";
@@ -84,6 +87,9 @@ export function mountTaskReadRoutes(api: Hono): void {
           set: { rev: sql`${taskReadRevs.rev} + 1` },
         }),
       ]);
+      for (const row of rows) {
+        await noteRepliesSeen(owner, row.taskId, row.event).catch((error) => console.error(`[navi] Bot 回复没标成看过 task=${row.taskId}:`, error));
+      }
       bus.publish({ type: "task.reads", ownerUserId: ownerIdOf(actor) });
     }
     const result: TaskReadsWriteResult = {

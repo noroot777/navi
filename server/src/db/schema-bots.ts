@@ -134,8 +134,8 @@ export const botTombstones = sqliteTable("bot_tombstones", {
 });
 
 /**
- * 「Bot 说完了」的系统通知已经看过哪几个回合（bot/notify.ts）：弹了的、判过不弹的都记一行，同一个回合只判一次。
- * 按回合的身份记，不按时刻记「处理到哪了」：时钟往回拨过，按时刻比就会漏。删 Bot 时一起删。
+ * 「Bot 说完了」的系统通知判过哪几个回合（bot/notify.ts）：弹了的、判过不弹的都记一行，同一个回合只判一次；主人看过的也记在
+ * 这里，还没判的看过了就不用再判。按回合的身份记，不按时刻记「处理到哪了」：时钟往回拨过，按时刻比就会漏。删 Bot 时一起删。
  */
 export const botReplyNotices = sqliteTable("bot_reply_notices", {
   /** session_turns.id */
@@ -143,6 +143,8 @@ export const botReplyNotices = sqliteTable("bot_reply_notices", {
   /** Bot 的对话任务。 */
   taskId: text("task_id").notNull(),
   at: text("at").notNull(),
+  /** 主人看过这一轮了：推出去的也不用再送。 */
+  seen: integer("seen", { mode: "boolean" }).notNull().default(false),
 });
 
 export async function ensureBotsSchema(client: Client): Promise<void> {
@@ -193,7 +195,7 @@ export async function ensureBotsSchema(client: Client): Promise<void> {
       task_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, owner_user_id TEXT, name TEXT NOT NULL, avatar TEXT NOT NULL,
       deleted_at TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS bot_reply_notices (turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS bot_reply_notices (turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS bot_reply_notices_task ON bot_reply_notices(task_id);
   `);
   // 切口表头一版没有 marker_pending：补上，老切口当作分隔线已写上。
