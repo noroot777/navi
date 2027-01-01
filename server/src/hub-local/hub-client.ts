@@ -101,13 +101,13 @@ export async function unbindMachine(hubUrl: string, bindingId: string): Promise<
 
 /**
  * 把要弹的通知交给 Hub（docs/hub.md 17.1），由它发给手机。`notices` 为空 = 先问一句要不要送。报错里不会带上通知内容：Hub 的
- * 答复里没有，请求正文也不进报错。`gate`：连好了、要发出去的那一刻还该不该发。
+ * 答复里没有，请求正文也不进报错。`withdrawn`：交过、现在不用再发的那几条的号。`gate`：连好了、要发出去的那一刻还该不该发。
  */
-export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[], gate: OutboundGate): Promise<HubNotifyResult> {
+export function notifyHub(hubUrl: string, bindingId: string | null, notices: HubNotice[], withdrawn: string[], gate: OutboundGate): Promise<HubNotifyResult> {
   const ts = Date.now();
   const nonce = newNonce();
   const { publicKey, fingerprint } = localIdentity();
-  const payload = JSON.stringify({ notices } satisfies HubNotifyPayload);
+  const payload = JSON.stringify({ notices, ...(withdrawn.length ? { withdrawn } : {}) } satisfies HubNotifyPayload);
   const payloadHash = createHash("sha256").update(payload).digest("hex");
   const request: HubNotifyRequest = {
     publicKey, bindingId, ts, nonce, payload,

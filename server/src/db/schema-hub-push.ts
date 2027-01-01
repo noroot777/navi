@@ -1,5 +1,5 @@
-// 手机系统通知的表（docs/hub.md 第 17 节）。前六张只有 Hub 往里写（hub/push/），最后一张是本机这一侧等着交给 Hub 的
-// （hub-local/notices.ts）。都不进预览库（preview-seed.ts 的表名单里没有它们）：预览实例不推送。
+// 手机系统通知的表（docs/hub.md 第 17 节）。前六张只有 Hub 往里写（hub/push/），最后两张是本机这一侧等着交给 Hub 的、
+// 交过去以后可能还要撤的（hub-local/notices.ts）。都不进预览库（preview-seed.ts 的表名单里没有它们）：预览实例不推送。
 import { getTableColumns, getTableName } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { Client } from "./node-sqlite-client.js";
@@ -101,6 +101,23 @@ export const hubLocalNotices = sqliteTable(
 );
 
 /**
+ * 本机这一侧：交给 Hub 的 Bot 回复。Hub 那边可能还排着（苹果一时不收、连不上），这中间在电脑上看过了就得告诉它别发了。
+ * 动手交之前就记：答复丢了也算交过。不含内容，Hub 不会再发它的时候（HUB_PUSH_TTL_MS）就删。
+ */
+export const hubLocalHanded = sqliteTable(
+  "hub_local_handed",
+  {
+    /** HubNotice 的 id。 */
+    id: text("id").primaryKey(),
+    binding: text("binding").notNull(),
+    taskId: text("task_id").notNull(),
+    entry: text("entry").notNull(),
+    at: integer("at").notNull(),
+  },
+  (t) => ({ atIdx: index("hub_local_handed_at_idx").on(t.at) }),
+);
+
+/**
  * 两张队列里都是一小时内就过期的东西。以前的版本建的表缺了现在要的列，就整张扔掉重建，不补列：排着的那些没有记下新列要的
  * 事实（比如 `key_tag`：排上时授的是哪一次权），拿现在的状态去填等于替它编一份授权。别的几张不这么做：丢了登记，每个人都得
  * 重新打开通知；丢了收过的号和一次性数，会重发、认不出重放。
@@ -164,6 +181,10 @@ export async function ensureHubPushSchema(client: Client): Promise<void> {
       id TEXT PRIMARY KEY, binding TEXT NOT NULL, task_id TEXT NOT NULL, entry TEXT NOT NULL, notice TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS hub_local_notices_at_idx ON hub_local_notices (at);
+    CREATE TABLE IF NOT EXISTS hub_local_handed (
+      id TEXT PRIMARY KEY, binding TEXT NOT NULL, task_id TEXT NOT NULL, entry TEXT NOT NULL, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS hub_local_handed_at_idx ON hub_local_handed (at);
   `);
   await addDeviceColumns(client);
 }

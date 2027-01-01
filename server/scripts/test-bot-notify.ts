@@ -2,8 +2,8 @@
 //
 // ① 正文：取最后一次动手之后那段话开头的一两句，去掉 Markdown 记号，任务卡片换成标题，密钥打码，太长截断；
 // ② 弹：回答用户的话；定时到点说了话；自己挂的哨兵有了结果说了话；任务提问的回报（转问、代答都算）；完成 / 失败的回报上
-//    又问了用户；回报那一轮里用户插了话；停下来用 ask_question 提问（没说话也弹，正文是那一问）；没说完就失败但说了话的；
-// ③ 不弹：没说话；被停下的；只复述任务完成、失败、没过验证、审查结论的；压缩、清空（不开回合）；已经在别处看过这一轮的；
+//    没声明只是复述（recap_only）的，声明之后又来了一批的；回报那一轮里用户插了话；停下来用 ask_question 提问（没说话也弹，正文是那一问）；没说完就失败但说了话的；
+// ③ 不弹：没说话；被停下的；声明了只是复述任务完成、失败、没过验证、审查结论的；压缩、清空（不开回合）；已经在别处看过这一轮的；
 //    删掉了那句回复的；隔了一小时以上才对上的；
 // ④ 身份：标题是 Bot 的名字，任务是它的对话，主人是它的主人，同一轮只弹一次（事件重复、重复对账、重启都一样）；看过更早的
 //    一轮不算看过这一轮；别的任务不归这里；
@@ -32,7 +32,7 @@ const step = (text: string) => console.log(`✓ ${text}`);
 
 let failure: unknown = null;
 try {
-  const { replyLead, replyRings, asksUser } = await import("../src/bot/notify-rules.js");
+  const { replyLead, replyRings } = await import("../src/bot/notify-rules.js");
   const { BotReplyNotifier, botReplyStands, deleteBotReplyNotices } = await import("../src/bot/notify.js");
   const { botWakeKinds } = await import("../src/bot/wake.js");
   const { db, ensureSchema } = await import("../src/db/index.js");
@@ -64,15 +64,18 @@ try {
     assert.deepEqual([[...long].length, long.endsWith("…")], [140, true]);
     assert.equal([...lead("👨‍👩‍👧‍👦".repeat(100))].length <= 140, true);
 
-    assert.ok(asksUser("要合并吗？") && asksUser("两个方案，你来定") && asksUser("选哪个告诉我"));
-    assert.ok(!asksUser("做完了，去验收吧。地址 https://x.y/?a=1，查询写成 `select ?`。\n```\na ? b : c\n```"), "代码、链接里的问号不算");
-    assert.ok(!asksUser("「修登录页」完成了，按你定的方案做的，返回我们的首页也对。"));
+    assert.equal(lead("The task is done. I changed `login.tsx` in v3.5. Third. Fourth."), "The task is done. I changed login.tsx in v3.5.", "英文句号也算一句");
+    assert.equal(lead("See https://a.b/c.d first. He said \"ok.\" Third."), "See https://a.b/c.d first. He said \"ok.\"");
+
     const report = (...kinds: TaskNotifyKind[]) => ({ report: kinds });
-    const rings = (inputs: Parameters<typeof replyRings>[0]["inputs"], said = "好了。", question: string | null = null) => replyRings({ inputs, said, question });
+    const rings = (inputs: Parameters<typeof replyRings>[0]["inputs"], said = "好了。", question: string | null = null, recap = true) => replyRings({ inputs, said, question, recap });
     assert.ok(rings(["user"]) && rings(["other"]) && rings([]) && rings([report("question")]) && rings([report("accept", "question")]));
     assert.ok(rings([report("accept"), "user"]), "用户插了话");
-    assert.ok(rings([report("accept")], "要我顺手推上去吗？") && rings([report("accept")], "", "选哪个"));
-    for (const kind of ["accept", "verify_failed", "failed", "review_passed", "review_failed"] as const) assert.ok(!rings([report(kind)]), kind);
+    assert.ok(rings([report("accept")], "", "选哪个"), "停下来提问，声明了也弹");
+    for (const kind of ["accept", "verify_failed", "failed", "review_passed", "review_failed"] as const) {
+      assert.ok(!rings([report(kind)]), `${kind}：声明了只是复述`);
+      assert.ok(rings([report(kind)], "好了。", null, false), `${kind}：没声明就弹`);
+    }
     assert.ok(!rings([report()]), "一批里的事都过去了");
     assert.ok(!rings(["user"], " \n") && !rings(["other"], ""), "没说话");
     step("正文和判据");
@@ -96,23 +99,26 @@ try {
   };
   const turn = async (parts: Part[], { taskId = bot.taskId, outcome = "completed", ended = true, ago = 0 }: { taskId?: string; outcome?: string; ended?: boolean; ago?: number } = {}) => {
     const sessionId = await sessionOf(taskId);
-    const startedAt = at(-ago - 50 + ++clock);
+    const startedAt = at(-ago - 200 + ++clock);
     const path = sessionTranscriptPath(taskId, sessionId);
     mkdirSync(dirname(path), { recursive: true });
     const out = createWriteStream(path, { flags: "a" });
     await claimTranscript(out, { taskId, sessionId, turnStartedAt: startedAt });
-    for (const part of parts) {
+    for (const [index, part] of parts.entries()) {
+      // 后面插进来的话记的是它到的那一刻。
+      if (index) await sleep(2);
+      const heardAt = index ? at() : startedAt;
       if ("say" in part) {
         writeProse(out, part.say);
         appendSessionTrace(taskId, sessionId, startedAt, { kind: "text", text: part.say });
       } else if ("tool" in part) appendSessionTrace(taskId, sessionId, startedAt, { kind: "tool", name: part.tool, detail: "{}" });
-      else if ("user" in part) writeTurn(out, { t: "user", agent: "claude", text: part.user, ...(part.clientKey ? { clientKey: part.clientKey } : {}) }, startedAt);
+      else if ("user" in part) writeTurn(out, { t: "user", agent: "claude", text: part.user, ...(part.clientKey ? { clientKey: part.clientKey } : {}) }, heardAt);
       else if ("aside" in part) writeTurn(out, { t: "system", agent: "claude", text: part.aside, aside: true }, startedAt);
       else writeTurn(out, {
         t: "user", agent: "claude", text: part.system, by: "system",
         ...(part.schedule ? { botSchedule: { scheduleId: "s1", at: startedAt } } : {}),
         ...(part.monitor ? { monitorWake: { version: 1, events: [], omittedEvents: 0 } as never } : {}),
-      }, startedAt);
+      }, heardAt);
     }
     writeTurnEnd(out, at());
     await new Promise<void>((resolve) => out.end(resolve));
@@ -203,6 +209,7 @@ try {
     const [head, , ...rest] = empty.split("\n");
     return [head, ...rows.map((row) => row.line), ...rest].join("\n");
   };
+  const RECAP = { tool: "mcp__navi__recap_only" };
   {
     assert.deepEqual(botWakeKinds(await wakeText("accept", "verify_failed", "failed", "question", "review_failed")),
       ["accept", "verify_failed", "failed", "question", "review_passed"], "五种行首各认各的（审查结论不分通过没通过）");
@@ -210,13 +217,18 @@ try {
     assert.equal(botWakeKinds("随便一句"), null);
     for (const [kind, line] of [["accept", "「修登录页」做完了，去验收吧。"], ["failed", "「修登录页」失败了，我重派了一次。"],
       ["verify_failed", "验证没过，去看看报告。"], ["review_failed", "审查没通过，报告在任务里。"], ["review_passed", "审查过了。"]] as const) {
-      assert.deepEqual(await bodies([{ system: await wakeText(kind) }, { say: line }]), [], `${kind}：任务那条已经弹过，复述不再弹`);
+      assert.deepEqual(await bodies([{ system: await wakeText(kind) }, { tool: "Read" }, RECAP, { say: line }]), [], `${kind}：任务那条已经弹过，复述不再弹`);
     }
-    assert.deepEqual(await bodies([{ system: await wakeText("accept") }, { say: "做完了。要我顺手派一条补测试的吗？" }]), ["做完了。要我顺手派一条补测试的吗？"], "完成了，又问了用户");
+    assert.deepEqual(await bodies([{ system: await wakeText("accept") }, { say: "做完了。" }, { tool: "navi/recap_only" }]), [], "说完才声明、codex 的写法");
+    for (const line of ["做完了。要我顺手派一条补测试的吗？", "那条任务完成了。请确认是否继续部署。", "任务失败了，需要您提供新的访问凭证才能继续。", "The task is complete. Please confirm before I continue."]) {
+      assert.deepEqual(await bodies([{ system: await wakeText("accept") }, { say: line }]), [line], `没声明只是复述：${line}`);
+    }
+    assert.deepEqual(await bodies([{ system: await wakeText("accept") }, RECAP, { say: "第一条做完了。" }, { system: await wakeText("failed") }, { tool: "mcp__navi__get_task" }, { say: "第二条要你给个新的访问凭证。" }]),
+      ["第二条要你给个新的访问凭证。"], "声明之后又来了一批，那份声明不算");
     assert.deepEqual(await bodies([{ system: await wakeText("question") }, { say: "「修登录页」问你：用红色还是蓝色" }]), ["「修登录页」问你：用红色还是蓝色"], "任务提问转来问用户");
     assert.deepEqual(await bodies([{ system: await wakeText("question") }, { say: "它问颜色，我按你说过的答了蓝色。" }]), ["它问颜色，我按你说过的答了蓝色。"], "代答");
-    assert.deepEqual(await bodies([{ system: await wakeText("accept", "question") }, { say: "一条完成，一条在等你。" }]), ["一条完成，一条在等你。"], "一批里夹着提问");
-    assert.deepEqual(await bodies([{ system: await wakeText("accept") }, { user: "顺便问下进度" }, { say: "都完成了。" }]), ["都完成了。"], "回报那一轮里用户插了话");
+    assert.deepEqual(await bodies([{ system: await wakeText("accept", "question") }, RECAP, { say: "一条完成，一条在等你。" }]), ["一条完成，一条在等你。"], "一批里夹着提问");
+    assert.deepEqual(await bodies([{ system: await wakeText("accept") }, { user: "顺便问下进度" }, RECAP, { say: "都完成了。" }]), ["都完成了。"], "回报那一轮里用户插了话");
     step("任务回报：只复述的不弹，有问用户的弹");
   }
 

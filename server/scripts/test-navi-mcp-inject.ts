@@ -23,7 +23,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent } from "@navi/shared";
-import { NAVI_MCP_SERVER_NAME as NAME, NAVI_MCP_TOOLS, NAVI_TURN_IDENTITY_ENV, NAVI_MCP_TURN_EXITS } from "@navi/shared/mcp";
+import { BOT_ONLY_MCP_TOOLS, NAVI_MCP_SERVER_NAME as NAME, NAVI_MCP_TOOLS, NAVI_TURN_IDENTITY_ENV, NAVI_MCP_TURN_EXITS } from "@navi/shared/mcp";
 import { NAVI_TURN_FINGERPRINT_ENV, turnFingerprint } from "@navi/shared/turn-fingerprint";
 import { releaseTmpDb } from "./tmp-db.js";
 
@@ -90,7 +90,7 @@ try {
       }
     };
     walk(join(REPO_DIR, "mcp", "src"));
-    assert.deepEqual([...registered].sort(), [...NAVI_MCP_TOOLS].sort(), "NAVI_MCP_TOOLS 要跟 mcp/src 里注册的工具逐个对得上");
+    assert.deepEqual([...registered].sort(), [...NAVI_MCP_TOOLS, ...BOT_ONLY_MCP_TOOLS].sort(), "NAVI_MCP_TOOLS、BOT_ONLY_MCP_TOOLS 要跟 mcp/src 里注册的工具逐个对得上");
     for (const exit of Object.keys(NAVI_MCP_TURN_EXITS)) assert.ok((NAVI_MCP_TOOLS as readonly string[]).includes(exit), `收尾出口 ${exit} 必须是 navi 注册的工具`);
     console.log(`✓ 工具清单单一来源:NAVI_MCP_TOOLS 与 mcp/src 注册的 ${registered.length} 个工具一致`);
   }

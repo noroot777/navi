@@ -4,10 +4,10 @@
 // 收到的话里最后一段 ⟦……⟧ 算数，里面一行一个动作（动作里要再带动作就写成 《……》，行写成 ；）：
 //   say 一段话 · nap 毫秒 · read（动一次手）· done（交卷）· ask 一问
 //   dispatch 派出去的任务的正文 · schedule 一分钟内到点要做的事 · watch 哨兵看到的那一行
-// 派出去的任务有了结果来叫它：提问的转来问用户，别的复述一句。
+// 派出去的任务有了结果来叫它：提问的转来问用户，别的先声明只是复述（recap_only），再复述一句。
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { NAVI_MCP_TOOLS } from "@navi/shared/mcp";
+import { BOT_ONLY_MCP_TOOLS, NAVI_MCP_TOOLS } from "@navi/shared/mcp";
 import { scratch } from "./hub-test-kit.js";
 
 const AGENT = String.raw`
@@ -53,7 +53,11 @@ async function turn(text) {
   if (!started) out({ type: "system", subtype: "init", session_id: "fake-" + task, mcp_servers: [{ name: "navi", status: "connected" }], tools: ["Bash", "Read", "Edit", ...TOOLS] });
   started = true;
   const order = [...text.matchAll(/⟦([^⟧]*)⟧/g)].at(-1), report = text.lastIndexOf("派出的任务有了结果");
-  if (report >= 0 && report > (order ? order.index : -1)) say(/· 提问/.test(text.slice(report)) ? "它停下来问按钮用哪个颜色，红的还是蓝的？\n" : "那条做完了，去看看吧。\n");
+  if (report >= 0 && report > (order ? order.index : -1)) {
+    const asked = /· 提问/.test(text.slice(report));
+    if (!asked) await tool("mcp__navi__recap_only", {});
+    say(asked ? "它停下来问按钮用哪个颜色，红的还是蓝的？\n" : "那条做完了，去看看吧。\n");
+  }
   else if (!order) say("收到。\n");
   else for (const line of order[1].split("\n").map((one) => one.trim()).filter(Boolean)) {
     const cut = line.indexOf(" "), name = cut < 0 ? line : line.slice(0, cut);
@@ -84,7 +88,7 @@ process.stdin.on("end", () => { if (!streaming) void turn(buf); });
 export function stageAgent(label: string) {
   const bin = join(scratch, `${label}-bin`);
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "agent.cjs"), `if (process.argv.includes("--version")) { console.log("2.1.0 (Claude Code)"); process.exit(0); }\nconst TOOLS = ${JSON.stringify(NAVI_MCP_TOOLS.map((name) => `mcp__navi__${name}`))};\n${AGENT}`);
+  writeFileSync(join(bin, "agent.cjs"), `if (process.argv.includes("--version")) { console.log("2.1.0 (Claude Code)"); process.exit(0); }\nconst TOOLS = ${JSON.stringify([...NAVI_MCP_TOOLS, ...BOT_ONLY_MCP_TOOLS].map((name) => `mcp__navi__${name}`))};\n${AGENT}`);
   writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(bin, "agent.cjs"))} "$@"\n`, { mode: 0o755 });
   return {
     // 没有 SHELL 时 macOS 的 bash 会去查用户信息，在 Bot 哨兵的沙箱里一查就崩；真用的时候登录会话都带着它。

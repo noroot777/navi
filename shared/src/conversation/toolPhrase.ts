@@ -98,6 +98,7 @@ const NAVI_TOOLS: Record<string, [string, string, string, string[]]> = {
   ask_question: ["提问", "正在提问", "问了", ["question"]],
   report_stage: ["上报阶段", "正在上报阶段", "上报了阶段", ["stage"]],
   dispatch: ["派活", "正在派活", "派了活", ["batchName"]],
+  recap_only: ["标明只是复述", "正在标明只是复述", "标明了只是复述", []],
 };
 
 const FIELD_LABEL: Record<string, string> = {

@@ -159,6 +159,18 @@ export async function enqueueNotices(input: {
   }, { behavior: "immediate" });
 }
 
+/**
+ * 这台机器说这几条不用发了（已经在电脑上看过、Bot 删了）：排着的扔掉 —— 正在发的那条，真要交出去之前 `jobStands` 也就不认它了。
+ * 同时记成收过：交它的那次请求还在路上的话，到了也不排。
+ */
+export async function withdrawNotices(fingerprint: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  await db.transaction(async (tx) => {
+    await tx.insert(hubPushSeen).values(ids.map((noticeId) => ({ fingerprint, noticeId, at: Date.now() }))).onConflictDoNothing();
+    await tx.delete(hubPushJobs).where(and(eq(hubPushJobs.fingerprint, fingerprint), inArray(hubPushJobs.noticeId, ids)));
+  }, { behavior: "immediate" });
+}
+
 /** 到点该发的一条：每个账号同时只占几条，占满的账号和正在发的跳过。 */
 export async function nextDueJob(inflight: string[], busyUsers: string[]): Promise<JobRow | null> {
   return (await db.select().from(hubPushJobs).where(and(

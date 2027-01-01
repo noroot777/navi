@@ -133,16 +133,17 @@ async function seen(bot: BotRow, turn: Pick<Turn, "endedAt">): Promise<boolean> 
 }
 
 async function noticeOf(bot: BotRow, turn: Turn): Promise<Notice | null> {
-  if (await seen(bot, turn)) return null;
-  const { inputs, said, conclusion } = await readTurn(turn);
+  const { inputs, said, conclusion, recap } = await readTurn(turn);
   // 提问挂在任务上，不在正文里：只认最后这一轮的，更早的那一问已经答过或者换掉了。
   const question = await laterTurn(turn) ? null
     : (await db.select({ question: tasks.question }).from(tasks).where(eq(tasks.id, turn.taskId))).at(0)?.question ?? null;
-  if (!replyRings({ inputs, said, question })) return null;
+  if (!replyRings({ inputs, said, question, recap })) return null;
   const body = question?.trim() ? question : conclusion;
   const mentioned = [...new Set(splitBotTaskRefs(body).flatMap((part) => part.kind === "task" ? [part.taskId] : []))];
   const titles = new Map(mentioned.length
     ? (await db.select({ id: tasks.id, title: tasks.title }).from(tasks).where(inArray(tasks.id, mentioned))).map((row) => [row.id, row.title]) : []);
+  // 放在最后看：读正文的那一会儿里也可能看过了。
+  if (await seen(bot, turn)) return null;
   return {
     type: "task.notify", taskId: bot.taskId, projectId: bot.projectId, ownerUserId: bot.ownerUserId, kind: KIND,
     key: `${bot.taskId}:${KIND}:${turn.id}`,
@@ -151,18 +152,25 @@ async function noticeOf(bot: BotRow, turn: Turn): Promise<Notice | null> {
   };
 }
 
-/** 一轮里收下的话、说的话。结论 = 最后一次动手之后说的那段：前面的「我先看看」是过程，不是回复。 */
-async function readTurn(turn: Turn): Promise<{ inputs: TurnInput[]; said: string; conclusion: string }> {
+/** 一轮里收下的话、说的话、声没声明只是复述。结论 = 最后一次动手之后说的那段：前面的「我先看看」是过程，不是回复。 */
+async function readTurn(turn: Turn): Promise<{ inputs: TurnInput[]; said: string; conclusion: string; recap: boolean }> {
   const [markdown, trace] = await Promise.all([
     readOptional(sessionTranscriptPath(turn.taskId, turn.sessionId)), readOptional(sessionTracePath(turn.taskId, turn.sessionId)),
   ]);
   const segs = parseSessionOutput(markdown, { keepDeleted: true }).filter((seg) => seg.turnStartedAt === turn.startedAt);
-  const inputs = segs.flatMap((seg) => seg.kind === "user" ? [inputOf(seg)] : []);
+  const heard = segs.filter((seg) => seg.kind === "user");
+  const inputs = heard.map(inputOf);
   const agent = segs.filter((seg) => seg.kind === "agent");
   const said = agent.map((seg) => seg.text).join("\n\n").trim();
   // 删过话的那一轮只按正文：执行记录里还留着删掉的字。
   const last = agent.some((seg) => seg.deleted) ? null : lastSpeech(trace, turn.startedAt);
-  return { inputs, said, conclusion: last ?? agent.findLast((seg) => seg.text.trim())?.text ?? "" };
+  return { inputs, said, conclusion: last ?? agent.findLast((seg) => seg.text.trim())?.text ?? "", recap: recapped(trace, turn.startedAt, heard.at(-1)?.at) };
+}
+
+/** 声明过只是复述。声明之后才到的那句话，声明的时候它还没看见：那份声明不算。 */
+function recapped(trace: string, turnStartedAt: string, lastHeardAt: string | undefined): boolean {
+  return !!lastHeardAt && parseSessionTrace(trace).some(({ event, at, turnStartedAt: turn }) => turn === turnStartedAt && event.kind === "tool"
+    && naviMcpTool(event.name) === "recap_only" && at > lastHeardAt);
 }
 
 function inputOf(seg: Extract<ConvSeg, { kind: "user" }>): TurnInput {
@@ -183,12 +191,15 @@ function lastSpeech(trace: string, turnStartedAt: string): string | null {
   return runs.findLast((run) => run.trim()) ?? null;
 }
 
+/** 通知 key 里任务号后面那一段是不是 Bot 的回复。 */
+export const isBotReply = (entry: string): boolean => entry.startsWith(`${KIND}:`);
+
 /**
  * 推过的一条此刻还该不该送到手机上：Bot 还在、这一轮还没看过。`entry` 是通知 key 里任务号后面那一段；不是 Bot 回复的给 null，
  * 归 system-notify.ts `noticeStands`。
  */
 export async function botReplyStands(taskId: string, entry: string): Promise<boolean | null> {
-  if (!entry.startsWith(`${KIND}:`)) return null;
+  if (!isBotReply(entry)) return null;
   const bot = await botOfTask(taskId);
   const turn = (await db.select({ endedAt: sessionTurns.endedAt }).from(sessionTurns)
     .where(and(eq(sessionTurns.id, entry.slice(KIND.length + 1)), eq(sessionTurns.taskId, taskId)))).at(0);

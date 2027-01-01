@@ -4,6 +4,7 @@
 //   ② 弹：定时到点说了话、自己挂的哨兵有了结果说了话、任务停下来提问 Bot 转来问；
 //   ③ 不弹：没说话；任务做完了 Bot 接着复述（任务自己那条照弹）；清空；已经在别处看过的；
 //   ④ 断网时说完的，连上以后送一次；这中间看过了就不送；
+//      Hub 已经收下、苹果一时不收，这中间看过了、Bot 删了，也不再发（两条路都一样，交的那次答复丢了也一样）；
 //   ⑤ 重启不重复；从没有这种通知的版本升上来，以前的回复不补弹，之后的照弹；
 //   ⑥ Hub 整个没了，Bot 照样答、桌面照样弹。
 //
@@ -182,6 +183,32 @@ try {
     step("断网时说完的，连上以后送一次；中间看过的不送");
   }
 
+  // ④ 之二：Hub 收下了，苹果先不收
+  {
+    /** 说一句，头一次送苹果答 503；做完那件事苹果好了，看它还发不发。 */
+    const held = async (one: typeof a, text: string, act: () => Promise<unknown>) => {
+      apns.all = { status: 503, reason: "ServiceUnavailable" };
+      const from = apns.got.length;
+      await one.say(`say ${text}`);
+      await until(() => apns.got.length > from, `「${text}」头一次送`);
+      await act();
+      await sleep(500);
+      apns.all = null;
+      await sleep(3_500);
+      return [...shown("direct"), ...shown("relayed")].filter((got) => got.body === text).length;
+    };
+    assert.equal(await held(a, "苹果缓过来再发。", async () => {}), 1, "对照：什么都没做，重试的那次照发");
+    assert.equal(await held(a, "直接发，网页上看过了。", () => a.read()), 0);
+    assert.equal(await held(b, "经中转，网页上看过了。", () => b.read()), 0);
+    between.mode = "lost";
+    assert.equal(await held(a, "答复丢了，网页上看过了。", () => a.read()), 0);
+    between.mode = "pass";
+    await a.judged(16);
+    await b.judged(2);
+    assert.deepEqual([a, b].map((one) => one.rows("SELECT * FROM hub_local_handed").length), [0, 0], "撤掉的不再记着");
+    step("Hub 已经收下、苹果还没收的，在电脑上看过了就不再发");
+  }
+
   // ⑤ 重启、升级
   {
     const before = [pushed().length, a.desktop.length];
@@ -197,16 +224,31 @@ try {
     await sleep(8_000);
     assert.deepEqual([pushed().length, a.desktop.length], before, "升级不补弹以前的回复");
     await a.say("say 升级以后的第一句。");
-    await a.judged(14);
+    await a.judged(17);
     assert.deepEqual(shown().slice(before[0]).map((one) => one.body), ["升级以后的第一句。"]);
     step("重启不重复；升级不补弹，之后的照弹");
+  }
+
+  // ④ 之三：排着的时候 Bot 删了
+  {
+    apns.all = { status: 503, reason: "ServiceUnavailable" };
+    const from = apns.got.length;
+    await a.say("say 删掉之前的最后一句。");
+    await until(() => apns.got.length > from, "头一次送");
+    const gone = await a.call("DELETE", `/api/bots/${a.bot.id}`);
+    assert.equal(gone.status, 200, gone.text);
+    await sleep(500);
+    apns.all = null;
+    await sleep(3_500);
+    assert.ok(!shown().some((one) => one.body === "删掉之前的最后一句。"), "Bot 删了，排着的不再发");
+    step("Bot 删了，Hub 那边排着的不再发");
   }
 
   // ⑥ 推送出问题不连累 Bot
   {
     await own.stop();
     await b.say("say Hub 不在也照答。");
-    await until(() => b.turns().length === 2 && b.turns().at(-1)!.judged, "照常判完");
+    await until(() => b.turns().length === 3 && b.turns().at(-1)!.judged, "照常判完");
     assert.equal(b.turns().at(-1)!.outcome, "completed");
     await until(() => b.desktop.at(-1)?.body === "Hub 不在也照答。", "桌面照弹");
     assert.equal((await b.call("GET", `/api/tasks/${b.bot.taskId}`)).json().status, "done");

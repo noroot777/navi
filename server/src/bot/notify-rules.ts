@@ -1,18 +1,19 @@
 // 「Bot 说完了」要不要弹一条系统通知、正文写什么（docs/bots.md §7「通知」）。只有判断，不碰库、不碰文件；读回合、记账、推送在
 // notify.ts。
 //
-// 一轮弹不弹，只看三样：它说了什么、有没有停下来提问、这一轮是被什么引起的。
+// 一轮弹不弹，只看四样：说没说话、有没有停下来提问、这一轮是被什么引起的、它有没有声明只是复述（recap_only 工具）。
 //   没说话、也没提问                          不弹
 //   停下来提问（ask_question）                弹，正文写那一问
 //   这一轮里有用户自己的话（含插进来的）      弹
 //   定时到点、自己等的事有了结果、别的        弹
 //   只由派出去的任务的回报引起：
 //     回报里有任务提问                        弹 —— 任务那条通知说的是「它停下来问了」，Bot 这一句是转来要用户答的、或者告诉他已经代答
-//     只有完成、验证没过、失败、审查结论      不弹：这几件各自已经弹过一条，Bot 只是复述。除非它这一句在问用户
+//     只有完成、验证没过、失败、审查结论      它声明了只是复述才不弹：这几件各自已经弹过一条。没声明就弹
 // 压缩、清空、整理记忆不开回合，走不到这里。
 //
-// 「在问用户」认的是字面：回报正文里跟 Bot 说好了要用户拿主意就用问句问（wake.ts FOOTER），这里再认几种不带问号的说法。
-// 拿不准就当在问 —— 多弹一条只是多响一声，漏掉一问用户就一直不知道有人在等他。
+// 是不是在等用户回应，不从它说的话里猜：「请确认」「需要您提供……」、换一种语言，怎么列都列不全。所以反过来，由 Bot 声明
+// 「这一轮不用他回应」（wake.ts FOOTER 里告诉它的），没听到这句声明一律弹 —— 它忘了说，只是多响一声；猜漏一问，用户就一直
+// 不知道有人在等他。声明之后又插进来一批回报的，那份声明不算数（notify.ts readTurn）。
 import { splitBotTaskRefs } from "@navi/shared/bot";
 import type { TaskNotifyKind } from "@navi/shared";
 import { scrubText } from "../im/scrub.js";
@@ -26,27 +27,22 @@ export interface ReplyTurn {
   said: string;
   /** 停下来提的问。 */
   question: string | null;
+  /** 收完最后一句话之后，声明过这一轮只是复述。 */
+  recap: boolean;
 }
 
-export function replyRings({ inputs, said, question }: ReplyTurn): boolean {
+export function replyRings({ inputs, said, question, recap }: ReplyTurn): boolean {
   if (question?.trim()) return true;
   if (!said.trim()) return false;
   const reports = inputs.flatMap((input) => typeof input === "object" ? [input.report] : []);
   if (!reports.length || reports.length < inputs.length) return true;
-  return reports.some((kinds) => kinds.includes("question")) || asksUser(said);
-}
-
-const ASKING = /[?？]|告诉我|回复我|答复我|跟我说|回我一[声句下]|要不要|选哪|(?:等|由|请|看|得|要)你来?(?:定|拍板|决定|选|挑|拿主意)|你来(?:定|拍板|决定|选|挑|拿主意)/;
-
-/** 这段话里有没有在问用户。代码、链接里的问号不算。 */
-export function asksUser(said: string): boolean {
-  return ASKING.test(said
-    .replace(/```[\s\S]*?(?:```|$)/g, " ")
-    .replace(/`[^`\n]*`/g, " ")
-    .replace(/\bhttps?:\/\/[^\s)）\]】」]+/gi, " "));
+  return reports.some((kinds) => kinds.includes("question")) || !recap;
 }
 
 const LEAD_MAX = 140;
+
+/** 一句到哪儿为止。英文句号后面空着才算，「3.5」「login.tsx」、网址里的不算。 */
+const SENTENCE = /(?:[^。！？!?；.]|\.(?!["”')\]]*(?:\s|$)))+(?:[。！？!?；]|\.(?=[.。！？!?；"”')\]]*(?:\s|$)))*["”」』）)'\]]*|[。！？!?；.]+/g;
 
 /** 回复开头的一两句，去掉 Markdown 记号。`titleOf` 给正文里提到的任务的标题。 */
 export function replyLead(said: string, titleOf: (taskId: string) => string | null = () => null): string {
@@ -59,7 +55,7 @@ export function replyLead(said: string, titleOf: (taskId: string) => string | nu
   const lines = plainLines(scrubText(named, 20_000));
   let out = "";
   let sentences = 0;
-  for (const piece of lines.flatMap((line) => line.match(/[^。！？!?；]+[。！？!?；]*["”」』）)]*|[。！？!?；]+/g) ?? [])) {
+  for (const piece of lines.flatMap((line) => line.match(SENTENCE) ?? [])) {
     out += out && !/[。！？；：，、]["”」』）]*$/.test(out) ? ` ${piece.trim()}` : piece.trim();
     // 「进展如下：」不算说完一句。
     if (!/[：:]$/.test(out)) sentences += 1;

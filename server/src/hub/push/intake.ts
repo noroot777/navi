@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import type { Hono } from "hono";
 import {
-  HUB_NOTICE_BATCH, HUB_NOTICE_TTL_MS, HUB_NOTIFY_PATH, hubNotifyCanonical,
+  HUB_NOTICE_BATCH, HUB_NOTICE_TTL_MS, HUB_NOTIFY_PATH, HUB_PUSH_TTL_MS, HUB_WITHDRAW_BATCH, hubNotifyCanonical,
   type HubNotice, type HubNotifyRequest, type HubNotifyResult, type HubNotifyUnbound,
 } from "@navi/shared/hub-push";
 import { instanceConfig } from "../../auth/mode.js";
@@ -18,22 +18,22 @@ import { readCapped } from "../read-capped.js";
 import type { PushDispatcher } from "./dispatcher.js";
 import { quietLog, RateWindow } from "./rate-window.js";
 import { sendableDevicesOf } from "./route.js";
-import { claimNonce, enqueueNotices } from "./store.js";
+import { claimNonce, enqueueNotices, withdrawNotices } from "./store.js";
 
 const MAX_BODY_BYTES = 128 * 1024;
 const TS_WINDOW_MS = 2 * 60_000;
-/** 手机不在线时，苹果从事情发生起替它留多久。 */
-const APNS_TTL_MS = 4 * 60 * 60_000;
 const MACHINE_REQUESTS = { max: 120, windowMs: 60_000 };
 const USER_NOTICES = { max: 60, windowMs: 10 * 60_000 };
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isText = (value: unknown, max: number): value is string => typeof value === "string" && value.length <= max;
 
+const isNoticeId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{8,64}$/.test(value);
+
 function noticeOf(raw: unknown): HubNotice | null {
   if (!isObject(raw)) return null;
   const { id, at, taskId, projectId, kind, title, subtitle, body } = raw;
-  if (typeof id !== "string" || !/^[\w-]{8,64}$/.test(id) || typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
+  if (!isNoticeId(id) || typeof at !== "string" || !Number.isFinite(Date.parse(at))) return null;
   if (typeof taskId !== "string" || !/^[\w-]{1,64}$/.test(taskId) || typeof projectId !== "string" || !/^[\w-]{1,64}$/.test(projectId)) return null;
   // 种类只看形状：新本机可能有这台 Hub 还不认识的，照样转给手机。
   if (typeof kind !== "string" || !/^[a-z_]{1,40}$/.test(kind) || !isText(title, 2_000) || !isText(subtitle, 2_000) || !isText(body, 8_000)) return null;
@@ -72,13 +72,16 @@ export function mountPushIntake(app: Hono, dispatcher: PushDispatcher): void {
     if (!(await claimNonce(fingerprint, nonce))) return c.json({ error: "这个请求已经收过了" }, 409);
 
     let notices: (HubNotice | null)[];
+    let withdrawn: string[];
     try {
-      const list = (JSON.parse(payload) as { notices?: unknown } | null)?.notices;
+      const { notices: list, withdrawn: gone } = JSON.parse(payload) as { notices?: unknown; withdrawn?: unknown };
       if (!Array.isArray(list) || list.length > HUB_NOTICE_BATCH) throw new Error();
       notices = list.map(noticeOf);
+      withdrawn = Array.isArray(gone) ? gone.slice(0, HUB_WITHDRAW_BATCH).filter(isNoticeId) : [];
     } catch {
       return c.json({ error: `payload 要是 { notices: [...] }，一次最多 ${HUB_NOTICE_BATCH} 条` }, 400);
     }
+    await withdrawNotices(fingerprint, withdrawn);
     const devices = await sendableDevicesOf(binding.userId);
     // 读不懂的那条单独略过，不连累同一批别的，也不让本机一直重送它。
     const usable = notices.filter((one) => one !== null);
@@ -87,7 +90,7 @@ export function mountPushIntake(app: Hono, dispatcher: PushDispatcher): void {
       const rows = usable.map((notice) => {
         // 本机时钟可以快一点：发生时刻最晚按现在算。
         const at = Math.min(Date.parse(notice.at), now);
-        return { notice, expiresAt: at + APNS_TTL_MS, late: now - at > HUB_NOTICE_TTL_MS };
+        return { notice, expiresAt: at + HUB_PUSH_TTL_MS, late: now - at > HUB_NOTICE_TTL_MS };
       });
       const { queued, dropped } = await enqueueNotices({
         fingerprint, bindingId: binding.id, userId: binding.userId, devices, notices: rows, allow: () => userNotices.take(binding.userId),

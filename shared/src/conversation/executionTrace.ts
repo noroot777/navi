@@ -236,8 +236,8 @@ export function appendExecutionEvent(events: ExecutionEvent[], event: ExecutionE
 }
 
 // navi 强加给 agent 的回合结算协议。它们跟任务内容无关 —— agent 是被系统要求调的,
-// 不是为了把活干完才调的。
-const TURN_PROTOCOL = new Set(["complete_task", "pause_task", "report_stage", "ask_question", "accept_task"]);
+// 不是为了把活干完才调的。recap_only 是 Bot 说「这一轮只是复述」(mcp/src/tools/bot-memory.ts)。
+const TURN_PROTOCOL = new Set(["complete_task", "pause_task", "report_stage", "ask_question", "accept_task", "recap_only"]);
 
 // 待办清单的记账。载荷长这样:{"taskId":"1","status":"completed"} —— 只是把某一条划掉,
 // 现场什么都没发生。claude 的 TaskCreate/TaskUpdate/TaskList 与 codex 的 update_plan

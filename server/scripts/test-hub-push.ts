@@ -3,7 +3,7 @@
 //   ② 登记：重复登记一份、系统换令牌就地换、换账号登记只归新的、注销、接口不回令牌；
 //   ③ 整条路：本机任务失败 → 手机收到，头、环境都对，标题、正文、分组、任务号、机器编号封着，解开都对；名下没有手机时内容不离开本机；
 //   ④ 只发给主人：没绑的、改过的、过了时间的、绑定号对不上的、重放的（Hub 重启之后也一样）都拒；
-//   ⑤ 解绑、停用、重置密钥、换了账号登记、删了推送密钥：排着的不再发；
+//   ⑤ 解绑、停用、重置密钥、换了账号登记、删了推送密钥、本机自己撤回：排着的不再发；
 //      正等苹果的流名额的、换密钥后抢先重新登记的也一样；
 //   ⑥ 断网：恢复后补发一次；已经处理掉的（哪怕才几秒、哪怕正等 Hub 答复）、过了期的不补；等答复时关掉经 Hub 访问就不送；答复丢了重送，手机只收到一条；桌面通知照常；
 //   ⑦ 苹果说令牌失效就删登记（失效之后又登记过的留着）、密钥被拒写在设置里且发成一次就清掉、5xx 重试、连不上说得清；
@@ -243,6 +243,24 @@ try {
     const tries = apns.got.filter((one) => one.token === token("prod") && one.shown.title === "会重试");
     assert.equal(new Set(tries.map((one) => one.headers["apns-id"])).size, 1, "重试沿用同一个号");
 
+    /** 本机说这几条不用发了。 */
+    const withdraw = async (machine: Machine, ids: unknown) => {
+      const done = await notify(hub, machine, [], { payload: JSON.stringify({ notices: [], withdrawn: ids }) });
+      assert.deepEqual([done.status, done.json()], [200, { ok: true, wanted: true }], done.text);
+    };
+    await never("本机撤回", async () => {
+      const ids = jobs().map((job) => job.notice_id);
+      await withdraw(adminMachine, ids);
+      assert.equal(jobs().length, ids.length, "别的电脑撤不了");
+      for (const junk of ["x", [1, null, "短"], { id: ids[0] }]) await withdraw(memberMachine, junk);
+      assert.equal(jobs().length, ids.length, "看不懂的略过");
+      await withdraw(memberMachine, ids);
+    });
+    const late = notice({ title: "撤回先到" });
+    await withdraw(memberMachine, [late.id]);
+    await notify(hub, memberMachine, [late]);
+    assert.equal(jobs().length, 0, "撤回先到，那条后到也不排");
+
     await never("解绑", () => http(hub.port, "DELETE", `/api/hub/bindings/${memberPrint}`, { headers: member }));
     assert.equal((await notify(hub, memberMachine, [notice()])).status, 403);
     await bind(hub, hub.memberKey, memberMachine, "书房的 Mac");
@@ -305,6 +323,7 @@ try {
     const { second } = await queued("什么都没做", async () => {});
     await until(second, "对照：名额放开就发");
     for (const [what, act, undo] of [
+      ["本机撤回", () => notify(hub, memberMachine, [], { payload: JSON.stringify({ notices: [], withdrawn: jobs().map((job) => job.notice_id) }) }), async () => {}],
       ["解绑", () => http(hub.port, "DELETE", `/api/hub/bindings/${memberPrint}`, { headers: member }), () => bind(hub, member.authorization.slice(7), memberMachine, "书房的 Mac")],
       ["注销", async () => http(hub.port, "DELETE", `/api/hub/push/devices/${(await status()).devices[0]!.id}`, { headers: member }), () => register(member, token("prod"))],
       ["删了推送密钥", () => http(hub.port, "DELETE", "/api/hub/push/key", { headers: admin }), () => putKey({ p8, keyId: KEY_ID, teamId: TEAM_ID })],

@@ -11,8 +11,14 @@ export const PUSH_TOPIC = "dev.navi.mobile";
 /** 一条通知从事情发生起算，本机最多替它等这么久；Hub 收到更早的也不发。 */
 export const HUB_NOTICE_TTL_MS = 60 * 60_000;
 
+/** 交出去以后，Hub 和苹果从事情发生起替它留多久（手机不在线、苹果一时不收）。 */
+export const HUB_PUSH_TTL_MS = 4 * 60 * 60_000;
+
 /** 一次最多交几条。 */
 export const HUB_NOTICE_BATCH = 20;
+
+/** 一次最多撤几条。 */
+export const HUB_WITHDRAW_BATCH = 200;
 
 /** 一条要弹的通知。字段同 `task.notify`；`id` 每次发生各一个，重试沿用，Hub 据此只发一次。 */
 export interface HubNotice {
@@ -30,6 +36,8 @@ export interface HubNotice {
 /** 签名盖住的那一段正文（`HubNotifyRequest.payload` 解开）。`notices` 为空 = 只问一句要不要送。 */
 export interface HubNotifyPayload {
   notices: HubNotice[];
+  /** 交过（或者可能交到了）的通知里不用再发的那几条的 `id`：还排着的扔掉，还没到的到了也不发。老 Hub 不看这一项。 */
+  withdrawn?: string[];
 }
 
 /**

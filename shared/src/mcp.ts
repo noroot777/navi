@@ -80,6 +80,9 @@ export const NAVI_MCP_TOOLS = [
   "update_schedule",
 ] as const;
 
+/** 只给 Bot 的回合注册的（mcp/src/tools/bot-memory.ts）。别的回合本来就没有，不进上面那份清单。 */
+export const BOT_ONLY_MCP_TOOLS: readonly string[] = ["recap_only", "remember"];
+
 /**
  * 回合靠它们**收尾**的那几样：缺一样，那一类回合就交不了卷（navi 的提示词按回合类型指名要它们）。
  * 值 = 缺了它会怎样，原样进诊断。

@@ -13,6 +13,8 @@ final class AppModel {
     let notifier: Notifier
     /// 点了通知，正去找那条任务。
     private(set) var reaching: Task<Void, Never>?
+    /// 已经进了 Bot 的对话，在后面问一声它是不是已经删了。
+    @ObservationIgnored private var checking: Task<Void, Never>?
     /// 加一，整棵界面重来一遍：开着的弹出页都收掉。
     private(set) var sweep = 0
 
@@ -119,7 +121,13 @@ final class AppModel {
         guard let connection, connection.account.viaHub else { notice = Notice(note.fromBot ? "打不开这个对话" : "打不开这条任务", "它来自一台 Hub，这部手机现在没有连着它。"); return }
         if connection.finds(note) {
             path = [page(of: note, on: connection)]
-            if let bot = connection.bot(of: note) { Task { if await connection.lost(note), path.first == .bot(bot) { path = [] } } }
+            guard let bot = connection.bot(of: note) else { return }
+            checking = Task {
+                let lost = await connection.lost(note)
+                guard !Task.isCancelled else { return }
+                // 等答复的这一会儿人可能已经点到别处去了，只退还停在它对话上的。
+                if lost, self.connection === connection, path == [.bot(bot)] { path = [] }
+            }
             return
         }
         reaching = Task {
@@ -139,5 +147,7 @@ final class AppModel {
     private func stopReaching() {
         reaching?.cancel()
         reaching = nil
+        checking?.cancel()
+        checking = nil
     }
 }
