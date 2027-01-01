@@ -80,3 +80,17 @@ assert.equal(
 );
 
 console.log("workspace task history tests passed");
+
+// Bot 说完了的通知、外面的壳只写得出 project 和 task：任务是 Bot 的对话时，地址落地就换成它的对话页。
+{
+  globalThis.window = { location: { pathname: "/", search: "" }, history: { state: null, replaceState(_state, _unused, url) { window.location.search = new URL(String(url), "http://navi.test").search; } } };
+  globalThis.history = window.history;
+  const { settleBotAddress, readUrlSelection } = await import("../src/workspace/workspaceUrl.ts");
+  const bots = [{ id: "bot-1", taskId: "talk-1" }];
+  const land = (search, project = "project-1") => { window.location.search = search; settleBotAddress(bots, project); return window.location.search; };
+  assert.equal(land("?project=hidden&task=talk-1"), "?project=project-1&bot=bot-1", "隐藏项目不进地址，留着此刻这个");
+  assert.deepEqual([readUrlSelection().botId, readUrlSelection().taskId], ["bot-1", null]);
+  assert.equal(land("?project=hidden&task=talk-1", null), "?bot=bot-1", "还没有项目也进得去");
+  assert.equal(land("?project=project-2&task=a"), "?project=project-2&task=a", "普通任务不动");
+  assert.equal(land("?project=project-2"), "?project=project-2");
+}
