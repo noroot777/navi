@@ -1,6 +1,6 @@
 # Navi iOS 应用
 
-SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题（都能带图片和文件）、派审查和预约审查、看审查结论并按意见修复、归档。
+SwiftUI 写的原生应用，要 iOS 18 以上：看任务列表和会话、新建和运行任务、回复、答问题（都能带图片和文件）、派审查和预约审查、看审查结论并按意见修复、归档；跟你的 Bot 对话，看它派出去的任务。
 
 它自己不跑任何东西，只连你自己的 Navi。
 
@@ -63,10 +63,13 @@ Core/   不碰界面的部分，能在 Mac 上直接测
   Lineage                 谁派了谁：子任务几条、名下怎么样，和电脑侧栏同一套规则（web/src/lib/dispatchTree.ts）
   TaskTree                列表怎么排、怎么收起；派出去的收在派它的那条下面
   ProjectAvatar / AvatarArt / AvatarIcons   项目头像的六种画法，规则和电脑同一套（web/src/workspace/projectAvatarRules.ts）；图标由 scripts/avatar-icons.mjs 生成
-  AvatarAlbum             仓库图标和上传的图：每次连接一本，按账号和版本存在手机上，换了才重拉
+  AvatarAlbum             仓库图标、上传的图、Bot 的脸：每次连接一本，按账号和版本存在手机上，换了才重拉
   ProjectBoard            哪些项目有事、哪些久未动静收起来，和电脑窄栏同一套规则（web/src/workspace/railModel.ts）
   ReviewEntry / ReviewBoard   派审查、预约、按意见修复：此刻能不能点（同 web/src/free-workflow/reviewEntry.ts）；派出去、没回音时怎么核对
   Transcript / Conversation / Markdown   会话原文 → 一段段能画的
+  Bot / Bots              有哪些 Bot、谁在干活、谁说完了还没看，和电脑窄栏同一套规则；看过的记在电脑那份已读里
+  BotInput                Bot 对话里才有的几样：派出的任务回来了、定时到点、上下文切了一刀、话里提到的任务、@ 执行器
+  BotFaces                拼头像用的几张脸，由 scripts/bot-faces.mjs 从电脑端的 SVG 生成
   Process / ProcessSteps  执行过程：每一回合哪几行、摆在哪儿、怎么说都由电脑算好（server/src/task-process/），点开再取一页步骤
   Picture / Upload / Tray 附件：图片先转好压好、去掉位置，再一个个传；传完才算数；原件归那份草稿，换了连接再回来还在
   Attachment              从会话原文里认出附件，取回来存成临时文件，看过的不再取；换电脑、换人各存各的
@@ -75,6 +78,9 @@ App/    界面
   Vault                   钥匙串里的地址、凭证和通知登记
   ApplePhone              苹果那边的通知接口：权限、令牌、点了哪条
   HomeView / TaskView     列表每 5 秒拉一次，任务页每 3 秒拉一次；没有长连接
+  BotView                 跟 Bot 的对话、它派出去的任务；会话和输入用的就是任务页那一套
+  BotFace / TaskMentions  抽屉里的 Bot、任务页上「谁派的」；话里提到的任务
+  TalkPage                任务页和 Bot 对话共用的那一页：会话、步骤、回到最新
   Talk                    任务页上的会话：只画屏幕附近的几段，别的留着量好的高度
   ProcessView / StepGround   执行过程的那一行和点开的步骤；步骤停在哪儿，收走再画、前面接上、后面变多都不挪
   ProjectDrawer / ProjectRows / ProjectPage   左边的抽屉、里面的项目、新建任务时选项目

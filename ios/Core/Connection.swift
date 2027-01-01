@@ -66,6 +66,15 @@ final class Connection {
         return machine.label(among: machines)
     }
 
+    /// 这台电脑上要画的头像。刚连上时 Bot 的名单晚一步到：项目的先拉，等它到了再补。
+    func face(_ desk: Desk) async {
+        let early = !desk.bots.loaded
+        await avatars.fetch(desk.projects, bots: desk.bots.faces(desk.tasks), from: desk.api)
+        guard early else { return }
+        await desk.bots.settled()
+        if desk.bots.loaded { await avatars.fetch(desk.projects, bots: desk.bots.faces(desk.tasks), from: desk.api) }
+    }
+
     /// 拉一轮：先知道是哪一台，再拉它的列表。已经知道时两样一起拉。
     func refresh() async {
         guard account.viaHub else { await desk?.refresh(); return }

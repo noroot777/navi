@@ -112,6 +112,9 @@ final class Bots {
         await running?.value
     }
 
+    /// 正在问的那一趟问完。
+    func settled() async { await running?.value }
+
     private func pull() async {
         let turn = clock.tick()
         do { land(try await api.bots(), turn) } catch {
